@@ -38,7 +38,8 @@ const isInit = (d) => d?.type === 'system' && d.subtype === 'init';
 // preflights reported), model (the one its start line names), result (its last result's total_cost_usd,
 // or null with none), end ({ kind, value } of the last park, done or handoff marker it printed, read as
 // harvest reads markers, or null), limited (it was at a usage limit when it ended, as usage-limit.mjs
-// reads one), text }.
+// reads one), opened ({ at, stage } as its last start line before it ran gave them: a resume refused before
+// it ran leaves its own start line after them, and `at` and `stage` read that one), text }.
 function logStarts(text) {
   const groups = [];
   let cur = { lines: [], init: false };
@@ -58,13 +59,18 @@ function logStarts(text) {
   groups.push(cur);
   return groups.map(({ lines }) => {
     const s = { at: null, stage: null, model: null, ran: false, preflight: 0, result: null, end: null, limited: false, text: lines.map((l) => l.line).join('\n') };
+    let running = false;
     for (const { d } of lines) {
       if (!deskLine(d)) s.ran = true;
+      if (isInit(d)) running = true;
       if (d?.type === 'desk_preflight') {
         if (typeof d.total_cost_usd === 'number') s.preflight += d.total_cost_usd;
         s.at ??= d.at ?? null;
       }
-      if (d?.type === 'desk_spawn') { s.at = d.at ?? s.at; s.stage = d.stage ?? null; s.model = d.model ?? null; }
+      if (d?.type === 'desk_spawn') {
+        s.at = d.at ?? s.at; s.stage = d.stage ?? null; s.model = d.model ?? null;
+        if (!running) s.opened = { at: s.at, stage: s.stage };
+      }
       if (d?.type === 'result') s.result = Number(d.total_cost_usd) || 0;
     }
     for (const [k, v] of workerMarkers(s.text)) if (ENDS.has(k)) s.end = { kind: k, value: String(v).trim() };
@@ -108,19 +114,22 @@ function takeTry(s, prev, unused) {
 }
 
 // Each start (ticketStarts) made for one of ticket `t`'s fix tries: { fix, head, start, carried }, the try,
-// its head, its start and the later starts that carry it on. A try's worker is a `task` start
-// (spawn-worker.sh), one that follows a handoff included, and a withdrawn try had none. It is carried on by
-// a resume, and by a `task` start with no try of its own unless the start before it was done. ticketRework
-// asks another question, why each start happened, so it keeps its own matches.
+// its head, its start and the later starts that carry it on, each start's `at` and `stage` as it opened. A
+// try's worker is a `task` start (spawn-worker.sh), one that follows a handoff included, and a withdrawn try
+// had none from its withdrawal on. It is carried on by a resume, and by a `task` start with no try of its own,
+// unless the start before that was done or the ticket's `fix` is one a person sent since (a handback, an
+// answer), which `fix_tries` never holds. The queue keeps only the newest `fix`, so an earlier one is not
+// told apart. ticketRework asks another question, why each start happened, so it keeps its own matches.
 export function ticketTries(starts, t = {}) {
-  const unused = triesInOrder(t).filter((f) => !f.withdrawn);
+  const tries = triesInOrder(t), taken = new Set();
+  const sent = t.fix?.at && !tries.some((f) => f.at === t.fix.at) ? Date.parse(t.fix.at) : Infinity;
   const out = [];
   let open = null;
-  starts.forEach((s, i) => {
-    const prev = starts[i - 1] ?? null, resumed = !s.first || s.stage === 'resume', task = s.stage === 'task';
-    const fix = task && !resumed ? takeTry(s, prev, unused) : null;
-    if (fix) out.push(open = { fix, head: fix.head ?? null, start: s, carried: [] });
-    else if (resumed || (task && prev?.end?.kind !== 'AUTOPILOT_DONE')) open?.carried.push(s);
+  starts.map((s) => ({ ...s, ...s.opened })).forEach((s, i, all) => {
+    const prev = all[i - 1] ?? null, resumed = !s.first || s.stage === 'resume', task = s.stage === 'task', at = Date.parse(s.at);
+    const fix = task && !resumed ? takeTry(s, prev, tries.filter((f) => !taken.has(f) && !(Date.parse(f.withdrawn) <= at))) : null;
+    if (fix) { taken.add(fix); out.push(open = { fix, head: fix.head ?? null, start: s, carried: [] }); }
+    else if (resumed || (task && prev?.end?.kind !== 'AUTOPILOT_DONE' && !(sent <= at))) open?.carried.push(s);
     else open = null;
   });
   return out;

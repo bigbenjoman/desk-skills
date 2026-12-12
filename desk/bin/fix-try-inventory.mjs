@@ -58,25 +58,28 @@ function ticketFiles(queue) {
 
 // The tickets of `repos` ([{ slug, branch, batches: [{ queue, state }] }]). Two batches may hold one ticket,
 // or an archive and the queue it was admitted to again: that is one ticket, and a try both hold is one try,
-// the later copy's. `landed` is whether any copy recorded a merge, `states` each state folder its logs are
-// in with its first admission there.
-// -> { tickets: [{ id, repo, key, branch, landed, tries: [{ x, t, live }], states: Map }], unread: [path] }
+// the later copy's. `landed` is whether any copy recorded a merge, `since` its first admission ('' where a
+// copy recorded none), `fix` its newest, and `states` every state folder of its repo: a ticket moved to
+// another batch leaves its logs in the batch it left.
+// -> { tickets: [{ id, repo, key, branch, landed, since, fix, tries: [{ x, t, live }], states: [path] }], unread: [path] }
 function readTickets(repos) {
   const out = new Map(), unread = [];
-  const add = (repo, branch, state, live, t) => {
-    const id = `${repo}\0${t.key}`;
-    if (!out.has(id)) out.set(id, { id, repo, key: t.key, branch, landed: false, tries: new Map(), states: new Map() });
-    const held = out.get(id), since = t.first_added_at ?? t.added_at ?? '';
+  const add = (repo, branch, states, live, t) => {
+    const id = `${repo}\0${t.key}`, since = t.first_added_at ?? t.added_at ?? '';
+    if (!out.has(id)) out.set(id, { id, repo, key: t.key, branch, landed: false, since, fix: null, tries: new Map(), states });
+    const held = out.get(id);
     held.landed ||= !!t.merged_at;
-    held.states.set(state, [since, held.states.get(state) ?? since].sort()[0]);
+    if (since < held.since) held.since = since;
+    if (t.fix?.at && !(Date.parse(held.fix?.at) > Date.parse(t.fix.at))) held.fix = t.fix;
     for (const x of t.fix_tries ?? []) if (x) held.tries.set(`${x.at}\0${x.kind}\0${x.head}`, { x, t, live });
   };
   for (const { slug, branch, batches } of repos) {
+    const states = [...new Set(batches.map((b) => b.state))];
     for (const b of batches) {
       for (const file of ticketFiles(b.queue)) {
         let held = null;
         try { held = Object.entries(JSON.parse(readFileSync(file, 'utf8')).tickets ?? {}); } catch { unread.push(file); continue; }
-        for (const [key, t] of held) if (t) add(slug, branch, b.state, file === b.queue, { ...t, key: t.key ?? key });
+        for (const [key, t] of held) if (t) add(slug, branch, states, file === b.queue, { ...t, key: t.key ?? key });
       }
     }
   }
@@ -95,9 +98,9 @@ function missingOf(x, m) {
   ].filter(Boolean);
 }
 
-// Whether the PR try `x` was made on merged. A live ticket requeued after its first merge (batch-state.mjs
-// reworked) keeps that `merged_at`, so there only the tries made before it merged.
-const mergedAfter = (x, t, live) => (t.merged_at && Date.parse(x.at) <= Date.parse(t.merged_at)) || (mergedOf(t) && !(live && reworked(t)));
+// Whether the PR try `x` was made on merged. A live ticket requeued after a merge (batch-state.mjs reworked)
+// keeps its first merge's `merged_at` and its newest's `merge`, so there only the tries made before either.
+const mergedAfter = (x, t, live) => [t.merged_at, t.merge?.at].some((at) => Date.parse(x.at) <= Date.parse(at)) || (mergedOf(t) && !(live && reworked(t)));
 
 // What came of try `x`, one of its ticket's tries `all`, as its copy `t` of the ticket records it. A PR
 // closed unmerged went to the person, as budget-replay.mjs reads one, unless the pass closed it to start
@@ -141,14 +144,15 @@ function inventory(tickets, lines, { days, now, branches }) {
   const rows = [], listed = new Set(), matched = new Set();
   const landed = new Map(tickets.map((h) => [h.id, h.landed]));
   let undated = 0, logless = 0, unpriced = 0;
-  for (const { id, repo, key, branch, tries, states } of tickets) {
+  for (const { id, repo, key, branch, tries, states, since, fix } of tickets) {
     const wanted = (x) => KINDS.includes(x.kind) && inWindow(dayOf(x.at));
     undated += tries.filter(({ x }) => KINDS.includes(x.kind) && !dayOf(x.at)).length;
     if (!tries.some(({ x }) => wanted(x))) continue;
     listed.add(id);
     const all = tries.map(({ x }) => x), repair = repairCause(key, branch);
-    const starts = [...states].map(([state, since]) => ticketStarts(workerLogs(state, key, since || null)));
-    const matches = new Map(starts.flatMap((s) => ticketTries(s, { fix_tries: all })).map((m) => [m.fix, m]));
+    // Every batch's starts in one order, so a start follows the one before it whichever batch that was in.
+    const starts = states.flatMap((state) => ticketStarts(workerLogs(state, key, since || null))).sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || 0);
+    const matches = new Map(ticketTries(starts, { fix_tries: all, fix }).map((m) => [m.fix, m]));
     for (const { x, t, live } of tries) {
       const m = matches.get(x) ?? null, missing = missingOf(x, m);
       const cause = !wanted(x) ? OTHER : missing.length ? 'unknown' : repair ?? KIND_CAUSE[x.kind];
@@ -163,7 +167,7 @@ function inventory(tickets, lines, { days, now, branches }) {
         }
       }
       if (cause === OTHER) continue;
-      if (!starts.some((s) => s.length)) logless += 1;
+      if (!starts.length) logless += 1;
       const carried = m ? sum(m.carried.map((s) => s.cost)) : null;
       rows.push({ repo, ticket: key, try: x.try ?? null, kind: x.kind, at: x.at, head: x.head ?? null, cause, missing, started: !!m,
         dollars: m && m.start.result != null ? m.start.cost : null, carried, total: m ? m.start.cost + carried : 0, lost: m ? lostCosts(m.carried) : 0, outcome: outcomeOf(x, all, t, live) });

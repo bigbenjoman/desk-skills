@@ -84,7 +84,8 @@ t('AC5 the figures are what they were', [r.share, r.by_cause, r.by_class], [4 / 
 t('a fresh rebuild ends a try, and a resume carries one on', matched(starts), [['01', '02', []], ['03', '04', ['05']]]);
 t('a try\'s worker sent again after a park carries it on, and one sent after it was done does not', [parked, done].map((end) => matched([day('02', end), day('05')], { fix_tries: [twoTries.fix_tries[0]] })), [[['01', '02', ['05']]], [['01', '02', []]]]);
 t('a first start sent as a try is matched, and so is one sent in place of a handoff\'s next session', [matched([day('02')]), matched([day('00', handedOff), day('02')])], [[['01', '02', []]], [['01', '02', []]]]);
-t('a withdrawn try is never matched', matched([day('00', { stage: '0' }), day('02')], { fix_tries: [{ ...twoTries.fix_tries[0], withdrawn: '2026-12-01T01:30:00Z' }] }), []);
+t('a try withdrawn before any start is never matched, and one withdrawn after its start is', ['01:30', '02:30'].map((at) => matched([day('00', { stage: '0' }), day('02')], { fix_tries: [{ ...twoTries.fix_tries[0], withdrawn: `2026-12-01T${at}:00Z` }] })), [[], [['01', '02', []]]]);
+t('a start sent for a person\'s handback or answer after a park does not carry the try on', matched([day('02', parked), day('05'), day('06', { stage: 'resume' })], { fix_tries: [twoTries.fix_tries[0]], fix: { kind: 'instruction', at: '2026-12-01T04:00:00Z' } }), [['01', '02', []]]);
 
 // ---- reading the queues ----
 const dir = scratch('fix-try-inventory-');
@@ -96,7 +97,8 @@ t('a queue or archive that does not read is named, and the rest goes on', run([]
 const twice = { ...repo('shop'), batches: [batch(join(FIX, 'shop')), { queue: join(FIX, 'shop', 'queue.json'), state: dir }] };
 t('a try held by two batches is listed once, by the one whose logs hold its start', run([], { repos: [twice, repo('web')] }).inventory.rows, v.rows);
 // M-1 merged its first PR and was requeued onto a second, still open; M-2's PR is closed until the pass
-// reopens it to start its CI, M-3's was closed for good; M-4 is in an archive a new batch set aside.
+// reopens it to start its CI, M-3's was closed for good; M-4 is in an archive a new batch set aside; M-5
+// merged two PRs and is on its third.
 const set = join(dir, 'set');
 mkdirSync(set);
 const red = (at, head) => ({ kind: 'checks', at: `${at}T10:00:00Z`, head, checks: ['unit'] });
@@ -104,11 +106,22 @@ const closed = (key, o) => ({ key, state: 'done', result: { pr: 7 }, pr_status: 
 writeFileSync(join(set, 'queue.json'), JSON.stringify({ tickets: {
   'M-1': { key: 'M-1', state: 'done', merged_at: '2026-12-07T00:00:00Z', merged_pr: 5, result: { pr: 6 }, pr_status: { pr: 6, state: 'OPEN', at: '2026-12-09T00:00:00Z' }, fix_tries: [{ ...red('2026-12-06', 'h1'), kind: 'conflict', base_sha: 'b', merge_base: 'm' }, red('2026-12-08', 'h2')] },
   'M-2': closed('M-2', { reopening: 7 }), 'M-3': closed('M-3'),
+  'M-5': { key: 'M-5', state: 'done', merged_at: '2026-12-07T00:00:00Z', merge: { pr: 6, at: '2026-12-09T00:00:00Z' }, merged_pr: 6, result: { pr: 8 }, pr_status: { pr: 8, state: 'OPEN', at: '2026-12-11T00:00:00Z' }, fix_tries: [red('2026-12-08', 'h1'), { ...red('2026-12-10', 'h2'), kind: 'conflict', base_sha: 'b', merge_base: 'm' }] },
 } }));
 writeFileSync(join(set, 'queue.archive.json.bak-2026-12-09T00-00-00-000Z'), JSON.stringify({ tickets: { 'M-4': { key: 'M-4', state: 'done', merged_at: '2026-12-08T12:00:00Z', fix_tries: [red('2026-12-08', 'h1')] } } }));
 t('AC1 the outcome is the try\'s own PR\'s, and a set-aside archive is read', run([], { repos: [{ slug: 'm', branch: 'main', batches: [batch(set)] }], entries: [] }).inventory.rows.map((x) => [x.ticket, x.kind, x.outcome]), [
-  ['M-1', 'conflict', 'merged'], ['M-1', 'checks', 'still open'], ['M-2', 'checks', 'still open'], ['M-3', 'checks', 'parked or stuck'], ['M-4', 'checks', 'merged'],
+  ['M-1', 'conflict', 'merged'], ['M-1', 'checks', 'still open'], ['M-2', 'checks', 'still open'], ['M-3', 'checks', 'parked or stuck'], ['M-4', 'checks', 'merged'], ['M-5', 'checks', 'merged'], ['M-5', 'conflict', 'still open'],
 ]);
+// V-1's try ran in one batch, whose log ends with a resume refused before it ran; moved to another batch, it
+// was sent again there.
+const left = join(dir, 'left'), into = join(dir, 'into');
+for (const d of [left, into]) mkdirSync(join(d, 'logs'), { recursive: true });
+const ran = (at, usd, stage = 'task') => [{ type: 'desk_spawn', stage, at }, { type: 'system', subtype: 'init' }, { type: 'result', total_cost_usd: usd }].map((l) => `${JSON.stringify(l)}\n`).join('');
+writeFileSync(join(left, 'queue.json'), '{"tickets":{}}');
+writeFileSync(join(left, 'logs', 'V-1.log'), `${ran('2026-12-08T10:05:00Z', 4)}${JSON.stringify({ type: 'desk_spawn', stage: 'resume', at: '2026-12-08T11:00:00Z' })}\nrefused: no session to resume\n`);
+writeFileSync(join(into, 'queue.json'), JSON.stringify({ tickets: { 'V-1': { key: 'V-1', state: 'done', added_at: '2026-01-01T00:00:00Z', fix_tries: [red('2026-12-08', 'h1')] } } }));
+writeFileSync(join(into, 'logs', 'V-1.log'), ran('2026-12-08T13:00:00Z', 2));
+t('AC1 a moved ticket\'s try finds its start in the batch it left, past a refused resume, and is carried on in the next', run([], { repos: [{ slug: 'v', branch: 'main', batches: [batch(into), batch(left)] }], entries: [] }).inventory.rows.map((x) => [x.ticket, start(x), x.carried]), [['V-1', 4, 2]]);
 t('arguments',[parseArgs([]).days, parseArgs(['--days', '7']).days, ...[['--days', '0'], ['--days'], ['--x', '1']].map((a) => { try { parseArgs(a); return 'parsed'; } catch { return 'refused'; } })], [21, 7, 'refused', 'refused', 'refused']);
 
 console.log(fails ? `\n${fails} FAILED` : '\nall passed');
