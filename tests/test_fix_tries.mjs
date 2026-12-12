@@ -1104,6 +1104,7 @@ for (const kind of [{ kind: 'external', login: 'pullbot' }, { kind: 'verdict' },
     'stuck red on "🔐 Review gate", a PR-title gate wanting a ticket key or a waiver label, with §4 Ticketless PR label no-jira: add it to the PR where it is missing (§3 pr-edit), then push a new head or re-trigger the gate, since a re-run replays the old payload ["🔐 Review gate"]');
   t(`DS-1595 a ${kind.kind} review gate red on anything else keeps its own route`, fixCall(tk(), pr([ok('tests'), gateRed(['PullBot has not reviewed this head'])]), readCtx({ stateChecks: st, ticketlessLabel: 'no-jira' })), null);
   t(`DS-1595 a ${kind.kind} review gate's "missing API key" is not read as a title key`, fixCall(tk(), pr([ok('tests'), gateRed(['PullBot: missing API key'])]), readCtx({ stateChecks: st, ticketlessLabel: 'no-jira' })), null);
+  t(`DS-1595 nor is a ${kind.kind} review gate's "missing Jira API key"`, fixCall(tk(), pr([ok('tests'), gateRed(['PullBot: missing Jira API key'])]), readCtx({ stateChecks: st, ticketlessLabel: 'no-jira' })), null);
   const d = draftChecksFix(tk(), { pr: 701, head: HEAD, failing: [gateRed([KEY_LINE])], checks: [ok('tests'), gateRed([KEY_LINE])] }, readCtx({ stateChecks: st, ticketlessLabel: null }));
   t(`DS-1595 AC2 a draft red on a ${kind.kind} review gate wanting a key says so too`, `${d?.call} ${/^🔐 Review gate · a PR-title gate wanting a ticket key or a waiver label, and §4 Ticketless PR label is none/.test(d?.why ?? '')} ${JSON.stringify(d?.waiver)}`, 'stuck true ["🔐 Review gate"]');
 }

@@ -290,10 +290,10 @@ const stateClears = (kind) => (kind === 'verdict'
 // clears it, in one line, naming §4 Ticketless PR label. `lines`: the check's error lines, any of which
 // may say so; `label`: that row (undefined reads the config); `kind`: the check's §4 State checks kind,
 // where it has one. A check with a kind reads a review or an approval too, so its line must also name
-// what a key goes in or waives it (KEY_PLACE): a reviewer's "missing API key" is its own outage, not the title.
-// null for any other line.
+// the title a key goes in or the label that waives it (KEY_PLACE): a reviewer's "missing Jira API key" is
+// its own outage, not the title. null for any other line.
 const MISSING_KEY = /\b(?:no|missing|without|must (?:contain|include|have))\b[^.\n]{0,40}\b(?:key|ticket)\b/i;
-const KEY_PLACE = /\b(?:title|label|jira)\b/i;
+const KEY_PLACE = /\b(?:title|label)\b/i;
 // A stuck call that names one carries `waiver`, those checks' names, for the pass's label backstop (pass.mjs
 // addWaiverLabel), which adds the label itself under §3 pr-edit to a PR desk opened with no ticket key.
 const KEY_GATE = 'a PR-title gate wanting a ticket key or a waiver label';
@@ -967,7 +967,7 @@ export function fixCall(t, s, ctx) {
       // One that failed on a read from GitHub is re-run once first (readErrorRerun), after its run's other checks finish.
       if (!state.length) return null;
       // One red on a missing ticket key says so (missingKeyClears), rather than leave the PR stuck unexplained.
-      // That holds for a check of any kind: a review gate that also wants a key in the title (DS-1595) is red
+      // That holds for a check of any kind: a review gate that also wants a key in the title is red
       // for the key, which its verdict, approval or outside reviewer's route would blame on the review.
       const latest = latestPerCheck(s.checks ?? []);
       const keyOf = (x) => missingKeyClears(checkLines(latest.find((c) => c.name === x.name)), ctx.ticketlessLabel, x.kind);
