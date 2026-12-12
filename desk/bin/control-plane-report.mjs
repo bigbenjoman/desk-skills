@@ -19,7 +19,7 @@
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { localDay } from './batch-state.mjs';
-import { CALLERS, callerOf, isSubagentFile, keepRequest, requestOf, requestUsd, round6, sessionOfFile, span, table, textOf, transcriptCaller, transcripts, usd, windowsFromArgs, worktreeDirs } from './cache-report.mjs';
+import { CALLERS, callerOf, firstPrompt, isSubagentFile, keepRequest, requestOf, requestUsd, round6, sessionOfFile, span, table, textOf, transcriptCaller, transcripts, usd, windowsFromArgs, worktreeDirs } from './cache-report.mjs';
 import { projectsDirs } from './claude-logins.mjs';
 import { logText, reviewCallsPath, rolloutLogs, rolloutName, userPrompts } from './codex-usage.mjs';
 import { RECORDED, canon, lostRecord, readRecords, recordOf } from './control-plane-records.mjs';
@@ -64,9 +64,8 @@ function linesOf(text, { until = () => false, bad = () => {} } = {}) {
   bad(skipped);
   return out;
 }
-const promptIn = (lines) => textOf(lines.find((d) => !d.isSidechain && d.type === 'user' && textOf(d.message?.content))?.message?.content);
 // Whether `lines` hold all transcriptCaller reads, so the rest of a worker's long transcript is not parsed.
-const told = (lines) => !!promptIn(lines) && ['cwd', 'entrypoint'].every((k) => lines.some((d) => !d.isSidechain && d[k]));
+const told = (lines) => !!firstPrompt(lines) && ['cwd', 'entrypoint'].every((k) => lines.some((d) => !d.isSidechain && d[k]));
 
 // Every control-plane session in the window, across the transcript folders `dirs`.
 //   -> { sessions: [{ id, caller, at, end, day, usd, unpriced, prompt, cwd, records }], started: Map(id -> the
@@ -105,7 +104,7 @@ export function controlSessions({ dirs, window, worktrees }) {
     }
     if (NOT_OURS.has(caller)) continue;
     const lines = linesOf(text, { bad: (n) => { skipped += n; } });
-    const prompt = sub ? textOf(lines.find((d) => d.type === 'user')?.message?.content) : promptIn(lines);
+    const prompt = sub ? textOf(lines.find((d) => d.type === 'user')?.message?.content) : firstPrompt(lines);
     const times = lines.map((d) => Date.parse(d.timestamp)).filter(Number.isFinite);
     // A file with no prompt and no request (a title, a snapshot) is no call.
     if (!times.length || (!prompt && !lines.some(requestOf))) continue;

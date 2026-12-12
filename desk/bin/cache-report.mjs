@@ -76,12 +76,13 @@ export function addRequestTokens(into, r) {
   return into;
 }
 
+// The first prompt in a transcript's parsed `lines`, a subagent's left out, or '' where they hold none.
+export const firstPrompt = (lines) => textOf(lines.find((d) => d && !d.isSidechain && d.type === 'user' && textOf(d.message?.content))?.message?.content);
 // The caller of the session a transcript's parsed `lines` hold, callerOf's, read from its main (not
 // sidechain) lines: its first prompt, its folder and its entrypoint.
 export function transcriptCaller(lines, worktrees = []) {
   const main = lines.filter((d) => d && !d.isSidechain);
-  const first = main.find((d) => d.type === 'user' && textOf(d.message?.content));
-  return callerOf({ prompt: textOf(first?.message?.content), cwd: main.find((d) => d.cwd)?.cwd ?? '', entrypoint: main.find((d) => d.entrypoint)?.entrypoint ?? null }, worktrees);
+  return callerOf({ prompt: firstPrompt(main), cwd: main.find((d) => d.cwd)?.cwd ?? '', entrypoint: main.find((d) => d.entrypoint)?.entrypoint ?? null }, worktrees);
 }
 
 // Tokens `r` ({ uncached, w1h, w5m, read, output }) at the prices `p`, in dollars, the cache writes apart.
