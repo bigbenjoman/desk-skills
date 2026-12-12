@@ -275,7 +275,16 @@ if (!pw.entry) {
   c = null;
   try { c = await findComposer(page, opts); } catch (e) { thrown = e; }
   t('DS-1603: a composer replaced while it is scrolled to is focused once it settles, not a crash', thrown ? `threw ${String(thrown.message).split('\n')[0]}` : `${await which(c.textarea)} ${c.route} ${await page.evaluate(() => window.swaps)}`, 'new input 3');
-
+  // Replaced past the focus wait, and taking no direct focus either: the upload's own failure, with
+  // Playwright's error, never the "no route" that pauses every repo's uploads as a page change.
+  await open('react');
+  await page.waitForSelector('#_r_24_');
+  await page.evaluate(() => document.querySelector('#composer-root').addEventListener('focusin', (e) => e.target.blur()));
+  await remounts(100);
+  thrown = null;
+  c = null;
+  try { c = await findComposer(page, opts); } catch (e) { thrown = e; }
+  t('DS-1603: one that never settles throws its replacement, not a page change', thrown ? `${/Element is not attached to the DOM/.test(thrown.message)} ${thrown.code ?? 'no code'}` : `gave route ${c?.route}`, 'true no code');
   await open('no-composer');
   const t0 = Date.now();
   c = await findComposer(page, opts);

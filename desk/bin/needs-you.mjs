@@ -2523,13 +2523,16 @@ function faultItems(batches) {
   const r = batches.find((b) => b.batch == null) ?? found[0].b;
   const faults = found.flatMap((x) => x.f.faults);
   const prs = [...new Set(faults.filter((f) => f.pr).map((f) => `PR #${f.pr} (${f.key})`))];
+  const since = finite(Math.min(...found.map((x) => timeOf(x.f.since) ?? Infinity)));
+  // Put off as this outage and its causes, less the pid, time or ticket each names, which differ from
+  // pass to pass: a later outage, or another cause in this one, is listed again.
+  const causes = [...new Set(faults.map((f) => one(f.why).replace(/\d+/g, '#')))].sort();
   return [{ r, dir: standingDir(r), t: { key: FAULT }, item: { kind: FAULT, repoLevel: true,
-    need: `${r.repo}'s screenshot uploads are failing before they start: ${[...new Set(faults.map((f) => one(f.why)))].join('; ')}. Each pass tries again; if it stays, check that ${uploadQueueFile()} and its folder can be written and the disk has room`,
-    // The cause names a pid or a time that differs each pass, so it is put off as the one fault it is.
-    putOffNeed: 'screenshot uploads fail before they start',
+    need: `${r.repo}'s screenshot uploads are failing at the upload queue: ${[...new Set(faults.map((f) => one(f.why)))].join('; ')}. Each pass tries again; if it stays, check that ${uploadQueueFile()} and its folder can be written and the disk has room`,
+    putOffNeed: `uploads failing at the upload queue since ${since}: ${causes.join('; ')}`,
     note: prs.length ? `Waiting for their screenshots: ${andList(prs)}.` : 'No PR is named as waiting on it yet.',
-    actions: [['done', 'the next pass tries the uploads again and drops this item once they start; until then it stays'], ['not-now']],
-    since: finite(Math.min(...found.map((x) => timeOf(x.f.since) ?? Infinity))) } }];
+    actions: [['done', 'the next pass tries the upload queue again and drops this item once it works; until then it stays'], ['not-now']],
+    since } }];
 }
 
 // ---- desk waiting on macOS behind main (maintenance.mjs macosWait): one item for the machine -------
@@ -4524,7 +4527,7 @@ function answerRepoItem(i, { ticket, verb, text, now, reads }) {
   if (i.kind === TRUST) return say(true, 'noted: the next read checks the login\'s answers again; once every checkout is trusted this item goes and cloud starts resume; done records nothing.');
   if (i.kind === LEASE_TRIAL) return leaseTrialAnswer(verb, now, say);
   if (i.kind === PAGE) return say(true, 'noted: once desk is installed again, the next upload checks the page; once it finds the composer this item goes and the upload queue resumes.');
-  if (i.kind === FAULT) return say(true, 'noted: the next pass tries the uploads again, and this item goes once they start; done records nothing.');
+  if (i.kind === FAULT) return say(true, 'noted: the next pass tries the uploads again, and this item goes once the upload queue works; done records nothing.');
   if (i.kind === MACOS_WAIT) return say(true, 'noted: this item goes once the macOS lane passes a newer commit and the next release installs it; done records nothing.');
   if (i.kind === 'step' && verb === 'admit') return say(true, `nothing recorded. Run /desk-admit ${i.step} in ${rootOf(i.r)}; what waits on it stays held until it is Done.`);
   if (i.kind === 'step') return say(true, `noted: the next pass that reads ${i.step} from Jira lifts the hold on what waits for it once it is Done${i.r.ctx?.merges ? ', and desk then merges them' : ''}.`);

@@ -74,8 +74,8 @@ export function passCtx({ env = process.env, state, writer, run, flushLines }) {
   // start on the fallback login failed this pass (pass/start-cloud.mjs), or null, and `cloudModeRefused` the
   // same for a start the CLI refused the Auto permission mode on (DS-1220), whatever the login. `uploadedThisPass` is
   // the tickets whose screenshots this pass has put to the upload queue or recorded, `pumpedThisPass` the
-  // jobs the queue's pump has tried, `uploadStop` why its last pump stopped, `uploadFaults` the upload
-  // steps that failed before any upload ran, and `selfTested` whether the uploader's self-test has run
+  // jobs the queue's pump has tried, `uploadStop` why its last pump stopped, `uploadFaults` why
+  // the queue did not run, take a job or give its results, and `selfTested` whether the uploader's self-test has run
   // (pass/liveness.mjs). `nudgeWindow` is the idle cloud nudge's window,
   // read the first time it is needed (pass/cloud-advance.mjs).
   return {

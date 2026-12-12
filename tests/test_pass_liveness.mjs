@@ -143,7 +143,7 @@ const H = 'tokens in=10 out=20 notional=$1.25';
   t('DS-1491 AC4: a page change a later release finds is its own finding', next.deskFindings.length, 1);
 }
 
-// DS-1603 AC2: an upload step that fails before any upload runs is said with its cause and recorded for
+// An upload step that fails at the upload queue is said with its cause and recorded for
 // needs-you as the pass ends, and the next pass with none removes the record. The queue file here is a
 // directory, so it can be neither read nor written.
 {

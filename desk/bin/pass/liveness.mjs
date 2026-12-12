@@ -191,8 +191,8 @@ export function pageFinding(ctx, p) {
     label: 'serious',
   } }));
 }
-// An upload step that failed before any upload ran: said in the report, and kept for needs-you as the
-// pass ends (settleUploadFaults).
+// The upload queue not run, a job not joined to it or its results not read: said in the report, and
+// kept for needs-you as the pass ends (settleUploadFaults).
 function uploadFault(ctx, why, next, { key = null, pr = null } = {}) {
   ctx.report.failed.push(`${why}; ${next}`);
   if (!ctx.uploadFaults.some((f) => f.why === why)) ctx.uploadFaults.push({ key, pr, why });

@@ -285,8 +285,8 @@ export function pump({ run, file = uploadQueueFile(), now = Date.now, uploadLog 
   return { ran, stop: stop ?? waits };
 }
 
-// The upload steps that failed in a batch's last pass before any upload could end with a result: the
-// queue did not run, a job did not join it, or its results were not read. Kept as
+// The upload steps that failed in a batch's last pass at the queue itself: the queue did not run, a
+// job did not join it, or its results were not read. Kept as
 // <state>/upload-fault.json for needs-you, { since, at, faults: [{ key, pr, why }] } with `key` and
 // `pr` null where the fault is no one ticket's, and removed by the first pass that has none.
 const faultFile = (state) => join(state, 'upload-fault.json');

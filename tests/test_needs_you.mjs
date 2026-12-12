@@ -2666,7 +2666,7 @@ if (PART === 1) {
   rmSync(uq);
 }
 
-// ---- DS-1603: uploads that fail before they reach the upload queue are one item for the repo ---------
+// ---- uploads that fail at the upload queue are one item for the repo ---------------------------------
 if (PART === 1) {
   const { settleUploadFault } = await import('../desk/bin/upload-queue.mjs');
   const rvState = join(env.HOME, '.desk-autopilot', 'acme__rv');
@@ -2683,8 +2683,16 @@ if (PART === 1) {
   const off = N.record({ word: 'rv', ticket: 'upload-fault', action: 'not-now' });
   settleUploadFault(rvState, [{ key: 'RV-1', pr: 301, why: locked(42) }]);
   t('DS-1603 AC2 put off, it stays off while the same fault names another pid', `${off.ok} ${faults('rv').length}`, 'true 0');
+  settleUploadFault(rvState, [{ key: null, pr: null, why: 'the machine\'s upload queue did not run: ENOSPC: no space left on device' }]);
+  t('DS-1603 AC2 another cause in the same outage is listed', faults('rv').length, 1);
+  // Done on the put-off item drops it for good, but only for the outage it was put off in.
+  settleUploadFault(rvState, [{ key: 'RV-1', pr: 301, why: locked(43) }]);
+  const dropped = N.record({ word: 'rv', ticket: 'upload-fault', action: 'done' });
+  t('DS-1603 AC2 dropped, it stays off for the rest of that outage', `${dropped.ok} ${faults('rv').length}`, 'true 0');
+  settleUploadFault(rvState, []);
+  settleUploadFault(rvState, [{ key: 'RV-1', pr: 301, why: locked(44) }], { now: () => Date.now() + 60_000 });
+  t('DS-1603 AC2 the same cause in a later outage is listed', faults('rv').length, 1);
   rmSync(join(rvState, 'not-now.jsonl'), { force: true });
-  t('DS-1603 AC2 its put-off cleared, it is listed again', faults('rv').length, 1);
   settleUploadFault(rvState, []);
   t('DS-1603 AC2 a pass with no fault drops it', `${faults('rv').length} ${N.needsCount(rvBatch()).shown - before}`, '0 0');
 }
