@@ -31,6 +31,8 @@ export function crashedUploadBodies(s) {
   if (!s.allowed) return [];
   return [...new Set(Object.values(s.tickets).filter((t) => screen(t, s) === 'body').map((t) => t.upload_crash.pr))];
 }
+// The whole snapshot, given one without `bodies` and `read(pr)`, which reads one PR's.
+export const withCrashedBodies = (s, read) => ({ ...s, bodies: Object.fromEntries(crashedUploadBodies(s).map((pr) => [pr, read(pr)])) });
 
 // -> actions, in ticket order:
 //   { type: 'set', key, fields }            queue fields to set on the ticket

@@ -53,6 +53,9 @@ export const BEHAVIOURS = Object.freeze([
     what: 'each suite tests/run.sh starts holds one machine-wide job token, so parallel runs cannot oversubscribe the cores' },
   { name: 'lock-durable-requests', where: 'machine', shipped: '2026-12-01', default: 'off', isNew: true,
     what: 'a resumable lock request keeps its place when its worker exits, so the resume the pass starts does not queue again from the back' },
+  // opt-in: 2026-12-12 desk (DS-1149): it runs in shadow first, and goes on only where the gate report shows standing waits over the queue deadline, so no channel turns it on
+  { name: 'lock-exit-resume', where: 'machine', shipped: '2026-12-04', default: 'off', isNew: false,
+    what: 'a worker whose suite finds the lock busy leaves a resumable request and ends parked until a slot is free, so it holds no worker slot while it waits; shadow only logs where it would' },
   { name: 'person-use', where: 'machine', shipped: '2026-11-27', default: 'off', isNew: true,
     what: 'while the person uses this computer the local worker cap loses the workers their measured use leaves no room for, never under its floor, so desk keeps out of their way' },
   { name: 'vmmem-reclaim', where: 'machine', shipped: '2026-11-28', default: 'off', isNew: true,
