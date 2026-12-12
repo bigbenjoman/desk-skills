@@ -27,7 +27,7 @@ import { parkKind } from './batch-state.mjs';
 import { parseLevers, repoConfigValues } from './desk-env.mjs';
 import { markersIn, marksStage, readLogFile, saidIn } from './harvest.mjs';
 import { logRound, resultTokens, workerLogs } from './worker-cost.mjs';
-import { addRequestTokens, requestOf, requestUsd, transcripts } from './cache-report.mjs';
+import { requestUsd, round6, sumRequests, transcripts } from './cache-report.mjs';
 import { projectsDirs } from './claude-logins.mjs';
 import { DECIDER_TIMEOUT_MS } from './decider.mjs';
 
@@ -140,7 +140,7 @@ export const readAsks = (state) => Object.values(state?.tickets ?? {})
 //   act      the round the acting spawn started (its desk_spawn line, by the act's time), from that start
 //            to its first stage marker, the cache reads and writes apart: on a resumed round, whether the
 //            cache was still warm.
-// Tokens and list-price dollars are cache-report.mjs's requestOf and requestUsd over each message once.
+// Tokens and list-price dollars are cache-report.mjs's sumRequests over each message once.
 // A step whose round ended without the part it is read from (a killed worker), or whose record is
 // missing, is complete false with what was read, never 0.
 
@@ -148,29 +148,7 @@ export const readAsks = (state) => Object.values(state?.tickets ?? {})
 // harvest, after the worker's last line; an act is recorded once spawn-worker.sh has written its start.
 const SLACK_MS = 10 * 60 * 1000;
 const parsed = (text) => text.split('\n').flatMap((l) => { if (!l.trim()) return []; try { return [JSON.parse(l)]; } catch { return []; } });
-const round6 = (n) => Math.round(n * 1e6) / 1e6;
 const noFigures = { input: null, output: null, cache_read: null, cache_write: null, usd: null };
-
-// The requests among events `events`, each once by its id with its largest output, summed: tokens by
-// kind and dollars, null dollars where a request's model has no price.
-function sumRequests(events) {
-  const byId = new Map();
-  for (const d of events) {
-    const r = requestOf(d);
-    if (!r) continue;
-    const k = r.id ?? `line-${byId.size}`;
-    const had = byId.get(k);
-    if (had) had.output = Math.max(had.output, r.output); else byId.set(k, { ...r });
-  }
-  const t = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
-  let usd = 0, priced = true;
-  for (const r of byId.values()) {
-    addRequestTokens(t, r);
-    const u = requestUsd(r);
-    if (u) usd += u.total; else priced = false;
-  }
-  return { ...t, usd: priced ? round6(usd) : null };
-}
 
 const main = (d) => d?.type === 'assistant' && !d.parent_tool_use_id;
 const writesPark = (d, key) => main(d) && (d.message?.content ?? []).some((c) => (c?.type === 'tool_use' && JSON.stringify(c.input ?? {}).includes(`parks/${key}.json`))
