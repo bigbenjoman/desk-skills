@@ -196,7 +196,7 @@ import {
 } from './asks.mjs';
 import { START_TRIES_MAX } from './base-fix.mjs';
 import {
-  calledJob,
+  driverHolds,
   makeBaseReads,
   openBaseDisk,
 } from './base-reads.mjs';
@@ -296,6 +296,7 @@ import {
   queuedPath,
   queuedRows,
 } from './config-gaps.mjs';
+import { clipText as cut } from './cut-text.mjs';
 import { settledCriteria } from './decisions-change.mjs';
 import {
   admits as dependabotAdmits,
@@ -615,7 +616,6 @@ import { fileURLToPath } from 'node:url';
 const DECISIONS_SHOWN = 3;
 
 const one = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
-const cut = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 const since = (ms) => { const m = Math.floor(ms / 60000); return m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`; };
 // A park triage made (size, a dependency cycle): queue.mjs requeue refuses it, so it needs a person.
 const triagePark = (t) => /^(size |dependency cycle:)/.test(String(t.park?.question ?? ''));
@@ -1363,7 +1363,7 @@ const holdWords = (o) => `${o.key} (${(JIRA_CATEGORY[o.category] ?? o.category).
 // batch stage, or `<category>@<batch>`.
 const settledOf = (s) => {
   const str = String(s), yours = str.endsWith('+yours') ? '+yours' : '';
-  const v = str.slice(0, str.length - yours.length).split('@')[0];
+  const v = str.slice(0, str.length - yours.length).split('@')[0]; // cut-ok: less a suffix
   return `${v === 'done' || v === 'none' ? v : 'open'}${yours}`;
 };
 const blockerList = (pairs) => pairs.map(([b, s]) => [b, settledOf(s)]).sort(([a], [b]) => a.localeCompare(b)).map(([b, s]) => `${b}:${s}`).join(',');
@@ -2075,19 +2075,8 @@ function standingGo(i, say) {
 const BASE_RED = 'base-red:';
 const baseOf = (r) => r.q.base ?? defaultOf(r);
 function baseRedItems(r, baseState = null) {
-  // While the driver holds the base red, a PR's check that runs a job of the base's own workflow from
-  // another (base-reads.mjs calledJob: `base tests / tests`, `base tests / plan`, by the callers the
-  // repo's workflow files name) tests the base itself, so it is red in the driver's spell and is the
-  // driver's too, but only where the job it runs is one the driver holds: with only `tests` held,
-  // `base tests / plan` is the PR's. Any other ` / ` check, such as `security / tests`, is the PR's own.
-  const driverNames = new Set((r.stateDir ? liveBaseRed(r.stateDir)?.checks ?? [] : []).map((c) => c.name));
-  let callers = null;
-  const driver = { has: (name) => {
-    if (driverNames.has(name)) return true;
-    if (!driverNames.size) return false;
-    const job = calledJob(name, callers ??= workflowCallers(repoWorkflows(r)));
-    return job != null && driverNames.has(job);
-  } };
+  // A PR's check the driver holds the base on, by its own name or as a called job (`base tests / tests`).
+  const driver = driverHolds((r.stateDir ? liveBaseRed(r.stateDir)?.checks ?? [] : []).map((c) => c.name), () => workflowCallers(repoWorkflows(r)));
   const tickets = Object.values(r.q?.tickets ?? {});
   // Held now: the last call held it, and its PR is open at the head the hold read, one of those checks
   // still red there. A record a PR left on going green, closing or taking a fix try is not a hold.
@@ -2096,7 +2085,7 @@ function baseRedItems(r, baseState = null) {
     const b = t.base_red, st = prStatusOf(t);
     if (!b?.held || !b.checks?.length || st?.state !== 'OPEN' || st.head !== b.head) return [];
     // The status's checks are already the latest per workflow and name (readPrStatus), so read as they are.
-    return [...new Set((st.checks ?? []).filter((c) => b.checks.includes(c.name) && !driver.has(c.name) && FAILED.has(c.conclusion)).map((c) => c.name))];
+    return [...new Set((st.checks ?? []).filter((c) => b.checks.includes(c.name) && !driver(c.name) && FAILED.has(c.conclusion)).map((c) => c.name))];
   };
   let read = null;
   const states = new Map();
@@ -2115,7 +2104,7 @@ function baseRedItems(r, baseState = null) {
   const checksOf = (xs) => [...new Set(xs.flatMap((x) => x.live))].sort();
   const checks = checksOf(held);
   const prOf = (t) => (t.result?.pr != null ? `#${t.result.pr} (${t.key})` : t.key);
-  const merges = tickets.filter((t) => t.merged_at).sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at)).slice(0, MERGES_SHOWN)
+  const merges = tickets.filter((t) => t.merged_at).sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at)).slice(0, MERGES_SHOWN) // cut-ok: a list
     .map((t) => `${prOf(t)} on ${dayAndTime(t.merged_at)}`);
   const last = merges.length ? `. The last merges desk made: ${andList(merges)}` : '';
   const needOf = (xs) => `${base} is red on ${andList(checksOf(xs).map((c) => `"${c}"`))}, so ${andList(xs.map((x) => prOf(x.t)))} ${xs.length === 1 ? 'holds' : 'hold'} with no fix try and no worker repairs ${base}${last}. Fix it on ${base}, or revert the merge that turned it red, then say done`;

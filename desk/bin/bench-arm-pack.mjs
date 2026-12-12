@@ -106,7 +106,7 @@ export function parseArgs(argv) {
 export function runPackArm(opts, log = () => {}) {
   const system = readPack(opts.skills);
   log(`pack: ${START_4B_FILES.length} skill files, ${Buffer.byteLength(system)} bytes`);
-  const tasks = loadBenchTasks(opts.tasks).slice(0, opts.limit);
+  const tasks = loadBenchTasks(opts.tasks).slice(0, opts.limit); // cut-ok: a list
   const arms = opts.arms.map((a) => (a.name === PACK_ARM ? { ...a, system } : a));
   return runBench({ ...opts, arms, taskList: tasks, secrets: [opts.skills] }, log);
 }

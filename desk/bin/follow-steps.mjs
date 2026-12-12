@@ -14,6 +14,7 @@ import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { startHeadless, readMarked } from './decider.mjs';
 import { callLogin } from './call-login.mjs';
+import { clipText } from './cut-text.mjs';
 import { claudeTools, followGrants } from './follow-tools.mjs';
 import { READ_COMMANDS, ROOTS_ENV } from './follow-read.mjs';
 import { logDir as ghLogDir } from './gh-calls.mjs';
@@ -298,7 +299,7 @@ export function startFollow({ state, slug, repo, bin, t, steps, dirs, creds = nu
 // `tried` lists each command the checker ran, in full (the prompt asks for that), so it gets more room
 // than a one-line finding: three commands on long state paths run past 300 characters.
 const TRIED_MAX = 2000;
-const line = (s, n = 300) => { const x = String(s ?? '').replace(/\s+/g, ' ').trim(); return x.length > n ? `${x.slice(0, n - 1)}…` : x; };
+const line = (s, n = 300) => clipText(String(s ?? '').replace(/\s+/g, ' ').trim(), n);
 const RESULTS = ['pass', 'fail', 'pending', 'broken', 'unchecked'];
 
 // A step naming a line its run's log does not print (a per-check line, where CI logs only each suite's

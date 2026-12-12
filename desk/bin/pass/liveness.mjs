@@ -5,6 +5,7 @@
 // helpers by their pass.mjs names (STATE, DRY, MAIN and BIN as its state, dry, main and bin). The
 // upload state of one pass (`uploadedThisPass`, `pumpedThisPass`, `uploadStop`, `selfTested`) is kept
 // on the context.
+import { cutText } from '../cut-text.mjs';
 import { dragCells } from '../evidence.mjs';
 import {
   EMPTY_SEVEN_MAX,
@@ -54,7 +55,7 @@ export function recordDone(ctx, t, { log, h, pr, summary, line, sets = [] }) {
   const cost = /notional=\$([\d.]+)/.exec(h)?.[1];
   if (cost) q('set', t.key, `cost=${(Number(cost) + (Number(t.handoff_cost) || 0)).toFixed(2)}`);
   logDecisions(t, log, pr);
-  q('set', t.key, 'state=done', 'handoff_stage=null', `result.summary=${summary.slice(0, 200)}`, ...(pr ? [`result.pr=${pr}`] : []), ...sets);
+  q('set', t.key, 'state=done', 'handoff_stage=null', `result.summary=${cutText(summary, 200)}`, ...(pr ? [`result.pr=${pr}`] : []), ...sets);
   report.done.push(`${t.key}: ${line}`);
   closesOnPr(t, pr);
   recordScope(t);

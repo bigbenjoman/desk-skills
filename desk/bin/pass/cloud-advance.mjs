@@ -110,7 +110,7 @@ export function advanceCloud(ctx, t) {
     const stuck = cloudStuck(ctx, t, c);
     const causes = ['stopped on an error',
       ...(c.env ? [`stopped as started outside cloud environment ${c.env} (it ends "wrong cloud environment")`] : []),
-      ...(c.desk ? [`stopped as it could not build desk release ${c.desk.slice(0, 12)} (it ends "${DESK_NOT_BUILT}")`] : [])];
+      ...(c.desk ? [`stopped as it could not build desk release ${c.desk.slice(0, 12)} (it ends "${DESK_NOT_BUILT}")`] : [])]; // cut-ok: a sha
     const stopped = causes.map((x, i) => `, ${i === causes.length - 1 ? 'or ' : ''}${x}`).join('');
     const flag = (why) => report.stalled.push(`${t.key}: cloud session ${where} possibly stuck (quiet${stopped}) — no PR, and ${why}. ` +
       `Open the session to see; to start it again: queue.mjs stop ${t.key} (records the session abandoned), then queue.mjs requeue ${t.key}`);
@@ -550,7 +550,7 @@ export function rewriteCloudCommits(ctx, t, head, base, author, strip) {
         // Recorded with the rules it enforced, so a later recovery of the branch (busyWorktree) never pushes
         // back commits that break them.
         q('set', t.key, `pass_rewrite=${JSON.stringify({ sha: r.head, branch: head, at: PASS_AT, base, author: { name: author.name, email: author.email }, strip: Boolean(strip) })}`);
-        return { did: `rewrote its ${r.n} commit(s) as ${author.name} <${author.email}> with the same tree (${head} ${old.out.slice(0, 9)} → ${r.head.slice(0, 9)})` };
+        return { did: `rewrote its ${r.n} commit(s) as ${author.name} <${author.email}> with the same tree (${head} ${old.out.slice(0, 9)} → ${r.head.slice(0, 9)})` }; // cut-ok: a sha
       }
       freeSlot(slot);
       if (!/stale info/.test(pushed.out)) return { park: `the pass's push of its rewritten commits to ${head} was refused (${lastLine(pushed.out)})` };

@@ -464,7 +464,7 @@ export function syncBase({ path, base, branch, push = true, dry = false, check =
   if (gone.error) return fail(gone.error);
   const { last, at } = gone;
   if (!gone.merged) {
-    return { ok: false, reason: 'missing', last, why: `${base} is missing on origin, and its last known head ${last.slice(0, 12)} is not in ${branch}, so it was not recreated: push that commit back to ${base} on origin, or end the batch` };
+    return { ok: false, reason: 'missing', last, why: `${base} is missing on origin, and its last known head ${last.slice(0, 12)} is not in ${branch}, so it was not recreated: push that commit back to ${base} on origin, or end the batch` }; // cut-ok: a sha
   }
   if (dry) return { ok: true, merged: 0, pushed: false, retried: false, dry: true, recreate: { last, at } };
   if (!push) return { ok: false, reason: 'permission', merged: 0, recreate: { last, at } };

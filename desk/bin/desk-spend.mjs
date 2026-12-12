@@ -150,7 +150,7 @@ export function ceilingCents(raw) {
   const [whole, frac = ''] = String(raw).trim().split('.');
   const unitsPerDollar = 100 * UNITS_PER_CENT;
   const places = String(unitsPerDollar).length - 1;
-  const u = Number(whole) * unitsPerDollar + Number(frac.slice(0, places).padEnd(places, '0'));
+  const u = Number(whole) * unitsPerDollar + Number(frac.slice(0, places).padEnd(places, '0')); // cut-ok: digits
   return { units: u, cents: u / UNITS_PER_CENT };
 }
 

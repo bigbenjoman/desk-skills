@@ -13,6 +13,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { join, dirname, relative, resolve, isAbsolute } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { gunzipSync } from 'node:zlib';
+import { cutText } from '../cut-text.mjs';
 import { keyPrefixesIn, keyMaterialIn, keyLineRegex, isSecret } from '../env-secrets.mjs';
 import { jsonlRows } from '../jsonl-rows.mjs';
 import { writeJsonAtomic } from '../dir-lock.mjs';
@@ -84,7 +85,7 @@ export function callLabel(name, input) {
   const path = raw === i.file_path || raw === i.path;
   const shown = path ? runs(raw.trim().split('/').map((p) => (!p || shownPart(p) ? p : '…'))).join('/')
     : runs(raw.trim().split(/\s+/).map(word)).join(' ');
-  return `${tool} \`${shown.length > SHOWN ? `${shown.slice(0, SHOWN)}…` : shown}\``;
+  return `${tool} \`${shown.length > SHOWN ? `${cutText(shown, SHOWN)}…` : shown}\``;
 }
 
 // When a log line was written, as it says, or null.
