@@ -2000,7 +2000,7 @@ NODE
   local why; why=$(printf '%s' "$r" | jq -r 'if .scope_why then "; the scope command could not exempt it: \(.scope_why)" else "" end' 2>/dev/null)
   # Only the next in order is updated, as a BEHIND PR is: each merge would make every other one stale again.
   if [ "$UPDATE_PERM" = yes ] && [ "$NEXT_PR" != "$1" ]; then
-    log "#$1 green at ${2:0:9}, but $BASE_BRANCH changed $files since its checks ran at $since, and it is not next in order (${NOT_NEXT:-#$NEXT_PR is first}) — not updated this loop"
+    log "#$1 green at ${2:0:9}, but $BASE_BRANCH changed $files since its checks ran at $since, and it is not next in order (${NOT_NEXT:-#$NEXT_PR is first}) — HELD, not updated this loop"
     return 1
   fi
   behind "$1" "$2" "$3" "re-check" "green at ${2:0:9}, but $BASE_BRANCH changed $files since its checks ran at $since$why" \

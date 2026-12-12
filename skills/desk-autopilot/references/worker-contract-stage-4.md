@@ -65,22 +65,23 @@ every worker, worktree, database and port with it. Never kill a server you did n
 
 **Before you push, run the pre-push checks and the tests related to your change, not the full
 suites.** CI runs the full suites on every push regardless. Pre-push checks are `desk-pr`'s
-"Before every push": `bash scripts/desk/pre-push.sh --head`, or if absent each `desk-env cmds pre-push-checks` item, locked, all passed. Which
-tests to run, `desk-env test-scope` decides from your branch's changes against the merge base with
+"Before every push": `bash scripts/desk/pre-push.sh --head`, or if absent each `desk-env cmds pre-push-checks` item, locked, all passed. `desk-env
+test-scope` picks the tests from your branch's changes since the merge base with
 `origin/<default>`, untracked files included:
 
 ```bash
-desk-env test-scope   # scope=related|full|none, reason=, changed=, then DIR<TAB>CMD<TAB>FILES per suite
+desk-env test-scope   # scope=related|full|full-ci|none, reason=, changed=, then DIR<TAB>CMD<TAB>FILES per suite
 ```
 
-Run each suite line it prints under the lock exactly as above, with its FILES (if any) after the cap:
-`with-lock.sh test --cwd <DIR> -- <CMD> --maxWorkers=<cap> <FILES>` for Vitest or Jest, `<CMD>` alone
-for anything else. `scope=related` runs §4 Related tests (`desk-env cmds related-test-cmd`) through the import graph, plus in full the
-§4 Unit tests of any directory holding a changed file that has fewer Related tests items than Unit
+Run each suite line it prints under the lock as above, with its FILES after the cap:
+`with-lock.sh test --cwd <DIR> -- <CMD> --maxWorkers=<cap> <FILES>` for Vitest or Jest, `<CMD> <FILES>`
+for anything else. `scope=related` runs §4 Related tests (`desk-env cmds related-test-cmd`), plus in full the
+§4 Unit tests of any directory holding a changed file with fewer Related tests items than Unit
 tests items; `scope=full` runs
-§4 Unit tests, because the change touches a lockfile, a root or test config, a shared workspace
-package, or deletes or renames a file (the `reason=` line says which), or §4 Related tests is `none`.
-Never narrow a `full` to the files you think matter, and say the scope and reason in the PR's Testing.
+§4 Unit tests: the change touches a lockfile, root or test config, a shared workspace
+package, or deletes or renames a file (`reason=` says which), or §4 Related tests is `none`;
+`full-ci` reaches most suites: run only the FILES it prints, CI the rest.
+Never narrow a `full`, and say the scope and reason in the PR's Testing.
 
 **Where your briefing has a `Baseline checks` section**, the batch base already has typecheck or
 lint errors, recorded by the orchestrator. Run `desk-env baseline typecheck` and `desk-env baseline

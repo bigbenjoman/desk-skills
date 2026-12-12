@@ -5472,6 +5472,9 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
       // Held, its record kept before the pass kept `failing`: the person's until the next pass rewrites it.
       'D-7': { ...draftPr(97, fails(['base tests / tests']), advisory(97, ['base tests / tests'])),
         base_red: { class: 'base red', head: 'h97', merge_base: 'm', checks: ['base tests / tests'], cleared: [], since: minsAgo(20), held: true } },
+      // Held, and red beside it on a §4 State check a person clears, which its undraft call records.
+      'D-10': { ...draftPr(100, fails(['base tests / tests', 'PR title']), { ...advisory(100, ['base tests / tests', 'PR title']), failing: fails(['base tests / tests', 'PR title']) }),
+        base_red: { class: 'base red', head: 'h100', merge_base: 'm', checks: ['base tests / tests'], cleared: [], since: minsAgo(20), held: true } },
       ...extra,
     } });
     workflows(word);
@@ -5485,6 +5488,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-1514 AC1 a held draft red on a check the hold does not name beside the base\'s is still listed, its own failure not hidden', red.some((i) => i.t.key === 'D-4'), true);
   t('DS-1514 AC1 a held draft whose other red checks are ones the gate leaves out (advisory, re-run green) is still held, not listed', red.some((i) => i.t.key === 'D-5'), false);
   t('DS-1514 AC1 a held draft whose checks call names no code-red check, or that has no failing record yet, is still listed', `${red.some((i) => i.t.key === 'D-6')} ${red.some((i) => i.t.key === 'D-7')}`, 'true true');
+  t('DS-1567 AC5 a held draft red beside it on a check a person clears is still listed', red.some((i) => i.t.key === 'D-10'), true);
   // A PR held on `security / tests`, whose job calls none of the base's own workflows: not the check the
   // merge driver holds the base on, so the base red item names it rather than leaving it to the driver.
   const sec = world('sec1514', 4516, true, { 'D-8': { state: 'done', lane: 'A', result: { pr: 98 },
@@ -5760,6 +5764,46 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
     N.needsCount(loadRepos(Date.now(), 'empty1482:E-1').find((r) => r.slug === 'acme__empty1482' && r.batch === 'E-1')).items.filter((i) => i.item.kind === 'ticketless').length, 1);
   t('DS-1482 and for the empty batch beside a standing record, counts nothing',
     N.needsCount(loadRepos(Date.now(), 'both1482:E-1').find((r) => r.slug === 'acme__both1482' && r.batch === 'E-1')).items.filter((i) => i.item.kind === 'ticketless').length, 0);
+  // E-1, with no tickets unless `e1` gives it some, records #12 into its own feature base, which no batch
+  // keeps: the driver's light loop merges it there, so it is no item. `e2` is a second batch's queue,
+  // `standingLock` the pid holding the standing batch's own lock.
+  const state1564 = (name, ...rest) => join(env.HOME, '.desk-autopilot', `acme__${name}`, ...rest);
+  const write1564 = (file, text) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); };
+  const world1564 = (name, port, { base = 'feat/e', lightBases = null, driver = false, standingLock = null, e1 = {}, e2 = null, standingPrs = [], archived = null } = {}) => {
+    if (lightBases) write1564(state1564(name, 'merge-driver', 'light-bases'), lightBases);
+    if (driver) write1564(state1564(name, 'merge-driver', 'repo.lock.d', 'pid'), `${process.pid}\n`);
+    if (standingLock) write1564(state1564(name, 'merge-driver.lock.d', 'pid'), `${standingLock}\n`);
+    if (archived) write1564(state1564(name, 'batches', archived, 'archive-driver-stopped.json'), '{"pid":1}');
+    const c = empty1482(name, port, granted1482, { supervised: true, tickets: {}, ...(base ? { base } : {}), ...e1 }, standingPrs, e2);
+    return `${c.items.filter((i) => i.kind === 'ticketless' && i.t.key === 'ticketless:12').length} ${c.moving.filter((m) => m.key === 'ticketless:12').length}`;
+  };
+  const T9 = { 'E-9': { state: 'triaged', lane: 'A' } };
+  t('DS-1564 AC1/AC2 a PR an empty batch records into its own feature base moves without you: a running driver\'s light loop merges it',
+    world1564('light1564', 7500, { driver: true }), '0 1');
+  t('DS-1564 AC1/AC2 and with no driver running, where its last sweep kept that base for the supervisor to start it',
+    world1564('lightbases1564', 7501, { lightBases: 'feat/d\nfeat/e' }), '0 1');
+  t('DS-1564 with no driver running and the base in no sweep\'s record, nothing merges it: listed',
+    world1564('nodriver1564', 7502, { lightBases: 'feat/d' }), '1 0');
+  t('DS-1564 the running driver\'s own pid in the standing batch\'s lock stops no light loop: moving',
+    world1564('pointed1564', 7511, { driver: true, standingLock: process.pid }), '0 1');
+  t('DS-1564 a session\'s own driver holding the standing batch\'s lock stops every light loop: listed',
+    world1564('session1564', 7512, { driver: true, lightBases: 'feat/e', standingLock: process.ppid }), '1 0');
+  t('DS-1564 a PR from the default branch into that base, which a light loop leaves alone, is listed',
+    world1564('fromhome1564', 7513, { driver: true, e1: { ticketless_prs: [{ ...rec, pr: 12, branch: 'main' }] } }), '1 0');
+  t('DS-1564 AC2 where another batch with tickets, not handed over, keeps that base, no light loop runs it: listed',
+    world1564('owned1564', 7503, { driver: true, e2: { supervised: false, base: 'feat/e', tickets: T9, ticketless_prs: [] } }), '1 0');
+  t('DS-1564 AC2 into a production branch, no light loop runs it: listed', world1564('prod1564', 7504, { driver: true, base: 'release' }), '1 0');
+  t('DS-1564 AC2 into the default branch, no light loop runs it: listed', world1564('main1564', 7505, { driver: true, base: null }), '1 0');
+  t('DS-1564 AC3 a batch with a ticket not handed over keeps its feature base and is not swept, so its PR is listed',
+    world1564('unhanded1564', 7506, { driver: true, e1: { supervised: false, tickets: T9 } }), '1 0');
+  t('DS-1564 AC4 a batch left to be archived into the default branch is not swept, so its PR is listed',
+    world1564('archiving1564', 7507, { driver: true, base: null, e1: { tickets: T9 }, archived: 'E-1' }), '1 0');
+  t('DS-1564 AC4 and on a feature base it keeps that base no longer, so the light loop merges it',
+    world1564('archivedlight1564', 7508, { driver: true, e1: { tickets: T9 }, archived: 'E-1' }), '0 1');
+  t('DS-1564 AC5 the standing batch not handed over and an empty batch both record a PR into main: listed, not moving',
+    world1564('standing1564', 7509, { driver: true, base: null, standingPrs: [{ ...rec, pr: 12 }] }), '1 0');
+  write1564(join(env.DESK_HOME, 'repos', 'acme__unread1564', 'batches', 'E-2', 'queue.json'), '{ not json');
+  t('DS-1564 a batch queue that cannot be read stops every light loop, so the PR is listed', world1564('unread1564', 7510, { driver: true }), '1 0');
   const need1121 = (name, port, r) => {
     put(name, { port, beat: 1, ...r, batch: { ticketless_prs: [{ ...rec, pr: 79 }] }, tickets: { 'P-1': { state: 'triaged', lane: 'A' } } });
     return N.collect({ word: name }).items.filter((i) => i.kind === 'ticketless').map((i) => i.need);
