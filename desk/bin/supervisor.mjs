@@ -161,6 +161,7 @@ import {
   tickLine,
   writeTick,
 } from './pr-status-batch.mjs';
+import { checkCond } from './clears-when.mjs';
 import { readCloseouts } from './closeout.mjs';
 import { admits } from './dependabot.mjs';
 import { postMergeDue } from './post-merge.mjs';
@@ -409,7 +410,7 @@ function holdOver(t) {
 }
 // The park timers of `q` that had come by `now`, each as `<ticket> <time>`, so a timer moved is another one.
 function timersOver(q, now) {
-  const due = ({ park }) => park?.clears_when?.kind === 'after' && Date.parse(park.clears_when.at) <= now;
+  const due = ({ park }) => park?.clears_when?.kind === 'after' && checkCond(park.clears_when, { now: () => now }).holds;
   return Object.values(q.tickets ?? {}).filter((t) => t.state === 'parked' && due(t)).map((t) => `${t.key} ${t.park.clears_when.at}`);
 }
 // The PRs a pass of `q` acts on: its tickets' open ones and its unmerged epic or promotion PR.
