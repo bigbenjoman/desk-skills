@@ -87,11 +87,11 @@ export function anyRunning(dir, prefix = '') {
   return names.some((f) => detachedRecord(dir, f.slice(0, -5))?.state === 'running');
 }
 
-// Whether any command recorded in dir ended at or after `since` (ms), so a pass begun then may not have
-// read its result.
-export function endedSince(dir, since) {
+// Whether any command recorded in dir started or ended at or after `since` (ms), so a pass begun then may
+// not have read its result.
+export function movedSince(dir, since) {
   let names = [];
-  try { names = readdirSync(dir).filter((f) => f.endsWith('.code')); } catch { return false; }
+  try { names = readdirSync(dir).filter((f) => f.endsWith('.json') || f.endsWith('.code')); } catch { return false; }
   return names.some((f) => { try { return statSync(join(dir, f)).mtimeMs >= since; } catch { return false; } });
 }
 

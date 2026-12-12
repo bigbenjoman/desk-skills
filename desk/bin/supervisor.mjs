@@ -398,6 +398,7 @@ function unchangedSig(q, outside) {
   for (const k of UNREAD_FIELDS) delete batch[k];
   return createHash('sha1').update(JSON.stringify([batch, tickets, outside])).digest('hex');
 }
+const isoOrNull = (ms) => (Number.isFinite(ms) ? new Date(ms).toISOString() : null);
 // Whether a held ticket's date has come or its condition is met, so the next pass releases it.
 function holdOver(t) {
   const day = dateHeld(t)?.until, cond = untilHeld(t)?.cond;
@@ -405,6 +406,10 @@ function holdOver(t) {
 }
 // The PRs a pass of `q` acts on: its tickets' open ones and its unmerged epic or promotion PR.
 const passPrs = (q) => [...new Set([...openTicketPrs([q]), ...(q.promotion?.pr && !q.promotion.merged_at ? [Number(q.promotion.pr)] : [])])];
+// The first time after `since` (ms) that queue `q` names anywhere (a park's timer, a throttled upload's
+// wait, a hold), in ms, or Infinity: work can fall due then with nothing written as it does.
+const ANY_TIME = /\d{4}-\d\d-\d\dT\d\d:\d\d(?::[\d.]+)?(?:Z|[+-]\d\d:\d\d)/gi;
+const nextTime = (q, since) => Math.min(Infinity, ...(JSON.stringify(q).match(ANY_TIME) ?? []).map((x) => Date.parse(x)).filter((at) => at > since));
 // What such a pass reads outside its queue: those PRs as this tick read them (a waiting tick reads
 // none itself, so as the round in progress did), the state of each blocker another batch holds, the
 // installed desk and the repo's config. Null where a PR was not read.
@@ -1170,7 +1175,7 @@ function batchInterval(intake) {
   // pass's sync reads the base worktree again and clears the item once it matches origin.
   const all = Object.values(q.tickets ?? {});
   const since = Date.now() - idleAt;
-  const recheck = (unchanged && (since >= IDLE_RECHECK_MS || s.settled?.length > 0)) || ((all.some(waitingOnRun) || all.some(bareHold)) && since >= RUN_RECHECK_MS)
+  const recheck = (unchanged && (since >= IDLE_RECHECK_MS || s.settled?.length > 0 || Date.now() >= (Date.parse(s.unchanged.next ?? '') || Infinity))) || ((all.some(waitingOnRun) || all.some(bareHold)) && since >= RUN_RECHECK_MS)
     || ((all.some((t) => (t.state === 'parked' && !isHeld(t)) || t.state === 'failed' || heldOutside(t)) || ticketlessHeld(q) || trackerDoneOwed(q)
       || q.base_sync_stuck?.base) && since >= IDLE_RECHECK_MS);
   // And a post-merge scan falling due while a merged PR is still watched, or a follow step that waits a
@@ -1198,7 +1203,7 @@ function batchInterval(intake) {
   if ((idle || unchanged) && !answeredNow && !closedOut && !recheck && !watchDue && !auditDone && !promotionDue && !slotDue) {
     intakeAlone();
     if (unchanged) {
-      log([`== ${stamp()} skipped as unchanged: nothing could start, no worker runs and nothing changed since the pass at ${s.unchanged.at}; a pass runs on a change, or by ${new Date(idleAt + IDLE_RECHECK_MS).toISOString()}`]);
+      log([`== ${stamp()} skipped as unchanged: nothing could start, no worker runs and nothing changed since the pass at ${s.unchanged.at}; a pass runs on a change, or by ${new Date(Math.min(idleAt + IDLE_RECHECK_MS, Date.parse(s.unchanged.next ?? '') || Infinity)).toISOString()}`]);
       // Its pass would have asked for the driver where PRs wait to merge and none runs.
       if (!driverHolder(state) && E.mergeGrant(q).by && (toMerge(q).length || ticketlessToMerge(q).length)) driverWanted = true;
     }
@@ -1607,7 +1612,7 @@ function runPass(state, q, s, log, stamp, intake = [], outside = null) {
   // something changes. Judged on what was read before the pass, so a change made while it ran still counts.
   const sig = unchangedSig(qAfter, outside);
   s.unchanged = sig && sent && !unshown.length && !['idle', 'error'].includes(v.status) && v.unfinished !== true && !s.decider && sig === unchangedSig(q, outside)
-    ? { sig, at: startedAt, slots: slotRows() } : null;
+    ? { sig, at: startedAt, slots: slotRows(), next: isoOrNull(Math.min(nextTime(q, Date.parse(startedAt)), nextTime(qAfter, Date.now()), Date.parse(v.next_at ?? '') || Infinity)) } : null;
   // Idle is recorded only once its notification is out: until then the next interval passes again.
   if (v.status === 'idle' && sent) {
     s.idle = fingerprint(qAfter);

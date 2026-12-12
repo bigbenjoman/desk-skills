@@ -217,7 +217,7 @@ import {
 import {
   anyRunning,
   buildRecord,
-  endedSince,
+  movedSince,
   pruneTrees,
 } from './check-build.mjs';
 import {
@@ -2767,6 +2767,8 @@ const READ_CHECKOUT = join(STATE, 'live-read-checkout');
 // §4 Check builds (check-build.mjs) run from READ_CHECKOUT too, each PR's head checked out for its
 // build under TREE_DIR/<n>, kept while the PR is open in the queue.
 const BUILD_DIR = join(STATE, 'check-builds');
+// One running as the pass began may die unrecorded while it runs, after its PR was read as waiting on it.
+const BUILD_WAS_ON = anyRunning(BUILD_DIR);
 const TREE_DIR = join(STATE, 'check-trees');
 // §0 Default branch, never DEFAULT_BRANCH, which a named batch sets to its base: workers' PRs merge
 // into a batch base unreviewed as one change, so its scripts are not the merged code a read may run.
@@ -10883,14 +10885,14 @@ if (late.length) {
   lines.push(`queue write:\n  ${late.join('\n  ')}`);
 }
 // Whether a job a pass collects is still out: a live read or host action, a check build, or a shadow
-// review running for this batch or queued on one of its PRs. Its end changes nothing in the queue.
+// review running for this batch or waiting to start on one of its PRs. Its end changes nothing in the queue.
 function jobsOut() {
   const rows = Object.values(queue().tickets);
   if (rows.some((t) => waitingOnRead(t) && !t.park?.claim?.session)) return true;
-  if (anyRunning(BUILD_DIR) || endedSince(BUILD_DIR, Date.parse(PASS_AT))) return true;
+  if (BUILD_WAS_ON || movedSince(BUILD_DIR, Date.parse(PASS_AT))) return true;
   if (REPO_SLUG == null) return false;
   const prs = new Set(rows.map((t) => Number(t.result?.pr)).filter(Boolean));
-  return shadowsRunning(REPO_SLUG, STATE) > 0 || Object.values(shadowItems(REPO_SLUG)).some((i) => i.state === 'queued' && !i.timed_out && prs.has(Number(i.pr)));
+  return shadowsRunning(REPO_SLUG, STATE) > 0 || Object.values(shadowItems(REPO_SLUG)).some((i) => ['queued', 'starting'].includes(i.state) && prs.has(Number(i.pr)));
 }
 const jobsLeft = (() => { try { return jobsOut(); } catch { return true; } })();
 // exitCode, not exit(): a long report to a pipe must flush before the process ends.
@@ -10899,6 +10901,9 @@ process.exitCode = verdict(late.length && status !== 'idle' ? 'show_person' : st
   on_park: onPark.map((t) => t.key),
   // Work only another pass finishes though nothing changes: the supervisor never skips that pass as unchanged.
   unfinished: SOFT.deferred.length > 0 || report.failed.length > 0 || gatePending || followPending || previewDbPending || rerunCooling || jobsLeft
-    || promisesPass([...lines, ...waiting]),
+    // Not the ticket table, whose questions and reasons are anyone's words.
+    || promisesPass([...lines.filter((_, i) => i !== tableAt), ...waiting]),
+  // The earliest time a failed ticket is retried at, which no queue field holds.
+  next_at: [...reconcileFailed.values()].map((f) => f.due).filter(Boolean).sort()[0] ?? null,
 });
 try { cycleReport?.delivered(); } catch { /* unrecorded: the claim lapses and the cycle is reported again */ }
