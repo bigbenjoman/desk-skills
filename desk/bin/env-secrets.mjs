@@ -258,11 +258,12 @@ function legacyLocked(text) {
   }
   return [...rest.matchAll(CIPHERTEXT)].some(([run]) => cutFiller(run).length >= CIPHER_LINE && !placeholder(run));
 }
-// Whether `b` starts with a whole key `label` names.
-function isKey(label, b) {
-  const size = derSize(b);
-  if (size) return size <= b.length && derKey(label, b.subarray(0, size));
-  return opensshSize(b) > 0 && opensshSize(b) <= b.length;
+// The whole key `label` names that `b` starts with, its bytes alone, or null where it starts with none.
+function keyAt(label, b) {
+  const size = derSize(b) || opensshSize(b);
+  if (!size || size > b.length) return null;
+  const key = b.subarray(0, size);
+  return opensshStart(b) || derKey(label, key) ? key : null;
 }
 // Whether a key's own lines are somewhere among `lines`, whatever else is there: a placeholder a diff swaps
 // for it, or anything a tool prints before or after a line. What a tool prints is never matched, as that list
@@ -283,8 +284,10 @@ const decoded = (s) => Buffer.from(s, 'base64');
 // does: with its version, an INTEGER, or a locked PKCS#8 key's algorithm, a SEQUENCE.
 const startsKey = (label, b) => opensshStart(b)
   || (derSize(b) >= KEY_MIN && b[derHeader(b)] === (label === LOCKED ? 0x30 : 0x02));
+// -> the key's bytes, or null.
 function keyAmong(label, lines) {
   const runs = lines.flatMap((l, line) => (l.match(BASE64) ?? []).map((run) => ({ run, line })));
+  let key = null;
   return runs.some(({ run }, i) => [...run.matchAll(KEY_START)].some(({ index }) => {
     if (!startsKey(label, decoded(run.slice(index, index + 24)))) return false; // cut-ok: base64 only
     const first = run.slice(index);
@@ -312,16 +315,20 @@ function keyAmong(label, lines) {
         if (rest.length < count) continue;
         const body = first + rest.slice(0, count).map((f) => f.text).join('');
         const lasts = left > 0 ? later.slice(count ? rest[count - 1].at + 1 : 0).map(({ run: r }) => cut(r, left)).filter(Boolean).slice(0, TRIES) : ['']; // cut-ok: cuts a list
-        if (lasts.some((last) => isKey(label, decoded(body + last)))) return true;
+        if (lasts.some((last) => (key = keyAt(label, decoded(body + last))))) return true;
       }
       return false;
     });
-  }));
+  })) ? key : null;
 }
-// Whether body lines `ls` hold a whole key `label` names: a PKCS#1 or SEC1 key's ciphertext under its two
-// passphrase headers, or a key among the lines (keyAmong), or one wrapped unevenly, as they print it (pemBytes).
-const wholeKey = (label, ls) => legacyLocked(ls.join('\n')) || keyAmong(label, ls)
-  || isKey(label, pemBytes(ls)) || isKey(label, pemBytes(ls, true));
+// The whole key `label` names that body lines `ls` hold, as base64: a key among the lines (keyAmong), or one
+// wrapped unevenly, as they print it (pemBytes); '' for a PKCS#1 or SEC1 key's ciphertext under its two
+// passphrase headers (legacyLocked), which states no size; null where they hold none.
+function wholeKey(label, ls) {
+  const key = keyAmong(label, ls) ?? keyAt(label, pemBytes(ls)) ?? keyAt(label, pemBytes(ls, true));
+  if (key) return key.toString('base64');
+  return legacyLocked(ls.join('\n')) ? '' : null;
+}
 // What colour and word-diff put inside a line, next to its base64: escape codes, and `[-old-]{+new+}`.
 const COLOUR = /(?:\x1b|\\+(?:u001b|x1b|e|033))\[[0-9;]*[A-Za-z]/gi;
 const WORD_DIFF = /\{\+|\+\}|\[-|-\]/g;
@@ -330,8 +337,9 @@ const pemLines = (body) => body.replace(/\\+(?:[nr]|u000[ad])/gi, '\n').split(/[
 // A character JSON may write escaped, once or more: `\/`, or `+` for a `+`.
 const WRITTEN = /\\+(?:\/|u00([2-7][0-9a-f]))/gi;
 const unwritten = (s) => s.replace(WRITTEN, (_, hex) => (hex ? String.fromCharCode(parseInt(hex, 16)) : '/'));
-// Each PEM private key free text holds whole: where its BEGIN line starts, where its body ends and the body,
-// up to its END line, the next PEM line or the text's end, less its colour and word-diff marks. Only a body
+// Each PEM private key free text holds whole: where its BEGIN line starts, where its body ends, the body,
+// up to its END line, the next PEM line or the text's end, less its colour and word-diff marks, and the key
+// itself (wholeKey), which a body with no END line is more than. Only a body
 // that holds a key counts (wholeKey), however each of its lines was printed: a placeholder, a stub, source
 // text after a quoted BEGIN line and a body cut short are no key.
 const PEM_BEGIN_ALL = new RegExp(PEM_PRIVATE.source, 'g');
@@ -343,7 +351,8 @@ function privateKeysIn(text) {
     const label = m[0].slice('-----BEGIN '.length, -'-----'.length);
     const body = text.slice(from, end).replace(COLOUR, '').replace(WORD_DIFF, ' ');
     const lines = pemLines(unwritten(body)).filter((l) => l.trim());
-    return wholeKey(label, lines) ? [{ start: m.index, end, body }] : [];
+    const key = wholeKey(label, lines);
+    return key === null ? [] : [{ start: m.index, end, body, key }];
   });
 }
 // Whether one of `keys` (privateKeysIn) is the private_key value of a service account: its type is in the
@@ -381,24 +390,48 @@ function keyWordsIn(text) {
 }
 // The key material alone in free text of any shape (a grep's, a diff's, a pipeline's output), for looking
 // for it in a repo: { material, vague }. Each key word less what the text joined to its end (an escaped
-// newline, a `:12`, a full stop); and each whole private key's base64 runs (privateKeysIn, so a body that is
-// no key gives none), each after its line's last `:` or `-` so a grep prefix's path is none, less a diff's
-// leading `+`, up to the first line with none, since a body printed with no END line runs on into whatever
-// was printed next. A run is looked for in pieces, cut where JSON wrote a `+` or `/` escaped (CUT), so each is
-// in the repo's copy whether that one is escaped or not; a piece under PIECE_MIN is in too much to tell a key
-// by. A generated key's run holds a digit and letters of both cases, so a body's other runs
-// (a path, an identifier) are left out where it has one. `vague` is those of `material` that only a body
-// with none gave: nothing says which of them are a key. Never shown, logged or kept.
+// newline, a `:12`, a full stop); and each whole private key's own text as it was printed (keyStretches), so
+// nothing printed before, beside or after it is: a grep's path, a diff's `+`, what the next command printed
+// where there is no END line. A passphrase-locked PKCS#1 or SEC1 key states no size, so for one its body's
+// base64 runs are taken instead, each after its line's last `:` or `-`, less a diff's leading `+`, up to
+// the first line with none; a generated key's run holds a digit and letters of both cases, so the body's other
+// runs (a path, an identifier) are left out where it has one. Either is looked for in pieces, cut where JSON
+// wrote a `+` or `/` escaped (CUT), so each is in the repo's copy whether that one is escaped or not; a piece
+// under PIECE_MIN is in too much to tell a key by. `vague` is those of `material` that only a locked body
+// with no generated run gave: nothing says which of them are a key. Never shown, logged or kept.
 const GENERATED = /^(?=.*\d)(?=.*[a-z])(?=.*[A-Z])/;
 const CUT = '\x01';
 const PIECE_MIN = 8;
 const BASE64_RUN = new RegExp(`[A-Za-z0-9+/${CUT}]{16,}={0,2}`, 'g');
 const cutWritten = (s) => s.replace(WRITTEN, (w) => (/[+/]/.test(unwritten(w)) ? CUT : ' '));
+// The stretches of printed `text` that are key `key`'s own (base64): in each run of base64, each stretch of
+// PIECE_MIN characters or more that the key holds, at its longest. One starts where the run's next PIECE_MIN
+// characters are the key's (`grams`), so the work is a lookup per character but on the key's own lines.
+function keyStretches(text, key) {
+  const grams = new Set();
+  for (let i = 0; i + PIECE_MIN <= key.length; i++) grams.add(key.slice(i, i + PIECE_MIN)); // cut-ok: base64 only
+  const out = [];
+  for (const run of text.split(/[^A-Za-z0-9+/=]+/)) {
+    if (run.length >= PIECE_MIN && key.includes(run)) { out.push(run); continue; }
+    for (let from = 0; from + PIECE_MIN <= run.length;) {
+      if (!grams.has(run.slice(from, from + PIECE_MIN))) { from++; continue; } // cut-ok: base64 only
+      let to = from + PIECE_MIN;
+      while (to < run.length && key.includes(run.slice(from, to + 1))) to++; // cut-ok: base64 only
+      out.push(run.slice(from, to)); // cut-ok: base64 only
+      from = to;
+    }
+  }
+  return out;
+}
 export function keyMaterialIn(text) {
   const raw = String(text ?? '').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
   const out = new Set(keyWordsIn(raw).map((w) => /^(?:https:\/\/)?[^\\:@]*/.exec(w)[0].replace(/[^A-Za-z0-9_=-]+$/, '')));
   const unsure = new Set();
-  for (const { body } of privateKeysIn(raw)) {
+  for (const { body, key } of privateKeysIn(raw)) {
+    if (key) {
+      for (const s of keyStretches(pemLines(cutWritten(body)).join('\n'), key)) out.add(s);
+      continue;
+    }
     const lines = pemLines(cutWritten(body)).map((l) => unprefixed(l).match(BASE64_RUN) ?? []);
     const from = lines.findIndex((l) => l.length);
     const to = lines.findIndex((l, i) => i > from && !l.length);

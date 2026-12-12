@@ -9,7 +9,7 @@ import { writeFileSync, appendFileSync, existsSync, readFileSync, mkdirSync } fr
 import { execFileSync } from 'node:child_process';
 import { randomInt } from 'node:crypto';
 import { join } from 'node:path';
-import { keyPrefixesIn } from '../desk/bin/env-secrets.mjs';
+import { keyPrefixesIn, keyMaterialIn } from '../desk/bin/env-secrets.mjs';
 import { scanSession, scanWorker, transcriptKeys, transcriptSources, callLabel, keyScanPath, keysOf, exposureLog, fileRead } from '../desk/bin/pass/key-scan.mjs';
 import { rsaKey, ecKey, edKey, pemOf, opensshPem } from './lib/private_keys.mjs';
 import { scratch } from './scratch.mjs';
@@ -740,6 +740,19 @@ t('DS-1589 AC2 a session that read tests/test_env_secrets.mjs raises no ask',
     t(`DS-1528 an Ed25519 key in no commit, each ${name}, is a leak beside a committed key with the same start, and that one printed so is committed`,
       [own, theirs].map((b) => bash('cat k.json', pem(b.replaceAll(char, written)))), [false, true]);
   }
+
+  // A key printed with no END line is looked for by its own text alone, never by what was printed after it:
+  // here a path whose escaped slashes make it one long run with a digit and letters of both cases.
+  const PATH = '\\/api\\/v1\\/WorkerHealth';
+  const [edPem, sshPem, edLeak] = [pemOf(edKey(), 'pkcs8'), opensshPem(), pemOf(edKey(), 'pkcs8')];
+  commit(main, 'tests/open.pem', `${edPem}\n${sshPem}\n`);
+  git(main, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  const open = (p) => p.split('\n-----END')[0];
+  t('DS-1528 a committed key printed with no END line, an escaped path after it on its last line or the next, is committed; a key in no commit printed so is a leak',
+    [`${open(edPem)} ${PATH}`, `${open(edPem)}\n${PATH}`, `${open(sshPem)}\n\n"url":"${PATH}"`, `${open(edLeak)}\n${PATH}`].map((p) => bash('cat k.json', p)),
+    [true, true, true, false]);
+  t('DS-1528 the lookup takes nothing printed after a key with no END line',
+    keyMaterialIn(`${open(edPem)}\n${PATH} ${'aLongerIdentifier1ThanSixteen'}`).material.some((m) => /Worker|Health|Identifier/.test(m)), false);
 
   // A key that leaked to the worker, which then committed it: no proof that it is the repo's own.
   process.env.GIT_COMMITTER_DATE = SINCE;
