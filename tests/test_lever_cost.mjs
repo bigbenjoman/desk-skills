@@ -56,11 +56,28 @@ for (const d of [join(T, 'q', 'batches', 'dropped'), join(dropped.state, 'worker
 writeFileSync(dropped.queue, JSON.stringify({ version: 1, tickets: {} }));
 writeFileSync(join(dropped.state, 'workers', 'LC-1.runs.jsonl'), `${JSON.stringify({ at: '2026-11-24T09:00:00.020Z', ticket: 'LC-1', session: 's-x', stage: '0' })}\n`);
 t('AC5 runs of a later admission since dropped make the cost unknown, never part of it', costOf(row('LC-1', rowsWith({ batches: [batches[0], dropped] }))), [null, false, 'cost_incomplete']);
-const movedQueue = join(T, 'q', 'moved.json');
-const q = JSON.parse(readFileSync(queue, 'utf8'));
-q.tickets['LC-1'].moved_from = { batch: 'dropped' };
-writeFileSync(movedQueue, JSON.stringify(q));
-t('AC1 the runs a ticket made in the batch it was moved from are its own', costOf(row('LC-1', rowsWith({ batches: [{ ...batches[0], queue: movedQueue }, dropped] }))), [67.75, true, null]);
+// The same queue with LC-1's entry changed.
+const queueWith = (name, over) => {
+  const file = join(T, 'q', `${name}.json`);
+  const q = JSON.parse(readFileSync(queue, 'utf8'));
+  Object.assign(q.tickets['LC-1'], over);
+  writeFileSync(file, JSON.stringify(q));
+  return file;
+};
+const movedCost = (name, at) => costOf(row('LC-1', rowsWith({ batches: [{ ...batches[0], queue: queueWith(name, { moved_from: { batch: 'dropped', at } }) }, dropped] })));
+t('AC1 the runs a ticket made in the batch it was moved from are its own', movedCost('moved', '2026-11-25T08:00:00.000Z'), [67.75, true, null]);
+t('AC5 runs made there after the move, of a later admission since dropped, make the cost unknown', movedCost('moved-before', '2026-11-22T08:00:00.000Z'), [null, false, 'cost_incomplete']);
+// LC-1's entry archived, and one batch that holds both its starts and a later admission's.
+const same = { name: null, state: join(T, 'same') };
+mkdirSync(join(same.state, 'workers'), { recursive: true });
+const firstStarts = readFileSync(join(state, 'workers', 'LC-1.runs.jsonl'), 'utf8');
+const laterStart = readFileSync(join(dropped.state, 'workers', 'LC-1.runs.jsonl'), 'utf8');
+const archivedCost = (starts, archived_at) => {
+  writeFileSync(join(same.state, 'workers', 'LC-1.runs.jsonl'), starts);
+  return costOf(row('LC-1', rowsWith({ batches: [{ ...same, queue: queueWith('archived', { archived_at }) }] })));
+};
+t('AC1 an archived ticket\'s runs, all started before it was archived, are its cost', archivedCost(firstStarts + laterStart, '2026-11-25T08:00:00.000Z'), [67.75, true, null]);
+t('AC5 a start after it was archived, of a later admission to the same batch since dropped, makes the cost unknown', archivedCost(firstStarts + laterStart, '2026-11-22T08:30:00.000Z'), [null, false, 'cost_incomplete']);
 t('the worker logs\' own sum stays beside it', [row('LC-1').log_cost, row('LC-1').log_cost_complete], [0, true]);
 
 // The use cache's reading of a run: its session's tokens, with no dollars field.

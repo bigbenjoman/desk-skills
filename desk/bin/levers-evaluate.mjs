@@ -1261,7 +1261,8 @@ function withHandEdits(rows, ticketOf, { slug, ghRepo, gh, search }) {
 // the ticket's cost null and incomplete. An admission's starts and lines are the ticket's from when it was
 // admitted until it was next admitted, whatever batch they name: a batch is moved, archived and its name
 // used again, and a ticket moves between batches, with its lines left as written. A start among them
-// recorded by a batch the ticket is not in, nor was moved from, is an admission since dropped from its
+// recorded by a batch the ticket is not in, nor was moved from, or by the batch it was moved from after
+// the move, or by any batch after its queue entry was archived, is an admission since dropped from its
 // queue, whose end nothing records: the cost is then not known. `ticketOf` gives a row's queue entry.
 export function withLedgerCost(rows, batches, ticketOf, { slug, entries = readUsageLog() }) {
   const lines = groupBy(entries.filter((l) => l.repo === slug), (l) => l.ticket);
@@ -1272,7 +1273,9 @@ export function withLedgerCost(rows, batches, ticketOf, { slug, entries = readUs
     const from = Date.parse(r.admitted_at ?? '');
     const until = Math.min(...admissions.get(r.key).map((x) => Date.parse(x.admitted_at ?? '')).filter((at) => at > from));
     const mine = (iso) => { const at = Date.parse(iso ?? ''); return !(at < from || at >= until); };
-    const ours = (b) => (b.name ?? null) === (r.batch ?? null) || (!!t?.moved_from && (b.archived ?? b.name ?? null) === (t.moved_from.batch ?? null));
+    const after = (iso, end) => Date.parse(iso ?? '') > Date.parse(end ?? '');
+    const movedWith = ({ batch: b, at }) => !!t?.moved_from && (b.archived ?? b.name ?? null) === (t.moved_from.batch ?? null) && !after(at, t.moved_from.at);
+    const ours = (s) => !after(s.at, t?.archived_at) && ((s.batch.name ?? null) === (r.batch ?? null) || movedWith(s));
     const recorded = (records.get(r.key) ?? []).filter((s) => mine(s.at));
     const starts = [
       ...recorded,
@@ -1280,7 +1283,7 @@ export function withLedgerCost(rows, batches, ticketOf, { slug, entries = readUs
       ...(t?.spawned_at ? [{ session: null, at: t.spawned_at }] : []),
     ].filter((s) => mine(s.at));
     const c = ticketRunCost((lines.get(r.key) ?? []).filter((l) => mine(l.started_at ?? l.ended_at)), { starts, runs: r.runs });
-    const whole = r.cost_complete === true && c.cost != null && recorded.every((s) => ours(s.batch));
+    const whole = r.cost_complete === true && c.cost != null && recorded.every(ours);
     return { ...r, log_cost: r.cost, log_cost_complete: r.cost_complete, cost: whole ? c.cost : null, cost_complete: whole, cost_by_stage: c.by_stage };
   });
 }
