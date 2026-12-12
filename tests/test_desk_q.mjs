@@ -413,7 +413,7 @@ t('a workers count that is not a whole number is refused', X.run('voicepa', 'wor
   t('DS-899 a recorded merge of an earlier PR is not this PR\'s: the merge log is read', mergeLine('MG-10'), 'Merge     #21 merged by merge-driver acme__merges at abcdef012345');
 }
 
-// ---- DS-1618: home counts every batch's workers, and names the test lock queue that holds ready tickets
+// ---- Home counts every batch's workers, and names the test lock queue that holds ready tickets
 {
   const running = (...ks) => Object.fromEntries(ks.map((k) => [k, { state: 'running', stage: '3/9' }]));
   const ready = (...ks) => Object.fromEntries(ks.map((k) => [k, { state: 'triaged', open_questions: 0 }]));

@@ -754,7 +754,7 @@ rmSync(gtmp, { recursive: true, force: true });
   t('a deep queue whose runs cannot be placed gives no room, and says so', `${q('b', null).room} ${q('b', null).line.includes('whose runs they are is unknown')}`, '0 true');
   t('below the hold, unplaced runs still give the hold less those waiting', q('b', null, 2).room, 4);
 }
-// DS-1618: the hold counts the workers waiting, not their queued runs. Three workers of repo a have ten
+// The hold counts the workers waiting, not their queued runs. Three workers of repo a have ten
 // runs waiting between them, one of which also holds a slot with an eleventh.
 {
   const { lockWaiters, lockWaitingWorkers, lockRunsByRepo, lockQueue } = await import('../desk/bin/suite-wait.mjs');

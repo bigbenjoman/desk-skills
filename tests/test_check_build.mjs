@@ -3,7 +3,7 @@
 import { mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, realpathSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
-import { startBuild, buildRecord, anyRunning, prepareTree, pruneTrees } from '../desk/bin/check-build.mjs';
+import { startBuild, buildRecord, anyRunning, endedSince, prepareTree, pruneTrees } from '../desk/bin/check-build.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -72,6 +72,7 @@ t('a kept PR\'s checkout stays, and so does one a build still runs in', `${faile
 t('a closed PR\'s checkout is removed', existsSync(join(dir, 'check-trees', '782')) || existsSync(join(dir, 'check-trees', '783')), false);
 await wait(786, slow);
 pruneTrees(join(dir, 'check-trees'), builds, () => false);
+t('a build that ended since a time is seen, one before it is not', `${endedSince(builds, Date.now() - 60000)} ${endedSince(builds, Date.now() + 60000)} ${endedSince(join(dir, 'none'), 0)}`, 'true false false');
 t('once its build ends, the closed PR\'s checkout goes too', `${existsSync(tree)} ${existsSync(join(dir, 'check-trees', '786'))}`, 'false false');
 
 // AC7: every place that describes a check build says where it runs and what it is given.

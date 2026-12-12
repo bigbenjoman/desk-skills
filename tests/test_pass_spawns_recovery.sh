@@ -179,7 +179,7 @@ touch "$T/ps.fail"; lq_pass; rm -f "$T/ps.fail"
 check "DS-662 AC5 with ps unreadable, a ticket starts as today and the pass says the lock queue was not read" \
   '[ "$(spawns_of LQ-6)" = 1 ] && echo "$out" | grep -q "test lock queue: not read (ps could not be read), so workers start as they would without it"'
 q set LQ-6 state=done session_id=null
-# DS-1618: one worker's five queued suites are one waiting worker, under the hold at 2, so a ticket starts;
+# One worker's five queued suites are one waiting worker, under the hold at 2, so a ticket starts;
 # a second worker waiting too brings it to the hold, and the next ticket is held on it.
 lq_ps(){ { printf ' 9101     1 /bin/bash /home/u/.claude/desk/bin/with-lock.sh test --cwd . -- bash tests/run.sh\n 9102  9101 bash tests/run.sh\n'
   for p in "$@"; do echo " $p     1 /bin/bash /home/u/.claude/desk/bin/with-lock.sh test --cwd . -- pnpm test"; done; } > "$T/ps.out"; }

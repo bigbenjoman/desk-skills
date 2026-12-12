@@ -97,9 +97,12 @@ batch and the log's tail. Each tick, for a batch handed over at Stage 4:
   GitHub whether a held ticket's outside blockers landed at most once in that interval, busy batch or
   idle;
 - once a pass found nothing that could start, with no worker running, and changed nothing, skips the
-  batch until something a pass reads changes (its queue, its PRs, a blocker in another batch, the
-  config, the installed desk), or 30 minutes pass. Its log says `skipped as unchanged`. What ends an
-  idle batch's rest ends this one's too.
+  batch until something a pass reads changes (its queue, its tickets' PRs and its epic or promotion PR,
+  comments on them included, a blocker in another batch, the config, the installed desk), a held
+  ticket's date or condition comes, or 30 minutes pass. A pass that left work to the next one (a read
+  that failed, a try waiting for a worker, a live read, check build or shadow review still out, a
+  rerun in its cooldown) is never followed by a skip. Its log says `skipped as unchanged`. What ends
+  an idle batch's rest ends this one's too.
 
 On macOS, while any of the repo's batches has a running worker, a handed-over batch is not yet idle,
 or the merge driver runs, each tick holds idle system sleep off with a timed `caffeinate -i` (the

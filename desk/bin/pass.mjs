@@ -217,6 +217,7 @@ import {
 import {
   anyRunning,
   buildRecord,
+  endedSince,
   pruneTrees,
 } from './check-build.mjs';
 import {
@@ -892,6 +893,7 @@ import {
   lockHeldLine,
   mergeGapLine,
   mergeGaps,
+  promisesPass,
   rebuiltLine,
   recordLine,
   unexplainedFinding,
@@ -8628,12 +8630,19 @@ const driverLines = (f) => { try { return readFileSync(join(DRIVER_DIR, f), 'utf
 // The driver's rerun record for PR n at head, as undraftCall and fixCall read it: the reruns tried per
 // check and those GitHub accepted, the runs the pass cancelled for a check stuck pending, and whether the
 // last rerun has had its cooldown.
+// `rerunCooling` notes one still in it, which ends by the clock alone.
+let rerunCooling = false;
 const driverReruns = (n, head) => ({
   reruns: (name) => driverLines(`reruns-${n}-${head}`).filter((l) => l === name).length,
   rerunsOk: (name) => driverLines(`reruns-ok-${n}-${head}`).filter((l) => l === name).length,
   cancels: (name) => driverLines(`cancels-${n}-${head}`).filter((l) => l === name).length,
-  cooledDown: Date.now() / 1000 - (Number(driverLines(`cooldown-${n}`)[0]) || 0) >= RERUN_COOLDOWN_S,
+  cooledDown: cooledDown(n),
 });
+function cooledDown(n) {
+  const over = Date.now() / 1000 - (Number(driverLines(`cooldown-${n}`)[0]) || 0) >= RERUN_COOLDOWN_S;
+  if (!over) rerunCooling = true;
+  return over;
+}
 // The files PR n changes at head (renames by both names), or null unread: read once per pass, and taken
 // from the merge driver's pr-files.json where it read them at this head (gate.mjs prFilesAt).
 const prFiles = (n, head) => cached(`pr-files:${n}:${head}`, () => {
@@ -10873,11 +10882,23 @@ if (late.length) {
   waiting.push(...late);
   lines.push(`queue write:\n  ${late.join('\n  ')}`);
 }
+// Whether a job a pass collects is still out: a live read or host action, a check build, or a shadow
+// review running for this batch or queued on one of its PRs. Its end changes nothing in the queue.
+function jobsOut() {
+  const rows = Object.values(queue().tickets);
+  if (rows.some((t) => waitingOnRead(t) && !t.park?.claim?.session)) return true;
+  if (anyRunning(BUILD_DIR) || endedSince(BUILD_DIR, Date.parse(PASS_AT))) return true;
+  if (REPO_SLUG == null) return false;
+  const prs = new Set(rows.map((t) => Number(t.result?.pr)).filter(Boolean));
+  return shadowsRunning(REPO_SLUG, STATE) > 0 || Object.values(shadowItems(REPO_SLUG)).some((i) => i.state === 'queued' && !i.timed_out && prs.has(Number(i.pr)));
+}
+const jobsLeft = (() => { try { return jobsOut(); } catch { return true; } })();
 // exitCode, not exit(): a long report to a pipe must flush before the process ends.
 process.exitCode = verdict(late.length && status !== 'idle' ? 'show_person' : status, lines.join('\n'), {
   waiting, parked, ...verdictPushes(push), release_due: releaseDue.filter((t) => !releasedNow.includes(t)).map((t) => t.key), stuck: stuck.map((t) => t.key),
   on_park: onPark.map((t) => t.key),
   // Work only another pass finishes though nothing changes: the supervisor never skips that pass as unchanged.
-  unfinished: SOFT.deferred.length > 0 || report.failed.length > 0,
+  unfinished: SOFT.deferred.length > 0 || report.failed.length > 0 || gatePending || followPending || previewDbPending || rerunCooling || jobsLeft
+    || promisesPass([...lines, ...waiting]),
 });
 try { cycleReport?.delivered(); } catch { /* unrecorded: the claim lapses and the cycle is reported again */ }

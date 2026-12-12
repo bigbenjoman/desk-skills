@@ -93,7 +93,7 @@
 // woken tick waits (supervisor.tick.wait), passing the batches that round has left overdue (sideRound);
 // any other ends at once, as the one waiting reads its exit too.
 //
-// Before the round's passes, each tick reads every open ticket PR of the round's batches in batched
+// Before the round's passes, each tick reads every open ticket, epic and promotion PR of the round's batches in batched
 // GraphQL queries (pr-status-batch.mjs) and names the file it keeps to the passes in DESK_PR_TICK, so a
 // pass reads those PRs' status from it rather than one `gh pr view` each.
 // After intake, each tick runs repo-templates.mjs check, which at most hourly records in the standing
@@ -139,7 +139,7 @@ import { effectiveMode } from './ask-gate.mjs';
 import { psRows } from './ps-rows.mjs';
 import { ghCallPath } from './gh-calls.mjs';
 import { startTimes } from './leases.mjs';
-import { readQueue, describeCrash, isHeld, bareHold, spinePark, batchConcurrency, IDLE_RECHECK_MS, RUN_RECHECK_MS, waitingOnRun } from './batch-state.mjs';
+import { readQueue, describeCrash, isHeld, localDay, bareHold, dateHeld, untilHeld, spinePark, batchConcurrency, IDLE_RECHECK_MS, RUN_RECHECK_MS, waitingOnRun } from './batch-state.mjs';
 import { readyToStart } from './pass/shared.mjs';
 import { batchPinned, runBatches, listBatches, alive, orchestratorHolder, supervisorHolder, sweptByTickets, ticketPrOpen } from './batches.mjs';
 import { blockersOf } from './queue-states.mjs';
@@ -179,7 +179,8 @@ import { supervisorLabel, launchdDomain, supervisorLoaded, backend, systemctl, p
 import { notify as show } from './notify.mjs';
 import { reclaimTick } from './vmmem-reclaim.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
-import { lastBeat, writeBeat, dueTick, loopFrom, PASS_LIMIT_ENV } from './borrow.mjs';
+import { lastBeat, writeBeat, dueTick, loopFrom, liveRunning, runningIn, PASS_LIMIT_ENV } from './borrow.mjs';
+import { untilMet } from './hold-until.mjs';
 import { findStalls, lastTick, noteTick, pushStalls } from './repo-stall.mjs';
 import { recordAsks } from './ask-ledger.mjs';
 import { raised, duePushes, markPushed } from './question-arms.mjs';
@@ -384,25 +385,32 @@ function fingerprint(q) {
 
 // What a pass of a batch with nothing to start reads, as one hash, or null where its next pass may not be
 // skipped as unchanged: a worker runs (a base conflict fix included), a ticket could start (one held only
-// on another batch's files included), or its base is red or cannot sync. The hash is of the queue, less what
+// on another batch's files, or on a time or condition now met, included), or its base is red or cannot sync. The hash is of the queue, less what
 // a pass that changes nothing rewrites (its own record, the version, every time), and `outside`
 // (outsideSig). A base that only moved is not a change: its sync waits for the recheck.
 const UNREAD_FIELDS = new Set(['pass', 'version', 'person_use']);
 const ISO_TIME = /^\d{4}-\d\d-\d\dT[\d:.]+Z$/;
 function unchangedSig(q, outside) {
   const rows = Object.values(q.tickets ?? {});
-  if (outside == null || rows.some((t) => t.state === 'running' || readyToStart(t)) || baseFixLive(q, null) !== false || q.base_red || q.base_sync_failing) return null;
+  if (outside == null || rows.some((t) => t.state === 'running' || readyToStart(t) || holdOver(t)) || baseFixLive(q, null) !== false || q.base_red || q.base_sync_failing) return null;
   const own = JSON.stringify(q, (k, v) => (typeof v === 'string' && ISO_TIME.test(v) ? 'T' : v));
   const { tickets, ...batch } = JSON.parse(own);
   for (const k of UNREAD_FIELDS) delete batch[k];
   return createHash('sha1').update(JSON.stringify([batch, tickets, outside])).digest('hex');
 }
-// What such a pass reads outside its queue: its open ticket PRs as this tick read them (a waiting tick reads
+// Whether a held ticket's date has come or its condition is met, so the next pass releases it.
+function holdOver(t) {
+  const day = dateHeld(t)?.until, cond = untilHeld(t)?.cond;
+  return Boolean(day && day <= localDay()) || Boolean(cond && untilMet(cond, { runningOf: (slug) => liveRunning(slug) }));
+}
+// The PRs a pass of `q` acts on: its tickets' open ones and its unmerged epic or promotion PR.
+const passPrs = (q) => [...new Set([...openTicketPrs([q]), ...(q.promotion?.pr && !q.promotion.merged_at ? [Number(q.promotion.pr)] : [])])];
+// What such a pass reads outside its queue: those PRs as this tick read them (a waiting tick reads
 // none itself, so as the round in progress did), the state of each blocker another batch holds, the
 // installed desk and the repo's config. Null where a PR was not read.
 function outsideSig(q) {
   try {
-    const prs = openTicketPrs([q]);
+    const prs = passPrs(q);
     const views = prs.length ? readTick(process.env[TICK_ENV] ?? repoFile(TICK_FILE), E.ghRepo()) : new Map();
     if (prs.some((n) => !views.has(n))) return null;
     const keys = new Set(Object.values(q.tickets ?? {}).filter((t) => t.state !== 'done').flatMap(blockersOf).filter((k) => !q.tickets[k]));
@@ -765,7 +773,7 @@ function passOrder(batches) {
   const starts = (b) => {
     try {
       const q = readQueue(b.queue), rows = Object.values(q.tickets ?? {});
-      return q.supervised === true && rows.some(readyToStart) && rows.filter((t) => t.state === 'running').length < batchConcurrency(q, limits).n;
+      return q.supervised === true && rows.some(readyToStart) && runningIn(q) < batchConcurrency(q, limits).n;
     } catch { return false; }
   };
   const first = new Set(batches.filter(starts));
@@ -847,7 +855,7 @@ function intervalRound(named) {
   return ran;
 }
 
-// Every open ticket PR of the round's batches, read in batched queries once for the round
+// Every open ticket, epic and promotion PR of the round's batches, read in batched queries once for the round
 // (pr-status-batch.mjs) and named to its passes in DESK_PR_TICK, so each pass reads them with no GitHub
 // read of its own. A round with no such PR, or whose read could not be kept, names none: its passes
 // read live. Its line goes to the standing batch's log.
@@ -855,7 +863,7 @@ function prStatusTick(batches) {
   delete process.env[TICK_ENV];
   try {
     const repo = E.ghRepo();
-    const numbers = openTicketPrs(batches.flatMap((b) => { try { return [readQueue(b.queue)]; } catch { return []; } }));
+    const numbers = [...new Set(batches.flatMap((b) => { try { return passPrs(readQueue(b.queue)); } catch { return []; } }))].sort((a, b) => a - b);
     if (!numbers.length) return;
     const read = readStatuses({ repo, numbers });
     const file = repoFile(TICK_FILE);
