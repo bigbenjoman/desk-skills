@@ -710,7 +710,7 @@ function* retry(t, s, ledger) {
     if (s.modes['reconcile-retry'] === 'on') r.refused = episode;
   }
   if (s.modes['reconcile-retry'] === 'on' && r.refused !== episode) {
-    yield { type: 'failed', key: t.key, cause: 'timer', line: `${t.key}: FAILED (${why}) — reconcile requeues it at ${r.due}, or sooner on changed evidence` };
+    yield { type: 'failed', key: t.key, cause: 'timer', due: r.due, line: `${t.key}: FAILED (${why}) — reconcile requeues it at ${r.due}, or sooner on changed evidence` };
   }
 }
 

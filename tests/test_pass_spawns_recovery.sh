@@ -125,8 +125,8 @@ q add LQ-2; q set LQ-2 state=triaged lane=A branch=fix/LQ-2 "worktree=$T/wt/LQ-2
 q add LQ-3; q set LQ-3 state=triaged lane=A branch=fix/LQ-3 "worktree=$T/wt/LQ-3" handoff=pending handoff_stage=4b; hfile LQ-3 4b "typecheck: pass"
 lq_pass
 check "DS-662 AC1 with the queue at slots x factor, a ticket ready to start gets no worker, and the report names the depth" \
-  '[ "$(spawns_of LQ-1)" = 0 ] && [ "$(field LQ-1 state)" = "\"triaged\"" ] && echo "$out" | grep -qF "test lock queue: 2 run(s) waiting on its 1 slot(s), at or over the hold at 1 x 2 = 2; runs by repo: widgets 2, other 1; this repo'"'"'s share ceil(2 / 2) = 1, 2 its own; held by $T/repo: /bin/bash /home/u/.claude/desk/bin/with-lock.sh test --cwd . -- bash tests/run.…, held 0m: holding new workers and resumes into Stage 4 (" && echo "$out" | grep -q "Stage 4 (.*LQ-1"'
-check "DS-662 AC1 the pass record names the lock queue as what held its spawns" 'node -e "const p = JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")).pass; process.exit(/^test lock queue: 2 run.*\(LQ-2, LQ-3, LQ-1\)/.test(p?.held ?? \"\") ? 0 : 1)" "$DESK_QUEUE"'
+  '[ "$(spawns_of LQ-1)" = 0 ] && [ "$(field LQ-1 state)" = "\"triaged\"" ] && echo "$out" | grep -qF "test lock queue: 2 worker(s) waiting on its 1 slot(s), at or over the hold at 1 x 2 = 2; workers by repo: widgets 2, other 1; this repo'"'"'s share ceil(2 / 2) = 1, 2 its own; held by $T/repo: /bin/bash /home/u/.claude/desk/bin/with-lock.sh test --cwd . -- bash tests/run.…, held 0m: holding new workers and resumes into Stage 4 (" && echo "$out" | grep -q "Stage 4 (.*LQ-1"'
+check "DS-662 AC1 the pass record names the lock queue as what held its spawns" 'node -e "const p = JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")).pass; process.exit(/^test lock queue: 2 worker.*\(LQ-2, LQ-3, LQ-1\)/.test(p?.held ?? \"\") ? 0 : 1)" "$DESK_QUEUE"'
 check "DS-662 AC2 a killed worker last at Stage 4 and a handoff to 4b are held, still queued, and named" \
   '[ "$(spawns_of LQ-2)" = 0 ] && [ "$(field LQ-2 resume)" = "\"pending\"" ] && [ "$(spawns_of LQ-3)" = 0 ] && [ "$(field LQ-3 handoff)" = "\"pending\"" ] && echo "$out" | grep -q "holding new workers and resumes into Stage 4 (LQ-2, LQ-3, LQ-1)"'
 q add LQ-4; q set LQ-4 state=triaged lane=A branch=fix/LQ-4 "worktree=$T/wt/LQ-4" session_id=sess-lq4 stage=3/9 resume=pending resume_why=x
@@ -179,6 +179,24 @@ touch "$T/ps.fail"; lq_pass; rm -f "$T/ps.fail"
 check "DS-662 AC5 with ps unreadable, a ticket starts as today and the pass says the lock queue was not read" \
   '[ "$(spawns_of LQ-6)" = 1 ] && echo "$out" | grep -q "test lock queue: not read (ps could not be read), so workers start as they would without it"'
 q set LQ-6 state=done session_id=null
+# One worker's five queued suites are one waiting worker, under the hold at 2, so a ticket starts;
+# a second worker waiting too brings it to the hold, and the next ticket is held on it.
+lq_ps(){ { printf ' 9101     1 /bin/bash /home/u/.claude/desk/bin/with-lock.sh test --cwd . -- bash tests/run.sh\n 9102  9101 bash tests/run.sh\n'
+  for p in "$@"; do echo " $p     1 /bin/bash /home/u/.claude/desk/bin/with-lock.sh test --cwd . -- pnpm test"; done; } > "$T/ps.out"; }
+{ printf 'p9101\ncbash\nfcwd\nn/other/repo\n'; for p in 9401 9402 9403 9404 9405; do printf 'p%s\ncbash\nfcwd\nn%s/wt/LQ-2\n' "$p" "$T"; done
+  printf 'p9501\ncbash\nfcwd\nn%s/wt/LQ-3/apps\n' "$T"; } > "$T/lsof.out"
+lq_ps 9401 9402 9403 9404 9405
+q add LQ-20; q set LQ-20 state=triaged lane=A branch=fix/LQ-20
+lq_pass
+check "DS-1618 AC4 five runs of one worker waiting do not hold a ready ticket" '[ "$(spawns_of LQ-20)" = 1 ]'
+q set LQ-20 state=done session_id=null
+lq_ps 9401 9402 9403 9404 9405 9501
+q add LQ-21; q set LQ-21 state=triaged lane=A branch=fix/LQ-21
+lq_pass
+check "DS-1618 AC5 at the hold in waiting workers, the ticket is held and the pass names the queue" \
+  '[ "$(spawns_of LQ-21)" = 0 ] && echo "$out" | grep -qF "test lock queue: 2 worker(s), with 6 run(s), waiting on its 1 slot(s), at or over the hold at 1 x 2 = 2; workers by repo: widgets 2, other 1"'
+check "DS-1618 AC7 and its metrics line says a run was waiting on it" 'tail -1 "$T/state-rr/passes.jsonl" | grep -q "\"test_lock\":\[\"LQ-21\"\],\"test_lock_waiting\":true"'
+q set LQ-21 state=done session_id=null
 # A deep queue shared by three repos: another configured repo (api) holds the lock and has 3 waiters,
 # 3 more wait outside any configured repo, and this repo has none. A hold at 1 x 6 = 6 gives each of the
 # three a share of ceil(6 / 3) = 2, so of three ready tickets here exactly two start.
@@ -201,7 +219,7 @@ out=$(AUTOPILOT_LOCK_QUEUE=on DESK_LOCK_DIR="$T/locks-lq" DESK_CONFIG="$T/config
 check "DoD1 with the queue deep and three repos on it, this repo with no run starts its share of 2 of 3 ready tickets" \
   '[ $(( $(spawns_of LQ-10) + $(spawns_of LQ-11) + $(spawns_of LQ-12) )) = 2 ]'
 check "DoD4 the held note names the runs of each active repo, and this repo share, and the third ticket" \
-  'echo "$out" | grep -q "Stage 4 (LQ-1[012]), past the 2" && echo "$out" | grep -qF "6 run(s) waiting on its 1 slot(s), at or over the hold at 1 x 6 = 6; runs by repo: api 4, other 3; this repo'"'"'s share ceil(6 / 3) = 2, 0 its own" && echo "$out" | grep -qF "past the 2 this pass had room for"'
+  'echo "$out" | grep -q "Stage 4 (LQ-1[012]), past the 2" && echo "$out" | grep -qF "6 worker(s) waiting on its 1 slot(s), at or over the hold at 1 x 6 = 6; workers by repo: api 4, other 3; this repo'"'"'s share ceil(6 / 3) = 2, 0 its own" && echo "$out" | grep -qF "past the 2 this pass had room for"'
 check "#1544 AC2 with this repo waiting on no lock and free slots, every fresh start begins and only the suite-bound handoff past the room is held" \
   '[ "$(spawns_of LQ-16)" = 1 ] && [ "$(spawns_of LQ-17)" = 1 ] && ! echo "$out" | grep -q "Stage 4 (.*LQ-1[67]"'
 for k in LQ-10 LQ-11 LQ-12 LQ-16 LQ-17; do q set "$k" state=done session_id=null; done
@@ -212,7 +230,7 @@ printf '## 2. Paths\n\n| Field | Value |\n|---|---|\n| Primary repo root | `/els
 for k in LQ-13 LQ-14 LQ-15; do git -C "$T/repo" worktree add -q -b "fix/$k" "$T/wt/$k"; q add "$k"; q set "$k" state=triaged lane=A "branch=fix/$k" "worktree=$T/wt/$k" handoff=pending handoff_stage=4b; hfile "$k" 4b "typecheck: pass"; done
 out=$(AUTOPILOT_LOCK_QUEUE=on DESK_LOCK_DIR="$T/locks-lq" DESK_CONFIG="$T/config-lq.md" DESK_CONFIG_ROOT="$T/cfg-lq" DESK_MACHINE="$T/machine-lq.md" node "$B/pass.mjs" 2>&1)
 check "DS-958 two repos named api under different owners keep separate counts, named owner/name" \
-  'echo "$out" | grep -qF "runs by repo: acme/api 4, beta/api 3; this repo'"'"'s share ceil(6 / 3) = 2, 0 its own" && [ $(( $(spawns_of LQ-13) + $(spawns_of LQ-14) + $(spawns_of LQ-15) )) = 2 ]'
+  'echo "$out" | grep -qF "workers by repo: acme/api 4, beta/api 3; this repo'"'"'s share ceil(6 / 3) = 2, 0 its own" && [ $(( $(spawns_of LQ-13) + $(spawns_of LQ-14) + $(spawns_of LQ-15) )) = 2 ]'
 for k in LQ-13 LQ-14 LQ-15; do q set "$k" state=done session_id=null; done
 # A light repo whose light queue is deep (one run holds its 1 slot, two wait) and whose test
 # lock is idle starts a new ticket, which begins at triage, and holds a resume into Stage 4.
@@ -236,7 +254,7 @@ out=$(AUTOPILOT_LOCK_QUEUE=on DESK_LOCK_DIR="$T/locks-ll" DESK_CONFIG="$T/config
 check "DS-1555 AC1 with only the light queue full, the sync try of the PR next to merge starts as a new ticket does, and another sync try is held" \
   '[ "$(spawns_of LL-3)" = 1 ] && [ "$(spawns_of LL-4)" = 0 ]'
 check "#1458 AC2 with only the light queue full, a new ticket starts and a resume into Stage 4 is held, naming the light lock queue" \
-  '[ "$(spawns_of LL-1)" = 1 ] && [ "$(spawns_of LL-2)" = 0 ] && [ "$(field LL-2 resume)" = "\"pending\"" ] && echo "$out" | grep -qF "light lock queue: 2 run(s) waiting on its 1 slot(s), at or over the hold at 1 x 2 = 2" && echo "$out" | grep -q "Stage 4 (LL-4, LL-2)"'
+  '[ "$(spawns_of LL-1)" = 1 ] && [ "$(spawns_of LL-2)" = 0 ] && [ "$(field LL-2 resume)" = "\"pending\"" ] && echo "$out" | grep -qF "light lock queue: 2 worker(s) waiting on its 1 slot(s), at or over the hold at 1 x 2 = 2" && echo "$out" | grep -q "Stage 4 (LL-4, LL-2)"'
 for k in LL-1 LL-2 LL-3 LL-4; do q set "$k" state=done session_id=null; done
 # issue-1587: while the person uses this computer (processes not desk's over the machine profile's
 # baseline by its threshold), the local cap is person-use-floor; the cap comes back once their use has
