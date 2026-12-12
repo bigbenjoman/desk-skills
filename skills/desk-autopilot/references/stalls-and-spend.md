@@ -53,6 +53,14 @@ day's weekly rise that local use does not explain (the outside or cloud share) a
 standardised to the whole record's mix of ticket sizes (`quota-per-ticket.mjs`). Only the local
 Levers writers render it, so it is never in a page shared beyond this computer.
 
+**Quota and cash are kept apart, per subscription** (`quota-snapshot.mjs`). Once a UTC day the
+supervisor records each Claude, Codex and OpenCode Go subscription's use of each window, with the
+reading's own time; a failed reading is recorded with its reason and no number.
+`node ~/.claude/desk/bin/quota-snapshot.mjs report` prints each one's share of its 7-day limit used per
+day for the last seven days, then its fee and overage per month. The cash comes only from
+`~/.config/desk/billing.md`, filled in by hand (`/desk-setup costs`), and a month with no entry prints
+`unknown`, whatever the Fees table says.
+
 **A batch with work ready and nothing moving gets a named diagnosis** (`stall-sentinel.mjs`, config
 §3b "Stall sentinel" and "Stall hours"). Once every pass for "Stall hours" (unset: 3) has had ready
 work and no spawn or merge, the pass logs one diagnosis in `stall-sentinel.jsonl`: each held ticket's
