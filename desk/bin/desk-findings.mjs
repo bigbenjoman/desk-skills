@@ -303,7 +303,7 @@ export function jiraFor(E, home, { approved = false, dir = null, run = spawnRun 
   const tracker = cfg('tracker').toLowerCase(), project = cfg('jira-project');
   if (!/^jira\b/.test(tracker) || !/^[A-Z][A-Z0-9_]*$/.test(project)) return null;
   // desk-jira from a client repo: nothing of this repo's or batch's in its environment (desk-env childRepoEnv).
-  const env = here ? process.env : E.childRepoEnv(dir);
+  const env = here ? process.env : { ...E.childRepoEnv(dir), DESK_SLUG: slug };
   const at = here ? {} : { cwd: dir };
   const jiraRun = (args) => said(run('desk-jira', args, { env, ...at, timeout: 60_000 }));
   const refusal = (id) => {
