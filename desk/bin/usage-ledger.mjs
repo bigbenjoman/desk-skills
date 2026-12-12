@@ -427,18 +427,38 @@ export function holdsStart(l, s) {
 // runFacts read that as unknown holds 0.
 const runUsd = (l) => (Number.isFinite(l.usd) && !(l.runner === 'codex' && l.usd === 0) ? l.usd + (l.preflight_usd ?? 0) : null);
 
+// Each run's reading among ledger entries `entries`, by run: its latest line, whose place the use cache's
+// reading of it (tokens with no `usd` field) never takes.
+function latestRuns(entries) {
+  const byRun = new Map();
+  for (const l of entries) if ('usd' in l || !byRun.has(l.run)) byRun.set(l.run, l);
+  return byRun;
+}
+
+// Whether ticket `key`'s runs in `entries` hold the dollars, and the preflights' dollars, that its worker
+// logs in batch state folders `stateDirs` give now. A log can grow after its line is written (a resume in
+// it, a refused start's preflight), and the line is written again only as that batch's pass ends
+// (recordSessions), so a reader before then finds the old figure. A run whose log is gone stands on its
+// line; a log that cannot be read is no match.
+export function matchesLogs(entries, stateDirs, key) {
+  const byRun = latestRuns(entries);
+  return stateDirs.flatMap((dir) => workerLogs(dir, key)).every((file) => {
+    let f;
+    try { f = runFacts(readLogFile(file)); } catch { return false; }
+    const l = byRun.get(runId(f, file));
+    return !l || ((l.usd ?? null) === f.usd && (l.preflight_usd ?? 0) === f.preflight_usd);
+  });
+}
+
 // What a ticket cost, from every reading `entries` of its runs, oldest first: each run identity once,
-// whatever number of readings name it, its dollars and its preflights'. A run's latest line stands, and the
-// use cache's reading of it, tokens with no `usd` field, never takes a line's place. `starts` are the
+// whatever number of readings name it (latestRuns), its dollars and its preflights'. `starts` are the
 // starts expected among them ({ session, at }), and `runs` how many runs its worker logs hold. A run with
 // no dollars recorded, or one expected with no line, leaves the cost null, never the sum of the rest.
 // `by_stage` is each stage the runs started at (a fresh session's stage, `resume`, or `task` for a fix try)
 // in the order first reached, its dollars null where a run of it has none.
 //   -> { cost, by_stage: [{ stage, runs, usd }] }
 export function ticketRunCost(entries, { starts = [], runs = 0 } = {}) {
-  const byRun = new Map();
-  for (const l of entries) if ('usd' in l || !byRun.has(l.run)) byRun.set(l.run, l);
-  const held = [...byRun.values()].sort((a, b) => String(a.started_at ?? '').localeCompare(String(b.started_at ?? '')));
+  const held = [...latestRuns(entries).values()].sort((a, b) => String(a.started_at ?? '').localeCompare(String(b.started_at ?? '')));
   const absent = runs > held.length || starts.some((s) => !held.some((l) => holdsStart(l, s)));
   const stages = new Map();
   let cost = absent ? null : 0;

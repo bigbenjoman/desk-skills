@@ -72,7 +72,7 @@ import { ARMS as SEATS_ARMS, pickSeats, shadowSampled } from './rereview-seats.m
 import { postMergePath, readPostMerge, SCAN_EVERY_MS } from './post-merge.mjs';
 import { parkedHours, liveOf, batchIdentity } from './stuck-time.mjs';
 import { perTicket, allBatches, failedRuns, spawnRecords, ticketHours, timeMissing } from './phase0-report.mjs';
-import { holdsStart, readUsageLog, ticketRunCost } from './usage-ledger.mjs';
+import { holdsStart, matchesLogs, readUsageLog, ticketRunCost } from './usage-ledger.mjs';
 import { everyTicket } from './queue-store.mjs';
 import { handRewritten } from './hand-edits.mjs';
 import { jiraTarget } from './digest.mjs';
@@ -1461,7 +1461,9 @@ const FIRST_START_MS = 5 * 60_000;
 // after the entry was archived, or holds none of the admission's own starts: a discarded batch's start
 // records go with it (batch.mjs discard) while its lines stay. Nor for a ticket moved between batches
 // whose first spawn has no start record left: the batch it ran in was discarded, so whether each run
-// made there has its line cannot be told. `ticketOf` gives a row's queue entry.
+// made there has its line cannot be told. Nor where a run's worker log now gives other dollars than its
+// line (matchesLogs): the pass that writes the line again may be this one, which evaluates first.
+// `ticketOf` gives a row's queue entry.
 export function withLedgerCost(rows, batches, ticketOf, { slug, entries = readUsageLog() }) {
   const lines = groupBy(entries.filter((l) => l.repo === slug), (l) => l.ticket);
   const records = groupBy(batches.flatMap((b) => spawnRecords(b.state).map((s) => ({ ticket: s.ticket, session: s.session, at: s.at, batch: b }))), (s) => s.ticket);
@@ -1487,7 +1489,8 @@ export function withLedgerCost(rows, batches, ticketOf, { slug, entries = readUs
     const ownLine = (l) => !after(startOf(l), t?.archived_at) && own.some((s) => holdsStart(l, s));
     const firstKept = !t?.moved_from || !t.spawned_at || recorded.some((s) => ours(s) && Date.parse(s.at) <= Date.parse(t.spawned_at) + FIRST_START_MS);
     const c = ticketRunCost(held, { starts, runs: r.runs });
-    const whole = r.cost_complete === true && c.cost != null && firstKept && recorded.every(ours) && held.every(ownLine);
+    const whole = r.cost_complete === true && c.cost != null && firstKept && recorded.every(ours) && held.every(ownLine)
+      && matchesLogs(held, batches.map((b) => b.state), r.key);
     return { ...r, log_cost: r.cost, log_cost_complete: r.cost_complete, cost: whole ? c.cost : null, cost_complete: whole, cost_by_stage: c.by_stage };
   });
 }

@@ -6,7 +6,7 @@
 // (beside an earlier admission's run, a later one's and another repo's); LC-2 one run read twice; LC-3 two
 // resumed runs of one session; LC-4 a start with no line; LC-5 a run with no cost; LC-6 a resume its run's
 // line ended before; LC-7 a ticket its queue says started, with no record and no line.
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { scratch } from './scratch.mjs';
 
@@ -129,6 +129,22 @@ const startLine = { type: 'desk_spawn', session: 's', at: '2026-11-20T09:00:00.0
 const total = (n) => ({ type: 'result', session_id: 's', total_cost_usd: n });
 const logUsd = (...events) => runFacts(events.map((e) => `${JSON.stringify(e)}\n`).join('')).usd;
 t('AC5 a resume in the same log that left no result event makes the run\'s cost unknown, until one that does', [logUsd(startLine, total(2)), logUsd(startLine, total(2), startLine), logUsd(startLine, total(2), startLine, total(5))], [2, null, 5]);
+// LC-2's run in its worker log, which the ledger's line (3 dollars, no preflight) is checked against. The
+// evaluation can run before the pass that added to the log has written the line again.
+const runStart = { type: 'desk_spawn', session: 's-2', at: '2026-11-20T09:00:00.000Z' };
+const ranFor = (usd) => ({ type: 'result', session_id: 's-2', total_cost_usd: usd });
+const refused = { type: 'desk_preflight', total_cost_usd: 0.25, num_turns: 1, at: '2026-11-21T09:00:00.000Z' };
+mkdirSync(join(state, 'logs'), { recursive: true });
+const loggedCost = (events, lines = entries) => {
+  writeFileSync(join(state, 'logs', 'LC-2.log'), events.map((e) => `${JSON.stringify(e)}\n`).join(''));
+  const got = costOf(row('LC-2', rowsWith({ entries: lines })));
+  rmSync(join(state, 'logs', 'LC-2.log'));
+  return got;
+};
+t('AC1 a run whose log still gives its line\'s dollars keeps its known cost', loggedCost([runStart, ranFor(3)]), [3, true, null]);
+t('AC5 a preflight in an ended run\'s log that its line does not hold yet makes the cost unknown', loggedCost([runStart, ranFor(3), refused]), [null, false, 'cost_incomplete']);
+t('AC1 once the line is written again the cost holds that preflight', loggedCost([runStart, ranFor(3), refused], [...entries, { ...ledgerRun, preflight_usd: 0.25 }]), [3.25, true, null]);
+t('AC5 so do dollars a resume in the same log added since the line', loggedCost([runStart, ranFor(3), ranFor(4)]), [null, false, 'cost_incomplete']);
 t('AC5 a run\'s latest line stands, so one written again as unknown is unknown', ticketRunCost([ledgerRun, { ...ledgerRun, usd: null }]).cost, null);
 t('AC5 a Codex run\'s zero, written before its missing cost was read as unknown, is unknown', [ticketRunCost([{ ...ledgerRun, runner: 'codex', usd: 0 }]).cost, ticketRunCost([{ ...ledgerRun, runner: 'claude', usd: 0 }]).cost], [null, 0]);
 
