@@ -67,6 +67,24 @@ const queueWith = (name, over) => {
 const movedCost = (name, at) => costOf(row('LC-1', rowsWith({ batches: [{ ...batches[0], queue: queueWith(name, { moved_from: { batch: 'dropped', at } }) }, dropped] })));
 t('AC1 the runs a ticket made in the batch it was moved from are its own', movedCost('moved', '2026-11-25T08:00:00.000Z'), [67.75, true, null]);
 t('AC5 runs made there after the move, of a later admission since dropped, make the cost unknown', movedCost('moved-before', '2026-11-22T08:00:00.000Z'), [null, false, 'cost_incomplete']);
+// LC-1's PR retargeted to batch `target`, where its fix try s-1c ran, its earlier runs made in batch
+// `source`. Both batches' start records, and `source` discarded, with its records, its queue and its logs.
+const startsOf = (key, keep) => readFileSync(join(FIX, 'starts.jsonl'), 'utf8').split('\n').filter((l) => l && JSON.parse(l).ticket === key && keep(JSON.parse(l))).map((l) => `${l}\n`).join('');
+const batchOf = (name, starts, file) => {
+  const dir = join(T, name);
+  mkdirSync(join(dir, 'workers'), { recursive: true });
+  writeFileSync(join(dir, 'workers', 'LC-1.runs.jsonl'), starts);
+  return { name, state: dir, queue: file };
+};
+const retargeted = { moved_from: { batch: 'source', at: '2026-11-21T08:00:00.000Z' }, session_id: 's-1c' };
+const target = batchOf('target', startsOf('LC-1', (s) => s.session === 's-1c'), queueWith('target', retargeted));
+const source = batchOf('source', startsOf('LC-1', (s) => s.session !== 's-1c'), dropped.queue);
+const ofLC1 = (...sessions) => entries.filter((l) => l.ticket === 'LC-1' && sessions.includes(l.session));
+const retargetCost = (lines, ...bs) => costOf(row('LC-1', rowsWith({ entries: lines, batches: bs })));
+t('AC1 a retargeted ticket\'s runs in both batches are its cost', retargetCost(ofLC1('s-1a', 's-1b', 's-1c'), target, source), [7.75, true, null]);
+t('AC4 one whose first runs have no line is unknown, with its source batch kept or discarded', [retargetCost(ofLC1('s-1c'), target, source), retargetCost(ofLC1('s-1c'), target)], [[null, false, 'cost_incomplete'], [null, false, 'cost_incomplete']]);
+const movedFirst = batchOf('moved-first', startsOf('LC-1', (s) => s.session === 's-1c'), queueWith('moved-first', { ...retargeted, spawned_at: '2026-11-21T08:59:48.000Z' }));
+t('AC1 one moved before it first started keeps its known cost, its start recorded seconds after its spawn', retargetCost(ofLC1('s-1c'), movedFirst), [0.5, true, null]);
 // LC-1's entry archived, and one batch that holds both its starts and a later admission's.
 const same = { name: null, state: join(T, 'same') };
 mkdirSync(join(same.state, 'workers'), { recursive: true });

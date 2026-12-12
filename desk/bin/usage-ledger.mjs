@@ -271,8 +271,10 @@ async function defaultReaders() {
 
 // What a run's line read from its log, which a later reading of the same run must match for the line
 // to stand: its tokens, its dollars, its last stage, whether it stopped mid-stage and its last window
-// reading.
-const readOf = (l) => JSON.stringify([l.tokens, l.usd, l.stage, l.stopped_mid, l.windows?.end ?? null]);
+// reading (sessionOf), and its preflights' dollars. A start refused after the run ended (a failed
+// preflight, a memory hold) leaves its preflight in the ended run's log (pass.mjs logPreflight).
+const sessionOf = (l) => [l.tokens, l.usd, l.stage, l.stopped_mid, l.windows?.end ?? null];
+const readOf = (l) => JSON.stringify([...sessionOf(l), l.preflight_usd ?? 0]);
 const lineId = (key, run, l) => `usage:${key}:${run}:${createHash('sha256').update(readOf(l)).digest('hex').slice(0, 12)}`;
 
 // The ledger file, beside the use cache.
@@ -315,6 +317,12 @@ export async function recordSessions(stateDir, { queue, path = usageLogPath(), n
         const run = runId(f, file);
         const had = held.get(`${t.key}\0${run}`);
         if (had && readOf(had) === readOf(f)) continue;
+        // Only a later preflight was added: the session itself ended when its line says, on what it says.
+        if (had && JSON.stringify(sessionOf(had)) === JSON.stringify(sessionOf(f))) {
+          const line = { ...had, preflight_usd: f.preflight_usd };
+          out.push({ ...line, id: lineId(t.key, run, line) });
+          continue;
+        }
         const rec = recordOf(records, t.key, f.session, f.started);
         const needs = runnerOf(rec) !== 'claude' || f.reviews.length > 0;
         if (needs && !rd) rd = await defaultReaders();

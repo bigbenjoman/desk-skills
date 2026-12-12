@@ -5,7 +5,7 @@
 // running one, one resumed in the same log), start records, and a month of fixture transcripts under a
 // login's projects folder, each batch with its own ledger file. Scratch state only.
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
@@ -151,6 +151,25 @@ t('AC1: once a session ends its line is written, the others not again', `${usage
   await recordAll(b);
   await recordAll(b);
   t('DS-1622: a run\'s line is written again, once, where its log now gives another cost', j(U.readUsageLog(b.usage).map((l) => l.usd)), j([0, null]));
+}
+
+// ---- a start refused after the run ended leaves its preflight in that run's log -------------------------
+{
+  const b = batch({ 'DS-3': { key: 'DS-3', lane: 'A', state: 'triaged' } });
+  const pre = (iso) => ({ type: 'desk_preflight', total_cost_usd: 0.25, num_turns: 1, at: iso });
+  const ran = [pre(at('10', '07:59')), spawnEv('s-p', at('10', '08:00')), initEv('s-p'), say('p1', 'AUTOPILOT_PARK: which way?'), resultEv('s-p')];
+  log(b, 'DS-3.log', ran, at('10', '08:30'));
+  await recordAll(b);
+  log(b, 'DS-3.log', [...ran, pre(at('11', '08:00'))], at('11', '08:00'));
+  await recordAll(b);
+  await recordAll(b);
+  // Moved aside as the next start's round, once another was refused.
+  rmSync(join(b.state, 'logs', 'DS-3.log'));
+  log(b, 'DS-3.log.round1.gz', [...ran, pre(at('11', '08:00')), pre(at('11', '09:00'))], at('11', '09:00'), true);
+  await recordAll(b);
+  t('DS-1622: each later preflight writes the run\'s line again, once, when it ended unchanged', j(U.readUsageLog(b.usage).map((l) => [l.run, l.preflight_usd, l.ended_at])),
+    j([0.25, 0.5, 0.75].map((usd) => [`s-p@${at('10', '08:00')}`, usd, at('10', '08:30')])));
+  t('DS-1622: the ticket\'s cost holds them all', U.ticketRunCost(U.readUsageLog(b.usage)).cost, 1.75);
 }
 
 // ---- AC3, AC4: a ticket on lever arms, an escalation, a model fallback, Stage 7, stopping mid-stage ----
