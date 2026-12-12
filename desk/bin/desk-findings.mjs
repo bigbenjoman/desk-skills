@@ -326,6 +326,12 @@ export function jiraFor(E, home, { approved = false, dir = null, run = spawnRun 
         return { ok: true, out: list };
       } catch (e) { return { ok: false, out: [], err: `unreadable search result (${e.message})` }; }
     },
+    // The status category of ticket `key` (new, indeterminate or done; null when it has none): a read.
+    category: (key) => {
+      const r = jiraRun(['get', key, '--json']);
+      if (!r.ok) return r;
+      try { return { ok: true, out: JSON.parse(r.out || '{}')?.fields?.status?.statusCategory?.key ?? null }; } catch (e) { return { ok: false, out: null, err: `unreadable ticket (${e.message})` }; }
+    },
     comment: (key, body) => refusal('jira-comment') ?? withBodyFile(body, (f) => jiraRun(['comment', key, f])),
     // An issue link (desk-jira link's arguments), under §3 jira-edit.
     link: (key, type, other) => refusal('jira-edit') ?? jiraRun(['link', key, type, other]),
