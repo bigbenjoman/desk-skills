@@ -94,20 +94,25 @@ function splitCosts(starts) {
   }
 }
 
+// The fix try start `s` was made for, taken out of `unused` (the tries no start has yet): the last one
+// made since the start before it, `prev`. Undefined where there is none.
+function takeTry(s, prev, unused) {
+  const after = prev?.at ? Date.parse(prev.at) : -Infinity;
+  const upTo = s.at ? Date.parse(s.at) : Infinity;
+  const fix = unused.filter((f) => { const at = Date.parse(f.at); return at > after && at <= upTo; }).at(-1);
+  if (fix) unused.splice(unused.indexOf(fix), 1);
+  return fix;
+}
+
 // Why start `s` happened, given the start before it and the ticket's fix tries not yet matched to a
-// start. -> { cause, class } or { handoff: true }.
+// start. -> { cause, class, fix (the try it was matched to, if any) } or { handoff: true }.
 function causeOf(s, prev, sameLog, t, unused) {
   if (sameLog || s.stage === 'resume') {
     return prev.limited ? { cause: 'usage limit', class: 'quota' } : { cause: 'killed', class: 'runner or resource' };
   }
   if (prev.end?.kind === 'AUTOPILOT_HANDOFF') return { handoff: true };
-  const after = prev.at ? Date.parse(prev.at) : -Infinity;
-  const upTo = s.at ? Date.parse(s.at) : Infinity;
-  const fix = unused.filter((f) => { const at = Date.parse(f.at); return at > after && at <= upTo; }).at(-1);
-  if (fix) {
-    unused.splice(unused.indexOf(fix), 1);
-    return { cause: KIND_CAUSE[fix.kind] ?? 'other', class: fix.class ?? fixClass(fix, t).class, kind: fix.kind ?? null };
-  }
+  const fix = takeTry(s, prev, unused);
+  if (fix) return { cause: KIND_CAUSE[fix.kind] ?? 'other', class: fix.class ?? fixClass(fix, t).class, kind: fix.kind ?? null, fix };
   if (prev.limited) return { cause: 'usage limit', class: 'quota' };
   if (prev.end?.kind === 'AUTOPILOT_PARK') {
     const c = parkClass(prev.end.value).class;
@@ -187,17 +192,31 @@ export function stage7Of(starts) {
 }
 
 // A ticket's rework from its starts (ticketStarts) and its queue entry `t` (its fix_tries).
-// -> { share, cost, by_cause, by_class, starts }: `cost` is the rework's dollars, `by_cause` and `by_class` split them, and `starts` lists every start after the first with its cause,
+// -> { share, cost, by_cause, by_class, starts, tries }: `cost` is the rework's dollars, `by_cause` and `by_class` split them, and `starts` lists every start after the first with its cause,
 // class, cost (null where it left no result event) and whether it followed a handoff. `share` is the
 // rework over the ticket's whole cost: 0 with no start after the first, null when a start's cost was
 // not recorded, and over `total` where the row's cost is passed.
+// `tries` lists each start matched to a fix try as { fix, head, start, carried }: the try, its head, its
+// start and the later starts that carry it on (a resume, a restart after a kill or a usage limit, a
+// handoff), up to the next start of any other cause. A first start the pass sent as a try (the attempt
+// before it ran elsewhere) is in `tries` alone: it is no rework of a start here.
 export function ticketRework(starts, t = {}, total = null) {
   const unused = [...(t.fix_tries ?? [])].filter((f) => f && !Number.isNaN(Date.parse(f.at))).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   const later = [];
   let carried = null;
+  const tries = [];
+  let open = null;
+  const opened = (fix, start) => { open = { fix, head: fix.head ?? null, start, carried: [] }; tries.push(open); };
   starts.forEach((s, i) => {
-    if (i === 0) return;
+    if (i === 0) {
+      const fix = s.stage === 'task' && s.at ? takeTry(s, null, unused) : null;
+      if (fix) opened(fix, s);
+      return;
+    }
     const c = causeOf(s, starts[i - 1], !s.first, t, unused);
+    if (c.fix) opened(c.fix, s);
+    else if (c.handoff || c.cause === 'killed' || c.cause === 'usage limit') open?.carried.push(s);
+    else open = null;
     if (c.handoff) {
       if (carried) later.push({ at: s.at, cause: carried.cause, class: carried.class, cost: s.known ? s.cost : null, handoff: true });
       return;
@@ -213,7 +232,7 @@ export function ticketRework(starts, t = {}, total = null) {
   const cost = later.reduce((n, x) => n + (x.cost ?? 0), 0);
   const whole = total ?? starts.reduce((n, s) => n + s.cost, 0);
   const share = !later.length ? 0 : later.some((x) => x.cost == null) ? null : whole > 0 ? cost / whole : 0;
-  return { share, cost, by_cause: by('cause'), by_class: by('class'), starts: later };
+  return { share, cost, by_cause: by('cause'), by_class: by('class'), starts: later, tries };
 }
 
 // The rework over many per-ticket rows (phase0-report.mjs ticketRows), weighted by cost: the rework
