@@ -74,6 +74,20 @@ AWS config), never a token.
 of each unit used), and puts a Neon API key alone in `~/.config/desk/neon-api-key`. Never guess a
 price or a fee. An org on the `free` plan is not read. `write` keeps the section as it was saved.
 
+**What each subscription was charged in a month is filled in by hand too**, in
+`~/.config/desk/billing.md`: one row per subscription and month, the tool (`claude`, `codex` or
+`opencode-go`) and name as `desk-env subscription list` gives them. A blank, `-` or `none` is not
+entered, and no overage is `0`:
+
+```
+| Tool | Name | Month | Fee (USD) | Overage (USD) |
+|---|---|---|---|---|
+| claude | work | 2026-12 | 200 | 12.50 |
+```
+
+`node ~/.claude/desk/bin/quota-snapshot.mjs report` prints it beside each subscription's quota use. A
+month not entered prints `unknown`: the Fees table's standing fee is never used for it.
+
 **Run again** to see the saved list: saved sources keep their names, credits and budget, and every
 team, project or profile found since is marked `new`; one no longer found is marked `not found` and
 kept until dropped. Nothing changes until they confirm and `write` runs. `desk-env costs show`
