@@ -45,6 +45,10 @@
 //                                                and the month's Claude-login lines against the use reading's
 //                                                same sessions, within 1%; exit 1 naming each session or
 //                                                month that is not, 2 on usage
+//   node usage-ledger.mjs reconcile --week [<YYYY-MM-DD>]  every repo's ledger dollars against its transcripts'
+//                                                for the seven UTC days to that one, yesterday without one
+//                                                (usage-week.mjs); exit 1 on any coverage gap or a repo over
+//                                                5% apart, 2 on usage or a day not yet over
 import { readQueue } from './batch-state.mjs';
 import { collectCloudUsage, ranInCloud } from './cloud-worker.mjs';
 import { costDir } from './cost-cache.mjs';
@@ -447,7 +451,7 @@ export function logsByRun(stateDir, queue) {
 // ---- CLI -------------------------------------------------------------------------------------------
 const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
 if (isMain()) {
-  const USAGE = 'usage: usage-ledger.mjs record | rollup [--pr <n>] | reconcile [--month <YYYY-MM>] [--no-month]';
+  const USAGE = 'usage: usage-ledger.mjs record | rollup [--pr <n>] | reconcile [--month <YYYY-MM>] [--no-month] | reconcile --week [<YYYY-MM-DD>]';
   const [cmd, ...args] = process.argv.slice(2);
   const opt = (k) => { const i = args.indexOf(k); return i < 0 ? null : args[i + 1] ?? ''; };
   try {
@@ -463,6 +467,15 @@ if (isMain()) {
       const pr = opt('--pr') == null ? null : Number(opt('--pr'));
       if (pr != null && !Number.isInteger(pr)) { console.error(USAGE); process.exit(2); }
       for (const r of rollup(readLines(readUsageLog()), { pr, repo })) console.log(JSON.stringify(r));
+    } else if (cmd === 'reconcile' && args.includes('--week')) {
+      const W = await import('./usage-week.mjs');
+      const week = args[0] === '--week' && args.length <= 2 ? W.weekTo(args[1]) : null;
+      if (!week) { console.error(USAGE); process.exit(2); }
+      if (week.to > Date.now()) { console.error(`usage-ledger: ${args[1]} is not over yet (UTC), so its sessions are still running`); process.exit(2); }
+      const rows = readLines(readUsageLog());
+      const r = W.weekReport({ lines: rows, spend: W.readSpend(W.readWindow(rows, week)), week });
+      console.log(W.weekText(r));
+      process.exit(r.ok ? 0 : 1);
     } else if (cmd === 'reconcile') {
       const m = opt('--month') ?? new Date().toISOString().slice(0, 7);
       if (!/^\d{4}-\d{2}$/.test(m)) { console.error(USAGE); process.exit(2); }
