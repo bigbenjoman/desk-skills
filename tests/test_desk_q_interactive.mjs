@@ -951,7 +951,10 @@ NYs.ui.finish(0);
 // issue-1687 AC1 (issue-1936): follow steps a session can do are counted apart from what needs the
 // person: the headline adds "· N checks for a session", and NEEDS YOU counts only the parked ticket.
 {
-  const merged1687 = (pr, step) => ({ state: 'done', lane: 'A', result: { pr }, merged_at: minsAgo(5), pr_status: { pr, state: 'MERGED', merged_at: minsAgo(5) }, follow_on: [{ step, row: null }] });
+  // Merged five minutes ago by the clock, never before today's midnight: the desk-q run below counts
+  // "done today" from the clock, and a suite started before midnight reaches it after.
+  const mergedAt1687 = new Date(Math.max(Date.now() - 5 * 60000, new Date().setHours(0, 0, 0, 0))).toISOString();
+  const merged1687 = (pr, step) => ({ state: 'done', lane: 'A', result: { pr }, merged_at: mergedAt1687, pr_status: { pr, state: 'MERGED', merged_at: mergedAt1687 }, follow_on: [{ step, row: null }] });
   const F = world({ voicepa: null, 'pr-ninja': null, pranicuk: null, 'desk-skills': null, followq: { port: 3700, conc: '2 / 3', beat: 1, perms: { 'autopilot-merge': 'yes' }, queue: { batch: 'fq', concurrency: 2, tickets: {
     'FQ-1': { state: 'parked', park: { question: 'which copy?' } },
     'FQ-2': merged1687(71, 'check `node desk/bin/totals.mjs` prints the invoice totals'), 'FQ-3': merged1687(72, 'check `node desk/bin/export.mjs` writes the export'),
@@ -2299,9 +2302,10 @@ t('DS-280 AC4 (issue-1419 AC2) WAITING says how long a PR has been in Merging, a
   const outage = (to) => writeFileSync(gr1417, JSON.stringify({ reviewers: {}, outages: [{ login: 'agent-pullbot', from: down1417, to }] }));
   const need = (key) => { const r = Q.loadRepos(NOW).find((x) => x.name === 'ds1417'); return Q.needText(r, r.prs.find((p) => p.t.key === key)); };
   outage(null);
-  // The clock today, else the day and the clock (just after midnight the outage began yesterday).
+  // The clock today, else the day and the clock (just after midnight the outage began yesterday). Today
+  // from the clock, not NOW: needText takes no `now`, so a suite started before midnight renders after it.
   const { dayAndTime } = await import('../desk/bin/desk-q-eta.mjs');
-  const when1417 = new Date(down1417).toDateString() === new Date(NOW).toDateString() ? new Date(down1417).toTimeString().slice(0, 5) : dayAndTime(Date.parse(down1417));
+  const when1417 = new Date(down1417).toDateString() === new Date().toDateString() ? new Date(down1417).toTimeString().slice(0, 5) : dayAndTime(Date.parse(down1417));
   t('#1417 AC1 red only on the down reviewer\'s gate: waiting on it, since when, not "failed"', need('G-1'), `#951 · waiting on agent-pullbot (down since ${when1417})`);
   t('#1417 AC2 no rerun is named for it, and each PR waiting on it reads the same', `${/rerun|failed/.test(need('G-1'))} ${/^#952 · waiting on agent-pullbot \(down/.test(need('G-2'))}`, 'false true');
   t('#1417 a PR red on its own code too reads as before', need('G-3'), '#953 · 🔐 Review gate, Lint failed · rerun 1 of 2 next');
