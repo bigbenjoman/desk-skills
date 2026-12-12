@@ -52,7 +52,7 @@ const config = (name, row) => {
   return p;
 };
 // The quality-risk levers are enrolled by name (DS-1454 AC10): `auto` alone draws none of them.
-const AUTO = config('auto', '`auto` `trial:codex` `trial:review-reuse` `trial:effort` `trial:finder-model` `trial:worker-model` `trial:rereview-seats` `trial:meter`');
+const AUTO = config('auto', '`auto` `trial:codex` `trial:review-reuse` `trial:effort` `trial:finder-model` `trial:worker-model` `trial:rereview-seats` `trial:command-chaining` `trial:meter`');
 const AUTO_ONLY = config('auto-only', '`auto`');
 const ROW = config('row', '`preflight`');
 Object.assign(process.env, {
@@ -493,7 +493,7 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   const fmEvents = read('ds1000', { kinds: ['assign'] }).events;
   // Exclusive: a ticket drawn on for one quality-risk trial has no arm in the others (AC1 above).
   // worker-model is not drawn here: the codex trial runs (DS-1454 AC3); it is drawn below where codex is off.
-  const QR = ['codex', 'review-reuse', 'effort', 'finder-model', 'rereview-seats', 'meter'];
+  const QR = ['codex', 'review-reuse', 'effort', 'finder-model', 'rereview-seats', 'command-chaining', 'meter'];
   const isOn = (l, a) => armOn(REGISTRY[l], a);
   const offArm = (l) => (REGISTRY[l].values ? REGISTRY[l].baseline : 'off');
   const onOther = (e) => QR.some((l) => l !== 'finder-model' && isOn(l, e.arms[l]));
