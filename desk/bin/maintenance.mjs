@@ -329,8 +329,9 @@ function checkAnswer(r) {
 // with DESK_RELEASE_MACOS_CMD (run with sh -c, the commit appended; it prints success for a commit the
 // lane passed). -> {state: 'success' | 'none'} | {error}
 export const MACOS_WORKFLOW = 'nightly-macos.yml';
-// Its shard jobs' names: `macOS picked shard` in a run that tested a commit other than its head.
-export const MACOS_SHARD = '^macOS (picked )?shard';
+// Its shard jobs' names: `macOS picked shard` in a run that tested a commit other than its head. Tests
+// stand in for a desk older than a change to them with DESK_RELEASE_MACOS_SHARD.
+export const MACOS_SHARD = process.env.DESK_RELEASE_MACOS_SHARD || '^macOS (picked )?shard';
 const isShard = (j) => new RegExp(MACOS_SHARD).test(String(j?.name ?? ''));
 // The successful runs read, a step at a time: about 25 days of the lane on a busy main.
 const MACOS_RUNS = 100;
@@ -456,9 +457,35 @@ export function macosWait({ dir = maintDir(), at = Date.now(), installed = readI
   return at - Date.parse(w.since) > MACOS_WAIT_NOTICE_MS ? w : null;
 }
 // The wait in words: how long, the reason and the shard.
+const macosWaitWhy = (w) => (w.fault ? `the macOS lane failed: ${macosFaultText(w.fault)}` : 'the macOS lane has passed no commit since');
 export function macosWaitText(w, at = Date.now()) {
-  const why = w.fault ? `the macOS lane failed: ${macosFaultText(w.fault)}` : 'the macOS lane has passed no commit since';
-  return `desk is ${minutesText(Math.max(0, at - Date.parse(w.since)))} behind main, installed at ${short(w.base)} and waiting on macOS: ${why}`;
+  return `desk is ${minutesText(Math.max(0, at - Date.parse(w.since)))} behind main, installed at ${short(w.base)} and waiting on macOS: ${macosWaitWhy(w)}`;
+}
+
+// A desk installed before a change to the shard jobs' names (as `macOS picked shard`) cannot
+// count a run that passed under the new names, so it waits on macOS until a run tests its own head,
+// rare while main moves faster than the schedule. Once the release has waited on macOS past
+// MACOS_DISPATCH_MS and a lane run on a commit since the installed one succeeded without a pass it
+// could count (a run the step read through gh, so not where DESK_RELEASE_MACOS_CMD stands in), it
+// dispatches the lane on main, whose run tests its own head under the old names: only while main's head
+// is the newest commit whose tests check passed (`to`), once per head (release.json's macos_dispatch,
+// {sha, at, base}). A dispatch that fails is tried again next pass.
+export const MACOS_DISPATCH_MS = 6 * 3600e3;
+function dispatchStalled({ dir, src, base, head, to, check, wait, memo, s, save, at, ahead, lines }) {
+  const waited = at - Date.parse(wait.since);
+  if (!(waited > MACOS_DISPATCH_MS) || !memo.runs.list?.some((x) => memo.near.has(x.headSha))) return;
+  if (to !== head) {
+    lines.push(`${ahead}; a macOS lane run since it succeeded without a pass this desk can count, so the release dispatches the macOS lane on main once main's head ${short(head)} passes its ${RELEASE_CHECK} check (${check.word})`);
+    return;
+  }
+  if (s.macos_dispatch?.sha === head) return;
+  const r = run('gh', ['workflow', 'run', MACOS_WORKFLOW, '--ref', 'main'], { cwd: src, timeout: FETCH_TIMEOUT_MS });
+  if (!r.ok) { lines.push(`${ahead}; could not dispatch the macOS lane (${MACOS_WORKFLOW}) on main: ${said(r)}; tried again next pass`); return; }
+  s.macos_dispatch = { sha: head, at: at.toISOString(), base };
+  save();
+  const text = `dispatched the macOS lane (${MACOS_WORKFLOW}) on main's head ${short(head)}, whose ${RELEASE_CHECK} check passed: the release has waited on macOS for ${minutesText(waited)} behind the installed ${short(base)}, and a lane run since it succeeded without a pass this desk can count (its shard jobs may be named as this desk does not know), so a run on its own head can be`;
+  record(dir, at, `release: ${text}`);
+  lines.push(`release: ${text}`);
 }
 
 // The newest commit on main's first-parent line after `base`, from `to` down, that the macOS lane
@@ -543,12 +570,13 @@ export function rerunTests(dir, sha) {
 }
 
 // How long main may stay ahead with no commit that passed both checks before the person is told.
-export const STALL_MS = 24 * 3600e3;
+export const STALL_MS = 12 * 3600e3;
 // While no commit since `base` passed both checks: re-runs, once, the tests run of the newest commit the
 // macOS lane passed whose run was cancelled (or never finished), so it installs once that passes; and past
 // STALL_MS with nothing installed, raises one serious desk finding and one needs-you item naming the check
 // each candidate lacks: `to`, the newest commit whose tests check passed (the macOS lane), and each commit
-// the lane passed (its tests check). `s.reruns` keeps each re-run, `s.stall` when the wait began.
+// the lane passed (its tests check), and the cause release.json records: the wait on macOS and the
+// lane's last dispatch. `s.reruns` keeps each re-run, `s.stall` when the wait began.
 function rerunOnce({ dir, git, src, base, head, above, memo, s, at, lines }) {
   const p = macosPassed(git, src, base, head, above, memo);
   s.macos_runs = memo.seen;
@@ -574,6 +602,13 @@ function rerunOnce({ dir, git, src, base, head, above, memo, s, at, lines }) {
   }
   return p;
 }
+// The cause of a stall release.json records, as sentences after the stall's text: the wait on macOS
+// (macos_wait, with the shard that failed it) and the lane's last dispatch behind this base
+// (macos_dispatch), else ''.
+const stallCause = (s, base) => [
+  s.macos_wait?.since ? ` release.json records the wait on macOS since ${s.macos_wait.since}: ${macosWaitWhy(s.macos_wait)}.` : '',
+  s.macos_dispatch?.sha && s.macos_dispatch.base === base ? ` The release dispatched the macOS lane on ${short(s.macos_dispatch.sha)} at ${s.macos_dispatch.at}.` : '',
+].join('');
 async function unblock({ dir, git, src, base, head, to, memo, s, save, at, lines }) {
   const p = rerunOnce({ dir, git, src, base, head, above: null, memo, s, at, lines });
   if (p.error) { save(); return; }
@@ -583,7 +618,8 @@ async function unblock({ dir, git, src, base, head, to, memo, s, save, at, lines
   const lacks = [...(to ? [`${short(to)}, the newest commit whose ${RELEASE_CHECK} check passed, lacks the macOS lane`] : []),
     ...p.lanes.map((l) => `${short(l.sha)}, passed by the macOS lane, lacks a passing ${RELEASE_CHECK} check (${l.check.word}${s.reruns[l.sha] ? `, ${s.reruns[l.sha].state === 'rerun' ? 're-run once' : 'no run to re-run'}` : ''})`)];
   const text = `desk-skills main ${short(head)} has been ahead of the installed ${short(base)} for ${minutesText(at - Date.parse(s.stall.since))} with no commit that passed both main's ${RELEASE_CHECK} check and the macOS lane, so nothing installs: `
-    + `${lacks.length ? lacks.join('; ') : `no commit since ${short(base)} passed either`}. Re-run the ${RELEASE_CHECK} run of a commit the macOS lane passed, or dispatch the macOS lane (nightly-macos.yml) once main's ${RELEASE_CHECK} check passes.`;
+    + `${lacks.length ? lacks.join('; ') : `no commit since ${short(base)} passed either`}. Re-run the ${RELEASE_CHECK} run of a commit the macOS lane passed, or dispatch the macOS lane (nightly-macos.yml) once main's ${RELEASE_CHECK} check passes.`
+    + stallCause(s, base);
   const state = (await releaseWatch()).fyiState(src);
   const done = [];
   if (state) {
@@ -788,6 +824,7 @@ export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = nu
       if (f && !f.error && was?.fault?.run !== f.run) record(dir, at, `release: ${short(head)} not installed: the macOS lane failed: ${macosFaultText(f)}`);
       if (JSON.stringify(faults) !== JSON.stringify(s.macos_faults ?? {}) || JSON.stringify(wait) !== JSON.stringify(s.macos_wait ?? null)) { s.macos_faults = faults; s.macos_wait = wait; save(); }
       lines.push(`${ahead}; waiting on macOS: ${failed} passed no commit since the installed one${to !== head ? ` up to ${short(to)}, the newest whose ${RELEASE_CHECK} check passed` : ''}, so the installed version stays at ${short(base)}`);
+      dispatchStalled({ dir, src, base, head, to, check: c, wait, memo, s, save, at, ahead, lines });
       await unblock({ dir, git, src, base, head, to, memo, s, save, at, lines });
       return { lines };
     }
