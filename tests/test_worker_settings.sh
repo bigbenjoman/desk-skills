@@ -116,6 +116,24 @@ check "pre-push rule is exact, not a prefix"              '! allows "Bash(bash s
 check "PR-description check: allowed with a body file"    'allows "Bash(node scripts/check-pr-body.mjs:*)"'
 settings '`bash tests/run.sh`' '| Pre-push checks | `none` |'
 check "pre-push none: no pre-push rule"                   '[ $rc -eq 0 ] && ! allows "Bash(bash scripts/desk/pre-push.sh --head)"'
+# DS-1604: every with-lock.sh command the Stage 4 contract names before a push, read from its paragraph
+# with the installed bin spelled as this test's and each placeholder filled from the rows below.
+STAGE4="$SRC/skills/desk-autopilot/references/worker-contract-stage-4.md"
+contract_cmds(){ awk '/^\*\*Before you push, run the pre-push checks/,/^$/' "$STAGE4" | tr '\n' ' ' \
+  | grep -oE '`~/\.claude/desk/bin/with-lock\.sh [^`]*`' | tr -d '`' \
+  | sed -e "s#^~/\.claude/desk/bin#$B#" -e 's#<DIR>#.#' -e 's#<typecheck CMD>#pnpm typecheck#' -e 's#<lint CMD>#pnpm lint#'; }
+all_run(){ local n=0 c; while IFS= read -r c; do [ -n "$c" ] || continue; runs "$c" || { out="refused: $c"; return 1; }; n=$((n+1)); done; [ "$n" -ge "$1" ]; }
+PMROW='`pnpm`' settings '`bash tests/run.sh`' '| Pre-push checks | `pnpm format:check` |
+| Typecheck | `pnpm typecheck` |' '| Lint | `pnpm lint` |'
+check "DS-1604 AC1 the pre-push script runs under the tsc lock, exactly, and bare" \
+  '[ $rc -eq 0 ] && allows "Bash($B/with-lock.sh tsc -- bash scripts/desk/pre-push.sh --head)" && allows "Bash($B/with-lock.sh tsc bash scripts/desk/pre-push.sh --head)" \
+     && allows "Bash($B/with-lock.sh tsc --cwd . -- bash scripts/desk/pre-push.sh --head)" \
+     && allows "Bash(bash scripts/desk/pre-push.sh --head)" && ! runs "$B/with-lock.sh tsc -- bash scripts/desk/pre-push.sh --head; true" && ! runs "$B/with-lock.sh tsc -- bash scripts/desk/other.sh"'
+check "DS-1604 AC3 every command the Stage 4 contract runs before a push is allowed, with the row set" \
+  'all_run 3 < <(contract_cmds)'
+PMROW='`pnpm`' settings '`bash tests/run.sh`' '| Typecheck | `pnpm typecheck` |' '| Lint | `pnpm lint` |'
+check "DS-1604 AC2 AC4 with the row blank, the contract's typecheck then lint run under the tsc lock" \
+  '[ $rc -eq 0 ] && all_run 2 < <(contract_cmds | grep -v "scripts/desk/pre-push.sh")'
 PMROW='`pnpm`' settings '`bash tests/run.sh`' '| Pre-push checks | `pnpm format:check` `web: pnpm typecheck` |' '| Lint | `pnpm lint` |'
 check "DS-398 AC3 each pre-push item allowed exactly as written" \
   '[ $rc -eq 0 ] && allows "Bash(pnpm format:check:*)" && allows "Bash($B/with-lock.sh tsc --cwd web -- pnpm typecheck:*)" && ! allows "Bash(pnpm typecheck:*)"'
@@ -156,6 +174,18 @@ check "DS-395 AC1 related.sh row: allowed bare and under the test lock" \
 check "DS-395 AC1 related.sh row: no CONFIG_WARN"           '[[ "$out" != *CONFIG_WARN* ]]'
 settings '`bash tests/run.sh`' "| Related tests | \`bash -c 'bash tests/run.sh \$(node tests/scope_sections.mjs --json)'\` |"
 check "DS-395 the compound row warns and is not allowed"   '[ $rc -eq 0 ] && [[ "$out" == *"CONFIG_WARN: §4 Related tests item \"bash -c"*"is a compound or env-prefixed shell command"* ]] && ! jq -e ".permissions.allow[] | select(test(\"scope_sections\"))" "$T/ws.json" >/dev/null'
+
+# A Timezone tests item runs only under the test lock with exactly its own zone, never as a TZ= prefix.
+PMROW='`pnpm`' settings '`pnpm jest`' '| Timezone tests | `UTC: pnpm jest` `America/New_York: apps/web: pnpm jest` |'
+check "DS-1605 AC2 each zone item runs under the test lock with --tz, in each spelling" \
+  '[ $rc -eq 0 ] && [[ "$out" != *CONFIG_WARN* ]] && runs "$B/with-lock.sh test --tz UTC pnpm jest src/a.test.ts" && runs "$B/with-lock.sh test --tz UTC --cwd . -- pnpm jest" \
+     && runs "$B/with-lock.sh test --tz America/New_York --cwd apps/web -- pnpm jest --maxWorkers=2" && runs "$B/with-lock.sh test --tz America/New_York --cwd $T/repo/apps/web -- pnpm jest"'
+check "DS-1605 AC2 a zone runs only its own item, and never as a prefix or bare" \
+  '! runs "$B/with-lock.sh test --tz Europe/London pnpm jest" && ! runs "$B/with-lock.sh test --tz America/New_York pnpm jest" \
+     && ! runs "TZ=America/New_York pnpm jest" && ! runs "$B/with-lock.sh test --tz UTC pnpm test" && ! jq -e ".permissions.allow[] | select(test(\"^Bash\\\\(TZ=\"))" "$T/ws.json" >/dev/null'
+PMROW='`pnpm`' settings '`pnpm jest`' '| Timezone tests | `Mars/Olympus: pnpm jest` `UTC: TZ=UTC pnpm jest` |'
+check "DS-1605 an unknown zone or an env-prefixed item warns and is not allowed" \
+  '[ $rc -eq 0 ] && [[ "$out" == *"CONFIG_WARN: §4 Timezone tests item \"Mars/Olympus: pnpm jest\""* ]] && [[ "$out" == *"item \"UTC: TZ=UTC pnpm jest\" is a compound or env-prefixed"* ]] && ! jq -e ".permissions.allow[] | select(test(\"--tz\"))" "$T/ws.json" >/dev/null'
 
 # A workspace no §4 item runs is tested through test-scope's `desk-env workspace-test <dir>` suite line,
 # which reads the workspace at run time, so one the worker adds after spawn runs too: it is allowed under

@@ -8,30 +8,50 @@
 // replaced by its Bash equivalent (FOLLOW_TOOLS, run through follow-read.mjs), never dropped.
 //
 //   node follow-tools.mjs probe <claude>                      the tool names, as a JSON array
-import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import {
+  spawn,
+  spawnSync,
+} from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // The tool names a checker is granted, each with the Bash commands that stand in for it in a build
 // without it. Bash has none: it is the floor.
 export const FOLLOW_TOOLS = { Read: "follow-read.mjs's cat, head and tail", Bash: null };
+// The tools every Claude Code build has: what a checker is granted when the running claude does not
+// say which it has, so it can still read files and run follow-read.mjs.
+export const KNOWN_TOOLS = ['Bash', 'Read'];
+
+// A follow-tools finding's id: one per claude version and tool (or 'probe'), whichever ticket met it.
+export const toolFindingId = (key, version) => createHash('sha256').update(JSON.stringify(['follow-tools', key, version ?? 'unknown'])).digest('hex').slice(0, 12);
 
 // ---- which tools the running claude has ---------------------------------------------------------
-// -> the tool names `claude` starts with, or null when it could not say. Cached per version under
-// <state>/follow/tools.json; a failed probe is not cached, so the next checker asks again.
+// -> { version, tools, fallback }: the tool names `claude` starts with, cached per version under
+// <state>/follow/tools.json. When it could not say, or named none, KNOWN_TOOLS with `fallback` true, not
+// cached, so the next checker asks again.
 export function claudeTools({ state, claude = 'claude', env = process.env, probe = runProbe }) {
   const v = spawnSync(claude, ['--version'], { env, encoding: 'utf8', timeout: 30_000 });
   const version = v.status === 0 ? String(v.stdout).trim() : null;
   const file = join(state, 'follow', 'tools.json');
   if (version) {
-    try { const c = JSON.parse(readFileSync(file, 'utf8')); if (c.version === version && Array.isArray(c.tools)) return { version, tools: c.tools }; } catch { /* none cached */ }
+    try { const c = JSON.parse(readFileSync(file, 'utf8')); if (c.version === version && Array.isArray(c.tools) && c.tools.length) return { version, tools: c.tools, fallback: false }; } catch { /* none cached */ }
   }
-  const tools = probe({ claude, env });
+  const probed = probe({ claude, env });
+  const tools = probed?.length ? probed : null;
   if (version && tools) {
     try { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, `${JSON.stringify({ version, tools })}\n`); } catch { /* asked again next time */ }
   }
-  return { version, tools };
+  return tools ? { version, tools, fallback: false } : { version, tools: [...KNOWN_TOOLS], fallback: true };
 }
 
 function runProbe({ claude, env }) {
