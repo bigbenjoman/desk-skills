@@ -523,6 +523,7 @@ import {
   plainTerms,
 } from './park-words.mjs';
 import { promotionTitle } from './pass/promotion-pr.mjs';
+import { stuckPrItems } from './pass/stuck-prs.mjs';
 import { personUseRows } from './person-use.mjs';
 import { landedPr } from './post-merge.mjs';
 import { evidenceHold } from './preview-db.mjs';
@@ -2676,12 +2677,11 @@ function askShape(a, now = new Date()) {
 }
 
 // ---- a pending priority proposal on a ticket (priority-proposal.mjs): one item a ticket --------------
-// A ticket whose triage record carries `priority_proposal` (ticket-facts.mjs: a label §4 Priority
-// proposal labels matches, or a description line asking a person to promote it or reject it) is one
-// item, `proposal:<KEY>`, until the person answers it. It holds no work: the ticket is built either way.
-// promote sets §4 Priority to the value proposed (or the one the answer names), reject leaves it; both
-// take the label off and comment on the ticket (proposalAnswer), and the answer is kept on the queue
-// ticket (priority_proposal_answer), so the item goes.
+// A ticket whose triage record carries `priority_proposal` (ticket-facts.mjs: a label §4 Priority proposal labels matches, or a
+// description line asking a person to promote it or reject it) is one item, `proposal:<KEY>`, until the person answers it. It holds
+// no work: the ticket is built either way. promote sets §4 Priority to the value proposed (or the one the answer names), reject leaves
+// it; both take the label off and comment on the ticket (proposalAnswer), and the answer is kept on the queue ticket
+// (priority_proposal_answer), so the item goes. A P0 or P1 ticket's PR stuck in conflict or red is pass/stuck-prs.mjs stuckPrItems'.
 const PROPOSAL = 'proposal:';
 const proposalItems = (batches) => batches.filter((b) => !b.error && b.q).flatMap((r) => Object.values(r.q.tickets ?? {}).flatMap((t) => {
   if (t.merged_at || t.state === 'failed' || t.priority_proposal_answer) return [];
@@ -2962,9 +2962,8 @@ const cloudAsksOf = (i, which) => {
 // pass and what the session did about it (rearmOf), so not-now holds until a later stall or a re-arm;
 // done records nothing: the next pass drops it.
 const STALLED = 'stalled';
-// What the session running the batch did about its lost tick: hooks/desk-handoff.py tells it to re-arm
-// the loop on its first turn once the loop reads lost, which is never later than this item shows, and
-// queue.mjs next-pass logs the re-arm (loop-tick.mjs).
+// What the session running the batch did about its lost tick: hooks/desk-handoff.py tells it to re-arm the loop on its first
+// turn once the loop reads lost, which is never later than this item shows, and queue.mjs next-pass logs the re-arm (loop-tick.mjs).
 function rearmOf(b) {
   const rec = readRearm(b.stateDir, b.last);
   if (rec?.why) return `the session could not re-arm it: ${one(rec.why)}`;
@@ -3500,7 +3499,7 @@ export function needsCount(r) {
   // A PR no ticket owns waiting on its requested reviewer is theirs, not the person's: not counted.
   // An item for information only (forInfo) is listed in `fyi`, in no count; put off or dropped, it stays so.
   const fyi = [];
-  for (const s of [...askItems(r.batches ?? [r]), ...stalledItems(own), ...repoStalledItems(own), ...personHoldItems(own), ...deadRootItems(own), ...ticketlessItems(own), ...cloudItems(own), ...routedItems(own), ...proposalItems(own)]) {
+  for (const s of [...askItems(r.batches ?? [r]), ...stalledItems(own), ...repoStalledItems(own), ...personHoldItems(own), ...deadRootItems(own), ...ticketlessItems(own), ...cloudItems(own), ...routedItems(own), ...proposalItems(own), ...stuckPrItems(own, triageOf)]) {
     if (!s.item.waitingOn) place(s, s.dir, undefined, forInfo(s.item) ? fyi : items);
   }
   return { shown: rows.length + items.length, putOff, rows, stepRows, items, offItems, offRows, follows, checking, fyi };
@@ -3663,7 +3662,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   for (const s of leaseTrialItems(repos, named, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of macosWaitItems(repos, named, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of askItems(scope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
-  for (const s of proposalItems(inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
+  for (const s of [...proposalItems(inScope), ...stuckPrItems(inScope, triageOf, now)]) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   // A PR no ticket owns waiting on its requested reviewer is listed in `waiting`, never as the person's item.
   const waiting = [];
   for (const s of ticketlessItems(inScope)) {
@@ -3956,7 +3955,7 @@ export const TEXT_ACTIONS = { answer: 'needs', resume: 'needs', reject: 'needs',
 // `by` 'decider' marks an answer the decider took for the person (record answer --by decider): its PR
 // comment, ask-ledger entry and fix say so, and answer.mjs keeps it out of the ticket's Decisions.
 export function record({ word, ticket, action, text = '', by = null, now = Date.now(), repos = loadRepos(now, word), reads = READS }) {
-  if (ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(PROMOTION_OWNER) || ticket.startsWith(PROMOTION_APPROVE) || ticket.startsWith(PROMOTE) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === REPO_STALLED || ticket.startsWith(`${REPO_STALLED}:`) || ticket === PERSON_HOLD || ticket.startsWith(DEAD_ROOT) || ticket === PAGE || ticket === LEASE_TRIAL || ticket === MACOS_WAIT || ticket.startsWith(`${SIGNIN}:`) || ticket.startsWith(`${TRUST}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket === OTHERS_PRS || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(ROUTED) || ticket.startsWith(PROPOSAL)) return recordRepoItem({ word, ticket, action, text, now, repos, reads });
+  if (ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(PROMOTION_OWNER) || ticket.startsWith(PROMOTION_APPROVE) || ticket.startsWith(PROMOTE) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === REPO_STALLED || ticket.startsWith(`${REPO_STALLED}:`) || ticket === PERSON_HOLD || ticket.startsWith(DEAD_ROOT) || ticket === PAGE || ticket === LEASE_TRIAL || ticket === MACOS_WAIT || ticket.startsWith(`${SIGNIN}:`) || ticket.startsWith(`${TRUST}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket === OTHERS_PRS || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(ROUTED) || ticket.startsWith(PROPOSAL) || ticket.startsWith('stuck-pr:')) return recordRepoItem({ word, ticket, action, text, now, repos, reads });
   // A ticket is in one batch at most, so the batch named that holds it is the one its answer goes to.
   const { named, scope } = batchesNamed(repos, word);
   const r = scope.find((b) => b.q?.tickets?.[ticket]) ?? named;
@@ -4528,6 +4527,7 @@ function answerRepoItem(i, { ticket, verb, text, now, reads }) {
     return say(true, `recorded ${i.sessions.length === 1 ? 'the session' : `all ${i.sessions.length} sessions`} ${verb === 'gone' ? 'already gone' : 'archived'}, so it is off your list.`);
   }
   if (i.kind === 'ticketless') return say(true, `noted: the next pass that finds PR #${i.pr} merged or closed drops this item; done records nothing.`);
+  if (i.doneSays) return say(true, i.doneSays);
   if (i.kind === 'routed') return say(true, `noted: the next pass that reads their answer on ${i.ticket} brings it back to you and drops this item; done records nothing.`);
   if (i.kind === SIGNIN) return say(true, 'noted: the next pass checks the login again; once it passes this item goes and the upload queue resumes.');
   if (i.kind === TRUST) return say(true, 'noted: the next read checks the login\'s answers again; once every checkout is trusted this item goes and cloud starts resume; done records nothing.');

@@ -114,7 +114,9 @@ check "DS-194 AC1 an open PR's state, and each check's name, status, conclusion,
 check "DS-194 AC2 a merged PR is recorded merged" '[ "$(field G-2 pr_status.state)" = "\"MERGED\"" ]'
 check "DS-194 one gh call per done ticket with a PR, none for one without" '[ "$(grep -c "^pr view" "$T/gh-calls")" = 2 ] && [ "$(field G-3 pr_status)" = null ]'
 : > "$T/gh-calls"; out=$(node "$B/pass.mjs" 2>&1)
-check "DS-194 AC2 the next pass reads the open PR again and makes no call for the merged one" '[ "$(cut -d" " -f1-3 "$T/gh-calls")" = "pr view 300" ]'
+check "DS-194 AC2 the next pass reads the open PR again and makes no call for the merged one" '[ "$(grep "^pr view" "$T/gh-calls" | cut -d" " -f1-3)" = "pr view 300" ]'
+# G-3, done with no PR recorded, has the open-PR list read for one of its own (DS-1515), and nothing else is called.
+check "DS-1515 the only other call is the one open-PR list" '[ "$(grep -v "^pr view" "$T/gh-calls" | cut -d" " -f1-2 | tr "\n" ,)" = "pr list," ]'
 
 # ---- A failed check keeps the error its job gave, read once per job, and the PR who approved its head
 export DESK_QUEUE="$T/queue-ga.json" DESK_AUTOPILOT_STATE="$T/state-ga"
