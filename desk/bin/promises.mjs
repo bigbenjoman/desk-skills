@@ -67,6 +67,7 @@ import {
   everyTicket,
   readQueueAt,
 } from './queue-store.mjs';
+import { prNames } from './recoveries.mjs';
 import {
   fileSha,
   linkedShas,
@@ -440,10 +441,9 @@ function owedShots(ev, ctx) {
 const RECENT_PRS = 200;
 
 // When ticket `key`'s PRs among `prs` had all merged or closed (ms), null while one is open or none is
-// found. A PR is the ticket's when its branch or title names it.
+// found. A PR is the ticket's when its branch or title names it (prNames).
 function prsEnded(key, prs) {
-  const names = new RegExp(`(^|[^A-Za-z0-9])${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![0-9])`, 'i');
-  const own = prs.filter((p) => names.test(p.headRefName ?? '') || names.test(p.title ?? ''));
+  const own = prs.filter(prNames(key));
   if (!own.length || own.some((p) => p.state === 'OPEN')) return null;
   return Math.max(...own.map((p) => Date.parse(p.mergedAt ?? p.closedAt ?? '') || 0));
 }

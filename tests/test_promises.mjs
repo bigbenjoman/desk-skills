@@ -862,6 +862,17 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t('DS-1616 AC2 and raise no ask', await raised(), []);
   tags({ '375-after-1.png': { sha256: 'another file', reason: 'no cell in the PR body names it' } });
   t('DS-1616 AC2 a skipped record of other bytes leaves the shot owed', one().state, 'never');
+
+  // AC1: an issue-<n> ticket's PR names it as #<n>.
+  const idir = join(st, 'images', 'issue-12');
+  mkdirSync(idir, { recursive: true });
+  writeFileSync(join(idir, '375-after-1.png'), 'png issue');
+  utimesSync(join(idir, '375-after-1.png'), ...at('2026-12-09T17:38:00Z'));
+  const issuePr = (title) => ({ number: 4360, title, headRefName: 'fix/flaky-header', state: 'MERGED', mergedAt: '2026-12-09T20:00:00Z', closedAt: '2026-12-09T20:00:00Z' });
+  prs = [merged, issuePr('fix(evidence): #12 the flaky header')];
+  t('DS-1616 AC1 an issue ticket\'s merged PR titled #<n> settles its leftovers', one().state, 'n/a');
+  prs = [merged, issuePr('fix(evidence): #120 another issue')];
+  t('DS-1616 AC1 a merged PR naming #<n0> does not', one().state, 'never');
 }
 
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }

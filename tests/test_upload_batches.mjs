@@ -327,9 +327,10 @@ const uploaded = (page) => page.batches.flat().map((p) => basename(nameOf(p)));
   t('DS-1616 AC2 with its reason', unnamed.every((f) => tags.skipped[f].reason === NO_CELL && tags.skipped[f].sha256 === fileSha(join(dir, f))), true);
   t('DS-1616 AC2 and the run says so', r.lines[1], `left out 3 file(s), each as ${NO_CELL} (recorded as skipped in ${tagsPath(dir)}): ${Object.keys(tags.skipped).join(', ')}`);
   // Every distinct file is now linked or skipped, so a later run uploads nothing and rewrites nothing.
-  const again = fakePage();
+  const again = fakePage(), before = readFileSync(tagsPath(dir), 'utf8');
+  clock.t += 24 * 3600 * 1000;
   const r2 = await run(dir, { body: body(shots.filter((s) => !unnamed.includes(s))), edits: 0 }, again);
-  t('DS-1616 AC2 a rerun uploads nothing and keeps the skipped record', [r2.code, again.batches.length, JSON.parse(readFileSync(tagsPath(dir), 'utf8')).skipped['375-after-1.png'].at].join(), `0,0,${tags.skipped['375-after-1.png'].at}`);
+  t('DS-1616 AC2 a rerun a day on uploads nothing and leaves the tags file as it was', [r2.code, again.batches.length, readFileSync(tagsPath(dir), 'utf8') === before].join(), '0,0,true');
   // A run stopped by GitHub's rate limit has not finished, so it records nothing skipped.
   const stopped = folder(['a.png', 'b.png', 'c.png']);
   await run(stopped, { body: body(['a.png', 'b.png']), edits: 0 }, fakePage({ stallAt: 1, partial: 1 }));
