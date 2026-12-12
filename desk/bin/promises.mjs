@@ -10,7 +10,7 @@
 // A row's evidence is one of these kinds, read by evidenceTime and no per-row code:
 //   file      the newest modification time of `path` (a `*` in any part matches any name; `path` may
 //             be a list of such paths)
-//   log       the time of the last line in `path` matching `pattern`: the time its named group `at`
+//   log       the time of the last line in `path` (read whole, after its rotated `<path>.1`) matching `pattern`: the time its named group `at`
 //             captured, else its `at`/`ts`/`time` field when the line is JSON, else a timestamp it
 //             starts with (`== <time>`, `[<time>]`), else that of the nearest such line above it (a
 //             supervisor report's header), else the file's mtime
@@ -30,7 +30,8 @@
 // field, value]...]: a field of a JSON file, or of a JSON-lines file's last line, dotted for a nested
 // one, so a flow that runs only with work is owed only while there is some); a value `!<v>` means
 // set and not <v>, and in `last` `null` means unset. `ticket` names the open ticket already covering
-// a flow known to be broken: the report prints it instead of adding a finding.
+// a flow known to be broken: the report prints it instead of adding a finding. A ticket the tracker
+// reads done (`ctx.ticketDone`) covers nothing: the flow broke again, and its row says so (`ticket_done`).
 //
 // A flow that runs only when something calls for it (an archive once a batch is ready, an upload once
 // a worker captured screenshots) names that call as `trigger`, a `file` or `log` evidence of its own.
@@ -47,6 +48,7 @@
 // A broken row records why the flow was due (`due`: the trigger's call, else the `when` conditions it
 // is owed under, else that it is owed on every machine); the hourly watch raises nothing without one.
 import { SCREENSHOT_FILE } from './desk-env.mjs';
+import { jiraFor } from './desk-findings.mjs';
 import {
   lock,
   tryLock,
@@ -348,22 +350,45 @@ const mtime = (p) => { try { return statSync(p).mtimeMs; } catch { return null; 
 const isFile = (p) => { try { return statSync(p).isFile(); } catch { return false; } };
 const newest = (xs) => xs.filter((x) => x != null).reduce((a, b) => (a == null || b > a ? b : a), null);
 
-// How much of a log's end is read: the last matching line of a flow due at least daily sits well inside it.
-const TAIL_BYTES = 2 * 1024 * 1024;
+// How much of a log is read, from its end: all of it and the copy rotation last moved aside
+// (`<log>.1`). A supervisor log rotates at 10MB, so a daily flow's line can sit megabytes from its
+// end, or in the rotated copy. The bound is for a log that never rotates.
+const LOG_READ_BYTES = 32 * 1024 * 1024;
 
 // A line's own time: a JSON line's at/ts/time field, else a timestamp the line starts with (after
 // `== ` or `[`); null with neither. A time quoted later in a line (`since <time>`) is not the line's.
 export function lineTime(line) {
-  try {
-    const o = JSON.parse(line);
-    for (const k of ['at', 'ts', 'time', 'started', 'startedAt']) {
-      const t = o?.[k] == null ? NaN : (typeof o[k] === 'number' ? o[k] : Date.parse(o[k]));
-      if (Number.isFinite(t)) return t;
-    }
-  } catch { /* not JSON */ }
+  // Only an object carries a field: anything else is not parsed, so a long log reads fast.
+  if (/^\s*\{/.test(line)) {
+    try {
+      const o = JSON.parse(line);
+      for (const k of ['at', 'ts', 'time', 'started', 'startedAt']) {
+        const t = o?.[k] == null ? NaN : (typeof o[k] === 'number' ? o[k] : Date.parse(o[k]));
+        if (Number.isFinite(t)) return t;
+      }
+    } catch { /* not JSON */ }
+  }
   const m = /^(?:== |\[)?(\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?)/.exec(line);
   const t = m ? Date.parse(m[1].replace(' ', 'T')) : NaN;
   return Number.isFinite(t) ? t : null;
+}
+
+// Log `p` as its lines, oldest first, the rotated copy's before its own, each { l, own, at }: own its
+// lineTime, at that or the nearest timed line's above it (a supervisor report's header); null when
+// unread. Read once per check: `ctx.logs` keeps each file's.
+function logLines(p, ctx) {
+  if (ctx.logs?.has(p)) return ctx.logs.get(p);
+  let lines = null;
+  try {
+    const size = statSync(p).size;
+    let text = tailText(p, LOG_READ_BYTES, size);
+    const rest = LOG_READ_BYTES - Math.min(size, LOG_READ_BYTES);
+    if (rest > 0) try { text = tailText(`${p}.1`, rest) + text; } catch { /* never rotated */ }
+    let above = null;
+    lines = text.split('\n').map((l) => { const own = lineTime(l); above = own ?? above; return { l, own, at: above }; });
+  } catch { /* unread */ }
+  ctx.logs?.set(p, lines);
+  return lines;
 }
 
 // Each match of a log evidence's pattern (or of each of `patterns`, in one walk), in log order, as
@@ -372,14 +397,11 @@ export function lineTime(line) {
 function* logMatches(ev, ctx, patterns = [ev.pattern]) {
   const res = patterns.map((s) => new RegExp(s, 'g'));
   for (const p of filesOf(expand(ev.path, ctx.dirs))) {
-    let text, above = null;
-    try { text = tailText(p, TAIL_BYTES); } catch { continue; }
-    for (const l of text.split('\n')) {
-      above = lineTime(l) ?? above;
+    for (const { l, at } of logLines(p, ctx) ?? []) {
       for (const [k, re] of res.entries()) {
         for (const m of l.matchAll(re)) {
           const said = m.groups?.at ? Date.parse(m.groups.at) : NaN;
-          yield { p, m, at: Number.isFinite(said) ? said : above ?? mtime(p), k };
+          yield { p, m, at: Number.isFinite(said) ? said : at ?? mtime(p), k };
         }
       }
     }
@@ -400,16 +422,11 @@ function firstCall(t, ctx, since) {
   return first;
 }
 
-// Where the read of log evidence `ev` starts: the first timed line of each file's tail, the latest of
+// Where the read of log evidence `ev` starts: the first timed line of each file's read, the latest of
 // them, null with none. Nothing before it can show whether a call was answered.
 function readSince(ev, ctx) {
   if (ev.kind !== 'log') return null;
-  return newest(filesOf(expand(ev.path, ctx.dirs)).map((p) => {
-    let text;
-    try { text = tailText(p, TAIL_BYTES); } catch { return null; }
-    for (const l of text.split('\n')) { const t = lineTime(l); if (t != null) return t; }
-    return null;
-  }));
+  return newest(filesOf(expand(ev.path, ctx.dirs)).map((p) => logLines(p, ctx)?.find((x) => x.own != null)?.own ?? null));
 }
 
 // Whether screenshot `p` is uploaded: the tags file beside its folder links its sha256 (false when unread).
@@ -546,7 +563,14 @@ function lastField(path, field) {
 // One report row per flow: state ok (inside its window), late (evidence older than it), never (none
 // found), n/a (not owed here) or unread (the evidence could not be read, or the row is malformed, so
 // a bad pattern or window is named rather than thrown or read as a flow that stopped).
+// A broken row's ticket is looked up (`ctx.ticketDone(key)`: true when done, null when unread); one done
+// is moved to `ticket_done`, so the row is uncovered and owes a finding. An unread one stays covering.
 export function check(flows, ctx, now = ctx.now ?? Date.now()) {
+  const c = { ...ctx, logs: ctx.logs ?? new Map() };
+  return rowsOf(flows, c, now).map((r) => (broken(r) && r.ticket && c.ticketDone?.(r.ticket) === true ? { ...r, ticket: null, ticket_done: r.ticket } : r));
+}
+
+function rowsOf(flows, ctx, now) {
   return flows.map((f) => {
     const base = { id: f.id, what: f.what, window: f.window, ticket: f.ticket ?? null, last: null, age: null };
     const bad = rowErrors(f);
@@ -610,7 +634,7 @@ export function reportLines(rows) {
   const out = [`${'flow'.padEnd(w)}  ${'last evidence'.padEnd(26)}  window  state`];
   for (const r of rows) {
     const last = r.last ? `${r.last.slice(0, 16).replace('T', ' ')}Z (${spanWords(r.age)} ago)` : r.state === 'n/a' || r.state === 'unread' ? '-' : 'never'; // cut-ok: a date
-    const cover = broken(r) && r.ticket ? ` (open: ${r.ticket})` : '';
+    const cover = broken(r) && r.ticket ? ` (open: ${r.ticket})` : broken(r) && r.ticket_done ? ` (${r.ticket_done} is done)` : '';
     out.push(`${r.id.padEnd(w)}  ${last.padEnd(26)}  ${String(r.window).padEnd(6)}  ${STATE_WORDS[r.state]}${cover}${r.why ? `: ${r.why}` : ''}`);
   }
   const n = (s) => rows.filter((r) => (s === 'broken' ? broken(r) : r.state === s)).length;
@@ -686,7 +710,7 @@ function missingWords(r, f) {
 
 // The needs-you item for broken row `r` of flow `f`, `finding` the id of its desk finding (null where a ticket covers it).
 export const watchAskText = (r, f, finding) => `desk's promised flow ${r.id} has stopped on this machine: "${f.what}" (${f.source}). It was due because ${r.due}, but ${missingWords(r, f)}. `
-  + `${r.ticket ? `${r.ticket} is open for it already.` : `Serious desk finding ${finding} records it for filing.`} This item clears by itself once an hourly check sees its evidence again.`;
+  + `${r.ticket ? `${r.ticket} is open for it already.` : `${r.ticket_done ? `${r.ticket_done}, which covered it, is done, so it has broken again. ` : ''}Serious desk finding ${finding} records it for filing.`} This item clears by itself once an hourly check sees its evidence again.`;
 
 // The comment on a recovered flow's filed finding: public, so the flow, the state and the times only.
 export const recoveryComment = (x) => (x.state === 'ok'
@@ -703,13 +727,17 @@ export function watchPlan(rows, flows, prev, at, self = null, asOf = Date.parse(
   for (const r of rows.filter(owing)) {
     const f = flows.find((x) => x.id === r.id);
     const was = open[r.id];
+    // Raised while a ticket covered it, and that ticket is done now: its finding is added, and its item
+    // retold, as one raised now would be.
+    const uncovered = !!was && !was.finding && !r.ticket;
     // Open already, with its item added: nothing to do. Open with none (its add failed): add it now.
-    if (was && was.ask != null) continue;
-    const entry = !was || was.unlogged ? findingsFor([r], flows, at, { raised: was?.since ?? at })[0] ?? null : null;
-    const finding = was ? was.finding : entry?.id ?? null;
+    if (was && was.ask != null && !uncovered) continue;
+    const entry = !was || was.unlogged || uncovered ? findingsFor([r], flows, at, { raised: was?.since ?? at })[0] ?? null : null;
+    const finding = was?.finding ?? entry?.id ?? null;
     if (entry && entry.id === finding) findings.push({ flow: r.id, entry, dir: was?.dir ?? self });
-    raise.push({ flow: r.id, finding, text: watchAskText(r, f, finding), again: !!was });
-    open[r.id] = { ...(was ?? { since: at, finding, ask: null, ...(entry ? { unlogged: true } : {}), ...(self ? { dir: self } : {}) }) };
+    raise.push({ flow: r.id, finding, text: watchAskText(r, f, finding), again: !!was, ...(uncovered && was.ask != null ? { retell: true } : {}) });
+    open[r.id] = { ...(was ? { ...was, ...(uncovered && entry ? { finding, unlogged: true } : {}) }
+      : { since: at, finding, ask: null, ...(entry ? { unlogged: true } : {}), ...(self ? { dir: self } : {}) }) };
   }
   // Settled: the evidence is back (ok with no why: check() gives a why to an ok that only waits inside
   // a new trigger's window, with no evidence since), or the flow is not owed here, or not registered.
@@ -818,8 +846,10 @@ function watchScope({ deps, now, asOf, at, lines, commentsOver }, { dir, prev, f
     for (const x of prev.unclear) unask(x, 'an earlier flow');
     for (const x of plan.raise) {
       const e = plan.open[x.flow];
+      // An item retold takes its new text under its id within the flow's window, else is replaced by a new one.
+      const told = x.retell ? item(e.ask, e.ask_dir ?? e.dir) : null;
       try {
-        e.ask = x.again ? deps.asked?.(x.flow, e.since, e.dir) ?? null : null;
+        e.ask = x.again && !x.retell ? deps.asked?.(x.flow, e.since, e.dir) ?? null : null;
         // A raise of the flow within its window, from a check in another state folder too, updates the
         // item already there rather than adding a second (asks.mjs addAsk `settles: 'promise'`).
         if (e.ask == null) {
@@ -828,7 +858,8 @@ function watchScope({ deps, now, asOf, at, lines, commentsOver }, { dir, prev, f
         }
       } catch (err) { lines.push(`promises: ${x.flow}: the needs-you item was not added (${err.message}); the next check adds it`); }
       save();
-      if (e.ask != null) lines.push(`promises: ${x.flow} ${x.again ? 'still stopped' : 'stopped'}: needs-you item ${e.ask}${x.finding && !x.again ? `, serious finding ${x.finding}` : ''}`);
+      if (told != null && e.ask != null && (told?.ask ?? told) !== e.ask) { unclear.push(told); unask(told, x.flow); }
+      if (e.ask != null) lines.push(`promises: ${x.flow} ${x.again ? 'still stopped' : 'stopped'}: needs-you item ${e.ask}${x.finding && (!x.again || x.retell) ? `, serious finding ${x.finding}` : ''}`);
     }
     for (const x of plan.clear) {
       const gone = x.item == null || unask(x.item, x.flow);
@@ -917,11 +948,23 @@ export function liveContext(E) {
   // This repo's main checkout, whichever worktree desk-env runs in: the folder holding the common git dir.
   const common = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' });
   const quiet = (fn, or) => { try { return fn(); } catch { return or; } };
+  const homeRepo = origin?.status === 0 ? E.ownerRepoFromUrl(origin.stdout.trim()) : null;
+  // A flow's ticket is desk's own, read in its home repo's Jira from desk's source checkout, as findings are filed.
+  let jira;
+  const done = new Map();
   return {
     dirs: { state: E.stateDir(), desk: E.deskHome(), autopilot: join(home, '.desk-autopilot'), checkout: common.status === 0 ? dirname(common.stdout.trim()) : null, home,
       queue: quiet(() => dirname(E.batchPaths(E.repoSlug()).queue), null) },
     platform: process.platform, wsl: E.isWSL(), ghRepo: E.ghRepo(),
-    homeRepo: origin?.status === 0 ? E.ownerRepoFromUrl(origin.stdout.trim()) : null,
+    homeRepo,
+    ticketDone: (key) => {
+      if (!done.has(key)) {
+        jira ??= quiet(() => jiraFor(E, homeRepo, { dir: src }), null) ?? false;
+        const r = jira ? quiet(() => jira.category(key), null) : null;
+        done.set(key, r?.ok && r.out ? r.out === 'done' : null);
+      }
+      return done.get(key);
+    },
     row: (id) => quiet(() => E.rowValue(id).value, null),
     machine: (k) => quiet(() => E.machineValue(k), null),
     perm: (k) => quiet(() => E.permission(k), 'no'),

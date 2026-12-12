@@ -18,6 +18,7 @@ import {
   rowErrors,
   sourceParts,
   spanWords,
+  watchAskText,
   watchTick,
 } from '../desk/bin/promises.mjs';
 import { scratch } from './scratch.mjs';
@@ -783,6 +784,64 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t('DS-1592 AC3 no due condition means no ask and no finding', [none, Object.keys(readWatch(W).open)], [[], []]);
   t('DS-1592 a repeating file trigger or an uploaded log trigger is malformed', [rowErrors(row('x', { kind: 'file', path: 'p' }, '1h', { trigger: { kind: 'file', path: 'q', repeats: true } })), rowErrors(row('x', { kind: 'file', path: 'p' }, '1h', { trigger: { kind: 'log', path: 'q', pattern: 'y', uploaded: true } }))],
     [['x: only a log trigger repeats'], ['x: only a file trigger is uploaded']]);
+}
+
+// DS-1614: the notification flow read over a supervisor.log of a busy repo's shape (report headers
+// `== <ISO>`, its lines untimed), and a flow whose covering ticket is done.
+{
+  const N = join(S, 'ds1614');
+  mkdirSync(N, { recursive: true });
+  const nflow = [flow('notification')];
+  const nctx = { ...ctx, dirs: { ...dirs, state: N }, row: (id) => (id === 'batches-run-by' ? 'supervisor' : null) };
+  const T = Date.parse('2026-12-12T15:13:00Z');
+  const pass = (ms, body) => `== ${new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z')} pass: exit 0 (ok); approvals passed on: none\n${body}\n`;
+  const sent = pass(Date.parse('2026-12-12T09:00:04Z'), 'desk-q audit: studia-web clean\nnotification: sent for digest:2026-12-12T09:00');
+  // A pass every 6 seconds after it, each about 1KB, past 3MB in all.
+  const idle = `why idle: 16 eligible ticket(s) spawned nothing — the machine budget: ${'x'.repeat(900)}\ndesk-q audit: studia-web clean`;
+  const after = Array.from({ length: 3200 }, (_, i) => pass(Date.parse('2026-12-12T09:01:00Z') + i * 6000, idle)).join('');
+  const LOG = join(N, 'supervisor.log');
+  writeFileSync(LOG, sent + after);
+  const big = check(nflow, nctx, T)[0];
+  t('DS-1614 AC1/AC3 a notification line inside its window, its log past 2MB since, is working, dated by its header', [readFileSync(LOG).length > 3 * 1024 * 1024, big.state, big.last], [true, 'ok', '2026-12-12T09:00:04.000Z']);
+  writeFileSync(`${LOG}.1`, sent);
+  writeFileSync(LOG, after);
+  const rotated = check(nflow, nctx, T)[0];
+  t('DS-1614 AC1 a notification line in the copy rotation moved aside is read too', [rotated.state, rotated.last], ['ok', '2026-12-12T09:00:04.000Z']);
+  rmSync(`${LOG}.1`);
+  t('DS-1614 a log with no notification line is still never', check(nflow, nctx, T)[0].state, 'never');
+
+  // AC2: a covering ticket read done covers nothing.
+  const cov = row('cov', { kind: 'file', path: '<state>/nope.json' }, '1h', { ticket: 'DS-1462' });
+  const fine = row('fine', { kind: 'file', path: '<state>/beat.json' }, '1h', { ticket: 'DS-1463' });
+  const looked = [];
+  const doneCtx = (v) => ({ ...ctx, ticketDone: (k) => { looked.push(k); return v; } });
+  const [gone, okRow] = check([cov, fine], doneCtx(true));
+  t('DS-1614 AC2 a broken flow whose ticket is done is uncovered, naming the ticket', [gone.state, gone.ticket, gone.ticket_done], ['never', null, 'DS-1462']);
+  t('DS-1614 AC2 only a broken flow\'s ticket is looked up', [looked, okRow.ticket], [['DS-1462'], 'DS-1463']);
+  t('DS-1614 AC2 it gets a finding', findingsFor([gone], [cov], '2026-12-12T15:13:00Z').map((f) => f.id), ['promise-cov-never']);
+  const said = watchAskText(gone, cov, 'promise-cov-x');
+  t('DS-1614 AC2 its item does not call the ticket open, and says it broke again', [said.includes('is open for it'), said.includes('DS-1462, which covered it, is done, so it has broken again. Serious desk finding promise-cov-x')], [false, true]);
+  t('DS-1614 AC2 the report says the ticket is done', reportLines([gone]).find((l) => l.startsWith('cov')).includes('BROKEN (DS-1462 is done)'), true);
+  t('DS-1614 AC2 a ticket open, or unread, still covers it', [check([cov], doneCtx(false))[0].ticket, check([cov], doneCtx(null))[0].ticket, check([cov], ctx)[0].ticket], ['DS-1462', 'DS-1462', 'DS-1462']);
+
+  // AC2: a flow raised while its ticket covered it gets its finding, and its item retold, once the ticket is done.
+  const W = join(N, 'watch');
+  mkdirSync(W);
+  const asks = new Map(), findings = [];
+  let nextAsk = 1, rows = check([cov], doneCtx(false));
+  const deps = { flows: [cov], rows: () => rows, addFindings: (es) => findings.push(...es), ask: (text) => { const id = nextAsk++; asks.set(id, text); return id; },
+    unask: (id) => asks.delete(id), filedAs: () => null, comment: async () => ({ ok: true }) };
+  const T0 = Date.parse('2026-12-12T07:20:00Z'), H = 3600_000;
+  await watchTick(W, deps, { now: T0 });
+  t('DS-1614 raised while covered: an item naming the open ticket, no finding', [[...asks.values()].map((x) => x.includes('DS-1462 is open for it already')), findings.length], [[true], 0]);
+  rows = check([cov], doneCtx(true));
+  const w = await watchTick(W, deps, { now: T0 + H });
+  const F = 'promise-cov-raised-2026-12-12T072000000Z';
+  t('DS-1614 AC2 once the ticket is done, the open flow\'s finding is queued', [findings.map((f) => f.id), readWatch(W).open.cov.finding], [[F], F]);
+  t('DS-1614 AC2 its one item is retold, the old one removed', [[...asks.keys()], [...asks.values()].map((x) => x.includes('which covered it, is done') && x.includes(F))], [[2], [true]]);
+  t('DS-1614 AC2 the check logs it', w.lines, [`promises: cov still stopped: needs-you item 2, serious finding ${F}`]);
+  await watchTick(W, deps, { now: T0 + 2 * H });
+  t('DS-1614 AC2 an hour on, nothing is added again', [asks.size, findings.length], [1, 1]);
 }
 
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }

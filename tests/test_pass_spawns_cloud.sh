@@ -212,6 +212,35 @@ out=$(node "$B/pass.mjs" 2>&1)
 check "issue-1552 AC2 once archived, the next pass starts the try in a new cloud session on the PR's branch" '[ "$(field CW-3 state)" = "\"running\"" ] && grep -qF "Work a fix try on PR #40 of ticket CW-3" "$T/cloud-prompt" && grep -qF "feat/CW-3" "$T/cloud-prompt" && [ "$(field CW-3 cloud.fix.pr)" = 40 ] && [ "$(field CW-3 cloud.pr_at)" = "\"2026-11-20T10:00:00Z\"" ] && [ "$(field CW-3 cloud.abandoned_at)" = null ] && [ ! -e "$T/cloud-sent" ]'
 check "issue-1779 a new session for the try is given every answer and note on the ticket" 'grep -qF "Keep the wrapper design." "$T/cloud-prompt" && grep -qF -- "- [CW-3] the helper lives in lib/save.mjs" "$T/cloud-prompt" && [ "$(field CW-3 cloud.relayed.at)" != null ]'
 q set CW-3 state=done; rm -f "$T/cloud-prompt"
+# DS-1220 AC4: a fix try on a cloud PR whose new session the CLI refuses Auto on is not parked, nor
+# started again without the mode: it is pinned to this computer, so a local worker takes the try from the
+# PR's branch.
+cloud_ticket CW-77; : > "$T/cloud-mode-fail"
+q set CW-77 result.pr=49 'fix={"try":1,"of":2,"pr":49,"kind":"checks","what":"red: Lint","head":"x","checks":[{"name":"Lint","runId":"7"}]}' 'cloud={"pr_at":"2026-11-20T10:00:00Z"}'
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1220 AC4 a fix try whose new session is refused Auto is tried once in the cloud" '[ -e "$T/cloud-prompt" ] && grep -qF "Work a fix try on PR #49 of ticket CW-77" "$T/cloud-prompt"'
+check "DS-1220 AC4 it is not parked, and is pinned to this computer with its try and PR kept" '[ "$(field CW-77 state)" = "\"triaged\"" ] && [ "$(field CW-77 park)" = null ] && [ "$(field CW-77 location)" = "\"local\"" ] && [ "$(field CW-77 start_place.where)" = "\"local\"" ] && [ "$(field CW-77 cloud.pr_at)" = "\"2026-11-20T10:00:00Z\"" ] && [ "$(field CW-77 fix.pr)" = 49 ]'
+check "DS-1220 AC4 its line names the refused flag and the PR the try works from" 'echo "$out" | grep -F "CW-77: its fix try" | grep -F "on PR #49 not started in the cloud: claude --cloud refused --permission-mode auto" | grep -qF "Pinned to this computer"'
+rm -f "$T/cloud-mode-fail" "$T/cloud-prompt"; q set CW-77 state=done
+# DS-1220 AC4 (Ben, 2026-12-04): a handoff sent to a new cloud session from its pushed branch (§3b "Cloud
+# for pushed handoffs and fix tries" on, no local slot free) whose start the CLI refuses Auto on is not
+# parked: it waits as a handoff pinned to this computer, its handoff_stage kept, and the next pass starts a
+# local worker at that stage in its worktree, never Stage 0 and never a session in Accept edits. Its
+# worktree is a clone of its own origin, so it holds nothing origin lacks.
+git init -q --bare "$T/ch-origin.git"; git clone -q "$T/ch-origin.git" "$T/wt/CH-1" 2>/dev/null
+git -C "$T/wt/CH-1" checkout -q -b feat/CH-1; git -C "$T/wt/CH-1" -c user.name=t -c user.email=t@e commit -q --allow-empty -m wip
+git -C "$T/wt/CH-1" push -q origin feat/CH-1 2>/dev/null
+awk '{ print } /^\| Cloud environment \|/ { print "| Cloud for pushed handoffs and fix tries | `off` | `on` |" }' "$T/config.md" > "$T/config-ph.md"
+mkdir -p "$T/state-cl/handoffs"; cloud_ticket CH-1; q set CH-1 location=auto cloud_ok=true "worktree=$T/wt/CH-1" handoff=pending handoff_stage=4b "images_dir=$T/shots-CH-1"; hfile CH-1 4b "typecheck: pass"
+: > "$T/cloud-mode-fail"; q set-batch concurrency=0
+out=$(DESK_CONFIG="$T/config-ph.md" node "$B/pass.mjs" 2>&1)
+check "DS-1220 AC4 a pushed handoff with no local slot free is tried once in a cloud session" '[ -e "$T/cloud-prompt" ] && echo "$out" | grep -F "CH-1: its handoff not started in the cloud" | grep -qF "claude --cloud refused --permission-mode auto"'
+check "DS-1220 AC4 refused Auto, it is not parked: it waits as a handoff pinned here, its stage kept" '[ "$(field CH-1 state)" = "\"triaged\"" ] && [ "$(field CH-1 park)" = null ] && [ "$(field CH-1 handoff)" = "\"pending\"" ] && [ "$(field CH-1 handoff_stage)" = "\"4b\"" ] && [ "$(field CH-1 location)" = "\"local\"" ]'
+check "DS-1220 AC4 the screenshot directory its handoff saved is kept for the local worker's PR" '[ "$(field CH-1 images_dir)" = "\"$T/shots-CH-1\"" ]'
+rm -f "$T/cloud-mode-fail" "$T/cloud-prompt"; q set-batch concurrency=2
+out=$(DESK_CONFIG="$T/config-ph.md" node "$B/pass.mjs" 2>&1)
+check "DS-1220 AC4 the next pass starts it on this computer at its handoff stage, in no cloud session" '[ "$(field CH-1 state)" = "\"running\"" ] && [ "$(field CH-1 stage)" = "\"4b\"" ] && [ ! -e "$T/cloud-prompt" ] && echo "$out" | grep -qF "CH-1 fresh session from Stage 4b (handed off"'
+q set CH-1 state=done session_id=null
 # DS-450: a ticket placed in the cloud before the effort lever went on. Nothing gives a cloud session
 # an effort, so it parks rather than run at the session default, and a malformed row names its value.
 # Placed before pins too, so the pass reads the row for it.
