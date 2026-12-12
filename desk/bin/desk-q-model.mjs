@@ -4368,8 +4368,7 @@ function overrunLines(queues, now) {
 // The one note for every batch the test lock holds: each lock queue the passes were held on (the test
 // lock or the light one, as each pass named them; a repo's suite weight picks which), at its latest
 // reading, with the oldest one's time once that is READING_OLD_MS old, then the tickets it keeps waiting,
-// that nothing needs doing, and an amber line for each run
-// holding a slot far past its usual time.
+// that nothing needs doing, and an amber line for each run holding a slot far past its usual time.
 function throttleNote(rs, now) {
   const latest = rs.reduce((a, r) => ((r.last ?? -Infinity) > (a.last ?? -Infinity) ? r : a));
   const s = (x) => (x === 1 ? '' : 's');
@@ -4382,10 +4381,9 @@ function throttleNote(rs, now) {
     }
   }
   const qs = [...byLock.values()].map((x) => x.q);
-  // The oldest of the readings shown.
-  const read = [...byLock.values()].reduce((a, x) => (x.read != null && (a == null || x.read < a) ? x.read : a), null);
+  const read = Math.min(...[...byLock.values()].map((x) => x.read ?? Infinity));
   const queue = qs.length
-    ? `${andList(qs.map((q) => `${q.waiting} run${s(q.waiting)} waiting for ${q.slots} ${q.lock ?? 'test'} slot${s(q.slots)}`))}, shared by all repos${read != null && now - read >= READING_OLD_MS ? ` (as of ${hhmm(read)})` : ''}.`
+    ? `${andList(qs.map((q) => `${q.waiting} run${s(q.waiting)} waiting for ${q.slots} ${q.lock ?? 'test'} slot${s(q.slots)}`))}, shared by all repos${now - read >= READING_OLD_MS ? ` (as of ${hhmm(read)})` : ''}.`
     : 'Each pass starts only so many test runs, shared by all repos.';
   const tickets = [...new Set(rs.flatMap((r) => r.stall.hold.tickets ?? []))];
   const over = overrunLines(qs, now);
