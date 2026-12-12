@@ -544,9 +544,9 @@ if (mode === 'triage') {
   // §4 Timezone tests: each item only under the test lock, with exactly its own zone (`--tz <zone>`),
   // since a `TZ=<zone>` prefix is never allowed and a bare item cannot set it.
   for (const raw of cfgList('tz-test-cmd')) {
-    const tz = E.parseTzItem(raw);
-    const why = tz ? E.commandItemProblem(tz.cmd) : 'is not `<IANA zone>: [<dir>: ]<command>` with a zone this machine knows';
+    const why = E.tzItemProblem(raw);
     if (why) { warns.push(`§4 ${E.CONFIG_ROWS['tz-test-cmd'].row} item "${raw}" ${why}`); continue; }
+    const tz = E.parseTzItem(raw);
     for (const cmd of twins(tz.cmd)) allow.push(...lockForms(`test --tz ${tz.zone}`, tz.dir, cmd).map((c) => rule(c, '')));
   }
   // desk-env test-scope prints `.<TAB>desk-env workspace-test <dir>` for a touched workspace no §4 item

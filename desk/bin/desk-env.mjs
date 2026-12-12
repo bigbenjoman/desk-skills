@@ -46,7 +46,7 @@ import { quantile } from './quantile.mjs';
 import { ticketIssue, withCloses } from './closing-keywords.mjs';
 import { answerOf as standingAnswerOf, permOf as standingPermOf, CLASSES as STANDING_CLASSES } from './standing.mjs';
 import {
-  PERMISSION_KEYS, CONFIG_ROWS, MACHINE_FALLBACK, ROWS, norm, DeskConfigError, isNone, mixesNone, parseCommandItem, parseTzItem, parseServicePort, SERVICE_PORT_FORM,
+  PERMISSION_KEYS, CONFIG_ROWS, MACHINE_FALLBACK, ROWS, norm, DeskConfigError, isNone, mixesNone, parseCommandItem, parseTzItem, TZ_ITEM_REFUSED, parseServicePort, SERVICE_PORT_FORM,
   permValues, permValue, permMatch, permRefused, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseLocalShare, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
   EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS, CODEX_DEFAULTS, parseCodexReview, parseCodexRiskyPaths, notRepoGlobs, parseOpencodeGo, spawnGateOf,
   fileBudget as fileBudgetOf, gitAuthorOf, reviewAccountOf, gateReviewersOf, checkRow, DECLARED_ROWS, readsAsList, ownCellPerm, forcedRows,
@@ -1023,6 +1023,11 @@ export function commandItemProblem(cmd) {
   const bin = cmd.split(/\s+/)[0];
   if (NO_EXACT.has(bin) && !SHELL_SCRIPT.test(cmd)) return `starts with ${bin}, which is never allow-listed`;
   return null;
+}
+// The same for a §4 Timezone tests item, read whole: its form and zone first, then its command.
+export function tzItemProblem(item) {
+  const tz = parseTzItem(item);
+  return tz ? commandItemProblem(tz.cmd) : TZ_ITEM_REFUSED;
 }
 
 // env -> config -> fallback. Identity-shaped values have no fallback and fail loudly.
@@ -2706,8 +2711,7 @@ export function configDrift({ config, template = templatePath(), root = null, ho
   }
   const zones = driftValues(parsed, 'tz-test-cmd');
   for (const item of zones && !isNone(zones) ? zones : []) {
-    const tz = parseTzItem(item);
-    const why = tz ? commandItemProblem(tz.cmd) : 'is not `<IANA zone>: [<dir>: ]<command>` with a zone this machine knows';
+    const why = tzItemProblem(item);
     if (why) unlisted.push({ row: CONFIG_ROWS['tz-test-cmd'].row, item, why });
   }
   // With §3 worker-local-services yes, a §4 Local services item the service-port type cannot read, which

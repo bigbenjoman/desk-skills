@@ -287,7 +287,7 @@ import * as TS from './test-scope.mjs';
 import { jobKeyedPremerge } from './workflow-yaml.mjs';
 import { treeStatus } from './untracked.mjs';
 import { benchedModels } from './usage-files.mjs';
-import { PERMISSION_KEYS, CONFIG_ROWS, ROWS, norm, DeskConfigError, isNone, parseCommandItem, parseTzItem, EXTRA_MODELS, LEVERS, EFFORT_STARTS, ownCellPerm } from './config-schema.mjs';
+import { PERMISSION_KEYS, CONFIG_ROWS, ROWS, norm, DeskConfigError, isNone, parseCommandItem, parseTzItem, TZ_ITEM_REFUSED, EXTRA_MODELS, LEVERS, EFFORT_STARTS, ownCellPerm } from './config-schema.mjs';
 import {
   DESK_ENV_COMMANDS, DONTASK_WARNING, MACHINE_PATHS, PREVIEW_WAIT_S, WORKER_DENIED_WRITES, NoRepoConfigError, GetJsonUsage, IDENTITY, PATHS,
   addTemplateRow, setConfigRow, appGapLines, appPermissionGaps, appSetupGaps, askLines, askRows, availableGiB, batchBase, batchBudget, behaviourValues,
@@ -376,7 +376,7 @@ try {
         for (const x of v) {
           const c = parseTzItem(x);
           if (c) console.log(`${c.zone}\t${c.dir}\t${c.cmd}`);
-          else { console.error(`desk-env cmds: §4 Timezone tests item "${x}" is not \`<IANA zone>: [<dir>: ]<command>\` with a zone this machine knows`); process.exitCode = 4; }
+          else { console.error(`desk-env cmds: §4 Timezone tests item "${x}" ${TZ_ITEM_REFUSED}`); process.exitCode = 4; }
         }
         break;
       }

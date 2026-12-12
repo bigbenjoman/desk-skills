@@ -46,15 +46,18 @@ export function parseCommandItem(item) {
   return { dir: '.', cmd: String(item).trim() };
 }
 
+// An IANA zone name this machine's Intl knows. with-lock.sh --tz runs this same check.
+export function tzZone(zone) {
+  if (!/^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+)*$/.test(String(zone ?? ''))) return false;
+  try { new Intl.DateTimeFormat('en', { timeZone: zone }); return true; } catch { return false; }
+}
 // A §4 Timezone tests item, `<IANA zone>: [<dir>: ]<command>`, which a worker runs as
-// `with-lock.sh test --tz <zone> [--cwd <dir> --] <command>`. -> { zone, dir, cmd }, or null where the
-// zone is not one this machine's Intl knows.
-export const TZ_ZONE = /^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+)*$/;
+// `with-lock.sh test --tz <zone> [--cwd <dir> --] <command>`. -> { zone, dir, cmd }, or null.
+const TZ_ITEM_FORM ='`<IANA zone>: [<dir>: ]<command>`';
+export const TZ_ITEM_REFUSED = `is not ${TZ_ITEM_FORM} with a zone this machine knows`;
 export function parseTzItem(item) {
   const m = /^(\S+):\s+(\S.*)$/.exec(String(item ?? '').trim());
-  if (!m || !TZ_ZONE.test(m[1])) return null;
-  try { new Intl.DateTimeFormat('en', { timeZone: m[1] }); } catch { return null; }
-  return { zone: m[1], ...parseCommandItem(m[2]) };
+  return m && tzZone(m[1]) ? { zone: m[1], ...parseCommandItem(m[2]) } : null;
 }
 
 // A §4 Local gate attestation item, `<suite> = [<dir>: ]<command>` (local-gate.mjs): the attestation name
@@ -771,7 +774,7 @@ export const TYPES = Object.freeze({
   'fix-check': itemsOf(parseFixChecks, 'checks', `\`<check>: ${FIX_KINDS.join('|')}\`, each check once`),
   'live-read': itemsOf(parseLiveReads, 'reads', `${LIVE_READ_FORMS}, a name of letters, digits, . _ and -`),
   'host-action': itemsOf((items) => parseHostActions(items), 'ids', 'the id of a host action handler desk ships'),
-  'tz-command': matching('`<IANA zone>: [<dir>: ]<command>`, e.g. `America/New_York: pnpm jest`', (s) => parseTzItem(s) != null, parseTzItem),
+  'tz-command': matching(`${TZ_ITEM_FORM}, e.g. \`America/New_York: pnpm jest\``, (s) => parseTzItem(s) != null, parseTzItem),
   'gate-suite': matching('`<suite> = [<dir>: ]<command>`, the suite of lowercase letters, digits and -', (s) => parseGateItem(s) != null, parseGateItem),
   'merge-hold': { parse(item) { const h = parseHolds([item])[0]; return !h ? fail(`"${item}" is not \`<glob>[#<key>]: <why>[; desk checks: <handler id>]\``) : h.refused ? fail(h.refused) : ok(h); } },
   'gate-reviewers': cell({ parse(items) { const r = gateReviewersOf(items); return r.bad.length ? fail(`"${items.join(' | ')}" is not one GitHub login per span, \`any\` or \`none\``, true) : ok(r.logins); } }),

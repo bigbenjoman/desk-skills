@@ -110,10 +110,11 @@ if [ "${1:-}" = "--timeout" ]; then
   timeout="$2"; shift 2
 fi
 # --tz <IANA zone> runs the command with TZ set to it: a §4 Timezone tests item, which a worker may not
-# write as a `TZ=<zone>` prefix. A zone node's Intl does not know is refused, never silently UTC.
+# write as a `TZ=<zone>` prefix. config-schema's tzZone, the check the allow-list was built with, decides
+# the zone, so one node's Intl does not know is refused, never silently UTC.
 if [ "${1:-}" = "--tz" ]; then
-  zone_form='^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*$'
-  [[ "${2:-}" =~ $zone_form ]] && node -e 'new Intl.DateTimeFormat("en", { timeZone: process.argv[1] })' "$2" 2>/dev/null \
+  node -e 'import(require("url").pathToFileURL(process.argv[1]).href).then((m) => process.exit(m.tzZone(process.argv[2]) ? 0 : 1), () => process.exit(1))' \
+    "$here/config-schema.mjs" "${2:-}" 2>/dev/null \
     || { echo "with-lock.sh: --tz needs an IANA time zone, e.g. America/New_York, not '${2:-}'" >&2; exit 2; }
   export TZ="$2"; shift 2
 fi
