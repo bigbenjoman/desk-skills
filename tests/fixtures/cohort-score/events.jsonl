@@ -3,7 +3,7 @@
 {"v":1,"seq":3,"id":"e3","at":"2026-11-02T09:00:00.000Z","batch":"standing","key":"T-2","type":"admitted","by":{"proc":"queue"},"data":{}}
 {"v":1,"seq":4,"id":"e4","at":"2026-11-02T10:00:00.000Z","batch":"standing","key":"T-4","type":"admitted","by":{"proc":"queue"},"data":{}}
 {"v":1,"seq":5,"id":"e5","at":"2026-11-03T09:00:00.000Z","batch":"standing","key":"T-3","type":"admitted","by":{"proc":"queue"},"data":{}}
-{"v":1,"seq":6,"id":"e6","at":"2026-11-03T09:30:00.000Z","batch":"standing","key":"T-2","type":"parked","by":{"proc":"queue"},"data":{"kind":"person","question":"which?","approve":null,"since":"2026-11-03T09:30:00.000Z","deadline":null}}
+{"v":1,"seq":6,"id":"e6","at":"2026-11-03T09:30:00.000Z","batch":"standing","key":"T-2","type":"parked","by":{"proc":"queue"},"data":{"kind":"question","question":"which?","approve":null,"since":"2026-11-03T09:30:00.000Z","deadline":null}}
 {"v":1,"seq":7,"id":"e7","at":"2026-11-03T15:00:00.000Z","batch":"standing","key":"T-0","type":"merged","by":{"proc":"queue"},"data":{"by":"merge-driver o__acme","pr":10,"head_sha":"aaaaaaa","base":"main"}}
 {"v":1,"seq":8,"id":"e8","at":"2026-11-04T09:00:00.000Z","batch":"standing","key":"T-1","type":"merged","by":{"proc":"queue"},"data":{"by":"merge-driver o__acme","pr":11,"head_sha":"bbbbbbb","base":"main"}}
 {"v":1,"seq":9,"id":"e9","at":"2026-11-05T09:00:00.000Z","batch":"standing","key":"T-5","type":"admitted","by":{"proc":"queue"},"data":{}}

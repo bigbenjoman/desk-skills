@@ -18,7 +18,7 @@
 //
 // A week gets no figure until its last horizon has passed (not mature), nor when anything it needs was not
 // recorded (incomplete): a day of a ticket's horizon that failed the weekly reconcile's coverage check
-// (usage-week.mjs), or a ticket ledger that starts after the week does or lost a record in its time.
+// (usage-week.mjs), or a ticket ledger that starts after the week does or lost a record since it began.
 // Coverage is read afresh from the transcripts, which each login keeps for a limited time, so a week is
 // scored soon after it matures.
 //
@@ -80,13 +80,13 @@ export function admissionsOf(events) {
   return out;
 }
 
-// When each record that ticket ledger `log` (ticket-ledger.mjs read) lost was written: [{ from, to }] (ms). An
-// event can carry a time before its own writing, so `from` is the latest of those before it.
-export const lostSpans = ({ events, torn, gaps }) => [...gaps, ...torn].map(({ after }) => {
-  const next = events.find((e) => e.seq > after);
-  const from = events.reduce((a, e) => (e.seq <= after ? Math.max(a, ms(e.at)) : a), -Infinity);
-  return { from, to: next ? Math.max(from, ms(next.at)) : Infinity };
-});
+// The time (ms) by which ticket ledger `log` (ticket-ledger.mjs read) had lost the last record it lost, -Infinity
+// with none: the next event's, passing over merges, which are dated when they merged and not when written. The
+// lost one can be such a merge, so it may belong to any week that began before then.
+export const lostBy = ({ events, torn, gaps }) => Math.max(-Infinity, ...[...gaps, ...torn].map(({ after }) => {
+  const next = events.find((e) => e.seq > after && e.type !== 'merged');
+  return next ? ms(next.at) : Infinity;
+}));
 
 // Each merge `events` record that reached `home`, the default branch of GitHub repo `ghRepo`: { merges: [{ key,
 // id (its PR, or its ticket where the merge names none), at }], unplaced: [{ key, at }] }, `unplaced` the merges
@@ -113,7 +113,10 @@ export function mainMerges(events, { home, ghRepo, batches, view }) {
     }
     const base = m.base ?? (holding ? holding.q.base || home : null);
     if (base === home) { place(e.key, m, m.pr ?? e.key, at); continue; }
-    const batch = base ? holding ?? named.at(-1) : null;
+    // The batch whose promotion takes `base` to main: the one on it, for a batch can leave the slot its merges
+    // name (move-batch.mjs), else the ticket's own, where that is on a base.
+    const on = base ? batches.filter((b) => b.q.base === base) : [];
+    const batch = on.find((b) => everyTicket(b.q)[e.key]) ?? on.at(-1) ?? (holding?.q.base ? holding : null);
     const q = batch?.q;
     const recorded = q && promotionPr(q, { merged_at: m.at });
     if (recorded) { place(e.key, m, recorded.pr, ms(recorded.merged_at)); continue; }
@@ -127,7 +130,7 @@ export function mainMerges(events, { home, ghRepo, batches, view }) {
 
 // ---- one cohort ------------------------------------------------------------------------------------------
 // Cohort week `week` of repo `repo`, from its records: `events` its ticket ledger's (null with none), `lost`
-// lostSpans' reading of that ledger, `merged` mainMerges' reading of the events, `lines` the usage ledger's
+// lostBy's reading of that ledger, `merged` mainMerges' reading of the events, `lines` the usage ledger's
 // (readLines'), `coverage` the weekReport of every week weeksNeeded gives, by its first day, and
 // `rowsOf(admissions)` the cohort's per-ticket rows (phase0-report.mjs ticketRows, withOutcomes), read only for
 // a cohort that gets a figure.
@@ -138,8 +141,7 @@ export function cohortOf({ repo, week, events, lost, merged, lines, coverage, ro
   if (now < maturesAt(week)) return out('not mature', `its last 14-day horizon ends ${utcDay(maturesAt(week))}`);
   if (!events?.length) return out('incomplete', 'the repo has no ticket ledger, so its admissions are not recorded');
   if (ms(events[0].at) > week.from) return out('incomplete', `the repo's ticket ledger starts ${utcDay(ms(events[0].at))}, after the week does`);
-  const cut = lost.find((s) => s.to >= week.from && s.from < maturesAt(week));
-  if (cut) return out('incomplete', `the repo's ticket ledger lost a record near ${utcDay(Number.isFinite(cut.from) ? cut.from : cut.to)}, so an admission or a merge may be missing`);
+  if (lost >= week.from) return out('incomplete', `the repo's ticket ledger lost a record${Number.isFinite(lost) ? ` by ${utcDay(lost)}` : ' after its last event'}, so an admission or a merge may be missing`);
   const admissions = admissionsOf(events).filter((a) => inside([week], a.at));
   if (!admissions.length) return out('empty', 'no ticket admitted');
 
@@ -240,7 +242,7 @@ export function scoreText(scored) {
 }
 
 // ---- reading -----------------------------------------------------------------------------------------------
-// Repo `slug`'s ticket ledger, the spans it lost a record in, and its merges to main; `events` null with no ledger.
+// Repo `slug`'s ticket ledger, when it last lost a record, and its merges to main; `events` null with no ledger.
 function repoRecords({ slug, ghRepo }) {
   const dir = dirname(E.batchPaths(slug).queue);
   const log = existsSync(join(dir, 'ledger')) ? readLedger(dir) : null;
@@ -250,7 +252,7 @@ function repoRecords({ slug, ghRepo }) {
   const home = E.repoConfigValue(slug, 'default-branch') ?? 'main';
   const prs = new Map();
   const view = (pr) => { if (!prs.has(pr)) prs.set(pr, ghPr(ghRepo, pr)); return prs.get(pr); };
-  return { slug, ghRepo, events, lost: log ? lostSpans(log) : [], batches, merged: mainMerges(events ?? [], { home, ghRepo, batches: queues, view }) };
+  return { slug, ghRepo, events, lost: log ? lostBy(log) : -Infinity, batches, merged: mainMerges(events ?? [], { home, ghRepo, batches: queues, view }) };
 }
 
 // The per-ticket rows of cohort `admissions`, one a ticket: the one whose time of joining the queue is nearest

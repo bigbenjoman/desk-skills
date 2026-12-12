@@ -523,10 +523,12 @@ const syncDir = (dir) => { const fd = openSync(dir, 'r'); try { fsyncSync(fd); }
 // file is emptied last. Its rename reaches the disk before the lock is released, so no later append
 // lands in a file a power cut could swap back for the old one.
 function snapshot(paths) {
-  const { base, events } = load(paths);
+  const { base, events, torn } = load(paths);
   if (!events.length) return;
   const state = reduce(events, base);
-  writeDurable(join(paths.dir, `events.${state.seq}.jsonl.gz`), gzipSync(events.map((ev) => `${JSON.stringify(ev)}\n`).join('')));
+  // A torn line keeps its place: the next event took its seq, so nothing else shows a record was lost.
+  const lines = [...events.map((ev) => [ev.seq, JSON.stringify(ev)]), ...torn.map((x) => [x.after + 0.5, x.text])].sort((a, b) => a[0] - b[0]);
+  writeDurable(join(paths.dir, `events.${state.seq}.jsonl.gz`), gzipSync(lines.map(([, line]) => `${line}\n`).join('')));
   writeDurable(paths.snapshot, `${JSON.stringify({ v: 1, fold: FOLD_RULES, at: new Date().toISOString(), state }, null, 2)}\n`);
   syncDir(paths.dir);
   writeDurable(paths.events, '');

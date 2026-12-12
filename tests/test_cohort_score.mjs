@@ -7,7 +7,7 @@
 // after; T-4 was admitted twice and its PR's merge recorded twice; T-5 failed. T-0, admitted the week
 // before, merged in the week and is in no figure but the week's merges. Session i-2 is on no ledger line.
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
@@ -19,7 +19,7 @@ mkdirSync(join(T, 'home'), { recursive: true });
 
 const C = await import('../desk/bin/cohort-score.mjs');
 const W = await import('../desk/bin/usage-week.mjs');
-const { read: readLedger } = await import('../desk/bin/ticket-ledger.mjs');
+const { append, ledgerPaths, read: readLedger } = await import('../desk/bin/ticket-ledger.mjs');
 const FIX = fileURLToPath(new URL('./fixtures/cohort-score', import.meta.url));
 const rowsIn = (f) => readFileSync(join(FIX, f), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 const EVENTS = rowsIn('events.jsonl');
@@ -36,7 +36,7 @@ const MATURE = Date.parse('2026-11-22T00:00:00Z');
 const SIZES = { 'T-1': 'S', 'T-2': 'S', 'T-3': 'M' };
 const NO_USAGE = { subs: [], snapshots: [], billing: { rows: [] } };
 // The fixture cohort scored, with its events, lines or requests edited.
-function score({ events = EVENTS, lines = LINES, requests = REQUESTS, now = MATURE, batches = [{ name: null, q: { tickets: {} } }], rows = {}, gone = [], lost = [], usage = NO_USAGE } = {}) {
+function score({ events = EVENTS, lines = LINES, requests = REQUESTS, now = MATURE, batches = [{ name: null, q: { tickets: {} } }], rows = {}, gone = [], lost = -Infinity, usage = NO_USAGE } = {}) {
   const spend = requests.map((q) => ({ ...q, at: Date.parse(q.at) }));
   const coverage = new Map(C.cohortWeeks('2026-11-01', '2026-11-20').map((w) => [w.days[0], W.weekReport({ lines, spend, week: w })]));
   const merged = C.mainMerges(events, { home: 'main', ghRepo: 'o/acme', batches });
@@ -79,19 +79,24 @@ t('AC6 a failed day before the first admission does too, with that week\'s unatt
 t('AC6 a week nothing was recorded in fails every day', score({ lines: without((l) => l.session === 'w-0')(LINES), requests: without((q) => q.session === 'w-0')(REQUESTS) }).c.status, 'incomplete');
 t('a ticket ledger that starts after the week does, or none, is incomplete', [score({ events: EVENTS.slice(1) }).c, score({ events: [] }).c].map((c) => [c.status, c.why]),
   [['incomplete', 'the repo\'s ticket ledger starts 2026-11-02, after the week does'], ['incomplete', 'the repo has no ticket ledger, so its admissions are not recorded']]);
-// The fixture's ledger read back from disk, with its line for seq `cut` cut off mid-write and the later events
-// numbered from there, as append numbers them.
-const cutAt = (cut) => {
-  const dir = join(T, `cut-${cut}`);
-  mkdirSync(join(dir, 'ledger'), { recursive: true });
-  writeFileSync(join(dir, 'ledger', 'events.jsonl'), EVENTS.map((e) => (e.seq === cut ? j(e).slice(0, 60) : j(e.seq > cut ? { ...e, seq: e.seq - 1 } : e))).join('\n'));
-  const log = readLedger(dir);
-  return score({ events: log.events, lost: C.lostSpans(log) });
+// The fixture's ledger as ticket-ledger.mjs append writes it, with T-1's merge cut off mid-write; with `rotate`,
+// its events moved to an archive since.
+const cutLog = (rotate) => {
+  const dir = join(T, `cut-${rotate}`);
+  const put = (e, snapshotEvery) => append(dir, [e], { by: e.by, ...(snapshotEvery ? { snapshotEvery } : {}) });
+  for (const e of EVENTS.slice(0, 7)) put(e);
+  appendFileSync(ledgerPaths(dir).events, j(EVENTS[7]).slice(0, 60));
+  EVENTS.slice(8).forEach((e, i, rest) => put(e, rotate && i === rest.length - 1 ? 2 : null));
+  return { log: readLedger(dir), live: readFileSync(ledgerPaths(dir).events, 'utf8') };
 };
-t('a ledger line cut off in the cohort\'s time is incomplete, never a score without that merge', [cutAt(8).c.status, cutAt(8).c.why], ['incomplete', 'the repo\'s ticket ledger lost a record near 2026-11-03, so an admission or a merge may be missing']);
-const all = { events: EVENTS, torn: [] };
-t('a break before the week or after its last horizon leaves the score standing', [{ from: 0, to: week.from - 1 }, { from: MATURE, to: Infinity }].map((s) => score({ lost: [s] }).c.ratio), [6, 6]);
-t('a gap in the ledger\'s numbers is a break too', C.lostSpans({ ...all, events: EVENTS.filter((e) => e.seq !== 8), gaps: [{ after: 7, next: 9 }] }).map((s) => [s.from, s.to].map((x) => new Date(x).toISOString())), [['2026-11-03T15:00:00.000Z', '2026-11-05T09:00:00.000Z']]);
+const CUT = ['incomplete', 'the repo\'s ticket ledger lost a record by 2026-11-05, so an admission or a merge may be missing'];
+for (const rotate of [false, true]) {
+  const { log, live } = cutLog(rotate);
+  const s = score({ events: log.events, lost: C.lostBy(log) }).c;
+  t(`a merge's ledger line cut off is incomplete, never a score without it${rotate ? ', its events archived since too' : ''}`, [live === '', log.events.length, s.status, s.why], [rotate, 13, ...CUT]);
+}
+t('a record lost before the week leaves the score standing; one lost after its last horizon may be its merge, recorded late', [week.from - 1, MATURE + 1, Infinity].map((lost) => score({ lost }).c).map((c) => c.ratio ?? c.status), [6, 'incomplete', 'incomplete']);
+t('a gap in the ledger\'s numbers is a lost record too, dated by the next event that is no merge', [C.lostBy({ events: EVENTS.filter((e) => e.seq !== 7), torn: [], gaps: [{ after: 6, next: 8 }] }), C.lostBy({ events: EVENTS, torn: [], gaps: [] })], [Date.parse('2026-11-05T09:00:00.000Z'), -Infinity]);
 t('a week with no admission says so', lineOf(score({ events: EVENTS.slice(0, 1) }).text, REPO), 'o__acme: no ticket admitted');
 
 // ---- AC7: maturity -----------------------------------------------------------------------------------------
@@ -126,6 +131,8 @@ const unread = { name: 'E-2.1', archived: 'E-2', q: { base: 'feat/e-2', tickets:
 const merges = (evs, view) => C.mainMerges(evs, { home: 'main', ghRepo: 'o/acme', batches: [standing, epic, unread], view });
 t('two children of a batch reach main in its one promotion PR', merges([mergeEv('A-1', 41, '2026-11-04T00:00:00Z', 'feat/e-1', 'E-1'), mergeEv('A-2', 42, '2026-11-05T00:00:00Z', 'feat/e-1', 'E-1')]).merges.map((m) => [m.key, m.id]), [['A-1', 50], ['A-2', 50]]);
 t('one merged into the base after it has not', merges([mergeEv('A-3', 43, '2026-11-07T00:00:00Z', 'feat/e-1', 'E-1')]).merges, []);
+t('a child merged while its batch ran in the standing slot counts through the batch it moved to', merges([mergeEv('A-1', 41, '2026-11-04T00:00:00Z', 'feat/e-1', 'standing')]), { merges: [{ key: 'A-1', id: 50, at: Date.parse('2026-11-06T00:00:00Z') }], unplaced: [] });
+t('and is named as not counted where no batch is on its base any more', merges([mergeEv('A-8', 48, '2026-11-04T00:00:00Z', 'feat/e-9', 'standing')]), { merges: [], unplaced: [{ key: 'A-8', at: Date.parse('2026-11-04T00:00:00Z') }] });
 const at = '2026-11-04T00:00:00Z';
 t('a merge with no base is its batch\'s, unless its PR is another repo\'s', [field('A-4', { pr: 44, base: null, at }, 'standing'), field('A-9', { pr: 7, base: null, at }, 'standing')].map((e) => merges([e]).merges.length), [1, 0]);
 t('one whose batch or whose ticket\'s row is gone is named as not counted', ['gone', 'standing'].map((b) => merges([field('A-5', { pr: 45, base: null, at }, b)])).map((m) => [m.merges.length, m.unplaced.map((u) => u.key)]), [[0, ['A-5']], [0, ['A-5']]]);

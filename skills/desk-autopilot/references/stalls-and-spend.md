@@ -66,8 +66,8 @@ day for the last seven days, then its fee and overage per month. The cash comes 
 tickets (Sunday to Saturday), per repo, and prints what they cost within 14 days of admission over the
 unique merges to main they produced in that time, parked and failed tickets' spend included. Merge
 yield, size mix, merges, guardrail rates, quota and cash print beside it. A week gets no figure until
-its last 14 days have passed, or when a day it needs fails the coverage check of `usage-ledger.mjs
-reconcile --week`. That check reads the session transcripts, which are kept for a limited time, so run
+its last 14 days have passed, when a day it needs fails the coverage check of `usage-ledger.mjs
+reconcile --week`, or when the repo's ticket ledger lost a record since the week began. That check reads the session transcripts, which are kept for a limited time, so run
 it soon after a week matures.
 
 **A batch with work ready and nothing moving gets a named diagnosis** (`stall-sentinel.mjs`, config
