@@ -2,8 +2,9 @@
 // layer: L2
 // covers: desk/bin/usage-week.mjs desk/bin/usage-ledger.mjs desk/bin/subscription-use.mjs tests/fixtures/usage-week/**/*.jsonl
 // The checked-in week 2026-11-09 to 2026-11-15 (tests/fixtures/usage-week): five sessions in two repos,
-// each in the ledger and the transcripts, and one that ended the day before. Each failing week is that
-// one with transcripts deleted from a scratch copy, or with ledger lines changed.
+// each in the ledger and the transcripts, and one that ended the day before. Two had a preflight, a
+// session of its own (p-1, p-2) whose dollars are on its run's line. Each failing week is that one with
+// transcripts deleted from a scratch copy, or with ledger lines changed.
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -52,10 +53,16 @@ t('AC1 the covered week passes', [ok.r.ok, ok.problems], [true, []]);
 t('AC1 ledger and transcript dollars per repo', sides(ok.r.groups.repo), [['o__acme', 18, 18], ['o__beta', 2, 2]]);
 t('AC1 per provider', sides(ok.r.groups.provider), [['claude', 20, 20]]);
 t('AC1 per caller', sides(ok.r.groups.caller), [['interactive', 1, 1], ['worker', 19, 19]]);
+// p-1 ran before the week opened and p-2 the day before its run ended, a day no ledger line is on.
+t('AC1 a preflight counts with its run, on the day the run ended', [ok.day('2026-11-10').ok, ok.r.byDay.get('2026-11-10').size, cents(ok.r.byDay.get('2026-11-09').get('o__acme'))], [true, 0, 10]);
+const spend = W.readSpend(W.readWindow(LEDGER, week), { places, worktrees, claudeDirs: [{ dir: join(FIX, 'claude'), projects: join(FIX, 'claude', 'projects') }], codexDirs: [] });
+const spendWith = (session, fields) => W.weekReport({ lines: LEDGER, week, spend: spend.map((q) => (q.session === session ? { ...q, ...fields } : q)) }).coverage.problems;
+t('a worker session over half an hour before any run is no preflight', [spendWith('p-2', { at: Date.parse('2026-11-10T22:31:00Z') }), spendWith('p-2', { at: Date.parse('2026-11-10T22:29:00Z') })],
+  [[], ['provider claude: in the transcripts with no ledger line (2026-11-10)', 'caller worker: in the transcripts with no ledger line (2026-11-10)']]);
 t('AC1 each printed with its gap', ok.text.split('\n').filter((l) => /%$/.test(l)).map((l) => l.trim().split(/\s{2,}/)), [
   ['repo', 'o__acme', '$18.00', '$18.00', '0.0%'], ['o__beta', '$2.00', '$2.00', '0.0%'], ['provider', 'claude', '$20.00', '$20.00', '0.0%'],
   ['caller', 'interactive', '$1.00', '$1.00', '0.0%'], ['worker', '$19.00', '$19.00', '0.0%']]);
-// s-2: 1M one-hour writes by a Sonnet subagent are $4, not Opus's $8, beside Opus's $2 of output.
+// s-2: 1M one-hour writes by a Sonnet subagent are $4, not Opus's $8, beside Opus's $1.90 of output and its preflight's $0.10.
 t('AC6 each family\'s cache writes at its own rate', [cents(ok.r.byDay.get('2026-11-09').get('o__acme')), cents(ok.r.byDay.get('2026-11-11').get('o__acme')), cents(ok.r.writes)], [10, 6, 13]);
 const rowOf = (text, day) => text.split('\n').find((l) => l.trim().startsWith(day))?.trim().split(/\s{2,}/);
 t('AC7 dollars per day by repo, a run on the day it ended', ['2026-11-09', '2026-11-10', '2026-11-11', '2026-11-12', '2026-11-13'].map((d) => rowOf(ok.text, d)), [
@@ -63,9 +70,9 @@ t('AC7 dollars per day by repo, a run on the day it ended', ['2026-11-09', '2026
 t('AC7 the cache-write share of dollars', ok.text.split('\n').at(-1), 'cache writes are 65.0% of the dollars ($13.00 of $20.00)');
 
 // ---- AC2: a repo over 5% apart ------------------------------------------------------------------------
-const apart = run({ edit: (ls) => change('s-2', { usd: 12 })(change('s-5', { usd: 2 })(ls)) });
+const apart = run({ edit: (ls) => change('s-2', { usd: 11.9 })(change('s-5', { usd: 2 })(ls)) });
 t('AC2 a repo over 5% apart fails the week, only that repo named', [apart.r.ok, apart.r.coverage.ok, apart.r.over.map((o) => [o.repo, cents(o.gap)])], [false, true, [['o__acme', 0.28]]]);
-t('AC2 its sessions with the largest differences, the largest first', apart.r.over[0].sessions.map((s) => [s.session, s.ticket, s.ledger, s.transcript]), [['s-2', 'T-2', 12, 6], ['s-5', 'T-4', 2, 1]]);
+t('AC2 its sessions with the largest differences, the largest first', apart.r.over[0].sessions.map((s) => [s.session, s.ticket, cents(s.ledger), cents(s.transcript)]), [['s-2', 'T-2', 12, 6], ['s-5', 'T-4', 2, 1]]);
 t('AC2 they are printed', /GAP o__acme is 28\.0% apart[^\n]*\n[^\n]*\n\s+s-2\s+T-2\s+claude\s+worker\s+\$12\.00\s+\$6\.00\s+\$6\.00/.test(apart.text), true);
 t('AC2 a gap within 5% lists nothing', run({ edit: change('s-5', { usd: 1.9 }) }).r.ok, true);
 
@@ -96,14 +103,13 @@ const codex = run({ codex: true, edit: line({ runner: 'codex', usd: null, tokens
 t('a Codex run is joined to its log, and its missing dollars fail the week', [codex.problems, sides(codex.r.groups.provider)], [['2026-11-14: 1 ledger session with no dollars recorded'], [['claude', 20, 20], ['codex', 0, 0.5]]]);
 t('a failed Codex build\'s 0 is no dollars recorded', run({ codex: true, edit: line({ runner: 'codex', usd: 0 }) }).problems, ['2026-11-14: 1 ledger session with no dollars recorded']);
 t('a killed session\'s unread dollars fail the week', run({ edit: change('s-5', { usd: null, tokens: null }) }).problems, ['2026-11-13: 1 ledger session with no dollars recorded']);
-const spend = W.readSpend(week, { places, worktrees, claudeDirs: [{ dir: join(FIX, 'claude'), projects: join(FIX, 'claude', 'projects') }], codexDirs: [] });
-t('a request on a model with no price fails the week', W.weekReport({ lines: LEDGER, week, spend: spend.map((q) => (q.session === 's-5' ? { ...q, model: 'claude-new-1', usd: null } : q)) }).coverage.problems, ['2026-11-13: 1 request on claude-new-1, a model with no price']);
+t('a request on a model with no price fails the week', spendWith('s-5', { model: 'claude-new-1', usd: null }), ['2026-11-13: 1 request on claude-new-1, a model with no price']);
 t('a week with nothing on either side fails', W.weekReport({ lines: [], spend: [], week }).coverage.problems, ['no ledger line and no transcript in the week']);
 
 // ---- the command --------------------------------------------------------------------------------------------
 const home = process.env.HOME;
 const put = (f, text) => { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, text); };
-for (const r of ['acme', 'beta']) put(join(T, 'cfg', `o__${r}`, 'config.md'), `## 0. This repo\n\n| Field | Value |\n|---|---|\n| GitHub repo | \`o/${r}\` |\n| Default branch | \`main\` |\n\n## 2. Paths\n\n| Field | Value |\n|---|---|\n| Primary repo root | \`/fixture/${r}\` |\n| Worktrees directory | \`/fixture/${r}-worktrees\` |\n`);
+for (const r of ['acme', 'beta']) put(join(T, 'cfg', 'repos', `o__${r}`, 'config.md'), `## 0. This repo\n\n| Field | Value |\n|---|---|\n| GitHub repo | \`o/${r}\` |\n| Default branch | \`main\` |\n\n## 2. Paths\n\n| Field | Value |\n|---|---|\n| Primary repo root | \`/fixture/${r}\` |\n| Worktrees directory | \`/fixture/${r}-worktrees\` |\n`);
 put(join(T, 'costs', 'usage.jsonl'), readFileSync(join(FIX, 'ledger.jsonl'), 'utf8'));
 put(join(T, 'o__acme', 'queue.json'), j({ version: 1, tickets: {} }));
 cpSync(join(FIX, 'claude', 'projects'), join(home, '.claude', 'projects'), { recursive: true });

@@ -1,28 +1,28 @@
 // The weekly spend check (`usage-ledger.mjs reconcile --week`): seven UTC days of usage ledger dollars
 // against the same sessions repriced from their transcripts, per repo, provider and caller, over every
-// repo. It prints to the terminal and writes nothing.
+// repo. Its report goes to the terminal only.
 //
 // A ledger line's dollars are its run's and its preflights'. A transcript request is priced at its own
-// model's list prices (cache-report.mjs requestUsd, subscription-use.mjs codexTurns). A run counts on
+// model's list prices (cache-report.mjs requestUsd, subscription-use.mjs codexSessions). A run counts on
 // the day it ended, its requests with it, since its line holds one total; a request no line covers
 // counts on its own day, under the caller its transcript shows. A Claude run is joined to its
-// transcript by session id. A Codex run's line holds desk's session id, which no Codex log names, so it
-// is joined to the Codex turns in its ticket's worktree while it ran.
+// transcript by session id. Its preflights are sessions of their own that no line names, one before each
+// start (spawn-worker.sh), so each is joined to its run by the ticket's worktree and the time. A Codex
+// run's line holds desk's session id, which no Codex log names, so its turns are joined the same way.
 //
 // The week fails its coverage check on any gap, so a figure is never read off a week desk saw part of:
 // a day's ledger sessions with no transcript left, a provider or caller on one side only, a session with
 // no dollars in the ledger, a request on a model with no price, or a week with nothing on either side.
 // `coverage.days` keeps each day's result.
-import { statSync } from 'node:fs';
-import { basename, dirname } from 'node:path';
-import { requestUsd, table, usd, worktreeDirs } from './cache-report.mjs';
-import { projectsDirs } from './claude-logins.mjs';
-import { logText, rolloutLogs } from './codex-usage.mjs';
+import { basename } from 'node:path';
+import { requestUsd, table, usd } from './cache-report.mjs';
 import { liveEndpointDirs } from './endpoint-runs.mjs';
-import { claudeRequests, codexTurns, codexUseDirs, repoOfCwd, repoPlaces } from './subscription-use.mjs';
+import { claudeRequests, claudeUseDirs, codexSessions, codexUseDirs, repoOfCwd, repoPlaces, workerDirs } from './subscription-use.mjs';
 import { tokenTotal } from './worker-cost.mjs';
 
 const DAY_MS = 86_400_000;
+// How long before its run's start a preflight may have run: a few calls, each ended at five minutes.
+const PREFLIGHT_MS = 30 * 60_000;
 const MAX_GAP = 0.05;
 const SHOWN_SESSIONS = 10;
 const NO_REPO = '(no configured repo)';
@@ -53,17 +53,16 @@ function runOf(l) {
 }
 const within = (week, ms) => ms >= week.from && ms < week.to;
 
-// The span of transcripts the week's runs need: back to the start of the earliest that ended in it.
+// The span of transcripts the week's runs need: back to the preflight of the earliest that ended in it.
 export function readWindow(lines, week) {
-  const starts = lines.map(runOf).filter((r) => within(week, r.end) && r.start < week.from).map((r) => r.start);
+  const starts = lines.map(runOf).filter((r) => within(week, r.end) && Number.isFinite(r.start)).map((r) => r.start - PREFLIGHT_MS);
   return { from: starts.reduce((a, b) => Math.min(a, b), week.from), to: week.to };
 }
 
 // Every priced request in the span, from each Claude login's transcripts and each Codex login's logs.
 //   -> [{ provider, session, cwd, repo, caller, at, model, usd (null with no price), write }], `write` its
 //      cache writes' dollars, `caller` null where only a subagent's transcript of the session is left
-export function readSpend(span, { places = repoPlaces(), worktrees = (() => { try { return worktreeDirs(); } catch { return []; } })(),
-  claudeDirs = projectsDirs().map((projects) => ({ dir: dirname(projects), projects })), codexDirs = codexUseDirs() } = {}) {
+export function readSpend(span, { places = repoPlaces(), worktrees = workerDirs(), claudeDirs = claudeUseDirs(), codexDirs = codexUseDirs() } = {}) {
   const live = new Set(liveEndpointDirs());
   const reqs = claudeRequests(claudeDirs.filter((d) => !live.has(d.dir)), span, worktrees);
   const callers = new Map();
@@ -72,26 +71,28 @@ export function readSpend(span, { places = repoPlaces(), worktrees = (() => { tr
     const price = requestUsd(r);
     return { provider: 'claude', session, cwd, repo: repoOfCwd(cwd, places), caller: callers.get(session) ?? null, at: r.at, model: r.model, usd: price?.total ?? null, write: price?.write ?? 0 };
   });
-  for (const dir of codexDirs) {
-    for (const { path, st } of rolloutLogs(dir) ?? []) {
-      if (st.mtimeMs < span.from) continue;
-      const { id, cwd, turns } = codexTurns(logText(path, st.size, true), span);
-      for (const x of turns) out.push({ provider: 'codex', session: id ?? basename(path), cwd, repo: repoOfCwd(cwd, places), caller: CODEX_UNKNOWN, at: x.at, model: x.model, usd: x.usd, write: 0 });
-    }
+  for (const { session, cwd, turns } of codexSessions(codexDirs, span)) {
+    for (const x of turns) out.push({ provider: 'codex', session, cwd, repo: repoOfCwd(cwd, places), caller: CODEX_UNKNOWN, at: x.at, model: x.model, usd: x.usd, write: 0 });
   }
   return out;
 }
 
-// `runs` by what finds a request's run: a Claude one's session, a Codex one's repo and ticket.
+// `runs` by what finds a request's run: a Claude worker's own session, else its provider, repo and
+// ticket, where it was sent while that run was open, or as a Claude run's preflight shortly before.
 function finder(runs) {
   const bySession = new Map();
   const byTicket = new Map();
   for (const r of [...runs].sort((a, b) => a.end - b.end)) {
     if (r.provider === 'claude') add(bySession, r.l.session, () => []).push(r);
-    if (r.provider === 'codex') add(byTicket, `${r.l.repo}\0${r.l.ticket}`, () => []).push(r);
+    add(byTicket, `${r.provider}\0${r.l.repo}\0${r.l.ticket}`, () => []).push(r);
   }
-  return (q) => (q.provider === 'claude' ? bySession.get(q.session)?.find((r) => q.at <= r.end)
-    : byTicket.get(`${q.repo}\0${basename(q.cwd)}`)?.find((r) => q.at >= r.start && q.at <= r.end)) ?? null;
+  return (q) => {
+    const own = q.provider === 'claude' ? bySession.get(q.session) : null;
+    if (own) return own.find((r) => q.at <= r.end) ?? null;
+    if (q.provider === 'claude' && q.caller !== 'worker') return null;
+    const lead = q.provider === 'claude' ? PREFLIGHT_MS : 0;
+    return byTicket.get(`${q.provider}\0${q.repo}\0${basename(q.cwd)}`)?.find((r) => q.at >= r.start - lead && q.at <= r.end) ?? null;
+  };
 }
 
 const gapOf = (g) => { const top = Math.max(g.ledger, g.transcript); return top ? (g.ledger - g.transcript) / top : 0; };
@@ -173,8 +174,7 @@ function coverageOf(days) {
     if (pruned === 'partial') problems.push(`${d.day}: transcripts partially pruned, ${d.missing.size} of ${n(d.sessions.size, 'ledger session')} with none left`);
     if (d.noDollars.size) problems.push(`${d.day}: ${n(d.noDollars.size, 'ledger session')} with no dollars recorded`);
     for (const [m, c] of d.unpriced) problems.push(`${d.day}: ${n(c, 'request')} on ${m}, a model with no price`);
-    return { day: d.day, ok: !pruned && !d.noDollars.size && !d.unpriced.size && !ledgerOnly.length && !transcriptOnly.length,
-      sessions: d.sessions.size, missing: d.missing.size, pruned, noDollars: d.noDollars.size, unpriced: Object.fromEntries(d.unpriced), ledgerOnly, transcriptOnly };
+    return { day: d.day, ok: !pruned && !d.noDollars.size && !d.unpriced.size && !ledgerOnly.length && !transcriptOnly.length, pruned, transcriptOnly };
   });
   for (const [what, on] of oneSided) problems.push(`${what} (${on.join(', ')})`);
   if (days.every((d) => !d.requests && !d.ledger.provider.size)) problems.push('no ledger line and no transcript in the week');
