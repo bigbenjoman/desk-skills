@@ -45,7 +45,7 @@ crashShowsPerson((e) => console.error(`move-batch: ${describeCrash(e)}`));
 // removed once the move is made, and the next standing batch's first pass writes a new one. The ticket ledger is not here: it sits beside
 // the queue under repos/<slug>, which a move leaves alone.
 const STAYS = [E.BATCHES_DIR, 'ref', 'orchestrator.lock', 'supervisor.lock', 'supervisor.agent.log', 'intake.json', 'asks.json',
-  'config-pushed.json', 'expedite-pushed.json', 'exits', 'supervisor.tick.lock', 'supervisor.wake'];
+  'config-pushed.json', 'expedite-pushed.json', 'exits', 'supervisor.tick.lock', 'supervisor.side.lock', 'supervisor.wake'];
 const REPO_LEVEL = ['cloud-archived.json', 'levers.jsonl', 'audit.jsonl', 'audit-queue.json', 'lever-evals.jsonl', 'levers-evidence',
   'stuck-intervals.jsonl', 'stuck-passes.json', 'stuck-links.json', 'stuck-batch.json', 'stuck-batch.retired.json'];
 // A repo-level file's lock and its write in progress (dir-lock.mjs writeTextAtomic's .tmp.<pid>) stay too.
