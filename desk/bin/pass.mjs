@@ -8703,9 +8703,7 @@ function withErrors(s, was) {
   });
   return { ...s, checks };
 }
-// The decision is pass/pr-status.mjs decidePrStatus: it reads the tickets as qNow holds them, and the
-// lists it builds hold those same tickets, which the steps after this one read. A finished fix try is
-// marked on them as on the queue.
+// pass/pr-status.mjs decidePrStatus reads qNow's tickets, which its lists hold and later steps read; a fix try's end, an adopt and a stuck_pr are marked on them.
 const merges = [];
 const drafts = [];
 const undrafted = [];
@@ -8801,7 +8799,7 @@ let unknownMergers = 0;
 runSteps({
   name: 'PR status',
   snapshot: () => ({ ...phaseSnapshot({ tickets: qNow.tickets, registry: REGISTRY, now: Date.now() }), dry: DRY, passAt: PASS_AT, archived: archivedOf(qNow), repo: GH_REPO, logins: conflictHandle, previews: !!PREVIEW_TEAM,
-    ledger: LEDGER_ON, ...(LEDGER_ON ? { mergeLog: mergeLogNow(), folded: foldedNow() } : {}) }),
+    ledger: LEDGER_ON, ...(LEDGER_ON ? { mergeLog: mergeLogNow(), folded: foldedNow() } : {}), gate: gateLists(), base: DEFAULT_BRANCH, openPrs: () => { try { return openPrList().prs; } catch { return null; } } }),
   decide: decidePrStatus,
   handlers: {
     ...OUT_HANDLERS,
@@ -8814,6 +8812,8 @@ runSteps({
     },
     // A ticket whose PR is not its own parks, and the steps after this one in the pass see it parked.
     park: (a) => { q('park', a.key, a.question); const t = qNow.tickets[a.key]; if (t) Object.assign(t, { state: 'parked', park: { question: a.question } }); },
+    adopt: (a) => { q('set', a.key, ...a.fields); Object.assign(qNow.tickets[a.key], a.record); if (a.ask) try { addAsk(E.repoStateOf(STATE), a.ask); } catch (e) { report.failed.push(`${a.key}: its park could not be put on needs-you (${lastLine(String(e?.message ?? e))}): ${a.ask}`); } },
+    'stuck-pr': (a) => { q('set', a.key, `stuck_pr=${JSON.stringify(a.status)}`); qNow.tickets[a.key].stuck_pr = a.status; },
     'read-pr': (a) => {
       const s = prStatusReads[a.pr] ?? readPrStatus(a.pr);
       // A failed read while GitHub's budget holds reads (a refusal's hold: gh-budget.mjs holdWhy) stops this pass's reads.
