@@ -217,7 +217,6 @@ import {
 import {
   anyRunning,
   buildRecord,
-  movedSince,
   pruneTrees,
 } from './check-build.mjs';
 import {
@@ -449,7 +448,6 @@ import {
   recordFindings,
 } from './findings.mjs';
 import {
-  RERUN_COOLDOWN_S,
   acceptedFix,
   awaitsAcceptance,
   baseSpells,
@@ -893,7 +891,6 @@ import {
   lockHeldLine,
   mergeGapLine,
   mergeGaps,
-  promisesPass,
   rebuiltLine,
   recordLine,
   unexplainedFinding,
@@ -1060,6 +1057,7 @@ import {
   decideUndraft,
   uploadPush,
 } from './pass/undraft.mjs';
+import * as LEFT from './pass/unfinished.mjs';
 import {
   baselineFormulaLine,
   modeHolds,
@@ -2767,8 +2765,7 @@ const READ_CHECKOUT = join(STATE, 'live-read-checkout');
 // §4 Check builds (check-build.mjs) run from READ_CHECKOUT too, each PR's head checked out for its
 // build under TREE_DIR/<n>, kept while the PR is open in the queue.
 const BUILD_DIR = join(STATE, 'check-builds');
-// One running as the pass began may die unrecorded while it runs, after its PR was read as waiting on it.
-const BUILD_WAS_ON = anyRunning(BUILD_DIR);
+const BUILDS_SEEN = LEFT.buildsSeen(BUILD_DIR, Date.parse(PASS_AT));
 const TREE_DIR = join(STATE, 'check-trees');
 // §0 Default branch, never DEFAULT_BRANCH, which a named batch sets to its base: workers' PRs merge
 // into a batch base unreviewed as one change, so its scripts are not the merged code a read may run.
@@ -8629,22 +8626,8 @@ const EVIDENCE_DIR = join(STATE, 'evidence-runs');
 // A run's status for evidence.mjs evidenceRecord, or null when gh cannot read it.
 const viewRun = (id) => { try { return clearsRead.run(id); } catch { return null; } };
 const driverLines = (f) => { try { return readFileSync(join(DRIVER_DIR, f), 'utf8').split('\n'); } catch { return []; } };
-// The driver's rerun record for PR n at head, as undraftCall and fixCall read it: the reruns tried per
-// check and those GitHub accepted, the runs the pass cancelled for a check stuck pending, and whether the
-// last rerun has had its cooldown.
-// `rerunCooling` notes one still in it, which ends by the clock alone.
-let rerunCooling = false;
-const driverReruns = (n, head) => ({
-  reruns: (name) => driverLines(`reruns-${n}-${head}`).filter((l) => l === name).length,
-  rerunsOk: (name) => driverLines(`reruns-ok-${n}-${head}`).filter((l) => l === name).length,
-  cancels: (name) => driverLines(`cancels-${n}-${head}`).filter((l) => l === name).length,
-  cooledDown: cooledDown(n),
-});
-function cooledDown(n) {
-  const over = Date.now() / 1000 - (Number(driverLines(`cooldown-${n}`)[0]) || 0) >= RERUN_COOLDOWN_S;
-  if (!over) rerunCooling = true;
-  return over;
-}
+const RERUNS = LEFT.rerunRecords(driverLines);
+const driverReruns = RERUNS.of;
 // The files PR n changes at head (renames by both names), or null unread: read once per pass, and taken
 // from the merge driver's pr-files.json where it read them at this head (gate.mjs prFilesAt).
 const prFiles = (n, head) => cached(`pr-files:${n}:${head}`, () => {
@@ -10774,8 +10757,8 @@ if (!DRY) {
       // Read from the queue as the pass ends: the fix tries step queues a try after `eligible` is chosen.
       // One in a blocker cycle counts too, as desk-q shows its wait.
       archive: Object.values(qEnd.tickets).filter((t) => t.state === 'triaged' && (t.open_questions ?? 0) === 0 && !heldBack.some((r) => r.key === t.key) && archiveHeld(t)).map((t) => t.key), order: Object.keys(fresh.tickets) }),
-    // The suite-bound tickets the test-lock queue held, which held_by counts under slots.
-    // `test_lock_waiting`: whether a run was waiting on it, not only this pass's own suite starts ahead.
+    // The suite-bound tickets the test-lock queue held, which held_by counts under slots, and whether a run
+    // was waiting on it, not only this pass's own suite starts ahead.
     ...(lockQueueHeld.length ? { test_lock: [...lockQueueHeld], test_lock_waiting: LOCK_HELD?.stall !== false } : {}),
     // The work this pass left to the next one, past its soft deadline (pass/soft-deadline.mjs).
     ...(SOFT.deferred.length ? { deferred: [...SOFT.deferred] } : {}),
@@ -10884,26 +10867,11 @@ if (late.length) {
   waiting.push(...late);
   lines.push(`queue write:\n  ${late.join('\n  ')}`);
 }
-// Whether a job a pass collects is still out: a live read or host action, a check build, or a shadow
-// review running for this batch or waiting to start on one of its PRs. Its end changes nothing in the queue.
-function jobsOut() {
-  const rows = Object.values(queue().tickets);
-  if (rows.some((t) => waitingOnRead(t) && !t.park?.claim?.session)) return true;
-  if (BUILD_WAS_ON || movedSince(BUILD_DIR, Date.parse(PASS_AT))) return true;
-  if (REPO_SLUG == null) return false;
-  const prs = new Set(rows.map((t) => Number(t.result?.pr)).filter(Boolean));
-  return shadowsRunning(REPO_SLUG, STATE) > 0 || Object.values(shadowItems(REPO_SLUG)).some((i) => ['queued', 'starting'].includes(i.state) && prs.has(Number(i.pr)));
-}
-const jobsLeft = (() => { try { return jobsOut(); } catch { return true; } })();
 // exitCode, not exit(): a long report to a pipe must flush before the process ends.
 process.exitCode = verdict(late.length && status !== 'idle' ? 'show_person' : status, lines.join('\n'), {
   waiting, parked, ...verdictPushes(push), release_due: releaseDue.filter((t) => !releasedNow.includes(t)).map((t) => t.key), stuck: stuck.map((t) => t.key),
   on_park: onPark.map((t) => t.key),
-  // Work only another pass finishes though nothing changes: the supervisor never skips that pass as unchanged.
-  unfinished: SOFT.deferred.length > 0 || report.failed.length > 0 || gatePending || followPending || previewDbPending || rerunCooling || jobsLeft
-    // Not the ticket table, whose questions and reasons are anyone's words.
-    || promisesPass([...lines.filter((_, i) => i !== tableAt), ...waiting]),
-  // The earliest time a failed ticket is retried at, which no queue field holds.
-  next_at: [...reconcileFailed.values()].map((f) => f.due).filter(Boolean).sort()[0] ?? null,
+  ...LEFT.leftOver({ left: [SOFT.deferred.length, report.failed.length, gatePending, followPending, previewDbPending, RERUNS.cooling()], said: [...lines.filter((_, i) => i !== tableAt), ...waiting],
+    retries: reconcileFailed.values(), tickets: () => queue().tickets, builds: BUILDS_SEEN, slug: REPO_SLUG, state: STATE }),
 });
 try { cycleReport?.delivered(); } catch { /* unrecorded: the claim lapses and the cycle is reported again */ }

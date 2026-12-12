@@ -252,6 +252,10 @@ import {
   savedReads,
   viewKey,
 } from './desk-q-start.mjs';
+import {
+  onTestLock,
+  readyWaits,
+} from './desk-q-waits.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { statusLines as findingsStatus } from './findings-log.mjs';
 import {
@@ -3088,22 +3092,7 @@ export function weightedRoom(room, mem) {
   return { room: Math.min(room, memoryRoom(mem.ceiling, mem.used, mem.light)), light: true };
 }
 
-// Ready tickets that only a worker or machine slot holds (startHold): they start as running workers finish.
-const unslotted = (r) => (r.batches ? r.batches.reduce((a, b) => a + unslotted(b), 0)
-  : r.rows.filter((x) => x.k === 'ready' && startHold(r, x.t)?.kind === 'slot').length);
-// Ready tickets nothing holds, with a slot free, while passes run: they start at the next pass.
-const nextPassReady = (r) => (r.batches ? r.batches.reduce((a, b) => a + nextPassReady(b), 0)
-  : r.live ? r.rows.filter((x) => x.k === 'ready' && !startHold(r, x.t)).length : 0);
-// Ready tickets the last pass held on the test lock queue: they start as runs finish, whatever slot is free.
-const lockHeldReady = (r) => (r.batches ? r.batches.reduce((a, b) => a + lockHeldReady(b), 0)
-  : (r.rows ?? []).filter((x) => x.k === 'ready' && startHold(r, x.t)?.kind === 'test-lock').length);
-// When those tickets start, from the batches holding them only: "next pass at 04:55", "next pass of
-// each batch, from 04:55" where those batches' passes differ, or "next pass" with none recorded.
-const nextPassAt = (r) => {
-  const at = [...new Set((r.batches ?? [r]).filter((b) => nextPassReady(b) > 0 && b.next != null).map((b) => b.next))];
-  if (!at.length) return 'next pass';
-  return at.length === 1 ? `next pass at ${clock(at[0])}` : `next pass of each batch, from ${clock(Math.min(...at))}`;
-};
+const { unslotted, nextPassReady, nextPassAt, lockHeldReady, machineLockHeld } = readyWaits({ hold: (r, t) => startHold(r, t), clock: (ms) => clock(ms) });
 
 // Each screen is built as head lines, selectable rows and foot lines. The plain output joins them;
 // the interactive screen draws the rows with a selection and opens a row's `open` view on Enter.
@@ -3155,8 +3144,6 @@ function machineLine(running, cap, room, avail, drivers = 0, mem = null, lockHel
     ...(lockHeld ? [[' · ', GREY], [`${lockHeld} ready held by the test lock queue`, WARN]] : []),
     BAR, [`${avail.toFixed(1)} GiB`, BOLD], [' free', GREY]]);
 }
-
-const machineLockHeld = (repos) => repos.reduce((a, r) => a + lockHeldReady(r), 0);
 
 // The Levers line, under the machine line: the levers' headline, its figures, then a link to the page
 // (levers-refresh.mjs pageState's `p`). `link: 'levers'` marks it for a click to find; `href`, the
@@ -5131,10 +5118,6 @@ function passSpawnHold(r, key) {
   const every = h && (why === 'memory' ? ['memory', 'harm'].includes(h.cause) : why === 'other' && !CAP_HOLDS.has(h.cause) && heldText(h));
   return { kind: why === 'memory' ? 'memory' : 'pass', text: every ? `held with every spawn by ${capWhy(h)}` : `${PASS_HOLD_WORDS[why]} (the last pass held it there)` };
 }
-// Whether the last pass held ticket `key` on the test lock queue while a run waited on it. Its metrics
-// line counts such a ticket under slots, so it is read from the line's own list. One held only because
-// that pass's own starts took the room is not: the next pass starts it.
-const onTestLock = (r, key) => r.passLine?.test_lock_waiting === true && (r.passLine.test_lock ?? []).includes(key);
 // As { kind, text }: `slot` a worker or machine slot alone holds it, `cloud` a cloud session, `files` a
 // collision, `archive` a cloud session the person has to archive first, `config` a row or count of 0,
 // `memory` or `pass` a spawn hold the last pass recorded on it (passSpawnHold), `test-lock` the test lock
