@@ -754,8 +754,8 @@ import {
   cloudEtaOf,
 } from './pass/cloud-advance.mjs';
 import {
-  crashedUploadBodies,
   decideCrashedUploads,
+  withCrashedBodies,
 } from './pass/crashed-uploads.mjs';
 import {
   passCtx,
@@ -2981,11 +2981,7 @@ for (const t of rows.filter((r) => r.state === 'running')) {
 pumpUploads(CTX);
 runPhase({
   name: 'crashed uploads',
-  snapshot: () => {
-    const s = { ...baseSnapshot(), allowed: uploadPerm === 'yes' || !!process.env.DESK_UPLOAD_APPROVED, uploaded: new Set(CTX.uploadedThisPass) };
-    s.bodies = Object.fromEntries(crashedUploadBodies(s).map((pr) => [pr, prBody(pr)]));
-    return s;
-  },
+  snapshot: () => withCrashedBodies({ ...baseSnapshot(), allowed: uploadPerm === 'yes' || !!process.env.DESK_UPLOAD_APPROVED, uploaded: new Set(CTX.uploadedThisPass) }, prBody),
   decide: decideCrashedUploads,
   handlers: { ...PHASE_HANDLERS, upload: (a, s) => uploadShots(CTX, s.tickets[a.key], a.pr, a.dir) },
   report,

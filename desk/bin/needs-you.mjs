@@ -335,7 +335,6 @@ import {
   repoPortClaims,
   repoStateOf,
   repoVerdictLogins,
-  slugOf,
   subscriptionsPath,
   ticketlessTitle,
   ticketlessWaiver,
@@ -501,6 +500,18 @@ import {
   missingText,
 } from './needs-you-contract.mjs';
 import {
+  finite,
+  ghRepoOf,
+  one,
+  standingDir,
+} from './needs-you-shared.mjs';
+import {
+  FAULT,
+  PAGE,
+  faultItems,
+  pageItems,
+} from './needs-you-uploads.mjs';
+import {
   DEFAULT_DAYS,
   NOT_NOW,
   addClaim,
@@ -586,12 +597,8 @@ import {
   reviewStep,
 } from './undraft.mjs';
 import {
-  PAGE_RESUMES,
   SIGNIN_CMD,
-  readUploadFault,
   readUploadQueue,
-  uploadPause,
-  uploadQueueFile,
   waitingPrs,
 } from './upload-queue.mjs';
 import {
@@ -624,7 +631,6 @@ import { fileURLToPath } from 'node:url';
 // The decisions a parked item offers to override, newest first.
 const DECISIONS_SHOWN = 3;
 
-const one = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 const since = (ms) => { const m = Math.floor(ms / 60000); return m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`; };
 // A park triage made (size, a dependency cycle): queue.mjs requeue refuses it, so it needs a person.
 const triagePark = (t) => /^(size |dependency cycle:)/.test(String(t.park?.question ?? ''));
@@ -748,7 +754,7 @@ const prShows = (v) => (v.state === 'CLOSED' ? 'closed without merging' : `unmer
 // ---- Work finished outside desk. The pass looks for it only on tickets it could spawn, so a parked
 // ticket whose PR merged, or a worktree pushed since the pass held it, stays listed until list reads
 // it again here. A read that fails is null, and the item stays as it was.
-const ghRepoOf = (r) => repoConfigValue(r.slug, 'gh-repo') ?? r.slug.replace('__', '/');
+
 // Batch `r`'s repo's default branch (§0), never a named batch's base.
 const defaultOf = (r) => repoConfigValue(r.slug, 'default-branch') ?? 'main';
 const quiet = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] };
@@ -1435,7 +1441,6 @@ const countedBatchRows = (r) => (r.batches ?? [r]).flatMap((b) => [baseSyncRow(b
 // naming it are one item, `unset:<key>`, and its done requeues them all.
 const UNSET = 'unset:';
 const rootOf = (r) => repoConfigValue(r.slug, 'repo-root') ?? r.repo;
-const finite = (n) => (Number.isFinite(n) ? n : null);
 function unsetRowOf(r, t, unsetIn) {
   const q = String(t.park?.question ?? '');
   return ROW_KEYS.find((k) => namesRow(q, k) && unsetIn(r.slug, k)) ?? null;
@@ -1565,7 +1570,6 @@ const standingOf = (repos, r) => repos.find((x) => x.slug === r.slug && x.batch 
 // them, else the first by name with a ticket waiting, and is put off in `dir`, always the standing
 // batch's state folder, so desk-q's count over any of the repo's batches and this list read one register.
 const STEP = 'step:';
-const standingDir = (b) => (b.batch == null ? b.stateDir : resolve(b.stateDir, '..', '..'));
 // The steps in no batch of `q` that hold held ticket `t`'s build, or a triage park's, by `stepOf`
 // (personStepOf). Only those still in its held_by: a person's release leaves held_outside behind (queue.mjs).
 const startSteps = (q, t, stepOf) => (holdsKept(t) ? keysOf(t.held_outside).filter((k) => blockersOf(t).includes(k) && !q?.tickets?.[k] && stepOf?.(t.key, k)) : []);
@@ -2487,54 +2491,6 @@ export const trustItem = (r, login, repos) => ({ r, dir: r.stateDir, t: { key: `
   need: `claude ${login.name} has not trusted ${andList(repos.map((x) => x.slug))}, so a cloud start there would wait on a first-run prompt; until then their cloud-eligible tickets run on this computer. Run this once in a terminal for each: ${repos.map((x) => `${x.slug}: ${x.fix}`).join('; ')}`,
   actions: [['done', 'once each is answered, the next read finds the checkouts trusted and drops this item; while any is not, it stays'], ['not-now']],
   since: null } });
-
-// ---- the machine's upload queue paused on GitHub's PR page (upload-queue.mjs page): one item --------
-// While the uploader finds no comment composer, no repo's screenshot upload runs, so it is one desk
-// fault for the machine, not a drag-it-in item per PR. It is listed in a batch of the repo whose upload
-// found it, else of a repo with an upload waiting; desk-q counts it only in the first (`home`). It is
-// put off for the machine, in desk's home, whichever repo lists it. done records nothing: the first
-// upload after desk is installed again that finds the composer drops it.
-const PAGE = 'upload-page';
-function pageItems(batches, { home = false } = {}) {
-  const pause = uploadPause();
-  if (!pause) return [];
-  const { page: p, jobs, prs } = pause;
-  const live = batches.filter((x) => !x.error && x.q);
-  const first = (bs) => bs.find((b) => b.batch == null) ?? bs[0];
-  // The queue holds the pass's GitHub repo as its origin spells it; GitHub's names are case-insensitive.
-  const isRepo = (b, repo) => repo != null && [b.slug, slugOf(ghRepoOf(b))].includes(slugOf(String(repo)));
-  const r = first(live.filter((b) => isRepo(b, p.repo))) ?? (home ? null : first(live.filter((b) => jobs.some((j) => isRepo(b, j.repo)))));
-  if (!r) return [];
-  return [{ r, dir: deskHome(), t: { key: PAGE }, item: { kind: PAGE, repoLevel: true,
-    need: `desk's screenshot uploader is broken by a GitHub page change (${one(p.why)}), so no repo's screenshot upload runs and ${prs.length} PR(s) wait for their screenshots. ${PAGE_RESUMES}`,
-    note: prs.length ? `Waiting in the upload queue: ${andList(prs)}.` : 'No upload waits on it yet.',
-    actions: [['done', 'once desk is installed again with a fix, the next pass uploads what waits and drops this item'], ['not-now']],
-    since: timeOf(p.at) } }];
-}
-
-// ---- a repo's uploads that cannot reach the upload queue (upload-queue.mjs readUploadFault): one item -
-// While a batch's last pass could not run the machine's upload queue, add a job to it or read its
-// results, that batch's screenshots wait with no result to show, so it is one item for the repo naming
-// each cause and PR. done records nothing: the first pass with no such fault drops it. A batch whose
-// passes have stopped is left out: no pass of it uploads, nor clears its record.
-const FAULT = 'upload-fault';
-function faultItems(batches) {
-  const found = batches.filter((b) => b.live).map((b) => ({ b, f: readUploadFault(b.stateDir) })).filter((x) => x.f);
-  if (!found.length) return [];
-  const r = batches.find((b) => b.batch == null) ?? found[0].b;
-  const faults = found.flatMap((x) => x.f.faults);
-  const prs = [...new Set(faults.filter((f) => f.pr).map((f) => `PR #${f.pr} (${f.key})`))];
-  const since = finite(Math.min(...found.map((x) => timeOf(x.f.since) ?? Infinity)));
-  // Put off as each batch's outage and its causes, less the pid, time or ticket each names, which differ
-  // from pass to pass: a later outage, another batch's, or another cause in this one, is listed again.
-  const outages = found.map(({ b, f }) => `${b.batch ?? 'standing batch'} since ${f.since}: ${[...new Set(f.faults.map((x) => one(x.why).replace(/\d+/g, '#')))].sort().join('; ')}`).sort();
-  return [{ r, dir: standingDir(r), t: { key: FAULT }, item: { kind: FAULT, repoLevel: true,
-    need: `${r.repo}'s screenshot uploads are failing at the upload queue: ${[...new Set(faults.map((f) => one(f.why)))].join('; ')}. Each pass tries again; if it stays, check that ${uploadQueueFile()} and its folder can be written and the disk has room`,
-    putOffNeed: `uploads failing at the upload queue: ${outages.join(' | ')}`,
-    note: prs.length ? `Waiting for their screenshots: ${andList(prs)}.` : 'No PR is named as waiting on it yet.',
-    actions: [['done', 'the next pass tries the upload queue again and drops this item once it works; until then it stays'], ['not-now']],
-    since } }];
-}
 
 // ---- desk waiting on macOS behind main (maintenance.mjs macosWait): one item for the machine -------
 // While the auto-release has installed nothing for MACOS_WAIT_NOTICE_MS because the macOS lane passed no
