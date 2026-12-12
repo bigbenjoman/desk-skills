@@ -184,6 +184,23 @@ JQ_LINK='def brief: "\(.key) (\(.fields.issuetype.name // "-"), \(.fields.status
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
 
+# DESK_SLUG names the repo a caller means; it never picks one. A call that resolved to another site or
+# project than that repo's config names is refused, since the wrong site answers it with no issues.
+site_key() { local s; s=$(lower "$1"); s="${s#http://}"; s="${s#https://}"; printf '%s' "${s%/}"; }
+meant_row() {  # config id, read from the config of the repo DESK_SLUG names
+  if [[ "$MEANT" == "$SLUG" ]]; then cfg "$1"; return 0; fi
+  DESK_CONFIG="${DESK_CONFIG_ROOT:-$HOME/.config/desk}/repos/$MEANT/config.md" node "$DESK_ENV_CLI" get "$1" 2>/dev/null || true
+}
+refuse_wrong_repo() {
+  [[ -n "${DESK_SLUG:-}" ]] || return 0
+  local site project
+  MEANT=$(lower "$DESK_SLUG")
+  site=$(first_word "$(meant_row jira-site)"); project=$(first_word "$(meant_row jira-project)")
+  if [[ "$MEANT" == "$SLUG" ]]; then site="${site:-$SITE}"; project="${project:-$PROJECT}"; fi
+  if [[ -n "$site" || "$MEANT" == "$SLUG" ]] && [[ "$(site_key "$site")" == "$(site_key "$SITE")" && "$project" == "$PROJECT" ]]; then return 0; fi
+  die "desk-jira: this call is for $MEANT (site ${site:-none}, project ${project:-none}) but resolved to ${SLUG:-no repo} (site ${SITE:-none}, project ${PROJECT:-none}). Run it in $MEANT's checkout, or set DESK_REPO_DIR to it"
+}
+
 have_token() { [[ -n "${JIRA_TOKEN:-}" || -r "$TOKEN_FILE" ]]; }
 
 # A string for a double-quoted curl config value.
@@ -1217,7 +1234,8 @@ Field rules:   config §4, checked before create or edit sends anything. A creat
 Config:        this repo's ~/.config/desk/repos/<slug>/ (see `desk-jira where`)
 Env overrides: JIRA_SITE JIRA_EMAIL JIRA_EMAIL_FILE JIRA_PROJECT JIRA_TOKEN JIRA_TOKEN_FILE
                JIRA_PRIORITY_FIELD; the repo itself as desk-env resolves it (DESK_REPO_OVERRIDE,
-               DESK_CONFIG, DESK_CONFIG_ROOT)
+               DESK_REPO_DIR, DESK_CONFIG, DESK_CONFIG_ROOT). DESK_SLUG picks no repo: a call is
+               refused when the repo it names has another Jira site or project
 Files sent:    a body, field=@file or attachment must be inside this repo, $DESK_STATE or a temp dir
 EOF
 }
@@ -1232,7 +1250,8 @@ command -v curl >/dev/null || die "curl is required"
 # and the call would go out unauthenticated and come back 401.
 case "$cmd" in
   -h|--help|help|where|md2wiki) ;;
-  *) [[ -n "$SLUG" || -n "${JIRA_SITE:-}" ]] || die "not inside a git repo, so there is no repo to take the Jira site from (run it inside the repo, or set JIRA_SITE and JIRA_PROJECT)"
+  *) refuse_wrong_repo
+     [[ -n "$SLUG" || -n "${JIRA_SITE:-}" ]] || die "not inside a git repo, so there is no repo to take the Jira site from (run it inside the repo, or set JIRA_SITE and JIRA_PROJECT)"
      if [[ -z "$SITE" ]]; then
        [[ "$(first_word_raw "$(cfg tracker)")" == none ]] && die "Tracker is none for $SLUG: this repo has no Jira (config §4 Tracker in $CONFIG_PATH)"
        die "no Jira site for ${SLUG:-this repo}: set §4 Jira site in ${CONFIG_PATH:-the repo config} (/desk-setup), or JIRA_SITE"

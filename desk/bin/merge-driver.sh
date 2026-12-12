@@ -97,7 +97,9 @@
 #                                            the written waiver covers, it takes its turn; else rerun.
 #                                            Every update-branch, on this path or any below, counts toward
 #                                            MERGE_DRIVER_UPDATE_MAX per PR per UTC day, past which it is
-#                                            logged and not run. Where a base merge has fixes to run (§4
+#                                            logged and not run, but once that day for a PR
+#                                            first in order with no ready PR ahead of it
+#                                            (cap_lift). Where a base merge has fixes to run (§4
 #                                            Format, or §4 Codegen for a check mapped to codegen), no
 #                                            update-branch runs for a PR a ticket owns: the ticket's
 #                                            `base_sync` asks the pass for a sync try, whose worker merges,
@@ -305,7 +307,8 @@
 #                                branch update, and again after it before the queue asks the person
 #                                (default DESK_UNKNOWN_SECS, which the pass's undraft reads too, else 1800)
 #   MERGE_DRIVER_UPDATE_MAX=<n>  the most `gh pr update-branch` calls for one PR in a UTC day, on every
-#                                path that updates a branch (default 3)
+#                                path that updates a branch (default 3), plus one for a PR first in
+#                                order with no ready PR ahead of it
 #
 # Exit codes: 2 bad arguments · 1 not permitted, missing tool or config row, another driver running, or
 # gh signed out (a PR list it refuses for that is logged and stops the driver, never read as empty).
@@ -1023,38 +1026,80 @@ update_capped(){
   format_route && CAP_WHY="a sync try was already asked of the pass for it ${UPDATE_COUNT:-0} times today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=$UPDATE_MAX"
   [ "${UPDATE_COUNT:-0}" -ge "$UPDATE_MAX" ]
 }
+# cap_lift <n> -> 0 when #n, at the day's cap (update_capped has run), may be updated once more today:
+# the caller has settled that it is first in order with no ready PR ahead of it, so its earlier updates'
+# races are over, and today's one lift (`update-lift-<n>`: the day) is unused. Else CAP_WHY says so.
+cap_lift(){
+  local day=""
+  if [ -f "$SD/update-lift-$1" ]; then read -r day < "$SD/update-lift-$1" || true; fi
+  [ "$day" != "$UPDATE_DAY" ] && return 0
+  CAP_WHY="$CAP_WHY, and its one update past the cap today was used"
+  return 1
+}
+# lift_used <n> <why>: records today's lift for #n and logs it.
+lift_used(){
+  printf '%s\n' "$UPDATE_DAY" > "$SD/update-lift-$1"
+  log "#$1 $2: $CAP_WHY, but it is first in order with no ready PR ahead of it — the cap is lifted for one more update today"
+}
 # format_route -> 0 where the base comes into the PR being tried through a worker's sync try: §4 Format
 # names a command and a ticket owns the PR, so the pass has a worker to send (fix-tries.mjs fixCall reads
 # the ticket's `base_sync`). A PR no ticket owns (ticketless, Dependabot, an epic or promotion PR, as
 # try_pr set them) has no worker and no ticket to record the ask on, and AC2 is about a ticket's branch:
 # its branch is still updated with gh pr update-branch, as it was before DS-1503.
-format_route(){ [ -n "$FORMAT_SET" ] && [ -z "$TICKETLESS$EPIC_KEY" ]; }
+format_route(){ [ -n "$FORMAT_SET" ] && [ -z "$TICKETLESS$EPIC_KEY$NO_SYNC" ]; }
+# stale_update <n> <sha> <key> <what>: drops #n's `updated-` marker at <sha> when no update will follow it,
+# or once it is UPDATE_STALE minutes old, so the PR is updated again rather than holding the turn for good.
+# An ask of the format route (`format-sync-`) is dropped with it, and the update goes through gh
+# (NO_SYNC), once §4 Format is none or no sync try at that head is queued or running: none on the ticket
+# (`fix`), and its `base_sync` ask is gone or that old. A sync try still running keeps its ask.
+UPDATE_STALE="${MERGE_DRIVER_UPDATE_STALE_MIN:-45}"; NO_SYNC=""
+stale_update(){
+  local f="$SD/updated-$1-$2" old="" why held=none
+  [ -f "$f" ] || return 0
+  [ -n "$(find "$f" -mmin "+$UPDATE_STALE" 2>/dev/null)" ] && old=1
+  if [ -f "$SD/format-sync-$1-$2" ]; then
+    [ -n "$3" ] && [ -f "$DESK_QUEUE" ] && held=$(jq -r --arg k "$3" --arg h "$2" '.tickets[$k] | if .fix.kind == "sync" and .fix.head == $h and (.fix.finished | not) and (.state == "triaged" or .state == "running") then "try" elif .base_sync.head == $h then "ask" else "none" end' "$DESK_QUEUE" 2>/dev/null || echo none)
+    if [ -z "$FORMAT_SET" ]; then why="§4 Format is now none"
+    elif [ -z "$old" ] && [ "$held" != none ]; then return 0
+    elif [ "$held" = try ]; then why="its sync try has not moved the head ${UPDATE_STALE} minutes after the ask"
+    elif [ -n "$old" ]; then why="no sync try at its head is queued or running, ${UPDATE_STALE} minutes after the ask"
+    else why="no sync try at its head is queued or running (its ticket's ask is gone)"; fi
+    [ -n "$FORMAT_SET" ] && [ "$held" = try ] || { rm -f "$SD/format-sync-$1-$2"; NO_SYNC=1; }
+  elif [ -n "$old" ]; then why="no new head ${UPDATE_STALE} minutes after it"
+  else return 0; fi
+  rm -f "$f"
+  log "#$1 $4; the update requested at ${2:0:9} is stale ($why) — dropped, and updating again"
+}
 #   update_branch <n> <why> [<sha> <key>] -> 4 on the format route (format_route): no update here; with
 # <sha> and <key> the ticket's `base_sync` ({ head, at, why }) asks the pass for a sync try at that head
 # (fix-tries.mjs fixCall), once per head; sync_turns adds its `next` as the loop ends. Each ask counts
-# toward the day's cap as an update does, and none is made at the cap (3); one already made at that head
+# toward the day's cap as an update does, and none is made at the cap (3) but once a day for the next in
+# order (cap_lift); one already made at that head
 # is logged as waited for. UPDATE_OUT says why, for a caller that logs a refusal.
 update_branch(){
+  local lift=""
   if format_route; then
     UPDATE_OUT="a base merge has fixes to run (§4 Format, or §4 Codegen for a check mapped to codegen), so a worker merges $BASE_BRANCH in and runs them (the pass's sync try) rather than gh pr update-branch"
     [ -n "${3:-}" ] && [ -n "${4:-}" ] || return 4
     if [ -f "$SD/format-sync-$1-$3" ]; then log "#$1 $2; its sync try was already asked of the pass at ${3:0:9} — waiting for it"; return 4; fi
     if update_capped "$1"; then
-      log "#$1 $2, but $CAP_WHY — no sync try asked again until tomorrow"
-      return 3
+      if [ "$NEXT_PR" = "$1" ] && cap_lift "$1"; then lift=1
+      else log "#$1 $2, but $CAP_WHY — no sync try asked again until tomorrow"; return 3; fi
     fi
     if node "$Q" set "$4" "base_sync=$(jq -nc --arg h "$3" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg w "$2" '{head: $h, at: $at, why: $w}')" >/dev/null 2>&1; then
       touch "$SD/format-sync-$1-$3"; printf '%s %s\n' "$UPDATE_DAY" "$(( ${UPDATE_COUNT:-0} + 1 ))" > "$SD/update-count-$1"
+      [ -z "$lift" ] || lift_used "$1" "$2"
       log "#$1 $2 -> sync try asked of the pass at ${3:0:9}: $UPDATE_OUT"
     else log "#$1 $2, but its sync try could not be recorded on $4 — tried again next loop"; fi
     return 4
   fi
   if update_capped "$1"; then
-    log "#$1 $2, but $CAP_WHY — not updated again until tomorrow"
-    return 3
+    if [ "$NEXT_PR" = "$1" ] && cap_lift "$1"; then lift=1
+    else log "#$1 $2, but $CAP_WHY — not updated again until tomorrow"; return 3; fi
   fi
   preview_unit "$1" "$2" "updating the branch" || return 2
   printf '%s %s\n' "$UPDATE_DAY" "$(( ${UPDATE_COUNT:-0} + 1 ))" > "$SD/update-count-$1"
+  [ -z "$lift" ] || lift_used "$1" "$2"
   UPDATE_OUT=$(gh pr update-branch "$1" --repo "$REPO" 2>&1) || return 1
 }
 
@@ -1077,8 +1122,9 @@ queue_holds(){
 
 # next_in_order <n> <key> <gate json> -> 0 when #n is this loop's next in order: the first PR try_pr reaches,
 # past its earlier holds, that is not red, wants no approving review, has no merge_after or merge_order
-# hold, is not at the day's update cap and has a clean review at its head (unreviewed; `reviewed` as the
-# 5th argument where the caller has read it or updates it unreviewed). The first such PR claims it
+# hold, is not at the day's update cap where the caller would update it (`update` as the 6th argument) and
+# has a clean review at its head (unreviewed; `reviewed` as the 5th argument where the caller has read it
+# or updates it unreviewed). The first such PR claims it
 # (NEXT_PR, its ticket NEXT_KEY) for the loop; NOT_NEXT says why another is not. A PR that is not BEHIND
 # claims it only while a check of its is running or once past every hold before its merge. From try_pr's
 # first claim on, each return without a merge gives it back (next_release) or says in a `turn:` comment
@@ -1095,7 +1141,8 @@ next_in_order(){
   if [ -n "$QADMIT" ]; then NOT_NEXT="it waits on $QADMIT, in no batch, which nothing builds until it is admitted"; return 1; fi
   if [ -n "$QORDER" ]; then NOT_NEXT="it merges after $QORDER (merge order: another ticket's code)"; return 1; fi
   if [ -n "$QFIRSTS" ]; then NOT_NEXT="it merges after the PR of $QFIRSTS"; return 1; fi
-  update_capped "$1" && { NOT_NEXT="$CAP_WHY"; return 1; }
+  # At the cap only a PR about to be updated gives up its turn, and only once today's lift is used (cap_lift).
+  [ "${6:-}" = update ] && update_capped "$1" && ! cap_lift "$1" && { NOT_NEXT="$CAP_WHY"; return 1; }
   sync_dead "$1" "$2" "$(printf '%s' "$3" | jq -r '.sha // empty')" && { NOT_NEXT="the sync try asked at its head will not move it (its ticket is stuck there, parked or failed), so it is the person's"; return 1; }
   [ "${5:-}" != reviewed ] && unreviewed "$1" "$2" "$3" && return 1
   NEXT_PR="$1"; NEXT_KEY="$2"
@@ -1156,12 +1203,14 @@ EOF_TURNS
 behind(){
   local rc=0 why="${4:-BEHIND}" what="${5:-BEHIND}" note="${6:-behind $BASE_BRANCH; §3 pr-update-branch is $UPDATE_PERM}"
   if [ "$UPDATE_PERM" = yes ]; then
+    stale_update "$1" "$2" "$3" "$what"
     if [ -f "$SD/updated-$1-$2" ]; then log "#$1 $what; update already requested at ${2:0:9} — waiting for it"; return 1; fi
     # 4: on the format route the pass's sync try merges it, and update_branch has logged the ask or
     # the wait for it; 2 and 3 (the preview build, the day's cap) are logged there too. An ask made at
     # this head is an update in flight, as gh's is: it keeps its next-in-order turn (try_pr reads
     # `updated-`), so one PR at a time is synced and each merge does not make every other one stale.
     update_branch "$1" "$why" "$2" "$3" || rc=$?
+    NO_SYNC=""
     if [ "$rc" = 0 ]; then touch "$SD/updated-$1-$2"; recheck_mark "$3" "$2"; log "#$1 $what -> gh pr update-branch (new head and fresh checks follow)"; return 0
     elif [ "$rc" = 4 ] && [ -f "$SD/format-sync-$1-$2" ]; then touch "$SD/updated-$1-$2"; recheck_mark "$3" "$2"
     elif [ "$rc" = 1 ]; then log "#$1 $what and update-branch refused: $(printf '%s' "$UPDATE_OUT" | tail -1)"; back_off "$1"; fi
@@ -2249,7 +2298,7 @@ EOF_RESOLVE
       # A required check only a new head starts (gate.mjs unreported) comes before any review, so a PR missing
       # one is updated unreviewed, and gives the turn back once asked.
       fresh=""; [ "$(printf '%s' "$g" | jq -r .unreported)" = true ] && fresh=reviewed
-      if ! next_in_order "$n" "$key" "$g" "$waived" "$fresh"; then
+      if ! next_in_order "$n" "$key" "$g" "$waived" "$fresh" update; then
         log "#$n BEHIND at ${sha:0:9}, but not next in order ($NOT_NEXT) — not updated this loop"
         return 1 # turn: it never took one
       fi

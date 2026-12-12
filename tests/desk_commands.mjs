@@ -148,6 +148,7 @@ export const COMMANDS = Object.freeze({
   'merge-lease.mjs': { take: W, prod: W },
   'merge-log.mjs': { claim: W, record: W, outside: W, show: R },
   'merged-branch.mjs': { '': W },
+  'meter-cost.mjs': { '': R },
   'mirror/mirror.mjs': { run: R, read: R, touch: R, refresh: R, status: R, wait: R, install: W, shadow: R },
   'model-list.mjs': { '': R },
   'model-router-classify.mjs': { '': W },

@@ -95,11 +95,35 @@ export function requestUsd(r) {
 export const sessionOfFile = (file) => (isSubagentFile(file) ? basename(dirname(dirname(file))) : basename(file, '.jsonl'));
 export const isSubagentFile = (file) => basename(dirname(file)) === 'subagents';
 
-// Every .jsonl under a folder, subagent transcripts in session folders included.
-export function transcripts(dir) {
+export const round6 = (n) => Math.round(n * 1e6) / 1e6;
+
+// The requests among transcript lines `events`, each once by its id with its largest output, summed:
+// tokens by kind and dollars, null dollars where a request's model has no price.
+export function sumRequests(events) {
+  const byId = new Map();
+  for (const d of events) {
+    const r = requestOf(d);
+    if (!r) continue;
+    const k = r.id ?? `line-${byId.size}`;
+    const had = byId.get(k);
+    if (had) had.output = Math.max(had.output, r.output); else byId.set(k, { ...r });
+  }
+  const t = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+  let usd = 0, priced = true;
+  for (const r of byId.values()) {
+    addRequestTokens(t, r);
+    const u = requestUsd(r);
+    if (u) usd += u.total; else priced = false;
+  }
+  return { ...t, usd: priced ? round6(usd) : null };
+}
+
+// Every .jsonl under a folder, subagent transcripts in session folders included. A folder that cannot be
+// listed counts as empty, or with `strict` is thrown.
+export function transcripts(dir, { strict = false } = {}) {
   let entries = [];
-  try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return []; }
-  return entries.flatMap((e) => (e.isDirectory() ? transcripts(join(dir, e.name)) : e.name.endsWith('.jsonl') ? [join(dir, e.name)] : []));
+  try { entries = readdirSync(dir, { withFileTypes: true }); } catch (e) { if (strict) throw e; return []; }
+  return entries.flatMap((e) => (e.isDirectory() ? transcripts(join(dir, e.name), { strict }) : e.name.endsWith('.jsonl') ? [join(dir, e.name)] : []));
 }
 
 const emptyRow = () => ({ sessions: new Set(), requests: 0, uncached: 0, w1h: 0, w5m: 0, read: 0, output: 0, usd: 0, writeUsd: 0, unpriced: 0, ttls: new Set() });

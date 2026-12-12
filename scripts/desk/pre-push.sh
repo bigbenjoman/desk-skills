@@ -10,7 +10,8 @@
 #   any item naming `typecheck` (a filtered typecheck is as heavy as the full one), takes the
 #   box-wide test lock (with-lock.sh, the
 #   memory guard), waiting at most the machine profile's pre-push-lock-timeout-s (60 without one);
-#   past that it is skipped with a warning, since CI runs it anyway.
+#   past that it is skipped with a warning, since CI runs it anyway. Run inside that lock already
+#   (`with-lock.sh tsc -- bash scripts/desk/pre-push.sh --head`), it runs every item in place.
 # - A failing check stops the push with its command and output. `git push --no-verify` skips the
 #   hook; CI stays the control.
 # - `--head` checks HEAD without a push (desk-pr runs it before pushing, hook or no hook). A run where
@@ -101,6 +102,8 @@ skipped=0
 while IFS=$'\t' read -r dir cmd <&3; do
   [ -n "${cmd:-}" ] || continue
   lock="$(lock_for "$dir"$'\t'"$cmd")"
+  # Run under `with-lock.sh tsc` (or test), the script already holds the slot its items would wait for.
+  case "${DESK_LOCK_HELD:-}" in tsc|test) lock=nolock ;; esac
   where=""; [ "$dir" = . ] || where=" (in $dir)"
   start=$(date +%s)
   if [ "$lock" = nolock ]; then

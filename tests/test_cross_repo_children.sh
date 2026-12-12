@@ -65,7 +65,7 @@ done
 cat > "$T/desk/bin/intake.mjs" <<EOF
 import { appendFileSync, readFileSync } from 'node:fs';
 const e = process.env;
-appendFileSync('$T/intake.log', JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(2), dir: e.DESK_REPO_DIR ?? null, state: e.DESK_AUTOPILOT_STATE ?? null, queue: e.DESK_QUEUE ?? null, write: e.AUTOPILOT_WRITE_QUEUE ?? null }) + '\n');
+appendFileSync('$T/intake.log', JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(2), dir: e.DESK_REPO_DIR ?? null, slug: e.DESK_SLUG ?? null, state: e.DESK_AUTOPILOT_STATE ?? null, queue: e.DESK_QUEUE ?? null, write: e.AUTOPILOT_WRITE_QUEUE ?? null }) + '\n');
 const key = process.argv[3];
 const mode = readFileSync('$T/intake.mode', 'utf8').trim();
 if (mode === 'ok') {
@@ -109,6 +109,7 @@ seed SV-3994 SV-3995
 check "AC2: seeding leaves it out of this queue" '[ "$(qg SV-3994 "")" = null ] && [ "$(qg SV-3995 .state)" = parked ]'
 check "AC2: intake.mjs admit runs once, in the other repo's checkout, with none of this batch's state or queue" \
   '[ "$(wc -l < "$T/intake.log" | tr -d " ")" = 1 ] && [[ "$(ilog .cwd)" == */studia-web ]] && [ "$(ilog .dir)" = "$T/studia-web" ] && [ "$(ilog ".args | join(\" \")")" = "admit SV-3994 --by plan-batch --json --assign no" ] && [ "$(ilog "[.state, .queue, .write] | map(tostring) | join(\",\")")" = null,null,null ]'
+check "DS-1556 AC3: the admit names the repo it is for, so its desk-jira calls cannot answer from another" '[ "$(ilog .slug)" = acme__studia-web ]'
 check "AC2: the plan says where it went" \
   'printf "%s\n" "$out" | grep -qF "  SV-3994 → acme/studia-web: admitted SV-3994 by plan-batch into batch the standing batch (lane A, size S)"'
 
