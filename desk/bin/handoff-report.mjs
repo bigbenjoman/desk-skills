@@ -70,6 +70,7 @@ import { WATCH_DAYS } from './post-merge.mjs';
 import { marksStage } from './harvest.mjs';
 import { shellCommands } from './log-tool-calls.mjs';
 import { hookState } from './handoff.mjs';
+import { columns } from './machine.mjs';
 import { LARGE_WINDOW, SMALL_WINDOW, default1m } from './model-windows.mjs';
 
 // The queue states a ticket is still in progress in: neither finished nor parked.
@@ -563,12 +564,10 @@ function reportText(rep) {
     a.usd_per_active_hour == null ? '-' : `$${a.usd_per_active_hour.toFixed(2)}`, fmt(a.active_hours, 1), ...CHECKED.map((g) => a.guardrail_status?.[g]?.status ?? `${a.guardrails[g].tickets} ticket(s)`),
     ...Object.keys(PR_CHECKED).map((g) => a.guardrail_status?.[g]?.status ?? `${a.pr_guardrails[g].prs} PR(s)`),
     a.rework_status?.status ?? (a.rework.rate == null ? '-' : `${(100 * a.rework.rate).toFixed(1)}%`)]);
-  const width = head.map((h, i) => Math.max(h.length, ...rows.map((r) => String(r[i]).length)));
-  const line = (r) => `  ${r.map((c, i) => String(c).padEnd(width[i])).join('  ')}`.trimEnd();
   const unpriced = rep.arms.reduce((x, a) => x + a.unpriced, 0);
   return [
     `HANDOFF REPORT (${rep.scope}): ${rep.sessions.length} session(s); dollars are API-equivalent at list prices (worker-cost.mjs MODEL_PRICES); active hours count each gap up to ${IDLE_CAP_MS / 60000} minutes`,
-    line(head), ...rows.map(line),
+    ...columns(head, rows).map((l) => `  ${l}`),
     ...(unpriced ? [`  (${unpriced} request(s) on a model with no price, left out of the dollars)`] : []),
     ...(rep.ticket_note ? [`  (${rep.ticket_note}; guardrails not measured)`] : []),
     `  (PR guardrails: ${rep.pr_read.offline ? 'not read from GitHub (--offline)' : `${rep.pr_read.reads} GitHub quer(ies)`}, ${rep.pr_read.cached} PR(s) from the cache${rep.pr_read.note ? `; ${rep.pr_read.note}` : ''})`,
