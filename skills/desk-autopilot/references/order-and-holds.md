@@ -298,7 +298,8 @@ the ticket is built and reviewed as any other, and the merge driver holds its PR
 step Done, when the pass lifts it and the PRs merge in the batch's own order. Needs you lists the
 step once, as `step:<KEY>`, naming every PR and ticket waiting on it. The worker's briefing says the
 step holds only the merge, and a worker that parks on `ticket <KEY> done` for such a step anyway is
-requeued by the next pass to build through to its PR (lane C and D parks excepted).
+requeued by the next pass to build through to its PR, once: a second park on the same step stays
+parked for the person (lane C and D parks excepted).
 
 **A ticket carrying one of config §4 Person-step labels is the person's step itself.** It is admitted
 parked on it (`the person's step: labelled …`) whatever its lane, so no worker spawns, and requeue

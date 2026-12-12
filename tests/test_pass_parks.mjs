@@ -112,6 +112,8 @@ const BASE_CONTAINS = 'base-contains';
   t('DS-1615 AC2 one whose gate cannot be read is requeued all the same', types(settles(clears(gated(), { check: { error: 'Jira 502' } }))).includes('requeue'), true);
   t('DS-1615 AC2 a park on a ticket-done that is no merge gate still waits', j(settles(clears(clearsSnap(byKey(parked('A', STEP)))))), '[]');
   t('DS-1615 AC2 a lane C park on its merge gate is left for a person', types(clears(gated({ lane: 'C' }))).includes('requeue'), false);
+  t('DS-1615 AC2 one parked on its merge gate again after that requeue is left for a person', j(settles(clears(gated({ prev_park: { question: 'q', round: 1, clears_when: STEP } })))), '[]');
+  t('DS-1615 AC2 an earlier park on another step does not stop the requeue', types(settles(clears(gated({ prev_park: { question: 'q', round: 1, clears_when: { kind: 'ticket-done', ticket: 'SV-8' } } })))).includes('requeue'), true);
 }
 // issue-1724: a park the person answered since it parked is requeued though its check does not hold,
 // since the check usually measures what the answered worker does; with no answer it waits as before.
