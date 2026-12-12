@@ -1,0 +1,74 @@
+// suite: lever cost (a ticket's lever cost, read from the usage ledger: each run once, by stage, unknown where a run is)
+// layer: L1
+// covers: desk/bin/levers-evaluate.mjs desk/bin/usage-ledger.mjs
+// repoRows and evaluateDue over the checked-in ledger, queue and start records in fixtures/lever-cost, in a
+// scratch HOME. Each fixture ticket is one case: LC-1 a worker, a resume, a review round and a fix try
+// (beside an earlier admission's run, another batch's and another repo's); LC-2 one run read twice; LC-3 two
+// resumed runs of one session; LC-4 a start with no line; LC-5 a run with no cost; LC-6 a resume its run's
+// line ended before; LC-7 a ticket its queue says started, with no record and no line.
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { scratch } from './scratch.mjs';
+
+let fails = 0;
+const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+const T = scratch('lever-cost-');
+for (const k of Object.keys(process.env)) if (/^(DESK_|AUTOPILOT_)/.test(k)) delete process.env[k];
+const configRoot = join(T, 'config');
+Object.assign(process.env, { HOME: join(T, 'home'), DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: configRoot, DESK_MACHINE: join(T, 'none.md') });
+mkdirSync(join(T, 'home'), { recursive: true });
+
+const { evaluateDue, excludedWhy, repoRows } = await import('../desk/bin/levers-evaluate.mjs');
+const { readUsageLog, runFacts, ticketRunCost } = await import('../desk/bin/usage-ledger.mjs');
+
+const FIX = new URL('./fixtures/lever-cost/', import.meta.url).pathname;
+const NOW = Date.parse('2026-12-02T08:00:00.000Z');
+const SLUG = 'acme__cost';
+const state = join(T, 'home', '.desk-autopilot', SLUG);
+const queue = join(T, 'q', 'queue.json');
+for (const d of [join(state, 'workers'), join(T, 'q')]) mkdirSync(d, { recursive: true });
+copyFileSync(join(FIX, 'queue.json'), queue);
+for (const l of readFileSync(join(FIX, 'starts.jsonl'), 'utf8').split('\n').filter(Boolean)) {
+  writeFileSync(join(state, 'workers', `${JSON.parse(l).ticket}.runs.jsonl`), `${l}\n`, { flag: 'a' });
+}
+
+const entries = readUsageLog(join(FIX, 'usage.jsonl'));
+const batches = [{ name: null, queue, state }];
+const gh = () => ({ status: 0, stdout: '[]' });
+const rowsWith = (over = {}) => repoRows({ slug: SLUG, ghRepo: 'acme/cost', now: NOW, batches, gh, entries, ...over }).rows;
+const rows = rowsWith();
+const row = (key, rs = rows) => rs.find((r) => r.key === key);
+const costOf = (r) => [r.cost, r.cost_complete, excludedWhy(r, 'wrappers', null)];
+
+t('AC1 the cost is the sum of the worker, resume, review round and fix try runs', costOf(row('LC-1')), [7.75, true, null]);
+t('AC1 it is listed by stage, in the order first reached', row('LC-1').cost_by_stage,
+  [{ stage: '0', runs: 1, usd: 4.25 }, { stage: 'resume', runs: 1, usd: 1 }, { stage: '4b', runs: 1, usd: 2 }, { stage: 'task', runs: 1, usd: 0.5 }]);
+
+// The use cache's reading of a run: its session's tokens, with no dollars.
+const ledgerRun = entries.filter((l) => l.ticket === 'LC-2').at(-1);
+const useReading = { ...ledgerRun, usd: null, preflight_usd: null, tokens: { input: 1, output: 2, cache_read: 3, cache_write: 4 } };
+t('AC2 one run written twice in the ledger is counted once, at its latest reading', [row('LC-2').cost, row('LC-2').cost_by_stage], [3, [{ stage: '0', runs: 1, usd: 3 }]]);
+t('AC2 the use cache\'s reading of the same run, before or after the ledger\'s, adds nothing', [[...entries, useReading], [useReading, ...entries]].map((e) => costOf(row('LC-2', rowsWith({ entries: e })))), [[3, true, null], [3, true, null]]);
+
+t('AC3 two resumed runs of one session are both counted', [row('LC-3').cost, row('LC-3').cost_by_stage], [8, [{ stage: '0', runs: 1, usd: 5 }, { stage: 'resume', runs: 2, usd: 3 }]]);
+
+t('AC4 a start with no ledger line makes the cost unknown and leaves the row out', costOf(row('LC-4')), [null, false, 'cost_incomplete']);
+t('AC4 so does a resume made after its run\'s line was written', costOf(row('LC-6')), [null, false, 'cost_incomplete']);
+t('AC4 and a ticket whose queue says it started, with nothing else recorded', costOf(row('LC-7')), [null, false, 'cost_incomplete']);
+t('AC4 and more runs in its worker logs than the ledger holds', [ticketRunCost([ledgerRun], { runs: 2 }).cost, ticketRunCost([ledgerRun], { runs: 1 }).cost], [null, 3]);
+
+t('AC5 one run with no cost makes the ticket\'s cost unknown, not the rest\'s sum', costOf(row('LC-5')), [null, false, 'cost_incomplete']);
+t('AC5 its stages show which one is unknown', row('LC-5').cost_by_stage, [{ stage: '0', runs: 1, usd: 4 }, { stage: '4b', runs: 1, usd: null }]);
+const usdOf = (result) => runFacts(`${JSON.stringify({ type: 'result', session_id: 's', ...result })}\n`).usd;
+t('AC5 a result event that names no cost is written to the ledger as unknown; a zero it names is kept', [usdOf({ subtype: 'codex_failed' }), usdOf({ total_cost_usd: 0 }), usdOf({ total_cost_usd: 2 })], [null, 0, 2]);
+
+// AC6: the evaluation's printed lines.
+mkdirSync(join(configRoot, 'repos', SLUG), { recursive: true });
+writeFileSync(join(configRoot, 'repos', SLUG, 'config.md'), '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/cost` |\n| Default branch | `main` |\n\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Phase 0 levers | `none` | `auto` |\n');
+const ran = evaluateDue({ now: NOW, configRoot, tz: 'UTC', rowsFor: () => ({ rows, batches }) });
+const printed = ran.line.split('\n');
+t('AC6 a lever\'s printed line shows each arm\'s share of tickets with a complete cost', printed.filter((l) => l.startsWith('  wrappers ')).map((l) => l.split('; tickets with ')[1]), ['a complete cost: off 25% (1 of 4), on 67% (2 of 3)']);
+t('AC6 a lever with no tickets prints no line of its own', printed.length, 2);
+
+console.log(fails ? `${fails} check(s) failed` : 'all checks passed');
+process.exit(fails ? 1 : 0);
