@@ -448,7 +448,6 @@ import {
   recordFindings,
 } from './findings.mjs';
 import {
-  RERUN_COOLDOWN_S,
   acceptedFix,
   awaitsAcceptance,
   baseSpells,
@@ -581,13 +580,10 @@ import {
   unpromotedBase,
 } from './intake.mjs';
 import {
-  advanceRequests,
   claudeAncestor,
-  dropRequests,
   kindMode,
   ledgerStarts,
   releasePreviews,
-  resumableRequests,
   slotPools,
 } from './leases.mjs';
 import {
@@ -822,6 +818,7 @@ import {
   recordDone,
   uploadShots,
 } from './pass/liveness.mjs';
+import { lockRequestsRun } from './pass/lock-requests-run.mjs';
 import { decideLockRequests } from './pass/lock-requests.mjs';
 import {
   mergeStalls,
@@ -1058,6 +1055,7 @@ import {
   decideUndraft,
   uploadPush,
 } from './pass/undraft.mjs';
+import * as LEFT from './pass/unfinished.mjs';
 import {
   baselineFormulaLine,
   modeHolds,
@@ -1309,7 +1307,6 @@ import * as ST from './stuck-time.mjs';
 import {
   dirUsers,
   holdersText,
-  lockFileRuns,
   lockGate,
   lockHolderRuns,
   lockHolderStamps,
@@ -1317,6 +1314,7 @@ import {
   lockQueue,
   lockRunsByRepo,
   lockWaiters,
+  lockWaitingWorkers,
   processAges,
   processCwds,
   processList,
@@ -2764,6 +2762,7 @@ const READ_CHECKOUT = join(STATE, 'live-read-checkout');
 // §4 Check builds (check-build.mjs) run from READ_CHECKOUT too, each PR's head checked out for its
 // build under TREE_DIR/<n>, kept while the PR is open in the queue.
 const BUILD_DIR = join(STATE, 'check-builds');
+const BUILDS_SEEN = LEFT.buildsSeen(BUILD_DIR, Date.parse(PASS_AT));
 const TREE_DIR = join(STATE, 'check-trees');
 // §0 Default branch, never DEFAULT_BRANCH, which a named batch sets to its base: workers' PRs merge
 // into a batch base unreviewed as one change, so its scripts are not the merged code a read may run.
@@ -3500,6 +3499,8 @@ runPhase({
   handlers: PHASE_HANDLERS,
   report,
 });
+// Made here, before any resume starts: with lock-exit-resume not acting, it drops this repo's away requests.
+const LOCK_REQUESTS = lockRequestsRun({ env: E, dry: DRY, queueFile: QUEUE_FILE, tickets: () => queue().tickets, report });
 const CLEARS_HANDLERS = {
   ...PHASE_HANDLERS,
   'merge-park': (a, s) => {
@@ -3508,7 +3509,8 @@ const CLEARS_HANDLERS = {
   },
   check: (a, s) => {
     const t = s.tickets[a.key];
-    return checkCond(a.cond, { ...clearsRead, push: (p) => pushParked(t, p), file: (f) => existsSync(condPath(f, { worktree: t.worktree, state: STATE })) });
+    return checkCond(a.cond, { ...clearsRead, push: (p) => pushParked(t, p), file: (f) => existsSync(condPath(f, { worktree: t.worktree, state: STATE })),
+      lock: (pool) => LOCK_REQUESTS.parkFree(t.key, pool) });
   },
   'own-merged': (a, s) => { try { return { pr: ownMergedPr(s.tickets[a.key]) }; } catch (e) { return { error: e.message }; } },
   // Whether a park's "ticket <KEY> done" has a PR of KEY still open, as the reconcile step reads it.
@@ -5690,9 +5692,10 @@ if (process.env.AUTOPILOT_LOCK_QUEUE !== 'off') (() => {
 // §4 Suite weight is light, of the light lock's queue too, which its suites take; each pool is read
 // against its own hold point, its current slots (the floor plus the runs admission let in above it,
 // leases.mjs slotPools) x test-lock-queue-factor (machine profile; 2 without one), and the tighter of
-// the two binds. At or over a hold point, each repo with a run holding or waiting on that lock (this
+// the two binds. What counts is workers, each once however many of its runs wait, since a worker's next
+// runs wait behind its own. At or over a hold point, each repo with a run holding or waiting on that lock (this
 // one always counted) gets an equal share of the hold point, and this repo starts at most its share
-// less its own runs; below it, at most the hold point less the runs waiting. A run is a repo's when it works in that repo's main checkout or
+// less its own workers; below it, at most the hold point less the workers waiting. A run is a repo's when it works in that repo's main checkout or
 // worktrees directory (configured repos; the rest count as one, `other`). The gate covers new local
 // workers and resumes into a stage that runs suites, since each would only join the queue; every other
 // resume goes ahead. AUTOPILOT_LOCK_QUEUE=off skips the read, as the test runner does: its passes must
@@ -5713,11 +5716,11 @@ const LOCK_QUEUE = process.env.AUTOPILOT_LOCK_QUEUE === 'off' ? null : (() => {
   const self = slug ? names.shift() : 'this repo';
   // This repo first, so a run in its checkout is its own even where another repo's row names the same
   // directory.
-  const repos = [{ name: self, dirs: [MAIN, WORKTREES] }];
+  const repos = [{ name: self, dirs: [MAIN, WORKTREES], worktrees: WORKTREES }];
   others.forEach((s, i) => {
     try {
       const d = E.repoDirs(s);
-      if (d.root) repos.push({ name: names[i], dirs: [d.root, d.worktrees] });
+      if (d.root) repos.push({ name: names[i], dirs: [d.root, d.worktrees], worktrees: d.worktrees });
     } catch { /* unreadable: its runs count under `other` */ }
   });
   // The pools unread: each at its floor.
@@ -5735,7 +5738,8 @@ const LOCK_QUEUE = process.env.AUTOPILOT_LOCK_QUEUE === 'off' ? null : (() => {
     const held = lockHolderRuns({ procs: processList(), holders, cwds: processCwds(), ages: processAges(), stamps: lockHolderStamps(E.lockDir(), { locks }), locks })
       .map((r) => { const repo = repoOf(r.cwd); return { ...r, repo, expectedS: usual(repo, r.args) }; });
     return lockQueue({
-      waiting: lockWaiters({ procs: processList(), holders, locks }),
+      waiting: lockWaitingWorkers(repos, { procs: processList(), holders, cwds: processCwds(), locks }),
+      runs: lockWaiters({ procs: processList(), holders, locks }),
       held,
       counts: lockRunsByRepo(repos, { procs: processList(), holders, cwds: processCwds(), held, locks }),
       self, slots, factor, lock: locks,
@@ -5775,7 +5779,9 @@ const takeLockRoom = (locks) => {
   for (const l of locks) lockRoom[l] -= 1;
   return false;
 };
+// A resume with a slot offered to its lock request is never held: that slot waits for it alone.
 const lockQueueHolds = (r) => {
+  if (LOCK_REQUESTS.offered(r)) return false;
   const bound = suiteBound(r);
   if (bound === 'fresh') return testQueueFull;
   return !!bound && takeLockRoom(['test', 'light']);
@@ -7918,8 +7924,10 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     `model_tier=${models.off ? 'null' : tier}`, `model=${model || 'default'}`, `model_fallback=${pre.fellBack ?? 'null'}`, `finder_fallback=${pre.finderFellBack ?? 'null'}`, `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`, pick.row, 'spawn_failed=null', 'out_of_scope=null', 'usage_unrecognised=null',
     // A fresh session has not been resumed, and starts at Stage 0 rather than from a handoff.
     'resume=null', 'resume_why=null', 'resumes=null', 'resume_limits=null', 'budget_resumed=null', 'usage_paused=null', 'reboot_stops=null', 'reboot_stop_at=null',
-    // A try sent in place of Stage 7 keeps the cost of the sessions before it (handedOff).
-    'handoff=null', 'handoff_stage=null', ...(t.fix?.replaces && !t.fix.finished ? [] : ['handoff_cost=null']), 'handoff_mid=null', 'handoff_repeats=null', 'handoff_mid_runs=null', 'handoff_head=null', 'handoff_stuck=null', 'handoff_pct=null', 'images_dir=null',
+    // A try sent in place of Stage 7 keeps the cost of the sessions before it (handedOff). A resume whose
+    // lock park cleared (lock_resume) is the same run carried on, so it keeps every handoff counter: its
+    // exit for the lock counts as no handoff.
+    ...(t.lock_resume ? ['lock_resume=null'] : ['handoff=null', 'handoff_stage=null', ...(t.fix?.replaces && !t.fix.finished ? [] : ['handoff_cost=null']), 'handoff_mid=null', 'handoff_repeats=null', 'handoff_mid_runs=null', 'handoff_head=null', 'handoff_stuck=null', 'handoff_pct=null', 'images_dir=null']),
     // The round the upload queue's jobs belong to: the last round's job was dropped before setup
     // (claimForSpawn), and a result of it that ends after this is not recorded (pumpUploads). A
     // handoff's session is the same round.
@@ -8622,15 +8630,8 @@ const EVIDENCE_DIR = join(STATE, 'evidence-runs');
 // A run's status for evidence.mjs evidenceRecord, or null when gh cannot read it.
 const viewRun = (id) => { try { return clearsRead.run(id); } catch { return null; } };
 const driverLines = (f) => { try { return readFileSync(join(DRIVER_DIR, f), 'utf8').split('\n'); } catch { return []; } };
-// The driver's rerun record for PR n at head, as undraftCall and fixCall read it: the reruns tried per
-// check and those GitHub accepted, the runs the pass cancelled for a check stuck pending, and whether the
-// last rerun has had its cooldown.
-const driverReruns = (n, head) => ({
-  reruns: (name) => driverLines(`reruns-${n}-${head}`).filter((l) => l === name).length,
-  rerunsOk: (name) => driverLines(`reruns-ok-${n}-${head}`).filter((l) => l === name).length,
-  cancels: (name) => driverLines(`cancels-${n}-${head}`).filter((l) => l === name).length,
-  cooledDown: Date.now() / 1000 - (Number(driverLines(`cooldown-${n}`)[0]) || 0) >= RERUN_COOLDOWN_S,
-});
+const RERUNS = LEFT.rerunRecords(driverLines);
+const driverReruns = RERUNS.of;
 // The files PR n changes at head (renames by both names), or null unread: read once per pass, and taken
 // from the merge driver's pr-files.json where it read them at this head (gate.mjs prFilesAt).
 const prFiles = (n, head) => cached(`pr-files:${n}:${head}`, () => {
@@ -9770,7 +9771,7 @@ if (auditDue && !baseKeepsLock) borrowLock?.release();
 // The levers are evaluated once a day across every repo, by the first pass to take its lock: past the
 // soft deadline, by a later one, as the day's evaluation stays due until one records it.
 if (!DRY && !SOFT.defer('the daily levers evaluation: it stays due')) {
-  try { const ev = evaluateDue(); if (ev.line) out.push(ev.line); } catch (e) { out.push(`levers evaluate: not run (${String(e?.message ?? e).split('\n')[0]})`); }
+  try { const ev = evaluateDue(); if (ev.line) out.push(ev.line, ...(ev.detail ?? [])); } catch (e) { out.push(`levers evaluate: not run (${String(e?.message ?? e).split('\n')[0]})`); }
 }
 const readPr = (n) => {
   if (!(n in prStates)) prStates[n] = sh('gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'state', '--jq', '.state'], { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] }) || null;
@@ -10249,29 +10250,9 @@ runPhase({
 // ended are dropped, and the queue's handoffs to resumes are moved on (pass/lock-requests.mjs).
 runPhase({
   name: 'lock requests',
-  snapshot: () => {
-    let requests = null;
-    try { requests = resumableRequests(); } catch { /* an unreadable store drops nothing */ }
-    let tickets = null;
-    if (requests?.length && REPO_SLUG != null) {
-      try {
-        // A transfer writes a ticket into its new batch before taking it out of its old one, so reading
-        // the other batches on both sides of this batch's queue never misses a ticket moving between two.
-        const others = () => listBatches(REPO_SLUG).filter((b) => resolve(b.queue) !== resolve(QUEUE_FILE) && existsSync(b.queue))
-          .flatMap((b) => Object.entries(readQueue(b.queue).tickets ?? {}));
-        const before = others();
-        tickets = new Map(Object.entries(queue().tickets));
-        for (const [k, t] of [...before, ...others()]) if (!tickets.has(k)) tickets.set(k, t);
-      } catch { tickets = null; /* a batch that does not read may hold the ticket */ }
-    }
-    return { requests, tickets, repo: REPO_SLUG, dry: DRY };
-  },
+  snapshot: LOCK_REQUESTS.snapshot,
   decide: decideLockRequests,
-  handlers: {
-    ...OUT_HANDLERS,
-    'drop-requests': (a) => { try { dropRequests(a.drops); } catch (e) { report.failed.push(`lock requests: could not drop ${a.drops.map((d) => d.ticket).join(', ')}: ${String(e?.message ?? e).split('\n')[0]}`); } },
-    'advance-requests': () => { try { advanceRequests({ env: E, outside: lockFileRuns(E.lockDir()) }); } catch (e) { report.failed.push(`lock requests: could not move the queue's handoffs on: ${String(e?.message ?? e).split('\n')[0]}`); } },
-  },
+  handlers: { ...OUT_HANDLERS, ...LOCK_REQUESTS.handlers },
   report,
 });
 
@@ -10760,8 +10741,9 @@ if (!DRY) {
       // Read from the queue as the pass ends: the fix tries step queues a try after `eligible` is chosen.
       // One in a blocker cycle counts too, as desk-q shows its wait.
       archive: Object.values(qEnd.tickets).filter((t) => t.state === 'triaged' && (t.open_questions ?? 0) === 0 && !heldBack.some((r) => r.key === t.key) && archiveHeld(t)).map((t) => t.key), order: Object.keys(fresh.tickets) }),
-    // The suite-bound tickets the test-lock queue held, which held_by counts under slots.
-    ...(lockQueueHeld.length ? { test_lock: [...lockQueueHeld] } : {}),
+    // The suite-bound tickets the test-lock queue held, which held_by counts under slots, and whether a run
+    // was waiting on it, not only this pass's own suite starts ahead.
+    ...(lockQueueHeld.length ? { test_lock: [...lockQueueHeld], test_lock_waiting: LOCK_HELD?.stall !== false } : {}),
     // The work this pass left to the next one, past its soft deadline (pass/soft-deadline.mjs).
     ...(SOFT.deferred.length ? { deferred: [...SOFT.deferred] } : {}),
     priority: Object.fromEntries(priorityKeys.map((k) => [k, priorityHeld[k]])),
@@ -10873,5 +10855,7 @@ if (late.length) {
 process.exitCode = verdict(late.length && status !== 'idle' ? 'show_person' : status, lines.join('\n'), {
   waiting, parked, ...verdictPushes(push), release_due: releaseDue.filter((t) => !releasedNow.includes(t)).map((t) => t.key), stuck: stuck.map((t) => t.key),
   on_park: onPark.map((t) => t.key),
+  ...LEFT.leftOver({ left: [SOFT.deferred.length, report.failed.length, gatePending, followPending, previewDbPending, RERUNS.cooling()], said: [...lines.filter((_, i) => i !== tableAt), ...waiting],
+    retries: reconcileFailed.values(), tickets: () => queue().tickets, builds: BUILDS_SEEN, slug: REPO_SLUG, state: STATE }),
 });
 try { cycleReport?.delivered(); } catch { /* unrecorded: the claim lapses and the cycle is reported again */ }
