@@ -316,9 +316,8 @@ const isFile = (p) => { try { return statSync(p).isFile(); } catch { return fals
 const newest = (xs) => xs.filter((x) => x != null).reduce((a, b) => (a == null || b > a ? b : a), null);
 
 // How much of a log is read, from its end: all of it and the copy rotation last moved aside
-// (`<log>.1`). A supervisor log rotates at 10MB and a busy repo's writes more than 2MB in a few hours,
-// so a shorter tail lost a daily flow's line inside its window (DS-1614). The bound is for a log that
-// never rotates.
+// (`<log>.1`). A supervisor log rotates at 10MB, so a daily flow's line can sit megabytes from its
+// end, or in the rotated copy. The bound is for a log that never rotates.
 const LOG_READ_BYTES = 32 * 1024 * 1024;
 
 // A line's own time: a JSON line's at/ts/time field, else a timestamp the line starts with (after

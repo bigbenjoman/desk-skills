@@ -42,6 +42,7 @@ import { fileURLToPath } from 'node:url';
 import { tryLockFile, unlockFile } from './dir-lock.mjs';
 import { cutText } from './cut-text.mjs';
 import { designPasses } from './design-line.mjs';
+import { parseStatus } from './pass/review-move.mjs';
 import { addFindings, append, clean, due, findingEntry, findingsPath, handledIds, parseFinding, readRuns, refLabel, retryDue, runsPath, statusLines, waiting } from './findings-log.mjs';
 
 // The log's own helpers, for the callers that import them from here.
@@ -329,8 +330,7 @@ export function jiraFor(E, home, { approved = false, dir = null, run = spawnRun 
     // The status category of ticket `key` (new, indeterminate or done; null when it has none): a read.
     category: (key) => {
       const r = jiraRun(['get', key, '--json']);
-      if (!r.ok) return r;
-      try { return { ok: true, out: JSON.parse(r.out || '{}')?.fields?.status?.statusCategory?.key ?? null }; } catch (e) { return { ok: false, out: null, err: `unreadable ticket (${e.message})` }; }
+      return r.ok ? { ok: true, out: parseStatus(r.out).category } : r;
     },
     comment: (key, body) => refusal('jira-comment') ?? withBodyFile(body, (f) => jiraRun(['comment', key, f])),
     // An issue link (desk-jira link's arguments), under §3 jira-edit.
