@@ -86,7 +86,8 @@
 // deletes the exit files its passes have seen, runs another round when exits landed while one ran, and
 // runs nothing when it finds none within a minute of deleting some, since that deletion woke it. One
 // tick at a time runs woken rounds (supervisor.tick.lock), each at least 20s after the last, and a
-// round's passes count a quiet pass only once an interval has passed since the last that did.
+// round's passes count a quiet pass only once an interval has passed since the last that did. A woken
+// tick waiting for another's round passes the batches that round has left overdue (sideRound).
 //
 // Before the round's passes, each tick reads every open ticket PR of the round's batches in batched
 // GraphQL queries (pr-status-batch.mjs) and names the file it keeps to the passes in DESK_PR_TICK, so a
@@ -172,7 +173,7 @@ import { notify as show } from './notify.mjs';
 import { reclaimTick } from './vmmem-reclaim.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
 import { lastBeat, writeBeat, dueTick, loopFrom, PASS_LIMIT_ENV } from './borrow.mjs';
-import { findStalls, noteTick, pushStalls } from './repo-stall.mjs';
+import { findStalls, lastTick, noteTick, pushStalls } from './repo-stall.mjs';
 import { recordAsks } from './ask-ledger.mjs';
 import { raised, duePushes, markPushed } from './question-arms.mjs';
 import { due as filingDue, retryDue } from './findings-log.mjs';
@@ -638,7 +639,42 @@ function takeTickLock(wait) {
     try { got = tryLockFile(tickLock()); } catch { return false; }
     if (got === true) return true;
     if (!wait || Date.now() > until) return false;
+    sideRound();
     sleep(1000);
+  }
+}
+// What a woken tick does while it waits for the round in progress: passes each batch no tick has finished
+// for OVERDUE_TICKS intervals, the longest waiting first, so one slow batch never keeps the rest from
+// theirs. One waiting tick at a time does it (supervisor.side.lock), and each batch's own lock still keeps
+// two passes off it. Intake, the checks and the exit files stay the round's.
+const OVERDUE_TICKS = 2;
+const sideLock = () => repoFile('supervisor.side.lock');
+const overdueBy = (b) => Date.now() - (lastTick(b.state)?.at ?? 0) - OVERDUE_TICKS * tickEveryMs();
+// When this tick last tried each batch's step, so one that fails before it ticks is not tried every second.
+const sideTried = new Map();
+const overdue = (b) => existsSync(b.queue) && Date.now() - (sideTried.get(b.state) ?? 0) > tickEveryMs()
+  && overdueBy(b) > 0 && !supervisorHolder(b.state);
+function sideRound() {
+  if (batchPinned()) return;
+  const batches = tickBatches(null);
+  const late = batches.filter(overdue).sort((a, b) => overdueBy(b) - overdueBy(a));
+  if (!late.length) return;
+  try { if (tryLockFile(sideLock()) !== true) return; } catch { return; }
+  try {
+    driverWanted = false;
+    tickStates = batches.map((b) => b.state);
+    roundBatches = batches;
+    // Read again before each: the round in progress may have reached it meanwhile.
+    for (const b of late) {
+      if (!overdue(b)) continue;
+      sideTried.set(b.state, Date.now());
+      passBatch(b, batches[0].state);
+    }
+    enterBatch(null);
+    startDriver(batches);
+  } finally {
+    enterBatch(null);
+    unlockFile(sideLock());
   }
 }
 // One tick: a round of every batch, and another while workers exited after the last round started and
@@ -677,6 +713,32 @@ function interval() {
   }
 }
 
+// One batch's step in a round: its archive, its plan's answer or its pass, recorded as ticked.
+// -> 'skipped' when another run held its lock. A batch that fails never stops the round.
+function passBatch(b, standing, { named = null, intake = [] } = {}) {
+  if (!named) enterBatch(b.name);
+  try {
+    if (!named && b.name && archived(b, standing)) { ticked(b); return null; }
+    if (b.name && planAnswered(b, standing)) return null;
+    tickHeld = null;
+    const did = batchInterval(intake);
+    ticked(b, tickHeld);
+    return did;
+  } catch (e) {
+    try {
+      mkdirSync(b.state, { recursive: true });
+      logTo(b.state)([`== ${stamp()} batch ${b.name ?? 'standing'}: the tick failed and the next tries again; any other batch still runs: ${describeCrash(e)}`]);
+    } catch { /* nowhere to say it */ }
+    return null;
+  }
+}
+// Watches or starts the repo's merge driver once a round's passes are done.
+function startDriver(batches) {
+  try { mkdirSync(batches[0].state, { recursive: true }); driverRound(batches); } catch (e) {
+    try { logTo(batches[0].state)([`== ${stamp()} merge driver: the tick could not watch or start it, and the next tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
+  }
+}
+
 // -> false when a batch's pass was skipped because another run held its lock.
 function intervalRound(named) {
   let ran = true;
@@ -699,26 +761,14 @@ function intervalRound(named) {
   graduationDaily(batches[0].state);
   prStatusTick(batches);
   batches.forEach((b, i) => {
-    if (!named) enterBatch(b.name);
-    try {
-      if (!named && b.name && archived(b, batches[0].state)) { ticked(b); return; }
-      if (b.name && planAnswered(b, batches[0].state)) return;
-      tickHeld = null;
-      const did = batchInterval(i === 0 ? intake : []);
-      ticked(b, tickHeld);
-      if (did === 'skipped') ran = false;
-    } catch (e) {
-      try {
-        mkdirSync(b.state, { recursive: true });
-        logTo(b.state)([`== ${stamp()} batch ${b.name ?? 'standing'}: the tick failed and the next tries again; any other batch still runs: ${describeCrash(e)}`]);
-      } catch { /* nowhere to say it */ }
-    }
+    // A waiting tick passed it since this round started (sideRound), so its exits are already seen.
+    const t = i ? lastTick(b.state) : null;
+    if (t && !t.held && t.at > start) return;
+    if (passBatch(b, batches[0].state, { named, intake: i === 0 ? intake : [] }) === 'skipped') ran = false;
   });
   if (!named) enterBatch(null);
   if (!named && lightWaiting(batches[0].state)) driverWanted = true;
-  try { mkdirSync(batches[0].state, { recursive: true }); driverRound(batches); } catch (e) {
-    try { logTo(batches[0].state)([`== ${stamp()} merge driver: the tick could not watch or start it, and the next tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
-  }
+  startDriver(batches);
   // After the passes, which leave the evidence it reads: before them, the first round after the computer
   // slept reads every flow as stopped. Not where a run still going held a batch's lock: its evidence is
   // still to come.

@@ -1057,6 +1057,27 @@ printf '{}\n' > "$SS/exits/A.7.json"; touch -t 202001010000 "$SS/exits/A.7.json"
 out=$(DESK_WAKE_GAP_MS=0 mtick)
 check "DS-695: each batch's count is decided by its own last counted pass" '[ "$(head -1 "$T/pass.woken")" = "- true" ] && [ "$(sed -n 2p "$T/pass.woken")" = "X-1 false" ]'
 rm -f "$SS/supervisor.wake" "$SS/supervisor.counted" "$XS/supervisor.counted"
+# A long round holds the tick lock while a worker's exit wakes another tick: the waiting one passes the
+# batch that round has left overdue, once, and leaves the rest and the exit file to the round.
+# late <state>: no tick has finished that batch's step since 2020. waiting: a tick woken behind a 5s round.
+late(){ printf '{"at":"2020-01-01T00:00:00.000Z","held":null}\n' > "$1/supervisor.ticked"; }
+waiting(){ HOLDER=$(sh -c 'sleep 5 >/dev/null 2>&1 & echo $!')
+  printf '{"pid":%s,"since":"x"}\n' "$HOLDER" > "$SS/supervisor.tick.lock"
+  printf '{}\n' > "$SS/exits/A.8.json"; touch -t 202001010000 "$SS/exits/A.8.json"; : > "$T/pass.batches"
+  ( sleep 4; [ -e "$SS/exits/A.8.json" ] && touch "$T/exit.kept"; rm -f "$SS/exits/A.8.json" ) &
+  out=$(DESK_WAKE_GAP_MS=0 mtick); wait; }
+out=$(mtick); late "$XS"; rm -f "$T/exit.kept"; waiting
+check "a tick waiting behind a long round passes the overdue batch once, and no other" '[ "$(cat "$T/pass.batches")" = "X-1 feat/x" ]'
+check "and leaves the exit file to that round" '[ -e "$T/exit.kept" ]'
+check "and the batch it passed reads as ticked, its lock and the waiting tick's released" '[ "$(ticked_age "$XS")" -lt 60 ] && [ ! -e "$SS/supervisor.side.lock" ] && [ ! -e "$XS/supervisor.lock" ]'
+late "$XS"; sleep 30 & SIDE=$!; printf '{"pid":%s,"since":"x"}\n' "$SIDE" > "$SS/supervisor.side.lock"; waiting
+check "one waiting tick at a time passes overdue batches" '[ ! -s "$T/pass.batches" ]'
+kill "$SIDE" 2>/dev/null; wait "$SIDE" 2>/dev/null; rm -f "$SS/supervisor.side.lock" "$SS/supervisor.tick.lock"
+# A batch a waiting tick passed since the round started is not passed again in it.
+printf '{"at":"2099-01-01T00:00:00.000Z","held":null}\n' > "$XS/supervisor.ticked"; : > "$T/pass.batches"
+out=$(mtick)
+check "a round skips a batch passed since it started" '[ "$(cat "$T/pass.batches")" = "- main" ]'
+rm -f "$XS/supervisor.ticked" "$SS/supervisor.wake" "$SS/supervisor.counted" "$XS/supervisor.counted" "$T/exit.kept"
 
 # ---- DS-311: a feature batch whose promotion PR is merged or closed is archived -------------------
 # xq <tickets json>: X-1 on feat/x, handed over, its promotion PR #9.
