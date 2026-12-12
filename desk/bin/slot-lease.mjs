@@ -26,6 +26,7 @@
 // Exit codes: 0 granted (or nothing to take), 10 took the express lane, 75 gave up waiting, 4 the lease
 // store is unreadable, 1 the broker failed otherwise. The wrapper falls back to its legacy lock on 4 and 1.
 import { execFileSync } from 'node:child_process';
+import { clipText } from './cut-text.mjs';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
@@ -113,7 +114,7 @@ const recordGaveUp = (cls, pid, waited) => TR.gaveUp({ cls, pid, secs: waited })
 // -> 0, logged or not.
 function note(rest, release, report) {
   const sep = rest.indexOf('--');
-  const [event, cls, ...more] = sep < 0 ? rest : rest.slice(0, sep);
+  const [event, cls, ...more] = sep < 0 ? rest : rest.slice(0, sep); // cut-ok: a list
   const words = sep < 0 ? [] : rest.slice(sep + 1);
   const opt = (n) => { const i = more.indexOf(`--${n}`); return i < 0 ? null : more[i + 1]; };
   const pid = Number(opt('pid')), waited = opt('waited'), lane = opt('lane');
@@ -185,7 +186,7 @@ function take({ cls, pid, timeout, words, waited = 0, express = null, mode = nul
   const say = (s) => console.error(s);
   const key = cls === 'tsc' && isLint(words) ? 'lint' : cls;
   const s = `${key} ${tilde(process.cwd())}: ${words.join(' ')}`;
-  const label = s.length > 160 ? `${s.slice(0, 159)}…` : s;
+  const label = clipText(s, 160);
   const t0 = Date.now();
   const sofar = () => waited + Math.round((Date.now() - t0) / 1000);
   const look = headroom(cls, pid, say);

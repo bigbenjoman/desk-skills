@@ -37,6 +37,7 @@
 // a pass does with them, and the one write here.
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { cutText } from './cut-text.mjs';
 import { baseFixKey } from './desk-env.mjs';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
 import { addFindings, findingEntry, parseFinding } from './findings-log.mjs';
@@ -296,7 +297,7 @@ const checks = {
   },
 
   width: (v) => (v.lines ?? []).filter((l) => l.text.length > v.width)
-    .map((l) => `${l.view} has a line ${l.text.length} wide at ${v.width} columns: ${l.text.slice(0, 60)}…`),
+    .map((l) => `${l.view} has a line ${l.text.length} wide at ${v.width} columns: ${cutText(l.text, 60)}…`),
 
   tools: (v) => v.tools ?? [],
 };

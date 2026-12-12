@@ -363,7 +363,7 @@ const relayLabel = (r) => {
 
 // ", its desk moved from release A to B" for the report, or '' where the session before was on B too or
 // its release was not recorded.
-const deskMoved = (was, now) => (was && was !== now ? `, its desk moved from release ${was.slice(0, 12)} to ${now.slice(0, 12)}` : '');
+const deskMoved = (was, now) => (was && was !== now ? `, its desk moved from release ${was.slice(0, 12)} to ${now.slice(0, 12)}` : ''); // cut-ok: a sha
 
 // PR #`pr`'s head now, read fresh before a fix try goes out to a cloud session: -> { head } or { why }.
 // Neither the try's own head (drafted when its findings were read) nor a later read can stand in for it:
