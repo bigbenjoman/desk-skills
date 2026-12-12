@@ -23,10 +23,12 @@
       { "arm": "off", "n": 14, "lost": "no_file", "post_merge": [1, 0, 0, 0] }
     ],
     "parked_and_failed": [
-      { "arm": "on", "n": 30, "review": [1, 0], "post_merge": [1, 0, 0, 0], "row": { "denials": 0.4 } },
+      { "arm": "on", "n": 28, "review": [1, 0], "post_merge": [1, 0, 0, 0], "row": { "denials": 0.4 } },
+      { "arm": "on", "n": 2, "review": [1, 0], "lost": "post_merge", "row": { "denials": 0.4 } },
       { "arm": "on", "n": 4, "lost": "review", "row": { "denials": 0.4, "merged_at": null, "state": "parked", "fix_tries": 2 } },
-      { "arm": "on", "n": 6, "row": { "denials": 0.4, "merged_at": null, "state": "failed" } },
-      { "arm": "on", "n": 10, "review": [0], "row": { "denials": 0.4, "merged_at": null, "state": "parked", "cost_complete": false, "fix_tries": 1 } },
+      { "arm": "on", "n": 6, "lost": "post_merge", "row": { "denials": 0.4, "merged_at": null, "state": "failed" } },
+      { "arm": "on", "n": 4, "review": [0], "row": { "denials": 0.4, "cost": 1000, "cost_complete": false, "fix_tries": 1 } },
+      { "arm": "on", "n": 6, "review": [0], "row": { "denials": 0.4, "merged_at": null, "state": "parked", "cost_complete": false, "fix_tries": 1 } },
       { "arm": "off", "n": 40, "review": [1, 0], "post_merge": [1, 0, 0, 0], "row": { "fix_tries": 1 } }
     ],
     "breach_rests_on_missing": [
@@ -89,6 +91,19 @@
       { "arm": "adopted", "n": 4, "review": [1, 0], "post_merge": [1, 0, 0, 0] },
       { "arm": "adopted", "n": 36, "lost": "no_file", "post_merge": [1, 0, 0, 0] },
       { "arm": "holdback", "n": 40, "review": [1, 0], "post_merge": [1, 0, 0, 0] }
+    ],
+    "clean_holdback": [
+      { "arm": "adopted", "n": 40, "lost": "no_file", "post_merge": [1, 0, 0, 0] },
+      { "arm": "holdback", "n": 40, "review": [0], "post_merge": [1, 0, 0, 0] }
+    ],
+    "unwatched": [
+      { "arm": "adopted", "n": 36, "review": [1, 0], "lost": "post_merge" },
+      { "arm": "holdback", "n": 4, "review": [1, 0], "lost": "post_merge" }
+    ],
+    "one_missing_clean_holdback": [
+      { "arm": "adopted", "n": 39, "review": [0], "post_merge": [1, 0, 0, 0] },
+      { "arm": "adopted", "n": 1, "lost": "review", "post_merge": [1, 0, 0, 0] },
+      { "arm": "holdback", "n": 40, "review": [0], "post_merge": [1, 0, 0, 0] }
     ]
   }
 }

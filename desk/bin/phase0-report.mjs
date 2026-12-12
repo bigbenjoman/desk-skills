@@ -368,10 +368,10 @@ const repoOrNull = () => { try { return E.ghRepo(); } catch { return null; } };
 
 // ---- one row per admitted ticket -----------------------------------------------------------------
 // The levers pin a ticket was admitted with (its queue `levers` object), as the set, arm per trial,
-// trial ids, the value it runs each valued lever on (where it has any) and the lever code fingerprints at
-// admission; null for a ticket admitted with no pin.
+// trial ids, the value it runs each valued lever on and the levers it was rolled back off (where it has any)
+// and the lever code fingerprints at admission; null for a ticket admitted with no pin.
 const pinOf = (l) => (l && typeof l === 'object' && !Array.isArray(l)
-  ? { set: l.set ?? null, arms: l.arms ?? null, trial_ids: l.trial_ids ?? null, ...(l.values ? { values: l.values } : {}), fp: l.fp ?? null } : null);
+  ? { set: l.set ?? null, arms: l.arms ?? null, trial_ids: l.trial_ids ?? null, ...(l.values ? { values: l.values } : {}), ...(l.rollbacks ? { rollbacks: l.rollbacks } : {}), fp: l.fp ?? null } : null);
 
 // An admitted ticket's facts from its joining the queue on. A cloud worker leaves no log here, so its run
 // is read from the queue entry; a ticket moved local after its session went idle keeps that session's

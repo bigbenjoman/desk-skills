@@ -67,8 +67,8 @@ import { seededRandom } from './seeded-random.mjs';
 import { bootstrap, costRatio, interval, meanDiff, rateRatio, seedOf } from './lever-stats.mjs';
 import { guardrailStatus, leversDir, autopilotRoot, readJsonl } from './levers-view.mjs';
 import { findingsPath, runsPath, stillMissing } from './findings.mjs';
-import { ARMS as SEATS_ARMS, shadowSampled } from './rereview-seats.mjs';
-import { postMergePath, readPostMerge } from './post-merge.mjs';
+import { ARMS as SEATS_ARMS, pickSeats, shadowSampled } from './rereview-seats.mjs';
+import { postMergePath, readPostMerge, SCAN_EVERY_MS } from './post-merge.mjs';
 import { parkedHours, liveOf, batchIdentity } from './stuck-time.mjs';
 import { perTicket, allBatches, failedRuns, ticketHours, timeMissing } from './phase0-report.mjs';
 import { everyTicket } from './queue-store.mjs';
@@ -447,29 +447,35 @@ export function stuckReader(batches, now = Date.now()) {
 // for shadow that recorded no counts. A review is due where a round ran or the ticket merged, a
 // post-merge outcome where it merged; a ticket parked or failed before either misses neither.
 
-// The rereview-seats arm a row's rounds ran on: the one its ticket drew, else the value its pin ran the
-// lever on. A pin carrying the lever with no value recorded reads as the arm that drops the most.
-function seatsArm(pin) {
+// The rereview-seats arm a ticket's round recorded at `at` ran on: the one it drew, else the value its pin ran the
+// lever on, and from a rollback (levers-auto.mjs rollbackPin) on, what it rolled back to. A pin carrying the
+// lever with no value recorded reads as the arm that drops the most.
+function seatsArm(pin, at = null) {
+  const back = pin?.rollbacks?.['rereview-seats'];
+  if (back && Date.parse(at ?? '') >= Date.parse(back.at)) return back.to;
   const a = [pin?.arms?.['rereview-seats'], pin?.values?.['rereview-seats']].find((v) => SEATS_ARMS.includes(v));
   return a ?? ((pin?.set ?? []).includes('rereview-seats') ? 'narrow+small' : 'config');
 }
-// Whether seats arm `arm` can drop a seat on round `round` (rereview-seats.mjs pickSeats), whatever the panel,
-// the open findings or the diff's size: here, not there, as that file's fingerprint is the lever's evidence.
-const mayDrop = (arm, round) => arm === 'narrow+small' || (arm === 'narrow' && round !== 1);
-// Whether a round on seats arm `arm` with no shadow counts recorded is one sampled for shadow. The seats
-// it dropped are recorded nowhere, so any the arm could drop counts, as does a round whose full head, which
-// the sample is drawn by (`desk-env seats`), cannot be read.
-const shadowDue = (arm, { head, round } = {}) => mayDrop(arm, round)
+// Whether seats arm `arm` can drop a seat on round `round`, whatever the panel, the open findings or the diff's
+// size, none of them recorded: asked of a seat no narrowed round always keeps, nothing open, on the smallest
+// diff. A round not recorded reads as a later one, which drops the most.
+const mayDrop = (arm, round) => pickSeats({ arm, round: Number.isInteger(round) ? round : 2, panel: ['simplicity'], lines: 0, files: 0 }).dropped.length > 0;
+// Whether a round of the ticket pinned by `pin` with no shadow counts recorded is one sampled for shadow. The
+// seats it dropped are recorded nowhere, so any its arm could drop counts, as does a round whose full head,
+// which the sample is drawn by (`desk-env seats`), cannot be read.
+const shadowDue = (pin, { head, round, at } = {}) => mayDrop(seatsArm(pin, at), round)
   && (!/^[0-9a-f]{40}$/.test(String(head ?? '')) || !Number.isInteger(round) || shadowSampled(`${head}:${round}`));
-// The review rounds the recorder noted lost (findings.mjs recordFindings) in `notes`, each { head, round }
-// as far as its note can be read, one noted twice given once.
+// The review rounds the recorder noted lost (findings.mjs recordFindings) in `notes`, each { head, round, at }
+// as far as its note can be read, one noted twice given once: a self-review and a PR review at one head and
+// round are two.
 function lostRounds(notes) {
   const out = new Map();
   notes.forEach((n, i) => {
     let m = n.findings_missing;
     if (!m) { try { m = JSON.parse(n.findings_unreadable.raw); } catch { m = null; } }
-    const r = { head: m?.head ?? null, round: m?.round ?? null };
-    out.set(r.head && r.round ? `${r.head}:${r.round}` : i, r);
+    const r = { head: m?.head ?? null, round: m?.round ?? null, at: n.at ?? null };
+    const k = r.head && r.round ? `${m.reviewer}|${r.head}|${r.round}` : i;
+    if (!out.has(k)) out.set(k, r);
   });
   return [...out.values()];
 }
@@ -483,8 +489,8 @@ function postMergeCount(recs, key) {
 
 // Each row with its review P0 and P1 count (from its findings file) and its post-merge records (from
 // its batch's post-merge.jsonl). A merged ticket whose file is missing, or whose post-merge file's
-// latest scan did not complete, gets null, the file is named in its `outcome_missing`, and its
-// `outcome_gaps` say which outcome is missing (above). Its
+// latest scan did not complete or is overdue since its merge, gets null, the file is named in its
+// `outcome_missing`, and its `outcome_gaps` say which outcome is missing (above). Its
 // `parked_hours` are its hours stuck from its admission to `now` (stuck-time.mjs, the repo's
 // stuck-intervals.jsonl, its batch named as the pass named it, an archived one's interval still open
 // closed at its last pass), 0 with none recorded, null where that file cannot be read.
@@ -497,9 +503,8 @@ export function withOutcomes(rows, batches, now = Date.now()) {
   let newestScan = null;
   const out = rows.map((r) => {
     const state = stateOf.get(r.batch ?? null);
-    const arm = seatsArm(r.pin);
     if (!state) {
-      const gaps = r.merged_at ? { review: { p0_p1: 0, codex: null }, post_merge: { known: 0 }, ...(shadowDue(arm) ? { shadow: 1 } : {}) } : null;
+      const gaps = r.merged_at ? { review: { p0_p1: 0, codex: null }, post_merge: { known: 0 }, ...(shadowDue(r.pin) ? { shadow: 1 } : {}) } : null;
       return { ...r, review_p0_p1: null, post_merge: null, parked_hours: null, ...(gaps ? { outcome_gaps: gaps } : {}) };
     }
     const from = Date.parse(r.admitted_at ?? '');
@@ -545,21 +550,26 @@ export function withOutcomes(rows, batches, now = Date.now()) {
       seat = null;
     }
     const silent = lines.filter((d) => !d.carried && !d.from && d.reviewer !== 'audit' && !(Number.isInteger(d.shadow_confirmed) && Number.isInteger(d.shadow_missed)));
-    const shadowless = [...silent, ...lost].filter((d) => shadowDue(arm, d)).length;
+    const shadowless = [...silent, ...lost].filter((d) => shadowDue(r.pin, d)).length;
     if (shadowless) unrecorded.shadow = shadowless;
     if (!postMerge.has(state)) {
       const recs = existsSync(postMergePath(state)) ? readPostMerge(state) : null;
       const scans = (recs ?? []).filter((s) => s.kind === 'scan' && Number.isFinite(Date.parse(s.at)));
       for (const s of scans) newestScan = Math.max(newestScan ?? 0, Date.parse(s.at));
       // A watch whose latest scan could not read its sources has not seen every revert or red main.
-      postMerge.set(state, { recs: recs ?? [], read: !!recs, complete: !!recs && scans.at(-1)?.complete === true });
+      postMerge.set(state, { recs: recs ?? [], read: !!recs, complete: !!recs && scans.at(-1)?.complete === true, at: Date.parse(scans.at(-1)?.at ?? '') });
     }
     const watch = postMerge.get(state);
     let pm = watch.complete ? postMergeCount(watch.recs, r.key) : 0;
-    if (!watch.complete && r.merged_at) {
+    const mergedAt = Date.parse(r.merged_at ?? '');
+    const unscanned = watch.complete && watch.at < mergedAt;
+    // A merge no scan has covered has no outcome yet; it is missing one once a scan was due since
+    // (post-merge.mjs SCAN_EVERY_MS) and none ran.
+    if (unscanned) pm = null;
+    if (r.merged_at && (!watch.complete || (unscanned && now - mergedAt > SCAN_EVERY_MS))) {
       unrecorded.post_merge = { known: postMergeCount(watch.recs, r.key) };
       pm = null;
-      missing.push(watch.read ? `${postMergePath(state)} (its latest scan is incomplete)` : postMergePath(state));
+      missing.push(`${postMergePath(state)}${unscanned ? ' (its latest scan was before the merge)' : watch.read ? ' (its latest scan is incomplete)' : ''}`);
     }
     return { ...r, review_p0_p1: review, post_merge: pm, parked_hours: parked, codex_runs: seat?.runs ?? null, codex_p0_p1: seat?.p0_p1 ?? null,
       codex_unique: seat?.unique ?? null, codex_confirmed: seat?.confirmed ?? null, ...(shadow ?? {}), ...(missing.length ? { outcome_missing: missing } : {}),
@@ -729,13 +739,17 @@ export function timeEstimate(rows, { seed, scope }) {
   };
 }
 
+// The guardrails that count an outcome which can be missing (filledIn).
+const OUTCOME_GUARDS = Object.freeze(['review-p0-p1', 'post-merge']);
+
 // Each guardrail over one repo's rows: estimate, interval, the probability it is worse than its
 // margin, its sequential test (`sprt`, lever-sprt.mjs) and its status as the Levers view words it: breached
 // once the test has crossed. A shadowed lever's (`lever`, its registry entry, or a pair trial's two) arm
 // with a shadow sample is judged on its misses in place of its review P0/P1 guardrail; a worker model
 // lever gets each band's non-convergence. `onReview` is whether the review P0/P1 guardrail applies, where the
-// rows' own shadow sample does not decide it (missingCases).
-export function guardrailEstimates(rows, { seed, minN, names = Object.keys(GUARDRAILS), lever = null, onReview = !onShadow(rows, lever) }) {
+// rows' own shadow sample does not decide it, and `against` whether `rows` hold each missing outcome counted
+// against the lever (both missingCases).
+export function guardrailEstimates(rows, { seed, minN, names = Object.keys(GUARDRAILS), lever = null, onReview = !onShadow(rows, lever), against = false }) {
   const n = Math.min(counts(rows).on, counts(rows).off);
   const boundary = stopBoundary(rows, { names, lever, onReview });
   const shared = Object.entries(GUARDS).filter(([name]) => names.includes(name)).map(([name, g]) => {
@@ -746,10 +760,12 @@ export function guardrailEstimates(rows, { seed, minN, names = Object.keys(GUARD
     const est = stat(have);
     if (est == null) return { ...none, status: 'no_data' };
     const sprt = sprtView(guardTest(rows, name, boundary.shared));
-    // A ratio over an off arm with none to divide by has no figure yet: too early, unless its test crossed.
-    if (!Number.isFinite(est)) return { ...none, sprt, status: sprt.crossed ? 'breached' : 'too_early' };
     const worse = g.kind === 'diff' || g.below ? (d) => d < g.margin : (d) => d > g.margin;
-    const iv = interval(bootstrap(strata(have), stat, { random: seededRandom(seedOf(`${seed}|${name}`)) }), worse);
+    const drawn = () => interval(bootstrap(strata(have), stat, { random: seededRandom(seedOf(`${seed}|${name}`)) }), worse);
+    // A ratio over an off arm with none to divide by has no figure yet: too early, unless its test crossed or,
+    // with missing outcomes counted against the lever, it is as surely worse as any breach.
+    if (!Number.isFinite(est)) return { ...none, sprt, status: sprt.crossed || (against && OUTCOME_GUARDS.includes(name) && drawn().p >= DECISION_RULE.probability) ? 'breached' : 'too_early' };
+    const iv = drawn();
     const out = { name, scope: 'repo', est: r4(est), lo90: r4(iv.lo90), hi90: r4(iv.hi90), margin: g.margin, p_worse: r4(iv.p), sprt };
     return { ...out, status: guardrailStatus(out, n, minN) };
   });
@@ -786,7 +802,7 @@ function filledIn(rows, againstOn) {
 //   -> { worst: () => [guardrail], best: () => [guardrail] } | null
 export function missingCases(rows, opts) {
   if (!rows.some((r) => r.outcome_gaps)) return null;
-  const over = (againstOn) => () => guardrailEstimates(filledIn(rows, againstOn), { ...opts, onReview: !onShadow(rows, opts.lever ?? null) });
+  const over = (against) => () => guardrailEstimates(filledIn(rows, against), { ...opts, onReview: !onShadow(rows, opts.lever ?? null), against });
   return { worst: over(true), best: over(false) };
 }
 
@@ -896,7 +912,8 @@ export function decide({ missing = null, ...given }) {
   const guardrails = revert ? missing.best() : missing.worst();
   const again = ruled({ ...given, guardrails, recorded: false });
   if (again.to === d.to) return d;
-  const failing = (gs) => gs.filter((g) => !['ok', 'not_applicable'].includes(g.status)).map((g) => g.name);
+  // What stands in a settle's way is a breach; in an adopt's, any guardrail not within its margin.
+  const failing = (gs) => gs.filter((g) => (d.decision === 'settle' ? g.status === 'breached' : !['ok', 'not_applicable'].includes(g.status))).map((g) => g.name);
   const turns = revert ? failing(given.guardrails).filter((g) => !failing(guardrails).includes(g)) : failing(guardrails);
   const way = revert ? `for the lever, ${turns.join(', ')} no longer stand(s) in its way` : `against the lever, ${turns.join(', ')} would not hold`;
   return { decision: 'hold', to: null, reason_code: 'evidence_incomplete', reason: `would ${d.decision} (${d.reason}), but with each missing outcome counted ${way}`,

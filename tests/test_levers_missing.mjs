@@ -22,6 +22,7 @@ const { pairTrial } = await import('../desk/bin/levers-auto.mjs');
 const { ENTRIES, loadRegistry } = await import('../desk/bin/lever-registry.mjs');
 const { shadowSampled } = await import('../desk/bin/rereview-seats.mjs');
 const { LEVERS } = await import('../desk/bin/desk-env.mjs');
+const { missingView } = await import('../desk/bin/levers-view.mjs');
 
 const FIX = JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'levers-missing-outcomes.json'), 'utf8'));
 const DAY = 86_400_000;
@@ -90,15 +91,29 @@ const said = (x) => [x.decision, x.reason_code];
   const x = onOff('parked_and_failed');
   t('AC1 the review outcomes missing per arm, over every eligible ticket, parked, failed and cost-incomplete ones included',
     x.missing_outcomes.review, { off: { missing: 0, of: 40, share: 0 }, on: { missing: 4, of: 50, share: 0.08 } });
-  t('AC1 a ticket parked or failed before a review or a merge misses neither', x.missing_outcomes['post-merge'], { off: { missing: 0, of: 40, share: 0 }, on: { missing: 0, of: 50, share: 0 } });
-  t('AC1 the decision line prints each count and share', x.reason.includes('missing outcomes: review off 0 of 40 (0%), on 4 of 50 (8%); post-merge off 0 of 40 (0%), on 0 of 50 (0%)'), true);
+  t('AC1 of eight tickets in a batch with no post-merge watch, the two merged miss its outcome and the six failed before a merge do not', x.missing_outcomes['post-merge'], { off: { missing: 0, of: 40, share: 0 }, on: { missing: 2, of: 50, share: 0.04 } });
+  t('AC1 the decision line prints each count and share', x.reason.includes('missing outcomes: review off 0 of 40 (0%), on 4 of 50 (8%); post-merge off 0 of 40 (0%), on 2 of 50 (4%)'), true);
   t('AC1 a lever not judged on a shadow sample names no shadow outcome', 'shadow' in x.missing_outcomes, false);
 
+  // A merge the watch has not scanned since: no outcome yet until a scan was due, missing from then on.
+  const scanned = join(T, 'scanned');
+  const merge = (merged, records = []) => {
+    const key = `P-${++seq}`;
+    lines(join(scanned, 'workers', `${key}.findings.jsonl`), [found(key, 0)]);
+    lines(join(scanned, 'post-merge.jsonl'), [...records.map((r) => ({ ...r, ticket: key })), { kind: 'scan', at: at(-3), complete: true }]);
+    const r = withOutcomes([{ key, batch: 'b', state: 'done', merged_at: at(merged), pin: null }], [{ name: 'b', state: scanned }], NOW).rows[0];
+    return [r.post_merge, r.outcome_gaps ?? null, missingView(r.outcome_missing ?? [])];
+  };
+  t('AC1 a merge the latest scan covered has its outcome, one merged since has none yet, and one a scan is overdue for misses it', [merge(-4), merge(-4, [{ kind: 'revert' }]), merge(-0.5), merge(-2)],
+    [[0, null, []], [1, null, []], [null, null, []], [null, { post_merge: { known: 0 } }, [{ what: 'the post-merge watch hasn’t scanned since the merge', files: ['post-merge.jsonl'] }]]]);
+
   // ---- AC2, AC3: those tickets stay in the rates
-  // On: 50 tickets, 30 merged, 4 with two fix tries (their review missing), 10 with one (their cost incomplete). Off: 40, all merged, one fix try each.
-  t('AC2, AC3 acceptance is read over every one of them: 30 of 50 against 40 of 40', guard(x, 'acceptance').est, -0.4);
+  // On: 50 tickets, 34 merged, 4 with two fix tries (their review missing), 10 with one (their cost incomplete,
+  // 4 of them merged at $1000 so far). Off: 40, all merged, one fix try each. Every other ticket cost $10.
+  t('AC2, AC3 acceptance is read over every one of them: 34 of 50 against 40 of 40', guard(x, 'acceptance').est, -0.32);
   t('AC2, AC3 so is rework: 18 fix tries over 50 against 40 over 40', guard(x, 'fix-tries-parks').est, 0.36);
-  t('AC3 the cost estimate and the sample still leave the cost-incomplete tickets out, counted', [x.n.on, x.n.outcomes, x.n.excluded.cost_incomplete], [30, { on: 50, off: 40 }, 10]);
+  t('AC3 the sample still leaves the cost-incomplete tickets out, counted', [x.n.on, x.n.outcomes, x.n.excluded.cost_incomplete], [30, { on: 50, off: 40 }, 10]);
+  t('AC3 so does the cost estimate, though four of them merged', x.cost.ratio, 1);
   t('AC3 a cost-incomplete ticket run on other lever code is in no rate', (() => {
     const slug = 'acme__oldcode';
     const r = repo(slug, FIX.on_off.parked_and_failed, 'wrappers', `${slug}/wrappers/initial`);
@@ -164,6 +179,11 @@ const said = (x) => [x.decision, x.reason_code];
   t('AC6 a lost round counts where its head samples it, once however often noted', [
     gap('narrow', null, { notes: [{ findings_missing: { head: SAMPLED, round: 2 } }, { findings_unreadable: { why: 'x', raw: JSON.stringify({ head: SAMPLED, round: 2 }) } }] }),
     gap('narrow', null, { notes: [{ findings_missing: { head: UNSAMPLED, round: 2 } }] }), gap('narrow', null, { notes: [{ findings_missing: { reviewer: 'self', stage: 1 } }] }), gap('narrow', null, { merged_at: at(-1) })], [1, 0, 1, 1]);
+  const lostTwice = (...reviewers) => gap('narrow', null, { notes: reviewers.map((reviewer) => ({ findings_missing: { reviewer, head: SAMPLED, round: 2 } })) });
+  t('AC6 a self-review and a PR review lost at one head and round are two, one review noted twice is one', [lostTwice('self', 'pr'), lostTwice('pr', 'pr')], [2, 1]);
+  const back = { arms: { 'rereview-seats': 'narrow' }, values: { 'rereview-seats': 'config' }, rollbacks: { 'rereview-seats': { arm: 'narrow', to: 'config', at: at(-5) } } };
+  t('AC6 a ticket rolled back to the whole panel is due one only on its rounds before that', [gap('narrow', [second(SAMPLED, { at: at(-6) })], { pin: back }), gap('narrow', [second(SAMPLED, { at: at(-4) })], { pin: back }),
+    gap('narrow', null, { pin: back, notes: [{ at: at(-4), findings_missing: { reviewer: 'pr', head: SAMPLED, round: 2 } }] })], [1, 0, 0]);
   t('AC6 a kept lever\'s value is read from the pin, and one with none recorded as the arm that drops the most', [
     gap(null, [second(SAMPLED)], { pin: { set: ['rereview-seats'], arms: {}, values: { 'rereview-seats': 'narrow' } } }), gap(null, [{ head: headFor(1, true) }], { pin: { set: ['rereview-seats'], arms: { 'rereview-seats': 'adopted' } } }), gap(null, [second(SAMPLED)], { pin: null })], [1, 1, 0]);
 }
@@ -195,6 +215,11 @@ const said = (x) => [x.decision, x.reason_code];
   t('AC9 two missing outcomes breach nothing at the worst case: it settles', said(holdback('few_missing', 'acme__settles')), ['settle', 'holdback_ended']);
   const x = holdback('worst_case_breach', 'acme__unsettled');
   t('AC9 a breach at the worst case keeps it adopted', [...said(x), x.state, /would settle .* review-p0-p1 would not hold/.test(x.reason)], ['hold', 'evidence_incomplete', 'adopted', true]);
+  const clean = holdback('clean_holdback', 'acme__clean-holdback');
+  t('AC9 a holdback arm with no finding at all still shows the breach, though its ratio has no figure', [...said(clean), /counted against the lever, review-p0-p1 would not hold/.test(clean.reason)], ['hold', 'evidence_incomplete', true]);
+  const unwatched = holdback('unwatched', 'acme__unwatched');
+  t('AC9 so does a post-merge watch that recorded nothing on either arm', [...said(unwatched), /counted against the lever, post-merge would not hold/.test(unwatched.reason)], ['hold', 'evidence_incomplete', true]);
+  t('AC9 one missing outcome against a clean holdback is no sure breach: it settles', said(holdback('one_missing_clean_holdback', 'acme__one-missing')), ['settle', 'holdback_ended']);
   t('AC1 a holdback\'s line names its arms', x.missing_outcomes.review, { adopted: { missing: 36, of: 40, share: 0.9 }, holdback: { missing: 0, of: 40, share: 0 } });
 }
 
