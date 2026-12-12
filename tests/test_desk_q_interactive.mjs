@@ -951,7 +951,8 @@ NYs.ui.finish(0);
 // issue-1687 AC1 (issue-1936): follow steps a session can do are counted apart from what needs the
 // person: the headline adds "· N checks for a session", and NEEDS YOU counts only the parked ticket.
 {
-  const merged1687 = (pr, step) => ({ state: 'done', lane: 'A', result: { pr }, merged_at: minsAgo(5), pr_status: { pr, state: 'MERGED', merged_at: minsAgo(5) }, follow_on: [{ step, row: null }] });
+  const mergedAt1687 = clockAgo(5);
+  const merged1687 = (pr, step) => ({ state: 'done', lane: 'A', result: { pr }, merged_at: mergedAt1687, pr_status: { pr, state: 'MERGED', merged_at: mergedAt1687 }, follow_on: [{ step, row: null }] });
   const F = world({ voicepa: null, 'pr-ninja': null, pranicuk: null, 'desk-skills': null, followq: { port: 3700, conc: '2 / 3', beat: 1, perms: { 'autopilot-merge': 'yes' }, queue: { batch: 'fq', concurrency: 2, tickets: {
     'FQ-1': { state: 'parked', park: { question: 'which copy?' } },
     'FQ-2': merged1687(71, 'check `node desk/bin/totals.mjs` prints the invoice totals'), 'FQ-3': merged1687(72, 'check `node desk/bin/export.mjs` writes the export'),

@@ -646,7 +646,7 @@ try {
   const port = dir('port');
   const p1 = take(port, 'port', '4101', DAY, 'acme/voicepa vp-batch VPL-1');
   age(port, p1, 5 * 60);
-  const ticket =(d, key) => lines(run(d, { args: ['voicepa', 'show', key] }));
+  const ticket = (d, key) => lines(run(d, { args: ['voicepa', 'show', key] }));
   const shown = ticket(port, 'VPL-1');
   const portAt = shown.findIndex((l) => l.startsWith('Port '));
   const held = JSON.parse(readFileSync(join(port, 'leases.json'), 'utf8')).leases[0];
