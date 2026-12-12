@@ -5,15 +5,27 @@
 // heading, table row and paragraph of it must still be in the core or one reference file, the core's
 // reference table must name the file and the sections it holds, and every citation of a moved
 // section must still find it.
-import { readFileSync, readdirSync, existsSync } from 'node:fs';
-import { join, dirname, relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   CAP as CORE_CAP,
   CORE_CAPS,
   UNSPLIT,
 } from './skill_size.mjs';
-import { paragraphs, norm, walk } from './split_check.mjs';
+import {
+  norm,
+  paragraphs,
+  walk,
+} from './split_check.mjs';
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+  relative,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
