@@ -19,7 +19,8 @@
 // page each, until CHECK_MAX are found; of those, the first CHECK_MAX by priority are read from Jira
 // and GitHub:
 //   - a PR merged into §0 Default branch whose title or head branch names its key, or a commit on
-//     origin/<default> naming it: "already on main (PR #n)", and not offered;
+//     origin/<default> whose subject is its own (subjectOwns), not one that only cites it: "already
+//     on main (PR #n)", and not offered;
 //   - an open PR, draft or not, whose title or head branch names its key: by anyone but §1 GitHub
 //     handle, left out as "open PR #n by <author>"; by the person, offered flagged "open PR #n", for
 //     the batch to adopt; with the open PRs unread, flagged as not checked for one;
@@ -36,21 +37,47 @@
 // between reads. With §3b "Admit candidates for a free slot" on as well, the pass admits the first
 // candidate that passes admitRefusal's checks, one a run (admitRun). With it off, one of the person's
 // own listed there for OWN_WAIT_MS puts one needs-you item naming them (ownWaitLines).
+import {
+  addAsk,
+  readAsks,
+  removeAsk,
+} from './asks.mjs';
+import {
+  keyFamily,
+  keyPattern,
+} from './batch-state.mjs';
+import {
+  listBatches,
+  liveBatch,
+  repoTickets,
+} from './batches.mjs';
+import { ticketIssue } from './closing-keywords.mjs';
+import {
+  droppedWhy,
+  jiraTime,
+} from './covered.mjs';
+import * as E from './desk-env.mjs';
+import {
+  MERGED_WINDOW,
+  blockersFact,
+  repositoryOf,
+} from './desk-q-eta.mjs';
+import { loginIn } from './gate.mjs';
+import { jiraSearch } from './jira-search.mjs';
+import {
+  mergedNaming,
+  prNames,
+} from './recoveries.mjs';
+import { routedAnswered } from './route-step.mjs';
+import { lintTicket } from './ticket-lint.mjs';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import {
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as E from './desk-env.mjs';
-import { addAsk, readAsks, removeAsk } from './asks.mjs';
-import { jiraSearch } from './jira-search.mjs';
-import { blockersFact, MERGED_WINDOW, repositoryOf } from './desk-q-eta.mjs';
-import { keyPattern } from './batch-state.mjs';
-import { lintTicket } from './ticket-lint.mjs';
-import { mergedNaming, prNames } from './recoveries.mjs';
-import { listBatches, liveBatch, repoTickets } from './batches.mjs';
-import { loginIn } from './gate.mjs';
-import { routedAnswered } from './route-step.mjs';
-import { droppedWhy, jiraTime } from './covered.mjs';
 
 // Jira's largest page for a search returning fields.
 export const SEARCH_MAX = 100;
@@ -198,14 +225,34 @@ export function repoWorkOf(d, { ownRepo = () => false, files = () => null } = {}
   return !paths || paths.some((f) => namesFile(names, f));
 }
 
+// A word right before a key that cites it rather than owns it: work moved to it, or pointed at it.
+const CITES = /\b(?:to|see|split)[^\S\n]*[#(]?$/i;
+// Whether commit subject `subject` is ticket `key`'s own: the first id of the key's family it names is
+// the key (an issue-<n> key, whose family takes in PR numbers, is the first place it is named), and no
+// citing word stands before it. "x: #DS-1 split to DS-2" is DS-1's, never DS-2's.
+export function subjectOwns(key, subject) {
+  const s = String(subject ?? '');
+  const fam = ticketIssue(key) == null ? keyFamily(String(key)) : '';
+  let at;
+  if (fam) {
+    const m = new RegExp(fam).exec(s);
+    if (m?.[0] !== key) return false;
+    at = m.index;
+  } else {
+    const m = new RegExp(keyPattern(key)).exec(s);
+    if (!m) return false;
+    at = m.index + Math.max(0, m[0].search(/[A-Za-z#]/));
+  }
+  return !CITES.test(s.slice(0, at));
+}
+
 // Whether ticket `key` is already on the default branch, from `prs` (merged into it) and `commits`
-// ([{sha, subject}] on it): { pr } for a PR naming it in its title or head branch, or a commit naming
-// it whose subject names its PR; { commit } for one that does not; null for neither.
+// ([{sha, subject}] on it): { pr } for a PR naming it in its title or head branch, or a commit whose
+// subject is its own (subjectOwns) and names its PR; { commit } for one that does not; null for neither.
 export function onMain(key, { prs = [], commits = [] } = {}) {
   const pr = mergedNaming(key, prs);
   if (pr) return { pr: pr.number };
-  const names = new RegExp(keyPattern(key));
-  const c = commits.find((x) => names.test(x?.subject ?? ''));
+  const c = commits.find((x) => subjectOwns(key, x?.subject));
   if (!c) return null;
   const n = /#(\d+)/.exec(c.subject)?.[1];
   return n ? { pr: Number(n) } : { commit: c.sha };
