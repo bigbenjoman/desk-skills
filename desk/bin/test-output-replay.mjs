@@ -90,7 +90,8 @@ function* sessionsIn(dirs, only = null) {
 export function loadSample({ sample, sessions: count, logs }) {
   const made = !existsSync(sample);
   if (made) {
-    const chosen = [...sessionsIn(logs)].map(({ text, ...s }) => s).sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, count); // cut-ok: a list
+    // Each session's text is dropped as it is read: a repo's logs together are larger than Node's heap.
+    const chosen = Array.from(sessionsIn(logs), ({ text, ...s }) => s).sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, count); // cut-ok: a list
     if (!chosen.length) throw new Error(`no finished session that started at Stage ${STAGE} in ${logs.join(', ')}`);
     mkdirSync(dirname(sample), { recursive: true });
     writeFileSync(sample, `${JSON.stringify({ stage: STAGE, sessions: chosen }, null, 2)}\n`);

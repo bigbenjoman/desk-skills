@@ -100,6 +100,14 @@ t('a session whose log changed is left out and named', /1 session\(s\)/.test(out
 t('so is one whose log is gone', loadSample({ sample, sessions: 2, logs: [join(dir, 'none')] }).missing.map((m) => m.why).join(), 'it is not in the logs read,it is not in the logs read');
 t('no session to sample is refused', /no finished session/.test(throws(() => loadSample({ sample: join(dir, 'new.json'), sessions: 1, logs: [join(dir, 'none')] }))), true);
 
+// 24 logs of 8 MB, read with a 100 MB heap.
+const big = join(dir, 'big');
+mkdirSync(big);
+const bigLog = gzipSync(lines(spawn('big', '4b', at(1)), call('a', 'Bash', { command: 'ls' }), ...Array.from({ length: 80 }, () => result('a', 'x'.repeat(100_000))), end));
+for (let i = 1; i <= 24; i++) writeFileSync(join(big, `DS-${i}.log.round1.gz`), bigLog);
+out = spawnSync(process.execPath, ['--max-old-space-size=100', SCRIPT, '--sample', join(dir, 'big.json'), '--sessions', '1', '--logs', big], { encoding: 'utf8', env: { ...process.env, PATH: dir } });
+t('AC1 logs larger together than the heap can be sampled', `${out.status} ${/1 session\(s\)/.test(out.stdout)}`, '0 true');
+
 writeFileSync(join(bin, 'rtk'), `#!${process.execPath}
 const a = process.argv.slice(2);
 if (a[0] === '--version') { console.log('rtk 1.3.0'); process.exit(0); }
