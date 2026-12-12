@@ -1019,15 +1019,20 @@ day_hold(){ printf '{"U1":{"key":"U1","state":"parked","held_label":"blocked-unt
 fresh; bq "$XQ" X-1 true "$(day_hold 2099-01-01)" feat/x; bq "$YQ" Y-1 true "$(day_hold 2020-01-01)" feat/y
 out=$(mtick); : > "$T/pass.batches"; out=$(mtick)
 check "DS-1618: a date hold whose day has come is not skipped, and one still to come is" '[ "$(order)" = "Y-1 " ]'
-# Any other time the queue names, and the retry time a pass's verdict gives, end the skip as they come.
+# Any other time the queue names ends the skip as it comes, or once it is moved, and so does the retry
+# time a pass's verdict gives.
 soon(){ python3 -c 'import datetime,sys; print((datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(seconds=int(sys.argv[1]))).strftime("%Y-%m-%dT%H:%M:%S.000Z"))' "$1"; }
 timed(){ printf '{"U1":{"key":"U1","state":"parked","park":{"question":"a timer","clears_when":{"kind":"after","at":"%s"}}}}' "$1"; }
 fresh; bq "$XQ" X-1 true "$(timed "$(soon 3600)")" feat/x; bq "$YQ" Y-1 true "$HELD" feat/y
+out=$(mtick); bq "$XQ" X-1 true "$(timed "$(soon 12)")" feat/x; : > "$T/pass.batches"; out=$(mtick); moved=$(order)
+: > "$T/pass.batches"; out=$(mtick); was=$(order); sleep 12; : > "$T/pass.batches"; out=$(mtick)
+check "DS-1618: a timer moved, or come due, ends the skip of a batch parked on it" '[ "$moved" = "X-1 " ] && [ -z "$was" ] && [ "$(order)" = "X-1 " ]'
+fresh
 printf '{"status":"nothing_yet","code":10,"message":"x","next_at":"%s"}\n' "$(soon 3600)" > "$T/verdict.Y-1.json"
 out=$(mtick); : > "$T/pass.batches"; out=$(mtick); was=$(order)
-for s in "$XS" "$YS"; do python3 -c 'import json,sys; f=sys.argv[1]; s=json.load(open(f)); assert s["unchanged"]["next"]; s["unchanged"]["next"]="2020-01-01T00:00:00.000Z"; json.dump(s,open(f,"w"))' "$s/supervisor.json"; done
+python3 -c 'import json,sys; f=sys.argv[1]; s=json.load(open(f)); assert s["unchanged"]["next"]; s["unchanged"]["next"]="2020-01-01T00:00:00.000Z"; json.dump(s,open(f,"w"))' "$YS/supervisor.json"
 : > "$T/pass.batches"; out=$(mtick)
-check "DS-1618: a time the queue or the last verdict names is kept, and ends the skip once it comes" '[ -z "$was" ] && [ "$(order)" = "X-1 Y-1 " ]'
+check "DS-1618: the retry time the last verdict names is kept, and ends the skip once it comes" '[ -z "$was" ] && [ "$(order)" = "Y-1 " ]'
 rm -f "$T/verdict.Y-1.json"
 # The batch's own epic or promotion PR, and a comment on a PR, which only updatedAt shows.
 pr500(){ printf '{"data":{"repository":{"pr500":{"state":"OPEN","isDraft":true,"headRefOid":"%s","updatedAt":"%s","reviews":{"totalCount":0,"nodes":[]},"commits":{"nodes":[]}}}}}\n' "$1" "$2" > "$T/gh/-f"; }

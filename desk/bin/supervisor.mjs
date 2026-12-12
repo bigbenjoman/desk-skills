@@ -385,20 +385,21 @@ function fingerprint(q) {
 
 // What a pass of a batch with nothing to start reads, as one hash, or null where its next pass may not be
 // skipped as unchanged: a worker runs (a base conflict fix included), a ticket could start (one held only
-// on another batch's files, or on a time or condition now met, included), or its base is red or cannot sync. The hash is of the queue, less what
-// a pass that changes nothing rewrites (its own record, the version, every time), and `outside`
-// (outsideSig). A base that only moved is not a change: its sync waits for the recheck.
+// on another batch's files, or on a time or condition now met, included), or its base is red or cannot
+// sync. The hash is of the queue, less what a pass that changes nothing rewrites (its own record, the
+// version, every time gone by), and `outside` (outsideSig). A time still to come stays in it until it
+// comes, so a timer falling due is a change. A base that only moved is not one: its sync waits for the
+// recheck.
 const UNREAD_FIELDS = new Set(['pass', 'version', 'person_use']);
-const ISO_TIME = /^\d{4}-\d\d-\d\dT[\d:.]+Z$/;
-function unchangedSig(q, outside) {
+const ANY_TIME = /\d{4}-\d\d-\d\dT\d\d:\d\d(?::[\d.]+)?(?:Z|[+-]\d\d:\d\d)/gi;
+function unchangedSig(q, outside, now = Date.now()) {
   const rows = Object.values(q.tickets ?? {});
   if (outside == null || rows.some((t) => t.state === 'running' || readyToStart(t) || holdOver(t)) || baseFixLive(q, null) !== false || q.base_red || q.base_sync_failing) return null;
-  const own = JSON.stringify(q, (k, v) => (typeof v === 'string' && ISO_TIME.test(v) ? 'T' : v));
+  const own = JSON.stringify(q, (k, v) => (typeof v === 'string' ? v.replace(ANY_TIME, (at) => (Date.parse(at) > now ? at : 'T')) : v));
   const { tickets, ...batch } = JSON.parse(own);
   for (const k of UNREAD_FIELDS) delete batch[k];
   return createHash('sha1').update(JSON.stringify([batch, tickets, outside])).digest('hex');
 }
-const isoOrNull = (ms) => (Number.isFinite(ms) ? new Date(ms).toISOString() : null);
 // Whether a held ticket's date has come or its condition is met, so the next pass releases it.
 function holdOver(t) {
   const day = dateHeld(t)?.until, cond = untilHeld(t)?.cond;
@@ -406,10 +407,6 @@ function holdOver(t) {
 }
 // The PRs a pass of `q` acts on: its tickets' open ones and its unmerged epic or promotion PR.
 const passPrs = (q) => [...new Set([...openTicketPrs([q]), ...(q.promotion?.pr && !q.promotion.merged_at ? [Number(q.promotion.pr)] : [])])];
-// The first time after `since` (ms) that queue `q` names anywhere (a park's timer, a throttled upload's
-// wait, a hold), in ms, or Infinity: work can fall due then with nothing written as it does.
-const ANY_TIME = /\d{4}-\d\d-\d\dT\d\d:\d\d(?::[\d.]+)?(?:Z|[+-]\d\d:\d\d)/gi;
-const nextTime = (q, since) => Math.min(Infinity, ...(JSON.stringify(q).match(ANY_TIME) ?? []).map((x) => Date.parse(x)).filter((at) => at > since));
 // What such a pass reads outside its queue: those PRs as this tick read them (a waiting tick reads
 // none itself, so as the round in progress did), the state of each blocker another batch holds, the
 // installed desk and the repo's config. Null where a PR was not read.
@@ -1611,8 +1608,8 @@ function runPass(state, q, s, log, stamp, intake = [], outside = null) {
   // A pass that had nothing to start and left the batch as it found it: the next ticks skip it until
   // something changes. Judged on what was read before the pass, so a change made while it ran still counts.
   const sig = unchangedSig(qAfter, outside);
-  s.unchanged = sig && sent && !unshown.length && !['idle', 'error'].includes(v.status) && v.unfinished !== true && !s.decider && sig === unchangedSig(q, outside)
-    ? { sig, at: startedAt, slots: slotRows(), next: isoOrNull(Math.min(nextTime(q, Date.parse(startedAt)), nextTime(qAfter, Date.now()), Date.parse(v.next_at ?? '') || Infinity)) } : null;
+  s.unchanged = sig && sent && !unshown.length && !['idle', 'error'].includes(v.status) && v.unfinished !== true && !s.decider && sig === unchangedSig(q, outside, Date.parse(startedAt))
+    ? { sig, at: startedAt, slots: slotRows(), next: v.next_at ?? null } : null;
   // Idle is recorded only once its notification is out: until then the next interval passes again.
   if (v.status === 'idle' && sent) {
     s.idle = fingerprint(qAfter);
