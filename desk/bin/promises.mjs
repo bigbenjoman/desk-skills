@@ -40,7 +40,8 @@
 // closed since is settled, not owed. A `log` trigger with `repeats` is logged on every pass the flow is
 // due (a pass with a free slot), so it is owed from its first call after the last evidence, not its
 // last, and never from a call older than the evidence log's first line read. A `file` trigger with `uploaded` is a screenshot: one whose sha256 the tags file beside its
-// folder (upload-batches.mjs) records with an uploaded URL is delivered, and calls for nothing.
+// folder (upload-batches.mjs) records with an uploaded URL is delivered, and calls for nothing; so is
+// any shot of a ticket a queue records images_uploaded for, which the pass has settled.
 //
 // A broken row records why the flow was due (`due`: the trigger's call, else the `when` conditions it
 // is owed under, else that it is owed on every machine); the hourly watch raises nothing without one.
@@ -53,6 +54,7 @@ import { addFindings, findingEntry, readRuns, refLabel } from './findings-log.mj
 import { tailText } from './harvest.mjs';
 import { SCREENSHOT_FILE } from './desk-env.mjs';
 import { fileSha, linkedShas, readTags, tagsPath } from './upload-batches.mjs';
+import { archivePath, readQueueAt } from './queue-store.mjs';
 
 const MIN = 60 * 1000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 
@@ -377,6 +379,20 @@ function uploaded(p) {
   try { return linkedShas(readTags(tagsPath(dirname(p)))).has(fileSha(p)); } catch { return false; }
 }
 
+// The tickets whose screenshots the pass has settled: a queue in `queueDir`, standing or a batch's, live
+// or archived, records their images_uploaded (true, partial or none). What their folder still holds
+// unlinked (an identical before/after pair, a shot no cell names) is nothing the pass will upload.
+function settledShots(queueDir) {
+  const keys = new Set();
+  if (!queueDir) return keys;
+  for (const file of filesOf([join(queueDir, 'queue.json'), join(queueDir, 'batches/*/queue.json')])) {
+    for (const q of [readQueueAt(file), readQueueAt(archivePath(file))]) {
+      for (const [key, t] of Object.entries(q?.tickets ?? {})) if (t?.images_uploaded) keys.add(t.key ?? key);
+    }
+  }
+  return keys;
+}
+
 // The newest call per PR that trigger `t` logged after `since` (ms, null for any), newest first: [{ pr, at }].
 function prCalls(t, ctx, since) {
   const calls = new Map();
@@ -416,7 +432,9 @@ function evidenceTime(f, ctx) {
   switch (ev.kind) {
     case 'file': {
       const files = filesOf(expand(ev.path, ctx.dirs));
-      return { at: newest((ev.uploaded ? files.filter((p) => SCREENSHOT_FILE.test(p) && isFile(p) && !uploaded(p)) : files).map(mtime)) };
+      const settled = ev.uploaded ? settledShots(ctx.dirs.queue) : null;
+      const owed = (p) => SCREENSHOT_FILE.test(p) && isFile(p) && !settled.has(basename(dirname(p))) && !uploaded(p);
+      return { at: newest((ev.uploaded ? files.filter(owed) : files).map(mtime)) };
     }
     case 'log': return { at: lastMatch(ev, ctx) };
     case 'workflow': {

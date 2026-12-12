@@ -690,6 +690,16 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   const T25 = Date.parse('2026-12-11T18:57:00Z');
   const owed = one('pr-images', T25);
   t('DS-1592 AC2 one shot with no URL is still owed, named as the call', [owed.state, owed.due], ['never', '<state>/images/*/* not yet uploaded called for it at 2026-12-10T17:57:00.000Z']);
+  // A shot the pass settled without a link (an identical pair, one no cell names): the ticket's queue, live or archived, records images_uploaded.
+  const SQ = join(D, 'queue'), sctx = { ...dctx, dirs: { ...dctx.dirs, queue: SQ } };
+  mkdirSync(join(SQ, 'batches', 'b1'), { recursive: true });
+  writeFileSync(join(SQ, 'queue.json'), JSON.stringify({ tickets: { 'SV-1682': { key: 'SV-1682', state: 'done' } } }));
+  t('DS-1592 AC2 a shot of a ticket the queue records no upload for is still owed', check([flow('pr-images')], sctx, T25)[0].state, 'never');
+  for (const [where, file, v] of [['a batch queue', join(SQ, 'batches', 'b1', 'queue.json'), 'none'], ['the archive', join(SQ, 'queue.archive.json'), 'partial']]) {
+    writeFileSync(file, JSON.stringify({ tickets: { 'SV-1682': { key: 'SV-1682', state: 'done', images_uploaded: v } } }));
+    t(`DS-1592 AC2 a ticket ${where} records as images_uploaded=${v} owes no upload`, check([flow('pr-images')], sctx, T25)[0].state, 'n/a');
+    rmSync(file);
+  }
 
   // AC3: the ask names why the flow was due; a broken row with no due condition raises nothing.
   const asked = await raisedBy('pr-images', T25);
