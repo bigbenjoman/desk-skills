@@ -17,10 +17,16 @@ const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringi
 
 const FIX = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fix-try-inventory');
 const batch = (dir) => ({ queue: join(dir, 'queue.json'), state: dir });
-const repo = (name) => ({ slug: `acme__${name}`, branch: 'main', batches: [batch(join(FIX, name))] });
+const repo = (name) => ({ slug: `acme__${name}`, gh: `acme/${name}`, branch: 'main', batches: [batch(join(FIX, name))] });
 const entries = readUsageLog(join(FIX, 'usage.jsonl'));
 const now = Date.parse('2026-12-12T12:00:00Z');
-const run = (argv = [], o = {}) => runInventory(parseArgs(argv), { now, repos: [repo('shop'), repo('web')], entries, ...o });
+// PR #n as GitHub lists it, opened and closed on the days of December given, on branch `branch`.
+const pull = (n, state, opened = '01T00', closed = null, branch = `pr-${n}`, headRefOid = '') => ({ number: n, state, title: '', headRefName: branch, headRefOid,
+  createdAt: opened === '01T00' ? '2026-10-01T00:00:00Z' : `2026-12-${opened}:00:00Z`, closedAt: closed && `2026-12-${closed}:00:00Z` });
+const PULLS = { 'acme/shop': [pull(1, 'MERGED', undefined, '02T12'), pull(2, 'OPEN'), pull(3, 'OPEN'), pull(4, 'MERGED', undefined, '04T15')], 'acme/web': [pull(9, 'OPEN')] };
+// GitHub holding `pulls` by repo, and the commits of a PR by its number.
+const hub = (pulls, commits = {}) => ({ prs: (gh) => pulls[gh] ?? [], commits: (gh, n) => commits[n] ?? [] });
+const run = (argv = [], o = {}) => runInventory(parseArgs(argv), { now, repos: [repo('shop'), repo('web')], entries, github: hub(PULLS), ...o });
 
 const { inventory: v, text } = run();
 const start = (r) => (r.started ? r.dollars : 'not started');
@@ -103,8 +109,8 @@ t('a queue or archive that does not read is named, and the rest goes on', run([]
 const twice = { ...repo('shop'), batches: [batch(join(FIX, 'shop')), { queue: join(FIX, 'shop', 'queue.json'), state: dir }] };
 t('a try held by two batches is listed once, by the one whose logs hold its start', run([], { repos: [twice, repo('web')] }).inventory.rows, v.rows);
 // M-1 merged its first PR and was requeued onto a second, still open; M-2's PR is closed until the pass
-// reopens it to start its CI, M-3's was closed for good; M-4 is in an archive a new batch set aside; M-5
-// merged two PRs and is on its third.
+// reopens it to start its CI, M-3's was closed for good; M-4 is in an archive a new batch set aside, with no
+// PR recorded but one named for it; M-5 merged two PRs and is on its third.
 const set = join(dir, 'set');
 mkdirSync(set);
 const red = (at, head) => ({ kind: 'checks', at: `${at}T10:00:00Z`, head, checks: ['unit'] });
@@ -112,10 +118,12 @@ const closed = (key, o) => ({ key, state: 'done', result: { pr: 7 }, pr_status: 
 writeFileSync(join(set, 'queue.json'), JSON.stringify({ tickets: {
   'M-1': { key: 'M-1', state: 'done', merged_at: '2026-12-07T00:00:00Z', merged_pr: 5, result: { pr: 6 }, pr_status: { pr: 6, state: 'OPEN', at: '2026-12-09T00:00:00Z' }, fix_tries: [{ ...red('2026-12-06', 'h1'), kind: 'conflict', base_sha: 'b', merge_base: 'm' }, red('2026-12-08', 'h2')] },
   'M-2': closed('M-2', { reopening: 7 }), 'M-3': closed('M-3'),
-  'M-5': { key: 'M-5', state: 'done', merged_at: '2026-12-07T00:00:00Z', merge: { pr: 6, at: '2026-12-09T00:00:00Z' }, merged_pr: 6, result: { pr: 8 }, pr_status: { pr: 8, state: 'OPEN', at: '2026-12-11T00:00:00Z' }, fix_tries: [red('2026-12-08', 'h1'), { ...red('2026-12-10', 'h2'), kind: 'conflict', base_sha: 'b', merge_base: 'm' }] },
+  'M-5': { key: 'M-5', state: 'done', merged_at: '2026-12-07T00:00:00Z', merge: { pr: 16, at: '2026-12-09T00:00:00Z' }, merged_pr: 16, result: { pr: 18 }, pr_status: { pr: 18, state: 'OPEN', at: '2026-12-11T00:00:00Z' }, fix_tries: [red('2026-12-08', 'h1'), { ...red('2026-12-10', 'h2'), kind: 'conflict', base_sha: 'b', merge_base: 'm' }] },
 } }));
 writeFileSync(join(set, 'queue.archive.json.bak-2026-12-09T00-00-00-000Z'), JSON.stringify({ tickets: { 'M-4': { key: 'M-4', state: 'done', merged_at: '2026-12-08T12:00:00Z', fix_tries: [red('2026-12-08', 'h1')] } } }));
-t('AC1 the outcome is the try\'s own PR\'s, and a set-aside archive is read', run([], { repos: [{ slug: 'm', branch: 'main', batches: [batch(set)] }], entries: [] }).inventory.rows.map((x) => [x.ticket, x.kind, x.outcome]), [
+t('AC1 the outcome is the try\'s own PR\'s, and a set-aside archive is read', run([], { repos: [{ slug: 'm', gh: 'o/m', branch: 'main', batches: [batch(set)] }], entries: [], github: hub({ 'o/m': [
+  pull(5, 'MERGED', undefined, '07T00'), pull(6, 'OPEN', '07T12'), pull(7, 'CLOSED', undefined, '09T00'), pull(4, 'MERGED', undefined, '08T12', 'fix/M-4'),
+  pull(16, 'MERGED', '07T12', '09T00'), pull(18, 'OPEN', '09T12')] }) }).inventory.rows.map((x) => [x.ticket, x.kind, x.outcome]), [
   ['M-1', 'conflict', 'merged'], ['M-1', 'checks', 'still open'], ['M-2', 'checks', 'still open'], ['M-3', 'checks', 'parked or stuck'], ['M-4', 'checks', 'merged'], ['M-5', 'checks', 'merged'], ['M-5', 'conflict', 'still open'],
 ]);
 // V-1's try ran in one batch, whose log ends with a resume refused before it ran; moved to another batch, it
@@ -127,31 +135,58 @@ writeFileSync(join(left, 'queue.json'), '{"tickets":{}}');
 writeFileSync(join(left, 'logs', 'V-1.log'), `${ran('2026-12-08T10:05:00Z', 4)}${JSON.stringify({ type: 'desk_spawn', stage: 'resume', at: '2026-12-08T11:00:00Z' })}\nrefused: no session to resume\n`);
 writeFileSync(join(into, 'queue.json'), JSON.stringify({ tickets: { 'V-1': { key: 'V-1', state: 'done', added_at: '2026-01-01T00:00:00Z', fix_tries: [red('2026-12-08', 'h1')] } } }));
 writeFileSync(join(into, 'logs', 'V-1.log'), ran('2026-12-08T13:00:00Z', 2));
-t('AC1 a moved ticket\'s try finds its start in the batch it left, past a refused resume, and is carried on in the next', run([], { repos: [{ slug: 'v', branch: 'main', batches: [batch(into), batch(left)] }], entries: [] }).inventory.rows.map((x) => [x.ticket, start(x), x.carried]), [['V-1', 4, 2]]);
-// Tickets with several PRs. P-1 merged PR 1 on the 5th, had PR 2 closed unmerged, merged PR 3 on the 9th and
-// has PR 4 open: a try between the merges may have been on PR 2 or PR 3, unless its worker named it. P-2
-// merged PR 1 and had PR 2 closed, with PR 3 open. P-3's PR 1 closed before PR 2 merged, which only the
-// worker's log says. P-4 merged PRs 1 and 2, with no other between.
+t('AC1 a moved ticket\'s try finds its start in the batch it left, past a refused resume, and is carried on in the next', run([], { repos: [{ slug: 'v', gh: 'o/v', branch: 'main', batches: [batch(into), batch(left)] }], entries: [] }).inventory.rows.map((x) => [x.ticket, start(x), x.carried]), [['V-1', 4, 2]]);
+// Tickets with several PRs, each try at 10:00 on its day.
+//   P-1  merged PR 1, had PR 2 closed unmerged, merged PR 3 and has PR 4 open
+//   P-2  had PR 42 closed here, then was recorded done on another repo's merged PR 42; its worker named 42
+//   P-3  the same, its worker naming none, and PR 43 here is another ticket's, merged
+//   P-4  had PR 20, closed, and PR 21, merged, both open at once: only PR 20 holds the try's head
+//   P-5  the same of PRs 22 and 23, neither holding it
+//   P-6  the same of PRs 24 and 25, its worker naming PR 24
+//   P-7  the same of PRs 26 and 27, PR 26 still at the try's head
+//   P-8  a ticket with no PR on GitHub, and P-9 one opened only after the try
 const many = join(dir, 'many');
 mkdirSync(join(many, 'logs'), { recursive: true });
 const pr = (key, o) => ({ key, state: 'done', added_at: '2026-01-01T00:00:00Z', merged_at: '2026-12-05T00:00:00Z', ...o });
 const said = (at, n) => ran(at, 1).replace('{"type":"result"', `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: `AUTOPILOT_DONE: pr=${n} jira=In Review` }] } })}\n{"type":"result"`);
-const last = (n, state) => ({ result: { pr: n }, pr_status: { pr: n, state, at: '2026-12-10T00:00:00Z' } });
-const p1 = { merged_pr: [1, 2, 3], merge: { pr: 3, at: '2026-12-09T00:00:00Z' }, ...last(4, 'OPEN') };
+const last = (n, state, o = {}) => ({ result: { pr: n }, pr_status: { pr: n, state, at: '2026-12-10T00:00:00Z', ...o } });
+const elsewhere = (n) => ({ merge: { pr: n, at: '2026-12-09T00:00:00Z' }, ...last(n, 'MERGED', { url: `https://github.com/other/repo/pull/${n}` }) });
+const both = (key, n) => pr(key, { merged_at: '2026-12-09T00:00:00Z', merged_pr: n, ...last(n + 1, 'MERGED'), fix_tries: [red('2026-12-07', `h-${key}`)] });
 writeFileSync(join(many, 'queue.json'), JSON.stringify({ tickets: {
-  'P-1': pr('P-1', { ...p1, fix_tries: [red('2026-12-04', 'h'), red('2026-12-07', 'h'), red('2026-12-10', 'h')] }),
-  'P-1b': pr('P-1b', { ...p1, fix_tries: [red('2026-12-07', 'h'), red('2026-12-08', 'h')] }),
-  'P-2': pr('P-2', { merged_pr: [1, 2], merge: { pr: 1, at: '2026-12-05T00:00:00Z' }, ...last(3, 'OPEN'), fix_tries: [red('2026-12-07', 'h')] }),
-  'P-3': pr('P-3', { merged_at: '2026-12-09T00:00:00Z', merge: { pr: 2, at: '2026-12-09T00:00:00Z' }, ...last(2, 'MERGED'), fix_tries: [red('2026-12-07', 'h')] }),
-  'P-4': pr('P-4', { merged_pr: [1], merge: { pr: 2, at: '2026-12-09T00:00:00Z' }, ...last(2, 'MERGED'), fix_tries: [red('2026-12-07', 'h')] }),
+  'P-1': pr('P-1', { merged_pr: [1, 2, 3], merge: { pr: 3, at: '2026-12-09T00:00:00Z' }, ...last(4, 'OPEN'), fix_tries: ['04', '07', '08', '10'].map((d) => red(`2026-12-${d}`, 'h')) }),
+  'P-2': pr('P-2', { ...elsewhere(42), fix_tries: [red('2026-12-07', 'h')] }),
+  'P-3': pr('P-3', { ...elsewhere(43), branch: 'side', fix_tries: [red('2026-12-07', 'h')] }),
+  'P-4': both('P-4', 20), 'P-5': both('P-5', 22), 'P-6': both('P-6', 24), 'P-7': both('P-7', 26),
+  'P-8': pr('P-8', { state: 'running', fix_tries: [red('2026-12-07', 'h')] }),
+  'P-9': pr('P-9', { ...last(28, 'MERGED'), fix_tries: [red('2026-12-07', 'h')] }),
 } }));
-writeFileSync(join(many, 'logs', 'P-1b.log.round1'), said('2026-12-07T11:00:00Z', 2));
-writeFileSync(join(many, 'logs', 'P-1b.log'), said('2026-12-08T11:00:00Z', 3));
-writeFileSync(join(many, 'logs', 'P-3.log'), said('2026-12-07T11:00:00Z', 1));
-const lost = 'its PR\'s end not recorded';
-t('AC1 a later PR\'s merge is never given to a try that may have been on a PR closed unmerged', run([], { repos: [{ slug: 'p', branch: 'main', batches: [batch(many)] }], entries: [] }).inventory.rows.map((x) => [x.ticket, x.at.slice(8, 10), x.outcome]), [
-  ['P-1', '04', 'merged'], ['P-1', '07', lost], ['P-1b', '07', lost], ['P-2', '07', lost], ['P-3', '07', lost], ['P-4', '07', 'merged'], ['P-1b', '08', 'merged'], ['P-1', '10', 'still open'],
+writeFileSync(join(many, 'logs', 'P-2.log'), said('2026-12-07T11:00:00Z', 42));
+writeFileSync(join(many, 'logs', 'P-6.log'), said('2026-12-07T11:00:00Z', 24));
+const manyRepo = { slug: 'p', gh: 'o/p', branch: 'main', batches: [batch(many)] };
+const manyPulls = [pull(1, 'MERGED', undefined, '05T00'), pull(2, 'CLOSED', '06T00', '08T00'), pull(3, 'MERGED', '08T06', '09T00'), pull(4, 'OPEN', '09T12'),
+  pull(42, 'CLOSED', '06T00', '08T00'), pull(43, 'MERGED', '06T00', '08T00'), pull(44, 'CLOSED', '06T00', '08T00', 'side'),
+  ...[20, 22, 24, 26].flatMap((n) => [pull(n, 'CLOSED', '06T00', '08T00', undefined, n === 26 ? 'h-P-7' : ''), pull(n + 1, 'MERGED', '06T12', '09T00')]), pull(28, 'MERGED', '08T00', '09T00')];
+const p = run([], { repos: [manyRepo], entries: [], github: hub({ 'o/p': manyPulls }, { 20: ['g', 'h-P-4'], 21: ['g'] }) });
+t('AC1 a try takes its own PR\'s end from GitHub, never another PR\'s or another repo\'s of the same number', p.inventory.rows.map((x) => [x.ticket, x.at.slice(8, 10), x.outcome, x.placed]), [
+  ['P-1', '04', 'merged', true], ['P-1', '07', 'parked or stuck', true], ['P-2', '07', 'parked or stuck', true], ['P-3', '07', 'parked or stuck', true],
+  ['P-4', '07', 'parked or stuck', true], ['P-5', '07', 'parked or stuck', false], ['P-6', '07', 'parked or stuck', true], ['P-7', '07', 'parked or stuck', true],
+  ['P-8', '07', 'still open', false], ['P-9', '07', 'parked or stuck', false], ['P-1', '08', 'merged', true], ['P-1', '10', 'still open', true],
 ]);
+t('AC1 a try whose PR is not known is named', p.text.includes('PR not known, so the outcome is the ticket\'s state: P-5 checks at 2026-12-07T10:00:00Z, P-8 checks at 2026-12-07T10:00:00Z, P-9 checks at 2026-12-07T10:00:00Z\n'), true);
+// The same from gh itself, and a run gh refuses stops, saying so.
+const bin = join(dir, 'bin'), path = process.env.PATH;
+mkdirSync(bin);
+const answer = (name, v) => writeFileSync(join(bin, name), JSON.stringify(v));
+answer('list--state', manyPulls);
+for (const n of [20, 21, 22, 23]) answer(`view${n}`, { commits: [{ oid: n === 20 ? 'h-P-4' : 'g' }] });
+writeFileSync(join(bin, 'gh'), `#!/bin/sh\ncat '${bin}'/"$2$3"\n`, { mode: 0o755 });
+process.env.PATH = `${bin}:${path}`;
+t('AC1 the PRs and commits are read through gh', run([], { repos: [manyRepo], entries: [], github: undefined }).inventory.rows, p.inventory.rows);
+writeFileSync(join(bin, 'gh'), '#!/bin/sh\necho "HTTP 401" >&2\nexit 1\n', { mode: 0o755 });
+let refused = '';
+try { run([], { repos: [manyRepo], entries: [], github: undefined }); } catch (e) { refused = e.message; }
+process.env.PATH = path;
+t('AC1 GitHub unread stops the run, so no outcome is guessed', refused, 'the PRs of o/p could not be read from GitHub, so how its fix tries ended is not known: HTTP 401');
 t('arguments',[parseArgs([]).days, parseArgs(['--days', '7']).days, ...[['--days', '0'], ['--days'], ['--x', '1']].map((a) => { try { parseArgs(a); return 'parsed'; } catch { return 'refused'; } })], [21, 7, 'refused', 'refused', 'refused']);
 
 console.log(fails ? `\n${fails} FAILED` : '\nall passed');

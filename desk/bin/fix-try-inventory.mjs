@@ -11,21 +11,22 @@
 //              merge_base, its start's cost): never put under a cause, each missing field named
 //   base red   every ledger run of a repair ticket (`base-red-<branch>-<time>`), split by whether the branch
 //              is the repo's default one. A repair's own CI or conflict try is listed as the try, not again as a run
-// A try's outcome is its own PR's. Where the ticket's records cannot say which of its PRs that was, the
-// outcome says the PR's end is not recorded, rather than giving another PR's.
+// A try's outcome is its own PR's as GitHub has it now, so a run reads GitHub and stops where it cannot. A
+// try whose PR cannot be told is listed by its ticket's state, never as merged, and named under the table.
 // A day is a UTC day: a try is listed by when it was made, its dollars counted on the day the session that
 // spent them started. The ledger's side is, for the tickets listed, its runs started as a fix try (`task`),
 // and every run of a repair. `other tries` is what those tickets' other tries cost.
 // The figures are the ledger's, so they stay on this computer.
+import { spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { reworked } from './batch-state.mjs';
+import { namedFirst } from './batch-state.mjs';
 import { allBatches } from './batches.mjs';
-import { mergedOf } from './budget-replay.mjs';
 import { addDays } from './day-keys.mjs';
 import { configuredRepos, isBaseRedKey, isSpellKey, repoConfigValue } from './desk-env.mjs';
-import { archivePath, mergedPrs, owesReopen, prClosed } from './queue-store.mjs';
+import { ticketPrs } from './phase2-metrics.mjs';
+import { archivePath, owesReopen } from './queue-store.mjs';
 import { KIND_CAUSE, ticketStarts, ticketTries } from './rework.mjs';
 import { readLines, readUsageLog } from './usage-ledger.mjs';
 import { workerLogs } from './worker-cost.mjs';
@@ -58,30 +59,30 @@ function ticketFiles(queue) {
   return [...names.filter((n) => n.startsWith(`${archive}.bak-`)).sort(), archive, basename(queue)].filter((n) => names.includes(n)).map((n) => join(dir, n));
 }
 
-// The tickets of `repos` ([{ slug, branch, batches: [{ queue, state }] }]). Two batches may hold one ticket,
+// The tickets of `repos` ([{ slug, gh, branch, batches: [{ queue, state }] }], `gh` its owner/name). Two batches may hold one ticket,
 // or an archive and the queue it was admitted to again: that is one ticket, and a try both hold is one try,
 // the later copy's. `landed` is whether any copy recorded a merge, `since` its first admission ('' where a
 // copy recorded none), `fix` its newest, and `states` every state folder of its repo: a ticket moved to
 // another batch leaves its logs in the batch it left.
-// -> { tickets: [{ id, repo, key, branch, landed, since, fix, tries: [{ x, t, live }], states: [path] }], unread: [path] }
+// -> { tickets: [{ id, repo, gh, key, branch, landed, since, fix, tries: [{ x, t }], states: [path] }], unread: [path] }
 function readTickets(repos) {
   const out = new Map(), unread = [];
-  const add = (repo, branch, states, live, t) => {
+  const add = ({ slug: repo, gh, branch }, states, t) => {
     const id = `${repo}\0${t.key}`, since = t.first_added_at ?? t.added_at ?? '';
-    if (!out.has(id)) out.set(id, { id, repo, key: t.key, branch, landed: false, since, fix: null, tries: new Map(), states });
+    if (!out.has(id)) out.set(id, { id, repo, gh, key: t.key, branch, landed: false, since, fix: null, tries: new Map(), states });
     const held = out.get(id);
     held.landed ||= !!t.merged_at;
     if (since < held.since) held.since = since;
     if (t.fix?.at && !(Date.parse(held.fix?.at) > Date.parse(t.fix.at))) held.fix = t.fix;
-    for (const x of t.fix_tries ?? []) if (x) held.tries.set(`${x.at}\0${x.kind}\0${x.head}`, { x, t, live });
+    for (const x of t.fix_tries ?? []) if (x) held.tries.set(`${x.at}\0${x.kind}\0${x.head}`, { x, t });
   };
-  for (const { slug, branch, batches } of repos) {
-    const states = [...new Set(batches.map((b) => b.state))];
-    for (const b of batches) {
+  for (const r of repos) {
+    const states = [...new Set(r.batches.map((b) => b.state))];
+    for (const b of r.batches) {
       for (const file of ticketFiles(b.queue)) {
         let held = null;
         try { held = Object.entries(JSON.parse(readFileSync(file, 'utf8')).tickets ?? {}); } catch { unread.push(file); continue; }
-        for (const [key, t] of held) if (t) add(slug, branch, states, file === b.queue, { ...t, key: t.key ?? key });
+        for (const [key, t] of held) if (t) add(r, states, { ...t, key: t.key ?? key });
       }
     }
   }
@@ -106,39 +107,48 @@ function saidPr(m) {
   return Number(/\bpr=#?(\d+)/.exec(done?.end.value ?? '')?.[1]) || null;
 }
 
-// How the PR try `x` was made on ended, as its ticket `t` records it: 'merged', 'current' (it is the ticket's
-// latest PR, whose state `t` gives) or 'unrecorded'. No try records its PR. Its worker may have named it
-// (`said`); otherwise it is read from when the try was made, against the two merges a ticket keeps, its
-// first's time (`merged_at`) and its newest (`merge`). From its first merge on a ticket keeps every PR it had,
-// in order (queue-store.mjs keepPrs), one closed unmerged included: where a try may have been on either of
-// two, neither's end is taken for it. A PR closed before the first merge is kept nowhere, so a try on one is
-// told apart only by its worker's word.
-function prEnd(x, said, t, live) {
-  const at = Date.parse(x.at), latest = t.result?.pr == null ? null : Number(t.result.pr), newest = t.merge?.pr == null ? null : Number(t.merge.pr);
-  const prs = [...new Set([...mergedPrs(t).map((p) => p.pr), ...(latest == null ? [] : [latest])])];
-  // A live ticket requeued after a merge (batch-state.mjs reworked) keeps that merge's record, not its latest PR's.
-  const current = mergedOf(t) && !(live && reworked(t)) ? 'merged' : 'current';
-  const first = at <= Date.parse(t.merged_at);
-  if (said != null) {
-    if (said === newest || (first && said === prs[0])) return 'merged';
-    return latest == null || said === latest ? current : 'unrecorded';
-  }
-  if (first) return 'merged';
-  // The PRs it may have been on: those after the first merge's up to the newest merge's, or those since.
-  const i = prs.indexOf(newest), before = at <= Date.parse(t.merge?.at);
-  const maybe = !t.merged_at ? [] : before ? prs.slice(1, i < 0 ? undefined : i + 1) : prs.slice(Math.max(i, 0) + 1);
-  return maybe.length > 1 ? 'unrecorded' : before ? 'merged' : current;
+// GitHub's PRs of `repo` (owner/name), every one, and the commits of its PR #n. Both throw where GitHub does
+// not give them: a try's outcome is never guessed from the queue instead.
+function ghJson(repo, what, args) {
+  const r = spawnSync('gh', ['pr', ...args, '--repo', repo], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 300_000, maxBuffer: 256 << 20 });
+  try { if (r.status === 0) return JSON.parse(r.stdout); } catch { /* unread, as below */ }
+  throw new Error(`${what} of ${repo} could not be read from GitHub, so how its fix tries ended is not known: ${String(r.stderr || r.error?.message || 'no answer').trim()}`);
+}
+const GITHUB = {
+  prs: (repo) => ghJson(repo, 'the PRs', ['list', '--state', 'all', '--limit', '100000', '--json', 'number,state,title,headRefName,headRefOid,createdAt,closedAt']),
+  commits: (repo, n) => ghJson(repo, `PR #${n}`, ['view', String(n), '--json', 'commits']).commits.map((c) => c.oid),
+};
+
+// The PR of `repo` that try `x` of ticket `t` was made on, as GitHub has it, or null where that is not known.
+// No try records its PR, and a number the queue holds may be another repo's PR (phase2-metrics.mjs ticketPrs
+// leaves those out). So it is one of the ticket's PRs already opened by then: those it recorded, on its branch
+// or named for it. Of those, the one the try's worker named (`said`), or still at the try's head, or open when
+// the try was made (else the last to close before it). Where several were open and ended differently, it is
+// the one that holds the try's head.
+function prOf(x, said, t, repo, { prs, commits }) {
+  const at = Date.parse(x.at), recorded = new Set(ticketPrs(t, repo).prs.map(Number));
+  const ours = prs(repo).filter((p) => Date.parse(p.createdAt) <= at
+    && (p.number === said || recorded.has(p.number) || (t.branch && p.headRefName === t.branch) || p.headRefName.endsWith(`/${t.key}`) || namedFirst(t.key, p)));
+  const sure = ours.find((p) => p.number === said) ?? ours.find((p) => x.head && p.headRefOid === x.head);
+  if (sure) return sure;
+  const open = ours.filter((p) => !(Date.parse(p.closedAt) <= at));
+  if (!open.length) return ours.sort((a, b) => Date.parse(a.closedAt) - Date.parse(b.closedAt)).at(-1) ?? null;
+  if (new Set(open.map((p) => p.state)).size === 1) return open[0];
+  const holding = x.head ? open.filter((p) => commits(repo, p.number).includes(x.head)) : [];
+  return holding.length === 1 ? holding[0] : null;
 }
 
-// What came of try `x`, one of its ticket's tries `all`, as its copy `t` of the ticket records it, `m` its
-// match. A PR closed unmerged went to the person, as budget-replay.mjs reads one, unless the pass closed it
-// to start its CI.
-function outcomeOf(x, all, t, live, m) {
+// What came of try `x`, one of its ticket's tries `all`, as { outcome, placed }: `t` is its copy of the ticket,
+// `m` its match. A PR closed unmerged went to the person, as budget-replay.mjs reads one, unless the pass
+// closed it to start its CI. With no PR known for it (`placed` false) the ticket's state stands for it, and
+// never reads as merged.
+function outcomeOf(x, all, t, m, repo, github) {
   const later = all.find((y) => y.kind === x.kind && !y.withdrawn && Date.parse(y.at) > Date.parse(x.at) && y.head && y.head !== x.head);
-  if (later) return `later ${x.kind} try at ${later.head.slice(0, 12)}`; // cut-ok: a sha
-  const end = prEnd(x, saidPr(m), t, live);
-  if (end !== 'current') return end === 'merged' ? 'merged' : 'its PR\'s end not recorded';
-  return t.state === 'parked' || t.state === 'failed' || t.stuck?.why || (prClosed(t) && !owesReopen(t)) ? 'parked or stuck' : 'still open';
+  if (later) return { outcome: `later ${x.kind} try at ${later.head.slice(0, 12)}`, placed: true }; // cut-ok: a sha
+  const pr = prOf(x, saidPr(m), t, repo, github);
+  if (pr?.state === 'MERGED') return { outcome: 'merged', placed: true };
+  const ended = pr ? pr.state === 'CLOSED' && !(owesReopen(t) && Number(t.reopening) === pr.number) : t.state === 'done';
+  return { outcome: ended || t.state === 'parked' || t.state === 'failed' || t.stuck?.why ? 'parked or stuck' : 'still open', placed: !!pr };
 }
 
 // How many carried starts' costs are lost. A start that left no result is not lost where a later one in
@@ -154,12 +164,13 @@ function lostCosts(carried) {
 
 // ---- the inventory --------------------------------------------------------------------------------
 // The inventory of `tickets` (readTickets') against ledger `lines` (usage-ledger.mjs readLines') over the
-// `days` UTC days ending at `now`. `branches` is each repo's default branch.
+// `days` UTC days ending at `now`. `branches` is each repo's default branch, and
+// `github` reads a repo's PRs and a PR's commits (GITHUB's shape).
 // -> { from, to, days, rows: [{ repo, ticket, try, kind, at, head, cause, missing, started, dollars (null
 //   where none were recorded), carried (null with no start), total (every dollar recorded for it), lost
-//   (carried starts whose cost was not recorded), outcome }],
+//   (carried starts whose cost was not recorded), outcome, placed (false where its PR is not known) }],
 //   daily: [{ day, repo, by: { <column>: dollars }, ledger, difference }], unpriced, undated, logless }
-function inventory(tickets, lines, { days, now, branches }) {
+function inventory(tickets, lines, { days, now, branches, github }) {
   const to = dayOf(new Date(now).toISOString()), from = addDays(to, 1 - days);
   const inWindow = (d) => d != null && d >= from && d <= to;
   const daily = new Map();
@@ -173,7 +184,7 @@ function inventory(tickets, lines, { days, now, branches }) {
   const rows = [], listed = new Set(), matched = new Set();
   const landed = new Map(tickets.map((h) => [h.id, h.landed]));
   let undated = 0, logless = 0, unpriced = 0;
-  for (const { id, repo, key, branch, tries, states, since, fix } of tickets) {
+  for (const { id, repo, gh, key, branch, tries, states, since, fix } of tickets) {
     const wanted = (x) => KINDS.includes(x.kind) && inWindow(dayOf(x.at));
     undated += tries.filter(({ x }) => KINDS.includes(x.kind) && !dayOf(x.at)).length;
     if (!tries.some(({ x }) => wanted(x))) continue;
@@ -182,7 +193,7 @@ function inventory(tickets, lines, { days, now, branches }) {
     // Every batch's starts in one order, so a start follows the one before it whichever batch that was in.
     const starts = states.flatMap((state) => ticketStarts(workerLogs(state, key, since || null))).sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || 0);
     const matches = new Map(ticketTries(starts, { fix_tries: all, fix }).map((m) => [m.fix, m]));
-    for (const { x, t, live } of tries) {
+    for (const { x, t } of tries) {
       const m = matches.get(x) ?? null, missing = missingOf(x, m);
       const cause = !wanted(x) ? OTHER : missing.length ? 'unknown' : repair ?? KIND_CAUSE[x.kind];
       // A repair's other tries are listed below, as its ledger runs.
@@ -199,7 +210,7 @@ function inventory(tickets, lines, { days, now, branches }) {
       if (!starts.length) logless += 1;
       const carried = m ? sum(m.carried.map((s) => s.cost)) : null;
       rows.push({ repo, ticket: key, try: x.try ?? null, kind: x.kind, at: x.at, head: x.head ?? null, cause, missing, started: !!m,
-        dollars: m && m.start.result != null ? m.start.cost : null, carried, total: m ? m.start.cost + carried : 0, lost: m ? lostCosts(m.carried) : 0, outcome: outcomeOf(x, all, t, live, m) });
+        dollars: m && m.start.result != null ? m.start.cost : null, carried, total: m ? m.start.cost + carried : 0, lost: m ? lostCosts(m.carried) : 0, ...outcomeOf(x, all, t, m, gh, github) });
     }
   }
   for (const l of lines) {
@@ -214,7 +225,7 @@ function inventory(tickets, lines, { days, now, branches }) {
     const cause = priced ? repair : 'unknown';
     count(dayOf(at), l.repo, cause, total);
     rows.push({ repo: l.repo, ticket: l.ticket, try: null, kind: 'repair', at, head: null, cause, missing: priced ? [] : ['start cost'], started: true,
-      dollars: priced ? total : null, carried: 0, total, lost: 0, outcome: !landed.has(id) ? 'landing not recorded' : landed.get(id) ? 'landed' : 'not landed' });
+      dollars: priced ? total : null, carried: 0, total, lost: 0, outcome: !landed.has(id) ? 'landing not recorded' : landed.get(id) ? 'landed' : 'not landed', placed: true });
   }
   const order = (a, b) => String(a.repo).localeCompare(String(b.repo));
   return {
@@ -246,6 +257,8 @@ function inventoryLines(v, unread) {
       ...v.rows.map((r) => [r.repo, r.ticket, String(r.try ?? '-'), r.kind, r.at, r.head?.slice(0, 12) ?? '-', // cut-ok: a sha
         r.missing.length ? `unknown: no ${r.missing.join(', ')}` : r.cause, startCell(r), carriedCell(r), r.outcome])]));
   }
+  const unplaced = v.rows.filter((r) => !r.placed);
+  if (unplaced.length) out.push('', `PR not known, so the outcome is the ticket's state: ${unplaced.map((r) => `${r.ticket} ${r.kind} at ${r.at}`).join(', ')}`);
   const line = (c) => {
     const rs = v.rows.filter((r) => r.cause === c), total = sum(rs.map((r) => r.total)), carried = sum(rs.map((r) => r.carried ?? 0));
     const idle = rs.filter((r) => !r.started).length, lost = rs.filter((r) => r.started && r.dollars == null).length;
@@ -264,12 +277,15 @@ function inventoryLines(v, unread) {
 }
 
 const defaultBranch = (slug) => { try { return repoConfigValue(slug, 'default-branch') ?? 'main'; } catch { return 'main'; } };
-const everyRepo = () => configuredRepos().map(({ slug }) => ({ slug, branch: defaultBranch(slug), batches: allBatches(slug) }));
+const everyRepo = () => configuredRepos().map(({ slug, ghRepo }) => ({ slug, gh: ghRepo, branch: defaultBranch(slug), batches: allBatches(slug) }));
 
 // -> { inventory, text } for `days` days of `repos` (every configured one) against ledger `entries`.
-export function runInventory({ days }, { now = Date.now(), repos = everyRepo(), entries = readUsageLog() } = {}) {
+export function runInventory({ days }, { now = Date.now(), repos = everyRepo(), entries = readUsageLog(), github = GITHUB } = {}) {
   const { tickets, unread } = readTickets(repos);
-  const v = inventory(tickets, readLines(entries), { days, now, branches: new Map(repos.map((r) => [r.slug, r.branch])) });
+  // A repo's PRs are listed once, and only where one of its tries needs them.
+  const lists = new Map();
+  const prs = (repo) => { if (!lists.has(repo)) lists.set(repo, github.prs(repo)); return lists.get(repo); };
+  const v = inventory(tickets, readLines(entries), { days, now, branches: new Map(repos.map((r) => [r.slug, r.branch])), github: { ...github, prs } });
   return { inventory: v, text: `${inventoryLines(v, unread).join('\n')}\n` };
 }
 
