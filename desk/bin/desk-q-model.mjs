@@ -445,7 +445,7 @@ import {
   unstarted,
 } from './spawn-order.mjs';
 import * as ST from './stuck-time.mjs';
-import { heldNow, holderText, queueLine } from './suite-wait.mjs';
+import * as SW from './suite-wait.mjs';
 import {
   PAGE_RESUMES,
   uploadPause,
@@ -4291,14 +4291,14 @@ const clauses = (said) => String(said ?? '').split(/; (?:and )?/).map((x) => x.t
 function holdDetail(s, { holders = true } = {}) {
   const h = structured(s?.hold) ? s.hold : null, n = h?.numbers;
   const out = h?.cause === 'test-lock' && n?.stall && Array.isArray(n.queues)
-    ? [...n.queues.flatMap((q) => clauses(queueLine({ ...q, holders: [] }))), ...(h.tickets?.length ? [`held into Stage 4: ${h.tickets.join(', ')}`] : []),
+    ? [...n.queues.flatMap((q) => clauses(SW.queueLine({ ...q, holders: [] }))), ...(h.tickets?.length ? [`held into Stage 4: ${h.tickets.join(', ')}`] : []),
       ...(Number.isFinite(n.room) ? [`this pass had room for ${n.room}`] : [])]
     : clauses(s?.held);
   if (holders) out.push(...holderItems(h));
   if (h?.action?.cmd) out.push(`${h.action.text}: ${h.action.cmd}`);
   return [...new Set(out.map(tildeOf))];
 }
-const holderItems = (h) => (h?.holders ?? []).map((x) => `${x.repo ? `${String(x.repo).split('/').pop()}: ` : ''}${holderText(x, { cut: null, age: span })}${Number.isFinite(x.expectedS) ? `, usually ${span(x.expectedS * 1000)}` : ''}`).map(tildeOf);
+const holderItems = (h) => (h?.holders ?? []).map((x) => `${x.repo ? `${String(x.repo).split('/').pop()}: ` : ''}${SW.holderText(x, { cut: null, age: span })}${Number.isFinite(x.expectedS) ? `, usually ${span(x.expectedS * 1000)}` : ''}`).map(tildeOf);
 
 // The test lock is the one hold every repo's passes share: a batch's pass held by it, as its record's
 // structured hold says, or null.
@@ -4353,7 +4353,7 @@ function overrunLines(queues, now) {
   for (const q of queues) {
     for (const h of q.holders ?? []) {
       if (!(Number.isFinite(h?.heldS) && h.expectedS > 0 && h.heldS > OVERRUN * h.expectedS) || seen.has(h.pid)) continue;
-      const heldS = heldNow(h, lockDir(), q.lock ?? 'test', now);
+      const heldS = SW.heldNow(h, lockDir(), q.lock ?? 'test', now);
       if (!(heldS > OVERRUN * h.expectedS)) continue;
       seen.add(h.pid);
       const run = slotRun(q.lock ?? 'test', h.where), repo = h.repo ? String(h.repo).split('/').pop() : null;
