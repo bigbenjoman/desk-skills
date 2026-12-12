@@ -388,33 +388,53 @@ const startArgs = (row) => { rmSync(join(S, 'argv.txt'), { force: true }); const
 t('#1976 AC4 with the row on, the argv carries --permission-mode auto', startArgs('on'), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|--permission-mode|auto|');
 t('#1976 AC4 unset, the row is on', startArgs(null), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|--permission-mode|auto|');
 t('#1976 AC4 with the row off, the argv carries no permission mode', startArgs('off'), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|');
+// DS-1220 AC4: a start the CLI refuses the mode on (tests/fixtures/cloud/mode-refused.txt, an argument it
+// rejects, or Auto not available) is an error naming the flag, marked modeRefused, and is made once:
+// never again without the mode, as that session would open in Accept edits. Each fake below would start
+// a session without the flag, and counts its starts.
+const js = JSON.stringify;
+const countedNoMode = (name, refusal) => fake(name, `printf x >> "${join(S, `${name}.starts`)}"\nfor a in "$@"; do [ "$a" = --permission-mode ] && { ${refusal} >&2; exit 1; }; done\ncat "${join(FIX, 'created.txt')}"`);
+const startsOf = (name) => { try { return readFileSync(join(S, `${name}.starts`), 'utf8').length; } catch { return 0; } };
+const refusedStart = startCloud(prompt, { claude: countedNoMode('claude-mode-no', `cat "${join(FIX, 'mode-refused.txt')}"`), mode: 'auto', timeout: 30_000 });
+t('DS-1220 AC4 a start the CLI refuses the mode on is an error naming the refused flag', refusedStart.error, "claude --cloud refused --permission-mode auto: error: unknown option '--permission-mode' (exit 1)");
+t('DS-1220 AC4 marked modeRefused, with no session, started once and not again without the mode', js([refusedStart.modeRefused, refusedStart.session ?? null, startsOf('claude-mode-no')]), js([true, null, 1]));
+const badValue = "error: option '--permission-mode <mode>' argument 'auto' is invalid. Allowed choices are default, plan.";
+const valueNo = startCloud(prompt, { claude: countedNoMode('claude-mode-value', `echo "${badValue}"`), mode: 'auto', timeout: 30_000 });
+t('DS-1220 AC4 an argument it rejects is a refusal too', js([valueNo.modeRefused, valueNo.error, startsOf('claude-mode-value')]), js([true, `claude --cloud refused --permission-mode auto: ${badValue} (exit 1)`, 1]));
+const unavailable = startCloud(prompt, { claude: countedNoMode('claude-mode-account', "echo 'Error: Auto mode is not available for this account.'"), mode: 'auto', timeout: 30_000 });
+t('DS-1220 AC4 so is Auto not available to the account', js([unavailable.modeRefused, unavailable.session ?? null, startsOf('claude-mode-account')]), js([true, null, 1]));
+const refusedOther = startCloud(prompt, { claude: refuses, mode: 'auto', timeout: 30_000 });
+t('DS-1220 AC4 any other refused start returns its own error, not marked modeRefused', `${refusedOther.error?.startsWith('Error: --cloud cannot be combined with --print.')} ${refusedOther.modeRefused}`, 'true undefined');
+t('DS-1220 AC4 nor is a start that gives its session', startCloud(prompt, { claude: argvOf, mode: 'auto', timeout: 30_000 }).modeRefused, undefined);
+t('DS-1220 with the row off no mode is passed, so the start is made as before', startCloud(prompt, { claude: countedNoMode('claude-mode-off', `cat "${join(FIX, 'mode-refused.txt')}"`), mode: cloudStartMode('off'), timeout: 30_000 }).session, 'session_01Vy49H7Z4T3CSgAhSxsuhqj');
 // DS-1480 AC1: the repo's environment id goes as --environment, before the other flags.
 const envArgs = () => { rmSync(join(S, 'argv.txt'), { force: true }); const s = startCloud(prompt, { claude: argvOf, name: 'widgets-ticket-K-1', mode: 'auto', environment: 'env_01W', timeout: 30_000 }); try { return `${s.session} ${readFileSync(join(S, 'argv.txt'), 'utf8')}`; } catch { return 'not run'; } };
 t('DS-1480 AC1 a start given the repo\'s environment id carries --environment with it', envArgs(), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|--environment|env_01W|--permission-mode|auto|');
-// A refusal naming the environment is never made again without it, while a refused mode still is.
+// A refusal naming the environment is never made again without it, nor is a refused mode (DS-1220).
 const refusesEnv = fake('claude-no-env', `printf x >> "${join(S, 'env-starts.txt')}"\nfor a in "$@"; do [ "$a" = --environment ] && { echo 'Error: environment env_01W not found' >&2; exit 1; }; done\ncat "${join(FIX, 'created.txt')}"`);
 rmSync(join(S, 'env-starts.txt'), { force: true });
 const envNo = startCloud(prompt, { claude: refusesEnv, mode: 'auto', environment: 'env_01W', timeout: 30_000 });
 t('DS-1480 a start whose --environment is refused returns the refusal, marked, after one start', `${envNo.error} ${envNo.environmentRefused} ${!!envNo.session} ${readFileSync(join(S, 'env-starts.txt'), 'utf8')}`, 'Error: environment env_01W not found (exit 1) true false x');
-const envKept = fake('claude-env-kept', `has_env=no; for a in "$@"; do [ "$a" = --environment ] && has_env=yes; [ "$a" = --permission-mode ] && { echo 'Error: Auto mode is not available for this account.' >&2; exit 1; }; done\necho "$has_env" > "${join(S, 'env-kept.txt')}"\ncat "${join(FIX, 'created.txt')}"`);
+const envKept = fake('claude-env-kept', `printf x >> "${join(S, 'env-kept.txt')}"\nhas_env=no; for a in "$@"; do [ "$a" = --environment ] && has_env=yes; done\nfor a in "$@"; do [ "$a" = --permission-mode ] && { echo "Error: Auto mode is not available for this account. env=$has_env" >&2; exit 1; }; done\ncat "${join(FIX, 'created.txt')}"`);
+rmSync(join(S, 'env-kept.txt'), { force: true });
 const keptEnv = startCloud(prompt, { claude: envKept, mode: 'auto', environment: 'env_01W', timeout: 30_000 });
-t('DS-1480 a refused mode is dropped and the start made again, still with --environment', `${keptEnv.session} ${keptEnv.modeRefused} ${readFileSync(join(S, 'env-kept.txt'), 'utf8').trim()}`, 'session_01Vy49H7Z4T3CSgAhSxsuhqj true yes');
+t('DS-1220 DS-1480 a refused mode, started with --environment, is not started again without either', `${keptEnv.session ?? null} ${keptEnv.modeRefused} ${keptEnv.environmentRefused} ${keptEnv.error.includes('env=yes')} ${readFileSync(join(S, 'env-kept.txt'), 'utf8')}`, 'null true undefined true x');
 // Only a refusal naming --environment or the id is the environment's: one that merely says "environment" is not.
 const modeWord = fake('claude-mode-word', `for a in "$@"; do [ "$a" = --permission-mode ] && { echo 'Error: Auto mode is not available in this environment' >&2; exit 1; }; done\ncat "${join(FIX, 'created.txt')}"`);
 const wordKept = startCloud(prompt, { claude: modeWord, mode: 'auto', environment: 'env_01W', timeout: 30_000 });
-t('DS-1480 a refused mode whose message says "environment" is still dropped, not read as the environment refused', `${wordKept.session} ${wordKept.modeRefused} ${wordKept.environmentRefused}`, 'session_01Vy49H7Z4T3CSgAhSxsuhqj true undefined');
-const refusesMode = fake('claude-no-mode', `for a in "$@"; do [ "$a" = --permission-mode ] && { echo 'Error: Auto mode is not available for this account.' >&2; exit 1; }; done\ncat "${join(FIX, 'created.txt')}"`);
-const unmoded = startCloud(prompt, { claude: refusesMode, mode: 'auto', timeout: 30_000 });
-t('#1976 a start refused with the mode starts again without it, marked, whatever the refusal says', `${unmoded.session} ${unmoded.modeRefused}`, 'session_01Vy49H7Z4T3CSgAhSxsuhqj true');
-const refusedBoth = startCloud(prompt, { claude: refuses, mode: 'auto', timeout: 30_000 });
-t('#1976 a start refused without the mode too returns the first refusal, unmarked', `${refusedBoth.error?.startsWith('Error: --cloud cannot be combined with --print.')} ${refusedBoth.modeRefused}`, 'true undefined');
+t('DS-1480 a refused mode whose message says "environment" is the mode\'s refusal, not read as the environment refused', `${wordKept.session ?? null} ${wordKept.modeRefused} ${wordKept.environmentRefused}`, 'null true undefined');
+// DS-1220 with DS-1444's flags: a refusal naming none of them drops the flags, never the mode, and one
+// naming the mode is the mode's refusal whatever flags are left.
+const flagsNo = fake('claude-flags-no', `shift 2\nprintf x >> "${join(S, 'flags-starts.txt')}"\nfor a in "$@"; do [ "$a" = --effort ] && { echo 'Error: something went wrong' >&2; exit 1; }; done\nprintf '%s|' "$@" > "${join(S, 'flags-argv.txt')}"\ncat "${join(FIX, 'created.txt')}"`);
+rmSync(join(S, 'flags-starts.txt'), { force: true });
+const flagsDropped = startCloud(prompt, { claude: flagsNo, name: 'n', mode: 'auto', flags: [['--effort', 'high']], timeout: 30_000 });
+t('DS-1220 an unnamed refusal with flags drops the flags and keeps the mode', `${flagsDropped.session} ${flagsDropped.modeRefused} ${flagsDropped.refused?.map((x) => x.flag).join(',')} ${readFileSync(join(S, 'flags-argv.txt'), 'utf8')} ${readFileSync(join(S, 'flags-starts.txt'), 'utf8')}`, 'session_01Vy49H7Z4T3CSgAhSxsuhqj undefined --effort --name|n|--permission-mode|auto| xx');
+const modeWithFlags = startCloud(prompt, { claude: countedNoMode('claude-mode-flags', `cat "${join(FIX, 'mode-refused.txt')}"`), mode: 'auto', flags: [['--model', 'opus']], timeout: 30_000 });
+t('DS-1220 a mode refusal with flags left is still the mode\'s, started once', js([modeWithFlags.modeRefused, modeWithFlags.session ?? null, startsOf('claude-mode-flags')]), js([true, null, 1]));
 const unparsed = fake('claude-unparsed', `printf x >> "${join(S, 'starts.txt')}"\necho 'Starting session...'`);
 rmSync(join(S, 'starts.txt'), { force: true });
 const once = startCloud(prompt, { claude: unparsed, mode: 'auto', timeout: 30_000 });
 t('#1976 a start that exits 0 with output it cannot read is not made again', `${!!once.error} ${readFileSync(join(S, 'starts.txt'), 'utf8')}`, 'true x');
-const modeThenTrust = fake('claude-mode-trust', `for a in "$@"; do [ "$a" = --permission-mode ] && { echo 'Error: unknown option --permission-mode' >&2; exit 1; }; done\ncat "${join(FIX, 'trust-dialog.txt')}"\nsleep 5`);
-const trustAfter = startCloud(prompt, { claude: modeThenTrust, mode: 'auto', timeout: 1_500 });
-t('#1976 a retry without the mode that times out at a first-run prompt says so', `${trustAfter.timedOut} ${trustAfter.waits} ${trustAfter.modeRefused}`, 'true trust true');
 // #1581: the session starts under the login whose env it is given, the repo's subscription's folder.
 const whose = fake('claude-whose', `printf '%s' "\${CLAUDE_CONFIG_DIR-unset}" > "${join(S, 'login.txt')}"\ncat "${join(FIX, 'created.txt')}"`);
 const loginOf = (env) => { rmSync(join(S, 'login.txt'), { force: true }); startCloud(prompt, { claude: whose, timeout: 30_000, env }); try { return readFileSync(join(S, 'login.txt'), 'utf8'); } catch { return 'not run'; } };

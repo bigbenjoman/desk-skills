@@ -66,6 +66,7 @@ if [ "\$1" = --cloud ]; then
   printf '%s|%s\n' "\$3" "\$4" > "$T/cloud-name"
   printf '%s' "\${CLAUDE_CONFIG_DIR-unset}" > "$T/cloud-login"
   [ -e "$T/cloud-fail" ] && { cat "$S/fixtures/cloud/print-refused.txt" >&2; exit 1; }
+  [ -e "$T/cloud-mode-fail" ] && { cat "$S/fixtures/cloud/mode-refused.txt" >&2; exit 1; }
   # This test script holds the queue lock from the session's start, so the pass's writes after it are refused.
   if [ -e "$T/lock-after-cloud" ]; then mkdir "\$DESK_QUEUE.lock"; echo $$ > "\$DESK_QUEUE.lock/pid"; fi
   cat "$S/fixtures/cloud/created.txt"; exit 0

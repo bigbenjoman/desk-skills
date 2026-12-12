@@ -705,11 +705,21 @@ async function main(cmd, args) {
     const id = ownEnvId(E);
     const envArgs = id ? ['--environment', id] : [];
     console.log(`starting claude --cloud as ${who}${id ? ` in environment ${id}` : ''}`);
-    if (process.stdin.isTTY) return spawnSync('claude', ['--cloud', prompt, '--name', name, ...envArgs], { stdio: 'inherit', env }).status ?? 1;
-    const got = W.startCloud(prompt, { env, name, environment: id });
+    // In Auto unless config §3b "Cloud sessions start in Auto" is off, as a ticket's session starts.
+    const mode = W.cloudStartMode((() => { try { return E.configValue('cloud-auto-mode'); } catch { return null; } })());
+    const modeArgs = mode ? ['--permission-mode', mode] : [];
+    const refusedHint = `this Claude Code will not start a cloud session with --permission-mode ${mode}: update it (claude update), then run this again`;
+    if (process.stdin.isTTY) {
+      // Its output goes to the terminal, unread here, so a failed start names the one refusal that has a fix.
+      const status = spawnSync('claude', ['--cloud', prompt, '--name', name, ...envArgs, ...modeArgs], { stdio: 'inherit', env }).status ?? 1;
+      if (status && mode) console.log(`the start did not finish. If it refused ${modeArgs.join(' ')}, ${refusedHint}`);
+      return status;
+    }
+    const got = W.startCloud(prompt, { env, name, mode, environment: id });
     if (got.error) {
       console.log(`the start did not finish: ${got.error}`);
-      console.log(`run it in your own terminal and answer what it asks:\n  ${configDir ? `CLAUDE_CONFIG_DIR=${q(configDir)} ` : ''}claude --cloud ${q(prompt)}${id ? ` --environment ${q(id)}` : ''}`);
+      if (got.modeRefused) { console.log(refusedHint); return 1; }
+      console.log(`run it in your own terminal and answer what it asks:\n  ${configDir ? `CLAUDE_CONFIG_DIR=${q(configDir)} ` : ''}claude --cloud ${q(prompt)}${id ? ` --environment ${q(id)}` : ''}${modeArgs.map((a) => ` ${a}`).join('')}`);
       return 1;
     }
     console.log(`started: ${got.url}`);
@@ -787,7 +797,6 @@ export async function cloudRoundTrip({ ctx, label, branch, file, minutes, prompt
   const base = (() => { try { return E.configValue('default-branch'); } catch { return null; } })() ?? 'main';
   const got = W.startCloud(prompt(base, ghRepo), { env, name: `${ghRepo.split('/').pop()}-desk-cloud-${label}`, mode: W.CLOUD_AUTO_MODE, flags, environment: ownEnvId(E) });
   if (got.error) return { error: `the ${label} session did not start${got.environmentRefused ? `: claude --cloud refused --environment ${ownEnvId(E)}, so the pass will keep every ticket on this computer` : ''}: ${got.error}`, url: null, started: null };
-  if (got.modeRefused) log(`NOTE permission-mode: claude --cloud refused --permission-mode ${W.CLOUD_AUTO_MODE}, so the session started without it: ${MODE_DROPDOWN}`);
   log(`${label} session ${got.url}, as ${who}; waiting up to ${minutes} min for ${branch}`);
   const git = (...a) => spawnSync('git', a, { cwd: root, encoding: 'utf8' });
   const until = Date.now() + minutes * 60_000;
