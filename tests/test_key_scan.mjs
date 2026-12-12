@@ -233,6 +233,10 @@ t('DS-1528 AC1 a passphrase-protected PKCS8 key cut short gives nothing',
   keyPrefixesIn(pemOf(RSA, 'pkcs8', locked).split('\n').toSpliced(6, 5).join('\n')), []);
 t('DS-1528 AC1 encrypted headers over a placeholder give nothing',
   keyPrefixesIn(pem(`Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,${'0123456789ABCDEF'.repeat(2)}\n\nCI_PLACEHOLDER`)), []);
+t('DS-1528 AC1 encrypted headers over lines of filler, or an encrypted PKCS8 body with no algorithm and ciphertext in it, give nothing',
+  [pem(`Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,${'0'.repeat(32)}\n\n${'A'.repeat(64)}\n${'A'.repeat(64)}`),
+    ...[Buffer.concat([Buffer.from([0x30, 0x40]), Buffer.alloc(64)]).toString('base64'), 'MASKED_FOR_SECURITY'].map((b) => pem(b).replaceAll('RSA PRIVATE', 'ENCRYPTED PRIVATE'))].map(keyPrefixesIn),
+  [[], [], []]);
 const ssh = opensshPem();
 t('DS-1528 AC1 an OpenSSH key, which node does not parse, gives private key whole and nothing cut short',
   [keyPrefixesIn(ssh), keyPrefixesIn(ssh.replace(/\n/g, '\\n')), keyPrefixesIn([...ssh.split('\n').slice(0, 4), ssh.split('\n').at(-1)].join('\n'))],
@@ -263,7 +267,6 @@ const verdict = (text, { root, repo = null, began } = {}) => {
   return row.session !== key ? 'no row' : row.unchecked ? 'unchecked' : row.committed;
 };
 const call = (name, input, text, id = 'u') => toolUse(id, name, input) + resultOf(id, text);
-const swapCase = (s) => s.replace(/[A-Za-z]/g, (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()));
 
 // DS-1431 AC3: a key read from a file tracked in git at that content is committed in the repo, not leaked.
 const repo = join(state, 'repo');
@@ -313,7 +316,7 @@ const shapes = [
   ['a line number and a space', bodyLines.map((l, i) => `${String(i + 2).padStart(6)} ${l}`).join('\n')],
 ];
 for (const [name, b] of shapes) t(`DS-1431 AC2 a PEM body printed as ${name} gives private key`, keyPrefixesIn(pem(b)), ['private key']);
-// DS-1528 review: a diff whose BEGIN and END lines are unchanged context, and whose body swaps a `-`
+// A diff whose BEGIN and END lines are unchanged context, and whose body swaps a `-`
 // placeholder for a whole key's `+` lines (or the other way round), still names the key.
 const swapDiff = (p, from, to) => {
   const ls = p.trim().split('\n');
@@ -325,7 +328,7 @@ for (const [name, p] of [['Ed25519', pemOf(edKey(), 'pkcs8')], ['RSA', pemOf(rsa
   t(`DS-1528 a diff adding a whole ${name} key in place of a placeholder gives private key`, keyPrefixesIn(swapDiff(p, '-', '+')), ['private key']);
   t(`DS-1528 a diff removing a whole ${name} key for a placeholder gives private key`, keyPrefixesIn(swapDiff(p, '+', '-')), ['private key']);
 }
-// DS-1528 review: the same swap printed by a Read of the .patch, `cat -n`, `grep -n` or a log still names it.
+// The same swap printed by a Read of the .patch, `cat -n`, `grep -n` or a log still names it.
 const printings = [
   ['Read line numbers', (l, i) => `${String(i + 1).padStart(6)}→${l}`],
   ['cat -n', (l, i) => `${String(i + 1).padStart(6)}\t${l}`],
@@ -361,7 +364,7 @@ for (const [name, f] of printings) {
       keyPrefixesIn(swapDiff(swapKey, from, to).split('\n').map(f).join('\n')), ['private key']);
   }
 }
-// DS-1528 diagnosis: no list of printings is whole, so what is before a line must not matter. Every kind of
+// No list of printings is whole, so what is before a line must not matter. Every kind of
 // key, swapped either way, is named after 60 prefixes of any characters, each ending in one base64 has not;
 // the same body with a line missing, or with none of the key, never is. Seeded, so a failure repeats.
 {
@@ -386,7 +389,7 @@ t('DS-1528 a diff whose first body line is unchanged names the key that replaces
   const old = Array(3).fill(`-${'Ab1/'.repeat(18).slice(0, ls[1].length)}`);
   return keyPrefixesIn([ls[0], ls[1], ...old, ...ls.slice(2, -1).map((l) => `+${l}`), ls.at(-1)].map((l) => `x.patch-${l}`).join('\n'));
 }), [['private key'], ['private key']]);
-// DS-1528 review: a passphrase-encrypted PKCS#1 or SEC1 key swapped in for a multi-line placeholder.
+// A passphrase-encrypted PKCS#1 or SEC1 key swapped in for a multi-line placeholder.
 const swapLocked = (p) => {
   const ls = p.trim().split('\n');
   return [` ${ls[0]}`, '-CI_PLACEHOLDER', '-CI_PLACEHOLDER_TWO', ...ls.slice(1, -1).map((l) => `+${l}`), ` ${ls.at(-1)}`].join('\n');
@@ -672,6 +675,8 @@ t('DS-1589 AC2 a session that read tests/test_env_secrets.mjs raises no ask',
   t('DS-1191 and its ask says so', [asks.at(-1)?.includes('It is committed in the repo, not leaked to the worker'), asks.at(-1)?.includes('`, a key committed in the repo ("')], [true, true]);
   t('DS-1589 a placeholder PEM body printed beside a committed key leaves it committed, filler alone or after a real-looking start',
     [pem('A'.repeat(256)), pem(`MIIEvQIBADANBgkqhkiG9w0BAQEFAASC${'A'.repeat(200)}`)].map((p) => bash('grep -rn KEY tests; cat k.pem', `${grepped}\n${p}`)), [true, true]);
+  t('DS-1528 a PEM body that decodes to no key, or a service account type with no key, printed beside a committed key leaves it committed',
+    [pem([shapedBody, shapedBody].join('\n')), '{"type": "service_account", "private_key": "abc"}'].map((p) => bash('grep -rn KEY tests; cat x', `${grepped}\n${p}`)), [true, true]);
   t('DS-1191 a grep of the BEGIN line alone, with no END line after it, is judged by the key under it, not by what was printed next',
     bash('grep -A3 BEGIN k.pem; ls', `${pem(bigBody).split('\n-----END')[0]}\n--\nSomeOther1IdentifierPrintedByTheNextCommand\n`), true);
   writeFileSync(join(wt, 'tests', 'a.mjs'), `const KEY = '${FIXTURE}';\n// moved\n${source(bigBody)}`);
