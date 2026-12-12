@@ -448,7 +448,6 @@ import {
   recordFindings,
 } from './findings.mjs';
 import {
-  RERUN_COOLDOWN_S,
   acceptedFix,
   awaitsAcceptance,
   baseSpells,
@@ -1058,6 +1057,7 @@ import {
   decideUndraft,
   uploadPush,
 } from './pass/undraft.mjs';
+import * as LEFT from './pass/unfinished.mjs';
 import {
   baselineFormulaLine,
   modeHolds,
@@ -1317,6 +1317,7 @@ import {
   lockQueue,
   lockRunsByRepo,
   lockWaiters,
+  lockWaitingWorkers,
   processAges,
   processCwds,
   processList,
@@ -2764,6 +2765,7 @@ const READ_CHECKOUT = join(STATE, 'live-read-checkout');
 // §4 Check builds (check-build.mjs) run from READ_CHECKOUT too, each PR's head checked out for its
 // build under TREE_DIR/<n>, kept while the PR is open in the queue.
 const BUILD_DIR = join(STATE, 'check-builds');
+const BUILDS_SEEN = LEFT.buildsSeen(BUILD_DIR, Date.parse(PASS_AT));
 const TREE_DIR = join(STATE, 'check-trees');
 // §0 Default branch, never DEFAULT_BRANCH, which a named batch sets to its base: workers' PRs merge
 // into a batch base unreviewed as one change, so its scripts are not the merged code a read may run.
@@ -5690,9 +5692,10 @@ if (process.env.AUTOPILOT_LOCK_QUEUE !== 'off') (() => {
 // §4 Suite weight is light, of the light lock's queue too, which its suites take; each pool is read
 // against its own hold point, its current slots (the floor plus the runs admission let in above it,
 // leases.mjs slotPools) x test-lock-queue-factor (machine profile; 2 without one), and the tighter of
-// the two binds. At or over a hold point, each repo with a run holding or waiting on that lock (this
+// the two binds. What counts is workers, each once however many of its runs wait, since a worker's next
+// runs wait behind its own. At or over a hold point, each repo with a run holding or waiting on that lock (this
 // one always counted) gets an equal share of the hold point, and this repo starts at most its share
-// less its own runs; below it, at most the hold point less the runs waiting. A run is a repo's when it works in that repo's main checkout or
+// less its own workers; below it, at most the hold point less the workers waiting. A run is a repo's when it works in that repo's main checkout or
 // worktrees directory (configured repos; the rest count as one, `other`). The gate covers new local
 // workers and resumes into a stage that runs suites, since each would only join the queue; every other
 // resume goes ahead. AUTOPILOT_LOCK_QUEUE=off skips the read, as the test runner does: its passes must
@@ -5713,11 +5716,11 @@ const LOCK_QUEUE = process.env.AUTOPILOT_LOCK_QUEUE === 'off' ? null : (() => {
   const self = slug ? names.shift() : 'this repo';
   // This repo first, so a run in its checkout is its own even where another repo's row names the same
   // directory.
-  const repos = [{ name: self, dirs: [MAIN, WORKTREES] }];
+  const repos = [{ name: self, dirs: [MAIN, WORKTREES], worktrees: WORKTREES }];
   others.forEach((s, i) => {
     try {
       const d = E.repoDirs(s);
-      if (d.root) repos.push({ name: names[i], dirs: [d.root, d.worktrees] });
+      if (d.root) repos.push({ name: names[i], dirs: [d.root, d.worktrees], worktrees: d.worktrees });
     } catch { /* unreadable: its runs count under `other` */ }
   });
   // The pools unread: each at its floor.
@@ -5735,7 +5738,8 @@ const LOCK_QUEUE = process.env.AUTOPILOT_LOCK_QUEUE === 'off' ? null : (() => {
     const held = lockHolderRuns({ procs: processList(), holders, cwds: processCwds(), ages: processAges(), stamps: lockHolderStamps(E.lockDir(), { locks }), locks })
       .map((r) => { const repo = repoOf(r.cwd); return { ...r, repo, expectedS: usual(repo, r.args) }; });
     return lockQueue({
-      waiting: lockWaiters({ procs: processList(), holders, locks }),
+      waiting: lockWaitingWorkers(repos, { procs: processList(), holders, cwds: processCwds(), locks }),
+      runs: lockWaiters({ procs: processList(), holders, locks }),
       held,
       counts: lockRunsByRepo(repos, { procs: processList(), holders, cwds: processCwds(), held, locks }),
       self, slots, factor, lock: locks,
@@ -8622,15 +8626,8 @@ const EVIDENCE_DIR = join(STATE, 'evidence-runs');
 // A run's status for evidence.mjs evidenceRecord, or null when gh cannot read it.
 const viewRun = (id) => { try { return clearsRead.run(id); } catch { return null; } };
 const driverLines = (f) => { try { return readFileSync(join(DRIVER_DIR, f), 'utf8').split('\n'); } catch { return []; } };
-// The driver's rerun record for PR n at head, as undraftCall and fixCall read it: the reruns tried per
-// check and those GitHub accepted, the runs the pass cancelled for a check stuck pending, and whether the
-// last rerun has had its cooldown.
-const driverReruns = (n, head) => ({
-  reruns: (name) => driverLines(`reruns-${n}-${head}`).filter((l) => l === name).length,
-  rerunsOk: (name) => driverLines(`reruns-ok-${n}-${head}`).filter((l) => l === name).length,
-  cancels: (name) => driverLines(`cancels-${n}-${head}`).filter((l) => l === name).length,
-  cooledDown: Date.now() / 1000 - (Number(driverLines(`cooldown-${n}`)[0]) || 0) >= RERUN_COOLDOWN_S,
-});
+const RERUNS = LEFT.rerunRecords(driverLines);
+const driverReruns = RERUNS.of;
 // The files PR n changes at head (renames by both names), or null unread: read once per pass, and taken
 // from the merge driver's pr-files.json where it read them at this head (gate.mjs prFilesAt).
 const prFiles = (n, head) => cached(`pr-files:${n}:${head}`, () => {
@@ -10760,8 +10757,9 @@ if (!DRY) {
       // Read from the queue as the pass ends: the fix tries step queues a try after `eligible` is chosen.
       // One in a blocker cycle counts too, as desk-q shows its wait.
       archive: Object.values(qEnd.tickets).filter((t) => t.state === 'triaged' && (t.open_questions ?? 0) === 0 && !heldBack.some((r) => r.key === t.key) && archiveHeld(t)).map((t) => t.key), order: Object.keys(fresh.tickets) }),
-    // The suite-bound tickets the test-lock queue held, which held_by counts under slots.
-    ...(lockQueueHeld.length ? { test_lock: [...lockQueueHeld] } : {}),
+    // The suite-bound tickets the test-lock queue held, which held_by counts under slots, and whether a run
+    // was waiting on it, not only this pass's own suite starts ahead.
+    ...(lockQueueHeld.length ? { test_lock: [...lockQueueHeld], test_lock_waiting: LOCK_HELD?.stall !== false } : {}),
     // The work this pass left to the next one, past its soft deadline (pass/soft-deadline.mjs).
     ...(SOFT.deferred.length ? { deferred: [...SOFT.deferred] } : {}),
     priority: Object.fromEntries(priorityKeys.map((k) => [k, priorityHeld[k]])),
@@ -10873,5 +10871,7 @@ if (late.length) {
 process.exitCode = verdict(late.length && status !== 'idle' ? 'show_person' : status, lines.join('\n'), {
   waiting, parked, ...verdictPushes(push), release_due: releaseDue.filter((t) => !releasedNow.includes(t)).map((t) => t.key), stuck: stuck.map((t) => t.key),
   on_park: onPark.map((t) => t.key),
+  ...LEFT.leftOver({ left: [SOFT.deferred.length, report.failed.length, gatePending, followPending, previewDbPending, RERUNS.cooling()], said: [...lines.filter((_, i) => i !== tableAt), ...waiting],
+    retries: reconcileFailed.values(), tickets: () => queue().tickets, builds: BUILDS_SEEN, slug: REPO_SLUG, state: STATE }),
 });
 try { cycleReport?.delivered(); } catch { /* unrecorded: the claim lapses and the cycle is reported again */ }
