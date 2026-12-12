@@ -233,7 +233,6 @@ import {
 import {
   loginKey,
   loginOf,
-  readRegistry,
   workerLoginDir,
 } from './claude-logins.mjs';
 import {
@@ -331,7 +330,7 @@ import {
   secretsIn,
   ticketShown,
 } from './codex-publish.mjs';
-import { withCodexSessions } from './codex-worker.mjs';
+import { readWorkers } from './codex-worker.mjs';
 import {
   ALIAS,
   parseFixChecks,
@@ -374,6 +373,7 @@ import {
 import {
   auditOutcome,
   logBreaks,
+  passWorkers,
 } from './desk-q-audit.mjs';
 import {
   MERGED_WINDOW,
@@ -1721,7 +1721,7 @@ const markFailed = (key, why, { sets = [], tail = '', subtype = null } = {}) => 
 // The session registry, read once a pass for every phase's snapshot (pass/shared.mjs registryView): a
 // failed read is unread, never empty, and leaves `live` null. It covers every Claude
 // login (claude-logins.mjs), and one login's failed read fails it.
-const REGISTRY = registryView(withCodexSessions(readRegistry()));
+const REGISTRY = registryView(readWorkers());
 const { read: registryOk, sessions: live } = REGISTRY;
 const withUnstarted = (queues) => markUnstarted(queues, () => REGISTRY.liveSids);
 
@@ -10777,7 +10777,7 @@ if (!DRY) {
   try { batch = E.batchName(); } catch { /* the standing batch */ }
   const line = {
     at: PASS_AT, repo: SLUG, batch, by: PASS_BY,
-    running: runningEnd.length, concurrency, eligible: eligible.length,
+    running: runningEnd.length, workers: passWorkers(qEnd, STATE, () => registryView(readWorkers()).liveSids), concurrency, eligible: eligible.length,
     held: heldCounts({ collision: heldBack.length, unspawned: unspawned - priorityKeys.length, why: holdWhy, priority: priorityKeys.length }),
     // Per ticket, and the cap the pass ran under, which desk-q audit checks the screens against.
     held_by: heldBy({ collisions: heldBack.map((r) => r.key), unspawned: unspawnedKeys, why: holdWhy, held: !!held, priority: priorityKeys,
