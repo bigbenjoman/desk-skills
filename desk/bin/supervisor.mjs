@@ -94,7 +94,8 @@
 // pass reads those PRs' status from it rather than one `gh pr view` each.
 // After intake, each tick runs repo-templates.mjs check, which at most hourly records in the standing
 // batch's templates.json which of the repo's committed copies of desk's templates are behind them.
-// After every batch, each tick refreshes the machine-wide Levers page (levers-refresh.mjs).
+// After every batch, each tick refreshes the machine-wide Levers page (levers-refresh.mjs), and the first
+// of a UTC day records each subscription's quota use (quota-snapshot.mjs).
 // After intake, a tick not pinned to one batch runs the hourly promises check (promiseCheck): a needs-you
 // item and a serious desk finding for each promised flow whose evidence stopped, cleared once it is back.
 // Before its batches, each tick checks the WSL page-cache reclaim's gap and runs one when it is due
@@ -781,6 +782,8 @@ function intervalRound(named) {
   // still to come.
   if (!named && ran) promiseCheck(batches[0].state, start);
   leversRefresh(batches[0].state);
+  // After the passes: an idle login's probe can take seconds, and no pass waits on the snapshot.
+  quotaSnapshot(batches[0].state);
   try { stalledRepos(batches[0].state); } catch (e) {
     try { logTo(batches[0].state)([`== ${stamp()} stalled repos: the check failed and the next tick tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
   }
@@ -982,18 +985,21 @@ function promiseCheck(standing, start) {
   try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} promises check:`, ...lines]); } catch { /* nowhere to say it */ }
 }
 
-// The daily spend drift check (spend-check.mjs run): it reads each provider at most once a UTC day, so a
-// tick after the day's checks have run reads nothing. What it recorded, and a failure, are logged.
-const SPEND_CHECK_MS = 3 * 60 * 1000;
-function spendCheck(standing) {
-  const script = join(HERE, 'spend-check.mjs');
+// One of desk's once-a-UTC-day scripts (`<file> run`), which keeps its own record of the day, so a tick
+// after the day's run does nothing. What it recorded, and a failure, are logged under `name`.
+function dailyRun(standing, name, file, timeout) {
+  const script = join(HERE, file);
   if (!existsSync(script)) return;
-  const r = spawnSync(process.execPath, [script, 'run'], { encoding: 'utf8', env: process.env, timeout: SPEND_CHECK_MS, killSignal: 'SIGKILL' });
-  const lines = r.status === 0 ? String(r.stdout ?? '').trim().split('\n').filter((l) => l && !l.startsWith('spend check: another'))
+  const r = spawnSync(process.execPath, [script, 'run'], { encoding: 'utf8', env: process.env, timeout, killSignal: 'SIGKILL' });
+  const lines = r.status === 0 ? String(r.stdout ?? '').trim().split('\n').filter((l) => l && !l.startsWith(`${name}: another`))
     : [`failed: ${String(r.stderr || r.error?.message || `exit ${r.status ?? r.signal}`).trim().split('\n')[0]}`];
   if (!lines.length) return;
-  try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} spend check:`, ...lines]); } catch { /* nowhere to say it */ }
+  try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} ${name}:`, ...lines]); } catch { /* nowhere to say it */ }
 }
+// The spend drift check: it reads each provider at most once a day.
+const spendCheck = (standing) => dailyRun(standing, 'spend check', 'spend-check.mjs', 3 * 60 * 1000);
+// Each subscription's quota row for the day. A run cut off at its limit leaves the rest to the next tick.
+const quotaSnapshot = (standing) => dailyRun(standing, 'quota snapshot', 'quota-snapshot.mjs', 5 * 60 * 1000);
 
 // The WSL page-cache reclaim on the gap (vmmem-reclaim.mjs reclaimTick), every tick, idle batches
 // included, so it never depends on a session's `desk-env mem watch`. Off the machine profile's
