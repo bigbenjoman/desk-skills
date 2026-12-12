@@ -703,4 +703,36 @@ check "DS-493 AC1 it is kept with the renames it was sent for, and before any un
 check "DS-493 AC2 a child naming none of them is left alone" \
   '[ "$(field M-2 fix)" = null ] && [ "$(field M-2 fix_tries)" = null ] && grep -q "^pr ready 762 --repo acme/widgets" "$T/gh-calls"'
 
+# ---- DS-1515: a ticket's own open PR in conflict or red gets its fix try whatever its queue state or pr
+# field. S-1 sits triaged at Stage 8 with no PR recorded (DS-1429), S-2 done with none (DS-1580); S-3 is
+# fresh, so the PR naming it is not its work yet. The memory gate holds every spawn, as something held
+# DS-1429's for hours, so each ticket stays where the pass left it. The fake gh lists the open PRs from
+# $T/fx/list.json.
+cat > "$T/stub/gh" <<EOF
+#!$NODE
+const fs = require('fs');
+const a = process.argv.slice(2);
+fs.appendFileSync('$T/gh-calls', a.join(' ') + '\n');
+const read = (f, none) => { try { process.stdout.write(fs.readFileSync('$T/fx/' + f, 'utf8')); } catch { if (none) console.log(none); else process.exit(1); } };
+if (a[0] === 'pr' && a[1] === 'view') read(a[2] + '.json');
+else if (a[0] === 'pr' && a[1] === 'list' && a.includes('open')) read('list.json', '[]');
+else if (a[0] === 'pr' && a[1] === 'list') console.log('[]');
+else process.exit(1);
+EOF
+export DESK_CONFIG="$T/config-f.md" DESK_QUEUE="$T/queue-s.json" DESK_AUTOPILOT_STATE="$T/state-s"
+mkdir -p "$T/state-s/logs"
+q init s; q set-batch concurrency=5
+q add S-1; q set S-1 state=triaged lane=A branch=fix/S-1 stage=8/9
+q add S-2; q set S-2 state=done lane=A branch=fix/S-2 stage=9/9
+q add S-3; q set S-3 state=triaged lane=A branch=fix/S-3
+fx 781 "$H1" CONFLICTING tests:SUCCESS; fx 782 "$H1" MERGEABLE tests:SUCCESS Lint:FAILURE:981; fx 783 "$H1" CONFLICTING tests:SUCCESS
+node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify([781, 782, 783].map((n, i) => ({ number: n, title: `fix: S-${i + 1}`, headRefName: `fix/S-${i + 1}`, baseRefName: "main", isCrossRepository: false }))))' "$T/fx/list.json"
+: > "$T/spawns"; out=$(AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
+check "DS-1515 AC1 a triaged ticket with no PR recorded has its DIRTY PR recorded and a conflict fix try" \
+  '[ "$(field S-1 result.pr)" = 781 ] && [ "$(field S-1 state)" = "\"triaged\"" ] && [ "$(field S-1 fix.kind)" = "\"conflict\"" ] && echo "$out" | grep -qF "S-1'"'"'s own PR #781 is in conflict with its base, and the ticket was triaged at Stage 8: recorded it done on #781"'
+check "DS-1515 AC1 a done ticket with no PR recorded has its red PR recorded and a fix try, within one pass" \
+  '[ "$(field S-2 result.pr)" = 782 ] && [ "$(field S-2 state)" = "\"triaged\"" ] && [ "$(field S-2 fix.what | jq -r . | grep -c Lint)" = 1 ]'
+check "DS-1515 a fresh ticket's PR is left as it is" '[ "$(field S-3 result)" = null ] && [ "$(field S-3 state)" = "\"triaged\"" ] && [ "$(field S-3 fix)" = null ]'
+check "DS-1515 AC2 each PR read keeps when it went red" '[ "$(field S-1 pr_status.red_since)" != null ] && [ "$(field S-2 pr_status.red_since)" != null ]'
+
 echo "pass: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]
