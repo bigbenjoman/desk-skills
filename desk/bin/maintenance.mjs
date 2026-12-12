@@ -23,6 +23,7 @@
 // seconds), DESK_SOURCE_CHECKOUT (the desk-skills checkout), DESK_REBOOT_CHECK_CMD and DESK_RESTART_CMD
 // (each run with sh -c).
 import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { cutText } from './cut-text.mjs';
 import { spawnSync } from 'node:child_process';
 import { uptime } from 'node:os';
 import { join } from 'node:path';
@@ -290,7 +291,7 @@ export function releaseCheck(dir, sha) {
     : run('gh', ['api', `repos/{owner}/{repo}/commits/${sha}/check-runs?check_name=${RELEASE_CHECK}`, '--jq', jq], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
   const word = lastLine(r.stdout).trim().toLowerCase();
   if (!r.ok || !word) return { error: said(r) };
-  if (!CHECK_WORD.test(word)) return { error: `not a check conclusion: ${word.slice(0, 120)}` };
+  if (!CHECK_WORD.test(word)) return { error: `not a check conclusion: ${cutText(word, 120)}` };
   if (word === 'success') return { state: 'success', word };
   if (['pending', 'queued', 'in_progress', 'waiting', 'requested', 'cancelled'].includes(word)) return { state: 'pending', word };
   return { state: 'failure', word };
@@ -355,7 +356,7 @@ export function macosCheck(dir, sha, { runs, seen, near = null }) {
       const r = run('gh', ['run', 'view', id, '--json', 'jobs', '--jq', jq], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
       const word = lastLine(r.stdout).trim();
       if (!r.ok || !word) return { error: `the jobs of macOS run ${id} could not be read (${said(r)})` };
-      if (!MACOS_WORD.test(word)) { delete seen[id]; return { error: `the jobs of macOS run ${id} could not be read (gh printed ${word.slice(0, 120)}, not a commit)` }; }
+      if (!MACOS_WORD.test(word)) { delete seen[id]; return { error: `the jobs of macOS run ${id} could not be read (gh printed ${cutText(word, 120)}, not a commit)` }; }
       if (word === 'pending') { delete seen[id]; (runs.pending ??= new Set()).add(id); continue; }
       seen[id] = { stamp: runStamp(x), pass: word === 'skipped' ? false : word === 'head' ? x.headSha : word };
     }
@@ -415,7 +416,7 @@ function macosFault(dir, line, faults) {
       const v = run('gh', ['run', 'view', id, '--json', 'jobs', '--jq', jq], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
       const jobs = parsed(v.stdout);
       if (v.ok && v.stdout === 'pending') { delete faults[id]; continue; }
-      if (!v.ok || !Array.isArray(jobs) || !jobs.every((j) => typeof j?.name === 'string')) { delete faults[id]; return { error: `the jobs of macOS run ${id} could not be read (${v.ok ? `gh printed ${lastLine(v.stdout).slice(0, 120) || 'nothing'}, not its jobs` : said(v)})` }; }
+      if (!v.ok || !Array.isArray(jobs) || !jobs.every((j) => typeof j?.name === 'string')) { delete faults[id]; return { error: `the jobs of macOS run ${id} could not be read (${v.ok ? `gh printed ${cutText(lastLine(v.stdout), 120) || 'nothing'}, not its jobs` : said(v)})` }; }
       const shards = macosShardFaults(jobs);
       faults[id] = { stamp: runStamp(x), fault: shards.length || jobs.some((j) => j.conclusion === 'success') ? { sha: testedSha(jobs) ?? x.headSha, shards } : null };
     }

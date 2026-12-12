@@ -230,7 +230,7 @@ export function setupMedians(states) {
 export function setupMediansText(slug, m) {
   if (!m.new) return `${slug}: no new worktree setups recorded${m.kept ? ` (${m.kept} kept)` : ''}`;
   const rows = Object.entries(m.steps).map(([k, s]) => `  ${k.padEnd(10)} median ${String(s.median).padStart(5)}s  max ${String(s.max).padStart(5)}s  n=${s.n}`);
-  return [`${slug}: ${m.new} new worktree setups, ${m.from.slice(0, 10)} to ${m.to.slice(0, 10)}, median total ${m.total}s${m.kept ? ` (${m.kept} kept, not counted)` : ''}`, ...rows].join('\n');
+  return [`${slug}: ${m.new} new worktree setups, ${m.from.slice(0, 10)} to ${m.to.slice(0, 10)}, median total ${m.total}s${m.kept ? ` (${m.kept} kept, not counted)` : ''}`, ...rows].join('\n'); // cut-ok: a date
 }
 
 const isMain = (() => {

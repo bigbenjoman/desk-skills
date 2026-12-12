@@ -130,7 +130,7 @@ async function prodCli(rest) {
   if (dash < 0 || dash === rest.length - 1) throw new LeaseUsageError('prod takes the command to run after --');
   const cmd = rest.slice(dash + 1);
   let pos, opt;
-  try { ({ positionals: pos, values: opt } = parseArgs({ args: rest.slice(0, dash), options: { ...OPTIONS, approved: { type: 'boolean' } }, allowPositionals: true, strict: true })); }
+  try { ({ positionals: pos, values: opt } = parseArgs({ args: rest.slice(0, dash), options: { ...OPTIONS, approved: { type: 'boolean' } }, allowPositionals: true, strict: true })); } // cut-ok: a list of arguments
   catch (e) { throw new LeaseUsageError(e.message); }
   if (pos.length !== 1) throw new LeaseUsageError('prod takes one production class');
   for (const f of ['repo', 'by']) if (!opt[f]) throw new LeaseUsageError(`prod needs --${f}`);

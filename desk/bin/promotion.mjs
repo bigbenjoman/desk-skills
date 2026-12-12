@@ -94,7 +94,7 @@ export function renderStagingPage({ slug, ref, range, prs, loose = [], staging }
   const nothing = prs.filter((p) => !p.unread && !p.steps.length);
   const unread = prs.filter((p) => p.unread);
   const lines = [`# Staging check: ${slug}`, '',
-    `${prs.length} PR(s)${loose.length ? ` and ${loose.length} commit(s) with no PR` : ''} merged since \`${ref}\`, \`${range.from.slice(0, 7)}..${range.to.slice(0, 7)}\`. ` +
+    `${prs.length} PR(s)${loose.length ? ` and ${loose.length} commit(s) with no PR` : ''} merged since \`${ref}\`, \`${range.from.slice(0, 7)}..${range.to.slice(0, 7)}\`. ` + // cut-ok: a sha
     `Check them on ${where ? where.map((s) => `\`${s}\``).join(', ') : 'staging (config §4 "Staging" is unset)'}.`, ''];
   if (look.length) {
     lines.push('## To look at', '');
@@ -186,7 +186,7 @@ export function promotionQuestion({ slug, p, dir, name }) {
   const page = join(dir, `${name}-${slug}-staging.md`);
   mkdirSync(dir, { recursive: true });
   writeFileSync(page, p.page);
-  const range = `${p.range.from.slice(0, 12)}..${p.range.to.slice(0, 12)}`;
+  const range = `${p.range.from.slice(0, 12)}..${p.range.to.slice(0, 12)}`; // cut-ok: a sha
   return { key: `promotion:${slug}:${p.range.to}`, range, page, count: p.prs.length + p.loose.length };
 }
 
