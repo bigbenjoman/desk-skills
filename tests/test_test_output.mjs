@@ -81,6 +81,11 @@ t('a long failure is cut to what fits', cut.shown.length <= SHOWN_MAX, true);
 t('AC2 with every failed test still named', Array.from({ length: 400 }, (_, i) => cut.shown.includes(`FAIL check ${i}: no (want yes)`)).every(Boolean), true);
 t('and the line the rest starts at', /read the full log from line \d+$/.test(cut.shown), true);
 t('what was cut counts as lost', cut.lost > 0 && cut.checked, true);
+t('each line is shown once, in its place', new Set(cut.shown.split('\n')).size === cut.shown.split('\n').length && cut.shown.startsWith('== big\nFAIL check 0: no (want yes)\ndetail '), true);
+// The long line does not fit, so it and the three after it are lost: one that is part of a line shown, a
+// second copy of one shown, and the summary.
+const masked = treat({ treatment: 'compact', exit: 1, output: ['', '== big', 'FAIL a: 1 (want 2)', '    at count (w.mjs:4:90) in a', '    same detail', 'x'.repeat(30_000), '    at count (w.mjs:4:9', '    same detail', '', 'FAILURES above (3 checks passed)', ''].join('\n') });
+t('a lost line is not found inside another, nor in an earlier copy of it', `${masked.lost} ${masked.shown.includes('same detail')}`, '4 true');
 const long = treat({ treatment: 'compact', output: `\n== big\nFAIL the first: ${'x'.repeat(40_000)} (want y)\nFAIL the second: 1 (want 2)\n\nFAILURES above (3 checks passed)\n`, exit: 1 });
 t('AC2 one line too long to show hides no other failure', long.shown.includes('FAIL the first: xxx') && long.shown.includes('(cut: line 3 of the full log)') && long.shown.includes('FAIL the second: 1 (want 2)') && long.shown.length <= SHOWN_MAX, true);
 
@@ -166,9 +171,13 @@ t('recorded with why', records().at(-1).left_alone, 'the command is piped, or re
 // Each would run a second command, or write a file, that the arm's own rules never saw.
 const smuggled = ["bash tests/run.sh # it's the suite\ngit log", 'bash tests/run.sh # x\\\ngit log', 'bash tests/run.sh a\\\\\ngit log', "bash tests/run.sh $'\\'' ; git log '", 'bash tests/run.sh\rgit log',
   'bash tests/run.sh $(git log)', 'bash tests/run.sh `git log`', 'bash tests/run.sh "$(git log)"', 'bash tests/run.sh <(git log)', 'bash tests/run.sh & git log', 'bash tests/run.sh &',
-  'bash tests/run.sh >&/tmp/x/out', 'bash tests/run.sh a>/tmp/x/out', 'bash tests/run.sh &>/tmp/x/out', 'bash tests/run.sh </tmp/x/in'];
+  'bash tests/run.sh >&/tmp/x/out', 'bash tests/run.sh a>/tmp/x/out', 'bash tests/run.sh &>/tmp/x/out', 'bash tests/run.sh </tmp/x/in',
+  // Quotes nested in an expansion, which shellParts misreads, and text that arithmetic evaluates.
+  `bash tests/run.sh "\${x:-"'"}"; git log "'"`, `bash tests/run.sh "\${x#'"'}" ; git log "\${x#'"'}"`, `bash tests/run.sh "\${x#'"'}" >/tmp/x/out "\${x#'"'}"`,
+  "bash tests/run.sh ${x:='a[$(git log)]'} $[x]", "bash tests/run.sh ${x:='a[$(git log)]'} ${y:x}", 'bash tests/run.sh "${ git log; }"', 'bash tests/run.sh $HOME', 'bash tests/run.sh {a,b}', 'bash tests/run.sh "a'];
 t('no command the arm\'s rules did not see is allowed through a suite\'s rule', smuggled.filter((x) => ask(x)).join(' / '), '');
 t('nor run by the wrapper', smuggled.filter((x) => run(x).status !== 126).join(' / '), '');
+t('words, patterns and simple quotes still are', ['bash tests/run.sh test_a.mjs 2>&1', 'npx vitest run src/**/*.test.ts --maxWorkers=2', `npx vitest -t 'adds $5 \\ "two"' "a 'b'"`].filter((x) => !ask(x)).join(' / '), '');
 t('a command the arm may not run is never allowed by the hook', ask('npx jest'), null);
 t('nor one it is denied', ask('bash tests/run.sh /secret/x'), null);
 t('a command rtk does not support is left alone', ask('bash tests/run.sh', { treatment: 'rtk' }), null);
