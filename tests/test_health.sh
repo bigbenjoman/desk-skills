@@ -223,7 +223,7 @@ printf 'p9201\ncbash\nfcwd\nn%s/repo\np9202\ncbash\nfcwd\nn%s/repo\n' "$T" "$T" 
 q add H-Q; q set H-Q state=triaged branch=fix/H-Q
 out=$(AUTOPILOT_LOCK_QUEUE=on DESK_LOCK_DIR="$T/locks-lq" node "$B/pass.mjs" 2>&1)
 check "DS-994 AC2 the suite's own deep queue still holds the ticket and names the stall" \
-  '[ "$(field H-Q state)" = triaged ] && grep -qE "test lock queue: 2 run\(s\) waiting on its 1 slot\(s\), at or over the hold at 1 x 2 = 2; runs by repo: [^ ,;]+ 2; this repo.s share ceil\(2 / 1\) = 2, 2 its own: holding new workers and resumes into Stage 4 \(H-Q\)" <<< "$out"'
+  '[ "$(field H-Q state)" = triaged ] && grep -qE "test lock queue: 2 worker\(s\) waiting on its 1 slot\(s\), at or over the hold at 1 x 2 = 2; workers by repo: [^ ,;]+ 2; this repo.s share ceil\(2 / 1\) = 2, 2 its own: holding new workers and resumes into Stage 4 \(H-Q\)" <<< "$out"'
 rm -f "$T/ps.out" "$T/lsof.out"
 q set H-Q state=done
 

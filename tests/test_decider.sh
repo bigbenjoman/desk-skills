@@ -91,7 +91,10 @@ printf '#!/bin/sh\nexit 1\n' | tee "$T/fakes/notify-send" > "$T/fakes/powershell
 chmod +x "$T/fakes/claude" "$T/fakes/osascript" "$T/fakes/gh" "$T/fakes/notify-send" "$T/fakes/powershell.exe"
 export PATH="$T/fakes:$PATH"
 
-tick(){ (cd "$T/repo" && node "$T/bin/supervisor.mjs" tick --foreground 2>&1); }
+# The fake pass's verdicts change here with nothing a real pass reads changing, so each tick drops the last
+# pass's record of an unchanged batch and runs its own (test_supervisor.sh covers that skip).
+tick(){ node -e 'const fs=require("fs"),f=process.argv[1];try{const s=JSON.parse(fs.readFileSync(f,"utf8"));if(s.unchanged){s.unchanged=null;fs.writeFileSync(f,JSON.stringify(s));}}catch{}' "$T/state/supervisor.json"
+  (cd "$T/repo" && node "$T/bin/supervisor.mjs" tick --foreground 2>&1); }
 LOG="$T/state/supervisor.log"
 # Sessions started since the last mark, from the supervisor's own log line: written before the tick
 # returns, where the detached fake's args file may not exist yet.
