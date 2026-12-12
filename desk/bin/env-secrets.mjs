@@ -217,12 +217,15 @@ const pemKeyBody = (text) => pemBodies(text).some(keyBody);
 // env file's stray line would not), `private key` for a PEM private key with key material (pemKeyBody) and `service account` for a
 // service account file whose private_key holds some. Never more of a key than its prefix, so the
 // answer can be shown and logged.
-const ACCOUNT_PEM = /\\?"private_key\\?"\s*:\s*\\?"-----BEGIN /g;
+// A service account's private_key (or private_key_id) field, its quotes escaped any number of times;
+// keyPrefixesIn and keyMaterialIn both read the field by it.
+const ACCOUNT_KEY = /private_key(?:_id)?\\*"\s*:\s*\\*"([^"]*)/g;
+const accountPem = (raw) => [...raw.matchAll(ACCOUNT_KEY)].some((m) => m[1].startsWith('-----BEGIN ') && pemKeyBody(raw.slice(m.index)));
 export function keyPrefixesIn(text) {
   const raw = String(text ?? '');
   const out = new Set();
   if (pemKeyBody(raw)) out.add('private key');
-  if (SERVICE_ACCOUNT.test(raw) && [...raw.matchAll(ACCOUNT_PEM)].some((m) => pemKeyBody(raw.slice(m.index)))) out.add('service account');
+  if (SERVICE_ACCOUNT.test(raw) && accountPem(raw)) out.add('service account');
   for (const w of words(raw)) {
     const p = keyWord(w, true);
     if (p) out.add(p);
@@ -243,7 +246,6 @@ function keyWordsIn(text) {
 // one. `vague` is those of `material` that only a body with none gave: nothing says which of them are a key.
 // Never shown, logged or kept.
 const GENERATED = /^(?=.*\d)(?=.*[a-z])(?=.*[A-Z])/;
-const ACCOUNT_KEY = /private_key(?:_id)?\\*"\s*:\s*\\*"([^"]*)/g;
 export function keyMaterialIn(text) {
   const raw = String(text ?? '').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
   const out = new Set(keyWordsIn(raw).map((w) => /^(?:https:\/\/)?[^\\:@]*/.exec(w)[0].replace(/[^A-Za-z0-9_=-]+$/, '')));
