@@ -256,7 +256,6 @@ import {
   otherRunningBatches,
   queuedCopies,
   repoBatchKeys,
-  sweepSkip,
 } from './batches.mjs';
 import { dueTick } from './borrow.mjs';
 import { saveAnswer } from './briefing.mjs';
@@ -395,6 +394,11 @@ import {
   override,
   readDecisions,
 } from './digest.mjs';
+import {
+  batchSkip,
+  lightLoopRuns,
+  sweptRecords,
+} from './driver-sweep.mjs';
 import {
   dragCells,
   evidenceRecord,
@@ -2781,31 +2785,15 @@ function ticketlessNeed(r, p) {
   // Last, as the holds above stand whichever batch records it. The driver's sweep skips any batch, the
   // standing one too, not handed over, with no tickets (a named one), being archived or with no merge
   // grant (merge-driver-repo.sh batches), so a PR that no batch it sweeps records, read across all of the
-  // repo's batches whatever the view's scope, waits on no batch loop: the merge is the person's.
+  // repo's batches whatever the view's scope, waits on no batch loop: the merge is the person's, unless
+  // the driver's light loop runs its base.
   const skip = batchSkip(r.slug, r.batch, r.q, r.stateDir);
-  if (skip && !sweptRecords(r.slug, p.pr)) {
+  // The light loop leaves a PR from the default branch alone (merge-driver.sh base_prs).
+  const lightLoop = p.branch !== defaultOf(r) && lightLoopRuns(r.slug, base, defaultOf(r));
+  if (skip && !sweptRecords(r.slug, p.pr) && !lightLoop) {
     return `${opened}, and no ticket owns it, but no batch the merge driver sweeps records it (it skips ${r.batch == null ? 'the standing batch' : `batch ${r.batch}`}: ${skip}), so no batch's loop merges it: review it, then merge or close it yourself`;
   }
   return null;
-}
-// Why the driver's sweep runs no loop for batch `name` of repo `slug` (null: the standing batch), or null
-// where it runs one, as merge-driver-repo.sh judges every batch it lists. A grant that cannot be read is none.
-function batchSkip(slug, name, q, state) {
-  let grant = { by: null, why: 'its grant could not be read' };
-  try { grant = mergeGrant(q, (id) => repoPermissionOrUnset(slug, id)); } catch { /* none */ }
-  return sweepSkip({ name, state }, q, grant);
-}
-// Whether a batch of repo `slug` that the driver's sweep runs records PR `pr` among its ticketless_prs. A
-// queue that cannot be read records nothing here, so the PR stays the person's rather than hidden.
-function sweptRecords(slug, pr) {
-  let batches = [];
-  try { batches = listBatches(slug); } catch { return false; }
-  return batches.some((b) => {
-    let q;
-    try { q = readQueue(b.queue); } catch { return false; }
-    return (q.ticketless_prs ?? []).some((x) => x?.pr != null && String(x.pr) === String(pr))
-      && batchSkip(slug, b.name, q, b.state) == null;
-  });
 }
 // Each recorded PR once for its repo, on a batch the driver sweeps where one records it (the standing
 // batch first), else on one it skips, so a PR a swept batch also records is not held for one it skips: [{ r, p }].
