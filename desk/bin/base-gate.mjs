@@ -33,6 +33,7 @@ import { takesFiles } from './test-scope.mjs';
 import { withBaseSyncLock, promotionChecks, readyPromotion } from './promotion-owner.mjs';
 import { logTaken } from './standing.mjs';
 import { sleepSync } from './dir-lock.mjs';
+import { cutText } from './cut-text.mjs';
 
 // How long a passed gate waits for a draft promotion PR's §4 Base checks to finish, and how often it reads them.
 const BASE_CHECKS_WAIT_MS = 60 * 60 * 1000;
@@ -108,7 +109,7 @@ const SOURCE = E.configValue('default-branch');
 const STATE = E.stateDir();
 const Q = readQueue(E.queueFile());
 
-const tail =(out) => String(out ?? '').trim().split('\n').slice(-3).join(' ').slice(0, 300);
+const tail =(out) => cutText(String(out ?? '').trim().split('\n').slice(-3).join(' '), 300);
 const items = (id) => { const v = E.configValues(id); return v && !E.isNone(v) ? v.map(E.parseCommandItem) : []; };
 
 // The epic's criteria no spec covers: every criterion the spine was not asked to write a spec for.

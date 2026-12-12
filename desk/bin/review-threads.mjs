@@ -32,6 +32,7 @@
 // from an older head and for a review under a plain-text row, and goes unread under §3
 // merge-feedback-first no.
 import { execFileSync } from 'node:child_process';
+import { clipText } from './cut-text.mjs';
 import { readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -226,7 +227,7 @@ export function approvedAt(payload, { clean }) {
 // A thread as one line names it: `path:line "first line"`, cut to a readable length.
 function threadLine(t, max = 100) {
   const where = t.path ? `${t.path}${t.line ? `:${t.line}` : ''}` : 'a PR-level thread';
-  const first = t.first.length > max ? `${t.first.slice(0, max - 1)}…` : t.first;
+  const first = clipText(t.first, max);
   return first ? `${where} "${first}"` : where;
 }
 

@@ -14,6 +14,7 @@
 // false where a check the push makes first would refuse it (a dirty worktree, a §3 row not granted).
 import { WEDGE_PASSES } from './shared.mjs';
 import { progressMs } from './deadlines.mjs';
+import { cutText } from '../cut-text.mjs';
 import { normaliseRollup, latestPerCheck } from '../gate.mjs';
 
 const MIN = 60 * 1000;
@@ -30,7 +31,7 @@ const MIN = 60 * 1000;
 // the fix's own checks are still running, proves nothing; a failure on the fix proves it did not fix it.
 export function repairStall(t, now, unpushed = () => false, redOnFix = () => false) {
   if (!t) return null;
-  if (t.state === 'parked') return `parked${t.park?.question ? ` (${String(t.park.question).slice(0, 100)})` : ''}`;
+  if (t.state === 'parked') return `parked${t.park?.question ? ` (${cutText(String(t.park.question), 100)})` : ''}`;
   const noPr = t.result?.pr == null && t.draft_pr == null;
   if (t.state === 'failed') return noPr && unpushed(t) ? null : 'failed';
   if (t.state === 'done') {
