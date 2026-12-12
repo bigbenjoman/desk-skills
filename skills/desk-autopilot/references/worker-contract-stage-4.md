@@ -7,7 +7,7 @@ typecheck, lint or build you run at any stage. It binds exactly as the core does
 
 ### First: every suite is locked and capped, because you are sharing one machine
 
-This rule is in `batch-notes.md` too, which gets reset. Where the two disagree, the stricter wins.
+Where `batch-notes.md` (which resets) disagrees, the stricter wins.
 
 **Cap it and lock it every time. Never the bare §4 Unit tests command.** Each item of
 `desk-env cmds test-cmd` (and `typecheck-cmd`, `integration-cmd`) is a `DIR<TAB>CMD` pair; run it
@@ -48,7 +48,8 @@ The typecheck takes the same lock, so typecheck and tests never overlap. Screens
 queue behind a suite. **Never end your turn with a suite running in the background**: `claude -p`
 kills it when the turn ends. A Stop hook blocks your first attempt to, naming the task; a second
 attempt ends the turn and your log records the rule as broken. A suite your tool timeout moved to the
-background is still yours: wait for it with `desk-wait.mjs`, above; stop a server with `TaskStop`.
+background is still yours: wait for it with `desk-wait.mjs`, above; stop a server with `TaskStop`. Only a
+`with-lock.sh` exit 76 parks on the lock, as it prints.
 
 **Before any heavy stage, read the right number:**
 
