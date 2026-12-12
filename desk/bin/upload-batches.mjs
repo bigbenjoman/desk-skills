@@ -3,20 +3,36 @@
 // Only the files the body's `_drag <file>_` cells name are uploaded, found in the screenshot folder or
 // any folder under it, at most BATCH_SIZE to a batch. After each batch every image's link is written to
 // the tags file beside the folder (<folder>.tags.json) and its cells are filled, so a run that stops
-// keeps what it uploaded. A file whose sha256 already has a link is never uploaded again.
+// keeps what it uploaded. A file whose sha256 already has a link is never uploaded again. A run that
+// finishes records every other file, with no link and no cell, as skipped with its reason.
 //
 // A batch that fills no image for STALL_MS is GitHub's rate limit: the run stops there, without
 // retrying, and records the stall in the tags file. No run uploads again before its retry_after, which
 // is THROTTLE_MS after the first stall in a row and doubles with each further one, to THROTTLE_MAX_MS.
 //
 //   <folder>.tags.json  { files: { [cell file]: { sha256, url, at } },
-//                         shas: { [sha256]: url }   every image ever uploaded, kept when its file changes
-//                         throttle: { at, stalls, retry_after } | null }
-import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync, renameSync, readdirSync } from 'node:fs';
-import { join, basename, relative, sep } from 'node:path';
+//                         shas: { [sha256]: url }   every image ever uploaded, kept when its file changes,
+//                         throttle: { at, stalls, retry_after } | null,
+//                         skipped: { [file]: { sha256, reason, at } }   a file a finished run left out, and why }
 import { SCREENSHOT_FILE } from './desk-env.mjs';
-import { dragFiles, dragCells, swapCells } from './evidence.mjs';
+import {
+  dragCells,
+  dragFiles,
+  swapCells,
+} from './evidence.mjs';
+import { createHash } from 'node:crypto';
+import {
+  readFileSync,
+  readdirSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  basename,
+  join,
+  relative,
+  sep,
+} from 'node:path';
 
 // The folder preview-db.mjs check moves a screenshot of an error page into, beside the good ones.
 export const REJECTED_DIR = 'error-pages';
@@ -38,12 +54,12 @@ export const tagsPath = (dir) => `${String(dir).replace(/\/+$/, '')}.tags.json`;
 export function readTags(path) {
   let text;
   try { text = readFileSync(path, 'utf8'); } catch (e) {
-    if (e.code === 'ENOENT') return { files: {}, shas: {}, throttle: null };
+    if (e.code === 'ENOENT') return { files: {}, shas: {}, throttle: null, skipped: {} };
     throw e;
   }
   let t;
   try { t = JSON.parse(text); } catch (e) { throw new UploadStop(1, `${path} is not JSON (${e.message}): fix or remove it, as it holds the links already uploaded`); }
-  return { files: t?.files ?? {}, shas: t?.shas ?? {}, throttle: t?.throttle ?? null };
+  return { files: t?.files ?? {}, shas: t?.shas ?? {}, throttle: t?.throttle ?? null, skipped: t?.skipped ?? {} };
 }
 export function writeTags(path, tags) {
   const tmp = `${path}.tmp`;
@@ -85,6 +101,23 @@ export const linkedShas = (tags) => new Map([
   ...Object.values(tags.files ?? {}).filter((e) => e?.sha256 && e?.url).map((e) => [e.sha256, e.url]),
   ...Object.entries(tags.shas ?? {}).filter(([, url]) => url),
 ]);
+// Every sha256 the tags file records a finished run as having left out, with its reason.
+export const skippedShas = (tags) => new Set(Object.values(tags.skipped ?? {}).filter((e) => e?.sha256 && e?.reason).map((e) => e.sha256));
+
+export const NO_CELL = 'no cell in the PR body names it';
+// The files under `dir` a run whose body's cells were `cells` left out: neither linked in `tags` nor
+// named by a cell, as { [file]: { sha256, reason, at } }.
+function unnamedShots(index, cells, tags, at, sha = fileSha) {
+  const named = new Set(cells.map((n) => findShot(index, n)).filter(Boolean));
+  const known = linkedShas(tags);
+  const out = {};
+  for (const [rel, p] of index) {
+    if (named.has(p)) continue;
+    const h = sha(p);
+    if (!known.has(h)) out[rel] = { sha256: h, reason: NO_CELL, at };
+  }
+  return out;
+}
 
 // What a run does with the files `cells` name: { reuse: { [name]: url } for files whose sha256 already
 // has a link, uploads: [{ sha256, path, names }] one per distinct image, missing: [name] }.
@@ -253,9 +286,18 @@ export async function runUpload({ dir, readBody, writeBody, openPage, record = (
       ...(plan.missing.length ? [missingLine(dir, plan.missing)] : []),
     ] };
   }
+  // A finished run records each file it left out, so nothing reads it as owed.
+  const unnamed = unnamedShots(index, cells, tags, new Date(now()).toISOString());
+  const left = Object.keys(unnamed);
+  const same = (a, b) => Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([rel, e]) => b[rel]?.sha256 === e.sha256 && b[rel]?.reason === e.reason);
+  if (!same(unnamed, tags.skipped)) {
+    tags.skipped = Object.fromEntries(left.map((rel) => [rel, tags.skipped[rel]?.sha256 === unnamed[rel].sha256 ? tags.skipped[rel] : unnamed[rel]]));
+    writeTags(path, tags);
+  }
   const after = readBody();
   return { code: dragCells(after) ? 4 : 0, lines: [
     doneLine(after),
+    ...(left.length ? [`left out ${left.length} file(s), each as ${NO_CELL} (recorded as skipped in ${path}): ${left.join(', ')}`] : []),
     ...(plan.missing.length ? [missingLine(dir, plan.missing)] : []),
   ] };
 }

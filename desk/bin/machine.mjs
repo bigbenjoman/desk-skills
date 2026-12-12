@@ -637,7 +637,14 @@ export function splitRow(line) {
   cells.push(cur.trim());
   return cells;
 }
-const unquote = (s) => String(s ?? '').trim().replace(/^`(.*)`$/, '$1').trim();
+// A cell's value: what its backticks hold, or the cell as it is.
+export const unquote = (s) => String(s ?? '').trim().replace(/^`(.*)`$/, '$1').trim();
+// A head and its rows as aligned text columns, one line each.
+export function columns(head, body) {
+  const rows = [head, ...body].map((row) => row.map(String));
+  const w = head.map((_, i) => Math.max(...rows.map((row) => row[i].length)));
+  return rows.map((row) => row.map((c, i) => c.padEnd(w[i])).join('  ').trimEnd());
+}
 const esc = (s) => String(s).replace(/\|/g, '\\|');
 // The Sizing table's heading and header, and one of its rows; renderProfile and setSizingRows share them.
 const SIZING_HEAD = Object.freeze(['## Sizing', '', '| Key | Value | Why |', '|---|---|---|']);
