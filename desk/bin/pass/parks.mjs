@@ -34,19 +34,73 @@
 //   landed {key}                  -> intake.mjs blockerTruth(key) on the default branch: {landed, onBase, open}
 //   unpromoted {key, into}        -> intake.mjs unpromotedBase(key, into): the branch key merged into instead, and its promotion PR into `into`
 //   landed-here {key}             -> whether key is in another configured repo, or landed on the default branch
-import { isHeld, spinePark, leftPark, needsSession, mergedTailPr, holdsKept, stoppedHold, capacityHold, dateHeld, dateHoldOf, badLabelText, UNPROMOTED_AFTER_MS, promotionWords,
-  HELD_PREFIX, passRuns, personStep, triageGate, IDLE_RECHECK_MS, doneOnPr, holdThrough, mergedCurrent, untilHeld, UNTIL_PREFIX, inheritedBlockers, containerSubtasks, deferredChild, deferredMovable, stepLabel } from '../batch-state.mjs';
+import {
+  HELD_PREFIX,
+  IDLE_RECHECK_MS,
+  UNPROMOTED_AFTER_MS,
+  UNTIL_PREFIX,
+  badLabelText,
+  capacityHold,
+  containerSubtasks,
+  dateHeld,
+  dateHoldOf,
+  deferredChild,
+  deferredMovable,
+  doneOnPr,
+  holdThrough,
+  holdsKept,
+  inheritedBlockers,
+  isHeld,
+  leftPark,
+  mergedCurrent,
+  mergedTailPr,
+  needsSession,
+  passRuns,
+  personStep,
+  promotionWords,
+  spinePark,
+  stepLabel,
+  stoppedHold,
+  triageGate,
+  untilHeld,
+} from '../batch-state.mjs';
+import {
+  RESTATE_MS,
+  describeCond,
+  recorded,
+  restateLapsed,
+} from '../clears-when.mjs';
 import { cutText } from '../cut-text.mjs';
-import { describeUntil, parseUntil, untilMet } from '../hold-until.mjs';
-import { describeCond, recorded, restateLapsed, RESTATE_MS } from '../clears-when.mjs';
-import { splitOwnEpic, closedUnlanded, isEpic, openLanded } from '../desk-q-eta.mjs';
+import {
+  closedUnlanded,
+  isEpic,
+  openLanded,
+  splitOwnEpic,
+} from '../desk-q-eta.mjs';
 import { keysOf } from '../desk-q-model.mjs';
-import { blockersOf } from '../queue-states.mjs';
+import {
+  redraftable,
+  unrunFields,
+} from '../fix-tries.mjs';
+import {
+  describeUntil,
+  parseUntil,
+  untilMet,
+} from '../hold-until.mjs';
 import { INTAKE_EVERY_MS } from '../intake.mjs';
+import { blockersOf } from '../queue-states.mjs';
 import { personMoves } from '../wait-graph.mjs';
-import { LINKS_MADE, ownWords, deskSteps, parkFollowOn, set, say, foreignParkPr, openPrLine } from './shared.mjs';
-import { redraftable, unrunFields } from '../fix-tries.mjs';
 import { tryLabel } from './fix-tries.mjs';
+import {
+  LINKS_MADE,
+  deskSteps,
+  foreignParkPr,
+  openPrLine,
+  ownWords,
+  parkFollowOn,
+  say,
+  set,
+} from './shared.mjs';
 
 // ---- parks whose condition cleared ---------------------------------------------
 // A park that recorded what clears it (clears-when.mjs) is checked each pass, and settled once that
