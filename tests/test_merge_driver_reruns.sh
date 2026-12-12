@@ -584,4 +584,34 @@ q set T-942 base_sync=null; rm -f "$SD/update-count-1942" "$SD"/format-sync-1942
 check "DS-1503: a fix-checks item mergeFixRows rejects (Check:codegen) is no codegen mapping for the driver either: gh pr update-branch, no base_sync" \
   '[ "$(ups 1942)" = 1 ] && [ "$(qf T-942 .base_sync)" = null ]'
 
+# ---- DS-1593: an `updated-` marker no update will follow is dropped, and the branch updated again ----
+SHA944=f944000000000000000000000000000000000000
+jq --arg a "$SHA944" '. + { "1944": { head: "fix/T-944", base: "main", sha: $a, state: "open", draft: false, mergeState: "BEHIND", checks: [["test", "SUCCESS", 9090]] } }' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+q init merge-stale; q add T-944 Bug A; q set T-944 branch=fix/T-944 state=done result.pr=1944
+stloop(){ out=$(DESK_CONFIG="$T/$1" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-944 2>&1); rc=$?; }
+marks944(){ rm -f "$SD/update-count-1944"; touch "$SD/format-sync-1944-$SHA944" "$SD/updated-1944-$SHA944"; [ -z "${1:-}" ] || touch -t 202001010000 "$SD/updated-1944-$SHA944"; : > "$T/gh.log"; }
+: > "$T/gh.log"; stloop config-format.md
+check "DS-1593: a done ticket's BEHIND PR under §4 Format gets a format-route ask, an update in flight" \
+  '[ "$(ups 1944)" = 0 ] && [ -f "$SD/format-sync-1944-$SHA944" ] && [ -f "$SD/updated-1944-$SHA944" ]'
+: > "$T/gh.log"; stloop config-up.md
+check "DS-1593 AC1/AC3: with §4 Format then none, the next loop drops the marker and updates the branch" \
+  '[ "$(ups 1944)" = 1 ] && [ ! -f "$SD/format-sync-1944-$SHA944" ] && echo "$out" | grep -qF "#1944 BEHIND; the update requested at f94400000 is stale (§4 Format is now none) — dropped, and updating again" && echo "$out" | grep -qF "#1944 BEHIND -> gh pr update-branch"'
+marks944; stloop config-format.md
+check "DS-1593 AC1: under §4 Format, a fresh ask its ticket still holds is waited for" \
+  '[ "$(ups 1944)" = 0 ] && echo "$out" | grep -qF "#1944 BEHIND; update already requested at f94400000 — waiting for it"'
+marks944; q set T-944 base_sync=null; stloop config-format.md
+check "DS-1593 AC1: under §4 Format, an ask its ticket no longer holds, with no sync try, is dropped and the branch updated through gh" \
+  '[ "$(ups 1944)" = 1 ] && [ "$(qf T-944 .base_sync)" = null ] && echo "$out" | grep -qF "is stale (no sync try at its head is queued or running (its ticket'\''s ask is gone))"'
+marks944 old; q set T-944 "base_sync={\"head\":\"$SHA944\",\"why\":\"BEHIND\"}"; stloop config-format.md
+check "DS-1593 AC2: an ask older than the bound with no sync try queued or running is dropped and the branch updated" \
+  '[ "$(ups 1944)" = 1 ] && echo "$out" | grep -qF "is stale (no sync try at its head is queued or running, 45 minutes after the ask)"'
+marks944 old; q set T-944 state=running "fix={\"kind\":\"sync\",\"format\":true,\"pr\":1944,\"head\":\"$SHA944\"}"; stloop config-format.md
+check "DS-1593 AC2: an old ask whose sync try is running is logged stale and asked again, its ask kept and no gh update" \
+  '[ "$(ups 1944)" = 0 ] && [ -f "$SD/format-sync-1944-$SHA944" ] && [ -f "$SD/updated-1944-$SHA944" ] && [ -z "$(find "$SD/updated-1944-$SHA944" -mmin +45)" ] && echo "$out" | grep -qF "is stale (its sync try has not moved the head 45 minutes after the ask)" && echo "$out" | grep -qF "#1944 BEHIND; its sync try was already asked of the pass at f94400000 — waiting for it"'
+q set T-944 state=done fix=null base_sync=null; rm -f "$SD"/format-sync-1944-* "$SD/update-count-1944"; touch -t 202001010000 "$SD/updated-1944-$SHA944"; : > "$T/gh.log"; stloop config-up.md
+check "DS-1593 AC2: a gh update older than the bound whose head has not moved is logged stale, dropped and asked again" \
+  '[ "$(ups 1944)" = 1 ] && echo "$out" | grep -qF "#1944 BEHIND; the update requested at f94400000 is stale (no new head 45 minutes after it) — dropped, and updating again"'
+touch "$SD/updated-1944-$SHA944"; : > "$T/gh.log"; stloop config-up.md
+check "DS-1593: a gh update inside the bound is still waited for" '[ "$(ups 1944)" = 0 ] && echo "$out" | grep -qF "update already requested at f94400000"'
+
 finish reruns
