@@ -58,7 +58,7 @@ export function saidIn(c) {
 const resultSaid = (s) => s.trimEnd().replace(/([.!?])[ \t]+(?=AUTOPILOT_DONE:[^\n`]*$)/, '$1\n');
 
 // What one parsed log event said: an assistant message's blocks through saidIn, or a result's text.
-const saidBy = (d) => (d?.type === 'assistant' ? (d.message?.content ?? []).map(saidIn).filter((s) => s != null)
+export const saidBy = (d) =>(d?.type === 'assistant' ? (d.message?.content ?? []).map(saidIn).filter((s) => s != null)
   : d?.type === 'result' && typeof d.result === 'string' ? [resultSaid(d.result)] : []);
 
 // Only what the worker itself said: its text blocks and its final result (`texts`). Tool inputs

@@ -4,13 +4,18 @@
 //   {"ticket", "round", "reviewer": "self"|"pr"|"audit", "head", "p0", "p1", "p2", "fixed",
 //    "carried", "refuter_vendor", "codex", "run", "at"}, and "from" on a line recordCarry wrote; "codex"
 //    is {"runs", "p0_p1", "unique", "confirmed"}, the codex seat's figures, on a line that printed them;
-//    and "shadow_confirmed" and "shadow_missed" on a round that ran review seats in shadow
+//    and "shadow_confirmed" and "shadow_missed" on a round that ran review seats in shadow; "source"
+//    "verdict" on a line whose counts are a verdict marker's alone, so its fixed, refuter_vendor and
+//    codex are not known; and "backfilled" on a line findings-backfill.mjs wrote
 //
-// A round's counts come only from the `AUTOPILOT_FINDINGS: <json>` line the reviewer printed, which
-// desk-review's `verdict.mjs --findings` computes from the round's results file. A round the worker
-// shows ending without one (a verdict marker it printed with no line for that head and round, or a
+// A round's counts come from the `AUTOPILOT_FINDINGS: <json>` line desk-review's `verdict.mjs --findings`
+// computes from the round's results file: as the worker repeated it in its reply, else as its own
+// verdict.mjs call printed it, since workers often leave it in the tool result. A round with no line
+// whose verdict marker has no P0 or P1 is recorded from that marker. Any other round the worker
+// shows ending without a line (a verdict marker with no line for that head and round, or a
 // Stage 4b it left with no line at all) writes no line: it goes in the ticket's run record,
-// <state>/workers/<KEY>.runs.jsonl, as findings_missing, so a gap is never read as a clean round. A
+// <state>/workers/<KEY>.runs.jsonl, as findings_missing, so a gap is never read as a clean round;
+// findings-backfill.mjs recovers what it can of those. A
 // verdict whose line some earlier log already recorded is not missing. A Stage 4b the worker stated
 // as skipped (`SELF-REVIEW skipped`, or `review=SKIPPED` in its AUTOPILOT_DONE) ran no round, so it is
 // not missing either; one that ran a review other than desk-review (a repo-local §4 Local review
@@ -20,7 +25,9 @@
 // a pr line at the new head with the carried verdict's counts, fixed 0 and carried true.
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { MARKER, readLog } from './harvest.mjs';
+import { MARKER, saidBy } from './harvest.mjs';
+import { pairs } from './desk-env.mjs';
+import { resultsIn, shellCommands } from './log-tool-calls.mjs';
 import { latestReview } from './undraft.mjs';
 
 const REVIEWERS = ['self', 'pr', 'audit'];
@@ -30,17 +37,27 @@ const REFUTERS = ['claude', 'codex', 'mixed'];
 // confirmed P0 and P1 findings, its confirmed findings no other seat raised, and every confirmed finding.
 const CODEX_SEAT = ['runs', 'p0_p1', 'unique', 'confirmed'];
 // The verdict marker desk-review posts; its own fields are fixed by verdict.mjs render.
-const VERDICT = /<!-- desk-review:verdict v=1 sha=([0-9a-f]{40}) [^>]*?\bround=(\d+) -->/g;
+const VERDICT = /<!-- desk-review:verdict v=1 sha=([0-9a-f]{40}) ([^>]*?)\bround=(\d+) -->/g;
 // A Stage 4b stated as a skip (desk-ticket's SELF-REVIEW block): no review round ran.
 const SKIPPED = /\bSELF-REVIEW skipped\b/g;
 
 export const findingsPath = (state, key) => join(state, 'workers', `${key}.findings.jsonl`);
 export const runsPath = (state, key) => join(state, 'workers', `${key}.runs.jsonl`);
 
+// The JSON object `text` opens with, words run on after it left out, or undefined.
+function leadingObject(text) {
+  for (let end = text.indexOf('}'); end >= 0; end = text.indexOf('}', end + 1)) {
+    try { return JSON.parse(text.slice(0, end + 1)); } catch { /* a nested object's brace: read on */ }
+  }
+  return undefined;
+}
+
 // One printed line: {ok: true, line} or {ok: false, why}.
 export function parseFindings(raw) {
+  const text = String(raw ?? '').trim();
   let d;
-  try { d = JSON.parse(String(raw ?? '').trim()); } catch { return { ok: false, why: 'not JSON' }; }
+  try { d = JSON.parse(text); } catch { d = leadingObject(text); }
+  if (d === undefined) return { ok: false, why: 'not JSON' };
   if (!d || typeof d !== 'object' || Array.isArray(d)) return { ok: false, why: 'not a JSON object' };
   if (!Number.isInteger(d.round) || d.round < 1) return { ok: false, why: 'round must be a whole number from 1' };
   if (!REVIEWERS.includes(d.reviewer)) return { ok: false, why: `reviewer must be one of ${REVIEWERS.join(', ')}` };
@@ -65,29 +82,64 @@ export function parseFindings(raw) {
     ...(shadow ? { shadow_confirmed: d.shadow_confirmed, shadow_missed: d.shadow_missed } : {}) } };
 }
 
-// What a worker log's own words show of its review rounds, in order: `lines` it printed, `unreadable`
-// [{why, raw}] it printed that do not read, and `missing` rounds that ended with no line, each
-// {head, round, reviewer} for a verdict marker or {reviewer: 'self', stage: <n>} for the n-th Stage 4b.
+// The findings line a verdict marker alone gives a round, or null where its counts do not read: fixed 0,
+// refuter_vendor null and no codex figures, none of which a marker holds, and `source` saying so.
+export function verdictLine({ head, round, p0, p1, p2 }, reviewer) {
+  const p = parseFindings(JSON.stringify({ round: Number(round), reviewer, head, p0: Number(p0), p1: Number(p1), p2: Number(p2), fixed: 0, carried: false, refuter_vendor: null }));
+  return p.ok ? { ...p.line, source: 'verdict' } : null;
+}
+
+// Whether a shell command runs desk-review's verdict.mjs, by its path or through a variable holding it.
+const runsVerdict = (cmd) => typeof cmd === 'string' && cmd.includes('verdict.mjs')
+  && shellCommands(cmd).some((w) => w.some((x) => /(?:^|\/)node$/.test(x)) && w.some((x) => /(?:^|\/)verdict\.mjs$|^\$/.test(x)));
+
+// A worker log's words in order, as [{ text, tool }]: what the worker said (harvest.mjs saidBy), and with
+// `tool` true what its own verdict.mjs calls printed. No other tool result is read, so a file or a grep
+// that quotes a marker is not a round.
+function reviewTexts(logText) {
+  const out = [];
+  const calls = new Set();
+  for (const raw of logText.split('\n')) {
+    let d;
+    try { d = JSON.parse(raw); } catch { continue; }
+    for (const text of saidBy(d)) out.push({ text, tool: false });
+    if (d?.type === 'assistant') {
+      for (const c of d.message?.content ?? []) if (c?.type === 'tool_use' && c.name === 'Bash' && runsVerdict(c.input?.command)) calls.add(c.id);
+    }
+    for (const r of resultsIn(d)) if (calls.has(r.id)) out.push({ text: r.text, tool: true });
+  }
+  return out;
+}
+
+// What a worker log shows of its review rounds, in order: `lines` printed, `unreadable` [{why, raw}] the
+// worker said that do not read, and `missing` rounds that ended with no line, each {head, round} (with
+// the `reviewer` where the worker said the verdict) for a verdict marker or {reviewer: 'self', stage: <n>}
+// for the n-th Stage 4b. `verdicts` are the markers seen, each {head, round, by, p0, p1, p2}, and
+// `stages[n - 1]` the rounds of the n-th Stage 4b, each {head, round}.
+// A round's line is the first the worker said, else the last verdict.mjs printed for it, which counts
+// the fixes marked since an earlier one.
 export function reviewRounds(logText) {
   const lines = [];
   const unreadable = [];
   const verdicts = [];
   const missing = [];
-  let stage4b = 0;
+  const stages = [];
+  const printed = new Set(); // the lines only a tool result holds so far
   let open = null; // the Stage 4b being worked: {n, rounds, skipped}
   let doneSkipped = false; // an AUTOPILOT_DONE saying review=SKIPPED: its Stage 4b ran no round
   const unfinished = []; // each Stage 4b left with no round in it, and how many lines preceded its end
-  const close = () => { if (open && !open.rounds) unfinished.push({ n: open.n, after: lines.length, skipped: open.skipped }); open = null; };
-  for (const text of readLog(logText).said) {
+  const close = () => { if (open && !open.rounds.length) unfinished.push({ n: open.n, after: lines.length, skipped: open.skipped }); open = null; };
+  const inStage = ({ head, round }) => { if (open && !open.rounds.some((r) => r.head === head && r.round === round)) open.rounds.push({ head, round }); };
+  for (const { text, tool } of reviewTexts(logText)) {
     const events = [
       ...[...text.matchAll(MARKER)].map((m) => ({ at: m.index, kind: m[1], value: m[2] })),
-      ...[...text.matchAll(VERDICT)].map((m) => ({ at: m.index, kind: 'verdict', head: m[1], round: Number(m[2]) })),
+      ...[...text.matchAll(VERDICT)].map((m) => ({ at: m.index, kind: 'verdict', head: m[1], counts: pairs(m[2]), round: Number(m[3]) })),
       ...[...text.matchAll(SKIPPED)].map((m) => ({ at: m.index, kind: 'skipped' })),
-    ].sort((a, b) => a.at - b.at);
+    ].filter((e) => !tool || e.kind === 'verdict' || e.kind === 'AUTOPILOT_FINDINGS').sort((a, b) => a.at - b.at);
     for (const e of events) {
       if (e.kind === 'AUTOPILOT_STAGE') {
         const is4b = /^4b\b/i.test(e.value.trim());
-        if (is4b && !open) open = { n: ++stage4b, rounds: 0, skipped: false };
+        if (is4b && !open) { open = { n: stages.length + 1, rounds: [], skipped: false }; stages.push(open.rounds); }
         else if (!is4b) close();
       } else if (e.kind === 'skipped') { if (open) open.skipped = true; }
       else if (e.kind === 'AUTOPILOT_DONE') {
@@ -95,13 +147,19 @@ export function reviewRounds(logText) {
         close();
       } else if (e.kind === 'AUTOPILOT_FINDINGS') {
         const p = parseFindings(e.value);
-        if (!p.ok) { if (!unreadable.some((u) => u.raw === e.value)) unreadable.push({ why: p.why, raw: e.value }); continue; }
-        lines.push(p.line);
-        if (open) open.rounds++;
+        if (!p.ok) { if (!tool && !unreadable.some((u) => u.raw === e.value)) unreadable.push({ why: p.why, raw: e.value }); continue; }
+        const at = lines.findIndex((l) => printed.has(l) && lineKey(l) === lineKey(p.line));
+        if (at >= 0) lines[at] = p.line;
+        else if (!tool || !lines.some((l) => lineKey(l) === lineKey(p.line))) lines.push(p.line);
+        if (tool) printed.add(p.line);
+        inStage(p.line);
       } else if (e.kind === 'verdict') {
-        // A verdict first printed in a Stage 4b is the self-review's; anywhere else it is a PR review's.
-        if (!verdicts.some((v) => v.head === e.head && v.round === e.round)) verdicts.push({ head: e.head, round: e.round, reviewer: open ? 'self' : 'pr' });
-        if (open) open.rounds++;
+        // A verdict first seen in a Stage 4b is the self-review's; anywhere else it is a PR review's.
+        let v = verdicts.find((x) => x.head === e.head && x.round === e.round);
+        if (!v) verdicts.push(v = { head: e.head, round: e.round, by: open ? 'self' : 'pr', said: false });
+        v.said ||= !tool;
+        Object.assign(v, { p0: e.counts.p0, p1: e.counts.p1, p2: e.counts.p2 });
+        inStage(v);
       }
     }
   }
@@ -110,15 +168,17 @@ export function reviewRounds(logText) {
     if (s.skipped || doneSkipped) continue;
     if (!lines.slice(s.after).some((l) => l.reviewer === 'self')) missing.push({ reviewer: 'self', stage: s.n });
   }
-  for (const v of verdicts) if (stillMissing(lines, v)) missing.push(v);
-  return { lines, unreadable, missing };
+  // One log's line for a verdict is its round's whichever reviewer it names: a review of an open PR can
+  // run in a Stage 4b.
+  for (const { head, round, by, said } of verdicts) if (stillMissing(lines, { head, round })) missing.push({ head, round, ...(said ? { reviewer: by } : {}) });
+  return { lines, unreadable, missing, verdicts, stages };
 }
 
-const readJsonl = (path) => {
+export const readJsonl = (path) => {
   if (!existsSync(path)) return [];
   return readFileSync(path, 'utf8').split('\n').flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
 };
-const lineKey = (l) => `${l.reviewer}|${l.head}|${l.round}`;
+export const lineKey = (l) =>`${l.reviewer}|${l.head}|${l.round}`;
 // Whether a round noted missing (reviewRounds' `missing`) is still missing given the `recorded` lines:
 // a Stage 4b with no line always is, and a verdict is until a line at its head and round, by the same
 // reviewer where the note names one, is recorded (not one recordCarry wrote): a self-review and a PR
@@ -126,12 +186,34 @@ const lineKey = (l) => `${l.reviewer}|${l.head}|${l.round}`;
 // through this.
 export const stillMissing = (recorded, m) => !m?.head || !recorded.some((l) => l && !l.from && l.round === m.round
   && m.head.startsWith(String(l.head)) && (!m.reviewer || l.reviewer === m.reviewer));
-const noteKey = (n) => JSON.stringify([n.run ?? null, n.findings_missing ?? n.findings_unreadable]);
+// The flag a run record's note holds, a findings_missing or findings_unreadable one, or undefined.
+const flagOf = (n) => n?.findings_missing ?? n?.findings_unreadable;
+export const noteKey = (n) =>JSON.stringify([n.run ?? null, flagOf(n) ?? n.findings_recovered?.flag]);
+// The round a note is of, as far as it says: its own, or the one an unreadable line names. {} with neither.
+export function flaggedRound(n) {
+  if (n.findings_missing) return n.findings_missing;
+  const raw = String(n.findings_unreadable?.raw ?? '');
+  const head = /"head"\s*:\s*"([0-9a-f]{7,40})"/.exec(raw)?.[1];
+  const round = /"round"\s*:\s*(\d+)/.exec(raw)?.[1];
+  const reviewer = /"reviewer"\s*:\s*"(self|pr|audit)"/.exec(raw)?.[1];
+  return head && round ? { head, round: Number(round), ...(reviewer ? { reviewer } : {}) } : {};
+}
+// The `notes` of a run record whose round is still missing or unreadable given the `recorded` lines. A
+// note findings-backfill.mjs matched to its rounds (a findings_recovered record: the flag, its run and
+// those rounds) is settled only while each of those rounds has its line. The backfill and the levers
+// evaluation both read a ticket's gaps through this.
+export function openGaps(notes, recorded) {
+  const matched = new Map(notes.filter((n) => n?.findings_recovered?.rounds?.length).map((n) => [noteKey(n), n.findings_recovered.rounds]));
+  return notes.filter((n) => flagOf(n) && stillMissing(recorded, flaggedRound(n))
+    && (matched.get(noteKey(n)) ?? [null]).some((r) => stillMissing(recorded, r)));
+}
 
 // Ticket `key`'s latest PR review line (reviewer pr, not one recordCarry wrote), or null: the findings
-// the cloud cap compares between cloud and local tickets (cloud-cap.mjs).
+// the cloud cap compares between cloud and local tickets (cloud-cap.mjs). The backfill appends older
+// rounds last, so its lines count only where there is no other.
 export function latestPrFindings(state, key) {
-  return readJsonl(findingsPath(state, key)).filter((l) => l?.reviewer === 'pr' && !l.from).pop() ?? null;
+  const pr = readJsonl(findingsPath(state, key)).filter((l) => l?.reviewer === 'pr' && !l.from);
+  return pr.filter((l) => !l.backfilled).pop() ?? pr.pop() ?? null;
 }
 
 // Records what one worker log shows: its rounds' lines in the findings file and its missing or
@@ -139,15 +221,21 @@ export function latestPrFindings(state, key) {
 // record that cannot be written never stops a pass. Returns {added, missing, unreadable}.
 export function recordFindings(state, key, log, run = null, at = new Date().toISOString()) {
   try {
-    const { lines, unreadable, missing } = reviewRounds(readFileSync(log, 'utf8'));
+    const { lines, unreadable, missing, verdicts } = reviewRounds(readFileSync(log, 'utf8'));
     mkdirSync(join(state, 'workers'), { recursive: true });
     const path = findingsPath(state, key);
     const recorded = readJsonl(path);
+    // A verdict whose round an earlier log already recorded has its line, and one with no P0 or P1 is
+    // recorded from its marker. One with either stays missing, for the backfill to read its fuller record.
+    const lost = [];
+    for (const m of missing.filter((x) => stillMissing(recorded, x))) {
+      const v = verdicts.find((x) => x.head === m.head && x.round === m.round);
+      const line = v && Number(v.p0) === 0 && Number(v.p1) === 0 ? verdictLine(v, v.by) : null;
+      if (line) lines.push(line); else lost.push(m);
+    }
     const seen = new Set(recorded.map(lineKey));
     const added = lines.filter((l) => !seen.has(lineKey(l)) && seen.add(lineKey(l)));
     if (added.length) appendFileSync(path, added.map((l) => `${JSON.stringify({ ticket: key, ...l, run, at })}\n`).join(''));
-    // A verdict whose round an earlier log already recorded has its line.
-    const lost = missing.filter((m) => stillMissing(recorded, m));
     const runs = runsPath(state, key);
     const noted = new Set(readJsonl(runs).filter((r) => r.findings_missing || r.findings_unreadable).map(noteKey));
     const notes = [

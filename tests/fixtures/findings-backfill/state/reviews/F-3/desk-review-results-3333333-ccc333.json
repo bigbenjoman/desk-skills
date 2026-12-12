@@ -1,0 +1,5 @@
+{
+  "sha": "3333333333333333333333333333333333333333", "round": 2, "since": "1111111111111111111111111111111111111111", "gaps": 0, "skipped_files": 0,
+  "seats": [{ "role": "correctness", "vendor": "claude", "status": "ran" }, { "role": "codex", "vendor": "codex", "status": "ran" }],
+  "findings": [{ "id": "C1", "seat": "codex", "severity": "P0", "where": "src/b.ts:3", "result": "CONFIRMED", "refuted_by": "claude" }]
+}

@@ -8,7 +8,8 @@ import { writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { findingsLine, render, VerdictError } from '../skills/desk-review/bin/verdict.mjs'
-import { reviewRounds, recordFindings, recordCarry, parseFindings, findingsPath, runsPath } from '../desk/bin/findings.mjs'
+import { reviewRounds, recordFindings, recordCarry, parseFindings, findingsPath, openGaps, runsPath } from '../desk/bin/findings.mjs'
+import { withOutcomes } from '../desk/bin/levers-evaluate.mjs'
 import { spawnRecords } from '../desk/bin/phase0-report.mjs'
 import { scratch } from './scratch.mjs'
 
@@ -117,6 +118,45 @@ t('AC4 a self-review verdict posted again on the PR from the same log is not mis
 const toolOnly = join(dir, 'tool.log')
 writeFileSync(toolOnly, `${JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', content: marker({}) }] } })}\n`)
 t('AC4 a marker only in a tool result is not the worker printing it', reviewRounds(readFileSync(toolOnly, 'utf8')).lines.length, 0)
+
+// ---- DS-1619: a round is recorded from the worker's own verdict.mjs call, whether or not it repeats the line
+const VERDICT_MJS = '/home/u/.agents/skills/desk-review/bin/verdict.mjs'
+let calls = 0
+const ran = (command, content) => {
+  const id = `tool-${++calls}`
+  return [JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }] } }),
+    JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content }] } })].join('\n')
+}
+const harvestRaw = (key, ...events) => {
+  const log = join(dir, `w${++n}.log`)
+  writeFileSync(log, `${events.join('\n')}\n`)
+  return recordFindings(dir, key, log, 'sess-1')
+}
+const stage = (s) => said(`AUTOPILOT_STAGE: ${s}`)
+const findingsCmd = `node ${VERDICT_MJS} --findings desk-review-results-0123456-k3q9xz.json --reviewer self; desk-env tree-status`
+const reads = (key) => withOutcomes([{ key, batch: 'b', state: 'done', merged_at: '2026-12-05T10:00:00Z' }], [{ name: 'b', state: dir }]).rows[0]
+writeFileSync(join(dir, 'post-merge.jsonl'), `${JSON.stringify({ kind: 'scan', at: '2026-12-06T10:00:00Z', complete: true })}\n`)
+harvestRaw('R-1', stage('4b/9 self-review'), ran(findingsCmd, findingsLine(base(), 'self')), stage('5/9 evidence'))
+t('DS-1619 AC1 a clean round whose line stayed in the tool result is recorded with zero findings', jsonl(findingsPath(dir, 'R-1')).map((l) => [l.round, l.reviewer, l.p0, l.p1, l.p2, 'source' in l].join()).join('|'), '1,self,0,0,0,false')
+t('DS-1619 AC1 and the levers evaluation reads it as clean, not missing', [reads('R-1').review_p0_p1, 'outcome_missing' in reads('R-1')].join(), '0,false')
+harvestRaw('R-2', stage('4b/9 self-review'), ran(`node ${VERDICT_MJS} r.json`, render(base())), stage('5/9 evidence'))
+t('DS-1619 AC1 a clean verdict with no findings line at all is recorded from its marker, and says so', jsonl(findingsPath(dir, 'R-2')).map((l) => [l.p0, l.p1, l.p2, l.fixed, l.refuter_vendor, l.source, 'codex' in l].join()).join('|'), '0,0,0,0,,verdict,false')
+t('DS-1619 AC1 and is not noted missing', [jsonl(runsPath(dir, 'R-2')).length, reads('R-2').review_p0_p1].join(), '0,0')
+harvestRaw('R-3', stage('4b/9 self-review'), ran(`node ${VERDICT_MJS} r.json`, render(base({ findings: [f()] }))), stage('5/9 evidence'))
+t('DS-1619 a verdict with a P1 and no findings line is noted missing by its head and round, never recorded clean', [jsonl(findingsPath(dir, 'R-3')).length, JSON.stringify(jsonl(runsPath(dir, 'R-3'))[0]?.findings_missing)].join(), `0,${JSON.stringify({ head: SHA, round: 1 })}`)
+harvestRaw('R-4', stage('4b/9 self-review'), ran(`V=${VERDICT_MJS}; node $V --findings r.json --reviewer self`, marker({ p1: 2 })), ran(findingsCmd, marker({ p1: 2, fixed: 2 })), stage('5/9 evidence'))
+t('DS-1619 a round counted again once its fixes are marked keeps the later count', jsonl(findingsPath(dir, 'R-4')).map((l) => l.fixed).join(), '2')
+harvestRaw('R-5', stage('4b/9 self-review'), ran(findingsCmd, marker({ p1: 2 })), said(marker({ p1: 2, fixed: 1 })), stage('5/9 evidence'))
+t('DS-1619 the line the worker said wins over the one its call printed', jsonl(findingsPath(dir, 'R-5')).map((l) => l.fixed).join(), '1')
+harvestRaw('R-6', stage('4b/9 self-review'), ran(`grep -rn FINDINGS ${VERDICT_MJS} old.log`, marker({ p1: 9 })), stage('5/9 evidence'))
+t('DS-1619 a marker printed by any other command is not a round', [jsonl(findingsPath(dir, 'R-6')).length, jsonl(runsPath(dir, 'R-6')).length].join(), '0,1')
+harvestRaw('R-7', stage('4b/9 self-review'), said(`${marker({ reviewer: 'pr', p0: 1 })}Writing the review body.`), stage('5/9 evidence'))
+t('DS-1619 a line with words run on after it is read', [jsonl(findingsPath(dir, 'R-7')).map((l) => l.p0).join(), jsonl(runsPath(dir, 'R-7')).length].join(), '1,0')
+harvestRaw('R-8', stage('4b/9 self-review'), said(render(base())), ran(findingsCmd, marker({ reviewer: 'pr' })), stage('5/9 evidence'))
+t('DS-1619 a review of an open PR run in a Stage 4b is not missing for naming reviewer pr', jsonl(runsPath(dir, 'R-8')).length, 0)
+// Only the Stage 4b flag this run left, as an earlier recorder wrote it, is a gap: the same round said badly, then read.
+const garbled = { run: 'sess-1', findings_unreadable: { why: 'not JSON', raw: marker({}).slice(20, -30) } }
+t('DS-1619 an unreadable line whose head and round has its line is no gap', [openGaps([garbled], []).length, openGaps([garbled], [{ round: 1, reviewer: 'self', head: SHA }]).length].join(), '1,0')
 
 // ---- AC5: a review whose verdict was carried over a rebase
 const targeted = base({ round: 2, since: PREV, targeted: { from: PREV, range: 'aaaaaaa..bbbbbbb', files: ['src/a.ts'], users: [] } })

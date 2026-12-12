@@ -153,9 +153,12 @@ function repoJudge(repo, resolveRepo, why) {
   return (name) => !!name && (name.toLowerCase() === repo.toLowerCase() || resolved(name) === resolved(repo));
 }
 
-// Queue ticket `t`'s merged PR number, or null when it has none merged.
+// Queue ticket `t`'s merged PR number, or null when it has none merged. One done by another ticket's PR
+// (done_by) has that PR's merge as its merged_at, so its own PR, unless read merged, never merged.
 export const mergedPr = (t) => {
   const pr = Number(t?.pr_status?.pr ?? t?.result?.pr);
+  const state = t?.pr_status?.state;
+  if (state === 'CLOSED' || (t?.done_by?.pr != null && Number(t.done_by.pr) !== pr && state !== 'MERGED')) return null;
   return Number.isInteger(pr) && pr > 0 && Number.isFinite(Date.parse(t?.merged_at)) ? pr : null;
 };
 

@@ -66,7 +66,7 @@ import { tryLock, unlock } from './dir-lock.mjs';
 import { seededRandom } from './seeded-random.mjs';
 import { bootstrap, costRatio, interval, meanDiff, rateRatio, seedOf } from './lever-stats.mjs';
 import { guardrailStatus, leversDir, autopilotRoot, readJsonl } from './levers-view.mjs';
-import { findingsPath, runsPath, stillMissing } from './findings.mjs';
+import { findingsPath, flaggedRound, openGaps, runsPath } from './findings.mjs';
 import { ARMS as SEATS_ARMS, pickSeats, shadowSampled } from './rereview-seats.mjs';
 import { postMergePath, readPostMerge, SCAN_EVERY_MS } from './post-merge.mjs';
 import { parkedHours, liveOf, batchIdentity } from './stuck-time.mjs';
@@ -471,9 +471,8 @@ const shadowDue = (pin, { head, round, at } = {}) => mayDrop(seatsArm(pin, at), 
 function lostRounds(notes) {
   const out = new Map();
   notes.forEach((n, i) => {
-    let m = n.findings_missing;
-    if (!m) { try { m = JSON.parse(n.findings_unreadable.raw); } catch { m = null; } }
-    const r = { head: m?.head ?? null, round: m?.round ?? null, at: n.at ?? null };
+    const m = flaggedRound(n);
+    const r = { head: m.head ?? null, round: m.round ?? null, at: n.at ?? null };
     const k = r.head && r.round ? `${m.reviewer}|${r.head}|${r.round}` : i;
     if (!out.has(k)) out.set(k, r);
   });
@@ -540,7 +539,7 @@ export function withOutcomes(rows, batches, now = Date.now()) {
     // A round the recorder noted as missing or unreadable (findings.mjs recordFindings), and never
     // recorded since at its head and round, leaves the count partial: never read as clean. Read
     // whether or not the findings file exists: a ticket whose only round was lost has none.
-    const gaps = readJsonl(runsPath(state, r.key)).rows.filter((n) => n.findings_unreadable || (n.findings_missing && stillMissing(lines, n.findings_missing)));
+    const gaps = openGaps(readJsonl(runsPath(state, r.key)).rows, lines);
     // The rounds with no line: those noted lost, or, for a merged ticket with no findings file, whatever it ran.
     const lost = gaps.length ? lostRounds(gaps) : !existsSync(f) && r.merged_at ? [{}] : [];
     if (lost.length) {
