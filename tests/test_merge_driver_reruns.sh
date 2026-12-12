@@ -369,19 +369,33 @@ q set T-917 merge_order=T-916; : > "$T/gh.log"
 nxloop
 check "DS-1123 AC1: a PR held by merge order is not next, and says so" '[ "$(ups 1917)" = 0 ] && echo "$out" | grep -qF "#1917 BEHIND at e91700000, but not next in order (it merges after the PR of T-916) — not updated this loop"'
 check "DS-1123 AC3: the first PR with nothing holding it is next instead, and is updated" '[ "$(ups 1918)" = 1 ]'
-# AC2: #1917 updated twice more today at new heads, then refused a fourth, on any path.
+# AC2: #1917 updated twice more today at new heads, reaching the cap of 3.
 q set T-917 merge_order=null
-for s in e917b e917c e917d; do
-  jq --arg s "${s}00000000000000000000000000000000000" '."1917".sha = $s' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
-  nxloop
-done
-check "DS-1123 AC2: a PR updated 3 times today is not updated a fourth time" '[ "$(ups 1917)" = 2 ] && [ "$(cut -d" " -f2 "$SD/update-count-1917")" = 3 ] && ! ls "$SD"/updated-1917-e917d* >/dev/null 2>&1'
-check "DS-1123 AC2: and the log names the cap" 'echo "$out" | grep -qF "#1917 BEHIND at e917d0000, but not next in order (gh pr update-branch already ran 3 times for it today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=3) — not updated this loop"'
-# At the cap it is not next, so the PR after it is: #1918 at a new head is updated in the same loop.
 setsha(){ jq --arg p "$1" --arg s "${2}00000000000000000000000000000000000" '.[$p].sha = $s' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; }
-setsha 1918 e918b; : > "$T/gh.log"
+for s in e917b e917c; do setsha 1917 "$s"; nxloop; done
+check "DS-1123 AC2: a PR updated 3 times today has reached the cap" '[ "$(ups 1917)" = 2 ] && [ "$(cut -d" " -f2 "$SD/update-count-1917")" = 3 ]'
+# DS-1597 AC2: at the cap, with a ready PR ahead of it in order, the cap holds and no lift is spent.
+SHA915=e915000000000000000000000000000000000000
+jq --arg s "$SHA915" '. + { "1915": { head: "fix/T-915", base: "main", sha: $s, state: "open", draft: false, mergeState: "BEHIND", checks: [["test", "SUCCESS", 9090]] } }' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+q add T-915 Bug A; q set T-915 branch=fix/T-915 state=done result.pr=1915
+setsha 1917 e917d; : > "$T/gh.log"
+out=$(DESK_CONFIG="$T/config-up.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "T-915 T-917 T-918 T-919" 2>&1)
+check "DS-1597 AC2: a PR at the cap with a ready PR ahead of it is not updated, and its lift is not spent" \
+  '[ "$(ups 1917)" = 0 ] && [ "$(ups 1915)" = 1 ] && [ ! -e "$SD/update-lift-1917" ] && echo "$out" | grep -qF "#1917 BEHIND at e917d0000, but not next in order (#1915 is first) — not updated this loop"'
+# #1915 merges, so nothing is ahead of #1917 any more.
+jq 'del(."1915")' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; q set T-915 result.pr=null
+# DS-1597 AC1: first in order with no ready PR ahead of it, it is updated once more, and the log says why.
+: > "$T/gh.log"; nxloop
+check "DS-1597 AC1: a PR at the cap, first in order with no ready PR ahead, is updated a fourth time" \
+  '[ "$(ups 1917)" = 1 ] && [ "$(cut -d" " -f2 "$SD/update-count-1917")" = 4 ] && [ -e "$SD/updated-1917-e917d00000000000000000000000000000000000" ] && [ "$(cat "$SD/update-lift-1917")" = "$(date -u +%Y-%m-%d)" ]'
+check "DS-1597 AC1: and the log says the cap was lifted and why" \
+  'echo "$out" | grep -qF "#1917 BEHIND: gh pr update-branch already ran 3 times for it today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=3, but it is first in order with no ready PR ahead of it — the cap is lifted for one more update today"'
+# One lift a day: at its next head it is held, so the PR after it is next and is updated in the same loop.
+setsha 1917 e917e; setsha 1918 e918b; : > "$T/gh.log"
 nxloop
-check "DS-1123: a PR at the day's cap gives the next-in-order slot to the PR after it" '[ "$(ups 1917)" = 0 ] && [ "$(ups 1918)" = 1 ]'
+check "DS-1123 AC2: past the day's one lift it is not updated again, and the log names the cap" \
+  '[ "$(ups 1917)" = 0 ] && echo "$out" | grep -qF "#1917 BEHIND at e917e0000, but not next in order (gh pr update-branch already ran 4 times for it today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=3, and its one update past the cap today was used) — not updated this loop"'
+check "DS-1123: a PR at the day's cap gives the next-in-order slot to the PR after it" '[ "$(ups 1918)" = 1 ]'
 echo "2000-01-01 3" > "$SD/update-count-1917"; : > "$T/gh.log"
 nxloop
 check "DS-1123 AC2: a new UTC day starts the count again" '[ "$(ups 1917)" = 1 ] && [ "$(cut -d" " -f2 "$SD/update-count-1917")" = 1 ]'
@@ -535,9 +549,9 @@ check "DS-1503: a loop later at the same head no second ask is made, and the log
   '[ "$(cut -d" " -f2 "$SD/update-count-1940")" = 1 ] && echo "$out" | grep -qF "#1940 BEHIND; update already requested at f94000000 — waiting for it"'
 q set T-940 base_sync.next=null; fmloop
 check "DS-1555 AC1: an ask recorded before its PR was next in order is marked so at the same head" '[ "$(qf T-940 .base_sync.next)" = true ] && [ "$(qf T-940 .base_sync.head)" = "$SHA940" ]'
-echo "$(date -u +%Y-%m-%d) 3" > "$SD/update-count-1940"; setsha 1940 f940b; fmloop
-check "DS-1503: at the day's cap no sync try is asked at a new head, and the log names the cap in the route's own words" \
-  '[ "$(qf T-940 .base_sync.head)" = "$SHA940" ] && echo "$out" | grep -qF "#1940 BEHIND at f940b0000, but not next in order (a sync try was already asked of the pass for it 3 times today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=3) — not updated this loop"'
+echo "$(date -u +%Y-%m-%d) 3" > "$SD/update-count-1940"; date -u +%Y-%m-%d > "$SD/update-lift-1940"; setsha 1940 f940b; fmloop
+check "DS-1503: at the day's cap (its one lift spent) no sync try is asked at a new head, and the log names the cap in the route's own words" \
+  '[ "$(qf T-940 .base_sync.head)" = "$SHA940" ] && echo "$out" | grep -qF "#1940 BEHIND at f940b0000, but not next in order (a sync try was already asked of the pass for it 3 times today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=3, and its one update past the cap today was used) — not updated this loop"'
 check "DS-1503: and the next PR in order takes the turn it gave up" '[ "$(qf T-941 .base_sync.head)" = "$SHA941" ] && [ "$(ups 1941)" = 0 ]'
 check "DS-1555 AC1: the ask of the PR that lost the turn is no longer next, and the one that took it is" \
   '[ "$(qf T-940 .base_sync.next)" = false ] && [ "$(qf T-941 .base_sync.next)" = true ]'
