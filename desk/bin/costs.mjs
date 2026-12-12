@@ -204,7 +204,7 @@ export function parseEdits(args) {
     }
     const eq = v.lastIndexOf('=');
     if (eq <= 0) throw new Error(`costs: ${flag} wants <source>=<value>, got "${v}"`);
-    const [k, val] = [v.slice(0, eq), v.slice(eq + 1)];
+    const [k, val] = [v.slice(0, eq), v.slice(eq + 1)]; // cut-ok: to an '=''s position
     if (flag === '--name') {
       if (!val.trim()) throw new Error(`costs: --name ${k} needs a name`);
       edits.names[k] = val.trim();
@@ -292,7 +292,7 @@ export const NEON_UNITS = Object.freeze([
 ]);
 // `compute=0.14, storage=0.35`  -> { compute: 0.14, storage: 0.35 }; a value that is not a number is NaN.
 export const parsePrices = (s) => Object.fromEntries((none(s) ?? '').split(',').map((p) => p.trim()).filter(Boolean)
-  .map((p) => { const eq = p.indexOf('='); return eq < 0 ? [p, NaN] : [p.slice(0, eq).trim(), p.slice(eq + 1).trim() === '' ? NaN : Number(p.slice(eq + 1).replace(/^\$/, ''))]; }));
+  .map((p) => { const eq = p.indexOf('='); return eq < 0 ? [p, NaN] : [p.slice(0, eq).trim(), p.slice(eq + 1).trim() === '' ? NaN : Number(p.slice(eq + 1).replace(/^\$/, ''))]; })); // cut-ok: to an '=''s position
 const pricesText = (prices) => Object.entries(prices ?? {}).map(([k, v]) => `${k}=${v}`).join(', ');
 
 // Neon entries grouped one row per name per org.

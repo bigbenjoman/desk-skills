@@ -83,7 +83,7 @@ const isFile = (f) => { try { return statSync(f).isFile(); } catch { return fals
 // or, for a directory, its package.json `main` (or, as a preset, its jest-preset) or its index.
 function moduleFiles(base, preset) {
   const out = [base, ...EXTS.map((x) => base + x)].filter(isFile);
-  if (out.length) return out.slice(0, 1);
+  if (out.length) return out.slice(0, 1); // cut-ok: a list
   const main = readJson(join(base, 'package.json'))?.main;
   const names = [...(preset ? EXTS.map((x) => `jest-preset${x}`) : []), ...(typeof main === 'string' ? [main, ...EXTS.map((x) => main + x)] : []), ...EXTS.map((x) => `index${x}`)];
   const hit = names.map((n) => join(base, n)).find(isFile);

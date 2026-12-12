@@ -65,6 +65,7 @@
 //   outage {key, said, stage}      -> whether a start failing with `said` is an environment outage (pass.mjs envOutage), held if so
 //   uncommitted {key}              -> how many files git status lists in the worktree, or null unread
 //   fail {key, why, tail, subtype} mark the ticket failed, with the error its session ended in (or null)
+import { cutText } from '../cut-text.mjs';
 import { expandHome, SCREENSHOT_FILE } from '../desk-env.mjs';
 import { codexAttemptOf, interruptedQuestion } from '../codex-attempt.mjs';
 import { LIVE_READ, HOST_ACTION, needsSession, unnamedForcePush, approvalText, namedFirst } from '../batch-state.mjs';
@@ -517,7 +518,7 @@ export function* decideAdvance(s) {
       return;
     }
     yield { type: 'done', key: t.key, pr, summary: done.trim(), line: `${review ? `${review}; its worker said: ` : ''}${done.trim()}${stopped}`, sets: [
-      ...(said ? [`result.done=${JSON.stringify({ said: said.slice(0, 2000) })}`] : []),
+      ...(said ? [`result.done=${JSON.stringify({ said: cutText(said, 2000) })}`] : []),
       // An upload step kept for an earlier PR of this ticket is dropped: it names a PR that will not merge.
       ...(follow.steps.length ? [`follow_on=${JSON.stringify([...deskSteps(t.follow_on, pr), ...follow.steps])}`] : staleUploadsOff(t, pr)),
       ...unreadable,
