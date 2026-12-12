@@ -269,7 +269,7 @@ const HINT = '  Select a repo and press c or enter to change what it codes on, r
 f = S.frame();
 t('DS-625 AC15 a grey line under the repo table says how to change a repo\'s subscription', f[f.indexOf(rowOf(f, 'web')) + 1], HINT);
 await S.pick('pr-ninja');
-t('DS-1282 AC13 a repo row selected with nothing to undo: the keys offer enter or c, r, a, : and q', S.frame().at(-1),
+t('DS-1282 AC13 a repo row selected with nothing to undo: the keys offer enter or c, r, a, :, ? and q', S.frame().at(-1),
   '↑↓ select · ←→ or 1–7 view · enter or c change coding · r change reviewer · a add · : command · ? help · q quit');
 await S.press('\r');
 // A menu offers no login the account check has not answered for yet.
