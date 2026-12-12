@@ -6,16 +6,14 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { deskHome } from './desk-env.mjs';
+import { jsonEvents } from './jsonl-rows.mjs';
 
 export const uploadLogFile = () => join(deskHome(), 'upload-log.jsonl');
 
 // Every readable line, oldest first; a torn or hand-edited line is skipped rather than fatal.
 export function readUploadLog(file = uploadLogFile()) {
   if (!existsSync(file)) return [];
-  return readFileSync(file, 'utf8').split('\n').flatMap((l) => {
-    if (!l.trim()) return [];
-    try { const e = JSON.parse(l); return e && typeof e === 'object' ? [e] : []; } catch { return []; }
-  });
+  return jsonEvents(readFileSync(file, 'utf8'));
 }
 
 // Files uploaded in the minute and the hour before `at`.
