@@ -37,22 +37,47 @@
 // between reads. With §3b "Admit candidates for a free slot" on as well, the pass admits the first
 // candidate that passes admitRefusal's checks, one a run (admitRun). With it off, one of the person's
 // own listed there for OWN_WAIT_MS puts one needs-you item naming them (ownWaitLines).
+import {
+  addAsk,
+  readAsks,
+  removeAsk,
+} from './asks.mjs';
+import {
+  keyFamily,
+  keyPattern,
+} from './batch-state.mjs';
+import {
+  listBatches,
+  liveBatch,
+  repoTickets,
+} from './batches.mjs';
+import { ticketIssue } from './closing-keywords.mjs';
+import {
+  droppedWhy,
+  jiraTime,
+} from './covered.mjs';
+import * as E from './desk-env.mjs';
+import {
+  MERGED_WINDOW,
+  blockersFact,
+  repositoryOf,
+} from './desk-q-eta.mjs';
+import { loginIn } from './gate.mjs';
+import { jiraSearch } from './jira-search.mjs';
+import {
+  mergedNaming,
+  prNames,
+} from './recoveries.mjs';
+import { routedAnswered } from './route-step.mjs';
+import { lintTicket } from './ticket-lint.mjs';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import {
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as E from './desk-env.mjs';
-import { addAsk, readAsks, removeAsk } from './asks.mjs';
-import { jiraSearch } from './jira-search.mjs';
-import { blockersFact, MERGED_WINDOW, repositoryOf } from './desk-q-eta.mjs';
-import { keyFamily, keyPattern } from './batch-state.mjs';
-import { ticketIssue } from './closing-keywords.mjs';
-import { lintTicket } from './ticket-lint.mjs';
-import { mergedNaming, prNames } from './recoveries.mjs';
-import { listBatches, liveBatch, repoTickets } from './batches.mjs';
-import { loginIn } from './gate.mjs';
-import { routedAnswered } from './route-step.mjs';
-import { droppedWhy, jiraTime } from './covered.mjs';
 
 // Jira's largest page for a search returning fields.
 export const SEARCH_MAX = 100;

@@ -5,14 +5,48 @@
 // one admission a run with a stubbed admit, and desk-q's line for it; ownWaitLines' one needs-you item
 // for the person's own ticket listed a day with nothing admitting it; the command with no Jira
 // tracker. Scratch directories only.
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { listCandidates, renderLines, priorityOf, rankOf, leftOut, missingSections, namedFiles, overlapOf, onMain, slotLines, slotCandidatesOn, candidatesJqls, ownAssignee, personOf, CANDIDATES_EVERY_MS, admitCandidatesOn, admitRefusal, admitRun, ADMIT_RETRY_MS, defaultReads, slotOwn, ownWaitLines, ownWaitText, OWN_WAIT_MS, OWN_GAP_MS, OWN_WAIT_PREFIX } from '../desk/bin/candidates.mjs';
-import { admitHead } from '../desk/bin/desk-q.mjs';
+import {
+  ADMIT_RETRY_MS,
+  CANDIDATES_EVERY_MS,
+  OWN_GAP_MS,
+  OWN_WAIT_MS,
+  OWN_WAIT_PREFIX,
+  admitCandidatesOn,
+  admitRefusal,
+  admitRun,
+  candidatesJqls,
+  defaultReads,
+  leftOut,
+  listCandidates,
+  missingSections,
+  namedFiles,
+  onMain,
+  overlapOf,
+  ownAssignee,
+  ownWaitLines,
+  ownWaitText,
+  personOf,
+  priorityOf,
+  rankOf,
+  renderLines,
+  slotCandidatesOn,
+  slotLines,
+  slotOwn,
+} from '../desk/bin/candidates.mjs';
 import { repositoryOf } from '../desk/bin/desk-q-eta.mjs';
+import { admitHead } from '../desk/bin/desk-q.mjs';
 import { scratch } from './scratch.mjs';
+import { spawnSync } from 'node:child_process';
+import {
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
