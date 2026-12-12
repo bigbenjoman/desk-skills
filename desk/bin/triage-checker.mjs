@@ -23,6 +23,7 @@
 // that triage asked the checker it asks nothing, and the record keeps those answers; a record made with
 // the checker off is asked now.
 import { readFileSync, realpathSync, writeFileSync, mkdirSync } from 'node:fs';
+import { cutText } from './cut-text.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -112,7 +113,7 @@ export function askChecker(cmd, request, { cwd = process.cwd(), timeoutMs = 300_
     child.on('error', (e) => finish({ error: `it could not start (${e.message})` }));
     child.on('close', (code, signal) => {
       const tail = Buffer.concat(err).toString('utf8').trim().split('\n').pop();
-      const last = tail.length > ERR_LINE ? `${tail.slice(0, ERR_LINE)}…` : tail;
+      const last = tail.length > ERR_LINE ? `${cutText(tail, ERR_LINE)}…` : tail;
       if (timedOut) finish(late());
       else if (code !== 0) finish({ error: `it exited ${code ?? signal}${last ? `: ${last}` : ''}` });
       else if (size > MAX_REPLY) finish({ stdout: null, tooBig: true });
@@ -181,7 +182,7 @@ export async function semanticChecks({ key, checker, text, repo, rules, cwd, tim
 // and a reply may be up to MAX_REPLY. The semantic record keeps every reply whole.
 export const PROMPT_EVIDENCE = 8;
 export const PROMPT_EVIDENCE_CHARS = 400;
-const clip = (s) => (s.length > PROMPT_EVIDENCE_CHARS ? `${s.slice(0, PROMPT_EVIDENCE_CHARS)}… (cut)` : s).replace(/\s*\n\s*/g, ' ');
+const clip = (s) => (s.length > PROMPT_EVIDENCE_CHARS ? `${cutText(s, PROMPT_EVIDENCE_CHARS)}… (cut)` : s).replace(/\s*\n\s*/g, ' ');
 
 // The checker's verdicts as a section of triage's prompt, or '' with none.
 export function promptSection(sem) {

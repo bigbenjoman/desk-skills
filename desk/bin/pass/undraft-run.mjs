@@ -16,6 +16,7 @@ import {
   writeFixes,
 } from '../evidence.mjs';
 import { mergeFixRows } from '../config-schema.mjs';
+import { cutText } from '../cut-text.mjs';
 import { MISMATCH_WORDS } from '../health.mjs';
 import { isProgress } from '../intake.mjs';
 import {
@@ -195,7 +196,7 @@ export function fileEvidenceFix(ctx, g) {
       // Every line it printed (a lint refusal's findings sit above its last line), and the body
       // file it was given wherever those lines do not name it (a Jira field error does not).
       const said = r.out.split('\n').map((l) => l.trim()).filter(Boolean).join(' / ');
-      const quoted = said.length > 600 ? `${said.slice(0, 600)}…` : said;
+      const quoted = said.length > 600 ? `${cutText(said, 600)}…` : said;
       return { why: `desk-jira create was refused (${quoted})${quoted.includes(file) ? '' : `; its body is ${file}`}` };
     }
     try { unlinkSync(file); } catch { /* already gone */ }

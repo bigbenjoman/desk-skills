@@ -753,7 +753,7 @@ function sweepClaims(store, log, t) {
 function claimsAhead(store, req, p) {
   const claims = (store.claims ?? []).filter((c) => c.pool === p.pool).sort(byArrival);
   const mine = req.front ? claims.findIndex((c) => c.label === req.label) : -1;
-  const before = req.front ? claims.slice(0, mine < 0 ? claims.length : mine) : claims.filter((c) => c.label !== req.label);
+  const before = req.front ? claims.slice(0, mine < 0 ? claims.length : mine) : claims.filter((c) => c.label !== req.label); // cut-ok: a list
   return before.reduce((n, c) => n + c.units, 0);
 }
 function settleClaim(store, log, req, p, t, granted) {

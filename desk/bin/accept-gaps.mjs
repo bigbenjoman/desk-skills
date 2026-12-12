@@ -94,7 +94,7 @@ export function acceptComment(gaps) {
 export function evidenceIn(body, gaps) {
   const acs = [...new Set(gaps.map((g) => gapParts(g).ac).filter(Boolean))];
   const lines = String(body ?? '').split(/\r?\n/).map((l) => l.replace(/^[\s>*|#-]+/, '').replace(/\s*\|\s*/g, ' | ').trim()).filter((l) => l && !/^<!--/.test(l));
-  return Object.fromEntries(acs.map((ac) => [ac, lines.filter((l) => new RegExp(`\\b${ac.replace(/(\d+)$/, '\\s?$1')}\\b`, 'i').test(l)).slice(0, 3)]));
+  return Object.fromEntries(acs.map((ac) => [ac, lines.filter((l) => new RegExp(`\\b${ac.replace(/(\d+)$/, '\\s?$1')}\\b`, 'i').test(l)).slice(0, 3)])); // cut-ok: a list of lines
 }
 
 // Text quoted inside the comment, so acceptanceOn reads none of it as the person's own words: its quote
