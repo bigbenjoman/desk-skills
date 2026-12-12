@@ -324,6 +324,22 @@ node ~/.claude/desk/bin/bench-replay.mjs --out <dir> [--state <dir>]… [--days 
   [--max-budget-usd 0.5] [--total-budget-usd 5] [--seed <s>] [--no-haiku]
 ```
 
+With `--reuse-opportunity` it asks something else: how often the tool result a worker had just read
+already gave its next step, so that step needed no model turn. It reads the worker logs (subagents'
+turns included), prints a table and stops: it runs no tool, calls no model and writes no file. A turn
+is eligible when it made one tool call that only reads, every call of the turn before it succeeded with
+nothing on stderr, and one of those results holds the exact command, or another tool's whole input as
+JSON. A second row is an upper bound: the results hold every argument value, whatever chose the command.
+A call that writes, uses the network or runs a program desk does not know to only read is not eligible.
+Most subagent results leave out stderr, so a turn the result before it gave is counted in a row of its
+own where the log cannot show that the command wrote nothing there.
+Each row gives its turns and cost, and their share of all turns and cost. Cost is at API list prices,
+with each turn's output estimated, since a log records output only per run:
+
+```
+node ~/.claude/desk/bin/bench-replay.mjs --reuse-opportunity [--state <dir>]… [--days 7]
+```
+
 **`bench-arm1.mjs`** runs arm 1: each task twice, as `filed` (the ticket text alone) and as `packet`
 (the ticket text with its task packet after it), both on opus at medium effort, with nothing else
 different. A task's packet is `<set dir>/packets/<task id>.md`, written from the ticket and the base
