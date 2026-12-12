@@ -15,7 +15,7 @@
 // The build runs detached, so a pass that ends (or is killed at its timeout) leaves it running; the
 // next pass reads its code. startDetached and detachedRecord are that mechanism, which live-read.mjs
 // runs its reads with too.
-import { readFileSync, writeFileSync, mkdirSync, openSync, closeSync, existsSync, readdirSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, openSync, closeSync, existsSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { READ_REPO_REFRESH_MS } from './read-repos.mjs';
@@ -85,6 +85,14 @@ export function anyRunning(dir, prefix = '') {
   let names = [];
   try { names = readdirSync(dir).filter((f) => f.endsWith('.json') && f.startsWith(prefix)); } catch { return false; }
   return names.some((f) => detachedRecord(dir, f.slice(0, -5))?.state === 'running');
+}
+
+// Whether any command recorded in dir started or ended at or after `since` (ms), so a pass begun then may
+// not have read its result.
+export function movedSince(dir, since) {
+  let names = [];
+  try { names = readdirSync(dir).filter((f) => f.endsWith('.json') || f.endsWith('.code')); } catch { return false; }
+  return names.some((f) => { try { return statSync(join(dir, f)).mtimeMs >= since; } catch { return false; } });
 }
 
 // The build recorded for PR n at head, or null when none was started there:

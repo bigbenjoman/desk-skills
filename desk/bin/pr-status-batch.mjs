@@ -37,7 +37,7 @@ const ZERO_TIME = '0001-01-01T00:00:00Z';
 // The fields of each PR, under the mirror's named-PR query (mirror.mjs prsQuery) and with its review
 // node. Not the mirror's own fields: a status context's description is left out, as gh pr view has none,
 // and the PR's author carries its type.
-const FIELDS = `state url mergedAt isDraft reviewDecision mergeable mergeStateStatus headRefOid headRefName baseRefName baseRefOid
+const FIELDS = `state url updatedAt mergedAt isDraft reviewDecision mergeable mergeStateStatus headRefOid headRefName baseRefName baseRefOid
   author { __typename login } mergeCommit { oid }
   reviews(last: ${REVIEWS_LAST}) { totalCount nodes { ${REVIEW_NODE} } }
   commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { contexts(first: ${CONTEXTS}) { pageInfo { hasNextPage }
@@ -74,6 +74,8 @@ export function viewOf(node) {
     statusCheckRollup: contexts ? contexts.map(rollupNode) : null,
     commits: commit ? [{ oid: commit.oid, committedDate: commit.committedDate ?? null }] : [],
     mergeCommit: node.mergeCommit?.oid ? { oid: node.mergeCommit.oid } : null,
+    // Moves on a comment too, which no other field here shows (supervisor.mjs outsideSig).
+    ...(node.updatedAt ? { updatedAt: node.updatedAt } : {}),
   };
 }
 
