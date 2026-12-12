@@ -414,6 +414,14 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t('an ending for another PR settles nothing', on().state, 'never');
   log(`${header('07:00:00')}${call(4367)}${header('07:03:00')}${ended(4367, ' (dry run: nothing recorded)')}`);
   t('a dry run\'s ending settles nothing', on().state, 'never');
+  // The pass joins a pass's done items on one line with ' | ' (pass/report.mjs decideReportOpening).
+  const joined = (...items) => `done: ${items.map((i) => i.replace(/^done: |\n$/g, '')).join(' | ')}\n`;
+  log(`${header('07:00:00')}${call(4367)}${call(4418)}${header('07:03:00')}${joined(ended(4367), 'DS-2: PR #9 merged', ended(4418))}`);
+  t('two tries ended on one done line are each settled', on().state, 'n/a');
+  log(`${header('07:00:00')}${call(4367)}${header('07:03:00')}${joined(ended(4367), ended(4418, ' (dry run: nothing recorded)'))}`);
+  t('a dry run\'s ending joined after a real one leaves the real one settled', on().state, 'n/a');
+  log(`${header('07:00:00')}${call(4367)}${header('07:03:00')}${joined(ended(4367, ' (dry run: nothing recorded)'), ended(4418))}`);
+  t('a dry run\'s ending joined before another settles nothing for its own PR', on().state, 'never');
   const settles = (line) => new RegExp(flow('fix-try').trigger.settled).test(line);
   t('a resumed try ended unrun settles, a PR that could not be read does not', [
     settles('done: DS-1: its fix try 1 of 2 on PR #12 was not resumed, PR #12 was closed unmerged: the try is finished and the ticket done on its PR again'),

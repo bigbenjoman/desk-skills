@@ -266,7 +266,7 @@ export const FLOWS = Object.freeze([
       pattern: '^spawned: .*\\((extra fix try|fix try \\d+ of \\d+( \\([^)]*\\))?) on PR #\\d+[),]|(^spawned: | \\| )\\S+: (extra fix try|fix try \\d+ of \\d+( \\([^)]*\\))?) on PR #\\d+ sent to its cloud session ' },
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'fix try \\d+ of \\d+( \\([^)]*\\))?: \\S+ (requeued|sent) for PR #(?<pr>\\d+) — ',
       // pass.mjs fixTryStale: a queued try whose PR merged, closed or moved past its head ends with no worker.
-      settled: 'its (extra fix try|fix try \\d+ of \\d+( \\([^)]*\\))?) on PR #(?<pr>\\d+) was not (spawned|spawned again|resumed), .*: the try is finished(?!.*\\(dry run)' }, when: SUPERVISED },
+      settled: 'its (extra fix try|fix try \\d+ of \\d+( \\([^)]*\\))?) on PR #(?<pr>\\d+) was not (spawned|spawned again|resumed), [^|]*: the try is finished(?![^|]*\\(dry run)' }, when: SUPERVISED },
 ]);
 
 // '15m', '6h', '2d' as milliseconds; null for anything else.
