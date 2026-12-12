@@ -174,6 +174,8 @@ t('DS-587 the Stage 4 file no longer only says to report a long wait', /Blocked 
 const notes = read('batch-notes-header.md').replace(/\s+/g, ' ');
 t('DS-587 batch-notes-header states the same rule, so the stricter-wins reading agrees',
   notes.includes('A busy lock is never a park: once your run has waited 20 minutes without starting, `desk-wait.mjs` stops it and prints the holder: commit your work, record the suite as "not run locally: test lock busy (<holder>); CI\'s required tests cover it", log an engineering decision naming the suite and the holder, and carry on. Wait on a backgrounded run with that one call, never a `ps`, `tail` or `TaskStop` loop.') && !/Blocked (over|more than) ~20 minutes/.test(notes), true);
+t('DS-1149 AC1 batch-notes-header excepts a with-lock.sh exit 76 from it, as the Stage 4 file does',
+  notes.includes('where `with-lock.sh` itself exits 76, end parked on the lock exactly as it prints.') && stage4.includes('`with-lock.sh` exit 76 parks on the lock, as it prints.'), true);
 t('DS-855 AC1 the command forms run every lint item under the tsc lock, at the root too',
   formFiles.some((f) => read(f).replace(/\s+/g, ' ').includes('`tsc` for §4 Typecheck and §4 Lint (never bare, even at the root)')), true);
 t('DS-855 a lint binary in node_modules runs under the tsc lock, not bare',

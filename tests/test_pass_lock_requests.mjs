@@ -14,7 +14,7 @@ const tickets = new Map(Object.entries({
   'DS-5': { key: 'DS-5', state: 'failed' },
   'DS-6': { key: 'DS-6', state: 'pending' },
 }));
-const snap = (o = {}) => ({ requests: ['DS-1', 'DS-2', 'DS-3', 'DS-4', 'DS-5', 'DS-6', 'DS-9'].map((k) => req(k)), tickets, repo: 'acme__web', dry: false, ...o });
+const snap = (o = {}) => ({ requests: ['DS-1', 'DS-2', 'DS-3', 'DS-4', 'DS-5', 'DS-6', 'DS-9'].map((k) => req(k)), tickets, repo: 'acme__web', acts: true, dry: false, ...o });
 const drops = (actions) => actions.find((a) => a.type === 'drop-requests')?.drops.map((d) => d.ticket) ?? [];
 
 t('DS-1178 AC4 a request whose ticket is done, failed, dropped from every batch or parked on something else is dropped', drops(decideLockRequests(snap())), ['DS-1', 'DS-2', 'DS-5', 'DS-9']);
@@ -32,11 +32,15 @@ t('DS-1178 a batch that does not read drops nothing, but the queue still moves o
 t('DS-1178 an unread store, or none waiting, does nothing', [decideLockRequests(snap({ requests: null })), decideLockRequests(snap({ requests: [] }))], [[], []]);
 const dry = decideLockRequests(snap({ dry: true }));
 t('DS-1178 a dry run drops nothing and moves nothing, and says what it would drop', [dry.map((a) => a.type).every((x) => x === 'out'), dry[0].line], [true, 'DS-1 lock request: DS-1 is done, so its lock request is dropped (dry run: would drop)']);
+t('DS-1149 AC5 once lock-exit-resume no longer acts, every away request of this repo is dropped, so a resume already requeued queues afresh',
+  drops(decideLockRequests(snap({ acts: false, requests: [req('DS-3'), req('DS-6', { offered: '2026-12-01T10:10:00Z' }), req('DS-4', { away: null }), req('DS-6', { repo: 'other__repo' })] }))), ['DS-3', 'DS-6']);
 
 // DS-1149: a `lock <class> free` park holds once the ticket's request is offered its slot, idle or gone.
 const at = { repo: 'acme__web', ticket: 'DS-3', pool: 'test' };
 const holds = (rows, o = at) => lockFree(rows, o).holds;
 t('DS-1149 AC2 the park clears once a slot is offered to its request', holds([req('DS-3', { offered: '2026-12-01T10:10:00Z' })]), true);
+t('DS-1149 only a request offered a slot says one is held for the resume',
+  [{ offered: '2026-12-01T10:10:00Z' }, { idle: '2026-12-01T10:20:00Z' }, { passed: '2026-12-01T10:12:00Z' }].map((o) => lockFree([req('DS-3', o)], at).held === true).concat(lockFree([], at).held === true), [true, false, false, false]);
 t('DS-1149 an idle request (missed its handoffs) clears the park, so its resume asks again', holds([req('DS-3', { idle: '2026-12-01T10:20:00Z' })]), true);
 t('DS-1149 a request no longer in the queue clears the park', holds([req('DS-4')]), true);
 t('DS-1149 a request still waiting away does not clear it', holds([req('DS-3')]), false);

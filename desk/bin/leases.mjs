@@ -785,7 +785,7 @@ function settleClaim(store, log, req, p, t, granted) {
 // on, `outside(p, leases)`, where given, names pool `p`'s holders that hold none of `leases` (a run on
 // the lock files, slot-lease.mjs), read under the store lock, and each holds a unit. -> { lease,
 // shadow? }, { lane: true }, or { refused: why, at? }, `at` its place in the queue: { position,
-// waiting, held, capacity }.
+// waiting, held, capacity, next? }, `next` true where every want ahead of it is away with no slot offered.
 export function tryAcquire(req, { env, dir = leaseDir(), caps = capacities(env), now = Date.now, mode = kindMode(req.kind, env).mode, note = null, lane = null, outside = null }) {
   const sized = () => {
     const p = poolOf(req.kind, req.key, typeof caps === 'function' ? caps() : caps);
@@ -821,7 +821,7 @@ export function tryAcquire(req, { env, dir = leaseDir(), caps = capacities(env),
     const { live, inOrder } = poolOrder(store, p, order, t);
     const i = live.indexOf(w);
     const ahead = counted.slice(0, counted.indexOf(w)).reduce((n, x) => n + x.units, 0);
-    const at = { position: i + 1, waiting: live.length, held, capacity: p.capacity };
+    const at = { position: i + 1, waiting: live.length, held, capacity: p.capacity, ...(i > 0 && !live.slice(0, i).some(servable) ? { next: true } : {}) };
     // The express lane serves its small waiters oldest first, whatever lock-order says.
     if (held + ahead + req.units > p.capacity && lane && w.express && inOrder.find((x) => x.express && x.away == null) === w && lane()) {
       leaveQueue(store, w);

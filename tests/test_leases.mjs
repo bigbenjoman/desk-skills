@@ -1109,7 +1109,7 @@ try {
         const d = fresh(); const x = holdD(d); const r = owner(); const p = owner(); const b = owner();
         askD(d, r, { resume: 'DS-1' }); askD(d, p, { wt: '/w/p' });
         r.kill(); p.kill(); await exited(r); await exited(p);
-        t('DS-1178 AC1 a resumable request whose owner exits keeps its place: B joins behind it', askD(d, b, { wt: '/w/b' }).at, { position: 2, waiting: 2, held: 1, capacity: 1 });
+        t('DS-1178 AC1 a resumable request whose owner exits keeps its place: B joins behind it', askD(d, b, { wt: '/w/b' }).at, { position: 2, waiting: 2, held: 1, capacity: 1, next: true });
         t('DS-1178 AC1 the kept place is logged', events(d, 'keep').map((e) => [e.owner.pid, e.resumable.ticket]), [[r.pid, 'DS-1']]);
         t('DS-1178 AC2 the request not marked resumable is dropped as today', events(d, 'drop').map((e) => [e.owner.pid, e.why]), [[p.pid, 'owner exited']]);
         const d2 = fresh(); mkdirSync(d2, { recursive: true }); writeFileSync(join(d2, 'leases.json'), readFileSync(join(d, 'leases.json')));
@@ -1154,7 +1154,7 @@ try {
         t('DS-1178 AC5 the slot that frees is offered to the away request, and the next request waits', [askD(d, b, { wt: '/w/b', now: at(2) }).at?.position, events(d, 'offer').length], [2, 1]);
         const gb = askD(d, b, { wt: '/w/b', now: at(13) });
         t('DS-1178 AC5 its resume has not started within the handoff limit: the slot goes to the next request', [!!gb.lease, events(d, 'miss').map((m) => m.misses)], [true, [1]]);
-        t('DS-1178 AC5 and the first request keeps its place at the front: C, which arrived after it, is behind it', askD(d, c, { wt: '/w/c', now: at(14) }).at, { position: 2, waiting: 2, held: 1, capacity: 1 });
+        t('DS-1178 AC5 and the first request keeps its place at the front: C, which arrived after it, is behind it', askD(d, c, { wt: '/w/c', now: at(14) }).at, { position: 2, waiting: 2, held: 1, capacity: 1, next: true });
         freeD(d, { h: b, lease: gb.lease }, at(15));
         t('DS-1178 AC5 the next slot that frees is offered to it again', [askD(d, c, { wt: '/w/c', now: at(16) }).lease, events(d, 'offer').length], [undefined, 2]);
         const gc = askD(d, c, { wt: '/w/c', now: at(27) });
@@ -1208,7 +1208,7 @@ try {
         t('DS-1178 slot-lease take --resumable: a run that gives up leaves its place for the ticket\'s resume', [take('acme__web:DS-7').status, resumableRequests({ dir: d }).map((q) => [q.repo, q.ticket, q.away != null])], [75, [['acme__web', 'DS-7', true]]]);
         t('DS-1178 a --resumable that is not <repo>:<ticket> is a usage error', take('DS-7').status, 2);
       }
-      // DS-1149 AC1: lock-exit-resume's take tries once (--timeout 0) and leaves a resumable request away.
+      // DS-1149 AC1: lock-exit-resume's take tries for one second and leaves a resumable request away.
       {
         const d = fresh(); const locks = fresh(); mkdirSync(locks, { recursive: true });
         holdD(d); const r = owner();
@@ -1216,9 +1216,9 @@ try {
         const run = (args) => spawnSync(process.execPath, [join(root, 'desk/bin/slot-lease.mjs'), ...args],
           { encoding: 'utf8', cwd: S, env: env({ DESK_LEASE_DIR: d, DESK_MACHINE: prof, DESK_LOCK_DIR: locks }) });
         const t0 = Date.now();
-        const g = run(['take', 'light', '--pid', String(r.pid), '--timeout', '0', '--resumable', 'acme__web:DS-9', '--', 'true']);
-        t('DS-1149 AC1 a take with --timeout 0 --resumable on a full pool gives up at once, its request kept away for the resume',
-          [g.status, Date.now() - t0 < 5000, resumableRequests({ dir: d }).map((q) => [q.repo, q.ticket, q.away != null, q.idle])], [75, true, [['acme__web', 'DS-9', true, null]]]);
+        const g = run(['take', 'light', '--pid', String(r.pid), '--timeout', '1', '--resumable', 'acme__web:DS-9', '--', 'true']);
+        t('DS-1149 AC1 a take with --timeout 1 --resumable on a full pool gives up within seconds, its request kept away for the resume',
+          [g.status, Date.now() - t0 < 15_000, resumableRequests({ dir: d }).map((q) => [q.repo, q.ticket, q.away != null, q.idle])], [75, true, [['acme__web', 'DS-9', true, null]]]);
         const w = owner();
         const wq = run(['take', 'light', '--pid', String(w.pid), '--timeout', '1', '--would-queue', 'acme__web:DS-10', '--', 'true']);
         t('DS-1149 AC4 a take --would-queue that waits logs a would-queue line naming its ticket, and keeps no request',

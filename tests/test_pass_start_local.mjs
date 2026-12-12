@@ -97,6 +97,8 @@ const seed = (state, key) => {
   t('DS-1149 AC2 a lock resume is told to run its test command again first, not pointed at its older park',
     j([lockText.includes('Your last session ended waiting for the test lock, not on a question'), lockText.includes('Run that test command again as your next step'), lockText.includes('Which colour?')]),
     j([true, true, false]));
+  const heldText = (held) => { writeBrief(briefCtx(state), { ...lockResume, lock_resume: { ...lockResume.lock_resume, held } }, wt); return readFileSync(join(state, 'briefings', 'DS-5.md'), 'utf8').includes('a slot is now held for its request'); };
+  t('DS-1149 it is told a slot is held for it only where one is', j([heldText(true), heldText(false)]), j([true, false]));
 }
 
 // The context a spawn reads, with every process and queue write stubbed and recorded.

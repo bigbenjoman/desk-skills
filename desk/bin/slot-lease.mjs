@@ -27,8 +27,8 @@
 // `exit-mode` is the machine profile's lock-exit-resume lever for this run: `off` unless an autopilot
 // worker (DESK_AUTOPILOT_WORKER=1, its ticket in DESK_EXIT_KEY) runs a test, tsc or light run in a
 // repo; `on <slug>:<ticket>` only with the slot kind on and lock-durable-requests on, else `shadow`. In
-// `on`, with-lock.sh takes with --timeout 0 --resumable, and a refusal leaves the request away in the
-// queue while the worker ends parked on `lock <class> free`; in `shadow` it waits as before, and a run
+// `on`, with-lock.sh takes with --timeout 1 --resumable: the pool is tried, headroom admission is asked
+// once, and the pool is tried again. A refusal then leaves the request away in the queue while the worker ends parked on `lock <class> free`; in `shadow` it waits as before, and a run
 // that would have queued and exited logs a would-queue line (take --would-queue, or note would-queue).
 //
 // Exit codes: 0 granted (or nothing to take), 10 took the express lane, 75 gave up waiting, 4 the lease
@@ -121,21 +121,22 @@ const recordGaveUp = (cls, pid, waited) => TR.gaveUp({ cls, pid, secs: waited })
 const resumableOf = (s) => { const m = /^([^:\s]+):([^:\s]+)$/.exec(String(s ?? '')); return m ? { repo: m[1], ticket: m[2] } : null; };
 
 // The lock-exit-resume lever for a run of class `cls` (the header): `off`, or `<mode> <slug>:<ticket>`.
-// `env` is the process environment, `read` desk-env's exports. Anything that does not read is off.
+// Anything that does not read is off.
 // A task worker (AUTOPILOT_TASK: a fix or base try, a review sweep; or one resumed with
 // AUTOPILOT_NO_HANDOFF, as spawn-worker.sh tells them) is off: the pass counts its try and starts no
 // resume for it, so a lock exit would spend the try with nothing run.
-export function exitMode(cls, { env = process.env, read = E } = {}) {
+function exitMode(cls) {
+  const env = process.env;
   if (env.DESK_AUTOPILOT_WORKER !== '1' || env.AUTOPILOT_TASK || env.AUTOPILOT_NO_HANDOFF || !['test', 'tsc', 'light'].includes(cls)) return 'off';
   const ticket = String(env.DESK_EXIT_KEY ?? '').trim();
   if (!/^[^:\s]+$/.test(ticket)) return 'off';
   try {
-    const mode = lockExitMode(read.machineValue(LOCK_EXIT_KEY));
+    const mode = lockExitMode(E.machineValue(LOCK_EXIT_KEY));
     if (mode === 'off') return 'off';
-    const slug = read.repoSlug();
+    const slug = E.repoSlug();
     if (!/^[^:\s]+$/.test(String(slug ?? ''))) return 'off';
     // `on` needs a lease queue that keeps a request whose owner left: else the run waits, as in shadow.
-    return `${lockExitActs(read) ? 'on' : 'shadow'} ${slug}:${ticket}`;
+    return `${lockExitActs(E) ? 'on' : 'shadow'} ${slug}:${ticket}`;
   } catch { return 'off'; }
 }
 
@@ -165,14 +166,15 @@ function note(rest, release, report) {
 // grantRun): every DESK_ADMIT_RECHECK_S seconds (10) at most, a test, tsc or light run asks to be let
 // in above its pool's floor, which grows the pool capacities() reports by one while it runs. It prints
 // the waiting line grant gives it as grant says. In the broker's queue (`at`, the run's last place in
-// it) only its oldest waiter asks, so the run admission lets in is the run the slot goes to. -> look(at),
-// which returns grant's key, or null with admission off.
+// it) only its oldest live waiter asks (`at.next`: the requests ahead of it are away, with nobody to
+// ask), so the room goes to the front of the queue: the waiter, or an away request offered the slot for
+// its resume. -> look(at), which returns grant's key, or null with admission off.
 function headroom(cls, pid, say) {
   const every = /^[1-9]\d*$/.test(process.env.DESK_ADMIT_RECHECK_S ?? '') ? Number(process.env.DESK_ADMIT_RECHECK_S) : 10;
   const judged = ['test', 'tsc', 'light'].includes(cls);
   let last = null, said = null, saidAt = null, next = 0;
   return (at = null) => {
-    if (!judged || (at && at.position > 1) || Date.now() < next) return last;
+    if (!judged || (at && at.position > 1 && !at.next) || Date.now() < next) return last;
     next = Date.now() + every * 1000;
     let r = null;
     try { r = A.grantRun(E, { cls, pid, last, said, saidAt }); } catch { /* no room: the floor alone */ }

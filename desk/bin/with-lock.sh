@@ -88,8 +88,8 @@
 # by the job tokens (job-token.mjs) it takes, one per suite for tests/run.sh, one for any other command.
 #
 # With the machine profile's lock-exit-resume row on (and lease-kinds slot=on, lock-durable-requests on),
-# an autopilot worker's test, tsc or light run that finds its pool full does not wait: its request stays
-# in the queue for the ticket's resume, and it exits 76, telling the worker to end parked on `lock <class>
+# an autopilot worker's test, tsc or light run that finds its pool full, with no headroom to admit it, does
+# not wait: its request stays in the queue for the ticket's resume, and it exits 76, telling the worker to end parked on `lock <class>
 # free`. In shadow it waits as before and logs a would-queue line where it would have exited.
 #
 # A granted run never outlives its caller: lock-caller-watch.mjs, started as the slot is granted, ends
@@ -395,9 +395,9 @@ lease_mode="$(node "$here/slot-lease.mjs" mode)" || lease_mode=off
 [ "$name" = install ] && lease_mode=off
 # The machine profile's lock-exit-resume lever (slot-lease.mjs exit-mode), for an autopilot worker's own
 # test, tsc or light run: never one inside another locked run, nor one bounded by --timeout (the
-# pre-push hook), whose caller already must not wait. `on` makes one try for the lease, leaving its
-# request in the queue, kept for the ticket's resume (lock-durable-requests), where the pool is full:
-# the run then exits 76 having run nothing, telling the worker to end parked on `lock <class> free`,
+# pre-push hook), whose caller already must not wait. `on` tries for the lease for one second, long
+# enough to ask headroom admission once, leaving its request in the queue, kept for the ticket's resume
+# (lock-durable-requests), where the pool is full and admission has no room: the run then exits 76 having run nothing, telling the worker to end parked on `lock <class> free`,
 # and the pass starts its resume once the slot is offered to that request. `shadow` waits as before,
 # and logs a would-queue line where `on` would have exited. Anything else is off.
 exit_mode=off; exit_for=""
@@ -488,7 +488,7 @@ if [ "$lease_mode" = on ]; then
   # The lease's own queued, grant and gave-up lines carry this run's wait. A wait for the lease holds
   # the same marker as one on the lock files, so admission looks at it the same way.
   watch_admission
-  if [ "$exit_mode" = on ]; then node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on --timeout 0 --resumable "$exit_for" ${express:+--express "$elock.d"} -- "$@" </dev/null
+  if [ "$exit_mode" = on ]; then node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on --timeout 1 --resumable "$exit_for" ${express:+--express "$elock.d"} -- "$@" </dev/null
   elif [ -n "$timeout" ]; then node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on --timeout "$timeout" ${express:+--express "$elock.d"} -- "$@" </dev/null
   else node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on ${express:+--express "$elock.d"} ${exit_for:+--would-queue "$exit_for"} -- "$@" </dev/null; fi
   rc=$?

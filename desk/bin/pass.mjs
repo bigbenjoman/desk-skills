@@ -5804,10 +5804,10 @@ const takeLockRoom = (locks) => {
   for (const l of locks) lockRoom[l] -= 1;
   return false;
 };
-// A resume whose lock park cleared (lock_resume, pass/parks.mjs requeueCleared) is never held: the slot
-// it is offered waits for it alone, so it joins no queue.
+// A resume whose lock park cleared with a slot held for it (lock_resume.held, pass/parks.mjs
+// requeueCleared) is never held: that slot waits for it alone, so it joins no queue.
 const lockQueueHolds = (r) => {
-  if (r.lock_resume) return false;
+  if (r.lock_resume?.held) return false;
   const bound = suiteBound(r);
   if (bound === 'fresh') return testQueueFull;
   return !!bound && takeLockRoom(['test', 'light']);
@@ -10298,7 +10298,7 @@ runPhase({
         for (const [k, t] of [...before, ...others()]) if (!tickets.has(k)) tickets.set(k, t);
       } catch { tickets = null; /* a batch that does not read may hold the ticket */ }
     }
-    return { requests, tickets, repo: REPO_SLUG, dry: DRY };
+    return { requests, tickets, repo: REPO_SLUG, acts: lockExitOn(), dry: DRY };
   },
   decide: decideLockRequests,
   handlers: {
