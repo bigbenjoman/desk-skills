@@ -68,6 +68,9 @@ range, a compaction, a subagent's Read or `DESK_ALLOW_REREAD=1` in the environme
 refused naming the single command that does the same: the command without a `cd` into its own
 worktree, `desk-env lines <file> A,B` for a `sed -n A,Bp` line range, or §4 Unit tests with the one
 test file it ran directly. It only ever denies, and stays silent on any command it cannot be sure of.
+With the `meter` lever on, whether or not `wrappers` is, the same file is also registered after every
+tool call, and adds one line to what the worker reads next: its session's turn count, context size,
+API-equivalent cost so far and elapsed time. A figure it cannot read is `unknown`, never zero.
 - **Never** writes a repo config. That is `/desk-setup`'s job, per repo.
 
 Requirements (`./install.sh --check` names anything missing):

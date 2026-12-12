@@ -146,6 +146,7 @@ export const COMMANDS = Object.freeze({
   'merge-driver.sh': { '': W },
   'merge-lease-hold.mjs': { '': W },
   'merge-lease.mjs': { take: W, prod: W },
+  'meter-cost.mjs': { '': R },
   'merge-log.mjs': { claim: W, record: W, outside: W, show: R },
   'merged-branch.mjs': { '': W },
   'mirror/mirror.mjs': { run: R, read: R, touch: R, refresh: R, status: R, wait: R, install: W, shadow: R },

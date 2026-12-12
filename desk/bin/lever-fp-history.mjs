@@ -4,7 +4,8 @@
 // every version of each of its files is read from the source checkout's git history. The versions whose
 // part is today's (by its markers, or in a version from before them, with today's blocks found in it
 // unchanged and in order) are combined with today's copy of each whole file, and each combination's
-// whole-file hash maps to today's part-only one. A lever with no part keeps the fingerprint it had.
+// hash, with each such file hashed whole or by its part, maps to today's part-only one. A lever with no
+// part keeps the fingerprint it had.
 //
 // The map is machine-wide, as the fingerprints are of the code installed on this computer:
 // ~/.desk-autopilot/levers/fp-map.json, { v, at, levers: { <lever>: { fp, from: [old fp] } } }.
@@ -107,11 +108,14 @@ export function historyMap({ checkout, registry = REGISTRY, resolve = installedP
       return all.filter((buf) => { const t = buf.toString('utf8'); const own = partBlocks(t, c.part); return own ? partText(own) === want : hasBlocks(t, ref); });
     });
     if (unread) { notes.push(`${name}: the git history of ${unread} cannot be read in ${checkout}, so nothing maps to it`); continue; }
-    // Each combination hashed whole, in registry order, as fingerprints were taken before parts.
+    // Each combination in registry order, each file hashed whole, as fingerprints were taken before parts,
+    // or by its part, as they were where this file had its part before another of the lever's did.
     const from = new Set();
     const walk = (i, h) => {
       if (i === choices.length) { from.add(h.digest('hex').slice(0, 16)); return; }
-      for (const body of choices[i]) walk(i + 1, hashWhole(h.copy(), l.code[i].path, body));
+      const { path, part } = l.code[i];
+      for (const body of choices[i]) walk(i + 1, hashWhole(h.copy(), path, body));
+      if (part) walk(i + 1, hashPart(h.copy(), path, part, partOf(read(path).toString('utf8'), part)));
     };
     walk(0, createHash('sha256'));
     from.delete(now.fp);

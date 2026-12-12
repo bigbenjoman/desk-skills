@@ -56,6 +56,17 @@ writeFileSync(join(G, 'a.sh'), marked('run it twice'));
 git('add', 'a.sh');
 git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'v4 marked');
 writeFileSync(join(INSTALLED, 'a.sh'), marked('run it three times'));
+// wrappers' own case: one file had its part, and the other was hashed whole until it was given one.
+const MIX = [{ path: 'a.sh', part: 'p' }, { path: 'c.sh', part: 'p' }];
+writeFileSync(join(G, 'c.sh'), 'echo c\n');
+git('add', 'c.sh');
+git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'c');
+writeFileSync(join(INSTALLED, 'c.sh'), '# lever-part: p start\necho c\n# lever-part: p end\necho new\n');
+writeFileSync(join(INSTALLED, 'a.sh'), marked('run it twice'));
+const recorded = codeFingerprint([MIX[0], { path: 'c.sh' }], files({ 'a.sh': marked('run it twice'), 'c.sh': 'echo c\n' })).fp;
+const mix = historyMap({ checkout: G, registry: { mix: { code: MIX } }, resolve }).levers;
+t('DS-1601 a fingerprint of one file by its part and another whole maps to today\'s', mapFp(mix, 'mix', recorded), mix.mix.fp);
+writeFileSync(join(INSTALLED, 'a.sh'), marked('run it three times'));
 const cc = changedCode({ checkout: G, lever: 'lv2', fps: [wholeOf(v1, 'echo b\n'), oldPart, 'ffffffffffffffff'], registry: reg2, resolve });
 t('DS-1195 AC2 a whole-file fingerprint from before parts names the file whose version differs', JSON.stringify(cc[wholeOf(v1, 'echo b\n')]), '["a.sh"]');
 t('DS-1195 AC2 a part-only fingerprint of an older part names that file', JSON.stringify(cc[oldPart]), '["a.sh"]');
