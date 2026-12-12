@@ -356,6 +356,7 @@ export const SPLITS = [
       ['DS-1531', 'Everything it needs is inside your worktree', 1],
       ['DS-1531', 'that gate belongs to a session with a human in it', 1],
       ['DS-1531', 'The code reviewer (config §4 People) reads findings on the PR.', 1],
+      ['DS-1588', '```bash desk-env test-scope # scope=related|full|none', 1], // test-scope also says full-ci
     ],
   },
 ];
