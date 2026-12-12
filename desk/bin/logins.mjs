@@ -31,7 +31,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, wri
 import { homedir } from 'node:os';
 import { heldFile } from './build-memo.mjs';
 import { basename, dirname, join, resolve } from 'node:path';
-import { isRealDay, localDay, splitRow } from './machine.mjs';
+import { columns, isRealDay, localDay, splitRow, unquote } from './machine.mjs';
 
 export const TOOLS = Object.freeze(['claude', 'codex']);
 // An OpenCode Go subscription is an API key, one file per subscription under goKeysFolder, read only
@@ -213,7 +213,6 @@ export function loginEnv(l, env = process.env) {
 // ---- the file --------------------------------------------------------------------------------
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const unquote = (s) => String(s ?? '').trim().replace(/^`(.*)`$/, '$1').trim();
 // The Fees table: each login's plan and monthly fee, as the person entered them in /desk-setup costs.
 const FEE_HEADER = 'tool|name|plan|monthly fee (usd)';
 // `$200`, `200.00` or `1,000` -> dollars; blank, `-` or `none` -> null (not set); anything else undefined.
@@ -1340,11 +1339,6 @@ export function goModelIds(body) {
 // ---- what the person is shown ----------------------------------------------------------------
 const STATE = { 'signed in': 'signed in', 'signed out': 'signed out', error: 'not checked', 'wrong account': 'wrong account', 'not set up': 'not set up' };
 
-// The head and rows as aligned columns.
-function columns(head, body) {
-  const w = head.map((h, i) => Math.max(h.length, ...body.map((row) => row[i].length)));
-  return [head, ...body].map((row) => row.map((c, i) => (i < row.length - 1 ? c.padEnd(w[i]) : c)).join('  ').trimEnd());
-}
 // The file's status line, its unreadable rows, then a blank line.
 const fileHead = (subs, path) => [
   subs.exists ? `subscriptions file: ${tilde(path)}` : `no subscriptions file at ${tilde(path)}: desk uses ~/.claude and ~/.codex`,
