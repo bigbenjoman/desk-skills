@@ -348,6 +348,11 @@ export function heldGreenPushes(queue, slug, isRepair = () => false) {
   });
 }
 
+// Whether a pass report says another pass is to do something, whatever else changes: a read that failed, or
+// work that waits for a worker or the base worktree. The supervisor then never skips that next pass.
+const AGAIN = /\b(?:next|later) pass\b|\bonce a worker may\b|\bwaits on the base (?:gate|worktree)\b/i;
+export const promisesPass = (lines) => lines.some((l) => AGAIN.test(String(l)));
+
 // The JSON verdict's `push` and `push_keep` from everything the pass pushes: `push` holds only what may
 // be sent, and `push_keep` the keys of `keep` pushes, which a reader keeps among those it sent only if it
 // already sent them. A reader that knows only `push` so never sends a kept one as green.
