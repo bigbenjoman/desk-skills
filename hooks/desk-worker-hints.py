@@ -19,14 +19,29 @@ refused command none of the hints below fits. The hints:
   - `sed -n A,Bp <file>`: `desk-env lines <file> A,B`, one command with nothing chained;
   - one test file run directly (`node tests/test_x.mjs`, `bash tests/test_x.sh`): the §4 Unit tests
     item whose directory holds that file, with the file's path from there, under the test lock.
+
+With the meter lever on it is also, or instead, a PostToolUse hook on every tool:
+
+    python3 desk-worker-hints.py --meter <meter-cost.mjs>
+
+which adds one line to what the worker reads next: its session's turn count, context size,
+API-equivalent cost so far and elapsed time. It only reports, and a figure it cannot read is
+`unknown`, never zero.
+
+Each lever's own code sits between its `lever-part` markers, which its fingerprint covers alone
+(desk/bin/lever-registry.mjs).
 """
 
+import importlib.util
 import json
 import os
 import re
 import shlex
+import subprocess
 import sys
+from datetime import datetime, timezone
 
+# lever-part: wrappers start
 # Words the harness may allow with no rule (its own read-only checks), never treated as the refused step.
 CAN_RUN = {
     "cd", "pushd", "popd", "sed", "echo", "printf", "true", "false", "pwd", "ls", "cat", "head", "tail", "grep",
@@ -198,7 +213,95 @@ def main():
         json.dump({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                           "permissionDecisionReason": reason}}, sys.stdout)
     return 0
+# lever-part: wrappers end
+
+
+# lever-part: meter start
+def at_of(stamp):
+    """A transcript timestamp as a datetime, or None."""
+    try:
+        at = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+
+
+def context_size(transcript):
+    """The session's current context in tokens, by the rule desk-handoff.py beside this file hands a
+    worker off on, or None."""
+    sys.dont_write_bytecode = True  # no __pycache__ among the installed hooks
+    try:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "desk-handoff.py")
+        spec = importlib.util.spec_from_file_location("desk_handoff", path)
+        handoff = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(handoff)
+        return handoff.context_used(transcript)
+    except Exception:  # noqa: BLE001 - an unread context is unknown, and the other figures still show
+        return None
+
+
+def turns_and_start(transcript):
+    """The main thread's (turns, first timestamp) from its transcript, each None where it holds none. A
+    turn is one model request, however many lines repeat it."""
+    turns, start = set(), None
+    try:
+        with open(transcript, "rb") as f:
+            lines = f.read().split(b"\n")
+    except OSError:
+        return None, None
+    for raw in lines:
+        try:
+            e = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(e, dict) or e.get("isSidechain"):
+            continue
+        start = start or at_of(e.get("timestamp"))
+        message = e.get("message")
+        if e.get("type") != "assistant" or not isinstance(message, dict) or message.get("model") == "<synthetic>":
+            continue
+        if message.get("usage"):
+            turns.add(e.get("requestId") or message.get("id"))
+    return len(turns) or None, start
+
+
+def session_cost(script, transcript):
+    """The session's API-equivalent dollars so far, as meter-cost.mjs prints them, or None."""
+    try:
+        p = subprocess.run(["node", script, transcript], capture_output=True, text=True, timeout=6)
+        return float(p.stdout) if p.returncode == 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def wall(seconds):
+    minutes, s = divmod(max(0, int(seconds)), 60)
+    h, m = divmod(minutes, 60)
+    return f"{h}h {m:02d}m" if h else f"{m}m {s:02d}s"
+
+
+def meter_line(script, transcript, now):
+    turns, start = turns_and_start(transcript)
+    context = context_size(transcript)
+    cost = session_cost(script, transcript)
+    return (f"Meter: turn {turns or 'unknown'}, "
+            f"context {'unknown' if context is None else f'{context:,} tokens'}, "
+            f"cost so far {'unknown' if cost is None else f'${cost:.2f} (API-equivalent)'}, "
+            f"elapsed {'unknown' if start is None else wall((now - start).total_seconds())}")
+
+
+def meter():
+    try:
+        payload = json.load(sys.stdin)
+        if payload.get("agent_id"):  # a subagent's call: the figures are the worker's own
+            return 0
+        line = meter_line(sys.argv[2], payload.get("transcript_path") or "", datetime.now(timezone.utc))
+    except Exception:  # noqa: BLE001 - a meter that fails never disturbs the worker's call
+        return 0
+    json.dump({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": line}}, sys.stdout)
+    return 0
+# lever-part: meter end
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(meter() if sys.argv[1:2] == ["--meter"] else main())
