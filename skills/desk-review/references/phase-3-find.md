@@ -173,7 +173,7 @@ confident false verdict. If the ref is missing the search could not run: no find
 **After the round, `desk-env tree-status --run <run>`.** The tree was clean at Phase 0, so anything
 it prints is a finder's edit. It leaves out what Phase 0's check does, and this run's own scratch
 files (`desk-review-codex-brief-<run>.txt`, any `desk-review-<seat>-brief-<run>.txt`,
-`desk-review-results-<run>.json` and `desk-review.md`, written by name). Save the
+`desk-review-results-<run>.json`, its `.fingerprint.json` and `desk-review.md`, written by name). Save the
 stray diff to the scratchpad, restore with `git checkout -- <paths>`, re-run that finder, and say in
 the report that a round was discarded. Otherwise the refutation confirms findings about code nobody
 pushed.

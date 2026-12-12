@@ -83,20 +83,30 @@ function issueInputs(i) {
   };
 }
 
-// {hash} for `key`'s inputs as they are now, or {why} when the ticket could not be read.
-function liveHash(key, { state = stateDir() } = {}) {
+// {ticket}, `key`'s inputs as its ticket gives them now, or {why} when it could not be read.
+function liveTicket(key, state) {
   const kind = ticketKind(key);
   if (!kind.ok) return { why: kind.error ?? `${key} is not a ticket id` };
-  let ticket;
   try {
-    if (kind.kind === 'tracker') ticket = jiraInputs(jiraGet(key));
-    else if (kind.kind === 'issue') ticket = issueInputs(ghIssue(key.replace(/^issue-/, ''), ghRepo()));
-    else {
-      const file = join(state, 'tickets', `${key}.md`);
-      if (!existsSync(file)) return { why: `no ticket file at ${file}` };
-      ticket = { text: readFileSync(file, 'utf8') };
-    }
+    if (kind.kind === 'tracker') return { ticket: jiraInputs(jiraGet(key)) };
+    if (kind.kind === 'issue') return { ticket: issueInputs(ghIssue(key.replace(/^issue-/, ''), ghRepo())) };
+    const file = join(state, 'tickets', `${key}.md`);
+    if (!existsSync(file)) return { why: `no ticket file at ${file}` };
+    return { ticket: { text: readFileSync(file, 'utf8') } };
   } catch (e) { return { why: lastLine(e) || 'the ticket could not be read' }; }
+}
+
+// {text}, the words of `key`'s ticket alone: its summary and description, or its ticket file whole. Never
+// its comments, labels or links. {why} when it could not be read.
+export function ticketText(key, { state = stateDir() } = {}) {
+  const { ticket, why } = liveTicket(key, state);
+  return why ? { why } : { text: ticket.text ?? `${ticket.summary}\n\n${ticket.description}` };
+}
+
+// {hash} for `key`'s inputs as they are now, or {why} when the ticket could not be read.
+function liveHash(key, { state = stateDir() } = {}) {
+  const { ticket, why } = liveTicket(key, state);
+  if (why) return { why };
   const flat = Object.fromEntries(Object.entries(ticket).map(([k, v]) => [`ticket:${k}`, v]));
   return { hash: inputsHash({ v: VERSION, ...flat, recorded: recordedFor(key, state, { own: false }) }) };
 }

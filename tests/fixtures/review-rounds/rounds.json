@@ -1,0 +1,80 @@
+{
+  "about": "Review rounds for tests/test_duplicate_rounds.mjs. `pr` is a PR as gh pr view --json gives it and `inputs` what a round reads beside it. Each session is one worker log: its recorded cost in dollars (null: it ended with no result event) and its turns in order, each `tokens` fresh input tokens, so a turn's share of the cost is its share of the tokens. A turn may print a stage marker, or a round's findings line. A round's `inputs` replace the ones above; `fingerprint` is the version it is written at, or null for a round recorded before fingerprints.",
+  "now": "2026-11-22T00:00:00Z",
+  "pr": {
+    "number": 7,
+    "title": "fix(cart): keep the discount on a reload",
+    "baseRefName": "main",
+    "headRefOid": "1111111111111111111111111111111111111111",
+    "mergeStateStatus": "BLOCKED",
+    "reviewDecision": "",
+    "autoMergeRequest": null,
+    "updatedAt": "2026-11-10T09:00:00Z",
+    "statusCheckRollup": [
+      { "__typename": "CheckRun", "name": "unit", "workflowName": "ci", "status": "COMPLETED", "conclusion": "SUCCESS", "detailsUrl": "https://example.test/1", "startedAt": "2026-11-10T08:00:00Z", "completedAt": "2026-11-10T08:05:00Z" },
+      { "__typename": "CheckRun", "name": "e2e", "workflowName": "ci", "status": "IN_PROGRESS", "conclusion": null, "detailsUrl": "https://example.test/2", "startedAt": "2026-11-10T08:00:00Z", "completedAt": null },
+      { "__typename": "StatusContext", "context": "deploy", "state": "PENDING", "targetUrl": "https://example.test/3", "startedAt": "2026-11-10T08:00:00Z" }
+    ]
+  },
+  "inputs": {
+    "head": "1111111111111111111111111111111111111111",
+    "base": "main",
+    "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "ticket": "Keep the discount\n\nA reload drops it.",
+    "seats": ["correctness", "codex", "requirements"],
+    "rubric": [["SKILL.md", "how to review"], ["bar", "what blocks"]]
+  },
+  "sessions": [
+    {
+      "why": "the first round of the PR",
+      "batch": null, "ticket": "ACME-1", "log": "ACME-1.log.round1", "cost": 10,
+      "turns": [
+        { "at": "2026-11-10T10:00:00Z", "tokens": 1000, "stage": "7/9 PR" },
+        { "at": "2026-11-10T10:10:00Z", "tokens": 2000 },
+        { "at": "2026-11-10T10:20:00Z", "tokens": 1000, "round": { "started": "2026-11-10T10:01:00Z", "fingerprint": 1 } }
+      ]
+    },
+    {
+      "why": "a later session reviews the same PR again, nothing changed",
+      "batch": null, "ticket": "ACME-1", "log": "ACME-1.log", "cost": 4,
+      "turns": [
+        { "at": "2026-11-11T10:00:00Z", "tokens": 1000, "stage": "7/9 PR" },
+        { "at": "2026-11-11T10:20:00Z", "tokens": 3000, "round": { "started": "2026-11-11T10:01:00Z", "fingerprint": 1 } }
+      ]
+    },
+    {
+      "why": "two rounds at one head, the base moved between them",
+      "batch": null, "ticket": "ACME-2", "log": "ACME-2.log", "cost": 4,
+      "turns": [
+        { "at": "2026-11-12T10:00:00Z", "tokens": 1000, "stage": "7/9 PR" },
+        { "at": "2026-11-12T10:20:00Z", "tokens": 1000, "round": { "started": "2026-11-12T10:01:00Z", "fingerprint": 1 } },
+        { "at": "2026-11-12T11:20:00Z", "tokens": 2000, "round": { "started": "2026-11-12T11:01:00Z", "fingerprint": 1, "inputs": { "baseSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" } } }
+      ]
+    },
+    {
+      "why": "identical inputs fingerprinted at two versions, in a session with no recorded cost",
+      "batch": "EPIC-1", "ticket": "ACME-3", "log": "ACME-3.log", "cost": null,
+      "turns": [
+        { "at": "2026-11-13T10:20:00Z", "tokens": 1000, "round": { "started": "2026-11-13T10:01:00Z", "fingerprint": 1 } },
+        { "at": "2026-11-13T11:20:00Z", "tokens": 1000, "round": { "started": "2026-11-13T11:01:00Z", "fingerprint": 2 } }
+      ]
+    },
+    {
+      "why": "recorded before fingerprints existed",
+      "batch": null, "ticket": "ACME-4", "log": "ACME-4.log", "cost": 2,
+      "turns": [
+        { "at": "2026-11-14T10:00:00Z", "tokens": 1000, "stage": "4b/9 self-review" },
+        { "at": "2026-11-14T10:20:00Z", "tokens": 1000, "round": { "fingerprint": null } }
+      ]
+    },
+    {
+      "why": "the earlier round it repeats ran before the 21 days",
+      "batch": null, "ticket": "ACME-5", "log": "ACME-5.log", "cost": 5,
+      "turns": [
+        { "at": "2026-10-20T10:20:00Z", "tokens": 0, "round": { "started": "2026-10-20T10:01:00Z", "fingerprint": 1 } },
+        { "at": "2026-11-15T10:00:00Z", "tokens": 1000, "stage": "7/9 PR" },
+        { "at": "2026-11-15T10:20:00Z", "tokens": 4000, "round": { "started": "2026-11-15T10:01:00Z", "fingerprint": 1 } }
+      ]
+    }
+  ]
+}

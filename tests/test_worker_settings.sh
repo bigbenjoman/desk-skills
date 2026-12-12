@@ -80,6 +80,8 @@ check "DS-339 AC1 the worker's resume file in the state dir is writable" 'allows
 check "its review results folder in the state dir is writable, and no other ticket's" 'allows "Edit(/$T/state/reviews/fix-thing/**)" && ! allows "Edit(/$T/state/reviews/**)"'
 check "DS-1089 AC1 review-misses.mjs allowed with any arguments, bare and through node" \
   'allows "Bash(node $B/review-misses.mjs:*)" && allows "Bash($B/review-misses.mjs:*)"'
+check "review-fingerprint.mjs allowed with any arguments, bare and through node" \
+  'allows "Bash(node $B/review-fingerprint.mjs:*)" && allows "Bash($B/review-fingerprint.mjs:*)"'
 check "DS-1089 AC2 the Unit tests item runs under the test lock with its arguments, in each spelling" \
   'allows "Bash($B/with-lock.sh test bash tests/run.sh:*)" && allows "Bash($B/with-lock.sh test -- bash tests/run.sh:*)" && allows "Bash($B/with-lock.sh test --cwd . -- bash tests/run.sh:*)" && allows "Bash($B/with-lock.sh test --cwd $T/repo -- bash tests/run.sh:*)"'
 check "DS-1089 AC2 the test lock probe is allowed exactly, in each spelling" \
@@ -845,7 +847,7 @@ check "DS-1548 pr-body.mjs naming a §4 Worker read-only repo is refused, and th
 DESK_BIN_CALLS=()
 while IFS= read -r l; do DESK_BIN_CALLS+=("${l//<desk bin>/$B}"); done < <(grep -h '^node <desk bin>/' "$SRC"/skills/desk-review/references/*.md)
 settings '`bash tests/run.sh`' '' "$(rows3 pr-self-review-comment=yes codex-review=yes)"
-check "issue-1559 desk-review's three <desk bin> calls are read (${#DESK_BIN_CALLS[@]})" '[ "${#DESK_BIN_CALLS[@]}" -eq 3 ]'
+check "issue-1559 desk-review's four <desk bin> calls are read (${#DESK_BIN_CALLS[@]})" '[ "${#DESK_BIN_CALLS[@]}" -eq 4 ]'
 check "issue-1559 each <desk bin> call, resolved, is allowed to a worker" 'ok "${DESK_BIN_CALLS[@]}"'
 
 # Workers drop the repo's .claude/settings.local.json, so a §5 AI attribution of forbidden turns
