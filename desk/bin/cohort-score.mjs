@@ -18,8 +18,9 @@
 //
 // A week gets no figure until its last horizon has passed (not mature), nor when anything it needs was not
 // recorded (incomplete): a day of a ticket's horizon that failed the weekly reconcile's coverage check
-// (usage-week.mjs), or a ticket ledger that starts after the week does. Coverage is read afresh from the
-// transcripts, which each login keeps for a limited time, so a week is scored soon after it matures.
+// (usage-week.mjs), or a ticket ledger that starts after the week does or lost a record in its time.
+// Coverage is read afresh from the transcripts, which each login keeps for a limited time, so a week is
+// scored soon after it matures.
 //
 // Beside each score, `unknown` where nothing was recorded: the repo's spend in the cohort's week that no
 // ticket's ledger line covers, the share of tickets merged, the size mix, the repo's merges to main that
@@ -29,28 +30,27 @@ import { existsSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promotionPr, readQueue } from './batch-state.mjs';
-import { allBatches } from './batches.mjs';
+import { allBatches, recordedPromotion } from './batches.mjs';
 import { usd } from './cache-report.mjs';
 import { DAY_MS, addDays, keyMs, monthOf } from './day-keys.mjs';
 import * as E from './desk-env.mjs';
+import { SIZES } from './desk-q-eta.mjs';
 import { utcDay } from './desk-spend.mjs';
 import { GUARDRAILS } from './lever-registry.mjs';
 import { GUARDS, withOutcomes } from './levers-evaluate.mjs';
 import { repoOfPr } from './pass/pr-status.mjs';
-import { failedRuns, ticketRows } from './phase0-report.mjs';
+import { FAILED_RUNS_MAX, failedRuns, ticketRows } from './phase0-report.mjs';
+import { ghPr } from './phase2-metrics.mjs';
 import { STANDING } from './queue-ledger.mjs';
 import { everyTicket, mergedPrs, recordedPr } from './queue-store.mjs';
-import { dayUse, quotaSubscriptions, readBilling, readSnapshots } from './quota-snapshot.mjs';
+import { keyOf, quotaSubscriptions, readBilling, readSnapshots, readingsOf } from './quota-snapshot.mjs';
 import { read as readLedger } from './ticket-ledger.mjs';
 import { readLines, readUsageLog } from './usage-ledger.mjs';
 import { readSpend, readWindow, runOf, weekReport, weekTo } from './usage-week.mjs';
 
 export const HORIZON_DAYS = 14;
 const WEEKS_SHOWN = 5;
-const SIZES = ['XS', 'S', 'M', 'L', 'XL'];
 const UNKNOWN = 'unknown';
-// failedRuns lists at most this many runs, so a full list may have left some out.
-const CI_LIST_MAX = 500;
 const ms = (at) => Date.parse(at ?? '');
 const inside = (spans, at) => spans.some((s) => at >= s.from && at < s.to);
 const sum = (xs) => xs.reduce((a, b) => a + b, 0);
@@ -80,48 +80,66 @@ export function admissionsOf(events) {
   return out;
 }
 
+// When each record that ticket ledger `log` (ticket-ledger.mjs read) lost was written: [{ from, to }] (ms). An
+// event can carry a time before its own writing, so `from` is the latest of those before it.
+export const lostSpans = ({ events, torn, gaps }) => [...gaps, ...torn].map(({ after }) => {
+  const next = events.find((e) => e.seq > after);
+  const from = events.reduce((a, e) => (e.seq <= after ? Math.max(a, ms(e.at)) : a), -Infinity);
+  return { from, to: next ? Math.max(from, ms(next.at)) : Infinity };
+});
+
 // Each merge `events` record that reached `home`, the default branch of GitHub repo `ghRepo`: { merges: [{ key,
 // id (its PR, or its ticket where the merge names none), at }], unplaced: [{ key, at }] }, `unplaced` the merges
-// whose base nothing records. `batches` are the repo's, { name, archived, q }.
-export function mainMerges(events, { home, ghRepo, batches }) {
+// nothing shows reached it or did not. `batches` are the repo's, { name, archived, q }, and `view(pr)` is one of
+// its PRs as GitHub has it (phase2-metrics.mjs ghPr), asked for a promotion PR whose merge no queue records: a
+// person's, on a batch archived before a pass read it.
+export function mainMerges(events, { home, ghRepo, batches, view }) {
   const here = repoOfPr(`https://github.com/${ghRepo}/pull/`);
-  const merges = [], unplaced = [];
+  const merges = [], unsure = [], placed = new Set();
+  const nameOf = (key, m) => `${key}\0${m.pr}`;
+  const place = (key, m, id, at) => { merges.push({ key, id, at }); placed.add(nameOf(key, m)); };
   for (const e of events) {
     // A merge recorded with no base or no head is a field of the ticket's, not an event of its own.
     const m = e.type === 'merged' ? { ...e.data, at: e.at } : e.data?.fields?.merge;
     const at = ms(m?.at);
     if (!Number.isFinite(at)) continue;
     const named = batches.filter((b) => (b.archived ?? b.name ?? STANDING) === e.batch);
-    const batch = named.find((b) => everyTicket(b.q)[e.key]) ?? named.at(-1);
-    if (!m.base) {
-      // Closed on a PR merged in another repo: only its url says so.
-      const t = batch && everyTicket(batch.q)[e.key];
-      const url = t && [...mergedPrs(t), recordedPr(t, m.pr)].find((x) => x.pr === Number(m.pr) && x.url)?.url;
+    const holding = named.find((b) => everyTicket(b.q)[e.key]);
+    if (!m.base && holding) {
+      // Closed on a PR merged in another repo: only its url, on the ticket's row, says so.
+      const t = everyTicket(holding.q)[e.key];
+      const url = [...mergedPrs(t), recordedPr(t, m.pr)].find((x) => x.pr === Number(m.pr) && x.url)?.url;
       if (url && repoOfPr(url) !== here) continue;
     }
-    const base = m.base ?? (batch ? batch.q.base || home : null);
-    if (base === home) merges.push({ key: e.key, id: m.pr ?? e.key, at });
-    else if (!base) unplaced.push({ key: e.key, at });
-    else {
-      const p = batch && promotionPr(batch.q, { merged_at: m.at });
-      if (p) merges.push({ key: e.key, id: p.pr, at: ms(p.merged_at) });
-    }
+    const base = m.base ?? (holding ? holding.q.base || home : null);
+    if (base === home) { place(e.key, m, m.pr ?? e.key, at); continue; }
+    const batch = base ? holding ?? named.at(-1) : null;
+    const q = batch?.q;
+    const recorded = q && promotionPr(q, { merged_at: m.at });
+    if (recorded) { place(e.key, m, recorded.pr, ms(recorded.merged_at)); continue; }
+    const asked = q?.promotion?.pr != null && !recordedPromotion(q) ? view(q.promotion.pr) : undefined;
+    if (ms(asked?.mergedAt) > at) place(e.key, m, q.promotion.pr, ms(asked.mergedAt));
+    // An archived batch with no promotion to ask about may have reached main by another way.
+    else if (!q || asked === null || (asked === undefined && batch.archived)) unsure.push({ key: e.key, at, name: nameOf(e.key, m) });
   }
-  return { merges, unplaced };
+  return { merges, unplaced: unsure.filter((u) => !placed.has(u.name)).map(({ key, at }) => ({ key, at })) };
 }
 
 // ---- one cohort ------------------------------------------------------------------------------------------
-// Cohort week `week` of repo `repo`, from its records: `events` its ticket ledger's (null with none), `merged`
-// mainMerges' reading of them, `lines` the usage ledger's (readLines'), `coverage` the weekReport of every week
-// weeksNeeded gives, by its first day, and `rowsOf(admissions)` the cohort's per-ticket rows (phase0-report.mjs
-// ticketRows, withOutcomes), read only for a cohort that gets a figure.
+// Cohort week `week` of repo `repo`, from its records: `events` its ticket ledger's (null with none), `lost`
+// lostSpans' reading of that ledger, `merged` mainMerges' reading of the events, `lines` the usage ledger's
+// (readLines'), `coverage` the weekReport of every week weeksNeeded gives, by its first day, and
+// `rowsOf(admissions)` the cohort's per-ticket rows (phase0-report.mjs ticketRows, withOutcomes), read only for
+// a cohort that gets a figure.
 //   -> { repo, status: 'mature' | 'not mature' | 'incomplete' | 'empty', why?, and for a mature one: tickets,
 //        spend, merges, ratio (null with no merge), unattributed, merged, sizes, per_week, unplaced, rates }
-export function cohortOf({ repo, week, events, merged, lines, coverage, rowsOf, now }) {
+export function cohortOf({ repo, week, events, lost, merged, lines, coverage, rowsOf, now }) {
   const out = (status, why) => ({ repo, status, why });
   if (now < maturesAt(week)) return out('not mature', `its last 14-day horizon ends ${utcDay(maturesAt(week))}`);
   if (!events?.length) return out('incomplete', 'the repo has no ticket ledger, so its admissions are not recorded');
   if (ms(events[0].at) > week.from) return out('incomplete', `the repo's ticket ledger starts ${utcDay(ms(events[0].at))}, after the week does`);
+  const cut = lost.find((s) => s.to >= week.from && s.from < maturesAt(week));
+  if (cut) return out('incomplete', `the repo's ticket ledger lost a record near ${utcDay(Number.isFinite(cut.from) ? cut.from : cut.to)}, so an admission or a merge may be missing`);
   const admissions = admissionsOf(events).filter((a) => inside([week], a.at));
   if (!admissions.length) return out('empty', 'no ticket admitted');
 
@@ -141,6 +159,7 @@ export function cohortOf({ repo, week, events, merged, lines, coverage, rowsOf, 
   const own = merged.merges.filter(ofCohort);
   const merges = new Set(own.map((m) => String(m.id))).size;
   const rows = rowsOf(admissions);
+  const tickets = rows.filter((r) => !r.base_red_repair);
   const sizes = new Map();
   for (const key of spans.keys()) { const s = rows.find((r) => r.key === key)?.size ?? UNKNOWN; sizes.set(s, (sizes.get(s) ?? 0) + 1); }
   return {
@@ -148,7 +167,8 @@ export function cohortOf({ repo, week, events, merged, lines, coverage, rowsOf, 
     unattributed: week.days.some((d) => failed.has(d)) ? null : coverage.get(week.days[0]).unattributed.get(repo) ?? 0,
     merged: new Set(own.map((m) => m.key)).size, sizes,
     per_week: new Set(merged.merges.filter((m) => inside([week], m.at)).map((m) => String(m.id))).size, unplaced: merged.unplaced.filter(ofCohort).length,
-    rates: guardrailRates(rows.filter((r) => !r.base_red_repair)),
+    // A ticket whose queue row is gone counts among those not read.
+    rates: guardrailRates(tickets, spans.size - (rows.length - tickets.length)),
   };
 }
 
@@ -162,11 +182,11 @@ function failedDays(coverage) {
 }
 const daysText = (days) => (days.length > 3 ? `${days[0]} to ${days.at(-1)}` : days.join(', '));
 
-// Each shared lever guardrail's mean over `rows`, with the tickets it was recorded on: [{ name, metric, rate
-// (null with none), n, of }].
-export const guardrailRates = (rows) => Object.entries(GUARDRAILS).map(([name, { metric }]) => {
+// Each shared lever guardrail's mean over `rows`, with how many of the `of` tickets it was recorded on: [{ name,
+// metric, rate (null with none), n, of }].
+export const guardrailRates = (rows, of) => Object.entries(GUARDRAILS).map(([name, { metric }]) => {
   const values = rows.map(GUARDS[name].value).filter((v) => v != null);
-  return { name, metric, rate: values.length ? sum(values) / values.length : null, n: values.length, of: rows.length };
+  return { name, metric, rate: values.length ? sum(values) / values.length : null, n: values.length, of };
 });
 
 // ---- quota and cash ----------------------------------------------------------------------------------------
@@ -174,14 +194,12 @@ export const guardrailRates = (rows) => Object.entries(GUARDRAILS).map(([name, {
 // and overage entered for each month the week touches, null where not entered.
 //   -> [{ name, used, cash: [{ month, fee, overage }] }]
 export function quotaAndCash(week, { subs, snapshots, billing }) {
-  const nameOf = (s) => `${s.kind ?? s.tool} ${s.name}`;
   const months = [...new Set(week.days.map(monthOf))];
-  const rowAt = new Map(snapshots.map((r) => [`${nameOf(r)}\0${r.day}`, r]));
-  const names = new Set([...subs, ...snapshots.filter((r) => week.days.includes(r.day)), ...billing.rows.filter((r) => months.includes(r.month))].map(nameOf));
+  const { use, cash } = readingsOf({ snapshots, billing });
+  const names = new Set([...subs, ...snapshots.filter((r) => week.days.includes(r.day)), ...billing.rows.filter((r) => months.includes(r.month))].map(keyOf));
   return [...names].map((name) => {
-    const used = week.days.map((d) => dayUse(rowAt.get(`${name}\0${d}`), rowAt.get(`${name}\0${addDays(d, -1)}`)));
-    const entry = (month) => billing.rows.find((r) => nameOf(r) === name && r.month === month);
-    return { name, used: used.includes(null) ? null : sum(used), cash: months.map((month) => ({ month, fee: entry(month)?.fee ?? null, overage: entry(month)?.overage ?? null })) };
+    const used = week.days.map((d) => use(name, d));
+    return { name, used: used.includes(null) ? null : sum(used), cash: months.map((month) => ({ month, fee: cash(name, month)?.fee ?? null, overage: cash(name, month)?.overage ?? null })) };
   });
 }
 
@@ -201,7 +219,7 @@ function cohortLines(c) {
     `    merge yield: ${pct(c.merged / c.tickets)} (${c.merged} of ${plural(c.tickets, 'ticket')})`,
     `    size mix: ${sizes.join(', ')}`,
     `    merges to main that week, any cohort's: ${c.per_week}`,
-    ...(c.unplaced ? [`    not counted: ${plural(c.unplaced, 'merge')} of its tickets with no base recorded`] : []),
+    ...(c.unplaced ? [`    not counted: ${plural(c.unplaced, 'merge')} of its tickets that nothing shows reached main or did not`] : []),
     `    guardrail rates to date: ${c.rates.map(rate).join('; ')}`,
   ];
 }
@@ -222,14 +240,17 @@ export function scoreText(scored) {
 }
 
 // ---- reading -----------------------------------------------------------------------------------------------
-// Repo `slug`'s ticket ledger and its merges to main; `events` null with no ledger.
+// Repo `slug`'s ticket ledger, the spans it lost a record in, and its merges to main; `events` null with no ledger.
 function repoRecords({ slug, ghRepo }) {
   const dir = dirname(E.batchPaths(slug).queue);
-  const events = existsSync(join(dir, 'ledger')) ? readLedger(dir).events : null;
+  const log = existsSync(join(dir, 'ledger')) ? readLedger(dir) : null;
+  const events = log?.events ?? null;
   const batches = allBatches(slug);
   const queues = batches.flatMap((b) => { try { return [{ ...b, q: readQueue(b.queue) }]; } catch { return []; } });
   const home = E.repoConfigValue(slug, 'default-branch') ?? 'main';
-  return { slug, ghRepo, events, batches, merged: mainMerges(events ?? [], { home, ghRepo, batches: queues }) };
+  const prs = new Map();
+  const view = (pr) => { if (!prs.has(pr)) prs.set(pr, ghPr(ghRepo, pr)); return prs.get(pr); };
+  return { slug, ghRepo, events, lost: log ? lostSpans(log) : [], batches, merged: mainMerges(events ?? [], { home, ghRepo, batches: queues, view }) };
 }
 
 // The per-ticket rows of cohort `admissions`, one a ticket: the one whose time of joining the queue is nearest
@@ -244,27 +265,28 @@ function cohortRows({ slug, batches }, admissions, { ciRuns, now }) {
   return withOutcomes(rows, batches, now).rows;
 }
 
-// Every configured repo's cohorts for `weeks`, scored at `now`.
-export function gather(weeks, { now = Date.now(), repos = E.configuredRepos(), gh } = {}) {
+// Every configured repo's cohorts for `weeks`, scored now.
+function gather(weeks) {
+  const now = Date.now();
   const lines = readLines(readUsageLog());
   const mature = weeks.filter((w) => now >= maturesAt(w));
   const needed = new Map(mature.flatMap(weeksNeeded).map((w) => [w.days[0], w]));
   const span = [...needed.values()].map((w) => readWindow(lines, w));
   const spend = span.length ? readSpend({ from: Math.min(...span.map((s) => s.from)), to: Math.max(...span.map((s) => s.to)) }) : [];
   const reports = new Map([...needed].map(([day, week]) => [day, weekReport({ lines, spend, week })]));
-  const records = repos.map(repoRecords);
+  const records = E.configuredRepos().map(repoRecords);
   const failedIn = new Map();
   const ciOf = (r) => {
     if (!failedIn.has(r.slug)) {
-      const got = failedRuns({ repo: r.ghRepo, since: mature[0].from, jobs: false, ...(gh ? { gh } : {}) });
-      failedIn.set(r.slug, got.runs && got.runs.length < CI_LIST_MAX ? got.runs.map((x) => ({ ...x, jobs: [] })) : null);
+      const got = failedRuns({ repo: r.ghRepo, since: mature[0].from, jobs: false });
+      failedIn.set(r.slug, got.runs && got.runs.length < FAILED_RUNS_MAX ? got.runs.map((x) => ({ ...x, jobs: [] })) : null);
     }
     return failedIn.get(r.slug);
   };
   const quota = { subs: quotaSubscriptions(), snapshots: readSnapshots(), billing: readBilling() };
   return weeks.map((week) => ({
     week, usage: quotaAndCash(week, quota),
-    cohorts: records.map((r) => cohortOf({ repo: r.slug, week, events: r.events, merged: r.merged, lines, now,
+    cohorts: records.map((r) => cohortOf({ repo: r.slug, week, events: r.events, lost: r.lost, merged: r.merged, lines, now,
       coverage: new Map(weeksNeeded(week).flatMap((w) => (reports.has(w.days[0]) ? [[w.days[0], reports.get(w.days[0])]] : []))),
       rowsOf: (admissions) => cohortRows(r, admissions, { ciRuns: ciOf(r), now }) })),
   }));

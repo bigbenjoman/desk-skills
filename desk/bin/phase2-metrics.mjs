@@ -82,7 +82,7 @@ export function exposuresIn(states, repoState, { since = 0, until = Infinity, ro
 
 // PR #n of `repo` as GitHub has it, { state, createdAt, mergedAt }, `state` NONE where the repo has no such
 // PR, or null where it could not be read.
-function ghPr(repo, n) {
+export function ghPr(repo, n) {
   const r = spawnSync('gh', ['pr', 'view', String(n), '--repo', repo, '--json', 'state,createdAt,mergedAt'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 });
   if (/Could not resolve to a PullRequest/.test(r.stderr ?? '')) return { state: 'NONE' };
   try { return r.status === 0 ? JSON.parse(r.stdout) : null; } catch { return null; }

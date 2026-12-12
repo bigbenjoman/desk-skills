@@ -19,6 +19,7 @@ mkdirSync(join(T, 'home'), { recursive: true });
 
 const C = await import('../desk/bin/cohort-score.mjs');
 const W = await import('../desk/bin/usage-week.mjs');
+const { read: readLedger } = await import('../desk/bin/ticket-ledger.mjs');
 const FIX = fileURLToPath(new URL('./fixtures/cohort-score', import.meta.url));
 const rowsIn = (f) => readFileSync(join(FIX, f), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 const EVENTS = rowsIn('events.jsonl');
@@ -35,11 +36,11 @@ const MATURE = Date.parse('2026-11-22T00:00:00Z');
 const SIZES = { 'T-1': 'S', 'T-2': 'S', 'T-3': 'M' };
 const NO_USAGE = { subs: [], snapshots: [], billing: { rows: [] } };
 // The fixture cohort scored, with its events, lines or requests edited.
-function score({ events = EVENTS, lines = LINES, requests = REQUESTS, now = MATURE, batches = [{ name: null, q: { tickets: {} } }], rows = {}, usage = NO_USAGE } = {}) {
+function score({ events = EVENTS, lines = LINES, requests = REQUESTS, now = MATURE, batches = [{ name: null, q: { tickets: {} } }], rows = {}, gone = [], lost = [], usage = NO_USAGE } = {}) {
   const spend = requests.map((q) => ({ ...q, at: Date.parse(q.at) }));
   const coverage = new Map(C.cohortWeeks('2026-11-01', '2026-11-20').map((w) => [w.days[0], W.weekReport({ lines, spend, week: w })]));
   const merged = C.mainMerges(events, { home: 'main', ghRepo: 'o/acme', batches });
-  const c = C.cohortOf({ repo: REPO, week, events, merged, lines, coverage, now, rowsOf: (as) => [...new Set(as.map((a) => a.key))].map((key) => ({ key, size: SIZES[key] ?? null, ...rows[key] })) });
+  const c = C.cohortOf({ repo: REPO, week, events, lost, merged, lines, coverage, now, rowsOf: (as) => [...new Set(as.map((a) => a.key))].filter((key) => !gone.includes(key)).map((key) => ({ key, size: SIZES[key] ?? null, ...rows[key] })) });
   return { c, text: C.scoreText([{ week, cohorts: [c], usage: C.quotaAndCash(week, usage) }]) };
 }
 const without = (f) => (xs) => xs.filter((x) => !f(x));
@@ -78,6 +79,19 @@ t('AC6 a failed day before the first admission does too, with that week\'s unatt
 t('AC6 a week nothing was recorded in fails every day', score({ lines: without((l) => l.session === 'w-0')(LINES), requests: without((q) => q.session === 'w-0')(REQUESTS) }).c.status, 'incomplete');
 t('a ticket ledger that starts after the week does, or none, is incomplete', [score({ events: EVENTS.slice(1) }).c, score({ events: [] }).c].map((c) => [c.status, c.why]),
   [['incomplete', 'the repo\'s ticket ledger starts 2026-11-02, after the week does'], ['incomplete', 'the repo has no ticket ledger, so its admissions are not recorded']]);
+// The fixture's ledger read back from disk, with its line for seq `cut` cut off mid-write and the later events
+// numbered from there, as append numbers them.
+const cutAt = (cut) => {
+  const dir = join(T, `cut-${cut}`);
+  mkdirSync(join(dir, 'ledger'), { recursive: true });
+  writeFileSync(join(dir, 'ledger', 'events.jsonl'), EVENTS.map((e) => (e.seq === cut ? j(e).slice(0, 60) : j(e.seq > cut ? { ...e, seq: e.seq - 1 } : e))).join('\n'));
+  const log = readLedger(dir);
+  return score({ events: log.events, lost: C.lostSpans(log) });
+};
+t('a ledger line cut off in the cohort\'s time is incomplete, never a score without that merge', [cutAt(8).c.status, cutAt(8).c.why], ['incomplete', 'the repo\'s ticket ledger lost a record near 2026-11-03, so an admission or a merge may be missing']);
+const all = { events: EVENTS, torn: [] };
+t('a break before the week or after its last horizon leaves the score standing', [{ from: 0, to: week.from - 1 }, { from: MATURE, to: Infinity }].map((s) => score({ lost: [s] }).c.ratio), [6, 6]);
+t('a gap in the ledger\'s numbers is a break too', C.lostSpans({ ...all, events: EVENTS.filter((e) => e.seq !== 8), gaps: [{ after: 7, next: 9 }] }).map((s) => [s.from, s.to].map((x) => new Date(x).toISOString())), [['2026-11-03T15:00:00.000Z', '2026-11-05T09:00:00.000Z']]);
 t('a week with no admission says so', lineOf(score({ events: EVENTS.slice(0, 1) }).text, REPO), 'o__acme: no ticket admitted');
 
 // ---- AC7: maturity -----------------------------------------------------------------------------------------
@@ -93,6 +107,8 @@ t('AC8 each guardrail rate, unknown with no reading', lineOf(ok.text, 'guardrail
 t('AC8 quota and cash, unknown with no reading', [lineOf(ok.text, 'quota'), lineOf(ok.text, 'cash')], ['quota: unknown', 'cash: unknown']);
 const read = score({ rows: { 'T-1': { merged_at: 'x', ci_reds: 1, fix_tries: 2 }, 'T-2': { ci_reds: 2, parks_by_class: { question: 1 }, fix_tries: 0 }, 'T-5': { base_red_repair: true, ci_reds: 9 } } });
 t('AC8 a rate over the tickets read, a red base\'s repair left out', read.c.rates.slice(0, 3).map((g) => [g.name, g.rate, g.n, g.of]), [['acceptance', 0.25, 4, 4], ['fix-tries-parks', 1.5, 2, 4], ['ci-reds', 1.5, 2, 4]]);
+const part = score({ rows: { 'T-1': { merged_at: 'x' } }, gone: ['T-2', 'T-4'] });
+t('a ticket whose queue row is gone is counted as not read', [part.c.rates[0].rate, /acceptance rate 33% \(3 of 5 tickets read\)/.test(part.text)], [1 / 3, true]);
 const snap = (day, used, name = 'work') => ({ v: 1, day, kind: 'claude', name, windows: { seven_day: { used, resets_at: '2026-11-09T00:00:00.000Z' } } });
 const usage = { subs: [{ tool: 'codex', name: 'main' }], billing: { rows: [{ kind: 'claude', name: 'work', month: '2026-11', fee: 200, overage: null }] },
   snapshots: ['2026-10-31', ...week.days].flatMap((d, i) => [snap(d, i * 5), ...(i === 3 ? [] : [snap(d, i, 'gap')])]) };
@@ -104,13 +120,19 @@ t('AC8 cash as entered, unknown where not', lineOf(used, 'cash'), 'cash, as ente
 const mergeEv = (key, pr, at, base, batch) => ({ type: 'merged', key, batch, at, data: { by: 'd', pr, head_sha: 'aaaaaaa', base } });
 const field = (key, merge, batch) => ({ type: 'legacy_set', key, batch, at: merge.at, data: { fields: { merge } } });
 const epic = { name: 'E-1', q: { base: 'feat/e-1', tickets: {}, promotion: { pr: 50, merged_at: '2026-11-06T00:00:00Z' } } };
-const standing = { name: null, q: { tickets: { 'A-9': { pr_status: { pr: 7, url: 'https://github.com/o/other/pull/7' } } } } };
-const merges = (evs) => C.mainMerges(evs, { home: 'main', ghRepo: 'o/acme', batches: [standing, epic] });
+const standing = { name: null, q: { tickets: { 'A-4': {}, 'A-9': { pr_status: { pr: 7, url: 'https://github.com/o/other/pull/7' } } } } };
+// E-2's promotion PR is recorded with no merge, as a person's merge of it leaves an archived batch's queue.
+const unread = { name: 'E-2.1', archived: 'E-2', q: { base: 'feat/e-2', tickets: {}, promotion: { pr: 60 } } };
+const merges = (evs, view) => C.mainMerges(evs, { home: 'main', ghRepo: 'o/acme', batches: [standing, epic, unread], view });
 t('two children of a batch reach main in its one promotion PR', merges([mergeEv('A-1', 41, '2026-11-04T00:00:00Z', 'feat/e-1', 'E-1'), mergeEv('A-2', 42, '2026-11-05T00:00:00Z', 'feat/e-1', 'E-1')]).merges.map((m) => [m.key, m.id]), [['A-1', 50], ['A-2', 50]]);
 t('one merged into the base after it has not', merges([mergeEv('A-3', 43, '2026-11-07T00:00:00Z', 'feat/e-1', 'E-1')]).merges, []);
 const at = '2026-11-04T00:00:00Z';
 t('a merge with no base is its batch\'s, unless its PR is another repo\'s', [field('A-4', { pr: 44, base: null, at }, 'standing'), field('A-9', { pr: 7, base: null, at }, 'standing')].map((e) => merges([e]).merges.length), [1, 0]);
-t('one whose batch is gone too is named as not counted', merges([field('A-5', { pr: 45, base: null, at }, 'gone')]).unplaced.map((u) => u.key), ['A-5']);
+t('one whose batch or whose ticket\'s row is gone is named as not counted', ['gone', 'standing'].map((b) => merges([field('A-5', { pr: 45, base: null, at }, b)])).map((m) => [m.merges.length, m.unplaced.map((u) => u.key)]), [[0, ['A-5']], [0, ['A-5']]]);
+t('but not where the same merge is recorded with its base too', merges([mergeEv('A-6', 46, at, 'main', 'standing'), field('A-6', { pr: 46, base: null, at }, 'standing')]).unplaced, []);
+const child = [mergeEv('A-7', 47, at, 'feat/e-2', 'E-2')];
+t('a promotion no queue records is read from GitHub: merged, open, and unread', [{ state: 'MERGED', mergedAt: '2026-11-08T00:00:00Z' }, { state: 'OPEN', mergedAt: null }, null].map((v) => merges(child, () => v)).map((m) => [m.merges, m.unplaced.map((u) => u.key)]),
+  [[[{ key: 'A-7', id: 60, at: Date.parse('2026-11-08T00:00:00Z') }], []], [[], []], [[], ['A-7']]]);
 
 // ---- the command --------------------------------------------------------------------------------------------------
 t('the weeks asked for: this one and the four before it, or those named', [C.parseArgs([], Date.parse('2026-12-12T12:00:00Z')), C.parseArgs(['--from', '2026-11-01', '--to', '2026-11-28'])].map((ws) => [ws[0].days[0], ws.at(-1).days[0], ws.length]),

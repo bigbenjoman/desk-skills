@@ -381,15 +381,16 @@ export function diffQueues(before, after) {
 
 // --- the log on disk ---
 
-// A file's lines as envelopes, with any line that does not parse as one listed in `torn`.
-function parseLines(text, file, torn) {
+// A file's lines as envelopes, with any line that does not parse as one listed in `torn`, `after` the seq
+// of the event before it (`last`, the file before's, at the start).
+function parseLines(text, file, torn, last) {
   const out = [];
   text.split('\n').forEach((line, i) => {
     if (!line.trim()) return;
     let ev = null;
     try { ev = JSON.parse(line); } catch { /* listed below */ }
     if (ev && Number.isInteger(ev.seq) && EVENTS[ev.type]) out.push(ev);
-    else torn.push({ file: basename(file), line: i + 1, text: cutText(line, 200) });
+    else torn.push({ file: basename(file), line: i + 1, after: Math.max(last, out.at(-1)?.seq ?? 0), text: cutText(line, 200) });
   });
   return out;
 }
@@ -427,7 +428,7 @@ function load(paths, { since } = {}) {
   const events = [];
   const gaps = [];
   for (const { file, text } of files) {
-    for (const ev of parseLines(text, file, torn)) {
+    for (const ev of parseLines(text, file, torn, last)) {
       if (ev.seq <= last) continue; // a line a crashed rotation left in both files
       if (ev.seq !== last + 1) gaps.push({ after: last, next: ev.seq });
       events.push(ev);
