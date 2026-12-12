@@ -84,7 +84,7 @@ const livenessMoved = (model, now) => model.batches.some((b) => liveBeat(lastBea
 const summaryKey = (s) => { if (!s) return 'null'; const { last_pass, all_done_by, ...rest } = s; return JSON.stringify(rest); };
 const homeOf = (body) => ({ needs_you: body.needs_you, machine: body.machine, no_batch: body.no_batch, usage: body.usage, levers: body.levers,
   health: body.health, decisions: body.decisions, subscriptions: body.subscriptions });
-const homeKey = (body) => JSON.stringify({ needs: body.needs_you, running: body.machine?.running, cap: body.machine?.cap, none: body.no_batch,
+const homeKey = (body) => JSON.stringify({ needs: body.needs_you, running: body.machine?.running, cap: body.machine?.cap, lockHeld: body.machine?.ready_held_test_lock, none: body.no_batch,
   usage: body.usage, levers: body.levers && { state: body.levers.state, fault: body.levers.fault, page: body.levers.page, figures: body.levers.figures, built: body.levers.built?.as_of },
   health: body.health, decisions: body.decisions, subscriptions: body.subscriptions });
 

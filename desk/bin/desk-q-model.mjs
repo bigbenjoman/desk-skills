@@ -3233,7 +3233,7 @@ export function weightedRoom(room, mem) {
   return { room: Math.min(room, memoryRoom(mem.ceiling, mem.used, mem.light)), light: true };
 }
 
-const { unslotted, nextPassReady, nextPassAt, lockHeldReady, machineLockHeld } = readyWaits({ hold: (r, t) => startHold(r, t), clock: (ms) => clock(ms) });
+const { unslotted, placeless, nextPassReady, nextPassAt, lockHeldReady, machineLockHeld } = readyWaits({ hold: (r, t) => startHold(r, t), clock: (ms) => clock(ms) });
 
 // Each screen is built as head lines, selectable rows and foot lines. The plain output joins them;
 // the interactive screen draws the rows with a selection and opens a row's `open` view on Enter.
@@ -7083,13 +7083,6 @@ function repoFigures(r, needs, now, checkin) {
     jira_browse: jiraBrowseOf(r.slug),
     supervisor_off: supervisorOff(r), run_by: /** @type {any} */ (r).run?.by ?? null, no_slot_holders: slotHolders(r) };
 }
-// The ready tickets the app's "ready, no free slot" callout counts (workers.ready_no_place): those a
-// worker or machine slot holds (unslotted) and those a shared file's budget holds, whose holders
-// slotHolders names in its hover card. workers.ready_no_slot, which scripts read, and desk-q's own
-// "ready with no free slot" stay unslotted's, slot holds alone.
-/** @param {any} r a repo row (Batch) or one of its loaded batches, whose `rows` Batch does not type @returns {number} */
-const placeless = (r) => (r.batches ? r.batches.reduce((a, b) => a + placeless(b), 0)
-  : (r.rows ?? []).filter((x) => x.k === 'ready' && ['slot', 'files'].includes(startHold(r, x.t)?.kind ?? '')).length);
 // The tickets holding ready ones back on a shared file's budget (holdersOf), over every batch of the
 // repo: each holder's key, how many ready tickets it holds, most first, and its state key in the repo's
 // Queue (running, a handoff's waiting, …), null for a holder no batch of the repo lists (another batch's).
