@@ -2707,6 +2707,8 @@ t('a holder that has exited adds no amber line, its holder file left behind or n
 slot1049(process.pid, 2500);
 t('a reading ten minutes old says when it was taken', throttleBlock(lines(Q.overview(Q.loadRepos(NOW).filter((r) => r.repo === 'sva'), { now: NOW + 10 * 60000, avail: 30 })))[0],
   `8 runs waiting for 3 test slots, shared by all repos (as of ${new Date(NOW - 60000).toTimeString().slice(0, 5)}).`);
+put1048('svb', 5910, lockQ1049(['SV-3643'], [run1049('~/studia/desk-skills', 2500, 0, process.pid)]));
+t('a holder whose usual time is recorded as 0 s, seen only in its first second before, adds no amber line', overs1049().length, 0);
 const lightQ1049 = { lock: 'light', waiting: 4, slots: 1, factor: 2, holders: [] };
 put(I.T, I.env, 'svb', { port: 5910, conc: '2 / 3', beat: 1, queue: { batch: 'svb', concurrency: 2, tickets: { 'SVB-1': { state: 'triaged', open_questions: 0 } },
   pass: { at: minsAgo(30), by: 'session', held: 'held: test-lock', errors: 0, progress_at: minsAgo(185),

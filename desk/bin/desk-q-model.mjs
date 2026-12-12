@@ -4352,7 +4352,7 @@ function overrunLines(queues, now) {
   const seen = new Set(), out = [];
   for (const q of queues) {
     for (const h of q.holders ?? []) {
-      if (!(Number.isFinite(h?.heldS) && Number.isFinite(h.expectedS) && h.heldS > OVERRUN * h.expectedS) || seen.has(h.pid)) continue;
+      if (!(Number.isFinite(h?.heldS) && h.expectedS > 0 && h.heldS > OVERRUN * h.expectedS) || seen.has(h.pid)) continue;
       const heldS = heldNow(h, lockDir(), q.lock ?? 'test', now);
       if (!(heldS > OVERRUN * h.expectedS)) continue;
       seen.add(h.pid);
