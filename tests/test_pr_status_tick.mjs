@@ -55,6 +55,9 @@ if (a[0] === 'pr' && a[1] === 'view') {
   const v = JSON.parse(fs.readFileSync(f, 'utf8'));
   const want = a[a.indexOf('--json') + 1].split(',');
   console.log(JSON.stringify(Object.fromEntries(want.filter((k) => k in v).map((k) => [k, v[k]]))));
+} else if (a[1] === 'graphql' && a.some((x) => x.includes('reviewThreads')) && !process.env.NO_THREADS) {
+  console.log(JSON.stringify({ data: { repository: { pullRequest: { headRefOid: 'h' + (a.find((x) => x.startsWith('n=')) || '').slice(2), reviewDecision: '', author: { login: 'me' },
+    reviews: { nodes: [] }, comments: { nodes: [] }, reviewThreads: { nodes: [] } } } } }));
 } else console.log('[]');
 `, { mode: 0o755 });
 writeFileSync(join(stub, 'claude'), "#!/bin/sh\necho '[]'\n", { mode: 0o755 });
@@ -80,9 +83,10 @@ B.writeTick(tickFile, { repo: 'acme/widgets', at: iso(Date.now()), prs: { 7: vie
 
 let floor = 48900;
 // One batch's pass, its queue holding `tickets` ({ key: pr, or { pr, ...more of the ticket } }), with
-// DESK_PR_TICK naming `tick` (none: unset).
-function pass(name, tickets, tick) {
+// DESK_PR_TICK naming `tick` (none: unset) `files` ({ path: text }) in its state folder and `env` added.
+function pass(name, tickets, tick, files = {}, env = {}) {
   const state = join(W, name);
+  for (const [f, text] of Object.entries(files)) { mkdirSync(dirname(join(state, f)), { recursive: true }); writeFileSync(join(state, f), text); }
   mkdirSync(join(state, 'logs'), { recursive: true });
   mkdirSync(join(state, 'locks'), { recursive: true });
   const q = join(state, 'queue.json');
@@ -94,14 +98,15 @@ function pass(name, tickets, tick) {
     env: { ...gitEnv, PATH: `${stub}:${process.env.PATH}`, DESK_CONFIG: config, DESK_QUEUE: q, DESK_AUTOPILOT_STATE: state, DESK_MACHINE: join(W, 'no-machine.md'),
       DESK_LOCK_DIR: join(state, 'locks'), WT_DIR: join(W, 'wt'), AUTOPILOT_HEALTH_CHECKS: 'off', AUTOPILOT_ORCHESTRATOR: 'test', AUTOPILOT_MIN_AVAIL_GB: '0',
       AUTOPILOT_PORT_FLOOR: String(floor += 100), DESK_MIRROR_DIR: join(T, 'no-mirror'), DESK_MIRROR_SHADOW_DIR: join(state, 'shadow'), GH_LOG: join(state, 'gh.log'),
-      ...(tick ? { [B.TICK_ENV]: tick } : {}) } });
+      ...(tick ? { [B.TICK_ENV]: tick } : {}), ...env } });
   if (!existsSync(join(state, 'gh.log')) || !ended(r)) {
     console.log(`pass ${name}: status ${r.status} signal ${r.signal}${existsSync(join(state, 'gh.log')) ? '' : ', no gh call'}\n${[r.stdout, r.stderr].map((s) => String(s ?? '').split('\n').slice(-25).join('\n')).join('\n')}`);
   }
   const calls = existsSync(join(state, 'gh.log')) ? readFileSync(join(state, 'gh.log'), 'utf8').split('\n') : [];
   const kept = JSON.parse(readFileSync(q, 'utf8')).tickets;
   // The status read (pass.mjs readPrStatus), by its field list: other steps read other fields of a PR.
-  return { ended: ended(r), views: (n) => calls.filter((l) => l.startsWith(`pr view ${n} `) && l.includes('--json state,url,mergedAt,')).length, pr: (key) => kept[key]?.pr_status ?? null };
+  return { ended: ended(r), views: (n) => calls.filter((l) => l.startsWith(`pr view ${n} `) && l.includes('--json state,url,mergedAt,')).length, pr: (key) => kept[key]?.pr_status ?? null,
+    unfinished: (() => { try { return JSON.parse(r.stdout.trim().split('\n').pop()).unfinished; } catch { return null; } })() };
 }
 
 const a = pass('batch-a', { 'A-1': 7, 'A-2': 8 }, tickFile);
@@ -119,6 +124,21 @@ t('a pass the supervisor did not start reads its PR live', [alone.views(7), alon
 const other = join(W, 'other-tick.json');
 B.writeTick(other, { repo: 'acme/other', at: iso(Date.now()), prs: { 7: view(7) }, queries: [] });
 t('a tick file for another repo is not read', pass('other-repo', { 'D-1': 7 }, other).views(7), 1);
+
+// What the verdict leaves to the next pass (`unfinished`), so the supervisor never skips it as unchanged.
+const red = view(9);
+red.statusCheckRollup[0].conclusion = 'FAILURE';
+const redTick = join(W, 'red-tick.json');
+B.writeTick(redTick, { repo: 'acme/widgets', at: iso(Date.now()), prs: { 9: red }, queries: [] });
+const secs = Math.floor(Date.now() / 1000);
+t('a pass with only a ready PR to merge leaves nothing to the next one', b.unfinished, false);
+t('one whose read of a PR\'s review threads failed leaves it to the next', pass('unread', { 'B-1': 9 }, tickFile, {}, { NO_THREADS: '1' }).unfinished, true);
+t('one with a check build still running leaves it to the next, and one whose build ended before it does not', [
+  pass('build-on', { 'F-1': 9 }, tickFile, { 'check-builds/9-h9.json': JSON.stringify({ pid: process.pid, command: 'x' }) }).unfinished,
+  pass('build-over', { 'F-1': 9 }, tickFile, { 'check-builds/9-h9.json': JSON.stringify({ pid: 0, command: 'x' }), 'check-builds/9-h9.code': '0' }).unfinished], [true, false]);
+t('so does one with a red PR inside its rerun cooldown, and not once that is over', [
+  pass('cooling', { 'G-1': 9 }, redTick, { 'merge-driver/cooldown-9': `${secs}\n` }).unfinished,
+  pass('cooled', { 'G-1': 9 }, redTick, { 'merge-driver/cooldown-9': `${secs - 7200}\n` }).unfinished], [true, false]);
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }
 console.log('all passed');

@@ -80,6 +80,8 @@ export function shownHold(wait) {
   if (/^waits for you to archive cloud session /.test(wait)) return 'archive';
   if (/\(collides on |\(shared files\)/.test(wait)) return 'collision';
   if (/^workers set to 0$/.test(wait)) return 'slots';
+  // The pass counts a ticket the test lock queue held under slots, as it would have started in one.
+  if (/^held by the test lock queue\b/.test(wait)) return 'slots';
   const every = /^held with every spawn by (.*)/s.exec(wait);
   if (every) return /^memory\b/.test(every[1]) ? 'memory' : /^(the machine budget|the repo's shared cap)\b/.test(every[1]) ? 'slots' : 'other';
   if (/\bmemory\b/.test(wait)) return 'memory';

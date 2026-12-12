@@ -55,28 +55,41 @@ const utc = (ms) => new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z');
 const mins = (ms) => `${Math.round(ms / 60000)} min`;
 
 // The supervisor's record of the last tick it finished for a batch, <batch state>/supervisor.ticked:
-// { at, next, held }, written by every tick that reaches the batch and does not crash there, whatever it
-// then ran (supervisor.mjs intervalRound). `next` is when its next tick is due (the installed interval
-// on from `at`), so a supervisor installed with a long --interval still reads as ticking between ticks
-// (tickLive), as a heartbeat's recorded next pass keeps it live (borrow.mjs stoppedAt). `held` is null,
-// or why that tick ran no pass:
+// { at, began, driver, next, held }, written by every tick that reaches the batch and does not crash
+// there, whatever it then ran (supervisor.mjs intervalRound). `began` is when that tick's step in the
+// batch started, and `driver` is true where its pass left tickets for the merge driver. `next` is when
+// its next tick is due (the installed interval on from `at`), so a supervisor installed with a long
+// --interval still reads as ticking between ticks (tickLive), as a heartbeat's recorded next pass keeps
+// it live (borrow.mjs stoppedAt). `held` is null, or why that tick ran no pass:
 //   { by: 'config', rows: [each refused row's line], told }   the config check before a pass refused a row
 //   { by: 'lock', pid }                                       a run still going holds the batch's lock
 //   { by: 'pass', why, told }                                 the pass refused or failed
 // `told`: whether the supervisor's own push of that cause has been shown to the person.
 // Advisory, as the heartbeat is: a failed write is ignored.
 export const tickFile = (state) => join(state, 'supervisor.ticked');
-export function noteTick(state, held = null, now = Date.now(), next = null) {
-  const due = Number.isFinite(next) ? { next: new Date(next).toISOString() } : {};
+export function noteTick(state, held = null, now = Date.now(), next = null, { began = null, driver = false } = {}) {
+  const due = {
+    ...(Number.isFinite(began) ? { began: new Date(began).toISOString() } : {}),
+    ...(driver ? { driver } : {}),
+    ...(Number.isFinite(next) ? { next: new Date(next).toISOString() } : {}),
+  };
   try { writeTextAtomic(tickFile(state), `${JSON.stringify({ at: new Date(now).toISOString(), ...due, held })}\n`); } catch { /* advisory */ }
 }
-// -> { at: epoch ms, next: epoch ms or null, held }, or null with no record that can be read.
+// -> { at: epoch ms, began: epoch ms or null, driver, next: epoch ms or null, held }, or null with no
+// record that can be read.
 export function lastTick(state) {
   try {
     const t = JSON.parse(readFileSync(tickFile(state), 'utf8'));
     const at = Date.parse(t?.at ?? '');
     const next = Date.parse(t?.next ?? '');
-    return Number.isFinite(at) ? { at, next: Number.isFinite(next) ? next : null, held: t.held && typeof t.held === 'object' ? t.held : null } : null;
+    const began = Date.parse(t?.began ?? '');
+    return Number.isFinite(at) ? {
+      at,
+      began: Number.isFinite(began) ? began : null,
+      driver: t.driver === true,
+      next: Number.isFinite(next) ? next : null,
+      held: t.held && typeof t.held === 'object' ? t.held : null,
+    } : null;
   } catch { return null; }
 }
 // Whether the supervisor still reads as ticking a batch: its last tick is under SILENT_MS old, or the

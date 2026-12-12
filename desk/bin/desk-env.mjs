@@ -49,6 +49,7 @@ import {
   RESUME_STAGES,
   ROWS,
   SERVICE_PORT_FORM,
+  TZ_ITEM_REFUSED,
   checkRow,
   fileBudget as fileBudgetOf,
   forcedRows,
@@ -71,6 +72,7 @@ import {
   parseLocalShare,
   parseOpencodeGo,
   parseServicePort,
+  parseTzItem,
   parseWorkerEffort,
   parseWorkerLocation,
   parseWorkerModels,
@@ -284,7 +286,7 @@ export const configPathHint = () =>
 export { PERMISSION_KEYS, CONFIG_ROWS };
 // The row grammars live in the schema as its types; each is re-exported here under its own name.
 export {
-  DeskConfigError, isNone, parseCommandItem, parseServicePort, permValues, parseBudget, EXTRA_MODELS, parseWorkerModels,
+  DeskConfigError, isNone, parseCommandItem, parseTzItem, parseServicePort, permValues, parseBudget, EXTRA_MODELS, parseWorkerModels,
   parseWorkerLocation, parseLocalShare, LEVERS, LEVERS_AUTO, MODEL_BASELINE, leverRow, parseLevers, EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS,
   CODEX_DEFAULTS, parseCodexReview, parseCodexRiskyPaths, notRepoGlobs,
 };
@@ -1146,6 +1148,11 @@ export function commandItemProblem(cmd) {
   const bin = cmd.split(/\s+/)[0];
   if (NO_EXACT.has(bin) && !SHELL_SCRIPT.test(cmd)) return `starts with ${bin}, which is never allow-listed`;
   return null;
+}
+// The same for a §4 Timezone tests item, read whole: its form and zone first, then its command.
+export function tzItemProblem(item) {
+  const tz = parseTzItem(item);
+  return tz ? commandItemProblem(tz.cmd) : TZ_ITEM_REFUSED;
 }
 
 // env -> config -> fallback. Identity-shaped values have no fallback and fail loudly.
@@ -2830,6 +2837,11 @@ export function configDrift({ config, template = templatePath(), root = null, ho
       const why = commandItemProblem(parseCommandItem(item).cmd);
       if (why) unlisted.push({ row: CONFIG_ROWS[id].row, item, why });
     }
+  }
+  const zones = driftValues(parsed, 'tz-test-cmd');
+  for (const item of zones && !isNone(zones) ? zones : []) {
+    const why = tzItemProblem(item);
+    if (why) unlisted.push({ row: CONFIG_ROWS['tz-test-cmd'].row, item, why });
   }
   // With §3 worker-local-services yes, a §4 Local services item the service-port type cannot read, which
   // worker-settings therefore does not allow-list.
