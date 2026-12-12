@@ -18,7 +18,7 @@ const configRoot = join(T, 'config');
 Object.assign(process.env, { HOME: join(T, 'home'), DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: configRoot, DESK_MACHINE: join(T, 'none.md') });
 mkdirSync(join(T, 'home'), { recursive: true });
 
-const { evaluateDue, excludedWhy, repoRows } = await import('../desk/bin/levers-evaluate.mjs');
+const { evaluateDue, excludedWhy, repairSpend, repoRows } = await import('../desk/bin/levers-evaluate.mjs');
 const { readUsageLog, runFacts, ticketRunCost } = await import('../desk/bin/usage-ledger.mjs');
 
 const FIX = new URL('./fixtures/lever-cost/', import.meta.url).pathname;
@@ -111,9 +111,11 @@ t('AC5 a Codex run\'s zero, written before its missing cost was read as unknown,
 mkdirSync(join(configRoot, 'repos', SLUG), { recursive: true });
 writeFileSync(join(configRoot, 'repos', SLUG, 'config.md'), '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/cost` |\n| Default branch | `main` |\n\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Phase 0 levers | `none` | `auto` |\n');
 const ran = evaluateDue({ now: NOW, configRoot, tz: 'UTC', rowsFor: () => ({ rows, batches }) });
-const printed = ran.line.split('\n');
+const printed = ran.detail.filter((l) => l.includes('; tickets with '));
 t('AC6 a lever\'s printed line shows each arm\'s share of tickets with a complete cost', printed.filter((l) => l.startsWith('  wrappers ')).map((l) => l.split('; tickets with ')[1]), ['a complete cost: off 25% (1 of 4), on 67% (2 of 3)']);
-t('AC6 a lever with no tickets prints no line of its own', printed.length, 2);
+t('AC6 a lever with no tickets prints no line of its own', printed.length, 1);
+t('a red base\'s repair with an unknown cost still has its worker logs\' part in what the repairs cost',
+  repairSpend([{ base_red_repair: true, cost: null, cost_complete: false, log_cost: 1.25 }, { base_red_repair: true, cost: 2, cost_complete: true, log_cost: 1 }]), { tickets: 2, usd: 3.25, unknown: 1 });
 
 console.log(fails ? `${fails} check(s) failed` : 'all checks passed');
 process.exit(fails ? 1 : 0);
