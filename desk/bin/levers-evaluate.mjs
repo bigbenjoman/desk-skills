@@ -72,7 +72,7 @@ import { ARMS as SEATS_ARMS, pickSeats, shadowSampled } from './rereview-seats.m
 import { postMergePath, readPostMerge, SCAN_EVERY_MS } from './post-merge.mjs';
 import { parkedHours, liveOf, batchIdentity } from './stuck-time.mjs';
 import { perTicket, allBatches, failedRuns, spawnRecords, ticketHours, timeMissing } from './phase0-report.mjs';
-import { readUsageLog, ticketRunCost } from './usage-ledger.mjs';
+import { holdsStart, readUsageLog, ticketRunCost } from './usage-ledger.mjs';
 import { everyTicket } from './queue-store.mjs';
 import { handRewritten } from './hand-edits.mjs';
 import { jiraTarget } from './digest.mjs';
@@ -1453,7 +1453,9 @@ function withHandEdits(rows, ticketOf, { slug, ghRepo, gh, search }) {
 // used again, and a ticket moves between batches, with its lines left as written. A start among them
 // recorded by a batch the ticket is not in, nor was moved from, or by the batch it was moved from after
 // the move, or by any batch after its queue entry was archived, is an admission since dropped from its
-// queue, whose end nothing records: the cost is then not known. `ticketOf` gives a row's queue entry.
+// queue, whose end nothing records: the cost is then not known. Nor is it where a line among them started
+// after the entry was archived, or holds none of the admission's own starts: a discarded batch's start
+// records go with it (batch.mjs discard) while its lines stay. `ticketOf` gives a row's queue entry.
 export function withLedgerCost(rows, batches, ticketOf, { slug, entries = readUsageLog() }) {
   const lines = groupBy(entries.filter((l) => l.repo === slug), (l) => l.ticket);
   const records = groupBy(batches.flatMap((b) => spawnRecords(b.state).map((s) => ({ ticket: s.ticket, session: s.session, at: s.at, batch: b }))), (s) => s.ticket);
@@ -1467,13 +1469,18 @@ export function withLedgerCost(rows, batches, ticketOf, { slug, entries = readUs
     const movedWith = ({ batch: b, at }) => !!t?.moved_from && (b.archived ?? b.name ?? null) === (t.moved_from.batch ?? null) && !after(at, t.moved_from.at);
     const ours = (s) => !after(s.at, t?.archived_at) && ((s.batch.name ?? null) === (r.batch ?? null) || movedWith(s));
     const recorded = (records.get(r.key) ?? []).filter((s) => mine(s.at));
+    const entrySession = t?.session_id ? [{ session: t.session_id, at: null }] : [];
     const starts = [
       ...recorded,
-      ...(t?.session_id ? [{ session: t.session_id, at: null }] : []),
+      ...entrySession,
       ...(t?.spawned_at ? [{ session: null, at: t.spawned_at }] : []),
     ].filter((s) => mine(s.at));
-    const c = ticketRunCost((lines.get(r.key) ?? []).filter((l) => mine(l.started_at ?? l.ended_at)), { starts, runs: r.runs });
-    const whole = r.cost_complete === true && c.cost != null && recorded.every(ours);
+    const startOf = (l) => l.started_at ?? l.ended_at;
+    const held = (lines.get(r.key) ?? []).filter((l) => mine(startOf(l)));
+    const own = [...recorded.filter(ours), ...entrySession];
+    const ownLine = (l) => !after(startOf(l), t?.archived_at) && own.some((s) => holdsStart(l, s));
+    const c = ticketRunCost(held, { starts, runs: r.runs });
+    const whole = r.cost_complete === true && c.cost != null && recorded.every(ours) && held.every(ownLine);
     return { ...r, log_cost: r.cost, log_cost_complete: r.cost_complete, cost: whole ? c.cost : null, cost_complete: whole, cost_by_stage: c.by_stage };
   });
 }

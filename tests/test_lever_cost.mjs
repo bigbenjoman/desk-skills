@@ -78,6 +78,13 @@ const archivedCost = (starts, archived_at) => {
 };
 t('AC1 an archived ticket\'s runs, all started before it was archived, are its cost', archivedCost(firstStarts + laterStart, '2026-11-25T08:00:00.000Z'), [67.75, true, null]);
 t('AC5 a start after it was archived, of a later admission to the same batch since dropped, makes the cost unknown', archivedCost(firstStarts + laterStart, '2026-11-22T08:30:00.000Z'), [null, false, 'cost_incomplete']);
+// The later admission's batch discarded: its start record is gone, its line is left.
+t('AC5 a line of a later admission whose batch was discarded, started after the archive, makes the cost unknown', archivedCost(firstStarts, '2026-11-22T08:30:00.000Z'), [null, false, 'cost_incomplete']);
+t('AC5 so does one that matches none of this admission\'s own starts, with nothing archived', archivedCost(firstStarts, null), [null, false, 'cost_incomplete']);
+const withoutLater = entries.filter((l) => l.session !== 's-x');
+t('AC1 the same archived ticket without that line keeps its known cost', costOf(row('LC-1', rowsWith({ entries: withoutLater, batches: [{ ...same, queue: queueWith('archived', { archived_at: '2026-11-22T08:30:00.000Z' }) }] }))), [7.75, true, null]);
+const resumedLater = { ...entries.find((l) => l.session === 's-1c'), run: 's-1c@later', started_at: '2026-11-24T09:00:00.000Z', ended_at: '2026-11-24T10:00:00.000Z' };
+t('AC5 a line started after the archive makes it unknown even under the entry\'s own session', costOf(row('LC-1', rowsWith({ entries: [...withoutLater, resumedLater], batches: [{ ...same, queue: queueWith('archived', { archived_at: '2026-11-22T08:30:00.000Z', session_id: 's-1c' }) }] }))), [null, false, 'cost_incomplete']);
 t('the worker logs\' own sum stays beside it', [row('LC-1').log_cost, row('LC-1').log_cost_complete], [0, true]);
 
 // The use cache's reading of a run: its session's tokens, with no dollars field.

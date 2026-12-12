@@ -405,7 +405,7 @@ const START_SLACK_MS = 5000;
 const timeOf = (iso) => Date.parse(iso ?? '');
 // Whether run `l` (a ledger line) holds start `s` ({ session, at }): a start of its session made while it
 // ran. A start with no time is held by any run of its session, and one with no session by any run.
-function holdsStart(l, s) {
+export function holdsStart(l, s) {
   if (s.session == null) return true;
   if (l.session !== s.session) return false;
   return !(timeOf(s.at) < timeOf(l.started_at) - START_SLACK_MS || timeOf(s.at) > timeOf(l.ended_at) + START_SLACK_MS);
