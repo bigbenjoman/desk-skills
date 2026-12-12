@@ -101,6 +101,26 @@ export function parseArgs(argv) {
   return o;
 }
 
+// argv for a bench that sets its own arms, a baseline and what is compared with it, all on one model and
+// effort: --limit, --baseline-arm, --model and any flag in `flags` (flag -> key) taken out and checked.
+//   script: its name, with what its arms are: `sides`; limit: the default; reserved: names no baseline may take
+// -> { rest, limit, baseline, model, arm (the baseline's --arm value), ...flags' keys }
+export function baselineArgs(argv, { script, sides, limit, effort, reserved, flags = {} }) {
+  if (argv.includes('--arm')) throw new Error(`${script} sets its own arms: the baseline and ${sides}, all on --model at ${effort}`);
+  const own = { '--limit': 'limit', '--baseline-arm': 'baseline', '--model': 'model', ...flags };
+  const o = { limit: String(limit), baseline: 'opus', model: 'opus' };
+  const rest = [];
+  for (let i = 0; i < argv.length; i++) {
+    if (!own[argv[i]]) { rest.push(argv[i]); continue; }
+    if (i + 1 >= argv.length) throw new Error(`${argv[i]} needs a value`);
+    o[own[argv[i]]] = argv[++i];
+  }
+  if (!/^\d+$/.test(o.limit) || !(Number(o.limit) > 0)) throw new Error(`--limit must be a positive whole number, not ${o.limit}`);
+  if (reserved.includes(o.baseline)) throw new Error(`--baseline-arm cannot be ${o.baseline}, the name of an arm compared with it`);
+  if (!/^[\w.-]+$/.test(o.model)) throw new Error(`--model must be a model name, not ${o.model}`);
+  return { ...o, rest, limit: Number(o.limit), arm: `${o.baseline}=${o.model}:${effort}` };
+}
+
 function parseArm(text) {
   const m = /^([^=]+)(?:=([^:\s]+)(?::([a-z]+))?)?$/.exec(text);
   if (!m || !FILE_SAFE.test(m[1])) throw new Error(`--arm ${text}: want <name>[=<model>[:<effort>]], the name letters, digits, ., _ or -`);

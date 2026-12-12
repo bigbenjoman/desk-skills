@@ -389,8 +389,9 @@ effort and scored by the same hidden tests. It spends under the bench's budgets,
 stored baseline runs are reused as in `bench-arm-pack.mjs`. In a treated run, a hook in that run's own
 settings sends each plain test or build command through `test-output.mjs`, which runs it once, keeps
 its whole output in a log the model can read, and returns its exit status. A failed command's test
-names and output are kept word for word; past 24,000 characters the result names the log line the rest
-starts at. Output a filter cannot read is shown unchanged and recorded as a fallback. The rtk arm is
+names and output are kept word for word; past 24,000 characters the lines naming a failure come first,
+one too long to leave room for the others cut short, and the result names the log line the rest starts
+at. Output a filter cannot read is shown unchanged and recorded as a fallback. The rtk arm is
 stopped before any run, saying why, where rtk is missing or has no filter for any command the tasks'
 repos configure: it has none for `tests/run.sh`, so on the DS-535 set it does not run.
 
@@ -398,9 +399,13 @@ The printed report gives each arm's acceptance, failed attempts (earlier ones in
 points and API-equivalent cost per accepted task over every attempt, input tokens, elapsed time,
 retries (a command run again with no edit since), reads of the full log, fallbacks and unsupported
 commands. A missing cost or quota reading is said, never counted as zero. It then holds each treatment
-to a bar: at least 20% less median input over 12 paired tasks, no failure line lost and no fewer tasks
-accepted. Each reads met, not met, or insufficient evidence (fewer than 12 pairs, nothing treated, or
-no failing command among them). Nothing is adopted from it. The tasks are whole implementation tasks,
+to a bar: at least 20% less median input over 12 paired tasks, no diagnostic line of a failed command
+lost and no fewer tasks accepted. A line is lost when the model was not shown it word for word, one
+past the 24,000 characters included. Each treatment reads met, not met, or insufficient evidence (fewer
+than 12 pairs, nothing treated, no failing command among them, a failed command in a format whose lost
+lines cannot be counted, or a pair whose sessions did not both name the same model: an alias such as
+`opus` can change meaning between a stored baseline and a new run, so name the full model in `--model`).
+Nothing is adopted from it. The tasks are whole implementation tasks,
 not Stage 4b sessions, so only the replay speaks for Stage 4b. `report` prints it again without running
 anything:
 

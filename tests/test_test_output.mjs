@@ -1,11 +1,12 @@
 // suite: test output treatments (a test or build command run once, its output shortened, its full log kept)
 // layer: L2
-// covers: desk/bin/test-output.mjs
+// covers: desk/bin/test-output.mjs desk/bin/shell-parts.mjs
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SHOWN_MAX, classify, compact, findRtk, hookAnswer, ruleNames, shellParts, treat, unwrapped } from '../desk/bin/test-output.mjs';
+import { shellParts } from '../desk/bin/shell-parts.mjs';
+import { SHOWN_MAX, classify, compact, findRtk, hookAnswer, ruleNames, treat, unwrapped } from '../desk/bin/test-output.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -32,6 +33,13 @@ t('and names the file it went to', classify('bash tests/run.sh > /tmp/suite.log 
 t('a silent command beside it', is('cd apps/web && npx vitest run'), 'vitest | test | beside');
 t('another command\'s output with it', is('bash tests/run.sh && git status'), 'tests/run.sh | test | mixed');
 t('an operator in quotes splits nothing', shellParts("rg 'a && b' x; echo hi").parts.map((p) => p.text).join(' / '), "rg 'a && b' x / echo hi");
+t('a quote in a comment hides no command after it', shellParts("npm test # it's the suite\ngit status").parts.map((p) => p.text).join(' / '), 'npm test / git status');
+t('nor does a comment or an escape ending in a backslash', [shellParts('npm test # x\\\ngit status'), shellParts('npm test a\\\\\ngit status')].map((s) => s.parts.length).join(), '2,2');
+t('what a substitution holds splits nothing', shellParts('echo $(a; b) | c').parts.map((p) => p.text).join(' / '), 'echo $(a; b) / c');
+t('an operator at the end is known', shellParts('npm test &\n').last, '&');
+t('a run sent to the background is not shown whole', is('bash tests/run.sh &'), 'tests/run.sh | test | scripted');
+t('nor is any redirection but 2>&1 plain', ['2>&1', '>&/tmp/suite.log', 'a>/tmp/suite.log', '&>/tmp/suite.log', '</tmp/suite.log', '2>/dev/null'].map((x) => classify(`bash tests/run.sh ${x}`).form).join(), 'plain,piped,piped,piped,piped,piped');
+t('each names the file written', ['>&/tmp/suite.log', 'a>/tmp/suite.log', '&>/tmp/suite.log', '2>&1'].map((x) => classify(`bash tests/run.sh ${x}`).files.join()).join(), '/tmp/suite.log,/tmp/suite.log,/tmp/suite.log,');
 t('only commands rtk pipe names have a filter', ['npx vitest run', 'pytest -q', 'tsc', 'bash tests/run.sh', 'npx jest'].map((c) => classify(c).rtk).join(), 'vitest,pytest,tsc,,');
 
 // ---- compact ----
@@ -72,6 +80,9 @@ const cut = treat({ treatment: 'compact', output: `\n== big\n${many}`, exit: 1 }
 t('a long failure is cut to what fits', cut.shown.length <= SHOWN_MAX, true);
 t('AC2 with every failed test still named', Array.from({ length: 400 }, (_, i) => cut.shown.includes(`FAIL check ${i}: no (want yes)`)).every(Boolean), true);
 t('and the line the rest starts at', /read the full log from line \d+$/.test(cut.shown), true);
+t('what was cut counts as lost', cut.lost > 0 && cut.checked, true);
+const long = treat({ treatment: 'compact', output: `\n== big\nFAIL the first: ${'x'.repeat(40_000)} (want y)\nFAIL the second: 1 (want 2)\n\nFAILURES above (3 checks passed)\n`, exit: 1 });
+t('AC2 one line too long to show hides no other failure', long.shown.includes('FAIL the first: xxx') && long.shown.includes('(cut: line 3 of the full log)') && long.shown.includes('FAIL the second: 1 (want 2)') && long.shown.length <= SHOWN_MAX, true);
 
 // ---- the run: once, its exit status, its log ----
 const logDir = join(dir, 'logs');
@@ -133,7 +144,7 @@ r = run('npx vitest run', { treatment: 'rtk' });
 t('AC2 rtk keeps the exit status and names the failed test', `${r.status} ${r.stdout.includes('FAIL  src/c.test.ts > adds two numbers')}`, '1 true');
 t('AC2 its full log is there too', readFileSync(/full output in (\S+)/.exec(r.stdout)[1], 'utf8') === vitest, true);
 t('rtk sends nothing and keeps no copy of its own', r.stdout.includes('kept nothing in rtk: 01'), true);
-t('a failure line rtk leaves out is counted as lost', records().at(-1).lost, 2);
+t('each diagnostic line rtk leaves out is lost: the marked test, its detail, the error and its place', `${records().at(-1).lost} ${records().at(-1).checked}`, '4 true');
 r = run('npx vitest run', { treatment: 'rtk' }, { ...env, STUB_RTK: 'broken' });
 t('AC3 rtk failing keeps the output and the exit status', `${r.status} ${r.stdout.includes('AssertionError: expected 3 to be 4')}`, '1 true');
 t('AC3 and records the fallback', records().at(-1).fallback, 'rtk pipe --filter vitest failed: exit 1');
@@ -151,7 +162,13 @@ t('keeping the call\'s other fields', asked?.updatedInput.timeout, 5);
 t('any other command is left alone', ask('git status'), null);
 t('so is another tool', ask('bash tests/run.sh', {}, 'Monitor'), null);
 t('and a piped one', ask('bash tests/run.sh | tail -5'), null);
-t('recorded with why', records().at(-1).left_alone, 'the command is piped, not a test or build run by itself');
+t('recorded with why', records().at(-1).left_alone, 'the command is piped, or redirected to or from a file');
+// Each would run a second command, or write a file, that the arm's own rules never saw.
+const smuggled = ["bash tests/run.sh # it's the suite\ngit log", 'bash tests/run.sh # x\\\ngit log', 'bash tests/run.sh a\\\\\ngit log', "bash tests/run.sh $'\\'' ; git log '", 'bash tests/run.sh\rgit log',
+  'bash tests/run.sh $(git log)', 'bash tests/run.sh `git log`', 'bash tests/run.sh "$(git log)"', 'bash tests/run.sh <(git log)', 'bash tests/run.sh & git log', 'bash tests/run.sh &',
+  'bash tests/run.sh >&/tmp/x/out', 'bash tests/run.sh a>/tmp/x/out', 'bash tests/run.sh &>/tmp/x/out', 'bash tests/run.sh </tmp/x/in'];
+t('no command the arm\'s rules did not see is allowed through a suite\'s rule', smuggled.filter((x) => ask(x)).join(' / '), '');
+t('nor run by the wrapper', smuggled.filter((x) => run(x).status !== 126).join(' / '), '');
 t('a command the arm may not run is never allowed by the hook', ask('npx jest'), null);
 t('nor one it is denied', ask('bash tests/run.sh /secret/x'), null);
 t('a command rtk does not support is left alone', ask('bash tests/run.sh', { treatment: 'rtk' }), null);

@@ -20,44 +20,15 @@ import { spawn, spawnSync } from 'node:child_process';
 import { constants } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { RUN_SH } from './bench-checks.mjs';
+import { cutText } from './cut-text.mjs';
+import { shellParts } from './shell-parts.mjs';
 
 export const COMPACT = 'compact';
 export const RTK = 'rtk';
 export const RUNS_FILE = 'runs.jsonl';
 
 // ---- which commands are tests or builds ----------------------------------------------------------
-// A shell command's parts, split at its operators outside quotes. `op` is the operator before a part.
-// `complex` when it holds a substitution or a here-document, which this does not read into.
-export function shellParts(command) {
-  const s = String(command ?? '').replace(/\\\n/g, ' ');
-  const parts = [];
-  let text = '', op = null, quote = null, complex = false;
-  const end = (next) => { if (text.trim()) { parts.push({ text: text.trim(), op }); op = next; } else if (parts.length) op = next; text = ''; };
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (c === '\\' && quote !== "'") { text += c + (s[++i] ?? ''); continue; }
-    if (quote) {
-      if (quote === '"' && (c === '`' || (c === '$' && s[i + 1] === '('))) complex = true;
-      if (c === quote) quote = null;
-      text += c;
-      continue;
-    }
-    if (c === "'" || c === '"') { quote = c; text += c; continue; }
-    if (c === '`' || ((c === '$' || c === '<' || c === '>') && s[i + 1] === '(') || (c === '<' && s[i + 1] === '<')) complex = true;
-    if (c === '&' && (s[i - 1] === '>' || s[i + 1] === '>')) { text += c; continue; }
-    if (c === '|' || c === '&' || c === ';' || c === '\n') {
-      const two = s.slice(i, i + 2); // cut-ok: an operator
-      const long = two === '&&' || two === '||' || two === '|&';
-      if (long) i += 1;
-      end(c === '\n' ? ';' : two === '|&' ? '|' : long ? two : c);
-      continue;
-    }
-    text += c;
-  }
-  end(null);
-  return { parts, complex };
-}
-
 const LOCK = /^(?:\S*\/)?with-lock\.sh\s+[\w-]+\s+(?:--(?:timeout|cwd)\s+\S+\s+)*(?:--\s+)?/;
 const ENV = /^(?:env\s+)?(?:[A-Za-z_]\w*=\S*\s+)+|^(?:time|nice|timeout\s+\S+)\s+/;
 const VIA = /^(?:(?:npx|bunx|uvx|(?:pnpm|yarn|npm)(?:\s+exec)?|uv\s+run|poetry\s+run|python3?\s+-m)\s+(?:--\s+)?|(?:\S*\/)?node_modules\/\.bin\/)/;
@@ -104,14 +75,25 @@ export function testPart(text) {
 }
 
 const SILENT = /^(?:cd|export|set|unset|true|:|echo|printf|sleep|wait|mkdir)\b/;
-const TO_FILE = /(?:^|\s)(?:\d|&)?>{1,2}\s*(?!&)(\S+)/g;
+const TO_FILE = />{1,2}(?:&\s*(?!\d+(?:\s|$))|\s*(?!&))(\S+)/g;
+// What a command is written with that hides where it ends, or that shellParts may read otherwise than
+// bash does. The hook lets a command run on its reading, so one with any of these is not `plain`.
+const UNSURE = /[\n\r\\]|(?:^|\s)#|\$'/;
+// Every form but `plain`, and why a treatment does not apply to it.
+export const FORMS = Object.freeze({
+  piped: 'piped, or redirected to or from a file',
+  beside: 'run beside other commands',
+  mixed: 'run beside other commands',
+  scripted: 'written with a line break, an escape, a comment or a background &',
+});
 // A whole command, when a part of it is a test or build. -> { label, kind, rtk, form, files } | null
 //   form: `plain` (that part alone, all its output shown), `piped` (its output cut by the rest of a
-//     pipe, or sent to a file), `beside` (with parts that print nothing of note) or `mixed` (with other
-//     commands' output, or a second test). A treatment applies to `plain` alone.
+//     pipe, or any redirection but `2>&1`), `beside` (with parts that print nothing of note), `mixed`
+//     (with other commands' output, or a second test) or `scripted` (UNSURE). A treatment applies to
+//     `plain` alone.
 //   files: the files its output was sent to.
 export function classify(command) {
-  const { parts, complex } = shellParts(command);
+  const { parts, last: trailing, expands, subshell } = shellParts(command);
   const at = parts.findIndex((p) => testPart(p.text));
   if (at < 0) return null;
   const hit = testPart(parts[at].text);
@@ -122,28 +104,34 @@ export function classify(command) {
     .map((f) => f.replace(/^["']|["']$/g, '')).filter((f) => f !== '/dev/null');
   const rest = [...parts.slice(0, at), ...parts.slice(last + 1)]; // cut-ok: a list
   const form = parts[at].op === '|' || rest.some((p) => !SILENT.test(p.text)) ? 'mixed'
-    : last > at || files.length || /\/dev\/null/.test(parts[at].text) ? 'piped'
-    : rest.length || complex ? 'beside' : 'plain';
+    : last > at || parts[at].redirects ? 'piped'
+    : rest.length || expands || subshell ? 'beside'
+    : trailing === '&' || UNSURE.test(String(command).trim()) ? 'scripted' : 'plain';
   return { ...hit, form, files };
 }
 
 // ---- the compact filter --------------------------------------------------------------------------
 const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
 // A line that names a failure, in any runner's words.
-const FAILURE = /(?:^|[\s:[(])(?:FAIL(?:ED)?\b|not ok\b|[\w.]*(?:Error|Exception)\b|error(?:\[\w+\])?:|error TS\d+|fatal:|panicked\b|unbound variable|syntax error|too many arguments|bad substitution|command not found)|^\s*[✗✕×●]\s|^exit [1-9]\d*$|^no checks ran$/;
+const FAILURE = /(?:^|[\s:[(])(?:FAIL(?:ED)?\b|not ok\b|[\w.]*(?:Error|Exception)\b|error(?:\[\w+\])?:|error TS\d+|fatal:|panicked\b|unbound variable|syntax error|too many arguments|bad substitution|command not found)|^\s*[✗✕×●]\s/;
+const isFailure = (line) => FAILURE.test(line) || RUN_SH.failed.test(line);
 // A passing test whose name holds such words.
 const PASSING = /^\s*(?:ok\b|[✓√✔]|PASS\b)/;
-const failureLines = (text) => String(text).replace(ANSI, '').split('\n').filter((l) => FAILURE.test(l) && !PASSING.test(l));
+const failureLines = (text) => String(text).replace(ANSI, '').split('\n').filter((l) => isFailure(l) && !PASSING.test(l));
 
 // `trailer` lines close the last `heading`ed section, so a section with nothing kept loses its heading.
+// `tally` lines are kept, but only count, time or divide what other lines say, so a filter that leaves
+// one out has lost no diagnostic.
 const RUNNERS = [
   { name: 'tests/run.sh', summary: /^(?:all passed: \d+ checks|FAILURES above \(\d+ checks passed\))$/m,
-    heading: /^== /, trailer: /^(?:all passed: |FAILURES above|failed suites:|flaked:|over budget:)/,
+    heading: RUN_SH.heading, trailer: RUN_SH.trailer,
     routine: [/^(?:ok|took|cpu): [\d.]+(?: s)?$/, /checks passed$/, /^ok\b/, /^done \S+ \d+s$/, /^bash \d/, /^up to \d+ suites at once$/,
       /^with-lock\.sh: waiting /, /^related: (?:scope |running |taking a test slot|a (?:small|large) run)/] },
   { name: 'vitest or jest', summary: /^\s*(?:Test Files|Tests:?|Test Suites:)\s+.*\b(?:passed|failed|skipped|total)\b/m,
+    tally: /^\s*(?:Test Files|Tests:?|Test Suites:|Snapshots:?|Time:|Start at|Duration|Ran all)\s|^\s*❯ \S+ \(\d+ tests?\b|^[\s⎯]*Failed (?:Tests|Suites) \d+[\s⎯]*$/,
     routine: [/^\s*[✓√✔]\s/, /^\s*PASS\s/, /^\s*RUN\s+v[\d.]+/] },
   { name: 'pytest', summary: /^(?:=+ )?.*\b\d+ (?:passed|failed|errors?)\b.* in [\d.]+s/m,
+    tally: /^[=_]+ .* [=_]+$|^\S+\.py [.\w]+\s*(?:\[\s*\d+%\])?$/,
     routine: [/^\S+\.py [.sxX]+\s*(?:\[\s*\d+%\])?$/, /^\S+::\S.* (?:PASSED|SKIPPED|XFAIL)\b/, /^(?:platform|rootdir|configfile|plugins|cachedir|collecting|collected)\b/] },
   { name: 'one desk suite', summary: /^ok +\S.*: /m, routine: [/^ok +\S/] },
 ];
@@ -152,23 +140,25 @@ const RUNNERS = [
 export const SHOWN_MAX = 24_000;
 
 // The lines kept, cut to SHOWN_MAX: past it, every line naming a failure first, then as much of the rest
-// in order as fits, then where in the log the rest starts.
+// in order as fits, then where in the log the rest starts. Where the failures alone do not fit, each
+// longer than an equal share of the room is cut to that share, so one long line hides no other's name.
 function withinMax(kept) {
   const size = (ls) => ls.reduce((n, l) => n + l.text.length + 1, 0);
   if (size(kept) <= SHOWN_MAX) return kept.map((l) => l.text);
   const out = [];
   let room = SHOWN_MAX - 200;
   const take = (l) => { if (l.text.length + 1 > room) return false; room -= l.text.length + 1; out.push(l.text); return true; };
-  for (const l of new Map(kept.filter((x) => FAILURE.test(x.plain)).map((x) => [x.plain, x])).values()) if (!take(l)) break;
+  const failures = [...new Map(kept.filter((x) => isFailure(x.plain)).map((x) => [x.plain, x])).values()];
+  const share = size(failures) <= room ? Infinity : Math.max(120, Math.floor(room / failures.length) - 1);
+  for (const l of failures) take(l.text.length <= share ? l : { text: `${cutText(l.text, share - 45)} … (cut: line ${l.n} of the full log)` });
   const stop = kept.findIndex((l) => !take(l));
   if (stop >= 0) out.push(`… ${kept.length - stop} more line(s) were kept but do not fit: read the full log from line ${kept[stop].n}`);
   return out;
 }
 
-// Output -> { text, runner, left } (the kept lines, the runner that read it, how many lines were left
-// out) | { why } when it is for the model to read unchanged. `exit` null means it is not known.
-export function compact(output, exit = null) {
-  const raw = String(output);
+// A known runner's output less its routine lines. -> { runner, kept: [{ text, plain, n }], left } (how
+// many lines were left out) | { why } when no runner is known for it.
+function keptLines(raw) {
   if (!raw.trim()) return { why: 'no output' };
   const lines = raw.replace(/\n$/, '').split('\n').map((text, i) => ({ text, plain: text.replace(ANSI, '').replace(/\r$/, ''), n: i + 1 }));
   const plain = lines.map((l) => l.plain).join('\n');
@@ -186,8 +176,24 @@ export function compact(output, exit = null) {
     kept.push(l);
     blanks = []; gap = false;
   }
-  if (exit && !kept.some((l) => FAILURE.test(l.plain))) return { why: `exit ${exit}, but no failure recognised in the output` };
+  return { runner, kept, left };
+}
+
+// Output -> { text, runner, left } | { why } when it is for the model to read unchanged. `exit` null
+// means it is not known.
+export function compact(output, exit = null) {
+  const { why, runner, kept, left } = keptLines(String(output));
+  if (why) return { why };
+  if (exit && !kept.some((l) => isFailure(l.plain))) return { why: `exit ${exit}, but no failure recognised in the output` };
   return { text: withinMax(kept).join('\n'), runner: runner.name, left };
+}
+
+// What a failed command's output says of its failures. -> { known, lines }: a known runner's every kept
+// line that is no tally, so an assertion's detail and its place in the source count; with no runner known,
+// only the lines that name a failure, which cannot show that nothing else was lost.
+function diagnosticsOf(raw) {
+  const { runner, kept } = keptLines(raw);
+  return runner ? { known: true, lines: kept.map((l) => l.plain).filter((l) => /[\p{L}\p{N}]/u.test(l) && !runner.tally?.test(l)) } : { known: false, lines: failureLines(raw) };
 }
 
 // ---- rtk -----------------------------------------------------------------------------------------
@@ -218,26 +224,32 @@ function rtkFilter(output, filter, env) {
 // ---- one command's output, treated ---------------------------------------------------------------
 const squash = (s) => s.replace(ANSI, '').replace(/\s+/g, ' ').trim();
 
-// -> { shown, runner, fallback, lost }: what the model reads, the reason it is the output unchanged (or
-// null), and for a command that failed, how many of its failure lines are not in it word for word.
+// -> { shown, whole, runner, fallback, lost, checked }: what the model reads, whether that is all of it,
+// the reason it is the output unchanged (or null), and for a command that failed, how many of its
+// diagnostic lines are not in it word for word and whether that count can be relied on (diagnosticsOf).
 export function treat({ treatment, output, exit = null, filter = null, env = process.env }) {
   const raw = String(output);
   const r = treatment === RTK ? rtkFilter(raw, filter, env) : compact(raw, exit);
   const whole = raw.replace(/\n$/, '');
   const shown = r.why || r.text.length >= whole.length ? whole : r.text;
+  const out = { shown, whole: shown === whole, runner: r.runner ?? null, fallback: r.why ?? null, lost: 0, checked: true };
+  if (exit === 0 || out.whole) return out;
   const has = squash(shown);
-  const lost = exit === 0 ? 0 : new Set(failureLines(raw).map(squash).filter((l) => !has.includes(l))).size;
-  return { shown, whole: shown === whole, runner: r.runner ?? null, fallback: r.why ?? null, lost };
+  const { known, lines } = diagnosticsOf(raw);
+  return { ...out, lost: new Set(lines.map(squash).filter((l) => !has.includes(l))).size, checked: known };
 }
 
 export const openingLine = (log) => `[test-output] running once; full output in ${log}`;
 export const closingLine = ({ exit, fallback, runner, whole, rawLines, lost }) =>
   `[test-output] exit ${exit ?? 'unknown'} · ${fallback ? `output shown unchanged: ${fallback}` : whole ? 'output shown whole: nothing to leave out'
-    : `shortened (${runner}) from ${rawLines} line(s)${lost ? `; ${lost} failure line(s) only in the full log` : ''}`}`;
+    : `shortened (${runner}) from ${rawLines} line(s)${lost ? `; ${lost} diagnostic line(s) only in the full log` : ''}`}`;
 
 // ---- the hook and the run ------------------------------------------------------------------------
 const record = (config, line) => appendFileSync(join(config.logDir, RUNS_FILE), `${JSON.stringify({ at: new Date().toISOString(), treatment: config.treatment, ...line })}\n`);
 const shq = (s) => `'${s.replace(/'/g, "'\\''")}'`;
+
+// The wrapper refused to run its command: the start of its result, as Claude Code gives it.
+export const REFUSED = /^Exit code 126\n\[test-output\] not run: /;
 
 // Whether one of the settings' `Bash(…)` rules names this command: `Bash(x:*)` and `Bash(x *)` are x and
 // anything after it, any other `*` is anything.
@@ -255,7 +267,7 @@ export function ruleNames(rules, command) {
 // it, or the arm's own rules do not allow it.
 function leaveWhy(config, command, c) {
   const bare = command.trim().replace(/\s+2>&1$/, '');
-  return c.form !== 'plain' ? `the command is ${c.form}, not a test or build run by itself`
+  return c.form !== 'plain' ? `the command is ${FORMS[c.form]}`
     : config.treatment === RTK && !c.rtk ? 'rtk has no filter for this command'
     : !ruleNames(config.allow, bare) || ruleNames(config.deny, bare) ? 'the arm\'s settings do not allow it' : null;
 }
@@ -310,7 +322,7 @@ async function runTreated(config, command) {
   if (r.shown) print(r.shown);
   print(closingLine({ exit, rawLines, ...r }));
   record(config, { command, label: c.label, exit, log, ms: Date.now() - began, raw_bytes: Buffer.byteLength(output), shown_bytes: Buffer.byteLength(r.shown),
-    runner: r.runner, fallback: r.fallback, lost: r.lost });
+    runner: r.runner, fallback: r.fallback, lost: r.lost, checked: r.checked });
   return exit;
 }
 

@@ -11,7 +11,7 @@
 // every --logs directory, by default every batch's of the repo.
 //
 // Shown bytes are a command's own result plus every later read of its output. Claude Code moves a long
-// command to the background and gives the model a file name instead of the output, so a Read, tail or
+// command to the background and gives the model a file name instead of the output, so a Read, Grep, tail or
 // desk-wait naming that file (or one the command wrote its output to) is the command's output too.
 // Subagents' calls count, since their model reads them. A command run beside another that prints cannot
 // be split, so its bytes are totalled but not ranked.
@@ -28,7 +28,7 @@ import { repoSlug } from './desk-env.mjs';
 import { readLogFile } from './harvest.mjs';
 import { DENIED, resultsIn } from './log-tool-calls.mjs';
 import { WORKER_LOG } from './worker-cost.mjs';
-import { COMPACT, RTK, classify, closingLine, findRtk, openingLine, treat } from './test-output.mjs';
+import { COMPACT, FORMS, RTK, classify, closingLine, findRtk, openingLine, treat } from './test-output.mjs';
 
 const USAGE = 'usage: test-output-replay.mjs --sample <file.json> [--sessions 20] [--logs <dir>]…';
 const STAGE = '4b';
@@ -133,7 +133,7 @@ export function testOutput(text) {
         if (c?.type !== 'tool_use' || calls.has(c.id)) continue;
         const test = c.name === 'Bash' ? classify(c.input?.command) : null;
         if (test) { calls.set(c.id, { own: { ...test, results: [] } }); continue; }
-        const said = String(c.input?.command ?? c.input?.file_path ?? '');
+        const said = String(c.input?.command ?? c.input?.file_path ?? c.input?.path ?? '');
         const file = [...files.keys()].find((f) => said.includes(f));
         calls.set(c.id, { of: file ? files.get(file) : null, tool: c.name });
       }
@@ -166,8 +166,7 @@ const NOTES = (r) => Buffer.byteLength(`${openingLine(`/private/tmp/desk-bench-X
 function replayOne(c, treatment) {
   const out = { covered: 0, after: 0, why: new Map() };
   const miss = (why, bytes) => { out.after += bytes; out.why.set(why, (out.why.get(why) ?? 0) + bytes); };
-  const alone = c.form === 'plain' ? null : c.form === 'piped' ? 'piped or sent to a file' : 'run beside other commands';
-  const skip = alone ?? (treatment === RTK && !c.rtk ? 'rtk has no filter for the command' : null);
+  const skip = FORMS[c.form] ?? (treatment === RTK && !c.rtk ? 'rtk has no filter for the command' : null);
   let noted = false;
   for (const r of c.results) {
     if (skip) { miss(skip, r.bytes); continue; }

@@ -37,6 +37,7 @@ const session = [
   call('b', 'Bash', { command: `~/.claude/desk/bin/desk-wait.mjs ${TASK} --max 540` }), result('b', 'waiting (another run) 4'),
   call('c', 'Bash', { command: `~/.claude/desk/bin/desk-wait.mjs ${TASK} --max 540` }), result('c', `done ?\n${passed}`),
   call('d', 'Read', { file_path: TASK }), result('d', numbered),
+  call('d2', 'Grep', { pattern: 'all', path: TASK }), result('d2', 'all passed: 120 checks'),
   call('e', 'Bash', { command: 'bash tests/run.sh test_w.mjs' }, { parent_tool_use_id: 'agent' }), result('e', failed, true),
   call('f', 'Bash', { command: 'npx tsc --noEmit' }), result('f', `Exit code 2\n${tsc}`, true),
   call('g', 'Bash', { command: 'bash tests/run.sh test_w.mjs | tail -2' }), result('g', 'all passed: 1 checks'),
@@ -54,8 +55,8 @@ t('only finished sessions that started at 4b', stageSessions(other).map((s) => s
 // ---- what the model was shown ----
 const seen = testOutput(lines(...session));
 const by = (label, form = 'plain') => seen.commands.find((c) => c.label === label && c.form === form);
-t('a background run\'s output is what was read back later', by('tests/related.sh').results.map((r) => r.later).join(), 'false,true,true,true');
-t('its bytes are every result\'s', by('tests/related.sh').results.reduce((n, r) => n + r.bytes, 0), size(launched) + size('waiting (another run) 4') + size(`done ?\n${passed}`) + size(numbered));
+t('a background run\'s output is what was read back later', by('tests/related.sh').results.map((r) => r.later).join(), 'false,true,true,true,true');
+t('its bytes are every result\'s', by('tests/related.sh').results.reduce((n, r) => n + r.bytes, 0), size(launched) + size('waiting (another run) 4') + size(`done ?\n${passed}`) + size(numbered) + size('all passed: 120 checks'));
 t('a Read is the output without its line numbers', by('tests/related.sh').results[3].text === passed, true);
 t('a subagent\'s run counts, with its exit status', by('tests/run.sh').results[0].exit, 1);
 t('a refused command shows no output', seen.commands.some((c) => c.label === 'jest'), false);
@@ -64,7 +65,7 @@ t('a refused command shows no output', seen.commands.some((c) => c.label === 'je
 const r = replay([lines(...session)], { why: 'rtk is not on PATH' });
 t('AC1 commands rank by the bytes shown', r.rows.map((x) => x.label).join(' > '), 'tests/related.sh > tests/run.sh > tsc');
 t('AC1 a row holds every run of its command', `${r.rows[1].runs} ${r.rows[1].bytes}`, `2 ${size(failed) + size('all passed: 1 checks')}`);
-t('AC1 the share compact covers is the output it can read', r.rows[0].compact.covered, size(`done ?\n${passed}`) + size(numbered));
+t('AC1 the share compact covers is the output it can read', r.rows[0].compact.covered, size(`done ?\n${passed}`) + size(numbered) + size('all passed: 120 checks'));
 t('AC1 a piped run is not covered', r.rows[1].compact.covered, size(failed));
 t('AC3 output it cannot read is counted with why', r.compact.why.get('output not recognised') >= size(`Exit code 2\n${tsc}`), true);
 t('AC1 the estimate falls where output is shortened', r.rows[0].compact.after < r.rows[0].bytes / 3, true);
