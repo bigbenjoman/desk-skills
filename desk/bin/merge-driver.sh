@@ -1580,7 +1580,7 @@ instruction_held(){ # instruction_held <n> <key> <gate json> -> 0 when the merge
     return 1
   fi
   disarm "$1" "$3"
-  rm -f "$SD/green-$1"
+  rm -f "$SD/green-$1" "$SD/held-$1"
 }
 
 # An epic batch not in feature mode lands its base through one epic PR into §0 Default branch, which
@@ -1631,7 +1631,7 @@ EOF_EPIC
     fi
     [ -z "$armed" ] || epic_armed "$n" "$why" "$armed"
   fi
-  st=$(printf '%s' "$view" | jq -r --arg me "$AUTHOR"'"\(.state) \(.isDraft) \(if ((.author.login // "") | ascii_downcase) == ($me | ascii_downcase) then "own" else "other" end)"' 2>/dev/null)
+  st=$(printf '%s' "$view" | jq -r --arg me "$AUTHOR" '"\(.state) \(.isDraft) \(if ((.author.login // "") | ascii_downcase) == ($me | ascii_downcase) then "own" else "other" end)"' 2>/dev/null)
   [ -n "$st" ] || { log "epic PR #$n could not be read — not merging it this loop" >&2; return 0; }
   if [ "$carried" = held ]; then
     log "epic PR #$n HELD: its children carried §4 Merge holds into $BASE_BRANCH, so a person merges it" >&2
@@ -2181,8 +2181,9 @@ stale_base(){ # stale_base <n> <sha> <gate json> <key>
 # held_wait <n> <sha>: PR <n>, green at <sha> on an earlier loop, is held from merging on this one. try_pr
 # marks it as it reads the gate afresh, and takes the mark off only where the PR confirms or goes on to
 # merge, so whatever else stops it (a person's step, review feedback, a conflict, BEHIND, a merge hold, red
-# or pending checks, a repaired PR first, stale checks, the merged-tree check) leaves it marked. Each is
-# looked at again every loop, on the verdict kept at that head, which is read afresh before it merges.
+# or pending checks, a repaired PR first, stale checks, the merged-tree check) leaves it marked, or drops
+# its green record and the mark with it, as it must confirm again. Each is looked at again every loop, on
+# the verdict kept at that head, which is read afresh before it merges.
 # held_waits <n> <sha>: whether it is so marked.
 held_wait(){ printf '%s\n' "$2" > "$SD/held-$1"; }
 held_waits(){ [ -n "$2" ] && grep -Fxqs -- "$2" "$SD/held-$1"; }
@@ -2383,7 +2384,7 @@ EOF_RESOLVE
   if [ "$(printf '%s' "$g" | jq -r .reviewDecision)" = REVIEW_REQUIRED ]; then
     review_required=1
     disarm "$n" "$g"
-    rm -f "$SD/green-$n"
+    rm -f "$SD/green-$n" "$SD/held-$n"
     log "#$n at ${sha:0:9} needs an approving review (review decision REVIEW_REQUIRED) — not merging until a person approves it"
     queue_note "$key" "approval: an approving review is required at ${sha:0:9}: a person approves it before desk merges it"
   fi
@@ -2430,7 +2431,7 @@ EOF_RESOLVE
   steps=$QSTEPS; firsts=$QFIRSTS
   if [ -n "$steps$QADMIT$QORDER$firsts" ]; then
     disarm "$n" "$g"
-    rm -f "$SD/green-$n"
+    rm -f "$SD/green-$n" "$SD/held-$n"
     if [ -n "$steps" ]; then log "#$n $label at ${sha:0:9}, HELD until the person's step $steps is Done in Jira — the pass lifts the hold then"
     elif [ -n "$QADMIT" ]; then log "#$n $label at ${sha:0:9}, HELD until $QADMIT is Done: in no batch, so nothing builds it until it is admitted — the pass lifts the hold then"
     elif [ -n "$QORDER" ]; then log "#$n $label at ${sha:0:9}, HELD until $QORDER is done (merge order: another ticket's code) — the pass lifts the hold then"
@@ -2446,7 +2447,7 @@ EOF_RESOLVE
     src=0; shadow_why=$(node "$SHADOW" held "$n" 2>/dev/null) || src=$?
     if [ "$src" -ne 1 ]; then
       disarm "$n" "$g"
-      rm -f "$SD/green-$n"
+      rm -f "$SD/green-$n" "$SD/held-$n"
       if [ "$src" -eq 0 ]; then log "#$n $label at ${sha:0:9}, HELD by the shadow trial of cloud verdicts: $shadow_why — the pass lifts it"
       else log "#$n could not read the shadow trial's holds (${shadow_why:-shadow-review.mjs failed}) — not merging it this loop"; fi
       next_release "$n"; return 1
@@ -2463,7 +2464,7 @@ EOF_RESOLVE
   elif [ -n "$TICKETLESS" ] && [ -z "$REVIEW_HOLD" ] && [ -z "$external_ok" ]; then
     # No worker reviews a PR no ticket owns, so with no review to read at its head it is a person's to merge.
     disarm "$n" "$g"
-    rm -f "$SD/green-$n"
+    rm -f "$SD/green-$n" "$SD/held-$n"
     log "#$n $label at ${sha:0:9}, HELD: no review can be read at its head (§4 Local review command is unset or none) and no ticket owns it, so a person reviews and merges it"
     next_release "$n"; return 1
   elif [ -n "$REVIEW_HOLD" ]; then
@@ -2472,7 +2473,7 @@ EOF_RESOLVE
     if [ -z "$verdict" ]; then log "#$n could not read its review verdict — not merging it this loop"; next_release "$n"; return 1; fi
     if [ "$(printf '%s' "$verdict" | jq -r --arg sha "$sha" '.clean == true and .head == $sha')" != true ]; then
       disarm "$n" "$g"
-      rm -f "$SD/green-$n"
+      rm -f "$SD/green-$n" "$SD/held-$n"
       log "#$n $label at ${sha:0:9}, HELD with no clean review at its head: $(printf '%s' "$verdict" | jq -r '.why // "the head moved as it was read"') — $(if [ -n "$TICKETLESS" ]; then echo "no ticket owns it, so it waits for a clean review a person runs"; else echo "the pass sends it to a review worker, or the person"; fi)"
       next_release "$n"; return 1
     fi

@@ -270,7 +270,7 @@ check "DS-1248: and while its copy is unread, with no verdict read for it" \
 mirror_sync 180; arm308; rvloop
 check "DS-1248: and while the whole open-PR list is unread" 'disarmed308 && echo "$out" | grep -q "the open PRs are unread this loop" && [ -z "$(merged)" ]'
 # In a sweep, whose own list is unread first, each batch's loop still runs, and the sweep looks again in 60s.
-mirror_sync 180; arm308; rm -f "$T/sleeps"
+q set-batch supervised=true; mirror_sync 180; arm308; rm -f "$T/sleeps"
 out=$(DESK_CONFIG="$RV_CONFIG" MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --all-batches 2>&1)
 check "DS-1248: and in a sweep whose list is unread, which is asked for again in 60s" \
   'disarmed308 && echo "$out" | grep -q "the open PRs are unread this sweep" && [ "$(head -1 "$T/sleeps")" = 60 ] && [ -z "$(merged)" ]'
