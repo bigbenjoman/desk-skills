@@ -274,12 +274,12 @@ const startsKey = (label, b) => opensshStart(b)
 function keyAmong(label, lines) {
   const runs = lines.flatMap((l, line) => (l.match(BASE64) ?? []).map((run) => ({ run, line })));
   return runs.some(({ run }, i) => [...run.matchAll(KEY_START)].some(({ index }) => {
-    if (!startsKey(label, decoded(run.slice(index, index + 24)))) return false;
+    if (!startsKey(label, decoded(run.slice(index, index + 24)))) return false; // cut-ok: base64 only
     const first = run.slice(index);
     const joined = run.slice(0, index);
     const later = runs.slice(i + 1);
     const cut = (r, size) => {
-      const before = r.slice(0, Math.max(0, r.length - size));
+      const before = r.slice(0, Math.max(0, r.length - size)); // cut-ok: base64 only
       return r.length >= size && (before === joined || /^\+*$/.test(before)) ? r.slice(before.length) : null;
     };
     // Each run of the key's width, with its line and which of that line's runs of that width it is.
@@ -299,7 +299,7 @@ function keyAmong(label, lines) {
         const left = need - first.length * (count + 1);
         if (rest.length < count) continue;
         const body = first + rest.slice(0, count).map((f) => f.text).join('');
-        const lasts = left > 0 ? later.slice(count ? rest[count - 1].at + 1 : 0).map(({ run: r }) => cut(r, left)).filter(Boolean).slice(0, TRIES) : [''];
+        const lasts = left > 0 ? later.slice(count ? rest[count - 1].at + 1 : 0).map(({ run: r }) => cut(r, left)).filter(Boolean).slice(0, TRIES) : ['']; // cut-ok: cuts a list
         if (lasts.some((last) => isKey(label, decoded(body + last)))) return true;
       }
       return false;
