@@ -796,7 +796,7 @@ const base = { state: 'trial', n: { on: 40, off: 40 }, minN: 30, maxN: 150, now:
   t('DS-1070 AC5 a ticket with no start, no merge or reworked is left out and counted', te.n, { on: 3, off: 3, excluded: { no_start: 1, reworked: 1, not_merged: 1 } });
   t('DS-1070 AC7 the row carries the time margin', [te.margin, DECISION_RULE.time_ratio_max], [1.05, 1.05]);
 }
-// DS-1621: a lever adopts on cost only with its ratio's upper bound below 1.00.
+// A lever adopts on cost only with its ratio's upper bound below 1.00.
 {
   const costing = (hi90) => decide({ ...base, ...good, cost: { ratio: 0.95, lo90: 0.9, hi90 } });
   t('DS-1621 AC1 an upper bound of 0.99 adopts', costing(0.99).decision, 'adopt');
