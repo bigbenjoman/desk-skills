@@ -116,6 +116,24 @@ check "pre-push rule is exact, not a prefix"              '! allows "Bash(bash s
 check "PR-description check: allowed with a body file"    'allows "Bash(node scripts/check-pr-body.mjs:*)"'
 settings '`bash tests/run.sh`' '| Pre-push checks | `none` |'
 check "pre-push none: no pre-push rule"                   '[ $rc -eq 0 ] && ! allows "Bash(bash scripts/desk/pre-push.sh --head)"'
+# DS-1604: every with-lock.sh command the Stage 4 contract names before a push, read from its paragraph
+# with the installed bin spelled as this test's and each placeholder filled from the rows below.
+STAGE4="$SRC/skills/desk-autopilot/references/worker-contract-stage-4.md"
+contract_cmds(){ awk '/^\*\*Before you push, run the pre-push checks/,/^$/' "$STAGE4" | tr '\n' ' ' \
+  | grep -oE '`~/\.claude/desk/bin/with-lock\.sh [^`]*`' | tr -d '`' \
+  | sed -e "s#^~/\.claude/desk/bin#$B#" -e 's#<DIR>#.#' -e 's#<typecheck CMD>#pnpm typecheck#' -e 's#<lint CMD>#pnpm lint#'; }
+all_run(){ local n=0 c; while IFS= read -r c; do [ -n "$c" ] || continue; runs "$c" || { out="refused: $c"; return 1; }; n=$((n+1)); done; [ "$n" -ge "$1" ]; }
+PMROW='`pnpm`' settings '`bash tests/run.sh`' '| Pre-push checks | `pnpm format:check` |
+| Typecheck | `pnpm typecheck` |' '| Lint | `pnpm lint` |'
+check "DS-1604 AC1 the pre-push script runs under the tsc lock, exactly, and bare" \
+  '[ $rc -eq 0 ] && allows "Bash($B/with-lock.sh tsc -- bash scripts/desk/pre-push.sh --head)" && allows "Bash($B/with-lock.sh tsc bash scripts/desk/pre-push.sh --head)" \
+     && allows "Bash($B/with-lock.sh tsc --cwd . -- bash scripts/desk/pre-push.sh --head)" \
+     && allows "Bash(bash scripts/desk/pre-push.sh --head)" && ! runs "$B/with-lock.sh tsc -- bash scripts/desk/pre-push.sh --head; true" && ! runs "$B/with-lock.sh tsc -- bash scripts/desk/other.sh"'
+check "DS-1604 AC3 every command the Stage 4 contract runs before a push is allowed, with the row set" \
+  'all_run 3 < <(contract_cmds)'
+PMROW='`pnpm`' settings '`bash tests/run.sh`' '| Typecheck | `pnpm typecheck` |' '| Lint | `pnpm lint` |'
+check "DS-1604 AC2 AC4 with the row blank, the contract's typecheck then lint run under the tsc lock" \
+  '[ $rc -eq 0 ] && all_run 2 < <(contract_cmds | grep -v "scripts/desk/pre-push.sh")'
 PMROW='`pnpm`' settings '`bash tests/run.sh`' '| Pre-push checks | `pnpm format:check` `web: pnpm typecheck` |' '| Lint | `pnpm lint` |'
 check "DS-398 AC3 each pre-push item allowed exactly as written" \
   '[ $rc -eq 0 ] && allows "Bash(pnpm format:check:*)" && allows "Bash($B/with-lock.sh tsc --cwd web -- pnpm typecheck:*)" && ! allows "Bash(pnpm typecheck:*)"'
