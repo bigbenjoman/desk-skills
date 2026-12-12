@@ -14,6 +14,7 @@
 // tool use id, and take that call's skill and trigger. Anything with no skill or trigger to give is
 // `unattributed`, never dropped. A request is counted once by its request id, as cache-report does.
 import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { clipText } from './cut-text.mjs';
 import { basename, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isSubagentFile, requestOf, requestUsd, sessionOfFile, span, table, textOf, tokens, transcriptCaller, transcripts, usd, windowsFromArgs, worktreeDirs } from './cache-report.mjs';
@@ -198,7 +199,7 @@ const rowCells = (r) => [r.sessions.size, r.requests, tokens(r.input), tokens(r.
 const triggerOrder = (m) => [...m.keys()].sort((a, b) => TRIGGERS.indexOf(a.split(':')[0]) - TRIGGERS.indexOf(b.split(':')[0]) || a.localeCompare(b));
 const skillOrder = (m) => [...m.keys()].sort((a, b) => (a === UNATTRIBUTED) - (b === UNATTRIBUTED) || m.get(b).requests - m.get(a).requests || a.localeCompare(b));
 const clock = (t) => new Date(t).toISOString().slice(0, 16).replace('T', ' ');
-const cut = (s, n = 60) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+const cut = (s, n = 60) => clipText(s, n);
 
 export function reportText(rep, window) {
   const head = ['', '', 'sessions', 'requests', 'input', 'output', '$'];

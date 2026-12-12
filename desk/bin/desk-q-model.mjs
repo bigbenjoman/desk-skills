@@ -116,8 +116,6 @@ import {
   loginKey,
   loginOf,
   probeLogins,
-  readRegistry,
-  readRegistryAsync,
   workLoginDirs,
   workerLoginDir,
 } from './claude-logins.mjs';
@@ -141,6 +139,10 @@ import {
 import { codexReading } from './codex-login.mjs';
 import { codexLogins } from './codex-usage.mjs';
 import {
+  readWorkers,
+  readWorkersAsync,
+} from './codex-worker.mjs';
+import {
   actionsCharged,
   allUnread,
   awsByName,
@@ -161,6 +163,7 @@ import {
   billingUrl,
   readCosts,
 } from './costs.mjs';
+import * as CT from './cut-text.mjs';
 import { tookForPerson } from './decisions.mjs';
 import {
   FALLBACK_AT_DEFAULT,
@@ -211,7 +214,8 @@ import {
   logFresh,
   logWrittenAt,
   olderPasses,
-  workerLive,
+  ranAtPass,
+  workerGone,
 } from './desk-q-audit.mjs';
 import {
   passCap,
@@ -381,7 +385,6 @@ import {
   heldText,
 } from './pass/report.mjs';
 import {
-  FRESH_LOG_MS,
   SLOT_FRONT_MS,
   archiveRunsHere,
   cloudAble,
@@ -543,11 +546,9 @@ const shownOf = (ks) => SHOWN.filter((g) => ks.some((k) => groupOf(k) === g));
 // A state column: the longest label, "◆ needs you", and two spaces before the next column.
 const STATE_W = 13;
 
-// The first `n` code units of `s`, one fewer where the nth would split a surrogate pair (an emoji).
-const sliceWhole = (s, n) => s.slice(0, n > 0 && /[\uD800-\uDBFF]/.test(s[n - 1] ?? '') ? n - 1 : n);
-const pad = (s, n) => { s = String(s ?? ''); return s.length >= n ? sliceWhole(s, n).padEnd(n) : s + ' '.repeat(n - s.length); };
+const pad = (s, n) => { s = String(s ?? ''); return s.length >= n ? CT.cutText(s, n).padEnd(n) : s + ' '.repeat(n - s.length); };
 const rpad = (s, n) => { s = String(s ?? ''); return ' '.repeat(Math.max(0, n - s.length)) + s; };
-const cut = (s, n) => { s = String(s ?? ''); return s.length > n ? `${sliceWhole(s, n - 1)}…` : s; };
+const cut = (s, n) => CT.clipText(String(s ?? ''), n);
 // A cell `n` columns wide: one too long is cut with …, a space before the next column.
 const cutPad = (s, n) => pad(cut(s, n - 1), n);
 // A TICKET or EPIC column fits the longest key shown plus a space, and is never narrower than 10.
@@ -754,7 +755,7 @@ function holdContext(r) {
   let shadow;
   const shadowHold = (pr) => { try { return shadowHoldOf((shadow ??= r.slug ? shadowItems(r.slug) : {}), pr); } catch { return null; } };
   // The repo's own §3b Phase 0 levers, which an unpinned ticket's lever reads (fix-tries.mjs budgetOn).
-  return { levers: repoLevers(r.slug), afterKinds, shadowHold, releases, merges, priorityFor, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy, unadmitted };
+  return { levers: repoLevers(r.slug), afterKinds, shadowHold, releases, merges, priorityFor, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids ?? liveSessions, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy, unadmitted };
 }
 
 // What a held ticket waits on, as { k, text, act }: `waiting` when it moves without the user, `needs`
@@ -1365,10 +1366,10 @@ function rowStage(stateDir, t, last) {
   return s ? { ...s, log: true } : { stage: t.stage ?? null, label: t.stage ?? null, at: last, log: false };
 }
 
-// The session registry (claude-logins.mjs readRegistry), read once a build, as desk-q audit reads it,
-// and its live session ids, null when it cannot be read. While reads are held, the last one landed,
-// unread until the first lands (build-memo.mjs heldRead).
-const registryRead = namedRead('desk-q registry', readRegistry, () => readRegistryAsync(), Object.freeze({ ok: false, live: null, why: 'not read yet' }));
+// The live worker sessions as the pass reads them (codex-worker.mjs readWorkers), read once a build, as
+// desk-q audit reads it, and their ids, null when the registry cannot be read. While reads are held, the
+// last one landed, unread until the first lands (build-memo.mjs heldRead).
+const registryRead = namedRead('desk-q registry', readWorkers, () => readWorkersAsync(), Object.freeze({ ok: false, live: null, why: 'not read yet' }));
 const sidSets = new WeakMap();
 const liveSessions = () => {
   const g = registryRead();
@@ -1376,15 +1377,6 @@ const liveSessions = () => {
   if (!sidSets.has(g)) sidSets.set(g, new Set(g.live.map((a) => a.sessionId)));
   return sidSets.get(g);
 };
-// Whether running ticket `t`'s worker has gone before a pass records it, by the audit's own test
-// (desk-q-audit.mjs workerLive). With the registry unread, a local ticket is never gone, nor is one
-// whose log in `stateDir` is still being written (logFresh), which is read only once the registry
-// says it has gone.
-// `sids` is a read the caller made (liveSessions), so a screen built from a load never reads it again;
-// a caller with none (groupsNow, stalledPrs) reads the registry here.
-// The registry is read only for a ticket with a session to look up, so a build with none never runs claude.
-const workerGone = (t, sids = liveSessions, stateDir = null) => t?.state === 'running'
-  && workerLive(t, t.session_id ? sids() : null) === false && (runsInCloud(t) || !stateDir || !logFresh(stateDir, t.key));
 // liveSessions, read at most once by whatever keeps it: a loaded batch, read as it loads.
 const sessionsOnce = () => { let s; return () => (s === undefined ? (s = liveSessions()) : s); };
 
@@ -2176,7 +2168,7 @@ export function scaleFor(dur, now, zoom = 'auto') {
     span = Math.min(48, Math.max(12, Math.ceil(dur / HOUR / 6) * 6)) * HOUR;
     const h0 = Math.ceil((now - dayAt(now, 0)) / (6 * HOUR)) * 6;
     for (let h = h0, t; (t = dayAt(now, 0, h)) < now + span; h += 6) {
-      ticks.push({ t, label: new Date(t).getHours() === 0 ? dmy(t).slice(0, 3) : dayAndTime(t).slice(-5) });
+      ticks.push({ t, label: new Date(t).getHours() === 0 ? dmy(t).slice(0, 3) : dayAndTime(t).slice(-5) }); // cut-ok: a date
     }
   } else if (id === 'days') {
     const days = Math.min(28, Math.max(3, Math.ceil(dur / DAY) + 1));
@@ -3660,7 +3652,7 @@ const repoUses = (repos, bySlug, roles = [], all = []) => byRepo(repos).map((r) 
 function fitCell(segs, w, right = false) {
   const out = [];
   let room = w;
-  for (const [s, k] of segs) { if (room <= 0) break; const t = sliceWhole(String(s), room); out.push([t, k]); room -= t.length; }
+  for (const [s, k] of segs) { if (room <= 0) break; const t = CT.cutText(String(s), room); out.push([t, k]); room -= t.length; }
   const gap = [' '.repeat(Math.max(0, room)), null];
   return right ? [gap, ...out] : [...out, gap];
 }
@@ -3827,7 +3819,7 @@ function repoMenu(x, role, all, at, now, pick = null) {
 }
 // A subscription's usage as a menu says it, "5h 12% · 7d 40%": the windows it has a reading of, two at most.
 export function usageText(x, now) {
-  const parts = ['five_hour', 'seven_day', 'monthly'].filter((k) => hasWindow(x, k)).map((k) => [WINDOW_LABELS[k], windowRead(x, k, now)]).filter(([, u]) => u).slice(0, 2);
+  const parts = ['five_hour', 'seven_day', 'monthly'].filter((k) => hasWindow(x, k)).map((k) => [WINDOW_LABELS[k], windowRead(x, k, now)]).filter(([, u]) => u).slice(0, 2); // cut-ok: a list
   return parts.length ? parts.map(([l, u]) => `${l} ${u.pct}%`).join(' · ') : 'no data';
 }
 // The digits that pick a dropdown's options: one key each, so 1 to 9 at most.
@@ -4419,7 +4411,7 @@ const greyNote = (tag, text) => ({ tag: `· ${tag}`, sgr: GREY, text: [[text, nu
 const STALE_TAG = '▲ desk';
 export function staleReleaseLines(installed, { width = null, plain = false } = {}) {
   const c = String(installed);
-  const text = `desk updated to ${/^[0-9a-f]{40}$/.test(c) ? c.slice(0, 7) : c} since this desk-q started: `;
+  const text = `desk updated to ${/^[0-9a-f]{40}$/.test(c) ? c.slice(0, 7) : c} since this desk-q started: `; // cut-ok: a sha
   return noteLines([warnNote(STALE_TAG, text, plain ? 'run desk-q again' : 'press R to restart')], STALE_TAG.length, width);
 }
 // The note every screen shows while desk has waited on macOS behind main past MACOS_WAIT_NOTICE_MS
@@ -4579,7 +4571,7 @@ export function wrapSegs(segs, w) {
     for (let word of s.split(/(?<= )/)) {
       if (len && len + word.trimEnd().length > w) { out.push([]); len = 0; }
       if (!len && !word.trim()) continue;
-      while (word.trimEnd().length > w - len) { const n = w - len; put(word.slice(0, n), k); word = word.slice(n); out.push([]); len = 0; }
+      while (word.trimEnd().length > w - len) { const n = w - len; put(word.slice(0, n), k); word = word.slice(n); out.push([]); len = 0; } // cut-ok: a screen line, and the next starts at the cut
       if (word) put(word, k);
     }
   }
@@ -4882,7 +4874,7 @@ function leaseNotes(repos, now) {
 // as one sentence, then the latest test run whose Jest workers went over its test cap, or null with none.
 export function heaviestRuns(peaks, now) {
   const today = (peaks ?? []).filter((e) => now - Date.parse(e.at) < 86_400_000 && Date.parse(e.at) <= now);
-  const top = [...today].sort((a, b) => b.peak_rss_gb - a.peak_rss_gb).slice(0, 3);
+  const top = [...today].sort((a, b) => b.peak_rss_gb - a.peak_rss_gb).slice(0, 3); // cut-ok: a list
   if (!top.length) return null;
   const who = (e) => e.ticket ?? (e.worktree ? basename(e.worktree) : 'a session');
   const over = today.filter((e) => e.jest_cap && e.jest_workers > e.jest_cap);
@@ -5482,7 +5474,7 @@ function cutSegs(segs, max) {
   if (segs.reduce((a, [s]) => a + s.length, 0) <= max) return segs;
   const out = [];
   let room = max - 1;
-  for (const [s, k] of segs) { if (room <= 0) break; out.push([sliceWhole(s, room), k]); room -= s.length; }
+  for (const [s, k] of segs) { if (room <= 0) break; out.push([CT.cutText(s, room), k]); room -= s.length; }
   return [...out, ['…', null]];
 }
 // Coloured runs cut to `max` columns, then padded to `w`.
@@ -6028,8 +6020,8 @@ function mergeOf(r, t, events) {
 
 // `jiraUrl` adds the Jira line the interactive screen opens with o. `open` is the interactive screen's
 // set of what a, y and f unfold ('a' blockers, 'y' why lane, 'f' files); null, as in plain output,
-// shows all of it. `can` says which of them has more to show.
-function ticketParts(r, key, { width = null, jiraUrl = null, now = Date.now(), checkin = false, open = null } = {}) {
+// shows all of it. `can` says which of them has more to show. `columns` is the terminal plain output goes to.
+function ticketParts(r, key, { width = null, columns = null, jiraUrl = null, now = Date.now(), checkin = false, open = null } = {}) {
   const t = r.q.tickets[key];
   const k = shownState(r.q, t, r.ctx);
   const row = r.rows.find((x) => x.t.key === key) ?? r.prs.find((x) => x.t.key === key);
@@ -6096,14 +6088,14 @@ function ticketParts(r, key, { width = null, jiraUrl = null, now = Date.now(), c
   const holds = r.rows.filter((x) => x.t.key !== key && blockersOf(x.t).includes(key));
   // A ticket holding many wraps between them onto lines under the first, each within the page's width.
   if (holds.length) {
-    const lead = 'Holding up  ';
+    const lead = 'Holding up  ', hw = columns ? Math.max(20, Math.min(ww, columns - 2)) : ww;
     const each = holds.map((x, i) => [[`${LABEL[x.k][0]} ${x.t.key}`, STATE_SGR[x.k] ?? null], [` (${LABEL[x.k].slice(2)})`, DIM],
       i < holds.length - 1 ? [',', null] : [` ${holds.length === 1 ? 'waits' : 'wait'} on this ticket`, null]]);
     let line = [['Holding up', DIM], ['  ', null]], len = lead.length, bare = true;
     for (const g of each) {
       const glen = g.reduce((a, [s]) => a + s.length, 0);
-      if (!bare && len + 1 + glen > ww) { out.push(segLine(line)); line = [[pad('', lead.length), null]]; len = lead.length; bare = true; }
-      const segs = cutSegs([...(bare ? [] : [[' ', null]]), ...g], ww - len);
+      if (!bare && len + 1 + glen > hw) { out.push(segLine(line)); line = [[pad('', lead.length), null]]; len = lead.length; bare = true; }
+      const segs = cutSegs([...(bare ? [] : [[' ', null]]), ...g], hw - len);
       line.push(...segs); len += segs.reduce((a, [s]) => a + s.length, 0); bare = false;
     }
     out.push(segLine(line), '');
@@ -6655,7 +6647,7 @@ export async function settledRun(argv, opts) {
 // supplier is due, so a person who never opens the screen still gets one. Never waits, never fails.
 export const costCheck = (costWith, now) => { try { costWith({ now }); } catch { /* the next run tries again */ } };
 
-function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () => refreshLevers(), say = (s) => console.log(s), costWith = startRefresh, needsYou = needsYouSync } = {}) {
+function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () => refreshLevers(), say = (s) => console.log(s), costWith = startRefresh, needsYou = needsYouSync, columns = null } = {}) {
   if (argv.includes('--help')) return 'usage: desk-q [--plain] [--all] | desk-q [--plain] <repo> [show <KEY>] | desk-q ships|days [<repo>] | desk-q costs [<repo>]\n'
     + '       desk-q <repo> up|down|top|bottom <KEY> | desk-q <repo> move <KEY> <n> | desk-q <repo> workers <n>\n'
     + '       desk-q resolve <repo> <id> <option> ["<text>"]\n'
@@ -6692,7 +6684,7 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
     });
   }
   const r = v.kind === 'repo' ? repoPlace(repos, v.slug) : repos.find((x) => x.id === v.slug);
-  return v.kind === 'repo' ? repoScreen(r, { now, usage: usageOf(repos, now, [r]) }) : ticketScreen(r, v.key, { now });
+  return v.kind === 'repo' ? repoScreen(r, { now, usage: usageOf(repos, now, [r]) }) : ticketScreen(r, v.key, { now, columns });
 }
 
 // ---- --json: the same views as data ------------------------------------------------------------
@@ -6893,30 +6885,33 @@ export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH
     queueRows: queue ? queue.rows.map(textOf) : null,
     repoJson: repoJ,
     workers: place.q ? { local: workersRunning(place), cloud: cloudRunning(place) } : null,
-    // Each audited batch's local workers shown running, the count its header gives, beside its own last
-    // pass's `running` (pass/shared.mjs runningHere at the pass's end): every batch of a repo's place,
-    // named ones included. A pass audits only its own batch (`ownBatch`, desk-q audit --own-batch), so a
-    // sibling batch's line, perhaps from a pass still spawning, is not held against it. A row that went
-    // finishing since the pass began (its log written then, or within FRESH_LOG_MS before, when the pass
-    // still left it running) was counted by that pass, so it counts here too, as does a local worker
-    // queue.mjs stop parked after the pass wrote its line (`at` plus its `duration_ms`).
+    // Each audited batch's local workers shown running, as they were when its own last pass wrote its line
+    // (desk-q-audit.mjs ranAtPass), beside those that line counts: every batch of a repo's place, named
+    // ones included. A pass audits only its own batch (`ownBatch`, desk-q audit --own-batch), so a
+    // sibling batch's line, perhaps from a pass still spawning, is not held against it. A worker the line
+    // names that has left the live queue since ended after it, so it counts too. The base conflict fix's
+    // is held to a line that names workers alone.
     // Workers start only under the batch's orchestrator.lock (a pass, or queue.mjs stop): while another
     // process than the pass running this audit holds it, the live count may be ahead of or behind the
     // last pass's, so that figure is older than the one shown (`older`), and is not held against it.
     passRunning: batches.filter((b) => b.q && (!ownBatch || b.id === place.id)).map((b) => {
-      const from = Date.parse(b.passLine?.at ?? '') - FRESH_LOG_MS;
-      const wrote = Date.parse(b.passLine?.at ?? '') + (Number(b.passLine?.duration_ms) || 0);
-      // A worker that said it finished without the DONE the pass harvests on (a final "9/9 done") stays
-      // running for the pass, and counted, while the screens show it finishing.
-      const raced = (x) => x.k === 'finishing' && (x.st?.done === true || (logWrittenAt(b.stateDir, x.t.key) ?? -Infinity) >= from);
-      // A cloud session queue.mjs stopCloud abandoned (`cloud.abandoned_at`, the stop's own time) held no
-      // local worker, whatever runsInCloud reads of it once abandoned.
-      const stoppedSince = (x) => x.t.state === 'parked' && x.t.park?.kind === 'stopped' && !runsInCloud(x.t)
-        && x.t.cloud?.abandoned_at !== x.t.park.since && Date.parse(x.t.park.since) >= wrote;
+      const row = new Map(all.filter((x) => of(x) === b).map((x) => [x.t.key, x]));
+      const by = b.passLine?.workers ?? null, tickets = Object.values(b.q.tickets ?? {});
+      if (by && b.q.base_fix?.running && baseFixes(b)) {
+        const fix = { key: baseFixKey(b.q.base ?? 'base'), state: 'running', running_at: b.q.base_fix.tries?.at(-1)?.at };
+        tickets.push(fix);
+        row.set(fix.key, { t: fix, k: 'running' });
+      }
+      const queued = new Set(tickets.map((t) => t.key));
+      const ran = tickets.filter((t) => {
+        const x = row.get(t.key);
+        return ranAtPass(t, b.passLine, { running: x != null && groupOf(x.k) === 'running', finishing: x?.k === 'finishing', done: x?.st?.done === true,
+          loggedAt: x?.k === 'finishing' ? logWrittenAt(b.stateDir, t.key) : null });
+      }).length;
+      const left = (by ?? []).filter((k) => !queued.has(k)).length;
       const holder = b.stateDir ? orchestratorHolder(b.stateDir) : null;
       const older = holder != null && holder !== process.ppid && holder !== process.pid;
-      return { name: b.name, pass: b.passLine?.running ?? null, older,
-        shown: all.filter((x) => of(x) === b && ((runningHere(x.t) && (groupOf(x.k) === 'running' || raced(x))) || stoppedSince(x))).length };
+      return { name: b.name, pass: by ? by.length : b.passLine?.running ?? null, older, shown: ran + left };
     }),
     // `finished`: the running tickets whose worker said it finished, which the screens show finishing
     // (holdContext `finished`) and count no worker for.

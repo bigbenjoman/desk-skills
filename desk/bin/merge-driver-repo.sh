@@ -102,13 +102,12 @@ unpoint(){ if [ "$(cat "$1/merge-driver.lock.d/pid" 2>/dev/null)" = "$$" ]; then
 # of a production branch, which a batch never merges into. An open PR into any other base gets the light loop.
 batches(){
   node --input-type=module - "$R_BIN" <<'NODE'
-import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 const [bin] = process.argv.slice(2);
 const at = (f) => import(pathToFileURL(join(bin, f)).href);
 const E = await at('desk-env.mjs');
-const { runBatches, batchPinned, sweepSkip } = await at('batches.mjs');
+const { runBatches, batchPinned, liveBase, sweepSkip } = await at('batches.mjs');
 const { readQueue } = await at('batch-state.mjs');
 const home = E.defaultBranch();
 const live = new Set([home]);
@@ -120,8 +119,7 @@ for (const b of runBatches()) {
   try { q = readQueue(b.queue); } catch (e) { out(b, `its queue could not be read (${String(e?.message ?? e).split('\n')[0]})`); continue; }
   if (b.name == null) standing = q;
   const keys = Object.keys(q.tickets ?? {});
-  const archived = existsSync(join(b.state, 'archive-driver-stopped.json'));
-  if (keys.length && !archived) live.add(typeof q.base === 'string' && q.base.trim() ? q.base.trim() : home);
+  live.add(liveBase(b, q, home) ?? home);
   const skip = sweepSkip(b, q, E.mergeGrant(q));
   if (skip) out(b, skip);
   else console.log([b.name ?? ':', b.state, keys.join(' ')].join('\t'));
