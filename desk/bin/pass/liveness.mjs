@@ -63,6 +63,26 @@ export function recordDone(ctx, t, { log, h, pr, summary, line, sets = [] }) {
   else if (ownsSpecs(t)) checkOwned(t, pr);
 }
 
+// A ticket the advance step parked because its worker finished short of its PR (pass/advance.mjs
+// stoppedShort), sent back to a worker that resumes its round at `stage`: requeued as queue.mjs requeue
+// does it, which moves the round's log aside (its AUTOPILOT_DONE would keep any worker from spawning)
+// and lets this pass's spawn start it. `early_done` keeps the stage, so a second stop short there stays
+// parked. A refused requeue leaves it parked, saying why. -> whether it went.
+export function sentBack(ctx, t, { stage, line }) {
+  const { q, qRun, report, dry: DRY } = ctx;
+  if (DRY) { report.advanced.push(`${line} (dry run: not sent back)`); return false; }
+  const rq = qRun(['requeue', t.key]);
+  if (!rq.ok) {
+    const why = `its requeue to resume at Stage ${stage} was refused (${String(rq.out).split('\n').pop()})`;
+    q('set', t.key, `park.recovery=${why}`);
+    report.failed.push(`${t.key}: ${why}; it stays parked`);
+    return false;
+  }
+  q('set', t.key, `early_done=${stage}`);
+  report.advanced.push(line);
+  return true;
+}
+
 // Mid-stage handoffs in a row at one stage before the ticket parks (handedOff).
 const MID_STAGE_REPEATS = 2;
 // The mid-stage handoff in a row at one stage that parks the ticket even when each session added a
