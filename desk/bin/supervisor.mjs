@@ -65,7 +65,7 @@
 //     or a tracker Done step still owed (tracker_done due: only a pass sees the key's last PR merged),
 //     DESK_IDLE_RECHECK_MS (30 minutes) has passed since the batch went idle, so a pass sees what
 //     cleared a park, or landed a blocker, outside the queue; DESK_RUN_RECHECK_MS (2 minutes) while a
-//     park a pass settles waits on an Actions run or a PR's checks. The standing batch also ends its
+//     park a pass settles waits on an Actions run, a PR's checks or a lock slot. The standing batch also ends its
 //     idle when either free-slot row in config §3b changes, and, with "Propose candidates for a free
 //     slot" on, once CANDIDATES_EVERY_MS (30 minutes) has passed, so a pass lists the tracker's
 //     candidates and, with "Admit candidates" on too, admits one; with either row off, on the same
@@ -1170,8 +1170,8 @@ function batchInterval(intake) {
     const by = blockersOf(t);
     return isHeld(t) && String(t.held_outside ?? '').split('|').some((k) => k && by.includes(k) && !q.tickets[k]);
   };
-  // A park waiting on an Actions run or a PR's checks is rechecked sooner, so it is requeued within
-  // minutes of the run finishing, and so is a hold left with no blocker (bareHold), which only a pass
+  // A park waiting on an Actions run, a PR's checks or a lock slot is rechecked sooner, so it is requeued
+  // within minutes of the run finishing or the slot freeing, and so is a hold left with no blocker (bareHold), which only a pass
   // releases and whose held_by the fingerprint does not read. A PR no ticket owns (ticketless_prs) is
   // rechecked on the same timer as a park: only a pass sees it merged or closed and drops the needs-you item.
   // So is a base sync stuck on needs-you (base_sync_stuck), with no ticket left or none to spawn: only a
@@ -1624,7 +1624,7 @@ function runPass(state, q, s, log, stamp, intake = [], outside = null) {
     const slotTimer = s.idle_slots?.startsWith('on/') ? `, or ${CANDIDATES_EVERY_MS / 60000} minutes pass with candidates for a free slot on (config §3b)` : '';
     // What rechecks on the shorter interval (the recheck in the idle tick).
     const after = Object.values(qAfter.tickets ?? {});
-    const soon = [...(after.some(waitingOnRun) ? ["a park waits on an Actions run or a PR's checks"] : []), ...(after.some(bareHold) ? ['a hold has no blocker left, which a pass releases'] : [])];
+    const soon = [...(after.some(waitingOnRun) ? ["a park waits on an Actions run, a PR's checks or a lock slot"] : []), ...(after.some(bareHold) ? ['a hold has no blocker left, which a pass releases'] : [])];
     out.push(`supervisor: batch ${qAfter.batch ?? '?'} is idle: ${ticketless.length ? `a merge driver only for ${ticketless.join(', ')}, which no ticket owns` : 'no merge driver'}, and no pass until a new batch starts, a ticket is added to this one, a park is answered, or ${IDLE_RECHECK_MS / 60000} minutes pass with anything parked, failed or held behind a blocker in no batch${ticketlessHeld(qAfter) ? ', or a PR no ticket owns still recorded' : ''}${trackerDoneOwed(qAfter) ? ', or a ticket still owed its move to Done' : ''}${soon.length ? ` (${RUN_RECHECK_MS / 60000} minutes while ${soon.join(', or ')})` : ''}${slotTimer}`);
   }
   writeState(state, s);
