@@ -34,6 +34,8 @@ export function registryView(registry) {
 // What every phase's snapshot holds: the queue's tickets as the phase starts, the pass's one registry
 // read (registryView), and the time. A phase adds what else it reads.
 export const phaseSnapshot = ({ tickets, registry, now }) => ({ tickets, registry, now });
+// The stage a ticket's PR is opened at, and a worker finishes with its review posted.
+export const PR_STAGE = 7;
 
 // ---- the shared actions --------------------------------------------------------
 // The two actions every phase may return, each run by pass.mjs PHASE_HANDLERS: queue fields to set on a

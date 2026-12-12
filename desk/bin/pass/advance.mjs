@@ -83,7 +83,7 @@ import { ticketShotDir } from '../evidence.mjs';
 import { SUITE_WAIT_TEXT } from '../suite-wait.mjs';
 import { STAGE7_CONFLICT } from '../fix-tries.mjs';
 import { reviewWaitOf, reviewWaitText } from '../review-wait.mjs';
-import { QUIET_PASSES, WEDGE_PASSES, SUITE_WAIT_CEILING_MS, FRESH_LOG_MS, TOOL_CALL_CEILING_MS, BUDGET_RESUME_USD, WORKER_BUDGET_ROW, neverStarted, sameLogin, liftedHow, untilText, resumeText, pausedOn, linksLine, deskSteps, staleUpload, parkFollowOn, resumeRefusal, set, say, waitOn, runsInCloud, notOwnPr, foreignQuestion } from './shared.mjs';
+import { QUIET_PASSES, WEDGE_PASSES, SUITE_WAIT_CEILING_MS, FRESH_LOG_MS, TOOL_CALL_CEILING_MS, BUDGET_RESUME_USD, WORKER_BUDGET_ROW, neverStarted, sameLogin, liftedHow, untilText, resumeText, pausedOn, linksLine, deskSteps, staleUpload, parkFollowOn, resumeRefusal, set, say, waitOn, runsInCloud, notOwnPr, foreignQuestion, PR_STAGE } from './shared.mjs';
 
 // A ticket recorded done on PR `pr` drops any upload step kept for an earlier PR of it (one closed
 // unmerged before a requeue): that PR will never merge, so its step would never be due.
@@ -142,9 +142,10 @@ function* hostPark(t, fault, verb) {
 // tracker step. Recorded done, its draft read as finished work and nothing sent it back. A fix try ends
 // before Stage 7 by design, and a task of the pass's own runs no desk-ticket stages, so neither counts.
 // `stage` is the last stage this round's log names: none names no stage, and the DONE stands.
-export const PR_STAGE = 7;
 export const STOPPED_SHORT = 'STOPPED SHORT —';
 export const stopsShort = (t, stage, s) => !s.task && !(t.fix && !t.fix.finished) && parseInt(String(stage ?? ''), 10) < PR_STAGE;
+// Either done clears the stage a stop short was sent back from, so a later round stopping there is sent back too.
+const earlyDoneOff = (t) => (t.early_done != null ? ['early_done=null'] : []);
 
 // The ticket parked with why, and the round it stopped in kept as last_round, so its requeue resumes it
 // at that stage in its worktree (handoff.mjs resumedStage), as after a worker's own park: sent back
@@ -525,7 +526,7 @@ export function* decideAdvance(s) {
     // A Stage 7 session that finishes with its PR in conflict with the base has not brought the base in
     // (issue-1669): parked naming the conflict, not recorded done, and the pass sends it to a conflict
     // fix try (pass.mjs). A fix try's own DONE is the fix tries' to judge.
-    if (pr && parseInt(stage ?? t.stage, 10) === 7 && !(t.fix && !t.fix.finished)) {
+    if (pr && parseInt(stage ?? t.stage, 10) === PR_STAGE && !(t.fix && !t.fix.finished)) {
       const conflict = yield { type: 'pr-conflict', key: t.key, pr };
       if (conflict) {
         const question = `${STAGE7_CONFLICT} PR #${pr} conflicts with ${conflict.base}, and its Stage 7 session finished without bringing ${conflict.base} in (it said: ${done.trim()}): not recorded done. It goes to a conflict fix try, which merges ${conflict.base} in, resolves the conflict, runs the targeted suites and pushes`;
@@ -560,7 +561,7 @@ export function* decideAdvance(s) {
     }
     yield { type: 'done', key: t.key, pr, summary: done.trim(), line: `${review ? `${review}; its worker said: ` : ''}${done.trim()}${stopped}`, sets: [
       ...(said ? [`result.done=${JSON.stringify({ said: cutText(said, 2000) })}`] : []),
-      ...(t.early_done != null ? ['early_done=null'] : []),
+      ...earlyDoneOff(t),
       // An upload step kept for an earlier PR of this ticket is dropped: it names a PR that will not merge.
       ...(follow.steps.length ? [`follow_on=${JSON.stringify([...deskSteps(t.follow_on, pr), ...follow.steps])}`] : staleUploadsOff(t, pr)),
       ...unreadable,
@@ -670,7 +671,7 @@ export function* decideAdvance(s) {
     if (prOpen && !held && stopsShort(t, stage, s)) yield* stoppedShort(t, { stage, pr, said: 'nothing: it printed no marker', at: new Date(log.mtimeMs).toISOString() });
     else if (prOpen && !held) {
       const review = yield { type: 'pr-verdict', key: t.key, pr };
-      yield { type: 'done', key: t.key, pr, summary: 'completed without printing a marker', line: `${review ? `${review}; ` : ''}PR #${pr} (no marker printed — PR exists on GitHub; verify its merge state)`, sets: staleUploadsOff(t, pr) };
+      yield { type: 'done', key: t.key, pr, summary: 'completed without printing a marker', line: `${review ? `${review}; ` : ''}PR #${pr} (no marker printed — PR exists on GitHub; verify its merge state)`, sets: [...staleUploadsOff(t, pr), ...earlyDoneOff(t)] };
     } else {
       yield { type: 'decisions', key: t.key, pr: null };
       if (prOpen) {

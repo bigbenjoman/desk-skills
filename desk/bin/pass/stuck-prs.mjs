@@ -39,12 +39,10 @@ import { evaluateGate } from '../gate.mjs';
 import { owesReopen } from '../queue-store.mjs';
 import { prNames } from '../recoveries.mjs';
 import { priorityRank } from '../spawn-order.mjs';
-import { notOwnPr } from './shared.mjs';
+import { notOwnPr, PR_STAGE } from './shared.mjs';
 
 const STUCK_PR = 'stuck-pr';
 const STUCK_MS = 2 * 60 * 60 * 1000;
-// The stage a ticket's PR is opened at: a handoff resuming before it reviews or builds the work its PR holds.
-const PR_STAGE = 7;
 const stageOf = (t) => Math.max(...[t?.stage, t?.handoff_stage].map((x) => parseInt(String(x ?? ''), 10)).filter(Number.isFinite), 0);
 const tryUnderWay = (t) => t?.state === 'running' || !!(t?.fix && !t.fix.finished);
 
