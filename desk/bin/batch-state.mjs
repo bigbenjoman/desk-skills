@@ -4,7 +4,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { heldFile } from './build-memo.mjs';
-import { describeCond, personClears, restating } from './clears-when.mjs';
+import { LOCK_KIND, describeCond, personClears, restating } from './clears-when.mjs';
 import { cutText } from './cut-text.mjs';
 import { attachArchive, mergedPrs } from './queue-store.mjs';
 import { PARK_KINDS, blockersOf } from './queue-states.mjs';
@@ -964,9 +964,10 @@ export const ageingText = (t, now = Date.now()) => {
   return `parked ${Math.floor((now - Date.parse(t.park.since)) / 3600e3)} h${c?.kind && c.kind !== 'none' ? `, still waiting on ${describeCond(c)}` : ''}`;
 };
 
-// A park a pass settles that waits on an Actions run or a PR's checks: those finish within minutes, so
-// an idle batch holding one is rechecked every RUN_RECHECK_MS (supervisor.mjs), not IDLE_RECHECK_MS.
-const RUN_KINDS = new Set(['run-completed', 'checks-pass']);
+// A park a pass settles that waits on an Actions run, a PR's checks or a lock slot: those finish within
+// minutes, and a slot is held for its request only for leases.mjs handoffMs, so an idle batch holding
+// one is rechecked every RUN_RECHECK_MS (supervisor.mjs), not IDLE_RECHECK_MS.
+const RUN_KINDS = new Set(['run-completed', 'checks-pass', LOCK_KIND]);
 export const waitingOnRun = (t) => settlesByScript(t) && RUN_KINDS.has(t.park.clears_when.kind);
 export const RUN_RECHECK_MS = Number(process.env.DESK_RUN_RECHECK_MS) || 2 * 60 * 1000;
 
