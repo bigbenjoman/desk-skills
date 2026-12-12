@@ -1,0 +1,281 @@
+#!/usr/bin/env node
+// What desk's control-plane model calls cost, per caller and per day: the headless calls made outside a
+// worker's session (the decider, triage, follow-steps, investigators, epic planning, the dispute judge,
+// review-miss learning, the usage probe, and any other headless session), from the session transcripts
+// of every Claude login, and the Codex exec calls made outside a worker's worktree, from every Codex
+// login's session logs.
+//
+//   node control-plane-report.mjs [--since <YYYY-MM-DD> [--until <YYYY-MM-DD>]]      the last 14 days by default
+//
+// A call is one session, told apart by cache-report.mjs callerOf, its subagents' requests its own, and it
+// counts whole on the local day it started. Dollars are API-equivalent at list prices. Each caller's day
+// is then checked against the caller's own records (control-plane-records.mjs) and reads:
+//   reconciled       the counts match and, where the records hold dollars, they are within GAP of each other
+//   not reconciled   they do not, with both figures
+//   pruned           a record of one of the day's calls was overwritten or removed, so nothing is compared
+//   unknown          the caller keeps no record of its calls' cost
+// A day with no transcript of any kind under any login reads `missing`, never zero. It only reads.
+import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { localDay } from './batch-state.mjs';
+import { CALLERS, callerOf, isSubagentFile, requestOf, requestUsd, sessionOfFile, span, table, textOf, transcriptCaller, transcripts, usd, windowsFromArgs, worktreeDirs } from './cache-report.mjs';
+import { projectsDirs } from './claude-logins.mjs';
+import { logText, reviewCallsPath, rolloutLogs } from './codex-usage.mjs';
+import { RECORDED, lostRecord, readRecords, recordOf } from './control-plane-records.mjs';
+import { clipText } from './cut-text.mjs';
+import { jsonlRows } from './jsonl-rows.mjs';
+import { DIAGNOSIS_OPENING, JUDGE_OPENING } from './prompt-openings.mjs';
+import { codexLogUse, codexUseDirs } from './subscription-use.mjs';
+import { stateDirs, usageDir } from './usage-pace.mjs';
+
+const DAYS = 14;
+// The largest gap between a day's transcript and recorded dollars that still reconciles, as a share of
+// the recorded ones.
+const GAP = 0.05;
+// A worker's use is on its own ledger line, and a person's session is no control-plane call.
+const NOT_OURS = new Set(['worker', 'interactive', 'subagent']);
+const OURS = CALLERS.filter((c) => !NOT_OURS.has(c));
+
+const dayOf = (ms) => localDay(new Date(ms));
+// Every local day of a window, by the calendar.
+export function daysOf({ from, to }) {
+  const out = [];
+  for (const d = new Date(from); d.getTime() < to; d.setDate(d.getDate() + 1)) out.push(localDay(d));
+  return out;
+}
+const firstLine = (text) => clipText(String(text).split('\n').map((l) => l.trim()).find(Boolean) ?? '(no prompt)', 120);
+const read = (p) => { try { return readFileSync(p, 'utf8'); } catch { return ''; } };
+
+// ---- the transcripts -----------------------------------------------------------------------------
+// The lines of `text` as objects; `bad(n)` hears how many were not JSON. With `until`, it stops once that
+// is true of the lines so far.
+function linesOf(text, { until = () => false, bad = () => {} } = {}) {
+  const out = [];
+  let skipped = 0;
+  for (const l of text.split('\n')) {
+    if (!l.trim()) continue;
+    try { const d = JSON.parse(l); if (d && typeof d === 'object') out.push(d); } catch { skipped += 1; continue; }
+    if (until(out)) break;
+  }
+  bad(skipped);
+  return out;
+}
+const promptIn = (lines) => textOf(lines.find((d) => !d.isSidechain && d.type === 'user' && textOf(d.message?.content))?.message?.content);
+// Whether `lines` hold all transcriptCaller reads, so the rest of a worker's long transcript is not parsed.
+const told = (lines) => !!promptIn(lines) && ['cwd', 'entrypoint'].every((k) => lines.some((d) => !d.isSidechain && d[k]));
+
+// Every control-plane session in the window, across the transcript folders `dirs`.
+//   -> { sessions: [{ id, caller, at, day, usd, unpriced, prompt, cwd, key, dir }], seen: Set of the days any
+//        transcript has a line on, skipped }
+export function controlSessions({ dirs, window, worktrees }) {
+  const sessions = new Map();
+  const requests = new Map();
+  const callers = new Map();
+  const seen = new Set();
+  let skipped = 0;
+  const minutes = new Set();
+  const see = (text) => {
+    for (const [, iso] of text.matchAll(/"timestamp":"([^"]+)"/g)) {
+      const minute = iso.slice(0, 16); // cut-ok: a timestamp's minute
+      if (minutes.has(minute)) continue;
+      minutes.add(minute);
+      const at = Date.parse(iso);
+      if (Number.isFinite(at)) seen.add(dayOf(at));
+    }
+  };
+  const files = [...new Set(dirs)].flatMap((projects) => transcripts(projects).map((file) => ({ file, projects })))
+    .filter(({ file }) => { try { return statSync(file).mtimeMs >= window.from; } catch { return false; } });
+  // A session's own transcript before its subagents', which are counted under it.
+  for (const { file, projects } of [...files.filter((f) => !isSubagentFile(f.file)), ...files.filter((f) => isSubagentFile(f.file))]) {
+    const text = read(file);
+    see(text);
+    const id = sessionOfFile(file);
+    const sub = isSubagentFile(file);
+    let caller = sub ? callers.get(id) : null;
+    if (!caller) {
+      const head = linesOf(text, { until: told });
+      // A subagent's own lines name no caller: with its session's transcript gone, its folder still tells a worker's.
+      caller = sub ? callerOf({ cwd: head.find((d) => d.cwd)?.cwd, entrypoint: head.find((d) => d.entrypoint)?.entrypoint }, worktrees) : transcriptCaller(head, worktrees);
+      callers.set(id, caller);
+    }
+    if (NOT_OURS.has(caller)) continue;
+    const lines = linesOf(text, { bad: (n) => { skipped += n; } });
+    const prompt = sub ? textOf(lines.find((d) => d.type === 'user')?.message?.content) : promptIn(lines);
+    const times = lines.map((d) => Date.parse(d.timestamp)).filter(Number.isFinite);
+    // A file with no prompt and no request (a title, a snapshot) is no call.
+    if (!times.length || (!prompt && !lines.some(requestOf))) continue;
+    const at = times.reduce((a, b) => Math.min(a, b));
+    if (!sessions.has(id)) {
+      const cwd = lines.find((d) => d.cwd)?.cwd ?? '';
+      sessions.set(id, { id, caller, at, usd: 0, unpriced: 0, prompt: firstLine(prompt), cwd, ...recordOf({ caller, prompt, cwd, projects }) });
+    }
+    const s = sessions.get(id);
+    s.at = Math.min(s.at, at);
+    for (const r of lines.map(requestOf)) {
+      if (!r) continue;
+      const k = r.id ?? `line-${requests.size}`;
+      const had = requests.get(k);
+      if (had) had.r.output = Math.max(had.r.output, r.output); else requests.set(k, { r, s });
+    }
+  }
+  for (const { r, s } of requests.values()) {
+    const u = requestUsd(r);
+    if (u) s.usd += u.total; else s.unpriced += 1;
+  }
+  return { seen, skipped, sessions: [...sessions.values()].filter((s) => s.at >= window.from && s.at < window.to).map((s) => ({ ...s, day: dayOf(s.at) })).sort((a, b) => a.at - b.at) };
+}
+
+// ---- Codex ---------------------------------------------------------------------------------------
+// How long after a call's last logged event its review-calls row may be written.
+const ROW_LAG_MS = 5 * 60 * 1000;
+const PERSONS = /cli|tui|vscode|desktop/i;
+
+// One Codex session log: { cwd, at, end, prompt, opening, person, usd }, or null with no start to date it
+// by. `usd` is null where no token reading prices the whole of it, and `person` is whether the log says it
+// was an interactive session; one that does not say is taken as a call, never dropped.
+function codexSession(text) {
+  const lines = linesOf(text);
+  const meta = lines.find((e) => e.type === 'session_meta')?.payload ?? {};
+  const times = lines.map((e) => Date.parse(e.timestamp)).filter(Number.isFinite);
+  if (!times.length) return null;
+  const prompts = lines.filter((e) => e.type === 'response_item' && e.payload?.type === 'message' && e.payload.role === 'user')
+    .map((e) => (Array.isArray(e.payload.content) ? e.payload.content : []).map((c) => c?.text ?? '').join('\n').trim()).filter(Boolean);
+  const use = codexLogUse(text, { from: -Infinity, to: Infinity });
+  const says = `${typeof meta.source === 'string' ? meta.source : ''} ${meta.originator ?? ''}`;
+  return { cwd: use.cwd, at: times[0], end: times.at(-1), person: !/exec/i.test(says) && PERSONS.test(says),
+    opening: prompts.some((p) => p.startsWith(JUDGE_OPENING)) ? 'dispute judge' : prompts.some((p) => p.startsWith(DIAGNOSIS_OPENING)) ? 'fix diagnosis' : null,
+    // The instructions and environment Codex puts before the prompt are its own.
+    prompt: firstLine(prompts.find((p) => !/^(?:<|# AGENTS\.md)/.test(p)) ?? ''),
+    usd: use.usd > 0 && !use.unpriced ? use.usd : null };
+}
+
+// Every Codex exec call in the window made outside a worker's session: each session log of the Codex folders
+// `dirs` whose folder is in none of `worktrees`, or whose prompt is a control-plane caller's wherever it ran,
+// then each row of the review-calls logs (codex-usage.mjs logReviewCall) whose session log is gone.
+//   -> { calls: [{ caller, at, day, usd, prompt, cwd }], inWorktrees: how many were left to the workers }
+export function codexCalls({ dirs, states, window, worktrees }) {
+  const inWindow = (ms) => ms >= window.from && ms < window.to;
+  const isWorkers = (cwd) => worktrees.some((d) => `${cwd}/`.startsWith(`${d}/`));
+  const logs = dirs.flatMap((d) => rolloutLogs(d) ?? []).filter(({ st }) => st.mtimeMs >= window.from)
+    .map(({ path, st }) => codexSession(logText(path, st.size, true))).filter((s) => s && !s.person);
+  const unlogged = [];
+  for (const row of states.flatMap((s) => jsonlRows(reviewCallsPath(s)))) {
+    const at = Date.parse(row.at);
+    if (!(at >= window.from)) continue;
+    const own = logs.filter((s) => !s.role && s.cwd === row.checkout && s.end <= at + 1000 && at - s.end <= ROW_LAG_MS).sort((a, b) => b.end - a.end)[0];
+    if (own) own.role = row.role ?? 'review';
+    else unlogged.push({ cwd: String(row.checkout ?? ''), at, opening: null, role: row.role ?? 'review', prompt: '(its session log is gone)', usd: null });
+  }
+  const all = [...logs, ...unlogged].filter((s) => inWindow(s.at));
+  const ours = all.filter((s) => s.opening || !isWorkers(s.cwd));
+  return { inWorktrees: all.length - ours.length,
+    calls: ours.map((s) => ({ caller: `codex: ${s.opening ?? s.role ?? 'other'}`, at: s.at, day: dayOf(s.at), usd: s.usd, prompt: s.prompt, cwd: s.cwd })).sort((a, b) => a.at - b.at) };
+}
+
+// ---- the check -----------------------------------------------------------------------------------
+const sum = (xs) => xs.reduce((n, x) => n + x, 0);
+
+// One caller's day: `sessions` its transcript sessions, `calls` what its records hold of the day.
+//   -> { state: 'reconciled' | 'not reconciled' | 'pruned' | 'unknown', why, recorded: { calls, usd } | null }
+export function reconcile(caller, sessions, calls, recs) {
+  if (!RECORDED[caller]) return { state: 'unknown', why: null, recorded: null };
+  const lost = sessions.map((s) => lostRecord(caller, s, recs)).filter(Boolean);
+  if (lost.length) {
+    const n = (w) => lost.filter((x) => x === w).length;
+    return { state: 'pruned', recorded: null, why: `the record of ${lost.length} of ${sessions.length} call(s) ${['overwritten', 'removed'].filter(n).map((w) => `${w}${n(w) < lost.length ? ` (${n(w)})` : ''}`).join(' or ')}` };
+  }
+  const costed = calls.filter((c) => c.usd != null);
+  const recorded = { calls: calls.length, usd: RECORDED[caller].usd && costed.length ? sum(costed.map((c) => c.usd)) : null };
+  const why = [];
+  if (sessions.length !== calls.length) why.push(`${sessions.length} call(s) in transcripts, ${calls.length} recorded`);
+  if (RECORDED[caller].usd) {
+    const spent = sum(sessions.map((s) => s.usd));
+    const uncosted = calls.length - costed.length;
+    if (Math.abs(spent - (recorded.usd ?? 0)) > GAP * (recorded.usd ?? 0)) why.push(`${usd(spent)} in transcripts, ${recorded.usd == null ? 'no cost' : usd(recorded.usd)} recorded`);
+    if (why.length && uncosted) why.push(`${uncosted} recorded with no cost`);
+  }
+  return { state: why.length ? 'not reconciled' : 'reconciled', why: why.join('; ') || null, recorded };
+}
+
+// The report's rows: a day, then each caller with a call in its transcripts or its records.
+//   -> { window, days: [{ day, missing, rows: [{ caller, calls, usd, unpriced, check }] }], other, inWorktrees, skipped }
+export function controlPlane({ window, dirs = projectsDirs(), worktrees = worktreeDirs(), codexDirs = codexUseDirs(), usage = usageDir(), states = statesHere(usage) }) {
+  const { sessions, seen, skipped } = controlSessions({ dirs, window, worktrees });
+  const codex = codexCalls({ dirs: codexDirs, states, window, worktrees });
+  const recs = readRecords({ states, projects: [...new Set(dirs)], usage, from: window.from });
+  // A recorded call is on its transcript's day where there is one, so a call over midnight is on one day.
+  const started = new Map(sessions.map((s) => [s.id, s.day]));
+  const recorded = (caller, day) => (recs[caller]?.calls ?? []).filter((c) => (started.get(c.session) ?? dayOf(c.at)) === day);
+  const days = daysOf(window).map((day) => {
+    const rows = !seen.has(day) ? [] : OURS.flatMap((caller) => {
+      const mine = sessions.filter((s) => s.day === day && s.caller === caller);
+      const calls = recorded(caller, day);
+      if (!mine.length && !calls.length) return [];
+      return [{ caller, calls: mine.length, usd: sum(mine.map((s) => s.usd)), unpriced: sum(mine.map((s) => s.unpriced)), check: reconcile(caller, mine, calls, recs) }];
+    });
+    const ran = codex.calls.filter((c) => c.day === day);
+    for (const caller of [...new Set(ran.map((c) => c.caller))].sort()) {
+      const mine = ran.filter((c) => c.caller === caller);
+      const costed = mine.filter((c) => c.usd != null);
+      rows.push({ caller, calls: mine.length, usd: costed.length ? sum(costed.map((c) => c.usd)) : null, unpriced: 0, uncosted: mine.length - costed.length, check: reconcile(caller, mine, [], recs) });
+    }
+    return { day, missing: !seen.has(day), rows };
+  });
+  return { window, days, other: [...sessions.filter((s) => s.caller === 'other'), ...codex.calls.filter((c) => c.caller === 'codex: other')], inWorktrees: codex.inWorktrees, skipped };
+}
+// Every repo's and batch's state folder on this computer; outside a configured repo, with no current one.
+function statesHere(usage) { try { return stateDirs(); } catch { return stateDirs({ self: usage }); } }
+
+// ---- the text ------------------------------------------------------------------------------------
+// A row's dollars: `unknown` where nothing prices them, and with a `+` where only some of it is priced.
+const dollars = (r) => (r.usd == null || (r.unpriced && !r.usd) ? 'unknown' : `${usd(r.usd)}${r.unpriced || r.uncosted ? '+' : ''}`);
+
+export function reportText(rep) {
+  const cells = [], checks = [];
+  for (const d of rep.days) {
+    const add = (row, check) => { cells.push([cells.some((c) => c[0] === d.day) ? '' : d.day, ...row]); checks.push(check); };
+    if (d.missing) add(['-', '-', '-', '-', '-'], 'missing: no transcript under any login');
+    else if (!d.rows.length) add(['-', 0, '-', '-', '-'], 'no control-plane calls');
+    for (const r of d.rows) {
+      const { state, why, recorded } = r.check;
+      add([r.caller, r.calls, dollars(r), recorded?.calls ?? '-', recorded?.usd == null ? '-' : usd(recorded.usd)], why ? `${state}: ${why}` : state);
+    }
+  }
+  const [head, ...lines] = table(['day', 'caller', 'calls', '$', 'recorded', 'recorded $'], cells);
+  const rows = rep.days.flatMap((d) => d.rows);
+  const read = rep.days.filter((d) => !d.missing).length;
+  const totals = [...new Set(rows.map((r) => r.caller))].map((caller) => {
+    const mine = rows.filter((r) => r.caller === caller);
+    const priced = mine.filter((r) => r.usd != null);
+    const all = { usd: priced.length ? sum(priced.map((r) => r.usd)) : null, unpriced: sum(mine.map((r) => r.unpriced)), uncosted: sum(mine.map((r) => r.uncosted ?? 0)) };
+    return [caller, '', sum(mine.map((r) => r.calls)), dollars(all), read && all.usd != null ? dollars({ ...all, usd: all.usd / read }) : '-'];
+  });
+  const at = (ms) => `${dayOf(ms)} ${new Date(ms).toTimeString().slice(0, 5)}`; // cut-ok: a time of day
+  return [`CONTROL-PLANE SPEND ${span(rep.window)}: headless calls outside workers, each on the local day it started; dollars are API-equivalent at list prices`,
+    `${head}  reconciliation`, ...lines.map((l, i) => `${l}  ${checks[i]}`),
+    ...(totals.length ? [`By caller, over the ${read} day(s) with transcripts`, ...table(['caller', '', 'calls', '$', '$ a day'], totals)] : []),
+    ...(rep.other.length ? ['Other sessions, by the first line of the prompt', ...rep.other.map((s) => `  ${at(s.at)}  ${dollars({ usd: s.usd, unpriced: s.unpriced ?? 0 })}  ${s.prompt}  (${s.cwd || 'no folder'})`)] : []),
+    ...(rows.some((r) => r.unpriced || r.uncosted) ? ['  ($ with a + leaves out a request on a model with no price, or a Codex call with no reading of its cost)'] : []),
+    ...(rep.inWorktrees ? [`  (${rep.inWorktrees} Codex call(s) made in a worktrees folder left out, as a worker's)`] : []),
+    ...(rep.skipped ? [`  (skipped ${rep.skipped} line(s) that are not JSON)`] : [])].join('\n');
+}
+
+// ---- CLI ---------------------------------------------------------------------------------------
+// The window the arguments ask for, or null: the last DAYS local days, today included, with none.
+export function windowOf(argv, now = Date.now()) {
+  if (argv.length) { const ws = windowsFromArgs(argv, now); return ws?.length === 1 ? ws[0] : null; }
+  const from = new Date(now);
+  from.setHours(0, 0, 0, 0);
+  from.setDate(from.getDate() - (DAYS - 1));
+  return { name: 'window', from: from.getTime(), to: now + 1 };
+}
+
+const isMain = (() => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
+  catch { return false; }
+})();
+if (isMain) {
+  const window = windowOf(process.argv.slice(2));
+  if (!window) { console.error('usage: control-plane-report.mjs [--since <YYYY-MM-DD> [--until <YYYY-MM-DD>]]'); process.exit(2); }
+  console.log(reportText(controlPlane({ window })));
+}
