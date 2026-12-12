@@ -95,7 +95,11 @@ batch and the log's tail. Each tick, for a batch handed over at Stage 4:
   failed or held behind a blocker in no batch, `DESK_IDLE_RECHECK_MS` (30 minutes) passes, or
   `DESK_RUN_RECHECK_MS` (2 minutes) while a park waits on an Actions run or a PR's checks. A pass asks
   GitHub whether a held ticket's outside blockers landed at most once in that interval, busy batch or
-  idle.
+  idle;
+- once a pass found nothing that could start, with no worker running, and changed nothing, skips the
+  batch until something a pass reads changes (its queue, its PRs, a blocker in another batch, the
+  config, the installed desk), or 30 minutes pass. Its log says `skipped as unchanged`. What ends an
+  idle batch's rest ends this one's too.
 
 On macOS, while any of the repo's batches has a running worker, a handed-over batch is not yet idle,
 or the merge driver runs, each tick holds idle system sleep off with a timed `caffeinate -i` (the

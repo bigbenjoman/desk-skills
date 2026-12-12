@@ -65,8 +65,8 @@ to the user's number.
 **The test lock's queue holds spawns too, by each repo's share.** Each pass counts the workers waiting on
 the test lock machine-wide (`with-lock.sh test` and `tsc`, from every repo and session), and the workers
 holding or waiting by repo. A worktree's runs are one worker however many are queued, since each waits
-behind the last; a run in a main checkout, or outside any configured repo, counts on its own. A run is a repo's when it works in that repo's main checkout or worktrees
-directory, and runs in no configured repo count as one, `other`. Repos are named as desk-q names them,
+behind the last; a run in a main checkout, or outside any configured repo, counts on its own. A run is a
+repo's when it works in that repo's main checkout or worktrees directory, and runs in no configured repo count as one, `other`. Repos are named as desk-q names them,
 so two of one name under different owners are two. A repo whose §4 Suite weight is light is read
 against the light lock's queue (`with-lock.sh light`) as well, each queue against its own hold point,
 and the tighter binds; a heavy repo is never held by the light queue. A pool's hold point is its

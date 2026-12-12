@@ -92,8 +92,10 @@ terminal closes. Keep a terminal open, or add a Windows Task Scheduler entry at 
 with "Stop the task if it runs longer than 3 days" turned off; install says this on WSL. It keeps the batch's merge driver running, sends one desktop notification for each new set of items
 that need you (osascript on macOS; on Linux notify-send, else a Windows toast under WSL, else only the
 log), and stops once the batch is idle. It passes on only the approvals the batch recorded at Stage 3.
-Each tick does this for every batch the repo holds, one after another: the standing batch, then each
-named batch, each on its own base, with its own log and merge driver. A named batch whose last promotion
+Each tick does this for every batch the repo holds, one after another: those with a ticket ready to
+start and a free worker slot first, then the standing batch and each named batch, each on its own base,
+with its own log and merge driver. A batch where nothing can start, no worker runs and nothing has
+changed since its last pass is skipped, its log saying so, for up to 30 minutes. A named batch whose last promotion
 PR is merged, or whose promotion PR is closed, with no ticket running and no ticket PR open, is archived under
 `batches/.done/` instead; a ticket PR still open then goes to the check-in digest for you to merge or
 close. A ticket left in it, an unfinished follow-on step, a Done move still owed or a preview database
@@ -180,7 +182,7 @@ upload once a worker captured screenshots) also names that call, and is owed onl
 happened; a fix or capture try whose PR merged or closed before it started is not owed. `desk-env promises` prints, for this
 computer and repo, each flow's last evidence and whether it is inside its window: `working`,
 `BROKEN`, or `n/a` where the flow is not owed here (a WSL-only flow on macOS, a supervisor flow in a
-repo whose batches a session runs, a pass while the batch is idle, a free slot no pass had, an upload of screenshots already uploaded or of a ticket whose upload the pass already settled). A broken flow with an open ticket names it; `desk-env promises
+repo whose batches a session runs, a pass while the batch is idle, a free slot no pass had, an upload of screenshots already uploaded or of a ticket whose upload the pass already settled). A broken flow with an open ticket names it, and one whose ticket Jira reads done is uncovered again; `desk-env promises
 --findings` adds a finding for each of the others. The supervisor checks them once an hour on its
 own: each flow that stops gets one item on `/desk-needs-you`, saying why the flow was due, and, where no open ticket covers it, one
 serious desk finding naming the flow, its promise and the evidence missing, and neither is added again
