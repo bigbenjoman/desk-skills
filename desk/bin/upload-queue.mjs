@@ -35,7 +35,7 @@
 // While `page` is set, no pass running that release runs a job, from any repo: each keeps its place and
 // spends no try, and needs-you lists one item for the machine. A pass on a release installed since runs
 // them, and the first that gets past the composer clears it.
-import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { alive, lock, tryLock, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { browserProfile, deskHome, runBin } from './desk-env.mjs';
@@ -283,6 +283,23 @@ export function pump({ run, file = uploadQueueFile(), now = Date.now, uploadLog 
     }
   } finally { unlock(runLock); }
   return { ran, stop: stop ?? waits };
+}
+
+// The upload steps that failed in a batch's last pass at the queue itself: the queue did not run, a
+// job did not join it, or its results were not read. Kept as
+// <state>/upload-fault.json for needs-you, { since, at, faults: [{ key, pr, why }] } with `key` and
+// `pr` null where the fault is no one ticket's, and removed by the first pass that has none.
+const faultFile = (state) => join(state, 'upload-fault.json');
+export function readUploadFault(state) {
+  try {
+    const r = JSON.parse(readFileSync(faultFile(state), 'utf8'));
+    return Array.isArray(r?.faults) && r.faults.length ? r : null;
+  } catch { return null; }
+}
+export function settleUploadFault(state, faults, { now = Date.now } = {}) {
+  if (!faults.length) { rmSync(faultFile(state), { force: true }); return; }
+  const at = iso(now());
+  writeJsonAtomic(faultFile(state), { since: readUploadFault(state)?.since ?? at, at, faults });
 }
 
 // Takes the results of the jobs `queue` (a batch's queue.json) added, oldest first. A result no pass

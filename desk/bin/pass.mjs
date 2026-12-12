@@ -751,8 +751,8 @@ import {
   cloudEtaOf,
 } from './pass/cloud-advance.mjs';
 import {
-  crashedUploadBodies,
   decideCrashedUploads,
+  withCrashedBodies,
 } from './pass/crashed-uploads.mjs';
 import {
   passCtx,
@@ -816,6 +816,7 @@ import {
   handedOff,
   pumpUploads,
   recordDone,
+  settleUploadFaults,
   uploadShots,
 } from './pass/liveness.mjs';
 import { lockRequestsRun } from './pass/lock-requests-run.mjs';
@@ -2977,11 +2978,7 @@ for (const t of rows.filter((r) => r.state === 'running')) {
 pumpUploads(CTX);
 runPhase({
   name: 'crashed uploads',
-  snapshot: () => {
-    const s = { ...baseSnapshot(), allowed: uploadPerm === 'yes' || !!process.env.DESK_UPLOAD_APPROVED, uploaded: new Set(CTX.uploadedThisPass) };
-    s.bodies = Object.fromEntries(crashedUploadBodies(s).map((pr) => [pr, prBody(pr)]));
-    return s;
-  },
+  snapshot: () => withCrashedBodies({ ...baseSnapshot(), allowed: uploadPerm === 'yes' || !!process.env.DESK_UPLOAD_APPROVED, uploaded: new Set(CTX.uploadedThisPass) }, prBody),
   decide: decideCrashedUploads,
   handlers: { ...PHASE_HANDLERS, upload: (a, s) => uploadShots(CTX, s.tickets[a.key], a.pr, a.dir) },
   report,
@@ -9317,6 +9314,8 @@ runSteps({
   handlers: UNDRAFT_HANDLERS,
   report,
 });
+// The last step that uploads has run.
+settleUploadFaults(CTX);
 // A draft this pass newly left on review gaps desk settles itself (§3 accept-review-gaps unset,
 // accept-gaps.mjs agentSettles) is settled now, as a ready PR's are in applyFix, and its DRAFT line is
 // taken back off the person's list: it never waits on them (DS-1460 AC1). grantedPost posts nothing
@@ -10494,7 +10493,7 @@ if (!DRY) {
 const qEnd = queue();
 const verdictSnap = {
   ...baseSnapshot(), tickets: qEnd.tickets, queue: qEnd, report, blocked, putOff: new Set(Object.values(qEnd.tickets).filter(putOff).map((t) => t.key)),
-  parkNotes, prStates, gatePending, epicPending, promotionPending, followPending, previewDbPending, spawned: report.spawned.length,
+  parkNotes, prStates, gatePending, epicPending, promotionPending, followPending, previewDbPending, uploadFaultPending: CTX.uploadFaults.length > 0, spawned: report.spawned.length,
   clearsWhenMaxMs: clearsWhenMaxMs(),
 };
 const { waiting, parked, idle, status, needsYou } = verdictOf(verdictSnap);
