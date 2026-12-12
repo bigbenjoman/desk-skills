@@ -44,7 +44,6 @@ t('DS-1437 AC1 start-text is a low-risk lever on trial, valued config and diet, 
 t('DS-1437 AC1 it is weighed on desk text bytes loaded per start, with a set minimum', `${st.mechanism.metric} | ${st.mechanism.direction} | ${st.mechanism.minimum_set} ${st.mechanism.minimum > 0}`, 'desk text bytes loaded per start | down | true true');
 t('DS-1437 AC1 its trip is the post-merge revert', st.trips.map((x) => x.id).join(' '), 'post-merge-revert');
 t('DS-1437 AC1 its code is the start-text part of spawn-worker.sh', st.code.map((c) => `${c.path}:${c.part}`).join(' '), 'desk/bin/spawn-worker.sh:start text');
-// DS-1599 AC3: the command-chaining lever.
 const cc = REGISTRY['command-chaining'];
 t('DS-1599 AC3 command-chaining is an on/off quality-risk lever on trial', `${cc.layer} ${isValued(cc)} ${cc.trialled}`, 'quality-risk false true');
 t('DS-1599 AC3 it is off unless a repo\'s row names it', `${leverRow(['none']).on.includes('command-chaining')} ${leverRow(['auto']).on.includes('command-chaining')} ${leverRow(['command-chaining']).on.includes('command-chaining')}`, 'false false true');

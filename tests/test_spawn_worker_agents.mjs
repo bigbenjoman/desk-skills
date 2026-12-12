@@ -181,7 +181,7 @@ const refused = spawnSync('bash', [join(root, 'desk/bin/spawn-worker.sh'), 'fix-
 t('DS-1436 AC4 a diet task try with a stage file the core names missing is refused, naming it',
   [refused.status !== 0, refused.stderr.includes(`FAIL: worker contract section missing at ${join(lean, 'desk-autopilot', 'references', 'worker-contract-stage-8.md')}`), existsSync(join(T, 'task-lean.0'))], [true, true, false]);
 
-// ---- DS-1599: the command-chaining lever. On, a worker's system prompt ends with the contract's chaining
+// ---- The command-chaining lever. On, a worker's system prompt ends with the contract's chaining
 // section, on a task try too; off, or with no pin and no levers row, none of that section is in it.
 const CHAIN = readFileSync(join(REFS, 'worker-contract-chaining.md'), 'utf8').trimEnd();
 const chainPin = (on) => writeFileSync(join(T, 'queue.json'), JSON.stringify({ tickets: { 'fix-thing': { key: 'fix-thing', state: 'running',
