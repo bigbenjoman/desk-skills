@@ -52,7 +52,9 @@ node <desk bin>/codex-exec.mjs review 'Refute this code-review finding by readin
   worker's deny rules also match the prompt text, so ` -c `, ` -s `, `danger` or `--config` written
   literally (a finding about `bash -c`, or `dangerouslySetInnerHTML`) gets the call denied. Describe
   flags and API names in words: "runs its input through a shell", "sets raw HTML". An apostrophe is
-  written as a typographic ’, never `'`.
+  written as a typographic ’, never `'`. **Never two dots in a row:** a worker refuses any `node`
+  command holding `..`, so write a call as `blocked`, not `blocked(...)`, and a range or a parent
+  path in words ("main to head", "the parent directory").
 - **No codex flag but `--cd`.** The review form takes none, and a worker is denied `-c`, `--config`,
   `-m` and `-p` on a direct call. Model and effort are the user's `~/.codex/config.toml`, not per call.
 - **With the `codex` lever on** (Phase 0): `desk-codex refuter [--cd <the PR's worktree>] '<the same
