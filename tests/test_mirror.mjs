@@ -10,6 +10,7 @@ import { createVerify, generateKeyPairSync } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { rsaKey, edKey, pemOf } from './lib/private_keys.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -574,7 +575,7 @@ const appCycle = (root, w, auth, min, repos = [ACME]) => M.cycle({ repos, root, 
   t('DS-1255 AC2 health flags the App token as unavailable', H.mirrorAppNotes({ root, now: at(0) }),
     [`GitHub mirror: the App token is unavailable (no ${A.ID_ITEM} item in the Keychain), so every mirror read uses the gh login`]);
 
-  const other = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const other = pemOf(rsaKey(), 'pkcs8');
   const root2 = join(T, 'app2b');
   const w2 = github([node(1)]);
   const wrong = A.appAuth({ root: root2, read: keyring({ ...KEYS, [A.KEY_ITEM]: Buffer.from(other).toString('base64') }), http: g.http, log });
@@ -592,7 +593,7 @@ const appCycle = (root, w, auth, min, repos = [ACME]) => M.cycle({ repos, root, 
   t('DS-1255 health says nothing of the App while the mirror is off', H.mirrorAppNotes({ root, now: at(0) }), []);
 
   // A key that parses but is not RSA cannot sign the RS256 JWT: unavailable, and every read still made.
-  const ed = generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const ed = pemOf(edKey(), 'pkcs8');
   const root3 = join(T, 'app2c');
   const w3 = github([node(1)]);
   const edAuth = A.appAuth({ root: root3, read: keyring({ ...KEYS, [A.KEY_ITEM]: Buffer.from(ed).toString('base64') }), http: g.http, log });
