@@ -86,6 +86,12 @@ t('a try\'s worker sent again after a park carries it on, and one sent after it 
 t('a first start sent as a try is matched, and so is one sent in place of a handoff\'s next session', [matched([day('02')]), matched([day('00', handedOff), day('02')])], [[['01', '02', []]], [['01', '02', []]]]);
 t('a try withdrawn before any start is never matched, and one withdrawn after its start is', ['01:30', '02:30'].map((at) => matched([day('00', { stage: '0' }), day('02')], { fix_tries: [{ ...twoTries.fix_tries[0], withdrawn: `2026-12-01T${at}:00Z` }] })), [[], [['01', '02', []]]]);
 t('a start sent for a person\'s handback or answer after a park does not carry the try on', matched([day('02', parked), day('05'), day('06', { stage: 'resume' })], { fix_tries: [twoTries.fix_tries[0]], fix: { kind: 'instruction', at: '2026-12-01T04:00:00Z' } }), [['01', '02', []]]);
+const handback = { kind: 'instruction', from: 'handback', at: '2026-12-01T04:00:00Z' };
+t('a person\'s handback after a try with no start here (a cloud session\'s) is not that try\'s start, and a try made after it still finds its own', [
+  matched([day('00', { stage: '0' }), day('05')], { fix_tries: [twoTries.fix_tries[0]], fix: handback }),
+  matched([day('00', { stage: '0' }), day('05'), day('07')], { fix_tries: [twoTries.fix_tries[0], checks('2026-12-01T06:00:00Z')], fix: handback }),
+  matched([day('02'), day('05')], { fix_tries: [twoTries.fix_tries[0]], fix: handback }),
+], [[], [['06', '07', []]], [['01', '02', []]]]);
 
 // ---- reading the queues ----
 const dir = scratch('fix-try-inventory-');
@@ -122,6 +128,30 @@ writeFileSync(join(left, 'logs', 'V-1.log'), `${ran('2026-12-08T10:05:00Z', 4)}$
 writeFileSync(join(into, 'queue.json'), JSON.stringify({ tickets: { 'V-1': { key: 'V-1', state: 'done', added_at: '2026-01-01T00:00:00Z', fix_tries: [red('2026-12-08', 'h1')] } } }));
 writeFileSync(join(into, 'logs', 'V-1.log'), ran('2026-12-08T13:00:00Z', 2));
 t('AC1 a moved ticket\'s try finds its start in the batch it left, past a refused resume, and is carried on in the next', run([], { repos: [{ slug: 'v', branch: 'main', batches: [batch(into), batch(left)] }], entries: [] }).inventory.rows.map((x) => [x.ticket, start(x), x.carried]), [['V-1', 4, 2]]);
+// Tickets with several PRs. P-1 merged PR 1 on the 5th, had PR 2 closed unmerged, merged PR 3 on the 9th and
+// has PR 4 open: a try between the merges may have been on PR 2 or PR 3, unless its worker named it. P-2
+// merged PR 1 and had PR 2 closed, with PR 3 open. P-3's PR 1 closed before PR 2 merged, which only the
+// worker's log says. P-4 merged PRs 1 and 2, with no other between.
+const many = join(dir, 'many');
+mkdirSync(join(many, 'logs'), { recursive: true });
+const pr = (key, o) => ({ key, state: 'done', added_at: '2026-01-01T00:00:00Z', merged_at: '2026-12-05T00:00:00Z', ...o });
+const said = (at, n) => ran(at, 1).replace('{"type":"result"', `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: `AUTOPILOT_DONE: pr=${n} jira=In Review` }] } })}\n{"type":"result"`);
+const last = (n, state) => ({ result: { pr: n }, pr_status: { pr: n, state, at: '2026-12-10T00:00:00Z' } });
+const p1 = { merged_pr: [1, 2, 3], merge: { pr: 3, at: '2026-12-09T00:00:00Z' }, ...last(4, 'OPEN') };
+writeFileSync(join(many, 'queue.json'), JSON.stringify({ tickets: {
+  'P-1': pr('P-1', { ...p1, fix_tries: [red('2026-12-04', 'h'), red('2026-12-07', 'h'), red('2026-12-10', 'h')] }),
+  'P-1b': pr('P-1b', { ...p1, fix_tries: [red('2026-12-07', 'h'), red('2026-12-08', 'h')] }),
+  'P-2': pr('P-2', { merged_pr: [1, 2], merge: { pr: 1, at: '2026-12-05T00:00:00Z' }, ...last(3, 'OPEN'), fix_tries: [red('2026-12-07', 'h')] }),
+  'P-3': pr('P-3', { merged_at: '2026-12-09T00:00:00Z', merge: { pr: 2, at: '2026-12-09T00:00:00Z' }, ...last(2, 'MERGED'), fix_tries: [red('2026-12-07', 'h')] }),
+  'P-4': pr('P-4', { merged_pr: [1], merge: { pr: 2, at: '2026-12-09T00:00:00Z' }, ...last(2, 'MERGED'), fix_tries: [red('2026-12-07', 'h')] }),
+} }));
+writeFileSync(join(many, 'logs', 'P-1b.log.round1'), said('2026-12-07T11:00:00Z', 2));
+writeFileSync(join(many, 'logs', 'P-1b.log'), said('2026-12-08T11:00:00Z', 3));
+writeFileSync(join(many, 'logs', 'P-3.log'), said('2026-12-07T11:00:00Z', 1));
+const lost = 'its PR\'s end not recorded';
+t('AC1 a later PR\'s merge is never given to a try that may have been on a PR closed unmerged', run([], { repos: [{ slug: 'p', branch: 'main', batches: [batch(many)] }], entries: [] }).inventory.rows.map((x) => [x.ticket, x.at.slice(8, 10), x.outcome]), [
+  ['P-1', '04', 'merged'], ['P-1', '07', lost], ['P-1b', '07', lost], ['P-2', '07', lost], ['P-3', '07', lost], ['P-4', '07', 'merged'], ['P-1b', '08', 'merged'], ['P-1', '10', 'still open'],
+]);
 t('arguments',[parseArgs([]).days, parseArgs(['--days', '7']).days, ...[['--days', '0'], ['--days'], ['--x', '1']].map((a) => { try { parseArgs(a); return 'parsed'; } catch { return 'refused'; } })], [21, 7, 'refused', 'refused', 'refused']);
 
 console.log(fails ? `\n${fails} FAILED` : '\nall passed');

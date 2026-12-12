@@ -117,9 +117,11 @@ function takeTry(s, prev, unused) {
 // its head, its start and the later starts that carry it on, each start's `at` and `stage` as it opened. A
 // try's worker is a `task` start (spawn-worker.sh), one that follows a handoff included, and a withdrawn try
 // had none from its withdrawal on. It is carried on by a resume, and by a `task` start with no try of its own,
-// unless the start before that was done or the ticket's `fix` is one a person sent since (a handback, an
-// answer), which `fix_tries` never holds. The queue keeps only the newest `fix`, so an earlier one is not
-// told apart. ticketRework asks another question, why each start happened, so it keeps its own matches.
+// unless the start before that was done. Where the ticket's `fix` is one a person sent (a handback, an
+// answer), which `fix_tries` never holds, a start since is made for that: it carries no try on, and is
+// matched only to a try made later still, so one that left no start here (a cloud session's) stays without.
+// The queue keeps only the newest `fix`, so an earlier one is not told apart. ticketRework asks another
+// question, why each start happened, so it keeps its own matches.
 export function ticketTries(starts, t = {}) {
   const tries = triesInOrder(t), taken = new Set();
   const sent = t.fix?.at && !tries.some((f) => f.at === t.fix.at) ? Date.parse(t.fix.at) : Infinity;
@@ -127,7 +129,8 @@ export function ticketTries(starts, t = {}) {
   let open = null;
   starts.map((s) => ({ ...s, ...s.opened })).forEach((s, i, all) => {
     const prev = all[i - 1] ?? null, resumed = !s.first || s.stage === 'resume', task = s.stage === 'task', at = Date.parse(s.at);
-    const fix = task && !resumed ? takeTry(s, prev, tries.filter((f) => !taken.has(f) && !(Date.parse(f.withdrawn) <= at))) : null;
+    const waiting = (f) => !taken.has(f) && !(Date.parse(f.withdrawn) <= at) && !(sent <= at && Date.parse(f.at) <= sent);
+    const fix = task && !resumed ? takeTry(s, prev, tries.filter(waiting)) : null;
     if (fix) { taken.add(fix); out.push(open = { fix, head: fix.head ?? null, start: s, carried: [] }); }
     else if (resumed || (task && prev?.end?.kind !== 'AUTOPILOT_DONE' && !(sent <= at))) open?.carried.push(s);
     else open = null;

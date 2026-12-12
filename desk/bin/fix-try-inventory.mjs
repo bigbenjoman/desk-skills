@@ -11,6 +11,8 @@
 //              merge_base, its start's cost): never put under a cause, each missing field named
 //   base red   every ledger run of a repair ticket (`base-red-<branch>-<time>`), split by whether the branch
 //              is the repo's default one. A repair's own CI or conflict try is listed as the try, not again as a run
+// A try's outcome is its own PR's. Where the ticket's records cannot say which of its PRs that was, the
+// outcome says the PR's end is not recorded, rather than giving another PR's.
 // A day is a UTC day: a try is listed by when it was made, its dollars counted on the day the session that
 // spent them started. The ledger's side is, for the tickets listed, its runs started as a fix try (`task`),
 // and every run of a repair. `other tries` is what those tickets' other tries cost.
@@ -23,7 +25,7 @@ import { allBatches } from './batches.mjs';
 import { mergedOf } from './budget-replay.mjs';
 import { addDays } from './day-keys.mjs';
 import { configuredRepos, isBaseRedKey, isSpellKey, repoConfigValue } from './desk-env.mjs';
-import { archivePath, owesReopen, prClosed } from './queue-store.mjs';
+import { archivePath, mergedPrs, owesReopen, prClosed } from './queue-store.mjs';
 import { KIND_CAUSE, ticketStarts, ticketTries } from './rework.mjs';
 import { readLines, readUsageLog } from './usage-ledger.mjs';
 import { workerLogs } from './worker-cost.mjs';
@@ -98,17 +100,44 @@ function missingOf(x, m) {
   ].filter(Boolean);
 }
 
-// Whether the PR try `x` was made on merged. A live ticket requeued after a merge (batch-state.mjs reworked)
-// keeps its first merge's `merged_at` and its newest's `merge`, so there only the tries made before either.
-const mergedAfter = (x, t, live) => [t.merged_at, t.merge?.at].some((at) => Date.parse(x.at) <= Date.parse(at)) || (mergedOf(t) && !(live && reworked(t)));
+// The PR the worker of match `m` (ticketTries) said it finished on, or null.
+function saidPr(m) {
+  const done = m && [m.start, ...m.carried].findLast((s) => s.end?.kind === 'AUTOPILOT_DONE');
+  return Number(/\bpr=#?(\d+)/.exec(done?.end.value ?? '')?.[1]) || null;
+}
 
-// What came of try `x`, one of its ticket's tries `all`, as its copy `t` of the ticket records it. A PR
-// closed unmerged went to the person, as budget-replay.mjs reads one, unless the pass closed it to start
-// its CI.
-function outcomeOf(x, all, t, live) {
+// How the PR try `x` was made on ended, as its ticket `t` records it: 'merged', 'current' (it is the ticket's
+// latest PR, whose state `t` gives) or 'unrecorded'. No try records its PR. Its worker may have named it
+// (`said`); otherwise it is read from when the try was made, against the two merges a ticket keeps, its
+// first's time (`merged_at`) and its newest (`merge`). From its first merge on a ticket keeps every PR it had,
+// in order (queue-store.mjs keepPrs), one closed unmerged included: where a try may have been on either of
+// two, neither's end is taken for it. A PR closed before the first merge is kept nowhere, so a try on one is
+// told apart only by its worker's word.
+function prEnd(x, said, t, live) {
+  const at = Date.parse(x.at), latest = t.result?.pr == null ? null : Number(t.result.pr), newest = t.merge?.pr == null ? null : Number(t.merge.pr);
+  const prs = [...new Set([...mergedPrs(t).map((p) => p.pr), ...(latest == null ? [] : [latest])])];
+  // A live ticket requeued after a merge (batch-state.mjs reworked) keeps that merge's record, not its latest PR's.
+  const current = mergedOf(t) && !(live && reworked(t)) ? 'merged' : 'current';
+  const first = at <= Date.parse(t.merged_at);
+  if (said != null) {
+    if (said === newest || (first && said === prs[0])) return 'merged';
+    return latest == null || said === latest ? current : 'unrecorded';
+  }
+  if (first) return 'merged';
+  // The PRs it may have been on: those after the first merge's up to the newest merge's, or those since.
+  const i = prs.indexOf(newest), before = at <= Date.parse(t.merge?.at);
+  const maybe = !t.merged_at ? [] : before ? prs.slice(1, i < 0 ? undefined : i + 1) : prs.slice(Math.max(i, 0) + 1);
+  return maybe.length > 1 ? 'unrecorded' : before ? 'merged' : current;
+}
+
+// What came of try `x`, one of its ticket's tries `all`, as its copy `t` of the ticket records it, `m` its
+// match. A PR closed unmerged went to the person, as budget-replay.mjs reads one, unless the pass closed it
+// to start its CI.
+function outcomeOf(x, all, t, live, m) {
   const later = all.find((y) => y.kind === x.kind && !y.withdrawn && Date.parse(y.at) > Date.parse(x.at) && y.head && y.head !== x.head);
   if (later) return `later ${x.kind} try at ${later.head.slice(0, 12)}`; // cut-ok: a sha
-  if (mergedAfter(x, t, live)) return 'merged';
+  const end = prEnd(x, saidPr(m), t, live);
+  if (end !== 'current') return end === 'merged' ? 'merged' : 'its PR\'s end not recorded';
   return t.state === 'parked' || t.state === 'failed' || t.stuck?.why || (prClosed(t) && !owesReopen(t)) ? 'parked or stuck' : 'still open';
 }
 
@@ -170,7 +199,7 @@ function inventory(tickets, lines, { days, now, branches }) {
       if (!starts.length) logless += 1;
       const carried = m ? sum(m.carried.map((s) => s.cost)) : null;
       rows.push({ repo, ticket: key, try: x.try ?? null, kind: x.kind, at: x.at, head: x.head ?? null, cause, missing, started: !!m,
-        dollars: m && m.start.result != null ? m.start.cost : null, carried, total: m ? m.start.cost + carried : 0, lost: m ? lostCosts(m.carried) : 0, outcome: outcomeOf(x, all, t, live) });
+        dollars: m && m.start.result != null ? m.start.cost : null, carried, total: m ? m.start.cost + carried : 0, lost: m ? lostCosts(m.carried) : 0, outcome: outcomeOf(x, all, t, live, m) });
     }
   }
   for (const l of lines) {
