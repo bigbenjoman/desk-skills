@@ -2,14 +2,31 @@
 // layer: L2
 // budget: 185 DS-1418 (151 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 // covers: desk/bin/with-lock.sh desk/bin/prose-facts.mjs desk/bin/slot-lease.mjs desk/bin/admission.mjs
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { spawn, spawnSync } from 'node:child_process';
-import { usageLocks } from '../desk/bin/prose-facts.mjs';
-import { ledgerStarts } from '../desk/bin/leases.mjs';
 import { psRows } from '../desk/bin/desk-env.mjs';
+import { ledgerStarts } from '../desk/bin/leases.mjs';
+import { usageLocks } from '../desk/bin/prose-facts.mjs';
 import { scratch } from './scratch.mjs';
+import {
+  spawn,
+  spawnSync,
+} from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };

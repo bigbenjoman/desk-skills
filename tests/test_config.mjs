@@ -3,14 +3,53 @@
 // budget: 45 DS-1418 (36 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 // covers: desk/bin/ci-commands.mjs
 // Config value cells: one item per backtick span, except spans inside a trailing parenthesised note.
-import { mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
-import { cellItems, configRows, declaredRows, CONFIG_ROWS, PATH_VARS, appPermissionGaps, appGapLines, parseConfigFile, clerkSecretKeyIn, isClerkDevKey } from '../desk/bin/desk-env.mjs';
-import { ciCheckLine, requiredCommands, uncoveredCommands } from '../desk/bin/ci-commands.mjs';
-import { ROWS, coverage, TYPES, parseRow, checkRow, ownCellPerm, norm, MACHINE_FALLBACK, requiredFieldsIn, requiredFieldsByType, parseWorkerLocation, parseLocalShare } from '../desk/bin/config-schema.mjs';
+import {
+  ciCheckLine,
+  requiredCommands,
+  uncoveredCommands,
+} from '../desk/bin/ci-commands.mjs';
+import {
+  MACHINE_FALLBACK,
+  ROWS,
+  TYPES,
+  checkRow,
+  coverage,
+  norm,
+  ownCellPerm,
+  parseLocalShare,
+  parseRow,
+  parseWorkerLocation,
+  requiredFieldsByType,
+  requiredFieldsIn,
+} from '../desk/bin/config-schema.mjs';
+import {
+  CONFIG_ROWS,
+  PATH_VARS,
+  appGapLines,
+  appPermissionGaps,
+  cellItems,
+  clerkSecretKeyIn,
+  configRows,
+  declaredRows,
+  isClerkDevKey,
+  parseConfigFile,
+} from '../desk/bin/desk-env.mjs';
 import { scratch } from './scratch.mjs';
+import {
+  execFileSync,
+  spawnSync,
+} from 'node:child_process';
+import {
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
 const items = (cell) => cellItems(cell).join(' | ');
