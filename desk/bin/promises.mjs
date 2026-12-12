@@ -54,7 +54,7 @@ import { addFindings, findingEntry, readRuns, refLabel } from './findings-log.mj
 import { tailText } from './harvest.mjs';
 import { SCREENSHOT_FILE } from './desk-env.mjs';
 import { fileSha, linkedShas, readTags, tagsPath } from './upload-batches.mjs';
-import { archivePath, readQueueAt } from './queue-store.mjs';
+import { attachArchive, everyTicket, readQueueAt } from './queue-store.mjs';
 
 const MIN = 60 * 1000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 
@@ -379,18 +379,23 @@ function uploaded(p) {
   try { return linkedShas(readTags(tagsPath(dirname(p)))).has(fileSha(p)); } catch { return false; }
 }
 
-// The tickets whose screenshots the pass has settled: a queue in `queueDir`, standing or a batch's, live
-// or archived, records their images_uploaded (true, partial or none). What their folder still holds
-// unlinked (an identical before/after pair, a shot no cell names) is nothing the pass will upload.
+// The tickets whose screenshots the pass has settled: a queue in `queueDir`, standing or a batch's,
+// records their images_uploaded (true, partial or none). What their folder still holds unlinked (an
+// identical before/after pair, a shot no cell names) is nothing the pass will upload. A live copy wins
+// over its archived one, and a live copy with none set in any queue (a ticket admitted again, its new
+// round's screenshots in the same folder) leaves it owed.
 function settledShots(queueDir) {
-  const keys = new Set();
-  if (!queueDir) return keys;
+  const settled = new Set(), live = new Set();
+  if (!queueDir) return settled;
   for (const file of filesOf([join(queueDir, 'queue.json'), join(queueDir, 'batches/*/queue.json')])) {
-    for (const q of [readQueueAt(file), readQueueAt(archivePath(file))]) {
-      for (const [key, t] of Object.entries(q?.tickets ?? {})) if (t?.images_uploaded) keys.add(t.key ?? key);
+    const q = attachArchive(readQueueAt(file), file);
+    for (const [key, t] of Object.entries(everyTicket(q))) {
+      if (t?.images_uploaded) settled.add(key);
+      else if (Object.hasOwn(q?.tickets ?? {}, key)) live.add(key);
     }
   }
-  return keys;
+  for (const key of live) settled.delete(key);
+  return settled;
 }
 
 // The newest call per PR that trigger `t` logged after `since` (ms, null for any), newest first: [{ pr, at }].
