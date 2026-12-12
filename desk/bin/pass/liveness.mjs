@@ -6,7 +6,13 @@
 // upload state of one pass (`uploadedThisPass`, `pumpedThisPass`, `uploadStop`, `selfTested`) is kept
 // on the context.
 import { cutText } from '../cut-text.mjs';
+import { sizeOf } from '../desk-q-eta.mjs';
 import { dragCells } from '../evidence.mjs';
+import { jsonlRows } from '../jsonl-rows.mjs';
+import {
+  flagRecord,
+  recordsPath,
+} from '../no-progress.mjs';
 import {
   EMPTY_SEVEN_MAX,
   EMPTY_STAGES,
@@ -33,6 +39,7 @@ import {
   RESUME_OR_ZERO,
 } from './shared.mjs';
 import {
+  appendFileSync,
   mkdirSync,
   readFileSync,
   writeFileSync,
@@ -46,6 +53,18 @@ export function exitCodeOf(ctx, key, sid) {
     const e = JSON.parse(readFileSync(join(STATE, 'workers', `${key}.exit.json`), 'utf8'));
     return sid && e?.session === sid && Number.isInteger(e.code) ? e.code : null;
   } catch { return null; }
+}
+
+// The shadow record of the failure `repeat` ticket t's session repeated (no-progress.mjs), once for each
+// session, however many passes read its log again.
+export function recordNoProgress(ctx, t, log, repeat) {
+  const { state: STATE, dry: DRY, report } = ctx;
+  if (DRY) return;
+  try {
+    const file = recordsPath(STATE);
+    const record = flagRecord(log.text, repeat, { key: t.key, size: sizeOf(STATE, t.key), file: log.path });
+    if (!jsonlRows(file).some((r) => r.run === record.run)) appendFileSync(file, `${JSON.stringify(record)}\n`);
+  } catch (e) { report.failed.push(`${t.key}: its shadow no-progress record was not written (${String(e?.message ?? e).split('\n')[0]}); the next pass tries again`); }
 }
 
 // A finished ticket recorded done: its cost (a ticket whose sessions handed off spent what each of them

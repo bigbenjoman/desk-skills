@@ -172,8 +172,8 @@ const written = (c) => (c?.type === 'tool_use' ? JSON.stringify(c.input ?? {}) :
 // A turn after it, or in a log with none, is put at one token per CHARS_PER_TOKEN characters. A thinking
 // block is logged with its text left out or only summed up: its size is claude's own running estimate, in
 // the thinking_tokens events between the message and the worker's one before it.
-//   -> { turns: [{ class, tool, sub, usd, write, covered }], recorded }
-function turnsIn(text) {
+//   -> { turns: [{ at, class, tool, sub, usd, write, covered }], recorded }, `at` in ms
+export function turnsIn(text) {
   const turns = new Map();
   const calls = new Map();
   const last = new Map();
@@ -232,7 +232,7 @@ function turnsIn(text) {
       const family = modelFamily(t.req.model);
       const share = t.covered && output.has(family) && wrote.get(family) ? (output.get(family) * t.wrote) / wrote.get(family) : Math.max(t.req.output, t.wrote / CHARS_PER_TOKEN);
       const cost = requestUsd({ ...t.req, output: share });
-      return { class: t.class, tool: t.calls[0]?.name ?? null, sub: t.sub, usd: cost?.total ?? null, write: cost?.write ?? 0, covered: t.covered };
+      return { at: t.req.at, class: t.class, tool: t.calls[0]?.name ?? null, sub: t.sub, usd: cost?.total ?? null, write: cost?.write ?? 0, covered: t.covered };
     }),
   };
 }
