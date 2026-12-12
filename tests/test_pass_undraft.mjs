@@ -79,6 +79,12 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   t('DS-1514 the next pass, the same checks red, writes nothing new', sets(run(kept)).some((f) => f.startsWith('undraft=')), false);
   const { failing: _f, ...older } = kept;
   t('DS-1514 a record kept before failing was gains it on the next pass', j(rec(run(older)).failing), j([{ name: 'lint' }]));
+  // A red §4 State check beside them that a person clears is on the record too, so a draft held
+  // on its base's red still asks for it; one a review clears is not.
+  const snap = undraftSnap([{ t: ticket('A'), s: status() }], { fixRowErrors: ['x'] });
+  snap.cfg.stateChecks = [{ name: 'PR title' }, { name: 'verdict', kind: 'verdict' }];
+  const stated = drive(decideUndraft, snap, { 'pr-view': view([review(marker(ALL_ZERO))], { statusCheckRollup: [...rollup, ...['PR title', 'verdict'].map((name) => ({ name, status: 'COMPLETED', conclusion: 'FAILURE' }))] }) }).actions;
+  t('DS-1567 AC5 a red state check a person clears is kept with them, one a review clears is not', j(rec(stated).failing), j([{ name: 'lint' }, { name: 'PR title' }]));
 }
 
 // DS-1124: a non-UI draft whose screenshot upload crashed on both tries leaves draft, keeps the upload as

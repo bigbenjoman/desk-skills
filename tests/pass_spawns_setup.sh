@@ -47,10 +47,13 @@ spawns_after_opening(){
   q --batch X-1 set X-11 state=done session_id=null
 }
 
+# The installed desk release, a full commit, with no checkout recorded: a cloud session starts only with one.
+spawns_installed(){ printf '{ "commit": "%s", "dirty": false, "at": "2026-11-28T10:00:00Z", "from": null }\n' "$(printf 'd%.0s' {1..40})" > "$DESK_HOME/installed.json"; }
 # The cloud workers' stub claude and gh (tests/test_pass_spawns_cloud.sh), which every section after
 # them ran with until it wrote its own.
 # The stub claude answers --cloud with the recorded output (tests/fixtures/cloud/).
 spawns_cloud_stubs(){
+spawns_installed
 # DS-1480: a cloud session starts only in the repo's own environment, named by its id, on a CLI whose
 # --help lists --environment.
 grep -q '^| Cloud environment |' "$T/config.md" || printf '\n## 3b. Cloud\n| Field | Recommended | Your setting |\n|---|---|---|\n| Cloud environment | `none` | `widgets (env_01Widgets)` |\n' >> "$T/config.md"

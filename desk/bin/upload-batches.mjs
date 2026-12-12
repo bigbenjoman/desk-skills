@@ -197,7 +197,7 @@ export async function runUpload({ dir, readBody, writeBody, openPage, record = (
     fill(plan.reuse);
   }
 
-  const uploads = max == null ? plan.uploads : plan.uploads.slice(0, max);
+  const uploads = max == null ? plan.uploads : plan.uploads.slice(0, max); // cut-ok: a list
   const held = plan.uploads.length - uploads.length;
   const batches = batchesOf(uploads);
   const total = uploads.length;
