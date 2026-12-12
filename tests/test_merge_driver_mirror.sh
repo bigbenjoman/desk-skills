@@ -184,6 +184,33 @@ RV_CONFIG="$T/config-prod-no.md"; rvloop
 check "DS-1248 AC3: once nothing waits on the person, a reused verdict is not merged on: it is gated afresh, then merged" \
   '! echo "$out" | grep -q "#305 verdict reused" && [ "$(gated "$SHA305")" = $((n0 + 2)) ] && grep -qx "305 main $SHA305" "$T/merges.log"'
 
+# ---- AC1, AC3: a PR once green at its head, then stopped before its green is weighed, reuses its verdict too ----
+# Each was green a loop ago, then: #321 BEHIND (§3 pr-update-branch not yes), #322 changes requested,
+# #323 DIRTY, #324 red, #325 under a §4 Merge hold that starts to apply at that head.
+SHA321=e321111111111111111111111111111111111111; SHA322=e322222222222222222222222222222222222222
+SHA323=e323333333333333333333333333333333333333; SHA324=e324444444444444444444444444444444444444
+SHA325=e325555555555555555555555555555555555555
+sed 's/| Merge holds | `none` |/| Merge holds | `infra\/**: deploys the stack` |/' "$T/config-prod-no.md" > "$T/config-hold.md"
+tl_prs once "321|$SHA321|SUCCESS" "322|$SHA322|SUCCESS" "323|$SHA323|SUCCESS" "324|$SHA324|SUCCESS" "325|$SHA325|SUCCESS"
+jq '.["325"].files = ["infra/main.tf"]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+RV_CONFIG="$T/config-prod-no.md"; rvloop
+check "DS-1248 AC3: setup — all five are green at their heads, confirming" \
+  '[ -z "$(merged)" ] && [ "$(cat "$SD"/green-32[1-5] | wc -l | tr -d " ")" = 5 ]'
+jq '.["321"].mergeState = "BEHIND" | .["322"].feedback = "CHANGES_REQUESTED 0" | .["323"].mergeState = "DIRTY" | .["324"].checks = [["test", "FAILURE"]]' \
+  "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; mirror_sync
+RV_CONFIG="$T/config-hold.md"; rvloop
+held5(){ echo "$out" | grep -q "#321 BEHIND and §3 pr-update-branch is" && echo "$out" | grep -q "#322 has outstanding review feedback (CHANGES_REQUESTED" \
+  && echo "$out" | grep -q "#323 DIRTY" && echo "$out" | grep -q "#324 red at e32444444" && echo "$out" | grep -q "#325 HELD by §4 Merge holds"; }
+gates5(){ for s in "$SHA321" "$SHA322" "$SHA323" "$SHA324" "$SHA325"; do gated "$s"; done | paste -sd' ' -; }
+check "DS-1248 AC2: each one's change is gated afresh, and it is held for it" '[ -z "$(merged)" ] && ! echo "$out" | grep -q "verdict reused" && held5'
+n5=$(gates5); m=$(mark); rvloop; one=$out; rvloop
+check "DS-1248 AC3: while each is unchanged, two more loops hold it on its kept verdict, with no gate reads" \
+  '[ "$(gates5)" = "$n5" ] && held5 && [ "$(echo "$one" | grep -c "#32[1-5] verdict reused at")" = 5 ] && [ "$(echo "$out" | grep -c "#32[1-5] verdict reused at")" = 5 ]'
+check "DS-1248 AC1: and send no GitHub read for any of them" '[ -z "$(after "$m" | grep -E "(^| )32[1-5]( |$)|e32[1-5]")" ]'
+jq '.["321"].mergeState = "CLEAN"' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; mirror_sync; rvloop
+check "DS-1248 AC3: one up to date again is gated afresh, and merged on that read" \
+  '! echo "$out" | grep -q "#321 verdict reused" && [ "$(merged)" = 321 ] && [ "$(gated "$SHA321")" = $(( ${n5%% *} + 1 )) ]'
+
 # ---- AC1: a green PR held behind a repaired PR, and that repaired PR, reuse their verdicts while unchanged ----
 SHAP=e309999999999999999999999999999999999999; SHAR=e310000000000000000000000000000000000000; HEADR=f310000000000000000000000000000000000000
 : > "$T/merges.log"; : > "$T/gh.log"; rm -rf "$SD" "$T/mirror"; q init mr-repair
@@ -225,8 +252,29 @@ check "DS-1248 AC3: the carried-holds epic PR is held for the person, its green 
 check "DS-1248 AC3: over two loops, unchanged, it is gated once and its verdict reused on the second" \
   '[ "$(gated "$SHA308")" = 1 ] && echo "$out" | grep -q "#308 verdict reused at e30888888"'
 q set-batch promotion.owner=null; m=$(mark); mirror_sync; MERGE_DRIVER_PROMOTION_SECS=0 rvloop
-check "DS-1248 AC1: the look at its owner reads the mirror too, so the unchanged epic PR sends no GitHub read" \
-  '[ "$(jq -r .promotion.owner.head "$DESK_QUEUE")" = "$SHA308" ] && [ -z "$(after "$m" | grep -E "(^| )308( |$)|$SHA308")" ]'
+# The one read is the disarm's, which decides a write: no verdict rests on it.
+ARMED_FIELDS=state,headRefOid,autoMergeRequest
+check "DS-1248 AC1: the look at its owner reads the mirror too, so the unchanged epic PR's verdict sends no GitHub read" \
+  '[ "$(jq -r .promotion.owner.head "$DESK_QUEUE")" = "$SHA308" ] && [ "$(after "$m" | grep -E "(^| )308( |$)|$SHA308")" = "pr view 308 --repo acme/widgets --json $ARMED_FIELDS" ]'
+# Auto-merge armed on GitHub after the mirror's copy, at each state that copy can be in: turned off that loop.
+arm308(){ jq '."308".autoMerge = true' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; }
+disarmed308(){ [ "$(jq -r '."308".autoMerge' "$T/prs.json")" = false ] && echo "$out" | grep -q "#308 auto-merge disarmed: "; }
+mirror_sync; arm308; rvloop
+check "DS-1248: the epic PR only a person merges, armed since the mirror's copy, is read live and disarmed" 'disarmed308 && [ -z "$(merged)" ]'
+# Its own copy unread, the open-PR list still fresh.
+mirror_sync; arm308
+jq '.prs["308"].fetched_at = "2026-01-01T00:00:00.000Z"' "$T/mirror/acme__widgets/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/mirror/acme__widgets/prs.json"
+rvloop
+check "DS-1248: and while its copy is unread, with no verdict read for it" \
+  'disarmed308 && echo "$out" | grep -q "epic PR #308 could not be read — not merging it this loop" && [ -z "$(merged)" ]'
+mirror_sync 180; arm308; rvloop
+check "DS-1248: and while the whole open-PR list is unread" 'disarmed308 && echo "$out" | grep -q "the open PRs are unread this loop" && [ -z "$(merged)" ]'
+# In a sweep, whose own list is unread first, each batch's loop still runs, and the sweep looks again in 60s.
+mirror_sync 180; arm308; rm -f "$T/sleeps"
+out=$(DESK_CONFIG="$RV_CONFIG" MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --all-batches 2>&1)
+check "DS-1248: and in a sweep whose list is unread, which is asked for again in 60s" \
+  'disarmed308 && echo "$out" | grep -q "the open PRs are unread this sweep" && [ "$(head -1 "$T/sleeps")" = 60 ] && [ -z "$(merged)" ]'
+mirror_sync
 
 # ---- a feature's promotion PR, green in the mirror's copy, leaves draft only after one live read shows it so ----
 SHA309=e309999999999999999999999999999999999999

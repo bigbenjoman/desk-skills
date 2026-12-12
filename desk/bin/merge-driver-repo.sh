@@ -255,7 +255,7 @@ EOF_P
   # review decision (pr-states.mjs, a few to a query), so a loop reuses an unchanged PR's verdict.
   # With mirror reads on, the GitHub mirror's list, each PR's state and fingerprint with it (open_prs);
   # with the mirror down, read live and marked so in the call log (DESK_GH_MIRROR=degraded).
-  shared="$OPEN_PRS"; kept_bases=""; now_s=$(date +%s); mirrored=""
+  shared="$OPEN_PRS"; kept_bases=""; now_s=$(date +%s); mirrored=""; list_unread=""
   MIRROR_MODE=$(mirror_mode); degraded=""; [ "$MIRROR_MODE" != degraded ] || degraded=degraded
   if [ "$LIST_FAILS" -gt 0 ] && [ "$now_s" -lt "$LIST_NEXT" ]; then
     # Backing off after a failed list (list_failed): not asked for this sweep.
@@ -263,7 +263,9 @@ EOF_P
     rc=-1
   elif [ "$MIRROR_MODE" = on ]; then
     raw=$(open_prs "$R_REPO" "" "$R_AUTHOR" "$LIST_LIMIT" number,title,headRefName,baseRefName,isDraft,author states); rc=$?
-    if [ "$rc" -eq 3 ]; then say "the open PRs are unread this sweep: $(gh_err_line "$GH_ERR") — a fresh copy comes with the mirror's next cycle"; pause 60; continue; fi
+    # Unread: no batch merges, but each one's loop runs, as it turns off an auto-merge armed on an epic PR
+    # it holds (merge-driver.sh epic_pr). -1: no failed list, so it starts no backoff.
+    if [ "$rc" -eq 3 ]; then say "the open PRs are unread this sweep: $(gh_err_line "$GH_ERR") — a fresh copy comes with the mirror's next cycle"; list_unread=1; rc=-1; fi
     [ "$rc" -ne 0 ] || { printf '%s' "$raw" > "$OPEN_PRS"; mirrored=1; }
   else
     raw=$(DESK_GH_MIRROR="$degraded" gh pr list --repo "$R_REPO" --state open --limit "$LIST_LIMIT" \
@@ -338,7 +340,9 @@ EOF_C
 $LIGHT
 EOF_B
   # The busy pause backs off only while every sweep finds the same PRs waiting in the same states.
+  # An unread list is asked for again in 60s, whatever the loops found, with the idle run as it stands.
   if [ -n "$merged" ]; then idle_reset; busy_reset "$SEEN"; pause 30
+  elif [ -n "$list_unread" ]; then pause 60
   elif [ -n "$busy" ]; then
     idle_reset; due=$(awk 'NR == 1 || $1 < m { m = $1 } END { print m }' "$DUE" 2>/dev/null)
     if [ -n "$due" ]; then busy_reset "$SEEN"; pause "$(hold_left "$due")"
