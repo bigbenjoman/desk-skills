@@ -6,7 +6,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { decide, runs, parseNameStatus, workspacePackages, sharedPackages, takesFiles, isConfig, uncoveredWorkspaces, packageManager, workspaceTestCmd } from '../desk/bin/test-scope.mjs';
+import { decide, runs, plansItself, parsePlan, leaveToCi, parseNameStatus, workspacePackages, sharedPackages, takesFiles, isConfig, uncoveredWorkspaces, packageManager, workspaceTestCmd } from '../desk/bin/test-scope.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -122,6 +122,36 @@ t('cli: committed and untracked leaf files run related', scopeCli(withRelated),
 t('cli: Related tests none runs Unit tests', scopeCli(noRelated), 'scope=full | reason=§4 Related tests is none or unset | changed=2 | .\tpnpm test\t');
 writeFileSync(join(repo, 'package.json'), '{"name":"r","type":"module"}\n');
 t('cli: an uncommitted root config change runs the full suites', scopeCli(withRelated), 'scope=full | reason=package.json is root config | changed=3 | .\tpnpm test\t');
+
+// §4 Large related runs `ci`, with a Related tests command that plans its own runs (--plan): a change
+// reaching more than half the suites is full-ci, whatever this module's own scope, naming the plan's
+// local suites as the Unit tests command's arguments. Any other repo, or a plan that fails, is as before.
+const plan = (reach, local = 'test_a.sh test_b.sh') => parsePlan(`related: a line\nreach=${reach}\ntotal=10\nreason=why\nlocal=${local}\n`);
+const rel = { scope: 'related', reason: 'r', files: ['x'] };
+t('DS-1588 AC1 more than half the suites is full-ci', leaveToCi(rel, plan(6)).scope, 'full-ci');
+t('DS-1588 AC1 half of them is not', leaveToCi(rel, plan(5)), rel);
+t('DS-1588 AC1 nor is no plan', leaveToCi(rel, parsePlan('reach=6\n')), rel);
+t('DS-1588 a command whose script does not mention --plan is not asked', [plansItself('bash t.sh', () => 'x --planned'), plansItself('bash t.sh', () => null), plansItself('bash t.sh', () => '# t.sh --plan')].join(' '), 'false false true');
+g('checkout', '-q', '--', 'package.json');
+const toy = (body) => { mkdirSync(join(repo, 'tests'), { recursive: true }); writeFileSync(join(repo, 'tests', 'related.sh'), body); };
+const planRows = (large) => cfg(`| Unit tests | \`bash tests/run.sh\` |\n| Related tests | \`bash tests/related.sh\` |\n${large}`);
+const atCi = planRows('| Large related runs | `ci` |\n');
+const toyPlan = (reach, local) => toy(`[ "$1" = --plan ] || exit 9\nprintf 'reach=${reach}\\ntotal=10\\nreason=why\\nlocal=${local}\\n'\n`);
+const asBefore = 'scope=related | reason=3 changed file(s): no lockfile, config, shared package, deletion or rename | changed=3 | .\tbash tests/related.sh\t';
+toyPlan(9, 'test_a.sh test_b.sh');
+t('DS-1588 AC1 cli: at ci a change reaching most suites is full-ci, its local suites on the Unit tests command', scopeCli(atCi),
+  "scope=full-ci | reason=the change reaches 9 of 10 suites (why), left to CI; the suites whose covers: line names a changed file, and any the branch changed, run here | changed=3 | .\tbash tests/run.sh\ttest_a.sh test_b.sh");
+t('DS-1588 cli: at local, and with the row unset, it stays related', [scopeCli(planRows('| Large related runs | `local` |\n')), scopeCli(planRows(''))].join(' || '), `${asBefore} || ${asBefore}`);
+toyPlan(9, '');
+t('DS-1588 cli: with no local suite it prints no suite line', scopeCli(atCi),
+  "scope=full-ci | reason=the change reaches 9 of 10 suites (why), left to CI; no suite's covers: line names a changed file, so none runs here | changed=3");
+toyPlan(3, 'test_a.sh');
+t('DS-1588 cli: a change reaching fewer stays related', scopeCli(atCi), asBefore);
+toy('# --plan\nexit 1\n');
+t('DS-1588 cli: a plan that fails leaves the scope as it was', scopeCli(atCi), asBefore);
+toyPlan(9, 'test_a.sh');
+writeFileSync(join(repo, 'package.json'), '{"name":"r","type":"module"}\n');
+t('DS-1588 AC1 cli: a change that would run the full suites is full-ci too', scopeCli(atCi).split(' | ')[0], 'scope=full-ci');
 
 // A monorepo whose suites cover apps/web only; apps/portal has a test script and no suite of its own.
 const mono = join(T, 'mono');
