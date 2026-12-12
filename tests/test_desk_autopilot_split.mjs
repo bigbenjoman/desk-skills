@@ -127,7 +127,9 @@ t('DS-609 AC5 a park asking for a file names the absolute path of the ticket\'s 
 
 // A worker in a repo with no committed pre-push script runs the row's items itself; the script stays first.
 const stage4 = norm(read('worker-contract-stage-4.md'));
-t('DS-611 AC3 the pre-push script is still the first choice', stage4.includes('"Before every push": `bash scripts/desk/pre-push.sh --head`, or if absent'), true);
+t('DS-611 AC3 the pre-push script is still the first choice, under the tsc lock (DS-1604 AC1)', stage4.includes('"Before every push": `~/.claude/desk/bin/with-lock.sh tsc -- bash scripts/desk/pre-push.sh --head` where `desk-env cmds pre-push-checks` prints items, or if absent'), true);
+t('DS-1604 AC2 with the row blank, typecheck then lint, each under the tsc lock',
+  stage4.includes('**Where it prints nothing**, run `~/.claude/desk/bin/with-lock.sh tsc --cwd <DIR> -- <typecheck CMD>` per `desk-env cmds typecheck-cmd` item, then `~/.claude/desk/bin/with-lock.sh tsc --cwd <DIR> -- <lint CMD>` per `lint-cmd` item.'), true);
 t('DS-611 AC1 with no script, each item desk-env cmds pre-push-checks prints runs under its lock before the push', stage4.includes('or if absent each `desk-env cmds pre-push-checks` item, locked, all passed.'), true);
 
 console.log(fails ? `${fails} failed` : 'all passed');
