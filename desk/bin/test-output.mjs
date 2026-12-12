@@ -76,24 +76,26 @@ export function testPart(text) {
 
 const SILENT = /^(?:cd|export|set|unset|true|:|echo|printf|sleep|wait|mkdir)\b/;
 const TO_FILE = />{1,2}(?:&\s*(?!\d+(?:\s|$))|\s*(?!&))(\S+)/g;
-// What a command is written with that hides where it ends, or that shellParts may read otherwise than
-// bash does. The hook lets a command run on its reading, so one with any of these is not `plain`.
-const UNSURE = /[\n\r\\]|(?:^|\s)#|\$'/;
+// All a `plain` command may hold: words, spaces, file patterns, and whole quoted strings bash reads nothing
+// in. The hook lets a command run on this reading, so it names what is safe and refuses the rest: a `$`, a
+// backtick or a backslash anywhere but in single quotes, a brace, a comment, a line break, an operator.
+const SIMPLE = /^(?:[\w \t./:=,+@%~^*?[\]-]|'[^'\r\n]*'|"[^"$`\\\r\n]*")*$/;
+const bare = (command) => String(command).trim().replace(/\s+2>&1$/, '');
 // Every form but `plain`, and why a treatment does not apply to it.
 export const FORMS = Object.freeze({
   piped: 'piped, or redirected to or from a file',
   beside: 'run beside other commands',
   mixed: 'run beside other commands',
-  scripted: 'written with a line break, an escape, a comment or a background &',
+  scripted: 'written with more than plain words and simple quotes',
 });
 // A whole command, when a part of it is a test or build. -> { label, kind, rtk, form, files } | null
 //   form: `plain` (that part alone, all its output shown), `piped` (its output cut by the rest of a
 //     pipe, or any redirection but `2>&1`), `beside` (with parts that print nothing of note), `mixed`
-//     (with other commands' output, or a second test) or `scripted` (UNSURE). A treatment applies to
+//     (with other commands' output, or a second test) or `scripted` (not SIMPLE). A treatment applies to
 //     `plain` alone.
 //   files: the files its output was sent to.
 export function classify(command) {
-  const { parts, last: trailing, expands, subshell } = shellParts(command);
+  const { parts } = shellParts(command);
   const at = parts.findIndex((p) => testPart(p.text));
   if (at < 0) return null;
   const hit = testPart(parts[at].text);
@@ -105,8 +107,7 @@ export function classify(command) {
   const rest = [...parts.slice(0, at), ...parts.slice(last + 1)]; // cut-ok: a list
   const form = parts[at].op === '|' || rest.some((p) => !SILENT.test(p.text)) ? 'mixed'
     : last > at || parts[at].redirects ? 'piped'
-    : rest.length || expands || subshell ? 'beside'
-    : trailing === '&' || UNSURE.test(String(command).trim()) ? 'scripted' : 'plain';
+    : rest.length ? 'beside' : SIMPLE.test(bare(command)) ? 'plain' : 'scripted';
   return { ...hit, form, files };
 }
 
@@ -139,20 +140,22 @@ const RUNNERS = [
 // The most the model is shown of one command: under the 30,000 characters Claude Code cuts a result at.
 export const SHOWN_MAX = 24_000;
 
-// The lines kept, cut to SHOWN_MAX: past it, every line naming a failure first, then as much of the rest
-// in order as fits, then where in the log the rest starts. Where the failures alone do not fit, each
-// longer than an equal share of the room is cut to that share, so one long line hides no other's name.
+// The lines kept, cut to SHOWN_MAX: past it, room goes to each line naming a failure, then to the others
+// from the top until one does not fit. Each is shown once, in its place in the output, and the last line
+// says where in the log the first one missing is. Where the failures alone do not fit, each longer than an
+// equal share of the room is cut to that share, so one long line hides no other's name.
 function withinMax(kept) {
   const size = (ls) => ls.reduce((n, l) => n + l.text.length + 1, 0);
   if (size(kept) <= SHOWN_MAX) return kept.map((l) => l.text);
-  const out = [];
+  const shown = new Map(), seen = new Set();
   let room = SHOWN_MAX - 200;
-  const take = (l) => { if (l.text.length + 1 > room) return false; room -= l.text.length + 1; out.push(l.text); return true; };
-  const failures = [...new Map(kept.filter((x) => isFailure(x.plain)).map((x) => [x.plain, x])).values()];
+  const take = (l, text = l.text) => { if (text.length + 1 > room) return false; room -= text.length + 1; shown.set(l, text); return true; };
+  const failures = kept.filter((l) => isFailure(l.plain) && !seen.has(l.plain) && seen.add(l.plain));
   const share = size(failures) <= room ? Infinity : Math.max(120, Math.floor(room / failures.length) - 1);
-  for (const l of failures) take(l.text.length <= share ? l : { text: `${cutText(l.text, share - 45)} … (cut: line ${l.n} of the full log)` });
-  const stop = kept.findIndex((l) => !take(l));
-  if (stop >= 0) out.push(`… ${kept.length - stop} more line(s) were kept but do not fit: read the full log from line ${kept[stop].n}`);
+  for (const l of failures) take(l, l.text.length <= share ? l.text : `${cutText(l.text, share - 45)} … (cut: line ${l.n} of the full log)`);
+  const missing = kept.find((l) => !shown.has(l) && !take(l));
+  const out = kept.filter((l) => shown.has(l)).map((l) => shown.get(l));
+  if (missing) out.push(`… ${kept.length - out.length} more line(s) were kept but do not fit: read the full log from line ${missing.n}`);
   return out;
 }
 
@@ -226,7 +229,8 @@ const squash = (s) => s.replace(ANSI, '').replace(/\s+/g, ' ').trim();
 
 // -> { shown, whole, runner, fallback, lost, checked }: what the model reads, whether that is all of it,
 // the reason it is the output unchanged (or null), and for a command that failed, how many of its
-// diagnostic lines are not in it word for word and whether that count can be relied on (diagnosticsOf).
+// diagnostic lines are not in it word for word, each as a line of its own and as often as it was printed,
+// and whether that count can be relied on (diagnosticsOf).
 export function treat({ treatment, output, exit = null, filter = null, env = process.env }) {
   const raw = String(output);
   const r = treatment === RTK ? rtkFilter(raw, filter, env) : compact(raw, exit);
@@ -234,9 +238,11 @@ export function treat({ treatment, output, exit = null, filter = null, env = pro
   const shown = r.why || r.text.length >= whole.length ? whole : r.text;
   const out = { shown, whole: shown === whole, runner: r.runner ?? null, fallback: r.why ?? null, lost: 0, checked: true };
   if (exit === 0 || out.whole) return out;
-  const has = squash(shown);
+  const has = new Map();
+  for (const l of shown.split('\n').map(squash)) has.set(l, (has.get(l) ?? 0) + 1);
   const { known, lines } = diagnosticsOf(raw);
-  return { ...out, lost: new Set(lines.map(squash).filter((l) => !has.includes(l))).size, checked: known };
+  const lost = lines.map(squash).filter((l) => { const n = has.get(l) ?? 0; has.set(l, n - 1); return n < 1; }).length;
+  return { ...out, lost, checked: known };
 }
 
 export const openingLine = (log) => `[test-output] running once; full output in ${log}`;
@@ -266,10 +272,10 @@ export function ruleNames(rules, command) {
 // Why a test or build command is not for the wrapper, or null: it is not run by itself, rtk cannot read
 // it, or the arm's own rules do not allow it.
 function leaveWhy(config, command, c) {
-  const bare = command.trim().replace(/\s+2>&1$/, '');
+  const text = bare(command);
   return c.form !== 'plain' ? `the command is ${FORMS[c.form]}`
     : config.treatment === RTK && !c.rtk ? 'rtk has no filter for this command'
-    : !ruleNames(config.allow, bare) || ruleNames(config.deny, bare) ? 'the arm\'s settings do not allow it' : null;
+    : !ruleNames(config.allow, text) || ruleNames(config.deny, text) ? 'the arm\'s settings do not allow it' : null;
 }
 
 // What the hook makes of a command, and the command back from it. Claude Code checks its permission rules
