@@ -176,7 +176,7 @@ export function topTickets(rounds, { limit = 10 } = {}) {
   return [...by.values()].map((rs) => {
     const t = totalOf(rs);
     return { repo: rs[0].repo, ticket: rs[0].ticket, rounds: rs.length, unknown: t.unknown, total: t.unknown ? null : t.total, usd: t.unknown ? null : t.usd };
-  }).sort((a, b) => (b.total ?? -1) - (a.total ?? -1) || a.ticket.localeCompare(b.ticket)).slice(0, limit);
+  }).sort((a, b) => (b.total ?? -1) - (a.total ?? -1) || a.ticket.localeCompare(b.ticket)).slice(0, limit); // cut-ok: a list
 }
 
 // What Usage & costs draws for the `days` 24-hour days to `now`, the window phase0-report --days

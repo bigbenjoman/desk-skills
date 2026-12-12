@@ -227,6 +227,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFile
 import { userInfo } from 'node:os';
 import { dirname, extname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cutText } from './cut-text.mjs';
 import { uiLogFile } from './desk-app.mjs';
 import * as E from './desk-env.mjs';
 import { frame, makeFeed, openStream } from './desk-ui-events.mjs';
@@ -438,7 +439,7 @@ export function githubState(stderr) {
   const text = String(stderr ?? '');
   if (/HTTP 401|Bad credentials|gh auth login|not logged in|token .*invalid/i.test(text)) return { ok: false, reason: 'signin', detail: null };
   const http = /HTTP (\d{3})/.exec(text);
-  const line = text.trim().split('\n')[0].slice(0, 120);
+  const line = cutText(text.trim().split('\n')[0], 120);
   return { ok: false, reason: 'down', detail: http ? `gh: HTTP ${http[1]}` : `gh: ${line || 'no answer'}` };
 }
 // The earliest next check-in across the repos, each at its own §3b Check-in times (the default where unset
@@ -731,7 +732,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   const refuse = (res, status, code, message) => send(res, status, { error: { code, message } });
 
   function session(req) {
-    const sids = cookiesOf(req).slice(0, 8);
+    const sids = cookiesOf(req).slice(0, 8); // cut-ok: a list
     if (!sids.length) return null;
     for (const [id, s] of sessions) {
       if (s.expires <= Date.now()) { sessions.delete(id); continue; }
@@ -805,7 +806,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const listed = await run(join(HERE, 'needs-you.mjs'), ['list', '--json', '--no-settle', repo], at, READ_TIMEOUT_MS);
     let items;
     try { items = JSON.parse(listed.stdout).items.filter((i) => i.key === key && (batch === undefined || i.batch === batch)); } catch { items = null; }
-    if (listed.exit !== 0 || !items) throw new Error(`needs-you list ${repo} exited ${listed.exit}: ${listed.stderr.trim().slice(0, 300)}`);
+    if (listed.exit !== 0 || !items) throw new Error(`needs-you list ${repo} exited ${listed.exit}: ${cutText(listed.stderr.trim(), 300)}`);
     const offered = [...new Set(items.flatMap((i) => i.actions.map((a) => a.action)))];
     const actions = [wanted].flat();
     const action = actions.find((a) => offered.includes(a));
@@ -1066,8 +1067,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   }
   // desk-env's refusal of a read (exit 1 or 4: its text, 409), or a failure (500).
   const deskRefusal = (ran) => (SUB_STATUS[ran.exit] === 409 ? [409, 'subscription', (ran.stderr || ran.stdout).trim()]
-    : (console.error(`desk-ui: desk-env exited ${ran.exit}: ${ran.stderr.trim().slice(0, 300)}`), [500, 'read', "Could not run desk's command; see the server log."]));
-  const numberOf = (res, part) => { if (SUB_N.test(part)) return part; refuse(res, 404, 'subscription', `There is no subscription #${String(part).slice(0, 20)}.`); return null; };
+    : (console.error(`desk-ui: desk-env exited ${ran.exit}: ${cutText(ran.stderr.trim(), 300)}`), [500, 'read', "Could not run desk's command; see the server log."]));
+  const numberOf = (res, part) => { if (SUB_N.test(part)) return part; refuse(res, 404, 'subscription', `There is no subscription #${cutText(String(part), 20)}.`); return null; };
   // The subscription a write names by number, as its body names it read: { kind, name }, or null.
   const whoOf = (body) => (typeof body.kind === 'string' && typeof body.name === 'string' && body.kind.length <= 100 && body.name.length <= 100 ? { kind: body.kind, name: body.name } : null);
   const WHO_SAID = "kind and name are the subscription's, as GET /api/subscriptions lists it at that number.";
@@ -1539,7 +1540,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // settling list, which records what has shipped.
   async function needsYouList(settle) {
     const listed = await run(join(HERE, 'needs-you.mjs'), ['list', '--json', ...(settle ? [] : ['--no-settle'])], { env: E.otherRepoEnv() }, READ_TIMEOUT_MS);
-    if (listed.exit !== 0) throw new Error(`needs-you list exited ${listed.exit}: ${listed.stderr.trim().slice(0, 300)}`);
+    if (listed.exit !== 0) throw new Error(`needs-you list exited ${listed.exit}: ${cutText(listed.stderr.trim(), 300)}`);
     return JSON.parse(listed.stdout);
   }
   const inboxState = { settling: null, settledAt: null, lastSettle: -Infinity, github: null };
@@ -2115,7 +2116,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     if (!had || clock() - had.at >= CALLERS_MS) {
       const read = run(join(binDir(), 'cache-report.mjs'), ['--json', '--days', String(days)], { env: E.otherRepoEnv() }, READ_TIMEOUT_MS).then((r) => {
         try { if (r.exit === 0) return { status: 200, body: JSON.parse(r.stdout) }; } catch { /* not JSON */ }
-        console.error(`desk-ui: callers: cache-report exited ${r.exit}: ${r.stderr.trim().slice(0, 300)}`);
+        console.error(`desk-ui: callers: cache-report exited ${r.exit}: ${cutText(r.stderr.trim(), 300)}`);
         callers.delete(days);
         return { status: 500, body: { error: { code: 'read', message: "Could not read the session transcripts; see the server log." } } };
       });
@@ -2218,7 +2219,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       const { all } = await loadAll();
       for (const id of new Set(ids)) {
         const m = /^([^/]+)\/([^/]+)$/.exec(id);
-        if (!m || !SLUG.test(m[1]) || !E.SAFE_ID.test(m[2]) || m[2].includes('..')) return refuse(res, 400, 'watch', `${id.slice(0, 80)} is not <repo slug>/<KEY>.`);
+        if (!m || !SLUG.test(m[1]) || !E.SAFE_ID.test(m[2]) || m[2].includes('..')) return refuse(res, 400, 'watch', `${cutText(id, 80)} is not <repo slug>/<KEY>.`);
         const h = await logHolder(all, m[1], m[2]);
         if (h.refuse) return refuse(res, ...h.refuse);
         watches.push({ key: id, file: logOf(h.r, m[2]) });
@@ -2405,14 +2406,14 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
 
   // One line per request: method, path and status only, never a header, a query or a body.
   const server = createServer((req, res) => {
-    res.on('finish', () => log(`${new Date().toISOString()} ${req.method} ${String(req.url ?? '').split('?')[0].slice(0, 200)} ${res.statusCode}`));
+    res.on('finish', () => log(`${new Date().toISOString()} ${req.method} ${cutText(String(req.url ?? '').split('?')[0], 200)} ${res.statusCode}`));
     handle(req, res).catch(() => { if (!res.headersSent) refuse(res, 500, 'internal', 'Something went wrong.'); else res.destroy(); });
   });
   // A browser always sends Origin on an upgrade, so one without the app's is refused like a POST.
   server.on('upgrade', (req, socket) => {
     const ok = hosts.has(String(req.headers.host ?? '')) && req.headers.origin === origin;
     const status = ok ? '404 Not Found' : '403 Forbidden';
-    log(`${new Date().toISOString()} UPGRADE ${String(req.url ?? '').split('?')[0].slice(0, 200)} ${status.slice(0, 3)}`);
+    log(`${new Date().toISOString()} UPGRADE ${cutText(String(req.url ?? '').split('?')[0], 200)} ${cutText(status, 3)}`);
     socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\nX-Desk-Boot: ${boot}\r\n\r\n`);
   });
   server.on('close', () => { clearInterval(appWatch); feed.stop(); broker.stop(); streams.stop(); terminals.stop(); });

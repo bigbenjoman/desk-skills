@@ -10,14 +10,15 @@
 // The broker adds two of its own, from the permission relay (desk-ui-sessions.mjs):
 //   permission_request { requestId, toolUseId, tool, input, seeded }   a call waiting on the person
 //   permission         { requestId, decision }   allow | deny, or cancelled when Claude withdrew it
-// Nothing here runs anything, and it imports only log-tool-calls.mjs, which imports nothing, so the
-// panel's tests read the same frames.
+// Nothing here runs anything, and it imports only cut-text.mjs and log-tool-calls.mjs, which import
+// nothing, so the panel's tests read the same frames.
+import { cutText } from './cut-text.mjs';
 import { resultsIn } from './log-tool-calls.mjs';
 
 export const SUMMARY_MAX = 4096;
 const INPUT_MAX = 2048;
 
-const clip = (s, n) => (s.length > n ? `${s.slice(0, n)}…` : s);
+const clip = (s, n) => (s.length > n ? `${cutText(s, n)}…` : s);
 // A tool call's input as the card shows it: each string field clipped to `max`, nothing nested kept.
 function inputOf(input, max = INPUT_MAX) {
   const out = {};

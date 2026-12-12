@@ -139,10 +139,10 @@ function keyWord(w, strict = false) {
   if (strict && KEY_BODY.has(p[0])) return KEY_BODY.get(p[0]).test(rest) ? p[0] : null;
   const cut = rest.search(/[.:/@]/);
   if (strict) {
-    const b = cut < 0 ? rest : rest.slice(0, cut);
+    const b = cut < 0 ? rest : rest.slice(0, cut); // cut-ok: to a position
     return keyShaped(b, 0) && !(p[0] === 'sk-' && skFixture(b)) ? p[0] : null;
   }
-  return keyShaped(cut < 0 ? w : w.slice(0, p[0].length + cut)) ? p[0] : null;
+  return keyShaped(cut < 0 ? w : w.slice(0, p[0].length + cut)) ? p[0] : null; // cut-ok: to a position
 }
 const holdsKey = (text) => SECRET_ANYWHERE.test(text)
   || words(text).some((w) => (w.length >= 16 && SECRET_VALUE.test(w)) || keyWord(w));

@@ -61,6 +61,7 @@
 //                                      PR's state by number, the merge lines, the PRs whose read failed
 //                                      (`unread`), and how many merges were recorded with the merge log
 //                                      unread, so with their merger unknown
+import { cutText } from '../cut-text.mjs';
 import { FOLLOW_ON_MAX, followOnPending, postMergeOwed } from '../harvest.mjs';
 import { fromReview, reviewStep, STEP_TYPES, latestReview, postMergeSteps } from '../undraft.mjs';
 import { deskStep, notOwnPr, foreignQuestion } from './shared.mjs';
@@ -216,7 +217,7 @@ export function* decidePrStatus(s) {
     // A criterion typed ops or person is a step only an operator or a person takes, so a worker's own steps never stand in for it:
     // it is added beside them, and a step already worded the same under the same gate takes its type, criterion and PR.
     const same = (h, x) => reviewStep(h?.step) === x.step && (h?.after ?? null) === (x.after ?? null);
-    const fresh = by ? [] : st.post_merge.filter((x) => !declared || STEP_TYPES.includes(x.type)).map((x) => ({ step: reviewStep(x.step).slice(0, FOLLOW_ON_MAX), row: null, from: 'review', ...(x.gap ? { gap: x.gap, pr: Number(n) } : {}), ...(STEP_TYPES.includes(x.type) ? { type: x.type } : {}), ...(x.after ? { after: x.after } : {}) }));
+    const fresh = by ? [] : st.post_merge.filter((x) => !declared || STEP_TYPES.includes(x.type)).map((x) => ({ step: cutText(reviewStep(x.step), FOLLOW_ON_MAX), row: null, from: 'review', ...(x.gap ? { gap: x.gap, pr: Number(n) } : {}), ...(STEP_TYPES.includes(x.type) ? { type: x.type } : {}), ...(x.after ? { after: x.after } : {}) }));
     const later = fresh.filter((x) => !have.some((h) => same(h, x)));
     const kept = have.map((h) => {
       const x = h?.type ? null : fresh.find((f) => f.type && same(h, f));

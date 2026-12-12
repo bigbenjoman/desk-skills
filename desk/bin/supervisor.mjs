@@ -124,6 +124,7 @@
 // a batch is stopped first (the repo's one driver, started again without it), and the batch is not run until a later tick archives it. An explicit DESK_BATCH, DESK_QUEUE or
 // DESK_AUTOPILOT_STATE names one batch, and a tick runs only that one, with no archive check.
 import { existsSync, readFileSync, readdirSync, writeFileSync, appendFileSync, mkdirSync, rmSync, renameSync, statSync, openSync, closeSync, fstatSync, readSync } from 'node:fs';
+import { cutText } from './cut-text.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
@@ -475,7 +476,7 @@ function standingWantsDriver(batches) {
 // the pass itself failing. Everything else waits for the check-in.
 function toPush(v) {
   if (v.status === 'error') {
-    const why = `the pass refused or failed: ${String(v.message ?? '').split('\n')[0].slice(0, 120)}`;
+    const why = `the pass refused or failed: ${cutText(String(v.message ?? '').split('\n')[0], 120)}`;
     return [{ key: why, text: why }];
   }
   return (Array.isArray(v.push) ? v.push : []).filter((p) => p?.key && p.text);
@@ -490,7 +491,7 @@ function needsPushes(v, others) {
   const items = [
     ...(Array.isArray(v.parked) ? v.parked : []).filter((p) => p?.key).map((p) => ({ ticket: p.key, text: `${p.key}: ${p.question || 'parked'}` })),
     ...(Array.isArray(v.waiting) ? v.waiting : []).filter((w) => typeof w === 'string' && w).map((w) => ({ ticket: w.split(':')[0], text: w })),
-  ].map((i) => ({ key: `needs:${i.text.slice(0, 160)}`, text: i.text.slice(0, 300), ticket: i.ticket }));
+  ].map((i) => ({ key: `needs:${cutText(i.text, 160)}`, text: cutText(i.text, 300), ticket: i.ticket }));
   return { pushes: items.filter((i) => !named.has(i.ticket)), covered: items.filter((i) => named.has(i.ticket)).map((i) => i.key) };
 }
 
@@ -1519,7 +1520,7 @@ function runPass(state, q, s, log, stamp, intake = []) {
   // A pass that refused or failed may have written no heartbeat (pass.mjs writes it once it holds the
   // lock), so the tick's record says why no pass ran, and whether its push has been shown.
   if (v.status === 'error') {
-    tickHeld = { by: 'pass', why: String(v.message ?? '').split('\n')[0].slice(0, 120), told: passPush.push.length > 0 && passPush.push.every((p) => s.notified.includes(p.key)) };
+    tickHeld = { by: 'pass', why: cutText(String(v.message ?? '').split('\n')[0], 120), told: passPush.push.length > 0 && passPush.push.every((p) => s.notified.includes(p.key)) };
   }
   // Idle is recorded only once its notification is out: until then the next interval passes again.
   if (v.status === 'idle' && sent) {
@@ -1614,7 +1615,7 @@ function driverStop(state, from) {
   const lines = text.split('\n').map((l) => l.trim().replace(STAMP, '')).filter(Boolean);
   const codes = lines.map((l) => EXITED.exec(l)?.[1]).filter(Boolean);
   const said = lines.filter((l) => !EXITED.test(l));
-  const reason = (said.filter((l) => l.startsWith('FAIL')).pop() ?? said.pop() ?? 'it wrote nothing to its log').slice(0, 300);
+  const reason = cutText(said.filter((l) => l.startsWith('FAIL')).pop() ?? said.pop() ?? 'it wrote nothing to its log', 300);
   return { code: codes.length ? Number(codes.at(-1)) : null, reason };
 }
 

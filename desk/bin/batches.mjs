@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { heldFile } from './build-memo.mjs';
+import { cutText } from './cut-text.mjs';
 import * as E from './desk-env.mjs';
 import { IDLE_RECHECK_MS, epicBatch, personStep, personStepPark, prStatusOf, readQueue, ticketFinished, triageGate } from './batch-state.mjs';
 import { archivedOf, everyTicket, owesReopen } from './queue-store.mjs';
@@ -149,7 +150,7 @@ export function slotFor(q) {
     const epic = String(q.epic);
     return E.SAFE_ID.test(epic) && !epic.includes('..') ? { name: epic, by: 'epic' } : { why: `its epic "${epic}" is not a batch name (letters, digits, . _ - only; no ..)` };
   }
-  const name = String(q.base ?? '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/\.{2,}/g, '.').slice(0, 100).replace(/^[^A-Za-z0-9]+|[-.]+$/g, '');
+  const name = cutText(String(q.base ?? '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/\.{2,}/g, '.'), 100).replace(/^[^A-Za-z0-9]+|[-.]+$/g, '');
   return E.SAFE_ID.test(name) ? { name, by: 'branch' } : { why: `its queue names no epic, and its base "${q.base}" makes no batch name` };
 }
 

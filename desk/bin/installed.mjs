@@ -139,7 +139,7 @@ const SHA = /^[0-9a-f]{40}$/;
 const MAIN_REF = 'refs/remotes/origin/main';
 function movedFrom(git, from, v) {
   if (!SHA.test(from ?? '') || !SHA.test(v.commit) || from === v.commit) return {};
-  const skip = (why) => ({ why: `the move ${from.slice(0, 12)} -> ${v.commit.slice(0, 12)} is not recorded for the release watch: ${why}` });
+  const skip = (why) => ({ why: `the move ${from.slice(0, 12)} -> ${v.commit.slice(0, 12)} is not recorded for the release watch: ${why}` }); // cut-ok: a sha
   if (v.dirty) return skip('the checkout has uncommitted changes');
   const f = forwardOnMain(git, from, v.commit);
   return f.why ? skip(f.why) : { move: { at: v.at, from, to: v.commit, merges: f.merges } };
@@ -157,7 +157,7 @@ export function mainCommitsBetween(git, from, to) {
 // {merges}, main's own commits between them, first parent only, as the auto-release counts them; else
 // {why} it is no release. The release watch's record and the app's "Desk updated" toast both ask it.
 export function forwardOnMain(git, from, to) {
-  if (git('merge-base', '--is-ancestor', from, to).status !== 0) return { why: `${String(from).slice(0, 12)} is not an ancestor of it` };
+  if (git('merge-base', '--is-ancestor', from, to).status !== 0) return { why: `${String(from).slice(0, 12)} is not an ancestor of it` }; // cut-ok: a sha
   if (git('merge-base', '--is-ancestor', to, MAIN_REF).status !== 0) return { why: `it is not on ${MAIN_REF.replace('refs/remotes/', '')}` };
   const merges = mainCommitsBetween(git, from, to);
   return merges != null ? { merges } : { why: 'the merges between them could not be counted' };
@@ -486,7 +486,7 @@ if (isMain()) {
       console.log(`${v.commit}${v.dirty ? ' (with uncommitted changes)' : ''}${v.dirty === null ? ' (not a git checkout)' : ''}`);
       if (why) console.error(`installed: ${why}`);
       // Not awaited: release-watch.mjs imports this module, which must finish evaluating first.
-      if (move) recordMove(move).catch((e) => console.error(`installed: the release ${move.from.slice(0, 12)} -> ${move.to.slice(0, 12)} was not recorded for the release watch: ${e.message}`));
+      if (move) recordMove(move).catch((e) => console.error(`installed: the release ${move.from.slice(0, 12)} -> ${move.to.slice(0, 12)} was not recorded for the release watch: ${e.message}`)); // cut-ok: a sha
     }
     else if (cmd === 'version') { const v = readInstalled(); if (v) console.log(v.commit); }
     else if (cmd === 'running') { const v = runningVersion(); if (v) console.log(v); }

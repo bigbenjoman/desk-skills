@@ -53,7 +53,7 @@ export function normalizeNotify(raw) {
   const off = Array.isArray(r.off) ? [...new Set(r.off.filter((k) => KINDS.includes(k) && k !== 'production'))] : DEFAULT_NOTIFY.off;
   const q = r.quiet;
   const quiet = q && HHMM.test(q.from) && HHMM.test(q.to) && q.from !== q.to ? { from: q.from, to: q.to } : null;
-  const muted = Array.isArray(r.muted) ? [...new Set(r.muted.filter((s) => typeof s === 'string' && SLUG.test(s)))].slice(0, 200) : [];
+  const muted = Array.isArray(r.muted) ? [...new Set(r.muted.filter((s) => typeof s === 'string' && SLUG.test(s)))].slice(0, 200) : []; // cut-ok: a list
   const sender = r.sender === 'supervisor' ? 'supervisor' : 'desk';
   return { off, quiet, muted, sender };
 }
@@ -61,7 +61,7 @@ export function readNotifyPrefs(file = appPrefsFile()) {
   try { return normalizeNotify(JSON.parse(readFileSync(file, 'utf8'))?.notifications); } catch { return normalizeNotify(null); }
 }
 
-const minutes = (hhmm) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3));
+const minutes = (hhmm) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3)); // cut-ok: a time
 // Whether local time `now` is inside quiet hours (from inclusive, to exclusive; across midnight when from > to).
 export function inQuiet(quiet, now = new Date()) {
   if (!quiet) return false;

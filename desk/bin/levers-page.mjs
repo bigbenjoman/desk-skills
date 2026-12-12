@@ -7,6 +7,7 @@
 // when it is opened, switches the charts' range and keeps that choice for the next visit.
 //
 //   import { renderPages, pageAge } from './levers-page.mjs'
+import { cutText } from './cut-text.mjs';
 import { andList } from './desk-q-model.mjs';
 import { DECISION_RULE, KEPT_STATES as KEPT, REGISTRY, TESTING_STATES, isValued } from './lever-registry.mjs';
 import { DAY_MS, addDays } from './day-keys.mjs';
@@ -94,7 +95,7 @@ const isoWeek = (k) => {
   return 1 + Math.round(((d - jan4) / 86_400_000 - 3 + ((jan4.getUTCDay() + 6) % 7)) / 7);
 };
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-const monthName = (m) => `${MONTHS[Number(m.slice(5, 7)) - 1].slice(0, 3)} ${m.slice(0, 4)}`;
+const monthName = (m) => `${MONTHS[Number(m.slice(5, 7)) - 1].slice(0, 3)} ${m.slice(0, 4)}`; // cut-ok: a month key
 
 // ---- the metrics, as the pages title and format them ----------------------------------------------------
 // `less` and `more` word a figure below and above before levers; every metric is lower-is-better.
@@ -438,7 +439,7 @@ const changesFile = (n) => (n === 1 ? 'changes.html' : `changes-${n}.html`);
 
 function lastChanges(pages, tz, nowMs) {
   const all = pages.flatMap((p) => p.days.flatMap((d) => d.entries.map((e) => ({ e, p }))));
-  const five = all.slice(0, 5);
+  const five = all.slice(0, 5); // cut-ok: a list
   const list = five.length
     ? `<div class="card list">${five.map(({ e, p }) => `<a class="li" href="${changeHref(p.page, e.id)}"><span class="kind">${esc(KIND_LABEL[e.kind] ?? 'Change')}</span><span class="w">${esc(when(e.at, tz))}</span><span class="t">${esc(clip(e.title))}</span><span class="ef">${esc(effectWords(e, p, nowMs))}</span></a>`).join('')}</div>`
     : '<div class="card list"><p class="li-empty muted">Nothing has changed how desk works in the last 7 days.</p></div>';
@@ -908,7 +909,7 @@ function holdCards(h) {
   const window = `Tickets shipped in the last ${h.window_days} days: ${h.shipped ?? 0}`;
   const causeRows = [...(h.causes ?? []), ...(h.unsplit ? [h.unsplit] : [])].map((c) => (c.hours == null ? [esc(c.label), noData(c.reason)]
     : [esc(c.label), hrs(c.hours), String(c.tickets), hrs(c.per_ticket)]));
-  const held = (h.tickets ?? []).slice(0, TOP_HELD);
+  const held = (h.tickets ?? []).slice(0, TOP_HELD); // cut-ok: a list
   const labelOf = Object.fromEntries([...(h.causes ?? []), ...(h.unsplit ? [h.unsplit] : [])].map((c) => [c.cause, c.label]));
   const top = held.length ? `<p class="note">Held longest: ${held.map((x) => esc(`${x.key} (${x.repo}) ${hrs(x.total)}, ${Object.entries(x.hours).map(([c, v]) => `${labelOf[c] ?? c} ${hrs(v)}`).join(', ')}`)).join(' · ')}${h.tickets.length > TOP_HELD ? ` · and ${plural(h.tickets.length - TOP_HELD, 'more ticket')}` : ''}</p>` : '';
   const holds = cardTable('t-hold', 'Hold hours by cause', window, ['Cause', 'Hours', 'Tickets', 'Per shipped ticket'], causeRows, top);
@@ -941,7 +942,7 @@ function quotaCards(q) {
     : [['All weeks', noData(q.note ?? (q.tickets?.length ? 'no shipped ticket has a weekly figure yet' : 'no ticket has shipped since the usage ledger started'))]];
   const trendCard = cardTable('t-qtrend', 'Weekly limit per shipped ticket', mix ? `Standardised to the whole record’s mix of sizes: ${mix}` : 'Raw and standardised to the mix of sizes',
     ['Week', 'Tickets', 'Raw', 'Standardised'], trendRows, '<p class="note">Points of the weekly limit each ticket used, on average. The standardised series weighs each size by its share of every ticket recorded, so a week of larger tickets does not read as dearer.</p>');
-  const tickets = [...(q.tickets ?? [])].sort((a, b) => String(b.merged_at).localeCompare(String(a.merged_at))).slice(0, QUOTA_TICKETS);
+  const tickets = [...(q.tickets ?? [])].sort((a, b) => String(b.merged_at).localeCompare(String(a.merged_at))).slice(0, QUOTA_TICKETS); // cut-ok: a list
   const reason = (t, w) => Object.values(t.accounts).map((a) => a[w]?.reason).find(Boolean) ?? 'no session of it is on the usage ledger';
   // A ticket on more than one account adds points of different limits: each account's are named beside the sum.
   const perAccount = (t, w) => (Object.keys(t.accounts).length > 1 ? ` <span class="note">(${Object.entries(t.accounts).map(([a, x]) => `${label(a)} ${p1(x[w].points)}`).join(', ')})</span>` : '');
@@ -961,7 +962,7 @@ function quotaCards(q) {
   const calCard = cardTable('t-qcal', 'Calibration', `Each account’s use, headless and interactive apart, over the last ${q.window_days} days`,
     ['Account, use, window', 'Spans', 'Readings', 'Points per unit (90%)', 'Lower bound'], calRows.length ? calRows : [['Accounts', noData('no session on the usage ledger holds a reading of the limits')]],
     '<p class="note">A span is two readings of one limit with only one kind of use between them. A unit is a million tokens at the bench’s weights for each model and token type. Lower bound: a span ended at a full limit, so it rose less than its use.</p>');
-  const days = (q.days ?? []).filter((d) => d.day >= addDays(q.to.slice(0, 10), -(QUOTA_DAYS - 1)));
+  const days = (q.days ?? []).filter((d) => d.day >= addDays(q.to.slice(0, 10), -(QUOTA_DAYS - 1))); // cut-ok: a date
   const dayRows = days.map((d) => (d.unexplained ? [esc(`${dayLabel(d.day)}, ${q.labels?.[d.account] ?? d.account}`), p1(d.movement), range(d.explained), range(d.unexplained), d.share == null ? '' : `${Math.round(d.share * 100)}%`]
     : [esc(`${dayLabel(d.day)}, ${q.labels?.[d.account] ?? d.account}`), noData(d.reason)]));
   const weekRows = (q.weeks ?? []).slice(-4).map((w) => [esc(`Week of ${dayLabel(w.week)}, ${q.labels?.[w.account] ?? w.account}`),
@@ -998,7 +999,7 @@ const SETTINGS_ROWS = 30;
 const SETTINGS_CHARS = 300;
 // A change's title or note as a page shows it: at most SETTINGS_CHARS characters, since a commit with
 // no PR is titled by its whole subject.
-const clip = (s, n = SETTINGS_CHARS) => { const t = String(s ?? ''); return t.length > n ? `${t.slice(0, n)}…` : t; };
+const clip = (s, n = SETTINGS_CHARS) => { const t = String(s ?? ''); return t.length > n ? `${cutText(t, n)}…` : t; };
 // A lever page's History shows its newest HISTORY_ROWS changes; the rest are on Changes.
 const HISTORY_ROWS = 50;
 // The most one change takes on a page: one bigger shows only its summary line, every part of it clipped.
@@ -1010,7 +1011,7 @@ function settingsValues(xs) {
   let n = 0;
   for (const x of all) {
     if (shown.length && n + 2 + x.length > SETTINGS_CHARS) break;
-    shown.push(x.length > SETTINGS_CHARS ? `${x.slice(0, SETTINGS_CHARS)}…` : x);
+    shown.push(x.length > SETTINGS_CHARS ? `${cutText(x, SETTINGS_CHARS)}…` : x);
     n += x.length + 2;
   }
   const more = all.length - shown.length;

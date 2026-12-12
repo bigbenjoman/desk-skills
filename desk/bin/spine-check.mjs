@@ -7,6 +7,7 @@
 // child's spec changed (checkChild, below). A child's specs, like the base gate's, are the batch's
 // own (batchSpecPaths): another epic's in the same directory, titled with the same id, never count.
 import { existsSync } from 'node:fs';
+import { cutText } from './cut-text.mjs';
 import { execFileSync } from 'node:child_process';
 import { posix } from 'node:path';
 import { changedFiles } from './scope-report.mjs';
@@ -322,7 +323,7 @@ export function checkChild({ worktree, base, source = null, specDir, owners, key
     const r = run(id, idScope(dir, mine, specs));
     if (r.ok) continue;
     const named = specs.map((s) => `"${s.title}" in ${s.path}`).join(', ');
-    const tail = String(r.out ?? '').trim().split('\n').slice(-3).join(' ').slice(0, 300);
+    const tail = cutText(String(r.out ?? '').trim().split('\n').slice(-3).join(' '), 300);
     problems.push(`${id}: ${named} fails when run (${r.command ?? 'the §4 Acceptance specs command'})${tail ? `: ${tail}` : ''}`);
   }
   return { ok: problems.length === 0, problems };

@@ -134,6 +134,7 @@ import * as E from './desk-env.mjs';
 import { localDay, parseDfAvailableGB } from './machine.mjs';
 import { isDir, loginEnv, readSubscriptions, repoSubscription, signInCommand } from './logins.mjs';
 import { inUse, loginKey, loginOf, workLoginDirs } from './claude-logins.mjs';
+import { cutText } from './cut-text.mjs';
 import { probeNow } from './usage-probe.mjs';
 import { accountEnv } from './review-post.mjs';
 import { signedIn, SIGNIN_CMD } from './upload-queue.mjs';
@@ -366,7 +367,7 @@ function runCommand([cmd, ...args], timeoutMs, cmdEnv = undefined, keepOut = fal
       const last = out.trim().split('\n').map((l) => l.trim()).filter(Boolean).at(-1);
       // A read desk's gh wrapper held for an empty budget (exit BUDGET_EXIT) is the API limit used up, as
       // GitHub's own refusal is: never a sign-in.
-      finish({ ok: false, why: `${last ? `${last.slice(0, 160)}; ` : ''}exited ${code ?? signal}`, kind: failureKind(out), ...(ghLimited(out) || (cmd === 'gh' && code === BUDGET_EXIT) ? { limited: true } : {}), ...(GH_NO_ACTIVE.test(out) ? { noActive: true } : {}) });
+      finish({ ok: false, why: `${last ? `${cutText(last, 160)}; ` : ''}exited ${code ?? signal}`, kind: failureKind(out), ...(ghLimited(out) || (cmd === 'gh' && code === BUDGET_EXIT) ? { limited: true } : {}), ...(GH_NO_ACTIVE.test(out) ? { noActive: true } : {}) });
     });
   });
 }
@@ -580,7 +581,7 @@ const heldSets = (rec) => {
 // The runs whose jobs a read at `now` reads: the oldest QUEUED_RUNS_READ of those that have waited
 // RUNNER_WAIT_MS, queued before in-progress.
 const choose = (runs, now) => runs.filter((r) => now - queuedAt(r) >= RUNNER_WAIT_MS)
-  .sort((a, b) => (b.queued === true) - (a.queued === true) || queuedAt(a) - queuedAt(b)).slice(0, QUEUED_RUNS_READ);
+  .sort((a, b) => (b.queued === true) - (a.queued === true) || queuedAt(a) - queuedAt(b)).slice(0, QUEUED_RUNS_READ); // cut-ok: a list
 
 // The self-hosted jobs of `runs` queued and kept by `keep`, JOB_READS_AT_ONCE runs at a time.
 // -> { jobs } or { why } where a read failed.

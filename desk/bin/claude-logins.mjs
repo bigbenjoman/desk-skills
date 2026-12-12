@@ -11,6 +11,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnAsync } from './build-memo.mjs';
+import { cutText } from './cut-text.mjs';
 import { loginFile, repoSubscriptions, subscriptionsPath } from './desk-env.mjs';
 import { liveEndpointDirs } from './endpoint-runs.mjs';
 import { codexLogins } from './codex-usage.mjs';
@@ -104,7 +105,7 @@ function registryOf(logins, runOf) {
     const r = runOf(l, i);
     const at = `the registry of claude login ${l.name} (${l.folder})`;
     if (r.error || r.signal) return { ok: false, live: null, why: `${at}: ${r.error?.code === 'ETIMEDOUT' || r.signal ? `no answer within ${CHECK_TIMEOUT_MS / 1000}s` : r.error.message}` };
-    if (r.status !== 0) return { ok: false, live: null, why: `${at}: exited ${r.status}${(r.stderr ?? '').trim() ? `: ${r.stderr.trim().split('\n').pop().slice(0, 200)}` : ''}` };
+    if (r.status !== 0) return { ok: false, live: null, why: `${at}: exited ${r.status}${(r.stderr ?? '').trim() ? `: ${cutText(r.stderr.trim().split('\n').pop(), 200)}` : ''}` };
     let list;
     try { list = JSON.parse(r.stdout || '[]'); } catch { return { ok: false, live: null, why: `${at}: not JSON` }; }
     if (!Array.isArray(list)) return { ok: false, live: null, why: `${at}: not a list` };

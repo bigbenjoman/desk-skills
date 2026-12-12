@@ -5,6 +5,7 @@
 import { readFileSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
+import { clipText } from './cut-text.mjs';
 import { psRows } from './desk-env.mjs';
 import { since } from './gate.mjs';
 import { leaseDir, readStore, storeFile } from './leases.mjs';
@@ -325,7 +326,7 @@ export const holderOf = (r) => ({ pid: r.pid, repo: r.repo ?? null, where: r.cwd
 // A holder (holderOf) as `<where>: <command>, held <age>`, the command cut to `cut` characters (null
 // keeps it whole) and the age as `age` gives a span of milliseconds.
 export function holderText(h, { cut = 80, age = since } = {}) {
-  const cmd = cut != null && h.cmd.length > cut ? `${h.cmd.slice(0, cut - 1)}…` : h.cmd;
+  const cmd = cut != null ? clipText(h.cmd, cut) : h.cmd;
   return `${h.where}: ${cmd}, ${Number.isFinite(h.heldS) ? `held ${age(h.heldS * 1000)}` : 'held for an unknown time'}`;
 }
 // Each holder (holderOf) as holderText gives it, `; `-separated.

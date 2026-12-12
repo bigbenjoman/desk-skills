@@ -26,6 +26,7 @@
 import { closeSync, openSync, readFileSync, readSync, statSync, watch } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import { gunzipSync } from 'node:zlib';
+import { clipText, cutText } from './cut-text.mjs';
 import { markersIn, saidIn } from './harvest.mjs';
 import { frame, openStream } from './desk-ui-events.mjs';
 import { resultsIn } from './log-tool-calls.mjs';
@@ -45,7 +46,7 @@ const LINE_MAX = 8 * 1024 * 1024;
 // The most of an earlier round's log, decompressed, that is read to show it.
 const ROUND_MAX = 64 * 1024 * 1024;
 
-const cut = (s, n = SUMMARY) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
+const cut = (s, n = SUMMARY) => clipText(String(s ?? '').replace(/\s+/g, ' ').trim(), n);
 // A path cut from its start, so the file's name stays: "…/desk-pr/scripts/stitch.mjs".
 const cutPath = (p, n = SUMMARY) => { const t = String(p ?? ''); return t.length > n ? `…${t.slice(t.length - n + 1)}` : t; };
 const lineCount = (s) => (s ? String(s).split('\n').length : 0);
@@ -89,8 +90,8 @@ export function parseLine(line, offset = 0, bytes = Buffer.byteLength(String(lin
       const parent = d.parent_tool_use_id ?? null;
       for (const c of d.message?.content ?? []) {
         for (const [k, v] of markersIn([saidIn(c) ?? ''])) if (k === 'AUTOPILOT_STAGE' && v.trim()) out.push(stamp({ kind: 'stage', label: v.trim() }));
-        if (c?.type === 'text' && typeof c.text === 'string' && c.text.trim()) out.push(stamp({ kind: 'text', text: c.text.slice(0, TEXT_MAX), parent }));
-        else if (c?.type === 'thinking' && typeof c.thinking === 'string' && c.thinking.trim()) out.push(stamp({ kind: 'thinking', text: c.thinking.slice(0, TEXT_MAX), parent }));
+        if (c?.type === 'text' && typeof c.text === 'string' && c.text.trim()) out.push(stamp({ kind: 'text', text: cutText(c.text, TEXT_MAX), parent }));
+        else if (c?.type === 'thinking' && typeof c.thinking === 'string' && c.thinking.trim()) out.push(stamp({ kind: 'thinking', text: cutText(c.thinking, TEXT_MAX), parent }));
         else if (c?.type === 'tool_use') out.push(stamp({ kind: 'tool', id: c.id ?? null, name: String(c.name ?? 'tool'), ...summarise(c.name, c.input), parent }));
       }
       return out;
@@ -103,7 +104,7 @@ export function parseLine(line, offset = 0, bytes = Buffer.byteLength(String(lin
       return [stamp({ kind: 'rate', type: r.rateLimitType ?? null, resets_at: r.resetsAt ?? null, used: typeof used === 'number' ? used : null })];
     }
     case 'result': return [stamp({ kind: 'result', ok: d.is_error !== true && (d.subtype == null || d.subtype === 'success'), duration_ms: d.duration_ms ?? null,
-      cost_usd: d.total_cost_usd ?? null, turns: d.num_turns ?? null, text: typeof d.result === 'string' ? d.result.slice(0, 300) : null })];
+      cost_usd: d.total_cost_usd ?? null, turns: d.num_turns ?? null, text: typeof d.result === 'string' ? cutText(d.result, 300) : null })];
     default: return [];
   }
 }
@@ -362,7 +363,7 @@ export function resultBody(file, offset, round = null) {
   try { d = JSON.parse(line); } catch { d = null; }
   const results = resultsIn(d);
   if (!results.length) return { status: 404, message: 'That line is not a tool result.' };
-  return { status: 200, body: { results: results.map(({ id, failed, text }) => ({ id, text: text.slice(0, BODY_MAX), lines: lineCount(text), truncated: text.length > BODY_MAX, error: failed })) } };
+  return { status: 200, body: { results: results.map(({ id, failed, text }) => ({ id, text: cutText(text, BODY_MAX), lines: lineCount(text), truncated: text.length > BODY_MAX, error: failed })) } };
 }
 
 // Round `n` of a log that has moved on from it, as the window shows it: the events of its last

@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { heldFile } from './build-memo.mjs';
 import { describeCond, personClears, restating } from './clears-when.mjs';
+import { cutText } from './cut-text.mjs';
 import { attachArchive, mergedPrs } from './queue-store.mjs';
 import { PARK_KINDS, blockersOf } from './queue-states.mjs';
 import { postMergeUnmade } from './harvest.mjs';
@@ -851,7 +852,7 @@ export function workerRefusedStep(question) {
   const said = q.split(/(?<=[.?!;])\s+|\n+/).find((c) => TO_WORKER.test(c));
   if (!said) return null;
   const step = (CODE.exec(said)?.[1] ?? CODE.exec(q)?.[1] ?? SCRIPT.exec(q)?.[0] ?? said).trim();
-  return PUSH_STEP.test(step) ? null : step.slice(0, 200);
+  return PUSH_STEP.test(step) ? null : cutText(step, 200);
 }
 
 // The grant an answer records on a parked ticket, { grant }, or { why } when it records none. The lease
@@ -988,8 +989,8 @@ export function lanePark(r) {
   const reason = String(r.lane_reason ?? 'needs a person');
   const why = r.lane === 'D' ? `${designGap(r)}; ${reason}` : reason;
   return laneUnchecked(r)
-    ? `${laneParkHead(r.lane, true)}challenge could not read the code): confirm lane ${r.lane} or re-lane — ${why.slice(0, 120)}`
-    : `${laneParkHead(r.lane, false)}${why.slice(0, 160)}`;
+    ? `${laneParkHead(r.lane, true)}challenge could not read the code): confirm lane ${r.lane} or re-lane — ${cutText(why, 120)}`
+    : `${laneParkHead(r.lane, false)}${cutText(why, 160)}`;
 }
 
 // The park for a ticket sized L or XL, which is split rather than run whole, or null for any other size.
