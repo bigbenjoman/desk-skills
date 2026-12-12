@@ -5,11 +5,34 @@
 // GitHub reader, and reports ok, late, never, n/a and unread; findingsFor() adds one finding per broken
 // flow no open ticket covers, with an id stable across runs. watchTick() (DS-1465) checks them hourly:
 // one needs-you item and one serious finding per flow that stopped, cleared and commented once it is back.
-import { mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { FLOWS, check, filedAs, findingsFor, lineTime, parseSpan, readWatch, recoveryComment, reportLines, rowErrors, sourceParts, spanWords, watchTick } from '../desk/bin/promises.mjs';
+import {
+  FLOWS,
+  check,
+  filedAs,
+  findingsFor,
+  lineTime,
+  parseSpan,
+  readWatch,
+  recoveryComment,
+  reportLines,
+  rowErrors,
+  sourceParts,
+  spanWords,
+  watchTick,
+} from '../desk/bin/promises.mjs';
 import { scratch } from './scratch.mjs';
+import {
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };

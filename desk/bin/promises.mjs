@@ -46,16 +46,44 @@
 //
 // A broken row records why the flow was due (`due`: the trigger's call, else the `when` conditions it
 // is owed under, else that it is owed on every machine); the hourly watch raises nothing without one.
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { lock, tryLock, unlock, writeJsonAtomic } from './dir-lock.mjs';
-import { addFindings, findingEntry, readRuns, refLabel } from './findings-log.mjs';
-import { tailText } from './harvest.mjs';
 import { SCREENSHOT_FILE } from './desk-env.mjs';
-import { fileSha, linkedShas, readTags, tagsPath } from './upload-batches.mjs';
-import { attachArchive, everyTicket, readQueueAt } from './queue-store.mjs';
+import {
+  lock,
+  tryLock,
+  unlock,
+  writeJsonAtomic,
+} from './dir-lock.mjs';
+import {
+  addFindings,
+  findingEntry,
+  readRuns,
+  refLabel,
+} from './findings-log.mjs';
+import { tailText } from './harvest.mjs';
+import {
+  attachArchive,
+  everyTicket,
+  readQueueAt,
+} from './queue-store.mjs';
+import {
+  fileSha,
+  linkedShas,
+  readTags,
+  tagsPath,
+} from './upload-batches.mjs';
+import { spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import {
+  basename,
+  dirname,
+  join,
+} from 'node:path';
 
 const MIN = 60 * 1000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 
