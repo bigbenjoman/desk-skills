@@ -567,7 +567,7 @@ export function excludedWhy(r, lever, fp, map = null, registry = REGISTRY) {
   if (lever && r.location === 'cloud' && needsLocal(registry[lever])) return RAN_IN_CLOUD;
   if (registry[lever]?.model === 'text' && otherStage7Model(r, registry[lever])) return OTHER_STAGE7_MODEL;
   if (!costKnown(r)) return 'cost_incomplete';
-  if (fp&& rowFps(r, lever, map).some((x) => x !== fp)) return 'fp_reset';
+  if (fp && rowFps(r, lever, map).some((x) => x !== fp)) return 'fp_reset';
   return null;
 }
 
