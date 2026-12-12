@@ -102,7 +102,7 @@ function main(args) {
   const masks = [];
   const unread = [];
   for (let i = 0; i < args.length; i += 2) {
-    const [flag, pair = ''] = args.slice(i, i + 2);
+    const [flag, pair = ''] = args.slice(i, i + 2); // cut-ok: a list
     const at = pair.indexOf('=');
     if (!['--file', '--part', '--mask'].includes(flag) || at < 1) { console.error(USAGE); process.exit(2); }
     const [name, value] = [pair.slice(0, at), pair.slice(at + 1)];

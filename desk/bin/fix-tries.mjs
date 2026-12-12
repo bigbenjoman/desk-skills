@@ -43,6 +43,7 @@ import { evaluateGate, stateFailing, approvalFiles, staleVerdict, stepFailed, la
 import { baseSplit, heldReleased, runnerOrResource } from './failure-class.mjs';
 import { IDLE_RECHECK_MS, outsideRerunRecord } from './batch-state.mjs';
 import { normaliseLine, readError, pathsIn } from './evidence.mjs';
+import { clipText, cutText } from './cut-text.mjs';
 import { stepFits } from './workflow-yaml.mjs';
 import { askCategoryIn } from './decisions.mjs';
 import { AGENT_SETTLED, GRANTED, acceptOnly, acceptanceOn, acceptedAnswer, agentSettles, deskAccepted, evidenceIn, grantComment, nameable, personsCall, recommendedOf, spokenFor } from './accept-gaps.mjs';
@@ -55,7 +56,10 @@ import { envFileRels, readRefusal, workerReads } from './desk-lines.mjs';
 // What a worker is told to run after it merges the base in, before it pushes (config-schema.mjs
 // mergeFixRows' rows). It lives here, not beside mergeFixRows: config-schema.mjs is shared by every
 // suite, and a `desk-env <command>` in its code reads to tests/scope_sections.mjs as one it may run.
-const MERGE_FIX_TEXT = 'run each item `desk-env cmds format-cmd` prints (§4 Format), and, where `desk-env list fix-checks` (§4 "Checks a format or codegen run fixes") maps a check to `codegen`, each item `desk-env cmds codegen-cmd` prints (§4 Codegen), on the merged tree (none where a row prints nothing), and commit what they change in a commit of its own';
+const MERGE_FIX_TEXT = 'run each item `desk-env cmds format-cmd` prints (§4 Format), and, where `desk-env list fix-checks` (§4 "Checks a format or codegen run fixes") maps a check to `codegen`, each item `desk-env cmds codegen-cmd` prints (§4 Codegen), on the merged tree (none where a row prints nothing), and commit what the format scope keeps, and what codegen generates, in a commit of its own';
+// Which files that formatting may change: worker-contract-stage-3-commands.md states the same rule.
+export const formatScope = (base) => `The format scope: format only the files your branch differs on from its base (\`git diff --name-only origin/${base}...HEAD\`, once the merge is committed) and any file you edited while resolving the merge, naming them to the command where it takes file names. ` +
+  'Where it cannot be limited to chosen files (it names a whole package or directory), run it on a clean tree, `git add` those files alone, and discard its edits to every other file (`git restore .`) before you commit or run anything else; where you cannot, skip formatting and say so in your report.';
 
 export const FIX_TRIES_MAX = 2;
 // merge-driver.sh's own cap and gap: reruns per check per head, and the seconds between them.
@@ -285,18 +289,21 @@ const stateClears = (kind) => (kind === 'verdict'
   ? 'a §4 State check, which reads the review verdict at the head and not the code, so only a review of a new head turns it green'
   : kind === 'external' ? 'a §4 State check, which reads an outside reviewer\'s review at the head and not the code, so only that reviewer\'s review of a new head turns it green'
   : 'a §4 State check, which reads the PR\'s reviews or approvals and not its code, so no fix try turns it green; a person clears what it reads');
-// A red state check of no kind whose error line says the PR title lacks a ticket key (a PR-title gate
+// A red state check of any kind whose error line says the PR title lacks a ticket key (a PR-title gate
 // wanting a key or a waiver label, e.g. "No Jira key found. Add one, or apply the 'no-jira' label"): what
 // clears it, in one line, naming §4 Ticketless PR label. `lines`: the check's error lines, any of which
-// may say so; `label`: that row (undefined reads the config).
-// null for any other line.
+// may say so; `label`: that row (undefined reads the config); `kind`: the check's §4 State checks kind,
+// where it has one. A check with a kind reads a review or an approval too, so its line must also name
+// the title a key goes in or the label that waives it (KEY_PLACE): a reviewer's "missing Jira API key" is
+// its own outage, not the title. null for any other line.
 const MISSING_KEY = /\b(?:no|missing|without|must (?:contain|include|have))\b[^.\n]{0,40}\b(?:key|ticket)\b/i;
+const KEY_PLACE = /\b(?:title|label)\b/i;
 // A stuck call that names one carries `waiver`, those checks' names, for the pass's label backstop (pass.mjs
 // addWaiverLabel), which adds the label itself under §3 pr-edit to a PR desk opened with no ticket key.
 const KEY_GATE = 'a PR-title gate wanting a ticket key or a waiver label';
 const withWaiver = (c, names) => (c?.call === 'stuck' && names.length ? { ...c, waiver: names } : c);
-export function missingKeyClears(lines, label) {
-  if (![].concat(lines ?? []).some((l) => MISSING_KEY.test(l ?? ''))) return null;
+export function missingKeyClears(lines, label, kind = null) {
+  if (![].concat(lines ?? []).some((l) => MISSING_KEY.test(l ?? '') && (!kind || KEY_PLACE.test(l)))) return null;
   const l = label === undefined ? ticketlessLabel() : label;
   return l
     ? `${KEY_GATE}, with §4 Ticketless PR label ${l}: add it to the PR where it is missing (§3 pr-edit), then push a new head or re-trigger the gate, since a re-run replays the old payload`
@@ -326,13 +333,13 @@ function readErrorRerun(state, checks, r) {
   const gate = { ...rerun.gate, failedRuns: rerun.gate.failedRuns.filter((id) => !alone.some((f) => String(f.runId) === id)),
     failedJobs: alone.map((f) => ({ runId: String(f.runId), jobId: String(f.jobId), name: f.name, why: 'alone, so no other red job of its run is re-run with it' })) };
   const names = hit.map((f) => `"${f.name}"`).join(', '), one = hit.length === 1;
-  return { hit, call: { call: 'rerun', why: `its ${names} ${one ? 'state check' : 'state checks'} failed on a GitHub read error ("${hit[0].line.slice(0, LINE_CHARS)}"), not on what ${one ? 'it reads' : 'they read'}, so ${one ? 'its job is' : 'their jobs are'} re-run once at this head before the PR is called stuck`, gate } };
+  return { hit, call: { call: 'rerun', why: `its ${names} ${one ? 'state check' : 'state checks'} failed on a GitHub read error ("${cutText(hit[0].line, LINE_CHARS)}"), not on what ${one ? 'it reads' : 'they read'}, so ${one ? 'its job is' : 'their jobs are'} re-run once at this head before the PR is called stuck`, gate } };
 }
 // What clears a state check readErrorRerun found failing on a read error, once no re-run is left.
-const readClears = (f, note) => `${READ_STATE} ("${f.line.slice(0, LINE_CHARS)}"): ${note}; re-run it once GitHub answers again`;
+const readClears = (f, note) => `${READ_STATE} ("${cutText(f.line, LINE_CHARS)}"): ${note}; re-run it once GitHub answers again`;
 const withLines = (mine, checks) => {
   const latest = latestPerCheck(checks ?? []);
-  return mine.map((f) => ({ ...f, lines: errorLines(latest.find((c) => c.name === f.name)).slice(0, LINES_PER_CHECK).map((l) => l.slice(0, LINE_CHARS)) }));
+  return mine.map((f) => ({ ...f, lines: errorLines(latest.find((c) => c.name === f.name)).slice(0, LINES_PER_CHECK).map((l) => cutText(l, LINE_CHARS)) }));
 };
 // A Fable try on red checks carries their error lines too, as the extra try does, so its diagnose-only
 // run is asked about them and must quote one (diagnose.mjs grounded): each check's failed-log lines
@@ -344,7 +351,7 @@ const withFailLines = (c, mine, checks) => {
   if (c?.call !== 'requeue' || c.fix.escalate !== 'fable' || c.fix.kind !== 'checks') return c;
   const latest = latestPerCheck(checks ?? []);
   const of = (f) => latest.find((x) => x.name === f.name);
-  const lines = c.fix.lines?.length ? c.fix.lines : mine.flatMap((f) => failLogLines(of(f)).slice(0, LINES_PER_CHECK).map((l) => ({ name: f.name, line: l.slice(0, LINE_CHARS) })));
+  const lines = c.fix.lines?.length ? c.fix.lines : mine.flatMap((f) => failLogLines(of(f)).slice(0, LINES_PER_CHECK).map((l) => ({ name: f.name, line: cutText(l, LINE_CHARS) })));
   const fails = c.fix.fails?.length ? c.fix.fails : mine.map((f) => ({ name: f.name, suites: of(f)?.log_suites ?? [], lines: of(f)?.log_fail_lines ?? [] })).filter((x) => x.suites.length);
   return lines.length || fails.length ? { ...c, fix: { ...c.fix, ...(lines.length ? { lines } : {}), ...(fails.length ? { fails } : {}) } } : c;
 };
@@ -444,7 +451,7 @@ export function matchFindings(before, after) {
   return out;
 }
 // A finding named in a report, short, with no ` — `, which a review stuck reason keeps for its items.
-const short = (f) => { const s = `${f.sev ? `${f.sev} ` : ''}${plain(f.text ?? f.claim ?? '')}`.replace(/ — /g, ' - '); return s.length > 80 ? `${s.slice(0, 77)}...` : s; };
+const short = (f) => { const s = `${f.sev ? `${f.sev} ` : ''}${plain(f.text ?? f.claim ?? '')}`.replace(/ — /g, ' - '); return s.length > 80 ? `${cutText(s, 77)}...` : s; };
 // What a try changed, from the state it was sent at to the state after it: progress true (a strict drop
 // in either dimension compared), false (compared, no drop), or null (nothing comparable); `said` names
 // each dimension's counts and what was fixed, moved or new.
@@ -962,15 +969,21 @@ export function fixCall(t, s, ctx) {
       // Red only on state checks. One reading the verdict or an approval has its route; one reading other
       // state (a title) nothing reruns or fixes, so it is the person's, unless one of those may be its cause.
       // One that failed on a read from GitHub is re-run once first (readErrorRerun), after its run's other checks finish.
-      if (!state.length || state.some((x) => x.kind)) return null;
-      const read = readErrorRerun(state, s.checks, { perm: ctx.rerunPerm, reruns: ctx.reruns, rerunsOk: ctx.rerunsOk });
+      if (!state.length) return null;
+      // One red on a missing ticket key says so (missingKeyClears), rather than leave the PR stuck unexplained.
+      // That holds for a check of any kind: a review gate that also wants a key in the title is red
+      // for the key, which its verdict, approval or outside reviewer's route would blame on the review.
+      const latest = latestPerCheck(s.checks ?? []);
+      const keyOf = (x) => missingKeyClears(checkLines(latest.find((c) => c.name === x.name)), ctx.ticketlessLabel, x.kind);
+      if (state.some((x) => x.kind) && !state.some(keyOf)) return null;
+      const read = readErrorRerun(state.filter((x) => !x.kind), s.checks, { perm: ctx.rerunPerm, reruns: ctx.reruns, rerunsOk: ctx.rerunsOk });
       if (read.call) return gate.pending.length ? null : { ...read.call, ready: true };
       const rest = state.filter((x) => !read.hit.some((h) => h.name === x.name));
-      // One red on a missing ticket key says so (missingKeyClears), rather than leave the PR stuck unexplained.
-      const latest = latestPerCheck(s.checks ?? []);
-      const keyed = [...new Map(rest.map((x) => [x.name, missingKeyClears(checkLines(latest.find((c) => c.name === x.name)), ctx.ticketlessLabel)])).entries()].filter(([, w]) => w);
-      const bare = [...new Set(rest.filter((x) => !keyed.some(([n]) => n === x.name)).map((x) => `"${x.name}"`))];
-      return withWaiver({ call: 'stuck', why: [...read.hit.map((f) => `red on "${f.name}", ${readClears(f, read.note)}`), ...keyed.map(([n, w]) => `red on "${n}", ${w}`),
+      const keyed = [...new Map(rest.map((x) => [x.name, keyOf(x)])).entries()].filter(([, w]) => w);
+      const others = rest.filter((x) => !keyed.some(([n]) => n === x.name));
+      const bare = [...new Set(others.filter((x) => !x.kind).map((x) => `"${x.name}"`))];
+      const kinded = [...new Map(others.filter((x) => x.kind).map((x) => [x.name, `red on "${x.name}", ${stateClears(x.kind)}`])).values()];
+      return withWaiver({ call: 'stuck', why: [...read.hit.map((f) => `red on "${f.name}", ${readClears(f, read.note)}`), ...keyed.map(([n, w]) => `red on "${n}", ${w}`), ...kinded,
         ...(bare.length ? [`red on ${bare.join(', ')}, a §4 State check: it reads the PR's state, not its code, so no rerun or fix try turns it green; a person clears what it reads`] : [])].join('; ') }, keyed.map(([n]) => n));
     }
     if (ctx.waived?.(mine.map((f) => f.name))) return null;
@@ -1059,7 +1072,7 @@ export function outageText(c) {
   // GitHub files an annotation with no file under `.github`, so that path names none.
   if (!c || c.error_paths?.some((p) => p !== '.github')) return null;
   const line = errorLines(c)[0] ?? (c.runId == null ? String(c.description ?? '') : null);
-  return line == null || FILE_AT.test(line) ? null : line.slice(0, LINE_CHARS);
+  return line == null || FILE_AT.test(line) ? null : cutText(line, LINE_CHARS);
 }
 // The line compared across PRs: evidence.mjs normaliseLine's, with URLs and every number taken out too
 // and in lower case, so a request id or a link in it does not split one outage into many.
@@ -2091,7 +2104,7 @@ const BODY_QUOTE_MAX = 240;
 export const BODY_LABEL = /^(?:(\S+)'s|the) review body: /;
 export const bodyQuote = (text) => {
   const s = String(text ?? '').replace(BODY_LABEL, '').replace(/\s+/g, ' ').trim();
-  return s ? `"${s.length > BODY_QUOTE_MAX ? `${s.slice(0, BODY_QUOTE_MAX - 1)}…` : s}"` : '';
+  return s ? `"${clipText(s, BODY_QUOTE_MAX)}"` : '';
 };
 
 // A ready PR the merge driver holds for review feedback under §3 merge-feedback-first (threads left
@@ -2111,7 +2124,7 @@ export function feedbackFix(t, { pr, head, decision, threads, external = null })
   const bodies = left.filter((x) => !x.id);
   // A finding item names its own file:line first (any later one is evidence it cites); the body's own
   // text, every one it names, unless it is a PullBot body's, which is context only (bodyItems).
-  const at = [...new Set(bodies.flatMap((x) => (x.open_only ? [] : (String(x.text).match(new RegExp(AT.source, 'g')) ?? []).slice(0, x.whole ? undefined : 1))))];
+  const at = [...new Set(bodies.flatMap((x) => (x.open_only ? [] : (String(x.text).match(new RegExp(AT.source, 'g')) ?? []).slice(0, x.whole ? undefined : 1))))]; // cut-ok: a list of matches
   const body = bodies.length ? `${external?.login ? `${external.login}'s` : 'the'} review body${at.length ? ` (findings at ${at.slice(0, 3).join(', ')}${at.length > 3 ? ` and ${at.length - 3} more` : ''})` : ''}` : '';
   const what = [threadsN ? threadCount(threadsN) : '', body, changes ? 'changes requested' : ''].filter(Boolean).join(', ');
   const done = t.fix_tries ?? [];
@@ -2387,7 +2400,7 @@ function bodyItems(text, login) {
   const found = pullbot ?? reviewFindings(text, BODY_SEVS);
   const item = (said, o = {}) => ({ id: null, body: true, ...o, text: `${login}'s review body: ${said}` });
   const flat = text.replace(/\s+/g, ' ').trim();
-  const whole = item(flat.length > BODY_TEXT_MAX ? `${flat.slice(0, BODY_TEXT_MAX)} …` : flat, { whole: true, ...(pullbot ? { open_only: true } : {}) });
+  const whole = item(flat.length > BODY_TEXT_MAX ? `${cutText(flat, BODY_TEXT_MAX)} …` : flat, { whole: true, ...(pullbot ? { open_only: true } : {}) });
   const items = found.map((x) => { const line = x.text.replace(/^[-*]\s+/, ''); return item(line.startsWith(x.sev) ? line : `${x.sev}: ${line}`); });
   return [...items, whole];
 }
@@ -2655,7 +2668,7 @@ export function draftChecksFix(t, { pr, head, failing, checks }, ctx) {
   const failingState = stateRead(failing, ctx.stateChecks, checks);
   // One that failed on a read from GitHub is re-run once (readErrorRerun) where the answer would be stuck.
   const read = readErrorRerun(failingState, checks, ctx.classRerun);
-  const clears = (f) => { const h = !read.call && read.hit.find((x) => x.name === f.name); return h ? readClears(h, read.note) : (!f.kind && missingKeyClears(checkLines(latest.find((x) => x.name === f.name)), ctx.ticketlessLabel)) || stateClears(f.kind); };
+  const clears = (f) => { const h = !read.call && read.hit.find((x) => x.name === f.name); return h ? readClears(h, read.note) : missingKeyClears(checkLines(latest.find((x) => x.name === f.name)), ctx.ticketlessLabel, f.kind) || stateClears(f.kind); };
   const state = [...new Map(failingState.map((f) => [f.name, { name: f.name, runId: f.runId, state: true, kind: f.kind, command: clears(f) }])).values()];
   const split = splitFailing((failing ?? []).filter((f) => !state.some((x) => x.name === f.name)), ctx);
   let mine = split.mine, notMine = [...split.notMine, ...state];
@@ -2918,7 +2931,7 @@ export function fixBrief(t, review = null) {
       mergedTreeLine(f));
   } else if (f.kind === 'sync' && f.format) {
     lines.push(`Your PR #${f.pr} is ${f.draft ? 'a draft' : 'open and out of draft'} on this branch, and its head ${String(f.head).slice(0, 12)} is behind ${f.base}: ${f.behind}.`,
-      `Desk would update it with gh pr update-branch, but a base merge here has fixes to run, and that merge would land on GitHub with no fix run before it. So the merge is yours: merge origin/${f.base} into your branch (git merge, never a rebase or a force push), then ${MERGE_FIX_TEXT}, after the merge commit, before you push.`, '',
+      `Desk would update it with gh pr update-branch, but a base merge here has fixes to run, and that merge would land on GitHub with no fix run before it. So the merge is yours: merge origin/${f.base} into your branch (git merge, never a rebase or a force push), then ${MERGE_FIX_TEXT}, after the merge commit, before you push. ${formatScope(f.base)}`, '',
       'A merge git reports clean can still break the branch: run the repo\'s checks on the merged head (desk-ticket Stage 4), and fix each break the merge brought in, in a commit of its own.',
       mergedTreeLine(f));
   } else if (f.kind === 'sync') {
@@ -3089,7 +3102,7 @@ function acceptedReverdict(f, key) {
 function targetedBrief(x) {
   if (!x) return [];
   return ['### Targeted: review only what the base changed under the review', '',
-    `The desk-review posted on ${String(x.from).slice(0, 12)} was clean, and the PR's own diff is unchanged since. The base range \`${x.range}\` changed files that review rests on, and no lockfile, manifest or configuration file. ` +
+    `The desk-review posted on ${String(x.from).slice(0, 12)} was clean, and the PR's own diff is unchanged since. The base range \`${x.range}\` changed files that review rests on, and no lockfile, manifest or configuration file. ` + // cut-ok: a sha
       "So run desk-review's targeted round (its references/targeted.md) on these and nothing else, and carry the rest of that review:", '',
     `- Changed by the base: ${x.files.join(', ')}`,
     `- The PR's code that uses them: ${x.users?.length ? x.users.join(', ') : 'none of its changed files names one'}`, ''];
@@ -3163,7 +3176,8 @@ export function fixTask(t, review = null) {
 // What a worker does once it has merged the base into its branch, before it pushes (DS-1503): the base's
 // side can leave the merged files out of the repo's automatic shape (an import order, a formatter's), so
 // the fixes §4 Format and, for a check §4 "Checks a format or codegen run fixes" maps to codegen, §4
-// Codegen make run on the merged tree and what they change is committed (config-schema.mjs mergeFixRows).
+// Codegen make run on the merged tree and are committed (config-schema.mjs mergeFixRows), formatting
+// only in the files formatScope names.
 const MERGE_FIXES = `then ${MERGE_FIX_TEXT}, before you push`;
 function fixTaskText(t, review = null) {
   const f = t.fix;
@@ -3242,7 +3256,7 @@ function fixTaskText(t, review = null) {
     : `Then verify what you changed (desk-ticket Stage 4) and self-review it (Stage 4b), and push to the same branch with git push origin <your branch>${after}`;
   return `Follow the autopilot worker contract in your system prompt exactly. Your ticket is $TICKET. Your worktree is $WT. Your dev-server port is $PORT. ` +
     task +
-    `Fix only that: ${how}. ${verifyAndPush} ` +
+    `Fix only that: ${how}. ${how.includes(MERGE_FIXES) ? `${formatScope(f.base)} ` : ''}${verifyAndPush} ` +
     `Open no new PR, leave the PR ${inDraft ? 'in' : 'out of'} draft, and leave the ticket's Jira ${f.gaps?.length || f.taken?.length ? 'status as it is, apart from the comments recording your calls' : 'as it is'}. End with AUTOPILOT_DONE: pr=${f.pr} jira=<its status>${said}.`;
 }
 

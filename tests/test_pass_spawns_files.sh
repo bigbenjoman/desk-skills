@@ -632,9 +632,19 @@ check "DS-756 AC1 a ready PR in conflict with its base records one entry per con
   '[ "$(jq -sc "map(.file) | sort" "$T/state-cfa/conflicts.jsonl")" = "[\"b.txt\",\"big.ts\"]" ] && [ "$(jq -sc "map([.ticket, .pr, .head]) | unique" "$T/state-cfa/conflicts.jsonl")" = "[[\"CF-1\",901,\"$CFH\"]]" ] && [ "$(cfn ".at" | grep -cE "^\"20[0-9]{2}-[0-9]{2}-[0-9]{2}T")" = 2 ]'
 check "DS-756 AC1 the conflict still goes to its fix try with the same files" \
   '[ "$(field CF-1 fix.kind)" = "\"conflict\"" ] && [ "$(field CF-1 fix.files | jq -c "sort")" = "[\"b.txt\",\"big.ts\"]" ]'
-q set CF-1 state=done fix=null fix_tries=null
-node "$B/pass.mjs" >/dev/null 2>&1
+# The later pass below meets that conflict on a cloud PR whose session is recorded abandoned. Its
+# try is queued after the pass chose what to start, and waits on the session's archive.
+q set CF-1 state=done fix=null fix_tries=null location=cloud "cloud={\"session\":\"session_cf1\",\"pr_at\":\"2026-11-20T10:00:00Z\",\"abandoned_at\":\"$(iso 0)\"}"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1578 a try queued late in the pass that waits on its session's archive is recorded held on it" \
+  '[ "$(field CF-1 fix.kind)" = "\"conflict\"" ] && [ "$(field CF-1 state)" = "\"triaged\"" ] && tail -n 1 "$T/state-cfa/passes.jsonl" | jq -e ".held_by[\"CF-1\"] == \"archive\"" >/dev/null'
 check "DS-756 AC1 the same conflict at the same head, met on a later pass, is not recorded again" '[ "$(grep -c . "$T/state-cfa/conflicts.jsonl")" = 2 ]'
+echo '{"blockers":[{"key":"CF-2"}]}' > "$DESK_AUTOPILOT_STATE/triage/CF-1.json"
+q add CF-2; q set CF-2 state=parked held_by=CF-1 park.kind=hold "park.question=Held by orchestrator: blocked by CF-1"
+q set CF-1 cycle_link=CF-2
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1578 one in a blocker cycle, which starts nothing, is recorded held on that archive too" \
+  '[ "$(field CF-1 cycle_link)" = "\"CF-2\"" ] && [ "$(field CF-1 state)" = "\"triaged\"" ] && tail -n 1 "$T/state-cfa/passes.jsonl" | jq -e ".held_by[\"CF-1\"] == \"archive\"" >/dev/null'
 
 cfq cfb
 cfrec 3 h1; cfrec 2 h2; cfrec 1 h3

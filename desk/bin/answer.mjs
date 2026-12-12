@@ -24,6 +24,7 @@ import { recommendedAnswer } from './recoveries.mjs';
 import { gapsOnOpenPr } from './fix-tries.mjs';
 import { ANSWER_VIA_ENV, gapsRoute } from './accept-gaps.mjs';
 import { saveAnswer } from './briefing.mjs';
+import { cutText } from './cut-text.mjs';
 import { askAnswered, answerLedgerOn, ASK_BY_ENV } from './ask-ledger.mjs';
 import { matchRecorded, markApplied, recordAnswer } from './recorded-answers.mjs';
 
@@ -210,7 +211,7 @@ try {
   const sid = Q0.tickets?.[ticket]?.session_id;
   sessionId = sid ?? null;
   const park = Q0.tickets?.[ticket]?.park;
-  if (park) parkedReason = (park.question ?? JSON.stringify(park)).slice(0, 300);
+  if (park) parkedReason = cutText(park.question ?? JSON.stringify(park), 300);
   running = Q0.tickets?.[ticket]?.state === 'running';
   heldNow = isHeld(Q0.tickets?.[ticket]);
   answersQuestion = parkedQuestion(Q0.tickets?.[ticket]) || Number(Q0.tickets?.[ticket]?.open_questions) > 0;
