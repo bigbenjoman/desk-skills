@@ -2,11 +2,11 @@
 // layer: L2
 // findings-backfill.mjs over the checked-in state in fixtures/findings-backfill, read back through the
 // levers evaluation's own reading of a ticket's outcomes. No git, no GitHub: the PR's reviews are handed in.
-import { cpSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { backfill, backfillTicket, postedVerdicts, report } from '../desk/bin/findings-backfill.mjs'
-import { findingsPath, latestPrFindings, openGaps, runsPath } from '../desk/bin/findings.mjs'
+import { findingsPath, latestPrFindings, openGaps, recordFindings, runsPath } from '../desk/bin/findings.mjs'
 import { withOutcomes } from '../desk/bin/levers-evaluate.mjs'
 import { scratch } from './scratch.mjs'
 
@@ -95,6 +95,58 @@ const nine = () => backfillTicket({ state: st3, key: 'F-9' })
 nine()
 t('a flag\'s own counts recover its round, never the clean line beside it', jsonl(findingsPath(st3, 'F-9')).map((l) => [l.reviewer, l.p1]), [['self', 0], ['pr', 1]])
 t('and its flag is settled, so a second run writes nothing', [openGaps(jsonl(runsPath(st3, 'F-9')), jsonl(findingsPath(st3, 'F-9'))).length, nine().written.length], [0, 0])
+
+// A ticket reworked after its first merge: PR 1, kept in merged_pr, alone holds the round that found a P1.
+const H4 = '4'.repeat(40)
+const second9 = 'https://github.com/o/r/pull/9'
+const rework = { merged_pr: [1], merge: { pr: 1 }, result: { pr: 9 }, pr_status: { pr: 9, url: second9, state: 'MERGED' } }
+const reworked = (name, ticket, first) => {
+  const at = join(dir, name), views = []
+  const view = (args) => { views.push(args[2]); return args[2] === '1' ? first : posts({ sha: H5, p0: 0, p1: 0, round: 1 })() }
+  const r = backfillTicket({ state: at, key: 'F-9', merged: true, posted: () => postedVerdicts(ticket, { repo: 'o/r', logins: 'me', gh: view }) })
+  return [views, jsonl(findingsPath(at, 'F-9')).map((l) => [l.head.slice(0, 1), l.p1]), r.unrecoverable.length]
+}
+const firstPr = posts({ sha: H4, p0: 0, p1: 1, round: 1 })()
+t('AC4 a reworked ticket gets the rounds of its earlier merged PR too, each PR read once', reworked('rework', rework, firstPr), [['1', second9], [['4', 1], ['7', 0]], 0])
+t('AC5 and with that PR unread, none of its rounds is written', reworked('rework-cut', rework, { status: 1, stdout: '' }), [['1'], [], 1])
+t('the PR of another ticket that did its work is not read', reworked('done-by', { ...rework, merged_pr: undefined, done_by: { pr: 1 } }, firstPr), [[second9], [['7', 0]], 0])
+
+// A flag that keeps no counts, for a PR review beside a clean self-review at its head and round.
+const says = (text) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text }] } })
+const cleanLine = { round: 1, reviewer: 'self', head: H5, p0: 0, p1: 0, p2: 0, fixed: 0, carried: false, refuter_vendor: null }
+const uncounted = (name, { log = null, post = posts(), results = false, merged = false }) => {
+  const at = join(dir, name)
+  for (const d of ['workers', 'logs', 'reviews/F-9']) mkdirSync(join(at, d), { recursive: true })
+  writeFileSync(runsPath(at, 'F-9'), `${JSON.stringify({ run: 'run-f9', findings_missing: { head: H5, round: 1, reviewer: 'pr' } })}\n`)
+  if (!merged) writeFileSync(findingsPath(at, 'F-9'), `${JSON.stringify(cleanLine)}\n`)
+  if (log) writeFileSync(join(at, 'logs', 'F-9.log'), `${[JSON.stringify({ type: 'system', session_id: 'run-f9' }), ...log.map(says)].join('\n')}\n`)
+  if (results) writeFileSync(join(at, 'reviews', 'F-9', 'desk-review-results-7777777-fff777.json'), JSON.stringify({ sha: H5, round: 1, gaps: 0, skipped_files: 0, seats: [{ role: 'correctness', vendor: 'claude', status: 'ran' }, { role: 'codex', vendor: 'codex', status: 'ran' }], findings: [] }))
+  const go = () => backfillTicket({ state: at, key: 'F-9', merged, posted: () => postedVerdicts({ pr_status: { pr: 9 } }, { repo: 'o/r', logins: 'me', gh: post }) })
+  go()
+  const lines = () => jsonl(findingsPath(at, 'F-9')).map((l) => [l.reviewer, l.p1])
+  return [lines(), openGaps(jsonl(runsPath(at, 'F-9')), jsonl(findingsPath(at, 'F-9'))).length, go().written.length]
+}
+const twoReviews = ['AUTOPILOT_STAGE: 4b/9 self-review', marker({ sha: H5, p0: 0, p1: 0, round: 1 }), `AUTOPILOT_FINDINGS: ${JSON.stringify(cleanLine)}`, 'AUTOPILOT_STAGE: 7/9 PR', marker({ sha: H5, p0: 0, p1: 1, round: 1 })]
+const twoPosted = posts({ sha: H5, p0: 0, p1: 0, round: 1 }, { sha: H5, p0: 0, p1: 1, round: 1 })
+const bothKept = [[['self', 0], ['pr', 1]], 0, 0]
+t('a flag with no counts takes its own reviewer\'s verdict from the log, never the clean self line', uncounted('uncounted-log', { log: twoReviews }), bothKept)
+t('the same where the merged ticket has no findings file yet', uncounted('uncounted-merged', { log: twoReviews, merged: true }), bothKept)
+t('with its log gone, the posted review that found most', uncounted('uncounted-posted', { post: twoPosted }), bothKept)
+t('and not a clean results file at that head and round', uncounted('uncounted-results', { post: twoPosted, results: true }), bothKept)
+t('which settles nothing while the PR cannot be read', uncounted('uncounted-unread', { post: () => ({ status: 1, stdout: '' }), results: true }), [[['self', 0]], 1, 0])
+
+// A targeted re-review, after a base move: its line has carried true, so the evaluation leaves its counts out.
+const aimed = `${marker({ sha: H5, p0: 0, p1: 1, round: 1 })}\n<!-- desk-review:targeted v=1 from=${H4} range=1234567..7654321 -->`
+const carriedOf = (name, go) => { const at = join(dir, name); mkdirSync(join(at, 'logs'), { recursive: true }); go(at); return jsonl(findingsPath(at, 'F-9')).map((l) => [l.p1, l.carried]) }
+const aimedPr = () => ({ status: 0, stdout: JSON.stringify({ reviews: [aimed, marker({ sha: H4, p0: 0, p1: 2, round: 1 })].map((body) => ({ author: { login: 'me' }, body })) }) })
+t('a targeted review posted on the PR is written as carried, a full one not', carriedOf('aimed', (at) => backfillTicket({ state: at, key: 'F-9', merged: true, posted: () => postedVerdicts({ pr_status: { pr: 9 } }, { repo: 'o/r', logins: 'me', gh: aimedPr }) })), [[1, true], [2, false]])
+t('and so is one only its flag\'s counts still hold', carriedOf('aimed-log', (at) => {
+  const log = join(at, 'logs', 'F-9.log')
+  writeFileSync(log, `${says(aimed)}\n`)
+  recordFindings(at, 'F-9', log, 'run-f9')
+  writeFileSync(log, '')
+  backfillTicket({ state: at, key: 'F-9' })
+}), [[1, true]])
 
 // openGaps: a findings_recovered record settles its flag only while each round it names has a line.
 const flag = { reviewer: 'self', stage: 1 }

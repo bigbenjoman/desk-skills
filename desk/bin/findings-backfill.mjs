@@ -5,9 +5,10 @@
 //   1. the ticket's saved worker logs: the line its own verdict.mjs call printed
 //   2. its review results files, <state>/reviews/<KEY>/desk-review-results-<run>.json
 //   3. the verdict marker in those logs, else the counts its flag kept, else the marker §1's handle (or the
-//      §4 Review account) posted on the PR, at that head and round: the counts alone (findings.mjs verdictLine)
-// A merged ticket with no findings file also gets each round only its PR's markers show, and where its PR
-// cannot be read nothing at all: a file holding some of its rounds would read as whole.
+//      §4 Review account) posted on a PR of its, at that head and round: the counts alone (findings.mjs verdictLine)
+// A merged ticket with no findings file also gets each round only its PRs' markers show, those of its earlier
+// merges included, and where one of those PRs cannot be read nothing at all: a file holding some of its
+// rounds would read as whole.
 // A line it writes has "backfilled": true. A flag no line settles by itself (a Stage 4b that named no
 // head, or a round whose line names another reviewer) also gets a findings_recovered record naming its
 // rounds (findings.mjs openGaps). A round nothing holds is printed as unrecoverable and stays missing.
@@ -21,10 +22,10 @@ import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { allBatches } from './batches.mjs';
 import { readQueue } from './batch-state.mjs';
-import { findingsPath, flaggedRound, lineKey, noteKey, openGaps, parseFindings, readJsonl, reviewRounds, runsPath, sameCounts, verdictLine } from './findings.mjs';
+import { findingsPath, flaggedRound, isTargeted, lineKey, noteKey, openGaps, parseFindings, readJsonl, reviewRounds, runsPath, sameCounts, verdictLine } from './findings.mjs';
 import { loginIn } from './gate.mjs';
 import { readLogFile } from './harvest.mjs';
-import { everyTicket } from './queue-store.mjs';
+import { everyTicket, mergedPrs, recordedPr } from './queue-store.mjs';
 import { verdictModule } from './review-verdict.mjs';
 import { parseVerdict } from './undraft.mjs';
 import { logRound, workerLogs } from './worker-cost.mjs';
@@ -35,6 +36,8 @@ const { findingsLine } = verdictModule;
 const sameHead = (a, b) => String(a).startsWith(String(b)) || String(b).startsWith(String(a));
 const at = (want) => (x) => x.round === want.round && sameHead(x.head, want.head);
 const blocking = (x) => Number(x.p0) + Number(x.p1);
+// The one of `list` that found most, which stands for a round whose records disagree, or null.
+const worst = (list) => [...list].sort((a, b) => blocking(b) - blocking(a))[0] ?? null;
 
 // Each of ticket `key`'s worker logs, oldest first: its review rounds (reviewRounds), the session that
 // wrote it and whether session `run` did.
@@ -63,9 +66,9 @@ function readResults(state, key) {
 }
 
 // Recovers ticket `key`'s missing rounds in one batch's `state`. `merged`: whether it merged; `posted()`
-// gives the verdict markers the handle posted on its PR, each parseVerdict's, or null where they could
-// not be read; it is called for a merged ticket with no findings file, and for a flagged round no local
-// record holds.
+// gives the verdict markers the handle posted on its PRs (postedVerdicts), or null where they could not be
+// read; it is called for a merged ticket with no findings file, and for a flagged round whose counts
+// neither its flag nor a log gives.
 //   -> { written: [line], settled: n, unrecoverable: [{ ticket, round, head, why }] }
 export function backfillTicket({ state, key, merged = false, posted = () => [], now = new Date().toISOString() }) {
   const notes = readJsonl(runsPath(state, key));
@@ -76,7 +79,7 @@ export function backfillTicket({ state, key, merged = false, posted = () => [], 
   let onPr;
   const markers = () => (onPr === undefined ? (onPr = posted()?.map((v) => ({ ...v, head: v.sha, round: Number(v.round) })) ?? null) : onPr) ?? [];
   if (noFile && !markers().length && onPr === null) {
-    return { written: [], settled: 0, unrecoverable: [{ ticket: key, round: null, head: null, why: 'merged with no findings file, and its PR\'s reviews could not be read: nothing written, run this again' }] };
+    return { written: [], settled: 0, unrecoverable: [{ ticket: key, round: null, head: null, why: 'merged with no findings file, and a PR\'s reviews could not be read: nothing written, run this again' }] };
   }
   const logs = readLogs(state, key);
   const results = readResults(state, key);
@@ -93,7 +96,7 @@ export function backfillTicket({ state, key, merged = false, posted = () => [], 
   const place = (line) => line && ([line.reviewer, 'pr', 'self'].map((reviewer) => ({ ...line, reviewer }))
     .find((l) => !recorded.some((x) => !x.from && lineKey(x) === lineKey(l) && !sameCounts(x, l))) ?? null);
   // The line of round `want` ({head, round}, with `reviewer` where known), `log` the one it was flagged
-  // from and `counts` its verdict's where the flag kept them: one already recorded or printed, else read
+  // from and `counts` its verdict's where they are known: one already recorded or printed, else read
   // from the results, else from a marker; or null.
   const recover = (want, log, counts) => {
     const fits = (x) => at(want)(x) && (!counts || sameCounts(x, counts));
@@ -107,13 +110,22 @@ export function backfillTicket({ state, key, merged = false, posted = () => [], 
     const same = (v) => lines.find((l) => sameCounts(l, v));
     if (marker && same(marker)) return place(same(marker));
     const kept = results.find((r) => at(want)(r) && (!marker || sameCounts(r, marker)));
-    if (kept) return place(same(kept) ?? kept.as(reviewer));
-    const v = marker ?? markers().find(at(want));
+    const v = marker ?? worst(markers().filter(at(want)));
+    // With no counts to check it by, a results file may be another review's at that head and round: it
+    // stands only once the PRs are read, and only where no marker there found more.
+    if (!marker && onPr === null) return null;
+    if (kept && !(v && blocking(v) > blocking(kept))) return place(same(kept) ?? kept.as(reviewer));
     return v ? place(same(v) ?? verdictLine(v, reviewer)) : null;
   };
+  // The verdict of round `r`, flagged from `log` with no counts: in the first log that shows one, its
+  // `reviewer`'s, else the one that found most. Undefined with none.
+  const loggedVerdict = (r, log, reviewer) => {
+    const seen = [log, ...logs].map((x) => (x?.verdicts ?? []).filter(at(r))).find((x) => x.length) ?? [];
+    return seen.find((v) => v.by === reviewer) ?? worst(seen) ?? undefined;
+  };
 
-  // A merged ticket with no findings file: every round its logs show, each more its results files hold, and
-  // each more the markers on its PR show. `fresh` are the gaps those logs show that no run record notes yet.
+  // A merged ticket with no findings file gets every round its logs show first. `fresh` are the gaps those
+  // logs show that no run record notes yet.
   const fresh = [];
   if (noFile) {
     for (const log of logs) {
@@ -123,19 +135,12 @@ export function backfillTicket({ state, key, merged = false, posted = () => [], 
       fresh.push(...found.map((f) => ({ at: now, ticket: key, run: log.run, ...f }))
         .filter((n) => !notes.some((x) => log.ranBy(x.run) && noteKey(x) === noteKey({ ...n, run: x.run, verdict: x.verdict && n.verdict }))));
     }
-    // A round a run record or a log's verdict already names is left to its gap below, which may name its
-    // reviewer. One with other counts is another review at that head and round: every one posted is kept, and
-    // of two results files only one that found more than what is known, since a draft's can stay beside it.
-    const named = [...notes.map((n) => ({ ...flaggedRound(n), ...n.verdict })), ...logs.flatMap((l) => l.verdicts)].filter((x) => x.head);
-    const held = (r, by) => [...recorded, ...named].some((x) => at(r)(x) && (x.p0 == null || by(x, r)));
-    for (const r of results) if (!held(r, (x) => blocking(x) >= blocking(r))) { const l = place(r.as('self')); if (l) add(l, null); }
-    for (const v of markers()) if (!held(v, sameCounts)) { const l = place(verdictLine(v, 'pr')); if (l) add(l, null); }
   }
 
   const settled = [];
   const lost = []; // the fresh gaps nothing settled
   const unrecoverable = [];
-  const why = () => (onPr === null ? 'no local verdict record, and its PR\'s reviews could not be read' : 'no verdict record left');
+  const why = () => (onPr === null ? 'no local record of its counts, and a PR\'s reviews could not be read' : 'no verdict record left');
   for (const n of openGaps([...notes, ...fresh], recorded)) {
     const flag = n.findings_missing ?? n.findings_unreadable;
     const want = flaggedRound(n);
@@ -143,7 +148,7 @@ export function backfillTicket({ state, key, merged = false, posted = () => [], 
     const rounds = want.head ? [want] : log?.stages[(flag.stage ?? 0) - 1] ?? [];
     const raw = n.findings_unreadable ? parseFindings(flag.raw) : null;
     const got = rounds.map((r) => {
-      const line = raw?.ok ? place(raw.line) : recover(r, log, n.verdict);
+      const line = raw?.ok ? place(raw.line) : recover(r, log, n.verdict ?? loggedVerdict(r, log, want.reviewer));
       if (line) add(line, n.run ?? null);
       return { r, line };
     });
@@ -154,6 +159,14 @@ export function backfillTicket({ state, key, merged = false, posted = () => [], 
     else if (whole && openGaps([n], recorded).length) {
       settled.push({ at: now, ticket: key, run: n.run ?? null, ...(n.verdict ? { verdict: n.verdict } : {}), findings_recovered: { flag, rounds: got.map(({ line: { head, round, reviewer } }) => ({ head, round, reviewer })) } });
     }
+  }
+  // Then each more round its results files hold, and each more the markers on its PRs show. One with other
+  // counts is another review at that head and round: every one posted is kept, and of two results files only
+  // one that found more than what is known, since a draft's can stay beside it.
+  if (noFile) {
+    const held = (r, by) => recorded.some((x) => at(r)(x) && by(x, r));
+    for (const r of results) if (!held(r, (x) => blocking(x) >= blocking(r))) { const l = place(r.as('self')); if (l) add(l, null); }
+    for (const v of markers()) if (!held(v, sameCounts)) { const l = place(verdictLine(v, 'pr')); if (l) add(l, null); }
   }
   if (noFile && !recorded.length && !unrecoverable.length) unrecoverable.push({ ticket: key, round: null, head: null, why: `merged with no findings file: ${why()}` });
 
@@ -187,14 +200,30 @@ export function backfill(batches, postedOn = () => [], now = new Date().toISOStr
   return sum;
 }
 
-// The verdict markers `logins` posted on queue ticket `t`'s PR, oldest first; null where gh could not read it.
+// Queue ticket `t`'s own PRs, each once as { pr, url }: those kept from earlier merges (mergedPrs), its
+// recorded merge's and its current one. A number with no url is left out where one with a url has it, and
+// so is the PR of another ticket that did this one's work (done_by).
+function ticketPrs(t) {
+  const now = [t.merge?.pr, t.result?.pr, t.pr_status?.pr].filter((n) => n != null && Number(n) !== Number(t.done_by?.pr ?? NaN));
+  const all = [...mergedPrs(t), ...now.map((n) => recordedPr(t, n))];
+  return all.filter((x, i) => (x.url || !all.some((y) => y.url && y.pr === x.pr)) && all.findIndex((y) => y.pr === x.pr && y.url === x.url) === i);
+}
+
+// The verdict markers `logins` posted on queue ticket `t`'s PRs, oldest first on each: parseVerdict's, with
+// carried true on a targeted review's. Null where gh could not read one of those PRs.
 export function postedVerdicts(t, { repo, logins, gh = (args) => spawnSync('gh', args, { encoding: 'utf8', timeout: 60_000, maxBuffer: 64 << 20 }) }) {
-  const pr = t.pr_status?.pr ?? t.result?.pr;
-  if (pr == null || !logins) return [];
-  const r = gh(['pr', 'view', ...(t.pr_status?.url ? [t.pr_status.url] : [String(pr), '--repo', repo]), '--json', 'reviews']);
-  try {
-    return JSON.parse(r.stdout).reviews.filter((x) => loginIn(x.author?.login, logins)).map((x) => parseVerdict(x.body)).filter(Boolean);
-  } catch { return null; }
+  if (!logins) return [];
+  const out = [];
+  for (const { pr, url } of ticketPrs(t)) {
+    const r = gh(['pr', 'view', ...(url ? [url] : [String(pr), '--repo', repo]), '--json', 'reviews']);
+    try {
+      for (const x of JSON.parse(r.stdout).reviews) {
+        const v = loginIn(x.author?.login, logins) ? parseVerdict(x.body) : null;
+        if (v) out.push({ ...v, carried: isTargeted(x.body) });
+      }
+    } catch { return null; }
+  }
+  return out;
 }
 
 export const report = ({ written, settled, unrecoverable }) => [

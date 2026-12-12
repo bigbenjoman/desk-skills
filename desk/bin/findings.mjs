@@ -40,6 +40,9 @@ const REFUTERS = ['claude', 'codex', 'mixed'];
 const CODEX_SEAT = ['runs', 'p0_p1', 'unique', 'confirmed'];
 // The verdict marker desk-review posts; its own fields are fixed by verdict.mjs render.
 const VERDICT = /<!-- desk-review:verdict v=1 sha=([0-9a-f]{40}) ([^>]*?)\bround=(\d+) -->/g;
+// Whether a review's text marks it targeted (verdict.mjs render): it re-read only what a base move
+// changed, so its findings line has carried true.
+export const isTargeted = (text) => text.includes('<!-- desk-review:targeted ');
 // A Stage 4b stated as a skip (desk-ticket's SELF-REVIEW block): no review round ran.
 const SKIPPED = /\bSELF-REVIEW skipped\b/g;
 
@@ -90,9 +93,10 @@ function markerLine({ head, round, p0, p1, p2 }, reviewer, carried) {
   const p = parseFindings(JSON.stringify({ round: Number(round), reviewer, head, p0: Number(p0), p1: Number(p1), p2: Number(p2), fixed: 0, carried, refuter_vendor: null }));
   return p.ok ? p.line : null;
 }
-// The same for a round known by its marker alone, `source` saying so.
+// The same for a round known by its marker alone, `source` saying so; a targeted one's `verdict` has
+// carried true.
 export function verdictLine(verdict, reviewer) {
-  const line = markerLine(verdict, reviewer, false);
+  const line = markerLine(verdict, reviewer, !!verdict.carried);
   return line && { ...line, source: 'verdict' };
 }
 // Whether two records of one round, a line or a marker each, agree on its P0 and P1 findings.
@@ -123,8 +127,9 @@ function reviewTexts(logText) {
 // What a worker log shows of its review rounds, in order: `lines` printed, `unreadable` [{why, raw}] the
 // worker said that do not read, and `missing` rounds that ended with no line, each as its run record notes
 // it: { findings_missing: {head, round}, verdict: {p0, p1, p2} } for a verdict marker (with the `reviewer`
-// where the worker said it), or { findings_missing: {reviewer: 'self', stage: <n>} } for the n-th Stage 4b.
-// `verdicts` are the markers seen, each {head, round, by, p0, p1, p2}, and `stages[n - 1]` the rounds of
+// where the worker said it, and carried true in `verdict` on a targeted one), or
+// { findings_missing: {reviewer: 'self', stage: <n>} } for the n-th Stage 4b.
+// `verdicts` are the markers seen, each {head, round, by, carried, p0, p1, p2}, and `stages[n - 1]` the rounds of
 // the n-th Stage 4b, each {head, round}.
 // A round's line is the first the worker said, else the last verdict.mjs printed for it, which counts
 // the fixes marked since an earlier one.
@@ -143,7 +148,7 @@ export function reviewRounds(logText) {
   for (const { text, tool } of reviewTexts(logText)) {
     const events = [
       ...[...text.matchAll(MARKER)].map((m) => ({ at: m.index, kind: m[1], value: m[2] })),
-      ...[...text.matchAll(VERDICT)].map((m) => ({ at: m.index, kind: 'verdict', head: m[1], counts: pairs(m[2]), round: Number(m[3]) })),
+      ...[...text.matchAll(VERDICT)].map((m, i, all) => ({ at: m.index, kind: 'verdict', head: m[1], counts: pairs(m[2]), round: Number(m[3]), carried: isTargeted(text.slice(m.index, all[i + 1]?.index)) })),
       ...[...text.matchAll(SKIPPED)].map((m) => ({ at: m.index, kind: 'skipped' })),
     ].filter((e) => !tool || e.kind === 'verdict' || e.kind === 'AUTOPILOT_FINDINGS').sort((a, b) => a.at - b.at);
     for (const e of events) {
@@ -173,9 +178,10 @@ export function reviewRounds(logText) {
         const [p0, p1, p2] = ['p0', 'p1', 'p2'].map((k) => (/^\d+$/.test(e.counts[k] ?? '') ? Number(e.counts[k]) : undefined));
         const counts = { p0, p1, p2 };
         let v = verdicts.find((x) => x.head === e.head && x.round === e.round && (x.by === by || sameCounts(x, counts)));
-        if (!v) verdicts.push(v = { head: e.head, round: e.round, by, said: false, lined: false });
+        if (!v) verdicts.push(v = { head: e.head, round: e.round, by, said: false, lined: false, carried: false });
         else if (!sameCounts(v, counts)) v.lined = false;
         v.said ||= !tool;
+        v.carried ||= e.carried;
         Object.assign(v, counts);
         inStage(v);
       }
@@ -188,8 +194,8 @@ export function reviewRounds(logText) {
   }
   // A line its reviewer printed after the verdict is its round's, and so is one of the same counts whichever
   // reviewer it names: a review of an open PR can run in a Stage 4b.
-  for (const { head, round, by, said, lined, p0, p1, p2 } of verdicts) {
-    const verdict = { p0, p1, p2 };
+  for (const { head, round, by, said, lined, carried, p0, p1, p2 } of verdicts) {
+    const verdict = { p0, p1, p2, ...(carried ? { carried } : {}) };
     if (!lined && stillMissing(lines, { head, round }, verdict)) missing.push({ findings_missing: { head, round, ...(said ? { reviewer: by } : {}) }, verdict });
   }
   return { lines, unreadable, missing, verdicts, stages };
