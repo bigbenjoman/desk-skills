@@ -1043,6 +1043,13 @@ pr500 h2 2026-12-12T10:00:00Z; out=$(mtick); head=$(order); : > "$T/pass.batches
 out=$(mtick); same=$(order); pr500 h2 2026-12-12T10:05:00Z; out=$(mtick)
 check "DS-1618: a batch is skipped while its promotion PR stands, and passed once its head or comments move" '[ -z "$was" ] && [ "$head" = "X-1 " ] && [ -z "$same" ] && [ "$(order)" = "X-1 " ]'
 rm -f "$T/gh/-f"
+# A push to a named batch's own base, such as a fix for its failed gate.
+fresh; bq "$XQ" X-1 true "$HELD" feat/x; G="git -C $T/repo -c user.name=t -c user.email=t@example.com"
+$G init -q; $G commit -q --allow-empty -m one; $G update-ref refs/remotes/origin/feat/x HEAD
+out=$(mtick); : > "$T/pass.batches"; out=$(mtick); was=$(order)
+$G commit -q --allow-empty -m two; $G update-ref refs/remotes/origin/feat/x HEAD; out=$(mtick)
+check "DS-1618: a named batch's base moving at origin ends its skip" '[ -z "$was" ] && [ "$(order)" = "X-1 " ]'
+rm -rf "$T/repo/.git"
 # A cloud session takes no slot here, so a batch full of them still passes first with a ticket to start.
 CLOUD='{"C1":{"key":"C1","state":"running","location":"cloud"},"C2":{"key":"C2","state":"running","location":"cloud"},"R2":{"key":"R2","state":"triaged"}}'
 fresh; bq "$SQ" s1 true "$HELD"; bq "$XQ" X-1 true "$CLOUD" feat/x

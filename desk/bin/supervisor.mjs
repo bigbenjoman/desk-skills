@@ -388,8 +388,8 @@ function fingerprint(q) {
 // on another batch's files, or on a time or condition now met, included), or its base is red or cannot
 // sync. The hash is of the queue, less what a pass that changes nothing rewrites (its own record, the
 // version, every time gone by), and `outside` (outsideSig). A time still to come stays in it until it
-// comes, so a timer falling due is a change. A base that only moved is not one: its sync waits for the
-// recheck.
+// comes, so a timer falling due is a change. The default branch moving is not one: a base's sync with it
+// waits for the recheck.
 const UNREAD_FIELDS = new Set(['pass', 'version', 'person_use']);
 const ANY_TIME = /\d{4}-\d\d-\d\dT\d\d:\d\d(?::[\d.]+)?(?:Z|[+-]\d\d:\d\d)/gi;
 function unchangedSig(q, outside, now = Date.now()) {
@@ -408,8 +408,8 @@ function holdOver(t) {
 // The PRs a pass of `q` acts on: its tickets' open ones and its unmerged epic or promotion PR.
 const passPrs = (q) => [...new Set([...openTicketPrs([q]), ...(q.promotion?.pr && !q.promotion.merged_at ? [Number(q.promotion.pr)] : [])])];
 // What such a pass reads outside its queue: those PRs as this tick read them (a waiting tick reads
-// none itself, so as the round in progress did), the state of each blocker another batch holds, the
-// installed desk and the repo's config. Null where a PR was not read.
+// none itself, so as the round in progress did), the state of each blocker another batch holds, a
+// named batch's base at origin, the installed desk and the repo's config. Null where a PR was not read.
 function outsideSig(q) {
   try {
     const prs = passPrs(q);
@@ -421,7 +421,7 @@ function outsideSig(q) {
       try { o = readQueue(b.queue); } catch { return []; }
       return [...keys].filter((k) => o.tickets?.[k]).map((k) => [k, o.tickets[k].state, o.tickets[k].merged_at ?? null]);
     });
-    return [prs.map((n) => [n, views.get(n)]), elsewhere, readInstalled()?.commit ?? null, statSync(E.configPathOrNull()).mtimeMs];
+    return [prs.map((n) => [n, views.get(n)]), elsewhere, originHead(q), readInstalled()?.commit ?? null, statSync(E.configPathOrNull()).mtimeMs];
   } catch { return null; }
 }
 
@@ -1827,9 +1827,11 @@ function reapDecider(state, s, now = new Date()) {
 }
 
 // origin's head of the batch base, as the pass fetched it, when the pass lists a base sync line: or null.
-function baseHead(q, v) {
+const baseHead = (q, v) => (Array.isArray(v?.waiting) && v.waiting.some(baseSyncLine) ? originHead(q) : null);
+// origin's head of a named batch's base, as this clone last fetched or pushed it, or null.
+function originHead(q) {
   const base = typeof q?.base === 'string' ? q.base.trim() : '';
-  if (!base || !(Array.isArray(v?.waiting) && v.waiting.some(baseSyncLine))) return null;
+  if (!base) return null;
   const r = spawnSync('git', ['rev-parse', '--verify', '-q', `refs/remotes/origin/${base}^{commit}`], { cwd: process.cwd(), encoding: 'utf8' });
   return r.status === 0 ? r.stdout.trim() || null : null;
 }

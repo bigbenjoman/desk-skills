@@ -98,7 +98,8 @@ batch and the log's tail. Each tick, for a batch handed over at Stage 4:
   idle;
 - once a pass found nothing that could start, with no worker running, and changed nothing, skips the
   batch until something a pass reads changes (its queue, its tickets' PRs and its epic or promotion PR,
-  comments on them included, a blocker in another batch, the config, the installed desk), a held
+  comments on them included, a blocker in another batch, a named batch's base at origin, the
+  config, the installed desk), a held
   ticket's date or condition comes, a time its queue names (a park's timer, an upload's throttle) or
   a failed ticket's retry falls due, or 30 minutes pass. A pass that left work to the next one (a read
   that failed, a try waiting for a worker, a live read, check build or shadow review still out, a
