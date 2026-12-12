@@ -14,8 +14,12 @@ import {
   admitCandidatesOn,
   admitRefusal,
   admitRun,
+  areaOf,
   candidatesJqls,
+  defaultDesign,
   defaultReads,
+  designAsker,
+  designLinks,
   leftOut,
   listCandidates,
   missingSections,
@@ -29,6 +33,7 @@ import {
   priorityOf,
   rankOf,
   renderLines,
+  siblingsJql,
   slotCandidatesOn,
   slotLines,
   slotOwn,
@@ -432,9 +437,9 @@ t('#1484 AC1 the §1 row read as the person, none and TODO as unset', ['712020:0
 
   // admitRun: the listing's offered entries, the admit stubbed: it assigns an unassigned one at assign-self yes, as intake.mjs does.
   const now = Date.parse('2026-11-28T12:00:00Z');
-  const runWith = (S, offered, { admitted = () => true, own = false, assignSelf = 'yes', at = now, dry = false, landed = {}, away = {}, on = true } = {}) => {
+  const runWith = (S, offered, { admitted = () => true, own = false, assignSelf = 'yes', at = now, dry = false, landed = {}, away = {}, on = true, design = null } = {}) => {
     const calls = { admit: [], list: 0 };
-    const lines = admitRun({ state: S, base: 'main', now: at, dry, assignSelf, on, checks: checks(landed, away),
+    const lines = admitRun({ state: S, base: 'main', now: at, dry, assignSelf, on, checks: checks(landed, away), design,
       list: () => { calls.list++; return { result: { ok: true, offered: offered.map((c) => ({ ...c, own: own || c.own })) } }; },
       admit: (k) => { calls.admit.push(k); return admitted(k) ? { admitted: true, assigned: assignSelf === 'yes' && !own } : { admitted: false, why: `not admitted ${k}: open questions` }; } });
     return { lines, calls, kept: (() => { try { return JSON.parse(readFileSync(join(S, 'candidate-admit.json'), 'utf8')); } catch { return null; } })() };
@@ -492,6 +497,91 @@ t('#1484 AC1 the §1 row read as the person, none and TODO as unset', ['712020:0
     const S = scratch('candidates-admit-off-');
     const off = runWith(S, [cand('ACME-50')], { on: false });
     t('#1710 AC4 with the row off nothing is listed, admitted or kept', [off.lines, off.calls, off.kept], [[], { admit: [], list: 0 }, null]);
+  }
+  {
+    // DS-1613: a candidate refused only for its missing design link borrows one from a recent ticket in
+    // the same area, written through a fake desk-jira, linted again and admitted; with none, needs-you
+    // asks the designer (here the product owner) in that run.
+    const S = scratch('candidates-design-');
+    const J = join(S, 'jira');
+    mkdirSync(J);
+    mkdirSync(join(S, 'bin'));
+    const log = join(S, 'desk-jira.log');
+    writeFileSync(join(S, 'bin', 'desk-jira'), `#!/bin/sh
+echo "$*" >> '${log}'
+case "$1" in
+  get) cat '${J}'/"$2".json ;;
+  edit) for a in "$@"; do case "$a" in description=@*) cp "\${a#description=@}" '${J}'/"$2".edited.wiki ;; esac; done; echo "$2 updated: description" ;;
+  lint) if grep -q figma.com '${J}'/"$2".edited.wiki 2>/dev/null; then echo '[]'; else echo '[{"severity":"blocking","rule":"design","message":"no design link"}]'; exit 1; fi ;;
+esac
+`, { mode: 0o755 });
+    const FIGMA = 'https://www.figma.com/design/AbC123/Tutor-profiles?node-id=1-2';
+    const NO_DESIGN = 'h2. Acceptance criteria\n* Given x, when y, then z\nh2. Build on\ndesk/bin/tutor.mjs';
+    // The fixture project: the candidates, a sibling sharing the summary prefix that carries a Figma link,
+    // a newer one sharing it with none, and one sharing nothing that has a link.
+    const tickets = {
+      'ACME-70': { summary: 'Tutor profiles: show the bio', description: NO_DESIGN },
+      'ACME-71': { summary: 'Calendar: drag to move', description: NO_DESIGN.replace('tutor.mjs', 'calendar.mjs') },
+      'ACME-61': { summary: 'Tutor profiles: sort reviews', description: 'h2. Design\nNo UI.', updated: '2026-11-27' },
+      'ACME-60': { summary: 'Tutor profiles: photo upload', description: `h2. Design\n[Tutor profiles|${FIGMA}]`, updated: '2026-11-20' },
+      'ACME-59': { summary: 'Billing: invoices', description: 'h2. Design\nhttps://www.figma.com/design/Zz9/Billing', updated: '2026-11-26' },
+      'ACME-58': { summary: 'Calendar: week view', description: 'h2. Design\nNo UI.', updated: '2026-11-25' },
+    };
+    for (const [k, v] of Object.entries(tickets)) writeFileSync(join(J, `${k}.json`), JSON.stringify({ key: k, fields: { description: v.description } }));
+    // The fake tracker's search: what the JQL's summary phrase or text phrase matches, newest first.
+    const jqls = [];
+    const project = {
+      description: (k) => (tickets[k] ? { ok: true, text: tickets[k].description, fields: {} } : { ok: false, why: 'no such issue' }),
+      search: (jql) => {
+        jqls.push(jql);
+        const phrases = [...jql.matchAll(/(summary|text) ~ "\\"([^\\]+)\\""/g)].map((m) => [m[1], m[2]]);
+        const hits = Object.entries(tickets).filter(([k, v]) => !jql.includes(`key != ${k} `) && phrases.some(([f, p]) => (f === 'summary' ? v.summary : `${v.summary} ${v.description}`).includes(p)))
+          .sort(([, a], [, b]) => String(b.updated ?? '').localeCompare(String(a.updated ?? '')));
+        return { ok: true, issues: hits.map(([key, v]) => ({ key, fields: { summary: v.summary } })), more: false };
+      },
+    };
+    const asks = [];
+    const design = (perm) => defaultDesign(S, now, { tracker: { project: 'ACME' }, reads: project, domainField: null, who: 'the product owner, Ben Lavender', perm: () => perm,
+      ask: (text, key) => asks.push({ text, key }) });
+    const offered = (key) => list(readsOf({ issues: [issue(key, 'Task', 'P1', { summary: tickets[key].summary })], desc: { [key]: tickets[key].description } })).offered;
+    t('DS-1613 the candidate is offered flagged for its design link alone', offered('ACME-70').map((c) => c.flags), [['no Design section (no design link or "No UI." line)']]);
+    t('DS-1613 the area is its summary prefix and the files its Build on names', areaOf(tickets['ACME-70'].summary, NO_DESIGN), { prefix: 'Tutor profiles', files: ['desk/bin/tutor.mjs'], domain: null });
+    t('DS-1613 a Domain field is searched only where §4 Domain field is set', [siblingsJql('ACME', 'ACME-1', { prefix: null, files: [], domain: 'Tutors' }), siblingsJql('ACME', 'ACME-1', { prefix: null, files: [], domain: 'Tutors' }, 'customfield_10212')],
+      [null, 'project = "ACME" AND key != ACME-1 AND updated >= -180d AND (cf[10212] = "Tutors") ORDER BY updated DESC']);
+    t('DS-1613 a Claude Design link counts only in the Design section, a Figma one anywhere', [designLinks('see https://claude.ai/design/p/abc'), designLinks('h2. Design\nhttps://claude.ai/design/p/abc.'), designLinks(`h2. Goal\n[x|${FIGMA}]`)],
+      [[], ['https://claude.ai/design/p/abc'], [FIGMA]]);
+    t('DS-1613 the person asked is the designer, else the product owner', [designAsker((id) => ({ designer: 'none', 'product-owner': 'Ben Lavender (bigbenjoman)' })[id]), designAsker((id) => ({ designer: 'Muriel (mu)' })[id])],
+      ['the product owner, Ben Lavender', 'the designer, Muriel']);
+
+    const path = process.env.PATH;
+    process.env.PATH = `${join(S, 'bin')}:${path}`;
+    try {
+      const r = runWith(S, offered('ACME-70'), { design: design('yes') });
+      t('DS-1613 AC1 the search asks for recent tickets sharing its summary prefix or naming its Build on files', jqls[0],
+        'project = "ACME" AND key != ACME-70 AND updated >= -180d AND (summary ~ "\\"Tutor profiles\\"" OR text ~ "\\"desk bin tutor.mjs\\"") ORDER BY updated DESC');
+      const edited = readFileSync(join(J, 'ACME-70.edited.wiki'), 'utf8');
+      t('DS-1613 AC1 the sibling\'s Figma link is written into a Design section naming its source ticket', [edited.includes(`h2. Design\n${FIGMA}\nTaken from ACME\\-60, a recent ticket in the same area (same summary prefix, "Tutor profiles").`), edited.startsWith(NO_DESIGN)], [true, true]);
+      t('DS-1613 AC1 it is written under jira-edit with the block printed, linted again and admitted', [r.calls.admit, r.lines.includes('free slot: JIRA EDIT ACME-70 — posted'), r.lines.at(-1), asks],
+        [['ACME-70'], true, 'free slot: admitted ACME-70 (design link taken from ACME-60; assigned to you)', []]);
+      t('DS-1613 AC1 desk-jira got, edited and linted the candidate, reading no other ticket', readFileSync(log, 'utf8').trim().split('\n').map((l) => l.split(' ').slice(0, 2).join(' ')), ['get ACME-70', 'edit ACME-70', 'lint ACME-70']);
+
+      const S2 = scratch('candidates-design-none-');
+      const none = runWith(S2, offered('ACME-71'), { design: design('yes') });
+      t('DS-1613 AC2 with no link in its area, one needs-you item asks for it in that run, naming who', [none.calls.admit, asks.map((a) => a.key), asks[0]?.text],
+        [[], ['ACME-71'], 'ACME-71 (Calendar: drag to move) waits for a free slot with no design link, and no recent ticket in the same area has one. Ask the product owner, Ben Lavender for its Figma or Claude Design link and put it in its Design section, or write "No UI." there if nothing renders; the next free-slot run admits it.']);
+      t('DS-1613 AC2 the pass says why it was refused and that it asked', none.lines, [
+        'free slot: refused ACME-71 (no Design section (no design link or "No UI." line): none of the 1 recent ticket in its area read has one; asked the product owner, Ben Lavender on needs-you)',
+        'free slot: admitted nothing: no candidate passed the checks']);
+      const searched = jqls.length;
+      const again = runWith(S2, offered('ACME-71'), { design: design('yes'), at: now + CANDIDATES_EVERY_MS });
+      t('DS-1613 AC2 the next run neither searches nor asks again', [jqls.length - searched, asks.length, again.lines[0]], [0, 1, none.lines[0]]);
+
+      const S3 = scratch('candidates-design-ask-');
+      asks.length = 0;
+      const wait = runWith(S3, offered('ACME-70'), { design: design('ask') });
+      t('DS-1613 at jira-edit ask nothing is written: the block awaits approval and needs-you names the edit to run', [wait.calls.admit, wait.lines.includes('free slot: JIRA EDIT ACME-70 — awaiting approval'),
+        asks.length, /Run DESK_STATE=\S+ desk-jira edit ACME-70 description=@\S+ACME-70\.wiki to write it/.test(asks[0]?.text ?? '')], [[], true, 1, true]);
+    } finally { process.env.PATH = path; }
   }
 }
 
