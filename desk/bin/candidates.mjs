@@ -59,6 +59,7 @@ import {
   jiraTime,
 } from './covered.mjs';
 import {
+  FIGMA_URL,
   claudeDesignLinks,
   designSection,
   sections,
@@ -75,7 +76,11 @@ import {
   mergedNaming,
   prNames,
 } from './recoveries.mjs';
-import { routedAnswered } from './route-step.mjs';
+import {
+  ownerOf,
+  peopleRows,
+  routedAnswered,
+} from './route-step.mjs';
 import { borrowDesign } from './ticket-fill.mjs';
 import { lintTicket } from './ticket-lint.mjs';
 import { spawnSync } from 'node:child_process';
@@ -557,7 +562,7 @@ export function ownWaitLines({ state, own, now = Date.now(), dry = false, admits
 export const SIBLING_DAYS = 180;
 const SIBLING_MAX = 20;
 const SIBLING_READS = 5;
-const FIGMA_LINK = /https?:\/\/(?:[a-z0-9-]+\.)*figma\.com\/[^\s|\])>"'}]+/gi;
+const FIGMA_LINK = new RegExp(`${FIGMA_URL.source}[^\\s|\\])>"'}]+`, 'gi');
 // Characters Jira's text search reserves, dropped from a phrase it is asked for.
 const JQL_RESERVED = /[+\-&|!(){}[\]^~*?\\:/]/g;
 
@@ -596,41 +601,42 @@ export function sharedArea(a, b) {
   if (same(a.domain, b.domain)) return `same Domain, ${a.domain}`;
   if (same(a.prefix, b.prefix)) return `same summary prefix, "${a.prefix}"`;
   const theirs = namedFiles(b.text);
-  const f = a.files.find((x) => namesFile(theirs, x) || [...theirs].some((n) => x.endsWith(`/${n}`)));
+  const f = a.files.find((x) => namesFile(theirs, x));
   return f ? `both name ${f}` : null;
 }
 
 // A design link for offered candidate `c` from a recent ticket in its area, read through `reads`
-// (description and search, as listCandidates takes them): {ok, link: {url, from, why} | null, why}, or
-// {ok: false, why} where a read failed.
+// (description and search, as listCandidates takes them): {ok, link: {url, from, why} | null, why}, with
+// `other` set where its description lints blocking for more than its design link, so nothing is looked
+// for or asked; or {ok: false, why} where a read failed.
 export function siblingDesign(c, { project, domainField = null, reads }) {
   const d = reads.description(c.key);
   if (!d?.ok) return { ok: false, why: `its description could not be read (${d?.why ?? 'desk-jira get failed'})` };
+  const other = [...new Set(lintTicket({ key: c.key, text: d.text }).filter((f) => f.severity === 'blocking' && f.rule !== 'design').map((f) => f.rule))];
+  if (other.length) return { ok: true, link: null, other: true, why: `it also lints blocking for ${other.join(', ')}, which a design link does not settle` };
   const area = areaOf(c.summary, d.text, domainField ? d.fields?.[domainField] : null);
   const jql = siblingsJql(project, c.key, area, domainField);
   if (!jql) return { ok: true, link: null, why: `its summary has no prefix and its Build on section names no file${domainField ? ', and its Domain field is unset' : ''}, so no ticket shares its area` };
   const res = reads.search(jql, SIBLING_MAX, ['summary', 'updated', ...(domainField ? [domainField] : [])]);
   if (!res?.ok) return { ok: false, why: `the search for tickets in the same area failed (${res?.why ?? 'desk-jira search failed'})` };
   const found = (res.issues ?? []).filter((i) => i?.key && i.key !== c.key).slice(0, SIBLING_READS); // cut-ok: a list of issues, not text
+  let shared = 0;
   for (const i of found) {
     const s = reads.description(i.key);
     if (!s?.ok) continue;
     const why = sharedArea(area, { ...areaOf(i.fields?.summary, s.text, domainField ? s.fields?.[domainField] ?? i.fields?.[domainField] : null), text: s.text });
-    const url = why ? designLinks(s.text)[0] : null;
+    if (!why) continue;
+    shared += 1;
+    const url = designLinks(s.text)[0];
     if (url) return { ok: true, link: { url, from: i.key, why } };
   }
-  return { ok: true, link: null, why: found.length ? `none of the ${found.length} recent ticket${found.length === 1 ? '' : 's'} in its area read has one` : 'no recent ticket shares its area' };
+  return { ok: true, link: null, why: shared ? `none of the ${shared} recent ticket${shared === 1 ? '' : 's'} in its area read has one` : 'no recent ticket shares its area' };
 }
 
 // Who a missing design link is asked of: §4 Designer, else §4 Product owner, by name.
 export function designAsker(read = (id) => E.configValue(id)) {
-  for (const [id, role] of [['designer', 'the designer'], ['product-owner', 'the product owner']]) {
-    let v = '';
-    try { v = String(read(id) ?? '').trim(); } catch { /* unread: the next */ }
-    const name = v.replace(/\s*\(.*\)\s*$/, '').trim();
-    if (name && !E.isNone(name) && !/^todo\b/i.test(name)) return `${role}, ${name}`;
-  }
-  return 'the designer';
+  const o = ownerOf('designer', peopleRows(read));
+  return o ? `the ${o.label.toLowerCase()}, ${o.name}` : 'the designer';
 }
 
 // The needs-you text for candidate `c` with no design link: `found` names one a sibling holds that was
@@ -774,6 +780,7 @@ function designStep(c, { ds, dry, at, waits }) {
   const w = waits[c.key];
   if (w) return { why: w.why, lines: [] };
   const f = ds.find(c);
+  if (f.other) return { why: f.why, lines: [] };
   let lines = [];
   let text;
   let why;

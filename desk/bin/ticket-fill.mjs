@@ -200,11 +200,9 @@ export function fillJira(key, rec, { state, perm = (id) => E.permission(id), siz
   let text = '';
   let secs = [];
   if (design) {
-    const g = deskJira(['get', key, '--json'], state);
-    let issue = null;
-    try { issue = g.status === 0 ? JSON.parse(g.stdout) : null; } catch { /* said below */ }
-    if (!issue?.fields || typeof issue.fields !== 'object') return { rec, lines: [`fill: ${key}'s description could not be read (${g.status === 0 ? 'not an issue' : lastLine(g)}), so nothing was written`] };
-    text = String(issue.fields?.description ?? '');
+    const d = jiraDescription(key, state);
+    if (d.line) return { rec, lines: [d.line] };
+    text = d.text;
     secs = fillSections(rec, text, { criteria: false }).map((s) => ({ ...s, body: wikiBody(s.body) }));
   }
   if (!secs.length && !size) return { rec, lines: [] };
@@ -215,13 +213,19 @@ export function fillJira(key, rec, { state, perm = (id) => E.permission(id), siz
 // area (candidates.mjs siblingDesign), written as fillJira writes: under §3 jira-edit `yes` with its
 // read-back and a fresh lint, otherwise the JIRA EDIT block awaiting approval. -> as fillJira.
 export function borrowDesign(key, link, { state, perm = (id) => E.permission(id), rec = {} } = {}) {
+  const d = jiraDescription(key, state);
+  if (d.line) return { rec, lines: [d.line] };
+  const body = `${link.url}\n${wikiBody(`Taken from ${link.from}, a recent ticket in the same area (${link.why}).`)}`;
+  return writeJira(key, rec, { text: d.text, secs: [{ name: 'Design', body }], state, perm });
+}
+
+// Jira ticket `key`'s description read with `desk-jira get` -> {text}, or {line} saying it could not be.
+function jiraDescription(key, state) {
   const g = deskJira(['get', key, '--json'], state);
   let issue = null;
   try { issue = g.status === 0 ? JSON.parse(g.stdout) : null; } catch { /* said below */ }
-  if (!issue?.fields || typeof issue.fields !== 'object') return { rec, lines: [`fill: ${key}'s description could not be read (${g.status === 0 ? 'not an issue' : lastLine(g)}), so nothing was written`] };
-  const text = String(issue.fields?.description ?? '');
-  const body = `${link.url}\n${wikiBody(`Taken from ${link.from}, a recent ticket in the same area (${link.why}).`)}`;
-  return writeJira(key, rec, { text, secs: [{ name: 'Design', body }], state, perm });
+  if (!issue?.fields || typeof issue.fields !== 'object') return { line: `fill: ${key}'s description could not be read (${g.status === 0 ? 'not an issue' : lastLine(g)}), so nothing was written` };
+  return { text: String(issue.fields?.description ?? '') };
 }
 
 // One `desk-jira edit` of `key`: `secs` written into its description `text` and its Size set to

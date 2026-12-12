@@ -528,14 +528,14 @@ esac
       'ACME-58': { summary: 'Calendar: week view', description: 'h2. Design\nNo UI.', updated: '2026-11-25' },
     };
     for (const [k, v] of Object.entries(tickets)) writeFileSync(join(J, `${k}.json`), JSON.stringify({ key: k, fields: { description: v.description } }));
-    // The fake tracker's search: what the JQL's summary phrase or text phrase matches, newest first.
+    // The fake tracker's search: every other ticket, newest first, so the out-of-area ACME-59 and its link
+    // are read before ACME-60 and only the code's own area check keeps it out.
     const jqls = [];
     const project = {
       description: (k) => (tickets[k] ? { ok: true, text: tickets[k].description, fields: {} } : { ok: false, why: 'no such issue' }),
       search: (jql) => {
         jqls.push(jql);
-        const phrases = [...jql.matchAll(/(summary|text) ~ "\\"([^\\]+)\\""/g)].map((m) => [m[1], m[2]]);
-        const hits = Object.entries(tickets).filter(([k, v]) => !jql.includes(`key != ${k} `) && phrases.some(([f, p]) => (f === 'summary' ? v.summary : `${v.summary} ${v.description}`).includes(p)))
+        const hits = Object.entries(tickets).filter(([k]) => !jql.includes(`key != ${k} `))
           .sort(([, a], [, b]) => String(b.updated ?? '').localeCompare(String(a.updated ?? '')));
         return { ok: true, issues: hits.map(([key, v]) => ({ key, fields: { summary: v.summary } })), more: false };
       },
@@ -575,6 +575,15 @@ esac
       const searched = jqls.length;
       const again = runWith(S2, offered('ACME-71'), { design: design('yes'), at: now + CANDIDATES_EVERY_MS });
       t('DS-1613 AC2 the next run neither searches nor asks again', [jqls.length - searched, asks.length, again.lines[0]], [0, 1, none.lines[0]]);
+
+      const S4 = scratch('candidates-design-open-');
+      asks.length = 0;
+      const searchedBefore = jqls.length;
+      tickets['ACME-72'] = { summary: 'Tutor profiles: badges', description: `${NO_DESIGN}\nh2. Notes\nBadge colours TBD` };
+      const open = runWith(S4, offered('ACME-72'), { design: design('yes') });
+      t('DS-1613 a candidate that also lints blocking for an open decision is neither searched for nor asked about', [open.calls.admit, jqls.length - searchedBefore, asks.length, open.lines[0]],
+        [[], 0, 0, 'free slot: refused ACME-72 (no Design section (no design link or "No UI." line): it also lints blocking for open-decision, which a design link does not settle)']);
+      delete tickets['ACME-72'];
 
       const S3 = scratch('candidates-design-ask-');
       asks.length = 0;
