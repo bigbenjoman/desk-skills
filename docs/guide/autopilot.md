@@ -177,7 +177,8 @@ number, so an edit above it leaves the citation good; a pull request changing a 
 registry's suite. Each row also names the evidence it leaves (a file, a log line or a workflow run) and how often that evidence must
 appear. A flow that runs only when something calls for it (an archive once a batch is ready, an
 upload once a worker captured screenshots) also names that call, and is owed only once it has
-happened; a fix or capture try whose PR merged or closed before it started is not owed. `desk-env promises` prints, for this
+happened; a fix or capture try whose PR merged or closed before it started is not owed, nor a fix
+try the pass ended with no worker because its PR moved past the head the try was made for. `desk-env promises` prints, for this
 computer and repo, each flow's last evidence and whether it is inside its window: `working`,
 `BROKEN`, or `n/a` where the flow is not owed here (a WSL-only flow on macOS, a supervisor flow in a
 repo whose batches a session runs, a pass while the batch is idle, a free slot no pass had, an upload of screenshots already uploaded or of a ticket whose upload the pass already settled). A broken flow with an open ticket names it; `desk-env promises
