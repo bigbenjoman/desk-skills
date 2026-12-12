@@ -10,7 +10,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { workerLocation, workerLocalShare, workerModels, parseWorkerModels, parseWorkerLocation, parseLocalShare, repoConfigValue, repoConfigValues, configValues, LEVERS, MODEL_BASELINE, parseLevers, HOME, deskHome } from './desk-env.mjs';
+import { workerLocation, workerLocalShare, workerModels, parseWorkerModels, parseWorkerLocation, parseLocalShare, repoConfigValue, repoConfigValues, configValues, LEVERS, MODEL_BASELINE, parseLevers, HOME, deskHome, skillsDir } from './desk-env.mjs';
 import { ALIAS, ROWS, legacyModelValue } from './config-schema.mjs';
 import { SIZES } from './desk-q-eta.mjs';
 import { ARMS as REREVIEW_ARMS } from './rereview-seats.mjs';
@@ -294,6 +294,16 @@ export const ENTRIES = Object.freeze({
     trips: [POST_MERGE_REVERT_HARD],
     code: [code('desk/bin/spawn-worker.sh', 'start text')],
     preconditions: [],
+  },
+  // Whether a worker's system prompt carries the contract's chaining section (worker-contract-chaining.md):
+  // dependent commands it can write out in advance go in one Bash call joined with `&&`. Off, the section
+  // is not in the prompt at all. A cloud session never gets the contract, so only local workers take it.
+  'command-chaining': {
+    layer: 'quality-risk', trialled: true,
+    mechanism: metric('dollars per ticket', null),
+    trips: [POST_MERGE_REVERT, AUDIT_P0],
+    code: [code('desk/bin/spawn-worker.sh', 'command chaining'), code('skills/desk-autopilot/references/worker-contract-chaining.md')],
+    preconditions: [Object.freeze({ id: 'worker-location', want: 'local', status: 'needs local workers', why: 'the rule is in the local worker\'s system prompt; a cloud worker never takes it' })],
   },
   // The ticket ledger only records queue writes beside queue.json, which stays the truth, so it is not
   // trialled: it is pinned on where a repo wants the log.
@@ -630,9 +640,10 @@ export function repoValuesOf(slug, root) {
   return { 'worker-location': location, 'local-share': share, 'worker-finder-model': finderOf(models), 'worker-model': standardOf(models), 'worker-text-model': textOf(models), ledger: ledgerOf(() => repoConfigValues(slug, 'levers', root)) };
 }
 
-// Where install.sh puts a registry code path: `desk/<rest>` under DESK_HOME, anything else (`hooks/…`)
-// under ~/.claude.
-export const installedPath = (path) => (path.startsWith('desk/') ? join(deskHome(), path.slice(5)) : join(HOME, '.claude', path));
+// Where install.sh puts a registry code path: `desk/<rest>` under DESK_HOME, `skills/<rest>` under the
+// skills folder, anything else (`hooks/…`) under ~/.claude.
+export const installedPath = (path) => (path.startsWith('desk/') ? join(deskHome(), path.slice(5))
+  : path.startsWith('skills/') ? join(skillsDir(), path.slice(7)) : join(HOME, '.claude', path));
 
 // A code entry's part is marked in its file by a comment line naming `lever-part: <part> start` and one
 // naming `lever-part: <part> end`, in the file's own comment syntax. A file may mark a part in more than

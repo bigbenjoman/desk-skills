@@ -129,6 +129,7 @@ export const MECHANISMS = Object.freeze({
   'text-model': { num: (r) => r.cost, den: () => 1, merged: true },
   'start-text': { num: deskBytes, den: (r) => deskStarts(r).length },
   'rereview-seats': { num: (r) => r.cost, den: () => 1, merged: true },
+  'command-chaining': { num: (r) => r.cost, den: () => 1, merged: true },
 });
 
 // The tickets a lever is weighed on, by the registry's `rows`: every ticket unless it names some.
