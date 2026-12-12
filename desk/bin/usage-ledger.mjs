@@ -157,8 +157,9 @@ export function runFacts(logText, { experts = [] } = {}) {
     session, started, start_stage: text(spawn?.stage), effort: text(spawn?.effort), model: top ?? text(init?.model) ?? (spawn?.model !== 'default' ? text(spawn?.model) : null),
     tokens, stage: lastStage(logText)?.stage ?? null, finders: finders.size ? [...finders].sort() : null,
     reviews: codex, models: use?.models ?? null, model_tokens: modelTokens(logText),
-    // A result event that names no cost (a failed Codex build's, codex-worker.mjs) is unknown, never zero.
-    usd: Number.isFinite(result?.total_cost_usd) ? usage.cost : null, ms: usage ? usage.ms : null, preflight_usd: preflightUsage(logText).cost,
+    // A result event that names no cost (a failed Codex build's, codex-worker.mjs) is unknown, never zero,
+    // and so is a log whose last start ended with none: the earlier start's total leaves out what it spent.
+    usd: Number.isFinite(result?.total_cost_usd) && events.lastIndexOf(result) > events.findLastIndex((d) => d.type === 'desk_spawn') ? usage.cost : null, ms: usage ? usage.ms : null, preflight_usd: preflightUsage(logText).cost,
     windows: { start: readings[0] ?? null, end: readings.at(-1) ?? null },
     stopped_mid: !saidDone(logText) && !said.includes('AUTOPILOT_PARK'),
   };
@@ -269,8 +270,9 @@ async function defaultReaders() {
 }
 
 // What a run's line read from its log, which a later reading of the same run must match for the line
-// to stand: its tokens, its last stage, whether it stopped mid-stage and its last window reading.
-const readOf = (l) => JSON.stringify([l.tokens, l.stage, l.stopped_mid, l.windows?.end ?? null]);
+// to stand: its tokens, its dollars, its last stage, whether it stopped mid-stage and its last window
+// reading.
+const readOf = (l) => JSON.stringify([l.tokens, l.usd, l.stage, l.stopped_mid, l.windows?.end ?? null]);
 const lineId = (key, run, l) => `usage:${key}:${run}:${createHash('sha256').update(readOf(l)).digest('hex').slice(0, 12)}`;
 
 // The ledger file, beside the use cache.
@@ -409,30 +411,34 @@ function holdsStart(l, s) {
   return !(timeOf(s.at) < timeOf(l.started_at) - START_SLACK_MS || timeOf(s.at) > timeOf(l.ended_at) + START_SLACK_MS);
 }
 
-// What a ticket cost, from every reading `entries` of its runs: each run identity once, whatever number of
-// readings name it (a line written again, the use cache's reading of the same run), its dollars and its
-// preflights'. `starts` are the starts expected among them ({ session, at }), and `runs` how many runs its
-// worker logs hold. A run with no dollars recorded, or one expected with no line, leaves the cost null,
-// never the sum of the rest. `by_stage` is each stage the runs started at (a fresh session's stage,
-// `resume`, or `task` for a fix try) in the order first reached, its dollars null where a run of it has none.
-//   -> { cost, by_stage: [{ stage, runs, usd }], absent }, `absent` the expected runs with no line
+// A run's dollars, or null where they are not known. A Codex build reports none, and a line written before
+// runFacts read that as unknown holds 0.
+const runUsd = (l) => (Number.isFinite(l.usd) && !(l.runner === 'codex' && l.usd === 0) ? l.usd + (l.preflight_usd ?? 0) : null);
+
+// What a ticket cost, from every reading `entries` of its runs, oldest first: each run identity once,
+// whatever number of readings name it, its dollars and its preflights'. A run's latest line stands, and the
+// use cache's reading of it, tokens with no `usd` field, never takes a line's place. `starts` are the
+// starts expected among them ({ session, at }), and `runs` how many runs its worker logs hold. A run with
+// no dollars recorded, or one expected with no line, leaves the cost null, never the sum of the rest.
+// `by_stage` is each stage the runs started at (a fresh session's stage, `resume`, or `task` for a fix try)
+// in the order first reached, its dollars null where a run of it has none.
+//   -> { cost, by_stage: [{ stage, runs, usd }] }
 export function ticketRunCost(entries, { starts = [], runs = 0 } = {}) {
   const byRun = new Map();
-  // A reading with no dollars never takes the place of one that has them.
-  for (const l of entries) if (Number.isFinite(l.usd) || !Number.isFinite(byRun.get(l.run)?.usd)) byRun.set(l.run, l);
+  for (const l of entries) if ('usd' in l || !byRun.has(l.run)) byRun.set(l.run, l);
   const held = [...byRun.values()].sort((a, b) => String(a.started_at ?? '').localeCompare(String(b.started_at ?? '')));
-  const absent = Math.max(starts.filter((s) => !held.some((l) => holdsStart(l, s))).length, runs - held.length, 0);
+  const absent = runs > held.length || starts.some((s) => !held.some((l) => holdsStart(l, s)));
   const stages = new Map();
   let cost = absent ? null : 0;
   for (const l of held) {
-    const usd = Number.isFinite(l.usd) ? l.usd + (l.preflight_usd ?? 0) : null;
+    const usd = runUsd(l);
     const add = (n) => (n == null || usd == null ? null : n + usd);
     const stage = l.start_stage ?? 'not recorded';
     const s = stages.get(stage) ?? { stage, runs: 0, usd: 0 };
     stages.set(stage, { stage, runs: s.runs + 1, usd: add(s.usd) });
     cost = add(cost);
   }
-  return { cost, by_stage: [...stages.values()], absent };
+  return { cost, by_stage: [...stages.values()] };
 }
 
 // ---- reconciliation ---------------------------------------------------------------------------------

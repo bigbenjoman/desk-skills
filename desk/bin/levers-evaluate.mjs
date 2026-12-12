@@ -98,6 +98,7 @@ const snake = (k) => k.replace(/-/g, '_');
 const guardCode = (name) => `guardrail_${snake(String(name))}`;
 const dayOf = E.localDay;
 const fin = (v) => (Number.isFinite(v) ? v : 0);
+const groupBy = (xs, keyOf) => { const g = new Map(); for (const x of xs) { const k = keyOf(x); if (!g.has(k)) g.set(k, []); g.get(k).push(x); } return g; };
 const r4 = (v) => (v == null || !Number.isFinite(v) ? null : Math.round(v * 1e4) / 1e4);
 
 // ---- what a row measures -----------------------------------------------------------------------------
@@ -349,8 +350,7 @@ function withAsks(rows, batches) {
   let all = null;
   try { if (queue) all = readAsks(fold(ledgerTarget(queue).repoDir)); } catch { all = null; }
   if (!all) return rows.map((r) => ({ ...r, asks: null }));
-  const byKey = new Map();
-  for (const a of all) { if (!byKey.has(a.key)) byKey.set(a.key, []); byKey.get(a.key).push(a); }
+  const byKey = groupBy(all, (a) => a.key);
   return rows.map((r) => {
     const from = Date.parse(r.admitted_at ?? '');
     const mine = (byKey.get(r.key) ?? []).filter((a) => !Number.isFinite(from) || !(Date.parse(a.since) < from));
@@ -364,8 +364,7 @@ function withAsks(rows, batches) {
 // default, and the median answer latency in seconds.
 // `rows` by arm (its `arm`, else on or off), sorted, each arm's rows given to `report`; and a mean per ticket.
 function byArm(rows, report) {
-  const by = new Map();
-  for (const r of rows) { const k = r.arm ?? (r.on ? 'on' : 'off'); if (!by.has(k)) by.set(k, []); by.get(k).push(r); }
+  const by = groupBy(rows, (r) => r.arm ?? (r.on ? 'on' : 'off'));
   return Object.fromEntries([...by.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([arm, rs]) => [arm, report(rs)]));
 }
 const per = (rs, f) => (rs.length ? r4(rs.reduce((n, r) => n + f(r), 0) / rs.length) : null);
@@ -595,8 +594,7 @@ const valueRows = (rows, value, baseline) => rows.filter((r) => r.arm === value 
 
 // ---- estimates -------------------------------------------------------------------------------------------
 const strata = (rows) => {
-  const g = new Map();
-  for (const r of rows) { const k = `${r.slug}|${r.on}`; if (!g.has(k)) g.set(k, []); g.get(k).push(r); }
+  const g = groupBy(rows, (r) => `${r.slug}|${r.on}`);
   return [...g.keys()].sort().map((k) => g.get(k));
 };
 const counts = (rows) => ({ on: rows.filter((r) => r.on).length, off: rows.filter((r) => !r.on).length });
@@ -1256,31 +1254,31 @@ function withHandEdits(rows, ticketOf, { slug, ghRepo, gh, search }) {
 }
 
 // The rows with each ticket's cost read from the usage ledger's lines `entries` (usage-ledger.mjs
-// ticketRunCost) in place of its worker logs' sum, and that cost by stage in `cost_by_stage`. The runs a
-// ticket should have are the starts recorded since its admission: each start record in its batch's state
-// folder, its queue entry's own session and first spawn, and the runs its logs hold. One with no line, or
-// a run with no cost (a cloud session reports none), leaves the ticket's cost null and incomplete.
-// `ticketOf` gives a row's queue entry.
+// ticketRunCost) in place of its worker logs' sum, which stays in `log_cost` and `log_cost_complete` for
+// the Levers page, and that cost by stage in `cost_by_stage`. The runs a ticket should have are the starts
+// recorded for this admission of it: each start record, its queue entry's own session and first spawn, and
+// the runs its logs hold. One with no line, or a run with no cost (a cloud session reports none), leaves
+// the ticket's cost null and incomplete. An admission's starts and lines are the ticket's from when it was
+// admitted until it was next admitted, whatever batch they name: a batch is moved, archived and its name
+// used again, and a ticket moves between batches, with its lines left as written. `ticketOf` gives a row's
+// queue entry.
 export function withLedgerCost(rows, batches, ticketOf, { slug, entries = readUsageLog() }) {
-  const by = (xs, keyOf) => { const m = new Map(); for (const x of xs) { const k = keyOf(x); if (!m.has(k)) m.set(k, []); m.get(k).push(x); } return m; };
-  const lines = by(entries.filter((l) => l.repo === slug), (l) => `${l.batch ?? ''}|${l.ticket}`);
-  const batchOf = new Map(batches.map((b) => [b.name ?? null, b]));
-  const records = new Map(batches.map((b) => [b.name ?? null, by(spawnRecords(b.state), (s) => s.ticket)]));
+  const lines = groupBy(entries.filter((l) => l.repo === slug), (l) => l.ticket);
+  const records = groupBy(batches.flatMap((b) => spawnRecords(b.state)), (s) => s.ticket);
+  const admissions = groupBy(rows, (r) => r.key);
   return rows.map((r) => {
     const t = ticketOf(r);
-    const name = r.batch ?? null;
     const from = Date.parse(r.admitted_at ?? '');
-    const before = (iso) => Date.parse(iso ?? '') < from;
+    const until = Math.min(...admissions.get(r.key).map((x) => Date.parse(x.admitted_at ?? '')).filter((at) => at > from));
+    const mine = (iso) => { const at = Date.parse(iso ?? ''); return !(at < from || at >= until); };
     const starts = [
-      ...(records.get(name)?.get(r.key) ?? []).map((s) => ({ session: s.session, at: s.at })),
+      ...(records.get(r.key) ?? []).map((s) => ({ session: s.session, at: s.at })),
       ...(t?.session_id ? [{ session: t.session_id, at: null }] : []),
       ...(t?.spawned_at ? [{ session: null, at: t.spawned_at }] : []),
-    ].filter((s) => !before(s.at));
-    // The ledger names an archived batch as its passes ran it.
-    const mine = (lines.get(`${batchOf.get(name)?.archived ?? name ?? ''}|${r.key}`) ?? []).filter((l) => !before(l.ended_at));
-    const c = ticketRunCost(mine, { starts, runs: r.runs });
+    ].filter((s) => mine(s.at));
+    const c = ticketRunCost((lines.get(r.key) ?? []).filter((l) => mine(l.started_at ?? l.ended_at)), { starts, runs: r.runs });
     const whole = r.cost_complete === true && c.cost != null;
-    return { ...r, cost: whole ? c.cost : null, cost_complete: whole, cost_by_stage: c.by_stage };
+    return { ...r, log_cost: r.cost, log_cost_complete: r.cost_complete, cost: whole ? c.cost : null, cost_complete: whole, cost_by_stage: c.by_stage };
   });
 }
 

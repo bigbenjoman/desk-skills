@@ -141,6 +141,18 @@ t('AC1: once a session ends its line is written, the others not again', `${usage
   t('AC9: the resumed session\'s line matches its worker log', r.ok, true);
 }
 
+// ---- a line whose dollars were read wrong is written again --------------------------------------------
+{
+  const b = batch({ 'DS-3': { key: 'DS-3', lane: 'A', state: 'done' } });
+  log(b, 'DS-3.log', [spawnEv('s-z', at('10', '08:00')), { type: 'result', subtype: 'codex_failed', is_error: true }], at('10', '08:30'));
+  await recordAll(b);
+  // The line as it was written while a result event naming no cost read as 0.
+  writeFileSync(b.usage, jsonl(U.readUsageLog(b.usage).map((l) => ({ ...l, id: 'before', usd: 0 }))));
+  await recordAll(b);
+  await recordAll(b);
+  t('DS-1622: a run\'s line is written again, once, where its log now gives another cost', j(U.readUsageLog(b.usage).map((l) => l.usd)), j([0, null]));
+}
+
 // ---- AC3, AC4: a ticket on lever arms, an escalation, a model fallback, Stage 7, stopping mid-stage ----
 const arms = { set: ['worker-model'], arms: { 'worker-model': 'on' }, values: { 'worker-model': 'sonnet' } };
 const b2 = batch({ 'DS-3': { key: 'DS-3', lane: 'A', state: 'done', levers: arms } });

@@ -3,7 +3,7 @@
 // covers: desk/bin/levers-evaluate.mjs desk/bin/usage-ledger.mjs
 // repoRows and evaluateDue over the checked-in ledger, queue and start records in fixtures/lever-cost, in a
 // scratch HOME. Each fixture ticket is one case: LC-1 a worker, a resume, a review round and a fix try
-// (beside an earlier admission's run, another batch's and another repo's); LC-2 one run read twice; LC-3 two
+// (beside an earlier admission's run, a later one's and another repo's); LC-2 one run read twice; LC-3 two
 // resumed runs of one session; LC-4 a start with no line; LC-5 a run with no cost; LC-6 a resume its run's
 // line ended before; LC-7 a ticket its queue says started, with no record and no line.
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -33,7 +33,11 @@ for (const l of readFileSync(join(FIX, 'starts.jsonl'), 'utf8').split('\n').filt
 }
 
 const entries = readUsageLog(join(FIX, 'usage.jsonl'));
-const batches = [{ name: null, queue, state }];
+// LC-1 is admitted again later, in another batch.
+const again = { name: 'again', queue: join(T, 'q', 'batches', 'again', 'queue.json'), state: join(state, 'batches', 'again') };
+mkdirSync(join(T, 'q', 'batches', 'again'), { recursive: true });
+writeFileSync(again.queue, JSON.stringify({ version: 1, tickets: { 'LC-1': { key: 'LC-1', state: 'done', added_at: '2026-11-23T08:00:00.000Z', spawned_at: '2026-11-24T09:00:00.000Z', session_id: 's-x' } } }));
+const batches = [{ name: null, queue, state }, again];
 const gh = () => ({ status: 0, stdout: '[]' });
 const rowsWith = (over = {}) => repoRows({ slug: SLUG, ghRepo: 'acme/cost', now: NOW, batches, gh, entries, ...over }).rows;
 const rows = rowsWith();
@@ -44,9 +48,14 @@ t('AC1 the cost is the sum of the worker, resume, review round and fix try runs'
 t('AC1 it is listed by stage, in the order first reached', row('LC-1').cost_by_stage,
   [{ stage: '0', runs: 1, usd: 4.25 }, { stage: 'resume', runs: 1, usd: 1 }, { stage: '4b', runs: 1, usd: 2 }, { stage: 'task', runs: 1, usd: 0.5 }]);
 
-// The use cache's reading of a run: its session's tokens, with no dollars.
+t('AC1 a later admission of the ticket takes its own run, whose line names the same batch', costOf(rows.find((r) => r.key === 'LC-1' && r.batch === 'again')), [60, true, null]);
+t('AC1 a batch moved to another name keeps the runs its lines recorded under the old one', rowsWith({ batches: [{ ...batches[0], name: 'moved' }, again] }).filter((r) => r.key === 'LC-1').map((r) => r.cost), [7.75, 60]);
+t('the worker logs\' own sum stays beside it', [row('LC-1').log_cost, row('LC-1').log_cost_complete], [0, true]);
+
+// The use cache's reading of a run: its session's tokens, with no dollars field.
 const ledgerRun = entries.filter((l) => l.ticket === 'LC-2').at(-1);
-const useReading = { ...ledgerRun, usd: null, preflight_usd: null, tokens: { input: 1, output: 2, cache_read: 3, cache_write: 4 } };
+const { usd: _usd, preflight_usd: _preflight, ...noDollars } = ledgerRun;
+const useReading = { ...noDollars, tokens: { input: 1, output: 2, cache_read: 3, cache_write: 4 } };
 t('AC2 one run written twice in the ledger is counted once, at its latest reading', [row('LC-2').cost, row('LC-2').cost_by_stage], [3, [{ stage: '0', runs: 1, usd: 3 }]]);
 t('AC2 the use cache\'s reading of the same run, before or after the ledger\'s, adds nothing', [[...entries, useReading], [useReading, ...entries]].map((e) => costOf(row('LC-2', rowsWith({ entries: e })))), [[3, true, null], [3, true, null]]);
 
@@ -61,6 +70,14 @@ t('AC5 one run with no cost makes the ticket\'s cost unknown, not the rest\'s su
 t('AC5 its stages show which one is unknown', row('LC-5').cost_by_stage, [{ stage: '0', runs: 1, usd: 4 }, { stage: '4b', runs: 1, usd: null }]);
 const usdOf = (result) => runFacts(`${JSON.stringify({ type: 'result', session_id: 's', ...result })}\n`).usd;
 t('AC5 a result event that names no cost is written to the ledger as unknown; a zero it names is kept', [usdOf({ subtype: 'codex_failed' }), usdOf({ total_cost_usd: 0 }), usdOf({ total_cost_usd: 2 })], [null, 0, 2]);
+
+// A log's cost as its starts leave it: a start's line, and a result event with the session's running total.
+const startLine = { type: 'desk_spawn', session: 's', at: '2026-11-20T09:00:00.000Z' };
+const total = (n) => ({ type: 'result', session_id: 's', total_cost_usd: n });
+const logUsd = (...events) => runFacts(events.map((e) => `${JSON.stringify(e)}\n`).join('')).usd;
+t('AC5 a resume in the same log that left no result event makes the run\'s cost unknown, until one that does', [logUsd(startLine, total(2)), logUsd(startLine, total(2), startLine), logUsd(startLine, total(2), startLine, total(5))], [2, null, 5]);
+t('AC5 a run\'s latest line stands, so one written again as unknown is unknown', ticketRunCost([ledgerRun, { ...ledgerRun, usd: null }]).cost, null);
+t('AC5 a Codex run\'s zero, written before its missing cost was read as unknown, is unknown', [ticketRunCost([{ ...ledgerRun, runner: 'codex', usd: 0 }]).cost, ticketRunCost([{ ...ledgerRun, runner: 'claude', usd: 0 }]).cost], [null, 0]);
 
 // AC6: the evaluation's printed lines.
 mkdirSync(join(configRoot, 'repos', SLUG), { recursive: true });
