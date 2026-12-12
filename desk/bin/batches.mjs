@@ -39,9 +39,24 @@ export const sweptByTickets = (name, q) => name == null || Object.keys(q?.ticket
 export function sweepSkip(b, q, grant) {
   if (q?.supervised !== true) return 'not handed over (queue.mjs set-batch supervised=true)';
   if (!sweptByTickets(b.name, q)) return 'no tickets';
-  if (existsSync(join(b.state, 'archive-driver-stopped.json'))) return 'left to be archived';
+  if (beingArchived(b)) return 'left to be archived';
   if (!grant?.by) return `no merge grant: ${grant?.why}`;
   return null;
+}
+const beingArchived = (b) => existsSync(join(b.state, 'archive-driver-stopped.json'));
+// The base that batch `b` with queue `q` keeps from the driver's light loops, handed over or not, or null
+// where it keeps none: it has no tickets, or is being archived. `home` is the repo's default branch.
+export const liveBase = (b, q, home) => (Object.keys(q?.tickets ?? {}).length && !beingArchived(b)
+  ? (typeof q.base === 'string' && q.base.trim() ? q.base.trim() : home) : null);
+// Whether the driver's sweep runs a light loop for `base`, given the repo's `batches` (listBatches), as
+// merge-driver-repo.sh decides it: not the default branch `home`, a production branch or a base a batch
+// keeps. A queue that cannot be read stops every light loop from merging (merge-driver.sh base_prs). The
+// caller reads the merge grant.
+export function lightLooped(base, batches, home) {
+  if (base === home || E.PRODUCTION_BRANCH.test(base)) return false;
+  try {
+    return batches.filter((b) => existsSync(b.queue)).every((b) => liveBase(b, readQueue(b.queue), home) !== base);
+  } catch { return false; }
 }
 
 // The archived named batches: batch.mjs moves a batch's queue folder and its state folder into
