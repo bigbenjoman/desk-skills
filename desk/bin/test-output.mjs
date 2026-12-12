@@ -15,21 +15,31 @@
 // the model unchanged, recorded as a fallback with the reason. So does output `rtk` fails on or hands
 // back as it was. Every run, and every test or build command the hook left alone, is a line in
 // <logDir>/runs.jsonl.
-import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, realpathSync } from 'node:fs';
-import { spawn, spawnSync } from 'node:child_process';
-import { constants } from 'node:os';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { RUN_SH } from './bench-checks.mjs';
 import { cutText } from './cut-text.mjs';
 import { shellParts } from './shell-parts.mjs';
+import {
+  spawn,
+  spawnSync,
+} from 'node:child_process';
+import {
+  appendFileSync,
+  closeSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+} from 'node:fs';
+import { constants } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export const COMPACT = 'compact';
 export const RTK = 'rtk';
 export const RUNS_FILE = 'runs.jsonl';
 
 // ---- which commands are tests or builds ----------------------------------------------------------
-const LOCK = /^(?:\S*\/)?with-lock\.sh\s+[\w-]+\s+(?:--(?:timeout|cwd)\s+\S+\s+)*(?:--\s+)?/;
+const LOCK = /^(?:\S*\/)?with-lock\.sh\s+[\w-]+\s+(?:--(?:timeout|tz|cwd)\s+\S+\s+)*(?:--\s+)?/;
 const ENV = /^(?:env\s+)?(?:[A-Za-z_]\w*=\S*\s+)+|^(?:time|nice|timeout\s+\S+)\s+/;
 const VIA = /^(?:(?:npx|bunx|uvx|(?:pnpm|yarn|npm)(?:\s+exec)?|uv\s+run|poetry\s+run|python3?\s+-m)\s+(?:--\s+)?|(?:\S*\/)?node_modules\/\.bin\/)/;
 const SCRIPT = /^(npm|pnpm|yarn|bun)(?:\s+-\S+(?:[= ]\S+)?)*\s+(?:run\s+)?((test|build|typecheck|type-check|tsc|lint)(?::[\w:-]+)?)(?=\s|$)/;

@@ -559,6 +559,14 @@ if (mode === 'triage') {
     }
     if (BIN_NAME.test(it.bin) && !NOT_A_TOOL.has(it.bin)) probeBins.add(it.bin);
   }
+  // §4 Timezone tests: each item only under the test lock, with exactly its own zone (`--tz <zone>`),
+  // since a `TZ=<zone>` prefix is never allowed and a bare item cannot set it.
+  for (const raw of cfgList('tz-test-cmd')) {
+    const why = E.tzItemProblem(raw);
+    if (why) { warns.push(`§4 ${E.CONFIG_ROWS['tz-test-cmd'].row} item "${raw}" ${why}`); continue; }
+    const tz = E.parseTzItem(raw);
+    for (const cmd of twins(tz.cmd)) allow.push(...lockForms(`test --tz ${tz.zone}`, tz.dir, cmd).map((c) => rule(c, '')));
+  }
   // desk-env test-scope prints `.<TAB>desk-env workspace-test <dir>` for a touched workspace no §4 item
   // covers, which the worker runs under the test lock like any suite line. workspace-test re-reads the
   // workspaces when it runs, so one rule covers a workspace the worker adds after spawn.

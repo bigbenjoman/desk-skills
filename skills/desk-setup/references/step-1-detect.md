@@ -455,6 +455,11 @@ How to turn what you find into rows:
   runs that suite in full. A turbo or nx script that fans out over packages has no related form:
   propose each package's runner in its directory, or `none`. `none` keeps workers on the full
   suites, and changes nothing else.
+- **Timezone tests.** Where the tests run under more than one time zone (a Jest config with a
+  project per `TZ`, a package script that sets `TZ=`, or a timezone matrix script), one item per zone
+  as `<IANA zone>: [<dir>: ]<command>`, the command one that does not set `TZ` itself (the runner,
+  not a package script that fixes the zone), e.g. `` `UTC: pnpm jest` `America/New_York: pnpm jest` ``.
+  Otherwise `none`.
 - **Suite weight.** `heavy` unless every item that runs under the test lock is light on memory:
   each Unit tests, Related tests and Integration tests item (all three move to the light lock).
   Light is shell tests, small node or Python scripts, a headless browser driven one page at a time.

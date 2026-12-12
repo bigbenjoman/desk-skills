@@ -276,34 +276,176 @@
 //                                             the models OpenCode offers Go subscription n, each benched or not
 //   node desk-env.mjs subscription model <n> <model>
 //                                             set the model Go subscription n codes with: a benched one only
-import { readFileSync, existsSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import * as M from './machine.mjs';
 import * as B from './behaviours.mjs';
-import * as RC from './vmmem-reclaim.mjs';
+import {
+  CONFIG_ROWS,
+  DeskConfigError,
+  EFFORT_STARTS,
+  EXTRA_MODELS,
+  LEVERS,
+  PERMISSION_KEYS,
+  ROWS,
+  TZ_ITEM_REFUSED,
+  isNone,
+  norm,
+  ownCellPerm,
+  parseCommandItem,
+  parseTzItem,
+} from './config-schema.mjs';
+import {
+  DESK_ENV_COMMANDS,
+  DONTASK_WARNING,
+  GetJsonUsage,
+  IDENTITY,
+  MACHINE_PATHS,
+  NoRepoConfigError,
+  PATHS,
+  PREVIEW_WAIT_S,
+  WORKER_DENIED_WRITES,
+  addTemplateRow,
+  appGapLines,
+  appPermissionGaps,
+  appSetupGaps,
+  askLines,
+  askRows,
+  availableGiB,
+  batchBase,
+  batchBudget,
+  behaviourValues,
+  binDir,
+  branchProblem,
+  checkIds,
+  checkSections,
+  commandPrefix,
+  concurrencyLimits,
+  configDrift,
+  configPathHint,
+  configPathOrNull,
+  configRepoRoot,
+  configRows,
+  configValue,
+  configValues,
+  configuredRepos,
+  costsPath,
+  credsDir,
+  currentRepo,
+  defaultBranch,
+  deskConfigRoot,
+  driftLines,
+  driftValues,
+  fallbackAt,
+  finderModel,
+  forcedIn,
+  forcedLine,
+  getJson,
+  ghRepoSettings,
+  git,
+  gitAuthor,
+  githubGrantDrift,
+  harmRecord,
+  harmSample,
+  harmStep,
+  harmThresholds,
+  heavyProcesses,
+  leverOn,
+  leverStates,
+  leverValue,
+  levers,
+  leversFrozen,
+  lightLockSlots,
+  lockDir,
+  lockFor,
+  logEveryRepo,
+  logRowChange,
+  machineProfile,
+  machineProfilePath,
+  machineValue,
+  machineWhy,
+  memStatusLine,
+  mergeGrant,
+  migratedSubs,
+  parseConfig,
+  parseConfigFile,
+  permission,
+  permissionOrUnset,
+  pinConfig,
+  pinnedRepos,
+  portClashes,
+  portInUse,
+  positiveInt,
+  previewSlotArgs,
+  proposePort,
+  psRows,
+  readHarmRecord,
+  readStops,
+  readSubs,
+  reclaimLogFile,
+  reclaimSettings,
+  releaseChannel,
+  repoBudgetDrift,
+  repoCheckouts,
+  repoNamed,
+  repoPortClaims,
+  repoRoot,
+  repoSlug,
+  repoSubscriptions,
+  requiredFields,
+  reviewRows,
+  rowItems,
+  rowValue,
+  rssGiB,
+  runBin,
+  sentryConfig,
+  sentryCurlConfig,
+  sessionDefaultMode,
+  setConfigRow,
+  setFreeze,
+  setRepoBehaviour,
+  setRepoSubscription,
+  shellQuote,
+  showRows,
+  stateDir,
+  subscriptionsPath,
+  sustainedBandGiB,
+  sustainedStep,
+  takenBatchArg,
+  testLockSlots,
+  thisRepoSubscription,
+  ticketKind,
+  ticketlessLabelFor,
+  trackerChangeLines,
+  unsetRows,
+  untrustedByLogin,
+  untrustedLines,
+  usedGiB,
+  uuid,
+  verdictLogins,
+  vmmemNow,
+  whereJson,
+  workerBudget,
+  workerEffort,
+  workerLocalShare,
+  workerLogTail,
+  workerModels,
+  worktreesDir,
+  writeHarmRecord,
+  writeWithBackup,
+  wslOrNot,
+  wslconfigPath,
+} from './desk-env.mjs';
+import * as M from './machine.mjs';
 import * as TS from './test-scope.mjs';
-import { jobKeyedPremerge } from './workflow-yaml.mjs';
 import { treeStatus } from './untracked.mjs';
 import { benchedModels } from './usage-files.mjs';
-import { PERMISSION_KEYS, CONFIG_ROWS, ROWS, norm, DeskConfigError, isNone, parseCommandItem, EXTRA_MODELS, LEVERS, EFFORT_STARTS, ownCellPerm } from './config-schema.mjs';
+import * as RC from './vmmem-reclaim.mjs';
+import { jobKeyedPremerge } from './workflow-yaml.mjs';
+import { spawnSync } from 'node:child_process';
 import {
-  DESK_ENV_COMMANDS, DONTASK_WARNING, MACHINE_PATHS, PREVIEW_WAIT_S, WORKER_DENIED_WRITES, NoRepoConfigError, GetJsonUsage, IDENTITY, PATHS,
-  addTemplateRow, setConfigRow, appGapLines, appPermissionGaps, appSetupGaps, askLines, askRows, availableGiB, batchBase, batchBudget, behaviourValues,
-  binDir, branchProblem, checkIds, checkSections, commandPrefix, concurrencyLimits, configDrift, configPathHint, configPathOrNull,
-  configRepoRoot, configRows, configValue, configValues, configuredRepos, costsPath, credsDir, currentRepo, defaultBranch, deskConfigRoot,
-  driftLines, driftValues, fallbackAt, finderModel, forcedIn, forcedLine, getJson, ghRepoSettings, git, gitAuthor, githubGrantDrift,
-  harmRecord, harmSample, harmStep, harmThresholds, heavyProcesses, leverOn, leverStates, leverValue, levers, leversFrozen, lightLockSlots,
-  lockDir, lockFor, logEveryRepo, logRowChange, machineProfile, machineProfilePath, machineValue, machineWhy, memStatusLine, mergeGrant, parseConfig,
-  parseConfigFile, permission, permissionOrUnset, pinConfig, portClashes, portInUse, positiveInt, previewSlotArgs, proposePort, psRows,
-  readHarmRecord, readStops, reclaimLogFile, reclaimSettings, releaseChannel, repoBudgetDrift, repoCheckouts, repoPortClaims, repoRoot, repoSlug,
-  repoSubscriptions, requiredFields, setRepoBehaviour, reviewRows, rowItems, rowValue, rssGiB, runBin, sentryConfig, sentryCurlConfig, sessionDefaultMode,
-  migratedSubs, pinnedRepos, readSubs, repoNamed, setFreeze, setRepoSubscription, shellQuote, showRows, stateDir, subscriptionsPath, sustainedBandGiB, sustainedStep, takenBatchArg,
-  testLockSlots, thisRepoSubscription, ticketKind, ticketlessLabelFor, trackerChangeLines, unsetRows, untrustedByLogin, untrustedLines,
-  usedGiB, uuid, verdictLogins, vmmemNow, whereJson, workerBudget, workerEffort, workerLocalShare, workerLogTail, workerModels, worktreesDir,
-  writeHarmRecord, writeWithBackup, wslOrNot, wslconfigPath,
-} from './desk-env.mjs';
+  existsSync,
+  readFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // What `get`, `list`, `perm`, `perm-or-unset` and `budget` print for one id, or null where they exit
 // 3. The CLI cases print it and `config` snapshots it, so desk-env.sh's readers answer as they do.
@@ -371,6 +513,15 @@ try {
       const v = configValues(args[0]);
       if (v == null) process.exit(3);
       if (isNone(v)) break;
+      // §4 Timezone tests prints ZONE<TAB>DIR<TAB>CMD, and names an item it cannot read on stderr.
+      if (args[0] === 'tz-test-cmd') {
+        for (const x of v) {
+          const c = parseTzItem(x);
+          if (c) console.log(`${c.zone}\t${c.dir}\t${c.cmd}`);
+          else { console.error(`desk-env cmds: §4 Timezone tests item "${x}" ${TZ_ITEM_REFUSED}`); process.exitCode = 4; }
+        }
+        break;
+      }
       for (const x of v) { const c = parseCommandItem(x); console.log(`${c.dir}\t${c.cmd}`); }
       break;
     }
