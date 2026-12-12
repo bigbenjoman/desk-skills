@@ -213,10 +213,13 @@ const linesAt = (dir, commit, material) => gitText(dir, ['grep', '-a', '-h', '-F
 // null where checkout `dir`'s history could not be read in time. Searched by the key's kind, never the key.
 // A private key's body can change under a BEGIN line that does not, so for one every change to such a file
 // is read. What a merge added by itself is in no such change: linesAt finds it in a commit that has it.
+// Never `--text`: it matches images and audio line by line, which took git to 36 GB on a repo of 11,000
+// commits. So a key only a binary file held, gone before the session, reads as leaked: an ask too many, never
+// one too few.
 const HISTORY_MS = 60_000;
 function changesIn(dir, head, prefixes) {
   const mark = `commit-${randomUUID()}`;
-  const log = (...args) => gitText(dir, ['log', '--remotes', ...(head ? [head] : []), `--format=${mark} %ct`, '-p', '-U0', '--text', '--no-renames',
+  const log = (...args) => gitText(dir, ['log', '--remotes', ...(head ? [head] : []), `--format=${mark} %ct`, '-p', '-U0', '--no-renames',
     '--no-color', '--no-textconv', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', ...args], { timeout: HISTORY_MS });
   let out = log('-E', '-G', keyLineRegex(prefixes));
   if (out && prefixes.includes('private key')) {
