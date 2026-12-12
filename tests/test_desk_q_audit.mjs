@@ -10,7 +10,7 @@ import { dirname, join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
-import { auditViews, auditOutcome, headerCounts, homeNeedsOf, sectionsOf, shownHold, liveWorkers, parseBreaks, logBreaks, INVARIANTS } from '../desk/bin/desk-q-audit.mjs';
+import { auditViews, auditOutcome, headerCounts, homeNeedsOf, sectionsOf, shownHold, liveWorkers, parseBreaks, passWorkers, ranAtPass, logBreaks, INVARIANTS } from '../desk/bin/desk-q-audit.mjs';
 import { heldBy, effectiveCap, capExceeded, latestLine } from '../desk/bin/pass-metrics.mjs';
 import { batchConcurrency } from '../desk/bin/batch-state.mjs';
 import { decideSlots } from '../desk/bin/pass/eligibility.mjs';
@@ -326,6 +326,59 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
   t('DS-1387 AC3 one live local worker and a fresh pass counting it audits clean', out(one(1).run('audit', 'shop', '--own-batch')), '0 desk-q audit: shop clean');
   t('DS-1387 AC4 one live local worker and a pass counting zero breaks pass-running', out(one(0).run('audit', 'shop', '--own-batch')),
     '1 pass-running: shop shows 1 local worker running, but its last pass counted 0 running');
+}
+
+// ---- the audit holds the count shown to the workers running as the last pass ended, which its
+// line names (`workers`), and desk-q judges a worker live by the read the pass does
+{
+  const out = (r) => `${r.code} ${r.out.trim()}`;
+  const clean = '0 desk-q audit: shop clean';
+  const SECOND = { ...RUNNING, session_id: 'sid-2' }, BOTH = [...LIVE, { sessionId: 'sid-2', pid: 4243 }];
+  // One ticket against a line written 55 seconds ago, naming it or not.
+  const ran = (ticket, named, row = {}) => ranAtPass({ key: 'SH-2', ...ticket }, { at: minsAgo(1), duration_ms: 5000, workers: named ? ['SH-2'] : [] }, row);
+  const up = { running: true }, gone = { finishing: true };
+  t('DS-1581 AC3 a worker started since the pass is left out', ran({ ...SECOND, running_at: minsAgo(0.5) }, null, up), false);
+  t('DS-1581 AC4 one started before it that it did not count stays in', ran({ ...SECOND, running_at: minsAgo(20) }, null, up), true);
+  t('DS-1581 AC4 so does one with no start recorded', ran(SECOND, null, up), true);
+  t('DS-1581 AC3 a counted worker resumed since still counts', ran({ ...SECOND, running_at: minsAgo(0.5) }, true, up), true);
+  t('DS-1581 AC3 one started and finished since is left out', ran({ ...SECOND, running_at: minsAgo(0.5) }, null, { ...gone, done: true }), false);
+  const halted = { state: 'parked', updated_at: minsAgo(0.2), park: { since: minsAgo(0.2), kind: 'stopped' } };
+  t('DS-1581 AC3 so is one started and stopped since', ran({ ...halted, running_at: minsAgo(0.5) }, null), false);
+  t('DS-1581 AC4 one started before it, not counted and stopped since stays in', ran({ ...halted, running_at: minsAgo(20) }, null), true);
+  t('DS-1581 AC3 one the pass saw live that has gone since counts', ran(SECOND, true, gone), true);
+  t('DS-1581 AC2 one that had finished by then, which neither counts, does not', ran({ ...SECOND, running_at: minsAgo(20) }, false, { ...gone, done: true }), false);
+  t('DS-1581 AC3 one whose ticket moved on since counts', ran({ ...READY, updated_at: minsAgo(0.5) }, true), true);
+  t('DS-1581 AC4 one that had moved on before it does not', ran({ ...READY, updated_at: minsAgo(20) }, true), false);
+  // The audit itself: SH-2 started since, SH-3 moved on since, SH-4 left the queue, and the base conflict
+  // fix runs, which the line names too.
+  const line = (...workers) => ({ held_by: {}, cap: CAP, duration_ms: 5000, running: 9, workers });
+  const A = world({ tickets: { 'SH-1': RUNNING, 'SH-2': { ...SECOND, running_at: minsAgo(0.5) }, 'SH-3': { ...READY, updated_at: minsAgo(0.5) } },
+    line: line('SH-1', 'SH-3', 'SH-4', 'base-base'), agents: [...BOTH, { sessionId: 'bf', pid: 4244 }] });
+  const aq = join(A.env.DESK_HOME, 'repos', 'acme__shop', 'queue.json');
+  writeFileSync(aq, JSON.stringify({ ...JSON.parse(readFileSync(aq, 'utf8')), base_fix: { running: 'bf', tries: [{ try: 1, at: minsAgo(20) }] } }));
+  t('DS-1581 AC3 workers started and ended since the last pass are no break', out(A.run('audit', 'shop')), clean);
+  const B = world({ tickets: { 'SH-1': RUNNING, 'SH-2': { ...SECOND, running_at: minsAgo(20) } }, line: line('SH-1'), agents: BOTH });
+  t('DS-1581 AC4 a worker running at the pass that it did not count still breaks', out(B.run('audit', 'shop')),
+    '1 pass-running: shop shows 2 local workers running, but its last pass counted 1 running');
+  // A live, B gone, C in the cloud, D not started, E live but done.
+  const logsDir = join(B.state, 'logs');
+  mkdirSync(logsDir, { recursive: true });
+  writeFileSync(join(logsDir, 'E.log'), `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'AUTOPILOT_STAGE: 9/9 done' }] } })}\n`);
+  const named = (sids) => JSON.stringify(passWorkers({ base: 'epic/x', base_fix: { running: 'bf' }, tickets: { A: { key: 'A', ...RUNNING }, B: { key: 'B', ...SECOND },
+    C: { key: 'C', state: 'running', location: 'cloud', cloud: { session: 's' } }, D: { key: 'D', ...READY }, E: { key: 'E', ...RUNNING } } }, B.state, () => sids));
+  t('DS-1581 AC2 a pass names the workers desk-q shows running: not one gone or done, and the base conflict fix', named(new Set(['sid-1', 'bf'])), '["A","base-epic-x"]');
+  t('DS-1581 AC2 nor a base conflict fix that has gone', named(new Set(['sid-1'])), '["A"]');
+  t('DS-1581 AC2 with the registry unread, none is gone', named(null), '["A","B","base-epic-x"]');
+  // A Codex worker is in no Claude registry: the pass and desk-q both find it in the process table.
+  const sid = `cx-${process.pid}-ds1581`;
+  const W = world({ tickets: { 'SH-1': { ...RUNNING, session_id: sid } }, line: { held_by: {}, cap: CAP, running: 1, workers: ['SH-1'] }, agents: [] });
+  const fake = join(W.T, 'codex-worker.mjs');
+  writeFileSync(fake, 'setTimeout(() => {}, 120000);\n');
+  const cx = spawn('node', [fake, 'run', '--ticket', 'SH-1', '--session-id', sid], { stdio: 'ignore' });
+  try {
+    t('DS-1581 AC2 desk-q counts a quiet Codex worker running, as the pass does', JSON.parse(W.run('--json', 'repo', 'shop').out).repo?.running, 1);
+    t('DS-1581 AC2 and the audit is clean', out(W.run('audit', 'shop')), clean);
+  } finally { cx.kill(); }
 }
 
 // ---- AC1/AC3: a ready row's hold against the last pass's held reason
