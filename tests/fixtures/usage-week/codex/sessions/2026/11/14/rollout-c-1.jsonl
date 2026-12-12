@@ -1,0 +1,3 @@
+{"timestamp":"2026-11-14T10:00:00.000Z","type":"session_meta","payload":{"id":"c-1","cwd":"/fixture/acme-worktrees/T-5"}}
+{"timestamp":"2026-11-14T10:00:00.000Z","type":"turn_context","payload":{"model":"gpt-6.1-sol","cwd":"/fixture/acme-worktrees/T-5"}}
+{"timestamp":"2026-11-14T10:30:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":200000,"cached_input_tokens":0,"output_tokens":10000},"last_token_usage":{"input_tokens":200000}}}}
