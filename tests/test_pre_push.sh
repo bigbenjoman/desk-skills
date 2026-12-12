@@ -105,6 +105,11 @@ check "DS-855 an item equal to a Lint item takes the lock" '[ $rc -eq 0 ] && [ "
 LINTROW='`sh lint.sh`' config '`sh gen.sh` `sh lint.sh --strict`'; commit lintargs; push origin main
 check "DS-855 a Lint item with arguments added takes the lock" '[ $rc -eq 0 ] && [ "$ran" = "gen " ] && [[ "$out" == *"skip  sh lint.sh --strict: the box-wide test lock stayed busy for 0s"* ]]'
 config "$ROW"
+# DS-1604: run inside the test lock's slot already (DESK_LOCK_HELD tsc or test), an item does not wait behind it.
+commit inlock; DESK_LOCK_HELD=tsc push origin main
+check "DS-1604 inside the tsc lock, a locked item runs in place" '[ $rc -eq 0 ] && [ "$ran" = "gen tc lint " ] && [[ "$out" != *skip* ]]'
+commit inbrowser; DESK_LOCK_HELD=browser push origin main
+check "DS-1604 inside another lock, a locked item still waits for the test lock" '[ $rc -eq 0 ] && [ "$ran" = "gen lint " ] && [[ "$out" == *"skip  sh tc.sh (in sub)"* ]]'
 
 # with-lock.sh --timeout on its own
 out=$(bash "$SRC/desk/bin/with-lock.sh" tsc --timeout 0 sh -c "echo ran >> '$T/wl'" 2>&1); rc=$?
@@ -112,6 +117,9 @@ check "with-lock --timeout: exits 75 while held, command not run" '[ $rc -eq 75 
 release held; wait "$holder"
 out=$(bash "$SRC/desk/bin/with-lock.sh" tsc --timeout 0 sh -c 'exit 3' 2>&1); rc=$?
 check "with-lock --timeout: a free lock runs the command, keeps its status" '[ $rc -eq 3 ]'
+commit nested; rm -f "$T/ran"
+out=$(DESK_TEST_LOCK_SLOTS=1 bash "$SRC/desk/bin/with-lock.sh" tsc --timeout 0 -- bash scripts/desk/pre-push.sh --head 2>&1 </dev/null); rc=$?; ran=$(tr '\n' ' ' < "$T/ran" 2>/dev/null)
+check "DS-1604 AC1 the contract's form, the script under with-lock.sh tsc on one slot, runs every check" '[ $rc -eq 0 ] && [ "$ran" = "gen tc lint " ] && [[ "$out" != *skip* ]]'
 out=$(bash "$SRC/desk/bin/with-lock.sh" tsc --timeout soon true 2>&1); rc=$?
 check "with-lock --timeout: a non-number is refused"  '[ $rc -eq 2 ]'
 # The test lock has slots: the machine profile's test-lock-slots row, overridden by DESK_TEST_LOCK_SLOTS
