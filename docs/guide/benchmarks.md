@@ -367,6 +367,55 @@ lists that stage's skill files instead:
 node ~/.claude/desk/bin/skill-ride.mjs [--days 14] [--logs <dir>]… [--skills <dir>]… [--files <stage>]
 ```
 
+**`test-output-replay.mjs`** measures how much of what a worker started at Stage 4b reads is test and
+build output, and how much of it each of two treatments would cover. It reads saved worker logs and
+runs nothing they name. `compact` is desk's own filter: it leaves out lines about passing tests and
+keeps every other line word for word. `rtk` is [RTK](https://github.com/rtk-ai/rtk)'s `rtk pipe`,
+used only where `rtk` is already on PATH; otherwise its columns read "unavailable", and the report
+gives only the share of bytes held by commands its filters name. The table ranks the commands by the
+bytes the model was shown, reads of a background run's output file included, with each treatment's
+share and the estimated bytes after it. What a treatment does not cover is listed with why (a piped
+command, output it does not recognise). The sample is fixed: the first run saves the newest
+`--sessions` finished start-4b sessions to `--sample`, each with a hash of its log, and later runs read
+only those, naming any whose log is gone or has changed:
+
+```
+node ~/.claude/desk/bin/test-output-replay.mjs --sample <file.json> [--sessions 20] [--logs <dir>]…
+```
+
+**`bench-test-output.mjs`** asks whether either treatment lowers cost or quota per accepted task. The
+first `--limit` tasks (default 12) run as the baseline, `compact` and `rtk`, all on one model at medium
+effort and scored by the same hidden tests. It spends under the bench's budgets, cap and reserve, and
+stored baseline runs are reused as in `bench-arm-pack.mjs`. In a treated run, a hook in that run's own
+settings sends each plain test or build command (one command of plain words and simple quotes, with no
+variable, pipe or redirect) through `test-output.mjs`, which runs it once, keeps its whole output in a
+log the model can read, and returns its exit status. A failed command's test names and output are kept
+word for word; past 24,000 characters the lines naming a failure are kept before any other, one too
+long to leave room for the others cut short, and the result names the log line the first missing one is
+at. Output a filter cannot read is shown unchanged and recorded as a fallback. The rtk arm is stopped
+before any run, saying why, where rtk is missing or has no filter for any command the tasks' repos
+configure: it has none for `tests/run.sh`, so on the DS-535 set it does not run.
+
+The printed report gives each arm's acceptance, failed attempts (earlier ones included), Claude quota
+points and API-equivalent cost per accepted task over every attempt, input tokens, elapsed time,
+retries (a command run again with no edit since), reads of the full log, fallbacks and unsupported
+commands. A missing cost or quota reading is said, never counted as zero. It then holds each treatment
+to a bar: at least 20% less median input over 12 paired tasks, no diagnostic line of a failed command
+lost and no fewer tasks accepted. A line is lost when the model was not shown it word for word as a line
+of its own, as often as it was printed: one past the 24,000 characters is, and so is one `rtk` rewrites.
+Each treatment reads met, not met, or insufficient evidence (fewer than 12 pairs, nothing treated, no
+failing command among them, a failed command in a format whose lost lines cannot be counted, or a pair
+whose sessions did not both name the same model: an alias such as `opus` can change meaning between a
+stored baseline and a new run, so name the full model in `--model`). Nothing is adopted from it. The
+tasks are whole implementation tasks, not Stage 4b sessions, so only the replay speaks for Stage 4b.
+`report` prints it again without running anything:
+
+```
+node ~/.claude/desk/bin/bench-test-output.mjs --tasks <tasks.json> --max-budget-usd <usd> [--total-budget-usd 5] \
+  [--out <dir>] [--timeout 1800] [--seed <n>] [--limit 12] [--baseline-arm opus] [--model opus]
+node ~/.claude/desk/bin/bench-test-output.mjs report --tasks <tasks.json> [--out <dir>] [--baseline-arm opus]
+```
+
 **`bench-arm2.mjs`** runs arm 2, a shadow Codex review seat against the current Opus finder seat, on
 the frozen tasks with real defects put back. `seed` takes a CSV of review findings (`repo`, `pr`, `file`,
 `line`, `acted_commit`, any other columns kept) and reverts, onto each task's merged tree, the hunk of
