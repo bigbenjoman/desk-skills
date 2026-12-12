@@ -176,6 +176,7 @@ import {
   deskConfigRoot,
   fallbackAt,
   isNone,
+  lockDir,
   machineProfilePath,
   machineValue,
   machineWhy,
@@ -444,10 +445,7 @@ import {
   unstarted,
 } from './spawn-order.mjs';
 import * as ST from './stuck-time.mjs';
-import {
-  holderText,
-  queueLine,
-} from './suite-wait.mjs';
+import { heldNow, holderText, queueLine } from './suite-wait.mjs';
 import {
   PAGE_RESUMES,
   uploadPause,
@@ -4342,23 +4340,24 @@ function quietNotes(shown, now = Date.now()) {
     const text = `${quiet}${c.what ? `: ${c.what}` : '.'} ${c.grey ? c.then : ''}`.trimEnd();
     return [g[0], { text: c.grey ? text : `${text} `, grey: c.grey, fix: c.grey ? null : c.then, hide, detail: [...new Set(g.flatMap((r) => holdDetail(r.stall)))] }];
   }));
-  return { notes, shared: throttled.length ? throttleNote(throttled) : null, marked: new Set(throttled.map((r) => r.slug)) };
+  return { notes, shared: throttled.length ? throttleNote(throttled, now) : null, marked: new Set(throttled.map((r) => r.slug)) };
 }
 
 // A run holding a test slot past OVERRUN times its usual time is called out in the test-lock note.
-const OVERRUN = 2;
-// One amber line for each holder (suite-wait.mjs holderOf) in `queues` that has held its slot more than
-// OVERRUN times its usual time: who, how long against that time, and how to stop it, which for a
+const OVERRUN = 2, READING_OLD_MS = 10 * 60_000;
+// One amber line for each holder (suite-wait.mjs holderOf) in `queues` that still holds its slot (heldNow)
+// and has for more than OVERRUN times its usual time: who, how long against that time, and how to stop it, which for a
 // ticket's run is stopping its worker, and never names a pid.
-function overrunLines(queues) {
+function overrunLines(queues, now) {
   const seen = new Set(), out = [];
   for (const q of queues) {
     for (const h of q.holders ?? []) {
-      if (!(Number.isFinite(h?.heldS) && Number.isFinite(h.expectedS) && h.expectedS > 0 && h.heldS > OVERRUN * h.expectedS)) continue;
-      if (seen.has(h.pid)) continue;
+      if (!(Number.isFinite(h?.heldS) && Number.isFinite(h.expectedS) && h.expectedS > 0) || seen.has(h.pid)) continue;
+      const heldS = heldNow(h, lockDir(), q.lock ?? 'test', now);
+      if (!(heldS > OVERRUN * h.expectedS)) continue;
       seen.add(h.pid);
       const run = slotRun(q.lock ?? 'test', h.where), repo = h.repo ? String(h.repo).split('/').pop() : null;
-      out.push([[`${capital(run.name)} has had a slot for ${span(h.heldS * 1000)}; it usually takes ${span(h.expectedS * 1000)}. `, WARN],
+      out.push([[`${capital(run.name)} has had a slot for ${span(heldS * 1000)}; it usually takes ${span(h.expectedS * 1000)}. `, WARN],
         ...(run.ticket ? [["If it is stuck, stop its worker: ", WARN], [`node ~/.claude/desk/bin/queue.mjs stop ${run.ticket}`, BOLD], [repo ? `, in ${repo}.` : '.', WARN]]
           : [['If it is stuck, stop it in the terminal that started it.', WARN]])]);
     }
@@ -4368,11 +4367,11 @@ function overrunLines(queues) {
 
 // The one note for every batch the test lock holds: each lock queue the passes were held on (the test
 // lock or the light one, as each pass named them; a repo's suite weight picks which), at its latest
-// reading, then the tickets it keeps waiting, that nothing needs doing, and an amber line for each run
+// reading, with its time once that is READING_OLD_MS old, then the tickets it keeps waiting, that nothing needs doing, and an amber line for each run
 // holding a slot far past its usual time.
-function throttleNote(rs) {
+function throttleNote(rs, now) {
   const latest = rs.reduce((a, r) => ((r.last ?? -Infinity) > (a.last ?? -Infinity) ? r : a));
-  const s = (x) => (x === 1 ? '' : 's');
+  const s = (x) => (x === 1 ? '' : 's'), read = timeOf(latest.q?.pass?.at);
   const byLock = new Map();
   for (const r of [...rs].sort((a, b) => (a.last ?? -Infinity) - (b.last ?? -Infinity))) {
     const n = r.stall.hold.numbers ?? {};
@@ -4383,10 +4382,10 @@ function throttleNote(rs) {
   }
   const qs = [...byLock.values()];
   const queue = qs.length
-    ? `${andList(qs.map((q) => `${q.waiting} run${s(q.waiting)} waiting for ${q.slots} ${q.lock ?? 'test'} slot${s(q.slots)}`))}, shared by all repos.`
+    ? `${andList(qs.map((q) => `${q.waiting} run${s(q.waiting)} waiting for ${q.slots} ${q.lock ?? 'test'} slot${s(q.slots)}`))}, shared by all repos${read != null && now - read >= READING_OLD_MS ? ` (as of ${hhmm(read)})` : ''}.`
     : 'Each pass starts only so many test runs, shared by all repos.';
   const tickets = [...new Set(rs.flatMap((r) => r.stall.hold.tickets ?? []))];
-  const over = overrunLines(qs);
+  const over = overrunLines(qs, now);
   // Its detail: each repo's pass's figures, named by repo, then the runs holding the lock at the latest reading.
   const detail = [...new Set([...rs.flatMap((r) => holdDetail(r.stall, { holders: false }).map((x) => `${r.repo}: ${x}`)), ...holderItems(latest.stall.hold)])];
   return { tag: `${THROTTLE_MARK} tests queued`, sgr: GREY, hide: `${holdHide(latest.stall.hold)}${over.length ? ' overrun' : ''}`, detail,

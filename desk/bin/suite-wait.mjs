@@ -323,6 +323,16 @@ export const holdersNow = (dir, locks = 'test') => lockHolderRuns({ procs: proce
 // null where unknown.
 export const holderOf = (r) => ({ pid: r.pid, repo: r.repo ?? null, where: r.cwd ? tilde(r.cwd) : `pid ${r.pid}`, cmd: r.args, heldS: r.seconds ?? null, expectedS: r.expectedS ?? null });
 
+// How long (seconds) a holder a pass recorded (holderOf) has held lock `locks` as of `now`, or null once
+// its run has ended or let the slot go: a pass's reading can be half an hour old when it is shown. A
+// single-slot flock(1) is named by no file or lease, so one still running keeps the time recorded.
+export function heldNow(h, dir, locks = 'test', now = Date.now()) {
+  try { process.kill(h.pid, 0); } catch (e) { if (e.code !== 'EPERM') return null; }
+  const at = lockHolderStamps(dir, { locks }).get(h.pid);
+  if (at != null) return Math.max(0, Math.floor((now - at) / 1000));
+  return isFlock({ args: h.cmd ?? '' }) ? h.heldS : null;
+}
+
 // A holder (holderOf) as `<where>: <command>, held <age>`, the command cut to `cut` characters (null
 // keeps it whole) and the age as `age` gives a span of milliseconds.
 export function holderText(h, { cut = 80, age = since } = {}) {
