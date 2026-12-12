@@ -48,6 +48,21 @@ try {
   t('#881 a class not in the usage line is refused', [bad.status, bad.stderr.trim()], [2, "with-lock.sh: unknown lock 'gpu'"]);
 } finally { rmSync(lockDir, { recursive: true, force: true }); }
 
+// DS-1605: --tz runs the command with TZ set to an IANA zone, and refuses any other value unrun.
+const tzDir = scratch('with-lock-tz-');
+try {
+  const env = { ...process.env, DESK_LOCK_DIR: tzDir, DESK_LEASE_DIR: tzDir, DESK_TEST_LOCK_SLOTS: '1', TZ: 'UTC' };
+  const zoneOf = ['-e', 'console.log(process.env.TZ, Intl.DateTimeFormat().resolvedOptions().timeZone)'];
+  const tz = (...a) => spawnSync('bash', [script, 'test', ...a], { env, encoding: 'utf8' });
+  const r = tz('--tz', 'America/New_York', '--', 'node', ...zoneOf);
+  t('DS-1605 AC2 --tz sets the command\'s TZ', [r.status, r.stdout.trim()], [0, 'America/New_York America/New_York']);
+  const w = tz('--timeout', '60', '--tz', 'Asia/Tokyo', 'node', ...zoneOf);
+  t('DS-1605 --tz after --timeout, without --', [w.status, w.stdout.trim()], [0, 'Asia/Tokyo Asia/Tokyo']);
+  const ran = join(tzDir, 'ran');
+  const bad = ['Mars/Olympus', '../etc/passwd', 'UTC;true', ''].map((z) => { const x = tz('--tz', z, '--', 'sh', '-c', `: > '${ran}'`); return [x.status, x.stderr.includes('--tz needs an IANA time zone')]; });
+  t('DS-1605 an unknown or malformed zone exits 2 and runs nothing', [bad, existsSync(ran)], [[[2, true], [2, true], [2, true], [2, true]], false]);
+} finally { rmSync(tzDir, { recursive: true, force: true }); }
+
 // ---- DS-909: each run takes its slot as a lease ------------------------------------------------
 // Real wrapper runs against a scratch lease directory and lock directory per case, with the slot kind
 // set by a machine profile. A held run is a command that waits for its go file.

@@ -94,6 +94,19 @@ t('cmds prints nothing for a plain none', plain('cmds', 'lint-cmd'), '');
 t('list prints a plain none', plain('list', 'lint-cmd'), 'none');
 t('a backticked note in trailing parens is still one none', plain('cmds', 'test-cmd'), '');
 
+// DS-1605 AC1: §4 Timezone tests holds one `<zone>: [<dir>: ]<command>` per zone; cmds prints ZONE, DIR, CMD.
+const tzRow = ROWS.find((e) => e.id === 'tz-test-cmd');
+t('DS-1605 AC1 Timezone tests is a §4 list row', `${tzRow?.section} ${tzRow?.kind} ${tzRow?.label}`, '4 list Timezone tests');
+t('DS-1605 AC1 zone items parse, a directory included', JSON.stringify(checkRow(tzRow, ['UTC: pnpm jest', 'America/New_York: apps/web: pnpm jest --selectProjects ny']).value),
+  JSON.stringify([{ zone: 'UTC', dir: '.', cmd: 'pnpm jest' }, { zone: 'America/New_York', dir: 'apps/web', cmd: 'pnpm jest --selectProjects ny' }]));
+t('DS-1605 AC1 an unknown zone, a missing command or a bare command is refused',
+  ['Mars/Olympus: pnpm jest', 'UTC:', 'pnpm jest', '../x: pnpm jest'].map((x) => checkRow(tzRow, [x]).errors.length).join(' '), '1 1 1 1');
+const tzCfg = join(T, 'tz.md');
+writeFileSync(tzCfg, '## 4. Toolchain\n\n| Field | Value |\n|---|---|\n| Timezone tests | `UTC: pnpm jest` `America/New_York: apps/web: pnpm jest` |\n');
+const tzEnv = { ...process.env, DESK_CONFIG: tzCfg, DESK_MACHINE: join(T, 'none.md'), HOME: T };
+t('DS-1605 AC1 cmds tz-test-cmd prints ZONE<TAB>DIR<TAB>CMD per item', execFileSync('node', [BIN, 'cmds', 'tz-test-cmd'], { encoding: 'utf8', env: tzEnv }),
+  'UTC\t.\tpnpm jest\nAmerica/New_York\tapps/web\tpnpm jest\n');
+
 // The shipped template with every TODO answered none: each row reads as none alone through `list`,
 // as it does through `get`, though a note may hold backtick runs of any length.
 const answered = join(T, 'answered-none.md');
@@ -1218,6 +1231,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
   // lost or renamed still fails while a deliberate addition is recorded here.
   const ADDED_ROWS = [
     'test-signin|4|Test sign-in', // DS-804
+    'tz-test-cmd|4|Timezone tests', // DS-1605
     'other-names|0|Other names', // DS-805
     'harm-swap-growth|3b|Swap growth that holds spawns (GB)', // DS-848
     'harm-tmpfs|3b|tmpfs /tmp size that holds spawns (GB)', // DS-848
@@ -1372,6 +1386,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     ['fix-check', 'Codegen drift: codegen', 'Format: lint', false], // DS-1117
     ['merge-hold', 'package.json#scripts: changes CI', 'package.json#scripts: changes CI; desk runs: ./ci.sh', false],
     ['gate-suite', 'python = apps/data: ./t.sh', 'pnpm test', false],
+    ['tz-command', 'America/New_York: apps/web: pnpm jest', 'pnpm jest', false],
   ];
   t('DS-869 a merge-hold item parses to parseHolds\' hold', JSON.stringify(TYPES['merge-hold'].parse('package.json#scripts: changes CI').value),
     JSON.stringify({ glob: 'package.json#scripts', path: 'package.json', key: 'scripts', why: 'changes CI', handler: null, refused: null }));

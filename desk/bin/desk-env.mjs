@@ -46,7 +46,7 @@ import { quantile } from './quantile.mjs';
 import { ticketIssue, withCloses } from './closing-keywords.mjs';
 import { answerOf as standingAnswerOf, permOf as standingPermOf, CLASSES as STANDING_CLASSES } from './standing.mjs';
 import {
-  PERMISSION_KEYS, CONFIG_ROWS, MACHINE_FALLBACK, ROWS, norm, DeskConfigError, isNone, mixesNone, parseCommandItem, parseServicePort, SERVICE_PORT_FORM,
+  PERMISSION_KEYS, CONFIG_ROWS, MACHINE_FALLBACK, ROWS, norm, DeskConfigError, isNone, mixesNone, parseCommandItem, parseTzItem, parseServicePort, SERVICE_PORT_FORM,
   permValues, permValue, permMatch, permRefused, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseLocalShare, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
   EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS, CODEX_DEFAULTS, parseCodexReview, parseCodexRiskyPaths, notRepoGlobs, parseOpencodeGo, spawnGateOf,
   fileBudget as fileBudgetOf, gitAuthorOf, reviewAccountOf, gateReviewersOf, checkRow, DECLARED_ROWS, readsAsList, ownCellPerm, forcedRows,
@@ -161,7 +161,7 @@ export const configPathHint = () =>
 export { PERMISSION_KEYS, CONFIG_ROWS };
 // The row grammars live in the schema as its types; each is re-exported here under its own name.
 export {
-  DeskConfigError, isNone, parseCommandItem, parseServicePort, permValues, parseBudget, EXTRA_MODELS, parseWorkerModels,
+  DeskConfigError, isNone, parseCommandItem, parseTzItem, parseServicePort, permValues, parseBudget, EXTRA_MODELS, parseWorkerModels,
   parseWorkerLocation, parseLocalShare, LEVERS, LEVERS_AUTO, MODEL_BASELINE, leverRow, parseLevers, EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS,
   CODEX_DEFAULTS, parseCodexReview, parseCodexRiskyPaths, notRepoGlobs,
 };
@@ -2703,6 +2703,12 @@ export function configDrift({ config, template = templatePath(), root = null, ho
       const why = commandItemProblem(parseCommandItem(item).cmd);
       if (why) unlisted.push({ row: CONFIG_ROWS[id].row, item, why });
     }
+  }
+  const zones = driftValues(parsed, 'tz-test-cmd');
+  for (const item of zones && !isNone(zones) ? zones : []) {
+    const tz = parseTzItem(item);
+    const why = tz ? commandItemProblem(tz.cmd) : 'is not `<IANA zone>: [<dir>: ]<command>` with a zone this machine knows';
+    if (why) unlisted.push({ row: CONFIG_ROWS['tz-test-cmd'].row, item, why });
   }
   // With §3 worker-local-services yes, a §4 Local services item the service-port type cannot read, which
   // worker-settings therefore does not allow-list.
