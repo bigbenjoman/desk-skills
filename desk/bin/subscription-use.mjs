@@ -80,7 +80,7 @@ export function sessionTokens(reqs, places) {
 // each event adds what the total grew by, priced by the session's model then, the long-context rate
 // where that turn's input was past the model's threshold, null on a model with no price.
 //   -> { id: the session's own id or null, cwd, turns: [{ at, model, usd }] }
-function codexTurns(text, { from, to }) {
+export function codexTurns(text, { from, to }) {
   let id = null, cwd = '', model = null, prev = null;
   const turns = [];
   const n = (v) => Number(v) || 0;

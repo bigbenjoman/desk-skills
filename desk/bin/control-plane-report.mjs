@@ -26,7 +26,7 @@ import { RECORDED, canon, lostRecord, readRecords, recordOf } from './control-pl
 import { clipText } from './cut-text.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
 import { CODEX_PROBE_PROMPT, DIAGNOSIS_OPENING, JUDGE_OPENING } from './prompt-openings.mjs';
-import { codexLogUse, codexUseDirs } from './subscription-use.mjs';
+import { codexTurns, codexUseDirs } from './subscription-use.mjs';
 import { stateDirs, usageDir } from './usage-pace.mjs';
 
 const DAYS = 14;
@@ -139,13 +139,13 @@ function codexSession(text) {
   const times = lines.map((e) => Date.parse(e.timestamp)).filter(Number.isFinite);
   if (!times.length) return null;
   const prompts = userPrompts(lines);
-  const use = codexLogUse(text, { from: -Infinity, to: Infinity });
+  const { cwd, turns } = codexTurns(text, { from: -Infinity, to: Infinity });
   const says = `${typeof meta.source === 'string' ? meta.source : ''} ${meta.originator ?? ''}`;
-  return { cwd: use.cwd, at: times[0], end: times.at(-1), person: !/exec/i.test(says) && PERSONS.test(says),
+  return { cwd, at: times[0], end: times.at(-1), person: !/exec/i.test(says) && PERSONS.test(says),
     opening: prompts.some((p) => p.startsWith(JUDGE_OPENING)) ? 'dispute judge' : prompts.some((p) => p.startsWith(DIAGNOSIS_OPENING)) ? 'fix diagnosis' : null,
     // The instructions and environment Codex puts before the prompt are its own.
     prompt: firstLine(prompts.find((p) => !/^(?:<|# AGENTS\.md)/.test(p)) ?? ''),
-    usd: use.usd > 0 && !use.unpriced ? use.usd : null };
+    usd: turns.every((x) => x.usd != null) ? sum(turns.map((x) => x.usd)) || null : null };
 }
 
 const isIn = (cwd, dir) => `${cwd}/`.startsWith(`${dir}/`);
