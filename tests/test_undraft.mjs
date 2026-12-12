@@ -1,18 +1,79 @@
 // suite: undraft (which §4 Clean review verdict values the pass can read a review against)
 // layer: L2
-import { mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
-import { spawnSync, execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
-import { followOnIn, followOnPending, unreadableFollowOn } from '../desk/bin/harvest.mjs';
-import { undraftWrite } from '../desk/bin/pass/undraft.mjs';
+import {
+  DISPATCH_GRACE_MS,
+  dispatchCall,
+  dragCells,
+  dragFiles,
+  evidenceFixPlan,
+  evidenceRecord,
+  failureKey,
+  firstErrorLine,
+  fixTicket,
+  missingShots,
+  parseEvidenceRow,
+  readFixes,
+  recordDispatch,
+  runFailed,
+  runIdFrom,
+  writeFixes,
+} from '../desk/bin/evidence.mjs';
+import {
+  DEFAULT_STATE_CHECKS,
+  runnerFault,
+  untriggeredChecks,
+} from '../desk/bin/gate.mjs';
+import {
+  followOnIn,
+  followOnPending,
+  unreadableFollowOn,
+} from '../desk/bin/harvest.mjs';
 import { verdictHandle } from '../desk/bin/pass/shared.mjs';
-import { undraftCall, buildPark, mergePark, undraftComment, leftOver, verdictCarries, mergedOnly, restsOnCarries, reviewCarries, targetedReview, reviewScope, restsOn, restsOnAlways, personHold, cellPlan, humanReviewed, DESK_REVIEW_CLEAN, VERDICT_CHECK, doneVerdictLine, UPLOAD_CRASHED, withQueuedNote, QUEUED_MARK } from '../desk/bin/undraft.mjs';
-import { untriggeredChecks, runnerFault, DEFAULT_STATE_CHECKS } from '../desk/bin/gate.mjs';
+import { undraftWrite } from '../desk/bin/pass/undraft.mjs';
+import {
+  DESK_REVIEW_CLEAN,
+  QUEUED_MARK,
+  UPLOAD_CRASHED,
+  VERDICT_CHECK,
+  buildPark,
+  cellPlan,
+  doneVerdictLine,
+  humanReviewed,
+  leftOver,
+  mergePark,
+  mergedOnly,
+  personHold,
+  restsOn,
+  restsOnAlways,
+  restsOnCarries,
+  reviewCarries,
+  reviewScope,
+  targetedReview,
+  undraftCall,
+  undraftComment,
+  verdictCarries,
+  withQueuedNote,
+} from '../desk/bin/undraft.mjs';
 import { render } from '../skills/desk-review/bin/verdict.mjs';
-import { pullbotRound, PULLBOT_SHA, PULLBOT_CLEAN_COUNTS, PULLBOT_APPROVAL } from './fixtures/pullbot-review.mjs';
-import { parseEvidenceRow, dispatchCall, evidenceRecord, recordDispatch, runIdFrom, DISPATCH_GRACE_MS, missingShots, dragFiles, dragCells, runFailed, firstErrorLine, failureKey, evidenceFixPlan, fixTicket, readFixes, writeFixes } from '../desk/bin/evidence.mjs';
+import {
+  PULLBOT_APPROVAL,
+  PULLBOT_CLEAN_COUNTS,
+  PULLBOT_SHA,
+  pullbotRound,
+} from './fixtures/pullbot-review.mjs';
 import { scratch } from './scratch.mjs';
+import {
+  execFileSync,
+  spawnSync,
+} from 'node:child_process';
+import {
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
 
