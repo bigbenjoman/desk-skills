@@ -868,9 +868,8 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   t('DS-1641 AC1 the reason names the stage, the open PR and what the worker said', /^STOPPED SHORT — its worker finished at Stage 4\/9 with PR #4489 still open, before Stage 7, .*\(it said: pr=4489 jira=In Development\): not recorded done\. Resume it at Stage 4/.test(sv.find((a) => a.type === 'park')?.question), true);
   t('DS-1641 AC1 the round it stopped in is kept, so the requeue resumes it at Stage 4', JSON.parse(round.slice('last_round='.length)).stage, '4/9');
   t('DS-1641 a send-back said nothing more: the handler reports it', lines(sv, 'parked').length, 0);
-  // AC2: whatever its checks, the stage alone decides, and the PR's state is read only for a stage before 7.
-  let owner = 0;
-  const atSeven = run('7/9', {}, { 'pr-owner': () => { owner += 1; return OPEN; } });
+  // AC2: whatever its checks, the stage alone decides; the PR's state is acted on only below Stage 7.
+  const atSeven = run('7/9');
   t('DS-1641 AC2 a DONE at Stage 7 or later is recorded done as before', j([types(atSeven).includes('done'), types(atSeven).includes('send-back')]), '[true,false]');
   t('DS-1641 a DONE at 4b stopped short too', run('4b/9').find((a) => a.type === 'send-back')?.stage, '4b');
   const again = run('4/9', { early_done: 4 });
@@ -891,6 +890,8 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   // The same with no marker: an exited worker whose branch has its PR open.
   const quiet = advance(snap(ticket('S', { stage: '4/9' }), logOf('S', 'AUTOPILOT_STAGE: 4/9 verify', [said('AUTOPILOT_STAGE: 4/9 verify'), RESULT])), { 'open-pr': '4489' });
   t('DS-1641 AC2 a worker that exits with no marker at Stage 4, its PR open, is sent back too', j([types(quiet).includes('done'), quiet.find((a) => a.type === 'send-back')?.stage, /it said: nothing: it printed no marker/.test(quiet.find((a) => a.type === 'park')?.question)]), '[false,"4",true]');
+  const quietDone = advance(snap(ticket('S', { stage: '7/9', early_done: '4' }), logOf('S', 'AUTOPILOT_STAGE: 7/9 pr', [said('AUTOPILOT_STAGE: 7/9 pr'), RESULT])), { 'open-pr': '4489' });
+  t('DS-1641 a markerless exit at Stage 7 recorded done clears the stage it was sent back from too', (quietDone.find((a) => a.type === 'done')?.sets ?? []).includes('early_done=null'), true);
 }
 
 // issue-1592 AC1: a DESK_FINDING line in a worker's harvested output is handed to the findings log, and

@@ -355,7 +355,7 @@ q set R-8 state=done
 
 # ---- DS-1641: a worker that says DONE short of Stage 7, its PR open, goes back the same pass ---------
 # D-1 is SV-5570's shape: its worker printed DONE at Stage 4 naming its draft PR #4489, open on GitHub.
-printf '#!/bin/sh\ncase "$*" in *"pr view 4489 "*) echo "{\\"headRefName\\":\\"fix/D-1\\",\\"state\\":\\"OPEN\\"}" ;; esac\nexit 0\n' > "$T/stub/gh"
+printf '#!/bin/sh\ncase "$*" in *"pr view 4489 "*) echo "{\\"headRefName\\":\\"fix/D-1\\",\\"state\\":\\"OPEN\\",\\"isDraft\\":true}" ;; esac\nexit 0\n' > "$T/stub/gh"
 stopshort(){ hlog D-1 "$(printf 'AUTOPILOT_STAGE: 4/9 verify\nAUTOPILOT_DONE: pr=4489 jira=In Development')"; }
 handing D-1; stopshort
 out=$(node "$B/pass.mjs" 2>&1)
