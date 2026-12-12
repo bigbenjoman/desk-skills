@@ -100,7 +100,9 @@ const a = process.argv.slice(2);
 if (a.includes('--version')) { console.log('9.9.9 (Claude Code)'); process.exit(0); }
 if (a.includes('stream-json')) {
   appendFileSync(process.env.FAKE_LOG, JSON.stringify({ probe: true }) + '\\n');
-  console.log(JSON.stringify({ type: 'system', subtype: 'init', tools: JSON.parse(process.env.FAKE_TOOLS) }));
+  const tools = JSON.parse(process.env.FAKE_TOOLS);
+  console.log(JSON.stringify({ type: 'system', subtype: 'init', ...(tools ? { tools } : {}) }));
+  if (!tools) process.exit(0);
   setTimeout(() => {}, 30000); return;
 }
 const settings = JSON.parse(readFileSync(a[a.indexOf('--settings') + 1], 'utf8'));
@@ -125,11 +127,11 @@ console.log(JSON.stringify({ type: 'result', total_cost_usd: 0, result: 'done\\n
   const STEP = { step: `read ${ST}/passes.jsonl for DS-1's ok line`, row: null };
   const GHL = join(T, 'machine', 'gh-calls'); mkdirSync(GHL, { recursive: true });
   writeFileSync(join(GHL, '2026-12-05.jsonl'), '{"cmd":"pr view","ok":true}\n');
-  const run = (name, cmds, tools = ['Bash', 'Read']) => {
+  const run = (name, cmds, tools = ['Bash', 'Read'], key = 'DS-1') => {
     writeFileSync(LOG, '');
     const state = join(T, `state-${name}`);
     const env = { ...process.env, FAKE_LOG: LOG, FAKE_TOOLS: j(tools), FAKE_CMDS: j(cmds), RIPGREP_CONFIG_PATH: join(ST, 'rgrc'), DESK_GH_LOG_DIR: GHL };
-    const rec = startFollow({ state, slug: 'acme__x', repo: 'acme/x', bin: BIN, t: { key: 'DS-1', result: { pr: 7 } }, steps: [STEP], dirs: [ST], creds: CREDS, cwd: REPO, env, claude: FAKE });
+    const rec = startFollow({ state, slug: 'acme__x', repo: 'acme/x', bin: BIN, t: { key, result: { pr: 7 } }, steps: [STEP], dirs: [ST], creds: CREDS, cwd: REPO, env, claude: FAKE });
     for (let i = 0; i < 200 && !(existsSync(rec.out) && readFileSync(rec.out, 'utf8').includes('"result"')); i++) spawnSync('sleep', ['0.05']);
     const log = readFileSync(LOG, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
     return { rec, state, log, ran: log.filter((x) => x.command), read: readFollow(rec.out, rec.steps).results?.[0] };
@@ -161,6 +163,23 @@ console.log(JSON.stringify({ type: 'result', total_cost_usd: 0, result: 'done\\n
   run('empty', [`node ${W} wc -l ${ST}/empty.jsonl`], ['Bash']);
   t('#1775 AC2 the same finding again is not logged twice', readFileSync(join(b.state, 'findings.jsonl'), 'utf8').trim().split('\n').length, 1);
   t('#1775 AC2 and its settings carry no Read rule', JSON.parse(readFileSync(join(b.state, 'follow', `${b.rec.id}.settings.json`), 'utf8')).permissions.allow.some((r) => r.startsWith('Read(')), false);
+  const b2 = run('empty', [`node ${W} wc -l ${ST}/empty.jsonl`], ['Bash'], 'DS-2');
+  t('DS-1609 AC3 a withheld tool is reported once per claude version, not again for another ticket',
+    j([b2.rec.findings ?? null, readFileSync(join(b.state, 'findings.jsonl'), 'utf8').trim().split('\n').length]), j([null, 1]));
+
+  // DS-1609: a claude that reports no tool list still gets Read and Bash, the tools every build has.
+  const n = run('notools', [`node ${W} grep -n '"ok":true' ${ST}/passes.jsonl`], null);
+  const ns = JSON.parse(readFileSync(join(n.state, 'follow', `${n.rec.id}.settings.json`), 'utf8')).permissions.allow;
+  t('DS-1609 AC1 AC4 with no tool list reported, the checker is granted Read and runs follow-read in Bash',
+    j([ns.includes(`Read(/${ST}/**)`), ns.includes(`Bash(node ${W}:*)`), n.ran[0]?.decision, n.read?.result]), j([true, true, 'allow', 'pass']));
+  t('DS-1609 AC1 no tool is reported withheld, only the probe that got no list',
+    j(n.rec.findings), j(["the follow-step checker's tool probe got no tool list from Claude Code 9.9.9 (Claude Code); it was granted Read and Bash, the tools every build has"]));
+  t('DS-1609 AC1 a fallback list is not cached, so the next checker asks again', existsSync(join(n.state, 'follow', 'tools.json')), false);
+  const n2 = run('notools', [`node ${W} wc -l ${ST}/passes.jsonl`], null, 'DS-3');
+  t('DS-1609 AC3 the failed probe is reported once per claude version, not for the next ticket',
+    j([n2.log[0]?.probe, n2.rec.findings ?? null, readFileSync(join(n.state, 'findings.jsonl'), 'utf8').trim().split('\n').length]), j([true, null, 1]));
+  t('DS-1609 AC1 claudeTools falls back to the known tools when the probe says nothing',
+    j(claudeTools({ state: join(T, 'state-unit'), claude: FAKE, env: process.env, probe: () => null })), j({ version: '9.9.9 (Claude Code)', tools: ['Bash', 'Read'], fallback: true }));
 
   // DS-1377: the machine's GitHub call log is a root, read by follow-read.mjs and by Read; the
   // credentials directory, outside every root, still is not.
