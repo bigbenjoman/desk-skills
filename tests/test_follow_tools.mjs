@@ -5,13 +5,25 @@
 // expanded as they would be; then startFollow against a scratch state directory and a fake claude: it
 // answers --version and the tool probe, then runs each command it is given that the settings' Bash
 // rules allow (a command with a shell operator is refused, as Claude Code's dontAsk refuses it).
-import { writeFileSync, readFileSync, existsSync, mkdirSync, chmodSync, symlinkSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
-import { startFollow, readFollow, FOLLOW_RESULT_MARK } from '../desk/bin/follow-steps.mjs';
+import {
+  FOLLOW_RESULT_MARK,
+  readFollow,
+  startFollow,
+} from '../desk/bin/follow-steps.mjs';
 import { claudeTools } from '../desk/bin/follow-tools.mjs';
 import { scratch } from './scratch.mjs';
+import { spawnSync } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);

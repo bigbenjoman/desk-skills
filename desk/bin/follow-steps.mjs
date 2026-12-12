@@ -9,17 +9,40 @@
 // The classifier is conservative: a step is runnable only when it names one of those sources and
 // nothing else a checker could not read (a page, staging, a script, a write). Anything it cannot tell
 // is the person's, as is a step naming a §3 row, a production gate or a person-step label.
-import { join, dirname } from 'node:path';
-import { readdirSync, readFileSync, existsSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { startHeadless, readMarked } from './decider.mjs';
 import { callLogin } from './call-login.mjs';
 import { clipText } from './cut-text.mjs';
-import { claudeTools, followGrants, toolFindingId } from './follow-tools.mjs';
-import { READ_COMMANDS, ROOTS_ENV } from './follow-read.mjs';
+import {
+  readMarked,
+  startHeadless,
+} from './decider.mjs';
+import {
+  addFindings,
+  findingEntry,
+} from './findings-log.mjs';
+import {
+  READ_COMMANDS,
+  ROOTS_ENV,
+} from './follow-read.mjs';
+import {
+  claudeTools,
+  followGrants,
+  toolFindingId,
+} from './follow-tools.mjs';
 import { logDir as ghLogDir } from './gh-calls.mjs';
-import { findingEntry, addFindings } from './findings-log.mjs';
-import { sameStep, followOnPending } from './harvest.mjs';
+import {
+  followOnPending,
+  sameStep,
+} from './harvest.mjs';
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export const FOLLOW_RESULT_MARK = 'FOLLOW_RESULT:';
 const FOLLOW_EFFORT = 'low';

@@ -8,10 +8,21 @@
 // replaced by its Bash equivalent (FOLLOW_TOOLS, run through follow-read.mjs), never dropped.
 //
 //   node follow-tools.mjs probe <claude>                      the tool names, as a JSON array
-import { spawn, spawnSync } from 'node:child_process';
+import {
+  spawn,
+  spawnSync,
+} from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import {
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // The tool names a checker is granted, each with the Bash commands that stand in for it in a build
