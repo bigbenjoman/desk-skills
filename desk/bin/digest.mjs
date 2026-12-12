@@ -317,7 +317,7 @@ export function jiraTarget(r, root = E.deskConfigRoot()) {
   if (self) return { cwd: process.cwd(), env: process.env };
   const cwd = E.repoDirs(r.slug, root).root;
   if (!cwd || !existsSync(cwd)) return { why: `its checkout (config §2 Primary repo root) is ${cwd ? `not at ${cwd}` : 'unset'}` };
-  return { cwd, env: E.otherRepoEnv() };
+  return { cwd, env: { ...E.otherRepoEnv(), DESK_SLUG: r.slug } };
 }
 
 // One repo's parked tickets that Jira has moved to a Done status: {done: [keys]}, {unchecked: why}, or
