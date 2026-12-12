@@ -760,6 +760,14 @@ t('DS-1589 AC2 a session that read tests/test_env_secrets.mjs raises no ask',
   git(main, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
   t('DS-1528 a diff swapping a committed key for one in no commit is a leak, either way; swapping two committed keys is committed',
     [swapped(edPem, edLeak), swapped(edLeak, edPem), swapped(edPem, edPem2)].map((p) => bash('git diff', p)), [false, false, true]);
+  // Two OpenSSH Ed25519 keys share their first line, which the diff prints once, as context; a committed
+  // PKCS#1 key swapped for one under a passphrase prints its headers and ciphertext, which open as no key.
+  const sshLeak = opensshPem();
+  const rotated = [sshPem.split('\n')[0], ` ${lines(sshPem)[0]}`, ...lines(sshPem).slice(1).map((l) => `-${l}`), ...lines(sshLeak).slice(1).map((l) => `+${l}`), sshPem.split('\n').at(-1)].join('\n');
+  const locked = rsaKey().export({ type: 'pkcs1', format: 'pem', cipher: 'aes-128-cbc', passphrase: 'not-a-secret' }).trim();
+  const relocked = [pem(bigBody).split('\n')[0], ...bigBody.split('\n').map((l) => `-${l}`), ...lines(locked).map((l) => `+${l}`), pem(bigBody).split('\n').at(-1)].join('\n');
+  t('DS-1528 a committed OpenSSH key rotated to one in no commit, or a committed key swapped for one under a passphrase, is a leak',
+    [lines(sshPem)[0] === lines(sshLeak)[0], bash('git diff', rotated), bash('git diff', relocked)], [true, false, false]);
   // A key line that ends in `+`, printed by a diff: the next line's own `+` and that line are the key's text
   // too, but no copy of the key holds them together. Keys are drawn until one has such a line.
   const plusBody = Array.from({ length: 200 }, () => bodyOf(pemOf(rsaKey(), 'pkcs1'))).find((b) => b.split('\n').slice(0, -1).some((l) => l.endsWith('+')));

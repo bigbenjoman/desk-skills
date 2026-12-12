@@ -273,7 +273,8 @@ function keyAt(label, b) {
 // joined to it (`//`) or a diff's `+`s, both base64 themselves. Runs of that width that are not the key's (an
 // old body a diff removes after a first line both share) are skipped from the front. Where each line has
 // another run of that width too (a hash, a path's 64 letters), one run per line is tried: every line's first,
-// then every line's second (COLUMNS). TRIES bounds the work.
+// then every line's second (COLUMNS). TRIES bounds the work: no more runs of that width are read after a
+// start than its tries can use, so a long body with many starts costs each one the same.
 const COLUMNS = 4;
 const BASE64 = /[A-Za-z0-9+/]+/g;
 const KEY_START = /M(?=[A-P])|b3BlbnNzaC1rZXktdjE/g;
@@ -285,28 +286,41 @@ const decoded = (s) => Buffer.from(s, 'base64');
 const startsKey = (label, b) => opensshStart(b)
   || (derSize(b) >= KEY_MIN && b[derHeader(b)] === (label === LOCKED ? 0x30 : 0x02));
 // Every key among them is found, not only the first: a diff that swaps one key for another prints both
-// in one body. -> each key's bytes, once.
+// in one body, and where the two share a first line (every OpenSSH Ed25519 key's), both start from it, the
+// old one's lines then the new one's. -> each key's bytes, once.
+const FULL_MAX = 2 * TRIES * COLUMNS;
 function keyAmong(label, lines) {
   const runs = lines.flatMap((l, line) => (l.match(BASE64) ?? []).map((run) => ({ run, line })));
   const keys = new Map();
-  let key = null;
   runs.forEach(({ run }, i) => [...run.matchAll(KEY_START)].some(({ index }) => {
     if (!startsKey(label, decoded(run.slice(index, index + 24)))) return false; // cut-ok: base64 only
     const first = run.slice(index);
     const joined = run.slice(0, index);
-    const later = runs.slice(i + 1);
     const cut = (r, size) => {
       const before = r.slice(0, Math.max(0, r.length - size)); // cut-ok: base64 only
       return r.length >= size && (before === joined || /^\+*$/.test(before)) ? r.slice(before.length) : null;
     };
-    // Each run of the key's width, with its line and which of that line's runs of that width it is.
+    // Each run of the key's width after the start, with where it is, its line and which of that line's runs
+    // of that width it is.
     const full = [];
-    later.forEach(({ run: r, line }, at) => {
+    for (let at = i + 1; at < runs.length && full.length < FULL_MAX; at++) {
+      const { run: r, line } = runs[at];
       const text = cut(r, first.length);
       if (text) full.push({ at, text, line, column: full.at(-1)?.line === line ? full.at(-1).column + 1 : 0 });
-    });
+    }
+    // The runs that hold a last line of `left` characters among the TRIES * COLUMNS from `from` on: a key's
+    // last line is printed straight after its others, whatever is printed beside each.
+    const lastsFrom = (from, left) => {
+      const out = [];
+      for (let at = from; at < Math.min(runs.length, from + TRIES * COLUMNS); at++) {
+        const text = cut(runs[at].run, left);
+        if (text) out.push(text);
+      }
+      return out;
+    };
     const columns = Array.from({ length: COLUMNS }, (_, n) => full.filter((f) => f.line !== runs[i].line && f.column === n));
     return [full, ...columns.filter((c) => c.length && c.length < full.length)].some((wide) => {
+      let found = false;
       for (let skip = 0; skip <= Math.min(wide.length, TRIES); skip++) {
         const rest = wide.slice(skip);
         const start = decoded(first + rest.slice(0, TRIES).map((f) => f.text).join(''));
@@ -316,22 +330,24 @@ function keyAmong(label, lines) {
         const left = need - first.length * (count + 1);
         if (rest.length < count) continue;
         const body = first + rest.slice(0, count).map((f) => f.text).join('');
-        const lasts = left > 0 ? later.slice(count ? rest[count - 1].at + 1 : 0).map(({ run: r }) => cut(r, left)).filter(Boolean).slice(0, TRIES) : ['']; // cut-ok: cuts a list
-        if (lasts.some((last) => (key = keyAt(label, decoded(body + last))))) return keys.set(key.toString('base64'), key);
+        const lasts = left > 0 ? lastsFrom(count ? rest[count - 1].at + 1 : i + 1, left) : [''];
+        for (const last of lasts) {
+          const key = keyAt(label, decoded(body + last));
+          if (key) { keys.set(key.toString('base64'), key); found = true; break; }
+        }
       }
-      return false;
+      return found;
     });
   }));
   return [...keys.values()];
 }
 // The whole keys `label` names that body lines `ls` hold, each as base64: those among the lines (keyAmong),
-// else one wrapped unevenly, as they print it (pemBytes); [''] for a PKCS#1 or SEC1 key's ciphertext under
-// its two passphrase headers (legacyLocked), which states no size; [] where they hold none.
+// else one wrapped unevenly, as they print it (pemBytes); and '' for a PKCS#1 or SEC1 key's ciphertext under
+// its two passphrase headers (legacyLocked), which states no size, beside them or alone; [] where they hold none.
 function wholeKeys(label, ls) {
   const among = keyAmong(label, ls);
   const keys = among.length ? among : [keyAt(label, pemBytes(ls)) ?? keyAt(label, pemBytes(ls, true))].filter(Boolean);
-  if (keys.length) return keys.map((k) => k.toString('base64'));
-  return legacyLocked(ls.join('\n')) ? [''] : [];
+  return [...keys.map((k) => k.toString('base64')), ...(legacyLocked(ls.join('\n')) ? [''] : [])];
 }
 // What colour and word-diff put inside a line, next to its base64: escape codes, and `[-old-]{+new+}`.
 const COLOUR = /(?:\x1b|\\+(?:u001b|x1b|e|033))\[[0-9;]*[A-Za-z]/gi;
@@ -397,9 +413,10 @@ function keyWordsIn(text) {
 // newline, a `:12`, a full stop); and each whole private key's own text as it was printed (keyStretches), every
 // key a body holds (a diff's old one and its new one), so
 // nothing printed before, beside or after it is: a grep's path, a diff's `+`, what the next command printed
-// where there is no END line. A passphrase-locked PKCS#1 or SEC1 key states no size, so for one its body's
-// base64 runs are taken instead, each after its line's last `:` or `-`, less a diff's leading `+`, up to
-// the first line with none; a generated key's run holds a digit and letters of both cases, so the body's other
+// where there is no END line. A passphrase-locked PKCS#1 or SEC1 key states no size, so for one (alone or in a
+// diff beside another key) its body's
+// base64 runs are taken instead, from the first line with one after its DEK-Info header, each after its line's
+// last `:` or `-`, less a diff's leading `+`, up to the next line with none; a generated key's run holds a digit and letters of both cases, so the body's other
 // runs (a path, an identifier) are left out where it has one. Either is looked for in pieces, cut where JSON
 // wrote a `+` or `/` escaped (CUT), so each is in the repo's copy whether that one is escaped or not; a piece
 // under PIECE_MIN is in too much to tell a key by. `vague` is those of `material` that only a locked body
@@ -436,13 +453,13 @@ export function keyMaterialIn(text) {
   const out = new Set(keyWordsIn(raw).map((w) => /^(?:https:\/\/)?[^\\:@]*/.exec(w)[0].replace(/[^A-Za-z0-9_=-]+$/, '')));
   const unsure = new Set();
   for (const { body, keys } of privateKeysIn(raw)) {
-    if (keys[0]) {
-      const text = pemLines(cutWritten(body)).join('\n');
-      for (const key of keys) for (const s of keyStretches(text, key)) out.add(s);
-      continue;
-    }
-    const lines = pemLines(cutWritten(body)).map((l) => unprefixed(l).match(BASE64_RUN) ?? []);
-    const from = lines.findIndex((l) => l.length);
+    const text = pemLines(cutWritten(body)).join('\n');
+    for (const key of keys.filter(Boolean)) for (const s of keyStretches(text, key)) out.add(s);
+    if (!keys.includes('')) continue;
+    const printed = pemLines(cutWritten(body));
+    const dek = printed.findIndex((l) => /DEK-Info:/.test(l));
+    const lines = printed.map((l) => unprefixed(l).match(BASE64_RUN) ?? []);
+    const from = lines.findIndex((l, i) => i > dek && l.length);
     const to = lines.findIndex((l, i) => i > from && !l.length);
     const runs = lines.slice(from, to < 0 ? undefined : to).flat().map((r) => r.replace(/^\+/, ''));
     const generated = runs.filter((r) => GENERATED.test(r));
