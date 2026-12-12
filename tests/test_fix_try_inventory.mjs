@@ -8,7 +8,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, runInventory } from '../desk/bin/fix-try-inventory.mjs';
-import { ticketRework } from '../desk/bin/rework.mjs';
+import { ticketRework, ticketTries } from '../desk/bin/rework.mjs';
 import { readUsageLog } from '../desk/bin/usage-ledger.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -28,7 +28,7 @@ const rows = (name, kinds) => v.rows.filter((r) => r.repo === `acme__${name}` &&
 
 // ---- AC1: each try once, with its start's dollars, the carried part apart, and its outcome ----
 const tries = rows('shop', ['checks', 'conflict']);
-t('AC1 a try\'s start, what carried it on (a resume and a handoff) apart, and its outcome', tries.filter((r) => r.ticket === 'T-1').map((r) => [r.try, r.kind, r.at, r.head.slice(0, 4), r.cause, start(r), r.carried, r.outcome]), [
+t('AC1 a try\'s start, what carried it on (a resume, then a restart after a park) apart, and its outcome', tries.filter((r) => r.ticket === 'T-1').map((r) => [r.try, r.kind, r.at, r.head.slice(0, 4), r.cause, start(r), r.carried, r.outcome]), [
   [1, 'checks', '2026-12-01T10:00:00Z', 'a1a1', 'CI red', 3.5, 3, 'merged'],
   [2, 'checks', '2026-12-02T08:00:00Z', 'a2a2', 'CI red', 'not started', null, 'merged'],
   [1, 'conflict', '2026-12-02T10:00:00Z', 'a3a3', 'conflict', 2, 0, 'merged'],
@@ -44,7 +44,7 @@ t('AC2 each missing field is named', tries.filter((r) => r.ticket === 'T-2').map
   [1, 'conflict', 'unknown', ['base_sha', 'merge_base'], 'not started', 0, 'parked or stuck'],
   [3, 'checks', 'unknown', ['start cost'], null, 5, 'parked or stuck'],
 ]);
-t('AC2 the unknown dollars and count are printed apart', text.includes('Unknown, in no cause above:\n  unknown: $7.50 ($5.00 of it carried on), $0.36 a day, 5 listed, 1 not started, 2 with no start cost recorded\n'), true);
+t('AC2 the unknown dollars and count are printed apart', text.includes('Unknown, in no cause above:\n  unknown: $7.75 ($5.00 of it carried on), $0.37 a day, 5 listed, 1 not started, 2 with no start cost recorded\n'), true);
 t('AC2 a try with no readable time is said', text.includes('Left out, with no readable time: 1 try\n'), true);
 
 // ---- AC3: the repairs' ledger runs ----
@@ -58,27 +58,33 @@ t('AC3 each run of a repair, main or a feature branch, with its dollars and whet
 
 // ---- AC4: the dollars by day, repo and cause against the ledger ----
 t('AC4 each day and repo: CI red, conflict, base red main and feature, unknown, other tries, the ledger, the difference', v.daily.map((d) => [d.day, d.repo, ...Object.values(d.by), d.ledger, d.difference]), [
-  ['2026-12-01', 'acme__shop', 6.5, 0, 0, 0, 0, 0, 4.5, -2],
+  ['2026-12-01', 'acme__shop', 6.5, 0, 0, 0, 0, 0, 6.5, 0],
   ['2026-12-02', 'acme__shop', 0, 2, 0, 0, 0, 0, 2, 0],
   ['2026-12-03', 'acme__shop', 0, 0, 0, 0, 7.5, 4, 11.5, 0],
   ['2026-12-04', 'acme__shop', 6, 0, 7.25, 0, 0, 0, 13.25, 0],
-  ['2026-12-05', 'acme__shop', 0, 0, 0, 3, 0, 0, 3, 0],
+  ['2026-12-05', 'acme__shop', 0, 0, 0, 3, 0.25, 0, 3.25, 0],
   ['2026-12-06', 'acme__web', 0, 0, 1, 0, 0, 0, 1, 0],
   ['2026-12-07', 'acme__shop', 0, 0, 0, 0, 0, 0, 8, 8],
 ]);
-t('AC4 the differences are printed, with what the ledger holds elsewhere', [text.includes('differ from the ledger\'s on 2 lines above.'), text.includes('$2.00 was carried on in sessions the ledger holds as resumes or fresh starts'), text.includes('1 ledger run recorded no cost')], [true, true, true]);
+t('AC4 the difference is printed, and a run with no session cost named', [text.includes('differ from the ledger\'s on 1 line above.'), text.includes('1 ledger run recorded no session cost')], [true, true]);
 t('AC4 a match is said', run([], { repos: [repo('web')], entries: entries.filter((l) => l.repo === 'acme__web') }).text.includes('The dollars match the ledger\'s.\n'), true);
 
-// ---- AC5: rework's own figures beside the matches it now returns ----
+// ---- AC5: rework's own figures, and the matches made apart from them ----
 const s = (at, o = {}) => ({ at, stage: 'task', first: true, cost: 1, known: true, result: 1, end: null, limited: false, ...o });
 const checks = (at) => ({ kind: 'checks', at, head: `h${at}` });
 const twoTries = { fix_tries: [checks('2026-12-01T01:00:00Z'), checks('2026-12-01T03:00:00Z')] };
 const parked = { end: { kind: 'AUTOPILOT_PARK', value: 'which copy?' } };
-const r = ticketRework([s('2026-12-01T00:00:00Z', { stage: '0' }), s('2026-12-01T02:00:00Z', parked), s('2026-12-01T02:30:00Z', { stage: '0' }), s('2026-12-01T04:00:00Z'), s('2026-12-01T05:00:00Z', { stage: 'resume' })], twoTries);
+const done = { end: { kind: 'AUTOPILOT_DONE', value: 'pr=1' } }, handedOff = { stage: '4b', end: { kind: 'AUTOPILOT_HANDOFF', value: '7' } };
+const matched = (starts, t = twoTries) => ticketTries(starts, t).map((m) => [m.head.slice(12, 14), m.start.at.slice(11, 13), m.carried.map((c) => c.at.slice(11, 13))]);
+const day = (h, o) => s(`2026-12-01T${h}:00:00Z`, o);
+const starts = [s('2026-12-01T00:00:00Z', { stage: '0' }), s('2026-12-01T02:00:00Z', parked), s('2026-12-01T02:30:00Z', { stage: '0' }), s('2026-12-01T04:00:00Z'), s('2026-12-01T05:00:00Z', { stage: 'resume' })];
+const r = ticketRework(starts, twoTries);
 t('AC5 the figures are what they were', [r.share, r.by_cause, r.by_class], [4 / 5, { 'CI red': 2, other: 1, killed: 1 }, { 'application defect': 2, 'missing decision': 1,'runner or resource': 1 }]);
-t('a start of another cause ends a try, and a resume carries it on', r.tries.map((m) => [m.head, m.start.at, m.carried.map((c) => c.at)]), [['h2026-12-01T01:00:00Z', '2026-12-01T02:00:00Z', []], ['h2026-12-01T03:00:00Z', '2026-12-01T04:00:00Z', ['2026-12-01T05:00:00Z']]]);
-const first = ticketRework([s('2026-12-01T02:00:00Z')], twoTries);
-t('a first start sent as a try is matched, and is still no rework', [first.tries.length, first.share, first.by_cause], [1, 0, {}]);
+// Each match as the hour its try was made, the hour its start started and the hours it was carried on.
+t('a fresh rebuild ends a try, and a resume carries one on', matched(starts), [['01', '02', []], ['03', '04', ['05']]]);
+t('a try\'s worker sent again after a park carries it on, and one sent after it was done does not', [parked, done].map((end) => matched([day('02', end), day('05')], { fix_tries: [twoTries.fix_tries[0]] })), [[['01', '02', ['05']]], [['01', '02', []]]]);
+t('a first start sent as a try is matched, and so is one sent in place of a handoff\'s next session', [matched([day('02')]), matched([day('00', handedOff), day('02')])], [[['01', '02', []]], [['01', '02', []]]]);
+t('a withdrawn try is never matched', matched([day('00', { stage: '0' }), day('02')], { fix_tries: [{ ...twoTries.fix_tries[0], withdrawn: '2026-12-01T01:30:00Z' }] }), []);
 
 // ---- reading the queues ----
 const dir = scratch('fix-try-inventory-');
@@ -89,7 +95,21 @@ writeFileSync(join(dir, 'queue.archive.json'), '{');
 t('a queue or archive that does not read is named, and the rest goes on', run([], { repos: [{ slug: 'x', branch: 'main', batches: [batch(join(dir, 'bad')), batch(dir), batch(join(dir, 'none'))] }, repo('web')] }).text.split('\n')[1], `Could not read, so left out: ${join(dir, 'bad', 'queue.json')}, ${join(dir, 'queue.archive.json')}`);
 const twice = { ...repo('shop'), batches: [batch(join(FIX, 'shop')), { queue: join(FIX, 'shop', 'queue.json'), state: dir }] };
 t('a try held by two batches is listed once, by the one whose logs hold its start', run([], { repos: [twice, repo('web')] }).inventory.rows, v.rows);
-t('arguments', [parseArgs([]).days, parseArgs(['--days', '7']).days, ...[['--days', '0'], ['--days'], ['--x', '1']].map((a) => { try { parseArgs(a); return 'parsed'; } catch { return 'refused'; } })], [21, 7, 'refused', 'refused', 'refused']);
+// M-1 merged its first PR and was requeued onto a second, still open; M-2's PR is closed until the pass
+// reopens it to start its CI, M-3's was closed for good; M-4 is in an archive a new batch set aside.
+const set = join(dir, 'set');
+mkdirSync(set);
+const red = (at, head) => ({ kind: 'checks', at: `${at}T10:00:00Z`, head, checks: ['unit'] });
+const closed = (key, o) => ({ key, state: 'done', result: { pr: 7 }, pr_status: { pr: 7, state: 'CLOSED' }, fix_tries: [red('2026-12-08', 'h1')], ...o });
+writeFileSync(join(set, 'queue.json'), JSON.stringify({ tickets: {
+  'M-1': { key: 'M-1', state: 'done', merged_at: '2026-12-07T00:00:00Z', merged_pr: 5, result: { pr: 6 }, pr_status: { pr: 6, state: 'OPEN', at: '2026-12-09T00:00:00Z' }, fix_tries: [{ ...red('2026-12-06', 'h1'), kind: 'conflict', base_sha: 'b', merge_base: 'm' }, red('2026-12-08', 'h2')] },
+  'M-2': closed('M-2', { reopening: 7 }), 'M-3': closed('M-3'),
+} }));
+writeFileSync(join(set, 'queue.archive.json.bak-2026-12-09T00-00-00-000Z'), JSON.stringify({ tickets: { 'M-4': { key: 'M-4', state: 'done', merged_at: '2026-12-08T12:00:00Z', fix_tries: [red('2026-12-08', 'h1')] } } }));
+t('AC1 the outcome is the try\'s own PR\'s, and a set-aside archive is read', run([], { repos: [{ slug: 'm', branch: 'main', batches: [batch(set)] }], entries: [] }).inventory.rows.map((x) => [x.ticket, x.kind, x.outcome]), [
+  ['M-1', 'conflict', 'merged'], ['M-1', 'checks', 'still open'], ['M-2', 'checks', 'still open'], ['M-3', 'checks', 'parked or stuck'], ['M-4', 'checks', 'merged'],
+]);
+t('arguments',[parseArgs([]).days, parseArgs(['--days', '7']).days, ...[['--days', '0'], ['--days'], ['--x', '1']].map((a) => { try { parseArgs(a); return 'parsed'; } catch { return 'refused'; } })], [21, 7, 'refused', 'refused', 'refused']);
 
 console.log(fails ? `\n${fails} FAILED` : '\nall passed');
 process.exit(fails ? 1 : 0);
