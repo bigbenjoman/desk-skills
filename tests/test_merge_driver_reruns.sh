@@ -390,6 +390,13 @@ check "DS-1597 AC1: a PR at the cap, first in order with no ready PR ahead, is u
   '[ "$(ups 1917)" = 1 ] && [ "$(cut -d" " -f2 "$SD/update-count-1917")" = 4 ] && [ -e "$SD/updated-1917-e917d00000000000000000000000000000000000" ] && [ "$(cat "$SD/update-lift-1917")" = "$(date -u +%Y-%m-%d)" ]'
 check "DS-1597 AC1: and the log says the cap was lifted and why" \
   'echo "$out" | grep -qF "#1917 BEHIND: gh pr update-branch already ran 3 times for it today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=3, but it is first in order with no ready PR ahead of it — the cap is lifted for one more update today"'
+# While the lifted update's checks run, it keeps its turn: the PR after it is not updated past it.
+setsha 1917 e917f; setsha 1918 e918f
+jq '."1917".mergeState = "BLOCKED" | ."1917".checks = [["test", "QUEUED", 9090]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+: > "$T/gh.log"; nxloop
+check "DS-1597 AC1: past its lift, a PR whose checks run keeps its turn, so the PR after it is not updated" \
+  '[ "$(ups 1918)" = 0 ] && echo "$out" | grep -qF "#1918 BEHIND at e918f0000, but not next in order (#1917 is first) — not updated this loop"'
+jq '."1917".mergeState = "BEHIND" | ."1917".checks = [["test", "SUCCESS", 9090]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
 # One lift a day: at its next head it is held, so the PR after it is next and is updated in the same loop.
 setsha 1917 e917e; setsha 1918 e918b; : > "$T/gh.log"
 nxloop

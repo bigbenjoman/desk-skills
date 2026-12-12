@@ -1122,8 +1122,9 @@ queue_holds(){
 
 # next_in_order <n> <key> <gate json> -> 0 when #n is this loop's next in order: the first PR try_pr reaches,
 # past its earlier holds, that is not red, wants no approving review, has no merge_after or merge_order
-# hold, is not at the day's update cap and has a clean review at its head (unreviewed; `reviewed` as the
-# 5th argument where the caller has read it or updates it unreviewed). The first such PR claims it
+# hold, is not at the day's update cap where the caller would update it (`update` as the 6th argument) and
+# has a clean review at its head (unreviewed; `reviewed` as the 5th argument where the caller has read it
+# or updates it unreviewed). The first such PR claims it
 # (NEXT_PR, its ticket NEXT_KEY) for the loop; NOT_NEXT says why another is not. A PR that is not BEHIND
 # claims it only while a check of its is running or once past every hold before its merge. From try_pr's
 # first claim on, each return without a merge gives it back (next_release) or says in a `turn:` comment
@@ -1140,8 +1141,8 @@ next_in_order(){
   if [ -n "$QADMIT" ]; then NOT_NEXT="it waits on $QADMIT, in no batch, which nothing builds until it is admitted"; return 1; fi
   if [ -n "$QORDER" ]; then NOT_NEXT="it merges after $QORDER (merge order: another ticket's code)"; return 1; fi
   if [ -n "$QFIRSTS" ]; then NOT_NEXT="it merges after the PR of $QFIRSTS"; return 1; fi
-  # No earlier PR took the turn, so at the cap it may still take it once today (cap_lift).
-  update_capped "$1" && ! cap_lift "$1" && { NOT_NEXT="$CAP_WHY"; return 1; }
+  # At the cap only a PR about to be updated gives up its turn, and only once today's lift is used (cap_lift).
+  [ "${6:-}" = update ] && update_capped "$1" && ! cap_lift "$1" && { NOT_NEXT="$CAP_WHY"; return 1; }
   sync_dead "$1" "$2" "$(printf '%s' "$3" | jq -r '.sha // empty')" && { NOT_NEXT="the sync try asked at its head will not move it (its ticket is stuck there, parked or failed), so it is the person's"; return 1; }
   [ "${5:-}" != reviewed ] && unreviewed "$1" "$2" "$3" && return 1
   NEXT_PR="$1"; NEXT_KEY="$2"
@@ -2297,7 +2298,7 @@ EOF_RESOLVE
       # A required check only a new head starts (gate.mjs unreported) comes before any review, so a PR missing
       # one is updated unreviewed, and gives the turn back once asked.
       fresh=""; [ "$(printf '%s' "$g" | jq -r .unreported)" = true ] && fresh=reviewed
-      if ! next_in_order "$n" "$key" "$g" "$waived" "$fresh"; then
+      if ! next_in_order "$n" "$key" "$g" "$waived" "$fresh" update; then
         log "#$n BEHIND at ${sha:0:9}, but not next in order ($NOT_NEXT) — not updated this loop"
         return 1 # turn: it never took one
       fi
