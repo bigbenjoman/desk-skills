@@ -74,13 +74,14 @@ export function passCtx({ env = process.env, state, writer, run, flushLines }) {
   // start on the fallback login failed this pass (pass/start-cloud.mjs), or null, and `cloudModeRefused` the
   // same for a start the CLI refused the Auto permission mode on (DS-1220), whatever the login. `uploadedThisPass` is
   // the tickets whose screenshots this pass has put to the upload queue or recorded, `pumpedThisPass` the
-  // jobs the queue's pump has tried, `uploadStop` why its last pump stopped, and `selfTested` whether the
-  // uploader's self-test has run (pass/liveness.mjs). `nudgeWindow` is the idle cloud nudge's window,
+  // jobs the queue's pump has tried, `uploadStop` why its last pump stopped, `uploadFaults` why
+  // the queue did not run, take a job or give its results, and `selfTested` whether the uploader's self-test has run
+  // (pass/liveness.mjs). `nudgeWindow` is the idle cloud nudge's window,
   // read the first time it is needed (pass/cloud-advance.mjs).
   return {
     state, dry: !!env.AUTOPILOT_DRY_RUN, report, notes, queue, flushQueue, qRun, qTry, qWrite, q, triageRec,
     repoCheck: null, noLoginWhy: null, cloudAttempts: 0, cloudSpawned: 0, fallbackCloudFailed: null, cloudModeRefused: null,
-    uploadedThisPass: new Set(), pumpedThisPass: new Set(), uploadStop: null, selfTested: false, nudgeWindow: null,
+    uploadedThisPass: new Set(), pumpedThisPass: new Set(), uploadStop: null, uploadFaults: [], selfTested: false, nudgeWindow: null,
     get Q() { return (Q ??= queue()); },
     get fresh() { return (fresh ??= queue()); },
   };
