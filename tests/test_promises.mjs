@@ -5,7 +5,7 @@
 // GitHub reader, and reports ok, late, never, n/a and unread; findingsFor() adds one finding per broken
 // flow no open ticket covers, with an id stable across runs. watchTick() (DS-1465) checks them hourly:
 // one needs-you item and one serious finding per flow that stopped, cleared and commented once it is back.
-import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FLOWS, check, filedAs, findingsFor, lineTime, parseSpan, readWatch, recoveryComment, reportLines, rowErrors, sourceParts, spanWords, watchTick } from '../desk/bin/promises.mjs';
@@ -198,6 +198,13 @@ t('a triggered flow\'s finding says what called for it', findingsFor([tby['t-lat
 t('AC1 the install reload, old-code driver, rerun, epic close-out, handoff spawn, loop re-arm, record job and release trip flows have rows',
   ['install-reload', 'driver-old-code', 'ci-rerun', 'epic-close-out', 'handoff-spawn', 'loop-rearm', 'ci-record', 'release-trip'].filter((id) => !FLOWS.some((f) => f.id === id)), []);
 const flow = (id) => FLOWS.find((f) => f.id === id);
+// A ready line in a batch's log calls for no archive by itself; the mark batch.mjs leaves does.
+const archiveFlow = [{ ...flow('batch-archive'), when: undefined }];
+t('a batch logged ready but not marked is not owed an archive', check(archiveFlow, ctx)[0].state, 'n/a');
+const READY = join(dirs.state, 'batches', 'EP-1', 'archive-ready.json');
+writeFileSync(READY, '{}'); utimesSync(READY, ...at('2026-12-07T10:00:00Z'));
+t('a batch marked ready 2 days ago and not archived is broken', check(archiveFlow, ctx)[0].state, 'never');
+rmSync(READY);
 const matches = (id, line, part = 'evidence') => new RegExp(flow(id)[part].pattern).test(line);
 // Each pattern matches the line its code writes (the files named), and not a line that is not it.
 t('the old-code restart reads installed.mjs restartDriver\'s line', matches('driver-old-code', 'merge driver for o__r batch EP-1: restarted on the new code (pid 1 -> 2) for DS-1'), true);

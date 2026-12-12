@@ -7,7 +7,7 @@
 // batches/.done/ and hands open ticket PRs to the digest. An epic planned, handed over and closed out
 // with --batch beside a live standing batch never writes the standing queue. PR states are injected, so
 // no gh runs.
-import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, symlinkSync, utimesSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -423,6 +423,11 @@ const stepsLeft = { key: 'X-13', state: 'done', result: { pr: 13 }, merged_at: '
 writeQ('X-12', { epic: 'X-12', base: 'feat/x-12', promotion: { pr: 9 }, tickets: { 'X-13': stepsLeft } });
 mkdirSync(namedS('X-12'), { recursive: true });
 a = res(archive('X-12', { 9: 'MERGED', 13: 'MERGED' }));
+const readyMark = (n) => existsSync(join(namedS(n), 'archive-ready.json'));
+t('a batch waiting on follow-on steps is not marked ready to archive', readyMark('X-12'), false);
+writeFileSync(join(namedS('X-12'), 'orchestrator.lock'), JSON.stringify({ pid: process.pid }));
+t('nor logged as ready while a pass holds it', (res(archive('X-12', { 9: 'MERGED', 13: 'MERGED' })).lines ?? []).join(' ').includes('ready to archive'), false);
+rmSync(join(namedS('X-12'), 'orchestrator.lock'));
 t('DS-784 follow-on steps not run: not archived', a.archived === false && existsSync(namedQ('X-12')), true);
 t('DS-784 the child is stamped with the promotion merge', readQ('X-12').tickets['X-13'].promoted_at, MERGED_AT);
 t('DS-784 the report says what the batch waits on', (a.lines ?? []).join(' ').includes('waits on the follow-on steps of X-13'), true);
@@ -650,6 +655,15 @@ mkdirSync(namedS('X-4'), { recursive: true });
 writeFileSync(join(namedS('X-4'), 'orchestrator.lock'), JSON.stringify({ pid: process.pid }));
 a = res(archive('X-4', { 9: 'MERGED' }));
 t('a live pass keeps the batch for the next tick', a.archived === false && existsSync(namedQ('X-4')) && (a.lines ?? []).join(' ').includes('a pass (pid'), true);
+const readyFile = join(namedS('X-4'), 'archive-ready.json');
+t('a batch held only by a pass is marked ready', existsSync(readyFile), true);
+const marked = readFileSync(readyFile, 'utf8');
+res(archive('X-4', { 9: 'MERGED' }));
+t('a later tick keeps the time it became ready', readFileSync(readyFile, 'utf8'), marked);
+res(run(`const b = B.listBatches().find((x) => x.name === 'X-4'); console.log(JSON.stringify(A.archiveCheck(b, { state: () => null, mergedAt: () => null })))`));
+t('an unread promotion PR keeps the mark', readyMark('X-4'), true);
+res(archive('X-4', { 9: 'OPEN' }));
+t('a batch no longer ready loses the mark', readyMark('X-4'), false);
 rmSync(join(namedS('X-4'), 'orchestrator.lock'));
 
 // A live merge driver on a shut batch is stopped, and the batch archives once it has exited. `stop` is
@@ -682,11 +696,13 @@ a = res(archiveStop('X-4', { 9: 'MERGED' }));
 t('DS-525 AC1 the next tick archives it', a.archived === true && !existsSync(namedQ('X-4')), true);
 t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(' ').includes(`its merge driver (pid ${process.pid}) was stopped for it`), true);
 
-// DS-1529: a held batch that still waits on something logs no line the batch-archive promise reads as an
-// archive due; one with nothing left to wait for does, and the promise raises if none follows.
+// DS-1529: a held batch that still waits on something is neither logged as ready nor marked for the
+// batch-archive promise as an archive due; one with nothing left to wait for is both, and the promise
+// raises if no archive follows.
 {
   const flow = FLOWS.find((f) => f.id === 'batch-archive');
-  const due = (lines) => (lines ?? []).some((l) => new RegExp(flow.trigger.pattern).test(l));
+  const mark = join(namedS('W-1'), 'archive-ready.json');
+  const due = (lines) => (lines ?? []).some((l) => l.includes('is ready to archive'));
   const lockDir = join(namedS('W-1'), 'merge-driver.lock.d');
   const passLock = join(namedS('W-1'), 'orchestrator.lock');
   const ask = (stop) => res(run(`const b = B.listBatches().find((x) => x.name === 'W-1'); const told = [];
@@ -695,11 +711,16 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   const steps = [{ step: 'check on staging', row: 'staging-write' }];
   const merged = (key, pr, more = {}) => ({ [key]: { key, state: 'done', result: { pr }, merged_at: '2026-10-30T11:00:00Z', ...more } });
   const parked = { 'W-5': { key: 'W-5', state: 'parked', park: { question: 'which copy?', since: MERGED_AT } } };
-  // What the promise check makes of the lines, logged by a tick two days before it runs.
-  const promise = (name, lines) => {
+  // What the promise check makes of the batch's mark, two days after the tick that left it.
+  const promise = (name) => {
     const state = join(T, 'promise', name);
     mkdirSync(join(state, 'batches', 'W-1'), { recursive: true });
-    writeFileSync(join(state, 'batches', 'W-1', 'supervisor.log'), `== 2026-12-08T10:00:00Z ${lines.join('\n')}\n`);
+    if (existsSync(mark)) {
+      const copy = join(state, 'batches', 'W-1', 'archive-ready.json');
+      const made = new Date('2026-12-08T10:00:00Z');
+      writeFileSync(copy, readFileSync(mark));
+      utimesSync(copy, made, made);
+    }
     return checkPromises([flow], { dirs: { state }, row: () => 'supervisor' }, Date.parse('2026-12-10T10:00:00Z'))[0].state;
   };
   for (const [name, tickets, waitsOn] of [
@@ -710,28 +731,23 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
     ['nothing', merged('W-2', 12), null],
     ['nothing but a ticket the archive moves itself', { ...merged('W-2', 12), 'W-6': { key: 'W-6', state: 'triaged' } }, null],
   ]) {
-    const says = (a) => (waitsOn ? !due(a.lines) && (a.lines ?? []).some((l) => l.includes(waitsOn)) : due(a.lines));
-    const want = waitsOn ? 'not logged as due' : 'logged as due';
+    const says = (a) => (waitsOn ? !due(a.lines) && !existsSync(mark) && (a.lines ?? []).some((l) => l.includes(waitsOn)) : due(a.lines) && existsSync(mark));
+    const want = waitsOn ? 'not logged or marked as due' : 'logged and marked as due';
     writeQ('W-1', { epic: 'W-1', base: 'feat/w-1', promotion: lastRecorded, tickets });
     mkdirSync(lockDir, { recursive: true });
     writeFileSync(join(lockDir, 'pid'), String(process.pid));
-    const logged = [];
     let w = ask("throw Object.assign(new Error('no'), { code: 'EPERM' })");
-    logged.push(...(w.lines ?? []));
     t(`DS-1529 waits on ${name}, its driver cannot be stopped: ${want}`, says(w), true);
     w = ask('');
-    logged.push(...(w.lines ?? []));
     t(`DS-1529 AC4 waits on ${name}: the driver is told to stop`, `${w.archived} ${w.stopped} ${w.told}`, `false true ${process.pid}`);
     t(`DS-1529 waits on ${name}, its driver stopped: ${want}`, says(w), true);
     w = ask('');
-    logged.push(...(w.lines ?? []));
     t(`DS-1529 waits on ${name}, its driver still exiting: ${want}`, w.told?.length === 0 && says(w), true);
     rmSync(lockDir, { recursive: true, force: true });
     writeFileSync(passLock, JSON.stringify({ pid: process.pid }));
     w = ask('');
-    logged.push(...(w.lines ?? []));
     t(`DS-1529 waits on ${name}, a pass holding it: ${want}`, (w.lines ?? []).join(' ').includes('a pass (pid') && says(w), true);
-    t(`DS-1529 waits on ${name}: the promise two days on`, promise(name.replace(/\W+/g, '-'), logged), waitsOn ? 'n/a' : 'never');
+    t(`DS-1529 waits on ${name}: the promise two days on`, promise(name.replace(/\W+/g, '-')), waitsOn ? 'n/a' : 'never');
     rmSync(dirname(namedQ('W-1')), { recursive: true, force: true });
     rmSync(namedS('W-1'), { recursive: true, force: true });
   }

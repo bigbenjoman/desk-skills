@@ -230,8 +230,13 @@ export function archiveCheck(b, { state = prState, mergedAt = prMergedAt, now = 
   // A left-behind ticket's item stays while the ticket is still in the batch.
   const leftId = (t) => `archive:${b.name}:${t.key}:left`;
   const lines = dropArchiveItems(b.state, new Set([...items.map((i) => i.item.id), ...left.map(leftId)]));
-  if (!(shut || empty) || rows.some((t) => t.state === 'running')) return { ...none, lines };
+  if (!(shut || empty) || rows.some((t) => t.state === 'running')) {
+    // An unread promotion PR says nothing either way, so the mark keeps its time.
+    if (p == null || ps != null) markReady(b.state, false, now);
+    return { ...none, lines };
+  }
   if (items.length) {
+    markReady(b.state, false, now);
     const added = existsSync(b.state) ? handItems(b.state, items, now) : [];
     if (added.length) lines.push(`archive: batch ${b.name} waits on ${added.map((x) => `${x.item.ticket} (PR #${x.pr})`).join(', ')}, handed to the digest`);
     return { ...none, lines };
@@ -271,8 +276,9 @@ export function archiveCheck(b, { state = prState, mergedAt = prMergedAt, now = 
     ...(owedDone.length ? [doneText] : []),
     ...(dbs.length ? [dbsText] : []),
   ];
-  // promises.mjs's batch-archive row reads "is ready to archive" as an archive due within its window, so
-  // a batch that still waits on something, which can take days, never logs it.
+  // promises.mjs's batch-archive row reads the mark as an archive due within its window, so a batch that
+  // still waits on something, which can take days, has none. A holder that exits by itself leaves it.
+  markReady(b.state, !waits.length, now);
   const progress = `archive: batch ${b.name} ${waits.length ? `waits on ${waits.join(' and ')}` : 'is ready to archive'}`;
   const busy = holder(b);
   // A shut batch leaves its merge driver nothing to merge, so it is stopped; a driver mid-merge finishes
@@ -371,6 +377,15 @@ function startedAt(b, q) {
 const STOPPED = 'archive-driver-stopped.json';
 function readStopped(state) {
   try { const v = JSON.parse(readFileSync(join(state, STOPPED), 'utf8')); return Number.isInteger(v?.pid) ? v : null; } catch { return null; }
+}
+
+// <state>/archive-ready.json: the batch is ready to archive, its mtime since when (promises.mjs
+// batch-archive reads it). Written once, removed when the batch is no longer ready, moved with an archive.
+const READY = 'archive-ready.json';
+function markReady(state, ready, now) {
+  const file = join(state, READY);
+  if (!ready) rmSync(file, { force: true });
+  else if (existsSync(state) && !existsSync(file)) writeFileSync(file, `${JSON.stringify({ at: now.toISOString() })}\n`);
 }
 
 // Runs queue.mjs `args` against named batch `b`. -> null, or why it failed.

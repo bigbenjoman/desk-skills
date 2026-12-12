@@ -29,7 +29,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { readRegistry } from './claude-logins.mjs';
-import { withCodexSessions } from './codex-worker.mjs';
+import { readWorkers } from './codex-worker.mjs';
 import { logFresh, workerLive } from './desk-q-audit.mjs';
 import { alive } from './dir-lock.mjs';
 import { ghMerged } from './merge-log.mjs';
@@ -157,11 +157,6 @@ export function stopForWindow(t, { live, kill, setQueue, setBaseFix }) {
     : setQueue(t.key, ['state=triaged', 'resume=maintenance', 'resume_why=stopped for the maintenance window']);
   return r.ok ? { ok: true, pid: a?.pid } : { ok: false, why: `queue write refused: ${r.why}` };
 }
-
-// The live sessions the window's own step stops: the session registry's, and each Codex worker's from
-// the process table, which is in no Claude registry (codex-worker.mjs withCodexSessions). `read` is the
-// registry read, `rows` the process table.
-export const windowLive = ({ read = readRegistry, rows } = {}) => withCodexSessions(read(), rows).live;
 
 // ---- the steps' commands -----------------------------------------------------------------------
 const run = (cmd, args, opts = {}) => {
@@ -1042,7 +1037,7 @@ if (isMain) {
   const running = runningWorkers(q);
   let live;
   const stop = (t) => {
-    if (live === undefined) live = windowLive();
+    if (live === undefined) live = readWorkers().live;
     return stopForWindow(t, {
       live,
       kill: (pid) => spawnSync('kill', [String(pid)]),
