@@ -699,6 +699,15 @@ t('DS-1589 AC2 a session that read tests/test_env_secrets.mjs raises no ask',
     scan('Edit', edit, `1→export const KEY = '${FIXTURE}';`, { top: { oldString: edit.old_string, newString: edit.new_string, originalFile: grepped } }), true);
   t('DS-1191 a key only an earlier pushed commit holds, printed by git log -p, is committed; with no checkout at all to look in it is not',
     [bash('git log -p', `-const KEY = '${OLD}';`), bash('git log -p', `-const KEY = '${OLD}';`, { repo: null, root: null })], [true, false]);
+  const GONE_BINARY = fake('b5N6m7', 'Q8w9E1', 'r2T3y4'), KEPT_BINARY = fake('c6V7b8', 'N9m1L2', 'k3J4h5');
+  commit(main, 'gone.bin', `\0\n${GONE_BINARY}\n`);
+  commit(main, 'gone.bin', '\0\n');
+  commit(main, 'kept.bin', `\0\n${KEPT_BINARY}\n`);
+  git(main, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  git(wt, 'reset', '-q', '--soft', 'origin/main');
+  t('the history search never diffs a binary file as text, which takes git tens of GB; a key in one at the last commit is still committed',
+    [bash('strings gone.bin', GONE_BINARY), bash('strings kept.bin', KEPT_BINARY)], [false, true]);
+  git(wt, 'reset', '-q', '--soft', 'HEAD~3');
   t('DS-1191 a committed key printed once the worktree is gone is found in the pushed commits', bash('grep -rn KEY .', grepped, { root: join(state, 'gone') }), true);
   t('DS-1191 a key in no commit is an exposure, beside a committed one or not, whatever printed it',
     [bash('printenv', `KEY=${LEAK}`), bash('grep -rn KEY . | head', `${grepped}\n.env:1:KEY=${LEAK}`), bash('cat k.pem | head', pem(otherBody))], [false, false, false]);
