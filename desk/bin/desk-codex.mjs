@@ -76,11 +76,11 @@ import { reviewWaitQuestion } from './review-wait.mjs';
 import { cdAndPrompt, claudeReviewCall, diffFiles, finderRun, readOnlyCall, reportCall } from './codex-exec.mjs';
 import { modelRefusal, readCatalog, reviewFaults, unreadableLine } from './codex-catalog.mjs';
 import { codexHome, recordReviewCall } from './codex-usage.mjs';
+import { CODEX_PROBE_PROMPT as PROBE_PROMPT } from './prompt-openings.mjs';
 
 // The model a Claude login reviews at; its effort is the role's from config §3b Codex review.
 const CLAUDE_REVIEW_MODEL = 'opus';
 
-const PROBE_PROMPT = 'Reply with exactly: CODEX_OK';
 const EXIT_FAULT = 78;
 const PROBE_FRESH_MS = 60 * 60 * 1000;
 const say = (m) => process.stderr.write(`desk-codex: ${m}\n`);

@@ -215,6 +215,7 @@ t('DS-1451 AC4 it says the login\'s weekly allowance after the call', /desk-code
 let call = lastCall();
 t('DS-1451 AC2 AC4 the call is logged with its role, checkout, the model named and the model that ran, and the allowance',
   [call.role, call.want, call.ran, call.mismatch, call.answered, call.allowance.used, call.allowance.why], ['finder', 'm-find', 'm-find', false, true, 42, null]);
+t('DS-1627 AC9 and with the folder it ran in, its session log and that no worker made it', [call.cwd, /^rollout-.*\.jsonl$/.test(call.log), call.worker], [T, true, false]);
 r = codex(['refuter', '--cd', T, 'Refute: a.ts:1']);
 t('DS-1451 AC2 the refuter runs on its own model, and that is the one logged', [r.status, pair('-m'), lastCall().role, lastCall().ran], [0, 'm-ref', 'refuter', 'm-ref']);
 writeFileSync(join(T, 'ranmodel'), 'gpt-other');

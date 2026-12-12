@@ -104,20 +104,26 @@ export const isSubagentFile = (file) => basename(dirname(file)) === 'subagents';
 
 export const round6 = (n) => Math.round(n * 1e6) / 1e6;
 
+// Keeps request `r` (requestOf's) in the map `byId` as { r, ...beside }, once by its id. Claude Code logs a
+// request once per content block, each line with the same usage but the output so far, so a repeat only
+// raises the kept one's output (as worker-cost.mjs stageUsage does).
+export function keepRequest(byId, r, beside = {}) {
+  const k = r.id ?? `line-${byId.size}`;
+  const had = byId.get(k);
+  if (had) had.r.output = Math.max(had.r.output, r.output); else byId.set(k, { r, ...beside });
+}
+
 // The requests among transcript lines `events`, each once by its id with its largest output, summed:
 // tokens by kind and dollars, null dollars where a request's model has no price.
 export function sumRequests(events) {
   const byId = new Map();
   for (const d of events) {
     const r = requestOf(d);
-    if (!r) continue;
-    const k = r.id ?? `line-${byId.size}`;
-    const had = byId.get(k);
-    if (had) had.output = Math.max(had.output, r.output); else byId.set(k, { ...r });
+    if (r) keepRequest(byId, r);
   }
   const t = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
   let usd = 0, priced = true;
-  for (const r of byId.values()) {
+  for (const { r } of byId.values()) {
     addRequestTokens(t, r);
     const u = requestUsd(r);
     if (u) usd += u.total; else priced = false;
@@ -137,8 +143,6 @@ const emptyRow = () => ({ sessions: new Set(), requests: 0, uncached: 0, w1h: 0,
 
 // windows: [{ name, from, to }] in epoch ms, `to` exclusive. -> { windows: [{ name, from, to, rows: { <caller>: row } }],
 // skipped, other } where `skipped` counts lines that are not JSON and `other` the sessions no caller claimed.
-// Claude Code logs a request once per content block, each line with the same usage but the output
-// so far, so a repeated request keeps its largest output (as worker-cost.mjs stageUsage does).
 export function cacheReport({ dirs = projectsDirs(), windows, worktrees = worktreeDirs() }) {
   const out = windows.map((w) => ({ ...w, rows: Object.fromEntries(CALLERS.map((c) => [c, emptyRow()])) }));
   const earliest = Math.min(...windows.map((w) => w.from));
@@ -156,11 +160,7 @@ export function cacheReport({ dirs = projectsDirs(), windows, worktrees = worktr
     const caller = transcriptCaller(lines, worktrees);
     for (const d of lines) {
       const r = requestOf(d);
-      if (!r || !Number.isFinite(r.at)) continue;
-      const key = r.id ?? `line-${requests.size}`;
-      const had = requests.get(key);
-      if (had) had.r.output = Math.max(had.r.output, r.output);
-      else requests.set(key, { r, who: r.sidechain ? 'subagent' : caller, file });
+      if (r && Number.isFinite(r.at)) keepRequest(requests, r, { who: r.sidechain ? 'subagent' : caller, file });
     }
   }
   const otherSessions = new Set();

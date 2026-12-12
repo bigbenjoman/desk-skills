@@ -6,13 +6,20 @@
 //   triage         <state>/triage/<KEY>.log (every pass's stream) and <KEY>.calls (how many it made), which
 //                  the ticket's next triage overwrites; counts only
 //   usage probe    <usage dir>/probe[.<login>].log, the login's latest probe alone; counts only
-// No other caller records its calls' cost. Nothing here reads a transcript, so the two stay independent.
+// A batch's records move with its state folder when it is archived, and are still found there. No other
+// caller records its calls' cost. Nothing here reads a transcript, so the two stay independent.
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { callsLeft } from './batch-state.mjs';
+import { archivedStates } from './batches.mjs';
 import { loginOf } from './claude-logins.mjs';
-import { readDeciderLog } from './decider.mjs';
+import { readDeciderLog, runTime } from './decider.mjs';
+import { BATCHES_DIR } from './desk-env.mjs';
+import { DECIDER_STATE, FOLLOW_STATE } from './prompt-openings.mjs';
 import { loginProbeLog } from './usage-probe.mjs';
+import { lastResult } from './worker-cost.mjs';
+
+const TRIAGE_WRITES = JSON.parse(readFileSync(new URL('./triage-openings.json', import.meta.url), 'utf8')).writes;
 
 // Each caller's check: whether its records hold dollars, and whether it keeps only the latest record
 // per key (a ticket, a login, a Sentry issue).
@@ -24,38 +31,38 @@ export const RECORDED = {
   'usage probe': { usd: false, latest: true },
 };
 
-const canon = (p) => { try { return realpathSync(p); } catch { return p; } };
+export const canon = (p) => { try { return realpathSync(p); } catch { return p; } };
 const read = (p) => { try { return readFileSync(p, 'utf8'); } catch { return ''; } };
 const mtime = (p) => { try { return statSync(p).mtimeMs; } catch { return NaN; } };
 const names = (dir) => { try { return readdirSync(dir); } catch { return []; } };
 
-// Where a transcript's session was recorded: `key` names the record of a caller that keeps one per key,
-// `dir` the folder it is in. Read from its prompt (the state folder and ticket each prompt names), its
-// working folder (an investigator's `<issue id>.tree`) or its login (`projects`, where its transcript
-// is). -> { key, dir }, each null where the session does not say.
+// The text of `prompt` after `phrase`, up to `end`, or null where it has no such phrase.
+const after = (prompt, phrase, end) => { const i = prompt.indexOf(phrase); return i < 0 ? null : prompt.slice(i + phrase.length).split(end, 1)[0]; };
+// The folders the state folder `state` a session was given is now: itself, and each archive of its batch.
+const heldIn = (state) => [state, ...(basename(dirname(state)) === BATCHES_DIR ? archivedStates(dirname(dirname(state)), basename(state)) : [])].filter(existsSync);
+
+// Where a transcript's session was recorded: the folder its caller's records are in, or for a caller that
+// keeps one record per key that key (`latest` in readRecords), in each place its state folder now is. Read
+// from its prompt (the state folder and ticket each prompt names), its working folder (an investigator's
+// `<issue id>.tree`) or its login (`projects`, where its transcript is). -> [path], none where its state
+// folder is gone, or null where the session does not say.
 export function recordOf({ caller, prompt, cwd, projects }) {
-  const none = { key: null, dir: null };
-  const at = (dir, name) => ({ key: join(canon(dir), name), dir });
-  if (caller === 'usage probe') return { key: canon(projects), dir: null };
-  if (caller === 'investigator') return cwd.endsWith('.tree') ? at(dirname(cwd), basename(cwd, '.tree')) : none;
-  if (caller === 'triage') {
-    const m = /Write ONLY this JSON to (.+\/triage)\/([^/\n]+?)(?:\.challenge)?\.json\b/.exec(prompt);
-    return m ? at(m[1], m[2]) : none;
-  }
-  const state = caller === 'decider' ? /files in the batch state directory \(([^)\n]+)\)/.exec(prompt)?.[1]
-    : caller === 'follow-steps' ? /desk's state and logs under ([^,\n]+)/.exec(prompt)?.[1] : null;
-  return state ? { key: null, dir: join(state, caller === 'decider' ? 'decider' : 'follow') } : none;
+  const under = (state, ...path) => (state ? heldIn(state).map((d) => join(canon(d), ...path)) : null);
+  // <state>/<kind>/<name>
+  const named = (path) => (path ? under(dirname(dirname(path)), basename(dirname(path)), basename(path)) : null);
+  if (caller === 'usage probe') return [canon(projects)];
+  if (caller === 'investigator') return cwd.endsWith('.tree') ? named(cwd.replace(/\.tree$/, '')) : null;
+  if (caller === 'triage') return named(after(prompt, TRIAGE_WRITES, /(?:\.challenge)?\.json\b/));
+  if (caller === 'decider') return under(after(prompt, `${DECIDER_STATE} (`, /[)\n]/), 'decider');
+  if (caller === 'follow-steps') return under(after(prompt, FOLLOW_STATE, /[,\n]/), 'follow');
+  return null;
 }
 
-// The last result event in a call's `--output-format json` output: { session, usd }, each null where the
-// call left none (it was stopped, or is still running).
+// What a call's `--output-format json` output says of it: { session, usd }, each null where it left no
+// result (it was stopped, or is still running).
 function resultIn(text) {
-  for (const l of text.split('\n').reverse()) {
-    let d = null;
-    try { d = JSON.parse(l); } catch { continue; }
-    if (d?.type === 'result') return { session: d.session_id ?? null, usd: Number.isFinite(d.total_cost_usd) ? d.total_cost_usd : null };
-  }
-  return { session: null, usd: null };
+  const d = lastResult(text);
+  return { session: d?.session_id ?? null, usd: Number.isFinite(d?.total_cost_usd) ? d.total_cost_usd : null };
 }
 
 // The sessions a stream-json log starts, and when it began: its first timestamped line, else when the
@@ -71,25 +78,27 @@ function streamIn(path) {
   return { ids, at: Number.isFinite(at) ? at : mtime(path) };
 }
 
-const DECIDER_FILE = /^(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)-(\d\d)-(\d{3})Z$/;
-const deciderAt = (id) => { const m = DECIDER_FILE.exec(id); return m ? Date.parse(`${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z`) : NaN; };
 const followAt = (id) => Number(/-(\d{12,})$/.exec(id)?.[1] ?? NaN);
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 // Every caller's records from `from` (ms) on, across the state folders `states`, and each login's probe
 // log for the transcript folders `projects`.
-//   -> { <caller>: { calls: [{ session, at, usd }], oldest, latest: Map(key -> { ids, at }) } }
+//   -> { <caller>: { calls: [{ session, at, usd }], ids, oldest, latest: Map(key -> { ids, at }) } }
 // `calls` is one entry per call recorded, `session` null where the record names none and `usd` null
-// where it has no cost. `oldest` is when the caller's earliest record still kept was made, in or out of
-// the window, and `latest` the session ids and start of each key's one kept record.
+// where it has no cost, and `ids` the sessions they name. `oldest` is when the caller's earliest record
+// still kept was made, in or out of the window, and `latest` each key's one kept record: the session ids
+// in it, and when it began or, for one whose output holds no time, was last written.
 export function readRecords({ states, projects, usage, from }) {
-  const out = Object.fromEntries(Object.keys(RECORDED).map((c) => [c, { calls: [], oldest: Infinity, latest: new Map() }]));
+  const out = Object.fromEntries(Object.keys(RECORDED).map((c) => [c, { calls: [], ids: new Set(), oldest: Infinity, latest: new Map() }]));
   // A session that began just before the window is dated by its transcript, so its record is read too.
   const since = from - DAY_MS;
   const keep = (caller, at, call) => {
     if (!Number.isFinite(at)) return;
     out[caller].oldest = Math.min(out[caller].oldest, at);
-    if (at >= since) out[caller].calls.push({ at, ...call() });
+    if (at < since) return;
+    const c = { at, ...call() };
+    out[caller].calls.push(c);
+    if (c.session) out[caller].ids.add(c.session);
   };
   const stream = (caller, key, path, calls = null) => {
     const s = streamIn(path);
@@ -102,11 +111,11 @@ export function readRecords({ states, projects, usage, from }) {
   for (const state of states) {
     const files = (kind, at) => names(join(state, kind)).filter((n) => n.endsWith('.json')).map((n) => basename(n, '.json'))
       .filter((id) => Number.isFinite(at(id)));
-    const deciders = files('decider', deciderAt);
-    for (const id of deciders) keep('decider', deciderAt(id), () => resultIn(read(join(state, 'decider', `${id}.json`))));
+    const deciders = files('decider', runTime);
+    for (const id of deciders) keep('decider', runTime(id),() => resultIn(read(join(state, 'decider', `${id}.json`))));
     // A session row stands in for a result file since removed.
     for (const r of readDeciderLog(state)) {
-      if (r.kind === 'session' && !deciders.includes(r.id)) keep('decider', deciderAt(r.id), () => ({ session: null, usd: Number.isFinite(r.cost) ? r.cost : null }));
+      if (r.kind === 'session' && !deciders.includes(r.id)) keep('decider', runTime(r.id),() => ({ session: null, usd: Number.isFinite(r.cost) ? r.cost : null }));
     }
     for (const id of files('follow', followAt)) keep('follow-steps', followAt(id), () => resultIn(read(join(state, 'follow', `${id}.json`))));
 
@@ -137,16 +146,20 @@ export function readRecords({ states, projects, usage, from }) {
   return out;
 }
 
-// Why the record of `session` ({ id, at, key, dir }) is no longer there to count, or null where it is, or
-// where nothing says it went: its folder or its key's record was removed, its key's record is a later
-// call's, or it is older than every record its caller still has. A kept record that names no session (a
-// call stopped before its result) may be this one's, so it is compared, not called overwritten.
-export function lostRecord(caller, session, recs) {
-  const { latest, oldest } = recs[caller];
-  if (session.dir && !existsSync(session.dir)) return 'removed';
-  if (!RECORDED[caller].latest) return session.at < oldest ? 'removed' : null;
-  if (!session.key) return null;
-  const kept = latest.get(session.key);
-  if (!kept) return 'removed';
-  return kept.ids.size && !kept.ids.has(session.id) && kept.at > session.at ? 'overwritten' : null;
+// How long after its session's last line a call's own record may still be written.
+const WRITE_LAG_MS = 60 * 1000;
+
+// Why the record of `session` ({ id, at, end, records }, `records` recordOf's) is no longer there to count,
+// or null where it is, or where nothing says it went: its folder or its key's record was removed, its
+// key's record is a later call's, or it is older than every record its caller still has. A kept record
+// that names no session (its call stopped before it gave one) is a later call's where it was written
+// after this session ended, and else may be this one's, so it is compared.
+export function lostRecord(caller, { id, at, end, records }, recs) {
+  const { ids, latest, oldest } = recs[caller];
+  if (ids.has(id)) return null;
+  if (records && !records.some((p) => RECORDED[caller].latest ? latest.has(p) : existsSync(p))) return 'removed';
+  if (!RECORDED[caller].latest) return at < oldest ? 'removed' : null;
+  if (!records) return null;
+  return records.map((p) => latest.get(p)).filter(Boolean)
+    .every((kept) => (kept.ids.size ? kept.at > at : kept.at > end + WRITE_LAG_MS)) ? 'overwritten' : null;
 }

@@ -9,7 +9,7 @@
 // access or refresh token.
 import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import * as zlib from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 import { repoSlug, stateDir, subscriptionsPath } from './desk-env.mjs';
@@ -181,16 +181,21 @@ export const codexHome = (env = process.env) => env.CODEX_HOME || join(homedir()
 
 // What one review call on the Codex folder `dir` ran at, and that folder's weekly allowance after it:
 // the model and effort named by the session log of the call's checkout `wt` written since `since` (ms)
-// (codexRanAt), with `why` where no log names them.   -> { ran: { model, effort, why }, allowance }
+// (codexRanAt), with `why` where no log names them, and that log's name.
+//   -> { ran: { model, effort, why }, log: rolloutName | null, allowance }
 export function reviewCallEvidence({ dir, wt, since, now = Date.now() }) {
   let ran = { model: null, effort: null, why: 'no Codex session log names the call\'s checkout' };
-  try { const log = sessionLog(dir, wt, since); if (log) ran = codexRanAt(readFileSync(log, 'utf8')); } catch { /* no session evidence */ }
-  return { ran, allowance: weeklyAllowance(dir, now) };
+  let log = null;
+  try { const path = sessionLog(dir, wt, since); if (path) { log = rolloutName(path); ran = codexRanAt(readFileSync(path, 'utf8')); } } catch { /* no session evidence */ }
+  return { ran, log, allowance: weeklyAllowance(dir, now) };
 }
+// A session log's name, the same once Codex has compressed it.
+export const rolloutName = (path) => basename(path).replace(/\.zst$/, '');
 
 // The review calls' log: one JSON line per Codex review call, in the repo's state directory, with the
-// role, the checkout and its head, the login, the model configured and the one that ran, and the weekly
-// allowance reading after it. It stays on this computer: no allowance figure goes into a PR.
+// role, the checkout and its head, the login, the folder it ran in (`cwd`), its session log's name
+// (`log`), whether a worker's session made it (`worker`), the model configured and the one that ran, and
+// the weekly allowance reading after it. It stays on this computer: no allowance figure goes into a PR.
 export const reviewCallsPath = (state) => join(state, 'codex-review-calls.jsonl');
 export function logReviewCall(state, rec) {
   try { mkdirSync(state, { recursive: true }); appendFileSync(reviewCallsPath(state), `${JSON.stringify(rec)}\n`); return true; } catch { return false; }
@@ -201,7 +206,7 @@ export function logReviewCall(state, rec) {
 // `fields` (role, checkout, login, subscription, want, want_effort). An answered call whose log names a
 // model other than `fields.want` is a mismatch.   -> { ran, mismatch }
 export function recordReviewCall({ dir, wt, since, answered, say, fields }) {
-  const { ran, allowance } = reviewCallEvidence({ dir, wt, since });
+  const { ran, log, allowance } = reviewCallEvidence({ dir, wt, since });
   const mismatch = !!(answered && fields.want && ran.model != null && ran.model !== fields.want);
   say(ran.model ? `ran ${ran.model}${ran.effort ? ` at ${ran.effort}` : ''}` : `ran a model codex did not report (${ran.why})`);
   say(`allowance ${allowanceWords(allowance)}`);
@@ -210,7 +215,7 @@ export function recordReviewCall({ dir, wt, since, answered, say, fields }) {
   try { slug = repoSlug(); } catch { /* no repo: logged without one */ }
   const git = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: wt, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
   if (state) logReviewCall(state, { at: new Date().toISOString(), slug, ...fields, head: git.status === 0 ? git.stdout.trim() : null, dir,
-    ran: ran.model, ran_effort: ran.effort, answered, mismatch, allowance });
+    cwd: wt, log, worker: process.env.DESK_AUTOPILOT_WORKER === '1', ran: ran.model, ran_effort: ran.effort, answered, mismatch, allowance });
   return { ran, mismatch };
 }
 
