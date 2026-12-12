@@ -580,10 +580,10 @@ let tickHeld = null;
 // installed interval on, so a long --interval never reads as a supervisor gone quiet between ticks. A
 // tick that crashes in the batch records nothing. A batch an archive moved away, or with no queue, gets none.
 const tickEveryMs = () => (Number(installedInterval(E.repoSlug())) || DEFAULT_INTERVAL) * 1000;
-const ticked = (b, held = null) => {
+const ticked = (b, held = null, step = {}) => {
   if (!existsSync(b.queue) || !existsSync(b.state)) return;
   const now = Date.now();
-  noteTick(b.state, held, now, now + tickEveryMs());
+  noteTick(b.state, held, now, now + tickEveryMs(), step);
 };
 
 // Points this process, and every child it starts, at batch `name` (null for the standing batch).
@@ -717,12 +717,15 @@ function interval() {
 // -> 'skipped' when another run held its lock. A batch that fails never stops the round.
 function passBatch(b, standing, { named = null, intake = [] } = {}) {
   if (!named) enterBatch(b.name);
+  const wanted = driverWanted;
+  driverWanted = false;
   try {
     if (!named && b.name && archived(b, standing)) { ticked(b); return null; }
     if (b.name && planAnswered(b, standing)) return null;
     tickHeld = null;
+    const began = Date.now();
     const did = batchInterval(intake);
-    ticked(b, tickHeld);
+    ticked(b, tickHeld, { began, driver: driverWanted });
     return did;
   } catch (e) {
     try {
@@ -730,7 +733,7 @@ function passBatch(b, standing, { named = null, intake = [] } = {}) {
       logTo(b.state)([`== ${stamp()} batch ${b.name ?? 'standing'}: the tick failed and the next tries again; any other batch still runs: ${describeCrash(e)}`]);
     } catch { /* nowhere to say it */ }
     return null;
-  }
+  } finally { driverWanted ||= wanted; }
 }
 // Watches or starts the repo's merge driver once a round's passes are done.
 function startDriver(batches) {
@@ -761,12 +764,16 @@ function intervalRound(named) {
   graduationDaily(batches[0].state);
   prStatusTick(batches);
   batches.forEach((b, i) => {
-    // A waiting tick passed it since this round started (sideRound), so its exits are already seen.
+    // A waiting tick's pass that began after this round did (sideRound) saw every exit this round answers,
+    // so the batch is not passed again. The standing batch always is: its pass reports the intake lines.
     const t = i ? lastTick(b.state) : null;
-    if (t && !t.held && t.at > start) return;
+    if (t && !t.held && t.began > start) return;
     if (passBatch(b, batches[0].state, { named, intake: i === 0 ? intake : [] }) === 'skipped') ran = false;
   });
   if (!named) enterBatch(null);
+  // A waiting tick's pass may leave tickets to merge while this round holds the lock the driver's start
+  // needs, so the round starts it for them.
+  if (batches.some((b) => { const t = lastTick(b.state); return t?.driver && t.began > start; })) driverWanted = true;
   if (!named && lightWaiting(batches[0].state)) driverWanted = true;
   startDriver(batches);
   // After the passes, which leave the evidence it reads: before them, the first round after the computer

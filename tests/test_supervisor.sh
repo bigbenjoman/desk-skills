@@ -1073,10 +1073,23 @@ check "and the batch it passed reads as ticked, its lock and the waiting tick's 
 late "$XS"; sleep 30 & SIDE=$!; printf '{"pid":%s,"since":"x"}\n' "$SIDE" > "$SS/supervisor.side.lock"; waiting
 check "one waiting tick at a time passes overdue batches" '[ ! -s "$T/pass.batches" ]'
 kill "$SIDE" 2>/dev/null; wait "$SIDE" 2>/dev/null; rm -f "$SS/supervisor.side.lock" "$SS/supervisor.tick.lock"
-# A batch a waiting tick passed since the round started is not passed again in it.
-printf '{"at":"2099-01-01T00:00:00.000Z","held":null}\n' > "$XS/supervisor.ticked"; : > "$T/pass.batches"
+# A batch a waiting tick began passing after the round started is not passed again in it. One whose pass
+# began before is, though it ended after: a worker may have exited behind that pass's read of it.
+printf '{"at":"2099-01-01T00:00:00.000Z","began":"2099-01-01T00:00:00.000Z","held":null}\n' > "$XS/supervisor.ticked"; : > "$T/pass.batches"
 out=$(mtick)
-check "a round skips a batch passed since it started" '[ "$(cat "$T/pass.batches")" = "- main" ]'
+check "a round skips a batch whose pass began after the round did" '[ "$(cat "$T/pass.batches")" = "- main" ]'
+printf '{"at":"2099-01-01T00:00:00.000Z","began":"2020-01-01T00:00:00.000Z","held":null}\n' > "$XS/supervisor.ticked"; : > "$T/pass.batches"
+out=$(mtick)
+check "a round passes a batch whose pass began before the round, though it ended since" '[ "$(tail -1 "$T/pass.batches")" = "X-1 feat/x" ]'
+# The waiting tick cannot start the merge driver while the round holds the standing batch's lock, so the
+# round starts it where that tick's pass left tickets to merge. The standing batch has nothing to merge.
+passed(){ printf '{"at":"2099-01-01T00:00:00.000Z","began":"2099-01-01T00:00:00.000Z",%s"held":null}\n' "$1" > "$XS/supervisor.ticked"; }
+bq "$SQ" s1 true '{"A":{"key":"A","state":"done"}}'
+passed ""; : > "$T/driver.batches"; out=$(mtick); sleep 1
+check "a round that skips a batch with nothing to merge starts no merge driver for it" '[ ! -s "$T/driver.batches" ]'
+passed '"driver":true,'; out=$(mtick); waitlines "$T/driver.batches" 1
+check "a round that skips a batch whose pass left tickets to merge starts the driver" '[ "$(cat "$T/driver.batches")" = "- --all-batches --log" ]'
+bq "$SQ" s1 true "$RUNNING"
 rm -f "$XS/supervisor.ticked" "$SS/supervisor.wake" "$SS/supervisor.counted" "$XS/supervisor.counted" "$T/exit.kept"
 
 # ---- DS-311: a feature batch whose promotion PR is merged or closed is archived -------------------
