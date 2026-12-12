@@ -187,6 +187,10 @@ const savedDeskHome = process.env.DESK_HOME;
 process.env.DESK_HOME = join(T, 'desk-home');
 t('the installed copy is hashed: desk/ under DESK_HOME', installedPath('desk/bin/x.mjs'), join(T, 'desk-home', 'bin', 'x.mjs'));
 t('the installed copy is hashed: hooks/ under ~/.claude', installedPath('hooks/h.py'), join(HOME, '.claude', 'hooks', 'h.py'));
+const savedSkillsDir = process.env.DESK_SKILLS_DIR;
+process.env.DESK_SKILLS_DIR = join(T, 'skills-dir');
+t('DS-1599 the installed copy is hashed: skills/ under the skills folder', installedPath('skills/desk-x/references/r.md'), join(T, 'skills-dir', 'desk-x', 'references', 'r.md'));
+if (savedSkillsDir === undefined) delete process.env.DESK_SKILLS_DIR; else process.env.DESK_SKILLS_DIR = savedSkillsDir;
 if (savedDeskHome === undefined) delete process.env.DESK_HOME; else process.env.DESK_HOME = savedDeskHome;
 
 const ghCalls = [];

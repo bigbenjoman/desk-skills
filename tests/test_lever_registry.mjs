@@ -6,7 +6,7 @@ import { scratch } from './scratch.mjs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ENTRIES, REGISTRY, GUARDRAILS, DECISION_RULE, LeverRegistryError, loadRegistry, lever, trialable, preconditions, LOCAL_SHARE_ONLY, REASON_CODES, isValued, codeFingerprint, partOf, leverFingerprints, evaluatedIn, leverEvaluated, heldValues, evalsFile, armOn, armOff, startScoped, repoValuesOf } from '../desk/bin/lever-registry.mjs';
-import { LEVERS, MODEL_BASELINE, parseLevers, parseWorkerModels } from '../desk/bin/desk-env.mjs';
+import { LEVERS, MODEL_BASELINE, leverRow, parseLevers, parseWorkerModels } from '../desk/bin/desk-env.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -16,7 +16,7 @@ const without = (name, drop) => ({ ...ENTRIES, [name]: drop({ ...ENTRIES[name], 
 // AC1: all seven, in their layers, and the same names desk-env levers parses.
 const byLayer = (layer) => Object.values(REGISTRY).filter((l) => l.layer === layer).map((l) => l.name).sort().join(' ');
 t('AC1 low-risk layer', byLayer('low-risk'), 'failure-class handoff-threshold ledger ledger-record liveness-lock-aware memory preflight progress-budget question-handling start-text wrappers');
-t('AC1 quality-risk layer', byLayer('quality-risk'), 'codex effort finder-model rereview-seats review-reuse text-model worker-model');
+t('AC1 quality-risk layer', byLayer('quality-risk'), 'codex command-chaining effort finder-model rereview-seats review-reuse text-model worker-model');
 const rs = REGISTRY['rereview-seats'];
 t('DS-1438 AC1 rereview-seats is a quality-risk lever of three values on trial, config the baseline', `${rs.layer} ${isValued(rs)} ${rs.values.join(',')} ${rs.baseline} ${rs.trialled}`, 'quality-risk true config,narrow,narrow+small config true');
 t('DS-1438 AC1 it trips on a post-merge revert, an audit P0, and its own step failing', rs.trips.map((x) => x.step ? `${x.id}:${x.step}` : x.id).join(' '), 'post-merge-revert own-step-error:desk-env seats audit-p0');
@@ -39,6 +39,14 @@ t('DS-1437 AC1 start-text is a low-risk lever on trial, valued config and diet, 
 t('DS-1437 AC1 it is weighed on desk text bytes loaded per start, with a set minimum', `${st.mechanism.metric} | ${st.mechanism.direction} | ${st.mechanism.minimum_set} ${st.mechanism.minimum > 0}`, 'desk text bytes loaded per start | down | true true');
 t('DS-1437 AC1 its trip is the post-merge revert', st.trips.map((x) => x.id).join(' '), 'post-merge-revert');
 t('DS-1437 AC1 its code is the start-text part of spawn-worker.sh', st.code.map((c) => `${c.path}:${c.part}`).join(' '), 'desk/bin/spawn-worker.sh:start text');
+// DS-1599 AC3: the command-chaining lever.
+const cc = REGISTRY['command-chaining'];
+t('DS-1599 AC3 command-chaining is an on/off quality-risk lever on trial', `${cc.layer} ${isValued(cc)} ${cc.trialled}`, 'quality-risk false true');
+t('DS-1599 AC3 it is off unless a repo\'s row names it', `${leverRow(['none']).on.includes('command-chaining')} ${leverRow(['auto']).on.includes('command-chaining')} ${leverRow(['command-chaining']).on.includes('command-chaining')}`, 'false false true');
+t('DS-1599 it is weighed on dollars per ticket, the minimum unset', `${cc.mechanism.metric} ${cc.mechanism.minimum}`, 'dollars per ticket null');
+t('DS-1599 trips: post-merge revert and a blind-audit P0', cc.trips.map((x) => x.id).join(' '), 'post-merge-revert audit-p0');
+t('DS-1599 its code is spawn-worker\'s part and the section\'s own file', cc.code.map((c) => (c.part ? `${c.path}:${c.part}` : c.path)).join(' '), 'desk/bin/spawn-worker.sh:command chaining skills/desk-autopilot/references/worker-contract-chaining.md');
+t('DS-1599 it needs local workers', `${preconditions('command-chaining', { 'worker-location': 'local' }).eligible} ${preconditions('command-chaining', { 'worker-location': 'cloud' }).eligible}`, 'true false');
 t('AC1 the loaded registry is frozen', Object.isFrozen(REGISTRY) && Object.isFrozen(REGISTRY.preflight) && Object.isFrozen(REGISTRY.preflight.code), true);
 
 // AC2: a name in a repo's levers row that the registry does not declare is refused, by name.
@@ -157,7 +165,7 @@ t('AC5 decision rule', `${DECISION_RULE.probability} ${DECISION_RULE.cost_ratio_
 
 // The rest of each entry: trips and ramps.
 t('every lever reverts on a post-merge revert', Object.values(REGISTRY).every((l) => l.trips.some((x) => x.id === 'post-merge-revert')), true);
-t('every lever with a step of its own reverts on it failing', Object.values(REGISTRY).filter((l) => !['worker-model', 'text-model', 'start-text'].includes(l.name)).every((l) => l.trips.some((x) => x.id === 'own-step-error' && x.step)), true);
+t('every lever with a step of its own reverts on it failing', Object.values(REGISTRY).filter((l) => !['worker-model', 'text-model', 'start-text', 'command-chaining'].includes(l.name)).every((l) => l.trips.some((x) => x.id === 'own-step-error' && x.step)), true);
 t('preflight trips on a skipped preflight failing', lever('preflight').trips.some((x) => x.id === 'skipped-preflight-failure'), true);
 t('failure-class trips after 48 hours waiting', lever('failure-class').trips.find((x) => x.id === 'stale-wait')?.hours, 48);
 t('low-risk ramp: a factorial at one half', `${lever('memory').ramp.on_share} ${lever('memory').ramp.exclusive}`, '0.5 false');
@@ -247,8 +255,8 @@ t('DS-1065 AC2 even beside a whole file that reads', `${mixed.fp} ${mixed.missin
 const asBefore = createHash('sha256').update(`b.mjs\0${6}\0`).update('whole\n').digest('hex').slice(0, 16);
 t('DS-1065 a whole file hashes as it always has, so a lever with no part keeps its fingerprint', fpOf({ 'b.mjs': 'whole\n' }, [{ path: 'b.mjs' }]).fp, asBefore);
 t('DS-1065 AC3 every declared part has its markers in its file', Object.values(REGISTRY).flatMap((l) => l.code).filter((c) => c.part && partOf(readFileSync(join(ROOT, c.path), 'utf8'), c.part) == null).map((c) => `${c.path} (${c.part})`).join(', '), '');
-t('DS-1065 AC3 the parts declared: the preflight block, start text, effort, model finder, startModel, wrappers, review reuse and seats', Object.values(REGISTRY).flatMap((l) => l.code).filter((c) => c.part).map((c) => `${c.path}:${c.part}`).sort().join(' '),
-  ['desk/bin/spawn-worker.sh:preflight block', 'desk/bin/spawn-worker.sh:start text', 'desk/bin/worker-settings.mjs:wrappers', 'desk/bin/undraft.mjs:review reuse', 'desk/bin/review-threads.mjs:review reuse', 'desk/bin/desk-env.mjs:effort', 'desk/bin/desk-env-cli.mjs:effort', 'desk/bin/desk-env.mjs:model finder', 'desk/bin/desk-env-cli.mjs:model finder', 'desk/bin/pass.mjs:startModel', 'desk/bin/pass.mjs:textModel','desk/bin/desk-env-cli.mjs:seats'].sort().join(' '));
+t('DS-1065 AC3 the parts declared: the preflight block, start text, command chaining, effort, model finder, startModel, wrappers, review reuse and seats', Object.values(REGISTRY).flatMap((l) => l.code).filter((c) => c.part).map((c) => `${c.path}:${c.part}`).sort().join(' '),
+  ['desk/bin/spawn-worker.sh:preflight block', 'desk/bin/spawn-worker.sh:start text', 'desk/bin/spawn-worker.sh:command chaining', 'desk/bin/worker-settings.mjs:wrappers', 'desk/bin/undraft.mjs:review reuse', 'desk/bin/review-threads.mjs:review reuse', 'desk/bin/desk-env.mjs:effort', 'desk/bin/desk-env-cli.mjs:effort', 'desk/bin/desk-env.mjs:model finder', 'desk/bin/desk-env-cli.mjs:model finder', 'desk/bin/pass.mjs:startModel', 'desk/bin/pass.mjs:textModel','desk/bin/desk-env-cli.mjs:seats'].sort().join(' '));
 const inTree = (p) => join(ROOT, p);
 t('DS-1065 AC3 every lever has a fingerprint of the code in this tree', Object.entries(leverFingerprints(REGISTRY, inTree).fp).filter(([, v]) => !v).map(([k]) => k).join(' '), '');
 // The recount's map from git history starts git, so it is tested in the L2 test_lever_fp_history.mjs.
