@@ -58,6 +58,11 @@ import {
   droppedWhy,
   jiraTime,
 } from './covered.mjs';
+import {
+  claudeDesignLinks,
+  designSection,
+  sections,
+} from './desk-design.mjs';
 import * as E from './desk-env.mjs';
 import {
   MERGED_WINDOW,
@@ -70,11 +75,6 @@ import {
   mergedNaming,
   prNames,
 } from './recoveries.mjs';
-import {
-  claudeDesignLinks,
-  designSection,
-  sections,
-} from './desk-design.mjs';
 import { routedAnswered } from './route-step.mjs';
 import { borrowDesign } from './ticket-fill.mjs';
 import { lintTicket } from './ticket-lint.mjs';

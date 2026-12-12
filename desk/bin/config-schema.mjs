@@ -22,8 +22,15 @@
 // no entries.
 
 import { behaviourOf } from './behaviours.mjs';
-import { parseHostActions, REGISTRY, holdCheckIds } from './host-actions.mjs';
-import { PROD_ROWS, PROD_REFUSED_WHY } from './standing.mjs';
+import {
+  REGISTRY,
+  holdCheckIds,
+  parseHostActions,
+} from './host-actions.mjs';
+import {
+  PROD_REFUSED_WHY,
+  PROD_ROWS,
+} from './standing.mjs';
 
 // A config value a reader refuses rather than guesses at. desk-env re-exports it.
 export class DeskConfigError extends Error {}

@@ -6,13 +6,24 @@
 // again and admits it on that. A Jira ticket (fillJira) gets "No UI." and its companions the same way,
 // and the size triage judged where §4 Size field is set, under §3 jira-edit; never criteria. The free-slot
 // admit (candidates.mjs) writes a design link borrowed from a sibling ticket the same way (borrowDesign).
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
 import { sections } from './desk-design.mjs';
-import { SIZES } from './desk-q-eta.mjs';
 import * as E from './desk-env.mjs';
-import { CRITERIA, designRoot, lintTicket, unlabelledCriteria, withoutLines } from './ticket-lint.mjs';
+import { SIZES } from './desk-q-eta.mjs';
+import {
+  CRITERIA,
+  designRoot,
+  lintTicket,
+  unlabelledCriteria,
+  withoutLines,
+} from './ticket-lint.mjs';
+import { spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
 
 export const DRAFTED_NOTE = 'Drafted by desk from the proposal: reviewed like any other criteria.';
 const NO_DESIGN = /^no design link and no "No UI\." line/;
