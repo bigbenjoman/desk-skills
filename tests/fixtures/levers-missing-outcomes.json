@@ -1,0 +1,109 @@
+{
+  "about": "Per-ticket rows for tests/test_levers_missing.mjs, one fixture per trial shape. Each group is `n` tickets on `arm`: `row` is laid over the suite's base row, `review` and `post_merge` are the P0/P1 count and the reverts of its tickets in turn, `lost` names an outcome never recorded (`review`: the recorder noted its round lost; `no_file`: merged with no findings file; `post_merge`: its batch's watch has no record; `shadow`: a round sampled for shadow that printed no counts).",
+  "on_off": {
+    "lever": "wrappers",
+    "few_missing": [
+      { "arm": "on", "n": 38, "review": [1, 0], "post_merge": [1, 0, 0, 0], "row": { "denials": 0.4 } },
+      { "arm": "on", "n": 2, "lost": "review", "row": { "denials": 0.4 } },
+      { "arm": "off", "n": 40, "review": [1, 0], "post_merge": [1, 0, 0, 0] }
+    ],
+    "reviews_missing": [
+      { "arm": "on", "n": 26, "review": [1, 0], "post_merge": [1, 0, 0, 0], "row": { "denials": 0.4 } },
+      { "arm": "on", "n": 14, "lost": "no_file", "row": { "denials": 0.4 } },
+      { "arm": "off", "n": 40, "review": [1, 0], "post_merge": [1, 0, 0, 0] }
+    ],
+    "post_merge_missing": [
+      { "arm": "on", "n": 28, "review": [1, 0], "post_merge": [1, 0, 0, 0], "row": { "denials": 0.4 } },
+      { "arm": "on", "n": 12, "review": [1, 0], "lost": "post_merge", "row": { "denials": 0.4 } },
+      { "arm": "off", "n": 40, "review": [1, 0], "post_merge": [1, 0, 0, 0] }
+    ],
+    "off_arm_missing": [
+      { "arm": "on", "n": 40, "review": [1, 0], "post_merge": [1, 0, 0, 0], "row": { "denials": 0.4 } },
+      { "arm": "off", "n": 26, "review": [1, 0], "post_merge": [1, 0, 0, 0] },
+      { "arm": "off", "n": 14, "lost": "no_file", "post_merge": [1, 0, 0, 0] }
+    ],
+    "parked_and_failed": [
+      { "arm": "on", "n": 28, "review": [1, 0], "post_merge": [1, 0, 0, 0], "row": { "denials": 0.4 } },
+      { "arm": "on", "n": 2, "review": [1, 0], "lost": "post_merge", "row": { "denials": 0.4 } },
+      { "arm": "on", "n": 4, "lost": "review", "row": { "denials": 0.4, "merged_at": null, "state": "parked", "fix_tries": 2 } },
+      { "arm": "on", "n": 6, "lost": "post_merge", "row": { "denials": 0.4, "merged_at": null, "state": "failed" } },
+      { "arm": "on", "n": 4, "review": [0], "row": { "denials": 0.4, "cost": 1000, "cost_complete": false, "fix_tries": 1 } },
+      { "arm": "on", "n": 6, "review": [0], "row": { "denials": 0.4, "merged_at": null, "state": "parked", "cost_complete": false, "fix_tries": 1 } },
+      { "arm": "off", "n": 40, "review": [1, 0], "post_merge": [1, 0, 0, 0], "row": { "fix_tries": 1 } }
+    ],
+    "breach_rests_on_missing": [
+      { "arm": "on", "n": 150, "review": [1, 0], "post_merge": [1, 0, 0, 0], "row": { "denials": 0.4 } },
+      { "arm": "off", "n": 120, "review": [1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0], "post_merge": [1, 0, 0, 0] },
+      { "arm": "off", "n": 30, "lost": "review", "post_merge": [1, 0, 0, 0] }
+    ],
+    "breach_survives": [
+      { "arm": "on", "n": 150, "review": [1, 0], "post_merge": [1, 0, 0, 0], "row": { "denials": 0.4 } },
+      { "arm": "off", "n": 148, "review": [1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0], "post_merge": [1, 0, 0, 0] },
+      { "arm": "off", "n": 2, "lost": "review" }
+    ],
+    "no_benefit": [
+      { "arm": "on", "n": 150, "review": [1, 0], "post_merge": [1, 0, 0, 0] },
+      { "arm": "off", "n": 120, "review": [1, 0], "post_merge": [1, 0, 0, 0] },
+      { "arm": "off", "n": 30, "lost": "review", "post_merge": [1, 0, 0, 0] }
+    ],
+    "crossed": [
+      { "arm": "on", "n": 12, "review": [1, 0], "row": { "parks_by_class": { "agent mistake": 7 } } },
+      { "arm": "on", "n": 8, "lost": "review", "row": { "parks_by_class": { "agent mistake": 7 } } },
+      { "arm": "off", "n": 12, "review": [1, 0], "row": { "parks_by_class": { "agent mistake": 1 } } },
+      { "arm": "off", "n": 8, "lost": "review", "row": { "parks_by_class": { "agent mistake": 1 } } }
+    ]
+  },
+  "valued": {
+    "lever": "rereview-seats",
+    "best_value_fails": [
+      { "arm": "config", "n": 40, "review": [1, 0], "post_merge": [1, 0, 0, 0] },
+      { "arm": "narrow", "n": 40, "review": [1, 0], "post_merge": [1, 0, 0, 0], "row": { "cost": 5 } },
+      { "arm": "narrow+small", "n": 37, "review": [1, 0], "post_merge": [1, 0, 0, 0], "row": { "cost": 3 } },
+      { "arm": "narrow+small", "n": 3, "lost": "shadow", "row": { "cost": 3 } }
+    ],
+    "one_shadow_missing": [
+      { "arm": "config", "n": 40, "review": [1, 0], "post_merge": [1, 0, 0, 0] },
+      { "arm": "narrow", "n": 40, "review": [1, 0], "post_merge": [1, 0, 0, 0], "row": { "cost": 5 } },
+      { "arm": "narrow+small", "n": 39, "review": [1, 0], "post_merge": [1, 0, 0, 0], "row": { "cost": 3 } },
+      { "arm": "narrow+small", "n": 1, "lost": "shadow", "row": { "cost": 3 } }
+    ]
+  },
+  "pair": {
+    "levers": ["codex", "review-reuse"],
+    "complete": [
+      { "arm": "on", "n": 40, "review": [1, 0], "post_merge": [1, 0, 0, 0] },
+      { "arm": "off", "n": 40, "review": [1, 0], "post_merge": [1, 0, 0, 0] }
+    ],
+    "reviews_missing": [
+      { "arm": "on", "n": 26, "review": [1, 0], "post_merge": [1, 0, 0, 0] },
+      { "arm": "on", "n": 14, "lost": "no_file" },
+      { "arm": "off", "n": 40, "review": [1, 0], "post_merge": [1, 0, 0, 0] }
+    ]
+  },
+  "holdback": {
+    "lever": "wrappers",
+    "few_missing": [
+      { "arm": "adopted", "n": 38, "review": [1, 0], "post_merge": [1, 0, 0, 0] },
+      { "arm": "adopted", "n": 2, "lost": "review" },
+      { "arm": "holdback", "n": 40, "review": [1, 0], "post_merge": [1, 0, 0, 0] }
+    ],
+    "worst_case_breach": [
+      { "arm": "adopted", "n": 4, "review": [1, 0], "post_merge": [1, 0, 0, 0] },
+      { "arm": "adopted", "n": 36, "lost": "no_file", "post_merge": [1, 0, 0, 0] },
+      { "arm": "holdback", "n": 40, "review": [1, 0], "post_merge": [1, 0, 0, 0] }
+    ],
+    "clean_holdback": [
+      { "arm": "adopted", "n": 40, "lost": "no_file", "post_merge": [1, 0, 0, 0] },
+      { "arm": "holdback", "n": 40, "review": [0], "post_merge": [1, 0, 0, 0] }
+    ],
+    "unwatched": [
+      { "arm": "adopted", "n": 36, "review": [1, 0], "lost": "post_merge" },
+      { "arm": "holdback", "n": 4, "review": [1, 0], "lost": "post_merge" }
+    ],
+    "one_missing_clean_holdback": [
+      { "arm": "adopted", "n": 39, "review": [0], "post_merge": [1, 0, 0, 0] },
+      { "arm": "adopted", "n": 1, "lost": "review", "post_merge": [1, 0, 0, 0] },
+      { "arm": "holdback", "n": 40, "review": [0], "post_merge": [1, 0, 0, 0] }
+    ]
+  }
+}
