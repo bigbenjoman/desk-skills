@@ -23,13 +23,14 @@
 // seconds), DESK_SOURCE_CHECKOUT (the desk-skills checkout), DESK_REBOOT_CHECK_CMD and DESK_RESTART_CMD
 // (each run with sh -c).
 import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { cutText } from './cut-text.mjs';
 import { spawnSync } from 'node:child_process';
 import { uptime } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { readRegistry } from './claude-logins.mjs';
-import { withCodexSessions } from './codex-worker.mjs';
+import { readWorkers } from './codex-worker.mjs';
 import { logFresh, workerLive } from './desk-q-audit.mjs';
 import { alive } from './dir-lock.mjs';
 import { ghMerged } from './merge-log.mjs';
@@ -157,11 +158,6 @@ export function stopForWindow(t, { live, kill, setQueue, setBaseFix }) {
     : setQueue(t.key, ['state=triaged', 'resume=maintenance', 'resume_why=stopped for the maintenance window']);
   return r.ok ? { ok: true, pid: a?.pid } : { ok: false, why: `queue write refused: ${r.why}` };
 }
-
-// The live sessions the window's own step stops: the session registry's, and each Codex worker's from
-// the process table, which is in no Claude registry (codex-worker.mjs withCodexSessions). `read` is the
-// registry read, `rows` the process table.
-export const windowLive = ({ read = readRegistry, rows } = {}) => withCodexSessions(read(), rows).live;
 
 // ---- the steps' commands -----------------------------------------------------------------------
 const run = (cmd, args, opts = {}) => {
@@ -295,7 +291,7 @@ export function releaseCheck(dir, sha) {
     : run('gh', ['api', `repos/{owner}/{repo}/commits/${sha}/check-runs?check_name=${RELEASE_CHECK}`, '--jq', jq], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
   const word = lastLine(r.stdout).trim().toLowerCase();
   if (!r.ok || !word) return { error: said(r) };
-  if (!CHECK_WORD.test(word)) return { error: `not a check conclusion: ${word.slice(0, 120)}` };
+  if (!CHECK_WORD.test(word)) return { error: `not a check conclusion: ${cutText(word, 120)}` };
   if (word === 'success') return { state: 'success', word };
   if (['pending', 'queued', 'in_progress', 'waiting', 'requested', 'cancelled'].includes(word)) return { state: 'pending', word };
   return { state: 'failure', word };
@@ -303,7 +299,7 @@ export function releaseCheck(dir, sha) {
 
 // The macOS lane (.github/workflows/nightly-macos.yml) on `sha`, which must also have passed before a
 // commit is installed, so a macOS-only break never reaches the person's machines. It passed where a
-// run on that commit concluded success with each of its suite shard jobs ('macOS shard …') a
+// run on that commit concluded success with each of its suite shard jobs (MACOS_SHARD) a
 // success; a run that only planned, skipping the suite, does not count. A scheduled run tests the newest
 // main commit whose tests check passed, not always its own head: each shard job's name ends `on <sha>`,
 // the commit it tested (a run from before that tested its head). It runs every 6 hours, so most commits
@@ -316,11 +312,14 @@ export function releaseCheck(dir, sha) {
 // with DESK_RELEASE_MACOS_CMD (run with sh -c, the commit appended; it prints success for a commit the
 // lane passed). -> {state: 'success' | 'none'} | {error}
 export const MACOS_WORKFLOW = 'nightly-macos.yml';
-export const MACOS_SHARD = 'macOS shard';
+// Its shard jobs' names: `macOS picked shard` in a run that tested a commit other than its head.
+export const MACOS_SHARD = '^macOS (picked )?shard';
+const isShard = (j) => new RegExp(MACOS_SHARD).test(String(j?.name ?? ''));
 // The successful runs read, a step at a time: about 25 days of the lane on a busy main.
 const MACOS_RUNS = 100;
-// A listed run's attempt and update time: a verdict read at another stamp is read again.
-const runStamp = (x) => `${x.attempt ?? ''}@${x.updatedAt ?? ''}`;
+// A listed run's attempt and update time: a verdict read at another stamp, or by a desk that did not know
+// `macOS picked shard`, is read again.
+const runStamp = (x) => `picked:${x.attempt ?? ''}@${x.updatedAt ?? ''}`;
 const fresh = (kept, x) => kept != null && typeof kept === 'object' && !Array.isArray(kept) && kept.stamp === runStamp(x);
 // A run's jobs, as `gh run view --json jobs` gives them, with one still queued or running (no conclusion yet).
 const JOBS_PENDING = 'any(.jobs[]; (.status // "completed") != "completed" or (.conclusion // "") == "")';
@@ -353,11 +352,11 @@ export function macosCheck(dir, sha, { runs, seen, near = null }) {
     // A run found still running is read once a step.
     if (runs.pending?.has(id)) continue;
     if (!fresh(seen[id], x) || !keptPass(seen[id])) {
-      const jq = `if ${JOBS_PENDING} then "pending" else [.jobs[] | select(.name | startswith("${MACOS_SHARD}"))] | if length > 0 and all(.conclusion == "success") then ((.[0].name | capture(" on (?<s>[0-9a-f]{7,40})$") | .s) // "head") else "skipped" end end`;
+      const jq = `if ${JOBS_PENDING} then "pending" else [.jobs[] | select(.name | test("${MACOS_SHARD}"))] | if length > 0 and all(.conclusion == "success") then ((.[0].name | capture(" on (?<s>[0-9a-f]{7,40})$") | .s) // "head") else "skipped" end end`;
       const r = run('gh', ['run', 'view', id, '--json', 'jobs', '--jq', jq], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
       const word = lastLine(r.stdout).trim();
       if (!r.ok || !word) return { error: `the jobs of macOS run ${id} could not be read (${said(r)})` };
-      if (!MACOS_WORD.test(word)) { delete seen[id]; return { error: `the jobs of macOS run ${id} could not be read (gh printed ${word.slice(0, 120)}, not a commit)` }; }
+      if (!MACOS_WORD.test(word)) { delete seen[id]; return { error: `the jobs of macOS run ${id} could not be read (gh printed ${cutText(word, 120)}, not a commit)` }; }
       if (word === 'pending') { delete seen[id]; (runs.pending ??= new Set()).add(id); continue; }
       seen[id] = { stamp: runStamp(x), pass: word === 'skipped' ? false : word === 'head' ? x.headSha : word };
     }
@@ -377,7 +376,7 @@ const testedSha = (jobs) => (Array.isArray(jobs) ? jobs : []).map((j) => TESTED_
 // The shard jobs of a finished macOS run that timed out or failed: [{name, why}], each name without
 // its ` on <sha>`. A job's {name, conclusion, startedAt, completedAt} as `gh run view --json jobs` gives it.
 export function macosShardFaults(jobs) {
-  return (Array.isArray(jobs) ? jobs : []).filter((j) => String(j?.name ?? '').startsWith(MACOS_SHARD)).flatMap((j) => {
+  return (Array.isArray(jobs) ? jobs : []).filter(isShard).flatMap((j) => {
     const ran = (Date.parse(j.completedAt) - Date.parse(j.startedAt)) / 60e3;
     const name = String(j.name).replace(TESTED_SHA, '');
     if (j.conclusion === 'timed_out' || (j.conclusion === 'cancelled' && ran >= MACOS_SHARD_TIMEOUT_MIN)) return [{ name, why: `timed out at ${MACOS_SHARD_TIMEOUT_MIN} min` }];
@@ -413,11 +412,11 @@ function macosFault(dir, line, faults) {
     const id = String(x.databaseId);
     if (!line.has(x.headSha)) continue;
     if (!fresh(faults[id], x)) {
-      const jq = `if ${JOBS_PENDING} then "pending" else [.jobs[] | select(.name | startswith("${MACOS_SHARD}")) | {name, conclusion, startedAt, completedAt}] end`;
+      const jq = `if ${JOBS_PENDING} then "pending" else [.jobs[] | select(.name | test("${MACOS_SHARD}")) | {name, conclusion, startedAt, completedAt}] end`;
       const v = run('gh', ['run', 'view', id, '--json', 'jobs', '--jq', jq], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
       const jobs = parsed(v.stdout);
       if (v.ok && v.stdout === 'pending') { delete faults[id]; continue; }
-      if (!v.ok || !Array.isArray(jobs) || !jobs.every((j) => typeof j?.name === 'string')) { delete faults[id]; return { error: `the jobs of macOS run ${id} could not be read (${v.ok ? `gh printed ${lastLine(v.stdout).slice(0, 120) || 'nothing'}, not its jobs` : said(v)})` }; }
+      if (!v.ok || !Array.isArray(jobs) || !jobs.every((j) => typeof j?.name === 'string')) { delete faults[id]; return { error: `the jobs of macOS run ${id} could not be read (${v.ok ? `gh printed ${cutText(lastLine(v.stdout), 120) || 'nothing'}, not its jobs` : said(v)})` }; }
       const shards = macosShardFaults(jobs);
       faults[id] = { stamp: runStamp(x), fault: shards.length || jobs.some((j) => j.conclusion === 'success') ? { sha: testedSha(jobs) ?? x.headSha, shards } : null };
     }
@@ -1039,7 +1038,7 @@ if (isMain) {
   const running = runningWorkers(q);
   let live;
   const stop = (t) => {
-    if (live === undefined) live = windowLive();
+    if (live === undefined) live = readWorkers().live;
     return stopForWindow(t, {
       live,
       kill: (pid) => spawnSync('kill', [String(pid)]),

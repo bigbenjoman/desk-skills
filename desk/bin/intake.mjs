@@ -82,6 +82,7 @@
 // the approval. The open blockers in no batch of
 // what it admits are printed as `admit next: <KEY>...`, for /desk-admit to admit with no question.
 import { existsSync, readFileSync, writeFileSync, appendFileSync, renameSync, mkdirSync, rmSync, realpathSync } from 'node:fs';
+import { cutText } from './cut-text.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { dirname, join, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -178,7 +179,7 @@ export function intakeReasons(r) {
   if (labelPark(r, E.personStepLabels(), E.personInputLabels())) return out;
   const covered = coveredRefusal(r);
   if (covered) out.push(coveredWhy(covered));
-  if (needsPersonLane(r)) out.push(`lane ${r.lane}: ${r.lane === 'D' ? `${designGap(r)}; ` : ''}${String(r.lane_reason ?? 'needs a person').slice(0, 160)}`);
+  if (needsPersonLane(r)) out.push(`lane ${r.lane}: ${r.lane === 'D' ? `${designGap(r)}; ` : ''}${cutText(String(r.lane_reason ?? 'needs a person'), 160)}`);
   if (r.lint_error) out.push(`lint did not run (${r.lint_error})`);
   for (const f of lintBlocking(r)) out.push(`lint (blocking): ${f.message}${f.rule === 'design' ? rendersNothing(r) : f.rule === 'criteria' ? criteriaDrafted(r) : ''}`);
   // Sections desk drafted for an issue but could not write (ticket-fill.mjs): the whole new body is in a
@@ -1048,7 +1049,7 @@ async function intake({ state, query, reg, now }) {
   const fresh = open.filter((i) => !epicKeys.includes(i.key) && !stillHeld.has(i.key) && isNew(i.key)).map((i) => i.key);
   for (const why of unchecked.values()) lines.push(`intake: not admitted: ${why}; the next intake tries again`);
   if (!fresh.length) return done();
-  const triageNow = fresh.slice(0, MAX_TRIAGE);
+  const triageNow = fresh.slice(0, MAX_TRIAGE); // cut-ok: a list
   if (fresh.length > triageNow.length) lines.push(`intake: ${fresh.length - triageNow.length} more ticket(s) wait for the next intake (${fresh.slice(MAX_TRIAGE).join(', ')}): ${MAX_TRIAGE} are triaged a run`);
 
   // Triage every one first, so a blocker found in the same run is admitted before what it blocks.

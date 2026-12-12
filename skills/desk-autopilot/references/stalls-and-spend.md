@@ -310,8 +310,8 @@ other than desk's hold over the baseline rows: the cap is the workers still fitt
 under `memory-gb` less `person-baseline-gb`, and sharing the cores over `person-baseline-cpu` left
 after your CPU use, counted against every local worker on the computer. It never goes under
 `person-use-floor` (half the `autopilot-concurrency` cap, at least 1, unset); with no `memory-gb` or
-`cpu-cores` row the floor alone holds. desk-q's cap names the ready tickets it holds back and
-`desk-env machine set person-use-floor=<n>`. The cap and the floor are the computer's, counted against
+`cpu-cores` row the floor alone holds. Change it with `desk-env machine set person-use-floor=<n>`;
+desk-q's cap leaves it out, showing the one the last pass recorded. The cap and the floor are the computer's, counted against
 every local worker on it where the machine profile sets a worker cap, so several batches' floors never
 add up past it. Each batch still keeps one
 local worker of its own (none with a floor of 0), counted against only that batch's own local
@@ -337,7 +337,12 @@ names the mode, since when, and `desk-env machine set person-use=off`, and its L
 With config §3b "Cloud environment" set, each cloud prompt first has the
 session check `DESK_CLOUD_ENV` names that environment, stopping with "wrong cloud environment" if not
 (a stall report on it names that as a cause), and says how to start the database (§4 Database migrate
-and Seed after it), the services and the dev server. A session that renders pushes its screenshots to
+and Seed after it), the services and the dev server. **Every cloud session runs the installed desk
+release**: its brief, a fix try's included, first rebuilds the desk plugin from that commit, and the
+session stops with "desk release not built" where it cannot. The pass records the commit as
+`cloud.desk`, and a fix try sent to a session started on another release moves it to the installed one
+first. With no full commit installed (an unversioned install), or one not on origin/main, no cloud
+session starts and its tickets run here, and the pass says why. A session that renders pushes its screenshots to
 `desk-shots/<branch>/<its start time>` and leaves
 `_drag <file>_` cells in its PR. Before recording it done, the pass copies them into the ticket's
 screenshot directory, where the undraft step uploads them as a local worker's, and deletes that ref

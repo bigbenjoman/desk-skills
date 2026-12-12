@@ -590,7 +590,7 @@ const leversOf = (s) => (Array.isArray(s.levers) ? (s.levers.length ? s.levers.j
 const bytesOf = (s) => (s.system_bytes != null && s.prompt_bytes != null ? `${num(s.system_bytes + s.prompt_bytes)} bytes loaded` : `bytes loaded ${NR}`);
 // Each recorded start on its own line: which session ran on which desk commit, and what it loaded.
 const startLines = (f) => [...f.spawns].sort((a, b) => String(a.at).localeCompare(String(b.at)))
-  .map((s) => `  start ${s.ticket} session ${String(s.session).slice(0, 8)} at ${s.at} (stage ${s.stage}, effort ${s.effort ?? NR}): desk ${commitOf(s)}, levers ${leversOf(s)}, ${bytesOf(s)}`);
+  .map((s) => `  start ${s.ticket} session ${String(s.session).slice(0, 8)} at ${s.at} (stage ${s.stage}, effort ${s.effort ?? NR}): desk ${commitOf(s)}, levers ${leversOf(s)}, ${bytesOf(s)}`); // cut-ok: a session id
 
 function bytesLine(f) {
   const s = f.spawns.filter((x) => x.system_bytes != null && x.prompt_bytes != null);

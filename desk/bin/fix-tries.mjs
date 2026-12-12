@@ -43,6 +43,7 @@ import { evaluateGate, stateFailing, approvalFiles, staleVerdict, stepFailed, la
 import { baseSplit, heldReleased, runnerOrResource } from './failure-class.mjs';
 import { IDLE_RECHECK_MS, outsideRerunRecord } from './batch-state.mjs';
 import { normaliseLine, readError, pathsIn } from './evidence.mjs';
+import { clipText, cutText } from './cut-text.mjs';
 import { stepFits } from './workflow-yaml.mjs';
 import { askCategoryIn } from './decisions.mjs';
 import { AGENT_SETTLED, GRANTED, acceptOnly, acceptanceOn, acceptedAnswer, agentSettles, deskAccepted, evidenceIn, grantComment, nameable, personsCall, recommendedOf, spokenFor } from './accept-gaps.mjs';
@@ -188,8 +189,10 @@ const ownOf = (mine, base) => {
 // baseSplit): -> null with no read, a `held` call when every one is red on the base too, at the PR's
 // merge base or on the job's latest run since (no try is spent: the hold clears once the job passes
 // on the base), else the split, whose `record` the ticket keeps as `base_red`, with the checks left
-// to a person (`notMine`) joined by those red on the base too.
-function againstBase(t, head, mine, notMine, ctx) {
+// to a person (`notMine`) joined by those red on the base too. A `held` call says, as `theirs`, the red
+// checks beside the base's that a person clears, `notMine` and the §4 State checks (`state`) a caller keeps
+// apart from them: the base's repair turns none of them green.
+function againstBase(t, head, mine, notMine, ctx, state = []) {
   if (!ctx.baseRead) return null;
   const s = baseSplit(mine, head, t.base_red, ctx.baseRead), branch = ctx.base ?? 'the base';
   const b = { ...s, branch, notMine: [...notMine, ...s.red.map((f) => ({ ...f, command: `red on ${branch} too` }))] };
@@ -199,9 +202,21 @@ function againstBase(t, head, mine, notMine, ctx) {
   const atMb = b.red.filter((f) => !b.latest.includes(f));
   const where = [...(atMb.length ? [`${names(atMb)} red on ${b.branch} at the merge base${sha} too`] : []),
     ...(b.latest.length ? [`${names(b.latest)} red on ${b.branch}'s latest run of ${b.latest.length === 1 ? 'that job' : 'those jobs'} since the merge base${sha}`] : [])].join(', and ');
-  return { held: { call: 'held', class: 'base red', base_red: b.record,
-    why: `base red: ${where}, so no fix try is spent on it; it goes to a fix try once that job passes on ${b.branch}` } };
+  const red = [...notMine, ...state.map((f) => ({ name: f.name, kind: f.kind, command: stateClears(f.kind) }))];
+  const theirs = [...new Map(red.filter((f) => !f.held && personClears(f.kind)).map((f) => [f.name, f])).values()];
+  return { held: { call: 'held', class: 'base red', base_red: b.record, ...(theirs.length ? { theirs: theirs.map((f) => f.name) } : {}),
+    why: `base red: ${where}, so no fix try is spent on it; it goes to a fix try once that job passes on ${b.branch}${theirs.length ? `. Red beside it and yours to clear now: ${stuckWhy({ checks: theirs })}` : ''}` } };
 }
+// Whether a person clears a red check by its §4 State check kind: not one that reads the review verdict,
+// which a review try posts, or an outside reviewer's review. A check of no kind a worker can't fix is theirs.
+const personClears = (kind) => kind !== 'verdict' && kind !== 'external';
+// The failing checks (a gate's) that are §4 State checks, read with the error lines their pr_status `checks`
+// hold, and those of them a person clears.
+const stateRead = (failing, stateChecks, checks) => {
+  const latest = latestPerCheck(checks ?? []);
+  return stateFailing(failing, stateChecks, (f) => checkLines(latest.find((x) => x.name === f.name))[0] ?? null);
+};
+export const personState = (failing, stateChecks, checks) => stateRead(failing, stateChecks, checks).filter((f) => personClears(f.kind));
 // The checks a ticket's base red hold names at this head, held or cleared (failure-class.mjs baseSplit).
 const holdAt = (t, head) => (head && t?.base_red?.head === head ? t.base_red : null);
 export const baseHeldAt = (t, head) => {
@@ -315,13 +330,13 @@ function readErrorRerun(state, checks, r) {
   const gate = { ...rerun.gate, failedRuns: rerun.gate.failedRuns.filter((id) => !alone.some((f) => String(f.runId) === id)),
     failedJobs: alone.map((f) => ({ runId: String(f.runId), jobId: String(f.jobId), name: f.name, why: 'alone, so no other red job of its run is re-run with it' })) };
   const names = hit.map((f) => `"${f.name}"`).join(', '), one = hit.length === 1;
-  return { hit, call: { call: 'rerun', why: `its ${names} ${one ? 'state check' : 'state checks'} failed on a GitHub read error ("${hit[0].line.slice(0, LINE_CHARS)}"), not on what ${one ? 'it reads' : 'they read'}, so ${one ? 'its job is' : 'their jobs are'} re-run once at this head before the PR is called stuck`, gate } };
+  return { hit, call: { call: 'rerun', why: `its ${names} ${one ? 'state check' : 'state checks'} failed on a GitHub read error ("${cutText(hit[0].line, LINE_CHARS)}"), not on what ${one ? 'it reads' : 'they read'}, so ${one ? 'its job is' : 'their jobs are'} re-run once at this head before the PR is called stuck`, gate } };
 }
 // What clears a state check readErrorRerun found failing on a read error, once no re-run is left.
-const readClears = (f, note) => `${READ_STATE} ("${f.line.slice(0, LINE_CHARS)}"): ${note}; re-run it once GitHub answers again`;
+const readClears = (f, note) => `${READ_STATE} ("${cutText(f.line, LINE_CHARS)}"): ${note}; re-run it once GitHub answers again`;
 const withLines = (mine, checks) => {
   const latest = latestPerCheck(checks ?? []);
-  return mine.map((f) => ({ ...f, lines: errorLines(latest.find((c) => c.name === f.name)).slice(0, LINES_PER_CHECK).map((l) => l.slice(0, LINE_CHARS)) }));
+  return mine.map((f) => ({ ...f, lines: errorLines(latest.find((c) => c.name === f.name)).slice(0, LINES_PER_CHECK).map((l) => cutText(l, LINE_CHARS)) }));
 };
 // A Fable try on red checks carries their error lines too, as the extra try does, so its diagnose-only
 // run is asked about them and must quote one (diagnose.mjs grounded): each check's failed-log lines
@@ -333,7 +348,7 @@ const withFailLines = (c, mine, checks) => {
   if (c?.call !== 'requeue' || c.fix.escalate !== 'fable' || c.fix.kind !== 'checks') return c;
   const latest = latestPerCheck(checks ?? []);
   const of = (f) => latest.find((x) => x.name === f.name);
-  const lines = c.fix.lines?.length ? c.fix.lines : mine.flatMap((f) => failLogLines(of(f)).slice(0, LINES_PER_CHECK).map((l) => ({ name: f.name, line: l.slice(0, LINE_CHARS) })));
+  const lines = c.fix.lines?.length ? c.fix.lines : mine.flatMap((f) => failLogLines(of(f)).slice(0, LINES_PER_CHECK).map((l) => ({ name: f.name, line: cutText(l, LINE_CHARS) })));
   const fails = c.fix.fails?.length ? c.fix.fails : mine.map((f) => ({ name: f.name, suites: of(f)?.log_suites ?? [], lines: of(f)?.log_fail_lines ?? [] })).filter((x) => x.suites.length);
   return lines.length || fails.length ? { ...c, fix: { ...c.fix, ...(lines.length ? { lines } : {}), ...(fails.length ? { fails } : {}) } } : c;
 };
@@ -433,7 +448,7 @@ export function matchFindings(before, after) {
   return out;
 }
 // A finding named in a report, short, with no ` — `, which a review stuck reason keeps for its items.
-const short = (f) => { const s = `${f.sev ? `${f.sev} ` : ''}${plain(f.text ?? f.claim ?? '')}`.replace(/ — /g, ' - '); return s.length > 80 ? `${s.slice(0, 77)}...` : s; };
+const short = (f) => { const s = `${f.sev ? `${f.sev} ` : ''}${plain(f.text ?? f.claim ?? '')}`.replace(/ — /g, ' - '); return s.length > 80 ? `${cutText(s, 77)}...` : s; };
 // What a try changed, from the state it was sent at to the state after it: progress true (a strict drop
 // in either dimension compared), false (compared, no drop), or null (nothing comparable); `said` names
 // each dimension's counts and what was fixed, moved or new.
@@ -918,7 +933,7 @@ export function fixCall(t, s, ctx) {
     if (gate.state !== 'fail') return null;
     // A §4 State check is no worker's code to fix and the driver never reruns it: verdictTry and the
     // driver's approval note take it.
-    const state = stateFailing(gate.failing, ctx.stateChecks);
+    const state = stateRead(gate.failing, ctx.stateChecks, s.checks);
     const rest = gate.failing.filter((f) => !state.some((x) => x.name === f.name));
     // A §4 Check builds check the pass builds (ctx.build) is neither a worker's nor the person's.
     built = buildRead(rest, ctx, gate);
@@ -979,7 +994,7 @@ export function fixCall(t, s, ctx) {
     // it (ctx.rerunsRun false), the try goes now rather than wait on reruns that never come (issue-1747).
     // Nor is one waited on beside a released check (releasedIn): rerun.sh reruns none of a PR's checks
     // once any has had its reruns, so that wait might never end.
-    base = baseHeldAt(t, s.head).size ? againstBase(t, s.head, mine, notMine, ctx) : null;
+    base = baseHeldAt(t, s.head).size ? againstBase(t, s.head, mine, notMine, ctx, state) : null;
     // Checks that only failed setting up their runner (ctx.setup), whose rerun the pass says is the driver's,
     // or makes itself where no driver does.
     const setupRerun = (of) => {
@@ -991,7 +1006,7 @@ export function fixCall(t, s, ctx) {
       if (!noTryLeft) return c ? { call: 'wait', setup: true, why: c.why } : null;
       waiting = true;
     }
-    base ??= againstBase(t, s.head, mine, notMine, ctx);
+    base ??= againstBase(t, s.head, mine, notMine, ctx, state);
     if (base?.held) return waiting ? settling(s.head) : base.held;
     const own = waiting ? null : setupRerun(base?.mine ?? mine);
     if (own) return withRecord({ ...own, ready: true }, base?.record);
@@ -1048,7 +1063,7 @@ export function outageText(c) {
   // GitHub files an annotation with no file under `.github`, so that path names none.
   if (!c || c.error_paths?.some((p) => p !== '.github')) return null;
   const line = errorLines(c)[0] ?? (c.runId == null ? String(c.description ?? '') : null);
-  return line == null || FILE_AT.test(line) ? null : line.slice(0, LINE_CHARS);
+  return line == null || FILE_AT.test(line) ? null : cutText(line, LINE_CHARS);
 }
 // The line compared across PRs: evidence.mjs normaliseLine's, with URLs and every number taken out too
 // and in lower case, so a request id or a link in it does not split one outage into many.
@@ -2080,7 +2095,7 @@ const BODY_QUOTE_MAX = 240;
 export const BODY_LABEL = /^(?:(\S+)'s|the) review body: /;
 export const bodyQuote = (text) => {
   const s = String(text ?? '').replace(BODY_LABEL, '').replace(/\s+/g, ' ').trim();
-  return s ? `"${s.length > BODY_QUOTE_MAX ? `${s.slice(0, BODY_QUOTE_MAX - 1)}…` : s}"` : '';
+  return s ? `"${clipText(s, BODY_QUOTE_MAX)}"` : '';
 };
 
 // A ready PR the merge driver holds for review feedback under §3 merge-feedback-first (threads left
@@ -2100,7 +2115,7 @@ export function feedbackFix(t, { pr, head, decision, threads, external = null })
   const bodies = left.filter((x) => !x.id);
   // A finding item names its own file:line first (any later one is evidence it cites); the body's own
   // text, every one it names, unless it is a PullBot body's, which is context only (bodyItems).
-  const at = [...new Set(bodies.flatMap((x) => (x.open_only ? [] : (String(x.text).match(new RegExp(AT.source, 'g')) ?? []).slice(0, x.whole ? undefined : 1))))];
+  const at = [...new Set(bodies.flatMap((x) => (x.open_only ? [] : (String(x.text).match(new RegExp(AT.source, 'g')) ?? []).slice(0, x.whole ? undefined : 1))))]; // cut-ok: a list of matches
   const body = bodies.length ? `${external?.login ? `${external.login}'s` : 'the'} review body${at.length ? ` (findings at ${at.slice(0, 3).join(', ')}${at.length > 3 ? ` and ${at.length - 3} more` : ''})` : ''}` : '';
   const what = [threadsN ? threadCount(threadsN) : '', body, changes ? 'changes requested' : ''].filter(Boolean).join(', ');
   const done = t.fix_tries ?? [];
@@ -2376,7 +2391,7 @@ function bodyItems(text, login) {
   const found = pullbot ?? reviewFindings(text, BODY_SEVS);
   const item = (said, o = {}) => ({ id: null, body: true, ...o, text: `${login}'s review body: ${said}` });
   const flat = text.replace(/\s+/g, ' ').trim();
-  const whole = item(flat.length > BODY_TEXT_MAX ? `${flat.slice(0, BODY_TEXT_MAX)} …` : flat, { whole: true, ...(pullbot ? { open_only: true } : {}) });
+  const whole = item(flat.length > BODY_TEXT_MAX ? `${cutText(flat, BODY_TEXT_MAX)} …` : flat, { whole: true, ...(pullbot ? { open_only: true } : {}) });
   const items = found.map((x) => { const line = x.text.replace(/^[-*]\s+/, ''); return item(line.startsWith(x.sev) ? line : `${x.sev}: ${line}`); });
   return [...items, whole];
 }
@@ -2641,12 +2656,11 @@ export function draftChecksFix(t, { pr, head, failing, checks }, ctx) {
   // A §4 State check (ctx.stateChecks) is no worker's code to fix: beside checks a worker fixes it is
   // named in the brief as not theirs, and on its own it is stuck with the step it failed at.
   const latest = latestPerCheck(checks ?? []);
-  const lineOf = (f) => checkLines(latest.find((x) => x.name === f.name))[0] ?? null;
-  const failingState = stateFailing(failing, ctx.stateChecks, lineOf);
+  const failingState = stateRead(failing, ctx.stateChecks, checks);
   // One that failed on a read from GitHub is re-run once (readErrorRerun) where the answer would be stuck.
   const read = readErrorRerun(failingState, checks, ctx.classRerun);
   const clears = (f) => { const h = !read.call && read.hit.find((x) => x.name === f.name); return h ? readClears(h, read.note) : (!f.kind && missingKeyClears(checkLines(latest.find((x) => x.name === f.name)), ctx.ticketlessLabel)) || stateClears(f.kind); };
-  const state = [...new Map(failingState.map((f) => [f.name, { name: f.name, runId: f.runId, state: true, command: clears(f) }])).values()];
+  const state = [...new Map(failingState.map((f) => [f.name, { name: f.name, runId: f.runId, state: true, kind: f.kind, command: clears(f) }])).values()];
   const split = splitFailing((failing ?? []).filter((f) => !state.some((x) => x.name === f.name)), ctx);
   let mine = split.mine, notMine = [...split.notMine, ...state];
   // A stuck answer names a state check in its reason only: its record's checks are those a worker or an
@@ -3079,7 +3093,7 @@ function acceptedReverdict(f, key) {
 function targetedBrief(x) {
   if (!x) return [];
   return ['### Targeted: review only what the base changed under the review', '',
-    `The desk-review posted on ${String(x.from).slice(0, 12)} was clean, and the PR's own diff is unchanged since. The base range \`${x.range}\` changed files that review rests on, and no lockfile, manifest or configuration file. ` +
+    `The desk-review posted on ${String(x.from).slice(0, 12)} was clean, and the PR's own diff is unchanged since. The base range \`${x.range}\` changed files that review rests on, and no lockfile, manifest or configuration file. ` + // cut-ok: a sha
       "So run desk-review's targeted round (its references/targeted.md) on these and nothing else, and carry the rest of that review:", '',
     `- Changed by the base: ${x.files.join(', ')}`,
     `- The PR's code that uses them: ${x.users?.length ? x.users.join(', ') : 'none of its changed files names one'}`, ''];

@@ -36,6 +36,7 @@
 //   landed-here {key}             -> whether key is in another configured repo, or landed on the default branch
 import { isHeld, spinePark, leftPark, needsSession, mergedTailPr, holdsKept, stoppedHold, capacityHold, dateHeld, dateHoldOf, badLabelText, UNPROMOTED_AFTER_MS, promotionWords,
   HELD_PREFIX, passRuns, personStep, triageGate, IDLE_RECHECK_MS, doneOnPr, holdThrough, mergedCurrent, untilHeld, UNTIL_PREFIX, inheritedBlockers, containerSubtasks, deferredChild, deferredMovable, stepLabel } from '../batch-state.mjs';
+import { cutText } from '../cut-text.mjs';
 import { describeUntil, parseUntil, untilMet } from '../hold-until.mjs';
 import { describeCond, recorded, restateLapsed, RESTATE_MS } from '../clears-when.mjs';
 import { splitOwnEpic, closedUnlanded, isEpic, openLanded } from '../desk-q-eta.mjs';
@@ -644,7 +645,7 @@ export function* decideOutsideHolds(s) {
       yield epicLine(`outside hold: ${t.key}: ${what}; still held behind ${by.join(', ')}`);
     } else if (!isHeld(t)) {
       yield set(t.key, 'held_by=null', 'held_outside=null', 'outside_read=null');
-      yield epicLine(`outside hold: ${t.key}: ${what}; hold lifted, and it stays parked: ${String(t.park.question).slice(0, 80)}`);
+      yield epicLine(`outside hold: ${t.key}: ${what}; hold lifted, and it stays parked: ${cutText(String(t.park.question), 80)}`);
     } else {
       yield set(t.key, 'state=triaged', 'park=null', 'held_by=null', 'held_outside=null', 'outside_read=null');
       yield { type: 'front', key: t.key };

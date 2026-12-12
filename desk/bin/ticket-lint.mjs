@@ -17,6 +17,7 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { cutText } from './cut-text.mjs';
 import { FIGMA_URL, baseRef, checkTicket, designDir, sections } from './desk-design.mjs';
 import { configValue, isNone, stateDir } from './desk-env.mjs';
 import { isEpic } from './desk-q-eta.mjs';
@@ -44,7 +45,7 @@ function blankCode(text, blocks = []) {
   });
 }
 
-const quote = (s) => { const t = s.trim(); return t.length > 90 ? `${t.slice(0, 87)}...` : t; };
+const quote = (s) => { const t = s.trim(); return t.length > 90 ? `${cutText(t, 87)}...` : t; };
 
 // "for the user to confirm" is behaviour; "(to confirm)" and "to be confirmed" leave a fact open.
 const OPEN = [/\bTBD\b/, /\bTBC\b/, /\bTODO\b/, /\bto be (?:decided|confirmed)\b/i, /\bdecide\b/i, /\bneeds? a decision\b/i,
