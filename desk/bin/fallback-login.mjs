@@ -52,7 +52,9 @@ export function fallbackCall({ def, fallback, full, usable = null, record = null
   const name = (l) => (l.configDir ? l.name : 'default');
   if (full.full && !usable) {
     const kept = record && record.login === fallback.name;
-    const rec = { since: kept ? record.since : new Date(now).toISOString(), login: fallback.name, why: full.why, type: full.limit?.type ?? null, resets_at: full.limit?.resetsAt ?? null };
+    // `share`: the default only passed the switch share and still has room, so the window is no limit.
+    const rec = { since: kept ? record.since : new Date(now).toISOString(), login: fallback.name, why: full.why, type: full.limit?.type ?? null, resets_at: full.limit?.resetsAt ?? null,
+      ...(full.share ? { share: true } : {}) };
     const line = kept ? null : `login: new workers start on fallback login ${name(fallback)}, as default login ${name(def)} is ${full.why}; workers already running stay on their own login`;
     return { on: 'fallback', record: rec, line };
   }

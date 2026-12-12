@@ -486,6 +486,54 @@ check "DS-348 AC3 once each cause clears, the next pass spawns the worker" \
 check "and the record is dropped from each ticket once its worktree is clean" \
   '[ "$(field W-1 worktree_busy)$(field W-2 worktree_busy)$(field W-3 worktree_busy)" = nullnullnull ]'
 
+# ---- DS-744: a Desk conversation whose child runs in a ticket's worktree (desk-ui's registry) holds that
+# ticket's spawn until it ends. CV-1's child is this shell, alive; CV-2's has exited.
+for w in W-1 W-2 W-3 W-4; do q set "$w" state=done session_id=null; done
+mkdir -p "$T/wt/CV-1" "$T/wt/CV-2" "$HOME/.desk-autopilot/ui"; : > "$T/wb-spawns"
+sh -c 'exit 0' & gone=$!; wait "$gone"
+talks(){ printf '{"v":1,"items":[{"id":"c1","ticket":"CV-1","state":"%s","cwd":"%s/wt/CV-1","pid":%s},{"id":"c2","ticket":"CV-2","state":"waiting","cwd":"%s/wt/CV-2","pid":%s}]}\n' "$1" "$T" "$$" "$T" "$gone" > "$HOME/.desk-autopilot/ui/sessions.json"; }
+for k in CV-1 CV-2; do q add "$k"; q set "$k" state=triaged lane=A "branch=fix/$k"; done
+talks waiting
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-744 AC1 a conversation running in a ticket's worktree holds its spawn" \
+  '[ "$(field CV-1 state)" = "\"triaged\"" ] && ! grep -qx CV-1 "$T/wb-spawns" && echo "$out" | grep -qF "CV-1: WORKTREE IN USE — a conversation in Desk holds its worktree $T/wt/CV-1 (pid $$), so no worker was spawned"'
+check "DS-744 AC3 a claim whose conversation's process is gone holds nothing" '[ "$(field CV-2 state)" = "\"running\"" ] && grep -qx CV-2 "$T/wb-spawns"'
+cat > "$T/busy-text.mjs" <<'EOF'
+const M = await import(process.argv[2]);
+const { readFileSync } = await import('node:fs');
+const q = JSON.parse(readFileSync(process.argv[3], 'utf8'));
+const t = q.tickets[process.argv[4]];
+console.log(`${M.shownState(q, t)}|${M.worktreeBusyText(M.worktreeBusy(t))}`);
+EOF
+check "DS-744 AC5 desk-q shows that a conversation in Desk holds its worktree" \
+  '[ "$(node "$T/busy-text.mjs" "$B/desk-q.mjs" "$DESK_QUEUE" CV-1)" = "needs|a conversation in Desk holds its worktree $T/wt/CV-1 (pid $$) · its worker starts once that conversation ends" ]'
+talks ended; q set CV-2 state=done session_id=null
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-744 AC2 once the conversation has ended, the next pass spawns the worker and drops the hold" \
+  '[ "$(field CV-1 state)" = "\"running\"" ] && grep -qx CV-1 "$T/wb-spawns" && [ "$(field CV-1 worktree_busy)" = null ]'
+for k in CV-1 CV-2; do q set "$k" state=done session_id=null; done
+rm -f "$HOME/.desk-autopilot/ui/sessions.json"
+# CV-3's worktree is left half set up, which setup removes if it fails again, and its claim lock is held
+# (by this shell, as desk-ui would while it puts a conversation there): setup does not run, and it waits.
+mkdir -p "$T/wt/CV-3"; : > "$T/wt/CV-3/.desk-setup-incomplete"; : > "$T/setup-ran"
+cat > "$T/desk/bin/setup-worktree.sh" <<EOF
+echo "\$2" >> "$T/setup-ran"; mkdir -p "$T/wt/\$2"; echo "[setup-worktree] worktree=$T/wt/\$2"; echo "[setup-worktree] branch=\$3"
+EOF
+CV3_LOCK=$(node --input-type=module -e "import { claimLock } from '$B/desk-ui-sessions.mjs'; console.log(claimLock(process.env.HOME, process.argv[1]))" "$T/wt/CV-3")
+mkdir -p "$CV3_LOCK"; echo "$$" > "$CV3_LOCK/pid"
+q add CV-3; q set CV-3 state=triaged lane=A branch=fix/CV-3
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-744 a half-set-up worktree whose claim lock is held is not set up again, and its ticket waits" \
+  '[ "$(field CV-3 state)" = "\"triaged\"" ] && ! grep -qx CV-3 "$T/setup-ran" && [ -f "$T/wt/CV-3/.desk-setup-incomplete" ] && echo "$out" | grep -qF "CV-3: WORKTREE IN USE — a conversation in Desk holds its worktree $T/wt/CV-3, or may: its claim lock is held"'
+rm -rf "$CV3_LOCK"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-744 once the claim lock is free, the next pass sets it up and spawns its worker" \
+  '[ "$(field CV-3 state)" = "\"running\"" ] && grep -qx CV-3 "$T/setup-ran" && grep -qx CV-3 "$T/wb-spawns"'
+q set CV-3 state=done session_id=null
+cat > "$T/desk/bin/setup-worktree.sh" <<EOF
+mkdir -p "$T/wt/\$2"; echo "[setup-worktree] worktree=$T/wt/\$2"; echo "[setup-worktree] branch=\$3"
+EOF
+
 # W-5 is a fix try on its open PR whose worker was killed mid-edit, leaving an uncommitted change: its
 # own session is resumed, not held. W-6 is a fix try requeued for a fresh worker, with an uncommitted change no worker
 # of its own is resuming: still held.

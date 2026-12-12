@@ -413,6 +413,14 @@ export function machineProfile() {
   if (machineCache === undefined) { machineStamp = profileStampNow(); machineCache = M.readProfile(machineProfilePath()); }
   return machineCache;
 }
+// A long-lived process (desk-ui's server) drops what it read so the next read sees edits since.
+// Config files are re-read by their stat stamp already; this drops the machine profile and any pin.
+export function forgetReads() { machineCache = undefined; snapshot = null; }
+// A name in desk's state that workers write all the time and that changes no count: the log and
+// read-only clone folders (logs/, ref/) and any log file, a round rotateRound moved aside included
+// (`.log.round<n>`, `.gz` once compressed). Not any name with `.log.` in it: a repo slug keeps its dots.
+// desk-q's state stamp and desk-ui's watcher both skip it.
+export const quietStateName = (n) => n === 'logs' || n === 'ref' || /\.log(\.round\d+(\.gz)?)?$/.test(n);
 // The profile is read again on its next use, as a long-running reader needs after writing it.
 export const forgetMachineProfile = () => { machineCache = undefined; };
 // The same, only where the file (or DESK_MACHINE) changed since it was read, so a long-running reader
@@ -486,7 +494,13 @@ function configuredNow(root) {
   try { slugs = readdirSync(join(root, 'repos')).sort(); } catch { return []; }
   return slugs.map((slug) => ({ slug, config: join(root, 'repos', slug, 'config.md') }))
     .filter((r) => existsSync(r.config))
-    .map((r) => ({ ...r, ghRepo: repoConfigValue(r.slug, 'gh-repo', root) ?? r.slug.replace('__', '/') }));
+    .map((r) => ({ ...r, ghRepo: ghRepoOfSlug(r.slug, root) }));
+}
+// Repo `slug`'s GitHub repo: its §0 GitHub repo, else its slug's (a `none` or unreadable row reads as unset).
+export function ghRepoOfSlug(slug, root = deskConfigRoot()) {
+  let v = null;
+  try { v = repoConfigValue(slug, 'gh-repo', root); } catch { /* unreadable: the slug's */ }
+  return v && !isNone(v) ? v : slug.replace('__', '/');
 }
 
 // Where a ticket's Jira Repository field (ticket-facts.mjs `repository`) sends it, matched against each
@@ -516,7 +530,8 @@ export function repoPlacement(repository, root = deskConfigRoot()) {
     const selfHit = [...labelsRow('other-names'), ...(self.slug ? labelsRow('other-names', self.slug, root) : [])].some(names);
     hits = repos.filter((r) => r.slug !== self.slug && labelsRow('other-names', r.slug, root).some(names));
     if (selfHit && !hits.length) return null;
-    if (selfHit) hits = [{ slug: self.slug ?? own ?? 'this repo' }, ...hits];
+    // This repo and another both answer to the name: ambiguous, so `hits` keeps only configured repos.
+    if (selfHit) return { repository, unknown: true, slugs: [self.slug ?? own ?? 'this repo', ...hits.map((r) => r.slug)] };
     otherName = true;
   }
   if (hits.length !== 1) return { repository, unknown: true, slugs: hits.map((r) => r.slug) };
@@ -1158,8 +1173,14 @@ const rowDefault = (id) => ROWS.find((e) => e.id === id).default;
 // The §3b spend guards, each read by parseBudget (config-schema.mjs).
 export const workerBudget = () => parseBudget(resolve({ env: 'AUTOPILOT_BUDGET_USD', id: 'worker-budget', fallback: rowDefault('worker-budget') }), 'the per-worker budget');
 export const BATCH_BUDGET_LABEL = 'the batch budget';
-export const batchBudgetRaw = () => resolve({ env: 'AUTOPILOT_BATCH_BUDGET_USD', id: 'batch-budget', fallback: rowDefault('batch-budget') });
+// $AUTOPILOT_BATCH_BUDGET_USD, else config §3b (`slug`'s repo's where given, else this repo's), else the default.
+export const batchBudgetRaw = (slug = null) => (slug == null
+  ? resolve({ env: 'AUTOPILOT_BATCH_BUDGET_USD', id: 'batch-budget', fallback: rowDefault('batch-budget') })
+  : resolve({ env: 'AUTOPILOT_BATCH_BUDGET_USD', fallback: () => repoConfigValue(slug, 'batch-budget') ?? rowDefault('batch-budget') }));
 export const batchBudget = () => parseBudget(batchBudgetRaw(), BATCH_BUDGET_LABEL);
+// The budget a batch runs under, as the pass weighs it: {raw, label}, its queue's `budget_usd`, else `raw()`.
+export const batchBudgetOf = (queue, raw = batchBudgetRaw) => (queue?.budget_usd != null
+  ? { raw: queue.budget_usd, label: "the queue's budget_usd" } : { raw: raw(), label: BATCH_BUDGET_LABEL });
 
 // §3b Worker models, Worker location and Phase 0 levers, each read by its grammar in config-schema.mjs.
 export const workerModels = () => parseWorkerModels(resolve({ id: 'worker-models', fallback: rowDefault('worker-models') }));
@@ -1785,6 +1806,8 @@ export function fileBudget(row = fileBudgetSpans()) { return fileBudgetOf(row); 
 // Tracker changed finishes as it started (trackerChangeLines says so when it changes).
 // -> { ok: true, kind } | { ok: false, error }
 export const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+// A whole Jira issue key, as Jira writes one.
+export const JIRA_KEY = /^[A-Z][A-Z0-9_]*-\d+$/;
 // `--batch <name>` (or `--batch=<name>`) on any desk command names its batch as DESK_BATCH does, for a
 // caller whose exports do not outlive one shell call. It leaves argv before the command reads its own
 // arguments (up to a bare `--`, past which arguments belong to another command), and is set in the
@@ -2399,15 +2422,18 @@ export function tmpfsUsage() {
 export const uuid = () => randomUUID();
 
 // Probe by connecting, which works the same on Linux and macOS and needs no ss/lsof.
-export function portInUse(port, timeoutMs = 400) {
-  const probe = (host) => new Promise((res) => {
+// Whether anything accepts a connection on host:port (a listener on the wildcard address counts).
+export function probePort(port, host, timeoutMs = 400) {
+  return new Promise((res) => {
     const s = net.connect({ port, host });
     const done = (v) => { s.destroy(); res(v); };
     s.setTimeout(timeoutMs, () => done(false));
     s.once('connect', () => done(true));
     s.once('error', () => done(false));
   });
-  return Promise.all([probe('127.0.0.1'), probe('::1')]).then((r) => r.some(Boolean));
+}
+export function portInUse(port, timeoutMs = 400) {
+  return Promise.all([probePort(port, '127.0.0.1', timeoutMs), probePort(port, '::1', timeoutMs)]).then((r) => r.some(Boolean));
 }
 
 // ---- the session's permission mode ---------------------------------------------------------

@@ -207,6 +207,12 @@ export const runOnce = (bin, args = [], { env = null } = {}) => heldRead([bin, a
 
 // A held read under a name of its own, `[name]`, which prefetch can start by that name alone.
 const named = new Map();
+/**
+ * @param {string} name
+ * @param {() => any} run
+ * @param {() => any} start
+ * @param {any} [pending] what it answers before the first read lands, in run()'s own shape
+ */
 export function namedRead(name, run, start, pending = PENDING) {
   const read = () => heldRead([name], run, start, pending);
   named.set(JSON.stringify([name]), read);

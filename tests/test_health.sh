@@ -288,8 +288,12 @@ check "DS-1094 AC2 a server error holds no spawn and is no sign-in" \
 check "DS-1094 AC2 its first try is retried after 5 minutes" 'grep -qF "GitHub CLI: a server error, not a sign-in (try 1); tried again at" <<< "$out" && [ "$(gap)" = 5 ] && [ "$(calls gh)" = 1 ]'
 pj
 check "DS-1094 AC2 a pass before the retry is due does not run it again" '[ "$(calls gh)" = 1 ] && grep -qF "(try 1, not due again yet)" <<< "$out" && [ -z "$(pushes)" ]'
+# runs: gh's failing_runs count, which the Health screen shows as "failing N passes".
+runs(){ node -e 'const h = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); console.log(h.failing_runs?.gh?.n)' "$T/state/health.json"; }
+check "DS-732 a pass that skips the retry keeps its failing-runs count" '[ "$(runs)" = 1 ]'
 due; pj
 check "DS-1094 AC2 the second try is retried after 15 minutes, still untold" '[ "$(calls gh)" = 2 ] && [ "$(gap)" = 15 ] && [ -z "$(pushes)" ]'
+check "DS-732 a pass that runs the retry counts it" '[ "$(runs)" = 2 ]'
 due; pj
 check "DS-1094 AC2 the third after 45 minutes, still untold" '[ "$(calls gh)" = 3 ] && [ "$(gap)" = 45 ] && [ -z "$(pushes)" ]'
 due; pj
@@ -842,10 +846,13 @@ check "DS-577 AC1 it names both logins"                                  'grep -
 check "DS-577 AC1 read from the default gh login with no Review account" '[ "$(lastdir)" = default ]'
 check "DS-577 AC3 it holds no spawn"                                     'grep -q "^health: all checks pass" <<< "$out" && grep -q "reviewer failing, holding review and fix tries on PRs red only on a verdict state check, not spawns" <<< "$out"'
 check "#881 a mismatch says the review the merge driver needs still goes" 'grep -qF "except the review a head with no clean verdict needs, which the merge driver counts though the gate does not" <<< "$out"'
+rvruns(){ node -e 'const h = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); const r = h.failing_runs?.reviewer; console.log(r ? `${r.n} ${!!r.since}` : "none")' "$T/state/health.json"; }
+check "DS-732 the failing reviewer's runs are kept in failing_runs, with since, for the Health screen" '[ "$(rvruns)" = "1 true" ]'
 
 echo agent-pullbot > "$T/ghuser"
 hl
 check "DS-577 AC4 the posting login listed: passes, nothing held or said" '[ "$rv" = null ] && [ -z "$(pushes)" ] && ! grep -qi reviewer <<< "$out"'
+check "DS-732 a passing reviewer leaves failing_runs" '[ "$(rvruns)" = none ]'
 
 EXTRA="$GATE_ROWS
 | Review account | \`agent-pullbot: $T/gh-pullbot\` |" config yes yes

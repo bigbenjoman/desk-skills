@@ -934,12 +934,21 @@ rm -f "$DESK_EXIT_FILE"
 # write leaves the supervisor's interval to find the exit.
 export DESK_EXIT_KEY="$TICKET"
 mkdir -p "$DESK_EXITS_DIR" 2>/dev/null || true
+# Once claude exits, this session's round goes into the token log (token-log.mjs) before the exit
+# record wakes the pass: its tokens, notional cost and wall time from the log, or unknown where the
+# log has no result event. A line that cannot be written never holds the exit up. A stop (queue stop's
+# worker-stop.mjs) signals the wrapper's whole group: the trap records the round once claude has gone,
+# inside the stop's grace, and leaves the exit record to the stop.
+export DESK_TOKEN_LOG_MJS="$BIN/token-log.mjs" DESK_TOKEN_STATE="$STATE"
 # On an endpoint, the session's own config folder: a resume runs in the folder its first start made.
 endpoint_launch "$SID" ${AUTOPILOT_RESUME:+--resume}
 # A supervisor's tick deletes the files it has seen; with none installed, nothing older than a day is kept.
 find "$DESK_EXITS_DIR" -type f -mtime +0 -delete 2>/dev/null || true
-# Runs the worker, then writes its exit record and the wake-up file.
-EXIT_WRAP='"$@"; rc=$?; at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; rec="$(printf "{\"session\":\"%s\",\"code\":%d,\"at\":\"%s\"}" "$DESK_EXIT_SID" "$rc" "$at")"
+# Runs the worker, records its round in the token log, then writes its exit record and the wake-up file.
+EXIT_WRAP='round() { node "$DESK_TOKEN_LOG_MJS" record --state "$DESK_TOKEN_STATE" --ticket "$DESK_EXIT_KEY" --session "$DESK_EXIT_SID" --log "$DESK_WORKER_LOG" </dev/null >/dev/null 2>&1 || true; }
+trap "round; exit 143" TERM HUP INT
+"$@"; rc=$?; trap - TERM HUP INT; at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; rec="$(printf "{\"session\":\"%s\",\"code\":%d,\"at\":\"%s\"}" "$DESK_EXIT_SID" "$rc" "$at")"
+round
 node "$DESK_STOP_MJS" exit "$DESK_EXIT_FILE" "$DESK_EXIT_SID" "$rc" "$at" </dev/null >/dev/null 2>&1 || printf "%s\n" "$rec" > "$DESK_EXIT_FILE"
 tmp="$DESK_EXITS_DIR/.$DESK_EXIT_KEY.$$.tmp"
 { printf "%s\n" "$rec" > "$tmp" && mv -f "$tmp" "$DESK_EXITS_DIR/$DESK_EXIT_KEY.$(date +%s).json"; } 2>/dev/null || rm -f "$tmp" 2>/dev/null

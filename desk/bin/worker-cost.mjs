@@ -131,7 +131,7 @@ export function waitOnly(log, from) {
 }
 
 // The starts in one log: a fresh session's, and each resume of it.
-function spawnStarts(logText) {
+export function spawnStarts(logText) {
   const starts = [];
   for (const line of logText.split('\n')) {
     if (!line.includes(SPAWN_EVENT)) continue;
@@ -311,6 +311,13 @@ export function workerLogs(stateDir, key, since = null) {
     .map((n) => join(dir, n))
     .filter((f) => { try { return Number.isNaN(from) || statSync(f).mtimeMs >= from; } catch { return false; } });
 }
+
+// A log holding nothing but preflights: the spawn after them was refused, so no worker ran in it. A
+// line of stderr is a worker that ran and died, so it is a run.
+export const preflightOnly = (text) => text.split('\n').every((l) => {
+  if (!l.trim()) return true;
+  try { return JSON.parse(l)?.type === PREFLIGHT_EVENT; } catch { return false; }
+});
 
 // -> { key, runs, unknown, usage, preflight, first, stages, sessions, tokens } for a queue ticket with a
 // log, or null for one no worker ran. `tokens` is tokenRecord's, every run's added up. `unknown` counts the runs with no result event; any at all leaves `usage`

@@ -291,8 +291,14 @@ rmSync(process.env.DESK_SUBSCRIPTIONS);
 t('AC5 no file, with a folder for login B: a desk-q on B shows the default login\'s', lineOn(B), 0.2);
 t('AC5 and a desk-q on a folder outside the logins folder shows it too', lineOn(join(T, 'elsewhere')), 0.2);
 t('AC5 and the default its line shows is probed', startedOn(B, () => Q.probesDue([], { now: nowU }).map((x) => x.login.name).join()), 'b,default');
+// desk-ui's server, started with no CLAUDE_CONFIG_DIR, never probes a folder with no rule, so a desk-q on
+// it keeps probing that folder itself while the server's heartbeat is fresh.
+const serverSkips = (dir) => startedOn(dir, () => Q.probesDue([], { now: nowU }).filter((p) => !Q.serverProbesLogin(p.login)).map((p) => `${p.login.name}:${p.login.source}`).join());
+t('no file, a desk-q on login B under the logins folder: the server leaves B\'s probe to it', serverSkips(B), 'b:found');
+t('and a desk-q on a folder outside the logins folder: the server leaves that one to it too', startedOn(join(T, 'elsewhere'), () => Q.serverProbesLogin(L.loginOf(join(T, 'elsewhere')))), false);
 subscriptions([['default', '~/.claude', 'off'], ['b', '~/.claude-logins/b', 'in rotation']]);
 t('a desk-q on a default set off never probes it, beside a login in rotation', Q.probesDue([], { now: nowU }).map((x) => x.login.name).join(), 'b');
+t('and B in rotation is the server\'s to probe, so a desk-q on B leaves it to the server', serverSkips(B), '');
 subscriptions([['default', '~/.claude', 'off'], ['b', '~/.claude-logins/b', 'off']]);
 t('a desk-q on a default set off never probes it, with no other login in use', Q.probesDue([], { now: nowU + 86400000 }).length, 0);
 subscriptions([['default', '~/.claude', 'in rotation'], ['b', '~/.claude-logins/b', 'off']]);

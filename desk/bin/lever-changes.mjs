@@ -12,12 +12,12 @@ import { decisionEntry, appendDecisions } from './decisions.mjs';
 import { shortName } from './desk-env.mjs';
 import { REGISTRY, DECISION_RULE, TESTING_STATES, reasonWording, isValued, notDrawing, trialValues } from './lever-registry.mjs';
 import { leverStatesIn, trialId, inHoldback } from './levers-auto.mjs';
+import { BY_HAND } from './lever-log.mjs';
 
 export const CATEGORY = 'engineering';
 // The states an adopt or a revert leaves a lever in, as the evaluation and the trips write them.
 export const DECIDED = Object.freeze(['adopted', 'reverted', 'frozen']);
 export const VALUES = Object.freeze(['on', 'off']);
-const BY_HAND = 'ben';
 
 // A repo's short name from its slug: `bigbenjoman__desk-skills` is `desk-skills`.
 const repoName = (slug) => shortName(String(slug ?? ''));

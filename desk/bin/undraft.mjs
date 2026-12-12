@@ -95,6 +95,7 @@ import {
   PENDING_LIMIT_MS,
   SKIPPED_ON_DRAFT,
   evaluateGate,
+  ghTime,
   isHuman,
   latestPerCheck,
   loginIn,
@@ -517,7 +518,7 @@ function rerunCall(gate, cfg, n) {
 // cfg.cancels(name), what was tried for it at this head. The first stuck check gives a `rerun` of its job
 // (an orphan) or a `cancel` of its run (still in progress), and the person once one was tried at this
 // head or §3 ci-rerun is not yes. Null while every pending check may yet finish.
-const isoMs = (s) => (s && !String(s).startsWith('0001-') ? Date.parse(s) || null : null);
+const isoMs = (s) => (ghTime(s) ? Date.parse(s) || null : null);
 function stuckCall(gate, checks, cfg, n) {
   if (!cfg.runOf || !gate.pending.length) return null;
   const now = cfg.now ?? Date.now();

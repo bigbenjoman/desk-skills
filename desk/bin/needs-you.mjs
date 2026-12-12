@@ -12,9 +12,13 @@
 //       person's merge hold reads its files and checks there, to say once the hold's step is done.
 //       --no-settle skips that settling, so it writes nothing; --json prints the list as data
 //       (listItems): each item's question, actions, `cause` and how many held tickets wait behind it,
-//       and its `contract` (needs-you-contract.mjs contractOf). Items of one batch sharing a cause are
-//       listed as one line naming each (`dependants`, in the JSON on the first; the rest name it as `root`)
+//       its PR, the exact text its park waits for approval of, and its `contract` (needs-you-contract.mjs
+//       contractOf). Items of one batch sharing a cause are listed as one line naming each (`dependants`,
+//       in the JSON on the first; the rest name it as `root`)
 //   needs-you.mjs record <repo> <TICKET> <action> ["<text>"] [--by decider]
+//       Each record run from the command line that succeeds appends {at, batch, key, action, line} to
+//       ~/.desk-autopilot/needs-you-records.jsonl (chmod 600, one older copy kept past 512 KB), so the
+//       desk app can say an item it shows was answered elsewhere (recordsLogPath, readRecords).
 //       --by decider: the supervisor's decider recording, on a PR's review gaps, the review's own
 //       recommendation it took for the person under config §3 autopilot-judgement (decider.mjs
 //       takeGaps): the PR comment, the ask ledger and the fix name it as desk's take, and it is kept
@@ -208,6 +212,7 @@ import {
 } from './base-red.mjs';
 import {
   EXIT,
+  approveOf,
   browserRead,
   capacityText,
   designParkUrls,
@@ -308,6 +313,7 @@ import {
   snapshotOf,
 } from './desk-design.mjs';
 import {
+  HOME,
   PERMISSION_KEYS,
   SAFE_ID,
   createLabelled,
@@ -354,6 +360,7 @@ import {
   checkoutOf,
   conflictRecord,
   gateHeldAt,
+  ghRepoOf,
   heldAsks,
   heldDraft,
   holdOf,
@@ -384,13 +391,12 @@ import {
   worktreeBusyText,
 } from './desk-q-model.mjs';
 import {
-  DEFAULT_TIMES,
   PRODUCTION_BROKEN,
   answer,
-  checkinTimes,
   openQuestions,
   override,
   readDecisions,
+  repoCheckinTimes,
 } from './digest.mjs';
 import {
   batchSkip,
@@ -445,6 +451,7 @@ import {
   FAILED,
   approvalFiles,
   evaluateGate,
+  ghTime,
   globToRegExp,
   holdConfigGap,
   holdNeedsPerson,
@@ -607,11 +614,21 @@ import {
 } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  appendFileSync,
+  chmodSync,
+  closeSync,
   existsSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
   readFileSync,
+  readSync,
   realpathSync,
+  renameSync,
+  statSync,
 } from 'node:fs';
 import {
+  dirname,
   join,
   resolve,
 } from 'node:path';
@@ -744,7 +761,6 @@ const prShows = (v) => (v.state === 'CLOSED' ? 'closed without merging' : `unmer
 // ---- Work finished outside desk. The pass looks for it only on tickets it could spawn, so a parked
 // ticket whose PR merged, or a worktree pushed since the pass held it, stays listed until list reads
 // it again here. A read that fails is null, and the item stays as it was.
-const ghRepoOf = (r) => repoConfigValue(r.slug, 'gh-repo') ?? r.slug.replace('__', '/');
 // Batch `r`'s repo's default branch (§0), never a named batch's base.
 const defaultOf = (r) => repoConfigValue(r.slug, 'default-branch') ?? 'main';
 const quiet = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] };
@@ -3242,7 +3258,7 @@ function itemOf(r, x, reads = null, finds = reads) {
     // What its worktree holds that origin does not, as the last pass read it.
     // A gated write's exact text (park.approve) is printed whole under the question by listText; the
     // note points the session there, since it asks from this one line.
-    const approval = t.park?.approve?.body ? 'Its exact text awaiting approval follows this line: show it verbatim before you ask.' : '';
+    const approval = approveOf(t) ?'Its exact text awaiting approval follows this line: show it verbatim before you ask.' : '';
     // park.stale explains a condition the pass recorded none; once a new one is recorded it no longer applies.
     const stale = t.park?.stale && t.park.clears_when?.kind === 'none' ? `${capital(t.park.stale)}.` : '';
     // The person's answer to the same ticket, cause and subject that the pass did not apply, and why.
@@ -3745,8 +3761,8 @@ function listBody(c, now) {
     if (i.dependants) lines.push(`  ${dependantsText(i.dependants)}`, ...i.members.slice(1).map((m) => `  ${m.t.key}: ${m.need}${noteOf(m)}`));
     // A write its park waits for the person to approve: the exact text, verbatim, under the question.
     for (const m of i.members ?? [i]) {
-      const a = m.t.state === 'parked' ? m.t.park?.approve : null;
-      if (a?.body) lines.push(...approvalLines(m.t.key, a));
+      const a = approveOf(m.t);
+      if (a) lines.push(...approvalLines(m.t.key, a));
     }
   };
   shown.forEach(itemLines);
@@ -3782,16 +3798,40 @@ export function causeOf(i) {
 }
 
 // One item as data: what listText prints for it, with its key, its cause and how many held tickets wait
-// behind it. `id` is stable while the item is the same item: its batch, key and kind.
+// behind it. `id` is stable while the item is the same item: its batch, key and kind. `pr` is the
+// ticket's PR, and `approve` the write its park waits for the person to approve, its body verbatim.
+// A key record answers through recordRepoItem: an item of the repo's own, not a queue ticket's.
+function repoItem(ticket) {
+  return ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(PROMOTION_OWNER) || ticket.startsWith(PROMOTION_APPROVE) || ticket.startsWith(PROMOTE) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === REPO_STALLED || ticket.startsWith(`${REPO_STALLED}:`) || ticket === PERSON_HOLD || ticket.startsWith(DEAD_ROOT) || ticket === PAGE || ticket === LEASE_TRIAL || ticket === MACOS_WAIT || ticket.startsWith(`${SIGNIN}:`) || ticket.startsWith(`${TRUST}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket === OTHERS_PRS || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(ROUTED) || ticket.startsWith(PROPOSAL) || ticket.startsWith('stuck-pr:');
+}
+// Whether record refuses `action` on item `i` without text: a queue ticket's by TEXT_ACTIONS; a repo
+// item's only for an ask's answer (never a choice, whose options are named by the session that asked)
+// and a proposal's promote where the proposal names no value.
+const needsText = (i, action) => {
+  const verb = action.split(' ')[0];
+  if (!repoItem(i.t.key)) return TEXT_ACTIONS[verb] === 'needs';
+  if (i.kind === 'ask') return verb === 'answer' && !i.choice;
+  return !!i.proposal && verb === 'promote' && !i.to;
+};
 // The ticket item `i` names: its own `ticket`, else its key, unless it is repo-level or a made-up key.
 export const itemTicket = (i) => i.ticket ?? (i.repoLevel || i.t.key.includes(':') ? null : i.t.key);
+// A usage hold's reset, as an ISO time (the queue keeps it in seconds), or null where the pass did not learn it.
+const usageResetIso = (r) => {
+  const s = r.q?.usage_hold?.resets_at;
+  return s != null && Number.isFinite(Number(s)) ? new Date(Number(s) * 1000).toISOString() : null;
+};
 function itemJson(i, now) {
   const ticket = itemTicket(i);
+  // A ticketless PR's item carries its PR as `pr`, and a promotion PR's as `promotion`: their tickets
+  // are a key alone, with no result for ownPr to read.
+  const pr = Number(i.pr ?? i.promotion ?? ownPr(i.t));
   return { id: `${i.r.word}:${i.t.key}:${i.kind}`, cause: i.cause ?? null, kind: i.kind, repo: i.r.repo, batch: i.r.word, key: i.t.key, ticket,
     ...(({ as_of, age_s }) => ({ since: as_of, waited_s: age_s }))(inputAge(i.since, now)),
     question: i.need, note: i.note || null, behind: i.behind ?? 0, production_broken: !!i.broken, repo_level: !!i.repoLevel,
+    pr: Number.isInteger(pr) && pr > 0 ? pr : null,
+    approve: approveOf(i.t),
     ...(i.kind === 'follow' ? { who: i.who } : {}), ...(forInfo(i) ? { fyi: true } : {}),
-    actions: i.actions.map(([action, why, note]) => ({ action, recommended: why != null, why: why ?? null, note: note ?? null })),
+    actions: i.actions.map(([action, why, note]) => ({ action, recommended: why != null, why: why ?? null, note: note ?? null, needs_text: needsText(i, action) })),
     contract: i.contract ?? null };
 }
 
@@ -3817,7 +3857,7 @@ export function listItems({ word = null, settle = false, now = Date.now(), repos
     moving: c.moving.map(({ r, key, pr, text }) => ({ batch: r.word, key, pr, text })),
     waiting: c.waiting.map((i) => ({ batch: i.r.word, key: i.t.key, pr: i.pr, waiting_on: i.waitingOn, question: i.need })),
     held: c.held.map(({ r, key, text }) => ({ batch: r.word, key, text })),
-    usage: (c.usage ?? []).map(({ r, text }) => ({ batch: r.word, key: USAGE_ITEM, text })) };
+    usage: (c.usage ?? []).map(({ r, text }) => ({ batch: r.word, key: USAGE_ITEM, text, resets_at: usageResetIso(r) })) };
 }
 
 // A queue.mjs command run from the named repo's checkout, so the permissions and GitHub repo it reads
@@ -3923,7 +3963,7 @@ export const TEXT_ACTIONS = { answer: 'needs', resume: 'needs', reject: 'needs',
 // `by` 'decider' marks an answer the decider took for the person (record answer --by decider): its PR
 // comment, ask-ledger entry and fix say so, and answer.mjs keeps it out of the ticket's Decisions.
 export function record({ word, ticket, action, text = '', by = null, now = Date.now(), repos = loadRepos(now, word), reads = READS }) {
-  if (ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(PROMOTION_OWNER) || ticket.startsWith(PROMOTION_APPROVE) || ticket.startsWith(PROMOTE) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === REPO_STALLED || ticket.startsWith(`${REPO_STALLED}:`) || ticket === PERSON_HOLD || ticket.startsWith(DEAD_ROOT) || ticket === PAGE || ticket === LEASE_TRIAL || ticket === MACOS_WAIT || ticket.startsWith(`${SIGNIN}:`) || ticket.startsWith(`${TRUST}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket === OTHERS_PRS || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(ROUTED) || ticket.startsWith(PROPOSAL) || ticket.startsWith('stuck-pr:')) return recordRepoItem({ word, ticket, action, text, now, repos, reads });
+  if (repoItem(ticket)) return recordRepoItem({ word, ticket, action, text, now, repos, reads });
   // A ticket is in one batch at most, so the batch named that holds it is the one its answer goes to.
   const { named, scope } = batchesNamed(repos, word);
   const r = scope.find((b) => b.q?.tickets?.[ticket]) ?? named;
@@ -4040,7 +4080,7 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     const { v, err, repo } = readPr(pr, ',body,mergeable,mergeStateStatus');
     if (!v?.state) return say(false, `could not read PR #${pr}'s state from GitHub${err ? ` (${err})` : ''}, so it is not marked done and stays on your list.`);
     if (v.state === 'MERGED') {
-      const at = v.mergedAt && !String(v.mergedAt).startsWith('0001-') ? v.mergedAt : new Date(now).toISOString();
+      const at = ghTime(v.mergedAt) ?? new Date(now).toISOString();
       const m = queueCmd(r, ['set', ticket, 'pr_status.state=MERGED', `pr_status.merged_at=${at}`]);
       if (!m.ok) return say(false, `GitHub shows PR #${pr} merged, but recording it was refused: ${m.out}`);
       return say(true, `GitHub shows PR #${pr} merged, so it is off your list.`);
@@ -4117,7 +4157,7 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
   const elsewhereDone = ({ repo, pr, mergedAt }) => {
     const open = openPrOf(x.t, { how: 'done', read: (n) => readPr(n).v?.state, here: `https://github.com/${ghRepoOf(r)}`.toLowerCase() });
     if (open) return say(false, `${openPrRefusal(ticket, open)}, and it stays on your list.`);
-    const at = mergedAt && !String(mergedAt).startsWith('0001-') ? new Date(mergedAt).toISOString() : new Date(now).toISOString();
+    const at = new Date(ghTime(mergedAt) ?? now).toISOString();
     const how = `you said done; PR #${pr} merged in ${repo}${mergedAt ? ` at ${utc(at)}` : ''}`;
     const status = { pr, state: 'MERGED', merged_at: at, url: `https://github.com/${repo}/pull/${pr}` };
     const m = queueCmd(r, [...shippedSet(x.t, how, pr, at), `pr_status=${JSON.stringify(status)}`]);
@@ -4574,10 +4614,7 @@ export function ask({ word, text, until = [], options = [], recommend = null, ap
     const by = applyBy == null ? null : applyByOf(applyBy, new Date(now));
     if (applyBy != null && !by) return { ok: false, line: `--apply-by wants a local HH:MM or an ISO time, not "${applyBy}"` };
     const nd = recommend ? neverDefault(what, recommend, never) : null;
-    let times = null;
-    try { times = [].concat(repoConfigValues(r.slug, 'checkin-times') ?? []).join(' ') || null; } catch { /* unread: the default times */ }
-    const c = checkinTimes(times);
-    const at = !recommend || nd ? null : by ?? nextCheckin(c.ok ? c.times : DEFAULT_TIMES, new Date(now));
+    const at = !recommend || nd ? null : by ?? nextCheckin(repoCheckinTimes(r.slug), new Date(now));
     choice = { options, recommended: recommend, apply_by: at ? at.toISOString() : null, never_default: nd };
   }
   const { id, added, until: kept, ask: a } = addAsk(r.stateDir, what, now, { until, choice, contract: { ...checked.contract, ...(reversible ? { reversible: true } : {}) } });
@@ -4714,12 +4751,53 @@ export function run(argv, { reads } = {}) {
   return end(0);
 }
 
+// The machine's log of answers recorded from the command line, whichever session or window ran them.
+const recordsLogPath = (home = HOME) => join(home, '.desk-autopilot', 'needs-you-records.jsonl');
+const RECORDS_ROLL_BYTES = 512 * 1024;
+function logRecord(entry, path = recordsLogPath()) {
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+    if (existsSync(path) && statSync(path).size > RECORDS_ROLL_BYTES) renameSync(path, `${path}.1`);
+    appendFileSync(path, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+    chmodSync(path, 0o600);
+  } catch (e) { console.error(`needs-you: the records log was not written (${e.code ?? e.message})`); }
+}
+// The batch a record named by `word` went to, as list --json names it (`<repo>` or `<repo>:<batch>`):
+// the one holding the ticket, as record finds it, else the batch the word names; the word as typed
+// where it names none.
+function recordedBatch(word, key, repos = null) {
+  try {
+    const { named, scope } = batchesNamed(repos ?? loadRepos(Date.now(), word), word);
+    return (scope.find((b) => b.q?.tickets?.[key]) ?? named).word ?? word;
+  } catch { return word; }
+}
+// The log's entries recorded at or after `since` (ms), oldest first, read from at most its last `tail` bytes.
+export function readRecords({ since = 0, tail = 256 * 1024, path = recordsLogPath() } = {}) {
+  let text = '';
+  try {
+    const fd = openSync(path, 'r');
+    try {
+      const size = fstatSync(fd).size, from = Math.max(0, size - tail);
+      const buf = Buffer.alloc(size - from);
+      readSync(fd, buf, 0, buf.length, from);
+      text = buf.toString('utf8');
+      if (from > 0) text = text.slice(text.indexOf('\n') + 1);
+    } finally { closeSync(fd); }
+  } catch { return []; }
+  return text.split('\n').flatMap((l) => { try { const e = JSON.parse(l); return e && Date.parse(e.at) >= since ? [e] : []; } catch { return []; } });
+}
+
 const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
   catch { return false; }
 })();
 if (isMain) {
-  const { code, out, err } = run(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  const { code, out, err } = run(argv);
+  if (code === 0 && argv[0] === 'record' && argv.length >= 4) {
+    const [, word, key, verb, ...more] = argv;
+    logRecord({ at: new Date().toISOString(), batch: recordedBatch(word, key), key, action: verb === 'override' ? `override ${more[0] ?? ''}` : verb, line: out.split('\n')[0] });
+  }
   // Through console, which drops a write to a closed pipe rather than throwing EPIPE and exiting 1.
   if (out) console.log(out.replace(/\n$/, ''));
   if (err) console.error(err.replace(/\n$/, ''));

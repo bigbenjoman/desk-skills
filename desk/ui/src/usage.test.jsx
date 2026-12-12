@@ -1,0 +1,796 @@
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import App from './App.jsx';
+import { Usage } from './usage.jsx';
+import { level, paceOf, step, usageBadge } from './usage-figures.js';
+import { stubServer } from './test-server.js';
+
+// Sunday 29 November 2026, 20:00 local: 132 h into a 7-day window that resets Tuesday 1 December at
+// 08:00, so 88% used fills it at Monday 14:00, 18 h before the reset.
+const NOW = new Date(2026, 10, 29, 20, 0).getTime();
+const RESET = new Date(2026, 11, 1, 8, 0).getTime();
+const H5 = new Date(2026, 10, 29, 23, 10).getTime();
+const MIN = 60000;
+
+const reading = (d7, at = NOW - MIN, h5 = 32) => ({ five_hour: { pct: h5, resets_at: H5 }, seven_day: { pct: d7, resets_at: RESET }, at, none: [] });
+const sub = (name, email, more = {}) => ({ name, email, label: email, plan: 'Max 5x', folder: `~/.claude-logins/${name}`, badge: 'Unused',
+  is_default: false, is_fallback: false, off: false, pinned: [], workers: 0, reading: reading(12), limit: null, ...more });
+const repo = (name, email, more = {}) => ({ slug: `studia__${name}`, name, email, source: 'row', known: true, on: null, workers: 0, ready: 0, ...more });
+
+// ben@studia.example the default at 88%; studia-web and ai-agents pinned to ops@studia.example (work-2).
+// With `fallback`, spare@studia.example (work-4) is Claude's fallback; with `moved` too (by default, while
+// `limited`), the last pass of each repo following the default started its new local work there.
+// `why` is why the pass moved (the server's fallback.why): at a limit, past the switch share, or past the
+// pacing headroom.
+function subscriptions({ d7 = 88, limited = false, at = NOW - MIN, fallback = false, moved = fallback && limited, why = limited ? 'limit' : 'pace' } = {}) {
+  const def = sub('default', 'ben@studia.example', { plan: 'Max 20x', folder: '~/.claude', badge: 'Default', is_default: true, reading: reading(d7, at),
+    limit: limited ? { type: 'seven_day', at: RESET } : null });
+  return {
+    claude: [def, sub('work-2', 'ops@studia.example', { badge: 'Pinned · 2 repos', pinned: ['studia-web', 'ai-agents'], on: 'work-2' }),
+      sub('work-3', 'ben@personal.example', { plan: 'Pro', badge: 'Off', off: true, reading: null }),
+      ...(fallback ? [sub('work-4', 'spare@studia.example', { badge: 'Fallback', is_fallback: true, reading: reading(20) })] : [])],
+    codex: [sub('default', 'ben@studia.example', { plan: 'Pro', folder: '~/.codex', badge: 'Default', is_default: true, reading: { five_hour: { pct: 9, resets_at: H5 }, seven_day: { pct: 46, resets_at: RESET }, at: NOW - MIN, none: [] } })],
+    default_email: 'ben@studia.example',
+    fallback: fallback ? { name: 'work-4', email: 'spare@studia.example', active: moved, why: moved ? why : null } : null,
+    repos: [
+      repo('ai-agents', 'ops@studia.example', { on: 'work-2', workers: 3 }),
+      repo('desk-skills', 'ben@studia.example', { source: 'default', on: 'default', ready: 12, workers: limited ? 0 : 4, on_fallback: moved }),
+      repo('studia-reports', 'old@studia.example', { source: 'unknown email', known: false }),
+      repo('studia-web', 'ops@studia.example', { on: 'work-2' }),
+      repo('studia-zendesk', 'ben@studia.example', { source: 'default', on: 'default', on_fallback: moved }),
+    ],
+    waiting: limited && !moved ? [{ email: 'ben@studia.example', name: 'default', type: 'seven_day', at: RESET, repos: [{ name: 'desk-skills', ready: 12 }, { name: 'studia-zendesk', ready: 0 }] }] : [],
+    probe_every_ms: 5 * MIN,
+  };
+}
+
+const snapshotOf = (subs) => ({ at: new Date(NOW).toISOString(), rev: 1, needs_you: { count: 0, put_off: 0, oldest_at: null }, machine: { running: 7, cap: 30, room: 7, avail_gib: 27.5 },
+  repos: [], no_batch: [], tickets: {}, subscriptions: subs });
+
+const ROUTES = { inbox: () => <p>Inbox page</p>, usage: Usage };
+async function open(subs = subscriptions()) {
+  window.innerWidth = 1440;
+  const s = stubServer(snapshotOf(subs));
+  render(<App deps={{ get: s.get, Events: s.Events, store: undefined, routes: ROUTES }} />);
+  await screen.findByText(/^As of /);
+  return s;
+}
+const cmd = (key) => act(() => { fireEvent.keyDown(window, { key, metaKey: true }); });
+const banner = (id) => document.querySelector(`[data-banner="${id}"]`);
+const noWrite = () => Promise.reject(new Error('no write in these tests'));
+const draw = (subs) => render(<Usage snapshot={snapshotOf(subs)} path="/usage" get={noWrite} />);
+// A repo row's "Runs on" cell as it reads, without the subscription menu laid over it.
+const runsOnText = (row) => { const c = row.children[1].cloneNode(true); c.querySelectorAll('select, [aria-hidden]').forEach((n) => n.remove()); return c.textContent; };
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(NOW);
+  window.localStorage.clear();
+  window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => true });
+});
+afterEach(() => { cleanup(); vi.useRealTimers(); });
+
+describe('the pace', () => {
+  it('fills a linear projection before the reset, and none when it does not', () => {
+    expect(paceOf({ pct: 88, resets_at: RESET }, NOW)).toEqual({ at: new Date(2026, 10, 30, 14, 0).getTime(), hours: 18 });
+    expect(paceOf({ pct: 40, resets_at: RESET }, NOW)).toBe(null);
+    expect([step(88), step(89), step(90)]).toEqual([85, 85, 90]);
+  });
+});
+
+describe('Usage & costs', () => {
+  it('AC1 the hero names the default, its 7-day use, reset, pace and Watch', () => {
+    draw(subscriptions());
+    const hero = document.querySelector('[data-hero]');
+    expect(within(hero).getByRole('heading').textContent).toBe('Claude ben@studia.example (default) · 7d 88% · resets Tue 08:00');
+    expect(hero.querySelector('[data-pace]').textContent).toBe('At this pace: 100% Mon 14:00, 18 h before reset.');
+    expect(within(hero).getByText('Watch')).toBeTruthy();
+  });
+
+  it('AC2 lists each repo with its subscription, and ops@studia.example reads Pinned · 2 repos', () => {
+    draw(subscriptions());
+    const card = screen.getByRole('article', { name: 'ops@studia.example' });
+    expect(within(card).getByText('Pinned · 2 repos')).toBeTruthy();
+    expect(within(card).getByText('Pinned by studia-web and ai-agents')).toBeTruthy();
+    const runs = (name) => runsOnText(document.querySelector(`[data-repo="${name}"]`));
+    expect([runs('studia-web'), runs('ai-agents'), runs('desk-skills')]).toEqual(['ops@studia.example', 'ops@studia.example', 'Default (ben@studia.example)']);
+  });
+
+  it('AC3 a repo waiting for its subscription\'s reset says so, with its ready tickets and start', () => {
+    draw(subscriptions({ d7: 100, limited: true }));
+    expect(document.querySelector('[data-wait="desk-skills"]').textContent).toBe("desk-skills waits for ben@studia.example's 7-day reset · 12 ready · starts Tue 08:00");
+  });
+
+  it('AC4 no standby, rotation or most-room word appears', () => {
+    draw(subscriptions({ d7: 100, limited: true }));
+    expect(document.body.textContent).not.toMatch(/standby|rotation|most room/i);
+    cleanup();
+    draw(subscriptions());
+    expect(document.body.textContent).not.toMatch(/standby|rotation|most room/i);
+  });
+
+  it('AC5 a repo pinned to an account no subscription here is signed in to cannot start work', () => {
+    draw(subscriptions());
+    expect(document.querySelector('[data-unknown="studia-reports"]').textContent)
+      .toBe("✕ No subscription on this computer is signed in to old@studia.example, so studia-reports can't start work. Pick another subscription for it, or add one signed in to that account.Add subscription");
+  });
+
+  it('a repo pinned to an account only a subscription set off is signed in to says to turn it back on', () => {
+    const subs = subscriptions();
+    subs.repos[2] = { ...subs.repos[2], email: 'ben@personal.example', off: 'work-3' };
+    draw(subs);
+    expect(document.querySelector('[data-unknown="studia-reports"]').textContent)
+      .toBe("✕ The subscription on this computer signed in to ben@personal.example, work-3, is off, so studia-reports can't start work. Turn work-3 back on, or pick another subscription for it.");
+  });
+
+  it('a repo whose Subscription row could not be read shows a dash, and no alert naming an account', () => {
+    const subs = subscriptions();
+    subs.repos.push(repo('studia-new', null, { source: null, known: false, unread: true, off: null }));
+    draw(subs);
+    const row = document.querySelector('[data-repo="studia-new"]');
+    expect(runsOnText(row)).toBe('—');
+    expect(row.children[3].textContent).toBe('nothing running');
+    expect(document.querySelector('[data-unknown="studia-new"]')).toBe(null);
+    expect(document.body.textContent).not.toMatch(/null/);
+    expect(screen.getAllByRole('alert').map((a) => a.getAttribute('data-unknown'))).toEqual(['studia-reports']);
+  });
+
+  it('a repo on the default with no default at all is told to set one, not to turn it back on', () => {
+    const subs = subscriptions();
+    subs.claude = subs.claude.slice(1);
+    subs.repos = subs.repos.map((r) => (r.source === 'default' ? { ...r, known: false } : r));
+    draw(subs);
+    expect(document.querySelector('[data-unknown="desk-skills"]').textContent)
+      .toBe("✕ This computer has no default Claude subscription, so desk-skills can't start work. Set one, or pick another subscription for it.");
+  });
+
+  it('AC6 at its limit the hero bar is full and says repos wait until the reset', () => {
+    draw(subscriptions({ d7: 100, limited: true }));
+    const hero = document.querySelector('[data-hero]');
+    expect(hero.querySelector('[data-limit]').textContent).toBe("Limit reached. Repos on ben@studia.example wait until Tue 08:00. desk doesn't move them.");
+    expect(within(hero).getByRole('meter', { name: '7-day window 100%' }).getAttribute('aria-valuenow')).toBe('100');
+    expect(within(hero).getByText('Limit reached')).toBeTruthy();
+  });
+
+  it('AC10 a reading over two probe intervals old reads as stale', () => {
+    vi.setSystemTime(new Date(2026, 10, 29, 10, 5).getTime());
+    draw(subscriptions({ at: new Date(2026, 10, 29, 9, 12).getTime() }));
+    expect(document.querySelector('[data-stamp]').textContent).toBe('◌ Probe stale: last read 09:12');
+  });
+
+  it('a fresh reading reads as checked, with the next probe', () => {
+    draw(subscriptions());
+    expect(document.querySelector('[data-stamp]').textContent).toBe('Checked 19:59 · next 20:04');
+  });
+
+  it('draws the Subscriptions, Usage and Bills tabs, Usage the current one at /usage', () => {
+    draw(subscriptions());
+    const nav = within(screen.getByRole('navigation', { name: 'Usage & costs' }));
+    expect(nav.getAllByRole('button').map((b) => b.textContent)).toEqual(['Subscriptions', 'Usage', 'Bills']);
+    expect(nav.getByRole('button', { name: 'Usage' }).getAttribute('aria-current')).toBe('page');
+    expect(nav.getByRole('button', { name: 'Bills' }).getAttribute('aria-current')).toBe(null);
+  });
+
+  it('a reading that rounds to 100% with no limit holding reads Tight, never Limit reached', () => {
+    expect(level(100, false).word).toBe('Tight');
+    expect(level(99, true).word).toBe('Limit reached');
+  });
+
+  it('an off default keeps its Default badge, says it is off, and the repos on the default cannot start work', () => {
+    const subs = subscriptions();
+    subs.claude[0] = { ...subs.claude[0], off: true };
+    subs.repos = subs.repos.map((r) => (r.source === 'default' ? { ...r, known: false } : r));
+    draw(subs);
+    // The Claude card: the Codex default is signed in to the same account, and its grid comes after.
+    const card = screen.getAllByRole('article', { name: 'ben@studia.example' })[0];
+    expect(card.getAttribute('data-sub')).toBe('default');
+    expect(within(card).getByText('Default')).toBeTruthy();
+    expect(within(card).getByText("Off: desk won't pick it for new work.")).toBeTruthy();
+    expect(document.querySelector('[data-hero]').textContent)
+      .toBe("This computer's default Claude subscription, ben@studia.example, is off, so repos that aren't pinned can't start work.");
+    expect(document.querySelector('[data-unknown="desk-skills"]').textContent)
+      .toBe("✕ This computer's default Claude subscription is off, so desk-skills can't start work. Turn it back on, or pick another subscription for it.");
+    expect(document.querySelector('[data-stamp]').textContent).toBe('Checked 19:59 · next 20:04');
+  });
+
+  it('with new local work moved to the fallback, repos following the default run on it, and nothing says desk never switches', () => {
+    draw(subscriptions({ d7: 100, limited: true, fallback: true }));
+    const fbCard = screen.getByRole('article', { name: 'spare@studia.example' });
+    expect(within(fbCard).getByText('Fallback')).toBeTruthy();
+    expect(within(fbCard).getByText("The default is full, so new local work of repos that aren't pinned starts here until it has room.")).toBeTruthy();
+    const defCard = screen.getAllByRole('article', { name: 'ben@studia.example' })[0];
+    expect(within(defCard).getByText("Full: new local work of repos that aren't pinned starts on spare@studia.example, the fallback, until it has room.")).toBeTruthy();
+    const row = document.querySelector('[data-repo="desk-skills"]');
+    expect(runsOnText(row)).toBe('Fallback (spare@studia.example) for new local work');
+    expect(row.children[2].textContent).toBe('20%');
+    expect(document.querySelector('[data-wait="desk-skills"]')).toBe(null);
+    expect(document.querySelector('[data-limit]').textContent).toBe('Limit reached. Until Tue 08:00, new local work of repos that follow the default starts on spare@studia.example, the fallback.');
+    expect(document.body.textContent).not.toMatch(/never switches/);
+    expect(document.querySelector('[data-hero]').textContent).toContain('spare@studia.example · Fallback · 7d 20%');
+  });
+
+  it('a fallback the pass did not move work to (held: signed out, say) leaves the repos waiting for the default', () => {
+    draw(subscriptions({ d7: 100, limited: true, fallback: true, moved: false }));
+    expect(runsOnText(document.querySelector('[data-repo="desk-skills"]'))).toBe('Default (ben@studia.example)');
+    expect(document.querySelector('[data-wait="desk-skills"]').textContent).toBe("desk-skills waits for ben@studia.example's 7-day reset · 12 ready · starts Tue 08:00");
+    expect(document.querySelector('[data-limit]').textContent).toBe("Limit reached. Repos on ben@studia.example wait until Tue 08:00. desk doesn't move them.");
+    const fbCard = screen.getByRole('article', { name: 'spare@studia.example' });
+    // No switch recorded says nothing about why (a held pass, no pass yet and every repo pinned look
+    // alike), so the card states the rule, never that desk couldn't use the fallback.
+    expect(within(fbCard).getByText("New local work of repos that aren't pinned starts here while the default is full, when desk can use it.")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/couldn't start new work/);
+  });
+
+  it('new local work moved at the pacing headroom says the default is past it, never that it is full', () => {
+    draw(subscriptions({ fallback: true, moved: true }));
+    expect(document.querySelector('[data-limit]')).toBe(null);
+    expect(document.querySelector('[data-fallback]').textContent)
+      .toBe('The default is past its usage pacing headroom, so new local work of repos that follow it starts on spare@studia.example, the fallback, until the default is back under it.');
+    const defCard = screen.getAllByRole('article', { name: 'ben@studia.example' })[0];
+    expect(within(defCard).getByText("Past its usage pacing headroom: new local work of repos that aren't pinned starts on spare@studia.example, the fallback, until it's back under it.")).toBeTruthy();
+    const fbCard = screen.getByRole('article', { name: 'spare@studia.example' });
+    expect(within(fbCard).getByText("The default is past its usage pacing headroom, so new local work of repos that aren't pinned starts here until it's back under it.")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/The default is full|Full: new local work/);
+  });
+
+  it('new local work moved at the switch share keeps the default\'s real figure and says it is past the switch, never Limit reached', () => {
+    draw(subscriptions({ d7: 82, fallback: true, moved: true, why: 'share' }));
+    expect(document.querySelector('[data-limit]')).toBe(null);
+    expect(document.querySelector('[data-hero-line]').textContent).toContain('7d 82%');
+    expect(document.querySelector('[data-fallback]').textContent)
+      .toBe('The default is past the share where desk switches to the fallback, so new local work of repos that follow it starts on spare@studia.example, the fallback, until the default is back under it.');
+    const defCard = screen.getAllByRole('article', { name: 'ben@studia.example' })[0];
+    expect(within(defCard).getByText("Past the switch to the fallback: new local work of repos that aren't pinned starts on spare@studia.example, the fallback, until it's back under it.")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/Limit reached|The default is full|Full: new local work/);
+  });
+
+  it('a moved repo whose fallback is full too waits for the default when its limit lifts first, and says it goes back', () => {
+    const subs = subscriptions({ d7: 100, limited: true, fallback: true });
+    subs.waiting = [{ email: 'ben@studia.example', name: 'default', type: 'five_hour', at: H5, repos: [{ name: 'desk-skills', ready: 12 }], back: true, via: 'spare@studia.example' }];
+    draw(subs);
+    expect(document.querySelector('[data-wait="desk-skills"]').textContent)
+      .toBe("desk-skills waits for ben@studia.example's 5-hour reset, as spare@studia.example, the fallback, is full too · 12 ready · starts back on the default Sun 23:10");
+    cleanup();
+    // A back wait on the default's 7-day limit: the row's 7-day % is still the fallback's own.
+    subs.waiting = [{ ...subs.waiting[0], type: 'seven_day', at: RESET }];
+    draw(subs);
+    expect(document.querySelector('[data-repo="desk-skills"]').children[2].textContent).toBe('20%');
+  });
+
+  it('a fallback not in use says when work would start on it, and the repos stay on the default', () => {
+    draw(subscriptions({ fallback: true }));
+    const fbCard = screen.getByRole('article', { name: 'spare@studia.example' });
+    expect(within(fbCard).getByText("New local work of repos that aren't pinned starts here while the default is full, when desk can use it.")).toBeTruthy();
+    expect(runsOnText(document.querySelector('[data-repo="desk-skills"]'))).toBe('Default (ben@studia.example)');
+    expect(document.querySelector('[data-fallback]')).toBe(null);
+    expect(screen.getByRole('heading', { name: 'Subscriptions' }).nextElementSibling.textContent)
+      .toBe("Each repo runs on this computer's default, or on the one it's pinned to. While the default is full, new local work of the repos that follow it starts on spare@studia.example, the fallback, when desk can use it.");
+  });
+
+  it('subscriptions the server could not read say so, and draw no figures', () => {
+    draw({ error: 'subscriptions.json: Unexpected token' });
+    expect(document.querySelector('[data-subs-error]').textContent).toBe("desk couldn't read this computer's subscriptions: subscriptions.json: Unexpected token");
+    expect(document.querySelector('[data-hero]')).toBe(null);
+    expect(document.querySelector('[data-stamp]')).toBe(null);
+  });
+});
+
+describe('the usage banners and the sidebar', () => {
+  it('AC7 a subscription at its limit shows its banner, with See subscriptions, and it cannot be dismissed', async () => {
+    await open(subscriptions({ d7: 100, limited: true }));
+    const b = banner('limit default');
+    expect(b.textContent).toContain("ben@studia.example has reached its 7-day limit. desk-skills and studia-zendesk wait until Tue 08:00. desk doesn't move them to another subscription.");
+    expect(within(b).queryByRole('button', { name: 'Dismiss' })).toBe(null);
+    fireEvent.click(within(b).getByRole('button', { name: 'See subscriptions' }));
+    expect(document.querySelector('[data-page-title]').textContent).toBe('Usage & costs');
+    expect(banner('usage pace')).toBe(null);
+  });
+
+  it('a limit no window is named for reads as the usage limit, never the 7-day one', async () => {
+    const subs = subscriptions({ d7: 100, limited: true });
+    subs.waiting[0] = { ...subs.waiting[0], type: 'unknown', at: null };
+    await open(subs);
+    expect(banner('limit default').textContent).toContain('ben@studia.example has reached its usage limit. desk-skills and studia-zendesk wait until its limit lifts.');
+  });
+
+  it('a moved repo going back to the default when its limit lifts first says so, and that the fallback is full too', async () => {
+    const subs = subscriptions({ d7: 100, limited: true, fallback: true });
+    subs.waiting = [{ email: 'ben@studia.example', name: 'default', type: 'seven_day', at: RESET, repos: [{ name: 'desk-skills', ready: 12 }], back: true, via: 'spare@studia.example' }];
+    await open(subs);
+    expect(banner(`limit default back seven_day ${RESET}`).textContent).toContain('ben@studia.example has reached its 7-day limit, and spare@studia.example, the fallback, is full too. desk-skills waits until Tue 08:00, then new work starts back on ben@studia.example.');
+  });
+
+  it('moved repos going back to the default at different lifts each get a banner of their own', async () => {
+    const subs = subscriptions({ d7: 100, limited: true, fallback: true });
+    const back = { email: 'ben@studia.example', name: 'default', type: 'seven_day', back: true, via: 'spare@studia.example' };
+    subs.waiting = [{ ...back, at: RESET - 3600000, repos: [{ name: 'desk-skills', ready: 12 }] }, { ...back, at: RESET, repos: [{ name: 'studia-zendesk', ready: 2 }] }];
+    await open(subs);
+    const ids = [...document.querySelectorAll('[data-banner^="limit default back"]')].map((b) => b.getAttribute('data-banner'));
+    expect(ids).toEqual([`limit default back seven_day ${RESET - 3600000}`, `limit default back seven_day ${RESET}`]);
+  });
+
+  it('AC8 the 7-day window at 88% shows its banner with See usage', async () => {
+    await open();
+    const b = banner('usage pace');
+    expect(b.textContent).toContain("Claude's 7-day window is at 88% and resets Tue 08:00. At this pace it fills Mon 14:00.");
+    fireEvent.click(within(b).getByRole('button', { name: 'See usage' }));
+    expect(document.querySelector('[data-page-title]').textContent).toBe('Usage & costs');
+  });
+
+  it('AC9 dismissed at 88%, it stays away at 89% and shows again at 90%', async () => {
+    const s = await open();
+    fireEvent.click(within(banner('usage pace')).getByRole('button', { name: 'Dismiss' }));
+    expect(banner('usage pace')).toBe(null);
+    s.send('home', { subscriptions: subscriptions({ d7: 89 }) });
+    expect(banner('usage pace')).toBe(null);
+    s.send('home', { subscriptions: subscriptions({ d7: 90 }) });
+    expect(banner('usage pace').textContent).toContain("Claude's 7-day window is at 90%");
+  });
+
+  it('AC14 ⌘5 opens Usage & costs, and the sidebar shows 88% in amber', async () => {
+    await open();
+    const item = screen.getByRole('button', { name: /^Usage & costs/ });
+    expect(item.getAttribute('title')).toBe('Usage & costs ⌘5');
+    const fig = item.querySelector('[data-badge="usage"]');
+    expect(fig.textContent).toBe('88%');
+    expect(fig.className).toContain('text-needs');
+    cmd('5');
+    expect(document.querySelector('[data-page-title]').textContent).toBe('Usage & costs');
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Usage & costs');
+  });
+
+  it('the sidebar figure is grey under 85%, from the fullest window a repo runs on', () => {
+    expect(usageBadge(subscriptions({ d7: 60 }))).toEqual({ pct: 60, hot: false });
+    expect(usageBadge(subscriptions({ d7: 85 }))).toEqual({ pct: 85, hot: true });
+  });
+
+  it('the sidebar figure counts the Codex default every review runs on', () => {
+    const subs = subscriptions({ d7: 60 });
+    subs.codex[0].reading.seven_day.pct = 88;
+    expect(usageBadge(subs)).toEqual({ pct: 88, hot: true });
+  });
+});
+
+// ---- the Subscriptions tab (DS-1285): GET /api/subscriptions, desk-env's numbered rows ----
+const WIN = (pct, resets_at) => ({ pct, resets_at, status: null });
+const MON6 = new Date(2026, 10, 30, 6, 0).getTime();
+const DEC23 = new Date(2026, 11, 23, 0, 0).getTime();
+const PLANS = { claude: 'Claude', codex: 'Codex', 'opencode-go': 'Go' };
+const row = (n, kind, name, more = {}) => ({ n, kind, name, account: `${name}@studia.example`, plan: null, model: null, coding: null, reviews: null, coding_repos: [], reviews_repos: [],
+  rule: 'unused', unusable: null, reading: { five_hour: null, seven_day: null, monthly: null, none: ['five_hour', 'seven_day', 'monthly'], why: null }, workers: null, limit: null,
+  plan_label: kind === 'claude' && more.plan ? `Claude ${more.plan}` : more.plan ?? PLANS[kind], model_label: kind !== 'opencode-go' ? 'n/a' : more.model?.replace('opencode-go/', '') ?? 'not set', ...more });
+const apiRows = () => [
+  row(1, 'claude', 'login-3', { plan: 'Ultra', reading: { five_hour: null, seven_day: WIN(25, RESET), monthly: null, none: ['five_hour', 'monthly'] } }),
+  row(2, 'claude', 'login-4', { plan: 'Ultra', reviews_repos: ['studia__ai-agents'] }),
+  row(3, 'claude', 'login-5', { plan: 'Ultra' }),
+  row(4, 'codex', 'default', { reviews: 'default', reviews_repos: ['studia__desk-skills', 'studia__studia-web'], reading: { five_hour: null, seven_day: WIN(31, MON6), monthly: null, none: ['five_hour', 'monthly'] }, workers: { local: 2, cloud: 0 } }),
+  row(5, 'codex', 'login-3', { unusable: { label: 'Signed out', why: 'is signed out' } }),
+  row(6, 'opencode-go', 'opencode-go', { plan: 'Go Plus', model: 'opencode-go/kimi-k3.1-pro', coding: 'default', coding_repos: ['studia__desk-skills', 'studia__studia-web', 'studia__ai-agents'],
+    reading: { five_hour: WIN(9, H5), seven_day: WIN(22, MON6), monthly: WIN(13, DEC23), none: [] }, workers: { local: 6, cloud: 0 } }),
+  row(7, 'opencode-go', 'second', { model: 'opencode-go/kimi-k3.1-pro', reading: { five_hour: WIN(0, H5), seven_day: WIN(5, MON6), monthly: WIN(3, DEC23), none: [] } }),
+];
+const apiRepos = () => [
+  { slug: 'studia__ai-agents', coding: 6, coding_pinned: false, reviews: 2, reviews_pinned: true, same_reviewer: false },
+  { slug: 'studia__desk-skills', coding: 6, coding_pinned: false, reviews: 4, reviews_pinned: false, same_reviewer: false },
+  { slug: 'studia__studia-web', coding: 6, coding_pinned: false, reviews: 4, reviews_pinned: false, same_reviewer: false },
+];
+const jsonOf = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+// A server for the tab: its rows and repos as given, writes recorded in `calls`, and PUT /api/repos/<slug>/<role> applied.
+// GET …/<n>/models answers `models`; PUT …/<n>/model applies the model to the row; POST /api/subscriptions
+// answers `add` and, once it took, lists the new row last; GET /api/subscriptions/<n> is the row with
+// `key()` as its key check.
+const MODELS = () => [
+  { model: 'opencode-go/kimi-k3.1-pro', benched: true, current: true },
+  { model: 'opencode-go/kimi-k3.2', benched: true, current: false },
+  { model: 'opencode-go/glm-5', benched: false, current: false },
+];
+const KEY_FILE = '~/.config/desk/opencode-logins/work-kimi.key';
+const BENCH = 'node ~/.claude/desk/bin/bench.mjs --tasks tasks.json --arm opus --arm go=opencode-go/<model> --max-budget-usd <usd>, then node ~/.claude/desk/bin/bench-report.mjs --tasks tasks.json';
+function serveSubs({ rows = apiRows(), repos = apiRepos(), role = () => ({ exit: 0, stdout: '', stderr: '', was: null }), down = false,
+  models = () => jsonOf({ subscription: 6, models: MODELS() }), model = () => ({ exit: 0, stdout: '', stderr: '' }),
+  add = () => ({ exit: 0, stdout: '#8 opencode-go work-kimi: added.\n', stderr: '', n: 8, key_file: KEY_FILE }),
+  key = () => ({ state: 'missing', label: 'waiting for key', why: `the key file ${KEY_FILE} does not exist: write the provider's key into it, then chmod 600 ${KEY_FILE}` }) } = {}) {
+  const calls = [];
+  const get = vi.fn(async (url, init) => {
+    if (down) throw new TypeError('fetch failed');
+    if (url === '/api/subscriptions' && init?.method === 'POST') {
+      const body = JSON.parse(init.body);
+      calls.push({ method: 'POST', url, body });
+      const out = add(body);
+      if (out.exit === 0) rows.push(row(out.n, 'opencode-go', body.name, { account: null }));
+      return jsonOf(out, out.error ? 400 : out.exit === 0 ? 200 : 409);
+    }
+    if (url === '/api/subscriptions') return jsonOf({ file: '~/.config/desk/subscriptions.md', exists: true, errors: [], subscriptions: rows, repos, bench: BENCH });
+    if (/^\/api\/subscriptions\/\d+\/models$/.test(url)) return models(url);
+    const one = /^\/api\/subscriptions\/(\d+)$/.exec(url);
+    if (one) {
+      const r = rows.find((x) => x.n === Number(one[1]));
+      return r ? jsonOf({ ...r, key: key(), key_file: KEY_FILE }) : jsonOf({ error: { code: 'subscription', message: `There is no subscription #${one[1]}.` } }, 404);
+    }
+    const mp = /^\/api\/subscriptions\/(\d+)\/model$/.exec(url);
+    if (mp && init?.method === 'PUT') {
+      const body = JSON.parse(init.body);
+      calls.push({ method: 'PUT', url, body });
+      const out = model(body);
+      if (out.exit === 0) {
+        const r = rows.find((x) => x.n === Number(mp[1]));
+        Object.assign(r, { model: body.model, model_label: body.model.replace('opencode-go/', '') });
+      }
+      return jsonOf(out, out.exit === 0 ? 200 : 409);
+    }
+    const m = /^\/api\/repos\/([^/]+)\/(coding|reviews)$/.exec(url);
+    if (m && init?.method === 'PUT') {
+      const body = JSON.parse(init.body);
+      calls.push({ method: 'PUT', url, body });
+      const r = repos.find((x) => x.slug === m[1]);
+      r[m[2]] = body.subscription === 'default' ? (m[2] === 'coding' ? 6 : 4) : body.subscription;
+      r[`${m[2]}_pinned`] = body.subscription !== 'default';
+      r.same_reviewer = r.coding === r.reviews;
+      return jsonOf({ exit: 0, stdout: '', stderr: '' });
+    }
+    if (/^\/api\/subscriptions\/\d+\/role$/.test(url) && init?.method === 'POST') {
+      const body = JSON.parse(init.body);
+      calls.push({ method: 'POST', url, body });
+      const out = role(url, body);
+      return jsonOf(out, out.exit === 0 ? 200 : 409);
+    }
+    return Promise.reject(new Error(`no ${url} in these tests`));
+  });
+  return { get, calls };
+}
+// The snapshot's side of the tab: the repos' names and ready counts, and who waits on a limit.
+const tabSubs = (more = {}) => ({ ...subscriptions(), ...more });
+const subsTab = async (s, subs = tabSubs()) => {
+  window.innerWidth = 1440;
+  return render(<Usage snapshot={snapshotOf(subs)} path="/usage/subscriptions" get={s.get} />);
+};
+const rowOf = (n) => document.querySelector(`[data-sub-row="${n}"]`);
+const text = (el) => el.textContent.replace(/\s+/g, ' ').trim();
+// A table row's cells as they read, one space apart.
+const cells = (tr) => [...tr.children].map(text).join(' ').replace(/\s+/g, ' ').trim();
+// apiRows with #1 as the coding default, so #6 can be made it.
+const codingOnOne = () => apiRows().map((r) => ({ ...r, coding: r.n === 1 ? 'default' : null }));
+
+describe('the Subscriptions tab', () => {
+  it('AC1 lists every subscription as desk-q numbers it, with its roles and its limits', async () => {
+    await subsTab(serveSubs());
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    expect([...document.querySelectorAll('table')[0].querySelectorAll('th')].map((h) => h.textContent).filter(Boolean))
+      .toEqual(['#', 'Subscription', 'Plan', 'Model', 'Coding', 'Reviews', '5 hour', '7 day', 'Month', 'Workers', 'Actions']);
+    expect(document.querySelectorAll('[data-sub-row]').length).toBe(7);
+    expect(cells(rowOf(6))).toBe('6 opencode-go@studia.example Go Plus kimi-k3.1-pro All repos — 9% 23:10 22% Mon 06:00 13% 23 Dec 6 ⋯');
+    expect(cells(rowOf(2))).toContain('1 repo');
+    expect(cells(rowOf(1))).toContain('Claude Ultra n/a — — n/a 25% Tue 08:00 n/a');
+    expect(cells(rowOf(7))).toContain('Go kimi-k3.1-pro');
+    expect(document.querySelector('[data-roles]').textContent).toBe('Coding uses #6 Go Plus · Reviews use #4 Codex · 8 workers running');
+  });
+
+  it('AC2 Use for coding makes the row the default and a toast says who finishes where, with Undo', async () => {
+    const s = serveSubs({ rows: codingOnOne(), role: () => ({ exit: 0, stdout: '', stderr: '', was: { n: 1, kind: 'claude', name: 'login-3', workers: { local: 2, cloud: 1 } } }) });
+    await subsTab(s);
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    fireEvent.click(within(rowOf(6)).getByRole('button', { name: '#6 Go Plus actions' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Use for coding/ }));
+    const toast = await screen.findByText('Coding now uses #6 Go Plus. 3 workers finish on #1 Claude Ultra.');
+    expect(s.calls).toEqual([{ method: 'POST', url: '/api/subscriptions/6/role', body: { role: 'coding', kind: 'opencode-go', name: 'opencode-go' } }]);
+    expect(within(toast.closest('[data-toast]')).getByRole('button', { name: 'Undo' })).toBeTruthy();
+  });
+
+  it('AC3 Undo puts the previous default back', async () => {
+    const s = serveSubs({ rows: codingOnOne(), role: () => ({ exit: 0, stdout: '', stderr: '', was: { n: 1, kind: 'claude', name: 'login-3', workers: null } }) });
+    await subsTab(s);
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    fireEvent.click(within(rowOf(6)).getByRole('button', { name: '#6 Go Plus actions' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Use for coding/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+    await vi.waitFor(() => expect(s.calls.length).toBe(2));
+    expect(s.calls[1]).toEqual({ method: 'POST', url: '/api/subscriptions/1/role', body: { role: 'coding', kind: 'claude', name: 'login-3' } });
+  });
+
+  it('a refusal from desk shows as written, with no Undo', async () => {
+    const s = serveSubs({ role: () => ({ exit: 1, stdout: '', stderr: 'subscription: #6 cannot review\n' }) });
+    await subsTab(s);
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    fireEvent.click(within(rowOf(6)).getByRole('button', { name: '#6 Go Plus actions' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Use for reviews/ }));
+    expect((await screen.findByText(/Couldn't change reviews/)).textContent).toContain('subscription: #6 cannot review');
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBe(null);
+  });
+
+  // The fake takes the pin as a desk that can code on Codex would; today's desk refuses it, which the
+  // next test covers.
+  it('AC4 a repo pinned from its Codes on select reads Pinned · #4 Codex, and a matching reviewer is badged', async () => {
+    const s = serveSubs();
+    await subsTab(s);
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    const web = () => document.querySelector('[data-repo-row="studia-web"]');
+    fireEvent.click(within(web()).getByRole('button', { name: 'studia-web codes on' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Pin to #4 Codex/ }));
+    await vi.waitFor(() => expect(text(web().querySelector('[data-pin="coding"]'))).toBe('Pinned · #4 Codex'));
+    expect(s.calls).toEqual([{ method: 'PUT', url: '/api/repos/studia__studia-web/coding', body: { subscription: 4, kind: 'codex', name: 'default' } }]);
+    expect(within(web()).getByText('Same reviewer')).toBeTruthy();
+    expect(within(document.querySelector('[data-repo-row="desk-skills"]')).queryByText('Same reviewer')).toBe(null);
+  });
+
+  it('a pin desk refuses shows its text, and the cell stays as it was', async () => {
+    const s = serveSubs();
+    const take = s.get.getMockImplementation();
+    s.get.mockImplementation(async (url, init) => (init?.method === 'PUT' ? jsonOf({ exit: 1, stdout: '', stderr: 'desk cannot code on codex yet\n' }, 409) : take(url, init)));
+    await subsTab(s);
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    const web = document.querySelector('[data-repo-row="studia-web"]');
+    fireEvent.click(within(web).getByRole('button', { name: 'studia-web codes on' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Pin to #4 Codex/ }));
+    expect((await screen.findByText(/Couldn't pin studia-web/)).textContent).toContain('desk cannot code on codex yet');
+    expect(text(web.querySelector('[data-pin="coding"]'))).toBe('Default · #6 Go Plus');
+  });
+
+  it('the rows are read again when the usage reading moves', async () => {
+    const s = serveSubs();
+    const page = await subsTab(s);
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    const before = s.get.mock.calls.filter(([u]) => u === '/api/subscriptions').length;
+    page.rerender(<Usage snapshot={snapshotOf(tabSubs())} path="/usage/subscriptions" get={s.get} />);
+    await vi.waitFor(() => expect(s.get.mock.calls.filter(([u]) => u === '/api/subscriptions').length).toBe(before + 1));
+  });
+
+  it('repos waiting on the fallback and on the default are each given their own restart time', async () => {
+    const rows = apiRows().map((r) => ({ ...r, coding: r.n === 1 ? 'default' : null, limit: r.n === 1 ? { type: 'seven_day', at: MON6 } : null }));
+    const subs = tabSubs({ fallback: { name: 'login-4', email: 'login-4@studia.example', active: true, why: 'limit' },
+      waiting: [{ name: 'login-4', at: H5, repos: [{ name: 'ai-agents', ready: 0 }] }, { name: 'login-3', at: MON6, repos: [{ name: 'studia-web', ready: 0 }] }] });
+    subs.repos = subs.repos.map((r) => ({ ...r, on_fallback: r.name === 'ai-agents' }));
+    await subsTab(serveSubs({ rows }), subs);
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    expect(text(document.querySelector('[data-limit-banner="1"]'))).toContain('ai-agents waits until 23:10; studia-web waits until Mon 06:00.');
+  });
+
+  it('a first read slower than the next tick is still shown, and the tick is read after it', async () => {
+    const s = serveSubs();
+    const take = s.get.getMockImplementation();
+    const held = [];
+    s.get.mockImplementation((url, init) => (url === '/api/subscriptions' ? new Promise((done) => held.push(() => done(take(url, init)))) : take(url, init)));
+    const page = await subsTab(s);
+    page.rerender(<Usage snapshot={snapshotOf(tabSubs())} path="/usage/subscriptions" get={s.get} />);
+    expect(held.length).toBe(1);
+    held[0]();
+    expect(await screen.findByRole('heading', { name: 'Subscriptions' })).toBeTruthy();
+    await vi.waitFor(() => expect(held.length).toBe(2));
+  });
+
+  it('a limit the fallback carries says where new work starts, naming no repo as waiting', async () => {
+    const rows = apiRows().map((r) => ({ ...r, coding: r.n === 1 ? 'default' : null, limit: r.n === 1 ? { type: 'five_hour', at: H5 } : null }));
+    await subsTab(serveSubs({ rows }), tabSubs({ waiting: [], fallback: { name: 'login-4', email: 'login-4@studia.example', active: true, why: 'limit' } }));
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    expect(text(document.querySelector('[data-limit-banner="1"]'))).toContain('New work starts on login-4@studia.example, the fallback, until 23:10.');
+  });
+
+  it('a repo is pinned back to the default from the same menu', async () => {
+    const s = serveSubs();
+    await subsTab(s);
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    const ai = document.querySelector('[data-repo-row="ai-agents"]');
+    expect(text(ai.querySelector('[data-pin="reviews"]'))).toBe('Pinned · #2 Claude Ultra');
+    fireEvent.click(within(ai).getByRole('button', { name: 'ai-agents reviewed by' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Default: #4 Codex/ }));
+    await vi.waitFor(() => expect(s.calls).toEqual([{ method: 'PUT', url: '/api/repos/studia__ai-agents/reviews', body: { subscription: 'default' } }]));
+  });
+
+  it('AC5 the coding subscription at its limit shows an amber banner naming it, the repos waiting and when it lifts', async () => {
+    const rows = apiRows();
+    rows[5] = { ...rows[5], limit: { type: 'five_hour', at: H5 }, reading: { ...rows[5].reading, five_hour: WIN(100, H5) } };
+    const s = serveSubs({ rows });
+    await subsTab(s, tabSubs({ waiting: [{ name: 'opencode-go', type: 'five_hour', at: H5, repos: ['ai-agents', 'desk-skills', 'studia-web'].map((name) => ({ name, ready: 0 })) }] }));
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    const b = document.querySelector('[data-limit-banner="6"]');
+    expect(b.getAttribute('role')).toBe('alert');
+    expect(text(b)).toContain('#6 Go Plus has used its 5-hour allowance. ai-agents, desk-skills and studia-web wait until 23:10');
+    expect(within(b).getByRole('button', { name: 'Pin a repo elsewhere' })).toBeTruthy();
+    fireEvent.click(within(b).getByRole('button', { name: 'Use #7 Go for coding' }));
+    await vi.waitFor(() => expect(s.calls[0]).toEqual({ method: 'POST', url: '/api/subscriptions/7/role', body: { role: 'coding', kind: 'opencode-go', name: 'second' } }));
+  });
+
+  it('no banner while the coding subscription has room', async () => {
+    await subsTab(serveSubs());
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    expect(document.querySelector('[data-limit-banner]')).toBe(null);
+  });
+
+  it('AC6 a signed-out subscription says so, and its menu items are off with the reason', async () => {
+    await subsTab(serveSubs());
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    expect(within(rowOf(5)).getByText('Signed out')).toBeTruthy();
+    expect(text(rowOf(5))).toContain("desk won't use it until you sign it back in");
+    fireEvent.click(within(rowOf(5)).getByRole('button', { name: '#5 Codex actions' }));
+    for (const name of [/Use for coding/, /Use for reviews/]) {
+      const item = screen.getByRole('menuitem', { name });
+      expect(item.disabled).toBe(true);
+      expect(item.getAttribute('title')).toBe('login-3@studia.example is signed out: sign it in again first.');
+    }
+  });
+
+  it('AC7 with the server down it says so rather than showing an empty table', async () => {
+    await subsTab(serveSubs({ down: true }));
+    expect((await screen.findByRole('alert')).textContent).toContain("Desk can't reach its local server");
+    expect(document.querySelector('[data-sub-row]')).toBe(null);
+  });
+});
+
+// ---- a Go row's Model select (board E4) ----
+const openModels = async (n = 6, tag = '#6 Go Plus') => {
+  fireEvent.click(within(rowOf(n)).getByRole('button', { name: `${tag} model` }));
+  return screen.findByRole('menu', { name: `${tag} model` });
+};
+
+describe("a Go subscription's model", () => {
+  it("AC1 the Model select lists OpenCode's models, benched ones choosable and the rest off and badged, then Bench a model…", async () => {
+    const s = serveSubs();
+    await subsTab(s);
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    expect(within(rowOf(1)).queryByRole('button', { name: /model$/ })).toBe(null);
+    expect(text(rowOf(1).querySelector('[data-model]'))).toBe('n/a');
+    const menu = await openModels();
+    expect(s.get).toHaveBeenCalledWith('/api/subscriptions/6/models');
+    await within(menu).findByRole('menuitem', { name: /kimi-k3\.2/ });
+    const items = within(menu).getAllByRole('menuitem');
+    expect(items.map((i) => i.firstChild.textContent)).toEqual(['kimi-k3.1-pro', 'kimi-k3.2', 'glm-5', 'Bench a model…']);
+    expect(items.slice(0, 3).map((i) => within(i).getByText(/benched$/i).textContent)).toEqual(['Benched', 'Benched', 'Not benched']);
+    expect(items.map((i) => !!within(i).queryByLabelText('current'))).toEqual([true, false, false, false]);
+    expect(items.map((i) => i.disabled)).toEqual([false, false, true, false]);
+    expect(items[2].getAttribute('title')).toBe("Not benched, so desk won't run it on tickets.");
+    fireEvent.click(items[3]);
+    expect((await screen.findByText(/^To bench a model, run /)).textContent).toBe(`To bench a model, run ${BENCH}. Once it passes, choose it here.`);
+  });
+
+  it('AC2 a benched model picked shows in the row, and the toast says running workers finish on the old one', async () => {
+    const s = serveSubs();
+    await subsTab(s);
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    const menu = await openModels();
+    fireEvent.click(await within(menu).findByRole('menuitem', { name: /kimi-k3\.2/ }));
+    await vi.waitFor(() => expect(text(rowOf(6).querySelector('[data-model-select]'))).toBe('kimi-k3.2'));
+    expect(s.calls).toEqual([{ method: 'PUT', url: '/api/subscriptions/6/model', body: { model: 'opencode-go/kimi-k3.2', kind: 'opencode-go', name: 'opencode-go' } }]);
+    expect(screen.getByText('#6 Go Plus now codes with kimi-k3.2. Running workers finish on kimi-k3.1-pro; new workers use kimi-k3.2.')).toBeTruthy();
+  });
+
+  it("a model desk refuses shows its text, and an unreadable list says why", async () => {
+    const s = serveSubs({ model: () => ({ exit: 1, stdout: '', stderr: 'opencode-go/kimi-k3.2 has not been benched\n' }) });
+    await subsTab(s);
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    fireEvent.click(await within(await openModels()).findByRole('menuitem', { name: /kimi-k3\.2/ }));
+    expect((await screen.findByText(/Couldn't change #6 Go Plus's model/)).textContent).toContain('has not been benched');
+    expect(text(rowOf(6).querySelector('[data-model-select]'))).toBe('kimi-k3.1-pro');
+    cleanup();
+    await subsTab(serveSubs({ models: () => jsonOf({ error: { code: 'subscription', message: "OpenCode's model list could not be read" } }, 409) }));
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    const menu = await openModels();
+    expect((await within(menu).findByRole('alert')).textContent).toBe("desk couldn't read OpenCode's models: OpenCode's model list could not be read");
+    expect(within(menu).getByRole('menuitem', { name: 'Bench a model…' })).toBeTruthy();
+  });
+});
+
+// ---- Add subscription (board E6) ----
+const addDialog = async (s) => {
+  await subsTab(s);
+  await screen.findByRole('heading', { name: 'Subscriptions' });
+  fireEvent.click(screen.getByRole('button', { name: '+ Add subscription' }));
+  return screen.getByRole('dialog', { name: 'Add a subscription' });
+};
+const addGo = async (s, name = 'work-kimi') => {
+  const d = await addDialog(s);
+  fireEvent.click(within(d).getByRole('radio', { name: /OpenCode Go/ }));
+  fireEvent.change(within(d).getByRole('textbox', { name: 'Name' }), { target: { value: name } });
+  fireEvent.click(within(d).getByRole('button', { name: 'Continue' }));
+  await within(d).findByText(KEY_FILE);
+  return d;
+};
+
+describe('Add subscription', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('AC3 OpenCode Go named work-kimi shows its key path with Copy path, checking every 10 seconds', async () => {
+    const s = serveSubs();
+    const d = await addGo(s);
+    expect(s.calls).toEqual([{ method: 'POST', url: '/api/subscriptions', body: { kind: 'opencode-go', name: 'work-kimi' } }]);
+    expect(within(d).getByRole('button', { name: 'Copy path' })).toBeTruthy();
+    await vi.waitFor(() => expect(text(d.querySelector('[data-key-check]'))).toMatch(/^Checking for the key every 10 seconds · last checked \d\d:\d\d:\d\d: no file yet$/));
+    expect(s.get).toHaveBeenCalledWith('/api/subscriptions/8');
+    expect(within(d).getByRole('button', { name: 'Add work-kimi' }).disabled).toBe(true);
+  });
+
+  it('AC4 once OpenCode accepts the key, the next check enables Add work-kimi', async () => {
+    // The check's 10 s interval, run by hand: every other timer is the real one.
+    const ticks = [];
+    const real = globalThis.setInterval;
+    const spy = vi.spyOn(globalThis, 'setInterval').mockImplementation((fn, ms, ...rest) => (ms === 10_000 ? (ticks.push(fn), ticks.length) : real(fn, ms, ...rest)));
+    let state = 'missing';
+    const s = serveSubs({ key: () => (state === 'missing' ? { state, label: 'waiting for key', why: 'the key file x does not exist' } : { state, label: 'ready', why: null }) });
+    const d = await addGo(s);
+    await vi.waitFor(() => expect(d.querySelector('[data-key-check]').textContent).toContain('no file yet'));
+    expect(within(d).getByRole('button', { name: 'Add work-kimi' }).disabled).toBe(true);
+    expect(ticks.length).toBe(1);
+    spy.mockRestore();
+    state = 'accepted';
+    await act(async () => { ticks[0](); });
+    await vi.waitFor(() => expect(within(d).getByRole('button', { name: 'Add work-kimi' }).disabled).toBe(false));
+    expect(within(d).getByText(/^OpenCode accepted the key/)).toBeTruthy();
+  });
+
+  it('AC5 Add work-kimi closes the dialog and the new subscription is last in the table, unused', async () => {
+    const s = serveSubs({ key: () => ({ state: 'accepted', label: 'ready', why: null }) });
+    const d = await addGo(s);
+    const add = within(d).getByRole('button', { name: 'Add work-kimi' });
+    await vi.waitFor(() => expect(add.disabled).toBe(false));
+    fireEvent.click(add);
+    expect(screen.queryByRole('dialog')).toBe(null);
+    await vi.waitFor(() => expect(document.querySelectorAll('[data-sub-row]').length).toBe(8));
+    const last = [...document.querySelectorAll('[data-sub-row]')].at(-1);
+    expect(last.getAttribute('data-sub-row')).toBe('8');
+    expect(cells(last)).toContain('work-kimi Go not set — —');
+    expect(screen.getByText('work-kimi is added, unused for coding and reviews.')).toBeTruthy();
+  });
+
+  it("AC6 a key OpenCode refuses says desk won't use it, and the dialog stays open", async () => {
+    const s = serveSubs({ key: () => ({ state: 'refused', label: 'key refused', why: 'OpenCode answered 401: the key is not valid' }) });
+    const d = await addGo(s);
+    const alert = await within(d).findByRole('alert');
+    expect(alert.textContent).toContain("OpenCode refused this key: desk won't use it");
+    expect(alert.textContent).toContain('OpenCode answered 401: the key is not valid');
+    expect(within(d).getByRole('button', { name: 'Add work-kimi' }).disabled).toBe(true);
+    expect(screen.getByRole('dialog', { name: 'Add a subscription' })).toBe(d);
+  });
+
+  it('a name desk refuses shows its text, and nothing is checked', async () => {
+    const s = serveSubs({ add: (b) => (b.name === 'work kimi' ? { error: { code: 'name', message: 'name is letters, digits, dots, dashes and underscores, starting with a letter or digit.' } }
+      : { exit: 1, stdout: '', stderr: 'subscription: work-kimi is already a subscription\n' }) });
+    const d = await addDialog(s);
+    fireEvent.click(within(d).getByRole('radio', { name: /OpenCode Go/ }));
+    expect(within(d).getByRole('button', { name: 'Continue' }).disabled).toBe(true);
+    fireEvent.change(within(d).getByRole('textbox', { name: 'Name' }), { target: { value: 'work kimi' } });
+    fireEvent.click(within(d).getByRole('button', { name: 'Continue' }));
+    expect((await within(d).findByRole('alert')).textContent).toBe("Couldn't add work kiminame is letters, digits, dots, dashes and underscores, starting with a letter or digit.");
+    fireEvent.change(within(d).getByRole('textbox', { name: 'Name' }), { target: { value: 'work-kimi' } });
+    fireEvent.click(within(d).getByRole('button', { name: 'Continue' }));
+    await vi.waitFor(() => expect(within(d).getByRole('alert').textContent).toContain('work-kimi is already a subscription'));
+    expect(s.get).not.toHaveBeenCalledWith('/api/subscriptions/8');
+  });
+
+  it('AC7 Claude shows the sign-in command to paste in place of the key steps', async () => {
+    const s = serveSubs();
+    const take = s.get.getMockImplementation();
+    s.get.mockImplementation(async (url, init) => (url === '/api/logins'
+      ? jsonOf({ name: 'login-6', folder: '~/.claude-logins/login-6', command: 'CLAUDE_CONFIG_DIR=~/.claude-logins/login-6 claude', then: '/login', opened: true, wait_ms: 600000 })
+      : take(url, init)));
+    const d = await addDialog(s);
+    fireEvent.click(within(d).getByRole('radio', { name: /Claude/ }));
+    expect(await within(d).findByText('CLAUDE_CONFIG_DIR=~/.claude-logins/login-6 claude')).toBeTruthy();
+    expect(within(d).getByText('Run this in Terminal, then type /login in Claude Code')).toBeTruthy();
+    expect(within(d).queryByText(/Save it on its own/)).toBe(null);
+    expect(within(d).queryByRole('textbox', { name: 'Name' })).toBe(null);
+  });
+
+  it('AC7 Codex is named, then shows its sign-in command and waits for it', async () => {
+    const s = serveSubs();
+    const take = s.get.getMockImplementation();
+    const adds = [];
+    s.get.mockImplementation(async (url, init) => {
+      if (url !== '/api/logins') return take(url, init);
+      const b = JSON.parse(init.body);
+      adds.push(b);
+      if (b.op === 'check') return jsonOf({ name: 'login-2', folder: '~/.codex-logins/login-2', state: 'waiting', since: 0 });
+      return jsonOf({ name: 'login-2', folder: '~/.codex-logins/login-2', command: 'CODEX_HOME=~/.codex-logins/login-2 codex login', then: null, opened: true, wait_ms: 600000 });
+    });
+    const d = await addDialog(s);
+    fireEvent.click(within(d).getByRole('radio', { name: /Codex/ }));
+    expect(adds).toEqual([]);
+    fireEvent.change(within(d).getByRole('textbox', { name: 'Name' }), { target: { value: 'work-codex' } });
+    fireEvent.click(within(d).getByRole('button', { name: 'Continue' }));
+    expect(await within(d).findByText('CODEX_HOME=~/.codex-logins/login-2 codex login')).toBeTruthy();
+    expect(within(d).getByText('Run this in Terminal and sign in')).toBeTruthy();
+    expect(within(d).getByText('Waiting for you to sign in…')).toBeTruthy();
+    expect(adds).toEqual([{ op: 'add', tool: 'codex', name: 'work-codex' }]);
+    expect(within(d).queryByText(/Save it on its own/)).toBe(null);
+    expect(within(d).queryByText('desk-q')).toBe(null);
+    expect(within(d).getByRole('radio', { name: /Claude/ }).disabled).toBe(true);
+  });
+});

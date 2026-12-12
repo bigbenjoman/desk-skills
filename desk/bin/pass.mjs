@@ -381,11 +381,18 @@ import {
   readHistory,
 } from './desk-q-eta.mjs';
 import {
+  CONVERSATION_HOLD,
   andList,
   groupsNow,
   keysOf,
 } from './desk-q-model.mjs';
 import { readLedger as readSpendLedger } from './desk-spend.mjs';
+import {
+  claimLock,
+  heldBy as holdRecord,
+  heldFolders,
+  registryPath,
+} from './desk-ui-sessions.mjs';
 import { diagnose } from './diagnose.mjs';
 import {
   checkin,
@@ -397,7 +404,9 @@ import {
 } from './digest.mjs';
 import {
   filePid,
+  lock as takeLock,
   tryLockFile,
+  unlock as dropLock,
   withDirLock,
   writeJsonAtomic,
   writeTextAtomic,
@@ -1309,6 +1318,7 @@ import * as ST from './stuck-time.mjs';
 import {
   dirUsers,
   holdersText,
+  insideOf,
   lockFileRuns,
   lockGate,
   lockHolderRuns,
@@ -1883,7 +1893,9 @@ const FALLBACK = (() => {
   const storedLogin = stored ? storedHoldLogin(stored, DEFAULT_LOGIN) : null;
   const limits = [
     ...(stored && sameLogin(DEFAULT_LOGIN, storedLogin) ? [{ type: stored.type ?? 'unknown', resetsAt: stored.resets_at ?? null }] : []),
-    ...(record?.type && record.type !== 'pace' ? [{ type: record.type, resetsAt: record.resets_at ?? null }] : []),
+    // A switch made at the share (`share`) is no limit: the reading decides it again below, so a probe
+    // that fails without finding a limit never turns it into one.
+    ...(record?.type && record.type !== 'pace' && !record.share ? [{ type: record.type, resetsAt: record.resets_at ?? null }] : []),
   ];
   const hold = limits.find((l) => !lifted(l, DEFAULT_LOGIN)) ?? null;
   let reading = loginReading(DEFAULT_LOGIN);
@@ -1992,6 +2004,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   E, DEFAULT_BRANCH, GH_REPO,
   ownedBrief, reviewRun, handoffStart, handoffPr, lastLine, freePort, memHeld, leaseToWorker, startModel, textModel, preflightStart, actedOn, fixStarted,
+  recordUnlessTalk, conversationHold, userHold, holdForTalk, claimCause,
   get RESUME() { return RESUME; },
   get conflictHandle() { return conflictHandle; },
   get WORKTREES() { return WORKTREES; },
@@ -5461,7 +5474,7 @@ const runningCloud = runningAll.filter(runsInCloud);
 // (pass/eligibility.mjs decides what it holds).
 let BUDGET;
 try {
-  BUDGET = fresh.budget_usd != null ? { raw: fresh.budget_usd, label: 'the queue\'s budget_usd' } : { raw: E.batchBudgetRaw(), label: E.BATCH_BUDGET_LABEL };
+  BUDGET = E.batchBudgetOf(fresh);
 } catch (e) { BUDGET = { error: e.message }; }
 
 // Config §3b "Worker models": each worker runs on its ticket's tier, or on the session default
@@ -7247,10 +7260,57 @@ BASE_TOOK = attempts - attemptsBeforeBase;
 // Uncommitted changes at that head are its interrupted worker's:
 // the fix try spawns over them (fix.left_dirty names them) and its worker tests and commits them.
 // The branch is fetched first, so a stale origin ref never counts pushed commits as unpushed.
+// The Desk conversation holding worktree `wt` (desk-ui-sessions.mjs heldFolders), as the hold's why, or null.
+function conversationHold(wt) {
+  const inWt = insideOf(wt);
+  const talk = heldFolders(registryPath(E.HOME)).find((c) => inWt(c.cwd));
+  return talk ? `${CONVERSATION_HOLD} ${wt} (pid ${talk.pid})` : null;
+}
+// A process the pass did not start working in worktree `wt` (a skill in a Desk terminal or in Terminal,
+// say), or a skill desk-ui opened in Terminal whose shell has not got there yet (its hold record,
+// desk-ui-sessions.mjs heldBy), as the hold's why, or null. Pass `{ fresh: true }` under the claim lock.
+// The hold record is read before the processes are: desk-ui drops it only once Terminal's shell works in
+// the worktree, so a record gone by the time it is read means that shell is already in the snapshot.
+function userHold(wt, { fresh = false } = {}) {
+  const hold = holdRecord(E.HOME, wt);
+  if (hold) return `its worktree ${wt} is held: ${hold.why}`;
+  const users = dirUsers(wt, [process.pid, process.ppid], processCwds({ fresh })) ?? [];
+  return users.length ? `its worktree ${wt} is the working directory of ${usersText(users)}, which the pass did not start` : null;
+}
+// Runs `record()`, which records `key`'s worker running in worktree `wt`, unless a Desk conversation
+// holds that worktree now, or a process works in it (a skill desk-ui started in a terminal, which no
+// registry names). Checked under the claim lock desk-ui takes to put a conversation or a skill there
+// (desk-ui-sessions.mjs claimLock), so one started since the spawn loop's check either holds it here,
+// and the worker waits as the loop's hold does, or finds the worker running and works in a copy or is
+// refused. -> record()'s result, or 'held'
+function recordUnlessTalk(key, wt, record) {
+  const dir = claimLock(E.HOME, wt);
+  let talk = null, cause = 'step';
+  try { takeLock(dir); } catch (e) { talk = `${CONVERSATION_HOLD} ${wt}, or may: its claim lock is held (${e.message})`; cause = claimCause(e); }
+  if (!talk) {
+    try {
+      talk = conversationHold(wt) ?? userHold(wt, { fresh: true });
+      if (!talk) return record();
+    } finally { dropLock(dir); }
+  }
+  holdForTalk(key, talk, cause);
+  return 'held';
+}
+// `key` waits for the next pass: a Desk conversation holds, or may hold, its worktree (`talk`, the why).
+// A conversation that holds it is the person's step (they end it); a claim lock held only for now
+// clears by itself, so it waits on the next pass (rerun).
+// The cause of a claim lock not taken (dir-lock.mjs lock): its wait timing out, which carries no code,
+// clears by itself (rerun); a filesystem error (EACCES and the like) waits on the person (step).
+function claimCause(e) { return e?.code ? 'step' : 'rerun'; }
+function holdForTalk(key, talk, cause = 'step') {
+  busyNow.add(key);
+  if (!DRY) q('set', key, `worktree_busy=${JSON.stringify({ why: talk, at: PASS_AT })}`);
+  sayWait(cause, `${key}: WORKTREE IN USE — ${talk}, so no worker was spawned. The next pass looks again`);
+}
 // -> null, or { why, cause }: the hold, and its cause (pass/causes.mjs). A hold is the person's step (they
-// commit, push or discard the work, or end the process), but for a §3 row that is not yes (grant) and a
-// push waiting on the preview slot (slot), and a push that got no answer or a 5xx, which the next pass
-// tries again (rerun).
+// commit, push or discard the work, or end the process or the Desk conversation), but for a §3 row that
+// is not yes (grant) and a push waiting on the preview slot (slot), and a push that got no answer or a
+// 5xx, which the next pass tries again (rerun).
 const worktreeHold = (why, cause = 'step') => ({ why, cause });
 const pushCause = (r) => (r.unreached || transientPush(r.out) ? 'rerun' : 'step');
 function busyWorktree(t, { push = false } = {}) {
@@ -7258,8 +7318,8 @@ function busyWorktree(t, { push = false } = {}) {
   const resumed = toResume(t) || toHandoff(t);
   const wt = resumed ? t.worktree : join(WORKTREES, t.key);
   if (!wt || !existsSync(wt)) return null;
-  const users = dirUsers(wt, [process.pid, process.ppid]) ?? [];
-  if (users.length) return worktreeHold(`its worktree ${wt} is the working directory of ${usersText(users)}, which the pass did not start`);
+  const talk = conversationHold(wt) ?? userHold(wt);
+  if (talk) return worktreeHold(talk);
   if (!(t.fix && !t.fix.finished) || resumed) return null;
   const git = (args) => { const o = shOut('git', ['-C', wt, ...args]); return o.ok ? o.out : null; };
   const branch = git(['rev-parse', '--abbrev-ref', 'HEAD']);
@@ -7908,28 +7968,33 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // screenshots to the last round's PR, and a stale images_uploaded=true stopped them uploading.
   // Every spawn is a fresh session, so the last round's log and park record move aside first:
   // spawn-worker.sh appends to the log, and a kept park file reads as this worker's question.
-  E.rotateRound(t.key);
-  const logBytes = logPreflight(t.key, pre.cost);
   const tryStart = fixStarted(t);
-  const recorded = recordRunning(t.key, [`session_id=${sid}`, `worktree=${wt}`, `branch=${branch}`, `stage=${resumed.stage ?? (t.fix && !t.fix.finished ? fixStartStage(t.fix) : '0/9')}`, 'last_round=null', 'cleared=null',
-    `port=${port}`, `database=${database}`, `log_bytes=${logBytes}`, 'idle_passes=0',
-    'result=null', ...keepMergedPr(t), 'draft_pr=null', 'images_uploaded=null', 'images_reported=null',
-    // No tier at `default`: nothing ran on one, so a requeue has nothing to raise.
-    `model_tier=${models.off ? 'null' : tier}`, `model=${model || 'default'}`, `model_fallback=${pre.fellBack ?? 'null'}`, `finder_fallback=${pre.finderFellBack ?? 'null'}`, `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`, pick.row, 'spawn_failed=null', 'out_of_scope=null', 'usage_unrecognised=null',
-    // A fresh session has not been resumed, and starts at Stage 0 rather than from a handoff.
-    'resume=null', 'resume_why=null', 'resumes=null', 'resume_limits=null', 'budget_resumed=null', 'usage_paused=null', 'reboot_stops=null', 'reboot_stop_at=null',
-    // A try sent in place of Stage 7 keeps the cost of the sessions before it (handedOff).
-    'handoff=null', 'handoff_stage=null', ...(t.fix?.replaces && !t.fix.finished ? [] : ['handoff_cost=null']), 'handoff_mid=null', 'handoff_repeats=null', 'handoff_mid_runs=null', 'handoff_head=null', 'handoff_stuck=null', 'handoff_pct=null', 'images_dir=null',
-    // The round the upload queue's jobs belong to: the last round's job was dropped before setup
-    // (claimForSpawn), and a result of it that ends after this is not recorded (pumpUploads). A
-    // handoff's session is the same round.
-    `upload_round=${sid}`,
-    // A fix try a stopped cloud session kept (queue.mjs stopCloud) is this local worker's now, not out to
-    // that session (pass/shared.mjs fixInCloud).
-    ...(t.cloud?.fix ? [`cloud=${JSON.stringify((({ fix: _f, ...rest }) => rest)(t.cloud))}`] : []),
-    // In the write that says `running`, so no desk-q view reads the row finishing with its try queued.
-    ...tryStart]);
-  if (!recorded) { ended('not_recorded'); continue; }
+  // Recorded running only while no Desk conversation holds its worktree (recordUnlessTalk).
+  const recorded = recordUnlessTalk(t.key, wt, () => {
+    E.rotateRound(t.key);
+    const logBytes = logPreflight(t.key, pre.cost);
+    return recordRunning(t.key, [`session_id=${sid}`, `worktree=${wt}`, `branch=${branch}`, `stage=${resumed.stage ?? (t.fix && !t.fix.finished ? fixStartStage(t.fix) : '0/9')}`, 'last_round=null', 'cleared=null',
+      `port=${port}`, `database=${database}`, `log_bytes=${logBytes}`, 'idle_passes=0',
+      'result=null', ...keepMergedPr(t), 'draft_pr=null', 'images_uploaded=null', 'images_reported=null',
+      // No tier at `default`: nothing ran on one, so a requeue has nothing to raise.
+      `model_tier=${models.off ? 'null' : tier}`, `model=${model || 'default'}`, `model_fallback=${pre.fellBack ?? 'null'}`, `finder_fallback=${pre.finderFellBack ?? 'null'}`, `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`, pick.row, 'spawn_failed=null', 'out_of_scope=null', 'usage_unrecognised=null',
+      // A fresh session has not been resumed, and starts at Stage 0 rather than from a handoff.
+      'resume=null', 'resume_why=null', 'resumes=null', 'resume_limits=null', 'budget_resumed=null', 'usage_paused=null', 'reboot_stops=null', 'reboot_stop_at=null',
+      // A try sent in place of Stage 7 keeps the cost of the sessions before it (handedOff).
+      'handoff=null', 'handoff_stage=null', ...(t.fix?.replaces && !t.fix.finished ? [] : ['handoff_cost=null']), 'handoff_mid=null', 'handoff_repeats=null', 'handoff_mid_runs=null', 'handoff_head=null', 'handoff_stuck=null', 'handoff_pct=null', 'images_dir=null',
+      // The round the upload queue's jobs belong to: the last round's job was dropped before setup
+      // (claimForSpawn), and a result of it that ends after this is not recorded (pumpUploads). A
+      // handoff's session is the same round.
+      `upload_round=${sid}`,
+      // A fix try a stopped cloud session kept (queue.mjs stopCloud) is this local worker's now, not out to
+      // that session (pass/shared.mjs fixInCloud).
+      ...(t.cloud?.fix ? [`cloud=${JSON.stringify((({ fix: _f, ...rest }) => rest)(t.cloud))}`] : []),
+      // In the write that says `running`, so no desk-q view reads the row finishing with its try queued.
+      ...tryStart]);
+  });
+  if (recorded === 'held') logPreflight(t.key, pre.cost);
+  // Held for a conversation or refused by the queue, the round was not recorded running: nothing starts.
+  if (recorded !== true) { ended('not_recorded'); continue; }
   // A local try that writes to a cloud PR's branch started only once that PR's session was archived
   // (decideSpawn's archiveWait hold), or once that hold lapsed, with the session put on watch for a
   // late push (lateCloudPush below).

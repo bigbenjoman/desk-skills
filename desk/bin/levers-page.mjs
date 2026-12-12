@@ -1042,11 +1042,17 @@ function entryHtml(e, page, nowMs) {
   } else {
     detail = `<p class="note">${esc(cap(e.why?.figures ?? 'No before-and-after recorded'))}.</p>`;
   }
-  const html = (d) => `<details class="ce" id="change-${esc(e.id)}" data-kind="${esc(e.kind)}"${ba ? ' data-ba' : ''}><summary><span class="w num">${esc(clock(e.at, tz))}</span><span class="kind">${esc(KIND_LABEL[e.kind] ?? 'Change')}</span><span class="note repo">${esc(clip(e.repo))}</span><span class="t">${esc(clip(e.title))}</span><span class="r">${right}</span></summary><div class="cd">${d}</div></details>`;
+  // A change `levers undo` reverses names its repo and lever, for the Desk window's Undo.
+  const undo = e.undo ? ` data-undo-repo="${esc(e.repo)}" data-undo-lever="${esc(e.lever)}"` : '';
+  const html = (d) => `<details class="ce" id="change-${esc(e.id)}" data-kind="${esc(e.kind)}" data-repos="${esc(entryRepos(e).join(' '))}"${ba ? ' data-ba' : ''}${undo}><summary><span class="w num">${esc(clock(e.at, tz))}</span><span class="kind">${esc(KIND_LABEL[e.kind] ?? 'Change')}</span><span class="note repo">${esc(clip(e.repo))}</span><span class="t">${esc(clip(e.title))}</span><span class="r">${right}</span></summary><div class="cd">${d}</div></details>`;
   const full = html(detail);
   // Whatever a change holds, it takes at most ENTRY_BYTES of a page, so a page of them stays under 300 KB.
   return Buffer.byteLength(full) <= ENTRY_BYTES ? full : html('<p class="note">Too long to show here: desk-changes lists it in full.</p>');
 }
+
+// The repos one change is in, for the Changes page's repo filter: a settings change's every repo, and
+// none for a change to every repo, which every repo's filter keeps.
+export const entryRepos = (e) => (e.repos ?? (e.repo && e.repo !== 'every repo' ? [e.repo] : [])).map(String);
 
 // The bytes one change takes on a Changes page in time zone `tz` as of `nowMs`: changes-slices.mjs
 // splits a busy week by it.
@@ -1059,7 +1065,11 @@ function changesBody(page, pages, nowMs) {
     .filter(([k, , n]) => k === '' || n).map(([k, l, n], i) => `<button type="button" data-pick-kind="${k}" aria-pressed="${i === 0}">${l}${k ? ` <span class="c">${n}</span>` : ''}</button>`).join('');
   // A busy week split across pages (changes-slices.mjs PAGE_BYTES) names which part this page is.
   const range = `${dayLabel(page.from_day)} to ${dayLabel(page.to_day)}${page.parts > 1 ? `, part ${page.part} of ${page.parts}` : ''}`;
-  const head = `<div class="thead"><div class="seg" role="group" aria-label="Kind of change">${chips}</div><label class="chk"><input type="checkbox" data-only-ba> Only changes with a before-and-after</label><span class="note end">${plural(page.counts.all, 'change')} · ${esc(range)} · newest first</span></div>`
+  // The repo filter lists every repo with a change in the window (changes-slices.mjs), or, on a page
+  // built before it did, every repo on this page.
+  const repos = page.repos ?? [...new Set(page.days.flatMap((d) => d.entries.flatMap(entryRepos)))].sort();
+  const repoPick = repos.length ? `<select class="rsel" data-pick-repo aria-label="Repo"><option value="">All repos</option>${repos.map((r) => `<option value="${esc(r)}">${esc(r)}</option>`).join('')}</select>` : '';
+  const head = `<div class="thead">${repoPick}<div class="seg" role="group" aria-label="Kind of change">${chips}</div><label class="chk"><input type="checkbox" data-only-ba> Only changes with a before-and-after</label><span class="note end">${plural(page.counts.all, 'change')} · ${esc(range)} · newest first</span></div>`
     + '<p class="note">A before-and-after is not a test: other changes landed in the same days.</p>';
   const days = page.days.map((d) => {
     const label = d.day === today && (page.week ?? page.page) === 1 ? `Today, ${dayLabel(d.day)}` : dayLong(d.day);
@@ -1072,7 +1082,7 @@ function changesBody(page, pages, nowMs) {
     const more = rest.length ? `<details class="more"><summary class="lnk">Show ${esc(restLabel)} from ${esc(dayLabel(d.day))}</summary>${rest.map((e) => entryHtml(e, page, nowMs)).join('')}</details>` : '';
     return `<section class="card day" aria-label="${esc(label)}"><h2 class="dh">${esc(label)}${sub}</h2>${shown}${more}</section>`;
   }).join('');
-  const body = page.days.length ? `${days}<p class="empty note ch-none" hidden>No change of this kind on this page.</p>` : `<div class="card day"><p class="empty note">Nothing changed how desk works between ${esc(range)}.</p></div>`;
+  const body = page.days.length ? `${days}<p class="empty note ch-none" hidden>No change on this page matches these filters.</p>` : `<div class="card day"><p class="empty note">Nothing changed how desk works between ${esc(range)}.</p></div>`;
   const pager = `<nav class="pager" aria-label="Pages of changes"><span class="note">Page ${page.page} of ${page.pages}</span><span class="end"></span>${page.page > 1 ? `<a class="btn out sm" href="${changesFile(page.page - 1)}">Newer</a>` : '<span class="btn out sm dis" aria-disabled="true">Newer</span>'}${page.page < page.pages ? `<a class="btn out sm" href="${changesFile(page.page + 1)}">Older</a>` : '<span class="btn out sm dis" aria-disabled="true">Older</span>'}</nav>`;
   return `${notes(page)}${head}${body}${pager}`;
 }
@@ -1289,6 +1299,7 @@ code{font-size:12.5px;background:var(--muted);padding:1px 5px;border-radius:4px}
 .seg button+button{border-left:1px solid var(--border)}
 .seg button[aria-pressed="true"]{background:var(--muted);color:var(--foreground)}
 .chk{display:inline-flex;align-items:center;gap:8px;font-size:13px}
+.rsel{height:32px;border:1px solid var(--border);border-radius:6px;background:var(--background);color:var(--foreground);padding:0 8px;font:500 13px/1 var(--font-sans);box-shadow:var(--sh-sm);cursor:pointer}
 .day{overflow:hidden}
 .dh{font-size:13px;font-weight:600;padding:10px 16px;background:var(--subtle);border-bottom:1px solid var(--border)}
 .ce{border-bottom:1px solid var(--border)}
@@ -1392,11 +1403,12 @@ Array.prototype.forEach.call(copies, function (b) {
     else select();
   });
 });
-var pick = { kind: '', ba: false };
+var pick = { kind: '', ba: false, repo: '' };
 function apply() {
   Array.prototype.forEach.call(document.querySelectorAll('.ce'), function (el) {
     var k = el.getAttribute('data-kind');
-    el.hidden = !!((pick.kind && k !== pick.kind) || (pick.ba && el.getAttribute('data-ba') === null));
+    var rs = (el.getAttribute('data-repos') || '').split(' ').filter(Boolean);
+    el.hidden = !!((pick.kind && k !== pick.kind) || (pick.ba && el.getAttribute('data-ba') === null) || (pick.repo && rs.length && rs.indexOf(pick.repo) < 0));
   });
   var none = document.querySelector('.ch-none');
   if (none) none.hidden = Array.prototype.some.call(document.querySelectorAll('.ce'), function (el) { return !el.hidden; });
@@ -1411,6 +1423,8 @@ Array.prototype.forEach.call(kinds, function (b) {
 });
 var only = document.querySelector('[data-only-ba]');
 if (only) only.addEventListener('change', function () { pick.ba = only.checked; apply(); });
+var repo = document.querySelector('[data-pick-repo]');
+if (repo) repo.addEventListener('change', function () { pick.repo = repo.value; apply(); });
 function reveal() {
   var id = decodeURIComponent(window.location.hash.slice(1));
   for (var el = id && document.getElementById(id); el; el = el.parentElement) if (el.tagName === 'DETAILS') el.open = true;
@@ -1428,21 +1442,54 @@ const TABS = [['overview', 'index.html', 'Overview'], ['levers', 'levers.html', 
 // One page: the Levers header with the build time, the tabs with `tab` marked, the banner and `body`.
 // `head` is what the page's script reads: the build time, the time zone, each repo's supervisor
 // heartbeat and the levers (for old links); the Overview's carries the desk-q line's state too.
+// The build's time as a page's header and banner word it: `clock` alone, `since` with its day, and each
+// repo's supervisor heartbeat as of the build.
+function stampOf(view) {
+  const tz = view.tz ?? 'UTC';
+  const ok = !Number.isNaN(Date.parse(view.generated_at));
+  return {
+    since: ok ? since(view.generated_at, tz) : 'an unknown time', clock: ok ? clock(view.generated_at, tz) : DASH,
+    sups: (view.repos ?? []).map((r) => ({ repo: r.name, as_of: r.supervisor?.as_of ?? null, clock: r.supervisor?.as_of && !Number.isNaN(Date.parse(r.supervisor.as_of)) ? clock(r.supervisor.as_of, tz) : null })),
+  };
+}
+
+const SUB = 'Ways desk tries to make tickets cheaper, and whether they work.';
+
+// A page's header as of `now`, for the static page and the Desk window alike.
+function headOf(view, { now, failed = null }) {
+  const age = pageAge(view.generated_at, now);
+  const st = stampOf(view);
+  const levers = view.panels?.board?.levers ?? [];
+  return {
+    age, st, names: levers.map((l) => l.lever), built: age.state === 'old' ? st.since : st.clock,
+    banner: bannerHtml(age, esc(st.since), failed, now, st.sups, esc(st.clock)),
+    counts: { levers: String(levers.length), changes: '7 days' },
+    stamp_class: age.state === 'old' ? ' s-fail' : age.state === 'stale' ? ' warn' : '',
+  };
+}
+
+// What the Desk window draws around a page's body, as the static page's header words it as of `now`:
+// { age, built (the header's "Built <time>"), banner (the one banner's HTML, `failed` as failureNote words
+// it), levers (the Levers tab's count), counts (each tab's count), stamp_class (the stamp's class after
+// `stamp`), sub (the line beside the title) }.
+export function deskHead(view, { now, failed = null }) {
+  const h = headOf(view, { now, failed });
+  return { age: h.age, built: h.built, banner: h.banner, banner_kind: bannerKind(h.banner), levers: h.names.length, counts: h.counts, stamp_class: h.stamp_class, sub: SUB };
+}
+// Which banner bannerHtml drew, read from it, so the Desk window shows the same one in its own words:
+// 'failed', 'old', 'stale' or null.
+const bannerKind = (html) => (!html ? null : html.includes('class="banner crit"') ? 'old' : html.includes('couldn’t update') ? 'failed' : 'stale');
+
 function shell(view, { page, tab, title, crumb = null, body, now, extraHead = {} }) {
   const tz = view.tz ?? 'UTC';
-  const age = pageAge(view.generated_at, now);
-  const ok = !Number.isNaN(Date.parse(view.generated_at));
-  const sinceText = ok ? since(view.generated_at, tz) : 'an unknown time';
-  const clockText = ok ? clock(view.generated_at, tz) : DASH;
-  const sups = (view.repos ?? []).map((r) => ({ repo: r.name, as_of: r.supervisor?.as_of ?? null, clock: r.supervisor?.as_of && !Number.isNaN(Date.parse(r.supervisor.as_of)) ? clock(r.supervisor.as_of, tz) : null }));
-  const levers = (view.panels?.board?.levers ?? []).map((l) => l.lever);
-  const head = { v: view.v, page, generated_at: view.generated_at, tz, supervisors: sups, levers, ...extraHead };
-  const count = { levers: String(levers.length), changes: '7 days' };
+  const h = headOf(view, { now });
+  const { age, counts: count, stamp_class: stampCls } = h;
+  const { since: sinceText, clock: clockText, sups } = h.st;
+  const head = { v: view.v, page, generated_at: view.generated_at, tz, supervisors: sups, levers: h.names, ...extraHead };
   const tabs = TABS.map(([k, href, label]) => `<a href="${href}"${k === tab ? ' class="on" aria-current="page"' : ''}>${label}${count[k] ? ` <span class="c">${count[k]}</span>` : ''}</a>`).join('');
-  const stampCls = age.state === 'old' ? ' s-fail' : age.state === 'stale' ? ' warn' : '';
   const titleHtml = crumb
     ? `<div class="crumb"><a href="levers.html">Levers</a><span aria-hidden="true">›</span><h1>${esc(crumb.name)}</h1>${crumb.badges}</div>`
-    : '<h1>Levers</h1><span class="sub">Ways desk tries to make tickets cheaper, and whether they work.</span>';
+    : `<h1>Levers</h1><span class="sub">${SUB}</span>`;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -1454,9 +1501,9 @@ function shell(view, { page, tab, title, crumb = null, body, now, extraHead = {}
 </head>
 <body data-age="${age.state}">
 <div class="page">
-<header class="ph">${titleHtml}<div class="end"><span class="stamp${stampCls}" id="stamp" data-clock="${esc(clockText)}" data-since="${esc(sinceText)}">Built <span id="built-at">${esc(age.state === 'old' ? sinceText : clockText)}</span> · <span id="age-words">${esc(age.words)}</span></span></div></header>
+<header class="ph">${titleHtml}<div class="end"><span class="stamp${stampCls}" id="stamp" data-clock="${esc(clockText)}" data-since="${esc(sinceText)}">Built <span id="built-at">${esc(h.built)}</span> · <span id="age-words">${esc(age.words)}</span></span></div></header>
 <nav class="utabs" aria-label="Levers pages">${tabs}</nav>
-<div id="age-banner" data-since="${esc(sinceText)}" data-clock="${esc(clockText)}">${bannerHtml(age, esc(sinceText), null, now, sups, esc(clockText))}</div>
+<div id="age-banner" data-since="${esc(sinceText)}" data-clock="${esc(clockText)}">${h.banner}</div>
 <main id="page-body" class="pb">
 ${body}
 </main>
@@ -1472,23 +1519,36 @@ ${body}
 // Every page for a view model, aged as of `now` (the build's own time unless given), by file name:
 // index.html, levers.html, lever-<name>.html for each lever, trends.html, changes.html and
 // changes-<n>.html for each older page. Each page is rendered from its own slice.
-export function renderPages(view, { now = Date.parse(view.generated_at) } = {}) {
-  const built = Number.isNaN(Date.parse(view.generated_at)) ? now : Date.parse(view.generated_at);
-  const ov = overviewSlice(view);
-  const lv = leversSlice(view);
-  const tr = trendsSlice(view);
-  const ch = changesSlices(view, { now: built });
-  const out = {};
-  out['index.html'] = shell(view, { page: 'overview', tab: 'overview', title: 'Overview', body: overviewBody(ov, ch, view, built), now, extraHead: { line: { state: view.line?.state ?? null }, moved: movedAnchors(view) } });
-  out['levers.html'] = shell(view, { page: 'levers', tab: 'levers', title: 'Levers', body: leversBody(lv, view), now });
-  const waiting = leverItems(view.panels.waiting?.items);
-  for (const l of view.panels.board?.levers ?? []) {
-    const s = leverSlice(view, l.lever);
-    const r = leverRow({ lever: s.lever, layer: s.layer, min: s.min, cells: (s.cells ?? []).map((c) => ({ ...c, ...(c.sample ?? {}) })) }, waiting);
-    out[leverFile(l.lever)] = shell(view, { page: 'lever', tab: 'levers', title: l.lever, crumb: { name: l.lever, badges: statusBadges(r, view.tz ?? 'UTC') }, body: leverBody(s, view), now });
+// The build's time in ms, which the pages age a change's after side by: `now` where it has none.
+const builtMs = (view, now) => (Number.isNaN(Date.parse(view.generated_at)) ? now : Date.parse(view.generated_at));
+
+// One page's parts, drawn from its slice `s` (overview, levers, lever, trends or a changes page): its tab,
+// title, the crumb a lever's page carries ({ name, badges }) and its body's HTML. `changes` are the Changes
+// slices, page 1 first (the Overview's last five read them). The static pages and desk-ui's
+// GET /api/levers/<page> both draw a page with this, so the two never disagree.
+export function pageParts(page, s, { view, changes = [], now = Date.parse(view.generated_at) }) {
+  const built = builtMs(view, now);
+  if (page === 'overview') return { tab: 'overview', title: 'Overview', crumb: null, body: overviewBody(s, changes, view, built) };
+  if (page === 'levers') return { tab: 'levers', title: 'Levers', crumb: null, body: leversBody(s, view) };
+  if (page === 'lever') {
+    const r = leverRow({ lever: s.lever, layer: s.layer, min: s.min, cells: (s.cells ?? []).map((c) => ({ ...c, ...(c.sample ?? {}) })) }, leverItems(view.panels.waiting?.items));
+    return { tab: 'levers', title: s.lever, crumb: { name: s.lever, badges: statusBadges(r, view.tz ?? 'UTC') }, body: leverBody(s, view) };
   }
-  out['trends.html'] = shell(view, { page: 'trends', tab: 'trends', title: 'Trends', body: trendsBody(tr), now });
-  for (const p of ch) out[changesFile(p.page)] = shell(view, { page: 'changes', tab: 'changes', title: p.page === 1 ? 'Changes' : `Changes, page ${p.page}`, body: changesBody(p, ch, built), now });
+  if (page === 'trends') return { tab: 'trends', title: 'Trends', crumb: null, body: trendsBody(s) };
+  if (page === 'changes') return { tab: 'changes', title: s.page === 1 ? 'Changes' : `Changes, page ${s.page}`, crumb: null, body: changesBody(s, changes, built) };
+  throw new Error(`no Levers page ${page}`);
+}
+
+export function renderPages(view, { now = Date.parse(view.generated_at) } = {}) {
+  const built = builtMs(view, now);
+  const ch = changesSlices(view, { now: built });
+  const parts = (page, s) => pageParts(page, s, { view, changes: ch, now });
+  const out = {};
+  out['index.html'] = shell(view, { page: 'overview', ...parts('overview', overviewSlice(view)), now, extraHead: { line: { state: view.line?.state ?? null }, moved: movedAnchors(view) } });
+  out['levers.html'] = shell(view, { page: 'levers', ...parts('levers', leversSlice(view)), now });
+  for (const l of view.panels.board?.levers ?? []) out[leverFile(l.lever)] = shell(view, { page: 'lever', ...parts('lever', leverSlice(view, l.lever)), now });
+  out['trends.html'] = shell(view, { page: 'trends', ...parts('trends', trendsSlice(view)), now });
+  for (const p of ch) out[changesFile(p.page)] = shell(view, { page: 'changes', ...parts('changes', p), now });
   return out;
 }
 

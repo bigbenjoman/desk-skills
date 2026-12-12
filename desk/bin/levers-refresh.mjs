@@ -11,7 +11,7 @@
 //                                                   its <ms> limit, started at ISO time <started>
 //   node levers-refresh.mjs --stopped error <why> [<started>]   records a build that died with no result
 //
-//   import { refresh, recordStopped, pageState, serveLevers, leversUrl, whereOf } from './levers-refresh.mjs'
+//   import { refresh, recordStopped, pageState, serveLevers, leversUrl, whereOf, inputOf } from './levers-refresh.mjs'
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync, mkdirSync, utimesSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -44,9 +44,17 @@ function fingerprint(opts) {
 // Where an input error is, as desk-q says it: "studia-web lever-evals.jsonl line 214". `repos` are the
 // view's, each { slug, name, config }; a file under none of them is named alone.
 export function whereOf(error, repos = [], root = autopilotRoot()) {
-  if (!error?.file) return error?.message ?? 'an unknown error';
+  const at = inputOf(error, repos, root);
+  if (!at) return error?.message ?? 'an unknown error';
+  return `${at.repo ? `${at.repo} ` : ''}${at.file}${at.line ? ` line ${at.line}` : ''}`;
+}
+
+// The input an error names: { repo (the name of the repo whose config or state holds it, or null), file
+// (its base name), line }, or null for an error that names no file. Each caller words it.
+export function inputOf(error, repos = [], root = autopilotRoot()) {
+  if (!error?.file) return null;
   const r = repos.find((x) => x.config === error.file || error.file.startsWith(`${join(root, x.slug)}${sep}`));
-  return `${r ? `${r.name} ` : ''}${basename(error.file)}${error.line ? ` line ${error.line}` : ''}`;
+  return { repo: r?.name ?? null, file: basename(error.file), line: error.line ?? null };
 }
 
 // What the last refresh left: the page, the view it was rendered from and build.json's failure.
@@ -125,6 +133,14 @@ function recordFailed(f, { attempted, fp, reason, limitMs = null, error, where }
   }
   writeJsonAtomic(f.build, { ...kept, attempted_at: attempted, fingerprint: fp, failed_at: at, last_good_at: shown, failed });
   return where;
+}
+
+// A build whose desk-q line reads broken, which `levers-view build` was asked to keep out of `dir` (its
+// command line, which Desk's Rebuild runs): recorded as a refresh records one, under the build lock the
+// caller holds, with no fingerprint so the next refresh tries again. -> its `where`
+export function recordBroken(dir, view, root = autopilotRoot()) {
+  const error = view.line.error;
+  return recordFailed(filesIn(dir), { attempted: new Date().toISOString(), fp: null, reason: 'error', error, where: whereOf(error, view.repos, root) });
 }
 
 // A build that never recorded its own end: the supervisor stopped it at its time limit (`reason`

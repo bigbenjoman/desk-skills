@@ -1,0 +1,306 @@
+// The Levers screen over a real Levers build: tests/levers-fixture.mjs, run in Node, writes the slices,
+// the static pages rendered from the same view, and desk-ui's own answer (desk/bin/desk-ui-levers.mjs) to
+// each GET /api/levers/<page>, so the screen and the static page are compared on the same fixture.
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { Levers, leversPage, linkTo, RANGE_KEY } from './levers.jsx';
+import { MergeAndParking } from './repos.jsx';
+
+const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+const NOW = Date.parse('2026-12-29T08:07:00.000Z'); // the fixture's build
+const ROOT = `${process.cwd()}/../..`; // the checkout, from desk/ui
+let OUT;
+
+beforeAll(() => {
+  OUT = mkdtempSync(join(tmpdir(), 'levers-ui-'));
+  execFileSync(process.execPath, [`${ROOT}/tests/levers-fixture.mjs`, OUT], { env: { ...process.env, HOME: join(OUT, 'home') }, stdio: 'pipe' });
+}, 60_000);
+
+afterEach(() => { cleanup(); localStorage.clear(); });
+
+// desk-ui's answer to GET /api/levers/<page>, `suffix` '@old' for 30 hours after the build.
+const answer = (page, suffix = '') => { try { return JSON.parse(readFileSync(join(OUT, 'api', `${page}${suffix}.json`), 'utf8')); } catch { return { status: 404, json: { error: { message: 'No such Levers page.' } } }; } };
+// The server's answer to each read, by URL.
+const server = (over = {}, suffix = '') => vi.fn(async (url) => {
+  if (over[url]) return over[url]();
+  const m = /^\/api\/levers\/([^?]+)$/.exec(url);
+  if (!m) return json({ error: { message: 'No such route.' } }, 404);
+  const r = answer(decodeURIComponent(m[1]), suffix);
+  return json(r.json, r.status);
+});
+const open = async (path, get = server(), go = vi.fn()) => {
+  const r = render(<Levers path={path} go={go} snapshot={{ levers: { built: { as_of: new Date(NOW).toISOString() } } }} get={get} />);
+  await waitFor(() => expect(document.querySelector('[data-body], [data-skeleton]')).toBeTruthy());
+  await act(async () => {}); // the body's effects, as a person sees it
+  return { go, get, ...r };
+};
+const body = () => document.querySelector('[data-body]');
+const staticMain = (file) => readFileSync(join(OUT, 'pages', file), 'utf8').split('<main id="page-body" class="pb">\n')[1].split('\n</main>')[0];
+const text = (html) => { const d = document.createElement('div'); d.innerHTML = html; return d.textContent.replace(/\s+/g, ' ').trim(); };
+// Markup as the DOM holds it, so the page's file and the screen's body compare alike: parsed and written
+// back (`hidden` as `hidden=""`, `&#39;` as `'`), without the hidden and style attributes the screen
+// sets as the static page's script does, and without the Undo buttons the window adds to a change the page
+// marks data-undo-repo (the Undo tests below cover those).
+const markup = (html) => {
+  const d = document.createElement('div');
+  d.innerHTML = html;
+  for (const el of d.querySelectorAll('[hidden], [style]')) { el.removeAttribute('hidden'); el.removeAttribute('style'); }
+  for (const b of d.querySelectorAll('button[data-undo]')) b.remove();
+  return d.innerHTML;
+};
+
+describe('Levers', () => {
+  it('AC1 /levers opens the Overview with the Overview, Levers, Trends and Changes tabs', async () => {
+    await open('/levers');
+    const tabs = [...document.querySelectorAll('.utabs a')].map((a) => a.textContent);
+    expect(tabs).toEqual(['Overview', `Levers ${answer('overview').json.levers}`, 'Trends', 'Changes 7 days']);
+    expect(document.querySelector('.utabs a[aria-current="page"]').textContent).toBe('Overview');
+    expect(document.querySelector('[data-stamp]').textContent).toBe('Built 08:07 · 3 min ago');
+  });
+
+  it('AC2 AC10 AC16 the Overview draws what the static Overview draws, number for number and word for word', async () => {
+    await open('/levers');
+    expect(markup(body().innerHTML)).toBe(markup(staticMain('index.html')));
+    expect(text(body().innerHTML)).toBe(text(staticMain('index.html')));
+    const tiles = [...body().querySelectorAll('.tile .lb')].map((x) => x.textContent);
+    expect(tiles).toEqual(['Cost per ticket', 'Tokens per ticket', 'Time per ticket', 'Fix tries per ticket']);
+    expect(body().querySelectorAll('.chart [data-range-view="days"] .mkg').length).toBeLessThanOrEqual(5);
+    expect(body().querySelector('details.fold .t').textContent).toBe('How desk decides');
+    expect(body().querySelector('details.fold').open).toBe(false);
+  });
+
+  it('AC4 AC5 AC6 AC7 every other page is the static page’s own body', async () => {
+    for (const [path, file] of [['/levers/levers', 'levers.html'], ['/levers/preflight', 'lever-preflight.html'], ['/levers/trends', 'trends.html'], ['/levers/changes', 'changes.html']]) {
+      await open(path);
+      expect(markup(body().innerHTML)).toBe(markup(staticMain(file)));
+      cleanup();
+    }
+  });
+
+  it('AC5 a lever’s page carries its name and status in the crumb, under the Levers tab', async () => {
+    await open('/levers/preflight');
+    expect(document.querySelector('.crumb h1').textContent).toBe('preflight');
+    expect(document.querySelector('.crumb .badge').textContent).toMatch(/^Kept/);
+    expect(document.querySelector('.utabs a[aria-current="page"]').textContent).toMatch(/^Levers/);
+  });
+
+  it('AC14 one range drives every chart, and the choice is kept for the next visit', async () => {
+    await open('/levers/trends');
+    const shown = () => [...body().querySelectorAll('[data-range-view]')].filter((v) => !v.hidden).map((v) => v.getAttribute('data-range-view'));
+    expect(new Set(shown())).toEqual(new Set(['days']));
+    fireEvent.click(body().querySelector('[data-range="wbr"]'));
+    expect(new Set(shown())).toEqual(new Set(['wbr']));
+    expect(body().querySelector('[data-range="wbr"]').getAttribute('aria-checked')).toBe('true');
+    expect(localStorage.getItem(RANGE_KEY)).toBe('wbr');
+    cleanup();
+    await open('/levers');
+    expect(new Set(shown())).toEqual(new Set(['wbr']));
+  });
+
+  it('AC15 weeks and months before desk’s data starts are labelled, never drawn as 0', async () => {
+    await open('/levers/trends');
+    expect(body().querySelector('[data-range-view="wbr"] .tnote')?.textContent).toMatch(/^no data before/);
+  });
+
+  it('AC7 the kind filter shows only that kind of change', async () => {
+    await open('/levers/changes');
+    const visible = () => [...body().querySelectorAll('.ce')].filter((x) => !x.hidden).map((x) => x.getAttribute('data-kind'));
+    expect(new Set(visible()).size).toBeGreaterThan(1);
+    fireEvent.click(body().querySelector('[data-pick-kind="pr"]'));
+    expect(new Set(visible())).toEqual(new Set(['pr']));
+  });
+
+  it('AC7 the repo filter shows only that repo’s changes, as on board 6', async () => {
+    await open('/levers/changes');
+    const pickRepo = body().querySelector('select[data-pick-repo]');
+    expect([...pickRepo.options].map((o) => o.textContent)).toEqual(['All repos', 'ai-agents', 'desk-skills']);
+    const visible = () => [...body().querySelectorAll('.ce')].filter((x) => !x.hidden);
+    const all = visible().length;
+    fireEvent.change(pickRepo, { target: { value: 'ai-agents' } });
+    expect(visible().length).toBeGreaterThan(0);
+    expect(visible().length).toBeLessThan(all);
+    // A change to every repo names none and stays; every other one is ai-agents'.
+    expect(visible().every((x) => ['', 'ai-agents'].includes(x.getAttribute('data-repos')))).toBe(true);
+    fireEvent.click(body().querySelector('[data-pick-kind="pr"]'));
+    expect(visible().length).toBe(0);
+    expect(body().querySelector('.ch-none').hidden).toBe(false);
+    fireEvent.change(pickRepo, { target: { value: '' } });
+    expect(visible().length).toBeGreaterThan(0);
+  });
+
+  it('AC8 (D) missing number: the tile shows “—” and why, never 0, as the static Overview does', async () => {
+    await open('/levers', server({ '/api/levers/overview': () => json(answer('overview', '@missing').json) }));
+    expect(markup(body().innerHTML)).toBe(markup(staticMain('index@missing.html')));
+    const tile = [...body().querySelectorAll('.tile')].find((t) => t.querySelector('.lb').textContent === 'Cost per ticket');
+    expect(tile.querySelector('.v').textContent).toBe('—');
+    expect(tile.querySelector('.st').textContent).toBe('Not recorded');
+    expect(tile.querySelector('.cmp').textContent).toMatch(/so desk shows none rather than a guess\.$/);
+    expect(tile.textContent).not.toMatch(/\$0\.00|\b0\b/);
+  });
+
+  it('AC8 (F) empty: no repo enrolled says nothing is tested, naming the repos and the setting, its tiles with no number yet', async () => {
+    await open('/levers', server({ '/api/levers/overview': () => json(answer('overview', '@empty').json) }));
+    expect(markup(body().innerHTML)).toBe(markup(staticMain('index@empty.html')));
+    const head = body().querySelector('.verdict h2').textContent;
+    expect(head).toMatch(/^No lever trial is running in .+ and .+: trials start once a repo’s Phase 0 levers row \(config §3b\) names auto, at .+\.$/);
+    for (const repo of ['desk-skills', 'ai-agents', 'studia-web']) expect(head).toContain(repo);
+    expect(body().querySelector('.verdict p').textContent).toMatch(/^With auto, desk tests the levers the row doesn’t name on half of new tickets/);
+    expect([...body().querySelectorAll('.tiles .tile .st')].map((t) => t.textContent)).toEqual(Array(4).fill('No number yet'));  });
+
+  it('a link between the pages opens it in the window', async () => {
+    const { go } = await open('/levers');
+    fireEvent.click(body().querySelector('a.tile'));
+    expect(go).toHaveBeenCalledWith('/levers/trends');
+    expect(linkTo('lever-failure-class.html#decide-x')).toEqual({ to: '/levers/failure-class', hash: 'decide-x' });
+    expect(linkTo('changes-2.html')).toEqual({ to: '/levers/changes/2', hash: '' });
+    expect([leversPage('/levers'), leversPage('/levers/changes/2'), leversPage('/levers/codex')]).toEqual(['overview', 'changes-2', 'lever-codex']);
+  });
+
+  it('AC8 (E) with no build yet, the page’s shape, never a bare spinner, and why', async () => {
+    const get = server({ '/api/levers/overview': () => json({ error: { code: 'unbuilt', message: 'view.json isn’t there, and desk has no earlier copy to show.' } }, 503) });
+    await open('/levers', get);
+    expect(document.querySelector('[data-skeleton] .tiles')).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toBe('view.json isn’t there, and desk has no earlier copy to show.');
+    expect(document.querySelector('.stamp').textContent).toBe('Building for the first time…');
+  });
+
+  it('a lever desk doesn’t have, or a slice it can’t read, says so and is not a build in progress', async () => {
+    for (const [path, url, code, message, link, to] of [
+      ['/levers/gone', '/api/levers/lever-gone', 'not_found', 'desk has no lever named gone.', 'See every lever', '/levers/levers'],
+      ['/levers/changes/9', '/api/levers/changes-9', 'not_found', 'desk has no page 9 of changes.', 'See the latest changes', '/levers/changes'],
+      ['/levers', '/api/levers/overview', 'failed', 'Levers couldn’t build: The build ran out of time after 2 minutes.'],
+      ['/levers/trends', '/api/levers/trends', 'unread', 'trends.json couldn’t be read (Unexpected end of JSON input), and desk has no earlier copy to show.']]) {
+      const go = vi.fn();
+      render(<Levers path={path} go={go} snapshot={{ levers: { built: { as_of: new Date(NOW).toISOString() } } }} get={server({ [url]: () => json({ error: { code, message } }, code === 'not_found' ? 404 : 503) })} />);
+      await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(message));
+      expect(document.querySelector('[data-skeleton], [aria-busy="true"]')).toBeNull();
+      expect(document.querySelector('.stamp')).toBeNull();
+      const back = link ? screen.getByText(link) : null;
+      expect(document.querySelectorAll('[data-problem] a').length).toBe(link ? 1 : 0);
+      if (back) { fireEvent.click(back); expect(go).toHaveBeenCalledWith(to); }
+      cleanup();
+    }
+  });
+
+  it('AC13 a slice desk can’t read shows the last good copy and says why', async () => {
+    const r = answer('trends');
+    const get = server({ '/api/levers/trends': () => json({ ...r.json, kept: { reason: 'trends.json isn’t there, so this is the last copy desk read.' } }) });
+    await open('/levers/trends', get);
+    expect(screen.getByText('trends.json isn’t there, so this is the last copy desk read.')).toBeTruthy();
+    expect(markup(body().innerHTML)).toBe(markup(staticMain('trends.html')));
+  });
+
+  it('DS-712 AC1 a build under an hour old: no banner, and the age beside the title', async () => {
+    await open('/levers');
+    expect(document.querySelector('[data-banner]')).toBeNull();
+    expect(document.querySelector('[data-stamp]').textContent).toBe('Built 08:07 · 3 min ago');
+  });
+
+  it('DS-712 AC2 built 3 hours ago: the amber banner, with Rebuild', async () => {
+    await open('/levers', server({}, '@stale'));
+    const b = document.querySelector('.banner.warn[data-banner="stale"]');
+    expect(b.querySelector('span').textContent).toBe('Built 3 hours ago. The supervisor may have stopped, so these numbers may be behind.');
+    expect(within(b).getByRole('button', { name: 'Rebuild' })).toBeTruthy();
+  });
+
+  it('AC8 (B) DS-712 AC3 out of date: the red banner with Rebuild as the primary button, and the page greyed', async () => {
+    await open('/levers', server({}, '@old'));
+    const b = document.querySelector('.banner.crit[data-banner="old"]');
+    expect(b.querySelector('span').textContent).toBe('Built 30 hours ago, so these numbers are out of date. Nothing has rebuilt Levers since Tue 29 Dec, 08:07.');
+    expect(within(b).getByRole('button', { name: 'Rebuild' }).className).toMatch(/bg-primary/);
+    expect(document.querySelector('main.lv').getAttribute('data-age')).toBe('old');
+  });
+
+  it('DS-712 AC4 Rebuild runs levers-view build, says so while it runs, then shows the new build', async () => {
+    let finish;
+    let rebuilt = false;
+    const get = server({
+      '/api/levers/rebuild': () => new Promise((r) => { finish = () => { rebuilt = true; r(json({ exit: 0, stdout: 'levers-view: wrote view.json\n', stderr: '' })); }; }),
+      '/api/levers/overview': () => { const a = answer('overview', rebuilt ? '' : '@stale'); return json(a.json, a.status); },
+    });
+    await open('/levers', get);
+    fireEvent.click(within(document.querySelector('[data-banner]')).getByRole('button', { name: 'Rebuild' }));
+    await waitFor(() => expect(document.querySelector('[data-banner="rebuilding"]').textContent).toBe('Rebuilding Levers…'));
+    const post = get.mock.calls.find(([u]) => u === '/api/levers/rebuild');
+    expect([post[1].method, post[1].body]).toEqual(['POST', '{}']);
+    await act(async () => finish());
+    await waitFor(() => expect(document.querySelector('[data-banner]')).toBeNull());
+    expect(document.querySelector('[data-stamp]').textContent).toBe('Built 08:07 · 3 min ago');
+  });
+
+  it('DS-712 AC5 a rebuild that couldn’t read a line keeps the last good build and says which, with Try again', async () => {
+    const sentence = 'Couldn’t rebuild Levers. Line 214 of lever-evals.jsonl in studia-web can’t be read. Showing the last good build, from 05:12.';
+    const get = server({ '/api/levers/overview': () => json({ ...answer('overview', '@stale').json, failed: sentence }) });
+    await open('/levers', get);
+    const b = document.querySelector('[data-banner="failed"]');
+    expect(b.querySelector('span').textContent).toBe(sentence);
+    expect(within(b).getByRole('button', { name: 'Try again' })).toBeTruthy();
+  });
+
+  it('DS-712 a rebuild the command fails: the last good build stays, with the command’s error as written', async () => {
+    const get = server({ '/api/levers/rebuild': () => json({ exit: 1, stdout: '', stderr: 'levers-view: another Levers build held the lock' }, 500) }, '@stale');
+    await open('/levers', get);
+    fireEvent.click(within(document.querySelector('[data-banner]')).getByRole('button', { name: 'Rebuild' }));
+    await waitFor(() => expect(document.querySelector('[data-banner="failed"]')).toBeTruthy());
+    expect(document.querySelector('[data-banner="failed"] span').textContent).toBe('Couldn’t rebuild Levers. Showing the last good build, from 08:07.');
+    expect(document.querySelector('[data-banner="failed"] pre').textContent).toBe('levers-view: another Levers build held the lock');
+  });
+
+  it('DS-712 AC11 a keep desk made has its undo on Changes, which runs levers undo and shows its output', async () => {
+    const get = server({ '/api/repos/acme__desk-skills/levers': () => json({ exit: 0, stdout: 'levers: undone\n', stderr: '' }) });
+    render(<Levers path="/levers/changes" go={vi.fn()} snapshot={{ levers: { built: { as_of: new Date(NOW).toISOString() } }, repos: [{ name: 'desk-skills', slug: 'acme__desk-skills' }] }} get={get} />);
+    await waitFor(() => expect(document.querySelector('[data-undo]')).toBeTruthy());
+    const ce = document.querySelector('[data-undo]').closest('[data-undo-repo]');
+    expect(ce.getAttribute('data-undo-repo')).toBe('desk-skills');
+    const leverName = ce.getAttribute('data-undo-lever');
+    fireEvent.click(ce.querySelector('[data-undo]'));
+    await waitFor(() => expect(document.querySelector('[data-undone="done"]')).toBeTruthy());
+    // Undone, the change's Undo is gone until the next build: a second levers undo would reverse the first.
+    expect(ce.querySelector('[data-undo]')).toBeNull();
+    const call = get.mock.calls.find(([u]) => u === '/api/repos/acme__desk-skills/levers');
+    expect(JSON.parse(call[1].body)).toEqual({ op: 'undo', lever: leverName });
+    expect(document.querySelector('[data-undone] span').textContent).toBe(`Ran levers undo desk-skills ${leverName}`);
+    expect(document.querySelector('[data-undone] pre').textContent).toBe('levers: undone');
+    // Leaving Changes and coming back on the same build brings no Undo back for it.
+    cleanup();
+    render(<Levers path="/levers/changes" go={vi.fn()} snapshot={{ levers: { built: { as_of: new Date(NOW).toISOString() } }, repos: [{ name: 'desk-skills', slug: 'acme__desk-skills' }] }} get={get} />);
+    await waitFor(() => expect(document.querySelector(`[data-undo-repo="desk-skills"][data-undo-lever="${leverName}"] .cd`)).toBeTruthy());
+    await act(async () => {});
+    expect(document.querySelector(`[data-undo-repo="desk-skills"][data-undo-lever="${leverName}"] [data-undo]`)).toBeNull();
+  });
+
+  it('AC11 a new build on the stream reads the page again', async () => {
+    const get = server();
+    const { rerender } = await open('/levers', get);
+    const reads = get.mock.calls.filter(([u]) => u === '/api/levers/overview').length;
+    rerender(<Levers path="/levers" go={vi.fn()} snapshot={{ levers: { built: { as_of: new Date(NOW + 60_000).toISOString() } } }} get={get} />);
+    await waitFor(() => expect(get.mock.calls.filter(([u]) => u === '/api/levers/overview').length).toBe(reads + 1));
+  });
+
+  it('every rule of the static page’s styles is in the screen’s', () => {
+    const src = readFileSync(`${ROOT}/desk/bin/levers-page.mjs`, 'utf8');
+    const css = src.split('const CSS = `')[1].split('`;')[0];
+    const mine = readFileSync(`${process.cwd()}/src/levers.css`, 'utf8');
+    const own = /^(:root|@media \(prefers-color-scheme|\*|body|a\{|h1,|\[hidden\]|\[id\]|\.page\{|#age-banner|body\[)/;
+    const missing = css.split('\n').filter((l) => l && !own.test(l) && l !== '}' && !l.startsWith('@media (max-width')).filter((l) => !mine.includes(l));
+    expect(missing).toEqual([]);
+  });
+});
+
+describe('Repos · merge time and parking (AC9)', () => {
+  it('two folds, closed on load with their headlines', async () => {
+    render(<MergeAndParking snapshot={{}} get={server()} />);
+    const folds = await screen.findAllByRole('group');
+    expect(folds.map((f) => f.open)).toEqual([false, false]);
+    expect([...document.querySelectorAll('[data-fold] [data-line]')].map((x) => x.textContent)).toEqual([
+      'desk-skills: desk’s own work takes 2.3h at the median, over 66 merged PRs',
+      'desk-skills this week: 20h parked over 5 tickets, 80% of it held on purpose',
+    ]);
+    const row = document.querySelector('[data-fold="merge"] tr[data-repo="desk-skills"]');
+    expect(row.textContent).toBe('desk-skills662.3h · 5.5h8m · 11m5m · 19m');
+  });
+});

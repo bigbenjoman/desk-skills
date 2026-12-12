@@ -73,7 +73,7 @@ import { FOLLOW_ON_MAX, followOnPending, postMergeOwed } from '../harvest.mjs';
 import { fromReview, reviewStep, STEP_TYPES, latestReview, postMergeSteps } from '../undraft.mjs';
 import { deskStep, notOwnPr, foreignQuestion } from './shared.mjs';
 import { owesReopen, laterMerge } from '../queue-store.mjs';
-import { FAILED, PREVIEW_CHECK, latestPerCheck, normaliseRollup } from '../gate.mjs';
+import { FAILED, PREVIEW_CHECK, ghTime, statusChecks } from '../gate.mjs';
 import { latest, CLAIM_MS } from '../merge-log.mjs';
 import { invalid } from '../ticket-ledger.mjs';
 import { adoptOwnPr, keptStatus, withRedSince } from './stuck-prs.mjs';
@@ -85,9 +85,10 @@ import { adoptOwnPr, keptStatus, withRedSince } from './stuck-prs.mjs';
 // a new head does.
 export function statusOfView(v, n, { handle = null, now = new Date() } = {}) {
   if (!v?.state) return null;
-  // gh writes a time GitHub has not set as the zero time, 0001-01-01.
-  const time = (s) => (s && !s.startsWith('0001-') ? s : null);
-  const checks = latestPerCheck(normaliseRollup(v.statusCheckRollup)).map((c) => ({ name: c.name, workflow: c.workflow ?? null, status: c.status, conclusion: c.conclusion, started: time(c.startedAt), completed: time(c.completedAt), runner: c.status !== 'queued', runId: c.runId ?? null, jobId: c.jobId ?? null, ...(c.runId == null && c.description ? { description: cutText(c.description, 300) } : {}) }));
+  // gh writes a time GitHub has not set as the zero time, 0001-01-01 (gh-time.mjs). The checks are
+  // mapped as desk-ui's fresh read maps them (gate.mjs statusChecks), so the two never disagree.
+  const time = ghTime;
+  const checks = statusChecks(v.statusCheckRollup);
   const headCommit = (v.commits ?? []).find((c) => c?.oid && c.oid === v.headRefOid);
   // Who approved this head: `latestReviews` carries no commit, so `reviews` is read.
   const approvals = [...new Set((v.reviews ?? []).filter((r) => r?.state === 'APPROVED' && r.commit?.oid === v.headRefOid).map((r) => r.author?.login).filter(Boolean))].sort();

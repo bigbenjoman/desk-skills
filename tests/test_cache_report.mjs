@@ -8,7 +8,7 @@ import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { cacheReport, callerOf, requestOf, requestUsd, rangeWindow, windowsFromArgs, windowText, compareText, worktreeDirs } from '../desk/bin/cache-report.mjs';
+import { cacheReport, callerOf, callerView, requestOf, requestUsd, rangeWindow, shares, windowsFromArgs, windowText, compareText, worktreeDirs } from '../desk/bin/cache-report.mjs';
 import { DECIDER_OPENING } from '../desk/bin/decider.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -120,6 +120,24 @@ t('AC6 per session: triage\'s change in cache-write dollars', /^ {2}triage\s+bef
 t('AC6 per session: the decider\'s is unchanged', /^ {2}decider\s+before .*\n {2}\s+after .* \+\$0\.0000 \(\+0%\)$/m.test(perSession), true);
 t('AC6 a caller with no session in a window has no change', /^ {2}worker\s+before .*\n {2}\s+after .* -$/m.test(perSession), true);
 
+// ---- Usage & costs' caller split: 14 days to 14 Nov, cut at local midnights, the same figures as the report
+const NOV14 = new Date(2026, 10, 14, 23, 0).getTime();
+const cv = callerView({ dirs: DIRS, worktrees: WORKTREES, days: 14, now: NOV14 });
+const byName = Object.fromEntries(cv.callers.map((c) => [c.caller, c]));
+const sum = (r) => r.uncached + r.w1h + r.w5m + r.read + r.output;
+t('the callers in the desk app\'s order, the usage probe as probe, other shown as it has tokens', cv.callers.map((c) => c.caller),
+  ['worker', 'triage', 'decider', 'probe', 'interactive', 'subagent', 'other']);
+t('each caller\'s tokens are the report\'s for the same days', ['worker', 'triage', 'decider', 'usage probe', 'interactive', 'subagent'].map((c) => byName[c === 'usage probe' ? 'probe' : c].total),
+  ['worker', 'triage', 'decider', 'usage probe', 'interactive', 'subagent'].map((c) => sum(rep.windows[0].rows[c])));
+t('a caller\'s cache hit is reads over all its input', byName.decider.hit.toFixed(3), (200 / 810).toFixed(3));
+t('the shares are whole percentages that add up to 100', cv.callers.reduce((n, c) => n + c.share, 0), 100);
+t('the days run from the window\'s first local day to its last, and add up to its total', [cv.by_day.length, cv.by_day[0].day, cv.by_day.at(-1).day, cv.by_day.reduce((n, d) => n + d.total, 0)],
+  [15, '2026-10-31', '2026-11-14', cv.total]);
+t('a day\'s bar splits by caller', cv.by_day.find((d) => d.day === '2026-11-03').callers.worker, sum(rep.windows[0].rows.worker));
+t('with no other session, other is not listed', callerView({ dirs: [DIRS[1]], worktrees: WORKTREES, days: 14, now: NOV14 }).callers.some((c) => c.caller === 'other'), false);
+t('largest remainders make 100: three equal parts', shares([1, 1, 1]), [34, 33, 33]);
+t('nothing to share is no share', shares([0, 0]), [null, null]);
+
 // ---- the CLI reads every login, and refuses a malformed window
 const cli = (args) => spawnSync('node', [join(BIN, 'cache-report.mjs'), ...args], { env: { ...process.env, HOME, DESK_SUBSCRIPTIONS: SUBS, CLAUDE_CONFIG_DIR: '', DESK_CONFIG_ROOT: CONFIG }, encoding: 'utf8' });
 const out = cli(['--since', '2026-11-01', '--until', '2026-11-14']);
@@ -127,6 +145,9 @@ t('AC5 the CLI prints the window\'s rows, the second login\'s decider included',
 t('AC5 and finds the worker by the repo configs\' worktrees folders', /^ {2}worker\s+1\s+1 /m.test(out.stdout), true);
 t('a window that does not parse is a usage error', cli(['--since', 'last week']).status, 2);
 t('neither --since nor --before is a usage error', cli([]).status, 2);
+const json = cli(['--json', '--days', '7']);
+t('--json prints the caller split for the days asked', [json.status, JSON.parse(json.stdout || '{}').days, Array.isArray(JSON.parse(json.stdout || '{}').callers)], [0, 7, true]);
+t('--json takes 1 to 31 days', cli(['--json', '--days', '90']).status, 2);
 
 rmSync(T, { recursive: true, force: true });
 console.log(fails ? `${fails} failed` : 'all passed');

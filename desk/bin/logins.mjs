@@ -679,6 +679,11 @@ export function makeLabelledFolder(dir, label) {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, LABEL_FILE), `${label}\n`);
 }
+// The desk-env logins command that lists a login being added, once its folder signs in: `set <tool>
+// <name> unused` while the file does not list it (the check's source `found`, whose rule reads standby
+// whenever the file exists), or null when the file already does. desk-q's add and desk-ui's both use it.
+//   -> [args] or null
+export const addWrite = (tool, name, check) => (check?.source === 'found' ? ['set', tool, name, 'unused'] : null);
 // A new login's folder taken away again, only while it holds nothing but its label: true when it is gone.
 export function dropNewFolder(dir) {
   try { if (readdirSync(dir).every((n) => n === LABEL_FILE)) rmSync(dir, { recursive: true }); } catch { /* left as it is */ }
@@ -721,15 +726,16 @@ export function toolLogins(tool, subs, extra = [], { keep = [] } = {}) {
 // (multi-account mode) ~/.claude is never checked: a pinned folder is signed in only on its own account,
 // wrong account on another, and a check that fails leaves its state as the check reported it, never
 // re-pinning; an unpinned folder is not set up; two rows pinned to one email leave it to the first.
-export function checkLogins(subs, { tools = TOOLS, ...opts } = {}) {
+// `keep` names unlisted folders to list whatever their check found, as a sign-in being added waits on.
+export function checkLogins(subs, { tools = TOOLS, keep = [], ...opts } = {}) {
   const multi = multiAccount(subs);
   const skip = (l) => multi && l.tool === 'claude' && !l.configDir;
   const checked = subs.logins.filter((l) => tools.includes(l.tool) && !skip(l)).map((l) => ({ ...l, ...checkLogin(l, opts) }));
   for (const tool of tools) {
-    for (const dir of unlistedFolders(tool, subs.logins, subs.removed)) {
+    for (const dir of unlistedFolders(tool, subs.logins, subs.removed, { keep })) {
       const l = foundLogin(tool, dir, subs);
       const c = checkLogin(l, opts);
-      if (c.state === 'signed in') checked.push({ ...l, ...c });
+      if (c.state === 'signed in' || keep.includes(dir)) checked.push({ ...l, ...c });
     }
   }
   const claude = checked.filter((l) => l.tool === 'claude');
@@ -1238,6 +1244,11 @@ export const goModelCommand = (n) => `desk-env subscription model ${n ?? '<n>'} 
 // Why subscription `s` (numbered) may not take `role`, as a default or a pin, or null: its kind cannot
 // do that work yet, it is off, or it is not signed in (`check`, checkLogin's form). An OpenCode Go row
 // codes only once it has an OpenCode Go model, and only with a key file readKey reads.
+/**
+ * @param {any} s
+ * @param {string} role
+ * @param {{ check?: (s: any) => { state: string, email?: string | null, plan?: string | null, why?: string | null } }} [opts]
+ */
 export function takeRefusal(s, role, { check = checkLogin } = {}) {
   const can = role === 'coding' ? CODES_ON : REVIEWS_ON;
   if (!can.includes(s.tool)) return `${subLabel(s)} is ${s.tool === GO ? 'an' : 'a'} ${KIND_LABEL[s.tool]} subscription, and desk cannot ${role === 'coding' ? 'code' : 'review'} on ${KIND_LABEL[s.tool]} yet`;
@@ -1251,7 +1262,8 @@ export function takeRefusal(s, role, { check = checkLogin } = {}) {
   const c = check(s);
   if (c.state === 'error') return `${subLabel(s)} could not be checked: ${c.why}`;
   if (c.state !== 'signed in') return `${subLabel(s)} is signed out${c.why ? ` (${c.why})` : ''}: sign it in, in another terminal: ${signInCommand(s)}`;
-  return null;
+  const no = loginUnusable(s, c);
+  return no ? `${subLabel(s)} is signed in to ${no.live} instead of ${s.account}: sign it back in to ${s.account}, in another terminal: ${signInCommand(s)}` : null;
 }
 
 const noErrors = (subs) => { if (subs.errors.length) throw new Error(`the subscriptions file has rows desk cannot read; fix them first:\n  ${subs.errors.join('\n  ')}`); };

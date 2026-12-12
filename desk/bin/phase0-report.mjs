@@ -41,6 +41,7 @@ import { toolOutcomes, codexCalls, waitCalls, deskReads } from './log-tool-calls
 import { everyTicket } from './queue-store.mjs';
 import { quantile } from './quantile.mjs';
 import { readQueue as readQueueFile, reworked } from './batch-state.mjs';
+import { readTokenLog, tokenLogPath, tokensView } from './token-log.mjs';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 export const NR = 'not recorded';
@@ -628,6 +629,15 @@ export function figureLines(f, { ci, quotaMissing, perStart = false }) {
   return lines;
 }
 
+// The token log's rounds in the window (token-log.mjs), as Usage & costs totals them for the same
+// days: what desk recorded as each worker session ended, counted from when the log began.
+export function tokenLogLine(t) {
+  if (!t.rounds) return 'token log, rounds recorded in the window: none';
+  const kinds = `${num(t.tokens.cache_read)} cache read · ${num(t.tokens.cache_write)} cache write · ${num(t.tokens.input)} input · ${num(t.tokens.output)} output`;
+  const unknown = t.unknown ? `, ${t.unknown} with no result line not counted` : '';
+  return `token log, rounds recorded in the window: ${num(t.total)} tokens (${kinds}) · ${usd(t.usd)} notional, over ${t.rounds} round(s)${unknown}`;
+}
+
 export { archivedBatches, allBatches };
 
 // The whole report, as lines. Every input is a parameter so a test can point it at fixtures.
@@ -637,7 +647,7 @@ export function report({
   root = (() => { try { return E.repoRoot(); } catch { return null; } })(),
   defaultBranch = (() => { try { return E.defaultBranch(); } catch { return 'main'; } })(),
   installed = readInstalled(), levers = E.levers(), answered = readJson(join(digestDir(), 'answered.json')),
-  usageFiles = [], contract = join(E.skillsDir(), 'desk-autopilot', 'references', 'autopilot-worker-contract.md'),
+  usageFiles = [], tokenLog = tokenLogPath(), contract = join(E.skillsDir(), 'desk-autopilot', 'references', 'autopilot-worker-contract.md'),
   memoryIndex = (() => { try { return join(E.memoryDir(), 'MEMORY.md'); } catch { return null; } })(),
 } = {}) {
   const since = now - days * DAY_MS;
@@ -673,6 +683,7 @@ export function report({
     : `unreadable: no 7-day usage reading in any worker log or usage probe output since ${new Date(since).toISOString()}`;
   out.push('', `total${ciRuns ? ' (red CI counts every failed run in the repo, not only batch branches)' : ''}:`);
   out.push(...figureLines(total, { ci: ciNote, quotaMissing: missing }).map((l) => `  ${l}`));
+  out.push(`  ${tokenLogLine(tokensView({ rounds: readTokenLog(tokenLog), repo: slug, days, now }).total)}`);
   const admitted = batches.flatMap((b) => {
     const got = existsSync(b.queue) ? ticketRows({ queue: b.queue, state: b.state, slug, batch: b.name ?? null, since, until: now }) : { rows: [] };
     return got.rows ?? [];

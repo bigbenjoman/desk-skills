@@ -82,6 +82,13 @@ t('DS-1515 a hold, a park a session claimed, or a Stage 7 conflict park in confl
   t('DS-1515 AC2 recorded once it may be, its status keeps the time it first read red, and stuck_pr goes', [adopted.of('pr-status')[0]?.status.red_since, adopted.of('adopt')[0]?.fields.at(-1)], ['2026-12-12T06:00:00.000Z', 'stuck_pr=null']);
 }
 {
+  // A park awaiting approval of an exact write keeps its text and its approve action: its PR is only kept.
+  const write = tk('H-3', { state: 'parked', stage: '8/9', park: { question: 'post the comment, awaiting approval', approve: { kind: 'jira-comment', target: 'H-3', body: 'the exact\ntext' } } });
+  const r = run([write], { 900: dirty(900) }, [listed(900, 'fix/H-3-x')]);
+  const kept = r.of('stuck-pr')[0]?.status;
+  t('DS-1515 a park awaiting approval of a write is left parked, its DIRTY PR kept for needs-you', [r.of('adopt').length, kept?.pr, kept?.held, kept?.left], [0, 900, true, 'parked on a write awaiting approval']);
+}
+{
   // DS-1429: triaged to resume at Stage 7 with no PR recorded, its PR DIRTY.
   const r = run([tk('D-1', resumes('7'))],{ 731: dirty(731, { branch: 'fix/D-1-x', author: 'me' }) }, [listed(731, 'fix/D-1-x')]);
   const adopt = r.of('adopt')[0];

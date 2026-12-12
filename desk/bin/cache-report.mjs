@@ -173,6 +173,64 @@ export function cacheReport({ dirs = projectsDirs(), windows, worktrees = worktr
   return { windows: out, skipped, other: otherSessions.size };
 }
 
+// ---- Usage & costs' caller split ---------------------------------------------------------------
+// The callers as the desk app names and orders them; `other` is shown only where it has tokens.
+export const SHOWN_CALLERS = [['worker', 'worker'], ['triage', 'triage'], ['decider', 'decider'], ['usage probe', 'probe'],
+  ['interactive', 'interactive'], ['subagent', 'subagent'], ['other', 'other']];
+const DAY_MS = 24 * 60 * 60 * 1000;
+// A row's tokens in the token log's four kinds.
+const kindsOf = (r) => ({ cache_read: r.read, cache_write: r.w1h + r.w5m, input: r.uncached, output: r.output });
+const sumOf = (t) => t.cache_read + t.cache_write + t.input + t.output;
+const hitOf = (t) => { const i = t.cache_read + t.cache_write + t.input; return i ? t.cache_read / i : null; };
+
+// Whole percentages of `parts` that add up to 100 (largest remainder), or nulls with nothing to share.
+export function shares(parts) {
+  const all = parts.reduce((n, p) => n + p, 0);
+  if (!all) return parts.map(() => null);
+  const exact = parts.map((p) => (100 * p) / all);
+  const out = exact.map(Math.floor);
+  const left = 100 - out.reduce((n, p) => n + p, 0);
+  exact.map((e, i) => [e - out[i], i]).sort((a, b) => b[0] - a[0]).slice(0, left).forEach(([, i]) => { out[i] += 1; });
+  return out;
+}
+
+// The `days` 24-hour days to `now` cut at local midnights, as tokensView's chart has them.
+export function dayWindows(days, now) {
+  const out = [];
+  for (let from = now - days * DAY_MS; from <= now && out.length < 400;) {
+    const midnight = new Date(from);
+    midnight.setHours(24, 0, 0, 0);
+    const to = Math.min(midnight.getTime(), now + 1);
+    out.push({ name: localDay(new Date(from)), from, to });
+    from = to;
+  }
+  return out;
+}
+
+// Every caller's tokens by local day and over the window, as the By caller table and the Caller view of
+// the tokens chart draw them: -> { days, by_day: [{ day, callers: { <caller>: tokens }, total, hit }],
+// callers: [{ caller, tokens, total, hit, share }], total }. The shares add up to 100.
+export function callerView({ dirs = projectsDirs(), worktrees = worktreeDirs(), days = 14, now = Date.now() } = {}) {
+  const rep = cacheReport({ dirs, worktrees, windows: dayWindows(days, now) });
+  const by_day = rep.windows.map((w) => {
+    const t = { cache_read: 0, cache_write: 0, input: 0, output: 0 };
+    const callers = {};
+    for (const [key, name] of SHOWN_CALLERS) {
+      const k = kindsOf(w.rows[key]);
+      callers[name] = sumOf(k);
+      for (const x of Object.keys(t)) t[x] += k[x];
+    }
+    return { day: w.name, callers, total: sumOf(t), hit: hitOf(t) };
+  });
+  const rows = SHOWN_CALLERS.map(([key, name]) => {
+    const t = { cache_read: 0, cache_write: 0, input: 0, output: 0 };
+    for (const w of rep.windows) { const k = kindsOf(w.rows[key]); for (const x of Object.keys(t)) t[x] += k[x]; }
+    return { caller: name, tokens: t, total: sumOf(t), hit: hitOf(t) };
+  }).filter((r) => r.caller !== 'other' || r.total > 0);
+  const pct = shares(rows.map((r) => r.total));
+  return { days, by_day, callers: rows.map((r, i) => ({ ...r, share: pct[i] })), total: rows.reduce((n, r) => n + r.total, 0) };
+}
+
 export const tokens = (n) => Math.round(n).toLocaleString('en-US');
 export const usd = (n, places = 2) => `$${n.toFixed(places)}`;
 const hit = (r) => { const all = r.uncached + r.w1h + r.w5m + r.read; return all ? `${((100 * r.read) / all).toFixed(1)}%` : '-'; };
@@ -254,7 +312,7 @@ export function rangeWindow(name, s) {
 }
 
 // ---- CLI ---------------------------------------------------------------------------------------
-const USAGE = 'usage: cache-report.mjs --since <YYYY-MM-DD> [--until <YYYY-MM-DD>]\n       cache-report.mjs --before <from>..<to> --after <from>..<to>';
+const USAGE = 'usage: cache-report.mjs --since <YYYY-MM-DD> [--until <YYYY-MM-DD>]\n       cache-report.mjs --before <from>..<to> --after <from>..<to>\n       cache-report.mjs --json [--days <1-31>]';
 export function windowsFromArgs(argv, now = Date.now()) {
   const opt = (k) => { const i = argv.indexOf(k); return i < 0 ? undefined : argv[i + 1] ?? ''; };
   if (opt('--before') !== undefined || opt('--after') !== undefined) {
@@ -271,7 +329,12 @@ const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
   catch { return false; }
 })();
-if (isMain) {
+if (isMain && process.argv.includes('--json')) {
+  const i = process.argv.indexOf('--days');
+  const days = i < 0 ? 14 : Number(process.argv[i + 1]);
+  if (!Number.isInteger(days) || days < 1 || days > 31) { console.error(USAGE); process.exit(2); }
+  console.log(JSON.stringify(callerView({ days })));
+} else if (isMain) {
   const windows = windowsFromArgs(process.argv.slice(2));
   if (!windows) { console.error(USAGE); process.exit(2); }
   const rep = cacheReport({ windows });

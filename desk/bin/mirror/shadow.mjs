@@ -34,13 +34,12 @@ import { join } from 'node:path';
 // gate.mjs normaliseRollup comes in as `normalise` from each caller rather than imported here: gate.mjs
 // loads this module from inside its own top-level await, and an import of gate.mjs back would wait on it.
 import { appendRecord } from '../gh-calls.mjs';
+import { ghTime as time } from '../gh-time.mjs';
 import * as S from './store.mjs';
 
 export const FRESH_S = 120;
 export const logDir = (env = process.env) => env.DESK_MIRROR_SHADOW_DIR || join(env.HOME || homedir(), '.desk-autopilot', 'machine', 'mirror-shadow');
 
-// gh's unset time is 0001-01-01.
-const time = (s) => (s && !String(s).startsWith('0001-') ? s : null);
 const latest = (...ts) => ts.flat().filter(Boolean).reduce((a, b) => (a == null || Date.parse(b) > Date.parse(a) ? b : a), null);
 const entry = (c) => `${c.name}: ${c.status}/${c.conclusion ?? '-'}`;
 // The mirror's stored contexts as statusCheckRollup nodes, so both sides go through normaliseRollup.

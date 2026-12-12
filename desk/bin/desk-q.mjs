@@ -111,8 +111,7 @@ import {
   staleReads,
   unheld,
 } from './build-memo.mjs';
-import { claudeLogins } from './claude-logins.mjs';
-import { codexLogins } from './codex-usage.mjs';
+import { addingFolder } from './claude-logins.mjs';
 import { startRefresh } from './cost-cache.mjs';
 import { readCosts } from './costs.mjs';
 import {
@@ -120,7 +119,6 @@ import {
   binDir,
   costsPath,
   releaseDirOf,
-  repoConfigValue,
   subscriptionsPath,
 } from './desk-env.mjs';
 import {
@@ -144,6 +142,7 @@ import {
   OPT_GREY,
   OPT_ON,
   QUEUE_MJS,
+  REREAD_MS,
   R_ROLE,
   SELECT_BG,
   STATE_SGR,
@@ -162,6 +161,7 @@ import {
   auditCommand,
   benchCommand,
   checkFlags,
+  checkGoKeys,
   checkKey,
   checkoutOf,
   costCheck,
@@ -186,6 +186,7 @@ import {
   isCommand,
   isWrite,
   itemFor,
+  jiraBrowseOf,
   keysBroken,
   leversDue,
   loadOrRefuse,
@@ -217,6 +218,7 @@ import {
   sameAccountAs,
   scopeWord,
   segLine,
+  serverProbesLogin,
   settledRun,
   settles,
   shownRepos,
@@ -248,11 +250,13 @@ import {
   profileLines,
   profileOf,
 } from './desk-q-profile.mjs';
+import { serverModel } from './desk-q-server.mjs';
 import {
   ENTER_SCREEN,
   LEAVE_SCREEN,
   READING,
   leaveScreen,
+  readsKey,
   saveFrame,
   saveReads,
   savedReads,
@@ -270,6 +274,7 @@ import {
   resumeArgs,
   setPair,
 } from './desk-q-ticket-acts.mjs';
+import { schedulerFresh } from './desk-ui-probes.mjs';
 import {
   checkGoKey,
   goSubscriptions,
@@ -287,13 +292,13 @@ import {
   GO,
   KIND_LABEL,
   REVIEWS_ON,
+  addWrite,
   defaultLogin,
   dropNewFolder,
   goKeyPath,
   goKeysFolder,
   goModelCommand,
   login as makeLogin,
-  makeLabelledFolder,
   multiAccount,
   needsPinMigration,
   nextLoginFolder,
@@ -342,8 +347,6 @@ export { LEAVE_SCREEN };
 // ---- the interactive screen --------------------------------------------------------------------
 
 export const REFRESH_MS = 2000;
-// The longest an open screen goes without rereading the queues while nothing it stamps changes.
-export const REREAD_MS = 30 * 1000;
 // Held reads landing within this long of each other bring one reread and draw.
 const LANDED_MS = 50;
 // How often an open screen keeps the frame it opened on for the next start, besides as it closes.
@@ -384,9 +387,8 @@ export const NO_WHATS_NEW_HERE = "An epic has no What's new view: it is on esc, 
 export const onlyCosts = (name) => `${name} isn't set up in desk here, so it has only Costs.`;
 
 function jiraUrlFor(slug, key) {
-  const site = repoConfigValue(slug, 'jira-site');
-  if (!site || /^none$/i.test(site)) return null;
-  return `https://${site.replace(/^https?:\/\//, '').replace(/\/+$/, '')}/browse/${key}`;
+  const browse = jiraBrowseOf(slug);
+  return browse ? `${browse}${key}` : null;
 }
 
 // `desk-env logins <args>` (or `subscription <args>`) in the background, so a check that calls each
@@ -535,10 +537,8 @@ const placeOf = (v) => (v.kind === 'timeline' || v.kind === 'days'
   : v.kind === 'costs' ? { place: v.slug ? { kind: 'repo', slug: v.slug } : v.name ? { kind: 'cost', name: v.name } : { kind: 'overview', all: false }, tab: 'costs' }
     : { place: v, tab: null });
 
-// The desk-env logins command that lists a login being added, once its folder signs in: `set <tool>
-// <name> unused` while the file does not list it (the check's source `found`, whose rule reads standby
-// whenever the file exists), or null when the file already does.   -> [args] or null
-export const addWrite = (tool, name, check) => (check?.source === 'found' ? ['set', tool, name, 'unused'] : null);
+// logins.mjs addWrite, which desk-ui's add uses too.
+export { addWrite };
 
 // The full-screen view is a place (every repo, a repo, an epic, a ticket) and, for every place but a
 // ticket, a view of it: Queue, Timeline, By day or Epics. Tab, 1–4, w and a click on the tab line change the view
@@ -551,6 +551,7 @@ export function interactive({
   opener = systemOpener, exit = (c) => process.exit(c), refreshMs = REFRESH_MS, clock = Date.now,
   probeMs = PROBE_EVERY_MS, probeWith = probe, costWith = startRefresh, loginsWith = deskEnvLogins, copier = (text) => systemCopier(text, output),
   addCheckMs = ADD_CHECK_MS, subscriptionWith = deskEnvSubscription, leversWith = rebuildLevers, needsYouWith = needsYouRun, word = null,
+  served = null, serverWith = serverModel, serverProbes = schedulerFresh,
   queueWith = queueRunBg, admitWith = admitRun,
   restart = restartInstalled, goKeyWith = checkGoKey, keysCheck = keysBroken,
   leversServe = opener === systemOpener && process.env.TERM_PROGRAM === 'vscode' ? serveLevers : null,
@@ -592,7 +593,9 @@ export function interactive({
   // `lastRead`: the state stamp and the time of the last reread that did not fail, null after one that
   // did. The stamp is taken first, so a write made during the reread brings the next. `avail`, Home's
   // free memory, is sampled with each reread: on macOS a sample runs vm_stat, which an idle tick must not.
-  let lastRead = null, avail;
+  // `listed`: `repos` is a listing of desk-ui's, not read from the files, which a change made on the
+  // screen rereads even while the server answers. `filesRead` once the files have been read at all.
+  let lastRead = null, avail, listed = false, filesRead = false;
   // `screens`: the screen last built for each place and view (draw), as { screen, crumbs, built };
   // `built` counts the rereads, ticks and changes, so a kept screen built before the last is built again.
   // `reread` from a reload until the next key, so a draw after a change that reread already refreshes nothing.
@@ -603,14 +606,20 @@ export function interactive({
   const reload = (stamp = stateStamp()) => {
     built += 1;
     reread = true;
-    lastRead = null;
+    lastRead = null; filesRead = true;
     const out = load();
+    listed = false;
     avail = availableGiB();
     lastRead = { stamp, at: clock() };
     if (scope == null) widening = false;
     return out;
   };
-  let repos = reload();
+  // `servedAt`: the date of desk-ui's listing (`served`, desk-q-server.mjs) the screen opened on and
+  // refreshes from, every repo's; null once it reads the files, which it then does for good.
+  let servedAt = scope == null && served ? served.at : null;
+  let asking = false;
+  let repos = servedAt != null ? served.repos : reload();
+  if (servedAt != null) { listed = true; avail = availableGiB(); }
   if (scope != null) scope = repos[0].slug;
   // With reads held, every held answer marked stale and every held file and the queues read again, now:
   // after a write this process did not make (`ended`). A reread that fails leaves `lastRead` null, so
@@ -862,7 +871,8 @@ export function interactive({
     warm();
   }
   // A refresh on the next turn: every held file read again by the reread (reload), and the screen
-  // drawn from it. One at a time.
+  // drawn from it. One at a time. A listing of desk-ui's is kept, as a landing keeps it (landedSoon):
+  // only free memory is sampled again, and a change made on the screen has already reread the files.
   let refreshing = false;
   function refreshSoon() {
     if (refreshing) return;
@@ -872,7 +882,7 @@ export function interactive({
       if (done) return;
       oneBuild(() => {
         freshFiles();
-        try { repos = reload(); } catch (e) { msg = `Could not reread the queues: ${describeCrash(e)}`; }
+        try { if (listed) avail = availableGiB(); else repos = reload(); } catch (e) { msg = `Could not reread the queues: ${describeCrash(e)}`; }
         draw(false);
       });
     });
@@ -1000,7 +1010,7 @@ export function interactive({
     if (reading) held = text; else output.write(text);
     // The ? screen leaves view and tab as they were, and is never the frame a start opens on.
     if (frameKey && !help && view === home0 && tab === tab0) startFrame = { text, cols: w, rows: h };
-    if (frameKey && holdsReads && !readsKept && !readsOut()) { readsKept = true; saveReads(frameKey, askedKeys()); }
+    if (frameKey && holdsReads && !readsKept && !readsOut()) { readsKept = true; saveReads(readsKey(frameKey, !filesRead), askedKeys()); }
     // Kept while the screen is open too, so a start after one that was killed still opens on it.
     if (startFrame && (readsKept || !holdsReads) && Date.now() - frameSavedAt >= FRAME_SAVE_MS) {
       frameSavedAt = Date.now();
@@ -1009,13 +1019,14 @@ export function interactive({
   }
 
   // Held reads have landed: the screen is read and drawn again, once for every landing in LANDED_MS.
+  // A listing of desk-ui's holds what the server read, so over one only free memory is sampled again.
   function landedSoon() {
     if (done || landTimer) return;
     landTimer = setTimeout(() => {
       landTimer = null;
       if (done) return;
       oneBuild(() => {
-        try { repos = reload(); } catch (e) { msg = `Could not reread the queues: ${describeCrash(e)}`; }
+        try { if (listed) avail = availableGiB(); else repos = reload(); } catch (e) { msg = `Could not reread the queues: ${describeCrash(e)}`; }
         draw(false);
       });
     }, LANDED_MS);
@@ -1129,10 +1140,8 @@ export function interactive({
   function startAdding(tool, name = null) {
     const subs = readSubscriptions(subscriptionsPath());
     const email = tool === 'claude' && !multiAccount(subs) ? accountOf(defaultLogin('claude')).email?.toLowerCase() ?? null : null;
-    const f = nextLoginFolder(tool, subs, email ? 0 : (tool === 'claude' ? claudeLogins() : codexLogins()).length);
-    if (tool === 'codex') {
-      try { makeLabelledFolder(f.dir, name); } catch (e) { msg = `Could not make the new login's folder ${f.dir}: ${describeCrash(e)}`; return; }
-    }
+    let f;
+    try { f = addingFolder(tool, subs, { label: name, count: email ? 0 : undefined }); } catch (e) { msg = `Could not make the new login's folder: ${describeCrash(e)}`; return; }
     const folder = (x) => makeLogin({ tool, name: x.name, folder: x.dir, rule: 'standby', source: 'found' });
     adding = { tool, login: folder(f), label: name };
     if (email) adding.first = { email, next: folder(nextLoginFolder(tool, { ...subs, logins: [...subs.logins, adding.login] }, 0)) };
@@ -1266,8 +1275,8 @@ export function interactive({
       if (usageTab()) draw();
     });
   }
-  // On each probe tick, every saved OpenCode Go subscription's key is checked again, one at a time, so its
-  // row shows OpenCode's windows as they are now (goChecks). One still running skips the tick.
+  // On each probe tick, every saved OpenCode Go subscription's key is checked again (checkGoKeys), so its
+  // row shows OpenCode's windows as they are now. One still running skips the tick.
   let goUsageChecking = false;
   function goUsageCheck() {
     if (goUsageChecking) return;
@@ -1275,13 +1284,7 @@ export function interactive({
     try { subs = goSubscriptions(); } catch { return; }
     if (!subs.length) return;
     goUsageChecking = true;
-    (async () => {
-      for (const s of subs) {
-        const c = await Promise.resolve().then(() => goKeyWith(s)).catch((e) => ({ state: 'error', why: describeCrash(e) }));
-        // A check that failed keeps the last answer OpenCode gave, rather than blanking the row.
-        if (c.state !== 'error' || !goChecks.has(s.dir)) goChecks.set(s.dir, c);
-      }
-    })().finally(() => { goUsageChecking = false; if (!done && usageTab()) draw(); });
+    checkGoKeys(subs, goKeyWith).finally(() => { goUsageChecking = false; if (!done && usageTab()) draw(); });
   }
   function saveGo(a) {
     saveStarted();
@@ -2105,30 +2108,53 @@ export function interactive({
   input.resume?.();
   output.on?.('resize', redraw);
   if (!entered) output.write(ENTER_SCREEN);
-  // Every tick redraws, as one build; the queues are reread only once the state stamp has changed, or
-  // REREAD_MS has passed, so a heartbeat ageing past LIVE_MS or a countdown still moves. A reread marks
-  // the held reads stale, so each is read again in the background as the build asks it. The stamp is
-  // taken without blocking, one at a time, so keys pressed while it is read are drawn at once.
+  // Every tick redraws, as one build; the queues are reread only once the state stamp has changed, a
+  // listing is all the screen holds, or REREAD_MS has passed, so a heartbeat ageing past LIVE_MS or a
+  // countdown still moves. A reread, and a newer listing from the server, marks the held reads stale, so
+  // each is read again in the background as the build asks it. The stamp is taken without blocking, one
+  // at a time, so keys pressed while it is read are drawn at once.
   let stamping = false;
   const tick = (stamp) => oneBuild(() => {
     built += 1;
     try {
       if (stamp instanceof Error) throw stamp;
-      if (lastRead == null || stamp !== lastRead.stamp || clock() - lastRead.at >= REREAD_MS) { staleReads(); repos = reload(stamp); }
+      if (listed || lastRead == null || stamp !== lastRead.stamp || clock() - lastRead.at >= REREAD_MS) { staleReads(); repos = reload(stamp); }
     } catch (e) { msg = `Could not reread the queues: ${describeCrash(e)}`; }
     draw(false);
   });
-  timer = setInterval(() => {
+  const fileTick = () => {
     if (stamping) return;
     stamping = true;
     stateStampAsync().catch((e) => e).then((stamp) => { stamping = false; if (!done) tick(stamp); });
+  };
+  // Read from the server, a tick asks it for any newer listing, one ask at a time; a server that has
+  // stopped or will not answer in time hands the screen to the files.
+  const servedTick = () => {
+    if (asking) return;
+    asking = true;
+    serverWith({ since: servedAt }).catch(() => null).then((got) => oneBuild(() => {
+      asking = false;
+      if (done) return;
+      built += 1;
+      if (got?.repos) { staleReads(); repos = got.repos; listed = true; servedAt = got.at; avail = availableGiB(); }
+      else if (!got?.same) { servedAt = null; fileTick(); }
+      draw(false);
+    }));
+  };
+  timer = setInterval(() => {
+    if (servedAt != null && scope == null) servedTick();
+    else fileTick();
   }, refreshMs);
   // Only while this screen is open: the usage probe, for each login no worker keeps fresh (probesDue),
-  // and the cost cache's reading, workers or not.
+  // and the cost cache's reading, workers or not. While desk-ui's server runs its probe loop (its
+  // heartbeat fresh, serverProbes) the server makes them and this screen shows the readings it writes,
+  // but for a login the server's probes leave out (serverProbesLogin): a folder only this screen's
+  // CLAUDE_CONFIG_DIR names, or one with no rule found under the logins folder. The server, started
+  // without CLAUDE_CONFIG_DIR, never probes those. With the heartbeat stale or gone, this screen probes by itself.
   probeTimer = setInterval(() => {
     const now = clock();
     // One at a time: the probe's start lock refuses a second caller in the same moment.
-    const due = probesDue(repos, { now });
+    const due = probesDue(repos, { now }).filter((p) => !serverProbes(now) || !serverProbesLogin(p.login));
     (async () => { for (const p of due) await probeWith({ now, ...p, done: ended(() => { if (!done) draw(); }) }).catch(() => {}); })();
     costCheck(costWith, now);
     goUsageCheck();
@@ -2146,13 +2172,17 @@ const FIRST_READS_MS = 1500, FIRST_FRAME_MS = 200;
 // How long after an open screen's first draw it looks for a stopped repo to push.
 const STALLS_AFTER_MS = 3000;
 
+// Every repo is read from desk-ui's server while it answers (desk-q-server.mjs); with one repo named,
+// or no server, from the files (null).
+const servedFor = async (argv) => (argv.includes('--help') || scopeWord(argv) != null ? null : serverModel());
+
 // `desk-q --profile <view>`: the view built as from a shell, under the CPU profiler, and its slowest
 // functions in place of the view. `home` names home; any other words are the view's as typed.
 async function profileCommand(argv) {
   const words = argv.filter((a) => a !== '--profile');
   const view = argv.includes('--json') || words.filter((a) => !a.startsWith('--'))[0]?.toLowerCase() !== 'home' ? words : words.filter((a) => a.toLowerCase() !== 'home');
   if (!settles(view)) throw new Usage(`--profile builds a view that writes nothing: home, a repo, a ticket (<repo> show <KEY>), ships, days or --json home|repo|ticket|usage, not "${view.join(' ')}".`);
-  const p = await profileOf(() => settledRun(view));
+  const p = await profileOf(async () => settledRun(view, { repos: (await servedFor(view))?.repos }));
   return profileLines(`desk-q ${view.join(' ') || 'home'}`, p).join('\n');
 }
 
@@ -2217,15 +2247,19 @@ export async function main(argv = process.argv.slice(2), { early = null, saved =
   const leave = () => { handOver(); if (entered) { leaveScreen(); entered = false; } };
   try {
     if (argv.includes('--profile')) { console.log(await profileCommand(argv)); return; }
+    const served = await servedFor(argv);
     // A repo stopped with nobody told is pushed from here too (repo-stall.mjs), once for the
     // machine, so it reaches the person though no supervisor ticks. Best effort: the view comes first,
     // so an open screen pushes it once its first screen is drawn. There its reads are held, so it waits
     // for its own to land, and pushes nothing while one is unanswered: a supervisor not yet asked would
     // read as not loaded, and drop a stall already pushed from the record.
+    // With desk-ui's server answering, whether a repo's supervisor is loaded is read from its listing
+    // (each batch's run.agent), so desk-q starts no launchctl or systemctl of its own.
     const stalls = async () => {
       if (argv.includes('--help')) return;
       try {
-        const { value: found, complete } = await settleRead(() => findStalls());
+        const loadedOf = served ? (slug) => (served.repos ?? []).some((r) => r.slug === slug && r.run?.agent === 'loaded') : undefined;
+        const { value: found, complete } = await settleRead(() => findStalls(loadedOf ? { loadedOf } : {}));
         if (!complete) return;
         pushStalls(found, (fresh) => {
           const n = notify('desk: work has stopped', fresh.map((f) => f.need).join(' · '));
@@ -2245,15 +2279,15 @@ export async function main(argv = process.argv.slice(2), { early = null, saved =
       // rather than half read.
       const key = viewKey(argv);
       holdReads();
-      prefetch(savedReads(key));
+      prefetch(savedReads(readsKey(key, served != null)));
       const waitMs = entered && saved ? FIRST_READS_MS : Math.max(0, FIRST_FRAME_MS - process.uptime() * 1000);
       await Promise.race([readsLanded(), new Promise((res) => { setTimeout(res, waitMs).unref(); })]);
       // From here the screen reads its own keys and signals.
       handOver();
       // The screen's first load, its own reload and its first draw are one build (build-memo.mjs).
       ui = oneBuild(() => {
-        const start = target(loadOrRefuse(Date.now(), word), argv);
-        return start && !isCommand(start) ? interactive({ start, word, holdsReads: true, entered, frameKey: key }) : null;
+        const start = target(served?.repos ?? loadOrRefuse(Date.now(), word), argv);
+        return start && !isCommand(start) ? interactive({ start, word, served, holdsReads: true, entered, frameKey: key }) : null;
       });
       if (!ui) releaseReads();
     }
@@ -2268,7 +2302,7 @@ export async function main(argv = process.argv.slice(2), { early = null, saved =
       const notes = !['--json', '--help'].some((f) => argv.includes(f));
       const newer = notes ? newerRelease(startedRelease()) : null;
       const wait = notes ? macosWaitLines() : [];
-      const out = await (settles(argv) ? settledRun : run)(argv, { columns: process.stdout.columns ?? null });
+      const out = await (settles(argv) ? settledRun : run)(argv, { repos: served?.repos, columns: process.stdout.columns ?? null });
       console.log([...(newer ? staleReleaseLines(newer, { plain: true }).map((l) => l.line) : []), ...wait.map((l) => l.line), out].join('\n'));
     }
   } catch (e) {

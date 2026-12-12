@@ -282,6 +282,8 @@ function* afterSetup(s, pick, setup, placed) {
     yield remoteDown(setup.hung);
     return yield { ...skip, why: ORIGIN_WHY };
   }
+  // A Desk conversation holds the worktree setup would build: the hold is recorded, and it waits.
+  if (setup.held) return yield skip;
   const fetchHung = !setup.ok && /FAIL: git fetch origin did not answer within \d+s/.exec(setup.out)?.[0];
   if (fetchHung) {
     yield { type: 'remote-hung', why: `git fetch ran past its ${s.fetchLimit} seconds earlier in this run` };

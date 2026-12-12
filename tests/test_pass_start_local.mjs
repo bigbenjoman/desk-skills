@@ -2,6 +2,7 @@
 // layer: L1
 import {
   resumeKilled,
+  setUpWorktree,
   spawnHandoff,
   writeBrief,
 } from '../desk/bin/pass/start-local.mjs';
@@ -106,6 +107,8 @@ const spawnCtx = (state, extra = {}) => {
     report: { parked: [], paused: [], spawned: [], stalled: [] },
     q: (...args) => { rec.q.push(args); return true; },
     recordRunning: (key, sets) => { rec.running.push([key, sets]); return true; },
+    // No Desk conversation holds the worktree: the record runs as it would with no hold (pass.mjs recordUnlessTalk).
+    recordUnlessTalk: (key, wt, record) => record(),
     shOut: (cmd, args, opts) => {
       rec.spawns.push({ cmd, args, env: opts?.env ?? {} });
       return args.includes('preflight') ? { ok: true, out: '[preflight] pass\n[preflight] cost=0.01 turns=1' } : { ok: true, out: '[spawn] ticket=ok' };
@@ -274,6 +277,28 @@ const spawnCtx = (state, extra = {}) => {
   t('AC4 a refused start parks with the merge-base\'s writes', j(rec.q), j([['set', 'DS-8', 'handoff=null'], ['park', 'DS-8', why]]));
   t('AC4 and its report line', j(ctx.report.parked), j([`DS-8: ${why}`]));
   t('AC4 and starts nothing', rec.spawns.length, 0);
+}
+
+// DS-749: a kept worktree a skill works in (or one opened in Terminal is on its way to) is not set up:
+// setup is held under the claim lock by userHold, as by conversationHold, and setup-worktree.sh never runs.
+{
+  const { state } = dirs();
+  const WORKTREES = join(T, 'worktrees-749');
+  mkdirSync(join(WORKTREES, 'DS-9'), { recursive: true });
+  const rec = { setup: [], holds: [], asked: [] };
+  const why = `its worktree ${join(WORKTREES, 'DS-9')} is held: /desk-ticket DS-9 was opened in Terminal, whose shell has not reached the worktree yet`;
+  const ctx = {
+    state, bin: '/release/bin', main: '/main', E: { HOME: join(T, 'home-749') }, SETUP_FETCH_S: '30', WORKTREES,
+    claimCause: () => 'step', conversationHold: () => null,
+    userHold: (wt, opts) => { rec.asked.push([wt, opts?.fresh === true]); return why; },
+    holdForTalk: (key, talk, cause) => rec.holds.push([key, talk, cause]),
+    lastLine: (s) => s, lateTips: () => {}, q: () => true, report: { recovered: [] }, setupTimes: new Map(),
+    shOut: (cmd, args) => { rec.setup.push([cmd, ...args]); return { ok: false, out: '' }; },
+  };
+  const r = setUpWorktree(ctx, { key: 'DS-9', branch: 'feat/DS-9-x' });
+  t('DS-749 setup asks userHold with the process list read afresh', j(rec.asked), j([[join(WORKTREES, 'DS-9'), true]]));
+  t('DS-749 a worktree a skill holds is not set up', j([r.held, rec.setup]), j([why, []]));
+  t('DS-749 and the ticket waits for the next pass', j(rec.holds), j([['DS-9', why, 'step']]));
 }
 
 // DS-1427 AC1/AC3: a preflight that fails on an environment outage (pass.mjs envOutage) leaves the handoff and

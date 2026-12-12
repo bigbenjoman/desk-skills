@@ -6,7 +6,9 @@
 //   node levers-view.mjs build      writes view.json, one slice per page under view/ (levers-slices.mjs),
 //                                   build.json and the Changes page's slices (view/changes-<n>.json),
 //                                   and prints where; a build
-//                                   another process is running is waited for first
+//                                   another process is running is waited for first. One whose desk-q
+//                                   line reads broken leaves an earlier build in place, records the
+//                                   failure in build.json and exits 1
 //                                   (`levers-view build` on PATH runs the same)
 //   node levers-view.mjs render     writes the Levers pages (index.html, levers.html, lever-<name>.html,
 //                                   trends.html, changes.html and changes-<n>.html) from view.json beside it
@@ -39,6 +41,7 @@ import { REGISTRY, DECISION_RULE, GUARDRAILS, KEPT_STATES as KEPT, OFF_STATES, P
 import { parseBaseline, resultsPath } from './bench-report.mjs';
 import { benchStanding, endpointGate, isEndpointModel, lineBaseline, readResults } from './bench-gate.mjs';
 import { ageWords, dayLabel, isPageFile, renderPages } from './levers-page.mjs';
+import { recordBroken } from './levers-refresh.mjs';
 import { reworkSummary } from './rework.mjs';
 import { withDirLock, writeJsonAtomic, writeTextAtomic } from './dir-lock.mjs';
 import { isStateChange, spendsNeedsYou } from './lever-log.mjs';
@@ -1132,8 +1135,10 @@ export function writeChangesSlices(view, out, now) {
 
 // Builds the view and writes view.json, its per-page slices (levers-slices.mjs), build.json and the
 // Changes slices into `out`, under the build lock: a build already running is waited for, up to
-// `waitMs`, then this one runs. -> { view, record, files }
-export function build({ out = leversDir(), waitMs = BUILD_WAIT_MS, ...opts } = {}) {
+// `waitMs`, then this one runs. With `keep` (the command line), a build whose desk-q line reads broken
+// writes nothing over an earlier view.json: build.json records the failure, as levers-refresh.mjs
+// records one, and `kept` is where it couldn't read. -> { view, record, files, kept? }
+export function build({ out = leversDir(), waitMs = BUILD_WAIT_MS, keep = false, ...opts } = {}) {
   mkdirSync(out, { recursive: true });
   const held = buildLock(out);
   return withDirLock(held, () => {
@@ -1141,6 +1146,7 @@ export function build({ out = leversDir(), waitMs = BUILD_WAIT_MS, ...opts } = {
     const view = buildView(opts);
     const record = buildRecord(view, Date.now() - t0);
     const files = { view: join(out, 'view.json'), build: join(out, 'build.json') };
+    if (keep && view.line.state === 'broken' && existsSync(files.view)) return { view, record, files, kept: recordBroken(out, view, opts.root) };
     writeJsonAtomic(files.view, view);
     files.slices = writeSlices(out, view).files;
     writeJsonAtomic(files.build, record);
@@ -1184,7 +1190,11 @@ if (isMain()) {
       console.log(`levers-view: wrote ${file}`);
       process.exit(0);
     }
-    const { files, record, view } = build();
+    const { files, record, view, kept } = build({ keep: true });
+    if (kept) {
+      console.error(`levers-view: couldn't read ${kept}, so the last good build stays: build.json records the failure`);
+      process.exit(1);
+    }
     console.log(`levers-view: wrote ${files.view} and ${files.build} (line: ${view.line.state}${record.errors.length ? `; ${record.errors.length} input error(s), see build.json` : ''})`);
   } catch (e) {
     console.error(`levers-view: ${e.message}`);

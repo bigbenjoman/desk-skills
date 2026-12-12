@@ -152,9 +152,13 @@ function run(html, { hash = '', now = NOW2, store = {}, clipboard = true } = {})
   const wrote = [];
   let selected = 0;
   const copies = [...html.matchAll(/data-copy="([^"]+)" data-label="([^"]+)"/g)].map((m) => node({ 'data-copy': unesc(m[1]), 'data-label': unesc(m[2]), 'aria-label': unesc(m[2]) }, { textContent: 'Copy', parentNode: { querySelector: () => ({}) } }));
-  const all = { '[data-range-view]': views, '[data-range]': buttons, '[data-copy]': copies };
+  // The Changes filters: each change's kind and repos, the kind buttons, the repo picker and the empty note.
+  const changes = [...html.matchAll(/<details class="ce" id="[^"]*" data-kind="(\w+)" data-repos="([^"]*)"( data-ba)?>/g)].map((m) => node({ 'data-kind': m[1], 'data-repos': unesc(m[2]), ...(m[3] ? { 'data-ba': '' } : {}) }));
+  const kinds = [...html.matchAll(/<button type="button" data-pick-kind="(\w*)" aria-pressed="(\w+)">/g)].map((m) => node({ 'data-pick-kind': m[1], 'aria-pressed': m[2] }));
+  const one = { '[data-pick-repo]': html.includes('data-pick-repo') ? node({}, { value: '' }) : null, '[data-only-ba]': html.includes('data-only-ba') ? node({}, { checked: false }) : null, '.ch-none': html.includes('ch-none') ? node({ hidden: '' }) : null };
+  const all = { '[data-range-view]': views, '[data-range]': buttons, '[data-copy]': copies, '.ce': changes, '[data-pick-kind]': kinds };
   const body = node({});
-  const document = { getElementById: (id) => el[id], body, querySelectorAll: (q) => all[q] ?? [], querySelector: () => null, createRange: () => ({ selectNodeContents() {} }) };
+  const document = { getElementById: (id) => el[id], body, querySelectorAll: (q) => all[q] ?? [], querySelector: (q) => one[q] ?? null, createRange: () => ({ selectNodeContents() {} }) };
   const saved = { ...store };
   let replaced = null;
   const window = {
@@ -165,7 +169,7 @@ function run(html, { hash = '', now = NOW2, store = {}, clipboard = true } = {})
   const navigator = { clipboard: { writeText: (s) => { wrote.push(s); return clipboard ? Promise.resolve() : Promise.reject(new Error('denied')); } } };
   class FixedDate extends Date { static now() { return now; } }
   vm.runInNewContext(script, { document, window, navigator, Date: FixedDate, JSON, Math, Number, Array, String, RegExp, decodeURIComponent, setInterval: () => 0 });
-  return { replaced, views, buttons, copies, saved, wrote, get selected() { return selected; }, age: body.attrs['data-age'], banner: el['age-banner'].innerHTML, words: el['age-words'].textContent, built: el['built-at'].textContent };
+  return { replaced, views, buttons, copies, changes, kinds, filters: one, saved, wrote, get selected() { return selected; }, age: body.attrs['data-age'], banner: el['age-banner'].innerHTML, words: el['age-words'].textContent, built: el['built-at'].textContent };
 }
 
 // AC1: every page is written, each under 300 KB, and none reaches the network.
@@ -695,6 +699,28 @@ const withEval = (row) => V.buildView({ ...machine({ repos: autoRepos, now: NOW2
     [twoPage.includes('Bench report 2026-12-03 judges endpoint models against opus: it has 2 arms on Claude (opus, pack-4b) and no --baseline-arm, so the one named opus.</p>'), twoPage.includes('has no baseline arm')].join(' '), 'true false');
   t('DS-1038 a lever that picks no model has no bench section', pages['lever-codex.html'].includes('bench-h"'), false);
   t('DS-1038 with no bench report and nothing waiting, the page has no bench section', P.renderPages({ ...six, panels: { ...six.panels, bench: { reports: [], waiting: [] } } })['lever-worker-model.html'].includes('bench-h"'), false);
+}
+
+// DS-702 AC7: the Changes page's repo filter, as board 6 draws it, beside the kind and before-and-after ones.
+{
+  const page = P.renderPages({ ...withLog, panels: { ...withLog.panels, change_log: { ...withLog.panels.change_log, entries: [
+    { kind: 'pr', at: '2026-12-27T10:21:00.000Z', day: '2026-12-27', repo: 'desk-skills', pr: 1, title: 'one' },
+    { kind: 'pr', at: '2026-12-27T11:21:00.000Z', day: '2026-12-27', repo: 'ai-agents', pr: 2, title: 'two' },
+    { kind: 'claude', at: '2026-12-27T12:21:00.000Z', day: '2026-12-27', repo: 'ai-agents', from: '2.1.1', to: '2.1.2' }] } } })['changes.html'];
+  const options = [...page.matchAll(/<option value="([^"]*)">([^<]*)<\/option>/g)].map((m) => m[2]);
+  t('DS-702 AC7 the repo filter lists All repos, then each repo with a change', j(options.slice(0, 3)), j(['All repos', 'ai-agents', 'desk-skills']));
+  const r = run(page, { now: NOW2 });
+  const shown = () => r.changes.filter((c) => !c.hidden);
+  const repo = r.filters['[data-pick-repo]'];
+  repo.value = 'ai-agents';
+  repo.on.change();
+  t('DS-702 AC7 picking a repo shows only its changes and those to every repo', shown().every((c) => ['', 'ai-agents'].includes(c.getAttribute('data-repos'))) && shown().some((c) => c.getAttribute('data-repos') === 'ai-agents'), true);
+  t('DS-702 AC7 and hides the other repo’s', r.changes.some((c) => c.hidden && c.getAttribute('data-repos') === 'desk-skills'), true);
+  r.kinds.find((b) => b.getAttribute('data-pick-kind') === 'claude').on.click();
+  t('DS-702 AC7 the kind filter narrows it further', shown().length > 0 && shown().every((c) => c.getAttribute('data-kind') === 'claude'), true);
+  repo.value = '';
+  repo.on.change();
+  t('DS-702 AC7 All repos shows every change of the kind picked again', shown().length, r.changes.filter((c) => c.getAttribute('data-kind') === 'claude').length);
 }
 
 // DS-1451 AC5: the codex lever on trial shows its two own checks, each with on against off and its limit.

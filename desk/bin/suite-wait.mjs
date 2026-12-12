@@ -11,11 +11,11 @@ import { since } from './gate.mjs';
 import { leaseDir, readStore, storeFile } from './leases.mjs';
 import { tilde } from './logins.mjs';
 
-// Every process's working directory, as [{pid, cmd, cwd}], read once: lsof, else Linux's /proc.
-// Null when neither can be read.
+// Every process's working directory, as [{pid, cmd, cwd}], read once (again with `fresh`, for a
+// long-running process): lsof, else Linux's /proc. Null when neither can be read.
 let CWDS;
-export function processCwds() {
-  if (CWDS !== undefined) return CWDS;
+export function processCwds({ fresh = false } = {}) {
+  if (CWDS !== undefined && !fresh) return CWDS;
   CWDS = null;
   const r = spawnSync('lsof', ['-n', '-w', '-d', 'cwd', '-Fpcn'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
   if (!r.error) {
