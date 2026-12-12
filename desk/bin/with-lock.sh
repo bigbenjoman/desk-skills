@@ -12,6 +12,7 @@
 #   with-lock.sh nolock --cwd portal -- pnpm dev              # a directory, no lock
 #   with-lock.sh install -- sh -c 'bun install'               # a dependency install, one at a time
 #   with-lock.sh tsc --timeout 60 --cwd . -- pnpm typecheck   # give up waiting after 60 s: exit 75
+#   with-lock.sh test --tz America/New_York -- pnpm jest       # a §4 Timezone tests item: TZ set to the zone
 # --cwd runs the command in that directory, relative to the root of the git worktree the caller is in:
 # the form a §4 command item with a directory (`apps/api: uv run pytest`) takes, because `cd dir && …`
 # is a compound command that neither the lock nor the worker allow-list can see into. The directory
@@ -95,7 +96,7 @@
 set -uo pipefail
 # This script's own directory, taken before --cwd moves us: desk-env-cli.mjs is installed beside it.
 here="$(cd "$(dirname "$0")" && pwd -P)"
-name="${1:?usage: with-lock.sh <test|tsc|browser|light|install|nolock>[--timeout <seconds>] [--cwd <dir> -- | --] <command...>}"; shift
+name="${1:?usage: with-lock.sh <test|tsc|browser|light|install|nolock> [--timeout <seconds>] [--tz <zone>] [--cwd <dir> -- | --] <command...>}"; shift
 # A repo whose §4 Suite weight is `light` runs its suites under the light lock instead: slots of its
 # own, box-wide, so a long light suite neither holds nor queues behind the heavy suites and typechecks
 # that share the test lock. It runs again under that name, so the pass, which counts only `test` and
@@ -107,6 +108,15 @@ timeout=""
 if [ "${1:-}" = "--timeout" ]; then
   case "${2:-}" in ''|*[!0-9]*) echo "with-lock.sh: --timeout needs a whole number of seconds" >&2; exit 2 ;; esac
   timeout="$2"; shift 2
+fi
+# --tz <IANA zone> runs the command with TZ set to it: a §4 Timezone tests item, which a worker may not
+# write as a `TZ=<zone>` prefix. config-schema's tzZone, the check the allow-list was built with, decides
+# the zone, so one node's Intl does not know is refused, never silently UTC.
+if [ "${1:-}" = "--tz" ]; then
+  node -e 'import(require("url").pathToFileURL(process.argv[1]).href).then((m) => process.exit(m.tzZone(process.argv[2]) ? 0 : 1), () => process.exit(1))' \
+    "$here/config-schema.mjs" "${2:-}" 2>/dev/null \
+    || { echo "with-lock.sh: --tz needs an IANA time zone, e.g. America/New_York, not '${2:-}'" >&2; exit 2; }
+  export TZ="$2"; shift 2
 fi
 if [ "${1:-}" = "--cwd" ]; then
   [ "$#" -ge 3 ] || { echo "with-lock.sh: usage: with-lock.sh <lock> --cwd <dir> [--] <command...>" >&2; exit 2; }
