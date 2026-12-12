@@ -4346,13 +4346,13 @@ function quietNotes(shown, now = Date.now()) {
 // A run holding a test slot past OVERRUN times its usual time is called out in the test-lock note.
 const OVERRUN = 2, READING_OLD_MS = 10 * 60_000;
 // One amber line for each holder (suite-wait.mjs holderOf) in `queues` that still holds its slot (heldNow)
-// and has for more than OVERRUN times its usual time: who, how long against that time, and how to stop it, which for a
-// ticket's run is stopping its worker, and never names a pid.
+// and has for more than OVERRUN times its usual time: who, how long against that time, and how to stop
+// it, which for a ticket's run is stopping its worker, and never names a pid.
 function overrunLines(queues, now) {
   const seen = new Set(), out = [];
   for (const q of queues) {
     for (const h of q.holders ?? []) {
-      if (!(Number.isFinite(h?.heldS) && Number.isFinite(h.expectedS) && h.expectedS > 0) || seen.has(h.pid)) continue;
+      if (!(Number.isFinite(h?.heldS) && Number.isFinite(h.expectedS) && h.heldS > OVERRUN * h.expectedS) || seen.has(h.pid)) continue;
       const heldS = heldNow(h, lockDir(), q.lock ?? 'test', now);
       if (!(heldS > OVERRUN * h.expectedS)) continue;
       seen.add(h.pid);
@@ -4367,20 +4367,23 @@ function overrunLines(queues, now) {
 
 // The one note for every batch the test lock holds: each lock queue the passes were held on (the test
 // lock or the light one, as each pass named them; a repo's suite weight picks which), at its latest
-// reading, with its time once that is READING_OLD_MS old, then the tickets it keeps waiting, that nothing needs doing, and an amber line for each run
+// reading, with the oldest one's time once that is READING_OLD_MS old, then the tickets it keeps waiting,
+// that nothing needs doing, and an amber line for each run
 // holding a slot far past its usual time.
 function throttleNote(rs, now) {
   const latest = rs.reduce((a, r) => ((r.last ?? -Infinity) > (a.last ?? -Infinity) ? r : a));
-  const s = (x) => (x === 1 ? '' : 's'), read = timeOf(latest.q?.pass?.at);
+  const s = (x) => (x === 1 ? '' : 's');
   const byLock = new Map();
   for (const r of [...rs].sort((a, b) => (a.last ?? -Infinity) - (b.last ?? -Infinity))) {
     const n = r.stall.hold.numbers ?? {};
     if (!n.stall) continue;
     for (const q of Array.isArray(n.queues) && n.queues.length ? n.queues : [{ lock: 'test', waiting: n.waiting, slots: n.slots }]) {
-      if (Number.isFinite(q?.waiting) && Number.isFinite(q.slots)) byLock.set(q.lock ?? 'test', q);
+      if (Number.isFinite(q?.waiting) && Number.isFinite(q.slots)) byLock.set(q.lock ?? 'test', { q, read: timeOf(r.q?.pass?.at) });
     }
   }
-  const qs = [...byLock.values()];
+  const qs = [...byLock.values()].map((x) => x.q);
+  // The oldest of the readings shown.
+  const read = [...byLock.values()].reduce((a, x) => (x.read != null && (a == null || x.read < a) ? x.read : a), null);
   const queue = qs.length
     ? `${andList(qs.map((q) => `${q.waiting} run${s(q.waiting)} waiting for ${q.slots} ${q.lock ?? 'test'} slot${s(q.slots)}`))}, shared by all repos${read != null && now - read >= READING_OLD_MS ? ` (as of ${hhmm(read)})` : ''}.`
     : 'Each pass starts only so many test runs, shared by all repos.';

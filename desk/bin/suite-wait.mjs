@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { clipText } from './cut-text.mjs';
 import { psRows } from './desk-env.mjs';
+import { alive } from './dir-lock.mjs';
 import { since } from './gate.mjs';
 import { leaseDir, readStore, storeFile } from './leases.mjs';
 import { tilde } from './logins.mjs';
@@ -324,13 +325,17 @@ export const holdersNow = (dir, locks = 'test') => lockHolderRuns({ procs: proce
 export const holderOf = (r) => ({ pid: r.pid, repo: r.repo ?? null, where: r.cwd ? tilde(r.cwd) : `pid ${r.pid}`, cmd: r.args, heldS: r.seconds ?? null, expectedS: r.expectedS ?? null });
 
 // How long (seconds) a holder a pass recorded (holderOf) has held lock `locks` as of `now`, or null once
-// its run has ended or let the slot go: a pass's reading can be half an hour old when it is shown. A
-// single-slot flock(1) is named by no file or lease, so one still running keeps the time recorded.
+// its run has ended or let the slot go: a pass's reading can be half an hour old when it is shown. A live
+// run no file or lease names may hold through its children (lockHolderRuns), so the process table is read,
+// afresh, for that one alone; where it cannot be, the time recorded stands.
 export function heldNow(h, dir, locks = 'test', now = Date.now()) {
-  try { process.kill(h.pid, 0); } catch (e) { if (e.code !== 'EPERM') return null; }
-  const at = lockHolderStamps(dir, { locks }).get(h.pid);
-  if (at != null) return Math.max(0, Math.floor((now - at) / 1000));
-  return isFlock({ args: h.cmd ?? '' }) ? h.heldS : null;
+  if (!alive(h.pid)) return null;
+  const stamps = lockHolderStamps(dir, { locks });
+  if (stamps.has(h.pid)) return Math.max(0, Math.floor((now - stamps.get(h.pid)) / 1000));
+  let procs;
+  try { procs = psRows('pid=,ppid=,etime=,args='); } catch { return h.heldS; }
+  const ages = new Map(procs.map((p) => [p.pid, etimeSeconds(p.etime)]));
+  return lockHolderRuns({ procs, holders: new Set(stamps.keys()), ages, stamps, locks, now }).find((r) => r.pid === h.pid)?.seconds ?? null;
 }
 
 // A holder (holderOf) as `<where>: <command>, held <age>`, the command cut to `cut` characters (null

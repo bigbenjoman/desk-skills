@@ -2688,12 +2688,31 @@ slot1049(process.pid, 3000);
 t('a holder still in its slot shows the time it has held it now, not when the pass read it', /for 50m; it usually/.test(overs1049()[0] ?? ''), true);
 slot1049(process.ppid, 2500);
 t('a holder whose slot another run has since taken adds no amber line', overs1049().length, 0);
+// A run.sh's suites each run in a subshell that takes its own slot, and the pass records the run.sh.
+// Imported here, not at the top: desk-env reads HOME as it loads, and the setup has to set it first.
+const { heldNow } = await import('../desk/bin/suite-wait.mjs');
+const par1049 = spawn('bash', ['-c', '(sleep 120; :) & wait; :'], { stdio: 'ignore', detached: true });
+let sub1049 = 0;
+for (let i = 0; i < 100 && !sub1049; i++) { sub1049 = Number(spawnSync('pgrep', ['-P', String(par1049.pid)], { encoding: 'utf8' }).stdout.trim()); if (!sub1049) spawnSync('sleep', ['0.1']); }
+const now1049 = Date.now();
+utimesSync((slot1049(sub1049, 0), join(I.T, 'locks', 'desk-test.lock.d', 'pid')), now1049 / 1000, now1049 / 1000);
+const held1049 = () => heldNow({ pid: par1049.pid, heldS: 9999, cmd: 'bash' }, join(I.T, 'locks')) ?? null;
+t('a live run whose subshell holds the slot still holds it', held1049() !== null && held1049() < 600, true);
+slot1049(process.ppid, 2500);
+t('and no longer once the subshell lets it go', held1049(), null);
+process.kill(-par1049.pid);
 slot1049(999999, 2500);
 put1048('svb', 5910, lockQ1049(['SV-3643'], [run1049('~/studia/desk-skills', 2500, 600, 999999)]));
 t('a holder that has exited adds no amber line, its holder file left behind or not', overs1049().length, 0);
 slot1049(process.pid, 2500);
 t('a reading ten minutes old says when it was taken', throttleBlock(lines(Q.overview(Q.loadRepos(NOW).filter((r) => r.repo === 'sva'), { now: NOW + 10 * 60000, avail: 30 })))[0],
   `8 runs waiting for 3 test slots, shared by all repos (as of ${new Date(NOW - 60000).toTimeString().slice(0, 5)}).`);
+const lightQ1049 = { lock: 'light', waiting: 4, slots: 1, factor: 2, holders: [] };
+put(I.T, I.env, 'svb', { port: 5910, conc: '2 / 3', beat: 1, queue: { batch: 'svb', concurrency: 2, tickets: { 'SVB-1': { state: 'triaged', open_questions: 0 } },
+  pass: { at: minsAgo(30), by: 'session', held: 'held: test-lock', errors: 0, progress_at: minsAgo(185),
+    hold: { ...lockQ1049(['SV-3643'], []), numbers: { ...lockQ1049([], []).numbers, queues: [lightQ1049] } } } } });
+t('two queues read at different times say when the older one was', throttleBlock(lines(ov1049(['sva', 'svb'])))[0]?.includes(`(as of ${new Date(NOW - 30 * 60000).toTimeString().slice(0, 5)})`), true);
+put1048('svb', 5910, lockQ1049(['SV-3643'], [run1049('~/studia/desk-skills', 2500, 600, process.pid)]));
 // A note Ben can act on: a batch's worker count at 0, a usage hold; one that clears itself: the machine full.
 putActa();
 put1048('actb', 5940, hold1049('machine', 'machine', { detail: 'machine: 9 of 9 workers running — room 0' }));
