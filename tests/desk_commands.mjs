@@ -161,6 +161,7 @@ export const COMMANDS = Object.freeze({
   'model-router.mjs': { '': W },
   'move-batch.mjs': { '': W },
   'needs-you.mjs': { list: W, left: R, queued: R, record: W, move: W, ask: W, 'ask-status': R, claim: W },
+  'no-progress-report.mjs': { '': R },
   'not-now.mjs': { check: R, add: W, clear: W, list: R, migrate: W },
   'overage-watch.mjs': { '': R },
   'pass-metrics.mjs': { 'setup-medians': R },
