@@ -316,12 +316,12 @@
         "path": "skills/composition-patterns"
       },
       "pin": {
-        "commit": "a5343bd99",
-        "date": "2026-01-28"
+        "commit": "18e8440f8",
+        "date": "2026-12-11"
       },
       "license": null,
       "notes": "All 10 local files byte-identical to upstream at commit; local lacks upstream README.md and metadata.json (the skills installer omits them), so local tree 650d04b2 != upstream/lock tree bf90d0a4. Up to date. Repo has no LICENSE detected by GitHub (SKILL.md frontmatter may state MIT).",
-      "tree_sha256": "c25a77062a6a5755fa882f66360890f9e39730ea696d939b1de0b3658e853d85"
+      "tree_sha256": "a629dd0b117479fb0528314203aa73e887692eb412e146af3cf5091e42536d08"
     },
     "working-backwards": {
       "source": {
