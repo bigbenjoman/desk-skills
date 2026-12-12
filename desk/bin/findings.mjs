@@ -19,10 +19,12 @@
 // A verdict the pass carries to a rebased head, with no round run there, is recorded by recordCarry:
 // a pr line at the new head with the carried verdict's counts, fixed 0 and carried true.
 //
-// A line also holds its round's "fingerprint", what the round read as it started (review-fingerprint.mjs):
-// {"v", "hash", "started", "inputs"}. The findings file keeps one line per reviewer, head and round, which
-// its readers count by; a later round that repeats all three, told apart by when it started, goes in the
-// run record as round_repeat, and duplicate-rounds.mjs reads both (roundRows).
+// A line also holds "review_run", the id its review picked (the <run> of its results file), and its round's
+// "fingerprint", what the round read as it started (review-fingerprint.mjs): {"v", "hash", "started",
+// "inputs"}. The findings file keeps one line per reviewer, head and round, which its readers count by; a
+// later round that repeats all three, told apart by its review_run, goes in the run record as round_repeat,
+// and duplicate-rounds.mjs reads both (roundRows). A line with no review_run is one round however often it
+// is printed.
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { MARKER, readLog } from './harvest.mjs';
@@ -81,8 +83,9 @@ export function parseFindings(raw) {
   }
   const { round, reviewer, head, p0, p1, p2, fixed, carried } = d;
   const fingerprint = readFingerprint(d.fingerprint, head);
+  const review = /^[A-Za-z0-9-]{1,100}$/.test(String(d.review_run ?? '')) ? d.review_run : null;
   return { ok: true, line: { round, reviewer, head, p0, p1, p2, fixed, carried, refuter_vendor: d.refuter_vendor ?? null, ...(codex ? { codex } : {}),
-    ...(shadow ? { shadow_confirmed: d.shadow_confirmed, shadow_missed: d.shadow_missed } : {}), ...(fingerprint ? { fingerprint } : {}) } };
+    ...(shadow ? { shadow_confirmed: d.shadow_confirmed, shadow_missed: d.shadow_missed } : {}), ...(review ? { review_run: review } : {}), ...(fingerprint ? { fingerprint } : {}) } };
 }
 
 // What a worker log's own words show of its review rounds, in order: `lines` it printed, `unreadable`
@@ -139,8 +142,8 @@ const readJsonl = (path) => {
   return readFileSync(path, 'utf8').split('\n').flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
 };
 const lineKey = (l) => `${l.reviewer}|${l.head}|${l.round}`;
-// One round however often its line is printed: lineKey, and when the round started where it recorded that.
-export const roundKey = (l) => `${lineKey(l)}|${l.fingerprint?.started ?? ''}`;
+// One round however often its line is printed: lineKey, and its review's id where the line holds one.
+export const roundKey = (l) => `${lineKey(l)}|${l.review_run ?? ''}`;
 // Ticket `key`'s review rounds in `state`, each once: its findings lines but those recordCarry wrote, as
 // no round ran there, then its repeats.
 export function roundRows(state, key) {
@@ -167,7 +170,7 @@ export function latestPrFindings(state, key) {
 // Records what one worker log shows: its rounds' lines in the findings file and its missing or
 // unreadable ones in the run record, each once however often the log is read. Never throws: a
 // record that cannot be written never stops a pass. Returns {added, repeats, missing, unreadable}, `repeats`
-// the fingerprinted rounds whose reviewer, head and round an earlier one already holds.
+// the rounds of another review_run whose reviewer, head and round an earlier one already holds.
 export function recordFindings(state, key, log, run = null, at = new Date().toISOString()) {
   try {
     const { lines, unreadable, missing } = reviewRounds(readFileSync(log, 'utf8'));
@@ -175,10 +178,10 @@ export function recordFindings(state, key, log, run = null, at = new Date().toIS
     const path = findingsPath(state, key);
     const recorded = readJsonl(path);
     const seen = new Set(recorded.map(lineKey));
-    const started = new Set(roundRows(state, key).map(roundKey));
-    const fresh = lines.filter((l) => !started.has(roundKey(l)) && started.add(roundKey(l)));
+    const held = new Set(roundRows(state, key).map(roundKey));
+    const fresh = lines.filter((l) => !held.has(roundKey(l)) && held.add(roundKey(l)));
     const added = fresh.filter((l) => !seen.has(lineKey(l)) && seen.add(lineKey(l)));
-    const repeats = fresh.filter((l) => l.fingerprint && !added.includes(l));
+    const repeats = fresh.filter((l) => l.review_run && !added.includes(l));
     if (added.length) appendFileSync(path, added.map((l) => `${JSON.stringify({ ticket: key, ...l, run, at })}\n`).join(''));
     // A verdict whose round an earlier log already recorded has its line.
     const lost = missing.filter((m) => stillMissing(recorded, m));

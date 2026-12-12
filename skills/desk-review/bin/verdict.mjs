@@ -684,22 +684,25 @@ const REVIEWERS = ['self', 'pr', 'audit']
 // the verdict attests, how many of them the round then fixed, whether it carried a clean review past a
 // base move (a targeted round), who refuted (claude, codex, mixed, or null with nothing refuted), the
 // codex seat's figures (tally's codexSeat), and on a round with seats in shadow what they confirmed and
-// what of it the round's own seats missed. `fingerprint` is what the round read as it started, or null.
-export function findingsLine(r, reviewer, fingerprint = null) {
+// what of it the round's own seats missed. `run` is the review's id and `fingerprint` what the round read
+// as it started, each null where it has none.
+export function findingsLine(r, reviewer, { run = null, fingerprint = null } = {}) {
   if (!REVIEWERS.includes(reviewer)) no(`--reviewer must be one of ${REVIEWERS.join(', ')}`)
   const t = tally(r)
   return `AUTOPILOT_FINDINGS: ${JSON.stringify({ round: t.round, reviewer, head: t.sha, p0: t.n.p0, p1: t.n.p1, p2: t.n.p2,
     fixed: t.fixed, carried: !!t.targeted, refuter_vendor: t.refuterVendor, codex: t.codexSeat,
     ...(t.shadow ? { shadow_confirmed: t.shadow.confirmed, shadow_missed: t.shadow.missed } : {}),
-    ...(fingerprint ? { fingerprint } : {}) })}`
+    ...(run ? { review_run: run } : {}), ...(fingerprint ? { fingerprint } : {}) })}`
 }
-// The fingerprint review-fingerprint.mjs wrote beside a round's results file as the round started, or
-// null: none was written, or it is of another head. The pass checks its hash (desk/bin/findings.mjs).
-function fingerprintBeside(file, sha) {
+// What a round's results file says of it by its name and what lies beside it: the review's id, the <run>
+// it is named by, and the fingerprint review-fingerprint.mjs wrote as the round started, or null: none was
+// written, or it is of another head. The pass checks its hash (desk/bin/findings.mjs).
+function roundOf(file, sha) {
+  const run = /(?:^|\/)desk-review-results-([A-Za-z0-9-]+)\.json$/.exec(file)?.[1] ?? null
   try {
     const f = JSON.parse(readFileSync(file.replace(/\.json$/, '.fingerprint.json'), 'utf8'))
-    return f?.inputs?.head === sha ? f : null
-  } catch { return null }
+    return { run, fingerprint: f?.inputs?.head === sha ? f : null }
+  } catch { return { run } }
 }
 
 // The PR body's section for the carried findings, file:line each, or '' when none are carried.
@@ -827,7 +830,7 @@ if (isMain && process.argv[2] === '--check') {
       if (at < 0) no('usage: verdict.mjs --findings <results.json> --reviewer <self|pr>')
       reviewer = args.splice(at, 2)[1] ?? ''
     }
-    const modes = { '--carried': carriedSection, '--method': methodLine, '--accepted': acceptedSection, '--post-merge': postMergeSection, '--settled': settledSection, '--findings': (r) => findingsLine(r, reviewer, fingerprintBeside(file, r.sha)) }
+    const modes = { '--carried': carriedSection, '--method': methodLine, '--accepted': acceptedSection, '--post-merge': postMergeSection, '--settled': settledSection, '--findings': (r) => findingsLine(r, reviewer, roundOf(file, r.sha)) }
     const mode = Object.hasOwn(modes, args[0] ?? '') ? args[0] : null
     const [file, ...rest] = mode ? args.slice(1) : args
     if (!file || rest.length) no('usage: verdict.mjs [--reverdict] [--carried | --method | --accepted | --post-merge | --settled | --findings … --reviewer <self|pr>] <results.json>')

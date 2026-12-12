@@ -13,8 +13,8 @@
 //
 //   head, base, base_sha   the reviewed commit, the base's name and origin/<base>'s commit
 //   pr, sha, merge, review, auto, title, queued, checks
-//                          the PR's state, as the merge driver compares it before it reuses a gate
-//                          verdict (merge-driver.sh pr_state), less the gate's own config; null with no PR.
+//                          the PR's state, read by the program the merge driver compares before it reuses a
+//                          gate verdict (merge-driver-lib.sh PR_STATE_JQ); null with no PR.
 //                          updatedAt is no part of it there or here: it moves with every posted review
 //   ticket                 the ticket's summary and description, hashed; null with no ticket
 //   seats                  the roles dispatched, sorted
@@ -35,18 +35,18 @@ import { ticketText } from './triage-inputs.mjs';
 
 const textHash = (text) => inputsHash({ text });
 
-// The state fields gh is asked for: merge-driver-lib.sh's PR_STATE_FIELDS less updatedAt.
-export const STATE_FIELDS = ['headRefOid', 'mergeStateStatus', 'reviewDecision', 'autoMergeRequest', 'statusCheckRollup'];
-const QUEUED = /^(QUEUED|PENDING|WAITING|REQUESTED)$/i;
+const ran = (cmd, args, input) => {
+  const r = spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 64 << 20, timeout: 60_000, input });
+  if (r.status === 0) return r.stdout;
+  throw new Error(`${cmd} ${args.slice(0, 2).join(' ')}: ${String(r.stderr ?? '').trim().split('\n').pop() || r.error?.message || `exited ${r.status}`}`); // cut-ok: a list
+};
 
+// `script` run with merge-driver-lib.sh sourced, whose own state fields and state program are used here.
+const withLib = (script, input) => ran('bash', ['-c', `. "$0" && ${script}`, join(dirname(fileURLToPath(import.meta.url)), 'merge-driver-lib.sh')], input);
 // A PR (gh's --json shape) as merge-driver.sh pr_state keys it, its check list hashed.
-export function prState(p) {
-  const checks = p.statusCheckRollup ?? [];
-  const list = checks.map((c) => JSON.stringify([c.__typename, c.name ?? c.context, c.workflowName, c.status, c.conclusion ?? c.state, c.detailsUrl ?? c.targetUrl, c.startedAt, c.completedAt].map((v) => v ?? null))).sort();
-  return {
-    sha: p.headRefOid, merge: p.mergeStateStatus ?? '', review: p.reviewDecision ?? '', auto: p.autoMergeRequest != null, title: p.title ?? '',
-    base: p.baseRefName, queued: checks.some((c) => QUEUED.test(c.status ?? '')), checks: inputsHash({ list }),
-  };
+function prState(p) {
+  const { checks, ...rest } = JSON.parse(withLib('jq -c "$PR_STATE_JQ pr_state"', JSON.stringify(p)));
+  return { ...rest, checks: inputsHash({ list: checks }) };
 }
 const NO_PR = { sha: null, merge: null, review: null, auto: null, title: null, queued: null, checks: null };
 
@@ -65,23 +65,14 @@ export function fingerprintFile(results) {
   return m ? join(dirname(results), `${m[1]}.fingerprint.json`) : null;
 }
 
-const ran = (cmd, args) => {
-  const r = spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 64 << 20, timeout: 60_000 });
-  if (r.status === 0) return r.stdout;
-  throw new Error(`${cmd} ${args.slice(0, 2).join(' ')}: ${String(r.stderr ?? '').trim().split('\n').pop() || r.error?.message || `exited ${r.status}`}`); // cut-ok: a list
-};
-
-// desk-review's own bar, where the reviewed repo ships it.
-const DEFAULT_BAR = 'skills/desk-review/references/review-bar.md';
 // The instructions a round reads, as [name, text] pairs. The bar is the one at the reviewed commit; a
 // repo that has none there is reviewed against desk-review's own, which its references already hold.
 function rubricNow(head) {
   const skill = join(E.skillsDir(), 'desk-review');
   const files = ['SKILL.md', ...readdirSync(join(skill, 'references')).filter((f) => f.endsWith('.md')).map((f) => `references/${f}`)];
   const out = files.map((f) => [f, readFileSync(join(skill, f), 'utf8')]);
-  const row = String(E.configValue('review-bar') ?? '').trim();
-  const bar = !row || row === 'default' ? DEFAULT_BAR : row;
-  if (ran('git', ['ls-tree', '--full-tree', '--name-only', head, '--', bar]).trim()) out.push(['bar', ran('git', ['show', `${head}:${bar}`])]);
+  const bar = E.barPaths(String(E.configValue('review-bar') ?? '').trim()).find((p) => ran('git', ['ls-tree', '--full-tree', '--name-only', head, '--', p]).trim());
+  if (bar) out.push(['bar', ran('git', ['show', `${head}:${bar}`])]);
   const learned = learnedPath(E.repoStateOf(E.stateDir()));
   if (existsSync(learned)) out.push(['learned', readFileSync(learned, 'utf8')]);
   return out;
@@ -110,7 +101,8 @@ function main(argv) {
   try {
     const head = ran('git', ['rev-parse', 'HEAD']).trim();
     const baseSha = ran('git', ['rev-parse', '--verify', `origin/${base}^{commit}`]).trim();
-    const view = pr == null ? null : JSON.parse(ran('gh', ['pr', 'view', pr, '--repo', E.ghRepo(), '--json', ['number', 'title', 'baseRefName', ...STATE_FIELDS].join(',')]));
+    const fields = () => withLib('echo "$PR_STATE_FIELDS"').trim().split(',').filter((f) => f !== 'updatedAt');
+    const view = pr == null ? null : JSON.parse(ran('gh', ['pr', 'view', pr, '--repo', E.ghRepo(), '--json', ['number', 'title', 'baseRefName', ...fields()].join(',')]));
     const f = fingerprintOf(roundInputs({ head, base, baseSha, view, ticket: ticketNow(opt('--ticket')), seats, rubric: rubricNow(head) }), started);
     writeFileSync(out, `${JSON.stringify(f)}\n`);
     console.log(`fingerprint v${f.v} ${f.hash} written to ${out}`);

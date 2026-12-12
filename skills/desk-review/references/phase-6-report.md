@@ -88,7 +88,7 @@ node ~/.agents/skills/desk-review/bin/verdict.mjs --findings <results> --reviewe
 `self` for desk-ticket's Stage 4b, `pr` for a review of an open PR (desk-review-response's fix loop
 included). It prints one `AUTOPILOT_FINDINGS: {…}` line: the round, the reviewer, the head, the
 counts the verdict attests, how many were fixed, whether it was a targeted round carried past a base
-move, who refuted, and the round's fingerprint where Phase 2 wrote one. Copy it into your reply verbatim, at the start of a line and never in a code
+move, who refuted, the review's id (the results file's `<run>`), and the round's fingerprint where Phase 2 wrote one. Copy it into your reply verbatim, at the start of a line and never in a code
 fence: an autopilot pass harvests it into the ticket's findings file, and records a round whose
 verdict it saw with no line as missing. Never write the line by hand. A verdict the pass carries to a
 rebased head without a round is recorded by the pass itself, `carried` true.
