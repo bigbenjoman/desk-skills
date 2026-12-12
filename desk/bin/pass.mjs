@@ -581,14 +581,10 @@ import {
   unpromotedBase,
 } from './intake.mjs';
 import {
-  advanceRequests,
   claudeAncestor,
-  dropRequests,
   kindMode,
   ledgerStarts,
-  lockExitActs,
   releasePreviews,
-  resumableRequests,
   slotPools,
 } from './leases.mjs';
 import {
@@ -823,11 +819,8 @@ import {
   recordDone,
   uploadShots,
 } from './pass/liveness.mjs';
-import {
-  decideLockRequests,
-  lockFree,
-  whenOff,
-} from './pass/lock-requests.mjs';
+import { lockRequestsRun } from './pass/lock-requests-run.mjs';
+import { decideLockRequests } from './pass/lock-requests.mjs';
 import {
   mergeStalls,
   stallFinding,
@@ -1314,7 +1307,6 @@ import * as ST from './stuck-time.mjs';
 import {
   dirUsers,
   holdersText,
-  lockFileRuns,
   lockGate,
   lockHolderRuns,
   lockHolderStamps,
@@ -3505,36 +3497,8 @@ runPhase({
   handlers: PHASE_HANDLERS,
   report,
 });
-// The queue's resumable lock requests, for a `lock <class> free` park (pass/lock-requests.mjs lockFree):
-// read once a pass, having moved its handoffs on (leases.mjs advanceRequests), so a slot that freed
-// since the last pass is offered to the request it is held for before the park is checked. A dry run
-// only reads. Null where the store could not be read.
-const lockRequestRows = (() => {
-  let rows;
-  return () => {
-    if (rows !== undefined) return rows;
-    try { rows = DRY ? resumableRequests() : advanceRequests({ env: E, outside: lockFileRuns(E.lockDir()) }); } catch { rows = null; }
-    return rows;
-  };
-})();
-// Whether lock-exit-resume acts (leases.mjs lockExitActs, which the worker's exitMode reads too). Once it
-// does not, a resume would not take its request back and would queue behind the slot held for it, so
-// this repo's away requests are dropped here, before any resume starts, a parked ticket's and one
-// already requeued's alike, and a lock park clears (a dry run drops none). `lockDropFailed` is why they
-// could not be, which leaves the lock parks as they are.
-const lockExitOn = (() => { try { return lockExitActs(E); } catch { return false; } })();
-let lockDropFailed = null;
-if (!lockExitOn && !DRY) {
-  try {
-    const drops = whenOff(resumableRequests(), E.repoSlug());
-    if (drops.length) dropRequests(drops);
-  } catch (e) { lockDropFailed = String(e?.message ?? e).split('\n')[0]; }
-}
-const lockParkFree = (ticket, pool) => {
-  if (lockExitOn) return lockFree(lockRequestRows(), { repo: E.repoSlug(), ticket, pool });
-  if (lockDropFailed) throw new Error(`its lock requests could not be dropped: ${lockDropFailed}`);
-  return { holds: true, note: `lock-exit-resume no longer acts, so its lock requests were ${DRY ? 'not dropped (dry run)' : 'dropped'} and its resume queues afresh` };
-};
+// Made here, before any resume starts: with lock-exit-resume not acting, it drops this repo's away requests.
+const LOCK_REQUESTS = lockRequestsRun({ env: E, dry: DRY, queueFile: QUEUE_FILE, tickets: () => queue().tickets, report });
 const CLEARS_HANDLERS = {
   ...PHASE_HANDLERS,
   'merge-park': (a, s) => {
@@ -3544,7 +3508,7 @@ const CLEARS_HANDLERS = {
   check: (a, s) => {
     const t = s.tickets[a.key];
     return checkCond(a.cond, { ...clearsRead, push: (p) => pushParked(t, p), file: (f) => existsSync(condPath(f, { worktree: t.worktree, state: STATE })),
-      lock: (pool) => lockParkFree(t.key, pool) });
+      lock: (pool) => LOCK_REQUESTS.parkFree(t.key, pool) });
   },
   'own-merged': (a, s) => { try { return { pr: ownMergedPr(s.tickets[a.key]) }; } catch (e) { return { error: e.message }; } },
   // Whether a park's "ticket <KEY> done" has a PR of KEY still open, as the reconcile step reads it.
@@ -5811,14 +5775,9 @@ const takeLockRoom = (locks) => {
   for (const l of locks) lockRoom[l] -= 1;
   return false;
 };
-// A resume whose lock park cleared (lock_resume, pass/parks.mjs requeueCleared) is never held while a
-// slot is offered to its request, read as it is about to start: that slot waits for it alone, so it
-// joins no queue.
-const slotOffered = (r) => {
-  try { return lockFree(resumableRequests(), { repo: E.repoSlug(), ticket: r.key, pool: r.lock_resume.pool }).offered === true; } catch { return false; }
-};
+// A resume with a slot offered to its lock request is never held: that slot waits for it alone.
 const lockQueueHolds = (r) => {
-  if (r.lock_resume && slotOffered(r)) return false;
+  if (LOCK_REQUESTS.offered(r)) return false;
   const bound = suiteBound(r);
   if (bound === 'fresh') return testQueueFull;
   return !!bound && takeLockRoom(['test', 'light']);
@@ -10294,29 +10253,9 @@ runPhase({
 // ended are dropped, and the queue's handoffs to resumes are moved on (pass/lock-requests.mjs).
 runPhase({
   name: 'lock requests',
-  snapshot: () => {
-    let requests = null;
-    try { requests = resumableRequests(); } catch { /* an unreadable store drops nothing */ }
-    let tickets = null;
-    if (requests?.length && REPO_SLUG != null) {
-      try {
-        // A transfer writes a ticket into its new batch before taking it out of its old one, so reading
-        // the other batches on both sides of this batch's queue never misses a ticket moving between two.
-        const others = () => listBatches(REPO_SLUG).filter((b) => resolve(b.queue) !== resolve(QUEUE_FILE) && existsSync(b.queue))
-          .flatMap((b) => Object.entries(readQueue(b.queue).tickets ?? {}));
-        const before = others();
-        tickets = new Map(Object.entries(queue().tickets));
-        for (const [k, t] of [...before, ...others()]) if (!tickets.has(k)) tickets.set(k, t);
-      } catch { tickets = null; /* a batch that does not read may hold the ticket */ }
-    }
-    return { requests, tickets, repo: REPO_SLUG, dry: DRY };
-  },
+  snapshot: LOCK_REQUESTS.snapshot,
   decide: decideLockRequests,
-  handlers: {
-    ...OUT_HANDLERS,
-    'drop-requests': (a) => { try { dropRequests(a.drops); } catch (e) { report.failed.push(`lock requests: could not drop ${a.drops.map((d) => d.ticket).join(', ')}: ${String(e?.message ?? e).split('\n')[0]}`); } },
-    'advance-requests': () => { try { advanceRequests({ env: E, outside: lockFileRuns(E.lockDir()) }); } catch (e) { report.failed.push(`lock requests: could not move the queue's handoffs on: ${String(e?.message ?? e).split('\n')[0]}`); } },
-  },
+  handlers: { ...OUT_HANDLERS, ...LOCK_REQUESTS.handlers },
   report,
 });
 
