@@ -768,6 +768,13 @@ t('DS-1589 AC2 a session that read tests/test_env_secrets.mjs raises no ask',
   const relocked = [pem(bigBody).split('\n')[0], ...bigBody.split('\n').map((l) => `-${l}`), ...lines(locked).map((l) => `+${l}`), pem(bigBody).split('\n').at(-1)].join('\n');
   t('DS-1528 a committed OpenSSH key rotated to one in no commit, or a committed key swapped for one under a passphrase, is a leak',
     [lines(sshPem)[0] === lines(sshLeak)[0], bash('git diff', rotated), bash('git diff', relocked)], [true, false, false]);
+  // The same rotation of keys of more than TRIES lines, as RSA keys of 8192 bits are.
+  const [longPem, longLeak] = [opensshPem(undefined, 'c'.repeat(5000)), opensshPem(undefined, 'c'.repeat(5000))];
+  commit(main, 'tests/long.pem', `${longPem}\n`);
+  git(main, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  const longRotated = [longPem.split('\n')[0], ` ${lines(longPem)[0]}`, ...lines(longPem).slice(1).map((l) => `-${l}`), ...lines(longLeak).slice(1).map((l) => `+${l}`), longPem.split('\n').at(-1)].join('\n');
+  t('DS-1528 a committed OpenSSH key of more than 64 lines rotated to one in no commit is a leak',
+    [lines(longPem).length > 64, bash('git diff', longRotated)], [true, false]);
   // Two keys under a passphrase, one rotated for the other: the diff prints their shared Proc-Type line and the
   // blank line after the headers as context, each key's DEK-Info and ciphertext as its own lines.
   const lockedOf = () => rsaKey().export({ type: 'pkcs1', format: 'pem', cipher: 'aes-128-cbc', passphrase: 'not-a-secret' }).trim();

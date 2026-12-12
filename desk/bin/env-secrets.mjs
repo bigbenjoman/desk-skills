@@ -320,8 +320,9 @@ function keyAmong(label, lines) {
     };
     const columns = Array.from({ length: COLUMNS }, (_, n) => full.filter((f) => f.line !== runs[i].line && f.column === n));
     return [full, ...columns.filter((c) => c.length && c.length < full.length)].some((wide) => {
+      // Past a key found, the tries start again from its last run, however many runs it took.
       let found = false;
-      for (let skip = 0; skip <= Math.min(wide.length, TRIES); skip++) {
+      for (let skip = 0, until = TRIES; skip <= Math.min(wide.length, until); skip++) {
         const rest = wide.slice(skip);
         const start = decoded(first + rest.slice(0, TRIES).map((f) => f.text).join(''));
         const need = Math.ceil(((derSize(start) || opensshSize(start)) * 4) / 3);
@@ -331,10 +332,13 @@ function keyAmong(label, lines) {
         if (rest.length < count) continue;
         const body = first + rest.slice(0, count).map((f) => f.text).join('');
         const lasts = left > 0 ? lastsFrom(count ? rest[count - 1].at + 1 : i + 1, left) : [''];
-        for (const last of lasts) {
-          const key = keyAt(label, decoded(body + last));
-          if (key) { keys.set(key.toString('base64'), key); found = true; break; }
-        }
+        let key = null;
+        for (const last of lasts) if ((key = keyAt(label, decoded(body + last)))) break;
+        if (!key) continue;
+        keys.set(key.toString('base64'), key);
+        found = true;
+        until = Math.max(until, skip + count + TRIES);
+        skip += Math.max(0, count - 1);
       }
       return found;
     });
