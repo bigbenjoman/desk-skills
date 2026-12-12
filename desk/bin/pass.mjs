@@ -8703,8 +8703,7 @@ function withErrors(s, was) {
   });
   return { ...s, checks };
 }
-// The decision is pass/pr-status.mjs decidePrStatus: it reads the tickets as qNow holds them, and its lists hold those same
-// tickets, which the steps after this one read. A finished fix try, or a ticket done on its own PR (adopt), is marked on them too.
+// pass/pr-status.mjs decidePrStatus reads qNow's tickets, which its lists hold and later steps read; a fix try's end, an adopt and a stuck_pr are marked on them.
 const merges = [];
 const drafts = [];
 const undrafted = [];
