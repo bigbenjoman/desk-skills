@@ -178,7 +178,7 @@ export const readJsonl = (path) => {
   if (!existsSync(path)) return [];
   return readFileSync(path, 'utf8').split('\n').flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
 };
-export const lineKey = (l) =>`${l.reviewer}|${l.head}|${l.round}`;
+export const lineKey = (l) => `${l.reviewer}|${l.head}|${l.round}`;
 // Whether a round noted missing (reviewRounds' `missing`) is still missing given the `recorded` lines:
 // a Stage 4b with no line always is, and a verdict is until a line at its head and round, by the same
 // reviewer where the note names one, is recorded (not one recordCarry wrote): a self-review and a PR
@@ -188,7 +188,7 @@ export const stillMissing = (recorded, m) => !m?.head || !recorded.some((l) => l
   && m.head.startsWith(String(l.head)) && (!m.reviewer || l.reviewer === m.reviewer));
 // The flag a run record's note holds, a findings_missing or findings_unreadable one, or undefined.
 const flagOf = (n) => n?.findings_missing ?? n?.findings_unreadable;
-export const noteKey = (n) =>JSON.stringify([n.run ?? null, flagOf(n) ?? n.findings_recovered?.flag]);
+export const noteKey = (n) => JSON.stringify([n.run ?? null, flagOf(n) ?? n.findings_recovered?.flag]);
 // The round a note is of, as far as it says: its own, or the one an unreadable line names. {} with neither.
 export function flaggedRound(n) {
   if (n.findings_missing) return n.findings_missing;
