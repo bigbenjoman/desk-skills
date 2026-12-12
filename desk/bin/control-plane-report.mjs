@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { localDay } from './batch-state.mjs';
 import { CALLERS, callerOf, isSubagentFile, keepRequest, requestOf, requestUsd, round6, sessionOfFile, span, table, textOf, transcriptCaller, transcripts, usd, windowsFromArgs, worktreeDirs } from './cache-report.mjs';
 import { projectsDirs } from './claude-logins.mjs';
-import { logText, reviewCallsPath, rolloutLogs, rolloutName } from './codex-usage.mjs';
+import { logText, reviewCallsPath, rolloutLogs, rolloutName, userPrompts } from './codex-usage.mjs';
 import { RECORDED, canon, lostRecord, readRecords, recordOf } from './control-plane-records.mjs';
 import { clipText } from './cut-text.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
@@ -138,8 +138,7 @@ function codexSession(text) {
   const meta = lines.find((e) => e.type === 'session_meta')?.payload ?? {};
   const times = lines.map((e) => Date.parse(e.timestamp)).filter(Number.isFinite);
   if (!times.length) return null;
-  const prompts = lines.filter((e) => e.type === 'response_item' && e.payload?.type === 'message' && e.payload.role === 'user')
-    .map((e) => (Array.isArray(e.payload.content) ? e.payload.content : []).map((c) => c?.text ?? '').join('\n').trim()).filter(Boolean);
+  const prompts = userPrompts(lines);
   const use = codexLogUse(text, { from: -Infinity, to: Infinity });
   const says = `${typeof meta.source === 'string' ? meta.source : ''} ${meta.originator ?? ''}`;
   return { cwd: use.cwd, at: times[0], end: times.at(-1), person: !/exec/i.test(says) && PERSONS.test(says),
@@ -151,8 +150,9 @@ function codexSession(text) {
 
 const isIn = (cwd, dir) => `${cwd}/`.startsWith(`${dir}/`);
 // The session log, of those in `logs` no row has yet, that the review-calls row `row` written at `at` is of,
-// or undefined. A row from before rows named their log takes its login's latest in its checkout to end just
-// before it, or for a probe, which ran in its caller's folder, its login's latest probe.
+// or undefined. A row that names none (it could not tell which was its own, or is from before rows did)
+// takes its login's latest in its checkout to end just before it, or for a probe, which ran in its caller's
+// folder, its login's latest probe.
 function logOf(row, at, logs) {
   const free = logs.filter((s) => !s.role);
   if ('log' in row) return free.find((s) => s.name === row.log);
@@ -172,7 +172,8 @@ export function codexCalls({ dirs, states, window, worktrees }) {
     .flatMap(({ path, st, dir }) => { const s = codexSession(logText(path, st.size, true)); return s ? [{ ...s, dir, name: rolloutName(path) }] : []; });
   const logs = every.filter((s) => !s.person);
   const unlogged = [];
-  for (const row of states.flatMap((s) => jsonlRows(reviewCallsPath(s)))) {
+  // The rows that name their log first, so one that names none cannot take it.
+  for (const row of states.flatMap((s) => jsonlRows(reviewCallsPath(s))).sort((a, b) => ('log' in b) - ('log' in a))) {
     const at = Date.parse(row.at);
     if (!(at >= window.from)) continue;
     const said = { role: row.role ?? 'review', worker: row.worker };

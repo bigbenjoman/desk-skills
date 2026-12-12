@@ -144,6 +144,17 @@ t('AC9 an older row, which names none, takes a log of its own login', rowsOf(of(
   { at: '2026-11-03T12:00:01.500Z', role: 'refuter', checkout: '/x/repo', dir: join(T, 'logins-2false', 'codex') },
   { at: '2026-11-03T12:00:02.000Z', role: 'finder', checkout: '/x/repo', dir: join(T, 'logins-2false', 'codex-2') }]))), bothRoles);
 
+// Two calls at once on one login: the first row could not tell its log, and the second names its own, which
+// ended just before the first was written too.
+t('AC9 two calls at once in one checkout are two calls, each at its own dollars', rowsOf(of(scene('at-once', {
+  'a/projects/p/w.jsonl': said('fix this', same, { entrypoint: 'cli' }),
+  [`codex/${LOGS}/rollout-1-first.jsonl`]: codexLog('Refute one', same, '/x/repo', 50000),
+  [`codex/${LOGS}/rollout-1-second.jsonl`]: codexLog('Find two', '2026-11-03T12:00:01.000Z', '/x/repo'),
+  'state/codex-review-calls.jsonl': [
+    { at: '2026-11-03T12:00:00.500Z', role: 'refuter', checkout: '/x/repo' },
+    { at: '2026-11-03T12:00:01.500Z', role: 'finder', checkout: '/x/repo', log: 'rollout-1-second.jsonl' }],
+}))), bothRoles);
+
 const whose = of(scene('whose', {
   'a/projects/p/w.jsonl': said('fix this', same, { entrypoint: 'cli' }),
   [`codex/${LOGS}/rollout-1-person.jsonl`]: codexLog('Review this', same, '/x/repo-worktrees/DS-1'),
