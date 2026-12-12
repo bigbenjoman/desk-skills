@@ -69,9 +69,12 @@ where two repos at `cloud` name the same id, and with no id every ticket stays l
    plainly: set only this repo's variables in its environment, since every variable there reaches
    every session started in it.
 3. **The first start.** Run `$CE first-start`. It starts `claude --cloud` under this repo's
-   Subscription login, in the environment the row names once it holds an id, so a first-run prompt
-   (allowing environment variables) is answered now, not by a background start that nothing answers. Where it prints a command to run instead, ask the
-   person to run it in their own terminal and answer what it asks, then go on.
+   Subscription login, in the environment the row names once it holds an id, and in Auto mode as
+   every desk cloud session starts (unless §3b "Cloud sessions start in Auto" is `off`), so a
+   first-run prompt (allowing environment variables) is answered now, not by a background start that
+   nothing answers. Where it prints a command to run instead, ask the person to run it in their own
+   terminal and answer what it asks, then go on. Where it says this Claude Code will not start a
+   cloud session in Auto mode, ask the person to update Claude Code, then run it again.
 4. **The smoke.** Run `node ~/.claude/desk/bin/cloud-smoke.mjs` in the repo once the person says the environment is
    saved. It starts a smoke session under the same login, in the environment the row names, that checks the environment, toolchain,
    services, migrate and seed, the dev server, one unit test and one signed-in browser test, as this
@@ -87,7 +90,9 @@ where two repos at `cloud` name the same id, and with no id every ticket stays l
    says which mode it ran in; it passes or fails nothing. `ok` means cloud sessions start in Auto
    while §3b "Cloud sessions start in Auto" is `on`, its default. A `NOTE` naming another mode means
    `claude --cloud` ignores the flag: say so, and that the only way into Auto is then the mode
-   dropdown on each session's claude.ai/code page.
+   dropdown on each session's claude.ai/code page. A smoke whose start the CLI refuses
+   `--permission-mode auto` on fails, naming the flag, and no session starts without it: ask the
+   person to update Claude Code, then run the smoke again.
    The smoke also probes the session, and none of this passes or fails it either. `--model <model>`
    and `--effort <level>` are passed to `claude --cloud`; a flag it refuses is named in a `NOTE` with
    the CLI's message and the session starts without it. The `PROBE` lines name the session's
