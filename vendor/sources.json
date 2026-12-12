@@ -557,12 +557,12 @@
         "path": "skills/seo-audit"
       },
       "pin": {
-        "commit": "4c237fadd",
-        "date": "2026-12-06"
+        "commit": "d9fcfab83",
+        "date": "2026-12-11"
       },
       "license": "MIT",
       "notes": "git blob of local SKILL.md == upstream blob at this commit (first commit introducing it; 18 versions checked); every local file in the skill dir is byte-identical upstream at this commit. upstream_newer_commits counts commits touching the skill dir after it (SKILL.md alone: 0). Installed via `npx sk",
-      "tree_sha256": "a816ff675c5841091b5e0197e66fd4a63c852d473a229bcff0d9b83a1d12451c"
+      "tree_sha256": "05c36e6c2a55ea0eab9fd9972faa24419c2d471f0911e86f08acf7b9a1a16c88"
     },
     "stripe-integration": {
       "source": {
