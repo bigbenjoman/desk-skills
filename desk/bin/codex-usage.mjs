@@ -155,17 +155,22 @@ export function readCodexUsage({ login, now = Date.now() }) {
   return out;
 }
 
+// Why window `k` of a readCodexUsage result has no number: no reading in the logs, a plan with no such
+// window, or a window past its reset.
+const WINDOW_WORDS = { five_hour: '5-hour', seven_day: 'weekly' };
+export const noCodexWindowWhy = (r, k) => (r.at == null ? 'no Codex session log under it holds a usage reading'
+  : r.none.includes(k) ? `its plan has no ${WINDOW_WORDS[k]} window` : `its ${WINDOW_WORDS[k]} window has reset since the last reading`);
+
 // The weekly allowance reading of the Codex folder `dir`, as a review call logs it: the share used, when
 // it resets and whether it is at its limit, read after the call so its own usage is in it. `why` says why
-// there is none: no reading in its logs, a plan with no weekly window, or a window past its reset.
+// there is none (noCodexWindowWhy).
 //   -> { used, resets_at: ISO, limited, at: ISO | null, plan, why: null } | { used: null, ..., why }
 export function weeklyAllowance(dir, now = Date.now()) {
   const r = readCodexUsage({ login: { dir }, now });
   const at = r.at == null ? null : new Date(r.at).toISOString();
   const w = r.seven_day;
   if (w) return { used: w.used, resets_at: new Date(w.resetsAt * 1000).toISOString(), limited: w.limited, at, plan: r.plan, why: null };
-  const why = r.at == null ? 'no Codex session log under it holds a usage reading' : r.none.includes('seven_day') ? 'its plan has no weekly window' : 'its weekly window has reset since the last reading';
-  return { used: null, resets_at: null, limited: false, at, plan: r.plan, why };
+  return { used: null, resets_at: null, limited: false, at, plan: r.plan, why: noCodexWindowWhy(r, 'seven_day') };
 }
 // That reading in words, for a call's stderr.
 export const allowanceWords = (a) => (a.used == null ? `no weekly reading (${a.why})`
