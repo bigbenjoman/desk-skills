@@ -13,14 +13,15 @@
 // try under way (its worker takes the PR); a triaged ticket requeued --fresh, or handed back to a worker
 // starting before Stage 7 (the person sent it to that worker); a Stage 7 conflict park while its PR is in
 // conflict (fix-tries.mjs resumeConflict sends that try); and a park a person or session holds (a hold, a
-// spine or feature plan park, a claimed park, one left in a finished batch). Their PR's read is kept on
-// the ticket as `stuck_pr`, so needs-you still sees it stuck.
+// spine or feature plan park, a claimed park, one left in a finished batch, one whose exact write awaits
+// approval). Their PR's read is kept on the ticket as `stuck_pr`, so needs-you still sees it stuck.
 //
 // Each PR read keeps `red_since` on its status (withRedSince): when it was first read in conflict or red
 // since it last read clean and green. needs-you lists a P0 or P1 ticket's PR that has stayed so for
 // STUCK_MS with no fix try under way, and one a person's hold keeps from its fix try whatever its
 // priority (stuckPrItems), naming the PR, its state and its last fix try.
 import {
+  approveOf,
   doneOnPr,
   holdsKept,
   leftPark,
@@ -82,6 +83,7 @@ function heldWhy(t) {
   if (spinePark(t)) return `parked on its spine's ${spinePark(t)}`;
   if (planPark(t)) return 'parked on its feature plan';
   if (holdsKept(t)) return 'held';
+  if (approveOf(t)) return 'parked on a write awaiting approval';
   return null;
 }
 
