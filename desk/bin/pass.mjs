@@ -8451,8 +8451,8 @@ const admitCandidate = (key) => {
   const { admitted, limited, assigned, why } = intakeAdmit(key);
   return admitted ? { admitted: true, assigned } : { admitted: false, retry: limited, why };
 };
-if (onJira && !E.batchName() && queue().supervised === true && running.length < concurrency && !spawnable.length
-  && !lowMemory && !MAINT.hold) {
+const FREE_SLOT = onJira && !E.batchName() && queue().supervised === true && running.length < concurrency && !spawnable.length && !lowMemory && !MAINT.hold;
+if (FREE_SLOT) {
   epicLines.push(...slotLines({ state: STATE, now: PASS_NOW, dry: DRY, ownOnly: !slotCandidatesOn() }));
   // The person's own left out as outside work are routed to whoever can take the step (route-step.mjs
   // routeIdle), so none sits in no batch with nothing moving it.
@@ -10818,7 +10818,7 @@ if (!DRY) {
   try { batch = E.batchName(); } catch { /* the standing batch */ }
   const line = {
     at: PASS_AT, repo: SLUG, batch, by: PASS_BY,
-    running: runningEnd.length, workers: passWorkers(qEnd, STATE, () => registryView(readWorkers()).liveSids), concurrency, eligible: eligible.length,
+    running: runningEnd.length, workers: passWorkers(qEnd, STATE, () => registryView(readWorkers()).liveSids), concurrency, eligible: eligible.length, free_slot: FREE_SLOT,
     held: heldCounts({ collision: heldBack.length, unspawned: unspawned - priorityKeys.length, why: holdWhy, priority: priorityKeys.length }),
     // Per ticket, and the cap the pass ran under, which desk-q audit checks the screens against.
     held_by: heldBy({ collisions: heldBack.map((r) => r.key), unspawned: unspawnedKeys, why: holdWhy, held: !!held, priority: priorityKeys,
