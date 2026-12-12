@@ -10,6 +10,11 @@ import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
 
 export const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'desk-q.mjs');
+// The local clock reads 12:MM whenever a suite starts, here and in every desk-q a world runs, so
+// "today" never ends between a fixture's time and the check that reads it. Etc/GMT's sign is inverted:
+// Etc/GMT-12 is UTC+12. tz_at.sh does the same for the shell suites.
+const ahead = 12 - new Date().getUTCHours();
+process.env.TZ = `Etc/GMT${ahead > 0 ? '-' : '+'}${Math.abs(ahead)}`;
 export const NOW = Date.now();
 export const minsAgo = (m) => new Date(NOW - m * 60000).toISOString();
 // The same, from the clock now: for a fixture read by something that takes no `now` (a desk-q run, or a
@@ -44,7 +49,7 @@ export function world(overrides = {}) {
     '',
   ].join('\n'), { mode: 0o755 });
   const env = { HOME: join(T, 'home'), DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'),
-    DESK_PLATFORM: 'darwin', DESK_SKILLS_DIR: join(T, 'skills'), NODE_COMPILE_CACHE: COMPILE_CACHE, PATH: `${join(T, 'bin')}:${process.env.PATH}` };
+    TZ: process.env.TZ, DESK_PLATFORM: 'darwin', DESK_SKILLS_DIR: join(T, 'skills'), NODE_COMPILE_CACHE: COMPILE_CACHE, PATH: `${join(T, 'bin')}:${process.env.PATH}` };
   writeFileSync(env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 10` | x |\n');
   const held = (by) => ({ state: 'parked', held_by: by, park: { question: `held by orchestrator: blocked by ${by.split('|').join(', ')} — starts once their PRs merge` } });
   const repos = {
