@@ -190,6 +190,13 @@ the person rewrote any of them by hand. A ticket whose
 Stage 7 runs in the cloud draws no arm, its pin's `drew_none` saying why, and one whose Stage 7 ran on
 another model than its arm's is weighed under neither.
 
+The `meter` lever shows a worker its own spend: after each tool call it reads one line, `Meter: turn 12,
+context 84,321 tokens, cost so far $1.23 (API-equivalent), elapsed 14m 05s`. The figures are the
+session's, read from its transcript, its subagents' requests counted in the cost; a worker started fresh
+after a handoff starts again from zero. A cost with any request that cannot be read or priced (an
+endpoint model's) shows as `unknown`. Nothing tells the worker what to do with the line.
+`trial:meter` in the Phase 0 levers row enrols a repo, and it is weighed on dollars per ticket.
+
 **Each start attempt also leaves one launch evidence line** in `<state>/workers/<KEY>.launch.jsonl`
 (`model-router-evidence.mjs`): its attempt id, session, triage revision, kind, the configured, drawn
 and preflight-selected models, outcome, elapsed time, a fallback code and the model router's bounded
@@ -288,8 +295,8 @@ its `runs:` line saying "in the local share (config §3b Worker location)" and t
 many the share holds. A pinned share ticket's handoff or fix try waits for a local slot, never going
 to the cloud under "Cloud for pushed handoffs and fix tries". A ticket placement keeps local for its
 own reason is not counted in the share. A lever needing local workers (`effort`, `worker-model`,
-`text-model`, `handoff-threshold`, `command-chaining`) is eligible in such a repo, "local share only":
-only the tickets that run here draw an arm of it, and each other ticket's assign event says it drew none because it "runs in the
+`text-model`, `handoff-threshold`, `command-chaining`, `meter`) is eligible in such a repo, "local
+share only": only the tickets that run here draw an arm of it, and each other ticket's assign event says it drew none because it "runs in the
 cloud share". At plain `cloud` those levers stay ineligible. At `cloud`, the batch plan's `workers:`
 and `budget:` lines say how many tickets can run in a cloud session and that a cloud session takes no
 per-worker budget, and each admitted ticket's `runs:` line says where it can run. A session runs only

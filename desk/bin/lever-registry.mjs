@@ -148,7 +148,7 @@ export const ENTRIES = Object.freeze({
     layer: 'low-risk', trialled: true,
     mechanism: metric('permission denials per start', 0.25),
     trips: [POST_MERGE_REVERT, ownStepError('desk-env lines')],
-    code: [code('hooks/desk-worker-hints.py'), code('desk/bin/worker-settings.mjs', 'wrappers')],
+    code: [code('hooks/desk-worker-hints.py', 'wrappers'), code('desk/bin/worker-settings.mjs', 'wrappers')],
     preconditions: [],
   },
   memory: {
@@ -247,6 +247,17 @@ export const ENTRIES = Object.freeze({
       Object.freeze({ id: 'worker-location', want: 'local', status: 'Stage 7 runs in the cloud', why: 'the model is set on the local claude launch; a cloud session runs Stage 7 on its own model' }),
       Object.freeze({ id: 'worker-text-model', not: TEXT_MODELS, status: 'Stage 7 already on a tried model', why: `§3b Worker models already runs Stage 7 on one of ${TEXT_MODELS.join(', ')}, so that value would be the baseline` }),
     ],
+  },
+  // One line after each of a worker's tool calls with its session's turn count, context size,
+  // API-equivalent cost so far and elapsed time (hooks/desk-worker-hints.py --meter). It only reports;
+  // the trial asks whether a worker that sees its spend costs less per merged ticket. It has no step of
+  // its own that can fail a start: a figure it cannot read shows as unknown.
+  meter: {
+    layer: 'quality-risk', trialled: true,
+    mechanism: metric('dollars per ticket', 0.1),
+    trips: [POST_MERGE_REVERT, AUDIT_P0],
+    code: [code('hooks/desk-worker-hints.py', 'meter'), code('desk/bin/worker-settings.mjs', 'meter'), code('desk/bin/meter-cost.mjs')],
+    preconditions: [Object.freeze({ id: 'worker-location', want: 'local', status: 'needs local workers', why: 'the meter is a hook in a local worker; a cloud worker never takes it' })],
   },
   // How a parked ticket's question reaches the person (question-arms.mjs): `batched` waits for the
   // check-in digest, where a recommended call applies by default; `one-at-a-time` pushes each ask as it
