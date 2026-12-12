@@ -6158,17 +6158,14 @@ function worktreeUnpushed(t) {
 // (CTX.fallbackCloudFailed) reads the same: the rest run here, on the fallback, never in the cloud on the
 // default. Nor does one start on a default past its switch share whose fallback could take no new work
 // (fallbackCall's `held`), since a cloud session cannot pause at the limit and resume as a local worker
-// does: those run here as well. A start the CLI refused the Auto permission mode on this pass
-// (CTX.cloudModeRefused, set by pass/start-cloud.mjs spawnCloud) reads the same on any login.
-// -> { why, fix } (fix null with nothing to run), or null.
+// does: those run here as well. -> { why, fix } (fix null with nothing to run), or null.
 const CLOUD_GAPS = new Map();
 const DEFAULT_PAST = !INHERITS && FALLBACK.held && FALLBACK.usable
   ? { why: `default login ${DEFAULT_LOGIN.name} is ${FALLBACK.full.why}, and fallback login ${FALLBACK_LOGIN.name} ${FALLBACK.usable}`, fix: null } : null;
-// The repo's subscription or the installed release keeps every session here (pass/start-cloud.mjs).
+// The repo's subscription, the installed release or a start refused Auto this pass (CTX.cloudModeRefused, DS-1220) keeps every session here (pass/start-cloud.mjs).
 const REPO_CLOUD_GAP = repoCloudGap(REPO_SUB, REPO_GO);
 function cloudGap() {
-  if (REPO_CLOUD_GAP) return REPO_CLOUD_GAP;
-  if (CTX.cloudModeRefused) return CTX.cloudModeRefused;
+  if (REPO_CLOUD_GAP || CTX.cloudModeRefused) return REPO_CLOUD_GAP ?? CTX.cloudModeRefused;
   if (!INHERITS && ON_FALLBACK && CTX.fallbackCloudFailed) return CTX.fallbackCloudFailed;
   if (DEFAULT_PAST && !ON_FALLBACK) return DEFAULT_PAST;
   const k = loginKey(REPO_LOGIN);
