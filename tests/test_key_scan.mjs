@@ -760,6 +760,13 @@ t('DS-1589 AC2 a session that read tests/test_env_secrets.mjs raises no ask',
   git(main, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
   t('DS-1528 a diff swapping a committed key for one in no commit is a leak, either way; swapping two committed keys is committed',
     [swapped(edPem, edLeak), swapped(edLeak, edPem), swapped(edPem, edPem2)].map((p) => bash('git diff', p)), [false, false, true]);
+  // A key line that ends in `+`, printed by a diff: the next line's own `+` and that line are the key's text
+  // too, but no copy of the key holds them together. Keys are drawn until one has such a line.
+  const plusBody = Array.from({ length: 200 }, () => bodyOf(pemOf(rsaKey(), 'pkcs1'))).find((b) => b.split('\n').slice(0, -1).some((l) => l.endsWith('+')));
+  commit(main, 'tests/plus.mjs', source(plusBody));
+  git(main, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  t('DS-1528 a committed key with a line ending in + is committed printed by a diff, plain or in colour',
+    [(l) => `+${l}`, (l) => `\x1b[32m+\x1b[m\x1b[32m${l}\x1b[m`].map((f) => bash('git diff', printedAs(plusBody, f))), [true, true]);
   t('DS-1528 the lookup takes nothing printed after a key with no END line',
     keyMaterialIn(`${open(edPem)}\n${PATH} ${'aLongerIdentifier1ThanSixteen'}`).material.some((m) => /Worker|Health|Identifier/.test(m)), false);
 

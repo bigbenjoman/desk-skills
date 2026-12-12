@@ -411,12 +411,15 @@ const BASE64_RUN = new RegExp(`[A-Za-z0-9+/${CUT}]{16,}={0,2}`, 'g');
 const cutWritten = (s) => s.replace(WRITTEN, (w) => (/[+/]/.test(unwritten(w)) ? CUT : ' '));
 // The stretches of printed `text` that are key `key`'s own (base64): in each run of base64, each stretch of
 // PIECE_MIN characters or more that the key holds, at its longest. One starts where the run's next PIECE_MIN
-// characters are the key's (`grams`), so the work is a lookup per character but on the key's own lines.
+// characters are the key's (`grams`), so the work is a lookup per character but on the key's own lines. A run
+// is read less the `+` and `/` a tool joins to the start of a line (a diff's `+`, a `//` comment): base64
+// itself, they can be the key's own characters from the line before, which no copy of it holds there, and a
+// key line that starts with one is still found by the rest of it.
 function keyStretches(text, key) {
   const grams = new Set();
   for (let i = 0; i + PIECE_MIN <= key.length; i++) grams.add(key.slice(i, i + PIECE_MIN)); // cut-ok: base64 only
   const out = [];
-  for (const run of text.split(/[^A-Za-z0-9+/=]+/)) {
+  for (const run of text.split(/[^A-Za-z0-9+/=]+/).map((r) => r.replace(/^[+/]+/, ''))) {
     if (run.length >= PIECE_MIN && key.includes(run)) { out.push(run); continue; }
     for (let from = 0; from + PIECE_MIN <= run.length;) {
       if (!grams.has(run.slice(from, from + PIECE_MIN))) { from++; continue; } // cut-ok: base64 only
