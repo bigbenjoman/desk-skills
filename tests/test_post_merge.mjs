@@ -119,8 +119,8 @@ t('DS-1619 and so is a PR read closed before its recorded merge', JSON.stringify
 t('DS-1619 one closed with no merge of its own recorded is still looked for, so the scan says it is not found', JSON.stringify(mergeOf({ result: { pr: 6 }, pr_status: shut(6) })), JSON.stringify([[6, null, 'main']]));
 t('DS-1619 a ticket done by another PR after an earlier merge of its own is watched on its own', JSON.stringify(mergeOf({ merged_pr: [1], done_by: { pr: 3 }, pr_status: shut(9) })), JSON.stringify([[1, null, null]]));
 const rework = join(tmp, 'rework');
-const reworked = postMergeScan({ state: rework, queue: { tickets: { 'T-A': { merged_at: iso(mergedA), merged_pr: [1], result: { pr: 9 }, pr_status: shut(9) } } }, log, runs, now: NOW });
-t('DS-1619 a revert of its merge is still recorded after the rework PR closed', reworked.written.filter((r) => r.kind === 'revert').map((r) => `${r.ticket}#${r.pr}`).join(), 'T-A#1');
+const afterRework = postMergeScan({ state: rework, queue: { tickets: { 'T-A': { merged_at: iso(mergedA), merged_pr: [1], result: { pr: 9 }, pr_status: shut(9) } } }, log, runs, now: NOW });
+t('DS-1619 a revert of its merge is still recorded after the rework PR closed', afterRework.written.filter((r) => r.kind === 'revert').map((r) => `${r.ticket}#${r.pr}`).join(), 'T-A#1');
 // The scan after one that could not read a source is complete, and the batch's rows read it so.
 const rowsAt = () => withOutcomes([{ key: 'T-A', batch: 'b', state: 'done', merged_at: iso(mergedA) }], [{ name: 'b', state: state6 }], NOW).rows[0];
 const names = (r) => (r.outcome_missing ?? []).filter((m) => m.includes('post-merge.jsonl')).length;
