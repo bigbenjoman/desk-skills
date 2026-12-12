@@ -2,14 +2,31 @@
 // layer: L2
 // budget: 185 DS-1418 (151 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 // covers: desk/bin/with-lock.sh desk/bin/prose-facts.mjs desk/bin/slot-lease.mjs desk/bin/admission.mjs
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { spawn, spawnSync } from 'node:child_process';
-import { usageLocks } from '../desk/bin/prose-facts.mjs';
-import { ledgerStarts } from '../desk/bin/leases.mjs';
 import { psRows } from '../desk/bin/desk-env.mjs';
+import { ledgerStarts } from '../desk/bin/leases.mjs';
+import { usageLocks } from '../desk/bin/prose-facts.mjs';
 import { scratch } from './scratch.mjs';
+import {
+  spawn,
+  spawnSync,
+} from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -47,6 +64,21 @@ try {
   const bad = run('gpu');
   t('#881 a class not in the usage line is refused', [bad.status, bad.stderr.trim()], [2, "with-lock.sh: unknown lock 'gpu'"]);
 } finally { rmSync(lockDir, { recursive: true, force: true }); }
+
+// DS-1605: --tz runs the command with TZ set to an IANA zone, and refuses any other value unrun.
+const tzDir = scratch('with-lock-tz-');
+try {
+  const env = { ...process.env, DESK_LOCK_DIR: tzDir, DESK_LEASE_DIR: tzDir, DESK_TEST_LOCK_SLOTS: '1', TZ: 'UTC' };
+  const zoneOf = ['-e', 'console.log(process.env.TZ, Intl.DateTimeFormat().resolvedOptions().timeZone)'];
+  const tz = (...a) => spawnSync('bash', [script, 'test', ...a], { env, encoding: 'utf8' });
+  const r = tz('--tz', 'America/New_York', '--', 'node', ...zoneOf);
+  t('DS-1605 AC2 --tz sets the command\'s TZ', [r.status, r.stdout.trim()], [0, 'America/New_York America/New_York']);
+  const w = tz('--timeout', '60', '--tz', 'Asia/Tokyo', 'node', ...zoneOf);
+  t('DS-1605 --tz after --timeout, without --', [w.status, w.stdout.trim()], [0, 'Asia/Tokyo Asia/Tokyo']);
+  const ran = join(tzDir, 'ran');
+  const bad = ['Mars/Olympus', '../etc/passwd', 'UTC;true', ''].map((z) => { const x = tz('--tz', z, '--', 'sh', '-c', `: > '${ran}'`); return [x.status, x.stderr.includes('--tz needs an IANA time zone')]; });
+  t('DS-1605 an unknown or malformed zone exits 2 and runs nothing', [bad, existsSync(ran)], [[[2, true], [2, true], [2, true], [2, true]], false]);
+} finally { rmSync(tzDir, { recursive: true, force: true }); }
 
 // ---- DS-909: each run takes its slot as a lease ------------------------------------------------
 // Real wrapper runs against a scratch lease directory and lock directory per case, with the slot kind
