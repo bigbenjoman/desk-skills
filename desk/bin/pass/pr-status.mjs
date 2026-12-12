@@ -21,6 +21,8 @@
 //   mergeLog  the merge log's events, each with its line (merge-log.mjs readLogLines), or null unreadable
 //   folded    the last merge-log line the ticket ledger folded (-1 for none), by the key of each ticket
 //             the ledger has in this batch, or null when the ledger was unread or has not named the batch
+//   gate      §4 Required and Advisory checks, which a PR read is judged red by (stuck-prs.mjs)
+//   base      the batch's base; openPrs() the pass's open-PR list, or null unread (stuck-prs.mjs adoptOwnPr)
 //
 // Actions ("->" is what the handler returns):
 //   fix-finished {key, at, fixTries}   the ticket's fix try is over: fix.finished=at, and, for a
@@ -53,6 +55,11 @@
 //   fetch-origin {}                    git fetch origin in the repo root
 //   prune-builds {open}                remove the check-build checkouts of every PR not in `open`
 //   park {key, question}               park the ticket: its PR is not its own (shared.mjs notOwnPr)
+//   adopt {key, pr, fields, record, ask}   record the ticket done on its own PR #pr (stuck-prs.mjs
+//                                      adoptOwnPr): `fields` through queue.mjs set, `record` on the ticket
+//                                      the steps after this one read, and `ask` on needs-you unless null
+//   stuck-pr {key, status}             keep `status` (or null) on the ticket as stuck_pr: its own open PR,
+//                                      read while the pass records nothing on it (stuck-prs.mjs adoptOwnPr)
 //   free-previews {done}               -> { freed: [pr] }, { unreadable: why } or { failed: why }:
 //                                      release the preview-build unit of each { pr, at, reason } in
 //                                      done, unless taken or renewed after `at`, when its preview finished
@@ -69,6 +76,7 @@ import { owesReopen, laterMerge } from '../queue-store.mjs';
 import { FAILED, PREVIEW_CHECK, ghTime, statusChecks } from '../gate.mjs';
 import { latest, CLAIM_MS } from '../merge-log.mjs';
 import { invalid } from '../ticket-ledger.mjs';
+import { adoptOwnPr, keptStatus, withRedSince } from './stuck-prs.mjs';
 
 // PR #n's status from its `gh pr view --json state,url,…,mergeCommit` view `v`, a live read or the
 // tick's batched one (pr-status-batch.mjs viewOf), or null where it has no state. `handle` is desk's
@@ -203,7 +211,7 @@ export function* decidePrStatus(s) {
     const r = held ? null : yield { type: 'read-pr', key: t.key, pr: n, was: t.pr_status };
     if (r?.held) held = r.held;
     if (held) { if (!heldPrs.includes(n)) heldPrs.push(n); return null; }
-    return r;
+    return withRedSince(r, keptStatus(t, n), s.gate);
   }
   // The tickets whose post-merge read was written this pass, as owner or not: the loop reaches an owner
   // another ticket on its PR already wrote for with its snapshot from before that write.
@@ -244,6 +252,8 @@ export function* decidePrStatus(s) {
         : null;
       yield { type: 'fix-finished', key: t.key, at: s.passAt, fixTries };
     }
+    // Its own open PR in conflict or red, never recorded or left behind a triaged or parked ticket, is recorded first.
+    yield* adoptOwnPr(t, s, readPr);
     const n = t.state === 'done' ? t.result?.pr : null;
     if (n == null) continue;
     let st = null;
