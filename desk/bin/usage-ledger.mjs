@@ -72,11 +72,14 @@ import {
   NO_RESULT_WHY,
   TOKEN_KINDS,
   batchTickets,
+  jsonEvents,
   logUsage,
   logRound,
   logTokenUse,
   modelTokens,
   preflightUsage,
+  runId,
+  runStart,
   tokenRecord,
   tokenTotal,
   workerLogs,
@@ -102,7 +105,6 @@ export const TOLERANCE = 0.01;
 export const FINDERS = REVIEW_AGENTS.filter((a) => !['bea-business-analyst', 'ada-devils-advocate'].includes(a));
 
 const text = (v) => (typeof v === 'string' && v !== '' ? v : null);
-const parsed = (t) => t.split('\n').flatMap((l) => { if (!l.trim()) return []; try { const d = JSON.parse(l); return d && typeof d === 'object' ? [d] : []; } catch { return []; } });
 
 // ---- one run -------------------------------------------------------------------------------------
 // The finder seat an Agent call `input` dispatched, or null: a named finder; a general-purpose call
@@ -130,12 +132,7 @@ export function reviewExperts(rows = (() => { try { return configValues('review-
 // `codex` for a Codex finder call), its Codex review calls, and the usage window readings it holds first
 // and last.
 export function runFacts(logText, { experts = [] } = {}) {
-  const events = parsed(logText);
-  const spawn = events.find((d) => d.type === 'desk_spawn') ?? null;
-  const init = events.find((d) => d.type === 'system' && d.subtype === 'init') ?? null;
-  const result = events.filter((d) => d.type === 'result').at(-1) ?? null;
-  const session = text(init?.session_id) ?? text(result?.session_id) ?? text(spawn?.session);
-  const started = text(spawn?.at) ?? text(events.find((d) => text(d.timestamp))?.timestamp);
+  const { events, spawn, init, session, started, start_stage } = runStart(logText);
   const use = logTokenUse(logText);
   const usage = logUsage(logText);
   const tokens = use ? Object.fromEntries(TOKEN_KINDS.map((k) => [k, use[k]])) : null;
@@ -154,7 +151,7 @@ export function runFacts(logText, { experts = [] } = {}) {
   const readings = windowEvents(logText).filter((e) => e.five_hour || e.seven_day).map(({ five_hour, seven_day }) => ({ five_hour, seven_day }));
   const said = workerMarkers(logText).map(([k]) => k);
   return {
-    session, started, start_stage: text(spawn?.stage), effort: text(spawn?.effort), model: top ?? text(init?.model) ?? (spawn?.model !== 'default' ? text(spawn?.model) : null),
+    session, started, start_stage, effort: text(spawn?.effort), model: top ?? text(init?.model) ?? (spawn?.model !== 'default' ? text(spawn?.model) : null),
     tokens, stage: lastStage(logText)?.stage ?? null, finders: finders.size ? [...finders].sort() : null,
     reviews: codex, models: use?.models ?? null, model_tokens: modelTokens(logText),
     usd: usage ? usage.cost : null, ms: usage ? usage.ms : null, preflight_usd: preflightUsage(logText).cost,
@@ -166,9 +163,6 @@ export function runFacts(logText, { experts = [] } = {}) {
 // The start kind of a run's first start, from its stage as spawn-worker.sh records it: `task` for a
 // fix or base try, `resume` for a resumed session, otherwise a fresh one at that stage.
 export const startKind = (stage) => (START_KINDS.includes(stage) ? stage : 'fresh');
-
-// A run's id: its session and the time its log first started it (runFacts').
-export const runId = (f, file) => `${f.session ?? basename(file)}@${f.started ?? 'unknown'}`;
 
 // Whether a start on a ticket drawn on lever arms ran on them, or why not, for ticket `t` (its queue
 // entry) and its start record `rec`: { arms, applied, why }. A ticket with no arms is { arms: null,
@@ -281,7 +275,7 @@ export const LOCK_WAIT_MS = 10_000;
 export function readUsageLog(path = usageLogPath()) {
   let text = '';
   try { text = readFileSync(path, 'utf8'); } catch { return []; }
-  return parsed(text).filter((l) => l.v === 1 && typeof l.run === 'string' && typeof l.ticket === 'string');
+  return jsonEvents(text).filter((l) => l.v === 1 && typeof l.run === 'string' && typeof l.ticket === 'string');
 }
 
 // Writes a line for every ended run of queue `queue`'s batch that has none, or whose log has grown

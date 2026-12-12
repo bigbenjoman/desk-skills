@@ -4,7 +4,7 @@
 // nobody recorded. The figures are what `claude -p` reports (total_cost_usd is notional on a
 // subscription), and input counts cache reads and writes as well as fresh input.
 import { readdirSync, realpathSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { markersIn, saidIn, readLogFile } from './harvest.mjs';
 import { cloudWall, ranInCloud, readEnded, CLOUD_COST_UNKNOWN, CLOUD_TOKENS_UNKNOWN, CLOUD_USAGE_WHY } from './cloud-worker.mjs';
 import { fileURLToPath } from 'node:url';
@@ -72,6 +72,26 @@ const SPAWN_EVENT = 'desk_spawn';
 export const startFields = ({ stage, model, effort }) => ({ stage: stage || '0', model: model || 'default', effort: effort || NO_EFFORT });
 export const spawnEvent = ({ session, ...start }, at = new Date()) =>
   `${JSON.stringify({ type: SPAWN_EVENT, session, ...startFields(start), at: at.toISOString() })}\n`;
+
+// A JSON-lines text's objects, in order, without any line that is not one.
+export const jsonEvents = (text) => text.split('\n').flatMap((l) => { if (!l.trim()) return []; try { const d = JSON.parse(l); return d && typeof d === 'object' ? [d] : []; } catch { return []; } });
+
+// What a worker log (one run) says of its own start: its session, when it started and its first start's
+// stage, each null unsaid, beside the log's `events` and the `spawn` and `init` ones it was read from.
+export function runStart(logText) {
+  const said = (v) => (typeof v === 'string' && v !== '' ? v : null);
+  const events = jsonEvents(logText);
+  const spawn = events.find((d) => d.type === SPAWN_EVENT) ?? null;
+  const init = events.find((d) => d.type === 'system' && d.subtype === 'init') ?? null;
+  const result = events.filter((d) => d.type === 'result').at(-1) ?? null;
+  return {
+    events, spawn, init, session: said(init?.session_id) ?? said(result?.session_id) ?? said(spawn?.session),
+    started: said(spawn?.at) ?? said(events.find((d) => said(d.timestamp))?.timestamp), start_stage: said(spawn?.stage),
+  };
+}
+
+// A run's id: its session and the time its log first started it (runStart's).
+export const runId = (f, file) => `${f.session ?? basename(file)}@${f.started ?? 'unknown'}`;
 
 // Whether a worker wrote anything past byte `from` of its log: the lines desk writes there itself (the
 // preflight, the start, the memory digest) are not its output, so they never read as it being live.

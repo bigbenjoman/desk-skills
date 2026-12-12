@@ -77,8 +77,8 @@ const early = (sid) => fixture('few-turns', sid).replaceAll('T10:30:00', 'T10:04
   const [row] = cohorts([session(REPEATS, 'T-1'), session(fixture('steady', 's2'), 'T-2'), session(fixture('few-turns', 's3'), 'T-3'), session(early('s4'), 'T-4'),
     session(fixture('steady', 's5'), 'T-5', 'M'), session(fixture('steady', 's6').replace('"stage":"0"', '"stage":"7"'), 'T-6')], FLAGS);
   t('AC3 each unflagged session of the size and stage gets a point at the flag\'s turn, or its minutes where it had fewer turns',
-    row.sets[0].points.map((p) => [p.session.key, p.by, new Date(p.at).toISOString(), p.ended]),
-    [['T-2', 'turn', '2026-11-20T10:04:00.000Z', false], ['T-3', 'minutes', '2026-11-20T10:06:00.000Z', false], ['T-4', 'minutes', '2026-11-20T10:06:00.000Z', true]]);
+    row.sets[0].points.map((p) => [p.session.key, new Date(p.at).toISOString(), p.ended]),
+    [['T-2', '2026-11-20T10:04:30.000Z', false], ['T-3', '2026-11-20T10:06:00.000Z', false], ['T-4', '2026-11-20T10:06:00.000Z', true]]);
   t('AC3 one over by its point is not comparable', row.comparable.map((s) => s.key), ['T-2', 'T-3']);
 }
 
@@ -140,6 +140,10 @@ const flaggedGreen = (checks, made) => row(run({ checks: { ...CHECKS, ...checks 
 t('a head green before the flag is not green after it', flaggedGreen({ [MADE]: [check('10:02', '10:05')] }), '0% (0 of 1)');
 t('a head green only after the session ended is not its recovery', flaggedGreen({ [MADE]: [check('10:09', '10:45')] }), '0% (0 of 1)');
 t('checks started after the session ended do not undo the green it reached', flaggedGreen({ [MADE]: [check('10:09', '10:15'), check('11:00', '11:10', 'FAILURE', 2)] }), '100% (1 of 1)');
+const later = (name, run = 1) => ({ ...check('10:40', '10:45', 'FAILURE', run), name });
+t('a head whose own run had jobs still to start when the session ended was not green', flaggedGreen({ [MADE]: [check('10:09', '10:15'), later('e2e')] }), '0% (0 of 1)');
+t('a job run again after the session ended does not undo the green it reached', flaggedGreen({ [MADE]: [check('10:09', '10:15'), later('tests')] }), '100% (1 of 1)');
+t('a push with a variable before it and flags before push is a push', session(REPEATS.replace('git push -u', 'GIT_TRACE=1 git -c k=v push -u'), 'T-1').pushes.map((p) => p.branch), ['feat/T-1']);
 t('a head whose checks GitHub does not give is unknown, not a failure', flaggedGreen({ [MADE]: null }), 'unknown');
 t('so is a new branch whose creation cannot be read', flaggedGreen({}, []), 'unknown');
 t('an unread unflagged head is left out of the share and counted', row(run({ checks: { ...CHECKS, [RED]: null } }), 'S')[5], '100%, 4 unknown');

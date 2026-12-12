@@ -9,9 +9,9 @@
 // For each size and start stage with a flagged session: the share that reached a green head after the
 // point and before the session ended, and the dollars spent after it. A green head is one the session
 // pushed whose checks all completed green (gate.mjs evaluateGate, on the config's required and advisory
-// checks) in that time, by the times GitHub gives, judged on the checks that had started by the session's
-// end: marking a draft ready afterwards starts new ones on the same head. A head that cannot be read makes
-// its session unknown, never a session with no green head.
+// checks) in that time, by the times GitHub gives, judged on the workflow runs that had started by the
+// session's end: marking a draft ready afterwards starts new ones on the same head. A head that cannot be
+// read makes its session unknown, never a session with no green head.
 //
 // A session's log names a push to an existing branch by its commit; a push that made the branch names no
 // commit, so that one is read from GitHub's record of the branch's creation.
@@ -89,11 +89,13 @@ function checksAt(repo, shas) {
 }
 
 // When a head whose checks are `checks` went green, as they stood when its session ended at `end`, in
-// ms, or null where it had not.
+// ms, or null where it had not. A job its run had still to start was pending; a later attempt of one the
+// run had already started had not been asked for.
 function greenAt(checks, end, gate) {
   const done = (c) => Date.parse(c.completedAt ?? c.startedAt ?? '');
-  const then = checks.filter((c) => Date.parse(c.startedAt ?? '') <= end)
-    .map((c) => (c.status === 'completed' && !(done(c) <= end) ? { ...c, status: 'in_progress', conclusion: null } : c));
+  const started = checks.filter((c) => Date.parse(c.startedAt ?? '') <= end);
+  const pending = checks.filter((c) => c.runId && !started.includes(c) && started.some((s) => s.runId === c.runId) && !started.some((s) => s.runId === c.runId && s.name === c.name));
+  const then = [...started, ...pending].map((c) => (pending.includes(c) || (c.status === 'completed' && !(done(c) <= end)) ? { ...c, status: 'in_progress', conclusion: null } : c));
   if (evaluateGate(then, gate).state !== 'pass') return null;
   return then.filter((c) => c.status === 'completed' && !gate.advisory.includes(c.name)).reduce((n, c) => Math.max(n, done(c)), 0);
 }

@@ -3,7 +3,7 @@
 // has run one command that failed with the same error REPEATS times, a line goes in the batch state
 // folder's no-progress.jsonl (pass/liveness.mjs recordNoProgress):
 //   { at, ticket, session, run, size, stage, start_stage, turn, minutes, usd, command, error }
-// `at` is when the last of those failures came back, `run` the session's ledger run id (usage-ledger.mjs
+// `at` is when the last of those failures came back, `run` the session's run id (worker-cost.mjs
 // runId), `stage` the one it had reached and `start_stage` the one it started at, `turn` its model turns
 // so far, subagents' left out, `minutes` since it started, and `usd` its cost so far at list prices,
 // null where a model has none.
@@ -15,8 +15,9 @@ import { turnsIn } from './bench-reuse.mjs';
 import { round6 } from './cache-report.mjs';
 import { clipText } from './cut-text.mjs';
 import { normaliseLine } from './evidence.mjs';
-import { resultsIn, runsScript, shellCommands } from './log-tool-calls.mjs';
-import { runFacts, runId } from './usage-ledger.mjs';
+import { lastStage } from './harvest.mjs';
+import { commandWords, gitPushArgs, outcomes, runsScript, shellCommands } from './log-tool-calls.mjs';
+import { runId, runStart } from './worker-cost.mjs';
 import { join } from 'node:path';
 
 export const REPEATS = 3;
@@ -37,42 +38,30 @@ const FAILED_RUN = /^Exit code [1-9]/;
 
 // The first command a worker log shows failing with the same error REPEATS times, or null. Only the
 // session's own Bash calls count, not a subagent's, and only ones that ran: a refused call did not.
-//   -> { at: when the last failure came back, command, error, upTo: the log's length to that line }
+//   -> { at: when the last failure came back, command, error, line: the 1-based log line it is on }
 export function repeatedFailure(logText) {
   if ((logText.match(/"is_error":\s*true/g) ?? []).length < REPEATS) return null;
-  const calls = new Map();
   const seen = new Map();
-  let upTo = 0;
-  for (const line of logText.split('\n')) {
-    upTo += line.length + 1;
-    if (!line.includes('"tool_use"') && !line.includes('"is_error"')) continue;
-    const d = parse(line);
-    if (!d || d.parent_tool_use_id) continue;
-    if (d.type === 'assistant') {
-      for (const c of d.message?.content ?? []) if (c?.type === 'tool_use' && c.name === 'Bash') calls.set(c.id, String(c.input?.command ?? '').replace(/\s+/g, ' ').trim());
-      continue;
-    }
-    for (const r of resultsIn(d)) {
-      const command = calls.get(r.id);
-      const error = r.text.trim();
-      if (!command || !r.failed || !FAILED_RUN.test(error)) continue;
-      calls.delete(r.id);
-      const k = `${command}\0${sameError(error)}`;
-      seen.set(k, (seen.get(k) ?? 0) + 1);
-      if (seen.get(k) === REPEATS) return { at: d.timestamp ?? null, command, error, upTo };
-    }
+  for (const { line, at, sub, tool, input, error: failed, denied, body } of outcomes(logText)) {
+    if (tool !== 'Bash' || sub || !failed || denied) continue;
+    const command = String(input?.command ?? '').replace(/\s+/g, ' ').trim();
+    const error = body.trim();
+    if (!command || !FAILED_RUN.test(error)) continue;
+    const k = `${command}\0${sameError(error)}`;
+    seen.set(k, (seen.get(k) ?? 0) + 1);
+    if (seen.get(k) === REPEATS) return { at, command, error, line };
   }
   return null;
 }
 
 // The record of `found` (repeatedFailure's) for ticket `key` of size `size`, from its log up to then.
 export function flagRecord(logText, found, { key, size, file }) {
-  const before = logText.slice(0, found.upTo); // cut-ok: whole lines
-  const f = runFacts(before);
+  const before = logText.split('\n').slice(0, found.line).join('\n'); // cut-ok: whole lines
+  const f = runStart(before);
   const { turns } = turnsIn(before);
   const minutes = (Date.parse(found.at ?? '') - Date.parse(f.started ?? '')) / MINUTE;
   return {
-    at: found.at, ticket: key, session: f.session, run: runId(f, file), size, stage: f.stage ?? f.start_stage, start_stage: f.start_stage,
+    at: found.at, ticket: key, session: f.session, run: runId(f, file), size, stage: lastStage(before)?.stage ?? f.start_stage, start_stage: f.start_stage,
     turn: turns.filter((t) => !t.sub).length, minutes: Number.isFinite(minutes) ? Math.round(minutes * 100) / 100 : null,
     usd: turns.some((t) => t.usd == null) ? null : round6(turns.reduce((n, t) => n + t.usd, 0)),
     command: clipText(found.command, 300), error: clipText(found.error, 300),
@@ -83,44 +72,33 @@ export function flagRecord(logText, found, { key, size, file }) {
 // The heads a log shows its session pushing, subagents' pushes included, from git's own lines:
 // [{ sha, branch, at }], `sha` null where git named only a new branch, and both null where a push that
 // did not fail printed neither.
-const isPush = (words) => (words[0] === 'git' && words[words[1] === '-C' ? 3 : 1] === 'push') || (words[0] === 'node' && runsScript(words[1], 'push-retry.mjs'));
+const isPush = (simple) => {
+  const words = commandWords(simple);
+  return gitPushArgs(words) != null || (words[0] === 'node' && runsScript(words[1], 'push-retry.mjs'));
+};
 const PUSHED = /(?:\b[0-9a-f]{7,40}\.{2,3}([0-9a-f]{7,40})|\[new branch\])\s+\S+ -> (\S+)/g;
-function pushesIn(logText) {
-  const calls = new Set();
-  const out = [];
-  for (const line of logText.split('\n')) {
-    if (!line.includes('push') && !line.includes('tool_result')) continue;
-    const d = parse(line);
-    if (d?.type === 'assistant') {
-      for (const c of d.message?.content ?? []) {
-        if (c?.type === 'tool_use' && c.name === 'Bash' && shellCommands(String(c.input?.command ?? '')).some(isPush)) calls.add(c.id);
-      }
-      continue;
-    }
-    for (const r of resultsIn(d)) {
-      if (!calls.delete(r.id)) continue;
-      const at = Date.parse(d.timestamp);
-      const heads = [...r.text.matchAll(PUSHED)].filter((m) => !m[2].startsWith('origin/')).map((m) => ({ sha: m[1] ?? null, branch: m[2], at }));
-      if (heads.length) out.push(...heads);
-      else if (!r.failed && !/Everything up-to-date/.test(r.text)) out.push({ sha: null, branch: null, at });
-    }
-  }
-  return out;
-}
+const pushesIn = (logText) => outcomes(logText)
+  .filter((o) => o.tool === 'Bash' && !o.denied && shellCommands(String(o.input?.command ?? '')).some(isPush))
+  .flatMap((o) => {
+    const at = Date.parse(o.at);
+    const heads = [...o.body.matchAll(PUSHED)].filter((m) => !m[2].startsWith('origin/')).map((m) => ({ sha: m[1] ?? null, branch: m[2], at }));
+    return heads.length || o.error || /Everything up-to-date/.test(o.body) ? heads : [{ sha: null, branch: null, at }];
+  });
 
 // An ended session as the report compares it, from its whole log, or null for a log with no model turn
-// or no start time. `turnAt` is when each of its own turns came; `spend` each turn's cost, or null where
-// its log has a turn no recorded total covers (it was killed) or one on a model with no price.
+// or no start time. `turnAt` is when each of its own turns was done, its tool calls back, as a flag's
+// time is when its last failure came back; `spend` each turn's cost, or null where its log has a turn no
+// recorded total covers (it was killed) or one on a model with no price.
 //   -> { key, run, size, stage, start, end, turnAt, spend: [{ at, usd }] | null, pushes, repeats }
 export function sessionIn(logText, { key, size, file }) {
-  const f = runFacts(logText);
+  const f = runStart(logText);
   const { turns } = turnsIn(logText);
   const start = Date.parse(f.started ?? '');
   if (!turns.length || !Number.isFinite(start)) return null;
   const last = logText.split('\n').findLast((l) => l.includes('"timestamp"') && parse(l)?.timestamp);
   return {
     key, run: runId(f, file), size, stage: f.start_stage ?? 'unknown', start, end: last ? Date.parse(parse(last).timestamp) : start,
-    turnAt: turns.filter((t) => !t.sub).map((t) => t.at),
+    turnAt: turns.filter((t) => !t.sub).map((t) => t.done),
     spend: turns.every((t) => t.covered && t.usd != null) ? turns.map(({ at, usd }) => ({ at, usd })) : null,
     pushes: pushesIn(logText), repeats: !!repeatedFailure(logText),
   };
@@ -130,9 +108,8 @@ export function sessionIn(logText, { key, size, file }) {
 // The point in an unflagged session matched to a flag: the same turn, or the same minutes in where it
 // had fewer turns. `ended` where the session was over by then, so nothing it did came after the point.
 function pointAt(session, flag) {
-  const byTurn = session.turnAt.length >= flag.turn;
-  const at = byTurn ? session.turnAt[flag.turn - 1] : session.start + flag.minutes * MINUTE;
-  return { session, at, by: byTurn ? 'turn' : 'minutes', ended: at >= session.end };
+  const at = session.turnAt[flag.turn - 1] ?? session.start + flag.minutes * MINUTE;
+  return { session, at, ended: at >= session.end };
 }
 
 // The flagged sessions beside the unflagged ones of their size and start stage, one row for each size

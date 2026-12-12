@@ -68,7 +68,7 @@ import { FINISHED, STATES } from './queue-states.mjs';
 import { prOutcomes } from './pr-outcomes.mjs';
 import { WATCH_DAYS } from './post-merge.mjs';
 import { marksStage } from './harvest.mjs';
-import { shellCommands } from './log-tool-calls.mjs';
+import { commandWords, gitPushArgs, shellCommands } from './log-tool-calls.mjs';
 import { hookState } from './handoff.mjs';
 import { LARGE_WINDOW, SMALL_WINDOW, default1m } from './model-windows.mjs';
 
@@ -138,11 +138,10 @@ const MERGED = /merged pull request \S*?#(\d+) \((.+)\)/i;
 function workIn(command, output) {
   const prs = [];
   const pushed = [];
-  for (let words of shellCommands(command)) {
-    while (words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0]) || words[0] === 'rtk')) words = words.slice(1);
+  for (const simple of shellCommands(command)) {
     // A redirection (`2>`, `>out`, the file after a bare `>`) and a bare variable (`$1`) are not
     // arguments we can read; a quoted body holding `$(cat <<EOF ...)` is.
-    words = words.filter((x, i) => !/^\d*[<>]/.test(x) && !/^\d*[<>]+$/.test(words[i - 1] ?? '') && !/^\$\S*$/.test(x));
+    const words = commandWords(simple).filter((x, i, all) => !/^\d*[<>]/.test(x) && !/^\d*[<>]+$/.test(all[i - 1] ?? '') && !/^\$\S*$/.test(x));
     if (words[0] === 'gh' && words[1] === 'pr' && ['create', 'merge'].includes(words[2])) {
       const opts = {};
       const pos = [];
@@ -164,14 +163,12 @@ function workIn(command, output) {
         prs.push({ number, title: said && Number(said[1]) === number ? said[2] : null, head: arg && !url && !/^\d+$/.test(arg) ? arg : null, repo: url?.[1] ?? repo });
       }
     }
-    if (words[0] === 'git') {
-      let i = 1;
-      while (i < words.length && words[i].startsWith('-')) i += ['-C', '-c'].includes(words[i]) ? 2 : 1;
-      if (words[i] !== 'push') continue;
+    const args = gitPushArgs(words);
+    if (args) {
       const pos = [];
-      for (i += 1; i < words.length; i += 1) {
-        if (['-o', '--push-option', '--repo'].includes(words[i])) i += 1;
-        else if (!words[i].startsWith('-')) pos.push(words[i]);
+      for (let i = 0; i < args.length; i += 1) {
+        if (['-o', '--push-option', '--repo'].includes(args[i])) i += 1;
+        else if (!args[i].startsWith('-')) pos.push(args[i]);
       }
       for (const ref of pos.slice(1)) {
         const b = ref.replace(/^\+/, '').split(':').pop().replace(/^refs\/heads\//, '');
