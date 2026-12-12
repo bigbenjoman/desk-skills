@@ -61,6 +61,15 @@ day for the last seven days, then its fee and overage per month. The cash comes 
 `~/.config/desk/billing.md`, filled in by hand (`/desk-setup costs`), and a month with no entry prints
 `unknown`, whatever the Fees table says.
 
+**The weekly score a token cut has to move** (`cohort-score.mjs`).
+`node ~/.claude/desk/bin/cohort-score.mjs [--from <day>] [--to <day>]` takes each UTC week's admitted
+tickets (Sunday to Saturday), per repo, and prints what they cost within 14 days of admission over the
+unique merges to main they produced in that time, parked and failed tickets' spend included. Merge
+yield, size mix, merges, guardrail rates, quota and cash print beside it. A week gets no figure until
+its last 14 days have passed, or when a day it needs fails the coverage check of `usage-ledger.mjs
+reconcile --week`. That check reads the session transcripts, which are kept for a limited time, so run
+it soon after a week matures.
+
 **A batch with work ready and nothing moving gets a named diagnosis** (`stall-sentinel.mjs`, config
 §3b "Stall sentinel" and "Stall hours"). Once every pass for "Stall hours" (unset: 3) has had ready
 work and no spawn or merge, the pass logs one diagnosis in `stall-sentinel.jsonl`: each held ticket's

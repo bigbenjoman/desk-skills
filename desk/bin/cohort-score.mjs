@@ -1,0 +1,293 @@
+#!/usr/bin/env node
+// The weekly cohort score: what the tickets admitted in one week cost within 14 days of admission, over
+// the unique merges to main they produced in that time, per repo. Its report goes to the terminal only.
+//
+//   cohort-score.mjs [--from <YYYY-MM-DD>] [--to <YYYY-MM-DD>]
+//       each cohort week from the one holding --from to the one holding --to; without them, this week and
+//       the four before it
+//
+// A cohort is a UTC week, Sunday to Saturday. Its tickets are those the repo's ticket ledger shows admitted
+// in it (`admitted` events; a ticket it first saw as a seed, at the time it joined the queue). Each admission
+// opens a horizon of HORIZON_DAYS from its own time, and a ticket admitted twice has both, so what falls in
+// either counts once:
+//   spend    the usage ledger's dollars on every line naming the ticket, whatever its caller, each run at the
+//            time it ended, as the weekly reconcile counts it. Parked and failed tickets count.
+//   merges   PRs merged to the repo's default branch. A child merged into its batch's base counts as the
+//            promotion PR that took it to the default branch, once for all its children.
+// A red base's repair is a ticket here like any other, though no guardrail rate counts it.
+//
+// A week gets no figure until its last horizon has passed (not mature), nor when anything it needs was not
+// recorded (incomplete): a day of a ticket's horizon that failed the weekly reconcile's coverage check
+// (usage-week.mjs), or a ticket ledger that starts after the week does. Coverage is read afresh from the
+// transcripts, which each login keeps for a limited time, so a week is scored soon after it matures.
+//
+// Beside each score, `unknown` where nothing was recorded: the repo's spend in the cohort's week that no
+// ticket's ledger line covers, the share of tickets merged, the size mix, the repo's merges to main that
+// week, the levers' guardrail rates over the cohort's tickets to date, and, for the computer, that week's
+// quota and its months' cash (quota-snapshot.mjs).
+import { existsSync, realpathSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promotionPr, readQueue } from './batch-state.mjs';
+import { allBatches } from './batches.mjs';
+import { usd } from './cache-report.mjs';
+import { DAY_MS, addDays, keyMs, monthOf } from './day-keys.mjs';
+import * as E from './desk-env.mjs';
+import { utcDay } from './desk-spend.mjs';
+import { GUARDRAILS } from './lever-registry.mjs';
+import { GUARDS, withOutcomes } from './levers-evaluate.mjs';
+import { repoOfPr } from './pass/pr-status.mjs';
+import { failedRuns, ticketRows } from './phase0-report.mjs';
+import { STANDING } from './queue-ledger.mjs';
+import { everyTicket, mergedPrs, recordedPr } from './queue-store.mjs';
+import { dayUse, quotaSubscriptions, readBilling, readSnapshots } from './quota-snapshot.mjs';
+import { read as readLedger } from './ticket-ledger.mjs';
+import { readLines, readUsageLog } from './usage-ledger.mjs';
+import { readSpend, readWindow, runOf, weekReport, weekTo } from './usage-week.mjs';
+
+export const HORIZON_DAYS = 14;
+const WEEKS_SHOWN = 5;
+const SIZES = ['XS', 'S', 'M', 'L', 'XL'];
+const UNKNOWN = 'unknown';
+// failedRuns lists at most this many runs, so a full list may have left some out.
+const CI_LIST_MAX = 500;
+const ms = (at) => Date.parse(at ?? '');
+const inside = (spans, at) => spans.some((s) => at >= s.from && at < s.to);
+const sum = (xs) => xs.reduce((a, b) => a + b, 0);
+
+// ---- weeks ---------------------------------------------------------------------------------------------
+const weekOf = (day) => weekTo(addDays(day, 6 - new Date(keyMs(day)).getUTCDay()));
+// The cohort weeks from the one holding day `from` to the one holding day `to`, each usage-week.mjs weekTo's.
+export function cohortWeeks(from, to) {
+  const out = [];
+  for (let w = weekOf(from); w.from <= keyMs(to); w = weekOf(addDays(w.days[0], 7))) out.push(w);
+  return out;
+}
+export const maturesAt = (week) => week.to + HORIZON_DAYS * DAY_MS;
+// The weeks whose coverage a cohort week needs: its own and each its horizon reaches.
+const weeksNeeded = (week) => cohortWeeks(week.days[0], utcDay(maturesAt(week) - 1));
+
+// ---- the ticket ledger -----------------------------------------------------------------------------------
+// Each admission in ledger `events`: [{ key, at (ms) }].
+export function admissionsOf(events) {
+  const seen = new Set();
+  const out = [];
+  for (const e of events) {
+    const at = e.type === 'admitted' ? ms(e.at) : e.type === 'seeded' && !seen.has(e.key) ? ms(e.data.fields.added_at) : NaN;
+    if (Number.isFinite(at)) out.push({ key: e.key, at });
+    if (e.key) seen.add(e.key);
+  }
+  return out;
+}
+
+// Each merge `events` record that reached `home`, the default branch of GitHub repo `ghRepo`: { merges: [{ key,
+// id (its PR, or its ticket where the merge names none), at }], unplaced: [{ key, at }] }, `unplaced` the merges
+// whose base nothing records. `batches` are the repo's, { name, archived, q }.
+export function mainMerges(events, { home, ghRepo, batches }) {
+  const here = repoOfPr(`https://github.com/${ghRepo}/pull/`);
+  const merges = [], unplaced = [];
+  for (const e of events) {
+    // A merge recorded with no base or no head is a field of the ticket's, not an event of its own.
+    const m = e.type === 'merged' ? { ...e.data, at: e.at } : e.data?.fields?.merge;
+    const at = ms(m?.at);
+    if (!Number.isFinite(at)) continue;
+    const named = batches.filter((b) => (b.archived ?? b.name ?? STANDING) === e.batch);
+    const batch = named.find((b) => everyTicket(b.q)[e.key]) ?? named.at(-1);
+    if (!m.base) {
+      // Closed on a PR merged in another repo: only its url says so.
+      const t = batch && everyTicket(batch.q)[e.key];
+      const url = t && [...mergedPrs(t), recordedPr(t, m.pr)].find((x) => x.pr === Number(m.pr) && x.url)?.url;
+      if (url && repoOfPr(url) !== here) continue;
+    }
+    const base = m.base ?? (batch ? batch.q.base || home : null);
+    if (base === home) merges.push({ key: e.key, id: m.pr ?? e.key, at });
+    else if (!base) unplaced.push({ key: e.key, at });
+    else {
+      const p = batch && promotionPr(batch.q, { merged_at: m.at });
+      if (p) merges.push({ key: e.key, id: p.pr, at: ms(p.merged_at) });
+    }
+  }
+  return { merges, unplaced };
+}
+
+// ---- one cohort ------------------------------------------------------------------------------------------
+// Cohort week `week` of repo `repo`, from its records: `events` its ticket ledger's (null with none), `merged`
+// mainMerges' reading of them, `lines` the usage ledger's (readLines'), `coverage` the weekReport of every week
+// weeksNeeded gives, by its first day, and `rowsOf(admissions)` the cohort's per-ticket rows (phase0-report.mjs
+// ticketRows, withOutcomes), read only for a cohort that gets a figure.
+//   -> { repo, status: 'mature' | 'not mature' | 'incomplete' | 'empty', why?, and for a mature one: tickets,
+//        spend, merges, ratio (null with no merge), unattributed, merged, sizes, per_week, unplaced, rates }
+export function cohortOf({ repo, week, events, merged, lines, coverage, rowsOf, now }) {
+  const out = (status, why) => ({ repo, status, why });
+  if (now < maturesAt(week)) return out('not mature', `its last 14-day horizon ends ${utcDay(maturesAt(week))}`);
+  if (!events?.length) return out('incomplete', 'the repo has no ticket ledger, so its admissions are not recorded');
+  if (ms(events[0].at) > week.from) return out('incomplete', `the repo's ticket ledger starts ${utcDay(ms(events[0].at))}, after the week does`);
+  const admissions = admissionsOf(events).filter((a) => inside([week], a.at));
+  if (!admissions.length) return out('empty', 'no ticket admitted');
+
+  const spans = new Map();
+  for (const a of admissions) spans.set(a.key, [...(spans.get(a.key) ?? []), { from: a.at, to: a.at + HORIZON_DAYS * DAY_MS }]);
+  const failed = failedDays(coverage);
+  const bad = [...failed].filter((d) => [...spans.values()].flat().some((s) => d >= utcDay(s.from) && d <= utcDay(s.to - 1))).sort();
+  if (bad.length) {
+    return out('incomplete', `${bad.length} day(s) of its tickets' horizons failed the coverage check (${daysText(bad)}); usage-ledger.mjs reconcile --week ${weekOf(bad[0]).days.at(-1)} says why`);
+  }
+  const runs = lines.filter((l) => l.repo === repo && spans.has(l.ticket)).map(runOf).filter((r) => inside(spans.get(r.l.ticket), r.end));
+  const unread = runs.filter((r) => r.usd == null).length;
+  if (unread) return out('incomplete', `${unread} of its runs have no dollars recorded`);
+
+  const spend = sum(runs.map((r) => r.usd));
+  const ofCohort = (m) => spans.has(m.key) && inside(spans.get(m.key), m.at);
+  const own = merged.merges.filter(ofCohort);
+  const merges = new Set(own.map((m) => String(m.id))).size;
+  const rows = rowsOf(admissions);
+  const sizes = new Map();
+  for (const key of spans.keys()) { const s = rows.find((r) => r.key === key)?.size ?? UNKNOWN; sizes.set(s, (sizes.get(s) ?? 0) + 1); }
+  return {
+    ...out('mature'), tickets: spans.size, spend, merges, ratio: merges ? spend / merges : null,
+    unattributed: week.days.some((d) => failed.has(d)) ? null : coverage.get(week.days[0]).unattributed.get(repo) ?? 0,
+    merged: new Set(own.map((m) => m.key)).size, sizes,
+    per_week: new Set(merged.merges.filter((m) => inside([week], m.at)).map((m) => String(m.id))).size, unplaced: merged.unplaced.filter(ofCohort).length,
+    rates: guardrailRates(rows.filter((r) => !r.base_red_repair)),
+  };
+}
+
+// The days weekReports `coverage` fail: every day of a week that fails with no day of its own to name.
+function failedDays(coverage) {
+  return new Set([...coverage.values()].flatMap((r) => {
+    if (r.coverage.ok) return [];
+    const bad = r.coverage.days.filter((d) => !d.ok);
+    return (bad.length ? bad : r.coverage.days).map((d) => d.day);
+  }));
+}
+const daysText = (days) => (days.length > 3 ? `${days[0]} to ${days.at(-1)}` : days.join(', '));
+
+// Each shared lever guardrail's mean over `rows`, with the tickets it was recorded on: [{ name, metric, rate
+// (null with none), n, of }].
+export const guardrailRates = (rows) => Object.entries(GUARDRAILS).map(([name, { metric }]) => {
+  const values = rows.map(GUARDS[name].value).filter((v) => v != null);
+  return { name, metric, rate: values.length ? sum(values) / values.length : null, n: values.length, of: rows.length };
+});
+
+// ---- quota and cash ----------------------------------------------------------------------------------------
+// Each subscription's points of its 7-day limit used over `week`, null where a day has no reading, and the fee
+// and overage entered for each month the week touches, null where not entered.
+//   -> [{ name, used, cash: [{ month, fee, overage }] }]
+export function quotaAndCash(week, { subs, snapshots, billing }) {
+  const nameOf = (s) => `${s.kind ?? s.tool} ${s.name}`;
+  const months = [...new Set(week.days.map(monthOf))];
+  const rowAt = new Map(snapshots.map((r) => [`${nameOf(r)}\0${r.day}`, r]));
+  const names = new Set([...subs, ...snapshots.filter((r) => week.days.includes(r.day)), ...billing.rows.filter((r) => months.includes(r.month))].map(nameOf));
+  return [...names].map((name) => {
+    const used = week.days.map((d) => dayUse(rowAt.get(`${name}\0${d}`), rowAt.get(`${name}\0${addDays(d, -1)}`)));
+    const entry = (month) => billing.rows.find((r) => nameOf(r) === name && r.month === month);
+    return { name, used: used.includes(null) ? null : sum(used), cash: months.map((month) => ({ month, fee: entry(month)?.fee ?? null, overage: entry(month)?.overage ?? null })) };
+  });
+}
+
+// ---- text ----------------------------------------------------------------------------------------------------
+const money = (n) => (n == null ? UNKNOWN : usd(n));
+const pct = (x) => `${Math.round(100 * x)}%`;
+const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
+
+function cohortLines(c) {
+  if (c.status !== 'mature') return [`  ${c.repo}: ${c.status === 'empty' ? c.why : `${c.status.toUpperCase()}, no figure: ${c.why}`}`];
+  const sizes = [...SIZES, UNKNOWN].filter((s) => c.sizes.has(s)).map((s) => `${s} ${c.sizes.get(s)}`);
+  const rate = (g) => `${g.metric} ${g.rate == null ? UNKNOWN : `${g.name === 'acceptance' ? pct(g.rate) : g.rate.toFixed(2)}${g.n < g.of ? ` (${g.n} of ${g.of} tickets read)` : ''}`}`;
+  return [
+    c.ratio == null ? `  ${c.repo}: no ratio: ${usd(c.spend)} spent, 0 merges to main`
+      : `  ${c.repo}: ${usd(c.ratio)} per merge to main: ${usd(c.spend)} spent over ${plural(c.merges, 'unique merge')}`,
+    `    unattributed, that week's spend no ticket's ledger line covers: ${money(c.unattributed)}`,
+    `    merge yield: ${pct(c.merged / c.tickets)} (${c.merged} of ${plural(c.tickets, 'ticket')})`,
+    `    size mix: ${sizes.join(', ')}`,
+    `    merges to main that week, any cohort's: ${c.per_week}`,
+    ...(c.unplaced ? [`    not counted: ${plural(c.unplaced, 'merge')} of its tickets with no base recorded`] : []),
+    `    guardrail rates to date: ${c.rates.map(rate).join('; ')}`,
+  ];
+}
+
+function usageLines(usage) {
+  if (!usage.length) return [`  quota: ${UNKNOWN}`, `  cash: ${UNKNOWN}`];
+  return [
+    `  quota, points of each 7-day limit used that week: ${usage.map((u) => `${u.name} ${u.used == null ? UNKNOWN : `${Math.round(u.used * 10) / 10}%`}`).join('; ')}`,
+    `  cash, as entered for the month: ${usage.flatMap((u) => u.cash.map((m) => `${u.name} ${m.month} fee ${money(m.fee)}, overage ${money(m.overage)}`)).join('; ')}`,
+  ];
+}
+
+// The report over `scored`: [{ week, cohorts: [cohortOf's], usage: quotaAndCash's }].
+export function scoreText(scored) {
+  return [`COHORT SCORE: each UTC week's admitted tickets, what they cost within ${HORIZON_DAYS} days of admission over their unique merges to main in that time`,
+    ...scored.flatMap(({ week, cohorts, usage }) => ['', `admitted ${week.days[0]}..${week.days.at(-1)}`, ...cohorts.flatMap(cohortLines),
+      ...(cohorts.some((c) => c.status === 'mature') ? usageLines(usage) : [])])].join('\n');
+}
+
+// ---- reading -----------------------------------------------------------------------------------------------
+// Repo `slug`'s ticket ledger and its merges to main; `events` null with no ledger.
+function repoRecords({ slug, ghRepo }) {
+  const dir = dirname(E.batchPaths(slug).queue);
+  const events = existsSync(join(dir, 'ledger')) ? readLedger(dir).events : null;
+  const batches = allBatches(slug);
+  const queues = batches.flatMap((b) => { try { return [{ ...b, q: readQueue(b.queue) }]; } catch { return []; } });
+  const home = E.repoConfigValue(slug, 'default-branch') ?? 'main';
+  return { slug, ghRepo, events, batches, merged: mainMerges(events ?? [], { home, ghRepo, batches: queues }) };
+}
+
+// The per-ticket rows of cohort `admissions`, one a ticket: the one whose time of joining the queue is nearest
+// its first admission in the week. `ciRuns` is the repo's failed runs, or null unread.
+function cohortRows({ slug, batches }, admissions, { ciRuns, now }) {
+  const since = Math.min(...admissions.map((a) => a.at)) - DAY_MS;
+  const all = batches.flatMap((b) => (existsSync(b.queue) ? ticketRows({ queue: b.queue, state: b.state, slug, batch: b.name ?? null, since, ciRuns }).rows ?? [] : []));
+  const first = new Map();
+  for (const a of admissions) if (!first.has(a.key)) first.set(a.key, a.at);
+  const away = (r) => Math.abs(ms(r.admitted_at) - first.get(r.key));
+  const rows = [...first.keys()].flatMap((key) => all.filter((r) => r.key === key).sort((a, b) => away(a) - away(b)).slice(0, 1)); // cut-ok: a list
+  return withOutcomes(rows, batches, now).rows;
+}
+
+// Every configured repo's cohorts for `weeks`, scored at `now`.
+export function gather(weeks, { now = Date.now(), repos = E.configuredRepos(), gh } = {}) {
+  const lines = readLines(readUsageLog());
+  const mature = weeks.filter((w) => now >= maturesAt(w));
+  const needed = new Map(mature.flatMap(weeksNeeded).map((w) => [w.days[0], w]));
+  const span = [...needed.values()].map((w) => readWindow(lines, w));
+  const spend = span.length ? readSpend({ from: Math.min(...span.map((s) => s.from)), to: Math.max(...span.map((s) => s.to)) }) : [];
+  const reports = new Map([...needed].map(([day, week]) => [day, weekReport({ lines, spend, week })]));
+  const records = repos.map(repoRecords);
+  const failedIn = new Map();
+  const ciOf = (r) => {
+    if (!failedIn.has(r.slug)) {
+      const got = failedRuns({ repo: r.ghRepo, since: mature[0].from, jobs: false, ...(gh ? { gh } : {}) });
+      failedIn.set(r.slug, got.runs && got.runs.length < CI_LIST_MAX ? got.runs.map((x) => ({ ...x, jobs: [] })) : null);
+    }
+    return failedIn.get(r.slug);
+  };
+  const quota = { subs: quotaSubscriptions(), snapshots: readSnapshots(), billing: readBilling() };
+  return weeks.map((week) => ({
+    week, usage: quotaAndCash(week, quota),
+    cohorts: records.map((r) => cohortOf({ repo: r.slug, week, events: r.events, merged: r.merged, lines, now,
+      coverage: new Map(weeksNeeded(week).flatMap((w) => (reports.has(w.days[0]) ? [[w.days[0], reports.get(w.days[0])]] : []))),
+      rowsOf: (admissions) => cohortRows(r, admissions, { ciRuns: ciOf(r), now }) })),
+  }));
+}
+
+// ---- CLI -----------------------------------------------------------------------------------------------------
+// -> the cohort weeks `argv` asks for at `now`, or null on a usage error
+export function parseArgs(argv, now = Date.now()) {
+  const thisWeek = weekOf(utcDay(now)).days[0];
+  const got = { '--from': null, '--to': null };
+  for (let i = 0; i < argv.length; i += 2) {
+    if (!(argv[i] in got) || !argv[i + 1] || !weekTo(argv[i + 1])) return null;
+    got[argv[i]] = argv[i + 1];
+  }
+  const to = got['--to'] ?? (got['--from'] ? utcDay(now) : thisWeek);
+  const from = got['--from'] ?? addDays(to, -7 * (WEEKS_SHOWN - 1));
+  return from <= to && to <= utcDay(now) ? cohortWeeks(from, to) : null;
+}
+
+const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
+if (isMain()) {
+  const weeks = parseArgs(process.argv.slice(2));
+  if (!weeks) { console.error('usage: cohort-score.mjs [--from <YYYY-MM-DD>] [--to <YYYY-MM-DD>], no day after today (UTC)'); process.exitCode = 2; } else {
+    try { console.log(scoreText(gather(weeks))); } catch (e) { console.error(`cohort-score: ${String(e?.message ?? e).split('\n')[0]}`); process.exitCode = 1; }
+  }
+}

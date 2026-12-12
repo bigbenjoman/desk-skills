@@ -1,0 +1,143 @@
+// suite: cohort score (a week's admitted tickets: what they cost within 14 days of admission over their unique merges to main)
+// layer: L2
+// covers: desk/bin/cohort-score.mjs desk/bin/usage-week.mjs tests/fixtures/cohort-score/*.jsonl
+// The checked-in cohort is the week 2026-11-01 to 2026-11-07 in one repo (tests/fixtures/cohort-score: its
+// ticket ledger's events, its usage ledger lines, and the same sessions' requests as usage-week.mjs readSpend
+// gives them). T-1 merged; T-2 parked; T-3 merged on day 15, with one run before its horizon ended and one
+// after; T-4 was admitted twice and its PR's merge recorded twice; T-5 failed. T-0, admitted the week
+// before, merged in the week and is in no figure but the week's merges. Session i-2 is on no ledger line.
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { delimiter, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { scratch } from './scratch.mjs';
+
+const T = scratch('desk-cohort-');
+for (const k of Object.keys(process.env)) if (/^(DESK_|AUTOPILOT_|CLAUDE_|CODEX_)/.test(k)) delete process.env[k];
+Object.assign(process.env, { HOME: join(T, 'home'), DESK_HOME: join(T, 'desk'), DESK_CONFIG_ROOT: join(T, 'cfg') });
+mkdirSync(join(T, 'home'), { recursive: true });
+
+const C = await import('../desk/bin/cohort-score.mjs');
+const W = await import('../desk/bin/usage-week.mjs');
+const FIX = fileURLToPath(new URL('./fixtures/cohort-score', import.meta.url));
+const rowsIn = (f) => readFileSync(join(FIX, f), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+const EVENTS = rowsIn('events.jsonl');
+const LINES = rowsIn('usage.jsonl');
+const REQUESTS = rowsIn('requests.jsonl');
+
+let fails = 0;
+const j = JSON.stringify;
+const t = (name, got, want) => { const ok = j(got) === j(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${j(got)}${ok ? '' : ` (want ${j(want)})`}`); };
+
+const REPO = 'o__acme';
+const [week] = C.cohortWeeks('2026-11-03', '2026-11-03');
+const MATURE = Date.parse('2026-11-22T00:00:00Z');
+const SIZES = { 'T-1': 'S', 'T-2': 'S', 'T-3': 'M' };
+const NO_USAGE = { subs: [], snapshots: [], billing: { rows: [] } };
+// The fixture cohort scored, with its events, lines or requests edited.
+function score({ events = EVENTS, lines = LINES, requests = REQUESTS, now = MATURE, batches = [{ name: null, q: { tickets: {} } }], rows = {}, usage = NO_USAGE } = {}) {
+  const spend = requests.map((q) => ({ ...q, at: Date.parse(q.at) }));
+  const coverage = new Map(C.cohortWeeks('2026-11-01', '2026-11-20').map((w) => [w.days[0], W.weekReport({ lines, spend, week: w })]));
+  const merged = C.mainMerges(events, { home: 'main', ghRepo: 'o/acme', batches });
+  const c = C.cohortOf({ repo: REPO, week, events, merged, lines, coverage, now, rowsOf: (as) => [...new Set(as.map((a) => a.key))].map((key) => ({ key, size: SIZES[key] ?? null, ...rows[key] })) });
+  return { c, text: C.scoreText([{ week, cohorts: [c], usage: C.quotaAndCash(week, usage) }]) };
+}
+const without = (f) => (xs) => xs.filter((x) => !f(x));
+const lineOf = (text, start) => text.split('\n').find((l) => l.trim().startsWith(start))?.trim() ?? null;
+
+t('a cohort week is Sunday to Saturday', [week.days[0], week.days.at(-1)], ['2026-11-01', '2026-11-07']);
+t('2026-11-01 to 2026-11-28 is four cohorts', C.cohortWeeks('2026-11-01', '2026-11-28').map((w) => w.days[0]), ['2026-11-01', '2026-11-08', '2026-11-15', '2026-11-22']);
+
+// ---- AC1 to AC4: the score ---------------------------------------------------------------------------
+const ok = score();
+t('AC1 spend within 14 days of each admission, its unique merges to main, and one over the other', [ok.c.status, ok.c.tickets, ok.c.spend, ok.c.merges, ok.c.ratio], ['mature', 5, 12, 2, 6]);
+t('AC1 it is printed per repo', lineOf(ok.text, REPO), 'o__acme: $6.00 per merge to main: $12.00 spent over 2 unique merges');
+const only = (key) => score({ events: EVENTS.filter((e) => e.key === key || e.key === 'T-0') }).c;
+t('every caller\'s lines naming the ticket count', only('T-1').spend, 4);
+t('AC2 a parked and a failed ticket\'s spend counts, with no merge', ['T-2', 'T-5'].map((k) => [only(k).spend, only(k).merges]), [[3, 0], [0.5, 0]]);
+t('AC3 a day-15 merge is not counted, and spend to day 14 is', [only('T-3').spend, only('T-3').merges], [2, 0]);
+t('AC4 both admissions\' spend counts, and the merge once', [only('T-4').tickets, only('T-4').spend, only('T-4').merges], [1, 2.5, 1]);
+const once = score({ events: EVENTS.filter((e) => (e.key === 'T-4' || e.key === 'T-0') && e.id !== 'e12') }).c;
+t('AC4 without the second admission, the run in its horizon alone is left out', once.spend, 1);
+
+// ---- AC5: no merge -------------------------------------------------------------------------------------
+const none = score({ events: without((e) => e.type === 'merged' || e.type === 'legacy_set')(EVENTS) });
+t('AC5 spend, zero merges and no ratio', [none.c.spend, none.c.merges, none.c.ratio], [12, 0, null]);
+t('AC5 printed so', lineOf(none.text, REPO), 'o__acme: no ratio: $12.00 spent, 0 merges to main');
+
+// ---- AC6: coverage ---------------------------------------------------------------------------------------
+const gone = (session) => score({ requests: without((q) => q.session === session)(REQUESTS) });
+t('AC6 a day in the cohort\'s own week with no transcript', [gone('w-5').c.status, gone('w-5').c.ratio ?? null], ['incomplete', null]);
+t('AC6 a day late in a horizon too, whichever ticket\'s session it was', gone('w-0').c.status, 'incomplete');
+t('AC6 printed incomplete with no figure, naming the day and the check', gone('w-0').text.split('\n').slice(3),
+  ['  o__acme: INCOMPLETE, no figure: 1 day(s) of its tickets\' horizons failed the coverage check (2026-11-10); usage-ledger.mjs reconcile --week 2026-11-14 says why']);
+const late = { ...REQUESTS[0], session: 'x-1', caller: 'decider', at: '2026-11-21T09:00:00.000Z' };
+t('AC6 a failed day after every horizon leaves the score standing', score({ requests: [...REQUESTS, late] }).c.ratio, 6);
+t('AC6 a failed day before the first admission does too, with that week\'s unattributed spend unknown',
+  ((s) => [s.c.ratio, s.c.unattributed])(score({ requests: [...REQUESTS, { ...late, at: '2026-11-01T09:00:00.000Z' }] })), [6, null]);
+t('AC6 a week nothing was recorded in fails every day', score({ lines: without((l) => l.session === 'w-0')(LINES), requests: without((q) => q.session === 'w-0')(REQUESTS) }).c.status, 'incomplete');
+t('a ticket ledger that starts after the week does, or none, is incomplete', [score({ events: EVENTS.slice(1) }).c, score({ events: [] }).c].map((c) => [c.status, c.why]),
+  [['incomplete', 'the repo\'s ticket ledger starts 2026-11-02, after the week does'], ['incomplete', 'the repo has no ticket ledger, so its admissions are not recorded']]);
+t('a week with no admission says so', lineOf(score({ events: EVENTS.slice(0, 1) }).text, REPO), 'o__acme: no ticket admitted');
+
+// ---- AC7: maturity -----------------------------------------------------------------------------------------
+const young = score({ now: MATURE - 1 });
+t('AC7 listed as not mature, with no figure', [young.c.status, young.text.split('\n').slice(3)], ['not mature', ['  o__acme: NOT MATURE, no figure: its last 14-day horizon ends 2026-11-22']]);
+
+// ---- AC8: what stands beside it ------------------------------------------------------------------------------
+t('AC8 merge yield, size mix and merges that week', ['merge yield', 'size mix', 'merges to main that week'].map((s) => lineOf(ok.text, s)),
+  ['merge yield: 40% (2 of 5 tickets)', 'size mix: S 2, M 1, unknown 2', 'merges to main that week, any cohort\'s: 3']);
+t('spend on no ticket\'s line is beside the score, never in it', [ok.c.unattributed, lineOf(ok.text, 'unattributed')], [2.25, 'unattributed, that week\'s spend no ticket\'s ledger line covers: $2.25']);
+t('AC8 each guardrail rate, unknown with no reading', lineOf(ok.text, 'guardrail rates'), 'guardrail rates to date: acceptance rate 0%; fix tries and parks per ticket unknown; CI reds on the branch per ticket unknown; '
+  + 'review P0 and P1 findings per ticket unknown; post-merge reverts or red main within 24 hours per ticket unknown; parked hours per ticket unknown');
+t('AC8 quota and cash, unknown with no reading', [lineOf(ok.text, 'quota'), lineOf(ok.text, 'cash')], ['quota: unknown', 'cash: unknown']);
+const read = score({ rows: { 'T-1': { merged_at: 'x', ci_reds: 1, fix_tries: 2 }, 'T-2': { ci_reds: 2, parks_by_class: { question: 1 }, fix_tries: 0 }, 'T-5': { base_red_repair: true, ci_reds: 9 } } });
+t('AC8 a rate over the tickets read, a red base\'s repair left out', read.c.rates.slice(0, 3).map((g) => [g.name, g.rate, g.n, g.of]), [['acceptance', 0.25, 4, 4], ['fix-tries-parks', 1.5, 2, 4], ['ci-reds', 1.5, 2, 4]]);
+const snap = (day, used, name = 'work') => ({ v: 1, day, kind: 'claude', name, windows: { seven_day: { used, resets_at: '2026-11-09T00:00:00.000Z' } } });
+const usage = { subs: [{ tool: 'codex', name: 'main' }], billing: { rows: [{ kind: 'claude', name: 'work', month: '2026-11', fee: 200, overage: null }] },
+  snapshots: ['2026-10-31', ...week.days].flatMap((d, i) => [snap(d, i * 5), ...(i === 3 ? [] : [snap(d, i, 'gap')])]) };
+const used = score({ usage }).text;
+t('AC8 quota used that week, unknown where a day has no reading', lineOf(used, 'quota'), 'quota, points of each 7-day limit used that week: codex main unknown; claude work 35%; claude gap unknown');
+t('AC8 cash as entered, unknown where not', lineOf(used, 'cash'), 'cash, as entered for the month: codex main 2026-11 fee unknown, overage unknown; claude work 2026-11 fee $200.00, overage unknown; claude gap 2026-11 fee unknown, overage unknown');
+
+// ---- which merges reach main ------------------------------------------------------------------------------------
+const mergeEv = (key, pr, at, base, batch) => ({ type: 'merged', key, batch, at, data: { by: 'd', pr, head_sha: 'aaaaaaa', base } });
+const field = (key, merge, batch) => ({ type: 'legacy_set', key, batch, at: merge.at, data: { fields: { merge } } });
+const epic = { name: 'E-1', q: { base: 'feat/e-1', tickets: {}, promotion: { pr: 50, merged_at: '2026-11-06T00:00:00Z' } } };
+const standing = { name: null, q: { tickets: { 'A-9': { pr_status: { pr: 7, url: 'https://github.com/o/other/pull/7' } } } } };
+const merges = (evs) => C.mainMerges(evs, { home: 'main', ghRepo: 'o/acme', batches: [standing, epic] });
+t('two children of a batch reach main in its one promotion PR', merges([mergeEv('A-1', 41, '2026-11-04T00:00:00Z', 'feat/e-1', 'E-1'), mergeEv('A-2', 42, '2026-11-05T00:00:00Z', 'feat/e-1', 'E-1')]).merges.map((m) => [m.key, m.id]), [['A-1', 50], ['A-2', 50]]);
+t('one merged into the base after it has not', merges([mergeEv('A-3', 43, '2026-11-07T00:00:00Z', 'feat/e-1', 'E-1')]).merges, []);
+const at = '2026-11-04T00:00:00Z';
+t('a merge with no base is its batch\'s, unless its PR is another repo\'s', [field('A-4', { pr: 44, base: null, at }, 'standing'), field('A-9', { pr: 7, base: null, at }, 'standing')].map((e) => merges([e]).merges.length), [1, 0]);
+t('one whose batch is gone too is named as not counted', merges([field('A-5', { pr: 45, base: null, at }, 'gone')]).unplaced.map((u) => u.key), ['A-5']);
+
+// ---- the command --------------------------------------------------------------------------------------------------
+t('the weeks asked for: this one and the four before it, or those named', [C.parseArgs([], Date.parse('2026-12-12T12:00:00Z')), C.parseArgs(['--from', '2026-11-01', '--to', '2026-11-28'])].map((ws) => [ws[0].days[0], ws.at(-1).days[0], ws.length]),
+  [['2026-11-08', '2026-12-06', 5], ['2026-11-01', '2026-11-22', 4]]);
+const put = (f, text) => { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, text); };
+put(join(T, 'cfg', 'repos', REPO, 'config.md'), '## 0. This repo\n\n| Field | Value |\n|---|---|\n| GitHub repo | `o/acme` |\n| Default branch | `main` |\n\n## 2. Paths\n\n| Field | Value |\n|---|---|\n| Primary repo root | `/fixture/acme` |\n| Worktrees directory | `/fixture/acme-worktrees` |\n');
+const repoDir = join(T, 'desk', 'repos', REPO);
+put(join(repoDir, 'ledger', 'events.jsonl'), readFileSync(join(FIX, 'events.jsonl'), 'utf8'));
+const admitted = Object.fromEntries(EVENTS.filter((e) => e.type === 'admitted').map((e) => [e.key, e.at]));
+put(join(repoDir, 'queue.json'), j({ version: 1, tickets: Object.fromEntries(Object.entries(admitted).map(([key, added_at]) => [key, { key, state: 'done', added_at, branch: `feat/${key}`, fix_tries: [] }])) }));
+for (const [key, size] of Object.entries(SIZES)) put(join(T, 'home', '.desk-autopilot', REPO, 'triage', `${key}.json`), j({ key, size }));
+put(join(T, 'costs', 'usage.jsonl'), readFileSync(join(FIX, 'usage.jsonl'), 'utf8'));
+// The fixture's requests as the transcripts they were read from: Opus output at $20 a million tokens.
+for (const q of REQUESTS) {
+  const common = { sessionId: q.session, cwd: q.cwd, timestamp: q.at };
+  put(join(T, 'home', '.claude', 'projects', 'acme', `${q.session}.jsonl`), [{ type: 'user', entrypoint: q.caller === 'worker' ? 'sdk-cli' : 'cli', ...common, message: { role: 'user', content: 'Work the ticket.' } },
+    { type: 'assistant', requestId: `${q.session}-r`, ...common, message: { id: `${q.session}-m`, model: q.model, content: [], usage: { input_tokens: 0, output_tokens: q.usd * 50_000 } } }].map((l) => `${j(l)}\n`).join(''));
+}
+put(join(T, 'bin', 'gh'), '#!/bin/sh\necho \'[{"databaseId":1,"headBranch":"feat/T-1","workflowName":"tests"}]\'\n');
+chmodSync(join(T, 'bin', 'gh'), 0o755);
+const BIN = fileURLToPath(new URL('../desk/bin/cohort-score.mjs', import.meta.url));
+const cli = (...args) => spawnSync(process.execPath, [BIN, ...args], { encoding: 'utf8', env: { ...process.env, PATH: `${join(T, 'bin')}${delimiter}${process.env.PATH}`, DESK_COST_DIR: join(T, 'costs'), DESK_USAGE_DIR: join(T, 'usage'), DESK_SUBSCRIPTIONS: join(T, 'subscriptions.md') } });
+const run = cli('--from', '2026-11-01', '--to', '2026-11-07');
+t('the command scores the same week from the records on disk', [run.status, run.stderr, ...['o__acme', 'unattributed', 'merge yield', 'size mix', 'merges to main'].map((s) => lineOf(run.stdout, s))],
+  [0, '', ...['o__acme', 'unattributed', 'merge yield', 'size mix', 'merges to main'].map((s) => lineOf(ok.text, s))]);
+t('its guardrail rates are read from the tickets\' rows', /CI reds on the branch per ticket 0\.20;/.test(run.stdout), true);
+t('a day after today, no date and an unknown flag are refused', [cli('--to', '2999-01-01'), cli('--from', 'soon'), cli('--week', '2026-11-07')].map((r) => r.status), [2, 2, 2]);
+
+console.log(fails ? `${fails} check(s) failed` : 'all checks passed');
+process.exit(fails ? 1 : 0);
