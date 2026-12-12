@@ -414,9 +414,9 @@ function keyWordsIn(text) {
 // key a body holds (a diff's old one and its new one), so
 // nothing printed before, beside or after it is: a grep's path, a diff's `+`, what the next command printed
 // where there is no END line. A passphrase-locked PKCS#1 or SEC1 key states no size, so for one (alone or in a
-// diff beside another key) its body's
-// base64 runs are taken instead, from the first line with one after its DEK-Info header, each after its line's
-// last `:` or `-`, less a diff's leading `+`, up to the next line with none; a generated key's run holds a digit and letters of both cases, so the body's other
+// diff beside another key, or two in one diff) its body's
+// base64 runs are taken instead: every line's after the first DEK-Info header but the headers' own, each after
+// its line's last `:` or `-`, less a diff's leading `+`, from the first line with one up to the next with none; a generated key's run holds a digit and letters of both cases, so the body's other
 // runs (a path, an identifier) are left out where it has one. Either is looked for in pieces, cut where JSON
 // wrote a `+` or `/` escaped (CUT), so each is in the repo's copy whether that one is escaped or not; a piece
 // under PIECE_MIN is in too much to tell a key by. `vague` is those of `material` that only a locked body
@@ -456,12 +456,14 @@ export function keyMaterialIn(text) {
     const text = pemLines(cutWritten(body)).join('\n');
     for (const key of keys.filter(Boolean)) for (const s of keyStretches(text, key)) out.add(s);
     if (!keys.includes('')) continue;
-    const printed = pemLines(cutWritten(body));
-    const dek = printed.findIndex((l) => /DEK-Info:/.test(l));
-    const lines = printed.map((l) => unprefixed(l).match(BASE64_RUN) ?? []);
-    const from = lines.findIndex((l, i) => i > dek && l.length);
-    const to = lines.findIndex((l, i) => i > from && !l.length);
-    const runs = lines.slice(from, to < 0 ? undefined : to).flat().map((r) => r.replace(/^\+/, ''));
+    const runs = [];
+    const printed = text.split('\n');
+    for (const l of printed.slice(Math.max(0, printed.findIndex((p) => LOCKED_HEADERS[1].test(p))))) {
+      if (LOCKED_HEADERS.some((h) => h.test(l))) continue;
+      const own = unprefixed(l).match(BASE64_RUN) ?? [];
+      if (!own.length && runs.length) break;
+      runs.push(...own.map((r) => r.replace(/^\+/, '')));
+    }
     const generated = runs.filter((r) => GENERATED.test(r));
     const pieces = (generated.length ? generated : runs).flatMap((r) => r.split(CUT)).filter((p) => p.length >= PIECE_MIN);
     for (const p of pieces) (generated.length ? out : unsure).add(p);

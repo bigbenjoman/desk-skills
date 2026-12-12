@@ -768,6 +768,17 @@ t('DS-1589 AC2 a session that read tests/test_env_secrets.mjs raises no ask',
   const relocked = [pem(bigBody).split('\n')[0], ...bigBody.split('\n').map((l) => `-${l}`), ...lines(locked).map((l) => `+${l}`), pem(bigBody).split('\n').at(-1)].join('\n');
   t('DS-1528 a committed OpenSSH key rotated to one in no commit, or a committed key swapped for one under a passphrase, is a leak',
     [lines(sshPem)[0] === lines(sshLeak)[0], bash('git diff', rotated), bash('git diff', relocked)], [true, false, false]);
+  // Two keys under a passphrase, one rotated for the other: the diff prints their shared Proc-Type line and the
+  // blank line after the headers as context, each key's DEK-Info and ciphertext as its own lines.
+  const lockedOf = () => rsaKey().export({ type: 'pkcs1', format: 'pem', cipher: 'aes-128-cbc', passphrase: 'not-a-secret' }).trim();
+  const [kept, gone] = [lockedOf(), lockedOf()];
+  commit(main, 'tests/locked.pem', `${kept}\n`);
+  git(main, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  const parts = (p) => { const ls = lines(p); const blank = ls.indexOf(''); return { head: ls.slice(0, blank), body: ls.slice(blank + 1) }; };
+  const relockedBoth = (from, to) => [kept.split('\n')[0], ` ${parts(from).head[0]}`, `-${parts(from).head[1]}`, `+${parts(to).head[1]}`, ' ',
+    ...parts(from).body.map((l) => `-${l}`), ...parts(to).body.map((l) => `+${l}`), kept.split('\n').at(-1)].join('\n');
+  t('DS-1528 a key under a passphrase in no commit, rotated for a committed one, either way, is a leak',
+    [bash('git diff', relockedBoth(gone, kept)), bash('git diff', relockedBoth(kept, gone)), bash('cat k.pem', kept)], [false, false, true]);
   // A key line that ends in `+`, printed by a diff: the next line's own `+` and that line are the key's text
   // too, but no copy of the key holds them together. Keys are drawn until one has such a line.
   const plusBody = Array.from({ length: 200 }, () => bodyOf(pemOf(rsaKey(), 'pkcs1'))).find((b) => b.split('\n').slice(0, -1).some((l) => l.endsWith('+')));
