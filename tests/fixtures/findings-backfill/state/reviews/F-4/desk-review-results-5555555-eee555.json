@@ -1,0 +1,5 @@
+{
+  "sha": "5555555555555555555555555555555555555555", "round": 2, "since": "4444444444444444444444444444444444444444", "gaps": 0, "skipped_files": 0,
+  "seats": [{ "role": "correctness", "vendor": "claude", "status": "ran" }, { "role": "codex", "vendor": "codex", "status": "ran" }],
+  "findings": []
+}

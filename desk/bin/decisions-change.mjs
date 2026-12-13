@@ -1,19 +1,12 @@
 // A ticket file's Decisions entries added since its PR's last review. A requeued ticket whose ticket
 // file gained one restarts at Stage 3 for it, not at the PR stage, where the worker would see the open
 // PR and its review and take the ticket as done. Pure: pass.mjs reads the file and the PR.
-import { existsSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import { sections, withSectionLines } from './desk-design.mjs';
-import { skillsDir } from './desk-env.mjs';
+import { verdictModule } from './review-verdict.mjs';
 
-// desk-review's own reading of a Decisions entry (verdict.mjs settlingEntry), so the pass and the review
-// apply one rule: from this checkout's skills beside desk/bin, else the installed skills. With neither,
+// desk-review's own reading of a Decisions entry, so the pass and the review apply one rule. Without it,
 // nothing reads as settled, so a gap is still put to the person rather than dropped.
-const VERDICT = [join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'skills'), skillsDir()]
-  .map((d) => join(d, 'desk-review', 'bin', 'verdict.mjs')).find((f) => existsSync(f));
-let settlingEntry = () => null;
-try { if (VERDICT) ({ settlingEntry } = await import(pathToFileURL(VERDICT).href)); } catch { /* read as nothing settled */ }
+const { settlingEntry = () => null } = verdictModule;
 
 // The entries under a ticket's `## Decisions` heading, as desk-jira's ticket template writes them
 // (`* <yyyy-mm-dd> <who>: <what>`, or a `-` bullet), each { date, line }. A line with no date is left out.

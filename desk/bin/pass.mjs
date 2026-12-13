@@ -821,6 +821,7 @@ import {
   pumpUploads,
   recordDone,
   recordNoProgress,
+  sentBack,
   settleUploadFaults,
   uploadShots,
 } from './pass/liveness.mjs';
@@ -2876,10 +2877,8 @@ const ADVANCE_HANDLERS = {
   upload: (a, s) => uploadShots(CTX, s.t, a.pr, a.dir),
   'open-question': (a) => openQuestion(STATE, a.key),
   'worker-head': (a, s) => recordWorkerHead(s.t),
-  // The branch and author of the PR a worker's DONE marker names, or null when GitHub cannot be read.
-  'pr-owner': (a) => {
-    try { return prOwner(a.pr); } catch { return null; }
-  },
+  // The branch, author and state of the PR a worker's DONE marker names, or null when GitHub cannot be read.
+  'pr-owner': (a) => { try { return prOwner(a.pr); } catch { return null; } },
   'pr-verdict': (a, s) => prVerdict(a.pr, verdictTicket(a, s)),
   'pr-conflict': (a, s) => { const v = confirmedStatus(readPrStatus(a.pr, { finished: true }), s.t?.pr_status); return v?.state === 'OPEN' && prInConflict(v) ? { base: v.base ?? DEFAULT_BRANCH } : null; },
   done: (a, s) => (PR_TICK.delete(Number(a.pr)), recordDone(CTX, s.t, { log: s.log.path, h: s.log.h, pr: a.pr, summary: a.summary, line: a.line, sets: a.sets })),
@@ -2899,6 +2898,7 @@ const ADVANCE_HANDLERS = {
   'early-answer': (a) => replayEarlyAnswer(a.key),
   decisions: (a, s) => logDecisions(s.t, s.log.path, a.pr),
   'refuse-lease': (a, s) => refuseUnnamedLease(s.t, a.question),
+  'send-back': (a, s) => sentBack(CTX, s.t, a),
   handoff: (a, s) => { handedOff(CTX, s.t, a.said, { log: s.log.path, h: s.log.h, imgs: a.imgs, stopped: a.stopped }); },
   lifted: (a, s) => lifted(a.limit, loginOf(loginDirOf(s.t))),
   'exit-code': (a, s) => exitCodeOf(CTX, a.key, s.t.session_id),
@@ -2964,7 +2964,7 @@ for (const t of rows.filter((r) => r.state === 'running')) {
       log = advanceLog(t);
       return { t, log, registry: REGISTRY, now: Date.now(), woken: WOKEN, stateDir: STATE, resume: RESUME, bootMs, budget: WORKER_BUDGET,
         upload: { allowed: uploadPerm === 'yes' || !!process.env.DESK_UPLOAD_APPROVED, ...UPLOAD_GRANT },
-        read: { branch: READ_BRANCH, checkout: READ_CHECKOUT }, logins: conflictHandle, lockAware: leverFor('liveness-lock-aware', t),
+        read: { branch: READ_BRANCH, checkout: READ_CHECKOUT }, logins: conflictHandle, lockAware: leverFor('liveness-lock-aware', t), task: !!process.env.AUTOPILOT_TASK,
         // claim() above refused this pass unless it took the pass lock, so no other pass is mid-spawn.
         locked: true };
     },
@@ -3334,8 +3334,8 @@ function ownMergedPr(t) {
 }
 // The branch and author of PR n, as notOwnPr reads them. Throws where GitHub cannot be read.
 function prOwner(n) {
-  const v = JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'headRefName,author']));
-  return { pr: n, branch: v?.headRefName ?? null, author: v?.author?.login ?? null };
+  const v = JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'headRefName,author,state']));
+  return { pr: n, branch: v?.headRefName ?? null, author: v?.author?.login ?? null, state: v?.state ?? null };
 }
 // A queued ticket shipped outside its worker: a session may merge a PR for the same key from a branch
 // of its own, or move the ticket to Done. Before a spawn, resume or handoff: { pr, branch } for the
@@ -7875,7 +7875,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const kind = t.fix && !t.fix.finished ? 'fix' : resumed.stage ? 'resumed' : startsFresh(t) ? 'fresh' : 'restarted';
   // A round resumed at Stage 7 is a Stage 7 start, as a handoff's is (pass/start-local.mjs spawnHandoff).
   const text = resumed.stage === '7' && kind !== 'fix' ? textModel(t, base) : null;
-  if (text) Object.assign(baseEnv, text.env);
+  if (text) Object.assign(baseEnv, text.env, { AUTOPILOT_TEXT_STEP: '1' });
   const rowModel = text?.base ?? base;
   const launch = launchAttempt(STATE, t, { kind, configured: rowModel, drawn: baseEnv.AUTOPILOT_MODEL, on: !DRY });
   // Codex builds only a fresh start: a round resumed at a later stage commits and pushes, which a Codex
