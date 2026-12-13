@@ -50,6 +50,8 @@ import { loginOf } from './claude-logins.mjs';
 import { TAKE_CATEGORIES, decisionEntry, appendDecisions } from './decisions.mjs';
 import { recommendedAnswer } from './recoveries.mjs';
 import { appendRows, costText } from './session-cost.mjs';
+import { DECIDER_STATE } from './prompt-openings.mjs';
+import { lastResult } from './worker-cost.mjs';
 
 export const DECIDER_TIMEOUT_MS = 15 * 60 * 1000;
 export const DECIDER_EFFORT = 'low';
@@ -716,7 +718,7 @@ export function deciderPrompt({ slug, report, items, rules, bin, state = null, w
     'What you may do, and nothing else:',
     `- requeue a ticket whose worker parked asking for more agent work, on lane A, B, D or E:\`node ${join(bin, 'queue.mjs')} requeue <TICKET>\``,
     ...onMove,
-    `- read: \`node ${join(bin, 'queue.mjs')} render\`, \`desk-jira get <KEY>\`, \`gh pr view <n> --json state,isDraft,headRefOid\`, and files in the batch state directory${state ? ` (${state})` : ''} with the Read, Grep and Glob tools only. Run each allowed command on its own: no \`cd\`, pipe or \`;\`, which are refused`,
+    `- read: \`node ${join(bin, 'queue.mjs')} render\`, \`desk-jira get <KEY>\`, \`gh pr view <n> --json state,isDraft,headRefOid\`, and ${DECIDER_STATE}${state ? ` (${state})` : ''} with the Read, Grep and Glob tools only. Run each allowed command on its own: no \`cd\`, pipe or \`;\`, which are refused`,
     `- never requeue a lane C ticket or a park that starts \`lane C\` or \`lane D\` (parked at triage on its lane), never requeue or record a clears-when for a park that starts \`${LEFT_PREFIX}\` (left in a finished feature batch), never answer a ${takes ? 'product, design or copy question other than by taking its recommended option as below' : 'product, design or copy question'}, and never act on anything that needs a config §3 row that is not \`yes\`: hand those on`,
     `- for a parked ticket you hand on that waits on something a script can read, record it so a later pass settles it with no session: \`node ${join(bin, 'queue.mjs')} clears-when <TICKET> "<${CLEARS_WHEN_FORMS}>"\``,
     ...onRestate,
@@ -745,13 +747,21 @@ export function deciderPrompt({ slug, report, items, rules, bin, state = null, w
   ].join('\n');
 }
 
+// A decider session's id, which names its files: the time it started, with nothing a file name cannot hold.
+const runId = (now) => now.toISOString().replace(/[:.]/g, '-');
+// When the decider session `id` started, in ms, or NaN for a name that is no such id.
+export function runTime(id) {
+  const m = /^(\d{4}-\d\d-\d\dT\d\d)-(\d\d)-(\d\d)-(\d{3})Z$/.exec(id);
+  return m ? Date.parse(`${m[1]}:${m[2]}:${m[3]}.${m[4]}Z`) : NaN;
+}
+
 // Starts the session detached, on the login new work starts on (call-login.mjs), its JSON result written to
 // <state>/decider/<id>.json. Returns the record the supervisor keeps until the session ends, or
 // { wait }, starting nothing, when the subscription is at its limit, no login here is signed in to it,
 // or the pass's last health check found the API refusing its login (health.mjs refusedLogin), which
 // that check's own item names to the person.
 export function startDecider({ state, slug, bin, report, items, rules, webRead = false, targets = [], judgement = null, cwd, env = process.env, claude = 'claude', now = new Date() }) {
-  const run = startHeadless({ state, kind: 'decider', id: now.toISOString().replace(/[:.]/g, '-'), effort: DECIDER_EFFORT, addDirs: [state], cwd, env, claude, now,
+  const run = startHeadless({ state, kind: 'decider', id: runId(now), effort: DECIDER_EFFORT, addDirs: [state], cwd, env, claude, now,
     settings: deciderSettings({ bin, state, judgement }), prompt: deciderPrompt({ slug, report, items, rules, bin, state, webRead, targets, judgement }) });
   return run.wait ? run : { ...run, items, targets };
 }
@@ -793,8 +803,7 @@ export function headlessCall({ state, kind, id, settings, prompt, addDirs, effor
 // The payload on the last `mark` line of a headless session's `--output-format json` text:
 // {cost, payload}, or {cost, error} when there is no result line, no mark line or no JSON after it.
 export function markedResult(text, mark) {
-  let d = null;
-  for (const line of String(text ?? '').split('\n').reverse()) { try { const x = JSON.parse(line); if (x?.type === 'result') { d = x; break; } } catch { /* not JSON */ } }
+  const d = lastResult(text);
   if (!d) return { cost: null, error: `no result (${cutText(String(text ?? '').trim().split('\n').at(-1), 120) || 'empty output'})` };
   const cost = Number(d.total_cost_usd) || 0;
   const line = String(d.result ?? '').split('\n').reverse().find((l) => l.trimStart().startsWith(mark));

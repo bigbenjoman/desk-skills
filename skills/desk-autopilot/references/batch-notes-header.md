@@ -49,6 +49,7 @@ without starting, `desk-wait.mjs` stops it and prints the holder: commit your wo
 as "not run locally: test lock busy (<holder>); CI's required tests cover it", log an engineering
 decision naming the suite and the holder, and carry on. Wait on a backgrounded run with that one
 call, never a `ps`, `tail` or `TaskStop` loop. The Stage 4 worker contract says how. A run that started is yours to finish.
+The one exception: where `with-lock.sh` itself exits 76, end parked on the lock exactly as it prints.
 
 **Use `with-lock.sh`, not bare `flock`.** Bare `flock <file> -c '<cmd>'` is refused: the permission
 matcher will not auto-approve a wrapper whose inner command it cannot statically verify, so the

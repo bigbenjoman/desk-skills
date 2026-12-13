@@ -1,7 +1,7 @@
 // suite: pass phase: crashed uploads (the decision, and the runner every phase goes through)
 // layer: L1
 import { runPhase } from '../desk/bin/pass/run-phase.mjs';
-import { crashedUploadBodies, decideCrashedUploads } from '../desk/bin/pass/crashed-uploads.mjs';
+import { crashedUploadBodies, decideCrashedUploads, withCrashedBodies } from '../desk/bin/pass/crashed-uploads.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -37,6 +37,11 @@ t('DS-674 AC3 once its retry_after has passed, the throttled upload is tried aga
   j(decideCrashedUploads(snap([ticket('A', { result: { pr: 1 }, upload_crash: crash(1, { tries: 2, throttled: '2026-11-17T11:00:00.000Z' }) })], { bodies: { 1: { body: CELL } } })).map((a) => a.type)), '["upload"]');
 
 // What the PR and its body decide.
+{
+  const { bodies, ...s } = snap([ticket('A', { result: { pr: 1 }, upload_crash: crash(1) }), ticket('B', { result: { pr: 2 } })]);
+  t('the snapshot is given each body the decision needs, read once, and no other',
+    j(withCrashedBodies(s, (pr) => ({ body: `body of ${pr}` })).bodies), '{"1":{"body":"body of 1"}}');
+}
 {
   const s = snap([ticket('A', { result: { pr: 5 }, upload_crash: crash(4) })]);
   t('a PR the ticket has moved off drops the record, without reading its body', j([decideCrashedUploads(s), crashedUploadBodies(s)]), j([[{ type: 'set', key: 'A', fields: ['upload_crash=null'] }], []]));
