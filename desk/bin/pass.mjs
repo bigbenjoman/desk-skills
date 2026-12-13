@@ -4898,7 +4898,7 @@ const linkLines = [];
 // re-run for a timeout, with when: one that times out on the base again within a day is not re-run again.
 // The driver's record is checked against the base's latest completed runs of its checks, read now
 // (base-red.mjs readBaseNow, redNow): a gate gone green since the driver's last loop clears it in this
-// pass. BASE_GREEN_NOW says the read found it not red, so the batch's record is cleared too.
+// pass. BASE_GREEN_NOW says it read green or no_ci (an unknown keeps the red), so the batch's record goes too.
 const BASE_RED_KEPT = liveBaseRed(STATE, { branch: DEFAULT_BRANCH });
 const BASE_NOW = BASE_RED_KEPT ? (() => {
   const cache = openCache(join(STATE, 'merge-driver', 'base-runs.json'));
