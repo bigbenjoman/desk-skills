@@ -12,6 +12,7 @@ import { addRequestTokens, isSubagentFile, keepRequest, sessionOfFile, transcrip
 import { projectsDirs } from './claude-logins.mjs';
 import { codexLogins, logText, rolloutLogs } from './codex-usage.mjs';
 import { configuredRepos, repoDirs, subscriptionsPath } from './desk-env.mjs';
+import { jsonEvents } from './jsonl-rows.mjs';
 import { isDir, readSubscriptions } from './logins.mjs';
 import { TOKEN_KINDS, codexPrices } from './worker-cost.mjs';
 
@@ -33,8 +34,6 @@ export function monthWindow(now) {
   return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, from: Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1), to: Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1) };
 }
 
-const lines = (text) => String(text).split('\n').flatMap((l) => { if (!l.trim()) return []; try { const d = JSON.parse(l); return d && typeof d === 'object' ? [d] : []; } catch { return []; } });
-
 // Each Claude request in the window across `dirs` ([{ dir: <login folder>, projects }]), counted once by
 // request id, keeping its largest output: -> [{ login, cwd, r, session, caller }]. `caller` is
 // cache-report.mjs callerOf's, read from a session's own transcript (`worktrees` the folders workers
@@ -46,7 +45,7 @@ export function claudeRequests(dirs, { from, to }, worktrees = []) {
       try { if (statSync(file).mtimeMs < from) continue; } catch { continue; }
       let text;
       try { text = readFileSync(file, 'utf8'); } catch { continue; }
-      const all = lines(text);
+      const all = jsonEvents(text);
       const fileCwd = all.find((d) => d.cwd)?.cwd ?? '';
       const session = sessionOfFile(file);
       const caller = isSubagentFile(file) ? null : transcriptCaller(all, worktrees);
@@ -84,7 +83,7 @@ export function codexTurns(text, { from, to }) {
   let id = null, cwd = '', model = null, prev = null;
   const turns = [];
   const n = (v) => Number(v) || 0;
-  for (const e of lines(text)) {
+  for (const e of jsonEvents(text)) {
     const p = e.payload;
     if (e.type === 'session_meta' && typeof p?.id === 'string') id ??= p.id;
     if (e.type === 'session_meta' && typeof p?.cwd === 'string') cwd = p.cwd;
