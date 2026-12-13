@@ -134,6 +134,7 @@ t('a queue and a ledger that agree leave the score standing', against(EVENTS, in
 t('a merge the queue holds and an unbroken ledger does not is incomplete, never a score without it', against(unsaid('e8'), inQueue({ 'T-1': T1 })), lacks('merge', 'T-1'));
 t('so is an admission', against(unsaid('e3', 'e6'), inQueue({ 'T-1': T1, 'T-2': { added_at: '2026-11-02T09:00:00.000Z' } })), lacks('admission', 'T-2'));
 t('and the second or the first admission of a ticket the ledger has admitted once', [['e12', {}], ['e4', { first_added_at: '2026-11-02T10:00:00.000Z' }]].map(([id, row]) => against(unsaid(id), inQueue({ 'T-4': { added_at: '2026-11-06T10:00:00.000Z', ...row } }))), [lacks('admission', 'T-4'), lacks('admission', 'T-4')]);
+t('and the middle one of three, which only the row\'s earlier admissions keep', against(unsaid('e12'), inQueue({ 'T-4': { added_at: '2026-11-10T10:00:00.000Z', first_added_at: '2026-11-02T10:00:00.000Z', earlier_added_at: ['2026-11-06T10:00:00.000Z'] } })), lacks('admission', 'T-4'));
 t('a first merge is missed though a later one was recorded', against(unsaid('e10'), inQueue({ 'T-4': mergedAs(14, '2026-11-06T11:00:00.000Z', { merged_at: '2026-11-05T10:00:00.000Z' }) })), lacks('merge', 'T-4'));
 put(join(T, 'arch', 'queue.archive.json'), j({ tickets: { 'T-1': T1 } }));
 t('an archived row is read, beside the live one of a ticket admitted again too', [{}, { 'T-1': { added_at: '2026-12-01T00:00:00.000Z' } }].map((live) => against(unsaid('e8'), [{ name: null, q: attachArchive({ tickets: live }, join(T, 'arch', 'queue.json')) }])), [lacks('merge', 'T-1'), lacks('merge', 'T-1')]);
@@ -195,7 +196,7 @@ const wrote = (writes, ...lost) => [...EVENTS.filter((e) => !lost.includes(e.id)
   const driver = { by: 'merge-driver' };
   const both = (gh, ...rows) => [DONE, NO_PR].map((row) => noted(gh, row, ...rows));
   const AT12 = { 12: { at: FIRST } };
-  // The record the score's earlier command made: the time typed, naming PR 12 and its base.
+  // A later record of the merge at the time typed, naming PR 12 and its base.
   const named = [LAST, { at: FIRST, base: 'main' }, 12];
   t('a merge recorded with no PR counts once GitHub shows its ticket\'s PR merged by then; none named, or GitHub unread, leaves no figure', [both(AT12), both({}, named)], [[3, 'unnamed'], ['unnamed', 'unnamed']]);
   t('the reason says which PR GitHub could not give, or that none of the ticket\'s matches it, and no command', [outcome({}, DONE, []).why, outcome({}, NO_PR, []).why],
@@ -205,12 +206,12 @@ const wrote = (writes, ...lost) => [...EVENTS.filter((e) => !lost.includes(e.id)
   t('another PR\'s merge counts beside it, which matches no merge made before it', both({ ...AT12, 15: { at: LATER } }, [LATER, driver, 15]), [4, 'unnamed']);
   t('two merges with no PR need two PRs merged by then', [noted(AT12, DONE, [LAST, {}, null], named), noted({ ...AT12, 15: { at: LATER } }, DONE, [LAST, {}, null], [LAST, driver, 15], named)], ['unnamed', 4]);
   t('one GitHub shows merged after the horizon is not the week\'s', both({ ...AT12, 15: { at: PAST } }, named, [PAST, driver, 15]), [3, 3]);
-  // Round 8's first finding: PR 12 merged on day 13 of T-2's horizon, its merge typed on day 15 with no PR, then
-  // named at that time as the score's earlier command said. GitHub's time stands, not the one typed.
+  // PR 12 merged on day 13 of T-2's horizon, its merge typed on day 15 with no PR, then named at that time.
+  // GitHub's time stands, not the one typed.
   const DAY13 = '2026-11-14T09:00:00.000Z', DAY15 = '2026-11-16T12:00:00.000Z';
   const typedLate = (gh) => merges(outcome(gh, DONE, [[DAY15, { base: 'main' }, 12]], { first: DAY15 }));
   t('a merge typed late counts at GitHub\'s merge time, in the horizon or out of it', [typedLate({ 12: { at: DAY13 } }), typedLate({ 12: { at: DAY15 } }), typedLate({})], [3, 2, 'unnamed']);
-  // Round 8's third finding: requeued and done on PR 16, which a person merges, then requeued again onto PR 17,
+  // Requeued and done on PR 16, which a person merges, then requeued again onto PR 17,
   // whose status replaces 16's: 16 is only in merged_pr.
   const AT16 = '2026-11-05T08:00:00.000Z';
   const on16 = (state) => [LATER, { result: { pr: 16 }, merged_pr: [12], requeued_at: LATER, pr_status: { pr: 16, state, merged_at: state === 'MERGED' ? AT16 : null } }];
@@ -220,7 +221,7 @@ const wrote = (writes, ...lost) => [...EVENTS.filter((e) => !lost.includes(e.id)
   const draft16 = [LATER, { result: null, merged_pr: [12], requeued_at: LATER, draft_pr: 16 }];
   t('a later PR recorded only as a draft is read too', noted({ ...AT12, 16: { at: AT16 } }, DONE, draft16), 4);
   t('and is left out where GitHub shows it closed unmerged', noted({ ...AT12, 16: {} }, DONE, on16('CLOSED'), named), 3);
-  // Round 8's second finding: a later record with a PR replaced the one with none, and a pass archived the ticket.
+  // A later record with a PR replaced the one with none, and a pass archived the ticket.
   t('a ticket archived since is read from its archived row, with no command to refuse', outcome({ ...AT12, 15: { at: LATER } }, DONE, [[LATER, driver, 15]], { archived: true }).merges, 4);
   t('a ticket dropped since is read from the PRs its ledger events name', outcome(AT12, DONE, [], { dropped: true }).merges, 3);
   asked.length = 0;

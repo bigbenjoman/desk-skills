@@ -44,7 +44,7 @@ import { repoOfPr } from './pass/pr-status.mjs';
 import { FAILED_RUNS_MAX, failedRuns, ticketRows } from './phase0-report.mjs';
 import { ghPr } from './phase2-metrics.mjs';
 import { STANDING } from './queue-ledger.mjs';
-import { archivedOf, everyTicket, mergedPrs, recordedPr } from './queue-store.mjs';
+import { admissionsOf as rowAdmissions, archivedOf, everyTicket, mergedPrs, recordedPr } from './queue-store.mjs';
 import { keyOf, quotaSubscriptions, readBilling, readSnapshots, readingsOf } from './quota-snapshot.mjs';
 import { DATED_EARLIER, read as readLedger } from './ticket-ledger.mjs';
 import { readLines, readUsageLog } from './usage-ledger.mjs';
@@ -230,7 +230,7 @@ export function unlogged(events, batches) {
   // such time.
   const moves = movesIn(events);
   const joined = new Map();
-  for (const { key, t } of rows) for (const at of [t.first_added_at, t.added_at].map(ms)) if (at >= start && !moves.joined.has(joinedAs(key, at))) joined.set(key, (joined.get(key) ?? new Set()).add(at));
+  for (const { key, t } of rows) for (const at of rowAdmissions(t).map(ms)) if (at >= start && !moves.joined.has(joinedAs(key, at))) joined.set(key, (joined.get(key) ?? new Set()).add(at));
   const logged = new Map();
   for (const a of admissionsOf(events)) logged.set(a.key, [...(logged.get(a.key) ?? []), a.at]);
   const admissions = [...moves.unadmitted, ...[...joined].flatMap(([key, set]) => {
