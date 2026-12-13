@@ -50,7 +50,7 @@ const E = await import('../desk/bin/desk-env.mjs');
 const NM = await import('../desk/bin/needs-you-mirror.mjs');
 const { checksView } = await import('../desk/bin/pass/pr-read.mjs');
 const { checkCond } = await import('../desk/bin/clears-when.mjs');
-const { mirrorChecksDone, mirrorStep } = await import('../desk/bin/pr-watch.mjs');
+const { mirrorChecksDone, mirrorStep, main: watchMain } = await import('../desk/bin/pr-watch.mjs');
 
 const REPO = 'acme/widgets', SLUG = 'acme__widgets';
 const iso = (ms) => new Date(ms).toISOString();
@@ -93,6 +93,13 @@ function watch(args, { root, machine = MACHINE_ON, maxMs = 15000, interval = '0.
   return { p, done, running: () => p.exitCode === null && !p.killed, out: () => out.trim(), err: () => err.trim() };
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Waits until `ok()` holds, polling every 50 ms, for at most `ms`: a slow child start is waited out, never
+// read as a failure. -> whether it held.
+async function until(ok, ms = 10000) {
+  for (const end = Date.now() + ms; !ok(); await sleep(50)) if (Date.now() > end) return false;
+  return true;
+}
+const degradedLines = (w) => w.err().split('\n').filter((l) => l.includes('mirror-degraded')).length;
 
 // ---- pr-watch on the mirror ------------------------------------------------------------------------
 {
@@ -110,10 +117,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 }
 {
   // The daemon's own order: the sequence number moves, then the PRs are written a little later.
+  // In process: main reads the sequence number before its first await, so the bump below always comes
+  // after the watch's first read, however slowly a child would have started.
   const root = mirror('watch-daemon-order');
   store(root, [prValue(13, { contexts: [cx('test', 'IN_PROGRESS')], rollup: 'PENDING' })]);
-  const w = watch(['checks', '13'], { root });
-  await sleep(1200);
+  const printed = [], print = console.log;
+  console.log = (l) => printed.push(l);
+  const running = watchMain(['checks', '13', '--repo', REPO, '--interval', '0.2'], { root, log: () => {} });
   const at = Date.now();
   S.bumpSeq(SLUG, root);
   await sleep(300);
@@ -121,8 +131,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const v = prValue(13, { contexts: [cx('test', 'COMPLETED', 'SUCCESS')] });
   prs[13] = { value: v, fetched_at: iso(Date.now()), source: 'snapshot', fingerprint: S.fingerprint(v) };
   S.writePrs(SLUG, { at: iso(Date.now()), prs }, root);
-  const r = await w.done;
-  t('AC2 woken before the copy is written: still reports within 5 seconds', [r.code, r.out, r.at - at < 5000], [0, 'PR #13 checks done on 1111111: none failed (1 checks)', true]);
+  const code = await Promise.race([running, sleep(15000).then(() => 'timed out')]);
+  console.log = print;
+  t('AC2 woken before the copy is written: still reports within 5 seconds', [code, printed, Date.now() - at < 5000], [0, ['PR #13 checks done on 1111111: none failed (1 checks)'], true]);
 }
 {
   // A repo the mirror does not keep: no copy can come, so the watch polls, marked degraded, and never spins.
@@ -132,10 +143,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   writeFileSync(join(T, 'pr-52.json'), JSON.stringify({ number: 52, state: 'OPEN', headRefOid: SHA, mergedAt: null, statusCheckRollup: [] }));
   resetGh();
   const w = watch(['merged', '52'], { root });
-  await sleep(900);
+  const polled = await until(() => ghCalls().length >= 1 && degradedLines(w) >= 1);
+  await sleep(600);
   const polls = ghCalls();
-  t('a repo the mirror does not keep: polls GitHub marked degraded, a few reads, not a spin', [w.running(), polls.length >= 1 && polls.length <= 8, polls.every((l) => l.startsWith('degraded pr view 52'))], [true, true, true]);
-  t('and says why once', [w.err().split('\n').filter((l) => l.includes('mirror-degraded')).length, /does not keep acme__widgets/.test(w.err())], [1, true]);
+  t('a repo the mirror does not keep: polls GitHub marked degraded, a few reads, not a spin', [polled, w.running(), polls.length <= 8, polls.every((l) => l.startsWith('degraded pr view 52'))], [true, true, true, true]);
+  t('and says why once', [degradedLines(w), /does not keep acme__widgets/.test(w.err())], [1, true]);
   writeFileSync(join(T, 'pr-52.json'), JSON.stringify({ number: 52, state: 'MERGED', headRefOid: SHA, mergedAt: '2026-12-01T11:00:00Z', statusCheckRollup: [] }));
   const r = await w.done;
   t('the polled PR merging ends it', [r.code, r.out], [0, 'PR #52 merged at 2026-12-01T11:00:00Z']);
@@ -148,9 +160,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   writeFileSync(join(T, 'pr-53.json'), JSON.stringify({ number: 53, state: 'OPEN', headRefOid: SHA, mergedAt: null, statusCheckRollup: [] }));
   resetGh();
   const w = watch(['merged', '53'], { root });
-  await sleep(900);
+  const polled = await until(() => ghCalls().length >= 1 && degradedLines(w) >= 1);
   const polls = ghCalls();
-  t('a mirror request that cannot be written: polls GitHub marked degraded, still running', [w.running(), polls.length >= 1, polls.every((l) => l.startsWith('degraded pr view 53')), w.err().split('\n').filter((l) => l.includes('mirror-degraded')).length], [true, true, true, 1]);
+  t('a mirror request that cannot be written: polls GitHub marked degraded, still running', [polled, w.running(), polls.every((l) => l.startsWith('degraded pr view 53')), degradedLines(w)], [true, true, true, 1]);
   writeFileSync(join(T, 'pr-53.json'), JSON.stringify({ number: 53, state: 'MERGED', headRefOid: SHA, mergedAt: '2026-12-01T12:00:00Z', statusCheckRollup: [] }));
   const r = await w.done;
   t('and the polled PR merging ends it', [r.code, r.out], [0, 'PR #53 merged at 2026-12-01T12:00:00Z']);
@@ -190,10 +202,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   store(root, [prValue(40, { contexts: [cx('test', 'IN_PROGRESS')], rollup: 'PENDING' })], { ago: 5 * 60000 });
   resetGh();
   const w = watch(['checks', '40'], { root });
-  await sleep(1200);
-  const asked = readdirSync(join(root, 'requests')).filter((f) => f.startsWith(`${SLUG}@40`));
-  t('an old copy: a fresh one is asked of the mirror, no GitHub call', [w.running(), asked.length, ghCalls().length], [true, 1, 0]);
-  store(root, [prValue(40, { contexts: [cx('test', 'COMPLETED', 'SUCCESS')] })]);
+  const asked = () => (existsSync(join(root, 'requests')) ? readdirSync(join(root, 'requests')).filter((f) => f.startsWith(`${SLUG}@40`)) : []);
+  await until(() => asked().length >= 1);
+  t('an old copy: a fresh one is asked of the mirror, no GitHub call', [w.running(), asked().length, ghCalls().length], [true, 1, 0]);
+  store(root, [prValue(40, { contexts: [cx('test', 'COMPLETED', 'SUCCESS')] })], { ago: 0 }); // fetched after the request
   const r = await w.done;
   t('the fresh copy decides it', [r.code, r.out], [0, 'PR #40 checks done on 1111111: none failed (1 checks)']);
 }
@@ -210,10 +222,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   writeFileSync(join(T, 'pr-50.json'), JSON.stringify({ number: 50, state: 'OPEN', headRefOid: SHA, mergedAt: null, statusCheckRollup: [] }));
   resetGh();
   const w = watch(['merged', '50'], { root });
-  await sleep(900);
+  const polled = await until(() => ghCalls().length >= 2 && degradedLines(w) >= 1);
   const polls = ghCalls();
-  t('AC7 a heartbeat 11 minutes old: polls GitHub, each read marked degraded', [w.running(), polls.length >= 2, polls.every((l) => l.startsWith('degraded pr view 50'))], [true, true, true]);
-  t('AC7 logs mirror-degraded once', [w.err().split('\n').filter((l) => l.includes('mirror-degraded')).length, /heartbeat/.test(w.err())], [1, true]);
+  t('AC7 a heartbeat 11 minutes old: polls GitHub, each read marked degraded', [polled, w.running(), polls.every((l) => l.startsWith('degraded pr view 50'))], [true, true, true]);
+  t('AC7 logs mirror-degraded once', [degradedLines(w), /heartbeat/.test(w.err())], [1, true]);
   writeFileSync(join(T, 'pr-50.json'), JSON.stringify({ number: 50, state: 'MERGED', headRefOid: SHA, mergedAt: '2026-12-01T10:00:00Z', statusCheckRollup: [] }));
   const r = await w.done;
   t('AC7 the polled PR merging ends it as today', [r.code, r.out], [0, 'PR #50 merged at 2026-12-01T10:00:00Z']);
@@ -225,7 +237,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   writeFileSync(join(T, 'pr-51.json'), JSON.stringify({ number: 51, state: 'OPEN', headRefOid: SHA, mergedAt: null, statusCheckRollup: [] }));
   resetGh();
   const w = watch(['merged', '51'], { root, machine: MACHINE_OFF });
-  await sleep(700);
+  await until(() => ghCalls().length >= 2);
   writeFileSync(join(T, 'pr-51.json'), JSON.stringify({ number: 51, state: 'CLOSED', headRefOid: SHA, mergedAt: null, statusCheckRollup: [] }));
   const r = await w.done;
   t('AC8 mirror reads off: polls GitHub unmarked, as today', [r.code, r.out, ghCalls().length >= 2, ghCalls().every((l) => l.startsWith('- pr view 51')), r.err], [0, 'PR #51 closed without merging', true, true, '']);

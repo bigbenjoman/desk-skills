@@ -2361,11 +2361,9 @@ function againstRegister(t, question, log, cond) {
 function clearsWhenOf(t, log, question) {
   const raw = afterLastPark(log, 'AUTOPILOT_PARK_CLEARS_WHEN');
   let parsed = parseClearsWhen(raw, { here: GH_REPO });
-  const prView = new Map();
-  // From the mirror with mirror reads on (pr-read.mjs checksView); unread this pass throws, as a failed live read.
+  // The pass's one read of a PR's checks (clearsRead.checks); unread this pass throws, as a failed live read.
   const headOf = (n) => {
-    if (!prView.has(n)) prView.set(n, PRR.checksView(n, { repo: GH_REPO, run: (o) => readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'headRefOid,statusCheckRollup'], o) }));
-    const v = prView.get(n);
+    const v = clearsRead.checks(n);
     if (v.unread) throw new Error(`gh pr view ${n}: unread this pass: ${v.unread}`);
     return v;
   };

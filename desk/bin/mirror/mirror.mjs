@@ -254,19 +254,27 @@ function gh(ctx, args) {
   return answerOf(ctx.run(args, envOf(ctx.as)));
 }
 
-// The rest of one PR's review threads, after `cursor`: their GraphQL nodes. -> { nodes, complete, calls, cost }
-function moreThreads(owner, name, number, cursor, ctx) {
+// The rest of one of a PR's connections, after `cursor`, a page per request held to the graphql bucket:
+// its GraphQL nodes. `query` is the page's query, `connOf(data)` the connection in its answer, `what` the
+// connection's name for the log, and `stop(data)`, where given, a reason a page that answered still
+// leaves the rest unread. -> { nodes, complete, calls, cost }
+function restOf(owner, name, number, cursor, ctx, { query, connOf, what, stop = () => null }) {
   const nodes = [];
   let calls = 0, cost = 0;
   for (let after = cursor; after;) {
     if (!bucketOpen(ctx, 'graphql')) return { nodes, complete: false, calls, cost };
-    const a = gh(ctx, ['api', 'graphql', '-i', '-f', `query=${threadsQuery(owner, name, number)}`, '-f', `after=${after}`]);
+    const a = gh(ctx, ['api', 'graphql', '-i', '-f', `query=${query}`, '-f', `after=${after}`]);
     calls++;
     noteRate(ctx, a, 'graphql');
     cost += a.json?.data?.rateLimit?.cost ?? 0;
-    const conn = a.json?.data?.repository?.pullRequest?.reviewThreads;
+    const conn = connOf(a.json?.data);
     if (a.status !== 200 || a.json?.errors?.length || !conn) {
-      ctx.log(`${owner}/${name}#${number}: the rest of its review threads could not be read: ${failure(a)}`);
+      ctx.log(`${owner}/${name}#${number}: the rest of its ${what} could not be read: ${failure(a)}`);
+      return { nodes, complete: false, calls, cost };
+    }
+    const why = stop(a.json.data);
+    if (why) {
+      ctx.log(`${owner}/${name}#${number}: ${why}`);
       return { nodes, complete: false, calls, cost };
     }
     nodes.push(...(conn.nodes ?? []));
@@ -275,33 +283,18 @@ function moreThreads(owner, name, number, cursor, ctx) {
   return { nodes, complete: true, calls, cost };
 }
 
+// The rest of one PR's review threads, after `cursor`. -> restOf's answer
+const moreThreads = (owner, name, number, cursor, ctx) => restOf(owner, name, number, cursor, ctx, {
+  query: threadsQuery(owner, name, number), what: 'review threads', connOf: (d) => d?.repository?.pullRequest?.reviewThreads,
+});
+
 // The rest of one PR's head check contexts, after `cursor`, for the head `oid` the first page was read
-// at: their GraphQL nodes. A head that moved since leaves them incomplete, for the next snapshot to read
-// whole. -> { nodes, complete, calls, cost }
-function moreContexts(owner, name, number, oid, cursor, ctx) {
-  const nodes = [];
-  let calls = 0, cost = 0;
-  for (let after = cursor; after;) {
-    if (!bucketOpen(ctx, 'graphql')) return { nodes, complete: false, calls, cost };
-    const a = gh(ctx, ['api', 'graphql', '-i', '-f', `query=${contextsQuery(owner, name, number)}`, '-f', `after=${after}`]);
-    calls++;
-    noteRate(ctx, a, 'graphql');
-    cost += a.json?.data?.rateLimit?.cost ?? 0;
-    const commit = a.json?.data?.repository?.pullRequest?.commits?.nodes?.[0]?.commit;
-    const conn = commit?.statusCheckRollup?.contexts;
-    if (a.status !== 200 || a.json?.errors?.length || !conn) {
-      ctx.log(`${owner}/${name}#${number}: the rest of its check contexts could not be read: ${failure(a)}`);
-      return { nodes, complete: false, calls, cost };
-    }
-    if (oid && commit.oid !== oid) {
-      ctx.log(`${owner}/${name}#${number}: its head moved while the rest of its check contexts were read, so they are read whole at the next snapshot`);
-      return { nodes, complete: false, calls, cost };
-    }
-    nodes.push(...(conn.nodes ?? []));
-    after = conn.pageInfo?.hasNextPage ? conn.pageInfo.endCursor : null;
-  }
-  return { nodes, complete: true, calls, cost };
-}
+// at. A head that moved since leaves them incomplete, for the next snapshot to read whole. -> restOf's answer
+const headOf = (d) => d?.repository?.pullRequest?.commits?.nodes?.[0]?.commit;
+const moreContexts = (owner, name, number, oid, cursor, ctx) => restOf(owner, name, number, cursor, ctx, {
+  query: contextsQuery(owner, name, number), what: 'check contexts', connOf: (d) => headOf(d)?.statusCheckRollup?.contexts,
+  stop: (d) => (oid && headOf(d).oid !== oid ? 'its head moved while the rest of its check contexts were read, so they are read whole at the next snapshot' : null),
+});
 
 // One snapshot of a repo's open PRs, `page` to a query, every request held to the graphql bucket. A page
 // GitHub fails with a 5xx or a timeout is asked again from the same cursor at half the size, down to
