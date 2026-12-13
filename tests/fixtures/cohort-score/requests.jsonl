@@ -1,0 +1,10 @@
+{"provider":"claude","session":"w-1","cwd":"/fixture/acme-worktrees/T-1","repo":"o__acme","caller":"worker","at":"2026-11-03T09:40:00.000Z","model":"claude-opus-5-5","usd":3,"write":0}
+{"provider":"claude","session":"i-1","cwd":"/fixture/acme","repo":"o__acme","caller":"interactive","at":"2026-11-03T11:40:00.000Z","model":"claude-opus-5-5","usd":1,"write":0}
+{"provider":"claude","session":"i-2","cwd":"/fixture/acme","repo":"o__acme","caller":"interactive","at":"2026-11-03T16:00:00.000Z","model":"claude-opus-5-5","usd":2.25,"write":0}
+{"provider":"claude","session":"w-2","cwd":"/fixture/acme-worktrees/T-2","repo":"o__acme","caller":"worker","at":"2026-11-03T09:20:00.000Z","model":"claude-opus-5-5","usd":3,"write":0}
+{"provider":"claude","session":"w-4","cwd":"/fixture/acme-worktrees/T-4","repo":"o__acme","caller":"worker","at":"2026-11-04T11:40:00.000Z","model":"claude-opus-5-5","usd":1,"write":0}
+{"provider":"claude","session":"w-5","cwd":"/fixture/acme-worktrees/T-5","repo":"o__acme","caller":"worker","at":"2026-11-05T11:40:00.000Z","model":"claude-opus-5-5","usd":0.5,"write":0}
+{"provider":"claude","session":"w-0","cwd":"/fixture/acme-worktrees/T-0","repo":"o__acme","caller":"worker","at":"2026-11-10T11:40:00.000Z","model":"claude-opus-5-5","usd":7,"write":0}
+{"provider":"claude","session":"w-3","cwd":"/fixture/acme-worktrees/T-3","repo":"o__acme","caller":"worker","at":"2026-11-16T11:40:00.000Z","model":"claude-opus-5-5","usd":2,"write":0}
+{"provider":"claude","session":"w-3b","cwd":"/fixture/acme-worktrees/T-3","repo":"o__acme","caller":"worker","at":"2026-11-17T11:40:00.000Z","model":"claude-opus-5-5","usd":5,"write":0}
+{"provider":"claude","session":"w-4b","cwd":"/fixture/acme-worktrees/T-4","repo":"o__acme","caller":"worker","at":"2026-11-19T11:40:00.000Z","model":"claude-opus-5-5","usd":1.5,"write":0}

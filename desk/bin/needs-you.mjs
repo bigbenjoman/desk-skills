@@ -242,6 +242,7 @@ import {
   sessionClaim,
   sessionPark,
   settlesByScript,
+  shippedElsewhere,
   shippedSet,
   spinePark,
   targetsText,
@@ -4102,9 +4103,8 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     const open = openPrOf(x.t, { how: 'done', read: (n) => readPr(n).v?.state, here: `https://github.com/${ghRepoOf(r)}`.toLowerCase() });
     if (open) return say(false, `${openPrRefusal(ticket, open)}, and it stays on your list.`);
     const at = mergedAt && !String(mergedAt).startsWith('0001-') ? new Date(mergedAt).toISOString() : new Date(now).toISOString();
-    const how = `you said done; PR #${pr} merged in ${repo}${mergedAt ? ` at ${utc(at)}` : ''}`;
-    const status = { pr, state: 'MERGED', merged_at: at, url: `https://github.com/${repo}/pull/${pr}` };
-    const m = queueCmd(r, [...shippedSet(x.t, how, pr, at), `pr_status=${JSON.stringify(status)}`]);
+    const how = `you said done; ${shippedElsewhere(pr, repo)}${mergedAt ? ` at ${utc(at)}` : ''}`;
+    const m = queueCmd(r, [...shippedSet(x.t, how, pr, at), `pr_status=${JSON.stringify({ pr, state: 'MERGED', merged_at: at, url: `https://github.com/${repo}/pull/${pr}` })}`]);
     if (!m.ok) return say(false, `recording it done was refused: ${m.out}`);
     // Recorded as needs-you's, on that PR: its head and base are the other repo's, so they are left out.
     const g = queueCmd(r, ['merged', ticket, at, '--pr', String(pr), '--by', 'needs-you']);
