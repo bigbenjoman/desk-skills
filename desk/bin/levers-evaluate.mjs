@@ -123,6 +123,17 @@ const START_BYTES = ['system_bytes', 'prompt_bytes'];
 const DESK_BYTES = ['system_bytes', 'prompt_bytes', 'agents_bytes', 'desk_read_bytes'];
 const deskStarts = startsWith(DESK_BYTES);
 export const deskBytes = bytesOver(DESK_BYTES);
+// What review cost a ticket: its `cost_by_stage` (withLedgerCost) under every run that can hold a desk-review
+// round, and the seats run in shadow beside them. `cost_by_stage` books a run under the stage it started at,
+// so these are the runs started at Stage 4b or later (a worker hands off before 4b), the fix tries (`task`)
+// that re-run review, and resumed runs; a shadow seat's dollars then count only beside a run that counts on
+// both arms. Null where the ticket's cost or a stage of them has no dollars known, or the row carries no stages.
+const REVIEW_STAGES = Object.freeze(['4b', '5', '6', '7', 'task', 'resume', 'shadow']);
+export function reviewCost(r) {
+  if (!Array.isArray(r.cost_by_stage) || !Number.isFinite(r.cost)) return null;
+  const mine = r.cost_by_stage.filter((s) => REVIEW_STAGES.includes(String(s.stage)));
+  return mine.some((s) => !Number.isFinite(s.usd)) ? null : mine.reduce((n, s) => n + s.usd, 0);
+}
 // Each trialled lever's mechanism metric as a rate: the sum of `num` over the sum of `den` per arm.
 // `merged`: dollars per ticket, read on merged tickets only, as the cost estimate is.
 export const MECHANISMS = Object.freeze({
@@ -142,7 +153,7 @@ export const MECHANISMS = Object.freeze({
   // `cost` on its rows is the ticket's Stage 7 dollars (stage7Row).
   'text-model': { num: (r) => r.cost, den: () => 1, merged: true },
   'start-text': { num: deskBytes, den: (r) => deskStarts(r).length },
-  'rereview-seats': { num: (r) => r.cost, den: () => 1, merged: true },
+  'rereview-seats': { num: reviewCost, den: () => 1, merged: true },
   'command-chaining': { num: (r) => r.cost, den: () => 1, merged: true },
 });
 
@@ -519,7 +530,7 @@ export function withOutcomes(rows, batches, now = Date.now()) {
     const unrecorded = {};
     let review = 0;
     // A round that ran seats in shadow (verdict.mjs findingsLine) adds what they confirmed and what of it
-    // the arm's seats missed; with no such round the row carries neither.
+    // the arm's seats missed, and counts in `shadow_rounds`; with no such round the row carries none of them.
     let shadow = null;
     // The codex seat's figures summed over the rounds that printed them (findings.mjs `codex`); null where
     // none did, so a ticket reviewed before they were printed is no figure, never a seat that found nothing.
@@ -535,7 +546,7 @@ export function withOutcomes(rows, batches, now = Date.now()) {
         lines.push(d);
         if (!d.carried) review += fin(d.p0) + fin(d.p1);
         if (!d.carried && Number.isInteger(d.shadow_confirmed) && Number.isInteger(d.shadow_missed)) {
-          shadow = { shadow_confirmed: (shadow?.shadow_confirmed ?? 0) + d.shadow_confirmed, shadow_missed: (shadow?.shadow_missed ?? 0) + d.shadow_missed };
+          shadow = { shadow_confirmed: (shadow?.shadow_confirmed ?? 0) + d.shadow_confirmed, shadow_missed: (shadow?.shadow_missed ?? 0) + d.shadow_missed, shadow_rounds: (shadow?.shadow_rounds ?? 0) + 1 };
         }
         if (!d.carried && d.codex && typeof d.codex === 'object') {
           seat ??= { runs: 0, p0_p1: 0, unique: 0, confirmed: 0 };
@@ -943,8 +954,11 @@ const NEEDS_OUTCOMES = 'the missing outcomes, or enough tickets that they cannot
 // `probability` is what the mechanism's benefit must clear: the rule's, or a valued lever's corrected
 // one. `time` is timeEstimate's: a lever is kept only if it is no slower, so with none it holds. A
 // pair trial (`pair`) is weighed on the rule's cost and time bounds and guardrails alone, each lever's mechanism having been proven when it was adopted alone.
+// A lever naming `shadow_rounds` in the registry passes `shadowRounds`, { have, need }: the rounds its arm
+// ran in shadow and how many an adopt needs. Short of them it holds, at the maximum sample too, when they
+// are all that stands in an adopt's way.
 //   -> { decision, to, reason_code, reason, next }
-function ruled({ state, n, minN, maxN, mechanism, cost, time = null, guardrails, recorded = true, frozen = false, changedAt = null, priorReverts = 0, now, holdbackWeeks, audits = null, auditP0 = false, pair = false, probability = DECISION_RULE.probability }) {
+function ruled({ state, n, minN, maxN, mechanism, cost, time = null, guardrails, recorded = true, frozen = false, changedAt = null, priorReverts = 0, now, holdbackWeeks, audits = null, auditP0 = false, pair = false, probability = DECISION_RULE.probability, shadowRounds = null }) {
   const R = { ...DECISION_RULE, probability };
   const smaller = Math.min(n.on, n.off);
   // A guardrail is read on every ticket whose outcome is in: a lever that stops tickets merging must
@@ -992,13 +1006,19 @@ function ruled({ state, n, minN, maxN, mechanism, cost, time = null, guardrails,
   const noAudit = !!audits && !(audits.recorded > 0);
   if (noAudit) unmet.push('no blind audit of its merged PRs is recorded in this repo yet');
   if (auditP0) unmet.push('a blind audit found a P0 in a merged PR drawn on for it, which reverted it');
+  const fewShadow = !!shadowRounds && !(shadowRounds.have >= shadowRounds.need);
+  if (fewShadow) unmet.push(`${shadowRounds.have} of the ${shadowRounds.need} review rounds its adopt needs have run its dropped seats in shadow`);
 
+  if (fewShadow && unmet.length === 1) {
+    const more = `${shadowRounds.need - shadowRounds.have} more review round(s) on its arm run in shadow`;
+    return hold('shadow_rounds_short', `every other adopt condition holds, but ${unmet[0]} (${sample})`, audits?.pending > 0 ? `${more}, and the ${audits.pending} due audit(s) to be recorded` : more);
+  }
   if (!unmet.length && audits?.pending > 0) {
     return hold('audits_pending', `every other adopt condition holds, but ${audits.pending} blind audit(s) due are not yet recorded`, `the ${audits.pending} due audit(s) to be recorded`);
   }
   if (!unmet.length) {
     const effect = pair ? 'the pair against the kept set' : `${mechanism.metric} ${pct(mechanism.est)} (90%: ${pct(mechanism.lo90)} to ${pct(mechanism.hi90)}) beat the ${pct(mechanism.min_benefit)} minimum`;
-    const why = `${effect}; cost ratio ${x2(cost.ratio)} (${x2(cost.lo90)} to ${x2(cost.hi90)}) under ${x2(R.cost_ratio_max)}; time per ticket ratio ${x2(time.ratio)} (${x2(time.lo90)} to ${x2(time.hi90)}) under ${x2(R.time_ratio_max)}; ${guardrails.length} guardrails within margin${audits ? `; ${audits.recorded} blind audit(s) recorded` : ''}; ${sample}`;
+    const why = `${effect}; cost ratio ${x2(cost.ratio)} (${x2(cost.lo90)} to ${x2(cost.hi90)}) under ${x2(R.cost_ratio_max)}; time per ticket ratio ${x2(time.ratio)} (${x2(time.lo90)} to ${x2(time.hi90)}) under ${x2(R.time_ratio_max)}; ${guardrails.length} guardrails within margin${audits ? `; ${audits.recorded} blind audit(s) recorded` : ''}${shadowRounds ? `; ${shadowRounds.have} review rounds run in shadow` : ''}; ${sample}`;
     if (cooling) return hold('change_cooldown', `every adopt condition holds, but it changed state less than ${R.cooldown_days} days ago`, `the ${R.cooldown_days}-day wait to pass`);
     return { decision: 'adopt', to: 'adopted', reason_code: 'adopt_all_conditions', reason: why, next: next(null) };
   }
@@ -1169,6 +1189,8 @@ export function evaluate({
         time: pl ? pl.time : timeEstimate(rs, { seed: `${sd}|time`, scope: 'repo' }),
         guardrails: guardrailEstimates(rd, { ...guardOpts, seed: sd }),
         n: { ...sampleOf(rs, rd), pooled_on: (pl?.n ?? sampleOf(rs, rd)).on, pooled_off: (pl?.n ?? sampleOf(rs, rd)).off, excluded: excludedCounts(p.rows) },
+        // The review rounds the arm ran in shadow, over every ticket of it whose outcome is in.
+        ...(reg.shadow_rounds ? { shadow_rounds: { have: rd.filter((x) => x.on).reduce((k, x) => k + fin(x.shadow_rounds), 0), need: reg.shadow_rounds } } : {}),
       });
       const incomplete = [...new Set(rated.flatMap((x) => x.outcome_missing ?? []))].sort();
       const lacking = missingOutcomes(rated, lever, reg);
@@ -1183,7 +1205,7 @@ export function evaluate({
       // A model lever's minimum per arm pools its tickets across every repo weighing it; its guardrails are
       // still read on this repo's tickets alone.
       const nFor = (w) => (reg.model && s.state !== 'adopted' && w.n.pooled_on != null ? { ...w.n, on: w.n.pooled_on, off: w.n.pooled_off } : w.n);
-      const decideOn = (w, probability) => decide({ state: s.state, n: nFor(w), minN, maxN: DECISION_RULE.max_per_arm, mechanism: w.mechanism, cost: w.cost, time: w.time, guardrails: w.guardrails, missing: w.missing, frozen, changedAt, priorReverts, now, holdbackWeeks: reg.ramp.holdback_weeks, audits, auditP0, probability });
+      const decideOn = (w, probability) => decide({ state: s.state, n: nFor(w), minN, maxN: DECISION_RULE.max_per_arm, mechanism: w.mechanism, cost: w.cost, time: w.time, guardrails: w.guardrails, missing: w.missing, frozen, changedAt, priorReverts, now, holdbackWeeks: reg.ramp.holdback_weeks, audits, auditP0, probability, shadowRounds: w.shadow_rounds ?? null });
       // A valued lever's values are weighed at once: each clears the rule's probability shared among them.
       // A trial drawn on only some of them weighs those alone.
       const others = isValued(reg) ? (s.state === 'adopted' ? reg.values : drawnValues(p)).filter((v) => v !== reg.baseline) : [];
@@ -1301,7 +1323,7 @@ export function evaluate({
         ...base, state: to ?? s.state, ...(to ? { from: s.state } : {}), arm_share_7d: share, n, cost_complete: costCompleteByArm(p.rows), ...(proof ? { arm_proof: proof } : {}), mechanism, cost, time, guardrails,
         decision: to ? d.decision : 'hold', reason_code: heldLate ? 'trip_held' : d.reason_code,
         reason: d.to && !to ? `${said}; not written, as ${heldLate ? 'a trip was held for your call' : 'the lever changed state'} while it was evaluated` : said, next: heldLate ? { earliest_change: null, needs: 'your call on the held trip (levers decide or levers undo)' } : d.next,
-        ...(lacking ? { missing_outcomes: lacking } : {}), ...(incomplete.length ? { missing: incomplete } : {}), ...(audits ? { audits } : {}),
+        ...(lacking ? { missing_outcomes: lacking } : {}), ...(incomplete.length ? { missing: incomplete } : {}), ...(audits ? { audits } : {}), ...(w.shadow_rounds ? { shadow_rounds: w.shadow_rounds } : {}),
         ...(reg.rows === ASKING ? { ask_report: askReport(used) } : {}),
         ...(lever === 'handoff-threshold' ? { handoff_report: handoffReport(merged(used).map((x) => ({ ...x, lever })), s.value ?? null, reg.baseline) } : {}),
         ...(lever === 'start-text' ? { start_text_report: startTextReport(used.map((x) => ({ ...x, lever })), s.value ?? null, reg.baseline) } : {}),
