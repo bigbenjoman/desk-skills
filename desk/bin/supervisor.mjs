@@ -65,7 +65,8 @@
 //     or a tracker Done step still owed (tracker_done due: only a pass sees the key's last PR merged),
 //     DESK_IDLE_RECHECK_MS (30 minutes) has passed since the batch went idle, so a pass sees what
 //     cleared a park, or landed a blocker, outside the queue; DESK_RUN_RECHECK_MS (2 minutes) while a
-//     park a pass settles waits on an Actions run, a PR's checks or a lock slot. The standing batch also ends its
+//     park a pass settles waits on an Actions run, a PR's checks or a lock slot; or a park's timer
+//     (timersOver) or a failed ticket's retry (the verdict's next_at) falls due. The standing batch also ends its
 //     idle when either free-slot row in config §3b changes, and, with "Propose candidates for a free
 //     slot" on, once CANDIDATES_EVERY_MS (30 minutes) has passed, so a pass lists the tracker's
 //     candidates and, with "Admit candidates" on too, admits one; with either row off, on the same
@@ -160,6 +161,7 @@ import {
   tickLine,
   writeTick,
 } from './pr-status-batch.mjs';
+import { checkCond } from './clears-when.mjs';
 import { readCloseouts } from './closeout.mjs';
 import { admits } from './dependabot.mjs';
 import { postMergeDue } from './post-merge.mjs';
@@ -405,6 +407,11 @@ function unchangedSig(q, outside, now = Date.now()) {
 function holdOver(t) {
   const day = dateHeld(t)?.until, cond = untilHeld(t)?.cond;
   return Boolean(day && day <= localDay()) || Boolean(cond && untilMet(cond, { runningOf: (slug) => liveRunning(slug) }));
+}
+// The park timers of `q` that had come by `now`, each as `<ticket> <time>`, so a timer moved is another one.
+function timersOver(q, now) {
+  const due = ({ park }) => park?.clears_when?.kind === 'after' && checkCond(park.clears_when, { now: () => now }).holds;
+  return Object.values(q.tickets ?? {}).filter((t) => t.state === 'parked' && due(t)).map((t) => `${t.key} ${t.park.clears_when.at}`);
 }
 // The PRs a pass of `q` acts on: its tickets' open ones and its unmerged epic or promotion PR.
 const passPrs = (q) => [...new Set([...openTicketPrs([q]), ...(q.promotion?.pr && !q.promotion.merged_at ? [Number(q.promotion.pr)] : [])])];
@@ -1180,7 +1187,9 @@ function batchInterval(intake) {
   const since = Date.now() - idleAt;
   const recheck = (unchanged && (since >= IDLE_RECHECK_MS || s.settled?.length > 0 || Date.now() >= (Date.parse(s.unchanged.next ?? '') || Infinity))) || ((all.some(waitingOnRun) || all.some(bareHold)) && since >= RUN_RECHECK_MS)
     || ((all.some((t) => (t.state === 'parked' && !isHeld(t)) || t.state === 'failed' || heldOutside(t)) || ticketlessHeld(q) || trackerDoneOwed(q)
-      || q.base_sync_stuck?.base) && since >= IDLE_RECHECK_MS);
+      || q.base_sync_stuck?.base) && since >= IDLE_RECHECK_MS)
+    // A failed ticket's retry falling due, or a park's timer the last pass began too early to act on.
+    || (idle && (Date.now() >= (Date.parse(s.idle_next ?? '') || Infinity) || timersOver(q, Date.now()).some((k) => !s.idle_over?.includes(k))));
   // And a post-merge scan falling due while a merged PR is still watched, or a follow step that waits a
   // set time after its merge falling due: only a pass runs either.
   // And a merge revert-first is still judging, on the run-recheck timer.
@@ -1621,11 +1630,14 @@ function runPass(state, q, s, log, stamp, intake = [], outside = null) {
     s.idle = fingerprint(qAfter);
     s.idle_at = startedAt;
     s.idle_slots = slotRows();
+    s.idle_next = v.next_at ?? null;
+    // From the queue before the pass: a timer set while it ran may have missed its checks.
+    s.idle_over = timersOver(q, passStart);
     const slotTimer = s.idle_slots?.startsWith('on/') ? `, or ${CANDIDATES_EVERY_MS / 60000} minutes pass with candidates for a free slot on (config §3b)` : '';
     // What rechecks on the shorter interval (the recheck in the idle tick).
     const after = Object.values(qAfter.tickets ?? {});
     const soon = [...(after.some(waitingOnRun) ? ["a park waits on an Actions run, a PR's checks or a lock slot"] : []), ...(after.some(bareHold) ? ['a hold has no blocker left, which a pass releases'] : [])];
-    out.push(`supervisor: batch ${qAfter.batch ?? '?'} is idle: ${ticketless.length ? `a merge driver only for ${ticketless.join(', ')}, which no ticket owns` : 'no merge driver'}, and no pass until a new batch starts, a ticket is added to this one, a park is answered, or ${IDLE_RECHECK_MS / 60000} minutes pass with anything parked, failed or held behind a blocker in no batch${ticketlessHeld(qAfter) ? ', or a PR no ticket owns still recorded' : ''}${trackerDoneOwed(qAfter) ? ', or a ticket still owed its move to Done' : ''}${soon.length ? ` (${RUN_RECHECK_MS / 60000} minutes while ${soon.join(', or ')})` : ''}${slotTimer}`);
+    out.push(`supervisor: batch ${qAfter.batch ?? '?'} is idle: ${ticketless.length ? `a merge driver only for ${ticketless.join(', ')}, which no ticket owns` : 'no merge driver'}, and no pass until a new batch starts, a ticket is added to this one, a park is answered, or ${IDLE_RECHECK_MS / 60000} minutes pass with anything parked, failed or held behind a blocker in no batch${ticketlessHeld(qAfter) ? ', or a PR no ticket owns still recorded' : ''}${trackerDoneOwed(qAfter) ? ', or a ticket still owed its move to Done' : ''}${soon.length ? ` (${RUN_RECHECK_MS / 60000} minutes while ${soon.join(', or ')})` : ''}${slotTimer}${s.idle_next || timersOver(qAfter, Infinity).length ? ", or a park's timer or a failed ticket's retry falls due" : ''}`);
   }
   writeState(state, s);
   log(out);
