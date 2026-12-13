@@ -137,7 +137,7 @@ export function hostParks(states) {
 // that PR's own merge time was not read and the ticket's first stands for it. `kept` are the PRs it kept
 // when it went round again (merged_pr): one that never merged is kept too (queue-store.mjs
 // keepPrs), so each is a merge only where something else shows it.
-function ticketPrs(t, repo) {
+export function ticketPrs(t, repo) {
   const here = repoOfPr(`https://github.com/${repo}/pull/`);
   const ours = (x) => !x.url || repoOfPr(x.url) === here;
   const own = (n) => n != null && ours(recordedPr(t, n));

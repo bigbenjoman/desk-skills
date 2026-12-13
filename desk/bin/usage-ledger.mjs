@@ -64,6 +64,7 @@ import {
 } from './harvest.mjs';
 import { withDirLock } from './dir-lock.mjs';
 import { jsonEvents } from './jsonl-rows.mjs';
+import { modelStep } from './launched-model.mjs';
 import { codexReviews } from './log-tool-calls.mjs';
 import { GO } from './logins.mjs';
 import { spawnRecords } from './phase0-report.mjs';
@@ -172,18 +173,17 @@ export const startKind = (stage) => (START_KINDS.includes(stage) ? stage : 'fres
 
 // Whether a start on a ticket drawn on lever arms ran on them, or why not, for ticket `t` (its queue
 // entry) and its start record `rec`: { arms, applied, why }. A ticket with no arms is { arms: null,
-// applied: null, why: null }. A start not on the drawn arm: an escalation step (its own model and
-// effort), a model fallback (the drawn model could not start), or a Stage 7 start on a ticket whose
-// worker-model lever drew a model, which ran on another: §3b Worker models' text model, where one is
-// set, runs a Stage 7 session whatever the lever drew (pass/start-local.mjs). A cloud session, the
-// fourth, gets no line here (the header).
+// applied: null, why: null }. A start not on the drawn arm: a model fallback (the drawn model could not
+// start), a Fable escalation (its own model and effort), or, on a ticket whose worker-model lever drew a
+// model, a Stage 7 start the text model ran (launched-model.mjs modelStep). A cloud session, the fourth,
+// gets no line here (the header).
 export function armOf(t, rec, { startStage = null } = {}) {
   const arms = t?.levers?.arms && typeof t.levers.arms === 'object' && Object.keys(t.levers.arms).length ? { ...t.levers.arms } : null;
   if (!arms) return { arms: null, applied: null, why: null };
-  const stage = String(rec?.stage ?? startStage ?? '');
   const drew = text(t.levers.values?.['worker-model']);
-  const textModel = /^7\b/.test(stage) && drew != null && drew !== MODEL_BASELINE && rec?.model !== drew;
-  const why = rec?.escalate ? 'escalation' : rec?.model_fallback ? 'model-fallback' : textModel ? 'stage7-text-model' : null;
+  const step = modelStep(rec, rec?.stage ?? startStage);
+  const onArm = step === 'stage7-text-model' && (drew == null || drew === MODEL_BASELINE);
+  const why = rec?.model_fallback ? 'model-fallback' : onArm ? null : step;
   return { arms, applied: why == null, why };
 }
 
@@ -419,7 +419,7 @@ export function holdsStart(l, s) {
 
 // A run's dollars, or null where they are not known. A Codex build reports none, and a line written before
 // runFacts read that as unknown holds 0.
-const runUsd = (l) => (Number.isFinite(l.usd) && !(l.runner === 'codex' && l.usd === 0) ? l.usd + (l.preflight_usd ?? 0) : null);
+export const runUsd = (l) => (Number.isFinite(l.usd) && !(l.runner === 'codex' && l.usd === 0) ? l.usd + (l.preflight_usd ?? 0) : null);
 
 // Each run's reading among ledger entries `entries`, by run: its latest line, whose place the use cache's
 // reading of it (tokens with no `usd` field) never takes.

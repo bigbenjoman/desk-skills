@@ -176,7 +176,7 @@ t('AC1: once a session ends its line is written, the others not again', `${usage
 const arms = { set: ['worker-model'], arms: { 'worker-model': 'on' }, values: { 'worker-model': 'sonnet' } };
 const b2 = batch({ 'DS-3': { key: 'DS-3', lane: 'A', state: 'done', levers: arms } });
 // s-2 is a Stage 7 session on §3b's text model; s-5 one with no text model set, so on the drawn model.
-const runs = [['s-1', '0', { model: 'sonnet' }], ['s-2', '7', { model: 'opus' }], ['s-3', 'task', { escalate: 'fable' }], ['s-4', '0', { model_fallback: 'sonnet', model_fallback_why: 'the CLI rejected it' }], ['s-5', '7', { model: 'sonnet' }]];
+const runs = [['s-1', '0', { model: 'sonnet' }], ['s-2', '7', { model: 'opus', text_step: true }], ['s-3', 'task', { escalate: 'fable' }], ['s-4', '0', { model_fallback: 'sonnet', model_fallback_why: 'the CLI rejected it' }], ['s-5', '7', { model: 'sonnet', text_step: false }]];
 runs.forEach(([s, stage, extra], i) => {
   const hh = String(8 + i).padStart(2, '0');
   // s-1 says done; s-2 parks; s-3 and s-4 end part way through a stage (a handoff, a kill).
@@ -190,6 +190,9 @@ t('AC3: a start on its drawn arm records it applied', j([by['s-1']?.arms, by['s-
 t('AC3: a Stage 7 start runs on the text model, not the arm', j([by['s-2']?.arm_applied, by['s-2']?.arm_why]), j([false, 'stage7-text-model']));
 t('AC3: a Stage 7 start with no text model set ran on the arm', j([by['s-5']?.arm_applied, by['s-5']?.arm_why]), j([true, null]));
 t('AC3: an escalation step runs on its own model, not the arm', j([by['s-3']?.arm_applied, by['s-3']?.arm_why]), j([false, 'escalation']));
+t('DS-1634 a rebuild or clean try starts on the ticket\'s own model, so it ran on the arm', j(['rebuild', 'clean'].map((escalate) => U.armOf({ levers: arms }, { stage: 'task', model: 'sonnet', escalate }).applied)), j([true, true]));
+t('DS-1634 a Stage 7 start on the text model is not the arm\'s, though both name sonnet; on a ticket worker-model drew nothing for, its arms stand',
+  j([arms, { arms: { 'text-model': 'sonnet' }, values: { 'worker-model': 'config' } }].map((levers) => U.armOf({ levers }, { stage: '7', model: 'sonnet', text_step: true }).why)), j(['stage7-text-model', null]));
 t('AC3: a model fallback ran the row\'s model, not the arm', j([by['s-4']?.arm_applied, by['s-4']?.arm_why]), j([false, 'model-fallback']));
 t('AC3: a ticket on no arm records none', j(U.armOf({ levers: { set: [] } }, null)), j({ arms: null, applied: null, why: null }));
 t('AC4: an escalation sets the escalated flag and names its step', j([by['s-3']?.escalated, by['s-3']?.escalation, by['s-1']?.escalated]), j([true, 'fable', false]));
@@ -341,17 +344,20 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   // scripts they call, none of which can be run here against a ledger: so every tracked file but the
   // tests, of any kind (skills, agents, hooks, bin/desk-jira, templates), is read for what could carry a
   // ledger figure. Only the pass, which writes the lines, the levers evaluation, whose rows stay in the
-  // repo's state folder and whose printed lines give shares of tickets and no cost, the Levers view,
-  // whose Trends page renders on this computer alone (test_levers_page.mjs checks only the local Levers
-  // writers render it), and the weekly cohort score, which prints to the terminal alone, import or run the
+  // repo's state folder and whose printed lines give shares of tickets and no cost, the Levers view, whose
+  // Trends page renders on this computer alone (test_levers_page.mjs checks only the local Levers writers
+  // render it), the weekly cohort score, which prints to the terminal alone, and the fix-try inventory, which
+  // prints to the terminal of whoever runs it and which nothing else here imports or runs, import or run the
   // usage ledger, and only the ticket ledger names its event; the writer's report lines carry no figure.
   const root = fileURLToPath(new URL('..', import.meta.url));
   const tracked = spawnSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' });
   const all = tracked.stdout.split('\0').filter((f) => f && !f.startsWith('tests/') && f !== 'desk/bin/usage-ledger.mjs')
     .flatMap((f) => { try { const s = readFileSync(join(root, f), 'utf8'); return s.includes('\0') ? [] : [[f, s]]; } catch { return []; } });
   t('AC11: the scan reads the tracked files, the Jira client and the skills among them', j([tracked.status, all.some(([f]) => f === 'bin/desk-jira'), all.some(([f]) => f.startsWith('skills/'))]), j([0, true, true]));
-  const importers = all.filter(([, s]) => /(?:from\s+|import\(\s*)['"][^'"]*usage-ledger\.mjs|\bnode\s+['"]?\S*usage-ledger\.mjs/.test(s)).map(([f]) => f);
-  t('AC11: only the pass, which writes the lines, the levers evaluation, the local Levers view and the cohort score import or run the usage ledger', j(importers.sort()), j(['desk/bin/cohort-score.mjs', 'desk/bin/levers-evaluate.mjs', 'desk/bin/levers-view.mjs', 'desk/bin/pass.mjs']));
+  const users = (name) => all.filter(([f, s]) => f !== `desk/bin/${name}.mjs` && new RegExp(`(?:from\\s+|import\\(\\s*)['"][^'"]*${name}\\.mjs|\\bnode\\s+['"]?\\S*${name}\\.mjs`).test(s)).map(([f]) => f);
+  const importers = users('usage-ledger');
+  t('AC11: only the pass, which writes the lines, the levers evaluation, the local Levers view, the cohort score and the fix-try inventory import or run the usage ledger', j(importers.sort()), j(['desk/bin/cohort-score.mjs', 'desk/bin/fix-try-inventory.mjs', 'desk/bin/levers-evaluate.mjs', 'desk/bin/levers-view.mjs', 'desk/bin/pass.mjs']));
+  t('AC11: nothing else imports or runs the fix-try inventory, whose output holds ledger figures', j(users('fix-try-inventory')), '[]');
   const readers2 = all.filter(([, s]) => s.includes('usage.jsonl')).map(([f]) => f);
   t('AC11: nothing but the usage ledger names its file', j(readers2), '[]');
   const failing = await U.recordSessions(join(T, 'none'), { queue: join(T, 'none', 'queue.json'), path: join(T, 'none', 'usage.jsonl'), loginFor: login, readers });
