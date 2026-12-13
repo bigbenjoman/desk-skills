@@ -146,6 +146,20 @@ export function readRecords({ states, projects, usage, from }) {
   return out;
 }
 
+// Every decider call the state folders `states` hold, whenever it was made, with what its session row says
+// of its inputs and verdict: [{ caller, at, fingerprint, version, verdict }], each of the last three null
+// where its row is from before rows held them, or its result file has no row.
+export function deciderCalls(states) {
+  return states.flatMap((state) => {
+    const rows = new Map(readDeciderLog(state).filter((r) => r.kind === 'session').map((r) => [r.id, r]));
+    const kept = names(join(state, 'decider')).filter((n) => n.endsWith('.json')).map((n) => basename(n, '.json'));
+    return [...new Set([...rows.keys(), ...kept])].filter((id) => Number.isFinite(runTime(id))).map((id) => {
+      const r = rows.get(id);
+      return { caller: r?.caller ?? 'decider', at: runTime(id), fingerprint: r?.fingerprint ?? null, version: r?.fingerprint_version ?? null, verdict: r?.verdict ?? null };
+    });
+  });
+}
+
 // How long after its session's last line a call's own record may still be written.
 const WRITE_LAG_MS = 60 * 1000;
 
