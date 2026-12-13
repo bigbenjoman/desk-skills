@@ -17,13 +17,11 @@
 //                       ran it is no earlier try
 // A try the inventory calls unknown is never marked, and is counted apart. So is one whose base or commits
 // could not be read, unless it is a repeat: it is named with why, never guessed.
-// It reads only. The merges run in throwaway detached checkouts, removed after, with no hook run and nothing
+// It reads only. The merges run in `git merge-tree`, with no checkout, ref or branch moved and nothing
 // committed or pushed; a commit the repo's checkout lacks is fetched. The figures are the ledger's, so they
 // stay on this computer.
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { makeBaseReads, memo } from './base-reads.mjs';
 import { repoDirs } from './desk-env.mjs';
@@ -81,17 +79,12 @@ function repoReads({ root, repo, gh }) {
   };
 
   // Whether a plain merge of `base_sha` into `head` leaves nothing in conflict. -> as baseRed
+  // merge-tree merges as `git merge` does, but with no checkout, identity or hook (a CI runner's git would
+  // not run that merge where a laptop's did): it exits 0 when clean and 1 on a conflict.
   const cleanMerge = ({ head, base_sha }) => kept(`merge:${base_sha}:${head}`, () => {
     if (!root || !held(head) || !held(base_sha)) return { unread: 'its commits could not be read' };
-    const dir = mkdtempSync(join(realpathSync(tmpdir()), 'fix-try-replay-')), wt = join(dir, 'checkout');
-    try {
-      if (git(['worktree', 'add', '-q', '--detach', wt, head]).status !== 0) return { unread: 'its head could not be checked out' };
-      if (git(['merge', '-q', '--no-commit', '--no-ff', base_sha], wt).status === 0) return { hit: true };
-      return git(['ls-files', '--unmerged'], wt).stdout ? { hit: false } : { unread: 'the merge could not be run' };
-    } finally {
-      git(['worktree', 'remove', '--force', wt]);
-      rmSync(dir, { recursive: true, force: true });
-    }
+    const r = git(['merge-tree', '--write-tree', '--no-messages', '--name-only', head, base_sha]);
+    return r.status === 0 ? { hit: true } : r.status === 1 ? { hit: false } : { unread: 'the merge could not be run' };
   });
   return { baseRed, cleanMerge };
 }

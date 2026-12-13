@@ -18,7 +18,7 @@ const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringi
 Object.assign(process.env, { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' });
 const FIX = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fix-try-replay');
 const dir = scratch('fix-try-replay-test-');
-// The replay's throwaway checkouts go here, so one left behind is seen.
+// The replay is to leave nothing in the temp dir, so anything left behind is seen.
 const temp = join(dir, 'tmp');
 mkdirSync(temp);
 process.env.TMPDIR = temp;
