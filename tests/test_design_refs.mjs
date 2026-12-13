@@ -8,7 +8,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { judgeDesignRefs, linkJql, queueFinish, jiraFinish, sweep, sweepDue, FILE } from '../desk/bin/design-refs.mjs';
+import { judgeDesignRefs, linkJql, queueFinish, jiraFinish, sweep, sweepDue, passSweep, FILE } from '../desk/bin/design-refs.mjs';
 import { keySearch } from '../desk/bin/jira-search.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -218,6 +218,15 @@ const revert = git(R, 'rev-parse', 'HEAD');
 s = sweep({ ...base, state: STATE, jira: jira(), perm: 'yes', allowed: true });
 t('AC3 swept: the reverted ticket\'s ref stays on origin', onOrigin('rev'), revSha);
 t('AC3 swept: kept for the revert on the default branch', s.verdicts.find((x) => x.ref === 'refs/desk/designs/rev')?.why, `DS-11's PR #11 was reverted by ${revert.slice(0, 12)}`);
+
+// The pass's sweep unable to start (here a design folder outside the repo): said, and counted as the
+// day's scan, so the supervisor stops waking an idle batch for it until the next day.
+const STATE3 = join(T, 'state3');
+process.env.DESK_DESIGN_DIR = '/outside';
+const notSwept = passSweep({ root: R, state: STATE3, branch: 'main', now: NOW });
+delete process.env.DESK_DESIGN_DIR;
+t('a pass sweep that cannot start: said', notSwept[0]?.startsWith('design refs: not swept ('), true);
+t('a pass sweep that cannot start: the scan is recorded, so the next is a day off', sweepDue(STATE3, NOW + 3_600_000), false);
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
 console.log('all passed');
