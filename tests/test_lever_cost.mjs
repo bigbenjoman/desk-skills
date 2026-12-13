@@ -148,7 +148,7 @@ t('AC5 so do dollars a resume in the same log added since the line', loggedCost(
 t('AC5 a run\'s latest line stands, so one written again as unknown is unknown', ticketRunCost([ledgerRun, { ...ledgerRun, usd: null }]).cost, null);
 t('AC5 a Codex run\'s zero, written before its missing cost was read as unknown, is unknown', [ticketRunCost([{ ...ledgerRun, runner: 'codex', usd: 0 }]).cost, ticketRunCost([{ ...ledgerRun, runner: 'claude', usd: 0 }]).cost], [null, 0]);
 
-// DS-1623: the calls about a ticket and its shadow seats, from fixtures/lever-cost/calls.jsonl.
+// The calls about a ticket and its shadow seats, from fixtures/lever-cost/calls.jsonl.
 const calls = readCallLog(join(FIX, 'calls.jsonl'));
 const called = rowsWith({ calls });
 const before = new Map(rows.map((r) => [`${r.key}|${r.batch}`, r.cost]));
@@ -160,6 +160,22 @@ t('DS-1623 AC4 the calls show by caller, and a shadow seat\'s dollars move out o
     { stage: 'triage', runs: 1, usd: 0.5 }, { stage: 'decider', runs: 1, usd: 0.25 }, { stage: 'follow-steps', runs: 1, usd: 0.125 }]);
 const arm = (a) => called.filter((r) => r.pin?.arms?.wrappers === a).map((r) => r.cost).filter((c) => c != null);
 t('DS-1623 AC4 each arm holds its own tickets\' calls alone', [arm('on'), arm('off')], [[8.625, 3], [8.5]]);
+// LC-2's cost with one decider call made at `at` (its admission runs from 20 Nov), its entry changed by
+// `over`, or with one triage, and `bs` more batches.
+const oneCall = (at, { caller = 'decider', over = {}, bs = [] } = {}) => {
+  const file = join(T, 'q', 'one-call.json');
+  const q = JSON.parse(readFileSync(queue, 'utf8'));
+  Object.assign(q.tickets['LC-2'], over);
+  writeFileSync(file, JSON.stringify(q));
+  return row('LC-2', rowsWith({ batches: [{ ...batches[0], queue: file }, ...bs], calls: [{ ...calls[0], ticket: 'LC-2', caller, usd: 2, at }] })).cost;
+};
+const first = '2026-11-19T08:00:00.000Z';
+t('AC4 a decider call from before the first admission left, of one since dropped, is in no ticket\'s cost', [oneCall(first), oneCall('2026-11-20T10:00:00.000Z')], [3, 5]);
+t('AC4 one made before its ticket was moved between batches is the moved ticket\'s', oneCall(first, { over: { moved_from: { batch: 'b', at: '2026-11-20T08:00:00.000Z' } } }), 5);
+t('AC4 nor is one made after the archive, of a later admission since dropped', oneCall('2026-11-26T08:00:00.000Z', { over: { archived_at: '2026-11-25T08:00:00.000Z' } }), 3);
+const old = { name: 'old', queue: join(T, 'q', 'old.json'), state: join(T, 'old') };
+writeFileSync(old.queue, JSON.stringify({ version: 1, tickets: { 'LC-2': { key: 'LC-2', state: 'done', added_at: '2026-01-05T08:00:00.000Z' } } }));
+t('AC4 an admission older than the evidence window keeps its own calls, its triage too', ['decider', 'triage'].map((caller) => oneCall('2026-01-06T08:00:00.000Z', { caller, bs: [old] })), [3, 3]);
 const unknownCall = { ...calls[0], ticket: 'LC-2', usd: null };
 t('DS-1623 a call about a ticket whose cost is not known makes the ticket\'s unknown', costOf(row('LC-2', rowsWith({ calls: [unknownCall] }))), [null, false, 'cost_incomplete']);
 const unread = calls.find((c) => c.stage === 'shadow');

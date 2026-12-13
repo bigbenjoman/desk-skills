@@ -84,7 +84,7 @@ import {
   ledgerTarget,
 } from './queue-ledger.mjs';
 import { windowEvents } from './usage-pace.mjs';
-import { REVIEW_AGENTS } from './worker-agents.mjs';
+import { REVIEW_AGENTS, REVIEW_ROLES } from './worker-agents.mjs';
 import {
   NO_RESULT_WHY,
   TOKEN_KINDS,
@@ -132,7 +132,8 @@ const named = (p, name) => new RegExp(`(?:^|[^\\w-])${name.replace(/[.*+?^${}()|
 function finderOf(input, experts) {
   if (FINDERS.includes(input?.subagent_type)) return input.subagent_type;
   if (input?.subagent_type && input.subagent_type !== 'general-purpose') return null;
-  const p = `${input?.description ?? ''}\n${input?.prompt ?? ''}`;
+  // A line naming several finders is the review bar's, which every seat's prompt carries, not this seat's.
+  const p = `${input?.description ?? ''}\n${input?.prompt ?? ''}`.split('\n').filter((l) => FINDERS.filter((a) => named(l, a)).length < 2).join('\n');
   const finder = FINDERS.find((a) => named(p, a));
   if (finder) return finder;
   if (named(p, 'desk-kiss')) return 'simplicity';
@@ -146,15 +147,11 @@ export function reviewExperts(rows = (() => { try { return configValues('review-
 }
 
 // ---- the seats a run had in shadow ---------------------------------------------------------------------
-// desk-review's role for each named agent's seat (its Phase 2 table), which `desk-env seats` names.
-const SEAT_ROLES = {
-  'lena-code-reviewer': 'correctness', 'nadia-security-auditor': 'security', 'theo-api-designer': 'api', 'mira-playwright-expert': 'tests',
-  'jim-solution-architect': 'infra', 'suki-frontend-architect': 'frontend', 'bea-business-analyst': 'requirements',
-};
+// The role `desk-env seats` names an Agent call's seat by, or null for a call that is no seat's.
 function seatRole(input, experts) {
-  if (SEAT_ROLES[input?.subagent_type]) return SEAT_ROLES[input.subagent_type];
+  if (REVIEW_ROLES[input?.subagent_type]) return REVIEW_ROLES[input.subagent_type];
   const finder = finderOf(input, experts);
-  if (finder) return SEAT_ROLES[finder] ?? finder.split(':')[0];
+  if (finder) return REVIEW_ROLES[finder] ?? finder.split(':')[0];
   return input?.subagent_type === 'general-purpose' && named(String(input.prompt ?? ''), 'bea-business-analyst') ? 'requirements' : null;
 }
 
@@ -443,20 +440,23 @@ export async function recordSessions(stateDir, { queue, path = usageLogPath(), n
 // reading since: each id once.
 function appendOnce(path, lines, waitMs) {
   if (!lines.length) return;
+  withDirLock(lockOf(path), () => appendNew(path, lines), { waitMs });
+}
+function appendNew(path, lines) {
   mkdirSync(join(path, '..'), { recursive: true });
-  withDirLock(lockOf(path), () => {
-    const ids = new Set(fileRows(path).map((l) => l.id));
-    const fresh = lines.filter((l) => !ids.has(l.id));
-    if (fresh.length) appendFileSync(path, fresh.map((l) => `${JSON.stringify(l)}\n`).join(''));
-  }, { waitMs });
+  const ids = new Set(fileRows(path).map((l) => l.id));
+  const fresh = lines.filter((l) => !ids.has(l.id));
+  if (fresh.length) appendFileSync(path, fresh.map((l) => `${JSON.stringify(l)}\n`).join(''));
 }
 
 // Writes the line of each headless call the output file `out` holds, made by `caller` (the header) from
 // queue `queue`'s batch at `at`, about the one ticket `ticket` or none. With `id`, the file is one call's
 // `--output-format json` result, and a file with none is that call's line all the same, its cost unknown.
 // Without one it is a stream-json log, a call for each session it starts; one that died before its session
-// began sent nothing and has no line. -> the report lines, never a figure. Never throws.
-export function recordCalls({ queue, caller, ticket = null, id = null, out, at, path = usageLogPath(), waitMs = LOCK_WAIT_MS }) {
+// began sent nothing and has no line. Its caller reads the file this once, with no later pass to write a
+// line a held lock refused, so it takes no lock: one append never splits a line, and a line two writers
+// both wrote is read once (readCallLog). -> the report lines, never a figure. Never throws.
+export function recordCalls({ queue, caller, ticket = null, id = null, out, at, path = usageLogPath() }) {
   try {
     const { repoDir, batch } = ledgerTarget(queue);
     const repo = basename(repoDir);
@@ -472,11 +472,11 @@ export function recordCalls({ queue, caller, ticket = null, id = null, out, at, 
         if (session) calls.set(`${caller}:${session}`, { session, result: d.type === 'result' ? d : calls.get(`${caller}:${session}`)?.result ?? null });
       }
     }
-    appendOnce(path, [...calls].map(([call, { session, result }]) => {
+    appendNew(path, [...calls].map(([call, { session, result }]) => {
       const use = result && logTokenUse(JSON.stringify(result));
       return callLine({ at, repo, batch: batch === STANDING ? null : batch, ticket, caller, call, session, model: use ? tokenRecord([use]).model : null,
         tokens: use ? Object.fromEntries(TOKEN_KINDS.map((k) => [k, use[k]])) : null, usd: Number.isFinite(result?.total_cost_usd) ? result.total_cost_usd : null, why: use ? null : NO_RESULT_WHY });
-    }), waitMs);
+    }));
     return [];
   } catch (e) {
     return [`usage ledger: a ${caller} call's line could not be written (${String(e?.message ?? e).split('\n')[0]})`];

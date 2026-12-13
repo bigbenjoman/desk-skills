@@ -1464,20 +1464,28 @@ const FIRST_START_MS = 5 * 60_000;
 // made there has its line cannot be told. Nor where a run's worker log now gives other dollars than its
 // line (matchesLogs): the pass that writes the line again may be this one, which evaluates first.
 // The decider, triage and follow-step calls about a ticket (`calls`, readCallLog's) are in its cost too,
-// each in one admission's: the one it was made in; for a call before any, the first; and for a triage made
-// once an admission had merged or been archived, the one it led to. A call with no ticket is in none.
-// `ticketOf` gives a row's queue entry.
-export function withLedgerCost(rows, batches, ticketOf, { slug, entries = readUsageLog(), calls = readCallLog() }) {
+// each in one admission's: a row's, or one of `older`, the admissions from before the rows ({ key, batch,
+// admitted_at, merged_at }), which take their own and are not returned. A triage is in the admission it
+// was made in, or, made before any or once that one had merged or been archived, the next. Any other call
+// is in the one it was made in. One made before them all is in the first where that was moved between
+// batches, as its entry began again at the move; otherwise it, like one made after the archive, was of an
+// admission since gone. Those, and a call with no ticket, are in none.
+// `ticketOf` gives an admission's queue entry.
+export function withLedgerCost(rows, batches, ticketOf, { slug, older = [], entries = readUsageLog(), calls = readCallLog() }) {
   const lines = groupBy(entries.filter((l) => l.repo === slug), (l) => l.ticket);
   const records = groupBy(batches.flatMap((b) => spawnRecords(b.state).map((s) => ({ ticket: s.ticket, session: s.session, at: s.at, batch: b }))), (s) => s.ticket);
   const admissions = groupBy(rows, (r) => r.key);
+  const everyAdmission = groupBy([...older, ...rows], (r) => r.key);
   const admissionOf = (c) => {
     const at = Date.parse(c.at ?? '');
-    const all = [...admissions.get(c.ticket) ?? []].sort((a, b) => Date.parse(a.admitted_at ?? '') - Date.parse(b.admitted_at ?? ''));
-    const made = all.filter((r) => Date.parse(r.admitted_at ?? '') <= at).at(-1);
+    const by = (iso) => Date.parse(iso ?? '') <= at;
+    const all = [...everyAdmission.get(c.ticket) ?? []].sort((a, b) => Date.parse(a.admitted_at ?? '') - Date.parse(b.admitted_at ?? ''));
+    const made = all.filter((r) => by(r.admitted_at)).at(-1);
     const next = all.find((r) => Date.parse(r.admitted_at ?? '') > at);
-    const over = made && [made.merged_at, ticketOf(made)?.archived_at].some((end) => Date.parse(end ?? '') <= at);
-    return (c.caller === 'triage' && over ? next : null) ?? made ?? next ?? all[0];
+    const archived = made && by(ticketOf(made)?.archived_at);
+    if (c.caller === 'triage') return made && !archived && !by(made.merged_at) ? made : next;
+    if (made) return archived ? null : made;
+    return next && ticketOf(next)?.moved_from ? next : null;
   };
   const callsOf = groupBy(calls.filter((c) => c.repo === slug && c.ticket && c.of_run == null), admissionOf);
   const seatsOf = groupBy(calls.filter((c) => c.repo === slug && c.of_run != null), (c) => c.ticket);
@@ -1516,11 +1524,17 @@ export function repoRows({ slug, ghRepo, now, batches = allBatches(slug), gh = g
   const all = perTicket({ slug, batches, since, until: now, ci: false, repo: ghRepo });
   // The rows name no branch or PR, so each is matched through its batch's queue.
   const tickets = new Map();
+  const older = [];
   for (const b of batches) {
-    try { for (const t of Object.values(everyTicket(readQueue(b.queue)))) tickets.set(`${b.name ?? ''}|${t.key}`, t); } catch { /* no queue */ }
+    try {
+      for (const t of Object.values(everyTicket(readQueue(b.queue)))) {
+        tickets.set(`${b.name ?? ''}|${t.key}`, t);
+        if (Date.parse(t.added_at) < since) older.push({ key: t.key, batch: b.name ?? null, admitted_at: t.added_at, merged_at: t.merged_at });
+      }
+    } catch { /* no queue */ }
   }
   const ticketOf = (r) => tickets.get(`${r.batch ?? ''}|${r.key}`);
-  const costed = withLedgerCost(all.rows, batches, ticketOf, { slug, entries, calls });
+  const costed = withLedgerCost(all.rows, batches, ticketOf, { slug, older, entries, calls });
   const armed = costed.filter((r) => r.pin?.arms && Object.keys(r.pin.arms).length);
   if (!armed.length) return { rows: costed, batches };
   const rows = withHandEdits(costed, ticketOf, { slug, ghRepo, gh, search });

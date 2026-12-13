@@ -336,7 +336,7 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   t('AC8: a month over 1% apart fails, naming the month and both totals', j([r3.ok, /^month 2026-11: ledger \d+ tokens, subscription use reading \d+ worker tokens/.test(r3.problems[0] ?? '')]), j([false, true]));
 }
 
-// ---- DS-1623: the calls desk makes outside worker sessions ---------------------------------------------
+// ---- the calls desk makes outside worker sessions ---------------------------------------------
 {
   const b = batch({ 'DS-11': { key: 'DS-11', lane: 'A', state: 'parked' } });
   const out = join(b.state, 'decider', 'd1.json');
@@ -361,11 +361,18 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
     { encoding: 'utf8', env: { ...process.env, DESK_QUEUE: b.queue, DESK_AUTOPILOT_STATE: b.state, DESK_COST_DIR: dirname(b.usage) } });
   t('AC2: each triage call\'s line carries the ticket key and the caller triage', j([cli.status, U.readCallLog(b.usage).filter((c) => c.caller === 'triage').map((c) => [c.ticket, c.session, c.usd, c.at])]),
     j([0, [['DS-11', 't-1', 0.5, at('16', '09:00')], ['DS-11', 't-2', 0.125, at('16', '09:00')], ['DS-11', 't-3', null, at('16', '09:00')]]]));
+
+  // The ledger's lock held by another live process for as long as the call takes.
+  write(join(`${b.usage}.lock`, 'pid'), `${process.ppid}\n`);
+  const said = call({ ticket: 'DS-11', id: 'd4', caller: 'follow-steps' });
+  t('a call\'s line is written while another process holds the ledger\'s lock, as no later pass writes it', j([said, U.readCallLog(b.usage).filter((c) => c.caller === 'follow-steps').map((c) => c.usd)]), j([[], [0.25]]));
 }
 
-// ---- DS-1623 AC3: the seats a review round ran in shadow ----------------------------------------------------
+// ---- the seats a review round ran in shadow ----------------------------------------------------
 {
   const b = batch({ 'DS-12': { key: 'DS-12', lane: 'A', state: 'done' } });
+  // Every seat's prompt carries the review bar, which names finders.
+  const bar = readFileSync(new URL('../skills/desk-review/references/review-bar.md', import.meta.url), 'utf8');
   const agent = (id, input) => ({ ...call(`m-${id}`, { type: 'tool_use', id, name: 'Agent', input }), session_id: 'r-1' });
   const launched = (id, agentId) => ({ type: 'user', session_id: 'r-1', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'launched' }] }, tool_use_result: { isAsync: true, agentId } });
   const seats = (id, shadow) => [call(`m-${id}`, { type: 'tool_use', id, name: 'Bash', input: { command: 'desk-env seats --round 2 --panel correctness,tests,simplicity,requirements,codex --key abc' } }),
@@ -374,7 +381,7 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
     ...seats('q1', 'tests simplicity requirements'),
     agent('a1', { subagent_type: 'lena-code-reviewer', prompt: 'review' }), launched('a1', 'ag1'),
     agent('a2', { subagent_type: 'mira-playwright-expert', prompt: 'review' }), launched('a2', 'ag2'),
-    agent('a3', { subagent_type: 'general-purpose', prompt: 'Read desk-kiss Phases 2-5.' }), launched('a3', 'ag3'),
+    agent('a3', { subagent_type: 'general-purpose', prompt: `${bar}\nRead desk-kiss Phases 2-5.` }), launched('a3', 'ag3'),
     agent('a4', { subagent_type: 'bea-business-analyst', prompt: 'requirements' }), launched('a4', 'ag4'),
     agent('a5', { subagent_type: 'mira-playwright-expert', prompt: 'Refute this' }), launched('a5', 'ag5'),
     ...seats('q2', 'none'),
