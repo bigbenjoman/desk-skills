@@ -31,6 +31,10 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
   t('AC3 a later line of the PR that is no hold does not', since.stalls.length, 1);
   const loopHold = mergeStalls({ tickets: [ready('DS-1', 2363)], seen: first.seen, log: [...log, `${hhmm(later - 500)} HOLDING on red main: test failed`], now: later, green });
   t('AC3 a loop holding every merge (a red base) accounts for it', loopHold.stalls.length, 0);
+  for (const span of ['loop', 'sweep']) {
+    const unread = mergeStalls({ tickets: [ready('DS-1', 2363)], seen: first.seen, log: [...log, `${hhmm(later - 500)} the open PRs are unread this ${span}: unread: the mirror last confirmed its open PRs at 2026-12-09T11:50:00.000Z, over 120s ago — a fresh copy comes with the mirror's next cycle`], now: later, green });
+    t(`DS-1248 a ${span} whose open PRs the GitHub mirror left unread accounts for it`, unread.stalls.length, 0);
+  }
   const longer = mergeStalls({ tickets: [ready('DS-1', 2363)], seen: first.seen, log: [`${hhmm(NOW)} #23630 HELD by §4 Merge holds`], now: later, green });
   t('AC3 a hold on a PR whose number starts with this one\'s is not this one\'s', longer.stalls.length, 1);
   const moved = mergeStalls({ tickets: [ready('DS-1', 2363, { head: 'b'.repeat(40) })], seen: first.seen, now: later, green });
