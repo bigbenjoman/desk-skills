@@ -6,7 +6,7 @@
 // gh's live `pr view` answer for the same PR; the real `gate.mjs pr` against a counting fake gh, with
 // mirror reads on, off and degraded. Scratch directory only: nothing touches GitHub or your real mirror.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
@@ -273,6 +273,20 @@ if (a[0] === 'pr' && a[1] === 'view') {
   const degraded = gate('down', 11, { root: down, reads: 'on', view: cases.green.live });
   t('AC8 the mirror\'s heartbeat over 10 minutes old: the gate reads live through gh, every call marked mirror-degraded',
     [degraded.out?.read, degraded.calls.length > 0, degraded.calls.every((l) => l.endsWith('[mirror=degraded]')), degraded.calls[0].startsWith('pr view 11 ')], ['live', true, true, true]);
+}
+
+// The number a loop waits from (reads.mjs lookSeq): one less while the mirror has moved it for PRs it has not
+// yet written, so that loop's wait ends at once; the number itself once they are written, or once the gap is
+// older than PUBLISH_MS (a write that failed, which the mirror's next cycle moves the number for again).
+{
+  const root = join(T, 'lookseq'), dir = S.repoDir(SLUG, root), sec = (ms) => ms / 1000;
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'seq'), '7\n'); writeFileSync(join(dir, 'prs.json'), '{}');
+  utimesSync(join(dir, 'seq'), sec(NOW - 2000), sec(NOW - 2000)); utimesSync(join(dir, 'prs.json'), sec(NOW - 1000), sec(NOW - 1000));
+  t('DS-1266 AC1: the PRs written after the number moved: a loop waits from the number', RD.lookSeq(SLUG, { root, now: NOW }), 7);
+  utimesSync(join(dir, 'prs.json'), sec(NOW - 3000), sec(NOW - 3000));
+  t('DS-1266 AC1: the number moved and its PRs not yet written: a loop waits from one less, so the write wakes it', RD.lookSeq(SLUG, { root, now: NOW }), 6);
+  t('DS-1266 AC1: a gap older than PUBLISH_MS is a failed write: the number itself', RD.lookSeq(SLUG, { root, now: NOW + RD.PUBLISH_MS }), 7);
 }
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }

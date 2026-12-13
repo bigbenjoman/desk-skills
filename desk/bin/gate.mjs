@@ -238,9 +238,10 @@ export function latestPerCheck(checks) {
 
 // The checks failed on their latest run, each as `<workflow> / <name>`, from normaliseRollup's checks:
 // what `gate.mjs pr` reports as `checksFailed`, and what the merge's confirming read (gh-confirm.mjs)
-// counts as already failed when the verdict was reached.
-export const failedChecks = (checks) => latestPerCheck(checks)
-  .filter((c) => c.status === 'completed' && FAILED.has(c.conclusion)).map((c) => (c.workflow ? `${c.workflow} / ${c.name}` : c.name));
+// counts as already failed when the verdict was reached. failedLatest gives those checks themselves, which
+// the confirming read before a rerun (gh-confirm.mjs beforeWrite) also matches by their bare name.
+export const failedLatest = (checks) => latestPerCheck(checks).filter((c) => c.status === 'completed' && FAILED.has(c.conclusion));
+export const failedChecks = (checks) => failedLatest(checks).map((c) => (c.workflow ? `${c.workflow} / ${c.name}` : c.name));
 
 // Whether workflow run `r` (as readRuns lists it) is superseded: a run of the same workflow at the same
 // commit, for the same event, created after it (a higher run id, which GitHub gives in creation order) has
