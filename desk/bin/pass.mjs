@@ -2362,8 +2362,7 @@ function clearsWhenOf(t, log, question) {
   const raw = afterLastPark(log, 'AUTOPILOT_PARK_CLEARS_WHEN');
   let parsed = parseClearsWhen(raw, { here: GH_REPO });
   const prView = new Map();
-  // From the GitHub mirror with mirror reads on (pass/pr-read.mjs checksView); a copy unread this pass
-  // throws, as a failed live read does.
+  // From the mirror with mirror reads on (pr-read.mjs checksView); unread this pass throws, as a failed live read.
   const headOf = (n) => {
     if (!prView.has(n)) prView.set(n, PRR.checksView(n, { repo: GH_REPO, run: (o) => readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'headRefOid,statusCheckRollup'], o) }));
     const v = prView.get(n);
