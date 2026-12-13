@@ -2361,9 +2361,10 @@ function againstRegister(t, question, log, cond) {
 function clearsWhenOf(t, log, question) {
   const raw = afterLastPark(log, 'AUTOPILOT_PARK_CLEARS_WHEN');
   let parsed = parseClearsWhen(raw, { here: GH_REPO });
-  // The pass's one read of a PR's checks (clearsRead.checks); unread this pass throws, as a failed live read.
+  const prView = new Map(); // prChecksRead's answers; one unread this pass throws, as a failed live read
   const headOf = (n) => {
-    const v = clearsRead.checks(n);
+    if (!prView.has(n)) prView.set(n, prChecksRead(n));
+    const v = prView.get(n);
     if (v.unread) throw new Error(`gh pr view ${n}: unread this pass: ${v.unread}`);
     return v;
   };
@@ -3279,10 +3280,11 @@ const BASE_READS = makeBaseReads({
 const { baseAtOf } = BASE_READS;
 // A branch fetched from origin into the main checkout, once per pass; throws where the fetch fails.
 const fetchBranch = (branch) => cached(`fetch:${branch}`, () => readOrThrow(`git fetch ${branch}`, 'git', ['-C', MAIN, 'fetch', '-q', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`]));
+// A PR's head and checks, from the mirror with mirror reads on (pr-read.mjs checksView); hoisted for the advance loop.
+function prChecksRead(n) { return PRR.checksView(n, { repo: GH_REPO, run: (o) => readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'headRefOid,statusCheckRollup'], o) }); }
 const clearsRead = {
   pr: (n, repo = GH_REPO) => cached(`pr:${repo}#${n}`, () => JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', repo, '--json', 'state,isDraft,mergedAt']))),
-  // The latest run of each check, from the GitHub mirror with mirror reads on (pass/pr-read.mjs checksView).
-  checks: (n) => cached(`checks:${n}`, () => PRR.checksView(n, { repo: GH_REPO, run: (o) => readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'headRefOid,statusCheckRollup'], o) })),
+  checks: (n) => cached(`checks:${n}`, () => prChecksRead(n)), // the latest run of each check
   // The attempt of the run a check's job ran in: statusCheckRollup carries no attempt, and lists only
   // a re-run's latest. Null where it cannot be read, so the note leaves it out.
   attempt: (job) => cached(`attempt:${job}`, () => {
