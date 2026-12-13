@@ -145,9 +145,10 @@ export const workerPoints = overStages('points_by_stage', 'points', WORKER_START
 // What review cost a ticket: its `cost_by_stage` (withLedgerCost) under every run that can hold a desk-review
 // round, and the seats run in shadow beside them. `cost_by_stage` books a run under the stage it started at,
 // so these are the runs started at Stage 4b or later (a worker hands off before 4b), the fix tries (`task`)
-// that re-run review, and resumed runs; a shadow seat's dollars then count only beside a run that counts on
-// both arms. Null where the ticket's cost or a stage of them has no dollars known, or the row carries no stages.
-const REVIEW_STAGES = Object.freeze(['4b', '5', '6', '7', 'task', 'resume', 'shadow']);
+// that re-run review, Fable tries (`escalation`, a fix try usage-ledger.mjs runStage books apart), and resumed
+// runs; a shadow seat's dollars then count only beside a run that counts on both arms. Null where the ticket's
+// cost or a stage of them has no dollars known, or the row carries no stages.
+const REVIEW_STAGES = Object.freeze(['4b', '5', '6', '7', 'task', 'escalation', 'resume', 'shadow']);
 export function reviewCost(r) {
   if (!Array.isArray(r.cost_by_stage) || !Number.isFinite(r.cost)) return null;
   const mine = r.cost_by_stage.filter((s) => REVIEW_STAGES.includes(String(s.stage)));
@@ -1570,7 +1571,10 @@ export function withLedgerCost(rows, batches, ticketOf, { slug, older = [], entr
     const c = ticketRunCost(held, { starts, runs: r.runs, calls: [...callsOf.get(r) ?? [], ...seatsOf.get(r.key) ?? []] });
     const whole = r.cost_complete === true && c.cost != null && firstKept && recorded.every(ours) && held.every(ownLine)
       && matchesLogs(held, batches.map((b) => b.state), r.key);
-    return { ...r, log_cost: r.cost, log_cost_complete: r.cost_complete, cost: whole ? c.cost : null, cost_complete: whole, cost_by_stage: c.by_stage, points_by_stage: pointsByStage(held) };
+    return { ...r, log_cost: r.cost, log_cost_complete: r.cost_complete, cost: whole ? c.cost : null, cost_complete: whole, cost_by_stage: c.by_stage,
+      // A ticket whose runs are not all read (a start with no line, a run with no dollars) has no quota reading:
+      // its readings would be only the runs it has, read as the whole ticket's.
+      points_by_stage: whole ? pointsByStage(held) : null };
   });
 }
 

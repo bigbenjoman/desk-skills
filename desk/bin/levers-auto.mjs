@@ -448,8 +448,8 @@ const STANDING = Object.freeze(['bench', 'endpoint', 'provider']);
 // of the fewest at random. A ticket that does not enter draws no arm and runs on the baseline. An arm the
 // gate refuses for good here (STANDING) is not eligible; one it refuses for now (a spent allowance) is held.
 const balanced = (l) => l?.model === 'worker';
-// Each such arm of trial `t` of lever `l`: { eligible: [arm], held: { values, why } | null }.
-function balancedArms(l, t, gate, arms) {
+// Each such arm of lever `l` (its trial's `arms`): { eligible: [arm], held: { values, why } | null }.
+function balancedArms(l, gate, arms) {
   const eligible = [], held = [], why = [];
   for (const v of trialValues(l, arms)) {
     const g = v === l.baseline ? null : gate(v);
@@ -458,7 +458,7 @@ function balancedArms(l, t, gate, arms) {
   }
   return { eligible, held: held.length ? { values: held, why: why.join('; ') } : null };
 }
-// The arm of `eligible` drawn fewest times under trial `t` among the repo's assign events for tickets of
+// The arm of `eligible` drawn fewest times under `trial` among the repo's assign events for tickets of
 // `size` on `machine`, one of the fewest at random. An event naming no machine was drawn before arms were
 // balanced, when a ticket that missed the exposure draw still recorded the baseline, so it is not counted.
 export function balancedArm(events, { lever, trial, size, machine, eligible, random }) {
@@ -508,7 +508,7 @@ function qualityDraw({ slug, size = null, machine = null, events, byLever, state
 // One group of quality-risk levers, at most one of them (or the pair) carried by the ticket, drawn into
 // `out`.
 function drawGroup(out, { slug, size, machine, events, byLever, frozen, random, now, registry, inFlight, gateFor, arms, pair, trials, keptLevers }) {
-  const balance = Object.fromEntries(trials.filter((t) => balanced(registry[t.key])).map((t) => [t.key, balancedArms(registry[t.key], t, gateFor(registry[t.key]), arms[t.key])]));
+  const balance = Object.fromEntries(trials.filter((t) => balanced(registry[t.key])).map((t) => [t.key, balancedArms(registry[t.key], gateFor(registry[t.key]), arms[t.key])]));
   for (const [k, b] of Object.entries(balance)) if (b.held) out.held[k] = b.held;
   // A balanced lever is drawable while an arm but its baseline is eligible and not held.
   const drawable = trials.filter((t) => (balance[t.key] ? balance[t.key].eligible.length > 1

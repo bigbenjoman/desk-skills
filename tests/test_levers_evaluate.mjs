@@ -1825,6 +1825,8 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
     [reviewCost({ cost: 6.5, cost_by_stage: stages(6, null, 0.5) }), reviewCost({ cost: 8, cost_by_stage: stages(6, 2, null).concat({ stage: 'shadow', runs: 1, usd: null }) }), reviewCost({ cost: 8 }), reviewCost({ cost: 5, cost_by_stage: [{ stage: '3', runs: 1, usd: 5 }] })], [null, null, null, 0]);
   t('DS-1632 AC1 the review rounds of fix tries, resumed runs and later stages count, beside the shadow seats they ran',
     reviewCost({ cost: 16, cost_by_stage: [...stages(6, 2, 0.5), { stage: '7', runs: 1, usd: 1 }, { stage: 'task', runs: 2, usd: 3 }, { stage: 'resume', runs: 1, usd: 1.5 }, { stage: 'plan-batch', runs: 1, usd: 2 }] }), 8);
+  t('DS-1632 AC1 a Fable try, which usage-ledger books under its own escalation stage, still counts as a fix try re-running review',
+    reviewCost({ cost: 12.5, cost_by_stage: [...stages(6, 2, 0.5), { stage: 'escalation', runs: 1, usd: 4 }] }), 6.5);
   t('DS-1632 AC1 a ticket whose whole cost is not known (a run with no dollars, or no line) is no figure, though the stages it has read zero for review',
     [reviewCost({ cost: null, cost_by_stage: [{ stage: '3', runs: 1, usd: 5 }] }), reviewCost({ cost_by_stage: stages(6, 2, 0.5) })], [null, null]);
   t('DS-1632 AC1 the registry weighs it on review-stage dollars per merged ticket, its minimum down 15%', [REGISTRY[RS].mechanism.metric, REGISTRY[RS].mechanism.minimum, REGISTRY[RS].shadow_rounds], ['review-stage dollars per merged ticket', 0.15, 20]);
