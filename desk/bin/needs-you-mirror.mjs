@@ -25,8 +25,9 @@ const MIRROR_JS = join(dirname(fileURLToPath(import.meta.url)), 'mirror', 'mirro
 export const DEMAND_TIMEOUT_S = 30;
 
 let live = false;
-// Set by `--live`: every read goes to GitHub through the gh wrapper.
-export const setLive = (on) => { live = !!on; };
+// Set by `--live`: every read goes to GitHub through the gh wrapper. Each needs-you run sets it, so it
+// also forgets the facts an earlier run in this process noted.
+export const setLive = (on) => { live = !!on; noted.clear(); };
 
 // The facts read this run: [{ fact, source: 'mirror' | 'live' | 'degraded', as_of }], one per fact.
 const noted = new Map();
@@ -85,10 +86,17 @@ export function prView(repo, n, fields, { root = S.mirrorRoot(), now = Date.now(
 }
 
 // The repo's open PRs as `gh pr list --state open --json <fields>` gives them, newest first, at most
-// `limit`, of one head branch and base where given. `readLive()` reads them from GitHub where the
-// mirror cannot (and throws as gh does); it runs under DESK_GH_MIRROR=degraded with the mirror down.
+// `limit`, of one head branch and base where given. Where the mirror cannot, they are read from GitHub
+// by `readLive`: a function, or the args added to that `gh pr list` (throwing as gh does); it runs under
+// DESK_GH_MIRROR=degraded with the mirror down. A PR opened since the mirror last read the set is
+// missed until its next read: a caller about to open one is refused by GitHub's one open PR per head
+// and base.
 export function openPrs(repo, fields, readLive, { head = null, base = null, limit = Infinity, root = S.mirrorRoot(), now = Date.now() } = {}) {
   const list = String(fields).split(',').filter(Boolean);
+  if (typeof readLive !== 'function') {
+    const more = readLive ?? [];
+    readLive = () => JSON.parse(ghRun(['pr', 'list', '--repo', repo, '--state', 'open', ...more, '--json', list.join(',')]) || '[]');
+  }
   const r = route({ root, now, fields: [...list, 'headRefName', 'baseRefName'] });
   const slug = S.slugOf(repo);
   const prs = r.how === 'mirror' && !S.repoStale(slug, { root, now }) ? S.readPrs(slug, root) : null;

@@ -21,9 +21,8 @@ node ~/.claude/desk/bin/needs-you.mjs list
 node ~/.claude/desk/bin/needs-you.mjs list <repo>
 ```
 
-Use the second for a named repo. With mirror reads on, PR and run facts come from the GitHub mirror
-and the last line, `GitHub facts …`, says what time each is as of: show it. When the person asks for
-live facts, add `--live` to `list`, which reads them from GitHub instead. `list` first settles what finished outside desk (a
+Show the last line, `GitHub facts …` (each mirror fact's as-of
+time). Asked for live facts, run `list --live`. `list` first settles what finished outside desk (a
 merged PR, a pushed worktree), a line each: show them. Show `Nothing needs you…`, `Lifts by
 itself: …` notes and the items under `For your information:` as printed, unasked; if
 nothing else follows, stop.
@@ -38,7 +37,7 @@ Otherwise it prints:
 <repo> <TICKET> <kind> <waited> | <what is needed> | 1. <action> (recommended: <why>) | 2. <action> | …
 ```
 
-`<repo>` is `<repo>:<batch>` for an item in a named batch (an epic's feature batch): pass it to
+`<repo>` is `<repo>:<batch>` for an item in a named batch: pass it to
 `record` as printed.
 
 Indented lines under an item (`  <TICKET>: <need>`) share its root: ask once, naming each
@@ -85,7 +84,7 @@ node ~/.claude/desk/bin/needs-you.mjs record <repo> <TICKET> override <id> "<cho
 ```
 
 Leave `"<text>"` off for every action but `answer`, `resume`, `reject`, `override`, `move`, `reply`, `accept` and
-`promote`. Each prints what it records.
+`promote`.
 
 - **`MESSAGE <name>: <text>`** on the next line: a live session runs that batch, so the ticket was
   answered but not requeued. `SendMessage` that text to the session named `<name>`. If unreachable,
@@ -103,8 +102,7 @@ Never run `queue.mjs`, `answer.mjs` or `digest.mjs` yourself, or edit a queue: `
 
 ## 4. Until nothing is left
 
-Then run `list` again (same repo, if named) and ask only tickets not yet asked this run, until
-none are left.
+Run `list` again (same repo) and ask only tickets not yet asked, until none are left.
 
 ## 5. End
 
@@ -115,4 +113,4 @@ node ~/.claude/desk/bin/needs-you.mjs left
 node ~/.claude/desk/bin/needs-you.mjs left <repo>
 ```
 
-Print its output last: the count still left, and how to resume each stopped repo.
+Print its output last: what is left, and how to resume each stopped repo.
