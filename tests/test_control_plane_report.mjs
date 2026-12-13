@@ -206,6 +206,11 @@ t('calls from before fingerprints are all unknown', /^ {2}decider\s+4\s+0\s+0\s+
 t('AC10 a day with no transcript is missing', [day(8).missing, /^ {2}2026-11-08\s+-\s+-\s+-\s+-\s+- {2}missing: no transcript under any login$/m.test(text)], [true, true]);
 t('AC10 a day with only a worker and a person has no calls, and is not missing', [day(7).missing, /^ {2}2026-11-07\s+-\s+0 .*no control-plane calls$/m.test(text)], [false, true]);
 t('a line that is not JSON is counted', rep.skipped, 1);
+// Read 16 bytes at a time, every line spans chunks; 5 at a time, a character of several bytes does too.
+const chunked = report('2026-11-02..2026-11-08', { chunk: 16 });
+const accents = scene('accents', { 'a/projects/p/w.jsonl': said('Résumé — 日本語のまとめ', same, { cwd: '/x/tools' }) });
+t('a transcript larger than a chunk is counted as when read whole', [JSON.stringify(chunked) === JSON.stringify(rep), reportText(chunked) === text,
+  reportText(of(accents, DAY3, { chunk: 5 })) === reportText(of(accents)), reportText(of(accents)).includes('Résumé — 日本語のまとめ')], [true, true, true, true]);
 t('a subagent whose session\'s transcript is gone is listed, not dropped', (() => {
   const G = join(T, 'gone');
   unpack(G);
