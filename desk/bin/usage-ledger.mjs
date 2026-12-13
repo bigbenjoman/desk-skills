@@ -629,12 +629,14 @@ export function ticketRunCost(entries, { starts = [], runs = 0, calls = [] } = {
 // The stage a run is costed under in ticketRunCost's `by_stage`.
 const runStage = (l) => (l.escalation === 'fable' ? 'escalation' : l.start_stage ?? 'not recorded');
 // The points of its login's 7-day window a run's own readings saw used, from its first reading to its last
-// (`windows`), or null where it holds no reading at either end, only one reading (both ends are that one),
-// or they fall in different windows (bench-quota.mjs SAME_WINDOW_S). Any other session on the login in
-// that time is counted with it.
+// (`windows`), or null where it holds no reading at either end, only one reading (both ends are that one;
+// a line written before `readings` was recorded counts as one where its ends are the same reading), or
+// they fall in different windows (bench-quota.mjs SAME_WINDOW_S). Any other session on the login in that
+// time is counted with it.
 export function windowPoints(l) {
   const [a, b] = [l?.windows?.start?.seven_day, l?.windows?.end?.seven_day];
-  if (l?.windows?.readings < 2 || !Number.isFinite(a?.utilization) || !Number.isFinite(b?.utilization)
+  const one = l?.windows?.readings == null ? a?.utilization === b?.utilization && a?.resetsAt === b?.resetsAt : l.windows.readings < 2;
+  if (one || !Number.isFinite(a?.utilization) || !Number.isFinite(b?.utilization)
     || !(Math.abs(a.resetsAt - b.resetsAt) <= SAME_WINDOW_S) || b.utilization < a.utilization) return null;
   return Math.round((b.utilization - a.utilization) * 1e4) / 100;
 }

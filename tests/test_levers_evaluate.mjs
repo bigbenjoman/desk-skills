@@ -1286,7 +1286,9 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   t('DS-1635 AC1 a fresh session at a later stage is a worker start too, a review round\'s and Stage 7\'s are not',
     workerUsd({ cost_by_stage: [{ stage: '0', runs: 1, usd: 4 }, { stage: '4b', runs: 1, usd: 3 }, { stage: '5', runs: 1, usd: 2 }, { stage: '7', runs: 1, usd: 1 }, { stage: '9', runs: 1, usd: 0.5 }] }), 6.5);
   t('DS-1635 AC7 a ticket with no worker start, or none read, is unknown, never zero', [workerUsd({ cost_by_stage: [] }), workerPoints({ points_by_stage: [] }), workerPoints({ points_by_stage: [{ stage: '7', runs: 1, points: 1 }] })], [null, null, null]);
-  t('DS-1635 AC7 a run holding one reading saw no measured use: unknown, not zero', windowPoints({ windows: { start: { seven_day: { utilization: 0.2, resetsAt: 100 } }, end: { seven_day: { utilization: 0.2, resetsAt: 100 } }, readings: 1 } }), null);
+  const oneReading = { start: { seven_day: { utilization: 0.2, resetsAt: 100 } }, end: { seven_day: { utilization: 0.2, resetsAt: 100 } } };
+  t('DS-1635 AC7 a run holding one reading saw no measured use: unknown, not zero, on a line from before the count too',
+    [windowPoints({ windows: { ...oneReading, readings: 1 } }), windowPoints({ windows: oneReading }), windowPoints({ windows: { ...oneReading, readings: 2 } })], [null, null, 0]);
   t('DS-1635 AC7 readings whose resets differ by seconds are one window, as quota-per-ticket reads them', windowPoints({ windows: { start: { seven_day: { utilization: 0.2, resetsAt: 100 } }, end: { seven_day: { utilization: 0.25, resetsAt: 103 } }, readings: 4 } }), 5);
   t('DS-1635 AC7 the 7-day window points the worker starts saw used, unknown with no reading', ['config', 'sonnet', 'kimi'].map((a) => workerPoints(one[a])), [6, 2, null]);
 

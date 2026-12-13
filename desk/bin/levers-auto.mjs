@@ -360,14 +360,13 @@ export const REVIEW_LEVER = 'codex';
 // The instrument rule: a ticket carries no finder lever's arm beside a worker lever's, so neither arm
 // is blurred by the other. Drawn on for one, it has no arm in the others already; drawn on for none, a
 // holdback arm keeps its kind, else one kind, at random, keeps its off arms and the other's are dropped.
-// A balanced lever that entered its trial on its baseline (`entered`) keeps its arm before any holdback.
-function instrumentRule(out, registry, random, entered = null) {
+function instrumentRule(out, registry, random) {
   const ofKind = (m) => Object.keys(out.arms).filter((k) => registry[k]?.model === m);
   const finder = ofKind('finder');
   const worker = ofKind('worker');
   if (!finder.length || !worker.length) return;
   const held = (ks) => ks.some((k) => ['holdback', 'adopted'].includes(out.arms[k]));
-  const drop = worker.includes(entered) ? finder : held(finder) ? worker : held(worker) ? finder : random() < 0.5 ? finder : worker;
+  const drop = held(finder) ? worker : held(worker) ? finder : random() < 0.5 ? finder : worker;
   for (const k of drop) { delete out.arms[k]; delete out.trialIds[k]; }
 }
 
@@ -543,15 +542,15 @@ function drawGroup(out, { slug, size, machine, events, byLever, frozen, random, 
   for (const t of trials) {
     if (picked && picked !== t) continue;
     const l = registry[t.key];
-    // A balanced lever records no arm on a ticket that did not enter its trial; one that entered on its
-    // baseline carries what an off arm does.
+    // A balanced lever records no arm on a ticket that did not enter its trial. One that entered carries
+    // no other lever of the group on any arm, its baseline included, so every arm runs beside the same rest.
     if (balance[t.key]) {
       if (picked !== t) continue;
       const arm = balancedArm(events, { lever: t.key, trial: t.id, size, machine, eligible: balance[t.key].eligible, random });
       out.arms[t.key] = arm;
       out.trialIds[t.key] = t.id;
-      if (arm === l.baseline) refusedPick = true;
-      continue;
+      if (arm !== l.baseline) out.set.push(...picked.levers);
+      return;
     }
     let arm = !isValued(l) ? (picked === t ? 'on' : 'off') : picked === t ? onValue(l, random, gateFor(l), arms[t.key]) : l.baseline;
     const refused = picked === t && isValued(l) ? gateFor(l)(arm) : null;
@@ -567,13 +566,12 @@ function drawGroup(out, { slug, size, machine, events, byLever, frozen, random, 
     out.trialIds[t.key] = t.id;
   }
   if (picked && !refusedPick) { out.set.push(...picked.levers); return; }
-  const entered = picked && balance[picked.key] ? picked.key : null;
   const kept = keptLevers.filter((n) => !keptRefused(n));
   // A kept lever held for harm (harmHeld) is carried by no ticket admitted after the hold, past its
   // holdback as within it; within it, as `held` below, it still records its holdback arm.
   const carried = kept.filter((n) => !harmHeld(events, { key: n }, byLever));
   // Not drawn on for a trial: the kept set, exclusive unless its pair is proven.
-  if (pair && KEPT_STATES.includes(pair.state) && pair.levers.every((n) => carried.includes(n))) { out.set.push(...pair.levers); instrumentRule(out, registry, random, entered); return; }
+  if (pair && KEPT_STATES.includes(pair.state) && pair.levers.every((n) => carried.includes(n))) { out.set.push(...pair.levers); instrumentRule(out, registry, random); return; }
   const pick = (names) => (names.length === 1 ? names[0] : names[Math.min(names.length - 1, Math.floor(random() * names.length))]);
   // A lever adopted lately draws its holdback arm: `adopted` carries it, `holdback` what the repo kept
   // before it, the other kept levers (one, at random).
@@ -586,7 +584,7 @@ function drawGroup(out, { slug, size, machine, events, byLever, frozen, random, 
     if (out.arms[held] === 'adopted') out.set.push(held);
     else if (before.length) out.set.push(pick(before));
   } else if (carried.length) out.set.push(pick(carried));
-  instrumentRule(out, registry, random, entered);
+  instrumentRule(out, registry, random);
 }
 
 // The draw for ticket `key` from the repo's log events: the pin and the assign event recording it.
