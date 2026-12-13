@@ -48,6 +48,15 @@ t('AC1 the cost is the sum of the worker, resume, review round and fix try runs'
 t('AC1 it is listed by stage, in the order first reached', row('LC-1').cost_by_stage,
   [{ stage: '0', runs: 1, usd: 4.25 }, { stage: 'resume', runs: 1, usd: 1 }, { stage: '4b', runs: 1, usd: 2 }, { stage: 'task', runs: 1, usd: 0.5 }]);
 
+// DS-1635 AC7: the 7-day window points each stage's runs saw used reach the row from its own ledger lines.
+// LC-1's worker run read its window five times, 10% to 13%; its resume read it once, so is no figure.
+const seven = (utilization) => ({ seven_day: { utilization, resetsAt: 1764900000 } });
+const windowed = entries.map((l) => (l.run === 's-1a@2026-11-20T09:00:00.000Z' ? { ...l, windows: { start: seven(0.1), end: seven(0.13), readings: 5 } }
+  : l.run === 's-1a@2026-11-20T12:00:00.000Z' ? { ...l, windows: { start: seven(0.13), end: seven(0.14), readings: 1 } } : l));
+t('DS-1635 AC7 the row carries each stage\'s 7-day window points from its runs\' readings, null where a run has under two', row('LC-1', rowsWith({ entries: windowed })).points_by_stage,
+  [{ stage: '0', runs: 1, points: 3 }, { stage: 'resume', runs: 1, points: null }, { stage: '4b', runs: 1, points: null }, { stage: 'task', runs: 1, points: null }]);
+t('DS-1635 AC7 a ticket with a start that has no line has no quota reading, never the runs it has read as the whole', row('LC-4').points_by_stage, null);
+
 t('AC1 a later admission of the ticket takes its own run, whose line names the same batch', costOf(rows.find((r) => r.key === 'LC-1' && r.batch === 'again')), [60, true, null]);
 t('AC1 a batch moved to another name keeps the runs its lines recorded under the old one', rowsWith({ batches: [{ ...batches[0], name: 'moved' }, again] }).filter((r) => r.key === 'LC-1').map((r) => r.cost), [7.75, 60]);
 // The later admission's batch, its queue entry dropped: its start record and line are left.

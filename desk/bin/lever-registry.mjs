@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { workerLocation, workerLocalShare, workerModels, parseWorkerModels, parseWorkerLocation, parseLocalShare, repoConfigValue, repoConfigValues, configValues, LEVERS, MODEL_BASELINE, parseLevers, HOME, deskHome, skillsDir } from './desk-env.mjs';
-import { ALIAS, ROWS, legacyModelValue } from './config-schema.mjs';
+import { ALIAS, EFFORT_STARTS, ROWS, legacyModelValue } from './config-schema.mjs';
 import { SIZES } from './desk-q-eta.mjs';
 import { ARMS as REREVIEW_ARMS } from './rereview-seats.mjs';
 
@@ -224,10 +224,13 @@ export const ENTRIES = Object.freeze({
   // Every start of a ticket on each model in place of §3b Worker models' standard and high models
   // (`config`), its Stage 7 text model and its finders' left as they are (pass.mjs startModel). A model
   // the CLI cannot start on, or an endpoint model whose endpoint refuses the start, runs the start on the
-  // row's model instead, recorded as model_fallback.
+  // row's model instead, recorded as model_fallback. Its mechanism weighs the worker starts it governs,
+  // by the stage each started at (`starts`: every start a worker makes, the build, a fresh session at any
+  // stage, a resume and a fix try), fallbacks included; a review round's start (4b), Stage 7 and calls
+  // outside a run are not in it. Only XS and S tickets draw it: a larger one stays on config.
   'worker-model': {
-    layer: 'quality-risk', trialled: true, model: 'worker', values: [MODEL_BASELINE, ...WORKER_MODELS], baseline: MODEL_BASELINE,
-    mechanism: metric('dollars per ticket', null),
+    layer: 'quality-risk', trialled: true, model: 'worker', values: [MODEL_BASELINE, ...WORKER_MODELS], baseline: MODEL_BASELINE, bands: ['XS', 'S'],
+    mechanism: Object.freeze({ ...metric('worker-stage dollars per merged ticket', 0.15), starts: Object.freeze(EFFORT_STARTS.filter((s) => !['4b', '7'].includes(s))) }),
     trips: [POST_MERGE_REVERT, AUDIT_P0],
     code: [code('desk/bin/pass.mjs', 'startModel')],
     preconditions: [
