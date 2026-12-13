@@ -102,6 +102,9 @@ export const archivedOf = (q) => (q?.[ARCHIVED] ? q[ARCHIVED]() : {});
 // (Object.values on q.tickets sees only the live ones). A ticket in both, after a crash between the
 // archive's write and the queue's, is the live copy.
 export const everyTicket = (q) => ({ ...archivedOf(q), ...(q?.tickets ?? {}) });
+// When each admission ticket entry `t` records was made: its own, and those archiveDone kept from before it
+// (an entry archived before it kept them all has only the first).
+export const admissionsOf = (t) => [t?.added_at, t?.first_added_at, ...(t?.earlier_added_at ?? [])].filter(Boolean);
 // Whether `key` is archived and not live in queue `q`.
 export const isArchived = (q, key) => !!q?.tickets && !Object.hasOwn(q.tickets, key) && Object.hasOwn(archivedOf(q), key);
 
@@ -191,11 +194,12 @@ export function archiveDone(file, q, now = new Date().toISOString()) {
   if (!moving.length) return [];
   const a = readArchive(file);
   // A ticket archived before, admitted again and finished, keeps when it was first admitted
-  // (first_added_at), so the batch's worker cost still counts that first admission's rounds.
+  // (first_added_at), so the batch's worker cost still counts that first admission's rounds, and when
+  // each admission before its last was made (admissionsOf).
   for (const k of moving) {
-    const was = a.tickets[k];
-    const first = [was?.first_added_at, was?.added_at, q.tickets[k].first_added_at].filter(Boolean).sort()[0];
-    a.tickets[k] = { ...q.tickets[k], ...(first && first !== q.tickets[k].added_at ? { first_added_at: first } : {}), archived_at: now };
+    const t = q.tickets[k];
+    const before = [...new Set([...admissionsOf(a.tickets[k]), ...admissionsOf(t)])].filter((at) => at !== t.added_at).sort();
+    a.tickets[k] = { ...t, ...(before.length ? { first_added_at: before[0], earlier_added_at: before } : {}), archived_at: now };
   }
   writeJsonAtomic(archivePath(file), a);
   for (const k of moving) delete q.tickets[k];

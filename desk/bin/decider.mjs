@@ -894,6 +894,13 @@ export function outcome(rec, result, q = {}, { state = null } = {}) {
   return { settled, handed, cost: result.cost ?? null, ...(result.error ? { error: result.error } : {}) };
 }
 
+// The one ticket every item a session was given is about, for its usage ledger line; null where they are
+// about several, or any is the batch's own.
+export function ticketOfItems(items = []) {
+  const keys = new Set(items.map((i) => (i.kind === 'batch' ? null : i.ticket)));
+  return keys.size === 1 ? [...keys][0] ?? null : null;
+}
+
 // One line for the batch report: the session's cost and what it settled or handed on.
 export function reportLine(rec, o) {
   if (o.kept) return `decider ${rec.id}: ${costText(o.cost)}; stopped at the usage limit, so it settled nothing and handed nothing on; ${o.kept.map((i) => i.ticket).join(', ') || 'nothing'} kept for the next decider`;
