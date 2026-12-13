@@ -581,7 +581,10 @@ function decisionView({ e, before, all, repo, base }) {
       // A trial a recount left under half its tickets (levers-evaluate.mjs): count it on today's code, or
       // turn it off. Testing it again would leave the fingerprint map held.
       ? [{ choice: 'accept-reset', command: ACCEPT_RESET }, { choice: isValued(reg) ? reg.baseline : 'off', command: `levers decide ${repo} ${e.lever} ${isValued(reg) ? reg.baseline : 'off'}` }]
-      : decideChoices(e.lever).map((choice) => ({ choice, command: `levers decide ${repo} ${e.lever} ${choice}` })),
+      // Every arm but the baseline stopped for harm: clear one of them, or turn the lever off.
+      : e.reason_code === 'arms_all_stopped'
+        ? [...(e.arms ?? []).map((arm) => ({ choice: `clear ${arm}`, command: `levers clear ${repo} ${e.lever} ${arm}` })), { choice: reg.baseline, command: `levers decide ${repo} ${e.lever} ${reg.baseline}` }]
+        : decideChoices(e.lever).map((choice) => ({ choice, command: `levers decide ${repo} ${e.lever} ${choice}` })),
   };
 }
 const ACCEPT_RESET = 'node ~/.claude/desk/bin/levers-evaluate.mjs --recount --accept-reset';

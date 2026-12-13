@@ -403,6 +403,9 @@ export const REASON_CODES = Object.freeze({
   value_missing: 'a lever with more than two arms is kept or set by hand with no value of its own recorded, so its tickets cannot be assigned arms',
   pair_revert_no_figure: 'the pair trial was ended on a guardrail with no figure, so that end no longer counts',
   held_for_harm: 'a signal crossed its sequential test\'s boundary, so the lever is held for harm and Ben decides',
+  arm_stopped_for_harm: 'a signal crossed its sequential test\'s boundary on one arm, so that arm alone is stopped and the others keep drawing',
+  arm_cleared: 'Ben cleared an arm\'s stop, so it draws again',
+  arms_all_stopped: 'every arm but the baseline is stopped for harm, so its tickets run on the baseline and Ben decides',
   arm_model_unproven: 'too few of an arm\'s starts are proven to have run the model it assigned, so the arms cannot be judged',
   instrument_trial_open: 'a worker model lever\'s trial is open in the repo, so a finder lever does not adopt until it adopts or stops',
 });
@@ -558,6 +561,9 @@ export function heldValues(l, evaluated) {
 export const lever = (name, registry = REGISTRY) => registry[name] ?? null;
 // Whether a registry lever has more than two arms, each a value.
 export const isValued = (l) => Array.isArray(l?.values);
+// Whether registry lever `l` stops a harmed arm alone on trial (levers-auto.mjs armStops), rather than
+// holding the whole lever: a worker model lever with more than two arms.
+export const stopsArms = (l) => l?.model === 'worker' && isValued(l);
 // Whether registry lever `l` moves the model of one stage's start alone.
 export const startScoped = (l) => !!l?.model && l.stage != null;
 // Whether a ticket's trial arm `arm` for registry lever `l` (undefined for a pair key) is its on arm:
