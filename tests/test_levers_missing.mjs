@@ -254,8 +254,9 @@ const said = (x) => [x.decision, x.reason_code];
   t('AC11 a repair is in no arm\'s count and no list of what is missing', [x.n.on, x.n.outcomes, x.missing_outcomes.review.on.of, x.missing.some((f) => f.includes('base-red'))], [38 + 2, { on: 40, off: 40 }, 40, false]);
   t('AC11 nor is it in the evidence', jsonl(join(stateOf(SLUG), x.evidence_file)).some((e) => e.base_red_repair), false);
   t('AC11 the run prints what the repairs cost, one whose cost is not whole included and counted', ran.detail.at(-1), '  base-red repair spend, in no lever\'s sample: $7.05 over 2 repair(s) (repairs $7.05), 1 with its cost not fully recorded');
-  // The third line is the lever's share of tickets with a complete cost (test_lever_cost.mjs AC6).
-  t('AC1 and the decision line of each lever with missing outcomes', [ran.detail.length, ran.detail[0] === `  wrappers in repairs: adopt (adopt_all_conditions): ${x.reason}`], [3, true]);
+  // The second line is the lever's share of tickets with a complete cost, the third the unattributed
+  // control-plane spend (test_lever_cost.mjs AC6).
+  t('AC1 and the decision line of each lever with missing outcomes', [ran.detail.length, ran.detail[0] === `  wrappers in repairs: adopt (adopt_all_conditions): ${x.reason}`], [4, true]);
   t('AC11 the day\'s pooled record keeps it', jsonl(join(T, 'home', '.desk-autopilot', 'levers', 'pooled-evals.jsonl')).find((p) => p.lever === null)?.repairs, [{ repo: SLUG, name: 'repairs', tickets: 2, usd: 7.05, unknown: 1 }]);
 }
 
