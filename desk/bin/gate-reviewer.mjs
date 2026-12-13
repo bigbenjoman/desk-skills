@@ -72,7 +72,7 @@ export function update(rec, { seen = [], waits = [], now = Date.now(), batch = n
       const had = before[w.pr];
       const b = began[login]?.[w.pr] && Date.parse(began[login][w.pr]) <= now ? began[login][w.pr] : null;
       const since = had && had.head === w.head ? (b && Date.parse(b) < Date.parse(had.since) ? b : had.since) : b ?? iso(now);
-      r.waiting[w.pr] = { head: w.head, since, ...(batch ? { batch } : {}) };
+      r.waiting[w.pr] = { head: w.head, since, ...(batch ? { batch } : {}), ...(w.repair ? { repair: true } : {}) };
     }
   }
   return out;
@@ -218,13 +218,36 @@ export function downAsk(login, v, { repo, owner = null } = {}) {
   return { text, draft };
 }
 
+// A red base's repair PR waiting on a gate reviewer holds every merge into that base behind it, so it
+// is put to the person once it has waited REPAIR_WAIT_MIN, rather than after the reviewer's outage
+// threshold (at least FLOOR_MIN, four times its usual wait). A wait is a repair's where the pass marks it
+// so (`repair` on the wait, kept on the record's entry, so every batch's pass reads it).
+export const REPAIR_WAIT_MIN = 30;
+// The repair PRs `login` has kept waiting REPAIR_WAIT_MIN or more: [{ pr, since }], oldest first.
+export function repairWaits(rec, login, now = Date.now()) {
+  return Object.entries(rec.reviewers?.[login]?.waiting ?? {}).filter(([, w]) => w?.repair && now - Date.parse(w.since) >= REPAIR_WAIT_MIN * 60000)
+    .map(([pr, w]) => ({ pr: Number(pr), since: w.since })).sort((a, b) => Date.parse(a.since) - Date.parse(b.since));
+}
+// The ask for repair PRs `ws` (repairWaits) kept waiting on `login`. `owner` as downAsk's.
+export function repairAsk(login, ws, { repo, owner = null, now = Date.now() } = {}) {
+  const prs = ws.map((w) => `#${w.pr}`).join(', ');
+  const mins = Math.round((now - Date.parse(ws[0].since)) / 60000);
+  const it = ws.length === 1 ? 'it' : 'them';
+  return `red base repair waits on review: ${login} has not reviewed ${prs} on ${repo} in ${mins} minutes, and ${ws.length === 1 ? 'it is the repair' : 'they are repairs'} of a red base that holds every merge into it. `
+    + `${owner ? `${owner} runs ${login} (§4 Infra and security owner): ask them` : `Ask whoever runs ${login}`} to review ${it} now. This clears itself once ${login} reviews ${it}`;
+}
+
 // One pass's step, after its fix tries: the record updated with `seen` and `waits`, each reviewer that
 // reads as down put to the person as one ask in `state` (the repo's), the last pass's for it brought up
 // to date under its id while the outage is the same, in place of each PR's wait line, and the ask of one whose
-// outage has ended (its next review seen, or nothing waiting on it) dropped. A dry run writes nothing. -> the pass's report lines
+// outage has ended (its next review seen, or nothing waiting on it) dropped. A reviewer not down that keeps a
+// red base's repair waiting (repairWaits) gets the same one ask, worded for the repair, kept while it waits.
+// A dry run writes nothing. -> the pass's report lines
 // `seed`: seeded's reader, also the repo-wide read of a reviewer's latest review before it is called
 // down (repoLast), or null to read nothing from GitHub.
-export function reviewerStep(state, { seen = [], waits = [], now = Date.now(), owner = null, repo = '', dry = false, batch = null, live = null, seed = null } = {}) {
+// `urgent(key)`: whether the PR of ticket `key` is a red base's repair, or null where none is.
+export function reviewerStep(state, { seen = [], waits: all = [], now = Date.now(), owner = null, repo = '', dry = false, batch = null, live = null, seed = null, urgent = null } = {}) {
+  const waits = urgent ? all.map((w) => (urgent(w.key) ? { ...w, repair: true } : w)) : all;
   if (!seen.length && !waits.length && !hasRecord(state)) return [];
   // The record is the repo's, shared by its batches' passes: read, changed and written under its lock.
   let held = null;
@@ -281,10 +304,19 @@ function step(state, { seen, waits, now, owner, repo, dry, batch, live, seed }) 
       addAsk(state, text, now, { settles: 'reviewer', login });
     } catch (e) { lines.push(`gate reviewer: the ask for ${login} could not be recorded (${firstLine(e)})`); }
   }
+  const repairs = new Set();
+  for (const login of Object.keys(rec.reviewers)) {
+    const ws = down.has(login) ? [] : repairWaits(rec, login, now);
+    if (!ws.length) continue;
+    repairs.add(login);
+    lines.push(`gate reviewer: ${login} has kept red base repair ${ws.map((w) => `#${w.pr}`).join(', ')} waiting ${REPAIR_WAIT_MIN} minutes or more: on the needs-you list, as every merge into that base waits behind it`);
+    if (dry) continue;
+    try { addAsk(state, repairAsk(login, ws, { repo, owner, now }), now, { settles: 'reviewer', login }); } catch (e) { lines.push(`gate reviewer: the repair ask for ${login} could not be recorded (${firstLine(e)})`); }
+  }
   for (const w of waits) if (!down.has(w.login)) lines.push(w.line);
   if (dry) return lines;
   try {
-    for (const a of settleReviewer(state, (x) => !down.has(x.login) && ended(x))) lines.push(`needs-you: ask ${a.id} dropped, as the gate reviewer it named reviews again or nothing waits on it`);
+    for (const a of settleReviewer(state, (x) => !down.has(x.login) && !repairs.has(x.login) && ended(x))) lines.push(`needs-you: ask ${a.id} dropped, as the gate reviewer it named reviews again or nothing waits on it`);
   } catch (e) { lines.push(`gate reviewer: its asks could not be rechecked (${firstLine(e)})`); }
   rec.outages = outagesAfter(rec.outages, downSince, now);
   try { writeRecord(state, rec); } catch (e) { lines.push(`gate reviewer: its record could not be written (${firstLine(e)})`); }

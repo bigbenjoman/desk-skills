@@ -1433,7 +1433,10 @@ else process.exit(1);
     assert.equal(s.state, 'green');
     assert.equal(redNow(kept, s), null);
     const acts = decideBaseRed({ recorded, red: redNow(kept, s), known: true, line: null, repairWait: null, at, dry: false });
-    assert.deepEqual(acts, [{ type: 'set-batch', fields: ['base_red=null'] }]);
+    // DS-1659: the spell's phase times go to the spells log first.
+    assert.deepEqual(acts.map((a) => a.type), ['spell', 'set-batch']);
+    assert.deepEqual(acts[1], { type: 'set-batch', fields: ['base_red=null'] });
+    assert.deepEqual([acts[0].line.detected, acts[0].line.green, acts[0].line.phases], [kept.since, at, [{ from: 'detected', to: 'green', minutes: 119.4 }]]);
   });
   test('DS-1214 AC1 still red on the latest completed run, or unread, the record stands and its line is said', () => {
     const red = now({ [sha('b')]: { parent: sha('a'), runs: [run('CI gate', 'failure', 'u/2')] }, [sha('a')]: { parent: null, runs: [] } });

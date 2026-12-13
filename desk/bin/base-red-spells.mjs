@@ -1,0 +1,78 @@
+// A red base's spell, timed by phase, so a long one can be read without rebuilding it from the logs:
+// when the driver first read it red (detected), when its repair worker first spawned, when its PR was
+// first seen, when the repair merged, and when the base read green again. A batch's pass keeps the
+// repair times on the batch's `base_red` record as `repairs_seen` while the spell lasts
+// (pass/base-gate.mjs decideBaseRed, stampRepairs), and once the base reads green writes the spell as
+// one line of <repo state>/base-red-spells.jsonl:
+//   { branch, checks, detected, green, minutes, repairs: [{ key, spawned, pr, opened, merged }],
+//     phases: [{ from, to, minutes }], longest: '<from> → <to>' | null }
+// `opened` is when a pass first read the repair's PR on its row, so it is as late as one pass interval
+// after the PR opened. A phase whose end was never reached (no repair spawned, a repair that never
+// merged) is left out, and the next one runs from the last point that was.
+import { appendFileSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+
+export const FILE = 'base-red-spells.jsonl';
+export const spellsPath = (state) => join(state, FILE);
+
+const ms = (iso) => Date.parse(iso ?? '');
+const prOf = (row) => {
+  const n = Number(row?.result?.pr ?? row?.draft_pr);
+  return Number.isInteger(n) && n > 0 ? n : null;
+};
+
+// The repair rows of the spell that began at `since`: the one the spell is on (`key`), and any admitted
+// or merged since the spell began. An earlier spell's repair, merged before it, is not this one's.
+export function spellRepairs(rows, { since, key = null }) {
+  const from = ms(since);
+  return (Array.isArray(rows) ? rows : []).filter((r) => r?.key && (r.key === key || ms(r.added_at) >= from || ms(r.merged_at) >= from));
+}
+
+// `seen` (the record's `repairs_seen`, { <key>: { spawned, pr, opened, merged } }) brought up to date with
+// `rows` as a pass at `at` reads them. A PR is `opened` at the first pass that reads it, and keeps that.
+export function stampRepairs(seen, rows, at) {
+  const out = { ...(seen ?? {}) };
+  for (const r of rows) {
+    const was = out[r.key] ?? {};
+    const pr = prOf(r) ?? was.pr ?? null;
+    out[r.key] = { spawned: r.spawned_at ?? was.spawned ?? null, pr, opened: was.opened ?? (pr != null ? at : null), merged: r.merged_at ?? was.merged ?? null };
+  }
+  return out;
+}
+
+const minutes = (from, to) => Math.round((ms(to) - ms(from)) / 6000) / 10;
+const earliest = (xs) => xs.filter((x) => Number.isFinite(ms(x))).sort((a, b) => ms(a) - ms(b))[0] ?? null;
+
+// The spell's one line, from the batch's record `rec` (its `since` and `repairs_seen`) once the base
+// reads green at `green`. -> the line, or null where the record names no start.
+export function spellLine(rec, green) {
+  if (!Number.isFinite(ms(rec?.since)) || !Number.isFinite(ms(green))) return null;
+  const repairs = Object.entries(rec.repairs_seen ?? {}).map(([key, r]) => ({ key, ...r }))
+    .sort((a, b) => (ms(a.spawned ?? a.opened) || Infinity) - (ms(b.spawned ?? b.opened) || Infinity));
+  const merges = repairs.map((r) => r.merged).filter((x) => Number.isFinite(ms(x)));
+  const points = [['detected', rec.since], ['repair spawned', earliest(repairs.map((r) => r.spawned))], ['PR opened', earliest(repairs.map((r) => r.opened))],
+    ['repair merged', merges.sort((a, b) => ms(b) - ms(a))[0] ?? null], ['green', green]];
+  // Each point present and not before the one kept last: an earlier spell's repair spawned before this
+  // spell began says nothing of this one's time to spawn.
+  const kept = [];
+  for (const [name, at] of points) if (Number.isFinite(ms(at)) && (!kept.length || ms(at) >= ms(kept[kept.length - 1][1]))) kept.push([name, at]);
+  if (kept[kept.length - 1]?.[0] !== 'green') return null;
+  const phases = kept.slice(1).map(([to, at], i) => ({ from: kept[i][0], to, minutes: minutes(kept[i][1], at) }));
+  const top = phases.reduce((m, p) => (m == null || p.minutes > m.minutes ? p : m), null);
+  return { branch: rec.branch ?? null, checks: rec.checks ?? (rec.check ? [rec.check] : []), detected: rec.since, green, minutes: minutes(rec.since, green),
+    repairs, phases, longest: top ? `${top.from} → ${top.to}` : null };
+}
+
+const fmt = (m) => (m >= 90 ? `${Math.round(m / 6) / 10}h` : `${Math.round(m)}m`);
+// The spell in a line, for the pass's report.
+export const spellWords = (l) => `${l.branch}: RED BASE spell over, red ${fmt(l.minutes)} from ${l.detected}: ${l.phases.map((p) => `${p.from} → ${p.to} ${fmt(p.minutes)}`).join(', ')}`
+  + `${l.longest ? ` (longest: ${l.longest})` : ''}`;
+
+// Appends the spell's line. -> { ok, why }
+export function recordSpell(state, line) {
+  try {
+    mkdirSync(state, { recursive: true });
+    appendFileSync(spellsPath(state), `${JSON.stringify(line)}\n`);
+    return { ok: true, why: null };
+  } catch (e) { return { ok: false, why: String(e?.message ?? e).split('\n')[0] }; }
+}

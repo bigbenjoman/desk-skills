@@ -40,6 +40,8 @@
 import { cutText } from '../cut-text.mjs';
 import { BASE_RED_MS, BASE_RED_REPAIR_MS, baseRedWait } from './deadlines.mjs';
 import { repairWaitLine } from '../queue-states.mjs';
+import { spellRepairs, stampRepairs, spellLine, spellWords } from '../base-red-spells.mjs';
+export { recordSpell } from '../base-red-spells.mjs';
 import { evaluateGate, latestPerCheck } from '../gate.mjs';
 import { reviewGates } from '../fix-tries.mjs';
 import { waitOn } from './shared.mjs';
@@ -254,8 +256,11 @@ function* gate(s) {
 //              dropped, or it merged with the base still red), or null
 //   capAsks    [{ key, id }]: each needs-you ask a capped red put there, with the live repair row marked with
 //              it (cap_asked), or key null where none is (pass.mjs capAsksOf)
+//   repairRows the batch's repair rows for this base, archived ones included: their spawn, PR and merge
+//              times are kept on the record as `repairs_seen` (base-red-spells.mjs stampRepairs)
 //   at, dry    the pass's time (ISO), and a dry run
-// Actions: set-batch {fields}, notice {line} (the line for the report's RED BASE), drop-cap-ask {key, id}
+// Actions: set-batch {fields}, notice {line} (the line for the report's RED BASE), spell {line, words}
+// (once the base reads green, the spell's phase times for base-red-spells.jsonl, and their report line), drop-cap-ask {key, id}
 // (once the base reads green, the repair-cap ask taken off needs-you and its mark cleared), and the shared report.
 // An ask with no row of this batch's marked with it is taken off only by a batch that recorded the red: the
 // asks are the repo's, and a batch that never saw the red may not have read the base yet. The drops come
@@ -265,7 +270,9 @@ export function decideBaseRed(s) {
   if (!s.red) {
     if (!s.known || s.dry) return [];
     const drops = (s.capAsks ?? []).filter((a) => a.key || was).map((a) => ({ type: 'drop-cap-ask', key: a.key, id: a.id }));
-    return [...drops, ...(was ? [setBatch('base_red=null')] : [])];
+    // The spell's phase times, with its repairs as this pass reads them, go to the spells log first.
+    const line = was ? spellLine({ ...was, repairs_seen: stampRepairs(was.repairs_seen, spellRepairs(s.repairRows, { since: was.since, key: was.repair?.split(' ')[0] }), s.at) }, s.at) : null;
+    return [...drops, ...(line ? [{ type: 'spell', line, words: spellWords(line) }] : []), ...(was ? [setBatch('base_red=null')] : [])];
   }
   const acts = [];
   const same = was?.branch === s.red.branch && was.since === s.red.since;
@@ -287,8 +294,11 @@ export function decideBaseRed(s) {
   // desk-q and needs-you, which draw a red line once it has waited past the pass interval.
   const { repair_wait: _rw, ...prior } = was ?? {};
   const wait = s.repairStart ? { repair_wait: s.repairStart } : {};
-  const kept = same ? { ...prior, ...live, ...mark, deadline, ...wait }
-    : { branch: s.red.branch, check: live.check, checks: live.checks, since: s.red.since, deadline, merges: live.merges, ...mark, ...wait };
+  // Its repairs' spawn, PR and merge times (base-red-spells.mjs), kept for the spell's line once it ends.
+  const seen = stampRepairs(same ? prior.repairs_seen : null, spellRepairs(s.repairRows, { since: s.red.since, key: s.repair?.split(' ')[0] }), s.at);
+  const phases = Object.keys(seen).length ? { repairs_seen: seen } : {};
+  const kept = same ? { ...prior, ...live, ...mark, deadline, ...wait, ...phases }
+    : { branch: s.red.branch, check: live.check, checks: live.checks, since: s.red.since, deadline, merges: live.merges, ...mark, ...wait, ...phases };
   const { escalated: _e, ...unescalated } = kept;
   const rec = kept.escalated && Date.parse(s.at) < Date.parse(deadline) ? unescalated : kept;
   if (!same || moved) acts.push({ type: 'notice', line: s.line });

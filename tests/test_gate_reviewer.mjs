@@ -61,6 +61,39 @@ GR.writeRecord(C, quiet);
 GR.reviewerStep(C, { waits: [wait(3, 'h3'), wait(4, 'h4')], now: at(80) });
 const cl = GR.reviewerStep(C, { seen: [{ login: BOT, pr: 3, head: 'h3', reviewedAtHead: true, last: iso(95) }], waits: [wait(4, 'h4')], now: at(96) });
 t('#1365 a clean review of one PR clears the ask, and the other PR\'s wait is its own line again', j([readAsks(C).length, cl.filter((l) => l.startsWith('fix tries: PR #4')).length]), j([0, 1]));
+// DS-1659: a red base's repair PR waiting on the reviewer is put to the person after REPAIR_WAIT_MIN, long
+// before the reviewer reads as down (four times a 90-minute usual wait here).
+{
+  const REPAIR = 'base-red-main-20261124100000';
+  const rwait = (pr, key) => ({ ...wait(pr), key });
+  const urgent = (k) => k === REPAIR;
+  const slow = { reviewers: { [BOT]: { last: iso(0), lags: [60, 90, 120], waiting: {} } } };
+  const R = scratch('gate-reviewer-repair-');
+  GR.writeRecord(R, slow);
+  const step = (o, dir = R) => GR.reviewerStep(dir, { repo: 'acme/widgets', urgent, ...o });
+  step({ waits: [rwait(7, REPAIR), rwait(8, 'T-8')], now: at(10) });
+  let l = step({ waits: [rwait(7, REPAIR), rwait(8, 'T-8')], now: at(39) });
+  t('DS-1659 AC4 a repair PR waiting under 30 minutes is no ask, and its wait line is reported as before', j([readAsks(R).length, l.filter((x) => x.startsWith('fix tries:')).length]), j([0, 2]));
+  t('DS-1659 AC4 the record marks the repair\'s wait alone', j(Object.entries(GR.readRecord(R).reviewers[BOT].waiting).map(([pr, w]) => [pr, !!w.repair])), j([['7', true], ['8', false]]));
+  l = step({ waits: [rwait(7, REPAIR), rwait(8, 'T-8')], now: at(41) });
+  let ra = readAsks(R);
+  t('DS-1659 AC4 past 30 minutes the repair is one ask, naming it and not the other PR, with the reviewer not down',
+    j([ra.length, ra[0]?.settles, /^red base repair waits on review: agent-pullbot has not reviewed #7 on acme\/widgets in 31 minutes/.test(ra[0]?.text ?? ''), /#8/.test(ra[0]?.text ?? ''),
+      GR.verdict(GR.readRecord(R), BOT, at(41)).down, l.some((x) => x.startsWith(`gate reviewer: ${BOT} has kept red base repair #7 waiting`))]), j([1, 'reviewer', true, false, false, true]));
+  const id = ra[0]?.id;
+  step({ seen: [{ login: BOT, pr: 8, head: 'h8', reviewedAtHead: true, last: iso(45) }], waits: [rwait(7, REPAIR)], now: at(50) });
+  ra = readAsks(R);
+  t('DS-1659 AC4 a review of another PR keeps the repair\'s ask, under the same id', j([ra.length, ra[0]?.id]), j([1, id]));
+  GR.reviewerStep(R, { repo: 'acme/widgets', waits: [], now: at(52), batch: 'X-1', live: ['X-1'] });
+  t('DS-1659 AC4 another batch\'s pass, with nothing of its own waiting and no repair of its own, keeps it', readAsks(R).length, 1);
+  l = step({ seen: [{ login: BOT, pr: 7, head: 'h7', reviewedAtHead: true, last: iso(55) }], waits: [], now: at(56) });
+  t('DS-1659 AC4 the repair\'s review drops the ask', j([readAsks(R).length, l.some((x) => /^needs-you: ask \d+ dropped/.test(x))]), j([0, true]));
+  const N = scratch('gate-reviewer-norepair-');
+  GR.writeRecord(N, slow);
+  GR.reviewerStep(N, { repo: 'acme/widgets', waits: [rwait(7, REPAIR)], now: at(10) });
+  GR.reviewerStep(N, { repo: 'acme/widgets', waits: [rwait(7, REPAIR)], now: at(41) });
+  t('DS-1659 AC4 with the base not red (no urgent), the same wait asks nothing before the reviewer is down', readAsks(N).length, 0);
+}
 // Each batch's pass replaces only its own waits: the standing batch's pass with nothing waiting leaves a
 // named batch's waits, and the reviewer still reads as down from them.
 let mb = GR.update({ reviewers: {} }, { waits: [wait(6)], now: at(0), batch: 'X-1' });

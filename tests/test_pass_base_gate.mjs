@@ -257,7 +257,26 @@ t('sliceLabel says no slice as null', sliceLabel(undefined), null);
     j([notices(decide({ recorded: rec, repair: 'main-red-2', at: minsOn(20) })).length, recordOf(decide({ recorded: rec, repair: 'main-red-2', at: minsOn(20) }))?.repair]), j([0, 'main-red-2']));
 
   t('AC4 once the driver reads it green, the record is cleared', j(batchWrites(decide({ recorded: esc, red: null, line: null }))), j(['base_red=null']));
-  t('AC4 with nothing said', j(decide({ recorded: esc, red: null, line: null }).filter((a) => a.type !== 'set-batch')), '[]');
+  t('AC4 with nothing said but the spell\'s line', j(decide({ recorded: esc, red: null, line: null }).filter((a) => !['set-batch', 'spell'].includes(a.type))), '[]');
+  // DS-1659 AC3: each spell's phase times, kept on the record pass by pass, are one line once it ends.
+  const repairRows = (fields = {}) => [{ key: 'base-red-main-20261118113000', added_at: minsOn(1), spawned_at: minsOn(12), ...fields },
+    { key: 'base-red-main-20261117090000', added_at: '2026-11-17T09:00:00.000Z', merged_at: '2026-11-17T12:00:00.000Z', result: { pr: 700 } }];
+  const s1 = recordOf(decide({ recorded: rec, at: minsOn(15), repairRows: repairRows(), repair: 'base-red-main-20261118113000' }));
+  t('DS-1659 AC3 the record keeps this spell\'s repair as it spawned, and not an earlier spell\'s merged one',
+    j(s1?.repairs_seen), j({ 'base-red-main-20261118113000': { spawned: minsOn(12), pr: null, opened: null, merged: null } }));
+  const s2 = recordOf(decide({ recorded: s1, at: minsOn(40), repairRows: repairRows({ draft_pr: 901 }), repair: 'base-red-main-20261118113000' }));
+  t('DS-1659 AC3 its PR is opened at the first pass that reads it', j(s2?.repairs_seen?.['base-red-main-20261118113000']), j({ spawned: minsOn(12), pr: 901, opened: minsOn(40), merged: null }));
+  const s3 = recordOf(decide({ recorded: s2, at: minsOn(50), repairRows: repairRows({ result: { pr: 901 }, merged_at: minsOn(130) }), repair: 'base-red-main-20261118113000' }));
+  t('DS-1659 AC3 a later pass keeps when it was first read, and adds the merge', j(s3?.repairs_seen?.['base-red-main-20261118113000']), j({ spawned: minsOn(12), pr: 901, opened: minsOn(40), merged: minsOn(130) }));
+  const over = decide({ recorded: s3, red: null, line: null, at: minsOn(160), repairRows: repairRows({ result: { pr: 901 }, merged_at: minsOn(130) }) });
+  const sp = over.find((a) => a.type === 'spell');
+  t('DS-1659 AC3 green writes the spell as one line: detected, spawned, PR opened, merged, green, each phase timed, the longest named',
+    j([sp?.line.detected, sp?.line.green, sp?.line.minutes, sp?.line.phases.map((p) => `${p.from}>${p.to}:${p.minutes}`), sp?.line.longest, sp?.line.repairs.map((r) => r.key)]),
+    j([SINCE, minsOn(160), 160, ['detected>repair spawned:12', 'repair spawned>PR opened:28', 'PR opened>repair merged:90', 'repair merged>green:30'], 'PR opened → repair merged', ['base-red-main-20261118113000']]));
+  t('DS-1659 AC3 with its report line', sp?.words, `main: RED BASE spell over, red 2.7h from ${SINCE}: detected → repair spawned 12m, repair spawned → PR opened 28m, PR opened → repair merged 1.5h, repair merged → green 30m (longest: PR opened → repair merged)`);
+  const byHand = decide({ recorded: rec, red: null, line: null, at: minsOn(200), repairRows: [] }).find((a) => a.type === 'spell');
+  t('DS-1659 AC3 a spell no repair ran in is one phase, detected to green', j([byHand?.line.phases, byHand?.line.longest]), j([[{ from: 'detected', to: 'green', minutes: 200 }], 'detected → green']));
+  t('DS-1659 AC3 a stale driver record, or a dry run, writes no spell', j([decide({ recorded: s3, red: null, known: false, line: null }), decide({ recorded: s3, red: null, line: null, dry: true })]), '[[],[]]');
   t('AC4 a stale driver record keeps the batch\'s as it is', j(decide({ recorded: esc, red: null, known: false, line: null })), '[]');
   t('no red base and none recorded: nothing', j(decide({ red: null, line: null })), '[]');
   t('a dry run says the notice and records nothing', j([notices(decide({ dry: true })).length, batchWrites(decide({ dry: true }))]), j([1, []]));
@@ -291,7 +310,7 @@ t('sliceLabel says no slice as null', sliceLabel(undefined), null);
     j([decide({ recorded: esc, red: null, line: null, capAsks: [{ key: null, id: 4 }] }).filter((a) => a.type === 'drop-cap-ask'), decide({ red: null, line: null, capAsks: [{ key: null, id: 4 }] })]),
     j([[{ type: 'drop-cap-ask', key: null, id: 4 }], []]));
   t('DS-1126 AC3 the cap asks are taken off before the record is cleared, so a failed one can keep it',
-    j(decide({ recorded: esc, red: null, line: null, capAsks: [{ key: 'k', id: 3 }] }).map((a) => a.type)), j(['drop-cap-ask', 'set-batch']));
+    j(decide({ recorded: esc, red: null, line: null, capAsks: [{ key: 'k', id: 3 }] }).map((a) => a.type)), j(['drop-cap-ask', 'spell', 'set-batch']));
   t('DS-1126 AC3 a stale driver record, or a dry run, takes nothing off', j([decide({ recorded: esc, red: null, known: false, line: null, capAsks: [{ key: 'k', id: 3 }] }), decide({ recorded: esc, red: null, line: null, dry: true, capAsks: [{ key: 'k', id: 3 }] })]), '[[],[]]');
 }
 
