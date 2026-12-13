@@ -91,7 +91,7 @@ export function* decideReopen(snap) {
   for (const { t, s, owed } of toReopen) {
     const n = String(s.pr);
     if (!owed) yield set(t.key, `reopening=${n}`);
-    const closed = s.state === 'CLOSED' ? { ok: true } : yield { type: 'pr-close', key: t.key, pr: n };
+    const closed = s.state === 'CLOSED' ? { ok: true } : yield { type: 'pr-close', key: t.key, pr: n, head: s.head };
     const r = closed.ok ? yield { type: 'pr-reopen', key: t.key, pr: n } : closed;
     if (r.ok) {
       // Until the next pass reads it, desk-q shows it reopened rather than its unreported checks.
@@ -192,7 +192,7 @@ export function* decideUndraft(snap) {
     // confirmMergeable, on this pass's status read) reads as in conflict here too.
     const merge = treeConflicting(s, head) ? { mergeState: 'DIRTY', mergeable: 'CONFLICTING' } : { mergeState: v.mergeStateStatus, mergeable: v.mergeable };
     const c = undraftCall(t, { number: n, head, base: v.baseRefName ?? null, baseHead: s.base_head ?? null, branch: v.headRefName ?? null, ...merge, body: v.body, reviews: v.reviews, comments: v.comments, checks: latestPerCheck(normaliseRollup(v.statusCheckRollup)), carry, scope },
-      { ...passCfg, verdictHandle: handle, passAt: snap.at, spine, ...reads.driver(n, head), built: (h) => reads.built(n, h), behind, evidenceRun: (h) => reads.evidenceRun(n, h), shotDir: reads.shotDir(t),
+      { ...passCfg, mirrored: !!v.mirrored, verdictHandle: handle, passAt: snap.at, spine, ...reads.driver(n, head), built: (h) => reads.built(n, h), behind, evidenceRun: (h) => reads.evidenceRun(n, h), shotDir: reads.shotDir(t),
         // Files a preview-database PR's cells name that did not pass its error-page check as they are count
         // as not taken, so a capture worker takes and checks them rather than their being uploaded.
         missingShots: (body) => {
@@ -324,7 +324,7 @@ export function* decideUndraft(snap) {
     else if (c.call === 'repair') {
       // One repair per spell with no answer: refused, it is the person's at once; a wait on the
       // preview build records nothing, so the next pass tries it.
-      const r = yield { type: 'update-branch', key: t.key, t, pr: n, branch: v.headRefName ?? t.branch ?? null };
+      const r = yield { type: 'update-branch', key: t.key, t, pr: n, branch: v.headRefName ?? t.branch ?? null, head };
       if (r.wait) {
         yield out(`undraft: PR #${n} (${t.key}) stays draft for now: ${c.stuck}; its branch update ${r.wait}`);
         rec = { ...rec, call: 'wait', why: `${c.stuck}; its branch update ${r.wait}`, action: null };
@@ -354,7 +354,7 @@ export function* decideUndraft(snap) {
       // `head` is what the read gave: one taken from the supervisor tick's read is confirmed before the
       // undraft (pass/pr-read.mjs headMoved), and a head moved since or unconfirmed, or a PR out of draft
       // already, waits.
-      const r = yield { type: 'ready', key: t.key, pr: n, head };
+      const r = yield { type: 'ready', key: t.key, pr: n, head, seen: v.statusCheckRollup, reviews: v.reviews ?? [] };
       if (r.moved) {
         yield out(`undraft: PR #${n} (${t.key}) stays draft for now: ${r.out}; the next pass reads it again`);
         rec = { ...rec, call: 'wait', why: r.out, action: null };
@@ -366,6 +366,9 @@ export function* decideUndraft(snap) {
         else if (c.range) yield { type: 'carried', key: t.key, pr: n, head };
         if (c.note) yield { type: 'note', line: c.note };
         if (c.past && !c.past.queued) yield* crashedPast(t, n, c.past, true);
+      } else if (r.skipped) {
+        yield out(`undraft: PR #${n} (${t.key}) stays draft for now: marking it ready was ${r.out}; the next pass tries again`);
+        rec = { ...rec, call: 'wait', why: `marking it ready was ${r.out}`, action: null };
       } else {
         const why = lastLine(r.out);
         yield { type: 'undraft-error', line: `${t.key}: gh pr ready ${n} failed: ${why}` };
