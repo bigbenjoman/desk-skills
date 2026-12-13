@@ -64,10 +64,13 @@ const saidBy = (d) => (d?.type === 'assistant' ? (d.message?.content ?? []).map(
 // Only what the worker itself said: its text blocks and its final result (`texts`). Tool inputs
 // and tool results are never read, so a grep for a marker, or a file that quotes one, is not the
 // worker printing it. The one exception is a stage the worker echoed at the start of a Bash
-// command: `said` is `texts` with those stages interleaved in log order, for reading markers.
+// command: `said` is `texts` with those stages interleaved in log order, for reading markers, and `times`
+// when each of `said` was said, in epoch ms: an event with no time of its own takes the last one's.
 export function readLog(logText) {
   const texts = [];
   const said = [];
+  const times = [];
+  let at = NaN;
   let result = null;
   for (const line of logText.split('\n')) {
     let d;
@@ -78,9 +81,10 @@ export function readLog(logText) {
       result = d;
       if (typeof d.result === 'string') texts.push(d.result);
     }
-    said.push(...saidBy(d));
+    at = Date.parse(d.timestamp ?? '') || at;
+    for (const s of saidBy(d)) { said.push(s); times.push(at); }
   }
-  return { texts, said, result };
+  return { texts, said, times, result };
 }
 
 // [name, value] for every marker the worker printed, in order. The one reading of markers:
