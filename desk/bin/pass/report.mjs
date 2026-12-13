@@ -240,6 +240,7 @@ export function decideGroups(s) {
 //   gatePending, epicPending, promotionPending   a base gate, epic PR or promotion still to come
 //   followPending            a follow-step checker running or still to start (pass/follow-steps.mjs)
 //   previewDbPending         a preview database still to delete (preview-db.mjs records)
+//   uploadFaultPending       this pass had an upload fault, which only a later pass can clear
 //   spawned                 how many tickets this pass spawned
 //   clearsWhenMaxMs          claims.mjs clearsWhenMaxMs, §3b's row (unset is its default)
 // -> { waiting, parked, idle, status, needsYou }
@@ -272,7 +273,7 @@ export function verdictOf(s) {
     ...s.blocked.map((b) => `${b.key}: ${b.open_questions} question(s) open — answer with answer.mjs ${b.key} "<answer>"`),
   ];
   const parked = ownParks(s).filter(personsPark).map(({ p }) => p);
-  const idle = batchIdle(s.queue, (n) => s.prStates[n] ?? null) && !s.gatePending && !s.epicPending && !s.promotionPending && !s.followPending && !s.previewDbPending;
+  const idle = batchIdle(s.queue, (n) => s.prStates[n] ?? null) && !s.gatePending && !s.epicPending && !s.promotionPending && !s.followPending && !s.previewDbPending && !s.uploadFaultPending;
   const status = idle ? 'idle' : (waiting.length || parked.length) ? 'show_person' : s.spawned ? 'go_on' : 'nothing_yet';
   const needsYou = [...parked.map((p) => p.key), ...waiting.map((x) => x.split(':')[0])];
   return { waiting, parked, idle, status, needsYou };
@@ -347,6 +348,11 @@ export function heldGreenPushes(queue, slug, isRepair = () => false) {
     };
   });
 }
+
+// Whether a pass report says another pass is to do something, whatever else changes: a read that failed, or
+// work that waits for a worker or the base worktree. The supervisor then never skips that next pass.
+const AGAIN = /\b(?:next|later) pass\b|\bonce a worker may\b|\bwaits on the base (?:gate|worktree)\b/i;
+export const promisesPass = (lines) => lines.some((l) => AGAIN.test(String(l)));
 
 // The JSON verdict's `push` and `push_keep` from everything the pass pushes: `push` holds only what may
 // be sent, and `push_keep` the keys of `keep` pushes, which a reader keeps among those it sent only if it

@@ -55,7 +55,7 @@ import { readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { requestOf, requestUsd } from './cache-report.mjs';
+import { keepRequest, requestOf, requestUsd } from './cache-report.mjs';
 import { projectsDirs } from './claude-logins.mjs';
 import { GUARDRAILS } from './lever-registry.mjs';
 import { EVIDENCE_KEEP_DAYS, GUARDS, outcomeIn, withOutcomes } from './levers-evaluate.mjs';
@@ -68,8 +68,9 @@ import { FINISHED, STATES } from './queue-states.mjs';
 import { prOutcomes } from './pr-outcomes.mjs';
 import { WATCH_DAYS } from './post-merge.mjs';
 import { marksStage } from './harvest.mjs';
-import { shellCommands } from './log-tool-calls.mjs';
+import { commandWords, gitPushArgs, shellCommands } from './log-tool-calls.mjs';
 import { hookState } from './handoff.mjs';
+import { columns } from './machine.mjs';
 import { LARGE_WINDOW, SMALL_WINDOW, default1m } from './model-windows.mjs';
 
 // The queue states a ticket is still in progress in: neither finished nor parked.
@@ -138,11 +139,10 @@ const MERGED = /merged pull request \S*?#(\d+) \((.+)\)/i;
 function workIn(command, output) {
   const prs = [];
   const pushed = [];
-  for (let words of shellCommands(command)) {
-    while (words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0]) || words[0] === 'rtk')) words = words.slice(1);
+  for (const simple of shellCommands(command)) {
     // A redirection (`2>`, `>out`, the file after a bare `>`) and a bare variable (`$1`) are not
     // arguments we can read; a quoted body holding `$(cat <<EOF ...)` is.
-    words = words.filter((x, i) => !/^\d*[<>]/.test(x) && !/^\d*[<>]+$/.test(words[i - 1] ?? '') && !/^\$\S*$/.test(x));
+    const words = commandWords(simple).filter((x, i, all) => !/^\d*[<>]/.test(x) && !/^\d*[<>]+$/.test(all[i - 1] ?? '') && !/^\$\S*$/.test(x));
     if (words[0] === 'gh' && words[1] === 'pr' && ['create', 'merge'].includes(words[2])) {
       const opts = {};
       const pos = [];
@@ -164,14 +164,12 @@ function workIn(command, output) {
         prs.push({ number, title: said && Number(said[1]) === number ? said[2] : null, head: arg && !url && !/^\d+$/.test(arg) ? arg : null, repo: url?.[1] ?? repo });
       }
     }
-    if (words[0] === 'git') {
-      let i = 1;
-      while (i < words.length && words[i].startsWith('-')) i += ['-C', '-c'].includes(words[i]) ? 2 : 1;
-      if (words[i] !== 'push') continue;
+    const args = gitPushArgs(words);
+    if (args) {
       const pos = [];
-      for (i += 1; i < words.length; i += 1) {
-        if (['-o', '--push-option', '--repo'].includes(words[i])) i += 1;
-        else if (!words[i].startsWith('-')) pos.push(words[i]);
+      for (let i = 0; i < args.length; i += 1) {
+        if (['-o', '--push-option', '--repo'].includes(args[i])) i += 1;
+        else if (!args[i].startsWith('-')) pos.push(args[i]);
       }
       for (const ref of pos.slice(1)) {
         const b = ref.replace(/^\+/, '').split(':').pop().replace(/^refs\/heads\//, '');
@@ -253,10 +251,7 @@ function sessionOf(file, text) {
     firstInput ??= inputOf(r);
     if (afterBoundary) { overheads.push(inputOf(r)); afterBoundary = false; }
     seenRequest = true;
-    const key = r.id ?? `line-${requests.size}`;
-    const had = requests.get(key);
-    if (had) had.output = Math.max(had.output, r.output);
-    else requests.set(key, r);
+    keepRequest(requests, r);
   }
   // A worker session starts from its briefing, never a .handoffs/ file: its first request is its start-up.
   if (worker && !resumed && firstInput != null) overheads.unshift(firstInput);
@@ -266,8 +261,8 @@ function sessionOf(file, text) {
   return {
     id: basename(file, '.jsonl'), project: basename(join(file, '..')), arm, named, resumed_from: resumedFrom,
     fires: fires.size, compactions, resumed, handoffs: compactions + (resumed ? 1 : 0), resume_overheads: overheads,
-    usd: [...requests.values()].reduce((s, r) => s + (requestUsd(r)?.total ?? 0), 0),
-    unpriced: [...requests.values()].filter((r) => !requestUsd(r)).length,
+    usd: [...requests.values()].reduce((s, { r }) => s + (requestUsd(r)?.total ?? 0), 0),
+    unpriced: [...requests.values()].filter(({ r }) => !requestUsd(r)).length,
     active_hours: active / 3_600_000, start: times[0] ?? null, end: times.at(-1) ?? null, branch: [...branches].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null,
     branches: [...branches.keys()], prs: work.prs, pushed: [...new Set(work.pushed)], tool_calls: calls.size, tool_errors: errors,
     peak, model: [...models].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null,
@@ -563,12 +558,10 @@ function reportText(rep) {
     a.usd_per_active_hour == null ? '-' : `$${a.usd_per_active_hour.toFixed(2)}`, fmt(a.active_hours, 1), ...CHECKED.map((g) => a.guardrail_status?.[g]?.status ?? `${a.guardrails[g].tickets} ticket(s)`),
     ...Object.keys(PR_CHECKED).map((g) => a.guardrail_status?.[g]?.status ?? `${a.pr_guardrails[g].prs} PR(s)`),
     a.rework_status?.status ?? (a.rework.rate == null ? '-' : `${(100 * a.rework.rate).toFixed(1)}%`)]);
-  const width = head.map((h, i) => Math.max(h.length, ...rows.map((r) => String(r[i]).length)));
-  const line = (r) => `  ${r.map((c, i) => String(c).padEnd(width[i])).join('  ')}`.trimEnd();
   const unpriced = rep.arms.reduce((x, a) => x + a.unpriced, 0);
   return [
     `HANDOFF REPORT (${rep.scope}): ${rep.sessions.length} session(s); dollars are API-equivalent at list prices (worker-cost.mjs MODEL_PRICES); active hours count each gap up to ${IDLE_CAP_MS / 60000} minutes`,
-    line(head), ...rows.map(line),
+    ...columns(head, rows).map((l) => `  ${l}`),
     ...(unpriced ? [`  (${unpriced} request(s) on a model with no price, left out of the dollars)`] : []),
     ...(rep.ticket_note ? [`  (${rep.ticket_note}; guardrails not measured)`] : []),
     `  (PR guardrails: ${rep.pr_read.offline ? 'not read from GitHub (--offline)' : `${rep.pr_read.reads} GitHub quer(ies)`}, ${rep.pr_read.cached} PR(s) from the cache${rep.pr_read.note ? `; ${rep.pr_read.note}` : ''})`,

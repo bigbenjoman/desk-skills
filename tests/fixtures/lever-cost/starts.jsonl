@@ -1,0 +1,16 @@
+{"at":"2026-11-10T09:00:00.000Z","ticket":"LC-1","session":"s-old","stage":"0"}
+{"at":"2026-11-20T09:00:00.020Z","ticket":"LC-1","session":"s-1a","stage":"0"}
+{"at":"2026-11-20T12:00:00.020Z","ticket":"LC-1","session":"s-1a","stage":"resume"}
+{"at":"2026-11-20T14:00:00.020Z","ticket":"LC-1","session":"s-1b","stage":"4b"}
+{"at":"2026-11-21T09:00:00.020Z","ticket":"LC-1","session":"s-1c","stage":"task"}
+{"at":"2026-11-20T09:00:00.020Z","ticket":"LC-2","session":"s-2","stage":"0"}
+{"at":"2026-11-20T10:30:00.000Z","ticket":"LC-2","session":"s-2","stage":"resume"}
+{"at":"2026-11-20T09:00:00.020Z","ticket":"LC-3","session":"s-3","stage":"0"}
+{"at":"2026-11-20T12:00:00.020Z","ticket":"LC-3","session":"s-3","stage":"resume"}
+{"at":"2026-11-20T15:00:00.020Z","ticket":"LC-3","session":"s-3","stage":"resume"}
+{"at":"2026-11-20T09:00:00.020Z","ticket":"LC-4","session":"s-4a","stage":"0"}
+{"at":"2026-11-20T12:00:00.020Z","ticket":"LC-4","session":"s-4b","stage":"4b"}
+{"at":"2026-11-20T09:00:00.020Z","ticket":"LC-5","session":"s-5a","stage":"0"}
+{"at":"2026-11-20T12:00:00.020Z","ticket":"LC-5","session":"s-5b","stage":"4b"}
+{"at":"2026-11-20T09:00:00.020Z","ticket":"LC-6","session":"s-6","stage":"0"}
+{"at":"2026-11-20T12:00:00.020Z","ticket":"LC-6","session":"s-6","stage":"resume"}

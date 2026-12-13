@@ -93,7 +93,9 @@ with "Stop the task if it runs longer than 3 days" turned off; install says this
 that need you (osascript on macOS; on Linux notify-send, else a Windows toast under WSL, else only the
 log), and stops once the batch is idle. It passes on only the approvals the batch recorded at Stage 3.
 Each tick does this for every batch the repo holds, one after another: the standing batch, then each
-named batch, each on its own base, with its own log and merge driver. A named batch whose last promotion
+named batch, each on its own base, with its own log and merge driver. Batches with a ticket ready to start
+and a worker slot free go ahead of that order. A batch where nothing can start, no worker runs and nothing has
+changed since its last pass is skipped, its log saying so, for up to 30 minutes. A named batch whose last promotion
 PR is merged, or whose promotion PR is closed, with no ticket running and no ticket PR open, is archived under
 `batches/.done/` instead; a ticket PR still open then goes to the check-in digest for you to merge or
 close. A ticket left in it, an unfinished follow-on step, a Done move still owed or a preview database

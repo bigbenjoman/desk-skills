@@ -706,7 +706,7 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   mkdirSync(join(st, 'images', 'SV-1682'), { recursive: true });
   const T0 = Date.parse('2026-12-11T17:00:00Z'), H = 3600_000;
   const cfg = { 'batches-run-by': 'supervisor', 'slot-candidates': 'on' };
-  const dctx = { dirs: { state: st }, platform: 'linux', wsl: false, ghRepo: 'o/r', row: (id) => cfg[id] ?? null, machine: () => null, perm: () => 'yes', lever: () => false };
+  const dctx = { dirs: { state: st }, platform: 'linux', wsl: false, ghRepo: 'o/r', gh: () => [], row: (id) => cfg[id] ?? null, machine: () => null, perm: () => 'yes', lever: () => false };
   const one = (id, x = T0) => check([flow(id)], dctx, x)[0];
   const raisedBy = async (id, x = T0) => {
     const W = join(D, `watch-${id}-${x}`), asks = [];
@@ -842,6 +842,72 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t('DS-1614 AC2 the check logs it', w.lines, [`promises: cov still stopped: needs-you item 2, serious finding ${F}`]);
   await watchTick(W, deps, { now: T0 + 2 * H });
   t('DS-1614 AC2 an hour on, nothing is added again', [asks.size, findings.length], [1, 1]);
+}
+
+// DS-1616: SV-5376's capture of 9 shots, 6 uploaded, whose PR merged after it was taken.
+{
+  const { createHash } = await import('node:crypto');
+  const D = join(S, '1616'), st = join(D, 'state'), dir = join(st, 'images', 'SV-5376');
+  mkdirSync(dir, { recursive: true });
+  const names = ['375-before-1', '375-after-1', '375-before-2', '375-after-2', '375-before-3', '375-after-3', '375-before-4', '375-after-4', '1440-after-1'];
+  const left = ['375-after-1', '375-after-4', '375-before-4'];
+  const shots = names.map((n) => { const p = join(dir, `${n}.png`); writeFileSync(p, `png ${n}`); utimesSync(p, ...at('2026-12-09T17:38:00Z')); return p; });
+  const sha = (p) => createHash('sha256').update(readFileSync(p)).digest('hex');
+  const tagged = shots.filter((p) => !left.some((n) => p.endsWith(`/${n}.png`)));
+  const tags = (skipped = {}) => writeFileSync(join(st, 'images', 'SV-5376.tags.json'), JSON.stringify({ files: {}, shas: Object.fromEntries(tagged.map((p, i) => [sha(p), `https://github.com/user-attachments/assets/${i}`])), throttle: null, skipped }));
+  tags();
+  const T = Date.parse('2026-12-12T16:13:00Z');
+  const cfg = { 'batches-run-by': 'supervisor' };
+  let prs = [], calls = 0, watches = 0;
+  const gh = (args) => { calls += 1; return args[0] === 'pr' && args[1] === 'list' && args.includes('all') ? prs : null; };
+  const dctx = { dirs: { state: st }, platform: 'linux', wsl: false, ghRepo: 'o/r', gh: (a) => gh(a), row: (id) => cfg[id] ?? null, machine: () => null, perm: () => 'yes', lever: () => false };
+  const one = () => check([flow('pr-images')], dctx, T)[0];
+  const raised = async () => {
+    const W = join(D, `watch-${watches++}`), asks = [];
+    mkdirSync(W, { recursive: true });
+    await watchTick(W, { flows: [flow('pr-images')], rows: () => [one()], addFindings: () => {}, ask: (text) => { asks.push(text); return asks.length; }, unask: () => {}, filedAs: () => null, comment: async () => ({ ok: true }) }, { now: T });
+    return asks;
+  };
+  const pr = (fields) => ({ number: 4354, title: 'fix(evidence): SV-5376 the mobile header', headRefName: 'fix/SV-5376-mobile-header', ...fields });
+  const merged = pr({ state: 'MERGED', mergedAt: '2026-12-09T20:00:00Z', closedAt: '2026-12-09T20:00:00Z' });
+
+  prs = [merged];
+  const moot = one();
+  t('DS-1616 AC1 3 shots left after the ticket\'s PR merged are not due', [moot.state, /merged or closed/.test(moot.why)], ['n/a', true]);
+  t('DS-1616 AC1 and raise no ask', await raised(), []);
+  prs = [pr({ state: 'CLOSED', mergedAt: null, closedAt: '2026-12-10T09:00:00Z' })];
+  t('DS-1616 AC1 nor after it closed unmerged', one().state, 'n/a');
+  prs = [pr({ state: 'OPEN', closedAt: null, mergedAt: null })];
+  t('DS-1616 AC1 while its PR is open they are owed (negative control)', one().state, 'never');
+  t('DS-1616 AC1 and raise the ask', (await raised()).length, 1);
+  prs = [merged, pr({ number: 4400, state: 'OPEN', closedAt: null, mergedAt: null })];
+  t('DS-1616 AC1 a merged PR beside an open one of the same ticket leaves them owed', one().state, 'never');
+  prs = [pr({ state: 'MERGED', mergedAt: '2026-12-09T12:00:00Z', closedAt: '2026-12-09T12:00:00Z' })];
+  t('DS-1616 AC1 shots taken after the PR merged (a new round) are owed', one().state, 'never');
+  prs = [{ ...merged, title: 'fix: SV-53760 another ticket', headRefName: 'fix/SV-53760-other' }];
+  t('DS-1616 AC1 a merged PR of another ticket settles nothing', one().state, 'never');
+  prs = null;
+  t('DS-1616 AC1 GitHub not answering is unread, not due', [one().state, one().why], ['unread', 'GitHub did not answer for the PRs in o/r']);
+
+  // AC2: the upload recorded the 3 it left out as skipped, so with no PR read at all they owe nothing.
+  prs = [];
+  tags(Object.fromEntries(left.map((n) => [`${n}.png`, { sha256: sha(join(dir, `${n}.png`)), reason: 'no cell in the PR body names it', at: '2026-12-09T18:00:00Z' }])));
+  calls = 0;
+  t('DS-1616 AC2 shots the upload recorded as skipped are not due', [one().state, calls], ['n/a', 0]);
+  t('DS-1616 AC2 and raise no ask', await raised(), []);
+  tags({ '375-after-1.png': { sha256: 'another file', reason: 'no cell in the PR body names it' } });
+  t('DS-1616 AC2 a skipped record of other bytes leaves the shot owed', one().state, 'never');
+
+  // AC1: an issue-<n> ticket's PR names it as #<n>.
+  const idir = join(st, 'images', 'issue-12');
+  mkdirSync(idir, { recursive: true });
+  writeFileSync(join(idir, '375-after-1.png'), 'png issue');
+  utimesSync(join(idir, '375-after-1.png'), ...at('2026-12-09T17:38:00Z'));
+  const issuePr = (title) => ({ number: 4360, title, headRefName: 'fix/flaky-header', state: 'MERGED', mergedAt: '2026-12-09T20:00:00Z', closedAt: '2026-12-09T20:00:00Z' });
+  prs = [merged, issuePr('fix(evidence): #12 the flaky header')];
+  t('DS-1616 AC1 an issue ticket\'s merged PR titled #<n> settles its leftovers', one().state, 'n/a');
+  prs = [merged, issuePr('fix(evidence): #120 another issue')];
+  t('DS-1616 AC1 a merged PR naming #<n0> does not', one().state, 'never');
 }
 
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }

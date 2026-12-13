@@ -18,6 +18,8 @@
 //   - A textarea a click cannot reach (another element covers it) is focused directly; its file
 //     input is used if it has one, else a drop or paste, as the add-files button needs a click too.
 //     An add-files chooser that does not open in time is a page change.
+//   - GitHub re-renders the composer as the page settles, so the textarea can be replaced while it is
+//     scrolled to or clicked: the fresh one is tried again, no new try starting after the focus wait.
 //   - Every selector looked for, and what it found, is kept in the result's `tried`, which
 //     saveSnapshot writes beside the page when the page has changed.
 
@@ -38,6 +40,9 @@ const COMPOSER_WAIT_MS = 15000;
 const FILE_INPUT_WAIT_MS = 5000;
 
 const isTimeout = (e) => e?.name === 'TimeoutError';
+// Playwright's error for an element taken out of the page while it was being acted on.
+const isReplaced = (e) => /Element is not attached to the DOM/.test(String(e?.message ?? ''));
+const REPLACED_PAUSE_MS = 100;
 
 // The React composer's add-files button: by its text ("Paste, drop, or click to add files"), an
 // aria-label or title naming files or attaching, or the paperclip icon it carries.
@@ -99,28 +104,54 @@ function dropOrPaste(textarea, wait, tried) {
   };
 }
 
+// Runs act() again while the textarea it acts on is replaced under it, starting no new try once `wait`
+// has passed: the locator finds the fresh one each time. A try that times out after a replacement
+// throws the replacement's error, as that is what kept the textarea from settling.
+async function whileReplaced(act, wait) {
+  const until = Date.now() + wait;
+  let replaced = null;
+  for (;;) {
+    try { return await act(); } catch (e) {
+      if (!isReplaced(e)) throw replaced && isTimeout(e) ? replaced : e;
+      replaced = e;
+      if (Date.now() + REPLACED_PAUSE_MS >= until) throw e;
+      await new Promise((r) => { setTimeout(r, REPLACED_PAUSE_MS); });
+    }
+  }
+}
+
 // The textarea focused for an upload: a click, else (a click that cannot reach it) a direct focus.
-// -> 'click', 'focus', or null where neither took.
+// -> 'click', 'focus', or null where neither took. Where neither took and it was being replaced, it
+// throws Playwright's error: a crash of this one upload, which a later pass tries again, never a page
+// change, which pauses every repo's uploads until desk is installed again.
 async function focusOn(textarea, focus, tried) {
+  let replaced = null;
   try {
-    await textarea.scrollIntoViewIfNeeded({ timeout: focus });
-    await textarea.click({ timeout: focus });   // no file input, and no upload POST, until it is focused
+    await whileReplaced(async () => {
+      await textarea.scrollIntoViewIfNeeded({ timeout: focus });
+      await textarea.click({ timeout: focus });   // no file input, and no upload POST, until it is focused
+    }, focus);
     tried.push({ looked: 'a click on the textarea', found: 'focused' });
     return 'click';
   } catch (e) {
-    if (!isTimeout(e)) throw e;
-    tried.push({ looked: 'a click on the textarea', found: `timed out: ${String(e.message).split('\n')[0]}` });
+    if (isReplaced(e)) replaced = e;
+    else if (!isTimeout(e)) throw e;
+    tried.push({ looked: 'a click on the textarea', found: `${replaced ? 'kept being replaced' : 'timed out'}: ${String(e.message).split('\n')[0]}` });
   }
   try {
-    await textarea.focus({ timeout: focus });
-    const on = await textarea.evaluate((el) => document.activeElement === el);
+    const on = await whileReplaced(async () => {
+      await textarea.focus({ timeout: focus });
+      return textarea.evaluate((el) => document.activeElement === el);
+    }, focus);
     tried.push({ looked: 'a direct focus on the textarea', found: on ? 'focused' : 'not focused' });
-    return on ? 'focus' : null;
+    if (on) return 'focus';
   } catch (e) {
-    if (!isTimeout(e)) throw e;
-    tried.push({ looked: 'a direct focus on the textarea', found: 'timed out' });
-    return null;
+    if (isReplaced(e)) replaced = e;
+    else if (!isTimeout(e)) throw e;
+    tried.push({ looked: 'a direct focus on the textarea', found: isReplaced(e) ? 'kept being replaced' : 'timed out' });
   }
+  if (replaced) throw replaced;
+  return null;
 }
 
 // -> { textarea: null, tried } (no composer), { textarea, input: null, setFiles: null, route: null,

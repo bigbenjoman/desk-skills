@@ -24,6 +24,14 @@ Your settings are an **allow-list**: anything not named here is refused.
   (`desk-env cmds pre-push-checks`) runs the same way, one at a time and through the pre-push script.
   An environment prefix (`PORT=3008 <§4 Dev server>`) is refused; pass the port as an argument in
   whatever form the §4 Dev server row gives (e.g. `-- --port 3008`).
+- **A criterion that names a time zone** (a second Jest timezone project, behaviour under
+  `America/New_York`): run §4 Timezone tests (`desk-env cmds tz-test-cmd`, which prints
+  `ZONE<TAB>DIR<TAB>CMD`), each item as
+  `~/.claude/desk/bin/with-lock.sh test --tz <ZONE> --cwd <DIR> -- <CMD> [args]`, the zone exactly as
+  printed (at the root `--cwd .` may be left out). With no item for that zone (the row unset, `none`,
+  or other zones only), never try a `TZ=<zone>` prefix, `env`, a one-off runner or the repo's matrix
+  script: they are refused. Leave that criterion unchecked and report it as not verifiable here, in
+  the PR's Testing ("not run: no §4 Timezone tests item for <zone>"); CI's run is its evidence.
 - **The package manager** (`desk-env get package-manager`): only `<§4 Package manager> install` with no arguments, `<bin> --version`,
   and the configured rows. Its add and sync forms (`pnpm add <pkg>`, `uv add <pkg>`, `uv sync`)
   only where §3 `worker-dependency-install` is `yes`, and never global, another directory or a `..`

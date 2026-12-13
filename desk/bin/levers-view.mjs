@@ -281,12 +281,16 @@ const dayKey = localDay;
 // no lever: a pin mismatch, an incomplete cost). `day` is the day it was admitted, `merged_day` the day it
 // merged, in `tz`.
 const LEVER_FIELDS = ['on', 'arm', 'excluded'];
+// An evidence row with its worker logs' spend as its cost, as every figure here reads a ticket's spend,
+// repos on auto or not. The evaluation weighs the usage ledger's in its place (levers-evaluate.mjs
+// withLedgerCost); a row written before it did carries the logs' alone.
+const logSpend = (r) => ('log_cost' in r ? { ...r, cost: r.log_cost, cost_complete: r.log_cost_complete } : r);
 function ticketRows(repos, tz) {
   const files = repos.flatMap((r) => r.evidence.map((f) => ({ ...f, repo: r }))).sort((a, b) => (a.at ?? '').localeCompare(b.at ?? '') || (a.file ?? '').localeCompare(b.file ?? ''));
   // Newest copy first, so each ticket's row is made once, from the copy that wins.
   const byTicket = new Map();
   for (const f of files.reverse()) for (let i = f.rows.length - 1; i >= 0; i--) {
-    const row = f.rows[i];
+    const row = logSpend(f.rows[i]);
     if (!row.key || !row.admitted_at || Number.isNaN(Date.parse(row.admitted_at))) continue;
     const k = `${row.slug ?? f.repo.slug}|${row.batch ?? ''}|${row.key}`;
     if (byTicket.has(k)) continue;
@@ -473,12 +477,13 @@ function evalEvidence(e, layerMin) {
 // What an evidence_incomplete event's `missing` (the outcome files levers-evaluate named, as absolute
 // paths) says was not recorded, by ticket or file name: a ticket's runs file is there because one of its
 // review rounds' findings were never recorded, a findings file because the ticket has none at all, and
-// post-merge.jsonl because the watch has no scan or its latest did not finish.
+// post-merge.jsonl because the watch has no scan, or its latest did not finish or ran before the merge.
 // -> [{ what, tickets } | { what, files }], in that order, each present only when it has any.
 const MISSING = Object.freeze([
   { re: /\/workers\/([^/]+)\.runs\.jsonl$/, what: 'a review round’s findings weren’t recorded' },
   { re: /\/workers\/([^/]+)\.findings\.jsonl$/, what: 'no review findings were recorded' },
   { re: /\/post-merge\.jsonl \(its latest scan is incomplete\)$/, what: 'the post-merge watch’s latest scan didn’t finish', file: true },
+  { re: /\/post-merge\.jsonl \(its latest scan was before the merge\)$/, what: 'the post-merge watch hasn’t scanned since the merge', file: true },
   { re: /\/post-merge\.jsonl$/, what: 'the post-merge watch has no record', file: true },
 ]);
 export function missingView(paths) {

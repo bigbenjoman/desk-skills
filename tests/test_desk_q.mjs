@@ -413,5 +413,37 @@ t('a workers count that is not a whole number is refused', X.run('voicepa', 'wor
   t('DS-899 a recorded merge of an earlier PR is not this PR\'s: the merge log is read', mergeLine('MG-10'), 'Merge     #21 merged by merge-driver acme__merges at abcdef012345');
 }
 
+// ---- Home counts every batch's workers, and names the test lock queue that holds ready tickets
+{
+  const running = (...ks) => Object.fromEntries(ks.map((k) => [k, { state: 'running', stage: '3/9' }]));
+  const ready = (...ks) => Object.fromEntries(ks.map((k) => [k, { state: 'triaged', open_questions: 0 }]));
+  const none = Object.fromEntries(['desk-skills', 'pr-ninja', 'pranicuk', 'forewatt', 'yield-index', 'gygg-platform'].map((n) => [n, null]));
+  const L = world({ ...none, voicepa: { port: 3100, conc: '5 / 8', beat: 1, queue: { batch: 'vp', concurrency: 5, tickets: { ...running('VPL-1'), ...ready('VPL-5', 'VPL-6') } } },
+    ninja: { port: 3200, conc: '5 / 8', beat: 1, queue: { batch: 'pn', concurrency: 5, tickets: ready('KAN-1') } } });
+  // voicepa's batch VPL-1184 last passed 31 minutes ago with three workers running.
+  const nq = join(L.env.DESK_HOME, 'repos', 'acme__voicepa', 'batches', 'VPL-1184', 'queue.json'), ns = join(L.env.HOME, '.desk-autopilot', 'acme__voicepa', 'batches', 'VPL-1184');
+  mkdirSync(dirname(nq), { recursive: true }); mkdirSync(join(ns, 'orchestrators'), { recursive: true });
+  writeFileSync(nq, JSON.stringify({ version: 1, batch: 'VPL-1184', base: 'feat/x', concurrency: 5, tickets: Object.fromEntries(Object.entries(running('VPL-1186', 'VPL-1187', 'VPL-1192')).map(([k, v]) => [k, { key: k, ...v }])) }));
+  writeFileSync(join(ns, 'orchestrators', 'q.json'), JSON.stringify({ queue: nq, batch: 'VPL-1184', pid: 1, at: minsAgo(31) }));
+  const runCol = (out) => ['voicepa', 'ninja'].map((n) => Number(/(\d+) +\d+ +\d+ +\d+ +\d+ +\d+ /.exec((rowOf(out, n) ?? '').replace(/^ {2}\S+ +.*?(?:ago|now|m) {2,}/, ''))?.[1]));
+  const home = () => ({ out: L.run('--plain').out, j: JSON.parse(L.run('--json', 'home').out) });
+  const before = home();
+  t('DS-1618 AC6 a batch that is not live keeps its running workers in its repo\'s RUN count', runCol(before.out).join(), '4,0');
+  t('DS-1618 AC6 and RUN adds up to the header', `${/● (\d+) workers running/.exec(before.out)?.[1]} ${before.j.repos.reduce((a, r) => a + r.running, 0)} ${before.j.machine.running}`, '4 4 4');
+  t('DS-1618 a ready ticket nothing holds still starts at the next pass', `${/2 ready with a free slot: they start at the next pass/.test(before.out)} ${/test lock queue/.test(before.out)}`, 'true false');
+  const passed = (name, keys, waiting) => writeFileSync(join(L.env.HOME, '.desk-autopilot', `acme__${name}`, 'passes.jsonl'),
+    `${JSON.stringify({ at: minsAgo(1), cap: { config: 8, effective: 8, why: null }, held_by: Object.fromEntries(keys.map((k) => [k, 'slots'])), test_lock: keys, test_lock_waiting: waiting })}\n`);
+  passed('voicepa', ['VPL-5', 'VPL-6'], true); passed('ninja', ['KAN-1'], true);
+  const held = home();
+  t('DS-1618 AC7 tickets the last pass held on the test lock queue are said to be, not to start at the next pass',
+    `${lines(held.out).some((l) => / voicepa +2 ready, held by the test lock queue: they start as test runs finish\.$/.test(l))} ${/next pass/.test(held.out)}`, 'true false');
+  t('DS-1618 AC8 the header\'s room names that hold', / · room for \d+ more · 3 ready held by the test lock queue │ /.test(held.out), true);
+  t('DS-1618 AC7 AC8 and so does the JSON', `${held.j.machine.ready_held_test_lock} ${held.j.repos.map((r) => r.workers.ready_test_lock).sort()}`, '3 1,2');
+  t('DS-1618 AC7 the ticket\'s own row says so', /VPL-5 .*held by the test lock queue/.test(L.run('--plain', 'voicepa').out), true);
+  // Held only because that pass's own starts took the room: the next pass starts it.
+  passed('voicepa', ['VPL-5', 'VPL-6'], false); passed('ninja', ['KAN-1'], false);
+  t('DS-1618 a ticket no run was waiting ahead of is not', /test lock queue/.test(home().out), false);
+}
+
 console.log(fails ? `${fails} FAILED` : 'all desk-q checks passed');
 process.exit(fails ? 1 : 0);

@@ -12,6 +12,7 @@
 #   with-lock.sh nolock --cwd portal -- pnpm dev              # a directory, no lock
 #   with-lock.sh install -- sh -c 'bun install'               # a dependency install, one at a time
 #   with-lock.sh tsc --timeout 60 --cwd . -- pnpm typecheck   # give up waiting after 60 s: exit 75
+#   with-lock.sh test --tz America/New_York -- pnpm jest       # a §4 Timezone tests item: TZ set to the zone
 # --cwd runs the command in that directory, relative to the root of the git worktree the caller is in:
 # the form a §4 command item with a directory (`apps/api: uv run pytest`) takes, because `cd dir && …`
 # is a compound command that neither the lock nor the worker allow-list can see into. The directory
@@ -87,6 +88,11 @@
 # With the machine profile's job-tokens row on, the light lock takes no slot at all: a run is bounded
 # by the job tokens (job-token.mjs) it takes, one per suite for tests/run.sh, one for any other command.
 #
+# With the machine profile's lock-exit-resume row on (and lease-kinds slot=on, lock-durable-requests on),
+# an autopilot worker's test, tsc or light run that finds its pool full, with no headroom to admit it, does
+# not wait: its request stays in the queue for the ticket's resume, and it exits 76, telling the worker to end parked on `lock <class>
+# free`. In shadow it waits as before and logs a would-queue line where it would have exited.
+#
 # A granted run never outlives its caller: lock-caller-watch.mjs, started as the slot is granted, ends
 # the run's process group (or, where the group holds anything else, the run and its descendants) once
 # the caller that started it exits, so the lock is freed with it. A holder that escapes that (an older
@@ -95,7 +101,7 @@
 set -uo pipefail
 # This script's own directory, taken before --cwd moves us: desk-env-cli.mjs is installed beside it.
 here="$(cd "$(dirname "$0")" && pwd -P)"
-name="${1:?usage: with-lock.sh <test|tsc|browser|light|install|nolock>[--timeout <seconds>] [--cwd <dir> -- | --] <command...>}"; shift
+name="${1:?usage: with-lock.sh <test|tsc|browser|light|install|nolock> [--timeout <seconds>] [--tz <zone>] [--cwd <dir> -- | --] <command...>}"; shift
 # A repo whose §4 Suite weight is `light` runs its suites under the light lock instead: slots of its
 # own, box-wide, so a long light suite neither holds nor queues behind the heavy suites and typechecks
 # that share the test lock. It runs again under that name, so the pass, which counts only `test` and
@@ -107,6 +113,15 @@ timeout=""
 if [ "${1:-}" = "--timeout" ]; then
   case "${2:-}" in ''|*[!0-9]*) echo "with-lock.sh: --timeout needs a whole number of seconds" >&2; exit 2 ;; esac
   timeout="$2"; shift 2
+fi
+# --tz <IANA zone> runs the command with TZ set to it: a §4 Timezone tests item, which a worker may not
+# write as a `TZ=<zone>` prefix. config-schema's tzZone, the check the allow-list was built with, decides
+# the zone, so one node's Intl does not know is refused, never silently UTC.
+if [ "${1:-}" = "--tz" ]; then
+  node -e 'import(require("url").pathToFileURL(process.argv[1]).href).then((m) => process.exit(m.tzZone(process.argv[2]) ? 0 : 1), () => process.exit(1))' \
+    "$here/config-schema.mjs" "${2:-}" 2>/dev/null \
+    || { echo "with-lock.sh: --tz needs an IANA time zone, e.g. America/New_York, not '${2:-}'" >&2; exit 2; }
+  export TZ="$2"; shift 2
 fi
 if [ "${1:-}" = "--cwd" ]; then
   [ "$#" -ge 3 ] || { echo "with-lock.sh: usage: with-lock.sh <lock> --cwd <dir> [--] <command...>" >&2; exit 2; }
@@ -344,7 +359,11 @@ start_stamp() {
 # Beside the marker, `<pid>.lease` says this wrapper reads a slot kind the lease-kinds row does not name
 # as on, so a reader tells it from an older release's wrapper, which waits on the lock files alone
 # (leases.mjs olderWaiters). The tag goes first and comes off last, so no reader finds the marker alone.
-queue() { queued=1; mkdir -p "$wdir" 2>/dev/null && : > "$wdir/$$.lease" 2>/dev/null && start_stamp > "$wdir/$$" 2>/dev/null; note queued; }
+queue() {
+  queued=1; mkdir -p "$wdir" 2>/dev/null && : > "$wdir/$$.lease" 2>/dev/null && start_stamp > "$wdir/$$" 2>/dev/null; note queued
+  # lock-exit-resume in shadow (below): where `on` would have left its request and exited.
+  [ "${exit_mode:-off}" != shadow ] || node "$here/slot-lease.mjs" note would-queue "$name" --pid "$$" --waited 0 --resumable "$exit_for" </dev/null >/dev/null 2>&1 || true
+}
 unqueue() { [ -z "$queued" ] || rm -f "$wdir/$$" "$wdir/$$.lease" 2>/dev/null; }
 gave_up() { unwatch; unqueue; note gave-up; echo "with-lock.sh: gave up waiting for the $name lock after ${timeout}s" >&2; exit 75; }
 # Headroom admission's look at this run while it waits (admission.mjs watch): in the background, so the
@@ -384,6 +403,35 @@ say_waiting() {
 # lease-kinds row the machine profile check cannot read. The mode read here holds for the whole run.
 lease_mode="$(node "$here/slot-lease.mjs" mode)" || lease_mode=off
 [ "$name" = install ] && lease_mode=off
+# The machine profile's lock-exit-resume lever (slot-lease.mjs exit-mode), for an autopilot worker's own
+# test, tsc or light run: never one inside another locked run, nor one bounded by --timeout (the
+# pre-push hook), whose caller already must not wait. `on` tries for the lease for one second, long
+# enough to ask headroom admission once, leaving its request in the queue, kept for the ticket's resume
+# (lock-durable-requests), where the pool is full and admission has no room: the run then exits 76 having run nothing, telling the worker to end parked on `lock <class> free`,
+# and the pass starts its resume once the slot is offered to that request. `shadow` waits as before,
+# and logs a would-queue line where `on` would have exited. Anything else is off.
+exit_mode=off; exit_for=""
+if [ -z "$timeout" ] && [ -z "$outer" ]; then
+  case "$name" in test|tsc|light)
+    read -r exit_mode exit_for <<<"$(node "$here/slot-lease.mjs" exit-mode "$name" 2>/dev/null)"
+    case "${exit_mode:-}" in on|shadow) [ -n "$exit_for" ] || exit_mode=off ;; *) exit_mode=off; exit_for="" ;; esac ;;
+  esac
+fi
+# Without the lease queue there is no request to keep: the run waits, as in shadow.
+[ "$exit_mode" != on ] || [ "$lease_mode" = on ] || exit_mode=shadow
+# Says how to end parked on the lock, then exits 76 (on, above). The lines to print are indented here,
+# so this output is never read as the worker's own markers.
+exit_parked() {
+  local ticket="${exit_for#*:}"
+  {
+    echo "with-lock.sh: the $name lock is busy and lock-exit-resume is on, so this run did not wait: its request keeps its place in the queue for your resume."
+    echo "with-lock.sh: end your session parked now, without waiting or retrying: write {\"question\": \"waiting for a $name lock slot\"} to \$DESK_STATE/parks/$ticket.json, then print these two lines at the start of a line in your reply, naming every step you did not reach:"
+    echo "    AUTOPILOT_PARK: waiting for a $name lock slot. Not reached: <the steps left>"
+    echo "    AUTOPILOT_PARK_CLEARS_WHEN: lock $name free"
+    echo "with-lock.sh: the pass starts your resume when the slot is free; this park counts as no repeat park or handoff."
+  } >&2
+  exit 76
+}
 # The light lock's express lane: one slot of its own, a lock file outside light-lock-max and never
 # gated on headroom, for a run its caller says is small (DESK_LIGHT_SMALL=1, as tests/related.sh does)
 # where the machine profile's light-express-lane row is on. Such a run takes a pool slot it may have
@@ -450,17 +498,18 @@ if [ "$lease_mode" = on ]; then
   # The lease's own queued, grant and gave-up lines carry this run's wait. A wait for the lease holds
   # the same marker as one on the lock files, so admission looks at it the same way.
   watch_admission
-  if [ -n "$timeout" ]; then node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on --timeout "$timeout" ${express:+--express "$elock.d"} -- "$@" </dev/null
-  else node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on ${express:+--express "$elock.d"} -- "$@" </dev/null; fi
+  if [ "$exit_mode" = on ]; then node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on --timeout 1 --resumable "$exit_for" ${express:+--express "$elock.d"} -- "$@" </dev/null
+  elif [ -n "$timeout" ]; then node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on --timeout "$timeout" ${express:+--express "$elock.d"} -- "$@" </dev/null
+  else node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on ${express:+--express "$elock.d"} ${exit_for:+--would-queue "$exit_for"} -- "$@" </dev/null; fi
   rc=$?
   unwatch
   case $rc in
     0) on_granted=$((SECONDS - t0)) ;;   # runs below, once it also holds a free lock file
     10) w=$((SECONDS - t0)); took_express; granted "$$" "$@"; export DESK_LOCK_CLASS="$name" DESK_LOCK_WAITED="$w"; watch_caller; run_cmd "$@" ;;
-    75) exit 75 ;;
+    75) [ "$exit_mode" = on ] && exit_parked; exit 75 ;;
     # It said why: the lock files below, as with the kind off, sized afresh (the pool read before the
-    # wait may have shrunk since).
-    *) lease_mode=off; read_pool; t0=$SECONDS ;;
+    # wait may have shrunk since), where a run waits (shadow, for lock-exit-resume).
+    *) lease_mode=off; read_pool; t0=$SECONDS; [ "$exit_mode" = on ] && exit_mode=shadow ;;
   esac
 fi
 

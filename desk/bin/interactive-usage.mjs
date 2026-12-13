@@ -17,7 +17,7 @@ import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { clipText } from './cut-text.mjs';
 import { basename, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isSubagentFile, requestOf, requestUsd, sessionOfFile, span, table, textOf, tokens, transcriptCaller, transcripts, usd, windowsFromArgs, worktreeDirs } from './cache-report.mjs';
+import { isSubagentFile, keepRequest, requestOf, requestUsd, sessionOfFile, span, table, textOf, tokens, transcriptCaller, transcripts, usd, windowsFromArgs, worktreeDirs } from './cache-report.mjs';
 import { projectsDirs } from './claude-logins.mjs';
 
 export const UNATTRIBUTED = 'unattributed';
@@ -128,12 +128,7 @@ export function interactiveUsage({ dirs = projectsDirs(), window, worktrees = wo
     const calls = new Map(); // Agent tool use id -> { skill, wake } when it was called
     const agents = new Map(); // subagent id -> its Agent tool use id
     const out = { id: sid, project: basename(dirname(file)), start: null, coordinator: false, peak: 0, compactions: 0, total: emptyRow(), triggers: new Map(), skills: new Map() };
-    const count = (r, skill, wake, side = false) => {
-      const k = r.id ?? `line-${seen.size}`;
-      const had = seen.get(k);
-      if (had) had.r.output = Math.max(had.r.output, r.output);
-      else seen.set(k, { r, out, skill, wake, side });
-    };
+    const count = (r, skill, wake, side = false) => keepRequest(seen, r, { out, skill, wake, side });
 
     let skill = UNATTRIBUTED;
     let wake = { trigger: UNATTRIBUTED };

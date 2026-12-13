@@ -42,8 +42,9 @@
 // it, a try the pass ended with no worker. A `log` trigger with `repeats` is logged on every pass the flow is
 // due (a pass with a free slot), so it is owed from its first call after the last evidence, not its
 // last, and never from a call older than the evidence log's first line read. A `file` trigger with `uploaded` is a screenshot: one whose sha256 the tags file beside its
-// folder (upload-batches.mjs) records with an uploaded URL is delivered, and calls for nothing; so is
-// any shot of a ticket a queue records images_uploaded for, which the pass has settled.
+// folder (upload-batches.mjs) records with an uploaded URL, or as skipped by a finished upload, is
+// delivered, and calls for nothing; so is any shot of a ticket a queue records images_uploaded for,
+// which the pass has settled, and any taken before its ticket's PRs all merged or closed.
 //
 // A broken row records why the flow was due (`due`: the trigger's call, else the `when` conditions it
 // is owed under, else that it is owed on every machine); the hourly watch raises nothing without one.
@@ -67,10 +68,12 @@ import {
   everyTicket,
   readQueueAt,
 } from './queue-store.mjs';
+import { prNames } from './recoveries.mjs';
 import {
   fileSha,
   linkedShas,
   readTags,
+  skippedShas,
   tagsPath,
 } from './upload-batches.mjs';
 import { spawnSync } from 'node:child_process';
@@ -429,9 +432,47 @@ function readSince(ev, ctx) {
   return newest(filesOf(expand(ev.path, ctx.dirs)).map((p) => logLines(p, ctx)?.find((x) => x.own != null)?.own ?? null));
 }
 
-// Whether screenshot `p` is uploaded: the tags file beside its folder links its sha256 (false when unread).
+// Whether screenshot `p` is uploaded, or left out by a finished upload: the tags file beside its folder
+// links its sha256 or records it skipped (false when unread).
 function uploaded(p) {
-  try { return linkedShas(readTags(tagsPath(dirname(p)))).has(fileSha(p)); } catch { return false; }
+  try {
+    const tags = readTags(tagsPath(dirname(p))), h = fileSha(p);
+    return linkedShas(tags).has(h) || skippedShas(tags).has(h);
+  } catch { return false; }
+}
+
+// The screenshots `ev` (an `uploaded` file trigger) still finds owed.
+function owedShots(ev, ctx) {
+  const settled = settledShots(ctx.dirs.queue);
+  return filesOf(expand(ev.path, ctx.dirs)).filter((p) => SCREENSHOT_FILE.test(p) && isFile(p) && !settled.has(basename(dirname(p))) && !uploaded(p));
+}
+
+// The PRs most recently opened in the repo, the ones a ticket's screenshots can be left over from.
+const RECENT_PRS = 200;
+
+// When ticket `key`'s PRs among `prs` had all merged or closed (ms), null while one is open or none is
+// found. A PR is the ticket's when its branch or title names it (prNames).
+function prsEnded(key, prs) {
+  const own = prs.filter(prNames(key));
+  if (!own.length || own.some((p) => p.state === 'OPEN')) return null;
+  return Math.max(...own.map((p) => Date.parse(p.mergedAt ?? p.closedAt ?? '') || 0));
+}
+
+// The newest owed screenshot a PR can still take, as { at } (null when each was taken before its
+// ticket's PRs all merged or closed, so there is nothing left to upload it to), or { error }.
+function liveShot(ev, ctx) {
+  const byKey = new Map();
+  for (const p of owedShots(ev, ctx)) byKey.set(basename(dirname(p)), [...(byKey.get(basename(dirname(p))) ?? []), p]);
+  if (!byKey.size) return { at: null };
+  if (!ctx.ghRepo) return { error: 'no <gh-repo> to read its PRs in' };
+  const prs = (ctx.gh ?? ghJson)(['pr', 'list', '--repo', ctx.ghRepo, '--state', 'all', '--limit', String(RECENT_PRS), '--json', 'number,state,title,headRefName,closedAt,mergedAt']);
+  if (!Array.isArray(prs)) return { error: `GitHub did not answer for the PRs in ${ctx.ghRepo}` };
+  let at = null;
+  for (const [key, shots] of byKey) {
+    const ended = prsEnded(key, prs);
+    for (const t of shots.map(mtime)) if (t != null && (ended == null || t > ended)) at = Math.max(at ?? t, t);
+  }
+  return { at };
 }
 
 // The tickets whose screenshots the pass has settled: a queue in `queueDir`, standing or a batch's,
@@ -500,10 +541,7 @@ function evidenceTime(f, ctx) {
   if (ev.kind === 'workflow' && !repo(ev.repo)) return { error: `no ${ev.repo ?? '<gh-repo>'} to read: desk records no source checkout with an origin` };
   switch (ev.kind) {
     case 'file': {
-      const files = filesOf(expand(ev.path, ctx.dirs));
-      const settled = ev.uploaded ? settledShots(ctx.dirs.queue) : null;
-      const owed = (p) => SCREENSHOT_FILE.test(p) && isFile(p) && !settled.has(basename(dirname(p))) && !uploaded(p);
-      return { at: newest((ev.uploaded ? files.filter(owed) : files).map(mtime)) };
+      return { at: newest((ev.uploaded ? owedShots(ev, ctx) : filesOf(expand(ev.path, ctx.dirs))).map(mtime)) };
     }
     case 'log': return { at: lastMatch(ev, ctx) };
     case 'workflow': {
@@ -599,6 +637,14 @@ function rowsOf(flows, ctx, now) {
         if (open.error) return { ...base, ...seen, state: 'unread', why: open.error };
         if (open.at == null) return { ...base, ...seen, state: 'n/a', why: open.ended ? 'each try it was called for ended before it started: the pass ended it with no worker, or its PR merged or closed' : 'the PR of each try it was called for merged or closed before the try started' };
         called = open.at;
+      }
+      if (f.trigger.uploaded) {
+        const live = liveShot(f.trigger, ctx);
+        if (live.error) return { ...base, ...seen, state: 'unread', why: live.error };
+        if (live.at == null) return { ...base, ...seen, state: 'n/a', why: 'each screenshot not yet uploaded was taken before its ticket\'s PRs all merged or closed, so no PR is left to take it' };
+        if (e.at != null && e.at >= live.at) return { ...base, ...seen, state: 'ok', why: null };
+        if (now - live.at <= parseSpan(f.window)) return { ...base, ...seen, state: 'ok', why: `called for ${spanWords(Math.max(0, now - live.at))} ago, due within ${f.window}` };
+        called = live.at;
       }
       const since = Math.max(0, now - called);
       return { ...base, ...seen, state: e.at == null ? 'never' : 'late', why: `called for ${spanWords(since)} ago (${evidenceWords({ evidence: f.trigger })}), and no ${evidenceWords(f)} since`,

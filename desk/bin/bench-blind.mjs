@@ -35,6 +35,7 @@ import { readOnlyCall } from './codex-exec.mjs';
 import { isolateHome } from './bench-arm3.mjs';
 import { accountFor } from './bench-quota.mjs';
 import { notComparable } from './bench-report.mjs';
+import { CODEX_PROBE_PROMPT as PROBE_PROMPT } from './prompt-openings.mjs';
 
 const HERE = dirname(realpathSync(fileURLToPath(import.meta.url)));
 const USAGE = 'usage: bench-blind.mjs export|judge|join --tasks <file.json> [--out <dir>] [--dest <dir>] [--rubric <file>]';
@@ -155,7 +156,6 @@ export function exportBlind(o) {
 // file (codex-exec.mjs).
 export const JUDGE_TIMEOUT_S = 600;
 const PROBE_TIMEOUT_S = 120;
-const PROBE_PROMPT = 'Reply with exactly: CODEX_OK';
 const SHEET_FILE = 'sheet.md';
 export const JUDGE_NAME = 'ChatGPT';
 

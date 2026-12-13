@@ -252,6 +252,30 @@ export function lockWaiters({ procs, holders, locks = 'test' }) {
   return waitingRuns(procs, holders, locks).length;
 }
 
+// The worker a run is, as a function of its pid and cwd: the worktree it works in, under the `worktrees`
+// directory of one of `repos`, so one worker's queued suites are one; a run anywhere else (a main
+// checkout, which several sessions share, or a cwd not read) is its own.
+function runWorker(repos) {
+  const roots = repos.flatMap((r, i) => {
+    if (!r.worktrees) return [];
+    let real = r.worktrees;
+    try { real = realpathSync(r.worktrees); } catch { /* as given */ }
+    return [...new Set([r.worktrees, real])].map((dir) => ({ i, dir }));
+  });
+  return (pid, cwd) => {
+    const at = cwd && roots.find((r) => cwd.startsWith(`${r.dir}/`));
+    return at ? `${at.i}/${cwd.slice(at.dir.length + 1).split('/')[0]}` : `pid ${pid}`;
+  };
+}
+// How many workers those waiting runs belong to (runWorker): what a pass holds new starts on, since each
+// worker's next runs wait behind its own. `repos` as lockRunsByRepo takes them. Every run counts where the
+// working directories cannot be read, and null when ps cannot.
+export function lockWaitingWorkers(repos, { procs, holders, cwds, locks = 'test' }) {
+  if (!procs) return null;
+  const workerOf = runWorker(repos);
+  return new Set(waitingRuns(procs, holders, locks).map((p) => workerOf(p.pid, cwds?.find((c) => c.pid === p.pid)?.cwd))).size;
+}
+
 // The repo a run working in `cwd` is in, as a function of cwd: `repos` [{name, dirs}] as lockRunsByRepo
 // takes them, the first that holds it, else `other` (a cwd not read included).
 export function runRepo(repos) {
@@ -260,7 +284,8 @@ export function runRepo(repos) {
 }
 
 // The runs holding or waiting on the test lock (or `locks`), counted by the repo each works in, as a Map
-// of name to count: `repos` is [{name, dirs}] (each repo's main checkout and worktrees directory), and a
+// of name to count: `repos` is [{name, dirs, worktrees}] (each repo's main checkout and worktrees
+// directory, then the latter alone, whose worktrees' runs each count once: runWorker), and a
 // run in none of them counts under `other`. `held` from lockHolderRuns. Null when ps or the processes'
 // working directories cannot be read, so whose runs they are is unknown.
 export function lockRunsByRepo(repos, { procs, holders, cwds, held = [], locks = 'test' }) {
@@ -270,8 +295,10 @@ export function lockRunsByRepo(repos, { procs, holders, cwds, held = [], locks =
   // and waits, under the same pid (runOf), and is one of its repo's runs, not two.
   const runs = new Map(held.map((r) => [r.pid, r.cwd]));
   for (const p of waitingRuns(procs, holders, locks)) if (!runs.has(p.pid)) runs.set(p.pid, cwds.find((c) => c.pid === p.pid)?.cwd ?? null);
+  const workerOf = runWorker(repos);
+  const workers = new Map([...runs].map(([pid, cwd]) => [workerOf(pid, cwd), cwd]));
   const counts = new Map();
-  for (const cwd of runs.values()) { const n = repoOf(cwd); counts.set(n, (counts.get(n) ?? 0) + 1); }
+  for (const cwd of workers.values()) { const n = repoOf(cwd); counts.set(n, (counts.get(n) ?? 0) + 1); }
   return counts;
 }
 
@@ -336,15 +363,16 @@ export const holdersText = (runs) => holdersTextOf(runs.map(holderOf));
 
 // How many suite-bound workers repo `self` may start this pass on the test lock (`room`), and whether
 // it is held (`holds`, no room). The hold point `at` is `slots` x `factor`; the queue is `deep` with
-// `waiting` runs at or over it. Deep, each active repo (one with a run holding or waiting on the lock,
-// `self` always counted) gets share = ceil(at / active) runs, and `self` may start share - own, own its
-// runs in `counts` (lockRunsByRepo). Below the hold, at - waiting may start, so a pass cannot overshoot
+// `waiting` at or over it: the workers waiting (lockWaitingWorkers), where `runs` is how many runs they
+// have queued, else the runs themselves. Deep, each active repo (one with a run holding or waiting on the lock,
+// `self` always counted) gets share = ceil(at / active), and `self` may start share - own, own its
+// count in `counts` (lockRunsByRepo). Below the hold, at - waiting may start, so a pass cannot overshoot
 // it. `counts` null (unread) gives no room while deep. `waiting` null is a queue not read, which holds
 // nothing. `held` (lockHolderRuns) names who holds the lock, so a batch held behind it shows what it
 // waits on. `lock` is the lock the reading is of, `test` or `light`, as its line names it. The reading
 // keeps what its line is made of (queueLine): slots, factor, active (repos counted in the share),
 // runsByRepo ([[name, count]], most first; null unread) and holders (holderOf each of `held`).
-export function lockQueue({ waiting, slots, factor, held = [], counts, self, lock = 'test' }) {
+export function lockQueue({ waiting, runs = null, slots, factor, held = [], counts, self, lock = 'test' }) {
   const at = slots * factor;
   const holders = held.map(holderOf);
   if (waiting == null) {
@@ -362,7 +390,7 @@ export function lockQueue({ waiting, slots, factor, held = [], counts, self, loc
     if (deep) room = Math.max(0, share - own);
     runsByRepo = [...counts].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0]));
   }
-  const r = { lock, deep, holds: room <= 0, room, share, own, unread: false, waiting, at, slots, factor, active, runsByRepo, holders };
+  const r = { lock, deep, holds: room <= 0, room, share, own, unread: false, waiting, ...(runs == null ? {} : { runs }), at, slots, factor, active, runsByRepo, holders };
   return { ...r, line: queueLine(r) };
 }
 
@@ -371,11 +399,11 @@ export function queueLine(q) {
   if (q.unread) return `${q.lock} lock queue: not read (ps could not be read), so workers start as they would without it`;
   let byRepo = '; whose runs they are is unknown (working directories could not be read)';
   if (q.runsByRepo) {
-    byRepo = `; runs by repo: ${q.runsByRepo.map(([n, c]) => `${n} ${c}`).join(', ') || 'none'}`;
+    byRepo = `; ${q.runs == null ? 'runs' : 'workers'} by repo: ${q.runsByRepo.map(([n, c]) => `${n} ${c}`).join(', ') || 'none'}`;
     if (q.deep) byRepo += `; this repo's share ceil(${q.at} / ${q.active}) = ${q.share}, ${q.own} its own`;
   }
   const by = q.holders.length ? `; held by ${holdersTextOf(q.holders)}` : '';
-  return `${q.lock} lock queue: ${q.waiting} run(s) waiting on its ${q.slots} slot(s), ${q.deep ? 'at or over' : 'under'} the hold at ${q.slots} x ${q.factor} = ${q.at}${byRepo}${by}`;
+  return `${q.lock} lock queue: ${q.runs == null ? `${q.waiting} run(s)` : `${q.waiting} worker(s)${q.runs === q.waiting ? '' : `, with ${q.runs} run(s),`}`} waiting on its ${q.slots} slot(s), ${q.deep ? 'at or over' : 'under'} the hold at ${q.slots} x ${q.factor} = ${q.at}${byRepo}${by}`;
 }
 
 // The gate over the lock queues a repo's suite-bound workers would join (lockQueue readings; a null is
