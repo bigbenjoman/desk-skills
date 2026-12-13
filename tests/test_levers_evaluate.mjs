@@ -1324,6 +1324,85 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
     `config 6 point(s) per merged ticket (150 of 150 read), sonnet 2 point(s) per merged ticket (150 of 150 read), ${KIMI} unknown`);
 }
 
+// ---- DS-1637: a harmed worker-model arm stops alone and durably ------------------------------------------
+{
+  const { startModels } = await import('../desk/bin/launched-model.mjs');
+  const { spendsNeedsYou } = await import('../desk/bin/lever-log.mjs');
+  const WM = 'worker-model';
+  const KIMI = 'opencode-go/kimi-k3.1-pro';
+  const STARTS = JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'worker-model-starts.json'), 'utf8'));
+  const kinds = { config: 'baseline', sonnet: 'proven', [KIMI]: 'endpoint' };
+  // One merged S ticket on `arm` of the trial drawing sonnet and kimi beside config, its starts proven on the
+  // arm's model; `o` overrides the row (its CI reds, when it was admitted).
+  const ticket = (slug, arm, o = {}) => {
+    const { starts } = STARTS[kinds[arm]];
+    const pin = { set: arm === 'config' ? [] : [WM], arms: { [WM]: arm }, trial_ids: { [WM]: `${slug}/${WM}/initial=sonnet,${KIMI}` }, values: { [WM]: arm }, fp: null };
+    const models = startModels(starts.map((s) => ({ sid: s.record.session, record: s.record, launched: s.init.model ?? null })), pin);
+    return row(slug, 'off', null, { cost: around(10), size: 'S', pin, start_records: starts.map((s, k) => ({ ...s.record, lever_fp: null, ...models[k] })), ...o });
+  };
+  const many = (slug, arm, n, o) => Array.from({ length: n }, () => ticket(slug, arm, o));
+  const trialRepo = (slug, rows) => ({ ...repo(slug, rows), arms: { [WM]: ['sonnet', KIMI] } });
+  const ev = (repos, now = NOW) => evaluate({ repos, now, tz: 'UTC', root: join(T, `pooled-1637-${++seq}`), frozen: false, fingerprints: FP });
+  const wmRow = (slug) => evalsOf(slug).filter((x) => x.lever === WM).at(-1);
+  const stopsOf = (slug) => eventsOf(slug, 'arm_stop').filter((x) => x.lever === WM);
+  const asks = (slug, code) => eventsOf(slug, 'needs_you').filter((x) => x.lever === WM && x.reason_code === code);
+
+  // AC1: sonnet's CI reds cross their sequential test; kimi's do not. 60 tickets an arm: past the minimum,
+  // short of the maximum sample at which kimi would revert the lever.
+  const N = 60;
+  const S = 'acme__wm-armstop';
+  const base = [...many(S, 'config', N), ...many(S, KIMI, N)];
+  const harmed = many(S, 'sonnet', N, { ci_reds: 3 });
+  ev([trialRepo(S, [...base, ...harmed])]);
+  const first = wmRow(S);
+  const [st] = stopsOf(S);
+  t('DS-1637 AC1 the harmed arm alone is stopped in the lever log, naming the signal that crossed',
+    stopsOf(S).map((x) => [x.arm, x.guardrail, x.sprt?.crossed, x.reason_code, x.state_id]), [['sonnet', 'ci-reds', true, 'arm_stopped_for_harm', null]]);
+  t('DS-1637 AC1 the stop carries the crossing\'s figures and the evaluation\'s evidence', [st.sprt.statistic >= st.sprt.boundary, st.metric, !!st.eval_id && !!st.evidence_file, st.trial_id], [true, 'CI reds on the branch per ticket', true, `${S}/${WM}/initial=sonnet,${KIMI}`]);
+  t('DS-1637 AC1 the lever is not held for harm, and Ben is not asked about it', [first.reason_code === 'held_for_harm', asks(S, 'held_for_harm').length, first.state], [false, 0, 'trial']);
+  t('DS-1637 AC1 the evaluation row names the stopped arm and weighs kimi as the lead', [first.stopped_arms, first.value, first.p_required], [['sonnet'], KIMI, 0.95]);
+
+  // AC3: on later days the stop persists, written once, and kimi alone is weighed against config.
+  ev([trialRepo(S, [...base, ...harmed])], NOW + DAY);
+  ev([trialRepo(S, [...base, ...harmed])], NOW + 2 * DAY);
+  const later = wmRow(S);
+  t('DS-1637 AC3 the stop persists on later days, written once', [stopsOf(S).length, later.stopped_arms], [1, ['sonnet']]);
+  t('DS-1637 AC3 the remaining arm is weighed against the baseline, its probability corrected for it alone', [Object.keys(later.values), later.value, later.p_required], [[KIMI], KIMI, 0.9]);
+
+  // Every arm but the baseline harmed: both stop, the lever holds, and Ben is asked once to clear one or turn it off.
+  const A = 'acme__wm-allstop';
+  const allRows = [...many(A, 'config', N), ...many(A, 'sonnet', N, { ci_reds: 3 }), ...many(A, KIMI, N, { ci_reds: 3 })];
+  ev([trialRepo(A, allRows)]);
+  const all = wmRow(A);
+  t('DS-1637 every arm stopped: each is recorded, and the lever holds on its baseline', [stopsOf(A).map((x) => x.arm).sort(), all.decision, all.reason_code, all.state, all.stopped_arms.sort()], [[KIMI, 'sonnet'], 'hold', 'arms_all_stopped', 'trial', [KIMI, 'sonnet']]);
+  const [ask] = asks(A, 'arms_all_stopped');
+  t('DS-1637 one needs-you item asks Ben to clear an arm or turn the lever off', [asks(A, 'arms_all_stopped').length, ask.arms.sort(), ask.reason.includes(`levers clear wm-allstop ${WM} <arm>`), ask.reason.includes(`levers decide wm-allstop ${WM} config`)], [1, [KIMI, 'sonnet'], true, true]);
+  ev([trialRepo(A, allRows)], NOW + DAY);
+  t('DS-1637 the next evaluation asks no second time', [asks(A, 'arms_all_stopped').length, wmRow(A).reason_code], [1, 'arms_all_stopped']);
+  t('DS-1637 a clear of either arm answers the item', spendsNeedsYou(ask, { kind: 'arm_clear', lever: WM, arm: 'sonnet' }), true);
+  t('DS-1637 the reason code has its wording', ['arm_stopped_for_harm', 'arm_cleared', 'arms_all_stopped'].every((c) => reasonWording(c) != null), true);
+
+  // AC4: once cleared, the arm's tests count only its tickets admitted since, so the old harm does not stop it again.
+  const C = 'acme__wm-cleared';
+  const cBase = [...many(C, 'config', N), ...many(C, KIMI, N)];
+  const cOld = many(C, 'sonnet', N, { ci_reds: 3 });
+  ev([trialRepo(C, [...cBase, ...cOld])], NOW - 9 * DAY);
+  append(C, { kind: 'arm_clear', lever: WM, arm: 'sonnet', actor: 'ben', reason_code: 'arm_cleared', reason: 'cleared by hand', state_id: null, at: at(-8.5) });
+  const cNew = many(C, 'sonnet', 40, { admitted_at: at(-8), merged_at: at(-6) });
+  ev([trialRepo(C, [...cBase, ...cOld, ...cNew])]);
+  const cleared = wmRow(C);
+  const ciOf = (v) => v.guardrails.find((g) => g.name === 'ci-reds');
+  t('DS-1637 AC4 after the clear no new stop is written: the old tickets no longer count', [stopsOf(C).length, cleared.stopped_arms], [1, []]);
+  t('DS-1637 AC4 the cleared arm is weighed again on its 40 tickets admitted since, the others keeping their evidence',
+    [Object.keys(cleared.values).sort(), cleared.values.sonnet.n.on, cleared.values.sonnet.n.off, cleared.values[KIMI].n.on, ciOf(cleared.values.sonnet).sprt.crossed], [[KIMI, 'sonnet'].sort(), 40, N, N, false]);
+  // Tickets drawn onto the arm before the clear and moved to another batch since, which admits them afresh,
+  // are timed by their draw, so they still do not count.
+  const cMoved = many(C, 'sonnet', 10, { ci_reds: 3, admitted_at: at(-7), merged_at: at(-6) });
+  for (const r of cMoved) append(C, { kind: 'assign', actor: 'levers-auto', reason_code: 'assigned_at_admission', reason: `${r.key} drew sonnet`, ticket: r.key, set: r.pin.set, arms: r.pin.arms, trial_ids: r.pin.trial_ids, at: at(-15) });
+  ev([trialRepo(C, [...cBase, ...cOld, ...cNew, ...cMoved])], NOW + DAY);
+  t('DS-1637 AC4 a ticket drawn before the clear and moved since does not count', [wmRow(C).values.sonnet.n.on, stopsOf(C).length], [40, 1]);
+}
+
 // ---- a guardrail with no estimate reads too early and never reverts a lever ----------------------------------
 {
   const { guardrailEstimates, priorRevertsOf } = await import('../desk/bin/levers-evaluate.mjs');
