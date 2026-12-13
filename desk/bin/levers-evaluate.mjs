@@ -9,7 +9,7 @@
 // read from a seeded bootstrap of the per-ticket rows, so the same inputs give the same decision.
 //
 // The rule (lever-registry.mjs DECISION_RULE): an adopt needs the mechanism better by its registered
-// minimum with 90% probability, the cost ratio's 90% upper bound under 1.05, the time per ticket
+// minimum with 90% probability, the cost ratio's 90% upper bound under 1.00, the time per ticket
 // ratio's (each arm's median hours from first start to merge) 90% upper bound under 1.05 and every repo guardrail
 // within its margin, on at least the layer's minimum tickets per arm in the repo. An outcome that was due and
 // not recorded (a review round's findings, a shadow sample's, the post-merge watch's) never drops its ticket:
@@ -22,7 +22,8 @@
 // reverts. A lever changes state at most once per repo every `cooldown_days`; a second revert freezes
 // it in that repo and raises one needs-you item. An adopted lever settles once its holdback ends with
 // no guardrail breached. A ticket counts once its outcome is in (merged, done, parked or failed);
-// one listed as a pin mismatch, with an incomplete cost, or run on lever code other than the code
+// one listed as a pin mismatch, with an incomplete cost (a run with no cost, or no line, in the usage
+// ledger: withLedgerCost), or run on lever code other than the code
 // installed now (its recorded fingerprint) is left out and counted as excluded, though one left out for its
 // cost alone still counts in the guardrail rates. A red base's repair is no ticket: no sample counts it, and
 // the run prints what the repairs cost (repairSpend).
@@ -70,7 +71,8 @@ import { findingsPath, runsPath, stillMissing } from './findings.mjs';
 import { ARMS as SEATS_ARMS, pickSeats, shadowSampled } from './rereview-seats.mjs';
 import { postMergePath, readPostMerge, SCAN_EVERY_MS } from './post-merge.mjs';
 import { parkedHours, liveOf, batchIdentity } from './stuck-time.mjs';
-import { perTicket, allBatches, failedRuns, ticketHours, timeMissing } from './phase0-report.mjs';
+import { perTicket, allBatches, failedRuns, spawnRecords, ticketHours, timeMissing } from './phase0-report.mjs';
+import { holdsStart, matchesLogs, readUsageLog, ticketRunCost } from './usage-ledger.mjs';
 import { everyTicket } from './queue-store.mjs';
 import { handRewritten } from './hand-edits.mjs';
 import { jiraTarget } from './digest.mjs';
@@ -101,6 +103,7 @@ const snake = (k) => k.replace(/-/g, '_');
 const guardCode = (name) => `guardrail_${snake(String(name))}`;
 const dayOf = E.localDay;
 const fin = (v) => (Number.isFinite(v) ? v : 0);
+const groupBy = (xs, keyOf) => { const g = new Map(); for (const x of xs) { const k = keyOf(x); if (!g.has(k)) g.set(k, []); g.get(k).push(x); } return g; };
 const r4 = (v) => (v == null || !Number.isFinite(v) ? null : Math.round(v * 1e4) / 1e4);
 
 // ---- what a row measures -----------------------------------------------------------------------------
@@ -354,8 +357,7 @@ function withAsks(rows, batches) {
   let all = null;
   try { if (queue) all = readAsks(fold(ledgerTarget(queue).repoDir)); } catch { all = null; }
   if (!all) return rows.map((r) => ({ ...r, asks: null }));
-  const byKey = new Map();
-  for (const a of all) { if (!byKey.has(a.key)) byKey.set(a.key, []); byKey.get(a.key).push(a); }
+  const byKey = groupBy(all, (a) => a.key);
   return rows.map((r) => {
     const from = Date.parse(r.admitted_at ?? '');
     const mine = (byKey.get(r.key) ?? []).filter((a) => !Number.isFinite(from) || !(Date.parse(a.since) < from));
@@ -369,8 +371,7 @@ function withAsks(rows, batches) {
 // default, and the median answer latency in seconds.
 // `rows` by arm (its `arm`, else on or off), sorted, each arm's rows given to `report`; and a mean per ticket.
 function byArm(rows, report) {
-  const by = new Map();
-  for (const r of rows) { const k = r.arm ?? (r.on ? 'on' : 'off'); if (!by.has(k)) by.set(k, []); by.get(k).push(r); }
+  const by = groupBy(rows, (r) => r.arm ?? (r.on ? 'on' : 'off'));
   return Object.fromEntries([...by.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([arm, rs]) => [arm, report(rs)]));
 }
 const per = (rs, f) => (rs.length ? r4(rs.reduce((n, r) => n + f(r), 0) / rs.length) : null);
@@ -622,13 +623,19 @@ const otherStage7Model = (r, l) => {
 const stage7Row = (r) => ({ ...r, cost: r.stage7_cost, stage7_redos: r.text_redos });
 const needsLocal = (l) => !!l?.preconditions?.some((p) => p.id === 'worker-location' && p.want === 'local');
 
+// Whether a row's cost is whole: every run it expected has one (withLedgerCost).
+const costKnown = (r) => r.cost_complete === true && Number.isFinite(r.cost);
+// Each arm of `rows` (a lever's tickets whose outcome is in, those left out of its evidence included), its
+// tickets and how many have a complete cost: { <arm>: { tickets, complete } }.
+export const costCompleteByArm = (rows) => byArm(rows, (rs) => ({ tickets: rs.length, complete: rs.filter(costKnown).length }));
+
 // Why a row is left out of a lever's evidence, or null. `map` is the recount's fingerprint map.
 export function excludedWhy(r, lever, fp, map = null, registry = REGISTRY) {
   if (r.pin_mismatch) return 'pin_mismatch';
   if (cloudUsageMissing(r)) return CLOUD_USAGE_MISSING;
   if (lever && r.location === 'cloud' && needsLocal(registry[lever])) return RAN_IN_CLOUD;
   if (registry[lever]?.model === 'text' && otherStage7Model(r, registry[lever])) return OTHER_STAGE7_MODEL;
-  if (r.cost_complete !== true || !Number.isFinite(r.cost)) return 'cost_incomplete';
+  if (!costKnown(r)) return 'cost_incomplete';
   if (fp && rowFps(r, lever, map).some((x) => x !== fp)) return 'fp_reset';
   return null;
 }
@@ -661,8 +668,7 @@ const valueRows = (rows, value, baseline) => rows.filter((r) => r.arm === value 
 
 // ---- estimates -------------------------------------------------------------------------------------------
 const strata = (rows) => {
-  const g = new Map();
-  for (const r of rows) { const k = `${r.slug}|${r.on}`; if (!g.has(k)) g.set(k, []); g.get(k).push(r); }
+  const g = groupBy(rows, (r) => `${r.slug}|${r.on}`);
   return [...g.keys()].sort().map((k) => g.get(k));
 };
 const counts = (rows) => ({ on: rows.filter((r) => r.on).length, off: rows.filter((r) => !r.on).length });
@@ -1276,7 +1282,7 @@ export function evaluate({
           reason: `${lever} in ${r.name} is held for harm: ${d.reason}. It stays ${s.state}, with its evidence, until you turn it off (levers decide ${r.name} ${lever} ${keep}) or keep testing it.` }, (events) => !events.some((x) => x.kind === 'needs_you' && x.lever === lever && x.reason_code === 'held_for_harm' && x.guardrail === (held?.name ?? null) && (x.state_id ?? null) === (s.id ?? null)));
       }
       lines.push({
-        ...base, state: to ?? s.state, ...(to ? { from: s.state } : {}), arm_share_7d: share, n, mechanism, cost, time, guardrails,
+        ...base, state: to ?? s.state, ...(to ? { from: s.state } : {}), arm_share_7d: share, n, cost_complete: costCompleteByArm(p.rows), mechanism, cost, time, guardrails,
         decision: to ? d.decision : 'hold', reason_code: heldLate ? 'trip_held' : d.reason_code,
         reason: d.to && !to ? `${said}; not written, as ${heldLate ? 'a trip was held for your call' : 'the lever changed state'} while it was evaluated` : said, next: heldLate ? { earliest_change: null, needs: 'your call on the held trip (levers decide or levers undo)' } : d.next,
         ...(lacking ? { missing_outcomes: lacking } : {}), ...(incomplete.length ? { missing: incomplete } : {}), ...(audits ? { audits } : {}),
@@ -1311,11 +1317,11 @@ export function evaluate({
 
 // What the red bases' repairs among per-ticket rows `rows` cost: no lever's sample counts one, so their
 // spend is told on its own. `unknown` counts those whose cost is not fully recorded, their recorded part
-// included.  -> { tickets, usd, unknown } | null
+// (their worker logs' sum, withLedgerCost) included.  -> { tickets, usd, unknown } | null
 export function repairSpend(rows) {
   const repairs = rows.filter((r) => r.base_red_repair);
   if (!repairs.length) return null;
-  return { tickets: repairs.length, usd: Math.round(repairs.reduce((n, r) => n + fin(r.cost), 0) * 100) / 100, unknown: repairs.filter((r) => r.cost_complete !== true).length };
+  return { tickets: repairs.length, usd: Math.round(repairs.reduce((n, r) => n + fin(r.cost ?? r.log_cost), 0) * 100) / 100, unknown: repairs.filter((r) => r.cost_complete !== true).length };
 }
 
 // One repo's evaluation of its pair trial `pt` (levers-auto.mjs pairTrial): its `on` arm carries both
@@ -1371,7 +1377,7 @@ function evaluatePair({ r, pt, today, at, now, frozen, registry, written }) {
   }
   return {
     v: 1, eval_id: evalId, at, repo: r.slug, lever: key, pair: pt.levers, layer: 'quality-risk', min_n: minN, max_n: DECISION_RULE.max_per_arm, lever_fp: null,
-    state: to ?? 'trial', ...(to ? { from: 'trial' } : {}), trial_id: pt.id, arm_share_7d: shareOf(r.log.events, pt.levers, now), n, mechanism: null, cost, time, guardrails,
+    state: to ?? 'trial', ...(to ? { from: 'trial' } : {}), trial_id: pt.id, arm_share_7d: shareOf(r.log.events, pt.levers, now), n, cost_complete: costCompleteByArm(rows), mechanism: null, cost, time, guardrails,
     decision: to ? d.decision : 'hold', reason_code: d.reason_code, reason: d.to && !to ? `${said}; not written, as the pair trial changed while it was evaluated` : said, next: d.next,
     ...(lacking ? { missing_outcomes: lacking } : {}), ...(incomplete.length ? { missing: incomplete } : {}), audits, ...evidence, desk_commit_range: commitRange(used), claude_versions: [], inputs_age_s: inputsAge(r, now),
   };
@@ -1437,21 +1443,74 @@ function withHandEdits(rows, ticketOf, { slug, ghRepo, gh, search }) {
   return rows.map((r) => (drew.includes(r) && by.has(r.key) ? { ...r, text_redos: r.text_redos + 1 } : r));
 }
 
-// The per-ticket rows the evaluation reads for one repo: every row admitted in the evidence window,
-// with red CI counted from one list of the repo's failed runs since the earliest admission among the
-// tickets on an evaluated arm, and the text-model lever's tickets' hand edits.
-export function repoRows({ slug, ghRepo, now, batches = allBatches(slug), gh = ghBounded, search }) {
+// How long after a ticket's first spawn its start record may be and still be that start's: it is written
+// within seconds, and no ticket is moved and started again this soon.
+const FIRST_START_MS = 5 * 60_000;
+
+// The rows with each ticket's cost read from the usage ledger's lines `entries` (usage-ledger.mjs
+// ticketRunCost) in place of its worker logs' sum, which stays in `log_cost` and `log_cost_complete` for
+// the Levers page, and that cost by stage in `cost_by_stage`. The runs a ticket should have are the starts
+// recorded for this admission of it: each start record, its queue entry's own session and first spawn, and
+// the runs its logs hold. One with no line, or a run with no cost (a cloud session reports none), leaves
+// the ticket's cost null and incomplete. An admission's starts and lines are the ticket's from when it was
+// admitted until it was next admitted, whatever batch they name: a batch is moved, archived and its name
+// used again, and a ticket moves between batches, with its lines left as written. A start among them
+// recorded by a batch the ticket is not in, nor was moved from, or by the batch it was moved from after
+// the move, or by any batch after its queue entry was archived, is an admission since dropped from its
+// queue, whose end nothing records: the cost is then not known. Nor is it where a line among them started
+// after the entry was archived, or holds none of the admission's own starts: a discarded batch's start
+// records go with it (batch.mjs discard) while its lines stay. Nor for a ticket moved between batches
+// whose first spawn has no start record left: the batch it ran in was discarded, so whether each run
+// made there has its line cannot be told. Nor where a run's worker log now gives other dollars than its
+// line (matchesLogs): the pass that writes the line again may be this one, which evaluates first.
+// `ticketOf` gives a row's queue entry.
+export function withLedgerCost(rows, batches, ticketOf, { slug, entries = readUsageLog() }) {
+  const lines = groupBy(entries.filter((l) => l.repo === slug), (l) => l.ticket);
+  const records = groupBy(batches.flatMap((b) => spawnRecords(b.state).map((s) => ({ ticket: s.ticket, session: s.session, at: s.at, batch: b }))), (s) => s.ticket);
+  const admissions = groupBy(rows, (r) => r.key);
+  return rows.map((r) => {
+    const t = ticketOf(r);
+    const from = Date.parse(r.admitted_at ?? '');
+    const until = Math.min(...admissions.get(r.key).map((x) => Date.parse(x.admitted_at ?? '')).filter((at) => at > from));
+    const mine = (iso) => { const at = Date.parse(iso ?? ''); return !(at < from || at >= until); };
+    const after = (iso, end) => Date.parse(iso ?? '') > Date.parse(end ?? '');
+    const movedWith = ({ batch: b, at }) => !!t?.moved_from && (b.archived ?? b.name ?? null) === (t.moved_from.batch ?? null) && !after(at, t.moved_from.at);
+    const ours = (s) => !after(s.at, t?.archived_at) && ((s.batch.name ?? null) === (r.batch ?? null) || movedWith(s));
+    const recorded = (records.get(r.key) ?? []).filter((s) => mine(s.at));
+    const entrySession = t?.session_id ? [{ session: t.session_id, at: null }] : [];
+    const starts = [
+      ...recorded,
+      ...entrySession,
+      ...(t?.spawned_at ? [{ session: null, at: t.spawned_at }] : []),
+    ].filter((s) => mine(s.at));
+    const startOf = (l) => l.started_at ?? l.ended_at;
+    const held = (lines.get(r.key) ?? []).filter((l) => mine(startOf(l)));
+    const own = [...recorded.filter(ours), ...entrySession];
+    const ownLine = (l) => !after(startOf(l), t?.archived_at) && own.some((s) => holdsStart(l, s));
+    const firstKept = !t?.moved_from || !t.spawned_at || recorded.some((s) => ours(s) && Date.parse(s.at) <= Date.parse(t.spawned_at) + FIRST_START_MS);
+    const c = ticketRunCost(held, { starts, runs: r.runs });
+    const whole = r.cost_complete === true && c.cost != null && firstKept && recorded.every(ours) && held.every(ownLine)
+      && matchesLogs(held, batches.map((b) => b.state), r.key);
+    return { ...r, log_cost: r.cost, log_cost_complete: r.cost_complete, cost: whole ? c.cost : null, cost_complete: whole, cost_by_stage: c.by_stage };
+  });
+}
+
+// The per-ticket rows the evaluation reads for one repo: every row admitted in the evidence window, its
+// cost the usage ledger's, with red CI counted from one list of the repo's failed runs since the earliest
+// admission among the tickets on an evaluated arm, and the text-model lever's tickets' hand edits.
+export function repoRows({ slug, ghRepo, now, batches = allBatches(slug), gh = ghBounded, search, entries }) {
   const since = now - EVIDENCE_KEEP_DAYS * DAY_MS;
   const all = perTicket({ slug, batches, since, until: now, ci: false, repo: ghRepo });
-  const armed = all.rows.filter((r) => r.pin?.arms && Object.keys(r.pin.arms).length);
-  if (!armed.length) return { rows: all.rows, batches };
   // The rows name no branch or PR, so each is matched through its batch's queue.
   const tickets = new Map();
   for (const b of batches) {
     try { for (const t of Object.values(everyTicket(readQueue(b.queue)))) tickets.set(`${b.name ?? ''}|${t.key}`, t); } catch { /* no queue */ }
   }
   const ticketOf = (r) => tickets.get(`${r.batch ?? ''}|${r.key}`);
-  const rows = withHandEdits(all.rows, ticketOf, { slug, ghRepo, gh, search });
+  const costed = withLedgerCost(all.rows, batches, ticketOf, { slug, entries });
+  const armed = costed.filter((r) => r.pin?.arms && Object.keys(r.pin.arms).length);
+  if (!armed.length) return { rows: costed, batches };
+  const rows = withHandEdits(costed, ticketOf, { slug, ghRepo, gh, search });
   const from = Math.min(...armed.map((r) => Date.parse(r.admitted_at)));
   const ci = failedRuns({ repo: ghRepo, since: from, gh, jobs: false });
   if (ci.unreadable) return { rows, batches };
@@ -1462,6 +1521,15 @@ export function repoRows({ slug, ghRepo, now, batches = allBatches(slug), gh = g
     }),
     batches,
   };
+}
+
+// One evaluated lever's printed line, from its row `x` in repo `name`: its decision, and on each arm the
+// share of its tickets with a complete cost. Null for a lever with no ticket whose outcome is in.
+export function leverLine(x, name) {
+  const arms = Object.entries(x.cost_complete ?? {});
+  if (!arms.length) return null;
+  const shares = arms.map(([arm, c]) => `${arm} ${Math.round((100 * c.complete) / c.tickets)}% (${c.complete} of ${c.tickets})`);
+  return `  ${x.lever} in ${name}: ${x.state}, ${x.decision} (${x.reason_code}); tickets with a complete cost: ${shares.join(', ')}`;
 }
 
 // The evaluation as a pass runs it: at most once a day across every repo on this computer, by whichever
@@ -1498,6 +1566,7 @@ export function evaluateDue({ now = Date.now(), root = autopilotRoot(), configRo
 function detailLines(w, repos) {
   const name = new Map(repos.map((r) => [r.slug, r.name]));
   const out = w.rows.filter((x) => x.missing_outcomes).map((x) => `  ${x.lever} in ${name.get(x.repo)}: ${x.decision} (${x.reason_code}): ${x.reason}`);
+  out.push(...w.rows.map((x) => leverLine(x, name.get(x.repo))).filter(Boolean));
   if (w.repairs.length) {
     const sum = (k) => w.repairs.reduce((n, r) => n + r[k], 0);
     const unknown = sum('unknown');

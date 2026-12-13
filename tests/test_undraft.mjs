@@ -1,18 +1,79 @@
 // suite: undraft (which §4 Clean review verdict values the pass can read a review against)
 // layer: L2
-import { mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
-import { spawnSync, execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
-import { followOnIn, followOnPending, unreadableFollowOn } from '../desk/bin/harvest.mjs';
-import { undraftWrite } from '../desk/bin/pass/undraft.mjs';
+import {
+  DISPATCH_GRACE_MS,
+  dispatchCall,
+  dragCells,
+  dragFiles,
+  evidenceFixPlan,
+  evidenceRecord,
+  failureKey,
+  firstErrorLine,
+  fixTicket,
+  missingShots,
+  parseEvidenceRow,
+  readFixes,
+  recordDispatch,
+  runFailed,
+  runIdFrom,
+  writeFixes,
+} from '../desk/bin/evidence.mjs';
+import {
+  DEFAULT_STATE_CHECKS,
+  runnerFault,
+  untriggeredChecks,
+} from '../desk/bin/gate.mjs';
+import {
+  followOnIn,
+  followOnPending,
+  unreadableFollowOn,
+} from '../desk/bin/harvest.mjs';
 import { verdictHandle } from '../desk/bin/pass/shared.mjs';
-import { undraftCall, buildPark, mergePark, undraftComment, leftOver, verdictCarries, mergedOnly, restsOnCarries, reviewCarries, targetedReview, reviewScope, restsOn, restsOnAlways, personHold, cellPlan, humanReviewed, DESK_REVIEW_CLEAN, VERDICT_CHECK, doneVerdictLine, UPLOAD_CRASHED, withQueuedNote, QUEUED_MARK } from '../desk/bin/undraft.mjs';
-import { untriggeredChecks, runnerFault, DEFAULT_STATE_CHECKS } from '../desk/bin/gate.mjs';
+import { undraftWrite } from '../desk/bin/pass/undraft.mjs';
+import {
+  DESK_REVIEW_CLEAN,
+  QUEUED_MARK,
+  UPLOAD_CRASHED,
+  VERDICT_CHECK,
+  buildPark,
+  cellPlan,
+  doneVerdictLine,
+  humanReviewed,
+  leftOver,
+  mergePark,
+  mergedOnly,
+  personHold,
+  restsOn,
+  restsOnAlways,
+  restsOnCarries,
+  reviewCarries,
+  reviewScope,
+  targetedReview,
+  undraftCall,
+  undraftComment,
+  verdictCarries,
+  withQueuedNote,
+} from '../desk/bin/undraft.mjs';
 import { render } from '../skills/desk-review/bin/verdict.mjs';
-import { pullbotRound, PULLBOT_SHA, PULLBOT_CLEAN_COUNTS, PULLBOT_APPROVAL } from './fixtures/pullbot-review.mjs';
-import { parseEvidenceRow, dispatchCall, evidenceRecord, recordDispatch, runIdFrom, DISPATCH_GRACE_MS, missingShots, dragFiles, dragCells, runFailed, firstErrorLine, failureKey, evidenceFixPlan, fixTicket, readFixes, writeFixes } from '../desk/bin/evidence.mjs';
+import {
+  PULLBOT_APPROVAL,
+  PULLBOT_CLEAN_COUNTS,
+  PULLBOT_SHA,
+  pullbotRound,
+} from './fixtures/pullbot-review.mjs';
 import { scratch } from './scratch.mjs';
+import {
+  execFileSync,
+  spawnSync,
+} from 'node:child_process';
+import {
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
 
@@ -812,6 +873,15 @@ const crComment = undraftComment(cr.verdict, HEAD, 'p0=0 p1=0 gaps=0', cr.carrie
 t('DS-316 AC1 its comment names the commit reviewed and the head it holds on', crComment.includes(`posted on \`${OLD.slice(0, 12)}\` is clean`) && crComment.includes(`holds on this head (\`${HEAD.slice(0, 12)}\`): every commit since is a clean merge of the base`), true);
 t('DS-316 AC1 under a plain-text row too', `${withCarry(older, () => true, 'no findings')?.call} ${withCarry(older, () => true, 'no findings')?.carried === OLD}`, 'ready true');
 t('DS-316 a carried verdict with a P1 is that head\'s findings', withCarry([review(marker(ALL_ZERO.replace('p1=0', 'p1=1'), OLD), OLD)], () => true)?.call, 'findings');
+// A gap fix try's empty commit carries the verdict it answered: its head goes to a review try, not another gap fix try.
+const judged = (counts, carry, sha = OLD) => undraftCall(tk, { number: 701, head: HEAD, mergeable: 'MERGEABLE', mergeState: 'DRAFT', body: '', reviews: [review(marker(counts, sha), sha)], checks: green, carry },
+  { perm: 'yes', localReview: '/desk-review', clean: 'p0=0 p1=0 gaps=0', handle: 'ben', required: ['tests'], judgement: 'yes' });
+const gapsAt = ALL_ZERO.replace('gaps=0', 'gaps=1');
+const gc1612 = judged(gapsAt, () => true);
+t('DS-1612 AC1 a gaps-only verdict carried to the head is a review call, not a carried one', `${gc1612?.call} | ${gc1612?.carried} | ${gc1612?.action}`, 'review | undefined | review #701 at its head');
+t('DS-1612 AC1 and its reason names the verdict\'s commit and the head', gc1612?.why, `its review verdict is for ${OLD.slice(0, 9)}, not the head ${HEAD.slice(0, 9)}`);
+t('DS-1612 a gaps-only verdict at the head is still the gap fix try\'s', judged(gapsAt, () => true, HEAD)?.call, 'findings');
+t('DS-1612 a carried verdict with a P1 beside its gaps is still that head\'s findings', judged(gapsAt.replace('p1=0', 'p1=1'), () => true)?.call, 'findings');
 const nc = withCarry(older, () => false);
 t('DS-316 AC2 a verdict that does not carry sends the head to a review worker', `${nc?.call} | ${nc?.action} | ${nc?.carried}`, 'review | review #701 at its head | undefined');
 let asked = 0;
