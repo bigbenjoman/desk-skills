@@ -88,5 +88,15 @@ t('AC8 every code has a sentence fragment', codes.filter((c) => typeof reasonWor
 t('AC8 a code not in the list has none', reasonWording('felt_right'), null);
 t('AC8 the handoff\'s examples are in the list', ['adopt_all_conditions', 'below_min_sample', 'window_tight', 'weekly_cap'].every((c) => reasonWording(c)), true);
 
+// DS-1637: an arm stop and its clearing name one of worker-model's arms, never its baseline or another lever's.
+const stop = { kind: 'arm_stop', lever: 'worker-model', arm: 'sonnet', actor: 'levers-auto', reason_code: 'arm_stopped_for_harm', reason: 'sonnet stopped for harm', state_id: null, guardrail: 'ci-reds' };
+t('DS-1637 an arm stop on a worker-model arm is written', refused(stop, 'acme__armstop'), 'appended');
+t('DS-1637 and read back as an event, not a bad line', [read('acme__armstop').events.length, read('acme__armstop').bad.length].join(), '1,0');
+t('DS-1637 its clearing is written too', refused({ ...stop, kind: 'arm_clear', actor: 'ben', reason_code: 'arm_cleared', reason: 'cleared by hand' }, 'acme__armstop'), 'appended');
+const armWhy = 'lever-log: an arm_stop event needs "arm", one of the values but the baseline of a lever that stops arms alone';
+t('DS-1637 an arm stop naming the baseline is refused', refused({ ...stop, arm: 'config' }, 'acme__armstop'), armWhy);
+t('DS-1637 one on a lever that does not stop arms alone is refused', refused({ ...stop, lever: 'wrappers' }, 'acme__armstop'), armWhy);
+t('DS-1637 one naming no arm is refused', refused({ ...stop, arm: undefined }, 'acme__armstop'), 'lever-log: a arm_stop event needs "arm"');
+
 if (fails) { console.log(`${fails} FAILED`); process.exit(1); }
 console.log('all checks passed');
