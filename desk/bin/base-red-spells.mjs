@@ -10,9 +10,11 @@
 // after the PR opened. A phase whose end was never reached (no repair spawned, a repair that never
 // merged) is left out, and the next one runs from the last point that was. Every batch that held the
 // red writes to the one repo file, so a spell is one line there: recordSpell keeps the fuller of two
-// lines for one branch whose red times overlap.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+// lines for one branch whose red times overlap, reading and writing under the file's lock so two
+// passes that end the same spell together leave one line and drop none.
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { withDirLock, writeTextAtomic } from './dir-lock.mjs';
 
 export const FILE = 'base-red-spells.jsonl';
 export const spellsPath = (state) => join(state, FILE);
@@ -74,19 +76,22 @@ const parse = (l) => { try { return JSON.parse(l); } catch { return null; } };
 const sameSpell = (a, b) => a?.branch === b.branch && ms(a.detected) <= ms(b.green) && ms(b.detected) <= ms(a.green);
 const fuller = (a, b) => a.phases.length - b.phases.length || ms(b.detected) - ms(a.detected);
 
-// Writes the spell's line to `state` (the repo's state): appended, or in place of another batch's line for
+// Writes the spell's line to `state` (the repo's state): added, or in place of another batch's line for
 // the same spell where this one has more phases (or, as many, an earlier start); else left as it is.
+// Every batch's pass writes this one file, so the read and the write are one step under its lock, and
+// the file is replaced whole through a rename, so a reader that takes no lock never sees half of it.
 // -> { ok, why, kept: 'added' | 'replaced' | 'already' | null }
 export function recordSpell(state, line) {
   try {
     mkdirSync(state, { recursive: true });
     const p = spellsPath(state);
-    const lines = existsSync(p) ? readFileSync(p, 'utf8').split('\n').filter(Boolean) : [];
-    const i = lines.findIndex((l) => sameSpell(parse(l), line));
-    if (i < 0) { appendFileSync(p, `${JSON.stringify(line)}\n`); return { ok: true, why: null, kept: 'added' }; }
-    if (fuller(line, parse(lines[i])) <= 0) return { ok: true, why: null, kept: 'already' };
-    lines[i] = JSON.stringify(line);
-    writeFileSync(p, `${lines.join('\n')}\n`);
-    return { ok: true, why: null, kept: 'replaced' };
+    return withDirLock(`${p}.lock`, () => {
+      const lines = existsSync(p) ? readFileSync(p, 'utf8').split('\n').filter(Boolean) : [];
+      const i = lines.findIndex((l) => sameSpell(parse(l), line));
+      if (i >= 0 && fuller(line, parse(lines[i])) <= 0) return { ok: true, why: null, kept: 'already' };
+      if (i < 0) lines.push(JSON.stringify(line)); else lines[i] = JSON.stringify(line);
+      writeTextAtomic(p, `${lines.join('\n')}\n`);
+      return { ok: true, why: null, kept: i < 0 ? 'added' : 'replaced' };
+    });
   } catch (e) { return { ok: false, why: String(e?.message ?? e).split('\n')[0], kept: null }; }
 }

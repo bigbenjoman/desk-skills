@@ -2,6 +2,7 @@
 // layer: L1
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { decideBaseGate, decideBaseRed, sliceLabel, baseGateRed, baseChecksHold, redChecks, recordSpell } from '../desk/bin/pass/base-gate.mjs';
 import { scratch } from './scratch.mjs';
 import { normaliseRollup, parseStateChecks } from '../desk/bin/gate.mjs';
@@ -286,6 +287,15 @@ t('sliceLabel says no slice as null', sliceLabel(undefined), null);
   t('DS-1659 AC3 one spell written by two batches is one line in the repo file, the one with more phases; another branch\'s is its own',
     j([kept, spells().map((l) => [l.branch, l.phases.length])]), j([['added', 'replaced', 'already', 'added'], [['main', 4], ['release', 1]]]));
   t('DS-1659 AC3 an unwritable state folder is said, not thrown', j([recordSpell(`${SD}/base-red-spells.jsonl/x`, sp.line).ok]), j([false]));
+  // Passes of different batches write the one file at once: under its lock, each spell is one line and no
+  // other batch's line is lost to a rewrite from a stale read.
+  const RD = scratch('base-red-spells-race-'), mod = new URL('../desk/bin/base-red-spells.mjs', import.meta.url).href;
+  const racer = (branch, line) => `node --input-type=module -e 'import { recordSpell } from "${mod}"; recordSpell(process.argv[1], JSON.parse(process.argv[2]));' '${RD}' '${j({ ...line, branch })}' &`;
+  const racers = Array.from({ length: 6 }, (_, i) => [racer(`b${i}`, other), racer('main', i % 2 ? sp.line : other)]).flat();
+  spawnSync('bash', ['-c', `${racers.join('\n')}\nwait`], { stdio: 'inherit' });
+  const raced = readFileSync(`${RD}/base-red-spells.jsonl`, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  t('DS-1659 AC3 twelve passes writing at once leave one line per spell, none dropped, the fuller kept',
+    j(raced.map((l) => [l.branch, l.phases.length]).sort()), j([['b0', 1], ['b1', 1], ['b2', 1], ['b3', 1], ['b4', 1], ['b5', 1], ['main', 4]]));
   t('AC4 a stale driver record keeps the batch\'s as it is', j(decide({ recorded: esc, red: null, known: false, line: null })), '[]');
   t('no red base and none recorded: nothing', j(decide({ red: null, line: null })), '[]');
   t('a dry run says the notice and records nothing', j([notices(decide({ dry: true })).length, batchWrites(decide({ dry: true }))]), j([1, []]));
