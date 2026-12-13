@@ -1641,17 +1641,17 @@ const PR_TICK = readTick(process.env[TICK_ENV], GH_REPO);
 // again after.
 let refsMoved = 0;
 const REF_MOVES = new Set(['fetch', 'push', 'pull', 'merge', 'reset', 'update-ref', 'rebase']);
-const beforeRun = (cmd, args, fresh) => {
+const beforeRun = (cmd, args, fresh, opts) => {
   if (cmd === 'git' && REF_MOVES.has(args[args[0] === '-C' ? 2 : 0])) refsMoved++;
   if ((cmd === 'gh' || cmd === 'git') && mayChangePr(cmd, args)) { PR_TICK.clear(); prListsNow().wrote(cmd, args); }
-  return fresh ? undefined : PR_READS.before(cmd, args) ?? PRR.tickAnswer(PR_TICK, GH_REPO, cmd, args);
+  return fresh ? undefined : PR_READS.before(cmd, args) ?? PRR.tickAnswer(PR_TICK, GH_REPO, cmd, args, opts);
 };
 // A fresh gh read is the live read that confirms a write, so the gh wrapper sends it even on an empty
 // GitHub budget (gh-calls.mjs, DESK_GH_CONFIRM); every other read a background pass makes may be held.
 const confirming = (cmd, fresh, opts) => (cmd === 'gh' && fresh ? { ...opts, env: { ...(opts.env ?? process.env), DESK_GH_CONFIRM: '1' } } : opts);
 // A git call that reaches a remote is bounded (remote-git.mjs), so a hung remote costs a pass one limit.
 const sh = (cmd, args, { fresh, ...opts } = {}) => {
-  const kept = beforeRun(cmd, args, fresh);
+  const kept = beforeRun(cmd, args, fresh, opts);
   if (kept !== undefined) return kept;
   try { const out = execGit(cmd, args, confirming(cmd, fresh, { encoding: 'utf8', ...opts })).trim(); PR_READS.after(cmd, args, out); return out; }
   catch (e) { return opts.tolerant ? '' : `ERROR: ${e.message}`; }
@@ -1667,7 +1667,7 @@ function keepSlot(slot, pr = null) { keepPreviewSlot(slot, { repo: GH_REPO, pr }
 // Like sh, but keeps what the command printed when it fails — a refusal's reason is the report.
 // `unreached`: a remote call that got no answer in time, or was not tried after one did not.
 const shOut = (cmd, args, { fresh, ...opts } = {}) => {
-  const kept = beforeRun(cmd, args, fresh);
+  const kept = beforeRun(cmd, args, fresh, opts);
   if (kept !== undefined) return { ok: true, out: kept };
   try { const out = execGit(cmd, args, confirming(cmd, fresh, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts })).trim(); PR_READS.after(cmd, args, out); return { ok: true, out }; }
   catch (e) { return { ok: false, code: e.status ?? null, out: `${e.stdout ?? ''}${e.stderr ?? ''}`.trim() || e.message, ...(e.unreached ? { unreached: true } : {}), ...(e.code === 'ETIMEDOUT' ? { timedOut: true } : {}) }; }

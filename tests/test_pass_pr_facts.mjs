@@ -21,8 +21,11 @@ process.env.DESK_MACHINE = join(T, 'machine.md');
 const profile = (v) => writeFileSync(process.env.DESK_MACHINE, `# Machine profile\n\n## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| \`github-mirror-reads\` | \`${v}\` | test |\n`);
 const E = await import('../desk/bin/desk-env.mjs');
 const S = await import('../desk/bin/mirror/store.mjs');
-const { listRead } = await import('../desk/bin/mirror/reads.mjs');
+const { degradedRun, listRead } = await import('../desk/bin/mirror/reads.mjs');
 const { prFacts, writtenPrs } = await import('../desk/bin/pass/pr-facts.mjs');
+const { checksView, tickAnswer } = await import('../desk/bin/pass/pr-read.mjs');
+// The pass's own checks reader, which parked() leaves in place; no live read is expected of it here.
+const checks = (n) => checksView(n, { repo: 'o/r', run: () => { throw new Error('read live'); } });
 
 const SLUG = 'o__r';
 const iso = (ms) => new Date(ms).toISOString();
@@ -56,7 +59,7 @@ mirror('fresh', [[value(1)], [value(2, { draft: false })]]);
 {
   const { F, calls } = facts();
   const p = F.parked(live);
-  t('AC2 a parked ticket\'s PR, checks, reviews and state come from the mirror, with no read', [p.pr(2).state, p.checks(2).headRefOid, p.reviews(2).headRefOid, F.state(2), F.openOf('b2', 'number').number, calls.length], ['OPEN', 'head2', 'head2', 'OPEN', 2, 0]);
+  t('AC2 a parked ticket\'s PR, checks, reviews and state come from the mirror, with no read', [p.pr(2).state, checks(2).headRefOid, p.reviews(2).headRefOid, F.state(2), F.openOf('b2', 'number').number, p.checks, calls.length], ['OPEN', 'head2', 'head2', 'OPEN', 2, undefined, 0]);
   t('AC2 another repo\'s PR is read as before', p.pr(2, 'x/y'), 'live pr');
 }
 {
@@ -86,7 +89,22 @@ function shut(name, ago, o = {}) {
 }
 {
   const { F, calls } = shut('shut-cut', 180000, { checks: { complete: false, contexts: [] } });
-  t('AC2 a closed PR copy holding only the first of its checks answers no check condition', [/unread this pass/.test(throws(() => F.parked(live).checks(3))), calls.length], [true, 0]);
+  t('AC2 a closed PR copy holding only the first of its checks answers no check condition', [!!checks(3).unread, calls.length], [true, 0]);
+}
+{
+  shut('shut-whole', 180000);
+  t('AC2 a closed PR copy the mirror fetched a pass ago answers a check condition', checks(3).headRefOid, 'head3');
+}
+{
+  const root = mirror('old-list', [[value(1)]]);
+  S.writeRepo(SLUG, { repo: 'o/r', snapshot_at: iso(Date.now() - 130000), synced_at: iso(Date.now() - 130000) }, root);
+  const { F, calls } = facts();
+  t('AC7 a list of open PRs confirmed over 2 minutes ago names no PR for a branch, with no live read', [F.openOf('b1', 'number'), calls.length], [null, 0]);
+}
+{
+  const tick = new Map([[1, { headRefOid: 'tick' }]]);
+  const args = ['pr', 'view', '1', '--repo', 'o/r', '--json', 'headRefOid'];
+  t('AC8 a read made with the mirror down is not answered from the supervisor tick', [tickAnswer(tick, 'o/r', 'gh', args, degradedRun('degraded')) ?? null, tickAnswer(tick, 'o/r', 'gh', args)], [null, '{"headRefOid":"tick"}']);
 }
 mirror('down', [[value(1)]], { beat: 11 * 60 * 1000 });
 {
@@ -152,7 +170,8 @@ mirror('off', [[value(1)]]);
   t('AC6 with mirror reads off, a draft and a branch\'s PR are read as before', [before, calls], ['as before', [[`pr view 1 --repo o/r --json ${fields}`, null]]]);
   const ticked = Object.fromEntries(fields.split(',').map((f) => [f, `tick ${f}`]));
   t('with mirror reads off, a draft the supervisor tick holds is not read again', [F.draft(1, new Map([[1, ticked]])).headRefOid, calls.length], ['tick headRefOid', 1]);
-  t('AC6 a parked ticket\'s condition is read by the pass\'s own readers', [p.pr(1), p.checks(1), p.reviews(1)], ['live pr', 'live checks', 'live reviews']);
+  const read = { ...live, ...p };
+  t('AC6 a parked ticket\'s condition is read by the pass\'s own readers', [read.pr(1), read.checks(1), read.reviews(1)], ['live pr', 'live checks', 'live reviews']);
   t('AC6 no confirming read is added, and the kept reads stay', [F.confirm('ready', 1, {}), F.memo('kept'), calls.length], [null, 'kept', 1]);
 }
 
