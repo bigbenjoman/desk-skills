@@ -29,21 +29,26 @@ EOF
 # The stub mirror: every call in mirror.log. `look` gives $T/mode, $T/seq and $T/why; each `wait` takes
 # the next line of $T/waits: `change <n>` (the number passes to <n>), `down` (the mirror's heartbeat goes
 # stale: its mode turns degraded, and the wait times out), else a timeout; with none left, a timeout.
-cat > "$T/reads" <<'EOF'
-#!/bin/bash
-echo "$*" >> "$T/mirror.log"
-case "$1" in
-  look) printf '%s\t%s\t%s\n' "$(cat "$T/mode")" "$(cat "$T/seq")" "$(cat "$T/why" 2>/dev/null)" ;;
-  wait) line=$(head -n 1 "$T/waits" 2>/dev/null); tail -n +2 "$T/waits" > "$T/waits.next" 2>/dev/null; mv -f "$T/waits.next" "$T/waits"
-        case "$line" in
-          change\ *) echo "${line#change }" > "$T/seq"; exit 0 ;;
-          down) echo degraded > "$T/mode"; echo "the mirror's last heartbeat was 2026-12-13T09:00:00Z, over 10 minutes ago" > "$T/why"; exit 1 ;;
-          *) exit 1 ;;
-        esac ;;
-  touch) ;;
-esac
+# The lib runs it as `node "$MIRROR_READS" …`, as it does reads.mjs, so it is a node script.
+cat > "$T/reads.mjs" <<'EOF'
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+const T = process.env.T, f = (n) => `${T}/${n}`;
+const rd = (n) => { try { return readFileSync(f(n), 'utf8').replace(/\n$/, ''); } catch { return ''; } };
+const a = process.argv.slice(2);
+appendFileSync(f('mirror.log'), `${a.join(' ')}\n`);
+if (a[0] === 'look') console.log(`${rd('mode')}\t${rd('seq')}\t${rd('why')}`);
+else if (a[0] === 'wait') {
+  const [line = '', ...rest] = rd('waits').split('\n');
+  writeFileSync(f('waits'), rest.join('\n'));
+  if (line.startsWith('change ')) { writeFileSync(f('seq'), `${line.slice(7)}\n`); process.exitCode = 0; }
+  else if (line === 'down') {
+    writeFileSync(f('mode'), 'degraded\n');
+    writeFileSync(f('why'), "the mirror's last heartbeat was 2026-12-13T09:00:00Z, over 10 minutes ago\n");
+    process.exitCode = 1;
+  } else process.exitCode = 1;
+}
 EOF
-chmod +x "$T/bin/gh" "$T/reads"
+chmod +x "$T/bin/gh"
 
 # lib <mode> <seq> <waits, one per line> <bash run after sourcing>: a fresh lib, its out in $out. pause is
 # the fake clock: it records each slice in sleeps and moves now_s on by it.
@@ -55,7 +60,7 @@ lib(){
     . "$B/merge-driver-lib.sh"
     pause(){ echo "$1" >> "$T/sleeps"; echo $(( $(cat "$T/clock") + $1 )) > "$T/clock"; }
     now_s(){ cat "$T/clock"; }
-    MIRROR_READS="$T/reads"; REPO=acme/widgets
+    MIRROR_READS="$T/reads.mjs"; REPO=acme/widgets
     mkdir -p "$T/exits"; touch "$T/mark"
     mirror_look "$REPO"
     '"$4" 2>&1)
