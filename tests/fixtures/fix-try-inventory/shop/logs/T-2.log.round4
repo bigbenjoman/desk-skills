@@ -1,0 +1,7 @@
+{"type":"desk_spawn","session":"b4","stage":"task","model":"default","effort":"default","at":"2026-12-03T14:01:00Z"}
+{"type":"system","subtype":"init","session_id":"b4"}
+{"type":"assistant","message":{"content":[{"type":"text","text":"AUTOPILOT_STAGE: 3/9 implement"}]}}
+{"type":"desk_spawn","session":"b4","stage":"resume","model":"default","effort":"default","at":"2026-12-03T14:30:00Z"}
+{"type":"system","subtype":"init","session_id":"b4"}
+{"type":"assistant","message":{"content":[{"type":"text","text":"AUTOPILOT_DONE: pr=2 jira=In Review"}]}}
+{"type":"result","is_error":false,"duration_ms":1000,"total_cost_usd":5}

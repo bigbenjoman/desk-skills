@@ -174,7 +174,8 @@ cleared put-offs").
   check that could not run (the park left as it is), is one line under `clears-when:` in the report.
   An idle supervised batch with anything parked or failed still runs a pass every 30 minutes
   (`DESK_IDLE_RECHECK_MS`), so a condition cleared outside the queue is seen, and every 2 minutes
-  (`DESK_RUN_RECHECK_MS`) while a park waits on an Actions run, a PR's checks or a lock slot. A park with a recorded
+  (`DESK_RUN_RECHECK_MS`) while a park waits on an Actions run, a PR's checks or a lock slot, and one
+  once a park's timer or a failed ticket's retry falls due. A park with a recorded
   condition is settled by those checks, so neither the decider, the digest nor the pass's NOTIFY line takes it up, unless
   only the person makes it hold (a file they are asked to save, or issue links). A park on a PR
   merging whose PR conflicts with its base or was closed unmerged stays in NOTIFY, with that note.
