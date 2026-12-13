@@ -186,6 +186,7 @@ levers(RECORD);
   rmSync(held, { recursive: true });
   t('a failed append refuses the write, saying why', [threw instanceof LedgerRefusal, /could not be appended to/.test(threw?.message)], [true, true]);
   t('and queue.json is unchanged', readFileSync(f, 'utf8') === fileBefore, true);
+  t('so no loss is noted', readLog(dirname(f)).missed.length, 0);
 }
 
 // The pass's own auto-merge lines in the log leave queue.json as it is; a restore changes only the
