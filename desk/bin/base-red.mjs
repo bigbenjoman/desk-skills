@@ -6,8 +6,10 @@
 //
 //   base-red.mjs check --branch <name> [--repo <owner/name>] [--state <dir>] [--by <merger>] [--cache <file>] [--keys <k1,k2,…>]
 //       one JSON line, { state: red | green | unknown | no_ci | unread | none, checks?, why?, line? }, exit 0. It
-//       keeps <state>/base-red.json while the base is red, removes it once it is green, unknown (no
-//       check read red, so the driver merges as before) or nothing is required, and leaves it as it
+//       keeps <state>/base-red.json while the base is red, and while it reads unknown with that record
+//       current (keptRed: the record's red stands, and the driver holds, until a completed run reads
+//       green), removes it once it is green, unknown with no current record (the driver merges as before)
+//       or nothing is required, and leaves it as it
 //       was only when the base could not be read. So a red spell ends with the driver's hold, and the
 //       next red is a spell of its own with its own since. A feature base (checksFor) is read by §4
 //       Base checks where that row names any, and reads no_ci where its tip has had no run of them, and no
@@ -129,11 +131,21 @@ export const liveBaseRed = (state, o) => live(readBaseRed(state), o);
 
 // The driver's record checked against the base as it reads now: a pass that trusts the record alone
 // reports a base red that a gate has turned green since the driver's last loop. `now` is baseState's
-// answer for the record's branch, read by the pass itself (readBaseNow). -> null where it reads green,
-// unknown or no_ci, states the driver removes its record on; else the record: red, unread, no read, or
-// none (no check the pass can read the base by, so nothing it read contradicts the driver's).
-const CLEARS = new Set(['green', 'unknown', 'no_ci']);
+// answer for the record's branch, read by the pass itself (readBaseNow). -> null where it reads green or
+// no_ci, states the driver removes its record on; else the record: red, unknown (no completed run of a
+// check yet, as while main's runs are still going: the red read stands until a completed run reads green,
+// as the driver keeps it, keptRed), unread, no read, or none (no check the pass can read the base by, so
+// nothing it read contradicts the driver's).
+const CLEARS = new Set(['green', 'no_ci']);
 export const redNow = (rec, now) => (rec && !CLEARS.has(now?.state) ? rec : null);
+// The driver's own read `s` of `branch` with its current record `was` kept through an unknown read: an
+// unknown is no completed run of a check yet, which says nothing against the red the record read, so the
+// spell, its hold and its repair go on until a completed run reads green. -> the red state the record
+// holds, `kept` the unknown's why; else `s` as read (a record gone stale, STALE_MS, says nothing now).
+export const keptRed = (was, s, { branch, now = Date.now() }) => {
+  const rec = s?.state === 'unknown' ? live(was, { branch, now }) : null;
+  return rec ? { state: 'red', sha: rec.sha, checks: rec.checks, kept: s.why ?? null, ...(rec.no_work?.length ? { no_work: rec.no_work } : {}) } : s;
+};
 // baseState for `branch` as the pass reads it before it reports a red base: by the checks the driver reads
 // it by (configChecks, unless `checks` is given), through conditional reads kept in `cache` (condGet's
 // ETags: an unchanged answer is a 304, a changed one is read in full, so no answer is older than GitHub's),
@@ -704,6 +716,7 @@ if (isMain) {
     if (seen !== was) { mkdirSync(state, { recursive: true }); writeFileSync(join(state, TIP_FILE), `${JSON.stringify(seen)}\n`); }
     s = noCi(s, { checks: required, tipRuns, seen, waiting: () => base.waiting?.(tipSha) ?? null });
   }
+  s = keptRed(readBaseRed(state), s, { branch });
   const noCiPath = join(state, NO_CI_FILE);
   if (s.state === 'no_ci') { mkdirSync(state, { recursive: true }); writeFileSync(noCiPath, `${JSON.stringify({ branch, sha: s.sha, since: s.since, checks: s.checks, at: new Date().toISOString() })}\n`); }
   else if (s.state !== 'unread' && existsSync(noCiPath)) rmSync(noCiPath, { force: true });
@@ -717,9 +730,10 @@ if (isMain) {
     const follow = readFollow(state);
     const followed = follow?.repair_key === rec.repair_key && typeof follow.key === 'string' && keys.includes(follow.key) ? [follow.key] : [];
     const repairs = [...keys.filter((k) => E.isBaseRedKey(k, branch)), ...followed];
-    console.log(JSON.stringify({ ...s, repair_key: rec.repair_key, repairs: [...new Set([rec.repair_key, ...repairs])], line: holdLine(rec) }));
+    const kept = s.kept === undefined ? '' : `; it reads unknown now (${s.kept ?? 'no completed run'}), so this red stands until a completed run reads green`;
+    console.log(JSON.stringify({ ...s, repair_key: rec.repair_key, repairs: [...new Set([rec.repair_key, ...repairs])], line: `${holdLine(rec)}${kept}` }));
   } else {
-    // Unknown is no red: the driver merges as before, so the spell is over, as on a green read.
+    // Unknown with no current red record is no red: the driver merges as before, as on a green read.
     if (s.state !== 'unread' && existsSync(path)) rmSync(path, { force: true });
     // Only a green read of the tip itself moves the mark: one from below it would pass over the merges
     // whose checks are still going, which are the ones a red read next would blame.
