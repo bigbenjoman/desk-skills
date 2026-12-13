@@ -1,18 +1,41 @@
 // What a batch's queue says about itself, shared by pass.mjs and queue.mjs. Pure: takes the parsed
 // queue, reads nothing. Also the exit-code contract every orchestration script shares, and the one
 // place they read the queue and triage records, so a corrupt file refuses the same way in all four.
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { heldFile } from './build-memo.mjs';
-import { LOCK_KIND, describeCond, personClears, restating } from './clears-when.mjs';
-import { cutText } from './cut-text.mjs';
-import { attachArchive, mergedPrs } from './queue-store.mjs';
-import { PARK_KINDS, blockersOf } from './queue-states.mjs';
-import { postMergeUnmade } from './harvest.mjs';
-import { isRealDay, localDay } from './machine.mjs';
-import { describeUntil, parseUntil } from './hold-until.mjs';
+import {
+  LOCK_KIND,
+  describeCond,
+  personClears,
+  restating,
+} from './clears-when.mjs';
 import { ticketIssue } from './closing-keywords.mjs';
-import { listTail, parkClauses } from './park-words.mjs';
+import { cutText } from './cut-text.mjs';
+import { postMergeUnmade } from './harvest.mjs';
+import {
+  describeUntil,
+  parseUntil,
+} from './hold-until.mjs';
+import {
+  isRealDay,
+  localDay,
+} from './machine.mjs';
+import {
+  listTail,
+  parkClauses,
+} from './park-words.mjs';
+import {
+  PARK_KINDS,
+  blockersOf,
+} from './queue-states.mjs';
+import {
+  attachArchive,
+  mergedPrs,
+} from './queue-store.mjs';
+import {
+  existsSync,
+  readFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
 
 // pass.mjs, plan-batch.mjs, queue.mjs and answer.mjs exit only with these, so the orchestrator branches
 // on a number rather than on wording: go on; nothing to do yet, keep looping; show the person (an
@@ -909,6 +932,12 @@ export const noWorkerWork = (question) => NO_WORKER_WORK.test(String(question ??
 const PERSON_ONLY = /\bno (?:headless |autopilot )?worker (?:can|could|is able to|is allowed to) (?:run|clear|do|post|finish|merge|push)\b|\bonly (?:an? |the )?(?:person|human|you|someone|another (?:account|login|user|person)|[\w-]+bot|bot account)(?![\w-])(?:(?!\b(?:can|could|whether|if|i|we)\b)[^.?!;\n]){0,80}?\b(?:can|could) (?:run|post|grant|merge|push|trigger|dispatch|clear|do|install|sign|log in)\b/i;
 export const personOnlyStep = (question) => String(question ?? '').split(/(?<=[.?!;])\s+|\n+/)
   .find((c) => PERSON_ONLY.test(c))?.replace(/\s+/g, ' ').trim() ?? null;
+
+// A park claiming the worktree has no database of its own ("this worktree has no database of its own",
+// "no per-ticket database", "without a database"), which a pass checks against the container
+// (pass/parks.mjs decideDbParks) before the decider or the person sees it.
+const NO_DB = /\bno (?:per-ticket |local |test )?(?:database|db)(?![\w-])|\bdatabase of (?:its|their|my|your) own\b|\bwithout (?:a |an |its own )?(?:per-ticket |local )?(?:database|db)(?![\w-])/i;
+export const noDbPark = (question) => NO_DB.test(String(question ?? ''));
 
 // A queue ticket only an interactive session takes on: lane C, one parked at triage on its lane, or
 // one whose worker parked it in lane C or a canvas-less lane D, or one whose park's step the person

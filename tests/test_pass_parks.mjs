@@ -1,13 +1,50 @@
 // suite: pass phase: parks and holds (the clears-when, person-step, date, outside and merge hold decisions)
 // layer: L1
-import { runPhase, runSteps } from '../desk/bin/pass/run-phase.mjs';
-import { decideLapsedRestates, decideClears, decidePersonSteps, decidePersonInputs, decideDateHolds, decideDeferred, decidePromotionWaits, decideOutsideBlockers, decideOutsideHolds,
-  decideMergeHolds, decideMergeOrder, decideUntilHolds, decideClaimRelease, claimReleaseStands } from '../desk/bin/pass/parks.mjs';
-import { HELD_PREFIX, STOPPED_PREFIX, UNTIL_PREFIX, badLabelText, dateHeld, IDLE_RECHECK_MS, isHeld, parkKind, personStepPark } from '../desk/bin/batch-state.mjs';
-import { parseUntil } from '../desk/bin/hold-until.mjs';
-import { newPark, applySet } from '../desk/bin/queue-writer.mjs';
+import {
+  HELD_PREFIX,
+  IDLE_RECHECK_MS,
+  STOPPED_PREFIX,
+  UNTIL_PREFIX,
+  badLabelText,
+  dateHeld,
+  isHeld,
+  parkKind,
+  personStepPark,
+} from '../desk/bin/batch-state.mjs';
+import { noDbPark } from '../desk/bin/batch-state.mjs';
+import {
+  deciderItems,
+  presort,
+} from '../desk/bin/decider.mjs';
 import { shownState } from '../desk/bin/desk-q.mjs';
+import { parseUntil } from '../desk/bin/hold-until.mjs';
+import {
+  claimReleaseStands,
+  decideClaimRelease,
+  decideClears,
+  decideDateHolds,
+  decideDeferred,
+  decideLapsedRestates,
+  decideMergeHolds,
+  decideMergeOrder,
+  decideOutsideBlockers,
+  decideOutsideHolds,
+  decidePersonInputs,
+  decidePersonSteps,
+  decidePromotionWaits,
+  decideUntilHolds,
+} from '../desk/bin/pass/parks.mjs';
+import { decideDbParks } from '../desk/bin/pass/parks.mjs';
+import {
+  runPhase,
+  runSteps,
+} from '../desk/bin/pass/run-phase.mjs';
 import { foreignQuestion } from '../desk/bin/pass/shared.mjs';
+import { databaseBrief } from '../desk/bin/pass/start-local.mjs';
+import {
+  applySet,
+  newPark,
+} from '../desk/bin/queue-writer.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -24,7 +61,7 @@ function L(landed, open = [], onBase = landed) { return { landed, onBase, open }
 // action), else from READS. A plain decision runs through runPhase, a generator through runSteps.
 const READS = {
   'merge-park': null, check: { holds: false }, 'own-merged': { pr: null }, 'other-merged': null, 'drop-worktree': null, 'tail-after-merge': false, write: true, requeue: { ok: true, out: '' }, 'pr-verdict': null,
-  'lift-put-off': { ok: true }, 'read-blockers': { unread: [], why: '' }, triage: {}, 'epic-merged': false, 'other-repo': false, landed: L(false), 'landed-here': false, unpromoted: null, 'on-base': null, 'edge-owner': null,
+  'lift-put-off': { ok: true }, 'read-blockers': { unread: [], why: '' }, triage: {}, 'epic-merged': false, 'other-repo': false, landed: L(false), 'landed-here': false, unpromoted: null, 'on-base': null, 'edge-owner': null, 'db-exists': null,
 };
 const WRITES = ['set', 'report', 'front', 'park', 'date-line', 'epic-line', 'wait', 'move-standing'];
 function drive(decide, s, answers = {}, steps = true) {
@@ -717,6 +754,50 @@ const RELEASE = ['state=triaged', 'park=null', 'held_until=null', 'held_reason=n
   ].map((as) => as.length));
   t('AC5 every decision returns its actions', out.every((n) => n > 0), true);
   t('AC5 and starts no process and writes no file on the way', j([threw, calls]), '[null,[]]');
+}
+
+// ---- parks claiming no database (DS-1617) ----
+// AC2/AC3: a park saying the worktree has no database is checked against a fake container's database
+// list; where it lists the ticket's per-ticket database, the ticket is requeued with the name and §4
+// Database migrate, never left for the person.
+{
+  const Q = "SV-1451's database-backed integration tests can't run because this worktree has no database of its own. Can one be set up, or will you run them yourself?";
+  const noDb = (key, fields = {}) => ({ key, state: 'parked', lane: 'B', branch: `fix/${key}`, database: 'studia_web_sv_1451', park: { question: Q, since: '2026-12-12T16:30:00Z' }, ...fields });
+  const snap = (tickets, more = {}) => ({ tickets, dry: false, passAt: '2026-12-12T17:00:00Z', container: 'studia-web-postgres-1', noDb: null, migrate: ['pnpm db:migrate'], putOff: new Set(), ...more });
+  const CONTAINER = ['postgres', 'studia_web', 'studia_web_sv_1451'];
+  const asked = [];
+  const fake = { 'db-exists': (a) => { asked.push(a.names); return { missing: a.names.filter((n) => !CONTAINER.includes(n)) }; } };
+  const as = drive(decideDbParks, snap(byKey(noDb('SV-1451'))), fake);
+  t('DS-1617 AC3 the fake container is asked for the ticket\'s database', j(asked), j([['studia_web_sv_1451']]));
+  t('DS-1617 AC2 a database the container lists requeues the park', j(types(settles(as))), j(['requeue', 'set']));
+  const cleared = JSON.parse(sets(as)[0].replace(/^cleared=/, '')).what;
+  t('DS-1617 AC2 its briefing names the database and the migrate command', /studia_web_sv_1451/.test(cleared) && /`pnpm db:migrate`/.test(cleared), true);
+  t('DS-1617 AC2 and the pass says why', lines(as)[0], 'SV-1451: parked saying it has no database, but studia_web_sv_1451 exists in studia-web-postgres-1: requeued');
+
+  const gone = drive(decideDbParks, snap(byKey(noDb('SV-1', { database: 'studia_web_sv_1' }))), fake);
+  t('DS-1617 one the container does not list is recorded checked, not requeued', j(types(settles(gone))), j(['set']));
+  t('DS-1617 so the decider sorts it as any other park', /^park\.db_check=\{"found":false,"why":"studia_web_sv_1 is not in the container/.test(sets(gone)[0]), true);
+  const unread = drive(decideDbParks, snap(byKey(noDb('SV-1'))), { 'db-exists': { error: 'Error response from daemon: container is not running' } });
+  t('DS-1617 an unread container is recorded and left for the person', j([types(settles(unread)), /could not be read/.test(sets(unread)[0])]), j([['set'], true]));
+  t('DS-1617 a read that gives no answer never requeues', j(types(settles(drive(decideDbParks, snap(byKey(noDb('SV-1'))))))), j(['set']));
+  const none = drive(decideDbParks, snap(byKey(noDb('SV-1', { database: 'none' }))), { 'db-exists': () => { throw new Error('read'); } });
+  t('DS-1617 with no database recorded the container is not read', j(sets(none)), j([`park.db_check=${j({ found: false, why: 'setup recorded no per-ticket database for it', at: '2026-12-12T17:00:00Z' })}`]));
+  const again = drive(decideDbParks, snap(byKey(noDb('SV-1', { prev_park: { question: Q } }))), { 'db-exists': () => { throw new Error('read'); } });
+  t('DS-1617 a second such park after a requeue naming it is not requeued again', j(types(settles(again))), j(['set']));
+  t('DS-1617 a checked park is not read again', j(drive(decideDbParks, snap(byKey(noDb('SV-1', { park: { question: Q, db_check: { found: false } } }))))), '[]');
+  t('DS-1617 nor a lane C one', j(drive(decideDbParks, snap(byKey(noDb('SV-1', { lane: 'C' }))))), '[]');
+  t('DS-1617 nor another question', j(drive(decideDbParks, snap(byKey(noDb('SV-1', { park: { question: 'which colour?' } }))))), '[]');
+  t('DS-1617 the words it reads', j(['no per-ticket database', 'runs without a database', 'no database-backed tests changed', 'a db of its own'].map(noDbPark)), j([true, true, false, false]));
+
+  // The decider's presort leaves an unchecked one to the pass, and sorts a checked one as before.
+  const item = (fields) => deciderItems({ parked: [{ key: 'SV-1451', question: Q }] }, { tickets: byKey(noDb('SV-1451', fields)) });
+  t('DS-1617 presort waits on an unchecked no-database park', presort(item({})).waits.length, 1);
+  t('DS-1617 and gives a checked one to the session', presort(item({ park: { question: Q, db_check: { found: false } } })).ask.length, 1);
+
+  // AC1: the briefing names the worktree's database and §4 Database migrate.
+  const E = { configValues: (id) => (id === 'db-migrate-cmd' ? ['pnpm db:migrate'] : []), isNone: (v) => v === 'none' };
+  t('DS-1617 AC1 the briefing names the database and the migrate command', /studia_web_sv_1451.*`pnpm db:migrate`.*Do not park asking for a database/s.test(databaseBrief(E, 'studia_web_sv_1451')), true);
+  t('DS-1617 AC1 and says nothing with none', databaseBrief(E, 'none'), '');
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

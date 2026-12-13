@@ -34,20 +34,76 @@
 //   landed {key}                  -> intake.mjs blockerTruth(key) on the default branch: {landed, onBase, open}
 //   unpromoted {key, into}        -> intake.mjs unpromotedBase(key, into): the branch key merged into instead, and its promotion PR into `into`
 //   landed-here {key}             -> whether key is in another configured repo, or landed on the default branch
-import { isHeld, spinePark, leftPark, needsSession, mergedTailPr, holdsKept, stoppedHold, capacityHold, dateHeld, dateHoldOf, badLabelText, UNPROMOTED_AFTER_MS, promotionWords,
-  HELD_PREFIX, passRuns, personStep, triageGate, IDLE_RECHECK_MS, doneOnPr, holdThrough, mergedCurrent, untilHeld, UNTIL_PREFIX, inheritedBlockers, containerSubtasks, deferredChild, deferredMovable, stepLabel } from '../batch-state.mjs';
+//   db-exists {key, names}        -> {missing: the names the Postgres container does not list}, or {error}
+import {
+  HELD_PREFIX,
+  IDLE_RECHECK_MS,
+  UNPROMOTED_AFTER_MS,
+  UNTIL_PREFIX,
+  badLabelText,
+  capacityHold,
+  containerSubtasks,
+  dateHeld,
+  dateHoldOf,
+  deferredChild,
+  deferredMovable,
+  doneOnPr,
+  holdThrough,
+  holdsKept,
+  inheritedBlockers,
+  isHeld,
+  leftPark,
+  mergedCurrent,
+  mergedTailPr,
+  needsSession,
+  noDbPark,
+  passRuns,
+  personStep,
+  promotionWords,
+  spinePark,
+  stepLabel,
+  stoppedHold,
+  triageGate,
+  untilHeld,
+} from '../batch-state.mjs';
+import {
+  RESTATE_MS,
+  describeCond,
+  recorded,
+  restateLapsed,
+} from '../clears-when.mjs';
 import { cutText } from '../cut-text.mjs';
-import { describeUntil, parseUntil, untilMet } from '../hold-until.mjs';
-import { describeCond, recorded, restateLapsed, RESTATE_MS } from '../clears-when.mjs';
-import { splitOwnEpic, closedUnlanded, isEpic, openLanded } from '../desk-q-eta.mjs';
+import {
+  closedUnlanded,
+  isEpic,
+  openLanded,
+  splitOwnEpic,
+} from '../desk-q-eta.mjs';
 import { keysOf } from '../desk-q-model.mjs';
-import { blockersOf } from '../queue-states.mjs';
+import {
+  redraftable,
+  unrunFields,
+} from '../fix-tries.mjs';
+import {
+  describeUntil,
+  parseUntil,
+  untilMet,
+} from '../hold-until.mjs';
 import { INTAKE_EVERY_MS } from '../intake.mjs';
+import { blockersOf } from '../queue-states.mjs';
 import { personMoves } from '../wait-graph.mjs';
-import { LINKS_MADE, ownWords, deskSteps, parkFollowOn, set, say, foreignParkPr, openPrLine } from './shared.mjs';
-import { LOCK_PARK_KIND } from './lock-requests.mjs';
-import { redraftable, unrunFields } from '../fix-tries.mjs';
 import { tryLabel } from './fix-tries.mjs';
+import { LOCK_PARK_KIND } from './lock-requests.mjs';
+import {
+  LINKS_MADE,
+  deskSteps,
+  foreignParkPr,
+  openPrLine,
+  ownWords,
+  parkFollowOn,
+  say,
+  set,
+} from './shared.mjs';
 
 // ---- parks whose condition cleared ---------------------------------------------
 // A park that recorded what clears it (clears-when.mjs) is checked each pass, and settled once that
@@ -242,6 +298,53 @@ function* requeueCleared(t, what, lead, s) {
     lifted = cl.ok ? ', its not-now entry lifted' : `, but its not-now entry could not be lifted (${cl.why})`;
   }
   yield say(t.key, 'clears', rq.ok ? `${lead}: requeued${lifted}` : `${lead}, but the requeue was refused (${String(rq.out).split('\n').pop()}): left parked`);
+}
+
+// ---- parks claiming no database --------------------------------------------
+// A worker that parks saying its worktree has no database of its own (batch-state.mjs noDbPark) is
+// checked against the container: where setup recorded the ticket's per-ticket database (t.database) and
+// the container lists it, the park is a question the machine answers, so the ticket is requeued with the
+// database's name and §4 Database migrate in its briefing (cleared.what), never handed to the person.
+// Otherwise the result is recorded on the park (park.db_check), so it is checked once and the decider's
+// presort, which leaves an unchecked one to this step, sorts it as any other park. A second such park
+// right after a requeue that named the database is not requeued again: it is the person's.
+//
+// The snapshot: tickets, dry, container (the Postgres container §4 Local database names, or null), noDb
+// (why no per-ticket database is made, or null: health.mjs perTicketDb), migrate (§4 Database migrate's
+// items). Actions: db-exists {key, names} -> {missing: [names the container does not list]} or {error}.
+// The per-ticket databases a `database=` value names (worker-settings.mjs reads it the same way).
+const DB_NAME = /^[a-z0-9_]{1,63}$/;
+export const dbNames = (database) => String(database ?? '').split(',').map((d) => d.trim()).filter((d) => DB_NAME.test(d) && !['none', 'shared', 'unknown'].includes(d));
+const dbCheckable = (t) => t.state === 'parked' && !isHeld(t) && !spinePark(t) && !leftPark(t) && !t.park?.claim?.session && !needsSession(t)
+  && !t.park?.db_check && noDbPark(t.park?.question);
+export const migrateWords = (items) => (items?.length ? items.map((i) => `\`${i}\``).join(', ') : 'none set in config §4 Database migrate');
+export function* decideDbParks(s) {
+  for (const t of Object.values(s.tickets)) {
+    if (!dbCheckable(t)) continue;
+    const names = dbNames(t.database);
+    const record = (found, why) => set(t.key, `park.db_check=${JSON.stringify({ found, why, at: s.passAt })}`);
+    const why = s.noDb ? `${s.noDb}, so no per-ticket database is made`
+      : !s.container ? 'no Postgres container is named'
+        : !names.length ? 'setup recorded no per-ticket database for it'
+          : noDbPark(t.prev_park?.question) ? 'it parked on its database again after a requeue that named it'
+            : null;
+    if (why) {
+      if (!s.dry) yield record(false, why);
+      yield say(t.key, 'clears', `${t.key}: parked saying it has no database, and ${why}: left for the person`);
+      continue;
+    }
+    const r = yield { type: 'db-exists', key: t.key, names };
+    // Only a read that lists every name requeues: no answer, or an error, leaves it for the person.
+    if (!Array.isArray(r?.missing) || r.missing.length) {
+      const what = !Array.isArray(r?.missing) ? `the container ${s.container} could not be read (${r?.error ?? 'no answer'})` : `${r.missing.join(', ')} is not in the container ${s.container}`;
+      if (!s.dry) yield record(false, what);
+      yield say(t.key, 'clears', `${t.key}: parked saying it has no database, and ${what}: left for the person`);
+      continue;
+    }
+    const what = `its per-ticket database ${names.join(', ')} exists in the container ${s.container}, and its worktree's §4 Database URL variables point at it. `
+      + `Run §4 Database migrate (${migrateWords(s.migrate)}) against it first, then the database-backed tests; do not park asking for a database`;
+    yield* requeueCleared(t, what, `${t.key}: parked saying it has no database, but ${names.join(', ')} exists in ${s.container}`, s);
+  }
 }
 
 // ---- person-step holds ---------------------------------------------------
