@@ -93,6 +93,8 @@ mirror('down', [[value(1)]], { beat: 11 * 60 * 1000 });
   const { F, calls } = facts({ state: 'OPEN' });
   F.draft(1); F.parked(live).pr(1); F.openOf('b1', 'number');
   t('AC8 with no heartbeat for over 10 minutes, each is read live, marked degraded', calls.map((c) => c[1]), ['degraded', 'degraded', 'degraded']);
+  const ticked = new Map([[1, Object.fromEntries('headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,body,reviews,comments,statusCheckRollup'.split(',').map((f) => [f, `tick ${f}`]))]]);
+  t('AC3 AC8 with the mirror down a draft the supervisor tick holds is still read live, so ready follows one confirming read', [F.draft(1, ticked).headRefOid ?? null, calls.length], [null, 4]);
 }
 
 // ---- the confirming read -------------------------------------------------

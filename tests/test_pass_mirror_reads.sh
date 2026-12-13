@@ -57,4 +57,10 @@ mirrored 130000; run
 check "DS-1267 AC7 a copy over 2 minutes old is unread: no read of the PR, no write, and a refresh asked" \
   '[ -z "$(views)" ] && ! grep -q "^pr ready" "$T/gh-calls" && [ -f "$T/mirror/requests/acme__widgets@741.json" ]'
 
+# With mirror reads off, a checks-pass park is read by the pass's own reader, over GitHub.
+export DESK_MACHINE="$T/no-machine.md"
+q add K-2; q set K-2 state=parked lane=A branch=fix/K-2 'park={"question":"waiting on CI","clears_when":{"kind":"checks-pass","pr":742,"checks":["tests"]}}'
+frx 742 "$H" "$H" 'p0=0 p1=0 p2=0'; out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1267 AC6 with mirror reads off, a park waiting on a PR's checks clears once they pass" '[ "$(field K-2 park)" = null ]'
+
 echo "pass mirror reads: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]

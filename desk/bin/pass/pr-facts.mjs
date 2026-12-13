@@ -14,7 +14,7 @@ import { tickView, UNDRAFT_FIELDS } from './pr-read.mjs';
 
 const parse = (raw) => { try { return JSON.parse(raw); } catch { return null; } };
 // A PR view's checks as a parked ticket's condition reads them: the latest run of each.
-export const checksOf = (v) => ({ headRefOid: v?.headRefOid, checks: latestPerCheck(normaliseRollup(v?.statusCheckRollup)) });
+const checksOf =(v) => ({ headRefOid: v?.headRefOid, checks: latestPerCheck(normaliseRollup(v?.statusCheckRollup)) });
 // The numbers of the mirror's open PRs on `branch`, newest first.
 const openOn = (slug, branch) => Object.values(readPrs(slug)?.prs ?? {}).filter((e) => e?.value?.state === 'OPEN' && e.value.head_ref === branch)
   .map((e) => e.value.number).sort((a, b) => b - a);
@@ -71,11 +71,12 @@ export function prFacts({ repo, run }) {
     },
     // A draft as pass/undraft.mjs reads it, or null unread. From the mirror, its body and comments are
     // live, and `mirrored` tells stuckCall (../undraft.mjs) to read no run for a check still inside its
-    // pending limit. Not from the mirror, it is the supervisor tick's read (`tick`) where that holds it.
+    // pending limit. With mirror reads off it is the supervisor tick's read (`tick`) where that holds it.
+    // A down mirror reads live: the tick's read would add a head check to the confirming read.
     draft(n, tick) {
       const m = prRead(repo(), n);
       if (m.source === 'unread' || m.source === 'gone') return null;
-      if (m.source === 'live') return tickView(tick, n, UNDRAFT_FIELDS) ?? parse(gh(['pr', 'view', String(n), '--repo', repo(), '--json', UNDRAFT_FIELDS], degradedRun(m.mode)));
+      if (m.source === 'live') return (m.mode === 'off' ? tickView(tick, n, UNDRAFT_FIELDS) : null) ?? parse(gh(['pr', 'view', String(n), '--repo', repo(), '--json', UNDRAFT_FIELDS], degradedRun(m.mode)));
       const text = parse(gh(['pr', 'view', String(n), '--repo', repo(), '--json', 'body,comments']));
       return text ? { ...m.view, ...text, mirrored: true } : null;
     },
