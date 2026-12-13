@@ -51,6 +51,7 @@ export const COMMANDS = Object.freeze({
   'codex-exec.mjs': { review: R },
   'codex-worker.mjs': { preflight: R, run: W, model: R },
   'config-gaps.mjs': { queued: R, clear: W },
+  'control-plane-report.mjs': { '': R },
   'copy-env.sh': { '': W },
   'cost-cache.mjs': { refresh: R, show: R },
   'decisions.mjs': { log: W, check: W },

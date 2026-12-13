@@ -34,7 +34,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { USD } from './skill-eval.mjs';
-import { logTokens, WORKER_LOG } from './worker-cost.mjs';
+import { lastResult, logTokens, WORKER_LOG } from './worker-cost.mjs';
 import { readLogFile } from './harvest.mjs';
 import { armOrder, armEnv, spendGuard } from './bench.mjs';
 import { clipText } from './cut-text.mjs';
@@ -87,13 +87,6 @@ const scopeOf = (o) => ({ states: o.states.length ? o.states : allBatches(repoSl
 const readText = (f) => { try { return readFileSync(f, 'utf8'); } catch { return null; } };
 const readJson = (f) => { const t = readText(f); try { return t == null ? null : JSON.parse(t); } catch { return null; } };
 
-// The result event of a `claude -p --output-format json` reply, or null.
-export function resultOf(text) {
-  for (const line of String(text ?? '').trim().split('\n').reverse()) {
-    try { const d = JSON.parse(line); if (d?.type === 'result') return d; } catch { /* not JSON */ }
-  }
-  return null;
-}
 const onOpus = (r) => Object.keys(r?.modelUsage ?? {}).some((m) => /opus/i.test(m));
 
 // ---- preflight ---------------------------------------------------------------------------------
@@ -120,7 +113,7 @@ export function loadPreflight(dir, base) {
   const agents = readText(f.agents);
   const checks = prompt == null ? [] : checkNames(prompt);
   if (prompt == null || raw == null || !inputs?.worktree || !inputs?.canary || settings == null || agents == null || !checks.length) return { left: 'unreadable' };
-  const r = resultOf(raw);
+  const r = lastResult(raw);
   if (!r || typeof r.result !== 'string') return { left: 'unanswered' };
   if (!onOpus(r)) return { left: 'not Opus' };
   const answer = verdicts(r.result);
@@ -225,7 +218,7 @@ export function loadDecider(dir, id) {
   const raw = readText(join(dir, `${id}.json`));
   const items = prompt == null ? null : deciderItems(prompt);
   if (prompt == null || raw == null || !items?.length) return { left: 'unreadable' };
-  const r = resultOf(raw);
+  const r = lastResult(raw);
   if (!r) return { left: 'unanswered' };
   if (!onOpus(r)) return { left: 'not Opus' };
   const got = readResult(join(dir, `${id}.json`));
@@ -263,7 +256,7 @@ function replayDecider(call, o) {
 function runReplay(args, cwd, read) {
   const p = spawnSync('claude', args, { cwd, env: armEnv(), encoding: 'utf8', timeout: REPLAY_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
   const text = String(p.stdout ?? '');
-  const r = resultOf(text);
+  const r = lastResult(text);
   const cost = typeof r?.total_cost_usd === 'number' ? r.total_cost_usd : null;
   if (p.error) return { ok: false, why: p.error.code === 'ETIMEDOUT' ? 'timed out' : `could not run claude: ${p.error.message}`, cost };
   if (!r || typeof r.result !== 'string' || r.is_error) return { ok: false, why: `claude gave no result${p.status ? ` (exit ${p.status})` : ''}`, cost };

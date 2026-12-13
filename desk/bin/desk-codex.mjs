@@ -76,11 +76,11 @@ import { reviewWaitQuestion } from './review-wait.mjs';
 import { cdAndPrompt, claudeReviewCall, diffFiles, finderRun, readOnlyCall, reportCall } from './codex-exec.mjs';
 import { modelRefusal, readCatalog, reviewFaults, unreadableLine } from './codex-catalog.mjs';
 import { codexHome, recordReviewCall } from './codex-usage.mjs';
+import { CODEX_PROBE_PROMPT as PROBE_PROMPT } from './prompt-openings.mjs';
 
 // The model a Claude login reviews at; its effort is the role's from config §3b Codex review.
 const CLAUDE_REVIEW_MODEL = 'opus';
 
-const PROBE_PROMPT = 'Reply with exactly: CODEX_OK';
 const EXIT_FAULT = 78;
 const PROBE_FRESH_MS = 60 * 60 * 1000;
 const say = (m) => process.stderr.write(`desk-codex: ${m}\n`);
@@ -257,7 +257,7 @@ function run(role, prompt, cd, at = role === 'probe' ? cfg.refuter : cfg[role], 
     if (refused.length) return faultExit(refused);
     const answered = reportCall(r, { say, timeout: cfg.timeout, label: `${role}, ${shown(model)} at ${effort}`, refuse, tool: tool() });
     // A role at `default` (model null) names no model, so whatever the login's default is cannot mismatch.
-    const ok = pick.runner === 'claude' || r.error ? answered : observed(role, { model, effort }, cd, since, answered);
+    const ok = pick.runner === 'claude' || r.error ? answered : observed(role, { model, effort }, cd, since, prompt, answered);
     writeRecord(ok);
     if (ok && role === 'probe') say(describe());
   });
@@ -266,8 +266,8 @@ function run(role, prompt, cd, at = role === 'probe' ? cfg.refuter : cfg[role], 
 // A Codex call's evidence, said on stderr and logged in the state directory (codex-usage.mjs
 // recordReviewCall). Where the model it ran is not `want.model`, the one config §3b Codex review names
 // for the role, an answered call has failed: exit 77.   -> whether the call still counts as answered
-function observed(role, want, cd, since, answered) {
-  const { ran, mismatch } = recordReviewCall({ dir: codexHome(pick.env), wt: cd ?? process.cwd(), since, answered, say,
+function observed(role, want, cd, since, prompt, answered) {
+  const { ran, mismatch } = recordReviewCall({ dir: codexHome(pick.env), wt: cd ?? process.cwd(), since, prompt, answered, say,
     fields: { role, checkout: checkout(), login: onLogin(), subscription: pick.label ?? null, want: want.model, want_effort: want.effort } });
   if (!mismatch) return answered;
   say(`codex ran ${ran.model}, not ${want.model}, the model config §3b Codex review names for the ${role === 'probe' ? 'refuter' : role}: this call failed (record the seat as died, "ran ${ran.model}, not ${want.model}")`);
