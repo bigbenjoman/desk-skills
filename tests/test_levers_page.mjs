@@ -248,6 +248,21 @@ function run(html, { hash = '', now = NOW2, store = {}, clipboard = true } = {})
   t('AC4 its tile shows it over', /<a class="card tile bad" href="trends.html"><span class="lb">Fix tries per ticket<\/span><span class="v s-fail">0.30<\/span><span class="st s-fail"><span class="g">✕<\/span>Over the 0.16 limit/.test(h), true);
 }
 
+// DS-1661: the headline's figures are last week's, so a metric over its limit to date is said to be to date.
+{
+  const headWith = (toDate, lastWeek) => {
+    const v = structuredClone(six);
+    v.line = { ...v.line, state: 'working', cheaper_pct: 4, faster_pct: 0, time: 'same' };
+    const fx = v.panels.trends.metrics.fixes;
+    Object.assign(fx.callouts, { to_date: toDate, last_week: lastWeek });
+    fx.baseline.value = 0.15;
+    fx.limit = { ...(fx.limit ?? {}), value: 0.16 };
+    return mainOf(P.renderPages(v)['index.html']).split('<h2 id="vh">')[1]?.split('</h2>')[0] ?? '';
+  };
+  t('DS-1661 a to-date breach is said to be to date', headWith(0.30, 0.10), 'Last week, tickets cost 4% less than before levers; to date, fix tries have doubled to 0.30 a ticket, over the 0.16 limit.');
+  t('DS-1661 a last-week breach shares the headline\'s week', headWith(0.10, 0.30), 'Last week, tickets cost 4% less than before levers, but fix tries have doubled to 0.30 a ticket, over the 0.16 limit.');
+}
+
 // With nothing to name, the verdict never says no ticket merged while the cost tile shows merges.
 {
   const headOf = (line, toDate, why = 'no tickets merged') => {
