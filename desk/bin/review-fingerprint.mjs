@@ -4,7 +4,7 @@
 // nothing decides whether to review from it.
 //
 //   node review-fingerprint.mjs --results <results file> --base <base branch> --seats <role,role,...>
-//                               [--pr <n>] [--ticket <KEY>]
+//                               [--pr <n>] [--ticket <KEY>] [--since <sha>]
 //
 // Run in the reviewed tree, before any seat is dispatched. It writes the fingerprint beside the round's
 // results file, as desk-review-results-<run>.fingerprint.json, which verdict.mjs --findings puts on the
@@ -12,6 +12,8 @@
 // version, the hash and its check). The inputs, each kept beside the hash:
 //
 //   head, base, base_sha   the reviewed commit, the base's name and origin/<base>'s commit
+//   since                  the commit the round's range starts at: --since, a later round's from
+//                          review-range.mjs, else the merge base with the base, the whole branch's start
 //   pr, sha, merge, review, auto, title, queued, checks
 //                          the PR's state, read by the program the merge driver compares before it reuses a
 //                          gate verdict (merge-driver-lib.sh PR_STATE_JQ); null with no PR.
@@ -53,9 +55,9 @@ const NO_PR = { sha: null, merge: null, review: null, auto: null, title: null, q
 
 // The round's inputs. `view` is the PR as gh gives it, or null with none open; `ticket` the ticket's text,
 // or null with none; `rubric` the review instructions as [name, text] pairs.
-export function roundInputs({ head, base, baseSha, view = null, ticket = null, seats, rubric }) {
+export function roundInputs({ head, base, baseSha, since, view = null, ticket = null, seats, rubric }) {
   return {
-    ...(view ? prState(view) : { ...NO_PR, base }), pr: view?.number ?? null, body: view ? textHash(view.body) : null, head, base_sha: baseSha,
+    ...(view ? prState(view) : { ...NO_PR, base }), pr: view?.number ?? null, body: view ? textHash(view.body) : null, head, base_sha: baseSha, since,
     ticket: ticket == null ? null : textHash(ticket), seats: [...new Set(seats)].sort(), rubric: inputsHash(Object.fromEntries(rubric)),
   };
 }
@@ -95,16 +97,19 @@ function main(argv) {
   const seats = (opt('--seats') ?? '').split(',').map((s) => s.trim()).filter(Boolean);
   const pr = opt('--pr');
   if (!out || !base || !seats.length || (pr != null && !/^[1-9]\d*$/.test(pr))) {
-    console.error('usage: review-fingerprint.mjs --results <desk-review-results-<run>.json> --base <base branch> --seats <role,role,...> [--pr <n>] [--ticket <KEY>]');
+    console.error('usage: review-fingerprint.mjs --results <desk-review-results-<run>.json> --base <base branch> --seats <role,role,...> [--pr <n>] [--ticket <KEY>] [--since <sha>]');
     return 2;
   }
   const started = new Date().toISOString();
   try {
     const head = ran('git', ['rev-parse', 'HEAD']).trim();
-    const baseSha = ran('git', ['rev-parse', '--verify', `origin/${base}^{commit}`]).trim();
+    const commit = (ref) => ran('git', ['rev-parse', '--verify', `${ref}^{commit}`]).trim();
+    const baseSha = commit(`origin/${base}`);
+    const from = opt('--since');
+    const since = from == null ? ran('git', ['merge-base', baseSha, head]).trim() : commit(from);
     const fields = () => withLib('echo "$PR_STATE_FIELDS"').trim().split(',').filter((f) => f !== 'updatedAt');
     const view = pr == null ? null : JSON.parse(ran('gh', ['pr', 'view', pr, '--repo', E.ghRepo(), '--json', ['number', 'title', 'body', 'baseRefName', ...fields()].join(',')]));
-    const f = fingerprintOf(roundInputs({ head, base, baseSha, view, ticket: ticketNow(opt('--ticket')), seats, rubric: rubricNow(head) }), started);
+    const f = fingerprintOf(roundInputs({ head, base, baseSha, since, view, ticket: ticketNow(opt('--ticket')), seats, rubric: rubricNow(head) }), started);
     writeFileSync(out, `${JSON.stringify(f)}\n`);
     console.log(`fingerprint v${f.v} ${f.hash} written to ${out}`);
     return 0;

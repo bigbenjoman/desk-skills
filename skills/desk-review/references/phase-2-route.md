@@ -77,12 +77,13 @@ under the plugin root (SKILL.md's *Plugin root* line) when it reads as a path, e
 `~/.claude`, written out. Run this on its own, in the reviewed tree:
 
 ```bash
-node <desk bin>/review-fingerprint.mjs --results desk-review-results-<run>.json --base <base> --seats <role,role,…> [--pr <n>] [--ticket <KEY>]
+node <desk bin>/review-fingerprint.mjs --results desk-review-results-<run>.json --base <base> --seats <role,role,…> [--pr <n>] [--ticket <KEY>] [--since <sha>]
 ```
 
 `--base` is Phase 1's base, `--seats` every role you dispatch (the `run:` seats, never a shadow one),
-`--pr` the PR under review and `--ticket` the worker's ticket; leave out either that does not exist. It
-writes a small file beside the results file, and Phase 6's findings line carries it. It changes nothing
+`--pr` the PR under review and `--ticket` the worker's ticket; leave out either that does not exist.
+`--since` is the results file's `since`, from round 2 on, so two rounds at one head that read different
+ranges never match; leave it out on round 1. It writes a small file beside the results file, and Phase 6's findings line carries it. It changes nothing
 about the review: when it fails or is refused, carry on, and the header says
 `fingerprint: none (<the error, one line>)`.
 

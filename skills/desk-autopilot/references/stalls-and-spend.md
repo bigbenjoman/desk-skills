@@ -145,7 +145,8 @@ hold the review seats' `1`.
 
 **Review rounds that re-read identical inputs are counted, not skipped.** Each round's findings row holds
 a versioned fingerprint of what it was about to read (`review-fingerprint.mjs`: the commit, the base and
-its commit, the PR's state and description, the ticket's text, the seats and the review instructions).
+its commit, where its range starts, the PR's state and description, the ticket's text, the seats and the
+review instructions).
 `node ~/.claude/desk/bin/duplicate-rounds.mjs [--days <n>]` (21 by default) prints, per repo, the count
 and dollars of rounds whose fingerprint matches an earlier round on the same PR. A round with no
 fingerprint is listed as unknown, never as unique, and fingerprints of two versions never match. It is

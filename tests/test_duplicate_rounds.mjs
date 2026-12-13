@@ -51,19 +51,19 @@ const row = jsonl(findingsPath(STATE, 'ACME-1'))[0];
 const inputs = row.fingerprint.inputs;
 t('AC1 the round\'s row holds a versioned fingerprint and when the round started', [row.fingerprint.v, /^[0-9a-f]{16,}$/.test(row.fingerprint.hash), row.fingerprint.started], [1, true, '2026-11-10T10:01:00Z']);
 t('AC1 its inputs: the PR\'s state, the base\'s commit, the ticket, the seats and the rubric', Object.keys(inputs).sort(),
-  ['auto', 'base', 'base_sha', 'body', 'checks', 'head', 'merge', 'pr', 'queued', 'review', 'rubric', 'seats', 'sha', 'ticket', 'title']);
+  ['auto', 'base', 'base_sha', 'body', 'checks', 'head', 'merge', 'pr', 'queued', 'review', 'rubric', 'seats', 'sha', 'since', 'ticket', 'title']);
 t('AC1 the PR\'s description, the ticket and the rubric are kept as hashes, never as text', [inputs.body, inputs.ticket, inputs.rubric].map((h) => /^[0-9a-f]+$/.test(h)), [true, true, true]);
 const hash = (o, view) => fingerprintOf(inputsOf(o, view), 'x').hash;
 const was = hash();
 for (const [what, o, view] of [
   ['the ticket\'s text', { ticket: 'another' }], ['the seats', { seats: ['correctness'] }], ['the rubric', { rubric: [['SKILL.md', 'reworded'], ['bar', 'what blocks']] }],
-  ['the head', { head: '2'.repeat(40) }], ['the base branch', {}, { ...FIX.pr, baseRefName: 'next' }], ['the PR title', {}, { ...FIX.pr, title: 'x' }], ['the PR description', {}, { ...FIX.pr, body: 'x' }],
+  ['the head', { head: '2'.repeat(40) }], ['where the round\'s range starts', { since: '8'.repeat(40) }],['the base branch', {}, { ...FIX.pr, baseRefName: 'next' }], ['the PR title', {}, { ...FIX.pr, title: 'x' }], ['the PR description', {}, { ...FIX.pr, body: 'x' }],
   ['the merge state', {}, { ...FIX.pr, mergeStateStatus: 'CLEAN' }], ['the review decision', {}, { ...FIX.pr, reviewDecision: 'APPROVED' }],
   ['auto-merge', {}, { ...FIX.pr, autoMergeRequest: {} }], ['a check', {}, { ...FIX.pr, statusCheckRollup: FIX.pr.statusCheckRollup.slice(1) }],
 ]) t(`AC1 ${what} changes the fingerprint`, hash(o, view) === was, false);
 t('AC1 when the PR was last updated, and the order seats or checks come in, do not',
   [hash({}, { ...FIX.pr, updatedAt: 'later' }), hash({ seats: [...FIX.inputs.seats].reverse() }), hash({}, { ...FIX.pr, statusCheckRollup: [...FIX.pr.statusCheckRollup].reverse() })], [was, was, was]);
-t('AC1 the rounds already recorded keep their hash: a change here needs a new FINGERPRINT_VERSION', was, '5e9f40a29395076f');
+t('AC1 the rounds already recorded keep their hash: a change here needs a new FINGERPRINT_VERSION', was, 'ac211e32c9e8af24');
 
 const stateIn = ({ sha, merge, review, auto, title, base, queued }) => [sha, merge, review, auto, title, base, queued];
 t('AC1 the PR\'s state is read as it stands', stateIn(inputs), [FIX.pr.headRefOid, 'BLOCKED', '', false, FIX.pr.title, 'main', false]);
@@ -183,6 +183,9 @@ t('a reworded ticket is another fingerprint', JSON.parse(readFileSync(FILE, 'utf
 const noPr = capture('--ticket', 'fix-thing');
 const local = JSON.parse(readFileSync(FILE, 'utf8')).inputs;
 t('a self-review with no PR open is fingerprinted from the commits, its PR fields null', [noPr.status, local.head, local.base, local.base_sha, local.pr, local.sha, local.title, local.checks], [0, head, 'main', baseSha, null, null, null, null]);
+const sinceWith = (...extra) => [capture(...extra).status, existsSync(FILE) ? JSON.parse(readFileSync(FILE, 'utf8')).inputs.since : null];
+t('the range starts at the merge base, or at --since on a later round; one that is no commit leaves no fingerprint',
+  [sinceWith(), sinceWith('--since', baseSha), sinceWith('--since', head), sinceWith('--since', 'f'.repeat(40)), sinceWith('--since')], [[0, baseSha], [0, baseSha], [0, head], [1, null], [1, null]]);
 writeFileSync(join(T, 'gh.down'), '');
 const down = capture('--pr', '7');
 t('a PR that cannot be read leaves no fingerprint, not the last one, and says why', [down.status, existsSync(FILE), /no fingerprint for this round \(gh pr view: HTTP 502\)/.test(down.stderr)], [1, false, true]);

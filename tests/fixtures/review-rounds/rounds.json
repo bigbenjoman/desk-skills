@@ -21,6 +21,7 @@
     "head": "1111111111111111111111111111111111111111",
     "base": "main",
     "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "since": "9999999999999999999999999999999999999999",
     "ticket": "Keep the discount\n\nA reload drops it.",
     "seats": ["correctness", "codex", "requirements"],
     "rubric": [["SKILL.md", "how to review"], ["bar", "what blocks"]]
