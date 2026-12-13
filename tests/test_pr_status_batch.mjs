@@ -168,6 +168,20 @@ function fakeGh(nodes, { missing = [], fail = false } = {}) {
   t('AC4 a PR an App opened: its author reads as gh prints it', [botView.author.login, statusOfView(botView, 9, { now: at })], ['app/desk-bot', statusOfView(ghView(bot), 9, { now: at })]);
 }
 
+// ---- The body and conversation comments the undraft step reads of a draft come in the batch ----
+{
+  const node = { ...gql(FIXTURES.draft), body: 'the body', createdAt: iso(NOW - 86400000),
+    comments: { totalCount: 1, nodes: [{ id: 'IC_1', author: { login: 'alice' }, authorAssociation: 'MEMBER', body: 'a comment', createdAt: iso(NOW - 60000), url: 'https://x/1' }] } };
+  const v = B.viewOf(node);
+  t('DS-1658 the view holds the body, createdAt and comments as gh pr view --json prints the fields desk reads', [v.body, v.createdAt, v.comments],
+    ['the body', iso(NOW - 86400000), [{ id: 'IC_1', author: { login: 'alice' }, authorAssociation: 'MEMBER', body: 'a comment', createdAt: iso(NOW - 60000), url: 'https://x/1' }]]);
+  t('DS-1658 a PR with more comments than one page has no view, so it is read live', B.viewOf({ ...node, comments: { ...node.comments, totalCount: 101 } }), null);
+  t('DS-1658 a node from a query without them (an older tick file) holds none of them', ['body', 'createdAt', 'comments'].filter((f) => f in B.viewOf(gql(FIXTURES.draft))), []);
+  const q = fakeGh({});
+  B.readStatuses({ repo: REPO, numbers: [1], run: q.run });
+  t('DS-1658 the batched query asks for them', [/body author \{ __typename/, /updatedAt createdAt/, /comments\(last: 100\) \{ totalCount/].map((re) => re.test(q.calls[0].args[3])), [true, true, true]);
+}
+
 // ---- the tick file: written by the supervisor, read by each pass in that tick ------------------------
 {
   const file = join(T, 'repo-state', B.TICK_FILE);
