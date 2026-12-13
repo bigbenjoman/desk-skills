@@ -11,7 +11,9 @@
 // the log has never named first seeds one event per ticket from the queue as it stood.
 //
 // queue.json is written first and the log second, and a failed append never fails the queue write: it
-// comes back as one missed append for the writer to report.
+// comes back as one missed append for the writer to report, and is noted beside the log
+// (ticket-ledger.mjs noteMissed), whose seq shows no gap for it. A crash between the two writes notes
+// nothing: only comparing the queue with the log shows that one.
 //
 // With the ledger-record lever on as well (record mode), the log is written first, and a write it
 // refuses (a done ticket started without a requeue, or one made over a queue.json behind the log) or
@@ -24,7 +26,7 @@
 import { existsSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import { BATCHES_DIR, leverOn, levers } from './desk-env.mjs';
-import { append, fold, read, invalid, diffQueues, project, withoutProjectionOnly, parkOf, waitsOfField, ANSWERED, WAITS, PARK_KINDS, PROJECTION_ONLY, TRANSITIONS, HISTORY_EVENTS } from './ticket-ledger.mjs';
+import { append, fold, read, invalid, noteMissed, diffQueues, project, withoutProjectionOnly, parkOf, waitsOfField, ANSWERED, WAITS, PARK_KINDS, PROJECTION_ONLY, TRANSITIONS, HISTORY_EVENTS } from './ticket-ledger.mjs';
 import { fieldDiffs, flattenQueue } from './queue-fields.mjs';
 import { readQueueAt, same, versionOf, batchFields } from './queue-store.mjs';
 import { FINISHED, blockersOf } from './queue-states.mjs';
@@ -306,8 +308,8 @@ export const seedEvents = (q, batch, skip = new Set(), at = new Date().toISOStri
 // recorded, not refused. `stamp(seq)`, where given, is called with the log's seq just before the append.
 export function recordWrite(file, before, after, { by, archived = {}, from = null, mode = 'shadow', stamp } = {}) {
   const strict = mode === 'record';
+  const { repoDir, batch } = ledgerTarget(file);
   try {
-    const { repoDir, batch } = ledgerTarget(file);
     const state = fold(repoDir);
     const since = Number.isInteger(before?.ledger_seq) ? before.ledger_seq : null;
     const behind = strict && since != null && owed(repoDir, batch, since).length > 0;
@@ -331,6 +333,8 @@ export function recordWrite(file, before, after, { by, archived = {}, from = nul
   } catch (e) {
     const why = String(e?.message ?? e).split('\n')[0];
     if (strict && e?.code === ILLEGAL) return { appended: 0, refused: true, why };
+    // In record mode the queue write is refused too, so nothing is lost.
+    if (!strict) { try { noteMissed(repoDir, { batch, why }); } catch { /* the writer still reports it */ } }
     return { appended: 0, missed: 1, why };
   }
 }

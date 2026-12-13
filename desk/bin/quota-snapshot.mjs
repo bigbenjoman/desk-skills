@@ -43,7 +43,7 @@ export const PROBE_TIMEOUT_MS = 30 * 1000;
 export const snapshotsPath = (dir = usageDir()) => join(dir, 'quota-snapshots.jsonl');
 export const billingPath = () => expandHome(process.env.DESK_BILLING ?? join(deskConfigRoot(), 'billing.md'));
 const round1 = (n) => Math.round(n * 10) / 10;
-const keyOf = (s) => `${s.kind ?? s.tool} ${s.name}`;
+export const keyOf = (s) => `${s.kind ?? s.tool} ${s.name}`;
 
 // ---- the subscriptions ---------------------------------------------------------------------------
 // Every subscription on this computer: each Claude and Codex login listed or found, and each OpenCode Go
@@ -177,6 +177,16 @@ export function dayUse(row, prev) {
   return round1(moved || a.used < b.used ? a.used : a.used - b.used);
 }
 
+// What `snapshots` and `billing` hold for subscription `n` (its keyOf): use(n, day) its dayUse that day, and
+// cash(n, month) its billing row for that month, undefined where not entered.
+export function readingsOf({ snapshots, billing }) {
+  const at = new Map(snapshots.map((r) => [`${keyOf(r)}\0${r.day}`, r]));
+  return {
+    use: (n, d) => dayUse(at.get(`${n}\0${d}`), at.get(`${n}\0${addDays(d, -1)}`)),
+    cash: (n, m) => billing.rows.find((r) => keyOf(r) === n && r.month === m),
+  };
+}
+
 const UNKNOWN = 'unknown';
 const usd = (n) => (n == null ? UNKNOWN : `$${n.toFixed(2)}`);
 const table = (head, body) => columns(head, body).map((l) => `  ${l}`);
@@ -186,14 +196,13 @@ const table = (head, body) => columns(head, body).map((l) => `  ${l}`);
 export function reportLines({ subs, snapshots, billing, now = Date.now(), file = billingPath() }) {
   const today = utcDay(now);
   const days = Array.from({ length: REPORT_DAYS }, (_, i) => addDays(today, i + 1 - REPORT_DAYS));
-  const at = new Map(snapshots.map((r) => [`${keyOf(r)}\0${r.day}`, r]));
+  const { use: used, cash } = readingsOf({ snapshots, billing });
   const shown = snapshots.filter((r) => days.includes(r.day));
   const names = [...new Set([...subs, ...shown, ...billing.rows].map(keyOf))];
   if (!names.length) return ['no subscription on this computer, and none in the billing file'];
-  const use = (n, d) => { const p = dayUse(at.get(`${n}\0${d}`), at.get(`${n}\0${addDays(d, -1)}`)); return p == null ? UNKNOWN : `${p}%`; };
+  const use = (n, d) => { const p = used(n, d); return p == null ? UNKNOWN : `${p}%`; };
   const failed = shown.filter((r) => !Number.isFinite(r.windows.seven_day?.used)).map((r) => `  ${r.day} ${keyOf(r)}: ${r.windows.seven_day?.why ?? r.why}`);
   const months = [...new Set([...billing.rows.map((r) => r.month), ...snapshots.map((r) => monthOf(r.day)), monthOf(today)])].sort();
-  const cash = (n, m) => billing.rows.find((r) => keyOf(r) === n && r.month === m);
   return [
     `Quota used per day: the share of the 7-day limit used since the day before's snapshot (UTC days), ${UNKNOWN} where either day has no reading`,
     ...table(['SUBSCRIPTION', ...days], names.map((n) => [n, ...days.map((d) => use(n, d))])),

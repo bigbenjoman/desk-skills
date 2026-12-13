@@ -97,7 +97,9 @@ export function prRead(repo, n, { root = S.mirrorRoot(), now = Date.now(), mode 
 // started and confirmed it whole (a snapshot, or an unchanged list) at most FRESH_MS ago.
 // `fields`, where given, are gh's --json fields the caller asked for: each entry holds only those (and
 // its fingerprint), and a field the mirror's copy does not hold throws, as gh refuses an unknown one.
-export function listRead(repo, { base = null, fields = null, root = S.mirrorRoot(), now = Date.now(), mode = null } = {}) {
+// `head` keeps one head branch's. `maxAgeMs` (FRESH_MS) is how old a confirmed set or a PR's copy may be:
+// Infinity takes any age, asks nothing, and the caller says how old from `synced`.
+export function listRead(repo, { base = null, head = null, fields = null, root = S.mirrorRoot(), now = Date.now(), mode = null, maxAgeMs = FRESH_MS } = {}) {
   const missing = (fields ?? []).filter((f) => !VIEW_FIELDS.includes(f));
   if (missing.length) throw new Error(`the mirror's copy of a PR has no ${missing.join(', ')}`);
   const md = mode ?? readMode({ root, now });
@@ -106,22 +108,22 @@ export function listRead(repo, { base = null, fields = null, root = S.mirrorRoot
   const prs = S.readPrs(slug, root), synced = S.readRepo(slug, root)?.synced_at ?? null;
   const why = S.repoStale(slug, { root, now })
     ?? (!prs ? 'no copy of its open PRs in the mirror' : null)
-    ?? (!(now - Date.parse(synced) <= FRESH_MS) ? `the mirror last confirmed its open PRs at ${synced ?? 'no time'}, over ${FRESH_MS / 1000}s ago` : null);
+    ?? (Number.isFinite(maxAgeMs) && !(now - Date.parse(synced) <= maxAgeMs) ? `the mirror last confirmed its open PRs at ${synced ?? 'no time'}, over ${maxAgeMs / 1000}s ago` : null);
   if (why) return { source: 'unread', why };
-  // A PR whose own copy is older than FRESH_MS (the mirror left it so to fetch it again, as a process
+  // A PR whose own copy is older than maxAgeMs (the mirror left it so to fetch it again, as a process
   // asked) is listed, marked `unread` with no fingerprint, so no kept verdict is reused on it. So is one
   // a process has asked for a newer copy of (a write the merge driver made, `touch`), until the mirror has
   // fetched it: its copy is from before the write.
-  const list = Object.values(prs.prs ?? {}).filter((e) => e?.value && e.value.state === 'OPEN' && (!base || e.value.base_ref === base))
+  const list = Object.values(prs.prs ?? {}).filter((e) => e?.value && e.value.state === 'OPEN' && (!base || e.value.base_ref === base) && (!head || e.value.head_ref === head))
     .sort((a, b) => b.value.number - a.value.number).map((e) => {
       const v = viewOf(e.value);
       const shown = fields ? Object.fromEntries(fields.map((f) => [f, v[f]])) : v;
       if (S.asksPast(S.readRequest(slug, e.value.number, root), e)) return { ...shown, fingerprint: null, unread: true };
-      if (now - Date.parse(e.fetched_at) <= FRESH_MS) return { ...shown, fingerprint: e.fingerprint ?? null };
-      ask(slug, e.value.number, now, root, `its copy fetched at ${e.fetched_at ?? 'no time'}, over ${FRESH_MS / 1000}s ago`);
+      if (!Number.isFinite(maxAgeMs) || now - Date.parse(e.fetched_at) <= maxAgeMs) return { ...shown, fingerprint: e.fingerprint ?? null };
+      ask(slug, e.value.number, now, root, `its copy fetched at ${e.fetched_at ?? 'no time'}, over ${maxAgeMs / 1000}s ago`);
       return { ...shown, fingerprint: null, unread: true };
     });
-  return { source: 'mirror', list };
+  return { source: 'mirror', list, synced };
 }
 
 // One PR's review threads, as THREADS_QUERY answers. -> prRead's answers, with `payload` for a copy.

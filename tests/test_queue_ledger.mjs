@@ -132,6 +132,8 @@ const q = (f, cfg, ...args) => spawnSync(process.execPath, [join(B, 'queue.mjs')
   t('AC10 queue.json is still written', `${r.ok} ${read(f).tickets.A.stage}`, 'true 2/9');
   t('AC10 the writer reports one missed append', /locked/.test(r.ledgerMissed ?? ''), true);
   t('AC10 nothing was appended', log(f).length, at);
+  const { missed, gaps, torn } = readLog(dirname(f));
+  t('and the failure is noted beside the log, whose own events show none', `${missed.length} ${Number.isFinite(Date.parse(missed[0]?.at))} ${gaps.length} ${torn.length}`, '1 true 0 0');
   q(f, ON, 'set', 'A', 'lane=B');
   lock(ledgerPaths(dirname(f)).lock);
   const r2 = q(f, ON, 'set', 'A', 'lane=C');

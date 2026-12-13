@@ -162,6 +162,21 @@ export function openRuns({ dir = leaseDir(), isAlive = null, startsOf = null } =
   return recs.map((r) => ({ ...r, alive: live(r.pid) && (!r.start || !starts || !starts.has(r.pid) || starts.get(r.pid) === r.start) }));
 }
 
+// Every closed record whose file was written at or after `since` (ms), as written. Its closed_at says
+// when it ended: the pass reads them to end a run pause at its runs' close (pass/deadlines.mjs runPause).
+export function closedRuns({ dir = leaseDir(), since = 0 } = {}) {
+  let names = [];
+  try { names = readdirSync(closedDir(dir)).filter((n) => n.endsWith('.json')); } catch { return []; }
+  const out = [];
+  for (const n of names) {
+    const f = join(closedDir(dir), n);
+    try { if (statSync(f).mtimeMs < since) continue; } catch { continue; }
+    const r = readJson(f);
+    if (r && r.id && r.closed_at) out.push(r);
+  }
+  return out;
+}
+
 // Drops closed records past KEEP_MS and closes, as orphaned, open ones whose process has gone and which
 // nothing has written for STALE_OPEN_MS (a run no pass reads). Never throws.
 export function prune({ now = Date.now(), dir = leaseDir(), isAlive = null } = {}) {
