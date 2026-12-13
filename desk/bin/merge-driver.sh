@@ -304,10 +304,11 @@
 #                                (default 600), ending early as the idle pause does
 #                                With the machine profile's github-mirror-reads row on and the mirror's
 #                                heartbeat under 10 minutes old, the idle pause has no timer: it waits until
-#                                the GitHub mirror records a change to the repo's PRs (or a wake), and the
-#                                busy pause ends on such a change too; each write (merge, branch update,
-#                                rerun, auto-merge off) is told to the mirror, and every one but the merge
-#                                (gh-confirm.mjs merge) first has its own live read (DS-1266)
+#                                the GitHub mirror records a change to the repo's PRs (or a wake), unless
+#                                the base reads red or has no CI, and the busy pause ends on such a change
+#                                too; each write (merge, branch update, rerun, auto-merge off) is told to
+#                                the mirror, and every one but the merge, which gh-confirm.mjs merge reads
+#                                live already, first has its own live read
 #   MERGE_DRIVER_VERDICT_SECS=<n>  how long a PR's gate verdict may be reused while its head, checks and
 #                                merge state are unchanged (default 1800; 0 reads it afresh every loop)
 #   MERGE_DRIVER_SEEN=<file>     set by --all-batches: each PR a loop read, with its state, is added there
@@ -570,8 +571,8 @@ GATE="$DESK_RUN_BIN/gate.mjs"
 THREADS="$DESK_RUN_BIN/review-threads.mjs"
 DEPENDABOT="$DESK_RUN_BIN/dependabot.mjs"
 node "$THREADS" query >/dev/null || { log "FAIL: review-threads.mjs could not be read"; exit 1; }
-# Each loop's PR reads go through the GitHub mirror with mirror reads on (merge-driver-lib.sh mirror_mode).
-MIRROR_READS="$DESK_RUN_BIN/mirror/reads.mjs"; MIRROR_MODE=off
+# Each loop's PR reads go through the GitHub mirror with mirror reads on (merge-driver-lib.sh mirror_look).
+MIRROR_READS="$DESK_RUN_BIN/mirror/reads.mjs"; MIRROR_CLI="$DESK_RUN_BIN/mirror/mirror.mjs"; MIRROR_MODE=off
 REPO="$DESK_GH_REPO"
 # This driver's name in the merge log (merge-log.mjs): its state directory under ~/.desk-autopilot, the
 # repo's slug or a named batch's, as one driver runs per state directory (its lock, below).
@@ -587,6 +588,8 @@ SD="$DESK_STATE/merge-driver"
 # red base never blames a merge into a base no live batch owns.
 RED_STATE="$DESK_STATE"
 if [ -n "$BASE_ONLY" ]; then BASE_BRANCH="$BASE_ONLY"; SD="$SD/bases/$(printf '%s' "$BASE_ONLY" | tr '/' '~')"; RED_STATE="$SD"; MERGER="$MERGER base=$BASE_ONLY"; fi
+# While that record says the base is red, an idle pause keeps its timer (merge-driver-lib.sh base_held).
+BASE_DIRS=("$RED_STATE")
 mkdir -p "$SD"
 # The repo's shadow trial of cloud verdicts (shadow-review.mjs): each PR in it is held from the moment its
 # local review is queued until it is logged, and one with a missed P0/P1 until a later head's is clean.
@@ -1651,7 +1654,8 @@ EOF_EPIC
     armed="$view"
     if [ "$MIRROR_MODE" = on ]; then
       armed=$(gh pr view "$n" --repo "$REPO" --json state,headRefOid,autoMergeRequest 2>/dev/null </dev/null) || armed=""
-      armed="${armed:-$view}"
+      # The mirror's copy, marked so, is no live read: disarm reads the PR live before acting on it.
+      [ -n "$armed" ] || armed=$(printf '%s' "$view" | jq -c '. + { mirrored: true }' 2>/dev/null)
     fi
     [ -z "$armed" ] || epic_armed "$n" "$why" "$armed"
   fi
@@ -1689,7 +1693,8 @@ EOF_EPIC
 # refused the disarm. Its own read is live whatever MIRROR_MODE says: it decides a write (the disarm),
 # and an auto-merge armed since the mirror's copy would stand until the next read, a whole
 # PROMOTION_OWNER_SECS later, and could land the half-finished epic. The read epic_pr passes in, for
-# an epic held for its children's carried holds, is made every loop, live for the same reason. It runs
+# an epic held for its children's carried holds, is made every loop, live for the same reason; where that
+# read failed, the mirror's copy it passes instead is marked `mirrored`, and disarm reads live first. It runs
 # inside epic_pr's $( ), so it logs to stderr.
 epic_armed(){ # epic_armed <n> <why> [<the PR as gh pr view read it>]
   local stamp="$SD/epic-armed-$1-at" now v="${3:-}" g
@@ -1699,7 +1704,7 @@ epic_armed(){ # epic_armed <n> <why> [<the PR as gh pr view read it>]
     echo "$now" > "$stamp"
     v=$(gh pr view "$1" --repo "$REPO" --json state,headRefOid,autoMergeRequest 2>/dev/null </dev/null) || return 0
   fi
-  g=$(printf '%s' "$v" | jq -c 'select(.state == "OPEN" and .autoMergeRequest != null) | { autoMerge: true, sha: .headRefOid, live: true }' 2>/dev/null)
+  g=$(printf '%s' "$v" | jq -c 'select(.state == "OPEN" and .autoMergeRequest != null) | { autoMerge: true, sha: .headRefOid, live: (.mirrored != true) }' 2>/dev/null)
   [ -n "$g" ] || return 0
   if disarm "$1" "$g" </dev/null >&2; then log "#$1 auto-merge disarmed: $2" >&2; else rm -f "$stamp"; fi
 }
@@ -2784,7 +2789,8 @@ held_pause(){
 }
 # After a loop with no ready PR the wait backs off (merge-driver-lib.sh idle_pause), and ends early once
 # a worker exits or the pass takes a PR out of draft ($SD/wake), so a long pause never holds back a new PR.
-# With mirror reads on it has no timer: it waits for the GitHub mirror to record a change (DS-1266).
+# With mirror reads on it has no timer while the base is not red: it waits for the GitHub mirror to record a
+# change.
 idle_settings
 busy_settings
 LOOP_MARK="$SD/loop-began"

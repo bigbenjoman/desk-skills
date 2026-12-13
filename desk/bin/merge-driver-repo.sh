@@ -29,9 +29,9 @@
 # reported ends), and otherwise backs off
 # as an idle driver does, ending the wait once a worker exits or any covered batch's PR leaves draft, at
 # most once every 2 minutes. Its run of idle sweeps is kept in <state>/merge-driver/idle-run. With mirror
-# reads on, an idle sweep has no timer: it waits until the GitHub mirror records a change to the repo's PRs
-# (or a wake), and a busy pause ends on such a change too; a mirror down for 10 minutes brings the timed
-# pauses back, logged mirror-degraded (DS-1266).
+# reads on, an idle sweep has no timer while no base its loops ran reads red: it waits until the GitHub
+# mirror records a change to the repo's PRs (or a wake), and a busy pause ends on such a change too; a
+# mirror down for 10 minutes brings the timed pauses back, logged mirror-degraded.
 # It holds the repo's lock, <state>/merge-driver/repo.lock.d of the standing batch (or of the one batch
 # named), and writes its pid into the lock of each batch it covers, and only while it covers it, so
 # whatever reads a batch's lock sees the driver that merges it. Every lock it holds or points goes when
@@ -50,8 +50,8 @@ IFS="$(printf '\t')" read -r R_STATE R_REPO R_AUTHOR R_BIN R_EXITS <<EOF_R
 $R
 EOF_R
 mkdir -p "$R_STATE/merge-driver" || exit 1
-# shellcheck disable=SC2034  # MIRROR_READS is read by mirror_mode and open_prs in merge-driver-lib.sh
-MIRROR_READS="$R_BIN/mirror/reads.mjs"
+# shellcheck disable=SC2034  # MIRROR_READS and MIRROR_CLI are read by mirror_look, open_prs and the waits in merge-driver-lib.sh
+MIRROR_READS="$R_BIN/mirror/reads.mjs"; MIRROR_CLI="$R_BIN/mirror/mirror.mjs"
 if [ -n "$LOG" ]; then exec >>"$R_STATE/merge-driver.log" 2>&1; fi
 log(){ echo "$(date -u +%H:%M:%SZ) $*"; }
 
@@ -221,8 +221,9 @@ while true; do
   stop_if_asked
   SWEEP=$((SWEEP + 1)); touch "$R_MARK"; rm -f "$R_LOCK/idle"
   # How this sweep reads PRs, and the mirror's sequence number its pause waits from (merge-driver-lib.sh
-  # mirror_look): with mirror reads on, an idle sweep waits on the mirror rather than a timer (DS-1266).
-  mirror_look "$R_REPO"
+  # mirror_look): with mirror reads on, an idle sweep waits on the mirror rather than a timer. BASE_DIRS
+  # names the base records this sweep's loops keep (base_held), none until they run.
+  mirror_look "$R_REPO"; BASE_DIRS=()
   SAID_LAST="$SAID_NOW"; SAID_NOW=""
   if [ -n "$LOG" ] && ! [ /dev/fd/1 -ef "$R_STATE/merge-driver.log" ]; then exec >>"$R_STATE/merge-driver.log" 2>&1; fi
   list=$(batches </dev/null) || { say "could not list the repo's batches"; list=""; }
@@ -345,6 +346,14 @@ EOF_C
   done <<EOF_B
 $LIGHT
 EOF_B
+  # Each batch loop keeps its base record in the batch's state, and a light loop in its base's own folder
+  # (merge-driver.sh RED_STATE): while one reads red, the idle pause below keeps its timer.
+  while IFS="$TAB" read -r _ state _; do [ -z "$state" ] || BASE_DIRS+=("$state"); done <<EOF_D
+$COVER
+EOF_D
+  while IFS= read -r b; do [ -z "$b" ] || BASE_DIRS+=("$R_STATE/merge-driver/bases/$(printf '%s' "$b" | tr '/' '~')"); done <<EOF_D
+$LIGHT
+EOF_D
   # The busy pause backs off only while every sweep finds the same PRs waiting in the same states.
   # An unread list is asked for again in 60s, whatever the loops found, with the idle run as it stands.
   if [ -n "$merged" ]; then idle_reset; busy_reset "$SEEN"; pause 30

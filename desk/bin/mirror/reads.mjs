@@ -28,17 +28,13 @@
 //   node reads.mjs threads <repo> <pr>          the PR's THREADS_QUERY answer; exit 3 unread, 2 read live
 // An unread or live answer prints its why on stderr.
 //   node reads.mjs look <repo>                  `<mode>\t<seq>\t<why>`: mode as `mode` prints it, and the
-//                                                repo's sequence number (store.mjs seq) to wait from
-//   node reads.mjs wait <repo> --since <n> --timeout <s>
-//                                                blocks until the repo's sequence number passes <n> (store.mjs
-//                                                waitChange): exit 0 printing the new number, 1 when <s> passed first
-//   node reads.mjs touch <repo> <pr>            the merge driver wrote to the PR: the mirror fetches it again
-//                                                (client.mjs touch), and reads of it are unread until it has
-import { realpathSync } from 'node:fs';
+//                                                sequence number a loop reading the PRs now waits from
+//                                                (lookSeq), for `mirror.mjs wait --since`
+import { realpathSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from '../desk-env.mjs';
 import * as S from './store.mjs';
-import { touch } from './client.mjs';
 import { rollupOf } from './shadow.mjs';
 
 export const READS_BEHAVIOUR = 'github-mirror-reads';
@@ -164,6 +160,19 @@ export function viewOf(p) {
   };
 }
 
+// The mirror moves a repo's sequence number just before it writes the PRs the move is for (mirror.mjs), so a
+// loop that read the number inside that gap reads the old PRs: waiting from that number, it would take the
+// change as seen. The number a loop waits from is therefore one less while the move is newer than the PRs
+// written and under PUBLISH_MS old, so its wait ends at once and the next loop reads what was written. An
+// older gap is a write that failed, which the mirror's next cycle moves the number for again.
+export const PUBLISH_MS = 5000;
+export function lookSeq(slug, { root = S.mirrorRoot(), now = Date.now() } = {}) {
+  const seq = S.readSeq(slug, root);
+  const at = (f) => { try { return statSync(join(S.repoDir(slug, root), f)).mtimeMs; } catch { return null; } };
+  const moved = at('seq'), wrote = at('prs.json');
+  return seq > 0 && moved != null && (wrote == null || moved > wrote) && now - moved < PUBLISH_MS ? seq - 1 : seq;
+}
+
 // The `gh pr view --json` fields a mirror copy holds.
 export const VIEW_FIELDS = Object.freeze(Object.keys(viewOf({})));
 
@@ -188,15 +197,7 @@ if (isMain) {
     return r.source === 'unread' ? 3 : 2;
   };
   if (cmd === 'mode') { const m = readMode(); console.log(m.why ? `${m.mode}\t${m.why}` : m.mode); }
-  else if (cmd === 'look' && repo) { const m = readMode(); console.log(`${m.mode}\t${S.readSeq(S.slugOf(repo))}\t${m.why ?? ''}`); }
-  else if (cmd === 'wait' && repo && /^\d+$/.test(flag('--since') ?? '') && /^\d+$/.test(flag('--timeout') ?? '')) {
-    const r = await S.waitChange(S.slugOf(repo), Number(flag('--since')), { timeoutMs: Number(flag('--timeout')) * 1000 });
-    console.log(r.seq);
-    process.exitCode = r.changed ? 0 : 1;
-  }
-  else if (cmd === 'touch' && repo && /^\d+$/.test(n ?? '')) {
-    try { touch(S.slugOf(repo), Number(n), { why: 'a write by the merge driver' }); } catch (e) { console.error(`reads: ${e.message}`); process.exitCode = 1; }
-  }
+  else if (cmd === 'look' && repo) { const m = readMode(); console.log(`${m.mode}\t${lookSeq(S.slugOf(repo))}\t${m.why ?? ''}`); }
   else if (cmd === 'list' && repo) {
     try { process.exitCode = answer(listRead(repo, { base: flag('--base'), fields: flag('--json')?.split(',') ?? null }), (r) => r.list); }
     catch (e) { console.error(`reads: ${e.message}`); process.exitCode = 1; }
@@ -207,5 +208,5 @@ if (isMain) {
     else process.exitCode = answer(prRead(repo, Number(n)), (r) => ({ ...Object.fromEntries(fields.map((f) => [f, r.view[f]])), fingerprint: r.fingerprint ?? null }));
   }
   else if (cmd === 'threads' && repo && /^\d+$/.test(n ?? '')) process.exitCode = answer(threadsRead(repo, Number(n)), (r) => r.payload);
-  else { console.error('usage: reads.mjs mode | look <repo> | wait <repo> --since <n> --timeout <s> | touch <repo> <pr> | list <repo> [--base <branch>] [--json <fields>] | view <repo> <pr> --json <fields> | threads <repo> <pr>'); process.exitCode = 2; }
+  else { console.error('usage: reads.mjs mode | look <repo> | list <repo> [--base <branch>] [--json <fields>] | view <repo> <pr> --json <fields> | threads <repo> <pr>'); process.exitCode = 2; }
 }

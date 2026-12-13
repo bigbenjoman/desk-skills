@@ -2,8 +2,8 @@
 # suite: merge driver: waits on the GitHub mirror and confirms live before each write (DS-1266)
 # layer: L2
 # merge-driver-lib.sh's waits and write guards, sourced on their own, with a stub mirror in place of
-# mirror/reads.mjs (its `look` answers a scripted mode and sequence number, each `wait` the next line of a
-# script: the number passing, a timeout, or the mirror going down), a fake clock that each timed slice
+# mirror/reads.mjs and mirror/mirror.mjs (its `look` answers a scripted mode and sequence number, each `wait`
+# the next line of a script: the number passing, a timeout, or the mirror going down), a fake clock that each timed slice
 # advances, and a gh on PATH that logs every call and answers `pr view` from a JSON file. With mirror reads
 # on, an idle wait sends GitHub nothing and has no timer until the mirror records a change; a busy wait
 # ends on one; a mirror down falls back to the timed pause, logged mirror-degraded; reads off is as before.
@@ -29,7 +29,8 @@ EOF
 # The stub mirror: every call in mirror.log. `look` gives $T/mode, $T/seq and $T/why; each `wait` takes
 # the next line of $T/waits: `change <n>` (the number passes to <n>), `down` (the mirror's heartbeat goes
 # stale: its mode turns degraded, and the wait times out), else a timeout; with none left, a timeout.
-# The lib runs it as `node "$MIRROR_READS" …`, as it does reads.mjs, so it is a node script.
+# The lib runs it as `node "$MIRROR_READS" …` and `node "$MIRROR_CLI" …`, as it does reads.mjs and
+# mirror.mjs, so it is a node script.
 cat > "$T/reads.mjs" <<'EOF'
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 const T = process.env.T, f = (n) => `${T}/${n}`;
@@ -60,7 +61,7 @@ lib(){
     . "$B/merge-driver-lib.sh"
     pause(){ echo "$1" >> "$T/sleeps"; echo $(( $(cat "$T/clock") + $1 )) > "$T/clock"; }
     now_s(){ cat "$T/clock"; }
-    MIRROR_READS="$T/reads.mjs"; REPO=acme/widgets
+    MIRROR_READS="$T/reads.mjs"; MIRROR_CLI="$T/reads.mjs"; REPO=acme/widgets
     mkdir -p "$T/exits"; touch "$T/mark"
     mirror_look "$REPO"
     '"$4" 2>&1)
@@ -78,6 +79,15 @@ check "DS-1266 AC1: and no idle backoff builds up while the mirror is up" 'echo 
 lib on 5 $'timeout\n' 'echo 7 > "$T/seq"; idle_pause "$T/mark" loop "$T/exits"'
 check "DS-1266 AC1: a change landing just after a slice timed out ends the wait at the look after it" \
   'echo "$out" | grep -q "woken: the GitHub mirror recorded a change" && [ "$(waits)" = 1 ] && [ -z "$(sleeps)" ]'
+# A red base is read again each loop, so its record stays current for the pass (base-red.mjs STALE_MS); the
+# mirror records PRs, not the base's runs, so while the record is there the idle pause keeps its timer.
+mkdir -p "$T/red" "$T/green"; : > "$T/red/base-red.json"
+lib on 5 '' 'BASE_DIRS=("$T/green" "$T/red"); idle_pause "$T/mark" loop "$T/exits"; echo "IDLE_RUN=$IDLE_RUN"'
+check "DS-1266 AC1: with the base red the idle pause is the timed 60s one, still ending early on a mirror change" \
+  '[ "$(grep -c "^wait acme/widgets --since 5 --timeout 60$" "$T/mirror.log")" = 1 ] && echo "$out" | grep -qx "IDLE_RUN=1" && echo "$out" | grep -q "LOG idle loop: the base reads red or has no CI" && ! echo "$out" | grep -q "mirror-degraded"'
+lib on 5 $'change 6\n' 'BASE_DIRS=("$T/green"); idle_pause "$T/mark" loop "$T/exits"; echo "IDLE_RUN=$IDLE_RUN"'
+check "DS-1266 AC1: with no base record in its folders the idle pause waits on the mirror alone" \
+  'echo "$out" | grep -qx "IDLE_RUN=0" && echo "$out" | grep -q "LOG idle loop: waiting for the GitHub mirror"'
 
 # ---- AC2: a waiting driver acts within one mirror cycle of a PR's checks completing ---------------------------
 : > "$T/seen"

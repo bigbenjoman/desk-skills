@@ -19,7 +19,7 @@
 //
 //   node gh-confirm.mjs write <update|rerun|disarm> <PR> [--sha <sha>] [--check <name>]... [--repo <owner/name>]
 //     before the merge driver updates a PR's branch, reruns its checks or turns off its auto-merge on a
-//     decision it reached on the GitHub mirror's copy (DS-1266): one live read, then
+//     decision it reached on the GitHub mirror's copy: one live read, then
 //       exit 0  `ok\t<head>`        still as the decision assumed: write
 //       exit 3  `changed\t<why>`    not open (merged or closed); for update and rerun, at another head than
 //                                   --sha; for rerun, a --check no longer failed (passed, or running
@@ -28,7 +28,7 @@
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { FAILED, failedChecks, latestPerCheck, normaliseRollup } from './gate.mjs';
+import { failedChecks, failedLatest, normaliseRollup } from './gate.mjs';
 import { ghMerged, recordOutside, sameHead } from './merge-log.mjs';
 
 export const CONFIRM_ENV = Object.freeze({ DESK_GH_CONFIRM: '1' });
@@ -96,8 +96,8 @@ export function beforeWrite({ kind, repo, pr, sha = null, checks = [], read = (r
   if (sha && !sameHead(g.head, sha)) return changed(`it is open at ${g.head ?? 'no head'}, not ${sha}`);
   if (kind === 'rerun' && checks.length) {
     // The gate names a failing check bare (its `failing`), failedChecks with its workflow: either counts.
-    const red = new Set(latestPerCheck(normaliseRollup(g.rollup ?? [])).filter((c) => c.status === 'completed' && FAILED.has(c.conclusion))
-      .flatMap((c) => [c.name, c.workflow ? `${c.workflow} / ${c.name}` : c.name]));
+    const nodes = normaliseRollup(g.rollup ?? []);
+    const red = new Set([...failedLatest(nodes).map((c) => c.name), ...failedChecks(nodes)]);
     const gone = checks.filter((c) => !red.has(c));
     if (gone.length) return changed(`${gone.map((c) => `"${c}"`).join(', ')} no longer failed`);
   }
