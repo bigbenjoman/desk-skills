@@ -60,6 +60,11 @@ mirror('fresh', [[value(1)], [value(2, { draft: false })]]);
   t('AC2 another repo\'s PR is read as before', p.pr(2, 'x/y'), 'live pr');
 }
 {
+  const { F, calls } = facts({ number: 2, headRefOid: 'gh2', statusCheckRollup: [] });
+  t('AC2 a park clear reads a branch\'s PR from the mirror', [F.parkPr('b2').head, calls.length], ['head2', 0]);
+  t('a worker\'s exit reads it live, as its PR may be too new for the mirror', [F.parkPr('b2', { live: true }), calls.map((c) => c[0])], [{ state: 'OPEN', number: 2, head: 'gh2', checks: [] }, ['pr list --repo o/r --head b2 --state open --json number,headRefOid,statusCheckRollup -q .[0]']]);
+}
+{
   const root = mirror('old', [[value(1), 130000]]);
   const { F, calls } = facts();
   t('AC7 a draft whose copy is over 2 minutes old is unread, with a refresh asked and no live read', [F.draft(1), !!S.readRequest(SLUG, 1, root), calls.length], [null, true, 0]);

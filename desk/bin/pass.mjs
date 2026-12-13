@@ -2749,14 +2749,7 @@ function mergeParkOf(t, cond, { grantedOnly = false } = {}) {
   const ready = perm === 'ask' && queue().approved?.undraft === true ? 'yes' : perm;
   const merge = E.mergeGrant(queue());
   if (grantedOnly && (ready !== 'yes' || !merge.by)) return null;
-  const readPr = () => {
-    // Only a park clear (grantedOnly) reads the mirror: a worker's exit classifies its park once, and
-    // its PR may be too new for the mirror to hold.
-    let pr = null;
-    if (grantedOnly) pr = FACTS.openOf(t.branch, 'number,headRefOid,statusCheckRollup');
-    else try { pr = JSON.parse(sh('gh', ['pr', 'list', '--repo', GH_REPO, '--head', t.branch, '--state', 'open', '--json', 'number,headRefOid,statusCheckRollup', '-q', '.[0]'], { tolerant: true }) || 'null'); } catch { pr = null; }
-    return pr ? { state: 'OPEN', number: pr.number, head: pr.headRefOid, checks: latestPerCheck(normaliseRollup(pr.statusCheckRollup)) } : null;
-  };
+  const readPr = () => FACTS.parkPr(t.branch, { live: !grantedOnly });
   // Only a verdict posted at the head counts here; the undraft step reads it again, with its carries.
   const verdict = (pr) => {
     if (!localReviewSet(E.configValue('local-review')) || !conflictHandle) return null;

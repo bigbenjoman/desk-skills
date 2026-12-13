@@ -96,9 +96,16 @@ export function prFacts({ repo, run }) {
       if (readMode().mode !== 'off') { try { return view(n, 'state').state ?? null; } catch { return null; } }
       return gh(['pr', 'view', String(n), '--repo', repo(), '--json', 'state', '--jq', '.state']) || null;
     },
+    // The open PR from `branch` as a park on its merge reads it (../undraft.mjs mergePark), or null.
+    // Only a park clear reads the mirror: a worker's exit classifies its park once, so asks `live`, as
+    // its PR may be too new for the mirror to hold.
+    parkPr(branch, { live = false } = {}) {
+      const pr = this.openOf(branch, 'number,headRefOid,statusCheckRollup', { live });
+      return pr ? { state: 'OPEN', number: pr.number, head: pr.headRefOid, checks: checksOf(pr).checks } : null;
+    },
     // The first open PR from `branch` with `fields`, or null for none or unread.
-    openOf(branch, fields) {
-      if (readMode().mode === 'on') {
+    openOf(branch, fields, { live = false } = {}) {
+      if (!live && readMode().mode === 'on') {
         const n = openOn(slugOf(repo()), branch)[0];
         if (n == null) return null;
         try { return view(n, fields, { checks: true }); } catch { return null; }
