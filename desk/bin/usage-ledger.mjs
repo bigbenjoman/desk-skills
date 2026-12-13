@@ -592,8 +592,9 @@ export function matchesLogs(entries, stateDirs, key) {
 // whatever number of readings name it (latestRuns), its dollars and its preflights'. `starts` are the
 // starts expected among them ({ session, at }), and `runs` how many runs its worker logs hold. A run with
 // no dollars recorded, or one expected with no line, leaves the cost null, never the sum of the rest.
-// `by_stage` is each stage the runs started at (a fresh session's stage, `resume`, or `task` for a fix try)
-// in the order first reached, its dollars null where a run of it has none. `calls` are the ticket's call and
+// `by_stage` is each stage the runs started at (a fresh session's stage, `resume`, or `task` for a fix try),
+// or `escalation` for a Fable try's run, which starts on its own model, in the order first reached, its
+// dollars null where a run of it has none. `calls` are the ticket's call and
 // shadow seat lines (readCallLog), each once: a call adds its dollars under its caller, or leaves the cost
 // null where they are not known; a seat's dollars are in its run's already, so they move from the run's
 // stage to `shadow` and the cost stays, and a seat with none known stays in its run's stage.
@@ -611,7 +612,7 @@ export function ticketRunCost(entries, { starts = [], runs = 0, calls = [] } = {
   for (const l of held) {
     const usd = runUsd(l);
     const seats = calls.filter((c) => c.of_run === l.run);
-    put(l.start_stage ?? 'not recorded', plus(usd, -seats.reduce((n, c) => n + (c.usd ?? 0), 0)));
+    put(runStage(l), plus(usd, -seats.reduce((n, c) => n + (c.usd ?? 0), 0)));
     for (const c of seats) put(c.stage, c.usd);
     cost = plus(cost, usd);
   }
@@ -621,6 +622,30 @@ export function ticketRunCost(entries, { starts = [], runs = 0, calls = [] } = {
     cost = plus(cost, c.usd);
   }
   return { cost, by_stage: [...stages.values()] };
+}
+
+// The stage a run is costed under in ticketRunCost's `by_stage`.
+const runStage = (l) => (l.escalation === 'fable' ? 'escalation' : l.start_stage ?? 'not recorded');
+// The points of its login's 7-day window a run's own readings saw used, from its first reading to its last
+// (`windows`), or null where it holds no reading at either end, or they fall in different windows. Any
+// other session on the login in that time is counted with it.
+export function windowPoints(l) {
+  const [a, b] = [l?.windows?.start?.seven_day, l?.windows?.end?.seven_day];
+  if (!Number.isFinite(a?.utilization) || !Number.isFinite(b?.utilization) || a.resetsAt !== b.resetsAt || b.utilization < a.utilization) return null;
+  return Math.round((b.utilization - a.utilization) * 1e4) / 100;
+}
+// Each stage's runs among readings `entries` (each run once, as ticketRunCost reads them) and the 7-day
+// points they saw used (windowPoints), null where a run of it has none.
+//   -> [{ stage, runs, points }]
+export function pointsByStage(entries) {
+  const stages = new Map();
+  for (const l of latestRuns(entries).values()) {
+    const k = runStage(l);
+    const s = stages.get(k) ?? { stage: k, runs: 0, points: 0 };
+    const p = windowPoints(l);
+    stages.set(k, { stage: k, runs: s.runs + 1, points: s.points == null || p == null ? null : Math.round((s.points + p) * 100) / 100 });
+  }
+  return [...stages.values()];
 }
 
 // ---- reconciliation ---------------------------------------------------------------------------------

@@ -1214,7 +1214,8 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
     return evalsOf(slug).filter((e) => e.lever === WM).at(-1);
   };
 
-  // worker-model has no registered minimum, so at the maximum sample its evidence turns it off.
+  // These rows record no cost by stage, so worker-model's mechanism has no figure, and at the maximum
+  // sample its evidence turns it off.
   const ok = weigh('acme__wm-proven', { baseline: 150, proven: 150 });
   t('DS-1634 AC5 with every start proven the lever is judged on its evidence', [ok.decision, ok.reason_code], ['revert', 'no_benefit_max_sample']);
   t('DS-1634 the arms\' starts are counted by what they are proven on', ok.arm_proof, { config: { starts: 150, proven: 150, fallbacks: 0, unproven: 0, other: 0 }, sonnet: { starts: 150, proven: 150, fallbacks: 0, unproven: 0, other: 0 } });
@@ -1252,6 +1253,58 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
     [null, 'pin_mismatch', 'pin_mismatch', 'pin_mismatch']);
   t('DS-1634 an alias is any model of its family, a full name itself or its dated release', [isModel('sonnet', 'claude-sonnet-5-5'), isModel('sonnet', 'claude-opus-5-5'), isModel('claude-sonnet-5-5', 'claude-sonnet-5-5-20261001'), isModel('claude-sonnet-5', 'claude-sonnet-5-5'), isModel('opencode-go/kimi-k3.1-pro', 'kimi-k3.1-pro')],
     [true, false, true, false, true]);
+}
+
+// ---- DS-1635: worker-model is weighed on the worker starts it governs, and its cost gate on the whole ticket ---
+{
+  const { leverLine, workerUsd, workerPoints } = await import('../desk/bin/levers-evaluate.mjs');
+  const { ticketRunCost, pointsByStage } = await import('../desk/bin/usage-ledger.mjs');
+  const { startModels } = await import('../desk/bin/launched-model.mjs');
+  const WM = 'worker-model';
+  const KIMI = 'opencode-go/kimi-k3.1-pro';
+  const STAGES = JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'worker-model-stage-costs.json'), 'utf8'));
+  const STARTS = JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'worker-model-starts.json'), 'utf8'));
+  const r2 = (v) => (v == null ? v : Math.round(v * 100) / 100);
+  // A fixture ticket's cost and its figures by stage, as withLedgerCost gives them, each dollar scaled by `f`.
+  const costed = (arm, f = 1) => {
+    const { lines, calls } = STAGES[arm];
+    const scale = (x) => ({ ...x, usd: x.usd * f, ...('preflight_usd' in x ? { preflight_usd: x.preflight_usd * f } : {}) });
+    const c = ticketRunCost(lines.map(scale), { calls: calls.map(scale) });
+    return { cost: c.cost, cost_complete: true, cost_by_stage: c.by_stage, points_by_stage: pointsByStage(lines) };
+  };
+  const one = { config: costed('config'), sonnet: costed('sonnet'), kimi: costed('kimi') };
+  t('DS-1635 AC1 the mechanism is the worker starts\' dollars: the build, a resume and a fix try, a fallback among them', ['config', 'sonnet', 'kimi'].map((a) => r2(workerUsd(one[a]))), [10, 5, 3]);
+  t('DS-1635 AC1 review rounds, Stage 7, a shadow seat, control-plane and triage calls and a Fable try are not in it', one.sonnet.cost_by_stage.filter((s) => !['0', 'resume', 'task'].includes(s.stage)).map((s) => s.stage).sort(), ['4b', '7', 'control-plane', 'escalation', 'shadow', 'triage']);
+  t('DS-1635 AC2 the ticket\'s cost keeps every stage', [r2(one.config.cost), r2(one.sonnet.cost)], [16.5, 18]);
+  t('DS-1635 AC1 a run with no stage recorded, a worker start with no dollars, or no figures by stage leave it unknown',
+    [workerUsd({ cost_by_stage: [...one.config.cost_by_stage, { stage: 'not recorded', runs: 1, usd: 1 }] }), workerUsd({ cost_by_stage: [{ stage: '0', runs: 1, usd: null }] }), workerUsd({})], [null, null, null]);
+  t('DS-1635 AC7 the 7-day window points the worker starts saw used, unknown with no reading', ['config', 'sonnet', 'kimi'].map((a) => workerPoints(one[a])), [6, 2, null]);
+
+  // Merged tickets on each arm of one repo's trial: the fixture's costs, scaled a little, on starts proven on
+  // the arm's model.
+  const kinds = { config: 'baseline', sonnet: 'proven', kimi: 'endpoint' };
+  const ticket = (slug, arm, i) => {
+    const value = arm === 'kimi' ? KIMI : arm;
+    const { starts } = STARTS[kinds[arm]];
+    const pin = { set: value === 'config' ? [] : [WM], arms: { [WM]: value }, trial_ids: { [WM]: `${slug}/${WM}/initial` }, values: { [WM]: value }, fp: null };
+    const models = startModels(starts.map((s) => ({ sid: s.record.session, record: s.record, launched: s.init.model ?? null })), pin);
+    return row(slug, 'off', null, { ...costed(arm, 1 + (i % 5) * 0.01), size: 'S', pin, start_records: starts.map((s, k) => ({ ...s.record, lever_fp: null, ...models[k] })) });
+  };
+  const S = 'acme__wm-stages';
+  const rows = ['config', 'sonnet', 'kimi'].flatMap((arm) => Array.from({ length: 150 }, (_, i) => ticket(S, arm, i)));
+  evaluate({ repos: [repo(S, rows)], now: NOW, tz: 'UTC', root: join(T, `pooled-1635-${++seq}`), frozen: false, fingerprints: FP });
+  const e = evalsOf(S).filter((x) => x.lever === WM).at(-1);
+  const sonnet = e.values.sonnet;
+  t('DS-1635 AC1 the evaluation weighs sonnet on its worker starts, half the baseline\'s', [sonnet.mechanism.metric, r2(sonnet.mechanism.est)], ['worker-stage dollars per merged ticket', -0.5]);
+  t('DS-1635 AC2 its cost ratio is the whole ticket\'s, so the spend moved into review and rework counts against it', [sonnet.cost.ratio > 1, sonnet.decision === 'adopt', sonnet.reason.includes('cost ratio')], [true, false, true]);
+  t('DS-1635 AC3 the registry gives worker-model a minimum of its worker-stage dollars down 15%', [REGISTRY[WM].mechanism.metric, REGISTRY[WM].mechanism.minimum, sonnet.mechanism.min_benefit], ['worker-stage dollars per merged ticket', 0.15, -0.15]);
+  t('DS-1635 AC3 and the decision line names it', leverLine(e, 'wm-stages').includes(', weighed on worker-stage dollars per merged ticket, minimum down 15%; tickets with a complete cost: '), true);
+  t('DS-1635 AC7 an arm on another provider is judged by the same cost gate and guardrails',
+    [Object.keys(e.values).sort(), [sonnet, e.values[KIMI]].map((v) => [v.cost.margin, v.guardrails.map((g) => g.name).join()]).every(([m, g], _, all) => m === DECISION_RULE.cost_ratio_max && g === all[0][1])], [[KIMI, 'sonnet'], true]);
+  t('DS-1635 AC7 each arm\'s quota use is recorded, unknown where its starts hold no reading', e.arm_quota,
+    { config: { tickets: 150, read: 150, points: 6 }, sonnet: { tickets: 150, read: 150, points: 2 }, [KIMI]: { tickets: 150, read: 0, points: null } });
+  t('DS-1635 AC7 and the line prints it', leverLine(e, 'wm-stages').split('; 7-day window points its worker starts saw used: ')[1].split('; starts on')[0],
+    `config 6 point(s) per merged ticket (150 of 150 read), sonnet 2 point(s) per merged ticket (150 of 150 read), ${KIMI} unknown`);
 }
 
 // ---- a guardrail with no estimate reads too early and never reverts a lever ----------------------------------

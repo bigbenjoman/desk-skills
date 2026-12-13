@@ -1,0 +1,42 @@
+{
+  "about": "One merged ticket on each worker-model arm, as the usage ledger holds it: each run's line (usage-ledger.mjs sessionLine, cut to the fields its cost and quota read) and each call line about the ticket (control-plane, triage, a shadow seat inside a review round's run). Worker starts are the build (0), a resume and a fix try (task); 4b is a review round, 7 the Stage 7 text start. On config the worker starts cost $10 and saw 6 points of the 7-day window used, and the ticket $16.50; on sonnet the worker starts (a fallback among them) cost $5 and saw 2 points, and the ticket $18, the saving moved into review, Stage 7 and a Fable try. The kimi start runs through an endpoint, whose log holds no window reading.",
+  "config": {
+    "lines": [
+      { "run": "c-build@1", "session": "c-build", "started_at": "2026-11-20T09:00:00.000Z", "ended_at": "2026-11-20T10:00:00.000Z", "start_stage": "0", "runner": "claude", "usd": 5.9, "preflight_usd": 0.1, "escalation": null, "windows": { "start": { "seven_day": { "utilization": 0.1, "resetsAt": 1764900000 } }, "end": { "seven_day": { "utilization": 0.13, "resetsAt": 1764900000 } } } },
+      { "run": "c-build@2", "session": "c-build", "started_at": "2026-11-20T11:00:00.000Z", "ended_at": "2026-11-20T11:30:00.000Z", "start_stage": "resume", "runner": "claude", "usd": 2, "preflight_usd": 0, "escalation": null, "windows": { "start": { "seven_day": { "utilization": 0.13, "resetsAt": 1764900000 } }, "end": { "seven_day": { "utilization": 0.14, "resetsAt": 1764900000 } } } },
+      { "run": "c-review@1", "session": "c-review", "started_at": "2026-11-20T12:00:00.000Z", "ended_at": "2026-11-20T13:00:00.000Z", "start_stage": "4b", "runner": "claude", "usd": 4.5, "preflight_usd": 0, "escalation": null, "windows": { "start": { "seven_day": { "utilization": 0.14, "resetsAt": 1764900000 } }, "end": { "seven_day": { "utilization": 0.18, "resetsAt": 1764900000 } } } },
+      { "run": "c-text@1", "session": "c-text", "started_at": "2026-11-20T13:30:00.000Z", "ended_at": "2026-11-20T13:45:00.000Z", "start_stage": "7", "runner": "claude", "usd": 1.5, "preflight_usd": 0, "escalation": null, "windows": { "start": null, "end": null } },
+      { "run": "c-fix@1", "session": "c-fix", "started_at": "2026-11-20T15:00:00.000Z", "ended_at": "2026-11-20T15:40:00.000Z", "start_stage": "task", "runner": "claude", "usd": 2, "preflight_usd": 0, "escalation": null, "windows": { "start": { "seven_day": { "utilization": 0.2, "resetsAt": 1764900000 } }, "end": { "seven_day": { "utilization": 0.22, "resetsAt": 1764900000 } } } }
+    ],
+    "calls": [
+      { "call": "c-cp", "caller": "control-plane", "usd": 0.2, "of_run": null },
+      { "call": "c-triage", "caller": "triage", "usd": 0.3, "of_run": null },
+      { "call": "c-seat", "caller": "worker", "stage": "shadow", "usd": 0.5, "of_run": "c-review@1" }
+    ]
+  },
+  "sonnet": {
+    "lines": [
+      { "run": "s-build@1", "session": "s-build", "started_at": "2026-11-20T09:00:00.000Z", "ended_at": "2026-11-20T09:40:00.000Z", "start_stage": "0", "runner": "claude", "usd": 2.9, "preflight_usd": 0.1, "escalation": null, "windows": { "start": { "seven_day": { "utilization": 0.3, "resetsAt": 1764900000 } }, "end": { "seven_day": { "utilization": 0.31, "resetsAt": 1764900000 } } } },
+      { "run": "s-build@2", "session": "s-build", "started_at": "2026-11-20T10:00:00.000Z", "ended_at": "2026-11-20T10:10:00.000Z", "start_stage": "resume", "runner": "claude", "usd": 0.5, "preflight_usd": 0, "escalation": null, "windows": { "start": { "seven_day": { "utilization": 0.31, "resetsAt": 1764900000 } }, "end": { "seven_day": { "utilization": 0.31, "resetsAt": 1764900000 } } } },
+      { "run": "s-review@1", "session": "s-review", "started_at": "2026-11-20T11:00:00.000Z", "ended_at": "2026-11-20T12:30:00.000Z", "start_stage": "4b", "runner": "claude", "usd": 6.5, "preflight_usd": 0, "escalation": null, "windows": { "start": null, "end": null } },
+      { "run": "s-text@1", "session": "s-text", "started_at": "2026-11-20T13:00:00.000Z", "ended_at": "2026-11-20T13:20:00.000Z", "start_stage": "7", "runner": "claude", "usd": 2, "preflight_usd": 0, "escalation": null, "windows": { "start": null, "end": null } },
+      { "run": "s-fix@1", "session": "s-fix", "started_at": "2026-11-20T14:00:00.000Z", "ended_at": "2026-11-20T14:30:00.000Z", "start_stage": "task", "runner": "claude", "model_fallback": "sonnet", "usd": 1.5, "preflight_usd": 0, "escalation": null, "windows": { "start": { "seven_day": { "utilization": 0.4, "resetsAt": 1764900000 } }, "end": { "seven_day": { "utilization": 0.41, "resetsAt": 1764900000 } } } },
+      { "run": "s-fable@1", "session": "s-fable", "started_at": "2026-11-20T16:00:00.000Z", "ended_at": "2026-11-20T17:00:00.000Z", "start_stage": "task", "runner": "claude", "usd": 4, "preflight_usd": 0, "escalated": true, "escalation": "fable", "windows": { "start": null, "end": null } }
+    ],
+    "calls": [
+      { "call": "s-cp", "caller": "control-plane", "usd": 0.2, "of_run": null },
+      { "call": "s-triage", "caller": "triage", "usd": 0.3, "of_run": null },
+      { "call": "s-seat", "caller": "worker", "stage": "shadow", "usd": 0.5, "of_run": "s-review@1" }
+    ]
+  },
+  "kimi": {
+    "lines": [
+      { "run": "k-build@1", "session": "k-build", "started_at": "2026-11-20T09:00:00.000Z", "ended_at": "2026-11-20T10:00:00.000Z", "start_stage": "0", "runner": "opencode-go", "usd": 3, "preflight_usd": 0, "escalation": null, "windows": { "start": null, "end": null } },
+      { "run": "k-review@1", "session": "k-review", "started_at": "2026-11-20T11:00:00.000Z", "ended_at": "2026-11-20T12:00:00.000Z", "start_stage": "4b", "runner": "claude", "usd": 5, "preflight_usd": 0, "escalation": null, "windows": { "start": null, "end": null } },
+      { "run": "k-text@1", "session": "k-text", "started_at": "2026-11-20T13:00:00.000Z", "ended_at": "2026-11-20T13:20:00.000Z", "start_stage": "7", "runner": "claude", "usd": 1.5, "preflight_usd": 0, "escalation": null, "windows": { "start": null, "end": null } }
+    ],
+    "calls": [
+      { "call": "k-cp", "caller": "control-plane", "usd": 0.2, "of_run": null }
+    ]
+  }
+}
