@@ -862,8 +862,9 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   const clean = run({ stage: '7/9' });
   t('issue-1669 a Stage 7 DONE on a PR not in conflict is recorded done as before', j(types(clean).includes('done')), 'true');
   let early = 0;
-  const atFour = advance(snap(ticket('C', { stage: '4/9' }), logOf('C', 'AUTOPILOT_STAGE: 4/9\nAUTOPILOT_DONE: pr=1655 jira=Done', [said('x'), RESULT])), { 'pr-conflict': () => { early += 1; return { base: 'main' }; }, 'pr-owner': { pr: '1655', state: 'OPEN' } });
-  t('issue-1669 a DONE before Stage 7 does not read the PR\'s conflict (DS-1641: it stopped short instead)', j([types(atFour).includes('done'), types(atFour).includes('send-back'), early]), '[false,true,0]');
+  // Its PR merged, so the DONE gets past DS-1641's stop short and reaches the Stage 7 gate on the conflict read.
+  const atFour = advance(snap(ticket('C', { stage: '4/9' }), logOf('C', 'AUTOPILOT_STAGE: 4/9\nAUTOPILOT_DONE: pr=1655 jira=Done', [said('x'), RESULT])), { 'pr-conflict': () => { early += 1; return { base: 'main' }; }, 'pr-owner': { pr: '1655', state: 'MERGED' } });
+  t('issue-1669 a DONE before Stage 7 does not read the PR\'s conflict', j([types(atFour).includes('done'), early]), '[true,0]');
   let fixAsked = 0;
   const fixDone = run({ stage: '7/9', fix: { kind: 'conflict', started: 'x' } }, { 'pr-conflict': () => { fixAsked += 1; return { base: 'main' }; } });
   t('issue-1669 a fix try\'s own DONE is the fix tries\' to judge', j([types(fixDone).includes('done'), fixAsked]), '[true,0]');
@@ -903,7 +904,9 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   t('DS-1641 a DONE naming no stage this round stands', types(run(null)).includes('done'), true);
   t('DS-1641 a merged or closed PR is not one to send back to', j(['MERGED', 'CLOSED'].map((state) => types(run('4/9', {}, { 'pr-owner': { ...OPEN, state } })).includes('done'))), '[true,true]');
   const unread = run('4/9', {}, { 'pr-owner': null });
-  t('DS-1641 a PR that could not be read waits for the next pass, neither done nor parked', j([types(unread).includes('done'), types(unread).includes('park'), /could not be read to say whether it is open/.test(lines(unread).join())]), '[false,false,true]');
+  // Waiting on it instead held the ticket running for good where the read never succeeds (a PR number not in the repo).
+  t('DS-1641 a PR that could not be read stops short too: parked saying so, and sent back, not left waiting', j([types(unread).includes('done'), unread.find((a) => a.type === 'send-back')?.stage, /with PR #4489 unread \(GitHub could not say whether it is open\)/.test(unread.find((a) => a.type === 'park')?.question)]), '[false,"4",true]');
+  t('DS-1641 and a second unread stop short at that stage parks for the person, so it is bounded', types(run('4/9', { early_done: '4' }, { 'pr-owner': null })).includes('send-back'), false);
   t('DS-1641 a later DONE recorded done clears the stage it was sent back from', (run('7/9', { early_done: '4' }).find((a) => a.type === 'done')?.sets ?? []).includes('early_done=null'), true);
   // The same with no marker: an exited worker whose branch has its PR open.
   const quiet = advance(snap(ticket('S', { stage: '4/9' }), logOf('S', 'AUTOPILOT_STAGE: 4/9 verify', [said('AUTOPILOT_STAGE: 4/9 verify'), RESULT])), { 'open-pr': '4489' });

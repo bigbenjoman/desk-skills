@@ -127,6 +127,7 @@ import {
   FRESH_LOG_MS,
   PR_STAGE,
   QUIET_PASSES,
+  STOPPED_SHORT,
   SUITE_WAIT_CEILING_MS,
   TOOL_CALL_CEILING_MS,
   WEDGE_PASSES,
@@ -207,7 +208,6 @@ function* hostPark(t, fault, verb) {
 // tracker step. Recorded done, its draft read as finished work and nothing sent it back. A fix try ends
 // before Stage 7 by design, and a task of the pass's own runs no desk-ticket stages, so neither counts.
 // `stage` is the last stage this round's log names: none names no stage, and the DONE stands.
-export const STOPPED_SHORT = 'STOPPED SHORT —';
 export const stopsShort = (t, stage, s) => !s.task && !(t.fix && !t.fix.finished) && parseInt(String(stage ?? ''), 10) < PR_STAGE;
 // Either done clears the stage a stop short was sent back from, so a later round stopping there is sent back too.
 const earlyDoneOff = (t) => (t.early_done != null ? ['early_done=null'] : []);
@@ -216,10 +216,11 @@ const earlyDoneOff = (t) => (t.early_done != null ? ['early_done=null'] : []);
 // at that stage in its worktree (handoff.mjs resumedStage), as after a worker's own park: sent back
 // there once (send-back), and parked for the person where no session resumes it (before Stage 3) or a
 // session sent back already stopped short at the same stage (early_done).
-function* stoppedShort(t, { stage, pr, said, at }) {
+// `unread`: GitHub could not say whether the PR is open, which is no evidence it finished either.
+function* stoppedShort(t, { stage, pr, said, at, unread }) {
   const from = roundStage(stage);
   const again = from != null && t.early_done != null && String(t.early_done) === from;
-  const why = `${STOPPED_SHORT} its worker finished at Stage ${stage} with PR #${pr} still open, before Stage ${PR_STAGE}, where a worker finishes with its PR and its review posted, so the stages between were skipped (it said: ${said})`;
+  const why = `${STOPPED_SHORT} its worker finished at Stage ${stage} with PR #${pr} ${unread ? 'unread (GitHub could not say whether it is open)' : 'still open'}, before Stage ${PR_STAGE}, where a worker finishes with its PR and its review posted, so the stages between were skipped (it said: ${said})`;
   const question = !from ? `${why}: not recorded done, and no session resumes a round before Stage 3. Requeue it to start again from Stage 0 (queue.mjs requeue ${t.key}), or finish it from its worktree`
     : again ? `${why}: not recorded done, and not sent back again, as the worker sent back to Stage ${from} stopped short there too. Read its log, then requeue it to resume at Stage ${from} (queue.mjs requeue ${t.key}), or finish it from its worktree`
       : `${why}: not recorded done. Resume it at Stage ${from}, and carry on from there through Stage ${PR_STAGE} and the stages after it, finishing only once its PR's review is posted`;
@@ -266,7 +267,7 @@ export function* decideAdvance(s) {
   // A worker opens its draft PR at Stage 7 and carries on (review, Jira) before it prints DONE, and
   // only DONE records result.pr. From Stage 7 on, ask GitHub once a pass until the PR shows, and keep
   // it as draft_pr, so the status watch shows a PR opened while its worker still runs.
-  if (t.draft_pr == null && t.branch && parseInt(stage ?? t.stage, 10) >= 7) {
+  if (t.draft_pr == null && t.branch && parseInt(stage ?? t.stage, 10) >= PR_STAGE) {
     const opened = yield { type: 'open-pr', key: t.key, branch: t.branch };
     if (/^\d+$/.test(opened)) yield* setAndSay(t.key, [`draft_pr=${opened}`], 'advanced', `${t.key} opened PR #${opened}`);
   }
@@ -583,13 +584,11 @@ export function* decideAdvance(s) {
       return;
     }
     // A DONE short of Stage 7 on its open PR is not done (stoppedShort). Whether the PR is open is read
-    // with whose it is: unread, the ticket waits for the next pass rather than be recorded done.
-    if (pr && stopsShort(t, stage, s)) {
-      if (!owner) {
-        yield waitOn(t.key, 'rerun', `${t.key}: its worker finished at Stage ${stage}, before Stage ${PR_STAGE}, on PR #${pr}, which could not be read to say whether it is open: not recorded done, and the next pass reads it again`);
-        return;
-      }
-      if (owner.state === 'OPEN') { yield* stoppedShort(t, { stage, pr, said: done.trim(), at: new Date(log.mtimeMs).toISOString() }); return; }
+    // with whose it is. Unread, it stops short too: only a PR read merged or closed lets the DONE stand,
+    // and waiting on a read that never succeeds (a PR number not in the repo) would hold the ticket running.
+    if (pr && stopsShort(t, stage, s) && (!owner || owner.state === 'OPEN')) {
+      yield* stoppedShort(t, { stage, pr, said: done.trim(), at: new Date(log.mtimeMs).toISOString(), unread: !owner });
+      return;
     }
     // A Stage 7 session that finishes with its PR in conflict with the base has not brought the base in
     // (issue-1669): parked naming the conflict, not recorded done, and the pass sends it to a conflict

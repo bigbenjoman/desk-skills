@@ -42,6 +42,7 @@ import { priorityRank } from '../spawn-order.mjs';
 import {
   PR_STAGE,
   notOwnPr,
+  stoppedShortPark,
 } from './shared.mjs';
 
 const STUCK_PR = 'stuck-pr';
@@ -95,7 +96,11 @@ const closedRecorded = (t) => t.result?.pr != null && Number(t.pr_status?.pr) ==
 // sends it no fix try, with `held` when a person or session holds it; null reads nothing.
 // A done ticket on its recorded PR is the PR status step's already, and a merged one finished; a running
 // ticket or one with a fix try under way has a worker that takes the PR. A triaged ticket's own `stage`
-// is its last worker's, which a requeue leaves as it was, so it never counts.
+// is its last worker's, which a requeue leaves as it was, so it never counts. One whose worker finished
+// short of Stage 7 (pass/advance.mjs stoppedShort), parked so or sent back to resume, is left: recorded
+// done on its PR, the stages it skipped would never run (DS-1641).
+const SENT_BACK = 'sent back to a worker that resumes the stage its last one stopped short of Stage 7 at';
+const STOPPED_PARK = 'parked after its worker stopped short of Stage 7, for the person to resume';
 function routeOf(t) {
   if (!t || tryUnderWay(t)) return null;
   if (t.state === 'done') return !t.adopted && !t.merged_at && (t.result?.pr == null || closedRecorded(t)) ? { adopt: true } : null;
@@ -103,11 +108,13 @@ function routeOf(t) {
     if (t.requeued_fresh) return { left: 'requeued with --fresh to start over from Stage 0' };
     const at = parseInt(String(t.handoff_stage ?? ''), 10);
     if (t.handoff === 'pending' && !(at >= PR_STAGE)) return { left: `handed to a worker that starts at Stage ${t.handoff_stage ?? '0'}` };
+    if (stoppedShortPark(t.prev_park?.question)) return { left: SENT_BACK };
     return { adopt: true };
   }
   if (t.state === 'parked') {
     const held = heldWhy(t);
     if (held) return { left: held, held: true };
+    if (stoppedShortPark(t.park?.question)) return { left: STOPPED_PARK };
     return { adopt: true, conflict: stageSevenConflictPark(t) };
   }
   return t.state === 'queued' || t.state === 'failed' ? { adopt: true } : null;

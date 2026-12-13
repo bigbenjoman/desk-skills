@@ -36,6 +36,10 @@ export function registryView(registry) {
 export const phaseSnapshot = ({ tickets, registry, now }) => ({ tickets, registry, now });
 // The stage a ticket's PR is opened at, and a worker finishes with its review posted.
 export const PR_STAGE = 7;
+// How the park of a worker that finished short of PR_STAGE starts (pass/advance.mjs stoppedShort), so the
+// PR status step leaves that ticket to the worker it was sent back to (pass/stuck-prs.mjs routeOf).
+export const STOPPED_SHORT = 'STOPPED SHORT —';
+export const stoppedShortPark = (q) => String(q ?? '').startsWith(STOPPED_SHORT);
 
 // ---- the shared actions --------------------------------------------------------
 // The two actions every phase may return, each run by pass.mjs PHASE_HANDLERS: queue fields to set on a
