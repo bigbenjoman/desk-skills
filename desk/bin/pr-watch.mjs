@@ -15,7 +15,7 @@
 // mirror's copy of the PR and sends no GitHub call: it blocks until the mirror records a change to the
 // repo's PRs (store.mjs waitChange) and decides on the copy then, so it reports within a second or two
 // of the mirror seeing it. A copy too old to decide on asks the mirror for a fresh one and waits for it
-// (client.mjs refresh). In the mirror, a workflow run still in flight is the head's check rollup still
+// (client.mjs refresh); one the mirror cannot fetch (a repo it does not keep) is polled as below. In the mirror, a workflow run still in flight is the head's check rollup still
 // pending, which is how GitHub counts a job that `needs` another and has no check yet. While the mirror
 // is down (its last heartbeat over 10 minutes old, none running, or idle) the watch polls GitHub every
 // --interval as it does with the row off, under DESK_GH_MIRROR=degraded so the call log marks those
@@ -38,6 +38,9 @@ import { refresh } from './mirror/client.mjs';
 const MAX_MISSES = 5;
 // The longest the watch blocks on the mirror before reading its copy again, change or not.
 export const MIRROR_WAIT_MS = 60 * 1000;
+// The wait after a change woke the watch: the daemon moves the sequence number before it writes the
+// PRs, so a copy read on waking may predate the change, and is read again this soon.
+export const RECHECK_MS = 2 * 1000;
 const USAGE = 'usage: pr-watch.mjs checks <n> | head <n> <sha> | merged <n> [--repo owner/name] [--interval s]';
 // The check rollup states GitHub gives while a check, or a workflow run's job yet to report, is still to come.
 const ROLLUP_PENDING = new Set(['PENDING', 'EXPECTED']);
@@ -124,22 +127,28 @@ export async function main(argv, { root = S.mirrorRoot(), log = (l) => console.e
   const done = cmd === 'checks' ? (pr) => checksDone(pr, repo) : cmd === 'head' ? (pr) => headMoved(pr, sha) : ended;
   const slug = S.slugOf(repo);
   const ownMirrorEnv = process.env.DESK_GH_MIRROR;
-  let misses = 0, degraded = false;
+  let misses = 0, degraded = false, woke = false;
   for (let first = true; ; ) {
     let md = readMode({ root });
     if (md.mode === 'on') {
       const s = mirrorStep(repo, n, cmd, done, { root });
       if (s.line) { console.log(s.line); return 0; }
       if (s.gone) { console.log(`pr-watch: PR #${n} in ${repo}: ${s.gone}`); return 1; }
-      if (!s.live) {
-        degraded = false;
+      if (s.live) md = { mode: s.live, why: s.why }; // a copy holding only the first of the PR's checks
+      else {
         first = false;
-        if (s.wait === 'refresh') await refresh(slug, Number(n), { root, timeoutMs: MIRROR_WAIT_MS, why: 'pr-watch' });
-        else await S.waitChange(slug, s.seq, { root, timeoutMs: MIRROR_WAIT_MS });
-        continue;
+        if (s.wait === 'change') {
+          woke = (await S.waitChange(slug, s.seq, { root, timeoutMs: woke ? RECHECK_MS : MIRROR_WAIT_MS })).changed;
+          degraded = false;
+          continue;
+        }
+        woke = false;
+        const r = await refresh(slug, Number(n), { root, timeoutMs: MIRROR_WAIT_MS, why: 'pr-watch' });
+        if (r.refreshed) { degraded = false; continue; }
+        // The mirror cannot fetch it (it does not keep the repo, its daemon is gone, its bucket is empty):
+        // degraded for this PR, so this pass polls rather than asking again at once.
+        md = { mode: 'degraded', why: `the mirror cannot fetch PR #${n}: ${r.why}` };
       }
-      // A copy holding only the first of the PR's checks: the mirror is degraded for this PR.
-      md = { mode: s.live, why: s.why };
     }
     if (md.mode === 'degraded') {
       if (!degraded) log(`pr-watch: mirror-degraded: ${md.why}; polling GitHub every ${intervalMs / 1000}s`);

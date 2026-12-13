@@ -2362,9 +2362,13 @@ function clearsWhenOf(t, log, question) {
   const raw = afterLastPark(log, 'AUTOPILOT_PARK_CLEARS_WHEN');
   let parsed = parseClearsWhen(raw, { here: GH_REPO });
   const prView = new Map();
+  // From the GitHub mirror with mirror reads on (pass/pr-read.mjs checksView); a copy unread this pass
+  // throws, as a failed live read does.
   const headOf = (n) => {
-    if (!prView.has(n)) prView.set(n, JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'headRefOid,statusCheckRollup'])));
-    return prView.get(n);
+    if (!prView.has(n)) prView.set(n, PRR.checksView(n, { repo: GH_REPO, run: (o) => readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'headRefOid,statusCheckRollup'], o) }));
+    const v = prView.get(n);
+    if (v.unread) throw new Error(`gh pr view ${n}: unread this pass: ${v.unread}`);
+    return v;
   };
   const wt = t.worktree && existsSync(t.worktree) ? t.worktree : MAIN;
   const own = {
@@ -2386,7 +2390,7 @@ function clearsWhenOf(t, log, question) {
   }
   if (parsed.ok && parsed.cond.kind === 'checks-pass') {
     let checks = null;
-    try { checks = latestPerCheck(normaliseRollup(headOf(parsed.cond.pr)?.statusCheckRollup)); } catch { /* unread: nothing is refused */ }
+    try { checks = headOf(parsed.cond.pr)?.checks ?? null; } catch { /* unread: nothing is refused */ }
     const bad = checksWhy(parsed.cond, { checks, preMerge: parseOperatorChecks(E.configValues('pre-merge-steps')).checks });
     if (bad?.person) {
       report.clears.push(`${t.key}: clears-when "${String(raw).trim()}" recorded as none, for the person: ${bad.why}`);

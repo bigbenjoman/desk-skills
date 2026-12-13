@@ -36,16 +36,16 @@ export function prView(n, { repo, args, tick, before, run, finished = null, unre
   try { return { v: JSON.parse(raw), copied: false, live }; } catch { return null; }
 }
 
-// PR #n's checks for a clears-when checks-pass (clears-when.mjs checkCond): { headRefOid, checks, read },
+// PR #n's checks for a clears-when checks-pass (clears-when.mjs checkCond): { headRefOid, checks },
 // checks the latest run of each, as the gate reads them (gate.mjs latestPerCheck). With mirror reads on
-// they are the mirror's copy (`read` 'mirror'); a copy too old to decide on is { unread: why }, a fresh
+// they are the mirror's copy; a copy too old to decide on is { unread: why }, a fresh
 // one asked of the mirror and nothing read live, so the condition stays uncleared this pass. Else
-// `run(opts)` reads `gh pr view n --json headRefOid,statusCheckRollup` (`read` 'live'), under
+// `run(opts)` reads `gh pr view n --json headRefOid,statusCheckRollup`, under
 // DESK_GH_MIRROR=degraded with the mirror down. Throws where GitHub has no such PR, as a live read would.
 export function checksView(n, { repo, run }) {
   const m = prRead(repo, n);
   if (m.source === 'unread') return { unread: m.why };
   if (m.source === 'gone') throw new Error(`gh pr view ${n}: ${m.why}`);
   const v = m.source === 'mirror' ? m.view : JSON.parse(run(m.mode === 'degraded' ? { env: { ...process.env, ...DEGRADED_ENV } } : {}));
-  return { headRefOid: v?.headRefOid, checks: latestPerCheck(normaliseRollup(v?.statusCheckRollup)), read: m.source === 'mirror' ? 'mirror' : 'live' };
+  return { headRefOid: v?.headRefOid, checks: latestPerCheck(normaliseRollup(v?.statusCheckRollup)) };
 }

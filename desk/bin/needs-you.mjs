@@ -2372,7 +2372,7 @@ function promoteBase(i, say) {
   const u = i.unpromoted, def = defaultOf(i.r), repo = ghRepoOf(i.r);
   const gh = (args) => execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   let open;
-  try { open = NM.openPrs(repo, 'number,isDraft,mergeable,mergeStateStatus,statusCheckRollup', ['--head', u.branch, '--base', def], { head: u.branch, base: def }); }
+  try { open = NM.openPrs(repo, 'number,isDraft,mergeable,mergeStateStatus,statusCheckRollup', ['--head', u.branch, '--base', def], { head: u.branch, base: def, fresh: true }); }
   catch (e) { return say(false, `could not read ${u.branch}'s promotion PR from GitHub (${one(e.stderr || e.message)}), so nothing was opened.`); }
   let n = Array.isArray(open) ? open[0]?.number : null, { state, failing } = promotionStatus(open?.[0]), how, labelNote = '';
   if (n == null) {

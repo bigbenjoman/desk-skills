@@ -18,7 +18,8 @@ import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as S from './mirror/store.mjs';
-import { DEGRADED_ENV, VIEW_FIELDS, readMode, viewOf } from './mirror/reads.mjs';
+import { DEGRADED_ENV, VIEW_FIELDS, listRead, readMode, viewOf } from './mirror/reads.mjs';
+import { settledCopy } from './mirror/client.mjs';
 
 const MIRROR_JS = join(dirname(fileURLToPath(import.meta.url)), 'mirror', 'mirror.mjs');
 // How long a read the mirror fetches on demand may wait for it.
@@ -49,15 +50,10 @@ function route({ root, now, fields = [] }) {
   return fields.every((f) => VIEW_FIELDS.includes(f)) ? { how: 'mirror' } : { how: 'live', env: null, source: 'live' };
 }
 
-// The mirror's answer for PR n (store.mjs readPr's shape): from the store where it settles the read, as
-// client.mjs read does, else from `mirror.mjs read`, which asks the daemon and waits for it. Never throws.
-export function mirrorPr(repo, n, { root = S.mirrorRoot(), now = Date.now(), spawn = spawnRead } = {}) {
-  const slug = S.slugOf(repo), got = S.storedPr(slug, n, root);
-  const settled = got && !S.asksPast(S.readRequest(slug, n, root), got.p)
-    && (got.open || got.p.value?.state === 'MERGED' || now - Date.parse(got.p.fetched_at) <= S.STALE_MS);
-  if (settled) return S.prAnswer(slug, n, got.p, { root, now });
-  return spawn(repo, n, root);
-}
+// The mirror's answer for PR n (store.mjs readPr's shape): from the store where it settles the read
+// (client.mjs settledCopy), else from `mirror.mjs read`, which asks the daemon and waits for it. Never throws.
+export const mirrorPr = (repo, n, { root = S.mirrorRoot(), now = Date.now(), spawn = spawnRead } = {}) =>
+  settledCopy(S.slugOf(repo), n, { root, now }) ?? spawn(repo, n, root);
 function spawnRead(repo, n, root) {
   const env = { ...process.env, DESK_MIRROR_DIR: root };
   let out;
@@ -75,41 +71,38 @@ export function prView(repo, n, fields, { root = S.mirrorRoot(), now = Date.now(
   if (r.how === 'live') {
     try {
       const v = JSON.parse(ghRun(['pr', 'view', String(n), '--repo', repo, '--json', list.join(',')], r.env));
-      if (r.source) note(`PR #${n}`, r.source, new Date(now).toISOString());
+      if (r.source) note(`${repo}#${n}`, r.source, new Date(now).toISOString());
       return { v, err: '' };
     } catch (e) { return { v: null, err: one(e.stderr || e.message) }; }
   }
   const m = mirrorPr(repo, n, { root, now, ...(spawn ? { spawn } : {}) });
   if (!m?.value) return { v: null, err: m?.why ?? `the mirror holds no PR ${n}` };
-  note(`PR #${n}`, 'mirror', m.fetched_at);
+  note(`${repo}#${n}`, 'mirror', m.fetched_at);
   return { v: pick(viewOf(m.value), list), err: '' };
 }
 
 // The repo's open PRs as `gh pr list --state open --json <fields>` gives them, newest first, at most
 // `limit`, of one head branch and base where given. Where the mirror cannot, they are read from GitHub
 // by `readLive`: a function, or the args added to that `gh pr list` (throwing as gh does); it runs under
-// DESK_GH_MIRROR=degraded with the mirror down. A PR opened since the mirror last read the set is
-// missed until its next read: a caller about to open one is refused by GitHub's one open PR per head
-// and base.
-export function openPrs(repo, fields, readLive, { head = null, base = null, limit = Infinity, root = S.mirrorRoot(), now = Date.now() } = {}) {
+// DESK_GH_MIRROR=degraded with the mirror down. `fresh`, for a caller about to act on the answer (a
+// promotion opened or recorded): the mirror's set only where it confirmed it whole within FRESH_MS, else
+// live, as an older set can still hold a PR closed since.
+export function openPrs(repo, fields, readLive, { head = null, base = null, limit = Infinity, root = S.mirrorRoot(), now = Date.now(), fresh = false } = {}) {
   const list = String(fields).split(',').filter(Boolean);
   if (typeof readLive !== 'function') {
     const more = readLive ?? [];
     readLive = () => JSON.parse(ghRun(['pr', 'list', '--repo', repo, '--state', 'open', ...more, '--json', list.join(',')]) || '[]');
   }
   const r = route({ root, now, fields: [...list, 'headRefName', 'baseRefName'] });
-  const slug = S.slugOf(repo);
-  const prs = r.how === 'mirror' && !S.repoStale(slug, { root, now }) ? S.readPrs(slug, root) : null;
+  const got = r.how === 'mirror' ? listRead(repo, { base, head, fields: list, root, now, mode: { mode: 'on' }, ...(fresh ? {} : { maxAgeMs: Infinity }) }) : null;
   const what = `open PRs in ${repo}${head ? ` from ${head}` : ''}`;
-  if (!prs) {
+  if (got?.source !== 'mirror') {
     const out = r.env ? withEnv(r.env, readLive) : readLive();
     if (r.source || r.how === 'mirror') note(what, r.source ?? 'live', new Date(now).toISOString());
     return out;
   }
-  const asOf = S.readRepo(slug, root)?.synced_at ?? prs.at ?? null;
-  note(what, 'mirror', asOf);
-  return Object.values(prs.prs ?? {}).map((e) => e?.value).filter((p) => p?.state === 'OPEN' && (!head || p.head_ref === head) && (!base || p.base_ref === base))
-    .sort((a, b) => b.number - a.number).slice(0, limit).map((p) => pick(viewOf(p), list));
+  note(what, 'mirror', got.synced);
+  return got.list.slice(0, limit).map((p) => pick(p, list));
 }
 function withEnv(env, fn) {
   const was = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));

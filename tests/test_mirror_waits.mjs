@@ -50,7 +50,7 @@ const E = await import('../desk/bin/desk-env.mjs');
 const NM = await import('../desk/bin/needs-you-mirror.mjs');
 const { checksView } = await import('../desk/bin/pass/pr-read.mjs');
 const { checkCond } = await import('../desk/bin/clears-when.mjs');
-const { mirrorChecksDone } = await import('../desk/bin/pr-watch.mjs');
+const { mirrorChecksDone, mirrorStep } = await import('../desk/bin/pr-watch.mjs');
 
 const REPO = 'acme/widgets', SLUG = 'acme__widgets';
 const iso = (ms) => new Date(ms).toISOString();
@@ -106,6 +106,38 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const r = await w.done;
   t('AC2 the mirror records the checks finished: one line within 5 seconds', [r.code, r.out, r.at - at < 5000], [0, 'PR #12 checks done on 1111111: 1 of 2 failed: test (failure)', true]);
   t('AC1 the whole watch sent no GitHub call', ghCalls().length, 0);
+}
+{
+  // The daemon's own order: the sequence number moves, then the PRs are written a little later.
+  const root = mirror('watch-daemon-order');
+  store(root, [prValue(13, { contexts: [cx('test', 'IN_PROGRESS')], rollup: 'PENDING' })]);
+  const w = watch(['checks', '13'], { root });
+  await sleep(1200);
+  const at = Date.now();
+  S.bumpSeq(SLUG, root);
+  await sleep(300);
+  const prs = S.readPrs(SLUG, root).prs;
+  const v = prValue(13, { contexts: [cx('test', 'COMPLETED', 'SUCCESS')] });
+  prs[13] = { value: v, fetched_at: iso(Date.now()), source: 'snapshot', fingerprint: S.fingerprint(v) };
+  S.writePrs(SLUG, { at: iso(Date.now()), prs }, root);
+  const r = await w.done;
+  t('AC2 woken before the copy is written: still reports within 5 seconds', [r.code, r.out, r.at - at < 5000], [0, 'PR #13 checks done on 1111111: none failed (1 checks)', true]);
+}
+{
+  // A repo the mirror does not keep: no copy can come, so the watch polls, marked degraded, and never spins.
+  const root = join(T, 'watch-unkept');
+  mkdirSync(root, { recursive: true });
+  S.writeMirror({ pid: process.pid, started_at: iso(Date.now() - 3600000), cycle_at: iso(Date.now() - 5000), on: true, commit: 'x' }, root);
+  writeFileSync(join(T, 'pr-52.json'), JSON.stringify({ number: 52, state: 'OPEN', headRefOid: SHA, mergedAt: null, statusCheckRollup: [] }));
+  resetGh();
+  const w = watch(['merged', '52'], { root });
+  await sleep(900);
+  const polls = ghCalls();
+  t('a repo the mirror does not keep: polls GitHub marked degraded, a few reads, not a spin', [w.running(), polls.length >= 1 && polls.length <= 8, polls.every((l) => l.startsWith('degraded pr view 52'))], [true, true, true]);
+  t('and says why once', [w.err().split('\n').filter((l) => l.includes('mirror-degraded')).length, /does not keep acme__widgets/.test(w.err())], [1, true]);
+  writeFileSync(join(T, 'pr-52.json'), JSON.stringify({ number: 52, state: 'MERGED', headRefOid: SHA, mergedAt: '2026-12-01T11:00:00Z', statusCheckRollup: [] }));
+  const r = await w.done;
+  t('the polled PR merging ends it', [r.code, r.out], [0, 'PR #52 merged at 2026-12-01T11:00:00Z']);
 }
 {
   // Every check reported done while the head's rollup is still pending: a workflow run with a job yet to
@@ -182,6 +214,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const r = await w.done;
   t('AC8 mirror reads off: polls GitHub unmarked, as today', [r.code, r.out, ghCalls().length >= 2, ghCalls().every((l) => l.startsWith('- pr view 51')), r.err], [0, 'PR #51 closed without merging', true, true, '']);
 }
+{
+  // pr-watch's decision on one read of the mirror, on a fake clock.
+  const root = mirror('watch-clock');
+  store(root, [prValue(90, { contexts: [cx('test', 'COMPLETED', 'SUCCESS')] })]);
+  const step = (ms) => mirrorStep(REPO, '90', 'checks', () => null, { root, now: Date.now() + ms });
+  t('fake clock: a fresh copy decides the watch', step(0), { line: 'PR #90 checks done on 1111111: none failed (1 checks)' });
+  t('fake clock: 3 minutes on, the same copy is too old and a fresh one is asked', step(3 * 60000), { wait: 'refresh' });
+  t('fake clock: 11 minutes on, the heartbeat is old and the watch polls (AC7)', step(11 * 60000).live, 'degraded');
+}
 t('a conflicting PR in the mirror ends the checks watch on the conflict',
   mirrorChecksDone({ number: 7, state: 'OPEN', mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY', baseRefName: 'main', headRefOid: SHA, statusCheckRollup: [] }, prValue(7)),
   'PR #7 conflicts with main at 1111111: no checks run until the branch is updated');
@@ -197,7 +238,9 @@ t('a conflicting PR in the mirror ends the checks watch on the conflict',
   NM.forgetFacts();
   const v = NM.prView(REPO, 60, 'state,mergedAt,isDraft,headRefOid,reviews', { root });
   t('AC3 a PR from the mirror, as gh gives the fields asked', v, { v: { state: 'OPEN', mergedAt: null, isDraft: false, headRefOid: SHA, reviews: [] }, err: '' });
-  t('AC3 its fact is as of the copy\'s fetch', NM.facts(), [{ fact: 'PR #60', source: 'mirror', as_of: iso(fetched) }]);
+  t('AC3 its fact is as of the copy\'s fetch', NM.facts(), [{ fact: 'acme/widgets#60', source: 'mirror', as_of: iso(fetched) }]);
+  NM.prView('acme/gadgets', 60, 'state', { root, spawn: () => ({ value: prValue(60), fetched_at: iso(fetched - 60000) }) });
+  t('the same PR number in another repo is a fact of its own', NM.facts().map((f) => f.fact), ['acme/widgets#60', 'acme/gadgets#60']);
   const runLive = () => { throw new Error('read live'); };
   t('AC3 a run\'s status from its checks on the PR\'s copy', [NM.runView(REPO, 60, 777, runLive, { root }), NM.runView(REPO, 60, 778, runLive, { root })],
     [{ status: 'completed', conclusion: 'success' }, { status: 'completed', conclusion: 'failure' }]);
@@ -205,7 +248,15 @@ t('a conflicting PR in the mirror ends the checks watch on the conflict',
   t('AC3 the open promotion PR from the mirror\'s open set', open, [{ number: 61, isDraft: false, mergeStateStatus: 'CLEAN' }]);
   t('AC3 the open set\'s fact is as of when the mirror last confirmed it', NM.facts().find((f) => f.fact.startsWith('open PRs'))?.as_of, S.readRepo(SLUG, root).synced_at);
   t('AC3 no GitHub call for any of them', ghCalls().length, 0);
-  t('AC3 the facts line names each with its time', /^GitHub facts from the GitHub mirror: PR #60 as of \d{4}-\d\d-\d\d \d\d:\d\d UTC, run 777 as of .+, open PRs in acme\/widgets from feat\/DS-9-x as of .+ UTC\.$/.test(NM.factsLine()), true);
+  // A set the mirror last confirmed 5 minutes ago: listed as of then, but not acted on (promote reads live).
+  const oldSet = mirror('needs-you-old-set', { synced: 5 * 60000 });
+  store(oldSet, [prValue(61, { branch: 'feat/DS-9-x', base: 'main' })]);
+  const liveSet = () => [{ number: 62, isDraft: false, mergeStateStatus: 'CLEAN' }];
+  t('an old open set: listed from the mirror, read live by a caller about to act on it',
+    [NM.openPrs(REPO, 'number', liveSet, { head: 'feat/DS-9-x', root: oldSet }), NM.openPrs(REPO, 'number,isDraft,mergeStateStatus', liveSet, { head: 'feat/DS-9-x', root: oldSet, fresh: true })],
+    [[{ number: 61 }], [{ number: 62, isDraft: false, mergeStateStatus: 'CLEAN' }]]);
+  t('AC3 the fresh set is acted on from the mirror', NM.openPrs(REPO, 'number', liveSet, { head: 'feat/DS-9-x', root, fresh: true }), [{ number: 61 }]);
+  t('AC3 the facts line names each with its time', /^GitHub facts from the GitHub mirror: acme\/widgets#60 as of \d{4}-\d\d-\d\d \d\d:\d\d UTC, acme\/gadgets#60 as of .+, run 777 as of .+, open PRs in acme\/widgets from feat\/DS-9-x as of .+ UTC\.$/.test(NM.factsLine()), true);
   t('a run no check on the copy names is read live', NM.runView(REPO, 60, 123, () => ({ status: 'queued', conclusion: '' }), { root }), { status: 'queued', conclusion: '' });
 
   // AC5: a PR missing from the open set is fetched by the mirror on demand; one it cannot get is unread.
@@ -260,7 +311,7 @@ t('a conflicting PR in the mirror ends the checks watch on the conflict',
   let runs = 0;
   const run = () => { runs++; return '{}'; };
   const fresh = checksView(80, { repo: REPO, run });
-  t('AC6 clearance reads a PR\'s checks from the mirror', [fresh.read, fresh.headRefOid, fresh.checks.map((c) => [c.name, c.conclusion]), runs], ['mirror', SHA, [['Lint', 'success']], 0]);
+  t('AC6 clearance reads a PR\'s checks from the mirror', [fresh.headRefOid, fresh.checks.map((c) => [c.name, c.conclusion]), runs], [SHA, [['Lint', 'success']], 0]);
   const cond = { kind: 'checks-pass', pr: 80, checks: ['Lint'] };
   t('AC6 and the condition holds on it', checkCond(cond, { checks: (n) => checksView(n, { repo: REPO, run }) }).holds, true);
   const stale = checksView(81, { repo: REPO, run });
@@ -270,7 +321,7 @@ t('a conflicting PR in the mirror ends the checks watch on the conflict',
   process.env.DESK_MACHINE = MACHINE_OFF;
   E.forgetMachineProfile();
   const off = checksView(81, { repo: REPO, run: () => { runs++; return JSON.stringify({ headRefOid: SHA2, statusCheckRollup: [] }); } });
-  t('AC8 mirror reads off: clearance reads live as today', [off.read, off.headRefOid, runs], ['live', SHA2, 1]);
+  t('AC8 mirror reads off: clearance reads live as today', [off.headRefOid, runs], [SHA2, 1]);
   process.env.DESK_MACHINE = MACHINE_ON;
   E.forgetMachineProfile();
 }
