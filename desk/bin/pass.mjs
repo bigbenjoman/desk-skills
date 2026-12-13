@@ -719,7 +719,8 @@ import {
 import {
   decideBaseGate,
   decideBaseRed,
-  redChecks, recordSpell,
+  recordSpell,
+  redChecks,
 } from './pass/base-gate.mjs';
 import {
   repairStall,
@@ -10379,8 +10380,7 @@ let capDropFailed = false;
       at: PASS_AT, dry: DRY,
     }),
     decide: decideBaseRed,
-    // A cap ask that could not be taken off keeps the batch's red record, which the decision lists
-    // before it, so the next pass, still holding it, tries again.
+    // A cap ask that could not be taken off keeps the batch's red record, which the decision lists before it, so the next pass, still holding it, tries again.
     handlers: { ...PHASE_HANDLERS, 'set-batch': (a) => { if (!(capDropFailed && a.fields.includes('base_red=null'))) q('set-batch', ...a.fields); }, notice: (a) => { baseRedNotice = a.line; },
       spell: (a) => { if (capDropFailed) return; const w = recordSpell(STATE, a.line); report.recovered.push(w.ok ? `${a.words}; recorded in ${STATE}/base-red-spells.jsonl` : `${a.words}; its line was not recorded (${w.why})`); },
       // The repair-cap ask a red base put on needs-you goes once the base reads green, and its mark with it, so a later red past the cap asks again.
