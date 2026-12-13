@@ -30,6 +30,7 @@
 //   open-pr {key, branch}          -> the number of the open PR on branch, or '' (gh pr list)
 //   note {line}                    a batch-notes line
 //   finding {key, raw, source?}    a desk defect for the findings log: a DESK_FINDING payload (desk-findings.mjs)
+//   no-progress {key, repeat}      the shadow record of a failure the worker repeated (no-progress.mjs repeatedFailure)
 //   hold {key, limit, was}         the worker is paused at `limit`, its usage_paused `was`
 //   suite-wait {key, worktree}     -> the suite the worktree runs or waits for, or null
 //   progress {key}                 -> {head (the worktree's HEAD), pushed (origin's branch, or null)}, or null unread
@@ -71,6 +72,7 @@ import { codexAttemptOf, interruptedQuestion } from '../codex-attempt.mjs';
 import { LIVE_READ, HOST_ACTION, needsSession, unnamedForcePush, approvalText, namedFirst } from '../batch-state.mjs';
 import { endedNormally, followOnIn, unreadableFollowOn, workerEnd, budgetStop, hostFault, errorSubtype, startFailure } from '../harvest.mjs';
 import { noteLine } from '../decisions.mjs';
+import { repeatedFailure } from '../no-progress.mjs';
 import { usageLimit, resetText, limitName } from '../usage-limit.mjs';
 import { wroteSince, heartbeatOnly, waitOnly, workerWrote } from '../worker-cost.mjs';
 import { progressMs, suiteHoldMs } from './deadlines.mjs';
@@ -156,6 +158,9 @@ export function* decideAdvance(s) {
     }
     if (!log) return;
   }
+  // A session repeating the same failure is recorded, in shadow: it changes nothing the pass does with it.
+  const repeat = repeatedFailure(log.text);
+  if (repeat) yield { type: 'no-progress', key: t.key, repeat };
   const { h } = log;
   const live = registry.read && !!t.session_id && registry.liveSids.has(t.session_id);
   const pidOf = () => registry.sessions.find((a) => a.sessionId === t.session_id)?.pid;
