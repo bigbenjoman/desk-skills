@@ -11,6 +11,7 @@
 //   waitCalls(text)    -> [{ line, session, kind }], each desk-wait, ps, tail or TaskStop call
 //   deskReads(text)    -> [{ session, bytes }], per start, the desk skill file bytes Read before its first edit
 //   shellCommands(cmd) -> [[word, …]], one shell command's simple commands
+//   gitPushArgs(words) -> the words after `push` in a git push, else null
 export const DENIED = /Permission to use \S+.*\bdenied\b/;
 const EXIT = /^Exit code (\d+)/;
 export const textOf = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => x?.text ?? '').join('\n') : '');
@@ -35,6 +36,7 @@ export function toolResults(text) {
 
 // Every tool call's outcome in a stream-json log, in order, once per tool_use id: a permission_denied
 // event, or a tool result. `line` is the 1-based line it is on, `session` the start that line is in,
+// `at` when it came back, as the log writes it, or null, `sub` whether a subagent made the call,
 // `body` the result's text (null for a permission_denied event), `error` whether it errored and
 // `denied` whether it was refused.
 export function outcomes(text) {
@@ -50,7 +52,7 @@ export function outcomes(text) {
       if (id && seen.has(id)) return;
       if (id) seen.add(id);
       const c = calls.get(id);
-      out.push({ line: i + 1, session, tool: tool ?? c?.name ?? null, input: c?.input ?? null, ...o });
+      out.push({ line: i + 1, session, at: d.timestamp ?? null, sub: !!d.parent_tool_use_id, tool: tool ?? c?.name ?? null, input: c?.input ?? null, ...o });
     };
     if (d?.type === 'assistant') {
       for (const c of d.message?.content ?? []) if (c?.type === 'tool_use') calls.set(c.id, { name: c.name, input: c.input });
@@ -168,6 +170,22 @@ export function shellCommands(src, { strict = false } = {}) {
   }
   endCommand();
   return commands;
+}
+
+// A simple command's words (shellCommands) less any leading `VAR=value` and `rtk` wrapper.
+export function commandWords(words) {
+  let i = 0;
+  while (i < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]) || words[i] === 'rtk')) i += 1;
+  return words.slice(i);
+}
+
+// The words after `push` where a simple command (commandWords) is a git push, whatever flags git has
+// before it, else null.
+export function gitPushArgs(words) {
+  if (words[0] !== 'git') return null;
+  let i = 1;
+  while (i < words.length && words[i].startsWith('-')) i += ['-C', '-c'].includes(words[i]) ? 2 : 1;
+  return words[i] === 'push' ? words.slice(i + 1) : null;
 }
 
 // The calls a worker spends waiting on its own suite or the test lock, so a report can count them per

@@ -1,5 +1,6 @@
-// The findings log and the filing step's run log (desk-findings.mjs), with no import but node's, so the
-// modules that record a finding never load desk-findings.mjs and its live deps, which load them.
+// The findings log and the filing step's run log (desk-findings.mjs), importing only modules that
+// import node's alone, so the modules that record a finding never load desk-findings.mjs and its live
+// deps, which load them.
 //
 // <state>/findings.jsonl holds one JSON line per defect: what happened, its evidence (ticket, PR, pass
 // line, file:line) and a suggested fix. <state>/findings-runs.jsonl holds every action and run the
@@ -8,6 +9,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { cutText } from './cut-text.mjs';
+import { jsonEvents } from './jsonl-rows.mjs';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 // A finding's fields, clamped as it is read, so one finding cannot fill a run's prompt.
@@ -16,14 +18,7 @@ const MAX_TEXT = 600, MAX_EVIDENCE = 8, MAX_EVIDENCE_TEXT = 200;
 export const findingsPath = (dir) => join(dir, 'findings.jsonl');
 export const runsPath = (dir) => join(dir, 'findings-runs.jsonl');
 
-const readLines = (path) => {
-  if (!existsSync(path)) return [];
-  const out = [];
-  for (const line of readFileSync(path, 'utf8').split('\n')) {
-    try { const e = JSON.parse(line); if (e && typeof e === 'object') out.push(e); } catch { /* a torn line is not an entry */ }
-  }
-  return out;
-};
+const readLines = (path) => (existsSync(path) ? jsonEvents(readFileSync(path, 'utf8')) : []);
 export const append = (path, entries) => {
   if (!entries.length) return;
   mkdirSync(dirname(path), { recursive: true });
