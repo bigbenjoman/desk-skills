@@ -1,0 +1,165 @@
+The files test_control_plane_report.mjs unpacks: after each === line, one file at that path, with {{T}} as
+the scratch folder. Opus output is $20 a million tokens, so 50,000 of it is $1.00.
+
+# The decider. 2 Nov: its records start on the 3rd. 3 Nov: one call, a request logged twice. 4 Nov: $1.00
+# against $0.80. 5 Nov: two calls, one recorded. 6 Nov: a session row alone, its result file removed.
+=== a/projects/-repo/dec-0.jsonl
+{"type":"user","cwd":"/x/repo","entrypoint":"sdk-cli","timestamp":"2026-11-02T12:00:00.000Z","message":{"role":"user","content":"You are the autopilot decider for acme__widgets. Settle what the rules let you, reading files in the batch state directory ({{T}}/state) with the Read tool."}}
+{"type":"assistant","requestId":"d0","timestamp":"2026-11-02T12:00:05.000Z","message":{"model":"claude-opus-5-5","usage":{"output_tokens":50000}}}
+=== a/projects/-repo/dec-1.jsonl
+{"type":"user","cwd":"/x/repo","entrypoint":"sdk-cli","timestamp":"2026-11-03T12:00:01.000Z","message":{"role":"user","content":"You are the autopilot decider for acme__widgets. Settle what the rules let you, reading files in the batch state directory ({{T}}/state) with the Read tool."}}
+{"type":"assistant","requestId":"d1","timestamp":"2026-11-03T12:00:05.000Z","message":{"model":"claude-opus-5-5","usage":{"output_tokens":7}}}
+{"type":"assistant","requestId":"d1","timestamp":"2026-11-03T12:00:06.000Z","message":{"model":"claude-opus-5-5","usage":{"output_tokens":50000}}}
+{not json
+=== state/decider/2026-11-03T12-00-00-000Z.json
+{"type":"result","subtype":"success","session_id":"dec-1","total_cost_usd":1.0}
+=== b/projects/-repo/dec-2.jsonl
+{"type":"user","cwd":"/x/repo","entrypoint":"sdk-cli","timestamp":"2026-11-04T12:00:01.000Z","message":{"role":"user","content":"You are the autopilot decider for acme__widgets. Settle what the rules let you, reading files in the batch state directory ({{T}}/state) with the Read tool."}}
+{"type":"assistant","requestId":"d2","timestamp":"2026-11-04T12:00:05.000Z","message":{"model":"claude-opus-5-5","usage":{"output_tokens":50000}}}
+=== state/decider/2026-11-04T12-00-00-000Z.json
+{"type":"result","subtype":"success","session_id":"dec-2","total_cost_usd":0.8}
+=== a/projects/-repo/dec-3.jsonl
+{"type":"user","cwd":"/x/repo","entrypoint":"sdk-cli","timestamp":"2026-11-05T12:00:01.000Z","message":{"role":"user","content":"You are the autopilot decider for acme__widgets. Settle what the rules let you, reading files in the batch state directory ({{T}}/state) with the Read tool."}}
+{"type":"assistant","requestId":"d3","timestamp":"2026-11-05T12:00:05.000Z","message":{"model":"claude-opus-5-5","usage":{"output_tokens":50000}}}
+=== a/projects/-repo/dec-4.jsonl
+{"type":"user","cwd":"/x/repo","entrypoint":"sdk-cli","timestamp":"2026-11-05T13:00:01.000Z","message":{"role":"user","content":"You are the autopilot decider for acme__widgets. Settle what the rules let you, reading files in the batch state directory ({{T}}/state) with the Read tool."}}
+{"type":"assistant","requestId":"d4","timestamp":"2026-11-05T13:00:05.000Z","message":{"model":"claude-opus-5-5","usage":{"output_tokens":50000}}}
+=== state/decider/2026-11-05T12-00-00-000Z.json
+{"type":"result","subtype":"success","session_id":"dec-3","total_cost_usd":1.0}
+=== a/projects/-repo/dec-5.jsonl
+{"type":"user","cwd":"/x/repo","entrypoint":"sdk-cli","timestamp":"2026-11-06T12:00:01.000Z","message":{"role":"user","content":"You are the autopilot decider for acme__widgets. Settle what the rules let you, reading files in the batch state directory ({{T}}/state) with the Read tool."}}
+{"type":"assistant","requestId":"d5","timestamp":"2026-11-06T12:00:05.000Z","message":{"model":"claude-opus-5-5","usage":{"output_tokens":50000}}}
+=== state/decider.jsonl
+{"at":"2026-11-03T12:05:00.000Z","kind":"session","id":"2026-11-03T12-00-00-000Z","items":1,"settled":1,"changed":0,"cost":1.0}
+{"at":"2026-11-06T12:05:00.000Z","kind":"session","id":"2026-11-06T12-00-00-000Z","items":1,"settled":1,"changed":0,"cost":1.02}
+{"at":"2026-11-06T12:06:00.000Z","kind":"repeat","ticket":"DS-9","since":null}
+
+# Follow-steps. 3 Nov: $0.40 and its subagent's $0.10. 4 Nov: $0.50 against $1.00.
+=== a/projects/-repo/fol-1.jsonl
+{"type":"user","cwd":"/x/repo","entrypoint":"sdk-cli","timestamp":"2026-11-03T12:00:01.000Z","message":{"role":"user","content":"You are the autopilot follow-step checker for acme__widgets.\n- Read, for desk's state and logs under {{T}}/state, /x/repo"}}
+{"type":"assistant","requestId":"f1","timestamp":"2026-11-03T12:00:05.000Z","message":{"model":"claude-opus-5-5","usage":{"output_tokens":20000}}}
+=== a/projects/-repo/fol-1/subagents/agent-1.jsonl
+{"type":"user","isSidechain":true,"cwd":"/x/repo","entrypoint":"sdk-cli","timestamp":"2026-11-03T12:00:06.000Z","message":{"role":"user","content":"Read the log"}}
+{"type":"assistant","isSidechain":true,"requestId":"f1s","timestamp":"2026-11-03T12:00:07.000Z","message":{"model":"claude-opus-5-5","usage":{"output_tokens":5000}}}
+=== state/follow/DS-1-1793707200000.json
+{"type":"result","subtype":"success","session_id":"fol-1","total_cost_usd":0.5}
+=== a/projects/-repo/fol-2.jsonl
+{"type":"user","cwd":"/x/repo","entrypoint":"sdk-cli","timestamp":"2026-11-04T12:00:01.000Z","message":{"role":"user","content":"You are the autopilot follow-step checker for acme__widgets.\n- Read, for desk's state and logs under {{T}}/state, /x/repo"}}
+{"type":"assistant","requestId":"f2","timestamp":"2026-11-04T12:00:05.000Z","message":{"model":"claude-opus-5-5","usage":{"output_tokens":25000}}}
+=== state/follow/DS-1-1793793600000.json
+{"type":"result","subtype":"success","session_id":"fol-2","total_cost_usd":1.0}
+
+# Investigators. 3 Nov: $0.50, the same recorded. 4 Nov: the issue's record is a later look's. 5 Nov: $0.50
+# against $0.40.
+=== a/projects/-inv/inv-1.jsonl
+{"type":"user","cwd":"{{T}}/state/investigators/issue-1.tree","entrypoint":"sdk-cli","timestamp":"2026-11-03T12:00:01.000Z","message":{"role":"user","content":"You are desk's Sentry investigator for acme__widgets."}}
+{"type":"assistant","requestId":"i1","timestamp":"2026-11-03T12:00:05.000Z","message":{"model":"claude-opus-5-5","usage":{"output_tokens":25000}}}
+=== state/investigators/issue-1.json
+{"type":"result","subtype":"success","session_id":"inv-1","total_cost_usd":0.5}
+=== a/projects/-inv/inv-2.jsonl
+{"type":"user","cwd":"{{T}}/state/investigators/issue-2.tree","entrypoint":"sdk-cli","timestamp":"2026-11-04T12:00:01.000Z","message":{"role":"user","content":"You are desk's Sentry investigator for acme__widgets."}}
+{"type":"assistant","requestId":"i2","timestamp":"2026-11-04T12:00:05.000Z","message":{"model":"claude-opus-5-5","usage":{"output_tokens":25000}}}
+=== state/investigators/issue-2.json
+{"type":"result","subtype":"success","session_id":"inv-later","total_cost_usd":0.5}
+=== a/projects/-inv/inv-3.jsonl
+{"type":"user","cwd":"{{T}}/state/investigators/issue-3.tree","entrypoint":"sdk-cli","timestamp":"2026-11-05T12:00:01.000Z","message":{"role":"user","content":"You are desk's Sentry investigator for acme__widgets."}}
+{"type":"assistant","requestId":"i3","timestamp":"2026-11-05T12:00:05.000Z","message":{"model":"claude-opus-5-5","usage":{"output_tokens":25000}}}
+=== state/investigators/issue-3.json
+{"type":"result","subtype":"success","session_id":"inv-3","total_cost_usd":0.4}
+
+# Triage. 3 Nov: both passes of DS-1. 4 Nov: DS-2 recorded two calls, one with a transcript. 5 Nov: DS-3's
+# log is removed.
+=== a/projects/-repo/tri-1.jsonl
+{"type":"user","cwd":"/x/repo","entrypoint":"sdk-cli","timestamp":"2026-11-03T12:00:01.000Z","message":{"role":"user","content":"Triage ticket DS-1 in acme/widgets.\nWrite ONLY this JSON to {{T}}/state/triage/DS-1.json — no prose, no code fence:"}}
+{"type":"assistant","requestId":"t1","timestamp":"2026-11-03T12:00:05.000Z","message":{"model":"claude-opus-5-5","usage":{"output_tokens":5000}}}
+=== a/projects/-repo/tri-1c.jsonl
+{"type":"user","cwd":"/x/repo","entrypoint":"sdk-cli","timestamp":"2026-11-03T12:10:01.000Z","message":{"role":"user","content":"A first triage pass put ticket DS-1 in lane C.\nWrite ONLY this JSON to {{T}}/state/triage/DS-1.challenge.json — no prose, no code fence:"}}
+{"type":"assistant","requestId":"t1c","timestamp":"2026-11-03T12:10:05.000Z","message":{"model":"claude-opus-5-5","usage":{"output_tokens":5000}}}
+=== state/triage/DS-1.log
+{"type":"system","subtype":"init","session_id":"tri-1"}
+{"type":"assistant","timestamp":"2026-11-03T12:00:05.000Z","session_id":"tri-1"}
+{"type":"system","subtype":"init","session_id":"tri-1c"}
+{"type":"assistant","timestamp":"2026-11-03T12:10:05.000Z","session_id":"tri-1c"}
+=== state/triage/DS-1.calls
+2
+=== a/projects/-repo/tri-2.jsonl
+{"type":"user","cwd":"/x/repo","entrypoint":"sdk-cli","timestamp":"2026-11-04T12:00:01.000Z","message":{"role":"user","content":"Triage ticket DS-2 in acme/widgets.\nWrite ONLY this JSON to {{T}}/state/triage/DS-2.json — no prose, no code fence:"}}
+{"type":"assistant","requestId":"t2","timestamp":"2026-11-04T12:00:05.000Z","message":{"model":"claude-opus-5-5","usage":{"output_tokens":5000}}}
+=== state/triage/DS-2.log
+{"type":"system","subtype":"init","session_id":"tri-2"}
+{"type":"assistant","timestamp":"2026-11-04T12:00:05.000Z","session_id":"tri-2"}
+=== state/triage/DS-2.calls
+2
+=== a/projects/-repo/tri-3.jsonl
+{"type":"user","cwd":"/x/repo","entrypoint":"sdk-cli","timestamp":"2026-11-05T12:00:01.000Z","message":{"role":"user","content":"Triage ticket DS-3 in acme/widgets.\nWrite ONLY this JSON to {{T}}/state/triage/DS-3.json — no prose, no code fence:"}}
+{"type":"assistant","requestId":"t3","timestamp":"2026-11-05T12:00:05.000Z","message":{"model":"claude-opus-5-5","usage":{"output_tokens":5000}}}
+
+# The usage probe. Login a, 3 Nov: its log is that probe's. Login b, 4 Nov: its log is the next day's
+# probe's, which left no transcript.
+=== a/projects/-probe/pro-1.jsonl
+{"type":"user","cwd":"/x/repo","entrypoint":"sdk-cli","timestamp":"2026-11-03T12:00:01.000Z","message":{"role":"user","content":"Reply with: ok"}}
+{"type":"assistant","requestId":"p1","timestamp":"2026-11-03T12:00:05.000Z","message":{"model":"claude-haiku-5-5","usage":{"output_tokens":5}}}
+=== usage/probe.a.log
+{"type":"system","subtype":"init","session_id":"pro-1"}
+{"type":"assistant","timestamp":"2026-11-03T12:00:05.000Z","session_id":"pro-1"}
+=== b/projects/-probe/pro-2.jsonl
+{"type":"user","cwd":"/x/repo","entrypoint":"sdk-cli","timestamp":"2026-11-04T12:00:01.000Z","message":{"role":"user","content":"Reply with: ok"}}
+{"type":"assistant","requestId":"p2","timestamp":"2026-11-04T12:00:05.000Z","message":{"model":"claude-haiku-5-5","usage":{"output_tokens":5}}}
+=== usage/probe.b.log
+{"type":"system","subtype":"init","session_id":"pro-later"}
+{"type":"assistant","timestamp":"2026-11-05T12:00:05.000Z","session_id":"pro-later"}
+
+# Callers with no record of their own, 3 Nov; the dispute judge ran in a ticket's worktree.
+=== a/projects/-repo/epi-1.jsonl
+{"type":"user","cwd":"/x/repo","entrypoint":"sdk-cli","timestamp":"2026-11-03T12:00:01.000Z","message":{"role":"user","content":"You are drafting the feature plan for epic DS-100."}}
+{"type":"assistant","requestId":"e1","timestamp":"2026-11-03T12:00:05.000Z","message":{"model":"claude-opus-5-5","usage":{"output_tokens":50000}}}
+=== a/projects/-wt/jud-1.jsonl
+{"type":"user","cwd":"/x/repo-worktrees/DS-1","entrypoint":"sdk-cli","timestamp":"2026-11-03T12:00:01.000Z","message":{"role":"user","content":"You are judging a disputed code review finding on pull request #7 of acme/widgets."}}
+{"type":"assistant","requestId":"j1","timestamp":"2026-11-03T12:00:05.000Z","message":{"model":"claude-opus-5-5","usage":{"output_tokens":50000}}}
+=== a/projects/-repo/mis-1.jsonl
+{"type":"user","cwd":"/x/repo","entrypoint":"sdk-cli","timestamp":"2026-11-03T12:00:01.000Z","message":{"role":"user","content":"Classify each code review finding below into exactly one kind from this list: logic, tests."}}
+{"type":"assistant","requestId":"m1","timestamp":"2026-11-03T12:00:05.000Z","message":{"model":"claude-opus-5-5","usage":{"output_tokens":50000}}}
+
+# No known caller, 6 Nov: one that made a request, and one that made none.
+=== a/projects/-tmp/oth-1.jsonl
+{"type":"user","cwd":"/x/tools","entrypoint":"sdk-cli","timestamp":"2026-11-06T12:00:01.000Z","message":{"role":"user","content":"\n  Summarise the overnight failures\nand say which repeat"}}
+{"type":"assistant","requestId":"o1","timestamp":"2026-11-06T12:00:05.000Z","message":{"model":"claude-opus-5-5","usage":{"output_tokens":50000}}}
+=== a/projects/-tmp/oth-2.jsonl
+{"type":"user","cwd":"/x/tools","entrypoint":"sdk-cli","timestamp":"2026-11-06T12:30:01.000Z","message":{"role":"user","content":"List the open branches"}}
+
+# 7 Nov: a worker and a person's session alone. 8 Nov: nothing.
+=== a/projects/-wt/wor-1.jsonl
+{"type":"user","cwd":"/x/repo-worktrees/DS-2","entrypoint":"sdk-cli","timestamp":"2026-11-07T12:00:01.000Z","message":{"role":"user","content":"You are desk-ticket"}}
+{"type":"assistant","requestId":"w1","timestamp":"2026-11-07T12:00:05.000Z","message":{"model":"claude-opus-5-5","usage":{"output_tokens":50000}}}
+=== a/projects/-repo/int-1.jsonl
+{"type":"user","cwd":"/x/repo","entrypoint":"cli","timestamp":"2026-11-07T12:00:01.000Z","message":{"role":"user","content":"fix this"}}
+{"type":"assistant","requestId":"n1","timestamp":"2026-11-07T12:00:05.000Z","message":{"model":"claude-opus-5-5","usage":{"output_tokens":50000}}}
+
+# Codex, 3 Nov: the dispute judge in a worktree, priced; a diagnosis with no reading; a review told by its
+# row; a call nothing names. A worker's own call and a person's session are no one's here. 4 Nov: a review
+# row whose session log is gone, and one from a worktree.
+=== codex/sessions/2026/11/03/rollout-2026-11-03T12-00-00-judge.jsonl
+{"type":"session_meta","timestamp":"2026-11-03T12:00:00.000Z","payload":{"cwd":"/x/repo-worktrees/DS-1","originator":"codex_exec","source":"exec"}}
+{"type":"turn_context","timestamp":"2026-11-03T12:00:00.000Z","payload":{"model":"gpt-6-sol"}}
+{"type":"response_item","timestamp":"2026-11-03T12:00:00.000Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>x</environment_context>"}]}}
+{"type":"response_item","timestamp":"2026-11-03T12:00:01.000Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"You are judging a disputed code review finding on pull request #7 of acme/widgets."}]}}
+{"type":"event_msg","timestamp":"2026-11-03T12:01:00.000Z","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":0,"cached_input_tokens":0,"output_tokens":50000}}}}
+=== codex/sessions/2026/11/03/rollout-2026-11-03T12-10-00-diagnose.jsonl
+{"type":"session_meta","timestamp":"2026-11-03T12:10:00.000Z","payload":{"cwd":"/x/repo","originator":"codex_exec"}}
+{"type":"response_item","timestamp":"2026-11-03T12:10:01.000Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Diagnose only: change no file, run nothing that writes, propose no patch. The test fails."}]}}
+=== codex/sessions/2026/11/03/rollout-2026-11-03T12-20-00-review.jsonl
+{"type":"session_meta","timestamp":"2026-11-03T12:20:00.000Z","payload":{"cwd":"/x/repo"}}
+{"type":"response_item","timestamp":"2026-11-03T12:20:01.000Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Review this range"}]}}
+=== codex/sessions/2026/11/03/rollout-2026-11-03T12-30-00-unnamed.jsonl
+{"type":"session_meta","timestamp":"2026-11-03T12:30:00.000Z","payload":{"cwd":"/x/repo"}}
+{"type":"response_item","timestamp":"2026-11-03T12:30:01.000Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Explain this error"}]}}
+=== codex/sessions/2026/11/03/rollout-2026-11-03T12-40-00-worker.jsonl
+{"type":"session_meta","timestamp":"2026-11-03T12:40:00.000Z","payload":{"cwd":"/x/repo-worktrees/DS-2"}}
+{"type":"response_item","timestamp":"2026-11-03T12:40:01.000Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Review this branch"}]}}
+=== codex/sessions/2026/11/03/rollout-2026-11-03T12-50-00-person.jsonl
+{"type":"session_meta","timestamp":"2026-11-03T12:50:00.000Z","payload":{"cwd":"/x/repo","originator":"codex_cli_rs","source":"cli"}}
+{"type":"response_item","timestamp":"2026-11-03T12:50:01.000Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}}
+=== state/codex-review-calls.jsonl
+{"at":"2026-11-03T12:20:03.000Z","role":"review","checkout":"/x/repo"}
+{"at":"2026-11-04T12:20:03.000Z","role":"refuter","checkout":"/x/repo"}
+{"at":"2026-11-04T12:30:03.000Z","role":"review","checkout":"/x/repo-worktrees/DS-2"}
