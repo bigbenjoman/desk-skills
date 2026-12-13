@@ -11,43 +11,81 @@
 //   pr-watch.mjs merged <n>        the PR has merged or closed
 //   options: --repo owner/name (default this repo), --interval <s> (default 60)
 //
+// With the machine profile's github-mirror-reads row on (mirror/reads.mjs), the watch reads the GitHub
+// mirror's copy of the PR and sends no GitHub call: it blocks until the mirror records a change to the
+// repo's PRs (store.mjs waitChange) and decides on the copy then, so it reports within a second or two
+// of the mirror seeing it. A copy too old to decide on asks the mirror for a fresh one and waits for it
+// (client.mjs refresh). In the mirror, a workflow run still in flight is the head's check rollup still
+// pending, which is how GitHub counts a job that `needs` another and has no check yet. While the mirror
+// is down (its last heartbeat over 10 minutes old, none running, or idle) the watch polls GitHub every
+// --interval as it does with the row off, under DESK_GH_MIRROR=degraded so the call log marks those
+// reads, and says `mirror-degraded` on stderr once each time it falls back; it goes back to the mirror
+// once the mirror is up again.
+//
 // A PR that cannot be read at start (no such PR, gh signed out) prints the error once and exits 1.
 // After that a failed read is retried, and only MAX_MISSES in a row end the watch the same way.
 // A read the gh wrapper held for an empty GitHub budget (exit BUDGET_EXIT) is unread, never a failure:
 // it neither ends the watch at start nor counts as a miss, and the watch reads again next interval.
 // `checks` and `head` also end on a PR that merges or closes, since what they wait on cannot follow.
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { normaliseRollup, latestPerCheck, evaluateGate, readRuns, gh } from './gate.mjs';
 import { BUDGET_EXIT } from './gh-budget.mjs';
+import * as S from './mirror/store.mjs';
+import { DEGRADED_ENV, prRead, readMode } from './mirror/reads.mjs';
+import { refresh } from './mirror/client.mjs';
 
 const MAX_MISSES = 5;
+// The longest the watch blocks on the mirror before reading its copy again, change or not.
+export const MIRROR_WAIT_MS = 60 * 1000;
 const USAGE = 'usage: pr-watch.mjs checks <n> | head <n> <sha> | merged <n> [--repo owner/name] [--interval s]';
+// The check rollup states GitHub gives while a check, or a workflow run's job yet to report, is still to come.
+const ROLLUP_PENDING = new Set(['PENDING', 'EXPECTED']);
 
 const ghError = (e) => (String(e?.stderr ?? '').trim() || String(e?.message ?? e)).split('\n')[0];
 
-const readPr = (n, repo) => JSON.parse(gh(['pr', 'view', n, '--repo', repo, '--json', 'number,state,headRefOid,mergedAt,statusCheckRollup,mergeable,mergeStateStatus,baseRefName']));
+const PR_FIELDS = 'number,state,headRefOid,mergedAt,statusCheckRollup,mergeable,mergeStateStatus,baseRefName';
+const readPr = (n, repo) => JSON.parse(gh(['pr', 'view', n, '--repo', repo, '--json', PR_FIELDS]));
 
 const short = (sha) => String(sha ?? '').slice(0, 7);
 const ended = (pr) => pr.state === 'MERGED' ? `PR #${pr.number} merged${pr.mergedAt ? ` at ${pr.mergedAt}` : ''}`
   : pr.state === 'CLOSED' ? `PR #${pr.number} closed without merging` : null;
+const conflicting = (pr) => pr.state === 'OPEN' && (pr.mergeable === 'CONFLICTING' || pr.mergeStateStatus === 'DIRTY')
+  ? `PR #${pr.number} conflicts with ${pr.baseRefName || 'its base'} at ${short(pr.headRefOid)}: no checks run until the branch is updated` : null;
+function verdict(pr, checks, failed) {
+  const at = `PR #${pr.number} checks done on ${short(pr.headRefOid)}`;
+  return failed.length
+    ? `${at}: ${failed.length} of ${checks.length} failed: ${failed.map((c) => `${c.name} (${c.conclusion})`).join(', ')}`
+    : `${at}: none failed (${checks.length} checks)`;
+}
 
 // The line to print when the wait is over, or null to keep waiting. A job that `needs` another has
 // no check until that one finishes, so a workflow run still in flight is checks still to come. The runs
 // are read after the PR, so a check a run reported between the two reads is missing from that PR: once
 // the runs are all done, the verdict comes from the PR read again (`confirm`), after them.
 function checksDone(pr, repo, confirm = true) {
-  if (pr.state === 'OPEN' && (pr.mergeable === 'CONFLICTING' || pr.mergeStateStatus === 'DIRTY')) {
-    return `PR #${pr.number} conflicts with ${pr.baseRefName || 'its base'} at ${short(pr.headRefOid)}: no checks run until the branch is updated`;
-  }
+  const conflict = conflicting(pr);
+  if (conflict) return conflict;
   const all = normaliseRollup(pr.statusCheckRollup);
   const checks = latestPerCheck(all);
   if (!checks.length || checks.some((c) => c.status !== 'completed')) return ended(pr);
   const { pending, failing: failed } = evaluateGate(all, { runs: readRuns(repo, pr.headRefOid) });
   if (pending.length) return ended(pr);
   if (confirm) return checksDone(readPr(String(pr.number), repo), repo, false);
-  const at = `PR #${pr.number} checks done on ${short(pr.headRefOid)}`;
-  return failed.length
-    ? `${at}: ${failed.length} of ${checks.length} failed: ${failed.map((c) => `${c.name} (${c.conclusion})`).join(', ')}`
-    : `${at}: none failed (${checks.length} checks)`;
+  return verdict(pr, checks, failed);
+}
+
+// checksDone on the mirror's copy (`view` as gh gives it, `value` as the store keeps it), with no
+// GitHub read: a run still in flight is the head's rollup state still pending, and the copy is one read,
+// so there is no second read to confirm against.
+export function mirrorChecksDone(view, value) {
+  const conflict = conflicting(view);
+  if (conflict) return conflict;
+  const all = normaliseRollup(view.statusCheckRollup);
+  const checks = latestPerCheck(all);
+  if (!checks.length || checks.some((c) => c.status !== 'completed') || ROLLUP_PENDING.has(value?.checks?.state)) return ended(view);
+  const { pending, failing: failed } = evaluateGate(all, { runs: [] });
+  return pending.length ? ended(view) : verdict(view, checks, failed);
 }
 
 function headMoved(pr, sha) {
@@ -56,7 +94,23 @@ function headMoved(pr, sha) {
   return end && `${end}, head still ${short(pr.headRefOid)}`;
 }
 
-async function main(argv) {
+// One read of the mirror's copy, and what the watch does next: print `line`; wait for the repo's
+// sequence number to pass `seq`, or for the fresh copy prRead asked for; end on `gone` (GitHub has no
+// such PR); or read GitHub, `live` being the mode prRead read it in.
+// -> { line } | { wait: 'change', seq } | { wait: 'refresh' } | { gone } | { live: mode, why }.
+export function mirrorStep(repo, n, cmd, done, { root = S.mirrorRoot(), now = Date.now() } = {}) {
+  const slug = S.slugOf(repo);
+  // Read before the copy, so a change stored between the two is still a change to wait past.
+  const seq = S.readSeq(slug, root);
+  const m = prRead(repo, Number(n), { root, now, checks: cmd === 'checks' });
+  if (m.source === 'live') return { live: m.mode, why: m.why };
+  if (m.source === 'gone') return { gone: m.why };
+  if (m.source === 'unread') return { wait: 'refresh' };
+  const line = cmd === 'checks' ? mirrorChecksDone(m.view, m.value) : done(m.view);
+  return line ? { line } : { wait: 'change', seq };
+}
+
+export async function main(argv, { root = S.mirrorRoot(), log = (l) => console.error(l) } = {}) {
   const opt = (name) => { const i = argv.indexOf(name); if (i < 0) return null; const v = argv[i + 1]; argv.splice(i, 2); return v ?? ''; };
   const repoArg = opt('--repo');
   const iv = opt('--interval');
@@ -68,8 +122,33 @@ async function main(argv) {
   }
   const repo = repoArg || (await import('./desk-env.mjs')).ghRepo();
   const done = cmd === 'checks' ? (pr) => checksDone(pr, repo) : cmd === 'head' ? (pr) => headMoved(pr, sha) : ended;
-  let misses = 0;
+  const slug = S.slugOf(repo);
+  const ownMirrorEnv = process.env.DESK_GH_MIRROR;
+  let misses = 0, degraded = false;
   for (let first = true; ; ) {
+    let md = readMode({ root });
+    if (md.mode === 'on') {
+      const s = mirrorStep(repo, n, cmd, done, { root });
+      if (s.line) { console.log(s.line); return 0; }
+      if (s.gone) { console.log(`pr-watch: PR #${n} in ${repo}: ${s.gone}`); return 1; }
+      if (!s.live) {
+        degraded = false;
+        first = false;
+        if (s.wait === 'refresh') await refresh(slug, Number(n), { root, timeoutMs: MIRROR_WAIT_MS, why: 'pr-watch' });
+        else await S.waitChange(slug, s.seq, { root, timeoutMs: MIRROR_WAIT_MS });
+        continue;
+      }
+      // A copy holding only the first of the PR's checks: the mirror is degraded for this PR.
+      md = { mode: s.live, why: s.why };
+    }
+    if (md.mode === 'degraded') {
+      if (!degraded) log(`pr-watch: mirror-degraded: ${md.why}; polling GitHub every ${intervalMs / 1000}s`);
+      degraded = true;
+      Object.assign(process.env, DEGRADED_ENV);
+    } else {
+      degraded = false;
+      if (ownMirrorEnv === undefined) delete process.env.DESK_GH_MIRROR; else process.env.DESK_GH_MIRROR = ownMirrorEnv;
+    }
     try {
       const line = done(readPr(n, repo));
       misses = 0;
@@ -86,4 +165,7 @@ async function main(argv) {
   }
 }
 
-main(process.argv.slice(2)).then((code) => process.exit(code), (e) => { console.log(`pr-watch: ${e.message}`); process.exit(1); });
+const isMain = (() => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+})();
+if (isMain) main(process.argv.slice(2)).then((code) => process.exit(code), (e) => { console.log(`pr-watch: ${e.message}`); process.exit(1); });

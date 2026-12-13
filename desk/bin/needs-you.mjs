@@ -13,7 +13,10 @@
 //       --no-settle skips that settling, so it writes nothing; --json prints the list as data
 //       (listItems): each item's question, actions, `cause` and how many held tickets wait behind it,
 //       and its `contract` (needs-you-contract.mjs contractOf). Items of one batch sharing a cause are
-//       listed as one line naming each (`dependants`, in the JSON on the first; the rest name it as `root`)
+//       listed as one line naming each (`dependants`, in the JSON on the first; the rest name it as `root`).
+//       With the machine profile's github-mirror-reads row on, PR state, run status and the open promotion
+//       and others' PRs come from the GitHub mirror (needs-you-mirror.mjs), and a last line says what each
+//       fact read is as of (`github_facts` in the JSON); --live reads them all from GitHub instead
 //   needs-you.mjs record <repo> <TICKET> <action> ["<text>"] [--by decider]
 //       --by decider: the supervisor's decider recording, on a PR's review gaps, the review's own
 //       recommendation it took for the person under config §3 autopilot-judgement (decider.mjs
@@ -499,6 +502,7 @@ import {
   contractOf,
   missingText,
 } from './needs-you-contract.mjs';
+import * as NM from './needs-you-mirror.mjs';
 import {
   finite,
   ghRepoOf,
@@ -761,11 +765,9 @@ const quiet = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] };
 export const READS = {
   // The line saying what raising `key` to `to` holds in batch `r`'s repo, or null where it is no raise.
   raiseHolds: (r, key, to) => raiseLine(r.slug, key, to),
-  // The PR as GitHub has it now, which the queue's record may be a pass behind: { v, err }.
-  pr: (r, pr, more = '') => {
-    try { return { v: JSON.parse(execFileSync('gh', ['pr', 'view', String(pr), '--repo', ghRepoOf(r), '--json', `state,mergedAt,isDraft,headRefOid${more}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })), err: '' }; }
-    catch (e) { return { v: null, err: one(e.stderr || e.message) }; }
-  },
+  // The PR as GitHub has it now, which the queue's record may be a pass behind, or as the GitHub mirror
+  // last read it with mirror reads on (needs-you-mirror.mjs): { v, err }.
+  pr: (r, pr, more = '') => NM.prView(ghRepoOf(r), pr, `state,mergedAt,isDraft,headRefOid${more}`),
   // The PR's open review threads as GitHub has them now, each { id, text } as the pass names a thread
   // (review-threads.mjs readThreads): { threads, err }, threads null where it could not be read.
   threads: (r, pr) => {
@@ -840,9 +842,10 @@ export const READS = {
     catch { return []; }
   },
   // The repo's open PRs, on every base, with what GitHub says of each one's review and merge state:
-  // at most OTHERS_PRS_MAX, none when unread.
+  // at most OTHERS_PRS_MAX, none when unread; the GitHub mirror's open set with mirror reads on.
   othersPrs: (r) => {
-    try { return JSON.parse(execFileSync('gh', ['pr', 'list', '--repo', ghRepoOf(r), '--state', 'open', '--limit', String(OTHERS_PRS_MAX), '--json', 'number,title,author,baseRefName,createdAt,reviewDecision,mergeStateStatus'], { ...quiet, timeout: 60000, maxBuffer: 64 << 20 })); }
+    const fields = 'number,title,author,baseRefName,createdAt,reviewDecision,mergeStateStatus';
+    try { return NM.openPrs(ghRepoOf(r), fields, () => JSON.parse(execFileSync('gh', ['pr', 'list', '--repo', ghRepoOf(r), '--state', 'open', '--limit', String(OTHERS_PRS_MAX), '--json', fields], { ...quiet, timeout: 60000, maxBuffer: 64 << 20 })), { limit: OTHERS_PRS_MAX }); }
     catch { return []; }
   },
 };
@@ -1032,7 +1035,7 @@ const shotsItem = (r, t) => {
 // cell call (undraft.mjs cellPlan), read with what the pass reads.
 function cellWords(r, t, pr, v, repo) {
   const row = repoConfigValue(r.slug, 'evidence-workflow');
-  const view = (id) => { try { return JSON.parse(execFileSync('gh', ['run', 'view', String(id), '--repo', repo, '--json', 'status,conclusion'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })); } catch { return null; } };
+  const view = (id) => NM.runView(repo, pr, id, () => { try { return JSON.parse(execFileSync('gh', ['run', 'view', String(id), '--repo', repo, '--json', 'status,conclusion'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })); } catch { return null; } });
   const plan = cellPlan(t, { number: pr, head: v.headRefOid ?? null, body: v.body }, {
     // A PR with a preview database never takes an evidence run (pass/undraft.mjs, preview-db.mjs evidenceHold).
     evidence: row && !evidenceHold(r.stateDir, pr) ? parseEvidenceRow([row]) : null,
@@ -2374,7 +2377,10 @@ function promoteBase(i, say) {
   const u = i.unpromoted, def = defaultOf(i.r), repo = ghRepoOf(i.r);
   const gh = (args) => execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   let open;
-  try { open = JSON.parse(gh(['pr', 'list', '--repo', repo, '--state', 'open', '--head', u.branch, '--base', def, '--json', 'number,isDraft,mergeable,mergeStateStatus,statusCheckRollup']) || '[]'); }
+  const fields = 'number,isDraft,mergeable,mergeStateStatus,statusCheckRollup';
+  // From the GitHub mirror's open set with mirror reads on: a promotion PR opened since it last read the
+  // set is refused by gh pr create below, as GitHub allows one open PR per head and base.
+  try { open = NM.openPrs(repo, fields, () => JSON.parse(gh(['pr', 'list', '--repo', repo, '--state', 'open', '--head', u.branch, '--base', def, '--json', fields]) || '[]'), { head: u.branch, base: def }); }
   catch (e) { return say(false, `could not read ${u.branch}'s promotion PR from GitHub (${one(e.stderr || e.message)}), so nothing was opened.`); }
   let n = Array.isArray(open) ? open[0]?.number : null, { state, failing } = promotionStatus(open?.[0]), how, labelNote = '';
   if (n == null) {
@@ -3785,6 +3791,7 @@ function itemJson(i, now) {
 // the items that need the person; `for_session` the follow items a session can do (forSession), which
 // `items` lists too, each with its `who`; `fyi` those listed for information only (forInfo), each `fyi`.
 export function listItems({ word = null, settle = false, now = Date.now(), repos = null, reads = READS } = {}) {
+  NM.forgetFacts();
   const settled = settle ? refresh({ word, now, ...(repos ? { repos } : {}), reads }) : [];
   const c = collect({ word, now, repos: settle || !repos ? loadRepos(now, word) : repos, reads });
   const batches = [...new Set(c.scope.filter((x) => !x.error && x.q))];
@@ -3802,7 +3809,8 @@ export function listItems({ word = null, settle = false, now = Date.now(), repos
     moving: c.moving.map(({ r, key, pr, text }) => ({ batch: r.word, key, pr, text })),
     waiting: c.waiting.map((i) => ({ batch: i.r.word, key: i.t.key, pr: i.pr, waiting_on: i.waitingOn, question: i.need })),
     held: c.held.map(({ r, key, text }) => ({ batch: r.word, key, text })),
-    usage: (c.usage ?? []).map(({ r, text }) => ({ batch: r.word, key: USAGE_ITEM, text })) };
+    usage: (c.usage ?? []).map(({ r, text }) => ({ batch: r.word, key: USAGE_ITEM, text })),
+    github_facts: NM.facts() };
 }
 
 // A queue.mjs command run from the named repo's checkout, so the permissions and GitHub repo it reads
@@ -4657,11 +4665,15 @@ export function run(argv, { reads } = {}) {
   const end = (code, err = '') => ({ code, out: lines.map((l) => `${l}\n`).join(''), err });
   const at = reads === undefined ? {} : { reads };
   try {
+    // --live: the person asking for live facts, so every PR and run is read from GitHub, not the mirror.
+    NM.setLive(rest.includes('--live'));
+    if (rest.includes('--live')) rest.splice(rest.indexOf('--live'), 1);
     const words = rest.filter((a) => !['--json', '--no-settle'].includes(a));
     if (cmd === 'list' && words.length <= 1 && !words.some((a) => a.startsWith('--'))) {
       const word = words[0] ?? null, settle = !rest.includes('--no-settle');
+      NM.forgetFacts();
       if (rest.includes('--json')) lines.push(JSON.stringify(listItems({ word, settle, ...at }), null, 2));
-      else lines.push([...(settle ? refresh({ word, ...at }) : []), listText(collect({ word, ...at }))].join('\n'));
+      else lines.push([...(settle ? refresh({ word, ...at }) : []), listText(collect({ word, ...at })), NM.factsLine()].filter(Boolean).join('\n'));
     }
     else if (cmd === 'left' && rest.length <= 1) lines.push(leftText({ word: rest[0] ?? null }));
     else if (cmd === 'queued' && rest.length <= 1) { const q = queuedText({ word: rest[0] ?? null }); if (q) lines.push(q); }
@@ -4695,7 +4707,7 @@ export function run(argv, { reads } = {}) {
       const res = claim({ word, item, ...(rest.at(-2) === '--for' ? { person: who } : { session: who }) });
       lines.push(res.line);
       if (!res.ok) return end(EXIT.SHOW_PERSON);
-    } else return end(EXIT.SHOW_PERSON, `usage: needs-you.mjs list [--json] [--no-settle] [<repo>] | record <repo> <TICKET> <action> ["<text>"] [--by decider] | move <repo> <TICKET> <batch> | left [<repo>] | queued [<repo>] | ${ASK_USAGE.replace('needs-you.mjs ', '')} | ask-status <repo> <id> | claim [<repo>] <item> --by <session> | --for <person>\n`);
+    } else return end(EXIT.SHOW_PERSON, `usage: needs-you.mjs list [--json] [--no-settle] [--live] [<repo>] | record <repo> <TICKET> <action> ["<text>"] [--by decider] | move <repo> <TICKET> <batch> | left [<repo>] | queued [<repo>] | ${ASK_USAGE.replace('needs-you.mjs ', '')} | ask-status <repo> <id> | claim [<repo>] <item> --by <session> | --for <person>\n`);
   } catch (e) { return end(EXIT.SHOW_PERSON, `${e.message}\n`); }
   return end(0);
 }

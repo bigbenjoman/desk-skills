@@ -21,7 +21,9 @@ node ~/.claude/desk/bin/needs-you.mjs list
 node ~/.claude/desk/bin/needs-you.mjs list <repo>
 ```
 
-Use the second for a named repo. `list` first settles what finished outside desk (a
+Use the second for a named repo. With mirror reads on, PR and run facts come from the GitHub mirror
+and the last line, `GitHub facts …`, says what time each is as of: show it. When the person asks for
+live facts, add `--live` to `list`, which reads them from GitHub instead. `list` first settles what finished outside desk (a
 merged PR, a pushed worktree), a line each: show them. Show `Nothing needs you…`, `Lifts by
 itself: …` notes and the items under `For your information:` as printed, unasked; if
 nothing else follows, stop.
