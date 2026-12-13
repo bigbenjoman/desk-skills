@@ -121,7 +121,9 @@ t('DS-1550 AC7 a repo whose workers run in the cloud is ineligible: its review n
 const wm = lever('worker-model');
 t('DS-1036 AC1 worker-model is a quality-risk lever with values and a baseline, on trial', `${wm.layer} ${wm.model} ${wm.values.join(',')} ${wm.baseline} ${wm.trialled}`, 'quality-risk worker config,sonnet,opencode-go/kimi-k3.1-pro config true');
 t('DS-1036 AC1 a quality-risk lever with values loads', loadError({ ...ENTRIES, codex: { ...ENTRIES.codex, values: ['a', 'b'], baseline: 'a' } }), 'loaded');
-t('DS-1036 weighed on dollars per ticket, its code pass.mjs startModel', `${wm.mechanism.metric} ${wm.mechanism.minimum} | ${JSON.stringify(wm.code)}`, 'dollars per ticket null | [{"path":"desk/bin/pass.mjs","part":"startModel"}]');
+t('DS-1635 AC3 weighed on worker-stage dollars per merged ticket down 15%, its code pass.mjs startModel', `${wm.mechanism.metric} ${wm.mechanism.minimum} | ${JSON.stringify(wm.code)}`, 'worker-stage dollars per merged ticket 0.15 | [{"path":"desk/bin/pass.mjs","part":"startModel"}]');
+t('DS-1635 AC1 the starts it governs are the build, a rebuild at Stage 3 or 4, a resume and a fix try', wm.mechanism.starts.join(' '), '0 3 4 resume task');
+t('DS-1635 AC6 only XS and S tickets draw it', wm.bands.join(','), 'XS,S');
 t('DS-1036 trips: post-merge revert and a blind-audit P0', wm.trips.map((x) => x.id).join(' '), 'post-merge-revert audit-p0');
 t('DS-1036 needs local workers', `${preconditions('worker-model', { 'worker-location': 'local', 'worker-model': 'default' }).eligible} ${preconditions('worker-model', { 'worker-location': 'cloud', 'worker-model': 'default' }).eligible}`, 'true false');
 t('DS-1036 a repo whose standard= is already its model is ineligible', `${preconditions('worker-model', { 'worker-location': 'local', 'worker-model': 'sonnet' }).eligible} ${preconditions('worker-model', { 'worker-location': 'local', 'worker-model': 'opus' }).eligible}`, 'false true');
@@ -278,7 +280,8 @@ t('DS-1454 AC6 one half itself loads', loadError(withEntry('codex', { share: 0.5
 t('DS-1454 a share of nothing is refused', loadError(withEntry('codex', { share: 0 })), 'lever-registry: lever "codex" has share "0"; want a share above 0 and at most 0.5');
 t('DS-1454 a band desk does not size is refused, naming the lever', loadError(withEntry('codex', { bands: ['XXL'] })), 'lever-registry: lever "codex" has "bands" that are not distinct bands from XS, S, M, L, XL, unsized');
 t('DS-1454 a low-risk lever takes no band scope or share', loadError(withEntry('memory', { share: 0.25 })), 'lever-registry: lever "memory" is low-risk and declares a band scope or share; only a quality-risk or factorial lever takes one');
-t('DS-1454 no shipped lever declares a band scope, a share or the factorial layer', Object.values(REGISTRY).some((l) => l.bands || l.share != null || l.layer === 'factorial'), false);
+t('DS-1454 no shipped lever but worker-model (DS-1635) declares a band scope, a share or the factorial layer', Object.entries(REGISTRY).filter(([, l]) => l.bands || l.share != null || l.layer === 'factorial').map(([n]) => n).join(' '), 'worker-model');
+t('DS-1635 worker-model declares a band scope but no share and is not factorial', `${REGISTRY['worker-model'].share ?? 'none'} ${REGISTRY['worker-model'].layer}`, 'none quality-risk');
 
 if (fails) { console.log(`${fails} FAILED`); process.exit(1); }
 console.log('all checks passed');
