@@ -365,11 +365,13 @@ export function sampleLoad({ platform = process.platform, proc = '/proc', run = 
 // worktree, the seconds it has waited, how many other runs wait for the same lock, and the load
 // and memory (sampleLoad) at that moment. Where given, its caller's class (lock-priority.mjs
 // callerClass: repair or standing) and the modes in force as it waited, the lock-priority-repair
-// lever's (`priority`) and the slot kind's (`broker`), which gate-report.mjs reads.
-export const waitFields = ({ cls, worktree, waited, queue, sample, caller = null, priority = null, broker = null }) => ({
+// lever's (`priority`), the slot kind's (`broker`) and the lock-order row's (`order`), and the lane it
+// waited in (`lane`: express, the light lock's express lane, else shared), which gate-report.mjs reads.
+export const waitFields = ({ cls, worktree, waited, queue, sample, caller = null, priority = null, broker = null, order = null, lane = null }) => ({
   class: cls, worktree, wait_s: waited, queue,
   load_1m: sample?.load_1m ?? null, mem_free_pct: sample?.mem_free_pct ?? null, compressed_gb: sample?.compressed_gb ?? null,
   ...(caller ? { caller } : {}), ...(priority ? { priority_mode: priority } : {}), ...(broker ? { slot_mode: broker } : {}),
+  ...(order ? { order_mode: order } : {}), ...(lane ? { lane } : {}),
 });
 
 // Appends one line to the log without the store lock: a lock run's queued, grant or gave-up line

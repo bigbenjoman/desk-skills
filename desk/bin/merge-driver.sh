@@ -187,7 +187,9 @@
 #                                            error or limit, or base-red.mjs failing) takes no merge,
 #                                            logged as "base unreadable on <base>", until a later loop
 #                                            reads it. One whose reads all answered with no completed
-#                                            run merges as before, logging that its state is unknown.
+#                                            run merges as before, logging that its state is unknown,
+#                                            unless it was red: then the red read stands, and so does
+#                                            the hold, until a completed run reads green.
 #                                            A §4 Required check with no run at all on those commits
 #                                            (one that runs only on PRs, such as a review gate) is
 #                                            left out, so the base reads by the checks that run there.
@@ -300,6 +302,13 @@
 #                                the pause with ready PRs waiting: the first (default 120), doubled on
 #                                each loop in a row in which no ready PR's state changed, up to the most
 #                                (default 600), ending early as the idle pause does
+#                                With the machine profile's github-mirror-reads row on and the mirror's
+#                                heartbeat under 10 minutes old, the idle pause has no timer: it waits until
+#                                the GitHub mirror records a change to the repo's PRs (or a wake), unless
+#                                the base reads red or has no CI, and the busy pause ends on such a change
+#                                too; each write (merge, branch update, rerun, auto-merge off) is told to
+#                                the mirror, and every one but the merge, which gh-confirm.mjs merge reads
+#                                live already, first has its own live read
 #   MERGE_DRIVER_VERDICT_SECS=<n>  how long a PR's gate verdict may be reused while its head, checks and
 #                                merge state are unchanged (default 1800; 0 reads it afresh every loop)
 #   MERGE_DRIVER_SEEN=<file>     set by --all-batches: each PR a loop read, with its state, is added there
@@ -562,8 +571,10 @@ GATE="$DESK_RUN_BIN/gate.mjs"
 THREADS="$DESK_RUN_BIN/review-threads.mjs"
 DEPENDABOT="$DESK_RUN_BIN/dependabot.mjs"
 node "$THREADS" query >/dev/null || { log "FAIL: review-threads.mjs could not be read"; exit 1; }
-# Each loop's PR reads go through the GitHub mirror with mirror reads on (merge-driver-lib.sh mirror_mode).
+# Each loop's PR reads go through the GitHub mirror with mirror reads on (merge-driver-lib.sh mirror_look).
 MIRROR_READS="$DESK_RUN_BIN/mirror/reads.mjs"; MIRROR_MODE=off
+# shellcheck disable=SC2034  # read by the mirror waits in merge-driver-lib.sh
+MIRROR_CLI="$DESK_RUN_BIN/mirror/mirror.mjs"
 REPO="$DESK_GH_REPO"
 # This driver's name in the merge log (merge-log.mjs): its state directory under ~/.desk-autopilot, the
 # repo's slug or a named batch's, as one driver runs per state directory (its lock, below).
@@ -579,6 +590,9 @@ SD="$DESK_STATE/merge-driver"
 # red base never blames a merge into a base no live batch owns.
 RED_STATE="$DESK_STATE"
 if [ -n "$BASE_ONLY" ]; then BASE_BRANCH="$BASE_ONLY"; SD="$SD/bases/$(printf '%s' "$BASE_ONLY" | tr '/' '~')"; RED_STATE="$SD"; MERGER="$MERGER base=$BASE_ONLY"; fi
+# While that record says the base is red, an idle pause keeps its timer (merge-driver-lib.sh base_held).
+# shellcheck disable=SC2034  # read by the idle pause in merge-driver-lib.sh
+BASE_DIRS=("$RED_STATE")
 mkdir -p "$SD"
 # The repo's shadow trial of cloud verdicts (shadow-review.mjs): each PR in it is held from the moment its
 # local review is queued until it is logged, and one with a missed P0/P1 until a later head's is clean.
@@ -1035,10 +1049,22 @@ tap_covered(){ # tap_covered <n> <sha> <target> <label>
 # Turn off a PR's armed auto-merge (disarm <n> <its gate JSON>), and say so in the merge log, which
 # releases the hold an `armed` record keeps on it (merge-log.mjs): otherwise nothing would merge it.
 # 1 when GitHub refused to turn it off, so it is still armed: logged here for every caller, and each
-# loop that holds the PR tries again.
+# loop that holds the PR tries again. A gate JSON read from the GitHub mirror's copy is confirmed by one
+# live read first (write_confirm), unless it says its read was live (`read` live, or `live` true, as an
+# epic or promotion PR's own read is): one GitHub shows with no auto-merge armed is left alone, with
+# DISARM_SKIPPED set, and one that read cannot reach waits, as a refusal does. Each turn-off made is told
+# to the mirror (mirror_note).
+DISARM_SKIPPED=""
 disarm(){
+  DISARM_SKIPPED=""
   [ "$(printf '%s' "$2" | jq -r .autoMerge)" = true ] || return 0
+  if [ "$(printf '%s' "$2" | jq -r 'if .live == true or .read == "live" then "live" else "" end' 2>/dev/null)" != live ]; then
+    local crc=0; write_confirm "$1" disarm "" || crc=$?
+    if [ "$crc" -eq 1 ]; then DISARM_SKIPPED=1; return 0; fi
+    [ "$crc" -eq 0 ] || return 1
+  fi
   gh pr merge "$1" --repo "$REPO" --disable-auto >/dev/null 2>&1 || { log "#$1 auto-merge is still armed: GitHub refused to turn it off — trying again next loop"; return 1; }
+  mirror_note "$1"
   local s; s=$(printf '%s' "$2" | jq -r '.sha // empty')
   [ -n "$s" ] && node "$DESK_RUN_BIN/merge-log.mjs" record "$1" "$s" --by "$MERGER" --event disarmed --repo "$REPO" >/dev/null 2>&1
   return 0
@@ -1131,10 +1157,14 @@ update_branch(){
     if [ "$NEXT_PR" = "$1" ] && cap_lift "$1"; then lift=1
     else log "#$1 $2, but $CAP_WHY — not updated again until tomorrow"; return 3; fi
   fi
+  # Decided on the mirror's copy, the update waits for a later loop unless one live read still shows the
+  # PR open at <sha> (write_confirm, which logs why not); none counts toward the cap.
+  write_confirm "$1" update "${3:-}" || return 2
   preview_unit "$1" "$2" "updating the branch" || return 2
   printf '%s %s\n' "$UPDATE_DAY" "$(( ${UPDATE_COUNT:-0} + 1 ))" > "$SD/update-count-$1"
   [ -z "$lift" ] || lift_used "$1" "$2"
   UPDATE_OUT=$(gh pr update-branch "$1" --repo "$REPO" 2>&1) || return 1
+  mirror_note "$1"
 }
 
 # queue_holds <key> -> QSTEPS and QFIRSTS set to its ticket's merge_after and merge_order (comma-separated,
@@ -1288,11 +1318,13 @@ stale_approval(){
     fi
     [ "$RERUN_PERM" = yes ] || { log "#$1 \"$name\" ran before $who at ${2:0:9}, but §3 ci-rerun is $RERUN_PERM, so it is not rerun"; continue; }
     log "#$1 \"$name\" failed in a run started $started, before $who at ${2:0:9} ($when): rerunning it once at this head"
+    write_confirm "$1" rerun "$2" "$name" || continue
     printf '%s\n' "$name" >> "$f"
     ok=""
     if [ -n "$jid" ]; then gh run rerun --job "$jid" --repo "$REPO" >/dev/null 2>&1 && ok=1
     elif [ -n "$rid" ]; then gh run rerun "$rid" --repo "$REPO" --failed >/dev/null 2>&1 && ok=1; fi
     if [ -n "$ok" ]; then
+      mirror_note "$1"
       STALE="$STALE$name"$'\n'
       node "$DESK_RUN_BIN/standing.mjs" taken ci-rerun "reran \"$name\" on #$1 at ${2:0:9}" --pr "$1" >/dev/null 2>&1 || true
     else log "#$1 rerun of \"$name\" refused"; fi
@@ -1625,7 +1657,8 @@ EOF_EPIC
     armed="$view"
     if [ "$MIRROR_MODE" = on ]; then
       armed=$(gh pr view "$n" --repo "$REPO" --json state,headRefOid,autoMergeRequest 2>/dev/null </dev/null) || armed=""
-      armed="${armed:-$view}"
+      # The mirror's copy, marked so, is no live read: disarm reads the PR live before acting on it.
+      [ -n "$armed" ] || armed=$(printf '%s' "$view" | jq -c '. + { mirrored: true }' 2>/dev/null)
     fi
     [ -z "$armed" ] || epic_armed "$n" "$why" "$armed"
   fi
@@ -1663,7 +1696,8 @@ EOF_EPIC
 # refused the disarm. Its own read is live whatever MIRROR_MODE says: it decides a write (the disarm),
 # and an auto-merge armed since the mirror's copy would stand until the next read, a whole
 # PROMOTION_OWNER_SECS later, and could land the half-finished epic. The read epic_pr passes in, for
-# an epic held for its children's carried holds, is made every loop, live for the same reason. It runs
+# an epic held for its children's carried holds, is made every loop, live for the same reason; where that
+# read failed, the mirror's copy it passes instead is marked `mirrored`, and disarm reads live first. It runs
 # inside epic_pr's $( ), so it logs to stderr.
 epic_armed(){ # epic_armed <n> <why> [<the PR as gh pr view read it>]
   local stamp="$SD/epic-armed-$1-at" now v="${3:-}" g
@@ -1673,7 +1707,7 @@ epic_armed(){ # epic_armed <n> <why> [<the PR as gh pr view read it>]
     echo "$now" > "$stamp"
     v=$(gh pr view "$1" --repo "$REPO" --json state,headRefOid,autoMergeRequest 2>/dev/null </dev/null) || return 0
   fi
-  g=$(printf '%s' "$v" | jq -c 'select(.state == "OPEN" and .autoMergeRequest != null) | { autoMerge: true, sha: .headRefOid }' 2>/dev/null)
+  g=$(printf '%s' "$v" | jq -c 'select(.state == "OPEN" and .autoMergeRequest != null) | { autoMerge: true, sha: .headRefOid, live: (.mirrored != true) }' 2>/dev/null)
   [ -n "$g" ] || return 0
   if disarm "$1" "$g" </dev/null >&2; then log "#$1 auto-merge disarmed: $2" >&2; else rm -f "$stamp"; fi
 }
@@ -1701,7 +1735,9 @@ promotion_owner(){
 $line
 EOF_DISARM
         # One GitHub refused is logged by disarm, and tried again at the next look.
-        disarm "$n" "$(jq -cn --arg s "$sha" '{ autoMerge: true, sha: $s }')" </dev/null && log "#$n auto-merge disarmed: $why" ;;
+        # promotion-owner.mjs read it live (always, while a feature's children are not all in), so no
+        # second read comes before the disarm.
+        disarm "$n" "$(jq -cn --arg s "$sha" '{ autoMerge: true, sha: $s, live: true }')" </dev/null && log "#$n auto-merge disarmed: $why" ;;
       *) log "$line" ;;
     esac
   done <<EOF_OWNER
@@ -2112,7 +2148,7 @@ unknown_age(){ # unknown_age <n> <sha> <key> <merge state>
   age=$(( now - at )); total=$(( now - ${first:-$at} ))
   [ "$age" -ge "$UNKNOWN_LIMIT_SECS" ] || return 0
   if [ -z "$tried" ] && [ "$UPDATE_PERM" = yes ]; then
-    update_branch "$1" "with no mergeability answer for $(( total / 60 )) minutes" || rc=$?
+    update_branch "$1" "with no mergeability answer for $(( total / 60 )) minutes" "$2" || rc=$?
     # Waiting on the preview build, or at the day's cap: tried again on a later loop. On the format route
     # (4) no update is made here, and a worker's merge is no repair for a merge ref: refused, so the person's.
     { [ "$rc" = 2 ] || [ "$rc" = 3 ]; } && return 0
@@ -2224,7 +2260,7 @@ try_pr(){ # try_pr <n> <key> [epic|ticketless|dependabot] -> 0 when it merged
   # check would merge past it still queued: it is turned off, and this driver merges the PR once it passes.
   out=$(printf '%s' "$g" | jq -r '.autoMergeHold // empty')
   if [ -n "$out" ] && [ "$(printf '%s' "$g" | jq -r .autoMerge)" = true ]; then
-    if disarm "$n" "$g"; then log "#$n auto-merge disarmed: $out"
+    if disarm "$n" "$g"; then [ -n "$DISARM_SKIPPED" ] || log "#$n auto-merge disarmed: $out"
     else OFFLINE_PARTIAL=1; log "#$n not merged while still armed: $out"; return 1; fi
   fi
   # Files neither gh nor git could give: no merge and no person's hold, and an armed auto-merge is
@@ -2644,6 +2680,7 @@ EOF_RESOLVE
     # merge-log.mjs reads the login GitHub names as the merger onto the line (`unknown` where it names none).
     node "$DESK_RUN_BIN/merge-log.mjs" record "$n" "$sha" --by "$MERGER" --event merged ${key:+--ticket "$key"} --repo "$REPO" >/dev/null 2>&1 || log "#$n merge not written to the merge log"
     log "#$n MERGED (${key:-$owner})"; rm -f "$SD/green-$n" "$SD/held-$n"; unit_done 1
+    mirror_note "$n"
     # A hold it merged past goes with the ticket to the base's own PR into the default branch (pass.mjs).
     if [ -n "$carried" ]; then
       if node "$Q" set "$key" "promotion_hold=$carried" >/dev/null 2>&1; then log "#$n §4 Merge holds recorded for $BASE_BRANCH's own PR: $carried"
@@ -2755,6 +2792,8 @@ held_pause(){
 }
 # After a loop with no ready PR the wait backs off (merge-driver-lib.sh idle_pause), and ends early once
 # a worker exits or the pass takes a PR out of draft ($SD/wake), so a long pause never holds back a new PR.
+# With mirror reads on it has no timer while the base is not red: it waits for the GitHub mirror to record a
+# change.
 idle_settings
 busy_settings
 LOOP_MARK="$SD/loop-began"
@@ -2774,7 +2813,7 @@ while true; do
   if [ -z "$BASE_ONLY" ]; then join_queue_tickets; release_chain; fi
 
   # The light loop's list, with each PR's state, is kept by base_prs below.
-  rm -f "$LIST_RAW" "$LIST_DEPENDABOT" "$LIST_EPIC" "$GH_ERR.states"; CONFIG_TAG=$(config_tag); MIRROR_MODE=$(mirror_mode)
+  rm -f "$LIST_RAW" "$LIST_DEPENDABOT" "$LIST_EPIC" "$GH_ERR.states"; CONFIG_TAG=$(config_tag); mirror_look "$REPO"
   if [ -n "$BASE_ONLY" ]; then list=""; rc=0; else list=$(PRS_RAW="$LIST_RAW" prs open); rc=$?; fi
   if [ "$rc" -eq 3 ]; then
     log "the open PRs are unread this loop: $(gh_err_line "$GH_ERR") — a fresh copy comes with the mirror's next cycle"
@@ -2819,7 +2858,8 @@ while true; do
   # The base is read every loop, PRs ready or not, so the record the pass reports from is current: a
   # red base takes no merge but its repair ticket's PR, which may be none this loop. A base GitHub could
   # not be asked about (an API error or limit) takes no merge until a later loop reads it; one whose
-  # reads all answered but with no completed run of a required check merges as before.
+  # reads all answered but with no completed run of a required check merges as before, unless it was
+  # red: base-red.mjs then answers red from its record (keptRed) until a completed run reads green.
   fixkey=""; unread=""
   # Each ready PR's ticket key, so a red base also lets in an earlier spell's repair still open (the pass
   # admits no second one while it is).

@@ -45,7 +45,7 @@ const caseOf = ({ rows = ROWS, sample = reading(), extra = {} } = {}) => {
   return c;
 };
 const log = (c) => (existsSync(join(c.leases, 'leases.log.jsonl')) ? readFileSync(join(c.leases, 'leases.log.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
-const grants = (c) => log(c).filter((e) => e.event === 'grant').map((e) => e.lane ?? 'pool');
+const grants = (c) => log(c).filter((e) => e.event === 'grant').map((e) => e.lane ?? null); // a pool slot's grant names the shared lane (DS-1655)
 const wl = (env, args) => spawnSync('bash', [script, ...args], { env, encoding: 'utf8' });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
@@ -92,7 +92,7 @@ try {
     const r = wl(c.small, ['light', '--timeout', '30', '--', 'sh', '-c', 'echo "small=${DESK_LIGHT_SMALL:-unset}"']);
     t(`DS-980 AC2 ${path} path: the pool full and the lane free, a small run starts at once`, [r.status, r.stdout.trim(), Date.now() - t0 < 5000], [0, 'small=unset', true]);
     t(`DS-980 AC2 ${path} path: and says it takes the express lane`, /^with-lock\.sh: all light slots it may take are held, so this small run takes the express lane$/m.test(r.stderr), true);
-    t(`DS-980 AC7 ${path} path: its grant line in the lease log names the express lane`, grants(c), ['pool', 'express']);
+    t(`DS-980 AC7 ${path} path: its grant line in the lease log names the express lane`, grants(c), ['shared', 'express']);
     // AC4: a small run holds the lane; a second small run waits for either, and takes the pool slot when it frees.
     const lane = await hold(c.small, ['light']);
     t(`DS-980 AC4 ${path} path: a small run holds the lane beside the full pool`, holding(c), [1, 'express']);
@@ -108,7 +108,7 @@ try {
     t(`DS-980 ${path} path: each run's command keeps its status`, await Promise.all([second.done, lane.done]), [0, 0]);
     // AC4: with a free pool slot, a small run takes it, not the lane.
     const free = wl(c.small, ['light', '--timeout', '0', '--', 'true']);
-    t(`DS-980 AC4 ${path} path: a free pool slot is taken before the lane`, [free.status, grants(c).at(-1)], [0, 'pool']);
+    t(`DS-980 AC4 ${path} path: a free pool slot is taken before the lane`, [free.status, grants(c).at(-1)], [0, 'shared']);
   }
   // AC8: a profile with no express lane row: a small run waits as today.
   {
@@ -149,7 +149,7 @@ try {
     // The pool's holder, granted its lease, also holds slot 1's lock file, so an older wrapper queues behind it.
     t('DS-980 AC2 slot lease on: the pool full and the lane free, a small run starts at once in the lane',
       [lane.started(), Date.now() - t0 < 8000, /takes the express lane$/m.test(lane.err()), holding(c)], [true, true, true, [1, 'express']]);
-    t('DS-980 AC7 slot lease on: its grant line names the express lane', grants(c), ['pool', 'express']);
+    t('DS-980 AC7 slot lease on: its grant line names the express lane', grants(c), ['shared', 'express']);
     const second = wl(c.small, ['light', '--timeout', '3', '--', 'true']);
     t('DS-980 AC4 slot lease on: a second small run waits while the pool and the lane are held (75)', second.status, 75);
     lane.release(); await lane.done;
