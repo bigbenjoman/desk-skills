@@ -23,10 +23,10 @@ const HEAD = 'a'.repeat(40);
 // The context pass.mjs builds, as far as pass/undraft-run.mjs reads it: every queue write, command,
 // preview-slot move and wait line goes to a list the test reads, and no process starts.
 const fakeCtx = ({ dry = false, sh = () => ({ ok: true, out: '' }), perm = 'yes', slot = {}, skip = null } = {}) => {
-  const log = { q: [], sh: [], slots: [], waits: [], taken: [] };
+  const log = { q: [], sh: [], slots: [], waits: [], taken: [], wrote: [] };
   const ctx = {
     state: T, dry, bin: '/desk/bin', GH_REPO: 'o/r', PASS_AT: AT, DRIVER_DIR: join(T, 'merge-driver'), OUTAGE_FILE: join(T, 'outage-hold.json'),
-    out: [], report: { say: () => {} }, facts: { confirm: () => skip },
+    out: [], report: { say: () => {} }, facts: { confirm: () => skip, wrote: (n) => { log.wrote.push(n); } },
     health: { reviewer: { key: 'reviewer-check', why: 'the reviewer cannot be read', kind: 'unread' } },
     E: { classPerm: () => perm, classKey: () => 'standing-ci-rerun' },
     q: (...args) => { log.q.push(args); return ''; },
@@ -130,6 +130,10 @@ const ticket = (fields = {}) => ({ key: 'K-1', state: 'done', branch: 'task/K-1'
   t('the stuck run is cancelled', j(c.log.sh), j([['gh', 'run', 'cancel', '7', '--repo', 'o/r']]));
   t('the check is recorded at its head', readFileSync(join(c.ctx.DRIVER_DIR, `cancels-701-${HEAD}`), 'utf8'), 'tests\n');
   t('and the record is returned as it was', j(rec), j({ call: 'cancel' }));
+  t('DS-1267 AC5 a rerun and a cancel are told to the mirror', j([log.wrote, c.log.wrote]), j([[701], [701]]));
+  const no = fakeCtx({ sh: () => ({ ok: false, out: 'refused' }) });
+  cancelStuck(no.ctx, ticket(), 701, HEAD, { runs: ['7'], checks: ['tests'], why: 'w' }, {});
+  t('DS-1267 AC5 a refused cancel is not', j(no.log.wrote), j([]));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

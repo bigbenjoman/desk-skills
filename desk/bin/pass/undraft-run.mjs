@@ -81,7 +81,7 @@ export function outageRerunRun(ctx, a) {
   const slot = a.branch ? ctx.previewSlot(null, a.branch) : {};
   if (slot.wait) return { ok: false, wait: true, why: slot.wait };
   const r = ctx.shOut('gh', ['run', 'rerun', String(a.run), '--repo', ctx.GH_REPO, '--failed']);
-  if (r.ok) { ctx.keepSlot(slot, a.pr); ctx.takenRerun(`reran run ${a.run} on PR #${a.pr} for "${a.name}"`, { pr: a.pr, ticket: a.key ?? null }); } else ctx.freeSlot(slot);
+  if (r.ok) { ctx.facts.wrote(a.pr); ctx.keepSlot(slot, a.pr); ctx.takenRerun(`reran run ${a.run} on PR #${a.pr} for "${a.name}"`, { pr: a.pr, ticket: a.key ?? null }); } else ctx.freeSlot(slot);
   return r.ok ? { ok: true } : { ok: false, why: r.out.split('\n').pop() };
 }
 export function saveUndraft(ctx, t, rec) {
@@ -244,7 +244,7 @@ export function rerunBuilt(ctx, t, n, head, c, rec, ready = false) {
   for (const id of c.runs) {
     const r = ctx.shOut('gh', ['run', 'rerun', id, '--repo', ctx.GH_REPO, '--failed']);
     if (!r.ok) refused.push(`run ${id}: ${r.out.split('\n').pop()}`);
-    else ctx.takenRerun(`reran run ${id} on PR #${n} after its check build`, { pr: n, ticket: t.key });
+    else { ctx.facts.wrote(n); ctx.takenRerun(`reran run ${id} on PR #${n} after its check build`, { pr: n, ticket: t.key }); }
   }
   markReran(ctx.BUILD_DIR, n, head, { ok: !refused.length, out: refused.join('; ') });
   if (!refused.length) {
@@ -263,6 +263,7 @@ export function rerunBuilt(ctx, t, n, head, c, rec, ready = false) {
 // A ready PR's (c.ready: a state check that failed on a GitHub read error) goes the same way.
 export function rerunDraft(ctx, t, n, head, c) {
   const r = ctx.shOut('bash', [join(ctx.bin, 'rerun.sh'), ctx.DRIVER_DIR, ctx.GH_REPO, String(n), head], { input: JSON.stringify({ gate: c.gate }), stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RERUN_PERM: ctx.E.classPerm('ci-rerun') } });
+  ctx.facts.wrote(n);
   const said = r.out.split('\n').filter(Boolean).join('; ');
   ctx.out.push(`${c.ready ? `fix tries: PR #${n} (${t.key}) is out of draft` : `undraft: PR #${n} (${t.key}) stays draft`}: ${c.why}${said ? ` (${said})` : ''}`);
 }
@@ -276,6 +277,7 @@ export function cancelStuck(ctx, t, n, head, c, rec) {
   for (const id of c.runs) {
     const r = ctx.shOut('gh', ['run', 'cancel', id, '--repo', ctx.GH_REPO]);
     if (!r.ok) refused.push(`run ${id}: ${r.out.split('\n').pop()}`);
+    else ctx.facts.wrote(n);
   }
   try { mkdirSync(ctx.DRIVER_DIR, { recursive: true }); appendFileSync(join(ctx.DRIVER_DIR, `cancels-${n}-${head}`), `${c.checks.join('\n')}\n`); }
   catch (e) { ctx.out.push(`undraft: PR #${n} (${t.key}): its cancel could not be recorded (${e.message}), so the next expiry may cancel it again`); }
