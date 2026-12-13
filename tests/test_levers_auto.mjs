@@ -812,6 +812,17 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   t('DS-1635 AC5 the held arm gets no draws', held.some((e) => e.arms[WM] === EP), false);
   t('DS-1635 AC5 the remaining arms are balanced among themselves', [two.every((n) => n > 0), spread(two) <= 1], [true, true]);
 
+  // A finder-model adopted lately, in its holdback: a ticket that enters on config keeps that arm, so config
+  // keeps drawing and the arms stay balanced.
+  const B4 = 'ds1635-finder-holdback';
+  for (const l of QUALITY) if (!['worker-model', 'finder-model'].includes(l)) byHand(B4, l, 'off', daysAgo(2));
+  append(B4, { kind: 'override', lever: 'finder-model', to: 'adopted', value: 'haiku', actor: 'ben', reason_code: 'ben_override', reason: 'adopted by hand', at: daysAgo(1) }, { registry: reg });
+  mixed(B4, Array.from({ length: 300 }, () => 'S'), gateOf(passing));
+  const fh = read(B4, { kinds: ['assign'] }).events;
+  const fhCounts = countsBy(fh, 'S', ARMS3);
+  t('DS-1635 AC4 with a finder holdback running, config entrants keep their arm and every arm stays balanced', [fhCounts.every((n) => n > 0), spread(fhCounts) <= 1], [true, true]);
+  t('DS-1635 and a config entrant carries no finder arm beside it', fh.filter((e) => e.arms[WM] === 'config').every((e) => e.arms['finder-model'] == null), true);
+
   // AC6: a ticket sized M or larger stays on config.
   const B3 = 'ds1635-large';
   wmOnly(B3, reg);
@@ -822,8 +833,8 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   const ev = (arm, o = {}) => ({ kind: 'assign', size: 'S', machine: 'm1', trial_ids: { [WM]: 'x/initial' }, arms: { [WM]: arm }, ...o });
   const pick = (events, random = () => 0) => balancedArm(events, { lever: WM, trial: 'x/initial', size: 'S', machine: 'm1', eligible: ARMS3, random });
   t('DS-1635 balancedArm takes the arm drawn fewest times', pick([ev('config'), ev('sonnet')]), EP);
-  t('DS-1635 balancedArm counts no other band, machine or trial, and an event with no machine as this one\'s',
-    pick([ev('config', { size: 'XS' }), ev('config', { machine: 'm2' }), ev('config', { trial_ids: { [WM]: 'y/initial' } }), ev('sonnet', { machine: undefined }), ev(EP)]), 'config');
+  t('DS-1635 balancedArm counts no other band, machine or trial, nor an event from before balancing that names no machine',
+    pick([ev('config', { size: 'XS' }), ev('config', { machine: 'm2' }), ev('config', { trial_ids: { [WM]: 'y/initial' } }), ev('config', { machine: undefined }), ev('config', { machine: undefined }), ev('sonnet'), ev(EP)]), 'config');
   t('DS-1635 balancedArm breaks a tie at random among the fewest', pick([ev('config')], () => 0.99), EP);
 }
 

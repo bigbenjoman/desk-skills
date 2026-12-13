@@ -122,7 +122,7 @@ const wm = lever('worker-model');
 t('DS-1036 AC1 worker-model is a quality-risk lever with values and a baseline, on trial', `${wm.layer} ${wm.model} ${wm.values.join(',')} ${wm.baseline} ${wm.trialled}`, 'quality-risk worker config,sonnet,opencode-go/kimi-k3.1-pro config true');
 t('DS-1036 AC1 a quality-risk lever with values loads', loadError({ ...ENTRIES, codex: { ...ENTRIES.codex, values: ['a', 'b'], baseline: 'a' } }), 'loaded');
 t('DS-1635 AC3 weighed on worker-stage dollars per merged ticket down 15%, its code pass.mjs startModel', `${wm.mechanism.metric} ${wm.mechanism.minimum} | ${JSON.stringify(wm.code)}`, 'worker-stage dollars per merged ticket 0.15 | [{"path":"desk/bin/pass.mjs","part":"startModel"}]');
-t('DS-1635 AC1 the starts it governs are the build, a rebuild at Stage 3 or 4, a resume and a fix try', wm.mechanism.starts.join(' '), '0 3 4 resume task');
+t('DS-1635 AC1 the starts it governs are every worker start but a review round\'s and Stage 7\'s', wm.mechanism.starts.join(' '), '0 3 4 5 6 8 9 task resume');
 t('DS-1635 AC6 only XS and S tickets draw it', wm.bands.join(','), 'XS,S');
 t('DS-1036 trips: post-merge revert and a blind-audit P0', wm.trips.map((x) => x.id).join(' '), 'post-merge-revert audit-p0');
 t('DS-1036 needs local workers', `${preconditions('worker-model', { 'worker-location': 'local', 'worker-model': 'default' }).eligible} ${preconditions('worker-model', { 'worker-location': 'cloud', 'worker-model': 'default' }).eligible}`, 'true false');

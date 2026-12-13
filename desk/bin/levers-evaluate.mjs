@@ -63,7 +63,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realp
 import { basename, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { REGISTRY, DECISION_RULE, GUARDRAILS, OFF_STATES, TESTING_STATES, NON_CONVERGENCE, REDO_GUARDRAIL, SHADOW_MISSES, leverFingerprints, isValued, armOn, evalsFile, notDrawing, trialArms, trialValues } from './lever-registry.mjs';
+import { REGISTRY, DECISION_RULE, GUARDRAILS, OFF_STATES, TESTING_STATES, NON_CONVERGENCE, REDO_GUARDRAIL, SHADOW_MISSES, leverFingerprints, isValued, armOn, evalsFile, notDrawing, trialArms, trialValues, inBand } from './lever-registry.mjs';
 import { bandTest, binomialTest, boundaryOf, breakEven, sequentialTest } from './lever-sprt.mjs';
 import { appendWith, isStateChange, read, spendsNeedsYou, stampAfter } from './lever-log.mjs';
 import { leverStatesIn, tripHeldFor, trialId, trialIdArms, holdbackEnd, pairAsked, pairTrial, ACTOR } from './levers-auto.mjs';
@@ -125,15 +125,15 @@ const deskStarts = startsWith(DESK_BYTES);
 export const deskBytes = bytesOver(DESK_BYTES);
 // The sum of `key` over a row's runs started at one of `stages` (`by`, withLedgerCost's `cost_by_stage` or
 // `points_by_stage`), or null where one of them has none, the row has a run whose stage is not recorded,
-// or it has no figures by stage.
+// no run started at one of them, or it has no figures by stage.
 const overStages = (by, key, stages) => (r) => {
   const rows = r[by];
   if (!Array.isArray(rows) || rows.some((s) => s.stage === 'not recorded')) return null;
-  let n = 0;
+  let n = null;
   for (const s of rows) {
     if (!stages.includes(s.stage)) continue;
     if (!Number.isFinite(s[key])) return null;
-    n += s[key];
+    n = (n ?? 0) + s[key];
   }
   return n;
 };
@@ -676,12 +676,14 @@ const ratesRow = (r, ...args) => !excludedWhy({ ...r, cost: 0, cost_complete: tr
 // guardrail rates count it (`rated`, ratesRow). A red base's repair is no ticket, so it is never one. A valued
 // lever's row carries its `arm` too, and is `on` on any value but the baseline; valueRows pairs each
 // value with the baseline. `named` is the arms the repo's row names for the lever's trial (trialArms):
-// on trial, only the tickets drawn under that arm set count.
+// on trial, only the tickets drawn under that arm set count, and of a lever with bands only those of its
+// sizes (lever-registry.mjs inBand), so a ticket drawn before it had bands does not weigh in.
 export function leverRows(rows, slug, lever, s, fp, registry = REGISTRY, map = null, named = null) {
   const arms = s.state === 'trial' && isValued(registry[lever]) ? trialValues(registry[lever], named) : armsOf(registry[lever], s.state);
   const valued = isValued(registry[lever]) && s.state !== 'adopted';
   const off = offArm(registry[lever], s.state);
-  const keep = rowFilter(registry[lever]);
+  const filter = rowFilter(registry[lever]);
+  const keep = s.state === 'trial' ? (r) => filter(r) && inBand(registry[lever], r.size) : filter;
   const drew = rows.filter((r) => !r.base_red_repair && arms.includes(r.pin?.arms?.[lever]) && keep(r)).map(registry[lever]?.model === 'text' ? stage7Row : (r) => r);
   let id;
   if (s.state === 'reverted') {

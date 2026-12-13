@@ -360,13 +360,14 @@ export const REVIEW_LEVER = 'codex';
 // The instrument rule: a ticket carries no finder lever's arm beside a worker lever's, so neither arm
 // is blurred by the other. Drawn on for one, it has no arm in the others already; drawn on for none, a
 // holdback arm keeps its kind, else one kind, at random, keeps its off arms and the other's are dropped.
-function instrumentRule(out, registry, random) {
+// A balanced lever that entered its trial on its baseline (`entered`) keeps its arm before any holdback.
+function instrumentRule(out, registry, random, entered = null) {
   const ofKind = (m) => Object.keys(out.arms).filter((k) => registry[k]?.model === m);
   const finder = ofKind('finder');
   const worker = ofKind('worker');
   if (!finder.length || !worker.length) return;
   const held = (ks) => ks.some((k) => ['holdback', 'adopted'].includes(out.arms[k]));
-  const drop = held(finder) ? worker : held(worker) ? finder : random() < 0.5 ? finder : worker;
+  const drop = worker.includes(entered) ? finder : held(finder) ? worker : held(worker) ? finder : random() < 0.5 ? finder : worker;
   for (const k of drop) { delete out.arms[k]; delete out.trialIds[k]; }
 }
 
@@ -459,12 +460,12 @@ function balancedArms(l, t, gate, arms) {
   return { eligible, held: held.length ? { values: held, why: why.join('; ') } : null };
 }
 // The arm of `eligible` drawn fewest times under trial `t` among the repo's assign events for tickets of
-// `size` on `machine` (an event naming no machine was drawn on this one, whose log it is in), one of the
-// fewest at random.
+// `size` on `machine`, one of the fewest at random. An event naming no machine was drawn before arms were
+// balanced, when a ticket that missed the exposure draw still recorded the baseline, so it is not counted.
 export function balancedArm(events, { lever, trial, size, machine, eligible, random }) {
   const n = new Map(eligible.map((a) => [a, 0]));
   for (const e of events) {
-    if (e.kind !== 'assign' || e.trial_ids?.[lever] !== trial || (e.size ?? null) !== (size ?? null) || (e.machine ?? machine) !== machine) continue;
+    if (e.kind !== 'assign' || e.trial_ids?.[lever] !== trial || (e.size ?? null) !== (size ?? null) || e.machine !== machine) continue;
     const a = e.arms?.[lever];
     if (n.has(a)) n.set(a, n.get(a) + 1);
   }
@@ -566,12 +567,13 @@ function drawGroup(out, { slug, size, machine, events, byLever, frozen, random, 
     out.trialIds[t.key] = t.id;
   }
   if (picked && !refusedPick) { out.set.push(...picked.levers); return; }
+  const entered = picked && balance[picked.key] ? picked.key : null;
   const kept = keptLevers.filter((n) => !keptRefused(n));
   // A kept lever held for harm (harmHeld) is carried by no ticket admitted after the hold, past its
   // holdback as within it; within it, as `held` below, it still records its holdback arm.
   const carried = kept.filter((n) => !harmHeld(events, { key: n }, byLever));
   // Not drawn on for a trial: the kept set, exclusive unless its pair is proven.
-  if (pair && KEPT_STATES.includes(pair.state) && pair.levers.every((n) => carried.includes(n))) { out.set.push(...pair.levers); instrumentRule(out, registry, random); return; }
+  if (pair && KEPT_STATES.includes(pair.state) && pair.levers.every((n) => carried.includes(n))) { out.set.push(...pair.levers); instrumentRule(out, registry, random, entered); return; }
   const pick = (names) => (names.length === 1 ? names[0] : names[Math.min(names.length - 1, Math.floor(random() * names.length))]);
   // A lever adopted lately draws its holdback arm: `adopted` carries it, `holdback` what the repo kept
   // before it, the other kept levers (one, at random).
@@ -584,7 +586,7 @@ function drawGroup(out, { slug, size, machine, events, byLever, frozen, random, 
     if (out.arms[held] === 'adopted') out.set.push(held);
     else if (before.length) out.set.push(pick(before));
   } else if (carried.length) out.set.push(pick(carried));
-  instrumentRule(out, registry, random);
+  instrumentRule(out, registry, random, entered);
 }
 
 // The draw for ticket `key` from the repo's log events: the pin and the assign event recording it.

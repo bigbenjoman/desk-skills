@@ -1168,7 +1168,10 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   const WM = 'worker-model';
   const QV = loadRegistry({ ...ENTRIES, [WM]: { ...ENTRIES[WM], values: ['config', 'sonnet', 'haiku'] } });
   const S = 'acme__wm3';
-  const wrow = (v, cost) => row(S, 'off', null, { cost, pin: { set: v === 'config' ? [] : [WM], arms: { [WM]: v }, trial_ids: { [WM]: `${S}/${WM}/initial` }, fp: null } });
+  // Worker-model draws only XS and S tickets, so its rows alternate between the two.
+  let n = 0;
+  const band = () => (n++ % 2 ? 'XS' : 'S');
+  const wrow = (v, cost) => row(S, 'off', null, { cost, size: band(), pin: { set: v === 'config' ? [] : [WM], arms: { [WM]: v }, trial_ids: { [WM]: `${S}/${WM}/initial` }, fp: null } });
   const rows = [['config', 10], ['sonnet', 6], ['haiku', 4]].flatMap(([v, c]) => Array.from({ length: 12 }, (_, i) => wrow(v, c + (i % 2) * 0.5)));
   evaluate({ repos: [repo(S, rows)], now: NOW, tz: 'UTC', root: join(T, `pooled-wm-${++seq}`), frozen: false, fingerprints: FP, registry: QV });
   const line = evalsOf(S).filter((e) => e.lever === WM).at(-1);
@@ -1184,7 +1187,7 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   // config, never on the tickets the full trial drew before.
   const SS = 'acme__wm-subset';
   const sid = `${SS}/${WM}/initial=sonnet`;
-  const srow = (v, cost, tid) => row(SS, 'off', null, { cost, pin: { set: v === 'config' ? [] : [WM], arms: { [WM]: v }, trial_ids: { [WM]: tid }, fp: null } });
+  const srow = (v, cost, tid) => row(SS, 'off', null, { cost, size: band(), pin: { set: v === 'config' ? [] : [WM], arms: { [WM]: v }, trial_ids: { [WM]: tid }, fp: null } });
   const subset = [['config', 10], ['sonnet', 6]].flatMap(([v, c]) => Array.from({ length: 12 }, (_, i) => srow(v, c + (i % 2) * 0.5, sid)));
   const before = [['config', 30], ['haiku', 1]].flatMap(([v, c]) => Array.from({ length: 12 }, () => srow(v, c, `${SS}/${WM}/initial`)));
   evaluate({ repos: [{ ...repo(SS, [...subset, ...before]), arms: { [WM]: ['sonnet'] } }], now: NOW, tz: 'UTC', root: join(T, `pooled-wm-${++seq}`), frozen: false, fingerprints: FP, registry: QV });
@@ -1200,12 +1203,14 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   const { startModels, isModel } = await import('../desk/bin/launched-model.mjs');
   const WM = 'worker-model';
   const CASES = JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'worker-model-starts.json'), 'utf8'));
-  // A merged ticket of repo `slug` whose starts are the fixture's `kind`, as phase0-report.mjs reads them.
+  // A merged ticket of repo `slug` whose starts are the fixture's `kind`, as phase0-report.mjs reads them,
+  // sized XS or S in turn, the sizes worker-model draws.
+  let n = 0;
   const ticket = (slug, kind, cost, tried = 'sonnet') => {
     const { arm, starts } = CASES[kind];
     const pin = { set: arm === 'config' ? [] : [WM], arms: { [WM]: arm }, trial_ids: { [WM]: `${slug}/${WM}/initial=${tried}` }, values: { [WM]: arm }, fp: null };
     const models = startModels(starts.map((s) => ({ sid: s.record.session, record: s.record, launched: s.init.model ?? null })), pin);
-    return row(slug, 'off', null, { cost, pin, start_records: starts.map((s, i) => ({ ...s.record, lever_fp: null, ...models[i] })),
+    return row(slug, 'off', null, { cost, size: n++ % 2 ? 'XS' : 'S', pin, start_records: starts.map((s, i) => ({ ...s.record, lever_fp: null, ...models[i] })),
       ...(kind === 'fallback' ? { pin_mismatch: true, worker_fallback_only: true } : {}) });
   };
   const weigh = (slug, counts) => {
@@ -1258,7 +1263,7 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
 // ---- DS-1635: worker-model is weighed on the worker starts it governs, and its cost gate on the whole ticket ---
 {
   const { leverLine, workerUsd, workerPoints } = await import('../desk/bin/levers-evaluate.mjs');
-  const { ticketRunCost, pointsByStage } = await import('../desk/bin/usage-ledger.mjs');
+  const { ticketRunCost, pointsByStage, windowPoints } = await import('../desk/bin/usage-ledger.mjs');
   const { startModels } = await import('../desk/bin/launched-model.mjs');
   const WM = 'worker-model';
   const KIMI = 'opencode-go/kimi-k3.1-pro';
@@ -1278,6 +1283,11 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   t('DS-1635 AC2 the ticket\'s cost keeps every stage', [r2(one.config.cost), r2(one.sonnet.cost)], [16.5, 18]);
   t('DS-1635 AC1 a run with no stage recorded, a worker start with no dollars, or no figures by stage leave it unknown',
     [workerUsd({ cost_by_stage: [...one.config.cost_by_stage, { stage: 'not recorded', runs: 1, usd: 1 }] }), workerUsd({ cost_by_stage: [{ stage: '0', runs: 1, usd: null }] }), workerUsd({})], [null, null, null]);
+  t('DS-1635 AC1 a fresh session at a later stage is a worker start too, a review round\'s and Stage 7\'s are not',
+    workerUsd({ cost_by_stage: [{ stage: '0', runs: 1, usd: 4 }, { stage: '4b', runs: 1, usd: 3 }, { stage: '5', runs: 1, usd: 2 }, { stage: '7', runs: 1, usd: 1 }, { stage: '9', runs: 1, usd: 0.5 }] }), 6.5);
+  t('DS-1635 AC7 a ticket with no worker start, or none read, is unknown, never zero', [workerUsd({ cost_by_stage: [] }), workerPoints({ points_by_stage: [] }), workerPoints({ points_by_stage: [{ stage: '7', runs: 1, points: 1 }] })], [null, null, null]);
+  t('DS-1635 AC7 a run holding one reading saw no measured use: unknown, not zero', windowPoints({ windows: { start: { seven_day: { utilization: 0.2, resetsAt: 100 } }, end: { seven_day: { utilization: 0.2, resetsAt: 100 } }, readings: 1 } }), null);
+  t('DS-1635 AC7 readings whose resets differ by seconds are one window, as quota-per-ticket reads them', windowPoints({ windows: { start: { seven_day: { utilization: 0.2, resetsAt: 100 } }, end: { seven_day: { utilization: 0.25, resetsAt: 103 } }, readings: 4 } }), 5);
   t('DS-1635 AC7 the 7-day window points the worker starts saw used, unknown with no reading', ['config', 'sonnet', 'kimi'].map((a) => workerPoints(one[a])), [6, 2, null]);
 
   // Merged tickets on each arm of one repo's trial: the fixture's costs, scaled a little, on starts proven on
@@ -1301,8 +1311,13 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   t('DS-1635 AC3 and the decision line names it', leverLine(e, 'wm-stages').includes(', weighed on worker-stage dollars per merged ticket, minimum down 15%; tickets with a complete cost: '), true);
   t('DS-1635 AC7 an arm on another provider is judged by the same cost gate and guardrails',
     [Object.keys(e.values).sort(), [sonnet, e.values[KIMI]].map((v) => [v.cost.margin, v.guardrails.map((g) => g.name).join()]).every(([m, g], _, all) => m === DECISION_RULE.cost_ratio_max && g === all[0][1])], [[KIMI, 'sonnet'], true]);
+  t('DS-1635 AC7 and by the same audit rule: with no blind audit recorded neither arm adopts, each naming it',
+    [sonnet, e.values[KIMI]].map((v) => [v.decision === 'adopt', v.reason.includes('no blind audit of its merged PRs is recorded in this repo yet')]), [[false, true], [false, true]]);
   t('DS-1635 AC7 each arm\'s quota use is recorded, unknown where its starts hold no reading', e.arm_quota,
     { config: { tickets: 150, read: 150, points: 6 }, sonnet: { tickets: 150, read: 150, points: 2 }, [KIMI]: { tickets: 150, read: 0, points: null } });
+  const { leverRows } = await import('../desk/bin/levers-evaluate.mjs');
+  t('DS-1635 AC6 on trial, a ticket outside its bands (drawn before it had them) is not in its evidence',
+    leverRows([rows[0], { ...rows[0], key: 'WM-M-1', size: 'M' }, { ...rows[0], key: 'WM-U-1', size: null }], S, WM, { state: 'trial' }, null).map((r) => r.key), [rows[0].key]);
   t('DS-1635 AC7 and the line prints it', leverLine(e, 'wm-stages').split('; 7-day window points its worker starts saw used: ')[1].split('; starts on')[0],
     `config 6 point(s) per merged ticket (150 of 150 read), sonnet 2 point(s) per merged ticket (150 of 150 read), ${KIMI} unknown`);
 }
