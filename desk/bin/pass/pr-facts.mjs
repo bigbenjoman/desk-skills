@@ -68,14 +68,15 @@ export function prFacts({ repo, run }) {
         clear: () => {},
       };
     },
-    // A draft as pass/undraft.mjs reads it, or null unread. Its body and comments are live.
+    // A draft as pass/undraft.mjs reads it, or null unread. Its body and comments are live. `mirrored`
+    // tells stuckCall (../undraft.mjs) to read no run for a check still inside its pending limit.
     draft(n) {
       const all = 'headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,body,reviews,comments,statusCheckRollup';
       const m = prRead(repo(), n);
       if (m.source === 'unread' || m.source === 'gone') return null;
       if (m.source === 'live') return parse(gh(['pr', 'view', String(n), '--repo', repo(), '--json', all], degraded(m.mode)));
       const text = parse(gh(['pr', 'view', String(n), '--repo', repo(), '--json', 'body,comments']));
-      return text ? { ...m.view, ...text } : null;
+      return text ? { ...m.view, ...text, mirrored: true } : null;
     },
     // The readers a parked ticket's condition is checked with (clears-when.mjs checkCond), over `live`,
     // which answers with mirror reads off and for another repo.
