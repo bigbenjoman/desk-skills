@@ -498,6 +498,9 @@ if (mode === 'triage') {
     ...BIN_FORMS.flatMap((b) => [`Bash(${b}/gate.mjs design-files --local:*)`, `Bash(node ${b}/gate.mjs design-files --local:*)`]),
     // desk-review's learned bar (phase 3): review-misses.mjs only prints its path and lines, whatever the arguments.
     ...BIN_FORMS.flatMap((b) => [`Bash(${b}/review-misses.mjs:*)`, `Bash(node ${b}/review-misses.mjs:*)`]),
+    // What a review round is about to read, fingerprinted (phase 2): it reads git, the PR and the ticket, and
+    // writes only a desk-review-results-<run>.fingerprint.json.
+    ...BIN_FORMS.flatMap((b) => [`Bash(${b}/review-fingerprint.mjs:*)`, `Bash(node ${b}/review-fingerprint.mjs:*)`]),
     // `render` and `compare` open Chromium on the saved boards (and a built Storybook), so only
     // under the browser lock.
     ...BIN_FORMS.flatMap((b) => BIN_FORMS.flatMap((d) => [' render', ' compare'].map((s) => `Bash(${b}/with-lock.sh browser node ${d}/desk-design.mjs${s}:*)`))),
