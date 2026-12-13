@@ -716,15 +716,7 @@ import {
   decideUsageLimit,
   logMarkers,
 } from './pass/advance.mjs';
-import {
-  decideBaseGate,
-  decideBaseRed,
-  keepsBaseRed,
-  recordSpell,
-  redChecks,
-  spellGreenAfter,
-  spellsPath,
-} from './pass/base-gate.mjs';
+import { decideBaseGate, decideBaseRed, keepsBaseRed, redChecks, spellGreenAfter, writeSpell } from './pass/base-gate.mjs';
 import {
   repairStall,
   stalledRepair,
@@ -10385,11 +10377,7 @@ let capDropFailed = false, spellFailed = false;
     decide: decideBaseRed,
     // A cap ask that could not be taken off, or a spell line that could not be written, keeps the batch's red record (keepsBaseRed), so the next pass, still holding it, tries again.
     handlers: { ...PHASE_HANDLERS, 'set-batch': (a) => { if (!keepsBaseRed(a.fields, { capDropFailed, spellFailed })) q('set-batch', ...a.fields); }, notice: (a) => { baseRedNotice = a.line; },
-      spell: (a) => {
-        if (capDropFailed) return;
-        const w = recordSpell(E.repoStateOf(STATE), a.line); if (!w.ok) spellFailed = true;
-        report.recovered.push(w.ok ? `${a.words}; ${w.kept === 'already' ? 'already recorded by another batch' : 'recorded'} in ${spellsPath(E.repoStateOf(STATE))}` : `${a.words}; its line was not recorded (${w.why}), so the batch keeps its record and the next pass tries again`);
-      },
+      spell: (a) => { if (capDropFailed) return; const w = writeSpell(E.repoStateOf(STATE), a); if (!w.ok) spellFailed = true; report.recovered.push(w.line); },
       // The repair-cap ask a red base put on needs-you goes once the base reads green, and its mark with it, so a later red past the cap asks again.
       'drop-cap-ask': (a) => {
         let gone;

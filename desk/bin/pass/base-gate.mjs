@@ -40,7 +40,7 @@
 import { cutText } from '../cut-text.mjs';
 import { BASE_RED_MS, BASE_RED_REPAIR_MS, baseRedWait } from './deadlines.mjs';
 import { repairWaitLine } from '../queue-states.mjs';
-import { spellRepairs, stampRepairs, spellLine, spellWords } from '../base-red-spells.mjs';
+import { spellRepairs, stampRepairs, spellLine, spellWords, recordSpell, spellsPath } from '../base-red-spells.mjs';
 export { recordSpell, spellGreenAfter, spellsPath } from '../base-red-spells.mjs';
 import { evaluateGate, latestPerCheck } from '../gate.mjs';
 import { reviewGates } from '../fix-tries.mjs';
@@ -343,6 +343,13 @@ export function decideBaseRed(s) {
 // record is then the only copy of the spell's times.
 export const keepsBaseRed = (fields, { capDropFailed = false, spellFailed = false } = {}) =>
   (capDropFailed && fields.includes('base_red=null')) || (spellFailed && fields.some((f) => f.startsWith('base_red=')));
+
+// A `spell` action's write (recordSpell) under `stateDir`, with its report line: { ok, line }. Not ok keeps the
+// batch's red record (keepsBaseRed's spellFailed), so the next pass tries again.
+export function writeSpell(stateDir, a) {
+  const w = recordSpell(stateDir, a.line);
+  return { ok: w.ok, line: w.ok ? `${a.words}; ${w.kept === 'already' ? 'already recorded by another batch' : 'recorded'} in ${spellsPath(stateDir)}` : `${a.words}; its line was not recorded (${w.why}), so the batch keeps its record and the next pass tries again` };
+}
 
 const out = (line) => ({ type: 'out', line });
 const waiting = (cause, line) => waitOn(null, cause, line);
