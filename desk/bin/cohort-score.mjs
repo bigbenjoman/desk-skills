@@ -284,18 +284,26 @@ export function mainMerges(events, { home, ghRepo, batches, view }) {
   const merges = [], unsure = [], placed = new Set();
   const nameOf = (key, m) => `${key}\0${m.pr}`;
   const place = (key, m, id, at) => { merges.push({ key, id, at }); placed.add(nameOf(key, m)); };
-  for (const e of mergesIn(events)) {
+  // The batch holding ticket `key`'s row that records merge `m`, recorded in batch `batch`.
+  const holdingOf = (key, batch, m) => {
+    const mine = (b) => recordsMerge(everyTicket(b.q)[key], m);
+    return { mine, holding: runningAt(batches.filter((b) => (b.archived ?? b.name ?? STANDING) === batch && mine(b)), ms(m.at), mine) };
+  };
+  // A merge closed on a PR merged in another repo: only its url, on the ticket's row, says so. It is left out before
+  // a ticket's records of one PR number take their earliest time, so it never dates this repo's PR of that number.
+  const foreign = (e) => {
+    const m = mergeOf(e);
+    if (!m || m.base || !e.key) return false;
+    const { holding } = holdingOf(e.key, e.batch, m);
+    const t = holding && everyTicket(holding.q)[e.key];
+    const url = t && [...mergedPrs(t), recordedPr(t, m.pr)].find((x) => x.pr === Number(m.pr) && x.url)?.url;
+    return !!url && repoOfPr(url) !== here;
+  };
+  for (const e of mergesIn(events.filter((x) => !foreign(x)))) {
     const { m } = e;
     const at = ms(m.at);
     if (!Number.isFinite(at)) continue;
-    const mine = (b) => recordsMerge(everyTicket(b.q)[e.key], m);
-    const holding = runningAt(batches.filter((b) => (b.archived ?? b.name ?? STANDING) === e.batch && mine(b)), at, mine);
-    if (!m.base && holding) {
-      // Closed on a PR merged in another repo: only its url, on the ticket's row, says so.
-      const t = everyTicket(holding.q)[e.key];
-      const url = [...mergedPrs(t), recordedPr(t, m.pr)].find((x) => x.pr === Number(m.pr) && x.url)?.url;
-      if (url && repoOfPr(url) !== here) continue;
-    }
+    const { mine, holding } = holdingOf(e.key, e.batch, m);
     const base = m.base ?? (holding ? holding.q.base || home : null);
     if (base === home) { place(e.key, m, m.pr ?? e.key, at); continue; }
     // The batch whose promotion takes `base` to main: the one on it then, for a batch can leave the slot its

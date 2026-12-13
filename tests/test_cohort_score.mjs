@@ -288,6 +288,9 @@ const at = '2026-11-04T00:00:00Z';
 t('a merge with no base is its batch\'s, unless its PR is another repo\'s', [field('A-4', { pr: 44, base: null, at }, 'standing'), field('A-9', { pr: 7, base: null, at }, 'standing')].map((e) => merges([e]).merges.length), [1, 0]);
 t('one whose batch or whose ticket\'s row is gone is named as not counted', ['gone', 'standing'].map((b) => merges([field('A-5', { pr: 45, base: null, at }, b)])).map((m) => [m.merges.length, m.unplaced.map((u) => u.key)]), [[0, ['A-5']], [0, ['A-5']]]);
 t('but not where the same merge is recorded with its base too', merges([mergeEv('A-6', 46, at, 'main', 'standing'), field('A-6', { pr: 46, base: null, at }, 'standing')]).unplaced, []);
+// A-9 closed on o/other's PR 7 (recorded with no base), then this repo's PR 7 merged later.
+const twinLater = merges([field('A-9', { pr: 7, base: null, at }, 'standing'), mergeEv('A-9', 7, '2026-11-20T00:00:00Z', 'main', 'standing')]).merges;
+t('another repo\'s PR never dates this repo\'s PR of the same number', twinLater.map((m) => [m.id, new Date(m.at).toISOString().slice(0, 10)]), [[7, '2026-11-20']]); // cut-ok: a day
 const child = [mergeEv('A-7', 47, at, 'feat/e-2', 'E-2')];
 t('a promotion no queue records is read from GitHub: merged, open, and unread', [{ state: 'MERGED', mergedAt: '2026-11-08T00:00:00Z' }, { state: 'OPEN', mergedAt: null }, null].map((v) => merges(child, () => v)).map((m) => [m.merges, m.unplaced.map((u) => u.key)]),
   [[[{ key: 'A-7', id: 60, at: Date.parse('2026-11-08T00:00:00Z') }], []], [[], []], [[], ['A-7']]]);
