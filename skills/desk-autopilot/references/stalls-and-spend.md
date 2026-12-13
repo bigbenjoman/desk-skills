@@ -577,7 +577,9 @@ quiet, check the log tail's newest `tool_progress` `elapsed_time_seconds` too. S
 each running worker's last progress (a stage change, a commit on its worktree's HEAD or a push of its
 branch) and, with none for 45 minutes (90 at Stage 5), lists it once under WAITING ON YOU as `NOT
 PROGRESSING`, leaving it running; a suite wait under its ceiling pauses that clock, a usage hold
-stops it until the hold lifts, and every new session starts it again. Recovery for both is
+stops it until the hold lifts, and every new session starts it again. With config §3b "Progress clock
+pauses for test runs" at `on`, the worker's own test run, queued or running inside its deadline, pauses
+it too; at `shadow` each flag that pause would have spared is a line in `progress-run-aware.jsonl`. Recovery for both is
 in `references/orchestrator-recovery.md`.
 
 **Stages 4b and 7 run in a fresh session.** A worker ends its session after Stage 4 and after

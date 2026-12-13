@@ -5,6 +5,7 @@ import { decideDeadlines, mergeRecheck, nextWaits, waitsOf, WAITS, EVIDENCE_PROG
 import { SUITE_WAIT_CEILING_MS } from '../desk/bin/pass/shared.mjs';
 import { deciderItems } from '../desk/bin/decider.mjs';
 import { UNKNOWN_LIMIT_MS } from '../desk/bin/undraft.mjs';
+import { coerce } from '../desk/bin/queue-writer.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 import { causedReport, reportAction } from '../desk/bin/pass/causes.mjs';
 let fails = 0;
@@ -37,15 +38,16 @@ const writes = (p) => p.actions.filter((x) => x.type === 'set').length;
 // `mergeAnswers` is pass.mjs's too: GitHub's mergeability read again for the tickets mergeRecheck names.
 // `stallRestart` is pass.mjs's §3b "Restart a hung worker"; a restart is stubbed as pass.mjs's handler
 // makes it: recorded in `restarted`, its sets and its wait written, its line said under recovered; a
-// restart-log entry is kept in `logged`.
-// -> { actions, lines (the waiting lines), waits (the lines that are nobody's), stalled, recovered, requeued, failed, closed, restarted, logged }
-function pass(tickets, mins, { dry = false, slotHeld = {}, collisionHeld = {}, handoffRequeue, handoffHolds, mergeAnswers, refuse = false, testRuns, noClose = false, stallRestart, registryRead } = {}) {
+// restart-log entry is kept in `logged`. `runAware` is pass.mjs's §3b "Progress clock pauses for test runs";
+// a run-aware-log entry is kept in `spared`.
+// -> { actions, lines (the waiting lines), waits (the lines that are nobody's), stalled, recovered, requeued, failed, closed, restarted, logged, spared }
+function pass(tickets, mins, { dry = false, slotHeld = {}, collisionHeld = {}, handoffRequeue, handoffHolds, mergeAnswers, refuse = false, testRuns, noClose = false, stallRestart, registryRead, runAware } = {}) {
   const report = causedReport({ failed: [], waiting: [], waits: [], stalled: [], recovered: [] });
-  const requeued = [], closed = [], restarted = [], logged = [];
+  const requeued = [], closed = [], restarted = [], logged = [], spared = [];
   const byKey = Object.fromEntries(tickets.map((x) => [x.key, x]));
-  const write = (a) => { for (const f of a.fields) { const i = f.indexOf('='); byKey[a.key][f.slice(0, i)] = JSON.parse(f.slice(i + 1)); } };
+  const write = (a) => { for (const f of a.fields) { const i = f.indexOf('='); byKey[a.key][f.slice(0, i)] = coerce(f.slice(i + 1)); } };
   const actions = runPhase({
-    name: 'deadlines', snapshot: () => ({ tickets: byKey, at: at(mins), dry, slotHeld, collisionHeld, handoffRequeue, handoffHolds, mergeAnswers, testRuns, stallRestart, registryRead }), decide: decideDeadlines, report,
+    name: 'deadlines', snapshot: () => ({ tickets: byKey, at: at(mins), dry, slotHeld, collisionHeld, handoffRequeue, handoffHolds, mergeAnswers, testRuns, stallRestart, registryRead, runAware }), decide: decideDeadlines, report,
     handlers: {
       set: write,
       // As pass.mjs's: a waiting line on the list its cause says.
@@ -57,9 +59,10 @@ function pass(tickets, mins, { dry = false, slotHeld = {}, collisionHeld = {}, h
       'close-run': (a) => { if (noClose) return; closed.push(a.run.id); report.say(a.cause, a.line); },
       restart: (a) => { restarted.push(a); write({ key: a.key, fields: a.sets }); Object.assign(byKey[a.key], { state: 'triaged', session_id: null }); report.recovered.push(a.line); if (a.then) write(a.then); },
       'restart-log': (a) => { logged.push(a.entry); },
+      'run-aware-log': (a) => { spared.push(a.entry); },
     },
   });
-  return { actions, lines: report.waiting, waits: report.waits, stalled: report.stalled, recovered: report.recovered, requeued, failed: report.failed, closed, restarted, logged };
+  return { actions, lines: report.waiting, waits: report.waits, stalled: report.stalled, recovered: report.recovered, requeued, failed: report.failed, closed, restarted, logged, spared };
 }
 
 t('the deadlines: a mergeability answer has the undraft limit before its repair and again after, to the person; a handoff 15 minutes, to a requeue; progress 45 minutes, a test lock wait 2 hours and a test run 45 minutes, each to the log', j(WAITS),
@@ -456,6 +459,63 @@ t('and progress at Stage 5 90 minutes', EVIDENCE_PROGRESS_MS, 5400000);
   t('AC6 one closed meanwhile by its own process is said nowhere', pass([running('V2')], 20, { testRuns: [{ ...gone, ticket: 'V2' }], noClose: true }).waits.length, 0);
   t('AC6 a dry run says it and closes nothing', /\(dry run: not closed\)$/.test(pass([running('V3')], 20, { dry: true, testRuns: [{ ...gone, ticket: 'V3' }] }).waits[0]), true);
   t('a ticket not running has no test-run wait', j(waitsOf({ key: 'K', state: 'parked' }, at(10), null, null, [queued('41-1', 5)])), '{}');
+}
+
+// DS-1653: with §3b "Progress clock pauses for test runs" on, the worker's own run, queued or running inside
+// its deadline, pauses the progress clock; at shadow each flag the pause would have spared is logged.
+{
+  const running = (key, fields = {}) => ({ key, state: 'running', stage: '4/9', progress_at: at(0), worktree: `/w/${key}`, ...fields });
+  const rec = (key, id, fields) => ({ id, ticket: key, worktree: `/w/${key}`, cls: 'test', cmd: 'bash tests/run.sh', pid: 41, alive: true, ...fields });
+  const queued = (key, id, mins) => rec(key, id, { state: 'queued', queued_at: at(mins), queue_deadline: at(mins + 120) });
+  const runningRec = (key, id, mins, more = {}) => rec(key, id, { state: 'running', started_at: at(mins), run_deadline: at(mins + 45), ...more });
+  const notSaid = (p) => p.waits.filter((l) => l.includes('NOT PROGRESSING')).length;
+  // One run: queued at 10, running from 15 (deadline 60), closed by 50.
+  const runFor = (key, mins) => (mins < 10 ? [] : mins < 15 ? [queued(key, '1', 10)] : mins < 50 ? [runningRec(key, '1', 15)] : []);
+  const walk = (k, upTo, opts) => { const out = {}; for (const m of [5, 10, 15, 30, 46, 50, 84, 86].filter((x) => x <= upTo)) out[m] = pass([k], m, { testRuns: runFor(k.key, m), ...opts }); return out; };
+
+  const a = running('A');
+  const on = walk(a, 46, { runAware: 'on' });
+  t('AC3 a run inside its deadline pauses the clock: past 45 minutes with no progress, nothing is said', j([notSaid(on[46]), a.waits.progress.escalated ?? null, a.run_pause.since]), j([0, null, at(10)]));
+  pass([a], 50, { testRuns: [], runAware: 'on' });
+  t('once the run closes, progress_at moves on by the paused span and the pause is cleared', j([a.progress_at, a.run_pause, a.waits.progress.deadline]), j([at(40), null, at(85)]));
+  t('and past the moved deadline it is said', j([notSaid(pass([a], 84, { runAware: 'on' })), notSaid(pass([a], 86, { runAware: 'on' }))]), j([0, 1]));
+
+  const h = running('H');
+  const hung = runningRec('H', '1', 5);
+  pass([h], 5, { testRuns: [hung], runAware: 'on' });
+  t('the pause holds while its run is inside its deadline', notSaid(pass([h], 46, { testRuns: [hung], runAware: 'on' })), 0);
+  const over = pass([h], 51, { testRuns: [hung], runAware: 'on' });
+  t('AC3 a run past its deadline resumes the clock: its overrun is said and the pause closes at the run\'s deadline, capped at the suite hold',
+    j([over.stalled.length, h.run_pause, h.progress_at]), j([1, null, at(45)]));
+  t('AC3 and the hung run, still alive, pauses nothing more: past the moved deadline it is said not progressing',
+    j([notSaid(pass([h], 91, { testRuns: [hung], runAware: 'on' })), h.run_pause]), j([1, null]));
+
+  const o = running('O');
+  pass([o], 5, { testRuns: [runningRec('O', '1', 5)], runAware: 'on' });
+  const gone = pass([o], 20, { testRuns: [runningRec('O', '1', 5, { alive: false })], runAware: 'on' });
+  t('AC3 an orphaned run record resumes the clock: closed as orphaned, the pause ends at the pass that finds it gone',
+    j([gone.closed, o.run_pause, o.progress_at]), j([['1'], null, at(15)]));
+  t('AC3 and the clock runs from there', j([notSaid(pass([o], 59, { runAware: 'on' })), notSaid(pass([o], 61, { runAware: 'on' }))]), j([0, 1]));
+
+  const u = running('U', { usage_paused: { type: 'five_hour', resets_at: null } });
+  const paused = pass([u], 120, { testRuns: [queued('U', '1', 100)], runAware: 'on' });
+  t('AC3 a usage pause still opens no progress wait, and no run pause, with a run held', j([u.waits?.progress ?? null, u.run_pause ?? null, notSaid(paused)]), j([null, null, 0]));
+
+  for (const mode of [undefined, 'off']) {
+    const f = running('F');
+    const off = walk(f, 46, { runAware: mode });
+    t(`AC4 with the row ${mode ?? 'unset'}, a run held changes nothing: said at 46 as before, no run pause kept`, j([notSaid(off[46]), f.run_pause ?? null, f.progress_at, off[46].spared]), j([1, null, at(0), []]));
+  }
+
+  const s = running('S');
+  const sh = walk(s, 86, { runAware: 'shadow' });
+  t('AC3 at shadow the flag is still said, and the pause it would have spared is one spared line keyed on ticket and escalated',
+    j([notSaid(sh[46]), s.progress_at, sh[46].spared]), j([1, at(0), [{ at: at(46), key: 'S', mode: 'shadow', kind: 'spared', stage: '4/9', since: at(0), escalated: at(46), held: true, paused_mins: 36 }]]));
+  t('at shadow the closed hold is banked, not moved onto progress_at', j([s.run_pause, s.progress_at]), j([{ from: at(0), since: null, until: null, ms: 40 * 60000 }, at(0)]));
+  t('at shadow, once the clock at on would have said it too, one unspared line', j([sh[84].spared, sh[86].spared.map((e) => [e.kind, e.escalated, e.paused_mins])]), j([[], [['unspared', at(46), 40]]]));
+  t('and nothing more after it', pass([s], 100, { runAware: 'shadow' }).spared.length, 0);
+  const n = running('N');
+  t('at shadow a flag with no run held logs nothing', j([notSaid(pass([n], 5, { runAware: 'shadow' })), pass([n], 46, { runAware: 'shadow' }).spared]), j([0, []]));
 }
 
 // DS-1105: a hung worker (nothing but waiting written, output_at, and no progress for twice its progress

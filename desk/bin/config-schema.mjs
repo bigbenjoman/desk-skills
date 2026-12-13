@@ -984,6 +984,7 @@ export const ROWS = Object.freeze([
   v('stall-hours', '3b', 'Stall hours', 'number', '3', dflt('3')),
   v('triage-rules-first', '3b', 'Triage rules first', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('stall-restart', '3b', 'Restart a hung worker', 'off-shadow-on', 'shadow', dflt('shadow')),
+  v('progress-run-aware', '3b', 'Progress clock pauses for test runs', 'off-shadow-on', 'shadow', dflt('off')),
   v('auto-reconcile', '3b', 'Reconcile typed waits', 'off-shadow-on', 'shadow', dflt('off')),
   v('reconcile-done-merged', '3b', 'Reconcile: Done and merged', 'off-shadow-on', 'on', dflt('on')),
   v('reconcile-person-step', '3b', 'Reconcile: your finished steps', 'off-shadow-on', 'on', dflt('on')),

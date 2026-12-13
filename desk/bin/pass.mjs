@@ -763,6 +763,7 @@ import {
   decideDeadlines,
   handoffRequeueOn,
   mergeRecheck,
+  runAwareMode,
 } from './pass/deadlines.mjs';
 import { decideDoneWhen } from './pass/done-when.mjs';
 import {
@@ -10269,6 +10270,9 @@ const HANDOFF_REQUEUE = (() => { try { return handoffRequeueOn(E.configValue('ha
 const STALL_RESTART = (() => { try { return revertFirstMode(E.configValue('stall-restart')); } catch { return 'shadow'; } })();
 const STALL_RESTART_LOG = join(STATE, 'stall-restart.jsonl');
 const logRestart = (entry) => { try { appendFileSync(STALL_RESTART_LOG, `${JSON.stringify(entry)}\n`); } catch { /* unwritable: its line is still said */ } };
+// Config §3b "Progress clock pauses for test runs" (off, shadow or on; unset is off), and its shadow's repo-wide log.
+const RUN_AWARE = (() => { try { return runAwareMode(E.configValue('progress-run-aware')); } catch { return 'off'; } })();
+const logRunAware = (entry) => { try { appendFileSync(join(E.repoStateOf(STATE), 'progress-run-aware.jsonl'), `${JSON.stringify(entry)}\n`); } catch { /* unwritable: the flag is still said */ } };
 // Pacing holds no fix try, which stays spawnable under it.
 const handoffHoldOf = (key) => (held === PACE_HELD && spawnable.some((r) => r.key === key) ? null : held)
   ?? (baseHold ? 'the batch base holds every spawn this pass'
@@ -10302,7 +10306,7 @@ runPhase({
     // Every open test run record on this computer, each with whether its process still runs.
     let testRuns = [];
     try { testRuns = TEST_RUNS.openRuns({ startsOf: (pids) => ledgerStarts(pids, E.psRows) }); } catch { /* unread: none this pass */ }
-    return { tickets, at: PASS_AT, dry: DRY, slotHeld: SLOT_HELD, collisionHeld, handoffRequeue: HANDOFF_REQUEUE, stallRestart: STALL_RESTART, registryRead: REGISTRY.read, handoffHolds, mergeAnswers, testRuns };
+    return { tickets, at: PASS_AT, dry: DRY, slotHeld: SLOT_HELD, collisionHeld, handoffRequeue: HANDOFF_REQUEUE, stallRestart: STALL_RESTART, runAware: RUN_AWARE, registryRead: REGISTRY.read, handoffHolds, mergeAnswers, testRuns };
   },
   decide: decideDeadlines,
   handlers: {
@@ -10354,6 +10358,7 @@ runPhase({
       appendDecisions([decisionEntry({ decision: check, ticket: a.key, run: `stall-restart:${PASS_AT}`, repo: GH_REPO, pr: null, source: 'pass' })], STATE);
     },
     'restart-log': (a) => logRestart(a.entry),
+    'run-aware-log': (a) => logRunAware(a.entry),
   },
   report,
 });

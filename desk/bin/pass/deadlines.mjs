@@ -40,7 +40,12 @@
 //                 is that step's: under SUITE_WAIT_CEILING_MS its clock is paused (the advance step moves
 //                 progress_at on by the wait once it ends), and past it the ceiling's own report is made, or,
 //                 for a wait still held past suiteHoldMs, the clock runs again with the hold added to its deadline.
-//                 Past its deadline it is a diagnostic, said once: it never stops the worker or moves
+//                 With config §3b "Progress clock pauses for test runs" (`progress-run-aware`) on, a live run
+//                 of its own queued inside its queue deadline or running inside its run deadline pauses it the
+//                 same way (runPause, kept on the ticket as `run_pause`): once no run holds it, progress_at moves
+//                 on by the paused span, capped at suiteHoldMs. At shadow nothing changes, and each NOT
+//                 PROGRESSING line the rule would have spared is a `spared` line in progress-run-aware.jsonl
+//                 (an `unspared` one once the rule would have said it after all). Past its deadline it is a diagnostic, said once: it never stops the worker or moves
 //                 another wait's deadline. Only the restart check below, at twice it, may stop one.
 //   lock_wait    a running worker's test run queued for its lock (its run record, test-runs.mjs), with
 //                 the queue deadline the record holds. Past it, one line names the ticket and the runs
@@ -67,7 +72,8 @@
 // left for want of a slot), collisionHeld ({ <key>: [{ file, with }] } for each pending handoff a
 // running ticket's files hold back), handoffRequeue (config §3b "Requeue an unstarted handoff" on; unset
 // is off), stallRestart (config §3b "Restart a hung worker": off, shadow or on; unset is shadow), registryRead (whether
-// the session registry read this pass; false holds every restart check), handoffHolds ({ <key>: why } for each pending handoff a memory, usage, lock or maintenance hold
+// the session registry read this pass; false holds every restart check), runAware (config §3b "Progress clock pauses
+// for test runs": off, shadow or on; unset is off), handoffHolds ({ <key>: why } for each pending handoff a memory, usage, lock or maintenance hold
 // keeps this pass), mergeAnswers ({ <key>: { mergeable, mergeState } }, GitHub's answer read again
 // this pass for each ticket mergeRecheck names; a read that failed is left out), testRuns (every open
 // run record, each with `alive`, test-runs.mjs openRuns) }. The actions are the shared `set` and
@@ -75,7 +81,8 @@
 // `run` as orphaned, and say `line` with its `cause` (pass/causes.mjs) only once it is closed,
 // `restart` {key, sid, question, sets, line, entry, then}: stop session `sid`, park it on `question`, set
 // `sets`, requeue it, and once requeued say `line`, log `entry` and write `then` (its waits), and
-// `restart-log` {entry}: a line for stall-restart.jsonl.
+// `restart-log` {entry}: a line for stall-restart.jsonl, and `run-aware-log` {entry}: a line for
+// progress-run-aware.jsonl.
 import { basename } from 'node:path';
 import { set, say, waitOn, SUITE_WAIT_CEILING_MS } from './shared.mjs';
 import { requeueStage } from '../handoff.mjs';
@@ -134,14 +141,71 @@ const spanMs = (since, deadline, dflt) => {
   return Number.isFinite(ms) && ms > 0 ? ms : dflt;
 };
 
+// ---- the run pause (config §3b "Progress clock pauses for test runs") ---------------------------------
+// The row as read: off, shadow or on; unset, or anything else, is off.
+export const runAwareMode = (raw) => {
+  const v = String(Array.isArray(raw) ? raw[0] ?? '' : raw ?? '').trim().replace(/^`|`$/g, '').toLowerCase();
+  return ['off', 'shadow', 'on'].includes(v) ? v : 'off';
+};
+// The latest deadline (ms) of ticket `t`'s live runs among `runs` that are inside it at `at`: queued
+// inside its queue deadline or running inside its run deadline. Null where none is, so an orphaned
+// record or a run past its deadline holds nothing.
+export function runHoldUntil(t, runs, at) {
+  const now = Date.parse(at);
+  const ends = runsOf(t, runs).filter((r) => r.alive).map((r) => (r.state === 'queued'
+    ? Date.parse(r.queued_at) + spanMs(r.queued_at, r.queue_deadline, WAITS.lock_wait.ms)
+    : r.state === 'running' ? Date.parse(r.started_at) + spanMs(r.started_at, r.run_deadline, WAITS.test_run.ms) : NaN)).filter((x) => x > now);
+  return ends.length ? Math.max(...ends) : null;
+}
+// Running ticket `t`'s run pause after this pass at `at`, with `mode`: { pause, progress_at }. `pause` is
+// what is kept as `run_pause`, { from (the progress_at it counts from), since (when the open hold began,
+// or null), until (the latest deadline of the runs holding it), ms (at shadow, the span closed holds would
+// have paused since `from`) }, or null with none. A hold opens at the first pass a run holds it and none
+// of the advance step's suite waits does, and closes at the first that finds none: its span, from its
+// start or a later progress_at to now or its runs' deadline if sooner, capped at suiteHoldMs, moves
+// progress_at on at on, or is added to `ms` at shadow. Off, under a usage hold or not running, none.
+export function runPause(t, runs, at, mode) {
+  const none = { pause: null, progress_at: t.progress_at };
+  const from = Date.parse(t.progress_at);
+  if (mode === 'off' || t.state !== 'running' || t.usage_paused || !Number.isFinite(from)) return none;
+  const was = t.run_pause && typeof t.run_pause === 'object' ? t.run_pause : {};
+  let since = was.since ?? null, until = was.until ?? null, ms = was.from === t.progress_at ? (was.ms ?? 0) : 0;
+  let progress = t.progress_at;
+  const holds = t.suite_wait_since == null ? runHoldUntil(t, runs, at) : null;
+  if (holds != null) {
+    since ??= at;
+    until = new Date(holds).toISOString();
+  } else if (since != null) {
+    const end = Math.min(Date.parse(at), Date.parse(until ?? at));
+    const span = Math.min(Math.max(0, end - Math.max(Date.parse(since), from)), suiteHoldMs(String(t.stage ?? '?')));
+    if (mode === 'on') progress = new Date(Math.min(Date.parse(at), from + span)).toISOString();
+    else ms += span;
+    since = null;
+    until = null;
+  }
+  return { pause: since == null && !ms ? null : { from: progress, since, until, ms }, progress_at: progress };
+}
+// Whether the progress clock at on would be past its deadline at `at`, for running ticket `t` with its
+// run pause `pause` (at shadow): its progress_at moved on by the closed holds' span, and an open hold
+// pausing it up to suiteHoldMs and adding that hold to its deadline past it.
+function onDue(t, pause, at) {
+  const now = Date.parse(at);
+  const stage = String(t.stage ?? '?');
+  const hold = suiteHoldMs(stage);
+  const open = pause?.since != null && t.suite_wait_since == null ? now - Date.parse(pause.since) : null;
+  if (open != null && open <= hold) return false;
+  return now >= Date.parse(t.progress_at) + (pause?.ms ?? 0) + progressMs(stage) + (open != null ? hold : 0);
+}
+
 // What ticket `t` waits on at `at`: { <on>: { id (what identifies that wait), since (where another step
 // first saw it), ms (its deadline, where not WAITS'), owner (whether another step decides when it is the person's), said (that step's
 // words once it has: '' where that step says them itself), held (the tickets holding every slot it
 // could use, or null), collision (the files and tickets holding it back, or null), holders (for a
 // lock wait, the runs holding its lock) } }. `heldBy` and `collision` are those for t, or null; `runs`
 // every open run record (openRuns). `answer` is GitHub's mergeability read again this pass
-// ({ mergeable, mergeState }), or null unread.
-export function waitsOf(t, at, heldBy = null, collision = null, runs = [], answer = null) {
+// ({ mergeable, mergeState }), or null unread. `runHold` is when the run pause open at on began (runPause),
+// or null: it holds the progress wait as a suite wait does.
+export function waitsOf(t, at, heldBy = null, collision = null, runs = [], answer = null, runHold = null) {
   const now = {};
   const s = prStatusOf(t);
   if (s?.state === 'OPEN' && s.mergeable === 'UNKNOWN' && !answered(s) && !answered(answer)) {
@@ -164,9 +228,10 @@ export function waitsOf(t, at, heldBy = null, collision = null, runs = [], answe
     const stage = String(t.stage ?? '?');
     // A suite wait held past its hold no longer owns the wait: the clock runs again, the hold paused.
     const read = t.progress_sha && typeof t.progress_sha === 'object' ? t.progress_sha : {};
-    const held = t.suite_wait_since != null;
+    // A run pause at on holds it the same way, from when it began.
+    const held = t.suite_wait_since != null || runHold != null;
     const hold = suiteHoldMs(stage);
-    const pastHold = held && Date.parse(at) - t.suite_wait_since > hold;
+    const pastHold = held && Date.parse(at) - (t.suite_wait_since ?? Date.parse(runHold)) > hold;
     now.progress = { id: { stage, head: read.head ?? null, pushed: read.pushed ?? null }, since: t.progress_at, follows: true,
       ms: progressMs(stage) + (pastHold ? hold : 0), owner: held && !pastHold, said: null };
   }
@@ -250,15 +315,15 @@ const collisionLine = (t, w) => `${t.key}: ${collisionWaitWords(w.collision)} �
 // a memory, usage, lock or maintenance hold keeps it this pass) is set: then it waits, unescalated.
 // A wait escalated to `log` is said once, on the pass that escalates it, in `logs` ([{ cause or list, line }],
 // LOG_TO), never under WAITING ON YOU. `runs` is every open run record (openRuns). `answer` is GitHub's
-// mergeability read again for t this pass (waitsOf), or null.
-export function nextWaits(t, at, heldBy = null, collision = null, { requeue = false, hold = null, runs = [], answer = null } = {}) {
+// mergeability read again for t this pass (waitsOf), or null. `runHold` is waitsOf's.
+export function nextWaits(t, at, heldBy = null, collision = null, { requeue = false, hold = null, runs = [], answer = null, runHold = null } = {}) {
   const was = t.waits && typeof t.waits === 'object' ? t.waits : {};
   const next = {};
   const lines = [];
   const held = [];
   const requeues = [];
   const logs = [];
-  for (const [on, { id, since: first, follows = false, ms = WAITS[on].ms, owner, said, held: by = null, collision: col = null, holders, cmd }] of Object.entries(waitsOf(t, at, heldBy, collision, runs, answer))) {
+  for (const [on, { id, since: first, follows = false, ms = WAITS[on].ms, owner, said, held: by = null, collision: col = null, holders, cmd }] of Object.entries(waitsOf(t, at, heldBy, collision, runs, answer, runHold))) {
     const matched = was[on] && Object.entries(id).every(([k, v]) => was[on][k] === v) ? was[on] : null;
     const kept = matched?.requeued ? { requeued: matched.requeued } : {};
     // A wait that follows its start keeps it only once escalated: until then its start and deadline move with it.
@@ -402,29 +467,60 @@ function restartCheck(t, waits, at, mode, dry, registryRead = true) {
   return { waits, actions: [{ type: 'restart', key: t.key, sid: t.session_id ?? null, question, sets, line, entry: entry('restart') }] };
 }
 
+// At shadow, what the run pause does for running ticket `t` at `at`, with its waits as the restart check
+// left them and its run pause `pause`: -> { waits, actions }. A NOT PROGRESSING line said this pass that
+// the clock at on would not have said is a `spared` line, its wait marked `run_spared`; a spared one the
+// clock at on then reaches while the wait stays open is an `unspared` line, marked `run_unspared`. Each
+// is keyed on the ticket and the wait's `escalated`, once.
+function sparedCheck(t, waits, pause, at, dry) {
+  const none = { waits, actions: [] };
+  const w = waits.progress;
+  if (!w?.escalated || w.run_unspared) return none;
+  const fresh = w.escalated === at && !w.run_spared;
+  if (!fresh && !w.run_spared) return none;
+  if (onDue(t, pause, at) === fresh) return none;
+  const kind = fresh ? 'spared' : 'unspared';
+  const open = pause?.since != null ? Date.parse(at) - Date.parse(pause.since) : 0;
+  const entry = { at, key: t.key, mode: 'shadow', kind, stage: String(t.stage ?? '?'), since: w.since, escalated: w.escalated,
+    held: pause?.since != null, paused_mins: Math.floor(((pause?.ms ?? 0) + open) / MIN) };
+  return { waits: { ...waits, progress: { ...w, [fresh ? 'run_spared' : 'run_unspared']: at } }, actions: dry ? [] : [{ type: 'run-aware-log', entry }] };
+}
+
 export function decideDeadlines(snap) {
   const actions = [];
   const runs = snap.testRuns ?? [];
   const mode = revertFirstMode(snap.stallRestart);
-  for (const t of Object.values(snap.tickets)) {
+  const runAware = runAwareMode(snap.runAware);
+  for (const was of Object.values(snap.tickets)) {
     // A record whose process has gone is closed as orphaned, and said once it is: nobody's, a test lock note.
-    for (const r of runsOf(t, runs).filter((x) => !x.alive)) {
-      actions.push(snap.dry ? waitOn(t.key, ORPHAN_CAUSE, `${orphanLine(t, r)} (dry run: not closed)`)
-        : { type: 'close-run', key: t.key, run: r, cause: ORPHAN_CAUSE, line: orphanLine(t, r) });
+    for (const r of runsOf(was, runs).filter((x) => !x.alive)) {
+      actions.push(snap.dry ? waitOn(was.key, ORPHAN_CAUSE, `${orphanLine(was, r)} (dry run: not closed)`)
+        : { type: 'close-run', key: was.key, run: r, cause: ORPHAN_CAUSE, line: orphanLine(was, r) });
     }
+    // Its run pause first: at on, a hold that closed this pass has moved its progress time on.
+    const rp = runPause(was, runs, snap.at, runAware);
+    const t = rp.progress_at === was.progress_at ? was : { ...was, progress_at: rp.progress_at };
     const swept = nextWaits(t, snap.at, snap.slotHeld?.[t.key] ?? null, snap.collisionHeld?.[t.key] ?? null,
-      { requeue: snap.handoffRequeue === true, hold: snap.handoffHolds?.[t.key] ?? null, runs, answer: snap.mergeAnswers?.[t.key] ?? null });
+      { requeue: snap.handoffRequeue === true, hold: snap.handoffHolds?.[t.key] ?? null, runs, answer: snap.mergeAnswers?.[t.key] ?? null,
+        runHold: runAware === 'on' ? rp.pause?.since ?? null : null });
     const { lines, held, requeues, logs } = swept;
     // A hung worker (the restart check): its line, or its restart, once the waits' own lines are said.
     const check = restartCheck(t, swept.waits, snap.at, mode, snap.dry, snap.registryRead !== false);
-    const { waits } = check;
+    const shadow = runAware === 'shadow' ? sparedCheck(t, check.waits, rp.pause, snap.at, snap.dry) : { waits: check.waits, actions: [] };
+    const { waits } = shadow;
     // An escalated wait is made the person's; one held by full slots or a file's budget waits on a slot.
     for (const line of lines) actions.push(waitOn(t.key, 'step', line));
     for (const line of held) actions.push(waitOn(t.key, 'slot', line));
     // A wait escalated to the log goes where its cause says, or on its own list where it names none.
     for (const { list, cause, line } of logs) actions.push(cause ? waitOn(t.key, cause, line) : say(t.key, list, line));
+    for (const a of shadow.actions) actions.push(a);
     const open = Object.keys(waits).length ? waits : null;
-    const write = !snap.dry && JSON.stringify(open) !== JSON.stringify(t.waits ?? null) ? set(t.key, `waits=${JSON.stringify(open)}`) : null;
+    const fields = [
+      ...(JSON.stringify(open) !== JSON.stringify(t.waits ?? null) ? [`waits=${JSON.stringify(open)}`] : []),
+      ...(JSON.stringify(rp.pause) !== JSON.stringify(was.run_pause ?? null) ? [`run_pause=${JSON.stringify(rp.pause)}`] : []),
+      ...(t.progress_at !== was.progress_at ? [`progress_at=${t.progress_at}`] : []),
+    ];
+    const write = !snap.dry && fields.length ? set(t.key, ...fields) : null;
     // The restart, its line said, its entry logged and its wait written (`then`) by its handler only once
     // it is requeued; one refused is the handler's to say, and the wait is left as it was for the next pass.
     const restart = check.actions.find((a) => a.type === 'restart');
