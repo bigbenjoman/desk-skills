@@ -335,7 +335,8 @@ function verdictCard(s) {
     if (l.cheaper_pct != null && Math.round(Math.abs(l.cheaper_pct)) >= 1) parts.push(`cost ${Math.round(Math.abs(l.cheaper_pct))}% ${l.cheaper_pct >= 0 ? 'less' : 'more'}`);
     if ((l.time === 'faster' || l.time === 'slower') && l.faster_pct != null) parts.push(`finish ${Math.round(Math.abs(l.faster_pct))}% ${l.time}`);
     // The line's figures are last week against before levers, so the headline names the week: the cost
-    // tile beside it compares every ticket to date, and an unnamed period read as a contradiction.
+    // tile beside it averages every merged ticket with a recorded cost to date, and an unnamed period
+    // read as a contradiction.
     const good = parts.length ? `Last week, tickets ${parts.join(' and ')} than before levers` : null;
     const bad = v.problem ? problemWords(v.problem) : null;
     // With nothing to name, the headline says why: no merge yet, merges with no cost to read, a trial
