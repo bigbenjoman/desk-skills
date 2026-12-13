@@ -1,8 +1,8 @@
 // suite: fix-try replay (which inventoried fix tries look avoidable, and their dollars a day by cause and repo)
 // layer: L2
 // covers: desk/bin/fix-try-replay.mjs desk/bin/fix-try-inventory.mjs desk/bin/base-reads.mjs
-// The same tickets in two archives, tests/fixtures/fix-try-replay: `old` as queues wrote a red-check try
-// before 2026-11-30 (its checks only in its `what`), `new` as they do now. Both name commits of the scratch
+// The same tickets in two archives, tests/fixtures/fix-try-replay: `old` with a red-check try naming its
+// checks only in its `what`, `new` with them in its `checks`. Both name commits of the scratch
 // repo built here, whose dates and authors are fixed so its commits are the same each run.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readdirSync, writeFileSync } from 'node:fs';

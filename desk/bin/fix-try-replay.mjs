@@ -25,7 +25,7 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { calledJob, makeBaseReads, memo } from './base-reads.mjs';
+import { makeBaseReads, memo } from './base-reads.mjs';
 import { repoDirs } from './desk-env.mjs';
 import { runsState } from './failure-class.mjs';
 import { sentFor } from './fix-tries.mjs';
@@ -72,8 +72,7 @@ function repoReads({ root, repo, gh }) {
     const tip = tipAt(base, at), reads = tip && readsAt(tip), sha = reads?.mergeBaseOf(head);
     if (!sha) return { unread: 'the base at the time could not be read' };
     const states = checks.map((name) => {
-      const own = reads.checkRunsAt(sha, name), job = own?.length ? null : calledJob(name, reads.callers());
-      const runs = job ? reads.checkRunsAt(sha, job) : own;
+      const runs = reads.jobRunsAt(name, sha);
       return runs == null ? 'unread' : runsState(runs) ?? 'none';
     });
     if (states.includes('pass')) return { hit: false };
