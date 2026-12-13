@@ -312,8 +312,11 @@ export function decideBaseRed(s) {
   if (!s.dry && JSON.stringify(next) !== JSON.stringify(was)) acts.unshift(setBatch(`base_red=${JSON.stringify(next)}`));
   // A spell that ended and a new one that began between two passes: no pass read the green, so the old
   // spell's line is written before its record is replaced, its green taken as the new spell's start (the
-  // latest it can have been) and the line saying so.
-  const ended = !same && !s.dry && was?.since ? spellLine({ ...was, repairs_seen: stampRepairs(was.repairs_seen, spellRepairs(s.repairRows, { since: was.since, key: was.repair?.split(' ')[0] }), s.at) }, s.red.since) : null;
+  // latest it can have been) and the line saying so. Only its own repairs count, those admitted or merged
+  // before the new spell began, and a point this pass stamps after that start (a PR first read now) is
+  // the next spell's time, which spellLine leaves out of the line rather than dropping the line.
+  const ended = !same && !s.dry && was?.since
+    ? spellLine({ ...was, repairs_seen: stampRepairs(was.repairs_seen, spellRepairs(s.repairRows, { since: was.since, key: was.repair?.split(' ')[0], until: s.red.since }), s.at) }, s.red.since) : null;
   if (ended) { const line = { ...ended, green_by: 'next red' }; acts.unshift({ type: 'spell', line, words: spellWords(line) }); }
   return acts;
 }

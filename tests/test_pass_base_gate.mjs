@@ -287,6 +287,19 @@ t('sliceLabel says no slice as null', sliceLabel(undefined), null);
     j([gap.map((a) => a.type).slice(0, 2), gapSpell?.line.detected, gapSpell?.line.green, gapSpell?.line.green_by, gapSpell?.line.phases.at(-1), recordOf(gap)?.since]),
     j([['spell', 'set-batch'], SINCE, NEXT, 'next red', { from: 'repair merged', to: 'green', minutes: 170 }, NEXT]));
   t('DS-1659 AC3 and its report line says the green is taken from the next spell', /no pass read its green, so it is taken as the next spell's start/.test(gapSpell?.words ?? ''), true);
+  // Its repair opened, merged and went green, then a new red, all inside one pass interval: the PR first
+  // read on this pass is stamped after the taken green, and that phase is left out, not the whole line.
+  const onlySpawned = recordOf(decide({ recorded: rec, at: minsOn(15), repairRows: repairRows(), repair: 'base-red-main-20261118113000' }));
+  const quick = decide({ recorded: onlySpawned, red: nextRed, at: minsOn(310), repairRows: repairRows({ result: { pr: 902 }, merged_at: minsOn(130) }) }).find((a) => a.type === 'spell');
+  t('DS-1659 AC3 a replaced spell whose PR was first read after the next red still writes its line, without that phase',
+    j(quick?.line.phases.map((p) => `${p.from}>${p.to}`)), j(['detected>repair spawned', 'repair spawned>repair merged', 'repair merged>green']));
+  // The new spell's repair already spawned when the pass reads the red: it is not the old spell's.
+  const newRepair = { key: 'base-red-main-20261118163000', added_at: minsOn(301), spawned_at: minsOn(302) };
+  const both = decide({ recorded: rec, red: nextRed, at: minsOn(310), repairRows: [newRepair], repair: newRepair.key });
+  const bothSpell = both.find((a) => a.type === 'spell');
+  t('DS-1659 AC3 the new spell\'s repair, spawned before the pass, is not the replaced spell\'s, and the old line is written',
+    j([bothSpell?.line.repairs.map((r) => r.key), bothSpell?.line.phases.map((p) => `${p.from}>${p.to}`), Object.keys(recordOf(both)?.repairs_seen ?? {})]),
+    j([[], ['detected>green'], [newRepair.key]]));
   t('DS-1659 AC3 the same spell read again, or a dry run, writes no such line',
     j([decide({ recorded: s3, at: minsOn(140) }).some((a) => a.type === 'spell'), decide({ recorded: s3, red: nextRed, dry: true }).some((a) => a.type === 'spell')]), j([false, false]));
   t('DS-1659 AC3 a stale driver record, or a dry run, writes no spell', j([decide({ recorded: s3, red: null, known: false, line: null }), decide({ recorded: s3, red: null, line: null, dry: true })]), '[[],[]]');
@@ -297,6 +310,13 @@ t('sliceLabel says no slice as null', sliceLabel(undefined), null);
   const kept = [recordSpell(SD, other).kept, recordSpell(SD, sp.line).kept, recordSpell(SD, other).kept, recordSpell(SD, { ...other, branch: 'release' }).kept];
   t('DS-1659 AC3 one spell written by two batches is one line in the repo file, the one with more phases; another branch\'s is its own',
     j([kept, spells().map((l) => [l.branch, l.phases.length])]), j([['added', 'replaced', 'already', 'added'], [['main', 4], ['release', 1]]]));
+  // Two spells back to back: the first's green is the second's start (`green_by: 'next red'`), so the two
+  // touch there and are still two lines, whichever has more phases.
+  const BD = scratch('base-red-spells-back-');
+  const firstOf = { ...gapSpell.line }, secondOf = { ...sp.line, detected: NEXT, green: minsOn(400) };
+  const backToBack = [recordSpell(BD, firstOf).kept, recordSpell(BD, secondOf).kept, recordSpell(BD, { ...byHand.line, detected: NEXT, green: minsOn(400) }).kept];
+  t('DS-1659 AC3 a spell starting where a replaced one\'s green was taken is a line of its own',
+    j([backToBack, readFileSync(`${BD}/base-red-spells.jsonl`, 'utf8').trim().split('\n').map((l) => JSON.parse(l).detected)]), j([['added', 'added', 'already'], [SINCE, NEXT]]));
   t('DS-1659 AC3 an unwritable state folder is said, not thrown', j([recordSpell(`${SD}/base-red-spells.jsonl/x`, sp.line).ok]), j([false]));
   const rep = [`base_red=${j({ since: NEXT })}`];
   t('DS-1659 AC3 a spell line not written keeps the record, cleared or replaced, for the next pass to write it',

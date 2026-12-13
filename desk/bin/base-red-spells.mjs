@@ -27,10 +27,13 @@ const prOf = (row) => {
 };
 
 // The repair rows of the spell that began at `since`: the one the spell is on (`key`), and any admitted
-// or merged since the spell began. An earlier spell's repair, merged before it, is not this one's.
-export function spellRepairs(rows, { since, key = null }) {
-  const from = ms(since);
-  return (Array.isArray(rows) ? rows : []).filter((r) => r?.key && (r.key === key || ms(r.added_at) >= from || ms(r.merged_at) >= from));
+// or merged since the spell began. An earlier spell's repair, merged before it, is not this one's. With
+// `until` (a spell a new one replaced, ended at the new one's start), a row admitted or merged from then
+// on is the new spell's, not this one's.
+export function spellRepairs(rows, { since, key = null, until = null }) {
+  const from = ms(since), to = until == null ? Infinity : ms(until);
+  const inSpell = (x) => ms(x) >= from && ms(x) < to;
+  return (Array.isArray(rows) ? rows : []).filter((r) => r?.key && (r.key === key || inSpell(r.added_at) || inSpell(r.merged_at)));
 }
 
 // `seen` (the record's `repairs_seen`, { <key>: { spawned, pr, opened, merged } }) brought up to date with
@@ -57,10 +60,14 @@ export function spellLine(rec, green) {
   const merges = repairs.map((r) => r.merged).filter((x) => Number.isFinite(ms(x)));
   const points = [['detected', rec.since], ['repair spawned', earliest(repairs.map((r) => r.spawned))], ['PR opened', earliest(repairs.map((r) => r.opened))],
     ['repair merged', merges.sort((a, b) => ms(b) - ms(a))[0] ?? null], ['green', green]];
-  // Each point present and not before the one kept last: an earlier spell's repair spawned before this
-  // spell began says nothing of this one's time to spawn.
+  // Each point present, not before the one kept last and not after the green: an earlier spell's repair
+  // spawned before this spell began says nothing of this one's time to spawn, and a point after the green
+  // (a spell a new one replaced, whose green is taken as that one's start) is the next spell's.
   const kept = [];
-  for (const [name, at] of points) if (Number.isFinite(ms(at)) && (!kept.length || ms(at) >= ms(kept[kept.length - 1][1]))) kept.push([name, at]);
+  for (const [name, at] of points) {
+    if (!Number.isFinite(ms(at)) || (name !== 'green' && ms(at) > ms(green))) continue;
+    if (!kept.length || ms(at) >= ms(kept[kept.length - 1][1])) kept.push([name, at]);
+  }
   if (kept[kept.length - 1]?.[0] !== 'green') return null;
   const phases = kept.slice(1).map(([to, at], i) => ({ from: kept[i][0], to, minutes: minutes(kept[i][1], at) }));
   const top = phases.reduce((m, p) => (m == null || p.minutes > m.minutes ? p : m), null);
@@ -74,7 +81,10 @@ export const spellWords = (l) => `${l.branch}: RED BASE spell over, red ${fmt(l.
   + `${l.longest ? ` (longest: ${l.longest})` : ''}${l.green_by === 'next red' ? `; no pass read its green, so it is taken as the next spell's start, ${l.green}` : ''}`;
 
 const parse = (l) => { try { return JSON.parse(l); } catch { return null; } };
-const sameSpell = (a, b) => a?.branch === b.branch && ms(a.detected) <= ms(b.green) && ms(b.detected) <= ms(a.green);
+// Two lines are one spell where their red times overlap. A green taken from the next spell's start
+// (`green_by: 'next red'`) is exclusive: that spell begins there, so one starting at it is the next.
+const startsBy = (x, y) => (y.green_by === 'next red' ? ms(x.detected) < ms(y.green) : ms(x.detected) <= ms(y.green));
+const sameSpell = (a, b) => a?.branch === b.branch && startsBy(a, b) && startsBy(b, a);
 const fuller = (a, b) => a.phases.length - b.phases.length || ms(b.detected) - ms(a.detected);
 
 // Writes the spell's line to `state` (the repo's state): added, or in place of another batch's line for
