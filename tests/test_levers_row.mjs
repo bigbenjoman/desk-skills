@@ -92,7 +92,7 @@ t('AC1 exits 0', r.status, 0);
 t('AC1 preflight is pinned', state(r, 'preflight'), 'pinned');
 t('AC1 every other lever is auto', others(r, 'preflight').sort(), ['auto', 'auto, eligible, not drawing']);
 t('AC1 only the pin is on', lines(r)[0], 'on: preflight');
-// DS-1652: auto resolves a lever the registry has not trialled to off, so it prints as off, not auto.
+// auto resolves a lever the registry has not trialled to off, so it prints as off, not auto.
 const untrialled = Object.keys(REGISTRY).filter((n) => !REGISTRY[n].trialled);
 t('DS-1652 AC3 the registry has untrialled levers to check', untrialled.length > 0, true);
 t('DS-1652 AC3 every untrialled lever under auto prints off (pin to enable)', untrialled.map((n) => [n, state(r, n)]), untrialled.map((n) => [n, 'off (pin to enable)']));
