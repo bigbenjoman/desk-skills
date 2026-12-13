@@ -1,11 +1,35 @@
 // suite: upload batches (the uploader's file list, batches, tags file, resume, stall stop and sha256 reuse)
 // layer: L1
-import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
-import { join, basename } from 'node:path';
-import { createHash } from 'node:crypto';
-import { runUpload, tagsPath, fileSha, altOf, batchesOf, linkIn, BATCH_SIZE, EXIT_THROTTLED, EXIT_PACED, THROTTLE_MS } from '../desk/bin/upload-batches.mjs';
-import { swapCells, dragFiles } from '../desk/bin/evidence.mjs';
+import {
+  dragFiles,
+  swapCells,
+} from '../desk/bin/evidence.mjs';
+import {
+  BATCH_SIZE,
+  EXIT_PACED,
+  EXIT_THROTTLED,
+  NO_CELL,
+  THROTTLE_MS,
+  altOf,
+  batchesOf,
+  fileSha,
+  linkIn,
+  runUpload,
+  tagsPath,
+} from '../desk/bin/upload-batches.mjs';
 import { scratch } from './scratch.mjs';
+import { createHash } from 'node:crypto';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  basename,
+  join,
+} from 'node:path';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
 
@@ -287,6 +311,30 @@ const uploaded = (page) => page.batches.flat().map((p) => basename(nameOf(p)));
   const p2 = fakePage();
   await runUpload({ dir: free, readBody: () => body(['b.png']), writeBody: () => {}, openPage: p2.open, now, sleep, pollMs: 1000, stallMs: 180000, passed: null });
   t('DS-550 AC5 with no gate the browser reads the file by its path, as before (negative control)', typeof p2.batches.flat()[0], 'string');
+}
+
+// ---- DS-1616: a capture of 9 files whose body names 6: the 3 left out are recorded as skipped ------
+{
+  const shots = ['375-before-1', '375-after-1', '375-before-2', '375-after-2', '375-before-3', '375-after-3', '375-before-4', '375-after-4', '1440-after-1'].map((s) => `${s}.png`);
+  const unnamed = ['375-after-1.png', '375-after-4.png', '375-before-4.png'];
+  const dir = folder(shots);
+  const pr = { body: body(shots.filter((s) => !unnamed.includes(s))), edits: 0 };
+  const page = fakePage();
+  const r = await run(dir, pr, page);
+  const tags = JSON.parse(readFileSync(tagsPath(dir), 'utf8'));
+  t('DS-1616 AC2 the 6 files the cells name are uploaded', [r.code, uploaded(page).length, Object.keys(tags.files).length].join(), '0,6,6');
+  t('DS-1616 AC2 each file left out is recorded as skipped, by its hash', Object.keys(tags.skipped).sort().join(), [...unnamed].sort().join());
+  t('DS-1616 AC2 with its reason', unnamed.every((f) => tags.skipped[f].reason === NO_CELL && tags.skipped[f].sha256 === fileSha(join(dir, f))), true);
+  t('DS-1616 AC2 and the run says so', r.lines[1], `left out 3 file(s), each as ${NO_CELL} (recorded as skipped in ${tagsPath(dir)}): ${Object.keys(tags.skipped).join(', ')}`);
+  // Every distinct file is now linked or skipped, so a later run uploads nothing and rewrites nothing.
+  const again = fakePage(), before = readFileSync(tagsPath(dir), 'utf8');
+  clock.t += 24 * 3600 * 1000;
+  const r2 = await run(dir, { body: body(shots.filter((s) => !unnamed.includes(s))), edits: 0 }, again);
+  t('DS-1616 AC2 a rerun a day on uploads nothing and leaves the tags file as it was', [r2.code, again.batches.length, readFileSync(tagsPath(dir), 'utf8') === before].join(), '0,0,true');
+  // A run stopped by GitHub's rate limit has not finished, so it records nothing skipped.
+  const stopped = folder(['a.png', 'b.png', 'c.png']);
+  await run(stopped, { body: body(['a.png', 'b.png']), edits: 0 }, fakePage({ stallAt: 1, partial: 1 }));
+  t('DS-1616 AC2 a throttled run records nothing skipped', Object.keys(JSON.parse(readFileSync(tagsPath(stopped), 'utf8')).skipped ?? {}).length, 0);
 }
 
 rmSync(ROOT, { recursive: true, force: true });

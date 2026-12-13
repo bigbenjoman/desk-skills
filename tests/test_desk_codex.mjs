@@ -75,7 +75,7 @@ case "$(cat "${T}/mode")" in
     for a in "$@"; do [ "$prev" = --cd ] && wd="$a"; [ "$prev" = -m ] && m="$a"; prev="$a"; done
     [ -s "${T}/ranmodel" ] && m="$(cat "${T}/ranmodel")"
     d="$CODEX_HOME/sessions/2026/12/09"; mkdir -p "$d"; now="$(date +%s)"
-    printf '{"type":"session_meta","payload":{"cwd":"%s"}}\\n{"type":"turn_context","payload":{"model":"%s","effort":"low"}}\\n{"timestamp":"%s","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":12,"window_minutes":300,"resets_at":%s},"secondary":{"used_percent":42,"window_minutes":10080,"resets_at":%s},"plan_type":"pro"}}}\\n' "$wd" "$m" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$((now + 3600))" "$((now + 86400))" > "$d/rollout-$$-$RANDOM.jsonl"
+    printf '{"type":"session_meta","payload":{"cwd":"%s"}}\\n{"type":"turn_context","payload":{"model":"%s","effort":"low"}}\\n{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"%s"}]}}\\n{"timestamp":"%s","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":12,"window_minutes":300,"resets_at":%s},"secondary":{"used_percent":42,"window_minutes":10080,"resets_at":%s},"plan_type":"pro"}}}\\n' "$wd" "$m" "$prev" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$((now + 3600))" "$((now + 86400))" > "$d/rollout-$$-$RANDOM.jsonl"
     printf 'FINAL ANSWER\\n' > "$out" ;;
   notfound) echo "ERROR: unexpected status 404 Not Found: model not found: $(printf '%s\n' "$@" | grep -A1 -x -- -m | tail -1)" >&2; exit 1 ;;
   catalog) echo "error: The model is not in catalog for this account" >&2; exit 1 ;;
@@ -215,6 +215,7 @@ t('DS-1451 AC4 it says the login\'s weekly allowance after the call', /desk-code
 let call = lastCall();
 t('DS-1451 AC2 AC4 the call is logged with its role, checkout, the model named and the model that ran, and the allowance',
   [call.role, call.want, call.ran, call.mismatch, call.answered, call.allowance.used, call.allowance.why], ['finder', 'm-find', 'm-find', false, true, 42, null]);
+t('DS-1627 AC9 and with the folder it ran in, its session log and that no worker made it', [call.cwd, /^rollout-.*\.jsonl$/.test(call.log), call.worker], [T, true, false]);
 r = codex(['refuter', '--cd', T, 'Refute: a.ts:1']);
 t('DS-1451 AC2 the refuter runs on its own model, and that is the one logged', [r.status, pair('-m'), lastCall().role, lastCall().ran], [0, 'm-ref', 'refuter', 'm-ref']);
 writeFileSync(join(T, 'ranmodel'), 'gpt-other');

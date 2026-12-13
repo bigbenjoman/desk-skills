@@ -113,7 +113,8 @@ cleared put-offs").
   queued in a running batch of that repo on this computer, `check "<name>" on pr <n> passes` for
   that check green on the PR's head (several quoted names joined by `and`), `commit <sha> on
   <branch>` for origin's branch holding it, `after <ISO time>` for that time to pass, with its zone
-  (`Z` or an offset), or `none`), or
+  (`Z` or an offset), `lock <class> free` only where with-lock.sh exited 76 and told you to, or
+  `none`), or
   `queue.mjs clears-when <TICKET> "<condition>"` from you or the decider, is stored as the park's
   `clears_when` (`clears-when.mjs`). It names the one fact the park waits on, never a guess, and is
   left out (or `none`) when only a person can settle it. A `file <path> exists` is read against the
@@ -144,6 +145,7 @@ cleared put-offs").
   | `commit <sha> on <branch>` | `commit 4f2a9c1 on main` |
   | `gh pr view <n> [--repo <owner/name>] reports MERGED` | `gh pr view 812 --repo acme/web reports MERGED` |
   | `after <ISO time>` | `after 2026-12-01T10:00:00Z` |
+  | `lock <class> free` | `lock test free` |
   | `none` | `none` |
 
   **Three waits that could never clear are refused as the pass harvests them** (`--check` refuses
@@ -172,7 +174,7 @@ cleared put-offs").
   check that could not run (the park left as it is), is one line under `clears-when:` in the report.
   An idle supervised batch with anything parked or failed still runs a pass every 30 minutes
   (`DESK_IDLE_RECHECK_MS`), so a condition cleared outside the queue is seen, and every 2 minutes
-  (`DESK_RUN_RECHECK_MS`) while a park waits on an Actions run or a PR's checks. A park with a recorded
+  (`DESK_RUN_RECHECK_MS`) while a park waits on an Actions run, a PR's checks or a lock slot. A park with a recorded
   condition is settled by those checks, so neither the decider, the digest nor the pass's NOTIFY line takes it up, unless
   only the person makes it hold (a file they are asked to save, or issue links). A park on a PR
   merging whose PR conflicts with its base or was closed unmerged stays in NOTIFY, with that note.
