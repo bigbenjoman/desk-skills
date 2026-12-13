@@ -98,8 +98,8 @@ function liveTicket(key, state) {
 
 // {text}, the words of `key`'s ticket alone: its summary and description, or its ticket file whole. Never
 // its comments, labels or links. {why} when it could not be read.
-export function ticketText(key, { state = stateDir() } = {}) {
-  const { ticket, why } = liveTicket(key, state);
+export function ticketText(key) {
+  const { ticket, why } = liveTicket(key, stateDir());
   return why ? { why } : { text: ticket.text ?? `${ticket.summary}\n\n${ticket.description}` };
 }
 

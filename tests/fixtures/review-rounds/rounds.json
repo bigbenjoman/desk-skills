@@ -4,6 +4,7 @@
   "pr": {
     "number": 7,
     "title": "fix(cart): keep the discount on a reload",
+    "body": "A reload drops the discount, so it is read again from the cart.",
     "baseRefName": "main",
     "headRefOid": "1111111111111111111111111111111111111111",
     "mergeStateStatus": "BLOCKED",

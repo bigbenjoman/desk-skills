@@ -16,6 +16,7 @@
 //                          the PR's state, read by the program the merge driver compares before it reuses a
 //                          gate verdict (merge-driver-lib.sh PR_STATE_JQ); null with no PR.
 //                          updatedAt is no part of it there or here: it moves with every posted review
+//   body                   the PR's description, which every seat reads as its intent, hashed; null with no PR
 //   ticket                 the ticket's summary and description, hashed; null with no ticket
 //   seats                  the roles dispatched, sorted
 //   rubric                 the review instructions, hashed: desk-review's SKILL.md and references, the
@@ -54,7 +55,7 @@ const NO_PR = { sha: null, merge: null, review: null, auto: null, title: null, q
 // or null with none; `rubric` the review instructions as [name, text] pairs.
 export function roundInputs({ head, base, baseSha, view = null, ticket = null, seats, rubric }) {
   return {
-    ...(view ? prState(view) : { ...NO_PR, base }), pr: view?.number ?? null, head, base_sha: baseSha,
+    ...(view ? prState(view) : { ...NO_PR, base }), pr: view?.number ?? null, body: view ? textHash(view.body) : null, head, base_sha: baseSha,
     ticket: ticket == null ? null : textHash(ticket), seats: [...new Set(seats)].sort(), rubric: inputsHash(Object.fromEntries(rubric)),
   };
 }
@@ -102,7 +103,7 @@ function main(argv) {
     const head = ran('git', ['rev-parse', 'HEAD']).trim();
     const baseSha = ran('git', ['rev-parse', '--verify', `origin/${base}^{commit}`]).trim();
     const fields = () => withLib('echo "$PR_STATE_FIELDS"').trim().split(',').filter((f) => f !== 'updatedAt');
-    const view = pr == null ? null : JSON.parse(ran('gh', ['pr', 'view', pr, '--repo', E.ghRepo(), '--json', ['number', 'title', 'baseRefName', ...fields()].join(',')]));
+    const view = pr == null ? null : JSON.parse(ran('gh', ['pr', 'view', pr, '--repo', E.ghRepo(), '--json', ['number', 'title', 'body', 'baseRefName', ...fields()].join(',')]));
     const f = fingerprintOf(roundInputs({ head, base, baseSha, view, ticket: ticketNow(opt('--ticket')), seats, rubric: rubricNow(head) }), started);
     writeFileSync(out, `${JSON.stringify(f)}\n`);
     console.log(`fingerprint v${f.v} ${f.hash} written to ${out}`);

@@ -32,8 +32,8 @@ const results = (head) => ({ sha: head, round: 1, gaps: 0, skipped_files: 0, sea
 const lineFor = (r) => findingsLine(results(FIX.inputs.head), r.reviewer ?? 'pr',
   { run: r.run ?? r.started?.replace(/\D/g, ''), fingerprint: r.fingerprint == null ? null : fingerprintOf(inputsOf(r.inputs), r.started, r.fingerprint) });
 let ids = 0;
-const turn = ({ at, tokens, stage, round }, model = 'claude-opus-5-5') => JSON.stringify({ type: 'assistant', timestamp: at, message: { id: `m${++ids}`, model,
-  content: [{ type: 'text', text: stage ? `AUTOPILOT_STAGE: ${stage}` : round ? lineFor(round) : 'reviewing' }], usage: { input_tokens: tokens, output_tokens: 0 } } });
+const turn = ({ at, tokens, stage, round, say }, model = 'claude-opus-5-5') => JSON.stringify({ type: 'assistant', timestamp: at, message: { id: `m${++ids}`, model,
+  content: [{ type: 'text', text: say ? say : stage ? `AUTOPILOT_STAGE: ${stage}` : round ? lineFor(round) : 'reviewing' }], usage: { input_tokens: tokens, output_tokens: 0 } } });
 const result = (cost) => JSON.stringify({ type: 'result', total_cost_usd: cost, modelUsage: { 'claude-opus-5-5': { outputTokens: 0 } } });
 const logText = (s) => `${[...s.turns.map((x) => turn(x)), ...(s.cost == null ? [] : [result(s.cost)])].join('\n')}\n`;
 
@@ -51,19 +51,19 @@ const row = jsonl(findingsPath(STATE, 'ACME-1'))[0];
 const inputs = row.fingerprint.inputs;
 t('AC1 the round\'s row holds a versioned fingerprint and when the round started', [row.fingerprint.v, /^[0-9a-f]{16,}$/.test(row.fingerprint.hash), row.fingerprint.started], [1, true, '2026-11-10T10:01:00Z']);
 t('AC1 its inputs: the PR\'s state, the base\'s commit, the ticket, the seats and the rubric', Object.keys(inputs).sort(),
-  ['auto', 'base', 'base_sha', 'checks', 'head', 'merge', 'pr', 'queued', 'review', 'rubric', 'seats', 'sha', 'ticket', 'title']);
-t('AC1 the ticket and the rubric are kept as hashes, never as text', [inputs.ticket, inputs.rubric].map((h) => /^[0-9a-f]+$/.test(h)), [true, true]);
+  ['auto', 'base', 'base_sha', 'body', 'checks', 'head', 'merge', 'pr', 'queued', 'review', 'rubric', 'seats', 'sha', 'ticket', 'title']);
+t('AC1 the PR\'s description, the ticket and the rubric are kept as hashes, never as text', [inputs.body, inputs.ticket, inputs.rubric].map((h) => /^[0-9a-f]+$/.test(h)), [true, true, true]);
 const hash = (o, view) => fingerprintOf(inputsOf(o, view), 'x').hash;
 const was = hash();
 for (const [what, o, view] of [
   ['the ticket\'s text', { ticket: 'another' }], ['the seats', { seats: ['correctness'] }], ['the rubric', { rubric: [['SKILL.md', 'reworded'], ['bar', 'what blocks']] }],
-  ['the head', { head: '2'.repeat(40) }], ['the base branch', {}, { ...FIX.pr, baseRefName: 'next' }], ['the PR title', {}, { ...FIX.pr, title: 'x' }],
+  ['the head', { head: '2'.repeat(40) }], ['the base branch', {}, { ...FIX.pr, baseRefName: 'next' }], ['the PR title', {}, { ...FIX.pr, title: 'x' }], ['the PR description', {}, { ...FIX.pr, body: 'x' }],
   ['the merge state', {}, { ...FIX.pr, mergeStateStatus: 'CLEAN' }], ['the review decision', {}, { ...FIX.pr, reviewDecision: 'APPROVED' }],
   ['auto-merge', {}, { ...FIX.pr, autoMergeRequest: {} }], ['a check', {}, { ...FIX.pr, statusCheckRollup: FIX.pr.statusCheckRollup.slice(1) }],
 ]) t(`AC1 ${what} changes the fingerprint`, hash(o, view) === was, false);
 t('AC1 when the PR was last updated, and the order seats or checks come in, do not',
   [hash({}, { ...FIX.pr, updatedAt: 'later' }), hash({ seats: [...FIX.inputs.seats].reverse() }), hash({}, { ...FIX.pr, statusCheckRollup: [...FIX.pr.statusCheckRollup].reverse() })], [was, was, was]);
-t('AC1 the rounds already recorded keep their hash: a change here needs a new FINGERPRINT_VERSION', was, '864313b56e36e7ba');
+t('AC1 the rounds already recorded keep their hash: a change here needs a new FINGERPRINT_VERSION', was, '5e9f40a29395076f');
 
 const stateIn = ({ sha, merge, review, auto, title, base, queued }) => [sha, merge, review, auto, title, base, queued];
 t('AC1 the PR\'s state is read as it stands', stateIn(inputs), [FIX.pr.headRefOid, 'BLOCKED', '', false, FIX.pr.title, 'main', false]);
@@ -126,6 +126,11 @@ const day = (hhmm, x) => turn({ at: `2026-11-18T${hhmm}:00Z`, tokens: 1000, ...x
 const self = { reviewer: 'self', started: '2026-11-18T10:01:00Z', fingerprint: 1 };
 t('a self-review line printed after the stage moved on is priced from its Stage 4b',
   costs([day('09:00'), day('10:00', { stage: '4b/9 self-review' }), day('10:10'), day('10:20', { stage: '5/9 evidence' }), day('10:30', { round: self }), result(5)]), [3]);
+const verdictOf = (round) => `<!-- desk-review:verdict v=1 sha=${FIX.inputs.head} p0=0 round=${round} -->`;
+t('and it is where that stage printed the round\'s verdict before it was left',
+  costs([day('10:00', { stage: '4b/9 self-review' }), day('10:10'), day('10:15', { say: verdictOf(1) }), day('10:20', { stage: '5/9 evidence' }), day('10:30', { round: self }), result(5)]), [4]);
+t('and from the stage\'s last line, where an earlier round in it printed one',
+  costs([day('10:00', { stage: '4b/9 self-review' }), day('10:10', { round: { ...self, run: 'a' } }), day('10:15', { say: verdictOf(2) }), day('10:20', { stage: '5/9 evidence' }), day('10:30', { round: { ...self, run: 'b' } }), result(5)]), [1, 3]);
 t('one printed after another round\'s line is of unknown cost, so no turn is counted in two rounds',
   costs([day('10:00', { stage: '4b/9 self-review' }), day('10:10'), day('10:20', { stage: '7/9 pr' }), day('10:30', { round: { ...self, reviewer: 'pr' } }), day('10:40', { round: self }), result(5)]), [1, null]);
 t('a stage marker printed again mid-round does not start the round again',
@@ -161,7 +166,7 @@ t('the capture command writes the fingerprint beside the results file', [onPr.st
 const written = existsSync(FILE) ? JSON.parse(readFileSync(FILE, 'utf8')) : { inputs: {} };
 t('it holds the reviewed commit, the base\'s commit, the PR and the seats', [written.inputs.head, written.inputs.base_sha, written.inputs.pr, written.inputs.title, written.inputs.seats], [head, baseSha, 7, FIX.pr.title, ['codex', 'correctness']]);
 t('gh is asked for the PR in the configured repo, and for the state the merge driver reads, less updatedAt', readFileSync(join(T, 'gh.calls'), 'utf8').trim(),
-  'pr view 7 --repo acme/app --json number,title,baseRefName,headRefOid,mergeStateStatus,reviewDecision,autoMergeRequest,statusCheckRollup');
+  'pr view 7 --repo acme/app --json number,title,body,baseRefName,headRefOid,mergeStateStatus,reviewDecision,autoMergeRequest,statusCheckRollup');
 writeFileSync(join(repo, RESULTS), JSON.stringify(results(head)));
 const verdict = () => JSON.parse(node(join(ROOT, 'skills', 'desk-review', 'bin', 'verdict.mjs'), ['--findings', RESULTS, '--reviewer', 'pr']).stdout.replace('AUTOPILOT_FINDINGS: ', ''));
 const kept = parseFindings(JSON.stringify(verdict())).line;

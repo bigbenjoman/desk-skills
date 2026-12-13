@@ -93,7 +93,7 @@ export function parseFindings(raw) {
 // {head, round, reviewer} for a verdict marker or {reviewer: 'self', stage: <n>} for the n-th Stage 4b.
 // `spans` maps each line's roundKey to {from, at}, epoch ms: when the round's stage began, or the line before
 // it there, and when its own line was first printed. A self-review line printed after its Stage 4b was left
-// runs from that stage's start, or has no span (`from` NaN) where another round's line came between.
+// runs from that stage's start, or its last line, or has no span (`from` NaN) where another round's line came between.
 export function reviewRounds(logText) {
   const spans = new Map();
   let stage = null;
@@ -103,10 +103,12 @@ export function reviewRounds(logText) {
   const verdicts = [];
   const missing = [];
   let stage4b = 0;
-  let open = null; // the Stage 4b being worked: {n, rounds, skipped, from}
+  // The Stage 4b being worked: {n, rounds, skipped, from, owed}, `from` when it or its last line came, and
+  // `owed` whether a round in it has no line yet.
+  let open = null;
   let doneSkipped = false; // an AUTOPILOT_DONE saying review=SKIPPED: its Stage 4b ran no round
-  const unfinished = []; // each Stage 4b left with no round in it, when it began, and how many lines preceded its end
-  const close = () => { if (open && !open.rounds) unfinished.push({ n: open.n, after: lines.length, skipped: open.skipped, from: open.from }); open = null; };
+  const unfinished = []; // each Stage 4b left owing a line, and how many lines preceded its end
+  const close = () => { if (open?.owed) unfinished.push({ ...open, after: lines.length }); open = null; };
   const { said, times } = readLog(logText);
   for (const [i, text] of said.entries()) {
     const events = [
@@ -117,7 +119,7 @@ export function reviewRounds(logText) {
     for (const e of events) {
       if (e.kind === 'AUTOPILOT_STAGE') {
         const is4b = /^4b\b/i.test(e.value.trim());
-        if (is4b && !open) open = { n: ++stage4b, rounds: 0, skipped: false, from: times[i] };
+        if (is4b && !open) open = { n: ++stage4b, rounds: 0, skipped: false, from: times[i], owed: true };
         else if (!is4b) close();
         // A stage marker printed again does not start the stage again.
         const next = e.value.trim().split(/\s+/)[0].toLowerCase();
@@ -136,17 +138,17 @@ export function reviewRounds(logText) {
           from = times[i];
         }
         lines.push(p.line);
-        if (open) open.rounds++;
+        if (open) Object.assign(open, { rounds: open.rounds + 1, from, owed: false });
       } else if (e.kind === 'verdict') {
         // A verdict first printed in a Stage 4b is the self-review's; anywhere else it is a PR review's.
         if (!verdicts.some((v) => v.head === e.head && v.round === e.round)) verdicts.push({ head: e.head, round: e.round, reviewer: open ? 'self' : 'pr' });
-        if (open) open.rounds++;
+        if (open) Object.assign(open, { rounds: open.rounds + 1, owed: open.owed || stillMissing(lines, e) });
       }
     }
   }
   // A self-review line printed just after the stage moved on still belongs to that Stage 4b.
   for (const s of unfinished) {
-    if (s.skipped || doneSkipped) continue;
+    if (s.rounds || s.skipped || doneSkipped) continue;
     if (!lines.slice(s.after).some((l) => l.reviewer === 'self')) missing.push({ reviewer: 'self', stage: s.n });
   }
   for (const v of verdicts) if (stillMissing(lines, v)) missing.push(v);
@@ -185,8 +187,7 @@ export function latestPrFindings(state, key) {
 
 // Records what one worker log shows: its rounds' lines in the findings file and its missing or
 // unreadable ones in the run record, each once however often the log is read. Never throws: a
-// record that cannot be written never stops a pass. Returns {added, repeats, missing, unreadable}, `repeats`
-// the rounds of another review_run whose reviewer, head and round an earlier one already holds.
+// record that cannot be written never stops a pass. Returns {added, missing, unreadable}.
 export function recordFindings(state, key, log, run = null, at = new Date().toISOString()) {
   try {
     const { lines, unreadable, missing } = reviewRounds(readFileSync(log, 'utf8'));
@@ -197,6 +198,7 @@ export function recordFindings(state, key, log, run = null, at = new Date().toIS
     const held = new Set(roundRows(state, key).map(roundKey));
     const fresh = lines.filter((l) => !held.has(roundKey(l)) && held.add(roundKey(l)));
     const added = fresh.filter((l) => !seen.has(lineKey(l)) && seen.add(lineKey(l)));
+    // The rounds of another review_run whose reviewer, head and round an earlier one already holds.
     const repeats = fresh.filter((l) => l.review_run && !added.includes(l));
     if (added.length) appendFileSync(path, added.map((l) => `${JSON.stringify({ ticket: key, ...l, run, at })}\n`).join(''));
     // A verdict whose round an earlier log already recorded has its line.
@@ -209,9 +211,9 @@ export function recordFindings(state, key, log, run = null, at = new Date().toIS
     ].filter((n) => !noted.has(noteKey(n)) && noted.add(noteKey(n)));
     notes.push(...repeats.map((l) => ({ at, ticket: key, run, round_repeat: l })));
     if (notes.length) appendFileSync(runs, notes.map((n) => `${JSON.stringify(n)}\n`).join(''));
-    return { added, repeats, missing: lost, unreadable };
+    return { added, missing: lost, unreadable };
   } catch {
-    return { added: [], repeats: [], missing: [], unreadable: [] };
+    return { added: [], missing: [], unreadable: [] };
   }
 }
 
