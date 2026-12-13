@@ -178,7 +178,7 @@ t('a batch event is never illegal', L.legality(L.emptyState(), ev('base_red')).l
   appendFileSync(L.ledgerPaths(dir).events, '{"v":1,"seq":3,"id":"cut","type":"par');
   const r = L.read(dir);
   t('AC6 every whole event is returned', j(r.events.map((e) => e.type)), j(['admitted', 'spawned']));
-  t('AC6 the cut line is reported once', j(r.torn.map((x) => [x.file, x.line])), j([['events.jsonl', 3]]));
+  t('AC6 the cut line is reported once, after the event before it', j(r.torn.map((x) => [x.file, x.line, x.after])), j([['events.jsonl', 3, 2]]));
   L.append(dir, [ev('parked')]);
   const r2 = L.read(dir);
   t('AC6 the next append starts a line of its own', j(r2.events.map((e) => [e.seq, e.type])), j([[1, 'admitted'], [2, 'spawned'], [3, 'parked']]));
