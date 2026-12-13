@@ -5,33 +5,18 @@
 // Real wrapper runs against a scratch lock directory, lease directory and machine profile per case, on
 // the mkdir path, the flock path where flock(1) exists, and the slot lease kind on. A repair's run is one
 // whose DESK_EXIT_KEY is a base sync's (base-<branch>), as spawn-worker.sh exports it.
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { spawn, spawnSync } from 'node:child_process';
-import { scratch } from './scratch.mjs';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { alive, root, wrapperCases } from './with_lock_cases.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
-const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const script = join(root, 'desk', 'bin', 'with-lock.sh');
-const S = scratch('with-lock-repair-');
-let n = 0;
-const fresh = (p) => { const d = join(S, `${p}${n++}`); mkdirSync(d, { recursive: true }); return d; };
-const profileText = (rows) => `## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n${Object.entries(rows).map(([k, v]) => `| \`${k}\` | \`${v}\` | test |`).join('\n')}\n`;
-const machine = (rows) => { const p = join(S, `machine-${n++}.md`); writeFileSync(p, profileText(rows)); return p; };
-// A PATH with no flock(1), so the mkdir fallback runs wherever this does (test_with_lock_express.mjs).
-const noFlock = fresh('bin');
-for (const tool of ['bash', 'sh', 'node', 'git', 'mkdir', 'cat', 'rm', 'mv', 'find', 'sleep', 'dirname', 'ps', 'true', 'pwd', 'sysctl']) {
-  const at = spawnSync('bash', ['-c', `type -P ${tool}`], { encoding: 'utf8' }).stdout.trim();
-  if (at.startsWith('/')) symlinkSync(at, join(noFlock, tool));
-}
-const hasFlock = spawnSync('sh', ['-c', 'command -v flock'], { encoding: 'utf8' }).status === 0;
-const PATHS = [['mkdir', { PATH: noFlock }], ...(hasFlock ? [['flock', {}]] : [])];
+const { S, next, fresh, machine, PATHS, log, wl, hold, cleanup } = wrapperCases('with-lock-repair-');
 
 const ROWS = { 'lease-kinds': 'slot=off', 'lock-repair-lane': 'on', 'test-lock-slots': '1', 'test-cap': '4' };
 const caseOf = ({ rows = ROWS, extra = {} } = {}) => {
-  const c = { locks: fresh('k'), leases: fresh('l'), profile: machine(rows), sampleFile: join(S, `sample-${n++}.json`) };
+  const c = { locks: fresh('k'), leases: fresh('l'), profile: machine(rows), sampleFile: join(S, `sample-${next()}.json`) };
   writeFileSync(c.sampleFile, JSON.stringify({ load_1m: 10, mem_free_pct: 50, mem_total_gb: 80, mem_pressure: 1, compressed_gb: 1 }));
   c.env = { ...process.env, HOME: S, DESK_LEASE_DIR: c.leases, DESK_LOCK_DIR: c.locks, DESK_MACHINE: c.profile, DESK_CONFIG: join(S, 'no-config.md'),
     DESK_ADMIT_SAMPLE: `@${c.sampleFile}`, ...extra };
@@ -39,22 +24,8 @@ const caseOf = ({ rows = ROWS, extra = {} } = {}) => {
   c.repair = { ...c.env, DESK_EXIT_KEY: 'base-main' };
   return c;
 };
-const log = (c) => (existsSync(join(c.leases, 'leases.log.jsonl')) ? readFileSync(join(c.leases, 'leases.log.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
 const grants = (c) => log(c).filter((e) => e.event === 'grant').map((e) => e.lane ?? null);
 const wouldLane = (c) => log(c).filter((e) => e.event === 'would-lane').map((e) => [e.key, e.caller]);
-const wl = (env, args) => spawnSync('bash', [script, ...args], { env, encoding: 'utf8' });
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-const held = [];
-const hold = async (env, args, { ms = 10_000 } = {}) => {
-  const mark = join(S, `held-${n++}`);
-  const c = spawn('bash', [script, ...args, '--', 'sh', '-c', `: > '${mark}'; while [ ! -e '${mark}.go' ]; do sleep 0.05; done`], { env, stdio: ['ignore', 'ignore', 'pipe'] });
-  let err = ''; c.stderr.on('data', (d) => { err += d; });
-  const h = { c, mark, err: () => err, started: () => existsSync(mark), release: () => writeFileSync(`${mark}.go`, ''), done: new Promise((r) => c.on('exit', (code) => r(code))) };
-  held.push(h);
-  for (let i = 0; i < ms / 50 && !existsSync(mark); i++) await sleep(50);
-  return h;
-};
 // The test lock's holders by where they hold it: pool slot numbers, and `repair` for the lane.
 const holding = (c) => readdirSync(c.locks).flatMap((f) => {
   const m = /^desk-test\.lock(?:\.(\d+|repair))?(\.d|\.pid)$/.exec(f);
@@ -110,6 +81,17 @@ try {
       [r.status, /^with-lock\.sh: waiting for test lock \(held by pid /m.test(r.stderr), holding(c), wouldLane(c), grants(c)], [75, true, [1], [], ['shared']]);
     a.release(); await a.done;
   }
+  // AC4 with the slot lease kind on: the row unset, the broker's repair waits for the pool and nothing
+  // names the lane.
+  {
+    const rows = { ...ROWS, 'lease-kinds': 'slot=on' }; delete rows['lock-repair-lane'];
+    const c = caseOf({ rows });
+    const a = await hold(c.env, ['test']);
+    const r = wl(c.repair, ['test', '--timeout', '3', '--', 'true']);
+    t('DS-1654 AC4 slot lease on, lock-repair-lane unset: a repair waits for the pool (75), and no would-lane or repair lane is written',
+      [r.status, /repair lane/.test(r.stderr), holding(c), wouldLane(c), grants(c)], [75, false, [1], [], ['shared']]);
+    a.release(); await a.done;
+  }
   // The slot lease kind on: the broker's pool full, a repair takes the lane and holds it while it runs.
   {
     const c = caseOf({ rows: { ...ROWS, 'lease-kinds': 'slot=on' } });
@@ -137,8 +119,7 @@ try {
     a.release(); await a.done;
   }
 } finally {
-  for (const h of held) { h.release(); if (h.c.exitCode === null) h.c.kill(); }
-  rmSync(S, { recursive: true, force: true });
+  cleanup();
 }
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }

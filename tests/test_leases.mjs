@@ -1061,13 +1061,6 @@ try {
         const lines = log(d).filter((e) => e.event === 'would-lane');
         t('DS-1654 shadow: a repair the full pool refuses waits, and one would-lane line names it with its wait fields, once',
           [first.lease, first.at.position, lines.map((e) => [e.owner.pid, e.key, e.order_mode, e.held, e.capacity])], [undefined, 2, [[r1.pid, 'test', 'fifo-repair-bounded', 1, 1]]]);
-        t('DS-1654 shadow: no lane is taken, so the grant lines name none', log(d).filter((e) => e.event === 'grant' && e.lane).length, 0);
-      }
-      {
-        const d = fresh(); const h = owner(); const r = owner();
-        askH(d, h, { wt: '/w/h' });
-        askH(d, r, { wt: '/w/r', repair: true });
-        t('DS-1654 AC4 with the row unset a repair waits for the pool and writes no would-lane or lane field', log(d).filter((e) => e.event === 'would-lane' || e.lane != null).length, 0);
       }
       {
         const jenv = (r) => ({ machineValue: (k) => r[k] ?? null, testLockSlots: () => Number(r['test-lock-slots']) });
