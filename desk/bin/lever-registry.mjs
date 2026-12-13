@@ -396,6 +396,7 @@ export const REASON_CODES = Object.freeze({
   value_missing: 'a lever with more than two arms is kept or set by hand with no value of its own recorded, so its tickets cannot be assigned arms',
   pair_revert_no_figure: 'the pair trial was ended on a guardrail with no figure, so that end no longer counts',
   held_for_harm: 'a signal crossed its sequential test\'s boundary, so the lever is held for harm and Ben decides',
+  arm_model_unproven: 'too few of an arm\'s starts are proven to have run the model it assigned, so the arms cannot be judged',
   instrument_trial_open: 'a worker model lever\'s trial is open in the repo, so a finder lever does not adopt until it adopts or stops',
 });
 

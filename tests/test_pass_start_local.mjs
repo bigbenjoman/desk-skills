@@ -252,6 +252,7 @@ const spawnCtx = (state, extra = {}) => {
     preflightStart: (tk, wt, env, base, text) => { asked.push([tk.handoff_stage, base, text ?? null]); return { failure: null, cost: { usd: 0.01, turns: 1, skipped: false }, limit: false, fellBack: null, finderFellBack: null }; },
     loginDirOf: () => loginDir, ownLogin: { dir: resolve(loginDir), configDir: loginDir },
   };
+  let textStep;
   const start = async (stage, arm) => {
     const { state, wt } = dirs();
     mkdirSync(join(state, 'handoffs'), { recursive: true });
@@ -259,12 +260,19 @@ const spawnCtx = (state, extra = {}) => {
     const { ctx, rec } = spawnCtx(state, extra);
     await spawnHandoff(ctx, { key: 'DS-11', worktree: wt, branch: 'task/DS-11-x', handoff_stage: stage, arm }, { vars: {}, row: 'login=null', line: '', login: { name: 'own' } });
     const { env } = rec.spawns.at(-1);
+    textStep = env.AUTOPILOT_TEXT_STEP ?? null;
     return `${env.AUTOPILOT_MODEL} ${env.AUTOPILOT_EFFORT ?? '-'}`;
   };
   t('DS-1551 AC1 its Stage 7 start runs on the drawn model at high effort', await start('7', 'sonnet'), 'sonnet high');
   t('DS-1551 AC1 its Stage 4b start is unchanged', await start('4b', 'sonnet'), 'opus -');
   t('DS-1551 AC1 a ticket with no arm starts Stage 7 on the row\'s text model', await start('7', null), 'haiku -');
   t('DS-1551 AC2 the preflight is given the row\'s model to fall back to, and the drawn one', j(asked), j([['7', 'haiku', 'sonnet'], ['4b', 'opus', null], ['7', 'haiku', null]]));
+  const steps = [];
+  for (const [stage, arm] of [['7', 'sonnet'], ['7', null], ['4b', 'sonnet']]) { await start(stage, arm); steps.push(textStep); }
+  extra.models.text = null;
+  await start('7', null);
+  t('DS-1634 only a Stage 7 start on the text model says so', j([...steps, textStep]), j(['1', '1', null, null]));
+  extra.models.text = 'haiku';
   const resume = async (o) => {
     const { state, wt } = dirs();
     const { ctx, rec } = spawnCtx(state, extra);

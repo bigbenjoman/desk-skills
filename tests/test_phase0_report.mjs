@@ -1,6 +1,6 @@
 // suite: phase 0 baseline report and levers row (phase0-report.mjs, desk-env levers)
 // layer: L2
-// covers: desk/bin/phase0-report.mjs desk/bin/desk-env.mjs desk/bin/spawn-worker.sh desk/bin/lever-registry.mjs desk/bin/rework.mjs
+// covers: desk/bin/phase0-report.mjs desk/bin/desk-env.mjs desk/bin/spawn-worker.sh desk/bin/lever-registry.mjs desk/bin/rework.mjs desk/bin/launched-model.mjs
 // The report on fixture worker logs (stream-json), fix tries, digest answers, usage readings, spawn
 // records and a stub gh; a main checkout behind origin with uncommitted files that the report leaves
 // exactly as it found it; and the §3b Phase 0 levers row read through desk-env, with no row, known
@@ -633,6 +633,54 @@ t('AC1: spawn-worker\'s line carries the claude version and a hash per declared 
   const rowHours = ticketRows({ queue: q3, state: S3, slug: 'o__r', since }).rows.map((r) => (Date.parse(r.merged_at) - Date.parse(r.start_records[0].at)) / HOUR);
   t('time per ticket: the baseline reads the session-matched starts the rows read, as the rows do',
     `${batchFigures({ queue: q3, state: S3, slug: 'o__r', since }).accHours.map((h) => h.toFixed(2))} ${rowHours.map((h) => h.toFixed(2))}`, '8.00 8.00');
+}
+
+// ---- DS-1634: the model each start's session named, beside the one its worker-model arm assigned ----
+{
+  const { about, ...cases } = JSON.parse(readFileSync(join(ROOT, 'tests', 'fixtures', 'worker-model-starts.json'), 'utf8'));
+  const WM = join(T, 'worker-model-state');
+  for (const d of ['logs', 'workers']) mkdirSync(join(WM, d), { recursive: true });
+  // Each start as the log holds it: its desk_spawn line, then the init events its session printed.
+  const put = (key, arm, starts) => {
+    writeFileSync(join(WM, 'logs', `${key}.log`), starts.map((s) => [{ type: 'desk_spawn', session: s.record.session, stage: s.record.stage, model: s.record.model, effort: s.record.effort, at: s.record.at }, ...(s.inits ?? [s.init])]
+      .map((d) => `${JSON.stringify(d)}\n`).join('') + `${result(1, 10, 1)}\n`).join(''));
+    writeFileSync(join(WM, 'workers', `${key}.runs.jsonl`), starts.map((s) => `${JSON.stringify({ ticket: key, ...s.record })}\n`).join(''));
+    const set = arm === 'config' ? [] : ['worker-model'];
+    return [key, { key, state: 'done', added_at: iso(2 * DAY_MS), merged_at: iso(DAY_MS), levers: { set, arms: { 'worker-model': arm }, trial_ids: { 'worker-model': 'o__r/worker-model/initial' }, values: { 'worker-model': arm }, fp: {} } }];
+  };
+  const { starts: [fellBack] } = cases.fallback;
+  const queued = [...Object.entries(cases).map(([k, c]) => put(`WM-${k}`, c.arm, c.starts)),
+    // Off its pin for more than the worker model: its finder fell back too, or it ran on the repo's subscription.
+    put('WM-finder', 'sonnet', [{ ...fellBack, record: { ...fellBack.record, finder_fallback: 'haiku' } }]),
+    // A Codex build prints no init event.
+    put('WM-codex', 'config', [{ record: { ...cases.baseline.starts[0].record, runner: 'codex', model_fallback: 'default' }, inits: [] }]),
+    // One start whose session printed its init event again and again, on each arm's outcome.
+    ...['proven', 'fallback'].map((k) => put(`WM-${k}-again`, 'sonnet', cases[k].starts.map((s) => ({ ...s, inits: [s.init, s.init, s.init] })))),
+    // A Fable try resumed, the resume dead before its init event.
+    put('WM-dead-resume', 'sonnet', [cases.escalated.starts[1], { record: { ...cases.escalated.starts[1].record, stage: 'resume', escalate: undefined }, inits: [] }]),
+    // Stage 7 on the text model where it is the arm's own model too, and where the arm chose the model.
+    ...[['text', true], ['own', false]].map(([k, text_step]) => put(`WM-stage7-${k}`, 'sonnet', [{ ...cases.proven.starts[0], record: { ...cases.proven.starts[0].record, stage: '7', text_step } }])),
+    put('WM-stage7-baseline', 'config', [{ ...cases.baseline.starts[0], record: { ...cases.baseline.starts[0].record, stage: '7', model: 'haiku', text_step: true } }]),
+    // One session started twice: each start keeps the model its own init event named.
+    put('WM-resumed', 'sonnet', [...cases.proven.starts, { record: { ...cases.proven.starts[0].record, stage: 'resume' }, init: { ...cases.proven.starts[0].init, model: 'claude-opus-5-5' } }])];
+  const q = join(WM, 'queue.json');
+  writeFileSync(q, JSON.stringify({ tickets: Object.fromEntries(queued) }));
+  const rows = ticketRows({ queue: q, state: WM, slug: 'o__r', since: NOW - 7 * DAY_MS }).rows;
+  const row = (k) => rows.find((r) => r.key === `WM-${k}`);
+  const models = (k) => row(k).start_records.map((s) => [s.launched_model ?? null, s.assigned_model ?? null].join(' on ')).join('; ');
+  t('DS-1634 AC1 a start record holds the model its session named beside the one its arm assigned', models('proven'), 'claude-sonnet-5-5 on sonnet');
+  t('DS-1634 AC1 and an endpoint arm\'s, named by its session without the provider', models('endpoint'), 'kimi-k3.1-pro on opencode-go/kimi-k3.1-pro');
+  t('DS-1634 AC1 a start that fell back holds the model it ran on, not the one it was asked for', models('fallback'), 'claude-opus-5-5 on sonnet');
+  t('DS-1634 AC1 a start whose session named no model holds none', `${'launched_model' in row('unproven').start_records[0]} ${row('unproven').start_records[0].assigned_model}`, 'false sonnet');
+  t('DS-1634 AC1 a session started twice gives each start its own model', models('resumed'), 'claude-sonnet-5-5 on sonnet; claude-opus-5-5 on sonnet');
+  t('DS-1634 an escalated try names the step that chose its model, and no assigned one', `${row('escalated').start_records[1].other_model_step} ${'assigned_model' in row('escalated').start_records[1]}`, 'escalation false');
+  t('DS-1634 AC4 a ticket off its pin for a worker model that could not start alone says so', `${row('fallback').pin_mismatch} ${row('fallback').worker_fallback_only}`, 'true true');
+  t('DS-1634 AC4 nor does a clean rebuild that fell back again take it out of its arm', `${row('clean').worker_fallback_only} ${row('clean').start_records.map((s) => !!s.worker_fallback)}`, 'true true,true');
+  t('DS-1634 a session that printed its init event three times is one start', ['proven-again', 'fallback-again'].map((k) => `${row(k).starts} ${models(k)}`).join('; '), '1 claude-sonnet-5-5 on sonnet; 1 claude-opus-5-5 on sonnet');
+  t('DS-1634 a resume with no init event is a start of its own, naming no model, on the step its session started on',
+    row('dead-resume').start_records.map((s) => `${s.launched_model ?? null} ${s.other_model_step}`).join('; '), 'claude-fable-5-2 escalation; null escalation');
+  t('DS-1634 a Stage 7 start is the text model\'s where its record says so, whichever model that is', ['stage7-text', 'stage7-own', 'stage7-baseline'].map((k) => row(k).start_records[0].other_model_step ?? 'arm').join(' '), 'stage7-text-model arm stage7-text-model');
+  t('DS-1634 AC4 one off its pin for anything else does not',['finder', 'codex', 'proven'].map((k) => `${row(k).pin_mismatch} ${!!row(k).worker_fallback_only}`).join(', '), 'true false, true false, false false');
 }
 
 if (fails) { console.log(`\n${fails} failure(s)`); process.exit(1); }
