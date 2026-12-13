@@ -178,6 +178,10 @@ t('AC4 one made before its ticket was moved, once or twice, is the moved ticket\
 const old = { name: 'old', queue: join(T, 'q', 'old.json'), state: join(T, 'old') };
 writeFileSync(old.queue, JSON.stringify({ version: 1, tickets: { 'LC-2': { key: 'LC-2', state: 'done', added_at: '2026-01-05T08:00:00.000Z' } } }));
 t('AC4 a triage that led to an admission older than the evidence window is not a later one\'s', ['2026-01-04T08:00:00.000Z', '2026-01-06T08:00:00.000Z'].map((at) => oneCall(null, { caller: 'triage', at, bs: [old] })), [3, 5]);
+// LC-2 archived and admitted again in one batch, twice: the archive holds the second admission and when the first was.
+writeFileSync(join(T, 'q', 'one-call.archive.json'), JSON.stringify({ tickets: { 'LC-2': { key: 'LC-2', state: 'done', added_at: '2026-11-18T08:00:00.000Z', earlier_added_at: ['2026-11-16T08:00:00.000Z', '2026-11-17T08:00:00.000Z'] } } }));
+t('AC4 a triage that led to an admission since archived is not the next one\'s, however many came between', ['15', '16', '17', '19'].map((d) => oneCall(null, { caller: 'triage', at: `2026-11-${d}T12:00:00.000Z` })), [3, 3, 3, 5]);
+rmSync(join(T, 'q', 'one-call.archive.json'));
 const unknownCall = { ...calls[0], ticket: 'LC-2', usd: null };
 t('DS-1623 a call about a ticket whose cost is not known makes the ticket\'s unknown', costOf(row('LC-2', rowsWith({ calls: [unknownCall] }))), [null, false, 'cost_incomplete']);
 const unread = calls.find((c) => c.stage === 'shadow');

@@ -73,7 +73,7 @@ import { postMergePath, readPostMerge, SCAN_EVERY_MS } from './post-merge.mjs';
 import { parkedHours, liveOf, batchIdentity } from './stuck-time.mjs';
 import { perTicket, allBatches, failedRuns, spawnRecords, ticketHours, timeMissing } from './phase0-report.mjs';
 import { holdsStart, matchesLogs, readCallLog, readUsageLog, ticketRunCost } from './usage-ledger.mjs';
-import { everyTicket } from './queue-store.mjs';
+import { admissionsOf, archivedOf, everyTicket } from './queue-store.mjs';
 import { handRewritten } from './hand-edits.mjs';
 import { jiraTarget } from './digest.mjs';
 import { readQueue } from './batch-state.mjs';
@@ -1467,8 +1467,9 @@ const FIRST_START_MS = 5 * 60_000;
 // each in one admission's: the one its line names (`admitted_at`), which a move between batches since
 // carries on (queue.mjs transfer's `moved_from.admitted`). A triage made with the ticket in no admission
 // names none, and is in the next one. A call whose admission has no row left is in none, nor is a call with
-// no ticket. `older` are the admissions from before the rows ({ key, batch, admitted_at }), so a triage
-// that led to one is not a row's.
+// no ticket. `older` are the admissions with no row of their own ({ key, batch, admitted_at }): those from
+// before the rows, and those of a ticket archived and then admitted again. A triage that led to one is not
+// a row's.
 // `ticketOf` gives an admission's queue entry.
 export function withLedgerCost(rows, batches, ticketOf, { slug, older = [], entries = readUsageLog(), calls = readCallLog() }) {
   const lines = groupBy(entries.filter((l) => l.repo === slug), (l) => l.ticket);
@@ -1522,9 +1523,12 @@ export function repoRows({ slug, ghRepo, now, batches = allBatches(slug), gh = g
   const older = [];
   for (const b of batches) {
     try {
-      for (const t of Object.values(everyTicket(readQueue(b.queue)))) {
+      const q = readQueue(b.queue);
+      for (const t of Object.values(everyTicket(q))) {
         tickets.set(`${b.name ?? ''}|${t.key}`, t);
-        if (Date.parse(t.added_at) < since) older.push({ key: t.key, batch: b.name ?? null, admitted_at: t.added_at });
+        const archived = archivedOf(q);
+        const all = new Set([...admissionsOf(t), ...(Object.hasOwn(archived, t.key) ? admissionsOf(archived[t.key]) : [])]);
+        for (const at of all) if (at !== t.added_at || Date.parse(at) < since) older.push({ key: t.key, batch: b.name ?? null, admitted_at: at });
       }
     } catch { /* no queue */ }
   }

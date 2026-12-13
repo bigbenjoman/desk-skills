@@ -61,8 +61,11 @@
 //                                                for the seven UTC days to that one, yesterday without one
 //                                                (usage-week.mjs); exit 1 on any coverage gap or a repo over
 //                                                5% apart, 2 on usage or a day not yet over
-//   node usage-ledger.mjs triage <TICKET> <log> <started>  write the line of each call a triage's log holds
-//                                                (triage.sh, as it exits)
+//   node usage-ledger.mjs admission <TICKET>     when the ticket's queue entry was added, nothing for one that
+//                                                is not in the queue or has finished (triage.sh, before its calls)
+//   node usage-ledger.mjs triage <TICKET> <log> <started> [<admitted>]  write the line of each call a triage's
+//                                                log holds, made in the admission of <admitted> (triage.sh, as
+//                                                it exits)
 import { readQueue } from './batch-state.mjs';
 import { collectCloudUsage, ranInCloud } from './cloud-worker.mjs';
 import { costDir } from './cost-cache.mjs';
@@ -672,7 +675,7 @@ export function logsByRun(stateDir, queue) {
 // ---- CLI -------------------------------------------------------------------------------------------
 const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
 if (isMain()) {
-  const USAGE = 'usage: usage-ledger.mjs record | rollup [--pr <n>] | reconcile [--month <YYYY-MM>] [--no-month] | reconcile --week [<YYYY-MM-DD>] | triage <TICKET> <log> <started>';
+  const USAGE = 'usage: usage-ledger.mjs record | rollup [--pr <n>] | reconcile [--month <YYYY-MM>] [--no-month] | reconcile --week [<YYYY-MM-DD>] | admission <TICKET> | triage <TICKET> <log> <started> [<admitted>]';
   const [cmd, ...args] = process.argv.slice(2);
   const opt = (k) => { const i = args.indexOf(k); return i < 0 ? null : args[i + 1] ?? ''; };
   try {
@@ -685,14 +688,18 @@ if (isMain()) {
       for (const l of lines) console.error(l);
       process.exit(lines.length ? 1 : 0);
     } else if (cmd === 'triage') {
-      const [ticket, out, at] = args;
+      const [ticket, out, at, admitted] = args;
       if (!ticket || !out || !Number.isFinite(Date.parse(at ?? ''))) { console.error(USAGE); process.exit(2); }
+      const lines = recordCalls({ queue, caller: 'triage', ticket, admitted_at: admitted || null, out, at });
+      for (const l of lines) console.error(l);
+      process.exit(lines.length ? 1 : 0);
+    } else if (cmd === 'admission') {
+      const [ticket] = args;
+      if (!ticket) { console.error(USAGE); process.exit(2); }
       // One that has finished is triaged for its next admission.
       let t = null;
       try { t = readQueue(queue).tickets[ticket]; } catch { /* no queue yet: in no admission */ }
-      const lines = recordCalls({ queue, caller: 'triage', ticket, admitted_at: t && !FINISHED.includes(t.state) ? t.added_at : null, out, at });
-      for (const l of lines) console.error(l);
-      process.exit(lines.length ? 1 : 0);
+      if (t && !FINISHED.includes(t.state)) console.log(t.added_at ?? '');
     } else if (cmd === 'rollup') {
       const pr = opt('--pr') == null ? null : Number(opt('--pr'));
       if (pr != null && !Number.isInteger(pr)) { console.error(USAGE); process.exit(2); }

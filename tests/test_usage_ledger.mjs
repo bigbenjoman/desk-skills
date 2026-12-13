@@ -362,16 +362,17 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   t('AC2: each triage call\'s line carries the ticket key and the caller triage', j([cli.status, U.readCallLog(b.usage).filter((c) => c.caller === 'triage').map((c) => [c.ticket, c.session, c.usd, c.at])]),
     j([0, [['DS-11', 't-1', 0.5, at('16', '09:00')], ['DS-11', 't-2', 0.125, at('16', '09:00')], ['DS-11', 't-3', null, at('16', '09:00')]]]));
 
-  // The admission each triage was made in: a live entry's, none for one that has finished or is not there.
+  // The admission a triage starts in: a live entry's, none for one that has finished or is not there.
   const triaged = (tickets) => {
     const x = batch(tickets);
-    write(join(x.state, 'triage', 'DS-11.log'), jsonl([initEv('t-9'), resultEv('t-9')]));
-    spawnSync(process.execPath, [fileURLToPath(new URL('../desk/bin/usage-ledger.mjs', import.meta.url)), 'triage', 'DS-11', join(x.state, 'triage', 'DS-11.log'), at('16', '09:00')],
+    const run = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('../desk/bin/usage-ledger.mjs', import.meta.url)), ...args],
       { encoding: 'utf8', env: { ...process.env, DESK_QUEUE: x.queue, DESK_AUTOPILOT_STATE: x.state, DESK_COST_DIR: dirname(x.usage) } });
+    write(join(x.state, 'triage', 'DS-11.log'), jsonl([initEv('t-9'), resultEv('t-9')]));
+    run('triage', 'DS-11', join(x.state, 'triage', 'DS-11.log'), at('16', '09:00'), run('admission', 'DS-11').stdout.trim());
     return U.readCallLog(x.usage).map((c) => c.admitted_at);
   };
   const added_at = at('15', '08:00');
-  t('AC4: a triage names the admission it was made in, and none for a ticket not admitted or finished', j([triaged({ 'DS-11': { key: 'DS-11', state: 'parked', added_at } }), triaged({ 'DS-11': { key: 'DS-11', state: 'done', added_at } }), triaged({})]), j([[added_at], [null], [null]]));
+  t('AC4: a triage names the admission it started in, and none for a ticket not admitted or finished', j([triaged({ 'DS-11': { key: 'DS-11', state: 'parked', added_at } }), triaged({ 'DS-11': { key: 'DS-11', state: 'done', added_at } }), triaged({})]), j([[added_at], [null], [null]]));
 
   // The ledger's lock held by another live process for as long as the call takes.
   write(join(`${b.usage}.lock`, 'pid'), `${process.ppid}\n`);

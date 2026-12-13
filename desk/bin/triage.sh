@@ -98,7 +98,7 @@ rm -f "$CALLS_FILE"
 # Each of those calls gets its line in the usage ledger then too, a failed write said in $LOG.
 calls_made() {
   printf "%s\n" "$CALLS" > "$CALLS_FILE" 2>/dev/null || true
-  [ "$CALLS" = 0 ] || node "$DESK_RUN_BIN/usage-ledger.mjs" triage "$TICKET" "$LOG" "$TRIAGE_START" >> "$LOG" 2>&1 || true
+  [ "$CALLS" = 0 ] || node "$DESK_RUN_BIN/usage-ledger.mjs" triage "$TICKET" "$LOG" "$TRIAGE_START" "$ADMITTED" >> "$LOG" 2>&1 || true
 }
 trap calls_made EXIT
 # The words both prompts put before the path to write, by which control-plane-records.mjs finds this record.
@@ -511,6 +511,9 @@ if [ -f "$EARLIER" ]; then rm -f "$OUT"; elif [ -f "$OUT" ]; then mv -f "$OUT" "
 # read-only triage settings. The settings file alone decides what triage may run.
 # Its status is kept so a pass cut off at the timeout (desk_timeout's 124, or 137) is said as one.
 FIRST_RC=0
+# The admission these calls are charged to, read before they start: the ticket can be dropped and added
+# again while they run.
+ADMITTED="$(node "$DESK_RUN_BIN/usage-ledger.mjs" admission "$TICKET" 2>/dev/null || true)"
 CALLS=$((CALLS + 1))
 desk_timeout 600 claude -p "$PROMPT" \
   --setting-sources "" --strict-mcp-config \
