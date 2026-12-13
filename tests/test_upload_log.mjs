@@ -45,6 +45,8 @@ const realNow = Date.now; let skew = 0; Date.now = () => realNow() + skew;
 let value = '';
 const loc = { first: () => loc, last: () => loc, or: () => loc, locator: () => loc, count: async () => 1,
   waitFor: async () => {}, scrollIntoViewIfNeeded: async () => {}, click: async () => {},
+  // The textarea as first found stays in the page: a composer that is never replaced.
+  elementHandle: async () => ({ evaluate: async () => true, focus: async () => {}, dispose: async () => {} }),
   setInputFiles: async (paths) => {
     for (const p of paths) {
       const f = (typeof p === 'string' ? p : p.name).split('/').pop(); const base = f.replace(/\\.[^.]+$/, '');
