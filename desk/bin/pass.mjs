@@ -716,7 +716,15 @@ import {
   decideUsageLimit,
   logMarkers,
 } from './pass/advance.mjs';
-import { decideBaseGate, decideBaseRed, keepsBaseRed, redChecks, spellGreenAfter, writeSpell } from './pass/base-gate.mjs';
+import {
+  capAsksOf,
+  decideBaseGate,
+  decideBaseRed,
+  keepsBaseRed,
+  redChecks,
+  spellGreenAfter,
+  writeSpell,
+} from './pass/base-gate.mjs';
 import {
   repairStall,
   stalledRepair,
@@ -10369,7 +10377,7 @@ let capDropFailed = false, spellFailed = false;
       line: BASE_RED ? batchLine(BASE_RED, { held: baseRedHeld, repair: baseRedRepair }) : null,
       repair: BASE_RED ? baseRedRepairMark : null,
       liveRepair: !!BASE_RED && baseRedLive(),
-      capAsks: capAsksOf(),
+      capAsks: capAsksOf(queue().tickets, readAsks(E.repoStateOf(STATE)).filter((a) => isCapAsk(a.text, DEFAULT_BRANCH))),
       repairWait: BASE_RED && baseRedRepair?.needs ? `${BASE_RED.branch}: RED BASE REPAIR — ${baseRedRepair.off ?? baseRedRepair.line ?? `repair ticket ${baseRedRepair.key} is ${baseRedRepair.state}`}` : null,
       repairStart: REPAIR_WAIT, repairRows: Object.values(everyTicket(queue())).filter((x) => E.isBaseRedKey(x.key, DEFAULT_BRANCH)),
       at: PASS_AT, dry: DRY, greenRead: BASE_RED ? spellGreenAfter(E.repoStateOf(STATE), BASE_RED.branch, BASE_RED.since, PASS_AT) : null, readNow: BASE_NOW?.state ?? null,
@@ -10387,14 +10395,6 @@ let capDropFailed = false, spellFailed = false;
       } },
     report,
   });
-}
-// The repair-cap asks to take off once the base reads green, each { id, key }: every cap ask on needs-you
-// for this base, found by its text, with the live row marked with it (key null where that row is archived
-// or never took the mark), and each live row still marked for an ask no longer there, so its mark clears.
-function capAsksOf() {
-  const marked = Object.values(queue().tickets).filter((t) => t.cap_asked != null);
-  const ids = new Set([...readAsks(E.repoStateOf(STATE)).filter((a) => isCapAsk(a.text, DEFAULT_BRANCH)).map((a) => a.id), ...marked.map((t) => t.cap_asked)]);
-  return [...ids].map((id) => ({ id, key: marked.find((t) => t.cap_asked === id)?.key ?? null }));
 }
 
 // The report's lines after the ledger (pass/report.mjs decideReportLines): a §4 Merge hold on the

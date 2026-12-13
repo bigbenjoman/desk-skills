@@ -255,7 +255,7 @@ function* gate(s) {
 //   repairWait the WAITING ON YOU line for a repair that needs the person (it could not be admitted or
 //              dropped, or it merged with the base still red), or null
 //   capAsks    [{ key, id }]: each needs-you ask a capped red put there, with the live repair row marked with
-//              it (cap_asked), or key null where none is (pass.mjs capAsksOf)
+//              it (cap_asked), or key null where none is (capAsksOf)
 //   repairRows the batch's repair rows for this base, archived ones included: their spawn, PR and merge
 //              times are kept on the record as `repairs_seen` (base-red-spells.mjs stampRepairs)
 //   greenRead  the latest green the spells log holds for the branch since the driver's red `since`
@@ -343,6 +343,15 @@ export function decideBaseRed(s) {
 // record is then the only copy of the spell's times.
 export const keepsBaseRed = (fields, { capDropFailed = false, spellFailed = false } = {}) =>
   (capDropFailed && fields.includes('base_red=null')) || (spellFailed && fields.some((f) => f.startsWith('base_red=')));
+
+// The repair-cap asks to take off once the base reads green, each { id, key }: every cap ask in `asks` (the
+// needs-you asks this base's red put there), with the row of `tickets` marked with it (key null where that
+// row is archived or never took the mark), and each row still marked for an ask no longer there, so its mark clears.
+export function capAsksOf(tickets, asks) {
+  const marked = Object.values(tickets).filter((t) => t.cap_asked != null);
+  const ids = new Set([...asks.map((a) => a.id), ...marked.map((t) => t.cap_asked)]);
+  return [...ids].map((id) => ({ id, key: marked.find((t) => t.cap_asked === id)?.key ?? null }));
+}
 
 // A `spell` action's write (recordSpell) under `stateDir`, with its report line: { ok, line }. Not ok keeps the
 // batch's red record (keepsBaseRed's spellFailed), so the next pass tries again.
