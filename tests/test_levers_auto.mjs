@@ -837,6 +837,49 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   t('DS-1635 balancedArm counts no other band, machine or trial, nor an event from before balancing that names no machine',
     pick([ev('config', { size: 'XS' }), ev('config', { machine: 'm2' }), ev('config', { trial_ids: { [WM]: 'y/initial' } }), ev('config', { machine: undefined }), ev('config', { machine: undefined }), ev('sonnet'), ev(EP)]), 'config');
   t('DS-1635 balancedArm breaks a tie at random among the fewest', pick([ev('config')], () => 0.99), EP);
+
+  // DS-1637: an arm stopped for harm alone is never drawn while the other eligible arms are, until Ben
+  // clears it; a ticket in flight on it rolls back to the baseline.
+  const { rollbackPin } = await import('../desk/bin/levers-auto.mjs');
+  const stop = (slug, arm, at = daysAgo(1)) => append(slug, { kind: 'arm_stop', lever: WM, arm, actor: 'levers-auto', reason_code: 'arm_stopped_for_harm', reason: `${arm} stopped`, state_id: null, guardrail: 'ci-reds', at }, { registry: reg });
+  const unstop = (slug, arm, at) => append(slug, { kind: 'arm_clear', lever: WM, arm, actor: 'ben', reason_code: 'arm_cleared', reason: `${arm} cleared`, state_id: null, at }, { registry: reg });
+  const S1 = 'ds1637-stopped';
+  wmOnly(S1, reg);
+  stop(S1, 'sonnet');
+  mixed(S1, Array.from({ length: 300 }, () => 'S'), gateOf(passing));
+  const st = read(S1, { kinds: ['assign'] }).events;
+  const left = countsBy(st, 'S', ['config', EP]);
+  t('DS-1637 AC2 the stopped arm is never drawn', st.some((e) => e.arms[WM] === 'sonnet' || e.values?.[WM] === 'sonnet'), false);
+  t('DS-1637 AC2 the other eligible arms are, balanced among themselves', [left.every((n) => n > 0), spread(left) <= 1], [true, true]);
+  t('DS-1637 AC2 each draw names the stopped arm as held, and why', [st.every((e) => e.held?.[WM]?.values?.join() === 'sonnet'), /worker-model draws no ticket on sonnet: it is stopped for harm until you clear it/.test(st[0]?.reason ?? '')], [true, true]);
+  const S2 = 'ds1637-all';
+  wmOnly(S2, reg);
+  stop(S2, 'sonnet');
+  stop(S2, EP);
+  const allPins = mixed(S2, Array.from({ length: 50 }, () => 'S'), gateOf(passing)).map((r) => r.pin);
+  t('DS-1637 every arm but the baseline stopped: no ticket draws an arm, each runs on config', allPins.every((p) => p.arms[WM] == null && p.values[WM] === 'config' && !p.set.includes(WM)), true);
+  const S3 = 'ds1637-cleared';
+  wmOnly(S3, reg);
+  stop(S3, 'sonnet', daysAgo(2));
+  unstop(S3, 'sonnet', daysAgo(1));
+  mixed(S3, Array.from({ length: 60 }, () => 'S'), gateOf(passing));
+  t('DS-1637 AC4 once cleared, the arm is drawn again', read(S3, { kinds: ['assign'] }).events.some((e) => e.arms[WM] === 'sonnet'), true);
+  const S4 = 'ds1637-restopped';
+  wmOnly(S4, reg);
+  stop(S4, 'sonnet', daysAgo(3));
+  unstop(S4, 'sonnet', daysAgo(2));
+  stop(S4, 'sonnet', daysAgo(1));
+  mixed(S4, Array.from({ length: 60 }, () => 'S'), gateOf(passing));
+  t('DS-1637 a stop after a clear stops the arm again', read(S4, { kinds: ['assign'] }).events.some((e) => e.arms[WM] === 'sonnet'), false);
+
+  // In flight: a ticket on the stopped arm starts on config, recorded on its pin; one on another arm, or one
+  // whose arm Ben cleared, is left as it is.
+  const flight = (arm) => ({ set: [WM], arms: { [WM]: arm }, trial_ids: { [WM]: `${S1}/${WM}/initial` }, values: { [WM]: arm }, fp: {}, block: null, at: daysAgo(3) });
+  const s1events = read(S1).events;
+  const back = rollbackPin(flight('sonnet'), { slug: S1, events: s1events, registry: reg, now: NOW });
+  t('DS-1637 a ticket in flight on the stopped arm rolls back to the baseline, its draw kept', [back?.values[WM], back?.set, back?.arms[WM], back?.rollbacks[WM].reason_code, back?.rollbacks[WM].guardrail], ['config', [], 'sonnet', 'arm_stopped_for_harm', 'ci-reds']);
+  t('DS-1637 one on an arm still drawing is left as it is', rollbackPin(flight(EP), { slug: S1, events: s1events, registry: reg, now: NOW }), null);
+  t('DS-1637 one on an arm Ben cleared is left as it is', rollbackPin({ ...flight('sonnet'), trial_ids: { [WM]: `${S3}/${WM}/initial` } }, { slug: S3, events: read(S3).events, registry: reg, now: NOW }), null);
 }
 
 // ---- DS-1441: the preflight lever's haiku value is drawn only once the lever has an evaluation on

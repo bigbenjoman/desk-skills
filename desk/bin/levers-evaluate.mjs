@@ -43,6 +43,13 @@
 // figures under `values`, the probability each needed as `p_required`, and the leading value's figures
 // at the top level.
 //
+// A worker model lever on trial (lever-registry.mjs stopsArms) is not held for one arm's harm: that arm
+// alone stops, one `arm_stop` event naming the signal that crossed, and the others are weighed on without
+// it, the correction counting only them. A stop lasts while the lever stays in that run of its state,
+// until Ben clears it (levers clear, an `arm_clear` event); the cleared arm's tests then count only its
+// tickets admitted since. With every arm but the baseline stopped the lever holds (`arms_all_stopped`)
+// and one needs-you item asks Ben to clear an arm or turn it off. Its row names them under `stopped_arms`.
+//
 // It writes, under ~/.desk-autopilot/<slug>/: one lever-evals.jsonl row per lever evaluated, whatever
 // the decision; the rows each evaluation used in levers-evidence/<eval_id>.jsonl (kept 180 days), whose
 // sha256 the row holds; and transition, fp_reset, evidence_incomplete and needs_you events in the lever
@@ -63,10 +70,10 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realp
 import { basename, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { REGISTRY, DECISION_RULE, GUARDRAILS, OFF_STATES, TESTING_STATES, NON_CONVERGENCE, REDO_GUARDRAIL, SHADOW_MISSES, leverFingerprints, isValued, armOn, evalsFile, notDrawing, trialArms, trialValues, inBand } from './lever-registry.mjs';
+import { REGISTRY, DECISION_RULE, GUARDRAILS, OFF_STATES, TESTING_STATES, NON_CONVERGENCE, REDO_GUARDRAIL, SHADOW_MISSES, leverFingerprints, isValued, armOn, evalsFile, notDrawing, stopsArms, trialArms, trialValues, inBand } from './lever-registry.mjs';
 import { bandTest, binomialTest, boundaryOf, breakEven, sequentialTest } from './lever-sprt.mjs';
 import { appendWith, isStateChange, read, spendsNeedsYou, stampAfter } from './lever-log.mjs';
-import { leverStatesIn, tripHeldFor, trialId, trialIdArms, holdbackEnd, pairAsked, pairTrial, ACTOR } from './levers-auto.mjs';
+import { leverStatesIn, tripHeldFor, trialId, trialIdArms, holdbackEnd, pairAsked, pairTrial, armStops, armClears, sinceClears, ACTOR } from './levers-auto.mjs';
 import { recordLeverDecision } from './lever-changes.mjs';
 import { tryLock, unlock } from './dir-lock.mjs';
 import { seededRandom } from './seeded-random.mjs';
@@ -1144,7 +1151,9 @@ export function evaluate({
       if (r.states[lever] !== 'auto') continue;
       const s = r.byLever[lever];
       if (!EVALUATED.includes(s.state) || unenrolled(r, lever, s, registry)) continue;
-      plan.push({ r, lever, s, rows: leverRows(r.outcomes.rows, r.slug, lever, s, fingerprints[lever] ?? null, registry, fpMap, r.arms?.[lever]) });
+      const rows = leverRows(r.outcomes.rows, r.slug, lever, s, fingerprints[lever] ?? null, registry, fpMap, r.arms?.[lever]);
+      // An arm Ben cleared of its stop is tested afresh on its tickets admitted since.
+      plan.push({ r, lever, s, rows: stopsArms(registry[lever]) && s.state === 'trial' ? sinceClears(rows, armClears(r.log.events, lever, r.byLever)) : rows });
     }
   }
   // The values a valued lever's trial in a repo drew (`p`, a plan entry): those its row names on trial, and
@@ -1232,20 +1241,34 @@ export function evaluate({
       const decideOn = (w, probability) => decide({ state: s.state, n: nFor(w), minN, maxN: DECISION_RULE.max_per_arm, mechanism: w.mechanism, cost: w.cost, time: w.time, guardrails: w.guardrails, missing: w.missing, frozen, changedAt, priorReverts, now, holdbackWeeks: reg.ramp.holdback_weeks, audits, auditP0, probability, shadowRounds: w.shadow_rounds ?? null });
       // A valued lever's values are weighed at once: each clears the rule's probability shared among them.
       // A trial drawn on only some of them weighs those alone.
-      const others = isValued(reg) ? (s.state === 'adopted' ? reg.values : drawnValues(p)).filter((v) => v !== reg.baseline) : [];
+      // A lever that stops arms alone weighs only the arms not stopped for harm.
+      const stopping = stopsArms(reg) && s.state === 'trial';
+      const stops = stopping ? armStops(r.log.events, lever, r.byLever) : new Map();
+      const drawn = isValued(reg) ? (s.state === 'adopted' ? reg.values : drawnValues(p)).filter((v) => v !== reg.baseline) : [];
+      const others = drawn.filter((v) => !stops.has(v));
       const pRequired = r4(1 - (1 - DECISION_RULE.probability) / Math.max(1, others.length));
       let w;
       let d;
       let perValue = null;
+      // The arms this evaluation stops: each one held for harm, with the signal that crossed.
+      const stopNow = [];
       if (isValued(reg) && s.state !== 'adopted') {
-        // Each value against the baseline; the lead value's figures and decision stand for the lever.
-        perValue = Object.fromEntries(others.map((v) => {
+        // Each value against the baseline; the lead value's figures and decision stand for the lever. With
+        // every arm stopped already, the stopped arms are weighed for their figures alone.
+        perValue = Object.fromEntries((others.length ? others : drawn).map((v) => {
           const wv = weigh(valueRows(weighed, v, reg.baseline), valueRows(rated, v, reg.baseline), pooled?.values?.[v] ?? null, `${seed}|${v}`);
           return [v, { ...wv, d: decideOn(wv, pRequired) }];
         }));
-        const value = leadValue(perValue);
+        if (stopping && others.length) for (const v of others) if (perValue[v].d.reason_code === 'held_for_harm') stopNow.push(v);
+        const live = stopping ? others.filter((v) => !stopNow.includes(v)) : others;
+        const value = leadValue(stopping && live.length ? Object.fromEntries(live.map((v) => [v, perValue[v]])) : perValue);
         ({ d, ...w } = perValue[value]);
         d = { ...d, reason: `${value} against ${reg.baseline}: ${d.reason}`, value };
+        if (stopping && !live.length) {
+          const all = [...stops.keys(), ...stopNow];
+          d = { decision: 'hold', to: null, reason_code: 'arms_all_stopped', reason: `every arm but ${reg.baseline} is stopped for harm (${all.join(', ')}), so its tickets run on ${reg.baseline}`,
+            next: { earliest_change: null, needs: `your call: clear an arm (levers clear ${r.name} ${lever} <arm>) or turn it off (levers decide ${r.name} ${lever} ${reg.baseline})` } };
+        }
       } else {
         w = weigh(weighed, rated, pooled, seed);
         d = decideOn(w);
@@ -1266,10 +1289,12 @@ export function evaluate({
       const { mechanism, cost, time, guardrails, n } = w;
       // Whether each arm of a worker lever is proven on its model, over the tickets its decision reads. A hold
       // that waits on Ben or the freeze stays that hold, and says so too.
-      const proof = reg.model === 'worker' ? armProof((pooled ?? p).rows.filter((x) => x.rated), s.state === 'adopted' ? ARMS.adopted : drawnValues(p), registry) : null;
+      // A stopped arm is not judged, so its proof does not hold the others.
+      const judged = () => (s.state === 'adopted' ? ARMS.adopted : drawnValues(p).filter((v) => !stops.has(v) && !stopNow.includes(v)));
+      const proof = reg.model === 'worker' ? armProof((pooled ?? p).rows.filter((x) => x.rated), judged(), registry) : null;
       const quota = proof && armQuota((pooled ?? p).rows.filter((x) => x.rated), Object.keys(proof), lever);
       const short = proof && shortArms(proof);
-      if (short && ['held_for_harm', 'recount_review', 'freeze'].includes(d.reason_code)) d = { ...d, reason: `${d.reason}; ${short}` };
+      if (short && ['held_for_harm', 'recount_review', 'freeze', 'arms_all_stopped'].includes(d.reason_code)) d = { ...d, reason: `${d.reason}; ${short}` };
       else if (short) {
         d = { decision: 'hold', to: null, reason_code: 'arm_model_unproven', reason: `${short}, so its arms cannot be judged (${d.reason})`,
           next: { earliest_change: d.next.earliest_change, needs: 'more starts whose session names the model their arm assigned' }, ...(d.value ? { value: d.value } : {}) };
@@ -1344,10 +1369,28 @@ export function evaluate({
         append({ kind: 'needs_you', lever, actor: ACTOR, reason_code: 'held_for_harm', at, ...evidence, guardrail: held?.name ?? null, state_id: s.id ?? null,
           reason: `${lever} in ${r.name} is held for harm: ${d.reason}. It stays ${s.state}, with its evidence, until you turn it off (levers decide ${r.name} ${lever} ${keep}) or keep testing it.` }, (events) => !events.some((x) => x.kind === 'needs_you' && x.lever === lever && x.reason_code === 'held_for_harm' && x.guardrail === (held?.name ?? null) && (x.state_id ?? null) === (s.id ?? null)));
       }
+      // An arm held for harm stops alone, once while the lever stays in this run of its state, naming the
+      // signal that crossed; it stays stopped until Ben clears it.
+      const trial = stopping ? trialId(r.slug, lever, s, r.arms?.[lever]) : null;
+      for (const v of stopNow) {
+        const g = perValue[v].guardrails.find((x) => x.sprt?.crossed);
+        append({ kind: 'arm_stop', lever, arm: v, actor: ACTOR, reason_code: 'arm_stopped_for_harm', at, ...evidence, state_id: s.id ?? null, trial_id: trial,
+          guardrail: g?.name ?? null, metric: g ? metricOf(g) : null, sprt: g?.sprt ?? null,
+          reason: `${lever}'s ${v} arm in ${r.name} is stopped for harm: ${perValue[v].d.reason}. The other arms keep drawing; levers clear ${r.name} ${lever} ${v} draws it again.` },
+        (events) => !armStops(events, lever, leverStatesIn(events, registry)).has(v) && leverStatesIn(events, registry)[lever].id === s.id);
+      }
+      // With every arm but the baseline stopped, Ben is asked once until he clears one or the lever changes.
+      if (d.reason_code === 'arms_all_stopped') {
+        const arms = [...stops.keys(), ...stopNow];
+        append({ kind: 'needs_you', lever, actor: ACTOR, reason_code: 'arms_all_stopped', at, ...evidence, state_id: s.id ?? null, trial_id: trial, arms,
+          reason: `Every arm of ${lever} in ${r.name} but its baseline ${reg.baseline} is stopped for harm (${arms.join(', ')}), so its tickets run on ${reg.baseline}. Clear an arm to test it again (levers clear ${r.name} ${lever} <arm>) or turn it off (levers decide ${r.name} ${lever} ${reg.baseline}).` },
+        (events) => !events.some((x, i) => x.kind === 'needs_you' && x.lever === lever && x.reason_code === 'arms_all_stopped' && (x.state_id ?? null) === (s.id ?? null) && !events.slice(i + 1).some((y) => spendsNeedsYou(x, y))));
+      }
       lines.push({
         ...base, state: to ?? s.state, ...(to ? { from: s.state } : {}), arm_share_7d: share, n, cost_complete: costCompleteByArm(p.rows), ...(proof ? { arm_proof: proof, arm_quota: quota } : {}), mechanism, cost, time, guardrails,
         decision: to ? d.decision : 'hold', reason_code: heldLate ? 'trip_held' : d.reason_code,
         reason: d.to && !to ? `${said}; not written, as ${heldLate ? 'a trip was held for your call' : 'the lever changed state'} while it was evaluated` : said, next: heldLate ? { earliest_change: null, needs: 'your call on the held trip (levers decide or levers undo)' } : d.next,
+        ...(stopping ? { stopped_arms: [...stops.keys(), ...stopNow] } : {}),
         ...(lacking ? { missing_outcomes: lacking } : {}), ...(incomplete.length ? { missing: incomplete } : {}), ...(audits ? { audits } : {}), ...(w.shadow_rounds ? { shadow_rounds: w.shadow_rounds } : {}),
         ...(reg.rows === ASKING ? { ask_report: askReport(used) } : {}),
         ...(lever === 'handoff-threshold' ? { handoff_report: handoffReport(merged(used).map((x) => ({ ...x, lever })), s.value ?? null, reg.baseline) } : {}),
