@@ -484,7 +484,7 @@ import {
   FOLLOW_TIMEOUT_MS,
   failedRun,
   followComment,
-  readFollow,
+  harvestFollow,
   startFollow,
 } from './follow-steps.mjs';
 import * as GR from './gate-reviewer.mjs';
@@ -4891,7 +4891,7 @@ const linkLines = [];
 // re-run for a timeout, with when: one that times out on the base again within a day is not re-run again.
 // The driver's record is checked against the base's latest completed runs of its checks, read now
 // (base-red.mjs readBaseNow, redNow): a gate gone green since the driver's last loop clears it in this
-// pass. BASE_GREEN_NOW says the read found it not red, so the batch's record is cleared too.
+// pass. BASE_GREEN_NOW says it read green or no_ci (an unknown keeps the red), so the batch's record goes too.
 const BASE_RED_KEPT = liveBaseRed(STATE, { branch: DEFAULT_BRANCH });
 const BASE_NOW = BASE_RED_KEPT ? (() => {
   const cache = openCache(join(STATE, 'merge-driver', 'base-runs.json'));
@@ -8973,7 +8973,7 @@ const FOLLOW_HANDLERS = {
   harvest: (a) => {
     if (DRY) { out.push(`${a.key} follow steps (dry run): would record what its follow-step checker found`); return; }
     const t = queue().tickets[a.key];
-    const r = readFollow(a.run.out, a.run.steps);
+    const { unwritten, ...r } = harvestFollow(a.run, { t, queue: QUEUE_FILE }); out.push(...unwritten);
     if (r.limit) {
       q('set', a.key, 'follow_run=null');
       out.push(`${a.key} follow steps: its follow-step checker stopped at the usage limit, so nothing was recorded; a later pass starts another`);
