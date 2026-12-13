@@ -28,6 +28,11 @@
 // cost alone still counts in the guardrail rates. A red base's repair is no ticket: no sample counts it, and
 // the run prints what the repairs cost (repairSpend).
 //
+// A worker model lever is judged only where its arms are proven to have run their models, by the model each
+// start's own session named (launched-model.mjs). A start that fell back to the row's model stays in the
+// arm its ticket drew, its cost with it, and one whose log names no model is unproven. With under 90% of an
+// arm's starts proven, the lever holds, naming the arm and its share.
+//
 // A lever with more than two arms (lever-registry.mjs `values`) on trial is weighed value by value, each
 // against its baseline arm, by the same rule, but with the mechanism's probability corrected for the k
 // values weighed at once (Bonferroni): each must clear 1 - (1 - p) / k, p the rule's probability, so a
@@ -67,7 +72,7 @@ import { tryLock, unlock } from './dir-lock.mjs';
 import { seededRandom } from './seeded-random.mjs';
 import { bootstrap, costRatio, interval, meanDiff, rateRatio, seedOf } from './lever-stats.mjs';
 import { guardrailStatus, leversDir, autopilotRoot, readJsonl } from './levers-view.mjs';
-import { findingsPath, runsPath, stillMissing } from './findings.mjs';
+import { findingsPath, flaggedRound, openGaps, runsPath } from './findings.mjs';
 import { ARMS as SEATS_ARMS, pickSeats, shadowSampled } from './rereview-seats.mjs';
 import { postMergePath, readPostMerge, SCAN_EVERY_MS } from './post-merge.mjs';
 import { parkedHours, liveOf, batchIdentity } from './stuck-time.mjs';
@@ -75,6 +80,7 @@ import { perTicket, allBatches, failedRuns, spawnRecords, ticketHours, timeMissi
 import { holdsStart, matchesLogs, readCallLog, readUsageLog, ticketRunCost } from './usage-ledger.mjs';
 import { admissionsOf, archivedOf, everyTicket } from './queue-store.mjs';
 import { handRewritten } from './hand-edits.mjs';
+import { armProof, proofWords, shortArms } from './launched-model.mjs';
 import { jiraTarget } from './digest.mjs';
 import { readQueue } from './batch-state.mjs';
 import { readAsks } from './ask-ledger.mjs';
@@ -472,9 +478,8 @@ const shadowDue = (pin, { head, round, at } = {}) => mayDrop(seatsArm(pin, at), 
 function lostRounds(notes) {
   const out = new Map();
   notes.forEach((n, i) => {
-    let m = n.findings_missing;
-    if (!m) { try { m = JSON.parse(n.findings_unreadable.raw); } catch { m = null; } }
-    const r = { head: m?.head ?? null, round: m?.round ?? null, at: n.at ?? null };
+    const m = flaggedRound(n);
+    const r = { head: m.head ?? null, round: m.round ?? null, at: n.at ?? null };
     const k = r.head && r.round ? `${m.reviewer}|${r.head}|${r.round}` : i;
     if (!out.has(k)) out.set(k, r);
   });
@@ -541,7 +546,7 @@ export function withOutcomes(rows, batches, now = Date.now()) {
     // A round the recorder noted as missing or unreadable (findings.mjs recordFindings), and never
     // recorded since at its head and round, leaves the count partial: never read as clean. Read
     // whether or not the findings file exists: a ticket whose only round was lost has none.
-    const gaps = readJsonl(runsPath(state, r.key)).rows.filter((n) => n.findings_unreadable || (n.findings_missing && stillMissing(lines, n.findings_missing)));
+    const gaps = openGaps(readJsonl(runsPath(state, r.key)).rows, lines);
     // The rounds with no line: those noted lost, or, for a merged ticket with no findings file, whatever it ran.
     const lost = gaps.length ? lostRounds(gaps) : !existsSync(f) && r.merged_at ? [{}] : [];
     if (lost.length) {
@@ -629,9 +634,11 @@ const costKnown = (r) => r.cost_complete === true && Number.isFinite(r.cost);
 // tickets and how many have a complete cost: { <arm>: { tickets, complete } }.
 export const costCompleteByArm = (rows) => byArm(rows, (rs) => ({ tickets: rs.length, complete: rs.filter(costKnown).length }));
 
-// Why a row is left out of a lever's evidence, or null. `map` is the recount's fingerprint map.
+// Why a row is left out of a lever's evidence, or null. `map` is the recount's fingerprint map. A row off
+// its pin for nothing but starts its drawn worker model could not run (phase0-report.mjs
+// worker_fallback_only) stays in a worker lever's evidence, under the arm it drew.
 export function excludedWhy(r, lever, fp, map = null, registry = REGISTRY) {
-  if (r.pin_mismatch) return 'pin_mismatch';
+  if (r.pin_mismatch && !(r.worker_fallback_only && registry[lever]?.model === 'worker')) return 'pin_mismatch';
   if (cloudUsageMissing(r)) return CLOUD_USAGE_MISSING;
   if (lever && r.location === 'cloud' && needsLocal(registry[lever])) return RAN_IN_CLOUD;
   if (registry[lever]?.model === 'text' && otherStage7Model(r, registry[lever])) return OTHER_STAGE7_MODEL;
@@ -1211,6 +1218,15 @@ export function evaluate({
         d = { decision: 'hold', to: null, reason_code: 'recount_review', reason: waiting.reason, next: { earliest_change: null, needs: 'your call: keep it off or test it again (levers decide)' }, ...(d.value ? { value: d.value } : {}) };
       }
       const { mechanism, cost, time, guardrails, n } = w;
+      // Whether each arm of a worker lever is proven on its model, over the tickets its decision reads. A hold
+      // that waits on Ben or the freeze stays that hold, and says so too.
+      const proof = reg.model === 'worker' ? armProof((pooled ?? p).rows.filter((x) => x.rated), s.state === 'adopted' ? ARMS.adopted : drawnValues(p), registry) : null;
+      const short = proof && shortArms(proof);
+      if (short && ['held_for_harm', 'recount_review', 'freeze'].includes(d.reason_code)) d = { ...d, reason: `${d.reason}; ${short}` };
+      else if (short) {
+        d = { decision: 'hold', to: null, reason_code: 'arm_model_unproven', reason: `${short}, so its arms cannot be judged (${d.reason})`,
+          next: { earliest_change: d.next.earliest_change, needs: 'more starts whose session names the model their arm assigned' }, ...(d.value ? { value: d.value } : {}) };
+      }
 
       // The evidence this evaluation used: the pooled rows for a lever on trial, else the repo's.
       const evidence = writeEvidence(r.state, evalId, pooled ? pooled.rows : p.rows);
@@ -1282,7 +1298,7 @@ export function evaluate({
           reason: `${lever} in ${r.name} is held for harm: ${d.reason}. It stays ${s.state}, with its evidence, until you turn it off (levers decide ${r.name} ${lever} ${keep}) or keep testing it.` }, (events) => !events.some((x) => x.kind === 'needs_you' && x.lever === lever && x.reason_code === 'held_for_harm' && x.guardrail === (held?.name ?? null) && (x.state_id ?? null) === (s.id ?? null)));
       }
       lines.push({
-        ...base, state: to ?? s.state, ...(to ? { from: s.state } : {}), arm_share_7d: share, n, cost_complete: costCompleteByArm(p.rows), mechanism, cost, time, guardrails,
+        ...base, state: to ?? s.state, ...(to ? { from: s.state } : {}), arm_share_7d: share, n, cost_complete: costCompleteByArm(p.rows), ...(proof ? { arm_proof: proof } : {}), mechanism, cost, time, guardrails,
         decision: to ? d.decision : 'hold', reason_code: heldLate ? 'trip_held' : d.reason_code,
         reason: d.to && !to ? `${said}; not written, as ${heldLate ? 'a trip was held for your call' : 'the lever changed state'} while it was evaluated` : said, next: heldLate ? { earliest_change: null, needs: 'your call on the held trip (levers decide or levers undo)' } : d.next,
         ...(lacking ? { missing_outcomes: lacking } : {}), ...(incomplete.length ? { missing: incomplete } : {}), ...(audits ? { audits } : {}),
@@ -1550,12 +1566,13 @@ export function repoRows({ slug, ghRepo, now, batches = allBatches(slug), gh = g
 }
 
 // One evaluated lever's printed line, from its row `x` in repo `name`: its decision, and on each arm the
-// share of its tickets with a complete cost. Null for a lever with no ticket whose outcome is in.
+// share of its tickets with a complete cost, and for a worker lever its starts by what they are proven to
+// have run on. Null for a lever with no ticket whose outcome is in.
 export function leverLine(x, name) {
   const arms = Object.entries(x.cost_complete ?? {});
   if (!arms.length) return null;
   const shares = arms.map(([arm, c]) => `${arm} ${Math.round((100 * c.complete) / c.tickets)}% (${c.complete} of ${c.tickets})`);
-  return `  ${x.lever} in ${name}: ${x.state}, ${x.decision} (${x.reason_code}); tickets with a complete cost: ${shares.join(', ')}`;
+  return `  ${x.lever} in ${name}: ${x.state}, ${x.decision} (${x.reason_code}); tickets with a complete cost: ${shares.join(', ')}${x.arm_proof ? `; starts on their arm's model: ${proofWords(x.arm_proof)}` : ''}`;
 }
 
 // The printed line of what the control-plane calls about no one ticket cost in the 24 hours to `now`, from

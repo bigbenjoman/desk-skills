@@ -136,6 +136,31 @@ t('one printed after another round\'s line is of unknown cost, so no turn is cou
 t('a stage marker printed again mid-round does not start the round again',
   costs([day('10:00', { stage: '4b/9 self-review' }), day('10:10'), day('10:20', { stage: '4b/9 self-review' }), day('10:30', { round: self }), result(4)]), [3]);
 
+// ---- a line the worker's own verdict.mjs call printed, whether or not it said it again
+const call = (hhmm, round) => {
+  const id = `t${++ids}`, at = `2026-11-18T${hhmm}:00Z`;
+  return [JSON.stringify({ type: 'assistant', timestamp: at, message: { id: `m${ids}`, model: 'claude-opus-5-5', usage: { input_tokens: 1000, output_tokens: 0 },
+    content: [{ type: 'tool_use', id, name: 'Bash', input: { command: 'node /s/desk-review/bin/verdict.mjs --findings r.json --reviewer self' } }] } }),
+  JSON.stringify({ type: 'user', timestamp: at, message: { content: [{ type: 'tool_result', tool_use_id: id, content: typeof round === 'string' ? round : lineFor(round) }] } })].join('\n');
+};
+const in4b = day('10:00', { stage: '4b/9 self-review' });
+const runA = { ...self, run: 'a' }, runB = { ...self, run: 'b' };
+t('a round left in its call\'s output is priced to that call', costs([in4b, day('10:10'), call('10:20', runA), day('10:30'), result(4)]), [2]);
+t('and to where the worker then said it, or it was printed again with its fixes in', [[day('10:30', { round: runA })], [day('10:25'), call('10:30', runA)]].map((more) => costs([in4b, day('10:10'), call('10:20', runA), ...more, result(4 + more.length - 1)])), [[3], [4]]);
+t('but not past the stage it was printed in', costs([in4b, call('10:10', runA), day('10:20', { stage: '5/9 evidence' }), day('10:30', { round: runA }), result(4)]), [1]);
+t('two rounds said together at the end share no turn', costs([in4b, call('10:10', runA), day('10:15'), call('10:20', runB), day('10:30', { round: runA }), day('10:31', { round: runB }), result(6)]), [1, 4]);
+const raw = (name, ...logs) => {
+  const state = join(T, name);
+  mkdirSync(join(state, 'logs'), { recursive: true });
+  for (const [i, lines] of logs.entries()) { const log = join(state, 'logs', `ACME-7.${i}`); writeFileSync(log, `${lines.join('\n')}\n`); for (const _ of [1, 2]) recordFindings(state, 'ACME-7', log, `s${i}`, FIX.now); }
+  return roundRows(state, 'ACME-7').map((r) => [r.review_run ?? null, 'fingerprint' in r, r.run]);
+};
+t('two reviews of one head and round, both left in their calls\' output, are two rounds', raw('tools', [in4b, call('10:10', runA), call('10:20', runB)]), [['a', true, 's0'], ['b', true, 's0']]);
+const bareLine = lineFor({ ...self, run: undefined, started: undefined, fingerprint: null });
+t('a line said without the id or fingerprint its call printed keeps them', raw('copied', [in4b, call('10:10', runA), day('10:11', { say: bareLine })]), [['a', true, 's0']]);
+const cleanMarker = `<!-- desk-review:verdict v=1 sha=${FIX.inputs.head} p0=0 p1=0 p2=0 round=1 -->`;
+t('a round first known by its clean marker, its line printed in a later session, is one round', raw('marker', [in4b, call('10:10', cleanMarker), day('10:20', { stage: '5/9 evidence' })], [in4b, call('11:10', runA)]), [['a', true, 's1']]);
+
 // ---- the commands
 const env = { ...process.env, HOME, DESK_CONFIG_ROOT: join(T, 'config'), DESK_SKILLS_DIR: join(T, 'skills'), PATH: `${join(T, 'bin')}:${process.env.PATH}` };
 for (const k of Object.keys(env)) if (/^(DESK_(?!CONFIG_ROOT$|SKILLS_DIR$)|JIRA_|GIT_DIR$|GIT_WORK_TREE$|AUTOPILOT_)/.test(k)) delete env[k];

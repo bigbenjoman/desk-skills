@@ -23,6 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { readTriage } from './batch-state.mjs';
 import { SAFE_ID, stateDir } from './desk-env.mjs';
 import { PROJECTION_VERSION, project, validProjection } from './model-router-classify.mjs';
+import { MODEL_ID, initModel } from './launched-model.mjs';
 import { spawnRecords } from './phase0-report.mjs';
 import { readLogFile } from './harvest.mjs';
 import { workerLogs } from './worker-cost.mjs';
@@ -36,9 +37,8 @@ export const KINDS = Object.freeze(['fresh', 'fix', 'resumed', 'restarted']);
 export const OUTCOMES = Object.freeze(['spawned', 'no_login', 'usage_limit', 'preflight_failed', 'memory_held', 'not_recorded', 'spawn_refused']);
 const FALLBACKS = Object.freeze({ model: 'model_rejected', endpoint: 'endpoint_refused' });
 
-const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:[\]/-]{0,79}$/;
 const REVISION = /^[0-9a-f]{8,64}$/;
-const model = (m) => (m === '' || m == null ? 'default' : MODEL.test(m) && !m.includes('..') ? m : UNKNOWN);
+const model = (m) => (m === '' || m == null ? 'default' : MODEL_ID.test(m) && !m.includes('..') ? m : UNKNOWN);
 
 export const evidencePath = (state, key) => join(state, 'workers', `${key}.launch.jsonl`);
 const captureOn = () => process.env.DESK_LAUNCH_EVIDENCE !== 'off';
@@ -118,7 +118,7 @@ export function initModels(state, key) {
     try { text = readLogFile(f); } catch { continue; }
     for (const d of lines(text)) {
       if (d?.type !== 'system' || d.subtype !== 'init' || typeof d.session_id !== 'string' || !d.session_id) continue;
-      const m = typeof d.model === 'string' && MODEL.test(d.model) ? d.model : UNKNOWN;
+      const m = initModel(d) ?? UNKNOWN;
       if (!out.has(d.session_id) || out.get(d.session_id) === UNKNOWN) out.set(d.session_id, m);
     }
   }

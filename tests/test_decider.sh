@@ -127,6 +127,7 @@ check "AC8: the report gives the cost and what it settled" 'grep -q "decider .*:
 check "AC1: nothing handed on" '[ -z "$(handed)" ]'
 usage(){ jq -c '[.ticket, .admitted_at, .caller, .usd]' "$HOME/.desk-autopilot/costs/usage.jsonl" | tail -1; }
 check "DS-1623 AC1: its usage line carries the one ticket it was about, its admission and its caller" '[ "$(usage)" = "[\"A\",\"2026-10-20T08:00:00.000Z\",\"decider\",0.1234]" ]'
+check "DS-1628 AC1: its row holds the fingerprint of its inputs, the version and the verdict" 'grep -qE "\"caller\":\"decider\".*\"fingerprint\":\"[0-9a-f]{16}\",\"fingerprint_version\":[0-9]+,\"verdict\":\[\[\"A\",\"requeued\"\]\]" "$T/state/decider.jsonl"'
 
 # ---- AC2: a lane C park goes to the digest with its question, no session, no requeue ---------------
 mark
