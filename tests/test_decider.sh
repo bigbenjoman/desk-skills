@@ -125,6 +125,7 @@ out=$(tick)
 check "AC1: what it did is in the batch notes" 'grep -q "^- \[decider\] .* A: requeued A for more agent work$" "$T/state/batch-notes.md"'
 check "AC8: the report gives the cost and what it settled" 'grep -q "decider .*: \$0.12; settled A (requeued A for more agent work); handed to the digest nothing" "$LOG"'
 check "AC1: nothing handed on" '[ -z "$(handed)" ]'
+check "DS-1628 AC1: its row holds the fingerprint of its inputs, the version and the verdict" 'grep -qE "\"caller\":\"decider\".*\"fingerprint\":\"[0-9a-f]{16}\",\"fingerprint_version\":[0-9]+,\"verdict\":\[\[\"A\",\"requeued\"\]\]" "$T/state/decider.jsonl"'
 
 # ---- AC2: a lane C park goes to the digest with its question, no session, no requeue ---------------
 mark
