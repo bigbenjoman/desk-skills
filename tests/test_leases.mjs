@@ -1028,6 +1028,106 @@ try {
       const s2Again = ask(d, s2, { wt: '/w/s2', express: true, lane: () => false });
       t('DS-981 AC7 the freed pool slot goes to the oldest pool waiter, not the small run asking first', [s2Again.lease, !!ask(d, big, { wt: '/w/big' }).lease], [undefined, true]);
     }
+    // The heavy pool's repair lane (lock-repair-lane): with the row on, a repair's request names `express`
+    // and its lane, which it takes only once the pool refuses it, oldest repair first; in shadow it is
+    // given `wouldLane` instead, and logs one would-lane line and takes nothing.
+    {
+      const askH = (d, o, { wt, repair = false, lane = null, wouldLane = null, caps = caps1, now = Date.now }) => tryAcquire({ kind: 'slot', key: 'test', units: 1, ttl: 600, label: `run ${o.pid}`, pid: o.pid, final: false, waited: 0,
+        queue: { worktree: wt, cmd: 'c1', express: repair && !!lane, ...(repair ? { priority: 'repair' } : {}) } }, { env: qenv(), dir: d, caps, now, lane, wouldLane });
+      const laneOf = () => { const l = { taken: 0, fn: () => { l.taken++; return true; } }; return l; };
+      {
+        const d = fresh(); const r = owner(); const l = laneOf();
+        t('DS-1654 a repair takes a free shared slot before the lane', [!!askH(d, r, { wt: '/w/r', repair: true, lane: l.fn }).lease, l.taken], [true, 0]);
+      }
+      {
+        const d = fresh(); const h = owner(); const s = owner(); const r1 = owner(); const r2 = owner(); const l = laneOf();
+        askH(d, h, { wt: '/w/h' });
+        askH(d, s, { wt: '/w/s', lane: l.fn });
+        t('DS-1654 a standing run the full pool refuses never takes the lane', [askH(d, s, { wt: '/w/s', lane: l.fn }).lane, l.taken], [undefined, 0]);
+        askH(d, r1, { wt: '/w/r1', repair: true, lane: () => false });
+        const younger = askH(d, r2, { wt: '/w/r2', repair: true, lane: l.fn });
+        t('DS-1654 a younger repair is refused the lane while an older repair waits for it', [younger.lane, l.taken], [undefined, 0]);
+        t('DS-1654 the oldest repair takes the lane ahead of the older standing run, and leaves the queue',
+          [askH(d, r1, { wt: '/w/r1', repair: true, lane: l.fn }).lane, l.taken, (store(d).wants ?? []).map((w) => w.owner.pid)], [true, 1, [s.pid, r2.pid]]);
+      }
+      {
+        const d = fresh(); const h = owner(); const s = owner(); const r1 = owner(); const r2 = owner();
+        const wouldLane = () => ({ order_mode: 'fifo-repair-bounded' });
+        askH(d, h, { wt: '/w/h' });
+        askH(d, s, { wt: '/w/s', wouldLane });
+        const first = askH(d, r1, { wt: '/w/r1', repair: true, wouldLane });
+        askH(d, r1, { wt: '/w/r1', repair: true, wouldLane });
+        askH(d, r2, { wt: '/w/r2', repair: true, wouldLane });
+        const lines = log(d).filter((e) => e.event === 'would-lane');
+        t('DS-1654 shadow: a repair the full pool refuses waits, and one would-lane line names it with its wait fields, once',
+          [first.lease, first.at.position, lines.map((e) => [e.owner.pid, e.key, e.order_mode, e.held, e.capacity])], [undefined, 2, [[r1.pid, 'test', 'fifo-repair-bounded', 1, 1]]]);
+        t('DS-1654 shadow: no lane is taken, so the grant lines name none', log(d).filter((e) => e.event === 'grant' && e.lane).length, 0);
+      }
+      {
+        const d = fresh(); const h = owner(); const r = owner();
+        askH(d, h, { wt: '/w/h' });
+        askH(d, r, { wt: '/w/r', repair: true });
+        t('DS-1654 AC4 with the row unset a repair waits for the pool and writes no would-lane or lane field', log(d).filter((e) => e.event === 'would-lane' || e.lane != null).length, 0);
+      }
+      {
+        const jenv = (r) => ({ machineValue: (k) => r[k] ?? null, testLockSlots: () => Number(r['test-lock-slots']) });
+        const rows = { 'test-lock-slots': '3', 'test-cap': '4' };
+        const sized = (lane) => { const c = capacities(jenv(lane ? { ...rows, 'lock-repair-lane': lane } : rows)); return [c.heavy, c.job]; };
+        t('DS-1654 AC4 with the row unset the heavy pool is test-lock-slots and the job pool test-lock-slots x test-cap', sized(null), [3, 12]);
+        t('DS-1654 on adds test-cap job tokens for the lane and leaves the shared pool as it is; shadow and off add none',
+          [sized('on'), sized('shadow'), sized('off')], [[3, 16], [3, 12], [3, 12]]);
+        t('DS-1654 a lock-repair-lane row the profile check does not know reads as off, and is named', profileProblems({ sizing: { 'lock-repair-lane': { value: 'yes' } } }).join(' | '),
+          '`lock-repair-lane` is "yes": want off, shadow or on; repairs get no lane of their own');
+        t('DS-1654 each lock-repair-lane value passes the check', ['off', 'shadow', 'on'].map((value) => profileProblems({ sizing: { 'lock-repair-lane': { value } } }).length), [0, 0, 0]);
+      }
+      // AC3: a replay of a lease-log slice through the broker as the wrappers poll it, two shared slots:
+      // each run's queued line (its worktree and caller) and the hold its grant and release lines gave it.
+      // FIFO alone, then FIFO with the repair lane: [run, granted at (s), pool or lane].
+      {
+        const SLICE = [
+          { at: 0, worktree: '/w/s1', caller: 'standing', hold_s: 100 },
+          { at: 0, worktree: '/w/s2', caller: 'standing', hold_s: 100 },
+          { at: 10, worktree: '/w/s3', caller: 'standing', hold_s: 50 },
+          { at: 20, worktree: '/w/r1', caller: 'repair', hold_s: 30 },
+          { at: 30, worktree: '/w/r2', caller: 'repair', hold_s: 30 },
+          { at: 105, worktree: '/w/r0', caller: 'repair', hold_s: 5 },
+          { at: 110, worktree: '/w/s4', caller: 'standing', hold_s: 20 },
+          { at: 120, worktree: '/w/r3', caller: 'repair', hold_s: 10 },
+        ];
+        const replay = (laneOn) => {
+          const d = fresh(), T0 = Date.now(), out = [], waiting = [];
+          const runs = SLICE.map((x) => ({ ...x, o: owner(), end: null }));
+          let laneBy = null, sec = 0;
+          for (;;) {
+            for (const r of runs) {
+              if (r.end !== sec) continue;
+              if (r.via === 'lane') laneBy = null; else release(r.lease.id, r.o.pid, { env: qenv(), dir: d });
+              r.end = null;
+            }
+            waiting.push(...runs.filter((r) => r.at === sec));
+            for (const r of [...waiting]) {
+              const repair = r.caller === 'repair', express = laneOn && repair;
+              const lane = express ? () => (laneBy ? false : ((laneBy = r), true)) : null;
+              const g = tryAcquire({ kind: 'slot', key: 'test', units: 1, ttl: 600, label: r.worktree, pid: r.o.pid, final: false, waited: 0,
+                queue: { worktree: r.worktree, cmd: 'c1', express, ...(repair ? { priority: 'repair' } : {}) } }, { env: qenv(), dir: d, caps: { ...caps1, heavy: 2 }, now: () => T0 + sec * 1000, lane });
+              if (!g.lease && !g.lane) continue;
+              Object.assign(r, { via: g.lane ? 'lane' : 'pool', lease: g.lease, end: sec + r.hold_s });
+              waiting.splice(waiting.indexOf(r), 1);
+              out.push([r.worktree.slice(3), sec, r.via]);
+            }
+            const next = runs.flatMap((r) => [r.at, r.end ?? Infinity]).filter((x) => x > sec && x < Infinity);
+            if (!next.length) break;
+            sec = Math.min(...next);
+          }
+          for (const r of runs) r.o.kill();
+          return out;
+        };
+        t('DS-1654 AC3 the replay under FIFO serves the slice in arrival order, repairs waiting behind the standing runs', replay(false),
+          [['s1', 0, 'pool'], ['s2', 0, 'pool'], ['s3', 100, 'pool'], ['r1', 100, 'pool'], ['r2', 130, 'pool'], ['r0', 150, 'pool'], ['s4', 155, 'pool'], ['r3', 160, 'pool']]);
+        t('DS-1654 AC3 with the repair lane, each repair the full pool refuses takes the lane in turn, one takes a free shared slot first, and standing runs keep arrival order', replay(true),
+          [['s1', 0, 'pool'], ['s2', 0, 'pool'], ['r1', 20, 'lane'], ['r2', 50, 'lane'], ['s3', 100, 'pool'], ['r0', 105, 'pool'], ['s4', 110, 'pool'], ['r3', 120, 'lane']]);
+      }
+    }
     // AC8: in shadow the queue is not used: every try is granted as today, and no place is kept.
     {
       const d = fresh(); const a = owner(); const b = owner();
