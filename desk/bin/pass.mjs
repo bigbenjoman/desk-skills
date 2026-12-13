@@ -110,7 +110,6 @@ import {
   capacityHold,
   childDone,
   codexPatchOf,
-  coverageBrief,
   crashShowsPerson,
   dateHeld,
   describeCrash,
@@ -356,8 +355,6 @@ import {
   decisionEntry,
   noteLine,
   parseDecision,
-  ticketCalls,
-  triageCalls,
   workerCalls,
 } from './decisions.mjs';
 import * as E from './desk-env.mjs';
@@ -381,18 +378,11 @@ import {
   readHistory,
 } from './desk-q-eta.mjs';
 import {
-  CONVERSATION_HOLD,
   andList,
   groupsNow,
   keysOf,
 } from './desk-q-model.mjs';
 import { readLedger as readSpendLedger } from './desk-spend.mjs';
-import {
-  claimLock,
-  heldBy as holdRecord,
-  heldFolders,
-  registryPath,
-} from './desk-ui-sessions.mjs';
 import { diagnose } from './diagnose.mjs';
 import {
   checkin,
@@ -404,9 +394,7 @@ import {
 } from './digest.mjs';
 import {
   filePid,
-  lock as takeLock,
   tryLockFile,
-  unlock as dropLock,
   withDirLock,
   writeJsonAtomic,
   writeTextAtomic,
@@ -1037,11 +1025,18 @@ import {
   startPick,
 } from './pass/start-login.mjs';
 import {
+  claimCause,
+  conversationHold,
+  recordUnlessTalk,
+  userHold,
+} from './pass/talk-holds.mjs';
+import {
   decideTicketless,
   repoOwners,
 } from './pass/ticketless-prs.mjs';
 import { decideTrackerDone } from './pass/tracker-done.mjs';
 import { decideTrackerSteps } from './pass/tracker-steps.mjs';
+import { triageBrief } from './pass/triage-brief.mjs';
 import {
   decideBaseMoves,
   unblockModes,
@@ -1319,7 +1314,6 @@ import * as ST from './stuck-time.mjs';
 import {
   dirUsers,
   holdersText,
-  insideOf,
   lockGate,
   lockHolderRuns,
   lockHolderStamps,
@@ -2005,7 +1999,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   E, DEFAULT_BRANCH, GH_REPO,
   ownedBrief, reviewRun, handoffStart, handoffPr, lastLine, freePort, memHeld, leaseToWorker, startModel, textModel, preflightStart, actedOn, fixStarted,
-  recordUnlessTalk, conversationHold, userHold, holdForTalk, claimCause,
+  recordUnlessTalk: (key, wt, record) => recordUnlessTalk(key, wt, record, holdForTalk), conversationHold, userHold, holdForTalk, claimCause,
   get RESUME() { return RESUME; },
   get conflictHandle() { return conflictHandle; },
   get WORKTREES() { return WORKTREES; },
@@ -2020,7 +2014,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   get tierFor() { return tierFor; },
   get resumedStage() { return resumedStage; },
   get baselineBrief() { return baselineBrief; },
-  get triageBrief() { return triageBrief; },
+  triageBrief: (t) => triageBrief(STATE, t),
   get spawnRefusal() { return spawnRefusal; },
   get runningKeys() { return runningKeys; },
   get reviewKeys() { return reviewKeys; },
@@ -6851,38 +6845,6 @@ const baselineBrief = () => {
     '',
   ].join('\n');
 };
-// What triage settled for the worker: the calls it took on their recommendation (logged as decisions
-// when the ticket was admitted, and overridden since where the person did so in the digest), and, where
-// it found every criterion already met, a verify-only task, and the code it found already covering
-// part of the ticket.
-const triageBrief = (t) => {
-  let r = null;
-  try { r = JSON.parse(readFileSync(join(STATE, 'triage', `${t.key}.json`), 'utf8')); } catch { return ''; }
-  const overridden = ticketCalls(readDecisions(STATE), t.key).taken.filter((d) => d.was !== undefined);
-  const taken = triageCalls(r).taken.map((d) => {
-    const o = overridden.find((x) => x.question === d.question && x.was === d.chose);
-    return o ? { ...d, chose: o.chose, was: o.was } : d;
-  });
-  return [
-    ...(taken.length ? [
-      '## Calls triage took',
-      '',
-      'Build these as chosen: each is logged as a decision. List them under `Decisions taken` in the PR.',
-      ...taken.map((d) => `- ${d.question}: "${d.chose}"${d.was !== undefined ? ` (the person overrode triage's "${d.was}")` : ''} (${d.category}; the other options: ${d.options.filter((o) => o !== d.chose).join(', ')})`),
-      '',
-    ] : []),
-    ...(r?.verify_only === true ? [
-      '## Verify-only',
-      '',
-      'Triage found every acceptance criterion already met on the base:',
-      ...(Array.isArray(r.already_met) ? r.already_met : []).map((m) => `- ${m}`),
-      '',
-      'Prove each criterion with a test that exercises it. Change code only where a test shows a criterion is not met, and say in the PR which criteria were already met and where.',
-      '',
-    ] : []),
-    ...coverageBrief(r),
-  ].join('\n');
-};
 
 // Every attempt takes a slot, failed or not, so a fault every ticket shares costs at most `slots`
 // tickets a pass; a slots that is not a number spawns nothing. A base conflict fix worker still at it
@@ -7264,48 +7226,9 @@ BASE_TOOK = attempts - attemptsBeforeBase;
 // Uncommitted changes at that head are its interrupted worker's:
 // the fix try spawns over them (fix.left_dirty names them) and its worker tests and commits them.
 // The branch is fetched first, so a stale origin ref never counts pushed commits as unpushed.
-// The Desk conversation holding worktree `wt` (desk-ui-sessions.mjs heldFolders), as the hold's why, or null.
-function conversationHold(wt) {
-  const inWt = insideOf(wt);
-  const talk = heldFolders(registryPath(E.HOME)).find((c) => inWt(c.cwd));
-  return talk ? `${CONVERSATION_HOLD} ${wt} (pid ${talk.pid})` : null;
-}
-// A process the pass did not start working in worktree `wt` (a skill in a Desk terminal or in Terminal,
-// say), or a skill desk-ui opened in Terminal whose shell has not got there yet (its hold record,
-// desk-ui-sessions.mjs heldBy), as the hold's why, or null. Pass `{ fresh: true }` under the claim lock.
-// The hold record is read before the processes are: desk-ui drops it only once Terminal's shell works in
-// the worktree, so a record gone by the time it is read means that shell is already in the snapshot.
-function userHold(wt, { fresh = false } = {}) {
-  const hold = holdRecord(E.HOME, wt);
-  if (hold) return `its worktree ${wt} is held: ${hold.why}`;
-  const users = dirUsers(wt, [process.pid, process.ppid], processCwds({ fresh })) ?? [];
-  return users.length ? `its worktree ${wt} is the working directory of ${usersText(users)}, which the pass did not start` : null;
-}
-// Runs `record()`, which records `key`'s worker running in worktree `wt`, unless a Desk conversation
-// holds that worktree now, or a process works in it (a skill desk-ui started in a terminal, which no
-// registry names). Checked under the claim lock desk-ui takes to put a conversation or a skill there
-// (desk-ui-sessions.mjs claimLock), so one started since the spawn loop's check either holds it here,
-// and the worker waits as the loop's hold does, or finds the worker running and works in a copy or is
-// refused. -> record()'s result, or 'held'
-function recordUnlessTalk(key, wt, record) {
-  const dir = claimLock(E.HOME, wt);
-  let talk = null, cause = 'step';
-  try { takeLock(dir); } catch (e) { talk = `${CONVERSATION_HOLD} ${wt}, or may: its claim lock is held (${e.message})`; cause = claimCause(e); }
-  if (!talk) {
-    try {
-      talk = conversationHold(wt) ?? userHold(wt, { fresh: true });
-      if (!talk) return record();
-    } finally { dropLock(dir); }
-  }
-  holdForTalk(key, talk, cause);
-  return 'held';
-}
 // `key` waits for the next pass: a Desk conversation holds, or may hold, its worktree (`talk`, the why).
 // A conversation that holds it is the person's step (they end it); a claim lock held only for now
 // clears by itself, so it waits on the next pass (rerun).
-// The cause of a claim lock not taken (dir-lock.mjs lock): its wait timing out, which carries no code,
-// clears by itself (rerun); a filesystem error (EACCES and the like) waits on the person (step).
-function claimCause(e) { return e?.code ? 'step' : 'rerun'; }
 function holdForTalk(key, talk, cause = 'step') {
   busyNow.add(key);
   if (!DRY) q('set', key, `worktree_busy=${JSON.stringify({ why: talk, at: PASS_AT })}`);
@@ -7997,7 +7920,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
       ...(t.cloud?.fix ? [`cloud=${JSON.stringify((({ fix: _f, ...rest }) => rest)(t.cloud))}`] : []),
       // In the write that says `running`, so no desk-q view reads the row finishing with its try queued.
       ...tryStart]);
-  });
+  }, holdForTalk);
   if (recorded === 'held') logPreflight(t.key, pre.cost);
   // Held for a conversation or refused by the queue, the round was not recorded running: nothing starts.
   if (recorded !== true) { ended('not_recorded'); continue; }

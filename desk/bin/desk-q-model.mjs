@@ -252,6 +252,15 @@ import {
   wquantile,
 } from './desk-q-eta.mjs';
 import {
+  jsonCommand,
+  limitJson,
+  prRepoOf,
+} from './desk-q-json.mjs';
+import {
+  couldNotOpen,
+  systemOpener,
+} from './desk-q-open.mjs';
+import {
   readsKey,
   saveReads,
   savedReads,
@@ -547,7 +556,7 @@ export { LIVE_MS };
 // `queued`: in the queue but not admitted (no pass spawns it), until a pass has run since it was added.
 // `unadmitted`: queued with a triage record past a pass since it was added, which nothing moves.
 const GROUP_OF = { queued: 'waiting', unadmitted: 'needs', stuck: 'needs', failed: 'needs', finishing: 'waiting', checks: 'merging', held: 'waiting' };
-const groupOf = (k) => GROUP_OF[k] ?? k;
+export const groupOf = (k) => GROUP_OF[k] ?? k;
 const unadmittedKey = (k) => k === 'queued' || k === 'unadmitted';
 // The commands that admit a ticket left queued in batch `r`: out of its own batch, then /desk-admit,
 // which triages it afresh, routes it and holds it behind its blockers (admit skips none of them).
@@ -647,7 +656,7 @@ function stalledHandoff(t, ctx) {
   return null;
 }
 
-const NOBODY = { releases: false, merges: false, batchMerges: false, reruns: false, rerunsRun: false, live: false, stage: () => null, finished: () => false, printedDone: () => false, blockerCategory: () => undefined, stepOf: () => null, afterKinds: (t) => ({ order: [], gate: [], steps: String(t?.merge_after ?? '').split('|').filter(Boolean), admit: [] }), base: 'main', required: [], advisory: [], uploadPage: null, planFirstMs: DEFAULT_PLAN_FIRST_HOURS * 3600e3, clearsWhenMs: DEFAULT_CLEARS_WHEN_MAX_HOURS * 3600e3 };
+export const NOBODY = { releases: false, merges: false, batchMerges: false, reruns: false, rerunsRun: false, live: false, stage: () => null, finished: () => false, printedDone: () => false, blockerCategory: () => undefined, stepOf: () => null, afterKinds: (t) => ({ order: [], gate: [], steps: String(t?.merge_after ?? '').split('|').filter(Boolean), admit: [] }), base: 'main', required: [], advisory: [], uploadPage: null, planFirstMs: DEFAULT_PLAN_FIRST_HOURS * 3600e3, clearsWhenMs: DEFAULT_CLEARS_WHEN_MAX_HOURS * 3600e3 };
 
 // The one note a screen gives the machine's upload pause on GitHub's PR page (upload-queue.mjs
 // uploadPause), however many of its PRs wait on it.
@@ -920,7 +929,7 @@ export function stuckOf(t, ctx = NOBODY) {
   return left.length ? { why: stuckWhy({ lead: s.lead, checks: left }), checks: left, outside: left.filter((c) => c.command) } : null;
 }
 
-const segText = (segs) => segs.map((s) => s[0]).join('');
+export const segText = (segs) => segs.map((s) => s[0]).join('');
 const checksFailed = (n) => `${n} check${n === 1 ? '' : 's'} failed`;
 // Under the progress budget (fix-tries.mjs budgetSpent) a ticket's tries run to PROGRESS_CEILING; whether
 // its last made progress is the pass's to judge, and a stuck record says so once it has. The lever is read
@@ -959,7 +968,7 @@ export function parseHoldNote(note) {
 export const BATCH_MERGES = 'waits on whoever merges for the batch';
 // Where §4 Merge holds is set, no driver has read the PR's files against it, so a hold may make it the person's.
 export const HOLD_CAVEAT = ', or on you where a merge hold covers its files';
-const batchMergesText = (ctx) => `${BATCH_MERGES}${ctx?.mergeHolds ? HOLD_CAVEAT : ''}`;
+export const batchMergesText = (ctx) => `${BATCH_MERGES}${ctx?.mergeHolds ? HOLD_CAVEAT : ''}`;
 // What a PR under a merge hold says: desk never merges it.
 export const PERSON_MERGES = 'only a person merges it';
 // A held head's check state (DS-1503), from prNeed's own read of its checks (evaluateGate, as the fix
@@ -976,7 +985,7 @@ export function heldChecks(gate) {
 // heldChecks' state in a few words: `green`, `failing: a, b`, `running` or `not green: <why>`.
 export const heldCheckWords = (c) => (c.state === 'green' ? 'green' : c.state === 'failing' ? `failing: ${c.names.join(', ')}`
   : c.state === 'running' ? 'running' : `not green: ${c.text}`);
-function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
+export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   const ps = prStatusOf(t);
   const needs = (why, ...segs) => ({ k: 'needs', why, segs }), merging = (...segs) => ({ k: 'merging', segs });
   if (ps.state === 'CLOSED' && owesReopen(t)) return merging(['closed to start its CI', WARN], [' · the next pass reopens it', null]);
@@ -1292,7 +1301,7 @@ const stalledFor = (t, now) => {
 export const gateHeldAt = (t) => !!t?.gate_hold && prStatusOf(t)?.state === 'OPEN' && (t.gate_hold.head ?? null) === (prStatusOf(t)?.head ?? null);
 // A done ticket whose PR the last pass read as open or closed unmerged. One merged, with no PR, or not
 // read yet is done, as unmergedBlockers takes it.
-const prRow = (t) => !t?.merged_at && ['OPEN', 'CLOSED'].includes(prStatusOf(t)?.state);
+export const prRow = (t) => !t?.merged_at && ['OPEN', 'CLOSED'].includes(prStatusOf(t)?.state);
 // A PR the user put back to draft, which the last pass recorded as their hold (`undraft` held):
 // nothing undrafts or merges it until they undraft it.
 export const heldDraft = (t) => {
@@ -1300,7 +1309,7 @@ export const heldDraft = (t) => {
   return ps?.state === 'OPEN' && ps.isDraft === true && t.undraft?.call === 'held' && (t.undraft.pr == null || t.undraft.pr === ps.pr);
 };
 // The fix try a requeued ticket is on, until its worker finishes.
-const fixOn = (t) => (t.fix && !t.fix.finished && t.state !== 'done' ? t.fix : null);
+export const fixOn = (t) => (t.fix && !t.fix.finished && t.state !== 'done' ? t.fix : null);
 
 // A hold's blockers less those through (blockerThrough): done with a merge recorded, or with a PR
 // that is merged. A PR the pass has not read yet is taken as merged or about to be; one it recorded
@@ -1377,13 +1386,13 @@ export function triageOf(at, key) {
 }
 // A ticket's lane: the queue's, which is what the pass runs it by, '?' included; its triage record's
 // `tr` only where the queue holds none.
-const laneOf = (t, tr) => t.lane || tr?.lane || '?';
+export const laneOf = (t, tr) => t.lane || tr?.lane || '?';
 // A ticket row's lane in the JSON views (repoJson's tickets, queuePageJson's rows): laneOf's, null where none is known.
-const rowLane = (b, t) => { const l = laneOf(t, triageOf(b, t.key)); return l === '?' ? null : l; };
+export const rowLane = (b, t) => { const l = laneOf(t, triageOf(b, t.key)); return l === '?' ? null : l; };
 
 // A running ticket's stage: its worker's last marker, so it is never behind the worker, else the last
 // pass's reading of the queue. `log` says which; `at` is when the worker said it, or the last pass.
-function rowStage(stateDir, t, last) {
+export function rowStage(stateDir, t, last) {
   const p = join(stateDir, 'logs', `${t.key}.log`);
   const s = t.state === 'running' ? heldFile(['log stage', p], () => logStage(p)) : null;
   return s ? { ...s, log: true } : { stage: t.stage ?? null, label: t.stage ?? null, at: last, log: false };
@@ -1392,9 +1401,9 @@ function rowStage(stateDir, t, last) {
 // The live worker sessions as the pass reads them (codex-worker.mjs readWorkers), read once a build, as
 // desk-q audit reads it, and their ids, null when the registry cannot be read. While reads are held, the
 // last one landed, unread until the first lands (build-memo.mjs heldRead).
-const registryRead = namedRead('desk-q registry', readWorkers, () => readWorkersAsync(), Object.freeze({ ok: false, live: null, why: 'not read yet' }));
+export const registryRead = namedRead('desk-q registry', readWorkers, () => readWorkersAsync(), Object.freeze({ ok: false, live: null, why: 'not read yet' }));
 const sidSets = new WeakMap();
-const liveSessions = () => {
+export const liveSessions = () => {
   const g = registryRead();
   if (!Array.isArray(g?.live)) return null;
   if (!sidSets.has(g)) sidSets.set(g, new Set(g.live.map((a) => a.sessionId)));
@@ -1742,7 +1751,7 @@ export function usageHoldOf(r) {
 }
 // A session runs a batch the repo sets to the supervisor: its next batch hands over at Stage 4.
 const handsOver = (r) => r.run?.by === 'session' && r.run.set === 'supervisor';
-const supervisorOff = (r) => r.run?.agent === 'off';
+export const supervisorOff = (r) => r.run?.agent === 'off';
 // A batch a session runs whose loop stopped after its last pass found it idle (pass.mjs `idle_at`): the
 // session ended the loop on purpose, so a ticket admitted since waits for it to restart, not on a fault.
 export const idleStopped = (r) => !r.live && r.last != null && r.run?.by === 'session' && idlePass(r.q);
@@ -1751,13 +1760,13 @@ export const idleStopped = (r) => !r.live && r.last != null && r.run?.by === 'se
 export const sessionStalled = (r) => r.last != null && r.run?.by === 'session' && passesPaused(r) && !idleStopped(r);
 
 // How many of the repo's tickets and unmerged PRs are in a shown state.
-const count = (r, k) => [...r.rows, ...(r.prs ?? [])].filter((x) => groupOf(x.k) === k).length;
+export const count = (r, k) => [...r.rows, ...(r.prs ?? [])].filter((x) => groupOf(x.k) === k).length;
 // A batch's base conflict fix holds a worker while it runs: the pass counts it against both caps. One
 // whose session the registry, read, does not list has gone, as workerGone judges a ticket's; a batch
 // records which as it loads (`baseFixLive`).
 const baseFixRunning = (q, sids = liveSessions) => baseFixLive(q, q?.base_fix?.running ? sids() : null) !== false;
 /** @type {(r: any) => number} */
-const baseFixes = (r) => (r.batches ? r.batches.reduce((a, b) => a + baseFixes(b), 0) : (r.baseFixLive ?? Boolean(r.q?.base_fix?.running)) ? 1 : 0);
+export const baseFixes = (r) => (r.batches ? r.batches.reduce((a, b) => a + baseFixes(b), 0) : (r.baseFixLive ?? Boolean(r.q?.base_fix?.running)) ? 1 : 0);
 // A repo's or batch's running tickets in a cloud session: each holds no worker slot here, only one of
 // §3b "Cloud sessions at once".
 // §3b "Cloud sessions at once" as { n, bad }: its default where the repo has no config to read.
@@ -1768,10 +1777,10 @@ const cloudLimit = (r) => {
   try { l = cloudSessions(repoConfigValue(r.slug, 'cloud-sessions')); } catch { l = cloudSessions(null); }
   return l.bad ? l : { ...l, n: cloudCapOf(r)?.n ?? l.n };
 };
-const cloudRunning = (r) => (r.rows ? [...r.rows, ...(r.prs ?? [])].filter((x) => groupOf(x.k) === 'running' && runsInCloud(x.t)).length : 0);
+export const cloudRunning = (r) => (r.rows ? [...r.rows, ...(r.prs ?? [])].filter((x) => groupOf(x.k) === 'running' && runsInCloud(x.t)).length : 0);
 // The workers a repo or batch has running on this computer: its running tickets but those in a cloud
 // session, and its base conflict fix.
-const workersRunning = (r) => (r.rows ? count(r, 'running') - cloudRunning(r) : 0) + baseFixes(r);
+export const workersRunning = (r) => (r.rows ? count(r, 'running') - cloudRunning(r) : 0) + baseFixes(r);
 // Its workers against its own number, "1 of 2", or above it, where the pass borrowed machine slots
 // (borrow.mjs), the borrowing in words, "5 (2 own + 3 borrowed)" ("2+3" `compact`): "5 of 2" read as a
 // broken limit.
@@ -1785,7 +1794,7 @@ export function workersText(r, compact = false) {
 // Every repo's workers together, as the pass counts them against the machine cap (borrow.mjs
 // machineBudget): a batch whose queue cannot be read counts at its repo's cap, the most it could run.
 // A scoped load's other batches (loadRepos `others`) count too.
-const withOthers = (repos) => [...repos, ...(repos.find((r) => r.machine)?.machine.others ?? [])];
+export const withOthers = (repos) => [...repos, ...(repos.find((r) => r.machine)?.machine.others ?? [])];
 const workersOf = (r) => (r.error ? r.cap ?? 0 : workersRunning(r));
 /** @type {(repos: any[]) => number} */
 export const machineRunning = (repos) => withOthers(repos).reduce((a, r) => a + workersOf(r), 0);
@@ -1892,7 +1901,7 @@ export const needsRows = (r) => [...r.rows, ...(r.prs ?? [])].filter((x) => grou
 // stepRows, each held only behind an item Needs you lists (a person's step, a blocker with no PR, plan-
 // first work). That item is what needs the person and is counted once, so the ticket behind it is drawn
 // under Waiting (repoParts), and every count of Needs you equals its rows.
-const waitingCount = (r, nc) => count(r, 'waiting') + (nc?.stepRows?.length ?? 0);
+export const waitingCount = (r, nc) => count(r, 'waiting') + (nc?.stepRows?.length ?? 0);
 // The repo's needsCount where it has one to count (a readable batch, or a session's ask), else null.
 const countOf = (r) => (r.error || (!r.q && !r.asks?.length) ? null : needsCount(r));
 // Whether a ticket waits on the person (a needsCount row, or one held behind their step), and so has no
@@ -1901,7 +1910,7 @@ export const ticketWaitsOnYou = (c) => (c?.rows?.length ?? 0) + (c?.stepRows?.le
 // A check for a session nobody has taken on is something for the user too, though not counted as needing them.
 const attention = (r) => { const c = countOf(r); return c ? c.shown + (c.follows?.length ?? 0) : 0; };
 // A repo with no batch still has a row while a session's ask waits on the person (asks.mjs).
-const hasBatch = (r) => r.q != null || r.error != null || r.asks?.length > 0;
+export const hasBatch = (r) => r.q != null || r.error != null || r.asks?.length > 0;
 
 // Live batches first, freshest first; then quiet ones with a worker still running, which the header's
 // count and the machine cap include, or something for the user (a ticket, a
@@ -1938,7 +1947,7 @@ export function repoRow(bs) {
     workers: Math.min(lead.cap, ok.reduce((a, b) => a + (b.workers ?? 0), 0)) };
 }
 // A merged row's batch whose queue cannot be read, said where its tickets would have been.
-const unreadableText = (b) => `${b.batch ? `Batch ${b.batch}` : 'The default batch'}'s queue is unreadable, so its tickets are not counted: ${b.error}`;
+export const unreadableText = (b) => `${b.batch ? `Batch ${b.batch}` : 'The default batch'}'s queue is unreadable, so its tickets are not counted: ${b.error}`;
 // Each repo in `list` once, in the order its first batch comes.
 export const byRepo = (list) => [...new Set(list.map((r) => r.slug))].map((s) => repoRow(list.filter((r) => r.slug === s)));
 // A repo's place shows every batch of it with a queue; a named batch's place shows that batch.
@@ -2116,7 +2125,7 @@ function undatedWhy(r, F, x) {
 /** @returns {string} */
 // An idle batch with a ticket left (parked, held on the person, stopped) still has work: it waits on you.
 const idleWord = (r) => (r.rows?.length ? 'waits on you' : 'nothing left');
-function queueDone(r, now, checkin) {
+export function queueDone(r, now, checkin) {
   if (r.batches) {
     const left = r.batches.filter((b) => { const F = forecastOf(b, { now, checkin }); return F && !F.idle; });
     if (!left.length) return r.batches.some((b) => b.rows?.length) ? 'waits on you' : 'nothing left';
@@ -2236,13 +2245,13 @@ const HUE = LIGHT ? { green: '32', cyan: '36', blue: '34', yellow: '33', magenta
 const STATE_SGR = byGroup({ running: HUE.green, merging: HUE.cyan, ready: HUE.blue, waiting: HUE.yellow, needs: HUE.magenta, putoff: GREY, follow: HUE.cyan, fyi: GREY });
 // The Notices colours: a warning yellow, what needs the user magenta (bold for a count to act on).
 // The band, when nothing can run, is bold and reversed on red.
-const WARN = HUE.yellow, YOU = HUE.magenta, YOU_BOLD = `1;${HUE.magenta}`, BAND = `1;7;${HUE.red}`;
+export const WARN = HUE.yellow, YOU = HUE.magenta, YOU_BOLD = `1;${HUE.magenta}`, BAND = `1;7;${HUE.red}`;
 // A link's text, underlined in the terminal's own colour.
 const UNDERLINE = '4';
 // An amber note: its text, then its fix in bold where there is one.
 function warnNote(tag, text, fix) { return { tag, sgr: WARN, text: [[text, null], ...(fix ? [[fix, BOLD]] : [])] }; }
 // A PR number's cyan, and its checks: passed green, failed red.
-const PR_SGR = STATE_SGR.merging, GOOD = HUE.green, FAIL = HUE.red;
+export const PR_SGR = STATE_SGR.merging, GOOD = HUE.green, FAIL = HUE.red;
 // A line of coloured runs that is not a row: a heading, a ticket page's line, a legend.
 const segLine = (segs) => segRow(null, segs, null);
 const bold = (s) => segLine([[s, BOLD]]);
@@ -2380,7 +2389,7 @@ const forecastLine = (name, now, count, workers, checkin, calib) => `${name} · 
 // A ticket row's key, in a TICKET column `kw` wide, and state, the state in its colour.
 const ticketLead = (i, indent, kw) => [[`${indent}${pad(i.x.t.key, kw)}`, null], [pad(LABEL[i.x.k], STATE_W), STATE_SGR[i.x.k]]];
 // With passes stopped, a running row has no STARTS column here to say so, so its stage stands in.
-const why = (i) => capital(i.F.paused && i.x.k === 'running' ? `stage ${i.x.st.label ?? '?'} · dated again at the next pass` : undatedWhy(i.r, i.F, i.x)) || 'No date yet';
+export const why = (i) => capital(i.F.paused && i.x.k === 'running' ? `stage ${i.x.st.label ?? '?'} · dated again at the next pass` : undatedWhy(i.r, i.F, i.x)) || 'No date yet';
 // An undated row's reason in the `cell` columns its dates would take, two of them the gap before the
 // title. A longer one borrows up to half of the title's `tw` and is cut beyond that, so the row keeps
 // to the width; the ticket screen has it in full. Returns the cell and the title's width left.
@@ -2390,7 +2399,7 @@ const whyCell = (s, cell, tw) => {
 };
 // A ticket opened from an epic's views keeps the epic, so Esc and the breadcrumb lead back to it.
 const openTicket = (i, epic = null) => ({ kind: 'ticket', slug: i.r.id, key: i.x.t.key, ...(epic ? { epic } : {}) });
-const summaryOf = (i) => triageOf(i.r, i.x.t.key)?.summary ?? '';
+export const summaryOf = (i) => triageOf(i.r, i.x.t.key)?.summary ?? '';
 // A ticket a cloud session works is marked so before its title on the dated views.
 const cloudMark = (i) => (i.x.t.location === 'cloud' ? 'cloud · ' : '');
 const nothingToDate = 'No repo here has an autopilot batch, so there is nothing to date.';
@@ -2673,7 +2682,7 @@ export const NO_COST_READING = 'No cost reading yet. desk-q reads them in the ba
 export const NO_COST_READABLE = 'No cost source can be read, so there are no charges to show.';
 const SUPPLIER_LABEL = { github: 'GitHub', vercel: 'Vercel', aws: 'AWS', neon: 'Neon' };
 // Why a source could not be read, then what would fix it where desk knows, as sentences.
-const sentence = (s) => (/[.!?]$/.test(s) ? capital(s) : `${capital(s)}.`);
+export const sentence = (s) => (/[.!?]$/.test(s) ? capital(s) : `${capital(s)}.`);
 const whyFix = (u, lead = '') => `${lead ? `${lead}${u.why}` : capital(u.why)}${/[.!?]$/.test(u.why) ? '' : '.'}${u.fix ? ` ${sentence(u.fix)}` : ''}`;
 // With no figure, a ◌ note per source that could not be read, named by its account or team.
 const unreadNotes = (unread) => unread.map((u) => ({ tag: `◌ ${SUPPLIER_LABEL[u.supplier]} ${u.label}`, sgr: GREY, text: [[whyFix(u), null]] }));
@@ -2869,7 +2878,7 @@ export const FEE_NOT_SET = 'fee not set: /desk-setup costs';
 const LIST_HEAD = 'LIST PRICE';
 const TOOL_LABEL = { claude: 'Claude', codex: 'Codex' };
 // The use reading (cost-cache.mjs use.json) when it is for the month `now` is in, else null.
-const useThisMonth = (use, now) => (use?.repos && useIsThisMonth(use, now) ? use : null);
+export const useThisMonth = (use, now) => (use?.repos && useIsThisMonth(use, now) ? use : null);
 // What the list-price figures are, then what they leave out.
 function useNotes(use) {
   if (!use) return [];
@@ -2894,7 +2903,7 @@ function useOnlyLines(repos, use, width) {
 // Each queued ticket a cloud session works, or worked, in every batch shown: its cost is unknown
 // (cloud-worker.mjs CLOUD_COST_WHY), so it is listed as such with its session URL rather than left out
 // of what the list-price use counts. A ticket the queue has archived is no longer listed.
-const cloudCosts = (repos) => (repos ?? []).flatMap((r) => Object.values(r.q?.tickets ?? {})
+export const cloudCosts = (repos) => (repos ?? []).flatMap((r) => Object.values(r.q?.tickets ?? {})
   .filter((t) => ranInCloud(t) && t.cloud?.started)
   .map((t) => ({ repo: r.repo ?? r.name, key: t.key, cost: null, why: CLOUD_COST_UNKNOWN, url: t.cloud.url ?? null })));
 function cloudCostLines(repos, width) {
@@ -2912,7 +2921,7 @@ function cloudCostLines(repos, width) {
 // needs-you asks the person to archive, or `abandoned` for one given up on and watched while a new
 // writer works its PR (pass.mjs lateCloudPush), which needs-you also asks about.
 const CLOUD_END_STATES = ['ended', 'end failed', 'pushed after', 'abandoned'];
-const cloudEnded = (repos, now = Date.now()) => {
+export const cloudEnded = (repos, now = Date.now()) => {
   const seen = new Set();
   return (repos ?? []).filter((r) => !r.error && r.stateDir && !seen.has(r.slug) && seen.add(r.slug))
     .flatMap((r) => [...readEnded(r.stateDir).values()].filter((e) => now - (Date.parse(e.at) || 0) <= CLOUD_END_WATCH_MS)
@@ -3175,14 +3184,14 @@ const parkedBadge = (checkin) => (checkin ? 'Tickets that need your answer dated
 
 // The memory one worker takes at its heaviest: the profile writes it into the cap's reason
 // (machine.mjs propose), else the rule the profile is sized by.
-function workerGB() {
+export function workerGB() {
   const m = /(\d+(?:\.\d+)?) GB per worker/.exec(machineWhy('autopilot-concurrency') ?? '');
   return m ? Number(m[1]) : RULES.workerHeavyGB;
 }
 
 // Each pass gates on its own repo's §3b "Spawn gate", so the machine's is the highest of them; a repo
 // with no row counts as the default, and so does a machine with no repos.
-const gateGiB = (repos) => (repos.length ? Math.max(...repos.map((r) => spawnGate(repoConfigValue(r.slug, 'spawn-gate')).start)) : spawnGate(null).start);
+export const gateGiB = (repos) => (repos.length ? Math.max(...repos.map((r) => spawnGate(repoConfigValue(r.slug, 'spawn-gate')).start)) : spawnGate(null).start);
 
 // LAST PASS: who runs the batch while passes run on time, "● supervisor · 4m ago" or "● session ·
 // 4m ago" in green, amber when a session runs a batch the repo sets to the supervisor; red at once
@@ -3195,7 +3204,7 @@ const LAST_W = 26;
 // ALL DONE BY fits "passes stopped".
 const QD_W = 14;
 /** @returns {[text: string, sgr: string]} */
-function lastPass(r, now) {
+export function lastPass(r, now) {
   const age = r.last == null ? null : now - r.last;
   if (supervisorOff(r)) return [`✕ supervisor off${age == null ? '' : ` · ${since(age)}`}`, FAIL];
   if (r.live && r.stall?.sessionToo) return ['▲ supervisor + session', WARN];
@@ -3233,12 +3242,12 @@ export function weightedRoom(room, mem) {
   return { room: Math.min(room, memoryRoom(mem.ceiling, mem.used, mem.light)), light: true };
 }
 
-const { unslotted, placeless, nextPassReady, nextPassAt, lockHeldReady, machineLockHeld } = readyWaits({ hold: (r, t) => startHold(r, t), clock: (ms) => clock(ms) });
+export const { unslotted, placeless, nextPassReady, nextPassAt, lockHeldReady, machineLockHeld } = readyWaits({ hold: (r, t) => startHold(r, t), clock: (ms) => clock(ms) });
 
 // Each screen is built as head lines, selectable rows and foot lines. The plain output joins them;
 // the interactive screen draws the rows with a selection and opens a row's `open` view on Enter.
 // A head or foot line is a string, or a line of coloured runs (segLine) printed as its plain text.
-const textOf = (l) => (typeof l === 'string' ? l : l.line);
+export const textOf = (l) => (typeof l === 'string' ? l : l.line);
 const joined = (s) => [...s.head, ...s.rows, ...s.foot].map(textOf).join('\n');
 
 // Header segments are split by a grey bar.
@@ -3249,13 +3258,13 @@ const BAR = [' │ ', GREY];
 // -> a list of runs
 const needsYou = (you, checks = 0) => [you ? [`◆ ${you} ticket${you === 1 ? ' needs' : 's need'} you`, YOU_BOLD] : ['◆ nothing needs you', GREY],
   ...(checks ? [[' · ', GREY], [`${checks} check${checks === 1 ? '' : 's'} for a session`, STATE_SGR[AFTER]]] : [])];
-const checksOf = (c) => (c.follows?.length ?? 0) + (c.checking?.length ?? 0);
+export const checksOf = (c) => (c.follows?.length ?? 0) + (c.checking?.length ?? 0);
 
 // The overview's first line: how many tickets need the user, then each repo's share, most first;
 // labels grey, figures bright. The count is followed by how long the oldest question has waited,
 // from when it parked, else from when it was added.
 // When the oldest question in `ok` (needsCount's for each, `c`) started waiting, or null with none.
-const oldestNeed = (ok, c) => {
+export const oldestNeed = (ok, c) => {
   const waited = ok.flatMap((r) => c.get(r).rows.filter((x) => x.k === 'needs').map((x) => timeOf(x.t.park?.since ?? x.t.added_at))).filter((t) => t != null);
   return waited.length ? Math.min(...waited) : null;
 };
@@ -3295,7 +3304,7 @@ function machineLine(running, cap, room, avail, drivers = 0, mem = null, lockHel
 const LEVERS_ARROW = ' ↗';
 const agoShort = (ms) => { const m = Math.floor(ms / 60000); return m < 60 ? `${m}m` : m < 48 * 60 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`; };
 // What stops the page updating, in words: build.json's failure, else a page built with a broken line.
-const leversFault = (p) => p.failed?.where ?? (p.view?.line?.state === 'broken' ? whereOf(p.view.line.error, p.view.repos) : null);
+export const leversFault = (p) => p.failed?.where ?? (p.view?.line?.state === 'broken' ? whereOf(p.view.line.error, p.view.repos) : null);
 // With `personHeld` (a shown repo's passes run but the person using this computer holds them), a stale
 // page says nothing of the supervisor: the passes show it running, and the repo's note says what holds it.
 /** @param {any} p @param {number} now @param {number | null} [width] @param {{ personHeld?: boolean, origin?: string | null }} [opts] */
@@ -3335,7 +3344,7 @@ function leversLine(p, now, width = null, { personHeld: held = false, origin } =
 }
 // The Levers line as plain text, less its arrow.
 /** @type {(p: any, now: number, opts?: { personHeld?: boolean }) => string} */
-const leversText = (p, now, opts) => leversLine(p, now, null, opts).line.replace(new RegExp(`${LEVERS_ARROW}$`), '');
+export const leversText = (p, now, opts) => leversLine(p, now, null, opts).line.replace(new RegExp(`${LEVERS_ARROW}$`), '');
 
 // What opening the page says, once any rebuild has ended: `p` as it is now, `before` the page's build
 // time before the rebuild (undefined when none ran). Opens the page where there is one, at its http URL
@@ -3562,7 +3571,7 @@ function accountOf(l) {
 // a Codex login's label where it was given one, else its name.
 const loginLabel = (l) => (l.tool === GO ? l.account ?? l.name : (l.tool === 'claude' ? l.account : null) ?? accountOf(l).email ?? (l.tool === 'codex' ? loginLabelOf(l) : null) ?? l.name);
 // What a repo's subscription row is called: the login it names, else the email it names; null with no row.
-const subLabel = (s) => (s ? (s.login ? loginLabel(s.login) : s.email) : null);
+export const subLabel = (s) => (s ? (s.login ? loginLabel(s.login) : s.email) : null);
 const checkKey =(tool, configDir) => `${tool} ${configDir ?? defaultLogin(tool).dir}`;
 
 // What each login is used for: each tool's default, as `logins list` shows it, and every configured
@@ -3623,7 +3632,7 @@ const accountHoldOut = (repos, l, now) => {
 // A Claude row's `multi` is true while the file pins accounts: a found folder the check left out is then
 // not set up, never just signed out. `keep` names the folders desk-q's add flow is waiting on a sign-in
 // for, listed though they hold none yet (logins.mjs notALogin).
-function usageTable(repos, now, checked = null, keep = []) {
+export function usageTable(repos, now, checked = null, keep = []) {
   const dirs = stateDirs({ self: usageDir() });
   const multi = pinnedFile();
   const missing = (l) => (l.source !== 'found' ? null : multi && l.tool === 'claude' ? { state: 'not set up', why: 'signed out' } : { state: 'signed out' });
@@ -3749,7 +3758,7 @@ function limitOf(x, now) {
 // still has room. Only a record naming the current fallback counts: one
 // left for a login that is no longer the fallback (an idle batch's, which no pass has rewritten) holds
 // nothing.
-function fallbackOut(repos, l, now) {
+export function fallbackOut(repos, l, now) {
   let uses = null;
   try { uses = loginUses(); } catch { return null; }
   const def = uses.defaults.claude;
@@ -3769,7 +3778,7 @@ const liveSwitch = (f, name, now) => (f?.login && f.login === name && (f.resets_
 // not lifted: that record ({ login, type, resets_at, … }), or null. Each batch's record is matched to
 // `name` before one is taken, so a sibling batch's record for a retired fallback hides no current switch.
 // Cloud sessions never move (pass.mjs repoLogin).
-function onFallback(repos, slug, now, name) {
+export function onFallback(repos, slug, now, name) {
   for (const r of withOthers(repos).filter((x) => x.slug === slug)) {
     for (const b of r.batches ?? [r]) {
       const f = liveSwitch(b.q?.login_fallback, name, now);
@@ -3793,7 +3802,7 @@ function goLimit(x, now) {
 //   -> [{ x, limit, repos }], `repos` the repo-table rows whose subscription is that login, the most
 //   tickets ready first.
 // `fb`: the fallback repos following the default start on instead; null when `repos` leaves them out.
-function waitingFor(t, repos, fb = fallbackFree(t)) {
+export function waitingFor(t, repos, fb = fallbackFree(t)) {
   // A repo following the Claude default runs on the fallback while the default is full, unless that is
   // full too. A repo on an OpenCode Go subscription has no fallback.
   const on = (x) => repos.filter((r) => (r.sub?.login ?? r.sub?.go)?.dir === x.login.dir && !(fb && x.tool === 'claude' && r.sub.source === 'default'))
@@ -4530,7 +4539,7 @@ const throttleOf = (r) => ((h) => (h?.cause === 'test-lock' && h.scope === 'mach
 // A batch's last pass held by the person using this computer (pass/report.mjs holdOf), and a repo whose
 // live passes one of its batches' are.
 const personHoldOf = (b) => b.stall?.hold?.cause === 'person';
-const personHeld = (r) => !r.error && !!r.live && (r.batches ?? [r]).some((b) => b.live && personHoldOf(b));
+export const personHeld = (r) => !r.error && !!r.live && (r.batches ?? [r]).some((b) => b.live && personHoldOf(b));
 // The test-lock note's mark, which each WAIT cell it explains carries too.
 const THROTTLE_MARK = '⧗';
 // A hold note's hide key: its cause and scope, so holders and queue counts moving on keep it hidden.
@@ -4855,7 +4864,7 @@ const needsYouSkill = () => existsSync(join(skillsDir(), 'desk-needs-you', 'SKIL
 // macOS, which are the machine's and counted once, in the row /desk-needs-you lists each under, live or
 // put off as it lists it. Each row is counted once per call of this, so the header, the table, the key
 // line and the JSON drawn from one call agree. -> (r) -> needsCount's figures
-function homeNeeds(repos, now) {
+export function homeNeeds(repos, now) {
   const machine = [leaseTrialCount(repos, now), macosWaitCount(repos, now)].filter(Boolean);
   const seen = new Map();
   return (r) => {
@@ -5159,7 +5168,7 @@ function leaseThing(kind, key, units = 1) {
 
 // The port lease a ticket's worker holds in this repo, or null: none, or a store that cannot be read
 // (the Queue view carries that warning).
-function portLeaseOf(r, key, now) {
+export function portLeaseOf(r, key, now) {
   let held;
   try { held = peek({ env: LEASE_ENV, now: () => now }); } catch { return null; }
   const repo = r.slug.toLowerCase();
@@ -5171,7 +5180,7 @@ function portLeaseOf(r, key, now) {
 
 export const overview = (repos, opts) => joined(overviewParts(repos, opts));
 
-const clock = (t) => new Date(t).toTimeString().slice(0, 5);
+export const clock = (t) => new Date(t).toTimeString().slice(0, 5);
 // A time, epoch ms, as a row says it: the clock today, else the day and the clock. `now` null is now.
 const todayOrDay = (t, now) => (new Date(t).toDateString() === new Date(now ?? Date.now()).toDateString() ? clock(t) : dayAndTime(t));
 // A usage limit's reset, epoch seconds.
@@ -5338,7 +5347,7 @@ function holding(r, key) {
 }
 // The tickets that still hold ticket `t` back on a shared file's budget, by key: another batch's holder
 // is recorded as "key in batch x", whose key alone names its ticket.
-const holdersOf = (r, t) => [...new Set(holding(r, t.key).who.map((w) => String(w).split(' in ')[0]))];
+export const holdersOf = (r, t) => [...new Set(holding(r, t.key).who.map((w) => String(w).split(' in ')[0]))];
 function heldWords(r, key) {
   const { who, files } = holding(r, key);
   if (!who.length) return null;
@@ -5462,7 +5471,7 @@ const localAhead = (r, t) => {
   const rows = r.rows ?? [], at = rows.findIndex((x) => x.t === t || x.t.key === t.key);
   return rows.slice(0, Math.max(0, at)).filter((x) => x.k === 'ready' && !startsInCloud(x.t) && !heldWords(r, x.t.key) && !passSpawnHold(r, x.t.key) && !onTestLock(r, x.t.key) && !archiveSession(r, x.t)).length;
 };
-const startWait = (r, t) => startHold(r, t)?.text ?? null;
+export const startWait = (r, t) => startHold(r, t)?.text ?? null;
 // Why a ready ticket has not started: startWait, or the pass that will start it.
 const nextPassWords = (r) => (r.live ? 'starts at the next pass' : 'starts when passes resume');
 const readyWhy = (r, t) => startWait(r, t) ?? nextPassWords(r);
@@ -5592,7 +5601,7 @@ export function reviewWaitSegs(w, pr) {
 }
 
 // WHAT IT NEEDS in coloured runs. A held ticket says what it waits on (holdOf).
-function needSegs(r, x, now = Date.now()) {
+export function needSegs(r, x, now = Date.now()) {
   const { t, k } = x;
   if (x.pr) return prSegs(r, t, now);
   if (k === 'stuck') return [[outsideText(t), null]];
@@ -5709,11 +5718,11 @@ function afterPrs(r, x) {
 }
 // STARTS and SHIPS for row `x` of batch `b` under its forecast `F`: a ticket with a PR open has started
 // and has no ship date of its own. `max` cuts an "after #…" start to the column, where there is one.
-const startsText = (b, F, x, now, max = null) => {
+export const startsText = (b, F, x, now, max = null) => {
   const a = afterPrs(b, x);
   return x.pr ? 'started' : a ? (max ? cut(a, max) : a) : startsCell(F, x, now);
 };
-const shipsText = (F, x, now) => (x.pr ? '—' : shipsCell(F, x, now));
+export const shipsText = (F, x, now) => (x.pr ? '—' : shipsCell(F, x, now));
 
 // Coloured runs cut to `max` columns as `cut` would.
 function cutSegs(segs, max) {
@@ -5785,18 +5794,18 @@ const tailCells = ({ sw, hw, tw, short }, start, ship, title) => {
   return [...(sw ? [[[cutPad(at(start), sw), null]]] : []), ...(hw ? [[[pad(at(ship), hw), null]]] : []), ...(tw ? [[[cut(title, tw), null]]] : [])];
 };
 // Narrower than its narrowest row, a Queue row and its heading are cut at a whole column (cutRuns).
-const queueHead = ({ kw, ww, nw, sw, hw, tw }, width = null) => bold(cutLine([`  ${rpad('#', 4)}  ${pad('TICKET', kw)}`, pad('STATE', STATE_W), ww ? pad(WAIT_HEAD, ww) : '', pad('WHAT IT NEEDS', nw),
+export const queueHead = ({ kw, ww, nw, sw, hw, tw }, width = null) => bold(cutLine([`  ${rpad('#', 4)}  ${pad('TICKET', kw)}`, pad('STATE', STATE_W), ww ? pad(WAIT_HEAD, ww) : '', pad('WHAT IT NEEDS', nw),
   ...(sw ? [pad('STARTS', sw)] : []), ...(hw ? [tw ? pad('SHIPS', hw) : 'SHIPS'] : []), ...(tw ? ['TITLE'] : [])], width));
 // A repo's Queue in groups, each in queue order: what autopilot is moving first, then what needs the user.
 // A Needs you row put off with not-now goes under Put off, last and grey: needsCount leaves it out of
 // every count, so Needs you lists exactly what the counts and /desk-needs-you do.
-const PUT_OFF = 'putoff';
+export const PUT_OFF = 'putoff';
 // A follow item a session can do (needs-you.mjs forSession) goes under For a session, after Needs you:
 // counted apart, never as needing the user. One that needs a person is a Needs you row. One a session
 // claimed (needs-you.mjs claim) is under For a session too, and says so in WHAT IT NEEDS.
-const AFTER = 'follow';
+export const AFTER = 'follow';
 // An item listed for information only (needs-you.mjs forInfo) goes under For your information, counted nowhere.
-const FYI = 'fyi';
+export const FYI = 'fyi';
 // TITLE for a Needs you item that is not a ticket row, by its kind; any other kind shows as itself.
 const ITEM_TITLE = { follow: 'check after merge', ask: 'a session asked you' };
 // A Queue row for a counted item that is not a ticket row, in group `k`. A follow item's need leads
@@ -5806,7 +5815,7 @@ const ITEM_TITLE = { follow: 'check after merge', ask: 'a session asked you' };
 // How long an item has waited, for WAITING, or ''.
 const itemWait = (item, now) => (item.since != null ? span(Math.max(0, now - item.since)) : '');
 // An item's WHAT IT NEEDS (`need`) and TITLE (`what`), for desk-q's row and the app's alike.
-const itemTexts = (r, { r: b, item }) => {
+export const itemTexts = (r, { r: b, item }) => {
   const checks = followCheckText(item);
   return { need: item.claim ? `checking (${item.claim.session ?? item.claim.person}) · ${checks}` : checks,
     what: `${ITEM_TITLE[item.kind] ?? item.kind ?? ''}${(r.batches?.length ?? 0) > 1 && item.kind !== 'step' ? ` · ${b?.batch ?? 'standing batch'}` : ''}` };
@@ -5823,12 +5832,12 @@ const itemRowOf = (r, k, { now, kw, ww, nw, sw, hw, tw, width = null }) => ({ r:
   return { ...row, item: t.key, word: b?.word ?? r.word, ...(k === 'needs' ? { needs: true } : {}) };
 };
 // A capacity hold (held) is a row of Waiting's, listed in a group of its own after it.
-const GROUPS = [['Running', 'running'], ['Ready', 'ready'], ['Merging', 'merging'], ['Waiting', 'waiting'], ['Held by the orchestrator', 'held'], ['Needs you', 'needs'], ['For a session', AFTER], ['For your information', FYI], ['Put off', PUT_OFF]];
+export const GROUPS = [['Running', 'running'], ['Ready', 'ready'], ['Merging', 'merging'], ['Waiting', 'waiting'], ['Held by the orchestrator', 'held'], ['Needs you', 'needs'], ['For a session', AFTER], ['For your information', FYI], ['Put off', PUT_OFF]];
 const queueGroup = (k) => (k === 'held' ? k : groupOf(k));
 // needsCount's rows are those not put off: the rest of Needs you is Put off, but for its stepRows, each
 // held only behind an item Needs you lists, drawn under Waiting behind it (waitingCount). `gk` is the
 // state key a row draws as: 'waiting' for a stepRow, PUT_OFF for a put-off Needs you row.
-function needsGroups(r) {
+export function needsGroups(r) {
   const nc = needsCount(r), asked = new Set(nc.rows), behind = new Set(nc.stepRows);
   return { nc, gk: (x) => (groupOf(x.k) !== 'needs' || asked.has(x) ? x.k : behind.has(x) ? 'waiting' : PUT_OFF) };
 }
@@ -6074,7 +6083,7 @@ const answerCmd = (key) => `node ~/.claude/desk/bin/answer.mjs ${key} "…"`;
 // With passes stopped nothing new starts and no held ticket starts, so only resuming them moves it. A
 // stuck ticket waits on tickets outside the batch, and a queued one on being admitted, which resuming
 // does not move.
-const stoppedBy = (r, k, t, h) => !r.live && k !== 'stuck' && (k === 'ready' || h?.k === 'waiting' || clearsPark(t, r.ctx) || slotWait(t) || Boolean(r.ctx?.priorityFor?.(t)));
+export const stoppedBy = (r, k, t, h) => !r.live && k !== 'stuck' && (k === 'ready' || h?.k === 'waiting' || clearsPark(t, r.ctx) || slotWait(t) || Boolean(r.ctx?.priorityFor?.(t)));
 
 // What a ticket page leads with: whether it moves without the user and, if not, what would. `lead`
 // introduces `cmds`, the commands that move it, each drawn alone on its own line so it copies whole.
@@ -6205,7 +6214,7 @@ function warningsOf(t, tr, lane) {
 
 // The ticket page's Starts and Ships. A ticket the forecast cannot date says what it waits for, and
 // Ships reads "no date", with the reason where it is not the hold the page leads with.
-function timingFields(r, F, x, h, now) {
+export function timingFields(r, F, x, h, now) {
   const { t, k } = x;
   const e = F && !undatable(F) ? F.T[t.key] : null;
   if (e) {
@@ -6948,775 +6957,21 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
   return v.kind === 'repo' ? repoScreen(r, { now, usage: usageOf(repos, now, [r]) }) : ticketScreen(r, v.key, { now, columns });
 }
 
-// ---- --json: the same views as data ------------------------------------------------------------
-// Each view's figures, read by the same functions its screen draws them with, beside the screen's
-// plain lines (`lines`). Every input carries its age, as levers-view.mjs's view.json does.
-// The typedefs below are the views' JSON as desk-ui reads it; CI's type check holds the code to them.
-
-/** @typedef {{ as_of: string | null, age_s: number | null }} InputAge */
-/** @typedef {InputAge & { batch: string }} QueueAge */
-/** @typedef {{ kind: string, [k: string]: unknown }} RowOpen */
-/** @typedef {{ head: string[], rows: { id: string | null, line: string, open: RowOpen | null }[], foot: string[] }} PlainLines */
-/**
- * Every view's envelope: the format version, the view's name, when it was built, each input's age and
- * the screen's plain lines.
- * @template {string} V
- * @template I
- * @typedef {{ v: number, view: V, generated_at: string, inputs: I, lines: PlainLines }} JsonEnvelope
- */
-/** @typedef {{ utilization: number, resetsAt: number }} UsageWindow */
-/** @typedef {{ five_hour: UsageWindow | null, seven_day: UsageWindow | null, at: number | null, none: string[] }} UsageReading */
-/** @typedef {{ reading: UsageReading, running: number, held: boolean, held_by: string[], pct: { five_hour: number | null, seven_day: number | null } | null }} UsageFigures */
-/** @typedef {{ id: string, slug: string, name: string }} RepoIdentity */
-/**
- * A repo row (repoRow) as homeJson and repoFigures read it: only the fields their JSON copies, so a
- * field computed from the wrong one, or from one not listed here, fails the check.
- * @typedef {RepoIdentity & { error: string | null, live: boolean, last: number | null, done: number,
- *   workers: number | null, cap: number, batch?: string | null, word?: string, batches?: Batch[] }} Batch
- */
-/**
- * Any loaded batch or repo row, as usageOf reads it: its name typed, the rest open.
- * @typedef {{ slug: string, name: string, [k: string]: any }} RowRef
- */
-/**
- * @typedef {RepoIdentity & { error: null, live: boolean, last_pass_at: string | null, last_pass: string,
- *   running: number, ready: number, merging: number, waiting: number, needs_you: number, put_off: number, for_session: number, done: number,
- *   workers: { running: number, allowed: number | null, cap: number, cap_now: number | null, cap_why: string | null, ready_no_slot: number, ready_no_place: number, ready_test_lock: number },
- *   all_done_by: string, wait_cause: string | null,
- *   batches: { id: string, name: string, running: number, needs_you: number }[], production_broken: string[],
- *   jira_browse: string | null, supervisor_off: boolean, run_by: string | null, no_slot_holders: { key: string, ready: number, state: string | null }[] }} RepoFigures
- */
-/** @typedef {RepoIdentity & { error: string }} RepoFault */
-/**
- * @typedef {{ state: string, text: string, fault: string | null, page: string | null, built: InputAge,
- *   figures: Record<string, unknown> | null }} LeversFigures
- */
-/**
- * @typedef {JsonEnvelope<'home', { queues: QueueAge[], usage: InputAge, levers: InputAge, memory: InputAge }> & {
- *   needs_you: { count: number, put_off: number, for_session: number, oldest_at: string | null },
- *   machine: { running: number, cap: number | null, room: number, ready_held_test_lock: number, avail_gib: number },
- *   health: { failing: string[] },
- *   levers: LeversFigures, usage: UsageFigures, repos: (RepoFigures | RepoFault)[], no_batch: string[] }} HomeView
- */
-/**
- * @typedef {{ key: string, group: string | null, state: string | null, pos: number | null, placed: boolean,
- *   lane: string | null, pr: number | null, pr_url: string | null, line: string }} RepoTicket
- */
-/**
- * @typedef {JsonEnvelope<'repo', { queues: QueueAge[], usage: InputAge }> & {
- *   repo: RepoFigures | (RepoIdentity & { error: string | null }), tickets: RepoTicket[], usage: UsageFigures }} RepoView
- */
-/**
- * @typedef {JsonEnvelope<'ticket', { queues: QueueAge[] }> & { ticket: { key: string, repo: string, state: string | null,
- *   group: string | null, pos: number | null, lane: string | null, stage: number | string | null, pr: number | null } }} TicketView
- */
-/**
- * @typedef {{ tool: string, label: string | null, name: string | null, off: boolean, plan: string | null, default: boolean, fallback: boolean,
- *   pinned: string[], workers: number | null, reading: UsageReading | null, read: InputAge, limit: { type: string, at: number | null } | null }} UsageLogin
- */
-/**
- * @typedef {JsonEnvelope<'usage', { usage: (InputAge & { login: string | null })[] }> & {
- *   logins: UsageLogin[], following: string[] }} UsageView
- */
-/**
- * @typedef {{ name: string, total: number | null, by: Record<string, number>, credits: number,
- *   cantRead: { account?: string, supplier?: string, text?: string } | null, free: boolean, freePlan: boolean,
- *   reads: { supplier: string, at: string | number | null, failedAt: string | number | null }[] }} CostName
- */
-/**
- * The month the charges are for (cost-cache.mjs fullMonth): `from` and `to` are YYYY-MM-DD.
- * @typedef {{ year: number, month: number, from: string, to: string }} CostPeriod
- */
-/**
- * @typedef {{ period: CostPeriod, total: number, suppliers: { supplier: string, total: number }[], names: CostName[],
- *   shared: number | null, credits: number }} CostCharges
- */
-/**
- * @typedef {JsonEnvelope<'costs', { costs: (InputAge & { supplier: string })[] }> & {
- *   name: string | null, charges: CostCharges | { period: CostPeriod, name: CostName | null } | null,
- *   listPrice?: { period: any, repos: Record<string, { claude: number, codex: number }>, other: { claude: number, codex: number },
- *     unpriced: { claude: number, codex: number } } | null,
- *   fees?: { tool: string, name: string, plan: string | null, usd: number | null }[] }} CostsView
- * `listPrice` and `fees` are on the all-names view only: each repo's Claude and Codex use this month at
- * list prices (cost-cache.mjs use.json), and each login's subscription fee as subscriptions.md records it.
- */
-
-export const JSON_VERSION = 1;
-const JSON_VIEWS = ['home', 'repo', 'ticket', 'usage', 'costs'];
-const msOf = (t) => (typeof t === 'number' ? (Number.isFinite(t) ? t : null) : t == null ? null : ((n) => (Number.isNaN(n) ? null : n))(Date.parse(t)));
-const isoOf = (t) => ((ms) => (ms == null ? null : new Date(ms).toISOString()))(msOf(t));
-// When an input was read, and how many seconds old that is now.
-/** @type {(t: number | string | null | undefined, now: number) => InputAge} */
-export const inputAge = (t, now) => ((ms) => ({ as_of: isoOf(ms), age_s: ms == null ? null : Math.max(0, Math.round((now - ms) / 1000)) }))(msOf(t));
-export const mtimeOf = (f) => { try { return statSync(f).mtimeMs; } catch { return null; } };
-/** @type {(s: any) => PlainLines} */
-const plainParts = (s) => ({ head: s.head.map(textOf), rows: s.rows.map((x) => ({ id: x.id ?? null, line: textOf(x), open: x.open ?? null })), foot: s.foot.map(textOf) });
-/**
- * @template {string} V
- * @template I
- * @template B
- * @param {V} view
- * @param {number} now
- * @param {I} inputs
- * @param {B} body
- * @param {any} parts
- * @returns {JsonEnvelope<V, I> & B}
- */
-const envelope = (view, now, inputs, body, parts) => ({ v: JSON_VERSION, view, generated_at: new Date(now).toISOString(), inputs, ...body, lines: plainParts(parts) });
-// Each batch's queue, by its file's last write.
-/** @type {(list: any[], now: number) => QueueAge[]} */
-const queueAges = (list, now) => list.flatMap((r) => r.batches ?? [r]).filter((b) => b.queuePath).map((b) => ({ batch: b.word ?? b.name, ...inputAge(mtimeOf(b.queuePath), now) }));
-
-// A repo row's figures, each the home table's column of the same name.
-/** @param {Batch} r @param {ReturnType<typeof needsCount>} needs @param {number} now @param {boolean} checkin @returns {RepoFigures | RepoFault} */
-function repoFigures(r, needs, now, checkin) {
-  const id = { id: r.id, slug: r.slug, name: r.name };
-  if (r.error) return { ...id, error: r.error };
-  return { ...id, error: null, live: !!r.live, last_pass_at: isoOf(r.last), last_pass: lastPass(r, now)[0],
-    running: count(r, 'running'), ready: count(r, 'ready'), merging: count(r, 'merging'), waiting: waitingCount(r, needs),
-    needs_you: needs.shown, put_off: needs.putOff, for_session: checksOf(needs), done: r.done,
-    workers: { running: workersRunning(r), allowed: r.workers, cap: r.cap, cap_now: passCap(r)?.effective ?? null, cap_why: passCap(r)?.why ?? null, ready_no_slot: Math.max(0, unslotted(r)),
-      ready_no_place: placeless(r), ready_test_lock: lockHeldReady(r) },
-    all_done_by: queueDone(r, now, checkin), wait_cause: waitCause(r, needs) ?? null,
-    batches: (r.batches ?? []).filter((b) => b.batch).map((b) => ({ id: b.id, name: b.word, running: count(b, 'running'), needs_you: needsCount(b).shown })),
-    production_broken: needs.rows.filter((x) => PRODUCTION_BROKEN.test(x.t.park?.question ?? '')).map((x) => x.t.key),
-    jira_browse: jiraBrowseOf(r.slug),
-    supervisor_off: supervisorOff(r), run_by: /** @type {any} */ (r).run?.by ?? null, no_slot_holders: slotHolders(r) };
-}
-// The tickets holding ready ones back on a shared file's budget (holdersOf), over every batch of the
-// repo: each holder's key, how many ready tickets it holds, most first, and its state key in the repo's
-// Queue (running, a handoff's waiting, …), null for a holder no batch of the repo lists (another batch's).
-/** @param {Batch} r @returns {{ key: string, ready: number, state: string | null }[]} */
-function slotHolders(r) {
-  const held = new Map(), state = new Map();
-  for (const b of /** @type {any[]} */ (r.batches ?? [r])) {
-    for (const x of [...(b.rows ?? []), ...(b.prs ?? [])]) state.set(x.t.key, x.k);
-    for (const x of b.rows ?? []) if (x.k === 'ready') for (const k of holdersOf(b, x.t)) held.set(k, (held.get(k) ?? 0) + 1);
-  }
-  return [...held].map(([key, ready]) => ({ key, ready, state: state.get(key) ?? null })).sort((a, c) => c.ready - a.ready || a.key.localeCompare(c.key));
-}
-// Where a repo's ticket pages live on its §4 Jira site, `https://<site>/browse/`, the key to append;
-// null where it has no site.
-export function jiraBrowseOf(slug) {
-  const s = String(repoConfigValue(slug, 'jira-site') ?? '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
-  return s && !isNone(s) ? `https://${s}/browse/` : null;
-}
-
-// The Levers line's figures: `state` is the line's (`fault`, `unbuilt`, `stale`, else the view's own),
-// `figures` the view.json line it reads, `text` the line as home shows it (`opts` as leversLine's).
-/** @returns {LeversFigures} */
-export function leversJson(p, now, opts) {
-  const fault = leversFault(p);
-  const state = fault ? 'fault' : !p.page ? 'unbuilt' : p.stale ? 'stale' : p.view.line.state;
-  return { state, text: leversText(p, now, opts), fault: fault ?? null,
-    page: p.page ? p.file : null, built: inputAge(p.builtAt, now), figures: p.view?.line ?? null };
-}
-
-// The health watchdog's checks failing in any shown batch, by id, as each batch's last health run
-// recorded them.
-/** @type {(list: any[]) => { failing: string[] }} */
-function healthJson(list) {
-  const failing = new Set(list.flatMap((r) => r.batches ?? [r]).filter((b) => b.stateDir).flatMap((b) => failingChecks(b.stateDir)));
-  return { failing: [...failing].sort() };
-}
-
-// `pct`: each window's use at `now`, null for one the reading has none of, and null with no reading.
-/** @type {(u: ReturnType<typeof usageOf>, now: number) => UsageFigures} */
-const usageJson = (u, now) => {
-  const r = u.reading;
-  const pct = r?.at == null ? null : { five_hour: null, seven_day: null };
-  for (const k of pct ? Object.keys(pct) : []) if (r[k] && !r.none?.includes(k)) pct[k] = windowUse(r[k], now).pct;
-  return { reading: r, running: u.running, held: u.held, held_by: u.heldBy, pct };
-};
-
-/**
- * @param {Batch[]} repos
- * @param {{ all?: boolean, now?: number, avail?: number, cap?: number | null, gate?: number, perWorker?: number, checkin?: boolean }} [opts]
- * @returns {HomeView}
- */
-export function homeJson(repos, { all = false, now = Date.now(), avail = availableGiB(), cap = machineCap(), gate = gateGiB(repos), perWorker = workerGB(), checkin = false } = {}) {
-  const shown = shownRepos(repos, all), list = /** @type {Batch[]} */ (byRepo(shown));
-  const ok = list.filter((r) => !r.error);
-  const count = homeNeeds(repos, now);
-  /** @type {Map<Batch, ReturnType<typeof needsCount>>} */
-  const needs = new Map(ok.map((r) => /** @type {[Batch, ReturnType<typeof needsCount>]} */ ([r, count(r)])));
-  const running = machineRunning(repos);
-  const levers = pageState({ now });
-  const usage = usageOf(repos, now, list);
-  const none = repos.filter((r) => !repos.some((x) => x.slug === r.slug && hasBatch(x)));
-  const parts = overviewParts(repos, { all, now, avail, cap, gate, perWorker, checkin, count });
-  return envelope('home', now, { queues: queueAges(list, now), usage: inputAge(usage.reading?.at, now), levers: inputAge(levers.builtAt, now), memory: inputAge(now, now) }, {
-    needs_you: { count: ok.reduce((a, r) => a + needs.get(r).shown, 0), put_off: ok.reduce((a, r) => a + needs.get(r).putOff, 0), for_session: ok.reduce((a, r) => a + checksOf(needs.get(r)), 0), oldest_at: isoOf(oldestNeed(ok, needs)) },
-    machine: (() => {
-      const mem = machineMemory(repos, { cap });
-      const w = weightedRoom(headroom({ running, cap, avail, gate, perWorker }), mem);
-      return { running, cap: cap ?? null, room: w.room, ready_held_test_lock: machineLockHeld(repos), avail_gib: avail, ...(mem ? { gb_used: mem.used, gb_ceiling: mem.ceiling, room_light: w.light } : {}) };
-    })(),
-    health: healthJson(ok),
-    levers: leversJson(levers, now, { personHeld: shown.some(personHeld) }),
-    usage: usageJson(usage, now),
-    repos: list.map((r) => repoFigures(r, needs.get(r), now, checkin)),
-    no_batch: none.map((r) => r.name),
-  }, parts);
-}
-
-// One repo's or batch's Queue: its home figures, and each ticket row under the group the screen shows it in.
-/** @returns {RepoView} */
-export function repoJson(repos, r, { now = Date.now(), checkin = false } = {}) {
-  const usage = usageOf(repos, now, [r]);
-  const parts = repoParts(r, { now, usage, title: true });
-  const groupKey = new Map(GROUPS.map(([name, k]) => [name, k]));
-  const all = [...(r.rows ?? []), ...(r.prs ?? [])];
-  const tickets = [];
-  let group = null;
-  for (const row of parts.rows) {
-    if (row.open?.kind !== 'ticket') { group = groupKey.get(String(row.segs?.[0]?.[0] ?? '').trim()) ?? group; continue; }
-    const x = all.find((y) => y.t.key === row.id);
-    const pr = x ? prLinkOf(r, x.t) : null;
-    tickets.push({ key: row.id, group, state: x?.k ?? null, pos: x?.pos ?? null, placed: !!x?.t.placed, lane: x ? rowLane(x.b ?? r, x.t) : null, pr: pr?.number ?? null, pr_url: pr?.url ?? null, line: row.line });
-  }
-  const repo = r.error || !r.q ? { id: r.id, slug: r.slug, name: r.name, error: r.error ?? null } : repoFigures(r, needsCount(r), now, checkin);
-  return envelope('repo', now, { queues: queueAges([r], now), usage: inputAge(usage.reading?.at, now) }, { repo, tickets, usage: usageJson(usage, now) }, parts);
-}
-
-// What the desk app's Queue reads (desk-ui GET /api/repos/<id>): the repo's or batch's home figures, who
-// runs its passes, and every row desk-q's Queue draws, under the group the app shows it in (desk-q's
-// state keys): ticket rows in queue order, then each counted item that is not a ticket row (a step, an
-// ask, a sign-in, …; `kind` says which) as desk-q adds them, so a count never names more than the rows
-// show: needs, follow (For a session), fyi (For your information, counted nowhere), putoff (put off with not-now, which no count includes), the
-// rest, and done (what the header's done figure counts: done today, archived ones included), newest merge first. `need` is desk-q's WHAT IT NEEDS and `starts` / `ships` its STARTS
-// and SHIPS; `holders` are the tickets a ready one waits for on a shared file's budget, and `behind` its
-// unmerged blockers. A repo with no batch yet has only its items, and figures only while a session's ask
-// gives it a home row.
-export function queuePageJson(r, { now = Date.now(), checkin = false } = {}) {
-  // `unreadable`: each batch of a merged row whose queue cannot be read, said as desk-q's Queue head says it.
-  const id = { v: JSON_VERSION, generated_at: new Date(now).toISOString(), id: r.id, slug: r.slug, name: r.name, repo: r.repo ?? r.name, jira_browse: jiraBrowseOf(r.slug),
-    unreadable: (r.unreadable ?? []).map(unreadableText) };
-  if (r.error) return { ...id, error: r.error, figures: null, passes: null, rows: [] };
-  const { nc, gk } = needsGroups(r);
-  // A row put off reads as put off, and a step-held one as waiting, as desk-q labels them (LABEL[gk(x)]).
-  const item = (k) => (it) => {
-    const { need, what } = itemTexts(r, it);
-    return { key: itemKey(it.t, it.item), kind: it.item.kind ?? 'item', group: k, state: k === AFTER || k === FYI || k === PUT_OFF ? k : 'needs', pos: null, need,
-      holders: [], behind: [], starts: '—', ships: '—', title: what || null, lane: null, size: null };
-  };
-  // An item for information only (needs-you.mjs forInfo) is in fyi, For your information, as desk-q draws it.
-  const items = [...nc.items.map(item('needs')), ...[...nc.follows, ...nc.checking].map(item(AFTER)), ...(nc.fyi ?? []).map(item(FYI)), ...nc.offItems.map(item(PUT_OFF))];
-  // A repo with no batch but a session's ask has home's row for it (hasBatch), so its header counts what its rows show.
-  // A merged row's lead may have no queue while another of its batches has one, so every batch is asked.
-  if (!(r.batches ?? [r]).some((b) => b.q)) return { ...id, error: null, figures: r.asks?.length ? repoFigures(r, nc, now, checkin) : null, passes: null, rows: items };
-  const bs = r.batches ?? [r];
-  const Fs = new Map(bs.map((b) => [b, forecastOf(b, { now, checkin })]));
-  const of = (x) => x.b ?? r;
-  const row = (x) => {
-    const b = of(x), F = Fs.get(b), t = x.t, tr = triageOf(b, t.key) ?? {};
-    return { key: t.key, group: groupOf(gk(x)), state: gk(x), pos: x.pos ?? null, need: segText(needSegs(b, x, now)),
-      holders: x.k === 'ready' ? holdersOf(b, t) : [], behind: unmergedBlockers(b.q, t),
-      starts: startsText(b, F, x, now), ships: shipsText(F, x, now), title: summaryOf({ r: b, x }) || null,
-      lane: rowLane(b, t), size: tr.size ?? null, batch: b.batch ?? null };
-  };
-  // The tickets the header's done figure counts (doneToday): done today, archived ones included.
-  const done = bs.flatMap((b) => (b.q ? doneTodayEntries(b.q, now) : []).map(([key, t]) => {
-    const tr = triageOf(b, key) ?? {};
-    return [String(isoOrNull(t.merged_at) ?? ''), { key, group: 'done', state: 'done', pos: null, need: '', holders: [], behind: [],
-      starts: '—', ships: '—', title: tr.summary ?? null, lane: rowLane(b, t), size: tr.size ?? null }];
-  })).sort(([a], [c]) => c.localeCompare(a)).map(([, x]) => x);
-  return { ...id, error: null, figures: repoFigures(r, nc, now, checkin),
-    passes: { live: !!r.live, last: isoOrNull(r.last), next: isoOrNull(r.next), run_by: r.run?.by ?? null, supervisor_off: supervisorOff(r) },
-    rows: [...[...r.rows, ...r.prs].map(row), ...items, ...done] };
-}
-
-/** @returns {TicketView} */
-export function ticketJson(r, key, { now = Date.now() } = {}) {
-  const x = [...(r.rows ?? []), ...(r.prs ?? [])].find((y) => y.t.key === key);
-  const t = x?.t ?? r.q?.tickets?.[key] ?? null;
-  const ticket = { key, repo: r.name, state: x?.k ?? t?.state ?? null, group: x ? groupOf(x.k) : null, pos: x?.pos ?? null, lane: t?.lane ?? null, stage: t?.stage ?? null, pr: t ? prNumberOf(t) : null };
-  return envelope('ticket', now, { queues: queueAges([r], now) }, { ticket }, ticketParts(r, key, { now }));
-}
-
-// The last start in a worker's log (worker-cost.mjs spawnStarts): the model and effort its session started on, or null.
-function spawnOf(file) {
-  try { return spawnStarts(readFileSync(file, 'utf8')).at(-1) ?? null; } catch { return null; }
-}
-// The repo a ticket's PR is in: the one its status names (a ticket done on a PR in another repo), else
-// the repo's §0 GitHub repo, else its slug's.
-const prRepoOf = (r, ps) => String(ps?.url ?? '').match(/github\.com\/([^/]+\/[^/]+)\/pull\//)?.[1] ?? ghRepoOf(r);
-// Batch `r`'s repo on GitHub, where its own issues are: its §0 GitHub repo, else its slug's.
-export const ghRepoOf = (r) => ghRepoOfSlug(r.slug);
-// Ticket `t`'s PR number, or null. A ticket on a fix try is running again on the PR it opened, which the
-// last pass recorded only while it was done.
-const prNumberOf = (t) => t.result?.pr ?? t.fix?.pr ?? null;
-// Ticket `t`'s PR as the desk app links it, { number, url, ps: its pr_status (prStatusOf) or null }, or null
-// with none.
-function prLinkOf(r, t) {
-  const number = prNumberOf(t);
-  if (number == null) return null;
-  const ps = prStatusOf(t);
-  return { number, ps, url: ps ? prUrl(r, t) : `https://github.com/${prRepoOf(r, ps)}/pull/${number}` };
-}
-
-// The PR & CI tab's verdict on ticket `key`'s PR as GitHub has it now, `ps` shaped as the pass records
-// pr_status (pass.mjs readPrStatus), read as prNeed reads the last pass's copy: { tone, text }.
-export function prVerdictJson(r, key, ps, { now = Date.now() } = {}) {
-  const t0 = r.q.tickets[key], ctx = r.ctx ?? NOBODY;
-  if (ps.state === 'MERGED') {
-    const at = Date.parse(ps.merged_at ?? t0.merged_at ?? '');
-    return { tone: 'done', text: `Merged${Number.isFinite(at) ? ` ${clock(at)}` : ''}${t0.merge?.by ? ` by ${t0.merge.by}` : ''}.` };
-  }
-  const red = [...new Set(evaluateGate(ps.checks ?? [], { required: ctx.required ?? [], advisory: ctx.advisory ?? [] }).failing.map((c) => c.name))];
-  const f = fixOn(t0);
-  if (red.length && f && t0.state === 'running') return { tone: 'warn', text: `Blocked: ${andList(red)} ${red.length === 1 ? 'is' : 'are'} red. Fix try ${f.try} of ${f.of} is running.` };
-  // prNeed reads the status the last pass recorded on a done ticket, so it is handed this read as that.
-  const pr = prNumberOf(t0);
-  const need = prNeed(r.q, { ...t0, state: 'done', result: { ...t0.result, pr }, pr_status: { ...ps, pr } }, ctx, now);
-  if (!need.green) {
-    const tone = need.k === 'needs' ? 'person' : need.segs.some(([, c]) => c === FAIL || c === WARN) ? 'warn' : 'info';
-    return { tone, text: sentence(segText(need.segs).replaceAll(' · ', ', ')) };
-  }
-  const req = ctx.required ?? [];
-  const n = (ps.checks ?? []).filter((c) => (!req.length || req.includes(c.name)) && requiredPasses(c)).length;
-  const which = `${n === 1 ? 'the 1' : `all ${n}`} ${req.length ? 'required ' : ''}check${n === 1 ? '' : 's'} green`;
-  if (['REVIEW_REQUIRED', 'CHANGES_REQUESTED'].includes(ps.reviewDecision)) return { tone: 'warn', text: `Waiting for review: ${which}, and it needs an approving review.` };
-  const when = need.k === 'needs' ? ' It waits for you to merge it.' : need.byBatch ? ` It ${batchMergesText(ctx)}.`
-    : r.live && r.next != null ? ` The merge driver merges it at the next pass (${clock(r.next)}).` : ' The merge driver merges it once passes resume.';
-  return { tone: 'ok', text: `Ready to merge: ${which}${ps.reviewDecision === 'APPROVED' ? ' and approved' : ''}.${when}` };
-}
-// The email a repo's new workers start on (its §3 Subscription row, `default` the computer's), or null.
-export function subscriptionEmail(slug) {
-  try { return repoSubscription(readSubscriptions(subscriptionsPath()), { value: repoConfigValue(slug, 'subscription'), source: 'row' }).email ?? null; } catch { return null; }
-}
-export const isoOrNull = (t) => (t == null ? null : isoOf(t));
-// When ticket `t`'s PR #`pr` merged, or null. merged_at keeps a first PR's merge once a ticket is requeued,
-// so it is not read for a later PR. The PR's own status (`ps`, prStatusOf) gives GitHub's time once a pass
-// has read it merged; before that, the merge driver's record (queue.mjs merged) of that PR, whose time can be
-// the driver's clock. merged_at alone is read only where no merge record and no kept merged PR
-// (merged_pr, mergedPrs) names another PR.
-function mergedAtOf(t, pr, ps) {
-  if (ps?.state === 'MERGED' && ps.merged_at) return ps.merged_at;
-  if (pr != null && t.merge?.pr != null && Number(t.merge.pr) === Number(pr)) return t.merge.at ?? t.merged_at ?? null;
-  const kept = mergedPrs(t).map((x) => x.pr);
-  const own = t.merge?.pr == null && (!kept.length || kept.includes(Number(pr)));
-  if (ps) return ps.state === 'MERGED' && own ? t.merged_at ?? null : null;
-  return t.pr_status == null && own ? t.merged_at ?? null : null;
-}
-
-// What the desk app's ticket page reads (desk-ui GET /api/repos/<slug>/tickets/<KEY>): the facts its
-// state line, Overview, PR & CI and Jira tabs are drawn from, each as the queue and the last pass hold it.
-// null where batch `r` has no ticket `key`.
-export function ticketPageJson(r, key, { now = Date.now(), checkin = false } = {}) {
-  const t = r.q?.tickets?.[key];
-  if (!t) return null;
-  const x = r.rows.find((y) => y.t.key === key) ?? r.prs.find((y) => y.t.key === key) ?? null;
-  const k = x?.k ?? shownState(r.q, t, r.ctx);
-  const tr = triageOf(r, key) ?? {};
-  const h = holdShown(r.q, t, r.ctx);
-  const link = prLinkOf(r, t);
-  const prN = link?.number ?? null;
-  const ps = link?.ps ?? null;
-  const stageOf = (row) => (row?.st?.label ? { label: row.st.label, at: isoOrNull(row.st.at) } : null);
-  const rowOf = (b) => r.rows.find((y) => y.t.key === b) ?? r.prs.find((y) => y.t.key === b) ?? null;
-  const behind = unmergedBlockers(r.q, t).map((b) => ({ key: b, state: r.q.tickets[b] ? shownState(r.q, r.q.tickets[b], r.ctx) : null, stage: stageOf(rowOf(b))?.label ?? r.q.tickets[b]?.stage ?? null }));
-  const f = fixOn(t);
-  const stuck = t.stuck && !t.merged_at ? stuckOf(t, r.ctx) : null;
-  const port = portLeaseOf(r, key, now);
-  const spawn = spawnOf(logPath(r, key));
-  const gh = prRepoOf(r, ps);
-  const field = ([label, segs]) => ({ label, text: segText(segs.slice(0, 1)), note: segText(segs.slice(1)).trim() || null }); // cut-ok: a list
-  return {
-    key, repo: r.repo ?? r.name, gh_repo: gh, jira_browse: jiraBrowseOf(r.slug),
-    state: k, group: groupOf(k), type: t.type ?? tr.type ?? null, size: tr.size ?? null, lane: laneOf(t, tr),
-    pos: x?.pos ?? null, places: r.places ?? null, title: tr.summary ?? null,
-    stage: k === 'running' ? stageOf(x) : null,
-    question: t.state === 'parked' ? t.park?.question ?? null : null, open_questions: t.open_questions ?? 0,
-    approve: approveOf(t), routed: routedOpen(t) ? routedText(routedOpen(t)) : null,
-    hold: h ? { text: h.text } : null, stopped: stoppedBy(r, k, t, heldAsks(t) ? null : h), behind, wait: k === 'ready' ? startWait(r, t) : null,
-    collides: keysOf(t.collides_with),
-    fix: f ? { try: f.try ?? null, of: f.of ?? null } : null,
-    stuck: stuck ? { why: stuck.why } : null,
-    failed_why: k === 'failed' ? failedWhy(t) : null,
-    merged_at: isoOrNull(mergedAtOf(t, prN, ps)), merged_by: t.merge?.by ?? null,
-    pr: link ? { number: prN, url: link.url, state: ps?.state ?? null, draft: ps?.isDraft === true,
-      head: ps?.head ?? null, at: isoOrNull(ps?.at), need: ps && prRow(t) ? segText(prNeed(r.q, t, r.ctx, now).segs) : null, hold: parseHoldNote(t.merge_blocked)?.why ?? null } : null,
-    passes: { live: !!r.live, last: isoOrNull(r.last), next: isoOrNull(r.next), merges: !!r.ctx?.merges, workers: r.workers ?? null },
-    schedule: x && !x.pr ? timingFields(r, forecastOf(r, { now, checkin }), x, h, now).map(field) : [],
-    lane_reason: tr.lane_reason ?? null, files: tr.files_in_scope ?? [],
-    blocks: r.rows.filter((y) => y.t.key !== key && blockersOf(y.t).includes(key)).map((y) => y.t.key),
-    worker: { branch: t.branch ?? tr.branch ?? null, worktree: t.worktree ?? null, port: port ? String(port.key) : t.port ?? null,
-      subscription: subscriptionEmail(r.slug), model: spawn?.model ?? null, effort: spawn?.effort ?? null, session_id: t.session_id ?? null, log: logPath(r, key) },
-  };
-}
-
-// Every Claude and Codex login on this computer, as the Usage view lists them.
-/** @returns {UsageView} */
-export function usageViewJson(repos, { now = Date.now() } = {}) {
-  const u = usageTable(repos, now);
-  const login = (x) => ({ tool: x.tool, label: loginLabel(x.login), name: x.login?.name ?? null, off: x.login?.rule === 'off',
-    plan: x.plan ?? null, default: !!x.use?.isDefault, fallback: !!x.use?.isFallback, pinned: x.use?.pinned ?? [],
-    workers: x.workers == null ? null : x.workers.local + x.workers.cloud, reading: x.reading ?? null, read: inputAge(x.reading?.at, now), limit: x.limit ?? null });
-  return envelope('usage', now, { usage: [...u.claude, ...u.codex].map((x) => ({ login: loginLabel(x.login), ...inputAge(x.reading?.at, now) })) },
-    { logins: [...u.claude, ...u.codex].map(login), following: u.following }, usageParts(repos, { now }));
-}
-
-// The subscriptions desk-ui's Usage & costs screen draws, as figures and no clock text: each
-// Claude and Codex subscription with its rule, the repos pinned to it and both windows; each repo with the
-// account it runs on and whether a subscription here is signed in to it (`off`: the login set off that
-// is, where only one set off is); each subscription at its limit with the repos waiting for it. Every
-// time is epoch ms. A window is { pct, resets_at } (pct 0 once it has reset), null with no reading of it.
-// Nothing here names a standby, a rotation or the most room: the only switch desk makes is new work of
-// the repos following the default starting on Claude's fallback while the default is at its limit.
-const secMs = (s) => (s == null ? null : s * 1000);
-const limitJson = (l) => (l ? { type: l.type ?? null, at: secMs(l.at) } : null);
-const windowJson = (w, now) => (w ? ((u) => ({ pct: u.pct, resets_at: w.resetsAt * 1000 }))(windowUse(w, now)) : null);
-const readingJson = (r, now) => (r?.at == null ? null : { five_hour: windowJson(r.five_hour, now), seven_day: windowJson(r.seven_day, now), at: r.at, none: r.none ?? [] });
-// One repo of usageTable's `repos` as the screen reads it. `known`: it has a login to start work on (a
-// repo on the default while the default is off has none, logins.mjs repoSubscription). `unread`: its
-// Subscription row could not be read (`sub` null: the rows failed), so nothing is known about where it
-// runs, and the screen draws a dash, as desk-q's Usage table does, never an account named null.
-export const repoSubJson = (r) => ({ slug: r.slug, name: r.name, email: subLabel(r.sub), source: r.sub?.source ?? null, known: !!r.sub?.login, unread: !r.sub,
-  on: r.sub?.login?.name ?? null, off: r.sub?.off ? loginLabel(r.sub.off) : null, workers: r.workers, ready: r.ready });
-export function subscriptionsJson(repos, { now = Date.now() } = {}) {
-  const u = usageTable(repos, now);
-  const email = (x) => accountOf(x.login).email ?? x.login.account ?? null;
-  const use = (x) => ({ default: !!x.use?.isDefault, off: x.login.rule === 'off', fallback: !!x.use?.isFallback, pinned: x.use?.pinned ?? [] });
-  const sub = (x) => ({ name: x.login.name, email: email(x), label: loginLabel(x.login), plan: x.plan ?? null, folder: x.login.folder ?? null, badge: badgeOf(use(x)),
-    is_default: use(x).default, is_fallback: use(x).fallback, off: use(x).off, pinned: use(x).pinned, workers: x.workers ?? null, reading: readingJson(x.reading, now),
-    limit: limitJson(x.limit ?? (x.tool === 'codex' ? x.out : null)) });
-  const def = u.claude.find((x) => x.use?.isDefault && x.login.rule !== 'off') ?? null;
-  const fb = u.claude.find((x) => x.use?.isFallback) ?? null;
-  // The repos following the default whose last pass started new local work on the fallback (onFallback):
-  // what the pass did, never what it might do, so a fallback it could not use is never shown as taking work.
-  const switches = new Map(fb ? u.repos.filter((r) => r.sub?.source === 'default').map((r) => /** @type {[string, ReturnType<typeof onFallback>]} */ ([r.slug, onFallback(repos, r.slug, now, fb.login.name)])).filter(([, f]) => f) : []);
-  const moved = new Set(switches.keys());
-  // While work is on the fallback, a limit the pass keeps in login_fallback alone (usage_hold cleared by
-  // the switch) is the default's limit here too (loginLimit), so the screen reads the limit the pass
-  // honours. A record left for a login that is no longer the fallback is none.
-  if (def && moved.size) def.limit ??= fallbackOut(repos, def.login, now);
-  // Why the pass moved: the default at a limit; else a window past the switch share but short of its
-  // limit ('share', a `share` record); else only past its usage pacing headroom (a 'pace' record,
-  // fallback-login.mjs defaultFull). With 'share' or 'pace' the default has room left and no limit holds.
-  const sw = [...switches.values()];
-  const why = !moved.size ? null : def?.limit || sw.some((f) => f.type !== 'pace' && !f.share) ? 'limit' : sw.some((f) => f.share) ? 'share' : 'pace';
-  // A repo whose new work moved waits on the fallback, should that reach its own limit, never the default.
-  const runsOn = u.repos.map((r) => (moved.has(r.slug) ? { ...r, sub: { ...r.sub, login: fb.login } } : r));
-  const entry = (w, back = null) => ({ email: email(w.x) ?? loginLabel(w.x.login), name: w.x.login.name, type: w.limit.type, at: secMs(w.limit.at),
-    repos: w.repos.map((r) => ({ name: r.name, ready: r.ready })), back: back != null, via: back });
-  // A moved repo waiting on the fallback's limit starts again at whichever limit lifts first: the
-  // fallback's, or the default's, when the pass sends new work back to the default (pass.mjs FALLBACK).
-  // Where the default's lifts first those repos wait on it, `back`, `via` the fallback that is full too.
-  // A repo whose pass would find the default past its usage pacing headroom when that limit lifts
-  // (fallback-login.mjs defaultFull, on the repo's own pacing row, judged at the lift as the pass judges
-  // it, so a 7-day reading that resets then holds nothing) keeps new work on the fallback, so it waits on
-  // the fallback.
-  // The default's limit lifts for a moved repo only once its own pass finds it with room (pass.mjs
-  // FALLBACK): every limit that pass holds the default on has lifted (its batches' own usage hold on the
-  // default and its own switch record, never another repo's, with the default's limit here as a floor),
-  // and then the default's reading has no window still full (fallback-login.mjs defaultFull). So a repo's
-  // lift is the latest of those limits, or the reset of a window the reading has full past it.
-  const lifts = (l) => l.at ?? Infinity;
-  const ownHold = (slug) => holdOn(withOthers(repos).filter((x) => x.slug === slug).flatMap((x) => (x.batches ?? [x]).map((b) => b.q)),
-    def.login, loginOf(process.env.CLAUDE_CONFIG_DIR), now);
-  const liftOf = (r) => {
-    const f = switches.get(r.slug);
-    const h = ownHold(r.slug);
-    const held = [def.limit, ...(f?.type && f.type !== 'pace' ? [{ type: f.type, at: f.resets_at ?? null }] : []),
-      ...(h ? [{ type: h.type ?? def.limit.type, at: h.resets_at ?? null }] : [])];
-    const last = held.reduce((a, b) => (lifts(b) > lifts(a) ? b : a));
-    const w = last.at == null ? null : fullWindow(def.reading, last.at * 1000);
-    return w ? { type: w.type, at: w.resetsAt } : last;
-  };
-  const paced = (r, l) => ((p) => p.hold && !p.bad)(usagePace({ setting: pacingSetting(repoConfigValue(r.slug, 'usage-pacing')), usage: def.reading?.seven_day ?? null, now: l.at * 1000 }));
-  const waiting = waitingFor(u, runsOn, null).flatMap((w) => {
-    const back = w.x === fb && def?.limit ? w.repos.filter((r) => moved.has(r.slug)).map((r) => ({ r, l: liftOf(r) }))
-      .filter(({ r, l }) => lifts(l) < lifts(w.limit) && !paced(r, l)) : [];
-    if (!back.length) return [entry(w)];
-    const stay = w.repos.filter((r) => !back.some((b) => b.r === r));
-    // Repos going back at the same limit's lift wait together.
-    const groups = [...back.reduce((m, b) => m.set(`${b.l.type} ${b.l.at}`, [...(m.get(`${b.l.type} ${b.l.at}`) ?? []), b]), new Map()).values()];
-    return [...(stay.length ? [entry({ ...w, repos: stay })] : []),
-      ...groups.map((g) => entry({ x: def, limit: g[0].l, repos: g.map(({ r }) => r) }, email(fb) ?? loginLabel(fb.login)))];
-  }).sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity));
-  return {
-    claude: u.claude.map(sub),
-    codex: u.codex.map(sub),
-    default_email: def ? email(def) ?? loginLabel(def.login) : null,
-    // Claude's fallback, `active` while any repo's new local work starts on it, and `why` it moved there.
-    fallback: fb ? { name: fb.login.name, email: email(fb) ?? loginLabel(fb.login), active: moved.size > 0, why } : null,
-    repos: u.repos.map((r) => ({ ...repoSubJson(r), on_fallback: moved.has(r.slug) })),
-    waiting,
-    probe_every_ms: PROBE_EVERY_MS,
-  };
-}
-
-// This month's charges by name, or one name's by supplier, from the cost cache.
-/** @returns {CostsView} */
-export function costsJson(repos, v, { now = Date.now(), costs = readCosts(costsPath()), cache = readCache() } = {}) {
-  const c = costs.exists && costs.entries.length ? chargesByName({ cache: forCosts(cache, costs), names: [...new Set(costs.entries.map((e) => e.name))] }) : null;
-  const inputs = { costs: SUPPLIERS.filter((s) => cache?.[s]).map((s) => ({ supplier: s, ...inputAge(cache[s].at, now) })) };
-  const parts = v.name !== undefined ? supplierParts(repos, v.name, { now, costs, cache, label: v.label ?? v.name }) : costsParts(repos, { now, costs, cache });
-  const charges = !c ? null : v.name !== undefined ? { period: c.period, name: c.names.find((x) => x.name === v.name) ?? null }
-    : { period: c.period, total: c.total, suppliers: c.suppliers, names: c.names, shared: c.shared, credits: c.credits };
-  const use = v.name !== undefined ? null : useThisMonth(readUseFile(), now);
-  const fees = v.name !== undefined ? null : readSubscriptions(subscriptionsPath()).logins.map((l) => ({ tool: l.tool, name: l.name, plan: l.fee?.plan ?? null, usd: l.fee?.usd ?? null }));
-  return envelope('costs', now, inputs, { name: v.name ?? null, charges, ...(v.name !== undefined ? {} : { listPrice: use && { period: use.period, repos: use.repos, other: use.other, unpriced: use.unpriced }, fees, cloud: cloudCosts(repos), cloudEnded: cloudEnded(repos, now) }) }, parts);
-}
-
-const JSON_USAGE = 'Which view? desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>].';
-function jsonCommand(repos, argv, now, costWith = startRefresh) {
-  const [view, ...rest] = argv.filter((a) => !a.startsWith('--'));
-  const k = view?.toLowerCase();
-  if (!JSON_VIEWS.includes(k)) throw new Usage(JSON_USAGE);
-  const arity = { home: [0, 0], repo: [1, 1], ticket: [2, 2], usage: [0, 0], costs: [0, 1] }[k];
-  if (rest.length < arity[0] || rest.length > arity[1]) throw new Usage(JSON_USAGE);
-  let out;
-  if (k === 'home') out = homeJson(repos, { all: argv.includes('--all'), now });
-  else if (k === 'repo') out = repoJson(repos, repoPlace(repos, resolveRepo(repos, rest[0]).id), { now });
-  else if (k === 'ticket') {
-    const t = target(repos, [rest[0], 'show', rest[1]]);
-    if (t.kind !== 'ticket') throw new Usage(JSON_USAGE);
-    out = ticketJson(repos.find((x) => x.id === t.slug), t.key, { now });
-  }
-  else if (k === 'usage') out = usageViewJson(repos, { now });
-  else {
-    const v = target(repos, ['costs', ...rest]);
-    costCheck(costWith, now);
-    out = costsJson(repos, v, { now });
-  }
-  return JSON.stringify(out, null, 2);
-}
+// ---- --json, desk-q audit and opening a page: desk-q-json.mjs, desk-q-audit-input.mjs, desk-q-open.mjs
+/** @typedef {import('./desk-q-json.mjs').HomeView} HomeView @typedef {import('./desk-q-json.mjs').RepoView} RepoView @typedef {import('./desk-q-json.mjs').TicketView} TicketView */
+/** @typedef {import('./desk-q-json.mjs').UsageView} UsageView @typedef {import('./desk-q-json.mjs').CostsView} CostsView @typedef {import('./desk-q-json.mjs').RowRef} RowRef */
+export { JSON_VERSION, costsJson, ghRepoOf, homeJson, inputAge, isoOrNull, jiraBrowseOf, leversJson, mtimeOf, prVerdictJson, queuePageJson, repoJson, repoSubJson,
+  subscriptionEmail, subscriptionsJson, ticketJson, ticketPageJson, usageViewJson } from './desk-q-json.mjs';
+export { AUDIT_WIDTH, auditCommand, auditInput } from './desk-q-audit-input.mjs';
+export { OpenFailed, copierBroken, copyPlan, keysBroken, openPlan, openerBroken, systemCopier } from './desk-q-open.mjs';
+export { couldNotOpen, systemOpener };
 
 // The views every place but a ticket has, in the order Tab and the number keys take them. An epic
 // has every one but Epics, Costs and Usage, and a name whose repo isn't set up here has only Costs.
 // Usage is this computer's, the same on every place that has it.
 export const VIEWS = [['queue', 'Queue'], ['timeline', 'Timeline'], ['days', 'By day'], ['epics', 'Epics'], ['costs', 'Costs'], ['usage', 'Usage'], ['whatsnew', "What's new"]];
 
-// ---- desk-q audit ------------------------------------------------------------------------------
-// What desk-q-audit.mjs's checks read for one place (a repo, or one of its batches): every view it
-// has rendered at `width` as plain lines, each view's JSON (a throw is a render break), and the figures
-// the screens draw from. Each view renders as the interactive screen builds it (its usage lines pinned
-// below, home's head as a terminal draws it), and the lines the screen adds around a view, its
-// breadcrumb, tab line, parked note and pinned usage lines, are checked for width too. `liveSids` is
-// the registry's session ids, null when it cannot be read. `ownBatch` holds only the batch whose id is
-// the place's against its pass's line, as a pass auditing itself does.
-export const AUDIT_WIDTH = 175;
-export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH, liveSids = null, homeChecks = true, ownBatch = false, keys = [] } = {}) {
-  const renders = [], lines = [];
-  const fail = (view, e) => { renders.push({ view, error: String(e?.message ?? e).split('\n')[0] }); return null; };
-  const add = (view, ls) => { for (const l of ls) if (l != null) lines.push({ view, text: textOf(l) }); };
-  const text = (view, fn) => {
-    try {
-      const p = fn();
-      add(view, [...p.head, ...p.rows, ...p.foot]);
-      return p;
-    } catch (e) { return fail(view, e); }
-  };
-  const json = (view, fn) => { try { return JSON.parse(JSON.stringify(fn())); } catch (e) { return fail(`${view} JSON`, e); } };
-  // The screen's own lines: the breadcrumb, the tab line with the parked note where it fits beside the
-  // tabs (else on a line of its own), and the usage lines pinned above the keys.
-  const tabs = VIEWS.map(([, label], i) => `${i + 1} ${label}`).join('  ');
-  const chrome = (view, crumb, shown, fn) => {
-    try {
-      const note = shown.some((r) => !r.error && ticketWaitsOnYou(needsCount(r))) ? parkedBadge(false) : '';
-      const own = note && tabs.length + 4 + note.length > width;
-      add(view, [`${crumb} · ${clock(now)}`, own || !note ? tabs : `${tabs}    ${note}`, own ? note : null, ...fn()]);
-    } catch (e) { fail(`${view} screen`, e); }
-  };
-  const homeShown = shownRepos(repos, false);
-  const home = text('home', () => overviewParts(repos, { now, width, interactive: true, pinUsage: true }));
-  chrome('home', 'desk-q', homeShown, () => usageLines(usageOf(repos, now, homeShown), { now }));
-  const queue = text('queue', () => repoParts(place, { now, width, pinUsage: true }));
-  const own = place.q && !place.error ? [place] : [];
-  chrome('queue', `desk-q › ${place.name}`, [place], () => (own.length ? usageLines(usageOf(repos, now, own), { now }) : []));
-  /** @type {Array<[string, (repos: any, id: any, opts: any) => any]>} */
-  const placeViews = [['timeline', timelineParts], ['days', daysParts], ['epics', epicsParts]];
-  for (const [view, parts] of placeViews) text(view, () => parts(repos, place.id, { now, width, pinUsage: true }));
-  text('costs', () => costsParts(repos, { now, width, pinUsage: true }));
-  text('usage', () => usageParts(repos, { now, width }));
-  text('whatsnew', () => { const s = readSeen(); return whatsNewParts(withValues(newRows(s)), { width, since: s.opened, all: withValues(BEHAVIOURS) }); });
-  json('home', () => homeJson(repos, { now }));
-  const repoJ = json('repo', () => repoJson(repos, place, { now }));
-  json('usage', () => usageViewJson(repos, { now }));
-  json('costs', () => costsJson(repos, {}, { now }));
-  const batches = place.batches ?? [place];
-  const of = (x) => x.b ?? place;
-  const all = [...(place.rows ?? []), ...(place.prs ?? [])];
-  // Each queued ticket's own screen, as text and as JSON, from its batch.
-  for (const x of all) {
-    text(`ticket ${x.t.key}`, () => ticketParts(of(x), x.t.key, { now, width }));
-    json(`ticket ${x.t.key}`, () => ticketJson(of(x), x.t.key, { now }));
-  }
-  // The counts line is the Queue's first head line, wrapped at its bars; home's row of this place
-  // carries its cap as the Queue's head does.
-  const queueHead = queue ? queue.head.map(textOf) : [];
-  const homeRow = home?.rows.find((x) => x.id === place.id);
-  return {
-    repo: place.word, width, renders, lines, liveSids,
-    queueRows: queue ? queue.rows.map(textOf) : null,
-    repoJson: repoJ,
-    workers: place.q ? { local: workersRunning(place), cloud: cloudRunning(place) } : null,
-    // Each audited batch's local workers shown running, as they were when its own last pass wrote its line
-    // (desk-q-audit.mjs ranAtPass), beside those that line counts: every batch of a repo's place, named
-    // ones included. A pass audits only its own batch (`ownBatch`, desk-q audit --own-batch), so a
-    // sibling batch's line, perhaps from a pass still spawning, is not held against it. A worker the line
-    // names that has left the live queue since ended after it, so it counts too. The base conflict fix's
-    // is held to a line that names workers alone.
-    // Workers start only under the batch's orchestrator.lock (a pass, or queue.mjs stop): while another
-    // process than the pass running this audit holds it, the live count may be ahead of or behind the
-    // last pass's, so that figure is older than the one shown (`older`), and is not held against it.
-    passRunning: batches.filter((b) => b.q && (!ownBatch || b.id === place.id)).map((b) => {
-      const row = new Map(all.filter((x) => of(x) === b).map((x) => [x.t.key, x]));
-      const by = b.passLine?.workers ?? null, tickets = Object.values(b.q.tickets ?? {});
-      if (by && b.q.base_fix?.running && baseFixes(b)) {
-        const fix = { key: baseFixKey(b.q.base ?? 'base'), state: 'running', running_at: b.q.base_fix.tries?.at(-1)?.at };
-        tickets.push(fix);
-        row.set(fix.key, { t: fix, k: 'running' });
-      }
-      const queued = new Set(tickets.map((t) => t.key));
-      const ran = tickets.filter((t) => {
-        const x = row.get(t.key);
-        return ranAtPass(t, b.passLine, { running: x != null && groupOf(x.k) === 'running', finishing: x?.k === 'finishing', done: x?.st?.done === true,
-          loggedAt: x?.k === 'finishing' ? logWrittenAt(b.stateDir, t.key) : null });
-      }).length;
-      const left = (by ?? []).filter((k) => !queued.has(k)).length;
-      const holder = b.stateDir ? orchestratorHolder(b.stateDir) : null;
-      const older = holder != null && holder !== process.ppid && holder !== process.pid;
-      return { name: b.name, pass: by ? by.length : b.passLine?.running ?? null, older, shown: ran + left };
-    }),
-    // `finished`: the running tickets whose worker said it finished, which the screens show finishing
-    // (holdContext `finished`) and count no worker for.
-    batches: batches.filter((b) => b.q).map((b) => ({ tickets: Object.values(b.q.tickets ?? {}), base_fix: b.q.base_fix ?? null,
-      fresh: new Set(Object.values(b.q.tickets ?? {}).filter((t) => runningHere(t) && logFresh(b.stateDir, t.key)).map((t) => t.key)),
-      finished: new Set(Object.values(b.q.tickets ?? {}).filter((t) => t?.state === 'running' && rowStage(b.stateDir, t, null).done === true).map((t) => t.key)) })),
-    ready: all.filter((x) => groupOf(x.k) === 'ready').map((x) => ({ key: x.t.key, wait: startWait(of(x), x.t), heldBy: of(x).passLine?.held_by ?? null })),
-    finishing: all.filter((x) => x.k === 'finishing').map((x) => ({ key: x.t.key, fix: x.t.fix ?? null })),
-    // Each PR in conflict with no conflict try left and none in flight, by the pass's own test
-    // (fix-tries.mjs conflictSpent: both tries made, the repair cap reached, or a try already made at
-    // its head): its group, the files its last conflict try named, and what shows it, its Queue row
-    // (whose need column is cut short) and its own screen.
-    spent: all.filter((x) => x.t.result?.pr && prInConflict(prStatusOf(x.t)) && conflictSpent(x.t.fix_tries, prStatusOf(x.t)?.head ?? null) && !(x.t.fix && !x.t.fix.finished))
-      .map((x) => ({ key: x.t.key, pr: x.t.result.pr, group: groupOf(x.k),
-        files: (x.t.fix_tries ?? []).filter((f) => f?.kind === 'conflict' && f.files?.length).at(-1)?.files ?? [],
-        row: [...(queue ? queue.rows.map(textOf).filter((l) => l.includes(`#${x.t.result.pr} `)) : []),
-          ...lines.filter((l) => l.view === `ticket ${x.t.key}`).map((l) => l.text)].join('\n') })),
-    countsLine: place.q ? (queueHead[0] ?? null) : null,
-    capLines: place.q ? [
-      { view: 'queue', line: queueHead.find((l) => l.includes(' · cap ')) ?? queueHead.join(' / ') },
-      ...(homeRow ? [{ view: 'home', line: textOf(homeRow) }] : []),
-    ] : [],
-    passCap: passCap(place), configCap: place.cap,
-    // Home is every repo's, so one audit of several places checks it once.
-    homeNeeds: home && homeChecks ? homeNeedsOf({ head: home.head.map(textOf), rows: home.rows.map(textOf), foot: home.foot.map(textOf) }) : null,
-    // The machine's, so checked with home's checks: each outside program a key runs that cannot run (keysBroken).
-    tools: homeChecks ? keys : [],
-  };
-}
-
-// `desk-q audit [<repo>]`: each break on its own line, "<invariant>: <text>", and exit 1 on any; one
-// clean line and exit 0 with none. With no repo, every place with a batch. An unread registry is said
-// either way, on a line of its own after the breaks, which names no invariant (parseBreaks skips it).
-// With --own-batch (a pass auditing itself), only the named batch's header is held against its pass's
-// line; otherwise every batch of each place is held against its own.
-export function auditCommand(argv, now) {
-  const word = argv.filter((a) => !a.startsWith('--'))[1] ?? null;
-  const ownBatch = argv.includes('--own-batch');
-  const repos = loadOrRefuse(now, word);
-  const places = word ? [repoPlace(repos, resolveRepo(repos, word).id)] : byRepo(repos.filter(hasBatch));
-  // The same read the screens counted their running workers by (workerGone).
-  const reg = registryRead();
-  const liveSids = liveSessions();
-  const keys = keysBroken();
-  const out = [], notes = [];
-  for (const [i, place] of places.entries()) {
-    const input = auditInput(repos, place, { now, liveSids, homeChecks: i === 0, ownBatch, keys });
-    const breaks = auditViews(input);
-    out.push(...breaks.map((b) => `${b.invariant}: ${places.length > 1 ? `${place.word}: ` : ''}${b.text}`));
-    notes.push(...olderPasses(input.passRunning));
-  }
-  const why = [...(liveSids ? [] : [`workers not checked: ${reg.why ?? 'the session registry did not read'}`]), ...notes].join('; ') || null;
-  if (out.length) return { code: 1, text: [...out, ...(why ? [`desk-q audit: ${why}`] : [])].join('\n') };
-  return { code: 0, text: `desk-q audit: ${places.map((p) => p.word).join(', ') || 'no batch'} clean${why ? ` (${why})` : ''}` };
-}
-
 // ---- shared with the interactive screen (desk-q.mjs) -------------------------------------------
-
-// A page that did not open: `shown` is the path or URL to give the person, a Windows path under WSL.
-export class OpenFailed extends Refusal {
-  constructor(why, shown) { super(why); this.shown = shown; }
-}
-export const couldNotOpen = (target, e) => `Could not open ${e?.shown ?? target}: ${describeCrash(e)}`;
-const isUrl = (s) => /^[a-z][a-z0-9+.-]*:\/\//i.test(s);
-// cmd.exe reads & | < > ^ ( ) in an argument interop passes unquoted, as it does one with no space in it.
-const cmdArg = (s) => (/\s/.test(s) ? s : s.replace(/[&|<>^()]/g, '^$&'));
-
-// How to open `target` (a URL or a local file) here: { tries: [[cmd, args, cwd]], shown, none }, each
-// try run in turn until one exits 0; `none` says why there is nothing to try. Under WSL it opens in the
-// Windows default browser: wslview where installed, else cmd.exe's start, found under the automount
-// root when PATH lacks it, given the file's Windows path.
-/** @param {string} target @param {any} [deps] @returns {{ tries: [cmd: string, args: string[], cwd?: string][], shown: string, none?: string | null }} */
-export function openPlan(target, { env = process.env, plat = env.DESK_PLATFORM || process.platform, wsl = plat === 'linux' && isWsl(env), has = onPath,
-  winTool = (name) => windowsPath(name, { env, has }), winPathOf = (f) => String(spawnSync('wslpath', ['-w', f], { encoding: 'utf8', timeout: 10_000 }).stdout ?? '').trim() || null } = {}) {
-  if (plat === 'darwin') return { tries: [['open', [target]]], shown: target };
-  if (plat === 'win32') return { tries: [['cmd.exe', ['/c', 'start', '', target]]], shown: target };
-  if (!wsl) return has('xdg-open') ? { tries: [['xdg-open', [target]]], shown: target } : { tries: [], shown: target, none: 'xdg-open is not on PATH, and nothing else here opens it' };
-  const shown = isUrl(target) ? target : winPathOf(target) ?? target;
-  const cmd = winTool('cmd.exe'), root = `${automountRoot(env)}c/`;
-  /** @type {any[]} */
-  const tries = [...(has('wslview') ? [['wslview', [target]]] : []), ...(cmd ? [[cmd, ['/c', 'start', '', cmdArg(shown)], existsSync(root) ? root : undefined]] : [])];
-  return { tries, shown, none: tries.length ? null : `neither wslview nor cmd.exe is on PATH or under ${root}` };
-}
-
-// Opens a URL or file in the system's browser or file viewer. Throws OpenFailed when nothing could start
-// it or what did exited non-zero. One still running after OPEN_WAIT_MS has opened it: xdg-open with no
-// desktop to hand it to runs the browser itself and waits for it to close.
-const OPEN_WAIT_MS = 5_000;
-/** @param {string} target @param {any} [deps] */
-export function systemOpener(target, { run = spawnSync, ...deps } = {}) {
-  const { tries, shown, none } = openPlan(target, deps);
-  if (!tries.length) throw new OpenFailed(none, shown);
-  const failed = [];
-  for (const [cmd, args, cwd] of tries) {
-    const r = run(cmd, args, { stdio: 'ignore', timeout: OPEN_WAIT_MS, ...(cwd ? { cwd } : {}) });
-    if (r.error?.code === 'ETIMEDOUT' || (!r.error && r.status === 0)) return;
-    failed.push(`${basename(cmd)} ${r.error ? r.error.code ?? r.error.message : r.status == null ? `stopped by ${r.signal}` : `exited ${r.status}`}`);
-  }
-  throw new OpenFailed(failed.join('; '), shown);
-}
-
-// The clipboard commands to try here, in turn: pbcopy on macOS; else clip.exe under WSL (on PATH or
-// under the automount root), then wl-copy and xclip. `none` says why none of them is here to run.
-/** @param {any} [deps] @returns {{ tries: [cmd: string, args: string[]][], none: string | null }} */
-export function copyPlan({ env = process.env, plat = env.DESK_PLATFORM || process.platform, wsl = plat === 'linux' && isWsl(env), has = onPath,
-  winTool = (name) => windowsPath(name, { env, has }) } = {}) {
-  if (plat === 'darwin') return { tries: [['pbcopy', []]], none: null };
-  const clip = wsl ? winTool('clip.exe') : null;
-  /** @type {any[]} */
-  const tries = [...(clip ? [[clip, []]] : []), ['wl-copy', []], ['xclip', ['-selection', 'clipboard']]];
-  const none = clip || has('wl-copy') || has('xclip') ? null
-    : `neither wl-copy nor xclip is on PATH${wsl ? `, nor clip.exe on PATH or under ${automountRoot(env)}c/` : ''}`;
-  return { tries, none };
-}
-
-// Text onto the clipboard by copyPlan's commands, else the terminal's own clipboard through an OSC 52
-// sequence written to `out` when it is a terminal. Throws a Refusal when none can.
-/** @param {string} text @param {any} [out] @param {any} [deps] */
-export function systemCopier(text, out = null, { run = execFileSync, ...deps } = {}) {
-  const { tries } = copyPlan(deps);
-  for (const [bin, args] of tries) { try { run(bin, args, { input: text, stdio: ['pipe', 'ignore', 'ignore'] }); return; } catch { /* the next */ } }
-  if (out?.isTTY) { out.write(`\x1b]52;c;${Buffer.from(text).toString('base64')}\x07`); return; }
-  throw new Refusal(`no clipboard command (${tries.map(([b]) => basename(b)).join(', ')}) worked`);
-}
-
-// Why the page opener v, o and g run cannot run here, or null when it can.
-export const openerBroken = (deps = {}) => openPlan('https://example.invalid/', deps).none ?? null;
-// Why no clipboard command y runs can run here, or null when one can: y then copies only through the
-// terminal (OSC 52), which may not pass it on.
-export const copierBroken = (deps = {}) => copyPlan(deps).none;
-// What each outside program desk-q's keys run cannot do here, a line per program that cannot run, for
-// Home's red lines and the audit. The terminal title is an escape sequence, not a program.
-export function keysBroken(deps = {}) {
-  const opener = openerBroken(deps), copier = copierBroken(deps);
-  return [...(opener ? [`v, o and g open nothing here: the page opener cannot run (${opener}).`] : []),
-    ...(copier ? [`y may copy nothing here: no clipboard command can run (${copier}), so it relies on the terminal taking OSC 52.`] : [])];
-}
 
 // Log text can carry a worker's own escape codes; only printable text reaches the screen.
 export const printable = (s) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\t/g, '  ').replace(/[\x00-\x1f\x7f]/g, '');
@@ -7731,7 +6986,7 @@ export const OPT_ON = SELECT_BG, OPT_BOLD = `1;${SELECT_BG}`, OPT_GREY = `${GREY
 export const forgetLogins = () => { lastLogins = null; };
 
 // What the screen draws with, beside what is exported where it is defined.
-export { LABEL, cut, cutSegs, wrap, stateStamp, stateStampAsync, countOf, epicShort, epicIn, GREY, DIM, BOLD, FAINT, STATE_SGR, YOU_BOLD, BAND, UNDERLINE, segLine, dim,
+export { LABEL, cut, cutSegs, wrap, stateStamp, stateStampAsync, countOf, epicShort, epicIn, GREY, DIM, BOLD, FAINT, STATE_SGR, UNDERLINE, segLine, dim,
   timelineParts, daysParts, epicsParts, SUPPLIER_LABEL, SUPPLIER_BILL, costsParts, costNameOf, supplierParts, parkedBadge,
   openLeversPage, leversDue, U_NAME, accountOf, holdsByAccount, loginLabel, checkKey, sameAccountAs, unusable, pickKeys, DROP_IN, DROP_W, R_ROLE, addingName,
   usageParts, otherLines, overviewParts, hhmm, repoParts, logPath, ticketParts, isWrite, isCommand, LOCAL_KINDS, target, apply, supervisorState,
