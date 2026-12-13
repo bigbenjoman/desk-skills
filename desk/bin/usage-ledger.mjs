@@ -41,6 +41,8 @@
 // session, model, tokens, usd, why }.
 //   caller         decider, follow-steps or triage for a call (cache-report.mjs CALLERS); `worker` for a seat
 //   ticket         the one ticket the call was about, null for a call about none or several
+//   admitted_at    on a call's line, when that ticket's queue entry was added: the admission it was made in,
+//                  null for a triage made before one
 //   stage, seat, of_run   on a seat's line alone: `shadow`, its desk-review role, and the run it ran in, whose
 //                  dollars already hold the seat's (ticketRunCost)
 // A call that left no result event has null tokens and dollars with `why`, as a session does.
@@ -83,6 +85,7 @@ import {
   STANDING,
   ledgerTarget,
 } from './queue-ledger.mjs';
+import { FINISHED } from './queue-states.mjs';
 import { windowEvents } from './usage-pace.mjs';
 import { REVIEW_AGENTS, REVIEW_ROLES } from './worker-agents.mjs';
 import {
@@ -456,7 +459,7 @@ function appendNew(path, lines) {
 // began sent nothing and has no line. Its caller reads the file this once, with no later pass to write a
 // line a held lock refused, so it takes no lock: one append never splits a line, and a line two writers
 // both wrote is read once (readCallLog). -> the report lines, never a figure. Never throws.
-export function recordCalls({ queue, caller, ticket = null, id = null, out, at, path = usageLogPath() }) {
+export function recordCalls({ queue, caller, ticket = null, admitted_at = null, id = null, out, at, path = usageLogPath() }) {
   try {
     const { repoDir, batch } = ledgerTarget(queue);
     const repo = basename(repoDir);
@@ -474,7 +477,7 @@ export function recordCalls({ queue, caller, ticket = null, id = null, out, at, 
     }
     appendNew(path, [...calls].map(([call, { session, result }]) => {
       const use = result && logTokenUse(JSON.stringify(result));
-      return callLine({ at, repo, batch: batch === STANDING ? null : batch, ticket, caller, call, session, model: use ? tokenRecord([use]).model : null,
+      return callLine({ at, repo, batch: batch === STANDING ? null : batch, ticket, admitted_at, caller, call, session, model: use ? tokenRecord([use]).model : null,
         tokens: use ? Object.fromEntries(TOKEN_KINDS.map((k) => [k, use[k]])) : null, usd: Number.isFinite(result?.total_cost_usd) ? result.total_cost_usd : null, why: use ? null : NO_RESULT_WHY });
     }));
     return [];
@@ -684,7 +687,10 @@ if (isMain()) {
     } else if (cmd === 'triage') {
       const [ticket, out, at] = args;
       if (!ticket || !out || !Number.isFinite(Date.parse(at ?? ''))) { console.error(USAGE); process.exit(2); }
-      const lines = recordCalls({ queue, caller: 'triage', ticket, out, at });
+      // One that has finished is triaged for its next admission.
+      let t = null;
+      try { t = readQueue(queue).tickets[ticket]; } catch { /* no queue yet: in no admission */ }
+      const lines = recordCalls({ queue, caller: 'triage', ticket, admitted_at: t && !FINISHED.includes(t.state) ? t.added_at : null, out, at });
       for (const l of lines) console.error(l);
       process.exit(lines.length ? 1 : 0);
     } else if (cmd === 'rollup') {

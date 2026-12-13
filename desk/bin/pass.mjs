@@ -8975,7 +8975,7 @@ const FOLLOW_HANDLERS = {
   harvest: (a) => {
     if (DRY) { out.push(`${a.key} follow steps (dry run): would record what its follow-step checker found`); return; }
     const t = queue().tickets[a.key];
-    const { unwritten, ...r } = harvestFollow(a.run, { ticket: a.key, queue: QUEUE_FILE }); out.push(...unwritten);
+    const { unwritten, ...r } = harvestFollow(a.run, { t, queue: QUEUE_FILE }); out.push(...unwritten);
     if (r.limit) {
       q('set', a.key, 'follow_run=null');
       out.push(`${a.key} follow steps: its follow-step checker stopped at the usage limit, so nothing was recorded; a later pass starts another`);

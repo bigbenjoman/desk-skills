@@ -266,11 +266,11 @@ const STEPS = [CI, { step: 'read audit.jsonl for the cost', row: null }];
   const p = output('ledger', `${FOLLOW_RESULT_MARK} ${j({ steps: [{ n: 0, result: 'pass', found: 'ok', evidence: 'u' }] })}`);
   process.env.DESK_COST_DIR = join(T, 'costs');
   const run = { id: 'f1', out: p, steps: [CI], started: '2026-11-22T10:00:00.000Z' };
-  const read = () => harvestFollow(run, { ticket: 'B', queue: join(T, 'acme__w', 'queue.json') });
+  const read = () => harvestFollow(run, { t: { key: 'B', added_at: '2026-11-20T08:00:00.000Z' }, queue: join(T, 'acme__w', 'queue.json') });
   const { unwritten, ...r } = read();
   read();
-  t('DS-1623 AC1 a harvested checker reads as before, and its usage line carries the ticket and the caller, once', j([r, unwritten, readCallLog().map((c) => [c.repo, c.ticket, c.caller, c.usd, c.at])]),
-    j([readFollow(p, [CI]), [], [['acme__w', 'B', 'follow-steps', 0.04, run.started]]]));
+  t('DS-1623 AC1 a harvested checker reads as before, and its usage line carries the ticket and the caller, once', j([r, unwritten, readCallLog().map((c) => [c.repo, c.ticket, c.admitted_at, c.caller, c.usd, c.at])]),
+    j([readFollow(p, [CI]), [], [['acme__w', 'B', '2026-11-20T08:00:00.000Z', 'follow-steps', 0.04, run.started]]]));
 }
 {
   const p = output('one', `${FOLLOW_RESULT_MARK} ${j({ steps: [{ n: 0, result: 'pass', found: 'ok', evidence: 'u' }] })}`);
