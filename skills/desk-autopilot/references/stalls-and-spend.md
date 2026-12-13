@@ -143,6 +143,15 @@ cache-TTL audit (DS-1439) with no change. `tests/test_spawn_worker_agents.mjs` h
 unset override. `tests/test_triage_inputs.sh`, `tests/test_decider.sh` and `tests/test_desk_q_usage.mjs`
 hold the review seats' `1`.
 
+**Review rounds that re-read identical inputs are counted, not skipped.** Each round's findings row holds
+a versioned fingerprint of what it was about to read (`review-fingerprint.mjs`: the commit, the base and
+its commit, where its range starts, the PR's state and description, the ticket's text, the seats and the
+review instructions).
+`node ~/.claude/desk/bin/duplicate-rounds.mjs [--days <n>]` (21 by default) prints, per repo, the count
+and dollars of rounds whose fingerprint matches an earlier round on the same PR. A round with no
+fingerprint is listed as unknown, never as unique, and fingerprints of two versions never match. It is
+read-only, and nothing in a review reads a fingerprint.
+
 **What the control plane costs a day** is `node desk/bin/control-plane-report.mjs` (the last 14 days, or
 `--since <day> --until <day>`): dollars and calls per caller per day, each checked against that
 caller's own records and marked `reconciled`, `not reconciled`, `pruned` or `unknown`. It also counts the

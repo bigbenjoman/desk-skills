@@ -1,0 +1,8 @@
+{"type":"desk_preflight","at":"2026-12-01T10:00:30Z","total_cost_usd":0.5}
+{"type":"desk_spawn","session":"a1","stage":"task","model":"default","effort":"default","at":"2026-12-01T10:01:00Z"}
+{"type":"system","subtype":"init","session_id":"a1"}
+{"type":"result","is_error":false,"duration_ms":1000,"total_cost_usd":3}
+{"type":"desk_spawn","session":"a1","stage":"resume","model":"default","effort":"default","at":"2026-12-01T10:30:00Z"}
+{"type":"system","subtype":"init","session_id":"a1"}
+{"type":"assistant","message":{"content":[{"type":"text","text":"AUTOPILOT_PARK: which fixture is right?"}]}}
+{"type":"result","is_error":false,"duration_ms":1000,"total_cost_usd":4}

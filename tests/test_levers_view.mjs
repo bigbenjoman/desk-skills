@@ -273,6 +273,8 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
   t('AC9 its repo\'s cost is unknown, not 0', zd.usd_per_admitted, null);
   t('AC9 it is still counted as admitted', zd.admitted, 1);
   t('AC9 the week\'s cost leaves it out', v.panels.cost.this_week.usd_per_admitted, 16.8);
+  const ledger = view(machine({ repos: autoRepos, files: evidence(DS, [{ ...row('DS-1', 2, { complete: false }), cost: null, log_cost: 12, log_cost_complete: true }]) })).panels;
+  t('DS-1622 a ticket whose cost the evaluation read from the usage ledger shows its worker logs\' spend', [ledger.cost.this_week.usd_per_admitted, ledger.data_quality.excluded.cost_incomplete ?? 0].join(' '), '12 0');
   const cost = (await import('../desk/bin/levers-slices.mjs')).overviewSlice(v).cost;
   const why = (w) => `${w.usd_per_admitted}:${w.reasons?.usd_per_admitted ?? ''}`;
   t('DS-1068 AC7 the overview\'s cost per admitted ticket is null with a reason, never 0', j([
