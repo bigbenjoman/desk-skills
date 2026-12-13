@@ -30,7 +30,7 @@ export const OFF_STATES = Object.freeze(['reverted', 'frozen']);
 // on a guardrail may come before the minimum sample but not below `revert_min_per_arm`.
 export const DECISION_RULE = Object.freeze({
   probability: 0.9,
-  cost_ratio_max: 1.05,
+  cost_ratio_max: 1,
   time_ratio_max: 1.05,
   min_per_arm: Object.freeze({ 'low-risk': 30, 'quality-risk': 40, factorial: 40 }),
   max_per_arm: 150,

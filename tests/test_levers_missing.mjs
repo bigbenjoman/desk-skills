@@ -66,7 +66,7 @@ function repo(slug, groups, lever, tid, { set = lever, more = [] } = {}) {
     if (g.post_merge?.[i % g.post_merge.length]) reverts.push({ kind: 'revert', ticket: key, pr: seq, merged_at: at(-10), commit: 'c', subject: 's', at: at(-9) });
     const on = ['on', 'adopted'].includes(g.arm) || !['off', 'holdback', 'config'].includes(g.arm);
     return {
-      slug, batch, key, type: 'Story', size: seq % 2 ? 'S' : 'M', admitted_at: at(-20), merged_at: at(-10), state: 'done', cost: 10, cost_complete: true,
+      slug, batch, key, type: 'Story', size: seq % 2 ? 'S' : 'M', admitted_at: at(-20), merged_at: at(-10), state: 'done', cost: on ? 9 : 10, cost_complete: true,
       preflight_cost: 0.1, starts: 1, fix_tries: 0, parks: 0, parks_by_class: {}, denials: 1, ci_reds: 0, stage7_redos: 0, review_rounds: 1, pin_mismatch: false,
       start_records: [{ at: at(-19), desk_commit: 'a'.repeat(40), claude_version: '2.4.1', lever_fp: null }],
       pin: { set: on ? set.split('+') : [], arms: { [lever]: g.arm }, trial_ids: { [lever]: tid }, fp: null }, ...g.row,
@@ -109,11 +109,11 @@ const said = (x) => [x.decision, x.reason_code];
 
   // ---- AC2, AC3: those tickets stay in the rates
   // On: 50 tickets, 34 merged, 4 with two fix tries (their review missing), 10 with one (their cost incomplete,
-  // 4 of them merged at $1000 so far). Off: 40, all merged, one fix try each. Every other ticket cost $10.
+  // 4 of them merged at $1000 so far). Off: 40, all merged, one fix try each. Every other ticket cost $9 on and $10 off.
   t('AC2, AC3 acceptance is read over every one of them: 34 of 50 against 40 of 40', guard(x, 'acceptance').est, -0.32);
   t('AC2, AC3 so is rework: 18 fix tries over 50 against 40 over 40', guard(x, 'fix-tries-parks').est, 0.36);
   t('AC3 the sample still leaves the cost-incomplete tickets out, counted', [x.n.on, x.n.outcomes, x.n.excluded.cost_incomplete], [30, { on: 50, off: 40 }, 10]);
-  t('AC3 so does the cost estimate, though four of them merged', x.cost.ratio, 1);
+  t('AC3 so does the cost estimate, though four of them merged', x.cost.ratio, 0.9);
   t('AC3 a cost-incomplete ticket run on other lever code is in no rate', (() => {
     const slug = 'acme__oldcode';
     const r = repo(slug, FIX.on_off.parked_and_failed, 'wrappers', `${slug}/wrappers/initial`);
