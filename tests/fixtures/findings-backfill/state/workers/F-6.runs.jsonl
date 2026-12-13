@@ -1,0 +1,2 @@
+{"at":"2026-12-04T10:00:00.000Z","ticket":"F-6","run":"run-f6","findings_missing":{"head":"6666666666666666666666666666666666666666","round":3,"reviewer":"pr"}}
+{"at":"2026-12-04T11:00:00.000Z","ticket":"F-6","run":"run-gone","findings_missing":{"reviewer":"self","stage":1}}
