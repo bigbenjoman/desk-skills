@@ -28,6 +28,7 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { everyTicket, mergedPrs } from './queue-store.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
+import { jsonEvents } from './jsonl-rows.mjs';
 import { promotionPr } from './batch-state.mjs';
 import { repoOfPr } from './pass/pr-status.mjs';
 import { configValue, ownerRepoFromUrl } from './desk-env.mjs';
@@ -60,12 +61,7 @@ export function readShipDeploys(state) {
 
 export function readPostMerge(state) {
   const path = postMergePath(state);
-  if (!existsSync(path)) return [];
-  const out = [];
-  for (const raw of readFileSync(path, 'utf8').split('\n')) {
-    try { const d = JSON.parse(raw); if (d && typeof d === 'object') out.push(d); } catch { /* a torn line */ }
-  }
-  return out;
+  return existsSync(path) ? jsonEvents(readFileSync(path, 'utf8')) : [];
 }
 
 // The PR a commit subject reverts, or null: `Revert "<title> (#N)"` (a squash merge, with or without

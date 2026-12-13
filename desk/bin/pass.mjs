@@ -751,8 +751,8 @@ import {
   cloudEtaOf,
 } from './pass/cloud-advance.mjs';
 import {
-  crashedUploadBodies,
   decideCrashedUploads,
+  withCrashedBodies,
 } from './pass/crashed-uploads.mjs';
 import {
   passCtx,
@@ -816,6 +816,8 @@ import {
   handedOff,
   pumpUploads,
   recordDone,
+  recordNoProgress,
+  settleUploadFaults,
   uploadShots,
 } from './pass/liveness.mjs';
 import { lockRequestsRun } from './pass/lock-requests-run.mjs';
@@ -2813,12 +2815,12 @@ function hostActionOf(t, question) {
 
 // ---- advance running tickets --------------------------------------------
 const onJira = /^jira\b/i.test(String(E.configValue('tracker') ?? '').trim());
-// The decision is pass/advance.mjs decideAdvance, run for each running ticket in turn: each ticket's
-// snapshot is read as its turn comes, and its reads and writes are the handlers below, made as the
-// decision yields them (runSteps).
+// The decision is pass/advance.mjs decideAdvance, run for each running ticket in turn: its snapshot is read
+// then, and its reads and writes are the handlers below, made as the decision yields them (runSteps).
 const ADVANCE_HANDLERS = {
   ...PHASE_HANDLERS,
   cloud: (a, s) => advanceCloud(CTX, s.t),
+  'no-progress': (a, s) => recordNoProgress(CTX, s.t, s.log, a.repeat),
   'session-procs': (a) => sessionProcs(a.sid),
   'open-pr': (a) => openPr(a.branch) ?? '',
   // The open PRs, not from forks, whose title or head names the key, from the pass's one open-PR list;
@@ -2977,11 +2979,7 @@ for (const t of rows.filter((r) => r.state === 'running')) {
 pumpUploads(CTX);
 runPhase({
   name: 'crashed uploads',
-  snapshot: () => {
-    const s = { ...baseSnapshot(), allowed: uploadPerm === 'yes' || !!process.env.DESK_UPLOAD_APPROVED, uploaded: new Set(CTX.uploadedThisPass) };
-    s.bodies = Object.fromEntries(crashedUploadBodies(s).map((pr) => [pr, prBody(pr)]));
-    return s;
-  },
+  snapshot: () => withCrashedBodies({ ...baseSnapshot(), allowed: uploadPerm === 'yes' || !!process.env.DESK_UPLOAD_APPROVED, uploaded: new Set(CTX.uploadedThisPass) }, prBody),
   decide: decideCrashedUploads,
   handlers: { ...PHASE_HANDLERS, upload: (a, s) => uploadShots(CTX, s.tickets[a.key], a.pr, a.dir) },
   report,
@@ -9317,6 +9315,8 @@ runSteps({
   handlers: UNDRAFT_HANDLERS,
   report,
 });
+// The last step that uploads has run.
+settleUploadFaults(CTX);
 // A draft this pass newly left on review gaps desk settles itself (§3 accept-review-gaps unset,
 // accept-gaps.mjs agentSettles) is settled now, as a ready PR's are in applyFix, and its DRAFT line is
 // taken back off the person's list: it never waits on them (DS-1460 AC1). grantedPost posts nothing
@@ -10494,7 +10494,7 @@ if (!DRY) {
 const qEnd = queue();
 const verdictSnap = {
   ...baseSnapshot(), tickets: qEnd.tickets, queue: qEnd, report, blocked, putOff: new Set(Object.values(qEnd.tickets).filter(putOff).map((t) => t.key)),
-  parkNotes, prStates, gatePending, epicPending, promotionPending, followPending, previewDbPending, spawned: report.spawned.length,
+  parkNotes, prStates, gatePending, epicPending, promotionPending, followPending, previewDbPending, uploadFaultPending: CTX.uploadFaults.length > 0, spawned: report.spawned.length,
   clearsWhenMaxMs: clearsWhenMaxMs(),
 };
 const { waiting, parked, idle, status, needsYou } = verdictOf(verdictSnap);
@@ -10699,8 +10699,7 @@ if (!DRY && ledgerOn()) {
   // What each ask's steps cost in tokens, each step once its figures can be read (ask-ledger.mjs measure).
   lines.push(...measureAsks(STATE, { queue: QUEUE_FILE, on: true, by: 'pass' }));
 }
-// Each ended worker session's usage line, once per reading of its log, whatever the ledger lever says
-// (usage-ledger.mjs recordSessions).
+// Each ended worker session's usage line, whatever the ledger lever says (usage-ledger.mjs recordSessions).
 if (!DRY) lines.push(...await recordSessions(STATE, { queue: QUEUE_FILE }));
 // And each ended cloud session's, from its usage hook's ref on origin (usage-ledger.mjs recordCloudUsage).
 if (!DRY) lines.push(...recordCloudUsage(STATE, { queue: QUEUE_FILE, cwd: MAIN }));

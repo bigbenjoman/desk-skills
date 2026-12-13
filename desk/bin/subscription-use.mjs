@@ -7,11 +7,12 @@
 // folder, and to the login whose folder it was read from. Reading every transcript takes seconds, so
 // cost-cache.mjs reads this in the background and keeps it in use.json; desk-q only reads that file.
 import { readFileSync, statSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { basename, dirname } from 'node:path';
 import { addRequestTokens, isSubagentFile, sessionOfFile, transcriptCaller, transcripts, requestOf, requestUsd, worktreeDirs } from './cache-report.mjs';
 import { projectsDirs } from './claude-logins.mjs';
 import { codexLogins, logText, rolloutLogs } from './codex-usage.mjs';
 import { configuredRepos, repoDirs, subscriptionsPath } from './desk-env.mjs';
+import { jsonEvents } from './jsonl-rows.mjs';
 import { isDir, readSubscriptions } from './logins.mjs';
 import { TOKEN_KINDS, codexPrices } from './worker-cost.mjs';
 
@@ -33,8 +34,6 @@ export function monthWindow(now) {
   return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, from: Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1), to: Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1) };
 }
 
-const lines = (text) => String(text).split('\n').flatMap((l) => { if (!l.trim()) return []; try { const d = JSON.parse(l); return d && typeof d === 'object' ? [d] : []; } catch { return []; } });
-
 // Each Claude request in the window across `dirs` ([{ dir: <login folder>, projects }]), counted once by
 // request id, keeping its largest output: -> [{ login, cwd, r, session, caller }]. `caller` is
 // cache-report.mjs callerOf's, read from a session's own transcript (`worktrees` the folders workers
@@ -46,7 +45,7 @@ export function claudeRequests(dirs, { from, to }, worktrees = []) {
       try { if (statSync(file).mtimeMs < from) continue; } catch { continue; }
       let text;
       try { text = readFileSync(file, 'utf8'); } catch { continue; }
-      const all = lines(text);
+      const all = jsonEvents(text);
       const fileCwd = all.find((d) => d.cwd)?.cwd ?? '';
       const session = sessionOfFile(file);
       const caller = isSubagentFile(file) ? null : transcriptCaller(all, worktrees);
@@ -79,14 +78,17 @@ export function sessionTokens(reqs, places) {
   return out;
 }
 
-// One Codex session log's use in the window, from the running total each token_count event carries:
+// One Codex session log's turns in the window, from the running total each token_count event carries:
 // each event adds what the total grew by, priced by the session's model then, the long-context rate
-// where that turn's input was past the model's threshold.  -> { cwd, usd, unpriced }
-export function codexLogUse(text, { from, to }) {
-  let cwd = '', model = null, prev = null, usd = 0, unpriced = 0;
+// where that turn's input was past the model's threshold, null on a model with no price.
+//   -> { id: the session's own id or null, cwd, turns: [{ at, model, usd }] }
+function codexTurns(text, { from, to }) {
+  let id = null, cwd = '', model = null, prev = null;
+  const turns = [];
   const n = (v) => Number(v) || 0;
-  for (const e of lines(text)) {
+  for (const e of jsonEvents(text)) {
     const p = e.payload;
+    if (e.type === 'session_meta' && typeof p?.id === 'string') id ??= p.id;
     if (e.type === 'session_meta' && typeof p?.cwd === 'string') cwd = p.cwd;
     if (e.type === 'turn_context' && typeof p?.model === 'string') { model = p.model; if (typeof p.cwd === 'string' && !cwd) cwd = p.cwd; }
     const total = p?.type === 'token_count' ? p.info?.total_token_usage : null;
@@ -96,12 +98,28 @@ export function codexLogUse(text, { from, to }) {
     const at = Date.parse(e.timestamp);
     if (!(at >= from && at < to) || grew.input + grew.read + grew.output <= 0) continue;
     const base = codexPrices(model);
-    if (!base) { unpriced += 1; continue; }
+    if (!base) { turns.push({ at, model, usd: null }); continue; }
     const price = n(p.info.last_token_usage?.input_tokens) > base.long.above ? base.long : base;
-    usd += (Math.max(0, grew.input - grew.read) * price.input + Math.max(0, grew.read) * price.read + Math.max(0, grew.output) * price.output) / 1e6;
+    turns.push({ at, model, usd: (Math.max(0, grew.input - grew.read) * price.input + Math.max(0, grew.read) * price.read + Math.max(0, grew.output) * price.output) / 1e6 });
   }
-  return { cwd, usd, unpriced };
+  return { id, cwd, turns };
 }
+// Every Codex session log under login folders `dirs` written to since the window opened, read one at a
+// time.  -> { login, session: its own id, else its log's name, cwd, turns }
+export function* codexSessions(dirs, w) {
+  for (const login of dirs) {
+    for (const { path, st } of rolloutLogs(login) ?? []) {
+      if (st.mtimeMs < w.from) continue;
+      const { id, cwd, turns } = codexTurns(logText(path, st.size, true), w);
+      yield { login, session: id ?? basename(path), cwd, turns };
+    }
+  }
+}
+
+// Every Claude login folder with its transcripts.  -> [{ dir, projects }]
+export const claudeUseDirs = () => projectsDirs().map((projects) => ({ dir: dirname(projects), projects }));
+// The folders workers run in, [] where no config can be read.
+export const workerDirs = () => { try { return worktreeDirs(); } catch { return []; } };
 
 // Every Codex login folder this month's sessions may be in: each login, then each removed one whose
 // folder is still there, as Claude's projectsDirs counts removed logins too.  -> [dir]
@@ -115,8 +133,8 @@ export function codexUseDirs(subs = readSubscriptions(subscriptionsPath())) {
 //   logins: [{ tool, dir, usd, repos: [slug] }], other: { claude, codex }, unpriced: { claude, codex },
 //   sessions: sessionTokens' Claude tokens by session }
 // `other` is use in no configured repo; `unpriced` counts requests or turns on a model with no price.
-export function readUse({ now = Date.now(), places = repoPlaces(), claudeDirs = projectsDirs().map((projects) => ({ dir: dirname(projects), projects })),
-  codexDirs = codexUseDirs(), worktrees = (() => { try { return worktreeDirs(); } catch { return []; } })() } = {}) {
+export function readUse({ now = Date.now(), places = repoPlaces(), claudeDirs = claudeUseDirs(),
+  codexDirs = codexUseDirs(), worktrees = workerDirs() } = {}) {
   const w = monthWindow(now);
   const out = { v: 1, at: now, period: { year: w.year, month: w.month }, repos: {}, logins: [], other: { claude: 0, codex: 0 }, unpriced: { claude: 0, codex: 0 }, sessions: {} };
   const logins = new Map();
@@ -136,13 +154,10 @@ export function readUse({ now = Date.now(), places = repoPlaces(), claudeDirs = 
     if (!usd) { out.unpriced.claude += 1; continue; }
     add('claude', login, cwd, usd.total);
   }
-  for (const dir of codexDirs) {
-    for (const { path, st } of rolloutLogs(dir) ?? []) {
-      if (st.mtimeMs < w.from) continue;
-      const u = codexLogUse(logText(path, st.size, true), w);
-      out.unpriced.codex += u.unpriced;
-      if (u.usd > 0) add('codex', dir, u.cwd, u.usd);
-    }
+  for (const { login, cwd, turns } of codexSessions(codexDirs, w)) {
+    out.unpriced.codex += turns.filter((x) => x.usd == null).length;
+    const usd = turns.reduce((s, x) => s + (x.usd ?? 0), 0);
+    if (usd > 0) add('codex', login, cwd, usd);
   }
   out.logins = [...logins.values()].map((l) => ({ ...l, repos: [...l.repos].sort() }));
   return out;

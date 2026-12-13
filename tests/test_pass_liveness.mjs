@@ -9,13 +9,18 @@ import {
   exitCodeOf,
   handedOff,
   pageFinding,
+  pumpUploads,
   recordDone,
+  settleUploadFaults,
+  uploadShots,
 } from '../desk/bin/pass/liveness.mjs';
+import { readUploadFault } from '../desk/bin/upload-queue.mjs';
 import { addFindings } from '../desk/bin/findings-log.mjs';
 import { RESUME_OR_ZERO } from '../desk/bin/pass/shared.mjs';
 import { scratch } from './scratch.mjs';
 import {
   mkdirSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -136,6 +141,41 @@ const H = 'tokens in=10 out=20 notional=$1.25';
   t('DS-1491 AC4: not logged again by a later pass', next.deskFindings.length, 0);
   pageFinding(next, { ...page, install: '/r/2', at: '2026-12-10T09:00:00.000Z' });
   t('DS-1491 AC4: a page change a later release finds is its own finding', next.deskFindings.length, 1);
+}
+
+// An upload step that fails at the upload queue is said with its cause and recorded for
+// needs-you as the pass ends, and the next pass with none removes the record. The queue file here is a
+// directory, so it can be neither read nor written.
+{
+  const state = stateDir();
+  const home = join(state, 'home');
+  mkdirSync(join(home, 'upload-queue.json'), { recursive: true });
+  const was = process.env.DESK_HOME;
+  process.env.DESK_HOME = home;
+  const ctxOf = () => {
+    const { ctx } = liveCtx(state);
+    return Object.assign(ctx, { main: state, bin: '/bin', GH_REPO: 'acme/widgets', QUEUE_FILE: join(state, 'queue.json'), uploadPerm: 'yes', selfTested: true,
+      uploadedThisPass: new Set(), pumpedThisPass: new Set(), uploadStop: null, uploadFaults: [], deskFindings: [],
+      E: { ...ctx.E, browserProfile: () => join(state, 'profile') }, prBody: () => ({ body: '_drag a.png_' }), report: { advanced: [], parked: [], done: [], failed: [] } });
+  };
+  const ctx = ctxOf();
+  pumpUploads(ctx);
+  uploadShots(ctx, { key: 'K-1' }, '7', join(state, 'images', 'K-1'));
+  t('DS-1603 AC2: each failed step is said in the report with its cause', j([/^the machine's upload queue did not run: EISDIR/, /^the upload queue's results were not read: EISDIR/, /^K-1: image upload to PR #7 did not join the machine's upload queue: EISDIR.*; a later pass tries again$/].map((re) => ctx.report.failed.some((l) => re.test(l)))), j([true, true, true]));
+  t('DS-1603 AC2: nothing is recorded before the pass settles it', readUploadFault(state), null);
+  settleUploadFaults(ctx);
+  const rec = readUploadFault(state);
+  t('DS-1603 AC2: the record names the ticket and PR whose upload did not join', j(rec?.faults.filter((f) => f.pr).map((f) => [f.key, f.pr])), j([['K-1', 7]]));
+  const again = ctxOf();
+  pumpUploads(again);
+  settleUploadFaults(again);
+  t('DS-1603 AC2: a fault that lasts keeps when it began', readUploadFault(state)?.since, rec?.since);
+  rmSync(join(home, 'upload-queue.json'), { recursive: true });
+  const clear = ctxOf();
+  pumpUploads(clear);
+  settleUploadFaults(clear);
+  t('DS-1603 AC2: the next pass with none removes it', `${readUploadFault(state)} ${clear.report.failed.length}`, 'null 0');
+  if (was === undefined) delete process.env.DESK_HOME; else process.env.DESK_HOME = was;
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
