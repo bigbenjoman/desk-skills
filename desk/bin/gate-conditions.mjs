@@ -7,7 +7,9 @@
 // days before are unreadable) to its end, less the paused spans.
 //
 // Progress spells: each progress wait a ticket's ledger opens (pass/deadlines.mjs `progress`), from its
-// first waiting event to its waited. A NOT PROGRESSING flag is one spell escalated.
+// first waiting event to its waited, or to a waiting event naming another stage or head, which replaces
+// it. A spell's time is its wait's last `since`: a wait's start moves with progress until it is
+// escalated, so it is the start a NOT PROGRESSING flag, one spell escalated, carries.
 //
 // Holds: how long each broker-granted test lock lease was held, from its grant line to the release,
 // lapse or force-release line with the same id.
@@ -15,9 +17,12 @@
 // A gate row's `requires`, { machine: { <row>: <value> }, levers: { <lever>: <word> }, config: { <id>:
 // <value> } }, names what must be in force for the whole window before the gate is judged at all. A lever
 // is read from the repo's lever log (its state at the window's start and every change in it, `pinned`
-// for an override to on). The lock-order row is read from the lease log: a wait line's order_mode, a
-// would-serve line (shadow) and a pass-over line (fifo-repair-bounded); lease-kinds' slot entry from a
-// wait line's slot_mode. A row nothing records is read as it is set today, and the report says so.
+// for an override to on or for the repo's levers row naming it). The lock-order row is read from the
+// lease log: a wait line's order_mode, a would-serve line (shadow) and a pass-over line
+// (fifo-repair-bounded); lease-kinds' slot entry from a test lock wait line's slot_mode, leaving out the
+// express lane's, which takes no lease whatever the kind. A row is in force only where the last line
+// before the window records it and no line in the window records anything else: a row nothing records,
+// or one whose window start nothing shows, is not, whatever it is set to today.
 //
 // A row's `window_rule` and `criteria` are read as the clauses below; one desk does not read is never
 // guessed at: the window rule throws, and a criterion leaves the gate not yet measurable.
@@ -94,15 +99,20 @@ export function activeUntil(from, ms, pauses = []) {
 }
 
 // ---- progress spells -----------------------------------------------------------------------------
-// Each progress spell in a repo's ledger `events` (oldest first): [{ key, at }], `at` its wait's since.
+// Each progress spell in a repo's ledger `events` (oldest first): [{ key, at }], `at` its wait's last since.
+const spellId = (d) => JSON.stringify([d.stage ?? null, d.head ?? null, d.pushed ?? null]);
 export function progressSpells(events) {
-  const open = new Set(), out = [];
+  const open = new Map(), out = [];
   for (const ev of events) {
     if (ev.type === 'waiting' && ev.data?.on === 'progress') {
-      if (open.has(ev.key)) continue;
-      open.add(ev.key);
-      const at = Date.parse(ev.data.since ?? ev.at);
-      if (Number.isFinite(at)) out.push({ key: ev.key, at });
+      const id = spellId(ev.data), at = Date.parse(ev.data.since ?? ev.at);
+      const cur = open.get(ev.key);
+      if (cur?.id === id) { if (Number.isFinite(at)) cur.spell.at = at; continue; }
+      open.delete(ev.key);
+      if (!Number.isFinite(at)) continue;
+      const spell = { key: ev.key, at };
+      out.push(spell);
+      open.set(ev.key, { id, spell });
     } else if ((ev.type === 'waited' && ev.data?.on === 'progress') || ENDS.has(ev.type)) open.delete(ev.key);
   }
   return out;
@@ -133,8 +143,9 @@ export function modesSeen(e) {
   if (e.event === 'would-serve') return [{ key: 'lock-order', at, value: 'shadow', source: 'would-serve' }];
   if (e.event === 'pass-over') return [{ key: 'lock-order', at, value: 'fifo-repair-bounded', source: 'pass-over' }];
   if (!Number.isFinite(e.wait_s)) return [];
+  const slot = typeof e.slot_mode === 'string' && LOCK_OF[e.key] === 'test' && e.lane !== 'express';
   return [...(typeof e.order_mode === 'string' ? [{ key: 'lock-order', at, value: e.order_mode, source: 'wait' }] : []),
-    ...(typeof e.slot_mode === 'string' ? [{ key: 'lease-kinds slot', at, value: e.slot_mode, source: 'wait' }] : [])];
+    ...(slot ? [{ key: 'lease-kinds slot', at, value: e.slot_mode, source: 'wait' }] : [])];
 }
 
 // ---- requires ----------------------------------------------------------------------------------------
@@ -156,15 +167,24 @@ export function requirements(requires) {
 
 // A lever's state as `requires` words it: `pinned` for an override to on, `pinned <value>` for any other.
 const leverWord = (st) => (!st ? 'off' : st.state === 'overridden' ? (st.value === 'on' ? 'pinned' : `pinned ${st.value}`) : st.state);
+// Lever `name`'s word after the lever log's `events` (oldest first): `pinned` while the last levers row
+// they record names it, as admission pins it whatever the log's own state for it; else that state.
+function leverWordAfter(events, name) {
+  const row = events.filter((e) => e.kind === 'row_change').at(-1);
+  if (row && E.rowStates([String(row.after ?? 'none')])[name] === 'pinned') return 'pinned';
+  return leverWord(leverStatesIn(events)[name]);
+}
 // Lever `name`'s words over window `w` from the lever log's `events`: [{ at, word }], the first its state
 // as the window starts.
 export function leverTimeline(events, name, w) {
   const sorted = [...events].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   const before = sorted.filter((e) => Date.parse(e.at) < w.from);
-  const out = [{ at: w.from, word: leverWord(leverStatesIn(before)[name]) }];
+  const out = [{ at: w.from, word: leverWordAfter(before, name) }];
   sorted.forEach((e, i) => {
     const at = Date.parse(e.at);
-    if (at >= w.from && at < w.to && isStateChange(e, name)) out.push({ at, word: leverWord(leverStatesIn(sorted.slice(0, i + 1))[name]) });
+    if (at < w.from || at >= w.to || !(isStateChange(e, name) || e.kind === 'row_change')) return;
+    const word = leverWordAfter(sorted.slice(0, i + 1), name);
+    if (word !== out.at(-1).word) out.push({ at, word });
   });
   return out;
 }
@@ -188,7 +208,7 @@ const spanText = (xs) => (day(xs[0].at) === day(xs.at(-1).at) ? day(xs[0].at) : 
 
 // Whether window `w` ran with every entry of `reqs` in force: { met, lines }, one line per entry, saying
 // what records it. `seen` is modesSeen's records, `levers` the lever log's events (null where unread),
-// `now(entry)` today's value.
+// `now(entry)` today's value, which is only said: it shows nothing about the window.
 export function requiresCheck(reqs, w, { seen = [], levers = null, now = valueNow } = {}) {
   const lines = [];
   let met = true;
@@ -213,11 +233,15 @@ export function requiresCheck(reqs, w, { seen = [], levers = null, now = valueNo
       continue;
     }
     const before = recs.filter((x) => x.at < w.from).at(-1);
-    if (before && before.value !== r.want) { miss(`the last line before the window (${new Date(before.at).toISOString()}) records ${before.value}`); continue; }
-    if (inside.length) { lines.push(`${name}: ${r.want} on all ${plural(inside.length, 'line')} that record it in the window`); continue; }
-    const cur = now(r);
-    if (cur !== r.want) miss(`nothing records it over the window, and it is ${cur ?? 'unset'} now`);
-    else lines.push(`${name}: ${r.want} now; nothing records it over the window, so only today's setting was read`);
+    const iso = (ms) => new Date(ms).toISOString();
+    if (!before) {
+      const cur = now(r);
+      miss(inside.length ? `no line before the window records it, so nothing shows it from ${iso(w.from)} to the first line in the window (${iso(inside[0].at)})`
+        : `nothing records it before or over the window (it is ${cur ?? 'unset'} now, which shows nothing about the window)`);
+      continue;
+    }
+    if (before.value !== r.want) { miss(`the last line before the window (${iso(before.at)}) records ${before.value}`); continue; }
+    lines.push(`${name}: ${r.want} on the last line before the window (${iso(before.at)})${inside.length ? ` and on all ${plural(inside.length, 'line')} that record it in the window` : ', and no line in the window records it otherwise'}`);
   }
   return { met, lines };
 }
@@ -225,16 +249,17 @@ export function requiresCheck(reqs, w, { seen = [], levers = null, now = valueNo
 // ---- window_rule -------------------------------------------------------------------------------------
 // Its clauses, `;` apart: "starts at the later of the last measured ticket's install and the first worker
 // start after the <day> usage pause", "usage-paused intervals excluded", "extends until the window holds
-// <n> active days". The install is read as the merge: desk keeps no record of when each release was
-// installed.
+// <n> active days". The install is the first of desk's installs recorded at or after the last measured
+// merge (release-watch.mjs releases.jsonl), leaving out one made while a release was pinned: an install
+// otherwise moves to main's head, so it carries the merge.
 const CLAUSES = [
-  [/^starts at the later of the last measured ticket's install and the first worker start after the (\d{4}-\d\d-\d\d) usage pause$/, (m, r) => { r.pauseDay = m[1]; }],
+  [/^starts at the later of the last measured ticket's install and the first worker start after the (\d{4}-\d\d-\d\d) usage pause$/, (m, r) => { r.pauseDay = m[1]; r.afterInstall = true; }],
   [/^usage-paused intervals excluded$/, (m, r) => { r.excludePauses = true; }],
   [/^extends until the window holds (\d+) active days?$/, (m, r) => { r.activeDays = Number(m[1]); }],
 ];
 export function windowRule(text) {
   if (text == null) return null;
-  const r = { pauseDay: null, excludePauses: false, activeDays: null };
+  const r = { pauseDay: null, afterInstall: false, excludePauses: false, activeDays: null };
   for (const clause of String(text).split(';').map((s) => s.trim()).filter(Boolean)) {
     const hit = CLAUSES.find(([re]) => re.test(clause));
     if (!hit) throw new Error(`window_rule clause "${clause}" is not one desk reads`);
@@ -243,10 +268,16 @@ export function windowRule(text) {
   return r;
 }
 
-// The window a rule gives from the last measured merge `last`, the repo's `pauses` and its worker starts
-// `spawns` (ms): { from, to } (`to` null while a pause it reaches is open), or { unstarted: why }.
-export function ruleWindow(rule, last, { pauses = [], spawns = [] } = {}, windowDays = 7) {
+// The window a rule gives from the last measured merge `last`, the repo's `pauses`, its worker starts
+// `spawns` and desk's `installs` (ms): { from, to } (`to` null while a pause it reaches is open), or
+// { unstarted: why }.
+export function ruleWindow(rule, last, { pauses = [], spawns = [], installs = [] } = {}, windowDays = 7) {
   let from = last;
+  if (rule.afterInstall) {
+    const install = installs.filter((t) => t >= last).sort((a, b) => a - b)[0];
+    if (install == null) return { unstarted: 'no install of desk is recorded since the last measured merge' };
+    from = install;
+  }
   if (rule.pauseDay) {
     const d = rangeWindow('day', `${rule.pauseDay}..${rule.pauseDay}`);
     const pause = mergeSpans(pauses).find((s) => s.to > d.from && s.from < d.to);

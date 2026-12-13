@@ -210,11 +210,18 @@ const nov = (d, h = 10) => new Date(2026, 10, d, h).getTime();
   ];
   const pauses = C.pausesIn(pauseEvents);
   t('AC2: pauses from the ledger, merged, the last still open', pauses, [{ from: dec(11, 1), to: dec(11, 3) }, { from: dec(13, 6, 47), to: Infinity }]);
-  const fl = Array.from({ length: 4 }, (_, i) => ({ key: `F-${i}`, stage: '4', at: dec(10 + (i % 3), 12), verdict: 'false', repo: 'r' }));
-  const sp = Array.from({ length: 40 }, (_, i) => ({ key: `S-${i}`, at: dec(10 + (i % 3), 11), repo: 'r' }));
+  // 4 false flags and 40 spells while the repo ran; 5 flags and 10 spells inside the Dec 11 pause, and 3
+  // and 5 inside the open one, which neither window counts.
+  const fl = [...Array.from({ length: 4 }, (_, i) => ({ key: `F-${i}`, stage: '4', at: dec(10 + (i % 3), 12), verdict: 'false', repo: 'r' })),
+    ...Array.from({ length: 5 }, (_, i) => ({ key: `P-${i}`, stage: '4', at: dec(11, 2), verdict: 'false', repo: 'r' })),
+    ...Array.from({ length: 3 }, (_, i) => ({ key: `Q-${i}`, stage: '4', at: dec(14, 12), verdict: 'false', repo: 'r' }))];
+  const sp = [...Array.from({ length: 40 }, (_, i) => ({ key: `S-${i}`, at: dec(10 + (i % 3), 11), repo: 'r' })),
+    ...Array.from({ length: 10 }, (_, i) => ({ key: `P-${i}`, at: dec(11, 1, 30), repo: 'r' })),
+    ...Array.from({ length: 5 }, (_, i) => ({ key: `Q-${i}`, at: dec(14, 11), repo: 'r' }))];
   const rec = { waits: [], flags: fl, spells: sp, ledgerFrom: { r: dec(1) }, pauses: { r: pauses } };
   const short = G.figuresOf(rec, rangeWindow('a', '2026-12-10..2026-12-12'));
   const long = G.figuresOf(rec, rangeWindow('b', '2026-12-10..2026-12-16'));
+  t('AC2: flags and spells while paused are left out', [short.stalls.false, short.stalls.spells, long.stalls.false, long.stalls.spells], [4, 40, 4, 40]);
   t('AC2: adding paused days leaves the per-spell rate as it was', [short.stalls.per100, long.stalls.per100], [10, 10]);
   t('AC2: the paused hours are counted', [short.stalls.pausedMs / 3_600_000, Math.round(long.stalls.pausedMs / 60_000)], [2, 2 * 60 + (4 * 24 - 6) * 60 - 47]);
   const tx = G.reportText({ windows: [rangeWindow('baseline', '2026-12-10..2026-12-12'), rangeWindow('current', '2026-12-10..2026-12-16')], records: { ...rec, unread: [] }, cycle: { s: 180, from: '--cycle' } });
@@ -230,6 +237,14 @@ const nov = (d, h = 10) => new Date(2026, 10, d, h).getTime();
     w('A', iso(2, 12)), w('B', iso(2, 9)), { key: 'B', type: 'finished', at: iso(2, 10), data: {} }, w('B', iso(2, 13)),
     { key: 'C', type: 'waiting', at: iso(2), data: { on: 'mergeability', since: iso(2) } }]);
   t('a spell runs from its wait\'s first waiting event to its waited; a wait written again is the same spell', sp.map((s) => s.key), ['A', 'A', 'B', 'B']);
+  const moved = C.progressSpells([w('D', iso(2, 9), { stage: '4' }), w('D', iso(2, 10), { stage: '4' }), w('D', iso(2, 10), { stage: '4', escalated: iso(2, 11) }),
+    w('D', iso(2, 12), { stage: '5' })]);
+  t('a wait replaced by another stage\'s is a new spell; a spell\'s time is its wait\'s last since', moved.map((s) => s.at), [day(2, 10), day(2, 12)]);
+  const flagged = G.stallFlags([w('D', iso(2, 10), { stage: '4' }), w('D', iso(2, 10), { stage: '4', escalated: iso(2, 11) })]);
+  t('a flag carries the start of the spell it escalated', flagged.map((f) => [f.at, f.spellAt]), [[day(2, 11), day(2, 10)]]);
+  // A spell started the day before the window, escalated in it: per day it counts, per spell it does not.
+  const fs = G.falseStalls([{ key: 'E', at: day(3, 1), spellAt: day(2, 23), verdict: 'false' }], { from: day(3, 0), to: day(4, 0) }, { spells: [{ key: 'E', at: day(2, 23) }] });
+  t('per spell, a flag counts with its spell\'s window, so no flag goes without its spell', [fs.false, fs.spells, fs.spellFalse, fs.per100], [1, 0, 0, null]);
 }
 
 // ---- DS-1655 AC4: the wait lines record lock-order and the lane, and the report splits by it -------------
@@ -298,25 +313,42 @@ t('criteria: gate 0 to 1\'s rows are all read', C.criteriaRules(['repair lock wa
   t('AC3: shadow lock-order over the window is not measurable, citing the would-serve lines', [c.met, c.lines[0]],
     [false, `machine lock-order was not fifo-repair-bounded for the whole window: 652 would-serve lines ${E.localDay(dec(5))}..${E.localDay(dec(5) + 651 * 600_000)} record shadow`]);
   t('requires: a lever pinned only after the window is not in force for it', c.lines[2].startsWith('levers liveness-lock-aware was not pinned for the whole window: '), true);
-  t('requires: a row nothing records is read from today\'s setting, and says so', c.lines[3], 'config progress-run-aware: on now; nothing records it over the window, so only today\'s setting was read');
+  t('requires: a row nothing records is not in force, whatever it is set to today', c.lines[3],
+    'config progress-run-aware was not on for the whole window: nothing records it before or over the window (it is on now, which shows nothing about the window)');
   const later = rangeWindow('later', '2026-12-14..2026-12-20');
   const ok = C.requiresCheck(C.requirements({ levers: { 'liveness-lock-aware': 'pinned' } }), later, { levers: [pin] });
   t('requires: a lever pinned before the window is in force for it', ok, { met: true, lines: ['levers liveness-lock-aware: pinned for the whole window, by the lever log'] });
+  const row = (after, d) => ({ kind: 'row_change', after, at: new Date(dec(d)).toISOString() });
+  t('requires: a lever the repo\'s levers row names is pinned, as admission pins it',
+    C.requiresCheck(C.requirements({ levers: { 'liveness-lock-aware': 'pinned' } }), later, { levers: [row('liveness-lock-aware', 13)] }).met, true);
+  t('requires: and not once the row stops naming it', C.leverTimeline([row('liveness-lock-aware', 13), row('none', 16)], 'liveness-lock-aware', later).map((x) => x.word), ['pinned', 'off']);
   t('requires: a section desk does not read is never met', C.requiresCheck(C.requirements({ repos: { x: 'on' } }), later).met, false);
+  const order = C.requirements({ machine: { 'lock-order': 'fifo-repair-bounded' } });
+  const waitLine = (d, h) => ({ kind: 'slot', event: 'grant', key: 'test', wait_s: 3, order_mode: 'fifo-repair-bounded', slot_mode: 'on', lane: 'shared', at: new Date(dec(d, h)).toISOString() });
+  const inWin = [waitLine(15, 10), waitLine(18, 10)].flatMap(C.modesSeen);
+  t('requires: lines in the window with none before it leave its start unread', C.requiresCheck(order, later, { seen: inWin }).met, false);
+  t('requires: the last line before the window and every line in it agreeing is in force',
+    C.requiresCheck(order, later, { seen: [waitLine(13, 22), ...[waitLine(15, 10), waitLine(18, 10)]].flatMap(C.modesSeen) }).met, true);
+  const express = { kind: 'slot', event: 'grant', key: 'light', wait_s: 0, slot_mode: 'off', order_mode: 'fifo-repair-bounded', lane: 'express', at: new Date(dec(16)).toISOString() };
+  t('requires: an express-lane grant says nothing of the slot kind; a test lock wait line does',
+    [C.modesSeen(express).map((x) => x.key), C.modesSeen(waitLine(16, 10)).map((x) => x.key)], [['lock-order'], ['lock-order', 'lease-kinds slot']]);
 }
 
 // ---- DS-1655: window_rule --------------------------------------------------------------------------------
 {
   const RULE = 'starts at the later of the last measured ticket\'s install and the first worker start after the 2026-12-13 usage pause; usage-paused intervals excluded; extends until the window holds 7 active days';
   const rule = C.windowRule(RULE);
-  t('window_rule: its clauses read', rule, { pauseDay: '2026-12-13', excludePauses: true, activeDays: 7 });
+  t('window_rule: its clauses read', rule, { pauseDay: '2026-12-13', afterInstall: true, excludePauses: true, activeDays: 7 });
   let threw = false;
   try { C.windowRule('starts whenever'); } catch { threw = true; }
   t('window_rule: a clause desk does not read throws', threw, true);
   const pauses = [{ from: dec(13, 6, 47), to: dec(15, 12) }, { from: dec(18), to: dec(19) }];
-  t('window_rule: not started while the pause is open', C.ruleWindow(rule, dec(10), { pauses: [{ from: dec(13, 6, 47), to: Infinity }], spawns: [] }).unstarted, 'the 2026-12-13 usage pause has not ended');
-  t('window_rule: from the first worker start after the pause, 7 active days, a later pause added on', C.ruleWindow(rule, dec(10), { pauses, spawns: [dec(12), dec(15, 13)] }),
+  t('window_rule: not started while the pause is open', C.ruleWindow(rule, dec(10), { pauses: [{ from: dec(13, 6, 47), to: Infinity }], spawns: [], installs: [dec(11)] }).unstarted, 'the 2026-12-13 usage pause has not ended');
+  t('window_rule: not started before an install since the last measured merge', C.ruleWindow(rule, dec(10), { pauses, spawns: [dec(15, 13)], installs: [dec(9)] }).unstarted,
+    'no install of desk is recorded since the last measured merge');
+  t('window_rule: from the first worker start after the pause, 7 active days, a later pause added on', C.ruleWindow(rule, dec(10), { pauses, spawns: [dec(12), dec(15, 13)], installs: [dec(9), dec(11)] }),
     { from: dec(15, 13), to: dec(15, 13) + 8 * DAY });
+  t('window_rule: from the install where it comes after that start', C.ruleWindow(rule, dec(10), { pauses, spawns: [dec(15, 13)], installs: [dec(16)] }).from, dec(16));
 }
 
 console.log(fails ? `\n${fails} failed` : '\nall passed');

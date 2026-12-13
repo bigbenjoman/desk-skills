@@ -169,14 +169,27 @@ t('a ticket requeued for rework since its merge is not merged, whatever the merg
     [lines.length, /not yet measurable: machine lock-order was not fifo-repair-bounded for the whole window: 30 would-serve lines .* record shadow; no verdict is recorded$/.test(lines[0]), P.readRec(state, '0-1').verdict ?? null, P.readRec(state, '0-1').extended ?? null, ask.asked, labels(jira)],
     [1, true, null, null, [], []]);
   t('AC3: said once', P.stepGate({ gate: row, state, mode: 'on', times: TIMES, read: readShadow, jira, now: DUE + 1, ask }), []);
-  const bounded = shadow.map((x) => ({ ...x, value: 'fifo-repair-bounded', source: 'wait' }));
+  // Bounded from the last line before the window (it starts Nov 11 10:00) and on every line in it.
+  const bounded = [{ key: 'lock-order', at: at(11, 9), value: 'fifo-repair-bounded', source: 'wait' }, ...shadow.map((x) => ({ ...x, value: 'fifo-repair-bounded', source: 'wait' }))];
   t('the same row over a window of bounded-order lines is judged', P.decide({ gate: row, times: TIMES, now: DUE, read: () => ({ records: { ...records(), seen: bounded, levers: {} }, cycle: { s: 600, from: '--cycle' } }) }).verdict, 'pass');
   t('a criterion desk does not measure leaves the gate not yet measurable',
     P.decide({ gate: { ...GATE, criteria: [...GATE.criteria ?? [], 'real hangs unseen equal 0'] }, times: TIMES, now: DUE, read: reader() }).why, 'not yet measurable: desk does not measure "real hangs unseen equal 0"');
   const ruled = { ...GATE, window_rule: 'starts at the later of the last measured ticket\'s install and the first worker start after the 2026-11-13 usage pause; usage-paused intervals excluded; extends until the window holds 7 active days' };
-  t('a window rule waits while its pause is open', P.decide({ gate: ruled, times: TIMES, now: DUE, read: reader(), activity: { pauses: [{ from: at(13, 6), to: Infinity }], spawns: [] } }).kind, 'unstarted');
+  t('a window rule waits while its pause is open', P.decide({ gate: ruled, times: TIMES, now: DUE, read: reader(), activity: { pauses: [{ from: at(13, 6), to: Infinity }], spawns: [], installs: [at(11, 12)] } }).why,
+    'the 2026-11-13 usage pause has not ended');
+  const act = { pauses: [{ from: at(13, 6), to: at(14, 1) }], spawns: [at(13, 8), at(14, 2)], installs: [at(11, 12)] };
   t('a window rule starts at the first worker start after the pause and runs 7 active days',
-    P.decide({ gate: ruled, times: TIMES, now: at(16), read: reader(), activity: { pauses: [{ from: at(13, 6), to: at(14, 1) }], spawns: [at(13, 8), at(14, 2)] } }).until, at(21, 2));
+    P.decide({ gate: ruled, times: TIMES, now: at(16), read: reader(), activity: act }).until, at(21, 2));
+  // Its waits are all from Nov 12, before the window: too few, so it is extended by 7 active days, and a
+  // pause in the extension, even one that starts after the extension was recorded, moves its end on.
+  const later = { ...act, pauses: [...act.pauses, { from: at(22), to: at(23) }] };
+  const ext = P.decide({ gate: ruled, times: TIMES, now: at(21, 3), read: reader(), activity: later });
+  t('a window rule that leaves out pauses is extended by active time', [ext.kind, ext.until, ext.active_ms], ['extend', at(29, 2), 7 * DAY]);
+  const rec = { extended: { from: at(11), until: ext.until, active_ms: ext.active_ms } };
+  t('the extension\'s end is worked out afresh from the pauses', P.windowOf(ruled, at(11), rec, { ...later, pauses: [...later.pauses, { from: at(25), to: at(26) }] }).to, at(30, 2));
+  const bounds = { ...GATE, criteria: ['repair lock wait p90 under one pass cycle, bounded-order lines only'] };
+  t('the repair metric is the waits its check judged: bounded-order lines only, none here',
+    P.judge(bounds, records(), { name: 'current', from: at(11), to: at(18) }, { s: 600 }).metrics.repair_lock_wait_p90_s, { value: null, waits: 0, threshold: 600, rule: 'under one pass cycle, bounded-order lines only' });
 }
 
 // ---- AC7, AC8 -------------------------------------------------------------------------------------

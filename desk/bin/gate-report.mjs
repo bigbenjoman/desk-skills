@@ -178,7 +178,8 @@ function stopVerdict(row, stage) {
 }
 
 // Every NOT PROGRESSING flag in ledger `events` (oldest first), each judged against the events after it
-// and `stops` (stop rows, each with its ticket as `key`): [{ key, stage, at, verdict: false | real | open }].
+// and `stops` (stop rows, each with its ticket as `key`): [{ key, stage, at, spellAt, verdict: false | real | open }],
+// `spellAt` the start of the progress spell it escalated (gate-conditions.mjs progressSpells).
 // A flag is one wait's escalation, counted once however often the wait is written after it.
 export function stallFlags(events, stops = []) {
   const flags = [];
@@ -192,7 +193,8 @@ export function stallFlags(events, stops = []) {
     const id = `${ev.key}\0${d.escalated}`;
     if (!Number.isFinite(at) || seen.has(id)) return;
     seen.add(id);
-    flags.push({ key: ev.key, stage: d.stage ?? null, at, verdict: verdictAfter(events, i + 1, stops, { key: ev.key, stage: d.stage, at }, mids.get(ev.key)) });
+    const spellAt = Date.parse(d.since ?? '');
+    flags.push({ key: ev.key, stage: d.stage ?? null, at, spellAt: Number.isFinite(spellAt) ? spellAt : at, verdict: verdictAfter(events, i + 1, stops, { key: ev.key, stage: d.stage, at }, mids.get(ev.key)) });
   });
   return flags;
 }
@@ -222,28 +224,33 @@ export function flagVerdict(events, stops, flag) {
 }
 
 // A window's flags ({ from, to }): how many were raised in it, false, real and open, false per day, the
-// window's days, and the progress spells that started in it and false flags per 100 of them. With
-// `repos` ({ <slug>: { from, pauses } }, gate-conditions.mjs activeOf), each repo is counted over its
-// readable days less its paused time (`byRepo`), and false per day is the sum of the repos' rates;
-// `openPerDay` is its flags not yet decided, per day the same way.
+// window's days, and the progress spells that started in it and false flags per 100 of them. The
+// per-spell figures (`spellFalse`, `spellOpen`) count the flags of those spells, by their spell's start,
+// so every flag counted has its spell in the denominator. With `repos` ({ <slug>: { from, pauses } },
+// gate-conditions.mjs activeOf), each repo is counted over its readable days less its paused time
+// (`byRepo`), and false per day is the sum of the repos' rates; `openPerDay` is its flags not yet
+// decided, per day the same way.
+const spellOf = (f) => ({ ...f, at: f.spellAt ?? f.at });
 export function falseStalls(flags, w, { repos = null, spells = [] } = {}) {
-  const count = (fs, ss, days, pausedMs = 0) => {
-    const n = (v) => fs.filter((f) => f.verdict === v).length;
-    return { flags: fs.length, false: n('false'), real: n('real'), open: n('open'), days, pausedMs, perDay: days > 0 ? n('false') / days : null,
-      openPerDay: days > 0 ? n('open') / days : 0, spells: ss.length, per100: ss.length ? (100 * n('false')) / ss.length : null };
+  const count = (fs, sfs, ss, days, pausedMs = 0) => {
+    const n = (xs, v) => xs.filter((f) => f.verdict === v).length;
+    const spellFalse = n(sfs, 'false');
+    return { flags: fs.length, false: n(fs, 'false'), real: n(fs, 'real'), open: n(fs, 'open'), days, pausedMs, perDay: days > 0 ? n(fs, 'false') / days : null,
+      openPerDay: days > 0 ? n(fs, 'open') / days : 0, spells: ss.length, spellFalse, spellOpen: n(sfs, 'open'), per100: ss.length ? (100 * spellFalse) / ss.length : null };
   };
-  if (!repos) return count(flags.filter((f) => inside(f.at, w)), spells.filter((s) => inside(s.at, w)), (w.to - w.from) / DAY_MS);
+  const bySpell = flags.map(spellOf);
+  if (!repos) return count(flags.filter((f) => inside(f.at, w)), bySpell.filter((f) => inside(f.at, w)), spells.filter((s) => inside(s.at, w)), (w.to - w.from) / DAY_MS);
   const byRepo = Object.fromEntries(Object.entries(repos).map(([slug, r]) => {
     const act = C.activeOf(w, r);
     const kept = (x) => x.repo === slug && x.at >= act.from && x.at < w.to && !C.pausedAt(x.at, r.pauses);
-    return [slug, count(flags.filter(kept), spells.filter(kept), act.ms / DAY_MS, act.pausedMs)];
+    return [slug, count(flags.filter(kept), bySpell.filter(kept), spells.filter(kept), act.ms / DAY_MS, act.pausedMs)];
   }));
   const parts = Object.values(byRepo);
   const sum = (k) => parts.reduce((s, p) => s + (p[k] ?? 0), 0);
-  const total = count([], [], sum('days'), sum('pausedMs'));
-  const falses = sum('false'), spellsN = sum('spells');
-  return { ...total, flags: sum('flags'), false: falses, real: sum('real'), open: sum('open'), spells: spellsN,
-    perDay: parts.some((p) => p.days > 0) ? sum('perDay') : null, openPerDay: sum('openPerDay'), per100: spellsN ? (100 * falses) / spellsN : null, byRepo };
+  const total = count([], [], [], sum('days'), sum('pausedMs'));
+  const spellsN = sum('spells');
+  return { ...total, flags: sum('flags'), false: sum('false'), real: sum('real'), open: sum('open'), spells: spellsN, spellFalse: sum('spellFalse'), spellOpen: sum('spellOpen'),
+    perDay: parts.some((p) => p.days > 0) ? sum('perDay') : null, openPerDay: sum('openPerDay'), per100: spellsN ? (100 * sum('spellFalse')) / spellsN : null, byRepo };
 }
 
 // ---- the gate ----------------------------------------------------------------------------------
@@ -264,7 +271,8 @@ export const standingCheck = (now, was) => ({ name: 'standing lock wait', ...(no
 export const standingMetric = (now, was) => ({ value: now.p90, waits: now.n, threshold: was.p90, baseline_waits: was.n, rule: 'not worse than the baseline' });
 
 // The gate's verdict from the baseline's and the current window's figures and one cycle's seconds:
-// { verdict: pass | fail | too few to judge, checks: [{ name, verdict, text }] }. `rules` is
+// { verdict: pass | fail | too few to judge, checks: [{ name, verdict, text }], repair: the repair waits
+// it judged }. `rules` is
 // gate-conditions.mjs criteriaRules' reading of the row's criteria: the waits each class needs, repair
 // waits from bounded-order lines only, false stalls per 100 progress spells rather than per day, the
 // cut, and the standing hold check against `holdRef`, the figures of the range it names.
@@ -284,7 +292,7 @@ export function gate({ baseline, current, cycleS, rules = {}, holdRef = null }) 
     stallCheck(current.stalls, baseline.stalls, rules),
     ...(rules.hold ? [holdCheck(current.holds?.standing, holdRef?.holds?.standing, rules.hold)] : []),
   ];
-  return { verdict: verdictOf(checks), checks };
+  return { verdict: verdictOf(checks), checks, repair };
 }
 
 // False stalls now against the baseline's, per day, or per 100 progress spells with `rules.perSpells`.
@@ -293,12 +301,13 @@ function stallCheck(stall, wasStall, rules) {
   const spells = !!rules.perSpells;
   const rate = (s) => (spells ? s.per100 : s.perDay);
   const unit = spells ? (x) => (x == null ? '-' : `${x.toFixed(2)} per 100 spells`) : perDay;
-  if (!wasStall.false || rate(wasStall) == null) return { name: 'false stalls', verdict: 'too few', text: 'false stalls: none in the baseline to cut, too few to judge' };
+  const falses = (s) => (spells ? s.spellFalse ?? s.false : s.false);
+  if (!falses(wasStall) || rate(wasStall) == null) return { name: 'false stalls', verdict: 'too few', text: 'false stalls: none in the baseline to cut, too few to judge' };
   if (rate(stall) == null) return { name: 'false stalls', verdict: 'too few', text: `false stalls: no ${spells ? 'progress spells' : 'readable days'} in the window, too few to judge` };
   const cut = 1 - rate(stall) / rate(wasStall);
   // Its flags not yet decided could each still prove false: a pass holds only if it would with them.
-  const open = stall.open ?? 0;
-  const worstRate = spells ? (100 * ((stall.false ?? 0) + open)) / stall.spells : stall.perDay + (stall.openPerDay ?? open / stall.days);
+  const open = (spells ? stall.spellOpen ?? stall.open : stall.open) ?? 0;
+  const worstRate = spells ? (100 * ((falses(stall) ?? 0) + open)) / stall.spells : stall.perDay + (stall.openPerDay ?? open / stall.days);
   const worst = open ? 1 - worstRate / rate(wasStall) : cut;
   const verdict = cut < cutAt ? 'fail' : worst >= cutAt ? 'pass' : 'too few';
   return { name: 'false stalls', verdict,
@@ -365,7 +374,7 @@ export function gather({ repos = configuredRepoRecords(), dir = leaseDir(), read
 // Whether window `w` ran with everything gate row `g`'s `requires` names in force: { met, lines }, its
 // levers read from the lever log of the gate's repo (`owner/name`, its slug `owner__name`).
 export function requiresOf(g, records, w, now = C.valueNow) {
-  const slug = String(g.repo ?? '').replace('/', '__');
+  const slug = g.repo ? E.slugOf(String(g.repo)) : '';
   return C.requiresCheck(C.requirements(g.requires), w, { seen: records.seen ?? [], levers: records.levers?.[slug] ?? null, now });
 }
 

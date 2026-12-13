@@ -46,6 +46,8 @@ import { repoTickets } from './batches.mjs';
 import { reworked } from './batch-state.mjs';
 import { sections } from './desk-design.mjs';
 import { readLog } from './merge-log.mjs';
+import { maintDir } from './maintenance.mjs';
+import { readReleases } from './release-watch.mjs';
 import { addAsk } from './asks.mjs';
 import { withDirLock, writeTextAtomic } from './dir-lock.mjs';
 
@@ -92,13 +94,25 @@ export function merged(gate, times) {
 // went round again) starts a new window, which the old extension does not cover.
 export const extensionOf = (rec, last) => (rec.extended && rec.extended.from === last ? rec.extended : null);
 // The window from the last merge `last`: window_days long, or as the row's window_rule gives it from the
-// repo's `activity` (gate-report.mjs activityOf), where `to` is Infinity while a pause it reaches is open
-// and { unstarted: why } stands for a window that has not started.
+// repo's `activity` (activityFor), where `to` is Infinity while a pause it reaches is open and
+// { unstarted: why } stands for a window that has not started. An extension under a rule that leaves out
+// usage pauses is `active_ms` more active time, its end worked out afresh from the pauses each time.
 export function windowOf(gate, last, rec = {}, activity = null) {
-  const ext = extensionOf(rec, last)?.until;
-  if (!gate.window_rule) return { name: 'current', from: last, to: ext ?? last + gate.window_days * DAY_MS };
-  const w = C.ruleWindow(C.windowRule(gate.window_rule), last, activity ?? {}, gate.window_days);
-  return w.unstarted ? { name: 'current', ...w } : { name: 'current', from: w.from, to: ext ?? w.to ?? Infinity };
+  const ext = extensionOf(rec, last);
+  if (!gate.window_rule) return { name: 'current', from: last, to: ext?.until ?? last + gate.window_days * DAY_MS };
+  const rule = C.windowRule(gate.window_rule);
+  const w = C.ruleWindow(rule, last, activity ?? {}, gate.window_days);
+  if (w.unstarted) return { name: 'current', ...w };
+  const to = w.to ?? Infinity;
+  const extTo = !ext ? null : ext.active_ms != null && rule.excludePauses ? (to === Infinity ? to : C.activeUntil(to, ext.active_ms, activity?.pauses ?? []) ?? Infinity) : ext.until;
+  return { name: 'current', from: w.from, to: extTo ?? to };
+}
+// The extension a window `w` that is too few to judge gets: window_days more, as active time under a rule
+// that leaves out usage pauses. -> { until, active_ms? }, `until` Infinity while a pause it reaches is open.
+function extensionFor(gate, w, activity = null) {
+  const ms = gate.window_days * DAY_MS;
+  if (!gate.window_rule || !C.windowRule(gate.window_rule).excludePauses) return { until: w.to + ms };
+  return { until: C.activeUntil(w.to, ms, activity?.pauses ?? []) ?? Infinity, active_ms: ms };
 }
 export const baselineOf = (gate) => rangeWindow('baseline', `${gate.baseline.from}..${gate.baseline.to}`);
 
@@ -126,7 +140,7 @@ export function judge(gate, records, w, cycle) {
   const cut = rules.cut ?? G.FALSE_STALL_CUT;
   const rate = (s) => (rules.perSpells ? s.per100 : s.perDay);
   const metrics = {
-    repair_lock_wait_p90_s: { value: cls.repair.p90, waits: cls.repair.n, threshold: cycle.s, rule: 'under one pass cycle' },
+    repair_lock_wait_p90_s: { value: g.repair.p90, waits: g.repair.n, threshold: cycle.s, rule: `under one pass cycle${rules.boundedOnly ? ', bounded-order lines only' : ''}` },
     standing_lock_wait_p90_s: G.standingMetric(cls.standing, was.standing),
     [rules.perSpells ? 'false_stalls_per_100_spells' : 'false_stalls_per_day']: { value: rate(current.stalls), open: current.stalls.open,
       threshold: rate(baseline.stalls) == null ? null : rate(baseline.stalls) * (1 - cut), baseline: rate(baseline.stalls), rule: `down at least ${Math.round(cut * 100)}% on the baseline` },
@@ -162,7 +176,7 @@ export function decide({ gate, times, rec = {}, now = Date.now(), read, activity
   if (j.verdict === G.UNMEASURABLE) return { kind: 'unmeasurable', why: j.checks.filter((c) => c.verdict === G.UNMEASURABLE).map((c) => c.text).join('; '), ...m };
   if (j.verdict === 'too few to judge' && !extensionOf(rec, m.last)) {
     const why = j.checks.filter((c) => c.verdict === 'too few').map((c) => c.text).join('; ');
-    return { kind: 'extend', until: w.to + gate.window_days * DAY_MS, why, ...m };
+    return { kind: 'extend', ...extensionFor(gate, w, activity), why, ...m };
   }
   const verdict = j.verdict === 'pass' ? 'pass' : 'fail';
   return { kind: 'verdict', ...j, ...m, verdict, window: { from: w.from, to: w.to }, cycle,
@@ -300,8 +314,8 @@ function stepLocked({ gate, state, mode, times, read, jira = deskJira, now = Dat
     rec.closed = d.closed;
     say(`gate ${gate.id}: its window ended ${when(d.closed)}; decided next tick, once this tick's passes have recorded its last merges and parks; waiting on nobody`);
   } else if (d.kind === 'extend') {
-    rec.extended = { at: when(now), from: d.last, until: d.until, why: d.why };
-    say(`gate ${gate.id}: too few to judge (${d.why}); the window is extended once by ${gate.window_days} days, decided after ${when(d.until)}; waiting on nobody`);
+    rec.extended = { at: when(now), from: d.last, until: d.until === Infinity ? null : d.until, ...(d.active_ms != null ? { active_ms: d.active_ms } : {}), why: d.why };
+    say(`gate ${gate.id}: too few to judge (${d.why}); the window is extended once by ${gate.window_days} ${d.active_ms != null ? 'active ' : ''}days, decided after ${d.until === Infinity ? 'a usage pause ends' : when(d.until)}; waiting on nobody`);
   } else if (d.kind === 'verdict') {
     Object.assign(rec, { gate: gate.id, verdict: d.verdict, mode, decided_at: when(now), window: d.window, baseline: d.baseline, cycle: d.cycle,
       checks: d.checks, metrics: d.metrics, last_merge: { key: d.lastKey, at: when(d.last) }, ...(d.why ? { why: d.why } : {}) });
@@ -331,8 +345,13 @@ export const repoGates = (gates, repo) => gates.filter((g) => !g.repo || g.repo 
 export const readRecords = (gate = null, w = null, slug = E.repoSlug()) => ({
   records: gate?.metrics === PHASE1 ? P1.gather(P1.repoRecords(slug)) : gate?.metrics === PHASE2 ? P2.gather(P2.repoRecords(slug, gate.repo ?? E.ghRepo()), { since: w?.from, until: w?.to }) : G.gather(),
   cycle: G.cycleOf(slug) });
-// The repo activity a gate's window_rule reads, or null for a gate with none.
-export const activityFor = (gate) => (gate.window_rule ? G.repoActivity(gate.repo ? String(gate.repo).replace('/', '__') : E.repoSlug()) : null);
+// Desk's installs (ms, oldest first) as release-watch.mjs records them, leaving out one made while a
+// release was pinned, which need not be main's head.
+function installTimes(dir = maintDir()) {
+  return readReleases(dir).filter((r) => !r.pinned).map((r) => Date.parse(r.at)).filter(Number.isFinite).sort((a, b) => a - b);
+}
+// The repo activity a gate's window_rule reads, with desk's installs, or null for a gate with none.
+export const activityFor = (gate) => (gate.window_rule ? { ...G.repoActivity(gate.repo ? E.slugOf(String(gate.repo)) : E.repoSlug()), installs: installTimes() } : null);
 export function configMode() { try { return gateMode(E.configValue('gate-advance')); } catch { return DEFAULT_MODE; } }
 
 // A gate is the repo's, not a batch's: its record, lock and undo live in the repo's state folder, so a
