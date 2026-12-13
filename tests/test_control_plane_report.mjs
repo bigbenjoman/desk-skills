@@ -221,12 +221,12 @@ t('DS-1657 a session with no prompt is listed by what started it', beside.other.
 // ---- triage's runs, none overwritten, and its repeats
 const runsAt = join(T, 'runs', 'state');
 const triaged = (id, ts) => said(`Triage ticket DS-1 in x.\nWrite ONLY this JSON to ${runsAt}/triage/DS-1.json — no prose`, ts, { id });
-const run = (at, sessions, over = {}) => ({ at, ticket: 'DS-1', calls: sessions.length, sessions, fingerprint: 'h1', fingerprint_version: 1, verdict: { lane: 'A', size: 'S' }, ...over });
+const run = (at, sessions, over = {}) => ({ at, ticket: 'DS-1', calls: sessions.length, sessions, fingerprint: 'h1', fingerprint_version: 1, verdict: { lane: 'A', sized: 'S' }, ...over });
 const runs = of(scene('runs', {
   'a/projects/p/tri-a.jsonl': triaged('ta', '2026-11-03T10:00:00.000Z'),
   'a/projects/p/tri-b.jsonl': triaged('tb', '2026-11-03T14:00:00.000Z'),
   'a/projects/p/tri-c.jsonl': triaged('tc', '2026-11-03T16:00:00.000Z'),
-  'state/triage/runs.jsonl': [run('2026-11-03T10:00:00.000Z', ['tri-a']), run('2026-11-03T14:00:00.000Z', ['tri-b']), run('2026-11-03T16:00:00.000Z', ['tri-c'], { fingerprint: 'h2', verdict: { lane: 'B', size: 'S' } })],
+  'state/triage/runs.jsonl': [run('2026-11-03T10:00:00.000Z', ['tri-a']), run('2026-11-03T14:00:00.000Z', ['tri-b']), run('2026-11-03T16:00:00.000Z', ['tri-c'], { fingerprint: 'h2', verdict: { lane: 'B', sized: 'S' } })],
   // The latest run's log alone, as triage.sh leaves it: already counted from its row.
   'state/triage/DS-1.log': [{ type: 'system', subtype: 'init', session_id: 'tri-c' }, { type: 'assistant', timestamp: '2026-11-03T16:00:00.000Z' }],
   'state/triage/DS-1.calls': '1',

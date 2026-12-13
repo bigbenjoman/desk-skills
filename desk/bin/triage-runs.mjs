@@ -8,7 +8,7 @@
 //
 // A row: { at, ticket, calls, sessions, fingerprint, fingerprint_version, verdict }. `sessions` are the
 // sessions the run's log started, `fingerprint` its record's inputs_hash (triage-inputs.mjs), null where the
-// ticket could not be read, and `verdict` the lane and size of the record it finished, null for a run that
+// ticket could not be read, and `verdict` the lane and triage's own size estimate (`sized`) of the record it finished, null for a run that
 // did not finish one.
 import { readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
@@ -38,7 +38,8 @@ const read = (p) => { try { return readFileSync(p, 'utf8'); } catch { return '';
 export function runRow({ ticket, started, calls, log, rc, hash = '', out = null }) {
   let verdict = null;
   if (Number(rc) === 0 && out) {
-    try { const d = JSON.parse(read(out)); if (d?.lane) verdict = { lane: d.lane, size: d.size ?? null }; } catch { /* no record */ }
+    // `sized` is triage's own estimate (triage.sh); `size` is the tracker's Size (ticket-facts.mjs), an input.
+    try { const d = JSON.parse(read(out)); if (d?.lane) verdict = { lane: d.lane, sized: d.sized ?? null }; } catch { /* no record */ }
   }
   return { at: started, ticket, calls: Number(calls) || 0, sessions: sessionsIn(read(log)), fingerprint: hash || null, fingerprint_version: TRIAGE_RUNS_VERSION, verdict };
 }

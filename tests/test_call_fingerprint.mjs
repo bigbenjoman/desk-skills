@@ -122,10 +122,15 @@ t('DS-1657 a call with both rows is one call, its verdict from its session row',
 const tri = join(root, 'triage');
 mkdirSync(tri, { recursive: true });
 writeFileSync(join(tri, 'DS-1.log'), ['{"type":"system","subtype":"init","session_id":"s1"}', 'not json', '{"type":"system","subtype":"init","session_id":"s2"}', '{"type":"system","subtype":"init","session_id":"s1"}'].join('\n'));
-writeFileSync(join(tri, 'DS-1.json'), JSON.stringify({ ticket: 'DS-1', lane: 'B', size: 'M' }));
+writeFileSync(join(tri, 'DS-1.json'), JSON.stringify({ ticket: 'DS-1', lane: 'B', size: null, sized: 'M' }));
 const runOf = (rc, hash = 'h1') => runRow({ ticket: 'DS-1', started: '2026-11-03T10:00:00.000Z', calls: '2', log: join(tri, 'DS-1.log'), rc, hash, out: join(tri, 'DS-1.json') });
-t('DS-1657 a triage run\'s row holds its sessions, calls, inputs and the lane and size it finished', runOf('0'),
-  { at: '2026-11-03T10:00:00.000Z', ticket: 'DS-1', calls: 2, sessions: ['s1', 's2'], fingerprint: 'h1', fingerprint_version: TRIAGE_RUNS_VERSION, verdict: { lane: 'B', size: 'M' } });
+t('DS-1657 a triage run\'s row holds its sessions, calls, inputs and the lane and size it estimated (sized, not the tracker\'s size)', runOf('0'),
+  { at: '2026-11-03T10:00:00.000Z', ticket: 'DS-1', calls: 2, sessions: ['s1', 's2'], fingerprint: 'h1', fingerprint_version: TRIAGE_RUNS_VERSION, verdict: { lane: 'B', sized: 'M' } });
+writeFileSync(join(tri, 'DS-1-s.json'), JSON.stringify({ ticket: 'DS-1', lane: 'B', size: 'M', sized: 'S' }));
+const sizedOf = (out) => runRow({ ticket: 'DS-1', started: '2026-11-03T10:00:00.000Z', calls: '1', log: join(tri, 'DS-1.log'), rc: '0', hash: 'h1', out }).verdict;
+t('DS-1657 two same-lane runs triage sized differently are different verdicts, whatever the tracker\'s Size',
+  repeatVerdicts([{ caller: 'triage', at: 1, fingerprint: 'f', version: 1, verdict: sizedOf(join(tri, 'DS-1.json')) }, { caller: 'triage', at: 2, fingerprint: 'f', version: 1, verdict: sizedOf(join(tri, 'DS-1-s.json')) }], { from: 0, to: 10 }),
+  [{ caller: 'triage', calls: 2, first: 1, repeats: 1, same: 0, changed: 1, unjudged: 0, unknown: 0 }]);
 t('DS-1657 a run that failed has no verdict, and one on an unread ticket no fingerprint', [runOf('1').verdict, runOf('0', '').fingerprint], [null, null]);
 const runsState = join(root, 'runs-state');
 appendRows(runsPath(runsState), [runOf('0'), { ...runOf('0'), ticket: 'DS-2' }, { ...runOf('0'), at: '2026-11-03T11:00:00.000Z' }]);

@@ -296,7 +296,7 @@ export function reportText(rep) {
       ...table(['caller', '', 'calls', 'first', 'repeats', 'same verdict', 'changed', 'no verdict', 'unknown'],
         rep.repeats.map((r) => [r.caller, '', r.calls, r.first, r.repeats, r.same, r.changed, r.unjudged, r.unknown])),
       ...(rep.repeats.some((r) => r.unknown) ? ['  (unknown: recorded with no fingerprint, so it may be a first call or a repeat)'] : []),
-      ...(rep.repeats.some((r) => r.caller === 'triage') ? ['  (triage: a call is a run of the ticket, of one or two passes, its fingerprint the ticket\'s inputs and its verdict the lane and size)'] : [])] : []),
+      ...(rep.repeats.some((r) => r.caller === 'triage') ? ['  (triage: a call is a run of the ticket, of one or two passes, its fingerprint the ticket\'s inputs and its verdict the lane and the size triage estimated)']: [])] : []),
     ...(rep.other.length ? ['Other sessions, by the first line of the prompt', ...rep.other.map((s) => `  ${at(s.at)}  ${dollars({ usd: s.usd, unpriced: s.unpriced ?? 0 })}  ${s.prompt}  (${s.cwd || 'no folder'})`)] : []),
     ...(rows.some((r) => r.unpriced || r.uncosted) ? ['  ($ with a + leaves out a request on a model with no price, or a Codex call with no reading of its cost)'] : []),
     ...(rep.workers ? [`  (${rep.workers} Codex call(s) left out as a worker's: their record says so, or has no word on it and they ran in a worktrees folder)`] : []),
