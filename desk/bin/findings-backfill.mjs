@@ -201,16 +201,17 @@ export function backfill(batches, postedOn = () => [], now = new Date().toISOStr
   return sum;
 }
 
-// Queue ticket `t`'s own PRs, each once as { pr, url }: those kept from earlier merges (mergedPrs), its
-// recorded merge's and its current one. A number with no url is left out where one with a url has it, but a
-// kept one is `repo`'s, so only a url in `repo` stands for it. The PR of another ticket that did this one's
-// work (done_by) is left out too.
+// Queue ticket `t`'s own PRs, each once as { pr, url }: those kept from earlier merges (mergedPrs), the one
+// it shipped on (shipped_pr), its recorded merge's and its current one. A number with no url is left out
+// where one with a url has it, but a kept or shipped one is `repo`'s, so only a url in `repo` stands for it:
+// its PR status may still name another repo's PR of that number. The PR of another ticket that did this
+// one's work (done_by) is left out too.
 function ticketPrs(t, repo) {
   const here = repoOfPr(`https://github.com/${repo}/pull/`);
-  const now = [t.merge?.pr, t.result?.pr, t.pr_status?.pr].filter((n) => n != null && Number(n) !== Number(t.done_by?.pr ?? NaN));
-  const kept = mergedPrs(t);
-  const all = [...kept, ...now.map((n) => recordedPr(t, n))];
-  const named = (x, i) => all.some((y) => y.url && y.pr === x.pr && (i >= kept.length || repoOfPr(y.url) === here));
+  const own = (n) => n != null && Number(n) !== Number(t.done_by?.pr ?? NaN);
+  const local = [...mergedPrs(t), ...[t.shipped_pr].filter(own).map((n) => ({ pr: Number(n), url: null }))];
+  const all = [...local, ...[t.merge?.pr, t.result?.pr, t.pr_status?.pr].filter(own).map((n) => recordedPr(t, n))];
+  const named = (x, i) => all.some((y) => y.url && y.pr === x.pr && (i >= local.length || repoOfPr(y.url) === here));
   return all.filter((x, i) => (x.url || !named(x, i)) && all.findIndex((y) => y.pr === x.pr && y.url === x.url) === i);
 }
 

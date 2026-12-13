@@ -115,6 +115,13 @@ const sameNumber = (url) => ({ merged_pr: [1], merge: { pr: 1 }, result: { pr: 1
 t('AC4 another repo\'s PR of the same number does not hide the ticket\'s own kept one', reworked('same-number', sameNumber(other1), firstPr), [['1', other1], [['4', 1], ['7', 0]], 0])
 t('and this repo\'s PR kept both bare and with its url is read once', reworked('same-pr', sameNumber(own1), firstPr)[0], [own1])
 t('a merge\'s bare number is the PR whose url has it, not a second one', reworked('merge-elsewhere', { ...sameNumber(other1), merged_pr: undefined }, firstPr)[0], [other1])
+// It kept o/other's PR 1, then shipped on this repo's PR 1: with no PR status, then with one still naming o/other's.
+const shipped = { merged_pr: [{ pr: 1, url: other1 }], merge: { pr: 1 }, result: { pr: 1 }, shipped_pr: 1 }
+const bothRepos = [[other1, '1'], [['7', 0], ['4', 1]], 0]
+t('AC4 a kept PR of another repo does not hide the one of the same number it shipped on here', reworked('shipped-here', shipped, firstPr), bothRepos)
+t('nor does a PR status still naming the other repo\'s', reworked('shipped-stale', { ...shipped, pr_status: { pr: 1, url: other1, state: 'MERGED' } }, firstPr), bothRepos)
+t('and the PR it shipped on is read once where its status gives its url', reworked('shipped-read', { ...shipped, pr_status: { pr: 1, url: own1, state: 'MERGED' } }, firstPr)[0], [other1, own1])
+t('AC5 with the PR it shipped on unread, none of its rounds is written', reworked('shipped-cut', shipped, { status: 1, stdout: '' }), [[other1, '1'], [], 1])
 t('the PR of another ticket that did its work is not read', reworked('done-by', { ...rework, merged_pr: undefined, done_by: { pr: 1 } }, firstPr), [[second9], [['7', 0]], 0])
 
 // A flag that keeps no counts, for a PR review beside a clean self-review at its head and round.
