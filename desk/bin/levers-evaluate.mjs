@@ -9,7 +9,7 @@
 // read from a seeded bootstrap of the per-ticket rows, so the same inputs give the same decision.
 //
 // The rule (lever-registry.mjs DECISION_RULE): an adopt needs the mechanism better by its registered
-// minimum with 90% probability, the cost ratio's 90% upper bound under 1.05, the time per ticket
+// minimum with 90% probability, the cost ratio's 90% upper bound under 1.00, the time per ticket
 // ratio's (each arm's median hours from first start to merge) 90% upper bound under 1.05 and every repo guardrail
 // within its margin, on at least the layer's minimum tickets per arm in the repo. An outcome that was due and
 // not recorded (a review round's findings, a shadow sample's, the post-merge watch's) never drops its ticket:
