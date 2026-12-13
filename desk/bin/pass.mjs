@@ -2584,7 +2584,7 @@ const handoffPctEnv = (t) => (t.handoff_pct != null ? { DESK_HANDOFF_PCT: String
 function handoffPr(t) {
   const own = ownPr(t);
   if (own != null) return own;
-  try { return ownOpenNaming(openPrList().prs, t.key, t.branch); } catch { return null; }
+  try { return prListsNow().openConfirmed((l) => ownOpenNaming(l.prs, t.key, t.branch)); } catch { return null; }
 }
 
 // PR #prNo's body, null where it could not be read, and `why`, the read's last line of output.
@@ -2832,8 +2832,8 @@ const ADVANCE_HANDLERS = {
   // decideAdvance keeps only those naming it first of its family (namedFirst).
   'open-pr-naming': (a) => {
     try {
-      return openPrList().prs.filter((p) => prNames(a.key)(p) && !p?.isCrossRepository && Number.isFinite(Number(p?.number)))
-        .map((p) => ({ number: p.number, title: p.title, headRefName: p.headRefName }));
+      return prListsNow().openConfirmed((l) => l.prs.filter((p) => prNames(a.key)(p) && !p?.isCrossRepository && Number.isFinite(Number(p?.number)))
+        .map((p) => ({ number: p.number, title: p.title, headRefName: p.headRefName })));
     } catch { return []; }
   },
   note: (a) => { notes.push(a.line); },
@@ -3388,7 +3388,9 @@ const statusPr = (t, here) => {
 // Function declarations with their lists made on first use, as a phase may call them before the module's
 // later constants are declared. Each throws where GitHub cannot be read, and a later call throws again.
 // Both are kept on disk for every batch's pass for pass/pr-lists.mjs LIST_MS (prLists), and dropped by
-// the pass's own gh pr create, close, reopen or merge (beforeRun).
+// the pass's own gh pr create, close, reopen or merge (beforeRun). A reader that acts on finding no PR
+// (shippedElsewhere, handoffPr, the advance step's open-pr-naming, the Done step's open-prs) takes
+// prListsNow()'s openConfirmed or mergedConfirmed, which reads the list live where the kept copy finds none.
 // mergedPrList: the newest MERGED_WINDOW merged PRs (gh lists them newest-created first, so a PR opened
 // before them is not seen): [{ number, title, headRefName, mergedAt, url, createdAt }]. shippedElsewhere,
 // the duplicate check and a cloud ticket's PR read it.
@@ -3409,10 +3411,11 @@ function shippedElsewhere(t) {
     mine = new Set(recorded.filter((x) => !foreign(x, here)).map((x) => x.pr));
   };
   judge(hereRepo());
-  try {
+  // The pass's one merged-PR list (mergedPrList), matched here, judged afresh for each list it is given: read
+  // live where the kept copy finds no hit (pass/pr-lists.mjs confirmed).
+  const hitIn = (list) => {
+    judge(hereRepo());
     const since = Math.max(...[Date.parse(t.added_at), mine.size ? Date.parse(t.merged_at) : NaN].filter((n) => !Number.isNaN(n)), -Infinity);
-    // The pass's one merged-PR list (mergedPrList), matched here.
-    const list = mergedPrList();
     const seen = list.find((p) => p?.url)?.url;
     if (seen) judge(repoOfPr(seen));
     const at = Date.parse(t.merged_at);
@@ -3436,7 +3439,11 @@ function shippedElsewhere(t) {
       .sort((a, b) => Date.parse(b.mergedAt) - Date.parse(a.mergedAt))[0];
     // A PR status naming another repo's PR of the hit's number is not this PR's: it is dropped, or the
     // done write would mark it merged and the PR status step would never read this repo's PR.
-    if (hit) return { pr: Number(hit.number), branch: hit.headRefName, mergedAt: hit.mergedAt ?? null, dropStatus: foreignPr(t, hit.number, here) };
+    return hit ? { pr: Number(hit.number), branch: hit.headRefName, mergedAt: hit.mergedAt ?? null, dropStatus: foreignPr(t, hit.number, here) } : null;
+  };
+  try {
+    const hit = prListsNow().mergedConfirmed(hitIn);
+    if (hit) return hit;
   } catch { /* unread: spawn as before */ }
   // A PR status unconfirmed because the read failed still means a PR of its own: never "done with no PR".
   if (recorded.length || status != null || t.draft_pr != null) return null;
@@ -8848,11 +8855,12 @@ const DONE_HANDLERS = {
   },
   // Every PR open on the key, by anyone, on any base, but the merged one, as the merge driver lists them:
   // its branch or title names the key.
-  // The pass's one open-PR list (openPrList), shared with the ticketless step, matched to the key here.
+  // The pass's one open-PR list (openPrList), shared with the ticketless step, matched to the key here, and
+  // read live where the kept copy finds none: the step moves the ticket to Done on finding none.
   'open-prs': (a) => {
     try {
-      const list = openPrList().prs.filter(prNames(a.key));
-      return { ok: true, prs: list.filter((p) => Number(p.number) !== Number(a.pr)).map((p) => p.number) };
+      const prs = prListsNow().openConfirmed((l) => l.prs.filter((p) => prNames(a.key)(p) && Number(p.number) !== Number(a.pr)).map((p) => p.number));
+      return { ok: true, prs };
     } catch (e) { return { ok: false, prs: [], out: lastLine(String(e?.stderr || e?.message || e)) }; }
   },
 };

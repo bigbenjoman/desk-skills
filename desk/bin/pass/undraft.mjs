@@ -33,7 +33,8 @@
 //   update-branch {key, t, pr, branch} -> { ok, out } (gh pr update-branch, under the preview-build
 //                                      slot), or { wait } naming why it waits for a later pass
 //   ready {key, pr, head}              -> { ok, out } (gh pr ready), or { ok: false, moved: true, out } where a head
-//                                         read from the supervisor tick has moved since (pass/pr-read.mjs headMoved)
+//                                         read from the supervisor tick has moved since, or could not be confirmed
+//                                         (pass/pr-read.mjs headMoved)
 //   comment {key, pr, body}            -> { ok, out } (gh pr comment)
 //   body-note {key, pr, queued}        -> { ok, out, already } the PR body gets the note naming the files
 //                                      queued (../undraft.mjs withQueuedNote); already: it had it
@@ -351,7 +352,8 @@ export function* decideUndraft(snap) {
     }
     else {
       // `head` is what the read gave: one taken from the supervisor tick's read is confirmed before the
-      // undraft (pass/pr-read.mjs headMoved), and a head moved since, or a PR out of draft already, waits.
+      // undraft (pass/pr-read.mjs headMoved), and a head moved since or unconfirmed, or a PR out of draft
+      // already, waits.
       const r = yield { type: 'ready', key: t.key, pr: n, head };
       if (r.moved) {
         yield out(`undraft: PR #${n} (${t.key}) stays draft for now: ${r.out}; the next pass reads it again`);

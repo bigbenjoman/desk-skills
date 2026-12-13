@@ -41,7 +41,7 @@ const ZERO_TIME = '0001-01-01T00:00:00Z';
 // The fields of each PR, under the mirror's named-PR query (mirror.mjs prsQuery) and with its review
 // node. Not the mirror's own fields: a status context's description is left out, as gh pr view has none,
 // and the PR's author carries its type.
-// The body and conversation comments are for the undraft step's read of a draft (pass.mjs TICK_VIEW_FIELDS).
+// The body and conversation comments are for the undraft step's read of a draft (pass/pr-read.mjs UNDRAFT_FIELDS).
 const FIELDS = `state url updatedAt createdAt mergedAt isDraft reviewDecision mergeable mergeStateStatus headRefOid headRefName baseRefName baseRefOid
   body author { __typename login } mergeCommit { oid }
   reviews(last: ${REVIEWS_LAST}) { totalCount nodes { ${REVIEW_NODE} } }

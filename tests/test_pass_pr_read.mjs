@@ -69,7 +69,10 @@ t('a ticket with no log has an unknown finish, 0', finishedAt(join(T, 'state'), 
   t('out of draft already: no undraft', headMoved({ pr: 9, head: 'h9' }, live({ headRefOid: 'h9', isDraft: false }), 'o/r').moved, true);
   calls.length = 0;
   t('a PR read live, or a ready with no head (the epic PR), is not read again', [headMoved({ pr: 8, head: 'x' }, live({}), 'o/r'), headMoved({ pr: 9 }, live({}), 'o/r'), calls.length], [null, null, 0]);
-  t('a fresh read that fails goes on', headMoved({ pr: 9, head: 'h9' }, () => ({ ok: false, out: 'HTTP 502' }), 'o/r'), null);
+  t('a fresh read that fails waits: the undraft is not decided on the tick\'s head alone', headMoved({ pr: 9, head: 'h9' }, () => ({ ok: false, out: 'HTTP 502' }), 'o/r'),
+    { ok: false, moved: true, out: 'its head could not be confirmed since the supervisor tick\'s read (HTTP 502)' });
+  t('so does one that does not parse, or gives no head or draft state', [() => ({ ok: true, out: 'nope' }), live({ isDraft: true }), live({ headRefOid: 'h9' })].map((f) => headMoved({ pr: 9, head: 'h9' }, f, 'o/r')?.moved),
+    [true, true, true]);
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

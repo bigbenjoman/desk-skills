@@ -53,14 +53,14 @@ export function tickView(tick, n, fields) {
 }
 // Before `gh pr ready` on a draft the undraft step read from the tick (`a`: { pr, head }), one fresh read
 // of its head: `view(args)` is shOut. -> null to go on, or a refusal { ok: false, moved: true, out } where
-// the head has moved or the PR is no longer a draft. A read that fails goes on, as gh pr ready did.
+// the head has moved, the PR is no longer a draft, or the read could not confirm either: it waits a pass.
 export function headMoved(a, view, repo) {
   if (!a?.head || !TICK_SERVED.has(Number(a.pr))) return null;
   const r = view(['pr', 'view', String(a.pr), '--repo', repo, '--json', 'headRefOid,isDraft']);
   let v = null;
-  try { v = r?.ok ? JSON.parse(r.out) : null; } catch { /* unread: go on */ }
-  if (!v) return null;
-  if (v.headRefOid && v.headRefOid !== a.head) return { ok: false, moved: true, out: `its head moved to ${String(v.headRefOid).slice(0, 12)} since the supervisor tick's read` };
+  try { v = r?.ok ? JSON.parse(r.out) : null; } catch { /* unread: it waits */ }
+  if (!v?.headRefOid || typeof v.isDraft !== 'boolean') return { ok: false, moved: true, out: `its head could not be confirmed since the supervisor tick's read${r?.ok ? '' : ` (${String(r?.out ?? '').trim().split('\n').pop() || 'no answer'})`}` };
+  if (v.headRefOid !== a.head) return { ok: false, moved: true, out: `its head moved to ${String(v.headRefOid).slice(0, 12)} since the supervisor tick's read` };
   if (v.isDraft === false) return { ok: false, moved: true, out: 'it is out of draft already' };
   return null;
 }

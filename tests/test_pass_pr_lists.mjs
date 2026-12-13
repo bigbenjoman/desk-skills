@@ -17,21 +17,27 @@ for (const k of Object.keys(process.env)) if (k.startsWith('DESK_')) delete proc
 process.env.HOME = join(T, 'home');
 process.env.DESK_HOME = join(T, 'home', '.claude', 'desk');
 process.env.DESK_CONFIG_ROOT = join(T, 'config');
-const { prLists, listsPath, LIST_MS, REVIEWS_UNREAD_MS, OPEN_FIELDS } = await import('../desk/bin/pass/pr-lists.mjs');
+const { prLists, listsPath, LIST_MS, REVIEWS_UNREAD_MS } = await import('../desk/bin/pass/pr-lists.mjs');
 
 const REPO = 'acme/widgets';
 const path = listsPath(join(T, 'cache'), REPO);
-// A fake gh: each call logged as its --state and --json, answering `open` and `merged`; `refuse` fails
-// any read asking for reviewRequests, as a token that cannot read a team reviewer does (DS-1235).
-const fake = ({ refuse = false, fail = false } = {}) => {
+// A fake gh: each call logged as its --state and --json, answering `open` and `merged` with `prs`; `refuse`
+// fails any read asking for reviewRequests, as a token that cannot read a team reviewer does (DS-1235), and
+// `blip` fails the first such read with a server error.
+const fake = ({ refuse = false, blip = false, fail = false, prs = { open: [{ number: 1 }], merged: [{ number: 2 }] } } = {}) => {
   const calls = [];
+  const sent = [];
   const run = (what, args) => {
     const json = args[args.indexOf('--json') + 1];
-    calls.push(`${args[args.indexOf('--state') + 1]} ${json.includes('reviewRequests') ? '+requests' : ''}`.trim());
-    if (fail || (refuse && json.includes('reviewRequests'))) throw new Error(`${what}: HTTP 502`);
-    return JSON.stringify(args.includes('open') ? [{ number: 1, ...(json.includes('reviewRequests') ? { reviewRequests: null } : {}) }] : [{ number: 2 }]);
+    const state = args[args.indexOf('--state') + 1];
+    calls.push(`${state} ${json.includes('reviewRequests') ? '+requests' : ''}`.trim());
+    sent.push(json);
+    if (fail) throw new Error(`${what}: HTTP 502`);
+    if (refuse && json.includes('reviewRequests')) throw new Error(`${what}: GraphQL: Resource not accessible by integration (repository.pullRequests.nodes.0.reviewRequests)`);
+    if (blip && json.includes('reviewRequests') && calls.length === 1) throw new Error(`${what}: HTTP 502`);
+    return JSON.stringify(state === 'open' ? prs.open.map((p) => ({ ...p, ...(json.includes('reviewRequests') ? { reviewRequests: null } : {}) })) : prs.merged);
   };
-  return { calls, run };
+  return { calls, sent, run };
 };
 let clock = Date.parse('2026-12-13T10:00:00Z');
 const now = () => clock;
@@ -67,6 +73,41 @@ t('no cache directory or no repo keeps nothing', [listsPath(null, REPO), listsPa
 }
 {
   clock += REVIEWS_UNREAD_MS + 1;
+  const gh = fake({ blip: true });
+  const a = prLists({ repo: REPO, path, run: gh.run, now });
+  t('a server error on the read with the review requests leaves them out of that read alone', [a.open(), gh.calls], [{ prs: [{ number: 1 }], reviewsUnread: true }, ['open +requests', 'open']]);
+  clock += LIST_MS + 1;
+  prLists({ repo: REPO, path, run: gh.run, now }).open();
+  t('so the next read asks for them again', gh.calls.slice(2), ['open +requests']);
+}
+{
+  clock += LIST_MS + 1;
+  const gh = fake();
+  prLists({ repo: REPO, path, run: gh.run, now }).open();
+  t('the open list asks gh for the fields the pass reads from it', gh.sent[0].split(',').filter((f) => ['number', 'headRefName', 'headRefOid', 'baseRefName', 'isCrossRepository', 'title', 'author', 'body'].includes(f)).length, 8);
+}
+{
+  // A worker opens or merges its PR in its own process, which never drops the file: a reader acting on
+  // finding none reads the list live before it takes the kept copy's word.
+  clock += LIST_MS + 1;
+  const before = fake();
+  const p = prLists({ repo: REPO, path, run: before.run, now });
+  p.open();
+  p.merged();
+  const gh = fake({ prs: { open: [{ number: 1 }, { number: 3 }], merged: [{ number: 2 }, { number: 4 }] } });
+  const a = prLists({ repo: REPO, path, run: gh.run, now });
+  const three = (l) => l.prs.filter((x) => x.number === 3);
+  t('a kept copy that has what is asked for is taken, with no gh call', [a.openConfirmed((l) => l.prs.filter((x) => x.number === 1)).length, gh.calls], [1, []]);
+  t('one that finds none is read again live, and the live list has it', [a.openConfirmed(three), gh.calls], [[{ number: 3, reviewRequests: [] }], ['open +requests']]);
+  t('the live read is kept for the pass: a later miss, and the plain list, read nothing more', [a.openConfirmed((l) => l.prs.filter((x) => x.number === 9)), a.open().prs.length, gh.calls.length], [[], 2, 1]);
+  t('and written for the other passes', prLists({ repo: REPO, path, run: gh.run, now }).open().prs.length, 2);
+  t('the merged list the same way', [a.mergedConfirmed((l) => l.find((x) => x.number === 4) ?? null), gh.calls.slice(1)], [{ number: 4 }, ['merged']]);
+  const c = fake();
+  const fresh = prLists({ repo: REPO, path: null, run: c.run, now });
+  t('a list this pass read live is not read again on a miss', [fresh.mergedConfirmed(() => null), c.calls], [null, ['merged']]);
+}
+{
+  clock += REVIEWS_UNREAD_MS + 1;
   const gh = fake();
   const a = prLists({ repo: REPO, path, run: gh.run, now });
   a.open();
@@ -89,7 +130,6 @@ t('no cache directory or no repo keeps nothing', [listsPath(null, REPO), listsPa
   said = [];
   try { odd.open(); } catch (e) { said.push(e.message); }
   t('an open list that is not a list throws; a merged one reads as empty', [said, odd.merged()], [['gh pr list --state open: not a PR list'], []]);
-  t('the open list\'s fields are the pass\'s', OPEN_FIELDS, 'number,title,url,headRefName,headRefOid,baseRefName,body,createdAt,author,isCrossRepository');
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
