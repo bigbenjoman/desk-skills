@@ -722,6 +722,7 @@ import {
   keepsBaseRed,
   recordSpell,
   redChecks,
+  spellGreenAfter,
   spellsPath,
 } from './pass/base-gate.mjs';
 import {
@@ -10379,15 +10380,14 @@ let capDropFailed = false, spellFailed = false;
       capAsks: capAsksOf(),
       repairWait: BASE_RED && baseRedRepair?.needs ? `${BASE_RED.branch}: RED BASE REPAIR — ${baseRedRepair.off ?? baseRedRepair.line ?? `repair ticket ${baseRedRepair.key} is ${baseRedRepair.state}`}` : null,
       repairStart: REPAIR_WAIT, repairRows: Object.values(everyTicket(queue())).filter((x) => E.isBaseRedKey(x.key, DEFAULT_BRANCH)),
-      at: PASS_AT, dry: DRY,
+      at: PASS_AT, dry: DRY, greenRead: BASE_RED ? spellGreenAfter(E.repoStateOf(STATE), BASE_RED.branch, BASE_RED.since, PASS_AT) : null,
     }),
     decide: decideBaseRed,
     // A cap ask that could not be taken off, or a spell line that could not be written, keeps the batch's red record (keepsBaseRed), so the next pass, still holding it, tries again.
     handlers: { ...PHASE_HANDLERS, 'set-batch': (a) => { if (!keepsBaseRed(a.fields, { capDropFailed, spellFailed })) q('set-batch', ...a.fields); }, notice: (a) => { baseRedNotice = a.line; },
       spell: (a) => {
         if (capDropFailed) return;
-        const w = recordSpell(E.repoStateOf(STATE), a.line);
-        if (!w.ok) spellFailed = true;
+        const w = recordSpell(E.repoStateOf(STATE), a.line); if (!w.ok) spellFailed = true;
         report.recovered.push(w.ok ? `${a.words}; ${w.kept === 'already' ? 'already recorded by another batch' : 'recorded'} in ${spellsPath(E.repoStateOf(STATE))}` : `${a.words}; its line was not recorded (${w.why}), so the batch keeps its record and the next pass tries again`);
       },
       // The repair-cap ask a red base put on needs-you goes once the base reads green, and its mark with it, so a later red past the cap asks again.

@@ -3,7 +3,7 @@
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { decideBaseGate, decideBaseRed, sliceLabel, baseGateRed, baseChecksHold, redChecks, recordSpell, keepsBaseRed } from '../desk/bin/pass/base-gate.mjs';
+import { decideBaseGate, decideBaseRed, sliceLabel, baseGateRed, baseChecksHold, redChecks, recordSpell, spellGreenAfter, keepsBaseRed } from '../desk/bin/pass/base-gate.mjs';
 import { scratch } from './scratch.mjs';
 import { normaliseRollup, parseStateChecks } from '../desk/bin/gate.mjs';
 import { batchLine } from '../desk/bin/base-red.mjs';
@@ -345,6 +345,27 @@ t('sliceLabel says no slice as null', sliceLabel(undefined), null);
     .map((order, k) => cut(scratch(`base-red-spells-bothnext-${k}-`), order));
   t('DS-1659 AC3 two lines both ended by a next red at different starts keep two spells, in any order',
     j(bothNextRuns.map((ls) => [sorted(ls), ownRepairs(ls)])), j(bothNextRuns.map(() => [[[SINCE, NEXT, 'next red'], [NEXT, minsOn(400), null]], ['base-red-main-20261118113000']])));
+  // A green only a pass read: the driver keeps its `since` while main goes red again, so a later batch
+  // record starts its spell at the green the spells log holds (`spell_from`), not at the ended spell's start,
+  // and a batch that held the red across that green and missed it cannot fold the two into one line.
+  const passGreen = (orderB) => {
+    const GD = scratch('base-red-spells-passgreen-');
+    const write = (acts) => { const l = acts.find((a) => a.type === 'spell')?.line; if (l) recordSpell(GD, l); return l; };
+    const none = spellGreenAfter(GD, 'main', SINCE, minsOn(20));
+    write(decide({ recorded: rec, red: null, line: null, at: minsOn(10) }));
+    const greenRead = spellGreenAfter(GD, 'main', SINCE, minsOn(20));
+    const rec2 = recordOf(decide({ at: minsOn(20), greenRead }));
+    const bLine = decide({ recorded: rec, red: null, line: null, at: minsOn(30) });
+    if (orderB === 'first') write(bLine);
+    const second = write(decide({ recorded: rec2, red: null, line: null, at: minsOn(30) }));
+    if (orderB !== 'first') write(bLine);
+    return [none, greenRead, rec2?.since, rec2?.spell_from, second?.detected, shape(readFileSync(`${GD}/base-red-spells.jsonl`, 'utf8').trim().split('\n').map((l) => JSON.parse(l)))];
+  };
+  t('DS-1659 AC3 a green only a pass read starts the next record\'s spell there, and the two spells stay two lines whichever batch writes first',
+    j([passGreen('first'), passGreen('last')]),
+    j([0, 1].map(() => [null, minsOn(10), SINCE, minsOn(10), minsOn(10), [[SINCE, minsOn(10), null], [minsOn(10), minsOn(30), null]]])));
+  t('DS-1659 AC3 the green read is only the branch\'s, from the driver\'s since on, and no later than now',
+    j([spellGreenAfter(SD, 'release', minsOn(0), minsOn(1000)), spellGreenAfter(SD, 'main', minsOn(1), minsOn(1000)), spellGreenAfter(SD, 'main', SINCE, minsOn(100))]), j([minsOn(170), null, null]));
   t('DS-1659 AC3 an unwritable state folder is said, not thrown', j([recordSpell(`${SD}/base-red-spells.jsonl/x`, sp.line).ok]), j([false]));
   const rep = [`base_red=${j({ since: NEXT })}`];
   t('DS-1659 AC3 a spell line not written keeps the record, cleared or replaced, for the next pass to write it',

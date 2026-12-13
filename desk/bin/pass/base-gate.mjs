@@ -41,7 +41,7 @@ import { cutText } from '../cut-text.mjs';
 import { BASE_RED_MS, BASE_RED_REPAIR_MS, baseRedWait } from './deadlines.mjs';
 import { repairWaitLine } from '../queue-states.mjs';
 import { spellRepairs, stampRepairs, spellLine, spellWords } from '../base-red-spells.mjs';
-export { recordSpell, spellsPath } from '../base-red-spells.mjs';
+export { recordSpell, spellGreenAfter, spellsPath } from '../base-red-spells.mjs';
 import { evaluateGate, latestPerCheck } from '../gate.mjs';
 import { reviewGates } from '../fix-tries.mjs';
 import { waitOn } from './shared.mjs';
@@ -258,7 +258,10 @@ function* gate(s) {
 //              it (cap_asked), or key null where none is (pass.mjs capAsksOf)
 //   repairRows the batch's repair rows for this base, archived ones included: their spawn, PR and merge
 //              times are kept on the record as `repairs_seen` (base-red-spells.mjs stampRepairs)
-//   at, dry    the pass's time (ISO), and a dry run
+//   greenRead  the latest green the spells log holds for the branch since the driver's red `since`
+//              (base-red-spells.mjs spellGreenAfter), or null: a new record's spell starts there, as
+//              `spell_from`, since a pass read that green and the driver did not
+//   at, dry   the pass's time (ISO), and a dry run
 // Actions: set-batch {fields}, notice {line} (the line for the report's RED BASE), spell {line, words}
 // (once the base reads green, or a new spell has replaced the recorded one, the spell's phase times for base-red-spells.jsonl,
 // and their report line; listed before the set-batch that replaces or clears the record, which a failed write keeps), drop-cap-ask {key, id}
@@ -272,7 +275,7 @@ export function decideBaseRed(s) {
     if (!s.known || s.dry) return [];
     const drops = (s.capAsks ?? []).filter((a) => a.key || was).map((a) => ({ type: 'drop-cap-ask', key: a.key, id: a.id }));
     // The spell's phase times, with its repairs as this pass reads them, go to the spells log first.
-    const line = was ? spellLine({ ...was, repairs_seen: stampRepairs(was.repairs_seen, spellRepairs(s.repairRows, { since: was.since, key: was.repair?.split(' ')[0] }), s.at) }, s.at) : null;
+    const line = was ? spellLine({ ...was, repairs_seen: stampRepairs(was.repairs_seen, spellRepairs(s.repairRows, { since: was.spell_from ?? was.since, key: was.repair?.split(' ')[0] }), s.at) }, s.at) : null;
     return [...drops, ...(line ? [{ type: 'spell', line, words: spellWords(line) }] : []), ...(was ? [setBatch('base_red=null')] : [])];
   }
   const acts = [];
@@ -296,10 +299,12 @@ export function decideBaseRed(s) {
   const { repair_wait: _rw, ...prior } = was ?? {};
   const wait = s.repairStart ? { repair_wait: s.repairStart } : {};
   // Its repairs' spawn, PR and merge times (base-red-spells.mjs), kept for the spell's line once it ends.
-  const seen = stampRepairs(same ? prior.repairs_seen : null, spellRepairs(s.repairRows, { since: s.red.since, key: s.repair?.split(' ')[0] }), s.at);
+  // A red the driver has read since before a green only a pass read began at that green (`spell_from`).
+  const from = same ? prior.spell_from : s.greenRead ?? undefined;
+  const seen = stampRepairs(same ? prior.repairs_seen : null, spellRepairs(s.repairRows, { since: from ?? s.red.since, key: s.repair?.split(' ')[0] }), s.at);
   const phases = Object.keys(seen).length ? { repairs_seen: seen } : {};
   const kept = same ? { ...prior, ...live, ...mark, deadline, ...wait, ...phases }
-    : { branch: s.red.branch, check: live.check, checks: live.checks, since: s.red.since, deadline, merges: live.merges, ...mark, ...wait, ...phases };
+    : { branch: s.red.branch, check: live.check, checks: live.checks, since: s.red.since, ...(from ? { spell_from: from } : {}), deadline, merges: live.merges, ...mark, ...wait, ...phases };
   const { escalated: _e, ...unescalated } = kept;
   const rec = kept.escalated && Date.parse(s.at) < Date.parse(deadline) ? unescalated : kept;
   if (!same || moved) acts.push({ type: 'notice', line: s.line });
@@ -316,7 +321,7 @@ export function decideBaseRed(s) {
   // before the new spell began, and a point this pass stamps after that start (a PR first read now) is
   // the next spell's time, which spellLine leaves out of the line rather than dropping the line.
   const ended = !same && !s.dry && was?.since
-    ? spellLine({ ...was, repairs_seen: stampRepairs(was.repairs_seen, spellRepairs(s.repairRows, { since: was.since, key: was.repair?.split(' ')[0], until: s.red.since }), s.at) }, s.red.since) : null;
+    ? spellLine({ ...was, repairs_seen: stampRepairs(was.repairs_seen, spellRepairs(s.repairRows, { since: was.spell_from ?? was.since, key: was.repair?.split(' ')[0], until: s.red.since }), s.at) }, s.red.since) : null;
   if (ended) { const line = { ...ended, green_by: 'next red' }; acts.unshift({ type: 'spell', line, words: spellWords(line) }); }
   return acts;
 }

@@ -13,7 +13,11 @@
 // red writes to the one repo file, so a spell is one line there. A spell is known by its branch and its
 // `detected`, the driver's red `since`, which every batch copies from the one driver record and which
 // stays the same for the whole spell (it is the spell's repair key): never by its times overlapping
-// another line's. recordSpell keeps the fuller of two lines for one spell, reading and writing under the
+// another line's. The driver keeps its `since` until it reads a green itself, so where only a pass read
+// one (a pass reads the base too, and clears its batch's record, never the driver's), a red after it
+// would carry the ended spell's `since`: a batch starting its record then takes the latest green recorded
+// since then as the spell's start (spellGreenAfter, the record's `spell_from`), and `detected` is that
+// green, the same in every batch that reads the file. recordSpell keeps the fuller of two lines for one spell, reading and writing under the
 // file's lock so two passes that end the same spell together leave one line and drop none. A batch
 // whose pass missed a green, or a whole next spell, reads a later end than the spell had, so before the
 // two are compared each line is cut back to the earliest end any batch read for that spell, and to the
@@ -59,7 +63,9 @@ const earliest = (xs) => xs.filter((x) => Number.isFinite(ms(x))).sort((a, b) =>
 
 // The spell's one line, from the batch's record `rec` (its `since` and `repairs_seen`) once the base
 // reads green at `green`. -> the line, or null where the record names no start.
-export function spellLine(rec, green) {
+export function spellLine(rec0, green) {
+  // A record started after a green only a pass read starts there (`spell_from`), not at the driver's `since`.
+  const rec = Number.isFinite(ms(rec0?.spell_from)) ? { ...rec0, since: rec0.spell_from } : rec0;
   if (!Number.isFinite(ms(rec?.since)) || !Number.isFinite(ms(green))) return null;
   const repairs = Object.entries(rec.repairs_seen ?? {}).map(([key, r]) => ({ key, ...r }))
     .sort((a, b) => (ms(a.spawned ?? a.opened) || Infinity) - (ms(b.spawned ?? b.opened) || Infinity));
@@ -104,6 +110,19 @@ function clipTo(l, end, by) {
 function boundBy(l, others) {
   const next = earliest(others.filter((y) => y?.branch === l.branch && ms(y.detected) > ms(l.detected) && ms(y.detected) < ms(l.green)).map((y) => y.detected));
   return next ? clipTo(l, next, 'next red') : l;
+}
+
+// The latest green recorded in `state` on `branch` for a spell begun at or after the driver's red `since`,
+// no later than `at`, or null: the red the driver reads now began after it, so a batch's new record starts
+// there (decideBaseRed `spell_from`) rather than as a second line for a spell already ended. Unreadable is null.
+export function spellGreenAfter(state, branch, since, at) {
+  try {
+    const p = spellsPath(state);
+    if (!existsSync(p)) return null;
+    const greens = readFileSync(p, 'utf8').split('\n').filter(Boolean).map(parse)
+      .filter((l) => l?.branch === branch && ms(l.detected) >= ms(since) && ms(l.green) <= ms(at)).map((l) => l.green);
+    return greens.sort((a, b) => ms(b) - ms(a))[0] ?? null;
+  } catch { return null; }
 }
 
 // Writes the spell's line to `state` (the repo's state): added, or in place of another batch's line for
