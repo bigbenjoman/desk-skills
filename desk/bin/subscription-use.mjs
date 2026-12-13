@@ -8,7 +8,7 @@
 // cost-cache.mjs reads this in the background and keeps it in use.json; desk-q only reads that file.
 import { readFileSync, statSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
-import { addRequestTokens, isSubagentFile, sessionOfFile, transcriptCaller, transcripts, requestOf, requestUsd, worktreeDirs } from './cache-report.mjs';
+import { addRequestTokens, isSubagentFile, keepRequest, sessionOfFile, transcriptCaller, transcripts, requestOf, requestUsd, worktreeDirs } from './cache-report.mjs';
 import { projectsDirs } from './claude-logins.mjs';
 import { codexLogins, logText, rolloutLogs } from './codex-usage.mjs';
 import { configuredRepos, repoDirs, subscriptionsPath } from './desk-env.mjs';
@@ -52,10 +52,7 @@ export function claudeRequests(dirs, { from, to }, worktrees = []) {
       for (const d of all) {
         const r = requestOf(d);
         if (!r || !(r.at >= from && r.at < to)) continue;
-        const key = r.id ?? `${file}:${seen.size}`;
-        const had = seen.get(key);
-        if (had) had.r.output = Math.max(had.r.output, r.output);
-        else seen.set(key, { login: dir, cwd: d.cwd ?? fileCwd, r, session, caller });
+        keepRequest(seen, r, { login: dir, cwd: d.cwd ?? fileCwd, session, caller });
       }
     }
   }
@@ -82,7 +79,7 @@ export function sessionTokens(reqs, places) {
 // each event adds what the total grew by, priced by the session's model then, the long-context rate
 // where that turn's input was past the model's threshold, null on a model with no price.
 //   -> { id: the session's own id or null, cwd, turns: [{ at, model, usd }] }
-function codexTurns(text, { from, to }) {
+export function codexTurns(text, { from, to }) {
   let id = null, cwd = '', model = null, prev = null;
   const turns = [];
   const n = (v) => Number(v) || 0;

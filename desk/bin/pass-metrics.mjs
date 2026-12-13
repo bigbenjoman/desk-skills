@@ -33,7 +33,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realp
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { namedBatches } from './batches.mjs';
+import { archivedStates, namedBatches } from './batches.mjs';
 import { tailText } from './harvest.mjs';
 import { quantile } from './quantile.mjs';
 
@@ -187,13 +187,11 @@ const median = (xs) => quantile(xs, 0.5);
 export function repoStates(root = join(E.HOME, '.desk-autopilot')) {
   let slugs = [];
   try { slugs = readdirSync(root).sort(); } catch { /* no autopilot state yet */ }
-  const subdirs = (d) => { try { return readdirSync(d).sort().map((n) => join(d, n)); } catch { return []; } };
   return slugs
     .map((slug) => {
       const dir = join(root, slug);
       const named = namedBatches(dir).map((b) => join(dir, E.BATCHES_DIR, b));
-      const archived = subdirs(join(dir, E.BATCHES_DIR, '.done'));
-      const states = [dir, ...named, ...archived].filter((d) => existsSync(metricsPath(d)));
+      const states = [dir, ...named, ...archivedStates(dir)].filter((d) => existsSync(metricsPath(d)));
       return { slug, states };
     })
     .filter((r) => r.states.length);
