@@ -53,7 +53,7 @@ chmod +x "$T/bin/gh"
 # lib <mode> <seq> <waits, one per line> <bash run after sourcing>: a fresh lib, its out in $out. pause is
 # the fake clock: it records each slice in sleeps and moves now_s on by it.
 lib(){
-  printf '%s\n' "$1" > "$T/mode"; printf '%s\n' "$2" > "$T/seq"; printf '%s' "$3" > "$T/waits"; rm -f "$T/why"
+  printf '%s\n' "$1" > "$T/mode"; printf '%s\n' "$2" > "$T/seq"; printf '%s' "$3" > "$T/waits"; rm -f "$T/why" "$T/seen.last"
   : > "$T/gh.log"; : > "$T/mirror.log"; : > "$T/sleeps"; echo 1000000 > "$T/clock"
   out=$(PATH="$T/bin:$PATH" bash -c '
     log(){ echo "LOG $*"; }; stop_if_asked(){ :; }; SLEEP_PID=""
