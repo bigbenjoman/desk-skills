@@ -65,14 +65,23 @@ mirror('fresh', [[value(1)], [value(2, { draft: false })]]);
   t('AC7 a draft whose copy is over 2 minutes old is unread, with a refresh asked and no live read', [F.draft(1), !!S.readRequest(SLUG, 1, root), calls.length], [null, true, 0]);
   t('AC7 a parked ticket\'s condition read throws, so it is unread rather than false', [/unread this pass/.test(throws(() => F.parked(live).pr(1))), F.state(1), F.openOf('b1', 'number'), calls.length], [true, null, null, 0]);
 }
+// Each in its own mirror: a first read asks for a newer copy, which by itself leaves the next unread.
+function shut(name, ago, o = {}) {
+  const root = mirror(name, []);
+  S.writeClosed(SLUG, { prs: { 3: { value: value(3, { state: 'CLOSED', ...o }), fetched_at: iso(Date.now() - ago), source: 'request', fingerprint: 'f' } } }, root);
+  return facts();
+}
 {
-  const root = mirror('shut', []);
-  const shut = (ago) => S.writeClosed(SLUG, { prs: { 3: { value: value(3, { state: 'CLOSED' }), fetched_at: iso(Date.now() - ago), source: 'request', fingerprint: 'f' } } }, root);
-  shut(180000);
-  const { F, calls } = facts();
+  const { F, calls } = shut('shut', 180000);
   t('AC2 a closed unmerged PR the mirror fetched a pass ago is read as closed, not left unread for ever', [F.state(3), calls.length], ['CLOSED', 0]);
-  shut(11 * 60 * 1000);
+}
+{
+  const { F, calls } = shut('shut-long-ago', 11 * 60 * 1000);
   t('AC7 one fetched long before is unread', [F.state(3), calls.length], [null, 0]);
+}
+{
+  const { F, calls } = shut('shut-cut', 180000, { checks: { complete: false, contexts: [] } });
+  t('AC2 a closed PR copy holding only the first of its checks answers no check condition', [/unread this pass/.test(throws(() => F.parked(live).checks(3))), calls.length], [true, 0]);
 }
 mirror('down', [[value(1)]], { beat: 11 * 60 * 1000 });
 {

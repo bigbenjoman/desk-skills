@@ -59,7 +59,8 @@ export function prFacts({ repo, run }) {
       && Date.now() - Date.parse(kept.fetched_at) <= DEGRADED_MS;
     const m = prRead(repo(), n, { checks });
     if (m.source === 'mirror') return m.view;
-    if (m.source === 'unread' && shut) return viewOf(kept.value);
+    // A copy holding only the first of the PR's checks still answers for its state and reviews.
+    if (m.source === 'unread' && shut && !(checks && kept.value.checks?.complete === false)) return viewOf(kept.value);
     if (m.source !== 'live') throw new Error(`PR #${n} is unread this pass: ${m.why}`);
     const v = parse(gh(['pr', 'view', String(n), '--repo', repo(), '--json', fields], degraded(m.mode)));
     if (!v) throw new Error(`gh pr view ${n} failed`);
