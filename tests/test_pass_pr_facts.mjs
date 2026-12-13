@@ -19,6 +19,7 @@ process.env.DESK_HOME = join(T, 'home', '.claude', 'desk');
 process.env.DESK_CONFIG_ROOT = join(T, 'config');
 process.env.DESK_MACHINE = join(T, 'machine.md');
 const profile = (v) => writeFileSync(process.env.DESK_MACHINE, `# Machine profile\n\n## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| \`github-mirror-reads\` | \`${v}\` | test |\n`);
+const E = await import('../desk/bin/desk-env.mjs');
 const S = await import('../desk/bin/mirror/store.mjs');
 const { listRead } = await import('../desk/bin/mirror/reads.mjs');
 const { touch } = await import('../desk/bin/mirror/client.mjs');
@@ -108,9 +109,9 @@ t('AC3 a read GitHub does not answer skips the write', write('ready', null)[4], 
 }
 
 // ---- mirror reads off ----------------------------------------------------
-// The machine profile is read once per file, so off is a second file.
-process.env.DESK_MACHINE = join(T, 'machine-off.md');
+// The machine profile is kept once read, so it is forgotten after the row is rewritten.
 profile('off');
+E.forgetMachineProfile();
 mirror('off', [[value(1)]]);
 {
   const { F, calls } = facts({ state: 'OPEN' });
