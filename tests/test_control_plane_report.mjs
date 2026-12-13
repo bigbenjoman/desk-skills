@@ -202,7 +202,7 @@ t('the report counts the calls that repeat, whether the verdict matched, and the
   [/^ {2}caller\s+calls\s+first\s+repeats\s+same verdict\s+changed\s+no verdict\s+unknown$/m.test(repeated), /^ {2}decider\s+8\s+2\s+4\s+2\s+1\s+1\s+2$/m.test(repeated)], [true, true]);
 t('calls from before fingerprints are all unknown', /^ {2}decider\s+4\s+0\s+0\s+0\s+0\s+0\s+4$/m.test(text), true);
 
-// ---- DS-1657: a subagent's transcript filed beside its session's, and a session with no prompt
+// ---- a subagent's transcript filed beside its session's, and a session with no prompt
 // Every line of agent-<id>.jsonl is a sidechain's and names its session, as Claude Code files some subagents.
 const sidechain = (session, prompt, id) => [
   { type: 'user', isSidechain: true, sessionId: session, cwd: '/x/repo', entrypoint: 'cli', timestamp: same, message: { role: 'user', content: prompt } },
@@ -218,10 +218,10 @@ const beside = of(scene('beside', {
 t('DS-1657 a person\'s subagents filed beside their session are the person\'s, and a decider\'s are its call\'s', rowsOf(beside), [['decider', 1, 2], ['other', 1, 1]]);
 t('DS-1657 a session with no prompt is listed by what started it', beside.other.map((s) => s.prompt), ['(no prompt, entrypoint sdk-ts)']);
 
-// ---- DS-1657: triage's runs, none overwritten, and its repeats
+// ---- triage's runs, none overwritten, and its repeats
 const runsAt = join(T, 'runs', 'state');
 const triaged = (id, ts) => said(`Triage ticket DS-1 in x.\nWrite ONLY this JSON to ${runsAt}/triage/DS-1.json — no prose`, ts, { id });
-const run = (at, sessions, over = {}) => ({ at, ticket: 'DS-1', calls: sessions.length, sessions, fingerprint: 'h1', fingerprint_version: 1, verdict: { lane: 'A', size: 'S' }, forced: false, ...over });
+const run = (at, sessions, over = {}) => ({ at, ticket: 'DS-1', calls: sessions.length, sessions, fingerprint: 'h1', fingerprint_version: 1, verdict: { lane: 'A', size: 'S' }, ...over });
 const runs = of(scene('runs', {
   'a/projects/p/tri-a.jsonl': triaged('ta', '2026-11-03T10:00:00.000Z'),
   'a/projects/p/tri-b.jsonl': triaged('tb', '2026-11-03T14:00:00.000Z'),
@@ -233,6 +233,16 @@ const runs = of(scene('runs', {
 }));
 t('DS-1657 every run of a ticket is counted from its row, so none reads as overwritten', [rowsOf(runs), runs.days[0].rows.map((r) => [r.check.state, r.check.why])], [[['triage', 3, 3]], [['reconciled', null]]]);
 t('DS-1657 a run on the same inputs as an earlier one is a repeat', /^ {2}triage\s+3\s+2\s+1\s+1\s+0\s+0\s+0$/m.test(reportText(runs)), true);
+// A run still going, or one whose row was not written, is counted from its log until a row names it.
+const goingAt = join(T, 'runs-going', 'state');
+const triagedGoing = (id, ts) => said(`Triage ticket DS-1 in x.\nWrite ONLY this JSON to ${goingAt}/triage/DS-1.json — no prose`, ts, { id });
+const going = of(scene('runs-going', {
+  'a/projects/p/tri-a.jsonl': triagedGoing('ta', '2026-11-03T10:00:00.000Z'),
+  'a/projects/p/tri-d.jsonl': triagedGoing('td', '2026-11-03T18:00:00.000Z'),
+  'state/triage/runs.jsonl': [run('2026-11-03T10:00:00.000Z', ['tri-a'])],
+  'state/triage/DS-1.log': [{ type: 'system', subtype: 'init', session_id: 'tri-d' }, { type: 'assistant', timestamp: '2026-11-03T18:00:00.000Z' }],
+}));
+t('DS-1657 a ticket\'s run with no row yet is counted from its log', [rowsOf(going), going.days[0].rows.map((r) => [r.check.state, r.check.why])], [[['triage', 2, 2]], [['reconciled', null]]]);
 
 // ---- AC10: missing, not zero
 t('AC10 a day with no transcript is missing', [day(8).missing, /^ {2}2026-11-08\s+-\s+-\s+-\s+-\s+- {2}missing: no transcript under any login$/m.test(text)], [true, true]);

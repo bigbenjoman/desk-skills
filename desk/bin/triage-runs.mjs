@@ -4,9 +4,9 @@
 // ticket starts afresh, holds the latest run's alone, and the fingerprint of its inputs control-plane-report.mjs
 // counts its repeats by (call-fingerprint.mjs repeatVerdicts). triage.sh appends one as it exits.
 //
-//   triage-runs.mjs append <state> <TICKET> --started <iso> --calls <n> --log <path> --rc <exit> [--hash <h>] [--out <record>] [--forced]
+//   triage-runs.mjs append <state> <TICKET> --started <iso> --calls <n> --log <path> --rc <exit> [--hash <h>] [--out <record>]
 //
-// A row: { at, ticket, calls, sessions, fingerprint, fingerprint_version, verdict, forced }. `sessions` are the
+// A row: { at, ticket, calls, sessions, fingerprint, fingerprint_version, verdict }. `sessions` are the
 // sessions the run's log started, `fingerprint` its record's inputs_hash (triage-inputs.mjs), null where the
 // ticket could not be read, and `verdict` the lane and size of the record it finished, null for a run that
 // did not finish one.
@@ -35,12 +35,12 @@ export function sessionsIn(text) {
 const read = (p) => { try { return readFileSync(p, 'utf8'); } catch { return ''; } };
 
 // One run's row: `log` and `out` are the paths of its stream-json log and its record, `rc` how it exited.
-export function runRow({ ticket, started, calls, log, rc, hash = '', out = null, forced = false }) {
+export function runRow({ ticket, started, calls, log, rc, hash = '', out = null }) {
   let verdict = null;
   if (Number(rc) === 0 && out) {
     try { const d = JSON.parse(read(out)); if (d?.lane) verdict = { lane: d.lane, size: d.size ?? null }; } catch { /* no record */ }
   }
-  return { at: started, ticket, calls: Number(calls) || 0, sessions: sessionsIn(read(log)), fingerprint: hash || null, fingerprint_version: TRIAGE_RUNS_VERSION, verdict, forced: !!forced };
+  return { at: started, ticket, calls: Number(calls) || 0, sessions: sessionsIn(read(log)), fingerprint: hash || null, fingerprint_version: TRIAGE_RUNS_VERSION, verdict };
 }
 
 // Every triage run the state folders `states` hold, as call-fingerprint.mjs repeatVerdicts counts them. A
@@ -57,8 +57,8 @@ if (isMain) {
   const [verb, state, ticket, ...rest] = process.argv.slice(2);
   const opt = (name) => { const i = rest.indexOf(name); return i < 0 ? undefined : rest[i + 1]; };
   if (verb !== 'append' || !state || !ticket || !opt('--started') || opt('--calls') == null || !opt('--log')) {
-    console.error('usage: triage-runs.mjs append <state> <TICKET> --started <iso> --calls <n> --log <path> --rc <exit> [--hash <h>] [--out <record>] [--forced]');
+    console.error('usage: triage-runs.mjs append <state> <TICKET> --started <iso> --calls <n> --log <path> --rc <exit> [--hash <h>] [--out <record>]');
     process.exit(2);
   }
-  appendRows(runsPath(state), [runRow({ ticket, started: opt('--started'), calls: opt('--calls'), log: opt('--log'), rc: opt('--rc'), hash: opt('--hash'), out: opt('--out'), forced: rest.includes('--forced') })]);
+  appendRows(runsPath(state), [runRow({ ticket, started: opt('--started'), calls: opt('--calls'), log: opt('--log'), rc: opt('--rc'), hash: opt('--hash'), out: opt('--out') })]);
 }

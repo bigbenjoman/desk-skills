@@ -22,7 +22,7 @@ check "DS-505 AC1: first pass output is kept in the triage log, not printed" '[ 
 check "DS-505 AC1: a triage that succeeds keeps its record as written"   '[ "$(jq -r .lane "$T/state/triage/fix-thing.json")" = A ] && [ "$(jq -r .branch "$T/state/triage/fix-thing.json")" = fix/fix-thing ]'
 RUNS="$T/state/triage/runs.jsonl"
 check "DS-1657: a run that called the model is a row of runs.jsonl, with its calls and lane" \
-  '[ "$(tail -n1 "$RUNS" | jq -r "[.ticket, .calls, .verdict.lane, .forced] | @tsv")" = "$(printf "fix-thing\t1\tA\tfalse")" ]'
+  '[ "$(tail -n1 "$RUNS" | jq -r "[.ticket, .calls, .verdict.lane] | @tsv")" = "$(printf "fix-thing\t1\tA")" ]'
 check "first pass: every git command it names runs under triage settings" 'prompt_git_ok 0'
 check "first pass: names no git -C or fetch"                            '! node "$T/match.js" prompt "$STUB_LOG.0" | grep -qE "^git (-C|fetch)"'
 check "AC1: the prompt asks for one of the four change kinds"           'tr "\0" "\n" < "$STUB_LOG.0" | grep -qF "\"change_kind\": \"relocate|schema|shared|surface\""'

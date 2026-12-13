@@ -104,7 +104,7 @@ on_exit() {
   printf "%s\n" "$CALLS" > "$CALLS_FILE" 2>/dev/null || true
   [ "$CALLS" -gt 0 ] || return 0
   node "$DESK_RUN_BIN/triage-runs.mjs" append "$STATE" "$TICKET" --started "${TRIAGE_START:-}" --calls "$CALLS" --log "$LOG" \
-    --rc "$rc" --hash "${INPUTS_HASH:-}" --out "$OUT" ${FORCE:+--forced} >/dev/null 2>&1 || true
+    --rc "$rc" --hash "${INPUTS_HASH:-}" --out "$OUT" >/dev/null 2>&1 || true
 }
 trap on_exit EXIT
 # The words both prompts put before the path to write, by which control-plane-records.mjs finds this record.

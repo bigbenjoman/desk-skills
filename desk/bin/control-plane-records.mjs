@@ -140,16 +140,26 @@ export function readRecords({ states, projects, usage, from }) {
 
     const triage = join(state, 'triage');
     // Each run of a ticket since runs were recorded (triage-runs.mjs), none overwritten. Its log is then the
-    // latest run's, already counted, and kept only to tell which older calls a later one overwrote.
+    // latest run's: counted only for sessions no row names (a run still going, or one whose row was not
+    // written), and kept to tell which older calls a later one overwrote.
     const runs = readTriageRuns(state);
-    for (const r of runs) counted('triage', Date.parse(r.at), Array.isArray(r.sessions) ? r.sessions : [], r.calls);
-    const ran = new Set(runs.map((r) => r.ticket));
+    const rowed = new Map();
+    for (const r of runs) {
+      const sessions = Array.isArray(r.sessions) ? r.sessions : [];
+      counted('triage', Date.parse(r.at), sessions, r.calls);
+      if (!rowed.has(r.ticket)) rowed.set(r.ticket, new Set());
+      for (const id of sessions) rowed.get(r.ticket).add(id);
+    }
     for (const n of names(triage)) {
       if (!n.endsWith('.log')) continue;
       const path = join(triage, n);
       const ticket = basename(n, '.log');
       const key = join(canon(triage), ticket);
-      if (ran.has(ticket)) out.triage.latest.set(key, streamIn(path));
+      if (rowed.has(ticket)) {
+        const s = streamIn(path);
+        out.triage.latest.set(key, s);
+        counted('triage', s.at, [...s.ids].filter((id) => !rowed.get(ticket).has(id)), 0);
+      }
       // A log last written before the window is not read: it holds no call in it, and overwrote none.
       else if (mtime(path) >= since) stream('triage', key, path, callsLeft(state, ticket));
       else out.triage.latest.set(key, { ids: new Set(), at: mtime(path) });
