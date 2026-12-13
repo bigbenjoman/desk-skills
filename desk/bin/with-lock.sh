@@ -85,6 +85,12 @@
 # DESK_LIGHT_SMALL=1 may take, once it finds every pool slot it may take held. Its grant line names the
 # lane, and headroom admission counts it as a recent admit at light-run-gb.
 #
+# The test lock has a repair lane where the machine profile's lock-repair-lane row is on: one slot of
+# its own (desk-test.lock.repair), outside test-lock-slots, that only a base sync's or red-main repair's
+# test or tsc run (lock-priority.mjs) may take, once it finds every pool slot it may take held. Its grant
+# line names the lane (`lane: repair`). With the row shadow it takes none, and a repair's run that starts
+# to wait logs a would-lane line.
+#
 # With the machine profile's job-tokens row on, the light lock takes no slot at all: a run is bounded
 # by the job tokens (job-token.mjs) it takes, one per suite for tests/run.sh, one for any other command.
 #
@@ -363,8 +369,22 @@ queue() {
   queued=1; mkdir -p "$wdir" 2>/dev/null && : > "$wdir/$$.lease" 2>/dev/null && start_stamp > "$wdir/$$" 2>/dev/null; note queued
   # lock-exit-resume in shadow (below): where `on` would have left its request and exited.
   [ "${exit_mode:-off}" != shadow ] || node "$here/slot-lease.mjs" note would-queue "$name" --pid "$$" --waited 0 --resumable "$exit_for" </dev/null >/dev/null 2>&1 || true
+  # lock-repair-lane in shadow: where `on` would have tried the repair lane. The repair tag goes beside
+  # the marker first, so the note logs only for the oldest live repair waiting (slot-lease.mjs oldestRepair).
+  [ -z "$would_lane" ] || : > "$wdir/$$.repair" 2>/dev/null || true
+  lane_check
 }
-unqueue() { [ -z "$queued" ] || rm -f "$wdir/$$" "$wdir/$$.lease" 2>/dev/null; }
+# The would-lane note, asked for as the repair starts to wait and again on each retry while it still
+# waits with every shared slot held (the wait loops below), as the broker checks on every poll: a repair
+# that becomes the oldest waiting only once an older one leaves logs then. It logs at most once a run:
+# slot-lease.mjs note exits 1 only where the run is not yet the oldest repair, which is asked again.
+lane_noted=""
+lane_check() {
+  [ -n "$would_lane" ] && [ -n "$queued" ] && [ -z "$lane_noted" ] || return 0
+  node "$here/slot-lease.mjs" note would-lane "$name" --pid "$$" --waited "$(waited_s)" </dev/null >/dev/null 2>&1
+  [ $? -eq 1 ] || lane_noted=1
+}
+unqueue() { [ -z "$queued" ] || rm -f "$wdir/$$" "$wdir/$$.lease" "$wdir/$$.repair" 2>/dev/null; }
 gave_up() { unwatch; unqueue; note gave-up; echo "with-lock.sh: gave up waiting for the $name lock after ${timeout}s" >&2; exit 75; }
 # Headroom admission's look at this run while it waits (admission.mjs watch): in the background, so the
 # wait itself is unchanged. It judges the run once its marker is in the waiting directory, which it is
@@ -443,17 +463,30 @@ if [ "$name" = light ] && [ "$small" = 1 ] \
   && [ "$(node "$here/desk-env-cli.mjs" machine get light-express-lane 2>/dev/null)" = on ]; then
   express=1
 fi
-# Says, once, that a small run found the pool's slots held and takes the express lane instead.
-took_express() { lane=express; echo "with-lock.sh: all $name slots it may take are held, so this small run takes the express lane" >&2; }
+# The test lock's repair lane takes the same paths, with its own lock (slot-lease.mjs repair-lane: off for
+# any run but a repair's). In shadow a repair's run takes no lane and logs a would-lane line as it waits.
+lane_name=express; would_lane=""
+case "$name:${DESK_EXIT_KEY:-}" in test:base-*|tsc:base-*)
+  case "$(node "$here/slot-lease.mjs" repair-lane "$name" 2>/dev/null)" in
+    on) express=1; lane_name=repair; elock="$dir/desk-test.lock.repair" ;;
+    shadow) would_lane=1 ;;
+  esac ;;
+esac
+# Says, once, that the run found the pool's slots held and takes its lane instead.
+took_express() {
+  lane="$lane_name"
+  if [ "$lane" = repair ]; then echo "with-lock.sh: all $name slots it may take are held, so this repair takes the repair lane" >&2
+  else echo "with-lock.sh: all $name slots it may take are held, so this small run takes the express lane" >&2; fi
+}
 # granted <owner pid> <command...>: logs the grant of the lock just taken. In shadow that is the lease
 # taken beside it, whose grant line carries the wait; one that fails is logged as with the kind off. How
 # the lease ends changes nothing here: the lock files are what this run waited on.
 granted() {
   local owner="$1"; shift
-  # An express-lane grant takes no lease, which would draw on the light pool it sits outside: its grant
-  # line names the lane, and admission's ledger counts it as a recent admit.
+  # A lane grant takes no lease, which would draw on the pool it sits outside: its grant line names the
+  # lane, and admission's ledger counts an express grant as a recent admit.
   if [ -n "$lane" ]; then
-    node "$here/admission.mjs" express "$name" --pid "$owner" </dev/null >/dev/null 2>&1 || true
+    [ "$lane" != express ] || node "$here/admission.mjs" express "$name" --pid "$owner" </dev/null >/dev/null 2>&1 || true
     note grant; return 0
   fi
   if [ "$lease_mode" = shadow ] && node "$here/slot-lease.mjs" take "$name" --pid "$owner" --mode shadow --waited "$w" -- "$@" </dev/null >/dev/null 2>&1; then return 0; fi
@@ -498,9 +531,9 @@ if [ "$lease_mode" = on ]; then
   # The lease's own queued, grant and gave-up lines carry this run's wait. A wait for the lease holds
   # the same marker as one on the lock files, so admission looks at it the same way.
   watch_admission
-  if [ "$exit_mode" = on ]; then node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on --timeout 1 --resumable "$exit_for" ${express:+--express "$elock.d"} -- "$@" </dev/null
-  elif [ -n "$timeout" ]; then node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on --timeout "$timeout" ${express:+--express "$elock.d"} -- "$@" </dev/null
-  else node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on ${express:+--express "$elock.d"} ${exit_for:+--would-queue "$exit_for"} -- "$@" </dev/null; fi
+  if [ "$exit_mode" = on ]; then node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on --timeout 1 --resumable "$exit_for" ${express:+--express "$elock.d"} ${would_lane:+--would-lane} -- "$@" </dev/null
+  elif [ -n "$timeout" ]; then node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on --timeout "$timeout" ${express:+--express "$elock.d"} ${would_lane:+--would-lane} -- "$@" </dev/null
+  else node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on ${express:+--express "$elock.d"} ${would_lane:+--would-lane} ${exit_for:+--would-queue "$exit_for"} -- "$@" </dev/null; fi
   rc=$?
   unwatch
   case $rc in
@@ -555,7 +588,7 @@ slot_order() {
 # it) beside slot $1, so a reader can tell the holder: the autopilot pass, telling a worker running its
 # suite from a wedged one. The file outlives the holder; a reader checks the pid is still there.
 holder() { echo "$$" > "$(slot_path "$1").pid" 2>/dev/null || true; }
-held_text() { if [ -n "$express" ]; then echo "all $slots slots and the express lane held"; else echo "all $slots slots held"; fi; }
+held_text() { if [ -n "$express" ]; then echo "all $slots slots and the $lane_name lane held"; else echo "all $slots slots held"; fi; }
 
 # A run granted its lease with the slot kind on also takes the first free lock file of its lock, without
 # waiting, and holds it while the command runs, so a wrapper of an older release, which waits on the lock
@@ -596,7 +629,9 @@ if [ -n "${on_granted:-}" ]; then
 fi
 
 if command -v flock >/dev/null 2>&1; then
-  if [ "$slots" -eq 1 ] && [ -z "$admit_on" ] && [ -z "$express" ]; then
+  # A repair with lock-repair-lane in shadow waits in the retry loop below instead, so its would-lane
+  # note is asked for again on each retry (lane_check).
+  if [ "$slots" -eq 1 ] && [ -z "$admit_on" ] && [ -z "$express" ] && [ -z "$would_lane" ]; then
     # The descriptor form, so a wait is said before it blocks, a timeout is told apart from the
     # command's own exit status, and a shadow lease is taken once the lock is held. The command
     # inherits fd 9, so the lock is held until it exits.
@@ -629,6 +664,7 @@ if command -v flock >/dev/null 2>&1; then
     fi
     [ -n "$timeout" ] && [ "$waited" -ge "$timeout" ] && gave_up
     [ "$waited" -eq 0 ] && [ -z "$admit_on" ] && waiting "$(held_text)"
+    lane_check
     waited=$((waited + 2))
     sleep 2
   done
@@ -682,6 +718,7 @@ while [ -z "$ldir" ]; do
     if [ "$slots" -eq 1 ] && [ -z "$express" ]; then waiting "held by pid ${last_holders:-?}"
     else waiting "$(held_text)"; fi
   fi
+  lane_check
   waited=$((waited + 2))
   sleep 2
 done
