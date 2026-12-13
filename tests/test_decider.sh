@@ -111,7 +111,7 @@ handed(){ node -e 'console.log(Object.values(JSON.parse(require("fs").readFileSy
 questions(){ node --input-type=module -e "import { openQuestions } from '$B/digest.mjs'; for (const q of openQuestions({ slug: 'acme__widgets', state: '$T/state', queue: '$DESK_QUEUE' })) console.log(q.ticket + '|' + q.kind + '|' + q.text);"; }
 
 # ---- AC1 and AC7: a lane A park asking for more agent work is requeued ----------------------------
-Q='"A":{"key":"A","state":"parked","lane":"A","park":{"question":"needs another round: the tests fail"}}'
+Q='"A":{"key":"A","state":"parked","lane":"A","added_at":"2026-10-20T08:00:00.000Z","park":{"question":"needs another round: the tests fail"}}'
 queue "{$Q}"; verdict "$(parked A "needs another round: the tests fail")"; echo "requeue A" > "$T/claude.mode"
 out=$(tick); settle
 check "AC1: one headless session starts" '[ "$(calls)" = 1 ] && grep -q "decider: started (pid [0-9]*) for A" "$LOG"'
@@ -125,6 +125,8 @@ out=$(tick)
 check "AC1: what it did is in the batch notes" 'grep -q "^- \[decider\] .* A: requeued A for more agent work$" "$T/state/batch-notes.md"'
 check "AC8: the report gives the cost and what it settled" 'grep -q "decider .*: \$0.12; settled A (requeued A for more agent work); handed to the digest nothing" "$LOG"'
 check "AC1: nothing handed on" '[ -z "$(handed)" ]'
+usage(){ jq -c '[.ticket, .admitted_at, .caller, .usd]' "$HOME/.desk-autopilot/costs/usage.jsonl" | tail -1; }
+check "DS-1623 AC1: its usage line carries the one ticket it was about, its admission and its caller" '[ "$(usage)" = "[\"A\",\"2026-10-20T08:00:00.000Z\",\"decider\",0.1234]" ]'
 check "DS-1628 AC1: its row holds the fingerprint of its inputs, the version and the verdict" 'grep -qE "\"caller\":\"decider\".*\"fingerprint\":\"[0-9a-f]{16}\",\"fingerprint_version\":[0-9]+,\"verdict\":\[\[\"A\",\"requeued\"\]\]" "$T/state/decider.jsonl"'
 
 # ---- AC2: a lane C park goes to the digest with its question, no session, no requeue ---------------
@@ -219,6 +221,7 @@ cp "$T/config.good" "$CFG"
 mark; queue '{}'; echo "hand" > "$T/claude.mode"
 verdict '{"status":"show_person","code":11,"message":"x","waiting":["BASE GATE: failed on main. Fix it on main"],"parked":[],"notify":true,"push":[]}'
 out=$(tick); settle; out=$(tick)
+check "DS-1623 AC5: a session about the batch has a usage line with its caller and no ticket" '[ "$(usage)" = "[null,null,\"decider\",0.05]" ]'
 check "a batch-level line is handed on as the batch's" 'questions | grep -q "^BASE GATE|batch|BASE GATE: failed on main. Fix it on main (a product call)"'
 page=$(node --input-type=module -e "import { renderPage } from '$B/digest.mjs'; console.log(renderPage({ slot: '2026-10-23T08:00', since: null, groups: [{ slug: 's', questions: [{ ticket: 'BASE GATE', kind: 'batch', text: 'x' }], decisions: [] }] }));")
 check "the digest offers no answer command for it" 'grep -q "no answer to record" <<< "$page" && ! grep -q "answer s BASE GATE" <<< "$page"'

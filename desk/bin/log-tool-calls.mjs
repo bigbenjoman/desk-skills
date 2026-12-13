@@ -245,9 +245,13 @@ export const codexCalls = (text) => bashCalls(text).filter((c) => CODEX_CALL.tes
 const CODEX_LOGIN = /desk-codex: .*?\bon Codex login (\S+)/;
 const CODEX_VENDOR = /desk-codex: vendor (\S+)/;
 const CODEX_SUB = /desk-codex: .*?\bon subscription #(\d+)\b/;
+// The seat (`finder` or `refuter`) Bash command `cmd` runs as a Codex review call, or null for none.
+export const codexSeat = (cmd) => {
+  const c = String(cmd ?? '');
+  return CODEX_CALL.exec(c)?.[0].trim().split(/\s+/).at(-1) ?? (CODEX_EXEC_REVIEW.test(c) ? (/Refute this/.test(c) ? 'refuter' : 'finder') : null);
+};
 export const codexReviews = (text) => outcomes(text).filter((o) => o.tool === 'Bash').flatMap(({ input, body }) => {
-  const cmd = String(input?.command ?? '');
-  const seat = CODEX_CALL.exec(cmd)?.[0].trim().split(/\s+/).at(-1) ?? (CODEX_EXEC_REVIEW.test(cmd) ? (/Refute this/.test(cmd) ? 'refuter' : 'finder') : null);
+  const seat = codexSeat(input?.command);
   const n = CODEX_SUB.exec(body ?? '')?.[1];
   return seat ? [{ seat, vendor: CODEX_VENDOR.exec(body ?? '')?.[1] ?? 'codex', login: CODEX_LOGIN.exec(body ?? '')?.[1] ?? null, n: n == null ? null : Number(n) }] : [];
 });
