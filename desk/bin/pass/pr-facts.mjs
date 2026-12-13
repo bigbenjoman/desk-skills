@@ -10,6 +10,7 @@ import { beforeWrite, confirmPr } from '../gh-confirm.mjs';
 import { touch } from '../mirror/client.mjs';
 import { DEGRADED_MS, degradedRun, prRead, readMode, readsOn, viewOf } from '../mirror/reads.mjs';
 import { asksPast, readPrs, readRequest, slugOf, storedPr } from '../mirror/store.mjs';
+import { tickView, UNDRAFT_FIELDS } from './pr-read.mjs';
 
 const parse = (raw) => { try { return JSON.parse(raw); } catch { return null; } };
 // A PR view's checks as a parked ticket's condition reads them: the latest run of each.
@@ -68,13 +69,13 @@ export function prFacts({ repo, run }) {
         clear: () => {},
       };
     },
-    // A draft as pass/undraft.mjs reads it, or null unread. Its body and comments are live. `mirrored`
-    // tells stuckCall (../undraft.mjs) to read no run for a check still inside its pending limit.
-    draft(n) {
-      const all = 'headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,body,reviews,comments,statusCheckRollup';
+    // A draft as pass/undraft.mjs reads it, or null unread. From the mirror, its body and comments are
+    // live, and `mirrored` tells stuckCall (../undraft.mjs) to read no run for a check still inside its
+    // pending limit. Not from the mirror, it is the supervisor tick's read (`tick`) where that holds it.
+    draft(n, tick) {
       const m = prRead(repo(), n);
       if (m.source === 'unread' || m.source === 'gone') return null;
-      if (m.source === 'live') return parse(gh(['pr', 'view', String(n), '--repo', repo(), '--json', all], degradedRun(m.mode)));
+      if (m.source === 'live') return tickView(tick, n, UNDRAFT_FIELDS) ?? parse(gh(['pr', 'view', String(n), '--repo', repo(), '--json', UNDRAFT_FIELDS], degradedRun(m.mode)));
       const text = parse(gh(['pr', 'view', String(n), '--repo', repo(), '--json', 'body,comments']));
       return text ? { ...m.view, ...text, mirrored: true } : null;
     },
@@ -96,16 +97,17 @@ export function prFacts({ repo, run }) {
       if (readMode().mode !== 'off') { try { return view(n, 'state').state ?? null; } catch { return null; } }
       return gh(['pr', 'view', String(n), '--repo', repo(), '--json', 'state', '--jq', '.state']) || null;
     },
-    // The open PR from `branch` as a park on its merge reads it (../undraft.mjs mergePark), or null.
-    // Only a park clear reads the mirror: a worker's exit classifies its park once, so asks `live`, as
-    // its PR may be too new for the mirror to hold.
-    parkPr(branch, { live = false } = {}) {
-      const pr = this.openOf(branch, 'number,headRefOid,statusCheckRollup', { live });
-      return pr ? { state: 'OPEN', number: pr.number, head: pr.headRefOid, checks: checksOf(pr).checks } : null;
+    // `decide(read)` of ticket `t`'s open PR from its branch, as `before` (pass.mjs onBranchPr) reads
+    // it, but for a park clear with mirror reads on. A worker's exit classifies its park once, and its
+    // PR may be too new for the mirror to hold.
+    onBranch(t, fields, decide, { clear, before }) {
+      if (!clear || readMode().mode === 'off') return before(t, fields, decide);
+      return decide(() => this.openOf(t.branch, fields));
     },
-    // The first open PR from `branch` with `fields`, or null for none or unread.
-    openOf(branch, fields, { live = false } = {}) {
-      if (!live && readMode().mode === 'on') {
+    // The first open PR from `branch` with `fields`: the mirror's, or with it down a live read marked
+    // degraded. Null for none or unread.
+    openOf(branch, fields) {
+      if (readMode().mode === 'on') {
         const n = openOn(slugOf(repo()), branch)[0];
         if (n == null) return null;
         try { return view(n, fields, { checks: true }); } catch { return null; }
