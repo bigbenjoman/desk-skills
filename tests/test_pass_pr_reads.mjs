@@ -91,19 +91,24 @@ const pass = () => {
     env: { ...gitEnv, PATH: `${stub}:${process.env.PATH}`, DESK_CONFIG: config, DESK_QUEUE: q, DESK_AUTOPILOT_STATE: state, DESK_MACHINE: join(W, 'no-machine.md'),
       DESK_LOCK_DIR: join(state, 'locks'), WT_DIR: join(W, 'wt'), AUTOPILOT_HEALTH_CHECKS: 'off', AUTOPILOT_ORCHESTRATOR: 'test', AUTOPILOT_MIN_AVAIL_GB: '0',
       AUTOPILOT_PORT_FLOOR: '49900', DESK_MIRROR_DIR: join(T, 'no-mirror'), DESK_MIRROR_SHADOW_DIR: join(state, 'shadow'), GH_LOG: log, [B.TICK_ENV]: tickFile } });
-  if (r.status !== 0) console.log(String(r.stdout).slice(-3000), String(r.stderr).slice(-3000));
+  // Its ready PRs have no merge driver, so it ends showing the person (exit 11), the code a crash exits
+  // with too: its verdict, the last stdout line, tells them apart as status `error`.
+  let v = null;
+  try { v = JSON.parse(String(r.stdout ?? '').trim().split('\n').pop()); } catch { /* no verdict: it did not end */ }
+  const ended = !!v?.status && v.status !== 'error' && v.code === r.status;
+  if (!ended) console.log(String(r.stdout).slice(-3000), String(r.stderr).slice(-3000));
   const calls = existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter((l) => /^(pr|api|run|repo|issue) /.test(l)) : [];
-  return { status: r.status, calls, out: String(r.stdout) };
+  return { ended, calls, out: String(r.stdout) };
 };
 const kinds = (calls) => calls.map((l) => (l.startsWith('api graphql') ? `graphql n=${/-F n=(\d+)/.exec(l)?.[1] ?? '?'}` : l.split(' ').slice(0, 3).join(' ')));
 
 const first = pass();
-t('AC4 the pass ran', first.status, 0);
+t('AC4 the pass ran to its end', first.ended, true);
 t('AC4 a pass with 4 open ticket PRs makes no per-PR gh pr view and no gh pr list', first.calls.filter((l) => /^pr (view|list) /.test(l)), []);
 t('AC4 it read the draft from the tick: the undraft step decided on it', /PR #12/.test(first.out), true);
 t('its only GraphQL reads are the 3 ready PRs\' review threads, none kept yet', kinds(first.calls).filter((k) => k.startsWith('graphql')), ['graphql n=11', 'graphql n=13', 'graphql n=14']);
 const second = pass();
-t('AC4 a pass in the next tick, the PRs unchanged, makes no GitHub GraphQL read at all: the threads are kept', [second.status, kinds(second.calls).filter((k) => k.startsWith('graphql') || /^pr (view|list)/.test(k))], [0, []]);
+t('AC4 a pass in the next tick, the PRs unchanged, makes no GitHub GraphQL read at all: the threads are kept', [second.ended, kinds(second.calls).filter((k) => k.startsWith('graphql') || /^pr (view|list)/.test(k))], [true, []]);
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }
 console.log('all passed');
