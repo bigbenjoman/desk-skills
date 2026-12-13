@@ -285,7 +285,6 @@ const other = (f, change) => { const q = read(f); change(q); q.version = version
   const later = { pr_status: { pr: 442, state: 'MERGED', merged_at: '2026-11-03T09:00:00Z' }, merge: { pr: 441, at: '2026-11-02T02:20:59Z' } };
   t('DS-1216 a later PR read merged whose merge is not recorded yet is not archived', archivable(rw(later), 'R'), false);
   t('DS-1216 once that merge is recorded, naming the PR, it is', archivable(rw({ ...later, merge: { pr: 442, at: '2026-11-03T09:00:00Z' } }), 'R'), true);
-  t('DS-1625 a ticket whose merge is recorded with no PR stays live, so its PR can still be named', [null, 442].map((pr) => archivable(rw({ merge: { pr, at: '2026-11-02T02:20:59Z' } }), 'R')).join(' '), 'false true');
   // The pass's own sequence: the later PR's MERGED status is written, its merge write fails, and the
   // same pass's archiving flush runs. The ticket stays live, and the next record owes the Done step.
   {

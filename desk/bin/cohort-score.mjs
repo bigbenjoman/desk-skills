@@ -20,7 +20,7 @@
 // recorded (incomplete): a day of a ticket's horizon that failed the weekly reconcile's coverage check
 // (usage-week.mjs), or a ticket ledger that starts after the week does, lost a record since it began, lacks
 // an admission or a merge of the week's that the repo's queues hold, or holds a merge with no PR that may be the
-// week's (unnamedMerges).
+// week's and that GitHub does not settle (settleUnnamed, unnamedMerges).
 // Coverage is read afresh from the transcripts, which each login keeps for a limited time, so a week is
 // scored soon after it matures.
 //
@@ -99,11 +99,10 @@ export const lostBy = ({ events, torn, gaps, missed }) => [...gaps, ...torn].red
 const mergeOf = (e) => (e.type === 'merged' ? { ...e.data, at: e.at } : e.data?.fields?.merge);
 
 // Each merge `events` record: [{ key, batch, m, since }], `since` (ms) when the ledger first names its ticket. A
-// ticket's records of one PR are one merge, each given the earliest of their times. `queue.mjs merged` takes a merge
-// with no PR, and nothing says which PR's merge that is but a record at the same time that names one, which stands
-// for it. One with no such record is left with its `pr` null, never matched by guess (unnamedMerges).
+// ticket's records of one PR are one merge, each given the earliest of their times. One with no PR is left with its
+// `pr` null, never matched to a record by guess, for none says which PR's merge it is (settleUnnamed).
 function mergesIn(events) {
-  const recs = [], since = new Map(), named = new Set(), first = new Map();
+  const recs = [], since = new Map(), first = new Map();
   for (const e of events) {
     if (!e.key) continue;
     if (!since.has(e.key)) since.set(e.key, ms(e.at));
@@ -111,19 +110,63 @@ function mergesIn(events) {
     if (!m) continue;
     recs.push({ key: e.key, batch: e.batch, m, since: since.get(e.key) });
     if (m.pr == null) continue;
-    named.add(`${e.key}\0${ms(m.at)}`);
     const was = first.get(`${e.key}\0${m.pr}`);
     if (!(ms(was) <= ms(m.at))) first.set(`${e.key}\0${m.pr}`, m.at);
   }
-  return recs.filter((r) => r.m.pr != null || !named.has(`${r.key}\0${ms(r.m.at)}`))
-    .map((r) => (r.m.pr == null ? r : { ...r, m: { ...r.m, at: first.get(`${r.key}\0${r.m.pr}`) } }));
+  return recs.map((r) => (r.m.pr == null ? r : { ...r, m: { ...r.m, at: first.get(`${r.key}\0${r.m.pr}`) } }));
 }
 
-// The merges `events` record with no PR that no record settles, one a ticket and time: [{ key, since, at (ms) }].
-// Each may be one that is counted already, or one that is not, made at any time from `since` to `at`, when it was
-// typed. A later PR's merge can go unrecorded behind it too (queue-store.mjs laterMerge).
+// The merges `events` record with no PR, one a ticket and time: [{ key, since, at (ms) }]. Each may be one that is
+// counted already, or one that is not, made at any time from `since` to `at`, when it was typed. A later PR's merge
+// can go unrecorded behind it too (queue-store.mjs laterMerge). Read after settleUnnamed, these are the ones GitHub
+// did not settle.
 export const unnamedMerges = (events) => [...new Map(mergesIn(events).filter((r) => r.m.pr == null)
   .map(({ key, since, m }) => [`${key}\0${m.at}`, { key, since, at: ms(m.at) }])).values()];
+
+// `queue.mjs merged` takes a merge with no PR, timed when it was typed unless a time is given. No record says which
+// PR's merge that was or when it was made, and what a later write records cannot settle it: a time typed with a PR
+// can be late, `merge` keeps one record a ticket and pr_status one PR, and a later merge goes unrecorded behind it
+// (queue-store.mjs laterMerge). So a ticket with any such merge has its merges read from GitHub instead: every PR of
+// this repo that the ledger or any of the ticket's queue rows, live or archived, names, as `view(pr)` (ghPr) has it,
+// each merged one counted at GitHub's merge time onto GitHub's base. That stands only where every PR was read and
+// each merge with no PR is matched, one each, to a PR GitHub shows merged by the time it was recorded; otherwise the
+// ticket's records stand and unnamedMerges names them. A PR no record or row of the ticket's names is not found.
+//   -> { events: `events` with each settled ticket's merges replaced by GitHub's, appended as `merged` events,
+//        settled: the keys of those tickets, unsettled: Map key -> why GitHub did not settle it }
+export function settleUnnamed(events, { batches, ghRepo, view }) {
+  const here = repoOfPr(`https://github.com/${ghRepo}/pull/`);
+  const keys = new Set(events.filter((e) => e.key && mergeOf(e) && mergeOf(e).pr == null).map((e) => e.key));
+  const read = new Map(), unsettled = new Map();
+  for (const key of keys) {
+    const recs = events.filter((e) => e.key === key && mergeOf(e));
+    const prs = new Map();
+    const note = (pr, url = null) => { if (pr != null && Number.isInteger(Number(pr)) && !prs.get(Number(pr))) prs.set(Number(pr), url); };
+    for (const e of recs) note(mergeOf(e).pr);
+    for (const t of batches.flatMap((b) => [archivedOf(b.q)[key], b.q.tickets?.[key]]).filter(Boolean)) {
+      for (const x of mergedPrs(t)) note(x.pr, x.url);
+      for (const pr of [t.result?.pr, t.merge?.pr, t.pr_status?.pr]) if (pr != null) note(pr, recordedPr(t, pr).url);
+    }
+    const got = [...prs].filter(([, url]) => !url || repoOfPr(url) === here).map(([pr]) => [pr, view(pr)]);
+    const unread = got.find(([, v]) => !v);
+    if (unread) { unsettled.set(key, `PR #${unread[0]} could not be read from GitHub`); continue; }
+    const merged = got.filter(([, v]) => ms(v.mergedAt) > 0).map(([pr, v]) => ({ pr, base: v.baseRefName || null, at: new Date(ms(v.mergedAt)).toISOString() }))
+      .sort((a, b) => ms(a.at) - ms(b.at));
+    // Each is matched to the first unmatched merged by then: a later record can take any an earlier one can.
+    const pool = [...merged];
+    const unmatched = [...new Set(recs.map(mergeOf).filter((m) => m.pr == null).map((m) => ms(m.at)))].sort((a, b) => a - b)
+      .filter((at) => { const i = pool.findIndex((m) => ms(m.at) <= at); if (i >= 0) pool.splice(i, 1); return i < 0; });
+    if (unmatched.length) { unsettled.set(key, 'GitHub shows no PR of the ticket\'s merged by then to match it'); continue; }
+    const batchOf = (pr) => (recs.find((e) => Number(mergeOf(e).pr) === pr) ?? recs.at(-1)).batch;
+    read.set(key, merged.map((m) => ({ type: 'merged', key, batch: batchOf(m.pr), at: m.at, data: { by: 'github', pr: m.pr, head_sha: null, base: m.base } })));
+  }
+  const kept = events.flatMap((e) => {
+    if (!read.has(e.key) || !mergeOf(e)) return [e];
+    if (e.type === 'merged') return [];
+    const { merge, ...fields } = e.data.fields;
+    return [{ ...e, data: { ...e.data, fields } }];
+  });
+  return { events: [...kept, ...[...read.values()].flat()], settled: new Set(read.keys()), unsettled };
+}
 
 // What the moves `events` record say of their tickets' admissions: { joined, unadmitted }. A ticket moved to another
 // batch without its PR joins that queue at the time of the move (queue.mjs transfer), which is no admission:
@@ -252,14 +295,14 @@ export function mainMerges(events, { home, ghRepo, batches, view }) {
 
 // ---- one cohort ------------------------------------------------------------------------------------------
 // Cohort week `week` of repo `repo`, from its records: `events` its ticket ledger's (null with none), `lost`
-// lostBy's reading of that ledger, `merged` mainMerges' reading of the events, `missing` what unlogged finds, its
-// merges as mainMerges reads them, `lines` the usage ledger's
+// lostBy's reading of that ledger, with settleUnnamed's merges, `unsettled` settleUnnamed's, `merged` mainMerges'
+// reading of the events, `missing` what unlogged finds, its merges as mainMerges reads them, `lines` the usage ledger's
 // (readLines'), `coverage` the weekReport of every week weeksNeeded gives, by its first day, and
 // `rowsOf(admissions)` the cohort's per-ticket rows (phase0-report.mjs ticketRows, withOutcomes), read only for
 // a cohort that gets a figure.
 //   -> { repo, status: 'mature' | 'not mature' | 'incomplete' | 'empty', why?, and for a mature one: tickets,
 //        spend, merges, ratio (null with no merge), unattributed, merged, sizes, per_week, unplaced, rates }
-export function cohortOf({ repo, week, events, lost, merged, missing, lines, coverage, rowsOf, now }) {
+export function cohortOf({ repo, week, events, unsettled = new Map(), lost, merged, missing, lines, coverage, rowsOf, now }) {
   const out = (status, why) => ({ repo, status, why });
   const lacks = (what, found) => out('incomplete', `the repo's ticket ledger lacks ${plural(found.length, what)} its queues hold (${found[0].key}${found.length > 1 ? ` and ${found.length - 1} more` : ''})`);
   if (now < maturesAt(week)) return out('not mature', `its last 14-day horizon ends ${utcDay(maturesAt(week))}`);
@@ -278,8 +321,8 @@ export function cohortOf({ repo, week, events, lost, merged, missing, lines, cov
   // One made in the week, or in a horizon of it, whichever time it was made at.
   const unnamed = unnamedMerges(events).filter((m) => m.since < week.to && m.at >= week.from);
   if (unnamed.length) {
-    const [{ key, at }] = unnamed, when = new Date(at).toISOString();
-    return out('incomplete', `${plural(unnamed.length, 'merge')} recorded with no PR may be one already counted or not (${key} at ${when}${unnamed.length > 1 ? ` and ${unnamed.length - 1} more` : ''}); queue.mjs merged ${key} ${when} --pr <n> --base <branch> names it`);
+    const [{ key, at }] = unnamed, why = unsettled.get(key) ?? 'GitHub was not read';
+    return out('incomplete', `${plural(unnamed.length, 'merge')} recorded with no PR may be one already counted or not (${key} at ${new Date(at).toISOString()}: ${why}${unnamed.length > 1 ? `; and ${unnamed.length - 1} more` : ''})`);
   }
   const unmerged = [...missing.merges.merges, ...missing.merges.unplaced].filter((m) => ofCohort(m) || inside([week], m.at));
   if (unmerged.length) return lacks('merge', unmerged);
@@ -377,20 +420,26 @@ export function scoreText(scored) {
 }
 
 // ---- reading -----------------------------------------------------------------------------------------------
-// Repo `slug`'s ticket ledger, when it last lost a record, its merges to main, and what its queues hold that it
-// does not; `events` null with no ledger.
+// What ledger `events` (null with none) and the queues of `batches` give cohortOf: { events, unsettled } as
+// settleUnnamed gives them, `merged` and `missing` as mainMerges reads them, on default branch `home`.
+export function readRecords(events, { batches, ghRepo, home, view }) {
+  const placed = (evs) => mainMerges(evs, { home, ghRepo, batches, view });
+  const s = events ? settleUnnamed(events, { batches, ghRepo, view }) : { events: null, settled: new Set(), unsettled: new Map() };
+  // A settled ticket's merges are GitHub's, which its queue rows add nothing to.
+  const { admissions, merges } = unlogged(events ?? [], batches);
+  return { events: s.events, unsettled: s.unsettled, merged: placed(s.events ?? []), missing: { admissions, merges: placed(merges.filter((m) => !s.settled.has(m.key))) } };
+}
+
+// Repo `slug`'s ticket ledger, when it last lost a record, and readRecords' reading of it and its queues.
 function repoRecords({ slug, ghRepo }) {
   const dir = dirname(E.batchPaths(slug).queue);
   const log = existsSync(join(dir, 'ledger')) ? readLedger(dir) : null;
-  const events = log?.events ?? null;
   const batches = allBatches(slug);
   const queues = batches.flatMap((b) => { try { return [{ ...b, q: readQueue(b.queue) }]; } catch { return []; } });
   const home = E.repoConfigValue(slug, 'default-branch') ?? 'main';
   const prs = new Map();
   const view = (pr) => { if (!prs.has(pr)) prs.set(pr, ghPr(ghRepo, pr)); return prs.get(pr); };
-  const placed = (evs) => mainMerges(evs, { home, ghRepo, batches: queues, view });
-  const { admissions, merges } = unlogged(events ?? [], queues);
-  return { slug, ghRepo, events, lost: log ? lostBy(log) : -Infinity, batches, merged: placed(events ?? []), missing: { admissions, merges: placed(merges) } };
+  return { slug, ghRepo, batches, lost: log ? lostBy(log) : -Infinity, ...readRecords(log?.events ?? null, { batches: queues, ghRepo, home, view }) };
 }
 
 // The per-ticket rows of cohort `admissions`, one a ticket: the one whose time of joining the queue is nearest
@@ -426,7 +475,7 @@ function gather(weeks) {
   const quota = { subs: quotaSubscriptions(), snapshots: readSnapshots(), billing: readBilling() };
   return weeks.map((week) => ({
     week, usage: quotaAndCash(week, quota),
-    cohorts: records.map((r) => cohortOf({ repo: r.slug, week, events: r.events, lost: r.lost, merged: r.merged, missing: r.missing, lines, now,
+    cohorts: records.map((r) => cohortOf({ repo: r.slug, week, events: r.events, unsettled: r.unsettled, lost: r.lost, merged: r.merged, missing: r.missing, lines, now,
       coverage: new Map(weeksNeeded(week).flatMap((w) => (reports.has(w.days[0]) ? [[w.days[0], reports.get(w.days[0])]] : []))),
       rowsOf: (admissions) => cohortRows(r, admissions, { ciRuns: ciOf(r), now }) })),
   }));
