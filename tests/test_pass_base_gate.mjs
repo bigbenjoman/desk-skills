@@ -268,8 +268,8 @@ t('sliceLabel says no slice as null', sliceLabel(undefined), null);
   t('DS-1659 AC3 its PR is opened at the first pass that reads it', j(s2?.repairs_seen?.['base-red-main-20261118113000']), j({ spawned: minsOn(12), pr: 901, opened: minsOn(40), merged: null }));
   const s3 = recordOf(decide({ recorded: s2, at: minsOn(50), repairRows: repairRows({ result: { pr: 901 }, merged_at: minsOn(130) }), repair: 'base-red-main-20261118113000' }));
   t('DS-1659 AC3 a later pass keeps when it was first read, and adds the merge', j(s3?.repairs_seen?.['base-red-main-20261118113000']), j({ spawned: minsOn(12), pr: 901, opened: minsOn(40), merged: minsOn(130) }));
-  const over = decide({ recorded: s3, red: null, line: null, at: minsOn(160), repairRows: repairRows({ result: { pr: 901 }, merged_at: minsOn(130) }) });
-  const sp = over.find((a) => a.type === 'spell');
+  const ended = decide({ recorded: s3, red: null, line: null, at: minsOn(160), repairRows: repairRows({ result: { pr: 901 }, merged_at: minsOn(130) }) });
+  const sp = ended.find((a) => a.type === 'spell');
   t('DS-1659 AC3 green writes the spell as one line: detected, spawned, PR opened, merged, green, each phase timed, the longest named',
     j([sp?.line.detected, sp?.line.green, sp?.line.minutes, sp?.line.phases.map((p) => `${p.from}>${p.to}:${p.minutes}`), sp?.line.longest, sp?.line.repairs.map((r) => r.key)]),
     j([SINCE, minsOn(160), 160, ['detected>repair spawned:12', 'repair spawned>PR opened:28', 'PR opened>repair merged:90', 'repair merged>green:30'], 'PR opened → repair merged', ['base-red-main-20261118113000']]));
