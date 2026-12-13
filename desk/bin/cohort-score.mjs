@@ -18,8 +18,9 @@
 //
 // A week gets no figure until its last horizon has passed (not mature), nor when anything it needs was not
 // recorded (incomplete): a day of a ticket's horizon that failed the weekly reconcile's coverage check
-// (usage-week.mjs), or a ticket ledger that starts after the week does, lost a record since it began, or lacks
-// an admission or a merge of the week's that the repo's queues hold.
+// (usage-week.mjs), or a ticket ledger that starts after the week does, lost a record since it began, lacks
+// an admission or a merge of the week's that the repo's queues hold, or holds a merge with no PR that may be the
+// week's (unnamedMerges).
 // Coverage is read afresh from the transcripts, which each login keeps for a limited time, so a week is
 // scored soon after it matures.
 //
@@ -97,48 +98,32 @@ export const lostBy = ({ events, torn, gaps, missed }) => [...gaps, ...torn].red
 // an event of its own.
 const mergeOf = (e) => (e.type === 'merged' ? { ...e.data, at: e.at } : e.data?.fields?.merge);
 
-// The PR ledger event `e` records its ticket on, null where it records none.
-function prOf(e) {
-  const f = e.data?.fields;
-  const pr = f?.result?.pr ?? f?.draft_pr ?? (['finished', 'pr_opened'].includes(e.type) ? e.data.pr : null);
-  return pr == null ? null : Number(pr);
-}
-
-// Each merge `events` record: [{ key, batch, m, pr }], `pr` its PR, or where it names none the last its ticket was
-// recorded on since its admission, null with neither. `queue.mjs merged` takes a merge with no PR, and a later
-// record naming one replaces it on the ticket, so the two are one merge, at the earlier of their times: unless the
-// later one is neither on the PR the ticket had nor, with none recorded, made by the time the first was, and either
-// the ticket was worked on again between them or the later one is a whole record (its merger, head and base, as the
-// merge driver writes it, at GitHub's time) of a merge made after the first.
-const isWhole = (m) => m.by != null && m.head_sha != null && m.base != null;
-// Whether event `e` sends its ticket back to work after merge record `u` was written. One sent back from done has no
-// `requeued` event, only its requeued_at; a moved ticket's row repeats an older one.
-const sentBack = (e, u) => ['admitted', 'requeued', 'spawned'].includes(e.type) || ms(e.data?.fields?.requeued_at) > u.written;
+// Each merge `events` record: [{ key, batch, m, since }], `since` (ms) when the ledger first names its ticket. A
+// ticket's records of one PR are one merge, each given the earliest of their times. `queue.mjs merged` takes a merge
+// with no PR, and nothing says which PR's merge that is but a record at the same time that names one, which stands
+// for it. One with no such record is left with its `pr` null, never matched by guess (unnamedMerges).
 function mergesIn(events) {
-  const out = [], had = new Map(), open = new Map();
+  const recs = [], since = new Map(), named = new Set(), first = new Map();
   for (const e of events) {
     if (!e.key) continue;
-    const waiting = open.get(e.key) ?? [];
-    if (['admitted', 'seeded'].includes(e.type)) had.delete(e.key);
-    const pr = prOf(e), was = had.get(e.key);
-    for (const u of waiting) if (sentBack(e, u) || (pr != null && was != null && pr !== was)) u.reworked = true;
-    if (pr != null) had.set(e.key, pr);
+    if (!since.has(e.key)) since.set(e.key, ms(e.at));
     const m = mergeOf(e);
     if (!m) continue;
-    const rec = { key: e.key, batch: e.batch, m, pr: m.pr == null ? had.get(e.key) ?? null : Number(m.pr), written: ms(e.at) };
-    out.push(rec);
-    if (m.pr == null) { open.set(e.key, [...waiting, rec]); continue; }
-    for (const u of waiting) {
-      const after = ms(m.at) > ms(u.m.at);
-      const another = u.pr == null ? after : u.pr !== rec.pr;
-      if (another && (u.reworked || (after && isWhole(m)))) continue;
-      out.splice(out.indexOf(u), 1);
-      if (ms(u.m.at) < ms(rec.m.at)) rec.m = { ...m, at: u.m.at };
-    }
-    open.delete(e.key);
+    recs.push({ key: e.key, batch: e.batch, m, since: since.get(e.key) });
+    if (m.pr == null) continue;
+    named.add(`${e.key}\0${ms(m.at)}`);
+    const was = first.get(`${e.key}\0${m.pr}`);
+    if (!(ms(was) <= ms(m.at))) first.set(`${e.key}\0${m.pr}`, m.at);
   }
-  return out;
+  return recs.filter((r) => r.m.pr != null || !named.has(`${r.key}\0${ms(r.m.at)}`))
+    .map((r) => (r.m.pr == null ? r : { ...r, m: { ...r.m, at: first.get(`${r.key}\0${r.m.pr}`) } }));
 }
+
+// The merges `events` record with no PR that no record settles, one a ticket and time: [{ key, since, at (ms) }].
+// Each may be one that is counted already, or one that is not, made at any time from `since` to `at`, when it was
+// typed. A later PR's merge can go unrecorded behind it too (queue-store.mjs laterMerge).
+export const unnamedMerges = (events) => [...new Map(mergesIn(events).filter((r) => r.m.pr == null)
+  .map(({ key, since, m }) => [`${key}\0${m.at}`, { key, since, at: ms(m.at) }])).values()];
 
 // What the moves `events` record say of their tickets' admissions: { joined, unadmitted }. A ticket moved to another
 // batch without its PR joins that queue at the time of the move (queue.mjs transfer), which is no admission:
@@ -188,18 +173,22 @@ export function unlogged(events, batches) {
     const times = [...set].sort((a, b) => a - b);
     return times.filter((at, i) => !(logged.get(key) ?? []).some((x) => x >= at && !(x >= times[i + 1]))).map((at) => ({ key, from: at, at }));
   })];
-  const named = new Set(), dated = new Set();
+  const named = new Set(), dated = new Set(), numbered = new Set();
   const dateOf = (key, at) => `${key}\0${ms(at)}`;
   const nameOf = (key, m) => `${dateOf(key, m.at)}\0${m.pr ?? ''}`;
   for (const e of events) {
     const m = mergeOf(e);
-    if (m) { named.add(nameOf(e.key, m)); dated.add(dateOf(e.key, m.at)); }
+    if (m) { named.add(nameOf(e.key, m)); dated.add(dateOf(e.key, m.at)); numbered.add(`${e.key}\0${m.pr}`); }
     if (e.data?.fields?.merged_at) dated.add(dateOf(e.key, e.data.fields.merged_at));
   }
   const merges = rows.flatMap(({ key, t, batch }) => {
     const lost = t.merge && !named.has(nameOf(key, t.merge)) ? [t.merge] : [];
     // merged_at keeps the first merge once `merge` names a later one. One done by another's PR has that PR's time.
     if (t.merged_at && !t.done_by && ms(t.merged_at) !== ms(t.merge?.at) && !dated.has(dateOf(key, t.merged_at))) lost.push({ pr: null, base: null, at: t.merged_at });
+    // A PR of its own a pass read merged, whose merge no record names.
+    const st = t.pr_status?.state === 'MERGED' ? t.pr_status : null;
+    const its = (x) => x != null && Number(x) === Number(st?.pr);
+    if (st && [t.result?.pr, ...mergedPrs(t).map((x) => x.pr)].some(its) && !its(t.merge?.pr) && !numbered.has(`${key}\0${st.pr}`)) lost.push({ pr: st.pr, base: null, at: st.merged_at });
     return lost.filter((m) => ms(m.at) >= start).map((merge) => ({ type: 'legacy_set', key, batch, at: merge.at, data: { fields: { merge } } }));
   });
   return { admissions, merges };
@@ -244,7 +233,7 @@ export function mainMerges(events, { home, ghRepo, batches, view }) {
       if (url && repoOfPr(url) !== here) continue;
     }
     const base = m.base ?? (holding ? holding.q.base || home : null);
-    if (base === home) { place(e.key, m, e.pr ?? e.key, at); continue; }
+    if (base === home) { place(e.key, m, m.pr ?? e.key, at); continue; }
     // The batch whose promotion takes `base` to main: the one on it then, for a batch can leave the slot its
     // merges name (move-batch.mjs) and a later one can take its base, else the ticket's own, where that is on one.
     const on = base ? batches.filter((b) => b.q.base === base) : [];
@@ -286,6 +275,12 @@ export function cohortOf({ repo, week, events, lost, merged, missing, lines, cov
   const spans = new Map();
   for (const a of admissions) spans.set(a.key, [...(spans.get(a.key) ?? []), { from: a.at, to: a.at + HORIZON_DAYS * DAY_MS }]);
   const ofCohort = (m) => spans.has(m.key) && inside(spans.get(m.key), m.at);
+  // One made in the week, or in a horizon of it, whichever time it was made at.
+  const unnamed = unnamedMerges(events).filter((m) => m.since < week.to && m.at >= week.from);
+  if (unnamed.length) {
+    const [{ key, at }] = unnamed, when = new Date(at).toISOString();
+    return out('incomplete', `${plural(unnamed.length, 'merge')} recorded with no PR may be one already counted or not (${key} at ${when}${unnamed.length > 1 ? ` and ${unnamed.length - 1} more` : ''}); queue.mjs merged ${key} ${when} --pr <n> --base <branch> names it`);
+  }
   const unmerged = [...missing.merges.merges, ...missing.merges.unplaced].filter((m) => ofCohort(m) || inside([week], m.at));
   if (unmerged.length) return lacks('merge', unmerged);
   const failed = failedDays(coverage);

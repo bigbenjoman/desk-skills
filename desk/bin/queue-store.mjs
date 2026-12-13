@@ -174,6 +174,9 @@ export function archivable(q, key) {
   // A later PR of its own read merged whose merge is not recorded yet (its write failed): kept, so the next
   // pass records it, and that record owes the Done step.
   if (own && laterMerge(t, t.result.pr, own)) return false;
+  // A merge recorded with no PR: kept until `queue.mjs merged` names it, which an archived ticket refuses. Until
+  // then cohort-score.mjs scores no week it may be in, and no later merge of the ticket's is recorded (laterMerge).
+  if (t.merge && t.merge.pr == null) return false;
   // A merged PR's criteria its review left for after the merge that the pass has not made follow-on
   // steps yet: an append it skipped is owed to the next pass, so the ticket stays.
   if (!closed && postMergeUnmade(t)) return false;

@@ -68,8 +68,10 @@ unique merges to main they produced in that time, parked and failed tickets' spe
 yield, size mix, merges, guardrail rates, quota and cash print beside it. A week gets no figure until
 its last 14 days have passed, when a day it needs fails the coverage check of `usage-ledger.mjs
 reconcile --week`, or when the repo's ticket ledger lost a record since the week began or lacks an
-admission or a merge of the week's that its queues hold. The coverage check reads the session
-transcripts, which are kept for a limited time, so run the score soon after a week matures.
+admission or a merge of the week's that its queues hold. Nor does one that may hold a merge recorded
+with no PR, until `queue.mjs merged` records it again at the same time with its PR: the score prints
+that command. The coverage check reads the session transcripts, which are kept for a limited time, so
+run the score soon after a week matures.
 
 **A batch with work ready and nothing moving gets a named diagnosis** (`stall-sentinel.mjs`, config
 §3b "Stall sentinel" and "Stall hours"). Once every pass for "Stall hours" (unset: 3) has had ready

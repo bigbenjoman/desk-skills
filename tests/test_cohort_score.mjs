@@ -162,39 +162,45 @@ const wrote = (writes, ...lost) => [...EVENTS.filter((e) => !lost.includes(e.id)
   t('a ticket from before the ledger, moved out of a batch the ledger had not seen, lost none', against(wrote([['E-1', alone.write[1], {}, { 'T-2': { ...alone.batches[0].q.tickets['T-2'], moved_from: { batch: 'E-0', base: 'main', at: alone.write[1] } } }]], 'e3', 'e6'), alone.batches), 4.5);
 }
 {
-  // T-2's merge recorded with no PR, then each later row of `rows` ([time, row]), on a ticket that held `row` before.
+  // T-2's merge recorded with no PR, then each later row of `rows` ([time, row, PR]), on a ticket that held `row`
+  // before. A row's `at` is the time its merge is given, else the time it is typed, and `by` records it whole, as
+  // the merge driver does. Gives the week's merges, or 'unnamed' or the reason where it gets no figure.
   const FIRST = '2026-11-04T09:00:00.000Z';
-  // A row with `by` has its merge recorded whole, as the merge driver does.
   const noted = (row, ...rows) => {
-    const merge = (pr, when, by = null) => ({ merge: { by, pr, head_sha: by && 'bbbbbbb', base: by && 'main', at: when } });
+    const merge = (pr, when, by = null, base = by && 'main') => ({ merge: { by, pr, head_sha: by && 'bbbbbbb', base, at: when } });
     const steps = [[FIRST, { ...row, ...merge(null, FIRST), merged_at: FIRST }]];
-    for (const [when, { by, at, ...more }, pr] of rows) steps.push([when, { ...steps.at(-1)[1], ...more, ...(pr ? merge(pr, at ?? when, by) : {}) }]);
+    for (const [when, { by, base, at, ...more }, pr] of rows) steps.push([when, { ...steps.at(-1)[1], ...more, ...(pr ? merge(pr, at ?? when, by, base) : {}) }]);
     const held = { key: 'T-2', state: 'parked' };
     const writes = [['2026-11-03T12:00:00.000Z', row], ...steps].map(([when, r], i, all) => ['standing', when, { 'T-2': i ? all[i - 1][1] : held }, { 'T-2': r }]);
     const { c } = score({ events: wrote(writes), batches: inQueue({ 'T-2': steps.at(-1)[1] }) });
-    return c.merges ?? c.why;
+    return c.merges ?? (/recorded with no PR/.test(c.why) ? 'unnamed' : c.why);
   };
   const DONE = { key: 'T-2', state: 'done', result: { pr: 12 } };
-  const NO_PR = { key: 'T-2', state: 'triaged', result: null };
-  const RUN = [['2026-11-04T12:00:00.000Z', { state: 'triaged' }], ['2026-11-04T13:00:00.000Z', { state: 'running', session_id: 's', result: null }]];
+  const NO_PR = { key: 'T-2', state: 'done', result: null };
   const LATER = '2026-11-05T09:00:00.000Z';
-  t('a merge recorded with no PR counts once', [noted(DONE), noted(NO_PR)], [3, 3]);
-  t('and still once when recorded again with its PR, whether the ticket named that PR, another or none', [noted(DONE, [LATER, {}, 12]), noted(DONE, [LATER, {}, 15]), noted(NO_PR, [LATER, { state: 'done', result: { pr: 12 } }, 12])], [3, 3, 3]);
-  t('at the first record\'s time, though the second was made after the horizon', noted(DONE, ['2026-11-20T09:00:00.000Z', {}, 12]), 3);
-  t('once too where a fix try queued on the merged PR ended between them', [noted(DONE, ...RUN, [LATER, { state: 'done', result: { pr: 12 } }, 12]), noted(NO_PR, ...RUN, [LATER, { state: 'done', result: { pr: 12 }, at: '2026-11-04T08:00:00.000Z' }, 12])], [3, 3]);
-  t('but a later PR\'s merge, after the ticket was worked on again, is a second', [noted(DONE, ...RUN, [LATER, { state: 'done', result: { pr: 16 } }, 16]), noted(NO_PR, ...RUN, [LATER, { state: 'done', result: { pr: 16 } }, 16]), noted(DONE, [LATER, { result: { pr: 16 } }], [LATER, {}, 16])], [4, 4, 4]);
+  const LAST = '2026-11-06T09:00:00.000Z';
+  const PAST = '2026-11-20T09:00:00.000Z';
   const driver = { by: 'merge-driver' };
-  t('so is another PR\'s merge the driver made after the first, with no new work between them', [noted(DONE, [LATER, driver, 15]), noted(NO_PR, [LATER, driver, 15])], [4, 4]);
-  t('and, after the horizon, it neither joins the week nor replaces the first', noted(DONE, ['2026-11-20T09:00:00.000Z', driver, 15]), 3);
-  t('but the driver\'s record of the first merge itself, by its PR or its time, is not', [noted(DONE, [LATER, driver, 12]), noted(DONE, [LATER, { ...driver, at: FIRST }, 15]), noted(NO_PR, [LATER, { ...driver, at: FIRST }, 12])], [3, 3, 3]);
-  // A done ticket requeued, as queue.mjs requeue writes it, then finished by hand with no worker run.
-  const BACK = '2026-11-04T12:00:00.000Z';
-  const DONE_NO_PR = { ...NO_PR, state: 'done' };
-  const back = (requeued_at) => [BACK, { state: 'triaged', requeued_at }];
-  t('a done ticket requeued is worked on again, though the ledger has no requeued event for it', [noted(DONE_NO_PR, back(BACK), [LATER, { state: 'done', result: { pr: 16 } }, 16]), noted(DONE, back(BACK), [LATER, { state: 'done', result: { pr: 16 } }, 16])], [4, 4]);
-  t('but its first merge recorded again with its PR is still one, as is a row repeating an older requeue', [noted(DONE, back(BACK), [LATER, { state: 'done' }, 12]), noted(DONE_NO_PR, back('2026-11-03T13:00:00.000Z'), [LATER, { state: 'done', result: { pr: 12 } }, 12])], [3, 3]);
-  t('the requeue of a done ticket is in the ledger only as its requeued_at', queueEvents({ tickets: { 'T-2': DONE_NO_PR } }, { tickets: { 'T-2': { ...DONE_NO_PR, ...back(BACK)[1] } } }, { batch: 'standing', at: BACK }).map((e) => [e.type, e.data.fields?.requeued_at]), [['legacy_set', BACK]]);
+  const both = (...rows) => [DONE, NO_PR].map((row) => noted(row, ...rows));
+  // The record that settles the first: its time, naming PR 12 and its base, as the score's own command does.
+  const named = [LAST, { at: FIRST, base: 'main' }, 12];
+  t('a merge recorded with no PR leaves the week with no figure, whether its ticket names a PR or none', both(), ['unnamed', 'unnamed']);
+  t('recorded again at its time with its PR, by hand or whole, it counts once', [both(named), both([LAST, { ...driver, at: FIRST }, 12])], [[3, 3], [3, 3]]);
+  t('recorded again at another time it may be one merge or two, so no figure until a record at its time names it', [both([LATER, {}, 12]), both([LATER, driver, 12]), both([LATER, driver, 12], named)], [['unnamed', 'unnamed'], ['unnamed', 'unnamed'], [3, 3]]);
+  t('another PR\'s merge after it settles nothing, and counts beside it once the first is named', [both([LATER, driver, 15]), both([LATER, driver, 15], named)], [['unnamed', 'unnamed'], [4, 4]]);
+  t('a PR recorded at two times merged at the earlier, and another\'s merge after the horizon is not the week\'s', [both(named, [PAST, driver, 12]), both(named, [PAST, driver, 15])], [[3, 3], [3, 3]]);
+  // The ticket requeued and done on PR 16, which a person merges: no pass records that behind an unnamed merge.
+  const AT16 = '2026-11-05T08:00:00.000Z';
+  const on16 = (state) => [LATER, { result: { pr: 16 }, requeued_at: LATER, pr_status: { pr: 16, state, merged_at: state === 'MERGED' ? AT16 : null } }];
+  t('a later PR read merged with no record of its merge leaves no figure either, the first named or not', [both(on16('MERGED')), both(on16('MERGED'), named)], [['unnamed', 'unnamed'], [lacks('merge', 'T-2'), lacks('merge', 'T-2')]]);
+  t('until that merge is recorded too, or where that PR was closed unmerged', [both(on16('MERGED'), named, [LAST, { at: AT16, base: 'main' }, 16]), both(on16('CLOSED'), named)], [[4, 4], [3, 3]]);
+  // T-9, admitted in no cohort here at `from`, its merge typed at `when` with no PR.
+  const other = (from, when) => ((c) => c.ratio ?? c.why)(score({ events: [...EVENTS, { type: 'admitted', key: 'T-9', batch: 'standing', at: from, data: {} },
+    { type: 'legacy_set', key: 'T-9', batch: 'standing', at: when, data: { fields: { merge: { by: null, pr: null, head_sha: null, base: null, at: when } } } }].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)) }).c);
+  t('one typed later may have been made in the week, and the reason gives the command that names it', other('2026-10-31T00:00:00.000Z', PAST), `1 merge recorded with no PR may be one already counted or not (T-9 at ${PAST}); queue.mjs merged T-9 ${PAST} --pr <n> --base <branch> names it`);
+  t('one typed before the week, or of a ticket the ledger first holds after it, is none of the week\'s', [other('2026-10-30T10:00:00.000Z', '2026-10-31T00:00:00.000Z'), other('2026-11-09T00:00:00.000Z', PAST)], [6, 6]);
 }
+t('a PR recorded merged in two weeks is in the first one\'s merges only', C.mainMerges(['2026-11-05', '2026-11-09'].map((d) => ({ type: 'merged', key: 'T-1', batch: 'standing', at: `${d}T00:00:00.000Z`, data: { by: 'd', pr: 11, head_sha: 'aaaaaaa', base: 'main' } })), { home: 'main', ghRepo: 'o/acme', batches: [] }).merges.map((m) => new Date(m.at).toISOString().slice(0, 10)), ['2026-11-05', '2026-11-05']); // cut-ok: a day
 t('a week with no admission says so', lineOf(score({ events: EVENTS.slice(0, 1) }).text, REPO), 'o__acme: no ticket admitted');
 
 // ---- AC7: maturity -----------------------------------------------------------------------------------------
