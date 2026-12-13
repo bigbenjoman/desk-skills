@@ -29,7 +29,7 @@ import { logText, reviewCallsPath, rolloutLogs, rolloutName, userPrompts } from 
 import { repeatVerdicts } from './call-fingerprint.mjs';
 import { RECORDED, canon, deciderCalls, lostRecord, readRecords, recordOf } from './control-plane-records.mjs';
 import { clipText } from './cut-text.mjs';
-import { jsonlRows } from './jsonl-rows.mjs';
+import { jsonEvents, jsonlRows } from './jsonl-rows.mjs';
 import { CODEX_PROBE_PROMPT, DIAGNOSIS_OPENING, JUDGE_OPENING } from './prompt-openings.mjs';
 import { codexTurns, codexUseDirs } from './subscription-use.mjs';
 import { stateDirs, usageDir } from './usage-pace.mjs';
@@ -57,15 +57,6 @@ const firstLine = (text) => clipText(String(text).split('\n').map((l) => l.trim(
 const CHUNK = 1 << 20;
 
 // ---- the transcripts -----------------------------------------------------------------------------
-// The lines of `text` as objects.
-function linesOf(text) {
-  const out = [];
-  for (const l of text.split('\n')) {
-    if (!l.trim()) continue;
-    try { const d = JSON.parse(l); if (d && typeof d === 'object') out.push(d); } catch { /* not JSON */ }
-  }
-  return out;
-}
 // The lines of the file at `path`, read `chunk` bytes at a time, so only a chunk and the line it ends in
 // are held. A file that cannot be read has none.
 function* fileLines(path, chunk = CHUNK) {
@@ -181,7 +172,7 @@ const PERSONS = /cli|tui|vscode|desktop/i;
 // by. `usd` is null where no token reading prices the whole of it, and `person` is whether the log says it
 // was an interactive session; one that does not say is taken as a call, never dropped.
 function codexSession(text) {
-  const lines = linesOf(text);
+  const lines = jsonEvents(text);
   const meta = lines.find((e) => e.type === 'session_meta')?.payload ?? {};
   const times = lines.map((e) => Date.parse(e.timestamp)).filter(Number.isFinite);
   if (!times.length) return null;
