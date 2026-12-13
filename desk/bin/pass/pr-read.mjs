@@ -16,7 +16,8 @@
 // confirms the head live before it marks the PR ready (headMoved): that read decides a write.
 import { logWrittenAt } from '../desk-q-audit.mjs';
 import { latestPerCheck, normaliseRollup } from '../gate.mjs';
-import { DEGRADED_ENV, prRead } from '../mirror/reads.mjs';
+import { DEGRADED_MS, degradedRun, prRead, viewOf } from '../mirror/reads.mjs';
+import { asksPast, readRequest, slugOf, storedPr } from '../mirror/store.mjs';
 import { FRESH_PR_FIELDS, prViewOf } from '../pr-reads.mjs';
 
 // The tick holds only a PR's last commit, where gh lists them all.
@@ -29,9 +30,10 @@ const fromTick = (tick, n, fields) => {
 };
 // What `gh args` prints, answered from the tick's reads `tick` (readTick's map) for repo `repo`: a `gh pr
 // view <n> --repo <repo> --json <fields>` whose fields the tick holds, none of them a body, comments or
-// commits. Undefined for any other command, which is run.
-export function tickAnswer(tick, repo, cmd, args) {
-  if (cmd !== 'gh' || !tick?.size) return undefined;
+// commits. Undefined for any other command, which is run, and for a read made with the mirror down
+// (`opts`, degradedRun's env): that one is read live.
+export function tickAnswer(tick, repo, cmd, args, opts) {
+  if (cmd !== 'gh' || !tick?.size || opts?.env?.DESK_GH_MIRROR === 'degraded') return undefined;
   const p = prViewOf(args);
   if (!p || p.fields.some((f) => NOT_FROM_TICK.has(f))) return undefined;
   const [r, n] = p.key.split('#');
@@ -103,8 +105,21 @@ export function prView(n, { repo, args, tick, before, run, finished = null, unre
   if (m.source === 'gone') { gone?.(m.why); return null; }
   if (m.source === 'mirror') return { v: m.view, copied: true, live: false };
   const live = before(args) === undefined;
-  const raw = run(args, m.mode === 'degraded' ? { env: { ...process.env, ...DEGRADED_ENV } } : {});
+  const raw = run(args, degradedRun(m.mode));
   try { return { v: JSON.parse(raw), copied: false, live }; } catch { return null; }
+}
+
+// prRead of PR #n for a parked ticket's condition. The mirror fetches a closed PR only when asked, so by
+// the next pass its copy is past the open PRs' limit and would never be read: one that answered the last
+// request is taken if fetched within DEGRADED_MS, unless `checks` is wanted and it holds only the first
+// of them. Looked at before prRead asks for a newer one.
+export function prCopy(repo, n, { checks = true } = {}) {
+  const slug = slugOf(repo), kept = storedPr(slug, n)?.p;
+  const shut = kept?.value?.state === 'CLOSED' && !asksPast(readRequest(slug, n), kept)
+    && Date.now() - Date.parse(kept.fetched_at) <= DEGRADED_MS;
+  const m = prRead(repo, n, { checks });
+  if (m.source === 'unread' && shut && !(checks && kept.value.checks?.complete === false)) return { source: 'mirror', view: viewOf(kept.value) };
+  return m;
 }
 
 // PR #n's checks for a clears-when checks-pass (clears-when.mjs checkCond): { headRefOid, checks },
@@ -114,9 +129,9 @@ export function prView(n, { repo, args, tick, before, run, finished = null, unre
 // `run(opts)` reads `gh pr view n --json headRefOid,statusCheckRollup`, under
 // DESK_GH_MIRROR=degraded with the mirror down. Throws where GitHub has no such PR, as a live read would.
 export function checksView(n, { repo, run }) {
-  const m = prRead(repo, n);
+  const m = prCopy(repo, n);
   if (m.source === 'unread') return { unread: m.why };
   if (m.source === 'gone') throw new Error(`gh pr view ${n}: ${m.why}`);
-  const v = m.source === 'mirror' ? m.view : JSON.parse(run(m.mode === 'degraded' ? { env: { ...process.env, ...DEGRADED_ENV } } : {}));
+  const v = m.source === 'mirror' ? m.view : JSON.parse(run(degradedRun(m.mode)));
   return { headRefOid: v?.headRefOid, checks: latestPerCheck(normaliseRollup(v?.statusCheckRollup)) };
 }

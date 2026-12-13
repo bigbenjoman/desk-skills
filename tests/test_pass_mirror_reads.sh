@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# suite: pass: mirror reads (a whole pass undrafting from the GitHub mirror's copy, one confirming read per write)
+# layer: L3
+# covers: desk/bin/pass.mjs desk/bin/pass/pr-facts.mjs desk/bin/pass/pr-read.mjs
+# The real pass.mjs and queue.mjs with the machine's mirror reads on, a stub mirror store whose daemon is
+# this shell, and a gh stub that counts every call: a clean draft is undrafted with its state and checks
+# read from the mirror, one live read of its body and comments and one confirming read; a live read that
+# contradicts it, and a copy over 2 minutes old, make no write. Scratch HOME only.
+# check() evals its condition string, so the variables it reads look unused to shellcheck.
+# shellcheck disable=SC2034
+# shellcheck source=pass_setup.sh
+. "$(dirname "$0")/pass_setup.sh"
+pick_up
+fr_gh; config_r
+export DESK_CONFIG="$T/config-r.md" DESK_QUEUE="$T/queue-m.json" DESK_AUTOPILOT_STATE="$T/state-m"
+export DESK_MACHINE="$T/machine.md" DESK_MIRROR_DIR="$T/mirror" DESK_MIRROR_SHADOW_DIR="$T/shadow"
+printf '# Machine profile\n\n## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `github-mirror-reads` | `on` | test |\n' > "$T/machine.md"
+mkdir -p "$T/state-m/logs"
+q init m; q add K-1; q set K-1 state=done lane=A branch=fix/K-1 result.pr=741
+H=$H1
+
+# mirrored <copy age in ms>: the mirror holds PR 741, a draft at $H whose review is clean.
+mirrored(){
+  rm -rf "$T/mirror"
+  node --input-type=module -e '
+    const [src, root, head, ago, pid] = process.argv.slice(1);
+    const S = await import(`${src}/desk/bin/mirror/store.mjs`);
+    const now = Date.now(), iso = (ms) => new Date(ms).toISOString();
+    const body = ["<!-- desk-review:local -->", `<!-- desk-review:verdict v=1 sha=${head} p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0 vendor=codex round=1 -->`, "**desk-review, round 1**"].join("\n");
+    const value = { number: 741, state: "OPEN", draft: true, author: "ben", head_ref: "fix/K-1", head_sha: head, base_ref: "main", merge_state: "BLOCKED", mergeable: "MERGEABLE", body: "## Summary",
+      reviews: [{ id: "PRR_741", author: "ben", state: "COMMENTED", body, submitted_at: iso(now), commit: head }], checks: { complete: true, contexts: [{ kind: "check", name: "tests", status: "COMPLETED", conclusion: "SUCCESS" }] } };
+    S.writeMirror({ pid: Number(pid), started_at: iso(now - 3600000), cycle_at: iso(now), on: true }, root);
+    S.writeRepo("acme__widgets", { repo: "acme/widgets", snapshot_at: iso(now), synced_at: iso(now) }, root);
+    S.writePrs("acme__widgets", { prs: { 741: { value, fetched_at: iso(now - Number(ago)), source: "snapshot", fingerprint: "f" } } }, root);
+  ' "$SRC" "$T/mirror" "$H" "$1" "$$"
+}
+# The pass's reads of PR 741, by the fields asked for.
+views(){ grep '^pr view 741 ' "$T/gh-calls" | sed 's/.*--json //' | tr '\n' ' '; }
+run(){ frx 741 "$H" "$H" 'p0=0 p1=0 p2=0'; : > "$T/gh-calls"; out=$(node "$B/pass.mjs" 2>&1); }
+
+mirrored 1000; run
+check "DS-1267 AC1 a draft's state and checks come from the mirror: the reads are its body and comments, then one confirming read" \
+  '[ "$(views)" = "body,comments state,headRefOid,mergedBy,isDraft,reviewDecision,statusCheckRollup,baseRefName,reviews " ] && ! grep -q "^run view" "$T/gh-calls"'
+check "DS-1267 AC3 and it is marked ready after that read" 'grep -q "^pr ready 741 --repo acme/widgets" "$T/gh-calls"'
+check "DS-1267 AC5 and the mirror is asked for a copy that shows the write" '[ -f "$T/mirror/requests/acme__widgets@741.json" ]'
+
+q set K-1 undraft=null pr_status=null
+mirrored 1000
+# GitHub has moved on since the mirror's copy: the confirming read shows the PR merged.
+frx 741 "$H" "$H" 'p0=0 p1=0 p2=0'; node -e 'const fs = require("fs"); const f = process.argv[1]; fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, "utf8")), state: "MERGED" }))' "$T/fr/741.json"
+: > "$T/gh-calls"; out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1267 AC3 a live read that contradicts the decision skips the write and says so" \
+  '! grep -q "^pr ready 741" "$T/gh-calls" && echo "$out" | grep -qF "marking it ready was skipped after its live read: it is merged"'
+
+q set K-1 undraft=null pr_status=null
+mirrored 130000; run
+check "DS-1267 AC7 a copy over 2 minutes old is unread: no read of the PR, no write, and a refresh asked" \
+  '[ -z "$(views)" ] && ! grep -q "^pr ready" "$T/gh-calls" && [ -f "$T/mirror/requests/acme__widgets@741.json" ]'
+
+# With mirror reads off, a checks-pass park is read by the pass's own reader, over GitHub.
+export DESK_MACHINE="$T/no-machine.md"
+q add K-2; q set K-2 state=parked lane=A branch=fix/K-2 'park={"question":"waiting on CI","clears_when":{"kind":"checks-pass","pr":742,"checks":["tests"]}}'
+frx 742 "$H" "$H" 'p0=0 p1=0 p2=0'; out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1267 AC6 with mirror reads off, a park waiting on a PR's checks clears once they pass" '[ "$(field K-2 park)" = null ]'
+
+echo "pass mirror reads: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]
