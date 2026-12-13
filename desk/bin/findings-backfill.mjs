@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { allBatches } from './batches.mjs';
 import { readQueue } from './batch-state.mjs';
-import { findingsPath, flaggedRound, isTargeted, lineKey, noteKey, openGaps, parseFindings, readJsonl, reviewRounds, runsPath, sameCounts, verdictLine } from './findings.mjs';
+import { findingsPath, flaggedRound, isTargeted, lineKey, noteKey, openGaps, parseFindings, readJsonl, reviewRounds, roundKey, roundRows, runsPath, sameCounts, verdictLine } from './findings.mjs';
 import { loginIn } from './gate.mjs';
 import { readLogFile } from './harvest.mjs';
 import { repoOfPr } from './pass/pr-status.mjs';
@@ -59,7 +59,8 @@ function readResults(state, key) {
   return names.flatMap((n) => {
     try {
       const r = JSON.parse(readFileSync(join(dir, n), 'utf8'));
-      const as = (reviewer) => parseFindings(findingsLine(r, reviewer).replace(/^AUTOPILOT_FINDINGS: /, '')).line;
+      const run = /^desk-review-results-(.*)\.json$/.exec(n)[1]; // the review's id, as verdict.mjs reads it
+      const as = (reviewer) => parseFindings(findingsLine(r, reviewer, { run }).replace(/^AUTOPILOT_FINDINGS: /, '')).line;
       const { head, round, p0, p1 } = as('self');
       return [{ head, round, p0, p1, as }];
     } catch { return []; }
@@ -86,8 +87,15 @@ export function backfillTicket({ state, key, merged = false, posted = () => [], 
   const results = readResults(state, key);
 
   const written = [];
+  const repeats = []; // rounds of another review_run at a recorded line's reviewer, head and round, as recordFindings notes them
+  const held = new Set(roundRows(state, key).map(roundKey));
   const add = (line, run) => {
-    if (recorded.some((l) => !l.from && lineKey(l) === lineKey(line))) return;
+    const known = held.has(roundKey(line));
+    held.add(roundKey(line));
+    if (recorded.some((l) => !l.from && lineKey(l) === lineKey(line))) {
+      if (line.review_run && !known) repeats.push({ at: now, ticket: key, run, round_repeat: line });
+      return;
+    }
     const l = { ticket: key, ...line, run, at: now, backfilled: true };
     written.push(l);
     recorded.push(l);
@@ -175,7 +183,7 @@ export function backfillTicket({ state, key, merged = false, posted = () => [], 
   // The gaps found here keep a ticket whose other rounds were recovered from reading as complete; with none
   // recovered it still has no findings file, which says as much. The notes go first: a run stopped between
   // the two leaves the gaps, never a file that reads as whole.
-  append(runsPath(state, key), [...(written.length ? lost : []), ...settled]);
+  append(runsPath(state, key), [...(written.length ? lost : []), ...settled, ...repeats]);
   append(findingsPath(state, key), written);
   return { written, settled: settled.length, unrecoverable };
 }

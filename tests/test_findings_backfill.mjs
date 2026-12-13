@@ -6,7 +6,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { backfill, backfillTicket, postedVerdicts, report } from '../desk/bin/findings-backfill.mjs'
-import { findingsPath, latestPrFindings, openGaps, recordFindings, runsPath } from '../desk/bin/findings.mjs'
+import { findingsPath, latestPrFindings, openGaps, recordFindings, roundRows, runsPath } from '../desk/bin/findings.mjs'
 import { withOutcomes } from '../desk/bin/levers-evaluate.mjs'
 import { scratch } from './scratch.mjs'
 
@@ -160,6 +160,14 @@ t('and so is one only its flag\'s counts still hold', carriedOf('aimed-log', (at
   writeFileSync(log, '')
   backfillTicket({ state: at, key: 'F-9' })
 }), [[1, true]])
+
+// Two reviews of one head and round, told apart by their review_run: the second goes in the run record, as the recorder puts it.
+const twice = join(dir, 'twice')
+mkdirSync(join(twice, 'logs'), { recursive: true })
+writeFileSync(join(twice, 'logs', 'F-9.log'), `${['a', 'b', 'b'].map((review_run) => says(`AUTOPILOT_FINDINGS: ${JSON.stringify({ ...cleanLine, review_run })}`)).join('\n')}\n`)
+const backTwice = () => { backfillTicket({ state: twice, key: 'F-9', merged: true }); return roundRows(twice, 'F-9').map((l) => l.review_run) }
+t('a repeat of one reviewer, head and round is recovered beside the first, once however often it runs', [backTwice(), backTwice(), jsonl(findingsPath(twice, 'F-9')).length], [['a', 'b'], ['a', 'b'], 1])
+t('a line from a results file holds its review\'s id', jsonl(findingsPath(state, 'F-4')).map((l) => l.review_run).sort(), ['4444444-ddd444', '5555555-eee555'])
 
 // openGaps: a findings_recovered record settles its flag only while each round it names has a line.
 const flag = { reviewer: 'self', stage: 1 }

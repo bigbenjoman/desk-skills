@@ -45,12 +45,12 @@ t('AC2 a modified file beside it is named, and the resume file is not', run(wt),
 git(wt, 'checkout', '-q', '--', 'a.txt');
 
 const id = 'a7b84ca-k3q9xz';
-for (const f of [`desk-review-codex-brief-${id}.txt`, `desk-review-security-brief-${id}.txt`, `desk-review-results-${id}.json`, 'desk-review.md']) write(f);
+for (const f of [`desk-review-codex-brief-${id}.txt`, `desk-review-security-brief-${id}.txt`, `desk-review-results-${id}.json`, `desk-review-results-${id}.fingerprint.json`, 'desk-review.md']) write(f);
 t('AC3 the resume file and the run\'s own scratch files leave the round-end check clean', run(wt, '--run', id), { status: 0, out: '' });
 write('desk-review-codex-brief-other1-zzzzzz.txt');
 t('AC3 another run\'s scratch file is a change to this run', run(wt, '--run', id), { status: 1, out: '?? desk-review-codex-brief-other1-zzzzzz.txt' });
 git(wt, 'clean', '-fq', 'desk-review-codex-brief-other1-zzzzzz.txt');
-t('without --run the scratch files are changes, as Phase 0 needs', run(wt).out.split('\n').length, 4);
+t('without --run the scratch files are changes, as Phase 0 needs', run(wt).out.split('\n').length, 5);
 git(wt, 'clean', '-fq', '-e', '.claude');
 
 write('.claude/settings.local.json');
