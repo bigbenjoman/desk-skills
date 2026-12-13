@@ -261,7 +261,8 @@ function run(html, { hash = '', now = NOW2, store = {}, clipboard = true } = {})
   };
   const early = { state: 'early', cheaper_pct: undefined, faster_pct: undefined, time: undefined };
   t('verdict: an early trial with merges is too early to tell', headOf(early, 10), 'Too early to tell.');
-  t('verdict: costs within 1% of before levers say so', headOf({ state: 'working', cheaper_pct: 0.4, faster_pct: 0.5, time: 'same' }, 10), 'Tickets cost about what they did before levers.');
+  t('DS-1661 AC1 the headline names last week, the period its figure compares', headOf({ state: 'working', cheaper_pct: -46, faster_pct: 0, time: 'same' }, 10), 'Last week, tickets cost 46% more than before levers.');
+  t('verdict: costs within 1% of before levers say so',headOf({ state: 'working', cheaper_pct: 0.4, faster_pct: 0.5, time: 'same' }, 10), 'Last week, tickets cost about what they did before levers.');
   t('verdict: no merge yet says so', headOf(early, null), 'No ticket has merged since desk started recording, so there is nothing to compare yet.');
   t('verdict: merges with no cost recorded never say no ticket merged', headOf(early, null, 'tickets merged, none with this figure recorded'), 'Tickets have merged, but none has its cost recorded, so there is nothing to compare yet.');
   t('verdict: merges all left out never say no ticket merged', headOf(early, null, 'tickets merged, every one left out of the figures'), 'Tickets have merged, but every one was left out of the cost figures, so there is nothing to compare yet.');
