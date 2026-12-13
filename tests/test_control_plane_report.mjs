@@ -1,6 +1,6 @@
 // suite: control-plane report (dollars and calls per control-plane caller per day, checked against its records)
 // layer: L2
-// covers: desk/bin/control-plane-report.mjs desk/bin/control-plane-records.mjs desk/bin/prompt-openings.mjs
+// covers: desk/bin/control-plane-report.mjs desk/bin/control-plane-records.mjs desk/bin/prompt-openings.mjs desk/bin/triage-runs.mjs
 // control-plane-report.mjs on fixtures/control-plane/files.txt, unpacked into a scratch folder: two Claude
 // logins' transcripts, one Codex login's session logs, a state folder's records and the probe logs, for
 // 2 to 8 Nov 2026.
@@ -201,6 +201,38 @@ const repeated = reportText(of(scene('repeats', {
 t('the report counts the calls that repeat, whether the verdict matched, and the unknown apart',
   [/^ {2}caller\s+calls\s+first\s+repeats\s+same verdict\s+changed\s+no verdict\s+unknown$/m.test(repeated), /^ {2}decider\s+8\s+2\s+4\s+2\s+1\s+1\s+2$/m.test(repeated)], [true, true]);
 t('calls from before fingerprints are all unknown', /^ {2}decider\s+4\s+0\s+0\s+0\s+0\s+0\s+4$/m.test(text), true);
+
+// ---- DS-1657: a subagent's transcript filed beside its session's, and a session with no prompt
+// Every line of agent-<id>.jsonl is a sidechain's and names its session, as Claude Code files some subagents.
+const sidechain = (session, prompt, id) => [
+  { type: 'user', isSidechain: true, sessionId: session, cwd: '/x/repo', entrypoint: 'cli', timestamp: same, message: { role: 'user', content: prompt } },
+  { type: 'assistant', isSidechain: true, sessionId: session, requestId: id, timestamp: same, message: { model: 'claude-opus-5-5', usage: { output_tokens: 50000 } } }];
+const beside = of(scene('beside', {
+  'a/projects/p/int.jsonl': said('fix this', same, { entrypoint: 'cli' }),
+  'a/projects/p/agent-a1.jsonl': sidechain('int', 'Review this diff for faults', 'a1'),
+  'a/projects/p/agent-a2.jsonl': sidechain('int', 'Find the callers', 'a2'),
+  'a/projects/p/dec.jsonl': said('You are the autopilot decider for x', same, { id: 'd' }),
+  'a/projects/p/agent-d1.jsonl': sidechain('dec', 'Read the queue', 'd1'),
+  'a/projects/p/np.jsonl': [{ type: 'assistant', cwd: '/x/repo', entrypoint: 'sdk-ts', requestId: 'np', timestamp: same, message: { model: 'claude-opus-5-5', usage: { output_tokens: 50000 } } }],
+}));
+t('DS-1657 a person\'s subagents filed beside their session are the person\'s, and a decider\'s are its call\'s', rowsOf(beside), [['decider', 1, 2], ['other', 1, 1]]);
+t('DS-1657 a session with no prompt is listed by what started it', beside.other.map((s) => s.prompt), ['(no prompt, entrypoint sdk-ts)']);
+
+// ---- DS-1657: triage's runs, none overwritten, and its repeats
+const runsAt = join(T, 'runs', 'state');
+const triaged = (id, ts) => said(`Triage ticket DS-1 in x.\nWrite ONLY this JSON to ${runsAt}/triage/DS-1.json — no prose`, ts, { id });
+const run = (at, sessions, over = {}) => ({ at, ticket: 'DS-1', calls: sessions.length, sessions, fingerprint: 'h1', fingerprint_version: 1, verdict: { lane: 'A', size: 'S' }, forced: false, ...over });
+const runs = of(scene('runs', {
+  'a/projects/p/tri-a.jsonl': triaged('ta', '2026-11-03T10:00:00.000Z'),
+  'a/projects/p/tri-b.jsonl': triaged('tb', '2026-11-03T14:00:00.000Z'),
+  'a/projects/p/tri-c.jsonl': triaged('tc', '2026-11-03T16:00:00.000Z'),
+  'state/triage/runs.jsonl': [run('2026-11-03T10:00:00.000Z', ['tri-a']), run('2026-11-03T14:00:00.000Z', ['tri-b']), run('2026-11-03T16:00:00.000Z', ['tri-c'], { fingerprint: 'h2', verdict: { lane: 'B', size: 'S' } })],
+  // The latest run's log alone, as triage.sh leaves it: already counted from its row.
+  'state/triage/DS-1.log': [{ type: 'system', subtype: 'init', session_id: 'tri-c' }, { type: 'assistant', timestamp: '2026-11-03T16:00:00.000Z' }],
+  'state/triage/DS-1.calls': '1',
+}));
+t('DS-1657 every run of a ticket is counted from its row, so none reads as overwritten', [rowsOf(runs), runs.days[0].rows.map((r) => [r.check.state, r.check.why])], [[['triage', 3, 3]], [['reconciled', null]]]);
+t('DS-1657 a run on the same inputs as an earlier one is a repeat', /^ {2}triage\s+3\s+2\s+1\s+1\s+0\s+0\s+0$/m.test(reportText(runs)), true);
 
 // ---- AC10: missing, not zero
 t('AC10 a day with no transcript is missing', [day(8).missing, /^ {2}2026-11-08\s+-\s+-\s+-\s+-\s+- {2}missing: no transcript under any login$/m.test(text)], [true, true]);

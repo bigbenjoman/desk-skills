@@ -351,7 +351,8 @@ export function judgementSort(items, mode, c = {}) {
 // <state>/decider.jsonl, what the weekly settle counts read (settleCounts) and the control-plane report's
 // count of repeat verdicts (control-plane-records.mjs deciderCalls): a row per session reaped ({kind:
 // 'session', caller, id, items, settled, changed, cost, fingerprint, fingerprint_version, verdict}, the
-// fingerprint call-fingerprint.mjs's of what it was given), per repeat park the first time it is listed
+// fingerprint call-fingerprint.mjs's of what it was given), per session started ({kind: 'started', caller,
+// id, fingerprint, fingerprint_version}, startRow), per repeat park the first time it is listed
 // ({kind: 'repeat', ticket, since}), per item a session was given with no cause class ({kind:
 // 'unclassified', ticket, item, text}), and at shadow per item a code step would have settled
 // ({kind: 'would-skip', ticket, item, rule}). Every row has its `at`.
@@ -414,6 +415,12 @@ export const sessionRow = (rec, o, q, now = new Date()) => ({
   settled: o.kept ? 0 : o.settled.length, changed: o.kept ? 0 : o.settled.filter((x) => stateChanged(x.item, q)).length,
   cost: o.cost ?? null, ...(o.kept ? { kept: true } : {}),
   fingerprint: rec.fingerprint ?? null, fingerprint_version: rec.fingerprint_version ?? null, verdict: verdictOf(o, q),
+});
+
+// A session's row as it starts (`rec` startDecider's): the fingerprint of what it was given, so a call whose
+// session row is never written (the supervisor lost its record, or it is still running) still says it.
+export const startRow = (rec, now = new Date()) => ({
+  at: now.toISOString(), kind: 'started', caller: 'decider', id: rec.id, fingerprint: rec.fingerprint ?? null, fingerprint_version: rec.fingerprint_version ?? null,
 });
 
 // One window's settle counts, [from, to) in ms: `code`, the reconcile step's settles in the decision

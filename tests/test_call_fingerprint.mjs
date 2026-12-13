@@ -1,6 +1,6 @@
 // suite: call fingerprint (a decider call records what it was given and its verdict, so repeats can be counted)
 // layer: L1
-// covers: desk/bin/call-fingerprint.mjs desk/bin/decider.mjs desk/bin/control-plane-records.mjs
+// covers: desk/bin/call-fingerprint.mjs desk/bin/decider.mjs desk/bin/control-plane-records.mjs desk/bin/triage-runs.mjs
 // The fingerprint stays the same while only times, ages, the pass report and the items' order change, and
 // moves with each input a verdict rests on; a session row holds it beside the verdict; and the calls in
 // fixtures/control-plane/repeat-calls.jsonl are counted as first, repeat or unknown.
@@ -8,7 +8,9 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { FINGERPRINT_VERSION, deciderFingerprint, repeatVerdicts, timeless } from '../desk/bin/call-fingerprint.mjs';
 import { deciderCalls } from '../desk/bin/control-plane-records.mjs';
-import { deciderItems, logDecider, outcome, readDeciderLog, sessionRow } from '../desk/bin/decider.mjs';
+import { deciderItems, logDecider, outcome, readDeciderLog, sessionRow, startRow } from '../desk/bin/decider.mjs';
+import { appendRows } from '../desk/bin/session-cost.mjs';
+import { TRIAGE_RUNS_VERSION, runRow, runsPath, triageCalls } from '../desk/bin/triage-runs.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -104,6 +106,31 @@ t('AC3 a result file with no row is unknown too', [count(...DAY).calls, count(..
 t('AC2 another caller\'s call is not matched', repeatVerdicts(['decider', 'other'].map((caller, at) => ({ caller, at, fingerprint: 'a', version: 1, verdict: [] })), { from: 0, to: 9 }).map((r) => r.first), [1, 1]);
 logDecider(state, [row, { ...row, id: '2026-11-03T19-00-00-000Z' }]);
 t('a written row is read back and matched', readDeciderLog(state).length === 12 && count('2026-11-03T18:30:00Z', DAY[1]).same, 1);
+
+// ---- DS-1657: the fingerprint is written as the session starts
+const startedAt = new Date('2026-11-03T20:00:00.000Z');
+const started = { id: '2026-11-03T20-00-00-000Z', ...deciderFingerprint(call({ items })) };
+t('DS-1657 a started row holds the fingerprint of what the session was given', startRow(started, startedAt),
+  { at: startedAt.toISOString(), kind: 'started', caller: 'decider', id: started.id, fingerprint: rec.fingerprint, fingerprint_version: FINGERPRINT_VERSION });
+writeFileSync(join(state, 'decider', `${started.id}.json`), '');
+logDecider(state, [startRow(started, startedAt), startRow({ ...started, id: '2026-11-03T19-00-00-000Z' }, startedAt)]);
+const at20 = deciderCalls([state]).filter((c) => c.at === startedAt.getTime());
+t('DS-1657 a call whose session row was never written still has its fingerprint, and no verdict', at20.map((c) => [c.fingerprint, c.version, c.verdict]), [[rec.fingerprint, FINGERPRINT_VERSION, null]]);
+t('DS-1657 a call with both rows is one call, its verdict from its session row', [count(...DAY).calls, count('2026-11-03T18:30:00Z', DAY[1])], [11, { caller: 'decider', calls: 2, first: 0, repeats: 2, same: 1, changed: 0, unjudged: 1, unknown: 0 }]);
+
+// ---- DS-1657: a triage run's row
+const tri = join(root, 'triage');
+mkdirSync(tri, { recursive: true });
+writeFileSync(join(tri, 'DS-1.log'), ['{"type":"system","subtype":"init","session_id":"s1"}', 'not json', '{"type":"system","subtype":"init","session_id":"s2"}', '{"type":"system","subtype":"init","session_id":"s1"}'].join('\n'));
+writeFileSync(join(tri, 'DS-1.json'), JSON.stringify({ ticket: 'DS-1', lane: 'B', size: 'M' }));
+const runOf = (rc, hash = 'h1') => runRow({ ticket: 'DS-1', started: '2026-11-03T10:00:00.000Z', calls: '2', log: join(tri, 'DS-1.log'), rc, hash, out: join(tri, 'DS-1.json') });
+t('DS-1657 a triage run\'s row holds its sessions, calls, inputs and the lane and size it finished', runOf('0'),
+  { at: '2026-11-03T10:00:00.000Z', ticket: 'DS-1', calls: 2, sessions: ['s1', 's2'], fingerprint: 'h1', fingerprint_version: TRIAGE_RUNS_VERSION, verdict: { lane: 'B', size: 'M' }, forced: false });
+t('DS-1657 a run that failed has no verdict, and one on an unread ticket no fingerprint', [runOf('1').verdict, runOf('0', '').fingerprint], [null, null]);
+const runsState = join(root, 'runs-state');
+appendRows(runsPath(runsState), [runOf('0'), { ...runOf('0'), ticket: 'DS-2' }, { ...runOf('0'), at: '2026-11-03T11:00:00.000Z' }]);
+t('DS-1657 a triage run repeats only its own ticket\'s inputs', repeatVerdicts(triageCalls([runsState]), { from: Date.parse(DAY[0]), to: Date.parse(DAY[1]) }),
+  [{ caller: 'triage', calls: 3, first: 2, repeats: 1, same: 1, changed: 0, unjudged: 0, unknown: 0 }]);
 
 rmSync(root, { recursive: true, force: true });
 console.log(fails ? `${fails} failed` : 'all passed');
