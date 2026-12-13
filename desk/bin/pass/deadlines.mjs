@@ -154,33 +154,50 @@ export function runHoldUntil(t, runs, at) {
     : r.state === 'running' ? Date.parse(r.started_at) + spanMs(r.started_at, r.run_deadline, WAITS.test_run.ms) : NaN)).filter((x) => x > now);
   return ends.length ? Math.max(...ends) : null;
 }
+// The real progress ticket `t` has made, as the advance step reads it (progressOf's `moved`): its stage
+// and the head it last saw. A suite wait's end moves progress_at on with no change here.
+const progressMark = (t) => {
+  const sha = t.progress_sha && typeof t.progress_sha === 'object' ? t.progress_sha : {};
+  return { stage: String(t.stage ?? '?'), head: sha.head ?? null, pushed: sha.pushed ?? null };
+};
+const sameMark = (a, b) => !!a && typeof a === 'object' && a.stage === b.stage && (a.head ?? null) === b.head && (a.pushed ?? null) === b.pushed;
 // Running ticket `t`'s run pause after this pass at `at`, with `mode`: { pause, progress_at }. `pause` is
-// what is kept as `run_pause`, { from (the progress_at it counts from), since (when the open hold began,
-// or null), until (the latest deadline of the runs holding it), ms (at shadow, the span closed holds would
-// have paused since `from`) }, or null with none. A hold opens at the first pass a run holds it and none
-// of the advance step's suite waits does, and closes at the first that finds none: its span, from its
-// start or a later progress_at to now or its runs' deadline if sooner, capped at suiteHoldMs, moves
-// progress_at on at on, or is added to `ms` at shadow. Off, under a usage hold or not running, none.
+// what is kept as `run_pause`, { from (the progress_at it counts from), mark (the progress it was made
+// at, progressMark), since (when the open hold began, or null), until (the latest deadline of the runs
+// holding it), ms (at shadow, the span closed holds would have paused since that progress) }, or null with
+// none. A hold opens at the first pass a run holds it and none of the advance step's suite waits does,
+// and closes at the first that finds none, or that finds its runs' deadline already past (a later run
+// holding it then opens a hold of its own from this pass, so the gap between them is not paused): its
+// span, from its start or a later progress_at to now or its runs' deadline if sooner, capped at
+// suiteHoldMs, moves progress_at on at on, or is added to `ms` at shadow. `ms` is kept until real progress
+// (a new stage or head): a suite wait's end moving progress_at on keeps it. Off, under a usage hold or not
+// running, none.
 export function runPause(t, runs, at, mode) {
   const none = { pause: null, progress_at: t.progress_at };
-  const from = Date.parse(t.progress_at);
-  if (mode === 'off' || t.state !== 'running' || t.usage_paused || !Number.isFinite(from)) return none;
+  const now = Date.parse(at);
+  if (mode === 'off' || t.state !== 'running' || t.usage_paused || !Number.isFinite(Date.parse(t.progress_at))) return none;
   const was = t.run_pause && typeof t.run_pause === 'object' ? t.run_pause : {};
-  let since = was.since ?? null, until = was.until ?? null, ms = was.from === t.progress_at ? (was.ms ?? 0) : 0;
+  const mark = progressMark(t);
+  let since = was.since ?? null, until = was.until ?? null;
+  let ms = was.from === t.progress_at || sameMark(was.mark, mark) ? (was.ms ?? 0) : 0;
   let progress = t.progress_at;
-  const holds = t.suite_wait_since == null ? runHoldUntil(t, runs, at) : null;
-  if (holds != null) {
-    since ??= at;
-    until = new Date(holds).toISOString();
-  } else if (since != null) {
-    const end = Math.min(Date.parse(at), Date.parse(until ?? at));
-    const span = Math.min(Math.max(0, end - Math.max(Date.parse(since), from)), suiteHoldMs(String(t.stage ?? '?')));
-    if (mode === 'on') progress = new Date(Math.min(Date.parse(at), from + span)).toISOString();
+  const close = () => {
+    const from = Date.parse(progress);
+    const end = Math.min(now, Date.parse(until ?? at));
+    const span = Math.min(Math.max(0, end - Math.max(Date.parse(since), from)), suiteHoldMs(mark.stage));
+    if (mode === 'on') progress = new Date(Math.min(now, from + span)).toISOString();
     else ms += span;
     since = null;
     until = null;
-  }
-  return { pause: since == null && !ms ? null : { from: progress, since, until, ms }, progress_at: progress };
+  };
+  const holds = t.suite_wait_since == null ? runHoldUntil(t, runs, at) : null;
+  // The runs that held it ran past their deadline before this pass: that hold ended there.
+  if (since != null && until != null && Date.parse(until) <= now && holds != null) close();
+  if (holds != null) {
+    since ??= at;
+    until = new Date(holds).toISOString();
+  } else if (since != null) close();
+  return { pause: since == null && !ms ? null : { from: progress, mark, since, until, ms }, progress_at: progress };
 }
 // Whether the progress clock at on would be past its deadline at `at`, for running ticket `t` with its
 // run pause `pause` (at shadow): its progress_at moved on by the closed holds' span, and an open hold,

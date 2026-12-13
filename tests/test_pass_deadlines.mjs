@@ -511,7 +511,7 @@ t('and progress at Stage 5 90 minutes', EVIDENCE_PROGRESS_MS, 5400000);
   const sh = walk(s, 86, { runAware: 'shadow' });
   t('AC3 at shadow the flag is still said, and the pause it would have spared is one spared line keyed on ticket and escalated',
     j([notSaid(sh[46]), s.progress_at, sh[46].spared]), j([1, at(0), [{ at: at(46), key: 'S', mode: 'shadow', kind: 'spared', stage: '4/9', since: at(0), escalated: at(46), held: true, paused_mins: 36 }]]));
-  t('at shadow the closed hold is banked, not moved onto progress_at', j([s.run_pause, s.progress_at]), j([{ from: at(0), since: null, until: null, ms: 40 * 60000 }, at(0)]));
+  t('at shadow the closed hold is banked, not moved onto progress_at', j([s.run_pause, s.progress_at]), j([{ from: at(0), mark: { stage: '4/9', head: null, pushed: null }, since: null, until: null, ms: 40 * 60000 }, at(0)]));
   t('at shadow, once the clock at on would have said it too, one unspared line', j([sh[84].spared, sh[86].spared.map((e) => [e.kind, e.escalated, e.paused_mins])]), j([[], [['unspared', at(46), 40]]]));
   t('and nothing more after it', pass([s], 100, { runAware: 'shadow' }).spared.length, 0);
   const w = running('W');
@@ -519,6 +519,32 @@ t('and progress at Stage 5 90 minutes', EVIDENCE_PROGRESS_MS, 5400000);
   w.suite_wait_since = Date.parse(at(60));
   t('at shadow a suite wait that would hold the clock at on logs no unspared line while it holds', j(pass([w], 86, { runAware: 'shadow' }).spared), j([]));
   t('and past its hold, once the clock at on would say it, one unspared line', j(pass([w], 131, { runAware: 'shadow' }).spared.map((e) => e.kind)), j(['unspared']));
+  // A run hold, then a suite wait the advance step holds, then its end moving progress_at on: the banked
+  // span is kept, as the clock at on already has it in progress_at; real progress clears it.
+  const b = running('B', { progress_sha: { head: HEAD, pushed: null } });
+  pass([b], 10, { testRuns: [runningRec('B', '1', 10)], runAware: 'shadow' });
+  b.suite_wait_since = Date.parse(at(20));
+  pass([b], 20, { testRuns: [runningRec('B', '1', 10)], runAware: 'shadow' });
+  t('at shadow a suite wait starting closes the run hold into the bank', j([b.run_pause.ms, b.run_pause.since]), j([10 * 60000, null]));
+  b.suite_wait_since = null;
+  b.progress_at = at(25);
+  pass([b], 30, { runAware: 'shadow' });
+  t('at shadow the suite wait\'s end moving progress_at on keeps the banked span, counted from the new progress_at', j([b.run_pause?.ms ?? null, b.run_pause?.from ?? null]), j([10 * 60000, at(25)]));
+  b.progress_sha = { head: 'c'.repeat(40), pushed: null };
+  b.progress_at = at(35);
+  pass([b], 40, { runAware: 'shadow' });
+  t('and a new head clears it', b.run_pause ?? null, null);
+
+  // A run whose deadline passes, then a later run found before any pass saw none: the gap between them
+  // is not paused.
+  const g = running('G');
+  pass([g], 10, { testRuns: [runningRec('G', '1', 5, { run_deadline: at(30) })], runAware: 'on' });
+  pass([g], 40, { testRuns: [runningRec('G', '2', 36)], runAware: 'on' });
+  t('AC3 a later run found past the last run\'s deadline closes that hold at its deadline and opens its own from this pass',
+    j([g.progress_at, g.run_pause.since, g.run_pause.until]), j([at(20), at(40), at(81)]));
+  pass([g], 45, { runAware: 'on' });
+  t('AC3 and the second hold adds only its own span', j([g.progress_at, g.run_pause]), j([at(25), null]));
+
   const n = running('N');
   t('at shadow a flag with no run held logs nothing', j([notSaid(pass([n], 5, { runAware: 'shadow' })), pass([n], 46, { runAware: 'shadow' }).spared]), j([0, []]));
 }
