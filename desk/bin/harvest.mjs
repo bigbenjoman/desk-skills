@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { clipText, cutText } from './cut-text.mjs';
-import { toolResults } from './log-tool-calls.mjs';
+import { resultsIn, toolResults } from './log-tool-calls.mjs';
 
 // A desk-review round's results file, as a worker leaves it at its worktree root (desk-review's core,
 // *The verdict*): kept past the worker's session under <state>/reviews/<KEY>/, by the pass once the
@@ -58,7 +58,7 @@ export function saidIn(c) {
 const resultSaid = (s) => s.trimEnd().replace(/([.!?])[ \t]+(?=AUTOPILOT_DONE:[^\n`]*$)/, '$1\n');
 
 // What one parsed log event said: an assistant message's blocks through saidIn, or a result's text.
-const saidBy = (d) => (d?.type === 'assistant' ? (d.message?.content ?? []).map(saidIn).filter((s) => s != null)
+const saidBy =(d) => (d?.type === 'assistant' ? (d.message?.content ?? []).map(saidIn).filter((s) => s != null)
   : d?.type === 'result' && typeof d.result === 'string' ? [resultSaid(d.result)] : []);
 
 // Only what the worker itself said: its text blocks and its final result (`texts`). Tool inputs
@@ -66,10 +66,14 @@ const saidBy = (d) => (d?.type === 'assistant' ? (d.message?.content ?? []).map(
 // worker printing it. The one exception is a stage the worker echoed at the start of a Bash
 // command: `said` is `texts` with those stages interleaved in log order, for reading markers, and `times`
 // when each of `said` was said, in epoch ms: an event with no time of its own takes the last one's.
-export function readLog(logText) {
+// `prints(command)`, where a caller gives it, names the worker's Bash calls whose output is read too: each
+// such result is in `said` at its place in the log, and `tools` holds the indexes of those.
+export function readLog(logText, prints = null) {
   const texts = [];
   const said = [];
   const times = [];
+  const tools = new Set();
+  const calls = new Set();
   let at = NaN;
   let result = null;
   for (const line of logText.split('\n')) {
@@ -83,8 +87,13 @@ export function readLog(logText) {
     }
     at = Date.parse(d.timestamp ?? '') || at;
     for (const s of saidBy(d)) { said.push(s); times.push(at); }
+    if (!prints) continue;
+    if (d.type === 'assistant') {
+      for (const c of d.message?.content ?? []) if (c?.type === 'tool_use' && c.name === 'Bash' && prints(c.input?.command)) calls.add(c.id);
+    }
+    for (const r of resultsIn(d)) if (calls.has(r.id)) { tools.add(said.length); said.push(r.text); times.push(at); }
   }
-  return { texts, said, times, result };
+  return { texts, said, times, tools, result };
 }
 
 // [name, value] for every marker the worker printed, in order. The one reading of markers:
