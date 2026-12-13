@@ -289,14 +289,29 @@ export function mainMerges(events, { home, ghRepo, batches, view }) {
     const mine = (b) => recordsMerge(everyTicket(b.q)[key], m);
     return { mine, holding: runningAt(batches.filter((b) => (b.archived ?? b.name ?? STANDING) === batch && mine(b)), ms(m.at), mine) };
   };
-  // A merge closed on a PR merged in another repo: only its url, on the ticket's row, says so. It is left out before
-  // a ticket's records of one PR number take their earliest time, so it never dates this repo's PR of that number.
+  // The url the ledger's own field writes last gave a ticket's PR by each merge recorded with no base, the row's
+  // fields as they stood then: a ticket dropped and admitted again has a fresh row that no longer names it.
+  const urlThen = new Map(), named = new Map();
+  for (const e of events) {
+    const f = e.data?.fields;
+    if (e.key && f && typeof f === 'object') {
+      for (const x of [...mergedPrs(f), ...(f.pr_status?.pr != null ? [recordedPr(f, f.pr_status.pr)] : [])]) if (x.url) named.set(`${e.key}\0${x.pr}`, x.url);
+    }
+    const m = mergeOf(e);
+    if (m && !m.base && e.key && m.pr != null) urlThen.set(e, named.get(`${e.key}\0${Number(m.pr)}`));
+  }
+  // A merge closed on a PR merged in another repo: only its url says so, as the ledger gave it then, else as the
+  // ticket's row does. It is left out before a ticket's records of one PR number take their earliest time, so it
+  // never dates this repo's PR of that number.
   const foreign = (e) => {
     const m = mergeOf(e);
     if (!m || m.base || !e.key) return false;
-    const { holding } = holdingOf(e.key, e.batch, m);
-    const t = holding && everyTicket(holding.q)[e.key];
-    const url = t && [...mergedPrs(t), recordedPr(t, m.pr)].find((x) => x.pr === Number(m.pr) && x.url)?.url;
+    const rowUrl = () => {
+      const { holding } = holdingOf(e.key, e.batch, m);
+      const t = holding && everyTicket(holding.q)[e.key];
+      return t && [...mergedPrs(t), recordedPr(t, m.pr)].find((x) => x.pr === Number(m.pr) && x.url)?.url;
+    };
+    const url = urlThen.get(e) ?? rowUrl();
     return !!url && repoOfPr(url) !== here;
   };
   for (const e of mergesIn(events.filter((x) => !foreign(x)))) {

@@ -291,6 +291,13 @@ t('but not where the same merge is recorded with its base too', merges([mergeEv(
 // A-9 closed on o/other's PR 7 (recorded with no base), then this repo's PR 7 merged later.
 const twinLater = merges([field('A-9', { pr: 7, base: null, at }, 'standing'), mergeEv('A-9', 7, '2026-11-20T00:00:00Z', 'main', 'standing')]).merges;
 t('another repo\'s PR never dates this repo\'s PR of the same number', twinLater.map((m) => [m.id, new Date(m.at).toISOString().slice(0, 10)]), [[7, '2026-11-20']]); // cut-ok: a day
+// The same, but A-9 was dropped and admitted again: its fresh row names only this repo's PR 7, so only the ledger's
+// field write, as needs-you made it beside the merge, says the first merge was o/other's.
+const readmitted = { name: null, q: { tickets: { 'A-9': { pr_status: { pr: 7, url: 'https://github.com/o/acme/pull/7' } } } } };
+const doneElsewhere = { type: 'legacy_set', key: 'A-9', batch: 'standing', at, data: { fields: { pr_status: { pr: 7, state: 'MERGED', merged_at: at, url: 'https://github.com/o/other/pull/7' } } } };
+const dropped = C.mainMerges([doneElsewhere,field('A-9', { pr: 7, base: null, at }, 'standing'), mergeEv('A-9', 7, '2026-11-20T00:00:00Z', 'main', 'standing')],
+  { home: 'main', ghRepo: 'o/acme', batches: [readmitted], view: () => undefined }).merges;
+t('nor once its ticket is dropped and admitted again, by what the ledger named then', dropped.map((m) => [m.id, new Date(m.at).toISOString().slice(0, 10)]), [[7, '2026-11-20']]); // cut-ok: a day
 const child = [mergeEv('A-7', 47, at, 'feat/e-2', 'E-2')];
 t('a promotion no queue records is read from GitHub: merged, open, and unread', [{ state: 'MERGED', mergedAt: '2026-11-08T00:00:00Z' }, { state: 'OPEN', mergedAt: null }, null].map((v) => merges(child, () => v)).map((m) => [m.merges, m.unplaced.map((u) => u.key)]),
   [[[{ key: 'A-7', id: 60, at: Date.parse('2026-11-08T00:00:00Z') }], []], [[], []], [[], ['A-7']]]);
