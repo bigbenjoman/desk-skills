@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "tickets": {
+    "LC-1": { "key": "LC-1", "state": "done", "added_at": "2026-11-20T08:00:00.000Z", "spawned_at": "2026-11-20T09:00:00.000Z", "merged_at": "2026-11-22T08:00:00.000Z", "session_id": "s-1c", "branch": "feat/LC-1", "levers": { "set": ["wrappers"], "arms": { "wrappers": "on" }, "trial_ids": { "wrappers": "acme__cost/wrappers/initial" } } },
+    "LC-2": { "key": "LC-2", "state": "done", "added_at": "2026-11-20T08:00:00.000Z", "spawned_at": "2026-11-20T09:00:00.000Z", "merged_at": "2026-11-22T08:00:00.000Z", "session_id": "s-2", "branch": "feat/LC-2", "levers": { "set": ["wrappers"], "arms": { "wrappers": "on" }, "trial_ids": { "wrappers": "acme__cost/wrappers/initial" } } },
+    "LC-3": { "key": "LC-3", "state": "done", "added_at": "2026-11-20T08:00:00.000Z", "spawned_at": "2026-11-20T09:00:00.000Z", "merged_at": "2026-11-22T08:00:00.000Z", "session_id": "s-3", "branch": "feat/LC-3", "levers": { "set": [], "arms": { "wrappers": "off" }, "trial_ids": { "wrappers": "acme__cost/wrappers/initial" } } },
+    "LC-4": { "key": "LC-4", "state": "done", "added_at": "2026-11-20T08:00:00.000Z", "spawned_at": "2026-11-20T09:00:00.000Z", "merged_at": "2026-11-22T08:00:00.000Z", "session_id": "s-4b", "branch": "feat/LC-4", "levers": { "set": ["wrappers"], "arms": { "wrappers": "on" }, "trial_ids": { "wrappers": "acme__cost/wrappers/initial" } } },
+    "LC-5": { "key": "LC-5", "state": "done", "added_at": "2026-11-20T08:00:00.000Z", "spawned_at": "2026-11-20T09:00:00.000Z", "merged_at": "2026-11-22T08:00:00.000Z", "session_id": "s-5b", "branch": "feat/LC-5", "levers": { "set": [], "arms": { "wrappers": "off" }, "trial_ids": { "wrappers": "acme__cost/wrappers/initial" } } },
+    "LC-6": { "key": "LC-6", "state": "done", "added_at": "2026-11-20T08:00:00.000Z", "spawned_at": "2026-11-20T09:00:00.000Z", "merged_at": "2026-11-22T08:00:00.000Z", "session_id": "s-6", "branch": "feat/LC-6", "levers": { "set": [], "arms": { "wrappers": "off" }, "trial_ids": { "wrappers": "acme__cost/wrappers/initial" } } },
+    "LC-7": { "key": "LC-7", "state": "done", "added_at": "2026-11-20T08:00:00.000Z", "spawned_at": "2026-11-20T09:00:00.000Z", "merged_at": "2026-11-22T08:00:00.000Z", "session_id": null, "branch": "feat/LC-7", "levers": { "set": [], "arms": { "wrappers": "off" }, "trial_ids": { "wrappers": "acme__cost/wrappers/initial" } } }
+  }
+}
