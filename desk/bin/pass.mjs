@@ -2708,7 +2708,7 @@ function buildParkOf(t, question) {
 }
 // `decide(read)` of ticket `t`'s open PR from its branch (`read()` -> { number, ...fields } or null): on
 // the tick's view first where it holds one, and again on a live read only where that would act, so no
-// park is settled and no build rerun on a read up to TICK_MAX_MS old (DS-1658).
+// park is settled and no build rerun on a read up to TICK_MAX_MS old.
 function onBranchPr(t, fields, decide) {
   const live = () => { try { return JSON.parse(sh('gh', ['pr', 'list', '--repo', GH_REPO, '--head', t.branch, '--state', 'open', '--json', fields, '-q', '.[0]'], { tolerant: true }) || 'null'); } catch { return null; } };
   const ticked = PRR.tickOnBranch(PR_TICK, t.branch, fields);
@@ -2834,7 +2834,14 @@ const ADVANCE_HANDLERS = {
   cloud: (a, s) => advanceCloud(CTX, s.t),
   'no-progress': (a, s) => recordNoProgress(CTX, s.t, s.log, a.repeat),
   'session-procs': (a) => sessionProcs(a.sid),
-  'open-pr': (a) => openPr(a.branch) ?? '',
+  // The open PR from the ticket's branch, from the pass's one open-PR list rather than a per-branch read:
+  // read live where the kept copy finds none (openConfirmed), and per branch only where the list fails.
+  'open-pr': (a) => {
+    try {
+      const n = prListsNow().openConfirmed((l) => l.prs.find((p) => p?.headRefName === a.branch && !p?.isCrossRepository && Number.isFinite(Number(p?.number)))?.number ?? null);
+      return n == null ? '' : String(n);
+    } catch { return openPr(a.branch) ?? ''; }
+  },
   // The open PRs, not from forks, whose title or head names the key, from the pass's one open-PR list;
   // decideAdvance keeps only those naming it first of its family (namedFirst).
   'open-pr-naming': (a) => {

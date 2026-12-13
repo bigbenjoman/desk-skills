@@ -113,7 +113,7 @@ check "DS-194 AC1 an open PR's state, and each check's name, status, conclusion,
   '[ "$(field G-1 pr_status | jq -c "[.pr, .state, .url, [.checks[] | [.name, .status, .conclusion, .started, .runner]], (.at | test(\"^[0-9]{4}-\"))]")" = "[300,\"OPEN\",\"https://github.com/acme/widgets/pull/300\",[[\"tests (ubuntu-latest)\",\"completed\",\"success\",\"2026-10-23T10:00:00Z\",true],[\"tests (macos-latest)\",\"queued\",null,\"2026-10-23T10:00:00Z\",false]],true]" ]'
 check "DS-194 AC2 a merged PR is recorded merged" '[ "$(field G-2 pr_status.state)" = "\"MERGED\"" ]'
 check "DS-194 one gh call per done ticket with a PR, none for one without" '[ "$(grep -c "^pr view" "$T/gh-calls")" = 2 ] && [ "$(field G-3 pr_status)" = null ]'
-# The open-PR list is kept for LIST_MS (pass/pr-lists.mjs, DS-1658): this pass comes after it, so reads it again.
+# The open-PR list is kept for LIST_MS (pass/pr-lists.mjs): this pass comes after it, so reads it again.
 find "$T" -type d -name pr-lists -prune -exec rm -rf {} +
 : > "$T/gh-calls"; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-194 AC2 the next pass reads the open PR again and makes no call for the merged one" '[ "$(grep "^pr view" "$T/gh-calls" | cut -d" " -f1-3)" = "pr view 300" ]'

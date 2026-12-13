@@ -168,7 +168,7 @@ function fakeGh(nodes, { missing = [], fail = false } = {}) {
   t('AC4 a PR an App opened: its author reads as gh prints it', [botView.author.login, statusOfView(botView, 9, { now: at })], ['app/desk-bot', statusOfView(ghView(bot), 9, { now: at })]);
 }
 
-// ---- DS-1658: the body and conversation comments the undraft step reads of a draft come in the batch ----
+// ---- The body and conversation comments the undraft step reads of a draft come in the batch ----
 {
   const node = { ...gql(FIXTURES.draft), body: 'the body', createdAt: iso(NOW - 86400000),
     comments: { totalCount: 1, nodes: [{ id: 'IC_1', author: { login: 'alice' }, authorAssociation: 'MEMBER', body: 'a comment', createdAt: iso(NOW - 60000), url: 'https://x/1' }] } };

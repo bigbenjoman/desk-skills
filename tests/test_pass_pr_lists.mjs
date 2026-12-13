@@ -1,7 +1,7 @@
 // suite: pass PR lists (the open and merged PR lists every batch's pass shares, kept on disk)
 // layer: L1
 // covers: desk/bin/pass/pr-lists.mjs
-// DS-1658: a pass that read both lists every supervisor tick made most of a repo's `gh pr list` calls.
+// Read per pass, the two lists would be most of a repo's `gh pr list` calls.
 // Each list is read once per LIST_MS for every pass, the review requests a token cannot read are left out
 // for REVIEWS_UNREAD_MS after one failed read, and the pass's own PR create, close, reopen or merge drops
 // the file. No process starts: `run` is a stub.

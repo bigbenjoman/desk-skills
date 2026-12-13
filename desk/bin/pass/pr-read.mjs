@@ -12,7 +12,7 @@
 //
 // The pass's other `gh pr view` reads take the fields the tick holds from it (tickAnswer), and the
 // undraft step's read of a draft its body and comments too (tickView): with N open ticket PRs a pass
-// makes the tick's one batched read and no per-PR view (DS-1658). An undraft decided on the tick's read
+// makes the tick's one batched read and no per-PR view. An undraft decided on the tick's read
 // confirms the head live before it marks the PR ready (headMoved): that read decides a write.
 import { logWrittenAt } from '../desk-q-audit.mjs';
 import { DEGRADED_ENV, prRead } from '../mirror/reads.mjs';

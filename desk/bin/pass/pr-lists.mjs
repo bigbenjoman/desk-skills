@@ -1,7 +1,6 @@
 // The repo's two PR lists the pass shares (pass.mjs openPrList and mergedPrList), kept on disk for
 // LIST_MS so that every batch's pass in that time takes them from one read. Each list is a `gh pr list`,
-// a GraphQL call, and a pass that read both each supervisor tick made most of the repo's `pr list` calls
-// (DS-1658). Readers that only list can wait LIST_MS for a PR opened, closed or merged elsewhere: the
+// a GraphQL call, and read per pass both would be most of the repo's `pr list` calls. Readers that only list can wait LIST_MS for a PR opened, closed or merged elsewhere: the
 // ticketless step, a cloud ticket's PR and the reconcile step's adopt and close, which each act on a PR
 // only after a read of that PR. A reader that acts on a PR being absent (`confirmed`: the advance step's
 // PR for a DONE naming none, a handoff's unrecorded PR, the tracker Done step's other PRs on a key, a

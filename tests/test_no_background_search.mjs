@@ -183,7 +183,7 @@ t('DS-1334 AC5 not a fork\'s', ownOpenNaming([{ ...open[0], isCrossRepository: t
 t('DS-1334 AC5 not where two PRs name the key', ownOpenNaming([...open, { number: 42, title: 'DS-60 too', headRefName: 'x' }], 'DS-60', 'feat/DS-60-a'), null);
 const passSrc = readFileSync(join(root, 'desk/bin/pass.mjs'), 'utf8');
 const handoffPrBody = passSrc.slice(passSrc.indexOf('function handoffPr('), passSrc.indexOf('\n}\n', passSrc.indexOf('function handoffPr(')));
-// The shared list is pass/pr-lists.mjs's (DS-1658), read live where its kept copy finds no PR (openConfirmed).
+// The shared list is pass/pr-lists.mjs's, read live where its kept copy finds no PR (openConfirmed).
 t('DS-1334 AC5 pass.mjs handoffPr reads the shared open-PR list, not openPrOf or prsNaming',
   [handoffPrBody.includes('prListsNow().openConfirmed('), /openPrOf|prsNaming/.test(handoffPrBody)], [true, false]);
 const { OPEN_FIELDS } = await import('../desk/bin/pass/pr-lists.mjs');

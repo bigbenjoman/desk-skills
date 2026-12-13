@@ -40,7 +40,7 @@ s.o.run = () => 'not json';
 t('an answer that does not parse is a failed read', prView(7, { ...s.o, finished: 0 }), null);
 t('a ticket with no log has an unknown finish, 0', finishedAt(join(T, 'state'), 'X-1'), 0);
 
-// ---- DS-1658: the pass's other PR views, and the undraft step's, from the tick ----
+// ---- The pass's other PR views, and the undraft step's, from the tick ----
 {
   const { tickAnswer, tickView, headMoved, TICK_SERVED, UNDRAFT_FIELDS } = await import('../desk/bin/pass/pr-read.mjs');
   const v = { state: 'OPEN', isDraft: true, headRefOid: 'h9', headRefName: 'b9', baseRefName: 'main', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',

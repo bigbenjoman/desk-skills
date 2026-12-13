@@ -1,7 +1,7 @@
 // suite: pass-pr-reads (the real pass.mjs's GitHub reads in a supervisor tick)
 // layer: L3
 // covers: desk/bin/pass.mjs desk/bin/pr-status-batch.mjs desk/bin/pr-reads.mjs desk/bin/pass/pr-read.mjs
-// DS-1658 AC4: a pass the supervisor starts, its queue holding N tickets with open PRs (one a draft),
+// AC4: a pass the supervisor starts, its queue holding N tickets with open PRs (one a draft),
 // against a fake gh that logs every call, with the tick's batched read (pr-status-batch.mjs) named in
 // DESK_PR_TICK, makes no per-PR `gh pr view` and no `gh pr list`: every PR's status, and the draft's
 // undraft read, come from the batched read. Each ready PR's review threads are read once, then kept
@@ -32,7 +32,7 @@ const view = (n, { draft = false } = {}) => ({
   author: { login: 'me' }, mergeCommit: null, commits: [{ oid: `h${n}`, committedDate: iso(NOW - 3600000) }], updatedAt: iso(NOW - 3600000),
   statusCheckRollup: [{ __typename: 'CheckRun', name: 'tests', workflowName: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS', startedAt: iso(NOW - 600000),
     completedAt: iso(NOW - 300000), detailsUrl: 'https://github.com/acme/widgets/actions/runs/9/job/1' }],
-  // As the batched read's viewOf gives them now (DS-1658).
+  // As the batched read's viewOf gives them.
   body: `PR ${n}`, createdAt: iso(NOW - 86400000), comments: [],
 });
 
@@ -105,7 +105,9 @@ const kinds = (calls) => calls.map((l) => (l.startsWith('api graphql') ? `graphq
 const first = pass();
 t('AC4 the pass ran to its end', first.ended, true);
 t('AC4 a pass with 4 open ticket PRs makes no per-PR gh pr view and no gh pr list', first.calls.filter((l) => /^pr (view|list) /.test(l)), []);
-t('AC4 it read the draft from the tick: the undraft step decided on it', /PR #12/.test(first.out), true);
+// The queue starts with no undraft record, so one on the draft's ticket is the undraft step's decision.
+const draftUndraft = JSON.parse(readFileSync(q, 'utf8')).tickets['A-2'].undraft ?? null;
+t('AC4 it read the draft from the tick: the undraft step decided on it and recorded that', typeof draftUndraft?.at, 'string');
 t('its only GraphQL reads are the 3 ready PRs\' review threads, none kept yet', kinds(first.calls).filter((k) => k.startsWith('graphql')), ['graphql n=11', 'graphql n=13', 'graphql n=14']);
 const second = pass();
 t('AC4 a pass in the next tick, the PRs unchanged, makes no GitHub GraphQL read at all: the threads are kept', [second.ended, kinds(second.calls).filter((k) => k.startsWith('graphql') || /^pr (view|list)/.test(k))], [true, []]);
