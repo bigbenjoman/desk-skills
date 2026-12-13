@@ -49,6 +49,12 @@ t('a running run\'s deadline is §4 Test run deadline, else 45 minutes', [TR.run
   t('AC6 an open record is closed as orphaned', TR.orphaned(open600, { now: T0, dir }).outcome, 'orphaned');
   t('AC6 once: a second close finds nothing open', TR.orphaned(open600, { now: T0, dir }), null);
   t('a gave-up wait is closed as gave-up', TR.closed({ wrapper: 700, outcome: 'gave-up', secs: 30, dir }).outcome, 'gave-up');
+  // closedRuns: the closed records written at or after `since`, each with its closed_at.
+  const qFile = join(TR.runsDir(dir), 'closed', `${q.id}.json`);
+  utimesSync(qFile, new Date(T0 - 60 * MIN), new Date(T0 - 60 * MIN));
+  const closedQ = (since) => TR.closedRuns({ dir, since }).filter((x) => x.id === q.id).map((x) => x.closed_at);
+  t('closedRuns reads a closed record with its close time', closedQ(0), [iso(T0 + 11 * MIN)]);
+  t('and leaves out one written before `since`', [closedQ(T0 - 30 * MIN), TR.closedRuns({ dir, since: T0 - 30 * MIN }).length > 0], [[], true]);
   // Pruning: a closed record past a week goes; an open one whose process left a day ago is closed.
   const old = join(TR.runsDir(dir), 'closed', `${q.id}.json`);
   utimesSync(old, new Date(T0 - 8 * 24 * 60 * MIN), new Date(T0 - 8 * 24 * 60 * MIN));
