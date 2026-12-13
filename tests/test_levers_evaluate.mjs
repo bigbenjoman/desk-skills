@@ -1723,6 +1723,88 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
     JSON.stringify(startTextReport(rows, null, 'config')), JSON.stringify({ config: { tickets: 1, starts: 1, bytes_per_start: 3000 }, diet: { tickets: 2, starts: 2, bytes_per_start: 1900 } }));
 }
 
+// ---- DS-1632: rereview-seats is weighed on review-stage spend, and adopts only with 20 shadow rounds and the blind audits ----
+{
+  const { MECHANISMS, reviewCost } = await import('../desk/bin/levers-evaluate.mjs');
+  const RS = 'rereview-seats';
+  // A ticket's stage costs (withLedgerCost's cost_by_stage): its build, its Stage 4b review and the seats it ran in shadow.
+  const stages = (build, review, shadow) => [{ stage: '3', runs: 1, usd: build }, { stage: '4b', runs: 1, usd: review }, ...(shadow == null ? [] : [{ stage: 'shadow', runs: 1, usd: shadow }])];
+  // The narrow arm's review costs 2 and its shadow seats 0.5 against the whole panel's 4, on the same build of 6.
+  const rsRow = (slug, arm, o = {}) => {
+    const build = around(6);
+    const review = around(arm === 'narrow' ? 2 : 4);
+    const shadow = arm === 'narrow' ? around(0.5) : null;
+    return row(slug, 'off', null, { cost: build + review + (shadow ?? 0), cost_by_stage: stages(build, review, shadow), pin: { set: arm === 'narrow' ? [RS] : [], arms: { [RS]: arm }, trial_ids: { [RS]: `${slug}/${RS}/initial` }, fp: null }, ...o });
+  };
+  const both = (slug, n) => ['narrow', 'config'].flatMap((a) => Array.from({ length: n }, () => rsRow(slug, a)));
+  // `k` of the narrow arm's tickets ran a round 2 in shadow, its dropped seats confirming `confirmed` findings of which the arm missed `missed`.
+  const shadowed = (r, k, { confirmed = 1, missed = 0 } = {}) => {
+    r.rows.filter((x) => x.pin.arms[RS] === 'narrow').slice(0, k).forEach((x, i) => writeFileSync(join(r.state, 'workers', `${x.key}.findings.jsonl`), [
+      { ticket: x.key, round: 1, reviewer: 'self', p0: 0, p1: 0, p2: 0, fixed: 0 },
+      { ticket: x.key, round: 2, reviewer: 'self', head: i.toString(16).padStart(40, 'c'), p0: 0, p1: 0, p2: 0, fixed: 0, shadow_confirmed: confirmed, shadow_missed: missed },
+    ].map((l) => JSON.stringify(l)).join('\n') + '\n'));
+    return r;
+  };
+  const audited = (r) => { writeFileSync(join(r.state, 'audit.jsonl'), `${JSON.stringify({ v: 1, at: at(-2), repo: r.slug, ticket: 'T-a', trial_id: `${r.slug}/${RS}/initial`, reviewer: 'audit', p0: 0, p1: 0, usd: 4.2 })}\n`); return r; };
+  const lineOf = (slug) => evalsOf(slug).filter((x) => x.lever === RS).at(-1);
+
+  // AC1: the mechanism is review-stage dollars, shadow seats included, per merged ticket, with a 15% minimum.
+  const m = MECHANISMS[RS];
+  t('DS-1632 AC1 a ticket\'s review cost is its Stage 4b and shadow seat dollars, not its build', [m.num({ cost: 9, cost_by_stage: stages(6, 2, 0.5) }), m.den({}), m.merged], [2.5, 1, true]);
+  t('DS-1632 AC1 a review stage with no dollars known, or no stages at all, is no figure; a ticket that ran no review cost none for it',
+    [reviewCost({ cost: 6.5, cost_by_stage: stages(6, null, 0.5) }), reviewCost({ cost: 8, cost_by_stage: stages(6, 2, null).concat({ stage: 'shadow', runs: 1, usd: null }) }), reviewCost({ cost: 8 }), reviewCost({ cost: 5, cost_by_stage: [{ stage: '3', runs: 1, usd: 5 }] })], [null, null, null, 0]);
+  t('DS-1632 AC1 the review rounds of fix tries, resumed runs and later stages count, beside the shadow seats they ran',
+    reviewCost({ cost: 16, cost_by_stage: [...stages(6, 2, 0.5), { stage: '7', runs: 1, usd: 1 }, { stage: 'task', runs: 2, usd: 3 }, { stage: 'resume', runs: 1, usd: 1.5 }, { stage: 'plan-batch', runs: 1, usd: 2 }] }), 8);
+  t('DS-1632 AC1 a ticket whose whole cost is not known (a run with no dollars, or no line) is no figure, though the stages it has read zero for review',
+    [reviewCost({ cost: null, cost_by_stage: [{ stage: '3', runs: 1, usd: 5 }] }), reviewCost({ cost_by_stage: stages(6, 2, 0.5) })], [null, null]);
+  t('DS-1632 AC1 the registry weighs it on review-stage dollars per merged ticket, its minimum down 15%', [REGISTRY[RS].mechanism.metric, REGISTRY[RS].mechanism.minimum, REGISTRY[RS].shadow_rounds], ['review-stage dollars per merged ticket', 0.15, 20]);
+  const S1 = 'acme__rr-spend';
+  run([repo(S1, [...both(S1, 12), rsRow(S1, 'narrow', { merged_at: null, state: 'parked', cost_by_stage: stages(6, 100, 50) })])]);
+  const l1 = lineOf(S1);
+  t(`DS-1632 AC1 the decision line reads the narrow arm's review spend down about 37.5% (${l1.mechanism.est}), not its whole cost's 15%, a parked ticket's review left out`,
+    [l1.mechanism.metric, l1.mechanism.min_benefit, Math.abs(l1.mechanism.est + 0.375) < 0.02, l1.n.on, l1.n.off], ['review-stage dollars per merged ticket', -0.15, true, 12, 12]);
+
+  // AC3: 40 merged per arm meeting the cost and mechanism rules, the audits recorded, 12 shadow rounds: it holds and names the 8 still needed.
+  const S3 = 'acme__rr-shadow-short';
+  run([audited(shadowed(repo(S3, both(S3, 40)), 12))]);
+  const l3 = lineOf(S3);
+  t('DS-1632 AC3 short of 20 shadow rounds: it holds on trial, naming them', [l3.decision, l3.state, l3.reason_code, l3.shadow_rounds, /12 of the 20 review rounds/.test(l3.reason), l3.next.needs], ['hold', 'trial', 'shadow_rounds_short', { have: 12, need: 20 }, true, '8 more review round(s) on its arm run in shadow']);
+  t('DS-1632 AC3 the mechanism, cost and guardrails alone would adopt it', [l3.mechanism.p_benefit >= 0.9, l3.cost.hi90 < 1, l3.guardrails.every((g) => ['ok', 'not_applicable'].includes(g.status))], [true, true, true]);
+  t('DS-1632 AC3 the reason code has its wording', typeof reasonWording('shadow_rounds_short'), 'string');
+  // The maximum sample (triage's call): short of its shadow rounds alone, it holds as no_figure_yet does; short of anything more, it reverts.
+  const atMax = { ...base, n: { on: 150, off: 150 }, ...good };
+  const held = decide({ ...atMax, shadowRounds: { have: 12, need: 20 } });
+  t('DS-1632 AC3 at the maximum sample, short of its shadow rounds alone, it holds naming them', [held.decision, held.reason_code, held.next.needs], ['hold', 'shadow_rounds_short', '8 more review round(s) on its arm run in shadow']);
+  const dear = decide({ ...atMax, cost: { ratio: 1.02, lo90: 0.95, hi90: 1.1 }, shadowRounds: { have: 12, need: 20 } });
+  t('DS-1632 AC3 at the maximum sample, short of them and of another condition, it reverts', [dear.decision, dear.reason_code, /12 of the 20 review rounds/.test(dear.reason)], ['revert', 'max_sample_no_adopt', true]);
+  t('DS-1632 a lever naming no shadow rounds adopts as before', decide({ ...base, ...good }).decision, 'adopt');
+
+  // AC4: 20 shadow rounds but no blind audit, or one due and not recorded: it holds and names the audits.
+  const S4 = 'acme__rr-no-audit';
+  run([shadowed(repo(S4, both(S4, 40)), 20)]);
+  const l4 = lineOf(S4);
+  t('DS-1632 AC4 with its 20 shadow rounds and no blind audit recorded, it holds naming the audit', [l4.decision, l4.reason_code, l4.shadow_rounds.have, /no blind audit/.test(l4.next.needs)], ['hold', 'audit_missing', 20, true]);
+  const S4b = 'acme__rr-audit-due';
+  const r4b = audited(shadowed(repo(S4b, both(S4b, 40)), 20));
+  writeFileSync(join(r4b.state, 'audit-queue.json'), JSON.stringify({ v: 1, trials: {}, items: { 'T-q': { ticket: 'T-q', trial_id: `${S4b}/${RS}/initial`, lever: RS, state: 'deferred' } } }));
+  run([r4b]);
+  const l4b = lineOf(S4b);
+  t('DS-1632 AC4 with an audit due and not recorded, it holds naming it', [l4b.decision, l4b.reason_code, l4b.next.needs], ['hold', 'audits_pending', 'the 1 due audit(s) to be recorded']);
+
+  // AC5: 20 shadow rounds, the audit recorded and every other condition met: it adopts.
+  const S5 = 'acme__rr-adopts';
+  run([audited(shadowed(repo(S5, both(S5, 40)), 20))]);
+  const l5 = lineOf(S5);
+  t('DS-1632 AC5 it adopts on the narrow arm, the line naming its shadow rounds and audit', [l5.decision, l5.state, l5.reason_code, transitionOf(S5, RS).map((x) => x.to), /20 review rounds run in shadow/.test(l5.reason), /1 blind audit/.test(l5.reason)], ['adopt', 'adopted', 'adopt_all_conditions', ['adopted'], true, true]);
+
+  // AC6: shadow rounds whose dropped seats found P0s or P1s the arm missed count against its guardrail.
+  const S6 = 'acme__rr-misses';
+  run([audited(shadowed(repo(S6, both(S6, 40)), 20, { confirmed: 2, missed: 1 }))]);
+  const l6 = lineOf(S6);
+  const misses = l6.guardrails.find((g) => g.name === 'shadow-misses');
+  t('DS-1632 AC6 the arm\'s misses count against the shadow guardrail, which holds it for harm', [misses?.confirmed, misses?.missed, misses?.status, l6.decision, l6.reason_code], [40, 20, 'breached', 'hold', 'held_for_harm']);
+}
+
 rmSync(T, { recursive: true, force: true });
 if (fails) { console.log(`${fails} FAILED`); process.exit(1); }
 console.log('all checks passed');
