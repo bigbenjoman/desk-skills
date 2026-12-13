@@ -123,12 +123,14 @@ const START_BYTES = ['system_bytes', 'prompt_bytes'];
 const DESK_BYTES = ['system_bytes', 'prompt_bytes', 'agents_bytes', 'desk_read_bytes'];
 const deskStarts = startsWith(DESK_BYTES);
 export const deskBytes = bytesOver(DESK_BYTES);
-// What review cost a ticket: its `cost_by_stage` (withLedgerCost) under the stages desk-review runs in, the
-// Stage 4b starts and the seats run in shadow beside them. Null where a stage of them has no dollars
-// known, or the row carries no stages.
-const REVIEW_STAGES = Object.freeze(['4b', 'shadow']);
+// What review cost a ticket: its `cost_by_stage` (withLedgerCost) under every run that can hold a desk-review
+// round, and the seats run in shadow beside them. `cost_by_stage` books a run under the stage it started at,
+// so these are the runs started at Stage 4b or later (a worker hands off before 4b), the fix tries (`task`)
+// that re-run review, and resumed runs; a shadow seat's dollars then count only beside a run that counts on
+// both arms. Null where the ticket's cost or a stage of them has no dollars known, or the row carries no stages.
+const REVIEW_STAGES = Object.freeze(['4b', '5', '6', '7', 'task', 'resume', 'shadow']);
 export function reviewCost(r) {
-  if (!Array.isArray(r.cost_by_stage)) return null;
+  if (!Array.isArray(r.cost_by_stage) || !Number.isFinite(r.cost)) return null;
   const mine = r.cost_by_stage.filter((s) => REVIEW_STAGES.includes(String(s.stage)));
   return mine.some((s) => !Number.isFinite(s.usd)) ? null : mine.reduce((n, s) => n + s.usd, 0);
 }
