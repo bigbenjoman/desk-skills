@@ -144,7 +144,8 @@ if (a[0] === 'pr' && a[1] === 'list') {
   const p = prs[a[2]] ?? {};
   const m = p.premergedBy ?? p.mergedBy;
   const o = { state: 'premergedBy' in p ? 'MERGED' : String(p.state ?? '').toUpperCase(), headRefOid: p.premergedHead ?? p.sha ?? null,
-    mergedBy: m === null ? null : { login: m ?? 'tester' }, isDraft: !!p.draft, reviewDecision: (p.feedback ?? '').split(' ')[0], statusCheckRollup: rollup(p), baseRefName: p.base };
+    mergedBy: m === null ? null : { login: m ?? 'tester' }, isDraft: !!p.draft, reviewDecision: (p.feedback ?? '').split(' ')[0], statusCheckRollup: rollup(p), baseRefName: p.base,
+    autoMergeRequest: p.autoMerge ? { enabledAt: '2026-01-01T00:00:00Z' } : null };
   out(Object.fromEntries(at('--json').split(',').map((k) => [k, o[k]])));
 } else if (a[0] === 'pr' && a[1] === 'view' && at('--json') === 'state,closingIssuesReferences') {
   // issue-close.mjs's read: a PR's state, and the issues its "closes" names (its body's closing keywords).
