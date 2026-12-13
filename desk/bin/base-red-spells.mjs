@@ -10,11 +10,15 @@
 // `opened` is when a pass first read the repair's PR on its row, so it is as late as one pass interval
 // after the PR opened. A phase whose end was never reached (no repair spawned, a repair that never
 // merged) is left out, and the next one runs from the last point that was. Every batch that held the
-// red writes to the one repo file, so a spell is one line there: recordSpell keeps the fuller of two
-// lines for one branch whose red times overlap, reading and writing under the file's lock so two
-// passes that end the same spell together leave one line and drop none. A line running past another
-// batch's `green_by: 'next red'` end for the same spell is cut back to it first, so a batch whose pass
-// missed the next spell cannot fold two spells into one line.
+// red writes to the one repo file, so a spell is one line there. A spell is known by its branch and its
+// `detected`, the driver's red `since`, which every batch copies from the one driver record and which
+// stays the same for the whole spell (it is the spell's repair key): never by its times overlapping
+// another line's. recordSpell keeps the fuller of two lines for one spell, reading and writing under the
+// file's lock so two passes that end the same spell together leave one line and drop none. A batch
+// whose pass missed a green, or a whole next spell, reads a later end than the spell had, so before the
+// two are compared each line is cut back to the earliest end any batch read for that spell, and to the
+// start of the branch's next recorded spell, whichever is earlier: no write order folds two spells into
+// one line.
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { withDirLock, writeTextAtomic } from './dir-lock.mjs';
@@ -83,23 +87,28 @@ export const spellWords = (l) => `${l.branch}: RED BASE spell over, red ${fmt(l.
   + `${l.longest ? ` (longest: ${l.longest})` : ''}${l.green_by === 'next red' ? `; no pass read its green, so it is taken as the next spell's start, ${l.green}` : ''}`;
 
 const parse = (l) => { try { return JSON.parse(l); } catch { return null; } };
-// Two lines are one spell where their red times overlap. A green taken from the next spell's start
-// (`green_by: 'next red'`) is exclusive: that spell begins there, so one starting at it is the next.
-const startsBy = (x, y) => (y.green_by === 'next red' ? ms(x.detected) < ms(y.green) : ms(x.detected) <= ms(y.green));
-const sameSpell = (a, b) => a?.branch === b.branch && startsBy(a, b) && startsBy(b, a);
-const fuller = (a, b) => a.phases.length - b.phases.length || ms(b.detected) - ms(a.detected);
-// `l` ended at `end`, where another batch read a new spell begin there (its line's `green_by: 'next red'`)
-// and `l`'s batch, whose pass missed that spell, read its green only later: the spell cannot have lasted
-// past the next one's start, so its line is rebuilt to end there, without the next spell's repairs.
-function clipTo(l, end) {
+// Two lines are one spell where they share the branch and the driver's red `since` (`detected`).
+const sameSpell = (a, b) => a?.branch === b.branch && Number.isFinite(ms(a.detected)) && ms(a.detected) === ms(b.detected);
+const fuller = (a, b) => a.phases.length - b.phases.length;
+// `l` rebuilt to end at `end` where it ran past it, without the repairs begun from then on, which are
+// the next spell's: `end` is an earlier green another batch read for the same spell (`by` its
+// `green_by`), or the start of the branch's next spell (`by` 'next red'), since a spell cannot outlast
+// either. A batch whose pass missed that green, or that next spell, reads only a later one.
+function clipTo(l, end, by) {
   if (!(ms(l.green) > ms(end))) return l;
   const own = (l.repairs ?? []).filter((r) => !(ms(r.spawned ?? r.opened) >= ms(end)));
   const line = spellLine({ since: l.detected, branch: l.branch, checks: l.checks, repairs_seen: Object.fromEntries(own.map(({ key, ...r }) => [key, r])) }, end);
-  return line ? { ...line, green_by: 'next red' } : l;
+  return line ? (by ? { ...line, green_by: by } : line) : l;
+}
+// `l` cut back to the start of the next spell on its branch among `others`, where one began before its green.
+function boundBy(l, others) {
+  const next = earliest(others.filter((y) => y?.branch === l.branch && ms(y.detected) > ms(l.detected) && ms(y.detected) < ms(l.green)).map((y) => y.detected));
+  return next ? clipTo(l, next, 'next red') : l;
 }
 
 // Writes the spell's line to `state` (the repo's state): added, or in place of another batch's line for
-// the same spell where this one has more phases (or, as many, an earlier start); else left as it is.
+// the same spell where this one has more phases; else left as it is. Both are cut back first (clipTo,
+// boundBy), and so is any other line of the branch the new spell's start falls inside.
 // Every batch's pass writes this one file, so the read and the write are one step under its lock, and
 // the file is replaced whole through a rename, so a reader that takes no lock never sees half of it.
 // -> { ok, why, kept: 'added' | 'replaced' | 'already' | null }
@@ -109,17 +118,23 @@ export function recordSpell(state, line) {
     const p = spellsPath(state);
     return withDirLock(`${p}.lock`, () => {
       const lines = existsSync(p) ? readFileSync(p, 'utf8').split('\n').filter(Boolean) : [];
-      // The same spell's line: by its start where one shares it (a line from a batch that missed the next
-      // spell also overlaps that spell's line), else the first that overlaps.
-      const hits = lines.map((l, j) => [parse(l), j]).filter(([y]) => sameSpell(y, line));
-      const [was, i] = hits.find(([y]) => ms(y.detected) === ms(line.detected)) ?? hits[0] ?? [null, -1];
+      const parsed = lines.map(parse);
+      const i = parsed.findIndex((y) => sameSpell(y, line));
+      const was = i >= 0 ? parsed[i] : null, others = parsed.filter((_, j) => j !== i);
       let mine = line, theirs = was;
-      if (was?.green_by === 'next red' && line.green_by !== 'next red') mine = clipTo(line, was.green);
-      else if (line.green_by === 'next red' && was && was.green_by !== 'next red') theirs = clipTo(was, line.green);
-      const keep = i >= 0 && fuller(mine, theirs) <= 0 ? theirs : mine;
-      if (keep === was) return { ok: true, why: null, kept: 'already' };
-      if (i < 0) lines.push(JSON.stringify(keep)); else lines[i] = JSON.stringify(keep);
-      writeTextAtomic(p, `${lines.join('\n')}\n`);
+      if (was) {
+        // The spell ended at the earliest end either batch read for it.
+        const [end, by] = ms(was.green) <= ms(line.green) ? [was.green, was.green_by] : [line.green, line.green_by];
+        mine = clipTo(mine, end, by); theirs = clipTo(theirs, end, by);
+      }
+      mine = boundBy(mine, others); if (theirs) theirs = boundBy(theirs, others);
+      const keep = was && fuller(mine, theirs) <= 0 ? theirs : mine;
+      const out = [...lines];
+      if (i < 0) out.push(JSON.stringify(keep)); else if (keep !== was) out[i] = JSON.stringify(keep);
+      // A line of the branch this spell's start falls inside is the spell before, read by a batch that missed this one.
+      parsed.forEach((y, j) => { const cut = j !== i && y ? boundBy(y, [keep]) : y; if (cut !== y) out[j] = JSON.stringify(cut); });
+      if (out.length === lines.length && out.every((l, j) => l === lines[j])) return { ok: true, why: null, kept: 'already' };
+      writeTextAtomic(p, `${out.join('\n')}\n`);
       return { ok: true, why: null, kept: i < 0 ? 'added' : 'replaced' };
     });
   } catch (e) { return { ok: false, why: String(e?.message ?? e).split('\n')[0], kept: null }; }

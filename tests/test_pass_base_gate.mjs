@@ -306,7 +306,8 @@ t('sliceLabel says no slice as null', sliceLabel(undefined), null);
   // Every batch that held the red writes to the repo's one file, so one spell stays one line: the fuller.
   const SD = scratch('base-red-spells-');
   const spells = () => readFileSync(`${SD}/base-red-spells.jsonl`, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-  const other = { ...byHand.line, detected: minsOn(5), green: minsOn(170) };
+  // Every batch copies the spell's start from the one driver record, so the same spell has the same `detected`.
+  const other = { ...byHand.line, green: minsOn(170) };
   const kept = [recordSpell(SD, other).kept, recordSpell(SD, sp.line).kept, recordSpell(SD, other).kept, recordSpell(SD, { ...other, branch: 'release' }).kept];
   t('DS-1659 AC3 one spell written by two batches is one line in the repo file, the one with more phases; another branch\'s is its own',
     j([kept, spells().map((l) => [l.branch, l.phases.length])]), j([['added', 'replaced', 'already', 'added'], [['main', 4], ['release', 1]]]));
@@ -327,6 +328,23 @@ t('sliceLabel says no slice as null', sliceLabel(undefined), null);
     j([shape(after), shape(before), before[0].phases.map((p) => `${p.from}>${p.to}`)]),
     j([[[SINCE, NEXT, 'next red'], [NEXT, minsOn(400), null]], [[SINCE, NEXT, 'next red'], [NEXT, minsOn(400), null]],
       ['detected>repair spawned', 'repair spawned>PR opened', 'PR opened>repair merged', 'repair merged>green']]));
+  // A spell is matched by its start, never by overlapping times, so no write order folds two spells into
+  // one line: neither line ended by a next red (a batch that missed the green and the next spell closes
+  // the first at the second's green), and both so ended at different starts (a batch that missed the
+  // second spell closes the first at the third's start). Each keeps only its own repairs.
+  const spell2Repair = { key: 'base-red-main-20261118163000', spawned: minsOn(302), pr: null, opened: null, merged: null };
+  const wide = (green, by) => ({ ...sp.line, green, ...(by ? { green_by: by } : {}), repairs: [...sp.line.repairs, spell2Repair] });
+  const sorted = (ls) => shape(ls).sort((a, b) => Date.parse(a[0]) - Date.parse(b[0]));
+  const ownRepairs = (ls) => ls.find((l) => l.detected === SINCE)?.repairs.map((r) => r.key);
+  const noNext = { ...sp.line }, bWide = wide(minsOn(400)), cWide = wide(minsOn(500), 'next red');
+  const noNextRuns = [[noNext, secondOf, bWide], [bWide, noNext, secondOf], [bWide, secondOf, noNext], [noNext, bWide, secondOf]]
+    .map((order, k) => cut(scratch(`base-red-spells-nonext-${k}-`), order));
+  t('DS-1659 AC3 a batch that missed a green and the next spell, with neither line ended by a next red, keeps two spells, in any order',
+    j(noNextRuns.map((ls) => [sorted(ls), ownRepairs(ls)])), j(noNextRuns.map(() => [[[SINCE, minsOn(160), null], [NEXT, minsOn(400), null]], ['base-red-main-20261118113000']])));
+  const bothNextRuns = [[firstOf, cWide, secondOf], [cWide, secondOf, firstOf], [cWide, firstOf, secondOf], [secondOf, cWide, firstOf]]
+    .map((order, k) => cut(scratch(`base-red-spells-bothnext-${k}-`), order));
+  t('DS-1659 AC3 two lines both ended by a next red at different starts keep two spells, in any order',
+    j(bothNextRuns.map((ls) => [sorted(ls), ownRepairs(ls)])), j(bothNextRuns.map(() => [[[SINCE, NEXT, 'next red'], [NEXT, minsOn(400), null]], ['base-red-main-20261118113000']])));
   t('DS-1659 AC3 an unwritable state folder is said, not thrown', j([recordSpell(`${SD}/base-red-spells.jsonl/x`, sp.line).ok]), j([false]));
   const rep = [`base_red=${j({ since: NEXT })}`];
   t('DS-1659 AC3 a spell line not written keeps the record, cleared or replaced, for the next pass to write it',
