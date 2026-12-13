@@ -27,8 +27,10 @@ export PATH="$T/envstub:$PATH" DESK_MACHINE="$T/machine.md" DESK_MIRROR_DIR="$T/
 
 # mirror_sync [<copies' age, s>] [<heartbeat's age, s>]: the mirror's store as a running daemon (this
 # shell) would hold prs.json: each open PR with its checks, and its review payload's reviews (and a PR's
-# "mirrorReviews", a review only the mirror has seen yet) and threads.
+# "mirrorReviews", a review only the mirror has seen yet) and threads. Every PR is fetched afresh, so each
+# request a write left (the driver's touch, DS-1266) is served, and dropped as the daemon drops it.
 mirror_sync(){
+  rm -rf "$T/mirror/requests"
   node --input-type=module - "$B" "$T/prs.json" "$T/mirror" "${1:-5}" "${2:-5}" "$$" <<'NODE'
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -105,6 +107,7 @@ check "DS-1248 AC2: the gate reads the PR from the mirror, sending no PR view bu
   '[ "$(grep "^pr view 301 " "$T/gh.log" | grep -v -- "--json $CONFIRM_FIELDS$" | grep -vc -- "--json state,headRefOid,mergedBy$")" = 0 ] && [ "$(gated "$SHA301")" -ge 1 ]'
 check "DS-1248 AC4: the merge follows one live read of the PR, pinned to the head it gave" \
   '[ "$(grep -c "^pr view 301 --repo acme/widgets --json $CONFIRM_FIELDS$" "$T/gh.log")" = 1 ] && grep -qx "301 main $SHA301" "$T/merges.log" && echo "$out" | grep -q "#301 MERGED"'
+check "DS-1266 AC3: the merge is told to the mirror, which is asked to fetch the PR again" '[ -f "$T/mirror/requests/acme__widgets@301.json" ]'
 
 # ---- AC4: a head that moved on GitHub since the mirror's copy is not merged on the copy's verdict -------------
 tl_prs ac4 "302|$SHA302|SUCCESS"
@@ -230,6 +233,30 @@ p0=$(gated "$SHAP"); r0=$(gated "$SHAR"); m=$(mark); rvloop; rvloop
 check "DS-1248 AC1: while both are unchanged, the held PR and the repaired one reuse their verdicts, with no gate reads" \
   '[ "$(gated "$SHAP")" = "$p0" ] && [ "$(gated "$SHAR")" = "$r0" ] && echo "$out" | grep -q "#411 verdict reused at e30999999" && echo "$out" | grep -q "#412 verdict reused at e31000000" && echo "$out" | grep -q "#411 HELD: it changes src/shared.txt"'
 check "DS-1248 AC1: and send no GitHub read for either PR" '[ -z "$(after "$m" | grep -E "(^| )41[12]( |$)|$SHAP|$SHAR")" ]'
+
+# ---- DS-1266 AC4, AC3, AC6: an auto-merge turned off on the mirror's copy is read live first, and told to the mirror --
+SHA331=e331111111111111111111111111111111111111; SHA332=e332222222222222222222222222222222222222
+SHA333=e333333333333333333333333333333333333333
+armed(){ jq --arg n "$1" --argjson v "$2" '.[$n].autoMerge = $v' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; }
+WRITE_FIELDS="$CONFIRM_FIELDS,autoMergeRequest"
+RV_CONFIG="$T/config-prod-yes.md"
+tl_prs dis "331|$SHA331|SUCCESS"; armed 331 true; mirror_sync
+rvloop; rvloop
+first_write(){ grep -m1 -E "^pr (view $1 --repo acme/widgets --json $WRITE_FIELDS|merge $1 --repo acme/widgets --disable-auto)$" "$T/gh.log" | cut -d' ' -f2; }
+check "DS-1266 AC4: held for a person with auto-merge armed, it is read live once, then its auto-merge turned off" \
+  'echo "$out" | grep -q "#331 green and clean-reviewed at e33111111, HELD" && [ "$(grep -c -- "^pr view 331 --repo acme/widgets --json $WRITE_FIELDS$" "$T/gh.log")" = 1 ] && [ "$(grep -c "^pr merge 331 --repo acme/widgets --disable-auto$" "$T/gh.log")" = 1 ] && [ "$(first_write 331)" = view ]'
+check "DS-1266 AC3: the turn-off is told to the mirror, whose next list holds the PR unread, so no copy from before it is used" \
+  '[ -f "$T/mirror/requests/acme__widgets@331.json" ] && node "$B/mirror/reads.mjs" list acme/widgets --json number | jq -e ".[] | select(.number == 331) | .unread == true" >/dev/null'
+tl_prs dis2 "332|$SHA332|SUCCESS"; armed 332 true; mirror_sync; armed 332 false
+rvloop; rvloop
+check "DS-1266 AC4: GitHub shows the auto-merge already off though the mirror's copy has it armed: nothing is turned off, and it says why" \
+  'echo "$out" | grep -q "#332 auto-merge turn-off skipped: GitHub'\''s live read says no auto-merge is armed on it" && ! grep -q "^pr merge 332 .*--disable-auto" "$T/gh.log" && [ ! -e "$T/mirror/requests/acme__widgets@332.json" ]'
+reads off
+tl_prs dis3 "333|$SHA333|SUCCESS"; armed 333 true
+rvloop; rvloop
+check "DS-1266 AC6: reads off, the auto-merge is turned off as before, with no second read and nothing told to the mirror" \
+  'grep -q "^pr merge 333 --repo acme/widgets --disable-auto$" "$T/gh.log" && ! grep -q -- "--json $WRITE_FIELDS$" "$T/gh.log" && [ ! -d "$T/mirror/requests" ]'
+reads on
 
 # ---- AC3, AC1: the epic PR a person merges, for holds its children carried, is gated at most once while unchanged --
 # Last, as it gives the repo an origin: the batch's base (feat/E) must be on it for the queue to take it.
