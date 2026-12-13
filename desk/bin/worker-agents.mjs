@@ -17,11 +17,12 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // Every named agent desk-review dispatches: its finder seats (Phase 2), Bea (Phase 5) and the
-// same-vendor refuter (Phase 4).
-export const REVIEW_AGENTS = [
-  'lena-code-reviewer', 'nadia-security-auditor', 'theo-api-designer', 'mira-playwright-expert',
-  'jim-solution-architect', 'suki-frontend-architect', 'bea-business-analyst', 'ada-devils-advocate',
-];
+// same-vendor refuter (Phase 4), each with its role there.
+export const REVIEW_ROLES = {
+  'lena-code-reviewer': 'correctness', 'nadia-security-auditor': 'security', 'theo-api-designer': 'api', 'mira-playwright-expert': 'tests',
+  'jim-solution-architect': 'infra', 'suki-frontend-architect': 'frontend', 'bea-business-analyst': 'requirements', 'ada-devils-advocate': 'refuter',
+};
+export const REVIEW_AGENTS = Object.keys(REVIEW_ROLES);
 
 const scalar = (v) => {
   const s = String(v).trim();

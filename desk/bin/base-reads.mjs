@@ -316,5 +316,7 @@ export function makeBaseReads({ gh, repo, branch, cached = memo(), disk = null, 
       return sha ? testsAt(sha, name) : null;
     }),
   });
-  return { callers, checkRunsAt, baseAtOf, mergeBaseOf, baseCommitsSince, latestOnBaseOf: (head, name, held) => called((n) => latestOnBaseOf(head, n, held))(name), forHead };
+  // checkRunsAt by a job's name, else the job it calls, as forHead reads it.
+  const jobRunsAt = called((name, sha) => checkRunsAt(sha, name));
+  return { callers, checkRunsAt, jobRunsAt, baseAtOf, mergeBaseOf, baseCommitsSince, latestOnBaseOf: (head, name, held) => called((n) => latestOnBaseOf(head, n, held))(name), forHead };
 }

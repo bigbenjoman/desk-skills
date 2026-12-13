@@ -116,6 +116,15 @@ rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$TLOG"
 out=$(STUB_LANE=A STUB_REFUSED_AT=0 STUB_REFUSED="$S/fixtures/api-refused-403.jsonl" bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-812 AC4: an empty run whose log holds a 403 names the 403, not the session limit" \
   '[ $rc -eq 1 ] && grep -qF "FAIL: fix-thing produced no triage record: the Claude API refused the call with HTTP 403 (Failed to authenticate. API Error: 403 Attention Required! | Cloudflare). That is the login, not the session limit" <<< "$out" && [[ "$out" != *"can also be the account session limit"* ]] && [[ "$out" != *"USAGE LIMIT"* ]]'
+check "DS-1623 AC2: a triage call, one that failed too, has a usage line with its ticket and the caller triage" \
+  '[ "$(jq -c "select(.caller) | [.ticket, .caller, .session, .usd]" "$HOME/.desk-autopilot/costs/usage.jsonl")" = "[\"fix-thing\",\"triage\",\"f38dff11-cdad-4056-aeeb-44ae8264eef8\",0]" ]'
+# The ticket is dropped and added again while its triage runs.
+entry(){ printf '{"version":1,"tickets":{"fix-thing":{"key":"fix-thing","state":"parked","added_at":"%s"}}}' "$1"; }
+rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$TLOG" "$HOME/.desk-autopilot/costs/usage.jsonl"; entry 2026-01-01T00:00:00.000Z > "$DESK_QUEUE"
+out=$(STUB_QUEUE="$(entry 2026-01-02T00:00:00.000Z)" STUB_REFUSED_AT=0 STUB_REFUSED="$S/fixtures/api-refused-403.jsonl" bash "$B/triage.sh" --force fix-thing 2>&1); rc=$?
+check "AC4: a triage names the admission it started in, not one made while it ran" \
+  '[ "$(jq -r .tickets[].added_at "$DESK_QUEUE")" = 2026-01-02T00:00:00.000Z ] && [ "$(jq -r "select(.caller) | .admitted_at" "$HOME/.desk-autopilot/costs/usage.jsonl")" = 2026-01-01T00:00:00.000Z ]'
+rm -f "$DESK_QUEUE"
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$TLOG"
 out=$(STUB_LANE=C STUB_NOREC=1 bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-505 AC3: a challenge that writes nothing for another reason keeps the first-pass lane, as before" \

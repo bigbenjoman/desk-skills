@@ -104,6 +104,7 @@ export const COMMANDS = Object.freeze({
   'findings-backfill.mjs': { '': W },
   'fix-tries.mjs': { '': R },
   'fix-try-inventory.mjs': { '': R },
+  'fix-try-replay.mjs': { '': R },
   'follow-read.mjs': { rg: R, grep: R, find: R, ls: R, cat: R, head: R, tail: R, wc: R, jq: R },
   'follow-tools.mjs': { probe: R },
   'gate-report.mjs': { '': R },

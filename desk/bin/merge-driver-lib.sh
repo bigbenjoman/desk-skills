@@ -46,9 +46,78 @@ signed_out(){ [ "$1" -ne 75 ] && { [ "$1" -eq 4 ] || grep -qiE 'gh auth login|no
 # text" where it holds none: what a failed read is logged with.
 gh_err_line(){ local l; l=$(grep -v '^[[:space:]]*$' "$1" 2>/dev/null | tail -1 | cut -c1-300); printf '%s' "${l:-no error text}"; }
 
-# How this loop reads PRs (mirror/reads.mjs, MIRROR_READS its path): `on` from the GitHub mirror's copy,
-# `degraded` live with the mirror down, `off` live as before. Read once per loop into MIRROR_MODE.
-mirror_mode(){ node "$MIRROR_READS" mode 2>/dev/null | cut -f1 | grep -E '^(on|off|degraded)$' || echo off; }
+# mirror_look <repo>: how this loop reads PRs (mirror/reads.mjs look, MIRROR_READS its path), into
+# MIRROR_MODE: `on` from the GitHub mirror's copy, `degraded` live with the mirror down, `off` live as
+# before. Read once per loop, with MIRROR_WHY (why it is not on) and MIRROR_SEQ, the repo's sequence number
+# in the mirror (reads.mjs lookSeq), which a wait after this loop waits from, so a change the mirror records
+# while the loop runs ends that wait at once. The wait and the write notice are mirror/mirror.mjs's own
+# (MIRROR_CLI its path).
+MIRROR_SEQ=""; MIRROR_WHY=""; MIRROR_REPO=""
+mirror_look(){
+  local l
+  MIRROR_REPO="$1"
+  l=$(node "$MIRROR_READS" look "$1" 2>/dev/null </dev/null)
+  MIRROR_MODE=${l%%$'\t'*}; l=${l#*$'\t'}; MIRROR_SEQ=${l%%$'\t'*}; MIRROR_WHY=${l#*$'\t'}
+  case "$MIRROR_MODE" in on|off|degraded) ;; *) MIRROR_MODE=off; MIRROR_SEQ=""; MIRROR_WHY="" ;; esac
+  case "$MIRROR_SEQ" in ''|*[!0-9]*) MIRROR_SEQ="" ;; esac
+}
+# mirror_waits: whether a pause waits on the mirror rather than a timer: mirror reads on, and a sequence
+# number to wait from.
+mirror_waits(){ [ "${MIRROR_MODE:-off}" = on ] && [ -n "$MIRROR_SEQ" ] && [ -n "$MIRROR_REPO" ]; }
+# mirror_slice <secs> -> 0 once the mirror records a change to the repo's PRs (its sequence number passes
+# MIRROR_SEQ), 1 when <secs> pass first, 2 when the wait itself failed. The wait runs in the background,
+# as pause_for's sleep does, so TERM ends it; it reads files only, never GitHub.
+mirror_slice(){
+  local rc
+  [ -z "${MERGE_DRIVER_ONE_LOOP:-}" ] || pause "$1"
+  stop_if_asked
+  node "$MIRROR_CLI" wait "$MIRROR_REPO" --since "$MIRROR_SEQ" --timeout "$1" >/dev/null 2>&1 </dev/null & SLEEP_PID=$!
+  wait "$SLEEP_PID"; rc=$?; kill "$SLEEP_PID" 2>/dev/null; SLEEP_PID=""
+  stop_if_asked
+  case "$rc" in 0|1) return "$rc" ;; *) return 2 ;; esac
+}
+# mirror_recheck -> 0 when the mirror's sequence number has passed MIRROR_SEQ after all; else MIRROR_MODE and
+# MIRROR_WHY are read again (mirror_look), MIRROR_SEQ kept, and 1: a mirror no longer on (its heartbeat
+# over 10 minutes old, or the row turned off) leaves the rest of the pause to a timer.
+mirror_recheck(){
+  local was="$MIRROR_SEQ"
+  mirror_look "$MIRROR_REPO"
+  if [ "$MIRROR_MODE" = on ] && [ -n "$MIRROR_SEQ" ] && [ "$MIRROR_SEQ" -gt "$was" ]; then return 0; fi
+  MIRROR_SEQ="$was"; return 1
+}
+# degraded_note <what>: with mirror reads on but no mirror to wait on, logs that <what> is timed instead.
+degraded_note(){ [ "${MIRROR_MODE:-off}" = off ] || mirror_waits || log "mirror-degraded: ${MIRROR_WHY:-the GitHub mirror cannot be waited on} — $1 on a timer"; }
+
+# mirror_note <n>: after the driver's own write to PR <n> (a merge, a branch update, a rerun, an auto-merge
+# turned off), with mirror reads not off, asks the mirror to fetch it again (mirror.mjs touch): until it
+# has, the mirror's reads of the PR are unread, so the driver's next read shows the write.
+mirror_note(){
+  [ "${MIRROR_MODE:-off}" != off ] || return 0
+  node "$MIRROR_CLI" touch "$REPO" "$1" >/dev/null 2>&1 </dev/null \
+    || log "#$1 the GitHub mirror could not be asked to fetch it again after this write — its copy may predate the write until its next cycle"
+}
+# write_confirm <n> <update|rerun|disarm> <sha> [<check>...] -> 0 to make the write; 1 skipped as the PR
+# changed, 2 skipped as the read failed, each logged.
+# With mirror reads on, the driver decided the write on the mirror's copy, so one live read of the PR comes
+# first (gh-confirm.mjs write): a PR no longer as that decision assumed (merged or closed; for an update or
+# rerun at another head than <sha>; for a rerun, a <check> no longer failed; for a disarm, no auto-merge
+# armed) is not written to, nor one the read could not reach. Off or degraded, the decision rests on a
+# live read already, so nothing more is read.
+MDL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+write_confirm(){
+  local n="$1" kind="$2" sha="$3" out rc c what args=()
+  shift 3
+  [ "${MIRROR_MODE:-off}" = on ] || return 0
+  for c in "$@"; do args+=(--check "$c"); done
+  case "$kind" in update) what="branch update" ;; rerun) what="rerun" ;; *) what="auto-merge turn-off" ;; esac
+  out=$(node "$MDL_DIR/gh-confirm.mjs" write "$kind" "$n" ${sha:+--sha "$sha"} ${args[@]+"${args[@]}"} --repo "$REPO" 2>/dev/null </dev/null); rc=$?
+  [ -n "$out" ] || out=$'unread\tgh-confirm.mjs gave no answer'
+  case "$rc" in
+    0) return 0 ;;
+    3) log "#$n $what skipped: GitHub's live read says ${out#*$'\t'}, unlike the mirror's copy it was decided on — looked at again next loop"; return 1 ;;
+    *) log "#$n $what not made: the live read before it failed (${out#*$'\t'}), and it was decided on the GitHub mirror's copy — tried again next loop"; return 2 ;;
+  esac
+}
 # gh_pr_view <n> <fields>: PR <n> of $REPO as open_prs (below) reads a list: with MIRROR_MODE on, the
 # mirror's copy with its `fingerprint`, or exit 3 (unread this loop, a refresh asked) or 1 (a field its
 # copy lacks); read live and marked where the mirror says to, or degraded; off, as gh gives it.
@@ -131,34 +200,72 @@ idle_restore(){
   case "$run$at" in ''|*[!0-9]*) return 0 ;; esac
   [ $(( $(now_s) - at )) -gt $(( IDLE_MAX_SECS * 2 )) ] || IDLE_RUN="$run"
 }
+# base_held <dir>...: whether any <dir> holds a record of its base that base-red.mjs keeps while the base
+# reads red (base-red.json) or its tip has no CI (base-no-ci.json). The driver rewrites one each loop, and
+# the pass and needs-you read one older than 30 minutes as left by a stopped driver (base-red.mjs
+# STALE_MS); the mirror records PRs, not the base's runs, so no wait on it would end in time.
+# BASE_DIRS: the folders the driver's loops keep their base records in.
+BASE_DIRS=()
+base_held(){
+  local d
+  for d in "$@"; do { [ -e "$d/base-red.json" ] || [ -e "$d/base-no-ci.json" ]; } && return 0; done
+  return 1
+}
 # idle_pause <mark> <loop|sweep> <path>...: ends early once any <path> (the repo's exits folder, where a
 # worker's exit lands, or a batch's merge-driver/wake, which the pass touches as a PR leaves draft) has
 # changed since <mark> was touched, as the loop began; within WAKE_GAP_SECS of the last such end, it ends
 # as that gap does instead.
+# With mirror reads on (mirror_waits), there is no timer: the pause waits on the GitHub mirror until it
+# records a change to the repo's PRs, sending GitHub nothing meanwhile, and ends on a wake as above; the
+# backoff is the timed pause of a mirror that is down or degraded, logged as mirror-degraded. It is also
+# the pause while a folder in BASE_DIRS holds a base record (base_held), which the mirror cannot end.
 idle_pause(){
   local mark="$1" what="$2" secs
   shift 2
+  if mirror_waits; then
+    if base_held ${BASE_DIRS[@]+"${BASE_DIRS[@]}"}; then
+      log "idle $what: the base reads red or has no CI, which the GitHub mirror does not record, so this pause stays timed and the base is read again after it"
+    else
+      log "idle $what: waiting for the GitHub mirror to record a change, or a worker to exit or a PR to leave draft"
+      wait_woken 0 "$mark" "$@" && return 0
+    fi
+  fi
   secs=$(backoff_secs "$IDLE_SECS" "$IDLE_MAX_SECS" "$IDLE_RUN")
   IDLE_RUN=$((IDLE_RUN + 1)); idle_save
+  degraded_note "the idle $what pause, ${secs}s,"
   [ "$IDLE_RUN" -eq 1 ] || log "idle $what $IDLE_RUN in a row: next look in ${secs}s, sooner once a worker exits or a PR leaves draft"
   wait_woken "$secs" "$mark" "$@"
 }
 # wait_woken <secs> <mark> <path>...: waits <secs> in slices of MERGE_DRIVER_WAKE_SECS, ending early once
 # any <path> has changed since <mark> was touched; within WAKE_GAP_SECS of the last such end, it ends as
-# that gap does instead.
+# that gap does instead. With mirror reads on (mirror_waits), each slice waits on the GitHub mirror rather
+# than sleeping, and the pause ends as soon as the mirror records a change, whatever the gap, so a PR whose
+# checks completed is looked at within one mirror cycle; <secs> 0 waits for that or a wake alone. A mirror
+# that goes down meanwhile (mirror_recheck) leaves the rest of a timed pause to the timer, logged, and
+# ends an untimed one with 1, for its caller's timed pause.
 wait_woken(){
-  local left="$1" mark="$2" slice woke="" gap cut=""
+  local left="$1" mark="$2" slice woke="" gap cut="" untimed="" mrc
   shift 2
-  while [ "$left" -gt 0 ]; do
-    slice="$WAKE_SECS"; [ "$slice" -le "$left" ] || slice="$left"
-    pause "$slice"
-    left=$((left - slice))
-    [ "$left" -gt 0 ] || break
+  [ "$left" -gt 0 ] || untimed=1
+  while [ -n "$untimed" ] || [ "$left" -gt 0 ]; do
+    slice="$WAKE_SECS"; [ -n "$untimed" ] || [ "$slice" -le "$left" ] || slice="$left"
+    if mirror_waits; then
+      mirror_slice "$slice"; mrc=$?
+      if [ "$mrc" -eq 1 ] && mirror_recheck; then mrc=0; fi
+      if [ "$mrc" -eq 0 ]; then log "woken: the GitHub mirror recorded a change to the repo's PRs — looking again now"; return 0; fi
+      if [ "$mrc" -eq 2 ]; then MIRROR_SEQ=""; MIRROR_WHY="its wait failed"; fi
+      if ! mirror_waits; then
+        [ -z "$untimed" ] || return 1
+        degraded_note "the rest of this pause, $(( left - slice > 0 ? left - slice : 0 ))s,"
+      fi
+    else pause "$slice"; fi
+    [ -n "$untimed" ] || left=$((left - slice))
+    [ -n "$untimed" ] || [ "$left" -gt 0 ] || break
     [ -n "$woke" ] || woke=$(find "$@" -maxdepth 0 -newer "$mark" 2>/dev/null | head -1)
     [ -n "$woke" ] || continue
     gap=$(( LAST_WAKE + WAKE_GAP_SECS - $(now_s) ))
     if [ "$gap" -le 0 ]; then cut=1; break; fi
-    if [ "$gap" -lt "$left" ]; then left="$gap"; cut=1; fi
+    if [ -n "$untimed" ] || [ "$gap" -lt "$left" ]; then left="$gap"; untimed=""; cut=1; fi
   done
   [ -n "$cut" ] || return 0
   LAST_WAKE=$(now_s)
@@ -194,7 +301,7 @@ PR_STATE_JQ='def pr_state: { sha: .headRefOid, merge: (.mergeStateStatus // ""),
 # pr-states.mjs's few to a query. gh's error goes to $GH_ERR. Returns gh's exit status (4 signed out), or
 # 1 for a list by_author refuses. A states read that fails still returns 0, the PRs it could not read
 # without their state (so no verdict of theirs is reused), and leaves its error in $GH_ERR.states.
-# With MIRROR_MODE on (mirror_mode), the list is the GitHub mirror's copy (mirror/reads.mjs list), each
+# With MIRROR_MODE on (mirror_look), the list is the GitHub mirror's copy (mirror/reads.mjs list), each
 # PR with exactly the <fields> asked for (PR_STATE_FIELDS too, with `states`) and its `fingerprint`,
 # filtered the same way: exit 3, with why in $GH_ERR, where the mirror's copy is too old (the list is
 # unread this loop), and 1 on a field its copy lacks. One the mirror says to read live (exit 2: it went
@@ -244,7 +351,13 @@ busy_pause(){
   shift 2
   if busy_unchanged "$seen"; then BUSY_RUN=$((BUSY_RUN + 1)); else BUSY_RUN=0; fi
   secs=$(backoff_secs "$BUSY_SECS" "$BUSY_MAX_SECS" "$BUSY_RUN")
-  if [ "$BUSY_RUN" -eq 0 ]; then pause "$secs"; return 0; fi
+  degraded_note "the busy pause, ${secs}s,"
+  # The first pause ends on no wake, but with mirror reads on it still ends on a change the mirror records
+  # (wait_woken, with a path that never exists), so a check completing is acted on within a mirror cycle.
+  if [ "$BUSY_RUN" -eq 0 ]; then
+    if mirror_waits; then wait_woken "$secs" "$mark" "$mark.never"; else pause "$secs"; fi
+    return 0
+  fi
   log "no ready PR changed for $BUSY_RUN loop(s) in a row: next look in ${secs}s, sooner once a worker exits or a PR leaves draft"
   wait_woken "$secs" "$mark" "$@"
 }
