@@ -22,6 +22,7 @@ import { callLogin } from './call-login.mjs';
 import { clipText as cut } from './cut-text.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { priorityOf } from './candidates.mjs';
+import { EPIC_DRAFT_OPENING, EPIC_EDIT_OPENING } from './prompt-openings.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const DRAFT_TIMEOUT_MS = 10 * 60 * 1000;
@@ -395,7 +396,7 @@ function fieldsSection(lead, env, opts) {
 // The drafter's prompt: the epic, its numbered criteria and each child, and the feature.json shape.
 export function draftPrompt({ epic, epicText, criteria, children, fields = [] }) {
   return [
-    `You are drafting the feature plan for epic ${epic}, headless: nobody is reading, and you cannot ask anything. The person approves your draft afterwards, so draft what you would recommend.`,
+    `${EPIC_DRAFT_OPENING}${epic}, headless: nobody is reading, and you cannot ask anything. The person approves your draft afterwards, so draft what you would recommend.`,
     '',
     'Draft two things:',
     '- the spine: one dedicated ticket, as it would be filed in the desk ticket template, that lands one strict expected-fail acceptance spec per criterion id below, each titled with its id, plus the shared contracts the children need. Nothing is filed yet. Its first line is the summary, then any header lines, then the body. The headers set how it is filed and do not reach its description: `Type: <Story or Task>` (a Story when left out) and `Blocks: <KEY>, <KEY>` for the tickets it must land before.',
@@ -627,7 +628,7 @@ export const replanQuestion = (epic, why, path) => `${FEATURE_PLAN_PREFIX}: the 
 // The editor's prompt: the plan as it stands, the children, and the person's edit, verbatim.
 export function editPrompt({ epic, edit, planText, plan, children, fields = [] }) {
   return [
-    `You are applying the person's edit to the plan for epic ${epic}, headless: nobody is reading, and you cannot ask anything.`,
+    `${EPIC_EDIT_OPENING}${epic}, headless: nobody is reading, and you cannot ask anything.`,
     'Apply the edit exactly as it stands and change nothing else. If any part of it cannot be applied to this plan as it is written (it names a criterion or a child the plan does not have, contradicts itself, or asks for something the plan does not hold), apply none of it and say which part, and why.',
     '',
     '## The plan as the person read it',

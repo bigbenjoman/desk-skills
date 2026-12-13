@@ -1,0 +1,4 @@
+{"type":"desk_spawn","session":"c0","stage":"0","model":"default","effort":"default","at":"2026-12-04T08:00:00Z"}
+{"type":"system","subtype":"init","session_id":"c0"}
+{"type":"assistant","message":{"content":[{"type":"text","text":"AUTOPILOT_DONE: pr=3 jira=In Review"}]}}
+{"type":"result","is_error":false,"duration_ms":1000,"total_cost_usd":3}

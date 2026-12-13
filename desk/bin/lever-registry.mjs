@@ -30,7 +30,7 @@ export const OFF_STATES = Object.freeze(['reverted', 'frozen']);
 // on a guardrail may come before the minimum sample but not below `revert_min_per_arm`.
 export const DECISION_RULE = Object.freeze({
   probability: 0.9,
-  cost_ratio_max: 1.05,
+  cost_ratio_max: 1,
   time_ratio_max: 1.05,
   min_per_arm: Object.freeze({ 'low-risk': 30, 'quality-risk': 40, factorial: 40 }),
   max_per_arm: 150,
@@ -396,6 +396,7 @@ export const REASON_CODES = Object.freeze({
   value_missing: 'a lever with more than two arms is kept or set by hand with no value of its own recorded, so its tickets cannot be assigned arms',
   pair_revert_no_figure: 'the pair trial was ended on a guardrail with no figure, so that end no longer counts',
   held_for_harm: 'a signal crossed its sequential test\'s boundary, so the lever is held for harm and Ben decides',
+  arm_model_unproven: 'too few of an arm\'s starts are proven to have run the model it assigned, so the arms cannot be judged',
   instrument_trial_open: 'a worker model lever\'s trial is open in the repo, so a finder lever does not adopt until it adopts or stops',
 });
 

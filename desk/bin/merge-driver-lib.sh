@@ -180,6 +180,12 @@ busy_reset(){ BUSY_RUN=0; rm -f "$1.last"; }
 # kept review threads (merge-driver.sh pr_fingerprint).
 # shellcheck disable=SC2034  # read by the scripts that source this file, in their gh --json lists
 PR_STATE_FIELDS=headRefOid,mergeStateStatus,reviewDecision,autoMergeRequest,statusCheckRollup,updatedAt
+# That state, as a jq definition over one PR in gh's --json shape: merge-driver.sh pr_state adds the gate's
+# config to it, and a review round's fingerprint records it (review-fingerprint.mjs).
+# shellcheck disable=SC2016,SC2034  # a jq program, read by the scripts that source this file
+PR_STATE_JQ='def pr_state: { sha: .headRefOid, merge: (.mergeStateStatus // ""), review: (.reviewDecision // ""), auto: (.autoMergeRequest != null), title: (.title // ""), base: .baseRefName,
+  queued: any(.statusCheckRollup[]; (.status // "") | ascii_upcase | test("^(QUEUED|PENDING|WAITING|REQUESTED)$")),
+  checks: ([.statusCheckRollup[] | [.__typename, (.name // .context), .workflowName, .status, (.conclusion // .state), (.detailsUrl // .targetUrl), .startedAt, .completedAt] | tojson] | sort) };'
 # open_prs <repo> <base> <author> <limit> <fields> [states] -> the open PRs into <base> (every base where
 # empty) that <author> opened (every author's where empty), as a JSON list of <fields>. Never asked with
 # PR_STATE_FIELDS in one `gh pr list`: GitHub's GraphQL times that out (HTTP 502/504) on a repo with many

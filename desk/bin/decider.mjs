@@ -50,6 +50,9 @@ import { loginOf } from './claude-logins.mjs';
 import { TAKE_CATEGORIES, decisionEntry, appendDecisions } from './decisions.mjs';
 import { recommendedAnswer } from './recoveries.mjs';
 import { appendRows, costText } from './session-cost.mjs';
+import { DECIDER_STATE } from './prompt-openings.mjs';
+import { lastResult } from './worker-cost.mjs';
+import { deciderFingerprint, inOrder } from './call-fingerprint.mjs';
 
 export const DECIDER_TIMEOUT_MS = 15 * 60 * 1000;
 export const DECIDER_EFFORT = 'low';
@@ -345,8 +348,10 @@ export function judgementSort(items, mode, c = {}) {
 }
 
 // ---- the decider log -----------------------------------------------------------------------------
-// <state>/decider.jsonl, what the weekly settle counts read (settleCounts): a row per session reaped
-// ({kind: 'session', id, items, settled, changed, cost}), per repeat park the first time it is listed
+// <state>/decider.jsonl, what the weekly settle counts read (settleCounts) and the control-plane report's
+// count of repeat verdicts (control-plane-records.mjs deciderCalls): a row per session reaped ({kind:
+// 'session', caller, id, items, settled, changed, cost, fingerprint, fingerprint_version, verdict}, the
+// fingerprint call-fingerprint.mjs's of what it was given), per repeat park the first time it is listed
 // ({kind: 'repeat', ticket, since}), per item a session was given with no cause class ({kind:
 // 'unclassified', ticket, item, text}), and at shadow per item a code step would have settled
 // ({kind: 'would-skip', ticket, item, rule}). Every row has its `at`.
@@ -375,12 +380,40 @@ export function stateChanged(item, q) {
   return condKey(t.park?.clears_when) !== item.clears;
 }
 
+// What an item came to, read from the queue `q` as the session left it, since its own words for it differ
+// each time. One still on the same park is read from that park alone, settled or `handed`: outcome takes a
+// park listed with an ageing marker or a note as no longer parked, and one whose ask gate the session
+// released (queue.mjs gate-yes) as handed on.
+function cameTo(item, q, handed) {
+  const t = q?.tickets?.[item.ticket];
+  if (item.kind === 'parked' && t?.state === 'parked' && (t.park?.since ?? null) === (item.since ?? null)) {
+    if (item.gate?.asked && t.park?.gate?.yes_at) return 'gate released';
+    const clears = condKey(t.park?.clears_when);
+    return clears && clears !== item.clears ? `waits on ${describeCond(t.park.clears_when)}` : 'handed';
+  }
+  if (handed) return 'handed';
+  if (!q?.tickets) return 'settled';
+  if (!stateChanged(item, q)) return 'left as it was';
+  if (!t) return 'left the batch';
+  return item.kind === 'parked' ? 'requeued' : 'state changed';
+}
+// A session's verdict: [[ticket, what it came to]] per item, in the fingerprint's order, so the same
+// verdict on the same items reads the same. Null for one that gave none: the usage limit refused it, it
+// ran out of time, or its answer could not be read.
+function verdictOf(o, q) {
+  if (o.kept || o.error) return null;
+  const did = new Map([...o.settled.map((x) => [x.item, cameTo(x.item, q, false)]), ...o.handed.map((x) => [x.item, cameTo(x.item, q, true)])]);
+  return inOrder([...did.keys()]).map((i) => [i.ticket, did.get(i)]);
+}
+
 // A reaped session's row: of what it says it settled (outcome), how many tickets the queue `q` holds
-// otherwise since. One the usage limit refused settled nothing.
+// otherwise since, its verdict, and the fingerprint startDecider took of its inputs, null on one started
+// before it took any. One the usage limit refused settled nothing.
 export const sessionRow = (rec, o, q, now = new Date()) => ({
-  at: now.toISOString(), kind: 'session', id: rec.id, items: rec.items?.length ?? 0,
+  at: now.toISOString(), kind: 'session', caller: 'decider', id: rec.id, items: rec.items?.length ?? 0,
   settled: o.kept ? 0 : o.settled.length, changed: o.kept ? 0 : o.settled.filter((x) => stateChanged(x.item, q)).length,
   cost: o.cost ?? null, ...(o.kept ? { kept: true } : {}),
+  fingerprint: rec.fingerprint ?? null, fingerprint_version: rec.fingerprint_version ?? null, verdict: verdictOf(o, q),
 });
 
 // One window's settle counts, [from, to) in ms: `code`, the reconcile step's settles in the decision
@@ -716,7 +749,7 @@ export function deciderPrompt({ slug, report, items, rules, bin, state = null, w
     'What you may do, and nothing else:',
     `- requeue a ticket whose worker parked asking for more agent work, on lane A, B, D or E:\`node ${join(bin, 'queue.mjs')} requeue <TICKET>\``,
     ...onMove,
-    `- read: \`node ${join(bin, 'queue.mjs')} render\`, \`desk-jira get <KEY>\`, \`gh pr view <n> --json state,isDraft,headRefOid\`, and files in the batch state directory${state ? ` (${state})` : ''} with the Read, Grep and Glob tools only. Run each allowed command on its own: no \`cd\`, pipe or \`;\`, which are refused`,
+    `- read: \`node ${join(bin, 'queue.mjs')} render\`, \`desk-jira get <KEY>\`, \`gh pr view <n> --json state,isDraft,headRefOid\`, and ${DECIDER_STATE}${state ? ` (${state})` : ''} with the Read, Grep and Glob tools only. Run each allowed command on its own: no \`cd\`, pipe or \`;\`, which are refused`,
     `- never requeue a lane C ticket or a park that starts \`lane C\` or \`lane D\` (parked at triage on its lane), never requeue or record a clears-when for a park that starts \`${LEFT_PREFIX}\` (left in a finished feature batch), never answer a ${takes ? 'product, design or copy question other than by taking its recommended option as below' : 'product, design or copy question'}, and never act on anything that needs a config §3 row that is not \`yes\`: hand those on`,
     `- for a parked ticket you hand on that waits on something a script can read, record it so a later pass settles it with no session: \`node ${join(bin, 'queue.mjs')} clears-when <TICKET> "<${CLEARS_WHEN_FORMS}>"\``,
     ...onRestate,
@@ -745,15 +778,23 @@ export function deciderPrompt({ slug, report, items, rules, bin, state = null, w
   ].join('\n');
 }
 
+// A decider session's id, which names its files: the time it started, with nothing a file name cannot hold.
+const runId = (now) => now.toISOString().replace(/[:.]/g, '-');
+// When the decider session `id` started, in ms, or NaN for a name that is no such id.
+export function runTime(id) {
+  const m = /^(\d{4}-\d\d-\d\dT\d\d)-(\d\d)-(\d\d)-(\d{3})Z$/.exec(id);
+  return m ? Date.parse(`${m[1]}:${m[2]}:${m[3]}.${m[4]}Z`) : NaN;
+}
+
 // Starts the session detached, on the login new work starts on (call-login.mjs), its JSON result written to
 // <state>/decider/<id>.json. Returns the record the supervisor keeps until the session ends, or
 // { wait }, starting nothing, when the subscription is at its limit, no login here is signed in to it,
 // or the pass's last health check found the API refusing its login (health.mjs refusedLogin), which
 // that check's own item names to the person.
 export function startDecider({ state, slug, bin, report, items, rules, webRead = false, targets = [], judgement = null, cwd, env = process.env, claude = 'claude', now = new Date() }) {
-  const run = startHeadless({ state, kind: 'decider', id: now.toISOString().replace(/[:.]/g, '-'), effort: DECIDER_EFFORT, addDirs: [state], cwd, env, claude, now,
+  const run = startHeadless({ state, kind: 'decider', id: runId(now), effort: DECIDER_EFFORT, addDirs: [state], cwd, env, claude, now,
     settings: deciderSettings({ bin, state, judgement }), prompt: deciderPrompt({ slug, report, items, rules, bin, state, webRead, targets, judgement }) });
-  return run.wait ? run : { ...run, items, targets };
+  return run.wait ? run : { ...run, items, targets, ...deciderFingerprint({ state, items, rules, webRead, targets, judgement }) };
 }
 
 // Starts one short headless session detached, on the login new work starts on (call-login.mjs), its settings,
@@ -793,8 +834,7 @@ export function headlessCall({ state, kind, id, settings, prompt, addDirs, effor
 // The payload on the last `mark` line of a headless session's `--output-format json` text:
 // {cost, payload}, or {cost, error} when there is no result line, no mark line or no JSON after it.
 export function markedResult(text, mark) {
-  let d = null;
-  for (const line of String(text ?? '').split('\n').reverse()) { try { const x = JSON.parse(line); if (x?.type === 'result') { d = x; break; } } catch { /* not JSON */ } }
+  const d = lastResult(text);
   if (!d) return { cost: null, error: `no result (${cutText(String(text ?? '').trim().split('\n').at(-1), 120) || 'empty output'})` };
   const cost = Number(d.total_cost_usd) || 0;
   const line = String(d.result ?? '').split('\n').reverse().find((l) => l.trimStart().startsWith(mark));
@@ -851,9 +891,8 @@ export function outcome(rec, result, q = {}, { state = null } = {}) {
     else if (did != null) handed.push({ item, why: offered(item, `the decider said "${did}", but ${item.ticket} is still parked`) });
     else handed.push({ item, why: offered(item, result.error ? `decider ${result.error}` : result.handed?.[item.id] || 'the decider handed it on') });
   }
-  return { settled, handed, cost: result.cost ?? null };
+  return { settled, handed, cost: result.cost ?? null, ...(result.error ? { error: result.error } : {}) };
 }
-
 
 // One line for the batch report: the session's cost and what it settled or handed on.
 export function reportLine(rec, o) {

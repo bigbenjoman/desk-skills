@@ -706,10 +706,8 @@ pr_state(){
   local f lists=()
   for f in "$LIST_RAW" "$LIST_DEPENDABOT" "$LIST_EPIC"; do [ ! -s "$f" ] || lists+=("$f"); done
   [ "${#lists[@]}" -gt 0 ] || return 0
-  jq -cs --argjson n "$1" --arg cfg "$CONFIG_TAG" 'add | [.[] | select(.number == $n and (.headRefOid // "") != "" and (.statusCheckRollup | type) == "array")][0] // empty
-    | { sha: .headRefOid, merge: (.mergeStateStatus // ""), review: (.reviewDecision // ""), auto: (.autoMergeRequest != null), title: (.title // ""), base: .baseRefName, cfg: (if .unread then "unread" else $cfg end), fp: (.fingerprint // null),
-        queued: any(.statusCheckRollup[]; (.status // "") | ascii_upcase | test("^(QUEUED|PENDING|WAITING|REQUESTED)$")),
-        checks: ([.statusCheckRollup[] | [.__typename, (.name // .context), .workflowName, .status, (.conclusion // .state), (.detailsUrl // .targetUrl), .startedAt, .completedAt] | tojson] | sort) }' \
+  jq -cs --argjson n "$1" --arg cfg "$CONFIG_TAG" "$PR_STATE_JQ"' add | [.[] | select(.number == $n and (.headRefOid // "") != "" and (.statusCheckRollup | type) == "array")][0] // empty
+    | pr_state + { cfg: (if .unread then "unread" else $cfg end), fp: (.fingerprint // null) }' \
     "${lists[@]}" 2>/dev/null
 }
 # reused_verdict <n> <state> -> the kept verdict and the minute it was read, tab-separated, where it may stand.

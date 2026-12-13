@@ -31,6 +31,7 @@ import { armEnv, keepSystem, parseArgs as benchArgs, printBench, promptFor, runB
 import { CODEX_MODEL, SANDBOX_CONFIG, codexVerdict, execArgs, KILL_GRACE_MS } from './codex-exec.mjs';
 import { accountFor } from './bench-quota.mjs';
 import { cutText } from './cut-text.mjs';
+import { jsonEvents } from './jsonl-rows.mjs';
 import { usageDir } from './usage-probe.mjs';
 import { fableEnv, fableRefusal, usingOverage } from './bench-credits.mjs';
 import { codexRanAt, sessionLog } from './codex-usage.mjs';
@@ -113,13 +114,11 @@ export function runCodex(task, arm, wt, _settings, opts, dir, { env = armEnv(), 
     extra: { runner: 'codex', isolation: iso.record, refusals: log ? sandboxRefusals(text) : [], session_log: log } };
 }
 
-const events = (text) => String(text).split('\n').flatMap((l) => { try { const e = JSON.parse(l); return e && typeof e === 'object' ? [e] : []; } catch { return []; } });
-
 // The session's tokens by kind from its last token_count event's running total, in the shape the
 // Claude runs record: input_tokens includes the cached input, so uncached is the rest.
 export function codexTokens(text) {
   let total = null;
-  for (const e of events(text)) if (e.payload?.type === 'token_count' && e.payload.info?.total_token_usage) total = e.payload.info.total_token_usage;
+  for (const e of jsonEvents(text))if (e.payload?.type === 'token_count' && e.payload.info?.total_token_usage) total = e.payload.info.total_token_usage;
   if (!total) return null;
   const n = (v) => Number(v) || 0;
   return { uncached: Math.max(0, n(total.input_tokens) - n(total.cached_input_tokens)), cacheWrite: 0, cacheRead: n(total.cached_input_tokens),
@@ -136,7 +135,7 @@ export function sandboxRefusals(text) {
   const calls = new Map();
   const out = [];
   const seen = new Set();
-  for (const e of events(text)) {
+  for (const e of jsonEvents(text)){
     const p = e.payload;
     if (!p || typeof p.type !== 'string') continue;
     if (p.call_id && /call$/.test(p.type)) calls.set(p.call_id, String(p.arguments ?? p.input ?? ''));

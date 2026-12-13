@@ -14,7 +14,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir, platform as osPlatform } from 'node:os';
 import { join } from 'node:path';
-import { splitRow } from './machine.mjs';
+import { columns, splitRow, unquote } from './machine.mjs';
 
 export const SUPPLIERS = Object.freeze(['github', 'vercel', 'aws', 'neon']);
 const HOME = process.env.HOME || homedir();
@@ -258,7 +258,6 @@ export function propose({ found, saved, edits = parseEdits([]), today }) {
 
 // ---- the file --------------------------------------------------------------------------------
 const cell = (v) => `\`${String(v ?? 'none').replace(/\|/g, '\\|')}\``;
-const unquote = (s) => String(s ?? '').trim().replace(/^`(.*)`$/, '$1').trim();
 const none = (s) => (s === 'none' || s === '' ? null : s);
 const byName = (a, b) => a.name.localeCompare(b.name) || a.key.localeCompare(b.key);
 
@@ -438,11 +437,9 @@ export function proposalLines({ entries, budget }) {
   const rows = [...entries].sort((a, b) => a.name.localeCompare(b.name) || SUPPLIERS.indexOf(a.supplier) - SUPPLIERS.indexOf(b.supplier) || a.key.localeCompare(b.key));
   const head = ['NAME', 'REPO', 'SOURCE', 'DETAIL', 'STATUS'];
   const body = rows.map((e) => [e.name, e.repo ?? 'none (no repo in desk)', entryId(e), detail(e), e.status ?? '']);
-  const w = head.map((h, i) => Math.max(h.length, ...body.map((r) => r[i].length)));
-  const fmt = (r) => r.map((c, i) => (i < r.length - 1 ? c.padEnd(w[i]) : c)).join('  ').trimEnd();
   const shared = vercelRows(entries).filter((r) => r.shared).map((r) => r.team);
   return [
-    fmt(head), ...body.map(fmt), '',
+    ...columns(head, body), '',
     ...[...new Set(shared)].map((t) => `vercel team ${t} bills more than one name: its plan is saved as shared`),
     `github actions budget: ${budget.actionsUsd == null ? 'none set' : `$${budget.actionsUsd} a month`}`,
   ];

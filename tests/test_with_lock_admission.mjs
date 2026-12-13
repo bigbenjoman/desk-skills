@@ -218,6 +218,41 @@ try {
     for (let i = 0; i < 200 && !o.started(); i++) await sleep(50);
     o.release(); await o.done;
   }
+  // DS-1149: with lock-exit-resume on, a worker's run asks admission before it exits for its resume, and
+  // the request it leaves at the front of the queue does not stop the run behind it asking.
+  {
+    const rows = { ...ROWS, 'lease-kinds': 'slot=on', 'light-lock-max': '2', 'lock-durable-requests': 'on', 'lock-exit-resume': 'on' };
+    const worker = (c, key) => {
+      const e = { ...c.env, DESK_REPO_OVERRIDE: 'acme/web', DESK_CACHE_DIR: fresh('c'), DESK_AUTOPILOT_WORKER: '1', DESK_EXIT_KEY: key };
+      for (const k of ['DESK_LOCK_HELD', 'AUTOPILOT_TASK', 'AUTOPILOT_NO_HANDOFF']) delete e[k];
+      return e;
+    };
+    const roomy = caseOf({ rows });
+    const a = await hold(roomy.env, ['light']);
+    const r = wl(worker(roomy, 'DS-1'), ['light', '--', 'true']);
+    t('DS-1149 AC1 on, with the floor full and headroom, a worker\'s run is admitted and runs rather than exiting 76', [r.status, admitLines(roomy).map((e) => e.event)], [0, ['admit']]);
+    a.release(); await a.done;
+
+    const c = caseOf({ rows, sample: reading({ load: 50 }) });
+    const h = await hold(c.env, ['light']);
+    const away = wl(worker(c, 'DS-1'), ['light', '--', 'true']);
+    const offers = () => log(c).filter((e) => e.event === 'offer').length;
+    // Room admission adds for one run is that run's: offered to the away request, it would go as the run exits.
+    c.readings(reading());
+    const second = wl(worker(c, 'DS-2'), ['light', '--', 'true']);
+    t('DS-1149 with no room it exits 76; with room again, another worker\'s run behind its request is admitted and runs, and no slot is offered to the request',
+      [away.status, second.status, offers()], [76, 0, 0]);
+    c.readings(reading({ load: 50 }));
+    const b = await hold(c.env, ['light'], { ms: 0 });
+    for (let i = 0; i < 200 && !admitLines(c).some((e) => e.pid === b.c.pid); i++) await sleep(50);
+    t('DS-1149 a live run behind the away request asks admission', admitLines(c).filter((e) => e.pid === b.c.pid).map((e) => e.event), ['deny']);
+    c.readings(reading());
+    for (let i = 0; i < 200 && !b.started(); i++) await sleep(50);
+    t('DS-1149 and runs once there is room, taking nothing from the request', [b.started(), offers()], [true, 0]);
+    h.release(); await h.done;
+    t('DS-1149 the next floor slot to free is still the request\'s, whose resume takes it', wl(worker(c, 'DS-1'), ['light', '--', 'true']).status, 0);
+    b.release(); await b.done;
+  }
 } finally {
   for (const h of held) { h.release(); if (h.c.exitCode === null) h.c.kill(); }
   rmSync(S, { recursive: true, force: true });

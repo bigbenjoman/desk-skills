@@ -96,6 +96,9 @@ CALLS=0
 CALLS_FILE="$STATE/triage/$TICKET.calls"
 rm -f "$CALLS_FILE"
 trap 'printf "%s\n" "$CALLS" > "$CALLS_FILE" 2>/dev/null || true' EXIT
+# The words both prompts put before the path to write, by which control-plane-records.mjs finds this record.
+WRITES="$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).writes)' "$DESK_RUN_BIN/triage-openings.json")" \
+  || { echo "FAIL: $TICKET triage prompt's words could not be read from $DESK_RUN_BIN/triage-openings.json" >&2; exit 1; }
 
 [ -f "$ROUTING" ] || { echo "FAIL: routing file missing at $ROUTING — is desk-ticket installed?" >&2; exit 1; }
 # Where each Claude Design artifact the ticket links is snapshotted, found by URL: an epic's child
@@ -442,7 +445,7 @@ criterion or any other, and judge the lane and scope with them applied.
 
 $RECORDED
 }$OPEN_SECTION$SEMANTIC_SECTION
-Write ONLY this JSON to $OUT — no prose, no code fence:
+${WRITES}$OUT —no prose, no code fence:
 
 {
   "ticket": "$TICKET",
@@ -746,7 +749,7 @@ definition, so requiring the list there makes the size trigger unfalsifiable and
 time. For that trigger the question is instead whether the work is mechanical and bounded — the same
 edit repeated, or an extension of something that exists — in which case downgrade and say so.
 
-Write ONLY this JSON to $CHAL — no prose, no code fence:
+${WRITES}$CHAL —no prose, no code fence:
 
 {
   "verdict": "CONFIRM|DOWNGRADE|INCONCLUSIVE",
