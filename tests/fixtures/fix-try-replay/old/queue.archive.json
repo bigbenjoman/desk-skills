@@ -1,0 +1,78 @@
+{
+  "tickets": {
+    "C-1": {
+      "key": "C-1", "state": "done", "added_at": "2026-01-01T00:00:00Z",
+      "fix_tries": [
+        { "try": 1, "kind": "conflict", "what": "conflicts with main", "at": "2026-12-05T10:00:00Z", "head": "455d89bbe33bb487bb89605fb9473593bfb0a221", "base_sha": "756f2cd9fd8ed7d80931a46e442d9c0fd47fdc51", "merge_base": "2a474567da102d530de1a5fd489cf9d48a977ad8" }
+      ]
+    },
+    "C-2": {
+      "key": "C-2", "state": "done", "added_at": "2026-01-01T00:00:00Z",
+      "fix_tries": [
+        { "try": 1, "kind": "conflict", "what": "conflicts with main", "at": "2026-12-05T12:00:00Z", "head": "4e8d27a1488a348196adbfddbb3ae7a630ed3fe0", "base_sha": "756f2cd9fd8ed7d80931a46e442d9c0fd47fdc51", "merge_base": "2a474567da102d530de1a5fd489cf9d48a977ad8" },
+        { "try": 2, "kind": "conflict", "what": "conflicts with main", "at": "2026-12-05T15:00:00Z", "head": "4e8d27a1488a348196adbfddbb3ae7a630ed3fe0", "base_sha": "756f2cd9fd8ed7d80931a46e442d9c0fd47fdc51", "merge_base": "2a474567da102d530de1a5fd489cf9d48a977ad8" }
+      ]
+    },
+    "R-1": {
+      "key": "R-1", "state": "done", "added_at": "2026-01-01T00:00:00Z", "pr_status": { "base": "main" },
+      "fix_tries": [
+        { "try": 1, "kind": "checks", "what": "red: unit", "at": "2026-12-04T10:00:00Z", "head": "455d89bbe33bb487bb89605fb9473593bfb0a221" },
+        { "try": 2, "kind": "checks", "what": "red: unit; base state unknown for unit (no run of it read on main at the merge base or since)", "at": "2026-12-04T15:00:00Z", "head": "455d89bbe33bb487bb89605fb9473593bfb0a221" }
+      ]
+    },
+    "R-2": {
+      "key": "R-2", "state": "done", "added_at": "2026-01-01T00:00:00Z",
+      "fix_tries": [
+        { "try": 1, "kind": "checks", "what": "red: unit", "at": "2026-12-06T10:00:00Z", "head": "ff53de9f30cad90f2447832ed8419e4bd8ece58a" },
+        { "try": 2, "kind": "checks", "what": "red: unit", "at": "2026-12-06T11:00:00Z", "head": "ff53de9f30cad90f2447832ed8419e4bd8ece58a" },
+        { "try": 3, "kind": "checks", "what": "red: unit, lint", "at": "2026-12-06T12:00:00Z", "head": "ff53de9f30cad90f2447832ed8419e4bd8ece58a" },
+        { "try": 4, "kind": "checks", "what": "red: e2e", "at": "2026-12-06T13:00:00Z", "head": "ff53de9f30cad90f2447832ed8419e4bd8ece58a", "withdrawn": "2026-12-06T13:05:00Z", "withdrawn_why": "settled" },
+        { "try": 4, "kind": "checks", "what": "red: e2e", "at": "2026-12-06T14:00:00Z", "head": "ff53de9f30cad90f2447832ed8419e4bd8ece58a" }
+      ]
+    },
+    "R-3": {
+      "key": "R-3", "state": "done", "added_at": "2026-01-01T00:00:00Z",
+      "fix_tries": [
+        { "try": 1, "kind": "checks", "what": "red: pr / unit", "at": "2026-12-04T11:00:00Z", "head": "455d89bbe33bb487bb89605fb9473593bfb0a221" }
+      ]
+    },
+    "R-4": {
+      "key": "R-4", "state": "done", "added_at": "2026-01-01T00:00:00Z",
+      "fix_tries": [
+        { "try": 1, "kind": "checks", "what": "red: unit, lint", "at": "2026-12-04T12:00:00Z", "head": "455d89bbe33bb487bb89605fb9473593bfb0a221" }
+      ]
+    },
+    "F-1": {
+      "key": "F-1", "state": "done", "added_at": "2026-01-01T00:00:00Z", "pr_status": { "base": "feat" },
+      "fix_tries": [
+        { "try": 1, "kind": "checks", "what": "red: unit", "at": "2026-12-05T11:00:00Z", "head": "053353753939c5d9da84535f22b86406a19d1be2" }
+      ]
+    },
+    "X-1": {
+      "key": "X-1", "state": "done", "added_at": "2026-01-01T00:00:00Z", "pr_status": { "base": "deleted" },
+      "fix_tries": [
+        { "try": 1, "kind": "checks", "what": "red: unit", "at": "2026-12-07T10:00:00Z", "head": "455d89bbe33bb487bb89605fb9473593bfb0a221" }
+      ]
+    },
+    "X-2": {
+      "key": "X-2", "state": "done", "added_at": "2026-01-01T00:00:00Z",
+      "fix_tries": [
+        { "try": 1, "kind": "checks", "what": "red: flaky", "at": "2026-12-04T13:00:00Z", "head": "455d89bbe33bb487bb89605fb9473593bfb0a221" }
+      ]
+    },
+    "X-3": {
+      "key": "X-3", "state": "done", "added_at": "2026-01-01T00:00:00Z",
+      "fix_tries": [
+        { "try": 1, "kind": "conflict", "what": "conflicts with main", "at": "2026-12-07T11:00:00Z", "head": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef", "base_sha": "756f2cd9fd8ed7d80931a46e442d9c0fd47fdc51", "merge_base": "2a474567da102d530de1a5fd489cf9d48a977ad8" }
+      ]
+    },
+    "U-1": {
+      "key": "U-1", "state": "done", "added_at": "2026-01-01T00:00:00Z",
+      "fix_tries": [
+        { "try": 1, "kind": "checks", "what": "red: unit", "at": "2026-12-08T10:00:00Z" },
+        { "try": 1, "kind": "conflict", "what": "conflicts with main", "at": "2026-12-08T12:00:00Z", "head": "455d89bbe33bb487bb89605fb9473593bfb0a221", "base_sha": "756f2cd9fd8ed7d80931a46e442d9c0fd47fdc51" },
+        { "try": 2, "kind": "conflict", "what": "conflicts with main", "at": "2026-12-08T13:00:00Z", "head": "455d89bbe33bb487bb89605fb9473593bfb0a221", "base_sha": "756f2cd9fd8ed7d80931a46e442d9c0fd47fdc51" }
+      ]
+    }
+  }
+}
