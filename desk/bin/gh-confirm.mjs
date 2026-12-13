@@ -25,6 +25,9 @@
 //                                   --sha; for rerun, a --check no longer failed (passed, or running
 //                                   again); for disarm, no auto-merge armed: the write is skipped
 //       exit 4  `unread\t<why>`     the read failed, or this script did: the write waits for a later loop
+//
+// The pass asks beforeWrite the same before it marks a PR ready, closes, reopens or updates its branch
+// (pass/pr-facts.mjs).
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
@@ -34,9 +37,9 @@ import { ghMerged, recordOutside, sameHead } from './merge-log.mjs';
 export const CONFIRM_ENV = Object.freeze({ DESK_GH_CONFIRM: '1' });
 
 // The PR as GitHub has it now, read once as a confirming read: ghMerged's answer with `more`, or null.
-// `auto` adds whether an auto-merge is armed (ghMerged's `auto`).
-export const confirmPr = (repo, pr, { env = process.env, run, auto = false } = {}) =>
-  ghMerged(repo, pr, { more: true, auto, env: { ...env, ...CONFIRM_ENV }, ...(run ? { run } : {}) });
+// `auto` adds whether an auto-merge is armed, and `reviews` the reviews (ghMerged's `auto`, `reviews`).
+export const confirmPr = (repo, pr, { env = process.env, run, auto = false, reviews = false } = {}) =>
+  ghMerged(repo, pr, { more: true, auto, reviews, env: { ...env, ...CONFIRM_ENV }, ...(run ? { run } : {}) });
 
 // The checks failed on their latest run, as the gate judges them (gate.mjs failedChecks), from
 // statusCheckRollup nodes.
@@ -88,16 +91,26 @@ export function beforeMerge({ repo, pr, sha, state = null, base = null, ticket =
 }
 
 export const WRITES = Object.freeze(['update', 'rerun', 'disarm']);
-// Whether the merge driver's write `kind` to PR `pr` still rests on the PR as its decision read it, from
-// one confirming read. `sha` the head it decided at (update, rerun), `checks` the checks a rerun is for.
-// -> { code, line }, as the `write` command prints them.
-export function beforeWrite({ kind, repo, pr, sha = null, checks = [], read = (r, n) => confirmPr(r, n, { auto: true }) }) {
+// Whether the write `kind` to PR `pr` still rests on the PR as its decision read it, from one confirming
+// read. `sha` the head it decided at, `checks` the checks a rerun is for, and for `ready` the check
+// rollup `seen` and the `reviews` it was decided from. A `reopen` needs the PR closed, every other kind
+// open. -> { code, line }, as the `write` command prints them.
+export function beforeWrite({ kind, repo, pr, sha = null, checks = [], seen = null, reviews = null, read = (r, n) => confirmPr(r, n, { auto: true }) }) {
   const g = read(repo, pr);
   if (!g) return { code: 4, line: `unread\tGitHub could not be read for PR #${pr}` };
   const changed = (why) => ({ code: 3, line: `changed\t${why}` });
   if (g.merged) return changed('it is merged');
-  if (g.state && g.state !== 'OPEN') return changed(`it is ${String(g.state).toLowerCase()}`);
+  const state = String(g.state ?? '').toLowerCase();
+  if (kind === 'reopen' ? state !== 'closed' : state && state !== 'open') return changed(`it is ${state}${kind === 'reopen' ? ', not closed' : ''}`);
   if (kind === 'disarm') return g.auto ? { code: 0, line: `ok\t${g.head}` } : changed('no auto-merge is armed on it');
+  if (kind === 'ready') {
+    if (!g.draft) return changed('it is already out of draft');
+    const failed = seen ? newlyFailed(failedNames(seen), g.rollup ?? []) : [];
+    if (failed.length) return changed(`${failed.join(', ')} failed`);
+    // A verdict is a review with a body, so a newer one may say something else of the same head.
+    const last = (g.reviews ?? []).filter((r) => String(r.body ?? '').trim()).at(-1);
+    if (reviews && last && !reviews.some((r) => r.id === last.id)) return changed('a review was posted since it was read');
+  }
   if (sha && !sameHead(g.head, sha)) return changed(`it is open at ${g.head ?? 'no head'}, not ${sha}`);
   if (kind === 'rerun' && checks.length) {
     // The gate names a failing check bare (its `failing`), failedChecks with its workflow: either counts.

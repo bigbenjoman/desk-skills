@@ -40,7 +40,7 @@ run(){ frx 741 "$H" "$H" 'p0=0 p1=0 p2=0'; : > "$T/gh-calls"; out=$(node "$B/pas
 
 mirrored 1000; run
 check "DS-1267 AC1 a draft's state and checks come from the mirror: the reads are its body and comments, then one confirming read" \
-  '[ "$(views)" = "body,comments state,isDraft,headRefOid,statusCheckRollup " ] && ! grep -q "^run view" "$T/gh-calls"'
+  '[ "$(views)" = "body,comments state,headRefOid,mergedBy,isDraft,reviewDecision,statusCheckRollup,baseRefName,reviews " ] && ! grep -q "^run view" "$T/gh-calls"'
 check "DS-1267 AC3 and it is marked ready after that read" 'grep -q "^pr ready 741 --repo acme/widgets" "$T/gh-calls"'
 check "DS-1267 AC5 and the mirror is asked for a copy that shows the write" '[ -f "$T/mirror/requests/acme__widgets@741.json" ]'
 
@@ -50,7 +50,7 @@ mirrored 1000
 frx 741 "$H" "$H" 'p0=0 p1=0 p2=0'; node -e 'const fs = require("fs"); const f = process.argv[1]; fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, "utf8")), state: "MERGED" }))' "$T/fr/741.json"
 : > "$T/gh-calls"; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1267 AC3 a live read that contradicts the decision skips the write and says so" \
-  '! grep -q "^pr ready 741" "$T/gh-calls" && echo "$out" | grep -qF "marking it ready was skipped after its live read: it is merged, not open"'
+  '! grep -q "^pr ready 741" "$T/gh-calls" && echo "$out" | grep -qF "marking it ready was skipped after its live read: it is merged"'
 
 q set K-1 undraft=null pr_status=null
 mirrored 130000; run

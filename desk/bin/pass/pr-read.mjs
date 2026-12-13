@@ -9,7 +9,7 @@
 // read and the mirror's copy may each predate a reply, which a thread read from their fingerprint would
 // miss, then resolve the thread.
 import { logWrittenAt } from '../desk-q-audit.mjs';
-import { DEGRADED_ENV, prRead } from '../mirror/reads.mjs';
+import { degradedRun, prRead } from '../mirror/reads.mjs';
 
 // When ticket `key`'s worker finished, for a `finished` read: its log's last write, else 0 (unknown:
 // any copy fresh enough is taken).
@@ -31,6 +31,6 @@ export function prView(n, { repo, args, tick, before, run, finished = null, unre
   if (m.source === 'gone') { gone?.(m.why); return null; }
   if (m.source === 'mirror') return { v: m.view, copied: true, live: false };
   const live = before(args) === undefined;
-  const raw = run(args, m.mode === 'degraded' ? { env: { ...process.env, ...DEGRADED_ENV } } : {});
+  const raw = run(args, degradedRun(m.mode));
   try { return { v: JSON.parse(raw), copied: false, live }; } catch { return null; }
 }

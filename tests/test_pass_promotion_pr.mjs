@@ -137,6 +137,8 @@ t('a closed epic PR is the person\'s', j(lines(drive(decideEpicPr, epicSnap({ ep
   t('a dry run does not take it out of draft', j(types(clean({ dry: true }))), '["feedback","verdict","merger","out"]');
   t('a failed gh pr ready is said, and tried again next pass', j(lines(clean({}, { ready: { ok: false, out: 'x\nHTTP 500' } }))),
     j(['EPIC PR: #7 has a clean review at its head, but gh pr ready failed (HTTP 500): mark it ready. The next pass tries again. https://x/7']));
+  t('a ready skipped after its live read asks nothing of the person', j(lines(clean({}, { ready: { ok: false, skipped: true, out: 'skipped after its live read: it is open at def, not abc' } }))),
+    j(['epic PR #7: stays draft for now: marking it ready was skipped after its live read: it is open at def, not abc; the next pass tries again']));
   t('an unread review waits for the next pass', j(lines(drive(decideEpicPr, epicSnap(), { feedback: null }).actions)), j(['epic PR #7: its review could not be read; the next pass tries again']));
   const unclean = (fields) => drive(decideEpicPr, epicSnap(fields), { feedback: fb, verdict: { clean: false } }).actions;
   t('a draft with no clean review starts its review try', j(unclean({}).at(-1)), j({ type: 'start-try', fix: { kind: 'review', try: 1, of: 2, head: 'abc', pr: 7 } }));

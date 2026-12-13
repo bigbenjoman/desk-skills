@@ -22,7 +22,7 @@ const profile = (v) => writeFileSync(process.env.DESK_MACHINE, `# Machine profil
 const E = await import('../desk/bin/desk-env.mjs');
 const S = await import('../desk/bin/mirror/store.mjs');
 const { listRead } = await import('../desk/bin/mirror/reads.mjs');
-const { contradiction, prFacts, writtenPrs } = await import('../desk/bin/pass/pr-facts.mjs');
+const { prFacts, writtenPrs } = await import('../desk/bin/pass/pr-facts.mjs');
 
 const SLUG = 'o__r';
 const iso = (ms) => new Date(ms).toISOString();
@@ -92,22 +92,27 @@ mirror('down', [[value(1)]], { beat: 11 * 60 * 1000 });
 
 // ---- the confirming read -------------------------------------------------
 mirror('confirm', [[value(1)]]);
-const open = { state: 'OPEN', isDraft: true, headRefOid: 'head1', statusCheckRollup: [] };
+const HEAD = 'head1abc';
+const open = { state: 'OPEN', isDraft: true, headRefOid: HEAD, statusCheckRollup: [], reviews: [] };
 const write = (kind, answer, decided = {}) => {
   const { F, calls } = facts(answer);
   let made = 0;
-  const r = F.write(kind, { pr: 1, head: 'head1', ...decided }, () => { made++; return { ok: true }; });
+  const r = F.write(kind, { pr: 1, head: HEAD, ...decided }, () => { made++; return { ok: true }; });
   return [r.ok, made, calls.length, calls[0]?.[1], r.out ?? null];
 };
+const why = (kind, answer, decided) => write(kind, answer, decided)[4]?.replace('skipped after its live read: ', '') ?? null;
 t('AC3 one confirming read, then the write', write('ready', open), [true, 1, 1, 'confirm', null]);
-t('AC3 a PR the live read shows merged is not closed, and the refusal says why', write('close', { ...open, state: 'MERGED' }), [false, 0, 1, 'confirm', 'skipped after its live read: it is merged, not open']);
-t('AC3 a head that moved is not marked ready', write('ready', { ...open, headRefOid: 'abcdef1234567890' })[4], 'skipped after its live read: its head moved to abcdef123456'); // cut-ok: a sha
+t('AC3 a PR the live read shows merged is not closed, and the refusal says why', write('close', { ...open, state: 'MERGED' }), [false, 0, 1, 'confirm', 'skipped after its live read: it is merged']);
+t('AC3 a head that moved is not marked ready', why('ready', { ...open, headRefOid: 'abcdef1234567890' }), 'it is open at abcdef1234567890, not head1abc');
 const red = { __typename: 'CheckRun', name: 'tests', status: 'COMPLETED', conclusion: 'FAILURE' };
-t('AC3 a check failed since the decision stops ready', contradiction('ready', { ...open, statusCheckRollup: [red] }, { head: 'head1', seen: [] }), 'tests failed');
-t('AC3 one already failed then does not', contradiction('ready', { ...open, statusCheckRollup: [red] }, { head: 'head1', seen: [red] }), null);
-t('AC3 ready on a PR already out of draft, reopen on an open one, update of a closed one are contradicted', [contradiction('ready', { ...open, isDraft: false }), contradiction('reopen', open), contradiction('update-branch', { ...open, state: 'CLOSED' })], ['it is already out of draft', 'it is open, not closed', 'it is closed, not open']);
-t('AC3 reopen of a closed PR goes ahead', contradiction('reopen', { ...open, state: 'CLOSED' }, { head: 'head1' }), null);
-t('AC3 a read GitHub does not answer skips the write', write('ready', null)[4], 'skipped after its live read: GitHub could not be read to confirm it');
+t('AC3 a check failed since the decision stops ready', why('ready', { ...open, statusCheckRollup: [red] }, { seen: [] }), 'tests failed');
+t('AC3 one already failed then does not', why('ready', { ...open, statusCheckRollup: [red] }, { seen: [red] }), null);
+const was = { id: 'PRR_1', body: 'clean' };
+t('AC3 a review posted since the decision stops ready, whatever the head', why('ready', { ...open, reviews: [was, { id: 'PRR_2', body: 'P1 (1)' }] }, { reviews: [was] }), 'a review was posted since it was read');
+t('AC3 the reviews it was decided from, and a reply with no body, do not', why('ready', { ...open, reviews: [was, { id: 'PRR_3', body: '' }] }, { reviews: [was] }), null);
+t('AC3 ready on a PR already out of draft, reopen on an open one, update of a closed one are contradicted', [why('ready', { ...open, isDraft: false }), why('reopen', open), why('update-branch', { ...open, state: 'CLOSED' })], ['it is already out of draft', 'it is open, not closed', 'it is closed']);
+t('AC3 reopen of a closed PR goes ahead', why('reopen', { ...open, state: 'CLOSED' }), null);
+t('AC3 a read GitHub does not answer skips the write', why('ready', null), 'GitHub could not be read for PR #1');
 
 // ---- the write notice ----------------------------------------------------
 {

@@ -348,7 +348,7 @@ export function* decideUndraft(snap) {
       rec = { ...rec, call: 'wait', why: noteWait, action: null };
     }
     else {
-      const r = yield { type: 'ready', key: t.key, pr: n, head, seen: v.statusCheckRollup };
+      const r = yield { type: 'ready', key: t.key, pr: n, head, seen: v.statusCheckRollup, reviews: v.reviews ?? [] };
       if (r.ok) {
         yield out(`undrafted: PR #${n} (${t.key}) at ${String(head).slice(0, 12)}${carried}${read?.location === 'cloud' ? ', on the verdict its cloud session posted' : ''}; the merge driver merges it once it is green`);
         const said = yield { type: 'comment', key: t.key, pr: n, body: undraftComment(c.verdict, head, cfg.clean, c.carried, c.range) };

@@ -6,9 +6,9 @@
 // after any write the mirror is told, so the next read by any process waits for a copy that shows it.
 // With mirror reads off every read is as the pass made it before, and no confirming read is added.
 import { latestPerCheck, normaliseRollup } from '../gate.mjs';
-import { failedNames, newlyFailed } from '../gh-confirm.mjs';
+import { beforeWrite, confirmPr } from '../gh-confirm.mjs';
 import { touch } from '../mirror/client.mjs';
-import { DEGRADED_ENV, DEGRADED_MS, prRead, readMode, readsOn, viewOf } from '../mirror/reads.mjs';
+import { DEGRADED_MS, degradedRun, prRead, readMode, readsOn, viewOf } from '../mirror/reads.mjs';
 import { asksPast, readPrs, readRequest, slugOf, storedPr } from '../mirror/store.mjs';
 
 const parse = (raw) => { try { return JSON.parse(raw); } catch { return null; } };
@@ -17,22 +17,6 @@ export const checksOf = (v) => ({ headRefOid: v?.headRefOid, checks: latestPerCh
 // The numbers of the mirror's open PRs on `branch`, newest first.
 const openOn = (slug, branch) => Object.values(readPrs(slug)?.prs ?? {}).filter((e) => e?.value?.state === 'OPEN' && e.value.head_ref === branch)
   .map((e) => e.value.number).sort((a, b) => b - a);
-
-// Why the live read `v` contradicts the decision to make `write` (ready, close, reopen or
-// update-branch), or null. `head` is the head it was decided on and `seen` the check rollup it was
-// decided from, where the caller has them.
-export function contradiction(write, v, { head = null, seen = null } = {}) {
-  const state = String(v?.state ?? '').toUpperCase();
-  const want = write === 'reopen' ? 'CLOSED' : 'OPEN';
-  if (state !== want) return `it is ${state.toLowerCase() || 'in no state GitHub gives'}, not ${want.toLowerCase()}`;
-  if (write === 'ready' && !v.isDraft) return 'it is already out of draft';
-  if (head && v.headRefOid !== head) return `its head moved to ${String(v.headRefOid).slice(0, 12)}`; // cut-ok: a sha
-  if (write === 'ready' && seen) {
-    const now = newlyFailed(failedNames(seen), v.statusCheckRollup ?? []);
-    if (now.length) return `${now.join(', ')} failed`;
-  }
-  return null;
-}
 
 const PR_WRITES = new Set(['ready', 'close', 'reopen', 'update-branch', 'edit', 'comment', 'merge', 'review']);
 
@@ -46,14 +30,13 @@ export function writtenPrs(slug, cmd, args) {
 
 // `run(args, opts)` runs `gh args` as the pass does, giving { ok, out }. `repo` is read at each call.
 export function prFacts({ repo, run }) {
-  const degraded = (mode) => (mode === 'degraded' ? { env: { ...process.env, ...DEGRADED_ENV } } : {});
   const gh = (args, opts) => { const r = run(args, opts); return r.ok ? r.out : ''; };
   // PR n's mirror view, or live `gh pr view --json fields`. Throws where neither gives it, so a
   // condition read from it is unread rather than false.
   const view = (n, fields, { checks = false } = {}) => {
     // The mirror fetches a closed PR only when asked, so by the next pass its copy is past the open
-    // PRs' limit and would never be read: one that answered the last request is taken for as long as
-    // the mirror counts as up. Looked at before prRead asks for a newer one.
+    // PRs' limit and would never be read: one that answered the last request is taken if fetched within
+    // DEGRADED_MS. Looked at before prRead asks for a newer one.
     const slug = slugOf(repo()), kept = storedPr(slug, n)?.p;
     const shut = kept?.value?.state === 'CLOSED' && !asksPast(readRequest(slug, n), kept)
       && Date.now() - Date.parse(kept.fetched_at) <= DEGRADED_MS;
@@ -62,7 +45,7 @@ export function prFacts({ repo, run }) {
     // A copy holding only the first of the PR's checks still answers for its state and reviews.
     if (m.source === 'unread' && shut && !(checks && kept.value.checks?.complete === false)) return viewOf(kept.value);
     if (m.source !== 'live') throw new Error(`PR #${n} is unread this pass: ${m.why}`);
-    const v = parse(gh(['pr', 'view', String(n), '--repo', repo(), '--json', fields], degraded(m.mode)));
+    const v = parse(gh(['pr', 'view', String(n), '--repo', repo(), '--json', fields], degradedRun(m.mode)));
     if (!v) throw new Error(`gh pr view ${n} failed`);
     return v;
   };
@@ -91,7 +74,7 @@ export function prFacts({ repo, run }) {
       const all = 'headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,body,reviews,comments,statusCheckRollup';
       const m = prRead(repo(), n);
       if (m.source === 'unread' || m.source === 'gone') return null;
-      if (m.source === 'live') return parse(gh(['pr', 'view', String(n), '--repo', repo(), '--json', all], degraded(m.mode)));
+      if (m.source === 'live') return parse(gh(['pr', 'view', String(n), '--repo', repo(), '--json', all], degradedRun(m.mode)));
       const text = parse(gh(['pr', 'view', String(n), '--repo', repo(), '--json', 'body,comments']));
       return text ? { ...m.view, ...text, mirrored: true } : null;
     },
@@ -121,13 +104,14 @@ export function prFacts({ repo, run }) {
         try { return view(n, fields, { checks: true }); } catch { return null; }
       }
       const { mode } = readMode();
-      return parse(gh(['pr', 'list', '--repo', repo(), '--head', branch, '--state', 'open', '--json', fields, '-q', '.[0]'], degraded(mode)) || 'null');
+      return parse(gh(['pr', 'list', '--repo', repo(), '--head', branch, '--state', 'open', '--json', fields, '-q', '.[0]'], degradedRun(mode)) || 'null');
     },
     // With mirror reads on, the one live read before `write` to PR n: why not to make it, or null.
-    confirm(write, n, decided) {
+    confirm(write, n, { head = null, seen = null, reviews = null } = {}) {
       if (readMode().mode === 'off') return null;
-      const v = parse(gh(['pr', 'view', String(n), '--repo', repo(), '--json', 'state,isDraft,headRefOid,statusCheckRollup'], { fresh: true }));
-      return v ? contradiction(write, v, decided) : 'GitHub could not be read to confirm it';
+      const viaPass = (cmd, args, { env }) => { const r = run(args, { env, fresh: true }); return { status: r.ok ? 0 : 1, stdout: r.out }; };
+      const c = beforeWrite({ kind: write, repo: repo(), pr: n, sha: head, seen, reviews, read: (r, p) => confirmPr(r, p, { run: viaPass, reviews: !!reviews }) });
+      return c.code === 0 ? null : c.line.slice(c.line.indexOf('\t') + 1);
     },
     // `go()` once the confirming read allows `write` to PR `a.pr`; else a refusal shaped as shOut's.
     write(write, a, go) {

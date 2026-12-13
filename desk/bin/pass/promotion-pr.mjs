@@ -187,6 +187,7 @@ export function* decideEpicPr(s) {
       if (s.readyPerm !== 'yes') { yield waiting('grant', `EPIC PR: #${n} has a clean review at its head, but config §3 ${s.readyKey} is "${s.readyPerm}": mark it ready (gh pr ready ${n} --repo ${repo}). ${link}`); return; }
       if (s.dry) { yield out(`epic PR #${n} (dry run): would mark it ready, its review clean at its head`); return; }
       const r = yield { type: 'ready', pr: n, head: fb.head };
+      if (r.skipped) { yield out(`epic PR #${n}: stays draft for now: marking it ready was ${r.out}; the next pass tries again`); return; }
       if (!r.ok) { yield waiting('rerun', `EPIC PR: #${n} has a clean review at its head, but gh pr ready failed (${r.out.split('\n').pop()}): mark it ready. The next pass tries again. ${link}`); return; }
       yield setBatch('promotion.ready_by_pass=true');
       const why = v.range ? `its clean review at ${String(v.carried).slice(0, 12)} is carried to its head, not reviewed there: ${source}'s range ${v.range} changed none of the files it rests on` : 'its review is clean at its head';
