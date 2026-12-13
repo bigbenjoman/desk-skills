@@ -44,6 +44,8 @@ export const FRESH_MS = 2 * 60 * 1000;
 export const DEGRADED_MS = S.HELD_MS;
 // The environment a live read made while the mirror is down runs gh under, so the call log marks it.
 export const DEGRADED_ENV = Object.freeze({ DESK_GH_MIRROR: 'degraded' });
+// The options a live read in place of the mirror's copy runs gh with: marked degraded where it is down.
+export const degradedRun = (mode) => (mode === 'degraded' ? { env: { ...process.env, ...DEGRADED_ENV } } : {});
 
 export const readsOn = () => { try { return E.machineBehaviour(READS_BEHAVIOUR).value === 'on'; } catch { return false; } };
 

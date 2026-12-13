@@ -144,7 +144,7 @@ t('AC2 §4 Codegen with no check mapped to codegen runs nothing', rows({ 'codege
 t('AC2 a check mapped to codegen with §4 Codegen none runs nothing', rows({ 'codegen-cmd': ['none'], 'fix-checks': MAPPED }), '');
 t('AC2 nothing set', rows({}), '');
 const gh = [];
-const updCtx = (items) => ({ E: { configValues: () => items, isNone: (v) => /^none$/i.test(String(v).trim()) }, previewSlot: () => ({}), keepSlot() {}, freeSlot() {}, GH_REPO: 'acme/desk', shOut: (...a) => { gh.push(a); return { ok: true, out: '' }; } });
+const updCtx = (items) => ({ E: { configValues: () => items, isNone: (v) => /^none$/i.test(String(v).trim()) }, previewSlot: () => ({}), keepSlot() {}, freeSlot() {}, facts: { confirm: () => null }, GH_REPO: 'acme/desk', shOut: (...a) => { gh.push(a); return { ok: true, out: '' }; } });
 const refused = updateBranch(updCtx(['node tests/import_order.mjs --fix desk/bin/*.mjs']), behindTk, 2382, 'fix/x');
 t('AC2 the pass runs no gh pr update-branch where §4 Format is set', `${refused.ok} ${gh.length}`, 'false 0');
 t('AC2 and says why', refused.out, FORMAT_REFUSAL);
