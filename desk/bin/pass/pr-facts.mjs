@@ -5,13 +5,18 @@
 // ready, closed, reopened or has its branch updated, one live read says whether it still should be, and
 // after any write the mirror is told, so the next read by any process waits for a copy that shows it.
 // With mirror reads off every read is as the pass made it before, and no confirming read is added.
-import { failedChecks, latestPerCheck, normaliseRollup } from '../gate.mjs';
+import { latestPerCheck, normaliseRollup } from '../gate.mjs';
+import { failedNames, newlyFailed } from '../gh-confirm.mjs';
 import { touch } from '../mirror/client.mjs';
-import { DEGRADED_ENV, prRead, readMode, readsOn } from '../mirror/reads.mjs';
-import { readPrs, slugOf } from '../mirror/store.mjs';
+import { DEGRADED_ENV, DEGRADED_MS, prRead, readMode, readsOn, viewOf } from '../mirror/reads.mjs';
+import { asksPast, readPrs, readRequest, slugOf, storedPr } from '../mirror/store.mjs';
 
 const parse = (raw) => { try { return JSON.parse(raw); } catch { return null; } };
-const failed = (nodes) => failedChecks(normaliseRollup(nodes));
+// A PR view's checks as a parked ticket's condition reads them: the latest run of each.
+export const checksOf = (v) => ({ headRefOid: v?.headRefOid, checks: latestPerCheck(normaliseRollup(v?.statusCheckRollup)) });
+// The numbers of the mirror's open PRs on `branch`, newest first.
+const openOn = (slug, branch) => Object.values(readPrs(slug)?.prs ?? {}).filter((e) => e?.value?.state === 'OPEN' && e.value.head_ref === branch)
+  .map((e) => e.value.number).sort((a, b) => b - a);
 
 // Why the live read `v` contradicts the decision to make `write` (ready, close, reopen or
 // update-branch), or null. `head` is the head it was decided on and `seen` the check rollup it was
@@ -23,8 +28,7 @@ export function contradiction(write, v, { head = null, seen = null } = {}) {
   if (write === 'ready' && !v.isDraft) return 'it is already out of draft';
   if (head && v.headRefOid !== head) return `its head moved to ${String(v.headRefOid).slice(0, 12)}`; // cut-ok: a sha
   if (write === 'ready' && seen) {
-    const before = new Set(failed(seen));
-    const now = failed(v.statusCheckRollup ?? []).filter((n) => !before.has(n));
+    const now = newlyFailed(failedNames(seen), v.statusCheckRollup ?? []);
     if (now.length) return `${now.join(', ')} failed`;
   }
   return null;
@@ -37,8 +41,7 @@ const PR_WRITES = new Set(['ready', 'close', 'reopen', 'update-branch', 'edit', 
 export function writtenPrs(slug, cmd, args) {
   if (cmd === 'gh') return args[0] === 'pr' && PR_WRITES.has(args[1]) && /^\d+$/.test(String(args[2])) ? [Number(args[2])] : [];
   if (cmd !== 'git' || !args.includes('push')) return [];
-  const branch = String(args.at(-1)).replace(/^.*:/, '').replace(/^refs\/heads\//, '');
-  return Object.values(readPrs(slug)?.prs ?? {}).filter((e) => e?.value?.head_ref === branch).map((e) => e.value.number);
+  return openOn(slug, String(args.at(-1)).replace(/^.*:/, '').replace(/^refs\/heads\//, ''));
 }
 
 // `run(args, opts)` runs `gh args` as the pass does, giving { ok, out }. `repo` is read at each call.
@@ -48,14 +51,27 @@ export function prFacts({ repo, run }) {
   // PR n's mirror view, or live `gh pr view --json fields`. Throws where neither gives it, so a
   // condition read from it is unread rather than false.
   const view = (n, fields, { checks = false } = {}) => {
+    // The mirror fetches a closed PR only when asked, so by the next pass its copy is past the open
+    // PRs' limit and would never be read: one that answered the last request is taken for as long as
+    // the mirror counts as up. Looked at before prRead asks for a newer one.
+    const slug = slugOf(repo()), kept = storedPr(slug, n)?.p;
+    const shut = kept?.value?.state === 'CLOSED' && !asksPast(readRequest(slug, n), kept)
+      && Date.now() - Date.parse(kept.fetched_at) <= DEGRADED_MS;
     const m = prRead(repo(), n, { checks });
     if (m.source === 'mirror') return m.view;
+    if (m.source === 'unread' && shut) return viewOf(kept.value);
     if (m.source !== 'live') throw new Error(`PR #${n} is unread this pass: ${m.why}`);
     const v = parse(gh(['pr', 'view', String(n), '--repo', repo(), '--json', fields], degraded(m.mode)));
     if (!v) throw new Error(`gh pr view ${n} failed`);
     return v;
   };
+  // Tells the mirror PR n was written to, so no process reads the copy from before.
+  const wrote = (n) => {
+    if (!readsOn()) return;
+    try { touch(slugOf(repo()), n, { why: 'a pass wrote to it' }); } catch { /* the mirror's next cycle reads it anyway */ }
+  };
   return {
+    wrote,
     // The pass's kept PR reads (pr-reads.mjs), or, with mirror reads on, none: every command that
     // succeeds then tells the mirror what it wrote.
     memo(kept) {
@@ -63,7 +79,7 @@ export function prFacts({ repo, run }) {
       return {
         before: () => undefined,
         after: (cmd, args) => {
-          try { const slug = slugOf(repo()); for (const n of writtenPrs(slug, cmd, args)) touch(slug, n, { why: 'a pass wrote to it' }); } catch { /* the mirror's next cycle reads it anyway */ }
+          try { writtenPrs(slugOf(repo()), cmd, args).forEach(wrote); } catch { /* the mirror's next cycle reads it anyway */ }
         },
         clear: () => {},
       };
@@ -86,8 +102,7 @@ export function prFacts({ repo, run }) {
         pr: (n, other) => (mirrored(other) ? view(n, 'state,isDraft,mergedAt') : live.pr(n, other)),
         checks: (n) => {
           if (!mirrored()) return live.checks(n);
-          const v = view(n, 'headRefOid,statusCheckRollup', { checks: true });
-          return { headRefOid: v.headRefOid, checks: latestPerCheck(normaliseRollup(v.statusCheckRollup)) };
+          return checksOf(view(n, 'headRefOid,statusCheckRollup', { checks: true }));
         },
         reviews: (n) => (mirrored() ? view(n, 'headRefOid,reviews') : live.reviews(n)),
       };
@@ -100,8 +115,7 @@ export function prFacts({ repo, run }) {
     // The first open PR from `branch` with `fields`, or null for none or unread.
     openOf(branch, fields) {
       if (readMode().mode === 'on') {
-        const n = Object.values(readPrs(slugOf(repo()))?.prs ?? {}).filter((e) => e?.value?.state === 'OPEN' && e.value.head_ref === branch)
-          .map((e) => e.value.number).sort((a, b) => b - a)[0];
+        const n = openOn(slugOf(repo()), branch)[0];
         if (n == null) return null;
         try { return view(n, fields, { checks: true }); } catch { return null; }
       }

@@ -22,7 +22,6 @@ const profile = (v) => writeFileSync(process.env.DESK_MACHINE, `# Machine profil
 const E = await import('../desk/bin/desk-env.mjs');
 const S = await import('../desk/bin/mirror/store.mjs');
 const { listRead } = await import('../desk/bin/mirror/reads.mjs');
-const { touch } = await import('../desk/bin/mirror/client.mjs');
 const { contradiction, prFacts, writtenPrs } = await import('../desk/bin/pass/pr-facts.mjs');
 
 const SLUG = 'o__r';
@@ -66,6 +65,15 @@ mirror('fresh', [[value(1)], [value(2, { draft: false })]]);
   t('AC7 a draft whose copy is over 2 minutes old is unread, with a refresh asked and no live read', [F.draft(1), !!S.readRequest(SLUG, 1, root), calls.length], [null, true, 0]);
   t('AC7 a parked ticket\'s condition read throws, so it is unread rather than false', [/unread this pass/.test(throws(() => F.parked(live).pr(1))), F.state(1), F.openOf('b1', 'number'), calls.length], [true, null, null, 0]);
 }
+{
+  const root = mirror('shut', []);
+  const shut = (ago) => S.writeClosed(SLUG, { prs: { 3: { value: value(3, { state: 'CLOSED' }), fetched_at: iso(Date.now() - ago), source: 'request', fingerprint: 'f' } } }, root);
+  shut(180000);
+  const { F, calls } = facts();
+  t('AC2 a closed unmerged PR the mirror fetched a pass ago is read as closed, not left unread for ever', [F.state(3), calls.length], ['CLOSED', 0]);
+  shut(11 * 60 * 1000);
+  t('AC7 one fetched long before is unread', [F.state(3), calls.length], [null, 0]);
+}
 mirror('down', [[value(1)]], { beat: 11 * 60 * 1000 });
 {
   const { F, calls } = facts({ state: 'OPEN' });
@@ -105,7 +113,8 @@ t('AC3 a read GitHub does not answer skips the write', write('ready', null)[4], 
   t('with mirror reads on nothing is answered from the pass\'s kept reads', memo.before('gh', ['pr', 'view', '1']), undefined);
   t('a push names the PRs open on its branch', writtenPrs(SLUG, 'git', ['-C', '/wt', 'push', '--force-with-lease=x', 'origin', 'abc:refs/heads/b2']), [2]);
   t('a gh read names none', [writtenPrs(SLUG, 'gh', ['pr', 'list']), writtenPrs(SLUG, 'git', ['-C', '/wt', 'fetch', 'origin', 'b2'])], [[], []]);
-  touch(SLUG, 2, { root });
+  F.wrote(2);
+  t('AC5 a write no gh pr command names, a thread reply or resolve, is told to the mirror too', [!!S.readRequest(SLUG, 2, root), F.draft(2)], [true, null]);
 }
 
 // ---- mirror reads off ----------------------------------------------------

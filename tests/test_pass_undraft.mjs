@@ -290,7 +290,7 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   t('AC5 with no comment posted', acts(actions).includes('comment'), false);
 }
 
-// DS-1267 AC3: the live read before gh pr ready contradicts it: skipped, said, and no error recorded.
+// The live read before gh pr ready contradicts it: skipped, said, and no error recorded.
 {
   const why = 'skipped after its live read: its head moved to 222222222222';
   const { actions } = drive(decideUndraft, undraftSnap([{ t: ticket('A'), s: status() }]), { 'pr-view': view([review(marker(ALL_ZERO))]), ready: { ok: false, skipped: true, out: why } });

@@ -21,7 +21,7 @@ const HEAD = 'b'.repeat(40);
 // The context pass.mjs builds, as far as applyFix reads it: queue writes, requeues, gh calls and wait
 // lines go to lists the test reads; the base is green, the disk has room and the failure-class lever is off.
 const fakeCtx = ({ dry = false, requeue = { ok: true, out: '' }, update = { ok: true, out: '' } } = {}) => {
-  const log = { q: [], run: [], sh: [], waits: [] };
+  const log = { q: [], run: [], sh: [], waits: [], wrote: [] };
   const ctx = {
     state: T, dry, GH_REPO: 'o/r', DEFAULT_BRANCH: 'main', PASS_AT: AT, BASE_RED: null,
     out: [], report: { recovered: [] }, baseRedHeld: [], stuckWaits: [], frozen: { prs: [], why: null }, outageHeld: null,
@@ -29,7 +29,7 @@ const fakeCtx = ({ dry = false, requeue = { ok: true, out: '' }, update = { ok: 
     q: (...args) => { log.q.push(args); return ''; },
     qRun: (args) => { log.run.push(args); return requeue; },
     shOut: (cmd, args) => { log.sh.push([cmd, ...args]); return update; },
-    previewSlot: () => ({}), keepSlot: () => {}, freeSlot: () => {}, facts: { confirm: () => null },
+    previewSlot: () => ({}), keepSlot: () => {}, freeSlot: () => {}, facts: { confirm: () => null, wrote: (n) => log.wrote.push(n) },
     sayWait: (cause, line) => { log.waits.push([cause, line]); },
     lastLine: (s) => String(s ?? '').trim().split('\n').pop(),
     hostFullNow: () => null, leverFor: () => false, addWaiverLabel: () => false,

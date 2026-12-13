@@ -844,7 +844,7 @@ import {
   decideUntilHolds,
   outsideStepOf,
 } from './pass/parks.mjs';
-import { prFacts } from './pass/pr-facts.mjs';
+import { checksOf, prFacts } from './pass/pr-facts.mjs';
 import * as PRR from './pass/pr-read.mjs';
 import {
   decidePrStatus,
@@ -2702,7 +2702,7 @@ function buildParkOf(t, question) {
   if (!t.branch || isSpine(t) || buildRow.errors.length) return null;
   let pr = null;
   const readPr = () => {
-    pr = FACTS.openOf(t.branch, 'number,isDraft,headRefOid,statusCheckRollup');
+    try { pr = JSON.parse(sh('gh', ['pr', 'list', '--repo', GH_REPO, '--head', t.branch, '--state', 'open', '--json', 'number,isDraft,headRefOid,statusCheckRollup', '-q', '.[0]'], { tolerant: true }) || 'null'); } catch { pr = null; }
     return pr ? { state: 'OPEN', isDraft: pr.isDraft, checks: latestPerCheck(normaliseRollup(pr.statusCheckRollup)) } : null;
   };
   const b = buildPark(question, readPr, { builds: buildRow.checks, rerun: E.classPerm('ci-rerun'), ...gateLists() });
@@ -2747,7 +2747,11 @@ function mergeParkOf(t, cond, { grantedOnly = false } = {}) {
   const merge = E.mergeGrant(queue());
   if (grantedOnly && (ready !== 'yes' || !merge.by)) return null;
   const readPr = () => {
-    const pr = FACTS.openOf(t.branch, 'number,headRefOid,statusCheckRollup');
+    // Only a park clear (grantedOnly) reads the mirror: a worker's exit classifies its park once, and
+    // its PR may be too new for the mirror to hold.
+    let pr = null;
+    if (grantedOnly) pr = FACTS.openOf(t.branch, 'number,headRefOid,statusCheckRollup');
+    else try { pr = JSON.parse(sh('gh', ['pr', 'list', '--repo', GH_REPO, '--head', t.branch, '--state', 'open', '--json', 'number,headRefOid,statusCheckRollup', '-q', '.[0]'], { tolerant: true }) || 'null'); } catch { pr = null; }
     return pr ? { state: 'OPEN', number: pr.number, head: pr.headRefOid, checks: latestPerCheck(normaliseRollup(pr.statusCheckRollup)) } : null;
   };
   // Only a verdict posted at the head counts here; the undraft step reads it again, with its carries.
@@ -3285,8 +3289,7 @@ const clearsRead = {
   pr: (n, repo = GH_REPO) => cached(`pr:${repo}#${n}`, () => JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', repo, '--json', 'state,isDraft,mergedAt']))),
   // The latest run of each check, as the gate reads them (gate.mjs latestPerCheck).
   checks: (n) => cached(`checks:${n}`, () => {
-    const v = JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'headRefOid,statusCheckRollup']));
-    return { headRefOid: v?.headRefOid, checks: latestPerCheck(normaliseRollup(v?.statusCheckRollup)) };
+    return checksOf(JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'headRefOid,statusCheckRollup'])));
   }),
   // The attempt of the run a check's job ran in: statusCheckRollup carries no attempt, and lists only
   // a re-run's latest. Null where it cannot be read, so the note leaves it out.
@@ -9517,7 +9520,7 @@ function answerAddressed(t, n, head, threads, resolve) {
     const v = resolveThread(x.id);
     if (!v.ok) out.push(`fix tries: PR #${n} (${t.key}): thread ${x.text} was replied on but could not be resolved (${v.why}); it waits on its reviewer`);
   }
-  if (threads.length) dropThreads(E.cacheDir(), GH_REPO, n);
+  if (threads.length) { dropThreads(E.cacheDir(), GH_REPO, n); FACTS.wrote(n); }
   const answered = [...(t.fix.answered ?? []), ...now];
   q('set', t.key, `fix.answered=${JSON.stringify(answered)}`, ...(all ? ['fix.answer_done=true'] : []));
   t.fix = { ...t.fix, answered, ...(all ? { answer_done: true } : {}) };

@@ -30,7 +30,12 @@ export const confirmPr = (repo, pr, { env = process.env, run } = {}) =>
 
 // The checks failed on their latest run, as the gate judges them (gate.mjs failedChecks), from
 // statusCheckRollup nodes.
-const failed = (nodes) => failedChecks(normaliseRollup(nodes));
+export const failedNames = (nodes) => failedChecks(normaliseRollup(nodes));
+// The checks failed in `nodes` that are not among `before`, names failed when the decision was made.
+export const newlyFailed = (before, nodes) => {
+  const was = new Set(before);
+  return failedNames(nodes).filter((n) => !was.has(n));
+};
 // A pr_state `checks` entry (merge-driver.sh pr_state: a JSON array of type, name, workflow, status,
 // conclusion or state, link, startedAt, completedAt) back as the rollup node it was read from.
 const nodeOf = (s) => {
@@ -51,9 +56,9 @@ export function changedFrom(g, state) {
   if ((g.review || 'NONE') !== was) return `its review decision is ${g.review || 'NONE'}, not ${was}`;
   // Already failed: as the gate judged the checks its verdict rests on (`failed`, its checksFailed),
   // which a list holding only the first page of a PR's checks would miss; else as the loop's list read them.
-  const before = new Set(Array.isArray(state.failed) ? state.failed
-    : failed((Array.isArray(state.checks) ? state.checks : []).map(nodeOf).filter(Boolean)));
-  const now = failed(g.rollup ?? []).filter((n) => !before.has(n));
+  const before = Array.isArray(state.failed) ? state.failed
+    : failedNames((Array.isArray(state.checks) ? state.checks : []).map(nodeOf).filter(Boolean));
+  const now = newlyFailed(before, g.rollup ?? []);
   return now.length ? `${now.join(', ')} failed` : null;
 }
 

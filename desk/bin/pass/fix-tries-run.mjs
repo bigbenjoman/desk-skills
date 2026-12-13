@@ -183,7 +183,7 @@ export function settleWorked(ctx, t, n, head, worked) {
   }
   // The replies and resolves change what the PR's kept threads say, and a resolve need not move updatedAt.
   // Dropped after them, so a read the merge driver kept meanwhile goes too.
-  if (worked.length) dropThreads(ctx.E.cacheDir(), ctx.GH_REPO, n);
+  if (worked.length) { dropThreads(ctx.E.cacheDir(), ctx.GH_REPO, n); ctx.facts.wrote(n); }
   ctx.q('set', t.key, `fix.replied=${JSON.stringify(replied)}`, `fix.resolved=${JSON.stringify(resolved)}`);
   t.fix = { ...t.fix, replied, resolved };
   const now = worked.filter((x) => resolved.includes(x.id));
