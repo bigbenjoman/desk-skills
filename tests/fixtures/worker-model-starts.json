@@ -1,0 +1,61 @@
+{
+  "about": "Worker starts on the worker-model trial: each one's runs.jsonl record as spawn-worker.sh writes it, and its session's init event as the worker log holds it. Cut to the fields the evidence reads.",
+  "proven": {
+    "arm": "sonnet",
+    "starts": [
+      {
+        "record": { "at": "2026-12-01T09:00:00.000Z", "session": "wm-proven", "runner": "claude", "stage": "0", "model": "sonnet", "effort": "high", "desk_commit": "feedface00112233", "levers": ["worker-model"], "claude_version": "2.1.0 (Claude Code)" },
+        "init": { "type": "system", "subtype": "init", "session_id": "wm-proven", "model": "claude-sonnet-5-5", "claude_code_version": "2.1.0" }
+      }
+    ]
+  },
+  "fallback": {
+    "arm": "sonnet",
+    "starts": [
+      {
+        "record": { "at": "2026-12-01T10:00:00.000Z", "session": "wm-fallback", "runner": "claude", "stage": "0", "model": "default", "effort": "high", "model_fallback": "sonnet", "desk_commit": "feedface00112233", "levers": ["worker-model"], "claude_version": "2.1.0 (Claude Code)" },
+        "init": { "type": "system", "subtype": "init", "session_id": "wm-fallback", "model": "claude-opus-5-5", "claude_code_version": "2.1.0" }
+      }
+    ]
+  },
+  "unproven": {
+    "arm": "sonnet",
+    "starts": [
+      {
+        "record": { "at": "2026-12-01T11:00:00.000Z", "session": "wm-unproven", "runner": "claude", "stage": "0", "model": "sonnet", "effort": "high", "desk_commit": "feedface00112233", "levers": ["worker-model"], "claude_version": "2.1.0 (Claude Code)" },
+        "init": { "type": "system", "subtype": "init", "session_id": "wm-unproven", "claude_code_version": "2.1.0" }
+      }
+    ]
+  },
+  "endpoint": {
+    "arm": "opencode-go/kimi-k3.1-pro",
+    "starts": [
+      {
+        "record": { "at": "2026-12-01T12:00:00.000Z", "session": "wm-endpoint", "runner": "claude", "stage": "0", "model": "opencode-go/kimi-k3.1-pro", "effort": "high", "endpoint": { "provider": "opencode-go", "base_url": "https://opencode.ai/zen/go" }, "desk_commit": "feedface00112233", "levers": ["worker-model"], "claude_version": "2.1.0 (Claude Code)" },
+        "init": { "type": "system", "subtype": "init", "session_id": "wm-endpoint", "model": "kimi-k3.1-pro", "claude_code_version": "2.1.0" }
+      }
+    ]
+  },
+  "baseline": {
+    "arm": "config",
+    "starts": [
+      {
+        "record": { "at": "2026-12-01T13:00:00.000Z", "session": "wm-baseline", "runner": "claude", "stage": "0", "model": "default", "effort": "high", "desk_commit": "feedface00112233", "levers": [], "claude_version": "2.1.0 (Claude Code)" },
+        "init": { "type": "system", "subtype": "init", "session_id": "wm-baseline", "model": "claude-opus-5-5", "claude_code_version": "2.1.0" }
+      }
+    ]
+  },
+  "escalated": {
+    "arm": "sonnet",
+    "starts": [
+      {
+        "record": { "at": "2026-12-01T14:00:00.000Z", "session": "wm-escalated", "runner": "claude", "stage": "0", "model": "sonnet", "effort": "high", "desk_commit": "feedface00112233", "levers": ["worker-model"], "claude_version": "2.1.0 (Claude Code)" },
+        "init": { "type": "system", "subtype": "init", "session_id": "wm-escalated", "model": "claude-sonnet-5-5", "claude_code_version": "2.1.0" }
+      },
+      {
+        "record": { "at": "2026-12-01T15:00:00.000Z", "session": "wm-escalated-fix", "runner": "claude", "stage": "task", "model": "opus", "effort": "high", "escalate": "model", "desk_commit": "feedface00112233", "levers": ["worker-model"], "claude_version": "2.1.0 (Claude Code)" },
+        "init": { "type": "system", "subtype": "init", "session_id": "wm-escalated-fix", "model": "claude-opus-5-5", "claude_code_version": "2.1.0" }
+      }
+    ]
+  }
+}

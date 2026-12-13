@@ -60,7 +60,7 @@ Object.assign(process.env, {
   DESK_MACHINE: join(T, 'none.md'), GIT_CONFIG_NOSYSTEM: '1',
 });
 
-const { assignPin, leverStatesIn } = await import('../desk/bin/levers-auto.mjs');
+const { assignPin, codingWhy, leverStatesIn } = await import('../desk/bin/levers-auto.mjs');
 const { seededRandom } = await import('../desk/bin/seeded-random.mjs');
 const { append, read, logFile } = await import('../desk/bin/lever-log.mjs');
 const { REGISTRY, ENTRIES, loadRegistry, preconditions, armOn } = await import('../desk/bin/lever-registry.mjs');
@@ -730,6 +730,27 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   const keyFell = read('ds1200-key', { kinds: ['assign'] }).events.filter((e) => e.fallbacks);
   t('DS-1200 AC3 a ticket that would draw it runs on the baseline, its assign record saying why',
     [keyFell.length > 0 && keyFell.every((e) => e.arms['worker-model'] === 'config'), keyFell[0]?.fallbacks['worker-model']], [true, { value: EP, why: KEY_WHY }]);
+
+  // DS-1634 AC3: what cannot run here is named on every draw of the trial, whatever the ticket drew.
+  const keyEvents = read('ds1200-key', { kinds: ['assign'] }).events;
+  t('DS-1634 AC3 no ticket is on an arm whose provider has no key here, and every draw records why',
+    [keyEvents.some((e) => e.arms['worker-model'] === EP), keyEvents.every((e) => e.undrawn?.['worker-model']?.[EP] === KEY_WHY && e.reason.includes(KEY_WHY))], [false, true]);
+  wmOnly('ds1634-wait', reg);
+  admit('ds1634-wait', 1, reg, endpointGate({ rows: [], ledger: EMPTY, settings, now: NOW.getTime(), endpointWhy: () => KEY_WHY }));
+  const waits = read('ds1634-wait', { kinds: ['assign'] }).events[0];
+  t('DS-1634 AC3 a model neither benched nor with a key names both', waits.undrawn, { 'worker-model': { [EP]: `${KEY_WHY}; waiting on the bench: no bench report has run ${EP}` } });
+  t('DS-1634 AC3 and its reason says it cannot be drawn', waits.reason.endsWith(`; worker-model cannot be drawn on ${EP} here: ${KEY_WHY}; waiting on the bench: no bench report has run ${EP}`), true);
+  t('DS-1634 a spent allowance comes back, so it is no standing refusal', read('ds1038-spent', { kinds: ['assign'] }).events.some((e) => e.undrawn), false);
+  t('DS-1634 every value able to run: the draw records none', read('ds1038-pass', { kinds: ['assign'] }).events.some((e) => e.undrawn), false);
+  // A repo that codes on a subscription starts every worker on that subscription's own model.
+  const onSub = (sub) => (v) => codingWhy(v, () => sub);
+  const go = { codex: null, go: { tool: 'opencode-go', name: 'go-1', model: EP } };
+  wmOnly('ds1634-go', reg);
+  const goPins = Array.from({ length: 100 }, (_, i) => assignPin(`ds1634-go-${i + 1}`, { slug: 'ds1634-go', size: 'S', random: seededRandom(i + 1), now: NOW, inFlight: IDLE, merged: [], values: LOCAL, registry: reg, gate: gateOf(passing), coding: onSub(go) }).pin);
+  t('DS-1634 AC3 a repo coding on OpenCode Go draws that subscription\'s model and never sonnet', [goPins.some((p) => p.arms['worker-model'] === EP), goPins.some((p) => p.arms['worker-model'] === 'sonnet')], [true, false]);
+  t('DS-1634 AC3 and its draw names the subscription', /^this repo codes on its .+ subscription go-1, which starts no worker on sonnet$/.test(read('ds1634-go', { kinds: ['assign'] }).events[0].undrawn['worker-model'].sonnet), true);
+  t('DS-1634 a Codex subscription starts neither, a Claude login or an unreadable list refuses nothing',
+    [['sonnet', EP].every((v) => codingWhy(v, () => ({ codex: { tool: 'codex', name: 'cx' }, go: null }))), codingWhy('sonnet', () => ({ codex: null, go: null })), codingWhy('sonnet', () => { throw new Error('unreadable'); })], [true, null, null]);
 
   // A bench arm spelled in capitals spends the ledger under its own spelling, and the gate reads that.
   const CAPS = 'OpenCode-Go/Kimi-K3.1-Pro';

@@ -208,15 +208,20 @@ The `worker-model` lever trials the worker's own model the same way: a ticket dr
 every start on its model (`sonnet`) in place of the standard and high models, its Stage 7 text model
 and finder model left as the row sets them. A model the CLI cannot start on fails the preflight's
 `MODEL` check, and the start runs on the row's model instead: the queue's `model_fallback` and the
-start's `runs.jsonl` line name the model it drew, and the ticket is left out of the lever's evidence.
-A repo whose `standard=` already names its model never draws it, nor does one with cloud workers.
+start's `runs.jsonl` line name the model it drew. The ticket and its cost stay in the arm it drew, and
+the start counts there as a fallback. A start is proven on its arm's model only by the model its own
+session names in the worker log; one that names none is unproven. With under 90% of an arm's starts
+proven, the evaluation holds the lever, naming the arm and its share. A repo whose `standard=` already
+names its model never draws it, nor does one with cloud workers. A model this computer has no key or
+login for, or that the repo's Codex or OpenCode Go coding subscription would not start, is not drawn
+either, and each assign event names it under `undrawn` with why.
 
 The `text-model` lever trials the Stage 7 model: a ticket drawn on for it runs its Stage 7 start on its
 model (`sonnet`) at `high` effort, in place of `text=` (or of the ticket's tier with none set), and
 every other start as it would have. `trial:text-model` in the Phase 0 levers row enrols a repo. Since it
 moves that one start, a ticket may carry it beside any other lever, `worker-model` included, whose
 model never reaches that ticket's Stage 7 start. A model the CLI cannot start on falls back as
-`worker-model`'s does. It is weighed on the Stage 7 starts' dollars per ticket, and its redo guardrail
+`worker-model`'s does, but the ticket is left out of the lever's evidence. It is weighed on the Stage 7 starts' dollars per ticket, and its redo guardrail
 counts each later start that wrote the PR's title or body or a ticket comment again, and one more where
 the person rewrote any of them by hand. A ticket whose
 Stage 7 runs in the cloud draws no arm, its pin's `drew_none` saying why, and one whose Stage 7 ran on

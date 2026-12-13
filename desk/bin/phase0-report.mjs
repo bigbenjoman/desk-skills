@@ -36,6 +36,7 @@ import { leverFingerprints, REGISTRY } from './lever-registry.mjs';
 import { parkClass } from './failure-class.mjs';
 import { sizeOf } from './desk-q-eta.mjs';
 import { pinDisagrees } from './lever-pin.mjs';
+import { initModel, startModels } from './launched-model.mjs';
 import { ticketRework, ticketStarts, stage7Of, reworkSummary } from './rework.mjs';
 import { toolOutcomes, codexCalls, waitCalls, deskReads } from './log-tool-calls.mjs';
 import { everyTicket } from './queue-store.mjs';
@@ -120,10 +121,11 @@ export function commandKey(tool, input) {
 
 // What one worker log shows: parks it printed, Stage 4b entries, permission denials by command, its
 // usage readings and the rate_limit_event lines that could not be read as one, the session of each
-// start it holds (one init event per `claude -p` start, a resume's under the same session), and
-// whether anything but preflights ran in it at all.
+// start it holds (one init event per `claude -p` start, a resume's under the same session), the model
+// each of those events names (`launched`, null where one names none), and whether anything but preflights
+// ran in it at all.
 export function logFacts(text) {
-  const out = { parks: 0, parkClasses: {}, parkRecords: [], reviewRounds: 0, stage7Runs: 0, denials: {}, readings: windowEvents(text), badReadings: 0, starts: [], ran: false, codexCalls: 0, codexDead: 0, waitCalls: {} };
+  const out = { parks: 0, parkClasses: {}, parkRecords: [], reviewRounds: 0, stage7Runs: 0, denials: {}, readings: windowEvents(text), badReadings: 0, starts: [], launched: [], ran: false, codexCalls: 0, codexDead: 0, waitCalls: {} };
   // The calls spent waiting on its own runs, by kind (desk-wait, ps, tail, TaskStop).
   for (const c of waitCalls(text)) out.waitCalls[c.kind] = (out.waitCalls[c.kind] ?? 0) + 1;
   // The review's desk-codex calls, and those whose seat died (the codex lever's dead-seat trip's exits).
@@ -144,7 +146,7 @@ export function logFacts(text) {
     let d;
     try { d = JSON.parse(line); } catch { if (line.trim()) out.ran = true; continue; }
     if (d?.type !== 'desk_preflight') out.ran = true;
-    if (d?.type === 'system' && d.subtype === 'init') out.starts.push(d.session_id ?? null);
+    if (d?.type === 'system' && d.subtype === 'init') { out.starts.push(d.session_id ?? null); out.launched.push(initModel(d)); }
     if (d?.type === 'assistant') {
       for (const c of d.message?.content ?? []) {
         const said = saidIn(c);
@@ -216,6 +218,8 @@ function ticketFacts(state, t, from, records) {
   const starts = {};
   // Per session, the desk skill bytes each of its starts read before its first edit, in log order.
   const reads = {};
+  // And the model each of its starts' init events names.
+  const launched = {};
   for (const file of logs) {
     let text = '';
     try { text = readLogFile(file); } catch { continue; }
@@ -223,6 +227,7 @@ function ticketFacts(state, t, from, records) {
     if (u) for (const k of ['input', 'output', 'cost']) x[k] += u[k];
     const l = logFacts(text);
     for (const r of deskReads(text)) (reads[r.session ?? ''] ??= []).push(r.bytes);
+    l.starts.forEach((s, i) => (launched[s ?? ''] ??= []).push(l.launched[i]));
     x.parks += l.parks;
     add(x.parkClasses, l.parkClasses);
     x.parkRecords.push(...l.parkRecords);
@@ -241,19 +246,27 @@ function ticketFacts(state, t, from, records) {
   for (const [sid, n] of Object.entries(starts)) {
     const mine = sid ? records.filter((r) => r.ticket === t.key && r.session === sid).slice(-n) : [];
     const own = reads[sid] ?? [];
-    x.starts.push(...[...mine, ...Array(n - mine.length).fill(null)].map((record, i) => ({ sid, record, read: own[i] ?? null })));
+    x.starts.push(...[...mine, ...Array(n - mine.length).fill(null)].map((record, i) => ({ sid, record, read: own[i] ?? null, launched: launched[sid]?.[i] ?? null })));
   }
   return x;
 }
-// A ticket's starts as its per-ticket row records them, from ticketFacts' session-matched starts.
-const startRecords = (x) => x.starts.map(({ sid, record: s, read }) => ({
-  at: s?.at ?? null, session: sid || null, stage: s?.stage ?? null, desk_commit: s?.desk_commit ?? null,
-  levers: Array.isArray(s?.levers) ? s.levers : null, claude_version: s?.claude_version ?? null,
-  lever_fp: s?.lever_fp ?? null, system_bytes: s?.system_bytes ?? null, prompt_bytes: s?.prompt_bytes ?? null,
-  agents_bytes: s?.agents_bytes ?? null, desk_read_bytes: read ?? null,
-  ...(s?.model_fallback ? { model_fallback: s.model_fallback } : {}),
-  ...(s?.finder_fallback ? { finder_fallback: s.finder_fallback } : {}),
-}));
+// A ticket's starts as its per-ticket row records them, from ticketFacts' session-matched starts, each with
+// the model its session named beside the one the worker-model arm of `pin` gave it (launched-model.mjs).
+const startRecords = (x, pin = null) => {
+  const models = startModels(x.starts, pin);
+  return x.starts.map(({ sid, record: s, read }, i) => ({
+    at: s?.at ?? null, session: sid || null, stage: s?.stage ?? null, desk_commit: s?.desk_commit ?? null,
+    levers: Array.isArray(s?.levers) ? s.levers : null, claude_version: s?.claude_version ?? null,
+    lever_fp: s?.lever_fp ?? null, system_bytes: s?.system_bytes ?? null, prompt_bytes: s?.prompt_bytes ?? null,
+    agents_bytes: s?.agents_bytes ?? null, desk_read_bytes: read ?? null,
+    ...(s?.model_fallback ? { model_fallback: s.model_fallback } : {}),
+    ...(s?.finder_fallback ? { finder_fallback: s.finder_fallback } : {}),
+    ...models[i],
+  }));
+};
+// Whether start `s` of ticket `t` is off its pin: it recorded levers other than the pin's set, or ran on
+// another model than the one its worker-model, text-model or finder-model lever drew.
+const offPin = (t, s) => pinDisagrees(t.levers?.set, s.levers, t.levers?.rollbacks) || !!s.model_fallback || !!s.finder_fallback;
 // Only a live ticket goes round again: reworked is never for an archived one (batch-state.mjs).
 const liveReworked = (q, t) => Object.hasOwn(q.tickets ?? {}, t.key) && reworked(t);
 
@@ -426,7 +439,8 @@ export function ticketRow({ q, state, slug, batch = null, t, records, ciRuns = n
   const rework = ticketRework(ran, t, x.cost);
   const stage7 = stage7Of(ran);
   const reds = ciRuns && t.branch ? ciRuns.filter((r) => r.branch === t.branch) : [];
-  const starts = startRecords(x);
+  const starts = startRecords(x, pinOf(t.levers));
+  const off = starts.filter((s) => offPin(t, s));
   return {
     slug, batch, key: t.key, type: t.type ?? null, lane: t.lane ?? null, size: size === 'unknown' ? null : size,
     admitted_at: t.added_at, merged_at: t.merged_at ?? null, state: t.state ?? null,
@@ -461,9 +475,11 @@ export function ticketRow({ q, state, slug, batch = null, t, records, ciRuns = n
     ci_reds: ciRuns ? reds.length : null, ci_reds_by_job: ciRuns ? ciCounts(reds) : null,
     desk_commits: [...new Set(starts.map((s) => s.desk_commit).filter(Boolean))],
     start_records: starts, login: t.login?.name ?? null, pin: pinOf(t.levers),
-    // A start that recorded levers other than the pin's set, or ran on another model than the one its
-    // worker-model, text-model or finder-model lever drew: false with no pin.
-    pin_mismatch: starts.some((s) => pinDisagrees(t.levers?.set, s.levers, t.levers?.rollbacks) || !!s.model_fallback || !!s.finder_fallback),
+    // Whether any start was off its pin: false with no pin. `worker_fallback_only` where each that was is off
+    // it for nothing but a worker model that could not start, which a worker lever's evaluation keeps in the
+    // arm it drew.
+    pin_mismatch: off.length > 0,
+    ...(off.length && off.every((s) => s.worker_fallback && !offPin(t, { ...s, model_fallback: null })) ? { worker_fallback_only: true } : {}),
     // What the starts after the first cost, as a share of `cost`, by cause and failure class (rework.mjs).
     rework_share: rework.share, rework_cost: rework.cost, rework_by_cause: rework.by_cause, rework_by_class: rework.by_class,
     rework_starts: rework.starts,
