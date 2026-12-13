@@ -72,7 +72,7 @@ import { ARMS as SEATS_ARMS, pickSeats, shadowSampled } from './rereview-seats.m
 import { postMergePath, readPostMerge, SCAN_EVERY_MS } from './post-merge.mjs';
 import { parkedHours, liveOf, batchIdentity } from './stuck-time.mjs';
 import { perTicket, allBatches, failedRuns, spawnRecords, ticketHours, timeMissing } from './phase0-report.mjs';
-import { holdsStart, matchesLogs, readUsageLog, ticketRunCost } from './usage-ledger.mjs';
+import { holdsStart, matchesLogs, readCallLog, readUsageLog, ticketRunCost } from './usage-ledger.mjs';
 import { everyTicket } from './queue-store.mjs';
 import { handRewritten } from './hand-edits.mjs';
 import { jiraTarget } from './digest.mjs';
@@ -1463,11 +1463,24 @@ const FIRST_START_MS = 5 * 60_000;
 // whose first spawn has no start record left: the batch it ran in was discarded, so whether each run
 // made there has its line cannot be told. Nor where a run's worker log now gives other dollars than its
 // line (matchesLogs): the pass that writes the line again may be this one, which evaluates first.
+// The decider, triage and follow-step calls about a ticket (`calls`, readCallLog's) are in its cost too,
+// each in one admission's: the one it was made in; for a call before any, the first; and for a triage made
+// once an admission had merged or been archived, the one it led to. A call with no ticket is in none.
 // `ticketOf` gives a row's queue entry.
-export function withLedgerCost(rows, batches, ticketOf, { slug, entries = readUsageLog() }) {
+export function withLedgerCost(rows, batches, ticketOf, { slug, entries = readUsageLog(), calls = readCallLog() }) {
   const lines = groupBy(entries.filter((l) => l.repo === slug), (l) => l.ticket);
   const records = groupBy(batches.flatMap((b) => spawnRecords(b.state).map((s) => ({ ticket: s.ticket, session: s.session, at: s.at, batch: b }))), (s) => s.ticket);
   const admissions = groupBy(rows, (r) => r.key);
+  const admissionOf = (c) => {
+    const at = Date.parse(c.at ?? '');
+    const all = [...admissions.get(c.ticket) ?? []].sort((a, b) => Date.parse(a.admitted_at ?? '') - Date.parse(b.admitted_at ?? ''));
+    const made = all.filter((r) => Date.parse(r.admitted_at ?? '') <= at).at(-1);
+    const next = all.find((r) => Date.parse(r.admitted_at ?? '') > at);
+    const over = made && [made.merged_at, ticketOf(made)?.archived_at].some((end) => Date.parse(end ?? '') <= at);
+    return (c.caller === 'triage' && over ? next : null) ?? made ?? next ?? all[0];
+  };
+  const callsOf = groupBy(calls.filter((c) => c.repo === slug && c.ticket && c.of_run == null), admissionOf);
+  const seatsOf = groupBy(calls.filter((c) => c.repo === slug && c.of_run != null), (c) => c.ticket);
   return rows.map((r) => {
     const t = ticketOf(r);
     const from = Date.parse(r.admitted_at ?? '');
@@ -1488,7 +1501,7 @@ export function withLedgerCost(rows, batches, ticketOf, { slug, entries = readUs
     const own = [...recorded.filter(ours), ...entrySession];
     const ownLine = (l) => !after(startOf(l), t?.archived_at) && own.some((s) => holdsStart(l, s));
     const firstKept = !t?.moved_from || !t.spawned_at || recorded.some((s) => ours(s) && Date.parse(s.at) <= Date.parse(t.spawned_at) + FIRST_START_MS);
-    const c = ticketRunCost(held, { starts, runs: r.runs });
+    const c = ticketRunCost(held, { starts, runs: r.runs, calls: [...callsOf.get(r) ?? [], ...seatsOf.get(r.key) ?? []] });
     const whole = r.cost_complete === true && c.cost != null && firstKept && recorded.every(ours) && held.every(ownLine)
       && matchesLogs(held, batches.map((b) => b.state), r.key);
     return { ...r, log_cost: r.cost, log_cost_complete: r.cost_complete, cost: whole ? c.cost : null, cost_complete: whole, cost_by_stage: c.by_stage };
@@ -1498,7 +1511,7 @@ export function withLedgerCost(rows, batches, ticketOf, { slug, entries = readUs
 // The per-ticket rows the evaluation reads for one repo: every row admitted in the evidence window, its
 // cost the usage ledger's, with red CI counted from one list of the repo's failed runs since the earliest
 // admission among the tickets on an evaluated arm, and the text-model lever's tickets' hand edits.
-export function repoRows({ slug, ghRepo, now, batches = allBatches(slug), gh = ghBounded, search, entries }) {
+export function repoRows({ slug, ghRepo, now, batches = allBatches(slug), gh = ghBounded, search, entries, calls }) {
   const since = now - EVIDENCE_KEEP_DAYS * DAY_MS;
   const all = perTicket({ slug, batches, since, until: now, ci: false, repo: ghRepo });
   // The rows name no branch or PR, so each is matched through its batch's queue.
@@ -1507,7 +1520,7 @@ export function repoRows({ slug, ghRepo, now, batches = allBatches(slug), gh = g
     try { for (const t of Object.values(everyTicket(readQueue(b.queue)))) tickets.set(`${b.name ?? ''}|${t.key}`, t); } catch { /* no queue */ }
   }
   const ticketOf = (r) => tickets.get(`${r.batch ?? ''}|${r.key}`);
-  const costed = withLedgerCost(all.rows, batches, ticketOf, { slug, entries });
+  const costed = withLedgerCost(all.rows, batches, ticketOf, { slug, entries, calls });
   const armed = costed.filter((r) => r.pin?.arms && Object.keys(r.pin.arms).length);
   if (!armed.length) return { rows: costed, batches };
   const rows = withHandEdits(costed, ticketOf, { slug, ghRepo, gh, search });
@@ -1532,12 +1545,23 @@ export function leverLine(x, name) {
   return `  ${x.lever} in ${name}: ${x.state}, ${x.decision} (${x.reason_code}); tickets with a complete cost: ${shares.join(', ')}`;
 }
 
+// The printed line of what the control-plane calls about no one ticket cost in the 24 hours to `now`, from
+// the ledger's call lines `calls` (readCallLog) over `repos` ([{ slug, name }]): no arm's cost holds them.
+export function unattributedLine(calls, repos, now) {
+  const day = calls.filter((c) => c.of_run == null && !c.ticket && Date.parse(c.at ?? '') > now - DAY_MS && Date.parse(c.at ?? '') <= now);
+  const per = repos.map((r) => ({ name: r.name, calls: day.filter((c) => c.repo === r.slug) }));
+  const all = per.flatMap((r) => r.calls);
+  const usd = (cs) => `$${cs.reduce((n, c) => n + fin(c.usd), 0).toFixed(2)}`;
+  const unknown = all.filter((c) => !Number.isFinite(c.usd)).length;
+  return `  unattributed control-plane spend, in no arm, over the last 24 hours: ${usd(all)} over ${all.length} call(s) (${per.map((r) => `${r.name} ${usd(r.calls)}`).join(', ')})${unknown ? `, ${unknown} with no cost recorded` : ''}`;
+}
+
 // The evaluation as a pass runs it: at most once a day across every repo on this computer, by whichever
 // pass takes the machine-wide lock first; a pass that finds it held, or today's run done, does nothing.
 // `line` sums the run up; `detail`, on one that ran, is what prints under it: the decision line of each
-// lever with missing outcomes, then the base-red repair spend.
+// lever with missing outcomes, then the unattributed control-plane spend and the base-red repair spend.
 //   -> { status: 'ran' | 'not_due' | 'busy' | 'none', line, detail? }
-export function evaluateDue({ now = Date.now(), root = autopilotRoot(), configRoot = E.deskConfigRoot(), tz = Intl.DateTimeFormat().resolvedOptions().timeZone, rowsFor = repoRows } = {}) {
+export function evaluateDue({ now = Date.now(), root = autopilotRoot(), configRoot = E.deskConfigRoot(), tz = Intl.DateTimeFormat().resolvedOptions().timeZone, rowsFor = repoRows, calls = readCallLog() } = {}) {
   const repos = E.configuredRepos(configRoot).map((c) => {
     let items = null;
     try { items = E.repoConfigValues(c.slug, 'levers', configRoot); } catch { /* read as off */ }
@@ -1554,19 +1578,19 @@ export function evaluateDue({ now = Date.now(), root = autopilotRoot(), configRo
     if (readJsonl(pooledFile(root)).rows.some((p) => p.day === today)) return { status: 'not_due', line: null };
     const full = repos.map((c) => {
       const state = join(root, c.slug);
-      const { rows, batches } = rowsFor({ slug: c.slug, ghRepo: c.ghRepo, now });
+      const { rows, batches } = rowsFor({ slug: c.slug, ghRepo: c.ghRepo, now, calls });
       return { slug: c.slug, ghRepo: c.ghRepo ?? null, name: (c.ghRepo ?? c.slug).split('/').pop(), state, states: c.states, trial: c.trial, arms: c.arms, rows, batches };
     });
     const w = evaluate({ repos: full, now, tz, root });
     const changes = w.events.filter((e) => e.kind === 'transition').map((e) => `${e.lever} ${e.from} → ${e.to} in ${e.repo}`);
-    return { status: 'ran', line: `levers evaluate: ${w.rows.length} lever row(s) across ${full.length} repo(s)${changes.length ? `; ${changes.join(', ')}` : '; no change'}`, detail: detailLines(w, full) };
+    return { status: 'ran', line: `levers evaluate: ${w.rows.length} lever row(s) across ${full.length} repo(s)${changes.length ? `; ${changes.join(', ')}` : '; no change'}`, detail: detailLines(w, full, unattributedLine(calls, full, now)) };
   } finally { unlock(lock); }
 }
-// What evaluateDue prints under its line for run `w` over `repos`.
-function detailLines(w, repos) {
+// What evaluateDue prints under its line for run `w` over `repos`, `unattributed` (unattributedLine) among it.
+function detailLines(w, repos, unattributed) {
   const name = new Map(repos.map((r) => [r.slug, r.name]));
   const out = w.rows.filter((x) => x.missing_outcomes).map((x) => `  ${x.lever} in ${name.get(x.repo)}: ${x.decision} (${x.reason_code}): ${x.reason}`);
-  out.push(...w.rows.map((x) => leverLine(x, name.get(x.repo))).filter(Boolean));
+  out.push(...w.rows.map((x) => leverLine(x, name.get(x.repo))).filter(Boolean), unattributed);
   if (w.repairs.length) {
     const sum = (k) => w.repairs.reduce((n, r) => n + r[k], 0);
     const unknown = sum('unknown');

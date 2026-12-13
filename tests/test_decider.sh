@@ -125,6 +125,8 @@ out=$(tick)
 check "AC1: what it did is in the batch notes" 'grep -q "^- \[decider\] .* A: requeued A for more agent work$" "$T/state/batch-notes.md"'
 check "AC8: the report gives the cost and what it settled" 'grep -q "decider .*: \$0.12; settled A (requeued A for more agent work); handed to the digest nothing" "$LOG"'
 check "AC1: nothing handed on" '[ -z "$(handed)" ]'
+usage(){ jq -c '[.ticket, .caller, .usd]' "$HOME/.desk-autopilot/costs/usage.jsonl" | tail -1; }
+check "DS-1623 AC1: its usage line carries the one ticket it was about and its caller" '[ "$(usage)" = "[\"A\",\"decider\",0.1234]" ]'
 
 # ---- AC2: a lane C park goes to the digest with its question, no session, no requeue ---------------
 mark
@@ -218,6 +220,7 @@ cp "$T/config.good" "$CFG"
 mark; queue '{}'; echo "hand" > "$T/claude.mode"
 verdict '{"status":"show_person","code":11,"message":"x","waiting":["BASE GATE: failed on main. Fix it on main"],"parked":[],"notify":true,"push":[]}'
 out=$(tick); settle; out=$(tick)
+check "DS-1623 AC5: a session about the batch has a usage line with its caller and no ticket" '[ "$(usage)" = "[null,\"decider\",0.05]" ]'
 check "a batch-level line is handed on as the batch's" 'questions | grep -q "^BASE GATE|batch|BASE GATE: failed on main. Fix it on main (a product call)"'
 page=$(node --input-type=module -e "import { renderPage } from '$B/digest.mjs'; console.log(renderPage({ slot: '2026-10-23T08:00', since: null, groups: [{ slug: 's', questions: [{ ticket: 'BASE GATE', kind: 'batch', text: 'x' }], decisions: [] }] }));")
 check "the digest offers no answer command for it" 'grep -q "no answer to record" <<< "$page" && ! grep -q "answer s BASE GATE" <<< "$page"'

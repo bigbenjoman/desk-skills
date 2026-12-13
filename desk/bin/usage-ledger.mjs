@@ -35,6 +35,16 @@
 //                  the share of each window its own reading shows used
 // A session is ended once its log is moved aside as a round, or its ticket is no longer running.
 //
+// The same file holds a line for each headless call desk makes outside those sessions, and one for each
+// review seat a worker ran in shadow (readCallLog). Neither has a `run`, so nothing that reads sessions
+// (readUsageLog) sees one: { v, id, at (when it began), repo, batch, ticket, caller, call (its own id),
+// session, model, tokens, usd, why }.
+//   caller         decider, follow-steps or triage for a call (cache-report.mjs CALLERS); `worker` for a seat
+//   ticket         the one ticket the call was about, null for a call about none or several
+//   stage, seat, of_run   on a seat's line alone: `shadow`, its desk-review role, and the run it ran in, whose
+//                  dollars already hold the seat's (ticketRunCost)
+// A call that left no result event has null tokens and dollars with `why`, as a session does.
+//
 // Ledger figures stay on this computer: they are read here and in the terminal only, never in a PR
 // body, a commit message or a Jira comment.
 //
@@ -49,6 +59,8 @@
 //                                                for the seven UTC days to that one, yesterday without one
 //                                                (usage-week.mjs); exit 1 on any coverage gap or a repo over
 //                                                5% apart, 2 on usage or a day not yet over
+//   node usage-ledger.mjs triage <TICKET> <log> <started>  write the line of each call a triage's log holds
+//                                                (triage.sh, as it exits)
 import { readQueue } from './batch-state.mjs';
 import { collectCloudUsage, ranInCloud } from './cloud-worker.mjs';
 import { costDir } from './cost-cache.mjs';
@@ -64,7 +76,7 @@ import {
 } from './harvest.mjs';
 import { withDirLock } from './dir-lock.mjs';
 import { jsonEvents } from './jsonl-rows.mjs';
-import { codexReviews } from './log-tool-calls.mjs';
+import { codexReviews, resultsIn } from './log-tool-calls.mjs';
 import { GO } from './logins.mjs';
 import { spawnRecords } from './phase0-report.mjs';
 import {
@@ -77,6 +89,7 @@ import {
   NO_RESULT_WHY,
   TOKEN_KINDS,
   batchTickets,
+  lastResult,
   logUsage,
   logRound,
   logTokenUse,
@@ -92,6 +105,7 @@ import {
   appendFileSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   statSync,
 } from 'node:fs';
@@ -129,6 +143,51 @@ function finderOf(input, experts) {
 // The skills §4 Review domain experts names (`<glob>: <skill>` rows), [] where none can be read.
 export function reviewExperts(rows = (() => { try { return configValues('review-experts'); } catch { return []; } })()) {
   return [...new Set((rows ?? []).map((r) => String(r).split(':').at(-1).trim()).filter((x) => x && x !== 'none'))];
+}
+
+// ---- the seats a run had in shadow ---------------------------------------------------------------------
+// desk-review's role for each named agent's seat (its Phase 2 table), which `desk-env seats` names.
+const SEAT_ROLES = {
+  'lena-code-reviewer': 'correctness', 'nadia-security-auditor': 'security', 'theo-api-designer': 'api', 'mira-playwright-expert': 'tests',
+  'jim-solution-architect': 'infra', 'suki-frontend-architect': 'frontend', 'bea-business-analyst': 'requirements',
+};
+function seatRole(input, experts) {
+  if (SEAT_ROLES[input?.subagent_type]) return SEAT_ROLES[input.subagent_type];
+  const finder = finderOf(input, experts);
+  if (finder) return SEAT_ROLES[finder] ?? finder.split(':')[0];
+  return input?.subagent_type === 'general-purpose' && named(String(input.prompt ?? ''), 'bea-business-analyst') ? 'requirements' : null;
+}
+
+// The seats a worker log's review rounds ran in shadow: each role `desk-env seats` printed on its `shadow:`
+// line, by the first Agent call after it that dispatched that role. A later call for the role is no seat of
+// the round's (a shadow seat that dies is not run again), and a Codex seat is no subagent: its dollars are
+// on no Claude session.
+//   -> [{ id (its tool call), role, session, agent (its subagent's id, null where the log names none) }]
+const SEATS_CALL = /(?:^|[\s/;&|])desk-env(?:\.mjs)?\s+seats(?:\s|$)/;
+const SHADOW_LINE = /^shadow: (.+)$/m;
+export function shadowSeats(logText, { experts = [] } = {}) {
+  const asked = new Set();
+  const sent = new Map();
+  let due = new Set();
+  for (const d of jsonEvents(logText)) {
+    if (d.parent_tool_use_id) continue;
+    if (d.type === 'assistant') {
+      for (const c of d.message?.content ?? []) {
+        if (c?.type !== 'tool_use') continue;
+        if (c.name === 'Bash' && SEATS_CALL.test(String(c.input?.command ?? ''))) asked.add(c.id);
+        else if (['Agent', 'Task'].includes(c.name)) {
+          const role = seatRole(c.input, experts);
+          if (due.delete(role)) sent.set(c.id, { id: c.id, role, session: text(d.session_id), agent: null });
+        }
+      }
+      continue;
+    }
+    for (const r of resultsIn(d)) {
+      if (asked.has(r.id)) due = new Set((SHADOW_LINE.exec(r.text)?.[1] ?? 'none').trim().split(/\s+/).filter((x) => x !== 'none'));
+      else if (sent.has(r.id)) sent.get(r.id).agent = text(d.tool_use_result?.agentId);
+    }
+  }
+  return [...sent.values()];
 }
 
 // What one worker log (one run) shows: its session, when it started, its first start's stage, model and
@@ -280,22 +339,53 @@ export const usageLogPath = (dir = costDir()) => join(dir, 'usage.jsonl');
 const lockOf = (path) => `${path}.lock`;
 export const LOCK_WAIT_MS = 10_000;
 
-// Every line the ledger file holds, as written, oldest first; [] where there is none.
-export function readUsageLog(path = usageLogPath()) {
+const fileRows = (path) => {
   let text = '';
   try { text = readFileSync(path, 'utf8'); } catch { return []; }
-  return jsonEvents(text).filter((l) => l.v === 1 && typeof l.run === 'string' && typeof l.ticket === 'string');
+  return jsonEvents(text).filter((l) => l.v === 1);
+};
+// Every session line the ledger file holds, as written, oldest first; [] where there is none.
+export const readUsageLog = (path = usageLogPath()) => fileRows(path).filter((l) => typeof l.run === 'string' && typeof l.ticket === 'string');
+// Every call's and shadow seat's line (the header), each `call` once at its latest reading.
+export const readCallLog = (path = usageLogPath()) => [...new Map(fileRows(path).filter((l) => typeof l.call === 'string').map((l) => [l.call, l])).values()];
+
+// What one shadow seat used, from its own transcript under its login's `projects` folder
+// (<project>/<session>/subagents/agent-<id>.jsonl), since the worker log holds only an early count of a
+// subagent's output: { model, tokens, usd }, or null where the transcript is gone or the log names none.
+async function shadowUse(projects, { session, agent }) {
+  if (!session || !/^[\w-]+$/.test(agent ?? '')) return null;
+  const { requestOf, sumRequests } = await import('./cache-report.mjs');
+  let dirs = [];
+  try { dirs = readdirSync(projects); } catch { return null; }
+  for (const d of dirs) {
+    let events = [];
+    try { events = jsonEvents(readFileSync(join(projects, d, session, 'subagents', `agent-${agent}.jsonl`), 'utf8')); } catch { continue; }
+    const { usd, ...tokens } = sumRequests(events);
+    return tokenTotal(tokens) ? { model: events.map(requestOf).find(Boolean)?.model ?? null, tokens, usd } : null;
+  }
+  return null;
 }
+// The folder a worker log's session kept its transcripts in, from its login (defaultLogin).
+async function defaultProjects() {
+  const { logLoginDir, loginOf } = await import('./claude-logins.mjs');
+  return (stateDir, file) => join(loginOf(logLoginDir(stateDir, basename(file))).dir, 'projects');
+}
+const NO_SEAT_WHY = 'its transcript was not found, or names a model with no price';
+
+// One call's or seat's line, its `id` a hash of what it read so a reading is written once.
+const callLine = (l) => ({ id: `${l.call}:${createHash('sha256').update(JSON.stringify([l.tokens, l.usd])).digest('hex').slice(0, 12)}`, v: 1, ...l });
 
 // Writes a line for every ended run of queue `queue`'s batch that has none, or whose log has grown
 // since its line (a session resumed in the same log), from batch state folder `stateDir`, appended to
-// the ledger file `path` under its lock. -> the report lines: what could not be written, never a
-// figure. Never throws.
-export async function recordSessions(stateDir, { queue, path = usageLogPath(), now = new Date(), loginFor = null, readers = null, experts = reviewExperts(), waitMs = LOCK_WAIT_MS } = {}) {
+// the ledger file `path` under its lock, and one for each seat such a run had in shadow. -> the report
+// lines: what could not be written, never a figure. Never throws.
+export async function recordSessions(stateDir, { queue, path = usageLogPath(), now = new Date(), loginFor = null, readers = null, projectsFor = null, experts = reviewExperts(), waitMs = LOCK_WAIT_MS } = {}) {
   try {
     const { repoDir, batch } = ledgerTarget(queue);
     const repo = basename(repoDir);
     const held = new Map(readLines(readUsageLog(path)).filter((l) => l.repo === repo).map((l) => [`${l.ticket}\0${l.run}`, l]));
+    const heldCalls = new Map(readCallLog(path).map((l) => [l.call, l]));
+    let projects = projectsFor;
     const q = readQueue(queue);
     const records = spawnRecords(stateDir);
     const login = loginFor ?? await defaultLogin();
@@ -313,6 +403,16 @@ export async function recordSessions(stateDir, { queue, path = usageLogPath(), n
         if (!logText.split('\n').some((l) => l.trim() && !l.startsWith('{"type":"desk_preflight"'))) continue;
         const f = runFacts(logText, { experts });
         const run = runId(f, file);
+        for (const s of shadowSeats(logText, { experts })) {
+          const call = `shadow:${run}:${s.id}`;
+          const was = heldCalls.get(call);
+          if (was?.usd != null) continue;
+          projects ??= await defaultProjects();
+          const use = await shadowUse(projects(stateDir, file), s);
+          if (was && use?.usd == null) continue;
+          out.push(callLine({ at: f.started, repo, batch: batch === STANDING ? null : batch, ticket: t.key, caller: CALLER, stage: 'shadow', seat: s.role, of_run: run, call, session: s.session,
+            model: use?.model ?? null, tokens: use?.tokens ?? null, usd: use?.usd ?? null, why: use?.usd == null ? NO_SEAT_WHY : null }));
+        }
         const had = held.get(`${t.key}\0${run}`);
         if (had && readOf(had) === readOf(f)) continue;
         // Only a later preflight was added: the session itself ended when its line says, on what it says.
@@ -345,10 +445,42 @@ function appendOnce(path, lines, waitMs) {
   if (!lines.length) return;
   mkdirSync(join(path, '..'), { recursive: true });
   withDirLock(lockOf(path), () => {
-    const ids = new Set(readUsageLog(path).map((l) => l.id));
+    const ids = new Set(fileRows(path).map((l) => l.id));
     const fresh = lines.filter((l) => !ids.has(l.id));
     if (fresh.length) appendFileSync(path, fresh.map((l) => `${JSON.stringify(l)}\n`).join(''));
   }, { waitMs });
+}
+
+// Writes the line of each headless call the output file `out` holds, made by `caller` (the header) from
+// queue `queue`'s batch at `at`, about the one ticket `ticket` or none. With `id`, the file is one call's
+// `--output-format json` result, and a file with none is that call's line all the same, its cost unknown.
+// Without one it is a stream-json log, a call for each session it starts; one that died before its session
+// began sent nothing and has no line. -> the report lines, never a figure. Never throws.
+export function recordCalls({ queue, caller, ticket = null, id = null, out, at, path = usageLogPath(), waitMs = LOCK_WAIT_MS }) {
+  try {
+    const { repoDir, batch } = ledgerTarget(queue);
+    const repo = basename(repoDir);
+    let log = '';
+    try { log = readFileSync(out, 'utf8'); } catch { /* the call left no output */ }
+    const calls = new Map();
+    if (id) {
+      const result = lastResult(log);
+      calls.set(`${caller}:${repo}:${batch}:${id}`, { session: text(result?.session_id), result });
+    } else {
+      for (const d of jsonEvents(log)) {
+        const session = text(d.session_id);
+        if (session) calls.set(`${caller}:${session}`, { session, result: d.type === 'result' ? d : calls.get(`${caller}:${session}`)?.result ?? null });
+      }
+    }
+    appendOnce(path, [...calls].map(([call, { session, result }]) => {
+      const use = result && logTokenUse(JSON.stringify(result));
+      return callLine({ at, repo, batch: batch === STANDING ? null : batch, ticket, caller, call, session, model: use ? tokenRecord([use]).model : null,
+        tokens: use ? Object.fromEntries(TOKEN_KINDS.map((k) => [k, use[k]])) : null, usd: Number.isFinite(result?.total_cost_usd) ? result.total_cost_usd : null, why: use ? null : NO_RESULT_WHY });
+    }), waitMs);
+    return [];
+  } catch (e) {
+    return [`usage ledger: a ${caller} call's line could not be written (${String(e?.message ?? e).split('\n')[0]})`];
+  }
 }
 
 // Collects this batch's cloud sessions' usage refs (cloud-worker.mjs collectCloudUsage) from the checkout
@@ -449,20 +581,32 @@ export function matchesLogs(entries, stateDirs, key) {
 // starts expected among them ({ session, at }), and `runs` how many runs its worker logs hold. A run with
 // no dollars recorded, or one expected with no line, leaves the cost null, never the sum of the rest.
 // `by_stage` is each stage the runs started at (a fresh session's stage, `resume`, or `task` for a fix try)
-// in the order first reached, its dollars null where a run of it has none.
+// in the order first reached, its dollars null where a run of it has none. `calls` are the ticket's call and
+// shadow seat lines (readCallLog), each once: a call adds its dollars under its caller, or leaves the cost
+// null where they are not known; a seat's dollars are in its run's already, so they move from the run's
+// stage to `shadow` and the cost stays, and a seat with none known stays in its run's stage.
 //   -> { cost, by_stage: [{ stage, runs, usd }] }
-export function ticketRunCost(entries, { starts = [], runs = 0 } = {}) {
+export function ticketRunCost(entries, { starts = [], runs = 0, calls = [] } = {}) {
   const held = [...latestRuns(entries).values()].sort((a, b) => String(a.started_at ?? '').localeCompare(String(b.started_at ?? '')));
   const absent = runs > held.length || starts.some((s) => !held.some((l) => holdsStart(l, s)));
   const stages = new Map();
   let cost = absent ? null : 0;
+  const plus = (n, usd) => (n == null || usd == null ? null : n + usd);
+  const put = (stage, usd) => {
+    const s = stages.get(stage) ?? { stage, runs: 0, usd: 0 };
+    stages.set(stage, { stage, runs: s.runs + 1, usd: plus(s.usd, usd) });
+  };
   for (const l of held) {
     const usd = runUsd(l);
-    const add = (n) => (n == null || usd == null ? null : n + usd);
-    const stage = l.start_stage ?? 'not recorded';
-    const s = stages.get(stage) ?? { stage, runs: 0, usd: 0 };
-    stages.set(stage, { stage, runs: s.runs + 1, usd: add(s.usd) });
-    cost = add(cost);
+    const seats = calls.filter((c) => c.of_run === l.run);
+    put(l.start_stage ?? 'not recorded', plus(usd, -seats.reduce((n, c) => n + (c.usd ?? 0), 0)));
+    for (const c of seats) put(c.stage, c.usd);
+    cost = plus(cost, usd);
+  }
+  for (const c of calls) {
+    if (c.of_run != null) continue;
+    put(c.caller, c.usd);
+    cost = plus(cost, c.usd);
   }
   return { cost, by_stage: [...stages.values()] };
 }
@@ -525,7 +669,7 @@ export function logsByRun(stateDir, queue) {
 // ---- CLI -------------------------------------------------------------------------------------------
 const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
 if (isMain()) {
-  const USAGE = 'usage: usage-ledger.mjs record | rollup [--pr <n>] | reconcile [--month <YYYY-MM>] [--no-month] | reconcile --week [<YYYY-MM-DD>]';
+  const USAGE = 'usage: usage-ledger.mjs record | rollup [--pr <n>] | reconcile [--month <YYYY-MM>] [--no-month] | reconcile --week [<YYYY-MM-DD>] | triage <TICKET> <log> <started>';
   const [cmd, ...args] = process.argv.slice(2);
   const opt = (k) => { const i = args.indexOf(k); return i < 0 ? null : args[i + 1] ?? ''; };
   try {
@@ -535,6 +679,12 @@ if (isMain()) {
     const repo = basename(repoDir);
     if (cmd === 'record') {
       const lines = await recordSessions(E.stateDir(), { queue });
+      for (const l of lines) console.error(l);
+      process.exit(lines.length ? 1 : 0);
+    } else if (cmd === 'triage') {
+      const [ticket, out, at] = args;
+      if (!ticket || !out || !Number.isFinite(Date.parse(at ?? ''))) { console.error(USAGE); process.exit(2); }
+      const lines = recordCalls({ queue, caller: 'triage', ticket, out, at });
       for (const l of lines) console.error(l);
       process.exit(lines.length ? 1 : 0);
     } else if (cmd === 'rollup') {

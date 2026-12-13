@@ -17,6 +17,7 @@ Object.assign(process.env, { HOME: join(T, 'home'), DESK_HOME: join(T, 'desk'), 
 mkdirSync(join(T, 'home'), { recursive: true });
 
 const U = await import('../desk/bin/usage-ledger.mjs');
+const { ticketOfItems } = await import('../desk/bin/decider.mjs');
 const { ledgerPaths } = await import('../desk/bin/ticket-ledger.mjs');
 const { readUse } = await import('../desk/bin/subscription-use.mjs');
 const { spawnLine: phase0SpawnLine } = await import('../desk/bin/phase0-report.mjs');
@@ -335,17 +336,78 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   t('AC8: a month over 1% apart fails, naming the month and both totals', j([r3.ok, /^month 2026-11: ledger \d+ tokens, subscription use reading \d+ worker tokens/.test(r3.problems[0] ?? '')]), j([false, true]));
 }
 
+// ---- DS-1623: the calls desk makes outside worker sessions ---------------------------------------------
+{
+  const b = batch({ 'DS-11': { key: 'DS-11', lane: 'A', state: 'parked' } });
+  const out = join(b.state, 'decider', 'd1.json');
+  write(out, `${j({ ...resultEv('c-1'), total_cost_usd: 0.25 })}\n`);
+  const call = (o) => U.recordCalls({ queue: b.queue, path: b.usage, caller: 'decider', out, at: at('16', '08:00'), ...o });
+  const item = (ticket, kind = 'parked') => ({ ticket, kind });
+  t('AC1 AC5: a decider\'s ticket is the one every item is about, none for several or the batch\'s own', j([[item('DS-11'), item('DS-11', 'waiting')], [item('DS-11'), item('DS-12')], [item('base sync', 'batch')], [item('DS-11'), item('DS-11', 'batch')], []].map(ticketOfItems)), j(['DS-11', null, null, null, null]));
+  call({ ticket: 'DS-11', id: 'd1' });
+  call({ ticket: 'DS-11', id: 'd1' });
+  call({ ticket: null, id: 'd2' });
+  call({ ticket: 'DS-11', id: 'd3', out: join(b.state, 'decider', 'none.json') });
+  const got = U.readCallLog(b.usage);
+  t('AC1: a call about one ticket carries its key, its caller and its dollars, once however often it is written', j(got.filter((c) => c.session && c.ticket).map((c) => [c.repo, c.ticket, c.caller, c.session, c.usd, c.model, c.tokens.output])), j([['q', 'DS-11', 'decider', 'c-1', 0.25, OPUS, 200]]));
+  t('AC5: a call about no single ticket carries its caller and no key', j(got.filter((c) => !c.ticket).map((c) => [c.ticket, c.caller, c.usd])), j([[null, 'decider', 0.25]]));
+  t('a call that left no result has a line with no dollars and why, never 0', j(got.filter((c) => !c.session).map((c) => [c.usd, c.tokens, c.why])), j([[null, null, NO_RESULT_WHY]]));
+  t('no reader of sessions sees a call', U.readUsageLog(b.usage).length, 0);
+
+  // A triage log: the first pass, its challenge, and a pass ended before it gave a result.
+  const tlog = join(b.state, 'triage', 'DS-11.log');
+  write(tlog, `warning: not an event\n${jsonl([initEv('t-1'), { ...resultEv('t-1'), total_cost_usd: 0.5 }, initEv('t-2'), { ...resultEv('t-2'), total_cost_usd: 0.125 }, initEv('t-3')])}`);
+  const cli = spawnSync(process.execPath, [fileURLToPath(new URL('../desk/bin/usage-ledger.mjs', import.meta.url)), 'triage', 'DS-11', tlog, at('16', '09:00')],
+    { encoding: 'utf8', env: { ...process.env, DESK_QUEUE: b.queue, DESK_AUTOPILOT_STATE: b.state, DESK_COST_DIR: dirname(b.usage) } });
+  t('AC2: each triage call\'s line carries the ticket key and the caller triage', j([cli.status, U.readCallLog(b.usage).filter((c) => c.caller === 'triage').map((c) => [c.ticket, c.session, c.usd, c.at])]),
+    j([0, [['DS-11', 't-1', 0.5, at('16', '09:00')], ['DS-11', 't-2', 0.125, at('16', '09:00')], ['DS-11', 't-3', null, at('16', '09:00')]]]));
+}
+
+// ---- DS-1623 AC3: the seats a review round ran in shadow ----------------------------------------------------
+{
+  const b = batch({ 'DS-12': { key: 'DS-12', lane: 'A', state: 'done' } });
+  const agent = (id, input) => ({ ...call(`m-${id}`, { type: 'tool_use', id, name: 'Agent', input }), session_id: 'r-1' });
+  const launched = (id, agentId) => ({ type: 'user', session_id: 'r-1', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'launched' }] }, tool_use_result: { isAsync: true, agentId } });
+  const seats = (id, shadow) => [call(`m-${id}`, { type: 'tool_use', id, name: 'Bash', input: { command: 'desk-env seats --round 2 --panel correctness,tests,simplicity,requirements,codex --key abc' } }),
+    { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: `arm: narrow\nrun: correctness codex\nshadow: ${shadow}\nskip: none` }] } }];
+  log(b, 'DS-12.log', [spawnEv('r-1', at('17', '08:00'), '4b'), initEv('r-1'),
+    ...seats('q1', 'tests simplicity requirements'),
+    agent('a1', { subagent_type: 'lena-code-reviewer', prompt: 'review' }), launched('a1', 'ag1'),
+    agent('a2', { subagent_type: 'mira-playwright-expert', prompt: 'review' }), launched('a2', 'ag2'),
+    agent('a3', { subagent_type: 'general-purpose', prompt: 'Read desk-kiss Phases 2-5.' }), launched('a3', 'ag3'),
+    agent('a4', { subagent_type: 'bea-business-analyst', prompt: 'requirements' }), launched('a4', 'ag4'),
+    agent('a5', { subagent_type: 'mira-playwright-expert', prompt: 'Refute this' }), launched('a5', 'ag5'),
+    ...seats('q2', 'none'),
+    agent('a6', { subagent_type: 'mira-playwright-expert', prompt: 'review' }), launched('a6', 'ag6'),
+    resultEv('r-1')], at('17', '09:00'));
+  // Each seat's own transcript, a request logged twice as its output grows; ag3's is gone.
+  const projects = join(T, 'shadow-login', 'projects');
+  const line = (output) => ({ type: 'assistant', requestId: 'rq', isSidechain: true, timestamp: at('17', '08:10'), message: { id: 'x', model: OPUS, content: [], usage: { input_tokens: 0, output_tokens: output, cache_read_input_tokens: 1_000_000, cache_creation_input_tokens: 0 } } });
+  for (const a of ['ag1', 'ag2', 'ag4', 'ag5', 'ag6']) write(join(projects, '-wt-DS-12', 'r-1', 'subagents', `agent-${a}.jsonl`), jsonl([line(1), line(40_000)]));
+  const rec = () => recordAll(b, { projectsFor: () => projects });
+  await rec();
+  await rec();
+  const run = `r-1@${at('17', '08:00')}`;
+  const got = U.readCallLog(b.usage);
+  t('AC3: each seat run in shadow has one line with the ticket key and the stage shadow, no other seat', j(got.map((c) => [c.ticket, c.stage, c.seat, c.of_run])), j(['tests', 'simplicity', 'requirements'].map((s) => ['DS-12', 'shadow', s, run])));
+  t('AC3: priced from its own transcript, unknown where that is gone', j(got.map((c) => [c.usd, c.tokens?.output ?? null])), j([[1, 40000], [null, null], [1, 40000]]));
+  t('AC3: run again, nothing is written twice', readFileSync(b.usage, 'utf8').trim().split('\n').length, 4);
+  write(join(projects, '-wt-DS-12', 'r-1', 'subagents', 'agent-ag3.jsonl'), jsonl([line(40_000)]));
+  await rec();
+  t('a seat whose transcript was not there yet is priced once it is', j(U.readCallLog(b.usage).map((c) => c.usd)), j([1, 1, 1]));
+}
+
 // ---- AC11: no ledger figure reaches a PR body, a commit message or a Jira comment ---------------------
 {
   // The PR body, commit messages and Jira comments are composed by the skills a worker runs and the
   // scripts they call, none of which can be run here against a ledger: so every tracked file but the
   // tests, of any kind (skills, agents, hooks, bin/desk-jira, templates), is read for what could carry a
-  // ledger figure. Only the pass, which writes the lines, the levers evaluation, whose rows stay in the
-  // repo's state folder and whose printed lines give shares of tickets and no cost, the Levers view, whose
-  // Trends page renders on this computer alone (test_levers_page.mjs checks only the local Levers writers
-  // render it), and the fix-try inventory, which prints to the terminal of whoever runs it and which nothing
-  // else here imports or runs, import or run the usage ledger, and only the ticket ledger names its event; the
-  // writer's report lines carry no figure.
+  // ledger figure. Only the pass, the follow steps, the supervisor and triage, which write the lines, the levers
+  // evaluation, whose rows stay in the repo's state folder and whose printed lines, in the pass report, give shares
+  // of tickets and the spend in no arm, never a ticket's cost, the Levers view, whose Trends page renders on this
+  // computer alone (test_levers_page.mjs checks only the local Levers writers render it), and the fix-try
+  // inventory, which prints to the terminal of whoever runs it and which nothing else here imports or runs, import
+  // or run the usage ledger, and only the ticket ledger names its event; the writer's report lines carry no figure.
   const root = fileURLToPath(new URL('..', import.meta.url));
   const tracked = spawnSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' });
   const all = tracked.stdout.split('\0').filter((f) => f && !f.startsWith('tests/') && f !== 'desk/bin/usage-ledger.mjs')
@@ -353,7 +415,8 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   t('AC11: the scan reads the tracked files, the Jira client and the skills among them', j([tracked.status, all.some(([f]) => f === 'bin/desk-jira'), all.some(([f]) => f.startsWith('skills/'))]), j([0, true, true]));
   const users = (name) => all.filter(([f, s]) => f !== `desk/bin/${name}.mjs` && new RegExp(`(?:from\\s+|import\\(\\s*)['"][^'"]*${name}\\.mjs|\\bnode\\s+['"]?\\S*${name}\\.mjs`).test(s)).map(([f]) => f);
   const importers = users('usage-ledger');
-  t('AC11: only the pass, which writes the lines, the levers evaluation, the local Levers view and the fix-try inventory import or run the usage ledger', j(importers.sort()), j(['desk/bin/fix-try-inventory.mjs', 'desk/bin/levers-evaluate.mjs', 'desk/bin/levers-view.mjs', 'desk/bin/pass.mjs']));
+  t('AC11: only what writes its lines, the levers evaluation, the local Levers view and the fix-try inventory import or run the usage ledger', j(importers.sort()),
+    j(['desk/bin/fix-try-inventory.mjs', 'desk/bin/follow-steps.mjs', 'desk/bin/levers-evaluate.mjs', 'desk/bin/levers-view.mjs', 'desk/bin/pass.mjs', 'desk/bin/supervisor.mjs', 'desk/bin/triage.sh']));
   t('AC11: nothing else imports or runs the fix-try inventory, whose output holds ledger figures', j(users('fix-try-inventory')), '[]');
   const readers2 = all.filter(([, s]) => s.includes('usage.jsonl')).map(([f]) => f);
   t('AC11: nothing but the usage ledger names its file', j(readers2), '[]');

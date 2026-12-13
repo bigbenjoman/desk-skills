@@ -19,7 +19,7 @@ Object.assign(process.env, { HOME: join(T, 'home'), DESK_HOME: join(T, 'deskhome
 mkdirSync(join(T, 'home'), { recursive: true });
 
 const { evaluateDue, excludedWhy, repairSpend, repoRows } = await import('../desk/bin/levers-evaluate.mjs');
-const { readUsageLog, runFacts, ticketRunCost } = await import('../desk/bin/usage-ledger.mjs');
+const { readCallLog, readUsageLog, runFacts, ticketRunCost } = await import('../desk/bin/usage-ledger.mjs');
 
 const FIX = new URL('./fixtures/lever-cost/', import.meta.url).pathname;
 const NOW = Date.parse('2026-12-02T08:00:00.000Z');
@@ -148,13 +148,32 @@ t('AC5 so do dollars a resume in the same log added since the line', loggedCost(
 t('AC5 a run\'s latest line stands, so one written again as unknown is unknown', ticketRunCost([ledgerRun, { ...ledgerRun, usd: null }]).cost, null);
 t('AC5 a Codex run\'s zero, written before its missing cost was read as unknown, is unknown', [ticketRunCost([{ ...ledgerRun, runner: 'codex', usd: 0 }]).cost, ticketRunCost([{ ...ledgerRun, runner: 'claude', usd: 0 }]).cost], [null, 0]);
 
+// DS-1623: the calls about a ticket and its shadow seats, from fixtures/lever-cost/calls.jsonl.
+const calls = readCallLog(join(FIX, 'calls.jsonl'));
+const called = rowsWith({ calls });
+const before = new Map(rows.map((r) => [`${r.key}|${r.batch}`, r.cost]));
+const added = called.filter((r) => r.cost !== before.get(`${r.key}|${r.batch}`)).map((r) => [r.key, r.batch, r.cost - before.get(`${r.key}|${r.batch}`)]);
+t('DS-1623 AC4 each tagged call is in its own ticket\'s cost once, the triage before a later admission in that one\'s, and in no other', added,
+  [['LC-1', null, 0.875], ['LC-3', null, 0.5], ['LC-1', 'again', 1]]);
+t('DS-1623 AC4 the calls show by caller, and a shadow seat\'s dollars move out of its session\'s stage', called.find((r) => r.key === 'LC-1' && r.batch === null).cost_by_stage,
+  [{ stage: '0', runs: 1, usd: 4.25 }, { stage: 'resume', runs: 1, usd: 1 }, { stage: '4b', runs: 1, usd: 1.25 }, { stage: 'shadow', runs: 1, usd: 0.75 }, { stage: 'task', runs: 1, usd: 0.5 },
+    { stage: 'triage', runs: 1, usd: 0.5 }, { stage: 'decider', runs: 1, usd: 0.25 }, { stage: 'follow-steps', runs: 1, usd: 0.125 }]);
+const arm = (a) => called.filter((r) => r.pin?.arms?.wrappers === a).map((r) => r.cost).filter((c) => c != null);
+t('DS-1623 AC4 each arm holds its own tickets\' calls alone', [arm('on'), arm('off')], [[8.625, 3], [8.5]]);
+const unknownCall = { ...calls[0], ticket: 'LC-2', usd: null };
+t('DS-1623 a call about a ticket whose cost is not known makes the ticket\'s unknown', costOf(row('LC-2', rowsWith({ calls: [unknownCall] }))), [null, false, 'cost_incomplete']);
+const unread = calls.find((c) => c.stage === 'shadow');
+t('DS-1623 a shadow seat whose cost is not known stays in its session\'s, which is whole', costOf(row('LC-1', rowsWith({ calls: [{ ...unread, usd: null }] }))), [7.75, true, null]);
+
 // AC6: the evaluation's printed lines.
 mkdirSync(join(configRoot, 'repos', SLUG), { recursive: true });
 writeFileSync(join(configRoot, 'repos', SLUG, 'config.md'), '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/cost` |\n| Default branch | `main` |\n\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Phase 0 levers | `none` | `auto` |\n');
-const ran = evaluateDue({ now: NOW, configRoot, tz: 'UTC', rowsFor: () => ({ rows, batches }) });
+const ran = evaluateDue({ now: NOW, configRoot, tz: 'UTC', rowsFor: () => ({ rows, batches }), calls });
 const printed = ran.detail.filter((l) => l.includes('; tickets with '));
 t('AC6 a lever\'s printed line shows each arm\'s share of tickets with a complete cost', printed.filter((l) => l.startsWith('  wrappers ')).map((l) => l.split('; tickets with ')[1]), ['a complete cost: off 25% (1 of 4), on 67% (2 of 3)']);
 t('AC6 a lever with no tickets prints no line of its own', printed.length, 1);
+t('DS-1623 AC6 the run prints the last 24 hours\' dollars of calls about no one ticket, this repo\'s alone, one with no cost counted', ran.detail.filter((l) => l.includes('unattributed')),
+  ['  unattributed control-plane spend, in no arm, over the last 24 hours: $0.60 over 3 call(s) (cost $0.60), 1 with no cost recorded']);
 t('a red base\'s repair with an unknown cost still has its worker logs\' part in what the repairs cost',
   repairSpend([{ base_red_repair: true, cost: null, cost_complete: false, log_cost: 1.25 }, { base_red_repair: true, cost: 2, cost_complete: true, log_cost: 1 }]), { tickets: 2, usd: 3.25, unknown: 1 });
 

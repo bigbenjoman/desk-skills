@@ -1,0 +1,13 @@
+{"v":1,"repo":"acme__cost","batch":null,"ticket":"LC-1","caller":"triage","call":"triage:t-1","at":"2026-11-20T07:00:00.000Z","usd":0.5}
+{"v":1,"repo":"acme__cost","batch":null,"ticket":"LC-1","caller":"decider","call":"decider:acme__cost:standing:d-1","at":"2026-11-20T16:00:00.000Z","usd":9}
+{"v":1,"repo":"acme__cost","batch":null,"ticket":"LC-1","caller":"decider","call":"decider:acme__cost:standing:d-1","at":"2026-11-20T16:00:00.000Z","usd":0.25}
+{"v":1,"repo":"acme__cost","batch":null,"ticket":"LC-1","caller":"worker","stage":"shadow","seat":"tests","of_run":"s-1b@2026-11-20T14:00:00.000Z","call":"shadow:s-1b@2026-11-20T14:00:00.000Z:tu1","at":"2026-11-20T14:00:00.000Z","usd":0.75}
+{"v":1,"repo":"acme__cost","batch":null,"ticket":"LC-1","caller":"follow-steps","call":"follow-steps:acme__cost:standing:f-1","at":"2026-11-22T10:00:00.000Z","usd":0.125}
+{"v":1,"repo":"acme__cost","batch":null,"ticket":"LC-1","caller":"triage","call":"triage:t-2","at":"2026-11-23T07:00:00.000Z","usd":1}
+{"v":1,"repo":"acme__else","batch":null,"ticket":"LC-1","caller":"decider","call":"decider:acme__else:standing:d-1","at":"2026-11-20T16:00:00.000Z","usd":50}
+{"v":1,"repo":"acme__cost","batch":null,"ticket":"LC-3","caller":"triage","call":"triage:t-3","at":"2026-11-20T07:30:00.000Z","usd":0.5}
+{"v":1,"repo":"acme__cost","batch":null,"ticket":null,"caller":"decider","call":"decider:acme__cost:standing:d-old","at":"2026-12-01T07:00:00.000Z","usd":30}
+{"v":1,"repo":"acme__cost","batch":null,"ticket":null,"caller":"decider","call":"decider:acme__cost:standing:d-2","at":"2026-12-01T20:00:00.000Z","usd":0.4}
+{"v":1,"repo":"acme__cost","batch":"b","ticket":null,"caller":"decider","call":"decider:acme__cost:b:d-2","at":"2026-12-02T06:00:00.000Z","usd":0.2}
+{"v":1,"repo":"acme__cost","batch":null,"ticket":null,"caller":"decider","call":"decider:acme__cost:standing:d-3","at":"2026-12-02T07:00:00.000Z","usd":null}
+{"v":1,"repo":"acme__else","batch":null,"ticket":null,"caller":"decider","call":"decider:acme__else:standing:d-2","at":"2026-12-02T06:00:00.000Z","usd":70}

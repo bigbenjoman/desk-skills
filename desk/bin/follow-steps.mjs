@@ -34,6 +34,7 @@ import {
   sameStep,
 } from './harvest.mjs';
 import { FOLLOW_OPENING, FOLLOW_STATE } from './prompt-openings.mjs';
+import { recordCalls } from './usage-ledger.mjs';
 import {
   existsSync,
   readFileSync,
@@ -373,6 +374,14 @@ export function readFollow(out, steps) {
   });
   return { cost, results };
 }
+
+// What an ended run `run` (startFollow's) of ticket `ticket` found, readFollow's, its call's line written
+// to the usage ledger from queue `queue`'s batch on the way, read again or not: `unwritten` is the report
+// lines where it could not be.
+export const harvestFollow = (run, { ticket, queue }) => ({
+  ...readFollow(run.out, run.steps),
+  unwritten: recordCalls({ queue, caller: 'follow-steps', ticket, id: run.id, out: run.out, at: run.started }),
+});
 
 // Every step of a run as failed, saying why: the checker stopped, or left nothing to read.
 export const failedRun = (run, why) => run.steps.map((s) => ({ ...s, result: 'fail', found: `the follow-step checker ${why}`, evidence: run.out }));

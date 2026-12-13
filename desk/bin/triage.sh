@@ -95,7 +95,12 @@ mkdir -p "$STATE/triage" "$STATE/workers"
 CALLS=0
 CALLS_FILE="$STATE/triage/$TICKET.calls"
 rm -f "$CALLS_FILE"
-trap 'printf "%s\n" "$CALLS" > "$CALLS_FILE" 2>/dev/null || true' EXIT
+# Each of those calls gets its line in the usage ledger then too, a failed write said in $LOG.
+calls_made() {
+  printf "%s\n" "$CALLS" > "$CALLS_FILE" 2>/dev/null || true
+  [ "$CALLS" = 0 ] || node "$DESK_RUN_BIN/usage-ledger.mjs" triage "$TICKET" "$LOG" "$TRIAGE_START" >> "$LOG" 2>&1 || true
+}
+trap calls_made EXIT
 # The words both prompts put before the path to write, by which control-plane-records.mjs finds this record.
 WRITES="$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).writes)' "$DESK_RUN_BIN/triage-openings.json")" \
   || { echo "FAIL: $TICKET triage prompt's words could not be read from $DESK_RUN_BIN/triage-openings.json" >&2; exit 1; }
