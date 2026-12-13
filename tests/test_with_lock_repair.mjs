@@ -1,6 +1,6 @@
-// suite: with-lock repair lane (lock-repair-lane on: a repair's test run finding every shared slot held takes the lane; a standing run never does; shadow logs would-lane; unset changes nothing)
+// suite: with-lock repair lane (lock-repair-lane on: a repair's test run finding every shared slot held takes the lane; a standing run never does; shadow logs would-lane for the oldest waiting repair; unset changes nothing)
 // layer: L2
-// budget: 30 DS-1654
+// budget: 40 DS-1654
 // covers: desk/bin/with-lock.sh desk/bin/slot-lease.mjs desk/bin/leases.mjs desk/bin/machine.mjs desk/bin/suite-wait.mjs
 // Real wrapper runs against a scratch lock directory, lease directory and machine profile per case, on
 // the mkdir path, the flock path where flock(1) exists, and the slot lease kind on. A repair's run is one
