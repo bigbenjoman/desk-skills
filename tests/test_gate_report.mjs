@@ -332,6 +332,8 @@ t('criteria: gate 0 to 1\'s rows are all read', C.criteriaRules(['repair lock wa
   const express = { kind: 'slot', event: 'grant', key: 'light', wait_s: 0, slot_mode: 'off', order_mode: 'fifo-repair-bounded', lane: 'express', at: new Date(dec(16)).toISOString() };
   t('requires: an express-lane grant says nothing of the slot kind; a test lock wait line does',
     [C.modesSeen(express).map((x) => x.key), C.modesSeen(waitLine(16, 10)).map((x) => x.key)], [['lock-order'], ['lock-order', 'lease-kinds slot']]);
+  const repairLane = { ...express, key: 'test', lane: 'repair' };
+  t('DS-1654 requires: a repair-lane grant on the test lock says nothing of the slot kind either', C.modesSeen(repairLane).map((x) => x.key), ['lock-order']);
 }
 
 // ---- DS-1655: window_rule --------------------------------------------------------------------------------
