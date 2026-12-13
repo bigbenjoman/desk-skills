@@ -149,7 +149,10 @@ export function settleUnnamed(events, { batches, ghRepo, view }) {
       (url ? (repoOfPr(url) === here ? local : foreign) : bare).add(Number(pr));
     };
     const rowPrs = (t) => {
-      for (const x of mergedPrs(t)) note(x.pr, x.url);
+      // Another repo's PR its done record names in its summary, which the ledger keeps where it never keeps the
+      // status's url.
+      const said = shippedElsewhereOf(t.result?.summary);
+      for (const x of [...mergedPrs(t), ...(said ? [said] : [])]) note(x.pr, x.url);
       // Its result's, a cloud session's and a draft's (recordedPrs), one shipped outside its worker, its merge's
       // and its status's.
       for (const pr of [...recordedPrs(t), t.shipped_pr, t.merge?.pr, t.pr_status?.pr]) if (pr != null) note(pr, recordedPr(t, pr).url);
@@ -289,11 +292,13 @@ export function mainMerges(events, { home, ghRepo, batches, view }) {
     const mine = (b) => recordsMerge(everyTicket(b.q)[key], m);
     return { mine, holding: runningAt(batches.filter((b) => (b.archived ?? b.name ?? STANDING) === batch && mine(b)), ms(m.at), mine) };
   };
-  // The url the ledger's own field writes last gave a ticket's PR by each merge recorded with no base: a ticket
-  // dropped and admitted again has a fresh row that no longer names it. The ledger never records pr_status, so a
-  // url is a kept merged_pr's, or the other repo's that a done record shipped there names in its summary.
+  // The url the ledger's own field writes gave a ticket's PR since its last admission, by each merge recorded with
+  // no base: a ticket dropped and admitted again has a fresh row that no longer names it. The ledger never records
+  // pr_status, so a url is a kept merged_pr's, or the other repo's that a done record shipped there names in its
+  // summary. An admission forgets them, so this repo's PR of that number merged after it is never read as theirs.
   const urlThen = new Map(), named = new Map();
   for (const e of events) {
+    if (e.type === 'admitted') for (const k of named.keys()) if (k.startsWith(`${e.key}\0`)) named.delete(k);
     const f = e.data?.fields;
     if (e.key && f && typeof f === 'object') {
       const said = shippedElsewhereOf(f.result?.summary);

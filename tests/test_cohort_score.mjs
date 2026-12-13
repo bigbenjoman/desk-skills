@@ -307,6 +307,16 @@ t('another repo\'s PR never dates this repo\'s PR of the same number', twinLater
   const readmitted = { name: null, q: { tickets: { 'A-9': { key: 'A-9', state: 'done', pr_status: { pr: 7, url: 'https://github.com/o/acme/pull/7' } } } } };
   const dropped = C.mainMerges([...writes, mergeEv('A-9', 7, '2026-11-20T00:00:00Z', 'main', 'standing')], { home: 'main', ghRepo: 'o/acme', batches: [readmitted], view: () => undefined }).merges;
   t('nor once its ticket is dropped and admitted again, by what the ledger recorded then', dropped.map((m) => [m.id, new Date(m.at).toISOString().slice(0, 10)]), [[7, '2026-11-20']]); // cut-ok: a day
+  // Admitted again on 2026-11-10, after which this repo's PR 7 merged, recorded with no base: the old summary is
+  // not its.
+  const again = { type: 'admitted', key: 'A-9', batch: 'standing', at: '2026-11-10T00:00:00.000Z', data: {} };
+  const local = C.mainMerges([...writes, again, field('A-9', { pr: 7, base: null, at: '2026-11-20T00:00:00Z' }, 'standing')], { home: 'main', ghRepo: 'o/acme', batches: [readmitted], view: () => undefined }).merges;
+  t('and this repo\'s PR of that number merged after the admission, recorded with no base, still counts', local.map((m) => [m.id, new Date(m.at).toISOString().slice(0, 10)]), [[7, '2026-11-20']]); // cut-ok: a day
+  // A merge recorded with no PR after the admission, with the old row gone: the ticket's 7 may be o/other's, so
+  // this repo's PR 7 is never taken for it.
+  const unnamed = C.settleUnnamed([...writes, again, field('A-9', { pr: null, base: null, at: '2026-11-20T00:00:00Z' }, 'standing')],
+    { batches: [{ q: { tickets: { 'A-9': { key: 'A-9', state: 'done' } } } }], ghRepo: 'o/acme', view: (pr) => (pr === 7 ? { mergedAt: '2026-11-15T00:00:00Z', baseRefName: 'main' } : null) });
+  t('nor is this repo\'s PR of that number taken for a merge recorded with no PR, its row gone', [unnamed.settled.has('A-9'), unnamed.unsettled.get('A-9')?.why], [false, 'PR #7 may be another repo\'s']);
 }
 const child = [mergeEv('A-7', 47, at, 'feat/e-2', 'E-2')];
 t('a promotion no queue records is read from GitHub: merged, open, and unread', [{ state: 'MERGED', mergedAt: '2026-11-08T00:00:00Z' }, { state: 'OPEN', mergedAt: null }, null].map((v) => merges(child, () => v)).map((m) => [m.merges, m.unplaced.map((u) => u.key)]),
