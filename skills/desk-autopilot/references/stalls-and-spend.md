@@ -82,6 +82,17 @@ is neither parked nor requeued. Hung again at the same head, it is not restarted
 to the person, naming the restart. Each step is in `stall-restart.jsonl`: read a week of shadow lines
 against their session logs before setting `on`.
 
+**A worker that repeats the same failure is recorded, never stopped.** Once its session has run one
+command that failed with the same error three times, the pass writes a shadow line to
+`no-progress.jsonl` in the batch's state folder and leaves the worker alone. The report below compares
+those sessions with unflagged ones of the same ticket size and start stage from a matched turn: the
+share that reached a green head afterwards and the dollars spent. Read 14 days of it before proposing
+that such a session be stopped, and only where flagged sessions recover clearly less often:
+
+```bash
+node ~/.claude/desk/bin/no-progress-report.mjs [--days 14]
+```
+
 **Waits code can settle are settled by code** (`pass.mjs`, config §3b "Reconcile typed
 waits", unset `off`, and one row per rule). Straight after the clears-when checks, each pass records
 done a waiting ticket that is Done in Jira with its own PR merged, drops a step of the person's marked
@@ -131,6 +142,10 @@ moved the review seats to the 5-minute cache, for DS-650's keep-or-revert check.
 cache-TTL audit (DS-1439) with no change. `tests/test_spawn_worker_agents.mjs` holds the worker's
 unset override. `tests/test_triage_inputs.sh`, `tests/test_decider.sh` and `tests/test_desk_q_usage.mjs`
 hold the review seats' `1`.
+
+**What the control plane costs a day** is `node desk/bin/control-plane-report.mjs` (the last 14 days, or
+`--since <day> --until <day>`): dollars and calls per caller per day, each checked against that
+caller's own records and marked `reconciled`, `not reconciled`, `pruned` or `unknown`.
 
 **Every paid test call takes a reservation first** (`desk-spend.mjs reserve <repo> <ticket> <cents>`,
 then `settle <id> <cents>` with its actual cost). One lock on this computer's ledger

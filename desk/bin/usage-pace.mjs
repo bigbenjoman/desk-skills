@@ -15,7 +15,7 @@ import * as E from './desk-env.mjs';
 import { usageDir } from './usage-files.mjs';
 import { resetText } from './usage-limit.mjs';
 import { readLogFile } from './harvest.mjs';
-import { namedBatches } from './batches.mjs';
+import { archivedStates, namedBatches } from './batches.mjs';
 import { logLoginDir } from './claude-logins.mjs';
 
 export const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
@@ -77,11 +77,12 @@ export function windowEvents(text) {
 }
 
 // Every batch's autopilot state directory: this batch's own (an override can move it) and each repo's
-// under ~/.desk-autopilot with its named batches beside it, since one allowance runs them all.
-export function stateDirs({ self = E.stateDir(), root = join(E.HOME, '.desk-autopilot') } = {}) {
+// under ~/.desk-autopilot with its named batches beside it, since one allowance runs them all. With
+// `archived`, the folders of batches since archived too.
+export function stateDirs({ self = E.stateDir(), root = join(E.HOME, '.desk-autopilot'), archived = false } = {}) {
   const dirs = [self];
   for (const d of existsSync(root) ? readdirSync(root) : []) {
-    dirs.push(join(root, d), ...namedBatches(join(root, d)).map((b) => join(root, d, E.BATCHES_DIR, b)));
+    dirs.push(join(root, d), ...namedBatches(join(root, d)).map((b) => join(root, d, E.BATCHES_DIR, b)), ...(archived ? archivedStates(join(root, d)) : []));
   }
   return [...new Set(dirs.map((d) => resolve(d)))];
 }
