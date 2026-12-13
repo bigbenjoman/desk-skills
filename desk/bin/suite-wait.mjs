@@ -92,7 +92,7 @@ function slotLeases(locks = 'test') {
 // The locks' holders, as [{pids, at}]: their slot leases (above), read first, then their holder files:
 // each mkdir slot's `pid` (the wrapper and its command) and each flock slot's `.pid` (the command
 // with-lock.sh exec'd into), with when each was written (ms), the light lock's express lane
-// (`desk-light.lock.express`) among them. With the slot lease kind off, only the files name anyone; in
+// (`desk-light.lock.express`) and the test lock's repair lane (`desk-test.lock.repair`) among them. With the slot lease kind off, only the files name anyone; in
 // shadow both name the same run.
 function holderFiles(dir, locks = 'test') {
   return [...slotLeases(locks), ...slotFiles(dir, LOCK_FILES[locks]).filter((f) => f.at != null)];
@@ -100,12 +100,12 @@ function holderFiles(dir, locks = 'test') {
 // The slot files of lock `lock` (a name, or an alternation of names) in `dir`, as [{ file, pids, at }]:
 // each mkdir slot (`<slot>.d`, its `pid` naming the wrapper and its command) and each flock slot's holder
 // file (`<slot>.pid`, the command with-lock.sh exec'd into), with the pids it names and when it was
-// written (ms); `at` null where it does not read. `express` keeps the light lock's express lane among
-// them. [] when the dir cannot be read.
+// written (ms); `at` null where it does not read. `express` keeps the light lock's express lane and the
+// test lock's repair lane among them. [] when the dir cannot be read.
 function slotFiles(dir, lock, { express = true } = {}) {
   let names = [];
   try { names = readdirSync(dir); } catch { return []; }
-  const slot = new RegExp(`^${lock}\\.lock(\\.\\d+${express ? '|\\.express' : ''})?\\.(d|pid)$`);
+  const slot = new RegExp(`^${lock}\\.lock(\\.\\d+${express ? '|\\.express|\\.repair' : ''})?\\.(d|pid)$`);
   return names.filter((n) => slot.test(n)).map((n) => {
     const file = join(dir, n), pidFile = n.endsWith('.d') ? join(file, 'pid') : file;
     try {
@@ -129,7 +129,7 @@ export function lockHolderStamps(dir, { locks = 'test' } = {}) {
 }
 
 // The lock files of slot pool `pool` that a live run holds, as [{ file, pids, pid }] (slotFiles, the
-// light lock's express lane left out: it sits outside the pool). A file holds while a pid it names runs,
+// light lock's express lane and the test lock's repair lane left out: each sits outside its pool). A file holds while a pid it names runs,
 // is not a zombie and started by when the file was written (`pid` is that one), so a holder that has
 // exited, or whose pid was reused since, holds nothing. A mkdir slot naming no pid, its pid file not yet
 // written or empty, holds for its first minute (`pid` null), as with-lock.sh's own take() reads it; a
