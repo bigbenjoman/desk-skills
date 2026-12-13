@@ -380,28 +380,29 @@ export function stateChanged(item, q) {
   return condKey(t.park?.clears_when) !== item.clears;
 }
 
-// What a settled item came to, read from the queue `q` as the session left it, since its own words for it
-// differ each time.
-function settledAs(item, q) {
+// What an item came to, read from the queue `q` as the session left it, since its own words for it differ
+// each time. One still on the same park is read from that park alone, settled or `handed`: outcome takes a
+// park listed with an ageing marker or a note as no longer parked, and one whose ask gate the session
+// released (queue.mjs gate-yes) as handed on.
+function cameTo(item, q, handed) {
+  const t = q?.tickets?.[item.ticket];
+  if (item.kind === 'parked' && t?.state === 'parked' && (t.park?.since ?? null) === (item.since ?? null)) {
+    if (item.gate?.asked && t.park?.gate?.yes_at) return 'gate released';
+    const clears = condKey(t.park?.clears_when);
+    return clears && clears !== item.clears ? `waits on ${describeCond(t.park.clears_when)}` : 'handed';
+  }
+  if (handed) return 'handed';
   if (!q?.tickets) return 'settled';
   if (!stateChanged(item, q)) return 'left as it was';
-  const t = q.tickets[item.ticket];
   if (!t) return 'left the batch';
-  if (item.kind !== 'parked') return 'state changed';
-  return t.state === 'parked' && (t.park?.since ?? null) === (item.since ?? null) ? `waits on ${describeCond(t.park?.clears_when)}` : 'requeued';
+  return item.kind === 'parked' ? 'requeued' : 'state changed';
 }
-// What an item handed on came to: a park whose ask gate the session released (queue.mjs gate-yes) still
-// reads as parked, so outcome hands it on, but a later pass runs its step.
-function handedAs(item, q) {
-  const park = q?.tickets?.[item.ticket]?.park;
-  return item.gate?.asked && park?.gate?.yes_at && (park.since ?? null) === (item.since ?? null) ? 'gate released' : 'handed';
-}
-// A session's verdict: [[ticket, what settling or handing it on came to]] per item, in the fingerprint's
-// order, so the same verdict on the same items reads the same. Null for one that gave none: the usage
-// limit refused it, it ran out of time, or its answer could not be read.
+// A session's verdict: [[ticket, what it came to]] per item, in the fingerprint's order, so the same
+// verdict on the same items reads the same. Null for one that gave none: the usage limit refused it, it
+// ran out of time, or its answer could not be read.
 function verdictOf(o, q) {
   if (o.kept || o.error) return null;
-  const did = new Map([...o.settled.map((x) => [x.item, settledAs(x.item, q)]), ...o.handed.map((x) => [x.item, handedAs(x.item, q)])]);
+  const did = new Map([...o.settled.map((x) => [x.item, cameTo(x.item, q, false)]), ...o.handed.map((x) => [x.item, cameTo(x.item, q, true)])]);
   return inOrder([...did.keys()]).map((i) => [i.ticket, did.get(i)]);
 }
 

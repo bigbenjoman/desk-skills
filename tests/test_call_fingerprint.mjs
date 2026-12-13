@@ -74,10 +74,18 @@ t('the same verdict in other words reads the same', sessionRow(rec, reworded, q,
 t('AC1 a session with no readable answer or stopped at the limit holds its fingerprint and no verdict',
   [{ cost: 0.1, error: 'timed out' }, { cost: null, limit: true, error: 'stopped at the usage limit' }].map((r) => { const x = sessionRow(rec, outcome(rec, r, q), q, now); return [x.fingerprint, x.verdict]; }),
   [[rec.fingerprint, null], [rec.fingerprint, null]]);
-const asked = { id: 'park-DS-5', ticket: 'DS-5', kind: 'parked', text: 'DS-5?', since: 's1', clears: null, gate: { asked: true } };
-const gated = (gate) => { const r = { ...rec, items: [asked] }, after = { tickets: { 'DS-5': parkedAt('DS-5', { gate }) } };
-  return sessionRow(r, outcome(r, { cost: 0.1, settled: { 'park-DS-5': 'released its gate' }, handed: {} }, after), after, now).verdict; };
-t('a released ask gate is told from one left asking', [gated({ asked: false, yes_at: now.toISOString() }), gated({ asked: true })], [[['DS-5', 'gate released']], [['DS-5', 'handed']]]);
+// DS-5's verdict, its park holding `park` before the session and `after` since, listed fresh or with an ageing marker.
+const cameTo = (park, after, ageing) => {
+  const r = { ...rec, items: deciderItems({ parked: [{ key: 'DS-5', question: 'DS-5?', ...(ageing ? { ageing } : {}) }] }, { tickets: { 'DS-5': parkedAt('DS-5', park) } }) };
+  const left = { tickets: { 'DS-5': parkedAt('DS-5', { ...park, ...after }) } };
+  return sessionRow(r, outcome(r, { cost: 0.1, settled: { [r.items[0].id]: 'done' }, handed: {} }, left), left, now).verdict[0][1];
+};
+const gate = { asked: true };
+for (const ageing of [null, 'parked 30 h']) {
+  t(`a park${ageing ? ' listed as ageing' : ''}: its ask gate released, a clears-when recorded, or left as it was`,
+    [cameTo({ gate }, { gate: { asked: false, yes_at: now.toISOString() } }, ageing), cameTo({}, { clears_when: { kind: 'ticket-done', ticket: 'DS-7' } }, ageing), cameTo({ gate }, {}, ageing)],
+    ['gate released', 'waits on DS-7 done', 'handed']);
+}
 
 // ---- the count, on the checked-in calls ------------------------------------------------------------
 const root = scratch('call-fingerprint-');
