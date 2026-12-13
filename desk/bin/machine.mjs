@@ -141,6 +141,12 @@ export const LOCK_PASS_LIMIT_KEY = 'lock-repair-pass-limit';
 export const LOCK_PASS_LIMIT = 2;
 export const LOCK_STANDING_CAP_KEY = 'lock-standing-wait-cap-min';
 export const LOCK_STANDING_CAP_MIN = 120;
+// The heavy pool's repair lane: with it `on`, one test slot outside test-lock-slots that only a repair's
+// run (lock-priority.mjs) may take, once the pool's slots refuse it; `shadow` takes none and logs a
+// would-lane line where `on` would have tried it. Anything else, and an unset row, reads as off.
+export const LOCK_REPAIR_LANE_KEY = 'lock-repair-lane';
+const LOCK_REPAIR_LANE_MODES = Object.freeze(['off', 'shadow', 'on']);
+export const lockRepairLaneMode = (v) => { const s = String(v ?? '').trim(); return LOCK_REPAIR_LANE_MODES.includes(s) ? s : 'off'; };
 // The durable-request lever: a lock request marked resumable keeps its place in the queue when its owner
 // exits, and a slot that frees for it is held for its resume for lock-handoff-min minutes. Off unless `on`.
 export const LOCK_DURABLE_KEY = 'lock-durable-requests';
@@ -222,6 +228,8 @@ const BENCH_RULES = Object.freeze({
     why: `times repairs may be served before a standing lock run that waited longer before it goes ahead of every repair, with lock-order fifo-repair-bounded; ${LOCK_PASS_LIMIT} when unset` },
   [LOCK_STANDING_CAP_KEY]: { ok: (n) => n > 0, want: 'a number of minutes over 0',
     why: `minutes a standing lock run may wait before it goes ahead of every repair, with lock-order fifo-repair-bounded; ${LOCK_STANDING_CAP_MIN} when unset` },
+  [LOCK_REPAIR_LANE_KEY]: { text: true, problem: (v) => (LOCK_REPAIR_LANE_MODES.includes(v) ? null : `\`${LOCK_REPAIR_LANE_KEY}\` is "${v}": want off, shadow or on`),
+    why: 'on gives a base sync or red-main repair one test lock slot of its own, outside test-lock-slots, once every shared slot is held, and test-cap more job tokens; shadow takes none and logs a would-lane line where on would; off when unset' },
   [LOCK_DURABLE_KEY]: onOffRule(LOCK_DURABLE_KEY,
     'on keeps a resumable lock request in the queue when its owner exits, and holds a freed slot for its resume (with lease-kinds slot=on); off when unset'),
   [LOCK_HANDOFF_KEY]: { ok: (n) => n > 0, want: 'a number of minutes over 0', why: `minutes a slot freed for a resumable lock request waits for its resume before going to the next request; ${LOCK_HANDOFF_MIN} when unset` },
@@ -267,7 +275,7 @@ const BENCH_RULES = Object.freeze({
 // fails on one that is not).
 export const ON_OFF_KEYS = Object.freeze(Object.keys(BENCH_RULES).filter((k) => BENCH_RULES[k].onOff));
 // The lever rows profileProblems checks, each with what reads as off when its row is wrong.
-const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off'], [LOCK_PRIORITY_KEY, 'lock priority stays off'], [LOCK_ORDER_KEY, 'the lock queue stays first in, first out'], [LOCK_DURABLE_KEY, 'lock requests stay dropped when their owner exits'], [LOCK_EXIT_KEY, 'a worker waits for a busy lock'], ['vmmem-reclaim', 'the WSL reclaim stays off'], [PAUSED_LOGIN_MOVE_KEY, 'a paused worker waits on its own login'], [HOME_PINNED_LINES_KEY, 'home shows no line per pinned login'], ['gh-call-log', 'gh calls go unlogged'], ['github-mirror', 'the GitHub mirror stays idle'], ['github-reserve', 'the mirror keeps no reserve'], ['github-budget-hold', 'a low GitHub budget holds no spawn'], ['github-mirror-reads', 'every PR read stays live']]);
+const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off'], [LOCK_PRIORITY_KEY, 'lock priority stays off'], [LOCK_ORDER_KEY, 'the lock queue stays first in, first out'], [LOCK_REPAIR_LANE_KEY, 'repairs get no lane of their own'],[LOCK_DURABLE_KEY, 'lock requests stay dropped when their owner exits'], [LOCK_EXIT_KEY, 'a worker waits for a busy lock'], ['vmmem-reclaim', 'the WSL reclaim stays off'], [PAUSED_LOGIN_MOVE_KEY, 'a paused worker waits on its own login'], [HOME_PINNED_LINES_KEY, 'home shows no line per pinned login'], ['gh-call-log', 'gh calls go unlogged'], ['github-mirror', 'the GitHub mirror stays idle'], ['github-reserve', 'the mirror keeps no reserve'], ['github-budget-hold', 'a low GitHub budget holds no spawn'], ['github-mirror-reads', 'every PR read stays live']]);
 
 // ---- lease kinds ------------------------------------------------------------------------------
 // The lease broker's kinds (leases.mjs takes its list from here, as this file cannot import it) and
