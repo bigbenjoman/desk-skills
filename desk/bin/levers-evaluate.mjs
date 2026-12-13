@@ -1153,7 +1153,7 @@ export function evaluate({
       if (!EVALUATED.includes(s.state) || unenrolled(r, lever, s, registry)) continue;
       const rows = leverRows(r.outcomes.rows, r.slug, lever, s, fingerprints[lever] ?? null, registry, fpMap, r.arms?.[lever]);
       // An arm Ben cleared of its stop is tested afresh on its tickets admitted since.
-      plan.push({ r, lever, s, rows: stopsArms(registry[lever]) && s.state === 'trial' ? sinceClears(rows, armClears(r.log.events, lever, r.byLever)) : rows });
+      plan.push({ r, lever, s, rows: stopsArms(registry[lever]) && s.state === 'trial' ? sinceClears(rows, armClears(r.log.events, lever, r.byLever), r.log.events, lever) : rows });
     }
   }
   // The values a valued lever's trial in a repo drew (`p`, a plan entry): those its row names on trial, and
@@ -1252,6 +1252,8 @@ export function evaluate({
       let perValue = null;
       // The arms this evaluation stops: each one held for harm, with the signal that crossed.
       const stopNow = [];
+      // Every arm stopped once it has: those stopped before and those it stops.
+      const stopped = [];
       if (isValued(reg) && s.state !== 'adopted') {
         // Each value against the baseline; the lead value's figures and decision stand for the lever. With
         // every arm stopped already, the stopped arms are weighed for their figures alone.
@@ -1260,13 +1262,13 @@ export function evaluate({
           return [v, { ...wv, d: decideOn(wv, pRequired) }];
         }));
         if (stopping && others.length) for (const v of others) if (perValue[v].d.reason_code === 'held_for_harm') stopNow.push(v);
+        stopped.push(...stops.keys(), ...stopNow);
         const live = stopping ? others.filter((v) => !stopNow.includes(v)) : others;
         const value = leadValue(stopping && live.length ? Object.fromEntries(live.map((v) => [v, perValue[v]])) : perValue);
         ({ d, ...w } = perValue[value]);
         d = { ...d, reason: `${value} against ${reg.baseline}: ${d.reason}`, value };
         if (stopping && !live.length) {
-          const all = [...stops.keys(), ...stopNow];
-          d = { decision: 'hold', to: null, reason_code: 'arms_all_stopped', reason: `every arm but ${reg.baseline} is stopped for harm (${all.join(', ')}), so its tickets run on ${reg.baseline}`,
+          d = { decision: 'hold', to: null, reason_code: 'arms_all_stopped', reason: `every arm but ${reg.baseline} is stopped for harm (${stopped.join(', ')}), so its tickets run on ${reg.baseline}`,
             next: { earliest_change: null, needs: `your call: clear an arm (levers clear ${r.name} ${lever} <arm>) or turn it off (levers decide ${r.name} ${lever} ${reg.baseline})` } };
         }
       } else {
@@ -1381,16 +1383,15 @@ export function evaluate({
       }
       // With every arm but the baseline stopped, Ben is asked once until he clears one or the lever changes.
       if (d.reason_code === 'arms_all_stopped') {
-        const arms = [...stops.keys(), ...stopNow];
-        append({ kind: 'needs_you', lever, actor: ACTOR, reason_code: 'arms_all_stopped', at, ...evidence, state_id: s.id ?? null, trial_id: trial, arms,
-          reason: `Every arm of ${lever} in ${r.name} but its baseline ${reg.baseline} is stopped for harm (${arms.join(', ')}), so its tickets run on ${reg.baseline}. Clear an arm to test it again (levers clear ${r.name} ${lever} <arm>) or turn it off (levers decide ${r.name} ${lever} ${reg.baseline}).` },
+        append({ kind: 'needs_you', lever, actor: ACTOR, reason_code: 'arms_all_stopped', at, ...evidence, state_id: s.id ?? null, trial_id: trial, arms: stopped,
+          reason: `Every arm of ${lever} in ${r.name} but its baseline ${reg.baseline} is stopped for harm (${stopped.join(', ')}), so its tickets run on ${reg.baseline}. Clear an arm to test it again (levers clear ${r.name} ${lever} <arm>) or turn it off (levers decide ${r.name} ${lever} ${reg.baseline}).` },
         (events) => !events.some((x, i) => x.kind === 'needs_you' && x.lever === lever && x.reason_code === 'arms_all_stopped' && (x.state_id ?? null) === (s.id ?? null) && !events.slice(i + 1).some((y) => spendsNeedsYou(x, y))));
       }
       lines.push({
         ...base, state: to ?? s.state, ...(to ? { from: s.state } : {}), arm_share_7d: share, n, cost_complete: costCompleteByArm(p.rows), ...(proof ? { arm_proof: proof, arm_quota: quota } : {}), mechanism, cost, time, guardrails,
         decision: to ? d.decision : 'hold', reason_code: heldLate ? 'trip_held' : d.reason_code,
         reason: d.to && !to ? `${said}; not written, as ${heldLate ? 'a trip was held for your call' : 'the lever changed state'} while it was evaluated` : said, next: heldLate ? { earliest_change: null, needs: 'your call on the held trip (levers decide or levers undo)' } : d.next,
-        ...(stopping ? { stopped_arms: [...stops.keys(), ...stopNow] } : {}),
+        ...(stopping ? { stopped_arms: stopped } : {}),
         ...(lacking ? { missing_outcomes: lacking } : {}), ...(incomplete.length ? { missing: incomplete } : {}), ...(audits ? { audits } : {}), ...(w.shadow_rounds ? { shadow_rounds: w.shadow_rounds } : {}),
         ...(reg.rows === ASKING ? { ask_report: askReport(used) } : {}),
         ...(lever === 'handoff-threshold' ? { handoff_report: handoffReport(merged(used).map((x) => ({ ...x, lever })), s.value ?? null, reg.baseline) } : {}),

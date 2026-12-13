@@ -337,11 +337,16 @@ function armEvents(events, lever, byLever, kind) {
   }
   return out;
 }
-// A trial's rows (each with its `arm`) less a cleared arm's tickets admitted before its latest clear in
+// A trial's rows (each with its `arm`) less a cleared arm's tickets drawn before its latest clear in
 // `clears` (armClears), so that arm's tests count from the clear while every other arm keeps its evidence.
-export const sinceClears = (rows, clears) => rows.filter((r) => {
+// A ticket is timed by its first `assign` of that arm under the same trial in `events`, since a move or a
+// readmission keeps the draw under a fresh admission; with none, by its admission.
+export const sinceClears = (rows, clears, events = [], lever = null) => rows.filter((r) => {
   const c = clears.get(r.arm);
-  return !c || Date.parse(r.admitted_at ?? r.pin?.at) > Date.parse(c.at);
+  if (!c) return true;
+  const drawn = events.find((e) => e.kind === 'assign' && e.ticket === r.key && e.arms?.[lever] === r.arm
+    && (e.trial_ids?.[lever] ?? null) === (r.pin?.trial_ids?.[lever] ?? null));
+  return Date.parse(drawn?.at ?? r.admitted_at) > Date.parse(c.at);
 });
 
 // The next ramp event due among the repo's quality-risk trials, or null: a trial whose `step_after`

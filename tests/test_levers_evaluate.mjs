@@ -1395,6 +1395,12 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   t('DS-1637 AC4 after the clear no new stop is written: the old tickets no longer count', [stopsOf(C).length, cleared.stopped_arms], [1, []]);
   t('DS-1637 AC4 the cleared arm is weighed again on its 40 tickets admitted since, the others keeping their evidence',
     [Object.keys(cleared.values).sort(), cleared.values.sonnet.n.on, cleared.values.sonnet.n.off, cleared.values[KIMI].n.on, ciOf(cleared.values.sonnet).sprt.crossed], [[KIMI, 'sonnet'].sort(), 40, N, N, false]);
+  // Tickets drawn onto the arm before the clear and moved to another batch since, which admits them afresh,
+  // are timed by their draw, so they still do not count.
+  const cMoved = many(C, 'sonnet', 10, { ci_reds: 3, admitted_at: at(-7), merged_at: at(-6) });
+  for (const r of cMoved) append(C, { kind: 'assign', actor: 'levers-auto', reason_code: 'assigned_at_admission', reason: `${r.key} drew sonnet`, ticket: r.key, set: r.pin.set, arms: r.pin.arms, trial_ids: r.pin.trial_ids, at: at(-15) });
+  ev([trialRepo(C, [...cBase, ...cOld, ...cNew, ...cMoved])], NOW + DAY);
+  t('DS-1637 AC4 a ticket drawn before the clear and moved since does not count', [wmRow(C).values.sonnet.n.on, stopsOf(C).length], [40, 1]);
 }
 
 // ---- a guardrail with no estimate reads too early and never reverts a lever ----------------------------------
