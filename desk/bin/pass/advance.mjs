@@ -69,23 +69,86 @@
 //   outage {key, said, stage}      -> whether a start failing with `said` is an environment outage (pass.mjs envOutage), held if so
 //   uncommitted {key}              -> how many files git status lists in the worktree, or null unread
 //   fail {key, why, tail, subtype} mark the ticket failed, with the error its session ended in (or null)
+import {
+  HOST_ACTION,
+  LIVE_READ,
+  approvalText,
+  namedFirst,
+  needsSession,
+  unnamedForcePush,
+} from '../batch-state.mjs';
+import {
+  codexAttemptOf,
+  interruptedQuestion,
+} from '../codex-attempt.mjs';
 import { cutText } from '../cut-text.mjs';
-import { expandHome, SCREENSHOT_FILE } from '../desk-env.mjs';
-import { codexAttemptOf, interruptedQuestion } from '../codex-attempt.mjs';
-import { LIVE_READ, HOST_ACTION, needsSession, unnamedForcePush, approvalText, namedFirst } from '../batch-state.mjs';
-import { endedNormally, followOnIn, unreadableFollowOn, workerEnd, budgetStop, hostFault, errorSubtype, startFailure } from '../harvest.mjs';
 import { noteLine } from '../decisions.mjs';
-import { repeatedFailure } from '../no-progress.mjs';
-import { usageLimit, resetText, limitName } from '../usage-limit.mjs';
-import { wroteSince, heartbeatOnly, waitOnly, workerWrote } from '../worker-cost.mjs';
-import { progressMs, suiteHoldMs } from './deadlines.mjs';
-import { crashOf } from '../undraft.mjs';
-import { roundStage } from '../handoff.mjs';
+import {
+  SCREENSHOT_FILE,
+  expandHome,
+} from '../desk-env.mjs';
 import { ticketShotDir } from '../evidence.mjs';
-import { SUITE_WAIT_TEXT } from '../suite-wait.mjs';
 import { STAGE7_CONFLICT } from '../fix-tries.mjs';
-import { reviewWaitOf, reviewWaitText } from '../review-wait.mjs';
-import { QUIET_PASSES, WEDGE_PASSES, SUITE_WAIT_CEILING_MS, FRESH_LOG_MS, TOOL_CALL_CEILING_MS, BUDGET_RESUME_USD, WORKER_BUDGET_ROW, neverStarted, sameLogin, liftedHow, untilText, resumeText, pausedOn, linksLine, deskSteps, staleUpload, parkFollowOn, resumeRefusal, set, say, waitOn, runsInCloud, notOwnPr, foreignQuestion, PR_STAGE } from './shared.mjs';
+import { roundStage } from '../handoff.mjs';
+import {
+  budgetStop,
+  endedNormally,
+  errorSubtype,
+  followOnIn,
+  hostFault,
+  startFailure,
+  unreadableFollowOn,
+  workerEnd,
+} from '../harvest.mjs';
+import { repeatedFailure } from '../no-progress.mjs';
+import {
+  reviewWaitOf,
+  reviewWaitText,
+} from '../review-wait.mjs';
+import { SUITE_WAIT_TEXT } from '../suite-wait.mjs';
+import { crashOf } from '../undraft.mjs';
+import {
+  limitName,
+  resetText,
+  usageLimit,
+} from '../usage-limit.mjs';
+import {
+  heartbeatOnly,
+  waitOnly,
+  workerWrote,
+  wroteSince,
+} from '../worker-cost.mjs';
+import {
+  progressMs,
+  suiteHoldMs,
+} from './deadlines.mjs';
+import {
+  BUDGET_RESUME_USD,
+  FRESH_LOG_MS,
+  PR_STAGE,
+  QUIET_PASSES,
+  SUITE_WAIT_CEILING_MS,
+  TOOL_CALL_CEILING_MS,
+  WEDGE_PASSES,
+  WORKER_BUDGET_ROW,
+  deskSteps,
+  foreignQuestion,
+  liftedHow,
+  linksLine,
+  neverStarted,
+  notOwnPr,
+  parkFollowOn,
+  pausedOn,
+  resumeRefusal,
+  resumeText,
+  runsInCloud,
+  sameLogin,
+  say,
+  set,
+  staleUpload,
+  untilText,
+  waitOn,
+} from './shared.mjs';
 
 // A ticket recorded done on PR `pr` drops any upload step kept for an earlier PR of it (one closed
 // unmerged before a requeue): that PR will never merge, so its step would never be due.

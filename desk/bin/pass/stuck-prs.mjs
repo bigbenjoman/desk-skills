@@ -39,7 +39,10 @@ import { evaluateGate } from '../gate.mjs';
 import { owesReopen } from '../queue-store.mjs';
 import { prNames } from '../recoveries.mjs';
 import { priorityRank } from '../spawn-order.mjs';
-import { notOwnPr, PR_STAGE } from './shared.mjs';
+import {
+  PR_STAGE,
+  notOwnPr,
+} from './shared.mjs';
 
 const STUCK_PR = 'stuck-pr';
 const STUCK_MS = 2 * 60 * 60 * 1000;

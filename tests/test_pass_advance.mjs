@@ -1,22 +1,40 @@
 // suite: pass phase: advance running tickets and the usage limit (the decisions, and the generator runner)
 // layer: L1
-import { runSteps } from '../desk/bin/pass/run-phase.mjs';
-import { decideAdvance, decideUsageLimit, logMarkers, REBOOT } from '../desk/bin/pass/advance.mjs';
-import { registryView, BUDGET_RESUME_USD, UPLOAD_STEP } from '../desk/bin/pass/shared.mjs';
-import { workerLive } from '../desk/bin/desk-q-audit.mjs';
-import { budgetStop, startFailure } from '../desk/bin/harvest.mjs';
-import { withNoIo } from './pass_phase_trap.mjs';
-import { parkApproval, parkFileFault } from '../desk/bin/batch-state.mjs';
-import { workerProcs } from '../desk/bin/worker-stop.mjs';
-import { withCodexSessions } from '../desk/bin/codex-worker.mjs';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { scratch } from './scratch.mjs';
+import {
+  parkApproval,
+  parkFileFault,
+} from '../desk/bin/batch-state.mjs';
 import { saveAnswer } from '../desk/bin/briefing.mjs';
+import { withCodexSessions } from '../desk/bin/codex-worker.mjs';
 import { answers } from '../desk/bin/decider.mjs';
-import { waitOnly } from '../desk/bin/worker-cost.mjs';
-import { nextWaits } from '../desk/bin/pass/deadlines.mjs';
+import { workerLive } from '../desk/bin/desk-q-audit.mjs';
+import {
+  budgetStop,
+  startFailure,
+} from '../desk/bin/harvest.mjs';
+import {
+  REBOOT,
+  decideAdvance,
+  decideUsageLimit,
+  logMarkers,
+} from '../desk/bin/pass/advance.mjs';
 import { listOf } from '../desk/bin/pass/causes.mjs';
+import { nextWaits } from '../desk/bin/pass/deadlines.mjs';
+import { runSteps } from '../desk/bin/pass/run-phase.mjs';
+import {
+  BUDGET_RESUME_USD,
+  UPLOAD_STEP,
+  registryView,
+} from '../desk/bin/pass/shared.mjs';
+import { waitOnly } from '../desk/bin/worker-cost.mjs';
+import { workerProcs } from '../desk/bin/worker-stop.mjs';
+import { withNoIo } from './pass_phase_trap.mjs';
+import { scratch } from './scratch.mjs';
+import {
+  mkdirSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
