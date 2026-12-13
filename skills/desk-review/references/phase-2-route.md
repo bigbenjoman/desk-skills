@@ -69,6 +69,24 @@ and never reported or posted (Phase 6). The header lists the seats that ran, and
 <roles>` when any ran in shadow. A command that fails or is refused runs the whole panel, and the
 header says `seats: whole panel (<the error, one line>)`.
 
+**In an autopilot worker, fingerprint the round before any seat is dispatched**, so desk can count the
+rounds that re-read what an earlier one read (`duplicate-rounds.mjs`). Pick the run's id, `<run>`, now:
+the reviewed head's short SHA, a hyphen and six random lowercase letters or digits (`a7b84ca-k3q9xz`);
+Phase 3 uses the same one. `<desk bin>` is the desk scripts folder, resolved before you run it: `desk/bin`
+under the plugin root (SKILL.md's *Plugin root* line) when it reads as a path, else `desk/bin` under
+`~/.claude`, written out. Run this on its own, in the reviewed tree:
+
+```bash
+node <desk bin>/review-fingerprint.mjs --results desk-review-results-<run>.json --base <base> --seats <role,role,…> [--pr <n>] [--ticket <KEY>] [--since <sha>]
+```
+
+`--base` is Phase 1's base, `--seats` every role you dispatch (the `run:` seats, never a shadow one),
+`--pr` the PR under review and `--ticket` the worker's ticket; leave out either that does not exist.
+`--since` is the results file's `since`, from round 2 on, so two rounds at one head that read different
+ranges never match; leave it out on round 1. It writes a small file beside the results file, and Phase 6's findings line carries it. It changes nothing
+about the review: when it fails or is refused, carry on, and the header says
+`fingerprint: none (<the error, one line>)`.
+
 **Domain experts** are why the fleet is not fixed. §4 Review domain experts is one span per rule,
 `` `<glob>: <skill>` ``, e.g. `` `apps/api/trading/**: energy-trader` ``. A matching change gets a
 finder whose first instruction is to invoke that skill with the Skill tool (where the tool lacks it,

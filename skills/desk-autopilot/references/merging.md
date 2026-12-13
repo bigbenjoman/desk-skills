@@ -273,7 +273,9 @@ allowed it, does it.
 
 An empty commit carries a verdict as a clean merge of the base does: one with a single parent and that
 parent's tree adds nothing to the PR's own diff, so a head reached from the reviewed commit by those
-alone needs no fresh review.
+alone needs no fresh review. A draft's unclean verdict whose only open items are gaps is the exception: a
+gap fix try settles its gaps with an empty commit, so that head goes to a review try, not another gap
+fix try (`undraft.mjs` `undraftCall`).
 
 With the `review-reuse` lever on (config §3b Phase 0 levers), the carry rests on what the review read
 instead: after a rebase or any merge of the base, a verdict holds at the new head only while the PR's

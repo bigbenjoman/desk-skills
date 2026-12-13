@@ -1826,6 +1826,9 @@ export function basePushGrant() {
   const key = permissionKey(a.by === 'row' ? 'standing-base-push' : 'batch-base-push');
   return { perm, key, ok: perm === 'yes' || (perm === 'ask' && !!process.env.AUTOPILOT_BASE_PUSH_APPROVED), standing: a };
 }
+// Where a review's bar may be in the reviewed repo, first choice first: the file its §4 Review bar (`row`)
+// names, then desk-review's own, where the repo ships it. With neither there it is the installed one.
+export const barPaths = (row) => [...(row && !/^(default|none)\b/i.test(row) ? [row] : []), 'skills/desk-review/references/review-bar.md'];
 export const skillsDir = () => expandHome(process.env.DESK_SKILLS_DIR ?? join(HOME, '.agents', 'skills'));
 export const lockDir = () => expandHome(process.env.DESK_LOCK_DIR ?? '/tmp');
 // Claude Code keys a project's memory dir by the absolute cwd with every non-alphanumeric char as `-`.
