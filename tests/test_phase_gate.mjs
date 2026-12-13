@@ -157,6 +157,28 @@ t('a ticket requeued for rework since its merge is not merged, whatever the merg
   t('once it is free the step runs', P.readRec(state, '0-1').verdict, 'pass');
 }
 
+// ---- DS-1655 AC3: a row's requires, its unread criteria and its window rule ----------------------------
+{
+  // lock-order in shadow for the whole window: the lease log's would-serve lines say so.
+  const shadow = Array.from({ length: 30 }, (_, i) => ({ key: 'lock-order', at: at(12) + i * 3_600_000, value: 'shadow', source: 'would-serve' }));
+  const readShadow = () => ({ records: { ...records(), seen: shadow, levers: {} }, cycle: { s: 600, from: '--cycle' } });
+  const row = { ...GATE, repo: 'o/r', requires: { machine: { 'lock-order': 'fifo-repair-bounded' } } };
+  const state = scratch('phase-gate-'), jira = jiraOf(), ask = asker();
+  const lines = P.stepGate({ gate: row, state, mode: 'on', times: TIMES, read: readShadow, jira, now: DUE, ask });
+  t('AC3: a row requiring lock-order fifo-repair-bounded over a shadow window is not yet measurable, citing the shadow lines, and records nothing',
+    [lines.length, /not yet measurable: machine lock-order was not fifo-repair-bounded for the whole window: 30 would-serve lines .* record shadow; no verdict is recorded$/.test(lines[0]), P.readRec(state, '0-1').verdict ?? null, P.readRec(state, '0-1').extended ?? null, ask.asked, labels(jira)],
+    [1, true, null, null, [], []]);
+  t('AC3: said once', P.stepGate({ gate: row, state, mode: 'on', times: TIMES, read: readShadow, jira, now: DUE + 1, ask }), []);
+  const bounded = shadow.map((x) => ({ ...x, value: 'fifo-repair-bounded', source: 'wait' }));
+  t('the same row over a window of bounded-order lines is judged', P.decide({ gate: row, times: TIMES, now: DUE, read: () => ({ records: { ...records(), seen: bounded, levers: {} }, cycle: { s: 600, from: '--cycle' } }) }).verdict, 'pass');
+  t('a criterion desk does not measure leaves the gate not yet measurable',
+    P.decide({ gate: { ...GATE, criteria: [...GATE.criteria ?? [], 'real hangs unseen equal 0'] }, times: TIMES, now: DUE, read: reader() }).why, 'not yet measurable: desk does not measure "real hangs unseen equal 0"');
+  const ruled = { ...GATE, window_rule: 'starts at the later of the last measured ticket\'s install and the first worker start after the 2026-11-13 usage pause; usage-paused intervals excluded; extends until the window holds 7 active days' };
+  t('a window rule waits while its pause is open', P.decide({ gate: ruled, times: TIMES, now: DUE, read: reader(), activity: { pauses: [{ from: at(13, 6), to: Infinity }], spawns: [] } }).kind, 'unstarted');
+  t('a window rule starts at the first worker start after the pause and runs 7 active days',
+    P.decide({ gate: ruled, times: TIMES, now: at(16), read: reader(), activity: { pauses: [{ from: at(13, 6), to: at(14) }], spawns: [at(14, 2)] } }).until, at(21, 2));
+}
+
 // ---- AC7, AC8 -------------------------------------------------------------------------------------
 {
   const state = scratch('phase-gate-');

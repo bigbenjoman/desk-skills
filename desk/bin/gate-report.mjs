@@ -15,8 +15,12 @@
 // worktrees folder holds its worktree (`other` for none). Each window gives p50 and p90 by class and
 // by repo, with the lock-priority-repair and slot (broker) modes the lines record. The part of a
 // window that ran with the broker off (a line's `slot_mode` off, or, before lines carried it, a line
-// the lock files wrote rather than the broker) is reported apart.
-// A class with fewer than MIN_WAITS waits is too few to judge.
+// the lock files wrote rather than the broker) is reported apart, and the rest by the lock-order mode
+// its lines record (`order_mode`). A class with fewer than MIN_WAITS waits is too few to judge. How long
+// each broker lease of the test lock was held is reported by class too.
+//
+// Usage pauses (gate-conditions.mjs): a repo's waits, holds and flags while its workers were
+// usage-paused are left out of both windows, and its paused hours are printed.
 //
 // False stalls: each NOT PROGRESSING flag the pass raised in the window (a ticket ledger `waiting`
 // event on `progress` with `escalated` set, pass/deadlines.mjs), judged by what its ticket did next in
@@ -24,15 +28,19 @@
 // flagged stage (a later stage set, a handoff at a stage's end, the ticket done, a stop row of done or
 // such a handoff) before any restart (a resume, a requeue, a new spawn, a handoff partway through the
 // flagged stage, a reboot, a stop row of killed or failed) or a park or failure; otherwise it is
-// real, or open while nothing has followed it yet. A repo whose ledger starts after a window does is
-// named, as its flags before then are not read.
+// real, or open while nothing has followed it yet. Each repo's false stalls per day divide by its
+// readable days: the window from the local day its ledger starts, less its paused time. The window's
+// rate is the sum of its repos'. False flags per 100 progress spells (the spells that started in the
+// same part of the window) are reported beside it. A repo whose ledger starts after a window does is
+// named.
 //
 // The gate line (with both windows): pass when the current window's repair p90 is under one cycle,
 // the repo's autopilot pass interval (its installed supervisor's, installed.mjs installedInterval, or
 // --cycle), its standing p90 is no worse than the baseline's, and its false stalls per day are down at
 // least 90% on the baseline's, counting its flags not yet decided as false. Any of those that is too
 // few to judge, or that its undecided flags could still turn, makes the line too few to judge, never
-// a pass.
+// a pass. A gate row's criteria can change those checks (gate-conditions.mjs criteriaRules), and its
+// `requires` can hold the gate not yet measurable (phase-gate.mjs).
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -41,8 +49,10 @@ import { LOCK_OF } from './admit-ledger.mjs';
 import { allBatches } from './batches.mjs';
 import { rangeWindow } from './cache-report.mjs';
 import { roundStage } from './handoff.mjs';
+import * as C from './gate-conditions.mjs';
 import { DEFAULT_PASS_INTERVAL_S, installedInterval } from './installed.mjs';
 import { leaseDir, logFile } from './leases.mjs';
+import { read as readLeverLog } from './lever-log.mjs';
 import { REPAIR_KEY } from './lock-priority.mjs';
 import { quantile } from './quantile.mjs';
 import { readStopRows } from './stop-review.mjs';
@@ -60,29 +70,35 @@ const DAY_MS = 86_400_000;
 export const repoMatcher = (repos) => runRepo(repos.map((r) => ({ name: r.slug, dirs: [r.worktrees, r.root] })));
 
 // One lease log line as a test lock wait, or null where it is not one: { at, wait_s, caller, repo,
-// broker, priority }. `repoAt` is repoMatcher's. `broker` is the line's slot mode, or for a line from
-// before lines carried it, `lease` where the broker wrote it (its lines carry the lease's `units`) and
-// `off` where the lock files did. `priority` is the lever's mode, or null.
+// broker, priority, order, lane }. `repoAt` is repoMatcher's. `broker` is the line's slot mode, or for a
+// line from before lines carried it, `lease` where the broker wrote it (its lines carry the lease's
+// `units`) and `off` where the lock files did. `priority`, `order` and `lane` are the lock-priority-repair
+// lever's mode, the lock-order row's and the lane the run waited in, or null before lines carried them.
+const callerOf = (e) => (CLASSES.includes(e.caller) ? e.caller : REPAIR_KEY.test(basename(String(e.worktree ?? ''))) ? 'repair' : 'standing');
 export function waitOf(e, repoAt) {
   if (e?.kind !== 'slot' || !['grant', 'gave-up'].includes(e.event) || LOCK_OF[e.key] !== 'test') return null;
   const at = Date.parse(e.at);
   if (!Number.isFinite(at) || !Number.isFinite(e.wait_s) || e.wait_s < 0) return null;
-  const caller = CLASSES.includes(e.caller) ? e.caller : REPAIR_KEY.test(basename(String(e.worktree ?? ''))) ? 'repair' : 'standing';
-  return { at, wait_s: e.wait_s, caller, repo: repoAt(String(e.worktree ?? '')), broker: e.slot_mode ?? (e.units != null ? 'lease' : 'off'), priority: e.priority_mode ?? null };
+  return { at, wait_s: e.wait_s, caller: callerOf(e), repo: repoAt(String(e.worktree ?? '')), broker: e.slot_mode ?? (e.units != null ? 'lease' : 'off'),
+    priority: e.priority_mode ?? null, order: e.order_mode ?? null, lane: e.lane ?? null };
 }
+
+// The lease log's text as parsed slot lines, oldest first; a line that is not JSON is skipped.
+const slotLines = (text, want = /"kind":"slot"/) => String(text ?? '').split('\n').filter((l) => want.test(l)).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
 
 // The lease log's text as test lock waits, oldest first; a line that is not JSON is skipped.
 export function waitsIn(text, repos) {
-  const out = [];
   const repoAt = repoMatcher(repos);
-  for (const line of String(text ?? '').split('\n')) {
-    if (!line.includes('"wait_s"')) continue;
-    let e;
-    try { e = JSON.parse(line); } catch { continue; }
-    const w = waitOf(e, repoAt);
-    if (w) out.push(w);
-  }
-  return out;
+  return slotLines(text, /"wait_s"/).map((e) => waitOf(e, repoAt)).filter(Boolean);
+}
+
+// The lease log's text as test lock holds, [{ at, hold_s, caller, repo }], and what it records of the
+// modes a gate row's `requires` can name (gate-conditions.mjs modesSeen).
+export function leaseRecords(text, repos) {
+  const repoAt = repoMatcher(repos);
+  const lines = slotLines(text);
+  return { holds: C.holdsIn(lines).map((h) => ({ at: h.at, hold_s: h.hold_s, caller: callerOf(h.grant), repo: repoAt(String(h.grant.worktree ?? '')) })),
+    seen: lines.flatMap(C.modesSeen) };
 }
 
 // p50 and p90 of `waits`' seconds, and their count: { n, p50, p90, tooFew }.
@@ -104,11 +120,21 @@ export function waitPart(waits) {
   };
 }
 
-// A window's waits ({ from, to } in ms, `to` exclusive): all of them, and the broker-off part and the
-// rest apart.
-export function lockWaits(waits, { from, to }) {
-  const inside = waits.filter((w) => w.at >= from && w.at < to);
-  return { all: waitPart(inside), off: waitPart(inside.filter((w) => w.broker === 'off')), on: waitPart(inside.filter((w) => w.broker !== 'off')) };
+// A window's waits ({ from, to } in ms, `to` exclusive), less those of a repo while it was usage-paused
+// (`pauses`, by repo): all of them, the broker-off part and the rest apart, and the broker-on part by
+// the lock-order mode its lines record (`orders`), which orders only the broker's queue.
+export function lockWaits(waits, { from, to }, pauses = {}) {
+  const inside = waits.filter((w) => w.at >= from && w.at < to && !C.pausedAt(w.at, pauses[w.repo]));
+  const on = inside.filter((w) => w.broker !== 'off');
+  const orders = [...new Set(on.map((w) => w.order ?? 'not recorded'))].sort();
+  return { all: waitPart(inside), off: waitPart(inside.filter((w) => w.broker === 'off')), on: waitPart(on),
+    orders: Object.fromEntries(orders.map((o) => [o, waitPart(on.filter((w) => (w.order ?? 'not recorded') === o))])) };
+}
+
+// A window's standing and repair test lock holds, as waitStats gives seconds: { standing, repair }.
+export function holdStats(holds, w, pauses = {}) {
+  const inside = holds.filter((h) => h.at >= w.from && h.at < w.to && !C.pausedAt(h.at, pauses[h.repo]));
+  return Object.fromEntries(CLASSES.map((c) => [c, waitStats(inside.filter((h) => h.caller === c).map((h) => ({ wait_s: h.hold_s })))]));
 }
 
 // ---- false stalls ------------------------------------------------------------------------------
@@ -195,23 +221,42 @@ export function flagVerdict(events, stops, flag) {
   return verdictAfter(events, i, stops, flag, mid);
 }
 
-// A window's flags ({ from, to }): how many were raised in it, false, real and open, false per day,
-// and the window's days.
-export function falseStalls(flags, { from, to }) {
-  const inside = flags.filter((f) => f.at >= from && f.at < to);
-  const n = (v) => inside.filter((f) => f.verdict === v).length;
-  const days = (to - from) / DAY_MS;
-  return { flags: inside.length, false: n('false'), real: n('real'), open: n('open'), days, perDay: days > 0 ? n('false') / days : null };
+// A window's flags ({ from, to }): how many were raised in it, false, real and open, false per day, the
+// window's days, and the progress spells that started in it and false flags per 100 of them. With
+// `repos` ({ <slug>: { from, pauses } }, gate-conditions.mjs activeOf), each repo is counted over its
+// readable days less its paused time (`byRepo`), and false per day is the sum of the repos' rates;
+// `openPerDay` is its flags not yet decided, per day the same way.
+export function falseStalls(flags, w, { repos = null, spells = [] } = {}) {
+  const count = (fs, ss, days, pausedMs = 0) => {
+    const n = (v) => fs.filter((f) => f.verdict === v).length;
+    return { flags: fs.length, false: n('false'), real: n('real'), open: n('open'), days, pausedMs, perDay: days > 0 ? n('false') / days : null,
+      openPerDay: days > 0 ? n('open') / days : 0, spells: ss.length, per100: ss.length ? (100 * n('false')) / ss.length : null };
+  };
+  if (!repos) return count(flags.filter((f) => inside(f.at, w)), spells.filter((s) => inside(s.at, w)), (w.to - w.from) / DAY_MS);
+  const byRepo = Object.fromEntries(Object.entries(repos).map(([slug, r]) => {
+    const act = C.activeOf(w, r);
+    const kept = (x) => x.repo === slug && x.at >= act.from && x.at < w.to && !C.pausedAt(x.at, r.pauses);
+    return [slug, count(flags.filter(kept), spells.filter(kept), act.ms / DAY_MS, act.pausedMs)];
+  }));
+  const parts = Object.values(byRepo);
+  const sum = (k) => parts.reduce((s, p) => s + (p[k] ?? 0), 0);
+  const total = count([], [], sum('days'), sum('pausedMs'));
+  const falses = sum('false'), spellsN = sum('spells');
+  return { ...total, flags: sum('flags'), false: falses, real: sum('real'), open: sum('open'), spells: spellsN,
+    perDay: parts.some((p) => p.days > 0) ? sum('perDay') : null, openPerDay: sum('openPerDay'), per100: spellsN ? (100 * falses) / spellsN : null, byRepo };
 }
 
 // ---- the gate ----------------------------------------------------------------------------------
 // What the phase gates' metrics share (phase1-metrics.mjs, phase2-metrics.mjs): whether `at` (ms) is in
 // window { from, to }, `to` exclusive; a share as a whole percent; a figure to two places; and the verdict
-// of its checks, where one fail outranks too few.
+// of its checks, where not yet measurable (a row's `requires` not in force, or a criterion desk does not
+// measure) outranks a fail, and a fail outranks too few.
 export const inside = (at, { from, to }) => at >= from && at < to;
 export const pct = (x) => `${Math.floor(x * 100)}%`;
 export const fixed = (x) => (x == null ? '-' : Number(x).toFixed(2));
-export const verdictOf = (checks) => (checks.some((c) => c.verdict === 'fail') ? 'fail' : checks.some((c) => c.verdict === 'too few') ? 'too few to judge' : 'pass');
+export const UNMEASURABLE = 'not yet measurable';
+export const verdictOf = (checks) => (checks.some((c) => c.verdict === UNMEASURABLE) ? UNMEASURABLE : checks.some((c) => c.verdict === 'fail') ? 'fail'
+  : checks.some((c) => c.verdict === 'too few') ? 'too few to judge' : 'pass');
 // The standing-class lock wait `now` against the baseline's `was`, as a check and as a metric row.
 export const standingCheck = (now, was) => ({ name: 'standing lock wait', ...(now.tooFew || was.tooFew
   ? { verdict: 'too few', text: `standing lock wait: ${now.n} waits now, ${was.n} in the baseline, too few to judge` }
@@ -219,31 +264,55 @@ export const standingCheck = (now, was) => ({ name: 'standing lock wait', ...(no
 export const standingMetric = (now, was) => ({ value: now.p90, waits: now.n, threshold: was.p90, baseline_waits: was.n, rule: 'not worse than the baseline' });
 
 // The gate's verdict from the baseline's and the current window's figures and one cycle's seconds:
-// { verdict: pass | fail | too few to judge, checks: [{ name, verdict, text }] }.
-export function gate({ baseline, current, cycleS }) {
+// { verdict: pass | fail | too few to judge, checks: [{ name, verdict, text }] }. `rules` is
+// gate-conditions.mjs criteriaRules' reading of the row's criteria: the waits each class needs, repair
+// waits from bounded-order lines only, false stalls per 100 progress spells rather than per day, the
+// cut, and the standing hold check against `holdRef`, the figures of the range it names.
+const BOUNDED = 'fifo-repair-bounded';
+const atLeast = (st, min) => (min == null ? st : { ...st, tooFew: st.n < min });
+export function gate({ baseline, current, cycleS, rules = {}, holdRef = null }) {
   const fmt = secs;
-  const repair = current.locks.all.classes.repair;
-  const standing = current.locks.all.classes.standing, was = baseline.locks.all.classes.standing;
-  const stall = current.stalls, wasStall = baseline.stalls;
+  const min = rules.minWaits ?? {};
+  const repairAll = rules.boundedOnly ? current.locks.orders?.[BOUNDED]?.classes.repair ?? waitStats([]) : current.locks.all.classes.repair;
+  const repair = atLeast(repairAll, min.repair);
+  const standing = atLeast(current.locks.all.classes.standing, min.standing), was = atLeast(baseline.locks.all.classes.standing, min.standing);
   const checks = [
     repair.tooFew
-      ? { name: 'repair', verdict: 'too few', text: `repair lock wait: ${repair.n} waits, too few to judge` }
+      ? { name: 'repair', verdict: 'too few', text: `repair lock wait${rules.boundedOnly ? ' (bounded-order lines)' : ''}: ${repair.n} waits, too few to judge` }
       : { name: 'repair', verdict: repair.p90 < cycleS ? 'pass' : 'fail', text: `repair lock wait p90 ${fmt(repair.p90)} ${repair.p90 < cycleS ? 'is under' : 'is not under'} one cycle (${fmt(cycleS)})` },
     standingCheck(standing, was),
-    !wasStall.false
-      ? { name: 'false stalls', verdict: 'too few', text: 'false stalls: none in the baseline to cut, too few to judge' }
-      : (() => {
-        const cut = 1 - stall.perDay / wasStall.perDay;
-        // Its flags not yet decided could each still prove false: a pass holds only if it would with them.
-        const open = stall.open ?? 0;
-        const worst = open ? 1 - (stall.perDay + open / stall.days) / wasStall.perDay : cut;
-        const verdict = cut < FALSE_STALL_CUT ? 'fail' : worst >= FALSE_STALL_CUT ? 'pass' : 'too few';
-        return { name: 'false stalls', verdict,
-          text: `false stalls ${perDay(stall.perDay)} against ${perDay(wasStall.perDay)} in the baseline, ${cut >= 0 ? `down ${Math.floor(cut * 100)}%` : `up ${Math.floor(-cut * 100)}%`} (pass at ${FALSE_STALL_CUT * 100}%)`
-            + (verdict === 'too few' ? `, but ${open} flag${open === 1 ? '' : 's'} not yet decided could still take it under` : '') };
-      })(),
+    stallCheck(current.stalls, baseline.stalls, rules),
+    ...(rules.hold ? [holdCheck(current.holds?.standing, holdRef?.holds?.standing, rules.hold)] : []),
   ];
   return { verdict: verdictOf(checks), checks };
+}
+
+// False stalls now against the baseline's, per day, or per 100 progress spells with `rules.perSpells`.
+function stallCheck(stall, wasStall, rules) {
+  const cutAt = rules.cut ?? FALSE_STALL_CUT;
+  const spells = !!rules.perSpells;
+  const rate = (s) => (spells ? s.per100 : s.perDay);
+  const unit = spells ? (x) => (x == null ? '-' : `${x.toFixed(2)} per 100 spells`) : perDay;
+  if (!wasStall.false || rate(wasStall) == null) return { name: 'false stalls', verdict: 'too few', text: 'false stalls: none in the baseline to cut, too few to judge' };
+  if (rate(stall) == null) return { name: 'false stalls', verdict: 'too few', text: `false stalls: no ${spells ? 'progress spells' : 'readable days'} in the window, too few to judge` };
+  const cut = 1 - rate(stall) / rate(wasStall);
+  // Its flags not yet decided could each still prove false: a pass holds only if it would with them.
+  const open = stall.open ?? 0;
+  const worstRate = spells ? (100 * ((stall.false ?? 0) + open)) / stall.spells : stall.perDay + (stall.openPerDay ?? open / stall.days);
+  const worst = open ? 1 - worstRate / rate(wasStall) : cut;
+  const verdict = cut < cutAt ? 'fail' : worst >= cutAt ? 'pass' : 'too few';
+  return { name: 'false stalls', verdict,
+    text: `false stalls ${unit(rate(stall))} against ${unit(rate(wasStall))} in the baseline, ${cut >= 0 ? `down ${Math.floor(cut * 100)}%` : `up ${Math.floor(-cut * 100)}%`} (pass at ${Math.round(cutAt * 100)}%)`
+      + (verdict === 'too few' ? `, but ${open} flag${open === 1 ? '' : 's'} not yet decided could still take it under` : '') };
+}
+
+// The standing test-run hold p50 now against the range the criterion names: up at most `maxUp`.
+function holdCheck(now, ref, { maxUp, from, to }) {
+  const name = 'standing hold';
+  if (!now || !ref || now.tooFew || ref.tooFew) return { name, verdict: 'too few', text: `standing test-run hold: ${now?.n ?? 0} runs now, ${ref?.n ?? 0} on ${from}..${to}, too few to judge` };
+  const up = now.p50 / ref.p50 - 1;
+  return { name, verdict: up <= maxUp ? 'pass' : 'fail',
+    text: `standing test-run hold p50 ${secs(now.p50)} against ${secs(ref.p50)} on ${from}..${to}, ${up >= 0 ? `up ${Math.floor(up * 100)}%` : `down ${Math.floor(-up * 100)}%`} (pass at up to ${Math.round(maxUp * 100)}%)` };
 }
 
 // ---- reading the records -----------------------------------------------------------------------
@@ -262,22 +331,42 @@ export function repoRecordsOf(slug) {
 // Every stop row under the state folders `states`, each with its ticket as `key`.
 export const stopRows = (states) => states.flatMap((s) => readStopRows(s));
 
-// The records the report reads: { waits, flags, unread, ledgerFrom } with `unread` the repos whose
-// ledger has none, and `ledgerFrom` each read ledger's first event's time in ms, by repo.
-export function gather({ repos = configuredRepoRecords(), dir = leaseDir() } = {}) {
+// A repo ledger's events as what a window rule reads: its usage pauses and its worker starts (ms).
+export const activityOf = (events) => ({ pauses: C.pausesIn(events), spawns: events.filter((e) => e.type === 'spawned').map((e) => Date.parse(e.at)).filter(Number.isFinite) });
+// Repo `slug`'s activity from its ledger, or none where it cannot be read.
+export function repoActivity(slug) {
+  try { return activityOf(readLedger(repoRecordsOf(slug).ledger).events); } catch { return { pauses: [], spawns: [] }; }
+}
+
+// The records the report reads: { waits, holds, seen, flags, spells, unread, ledgerFrom, pauses, spawns,
+// levers } with `unread` the repos whose ledger has none, `ledgerFrom` each read ledger's first event's
+// time in ms, `pauses` and `spawns` its usage pauses and worker starts and `levers` its lever log's
+// events, by repo. `readLevers(slug)` reads a lever log.
+export function gather({ repos = configuredRepoRecords(), dir = leaseDir(), readLevers = (slug) => readLeverLog(slug).events } = {}) {
   let text = '';
   try { text = readFileSync(logFile(dir), 'utf8'); } catch { /* no log: no waits */ }
   const waits = waitsIn(text, repos);
-  const flags = [], unread = [], ledgerFrom = {};
+  const { holds, seen } = leaseRecords(text, repos);
+  const flags = [], spells = [], unread = [], ledgerFrom = {}, pauses = {}, spawns = {}, levers = {};
   for (const r of repos) {
+    try { levers[r.slug] = readLevers(r.slug); } catch { /* unread: a lever it requires is not measurable */ }
     if (!existsSync(join(r.ledger, 'ledger'))) { unread.push(r.slug); continue; }
     let events = [];
     try { events = readLedger(r.ledger).events; } catch { unread.push(r.slug); continue; }
     const first = Date.parse(events[0]?.at);
     if (Number.isFinite(first)) ledgerFrom[r.slug] = first;
+    ({ pauses: pauses[r.slug], spawns: spawns[r.slug] } = activityOf(events));
     flags.push(...stallFlags(events, stopRows(r.states)).map((f) => ({ ...f, repo: r.slug })));
+    spells.push(...C.progressSpells(events).map((s) => ({ ...s, repo: r.slug })));
   }
-  return { waits, flags, unread, ledgerFrom };
+  return { waits, holds, seen, flags, spells, unread, ledgerFrom, pauses, spawns, levers };
+}
+
+// Whether window `w` ran with everything gate row `g`'s `requires` names in force: { met, lines }, its
+// levers read from the lever log of the gate's repo (`owner/name`, its slug `owner__name`).
+export function requiresOf(g, records, w, now = C.valueNow) {
+  const slug = String(g.repo ?? '').replace('/', '__');
+  return C.requiresCheck(C.requirements(g.requires), w, { seen: records.seen ?? [], levers: records.levers?.[slug] ?? null, now });
 }
 
 // One cycle: `given` seconds, else the installed supervisor's interval for `slug`, else the default.
@@ -306,21 +395,32 @@ function partLines(name, p) {
 }
 
 const dayOf = (ms) => E.localDay(ms);
+const hours = (ms) => `${(ms / 3_600_000).toFixed(1)}h`;
+const per100 = (s) => (s.per100 == null ? `no progress spells` : `${s.per100.toFixed(2)} per 100 progress spells (${s.spells} spells)`);
 export function windowText(name, w, figures) {
-  const { locks, stalls } = figures;
+  const { locks, stalls, holds } = figures;
   return [`${name} ${dayOf(w.from)}..${dayOf(w.to - 1)}`,
     '  lock wait (the test lock):',
     ...partLines('all, as the gate reads them', locks.all).map((l) => `  ${l}`),
     ...partLines('broker on', locks.on).map((l) => `  ${l}`),
+    ...Object.entries(locks.orders ?? {}).flatMap(([o, p]) => partLines(`broker on, lock-order ${o}`, p).slice(0, 1).map((l) => `  ${l}`)),
     ...partLines('broker off', locks.off).map((l) => `  ${l}`),
-    `  NOT PROGRESSING flags: ${stalls.flags}, false stalls ${stalls.false} (${perDay(stalls.perDay)}), real ${stalls.real}, not yet decided ${stalls.open}`,
-    ...Object.entries(stalls.lateLedgers ?? {}).map(([r, ms]) => `  ${r}'s ticket ledger starts ${dayOf(ms)}: its flags before then are not read`)].join('\n');
+    ...(holds ? [`  test lock hold: ${CLASSES.map((c) => statText(c, holds[c]).replace(' waits', ' runs')).join('; ')}`] : []),
+    `  NOT PROGRESSING flags: ${stalls.flags}, false stalls ${stalls.false} (${perDay(stalls.perDay)}, ${per100(stalls)}), real ${stalls.real}, not yet decided ${stalls.open}`,
+    ...Object.entries(stalls.byRepo ?? {}).map(([r, s]) => `    ${r}: false stalls ${s.false} over ${s.days.toFixed(2)} readable days (${perDay(s.perDay)}), ${per100(s)}${s.pausedMs ? `; ${hours(s.pausedMs)} usage-paused left out` : ''}`),
+    ...Object.entries(stalls.lateLedgers ?? {}).map(([r, ms]) => `  ${r}'s ticket ledger starts ${dayOf(ms)}: its days before then are not counted`)].join('\n');
 }
 
-// A window's figures; its stalls name the repos whose ledger starts after the window does.
+// A window's figures: lock waits, holds and false stalls, each repo's over its readable days less its
+// usage pauses; its stalls name the repos whose ledger starts after the window does.
 export function figuresOf(records, w) {
   const late = Object.fromEntries(Object.entries(records.ledgerFrom ?? {}).filter(([, ms]) => ms > w.from));
-  return { locks: lockWaits(records.waits, w), stalls: { ...falseStalls(records.flags, w), lateLedgers: late } };
+  const pauses = records.pauses ?? {};
+  const read = Object.entries(records.ledgerFrom ?? {});
+  // With no ledger read there are no repos to count by, and the window's own days stand.
+  const repos = read.length ? Object.fromEntries(read.map(([slug, from]) => [slug, { from, pauses: pauses[slug] ?? [] }])) : null;
+  return { locks: lockWaits(records.waits, w, pauses), holds: holdStats(records.holds ?? [], w, pauses),
+    stalls: { ...falseStalls(records.flags, w, { repos, spells: records.spells ?? [] }), lateLedgers: late } };
 }
 
 export function reportText({ windows, records, cycle }) {
@@ -328,7 +428,12 @@ export function reportText({ windows, records, cycle }) {
   const unread = records.unread.length ? `no ticket ledger to read flags from: ${records.unread.join(', ')}` : null;
   if (unread) out.push(unread);
   const figs = windows.map((w) => figuresOf(records, w));
-  windows.forEach((w, i) => out.push('', windowText(w.name, w, figs[i])));
+  const lockOrder = (w) => {
+    const seen = (records.seen ?? []).filter((x) => x.key === 'lock-order' && inside(x.at, w));
+    const n = countBy(seen, (x) => `${x.value} (${x.source})`);
+    return seen.length ? `  lock-order as the lease log records it: ${modesText(n)}` : '  lock-order: no line in the window records it';
+  };
+  windows.forEach((w, i) => out.push('', windowText(w.name, w, figs[i]), lockOrder(w)));
   if (windows.length === 2) {
     const g = gate({ baseline: figs[0], current: figs[1], cycleS: cycle.s });
     out.push('', `gate 0 to 1: ${g.verdict.toUpperCase()} — ${g.checks.map((c) => `${c.text}: ${c.verdict}`).join('; ')}${unread ? `; ${unread}` : ''}`);
