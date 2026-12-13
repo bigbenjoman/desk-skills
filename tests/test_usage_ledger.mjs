@@ -5,7 +5,7 @@
 // running one, one resumed in the same log), start records, and a month of fixture transcripts under a
 // login's projects folder, each batch with its own ledger file. Scratch state only.
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
@@ -139,6 +139,37 @@ t('AC1: once a session ends its line is written, the others not again', `${usage
   t('AC1: resumed in the same log and ended again, its one line is read again, then not again', j([lines(b).map((l) => [l.tokens.input, l.stopped_mid]), usageEvents(b)]), j([[[400, false]], 2]));
   const r = U.reconcile({ lines: lines(b), logs: U.logsByRun(b.state, b.queue) });
   t('AC9: the resumed session\'s line matches its worker log', r.ok, true);
+}
+
+// ---- a line whose dollars were read wrong is written again --------------------------------------------
+{
+  const b = batch({ 'DS-3': { key: 'DS-3', lane: 'A', state: 'done' } });
+  log(b, 'DS-3.log', [spawnEv('s-z', at('10', '08:00')), { type: 'result', subtype: 'codex_failed', is_error: true }], at('10', '08:30'));
+  await recordAll(b);
+  // The line as it was written while a result event naming no cost read as 0.
+  writeFileSync(b.usage, jsonl(U.readUsageLog(b.usage).map((l) => ({ ...l, id: 'before', usd: 0 }))));
+  await recordAll(b);
+  await recordAll(b);
+  t('DS-1622: a run\'s line is written again, once, where its log now gives another cost', j(U.readUsageLog(b.usage).map((l) => l.usd)), j([0, null]));
+}
+
+// ---- a start refused after the run ended leaves its preflight in that run's log -------------------------
+{
+  const b = batch({ 'DS-3': { key: 'DS-3', lane: 'A', state: 'triaged' } });
+  const pre = (iso) => ({ type: 'desk_preflight', total_cost_usd: 0.25, num_turns: 1, at: iso });
+  const ran = [pre(at('10', '07:59')), spawnEv('s-p', at('10', '08:00')), initEv('s-p'), say('p1', 'AUTOPILOT_PARK: which way?'), resultEv('s-p')];
+  log(b, 'DS-3.log', ran, at('10', '08:30'));
+  await recordAll(b);
+  log(b, 'DS-3.log', [...ran, pre(at('11', '08:00'))], at('11', '08:00'));
+  await recordAll(b);
+  await recordAll(b);
+  // Moved aside as the next start's round, once another was refused.
+  rmSync(join(b.state, 'logs', 'DS-3.log'));
+  log(b, 'DS-3.log.round1.gz', [...ran, pre(at('11', '08:00')), pre(at('11', '09:00'))], at('11', '09:00'), true);
+  await recordAll(b);
+  t('DS-1622: each later preflight writes the run\'s line again, once, when it ended unchanged', j(U.readUsageLog(b.usage).map((l) => [l.run, l.preflight_usd, l.ended_at])),
+    j([0.25, 0.5, 0.75].map((usd) => [`s-p@${at('10', '08:00')}`, usd, at('10', '08:30')])));
+  t('DS-1622: the ticket\'s cost holds them all', U.ticketRunCost(U.readUsageLog(b.usage)).cost, 1.75);
 }
 
 // ---- AC3, AC4: a ticket on lever arms, an escalation, a model fallback, Stage 7, stopping mid-stage ----
@@ -309,17 +340,19 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   // The PR body, commit messages and Jira comments are composed by the skills a worker runs and the
   // scripts they call, none of which can be run here against a ledger: so every tracked file but the
   // tests, of any kind (skills, agents, hooks, bin/desk-jira, templates), is read for what could carry a
-  // ledger figure. Only the pass, which writes the lines, the Levers view, whose Trends page renders on
-  // this computer alone (test_levers_page.mjs checks only the local Levers writers render it), and the fix-try
-  // inventory, which prints to the terminal of whoever runs it and which nothing else here names, import or
-  // run the usage ledger, and only the ticket ledger names its event; the writer's report lines carry no figure.
+  // ledger figure. Only the pass, which writes the lines, the levers evaluation, whose rows stay in the
+  // repo's state folder and whose printed lines give shares of tickets and no cost, the Levers view, whose
+  // Trends page renders on this computer alone (test_levers_page.mjs checks only the local Levers writers
+  // render it), and the fix-try inventory, which prints to the terminal of whoever runs it and which nothing
+  // else here names, import or run the usage ledger, and only the ticket ledger names its event; the writer's
+  // report lines carry no figure.
   const root = fileURLToPath(new URL('..', import.meta.url));
   const tracked = spawnSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' });
   const all = tracked.stdout.split('\0').filter((f) => f && !f.startsWith('tests/') && f !== 'desk/bin/usage-ledger.mjs')
     .flatMap((f) => { try { const s = readFileSync(join(root, f), 'utf8'); return s.includes('\0') ? [] : [[f, s]]; } catch { return []; } });
   t('AC11: the scan reads the tracked files, the Jira client and the skills among them', j([tracked.status, all.some(([f]) => f === 'bin/desk-jira'), all.some(([f]) => f.startsWith('skills/'))]), j([0, true, true]));
   const importers = all.filter(([, s]) => /(?:from\s+|import\(\s*)['"][^'"]*usage-ledger\.mjs|\bnode\s+['"]?\S*usage-ledger\.mjs/.test(s)).map(([f]) => f);
-  t('AC11: only the pass, which writes the lines, the local Levers view and the fix-try inventory import or run the usage ledger', j(importers.sort()), j(['desk/bin/fix-try-inventory.mjs', 'desk/bin/levers-view.mjs', 'desk/bin/pass.mjs']));
+  t('AC11: only the pass, which writes the lines, the levers evaluation, the local Levers view and the fix-try inventory import or run the usage ledger', j(importers.sort()), j(['desk/bin/fix-try-inventory.mjs', 'desk/bin/levers-evaluate.mjs', 'desk/bin/levers-view.mjs', 'desk/bin/pass.mjs']));
   t('AC11: nothing else names the fix-try inventory, whose output holds ledger figures', j(all.filter(([f, s]) => f !== 'desk/bin/fix-try-inventory.mjs' && s.includes('fix-try-inventory')).map(([f]) => f)), '[]');
   const readers2 = all.filter(([, s]) => s.includes('usage.jsonl')).map(([f]) => f);
   t('AC11: nothing but the usage ledger names its file', j(readers2), '[]');
