@@ -9,7 +9,7 @@ import { decideFollowSteps, followAwaits } from '../desk/bin/pass/follow-steps.m
 import { followGrants } from '../desk/bin/follow-tools.mjs';
 import { readVerdict, readRoots } from '../desk/bin/follow-read.mjs';
 import { readCallLog } from '../desk/bin/usage-ledger.mjs';
-import { withNoIo }from './pass_phase_trap.mjs';
+import { withNoIo } from './pass_phase_trap.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -273,7 +273,7 @@ const STEPS = [CI, { step: 'read audit.jsonl for the cost', row: null }];
     j([readFollow(p, [CI]), [], [['acme__w', 'B', 'follow-steps', 0.04, run.started]]]));
 }
 {
-  const p = output('one',`${FOLLOW_RESULT_MARK} ${j({ steps: [{ n: 0, result: 'pass', found: 'ok', evidence: 'u' }] })}`);
+  const p = output('one', `${FOLLOW_RESULT_MARK} ${j({ steps: [{ n: 0, result: 'pass', found: 'ok', evidence: 'u' }] })}`);
   t('a step the checker left out is failed, its evidence the output file', j(readFollow(p, STEPS).results[1]), j({ ...STEPS[1], result: 'fail', found: 'the checker gave no result for it', evidence: p }));
 }
 {
