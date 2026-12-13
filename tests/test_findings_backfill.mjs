@@ -1,5 +1,5 @@
 // suite: findings backfill (recover the review rounds the findings log is missing)
-// layer: L2
+// layer: L1
 // findings-backfill.mjs over the checked-in state in fixtures/findings-backfill, read back through the
 // levers evaluation's own reading of a ticket's outcomes. No git, no GitHub: the PR's reviews are handed in.
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
