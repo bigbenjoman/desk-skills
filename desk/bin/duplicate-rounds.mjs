@@ -24,48 +24,17 @@ import { turnsIn } from './bench-reuse.mjs';
 import { table, usd } from './cache-report.mjs';
 import { DAY_MS } from './day-keys.mjs';
 import { baseFixKey, configuredRepos } from './desk-env.mjs';
-import { parseFindings, roundKey, roundRows } from './findings.mjs';
-import { markersIn, readLogFile, saidIn } from './harvest.mjs';
+import { reviewRounds, roundKey, roundRows } from './findings.mjs';
+import { readLogFile } from './harvest.mjs';
 import { readQueueAt } from './queue-store.mjs';
 import { logRound, workerLogs } from './worker-cost.mjs';
 
 const DAYS = 21;
 const ROWS = /^(.+)\.findings\.jsonl$/;
 
-// Each review round's dollars in one worker log, by roundKey: null where they were not recorded. A stage
-// marker printed again does not start the stage again, and a self-review line printed after the stage moved
-// on is the Stage 4b's that ended with none, as findings.mjs reviewRounds reads both.
+// Each review round's dollars in one worker log, by roundKey: null where they were not recorded.
 export function roundCosts(logText) {
-  const spans = new Map(); // roundKey -> {from, at}
-  let stage = null;
-  let from = -Infinity;
-  let opened = null; // when the Stage 4b being worked began, until a round ends in it
-  let left = null; // the same of one the worker left with no round ended
-  for (const line of logText.split('\n')) {
-    if (!line.includes('AUTOPILOT_')) continue;
-    let d;
-    try { d = JSON.parse(line); } catch { continue; }
-    if (d?.type !== 'assistant' || d.parent_tool_use_id) continue;
-    const at = Date.parse(d.timestamp);
-    for (const [name, value] of markersIn((d.message?.content ?? []).map(saidIn).filter((s) => s != null))) {
-      if (name === 'AUTOPILOT_STAGE') {
-        const next = value.trim().split(/\s+/)[0].toLowerCase();
-        if (next === stage) continue;
-        const is4b = /^4b\b/.test(next);
-        left = is4b ? null : opened ?? left;
-        opened = is4b ? at : null;
-        stage = next;
-        from = at;
-      }
-      const p = name === 'AUTOPILOT_FINDINGS' ? parseFindings(value) : null;
-      if (!p?.ok || spans.has(roundKey(p.line))) continue;
-      const late = p.line.reviewer === 'self' && left != null;
-      spans.set(roundKey(p.line), { from: late ? left : from, at });
-      if (late) left = null;
-      opened = null;
-      from = at;
-    }
-  }
+  const { spans } = reviewRounds(logText);
   const out = new Map();
   if (!spans.size) return out;
   const { turns, recorded } = turnsIn(logText);

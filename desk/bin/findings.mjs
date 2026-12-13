@@ -91,17 +91,24 @@ export function parseFindings(raw) {
 // What a worker log's own words show of its review rounds, in order: `lines` it printed, `unreadable`
 // [{why, raw}] it printed that do not read, and `missing` rounds that ended with no line, each
 // {head, round, reviewer} for a verdict marker or {reviewer: 'self', stage: <n>} for the n-th Stage 4b.
+// `spans` maps each line's roundKey to {from, at}, epoch ms: when the round's stage began, or the line before
+// it there, and when its own line was first printed. A self-review line printed after its Stage 4b was left
+// runs from that stage's start, or has no span (`from` NaN) where another round's line came between.
 export function reviewRounds(logText) {
+  const spans = new Map();
+  let stage = null;
+  let from = -Infinity;
   const lines = [];
   const unreadable = [];
   const verdicts = [];
   const missing = [];
   let stage4b = 0;
-  let open = null; // the Stage 4b being worked: {n, rounds, skipped}
+  let open = null; // the Stage 4b being worked: {n, rounds, skipped, from}
   let doneSkipped = false; // an AUTOPILOT_DONE saying review=SKIPPED: its Stage 4b ran no round
-  const unfinished = []; // each Stage 4b left with no round in it, and how many lines preceded its end
-  const close = () => { if (open && !open.rounds) unfinished.push({ n: open.n, after: lines.length, skipped: open.skipped }); open = null; };
-  for (const text of readLog(logText).said) {
+  const unfinished = []; // each Stage 4b left with no round in it, when it began, and how many lines preceded its end
+  const close = () => { if (open && !open.rounds) unfinished.push({ n: open.n, after: lines.length, skipped: open.skipped, from: open.from }); open = null; };
+  const { said, times } = readLog(logText);
+  for (const [i, text] of said.entries()) {
     const events = [
       ...[...text.matchAll(MARKER)].map((m) => ({ at: m.index, kind: m[1], value: m[2] })),
       ...[...text.matchAll(VERDICT)].map((m) => ({ at: m.index, kind: 'verdict', head: m[1], round: Number(m[2]) })),
@@ -110,8 +117,11 @@ export function reviewRounds(logText) {
     for (const e of events) {
       if (e.kind === 'AUTOPILOT_STAGE') {
         const is4b = /^4b\b/i.test(e.value.trim());
-        if (is4b && !open) open = { n: ++stage4b, rounds: 0, skipped: false };
+        if (is4b && !open) open = { n: ++stage4b, rounds: 0, skipped: false, from: times[i] };
         else if (!is4b) close();
+        // A stage marker printed again does not start the stage again.
+        const next = e.value.trim().split(/\s+/)[0].toLowerCase();
+        if (next !== stage) [stage, from] = [next, times[i]];
       } else if (e.kind === 'skipped') { if (open) open.skipped = true; }
       else if (e.kind === 'AUTOPILOT_DONE') {
         if (/\breview=SKIPPED\b/i.test(e.value)) doneSkipped = true;
@@ -119,6 +129,12 @@ export function reviewRounds(logText) {
       } else if (e.kind === 'AUTOPILOT_FINDINGS') {
         const p = parseFindings(e.value);
         if (!p.ok) { if (!unreadable.some((u) => u.raw === e.value)) unreadable.push({ why: p.why, raw: e.value }); continue; }
+        if (!spans.has(roundKey(p.line))) {
+          const left = !open && p.line.reviewer === 'self' ? unfinished.findLast((s) => !lines.slice(s.after).some((l) => l.reviewer === 'self')) : null;
+          if (left) from = left.after === lines.length ? left.from : NaN;
+          spans.set(roundKey(p.line), { from, at: times[i] });
+          from = times[i];
+        }
         lines.push(p.line);
         if (open) open.rounds++;
       } else if (e.kind === 'verdict') {
@@ -134,7 +150,7 @@ export function reviewRounds(logText) {
     if (!lines.slice(s.after).some((l) => l.reviewer === 'self')) missing.push({ reviewer: 'self', stage: s.n });
   }
   for (const v of verdicts) if (stillMissing(lines, v)) missing.push(v);
-  return { lines, unreadable, missing };
+  return { lines, unreadable, missing, spans };
 }
 
 const readJsonl = (path) => {

@@ -126,6 +126,8 @@ const day = (hhmm, x) => turn({ at: `2026-11-18T${hhmm}:00Z`, tokens: 1000, ...x
 const self = { reviewer: 'self', started: '2026-11-18T10:01:00Z', fingerprint: 1 };
 t('a self-review line printed after the stage moved on is priced from its Stage 4b',
   costs([day('09:00'), day('10:00', { stage: '4b/9 self-review' }), day('10:10'), day('10:20', { stage: '5/9 evidence' }), day('10:30', { round: self }), result(5)]), [3]);
+t('one printed after another round\'s line is of unknown cost, so no turn is counted in two rounds',
+  costs([day('10:00', { stage: '4b/9 self-review' }), day('10:10'), day('10:20', { stage: '7/9 pr' }), day('10:30', { round: { ...self, reviewer: 'pr' } }), day('10:40', { round: self }), result(5)]), [1, null]);
 t('a stage marker printed again mid-round does not start the round again',
   costs([day('10:00', { stage: '4b/9 self-review' }), day('10:10'), day('10:20', { stage: '4b/9 self-review' }), day('10:30', { round: self }), result(4)]), [3]);
 
