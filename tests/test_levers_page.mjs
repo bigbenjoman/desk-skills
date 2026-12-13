@@ -251,7 +251,7 @@ function run(html, { hash = '', now = NOW2, store = {}, clipboard = true } = {})
 // The Overview's headline, the verdict card's <h2>.
 const headlineOf = (view) => mainOf(P.renderPages(view)['index.html']).split('<h2 id="vh">')[1]?.split('</h2>')[0] ?? '';
 
-// DS-1661: the headline's figures are last week's, so a problem is its own sentence naming its own period.
+// The headline's figures are last week's, so a problem is its own sentence naming its own period.
 {
   const headWith = (toDate, lastWeek, rows = []) => {
     const v = structuredClone(six);
