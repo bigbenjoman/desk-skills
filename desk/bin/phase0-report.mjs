@@ -349,11 +349,13 @@ export function totalOf(list) {
 // ---- red CI --------------------------------------------------------------------------------------
 const runGh = (args) => spawnSync('gh', args, { encoding: 'utf8' });
 
+// The most failed runs failedRuns lists, so a list this long may have left some out.
+export const FAILED_RUNS_MAX = 500;
 // Failed workflow runs created since `since`, each with its failed jobs' names: { runs: [{ branch,
 // jobs }] } or { unreadable }. With `jobs` false, only the list is read and `jobs` is null.
 export function failedRuns({ repo, since, gh = runGh, jobs: withJobs = true }) {
   const day = new Date(since).toISOString().slice(0, 10);
-  const list = gh(['run', 'list', '--repo', repo, '--status', 'failure', '--created', `>=${day}`, '--limit', '500', '--json', 'databaseId,headBranch,workflowName']);
+  const list = gh(['run', 'list', '--repo', repo, '--status', 'failure', '--created', `>=${day}`, '--limit', String(FAILED_RUNS_MAX), '--json', 'databaseId,headBranch,workflowName']);
   if (list.status !== 0) return { unreadable: `gh run list failed: ${String(list.stderr ?? '').trim().split('\n').pop() || `exit ${list.status}`}` };
   let runs;
   try { runs = JSON.parse(list.stdout); } catch { return { unreadable: 'gh run list printed something that is not JSON' }; }
