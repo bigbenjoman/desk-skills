@@ -843,12 +843,12 @@ import {
   decideUntilHolds,
   outsideStepOf,
 } from './pass/parks.mjs';
+import { prFacts } from './pass/pr-facts.mjs';
 import {
   branchPrOf,
   listsPath,
   prLists,
 } from './pass/pr-lists.mjs';
-import { prFacts } from './pass/pr-facts.mjs';
 import * as PRR from './pass/pr-read.mjs';
 import {
   decidePrStatus,
