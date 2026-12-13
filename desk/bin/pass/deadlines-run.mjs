@@ -1,10 +1,13 @@
 // What the deadlines section reads from config and writes to its logs, kept out of pass.mjs so the
 // decision code (pass/deadlines.mjs) stays pure. Each takes the pass's env module (E) and state
 // directory by their pass.mjs names.
+import { revertFirstMode } from '../revert-first.mjs';
+import {
+  handoffRequeueOn,
+  runAwareMode,
+} from './deadlines.mjs';
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { handoffRequeueOn, runAwareMode } from './deadlines.mjs';
-import { revertFirstMode } from '../revert-first.mjs';
 
 const appendLine = (file, entry) => { try { appendFileSync(file, `${JSON.stringify(entry)}\n`); } catch { /* unwritable: its line is still said */ } };
 
@@ -15,12 +18,15 @@ const appendLine = (file, entry) => { try { appendFileSync(file, `${JSON.stringi
 export function deadlineConfig(E, state) {
   const read = (id, parse, dflt) => { try { return parse(E.configValue(id)); } catch { return dflt; } };
   const repoState = E.repoStateOf(state);
+  const runAware = read('progress-run-aware', runAwareMode, 'off');
   return {
     handoffRequeue: read('handoff-requeue', handoffRequeueOn, false),
     stallRestart: read('stall-restart', revertFirstMode, 'shadow'),
-    runAware: read('progress-run-aware', runAwareMode, 'off'),
+    runAware,
     logRestart: (entry) => appendLine(join(state, 'stall-restart.jsonl'), entry),
     logRunAware: (entry) => appendLine(join(repoState, 'progress-run-aware.jsonl'), entry),
+    // closedRunsOf below at this row's mode.
+    closedRuns: (tickets, testRuns) => closedRunsOf(tickets, runAware, testRuns),
   };
 }
 

@@ -1,9 +1,17 @@
 // suite: pass deadlines effects: the deadlines section's config rows, its logs, and the closed test runs it reads
 // layer: L1
-import { mkdtempSync, mkdirSync, readFileSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import {
+  closedRunsOf,
+  deadlineConfig,
+} from '../desk/bin/pass/deadlines-run.mjs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { closedRunsOf, deadlineConfig } from '../desk/bin/pass/deadlines-run.mjs';
+import { join } from 'node:path';
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
@@ -47,6 +55,8 @@ t('no pause reads nothing', closedRunsOf({ C: tickets.C }, 'on', runs), []);
 t('no call while off or unpaused', asked.length, 0);
 t('shadow reads closed runs', closedRunsOf(tickets, 'shadow', runs), [{ id: 'r1' }]);
 t('since the oldest pause', asked, [Date.parse('2026-12-13T09:00:00Z')]);
+t('config binds its mode: off', deadlineConfig(env({}), state).closedRuns(tickets, runs), []);
+t('config binds its mode: shadow', c.closedRuns(tickets, runs), [{ id: 'r1' }]);
 t('unreadable records read none', closedRunsOf(tickets, 'on', { closedRuns: () => { throw new Error('x'); } }), []);
 
 console.log(fails ? `${fails} failed` : 'all passed');

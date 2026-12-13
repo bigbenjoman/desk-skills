@@ -759,11 +759,11 @@ import {
   queueCommand,
   refusedLine,
 } from './pass/ctx.mjs';
+import { deadlineConfig } from './pass/deadlines-run.mjs';
 import {
   decideDeadlines,
   mergeRecheck,
 } from './pass/deadlines.mjs';
-import { closedRunsOf, deadlineConfig } from './pass/deadlines-run.mjs';
 import { decideDoneWhen } from './pass/done-when.mjs';
 import {
   PACE_HELD,
@@ -10265,7 +10265,7 @@ runPhase({
 // queue holding it for the next pass. Config §3b "Restart a hung worker" (unset is shadow) restarts a
 // hung worker once per head at on, and only says it at shadow; "Progress clock pauses for test runs"
 // (unset is off) pauses the progress clock for a ticket's test runs (pass/deadlines-run.mjs reads both).
-const { handoffRequeue: HANDOFF_REQUEUE, stallRestart: STALL_RESTART, runAware: RUN_AWARE, logRestart, logRunAware } = deadlineConfig(E, STATE);
+const { handoffRequeue: HANDOFF_REQUEUE, stallRestart: STALL_RESTART, runAware: RUN_AWARE, logRestart, logRunAware, closedRuns: closedRunsOf } = deadlineConfig(E, STATE);
 // Pacing holds no fix try, which stays spawnable under it.
 const handoffHoldOf = (key) => (held === PACE_HELD && spawnable.some((r) => r.key === key) ? null : held)
   ?? (baseHold ? 'the batch base holds every spawn this pass'
@@ -10300,7 +10300,7 @@ runPhase({
     let testRuns = [];
     try { testRuns = TEST_RUNS.openRuns({ startsOf: (pids) => ledgerStarts(pids, E.psRows) }); } catch { /* unread: none this pass */ }
     // The run records closed since the oldest open run pause began, so a pause ends at its runs' close.
-    const closedRuns = closedRunsOf(tickets, RUN_AWARE, TEST_RUNS);
+    const closedRuns = closedRunsOf(tickets, TEST_RUNS);
     return { tickets, at: PASS_AT, dry: DRY, slotHeld: SLOT_HELD, collisionHeld, handoffRequeue: HANDOFF_REQUEUE, stallRestart: STALL_RESTART, runAware: RUN_AWARE, registryRead: REGISTRY.read, handoffHolds, mergeAnswers, testRuns, closedRuns };
   },
   decide: decideDeadlines,
