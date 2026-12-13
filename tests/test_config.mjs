@@ -1351,6 +1351,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'cloud-idle-nudge|3b|Nudge an idle cloud session after (minutes)', // issue-1974
     'cloud-design-fetch|3b|Cloud sessions fetch design refs', // DS-1290
     'stall-restart|3b|Restart a hung worker', // DS-1105
+    'progress-run-aware|3b|Progress clock pauses for test runs', // DS-1653
     'smoke-tier|4|Smoke tier', // DS-1176
     'local-gate|4|Local gate attestation',
     'feature-main-first|3b|Feature main first', // DS-1194
