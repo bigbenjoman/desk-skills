@@ -129,7 +129,8 @@ const metric = (name, minimum) => Object.freeze({ metric: name, direction: 'down
 // A quality-risk or factorial lever may name the `bands` (BANDS) whose tickets alone draw it and a fixed
 // `share` (at most MAX_SHARE) it is drawn on for in place of its layer's ramp or on share (scopeOf).
 // A lever whose dropped review seats run in shadow beside it declares `shadow: true`, and like a finder
-// model lever is loaded with SHADOW_MISSES as its `shadow` guardrail.
+// model lever is loaded with SHADOW_MISSES as its `shadow` guardrail. One that may adopt only once enough
+// of its arm's rounds ran in shadow names how many in `shadow_rounds`.
 export const ENTRIES = Object.freeze({
   // How a start's preflight runs: `config` runs every check on the worker's model at its default effort;
   // `fingerprint` skips a preflight whose inputs passed before (preflight-fingerprint.mjs) and runs the
@@ -210,10 +211,12 @@ export const ENTRIES = Object.freeze({
   // desk-review's seats per round (rereview-seats.mjs): `config` runs the whole panel every round;
   // `narrow` runs only correctness and codex from round 2, with each seat holding an open finding and
   // requirements on an open gap; `narrow+small` also runs a small diff's round 1 on correctness and
-  // requirements alone. The seats an arm drops run in shadow on a sample of its rounds.
+  // requirements alone. The seats an arm drops run in shadow on a sample of its rounds. It is weighed on
+  // what review costs (levers-evaluate.mjs reviewCost), and adopts only once `shadow_rounds` of its arm's
+  // rounds have run their dropped seats in shadow.
   'rereview-seats': {
-    layer: 'quality-risk', trialled: true, values: REREVIEW_ARMS, baseline: 'config', shadow: true,
-    mechanism: metric('dollars per ticket', null),
+    layer: 'quality-risk', trialled: true, values: REREVIEW_ARMS, baseline: 'config', shadow: true, shadow_rounds: 20,
+    mechanism: metric('review-stage dollars per merged ticket', 0.15),
     trips: [POST_MERGE_REVERT, ownStepError('desk-env seats'), AUDIT_P0],
     code: [code('desk/bin/rereview-seats.mjs'), code('desk/bin/desk-env-cli.mjs', 'seats')],
     preconditions: [],
@@ -396,6 +399,7 @@ export const REASON_CODES = Object.freeze({
   ramp_clean: 'its tickets so far ran with no hard trip, so it reaches more tickets',
   audit_missing: 'no blind audit has been recorded in this repo yet',
   audits_pending: 'blind audits are due and not yet recorded',
+  shadow_rounds_short: 'too few of its arm\'s review rounds have run its dropped seats in shadow to judge what they would miss',
   value_missing: 'a lever with more than two arms is kept or set by hand with no value of its own recorded, so its tickets cannot be assigned arms',
   pair_revert_no_figure: 'the pair trial was ended on a guardrail with no figure, so that end no longer counts',
   held_for_harm: 'a signal crossed its sequential test\'s boundary, so the lever is held for harm and Ben decides',
@@ -515,8 +519,10 @@ export function loadRegistry(entries = ENTRIES, names = LEVERS) {
     const scope = scopeOf(name, e);
     if ('shadow' in e && e.shadow !== true) throw new LeverRegistryError(`lever-registry: lever "${name}" has shadow "${e.shadow}"; want true, or no shadow key`);
     const shadow = e.shadow === true || e.model === 'finder';
+    if ('shadow_rounds' in e && !(shadow && Number.isInteger(e.shadow_rounds) && e.shadow_rounds > 0)) throw new LeverRegistryError(`lever-registry: lever "${name}" has shadow_rounds "${e.shadow_rounds}"; want a whole number above 0 on a lever judged on its shadow sample`);
     out[name] = Object.freeze({
-      name, layer: e.layer, trialled: e.trialled, ...('model' in e ? { model: e.model } : {}), ...('stage' in e ? { stage: e.stage } : {}), ...(shadow ? { shadow: SHADOW_MISSES } : {}), ...valuesOf(name, e), mechanism: Object.freeze({ ...e.mechanism }),
+      name, layer: e.layer, trialled: e.trialled, ...('model' in e ? { model: e.model } : {}), ...('stage' in e ? { stage: e.stage } : {}), ...(shadow ? { shadow: SHADOW_MISSES } : {}),
+      ...('shadow_rounds' in e ? { shadow_rounds: e.shadow_rounds } : {}), ...valuesOf(name, e), mechanism: Object.freeze({ ...e.mechanism }),
       ...('rows' in e ? { rows: e.rows } : {}), guardrails: ownGuardrails(name, e), trips: Object.freeze([...e.trips]), code: Object.freeze([...e.code]),
       ramp: RAMPS[e.layer], ...scope, preconditions: Object.freeze([...e.preconditions]),
     });
