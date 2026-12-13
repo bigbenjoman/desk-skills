@@ -17,7 +17,7 @@ for (const k of Object.keys(process.env)) if (k.startsWith('DESK_')) delete proc
 process.env.HOME = join(T, 'home');
 process.env.DESK_HOME = join(T, 'home', '.claude', 'desk');
 process.env.DESK_CONFIG_ROOT = join(T, 'config');
-const { prLists, listsPath, LIST_MS, REVIEWS_UNREAD_MS } = await import('../desk/bin/pass/pr-lists.mjs');
+const { prLists, listsPath, branchPrOf, LIST_MS, REVIEWS_UNREAD_MS } = await import('../desk/bin/pass/pr-lists.mjs');
 
 const REPO = 'acme/widgets';
 const path = listsPath(join(T, 'cache'), REPO);
@@ -130,6 +130,18 @@ t('no cache directory or no repo keeps nothing', [listsPath(null, REPO), listsPa
   said = [];
   try { odd.open(); } catch (e) { said.push(e.message); }
   t('an open list that is not a list throws; a merged one reads as empty', [said, odd.merged()], [['gh pr list --state open: not a PR list'], []]);
+}
+
+// The advance step's open PR from a ticket's branch comes from the shared list, not a per-branch read.
+{
+  const open = [{ number: 7, headRefName: 'fix/A-1', isCrossRepository: true }, { number: 8, headRefName: 'fix/A-1', isCrossRepository: false }, { number: 9, headRefName: 'fix/B-1' }];
+  const gh = fake({ prs: { open, merged: [] } });
+  const bp = join(T, 'cache-branch', 'l.json');
+  const a = prLists({ repo: REPO, path: bp, run: gh.run, now });
+  t('the open PR from a branch, not a fork\'s, by number as gh pr list --head prints it', [branchPrOf(a, 'fix/A-1'), branchPrOf(a, 'fix/B-1')], ['8', '9']);
+  t('one list read serves every branch in the pass, none per branch', gh.calls, ['open +requests']);
+  const b = prLists({ repo: REPO, path: bp, run: gh.run, now });
+  t('a branch the kept copy has no PR from is read live once, then found empty', [branchPrOf(b, 'fix/C-1'), branchPrOf(b, 'fix/D-1'), gh.calls.length], ['', '', 2]);
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

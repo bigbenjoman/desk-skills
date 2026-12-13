@@ -843,10 +843,7 @@ import {
   decideUntilHolds,
   outsideStepOf,
 } from './pass/parks.mjs';
-import {
-  listsPath,
-  prLists,
-} from './pass/pr-lists.mjs';
+import { branchPrOf, listsPath, prLists } from './pass/pr-lists.mjs';
 import * as PRR from './pass/pr-read.mjs';
 import {
   decidePrStatus,
@@ -2834,14 +2831,8 @@ const ADVANCE_HANDLERS = {
   cloud: (a, s) => advanceCloud(CTX, s.t),
   'no-progress': (a, s) => recordNoProgress(CTX, s.t, s.log, a.repeat),
   'session-procs': (a) => sessionProcs(a.sid),
-  // The open PR from the ticket's branch, from the pass's one open-PR list rather than a per-branch read:
-  // read live where the kept copy finds none (openConfirmed), and per branch only where the list fails.
-  'open-pr': (a) => {
-    try {
-      const n = prListsNow().openConfirmed((l) => l.prs.find((p) => p?.headRefName === a.branch && !p?.isCrossRepository && Number.isFinite(Number(p?.number)))?.number ?? null);
-      return n == null ? '' : String(n);
-    } catch { return openPr(a.branch) ?? ''; }
-  },
+  // The open PR from the branch, from the pass's one open-PR list (branchPrOf); per branch only where it fails.
+  'open-pr': (a) => { try { return branchPrOf(prListsNow(), a.branch); } catch { return openPr(a.branch) ?? ''; } },
   // The open PRs, not from forks, whose title or head names the key, from the pass's one open-PR list;
   // decideAdvance keeps only those naming it first of its family (namedFirst).
   'open-pr-naming': (a) => {

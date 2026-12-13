@@ -32,6 +32,14 @@ export const listsPath = (dir, repo) => (dir && /^[^/\s]+\/[^/\s]+$/.test(repo ?
 
 const none = (v) => v == null || (Array.isArray(v) && v.length === 0);
 
+// The number of the open PR from `branch` (not from a fork) in `lists` (prLists), as `gh pr list --head
+// <branch> --state open -q '.[0].number'` prints it, or '' with none: from the kept open list, and read
+// live where that finds none (openConfirmed), so a PR opened since the kept read is still found.
+export function branchPrOf(lists, branch) {
+  const n = lists.openConfirmed((l) => l.prs.find((p) => p?.headRefName === branch && !p?.isCrossRepository && /^\d+$/.test(String(p?.number ?? '')))?.number ?? null);
+  return n == null ? '' : String(n);
+}
+
 // The lists of `repo` (owner/name). `run(what, args, opts)` is gh: its output, or a throw naming `what`.
 // `path` null keeps nothing on disk. Each list is read at most once a pass (base-reads.mjs memo): a failed
 // read throws again on a later call with no second read. `confirmed(pick)` is `pick` of the list, and
