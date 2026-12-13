@@ -15,6 +15,7 @@
 // makes the tick's one batched read and no per-PR view. An undraft decided on the tick's read
 // confirms the head live before it marks the PR ready (headMoved): that read decides a write.
 import { logWrittenAt } from '../desk-q-audit.mjs';
+import { latestPerCheck, normaliseRollup } from '../gate.mjs';
 import { DEGRADED_ENV, prRead } from '../mirror/reads.mjs';
 import { FRESH_PR_FIELDS, prViewOf } from '../pr-reads.mjs';
 
@@ -104,4 +105,18 @@ export function prView(n, { repo, args, tick, before, run, finished = null, unre
   const live = before(args) === undefined;
   const raw = run(args, m.mode === 'degraded' ? { env: { ...process.env, ...DEGRADED_ENV } } : {});
   try { return { v: JSON.parse(raw), copied: false, live }; } catch { return null; }
+}
+
+// PR #n's checks for a clears-when checks-pass (clears-when.mjs checkCond): { headRefOid, checks },
+// checks the latest run of each, as the gate reads them (gate.mjs latestPerCheck). With mirror reads on
+// they are the mirror's copy; a copy too old to decide on is { unread: why }, a fresh
+// one asked of the mirror and nothing read live, so the condition stays uncleared this pass. Else
+// `run(opts)` reads `gh pr view n --json headRefOid,statusCheckRollup`, under
+// DESK_GH_MIRROR=degraded with the mirror down. Throws where GitHub has no such PR, as a live read would.
+export function checksView(n, { repo, run }) {
+  const m = prRead(repo, n);
+  if (m.source === 'unread') return { unread: m.why };
+  if (m.source === 'gone') throw new Error(`gh pr view ${n}: ${m.why}`);
+  const v = m.source === 'mirror' ? m.view : JSON.parse(run(m.mode === 'degraded' ? { env: { ...process.env, ...DEGRADED_ENV } } : {}));
+  return { headRefOid: v?.headRefOid, checks: latestPerCheck(normaliseRollup(v?.statusCheckRollup)) };
 }
