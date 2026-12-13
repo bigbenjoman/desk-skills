@@ -267,6 +267,13 @@ export function sweepDue(state, now = Date.now()) {
   return now - last >= SCAN_EVERY_MS;
 }
 
+// Whether queue <q> holds a ticket one of this clone's design refs lists, so the pass's sweep judges that
+// ref. Read from the refs as last fetched, with no network: cheap enough for the supervisor's idle tick.
+export function ownsDesignRef(root, q) {
+  const keys = new Set(Object.entries(everyTicket(q)).map(([k, t]) => t?.key ?? k));
+  return keys.size > 0 && designsOnRefs(root, '').some((r) => r.tickets.some((k) => keys.has(k)));
+}
+
 // The reverts a sweep needs read: origin's <branch> since the first merge any in-scope ref's tickets
 // record, or none to read where no queue records one.
 function revertsFor(root, branch, refs, rows) {
@@ -333,10 +340,14 @@ export function liveJira(cwd) {
 // read from origin's <branch>, nothing new started past `deadline`. -> the lines for the pass's report.
 export function passSweep({ root, state, branch, deadline = null, now = Date.now() }) {
   if (!sweepDue(state, now)) return [];
-  const perm = E.permission('branch-delete');
   try {
+    const perm = E.permission('branch-delete');
     return sweep({ root, state, dir: designDir(), batches: allBatches(E.repoSlug()), jira: liveJira(root), perm, allowed: perm === 'yes', branch, deadline, now, scan: true }).lines;
-  } catch (e) { return [`design refs: not swept (${lastLine(e)})`]; }
+  } catch (e) {
+    // Counted as the day's scan, as an unreadable origin is: the supervisor wakes an idle batch while one is due.
+    try { append(state, [{ kind: 'scan', at: new Date(now).toISOString() }]); } catch { /* left due */ }
+    return [`design refs: not swept (${lastLine(e)})`];
+  }
 }
 
 // ---- desk-cleanup's CLI ---------------------------------------------------------------------------

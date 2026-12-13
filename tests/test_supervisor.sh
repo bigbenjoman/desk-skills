@@ -778,6 +778,37 @@ check "DS-1216 once the interval has passed, it runs a pass, which makes the ste
 SETTLED='{"A":{"key":"A","state":"done","result":{"pr":7}}}'
 queue true '{}' "$DONE" b1216b
 
+# ---- DS-1469: an idle batch owning a design ref wakes for the repo's daily design ref sweep ---------
+# Only a pass sweeps, and its sweep deletes the ref on origin (design-refs.mjs). The repo's refs are read
+# as last fetched; design-refs.jsonl's scan line says when the sweep last ran.
+G="git -C $T/repo -c user.name=t -c user.email=t@example.com"
+$G init -q
+# design_ref <name> <ticket>: a design ref whose source.json lists that ticket.
+design_ref(){
+  local blob tree c
+  blob=$(printf '{"url":"https://claude.ai/design/p/%s","tickets":["%s"]}\n' "$1" "$2" | $G hash-object -w --stdin)
+  tree=$(printf '100644 blob %s\tsource.json\n' "$blob" | $G mktree)
+  c=$($G commit-tree -m "design $1" "$tree"); $G update-ref "refs/desk/designs/$1" "$c"
+}
+scanned(){ printf '{"kind":"scan","at":"%s"}\n' "$1" > "$T/state/design-refs.jsonl"; }
+design_ref d1469 A; scanned 2020-01-01T00:00:00.000Z
+tl_queue b1469 ''
+: > "$T/pass.calls"
+out=$(tick); out=$(tick)
+check "DS-1469 AC1 an idle batch owning a design ref, with the sweep due, runs a pass for it" '[ "$(count "$T/pass.calls")" = 2 ]'
+scanned "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+out=$(tick); out=$(tick)
+check "DS-1469 AC2 once the sweep ran less than a day ago, the idle batch runs no pass for it" '[ "$(count "$T/pass.calls")" = 2 ]'
+scanned 2020-01-01T00:00:00.000Z
+SETTLED='{"Z":{"key":"Z","state":"done","result":{"pr":7}}}'
+tl_queue b1469b ''
+: > "$T/pass.calls"
+out=$(tick); out=$(tick)
+check "DS-1469 AC3 an idle batch owning no design ref runs no pass for a due sweep" '[ "$(count "$T/pass.calls")" = 1 ]'
+rm -rf "$T/repo/.git" "$T/state/design-refs.jsonl"
+SETTLED='{"A":{"key":"A","state":"done","result":{"pr":7}}}'
+queue true '{}' "$DONE" b1469c
+
 # ---- DS-783 AC2: an idle batch whose blind audit has exited runs a pass, which records it -----------
 verdict '{"status":"idle","code":11,"message":"IDLE","waiting":[],"parked":[],"notify":true,"push":[]}'
 AQ=$(node -e 'import(process.argv[1]).then((m) => console.log(m.auditQueueFile("acme__widgets")))' "$B/levers-audit.mjs")
