@@ -215,6 +215,9 @@ const wrote = (writes, ...lost) => [...EVENTS.filter((e) => !lost.includes(e.id)
   const on16 = (state) => [LATER, { result: { pr: 16 }, merged_pr: [12], requeued_at: LATER, pr_status: { pr: 16, state, merged_at: state === 'MERGED' ? AT16 : null } }];
   const on17 = [LAST, { result: { pr: 17 }, merged_pr: [12, 16], pr_status: { pr: 17, state: 'OPEN' } }];
   t('a later PR merged with no record of its own counts at GitHub\'s time, behind a later status too', [noted({ ...AT12, 16: { at: AT16 } }, DONE, on16('MERGED')), noted({ ...AT12, 16: { at: AT16 }, 17: {} }, DONE, on16('MERGED'), on17, named)], [4, 4]);
+  // Requeued onto PR 16, which a pass has seen opened (draft_pr) and a person merged before the worker reported it.
+  const draft16 = [LATER, { result: null, merged_pr: [12], requeued_at: LATER, draft_pr: 16 }];
+  t('a later PR recorded only as a draft is read too', noted({ ...AT12, 16: { at: AT16 } }, DONE, draft16), 4);
   t('and is left out where GitHub shows it closed unmerged', noted({ ...AT12, 16: {} }, DONE, on16('CLOSED'), named), 3);
   // Round 8's second finding: a later record with a PR replaced the one with none, and a pass archived the ticket.
   t('a ticket archived since is read from its archived row, with no command to refuse', outcome({ ...AT12, 15: { at: LATER } }, DONE, [[LATER, driver, 15]], { archived: true }).merges, 4);
@@ -224,7 +227,12 @@ const wrote = (writes, ...lost) => [...EVENTS.filter((e) => !lost.includes(e.id)
   t('another repo\'s PR is never asked for by its number here', asked, [12]);
   asked.length = 0;
   const twin = outcome(AT12, { ...DONE, merged_pr: [{ pr: 12, url: 'https://github.com/o/other/pull/12' }] }, []);
-  t('nor does it hide this repo\'s PR of the same number', [twin.merges, asked], [3, [12]]);
+  t('a PR named bare and as another repo\'s of the same number may be either, so no figure', [twin.why, asked], [`1 merge recorded with no PR may be one already counted or not (T-2 at ${FIRST}: PR #12 may be another repo's)`, []]);
+  asked.length = 0;
+  const elsewhere = { ...DONE, result: { pr: 7 }, pr_status: { pr: 7, state: 'MERGED', url: 'https://github.com/o/other/pull/7' } };
+  const closedThere = outcome({ 7: { at: FIRST } }, elsewhere, []);
+  t('a ticket closed on another repo\'s PR never takes this repo\'s PR of that number, named bare by its ledger', [closedThere.why, asked], [`1 merge recorded with no PR may be one already counted or not (T-2 at ${FIRST}: PR #7 may be another repo's)`, []]);
+  t('one named as this repo\'s too is read', outcome(AT12, { ...DONE, merged_pr: [{ pr: 12, url: 'https://github.com/o/other/pull/12' }, { pr: 12, url: 'https://github.com/o/acme/pull/12' }] }, []).merges, 3);
   // T-9, admitted in no cohort here at `from`, its merge typed at `when` with no PR, its queue row `row`.
   const scoreOther = (from, when, { row, view } = {}) => score({ view, batches: inQueue(row ? { 'T-9': row } : {}), events: [...EVENTS, { type: 'admitted', key: 'T-9', batch: 'standing', at: from, data: {} },
     { type: 'legacy_set', key: 'T-9', batch: 'standing', at: when, data: { fields: { merge: { by: null, pr: null, head_sha: null, base: null, at: when } } } }].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)) }).c;

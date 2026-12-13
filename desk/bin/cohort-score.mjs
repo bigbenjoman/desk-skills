@@ -31,7 +31,7 @@
 import { existsSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promotionPr, readQueue } from './batch-state.mjs';
+import { promotionPr, readQueue, recordedPrs } from './batch-state.mjs';
 import { allBatches, recordedPromotion } from './batches.mjs';
 import { usd } from './cache-report.mjs';
 import { DAY_MS, addDays, keyMs, monthOf } from './day-keys.mjs';
@@ -134,19 +134,25 @@ export const unnamedMerges = (events) => [...new Map(mergesIn(events).filter((r)
 // unnamedMerges names them. A PR nothing of the ticket's names is not found.
 //   -> { events: `events` with each settled ticket's merges replaced by GitHub's, appended as `merged` events,
 //        settled: the keys of those tickets, unsettled: Map key -> { why, open }, `open` where a PR could not be
-//        read, so a merge of the ticket's may be missing from any time on }
+//        read or may be another repo's, so a merge of the ticket's may be missing from any time on }
 export function settleUnnamed(events, { batches, ghRepo, view }) {
   const here = repoOfPr(`https://github.com/${ghRepo}/pull/`);
   const keys = new Set(events.filter((e) => e.key && mergeOf(e) && mergeOf(e).pr == null).map((e) => e.key));
   const read = new Map(), added = [], unsettled = new Map();
   for (const key of keys) {
     const recs = events.filter((e) => e.key === key && mergeOf(e));
-    // This repo's PRs, by number: one of another repo's of the same number never stands for it.
-    const prs = new Set();
-    const note = (pr, url = null) => { if (pr != null && Number.isInteger(Number(pr)) && (!url || repoOfPr(url) === here)) prs.add(Number(pr)); };
+    // This repo's PRs, by number. A number named with no url is this repo's, as the queue reads one, unless the
+    // ticket also names another repo's PR of that number and nothing names this repo's: then it may be either.
+    const local = new Set(), foreign = new Set(), bare = new Set();
+    const note = (pr, url = null) => {
+      if (pr == null || !Number.isInteger(Number(pr))) return;
+      (url ? (repoOfPr(url) === here ? local : foreign) : bare).add(Number(pr));
+    };
     const rowPrs = (t) => {
       for (const x of mergedPrs(t)) note(x.pr, x.url);
-      for (const pr of [t.result?.pr, t.merge?.pr, t.pr_status?.pr]) if (pr != null) note(pr, recordedPr(t, pr).url);
+      // Its result's, a cloud session's and a draft's (recordedPrs), one shipped outside its worker, its merge's
+      // and its status's.
+      for (const pr of [...recordedPrs(t), t.shipped_pr, t.merge?.pr, t.pr_status?.pr]) if (pr != null) note(pr, recordedPr(t, pr).url);
     };
     for (const e of events) {
       if (e.key !== key) continue;
@@ -155,18 +161,22 @@ export function settleUnnamed(events, { batches, ghRepo, view }) {
       if (e.data?.fields && typeof e.data.fields === 'object') rowPrs(e.data.fields);
     }
     for (const t of batches.flatMap((b) => [archivedOf(b.q)[key], b.q.tickets?.[key]]).filter(Boolean)) rowPrs(t);
+    const either = [...bare].filter((pr) => foreign.has(pr) && !local.has(pr));
+    const prs = new Set([...local, ...[...bare].filter((pr) => !either.includes(pr))]);
     const got = [...prs].sort((a, b) => a - b).map((pr) => [pr, view(pr)]);
     const merged = got.filter(([, v]) => ms(v?.mergedAt) > 0).map(([pr, v]) => ({ pr, base: v.baseRefName || null, at: new Date(ms(v.mergedAt)).toISOString() }))
       .sort((a, b) => ms(a.at) - ms(b.at));
     const batchOf = (pr) => (recs.find((e) => Number(mergeOf(e).pr) === pr) ?? recs.at(-1)).batch;
     const asEvent = (m) => ({ type: 'merged', key, batch: batchOf(m.pr), at: m.at, data: { by: 'github', pr: m.pr, head_sha: null, base: m.base } });
-    const unread = got.find(([, v]) => !v);
+    const unread = got.find(([, v]) => !v)?.[0];
     // Each is matched to the first unmatched merged by then: a later record can take any an earlier one can.
     const pool = [...merged];
     const unmatched = [...new Set(recs.map(mergeOf).filter((m) => m.pr == null).map((m) => ms(m.at)))].sort((a, b) => a - b)
       .filter((at) => { const i = pool.findIndex((m) => ms(m.at) <= at); if (i >= 0) pool.splice(i, 1); return i < 0; });
-    if (!unread && !unmatched.length) { read.set(key, merged.map(asEvent)); continue; }
-    unsettled.set(key, unread ? { why: `PR #${unread[0]} could not be read from GitHub`, open: true } : { why: 'GitHub shows no PR of the ticket\'s merged by then to match it', open: false });
+    if (unread == null && !either.length && !unmatched.length) { read.set(key, merged.map(asEvent)); continue; }
+    unsettled.set(key, unread != null ? { why: `PR #${unread} could not be read from GitHub`, open: true }
+      : either.length ? { why: `PR #${either[0]} may be another repo's`, open: true }
+        : { why: 'GitHub shows no PR of the ticket\'s merged by then to match it', open: false });
     const named = new Set(recs.map((e) => mergeOf(e).pr).filter((pr) => pr != null).map(Number));
     added.push(...merged.filter((m) => !named.has(m.pr)).map(asEvent));
   }
