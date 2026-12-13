@@ -20,6 +20,7 @@
   "desk/bin/gh-budget.mjs": 4,
   "desk/bin/graduation.mjs": 2,
   "desk/bin/hand-edits.mjs": 1,
+  "desk/bin/handoff.mjs": 1,
   "desk/bin/health.mjs": 4,
   "desk/bin/intake.mjs": 2,
   "desk/bin/issue-close.mjs": 1,

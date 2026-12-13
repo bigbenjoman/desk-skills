@@ -1,11 +1,11 @@
-// The direct GitHub read ratchet (DS-1269): every line of desk/bin/**/*.mjs, desk/bin/**/*.sh and
+// The direct GitHub read ratchet: every line of desk/bin/**/*.mjs, desk/bin/**/*.sh and
 // skills/**/*.md that reads GitHub itself rather than through the mirror, counted per file against a
 // committed baseline that only goes down. tests/test_gh_reads.mjs runs it.
 //
 // A read is `gh pr view|list|checks|status`, `gh run view|list`, `gh issue list`, or `gh api` that does
 // not write (a method other than GET, --input, or fields without -X GET) or, for graphql, holds no
 // mutation; spelled as a shell command (`gh pr view 12`) or as an argument list (`['pr', 'view', …]`,
-// `['api', …]`). One line, one read. A .mjs file runs gh from an argument list, so in one the shell
+// `['api', …]`, or a helper's `gh('pr', 'view', …)`). One line, one read. A .mjs file runs gh from an argument list, so in one the shell
 // spelling counts only where a string opens with it; elsewhere it is a prompt or a message. A comment
 // line in a script is not a read; a line in a skill is, as a skill's text is what a session runs. A
 // line naming desk-jira is that CLI's `api`, not gh's.
@@ -33,9 +33,9 @@ const SHELL_API = /(?<![\w-])gh\s+api(?![\w-])/;
 // allow rule, unless a string opens with it (`execSync('gh pr view 12')`).
 const STRING = new RegExp(String.raw`(?<!\\)${Q}${CMD}`);
 const STRING_API = new RegExp(String.raw`(?<!\\)${Q}gh\s+api(?![\w-])`);
-// Argument-list spelling: ['pr', 'view', …], ['api', …].
-const ARGS = new RegExp(String.raw`\[\s*(?:${word('pr')}${sepRe}(?:${word('view')}|${word('list')}|${word('checks')}|${word('status')})|${word('run')}${sepRe}(?:${word('view')}|${word('list')})|${word('issue')}${sepRe}${word('list')})`);
-const ARGS_API = new RegExp(String.raw`\[\s*${word('api')}\s*[,\]]`);
+// Argument-list spelling: ['pr', 'view', …], ['api', …], or a helper's arguments, gh('pr', 'view', …).
+const ARGS = new RegExp(String.raw`[[(]\s*(?:${word('pr')}${sepRe}(?:${word('view')}|${word('list')}|${word('checks')}|${word('status')})|${word('run')}${sepRe}(?:${word('view')}|${word('list')})|${word('issue')}${sepRe}${word('list')})`);
+const ARGS_API = new RegExp(String.raw`[[(]\s*${word('api')}\s*[,\])]`);
 // What makes a `gh api` line a write.
 const METHOD = new RegExp(String.raw`(?:-X|--method)(?:\s+|=|${Q}\s*,\s*${Q}|\s*,\s*${Q})(?!GET\b)(POST|PATCH|PUT|DELETE)\b`, 'i');
 const GET = new RegExp(String.raw`(?:-X|--method)(?:\s+|=|${Q}\s*,\s*${Q})GET\b`, 'i');

@@ -1,4 +1,4 @@
-// Background reads outside the GitHub mirror (DS-1269). Once the gate, the pass, the merge driver,
+// Background reads outside the GitHub mirror. Once the gate, the pass, the merge driver,
 // pr-watch, needs-you and health read the mirror, a background process (DESK_GH_ROLE background) has
 // no other reason to read GitHub itself, bar these, which stay live:
 //
@@ -8,7 +8,6 @@
 //                                       of an issue's or PR's comments (live until DS-1273)
 //   the ci-main-red issue list          `gh issue list --label ci-main-red` (live until DS-1273)
 //   health's hourly login check         `gh auth status` (health.mjs)
-//   gh api rate_limit                   GitHub does not count it, so it spends nothing
 //
 // Any other background read bypasses the mirror. The machine profile's `gh-direct-reads` row says
 // what desk's gh wrapper does with one: `log` (the default, and anything but `deny`) sends it and logs
@@ -47,7 +46,6 @@ const COMMENTS_PATH = /^\/?repos\/[^/?]+\/[^/?]+\/(?:issues|pulls)\/\d+\/comment
 export function liveWhy(args, cmd, env = {}) {
   if (env.DESK_GH_CONFIRM === '1') return 'confirm';
   if (env.DESK_GH_MIRROR === 'degraded') return 'mirror degraded';
-  if (cmd === 'api rate_limit') return 'rate_limit';
   if (cmd === 'auth status') return 'login check';
   if (cmd === 'pr view') {
     const f = jsonFields(args);

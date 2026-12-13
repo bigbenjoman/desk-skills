@@ -1,7 +1,7 @@
 // suite: gh-reads (direct GitHub reads ratchet down per file; a machine can deny background reads that bypass the mirror)
 // layer: L2
-// covers: tests/gh_reads_scan.mjs desk/bin/gh-direct-reads.mjs desk/bin/gh-calls.mjs desk/bin/gh-shim/gh desk/bin/machine.mjs
-// DS-1269. The ratchet over the repo and over fixture trees, and desk's gh wrapper over a stub gh with
+// covers: tests/gh_reads_scan.mjs desk/bin/gh-direct-reads.mjs desk/bin/gh-calls.mjs desk/bin/gh-shim/gh desk/bin/machine.mjs skills/**/*.md tests/fixtures/gh_reads_baseline.json
+// The ratchet over the repo and over fixture trees, and desk's gh wrapper over a stub gh with
 // each role and both gh-direct-reads settings. Scratch directory only: nothing touches GitHub or your
 // real ~/.claude.
 import { spawnSync } from 'node:child_process';
@@ -40,8 +40,8 @@ t('reads in a shell script or a skill: porcelain and gh api GETs', [
 ].flatMap((l) => [isReadLine(l, 'sh'), isReadLine(l, 'skill')]), Array(18).fill(true));
 t('reads in a .mjs file: argument lists, and a string opening with a gh read', [
   `execFileSync('gh', ['pr', 'view', String(n), '--json', 'state'])`, `gh(["run", "list", '--json', 'x'])`, `run(['api', \`repos/\${r}/pulls\`])`,
-  `execSync('gh pr view 12 --json state')`, 'sh(`gh api repos/${r}/pulls`)',
-].map((l) => isReadLine(l, 'mjs')), Array(5).fill(true));
+  `execSync('gh pr view 12 --json state')`, 'sh(`gh api repos/${r}/pulls`)', `gh('pr', 'view', String(n), '--json', 'state')`, `gh('api', \`repos/\${r}/pulls\`)`,
+].map((l) => isReadLine(l, 'mjs')), Array(7).fill(true));
 t('not reads: writes, other commands, comments, desk-jira and desk-gh', [
   'gh pr merge 12 --squash', 'gh pr create --draft', 'gh pr comment 1 --body x', 'gh issue view 3', 'gh api -X POST repos/a/b/issues/1/labels -f labels[]=x',
   'gh api repos/a/b/issues/1/comments -f body=x', 'gh api --method PATCH repos/a/b/pulls/1', 'gh api repos/a/b/pulls/1/reviews --input r.json',
@@ -81,14 +81,14 @@ t('AC3 a file under its baseline fails, asking for the baseline to come down', p
 // ---- which background reads bypass the mirror --------------------------------------------------------
 const bg = (args, env = {}) => bypassesMirror({ role: 'background', args, env });
 t('AC4 a background read outside the mirror bypasses it', [['pr', 'view', '12', '--json', 'state'], ['pr', 'list', '--repo', 'a/b'], ['api', 'repos/a/b/pulls'],
-  ['pr', 'view', '12', '--json', 'body,headRefOid'], ['issue', 'list', '--label', 'bug'], ['api', 'graphql', '-f', 'query=query { viewer { login } }']].map((a) => bg(a)), Array(6).fill(true));
-t('AC4 these stay live: confirm, degraded, PR text, ci-main-red, the login check, rate_limit', [
+  ['pr', 'view', '12', '--json', 'body,headRefOid'], ['issue', 'list', '--label', 'bug'], ['api', 'graphql', '-f', 'query=query { viewer { login } }'], ['api', 'rate_limit']].map((a) => bg(a)), Array(7).fill(true));
+t('AC4 these stay live: confirm, degraded, PR text, ci-main-red, the login check', [
   bg(['pr', 'view', '12', '--json', 'state'], { DESK_GH_CONFIRM: '1' }), bg(['pr', 'list'], { DESK_GH_MIRROR: 'degraded' }),
   bg(['pr', 'view', '12', '--repo', 'a/b', '--json', 'body']), bg(['pr', 'view', '12', '--json', 'body,comments']), bg(['pr', 'view', '12', '--json=comments']),
   bg(['api', 'repos/a/b/issues/12/comments']), bg(['api', 'repos/a/b/pulls/12/comments?per_page=100']),
   bg(['issue', 'list', '--repo', 'a/b', '--label', 'ci-main-red', '--state', 'open']), bg(['issue', 'list', '--label=ci-main-red']),
-  bg(['auth', 'status', '--active']), bg(['api', 'rate_limit']),
-], Array(11).fill(false));
+  bg(['auth', 'status', '--active']),
+], Array(10).fill(false));
 t('AC6 writes, and every other role, never bypass it', [bg(['pr', 'merge', '12']), bg(['pr', 'comment', '1', '--body', 'x']), bg(['version']),
   ...['worker', 'mirror', 'interactive', undefined].map((role) => bypassesMirror({ role, args: ['pr', 'list'] }))], Array(7).fill(false));
 t('the mode: deny only when it says so', ['deny', ' deny ', 'log', '', null, 'Deny', 'on'].map(D.directReadsMode), ['deny', 'deny', 'log', 'log', 'log', 'log', 'log']);
