@@ -1428,7 +1428,8 @@ function transfer(q, key, to, { sibling = false, mainFirst = false, handOver = f
   if (t.location === 'local') Object.assign(tq.tickets[key], { location: 'local', ...(t.pinned ? { pinned: t.pinned } : {}) });
   // `sibling` marks a child of another epic placed here on purpose (batches.mjs belongsElsewhere).
   // `main_first` marks a child of a feature batch sent here to land on the default branch first.
-  tq.tickets[key].moved_from = { batch: from.name ?? null, base: baseOf(q), at: new Date().toISOString(), ...(sibling ? { sibling: true } : {}), ...(mainFirst ? { main_first: true } : {}) };
+  // `admitted` is when each entry it moves on from was added, which its calls' usage lines name (levers-evaluate.mjs).
+  tq.tickets[key].moved_from = { batch: from.name ?? null, base: baseOf(q), at: new Date().toISOString(), admitted: [...(t.moved_from?.admitted ?? []), t.added_at], ...(sibling ? { sibling: true } : {}), ...(mainFirst ? { main_first: true } : {}) };
   if (handOver) tq.supervised = true;
   // An epic whose plan waits on the person notes where its child went: the supervisor's next plan tick
   // discards the batch once no unfinished child is left (epic-plan.mjs actOnPlan), naming these.

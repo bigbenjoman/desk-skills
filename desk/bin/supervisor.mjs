@@ -190,7 +190,8 @@ import { recordAsks } from './ask-ledger.mjs';
 import { raised, duePushes, markPushed } from './question-arms.mjs';
 import { due as filingDue, retryDue } from './findings-log.mjs';
 import { DECIDER_TIMEOUT_MS, deciderItems, presort, freshItems, handItems, pruneHanded, readHanded, dropHanded, answered, liveState, startDecider, readResult, outcome, reportLine, noteOutcome, runningBatches, restateKeys, baseSyncLine, takeGaps, gapTextWanted, withGapText,
-  JUDGEMENT_ROW, judgementMode, judgementSort, logDecider, repeatRows, sessionRow } from './decider.mjs';
+  JUDGEMENT_ROW, judgementMode, judgementSort, logDecider, repeatRows, sessionRow, ticketOfItems } from './decider.mjs';
+import { recordCalls } from './usage-ledger.mjs';
 import { ruleModes } from './reconcile-modes.mjs';
 import { dailyDone as graduationDone } from './graduation.mjs';
 import { appendDecisions, decisionEntry } from './decisions.mjs';
@@ -1835,6 +1836,7 @@ function reapDecider(state, s, now = new Date()) {
   const repeated = handItems(state, o.handed, new Date(Math.floor((Date.parse(rec.started) || now.getTime()) / 1000) * 1000)).filter((x) => x.repeats);
   noteOutcome(state, o, now);
   logDecider(state, [sessionRow(rec, o, q, now)]);
+  const unwritten = recordCalls({ queue: E.queueFile(), caller: 'decider', ticket: ticketOfItems(rec.items), admitted_at: rec.admitted_at, id: rec.id, out: rec.out, at: rec.started });
   s.decider = null;
   s.settled = o.settled.map((x) => ({ id: x.item.id, was: liveState(x.item) }));
   // A queue that could not be read says nothing of which parks are gone.
@@ -1845,7 +1847,7 @@ function reapDecider(state, s, now = new Date()) {
   ];
   // A session the usage limit refused saw nothing: its items wait for the next one.
   const repeats = repeated.length ? [`decider: handed on again, more than 24 h after it left the digest: ${repeated.map((x) => `${x.item.ticket} (repeat ${x.repeats})`).join(', ')}`] : [];
-  return [reportLine(rec, o), ...repeats, ...(o.kept ? [] : restatedNone(rec.items)), ...asked];
+  return [reportLine(rec, o), ...unwritten, ...repeats, ...(o.kept ? [] : restatedNone(rec.items)), ...asked];
 }
 
 // origin's head of the batch base, as the pass fetched it, when the pass lists a base sync line: or null.
@@ -1950,7 +1952,7 @@ function decide(state, s, v, q, now = new Date()) {
   const started = startDecider({ state, slug: E.repoSlug(), bin: HERE, report: v.message, items: fresh, rules: readFileSync(rules, 'utf8'),
     webRead: E.permission('worker-web-read') === 'yes', judgement, targets: runningBatches(HERE, { cwd: process.cwd() }), cwd: process.cwd(), now });
   if (started.wait) return [...lines, `decider: not started, ${started.wait}; ${fresh.map((i) => i.ticket).join(', ')} wait for the next decider`, ...restampRestate(fresh, now)];
-  s.decider = started;
+  s.decider = { ...started, admitted_at: q.tickets?.[ticketOfItems(fresh)]?.added_at ?? null };
   lines.push(...asksOf(fresh, q, [raised, () => ({ step: 'presented', via: 'decider', ref: started.id })]));
   const at = now.toISOString();
   const wouldSkip = mode === 'shadow' ? sorted.code.filter((x) => freshIds.has(x.item.id)) : [];
