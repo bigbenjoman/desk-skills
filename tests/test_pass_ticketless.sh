@@ -50,6 +50,8 @@ out=$(node "$B/pass.mjs" 2>&1)
 check "DS-836 AC5 a second pass keeps the records and does not say them again" \
   '[ "$(bfield ticketless_prs.length)" = 2 ] && ! echo "$out" | grep -qF "$listed"'
 echo '[]' > "$T/tl-prs.json"
+# The open-PR list is kept for LIST_MS (pass/pr-lists.mjs): the next pass past it reads it again.
+find "$T" -type d -name pr-lists -prune -exec rm -rf {} +
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-836 AC2 once the PR is merged or closed, the next pass drops the record" '[ "$(bfield ticketless_prs)" = null ]'
 
