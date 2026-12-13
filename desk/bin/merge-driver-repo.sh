@@ -50,8 +50,10 @@ IFS="$(printf '\t')" read -r R_STATE R_REPO R_AUTHOR R_BIN R_EXITS <<EOF_R
 $R
 EOF_R
 mkdir -p "$R_STATE/merge-driver" || exit 1
-# shellcheck disable=SC2034  # MIRROR_READS and MIRROR_CLI are read by mirror_look, open_prs and the waits in merge-driver-lib.sh
-MIRROR_READS="$R_BIN/mirror/reads.mjs"; MIRROR_CLI="$R_BIN/mirror/mirror.mjs"
+# shellcheck disable=SC2034  # read by mirror_look and open_prs in merge-driver-lib.sh
+MIRROR_READS="$R_BIN/mirror/reads.mjs"
+# shellcheck disable=SC2034  # read by the mirror waits in merge-driver-lib.sh
+MIRROR_CLI="$R_BIN/mirror/mirror.mjs"
 if [ -n "$LOG" ]; then exec >>"$R_STATE/merge-driver.log" 2>&1; fi
 log(){ echo "$(date -u +%H:%M:%SZ) $*"; }
 

@@ -572,7 +572,9 @@ THREADS="$DESK_RUN_BIN/review-threads.mjs"
 DEPENDABOT="$DESK_RUN_BIN/dependabot.mjs"
 node "$THREADS" query >/dev/null || { log "FAIL: review-threads.mjs could not be read"; exit 1; }
 # Each loop's PR reads go through the GitHub mirror with mirror reads on (merge-driver-lib.sh mirror_look).
-MIRROR_READS="$DESK_RUN_BIN/mirror/reads.mjs"; MIRROR_CLI="$DESK_RUN_BIN/mirror/mirror.mjs"; MIRROR_MODE=off
+MIRROR_READS="$DESK_RUN_BIN/mirror/reads.mjs"; MIRROR_MODE=off
+# shellcheck disable=SC2034  # read by the mirror waits in merge-driver-lib.sh
+MIRROR_CLI="$DESK_RUN_BIN/mirror/mirror.mjs"
 REPO="$DESK_GH_REPO"
 # This driver's name in the merge log (merge-log.mjs): its state directory under ~/.desk-autopilot, the
 # repo's slug or a named batch's, as one driver runs per state directory (its lock, below).
@@ -589,6 +591,7 @@ SD="$DESK_STATE/merge-driver"
 RED_STATE="$DESK_STATE"
 if [ -n "$BASE_ONLY" ]; then BASE_BRANCH="$BASE_ONLY"; SD="$SD/bases/$(printf '%s' "$BASE_ONLY" | tr '/' '~')"; RED_STATE="$SD"; MERGER="$MERGER base=$BASE_ONLY"; fi
 # While that record says the base is red, an idle pause keeps its timer (merge-driver-lib.sh base_held).
+# shellcheck disable=SC2034  # read by the idle pause in merge-driver-lib.sh
 BASE_DIRS=("$RED_STATE")
 mkdir -p "$SD"
 # The repo's shadow trial of cloud verdicts (shadow-review.mjs): each PR in it is held from the moment its
