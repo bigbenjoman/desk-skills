@@ -15,14 +15,19 @@
 //   pruned           a record of one of the day's calls was overwritten or removed, so nothing is compared
 //   unknown          the caller keeps no record of its calls' cost
 // A day with no transcript of any kind under any login reads `missing`, never zero, and one with Codex
-// logs alone reads so for its Claude callers. It only reads.
+// logs alone reads so for its Claude callers.
+//
+// Below the dollars it counts the calls that repeat: those whose recorded fingerprint of their inputs an
+// earlier call of the same caller had, and whether the verdict was the same (call-fingerprint.mjs
+// repeatVerdicts). Only the decider records one. It only reads.
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { localDay } from './batch-state.mjs';
 import { CALLERS, callerOf, firstPrompt, isSubagentFile, keepRequest, requestOf, requestUsd, round6, sessionOfFile, span, table, textOf, transcriptCaller, transcripts, usd, windowsFromArgs, worktreeDirs } from './cache-report.mjs';
 import { projectsDirs } from './claude-logins.mjs';
 import { logText, reviewCallsPath, rolloutLogs, rolloutName, userPrompts } from './codex-usage.mjs';
-import { RECORDED, canon, lostRecord, readRecords, recordOf } from './control-plane-records.mjs';
+import { repeatVerdicts } from './call-fingerprint.mjs';
+import { RECORDED, canon, deciderCalls, lostRecord, readRecords, recordOf } from './control-plane-records.mjs';
 import { clipText } from './cut-text.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
 import { CODEX_PROBE_PROMPT, DIAGNOSIS_OPENING, JUDGE_OPENING } from './prompt-openings.mjs';
@@ -214,7 +219,8 @@ export function reconcile(caller, sessions, calls, recs) {
 
 // The report's rows: a day, then each caller with a call in its transcripts or its records.
 // `missing` is a day with no transcript or session log at all, `claude` whether it has a Claude transcript.
-//   -> { window, days: [{ day, missing, claude, rows: [{ caller, calls, usd, unpriced, check }] }], other, workers, skipped }
+//   -> { window, days: [{ day, missing, claude, rows: [{ caller, calls, usd, unpriced, check }] }], repeats
+//        (repeatVerdicts'), other, workers, skipped }
 export function controlPlane({ window, dirs = projectsDirs(), worktrees = worktreeDirs(), codexDirs = codexUseDirs(), usage = usageDir(), states = statesHere(usage) }) {
   const { sessions, started, seen, skipped } = controlSessions({ dirs, window, worktrees });
   const codex = codexCalls({ dirs: codexDirs, states, window, worktrees });
@@ -236,7 +242,7 @@ export function controlPlane({ window, dirs = projectsDirs(), worktrees = worktr
     }
     return { day, missing: !seen.has(day) && !codex.seen.has(day), claude: seen.has(day), rows };
   });
-  return { window, days, other: [...sessions.filter((s) => s.caller === 'other'), ...codex.calls.filter((c) => c.caller === 'codex: other')], workers: codex.workers, skipped };
+  return { window, days, repeats: repeatVerdicts(deciderCalls(states), window), other: [...sessions.filter((s) => s.caller === 'other'), ...codex.calls.filter((c) => c.caller === 'codex: other')], workers: codex.workers, skipped };
 }
 // Every repo's and batch's state folder on this computer, archived batches' too; outside a configured repo,
 // with no current one.
@@ -272,6 +278,10 @@ export function reportText(rep) {
   return [`CONTROL-PLANE SPEND ${span(rep.window)}: headless calls outside workers, each on the local day it started; dollars are API-equivalent at list prices`,
     `${head}  reconciliation`, ...lines.map((l, i) => `${l}  ${checks[i]}`),
     ...(totals.length ? [`By caller, over the ${claudeDays} day(s) with ${claudeDays === anyDays ? 'transcripts' : `Claude transcripts, or for Codex the ${anyDays} with any`}`, ...table(['caller', '', 'calls', '$', '$ a day'], totals)] : []),
+    ...(rep.repeats.length ? ['Repeat verdicts: recorded calls given the same inputs as an earlier call of the same caller, by input fingerprint',
+      ...table(['caller', '', 'calls', 'first', 'repeats', 'same verdict', 'changed', 'no verdict', 'unknown'],
+        rep.repeats.map((r) => [r.caller, '', r.calls, r.first, r.repeats, r.same, r.changed, r.unjudged, r.unknown])),
+      ...(rep.repeats.some((r) => r.unknown) ? ['  (unknown: recorded with no fingerprint, so it may be a first call or a repeat)'] : [])] : []),
     ...(rep.other.length ? ['Other sessions, by the first line of the prompt', ...rep.other.map((s) => `  ${at(s.at)}  ${dollars({ usd: s.usd, unpriced: s.unpriced ?? 0 })}  ${s.prompt}  (${s.cwd || 'no folder'})`)] : []),
     ...(rows.some((r) => r.unpriced || r.uncosted) ? ['  ($ with a + leaves out a request on a model with no price, or a Codex call with no reading of its cost)'] : []),
     ...(rep.workers ? [`  (${rep.workers} Codex call(s) left out as a worker's: their record says so, or has no word on it and they ran in a worktrees folder)`] : []),

@@ -3,8 +3,9 @@
 import { rmSync, readFileSync, writeFileSync, mkdirSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { postMergeScan, postMergeDue, readPostMerge, revertedPr, landedPr, gitLog, ghRuns, ghLatest, postMergePath } from '../desk/bin/post-merge.mjs';
+import { mergedTickets, postMergeScan, postMergeDue, readPostMerge, revertedPr, landedPr, gitLog, ghRuns, ghLatest, postMergePath } from '../desk/bin/post-merge.mjs';
 import { shipTargets, shipTimes, ghDeploys, shipReader } from '../desk/bin/ship-times.mjs';
+import { withOutcomes } from '../desk/bin/levers-evaluate.mjs';
 import { scratch } from './scratch.mjs';
 const shipRecords = (a) => { const r = shipReader(a); a.merges.forEach(r.judge); return r.done(); };
 let fails = 0;
@@ -101,6 +102,32 @@ const lost = { tickets: { ...queue.tickets, 'T-F': { merged_at: iso(NOW - 10 * H
 const r10 = postMergeScan({ state: state10, queue: lost, log, runs, now: NOW });
 t('a merge with no merge commit found leaves the scan incomplete, naming its PR', readPostMerge(state10).findLast((r) => r.kind === 'scan')?.why, 'default-branch runs not read: #6: no merge commit on the default branch');
 t('the other merges\' runs are still read', r10.written.filter((r) => r.kind === 'red_main').map((r) => r.ticket).join(), 'T-B');
+// A ticket done by another ticket's PR keeps that merge's time beside its own PR, which closed unmerged:
+// it has no merge commit to find, whether or not its status was read since the close.
+const closed = (key, pr_status) => {
+  const at = join(tmp, key);
+  postMergeScan({ state: at, queue: { tickets: { ...queue.tickets, 'T-G': { merged_at: iso(NOW - 10 * H), done_by: { pr: 1 }, pr_status } } }, log, runs, now: NOW });
+  return readPostMerge(at).findLast((r) => r.kind === 'scan')?.complete;
+};
+t('DS-1619 AC7 a ticket done by another PR, its own closed, leaves the scan complete', closed('closed', { pr: 6, state: 'CLOSED' }), true);
+t('DS-1619 AC7 and so does one whose status was last read open', closed('open', { pr: 6, state: 'OPEN' }), true);
+// A ticket whose own PR merged keeps that merge watched whatever its current PR's status last read.
+const mergeOf = (t) => mergedTickets({ tickets: { 'T-H': { merged_at: iso(mergedA), ...t } } }).map((m) => [m.pr, m.own, m.base]);
+const shut = (pr) => ({ pr, state: 'CLOSED', base: 'main' });
+t('DS-1619 a reworked ticket whose later PR closed unmerged is watched on the PR that merged', JSON.stringify([mergeOf({ merged_pr: [1], result: { pr: 9 }, pr_status: shut(9) }), mergeOf({ merged_pr: [1, 8], merge: { pr: 1, base: 'main' }, pr_status: shut(9) })]), JSON.stringify([[[1, null, null]], [[1, null, 'main']]]));
+t('DS-1619 and so is a PR read closed before its recorded merge', JSON.stringify(mergeOf({ merge: { pr: 1 }, result: { pr: 1 }, pr_status: shut(1) })), JSON.stringify([[1, null, 'main']]));
+t('DS-1619 one closed with no merge of its own recorded is still looked for, so the scan says it is not found', JSON.stringify(mergeOf({ result: { pr: 6 }, pr_status: shut(6) })), JSON.stringify([[6, null, 'main']]));
+t('DS-1619 a ticket done by another PR after an earlier merge of its own is watched on its own', JSON.stringify(mergeOf({ merged_pr: [1], done_by: { pr: 3 }, pr_status: shut(9) })), JSON.stringify([[1, null, null]]));
+const rework = join(tmp, 'rework');
+const afterRework = postMergeScan({ state: rework, queue: { tickets: { 'T-A': { merged_at: iso(mergedA), merged_pr: [1], result: { pr: 9 }, pr_status: shut(9) } } }, log, runs, now: NOW });
+t('DS-1619 a revert of its merge is still recorded after the rework PR closed', afterRework.written.filter((r) => r.kind === 'revert').map((r) => `${r.ticket}#${r.pr}`).join(), 'T-A#1');
+// The scan after one that could not read a source is complete, and the batch's rows read it so.
+const rowsAt = () => withOutcomes([{ key: 'T-A', batch: 'b', state: 'done', merged_at: iso(mergedA) }], [{ name: 'b', state: state6 }], NOW).rows[0];
+const names = (r) => (r.outcome_missing ?? []).filter((m) => m.includes('post-merge.jsonl')).length;
+t('DS-1619 AC7 a batch whose latest scan could not read a source is named missing', [names(rowsAt()), rowsAt().post_merge].join(), '1,');
+postMergeScan({ state: state6, queue, log, runs, now: NOW + 25 * H });
+t('DS-1619 AC7 the next scan reads every source and is recorded complete', readPostMerge(state6).findLast((r) => r.kind === 'scan')?.complete, true);
+t('DS-1619 AC7 and the batch\'s rows are no longer named missing for post-merge', [names(rowsAt()), rowsAt().post_merge].join(), '0,1');
 const state11 = join(tmp, 'state11');
 postMergeScan({ state: state11, queue, log, runs: (sha) => { if (sha === shaC) throw new Error('gh: HTTP 502'); return runs(sha); }, now: NOW });
 t('one merge\'s runs not read is said with its PR and commit', readPostMerge(state11).findLast((r) => r.kind === 'scan')?.why, `default-branch runs not read: #3 at ${shaC.slice(0, 12)}: gh: HTTP 502`);

@@ -1,0 +1,23 @@
+{
+  "tickets": {
+    "T-2": {
+      "key": "T-2", "state": "parked", "added_at": "2026-01-01T00:00:00Z", "result": { "pr": 2 },
+      "fix_tries": [
+        { "try": 1, "kind": "checks", "at": "2026-12-03T10:00:00Z", "head": "b1b1b1b1b1b1b1b1" },
+        { "try": 2, "kind": "checks", "at": "2026-12-03T12:00:00Z", "checks": ["unit"] },
+        { "try": 1, "kind": "conflict", "at": "2026-12-03T13:00:00Z", "head": "b3b3b3b3b3b3b3b3" },
+        { "try": 3, "kind": "checks", "at": "2026-12-03T14:00:00Z", "head": "b4b4b4b4b4b4b4b4", "checks": ["unit"] },
+        { "try": 1, "kind": "review", "at": "2026-12-03T16:00:00Z", "head": "b5b5b5b5b5b5b5b5" },
+        { "try": 4, "kind": "checks", "at": null, "head": "b6b6b6b6b6b6b6b6", "checks": ["unit"] }
+      ]
+    },
+    "T-3": {
+      "key": "T-3", "state": "done", "added_at": "2026-01-01T00:00:00Z", "result": { "pr": 3 }, "pr_status": { "pr": 3, "state": "OPEN" },
+      "fix_tries": [
+        { "try": 1, "kind": "checks", "at": "2026-11-01T10:00:00Z", "head": "c0c0c0c0c0c0c0c0", "checks": ["unit"] },
+        { "try": 2, "kind": "checks", "at": "2026-12-04T10:00:00Z", "head": "c1c1c1c1c1c1c1c1", "checks": ["unit"] }
+      ]
+    },
+    "base-red-feat-x-20261205090000": { "key": "base-red-feat-x-20261205090000", "state": "done", "added_at": "2026-01-01T00:00:00Z", "result": { "pr": 5 } }
+  }
+}
