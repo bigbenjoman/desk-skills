@@ -16,17 +16,27 @@
 //       exit 4  `unread\t<why>`     the read failed, or this script did
 //       exit 5  `merged\t<line>`    GitHub already shows it merged: recorded in the merge log as
 //                                   recordOutside records it, and not merged again
+//
+//   node gh-confirm.mjs write <update|rerun|disarm> <PR> [--sha <sha>] [--check <name>]... [--repo <owner/name>]
+//     before the merge driver updates a PR's branch, reruns its checks or turns off its auto-merge on a
+//     decision it reached on the GitHub mirror's copy: one live read, then
+//       exit 0  `ok\t<head>`        still as the decision assumed: write
+//       exit 3  `changed\t<why>`    not open (merged or closed); for update and rerun, at another head than
+//                                   --sha; for rerun, a --check no longer failed (passed, or running
+//                                   again); for disarm, no auto-merge armed: the write is skipped
+//       exit 4  `unread\t<why>`     the read failed, or this script did: the write waits for a later loop
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { failedChecks, normaliseRollup } from './gate.mjs';
+import { failedChecks, failedLatest, normaliseRollup } from './gate.mjs';
 import { ghMerged, recordOutside, sameHead } from './merge-log.mjs';
 
 export const CONFIRM_ENV = Object.freeze({ DESK_GH_CONFIRM: '1' });
 
 // The PR as GitHub has it now, read once as a confirming read: ghMerged's answer with `more`, or null.
-export const confirmPr = (repo, pr, { env = process.env, run } = {}) =>
-  ghMerged(repo, pr, { more: true, env: { ...env, ...CONFIRM_ENV }, ...(run ? { run } : {}) });
+// `auto` adds whether an auto-merge is armed (ghMerged's `auto`).
+export const confirmPr = (repo, pr, { env = process.env, run, auto = false } = {}) =>
+  ghMerged(repo, pr, { more: true, auto, env: { ...env, ...CONFIRM_ENV }, ...(run ? { run } : {}) });
 
 // The checks failed on their latest run, as the gate judges them (gate.mjs failedChecks), from
 // statusCheckRollup nodes.
@@ -72,10 +82,49 @@ export function beforeMerge({ repo, pr, sha, state = null, base = null, ticket =
   return { code: 0, line: `ok\t${g.head}` };
 }
 
+export const WRITES = Object.freeze(['update', 'rerun', 'disarm']);
+// Whether the merge driver's write `kind` to PR `pr` still rests on the PR as its decision read it, from
+// one confirming read. `sha` the head it decided at (update, rerun), `checks` the checks a rerun is for.
+// -> { code, line }, as the `write` command prints them.
+export function beforeWrite({ kind, repo, pr, sha = null, checks = [], read = (r, n) => confirmPr(r, n, { auto: true }) }) {
+  const g = read(repo, pr);
+  if (!g) return { code: 4, line: `unread\tGitHub could not be read for PR #${pr}` };
+  const changed = (why) => ({ code: 3, line: `changed\t${why}` });
+  if (g.merged) return changed('it is merged');
+  if (g.state && g.state !== 'OPEN') return changed(`it is ${String(g.state).toLowerCase()}`);
+  if (kind === 'disarm') return g.auto ? { code: 0, line: `ok\t${g.head}` } : changed('no auto-merge is armed on it');
+  if (sha && !sameHead(g.head, sha)) return changed(`it is open at ${g.head ?? 'no head'}, not ${sha}`);
+  if (kind === 'rerun' && checks.length) {
+    // The gate names a failing check bare (its `failing`), failedChecks with its workflow: either counts.
+    const nodes = normaliseRollup(g.rollup ?? []);
+    const red = new Set([...failedLatest(nodes).map((c) => c.name), ...failedChecks(nodes)]);
+    const gone = checks.filter((c) => !red.has(c));
+    if (gone.length) return changed(`${gone.map((c) => `"${c}"`).join(', ')} no longer failed`);
+  }
+  return { code: 0, line: `ok\t${g.head}` };
+}
+
 const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 })();
-if (isMain) {
+if (isMain && process.argv[2] === 'write') {
+  const a = process.argv.slice(3);
+  const flag = (f) => { const i = a.indexOf(f); return i < 0 ? null : a[i + 1] ?? null; };
+  const checks = a.flatMap((x, i) => (x === '--check' && a[i + 1] != null ? [a[i + 1]] : []));
+  const [kind, pr] = a, sha = flag('--sha');
+  if (!WRITES.includes(kind) || !/^[1-9]\d*$/.test(pr ?? '') || (sha != null && !/^[0-9a-f]{7,40}$/.test(sha))) {
+    console.error('usage: gh-confirm.mjs write <update|rerun|disarm> <PR> [--sha <sha>] [--check <name>]... [--repo <owner/name>]');
+    process.exit(2);
+  }
+  try {
+    const r = beforeWrite({ kind, repo: flag('--repo') ?? E.ghRepo(), pr, sha, checks });
+    console.log(r.line);
+    process.exitCode = r.code;
+  } catch (e) {
+    console.log(`unread\t${String(e?.message ?? e).split('\n')[0]}`);
+    process.exitCode = 4;
+  }
+} else if (isMain) {
   const a = process.argv.slice(2);
   const flag = (f) => { const i = a.indexOf(f); return i < 0 ? null : a[i + 1] ?? null; };
   const [cmd, pr, sha] = a;

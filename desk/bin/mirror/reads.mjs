@@ -27,7 +27,11 @@
 //                                                `fingerprint`; exits as list does
 //   node reads.mjs threads <repo> <pr>          the PR's THREADS_QUERY answer; exit 3 unread, 2 read live
 // An unread or live answer prints its why on stderr.
-import { realpathSync } from 'node:fs';
+//   node reads.mjs look <repo>                  `<mode>\t<seq>\t<why>`: mode as `mode` prints it, and the
+//                                                sequence number a loop reading the PRs now waits from
+//                                                (lookSeq), for `mirror.mjs wait --since`
+import { realpathSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from '../desk-env.mjs';
 import * as S from './store.mjs';
@@ -105,11 +109,14 @@ export function listRead(repo, { base = null, fields = null, root = S.mirrorRoot
     ?? (!(now - Date.parse(synced) <= FRESH_MS) ? `the mirror last confirmed its open PRs at ${synced ?? 'no time'}, over ${FRESH_MS / 1000}s ago` : null);
   if (why) return { source: 'unread', why };
   // A PR whose own copy is older than FRESH_MS (the mirror left it so to fetch it again, as a process
-  // asked) is listed, marked `unread` with no fingerprint, so no kept verdict is reused on it.
+  // asked) is listed, marked `unread` with no fingerprint, so no kept verdict is reused on it. So is one
+  // a process has asked for a newer copy of (a write the merge driver made, `touch`), until the mirror has
+  // fetched it: its copy is from before the write.
   const list = Object.values(prs.prs ?? {}).filter((e) => e?.value && e.value.state === 'OPEN' && (!base || e.value.base_ref === base))
     .sort((a, b) => b.value.number - a.value.number).map((e) => {
       const v = viewOf(e.value);
       const shown = fields ? Object.fromEntries(fields.map((f) => [f, v[f]])) : v;
+      if (S.asksPast(S.readRequest(slug, e.value.number, root), e)) return { ...shown, fingerprint: null, unread: true };
       if (now - Date.parse(e.fetched_at) <= FRESH_MS) return { ...shown, fingerprint: e.fingerprint ?? null };
       ask(slug, e.value.number, now, root, `its copy fetched at ${e.fetched_at ?? 'no time'}, over ${FRESH_MS / 1000}s ago`);
       return { ...shown, fingerprint: null, unread: true };
@@ -153,6 +160,19 @@ export function viewOf(p) {
   };
 }
 
+// The mirror moves a repo's sequence number just before it writes the PRs the move is for (mirror.mjs), so a
+// loop that read the number inside that gap reads the old PRs: waiting from that number, it would take the
+// change as seen. The number a loop waits from is therefore one less while the move is newer than the PRs
+// written and under PUBLISH_MS old, so its wait ends at once and the next loop reads what was written. An
+// older gap is a write that failed, which the mirror's next cycle moves the number for again.
+export const PUBLISH_MS = 5000;
+export function lookSeq(slug, { root = S.mirrorRoot(), now = Date.now() } = {}) {
+  const seq = S.readSeq(slug, root);
+  const at = (f) => { try { return statSync(join(S.repoDir(slug, root), f)).mtimeMs; } catch { return null; } };
+  const moved = at('seq'), wrote = at('prs.json');
+  return seq > 0 && moved != null && (wrote == null || moved > wrote) && now - moved < PUBLISH_MS ? seq - 1 : seq;
+}
+
 // The `gh pr view --json` fields a mirror copy holds.
 export const VIEW_FIELDS = Object.freeze(Object.keys(viewOf({})));
 
@@ -177,6 +197,7 @@ if (isMain) {
     return r.source === 'unread' ? 3 : 2;
   };
   if (cmd === 'mode') { const m = readMode(); console.log(m.why ? `${m.mode}\t${m.why}` : m.mode); }
+  else if (cmd === 'look' && repo) { const m = readMode(); console.log(`${m.mode}\t${lookSeq(S.slugOf(repo))}\t${m.why ?? ''}`); }
   else if (cmd === 'list' && repo) {
     try { process.exitCode = answer(listRead(repo, { base: flag('--base'), fields: flag('--json')?.split(',') ?? null }), (r) => r.list); }
     catch (e) { console.error(`reads: ${e.message}`); process.exitCode = 1; }
@@ -187,5 +208,5 @@ if (isMain) {
     else process.exitCode = answer(prRead(repo, Number(n)), (r) => ({ ...Object.fromEntries(fields.map((f) => [f, r.view[f]])), fingerprint: r.fingerprint ?? null }));
   }
   else if (cmd === 'threads' && repo && /^\d+$/.test(n ?? '')) process.exitCode = answer(threadsRead(repo, Number(n)), (r) => r.payload);
-  else { console.error('usage: reads.mjs mode | list <repo> [--base <branch>] [--json <fields>] | view <repo> <pr> --json <fields> | threads <repo> <pr>'); process.exitCode = 2; }
+  else { console.error('usage: reads.mjs mode | look <repo> | list <repo> [--base <branch>] [--json <fields>] | view <repo> <pr> --json <fields> | threads <repo> <pr>'); process.exitCode = 2; }
 }
