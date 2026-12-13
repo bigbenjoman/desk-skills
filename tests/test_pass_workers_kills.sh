@@ -132,8 +132,9 @@ check "DS-1099 an earlier session's exit record is replaced by this session's st
 out=$(DESK_CONFIG="$T/config-k0.md" node "$B/pass.mjs" 2>&1)
 check "DS-554 AC3 a later pass's waiting line quotes the recorded reason" 'echo "$out" | grep -q "K-11: FAILED (killed before it finished .*ended after its preflight with no output, exit code 1"'
 q set K-11 state=done; q set K-12 state=done
-# K-13's session ended with its DONE marker after other words on its result's line, as VPL-768's did.
-killed K-13 sess-k13; node -e 'console.log(JSON.stringify({ type: "result", is_error: false, num_turns: 9, total_cost_usd: 1, result: "All stages finished. AUTOPILOT_DONE: pr=93 jira=Review" }))' >> "$T/state-k/logs/K-13.log"
+# K-13's session ended with its DONE marker after other words on its result's line, as VPL-768's did,
+# once it had reached Stage 7: a DONE short of it on an open PR is sent back (DS-1641).
+killed K-13 sess-k13; say "AUTOPILOT_STAGE: 7/9 pr" >> "$T/state-k/logs/K-13.log"; node -e 'console.log(JSON.stringify({ type: "result", is_error: false, num_turns: 9, total_cost_usd: 1, result: "All stages finished. AUTOPILOT_DONE: pr=93 jira=Review" }))' >> "$T/state-k/logs/K-13.log"
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-554 AC2 a DONE marker mid-line in the last result is recorded done, not failed" '[ "$(field K-13 state)" = "\"done\"" ] && [ "$(field K-13 result.pr)" = 93 ] && [ "$(field K-13 failed)" = null ]'
 q set K-13 state=done
@@ -157,7 +158,7 @@ check "DS-145 AC7 with no free slot the killed worker waits to resume, and the r
 q set L-1 state=done
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-145 AC7 when a slot frees it is resumed ahead of a new ticket" 'spawned_for K-7 | grep -q "^K-7 sess-k7 .*resume=yes$" && [ "$(field N-1 state)" = "\"triaged\"" ]'
-say "AUTOPILOT_DONE: pr=77 jira=none" >> "$T/state-k/logs/K-7.log"
+say "AUTOPILOT_STAGE: 7/9 pr" "AUTOPILOT_DONE: pr=77 jira=none" >> "$T/state-k/logs/K-7.log"
 q set N-1 state=done
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-145 AC8 a resumed worker that prints DONE is recorded done, keeping its resume count" '[ "$(field K-7 state)" = "\"done\"" ] && [ "$(field K-7 result.pr)" = 77 ] && [ "$(field K-7 resumes)" = 1 ]'
@@ -202,7 +203,7 @@ check "DS-551 AC2 a reboot stop resumes past the kill-resume limit, leaving the 
   'spawned_for R-3 | grep -q "^R-3 sess-r3 .*resume=yes$" && [ "$(field R-3 resumes)" = 2 ] && [ "$(field R-3 park)" = null ]'
 q set R-3 state=done
 # R-4 printed DONE, then REBOOT in a later turn of the same session: it is recorded done, not resumed.
-killed R-4 sess-r4; say "AUTOPILOT_DONE: pr=79 jira=none" "AUTOPILOT_REBOOT: voicepa-83 asked at 07:31Z" >> "$T/state-k/logs/R-4.log"; result_event >> "$T/state-k/logs/R-4.log"
+killed R-4 sess-r4; say "AUTOPILOT_STAGE: 7/9 pr" "AUTOPILOT_DONE: pr=79 jira=none" "AUTOPILOT_REBOOT: voicepa-83 asked at 07:31Z" >> "$T/state-k/logs/R-4.log"; result_event >> "$T/state-k/logs/R-4.log"
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-551 a REBOOT after DONE leaves the ticket done" '[ "$(field R-4 state)" = "\"done\"" ] && [ "$(field R-4 result.pr)" = 79 ] && ! spawned_for R-4'
 
@@ -235,10 +236,11 @@ out=$(node "$B/pass.mjs" 2>&1)
 check "DS-197 AC4 an exit with no marker and no limit is marked failed as before" '[ "$(field Y-4 state)" = "\"failed\"" ] && echo "$out" | grep -q "Y-4: exited with no marker and no open PR on fix/Y-4 (.*) — check" && ! spawned_for Y-4'
 
 # The same exits with the ticket's PR open. Y-7 is killed mid-run and Y-8 ends normally with no
-# marker; then Y-6 exits at the limit, its log ending as usage_exit's does.
+# marker, having reached Stage 7 (short of it, its open PR sends it back, DS-1641); then Y-6 exits at
+# the limit, its log ending as usage_exit's does.
 printf '#!/bin/sh\ncase "$*" in *"--head fix/Y-"[678]*) echo 88 ;; esac\n' > "$T/stub/gh"
 killed Y-7 sess-y7
-killed Y-8 sess-y8; result_event >> "$T/state-k/logs/Y-8.log"
+killed Y-8 sess-y8; { say "AUTOPILOT_STAGE: 7/9 pr"; result_event; } >> "$T/state-k/logs/Y-8.log"
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-388 a worker with an open PR killed mid-run is resumed in its own session, not done" 'spawned_for Y-7 | grep -q "^Y-7 sess-y7 .*resume=yes$" && [ "$(field Y-7 result)" = null ] && ! echo "$out" | grep -q "Y-7: .*PR #88"'
 check "DS-388 AC5 a worker with an open PR that ended normally with no marker is done as before" '[ "$(field Y-8 state)" = "\"done\"" ] && [ "$(field Y-8 result.pr)" = 88 ] && echo "$out" | grep -q "Y-8: review read from the PR: .*; PR #88 (no marker printed"'
@@ -261,7 +263,7 @@ killed Y-64 sess-y64; q set Y-64 'fix={"try":1,"of":2,"extra":true,"kind":"renam
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-493 a worker on a rename try that ended with no marker parks, its fix left open" '[ "$(field Y-64 state)" = "\"parked\"" ] && [ "$(field Y-64 fix.finished)" = null ] && [ "$(field Y-64 result)" = null ] && field Y-64 park.question | grep -q "the migrations PR #88 names may not be updated to their base.s new names (0007_a.sql → 0008_a.sql)" && ! echo "$out" | grep -q "Y-64: .*PR #88 (no marker printed"'
 q set Y-64 state=done
-killed Y-63 sess-y63; q set Y-63 "$instruction_fix" fix.finished=2026-01-01T00:00:00Z; result_event >> "$T/state-k/logs/Y-63.log"
+killed Y-63 sess-y63; q set Y-63 "$instruction_fix" fix.finished=2026-01-01T00:00:00Z; { say "AUTOPILOT_STAGE: 7/9 pr"; result_event; } >> "$T/state-k/logs/Y-63.log"
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-501 a finished instruction fix does not park a later worker on the ticket" '[ "$(field Y-63 state)" = "\"done\"" ] && echo "$out" | grep -q "Y-63: .*PR #88 (no marker printed"'
 probe_says limited $(( $(date +%s) + 3600 ))
