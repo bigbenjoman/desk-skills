@@ -15,8 +15,8 @@
 // stays the same for the whole spell (it is the spell's repair key): never by its times overlapping
 // another line's. The driver keeps its `since` until it reads a green itself, so where only a pass read
 // one (a pass reads the base too, and clears its batch's record, never the driver's), a red after it
-// would carry the ended spell's `since`: a batch starting its record then takes the latest green recorded
-// since then as the spell's start (spellGreenAfter, the record's `spell_from`), and `detected` is that
+// would carry the ended spell's `since`: a batch whose pass reads the base red itself then takes the latest
+// green recorded since then as the spell's start (spellGreenAfter, the record's `spell_from`), and `detected` is that
 // green, the same in every batch that reads the file. recordSpell keeps the fuller of two lines for one spell, reading and writing under the
 // file's lock so two passes that end the same spell together leave one line and drop none. A batch
 // whose pass missed a green, or a whole next spell, reads a later end than the spell had, so before the

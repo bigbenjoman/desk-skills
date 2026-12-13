@@ -261,6 +261,9 @@ function* gate(s) {
 //   greenRead  the latest green the spells log holds for the branch since the driver's red `since`
 //              (base-red-spells.mjs spellGreenAfter), or null: a new record's spell starts there, as
 //              `spell_from`, since a pass read that green and the driver did not
+//   readNow    the pass's own read of the base (base-red.mjs readBaseNow's state), or null: `greenRead` is
+//              used only where it is red, since an unread or unknown read keeps the driver's red as it
+//              stands and says nothing of a new spell after that green
 //   at, dry   the pass's time (ISO), and a dry run
 // Actions: set-batch {fields}, notice {line} (the line for the report's RED BASE), spell {line, words}
 // (once the base reads green, or a new spell has replaced the recorded one, the spell's phase times for base-red-spells.jsonl,
@@ -282,7 +285,9 @@ export function decideBaseRed(s) {
   // The driver keeps its `since` until it reads a green itself, so a record held through a green only a
   // pass read (another batch's, in the spells log: `greenRead` after the record's own start) holds a spell
   // that ended there: it is replaced as for a new spell, its line ended at that green.
-  const passGreen = was?.branch === s.red.branch && was.since === s.red.since && Date.parse(s.greenRead) > Date.parse(was.spell_from ?? was.since);
+  // Only a red this pass read itself is a spell after that green.
+  const greenRead = s.readNow === 'red' ? s.greenRead : null;
+  const passGreen = was?.branch === s.red.branch && was.since === s.red.since && Date.parse(greenRead) > Date.parse(was.spell_from ?? was.since);
   const same = was?.branch === s.red.branch && was.since === s.red.since && !passGreen;
   // The checks failing and the merges named are the driver's as it reads them now; the spell's start,
   // deadline and escalation are the batch's own.
@@ -304,7 +309,7 @@ export function decideBaseRed(s) {
   const wait = s.repairStart ? { repair_wait: s.repairStart } : {};
   // Its repairs' spawn, PR and merge times (base-red-spells.mjs), kept for the spell's line once it ends.
   // A red the driver has read since before a green only a pass read began at that green (`spell_from`).
-  const from = same ? prior.spell_from : s.greenRead ?? undefined;
+  const from = same ? prior.spell_from : greenRead ?? undefined;
   const seen = stampRepairs(same ? prior.repairs_seen : null, spellRepairs(s.repairRows, { since: from ?? s.red.since, key: s.repair?.split(' ')[0] }), s.at);
   const phases = Object.keys(seen).length ? { repairs_seen: seen } : {};
   const kept = same ? { ...prior, ...live, ...mark, deadline, ...wait, ...phases }
@@ -325,7 +330,7 @@ export function decideBaseRed(s) {
   // before the new spell began, and a point this pass stamps after that start (a PR first read now) is
   // the next spell's time, which spellLine leaves out of the line rather than dropping the line. A record
   // held through a green only a pass read ends at that green, which a pass did read: no `green_by`.
-  const end = passGreen ? s.greenRead : s.red.since;
+  const end = passGreen ? greenRead : s.red.since;
   const ended = !same && !s.dry && was?.since
     ? spellLine({ ...was, repairs_seen: stampRepairs(was.repairs_seen, spellRepairs(s.repairRows, { since: was.spell_from ?? was.since, key: was.repair?.split(' ')[0], until: end }), s.at) }, end) : null;
   if (ended) { const line = passGreen ? ended : { ...ended, green_by: 'next red' }; acts.unshift({ type: 'spell', line, words: spellWords(line) }); }

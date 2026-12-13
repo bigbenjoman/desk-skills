@@ -354,7 +354,7 @@ t('sliceLabel says no slice as null', sliceLabel(undefined), null);
     const none = spellGreenAfter(GD, 'main', SINCE, minsOn(20));
     write(decide({ recorded: rec, red: null, line: null, at: minsOn(10) }));
     const greenRead = spellGreenAfter(GD, 'main', SINCE, minsOn(20));
-    const rec2 = recordOf(decide({ at: minsOn(20), greenRead }));
+    const rec2 = recordOf(decide({ at: minsOn(20), greenRead, readNow: 'red' }));
     const bLine = decide({ recorded: rec, red: null, line: null, at: minsOn(30) });
     if (orderB === 'first') write(bLine);
     const second = write(decide({ recorded: rec2, red: null, line: null, at: minsOn(30) }));
@@ -370,15 +370,24 @@ t('sliceLabel says no slice as null', sliceLabel(undefined), null);
     const GD = scratch('base-red-spells-heldgreen-');
     const write = (acts) => { const l = acts.find((a) => a.type === 'spell')?.line; if (l) recordSpell(GD, l); return l; };
     write(decide({ recorded: rec, red: null, line: null, at: minsOn(10) }));
-    const held = decide({ recorded: rec, at: minsOn(20), greenRead: spellGreenAfter(GD, 'main', SINCE, minsOn(20)) });
+    const held = decide({ recorded: rec, at: minsOn(20), greenRead: spellGreenAfter(GD, 'main', SINCE, minsOn(20)), readNow: 'red' });
     const endedLine = write(held), recH = recordOf(held);
-    const again = decide({ recorded: recH, at: minsOn(25), greenRead: spellGreenAfter(GD, 'main', SINCE, minsOn(25)) });
+    const again = decide({ recorded: recH, at: minsOn(25), greenRead: spellGreenAfter(GD, 'main', SINCE, minsOn(25)), readNow: 'red' });
     write(decide({ recorded: recH, red: null, line: null, at: minsOn(30) }));
     return [[endedLine?.detected, endedLine?.green, endedLine?.green_by ?? null], notices(held).length, recH?.spell_from, again.some((a) => a.type === 'spell') || notices(again).length,
       shape(readFileSync(`${GD}/base-red-spells.jsonl`, 'utf8').trim().split('\n').map((l) => JSON.parse(l)))];
   };
   t('DS-1659 AC3 a record held through a green only a pass read ends at that green, and the next spell is a line of its own',
     j(heldGreen()), j([[SINCE, minsOn(10), null], 1, minsOn(10), 0, [[SINCE, minsOn(10), null], [minsOn(10), minsOn(30), null]]]));
+  // A pass that could not read the base now (unread, or no completed run yet) holds the driver's red as it
+  // stands: the green in the log is no sign of a new spell after it, so neither record starts one there.
+  const G10 = minsOn(10);
+  const blind = ['unread', 'unknown', null].map((readNow) => {
+    const held = decide({ recorded: rec, at: minsOn(20), greenRead: G10, readNow }), fresh = recordOf(decide({ at: minsOn(20), greenRead: G10, readNow }));
+    return [held.some((a) => a.type === 'spell'), notices(held).length, recordOf(held)?.spell_from ?? null, fresh?.since, fresh?.spell_from ?? null];
+  });
+  t('DS-1659 AC3 a pass that read the base unread or unknown starts no spell at a green in the log, held or new',
+    j(blind), j(['unread', 'unknown', null].map(() => [false, 0, null, SINCE, null])));
   t('DS-1659 AC3 the green read is only the branch\'s, from the driver\'s since on, and no later than now',
     j([spellGreenAfter(SD, 'release', minsOn(0), minsOn(1000)), spellGreenAfter(SD, 'main', minsOn(1), minsOn(1000)), spellGreenAfter(SD, 'main', SINCE, minsOn(100))]), j([minsOn(170), null, null]));
   t('DS-1659 AC3 an unwritable state folder is said, not thrown', j([recordSpell(`${SD}/base-red-spells.jsonl/x`, sp.line).ok]), j([false]));
