@@ -512,7 +512,7 @@ export function interactive({
   addCheckMs = ADD_CHECK_MS, subscriptionWith = deskEnvSubscription, leversWith = rebuildLevers, needsYouWith = needsYouRun, word = null,
   served = null, serverWith = serverModel, serverProbes = schedulerFresh,
   queueWith = queueRunBg, admitWith = admitRun,
-  restart = restartInstalled, goKeyWith = checkGoKey, keysCheck = keysBroken,
+  restart = () => restartInstalled(process.argv.slice(2)), goKeyWith = checkGoKey, keysCheck = keysBroken,
   leversServe = opener === systemOpener && process.env.TERM_PROGRAM === 'vscode' ? serveLevers : null,
   holdsReads = false, entered = false, frameKey = null,
 } = {}) {
