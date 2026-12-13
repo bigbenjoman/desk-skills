@@ -2043,9 +2043,11 @@ writeFileSync(fq, JSON.stringify({ version: 1, batch: 'f1-batch', base: 'feat/f'
 const fQueue = () => JSON.parse(readFileSync(fq, 'utf8'));
 const omegaList = here('list', 'omega').out.split('\n');
 t('DS-380 a parked ticket offers move, naming the running batch and its base', omegaList.some((l) => l.startsWith('omega M-1 parked') && l.includes('move (move <batch> takes it out of this batch and queues it in another, its next worker on that base: F-1 (on feat/f))')), true);
+const m1Added = queueOf('omega').tickets['M-1'].added_at;
 const m1 = N.record({ word: 'omega', ticket: 'M-1', action: 'move', text: 'F-1' });
 const mv1 = fQueue().tickets['M-1'];
 t('DS-380 AC1 the ticket is out of the first queue and queued in the feature batch', `${m1.ok} ${'M-1' in queueOf('omega').tickets} ${mv1?.state} ${mv1?.moved_from?.base}`, 'true false triaged main');
+t('the moved ticket keeps when it was first added, which its calls\' usage lines name', JSON.stringify(mv1?.moved_from?.admitted), JSON.stringify([m1Added]));
 t('DS-380 AC1 its triage record goes with it, so the feature batch admits it', existsSync(join(fs, 'triage', 'M-1.json')), true);
 t('DS-380 AC1 its next worker starts on the feature branch: the stale worktree and branch cut from main are gone', `${/its next worker starts on feat\/f\. Its worktree .*M-1, cut from main with no work of its own, was removed/.test(m1.line)} ${existsSync(wt('M-1'))} ${og('show-ref', '--verify', '--quiet', 'refs/heads/fix/M-1').status}`, 'true false 1');
 const m2 = N.record({ word: 'omega', ticket: 'M-2', action: 'move', text: 'omega:F-1' });
