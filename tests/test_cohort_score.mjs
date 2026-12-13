@@ -164,10 +164,11 @@ const wrote = (writes, ...lost) => [...EVENTS.filter((e) => !lost.includes(e.id)
 {
   // T-2's merge recorded with no PR, then each later row of `rows` ([time, row]), on a ticket that held `row` before.
   const FIRST = '2026-11-04T09:00:00.000Z';
+  // A row with `by` has its merge recorded whole, as the merge driver does.
   const noted = (row, ...rows) => {
-    const merge = (pr, when) => ({ merge: { by: null, pr, head_sha: null, base: null, at: when } });
+    const merge = (pr, when, by = null) => ({ merge: { by, pr, head_sha: by && 'bbbbbbb', base: by && 'main', at: when } });
     const steps = [[FIRST, { ...row, ...merge(null, FIRST), merged_at: FIRST }]];
-    for (const [when, more, pr] of rows) steps.push([when, { ...steps.at(-1)[1], ...more, ...(pr ? merge(pr, more.at ?? when) : {}) }]);
+    for (const [when, { by, at, ...more }, pr] of rows) steps.push([when, { ...steps.at(-1)[1], ...more, ...(pr ? merge(pr, at ?? when, by) : {}) }]);
     const held = { key: 'T-2', state: 'parked' };
     const writes = [['2026-11-03T12:00:00.000Z', row], ...steps].map(([when, r], i, all) => ['standing', when, { 'T-2': i ? all[i - 1][1] : held }, { 'T-2': r }]);
     const { c } = score({ events: wrote(writes), batches: inQueue({ 'T-2': steps.at(-1)[1] }) });
@@ -182,6 +183,17 @@ const wrote = (writes, ...lost) => [...EVENTS.filter((e) => !lost.includes(e.id)
   t('at the first record\'s time, though the second was made after the horizon', noted(DONE, ['2026-11-20T09:00:00.000Z', {}, 12]), 3);
   t('once too where a fix try queued on the merged PR ended between them', [noted(DONE, ...RUN, [LATER, { state: 'done', result: { pr: 12 } }, 12]), noted(NO_PR, ...RUN, [LATER, { state: 'done', result: { pr: 12 }, at: '2026-11-04T08:00:00.000Z' }, 12])], [3, 3]);
   t('but a later PR\'s merge, after the ticket was worked on again, is a second', [noted(DONE, ...RUN, [LATER, { state: 'done', result: { pr: 16 } }, 16]), noted(NO_PR, ...RUN, [LATER, { state: 'done', result: { pr: 16 } }, 16]), noted(DONE, [LATER, { result: { pr: 16 } }], [LATER, {}, 16])], [4, 4, 4]);
+  const driver = { by: 'merge-driver' };
+  t('so is another PR\'s merge the driver made after the first, with no new work between them', [noted(DONE, [LATER, driver, 15]), noted(NO_PR, [LATER, driver, 15])], [4, 4]);
+  t('and, after the horizon, it neither joins the week nor replaces the first', noted(DONE, ['2026-11-20T09:00:00.000Z', driver, 15]), 3);
+  t('but the driver\'s record of the first merge itself, by its PR or its time, is not', [noted(DONE, [LATER, driver, 12]), noted(DONE, [LATER, { ...driver, at: FIRST }, 15]), noted(NO_PR, [LATER, { ...driver, at: FIRST }, 12])], [3, 3, 3]);
+  // A done ticket requeued, as queue.mjs requeue writes it, then finished by hand with no worker run.
+  const BACK = '2026-11-04T12:00:00.000Z';
+  const DONE_NO_PR = { ...NO_PR, state: 'done' };
+  const back = (requeued_at) => [BACK, { state: 'triaged', requeued_at }];
+  t('a done ticket requeued is worked on again, though the ledger has no requeued event for it', [noted(DONE_NO_PR, back(BACK), [LATER, { state: 'done', result: { pr: 16 } }, 16]), noted(DONE, back(BACK), [LATER, { state: 'done', result: { pr: 16 } }, 16])], [4, 4]);
+  t('but its first merge recorded again with its PR is still one, as is a row repeating an older requeue', [noted(DONE, back(BACK), [LATER, { state: 'done' }, 12]), noted(DONE_NO_PR, back('2026-11-03T13:00:00.000Z'), [LATER, { state: 'done', result: { pr: 12 } }, 12])], [3, 3]);
+  t('the requeue of a done ticket is in the ledger only as its requeued_at', queueEvents({ tickets: { 'T-2': DONE_NO_PR } }, { tickets: { 'T-2': { ...DONE_NO_PR, ...back(BACK)[1] } } }, { batch: 'standing', at: BACK }).map((e) => [e.type, e.data.fields?.requeued_at]), [['legacy_set', BACK]]);
 }
 t('a week with no admission says so', lineOf(score({ events: EVENTS.slice(0, 1) }).text, REPO), 'o__acme: no ticket admitted');
 

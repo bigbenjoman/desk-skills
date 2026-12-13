@@ -107,8 +107,13 @@ function prOf(e) {
 // Each merge `events` record: [{ key, batch, m, pr }], `pr` its PR, or where it names none the last its ticket was
 // recorded on since its admission, null with neither. `queue.mjs merged` takes a merge with no PR, and a later
 // record naming one replaces it on the ticket, so the two are one merge, at the earlier of their times: unless the
-// ticket was worked on again between them, and the later one is neither on the PR the ticket had nor, with none
-// recorded, made by the time the first was.
+// later one is neither on the PR the ticket had nor, with none recorded, made by the time the first was, and either
+// the ticket was worked on again between them or the later one is a whole record (its merger, head and base, as the
+// merge driver writes it, at GitHub's time) of a merge made after the first.
+const isWhole = (m) => m.by != null && m.head_sha != null && m.base != null;
+// Whether event `e` sends its ticket back to work after merge record `u` was written. One sent back from done has no
+// `requeued` event, only its requeued_at; a moved ticket's row repeats an older one.
+const sentBack = (e, u) => ['admitted', 'requeued', 'spawned'].includes(e.type) || ms(e.data?.fields?.requeued_at) > u.written;
 function mergesIn(events) {
   const out = [], had = new Map(), open = new Map();
   for (const e of events) {
@@ -116,15 +121,17 @@ function mergesIn(events) {
     const waiting = open.get(e.key) ?? [];
     if (['admitted', 'seeded'].includes(e.type)) had.delete(e.key);
     const pr = prOf(e), was = had.get(e.key);
-    if (['admitted', 'requeued', 'spawned'].includes(e.type) || (pr != null && was != null && pr !== was)) for (const u of waiting) u.reworked = true;
+    for (const u of waiting) if (sentBack(e, u) || (pr != null && was != null && pr !== was)) u.reworked = true;
     if (pr != null) had.set(e.key, pr);
     const m = mergeOf(e);
     if (!m) continue;
-    const rec = { key: e.key, batch: e.batch, m, pr: m.pr == null ? had.get(e.key) ?? null : Number(m.pr) };
+    const rec = { key: e.key, batch: e.batch, m, pr: m.pr == null ? had.get(e.key) ?? null : Number(m.pr), written: ms(e.at) };
     out.push(rec);
     if (m.pr == null) { open.set(e.key, [...waiting, rec]); continue; }
     for (const u of waiting) {
-      if (u.reworked && !(u.pr == null ? ms(m.at) <= ms(u.m.at) : u.pr === rec.pr)) continue;
+      const after = ms(m.at) > ms(u.m.at);
+      const another = u.pr == null ? after : u.pr !== rec.pr;
+      if (another && (u.reworked || (after && isWhole(m)))) continue;
       out.splice(out.indexOf(u), 1);
       if (ms(u.m.at) < ms(rec.m.at)) rec.m = { ...m, at: u.m.at };
     }
