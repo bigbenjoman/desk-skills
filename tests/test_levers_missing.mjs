@@ -63,8 +63,10 @@ function repo(slug, groups, lever, tid, { set = lever, more = [] } = {}) {
     if (g.lost === 'review') lines(join(dir, `${key}.runs.jsonl`), [{ ticket: key, findings_missing: { head: UNSAMPLED, round: 2, reviewer: 'self' } }]);
     else if (g.lost === 'shadow') lines(join(dir, `${key}.findings.jsonl`), [found(key, i % 2), found(key, 0, { round: 2, head: SAMPLED })]);
     // A rereview-seats arm adopts only once enough of its rounds ran in shadow (its `shadow_rounds`), so each
-    // of its tickets whose outcomes are in ran its round 2 in shadow, finding nothing.
-    else if (g.review) lines(join(dir, `${key}.findings.jsonl`), [found(key, g.review[i % g.review.length]), ...(lever === 'rereview-seats' && g.arm !== 'config' ? [found(key, 0, { round: 2, head: SAMPLED, codex: null, shadow_confirmed: 0, shadow_missed: 0 })] : [])]);
+    // of its tickets whose outcomes are in ran its round 2 in shadow. The first confirms the P1 the arm found
+    // (missing none), so the shadow-misses signal has a figure; the rest find nothing. One confirmed finding
+    // leaves three lost rounds still crossing the boundary, and one lost round still short of it.
+    else if (g.review) lines(join(dir, `${key}.findings.jsonl`), [found(key, g.review[i % g.review.length]), ...(lever === 'rereview-seats' && g.arm !== 'config' ? [found(key, 0, { round: 2, head: SAMPLED, codex: null, shadow_confirmed: i === 0 ? 1 : 0, shadow_missed: 0 })] : [])]);
     if (g.post_merge?.[i % g.post_merge.length]) reverts.push({ kind: 'revert', ticket: key, pr: seq, merged_at: at(-10), commit: 'c', subject: 's', at: at(-9) });
     const on = ['on', 'adopted'].includes(g.arm) || !['off', 'holdback', 'config'].includes(g.arm);
     // rereview-seats is weighed on review-stage dollars (levers-evaluate.mjs reviewCost): the fixture's cost is all Stage 4b.
