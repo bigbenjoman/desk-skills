@@ -602,6 +602,9 @@ export const NOT_DRAWING = 'eligible, not drawing';
 // What a lever draws in a repo, as desk-env levers and the Levers page word it, or null with nothing to
 // add. `arms` is the arms the row names for its trial (trialArms).
 export const drawWords = (l, { state, trial, arms } = {}) => (notDrawing(l, state, trial) ? NOT_DRAWING : arms?.length ? `drawing ${trialValues(l, arms).join(' and ')}` : null);
+// A lever's state as desk-env levers prints it: `auto` resolves a lever the registry has not trialled
+// to off (levers-auto.mjs leverStatesIn), so it prints as that, with how to turn it on.
+export const stateWord = (l, state) => (state === 'auto' && l && !l.trialled ? 'off (pin to enable)' : state);
 
 // Which levers in a repo's levers row (its items, read as desk-env's parseLevers reads them) may be
 // trialled: the ones the registry declares. Every other name is refused, and `message` names each

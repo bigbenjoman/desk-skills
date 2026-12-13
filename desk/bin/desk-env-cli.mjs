@@ -594,7 +594,7 @@ try {
       // A row naming a trial's arms prints the lever with the arms it draws; one naming arms the lever
       // does not have is refused, and the lever reads as off. The registry imports desk-env.mjs, so it
       // is loaded without await, and the rest is printed once it has loaded.
-      import('./lever-registry.mjs').then(async ({ REGISTRY, trialArms, drawWords, preconditions, repoValues }) => {
+      import('./lever-registry.mjs').then(async ({ REGISTRY, trialArms, drawWords, stateWord, preconditions, repoValues }) => {
         const checked = trialArms(s, REGISTRY);
         // With `auto`, each lever's state in this repo is read from its lever log.
         let managed = null;
@@ -612,7 +612,7 @@ try {
         for (const m of Object.values(checked.refused)) console.error(`desk-env: ${row}: ${m}`);
         console.log(`on: ${l.on.join(' ') || 'none'}`);
         console.log(`from: ${s.from === 'pin' ? 'this ticket\'s pin (DESK_LEVERS)' : `${row}, \`${s.row ?? 'none'}\``}`);
-        for (const n of LEVERS) console.log([`${n}: ${checked.states[n]}`, draws(n)].filter(Boolean).join(', '));
+        for (const n of LEVERS) console.log([`${n}: ${stateWord(REGISTRY[n], checked.states[n])}`, draws(n)].filter(Boolean).join(', '));
         if (process.env.DESK_LEVER_VALUES) console.log(`values: ${process.env.DESK_LEVER_VALUES} (this ticket's pin, DESK_LEVER_VALUES)`);
         const f = leversFrozen();
         if (f) console.log(`frozen: every trial in every repo is stopped, since ${f.at}${f.reason ? ` (${f.reason})` : ''}; desk-env levers thaw ends it`);
