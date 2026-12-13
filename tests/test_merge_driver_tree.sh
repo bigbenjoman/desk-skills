@@ -64,7 +64,7 @@ rp_setup true SUCCESS 7200000 "$SHARED"; q set T-402 "stuck={\"why\":\"still in 
 check "AC2 a stuck record of the head that was in conflict does not end a hand repair's hold" '[ -z "$(merged)" ] && echo "$out" | grep -q "#411 HELD"'
 rp_setup true SUCCESS 7200000 "$SHARED"; q set T-402 "stuck={\"why\":\"red\",\"head\":\"$SHAR\"}"; hand_repair; rploop
 check "AC4 stuck again at the repaired head, the hold ends" '[ "$(merged)" = 411 ] && echo "$out" | grep -q "ended: it is parked or stuck"'
-rp_setup true SUCCESS 7200000 "$SHARED"; hand_repair; rploop; printf '%s\t%s\n' "$(( $(date +%s) - 7200 ))" "$HEADR" > "$(find "$T/state" -name repaired-412)"; rploop
+rp_setup true SUCCESS 7200000 "$SHARED"; hand_repair; rploop; printf '%s\t%s\n' "$(( $(date +%s) - 7200 ))" "$HEADR" > "$(find "$T/state" -name repaired-412)"; rploop; rploop
 check "AC3 a hand repair's hold ends 60 minutes after it was seen" '[ "$(merged)" = 411 ] && echo "$out" | grep -q "ended: 60 minutes since its repair"'
 rp_setup true SUCCESS 0 "$SHARED" "$SHAR"; q set T-402 'fix_tries=[]'; pr412 "$SHAR" DIRTY; rploop; pr412 "$SHAR"; rploop; rploop
 check "out of DIRTY with no new push (the base moved): no repair, no hold" '[ "$(merged)" = 411 ]'
