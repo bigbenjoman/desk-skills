@@ -165,6 +165,7 @@ import { checkCond } from './clears-when.mjs';
 import { readCloseouts } from './closeout.mjs';
 import { admits } from './dependabot.mjs';
 import { postMergeDue } from './post-merge.mjs';
+import { ownsDesignRef, sweepDue as designRefSweepDue } from './design-refs.mjs';
 import {
   STANDING_ROW,
   promotionRef,
@@ -1212,7 +1213,10 @@ function batchInterval(intake) {
   const ownWaiting = slots != null && slots !== 'on/on' && (() => { try { return slotOwn(state).length > 0; } catch { return false; } })();
   const restSlots = unchanged ? s.unchanged.slots : s.idle_slots;
   const slotDue = (restSlots !== undefined && restSlots !== slots) || ((slots?.startsWith('on/') || ownWaiting) && since >= CANDIDATES_EVERY_MS);
-  if ((idle || unchanged) && !answeredNow && !closedOut && !recheck && !watchDue && !auditDone && !promotionDue && !slotDue) {
+  // And the repo's daily design ref sweep falling due while this batch holds a ticket a design ref lists:
+  // only a pass sweeps. Read last, as it reads the clone's refs.
+  const designDue = () => { try { return designRefSweepDue(E.repoStateOf(state)) && ownsDesignRef(E.repoRoot(), q); } catch { return false; } };
+  if ((idle || unchanged) && !answeredNow && !closedOut && !recheck && !watchDue && !auditDone && !promotionDue && !slotDue && !designDue()) {
     intakeAlone();
     if (unchanged) {
       log([`== ${stamp()} skipped as unchanged: nothing could start, no worker runs and nothing changed since the pass at ${s.unchanged.at}; a pass runs on a change, or by ${new Date(Math.min(idleAt + IDLE_RECHECK_MS, Date.parse(s.unchanged.next ?? '') || Infinity)).toISOString()}`]);

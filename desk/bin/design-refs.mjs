@@ -267,6 +267,13 @@ export function sweepDue(state, now = Date.now()) {
   return now - last >= SCAN_EVERY_MS;
 }
 
+// Whether queue <q> holds a ticket one of this clone's design refs lists, so the pass's sweep judges that
+// ref. Read from the refs as last fetched, with no network: cheap enough for the supervisor's idle tick.
+export function ownsDesignRef(root, q) {
+  const keys = new Set(Object.entries(everyTicket(q)).map(([k, t]) => t?.key ?? k));
+  return keys.size > 0 && designsOnRefs(root, '').some((r) => r.tickets.some((k) => keys.has(k)));
+}
+
 // The reverts a sweep needs read: origin's <branch> since the first merge any in-scope ref's tickets
 // record, or none to read where no queue records one.
 function revertsFor(root, branch, refs, rows) {
