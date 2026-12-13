@@ -89,7 +89,7 @@ desk-env mem watch               # SUSTAINED-HIGH: avail=<x>G below <band>G for 
 # waiting on one PR, under Monitor: one line, then exit (never a loop around gh pr checks / gh pr view)
 node ~/.claude/desk/bin/pr-watch.mjs checks 123          # every check done: "none failed", or each failed check named
 node ~/.claude/desk/bin/pr-watch.mjs head 123 <sha>      # the head moved off <sha>: the new sha
-node ~/.claude/desk/bin/pr-watch.mjs merged 123          # merged or closed; every 60s, or --interval <s>
+node ~/.claude/desk/bin/pr-watch.mjs merged 123          # merged or closed; waits on the mirror with mirror reads on, else every 60s, or --interval <s>
 
 # apply the ladder — top-level field (a lowering leaves concurrency_by as it is)
 node ~/.claude/desk/bin/queue.mjs set-batch concurrency=1
