@@ -10306,7 +10306,11 @@ runPhase({
     // Every open test run record on this computer, each with whether its process still runs.
     let testRuns = [];
     try { testRuns = TEST_RUNS.openRuns({ startsOf: (pids) => ledgerStarts(pids, E.psRows) }); } catch { /* unread: none this pass */ }
-    return { tickets, at: PASS_AT, dry: DRY, slotHeld: SLOT_HELD, collisionHeld, handoffRequeue: HANDOFF_REQUEUE, stallRestart: STALL_RESTART, runAware: RUN_AWARE, registryRead: REGISTRY.read, handoffHolds, mergeAnswers, testRuns };
+    // The run records closed since the oldest open run pause began, so a pause ends at its runs' close.
+    const pauseSince = Math.min(...Object.values(tickets).map((t) => Date.parse(t.run_pause?.since)).filter(Number.isFinite));
+    let closedRuns = [];
+    if (RUN_AWARE !== 'off' && Number.isFinite(pauseSince)) try { closedRuns = TEST_RUNS.closedRuns({ since: pauseSince }); } catch { /* unread: none this pass */ }
+    return { tickets, at: PASS_AT, dry: DRY, slotHeld: SLOT_HELD, collisionHeld, handoffRequeue: HANDOFF_REQUEUE, stallRestart: STALL_RESTART, runAware: RUN_AWARE, registryRead: REGISTRY.read, handoffHolds, mergeAnswers, testRuns, closedRuns };
   },
   decide: decideDeadlines,
   handlers: {
