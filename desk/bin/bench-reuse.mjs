@@ -172,8 +172,9 @@ const written = (c) => (c?.type === 'tool_use' ? JSON.stringify(c.input ?? {}) :
 // A turn after it, or in a log with none, is put at one token per CHARS_PER_TOKEN characters. A thinking
 // block is logged with its text left out or only summed up: its size is claude's own running estimate, in
 // the thinking_tokens events between the message and the worker's one before it.
-//   -> { turns: [{ class, tool, sub, usd, write, covered }], recorded }
-function turnsIn(text) {
+//   -> { turns: [{ at, done, class, tool, sub, usd, write, covered }], recorded }, `at` and `done` in ms:
+//      when the turn came, and when the last of its tool calls came back (`at` with none)
+export function turnsIn(text) {
   const turns = new Map();
   const calls = new Map();
   const last = new Map();
@@ -198,7 +199,7 @@ function turnsIn(text) {
       const out = d.tool_use_result;
       // Claude Code reports a command that exited non-zero without failing (a grep with no match) in words.
       const bad = Boolean(out?.returnCodeInterpretation || out?.interrupted || String(out?.stderr ?? '').trim());
-      for (const r of results) if (calls.has(r.id)) calls.get(r.id).result = { text: r.text, failed: r.failed || bad };
+      for (const r of results) if (calls.has(r.id)) calls.get(r.id).result = { text: r.text, failed: r.failed || bad, at: Date.parse(d.timestamp) };
       continue;
     }
     const req = requestOf(d);
@@ -232,7 +233,8 @@ function turnsIn(text) {
       const family = modelFamily(t.req.model);
       const share = t.covered && output.has(family) && wrote.get(family) ? (output.get(family) * t.wrote) / wrote.get(family) : Math.max(t.req.output, t.wrote / CHARS_PER_TOKEN);
       const cost = requestUsd({ ...t.req, output: share });
-      return { class: t.class, tool: t.calls[0]?.name ?? null, sub: t.sub, usd: cost?.total ?? null, write: cost?.write ?? 0, covered: t.covered };
+      const done = t.calls.reduce((n, c) => Math.max(n, c.result?.at || 0), t.req.at);
+      return { at: t.req.at, done, class: t.class, tool: t.calls[0]?.name ?? null, sub: t.sub, usd: cost?.total ?? null, write: cost?.write ?? 0, covered: t.covered };
     }),
   };
 }
