@@ -247,7 +247,9 @@ nothing. The avail ladder still applies beside it, and the stricter decides.
 completed, naming each failed one), `pr-watch.mjs head <n> <sha>` (one line with the new sha once
 the head moves off `<sha>`) or `pr-watch.mjs merged <n>` (one line once it merges or closes). Each
 exits after its line, so `checks` and `head` also end on a PR that merges or closes, and a PR that
-cannot be read prints its error once and exits non-zero. Like the queue's watch, each is one plain
+cannot be read prints its error once and exits non-zero. With mirror reads on, each waits on the
+GitHub mirror rather than polling GitHub, and polls every 60 seconds only while the mirror is down
+(`mirror-degraded` on stderr). Like the queue's watch, each is one plain
 command the `autopilot-workers` rules allow, so starting it never prompts. Never wrap a loop around
 `queue.mjs render`, `gh pr checks` or `gh pr view` instead: `queue.mjs watch` is the queue's wait
 and these are a PR's.
