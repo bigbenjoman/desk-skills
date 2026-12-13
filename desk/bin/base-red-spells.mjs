@@ -5,7 +5,8 @@
 // (pass/base-gate.mjs decideBaseRed, stampRepairs), and once the base reads green writes the spell as
 // one line of <repo state>/base-red-spells.jsonl:
 //   { branch, checks, detected, green, minutes, repairs: [{ key, spawned, pr, opened, merged }],
-//     phases: [{ from, to, minutes }], longest: '<from> → <to>' | null }
+//     phases: [{ from, to, minutes }], longest: '<from> → <to>' | null, green_by?: 'next red' }
+// (`green_by` where no pass read the green before a new spell began: `green` is then that spell's start.)
 // `opened` is when a pass first read the repair's PR on its row, so it is as late as one pass interval
 // after the PR opened. A phase whose end was never reached (no repair spawned, a repair that never
 // merged) is left out, and the next one runs from the last point that was. Every batch that held the
@@ -15,9 +16,9 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { withDirLock, writeTextAtomic } from './dir-lock.mjs';
+import { fmt } from './merge-stages.mjs';
 
-export const FILE = 'base-red-spells.jsonl';
-export const spellsPath = (state) => join(state, FILE);
+export const spellsPath = (state) => join(state, 'base-red-spells.jsonl');
 
 const ms = (iso) => Date.parse(iso ?? '');
 const prOf = (row) => {
@@ -67,10 +68,10 @@ export function spellLine(rec, green) {
     repairs, phases, longest: top ? `${top.from} → ${top.to}` : null };
 }
 
-const fmt = (m) => (m >= 90 ? `${Math.round(m / 6) / 10}h` : `${Math.round(m)}m`);
-// The spell in a line, for the pass's report.
+// The spell in a line, for the pass's report. A line with `green_by: 'next red'` was ended by a new spell
+// no pass saw the green before, so its green is the new spell's start, the latest it can have been.
 export const spellWords = (l) => `${l.branch}: RED BASE spell over, red ${fmt(l.minutes)} from ${l.detected}: ${l.phases.map((p) => `${p.from} → ${p.to} ${fmt(p.minutes)}`).join(', ')}`
-  + `${l.longest ? ` (longest: ${l.longest})` : ''}`;
+  + `${l.longest ? ` (longest: ${l.longest})` : ''}${l.green_by === 'next red' ? `; no pass read its green, so it is taken as the next spell's start, ${l.green}` : ''}`;
 
 const parse = (l) => { try { return JSON.parse(l); } catch { return null; } };
 const sameSpell = (a, b) => a?.branch === b.branch && ms(a.detected) <= ms(b.green) && ms(b.detected) <= ms(a.green);

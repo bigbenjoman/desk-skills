@@ -41,7 +41,7 @@ import { cutText } from '../cut-text.mjs';
 import { BASE_RED_MS, BASE_RED_REPAIR_MS, baseRedWait } from './deadlines.mjs';
 import { repairWaitLine } from '../queue-states.mjs';
 import { spellRepairs, stampRepairs, spellLine, spellWords } from '../base-red-spells.mjs';
-export { recordSpell } from '../base-red-spells.mjs';
+export { recordSpell, spellsPath } from '../base-red-spells.mjs';
 import { evaluateGate, latestPerCheck } from '../gate.mjs';
 import { reviewGates } from '../fix-tries.mjs';
 import { waitOn } from './shared.mjs';
@@ -260,7 +260,8 @@ function* gate(s) {
 //              times are kept on the record as `repairs_seen` (base-red-spells.mjs stampRepairs)
 //   at, dry    the pass's time (ISO), and a dry run
 // Actions: set-batch {fields}, notice {line} (the line for the report's RED BASE), spell {line, words}
-// (once the base reads green, the spell's phase times for base-red-spells.jsonl, and their report line), drop-cap-ask {key, id}
+// (once the base reads green, or a new spell has replaced the recorded one, the spell's phase times for base-red-spells.jsonl,
+// and their report line; listed before the set-batch that replaces or clears the record, which a failed write keeps), drop-cap-ask {key, id}
 // (once the base reads green, the repair-cap ask taken off needs-you and its mark cleared), and the shared report.
 // An ask with no row of this batch's marked with it is taken off only by a batch that recorded the red: the
 // asks are the repo's, and a batch that never saw the red may not have read the base yet. The drops come
@@ -309,8 +310,20 @@ export function decideBaseRed(s) {
   const late = repairWaitLine(rec, Date.parse(s.at));
   if (late) acts.push(waiting('slot', `${s.red.branch}: RED BASE REPAIR NOT STARTED — ${late}`));
   if (!s.dry && JSON.stringify(next) !== JSON.stringify(was)) acts.unshift(setBatch(`base_red=${JSON.stringify(next)}`));
+  // A spell that ended and a new one that began between two passes: no pass read the green, so the old
+  // spell's line is written before its record is replaced, its green taken as the new spell's start (the
+  // latest it can have been) and the line saying so.
+  const ended = !same && !s.dry && was?.since ? spellLine({ ...was, repairs_seen: stampRepairs(was.repairs_seen, spellRepairs(s.repairRows, { since: was.since, key: was.repair?.split(' ')[0] }), s.at) }, s.red.since) : null;
+  if (ended) { const line = { ...ended, green_by: 'next red' }; acts.unshift({ type: 'spell', line, words: spellWords(line) }); }
   return acts;
 }
+
+// Whether a set-batch of `fields` is skipped, keeping the batch's red record for the next pass to try again:
+// a cap ask that could not be taken off keeps it from being cleared, and a spell line that could not be
+// written (a lock held past its wait, an unwritable file) keeps it from being cleared or replaced, since the
+// record is then the only copy of the spell's times.
+export const keepsBaseRed = (fields, { capDropFailed = false, spellFailed = false } = {}) =>
+  (capDropFailed && fields.includes('base_red=null')) || (spellFailed && fields.some((f) => f.startsWith('base_red=')));
 
 const out = (line) => ({ type: 'out', line });
 const waiting = (cause, line) => waitOn(null, cause, line);

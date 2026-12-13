@@ -61,7 +61,7 @@ GR.writeRecord(C, quiet);
 GR.reviewerStep(C, { waits: [wait(3, 'h3'), wait(4, 'h4')], now: at(80) });
 const cl = GR.reviewerStep(C, { seen: [{ login: BOT, pr: 3, head: 'h3', reviewedAtHead: true, last: iso(95) }], waits: [wait(4, 'h4')], now: at(96) });
 t('#1365 a clean review of one PR clears the ask, and the other PR\'s wait is its own line again', j([readAsks(C).length, cl.filter((l) => l.startsWith('fix tries: PR #4')).length]), j([0, 1]));
-// DS-1659: a red base's repair PR waiting on the reviewer is put to the person after REPAIR_WAIT_MIN, long
+// A red base's repair PR waiting on the reviewer is put to the person after REPAIR_WAIT_MIN, long
 // before the reviewer reads as down (four times a 90-minute usual wait here).
 {
   const REPAIR = 'base-red-main-20261124100000';

@@ -3,7 +3,7 @@
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { decideBaseGate, decideBaseRed, sliceLabel, baseGateRed, baseChecksHold, redChecks, recordSpell } from '../desk/bin/pass/base-gate.mjs';
+import { decideBaseGate, decideBaseRed, sliceLabel, baseGateRed, baseChecksHold, redChecks, recordSpell, keepsBaseRed } from '../desk/bin/pass/base-gate.mjs';
 import { scratch } from './scratch.mjs';
 import { normaliseRollup, parseStateChecks } from '../desk/bin/gate.mjs';
 import { batchLine } from '../desk/bin/base-red.mjs';
@@ -260,7 +260,7 @@ t('sliceLabel says no slice as null', sliceLabel(undefined), null);
 
   t('AC4 once the driver reads it green, the record is cleared', j(batchWrites(decide({ recorded: esc, red: null, line: null }))), j(['base_red=null']));
   t('AC4 with nothing said but the spell\'s line', j(decide({ recorded: esc, red: null, line: null }).filter((a) => !['set-batch', 'spell'].includes(a.type))), '[]');
-  // DS-1659 AC3: each spell's phase times, kept on the record pass by pass, are one line once it ends.
+  // Each spell's phase times, kept on the record pass by pass, are one line once it ends.
   const repairRows = (fields = {}) => [{ key: 'base-red-main-20261118113000', added_at: minsOn(1), spawned_at: minsOn(12), ...fields },
     { key: 'base-red-main-20261117090000', added_at: '2026-11-17T09:00:00.000Z', merged_at: '2026-11-17T12:00:00.000Z', result: { pr: 700 } }];
   const s1 = recordOf(decide({ recorded: rec, at: minsOn(15), repairRows: repairRows(), repair: 'base-red-main-20261118113000' }));
@@ -278,6 +278,17 @@ t('sliceLabel says no slice as null', sliceLabel(undefined), null);
   t('DS-1659 AC3 with its report line', sp?.words, `main: RED BASE spell over, red 2.7h from ${SINCE}: detected → repair spawned 12m, repair spawned → PR opened 28m, PR opened → repair merged 1.5h, repair merged → green 30m (longest: PR opened → repair merged)`);
   const byHand = decide({ recorded: rec, red: null, line: null, at: minsOn(200), repairRows: [] }).find((a) => a.type === 'spell');
   t('DS-1659 AC3 a spell no repair ran in is one phase, detected to green', j([byHand?.line.phases, byHand?.line.longest]), j([[{ from: 'detected', to: 'green', minutes: 200 }], 'detected → green']));
+  // A spell that ended and a new one that began between two passes: the old one's line comes before the
+  // record is replaced, its green the new spell's start.
+  const NEXT = minsOn(300), nextRed = { ...red, since: NEXT };
+  const gap = decide({ recorded: s3, red: nextRed, at: minsOn(310), repairRows: repairRows({ result: { pr: 901 }, merged_at: minsOn(130) }) });
+  const gapSpell = gap.find((a) => a.type === 'spell');
+  t('DS-1659 AC3 a spell replaced by a new one no pass saw the green between writes its line before the record is replaced',
+    j([gap.map((a) => a.type).slice(0, 2), gapSpell?.line.detected, gapSpell?.line.green, gapSpell?.line.green_by, gapSpell?.line.phases.at(-1), recordOf(gap)?.since]),
+    j([['spell', 'set-batch'], SINCE, NEXT, 'next red', { from: 'repair merged', to: 'green', minutes: 170 }, NEXT]));
+  t('DS-1659 AC3 and its report line says the green is taken from the next spell', /no pass read its green, so it is taken as the next spell's start/.test(gapSpell?.words ?? ''), true);
+  t('DS-1659 AC3 the same spell read again, or a dry run, writes no such line',
+    j([decide({ recorded: s3, at: minsOn(140) }).some((a) => a.type === 'spell'), decide({ recorded: s3, red: nextRed, dry: true }).some((a) => a.type === 'spell')]), j([false, false]));
   t('DS-1659 AC3 a stale driver record, or a dry run, writes no spell', j([decide({ recorded: s3, red: null, known: false, line: null }), decide({ recorded: s3, red: null, line: null, dry: true })]), '[[],[]]');
   // Every batch that held the red writes to the repo's one file, so one spell stays one line: the fuller.
   const SD = scratch('base-red-spells-');
@@ -287,6 +298,11 @@ t('sliceLabel says no slice as null', sliceLabel(undefined), null);
   t('DS-1659 AC3 one spell written by two batches is one line in the repo file, the one with more phases; another branch\'s is its own',
     j([kept, spells().map((l) => [l.branch, l.phases.length])]), j([['added', 'replaced', 'already', 'added'], [['main', 4], ['release', 1]]]));
   t('DS-1659 AC3 an unwritable state folder is said, not thrown', j([recordSpell(`${SD}/base-red-spells.jsonl/x`, sp.line).ok]), j([false]));
+  const rep = [`base_red=${j({ since: NEXT })}`];
+  t('DS-1659 AC3 a spell line not written keeps the record, cleared or replaced, for the next pass to write it',
+    j([keepsBaseRed(['base_red=null'], { spellFailed: true }), keepsBaseRed(rep, { spellFailed: true }), keepsBaseRed(['base_red=null']), keepsBaseRed(rep)]), j([true, true, false, false]));
+  t('DS-1659 AC3 a cap ask not taken off keeps it from being cleared, not from being replaced',
+    j([keepsBaseRed(['base_red=null'], { capDropFailed: true }), keepsBaseRed(rep, { capDropFailed: true })]), j([true, false]));
   // Passes of different batches write the one file at once: under its lock, each spell is one line and no
   // other batch's line is lost to a rewrite from a stale read.
   const RD = scratch('base-red-spells-race-'), mod = new URL('../desk/bin/base-red-spells.mjs', import.meta.url).href;

@@ -719,8 +719,10 @@ import {
 import {
   decideBaseGate,
   decideBaseRed,
+  keepsBaseRed,
   recordSpell,
   redChecks,
+  spellsPath,
 } from './pass/base-gate.mjs';
 import {
   repairStall,
@@ -10364,7 +10366,7 @@ runPhase({
 // only once the driver has removed its record (a green read): one left stale, or caught mid-write and
 // unreadable, says nothing about the base now, so the batch's is kept as it is.
 let baseRedNotice = null;
-let capDropFailed = false;
+let capDropFailed = false, spellFailed = false;
 {
   const kept = readBaseRed(STATE);
   runPhase({
@@ -10380,9 +10382,14 @@ let capDropFailed = false;
       at: PASS_AT, dry: DRY,
     }),
     decide: decideBaseRed,
-    // A cap ask that could not be taken off keeps the batch's red record, which the decision lists before it, so the next pass, still holding it, tries again.
-    handlers: { ...PHASE_HANDLERS, 'set-batch': (a) => { if (!(capDropFailed && a.fields.includes('base_red=null'))) q('set-batch', ...a.fields); }, notice: (a) => { baseRedNotice = a.line; },
-      spell: (a) => { if (capDropFailed) return; const w = recordSpell(E.repoStateOf(STATE), a.line); report.recovered.push(w.ok ? `${a.words}; ${w.kept === 'already' ? 'already recorded by another batch' : 'recorded'} in ${E.repoStateOf(STATE)}/base-red-spells.jsonl` : `${a.words}; its line was not recorded (${w.why})`); },
+    // A cap ask that could not be taken off, or a spell line that could not be written, keeps the batch's red record (keepsBaseRed), so the next pass, still holding it, tries again.
+    handlers: { ...PHASE_HANDLERS, 'set-batch': (a) => { if (!keepsBaseRed(a.fields, { capDropFailed, spellFailed })) q('set-batch', ...a.fields); }, notice: (a) => { baseRedNotice = a.line; },
+      spell: (a) => {
+        if (capDropFailed) return;
+        const w = recordSpell(E.repoStateOf(STATE), a.line);
+        if (!w.ok) spellFailed = true;
+        report.recovered.push(w.ok ? `${a.words}; ${w.kept === 'already' ? 'already recorded by another batch' : 'recorded'} in ${spellsPath(E.repoStateOf(STATE))}` : `${a.words}; its line was not recorded (${w.why}), so the batch keeps its record and the next pass tries again`);
+      },
       // The repair-cap ask a red base put on needs-you goes once the base reads green, and its mark with it, so a later red past the cap asks again.
       'drop-cap-ask': (a) => {
         let gone;
