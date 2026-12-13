@@ -942,12 +942,18 @@ export function undraftCall(t, pr, cfg) {
   // Under a plain-text row the latest review may still be a desk-review verdict (plainVerdictAt reads
   // it against desk-review's own counts), and its P0s and P1s go the same way.
   // `verdictHandle`, where given, is the logins whose verdict counts on this PR (pass/shared.mjs verdictHandle).
-  const { plain, review, verdict, v, found, carried, range, targeted } = verdictAtHead(pr.reviews, cfg.verdictHandle ?? cfg.handle, pr.head, clean, pr.carry, pr.scope);
-  const withCarried = (c) => (carried ? { ...c, carried, ...(range ? { range } : {}) } : c);
+  const atHead = verdictAtHead(pr.reviews, cfg.verdictHandle ?? cfg.handle, pr.head, clean, pr.carry, pr.scope);
+  const { plain, review, verdict, found, range, targeted } = atHead;
   // Under §3 autopilot-judgement yes, its requirement gaps go the same way: a worker makes the call.
   const gaps = cfg.judgement === 'yes' && Number(found?.gaps) > 0;
   // A P2 it lists is a fix worker's too; one deferred, or listed nowhere, is the person's.
   const p2s = Number(found?.p2) > 0 && !(Number(found?.deferred) > 0) && openFindings(review?.body, ['P2']).length > 0;
+  // A gap fix try settles its gaps with an empty commit, which carries the verdict it answered: a verdict
+  // whose only open items are gaps, carried to the head, is not at it, so the head goes to a review try.
+  const gapsCarried = !!atHead.carried && gaps && !(Number(found?.p0) > 0 || Number(found?.p1) > 0 || p2s);
+  const v = gapsCarried ? verdictAt(found, pr.head, clean) : atHead.v;
+  const carried = gapsCarried ? null : atHead.carried;
+  const withCarried = (c) => (carried ? { ...c, carried, ...(range ? { range } : {}) } : c);
   if (v.settle && found && (Number(found.p0) > 0 || Number(found.p1) > 0 || p2s || gaps)) {
     return { ...person(v.why, `settle the ${gaps ? 'findings or gaps' : 'findings'} on #${n}`), call: 'findings', verdict: found, review: review.body, reviewId: review.id };
   }
