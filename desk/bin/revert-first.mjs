@@ -39,10 +39,10 @@ const short = (sha) => String(sha ?? '?').slice(0, 12);
 const names = (lanes) => lanes.map((r) => `"${r.name}"`).join(', ');
 const plural = (xs) => (xs.length === 1 ? '' : 's');
 
-// The row's mode: off, shadow or on, case-blind; unset or unreadable is the default.
-export function revertFirstMode(raw) {
+// The row's mode: off, shadow or on, case-blind; unset or unreadable is `dflt`, this row's default unless given.
+export function revertFirstMode(raw, dflt = DEFAULT_MODE) {
   const v = String(Array.isArray(raw) ? raw[0] ?? '' : raw ?? '').trim().toLowerCase();
-  return MODES.includes(v) ? v : DEFAULT_MODE;
+  return MODES.includes(v) ? v : dflt;
 }
 
 export const statePath = (state) => join(state, FILE);

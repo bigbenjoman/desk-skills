@@ -461,7 +461,7 @@ t('and progress at Stage 5 90 minutes', EVIDENCE_PROGRESS_MS, 5400000);
   t('a ticket not running has no test-run wait', j(waitsOf({ key: 'K', state: 'parked' }, at(10), null, null, [queued('41-1', 5)])), '{}');
 }
 
-// DS-1653: with §3b "Progress clock pauses for test runs" on, the worker's own run, queued or running inside
+// With §3b "Progress clock pauses for test runs" on, the worker's own run, queued or running inside
 // its deadline, pauses the progress clock; at shadow each flag the pause would have spared is logged.
 {
   const running = (key, fields = {}) => ({ key, state: 'running', stage: '4/9', progress_at: at(0), worktree: `/w/${key}`, ...fields });
@@ -514,6 +514,11 @@ t('and progress at Stage 5 90 minutes', EVIDENCE_PROGRESS_MS, 5400000);
   t('at shadow the closed hold is banked, not moved onto progress_at', j([s.run_pause, s.progress_at]), j([{ from: at(0), since: null, until: null, ms: 40 * 60000 }, at(0)]));
   t('at shadow, once the clock at on would have said it too, one unspared line', j([sh[84].spared, sh[86].spared.map((e) => [e.kind, e.escalated, e.paused_mins])]), j([[], [['unspared', at(46), 40]]]));
   t('and nothing more after it', pass([s], 100, { runAware: 'shadow' }).spared.length, 0);
+  const w = running('W');
+  walk(w, 50, { runAware: 'shadow' });
+  w.suite_wait_since = Date.parse(at(60));
+  t('at shadow a suite wait that would hold the clock at on logs no unspared line while it holds', j(pass([w], 86, { runAware: 'shadow' }).spared), j([]));
+  t('and past its hold, once the clock at on would say it, one unspared line', j(pass([w], 131, { runAware: 'shadow' }).spared.map((e) => e.kind)), j(['unspared']));
   const n = running('N');
   t('at shadow a flag with no run held logs nothing', j([notSaid(pass([n], 5, { runAware: 'shadow' })), pass([n], 46, { runAware: 'shadow' }).spared]), j([0, []]));
 }

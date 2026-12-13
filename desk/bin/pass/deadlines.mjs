@@ -143,10 +143,7 @@ const spanMs = (since, deadline, dflt) => {
 
 // ---- the run pause (config §3b "Progress clock pauses for test runs") ---------------------------------
 // The row as read: off, shadow or on; unset, or anything else, is off.
-export const runAwareMode = (raw) => {
-  const v = String(Array.isArray(raw) ? raw[0] ?? '' : raw ?? '').trim().replace(/^`|`$/g, '').toLowerCase();
-  return ['off', 'shadow', 'on'].includes(v) ? v : 'off';
-};
+export const runAwareMode = (raw) => revertFirstMode(raw, 'off');
 // The latest deadline (ms) of ticket `t`'s live runs among `runs` that are inside it at `at`: queued
 // inside its queue deadline or running inside its run deadline. Null where none is, so an orphaned
 // record or a run past its deadline holds nothing.
@@ -186,13 +183,14 @@ export function runPause(t, runs, at, mode) {
   return { pause: since == null && !ms ? null : { from: progress, since, until, ms }, progress_at: progress };
 }
 // Whether the progress clock at on would be past its deadline at `at`, for running ticket `t` with its
-// run pause `pause` (at shadow): its progress_at moved on by the closed holds' span, and an open hold
-// pausing it up to suiteHoldMs and adding that hold to its deadline past it.
+// run pause `pause` (at shadow): its progress_at moved on by the closed holds' span, and an open hold,
+// a suite wait's or the run pause's, pausing it up to suiteHoldMs and adding that hold to its deadline past it.
 function onDue(t, pause, at) {
   const now = Date.parse(at);
   const stage = String(t.stage ?? '?');
   const hold = suiteHoldMs(stage);
-  const open = pause?.since != null && t.suite_wait_since == null ? now - Date.parse(pause.since) : null;
+  const heldSince = t.suite_wait_since ?? (pause?.since != null ? Date.parse(pause.since) : null);
+  const open = heldSince != null ? now - heldSince : null;
   if (open != null && open <= hold) return false;
   return now >= Date.parse(t.progress_at) + (pause?.ms ?? 0) + progressMs(stage) + (open != null ? hold : 0);
 }
