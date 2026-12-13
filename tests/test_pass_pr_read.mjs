@@ -40,5 +40,37 @@ s.o.run = () => 'not json';
 t('an answer that does not parse is a failed read', prView(7, { ...s.o, finished: 0 }), null);
 t('a ticket with no log has an unknown finish, 0', finishedAt(join(T, 'state'), 'X-1'), 0);
 
+// ---- DS-1658: the pass's other PR views, and the undraft step's, from the tick ----
+{
+  const { tickAnswer, tickView, headMoved, TICK_SERVED, UNDRAFT_FIELDS } = await import('../desk/bin/pass/pr-read.mjs');
+  const v = { state: 'OPEN', isDraft: true, headRefOid: 'h9', headRefName: 'b9', baseRefName: 'main', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
+    reviews: [{ id: 'R1' }], statusCheckRollup: [], commits: [{ oid: 'h9' }], body: 'b', comments: [{ id: 'C1' }], mergedAt: null };
+  const tick = new Map([[9, v]]);
+  const view = (n, fields, ...more) => ['pr', 'view', String(n), '--repo', 'o/r', '--json', fields, ...more];
+  t('a view of fields the tick holds is answered from it', tickAnswer(tick, 'o/r', 'gh', view(9, 'state,isDraft,mergedAt')), JSON.stringify({ state: 'OPEN', isDraft: true, mergedAt: null }));
+  t('a --jq of one field prints that field', tickAnswer(tick, 'O/R', 'gh', view(9, 'state', '--jq', '.state')), 'OPEN');
+  t('a body, comments or commits are never answered from the tick', ['body', 'headRefOid,comments', 'commits'].map((f) => tickAnswer(tick, 'o/r', 'gh', view(9, f))), [undefined, undefined, undefined]);
+  t('a field the tick lacks, a PR it lacks, another repo or another command is run',
+    [tickAnswer(tick, 'o/r', 'gh', view(9, 'state,title')), tickAnswer(tick, 'o/r', 'gh', view(8, 'state')), tickAnswer(tick, 'o/other', 'gh', view(9, 'state')),
+      tickAnswer(tick, 'o/r', 'gh', ['pr', 'list', '--repo', 'o/r']), tickAnswer(tick, 'o/r', 'git', view(9, 'state')), tickAnswer(new Map(), 'o/r', 'gh', view(9, 'state'))],
+    [undefined, undefined, undefined, undefined, undefined, undefined]);
+  t('the undraft read takes the body and comments from the tick', tickView(tick, 9, UNDRAFT_FIELDS),
+    Object.fromEntries(UNDRAFT_FIELDS.split(',').map((f) => [f, v[f]])));
+  t('and notes the PR as read from it', TICK_SERVED.has(9), true);
+  const old = { ...v };
+  delete old.body;
+  t('a tick view without the body (an older tick file) gives none, and the PR is read live', [tickView(new Map([[7, old]]), 7, UNDRAFT_FIELDS), TICK_SERVED.has(7)], [null, false]);
+  const calls = [];
+  const live = (out) => (args) => { calls.push(args.join(' ')); return { ok: true, out: JSON.stringify(out) }; };
+  t('an undraft read from the tick, its head unmoved, goes on after one fresh read', [headMoved({ pr: 9, head: 'h9' }, live({ headRefOid: 'h9', isDraft: true }), 'o/r'), calls],
+    [null, ['pr view 9 --repo o/r --json headRefOid,isDraft']]);
+  t('its head moved since: no undraft', headMoved({ pr: 9, head: 'h9' }, live({ headRefOid: 'h10', isDraft: true }), 'o/r'),
+    { ok: false, moved: true, out: 'its head moved to h10 since the supervisor tick\'s read' });
+  t('out of draft already: no undraft', headMoved({ pr: 9, head: 'h9' }, live({ headRefOid: 'h9', isDraft: false }), 'o/r').moved, true);
+  calls.length = 0;
+  t('a PR read live, or a ready with no head (the epic PR), is not read again', [headMoved({ pr: 8, head: 'x' }, live({}), 'o/r'), headMoved({ pr: 9 }, live({}), 'o/r'), calls.length], [null, null, 0]);
+  t('a fresh read that fails goes on', headMoved({ pr: 9, head: 'h9' }, () => ({ ok: false, out: 'HTTP 502' }), 'o/r'), null);
+}
+
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
 console.log('all passed');

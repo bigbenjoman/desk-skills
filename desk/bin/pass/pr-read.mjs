@@ -5,11 +5,65 @@
 // with mirror reads on (mirror/reads.mjs), one too old to decide on unread this pass (null, as a failed
 // read is) while a fresh one is asked of the mirror, and so is a `finished` read's copy fetched before
 // its worker finished, which may predate its push; else live, under DESK_GH_MIRROR=degraded with the
-// mirror down. Only a live read of GitHub keys the PR's kept review threads (`copied` false): the tick's
-// read and the mirror's copy may each predate a reply, which a thread read from their fingerprint would
-// miss, then resolve the thread.
+// mirror down. Every read's head and updatedAt key the PR's kept review threads (pass.mjs
+// PR_FINGERPRINTS), the tick's and the mirror's too: a kept thread read is then at most as old as the
+// tick, and the two steps that resolve a thread (pass/fix-tries.mjs settle-worked and answer-addressed)
+// read the threads live first (`feedback`'s `fresh`), as a copy may predate a reply.
+//
+// The pass's other `gh pr view` reads take the fields the tick holds from it (tickAnswer), and the
+// undraft step's read of a draft its body and comments too (tickView): with N open ticket PRs a pass
+// makes the tick's one batched read and no per-PR view (DS-1658). An undraft decided on the tick's read
+// confirms the head live before it marks the PR ready (headMoved): that read decides a write.
 import { logWrittenAt } from '../desk-q-audit.mjs';
 import { DEGRADED_ENV, prRead } from '../mirror/reads.mjs';
+import { FRESH_PR_FIELDS, prViewOf } from '../pr-reads.mjs';
+
+// The tick holds only a PR's last commit, where gh lists them all.
+const NOT_FROM_TICK = new Set([...FRESH_PR_FIELDS, 'commits']);
+// The view `fields` (gh's --json names) of PR `n` in the tick's reads, or null where the tick has no
+// view of it holding every one.
+const fromTick = (tick, n, fields) => {
+  const v = tick.get(Number(n));
+  return v && fields.every((f) => f in v) ? Object.fromEntries(fields.map((f) => [f, v[f]])) : null;
+};
+// What `gh args` prints, answered from the tick's reads `tick` (readTick's map) for repo `repo`: a `gh pr
+// view <n> --repo <repo> --json <fields>` whose fields the tick holds, none of them a body, comments or
+// commits. Undefined for any other command, which is run.
+export function tickAnswer(tick, repo, cmd, args) {
+  if (cmd !== 'gh' || !tick?.size) return undefined;
+  const p = prViewOf(args);
+  if (!p || p.fields.some((f) => NOT_FROM_TICK.has(f))) return undefined;
+  const [r, n] = p.key.split('#');
+  if (r.toLowerCase() !== String(repo).toLowerCase()) return undefined;
+  const v = fromTick(tick, n, p.fields);
+  if (!v) return undefined;
+  if (p.jq) return typeof v[p.jq] === 'string' ? v[p.jq] : undefined;
+  return JSON.stringify(v);
+}
+// The fields the undraft step reads of a draft (pass/undraft.mjs decideUndraft's `pr-view`).
+export const UNDRAFT_FIELDS = 'headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,body,reviews,comments,statusCheckRollup';
+// The PRs whose undraft read came from the tick (tickView), for headMoved.
+export const TICK_SERVED = new Set();
+// The undraft step's view of draft PR `n` (`fields`, a comma list), body and comments included, from the
+// tick's reads, or null where the tick holds none: read live then.
+export function tickView(tick, n, fields) {
+  const v = tick?.size ? fromTick(tick, n, String(fields).split(',')) : null;
+  if (v) TICK_SERVED.add(Number(n));
+  return v;
+}
+// Before `gh pr ready` on a draft the undraft step read from the tick (`a`: { pr, head }), one fresh read
+// of its head: `view(args)` is shOut. -> null to go on, or a refusal { ok: false, moved: true, out } where
+// the head has moved or the PR is no longer a draft. A read that fails goes on, as gh pr ready did.
+export function headMoved(a, view, repo) {
+  if (!a?.head || !TICK_SERVED.has(Number(a.pr))) return null;
+  const r = view(['pr', 'view', String(a.pr), '--repo', repo, '--json', 'headRefOid,isDraft']);
+  let v = null;
+  try { v = r?.ok ? JSON.parse(r.out) : null; } catch { /* unread: go on */ }
+  if (!v) return null;
+  if (v.headRefOid && v.headRefOid !== a.head) return { ok: false, moved: true, out: `its head moved to ${String(v.headRefOid).slice(0, 12)} since the supervisor tick's read` };
+  if (v.isDraft === false) return { ok: false, moved: true, out: 'it is out of draft already' };
+  return null;
+}
 
 // When ticket `key`'s worker finished, for a `finished` read: its log's last write, else 0 (unknown:
 // any copy fresh enough is taken).

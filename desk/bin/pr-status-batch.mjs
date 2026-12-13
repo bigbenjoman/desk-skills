@@ -4,8 +4,10 @@
 // covers from it, with no GitHub read, and reads any other PR live (pass.mjs readPrStatus).
 //
 // Each PR is kept as `gh pr view --json <the pass's fields>` prints it (viewOf), so the pass turns it
-// into a status exactly as it does a live read (pass/pr-status.mjs statusOfView). A PR whose checks or
-// reviews run past one page is left out, and so read live, as gh pages through them and this does not.
+// into a status exactly as it does a live read (pass/pr-status.mjs statusOfView). A PR whose checks,
+// reviews or comments run past one page is left out, and so read live, as gh pages through them and this
+// does not. Other `gh pr view` reads of the pass take the fields the tick holds from it too (pass.mjs
+// tickAnswer), so a pass with N open ticket PRs makes this one batched read and no per-PR view.
 //
 // The file: { repo, at, prs: { <n>: view }, queries: [{ prs: [n], cost, error? }] }. A file for another
 // repo, or older than TICK_MAX_MS, is not read.
@@ -29,6 +31,8 @@ export const TICK_MAX_MS = 30 * 60 * 1000;
 // While mirror reads are on, a mirror copy older than this gives way to the tick's batched read.
 export const MIRROR_MAX_AGE_S = 90;
 const CONTEXTS = 100;
+// A PR with more conversation comments than this is left out, as one with more reviews than REVIEWS_LAST is.
+const COMMENTS_LAST = 100;
 // One query's gh call is ended after this, so a hung call cannot hold the supervisor's round.
 export const QUERY_TIMEOUT_MS = 60 * 1000;
 // gh prints a time GitHub has not set, and an empty enum, as these.
@@ -37,9 +41,11 @@ const ZERO_TIME = '0001-01-01T00:00:00Z';
 // The fields of each PR, under the mirror's named-PR query (mirror.mjs prsQuery) and with its review
 // node. Not the mirror's own fields: a status context's description is left out, as gh pr view has none,
 // and the PR's author carries its type.
-const FIELDS = `state url updatedAt mergedAt isDraft reviewDecision mergeable mergeStateStatus headRefOid headRefName baseRefName baseRefOid
-  author { __typename login } mergeCommit { oid }
+// The body and conversation comments are for the undraft step's read of a draft (pass.mjs TICK_VIEW_FIELDS).
+const FIELDS = `state url updatedAt createdAt mergedAt isDraft reviewDecision mergeable mergeStateStatus headRefOid headRefName baseRefName baseRefOid
+  body author { __typename login } mergeCommit { oid }
   reviews(last: ${REVIEWS_LAST}) { totalCount nodes { ${REVIEW_NODE} } }
+  comments(last: ${COMMENTS_LAST}) { totalCount nodes { id author { login } authorAssociation body createdAt url } }
   commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { contexts(first: ${CONTEXTS}) { pageInfo { hasNextPage }
     nodes { __typename ... on CheckRun { name status conclusion startedAt completedAt detailsUrl checkSuite { workflowRun { workflow { name } } } }
       ... on StatusContext { context state targetUrl createdAt } } } } } } }`;
@@ -58,7 +64,8 @@ function rollupNode(c) {
 
 // Whether a PR node carries all its checks and reviews.
 const whole = (node) => !node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.pageInfo?.hasNextPage
-  && (node.reviews?.totalCount ?? 0) <= (node.reviews?.nodes ?? []).length;
+  && (node.reviews?.totalCount ?? 0) <= (node.reviews?.nodes ?? []).length
+  && (node.comments?.totalCount ?? 0) <= (node.comments?.nodes ?? []).length;
 
 // A PR node as `gh pr view --json` prints the fields the pass reads, or null where it is not whole.
 export function viewOf(node) {
@@ -74,6 +81,11 @@ export function viewOf(node) {
     statusCheckRollup: contexts ? contexts.map(rollupNode) : null,
     commits: commit ? [{ oid: commit.oid, committedDate: commit.committedDate ?? null }] : [],
     mergeCommit: node.mergeCommit?.oid ? { oid: node.mergeCommit.oid } : null,
+    // Kept only where the query asked for them: a tick file written before they were holds none.
+    ...('body' in node ? { body: node.body ?? '' } : {}),
+    ...('createdAt' in node ? { createdAt: node.createdAt ?? null } : {}),
+    ...(node.comments ? { comments: (node.comments.nodes ?? []).map((c) => ({ id: c.id ?? '', author: { login: c.author?.login ?? '' },
+      authorAssociation: c.authorAssociation ?? '', body: c.body ?? '', createdAt: c.createdAt ?? null, url: c.url ?? '' })) } : {}),
     // Moves on a comment too, which no other field here shows (supervisor.mjs outsideSig).
     ...(node.updatedAt ? { updatedAt: node.updatedAt } : {}),
   };
