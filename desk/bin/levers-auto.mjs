@@ -64,7 +64,10 @@
 // then no ticket is drawn on it, and a lever with no other value to draw puts every ticket on its off
 // arm. One that has passed but whose allowance guard says the window is spent, or whose endpoint a
 // worker could not start on (its key file missing or open to others), drawn, kept or set by hand, runs
-// on the baseline instead, and the assign event names it under `fallbacks` with why.
+// on the baseline instead, and the assign event names it under `fallbacks` with why. Each draw of its
+// trial also names, under `undrawn`, every value no ticket here can run on (its bench row not passed, or no
+// login or key for its provider), with why. A repo that codes on a Codex or OpenCode Go subscription
+// starts its workers on that subscription's model, so no other worker model is drawn there.
 //
 // The pin is the queue ticket's `levers: { set, arms, trial_ids, fp, block, at }`, with `values` where
 // it carries a valued lever (lever-pin.mjs); one
@@ -84,7 +87,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, realpathSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { leverStates, leversFrozen, queueFile, repoSlug, stateDir, SAFE_ID } from './desk-env.mjs';
+import { leverStates, leversFrozen, queueFile, repoSlug, stateDir, subscriptionsPath, thisRepoSubscription, SAFE_ID } from './desk-env.mjs';
 import { MODEL_LEGACY_ON, legacyModelValue } from './config-schema.mjs';
 import { REGISTRY, KEPT_STATES, leverFingerprints, preconditions, repoValues, unassignableText, isValued, armOn, heldValues, leverEvaluated, inBand, notDrawing, startScoped, trialArms, trialValues } from './lever-registry.mjs';
 import { appendWith, isStateChange, logFile, read, spendsNeedsYou } from './lever-log.mjs';
@@ -94,8 +97,9 @@ import { listBatches, repoTickets } from './batches.mjs';
 import { SIZES, sizeOf } from './desk-q-eta.mjs';
 import { lock, unlock } from './dir-lock.mjs';
 import { writeQueueFile } from './queue-store.mjs';
-import { endpointGate } from './bench-gate.mjs';
+import { endpointGate, isEndpointModel } from './bench-gate.mjs';
 import { workerEndpoint } from './worker-endpoint.mjs';
+import { SHORT_KIND, readSubscriptions, repoSubscription } from './logins.mjs';
 
 export const STATES = Object.freeze(['off', 'trial', 'adopted', 'settled', 'reverted', 'frozen', 'overridden']);
 export const BLOCK_SIZE = 4;
@@ -412,17 +416,40 @@ const onValue = (l, random, gate, arms) => {
   return others[Math.min(others.length - 1, Math.floor(random() * others.length))];
 };
 
-// The quality-risk part of a ticket's draw: { set, arms, trialIds, fallbacks }. A trial whose lever has
+// Why this repo's coding subscription starts no worker on `value`, or null: a Codex or OpenCode Go one starts
+// every new session on its own model, and a Claude account no login here is signed in to, or only one
+// set off, starts no Claude model (pass/start-login.mjs). One that cannot be read refuses nothing.
+export function codingWhy(value, read = () => thisRepoSubscription({ repoSubscription }, readSubscriptions(subscriptionsPath()))) {
+  let r = null;
+  try { r = read(); } catch { return null; }
+  const sub = r.codex ?? r.go ?? null;
+  if (!sub && !r.login && (r.email || r.source === 'unknown email') && !isEndpointModel(value)) {
+    return `this repo's Claude subscription${r.email ? ` ${r.email}` : ''} has no login on this computer that may start ${value}`;
+  }
+  if (!sub || (sub.tool !== 'codex' && sub.model === value)) return null;
+  return `this repo codes on its ${SHORT_KIND[sub.tool]} subscription ${sub.name}, which starts no worker on ${value}`;
+}
+// The gate lever `l`'s values are read through: a worker lever's must also be ones the repo's coding
+// subscription starts (`coding`, codingWhy).
+const gateOf = (l, gate, coding) => (l.model !== 'worker' ? gate : (v) => {
+  const why = v === l.baseline ? null : coding(v);
+  return why ? { kind: 'provider', why } : gate(v);
+});
+// The refusals that stand until something on this computer changes, unlike a spent allowance.
+const STANDING = Object.freeze(['bench', 'endpoint', 'provider']);
+
+// The quality-risk part of a ticket's draw: { set, arms, trialIds, fallbacks, undrawn }. A trial whose lever has
 // no value a ticket may be drawn on is never picked, so each ticket is on its off arm. A ticket picked
 // for an endpoint model the gate refuses now (its allowance is spent) is on the baseline instead, and
-// one whose kept lever runs on such a model does not carry it: `fallbacks` names each, with why.
+// one whose kept lever runs on such a model does not carry it: `fallbacks` names each, with why, and
+// `undrawn` each value of a trial no ticket here can run on (STANDING), whatever this one drew.
 // A ticket outside a band-scoped lever's bands (`size`, its triage size) draws no arm of it, and while
 // the codex trial runs no worker model lever is drawn: `barred` names each such lever with that trial.
 // The exclusive levers are drawn first, then each stage's start-scoped model levers (lever-registry.mjs
 // startScoped) apart from them, so one shares a ticket with any lever but another of its own stage.
-function qualityDraw({ slug, size = null, events, byLever, states, frozen, values, random, now, registry, inFlight, gate, trial, arms = {} }) {
+function qualityDraw({ slug, size = null, events, byLever, states, frozen, values, random, now, registry, inFlight, gate, coding, trial, arms = {} }) {
   const q = qualityLevers({ states, values, byLever, registry, trial });
-  const out = { set: [], arms: {}, trialIds: {}, fallbacks: {}, barred: {} };
+  const out = { set: [], arms: {}, trialIds: {}, fallbacks: {}, undrawn: {}, barred: {} };
   const pair = pairTrial({ slug, events, states, values, registry });
   const running = frozen ? [] : qualityTrials({ slug, events, states, values, registry, trial, arms });
   const codexTrial = running.find((t) => t.key === REVIEW_LEVER);
@@ -432,7 +459,12 @@ function qualityDraw({ slug, size = null, events, byLever, states, frozen, value
     if (codexTrial && registry[t.key]?.model === 'worker') { out.barred[t.key] = codexTrial.id; return false; }
     return true;
   });
-  const draws = { slug, events, byLever, frozen, random, now, registry, inFlight, gate, arms };
+  const gateFor = (l) => gateOf(l, gate, coding);
+  for (const { key } of trials.filter((t) => isValued(registry[t.key]))) {
+    const refused = trialValues(registry[key], arms[key]).map((v) => [v, gateFor(registry[key])(v)]).filter(([, g]) => STANDING.includes(g?.kind));
+    if (refused.length) out.undrawn[key] = Object.fromEntries(refused.map(([v, g]) => [v, [g.endpoint_why, g.why].filter(Boolean).join('; ')]));
+  }
+  const draws = { slug, events, byLever, frozen, random, now, registry, inFlight, gateFor, arms };
   const group = (inIt, groupPair) => drawGroup(out, { ...draws, pair: groupPair, trials: trials.filter((t) => inIt(registry[t.key])), keptLevers: q.kept.filter((n) => inIt(registry[n])) });
   group((l) => !startScoped(l), pair);
   for (const stage of new Set(Object.values(registry).filter(startScoped).map((l) => l.stage))) group((l) => startScoped(l) && l.stage === stage, null);
@@ -440,8 +472,8 @@ function qualityDraw({ slug, size = null, events, byLever, states, frozen, value
 }
 // One group of quality-risk levers, at most one of them (or the pair) carried by the ticket, drawn into
 // `out`.
-function drawGroup(out, { slug, events, byLever, frozen, random, now, registry, inFlight, gate, arms, pair, trials, keptLevers }) {
-  const drawable = trials.filter((t) => isPairKey(t.key) || !isValued(registry[t.key]) || onValues(registry[t.key], gate, arms[t.key]).length);
+function drawGroup(out, { slug, events, byLever, frozen, random, now, registry, inFlight, gateFor, arms, pair, trials, keptLevers }) {
+  const drawable = trials.filter((t) => isPairKey(t.key) || !isValued(registry[t.key]) || onValues(registry[t.key], gateFor(registry[t.key]), arms[t.key]).length);
   let picked = null;
   if (drawable.length) {
     // Drawn on only while the repo's tickets in flight, this one counted, stay within the cap.
@@ -461,7 +493,7 @@ function drawGroup(out, { slug, events, byLever, frozen, random, now, registry, 
   // A kept lever whose value the gate refuses now runs on its baseline, so it is not carried.
   const keptRefused = (n) => {
     const v = byLever[n].value;
-    const refused = isValued(registry[n]) && v ? gate(v) : null;
+    const refused = isValued(registry[n]) && v ? gateFor(registry[n])(v) : null;
     if (refused) out.fallbacks[n] = { value: v, why: refused.why };
     return !!refused;
   };
@@ -471,8 +503,8 @@ function drawGroup(out, { slug, events, byLever, frozen, random, now, registry, 
   for (const t of trials) {
     if (picked && picked !== t) continue;
     const l = registry[t.key];
-    let arm = !isValued(l) ? (picked === t ? 'on' : 'off') : picked === t ? onValue(l, random, gate, arms[t.key]) : l.baseline;
-    const refused = picked === t && isValued(l) ? gate(arm) : null;
+    let arm = !isValued(l) ? (picked === t ? 'on' : 'off') : picked === t ? onValue(l, random, gateFor(l), arms[t.key]) : l.baseline;
+    const refused = picked === t && isValued(l) ? gateFor(l)(arm) : null;
     if (refused) {
       out.fallbacks[t.key] = { value: arm, why: refused.why };
       arm = l.baseline;
@@ -511,7 +543,7 @@ function drawGroup(out, { slug, events, byLever, frozen, random, now, registry, 
 // `cloudOff` each lever on trial here it draws none of because it runs in the cloud, with why (its
 // worker-location precondition's status), which the pin and the event keep as `drew_none`. `arms` is
 // the arms the row names for each lever's trial (lever-registry.mjs trialArms).
-function draw({ slug, key, size, events, states, frozen, values, random, now, registry, inFlight = [], gate = () => null, evaluated = () => true, cloudShare = [], cloudOff = {}, trial, arms: rowArms = {} }) {
+function draw({ slug, key, size, events, states, frozen, values, random, now, registry, inFlight = [], gate = () => null, coding = () => null, evaluated = () => true, cloudShare = [], cloudOff = {}, trial, arms: rowArms = {} }) {
   const byLever = leverStatesIn(events, registry);
   const set = [];
   const arms = {};
@@ -604,7 +636,7 @@ function draw({ slug, key, size, events, states, frozen, values, random, now, re
   }
   // The block is the low-risk layer's: a quality-risk arm is drawn by its exposure, not in blocks.
   const block = blocked ? b.id : null;
-  const qd = qualityDraw({ slug, size, events, byLever, states, frozen, values, random, now, registry, inFlight, gate, trial, arms: rowArms });
+  const qd = qualityDraw({ slug, size, events, byLever, states, frozen, values, random, now, registry, inFlight, gate, coding, trial, arms: rowArms });
   for (const n of qd.set) if (!set.includes(n)) set.push(n);
   Object.assign(arms, qd.arms);
   Object.assign(trialIds, qd.trialIds);
@@ -626,6 +658,7 @@ function draw({ slug, key, size, events, states, frozen, values, random, now, re
   const fell = Object.entries(fallbacks);
   const fellText = Object.values(held).map((h) => `; ${h.why}`).join('')
     + fell.map(([n, f]) => `; ${n} runs on ${registry[n].baseline} instead of ${f.value}: ${f.why}`).join('')
+    + Object.entries(qd.undrawn).flatMap(([n, by]) => Object.entries(by).filter(([v]) => fallbacks[n]?.value !== v).map(([v, why]) => `; ${n} cannot be drawn on ${v} here: ${why}`)).join('')
     + (cloudShare.length ? `; ${cloudShare.join(', ')} drew none: runs in the cloud share` : '')
     + Object.entries(cloudOff).filter(([n]) => !cloudShare.includes(n)).map(([n, why]) => `; ${n} drew none: ${why}`).join('')
     + Object.entries(qd.barred).map(([n, id]) => `; ${n} drew none: the ${REVIEW_LEVER} trial ${id} is open, and pins the review model until it adopts or stops`).join('');
@@ -634,6 +667,7 @@ function draw({ slug, key, size, events, states, frozen, values, random, now, re
     reason: `${frozen ? `${key} was admitted while trials were frozen: kept levers only, no arm`
       : `${key} drew ${drawn ? Object.entries(arms).map(([n, a]) => `${n} ${a}`).join(', ') : 'no arm'} at admission`}${fellText}`,
     ticket: key, size, block, arms, trial_ids: trialIds, set, ...valued, ...none, ...(fell.length ? { fallbacks } : {}), ...(Object.keys(held).length ? { held } : {}),
+    ...(Object.keys(qd.undrawn).length ? { undrawn: qd.undrawn } : {}),
     ...(Object.keys(qd.barred).length ? { barred: qd.barred } : {}),
   };
   return { pin, event, refused };
@@ -663,7 +697,7 @@ function ticketValues(values, runs) {
 // refuses reads as off, with a warning naming its values.
 export function assignPin(key, {
   size = null, slug, states, trial, arms, frozen, random = systemRandom,
-  now = new Date(), registry = REGISTRY, values = null, inFlight = null, merged = null, gate = null, evaluated = null, runs = null,
+  now = new Date(), registry = REGISTRY, values = null, inFlight = null, merged = null, gate = null, coding = codingWhy, evaluated = null, runs = null,
 } = {}) {
   if (states === undefined) { const row = leverStates({}); states = row.states; trial ??= row.trial; arms ??= row.arms; }
   const checked = trialArms({ states, trial, arms }, registry);
@@ -730,7 +764,7 @@ export function assignPin(key, {
           && !preconditions(n, dealt.values, registry).eligible && preconditions(n, local, registry).eligible)
         .map((n) => [n, registry[n].preconditions.find((p) => p.id === 'worker-location')?.status ?? 'runs in the cloud']));
       try {
-        result = draw({ slug, key, size: blockSize(size), events: log.events, states, frozen: !!frozen, values: dealt.values, random, now, registry, inFlight: [...t.inFlight, ...pending], gate, evaluated, trial, arms, cloudOff,
+        result = draw({ slug, key, size: blockSize(size), events: log.events, states, frozen: !!frozen, values: dealt.values, random, now, registry, inFlight: [...t.inFlight, ...pending], gate, coding, evaluated, trial, arms, cloudOff,
           cloudShare: dealt.cloud ? Object.keys(registry).filter((n) => states[n] === 'auto' && preconditions(n, values, registry).eligible && !preconditions(n, dealt.values, registry).eligible) : [] });
       } catch (e) {
         if (!(e instanceof ValueMissing)) throw e;

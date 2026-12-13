@@ -1194,6 +1194,66 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   t('DS-1550 AC4 and its report, which the Levers page lists, names only those arms', Object.keys(sline?.value_report ?? {}).sort(), ['config', 'sonnet']);
 }
 
+// ---- DS-1634: a worker lever's arms are judged only where their starts are proven on their models ----------
+{
+  const { leverLine, excludedWhy } = await import('../desk/bin/levers-evaluate.mjs');
+  const { startModels, isModel } = await import('../desk/bin/launched-model.mjs');
+  const WM = 'worker-model';
+  const CASES = JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'worker-model-starts.json'), 'utf8'));
+  // A merged ticket of repo `slug` whose starts are the fixture's `kind`, as phase0-report.mjs reads them.
+  const ticket = (slug, kind, cost, tried = 'sonnet') => {
+    const { arm, starts } = CASES[kind];
+    const pin = { set: arm === 'config' ? [] : [WM], arms: { [WM]: arm }, trial_ids: { [WM]: `${slug}/${WM}/initial=${tried}` }, values: { [WM]: arm }, fp: null };
+    const models = startModels(starts.map((s) => ({ sid: s.record.session, record: s.record, launched: s.init.model ?? null })), pin);
+    return row(slug, 'off', null, { cost, pin, start_records: starts.map((s, i) => ({ ...s.record, lever_fp: null, ...models[i] })),
+      ...(kind === 'fallback' ? { pin_mismatch: true, worker_fallback_only: true } : {}) });
+  };
+  const weigh = (slug, counts) => {
+    const rows = Object.entries(counts).flatMap(([kind, n]) => Array.from({ length: n }, (_, i) => ticket(slug, kind, (kind === 'baseline' ? 10 : 4) + (i % 5) * 0.1)));
+    evaluate({ repos: [{ ...repo(slug, rows), arms: { [WM]: ['sonnet'] } }], now: NOW, tz: 'UTC', root: join(T, `pooled-1634-${++seq}`), frozen: false, fingerprints: FP });
+    return evalsOf(slug).filter((e) => e.lever === WM).at(-1);
+  };
+
+  // worker-model has no registered minimum, so at the maximum sample its evidence turns it off.
+  const ok = weigh('acme__wm-proven', { baseline: 150, proven: 150 });
+  t('DS-1634 AC5 with every start proven the lever is judged on its evidence', [ok.decision, ok.reason_code], ['revert', 'no_benefit_max_sample']);
+  t('DS-1634 the arms\' starts are counted by what they are proven on', ok.arm_proof, { config: { starts: 150, proven: 150, fallbacks: 0, unproven: 0, other: 0 }, sonnet: { starts: 150, proven: 150, fallbacks: 0, unproven: 0, other: 0 } });
+
+  const bar = weigh('acme__wm-bar', { baseline: 150, proven: 135, fallback: 15 });
+  t('DS-1634 AC5 at 90% proven the lever is still judged', [bar.arm_proof.sonnet.proven, bar.decision], [135, 'revert']);
+  t('DS-1634 AC4 a ticket that fell back keeps its cost in its assigned arm, and is counted as a fallback', [bar.n.on, bar.n.off, bar.cost_complete.sonnet, bar.arm_proof.sonnet.fallbacks], [150, 150, { tickets: 150, complete: 150 }, 15]);
+
+  const short = weigh('acme__wm-short', { baseline: 150, proven: 134, fallback: 10, unproven: 6 });
+  t('DS-1634 AC5 under 90% the lever holds, changing nothing', [short.decision, short.state, short.reason_code, transitionOf('acme__wm-short', WM).length], ['hold', 'trial', 'arm_model_unproven', 0]);
+  t('DS-1634 AC5 naming the arm and its share', short.reason.startsWith('starts proven on their arm\'s model are under 90%: sonnet 89% (134 of 150), so its arms cannot be judged'), true);
+  t('DS-1634 AC5 the reason code has its wording', reasonWording('arm_model_unproven') != null, true);
+  t('DS-1634 AC2 a start whose session named no model is unproven, not a start on its arm', short.arm_proof.sonnet, { starts: 150, proven: 134, fallbacks: 10, unproven: 6, other: 0 });
+  t('DS-1634 AC6 the printed line gives each arm its starts drawn, proven, fallen back and unproven', leverLine(short, 'wm-short').split('; starts on their arm\'s model: ')[1],
+    'config 150 drawn, 150 proven, 0 fell back, 0 unproven; sonnet 150 drawn, 134 proven, 10 fell back, 6 unproven');
+  t('DS-1634 AC6 no other lever\'s line carries it', evalsOf('acme__wm-short').filter((e) => e.arm_proof).map((e) => e.lever), [WM]);
+
+  const low = weigh('acme__wm-escalated', { baseline: 60, escalated: 60 });
+  t('DS-1634 an escalated try, whose model another step chose, is not counted in the arm', low.arm_proof.sonnet, { starts: 60, proven: 60, fallbacks: 0, unproven: 0, other: 0 });
+
+  // Two repos on the trial, one of them on kimi alone, where every start fell back.
+  const KIMI = CASES.endpoint.arm;
+  const only = (slug, kind, n, cost, tried) => Array.from({ length: n }, (_, i) => ticket(slug, kind, cost + (i % 5) * 0.1, tried));
+  const kimiFell = only('acme__wm-kimi', 'endpoint', 150, 4, KIMI).map((r) => ({ ...r, pin_mismatch: true, worker_fallback_only: true,
+    start_records: r.start_records.map((s) => ({ ...s, launched_model: 'claude-opus-5-5', worker_fallback: true })) }));
+  evaluate({ repos: [{ ...repo('acme__wm-sonnet', [...only('acme__wm-sonnet', 'baseline', 150, 10), ...only('acme__wm-sonnet', 'proven', 150, 4)]), arms: { [WM]: ['sonnet'] } },
+    { ...repo('acme__wm-kimi', [...only('acme__wm-kimi', 'baseline', 150, 10, KIMI), ...kimiFell]), arms: { [WM]: [KIMI] } }],
+  now: NOW, tz: 'UTC', root: join(T, `pooled-1634-${++seq}`), frozen: false, fingerprints: FP });
+  const [onSonnet, onKimi] = ['acme__wm-sonnet', 'acme__wm-kimi'].map((s) => evalsOf(s).filter((e) => e.lever === WM).at(-1));
+  t('DS-1634 AC5 an arm only another repo draws does not hold this one', [Object.keys(onSonnet.arm_proof), onSonnet.reason_code === 'arm_model_unproven'], [['config', 'sonnet'], false]);
+  t('DS-1634 AC5 and holds the repo that draws it', [onKimi.reason_code, onKimi.reason.includes(`${KIMI} 0% (0 of 150)`)], ['arm_model_unproven', true]);
+
+  const fellBack = { pin_mismatch: true, worker_fallback_only: true, cost: 1, cost_complete: true };
+  t('DS-1634 AC4 only a worker lever keeps a ticket that fell back; every other lever leaves it out', [excludedWhy(fellBack, WM, null), excludedWhy(fellBack, 'text-model', null), excludedWhy(fellBack, null, null), excludedWhy({ ...fellBack, worker_fallback_only: undefined }, WM, null)],
+    [null, 'pin_mismatch', 'pin_mismatch', 'pin_mismatch']);
+  t('DS-1634 an alias is any model of its family, a full name itself or its dated release', [isModel('sonnet', 'claude-sonnet-5-5'), isModel('sonnet', 'claude-opus-5-5'), isModel('claude-sonnet-5-5', 'claude-sonnet-5-5-20261001'), isModel('claude-sonnet-5', 'claude-sonnet-5-5'), isModel('opencode-go/kimi-k3.1-pro', 'kimi-k3.1-pro')],
+    [true, false, true, false, true]);
+}
+
 // ---- a guardrail with no estimate reads too early and never reverts a lever ----------------------------------
 {
   const { guardrailEstimates, priorRevertsOf } = await import('../desk/bin/levers-evaluate.mjs');

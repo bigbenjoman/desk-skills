@@ -96,7 +96,8 @@ export function allowanceCheck(model, standing, { ledger = ledgerPath(), setting
 // { kind: 'bench' | 'endpoint' | 'allowance', why }, an allowance that could not be read carrying
 // `unreadable: true`. A value naming no endpoint model is always null.
 // `endpointWhy` (value) -> why | null, where given, is why a worker could not start on its endpoint
-// (worker-endpoint.mjs: its key file missing or open to others), checked once its bench row passed.
+// (worker-endpoint.mjs: its key file missing or open to others). A value still waiting on the bench
+// carries it as `endpoint_why`.
 export function endpointGate({ rows = null, results = resultsPath(), endpointWhy = null, ...opts } = {}) {
   const memo = new Map();
   let read = rows;
@@ -105,9 +106,9 @@ export function endpointGate({ rows = null, results = resultsPath(), endpointWhy
     if (!memo.has(value)) {
       read ??= readResults(results);
       const st = benchStanding(value, read);
-      const ep = st.passed && endpointWhy ? endpointWhy(value) : null;
+      const ep = endpointWhy?.(value) ?? null;
       const a = st.passed && !ep ? allowanceCheck(value, st, opts) : null;
-      memo.set(value, !st.passed ? { kind: 'bench', why: `waiting on the bench: ${st.why}` } : ep ? { kind: 'endpoint', why: ep }
+      memo.set(value, !st.passed ? { kind: 'bench', why: `waiting on the bench: ${st.why}`, ...(ep ? { endpoint_why: ep } : {}) } : ep ? { kind: 'endpoint', why: ep }
         : a ? { kind: 'allowance', why: a.why, ...(a.unreadable ? { unreadable: true } : {}) } : null);
     }
     return memo.get(value);
