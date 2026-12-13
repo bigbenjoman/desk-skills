@@ -45,7 +45,7 @@ import { LOCK_OF, liveWaiters, lockWaitingDir } from './admit-ledger.mjs';
 import { alive, tryLock } from './dir-lock.mjs';
 import { tilde } from './logins.mjs';
 import { callerClass, priorityMode } from './lock-priority.mjs';
-import { LOCK_EXIT_KEY, lockExitMode } from './machine.mjs';
+import { LOCK_EXIT_KEY, LOCK_ORDER_KEY, lockExitMode, lockOrderMode } from './machine.mjs';
 import { EXIT_GAVE_UP, EXIT_OK, EXIT_REFUSED, EXIT_UNREADABLE, LEASE_TAG, LeaseStoreError, SAMPLE_TIMEOUT_MS, acquire, capacities, kindMode, ledgerStarts, lockExitActs, logEvent, poolOf, sampleLoad, waitFields } from './leases.mjs';
 import * as TR from './test-runs.mjs';
 
@@ -108,9 +108,10 @@ function worktree() {
 // The slot kind's mode, or null where it cannot be read.
 const brokerMode = () => { try { return kindMode('slot', E).mode; } catch { return null; } };
 // The fields of a wait line for class `cls`'s run, its wrapper `pid`, `waited` seconds in, with its
-// caller's class and the lock-priority-repair and slot modes it waited under.
-const waitNow = (cls, pid, waited, broker = brokerMode()) => waitFields({ cls, worktree: worktree(), waited, queue: queueDepth(cls, pid), sample: sampleLoad(),
-  caller: callerClass(), priority: priorityMode(E.machineValue), broker });
+// caller's class, the lock-priority-repair, slot and lock-order modes it waited under, and its lane.
+const orderMode = () => { try { return lockOrderMode(E.machineValue(LOCK_ORDER_KEY)); } catch { return null; } };
+const waitNow = (cls, pid, waited, broker = brokerMode(), lane = 'shared') => waitFields({ cls, worktree: worktree(), waited, queue: queueDepth(cls, pid), sample: sampleLoad(),
+  caller: callerClass(), priority: priorityMode(E.machineValue), broker, order: orderMode(), lane });
 
 // The run's record (test-runs.mjs): queued as wrapper `pid` starts to wait for `cls`'s lock, running `words`,
 // with its queue deadline from gate-report.mjs's exports `report`; closed as gave-up `waited` seconds in.
@@ -156,7 +157,7 @@ function note(rest, release, report) {
     console.error('usage: slot-lease.mjs note <queued|grant|gave-up|would-queue> <class> --pid <wrapper pid> --waited <s> [--lane express] [--resumable <repo slug>:<ticket>] [-- <command...>]'); return 2;
   }
   // The lock files carried this wait, so the broker was off for it whatever the slot kind's mode.
-  logEvent({ event, kind: 'slot', key: cls, ...(lane ? { lane } : {}), ...(resumable ? { resumable } : {}), ...waitNow(cls, pid, Number(waited), 'off'), ...(event === 'grant' ? { release } : {}) });
+  logEvent({ event, kind: 'slot', key: cls, ...(resumable ? { resumable } : {}), ...waitNow(cls, pid, Number(waited), 'off', lane ?? 'shared'), ...(event === 'grant' ? { release } : {}) });
   if (event === 'queued') recordQueued(cls, pid, words, report);
   if (event === 'gave-up') recordGaveUp(cls, pid, Number(waited));
   return 0;
