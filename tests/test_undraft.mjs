@@ -382,6 +382,12 @@ t('DS-490 AC2 an orphan already re-run at this head is the person\'s', `${stuckP
 t('DS-490 with ci-rerun not yes a stuck check is the person\'s', stuckPr([ORPHAN], doneRun, { rerun: 'ask' })?.why.endsWith('config §3 ci-rerun is "ask"'), true);
 t('DS-490 a queued job with no start reads its age from the run', stuckPr([{ ...ORPHAN, status: 'queued', startedAt: '0001-01-01T00:00:00Z' }], { ...live, jobs: [{ ...live.jobs[0], status: 'queued', startedAt: '0001-01-01T00:00:00Z' }] })?.call, 'cancel');
 
+const reads = () => runs490.length;
+let before = reads();
+t('DS-1267 AC1 a draft read from the mirror has no run read while its pending check is inside the limit', [stuckPr([{ ...ORPHAN, startedAt: at(1) }], doneRun, { mirrored: true })?.call, reads() - before].join(' '), 'wait 0');
+before = reads();
+t('DS-1267 AC1 past the limit, or with no start of its own, its run is read', [stuckPr([ORPHAN], doneRun, { mirrored: true })?.call, stuckPr([{ ...ORPHAN, startedAt: null }], doneRun, { mirrored: true })?.call, reads() - before].join(' '), 'rerun rerun 2');
+
 // DS-490: rerun.sh re-runs the orphaned job by its id, and logs which and why.
 const tmp490 = scratch('undraft-orphan-');
 mkdirSync(join(tmp490, 'bin'));
