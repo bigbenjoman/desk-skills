@@ -170,7 +170,7 @@ const wrote = (writes, ...lost) => [...EVENTS.filter((e) => !lost.includes(e.id)
   // week's merges, or 'unnamed' or the reason where it gets no figure.
   const FIRST = '2026-11-04T09:00:00.000Z';
   const asked = [];
-  const outcome = (gh, row, rows, { archived = false, first = FIRST } = {}) => {
+  const outcome = (gh, row, rows, { archived = false, dropped = false, first = FIRST } = {}) => {
     const merge = (pr, when, by = null, base = by && 'main') => ({ merge: { by, pr, head_sha: by && 'bbbbbbb', base, at: when } });
     const steps = [[first, { ...row, ...merge(null, first), merged_at: first }]];
     for (const [when, { by, base, at, ...more }, pr] of rows) steps.push([when, { ...steps.at(-1)[1], ...more, ...(pr !== undefined ? merge(pr, at ?? when, by, base) : {}) }]);
@@ -180,7 +180,8 @@ const wrote = (writes, ...lost) => [...EVENTS.filter((e) => !lost.includes(e.id)
     const file = join(T, `noted-${asked.length}`, 'queue.json');
     if (archived) put(join(dirname(file), 'queue.archive.json'), j({ tickets: last }));
     const view = (pr) => { asked.push(pr); const v = gh[pr]; return v ? { state: v.at ? 'MERGED' : 'CLOSED', mergedAt: v.at ?? null, baseRefName: v.base ?? 'main' } : null; };
-    const { c } = score({ events: wrote(writes), batches: archived ? [{ name: null, q: attachArchive({ tickets: {} }, file) }] : inQueue(last), view });
+    const batches = archived ? [{ name: null, q: attachArchive({ tickets: {} }, file) }] : inQueue(dropped ? {} : last);
+    const { c } = score({ events: wrote(writes), batches, view });
     return c;
   };
   const merges = (c) => c.merges ?? (/recorded with no PR/.test(c.why) ? 'unnamed' : c.why);
@@ -217,14 +218,26 @@ const wrote = (writes, ...lost) => [...EVENTS.filter((e) => !lost.includes(e.id)
   t('and is left out where GitHub shows it closed unmerged', noted({ ...AT12, 16: {} }, DONE, on16('CLOSED'), named), 3);
   // Round 8's second finding: a later record with a PR replaced the one with none, and a pass archived the ticket.
   t('a ticket archived since is read from its archived row, with no command to refuse', outcome({ ...AT12, 15: { at: LATER } }, DONE, [[LATER, driver, 15]], { archived: true }).merges, 4);
+  t('a ticket dropped since is read from the PRs its ledger events name', outcome(AT12, DONE, [], { dropped: true }).merges, 3);
   asked.length = 0;
   outcome(AT12, { ...DONE, pr_status: { pr: 7, state: 'MERGED', url: 'https://github.com/o/other/pull/7' } }, []);
   t('another repo\'s PR is never asked for by its number here', asked, [12]);
-  // T-9, admitted in no cohort here at `from`, its merge typed at `when` with no PR.
-  const other = (from, when) => ((c) => c.ratio ?? c.why)(score({ events: [...EVENTS, { type: 'admitted', key: 'T-9', batch: 'standing', at: from, data: {} },
-    { type: 'legacy_set', key: 'T-9', batch: 'standing', at: when, data: { fields: { merge: { by: null, pr: null, head_sha: null, base: null, at: when } } } }].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)) }).c);
+  asked.length = 0;
+  const twin = outcome(AT12, { ...DONE, merged_pr: [{ pr: 12, url: 'https://github.com/o/other/pull/12' }] }, []);
+  t('nor does it hide this repo\'s PR of the same number', [twin.merges, asked], [3, [12]]);
+  // T-9, admitted in no cohort here at `from`, its merge typed at `when` with no PR, its queue row `row`.
+  const scoreOther = (from, when, { row, view } = {}) => score({ view, batches: inQueue(row ? { 'T-9': row } : {}), events: [...EVENTS, { type: 'admitted', key: 'T-9', batch: 'standing', at: from, data: {} },
+    { type: 'legacy_set', key: 'T-9', batch: 'standing', at: when, data: { fields: { merge: { by: null, pr: null, head_sha: null, base: null, at: when } } } }].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)) }).c;
+  const other = (from, when, more) => ((c) => c.ratio ?? c.why)(scoreOther(from, when, more));
   t('one typed later may have been made in the week', other('2026-10-31T00:00:00.000Z', PAST), `1 merge recorded with no PR may be one already counted or not (T-9 at ${PAST}: GitHub shows no PR of the ticket's merged by then to match it)`);
   t('one typed before the week, or of a ticket the ledger first holds after it, is none of the week\'s', [other('2026-10-30T10:00:00.000Z', '2026-10-31T00:00:00.000Z'), other('2026-11-09T00:00:00.000Z', PAST)], [6, 6]);
+  // Before the week, T-9's merge with no PR, on a row that had PR 18 and now keeps PR 19 only in merged_pr.
+  const T9 = { key: 'T-9', state: 'done', result: { pr: 20 }, merged_pr: [18, 19] };
+  const gh9 = (v18) => (pr) => ({ 18: v18, 19: { state: 'MERGED', mergedAt: '2026-11-03T00:00:00Z', baseRefName: 'main' }, 20: { state: 'OPEN', mergedAt: null } })[pr];
+  const typed = ['2026-10-30T10:00:00.000Z', '2026-10-31T00:00:00.000Z'];
+  t('a PR of its ticket\'s GitHub could not read leaves every week from its admission on with no figure', other(...typed, { row: T9, view: gh9(null) }),
+    '1 merge recorded with no PR may be one already counted or not (T-9 at 2026-10-31T00:00:00.000Z: PR #18 could not be read from GitHub)');
+  t('a later merge GitHub shows of a ticket it does not settle still counts among the week\'s merges to main', scoreOther(...typed, { row: T9, view: gh9({ state: 'CLOSED', mergedAt: null }) }).per_week, 4);
 }
 t('a PR recorded merged in two weeks is in the first one\'s merges only', C.mainMerges(['2026-11-05', '2026-11-09'].map((d) => ({ type: 'merged', key: 'T-1', batch: 'standing', at: `${d}T00:00:00.000Z`, data: { by: 'd', pr: 11, head_sha: 'aaaaaaa', base: 'main' } })), { home: 'main', ghRepo: 'o/acme', batches: [] }).merges.map((m) => new Date(m.at).toISOString().slice(0, 10)), ['2026-11-05', '2026-11-05']); // cut-ok: a day
 t('a week with no admission says so', lineOf(score({ events: EVENTS.slice(0, 1) }).text, REPO), 'o__acme: no ticket admitted');
