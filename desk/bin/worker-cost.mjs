@@ -238,10 +238,10 @@ export function resultTokens(d) {
     : { uncached: n(d.usage?.input_tokens), cacheWrite: n(d.usage?.cache_creation_input_tokens), cacheRead: n(d.usage?.cache_read_input_tokens), output: n(d.usage?.output_tokens) };
 }
 
-// One log's last result event, or null when it has none.
-function lastResult(logText) {
+// The last result event of a log, or of a `claude -p --output-format json` reply, or null when it has none.
+export function lastResult(logText) {
   let last = null;
-  for (const line of logText.split('\n')) {
+  for (const line of String(logText ?? '').split('\n')) {
     let d;
     try { d = JSON.parse(line); } catch { continue; }
     if (d?.type === 'result') last = d;

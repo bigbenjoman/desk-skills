@@ -6,9 +6,9 @@
 //
 // A request is one assistant line's usage, counted once by requestId however many lines repeat it. A
 // transcript is one session, attributed by how it started: its first prompt names the usage probe,
-// the decider or a triage pass; an interactive session is entrypoint `cli`; any other headless one in
-// a configured repo's worktrees folder is a worker; anything else is `other`. Sidechain requests are
-// `subagent`, whoever called them.
+// the decider, a triage pass or another control-plane caller (OPENINGS); an interactive session is
+// entrypoint `cli`; any other headless one in a configured repo's worktrees folder is a worker; anything
+// else is `other`. Sidechain requests are `subagent`, whoever called them.
 import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,10 +16,15 @@ import { localDay } from './batch-state.mjs';
 import { projectsDirs } from './claude-logins.mjs';
 import { DECIDER_OPENING } from './decider.mjs';
 import { configuredRepos, repoDirs } from './desk-env.mjs';
+import { EPIC_DRAFT_OPENING, EPIC_EDIT_OPENING, FOLLOW_OPENING, INVESTIGATOR_OPENING, JUDGE_OPENING, MISSES_OPENING } from './prompt-openings.mjs';
 import { PROBE_ARGS } from './usage-probe.mjs';
 import { MODEL_PRICES, modelFamily } from './worker-cost.mjs';
 
-export const CALLERS = ['worker', 'triage', 'decider', 'usage probe', 'subagent', 'interactive', 'other'];
+export const CALLERS = ['worker', 'triage', 'decider', 'follow-steps', 'investigator', 'epic planning', 'dispute judge', 'review misses', 'usage probe', 'subagent', 'interactive', 'other'];
+// The callers told by how their prompt starts, wherever they run: a dispute judge reads a ticket's own
+// worktree, where any other headless session is a worker.
+const OPENINGS = [[FOLLOW_OPENING, 'follow-steps'], [INVESTIGATOR_OPENING, 'investigator'], [EPIC_DRAFT_OPENING, 'epic planning'],
+  [EPIC_EDIT_OPENING, 'epic planning'], [JUDGE_OPENING, 'dispute judge'], [MISSES_OPENING, 'review misses']];
 const PROBE_PROMPT = PROBE_ARGS[PROBE_ARGS.indexOf('-p') + 1];
 // How triage.sh's first pass and its challenge pass start their prompts, shared with desk-checkout.
 const TRIAGE_OPENINGS = JSON.parse(readFileSync(new URL('./triage-openings.json', import.meta.url), 'utf8')).openings;
@@ -36,6 +41,8 @@ export function callerOf({ prompt = '', cwd = '', entrypoint = null }, worktrees
   if (prompt.trim() === PROBE_PROMPT) return 'usage probe';
   if (prompt.startsWith(DECIDER_OPENING)) return 'decider';
   if (TRIAGE_OPENINGS.some((o) => prompt.startsWith(o))) return 'triage';
+  const named = OPENINGS.find(([o]) => prompt.startsWith(o));
+  if (named) return named[1];
   if (entrypoint === 'cli') return 'interactive';
   if (entrypoint && worktrees.some((d) => `${cwd}/`.startsWith(`${d}/`))) return 'worker';
   return 'other';
@@ -69,12 +76,13 @@ export function addRequestTokens(into, r) {
   return into;
 }
 
+// The first prompt in a transcript's parsed `lines`, a subagent's left out, or '' where they hold none.
+export const firstPrompt = (lines) => textOf(lines.find((d) => d && !d.isSidechain && d.type === 'user' && textOf(d.message?.content))?.message?.content);
 // The caller of the session a transcript's parsed `lines` hold, callerOf's, read from its main (not
 // sidechain) lines: its first prompt, its folder and its entrypoint.
 export function transcriptCaller(lines, worktrees = []) {
   const main = lines.filter((d) => d && !d.isSidechain);
-  const first = main.find((d) => d.type === 'user' && textOf(d.message?.content));
-  return callerOf({ prompt: textOf(first?.message?.content), cwd: main.find((d) => d.cwd)?.cwd ?? '', entrypoint: main.find((d) => d.entrypoint)?.entrypoint ?? null }, worktrees);
+  return callerOf({ prompt: firstPrompt(main), cwd: main.find((d) => d.cwd)?.cwd ?? '', entrypoint: main.find((d) => d.entrypoint)?.entrypoint ?? null }, worktrees);
 }
 
 // Tokens `r` ({ uncached, w1h, w5m, read, output }) at the prices `p`, in dollars, the cache writes apart.
@@ -97,20 +105,26 @@ export const isSubagentFile = (file) => basename(dirname(file)) === 'subagents';
 
 export const round6 = (n) => Math.round(n * 1e6) / 1e6;
 
+// Keeps request `r` (requestOf's) in the map `byId` as { r, ...beside }, once by its id. Claude Code logs a
+// request once per content block, each line with the same usage but the output so far, so a repeat only
+// raises the kept one's output (as worker-cost.mjs stageUsage does).
+export function keepRequest(byId, r, beside = {}) {
+  const k = r.id ?? `line-${byId.size}`;
+  const had = byId.get(k);
+  if (had) had.r.output = Math.max(had.r.output, r.output); else byId.set(k, { r, ...beside });
+}
+
 // The requests among transcript lines `events`, each once by its id with its largest output, summed:
 // tokens by kind and dollars, null dollars where a request's model has no price.
 export function sumRequests(events) {
   const byId = new Map();
   for (const d of events) {
     const r = requestOf(d);
-    if (!r) continue;
-    const k = r.id ?? `line-${byId.size}`;
-    const had = byId.get(k);
-    if (had) had.output = Math.max(had.output, r.output); else byId.set(k, { ...r });
+    if (r) keepRequest(byId, r);
   }
   const t = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
   let usd = 0, priced = true;
-  for (const r of byId.values()) {
+  for (const { r } of byId.values()) {
     addRequestTokens(t, r);
     const u = requestUsd(r);
     if (u) usd += u.total; else priced = false;
@@ -130,8 +144,6 @@ const emptyRow = () => ({ sessions: new Set(), requests: 0, uncached: 0, w1h: 0,
 
 // windows: [{ name, from, to }] in epoch ms, `to` exclusive. -> { windows: [{ name, from, to, rows: { <caller>: row } }],
 // skipped, other } where `skipped` counts lines that are not JSON and `other` the sessions no caller claimed.
-// Claude Code logs a request once per content block, each line with the same usage but the output
-// so far, so a repeated request keeps its largest output (as worker-cost.mjs stageUsage does).
 export function cacheReport({ dirs = projectsDirs(), windows, worktrees = worktreeDirs() }) {
   const out = windows.map((w) => ({ ...w, rows: Object.fromEntries(CALLERS.map((c) => [c, emptyRow()])) }));
   const earliest = Math.min(...windows.map((w) => w.from));
@@ -149,11 +161,7 @@ export function cacheReport({ dirs = projectsDirs(), windows, worktrees = worktr
     const caller = transcriptCaller(lines, worktrees);
     for (const d of lines) {
       const r = requestOf(d);
-      if (!r || !Number.isFinite(r.at)) continue;
-      const key = r.id ?? `line-${requests.size}`;
-      const had = requests.get(key);
-      if (had) had.r.output = Math.max(had.r.output, r.output);
-      else requests.set(key, { r, who: r.sidechain ? 'subagent' : caller, file });
+      if (r && Number.isFinite(r.at)) keepRequest(requests, r, { who: r.sidechain ? 'subagent' : caller, file });
     }
   }
   const otherSessions = new Set();
