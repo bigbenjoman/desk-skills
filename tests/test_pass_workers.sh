@@ -152,8 +152,9 @@ check "DS-1099 AC3 the reaper writes the stop row of the session it killed: done
   'jq -e ".session == \"hung-1\" and .stop.class == \"done\" and .stop.end_marker_inferred == false and .stop.marker == \"AUTOPILOT_DONE\" and .stop.reaped == true and .stop.host_action == \"record-done\" and .stop.owner == \"desk\"" "$T/state/workers/T-10.exit.json" >/dev/null'
 kill "$SPID" 2>/dev/null
 
-# P-1: a live worker that opens its draft PR at Stage 7 and carries on. The stub gh has it open.
-printf '#!/bin/sh\ncase "$*" in *"--head fix/P-1"*) echo 77 ;; esac\n' > "$T/stub/gh"
+# P-1: a live worker that opens its draft PR at Stage 7 and carries on. The stub gh has it open, in
+# the branch's own read and in the pass's open-PR list, which the advance step reads it from.
+printf '#!/bin/sh\ncase "$*" in *"--head fix/P-1"*) echo 77 ;; *"--state open"*) echo %s ;; esac\n' "'[{\"number\":77,\"headRefName\":\"fix/P-1\",\"isCrossRepository\":false}]'" > "$T/stub/gh"
 q add P-1; q set P-1 state=running branch=fix/P-1 session_id=live-1 stage=5/9
 say "AUTOPILOT_STAGE: 6/9 evidence" > "$T/state/logs/P-1.log"
 out=$(node "$B/pass.mjs" 2>&1)
@@ -162,6 +163,8 @@ say "AUTOPILOT_STAGE: 7/9 pr" >> "$T/state/logs/P-1.log"
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-201 AC2 a PR a running worker opened is kept as draft_pr"      '[ "$(field P-1 draft_pr)" = 77 ] && [ "$(field P-1 state)" = "\"running\"" ] && echo "$out" | grep -q "P-1 opened PR #77"'
 printf '#!/bin/sh\nexit 0\n' > "$T/stub/gh"
+# The open-PR list is kept for LIST_MS (pass/pr-lists.mjs): drop it with the PR it held.
+find "$T" -type d -name pr-lists -prune -exec rm -rf {} +
 q drop P-1
 
 # T-11: a finished worker that has gone quiet long enough for the stall killer: done, never wedged.
