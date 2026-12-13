@@ -252,6 +252,20 @@ export function roundRows(state, key) {
     ...repeats,
   ];
 }
+// Where each next line of ticket `key` is recorded, asked one line at a time: 'findings' for the first of its
+// reviewer, head and round (one recordCarry wrote is no round, so it holds none), 'repeat' for another
+// review_run's there, which goes in the run record, or null for a round already held.
+export function roundPlacer(state, key) {
+  const firsts = new Set(readJsonl(findingsPath(state, key)).filter((l) => l?.head && !l.from).map(lineKey));
+  const held = new Set(roundRows(state, key).map(roundKey));
+  return (line) => {
+    if (held.has(roundKey(line))) return null;
+    held.add(roundKey(line));
+    if (firsts.has(lineKey(line))) return line.review_run ? 'repeat' : null;
+    firsts.add(lineKey(line));
+    return 'findings';
+  };
+}
 // Whether line `l` is at the head and round of `m`, and not one recordCarry wrote.
 const sameRound = (l, m) => !!l && !l.from && l.round === m.round && m.head.startsWith(String(l.head));
 // Whether a round noted missing (a note's findings_missing, `m`, and its `verdict` counts where it has
@@ -309,12 +323,10 @@ export function recordFindings(state, key, log, run = null, at = new Date().toIS
       const line = v && verdictLine(v, v.by);
       if (line) lines.push(line); else lost.push(m);
     }
-    const seen = new Set(recorded.map(lineKey));
-    const held = new Set(roundRows(state, key).map(roundKey));
-    const fresh = lines.filter((l) => !held.has(roundKey(l)) && held.add(roundKey(l)));
-    const added = fresh.filter((l) => !seen.has(lineKey(l)) && seen.add(lineKey(l)));
-    // The rounds of another review_run whose reviewer, head and round an earlier one already holds.
-    const repeats = fresh.filter((l) => l.review_run && !added.includes(l));
+    const placeOf = roundPlacer(state, key);
+    const placed = lines.map((line) => ({ line, place: placeOf(line) }));
+    const added = placed.filter((x) => x.place === 'findings').map((x) => x.line);
+    const repeats = placed.filter((x) => x.place === 'repeat').map((x) => x.line);
     if (added.length) appendFileSync(path, added.map((l) => `${JSON.stringify({ ticket: key, ...l, run, at })}\n`).join(''));
     const runs = runsPath(state, key);
     const noted = new Set(readJsonl(runs).filter((r) => r.findings_missing || r.findings_unreadable).map(noteKey));

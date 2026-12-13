@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { allBatches } from './batches.mjs';
 import { readQueue } from './batch-state.mjs';
-import { findingsPath, flaggedRound, isTargeted, lineKey, noteKey, openGaps, parseFindings, readJsonl, reviewRounds, roundKey, roundRows, runsPath, sameCounts, verdictLine } from './findings.mjs';
+import { findingsPath, flaggedRound, isTargeted, lineKey, noteKey, openGaps, parseFindings, readJsonl, reviewRounds, roundPlacer, runsPath, sameCounts, verdictLine } from './findings.mjs';
 import { loginIn } from './gate.mjs';
 import { readLogFile } from './harvest.mjs';
 import { repoOfPr } from './pass/pr-status.mjs';
@@ -87,15 +87,12 @@ export function backfillTicket({ state, key, merged = false, posted = () => [], 
   const results = readResults(state, key);
 
   const written = [];
-  const repeats = []; // rounds of another review_run at a recorded line's reviewer, head and round, as recordFindings notes them
-  const held = new Set(roundRows(state, key).map(roundKey));
+  const repeats = [];
+  const placeOf = roundPlacer(state, key);
   const add = (line, run) => {
-    const known = held.has(roundKey(line));
-    held.add(roundKey(line));
-    if (recorded.some((l) => !l.from && lineKey(l) === lineKey(line))) {
-      if (line.review_run && !known) repeats.push({ at: now, ticket: key, run, round_repeat: line });
-      return;
-    }
+    const where = placeOf(line);
+    if (where === 'repeat') repeats.push({ at: now, ticket: key, run, round_repeat: line });
+    if (where !== 'findings') return;
     const l = { ticket: key, ...line, run, at: now, backfilled: true };
     written.push(l);
     recorded.push(l);

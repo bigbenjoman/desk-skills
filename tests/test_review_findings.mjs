@@ -187,6 +187,8 @@ const carriedLine = carry('AC-5c')
 t('AC5 a carry the pass reads writes a pr line at the new head', [carriedLine?.reviewer, carriedLine?.head, carriedLine?.round, carriedLine?.fixed, carriedLine?.carried, carriedLine?.from].join(), `pr,${HEAD2},1,0,true,${PREV}`)
 carry('AC-5c')
 t('AC5 the same carry read on the next pass adds nothing', jsonl(findingsPath(dir, 'AC-5c')).length, 1)
+harvest('AC-5c', marker({ reviewer: 'pr', head: HEAD2, p1: 1 }))
+t('a round then run at that head is recorded beside the carry, which ran none', jsonl(findingsPath(dir, 'AC-5c')).map((l) => [l.p1, 'from' in l].join()).join('|'), '0,true|1,false')
 t('AC5 a verdict not posted on the carried commit writes nothing', carry('AC-5d', SHA), null)
 t('AC5 a verdict someone else posted writes nothing', recordCarry(dir, 'AC-5e', { head: HEAD2, from: PREV, reviews, handle: 'other' }), null)
 
