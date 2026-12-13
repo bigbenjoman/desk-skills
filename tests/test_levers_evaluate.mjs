@@ -1168,7 +1168,10 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   const WM = 'worker-model';
   const QV = loadRegistry({ ...ENTRIES, [WM]: { ...ENTRIES[WM], values: ['config', 'sonnet', 'haiku'] } });
   const S = 'acme__wm3';
-  const wrow = (v, cost) => row(S, 'off', null, { cost, pin: { set: v === 'config' ? [] : [WM], arms: { [WM]: v }, trial_ids: { [WM]: `${S}/${WM}/initial` }, fp: null } });
+  // Worker-model draws only XS and S tickets, so its rows alternate between the two.
+  let n = 0;
+  const band = () => (n++ % 2 ? 'XS' : 'S');
+  const wrow = (v, cost) => row(S, 'off', null, { cost, size: band(), pin: { set: v === 'config' ? [] : [WM], arms: { [WM]: v }, trial_ids: { [WM]: `${S}/${WM}/initial` }, fp: null } });
   const rows = [['config', 10], ['sonnet', 6], ['haiku', 4]].flatMap(([v, c]) => Array.from({ length: 12 }, (_, i) => wrow(v, c + (i % 2) * 0.5)));
   evaluate({ repos: [repo(S, rows)], now: NOW, tz: 'UTC', root: join(T, `pooled-wm-${++seq}`), frozen: false, fingerprints: FP, registry: QV });
   const line = evalsOf(S).filter((e) => e.lever === WM).at(-1);
@@ -1184,7 +1187,7 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   // config, never on the tickets the full trial drew before.
   const SS = 'acme__wm-subset';
   const sid = `${SS}/${WM}/initial=sonnet`;
-  const srow = (v, cost, tid) => row(SS, 'off', null, { cost, pin: { set: v === 'config' ? [] : [WM], arms: { [WM]: v }, trial_ids: { [WM]: tid }, fp: null } });
+  const srow = (v, cost, tid) => row(SS, 'off', null, { cost, size: band(), pin: { set: v === 'config' ? [] : [WM], arms: { [WM]: v }, trial_ids: { [WM]: tid }, fp: null } });
   const subset = [['config', 10], ['sonnet', 6]].flatMap(([v, c]) => Array.from({ length: 12 }, (_, i) => srow(v, c + (i % 2) * 0.5, sid)));
   const before = [['config', 30], ['haiku', 1]].flatMap(([v, c]) => Array.from({ length: 12 }, () => srow(v, c, `${SS}/${WM}/initial`)));
   evaluate({ repos: [{ ...repo(SS, [...subset, ...before]), arms: { [WM]: ['sonnet'] } }], now: NOW, tz: 'UTC', root: join(T, `pooled-wm-${++seq}`), frozen: false, fingerprints: FP, registry: QV });
@@ -1200,12 +1203,14 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   const { startModels, isModel } = await import('../desk/bin/launched-model.mjs');
   const WM = 'worker-model';
   const CASES = JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'worker-model-starts.json'), 'utf8'));
-  // A merged ticket of repo `slug` whose starts are the fixture's `kind`, as phase0-report.mjs reads them.
+  // A merged ticket of repo `slug` whose starts are the fixture's `kind`, as phase0-report.mjs reads them,
+  // sized XS or S in turn, the sizes worker-model draws.
+  let n = 0;
   const ticket = (slug, kind, cost, tried = 'sonnet') => {
     const { arm, starts } = CASES[kind];
     const pin = { set: arm === 'config' ? [] : [WM], arms: { [WM]: arm }, trial_ids: { [WM]: `${slug}/${WM}/initial=${tried}` }, values: { [WM]: arm }, fp: null };
     const models = startModels(starts.map((s) => ({ sid: s.record.session, record: s.record, launched: s.init.model ?? null })), pin);
-    return row(slug, 'off', null, { cost, pin, start_records: starts.map((s, i) => ({ ...s.record, lever_fp: null, ...models[i] })),
+    return row(slug, 'off', null, { cost, size: n++ % 2 ? 'XS' : 'S', pin, start_records: starts.map((s, i) => ({ ...s.record, lever_fp: null, ...models[i] })),
       ...(kind === 'fallback' ? { pin_mismatch: true, worker_fallback_only: true } : {}) });
   };
   const weigh = (slug, counts) => {
@@ -1214,7 +1219,8 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
     return evalsOf(slug).filter((e) => e.lever === WM).at(-1);
   };
 
-  // worker-model has no registered minimum, so at the maximum sample its evidence turns it off.
+  // These rows record no cost by stage, so worker-model's mechanism has no figure, and at the maximum
+  // sample its evidence turns it off.
   const ok = weigh('acme__wm-proven', { baseline: 150, proven: 150 });
   t('DS-1634 AC5 with every start proven the lever is judged on its evidence', [ok.decision, ok.reason_code], ['revert', 'no_benefit_max_sample']);
   t('DS-1634 the arms\' starts are counted by what they are proven on', ok.arm_proof, { config: { starts: 150, proven: 150, fallbacks: 0, unproven: 0, other: 0 }, sonnet: { starts: 150, proven: 150, fallbacks: 0, unproven: 0, other: 0 } });
@@ -1252,6 +1258,70 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
     [null, 'pin_mismatch', 'pin_mismatch', 'pin_mismatch']);
   t('DS-1634 an alias is any model of its family, a full name itself or its dated release', [isModel('sonnet', 'claude-sonnet-5-5'), isModel('sonnet', 'claude-opus-5-5'), isModel('claude-sonnet-5-5', 'claude-sonnet-5-5-20261001'), isModel('claude-sonnet-5', 'claude-sonnet-5-5'), isModel('opencode-go/kimi-k3.1-pro', 'kimi-k3.1-pro')],
     [true, false, true, false, true]);
+}
+
+// ---- DS-1635: worker-model is weighed on the worker starts it governs, and its cost gate on the whole ticket ---
+{
+  const { leverLine, workerUsd, workerPoints } = await import('../desk/bin/levers-evaluate.mjs');
+  const { ticketRunCost, pointsByStage, windowPoints } = await import('../desk/bin/usage-ledger.mjs');
+  const { startModels } = await import('../desk/bin/launched-model.mjs');
+  const WM = 'worker-model';
+  const KIMI = 'opencode-go/kimi-k3.1-pro';
+  const STAGES = JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'worker-model-stage-costs.json'), 'utf8'));
+  const STARTS = JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'worker-model-starts.json'), 'utf8'));
+  const r2 = (v) => (v == null ? v : Math.round(v * 100) / 100);
+  // A fixture ticket's cost and its figures by stage, as withLedgerCost gives them, each dollar scaled by `f`.
+  const costed = (arm, f = 1) => {
+    const { lines, calls } = STAGES[arm];
+    const scale = (x) => ({ ...x, usd: x.usd * f, ...('preflight_usd' in x ? { preflight_usd: x.preflight_usd * f } : {}) });
+    const c = ticketRunCost(lines.map(scale), { calls: calls.map(scale) });
+    return { cost: c.cost, cost_complete: true, cost_by_stage: c.by_stage, points_by_stage: pointsByStage(lines) };
+  };
+  const one = { config: costed('config'), sonnet: costed('sonnet'), kimi: costed('kimi') };
+  t('DS-1635 AC1 the mechanism is the worker starts\' dollars: the build, a resume and a fix try, a fallback among them', ['config', 'sonnet', 'kimi'].map((a) => r2(workerUsd(one[a]))), [10, 5, 3]);
+  t('DS-1635 AC1 review rounds, Stage 7, a shadow seat, control-plane and triage calls and a Fable try are not in it', one.sonnet.cost_by_stage.filter((s) => !['0', 'resume', 'task'].includes(s.stage)).map((s) => s.stage).sort(), ['4b', '7', 'control-plane', 'escalation', 'shadow', 'triage']);
+  t('DS-1635 AC2 the ticket\'s cost keeps every stage', [r2(one.config.cost), r2(one.sonnet.cost)], [16.5, 18]);
+  t('DS-1635 AC1 a run with no stage recorded, a worker start with no dollars, or no figures by stage leave it unknown',
+    [workerUsd({ cost_by_stage: [...one.config.cost_by_stage, { stage: 'not recorded', runs: 1, usd: 1 }] }), workerUsd({ cost_by_stage: [{ stage: '0', runs: 1, usd: null }] }), workerUsd({})], [null, null, null]);
+  t('DS-1635 AC1 a fresh session at a later stage is a worker start too, a review round\'s and Stage 7\'s are not',
+    workerUsd({ cost_by_stage: [{ stage: '0', runs: 1, usd: 4 }, { stage: '4b', runs: 1, usd: 3 }, { stage: '5', runs: 1, usd: 2 }, { stage: '7', runs: 1, usd: 1 }, { stage: '9', runs: 1, usd: 0.5 }] }), 6.5);
+  t('DS-1635 AC7 a ticket with no worker start, or none read, is unknown, never zero', [workerUsd({ cost_by_stage: [] }), workerPoints({ points_by_stage: [] }), workerPoints({ points_by_stage: [{ stage: '7', runs: 1, points: 1 }] })], [null, null, null]);
+  const oneReading = { start: { seven_day: { utilization: 0.2, resetsAt: 100 } }, end: { seven_day: { utilization: 0.2, resetsAt: 100 } } };
+  t('DS-1635 AC7 a run holding one reading saw no measured use: unknown, not zero, on a line from before the count too',
+    [windowPoints({ windows: { ...oneReading, readings: 1 } }), windowPoints({ windows: oneReading }), windowPoints({ windows: { ...oneReading, readings: 2 } })], [null, null, 0]);
+  t('DS-1635 AC7 readings whose resets differ by seconds are one window, as quota-per-ticket reads them', windowPoints({ windows: { start: { seven_day: { utilization: 0.2, resetsAt: 100 } }, end: { seven_day: { utilization: 0.25, resetsAt: 103 } }, readings: 4 } }), 5);
+  t('DS-1635 AC7 the 7-day window points the worker starts saw used, unknown with no reading', ['config', 'sonnet', 'kimi'].map((a) => workerPoints(one[a])), [6, 2, null]);
+
+  // Merged tickets on each arm of one repo's trial: the fixture's costs, scaled a little, on starts proven on
+  // the arm's model.
+  const kinds = { config: 'baseline', sonnet: 'proven', kimi: 'endpoint' };
+  const ticket = (slug, arm, i) => {
+    const value = arm === 'kimi' ? KIMI : arm;
+    const { starts } = STARTS[kinds[arm]];
+    const pin = { set: value === 'config' ? [] : [WM], arms: { [WM]: value }, trial_ids: { [WM]: `${slug}/${WM}/initial` }, values: { [WM]: value }, fp: null };
+    const models = startModels(starts.map((s) => ({ sid: s.record.session, record: s.record, launched: s.init.model ?? null })), pin);
+    return row(slug, 'off', null, { ...costed(arm, 1 + (i % 5) * 0.01), size: 'S', pin, start_records: starts.map((s, k) => ({ ...s.record, lever_fp: null, ...models[k] })) });
+  };
+  const S = 'acme__wm-stages';
+  const rows = ['config', 'sonnet', 'kimi'].flatMap((arm) => Array.from({ length: 150 }, (_, i) => ticket(S, arm, i)));
+  evaluate({ repos: [repo(S, rows)], now: NOW, tz: 'UTC', root: join(T, `pooled-1635-${++seq}`), frozen: false, fingerprints: FP });
+  const e = evalsOf(S).filter((x) => x.lever === WM).at(-1);
+  const sonnet = e.values.sonnet;
+  t('DS-1635 AC1 the evaluation weighs sonnet on its worker starts, half the baseline\'s', [sonnet.mechanism.metric, r2(sonnet.mechanism.est)], ['worker-stage dollars per merged ticket', -0.5]);
+  t('DS-1635 AC2 its cost ratio is the whole ticket\'s, so the spend moved into review and rework counts against it', [sonnet.cost.ratio > 1, sonnet.decision === 'adopt', sonnet.reason.includes('cost ratio')], [true, false, true]);
+  t('DS-1635 AC3 the registry gives worker-model a minimum of its worker-stage dollars down 15%', [REGISTRY[WM].mechanism.metric, REGISTRY[WM].mechanism.minimum, sonnet.mechanism.min_benefit], ['worker-stage dollars per merged ticket', 0.15, -0.15]);
+  t('DS-1635 AC3 and the decision line names it', leverLine(e, 'wm-stages').includes(', weighed on worker-stage dollars per merged ticket, minimum down 15%; tickets with a complete cost: '), true);
+  t('DS-1635 AC7 an arm on another provider is judged by the same cost gate and guardrails',
+    [Object.keys(e.values).sort(), [sonnet, e.values[KIMI]].map((v) => [v.cost.margin, v.guardrails.map((g) => g.name).join()]).every(([m, g], _, all) => m === DECISION_RULE.cost_ratio_max && g === all[0][1])], [[KIMI, 'sonnet'], true]);
+  t('DS-1635 AC7 and by the same audit rule: with no blind audit recorded neither arm adopts, each naming it',
+    [sonnet, e.values[KIMI]].map((v) => [v.decision === 'adopt', v.reason.includes('no blind audit of its merged PRs is recorded in this repo yet')]), [[false, true], [false, true]]);
+  t('DS-1635 AC7 each arm\'s quota use is recorded, unknown where its starts hold no reading', e.arm_quota,
+    { config: { tickets: 150, read: 150, points: 6 }, sonnet: { tickets: 150, read: 150, points: 2 }, [KIMI]: { tickets: 150, read: 0, points: null } });
+  const { leverRows } = await import('../desk/bin/levers-evaluate.mjs');
+  t('DS-1635 AC6 on trial, a ticket outside its bands (drawn before it had them) is not in its evidence',
+    leverRows([rows[0], { ...rows[0], key: 'WM-M-1', size: 'M' }, { ...rows[0], key: 'WM-U-1', size: null }], S, WM, { state: 'trial' }, null).map((r) => r.key), [rows[0].key]);
+  t('DS-1635 AC7 and the line prints it', leverLine(e, 'wm-stages').split('; 7-day window points its worker starts saw used: ')[1].split('; starts on')[0],
+    `config 6 point(s) per merged ticket (150 of 150 read), sonnet 2 point(s) per merged ticket (150 of 150 read), ${KIMI} unknown`);
 }
 
 // ---- a guardrail with no estimate reads too early and never reverts a lever ----------------------------------
@@ -1721,6 +1791,90 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   ];
   t('DS-1437 AC7 the report gives each arm its tickets, starts and bytes per start',
     JSON.stringify(startTextReport(rows, null, 'config')), JSON.stringify({ config: { tickets: 1, starts: 1, bytes_per_start: 3000 }, diet: { tickets: 2, starts: 2, bytes_per_start: 1900 } }));
+}
+
+// ---- DS-1632: rereview-seats is weighed on review-stage spend, and adopts only with 20 shadow rounds and the blind audits ----
+{
+  const { MECHANISMS, reviewCost } = await import('../desk/bin/levers-evaluate.mjs');
+  const RS = 'rereview-seats';
+  // A ticket's stage costs (withLedgerCost's cost_by_stage): its build, its Stage 4b review and the seats it ran in shadow.
+  const stages = (build, review, shadow) => [{ stage: '3', runs: 1, usd: build }, { stage: '4b', runs: 1, usd: review }, ...(shadow == null ? [] : [{ stage: 'shadow', runs: 1, usd: shadow }])];
+  // The narrow arm's review costs 2 and its shadow seats 0.5 against the whole panel's 4, on the same build of 6.
+  const rsRow = (slug, arm, o = {}) => {
+    const build = around(6);
+    const review = around(arm === 'narrow' ? 2 : 4);
+    const shadow = arm === 'narrow' ? around(0.5) : null;
+    return row(slug, 'off', null, { cost: build + review + (shadow ?? 0), cost_by_stage: stages(build, review, shadow), pin: { set: arm === 'narrow' ? [RS] : [], arms: { [RS]: arm }, trial_ids: { [RS]: `${slug}/${RS}/initial` }, fp: null }, ...o });
+  };
+  const both = (slug, n) => ['narrow', 'config'].flatMap((a) => Array.from({ length: n }, () => rsRow(slug, a)));
+  // `k` of the narrow arm's tickets ran a round 2 in shadow, its dropped seats confirming `confirmed` findings of which the arm missed `missed`.
+  const shadowed = (r, k, { confirmed = 1, missed = 0 } = {}) => {
+    r.rows.filter((x) => x.pin.arms[RS] === 'narrow').slice(0, k).forEach((x, i) => writeFileSync(join(r.state, 'workers', `${x.key}.findings.jsonl`), [
+      { ticket: x.key, round: 1, reviewer: 'self', p0: 0, p1: 0, p2: 0, fixed: 0 },
+      { ticket: x.key, round: 2, reviewer: 'self', head: i.toString(16).padStart(40, 'c'), p0: 0, p1: 0, p2: 0, fixed: 0, shadow_confirmed: confirmed, shadow_missed: missed },
+    ].map((l) => JSON.stringify(l)).join('\n') + '\n'));
+    return r;
+  };
+  const audited = (r) => { writeFileSync(join(r.state, 'audit.jsonl'), `${JSON.stringify({ v: 1, at: at(-2), repo: r.slug, ticket: 'T-a', trial_id: `${r.slug}/${RS}/initial`, reviewer: 'audit', p0: 0, p1: 0, usd: 4.2 })}\n`); return r; };
+  const lineOf = (slug) => evalsOf(slug).filter((x) => x.lever === RS).at(-1);
+
+  // AC1: the mechanism is review-stage dollars, shadow seats included, per merged ticket, with a 15% minimum.
+  const m = MECHANISMS[RS];
+  t('DS-1632 AC1 a ticket\'s review cost is its Stage 4b and shadow seat dollars, not its build', [m.num({ cost: 9, cost_by_stage: stages(6, 2, 0.5) }), m.den({}), m.merged], [2.5, 1, true]);
+  t('DS-1632 AC1 a review stage with no dollars known, or no stages at all, is no figure; a ticket that ran no review cost none for it',
+    [reviewCost({ cost: 6.5, cost_by_stage: stages(6, null, 0.5) }), reviewCost({ cost: 8, cost_by_stage: stages(6, 2, null).concat({ stage: 'shadow', runs: 1, usd: null }) }), reviewCost({ cost: 8 }), reviewCost({ cost: 5, cost_by_stage: [{ stage: '3', runs: 1, usd: 5 }] })], [null, null, null, 0]);
+  t('DS-1632 AC1 the review rounds of fix tries, resumed runs and later stages count, beside the shadow seats they ran',
+    reviewCost({ cost: 16, cost_by_stage: [...stages(6, 2, 0.5), { stage: '7', runs: 1, usd: 1 }, { stage: 'task', runs: 2, usd: 3 }, { stage: 'resume', runs: 1, usd: 1.5 }, { stage: 'plan-batch', runs: 1, usd: 2 }] }), 8);
+  t('DS-1632 AC1 a Fable try, which usage-ledger books under its own escalation stage, still counts as a fix try re-running review',
+    reviewCost({ cost: 12.5, cost_by_stage: [...stages(6, 2, 0.5), { stage: 'escalation', runs: 1, usd: 4 }] }), 6.5);
+  t('DS-1632 AC1 a ticket whose whole cost is not known (a run with no dollars, or no line) is no figure, though the stages it has read zero for review',
+    [reviewCost({ cost: null, cost_by_stage: [{ stage: '3', runs: 1, usd: 5 }] }), reviewCost({ cost_by_stage: stages(6, 2, 0.5) })], [null, null]);
+  t('DS-1632 AC1 the registry weighs it on review-stage dollars per merged ticket, its minimum down 15%', [REGISTRY[RS].mechanism.metric, REGISTRY[RS].mechanism.minimum, REGISTRY[RS].shadow_rounds], ['review-stage dollars per merged ticket', 0.15, 20]);
+  const S1 = 'acme__rr-spend';
+  run([repo(S1, [...both(S1, 12), rsRow(S1, 'narrow', { merged_at: null, state: 'parked', cost_by_stage: stages(6, 100, 50) })])]);
+  const l1 = lineOf(S1);
+  t(`DS-1632 AC1 the decision line reads the narrow arm's review spend down about 37.5% (${l1.mechanism.est}), not its whole cost's 15%, a parked ticket's review left out`,
+    [l1.mechanism.metric, l1.mechanism.min_benefit, Math.abs(l1.mechanism.est + 0.375) < 0.02, l1.n.on, l1.n.off], ['review-stage dollars per merged ticket', -0.15, true, 12, 12]);
+
+  // AC3: 40 merged per arm meeting the cost and mechanism rules, the audits recorded, 12 shadow rounds: it holds and names the 8 still needed.
+  const S3 = 'acme__rr-shadow-short';
+  run([audited(shadowed(repo(S3, both(S3, 40)), 12))]);
+  const l3 = lineOf(S3);
+  t('DS-1632 AC3 short of 20 shadow rounds: it holds on trial, naming them', [l3.decision, l3.state, l3.reason_code, l3.shadow_rounds, /12 of the 20 review rounds/.test(l3.reason), l3.next.needs], ['hold', 'trial', 'shadow_rounds_short', { have: 12, need: 20 }, true, '8 more review round(s) on its arm run in shadow']);
+  t('DS-1632 AC3 the mechanism, cost and guardrails alone would adopt it', [l3.mechanism.p_benefit >= 0.9, l3.cost.hi90 < 1, l3.guardrails.every((g) => ['ok', 'not_applicable'].includes(g.status))], [true, true, true]);
+  t('DS-1632 AC3 the reason code has its wording', typeof reasonWording('shadow_rounds_short'), 'string');
+  // The maximum sample (triage's call): short of its shadow rounds alone, it holds as no_figure_yet does; short of anything more, it reverts.
+  const atMax = { ...base, n: { on: 150, off: 150 }, ...good };
+  const held = decide({ ...atMax, shadowRounds: { have: 12, need: 20 } });
+  t('DS-1632 AC3 at the maximum sample, short of its shadow rounds alone, it holds naming them', [held.decision, held.reason_code, held.next.needs], ['hold', 'shadow_rounds_short', '8 more review round(s) on its arm run in shadow']);
+  const dear = decide({ ...atMax, cost: { ratio: 1.02, lo90: 0.95, hi90: 1.1 }, shadowRounds: { have: 12, need: 20 } });
+  t('DS-1632 AC3 at the maximum sample, short of them and of another condition, it reverts', [dear.decision, dear.reason_code, /12 of the 20 review rounds/.test(dear.reason)], ['revert', 'max_sample_no_adopt', true]);
+  t('DS-1632 a lever naming no shadow rounds adopts as before', decide({ ...base, ...good }).decision, 'adopt');
+
+  // AC4: 20 shadow rounds but no blind audit, or one due and not recorded: it holds and names the audits.
+  const S4 = 'acme__rr-no-audit';
+  run([shadowed(repo(S4, both(S4, 40)), 20)]);
+  const l4 = lineOf(S4);
+  t('DS-1632 AC4 with its 20 shadow rounds and no blind audit recorded, it holds naming the audit', [l4.decision, l4.reason_code, l4.shadow_rounds.have, /no blind audit/.test(l4.next.needs)], ['hold', 'audit_missing', 20, true]);
+  const S4b = 'acme__rr-audit-due';
+  const r4b = audited(shadowed(repo(S4b, both(S4b, 40)), 20));
+  writeFileSync(join(r4b.state, 'audit-queue.json'), JSON.stringify({ v: 1, trials: {}, items: { 'T-q': { ticket: 'T-q', trial_id: `${S4b}/${RS}/initial`, lever: RS, state: 'deferred' } } }));
+  run([r4b]);
+  const l4b = lineOf(S4b);
+  t('DS-1632 AC4 with an audit due and not recorded, it holds naming it', [l4b.decision, l4b.reason_code, l4b.next.needs], ['hold', 'audits_pending', 'the 1 due audit(s) to be recorded']);
+
+  // AC5: 20 shadow rounds, the audit recorded and every other condition met: it adopts.
+  const S5 = 'acme__rr-adopts';
+  run([audited(shadowed(repo(S5, both(S5, 40)), 20))]);
+  const l5 = lineOf(S5);
+  t('DS-1632 AC5 it adopts on the narrow arm, the line naming its shadow rounds and audit', [l5.decision, l5.state, l5.reason_code, transitionOf(S5, RS).map((x) => x.to), /20 review rounds run in shadow/.test(l5.reason), /1 blind audit/.test(l5.reason)], ['adopt', 'adopted', 'adopt_all_conditions', ['adopted'], true, true]);
+
+  // AC6: shadow rounds whose dropped seats found P0s or P1s the arm missed count against its guardrail.
+  const S6 = 'acme__rr-misses';
+  run([audited(shadowed(repo(S6, both(S6, 40)), 20, { confirmed: 2, missed: 1 }))]);
+  const l6 = lineOf(S6);
+  const misses = l6.guardrails.find((g) => g.name === 'shadow-misses');
+  t('DS-1632 AC6 the arm\'s misses count against the shadow guardrail, which holds it for harm', [misses?.confirmed, misses?.missed, misses?.status, l6.decision, l6.reason_code], [40, 20, 'breached', 'hold', 'held_for_harm']);
 }
 
 rmSync(T, { recursive: true, force: true });
