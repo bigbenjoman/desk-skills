@@ -5,7 +5,7 @@
 // ticketless step, a cloud ticket's PR and the reconcile step's adopt and close, which each act on a PR
 // only after a read of that PR. A reader that acts on a PR being absent (`confirmed`: the advance step's
 // PR for a DONE naming none, a handoff's unrecorded PR, the tracker Done step's other PRs on a key, a
-// PR shipped outside its worker) reads the list live when the kept copy finds none, since a worker or a
+// PR shipped outside its worker, the duplicate-branch check's merged PR) reads the list live when the kept copy finds none, since a worker or a
 // person opens and merges PRs in processes the pass never sees. The pass's own `gh pr create`, `close`,
 // `reopen` and `merge` drop the file (`wrote`), so its next read of the lists is live.
 //

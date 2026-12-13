@@ -2696,16 +2696,24 @@ const buildRow = parseOperatorChecks(E.configValues('check-builds'));
 // What green means here, config §4 Required and Advisory checks: for undrafting and for READY TO MERGE.
 const gateLists = () => gateListsOf({ required: E.configValues('required-checks'), advisory: E.configValues('advisory-checks') });
 // A park whose only blocker is a red check §4 Check builds names (undraft.mjs buildPark): the ticket's
-// open draft PR on its branch, read from GitHub only once the park names a build. Null when none.
+// open draft PR on its branch, read only once the park names a build (onBranchPr). Null when none.
 function buildParkOf(t, question) {
   if (!t.branch || isSpine(t) || buildRow.errors.length) return null;
   let pr = null;
-  const readPr = () => {
-    try { pr = JSON.parse(sh('gh', ['pr', 'list', '--repo', GH_REPO, '--head', t.branch, '--state', 'open', '--json', 'number,isDraft,headRefOid,statusCheckRollup', '-q', '.[0]'], { tolerant: true }) || 'null'); } catch { pr = null; }
+  const b = onBranchPr(t, 'number,isDraft,headRefOid,statusCheckRollup', (read) => buildPark(question, () => {
+    pr = read();
     return pr ? { state: 'OPEN', isDraft: pr.isDraft, checks: latestPerCheck(normaliseRollup(pr.statusCheckRollup)) } : null;
-  };
-  const b = buildPark(question, readPr, { builds: buildRow.checks, rerun: E.classPerm('ci-rerun'), ...gateLists() });
+  }, { builds: buildRow.checks, rerun: E.classPerm('ci-rerun'), ...gateLists() }));
   return b ? { ...b, pr: pr.number, head: pr.headRefOid } : null;
+}
+// `decide(read)` of ticket `t`'s open PR from its branch (`read()` -> { number, ...fields } or null): on
+// the tick's view first where it holds one, and again on a live read only where that would act, so no
+// park is settled and no build rerun on a read up to TICK_MAX_MS old (DS-1658).
+function onBranchPr(t, fields, decide) {
+  const live = () => { try { return JSON.parse(sh('gh', ['pr', 'list', '--repo', GH_REPO, '--head', t.branch, '--state', 'open', '--json', fields, '-q', '.[0]'], { tolerant: true }) || 'null'); } catch { return null; } };
+  const ticked = PRR.tickOnBranch(PR_TICK, t.branch, fields);
+  const r = decide(ticked ? () => ticked : live);
+  return r && ticked ? decide(live) : r;
 }
 
 // §1 GitHub handle, with the §4 Review account desk posts verdicts from, whose desk-review verdicts
@@ -2745,9 +2753,8 @@ function mergeParkOf(t, cond, { grantedOnly = false } = {}) {
   const ready = perm === 'ask' && queue().approved?.undraft === true ? 'yes' : perm;
   const merge = E.mergeGrant(queue());
   if (grantedOnly && (ready !== 'yes' || !merge.by)) return null;
-  const readPr = () => {
-    let pr = null;
-    try { pr = JSON.parse(sh('gh', ['pr', 'list', '--repo', GH_REPO, '--head', t.branch, '--state', 'open', '--json', 'number,headRefOid,statusCheckRollup', '-q', '.[0]'], { tolerant: true }) || 'null'); } catch { pr = null; }
+  const readPr = (read) => () => {
+    const pr = read();
     return pr ? { state: 'OPEN', number: pr.number, head: pr.headRefOid, checks: latestPerCheck(normaliseRollup(pr.statusCheckRollup)) } : null;
   };
   // Only a verdict posted at the head counts here; the undraft step reads it again, with its carries.
@@ -2756,7 +2763,7 @@ function mergeParkOf(t, cond, { grantedOnly = false } = {}) {
     const fb = readFeedback(CTX, pr.number, false, t);
     return fb ? readVerdict(fb.payload, { handle: verdictHandle(t, pr.number, conflictHandle), clean: E.configValue('clean-verdict'), cloudHead: cloudHead(t) }) : null;
   };
-  return mergePark(cond, readPr, { ...gateLists(), verdict, ready, merge });
+  return onBranchPr(t, 'number,headRefOid,statusCheckRollup', (read) => mergePark(cond, readPr(read), { ...gateLists(), verdict, ready, merge }));
 }
 
 // §4 Live reads (live-read.mjs): run on this computer for a park that asks for nothing but entries the
@@ -3389,11 +3396,11 @@ const statusPr = (t, here) => {
 // later constants are declared. Each throws where GitHub cannot be read, and a later call throws again.
 // Both are kept on disk for every batch's pass for pass/pr-lists.mjs LIST_MS (prLists), and dropped by
 // the pass's own gh pr create, close, reopen or merge (beforeRun). A reader that acts on finding no PR
-// (shippedElsewhere, handoffPr, the advance step's open-pr-naming, the Done step's open-prs) takes
+// (shippedElsewhere, handoffPr, dropDuplicate, the advance step's open-pr-naming, the Done step's open-prs) takes
 // prListsNow()'s openConfirmed or mergedConfirmed, which reads the list live where the kept copy finds none.
 // mergedPrList: the newest MERGED_WINDOW merged PRs (gh lists them newest-created first, so a PR opened
-// before them is not seen): [{ number, title, headRefName, mergedAt, url, createdAt }]. shippedElsewhere,
-// the duplicate check and a cloud ticket's PR read it.
+// before them is not seen): [{ number, title, headRefName, mergedAt, url, createdAt }]. shippedElsewhere
+// and the duplicate check (each confirmed) and a cloud ticket's PR read it.
 // openPrList: every open PR on the repo, by anyone and into any base: { prs: [{ number, title, url,
 // headRefName, baseRefName, body, createdAt, author, isCrossRepository, reviewRequests }], reviewsUnread }.
 // The ticketless step, the tracker Done step, a cloud ticket's PR read and a handoff's unrecorded PR
@@ -3892,19 +3899,21 @@ function logAgentAccept(t, n, post) {
   try { r = recordRuling({ ticket: t.key, state: STATE, text: agentRuling(post.gaps, n), stamp: PASS_AT, who: 'desk', row, perm: (id) => E.permission(id), repo: GH_REPO }); } catch (e) { r = { file: 'failed', fileWhy: e.message }; }
   if (!r || !rulingPlaced(r)) report.recovered.push(`${t.key}: settled ${named} on PR #${n}, but its Decisions entry is not everywhere it belongs (${!r ? 'its text names no criterion' : r.file === 'failed' ? r.fileWhy : r.tracker?.why ?? r.file}): the decision log has it`);
 }
-const readAccepting = (n) => JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'state,isDraft,headRefOid,body,comments,reviews']));
+const ACCEPT_FIELDS = 'state,isDraft,headRefOid,body,comments,reviews';
+const readAccepting = (n) => JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', ACCEPT_FIELDS], { fresh: true }));
 // One ticket's PR, as the loop below reads it: true once it requeued the ticket for a worker on the PR.
 // The fix-tries step calls it too, for a PR it has just found stuck on gaps desk settles itself
 // (DS-1460), so the gap is settled in that pass and never waits on the person.
 function settleAcceptance(t) {
   const n = t.result.pr;
-  let v;
-  try { v = readAccepting(n); } catch (e) {
+  // The tick's view first, and a live read only where that would act: the tick may predate a comment.
+  let v = PRR.tickFields(PR_TICK, n, ACCEPT_FIELDS), c, post;
+  const decide = () => { c = acceptedFix(t, v, { logins: conflictHandle }); post = !c && (acceptGrant || acceptAgent) ? grantedPost(t, v, { logins: conflictHandle, agent: acceptAgent }) : null; };
+  if (v) decide();
+  try { if (!v || c || post) { v = readAccepting(n); decide(); } } catch (e) {
     sayWait('step', `${t.key}: PR #${n} waits on the person accepting review gaps, and whether they have could not be read (${e.message}): the next pass reads it again`);
     return false;
   }
-  let c = acceptedFix(t, v, { logins: conflictHandle });
-  const post = !c && (acceptGrant || acceptAgent) ? grantedPost(t, v, { logins: conflictHandle, agent: acceptAgent }) : null;
   if (post) {
     const named = post.gaps.map((g) => gapParts(g).ac ?? 'a gap').join(', ');
     const under = post.agent ? "on the review's own recommendation (config §3 accept-review-gaps unset; nothing only the person has is named)" : 'under config §3 accept-review-gaps';
@@ -3972,9 +3981,9 @@ function dropDuplicate(t) {
   const remoteHead = onOrigin.ok ? onOrigin.out : null;
   if (!local.ok && !remoteHead) return checked();
   if (remoteHead && !addsNothing(remoteHead)) return checked();
-  let prs;
-  try { prs = mergedPrList(); } catch (e) { report.recovered.push(`${t.key}: its branch ${t.branch} adds nothing to ${DEFAULT_BRANCH}, but merged PRs could not be listed (${lastLine(String(e?.message ?? e))}): left parked`); return false; }
-  const pr = mergedNaming(t.key, prs);
+  // Finding none marks it checked, so the list is read live where the kept copy names none.
+  let pr;
+  try { pr = prListsNow().mergedConfirmed((prs) => mergedNaming(t.key, prs)); } catch (e) { report.recovered.push(`${t.key}: its branch ${t.branch} adds nothing to ${DEFAULT_BRANCH}, but merged PRs could not be listed (${lastLine(String(e?.message ?? e))}): left parked`); return false; }
   if (!pr) return checked();
   const wt = t.worktree && existsSync(t.worktree) ? t.worktree : null;
   if (wt && sh('git', ['-C', wt, 'status', '--porcelain'], { tolerant: true })) {
@@ -4278,7 +4287,7 @@ function pushDraft(t, { title, body, summary, refuse = () => null, fields = [], 
   if (!open.ok) return { unlisted: lastLine(open.out) };
   if (/^\d+$/.test(open.out)) {
     if (sha) {
-      const seen = shOut('gh', ['pr', 'view', open.out, '--repo', GH_REPO, '--json', 'state,headRefName,headRefOid,isDraft']);
+      const seen = shOut('gh', ['pr', 'view', open.out, '--repo', GH_REPO, '--json', 'state,headRefName,headRefOid,isDraft'], { fresh: true });
       if (!seen.ok) return { unlisted: lastLine(seen.out) };
       let pr = null;
       try { pr = JSON.parse(seen.out); } catch { /* unread: not adopted */ }
@@ -9669,7 +9678,7 @@ if (!DRY) {
         outFile: (item) => { const d = join(STATE, 'reviews', item.key); mkdirSync(d, { recursive: true }); return join(d, 'shadow-review.md'); },
         ended: (item) => endedFromExit(item) ?? (registryOk && !REGISTRY.liveSids.has(item.session) && Date.now() - Date.parse(item.started_at) > 120_000 ? { at: new Date().toISOString() } : null),
         body: (item) => { try { return readFileSync(item.out, 'utf8'); } catch { return null; } },
-        prHead: (pr) => { try { const v = JSON.parse(sh('gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'state,headRefOid'], { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] })); return { state: v.state, head: v.headRefOid }; } catch { return null; } },
+        prHead: (pr) => { try { const v = JSON.parse(sh('gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'state,headRefOid'], { tolerant: true, fresh: true, stdio: ['ignore', 'pipe', 'ignore'] })); return { state: v.state, head: v.headRefOid }; } catch { return null; } },
         post: (item, body) => {
           const f = join(dirname(item.out), 'posted.md');
           writeFileSync(f, body);

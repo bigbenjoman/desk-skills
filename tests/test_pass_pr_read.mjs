@@ -73,6 +73,17 @@ t('a ticket with no log has an unknown finish, 0', finishedAt(join(T, 'state'), 
     { ok: false, moved: true, out: 'its head could not be confirmed since the supervisor tick\'s read (HTTP 502)' });
   t('so does one that does not parse, or gives no head or draft state', [() => ({ ok: true, out: 'nope' }), live({ isDraft: true }), live({ headRefOid: 'h9' })].map((f) => headMoved({ pr: 9, head: 'h9' }, f, 'o/r')?.moved),
     [true, true, true]);
+  const { tickFields, tickOnBranch } = await import('../desk/bin/pass/pr-read.mjs');
+  TICK_SERVED.clear();
+  t('a first look at a PR\'s fields takes the body and comments from the tick, and leaves the undraft confirm alone',
+    [tickFields(tick, 9, 'state,body,comments'), tickFields(tick, 8, 'state'), tickFields(new Map(), 9, 'state'), TICK_SERVED.has(9)],
+    [{ state: 'OPEN', body: 'b', comments: [{ id: 'C1' }] }, null, null, false]);
+  const branches = new Map([[3, { ...v, state: 'CLOSED', headRefName: 'b9' }], [9, v]]);
+  t('the open PR from a branch is found in the tick, with its number, as gh pr list --head prints it',
+    tickOnBranch(branches, 'b9', 'number,isDraft,headRefOid,statusCheckRollup'), { number: 9, isDraft: true, headRefOid: 'h9', statusCheckRollup: [] });
+  t('a branch with no open PR in the tick, or a field it lacks, gives none: read live',
+    [tickOnBranch(branches, 'other', 'number,headRefOid'), tickOnBranch(branches, 'b9', 'number,title'), tickOnBranch(new Map(), 'b9', 'number'), tickOnBranch(branches, '', 'number')],
+    [null, null, null, null]);
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

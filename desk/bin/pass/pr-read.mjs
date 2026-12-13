@@ -47,9 +47,26 @@ export const TICK_SERVED = new Set();
 // The undraft step's view of draft PR `n` (`fields`, a comma list), body and comments included, from the
 // tick's reads, or null where the tick holds none: read live then.
 export function tickView(tick, n, fields) {
-  const v = tick?.size ? fromTick(tick, n, String(fields).split(',')) : null;
+  const v = tickFields(tick, n, fields);
   if (v) TICK_SERVED.add(Number(n));
   return v;
+}
+// PR `n`'s `fields` (a comma list), body and comments included, from the tick's reads, or null where the
+// tick holds none. Only a first look for a read that decides a write: the caller reads the PR again live
+// before it acts on it (pass.mjs tickFirst and settleAcceptance).
+export const tickFields = (tick, n, fields) => (tick?.size ? fromTick(tick, n, String(fields).split(',')) : null);
+// The open PR from `branch` in the tick's reads, as `gh pr list --head <branch> --state open --json
+// <fields> -q '.[0]'` prints it ({ number, ...fields }), or null where the tick holds no open PR from it:
+// the tick covers only the ticket PRs it was asked for, so that is not "no PR", and the caller reads live.
+export function tickOnBranch(tick, branch, fields) {
+  if (!tick?.size || !branch) return null;
+  const want = String(fields).split(',').filter((f) => f !== 'number');
+  for (const [n, v] of tick) {
+    if (v?.state !== 'OPEN' || v.headRefName !== branch) continue;
+    const got = fromTick(tick, n, want);
+    return got ? { number: n, ...got } : null;
+  }
+  return null;
 }
 // Before `gh pr ready` on a draft the undraft step read from the tick (`a`: { pr, head }), one fresh read
 // of its head: `view(args)` is shOut. -> null to go on, or a refusal { ok: false, moved: true, out } where
