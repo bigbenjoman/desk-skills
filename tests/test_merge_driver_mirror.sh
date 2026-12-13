@@ -302,5 +302,12 @@ jq '."309".autoMerge = true' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T
 MERGE_DRIVER_PROMOTION_SECS=0 rvloop
 check "DS-1248: with a child not yet merged, auto-merge armed since the mirror's copy is read live and turned off" \
   '[ "$(jq -r ".\"309\".autoMerge" "$T/prs.json")" = false ] && echo "$out" | grep -q "#309 auto-merge disarmed: promotion PR, child(ren) T-33 not yet merged into feat/E"'
+# Armed again while the whole open-PR list is unread: its owner still looks, live, and turns it off.
+mirror_sync 180
+jq '."309".autoMerge = true' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+MERGE_DRIVER_PROMOTION_SECS=0 rvloop
+check "DS-1248: and while the whole open-PR list is unread, the promotion PR's owner still disarms it" \
+  '[ "$(jq -r ".\"309\".autoMerge" "$T/prs.json")" = false ] && echo "$out" | grep -q "the open PRs are unread this loop" && echo "$out" | grep -q "#309 auto-merge disarmed: promotion PR, child(ren) T-33 not yet merged into feat/E" && [ -z "$(merged)" ]'
+mirror_sync
 
 finish mirror

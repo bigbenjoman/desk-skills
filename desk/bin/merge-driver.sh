@@ -2778,8 +2778,11 @@ while true; do
   if [ -n "$BASE_ONLY" ]; then list=""; rc=0; else list=$(PRS_RAW="$LIST_RAW" prs open); rc=$?; fi
   if [ "$rc" -eq 3 ]; then
     log "the open PRs are unread this loop: $(gh_err_line "$GH_ERR") — a fresh copy comes with the mirror's next cycle"
-    # An epic PR held for a person or its children is still disarmed; nothing it gives is tried.
+    # An epic PR held for a person or its children is still disarmed; nothing it gives is tried. So is a
+    # feature's promotion PR armed while its children are unmerged: its owner reads the queue and GitHub
+    # live, never this list, and a list the mirror leaves unread can stay so while GitHub merges.
     epic_pr </dev/null >/dev/null
+    promotion_owner </dev/null
     pause 60 1; continue
   fi
   # Signed out, every later loop fails the same way, so the driver stops and says so: the supervisor
