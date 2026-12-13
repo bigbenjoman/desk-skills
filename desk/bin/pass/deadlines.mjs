@@ -159,11 +159,6 @@ const heldTo = (r, now) => Math.min(now, deadlineOf(r), Number.isFinite(Date.par
 // Ticket `t`'s live runs among `runs` that hold the clock at `at`: queued inside its queue deadline or
 // running inside its run deadline, so an orphaned record or a run past its deadline holds nothing.
 const holdingRuns = (t, runs, at) => runsOf(t, runs).filter((r) => r.alive && (r.state === 'queued' || r.state === 'running') && deadlineOf(r) > Date.parse(at));
-// The latest deadline (ms) of those, or null where none holds it.
-export function runHoldUntil(t, runs, at) {
-  const ends = holdingRuns(t, runs, at).map(deadlineOf);
-  return ends.length ? Math.max(...ends) : null;
-}
 // The real progress ticket `t` has made, as the advance step reads it (progressOf's `moved`): its stage
 // and the head it last saw. A suite wait's end moves progress_at on with no change here.
 const progressMark = (t) => {
