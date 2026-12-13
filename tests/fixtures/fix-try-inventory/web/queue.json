@@ -1,0 +1,10 @@
+{
+  "tickets": {
+    "T-1": {
+      "key": "T-1", "state": "running", "added_at": "2026-01-01T00:00:00Z", "result": { "pr": 9 },
+      "fix_tries": [
+        { "try": 1, "kind": "conflict", "at": "2026-12-06T10:00:00Z", "head": "e1e1e1e1e1e1e1e1", "base_sha": "f1f1f1f1", "merge_base": "f0f0f0f0" }
+      ]
+    }
+  }
+}
