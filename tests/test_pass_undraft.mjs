@@ -290,6 +290,13 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   t('AC5 with no comment posted', acts(actions).includes('comment'), false);
 }
 
+// DS-1267 AC3: the live read before gh pr ready contradicts it: skipped, said, and no error recorded.
+{
+  const why = 'skipped after its live read: its head moved to 222222222222';
+  const { actions } = drive(decideUndraft, undraftSnap([{ t: ticket('A'), s: status() }]), { 'pr-view': view([review(marker(ALL_ZERO))]), ready: { ok: false, skipped: true, out: why } });
+  t('DS-1267 AC3 a skipped undraft waits, with no comment and nothing on the pass record', [JSON.parse(sets(actions).find((f) => f.startsWith('undraft='))?.slice(8) ?? '{}').call, lines(actions).at(-1), lines(actions, 'undraft-error').length, acts(actions).includes('comment')], ['wait', `undraft: PR #701 (A) stays draft for now: marking it ready was ${why}; the next pass tries again`, 0, false]);
+}
+
 // The rerun a draft's red checks get when their failed logs name no file it changes: while that rerun
 // runs, the pass's wait on its pending checks keeps saying whose rerun it is, so the ticket still reads as
 // waiting on checks; at another head, or after another call, the wait is as before.

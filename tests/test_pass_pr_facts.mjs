@@ -1,0 +1,126 @@
+// suite: pass PR facts (mirror reads, the confirming read before a write, and the write notice)
+// layer: L1
+// covers: desk/bin/pass/pr-facts.mjs desk/bin/mirror/reads.mjs
+// A stub mirror store and a `run` that counts the gh calls it is given: a draft and a parked ticket's
+// PR are read from the mirror, a copy over 2 minutes old is unread with a refresh asked and no live
+// read, a mirror down reads live and marked degraded, and each write gets one confirming read that
+// skips it on a contradiction. With mirror reads off, reads are as before. No process starts.
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { scratch } from './scratch.mjs';
+
+let fails = 0;
+const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+
+const T = scratch('pass-pr-facts-');
+for (const k of Object.keys(process.env)) if (k.startsWith('DESK_')) delete process.env[k];
+process.env.HOME = join(T, 'home');
+process.env.DESK_HOME = join(T, 'home', '.claude', 'desk');
+process.env.DESK_CONFIG_ROOT = join(T, 'config');
+process.env.DESK_MACHINE = join(T, 'machine.md');
+const profile = (v) => writeFileSync(process.env.DESK_MACHINE, `# Machine profile\n\n## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| \`github-mirror-reads\` | \`${v}\` | test |\n`);
+const S = await import('../desk/bin/mirror/store.mjs');
+const { listRead } = await import('../desk/bin/mirror/reads.mjs');
+const { touch } = await import('../desk/bin/mirror/client.mjs');
+const { contradiction, prFacts, writtenPrs } = await import('../desk/bin/pass/pr-facts.mjs');
+
+const SLUG = 'o__r';
+const iso = (ms) => new Date(ms).toISOString();
+const value = (n, o = {}) => ({ number: n, state: 'OPEN', draft: true, head_sha: `head${n}`, head_ref: `b${n}`, base_ref: 'main', author: 'ben', body: 'mirrored', reviews: [], checks: { complete: true, contexts: [{ kind: 'check', name: 'tests', status: 'COMPLETED', conclusion: 'SUCCESS' }] }, ...o });
+// A mirror with a daemon whose last cycle was `beat` ms ago, and each PR's copy `ago` ms old.
+function mirror(name, prs, { beat = 10000 } = {}) {
+  const root = join(T, name), now = Date.now();
+  mkdirSync(join(root, SLUG), { recursive: true });
+  process.env.DESK_MIRROR_DIR = root;
+  S.writeMirror({ pid: process.pid, started_at: iso(now - 3600000), cycle_at: iso(now - beat), on: true }, root);
+  S.writeRepo(SLUG, { repo: 'o/r', snapshot_at: iso(now - 30000), synced_at: iso(now - 30000) }, root);
+  S.writePrs(SLUG, { prs: Object.fromEntries(prs.map(([v, ago = 10000]) => [v.number, { value: v, fetched_at: iso(now - ago), source: 'snapshot', fingerprint: 'f' }])) }, root);
+  return root;
+}
+// A pass's facts over a `run` that records each gh call and answers with `answer`.
+function facts(answer = {}) {
+  const calls = [];
+  const F = prFacts({ repo: () => 'o/r', run: (args, opts) => { calls.push([args.join(' '), opts?.env?.DESK_GH_MIRROR ?? (opts?.fresh ? 'confirm' : null)]); return { ok: true, out: JSON.stringify(answer) }; } });
+  return { F, calls };
+}
+const throws = (f) => { try { f(); return null; } catch (e) { return e.message; } };
+const live = { pr: () => 'live pr', checks: () => 'live checks', reviews: () => 'live reviews' };
+
+profile('on');
+mirror('fresh', [[value(1)], [value(2, { draft: false })]]);
+{
+  const { F, calls } = facts({ body: 'live body', comments: [] });
+  const v = F.draft(1);
+  t('AC1 AC4 a draft is the mirror\'s copy, but its body and comments are read live', [v.headRefOid, v.statusCheckRollup.map((c) => c.conclusion), v.body, calls], ['head1', ['SUCCESS'], 'live body', [['pr view 1 --repo o/r --json body,comments', null]]]);
+}
+{
+  const { F, calls } = facts();
+  const p = F.parked(live);
+  t('AC2 a parked ticket\'s PR, checks, reviews and state come from the mirror, with no read', [p.pr(2).state, p.checks(2).headRefOid, p.reviews(2).headRefOid, F.state(2), F.openOf('b2', 'number').number, calls.length], ['OPEN', 'head2', 'head2', 'OPEN', 2, 0]);
+  t('AC2 another repo\'s PR is read as before', p.pr(2, 'x/y'), 'live pr');
+}
+{
+  const root = mirror('old', [[value(1), 130000]]);
+  const { F, calls } = facts();
+  t('AC7 a draft whose copy is over 2 minutes old is unread, with a refresh asked and no live read', [F.draft(1), !!S.readRequest(SLUG, 1, root), calls.length], [null, true, 0]);
+  t('AC7 a parked ticket\'s condition read throws, so it is unread rather than false', [/unread this pass/.test(throws(() => F.parked(live).pr(1))), F.state(1), F.openOf('b1', 'number'), calls.length], [true, null, null, 0]);
+}
+mirror('down', [[value(1)]], { beat: 11 * 60 * 1000 });
+{
+  const { F, calls } = facts({ state: 'OPEN' });
+  F.draft(1); F.parked(live).pr(1); F.openOf('b1', 'number');
+  t('AC8 with no heartbeat for over 10 minutes, each is read live, marked degraded', calls.map((c) => c[1]), ['degraded', 'degraded', 'degraded']);
+}
+
+// ---- the confirming read -------------------------------------------------
+mirror('confirm', [[value(1)]]);
+const open = { state: 'OPEN', isDraft: true, headRefOid: 'head1', statusCheckRollup: [] };
+const write = (kind, answer, decided = {}) => {
+  const { F, calls } = facts(answer);
+  let made = 0;
+  const r = F.write(kind, { pr: 1, head: 'head1', ...decided }, () => { made++; return { ok: true }; });
+  return [r.ok, made, calls.length, calls[0]?.[1], r.out ?? null];
+};
+t('AC3 one confirming read, then the write', write('ready', open), [true, 1, 1, 'confirm', null]);
+t('AC3 a PR the live read shows merged is not closed, and the refusal says why', write('close', { ...open, state: 'MERGED' }), [false, 0, 1, 'confirm', 'skipped after its live read: it is merged, not open']);
+t('AC3 a head that moved is not marked ready', write('ready', { ...open, headRefOid: 'abcdef1234567890' })[4], 'skipped after its live read: its head moved to abcdef123456'); // cut-ok: a sha
+const red = { __typename: 'CheckRun', name: 'tests', status: 'COMPLETED', conclusion: 'FAILURE' };
+t('AC3 a check failed since the decision stops ready', contradiction('ready', { ...open, statusCheckRollup: [red] }, { head: 'head1', seen: [] }), 'tests failed');
+t('AC3 one already failed then does not', contradiction('ready', { ...open, statusCheckRollup: [red] }, { head: 'head1', seen: [red] }), null);
+t('AC3 ready on a PR already out of draft, reopen on an open one, update of a closed one are contradicted', [contradiction('ready', { ...open, isDraft: false }), contradiction('reopen', open), contradiction('update-branch', { ...open, state: 'CLOSED' })], ['it is already out of draft', 'it is open, not closed', 'it is closed, not open']);
+t('AC3 reopen of a closed PR goes ahead', contradiction('reopen', { ...open, state: 'CLOSED' }, { head: 'head1' }), null);
+t('AC3 a read GitHub does not answer skips the write', write('ready', null)[4], 'skipped after its live read: GitHub could not be read to confirm it');
+
+// ---- the write notice ----------------------------------------------------
+{
+  const root = mirror('notice', [[value(1)], [value(2)]]);
+  const { F } = facts();
+  const memo = F.memo('kept');
+  memo.after('gh', ['pr', 'view', '1', '--repo', 'o/r']);
+  t('a read asks nothing of the mirror', S.readRequest(SLUG, 1, root), null);
+  await new Promise((r) => setTimeout(r, 20));
+  memo.after('gh', ['pr', 'ready', '1', '--repo', 'o/r']);
+  t('AC5 after a write, the next read by any process is unread until the mirror has fetched it again', [F.draft(1), listRead('o/r', { root }).list.map((p) => [p.number, !!p.unread])], [null, [[2, false], [1, true]]]);
+  t('with mirror reads on nothing is answered from the pass\'s kept reads', memo.before('gh', ['pr', 'view', '1']), undefined);
+  t('a push names the PRs open on its branch', writtenPrs(SLUG, 'git', ['-C', '/wt', 'push', '--force-with-lease=x', 'origin', 'abc:refs/heads/b2']), [2]);
+  t('a gh read names none', [writtenPrs(SLUG, 'gh', ['pr', 'list']), writtenPrs(SLUG, 'git', ['-C', '/wt', 'fetch', 'origin', 'b2'])], [[], []]);
+  touch(SLUG, 2, { root });
+}
+
+// ---- mirror reads off ----------------------------------------------------
+// The machine profile is read once per file, so off is a second file.
+process.env.DESK_MACHINE = join(T, 'machine-off.md');
+profile('off');
+mirror('off', [[value(1)]]);
+{
+  const { F, calls } = facts({ state: 'OPEN' });
+  F.draft(1);
+  const p = F.parked(live);
+  F.openOf('b1', 'number,headRefOid');
+  t('AC6 with mirror reads off, a draft and a branch\'s PR are read as before', calls, [['pr view 1 --repo o/r --json headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,body,reviews,comments,statusCheckRollup', null], ['pr list --repo o/r --head b1 --state open --json number,headRefOid -q .[0]', null]]);
+  t('AC6 a parked ticket\'s condition is read by the pass\'s own readers', [p.pr(1), p.checks(1), p.reviews(1)], ['live pr', 'live checks', 'live reviews']);
+  t('AC6 no confirming read is added, and the kept reads stay', [F.confirm('ready', 1, {}), F.memo('kept'), calls.length], [null, 'kept', 2]);
+}
+
+if (fails) { console.log(`${fails} failed`); process.exit(1); }
+console.log('all passed');

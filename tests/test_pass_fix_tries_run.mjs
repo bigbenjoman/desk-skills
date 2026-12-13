@@ -29,7 +29,7 @@ const fakeCtx = ({ dry = false, requeue = { ok: true, out: '' }, update = { ok: 
     q: (...args) => { log.q.push(args); return ''; },
     qRun: (args) => { log.run.push(args); return requeue; },
     shOut: (cmd, args) => { log.sh.push([cmd, ...args]); return update; },
-    previewSlot: () => ({}), keepSlot: () => {}, freeSlot: () => {},
+    previewSlot: () => ({}), keepSlot: () => {}, freeSlot: () => {}, facts: { confirm: () => null },
     sayWait: (cause, line) => { log.waits.push([cause, line]); },
     lastLine: (s) => String(s ?? '').trim().split('\n').pop(),
     hostFullNow: () => null, leverFor: () => false, addWaiverLabel: () => false,

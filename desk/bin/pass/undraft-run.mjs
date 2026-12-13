@@ -59,10 +59,13 @@ export const FORMAT_REFUSAL = 'a base merge here has fixes to run (§4 Format, o
 export function formatOnMerge(E) {
   return mergeFixRows((id) => E.configValues(id)).length > 0;
 }
-export function updateBranch(ctx, t, pr, branch) {
+export function updateBranch(ctx, t, pr, branch, head = null) {
   if (formatOnMerge(ctx.E)) return { ok: false, out: FORMAT_REFUSAL };
   const slot = branch ? ctx.previewSlot(t, branch) : {};
   if (slot.wait) return { wait: slot.wait };
+  // Skipped on its confirming read, it is a wait, so nothing records it as tried at this head.
+  const skip = ctx.facts.confirm('update-branch', pr, { head });
+  if (skip) { ctx.freeSlot(slot); return { wait: `was skipped after its live read: ${skip}` }; }
   const r = ctx.shOut('gh', ['pr', 'update-branch', String(pr), '--repo', ctx.GH_REPO]);
   if (r.ok) ctx.keepSlot(slot, pr); else ctx.freeSlot(slot);
   return r;

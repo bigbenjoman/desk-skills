@@ -110,8 +110,11 @@ export function listRead(repo, { base = null, fields = null, root = S.mirrorRoot
     .sort((a, b) => b.value.number - a.value.number).map((e) => {
       const v = viewOf(e.value);
       const shown = fields ? Object.fromEntries(fields.map((f) => [f, v[f]])) : v;
-      if (now - Date.parse(e.fetched_at) <= FRESH_MS) return { ...shown, fingerprint: e.fingerprint ?? null };
-      ask(slug, e.value.number, now, root, `its copy fetched at ${e.fetched_at ?? 'no time'}, over ${FRESH_MS / 1000}s ago`);
+      // A copy fetched before a process wrote to the PR (client.mjs touch) may not show the write; its
+      // request already waits, so no other is made.
+      const written = S.asksPast(S.readRequest(slug, e.value.number, root), e);
+      if (!written && now - Date.parse(e.fetched_at) <= FRESH_MS) return { ...shown, fingerprint: e.fingerprint ?? null };
+      if (!written) ask(slug, e.value.number, now, root, `its copy fetched at ${e.fetched_at ?? 'no time'}, over ${FRESH_MS / 1000}s ago`);
       return { ...shown, fingerprint: null, unread: true };
     });
   return { source: 'mirror', list };

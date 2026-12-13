@@ -198,7 +198,7 @@ export function settleWorked(ctx, t, n, head, worked) {
 export function refreshBranch(ctx, t, n, head, c) {
   const { DEFAULT_BRANCH, lastLine } = ctx;
   if (ctx.dry) { ctx.out.push(`fix tries (dry run): would update PR #${n} (${t.key})'s branch from ${DEFAULT_BRANCH}: ${c.why}`); return; }
-  const r = updateBranch(ctx, t, n, t.branch);
+  const r = updateBranch(ctx, t, n, t.branch, head);
   if (r.wait) { ctx.out.push(`fix tries: PR #${n} (${t.key}) waits for its branch update from ${DEFAULT_BRANCH}: it ${r.wait}`); return; }
   if (r.unreached) { ctx.out.push(`fix tries: PR #${n} (${t.key})'s branch update from ${DEFAULT_BRANCH} got no answer (${lastLine(r.out)}); the next pass tries again`); return; }
   const rec = { head, at: ctx.PASS_AT, ok: r.ok, checks: c.checks, ...(r.ok ? {} : { out: lastLine(r.out) }) };

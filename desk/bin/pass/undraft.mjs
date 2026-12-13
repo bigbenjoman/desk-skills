@@ -88,7 +88,7 @@ export function* decideReopen(snap) {
   for (const { t, s, owed } of toReopen) {
     const n = String(s.pr);
     if (!owed) yield set(t.key, `reopening=${n}`);
-    const closed = s.state === 'CLOSED' ? { ok: true } : yield { type: 'pr-close', key: t.key, pr: n };
+    const closed = s.state === 'CLOSED' ? { ok: true } : yield { type: 'pr-close', key: t.key, pr: n, head: s.head };
     const r = closed.ok ? yield { type: 'pr-reopen', key: t.key, pr: n } : closed;
     if (r.ok) {
       // Until the next pass reads it, desk-q shows it reopened rather than its unreported checks.
@@ -321,7 +321,7 @@ export function* decideUndraft(snap) {
     else if (c.call === 'repair') {
       // One repair per spell with no answer: refused, it is the person's at once; a wait on the
       // preview build records nothing, so the next pass tries it.
-      const r = yield { type: 'update-branch', key: t.key, t, pr: n, branch: v.headRefName ?? t.branch ?? null };
+      const r = yield { type: 'update-branch', key: t.key, t, pr: n, branch: v.headRefName ?? t.branch ?? null, head };
       if (r.wait) {
         yield out(`undraft: PR #${n} (${t.key}) stays draft for now: ${c.stuck}; its branch update ${r.wait}`);
         rec = { ...rec, call: 'wait', why: `${c.stuck}; its branch update ${r.wait}`, action: null };
@@ -348,7 +348,7 @@ export function* decideUndraft(snap) {
       rec = { ...rec, call: 'wait', why: noteWait, action: null };
     }
     else {
-      const r = yield { type: 'ready', key: t.key, pr: n };
+      const r = yield { type: 'ready', key: t.key, pr: n, head, seen: v.statusCheckRollup };
       if (r.ok) {
         yield out(`undrafted: PR #${n} (${t.key}) at ${String(head).slice(0, 12)}${carried}${read?.location === 'cloud' ? ', on the verdict its cloud session posted' : ''}; the merge driver merges it once it is green`);
         const said = yield { type: 'comment', key: t.key, pr: n, body: undraftComment(c.verdict, head, cfg.clean, c.carried, c.range) };
@@ -357,6 +357,9 @@ export function* decideUndraft(snap) {
         else if (c.range) yield { type: 'carried', key: t.key, pr: n, head };
         if (c.note) yield { type: 'note', line: c.note };
         if (c.past && !c.past.queued) yield* crashedPast(t, n, c.past, true);
+      } else if (r.skipped) {
+        yield out(`undraft: PR #${n} (${t.key}) stays draft for now: marking it ready was ${r.out}; the next pass tries again`);
+        rec = { ...rec, call: 'wait', why: `marking it ready was ${r.out}`, action: null };
       } else {
         const why = lastLine(r.out);
         yield { type: 'undraft-error', line: `${t.key}: gh pr ready ${n} failed: ${why}` };
