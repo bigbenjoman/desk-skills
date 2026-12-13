@@ -196,7 +196,9 @@
 #                                            error or limit, or base-red.mjs failing) takes no merge,
 #                                            logged as "base unreadable on <base>", until a later loop
 #                                            reads it. One whose reads all answered with no completed
-#                                            run merges as before, logging that its state is unknown.
+#                                            run merges as before, logging that its state is unknown,
+#                                            unless it was red: then the red read stands, and so does
+#                                            the hold, until a completed run reads green.
 #                                            A §4 Required check with no run at all on those commits
 #                                            (one that runs only on PRs, such as a review gate) is
 #                                            left out, so the base reads by the checks that run there.
@@ -2842,7 +2844,8 @@ while true; do
   # The base is read every loop, PRs ready or not, so the record the pass reports from is current: a
   # red base takes no merge but its repair ticket's PR, which may be none this loop. A base GitHub could
   # not be asked about (an API error or limit) takes no merge until a later loop reads it; one whose
-  # reads all answered but with no completed run of a required check merges as before.
+  # reads all answered but with no completed run of a required check merges as before, unless it was
+  # red: base-red.mjs then answers red from its record (keptRed) until a completed run reads green.
   fixkey=""; unread=""
   # Each ready PR's ticket key, so a red base also lets in an earlier spell's repair still open (the pass
   # admits no second one while it is).
