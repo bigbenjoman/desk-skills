@@ -517,13 +517,17 @@ function rerunCall(gate, cfg, n) {
 // [{ databaseId, name, status, startedAt }] } or null (gh run view), cfg.now, and cfg.reruns(name) and
 // cfg.cancels(name), what was tried for it at this head. The first stuck check gives a `rerun` of its job
 // (an orphan) or a `cancel` of its run (still in progress), and the person once one was tried at this
-// head or §3 ci-rerun is not yes. Null while every pending check may yet finish.
+// head or §3 ci-rerun is not yes. Null while every pending check may yet finish. With cfg.mirrored (the
+// PR was read from the GitHub mirror, which holds no runs) no run is read for a check whose own start is
+// inside PENDING_LIMIT_MS, so an orphaned one is found once that passes.
 const isoMs = (s) => (ghTime(s) ? Date.parse(s) || null : null);
 function stuckCall(gate, checks, cfg, n) {
   if (!cfg.runOf || !gate.pending.length) return null;
   const now = cfg.now ?? Date.now();
   const open = latestPerCheck(checks ?? []).filter((c) => c.status !== 'completed' && c.runId && gate.pending.includes(c.name));
   for (const c of open) {
+    const began = isoMs(c.startedAt);
+    if (cfg.mirrored && began != null && now - began < PENDING_LIMIT_MS) continue;
     const run = cfg.runOf(String(c.runId));
     if (!run) continue;
     const job = (run.jobs ?? []).find((j) => j.name === c.name);
