@@ -279,7 +279,11 @@ export function decideBaseRed(s) {
     return [...drops, ...(line ? [{ type: 'spell', line, words: spellWords(line) }] : []), ...(was ? [setBatch('base_red=null')] : [])];
   }
   const acts = [];
-  const same = was?.branch === s.red.branch && was.since === s.red.since;
+  // The driver keeps its `since` until it reads a green itself, so a record held through a green only a
+  // pass read (another batch's, in the spells log: `greenRead` after the record's own start) holds a spell
+  // that ended there: it is replaced as for a new spell, its line ended at that green.
+  const passGreen = was?.branch === s.red.branch && was.since === s.red.since && Date.parse(s.greenRead) > Date.parse(was.spell_from ?? was.since);
+  const same = was?.branch === s.red.branch && was.since === s.red.since && !passGreen;
   // The checks failing and the merges named are the driver's as it reads them now; the spell's start,
   // deadline and escalation are the batch's own.
   // `checks` keeps each name whole, as a matrix job's name may hold ", " (pass.mjs's red-base spells,
@@ -319,10 +323,12 @@ export function decideBaseRed(s) {
   // spell's line is written before its record is replaced, its green taken as the new spell's start (the
   // latest it can have been) and the line saying so. Only its own repairs count, those admitted or merged
   // before the new spell began, and a point this pass stamps after that start (a PR first read now) is
-  // the next spell's time, which spellLine leaves out of the line rather than dropping the line.
+  // the next spell's time, which spellLine leaves out of the line rather than dropping the line. A record
+  // held through a green only a pass read ends at that green, which a pass did read: no `green_by`.
+  const end = passGreen ? s.greenRead : s.red.since;
   const ended = !same && !s.dry && was?.since
-    ? spellLine({ ...was, repairs_seen: stampRepairs(was.repairs_seen, spellRepairs(s.repairRows, { since: was.spell_from ?? was.since, key: was.repair?.split(' ')[0], until: s.red.since }), s.at) }, s.red.since) : null;
-  if (ended) { const line = { ...ended, green_by: 'next red' }; acts.unshift({ type: 'spell', line, words: spellWords(line) }); }
+    ? spellLine({ ...was, repairs_seen: stampRepairs(was.repairs_seen, spellRepairs(s.repairRows, { since: was.spell_from ?? was.since, key: was.repair?.split(' ')[0], until: end }), s.at) }, end) : null;
+  if (ended) { const line = passGreen ? ended : { ...ended, green_by: 'next red' }; acts.unshift({ type: 'spell', line, words: spellWords(line) }); }
   return acts;
 }
 

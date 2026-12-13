@@ -364,6 +364,21 @@ t('sliceLabel says no slice as null', sliceLabel(undefined), null);
   t('DS-1659 AC3 a green only a pass read starts the next record\'s spell there, and the two spells stay two lines whichever batch writes first',
     j([passGreen('first'), passGreen('last')]),
     j([0, 1].map(() => [null, minsOn(10), SINCE, minsOn(10), minsOn(10), [[SINCE, minsOn(10), null], [minsOn(10), minsOn(30), null]]])));
+  // The batch left holding the next spell held its record through that green, and the driver kept its
+  // `since`: its record ends at the green the log holds, and a new one starts there.
+  const heldGreen = () => {
+    const GD = scratch('base-red-spells-heldgreen-');
+    const write = (acts) => { const l = acts.find((a) => a.type === 'spell')?.line; if (l) recordSpell(GD, l); return l; };
+    write(decide({ recorded: rec, red: null, line: null, at: minsOn(10) }));
+    const held = decide({ recorded: rec, at: minsOn(20), greenRead: spellGreenAfter(GD, 'main', SINCE, minsOn(20)) });
+    const endedLine = write(held), recH = recordOf(held);
+    const again = decide({ recorded: recH, at: minsOn(25), greenRead: spellGreenAfter(GD, 'main', SINCE, minsOn(25)) });
+    write(decide({ recorded: recH, red: null, line: null, at: minsOn(30) }));
+    return [[endedLine?.detected, endedLine?.green, endedLine?.green_by ?? null], notices(held).length, recH?.spell_from, again.some((a) => a.type === 'spell') || notices(again).length,
+      shape(readFileSync(`${GD}/base-red-spells.jsonl`, 'utf8').trim().split('\n').map((l) => JSON.parse(l)))];
+  };
+  t('DS-1659 AC3 a record held through a green only a pass read ends at that green, and the next spell is a line of its own',
+    j(heldGreen()), j([[SINCE, minsOn(10), null], 1, minsOn(10), 0, [[SINCE, minsOn(10), null], [minsOn(10), minsOn(30), null]]]));
   t('DS-1659 AC3 the green read is only the branch\'s, from the driver\'s since on, and no later than now',
     j([spellGreenAfter(SD, 'release', minsOn(0), minsOn(1000)), spellGreenAfter(SD, 'main', minsOn(1), minsOn(1000)), spellGreenAfter(SD, 'main', SINCE, minsOn(100))]), j([minsOn(170), null, null]));
   t('DS-1659 AC3 an unwritable state folder is said, not thrown', j([recordSpell(`${SD}/base-red-spells.jsonl/x`, sp.line).ok]), j([false]));
