@@ -29,7 +29,7 @@ import { columns } from './machine.mjs';
 import { ticketPrs } from './phase2-metrics.mjs';
 import { archivePath, owesReopen } from './queue-store.mjs';
 import { KIND_CAUSE, ticketStarts, ticketTries } from './rework.mjs';
-import { readLines, readUsageLog } from './usage-ledger.mjs';
+import { readLines, readUsageLog, runUsd } from './usage-ledger.mjs';
 import { workerLogs } from './worker-cost.mjs';
 
 const USAGE = 'usage: fix-try-inventory.mjs [--days <n>]';
@@ -215,11 +215,12 @@ function inventory(tickets, lines, { days, now, branches, github }) {
     }
   }
   for (const l of lines) {
+    if (!branches.has(l.repo)) continue;
     const at = l.started_at ?? l.ended_at, id = `${l.repo}\0${l.ticket}`;
     const repair = repairCause(l.ticket, branches.get(l.repo));
     if (!inWindow(dayOf(at)) || !(repair || (l.start === 'task' && listed.has(id)))) continue;
     // A preflight's cost is recorded whether or not its session's was.
-    const priced = Number.isFinite(l.usd), total = (priced ? l.usd : 0) + (l.preflight_usd ?? 0);
+    const known = runUsd(l), priced = known != null, total = known ?? l.preflight_usd ?? 0;
     if (!priced) unpriced += 1;
     count(dayOf(at), l.repo, 'ledger', total);
     if (!repair || matched.has(`${id}\0${at}`)) continue;

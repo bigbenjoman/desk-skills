@@ -67,13 +67,15 @@ t('AC4 each day and repo: CI red, conflict, base red main and feature, unknown, 
   ['2026-12-01', 'acme__shop', 6.5, 0, 0, 0, 0, 0, 6.5, 0],
   ['2026-12-02', 'acme__shop', 0, 2, 0, 0, 0, 0, 2, 0],
   ['2026-12-03', 'acme__shop', 0, 0, 0, 0, 7.5, 4, 11.5, 0],
-  ['2026-12-04', 'acme__shop', 6, 0, 7.25, 0, 0, 0, 13.25, 0],
+  ['2026-12-04', 'acme__shop', 6, 0, 7.25, 0, 0, 0, 7.25, -6],
   ['2026-12-05', 'acme__shop', 0, 0, 0, 3, 0.25, 0, 3.25, 0],
   ['2026-12-06', 'acme__web', 0, 0, 1, 0, 0, 0, 1, 0],
   ['2026-12-07', 'acme__shop', 0, 0, 0, 0, 0, 0, 8, 8],
 ]);
-t('AC4 the difference is printed, and a run with no session cost named', [text.includes('differ from the ledger\'s on 1 line above.'), text.includes('1 ledger run recorded no session cost')], [true, true]);
-t('AC4 a match is said', run([], { repos: [repo('web')], entries: entries.filter((l) => l.repo === 'acme__web') }).text.includes('The dollars match the ledger\'s.\n'), true);
+t('AC4 the difference is printed, and a run with no session cost named', [text.includes('differ from the ledger\'s on 2 lines above.'), text.includes('2 ledger runs recorded no session cost')], [true, true]);
+t('AC4 a Codex build\'s zero in the ledger is a cost not recorded', run([], { entries: entries.map((l) => (l.run === 'x1' ? { ...l, runner: 'codex', usd: 0 } : l)) }).text, text);
+const web = run([], { repos: [repo('web')] });
+t('AC4 a repo not configured is left out, its repairs too, and a match is said', [web.inventory.rows.map((r) => r.repo), web.text.includes('The dollars match the ledger\'s.\n')], [['acme__web', 'acme__web'], true]);
 
 // ---- AC5: rework's own figures, and the matches made apart from them ----
 const s = (at, o = {}) => ({ at, stage: 'task', first: true, cost: 1, known: true, result: 1, end: null, limited: false, ...o });
