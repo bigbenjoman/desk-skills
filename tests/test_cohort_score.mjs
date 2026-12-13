@@ -21,6 +21,7 @@ const C = await import('../desk/bin/cohort-score.mjs');
 const W = await import('../desk/bin/usage-week.mjs');
 const { append, ledgerPaths, noteMissed, read: readLedger } = await import('../desk/bin/ticket-ledger.mjs');
 const { attachArchive } = await import('../desk/bin/queue-store.mjs');
+const { queueEvents } = await import('../desk/bin/queue-ledger.mjs');
 const FIX = fileURLToPath(new URL('./fixtures/cohort-score', import.meta.url));
 const rowsIn = (f) => readFileSync(join(FIX, f), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 const EVENTS = rowsIn('events.jsonl');
@@ -137,6 +138,51 @@ put(join(T, 'arch', 'queue.archive.json'), j({ tickets: { 'T-1': T1 } }));
 t('an archived row is read, beside the live one of a ticket admitted again too', [{}, { 'T-1': { added_at: '2026-12-01T00:00:00.000Z' } }].map((live) => against(unsaid('e8'), [{ name: null, q: attachArchive({ tickets: live }, join(T, 'arch', 'queue.json')) }])), [lacks('merge', 'T-1'), lacks('merge', 'T-1')]);
 t('a merge from before the ledger, past the horizon, or of another ticket\'s PR is none of the week\'s', [mergedAs(12, '2026-10-29T00:00:00.000Z'), mergedAs(12, '2026-11-19T00:00:00.000Z'), { merged_at: '2026-11-05T00:00:00.000Z', done_by: { pr: 11 } }].map((row) => against(EVENTS, inQueue({ 'T-2': row }))), [6, 6, 6]);
 t('nor is one into a batch\'s base until its promotion merges', [undefined, { pr: 50, merged_at: '2026-11-06T00:00:00Z' }].map((promotion) => against(EVENTS, inQueue({ 'T-2': { merge: { pr: 12, base: 'feat/e', at: '2026-11-04T00:00:00.000Z' } } }, { base: 'feat/e', promotion }))), [6, lacks('merge', 'T-2')]);
+// The events each queue write of `writes` ([batch, time, the rows before, the rows after]) appends, among the
+// fixture's by time, less those named in `lost`.
+const wrote = (writes, ...lost) => [...EVENTS.filter((e) => !lost.includes(e.id)), ...writes.flatMap(([batch, when, before, after]) => queueEvents({ tickets: before }, { tickets: after }, { batch, at: when }))]
+  .sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).map((e, i) => ({ ...e, seq: i + 1 }));
+{
+  // Ticket `key` moved from the standing batch into E-1 at `when`, as queue.mjs transfer writes its row there.
+  const move = (key, when, row = {}) => {
+    const after = { [key]: { key, state: 'triaged', result: null, added_at: when, moved_from: { batch: null, base: 'main', at: when }, ...row } };
+    return { write: ['E-1', new Date(Date.parse(when) + 5000).toISOString(), {}, after], batches: [{ name: 'E-1', q: { tickets: after } }] };
+  };
+  const scored = (m, ...lost) => against(wrote([m.write], ...lost), m.batches);
+  const alone = move('T-2', '2026-11-04T09:00:00.000Z');
+  const nextWeek = move('T-2', '2026-11-10T09:00:00.000Z');
+  const withPr = move('T-2', '2026-11-04T09:00:00.000Z', { state: 'done', result: { pr: 12 }, added_at: '2026-11-02T08:59:59.900Z' });
+  t('a ticket moved without its PR, in its week or after it, or with its PR, is no lost admission', [alone, nextWeek, withPr].map((m) => scored(m)), [6, 6, 6]);
+  put(join(T, 'moved', 'queue.archive.json'), j(alone.batches[0].q));
+  t('nor is its row once archived', against(wrote([alone.write]), [{ name: 'E-1', q: attachArchive({ tickets: {} }, join(T, 'moved', 'queue.json')) }]), 6);
+  t('but one whose admission was lost before the move is, whichever week the move was in', [alone, nextWeek, withPr].map((m) => scored(m, 'e3', 'e6')), Array(3).fill(lacks('admission', 'T-2')));
+  t('so is a second admission lost before a move with its PR', scored(move('T-4', '2026-11-06T15:00:00.000Z', { state: 'done', result: { pr: 14 }, added_at: '2026-11-06T10:00:00.000Z' }), 'e12'), lacks('admission', 'T-4'));
+  const dropped = ['standing', '2026-11-03T12:00:00.000Z', { 'T-2': { key: 'T-2', state: 'triaged' } }, {}];
+  t('and one lost after the ticket was dropped from the batch it was first admitted to', against(wrote([dropped, alone.write]), alone.batches), lacks('admission', 'T-2'));
+  t('a ticket from before the ledger, moved out of a batch the ledger had not seen, lost none', against(wrote([['E-1', alone.write[1], {}, { 'T-2': { ...alone.batches[0].q.tickets['T-2'], moved_from: { batch: 'E-0', base: 'main', at: alone.write[1] } } }]], 'e3', 'e6'), alone.batches), 4.5);
+}
+{
+  // T-2's merge recorded with no PR, then each later row of `rows` ([time, row]), on a ticket that held `row` before.
+  const FIRST = '2026-11-04T09:00:00.000Z';
+  const noted = (row, ...rows) => {
+    const merge = (pr, when) => ({ merge: { by: null, pr, head_sha: null, base: null, at: when } });
+    const steps = [[FIRST, { ...row, ...merge(null, FIRST), merged_at: FIRST }]];
+    for (const [when, more, pr] of rows) steps.push([when, { ...steps.at(-1)[1], ...more, ...(pr ? merge(pr, more.at ?? when) : {}) }]);
+    const held = { key: 'T-2', state: 'parked' };
+    const writes = [['2026-11-03T12:00:00.000Z', row], ...steps].map(([when, r], i, all) => ['standing', when, { 'T-2': i ? all[i - 1][1] : held }, { 'T-2': r }]);
+    const { c } = score({ events: wrote(writes), batches: inQueue({ 'T-2': steps.at(-1)[1] }) });
+    return c.merges ?? c.why;
+  };
+  const DONE = { key: 'T-2', state: 'done', result: { pr: 12 } };
+  const NO_PR = { key: 'T-2', state: 'triaged', result: null };
+  const RUN = [['2026-11-04T12:00:00.000Z', { state: 'triaged' }], ['2026-11-04T13:00:00.000Z', { state: 'running', session_id: 's', result: null }]];
+  const LATER = '2026-11-05T09:00:00.000Z';
+  t('a merge recorded with no PR counts once', [noted(DONE), noted(NO_PR)], [3, 3]);
+  t('and still once when recorded again with its PR, whether the ticket named that PR, another or none', [noted(DONE, [LATER, {}, 12]), noted(DONE, [LATER, {}, 15]), noted(NO_PR, [LATER, { state: 'done', result: { pr: 12 } }, 12])], [3, 3, 3]);
+  t('at the first record\'s time, though the second was made after the horizon', noted(DONE, ['2026-11-20T09:00:00.000Z', {}, 12]), 3);
+  t('once too where a fix try queued on the merged PR ended between them', [noted(DONE, ...RUN, [LATER, { state: 'done', result: { pr: 12 } }, 12]), noted(NO_PR, ...RUN, [LATER, { state: 'done', result: { pr: 12 }, at: '2026-11-04T08:00:00.000Z' }, 12])], [3, 3]);
+  t('but a later PR\'s merge, after the ticket was worked on again, is a second', [noted(DONE, ...RUN, [LATER, { state: 'done', result: { pr: 16 } }, 16]), noted(NO_PR, ...RUN, [LATER, { state: 'done', result: { pr: 16 } }, 16]), noted(DONE, [LATER, { result: { pr: 16 } }], [LATER, {}, 16])], [4, 4, 4]);
+}
 t('a week with no admission says so', lineOf(score({ events: EVENTS.slice(0, 1) }).text, REPO), 'o__acme: no ticket admitted');
 
 // ---- AC7: maturity -----------------------------------------------------------------------------------------

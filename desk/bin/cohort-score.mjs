@@ -97,23 +97,90 @@ export const lostBy = ({ events, torn, gaps, missed }) => [...gaps, ...torn].red
 // an event of its own.
 const mergeOf = (e) => (e.type === 'merged' ? { ...e.data, at: e.at } : e.data?.fields?.merge);
 
+// The PR ledger event `e` records its ticket on, null where it records none.
+function prOf(e) {
+  const f = e.data?.fields;
+  const pr = f?.result?.pr ?? f?.draft_pr ?? (['finished', 'pr_opened'].includes(e.type) ? e.data.pr : null);
+  return pr == null ? null : Number(pr);
+}
+
+// Each merge `events` record: [{ key, batch, m, pr }], `pr` its PR, or where it names none the last its ticket was
+// recorded on since its admission, null with neither. `queue.mjs merged` takes a merge with no PR, and a later
+// record naming one replaces it on the ticket, so the two are one merge, at the earlier of their times: unless the
+// ticket was worked on again between them, and the later one is neither on the PR the ticket had nor, with none
+// recorded, made by the time the first was.
+function mergesIn(events) {
+  const out = [], had = new Map(), open = new Map();
+  for (const e of events) {
+    if (!e.key) continue;
+    const waiting = open.get(e.key) ?? [];
+    if (['admitted', 'seeded'].includes(e.type)) had.delete(e.key);
+    const pr = prOf(e), was = had.get(e.key);
+    if (['admitted', 'requeued', 'spawned'].includes(e.type) || (pr != null && was != null && pr !== was)) for (const u of waiting) u.reworked = true;
+    if (pr != null) had.set(e.key, pr);
+    const m = mergeOf(e);
+    if (!m) continue;
+    const rec = { key: e.key, batch: e.batch, m, pr: m.pr == null ? had.get(e.key) ?? null : Number(m.pr) };
+    out.push(rec);
+    if (m.pr == null) { open.set(e.key, [...waiting, rec]); continue; }
+    for (const u of waiting) {
+      if (u.reworked && !(u.pr == null ? ms(m.at) <= ms(u.m.at) : u.pr === rec.pr)) continue;
+      out.splice(out.indexOf(u), 1);
+      if (ms(u.m.at) < ms(rec.m.at)) rec.m = { ...m, at: u.m.at };
+    }
+    open.delete(e.key);
+  }
+  return out;
+}
+
+// What the moves `events` record say of their tickets' admissions: { joined, unadmitted }. A ticket moved to another
+// batch without its PR joins that queue at the time of the move (queue.mjs transfer), which is no admission:
+// `joined` holds each such time, as joinedAs names it. One moved with its PR keeps the time it had. A ticket moved
+// so from a batch the ledger already held, with no admission logged since it last left a queue, had its admission
+// lost: `unadmitted`, [{ key, from, at }], made between those times (ms), for its new row no longer says when.
+const joinedAs = (key, at) => `${key}\0${at}`;
+function movesIn(events) {
+  const joined = new Set(), unadmitted = [], batches = new Set(), held = new Set(), moving = new Map(), left = new Map();
+  for (const e of events) {
+    const { key, type } = e;
+    if (['admitted', 'seeded'].includes(type)) { held.add(key); moving.delete(key); }
+    else if (type === 'archived' || (type === 'moved' && e.data.to == null)) { held.delete(key); left.set(key, ms(e.at)); }
+    else if (type === 'moved') {
+      moving.set(key, !held.has(key) && batches.has(e.data.from));
+      held.add(key);
+    } else if (type === 'legacy_set' && moving.has(key) && e.data.fields.added_at) {
+      // The row as the move wrote it, which names a PR only where the PR went too.
+      if (e.data.fields.result?.pr == null) {
+        joined.add(joinedAs(key, ms(e.data.fields.added_at)));
+        if (moving.get(key)) unadmitted.push({ key, from: left.get(key) ?? ms(events[0].at), at: ms(e.at) });
+      }
+      moving.delete(key);
+    }
+    batches.add(e.batch);
+  }
+  return { joined, unadmitted };
+}
+
 // What the queues of `batches` (mainMerges') hold that ledger `events` do not, since the ledger began: a queue is
 // written before its events are appended, so a crash in between, or a spell with the ledger lever off, leaves the
-// ledger whole and without them. { admissions: [{ key, at (ms) }], merges: [a ledger event for each, as mainMerges
-// takes them] }. A ticket's archived row is read beside its live one, which a later admission made.
+// ledger whole and without them. { admissions: [{ key, from, at }], each made between those times (ms), merges:
+// [a ledger event for each, as mainMerges takes them] }. A ticket's archived row is read beside its live one, which
+// a later admission made.
 export function unlogged(events, batches) {
   const start = ms(events[0]?.at);
   const rows = batches.flatMap((b) => [...Object.entries(archivedOf(b.q)), ...Object.entries(b.q.tickets ?? {})]
     .map(([key, t]) => ({ key, t, batch: b.archived ?? b.name ?? STANDING })));
-  // Each time a row says its ticket joined a queue has an admission from then on, before the next such time.
+  // Each time a row says its ticket joined a queue, but by a move, has an admission from then on, before the next
+  // such time.
+  const moves = movesIn(events);
   const joined = new Map();
-  for (const { key, t } of rows) for (const at of [t.first_added_at, t.added_at].map(ms)) if (at >= start) joined.set(key, (joined.get(key) ?? new Set()).add(at));
+  for (const { key, t } of rows) for (const at of [t.first_added_at, t.added_at].map(ms)) if (at >= start && !moves.joined.has(joinedAs(key, at))) joined.set(key, (joined.get(key) ?? new Set()).add(at));
   const logged = new Map();
   for (const a of admissionsOf(events)) logged.set(a.key, [...(logged.get(a.key) ?? []), a.at]);
-  const admissions = [...joined].flatMap(([key, set]) => {
+  const admissions = [...moves.unadmitted, ...[...joined].flatMap(([key, set]) => {
     const times = [...set].sort((a, b) => a - b);
-    return times.filter((at, i) => !(logged.get(key) ?? []).some((x) => x >= at && !(x >= times[i + 1]))).map((at) => ({ key, at }));
-  });
+    return times.filter((at, i) => !(logged.get(key) ?? []).some((x) => x >= at && !(x >= times[i + 1]))).map((at) => ({ key, from: at, at }));
+  })];
   const named = new Set(), dated = new Set();
   const dateOf = (key, at) => `${key}\0${ms(at)}`;
   const nameOf = (key, m) => `${dateOf(key, m.at)}\0${m.pr ?? ''}`;
@@ -148,7 +215,7 @@ const recordsMerge = (t, m) => !!t && (m.pr == null ? [t.merge?.at, t.merged_at]
   : [t.merge?.pr, t.result?.pr, t.pr_status?.pr, ...mergedPrs(t).map((x) => x.pr)].some((pr) => pr != null && Number(pr) === Number(m.pr)));
 
 // Each merge `events` record that reached `home`, the default branch of GitHub repo `ghRepo`: { merges: [{ key,
-// id (its PR, or its ticket where the merge names none), at }], unplaced: [{ key, at }] }, `unplaced` the merges
+// id (its PR, or its ticket where none is recorded), at }], unplaced: [{ key, at }] }, `unplaced` the merges
 // nothing shows reached it or did not. `batches` are the repo's, { name, archived, q }, and `view(pr)` is one of
 // its PRs as GitHub has it (phase2-metrics.mjs ghPr), asked for a promotion PR whose merge no queue records: a
 // person's, on a batch archived before a pass read it.
@@ -157,9 +224,9 @@ export function mainMerges(events, { home, ghRepo, batches, view }) {
   const merges = [], unsure = [], placed = new Set();
   const nameOf = (key, m) => `${key}\0${m.pr}`;
   const place = (key, m, id, at) => { merges.push({ key, id, at }); placed.add(nameOf(key, m)); };
-  for (const e of events) {
-    const m = mergeOf(e);
-    const at = ms(m?.at);
+  for (const e of mergesIn(events)) {
+    const { m } = e;
+    const at = ms(m.at);
     if (!Number.isFinite(at)) continue;
     const mine = (b) => recordsMerge(everyTicket(b.q)[e.key], m);
     const holding = runningAt(batches.filter((b) => (b.archived ?? b.name ?? STANDING) === e.batch && mine(b)), at, mine);
@@ -170,7 +237,7 @@ export function mainMerges(events, { home, ghRepo, batches, view }) {
       if (url && repoOfPr(url) !== here) continue;
     }
     const base = m.base ?? (holding ? holding.q.base || home : null);
-    if (base === home) { place(e.key, m, m.pr ?? e.key, at); continue; }
+    if (base === home) { place(e.key, m, e.pr ?? e.key, at); continue; }
     // The batch whose promotion takes `base` to main: the one on it then, for a batch can leave the slot its
     // merges name (move-batch.mjs) and a later one can take its base, else the ticket's own, where that is on one.
     const on = base ? batches.filter((b) => b.q.base === base) : [];
@@ -204,7 +271,7 @@ export function cohortOf({ repo, week, events, lost, merged, missing, lines, cov
   if (ms(events[0].at) > week.from) return out('incomplete', `the repo's ticket ledger starts ${utcDay(ms(events[0].at))}, after the week does`);
   if (lost >= week.from) return out('incomplete', `the repo's ticket ledger lost a record${Number.isFinite(lost) ? ` by ${utcDay(lost)}` : ' after its last event'}, so an admission or a merge may be missing`);
   // The lost event would have been dated just after the time the queue holds.
-  const unseen = missing.admissions.filter((a) => inside([{ from: week.from - WRITE_LAG_MS, to: week.to }], a.at));
+  const unseen = missing.admissions.filter((a) => a.from < week.to && a.at >= week.from - WRITE_LAG_MS);
   if (unseen.length) return lacks('admission', unseen);
   const admissions = admissionsOf(events).filter((a) => inside([week], a.at));
   if (!admissions.length) return out('empty', 'no ticket admitted');
