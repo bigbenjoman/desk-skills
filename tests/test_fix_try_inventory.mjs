@@ -1,5 +1,5 @@
 // suite: fix-try inventory (each CI-red and conflict try and base-red repair run, with its cause, dollars and outcome)
-// layer: L1
+// layer: L2
 // covers: desk/bin/fix-try-inventory.mjs desk/bin/rework.mjs
 // Two repos' queues and archive, the round logs of their tickets and the ledger's lines of those runs, in
 // tests/fixtures/fix-try-inventory. T-1 merged, T-2 parked with every kind of missing field, T-3 is open;
