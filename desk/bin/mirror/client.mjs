@@ -59,11 +59,20 @@ export function refresh(slug, number, { root = S.mirrorRoot(), timeoutMs = 60 * 
 // with `why`. -> readPr's answer, plus { refreshed } when it asked or waited.
 export async function read(slug, number, { root = S.mirrorRoot(), timeoutMs = 60 * 1000, clock = Date.now, live = alive, poll = 250 } = {}) {
   checkTimeout(timeoutMs);
-  const now = clock(), got = S.storedPr(slug, number, root), asked = S.readRequest(slug, number, root);
+  const now = clock(), kept = settledCopy(slug, number, { root, now, live });
+  if (kept) return kept;
+  const got = S.storedPr(slug, number, root), asked = S.readRequest(slug, number, root);
   if (got && S.asksPast(asked, got.p)) return served(slug, number, asked.at, { root, timeoutMs, clock, live, poll });
-  const settled = got && (got.open || got.p.value?.state === 'MERGED' || now - Date.parse(got.p.fetched_at) <= S.STALE_MS);
-  if (settled) return S.prAnswer(slug, number, got.p, { root, now, live });
   return refresh(slug, number, { root, timeoutMs, clock, live, poll, why: 'a read outside the open set' });
+}
+
+// The store's answer for PR `number` where it settles a read with no fetch: no newer copy asked for,
+// and the PR in the open set, merged, or read within STALE_MS. Else null.
+export function settledCopy(slug, number, { root = S.mirrorRoot(), now = Date.now(), live = alive } = {}) {
+  const got = S.storedPr(slug, number, root);
+  if (!got || S.asksPast(S.readRequest(slug, number, root), got.p)) return null;
+  const settled = got.open || got.p.value?.state === 'MERGED' || now - Date.parse(got.p.fetched_at) <= S.STALE_MS;
+  return settled ? S.prAnswer(slug, number, got.p, { root, now, live }) : null;
 }
 
 export const status = S.status;
