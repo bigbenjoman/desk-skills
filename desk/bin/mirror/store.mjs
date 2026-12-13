@@ -178,12 +178,14 @@ const short = (v) => createHash('sha256').update(JSON.stringify(v)).digest('hex'
 // A PR's fingerprint, `<head>.<checks>.<reviews>.<threads>`: its head commit, then a short hash of each
 // of its check rollup, its reviews and its review threads, so two reads of one PR differ exactly where
 // one of those four did. Each review counts by its id and submit time too, so a second review by the same
-// author in the same state changes it.
+// author in the same state changes it, and each thread by its id, whether it is resolved and its latest
+// comment's time, so a reply changes it.
 export function fingerprint(pr) {
   const checks = [pr?.checks?.state ?? null, pr?.checks?.complete ?? null,
     (pr?.checks?.contexts ?? []).map((c) => `${c.name}:${c.status}:${c.conclusion}`).sort()];
   const reviews = [pr?.review_decision ?? null, (pr?.reviews ?? []).map((r) => `${r.author}:${r.state}:${r.id ?? ''}:${r.submitted_at ?? ''}`).sort()];
-  const threads = [pr?.threads?.total ?? null, pr?.threads?.unresolved ?? null, pr?.threads?.complete ?? null];
+  const threads = [pr?.threads?.total ?? null, pr?.threads?.unresolved ?? null, pr?.threads?.complete ?? null,
+    (pr?.threads?.list ?? []).map((t) => `${t.id}:${t.resolved ? 1 : 0}:${t.latest?.at ?? ''}`).sort()];
   return `${String(pr?.head_sha ?? '').slice(0, 12)}.${short(checks)}.${short(reviews)}.${short(threads)}`;
 }
 
@@ -244,7 +246,7 @@ export function repoStale(slug, { root = mirrorRoot(), now = Date.now(), live = 
   return null;
 }
 
-// One stored PR as a process reads it: { value, fetched_at, source, age_s, stale, why, fingerprint },
+// One stored PR as a process reads it: { value, fetched_at, source, age_s, stale, why, fingerprint, gone },
 // or null when the mirror holds no PR `number` for the repo, open or fetched on request. `stale` is
 // true when the repo is (repoStale), a process has asked for a copy newer than this one (after a
 // write), or the PR was last fetched over STALE_MS ago (never, for a merged one), `why` saying which.
@@ -261,11 +263,14 @@ const oldWhy = (slug, age, root) => {
 export function prAnswer(slug, number, p, { root = mirrorRoot(), now = Date.now(), live = alive } = {}) {
   const age = Math.max(0, Math.round((now - Date.parse(p.fetched_at)) / 1000));
   const asked = readRequest(slug, number, root);
-  const why = repoStale(slug, { root, now, live })
-    ?? (asksPast(asked, p) ? `asked at ${asked.at} (${asked.why}) for a copy newer than this one` : null)
+  const before = repoStale(slug, { root, now, live })
+    ?? (asksPast(asked, p) ? `asked at ${asked.at} (${asked.why}) for a copy newer than this one` : null);
+  const why = before
     ?? (p.value === null ? `GitHub has no PR ${number} in this repo` : null)
     ?? (p.value.state !== 'MERGED' && age * 1000 > STALE_MS ? oldWhy(slug, age, root) : null);
-  return { value: p.value, fetched_at: p.fetched_at, source: p.source, age_s: age, stale: why != null, why, fingerprint: p.fingerprint };
+  // `gone`: GitHub's own answer that it has no such PR, in a copy no newer one has been asked for, so a
+  // reader takes it as an answer (a failed read) rather than asking for the same answer again.
+  return { value: p.value, fetched_at: p.fetched_at, source: p.source, age_s: age, stale: why != null, why, fingerprint: p.fingerprint, gone: before == null && p.value === null };
 }
 
 // The mirror's status from disk alone, so it answers at once whether or not a daemon runs: { running,
