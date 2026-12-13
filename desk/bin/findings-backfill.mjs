@@ -25,6 +25,7 @@ import { readQueue } from './batch-state.mjs';
 import { findingsPath, flaggedRound, isTargeted, lineKey, noteKey, openGaps, parseFindings, readJsonl, reviewRounds, runsPath, sameCounts, verdictLine } from './findings.mjs';
 import { loginIn } from './gate.mjs';
 import { readLogFile } from './harvest.mjs';
+import { repoOfPr } from './pass/pr-status.mjs';
 import { everyTicket, mergedPrs, recordedPr } from './queue-store.mjs';
 import { verdictModule } from './review-verdict.mjs';
 import { parseVerdict } from './undraft.mjs';
@@ -201,12 +202,16 @@ export function backfill(batches, postedOn = () => [], now = new Date().toISOStr
 }
 
 // Queue ticket `t`'s own PRs, each once as { pr, url }: those kept from earlier merges (mergedPrs), its
-// recorded merge's and its current one. A number with no url is left out where one with a url has it, and
-// so is the PR of another ticket that did this one's work (done_by).
-function ticketPrs(t) {
+// recorded merge's and its current one. A number with no url is left out where one with a url has it, but a
+// kept one is `repo`'s, so only a url in `repo` stands for it. The PR of another ticket that did this one's
+// work (done_by) is left out too.
+function ticketPrs(t, repo) {
+  const here = repoOfPr(`https://github.com/${repo}/pull/`);
   const now = [t.merge?.pr, t.result?.pr, t.pr_status?.pr].filter((n) => n != null && Number(n) !== Number(t.done_by?.pr ?? NaN));
-  const all = [...mergedPrs(t), ...now.map((n) => recordedPr(t, n))];
-  return all.filter((x, i) => (x.url || !all.some((y) => y.url && y.pr === x.pr)) && all.findIndex((y) => y.pr === x.pr && y.url === x.url) === i);
+  const kept = mergedPrs(t);
+  const all = [...kept, ...now.map((n) => recordedPr(t, n))];
+  const named = (x, i) => all.some((y) => y.url && y.pr === x.pr && (i >= kept.length || repoOfPr(y.url) === here));
+  return all.filter((x, i) => (x.url || !named(x, i)) && all.findIndex((y) => y.pr === x.pr && y.url === x.url) === i);
 }
 
 // The verdict markers `logins` posted on queue ticket `t`'s PRs, oldest first on each: parseVerdict's, with
@@ -214,7 +219,7 @@ function ticketPrs(t) {
 export function postedVerdicts(t, { repo, logins, gh = (args) => spawnSync('gh', args, { encoding: 'utf8', timeout: 60_000, maxBuffer: 64 << 20 }) }) {
   if (!logins) return [];
   const out = [];
-  for (const { pr, url } of ticketPrs(t)) {
+  for (const { pr, url } of ticketPrs(t, repo)) {
     const r = gh(['pr', 'view', ...(url ? [url] : [String(pr), '--repo', repo]), '--json', 'reviews']);
     try {
       for (const x of JSON.parse(r.stdout).reviews) {

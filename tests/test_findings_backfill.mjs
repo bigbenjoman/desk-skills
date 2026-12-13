@@ -109,6 +109,12 @@ const reworked = (name, ticket, first) => {
 const firstPr = posts({ sha: H4, p0: 0, p1: 1, round: 1 })()
 t('AC4 a reworked ticket gets the rounds of its earlier merged PR too, each PR read once', reworked('rework', rework, firstPr), [['1', second9], [['4', 1], ['7', 0]], 0])
 t('AC5 and with that PR unread, none of its rounds is written', reworked('rework-cut', rework, { status: 1, stdout: '' }), [['1'], [], 1])
+// Its kept PR 1 is a bare number, so this repo's; its current PR is o/other's PR 1, then this repo's.
+const other1 = 'https://github.com/o/other/pull/1', own1 = 'https://github.com/o/r/pull/1'
+const sameNumber = (url) => ({ merged_pr: [1], merge: { pr: 1 }, result: { pr: 1 }, pr_status: { pr: 1, url, state: 'MERGED' } })
+t('AC4 another repo\'s PR of the same number does not hide the ticket\'s own kept one', reworked('same-number', sameNumber(other1), firstPr), [['1', other1], [['4', 1], ['7', 0]], 0])
+t('and this repo\'s PR kept both bare and with its url is read once', reworked('same-pr', sameNumber(own1), firstPr)[0], [own1])
+t('a merge\'s bare number is the PR whose url has it, not a second one', reworked('merge-elsewhere', { ...sameNumber(other1), merged_pr: undefined }, firstPr)[0], [other1])
 t('the PR of another ticket that did its work is not read', reworked('done-by', { ...rework, merged_pr: undefined, done_by: { pr: 1 } }, firstPr), [[second9], [['7', 0]], 0])
 
 // A flag that keeps no counts, for a PR review beside a clean self-review at its head and round.
