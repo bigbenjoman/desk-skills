@@ -134,7 +134,7 @@ const row1 = sessionRow(rec, { settled: [{ item: p1, did: 'requeued' }, { item: 
 t('a session row counts what it settled and what changed', j([row1.items, row1.settled, row1.changed, row1.cost]), j([2, 2, 1, 0.12]));
 const row0 = sessionRow(rec, { settled: [{ item: p2, did: 'requeued' }], handed: [], cost: 0.1 }, before, now);
 t('a session that changed nothing', row0.changed, 0);
-t('a session the usage limit refused settled nothing', j(sessionRow(rec, { kept: rec.items, cost: null }, moved, now)), j({ at: now.toISOString(), kind: 'session', id: 'd1', items: 2, settled: 0, changed: 0, cost: null, kept: true }));
+t('a session the usage limit refused settled nothing', j(sessionRow(rec, { kept: rec.items, cost: null }, moved, now)), j({ at: now.toISOString(), kind: 'session', caller: 'decider', id: 'd1', items: 2, settled: 0, changed: 0, cost: null, kept: true, fingerprint: null, fingerprint_version: null, verdict: null }));
 
 // ---- AC4: the weekly counts, per repo on the digest ----
 const at = (d, hm) => new Date(`${d}T${hm}:00`);

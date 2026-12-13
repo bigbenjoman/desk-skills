@@ -154,7 +154,9 @@ read-only, and nothing in a review reads a fingerprint.
 
 **What the control plane costs a day** is `node desk/bin/control-plane-report.mjs` (the last 14 days, or
 `--since <day> --until <day>`): dollars and calls per caller per day, each checked against that
-caller's own records and marked `reconciled`, `not reconciled`, `pruned` or `unknown`.
+caller's own records and marked `reconciled`, `not reconciled`, `pruned` or `unknown`. It also counts the
+decider's repeat verdicts: calls given the same inputs as an earlier one, by the versioned fingerprint
+each records, and whether the verdict was the same. Calls with no fingerprint count as `unknown`.
 
 **Every paid test call takes a reservation first** (`desk-spend.mjs reserve <repo> <ticket> <cents>`,
 then `settle <id> <cents>` with its actual cost). One lock on this computer's ledger
