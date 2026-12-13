@@ -45,6 +45,10 @@
 //                                                and the month's Claude-login lines against the use reading's
 //                                                same sessions, within 1%; exit 1 naming each session or
 //                                                month that is not, 2 on usage
+//   node usage-ledger.mjs reconcile --week [<YYYY-MM-DD>]  every repo's ledger dollars against its transcripts'
+//                                                for the seven UTC days to that one, yesterday without one
+//                                                (usage-week.mjs); exit 1 on any coverage gap or a repo over
+//                                                5% apart, 2 on usage or a day not yet over
 import { readQueue } from './batch-state.mjs';
 import { collectCloudUsage, ranInCloud } from './cloud-worker.mjs';
 import { costDir } from './cost-cache.mjs';
@@ -59,6 +63,7 @@ import {
   workerMarkers,
 } from './harvest.mjs';
 import { withDirLock } from './dir-lock.mjs';
+import { jsonEvents } from './jsonl-rows.mjs';
 import { codexReviews } from './log-tool-calls.mjs';
 import { GO } from './logins.mjs';
 import { spawnRecords } from './phase0-report.mjs';
@@ -77,6 +82,8 @@ import {
   logTokenUse,
   modelTokens,
   preflightUsage,
+  runId,
+  runStart,
   tokenRecord,
   tokenTotal,
   workerLogs,
@@ -102,7 +109,6 @@ export const TOLERANCE = 0.01;
 export const FINDERS = REVIEW_AGENTS.filter((a) => !['bea-business-analyst', 'ada-devils-advocate'].includes(a));
 
 const text = (v) => (typeof v === 'string' && v !== '' ? v : null);
-const parsed = (t) => t.split('\n').flatMap((l) => { if (!l.trim()) return []; try { const d = JSON.parse(l); return d && typeof d === 'object' ? [d] : []; } catch { return []; } });
 
 // ---- one run -------------------------------------------------------------------------------------
 // The finder seat an Agent call `input` dispatched, or null: a named finder; a general-purpose call
@@ -130,12 +136,7 @@ export function reviewExperts(rows = (() => { try { return configValues('review-
 // `codex` for a Codex finder call), its Codex review calls, and the usage window readings it holds first
 // and last.
 export function runFacts(logText, { experts = [] } = {}) {
-  const events = parsed(logText);
-  const spawn = events.find((d) => d.type === 'desk_spawn') ?? null;
-  const init = events.find((d) => d.type === 'system' && d.subtype === 'init') ?? null;
-  const result = events.filter((d) => d.type === 'result').at(-1) ?? null;
-  const session = text(init?.session_id) ?? text(result?.session_id) ?? text(spawn?.session);
-  const started = text(spawn?.at) ?? text(events.find((d) => text(d.timestamp))?.timestamp);
+  const { events, spawn, init, session, started, start_stage } = runStart(logText);
   const use = logTokenUse(logText);
   const usage = logUsage(logText);
   const tokens = use ? Object.fromEntries(TOKEN_KINDS.map((k) => [k, use[k]])) : null;
@@ -154,7 +155,7 @@ export function runFacts(logText, { experts = [] } = {}) {
   const readings = windowEvents(logText).filter((e) => e.five_hour || e.seven_day).map(({ five_hour, seven_day }) => ({ five_hour, seven_day }));
   const said = workerMarkers(logText).map(([k]) => k);
   return {
-    session, started, start_stage: text(spawn?.stage), effort: text(spawn?.effort), model: top ?? text(init?.model) ?? (spawn?.model !== 'default' ? text(spawn?.model) : null),
+    session, started, start_stage, effort: text(spawn?.effort), model: top ?? text(init?.model) ?? (spawn?.model !== 'default' ? text(spawn?.model) : null),
     tokens, stage: lastStage(logText)?.stage ?? null, finders: finders.size ? [...finders].sort() : null,
     reviews: codex, models: use?.models ?? null, model_tokens: modelTokens(logText),
     usd: usage ? usage.cost : null, ms: usage ? usage.ms : null, preflight_usd: preflightUsage(logText).cost,
@@ -166,9 +167,6 @@ export function runFacts(logText, { experts = [] } = {}) {
 // The start kind of a run's first start, from its stage as spawn-worker.sh records it: `task` for a
 // fix or base try, `resume` for a resumed session, otherwise a fresh one at that stage.
 export const startKind = (stage) => (START_KINDS.includes(stage) ? stage : 'fresh');
-
-// A run's id: its session and the time its log first started it (runFacts').
-export const runId = (f, file) => `${f.session ?? basename(file)}@${f.started ?? 'unknown'}`;
 
 // Whether a start on a ticket drawn on lever arms ran on them, or why not, for ticket `t` (its queue
 // entry) and its start record `rec`: { arms, applied, why }. A ticket with no arms is { arms: null,
@@ -281,7 +279,7 @@ export const LOCK_WAIT_MS = 10_000;
 export function readUsageLog(path = usageLogPath()) {
   let text = '';
   try { text = readFileSync(path, 'utf8'); } catch { return []; }
-  return parsed(text).filter((l) => l.v === 1 && typeof l.run === 'string' && typeof l.ticket === 'string');
+  return jsonEvents(text).filter((l) => l.v === 1 && typeof l.run === 'string' && typeof l.ticket === 'string');
 }
 
 // Writes a line for every ended run of queue `queue`'s batch that has none, or whose log has grown
@@ -453,7 +451,7 @@ export function logsByRun(stateDir, queue) {
 // ---- CLI -------------------------------------------------------------------------------------------
 const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
 if (isMain()) {
-  const USAGE = 'usage: usage-ledger.mjs record | rollup [--pr <n>] | reconcile [--month <YYYY-MM>] [--no-month]';
+  const USAGE = 'usage: usage-ledger.mjs record | rollup [--pr <n>] | reconcile [--month <YYYY-MM>] [--no-month] | reconcile --week [<YYYY-MM-DD>]';
   const [cmd, ...args] = process.argv.slice(2);
   const opt = (k) => { const i = args.indexOf(k); return i < 0 ? null : args[i + 1] ?? ''; };
   try {
@@ -469,6 +467,15 @@ if (isMain()) {
       const pr = opt('--pr') == null ? null : Number(opt('--pr'));
       if (pr != null && !Number.isInteger(pr)) { console.error(USAGE); process.exit(2); }
       for (const r of rollup(readLines(readUsageLog()), { pr, repo })) console.log(JSON.stringify(r));
+    } else if (cmd === 'reconcile' && args.includes('--week')) {
+      const W = await import('./usage-week.mjs');
+      const week = args[0] === '--week' && args.length <= 2 ? W.weekTo(args[1]) : null;
+      if (!week) { console.error(USAGE); process.exit(2); }
+      if (week.to > Date.now()) { console.error(`usage-ledger: ${args[1]} is not over yet (UTC), so its sessions are still running`); process.exit(2); }
+      const rows = readLines(readUsageLog());
+      const r = W.weekReport({ lines: rows, spend: W.readSpend(W.readWindow(rows, week)), week });
+      console.log(W.weekText(r));
+      process.exit(r.ok ? 0 : 1);
     } else if (cmd === 'reconcile') {
       const m = opt('--month') ?? new Date().toISOString().slice(0, 7);
       if (!/^\d{4}-\d{2}$/.test(m)) { console.error(USAGE); process.exit(2); }
