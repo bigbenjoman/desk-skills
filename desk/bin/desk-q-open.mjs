@@ -5,11 +5,6 @@ import {
   Refusal,
   describeCrash,
 } from './batch-state.mjs';
-import {
-  run,
-  target,
-  why,
-} from './desk-q-model.mjs';
 import { isWsl } from './notify.mjs';
 import {
   automountRoot,

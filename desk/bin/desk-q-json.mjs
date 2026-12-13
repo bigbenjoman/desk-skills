@@ -30,7 +30,6 @@ import {
   subscriptionsPath,
 } from './desk-env.mjs';
 import { passCap } from './desk-q-cap.mjs';
-import { when } from './desk-q-eta.mjs';
 import {
   AFTER,
   FAIL,
@@ -120,7 +119,6 @@ import {
   waitingCount,
   waitingFor,
   weightedRoom,
-  why,
   withOthers,
   workerGB,
   workersRunning,

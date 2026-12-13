@@ -139,7 +139,6 @@ import {
   OPT_GOOD,
   OPT_GREY,
   OPT_ON,
-  QUEUE_MJS,
   REREAD_MS,
   R_ROLE,
   SELECT_BG,
@@ -331,7 +330,6 @@ import {
   switchTo,
   withValues,
 } from './whats-new.mjs';
-import { spawn } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -341,7 +339,6 @@ import {
 import {
   basename,
   dirname,
-  join,
 } from 'node:path';
 import { emitKeypressEvents } from 'node:readline';
 import { PassThrough } from 'node:stream';

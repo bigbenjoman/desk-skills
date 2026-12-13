@@ -36,7 +36,6 @@ import {
   loadOrRefuse,
   overviewParts,
   parkedBadge,
-  queueHead,
   registryRead,
   repoParts,
   repoPlace,
@@ -52,7 +51,6 @@ import {
   usageOf,
   usageParts,
   whatsNewParts,
-  why,
   workersRunning,
 } from './desk-q-model.mjs';
 import { keysBroken } from './desk-q-open.mjs';

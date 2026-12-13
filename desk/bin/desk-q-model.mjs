@@ -12,8 +12,6 @@ import { readAsks } from './asks.mjs';
 import { START_TRIES_MAX } from './base-fix.mjs';
 import {
   HOST_ACTION,
-  Refusal,
-  approveOf,
   badLabelText,
   bareHold,
   bareHoldText,
@@ -55,10 +53,8 @@ import {
 import {
   listBatches,
   mergeAfterKinds,
-  orchestratorHolder,
   repoBatchKeys,
 } from './batches.mjs';
-import { BEHAVIOURS } from './behaviours.mjs';
 import {
   CAP_HOLDS,
   LIVE_MS,
@@ -177,7 +173,6 @@ import {
   costsPath,
   deskConfigRoot,
   fallbackAt,
-  ghRepoOfSlug,
   isNone,
   machineProfilePath,
   machineValue,
@@ -212,13 +207,7 @@ import {
   subscriptionsPath,
 } from './desk-env.mjs';
 import {
-  auditViews,
   baseFixLive,
-  homeNeedsOf,
-  logFresh,
-  logWrittenAt,
-  olderPasses,
-  ranAtPass,
   workerGone,
 } from './desk-q-audit.mjs';
 import {
@@ -270,7 +259,6 @@ import {
   onTestLock,
   readyWaits,
 } from './desk-q-waits.mjs';
-import { badgeOf } from './desk-ui-settings.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { statusLines as findingsStatus } from './findings-log.mjs';
 import {
@@ -280,7 +268,6 @@ import {
   RERUN_COOLDOWN_S,
   budgetOn,
   budgetTries,
-  conflictSpent,
   conflictTriesMade,
   personCall,
   prInConflict,
@@ -299,7 +286,6 @@ import {
   evaluateGate,
   holdConfigGap,
   parseStateChecks,
-  requiredPasses,
   since,
   skippedOnly,
 } from './gate.mjs';
@@ -315,7 +301,6 @@ import {
   saidDone,
   tailText,
 } from './harvest.mjs';
-import { failingChecks } from './health.mjs';
 import {
   agentVersion,
   lockVersion,
@@ -395,7 +380,6 @@ import {
   parkClaim,
 } from './needs-you.mjs';
 import { withUnstarted } from './never-started.mjs';
-import { isWsl } from './notify.mjs';
 import {
   HUMAN_CAPABILITY,
   PARK_CAUSES,
@@ -413,7 +397,6 @@ import {
   cloudFixRoute,
   keysOf,
   placedFront,
-  runningHere,
   runsInCloud,
   startsInCloud,
   toHandoff,
@@ -427,7 +410,6 @@ import {
   mergedPr,
   readPostMerge,
 } from './post-merge.mjs';
-import { PRODUCTION_BROKEN } from './promotion.mjs';
 import {
   FINISHED,
   blockersOf,
@@ -436,7 +418,6 @@ import {
 import {
   attachArchive,
   everyTicket,
-  mergedPrs,
   owesReopen,
 } from './queue-store.mjs';
 import {
@@ -509,16 +490,7 @@ import {
   changeLine as capChangeLine,
   readState as readCapState,
 } from './worker-cap.mjs';
-import { spawnStarts } from './worker-cost.mjs';
-import {
-  automountRoot,
-  onPath,
-  windowsPath,
-} from './wsl-tools.mjs';
-import {
-  execFileSync,
-  spawnSync,
-} from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import {
   closeSync,
   existsSync,
@@ -2389,7 +2361,7 @@ const forecastLine = (name, now, count, workers, checkin, calib) => `${name} · 
 // A ticket row's key, in a TICKET column `kw` wide, and state, the state in its colour.
 const ticketLead = (i, indent, kw) => [[`${indent}${pad(i.x.t.key, kw)}`, null], [pad(LABEL[i.x.k], STATE_W), STATE_SGR[i.x.k]]];
 // With passes stopped, a running row has no STARTS column here to say so, so its stage stands in.
-export const why = (i) => capital(i.F.paused && i.x.k === 'running' ? `stage ${i.x.st.label ?? '?'} · dated again at the next pass` : undatedWhy(i.r, i.F, i.x)) || 'No date yet';
+const why = (i) => capital(i.F.paused && i.x.k === 'running' ? `stage ${i.x.st.label ?? '?'} · dated again at the next pass` : undatedWhy(i.r, i.F, i.x)) || 'No date yet';
 // An undated row's reason in the `cell` columns its dates would take, two of them the gap before the
 // title. A longer one borrows up to half of the title's `tw` and is cut beyond that, so the row keeps
 // to the width; the ticket screen has it in full. Returns the cell and the title's width left.
@@ -5794,7 +5766,7 @@ const tailCells = ({ sw, hw, tw, short }, start, ship, title) => {
   return [...(sw ? [[[cutPad(at(start), sw), null]]] : []), ...(hw ? [[[pad(at(ship), hw), null]]] : []), ...(tw ? [[[cut(title, tw), null]]] : [])];
 };
 // Narrower than its narrowest row, a Queue row and its heading are cut at a whole column (cutRuns).
-export const queueHead = ({ kw, ww, nw, sw, hw, tw }, width = null) => bold(cutLine([`  ${rpad('#', 4)}  ${pad('TICKET', kw)}`, pad('STATE', STATE_W), ww ? pad(WAIT_HEAD, ww) : '', pad('WHAT IT NEEDS', nw),
+const queueHead = ({ kw, ww, nw, sw, hw, tw }, width = null) => bold(cutLine([`  ${rpad('#', 4)}  ${pad('TICKET', kw)}`, pad('STATE', STATE_W), ww ? pad(WAIT_HEAD, ww) : '', pad('WHAT IT NEEDS', nw),
   ...(sw ? [pad('STARTS', sw)] : []), ...(hw ? [tw ? pad('SHIPS', hw) : 'SHIPS'] : []), ...(tw ? ['TITLE'] : [])], width));
 // A repo's Queue in groups, each in queue order: what autopilot is moving first, then what needs the user.
 // A Needs you row put off with not-now goes under Put off, last and grey: needsCount leaves it out of
