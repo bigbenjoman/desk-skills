@@ -18,7 +18,7 @@ import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as S from './mirror/store.mjs';
-import { DEGRADED_ENV, VIEW_FIELDS, listRead, readMode, viewOf } from './mirror/reads.mjs';
+import { DEGRADED_ENV, FRESH_MS, VIEW_FIELDS, listRead, readMode, viewOf } from './mirror/reads.mjs';
 import { settledCopy } from './mirror/client.mjs';
 
 const MIRROR_JS = join(dirname(fileURLToPath(import.meta.url)), 'mirror', 'mirror.mjs');
@@ -65,17 +65,21 @@ function spawnRead(repo, n, root) {
 const pick = (v, fields) => Object.fromEntries(fields.map((f) => [f, v[f]]));
 
 // PR n's `gh pr view --json <fields>`: { v, err }, v null for a failed read with `err` saying why.
-export function prView(repo, n, fields, { root = S.mirrorRoot(), now = Date.now(), spawn } = {}) {
+// `fresh`, for a caller about to act on the answer (a record): the mirror's copy only where it is merged
+// or was fetched within FRESH_MS, else live, as an older copy can still show open a PR closed since.
+export function prView(repo, n, fields, { root = S.mirrorRoot(), now = Date.now(), spawn, fresh = false } = {}) {
   const list = String(fields).split(',').filter(Boolean);
   const r = route({ root, now, fields: list });
-  if (r.how === 'live') {
+  const m = r.how === 'mirror' ? mirrorPr(repo, n, { root, now, ...(spawn ? { spawn } : {}) }) : null;
+  const old = fresh && m?.value && m.value.state !== 'MERGED' && !(now - Date.parse(m.fetched_at) <= FRESH_MS);
+  if (r.how === 'live' || old) {
     try {
       const v = JSON.parse(ghRun(['pr', 'view', String(n), '--repo', repo, '--json', list.join(',')], r.env));
-      if (r.source) note(`${repo}#${n}`, r.source, new Date(now).toISOString());
+      const source = old ? 'live' : r.source;
+      if (source) note(`${repo}#${n}`, source, new Date(now).toISOString());
       return { v, err: '' };
     } catch (e) { return { v: null, err: one(e.stderr || e.message) }; }
   }
-  const m = mirrorPr(repo, n, { root, now, ...(spawn ? { spawn } : {}) });
   if (!m?.value) return { v: null, err: m?.why ?? `the mirror holds no PR ${n}` };
   note(`${repo}#${n}`, 'mirror', m.fetched_at);
   return { v: pick(viewOf(m.value), list), err: '' };

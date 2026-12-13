@@ -140,6 +140,21 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   t('the polled PR merging ends it', [r.code, r.out], [0, 'PR #52 merged at 2026-12-01T11:00:00Z']);
 }
 {
+  // A refresh whose request cannot be written (the requests folder is a file): polls, marked degraded, never exits on it.
+  const root = mirror('watch-unwritable');
+  store(root, [prValue(53)], { ago: 5 * 60000 });
+  writeFileSync(join(root, 'requests'), '');
+  writeFileSync(join(T, 'pr-53.json'), JSON.stringify({ number: 53, state: 'OPEN', headRefOid: SHA, mergedAt: null, statusCheckRollup: [] }));
+  resetGh();
+  const w = watch(['merged', '53'], { root });
+  await sleep(900);
+  const polls = ghCalls();
+  t('a mirror request that cannot be written: polls GitHub marked degraded, still running', [w.running(), polls.length >= 1, polls.every((l) => l.startsWith('degraded pr view 53')), w.err().split('\n').filter((l) => l.includes('mirror-degraded')).length], [true, true, true, 1]);
+  writeFileSync(join(T, 'pr-53.json'), JSON.stringify({ number: 53, state: 'MERGED', headRefOid: SHA, mergedAt: '2026-12-01T12:00:00Z', statusCheckRollup: [] }));
+  const r = await w.done;
+  t('and the polled PR merging ends it', [r.code, r.out], [0, 'PR #53 merged at 2026-12-01T12:00:00Z']);
+}
+{
   // Every check reported done while the head's rollup is still pending: a workflow run with a job yet to
   // report, as `gh run list` shows in flight on a live read.
   const root = mirror('watch-inflight');
@@ -271,6 +286,16 @@ t('a conflicting PR in the mirror ends the checks watch on the conflict',
   // A field the mirror's copy does not hold is read live.
   writeFileSync(join(T, 'pr-60.json'), JSON.stringify({ state: 'OPEN', mergedAt: null, isDraft: false, headRefOid: SHA, files: [{ path: 'a' }] }));
   t('a field the mirror does not hold (files) is read live', [NM.prView(REPO, 60, 'state,mergedAt,isDraft,headRefOid,files', { root }).v?.files, ghCalls().length], [[{ path: 'a' }], 1]);
+
+  // A caller about to act on a PR (a record) takes the mirror's copy only while it is fresh or merged.
+  store(root, [prValue(63), prValue(64, { state: 'MERGED', merged: '2026-12-02T09:00:00Z' })], { ago: 5 * 60000 });
+  writeFileSync(join(T, 'pr-63.json'), JSON.stringify({ state: 'CLOSED', mergedAt: null, isDraft: false, headRefOid: SHA }));
+  resetGh();
+  NM.forgetFacts();
+  const act = (n) => NM.prView(REPO, n, 'state', { root, fresh: true }).v?.state;
+  t('a record on a fresh copy reads the mirror', [act(60), ghCalls().length], ['OPEN', 0]);
+  t('a record on a copy 5 minutes old reads GitHub, where a listing shows the copy', [NM.prView(REPO, 63, 'state', { root }).v?.state, act(63), ghCalls(), NM.facts().find((f) => f.fact === 'acme/widgets#63')?.source], ['OPEN', 'CLOSED', ['- pr view 63 --repo acme/widgets --json state'], 'live']);
+  t('a record on an old merged copy reads the mirror', [act(64), ghCalls().length], ['MERGED', 1]);
 
   // AC4: --live reads through the gh wrapper.
   resetGh();

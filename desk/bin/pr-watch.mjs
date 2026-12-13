@@ -143,7 +143,9 @@ export async function main(argv, { root = S.mirrorRoot(), log = (l) => console.e
           continue;
         }
         woke = false;
-        const r = await refresh(slug, Number(n), { root, timeoutMs: MIRROR_WAIT_MS, why: 'pr-watch' });
+        let r;
+        try { r = await refresh(slug, Number(n), { root, timeoutMs: MIRROR_WAIT_MS, why: 'pr-watch' }); }
+        catch (e) { r = { refreshed: false, why: e.message }; } // its request could not be written
         if (r.refreshed) { degraded = false; continue; }
         // The mirror cannot fetch it (it does not keep the repo, its daemon is gone, its bucket is empty):
         // degraded for this PR, so this pass polls rather than asking again at once.

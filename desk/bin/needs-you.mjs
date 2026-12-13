@@ -763,7 +763,7 @@ export const READS = {
   // The line saying what raising `key` to `to` holds in batch `r`'s repo, or null where it is no raise.
   raiseHolds: (r, key, to) => raiseLine(r.slug, key, to),
   // The PR as GitHub (or with mirror reads on its mirror, needs-you-mirror.mjs) has it now: { v, err }.
-  pr: (r, pr, more = '') => NM.prView(ghRepoOf(r), pr, `state,mergedAt,isDraft,headRefOid${more}`),
+  pr: (r, pr, more = '', o = {}) => NM.prView(ghRepoOf(r), pr, `state,mergedAt,isDraft,headRefOid${more}`, o),
   // The PR's open review threads as GitHub has them now, each { id, text } as the pass names a thread
   // (review-threads.mjs readThreads): { threads, err }, threads null where it could not be read.
   threads: (r, pr) => {
@@ -4001,7 +4001,7 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     if (no) return say(false, `posted on PR #${pr} and in its briefing, but ${no}`);
     return say(true, `posted on PR #${pr}, kept for its next worker and requeued; the next pass sends it to a worker on the PR.`);
   };
-  const readPr = (pr, more = '') => ({ ...reads.pr(r, pr, more), repo: ghRepoOf(r) });
+  const readPr = (pr, more = '') => ({ ...reads.pr(r, pr, more, { fresh: true }), repo: ghRepoOf(r) });
   // The person's instruction on an open PR: kept in the briefing and as the fix its next worker starts
   // on, then requeued whoever runs the batch, as a gaps answer is. Read from GitHub first: a worker
   // sent to a PR merged or closed since the last pass has nothing to push to.
