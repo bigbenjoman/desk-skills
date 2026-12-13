@@ -369,10 +369,11 @@ queue() {
   queued=1; mkdir -p "$wdir" 2>/dev/null && : > "$wdir/$$.lease" 2>/dev/null && start_stamp > "$wdir/$$" 2>/dev/null; note queued
   # lock-exit-resume in shadow (below): where `on` would have left its request and exited.
   [ "${exit_mode:-off}" != shadow ] || node "$here/slot-lease.mjs" note would-queue "$name" --pid "$$" --waited 0 --resumable "$exit_for" </dev/null >/dev/null 2>&1 || true
-  # lock-repair-lane in shadow: where `on` would have tried the repair lane.
-  [ -z "$would_lane" ] || node "$here/slot-lease.mjs" note would-lane "$name" --pid "$$" --waited 0 </dev/null >/dev/null 2>&1 || true
+  # lock-repair-lane in shadow: where `on` would have tried the repair lane. The repair tag goes beside
+  # the marker first, so the note logs only for the oldest live repair waiting (slot-lease.mjs oldestRepair).
+  [ -z "$would_lane" ] || { : > "$wdir/$$.repair" 2>/dev/null; node "$here/slot-lease.mjs" note would-lane "$name" --pid "$$" --waited 0 </dev/null >/dev/null 2>&1; } || true
 }
-unqueue() { [ -z "$queued" ] || rm -f "$wdir/$$" "$wdir/$$.lease" 2>/dev/null; }
+unqueue() { [ -z "$queued" ] || rm -f "$wdir/$$" "$wdir/$$.lease" "$wdir/$$.repair" 2>/dev/null; }
 gave_up() { unwatch; unqueue; note gave-up; echo "with-lock.sh: gave up waiting for the $name lock after ${timeout}s" >&2; exit 75; }
 # Headroom admission's look at this run while it waits (admission.mjs watch): in the background, so the
 # wait itself is unchanged. It judges the run once its marker is in the waiting directory, which it is

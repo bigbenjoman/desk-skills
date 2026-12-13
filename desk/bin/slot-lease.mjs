@@ -42,7 +42,7 @@
 import { execFileSync } from 'node:child_process';
 import { clipText } from './cut-text.mjs';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
@@ -114,6 +114,25 @@ const enqueue = (cls, pid) => {
 const dequeue = (cls, pid) => {
   for (const f of [String(pid), `${pid}${LEASE_TAG}`]) try { unlinkSync(join(waitingDir(cls), f)); } catch { /* not queued */ }
 };
+// Beside a repair's marker on the lock files with lock-repair-lane shadow, `<pid>.repair` says the run is
+// a repair (with-lock.sh queue writes it before its would-lane note, unqueue removes it).
+export const REPAIR_TAG = '.repair';
+// Whether `pid` is the oldest live repair waiting on `cls`'s lock files: no other live waiter's repair
+// tag is older than its own (by the tag's time, then the lower pid). The broker logs a would-lane line
+// only for its oldest live repair waiting (leases.mjs tryAcquire), as `on` gives one repair the one lane
+// slot; this is the lock files' same rule. A run whose own tag does not read is older than none.
+export function oldestRepair(cls, pid, dir = E.lockDir()) {
+  const wdir = waitingDir(cls, dir);
+  const at = (p) => { try { return statSync(join(wdir, `${p}${REPAIR_TAG}`)).mtimeMs; } catch { return null; } };
+  const mine = at(pid) ?? Infinity;
+  let live = [];
+  try { live = liveWaiters(cls, dir, { startsOf }); } catch { return true; }
+  return !live.some((p) => {
+    if (p === pid) return false;
+    const t = at(p);
+    return t != null && (t < mine || (t === mine && p < pid));
+  });
+}
 // The git worktree this run's command runs in, else its directory.
 function worktree() {
   try { return execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', timeout: SAMPLE_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] }).trim() || process.cwd(); }
@@ -172,6 +191,8 @@ function note(rest, release, report) {
     || (lane != null && !(laneOk && event === 'grant')) || (res != null && !(resumable && event === 'would-queue')) || (event === 'would-lane' && !HEAVY.has(cls))) {
     console.error('usage: slot-lease.mjs note <queued|grant|gave-up|would-queue|would-lane> <class> --pid <wrapper pid> --waited <s> [--lane express|repair] [--resumable <repo slug>:<ticket>] [-- <command...>]'); return 2;
   }
+  // Only the oldest live repair waiting is the one `on` would have given the lane slot.
+  if (event === 'would-lane' && !oldestRepair(cls, pid)) return 0;
   // The lock files carried this wait, so the broker was off for it whatever the slot kind's mode.
   logEvent({ event, kind: 'slot', key: cls, ...(resumable ? { resumable } : {}), ...waitNow(cls, pid, Number(waited), 'off', lane ?? 'shared'), ...(event === 'grant' ? { release } : {}) });
   if (event === 'queued') recordQueued(cls, pid, words, report);

@@ -1,7 +1,8 @@
 // The real-wrapper fixtures the with-lock lane suites share (test_with_lock_express.mjs,
 // test_with_lock_repair.mjs): a scratch directory, machine profiles, a PATH with no flock(1), the lease
-// log, a one-shot run and a held run. `prefix` names the scratch directory.
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+// log, a one-shot run and a held run, and the lock's holders as the lock files and the pass see them.
+// `prefix` names the scratch directory.
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
@@ -11,6 +12,24 @@ export const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 export const script = join(root, 'desk', 'bin', 'with-lock.sh');
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+// A lock's holders in lock directory `locks` by where they hold it: pool slot numbers, and `lane` for
+// the lane's lock. `lock` is the lock files' stem (`desk-test`, `desk-light`).
+export const holding = (locks, lock, lane) => {
+  const re = new RegExp(`^${lock.replace(/[.-]/g, '\\$&')}\\.lock(?:\\.(\\d+|${lane}))?(\\.d|\\.pid)$`);
+  return readdirSync(locks).flatMap((f) => {
+    const m = re.exec(f);
+    if (!m) return [];
+    const file = m[2] === '.d' ? join(locks, f, 'pid') : join(locks, f);
+    const pids = existsSync(file) ? readFileSync(file, 'utf8').split(/\s+/).filter(Boolean).map(Number) : [];
+    return pids.some(alive) ? [m[1] === lane ? lane : Number(m[1] ?? 1)] : [];
+  }).sort();
+};
+// Who holds lock `locks` (`test`, `light`) as the pass and a waiting run see it (suite-wait.mjs
+// lockHolders), with lock directory `dir` and environment `env`: its JSON text.
+export const seenHolders = (dir, locks, env) => spawnSync('node', ['--input-type=module', '-e',
+  `import { lockHolders } from ${JSON.stringify(join(root, 'desk', 'bin', 'suite-wait.mjs'))}; console.log(JSON.stringify([...lockHolders(process.argv[1], { locks: ${JSON.stringify(locks)} })]));`, dir],
+{ env, encoding: 'utf8' }).stdout.trim();
 
 export function wrapperCases(prefix) {
   const S = scratch(prefix);

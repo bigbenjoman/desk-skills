@@ -5,14 +5,13 @@
 // Real wrapper runs against a scratch lock directory, lease directory and machine profile per case, on
 // the mkdir path, the flock path where flock(1) exists, and the slot lease kind on. A repair's run is one
 // whose DESK_EXIT_KEY is a base sync's (base-<branch>), as spawn-worker.sh exports it.
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { alive, root, wrapperCases } from './with_lock_cases.mjs';
+import * as W from './with_lock_cases.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
-const { S, next, fresh, machine, PATHS, log, wl, hold, cleanup } = wrapperCases('with-lock-repair-');
+const { S, next, fresh, machine, PATHS, log, wl, hold, cleanup } = W.wrapperCases('with-lock-repair-');
 
 const ROWS = { 'lease-kinds': 'slot=off', 'lock-repair-lane': 'on', 'test-lock-slots': '1', 'test-cap': '4' };
 const caseOf = ({ rows = ROWS, extra = {} } = {}) => {
@@ -27,16 +26,8 @@ const caseOf = ({ rows = ROWS, extra = {} } = {}) => {
 const grants = (c) => log(c).filter((e) => e.event === 'grant').map((e) => e.lane ?? null);
 const wouldLane = (c) => log(c).filter((e) => e.event === 'would-lane').map((e) => [e.key, e.caller]);
 // The test lock's holders by where they hold it: pool slot numbers, and `repair` for the lane.
-const holding = (c) => readdirSync(c.locks).flatMap((f) => {
-  const m = /^desk-test\.lock(?:\.(\d+|repair))?(\.d|\.pid)$/.exec(f);
-  if (!m) return [];
-  const file = m[2] === '.d' ? join(c.locks, f, 'pid') : join(c.locks, f);
-  const pids = existsSync(file) ? readFileSync(file, 'utf8').split(/\s+/).filter(Boolean).map(Number) : [];
-  return pids.some(alive) ? [m[1] === 'repair' ? 'repair' : Number(m[1] ?? 1)] : [];
-}).sort();
-const seenHolders = (c) => spawnSync('node', ['--input-type=module', '-e',
-  `import { lockHolders } from ${JSON.stringify(join(root, 'desk', 'bin', 'suite-wait.mjs'))}; console.log(JSON.stringify([...lockHolders(process.argv[1], { locks: 'test' })]));`, c.locks],
-{ env: c.env, encoding: 'utf8' }).stdout.trim();
+const holding = (c) => W.holding(c.locks, 'desk-test', 'repair');
+const seenHolders = (c) => W.seenHolders(c.locks, 'test', c.env);
 
 try {
   for (const [path, extra] of PATHS) {
@@ -68,6 +59,21 @@ try {
     t('DS-1654 shadow: a repair waits for the pool (75), takes no lane, and logs a would-lane line', [r.status, holding(c), wouldLane(c)], [75, [1], [['test', 'repair']]]);
     const s = wl(c.env, ['test', '--timeout', '2', '--', 'true']);
     t('DS-1654 shadow: a standing run that waits logs none', [s.status, wouldLane(c).length], [75, 1]);
+    a.release(); await a.done;
+  }
+  // Shadow on the lock files, two repairs waiting together: `on` gives the one lane slot to one of them,
+  // so only the oldest logs a would-lane line, as the broker's shadow does.
+  {
+    const c = caseOf({ rows: { ...ROWS, 'lock-repair-lane': 'shadow' } });
+    const a = await hold(c.env, ['test']);
+    const first = await hold(c.repair, ['test', '--timeout', '4'], { ms: 0 });
+    await W.sleep(1000);
+    const second = await hold(c.repair, ['test', '--timeout', '2'], { ms: 0 });
+    const codes = await Promise.all([first.done, second.done]);
+    const lines = log(c).filter((e) => e.event === 'would-lane');
+    // The oldest's line was written with nobody else waiting; the second's would have counted the first.
+    t('DS-1654 shadow: two repairs wait together (75 each), and only the oldest logs a would-lane line',
+      [codes, lines.map((e) => [e.caller, e.queue])], [[75, 75], [['repair', 0]]]);
     a.release(); await a.done;
   }
   // AC4: no lock-repair-lane row, or one set off or to a value that does not read: a repair waits as

@@ -5,10 +5,10 @@
 // Real wrapper runs against a scratch lock directory, lease directory and machine profile per case,
 // on the mkdir path and, where flock(1) exists, the flock path. A small run is one called with
 // DESK_LIGHT_SMALL=1, as tests/related.sh calls it.
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { alive, root, sleep, wrapperCases } from './with_lock_cases.mjs';
+import * as W from './with_lock_cases.mjs';
+const { sleep, wrapperCases } = W;
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -29,13 +29,7 @@ const caseOf = ({ rows = ROWS, sample = reading(), extra = {} } = {}) => {
 };
 const grants = (c) => log(c).filter((e) => e.event === 'grant').map((e) => e.lane ?? null); // a pool slot's grant names the shared lane (DS-1655)
 // The light lock's holders by where they hold it: pool slot numbers, and `express` for the lane.
-const holding = (c) => readdirSync(c.locks).flatMap((f) => {
-  const m = /^desk-light\.lock(?:\.(\d+|express))?(\.d|\.pid)$/.exec(f);
-  if (!m) return [];
-  const file = m[2] === '.d' ? join(c.locks, f, 'pid') : join(c.locks, f);
-  const pids = existsSync(file) ? readFileSync(file, 'utf8').split(/\s+/).filter(Boolean).map(Number) : [];
-  return pids.some(alive) ? [m[1] === 'express' ? 'express' : Number(m[1] ?? 1)] : [];
-}).sort();
+const holding = (c) => W.holding(c.locks, 'desk-light', 'express');
 const ledger = (c) => (existsSync(join(c.locks, 'desk-admit.ledger')) ? readFileSync(join(c.locks, 'desk-admit.ledger'), 'utf8').trim().split('\n').map((l) => l.split(' ')[5]) : []);
 // The ledger once it holds `want`, or as it stands after 5 s: the wrapper on the mkdir path writes its
 // express line after it starts the command.
@@ -43,11 +37,8 @@ const ledgerHolds = async (c, want) => {
   for (let i = 0; i < 100 && JSON.stringify(ledger(c)) !== JSON.stringify(want); i++) await sleep(50);
   return ledger(c);
 };
-// Who holds the light lock as the pass and a waiting run see it (suite-wait.mjs), with this case's lock
-// and lease directories.
-const seenHolders = (c) => spawnSync('node', ['--input-type=module', '-e',
-  `import { lockHolders } from ${JSON.stringify(join(root, 'desk', 'bin', 'suite-wait.mjs'))}; console.log(JSON.stringify([...lockHolders(process.argv[1], { locks: 'light' })]));`, c.locks],
-{ env: c.env, encoding: 'utf8' }).stdout.trim();
+// Who holds the light lock as the pass and a waiting run see it, with this case's lock and lease directories.
+const seenHolders = (c) => W.seenHolders(c.locks, 'light', c.env);
 
 try {
   for (const [path, extra] of PATHS) {
