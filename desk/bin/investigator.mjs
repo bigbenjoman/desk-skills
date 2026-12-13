@@ -31,12 +31,11 @@ import { headlessCall, readMarked } from './decider.mjs';
 import { highestFilable, priorityOf } from './candidates.mjs';
 import { exportTree } from './host-head-run.mjs';
 import { jiraSearch } from './jira-search.mjs';
+import { INVESTIGATOR_OPENING } from './prompt-openings.mjs';
 import { INVESTIGATOR_TIMEOUT_MS, resultPath, sentryApi } from './sentry-watch.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const INVESTIGATOR_MARK = 'INVESTIGATOR_RESULT:';
-// How every investigator prompt starts.
-export const INVESTIGATOR_OPENING = 'You are desk\'s Sentry investigator for ';
 export const SESSION_TIMEOUT_MS = 10 * 60 * 1000;
 const EFFORT = 'low';
 const CALL_TIMEOUT_MS = 2 * 60 * 1000;

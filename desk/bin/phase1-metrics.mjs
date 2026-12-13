@@ -23,10 +23,10 @@
 // sessions, admits with a count in each window); a repo with no Phase 1 records in the window at all is
 // too few to judge on every metric, never a pass.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import * as E from './desk-env.mjs';
 import { callsLeft, rulesPath, statePath } from './batch-state.mjs';
-import { readDeciderLog, settleCounts } from './decider.mjs';
+import { readDeciderLog, runTime, settleCounts } from './decider.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
 import { readDecisions } from './decisions.mjs';
 import { fixed, flagVerdict, inside, MIN_WAITS, pct, repoRecordsOf, stopRows, verdictOf } from './gate-report.mjs';
@@ -42,12 +42,11 @@ export const PRE_COUNT_CALLS = 1;
 const DAY_MS = 86_400_000;
 
 // ---- reading -----------------------------------------------------------------------------------------
-const RUN_FILE = /^(\d{4}-\d\d-\d\dT\d\d)-(\d\d)-(\d\d)-(\d{3})Z\.json$/;
 // The decider sessions started under state folder `state`, in ms: its run records are named for the time.
 export function sessionTimes(state) {
   let names = [];
   try { names = readdirSync(join(state, 'decider')); } catch { return []; }
-  return names.flatMap((n) => { const m = RUN_FILE.exec(n); const ms = m ? Date.parse(`${m[1]}:${m[2]}:${m[3]}.${m[4]}Z`) : NaN; return Number.isFinite(ms) ? [ms] : []; });
+  return names.filter((n) => n.endsWith('.json')).map((n) => runTime(basename(n, '.json'))).filter(Number.isFinite);
 }
 
 const readJson = (path) => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return null; } };

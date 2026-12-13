@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { cacheReport, callerOf, requestOf, requestUsd, rangeWindow, windowsFromArgs, windowText, compareText, worktreeDirs } from '../desk/bin/cache-report.mjs';
 import { DECIDER_OPENING } from '../desk/bin/decider.mjs';
+import * as O from '../desk/bin/prompt-openings.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -71,6 +72,9 @@ t('an interactive session in a worktree is interactive, not a worker', callerOf(
 t('a headless session in a worktree is a worker', callerOf({ prompt: 'x', cwd: '/x/repo-worktrees/K', entrypoint: 'sdk-cli' }, WORKTREES), 'worker');
 t('so is one in a configured worktrees folder of another name', callerOf({ prompt: 'x', cwd: '/y/trees/K', entrypoint: 'sdk-cli' }, WORKTREES), 'worker');
 t('a headless session in a folder no repo runs workers in is other', callerOf({ prompt: 'x', cwd: '/z/other-worktrees/K', entrypoint: 'sdk-cli' }, WORKTREES), 'other');
+t('each other control-plane caller is named by its opening', [O.FOLLOW_OPENING, O.INVESTIGATOR_OPENING, O.EPIC_DRAFT_OPENING, O.EPIC_EDIT_OPENING, O.MISSES_OPENING].map((o) => callerOf({ prompt: `${o}x`, cwd: '/x/repo', entrypoint: 'sdk-cli' }, WORKTREES)),
+  ['follow-steps', 'investigator', 'epic planning', 'epic planning', 'review misses']);
+t('a dispute judge in a worktree is not a worker', callerOf({ prompt: `${O.JUDGE_OPENING}7`, cwd: '/x/repo-worktrees/K', entrypoint: 'sdk-cli' }, WORKTREES), 'dispute judge');
 
 // ---- AC5: a row per caller, from both logins
 t('AC5 triage: both passes, the 1h and 5m writes apart', row('triage'), [2, 2, 20, 400, 1000, 0]);

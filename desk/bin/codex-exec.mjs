@@ -219,7 +219,7 @@ async function review(rest) {
   if (r.error) return;
   const U = await import('./codex-usage.mjs');
   const wt = cd ?? process.cwd();
-  U.recordReviewCall({ dir: U.codexHome(), wt, since, answered, say,
+  U.recordReviewCall({ dir: U.codexHome(), wt, since, prompt, answered, say,
     fields: { role: 'review', checkout: wt, login: null, subscription: null, want: null, want_effort: null } });
 }
 

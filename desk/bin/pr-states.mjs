@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 
 export const PAGE = 20;
 // A CheckRun or StatusContext node as gh's --json statusCheckRollup gives it.
-const CONTEXTS = 'contexts(last:100){nodes{__typename ... on CheckRun{name status conclusion startedAt completedAt detailsUrl checkSuite{workflowRun{workflow{name}}}} ... on StatusContext{context state targetUrl createdAt}}}';
+export const CONTEXTS = 'contexts(last:100){nodes{__typename ... on CheckRun{name status conclusion startedAt completedAt detailsUrl checkSuite{workflowRun{workflow{name}}}} ... on StatusContext{context state targetUrl createdAt}}}';
 const FIELDS = `number headRefOid mergeStateStatus reviewDecision updatedAt autoMergeRequest{enabledAt} commits(last:1){nodes{commit{statusCheckRollup{${CONTEXTS}}}}}`;
 
 // The query for one page of PR numbers, each aliased p<n>.

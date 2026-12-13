@@ -580,13 +580,10 @@ import {
   unpromotedBase,
 } from './intake.mjs';
 import {
-  advanceRequests,
   claudeAncestor,
-  dropRequests,
   kindMode,
   ledgerStarts,
   releasePreviews,
-  resumableRequests,
   slotPools,
 } from './leases.mjs';
 import {
@@ -754,8 +751,8 @@ import {
   cloudEtaOf,
 } from './pass/cloud-advance.mjs';
 import {
-  crashedUploadBodies,
   decideCrashedUploads,
+  withCrashedBodies,
 } from './pass/crashed-uploads.mjs';
 import {
   passCtx,
@@ -819,8 +816,11 @@ import {
   handedOff,
   pumpUploads,
   recordDone,
+  recordNoProgress,
+  settleUploadFaults,
   uploadShots,
 } from './pass/liveness.mjs';
+import { lockRequestsRun } from './pass/lock-requests-run.mjs';
 import { decideLockRequests } from './pass/lock-requests.mjs';
 import {
   mergeStalls,
@@ -1309,7 +1309,6 @@ import * as ST from './stuck-time.mjs';
 import {
   dirUsers,
   holdersText,
-  lockFileRuns,
   lockGate,
   lockHolderRuns,
   lockHolderStamps,
@@ -2816,12 +2815,12 @@ function hostActionOf(t, question) {
 
 // ---- advance running tickets --------------------------------------------
 const onJira = /^jira\b/i.test(String(E.configValue('tracker') ?? '').trim());
-// The decision is pass/advance.mjs decideAdvance, run for each running ticket in turn: each ticket's
-// snapshot is read as its turn comes, and its reads and writes are the handlers below, made as the
-// decision yields them (runSteps).
+// The decision is pass/advance.mjs decideAdvance, run for each running ticket in turn: its snapshot is read
+// then, and its reads and writes are the handlers below, made as the decision yields them (runSteps).
 const ADVANCE_HANDLERS = {
   ...PHASE_HANDLERS,
   cloud: (a, s) => advanceCloud(CTX, s.t),
+  'no-progress': (a, s) => recordNoProgress(CTX, s.t, s.log, a.repeat),
   'session-procs': (a) => sessionProcs(a.sid),
   'open-pr': (a) => openPr(a.branch) ?? '',
   // The open PRs, not from forks, whose title or head names the key, from the pass's one open-PR list;
@@ -2980,11 +2979,7 @@ for (const t of rows.filter((r) => r.state === 'running')) {
 pumpUploads(CTX);
 runPhase({
   name: 'crashed uploads',
-  snapshot: () => {
-    const s = { ...baseSnapshot(), allowed: uploadPerm === 'yes' || !!process.env.DESK_UPLOAD_APPROVED, uploaded: new Set(CTX.uploadedThisPass) };
-    s.bodies = Object.fromEntries(crashedUploadBodies(s).map((pr) => [pr, prBody(pr)]));
-    return s;
-  },
+  snapshot: () => withCrashedBodies({ ...baseSnapshot(), allowed: uploadPerm === 'yes' || !!process.env.DESK_UPLOAD_APPROVED, uploaded: new Set(CTX.uploadedThisPass) }, prBody),
   decide: decideCrashedUploads,
   handlers: { ...PHASE_HANDLERS, upload: (a, s) => uploadShots(CTX, s.tickets[a.key], a.pr, a.dir) },
   report,
@@ -3502,6 +3497,8 @@ runPhase({
   handlers: PHASE_HANDLERS,
   report,
 });
+// Made here, before any resume starts: with lock-exit-resume not acting, it drops this repo's away requests.
+const LOCK_REQUESTS = lockRequestsRun({ env: E, dry: DRY, queueFile: QUEUE_FILE, tickets: () => queue().tickets, report });
 const CLEARS_HANDLERS = {
   ...PHASE_HANDLERS,
   'merge-park': (a, s) => {
@@ -3510,7 +3507,8 @@ const CLEARS_HANDLERS = {
   },
   check: (a, s) => {
     const t = s.tickets[a.key];
-    return checkCond(a.cond, { ...clearsRead, push: (p) => pushParked(t, p), file: (f) => existsSync(condPath(f, { worktree: t.worktree, state: STATE })) });
+    return checkCond(a.cond, { ...clearsRead, push: (p) => pushParked(t, p), file: (f) => existsSync(condPath(f, { worktree: t.worktree, state: STATE })),
+      lock: (pool) => LOCK_REQUESTS.parkFree(t.key, pool) });
   },
   'own-merged': (a, s) => { try { return { pr: ownMergedPr(s.tickets[a.key]) }; } catch (e) { return { error: e.message }; } },
   // Whether a park's "ticket <KEY> done" has a PR of KEY still open, as the reconcile step reads it.
@@ -5779,7 +5777,9 @@ const takeLockRoom = (locks) => {
   for (const l of locks) lockRoom[l] -= 1;
   return false;
 };
+// A resume with a slot offered to its lock request is never held: that slot waits for it alone.
 const lockQueueHolds = (r) => {
+  if (LOCK_REQUESTS.offered(r)) return false;
   const bound = suiteBound(r);
   if (bound === 'fresh') return testQueueFull;
   return !!bound && takeLockRoom(['test', 'light']);
@@ -7922,8 +7922,10 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     `model_tier=${models.off ? 'null' : tier}`, `model=${model || 'default'}`, `model_fallback=${pre.fellBack ?? 'null'}`, `finder_fallback=${pre.finderFellBack ?? 'null'}`, `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`, pick.row, 'spawn_failed=null', 'out_of_scope=null', 'usage_unrecognised=null',
     // A fresh session has not been resumed, and starts at Stage 0 rather than from a handoff.
     'resume=null', 'resume_why=null', 'resumes=null', 'resume_limits=null', 'budget_resumed=null', 'usage_paused=null', 'reboot_stops=null', 'reboot_stop_at=null',
-    // A try sent in place of Stage 7 keeps the cost of the sessions before it (handedOff).
-    'handoff=null', 'handoff_stage=null', ...(t.fix?.replaces && !t.fix.finished ? [] : ['handoff_cost=null']), 'handoff_mid=null', 'handoff_repeats=null', 'handoff_mid_runs=null', 'handoff_head=null', 'handoff_stuck=null', 'handoff_pct=null', 'images_dir=null',
+    // A try sent in place of Stage 7 keeps the cost of the sessions before it (handedOff). A resume whose
+    // lock park cleared (lock_resume) is the same run carried on, so it keeps every handoff counter: its
+    // exit for the lock counts as no handoff.
+    ...(t.lock_resume ? ['lock_resume=null'] : ['handoff=null', 'handoff_stage=null', ...(t.fix?.replaces && !t.fix.finished ? [] : ['handoff_cost=null']), 'handoff_mid=null', 'handoff_repeats=null', 'handoff_mid_runs=null', 'handoff_head=null', 'handoff_stuck=null', 'handoff_pct=null', 'images_dir=null']),
     // The round the upload queue's jobs belong to: the last round's job was dropped before setup
     // (claimForSpawn), and a result of it that ends after this is not recorded (pumpUploads). A
     // handoff's session is the same round.
@@ -9313,6 +9315,8 @@ runSteps({
   handlers: UNDRAFT_HANDLERS,
   report,
 });
+// The last step that uploads has run.
+settleUploadFaults(CTX);
 // A draft this pass newly left on review gaps desk settles itself (§3 accept-review-gaps unset,
 // accept-gaps.mjs agentSettles) is settled now, as a ready PR's are in applyFix, and its DRAFT line is
 // taken back off the person's list: it never waits on them (DS-1460 AC1). grantedPost posts nothing
@@ -10246,29 +10250,9 @@ runPhase({
 // ended are dropped, and the queue's handoffs to resumes are moved on (pass/lock-requests.mjs).
 runPhase({
   name: 'lock requests',
-  snapshot: () => {
-    let requests = null;
-    try { requests = resumableRequests(); } catch { /* an unreadable store drops nothing */ }
-    let tickets = null;
-    if (requests?.length && REPO_SLUG != null) {
-      try {
-        // A transfer writes a ticket into its new batch before taking it out of its old one, so reading
-        // the other batches on both sides of this batch's queue never misses a ticket moving between two.
-        const others = () => listBatches(REPO_SLUG).filter((b) => resolve(b.queue) !== resolve(QUEUE_FILE) && existsSync(b.queue))
-          .flatMap((b) => Object.entries(readQueue(b.queue).tickets ?? {}));
-        const before = others();
-        tickets = new Map(Object.entries(queue().tickets));
-        for (const [k, t] of [...before, ...others()]) if (!tickets.has(k)) tickets.set(k, t);
-      } catch { tickets = null; /* a batch that does not read may hold the ticket */ }
-    }
-    return { requests, tickets, repo: REPO_SLUG, dry: DRY };
-  },
+  snapshot: LOCK_REQUESTS.snapshot,
   decide: decideLockRequests,
-  handlers: {
-    ...OUT_HANDLERS,
-    'drop-requests': (a) => { try { dropRequests(a.drops); } catch (e) { report.failed.push(`lock requests: could not drop ${a.drops.map((d) => d.ticket).join(', ')}: ${String(e?.message ?? e).split('\n')[0]}`); } },
-    'advance-requests': () => { try { advanceRequests({ env: E, outside: lockFileRuns(E.lockDir()) }); } catch (e) { report.failed.push(`lock requests: could not move the queue's handoffs on: ${String(e?.message ?? e).split('\n')[0]}`); } },
-  },
+  handlers: { ...OUT_HANDLERS, ...LOCK_REQUESTS.handlers },
   report,
 });
 
@@ -10510,7 +10494,7 @@ if (!DRY) {
 const qEnd = queue();
 const verdictSnap = {
   ...baseSnapshot(), tickets: qEnd.tickets, queue: qEnd, report, blocked, putOff: new Set(Object.values(qEnd.tickets).filter(putOff).map((t) => t.key)),
-  parkNotes, prStates, gatePending, epicPending, promotionPending, followPending, previewDbPending, spawned: report.spawned.length,
+  parkNotes, prStates, gatePending, epicPending, promotionPending, followPending, previewDbPending, uploadFaultPending: CTX.uploadFaults.length > 0, spawned: report.spawned.length,
   clearsWhenMaxMs: clearsWhenMaxMs(),
 };
 const { waiting, parked, idle, status, needsYou } = verdictOf(verdictSnap);
@@ -10715,8 +10699,7 @@ if (!DRY && ledgerOn()) {
   // What each ask's steps cost in tokens, each step once its figures can be read (ask-ledger.mjs measure).
   lines.push(...measureAsks(STATE, { queue: QUEUE_FILE, on: true, by: 'pass' }));
 }
-// Each ended worker session's usage line, once per reading of its log, whatever the ledger lever says
-// (usage-ledger.mjs recordSessions).
+// Each ended worker session's usage line, whatever the ledger lever says (usage-ledger.mjs recordSessions).
 if (!DRY) lines.push(...await recordSessions(STATE, { queue: QUEUE_FILE }));
 // And each ended cloud session's, from its usage hook's ref on origin (usage-ledger.mjs recordCloudUsage).
 if (!DRY) lines.push(...recordCloudUsage(STATE, { queue: QUEUE_FILE, cwd: MAIN }));
