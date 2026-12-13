@@ -215,7 +215,7 @@ export const COMMANDS = Object.freeze({
   'ship-times.mjs': { first: R },
   'skill-eval.mjs': { '': R },
   'skill-ride.mjs': { '': R },
-  'slot-lease.mjs': { mode: R, take: W, note: W, holders: R, 'in-slot': R },
+  'slot-lease.mjs': { mode: R, 'repair-lane': R, take: W, note: W, holders: R, 'in-slot': R },
   'spawn-worker.sh': { '': W },
   'spend-check.mjs': { run: W },
   'spine-review.mjs': { brief: R, questions: R },

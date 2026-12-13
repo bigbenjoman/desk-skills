@@ -192,7 +192,9 @@ runs this itself after its own merges.
   Read check state with `gh pr checks <n> --json name,state,bucket`, or `awk -F'\t'` on the plain
   output: it is tab-separated, and a check name carrying an emoji breaks whitespace splitting.
 - **Wait for checks with `node ~/.claude/desk/bin/pr-watch.mjs checks <n>`** in the background, never
-  a loop over `gh pr checks`: GitHub runs no checks on a PR that conflicts with its base, so such a
+  a loop over `gh pr checks`. With mirror reads on it waits on the GitHub mirror and sends no GitHub
+  call, reporting within seconds of the mirror seeing the checks finish; with the mirror down it polls
+  every 60 seconds and says `mirror-degraded`. GitHub runs no checks on a PR that conflicts with its base, so such a
   loop never settles. The watch ends on that too, with a line `PR #<n> conflicts with <base>`: that
   is `DIRTY`, below, with three additions. Update onto the base the line names, which for a stacked
   PR is not `<default>`, by merge or rebase as §5 Repo instructions say. Re-run Stage 4's checks as

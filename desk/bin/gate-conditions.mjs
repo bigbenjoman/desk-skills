@@ -20,7 +20,7 @@
 // for an override to on or for the repo's levers row naming it). The lock-order row is read from the
 // lease log: a wait line's order_mode, a would-serve line (shadow) and a pass-over line
 // (fifo-repair-bounded); lease-kinds' slot entry from a test lock wait line's slot_mode, leaving out the
-// express lane's, which takes no lease whatever the kind. A row is in force only where the last line
+// express and repair lanes', which take no lease whatever the kind. A row is in force only where the last line
 // before the window records it and no line in the window records anything else: a row nothing records,
 // or one whose window start nothing shows, is not, whatever it is set to today.
 //
@@ -136,6 +136,9 @@ export function holdsIn(lines) {
   return out;
 }
 
+// The lanes outside a pool (the light lock's express lane, the test lock's repair lane): a grant there
+// takes no lease, so its line says nothing of the slot kind.
+const LANES = new Set(['express', 'repair']);
 // What one parsed lease log line records of a row `requires` can name: [{ key, at, value, source }].
 export function modesSeen(e) {
   const at = Date.parse(e?.at);
@@ -143,7 +146,7 @@ export function modesSeen(e) {
   if (e.event === 'would-serve') return [{ key: 'lock-order', at, value: 'shadow', source: 'would-serve' }];
   if (e.event === 'pass-over') return [{ key: 'lock-order', at, value: 'fifo-repair-bounded', source: 'pass-over' }];
   if (!Number.isFinite(e.wait_s)) return [];
-  const slot = typeof e.slot_mode === 'string' && LOCK_OF[e.key] === 'test' && e.lane !== 'express';
+  const slot = typeof e.slot_mode === 'string' && LOCK_OF[e.key] === 'test' && !LANES.has(e.lane);
   return [...(typeof e.order_mode === 'string' ? [{ key: 'lock-order', at, value: e.order_mode, source: 'wait' }] : []),
     ...(slot ? [{ key: 'lease-kinds slot', at, value: e.slot_mode, source: 'wait' }] : [])];
 }
