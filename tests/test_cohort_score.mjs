@@ -96,7 +96,15 @@ for (const rotate of [false, true]) {
   t(`a merge's ledger line cut off is incomplete, never a score without it${rotate ? ', its events archived since too' : ''}`, [live === '', log.events.length, s.status, s.why], [rotate, 13, ...CUT]);
 }
 t('a record lost before the week leaves the score standing; one lost after its last horizon may be its merge, recorded late', [week.from - 1, MATURE + 1, Infinity].map((lost) => score({ lost }).c).map((c) => c.ratio ?? c.status), [6, 'incomplete', 'incomplete']);
-t('a gap in the ledger\'s numbers is a lost record too, dated by the next event that is no merge', [C.lostBy({ events: EVENTS.filter((e) => e.seq !== 7), torn: [], gaps: [{ after: 6, next: 8 }] }), C.lostBy({ events: EVENTS, torn: [], gaps: [] })], [Date.parse('2026-11-05T09:00:00.000Z'), -Infinity]);
+t('a gap in the ledger\'s numbers is a lost record too, dated by the next event that is no merge', [C.lostBy({ events: EVENTS.filter((e) => e.seq !== 7), torn: [], gaps: [{ after: 6, next: 8 }] }), C.lostBy({ events: EVENTS, torn: [], gaps: [] })], [Date.parse('2026-11-05T09:00:00.000Z') + C.WRITE_LAG_MS, -Infinity]);
+// A record lost on the week's first day, then event `type` dated the day before it, then an event of Monday's.
+const lostAt = (type, before = '2026-10-31T12:00:00Z') => C.lostBy({ torn: [], gaps: [{ after: 1, next: 3 }],
+  events: [{ seq: 1, type: 'stuck', at: before }, { seq: 3, type, at: '2026-10-31T23:50:00Z' }, { seq: 4, type: 'admitted', at: '2026-11-02T09:00:00Z' }] });
+for (const type of ['merged', 'automerge_armed', 'automerge_disarmed', 'ask_answered', 'ask_presented']) {
+  t(`a record lost in the week with a backdated ${type} after it leaves the week incomplete`, [lostAt(type), score({ lost: lostAt(type) }).c.status], [Date.parse('2026-11-02T09:01:00Z'), 'incomplete']);
+}
+t('a loss is never dated before an event written ahead of it', lostAt('admitted', '2026-11-01T08:00:00Z'), Date.parse('2026-11-01T08:00:00Z'));
+t('nor before the day ends where the next event waited on the ledger lock over midnight', C.lostBy({ torn: [], gaps: [{ after: 0, next: 2 }], events: [{ seq: 2, type: 'admitted', at: '2026-10-31T23:59:59Z' }] }) >= week.from, true);
 t('a week with no admission says so', lineOf(score({ events: EVENTS.slice(0, 1) }).text, REPO), 'o__acme: no ticket admitted');
 
 // ---- AC7: maturity -----------------------------------------------------------------------------------------
@@ -125,7 +133,7 @@ t('AC8 cash as entered, unknown where not', lineOf(used, 'cash'), 'cash, as ente
 const mergeEv = (key, pr, at, base, batch) => ({ type: 'merged', key, batch, at, data: { by: 'd', pr, head_sha: 'aaaaaaa', base } });
 const field = (key, merge, batch) => ({ type: 'legacy_set', key, batch, at: merge.at, data: { fields: { merge } } });
 const epic = { name: 'E-1', q: { base: 'feat/e-1', tickets: {}, promotion: { pr: 50, merged_at: '2026-11-06T00:00:00Z' } } };
-const standing = { name: null, q: { tickets: { 'A-4': {}, 'A-9': { pr_status: { pr: 7, url: 'https://github.com/o/other/pull/7' } } } } };
+const standing = { name: null, q: { tickets: { 'A-4': { merge: { pr: 44 } }, 'A-9': { pr_status: { pr: 7, url: 'https://github.com/o/other/pull/7' } } } } };
 // E-2's promotion PR is recorded with no merge, as a person's merge of it leaves an archived batch's queue.
 const unread = { name: 'E-2.1', archived: 'E-2', q: { base: 'feat/e-2', tickets: {}, promotion: { pr: 60 } } };
 const merges = (evs, view) => C.mainMerges(evs, { home: 'main', ghRepo: 'o/acme', batches: [standing, epic, unread], view });
@@ -140,6 +148,21 @@ t('but not where the same merge is recorded with its base too', merges([mergeEv(
 const child = [mergeEv('A-7', 47, at, 'feat/e-2', 'E-2')];
 t('a promotion no queue records is read from GitHub: merged, open, and unread', [{ state: 'MERGED', mergedAt: '2026-11-08T00:00:00Z' }, { state: 'OPEN', mergedAt: null }, null].map((v) => merges(child, () => v)).map((m) => [m.merges, m.unplaced.map((u) => u.key)]),
   [[[{ key: 'A-7', id: 60, at: Date.parse('2026-11-08T00:00:00Z') }], []], [[], []], [[], ['A-7']]]);
+// Base feat/r, and the name R, reused: R-1 merged there as PR 70 in the archived batch, whose promotion was PR
+// 71, and was admitted again into the live one, listed first, whose promotion was PR 81.
+const reused = ({ oldStart = '2026-11-01T00:00:00Z', newStart = '2026-11-07T00:00:00Z', oldQ = {}, newRow = {} } = {}) => [
+  { name: 'R', q: { base: 'feat/r', started_at: newStart, tickets: { 'R-1': newRow }, promotion: { pr: 81, merged_at: '2026-11-12T00:00:00Z' } } },
+  { name: 'R (archived)', archived: 'R', q: { base: 'feat/r', started_at: oldStart, tickets: { 'R-1': { result: { pr: 70 } } }, promotion: { pr: 71, merged_at: '2026-11-05T00:00:00Z' }, ...oldQ } }];
+const reusedMerge = (batches, { pr = 70, base = 'feat/r', when = at, view = () => null } = {}) => {
+  const m = C.mainMerges([base ? mergeEv('R-1', pr, when, base, 'R') : field('R-1', { pr, base, at: when }, 'R')], { home: 'main', ghRepo: 'o/acme', batches, view });
+  return [m.merges.map((x) => x.id), m.unplaced.map((u) => u.key)];
+};
+t('a base reused: each merge is its own batch\'s, by when each started', [reusedMerge(reused()), reusedMerge(reused(), { pr: 80, when: '2026-11-09T00:00:00Z' })], [[[71], []], [[81], []]]);
+t('so is one recorded with no base', reusedMerge(reused(), { base: null }), [[71], []]);
+t('with no start recorded, by the row that names its PR', reusedMerge(reused({ oldStart: null, newStart: null })), [[71], []]);
+t('and not counted, by name, where no row does, or the earlier batch is gone', [reusedMerge(reused({ oldStart: null, newStart: null, oldQ: { tickets: {} } })), reusedMerge(reused().slice(0, 1))], [[[], ['R-1']], [[], ['R-1']]]);
+t('nor where the earlier batch\'s promotion was closed, which the later one\'s may have carried', reusedMerge(reused({ oldQ: { promotion: { pr: 71 } } }), { view: () => ({ state: 'CLOSED', mergedAt: null }) }), [[], ['R-1']]);
+t('the later batch\'s own merge, its promotion still open, is not on main', reusedMerge(reused().map((b, i) => (i ? b : { ...b, q: { ...b.q, promotion: { pr: 81 } } })), { pr: 80, when: '2026-11-09T00:00:00Z', view: () => ({ state: 'OPEN', mergedAt: null }) }), [[], []]);
 
 // ---- the command --------------------------------------------------------------------------------------------------
 t('the weeks asked for: this one and the four before it, or those named', [C.parseArgs([], Date.parse('2026-12-12T12:00:00Z')), C.parseArgs(['--from', '2026-11-01', '--to', '2026-11-28'])].map((ws) => [ws[0].days[0], ws.at(-1).days[0], ws.length]),

@@ -127,6 +127,9 @@ export const ASK_EVENTS = ['ask_raised', 'ask_presented', 'ask_answered', 'ask_a
 // that writer is in. They are history, so they never move a ticket into that batch, and queue.json
 // never owes the log one (queue-ledger.mjs).
 export const HISTORY_EVENTS = ['automerge_armed', 'automerge_disarmed', 'merge_stages', 'stuck', 'verdict_read', 'shadow_review', 'shadow_hold', ...ASK_EVENTS];
+// The ticket events whose `at` can be well before their append: a merge's own time, a merge-log line's, an
+// answer's, or the start of the run that appends an ask's steps. Every other event is dated as it is written.
+export const DATED_EARLIER = ['merged', 'automerge_armed', 'automerge_disarmed', ...ASK_EVENTS];
 const UNFINISHED = STATES.filter((s) => !FINISHED.includes(s));
 const ANY = [null, ...STATES];
 const KEEP = Symbol('unchanged');

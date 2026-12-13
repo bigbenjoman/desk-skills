@@ -44,7 +44,7 @@ import { ghPr } from './phase2-metrics.mjs';
 import { STANDING } from './queue-ledger.mjs';
 import { everyTicket, mergedPrs, recordedPr } from './queue-store.mjs';
 import { keyOf, quotaSubscriptions, readBilling, readSnapshots, readingsOf } from './quota-snapshot.mjs';
-import { read as readLedger } from './ticket-ledger.mjs';
+import { DATED_EARLIER, read as readLedger } from './ticket-ledger.mjs';
 import { readLines, readUsageLog } from './usage-ledger.mjs';
 import { readSpend, readWindow, runOf, weekReport, weekTo } from './usage-week.mjs';
 
@@ -81,12 +81,31 @@ export function admissionsOf(events) {
 }
 
 // The time (ms) by which ticket ledger `log` (ticket-ledger.mjs read) had lost the last record it lost, -Infinity
-// with none: the next event's, passing over merges, which are dated when they merged and not when written. The
-// lost one can be such a merge, so it may belong to any week that began before then.
-export const lostBy = ({ events, torn, gaps }) => Math.max(-Infinity, ...[...gaps, ...torn].map(({ after }) => {
-  const next = events.find((e) => e.seq > after && e.type !== 'merged');
-  return next ? ms(next.at) : Infinity;
-}));
+// with none: that of the next event dated as it was written (ticket-ledger.mjs DATED_EARLIER are not), with
+// WRITE_LAG_MS for its wait on the ledger lock, and never before an event written ahead of the loss. The lost one
+// can be a merge, dated when it merged, so it may belong to any week that began before then.
+export const WRITE_LAG_MS = 60_000;
+export const lostBy = ({ events, torn, gaps }) => [...gaps, ...torn].reduce((lost, { after }) => {
+  const next = events.find((e) => e.seq > after && !DATED_EARLIER.includes(e.type));
+  if (!next) return Infinity;
+  return events.reduce((at, e) => (e.seq <= after ? Math.max(at, ms(e.at)) : at), Math.max(lost, ms(next.at) + WRITE_LAG_MS));
+}, -Infinity);
+
+// Which of `batches` was running at `at` (ms), undefined where nothing says. Batches on one base, or of one name,
+// follow each other, so it is the last to start by then. One moved from the standing slot records no start:
+// beside another, it is the one `mine` picks.
+const startOf = (b) => ms(b.q.started_at);
+function runningAt(batches, at, mine) {
+  const begun = batches.filter((b) => !(startOf(b) > at));
+  if (begun.length < 2) return begun[0];
+  if (begun.every((b) => Number.isFinite(startOf(b)))) return begun.reduce((a, b) => (startOf(b) > startOf(a) ? b : a));
+  const own = begun.filter(mine);
+  return own.length === 1 ? own[0] : undefined;
+}
+// Whether queue ticket `t` records merge `m` as its own: by its PR, or by its time where it names none. A ticket
+// admitted again into another batch has a row there that does not.
+const recordsMerge = (t, m) => !!t && (m.pr == null ? [t.merge?.at, t.merged_at].includes(m.at)
+  : [t.merge?.pr, t.result?.pr, t.pr_status?.pr, ...mergedPrs(t).map((x) => x.pr)].some((pr) => pr != null && Number(pr) === Number(m.pr)));
 
 // Each merge `events` record that reached `home`, the default branch of GitHub repo `ghRepo`: { merges: [{ key,
 // id (its PR, or its ticket where the merge names none), at }], unplaced: [{ key, at }] }, `unplaced` the merges
@@ -103,8 +122,8 @@ export function mainMerges(events, { home, ghRepo, batches, view }) {
     const m = e.type === 'merged' ? { ...e.data, at: e.at } : e.data?.fields?.merge;
     const at = ms(m?.at);
     if (!Number.isFinite(at)) continue;
-    const named = batches.filter((b) => (b.archived ?? b.name ?? STANDING) === e.batch);
-    const holding = named.find((b) => everyTicket(b.q)[e.key]);
+    const mine = (b) => recordsMerge(everyTicket(b.q)[e.key], m);
+    const holding = runningAt(batches.filter((b) => (b.archived ?? b.name ?? STANDING) === e.batch && mine(b)), at, mine);
     if (!m.base && holding) {
       // Closed on a PR merged in another repo: only its url, on the ticket's row, says so.
       const t = everyTicket(holding.q)[e.key];
@@ -113,17 +132,18 @@ export function mainMerges(events, { home, ghRepo, batches, view }) {
     }
     const base = m.base ?? (holding ? holding.q.base || home : null);
     if (base === home) { place(e.key, m, m.pr ?? e.key, at); continue; }
-    // The batch whose promotion takes `base` to main: the one on it, for a batch can leave the slot its merges
-    // name (move-batch.mjs), else the ticket's own, where that is on a base.
+    // The batch whose promotion takes `base` to main: the one on it then, for a batch can leave the slot its
+    // merges name (move-batch.mjs) and a later one can take its base, else the ticket's own, where that is on one.
     const on = base ? batches.filter((b) => b.q.base === base) : [];
-    const batch = on.find((b) => everyTicket(b.q)[e.key]) ?? on.at(-1) ?? (holding?.q.base ? holding : null);
+    const batch = on.length ? runningAt(on, at, mine) : (holding?.q.base ? holding : null);
     const q = batch?.q;
     const recorded = q && promotionPr(q, { merged_at: m.at });
     if (recorded) { place(e.key, m, recorded.pr, ms(recorded.merged_at)); continue; }
     const asked = q?.promotion?.pr != null && !recordedPromotion(q) ? view(q.promotion.pr) : undefined;
     if (ms(asked?.mergedAt) > at) place(e.key, m, q.promotion.pr, ms(asked.mergedAt));
-    // An archived batch with no promotion to ask about may have reached main by another way.
-    else if (!q || asked === null || (asked === undefined && batch.archived)) unsure.push({ key: e.key, at, name: nameOf(e.key, m) });
+    // An archived batch with no promotion to ask about may have reached main by another way, as may one whose
+    // base a later batch took: that one's promotion can carry what its own did not.
+    else if (!q || asked === null || (asked === undefined && batch.archived) || on.some((b) => b !== batch && !(startOf(b) < startOf(batch)))) unsure.push({ key: e.key, at, name: nameOf(e.key, m) });
   }
   return { merges, unplaced: unsure.filter((u) => !placed.has(u.name)).map(({ key, at }) => ({ key, at })) };
 }
