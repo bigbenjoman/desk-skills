@@ -136,7 +136,7 @@ export function reviewExperts(rows = (() => { try { return configValues('review-
 // `codex` for a Codex finder call), its Codex review calls, and the usage window readings it holds first
 // and last.
 export function runFacts(logText, { experts = [] } = {}) {
-  const { events, spawn, init, session, started, start_stage } = runStart(logText);
+  const { events, spawn, init, result, session, started, start_stage } = runStart(logText);
   const use = logTokenUse(logText);
   const usage = logUsage(logText);
   const tokens = use ? Object.fromEntries(TOKEN_KINDS.map((k) => [k, use[k]])) : null;
