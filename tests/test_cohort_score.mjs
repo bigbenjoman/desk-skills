@@ -19,7 +19,8 @@ mkdirSync(join(T, 'home'), { recursive: true });
 
 const C = await import('../desk/bin/cohort-score.mjs');
 const W = await import('../desk/bin/usage-week.mjs');
-const { append, ledgerPaths, read: readLedger } = await import('../desk/bin/ticket-ledger.mjs');
+const { append, ledgerPaths, noteMissed, read: readLedger } = await import('../desk/bin/ticket-ledger.mjs');
+const { attachArchive } = await import('../desk/bin/queue-store.mjs');
 const FIX = fileURLToPath(new URL('./fixtures/cohort-score', import.meta.url));
 const rowsIn = (f) => readFileSync(join(FIX, f), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 const EVENTS = rowsIn('events.jsonl');
@@ -39,11 +40,13 @@ const NO_USAGE = { subs: [], snapshots: [], billing: { rows: [] } };
 function score({ events = EVENTS, lines = LINES, requests = REQUESTS, now = MATURE, batches = [{ name: null, q: { tickets: {} } }], rows = {}, gone = [], lost = -Infinity, usage = NO_USAGE } = {}) {
   const spend = requests.map((q) => ({ ...q, at: Date.parse(q.at) }));
   const coverage = new Map(C.cohortWeeks('2026-11-01', '2026-11-20').map((w) => [w.days[0], W.weekReport({ lines, spend, week: w })]));
-  const merged = C.mainMerges(events, { home: 'main', ghRepo: 'o/acme', batches });
-  const c = C.cohortOf({ repo: REPO, week, events, lost, merged, lines, coverage, now, rowsOf: (as) => [...new Set(as.map((a) => a.key))].filter((key) => !gone.includes(key)).map((key) => ({ key, size: SIZES[key] ?? null, ...rows[key] })) });
+  const placed = (evs) => C.mainMerges(evs, { home: 'main', ghRepo: 'o/acme', batches });
+  const gap = C.unlogged(events, batches);
+  const c = C.cohortOf({ repo: REPO, week, events, lost, merged: placed(events), missing: { ...gap, merges: placed(gap.merges) }, lines, coverage, now, rowsOf: (as) => [...new Set(as.map((a) => a.key))].filter((key) => !gone.includes(key)).map((key) => ({ key, size: SIZES[key] ?? null, ...rows[key] })) });
   return { c, text: C.scoreText([{ week, cohorts: [c], usage: C.quotaAndCash(week, usage) }]) };
 }
 const without = (f) => (xs) => xs.filter((x) => !f(x));
+const put = (f, text) => { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, text); };
 const lineOf = (text, start) => text.split('\n').find((l) => l.trim().startsWith(start))?.trim() ?? null;
 
 t('a cohort week is Sunday to Saturday', [week.days[0], week.days.at(-1)], ['2026-11-01', '2026-11-07']);
@@ -96,15 +99,44 @@ for (const rotate of [false, true]) {
   t(`a merge's ledger line cut off is incomplete, never a score without it${rotate ? ', its events archived since too' : ''}`, [live === '', log.events.length, s.status, s.why], [rotate, 13, ...CUT]);
 }
 t('a record lost before the week leaves the score standing; one lost after its last horizon may be its merge, recorded late', [week.from - 1, MATURE + 1, Infinity].map((lost) => score({ lost }).c).map((c) => c.ratio ?? c.status), [6, 'incomplete', 'incomplete']);
-t('a gap in the ledger\'s numbers is a lost record too, dated by the next event that is no merge', [C.lostBy({ events: EVENTS.filter((e) => e.seq !== 7), torn: [], gaps: [{ after: 6, next: 8 }] }), C.lostBy({ events: EVENTS, torn: [], gaps: [] })], [Date.parse('2026-11-05T09:00:00.000Z') + C.WRITE_LAG_MS, -Infinity]);
+t('a gap in the ledger\'s numbers is a lost record too, dated by the next event that is no merge', [C.lostBy({ events: EVENTS.filter((e) => e.seq !== 7), torn: [], gaps: [{ after: 6, next: 8 }], missed: [] }), C.lostBy({ events: EVENTS, torn: [], gaps: [], missed: [] })], [Date.parse('2026-11-05T09:00:00.000Z') + C.WRITE_LAG_MS, -Infinity]);
 // A record lost on the week's first day, then event `type` dated the day before it, then an event of Monday's.
-const lostAt = (type, before = '2026-10-31T12:00:00Z') => C.lostBy({ torn: [], gaps: [{ after: 1, next: 3 }],
+const lostAt = (type, before = '2026-10-31T12:00:00Z') => C.lostBy({ torn: [], gaps: [{ after: 1, next: 3 }], missed: [],
   events: [{ seq: 1, type: 'stuck', at: before }, { seq: 3, type, at: '2026-10-31T23:50:00Z' }, { seq: 4, type: 'admitted', at: '2026-11-02T09:00:00Z' }] });
 for (const type of ['merged', 'automerge_armed', 'automerge_disarmed', 'ask_answered', 'ask_presented']) {
   t(`a record lost in the week with a backdated ${type} after it leaves the week incomplete`, [lostAt(type), score({ lost: lostAt(type) }).c.status], [Date.parse('2026-11-02T09:01:00Z'), 'incomplete']);
 }
 t('a loss is never dated before an event written ahead of it', lostAt('admitted', '2026-11-01T08:00:00Z'), Date.parse('2026-11-01T08:00:00Z'));
-t('nor before the day ends where the next event waited on the ledger lock over midnight', C.lostBy({ torn: [], gaps: [{ after: 0, next: 2 }], events: [{ seq: 2, type: 'admitted', at: '2026-10-31T23:59:59Z' }] }) >= week.from, true);
+t('nor before the day ends where the next event waited on the ledger lock over midnight', C.lostBy({ torn: [], gaps: [{ after: 0, next: 2 }], missed: [], events: [{ seq: 2, type: 'admitted', at: '2026-10-31T23:59:59Z' }] }) >= week.from, true);
+// An append that failed outright takes no number, so the ledger is whole without it: the writer's note of it, or
+// the queue, which was written first, is what shows it.
+{
+  const dir = join(T, 'failed');
+  append(dir, EVENTS, { by: 'queue' });
+  const before = C.lostBy(readLedger(dir));
+  noteMissed(dir, { batch: 'standing', why: 'the ledger is locked' });
+  const log = readLedger(dir);
+  const lost = C.lostBy(log);
+  t('a failed append its writer noted is a lost record, in a ledger with no gap or torn line', [before === -Infinity, log.gaps.length, log.torn.length, Math.abs(Date.now() - lost) < 60_000, score({ events: log.events, lost }).c.status], [true, 0, 0, true, 'incomplete']);
+  appendFileSync(ledgerPaths(dir).missed, '{"at":"2026-1');
+  t('a note cut off is a loss at no known time', C.lostBy(readLedger(dir)) === Infinity, true);
+}
+// The fixture's ledger, numbered as it would be had the events named never been appended.
+const unsaid = (...lost) => EVENTS.filter((e) => !lost.includes(e.id)).map((e, i) => ({ ...e, seq: i + 1 }));
+const inQueue = (tickets, more = {}) => [{ name: null, q: { tickets, ...more } }];
+const mergedAs = (pr, at, more = {}) => ({ merge: { by: 'd', pr, head_sha: 'bbbbbbb', base: 'main', at }, merged_at: at, ...more });
+const T1 = { added_at: '2026-11-02T08:59:59.900Z', ...mergedAs(11, '2026-11-04T09:00:00.000Z') };
+const against = (events, batches) => ((c) => c.why ?? c.ratio)(score({ events, batches }).c);
+const lacks = (what, key) => `the repo's ticket ledger lacks 1 ${what} its queues hold (${key})`;
+t('a queue and a ledger that agree leave the score standing', against(EVENTS, inQueue({ 'T-1': T1 })), 6);
+t('a merge the queue holds and an unbroken ledger does not is incomplete, never a score without it', against(unsaid('e8'), inQueue({ 'T-1': T1 })), lacks('merge', 'T-1'));
+t('so is an admission', against(unsaid('e3', 'e6'), inQueue({ 'T-1': T1, 'T-2': { added_at: '2026-11-02T09:00:00.000Z' } })), lacks('admission', 'T-2'));
+t('and the second or the first admission of a ticket the ledger has admitted once', [['e12', {}], ['e4', { first_added_at: '2026-11-02T10:00:00.000Z' }]].map(([id, row]) => against(unsaid(id), inQueue({ 'T-4': { added_at: '2026-11-06T10:00:00.000Z', ...row } }))), [lacks('admission', 'T-4'), lacks('admission', 'T-4')]);
+t('a first merge is missed though a later one was recorded', against(unsaid('e10'), inQueue({ 'T-4': mergedAs(14, '2026-11-06T11:00:00.000Z', { merged_at: '2026-11-05T10:00:00.000Z' }) })), lacks('merge', 'T-4'));
+put(join(T, 'arch', 'queue.archive.json'), j({ tickets: { 'T-1': T1 } }));
+t('an archived row is read, beside the live one of a ticket admitted again too', [{}, { 'T-1': { added_at: '2026-12-01T00:00:00.000Z' } }].map((live) => against(unsaid('e8'), [{ name: null, q: attachArchive({ tickets: live }, join(T, 'arch', 'queue.json')) }])), [lacks('merge', 'T-1'), lacks('merge', 'T-1')]);
+t('a merge from before the ledger, past the horizon, or of another ticket\'s PR is none of the week\'s', [mergedAs(12, '2026-10-29T00:00:00.000Z'), mergedAs(12, '2026-11-19T00:00:00.000Z'), { merged_at: '2026-11-05T00:00:00.000Z', done_by: { pr: 11 } }].map((row) => against(EVENTS, inQueue({ 'T-2': row }))), [6, 6, 6]);
+t('nor is one into a batch\'s base until its promotion merges', [undefined, { pr: 50, merged_at: '2026-11-06T00:00:00Z' }].map((promotion) => against(EVENTS, inQueue({ 'T-2': { merge: { pr: 12, base: 'feat/e', at: '2026-11-04T00:00:00.000Z' } } }, { base: 'feat/e', promotion }))), [6, lacks('merge', 'T-2')]);
 t('a week with no admission says so', lineOf(score({ events: EVENTS.slice(0, 1) }).text, REPO), 'o__acme: no ticket admitted');
 
 // ---- AC7: maturity -----------------------------------------------------------------------------------------
@@ -167,7 +199,6 @@ t('the later batch\'s own merge, its promotion still open, is not on main', reus
 // ---- the command --------------------------------------------------------------------------------------------------
 t('the weeks asked for: this one and the four before it, or those named', [C.parseArgs([], Date.parse('2026-12-12T12:00:00Z')), C.parseArgs(['--from', '2026-11-01', '--to', '2026-11-28'])].map((ws) => [ws[0].days[0], ws.at(-1).days[0], ws.length]),
   [['2026-11-08', '2026-12-06', 5], ['2026-11-01', '2026-11-22', 4]]);
-const put = (f, text) => { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, text); };
 put(join(T, 'cfg', 'repos', REPO, 'config.md'), '## 0. This repo\n\n| Field | Value |\n|---|---|\n| GitHub repo | `o/acme` |\n| Default branch | `main` |\n\n## 2. Paths\n\n| Field | Value |\n|---|---|\n| Primary repo root | `/fixture/acme` |\n| Worktrees directory | `/fixture/acme-worktrees` |\n');
 const repoDir = join(T, 'desk', 'repos', REPO);
 put(join(repoDir, 'ledger', 'events.jsonl'), readFileSync(join(FIX, 'events.jsonl'), 'utf8'));
@@ -189,6 +220,8 @@ const run = cli('--from', '2026-11-01', '--to', '2026-11-07');
 t('the command scores the same week from the records on disk', [run.status, run.stderr, ...['o__acme', 'unattributed', 'merge yield', 'size mix', 'merges to main'].map((s) => lineOf(run.stdout, s))],
   [0, '', ...['o__acme', 'unattributed', 'merge yield', 'size mix', 'merges to main'].map((s) => lineOf(ok.text, s))]);
 t('its guardrail rates are read from the tickets\' rows', /CI reds on the branch per ticket 0\.20;/.test(run.stdout), true);
+put(join(repoDir, 'queue.json'), j({ version: 2, tickets: { 'T-2': { key: 'T-2', state: 'done', added_at: admitted['T-2'], ...mergedAs(12, '2026-11-05T00:00:00.000Z') } } }));
+t('and gives no figure once the queue on disk holds a merge the ledger does not', lineOf(cli('--from', '2026-11-01', '--to', '2026-11-07').stdout, REPO), `o__acme: INCOMPLETE, no figure: ${lacks('merge', 'T-2')}`);
 t('a day after today, no date and an unknown flag are refused', [cli('--to', '2999-01-01'), cli('--from', 'soon'), cli('--week', '2026-11-07')].map((r) => r.status), [2, 2, 2]);
 
 console.log(fails ? `${fails} check(s) failed` : 'all checks passed');

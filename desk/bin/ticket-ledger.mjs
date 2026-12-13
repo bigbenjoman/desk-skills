@@ -12,7 +12,7 @@
 //
 // Once the live file holds SNAPSHOT_EVERY events, the folded state goes to ledger/snapshot.json and
 // those events move to events.<seq>.jsonl.gz beside it; a fold is the snapshot plus the live file.
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
 import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -167,8 +167,20 @@ export const TRANSITIONS = Object.freeze({
 
 export const ledgerPaths = (repoDir) => {
   const dir = join(repoDir, 'ledger');
-  return { dir, events: join(dir, 'events.jsonl'), lock: join(dir, '.lock'), snapshot: join(dir, 'snapshot.json') };
+  return { dir, events: join(dir, 'events.jsonl'), lock: join(dir, '.lock'), snapshot: join(dir, 'snapshot.json'), missed: join(dir, 'missed.jsonl') };
 };
+
+// Notes that a write of batch `batch`'s queue was made and its append failed for `why`: the log takes its next
+// seq as if nothing were lost, so this file, written without the ledger lock, is what shows it. Throws where it
+// cannot be written.
+export function noteMissed(repoDir, { batch, why }) {
+  const { dir, missed } = ledgerPaths(repoDir);
+  mkdirSync(dir, { recursive: true });
+  appendFileSync(missed, `${JSON.stringify({ at: new Date().toISOString(), batch, why })}\n`);
+}
+// Each append noted as failed, as { at }, null where its line does not parse.
+const readMissed = ({ missed }) => (existsSync(missed) ? readFileSync(missed, 'utf8') : '').split('\n').filter((l) => l.trim())
+  .map((l) => { try { return { at: JSON.parse(l).at ?? null }; } catch { return { at: null }; } });
 
 // Why event `ev` (as given to append: type, batch, key, data, and optionally id and at) is malformed,
 // naming its type and the field, or null when it is well formed.
@@ -441,15 +453,17 @@ function load(paths, { since } = {}) {
   return { base, events, torn, gaps };
 }
 
-// The events of the log, oldest first: { events, torn, gaps, illegal }. With `batch`, only that
+// The events of the log, oldest first: { events, torn, gaps, missed, illegal }. With `batch`, only that
 // batch's; with `since`, only those after that seq (from the snapshot on, unless since is before it).
+// missed lists every append noted as failed (noteMissed), whatever the batch or seq.
 // illegal lists each event read that was an illegal transition, as { seq, id, batch, key, type, from }.
 export function read(repoDir, { batch, since = 0 } = {}) {
-  const { base, events, torn, gaps } = load(ledgerPaths(repoDir), { since });
+  const paths = ledgerPaths(repoDir);
+  const { base, events, torn, gaps } = load(paths, { since });
   const illegal = [];
   reduce(events, base, { onIllegal: (ev, from) => illegal.push({ seq: ev.seq, id: ev.id, batch: ev.batch, key: ev.key, type: ev.type, from }) });
   const keep = (ev) => ev.seq > since && (batch === undefined || ev.batch === batch);
-  return { events: events.filter(keep), torn, gaps, illegal: illegal.filter(keep) };
+  return { events: events.filter(keep), torn, gaps, missed: readMissed(paths), illegal: illegal.filter(keep) };
 }
 
 // The state the log folds to: the snapshot plus every event after it.
