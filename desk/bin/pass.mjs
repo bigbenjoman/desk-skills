@@ -758,9 +758,9 @@ import {
   queueCommand,
   refusedLine,
 } from './pass/ctx.mjs';
+import { deadlineConfig } from './pass/deadlines-run.mjs';
 import {
   decideDeadlines,
-  handoffRequeueOn,
   mergeRecheck,
 } from './pass/deadlines.mjs';
 import { decideDoneWhen } from './pass/done-when.mjs';
@@ -10260,13 +10260,10 @@ runPhase({
 // once: what holds it this pass is any hold on every spawn (eligibility's `held`: maintenance, a usage
 // limit or pacing, memory harm, the budget), the batch base holding every spawn, a usage limit met
 // mid-pass, low memory or its own memory share refused, the repo's shared cap unlocked, or the test-lock
-// queue holding it for the next pass.
-const HANDOFF_REQUEUE = (() => { try { return handoffRequeueOn(E.configValue('handoff-requeue')); } catch { return false; } })();
-// Config §3b "Restart a hung worker": off, shadow or on, read as every off/shadow/on row is; unset is
-// shadow. A hung worker is restarted once per head at on, and only said at shadow (pass/deadlines.mjs).
-const STALL_RESTART = (() => { try { return revertFirstMode(E.configValue('stall-restart')); } catch { return 'shadow'; } })();
-const STALL_RESTART_LOG = join(STATE, 'stall-restart.jsonl');
-const logRestart = (entry) => { try { appendFileSync(STALL_RESTART_LOG, `${JSON.stringify(entry)}\n`); } catch { /* unwritable: its line is still said */ } };
+// queue holding it for the next pass. Config §3b "Restart a hung worker" (unset is shadow) restarts a
+// hung worker once per head at on, and only says it at shadow; "Progress clock pauses for test runs"
+// (unset is off) pauses the progress clock for a ticket's test runs (pass/deadlines-run.mjs reads both).
+const { handoffRequeue: HANDOFF_REQUEUE, stallRestart: STALL_RESTART, runAware: RUN_AWARE, logRestart, logRunAware, closedRuns: closedRunsOf } = deadlineConfig(E, STATE);
 // Pacing holds no fix try, which stays spawnable under it.
 const handoffHoldOf = (key) => (held === PACE_HELD && spawnable.some((r) => r.key === key) ? null : held)
   ?? (baseHold ? 'the batch base holds every spawn this pass'
@@ -10300,7 +10297,9 @@ runPhase({
     // Every open test run record on this computer, each with whether its process still runs.
     let testRuns = [];
     try { testRuns = TEST_RUNS.openRuns({ startsOf: (pids) => ledgerStarts(pids, E.psRows) }); } catch { /* unread: none this pass */ }
-    return { tickets, at: PASS_AT, dry: DRY, slotHeld: SLOT_HELD, collisionHeld, handoffRequeue: HANDOFF_REQUEUE, stallRestart: STALL_RESTART, registryRead: REGISTRY.read, handoffHolds, mergeAnswers, testRuns };
+    // The run records closed since the oldest open run pause began, so a pause ends at its runs' close.
+    const closedRuns = closedRunsOf(tickets, TEST_RUNS);
+    return { tickets, at: PASS_AT, dry: DRY, slotHeld: SLOT_HELD, collisionHeld, handoffRequeue: HANDOFF_REQUEUE, stallRestart: STALL_RESTART, runAware: RUN_AWARE, registryRead: REGISTRY.read, handoffHolds, mergeAnswers, testRuns, closedRuns };
   },
   decide: decideDeadlines,
   handlers: {
@@ -10352,6 +10351,7 @@ runPhase({
       appendDecisions([decisionEntry({ decision: check, ticket: a.key, run: `stall-restart:${PASS_AT}`, repo: GH_REPO, pr: null, source: 'pass' })], STATE);
     },
     'restart-log': (a) => logRestart(a.entry),
+    'run-aware-log': (a) => logRunAware(a.entry),
   },
   report,
 });

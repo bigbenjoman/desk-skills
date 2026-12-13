@@ -47,6 +47,7 @@ const passes = (state, io, { mode = 'shadow', perm = 'yes', times = 1 } = {}) =>
 t('the row is shadow when unset', revertFirstMode(null), 'shadow');
 t('the row reads off, shadow and on, case-blind', ['OFF', 'shadow', 'On'].map(revertFirstMode), ['off', 'shadow', 'on']);
 t('an unknown value is shadow', revertFirstMode('maybe'), 'shadow');
+t('a row with another default passes it: unset or unknown is that default', [revertFirstMode(null, 'off'), revertFirstMode('maybe', 'off'), revertFirstMode('On', 'off')], ['off', 'off', 'on']);
 
 // AC1: red on a post-merge lane, green at its first parent, still red after one re-run: a revert candidate.
 {
