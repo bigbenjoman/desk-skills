@@ -143,6 +143,10 @@ cache-TTL audit (DS-1439) with no change. `tests/test_spawn_worker_agents.mjs` h
 unset override. `tests/test_triage_inputs.sh`, `tests/test_decider.sh` and `tests/test_desk_q_usage.mjs`
 hold the review seats' `1`.
 
+**What the control plane costs a day** is `node desk/bin/control-plane-report.mjs` (the last 14 days, or
+`--since <day> --until <day>`): dollars and calls per caller per day, each checked against that
+caller's own records and marked `reconciled`, `not reconciled`, `pruned` or `unknown`.
+
 **Every paid test call takes a reservation first** (`desk-spend.mjs reserve <repo> <ticket> <cents>`,
 then `settle <id> <cents>` with its actual cost). One lock on this computer's ledger
 (`~/.desk-autopilot/spend/ledger.jsonl`) covers every check and the write, so no race or multi-call
