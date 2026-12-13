@@ -1,0 +1,4 @@
+{"type":"desk_spawn","session":"d1","stage":"task","model":"default","effort":"default","at":"2026-12-04T12:01:00Z"}
+{"type":"system","subtype":"init","session_id":"d1"}
+{"type":"assistant","message":{"content":[{"type":"text","text":"AUTOPILOT_DONE: pr=4 jira=none"}]}}
+{"type":"result","is_error":false,"duration_ms":1000,"total_cost_usd":2}

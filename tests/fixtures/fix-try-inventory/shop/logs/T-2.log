@@ -1,0 +1,4 @@
+{"type":"desk_spawn","session":"b5","stage":"task","model":"default","effort":"default","at":"2026-12-03T16:01:00Z"}
+{"type":"system","subtype":"init","session_id":"b5"}
+{"type":"assistant","message":{"content":[{"type":"text","text":"AUTOPILOT_PARK: which copy?"}]}}
+{"type":"result","is_error":false,"duration_ms":1000,"total_cost_usd":4}
