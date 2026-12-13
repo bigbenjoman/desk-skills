@@ -178,7 +178,8 @@ function exitMode(cls) {
 // kind is off, or a shadow lease failed; or a would-lane line, a repair's run that starts to wait there
 // with lock-repair-lane shadow. A grant line names `release`, the release this runs from. A
 // queued or gave-up line also queues or closes the run's record; a queued one's command follows `--`.
-// -> 0, logged or not.
+// -> 0, logged or not; a would-lane note is 1 where it is not logged because the run is not the oldest
+// live repair waiting, so the wrapper asks again on its next retry (the broker's every-poll check).
 function note(rest, release, report) {
   const sep = rest.indexOf('--');
   const [event, cls, ...more] = sep < 0 ? rest : rest.slice(0, sep); // cut-ok: a list
@@ -192,7 +193,7 @@ function note(rest, release, report) {
     console.error('usage: slot-lease.mjs note <queued|grant|gave-up|would-queue|would-lane> <class> --pid <wrapper pid> --waited <s> [--lane express|repair] [--resumable <repo slug>:<ticket>] [-- <command...>]'); return 2;
   }
   // Only the oldest live repair waiting is the one `on` would have given the lane slot.
-  if (event === 'would-lane' && !oldestRepair(cls, pid)) return 0;
+  if (event === 'would-lane' && !oldestRepair(cls, pid)) return 1;
   // The lock files carried this wait, so the broker was off for it whatever the slot kind's mode.
   logEvent({ event, kind: 'slot', key: cls, ...(resumable ? { resumable } : {}), ...waitNow(cls, pid, Number(waited), 'off', lane ?? 'shared'), ...(event === 'grant' ? { release } : {}) });
   if (event === 'queued') recordQueued(cls, pid, words, report);

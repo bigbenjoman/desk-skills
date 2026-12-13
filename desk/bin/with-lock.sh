@@ -371,7 +371,18 @@ queue() {
   [ "${exit_mode:-off}" != shadow ] || node "$here/slot-lease.mjs" note would-queue "$name" --pid "$$" --waited 0 --resumable "$exit_for" </dev/null >/dev/null 2>&1 || true
   # lock-repair-lane in shadow: where `on` would have tried the repair lane. The repair tag goes beside
   # the marker first, so the note logs only for the oldest live repair waiting (slot-lease.mjs oldestRepair).
-  [ -z "$would_lane" ] || { : > "$wdir/$$.repair" 2>/dev/null; node "$here/slot-lease.mjs" note would-lane "$name" --pid "$$" --waited 0 </dev/null >/dev/null 2>&1; } || true
+  [ -z "$would_lane" ] || : > "$wdir/$$.repair" 2>/dev/null || true
+  lane_check
+}
+# The would-lane note, asked for as the repair starts to wait and again on each retry while it still
+# waits with every shared slot held (the wait loops below), as the broker checks on every poll: a repair
+# that becomes the oldest waiting only once an older one leaves logs then. It logs at most once a run:
+# slot-lease.mjs note exits 1 only where the run is not yet the oldest repair, which is asked again.
+lane_noted=""
+lane_check() {
+  [ -n "$would_lane" ] && [ -n "$queued" ] && [ -z "$lane_noted" ] || return 0
+  node "$here/slot-lease.mjs" note would-lane "$name" --pid "$$" --waited "$(waited_s)" </dev/null >/dev/null 2>&1
+  [ $? -eq 1 ] || lane_noted=1
 }
 unqueue() { [ -z "$queued" ] || rm -f "$wdir/$$" "$wdir/$$.lease" "$wdir/$$.repair" 2>/dev/null; }
 gave_up() { unwatch; unqueue; note gave-up; echo "with-lock.sh: gave up waiting for the $name lock after ${timeout}s" >&2; exit 75; }
@@ -618,7 +629,9 @@ if [ -n "${on_granted:-}" ]; then
 fi
 
 if command -v flock >/dev/null 2>&1; then
-  if [ "$slots" -eq 1 ] && [ -z "$admit_on" ] && [ -z "$express" ]; then
+  # A repair with lock-repair-lane in shadow waits in the retry loop below instead, so its would-lane
+  # note is asked for again on each retry (lane_check).
+  if [ "$slots" -eq 1 ] && [ -z "$admit_on" ] && [ -z "$express" ] && [ -z "$would_lane" ]; then
     # The descriptor form, so a wait is said before it blocks, a timeout is told apart from the
     # command's own exit status, and a shadow lease is taken once the lock is held. The command
     # inherits fd 9, so the lock is held until it exits.
@@ -651,6 +664,7 @@ if command -v flock >/dev/null 2>&1; then
     fi
     [ -n "$timeout" ] && [ "$waited" -ge "$timeout" ] && gave_up
     [ "$waited" -eq 0 ] && [ -z "$admit_on" ] && waiting "$(held_text)"
+    lane_check
     waited=$((waited + 2))
     sleep 2
   done
@@ -704,6 +718,7 @@ while [ -z "$ldir" ]; do
     if [ "$slots" -eq 1 ] && [ -z "$express" ]; then waiting "held by pid ${last_holders:-?}"
     else waiting "$(held_text)"; fi
   fi
+  lane_check
   waited=$((waited + 2))
   sleep 2
 done

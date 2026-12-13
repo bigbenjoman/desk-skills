@@ -76,6 +76,21 @@ try {
       [codes, lines.map((e) => [e.caller, e.queue])], [[75, 75], [['repair', 0]]]);
     a.release(); await a.done;
   }
+  // Shadow on the lock files, on each path: the oldest repair gives up while a younger one still waits
+  // behind the held shared slot, so the younger becomes the oldest and logs its line then, as the broker
+  // re-checks on every poll; each repair logs at most once, however many retries it waits through.
+  for (const [path, extra] of PATHS) {
+    const c = caseOf({ rows: { ...ROWS, 'lock-repair-lane': 'shadow' }, extra });
+    const a = await hold(c.env, ['test']);
+    const first = await hold(c.repair, ['test', '--timeout', '2'], { ms: 0 });
+    await W.sleep(1000);
+    const second = await hold(c.repair, ['test', '--timeout', '8'], { ms: 0 });
+    const codes = await Promise.all([first.done, second.done]);
+    const lines = log(c).filter((e) => e.event === 'would-lane');
+    t(`DS-1654 ${path} path, shadow: the oldest repair gives up (75), the younger logs its line once it is the oldest, and each logs once`,
+      [codes, lines.map((e) => e.caller), lines.length === 2 && lines[1].wait_s >= 1], [[75, 75], ['repair', 'repair'], true]);
+    a.release(); await a.done;
+  }
   // AC4: no lock-repair-lane row, or one set off or to a value that does not read: a repair waits as
   // today, with today's line, and nothing names a lane beyond the shared pool.
   for (const v of [null, 'off', 'yes']) {
