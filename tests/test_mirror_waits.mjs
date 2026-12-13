@@ -72,10 +72,11 @@ function mirror(name, { beat = 5000, synced = 20000 } = {}) {
   S.writePrs(SLUG, { at: iso(Date.now()), prs: {} }, root);
   return root;
 }
-// Stores PR values in the open set, fetched `ago` ms ago, and bumps the sequence number, as the daemon does.
-function store(root, values, { ago = 1000 } = {}) {
+// Stores PR values in the open set, fetched `ago` ms ago (or at `at`, exactly), and bumps the sequence
+// number, as the daemon does.
+function store(root, values, { ago = 1000, at = Date.now() - ago } = {}) {
   const prs = S.readPrs(SLUG, root)?.prs ?? {};
-  for (const v of values) prs[v.number] = { value: v, fetched_at: iso(Date.now() - ago), source: 'snapshot', fingerprint: S.fingerprint(v) };
+  for (const v of values) prs[v.number] = { value: v, fetched_at: iso(at), source: 'snapshot', fingerprint: S.fingerprint(v) };
   S.writePrs(SLUG, { at: iso(Date.now()), prs }, root);
   S.bumpSeq(SLUG, root);
 }
@@ -248,7 +249,7 @@ t('a conflicting PR in the mirror ends the checks watch on the conflict',
   process.env.DESK_MIRROR_DIR = root;
   E.forgetMachineProfile();
   const fetched = Date.now() - 4000;
-  store(root, [prValue(60, { contexts: [cx('evidence', 'COMPLETED', 'SUCCESS', 777), cx('lint', 'COMPLETED', 'FAILURE', 778)] }), prValue(61, { branch: 'feat/DS-9-x', base: 'main' })], { ago: Date.now() - fetched });
+  store(root, [prValue(60, { contexts: [cx('evidence', 'COMPLETED', 'SUCCESS', 777), cx('lint', 'COMPLETED', 'FAILURE', 778)] }), prValue(61, { branch: 'feat/DS-9-x', base: 'main' })], { at: fetched });
   resetGh();
   NM.forgetFacts();
   const v = NM.prView(REPO, 60, 'state,mergedAt,isDraft,headRefOid,reviews', { root });
