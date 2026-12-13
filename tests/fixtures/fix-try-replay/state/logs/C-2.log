@@ -1,0 +1,3 @@
+{"type":"desk_spawn","session":"c3","stage":"task","model":"default","effort":"default","at":"2026-12-05T15:05:00Z"}
+{"type":"system","subtype":"init","session_id":"c3"}
+{"type":"result","is_error":false,"duration_ms":1000,"total_cost_usd":6.3}
