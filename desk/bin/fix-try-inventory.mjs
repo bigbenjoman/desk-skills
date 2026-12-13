@@ -8,7 +8,8 @@
 // dollars from its worker logs, as rework.mjs ticketTries matches a start to a try: the matched start's,
 // and apart from them those of the starts that carried it on. A try no start was matched to is `not started`.
 //   unknown    a try with a field missing (its head, a red-check try's checks, a conflict try's base_sha or
-//              merge_base, its start's cost): never put under a cause, each missing field named
+//              merge_base, its start's cost): never put under a cause, each missing field named. A try from
+//              before `checks` was recorded names its checks in its `what` (fix-tries.mjs sentFor)
 //   base red   every ledger run of a repair ticket (`base-red-<branch>-<time>`), split by whether the branch
 //              is the repo's default one. A repair's own CI or conflict try is listed as the try, not again as a run
 // A try's outcome is its own PR's as GitHub has it now, so a run reads GitHub and stops where it cannot. A
@@ -25,6 +26,7 @@ import { namedFirst } from './batch-state.mjs';
 import { allBatches } from './batches.mjs';
 import { addDays } from './day-keys.mjs';
 import { configuredRepos, isBaseRedKey, isSpellKey, repoConfigValue } from './desk-env.mjs';
+import { sentFor } from './fix-tries.mjs';
 import { columns } from './machine.mjs';
 import { ticketPrs } from './phase2-metrics.mjs';
 import { archivePath, owesReopen } from './queue-store.mjs';
@@ -32,15 +34,14 @@ import { KIND_CAUSE, ticketStarts, ticketTries } from './rework.mjs';
 import { readLines, readUsageLog, runUsd } from './usage-ledger.mjs';
 import { workerLogs } from './worker-cost.mjs';
 
-const USAGE = 'usage: fix-try-inventory.mjs [--days <n>]';
 const KINDS = ['checks', 'conflict'];
 const CAUSES = [...KINDS.map((k) => KIND_CAUSE[k]), 'base red (main)', 'base red (feature branch)', 'unknown'];
 const OTHER = 'other tries';
 const COLUMNS = [...CAUSES, OTHER];
 
-export function parseArgs(argv) {
+export function parseArgs(argv, script = 'fix-try-inventory.mjs') {
   if (!argv.length) return { days: 21 };
-  if (argv.length !== 2 || argv[0] !== '--days' || !/^[1-9]\d*$/.test(argv[1])) throw new Error(USAGE);
+  if (argv.length !== 2 || argv[0] !== '--days' || !/^[1-9]\d*$/.test(argv[1])) throw new Error(`usage: ${script} [--days <n>]`);
   return { days: Number(argv[1]) };
 }
 
@@ -95,7 +96,7 @@ function readTickets(repos) {
 function missingOf(x, m) {
   return [
     !x.head && 'head',
-    x.kind === 'checks' && !x.checks?.length && 'checks',
+    x.kind === 'checks' && !sentFor(x).length && 'checks',
     x.kind === 'conflict' && !x.base_sha && 'base_sha',
     x.kind === 'conflict' && !x.merge_base && 'merge_base',
     m && m.start.result == null && 'start cost',
@@ -169,7 +170,9 @@ function lostCosts(carried) {
 // `github` reads a repo's PRs and a PR's commits (GITHUB's shape).
 // -> { from, to, days, rows: [{ repo, ticket, try, kind, at, head, cause, missing, started, dollars (null
 //   where none were recorded), carried (null with no start), total (every dollar recorded for it), lost
-//   (carried starts whose cost was not recorded), outcome, placed (false where its PR is not known) }],
+//   (carried starts whose cost was not recorded), outcome, placed (false where its PR is not known), from (a
+//   try's only: { x, tries, gh, branch, base }, the try as recorded, every try of its ticket, in the window
+//   or not, its repo's owner/name and default branch, and the branch its ticket's PR merges into) }],
 //   daily: [{ day, repo, by: { <column>: dollars }, ledger, difference }], unpriced, undated, logless }
 function inventory(tickets, lines, { days, now, branches, github }) {
   const to = dayOf(new Date(now).toISOString()), from = addDays(to, 1 - days);
@@ -211,7 +214,8 @@ function inventory(tickets, lines, { days, now, branches, github }) {
       if (!starts.length) logless += 1;
       const carried = m ? sum(m.carried.map((s) => s.cost)) : null;
       rows.push({ repo, ticket: key, try: x.try ?? null, kind: x.kind, at: x.at, head: x.head ?? null, cause, missing, started: !!m,
-        dollars: m && m.start.result != null ? m.start.cost : null, carried, total: m ? m.start.cost + carried : 0, lost: m ? lostCosts(m.carried) : 0, ...outcomeOf(x, all, t, m, gh, github) });
+        dollars: m && m.start.result != null ? m.start.cost : null, carried, total: m ? m.start.cost + carried : 0, lost: m ? lostCosts(m.carried) : 0, ...outcomeOf(x, all, t, m, gh, github),
+        from: { x, tries: all, gh, branch, base: t.pr_status?.base ?? branch } });
     }
   }
   for (const l of lines) {
@@ -239,8 +243,8 @@ function inventory(tickets, lines, { days, now, branches, github }) {
 }
 
 // ---- what the terminal shows ---------------------------------------------------------------------
-const usd = (n) => `${n < -0.005 ? '-' : ''}$${Math.abs(n).toFixed(2)}`;
-const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+export const usd = (n) => `${n < -0.005 ? '-' : ''}$${Math.abs(n).toFixed(2)}`;
+export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const startCell = (r) => (!r.started ? 'not started' : r.dollars == null ? 'not recorded' : usd(r.dollars));
 const carriedCell = (r) => (!r.started ? '-' : `${usd(r.carried)}${r.lost ? ` (${r.lost} not recorded)` : ''}`);
 
@@ -276,14 +280,14 @@ function inventoryLines(v, unread) {
 const defaultBranch = (slug) => { try { return repoConfigValue(slug, 'default-branch') ?? 'main'; } catch { return 'main'; } };
 const everyRepo = () => configuredRepos().map(({ slug, ghRepo }) => ({ slug, gh: ghRepo, branch: defaultBranch(slug), batches: allBatches(slug) }));
 
-// -> { inventory, text } for `days` days of `repos` (every configured one) against ledger `entries`.
+// -> { inventory, unread (the queues and archives that did not read), text } for `days` days of `repos` (every configured one) against ledger `entries`.
 export function runInventory({ days }, { now = Date.now(), repos = everyRepo(), entries = readUsageLog(), github = GITHUB } = {}) {
   const { tickets, unread } = readTickets(repos);
   // A repo's PRs are listed once, and only where one of its tries needs them.
   const lists = new Map();
   const prs = (repo) => { if (!lists.has(repo)) lists.set(repo, github.prs(repo)); return lists.get(repo); };
   const v = inventory(tickets, readLines(entries), { days, now, branches: new Map(repos.map((r) => [r.slug, r.branch])), github: { ...github, prs } });
-  return { inventory: v, text: `${inventoryLines(v, unread).join('\n')}\n` };
+  return { inventory: v, unread, text: `${inventoryLines(v, unread).join('\n')}\n` };
 }
 
 const isMain = (() => {

@@ -1,0 +1,6 @@
+{"type":"desk_spawn","session":"r1","stage":"task","model":"default","effort":"default","at":"2026-12-04T10:05:00Z"}
+{"type":"system","subtype":"init","session_id":"r1"}
+{"type":"result","is_error":false,"duration_ms":1000,"total_cost_usd":20}
+{"type":"desk_spawn","session":"r1","stage":"resume","model":"default","effort":"default","at":"2026-12-04T12:00:00Z"}
+{"type":"system","subtype":"init","session_id":"r1"}
+{"type":"result","is_error":false,"duration_ms":1000,"total_cost_usd":21}
