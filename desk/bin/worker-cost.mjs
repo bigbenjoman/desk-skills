@@ -75,7 +75,7 @@ export const spawnEvent = ({ session, ...start }, at = new Date()) =>
   `${JSON.stringify({ type: SPAWN_EVENT, session, ...startFields(start), at: at.toISOString() })}\n`;
 
 // What a worker log (one run) says of its own start: its session, when it started and its first start's
-// stage, each null unsaid, beside the log's `events` and the `spawn` and `init` ones it was read from.
+// stage, each null unsaid, beside the log's `events` and the `spawn`, `init` and last `result` ones it was read from.
 export function runStart(logText) {
   const said = (v) => (typeof v === 'string' && v !== '' ? v : null);
   const events = jsonEvents(logText);
@@ -83,7 +83,7 @@ export function runStart(logText) {
   const init = events.find((d) => d.type === 'system' && d.subtype === 'init') ?? null;
   const result = events.filter((d) => d.type === 'result').at(-1) ?? null;
   return {
-    events, spawn, init, session: said(init?.session_id) ?? said(result?.session_id) ?? said(spawn?.session),
+    events, spawn, init, result, session: said(init?.session_id) ?? said(result?.session_id) ?? said(spawn?.session),
     started: said(spawn?.at) ?? said(events.find((d) => said(d.timestamp))?.timestamp), start_stage: said(spawn?.stage),
   };
 }
