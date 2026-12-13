@@ -22,6 +22,7 @@ const W = await import('../desk/bin/usage-week.mjs');
 const { append, ledgerPaths, noteMissed, read: readLedger } = await import('../desk/bin/ticket-ledger.mjs');
 const { attachArchive } = await import('../desk/bin/queue-store.mjs');
 const { queueEvents } = await import('../desk/bin/queue-ledger.mjs');
+const { shippedElsewhere } = await import('../desk/bin/batch-state.mjs');
 const FIX = fileURLToPath(new URL('./fixtures/cohort-score', import.meta.url));
 const rowsIn = (f) => readFileSync(join(FIX, f), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 const EVENTS = rowsIn('events.jsonl');
@@ -291,13 +292,21 @@ t('but not where the same merge is recorded with its base too', merges([mergeEv(
 // A-9 closed on o/other's PR 7 (recorded with no base), then this repo's PR 7 merged later.
 const twinLater = merges([field('A-9', { pr: 7, base: null, at }, 'standing'), mergeEv('A-9', 7, '2026-11-20T00:00:00Z', 'main', 'standing')]).merges;
 t('another repo\'s PR never dates this repo\'s PR of the same number', twinLater.map((m) => [m.id, new Date(m.at).toISOString().slice(0, 10)]), [[7, '2026-11-20']]); // cut-ok: a day
-// The same, but A-9 was dropped and admitted again: its fresh row names only this repo's PR 7, so only the ledger's
-// field write, as needs-you made it beside the merge, says the first merge was o/other's.
-const readmitted = { name: null, q: { tickets: { 'A-9': { pr_status: { pr: 7, url: 'https://github.com/o/acme/pull/7' } } } } };
-const doneElsewhere = { type: 'legacy_set', key: 'A-9', batch: 'standing', at, data: { fields: { pr_status: { pr: 7, state: 'MERGED', merged_at: at, url: 'https://github.com/o/other/pull/7' } } } };
-const dropped = C.mainMerges([doneElsewhere,field('A-9', { pr: 7, base: null, at }, 'standing'), mergeEv('A-9', 7, '2026-11-20T00:00:00Z', 'main', 'standing')],
-  { home: 'main', ghRepo: 'o/acme', batches: [readmitted], view: () => undefined }).merges;
-t('nor once its ticket is dropped and admitted again, by what the ledger named then', dropped.map((m) => [m.id, new Date(m.at).toISOString().slice(0, 10)]), [[7, '2026-11-20']]); // cut-ok: a day
+// The same, but A-9 was dropped and admitted again: its fresh row names only this repo's PR 7. The ledger never
+// records pr_status, so only the summary of needs-you's done record, written as the ledger writes it, says the
+// first merge was o/other's.
+{
+  const parked = { key: 'A-9', state: 'parked', result: null, pr_status: { pr: 7, url: 'https://github.com/o/other/pull/7' } };
+  const done = { ...parked, state: 'done', result: { summary: `shipped outside its worker: you said done; ${shippedElsewhere(7, 'o/other')} at 2026-11-04 00:00 UTC`, pr: 7 },
+    pr_status: { ...parked.pr_status, state: 'MERGED', merged_at: at } };
+  const recorded = { ...done, merge: { pr: 7, base: null, head_sha: null, at, by: 'needs-you' } };
+  const writes = [[parked, done, '2026-11-04T00:00:01.000Z'], [done, recorded, '2026-11-04T00:00:02.000Z']]
+    .flatMap(([before, after, when]) => queueEvents({ tickets: { 'A-9': before } }, { tickets: { 'A-9': after } }, { batch: 'standing', at: when }));
+  t('needs-you\'s done record names the other repo in a field the ledger keeps, and never its pr_status', [writes.some((e) => JSON.stringify(e.data).includes('o/other/pull')), writes.some((e) => JSON.stringify(e.data).includes('o/other'))], [false, true]);
+  const readmitted = { name: null, q: { tickets: { 'A-9': { key: 'A-9', state: 'done', pr_status: { pr: 7, url: 'https://github.com/o/acme/pull/7' } } } } };
+  const dropped = C.mainMerges([...writes, mergeEv('A-9', 7, '2026-11-20T00:00:00Z', 'main', 'standing')], { home: 'main', ghRepo: 'o/acme', batches: [readmitted], view: () => undefined }).merges;
+  t('nor once its ticket is dropped and admitted again, by what the ledger recorded then', dropped.map((m) => [m.id, new Date(m.at).toISOString().slice(0, 10)]), [[7, '2026-11-20']]); // cut-ok: a day
+}
 const child = [mergeEv('A-7', 47, at, 'feat/e-2', 'E-2')];
 t('a promotion no queue records is read from GitHub: merged, open, and unread', [{ state: 'MERGED', mergedAt: '2026-11-08T00:00:00Z' }, { state: 'OPEN', mergedAt: null }, null].map((v) => merges(child, () => v)).map((m) => [m.merges, m.unplaced.map((u) => u.key)]),
   [[[{ key: 'A-7', id: 60, at: Date.parse('2026-11-08T00:00:00Z') }], []], [[], []], [[], ['A-7']]]);

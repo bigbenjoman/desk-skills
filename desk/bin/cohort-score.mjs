@@ -31,7 +31,7 @@
 import { existsSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promotionPr, readQueue, recordedPrs } from './batch-state.mjs';
+import { promotionPr, readQueue, recordedPrs, shippedElsewhereOf } from './batch-state.mjs';
 import { allBatches, recordedPromotion } from './batches.mjs';
 import { usd } from './cache-report.mjs';
 import { DAY_MS, addDays, keyMs, monthOf } from './day-keys.mjs';
@@ -289,13 +289,15 @@ export function mainMerges(events, { home, ghRepo, batches, view }) {
     const mine = (b) => recordsMerge(everyTicket(b.q)[key], m);
     return { mine, holding: runningAt(batches.filter((b) => (b.archived ?? b.name ?? STANDING) === batch && mine(b)), ms(m.at), mine) };
   };
-  // The url the ledger's own field writes last gave a ticket's PR by each merge recorded with no base, the row's
-  // fields as they stood then: a ticket dropped and admitted again has a fresh row that no longer names it.
+  // The url the ledger's own field writes last gave a ticket's PR by each merge recorded with no base: a ticket
+  // dropped and admitted again has a fresh row that no longer names it. The ledger never records pr_status, so a
+  // url is a kept merged_pr's, or the other repo's that a done record shipped there names in its summary.
   const urlThen = new Map(), named = new Map();
   for (const e of events) {
     const f = e.data?.fields;
     if (e.key && f && typeof f === 'object') {
-      for (const x of [...mergedPrs(f), ...(f.pr_status?.pr != null ? [recordedPr(f, f.pr_status.pr)] : [])]) if (x.url) named.set(`${e.key}\0${x.pr}`, x.url);
+      const said = shippedElsewhereOf(f.result?.summary);
+      for (const x of [...mergedPrs(f), ...(said ? [said] : [])]) if (x.url) named.set(`${e.key}\0${x.pr}`, x.url);
     }
     const m = mergeOf(e);
     if (m && !m.base && e.key && m.pr != null) urlThen.set(e, named.get(`${e.key}\0${Number(m.pr)}`));
