@@ -1,0 +1,18 @@
+{
+  "tickets": {
+    "T-1": {
+      "key": "T-1", "state": "done", "added_at": "2026-01-01T00:00:00Z", "merged_at": "2026-12-02T12:00:00Z", "result": { "pr": 1 }, "pr_status": { "pr": 1, "state": "MERGED" },
+      "fix_tries": [
+        { "try": 1, "kind": "checks", "at": "2026-12-01T10:00:00Z", "head": "a1a1a1a1a1a1a1a1", "checks": ["unit"] },
+        { "try": 2, "kind": "checks", "at": "2026-12-02T08:00:00Z", "head": "a2a2a2a2a2a2a2a2", "checks": ["lint"], "withdrawn": "2026-12-02T08:05:00Z" },
+        { "try": 1, "kind": "conflict", "at": "2026-12-02T10:00:00Z", "head": "a3a3a3a3a3a3a3a3", "base_sha": "f1f1f1f1", "merge_base": "f0f0f0f0" }
+      ]
+    },
+    "base-red-main-20261204090000": {
+      "key": "base-red-main-20261204090000", "state": "done", "added_at": "2026-01-01T00:00:00Z", "merged_at": "2026-12-04T15:00:00Z", "result": { "pr": 4 }, "pr_status": { "pr": 4, "state": "MERGED" },
+      "fix_tries": [
+        { "try": 1, "kind": "checks", "at": "2026-12-04T12:00:00Z", "head": "d1d1d1d1d1d1d1d1", "checks": ["unit"] }
+      ]
+    }
+  }
+}
