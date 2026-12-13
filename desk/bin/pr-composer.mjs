@@ -126,6 +126,10 @@ async function whileReplaced(act, wait) {
 // change, which pauses every repo's uploads until desk is installed again.
 async function focusOn(textarea, focus, tried) {
   let replaced = null;
+  // The textarea as first found: a locator re-finds a replaced one on its own, so an action catches a
+  // replacement only when it lands mid-swap, and under load none may. This one being out of the page
+  // once neither focus took says it was replaced, whatever the actions caught.
+  const first = await textarea.elementHandle({ timeout: focus }).catch(() => null);
   try {
     await whileReplaced(async () => {
       await textarea.scrollIntoViewIfNeeded({ timeout: focus });
@@ -150,6 +154,11 @@ async function focusOn(textarea, focus, tried) {
     else if (!isTimeout(e)) throw e;
     tried.push({ looked: 'a direct focus on the textarea', found: isReplaced(e) ? 'kept being replaced' : 'timed out' });
   }
+  if (!replaced && first && !(await first.evaluate((el) => el.isConnected).catch(() => true))) {
+    // Playwright's own error for it, from acting on the textarea that was taken out.
+    replaced = await first.focus().then(() => null, (e) => (isReplaced(e) ? e : null));
+  }
+  await first?.dispose().catch(() => {});
   if (replaced) throw replaced;
   return null;
 }
