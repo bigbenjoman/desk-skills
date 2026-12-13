@@ -123,8 +123,11 @@ async function whileReplaced(act, wait) {
 // The textarea focused for an upload: a click, else (a click that cannot reach it) a direct focus.
 // -> 'click', 'focus', or null where neither took. Where neither took and it was being replaced, it
 // throws Playwright's error: a crash of this one upload, which a later pass tries again, never a page
-// change, which pauses every repo's uploads until desk is installed again.
+// change, which pauses every repo's uploads until desk is installed again. A click retries past a
+// replacement on its own and can end as a bare timeout, so the textarea the focus started on being out
+// of the page by then counts as a replacement too.
 async function focusOn(textarea, focus, tried) {
+  const first = await textarea.elementHandle({ timeout: focus }).catch(() => null);
   let replaced = null;
   try {
     await whileReplaced(async () => {
@@ -151,6 +154,7 @@ async function focusOn(textarea, focus, tried) {
     tried.push({ looked: 'a direct focus on the textarea', found: isReplaced(e) ? 'kept being replaced' : 'timed out' });
   }
   if (replaced) throw replaced;
+  if (first && !(await first.evaluate((el) => el.isConnected).catch(() => true))) throw new Error('Element is not attached to the DOM: the composer was replaced while it was being focused');
   return null;
 }
 
