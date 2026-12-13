@@ -7,15 +7,14 @@ import {
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
-const root = mkdtempSync(join(tmpdir(), 'deadlines-run-'));
+const root = scratch('deadlines-run-');
 const state = join(root, 'batches', 'b1');
 mkdirSync(state, { recursive: true });
 const env = (rows, { throws = false } = {}) => ({
