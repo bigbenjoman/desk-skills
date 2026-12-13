@@ -12,7 +12,9 @@
 // merged) is left out, and the next one runs from the last point that was. Every batch that held the
 // red writes to the one repo file, so a spell is one line there: recordSpell keeps the fuller of two
 // lines for one branch whose red times overlap, reading and writing under the file's lock so two
-// passes that end the same spell together leave one line and drop none.
+// passes that end the same spell together leave one line and drop none. A line running past another
+// batch's `green_by: 'next red'` end for the same spell is cut back to it first, so a batch whose pass
+// missed the next spell cannot fold two spells into one line.
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { withDirLock, writeTextAtomic } from './dir-lock.mjs';
@@ -86,6 +88,15 @@ const parse = (l) => { try { return JSON.parse(l); } catch { return null; } };
 const startsBy = (x, y) => (y.green_by === 'next red' ? ms(x.detected) < ms(y.green) : ms(x.detected) <= ms(y.green));
 const sameSpell = (a, b) => a?.branch === b.branch && startsBy(a, b) && startsBy(b, a);
 const fuller = (a, b) => a.phases.length - b.phases.length || ms(b.detected) - ms(a.detected);
+// `l` ended at `end`, where another batch read a new spell begin there (its line's `green_by: 'next red'`)
+// and `l`'s batch, whose pass missed that spell, read its green only later: the spell cannot have lasted
+// past the next one's start, so its line is rebuilt to end there, without the next spell's repairs.
+function clipTo(l, end) {
+  if (!(ms(l.green) > ms(end))) return l;
+  const own = (l.repairs ?? []).filter((r) => !(ms(r.spawned ?? r.opened) >= ms(end)));
+  const line = spellLine({ since: l.detected, branch: l.branch, checks: l.checks, repairs_seen: Object.fromEntries(own.map(({ key, ...r }) => [key, r])) }, end);
+  return line ? { ...line, green_by: 'next red' } : l;
+}
 
 // Writes the spell's line to `state` (the repo's state): added, or in place of another batch's line for
 // the same spell where this one has more phases (or, as many, an earlier start); else left as it is.
@@ -98,9 +109,16 @@ export function recordSpell(state, line) {
     const p = spellsPath(state);
     return withDirLock(`${p}.lock`, () => {
       const lines = existsSync(p) ? readFileSync(p, 'utf8').split('\n').filter(Boolean) : [];
-      const i = lines.findIndex((l) => sameSpell(parse(l), line));
-      if (i >= 0 && fuller(line, parse(lines[i])) <= 0) return { ok: true, why: null, kept: 'already' };
-      if (i < 0) lines.push(JSON.stringify(line)); else lines[i] = JSON.stringify(line);
+      // The same spell's line: by its start where one shares it (a line from a batch that missed the next
+      // spell also overlaps that spell's line), else the first that overlaps.
+      const hits = lines.map((l, j) => [parse(l), j]).filter(([y]) => sameSpell(y, line));
+      const [was, i] = hits.find(([y]) => ms(y.detected) === ms(line.detected)) ?? hits[0] ?? [null, -1];
+      let mine = line, theirs = was;
+      if (was?.green_by === 'next red' && line.green_by !== 'next red') mine = clipTo(line, was.green);
+      else if (line.green_by === 'next red' && was && was.green_by !== 'next red') theirs = clipTo(was, line.green);
+      const keep = i >= 0 && fuller(mine, theirs) <= 0 ? theirs : mine;
+      if (keep === was) return { ok: true, why: null, kept: 'already' };
+      if (i < 0) lines.push(JSON.stringify(keep)); else lines[i] = JSON.stringify(keep);
       writeTextAtomic(p, `${lines.join('\n')}\n`);
       return { ok: true, why: null, kept: i < 0 ? 'added' : 'replaced' };
     });

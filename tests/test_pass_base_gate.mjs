@@ -317,6 +317,16 @@ t('sliceLabel says no slice as null', sliceLabel(undefined), null);
   const backToBack = [recordSpell(BD, firstOf).kept, recordSpell(BD, secondOf).kept, recordSpell(BD, { ...byHand.line, detected: NEXT, green: minsOn(400) }).kept];
   t('DS-1659 AC3 a spell starting where a replaced one\'s green was taken is a line of its own',
     j([backToBack, readFileSync(`${BD}/base-red-spells.jsonl`, 'utf8').trim().split('\n').map((l) => JSON.parse(l).detected)]), j([['added', 'added', 'already'], [SINCE, NEXT]]));
+  // Another batch whose pass missed the second spell closes the first at the second's green, as one long
+  // line: it is cut back to the second's start, whichever batch writes first, and the two stay two lines.
+  const missed = { ...sp.line, green: minsOn(400) };
+  const cut = (dir, order) => { order.forEach((l) => recordSpell(dir, l)); return readFileSync(`${dir}/base-red-spells.jsonl`, 'utf8').trim().split('\n').map((l) => JSON.parse(l)); };
+  const after = cut(scratch('base-red-spells-missed-'), [firstOf, secondOf, missed]), before = cut(scratch('base-red-spells-missed-first-'), [missed, firstOf, secondOf]);
+  const shape = (ls) => ls.map((l) => [l.detected, l.green, l.green_by ?? null]);
+  t('DS-1659 AC3 a batch that missed the next spell does not merge two spells into one line, written after or before the others',
+    j([shape(after), shape(before), before[0].phases.map((p) => `${p.from}>${p.to}`)]),
+    j([[[SINCE, NEXT, 'next red'], [NEXT, minsOn(400), null]], [[SINCE, NEXT, 'next red'], [NEXT, minsOn(400), null]],
+      ['detected>repair spawned', 'repair spawned>PR opened', 'PR opened>repair merged', 'repair merged>green']]));
   t('DS-1659 AC3 an unwritable state folder is said, not thrown', j([recordSpell(`${SD}/base-red-spells.jsonl/x`, sp.line).ok]), j([false]));
   const rep = [`base_red=${j({ since: NEXT })}`];
   t('DS-1659 AC3 a spell line not written keeps the record, cleared or replaced, for the next pass to write it',
