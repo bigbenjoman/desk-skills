@@ -749,6 +749,9 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   const goPins = Array.from({ length: 100 }, (_, i) => assignPin(`ds1634-go-${i + 1}`, { slug: 'ds1634-go', size: 'S', random: seededRandom(i + 1), now: NOW, inFlight: IDLE, merged: [], values: LOCAL, registry: reg, gate: gateOf(passing), coding: onSub(go) }).pin);
   t('DS-1634 AC3 a repo coding on OpenCode Go draws that subscription\'s model and never sonnet', [goPins.some((p) => p.arms['worker-model'] === EP), goPins.some((p) => p.arms['worker-model'] === 'sonnet')], [true, false]);
   t('DS-1634 AC3 and its draw names the subscription', /^this repo codes on its .+ subscription go-1, which starts no worker on sonnet$/.test(read('ds1634-go', { kinds: ['assign'] }).events[0].undrawn['worker-model'].sonnet), true);
+  const gone = { codex: null, go: null, login: null, email: 'ben@example.test', source: 'unknown email' };
+  t('DS-1634 AC3 a Claude account with no login here refuses sonnet, naming it, and no endpoint model', [codingWhy('sonnet', () => gone), codingWhy(EP, () => gone), codingWhy('sonnet', () => ({ ...gone, login: { name: 'own' }, source: 'row' }))],
+    ['this repo\'s Claude subscription ben@example.test has no login on this computer that may start sonnet', null, null]);
   t('DS-1634 a Codex subscription starts neither, a Claude login or an unreadable list refuses nothing',
     [['sonnet', EP].every((v) => codingWhy(v, () => ({ codex: { tool: 'codex', name: 'cx' }, go: null }))), codingWhy('sonnet', () => ({ codex: null, go: null })), codingWhy('sonnet', () => { throw new Error('unreadable'); })], [true, null, null]);
 

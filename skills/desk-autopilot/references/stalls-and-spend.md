@@ -210,7 +210,8 @@ and finder model left as the row sets them. A model the CLI cannot start on fail
 `MODEL` check, and the start runs on the row's model instead: the queue's `model_fallback` and the
 start's `runs.jsonl` line name the model it drew. The ticket and its cost stay in the arm it drew, and
 the start counts there as a fallback. A start is proven on its arm's model only by the model its own
-session names in the worker log; one that names none is unproven. With under 90% of an arm's starts
+session names in the worker log; one that names none is unproven. A Fable escalation and a Stage 7 start
+on the text model count in no arm. With under 90% of an arm's starts
 proven, the evaluation holds the lever, naming the arm and its share. A repo whose `standard=` already
 names its model never draws it, nor does one with cloud workers. A model this computer has no key or
 login for, or that the repo's Codex or OpenCode Go coding subscription would not start, is not drawn

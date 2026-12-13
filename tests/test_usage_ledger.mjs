@@ -176,7 +176,7 @@ t('AC1: once a session ends its line is written, the others not again', `${usage
 const arms = { set: ['worker-model'], arms: { 'worker-model': 'on' }, values: { 'worker-model': 'sonnet' } };
 const b2 = batch({ 'DS-3': { key: 'DS-3', lane: 'A', state: 'done', levers: arms } });
 // s-2 is a Stage 7 session on §3b's text model; s-5 one with no text model set, so on the drawn model.
-const runs = [['s-1', '0', { model: 'sonnet' }], ['s-2', '7', { model: 'opus' }], ['s-3', 'task', { escalate: 'fable' }], ['s-4', '0', { model_fallback: 'sonnet', model_fallback_why: 'the CLI rejected it' }], ['s-5', '7', { model: 'sonnet' }]];
+const runs = [['s-1', '0', { model: 'sonnet' }], ['s-2', '7', { model: 'opus', text_step: true }], ['s-3', 'task', { escalate: 'fable' }], ['s-4', '0', { model_fallback: 'sonnet', model_fallback_why: 'the CLI rejected it' }], ['s-5', '7', { model: 'sonnet', text_step: false }]];
 runs.forEach(([s, stage, extra], i) => {
   const hh = String(8 + i).padStart(2, '0');
   // s-1 says done; s-2 parks; s-3 and s-4 end part way through a stage (a handoff, a kill).
@@ -190,6 +190,9 @@ t('AC3: a start on its drawn arm records it applied', j([by['s-1']?.arms, by['s-
 t('AC3: a Stage 7 start runs on the text model, not the arm', j([by['s-2']?.arm_applied, by['s-2']?.arm_why]), j([false, 'stage7-text-model']));
 t('AC3: a Stage 7 start with no text model set ran on the arm', j([by['s-5']?.arm_applied, by['s-5']?.arm_why]), j([true, null]));
 t('AC3: an escalation step runs on its own model, not the arm', j([by['s-3']?.arm_applied, by['s-3']?.arm_why]), j([false, 'escalation']));
+t('DS-1634 a rebuild or clean try starts on the ticket\'s own model, so it ran on the arm', j(['rebuild', 'clean'].map((escalate) => U.armOf({ levers: arms }, { stage: 'task', model: 'sonnet', escalate }).applied)), j([true, true]));
+t('DS-1634 a Stage 7 start on the text model is not the arm\'s, though both name sonnet; on a ticket worker-model drew nothing for, its arms stand',
+  j([arms, { arms: { 'text-model': 'sonnet' }, values: { 'worker-model': 'config' } }].map((levers) => U.armOf({ levers }, { stage: '7', model: 'sonnet', text_step: true }).why)), j(['stage7-text-model', null]));
 t('AC3: a model fallback ran the row\'s model, not the arm', j([by['s-4']?.arm_applied, by['s-4']?.arm_why]), j([false, 'model-fallback']));
 t('AC3: a ticket on no arm records none', j(U.armOf({ levers: { set: [] } }, null)), j({ arms: null, applied: null, why: null }));
 t('AC4: an escalation sets the escalated flag and names its step', j([by['s-3']?.escalated, by['s-3']?.escalation, by['s-1']?.escalated]), j([true, 'fable', false]));

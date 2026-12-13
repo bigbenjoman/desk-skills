@@ -97,7 +97,7 @@ import { listBatches, repoTickets } from './batches.mjs';
 import { SIZES, sizeOf } from './desk-q-eta.mjs';
 import { lock, unlock } from './dir-lock.mjs';
 import { writeQueueFile } from './queue-store.mjs';
-import { endpointGate } from './bench-gate.mjs';
+import { endpointGate, isEndpointModel } from './bench-gate.mjs';
 import { workerEndpoint } from './worker-endpoint.mjs';
 import { SHORT_KIND, readSubscriptions, repoSubscription } from './logins.mjs';
 
@@ -417,10 +417,15 @@ const onValue = (l, random, gate, arms) => {
 };
 
 // Why this repo's coding subscription starts no worker on `value`, or null: a Codex or OpenCode Go one starts
-// every new session on its own model (pass/start-login.mjs). One that cannot be read refuses nothing.
+// every new session on its own model, and a Claude account no login here is signed in to, or only one
+// set off, starts no Claude model (pass/start-login.mjs). One that cannot be read refuses nothing.
 export function codingWhy(value, read = () => thisRepoSubscription({ repoSubscription }, readSubscriptions(subscriptionsPath()))) {
-  let sub = null;
-  try { const r = read(); sub = r.codex ?? r.go ?? null; } catch { /* none to go by */ }
+  let r = null;
+  try { r = read(); } catch { return null; }
+  const sub = r.codex ?? r.go ?? null;
+  if (!sub && !r.login && (r.email || r.source === 'unknown email') && !isEndpointModel(value)) {
+    return `this repo's Claude subscription${r.email ? ` ${r.email}` : ''} has no login on this computer that may start ${value}`;
+  }
   if (!sub || (sub.tool !== 'codex' && sub.model === value)) return null;
   return `this repo codes on its ${SHORT_KIND[sub.tool]} subscription ${sub.name}, which starts no worker on ${value}`;
 }

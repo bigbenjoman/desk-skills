@@ -26,12 +26,21 @@ export function isModel(want, launched) {
   return l === w || (ALIAS.test(w) ? l.split(/[-.]/).includes(w) : l.startsWith(`${w}-`) && /^\d{8}$/.test(l.slice(w.length + 1)));
 }
 
+// The step that chose a start's model in place of the worker-model arm, from its record, or null:
+// `escalation` for a Fable try (a rebuild or clean one starts on the ticket's own model), or
+// `stage7-text-model` for a Stage 7 start on §3b's text model or the text-model lever's. A Stage 7 record
+// with no `text_step` does not say what chose its model, so it is read as the text model's.
+export function modelStep(rec, stage = rec?.stage) {
+  if (rec?.escalate === 'fable') return 'escalation';
+  return rec?.text_step || (/^7\b/.test(String(stage ?? '')) && rec?.text_step == null) ? 'stage7-text-model' : null;
+}
+
 // For each of a ticket's starts ({ sid, record, launched }, in order), beside its record's own fields:
 //   launched_model     the model its session named, absent where it named none
 //   assigned_model     the model the ticket's worker-model arm gave it: the drawn one, or on the baseline the
 //                      row's, `default` where §3b Worker models is
-//   other_model_step   in its place, the step that chose the model instead of the arm, its resumes
-//                      included: `escalation`, or `stage7-text-model` (§3b's text model, or the text-model lever's)
+//   other_model_step   in its place, the step that chose the model instead of the arm (modelStep), its
+//                      resumes included
 //   worker_fallback    true on a start the drawn model could not run, which ran on the row's model instead.
 //                      One on the repo's own Codex or OpenCode Go subscription is none: it ran on neither
 // `pin` is the ticket's; one with no worker-model arm leaves launched_model alone.
@@ -40,20 +49,13 @@ export function startModels(starts, pin, registry = REGISTRY) {
   const tried = triedModels(registry);
   const value = arm === 'adopted' ? pin.values?.[WORKER_LEVER] ?? null : tried.includes(arm) ? arm : MODEL_BASELINE;
   const drawn = value !== MODEL_BASELINE;
-  const textLever = pin?.arms?.['text-model'] != null || (pin?.values?.['text-model'] ?? MODEL_BASELINE) !== MODEL_BASELINE;
-  const stepOf = (rec) => {
-    if (rec?.escalate) return 'escalation';
-    if (!/^7\b/.test(String(rec?.stage ?? ''))) return null;
-    const armsOwn = rec.model_fallback || (drawn ? rec.model === value : !tried.includes(rec.model));
-    return textLever || !armsOwn ? 'stage7-text-model' : null;
-  };
   // A resume carries on its session's model, so the session's first record names the step.
   const firstOf = new Map();
   for (const s of starts) if (s.record && !firstOf.has(s.sid)) firstOf.set(s.sid, s.record);
   return starts.map(({ sid, record, launched }) => {
     const out = launched ? { launched_model: launched } : {};
     if (arm == null) return out;
-    const step = stepOf(firstOf.get(sid));
+    const step = modelStep(firstOf.get(sid));
     if (step) return { ...out, other_model_step: step };
     const assigned = drawn ? value : record?.model_fallback ?? record?.model ?? null;
     const fell = drawn && record?.model_fallback === value && record.runner !== 'codex' && !record.endpoint;
@@ -68,16 +70,16 @@ function proven(s, arm, tried) {
   return want === 'default' ? !tried.some((m) => isModel(m, s.launched_model)) : isModel(want, s.launched_model);
 }
 
-// Each arm's starts over per-ticket `rows`, each of `arms` there even with none. A start another step chose
-// the model of is no evidence for an arm, so it is not counted.
+// Each of `arms`' starts over per-ticket `rows`, one with none there too. Rows pooled across repos may
+// hold another repo's arm, which is not counted, nor is a start another step chose the model of.
 //   -> { <arm>: { starts, proven, fallbacks, unproven, other } }, `other` those proven on another model
-export function armProof(rows, arms = [], registry = REGISTRY) {
+export function armProof(rows, arms, registry = REGISTRY) {
   const tried = triedModels(registry);
   const out = Object.fromEntries(arms.map((a) => [a, { starts: 0, proven: 0, fallbacks: 0, unproven: 0, other: 0 }]));
   for (const r of rows) {
     const arm = r.pin?.arms?.[WORKER_LEVER];
-    if (arm == null) continue;
-    const n = (out[arm] ??= { starts: 0, proven: 0, fallbacks: 0, unproven: 0, other: 0 });
+    const n = arms.includes(arm) ? out[arm] : null;
+    if (!n) continue;
     for (const s of r.start_records ?? []) {
       if (s.other_model_step) continue;
       n.starts += 1;

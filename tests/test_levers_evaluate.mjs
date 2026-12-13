@@ -1201,9 +1201,9 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   const WM = 'worker-model';
   const CASES = JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'worker-model-starts.json'), 'utf8'));
   // A merged ticket of repo `slug` whose starts are the fixture's `kind`, as phase0-report.mjs reads them.
-  const ticket = (slug, kind, cost) => {
+  const ticket = (slug, kind, cost, tried = 'sonnet') => {
     const { arm, starts } = CASES[kind];
-    const pin = { set: arm === 'config' ? [] : [WM], arms: { [WM]: arm }, trial_ids: { [WM]: `${slug}/${WM}/initial=sonnet` }, values: { [WM]: arm }, fp: null };
+    const pin = { set: arm === 'config' ? [] : [WM], arms: { [WM]: arm }, trial_ids: { [WM]: `${slug}/${WM}/initial=${tried}` }, values: { [WM]: arm }, fp: null };
     const models = startModels(starts.map((s) => ({ sid: s.record.session, record: s.record, launched: s.init.model ?? null })), pin);
     return row(slug, 'off', null, { cost, pin, start_records: starts.map((s, i) => ({ ...s.record, lever_fp: null, ...models[i] })),
       ...(kind === 'fallback' ? { pin_mismatch: true, worker_fallback_only: true } : {}) });
@@ -1234,6 +1234,18 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
 
   const low = weigh('acme__wm-escalated', { baseline: 60, escalated: 60 });
   t('DS-1634 an escalated try, whose model another step chose, is not counted in the arm', low.arm_proof.sonnet, { starts: 60, proven: 60, fallbacks: 0, unproven: 0, other: 0 });
+
+  // Two repos on the trial, one of them on kimi alone, where every start fell back.
+  const KIMI = CASES.endpoint.arm;
+  const only = (slug, kind, n, cost, tried) => Array.from({ length: n }, (_, i) => ticket(slug, kind, cost + (i % 5) * 0.1, tried));
+  const kimiFell = only('acme__wm-kimi', 'endpoint', 150, 4, KIMI).map((r) => ({ ...r, pin_mismatch: true, worker_fallback_only: true,
+    start_records: r.start_records.map((s) => ({ ...s, launched_model: 'claude-opus-5-5', worker_fallback: true })) }));
+  evaluate({ repos: [{ ...repo('acme__wm-sonnet', [...only('acme__wm-sonnet', 'baseline', 150, 10), ...only('acme__wm-sonnet', 'proven', 150, 4)]), arms: { [WM]: ['sonnet'] } },
+    { ...repo('acme__wm-kimi', [...only('acme__wm-kimi', 'baseline', 150, 10, KIMI), ...kimiFell]), arms: { [WM]: [KIMI] } }],
+  now: NOW, tz: 'UTC', root: join(T, `pooled-1634-${++seq}`), frozen: false, fingerprints: FP });
+  const [onSonnet, onKimi] = ['acme__wm-sonnet', 'acme__wm-kimi'].map((s) => evalsOf(s).filter((e) => e.lever === WM).at(-1));
+  t('DS-1634 AC5 an arm only another repo draws does not hold this one', [Object.keys(onSonnet.arm_proof), onSonnet.reason_code === 'arm_model_unproven'], [['config', 'sonnet'], false]);
+  t('DS-1634 AC5 and holds the repo that draws it', [onKimi.reason_code, onKimi.reason.includes(`${KIMI} 0% (0 of 150)`)], ['arm_model_unproven', true]);
 
   const fellBack = { pin_mismatch: true, worker_fallback_only: true, cost: 1, cost_complete: true };
   t('DS-1634 AC4 only a worker lever keeps a ticket that fell back; every other lever leaves it out', [excludedWhy(fellBack, WM, null), excludedWhy(fellBack, 'text-model', null), excludedWhy(fellBack, null, null), excludedWhy({ ...fellBack, worker_fallback_only: undefined }, WM, null)],
