@@ -419,7 +419,7 @@ export function holdsStart(l, s) {
 
 // A run's dollars, or null where they are not known. A Codex build reports none, and a line written before
 // runFacts read that as unknown holds 0.
-const runUsd = (l) => (Number.isFinite(l.usd) && !(l.runner === 'codex' && l.usd === 0) ? l.usd + (l.preflight_usd ?? 0) : null);
+export const runUsd = (l) => (Number.isFinite(l.usd) && !(l.runner === 'codex' && l.usd === 0) ? l.usd + (l.preflight_usd ?? 0) : null);
 
 // Each run's reading among ledger entries `entries`, by run: its latest line, whose place the use cache's
 // reading of it (tokens with no `usd` field) never takes.

@@ -23,7 +23,7 @@ import { logRound } from './worker-cost.mjs';
 
 const CAUSES = Object.freeze(['review round', 'CI red', 'conflict', 'base fix', 'killed', 'usage limit', 'other']);
 // A fix try's kind (fix-tries.mjs) as the cause of the start it sent.
-const KIND_CAUSE = Object.freeze({
+export const KIND_CAUSE = Object.freeze({
   review: 'review round', rereview: 'review round', feedback: 'review round', gaps: 'review round',
   checks: 'CI red', conflict: 'conflict', sync: 'base fix', renames: 'base fix',
 });
@@ -38,7 +38,8 @@ const isInit = (d) => d?.type === 'system' && d.subtype === 'init';
 // preflights reported), model (the one its start line names), result (its last result's total_cost_usd,
 // or null with none), end ({ kind, value } of the last park, done or handoff marker it printed, read as
 // harvest reads markers, or null), limited (it was at a usage limit when it ended, as usage-limit.mjs
-// reads one), text }.
+// reads one), opened ({ at, stage } as its last start line before it ran gave them: a resume refused before
+// it ran leaves its own start line after them, and `at` and `stage` read that one), text }.
 function logStarts(text) {
   const groups = [];
   let cur = { lines: [], init: false };
@@ -58,13 +59,18 @@ function logStarts(text) {
   groups.push(cur);
   return groups.map(({ lines }) => {
     const s = { at: null, stage: null, model: null, ran: false, preflight: 0, result: null, end: null, limited: false, text: lines.map((l) => l.line).join('\n') };
+    let running = false;
     for (const { d } of lines) {
       if (!deskLine(d)) s.ran = true;
+      if (isInit(d)) running = true;
       if (d?.type === 'desk_preflight') {
         if (typeof d.total_cost_usd === 'number') s.preflight += d.total_cost_usd;
         s.at ??= d.at ?? null;
       }
-      if (d?.type === 'desk_spawn') { s.at = d.at ?? s.at; s.stage = d.stage ?? null; s.model = d.model ?? null; }
+      if (d?.type === 'desk_spawn') {
+        s.at = d.at ?? s.at; s.stage = d.stage ?? null; s.model = d.model ?? null;
+        if (!running) s.opened = { at: s.at, stage: s.stage };
+      }
       if (d?.type === 'result') s.result = Number(d.total_cost_usd) || 0;
     }
     for (const [k, v] of workerMarkers(s.text)) if (ENDS.has(k)) s.end = { kind: k, value: String(v).trim() };
@@ -94,6 +100,44 @@ function splitCosts(starts) {
   }
 }
 
+// A ticket's fix tries with a readable time, oldest first.
+const triesInOrder = (t) => [...(t.fix_tries ?? [])].filter((f) => f && !Number.isNaN(Date.parse(f.at))).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+
+// The fix try start `s` was made for, taken out of `unused` (the tries no start has yet): the last one
+// made since the start before it, `prev`. Undefined where there is none.
+function takeTry(s, prev, unused) {
+  const after = prev?.at ? Date.parse(prev.at) : -Infinity;
+  const upTo = s.at ? Date.parse(s.at) : Infinity;
+  const fix = unused.filter((f) => { const at = Date.parse(f.at); return at > after && at <= upTo; }).at(-1);
+  if (fix) unused.splice(unused.indexOf(fix), 1);
+  return fix;
+}
+
+// Each start (ticketStarts) made for one of ticket `t`'s fix tries: { fix, head, start, carried }, the try,
+// its head, its start and the later starts that carry it on, each start's `at` and `stage` as it opened. A
+// try's worker is a `task` start (spawn-worker.sh), one that follows a handoff included, and a withdrawn try
+// had none from its withdrawal on. It is carried on by a resume, and by a `task` start with no try of its own,
+// unless the start before that was done. Where the ticket's `fix` is one a person sent (a handback, an
+// answer), which `fix_tries` never holds, a start since is made for that: it carries no try on, and is
+// matched only to a try made later still, so one that left no start here (a cloud session's) stays without.
+// The queue keeps only the newest `fix`, so an earlier one is not told apart. ticketRework asks another
+// question, why each start happened, so it keeps its own matches.
+export function ticketTries(starts, t = {}) {
+  const tries = triesInOrder(t), taken = new Set();
+  const sent = t.fix?.at && !tries.some((f) => f.at === t.fix.at) ? Date.parse(t.fix.at) : Infinity;
+  const out = [];
+  let open = null;
+  starts.map((s) => ({ ...s, ...s.opened })).forEach((s, i, all) => {
+    const prev = all[i - 1] ?? null, resumed = !s.first || s.stage === 'resume', task = s.stage === 'task', at = Date.parse(s.at);
+    const waiting = (f) => !taken.has(f) && !(Date.parse(f.withdrawn) <= at) && !(sent <= at && Date.parse(f.at) <= sent);
+    const fix = task && !resumed ? takeTry(s, prev, tries.filter(waiting)) : null;
+    if (fix) { taken.add(fix); out.push(open = { fix, head: fix.head ?? null, start: s, carried: [] }); }
+    else if (resumed || (task && prev?.end?.kind !== 'AUTOPILOT_DONE' && !(sent <= at))) open?.carried.push(s);
+    else open = null;
+  });
+  return out;
+}
+
 // Why start `s` happened, given the start before it and the ticket's fix tries not yet matched to a
 // start. -> { cause, class } or { handoff: true }.
 function causeOf(s, prev, sameLog, t, unused) {
@@ -101,13 +145,8 @@ function causeOf(s, prev, sameLog, t, unused) {
     return prev.limited ? { cause: 'usage limit', class: 'quota' } : { cause: 'killed', class: 'runner or resource' };
   }
   if (prev.end?.kind === 'AUTOPILOT_HANDOFF') return { handoff: true };
-  const after = prev.at ? Date.parse(prev.at) : -Infinity;
-  const upTo = s.at ? Date.parse(s.at) : Infinity;
-  const fix = unused.filter((f) => { const at = Date.parse(f.at); return at > after && at <= upTo; }).at(-1);
-  if (fix) {
-    unused.splice(unused.indexOf(fix), 1);
-    return { cause: KIND_CAUSE[fix.kind] ?? 'other', class: fix.class ?? fixClass(fix, t).class, kind: fix.kind ?? null };
-  }
+  const fix = takeTry(s, prev, unused);
+  if (fix) return { cause: KIND_CAUSE[fix.kind] ?? 'other', class: fix.class ?? fixClass(fix, t).class, kind: fix.kind ?? null };
   if (prev.limited) return { cause: 'usage limit', class: 'quota' };
   if (prev.end?.kind === 'AUTOPILOT_PARK') {
     const c = parkClass(prev.end.value).class;
@@ -192,7 +231,7 @@ export function stage7Of(starts) {
 // rework over the ticket's whole cost: 0 with no start after the first, null when a start's cost was
 // not recorded, and over `total` where the row's cost is passed.
 export function ticketRework(starts, t = {}, total = null) {
-  const unused = [...(t.fix_tries ?? [])].filter((f) => f && !Number.isNaN(Date.parse(f.at))).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  const unused = triesInOrder(t);
   const later = [];
   let carried = null;
   starts.forEach((s, i) => {
