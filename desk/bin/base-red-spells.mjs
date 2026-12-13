@@ -8,8 +8,10 @@
 //     phases: [{ from, to, minutes }], longest: '<from> → <to>' | null }
 // `opened` is when a pass first read the repair's PR on its row, so it is as late as one pass interval
 // after the PR opened. A phase whose end was never reached (no repair spawned, a repair that never
-// merged) is left out, and the next one runs from the last point that was.
-import { appendFileSync, mkdirSync } from 'node:fs';
+// merged) is left out, and the next one runs from the last point that was. Every batch that held the
+// red writes to the one repo file, so a spell is one line there: recordSpell keeps the fuller of two
+// lines for one branch whose red times overlap.
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const FILE = 'base-red-spells.jsonl';
@@ -68,11 +70,23 @@ const fmt = (m) => (m >= 90 ? `${Math.round(m / 6) / 10}h` : `${Math.round(m)}m`
 export const spellWords = (l) => `${l.branch}: RED BASE spell over, red ${fmt(l.minutes)} from ${l.detected}: ${l.phases.map((p) => `${p.from} → ${p.to} ${fmt(p.minutes)}`).join(', ')}`
   + `${l.longest ? ` (longest: ${l.longest})` : ''}`;
 
-// Appends the spell's line. -> { ok, why }
+const parse = (l) => { try { return JSON.parse(l); } catch { return null; } };
+const sameSpell = (a, b) => a?.branch === b.branch && ms(a.detected) <= ms(b.green) && ms(b.detected) <= ms(a.green);
+const fuller = (a, b) => a.phases.length - b.phases.length || ms(b.detected) - ms(a.detected);
+
+// Writes the spell's line to `state` (the repo's state): appended, or in place of another batch's line for
+// the same spell where this one has more phases (or, as many, an earlier start); else left as it is.
+// -> { ok, why, kept: 'added' | 'replaced' | 'already' | null }
 export function recordSpell(state, line) {
   try {
     mkdirSync(state, { recursive: true });
-    appendFileSync(spellsPath(state), `${JSON.stringify(line)}\n`);
-    return { ok: true, why: null };
-  } catch (e) { return { ok: false, why: String(e?.message ?? e).split('\n')[0] }; }
+    const p = spellsPath(state);
+    const lines = existsSync(p) ? readFileSync(p, 'utf8').split('\n').filter(Boolean) : [];
+    const i = lines.findIndex((l) => sameSpell(parse(l), line));
+    if (i < 0) { appendFileSync(p, `${JSON.stringify(line)}\n`); return { ok: true, why: null, kept: 'added' }; }
+    if (fuller(line, parse(lines[i])) <= 0) return { ok: true, why: null, kept: 'already' };
+    lines[i] = JSON.stringify(line);
+    writeFileSync(p, `${lines.join('\n')}\n`);
+    return { ok: true, why: null, kept: 'replaced' };
+  } catch (e) { return { ok: false, why: String(e?.message ?? e).split('\n')[0], kept: null }; }
 }

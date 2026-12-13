@@ -2,7 +2,8 @@
 // layer: L1
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { readFileSync } from 'node:fs';
-import { decideBaseGate, decideBaseRed, sliceLabel, baseGateRed, baseChecksHold, redChecks } from '../desk/bin/pass/base-gate.mjs';
+import { decideBaseGate, decideBaseRed, sliceLabel, baseGateRed, baseChecksHold, redChecks, recordSpell } from '../desk/bin/pass/base-gate.mjs';
+import { scratch } from './scratch.mjs';
 import { normaliseRollup, parseStateChecks } from '../desk/bin/gate.mjs';
 import { batchLine } from '../desk/bin/base-red.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
@@ -277,6 +278,14 @@ t('sliceLabel says no slice as null', sliceLabel(undefined), null);
   const byHand = decide({ recorded: rec, red: null, line: null, at: minsOn(200), repairRows: [] }).find((a) => a.type === 'spell');
   t('DS-1659 AC3 a spell no repair ran in is one phase, detected to green', j([byHand?.line.phases, byHand?.line.longest]), j([[{ from: 'detected', to: 'green', minutes: 200 }], 'detected → green']));
   t('DS-1659 AC3 a stale driver record, or a dry run, writes no spell', j([decide({ recorded: s3, red: null, known: false, line: null }), decide({ recorded: s3, red: null, line: null, dry: true })]), '[[],[]]');
+  // Every batch that held the red writes to the repo's one file, so one spell stays one line: the fuller.
+  const SD = scratch('base-red-spells-');
+  const spells = () => readFileSync(`${SD}/base-red-spells.jsonl`, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const other = { ...byHand.line, detected: minsOn(5), green: minsOn(170) };
+  const kept = [recordSpell(SD, other).kept, recordSpell(SD, sp.line).kept, recordSpell(SD, other).kept, recordSpell(SD, { ...other, branch: 'release' }).kept];
+  t('DS-1659 AC3 one spell written by two batches is one line in the repo file, the one with more phases; another branch\'s is its own',
+    j([kept, spells().map((l) => [l.branch, l.phases.length])]), j([['added', 'replaced', 'already', 'added'], [['main', 4], ['release', 1]]]));
+  t('DS-1659 AC3 an unwritable state folder is said, not thrown', j([recordSpell(`${SD}/base-red-spells.jsonl/x`, sp.line).ok]), j([false]));
   t('AC4 a stale driver record keeps the batch\'s as it is', j(decide({ recorded: esc, red: null, known: false, line: null })), '[]');
   t('no red base and none recorded: nothing', j(decide({ red: null, line: null })), '[]');
   t('a dry run says the notice and records nothing', j([notices(decide({ dry: true })).length, batchWrites(decide({ dry: true }))]), j([1, []]));
