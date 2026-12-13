@@ -151,6 +151,10 @@ and dollars of rounds whose fingerprint matches an earlier round on the same PR.
 fingerprint is listed as unknown, never as unique, and fingerprints of two versions never match. It is
 read-only, and nothing in a review reads a fingerprint.
 
+**What the control plane costs a day** is `node desk/bin/control-plane-report.mjs` (the last 14 days, or
+`--since <day> --until <day>`): dollars and calls per caller per day, each checked against that
+caller's own records and marked `reconciled`, `not reconciled`, `pruned` or `unknown`.
+
 **Every paid test call takes a reservation first** (`desk-spend.mjs reserve <repo> <ticket> <cents>`,
 then `settle <id> <cents>` with its actual cost). One lock on this computer's ledger
 (`~/.desk-autopilot/spend/ledger.jsonl`) covers every check and the write, so no race or multi-call
