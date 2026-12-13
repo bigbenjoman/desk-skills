@@ -176,7 +176,7 @@ t('a ticket requeued for rework since its merge is not merged, whatever the merg
   const ruled = { ...GATE, window_rule: 'starts at the later of the last measured ticket\'s install and the first worker start after the 2026-11-13 usage pause; usage-paused intervals excluded; extends until the window holds 7 active days' };
   t('a window rule waits while its pause is open', P.decide({ gate: ruled, times: TIMES, now: DUE, read: reader(), activity: { pauses: [{ from: at(13, 6), to: Infinity }], spawns: [] } }).kind, 'unstarted');
   t('a window rule starts at the first worker start after the pause and runs 7 active days',
-    P.decide({ gate: ruled, times: TIMES, now: at(16), read: reader(), activity: { pauses: [{ from: at(13, 6), to: at(14) }], spawns: [at(14, 2)] } }).until, at(21, 2));
+    P.decide({ gate: ruled, times: TIMES, now: at(16), read: reader(), activity: { pauses: [{ from: at(13, 6), to: at(14, 1) }], spawns: [at(13, 8), at(14, 2)] } }).until, at(21, 2));
 }
 
 // ---- AC7, AC8 -------------------------------------------------------------------------------------
