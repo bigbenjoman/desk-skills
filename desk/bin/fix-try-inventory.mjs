@@ -25,6 +25,7 @@ import { namedFirst } from './batch-state.mjs';
 import { allBatches } from './batches.mjs';
 import { addDays } from './day-keys.mjs';
 import { configuredRepos, isBaseRedKey, isSpellKey, repoConfigValue } from './desk-env.mjs';
+import { columns } from './machine.mjs';
 import { ticketPrs } from './phase2-metrics.mjs';
 import { archivePath, owesReopen } from './queue-store.mjs';
 import { KIND_CAUSE, ticketStarts, ticketTries } from './rework.mjs';
@@ -239,11 +240,6 @@ function inventory(tickets, lines, { days, now, branches, github }) {
 // ---- what the terminal shows ---------------------------------------------------------------------
 const usd = (n) => `${n < -0.005 ? '-' : ''}$${Math.abs(n).toFixed(2)}`;
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-// Rows of cells as padded columns, the first row the headings.
-function table(rows) {
-  const wide = rows[0].map((_, i) => Math.max(...rows.map((r) => r[i].length)));
-  return rows.map((r) => r.map((c, i) => c.padEnd(wide[i])).join('  ').trimEnd());
-}
 const startCell = (r) => (!r.started ? 'not started' : r.dollars == null ? 'not recorded' : usd(r.dollars));
 const carriedCell = (r) => (!r.started ? '-' : `${usd(r.carried)}${r.lost ? ` (${r.lost} not recorded)` : ''}`);
 
@@ -253,9 +249,9 @@ function inventoryLines(v, unread) {
   if (v.undated) out.push(`Left out, with no readable time: ${plural(v.undated, 'try', 'tries')}`);
   if (v.logless) out.push(`${plural(v.logless, 'try', 'tries')} on tickets with no worker log left here, so no start could be matched`);
   if (v.rows.length) {
-    out.push('', ...table([['Repo', 'Ticket', 'Try', 'Kind', 'At', 'Head', 'Cause', 'Start', 'Carried on', 'Outcome'],
-      ...v.rows.map((r) => [r.repo, r.ticket, String(r.try ?? '-'), r.kind, r.at, r.head?.slice(0, 12) ?? '-', // cut-ok: a sha
-        r.missing.length ? `unknown: no ${r.missing.join(', ')}` : r.cause, startCell(r), carriedCell(r), r.outcome])]));
+    out.push('', ...columns(['Repo', 'Ticket', 'Try', 'Kind', 'At', 'Head', 'Cause', 'Start', 'Carried on', 'Outcome'],
+      v.rows.map((r) => [r.repo, r.ticket, r.try ?? '-', r.kind, r.at, r.head?.slice(0, 12) ?? '-', // cut-ok: a sha
+        r.missing.length ? `unknown: no ${r.missing.join(', ')}` : r.cause, startCell(r), carriedCell(r), r.outcome])));
   }
   const unplaced = v.rows.filter((r) => !r.placed);
   if (unplaced.length) out.push('', `PR not known, so the outcome is the ticket's state: ${unplaced.map((r) => `${r.ticket} ${r.kind} at ${r.at}`).join(', ')}`);
@@ -268,7 +264,7 @@ function inventoryLines(v, unread) {
   out.push('', `By cause, over ${plural(v.days, 'day')}:`, ...CAUSES.filter((c) => c !== 'unknown').map(line), 'Unknown, in no cause above:', line('unknown'));
   if (v.daily.length) {
     out.push('', 'Dollars by day, repo and cause, against the usage ledger for the same tickets:', '',
-      ...table([['Day', 'Repo', ...COLUMNS, 'Ledger', 'Difference'], ...v.daily.map((d) => [d.day, d.repo, ...COLUMNS.map((c) => usd(d.by[c])), usd(d.ledger), usd(d.difference)])]));
+      ...columns(['Day', 'Repo', ...COLUMNS, 'Ledger', 'Difference'], v.daily.map((d) => [d.day, d.repo, ...COLUMNS.map((c) => usd(d.by[c])), usd(d.ledger), usd(d.difference)])));
   }
   const off = v.daily.filter((d) => Math.abs(d.difference) >= 0.005);
   out.push('', off.length ? `The dollars differ from the ledger's on ${plural(off.length, 'line')} above.` : 'The dollars match the ledger\'s.');
