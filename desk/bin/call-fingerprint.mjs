@@ -13,14 +13,15 @@ const SPAN = `\\d+(?:\\.\\d+)? ?${UNIT}(?: ?\\d+ ?${UNIT})*`;
 const CLOCK = [
   [/\b\d{4}-\d\d-\d\d(?:[T ]\d\d[:-]\d\d(?:[:-]\d\d(?:[.-]\d+)?)?(?: ?(?:Z|UTC)\b|[+-]\d\d:?\d\d)?)?/g, '<time>'],
   [/\b(at|by|from|since|until) \d\d?:\d\d(?::\d\d)?\b/g, '$1 <time>'],
-  [new RegExp(`\\b((?:for|idle|parked|running|waited|waiting)(?: for)?) ${SPAN}`, 'g'), '$1 <age>'],
+  // An age by the words a pass gives one (`push for 47 minutes`), or by the start time after it.
+  [new RegExp(`\\b((?:idle|parked|running|waited|waiting)(?: for)?|(?:failing|green|push|red) for) ${SPAN}`, 'g'), '$1 <age>'],
+  [new RegExp(`\\bfor ${SPAN}(?=, since\\b)`, 'g'), 'for <age>'],
   [new RegExp(`\\b${SPAN} (after|ago|later|old)\\b`, 'g'), '<age> $1'],
 ];
 // `text` with each time, date and age in it blanked, as a pass rewords those while nothing else changes. A
-// limit it names (`within 24 hours`) stays.
+// limit it names (`within 24 hours`, `keep logs for 30 days`) stays. For text a pass writes or a park asks,
+// never what the person answered or a condition to read, where the date is the point.
 export const timeless = (text) => CLOCK.reduce((s, [re, to]) => s.replace(re, to), String(text ?? '').trim());
-
-const textOrNull = (x) => (x == null ? null : timeless(x));
 
 // The text of an item (decider.mjs deciderItems) without its ageing marker, which is how long it has been parked.
 const textOf = (i) => timeless(i.plain ?? i.text);
@@ -31,17 +32,17 @@ export const inOrder = (items) => [...items].sort((a, b) => (byItem(a) < byItem(
 
 // What a decider's verdict rests on: the items as its prompt gives them, less their ids, the recovery
 // rules, and what it may do (config §3 rows, the batches it may move a ticket to, and its state folder,
-// the one batch it acts on). The pass report and every time are left out, and so is what the session reads
-// for itself with its tools, which is not known when it starts.
+// the one batch it acts on). The pass report is left out, with when each thing was listed, parked or
+// answered, and so is what the session reads for itself with its tools, which is not known when it starts.
 export function deciderInputs({ state = null, items, rules, webRead = false, targets = [], judgement = null }) {
   return {
     items: inOrder(items).map((i) => ({
       ticket: i.ticket, kind: i.kind, lane: i.lane ?? null, state: i.state ?? null, base: i.base ?? null, text: textOf(i),
-      clears: textOrNull(i.clears), restate: textOrNull(i.restate),
-      gate: i.gate ? { asked: !!i.gate.asked, why: textOrNull(i.gate.why) } : null,
-      questions: (i.questions ?? []).map(timeless),
+      clears: i.clears ?? null, restate: i.restate ?? null,
+      gate: i.gate ? { asked: !!i.gate.asked, why: timeless(i.gate.why) } : null,
+      questions: i.questions ?? [],
       prev: i.prev?.question ? { round: i.round ?? null, question: timeless(i.prev.question) } : null,
-      answers: (i.answers ?? []).map((a) => timeless(a.text)),
+      answers: (i.answers ?? []).map((a) => a.text),
     })),
     rules: String(rules ?? '').trim(),
     may: { state, judgement: judgement === 'yes', webRead: !!webRead, targets: targets.map((b) => `${b.word} ${b.base}`).sort() },

@@ -390,12 +390,18 @@ function settledAs(item, q) {
   if (item.kind !== 'parked') return 'state changed';
   return t.state === 'parked' && (t.park?.since ?? null) === (item.since ?? null) ? `waits on ${describeCond(t.park?.clears_when)}` : 'requeued';
 }
-// A session's verdict: [[ticket, `handed` or what settling it came to]] per item, in the fingerprint's
+// What an item handed on came to: a park whose ask gate the session released (queue.mjs gate-yes) still
+// reads as parked, so outcome hands it on, but a later pass runs its step.
+function handedAs(item, q) {
+  const park = q?.tickets?.[item.ticket]?.park;
+  return item.gate?.asked && park?.gate?.yes_at && (park.since ?? null) === (item.since ?? null) ? 'gate released' : 'handed';
+}
+// A session's verdict: [[ticket, what settling or handing it on came to]] per item, in the fingerprint's
 // order, so the same verdict on the same items reads the same. Null for one that gave none: the usage
 // limit refused it, it ran out of time, or its answer could not be read.
 function verdictOf(o, q) {
   if (o.kept || o.error) return null;
-  const did = new Map([...o.settled.map((x) => [x.item, settledAs(x.item, q)]), ...o.handed.map((x) => [x.item, 'handed'])]);
+  const did = new Map([...o.settled.map((x) => [x.item, settledAs(x.item, q)]), ...o.handed.map((x) => [x.item, handedAs(x.item, q)])]);
   return inOrder([...did.keys()]).map((i) => [i.ticket, did.get(i)]);
 }
 

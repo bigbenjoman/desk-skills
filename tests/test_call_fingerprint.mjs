@@ -44,12 +44,20 @@ for (const [what, over] of Object.entries({
 })) t(`${what} moves it`, print(over) === base, false);
 const answered = (at) => print({ items: itemsAt().map((i) => ({ ...i, answers: [{ at, text: 'carry on' }] })) });
 t('when an answer was given does not', answered('2026-11-03T11:00:00Z'), answered('2026-11-04T09:00:00Z'));
+for (const [what, over] of Object.entries({
+  'an answer': (d, n) => ({ answers: [{ at: 'a', text: `not before ${d}, and keep it for ${n} minutes` }] }),
+  'an open question': (d, n) => ({ questions: [`keep logs for ${n} days?`] }),
+  'a clears-when to restate': (d) => ({ restate: `usage resets at ${d} 10:00 UTC` }),
+  'a clears-when': (d) => ({ clears: JSON.stringify({ kind: 'after', at: `${d}T10:00:00Z` }) }),
+})) t(`a date or limit in ${what} moves it`, print({ items: itemsAt().map((i) => ({ ...i, ...over('2026-12-08', 5) })) }) === print({ items: itemsAt().map((i) => ({ ...i, ...over('2026-12-09', 15) })) }), false);
 
 t('times and ages are blanked', [
   'since 2026-12-08T01:24:33.120Z', 'until 2026-12-12, which has passed', 'reset at 14:30', 'parked 30 h', 'red for 1h 20m', '40 minutes after its handoff', '12 min ago',
-].map(timeless), ['since <time>', 'until <time>, which has passed', 'reset at <time>', 'parked <age>', 'red for <age>', '<age> after its handoff', '<age> ago']);
-t('a limit, a count, a SHA and a line number are not', ['2 repairs merged within 24 hours', 'FAILED 3 times at head abc123456', 'for 3 merges', 'tests/a.mjs:12'].map(timeless),
-  ['2 repairs merged within 24 hours', 'FAILED 3 times at head abc123456', 'for 3 merges', 'tests/a.mjs:12']);
+  'no stage change, commit or push for 47 minutes', 'red on every open PR with a run of it for 63 minutes, since 2026-12-08T01:24:33.120Z',
+].map(timeless), ['since <time>', 'until <time>, which has passed', 'reset at <time>', 'parked <age>', 'red for <age>', '<age> after its handoff', '<age> ago',
+  'no stage change, commit or push for <age>', 'red on every open PR with a run of it for <age>, since <time>']);
+const kept = ['2 repairs merged within 24 hours', 'keep logs for 30 days', 'FAILED 3 times at head abc123456', 'for 3 merges', 'tests/a.mjs:12'];
+t('a limit, a count, a SHA and a line number are not', kept.map(timeless), kept);
 
 // ---- the recorded row ------------------------------------------------------------------------------
 const now = new Date('2026-11-03T12:05:00.000Z');
@@ -66,6 +74,10 @@ t('the same verdict in other words reads the same', sessionRow(rec, reworded, q,
 t('AC1 a session with no readable answer or stopped at the limit holds its fingerprint and no verdict',
   [{ cost: 0.1, error: 'timed out' }, { cost: null, limit: true, error: 'stopped at the usage limit' }].map((r) => { const x = sessionRow(rec, outcome(rec, r, q), q, now); return [x.fingerprint, x.verdict]; }),
   [[rec.fingerprint, null], [rec.fingerprint, null]]);
+const asked = { id: 'park-DS-5', ticket: 'DS-5', kind: 'parked', text: 'DS-5?', since: 's1', clears: null, gate: { asked: true } };
+const gated = (gate) => { const r = { ...rec, items: [asked] }, after = { tickets: { 'DS-5': parkedAt('DS-5', { gate }) } };
+  return sessionRow(r, outcome(r, { cost: 0.1, settled: { 'park-DS-5': 'released its gate' }, handed: {} }, after), after, now).verdict; };
+t('a released ask gate is told from one left asking', [gated({ asked: false, yes_at: now.toISOString() }), gated({ asked: true })], [[['DS-5', 'gate released']], [['DS-5', 'handed']]]);
 
 // ---- the count, on the checked-in calls ------------------------------------------------------------
 const root = scratch('call-fingerprint-');

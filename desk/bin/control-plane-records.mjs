@@ -81,6 +81,18 @@ function streamIn(path) {
 const followAt = (id) => Number(/-(\d{12,})$/.exec(id)?.[1] ?? NaN);
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+// The ids of the calls whose results are still in `<state>/<kind>`, by the time `at` reads from each.
+const resultIds = (state, kind, at) => names(join(state, kind)).filter((n) => n.endsWith('.json')).map((n) => basename(n, '.json'))
+  .filter((id) => Number.isFinite(at(id)));
+
+// Every decider call `state` recorded: [{ id, at, kept (its result file is there), row (its session row in
+// decider.jsonl, or null) }]. A session row stands in for a result file since removed.
+function deciderRuns(state) {
+  const kept = new Set(resultIds(state, 'decider', runTime));
+  const rows = new Map(readDeciderLog(state).filter((r) => r.kind === 'session' && Number.isFinite(runTime(r.id))).map((r) => [r.id, r]));
+  return [...new Set([...kept, ...rows.keys()])].map((id) => ({ id, at: runTime(id), kept: kept.has(id), row: rows.get(id) ?? null }));
+}
+
 // Every caller's records from `from` (ms) on, across the state folders `states`, and each login's probe
 // log for the transcript folders `projects`.
 //   -> { <caller>: { calls: [{ session, at, usd }], ids, oldest, latest: Map(key -> { ids, at }) } }
@@ -109,15 +121,10 @@ export function readRecords({ states, projects, usage, from }) {
     for (const session of ids) keep(caller, s.at, () => ({ session, usd: null }));
   };
   for (const state of states) {
-    const files = (kind, at) => names(join(state, kind)).filter((n) => n.endsWith('.json')).map((n) => basename(n, '.json'))
-      .filter((id) => Number.isFinite(at(id)));
-    const deciders = files('decider', runTime);
-    for (const id of deciders) keep('decider', runTime(id),() => resultIn(read(join(state, 'decider', `${id}.json`))));
-    // A session row stands in for a result file since removed.
-    for (const r of readDeciderLog(state)) {
-      if (r.kind === 'session' && !deciders.includes(r.id)) keep('decider', runTime(r.id),() => ({ session: null, usd: Number.isFinite(r.cost) ? r.cost : null }));
+    for (const { id, at, kept, row } of deciderRuns(state)) {
+      keep('decider', at, () => (kept ? resultIn(read(join(state, 'decider', `${id}.json`))) : { session: null, usd: Number.isFinite(row.cost) ? row.cost : null }));
     }
-    for (const id of files('follow', followAt)) keep('follow-steps', followAt(id), () => resultIn(read(join(state, 'follow', `${id}.json`))));
+    for (const id of resultIds(state, 'follow', followAt)) keep('follow-steps', followAt(id), () => resultIn(read(join(state, 'follow', `${id}.json`))));
 
     const looks = join(state, 'investigators');
     for (const n of names(looks)) {
@@ -149,16 +156,8 @@ export function readRecords({ states, projects, usage, from }) {
 // Every decider call the state folders `states` hold, whenever it was made, with what its session row says
 // of its inputs and verdict: [{ caller, at, fingerprint, version, verdict }], each of the last three null
 // where its row is from before rows held them, or its result file has no row.
-export function deciderCalls(states) {
-  return states.flatMap((state) => {
-    const rows = new Map(readDeciderLog(state).filter((r) => r.kind === 'session').map((r) => [r.id, r]));
-    const kept = names(join(state, 'decider')).filter((n) => n.endsWith('.json')).map((n) => basename(n, '.json'));
-    return [...new Set([...rows.keys(), ...kept])].filter((id) => Number.isFinite(runTime(id))).map((id) => {
-      const r = rows.get(id);
-      return { caller: r?.caller ?? 'decider', at: runTime(id), fingerprint: r?.fingerprint ?? null, version: r?.fingerprint_version ?? null, verdict: r?.verdict ?? null };
-    });
-  });
-}
+export const deciderCalls = (states) => states.flatMap(deciderRuns).map(({ at, row }) => (
+  { caller: row?.caller ?? 'decider', at, fingerprint: row?.fingerprint ?? null, version: row?.fingerprint_version ?? null, verdict: row?.verdict ?? null }));
 
 // How long after its session's last line a call's own record may still be written.
 const WRITE_LAG_MS = 60 * 1000;
