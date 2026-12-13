@@ -238,7 +238,10 @@ check "DS-197 AC4 an exit with no marker and no limit is marked failed as before
 # The same exits with the ticket's PR open. Y-7 is killed mid-run and Y-8 ends normally with no
 # marker, having reached Stage 7 (short of it, its open PR sends it back, DS-1641); then Y-6 exits at
 # the limit, its log ending as usage_exit's does.
-printf '#!/bin/sh\ncase "$*" in *"--head fix/Y-"[678]*) echo 88 ;; esac\n' > "$T/stub/gh"
+# The stub gh has PR #88 open from each of those branches, in the branch's own read and in the pass's
+# open-PR list, which the advance step reads it from.
+y88=''; for y in 6 7 8 61 62 63 64; do y88="$y88${y88:+,}{\"number\":88,\"headRefName\":\"fix/Y-$y\",\"isCrossRepository\":false}"; done
+printf '#!/bin/sh\ncase "$*" in *"--head fix/Y-"[678]*) echo 88 ;; *"--state open"*) echo %s ;; esac\n' "'[$y88]'" > "$T/stub/gh"
 killed Y-7 sess-y7
 killed Y-8 sess-y8; { say "AUTOPILOT_STAGE: 7/9 pr"; result_event; } >> "$T/state-k/logs/Y-8.log"
 out=$(node "$B/pass.mjs" 2>&1)
@@ -274,6 +277,8 @@ usage_exit Y-6 $(( $(date +%s) - 60 ))
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-388 AC2 once the limit lifts, its own session is resumed in its worktree" 'echo "$out" | grep -q "Y-6 exited at the 5-hour usage limit, which lifted" && spawned_for Y-6 | grep -q "^Y-6 sess-y6 .*resume=yes$" && [ "$(field Y-6 worktree)" = "\"$T/wt/Y-6\"" ] && [ "$(field Y-6 result)" = null ]'
 printf '#!/bin/sh\nexit 0\n' > "$T/stub/gh"
+# The open-PR list is kept for LIST_MS (pass/pr-lists.mjs): drop it with the PRs it held.
+find "$T" -type d -name pr-lists -prune -exec rm -rf {} +
 q set Y-6 state=done
 
 # DS-344: the weekly limit, as DS-333's log ended: a seven_day rejection, then the 429 result. W-1
