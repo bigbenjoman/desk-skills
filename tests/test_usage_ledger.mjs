@@ -419,6 +419,29 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   t('a seat whose transcript was not there yet is priced once it is', j(U.readCallLog(b.usage).map((c) => c.usd)), j([1, 1, 1]));
 }
 
+// ---- a Codex seat run in shadow ---------------------------------------------------------------------
+{
+  const b = batch({ 'DS-13': { key: 'DS-13', lane: 'A', state: 'done' } });
+  const bash = (id, command, content = 'ok') => [{ ...call(`m-${id}`, { type: 'tool_use', id, name: 'Bash', input: { command } }), session_id: 'r-2' },
+    { type: 'user', session_id: 'r-2', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content }] } }];
+  log(b, 'DS-13.log', [spawnEv('r-2', at('18', '08:00'), '4b'), initEv('r-2'),
+    // A Codex call before the seats are named is no shadow seat's.
+    ...bash('c0', "desk-codex finder 'look'"),
+    ...bash('q1', 'desk-env seats --round 1 --panel correctness,requirements,codex --key def', 'arm: narrow+small\nrun: correctness requirements\nshadow: codex\nskip: none'),
+    ...bash('c1', "desk-codex refuter 'Refute this'"),
+    ...bash('c2', "desk-codex finder 'look'"),
+    ...bash('c3', "desk-codex finder 'look again'"),
+    resultEv('r-2')], at('18', '09:00'));
+  await recordAll(b, { projectsFor: () => join(T, 'no-such-login', 'projects') });
+  await recordAll(b, { projectsFor: () => join(T, 'no-such-login', 'projects') });
+  const got = U.readCallLog(b.usage);
+  t('AC3: a Codex seat run in shadow has one line, by its first finder call, with the ticket key and the stage shadow', j(got.map((c) => [c.ticket, c.stage, c.seat, c.call, c.of_run])),
+    j([['DS-13', 'shadow', 'codex', `shadow:r-2@${at('18', '08:00')}:c2`, `r-2@${at('18', '08:00')}`]]));
+  t('AC3: its dollars are unknown, saying why, and it is written once', j([got[0]?.usd, got[0]?.tokens, /Codex seat/.test(got[0]?.why ?? ''), readFileSync(b.usage, 'utf8').trim().split('\n').length]), j([null, null, true, 2]));
+  const run = { run: `r-2@${at('18', '08:00')}`, start_stage: '4b', usd: 2 };
+  t('AC3: the ticket\'s cost keeps its run\'s dollars, its shadow stage unknown', j(U.ticketRunCost([run], { calls: got })), j({ cost: 2, by_stage: [{ stage: '4b', runs: 1, usd: 2 }, { stage: 'shadow', runs: 1, usd: null }] }));
+}
+
 // ---- AC11: no ledger figure reaches a PR body, a commit message or a Jira comment ---------------------
 {
   // The PR body, commit messages and Jira comments are composed by the skills a worker runs and the

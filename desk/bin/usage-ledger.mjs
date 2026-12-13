@@ -44,7 +44,7 @@
 //   admitted_at    on a call's line, when that ticket's queue entry was added: the admission it was made in,
 //                  null for a triage made before one
 //   stage, seat, of_run   on a seat's line alone: `shadow`, its desk-review role, and the run it ran in, whose
-//                  dollars already hold the seat's (ticketRunCost)
+//                  dollars already hold the seat's (ticketRunCost); a Codex seat's line has no dollars
 // A call that left no result event has null tokens and dollars with `why`, as a session does.
 //
 // Ledger figures stay on this computer: they are read here and in the terminal only, never in a PR
@@ -82,7 +82,7 @@ import {
 import { withDirLock } from './dir-lock.mjs';
 import { jsonEvents } from './jsonl-rows.mjs';
 import { modelStep } from './launched-model.mjs';
-import { codexReviews, resultsIn } from './log-tool-calls.mjs';
+import { codexReviews, codexSeat, resultsIn } from './log-tool-calls.mjs';
 import { GO } from './logins.mjs';
 import { spawnRecords } from './phase0-report.mjs';
 import {
@@ -163,12 +163,14 @@ function seatRole(input, experts) {
 }
 
 // The seats a worker log's review rounds ran in shadow: each role `desk-env seats` printed on its `shadow:`
-// line, by the first Agent call after it that dispatched that role. A later call for the role is no seat of
-// the round's (a shadow seat that dies is not run again), and a Codex seat is no subagent: its dollars are
-// on no Claude session.
+// line, by the first Agent call after it that dispatched that role, and the `codex` role by the first Codex
+// finder call after it (codexSeat). A later call for the role is no seat of the round's (a shadow seat that
+// dies is not run again). A Codex seat is no subagent: its dollars are on no Claude session, so it has no
+// agent and its line no dollars (CODEX_SEAT_WHY).
 //   -> [{ id (its tool call), role, session, agent (its subagent's id, null where the log names none) }]
 const SEATS_CALL = /(?:^|[\s/;&|])desk-env(?:\.mjs)?\s+seats(?:\s|$)/;
 const SHADOW_LINE = /^shadow: (.+)$/m;
+const CODEX_ROLE = 'codex';
 export function shadowSeats(logText, { experts = [] } = {}) {
   const asked = new Set();
   const sent = new Map();
@@ -179,7 +181,9 @@ export function shadowSeats(logText, { experts = [] } = {}) {
       for (const c of d.message?.content ?? []) {
         if (c?.type !== 'tool_use') continue;
         if (c.name === 'Bash' && SEATS_CALL.test(String(c.input?.command ?? ''))) asked.add(c.id);
-        else if (['Agent', 'Task'].includes(c.name)) {
+        else if (c.name === 'Bash') {
+          if (codexSeat(c.input?.command) === 'finder' && due.delete(CODEX_ROLE)) sent.set(c.id, { id: c.id, role: CODEX_ROLE, session: text(d.session_id), agent: null });
+        } else if (['Agent', 'Task'].includes(c.name)) {
           const role = seatRole(c.input, experts);
           if (due.delete(role)) sent.set(c.id, { id: c.id, role, session: text(d.session_id), agent: null });
         }
@@ -374,6 +378,7 @@ async function defaultProjects() {
   return (stateDir, file) => join(loginOf(logLoginDir(stateDir, basename(file))).dir, 'projects');
 }
 const NO_SEAT_WHY = 'its transcript was not found, or names a model with no price';
+const CODEX_SEAT_WHY = 'a Codex seat runs outside any Claude session, and its call reports no dollars';
 
 // One call's or seat's line, its `id` a hash of what it read so a reading is written once.
 const callLine = (l) => ({ id: `${l.call}:${createHash('sha256').update(JSON.stringify([l.tokens, l.usd])).digest('hex').slice(0, 12)}`, v: 1, ...l });
@@ -410,11 +415,12 @@ export async function recordSessions(stateDir, { queue, path = usageLogPath(), n
           const call = `shadow:${run}:${s.id}`;
           const was = heldCalls.get(call);
           if (was?.usd != null) continue;
-          projects ??= await defaultProjects();
-          const use = await shadowUse(projects(stateDir, file), s);
+          const codex = s.role === CODEX_ROLE;
+          if (!codex) projects ??= await defaultProjects();
+          const use = codex ? null : await shadowUse(projects(stateDir, file), s);
           if (was && use?.usd == null) continue;
           out.push(callLine({ at: f.started, repo, batch: batch === STANDING ? null : batch, ticket: t.key, caller: CALLER, stage: 'shadow', seat: s.role, of_run: run, call, session: s.session,
-            model: use?.model ?? null, tokens: use?.tokens ?? null, usd: use?.usd ?? null, why: use?.usd == null ? NO_SEAT_WHY : null }));
+            model: use?.model ?? null, tokens: use?.tokens ?? null, usd: use?.usd ?? null, why: use?.usd == null ? (codex ? CODEX_SEAT_WHY : NO_SEAT_WHY) : null }));
         }
         const had = held.get(`${t.key}\0${run}`);
         if (had && readOf(had) === readOf(f)) continue;
