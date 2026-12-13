@@ -16,6 +16,7 @@ import {
   checkoutOf,
   ghRepoOf,
 } from './desk-q-model.mjs';
+import * as NM from './needs-you-mirror.mjs';
 import { one } from './needs-you-shared.mjs';
 import {
   OTHERS_PRS_MAX,
@@ -36,11 +37,8 @@ const quiet = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] };
 export const READS = {
   // The line saying what raising `key` to `to` holds in batch `r`'s repo, or null where it is no raise.
   raiseHolds: (r, key, to) => raiseLine(r.slug, key, to),
-  // The PR as GitHub has it now, which the queue's record may be a pass behind: { v, err }.
-  pr: (r, pr, more = '') => {
-    try { return { v: JSON.parse(execFileSync('gh', ['pr', 'view', String(pr), '--repo', ghRepoOf(r), '--json', `state,mergedAt,isDraft,headRefOid${more}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })), err: '' }; }
-    catch (e) { return { v: null, err: one(e.stderr || e.message) }; }
-  },
+  // The PR as GitHub (or with mirror reads on its mirror, needs-you-mirror.mjs) has it now: { v, err }.
+  pr: (r, pr, more = '', o = {}) => NM.prView(ghRepoOf(r), pr, `state,mergedAt,isDraft,headRefOid${more}`, o),
   // The PR's open review threads as GitHub has them now, each { id, text } as the pass names a thread
   // (review-threads.mjs readThreads): { threads, err }, threads null where it could not be read.
   threads: (r, pr) => {
@@ -115,9 +113,9 @@ export const READS = {
     catch { return []; }
   },
   // The repo's open PRs, on every base, with what GitHub says of each one's review and merge state:
-  // at most OTHERS_PRS_MAX, none when unread.
+  // at most OTHERS_PRS_MAX, none when unread; the GitHub mirror's open set with mirror reads on.
   othersPrs: (r) => {
-    try { return JSON.parse(execFileSync('gh', ['pr', 'list', '--repo', ghRepoOf(r), '--state', 'open', '--limit', String(OTHERS_PRS_MAX), '--json', 'number,title,author,baseRefName,createdAt,reviewDecision,mergeStateStatus'], { ...quiet, timeout: 60000, maxBuffer: 64 << 20 })); }
+    try { return NM.openPrs(ghRepoOf(r), 'number,title,author,baseRefName,createdAt,reviewDecision,mergeStateStatus', ['--limit', String(OTHERS_PRS_MAX)], { limit: OTHERS_PRS_MAX }); }
     catch { return []; }
   },
 };
