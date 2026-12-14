@@ -12,8 +12,8 @@
 //     which its page cache keeps low by design), at or over `worker-cap-raise-gb`;
 //   - the lock queues' waiting runs under `worker-cap-lock-share` of their hold points;
 //   - the login's 7-day usage at or under the even pace for the time left before its reset, or, for a
-//     login the person has chosen to use fully before its reset (a fallback switch share of 100, while
-//     the pass's pacing holds no spawns on it), under its limit;
+//     login the person has chosen to use fully before its reset (a fallback switch share of 100), under its
+//     limit, even while the pass's pacing holds spawns on it;
 //   - the open PRs of every queue on this computer at or under `worker-cap-open-prs`;
 //   - the person not using this computer (person-use.mjs), which caps it regardless.
 // A reading that cannot be taken counts against a raise. Swap use is not one of them: on WSL swapped-out
@@ -125,10 +125,10 @@ export function usageOf(seven, now, { fullUse = false } = {}) {
 }
 // Whether the login the pace is read on is one the person has chosen to use fully before its reset: the
 // default login, with a fallback that takes over only once it is full (a valid switch share of 100).
-// Never while the pass's own pacing holds spawns on it (`paceHold`): the cap does not rise past a pace
-// the pass is itself holding new work on.
-export const fullUseOf = ({ fallback, switchAt, paceOnDefault, paceHold }) =>
-  !!fallback && !switchAt?.bad && switchAt?.pct >= 100 && !!paceOnDefault && !paceHold;
+// Its pace never holds a raise, only its limit, even while the pass's own pacing holds spawns on it:
+// that pacing narrows what spawns, and so the ready count the raise reads, on its own.
+export const fullUseOf = ({ fallback, switchAt, paceOnDefault }) =>
+  !!fallback && !switchAt?.bad && switchAt?.pct >= 100 && !!paceOnDefault;
 
 // What keeps this reading from counting toward a raise, one line each ([] when nothing does).
 // `r` is the reading: { busy, ready, availGb, lockShare, usage, openPrs, personUse }, `cap` the cap.

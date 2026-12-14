@@ -126,7 +126,7 @@ raises the `autopilot-concurrency` cap by one once every repo's local workers ha
 `worker-cap-raise-min` minutes (120) while a ready local ticket waits, available memory stayed at or
 over `worker-cap-raise-gb` (3), lock waits stayed under `worker-cap-lock-share` (0.5) of the hold
 point, 7-day usage stayed at or under the even pace (for a default login whose fallback takes over
-only once it is full, a switch share of 100, under its limit while pacing holds no spawns on it), and open PRs stayed at or under
+only once it is full, a switch share of 100, under its limit, even while pacing holds spawns on it), and open PRs stayed at or under
 `worker-cap-open-prs` (2 x the cap). It lowers the cap by one after `worker-cap-lower-readings` (2)
 readings in a row under `worker-cap-lower-gb` (2), or at once as swap use grows over
 `worker-cap-swap-gb` (10% of memory); swap left in use and not growing lowers it no further and holds
