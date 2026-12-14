@@ -298,7 +298,7 @@ function cloudWorld(tickets, { trusted = ['b', 'c'], fallbackOn = true, logins =
   for (const k of Object.keys(tickets)) writeFileSync(join(state, 'tickets', `${k}.md`), `# ${k}\n\nSource: the user, in this conversation\n\nMake the widget save. AC1: it saves.\n`);
   if (fallbackOn) {
     const qd = batchOf();
-    qd.login_fallback = { since: new Date().toISOString(), login: 'c', why: 'at the 5-hour usage limit', type: 'five_hour', resets_at: RESET };
+    qd.login_fallback = { since: new Date().toISOString(), login: 'c', why: 'at the 5-hour usage limit', type: 'five_hour', resets_at: RESET, share: false };
     writeFileSync(QF, JSON.stringify(qd));
     atLimit(dirOf('b'));
   }
@@ -581,7 +581,7 @@ env = world([['b', 'default', 50, 10], ['c', 'fallback', 10, 14]], {}, { switchA
 got = calling(env);
 t('issue-1961 short of the share every call stays on the default', `${got.triage} ${got.decider} ${got.epic}`, `${dirOf('b')} ${dirOf('b')} ${dirOf('b')}`);
 // The switch a pass recorded stands, though the default's newest reading has room, until its limit resets.
-const SWITCH = (at = RESET) => ({ login_fallback: { since: new Date().toISOString(), login: 'c', why: 'at the weekly usage limit', type: 'seven_day', resets_at: at } });
+const SWITCH = (at = RESET) => ({ login_fallback: { since: new Date().toISOString(), login: 'c', why: 'at the weekly usage limit', type: 'seven_day', resets_at: at, share: false } });
 env = world([['b', 'default', 10, 10], ['c', 'fallback', 10, 14]], {});
 preset(SWITCH());
 got = calling(env);

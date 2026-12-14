@@ -3529,7 +3529,7 @@ function usageTable(repos, now, checked = null, keep = []) {
   const all = numberRows(repos, claude, codex, now);
   let roles = [];
   try { const s = listedSubs(); if (s) roles = subscriptionRoles(s, [...new Set(repos.map((r) => r.slug).filter(Boolean))]).repos; } catch { /* unreadable pins: none */ }
-  return { claude, codex, all, fallbackAt, fullUntil: fullUntilAt, fallbackUntrusted, following: uses.following.map((slug) => repoName(repos, slug)), repos: repoUses(repos, uses.bySlug, roles, all) };
+  return { claude, codex, all, fallbackAt, fallbackUntrusted, following: uses.following.map((slug) => repoName(repos, slug)), repos: repoUses(repos, uses.bySlug, roles, all) };
 }
 
 // The subscriptions as `desk-env subscription list` reads them, the bench's OpenCode Go key included, or

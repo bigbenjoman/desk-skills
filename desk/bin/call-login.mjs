@@ -23,7 +23,9 @@ import {
 import {
   defaultFull,
   fallbackUnusable,
+  limitSwitch,
   liveEmail,
+  pacedFor,
   switchAtFor,
 } from './fallback-login.mjs';
 import {
@@ -99,12 +101,13 @@ export function newWorkLogin(sub, { queues = [], own, limit = null, now = Date.n
   const def = sub.login;
   const fb = sub.source === 'default' && def ? sub.fallback ?? null : null;
   if (!fb || fb.dir === def.dir) return { login: def, fallback: false, why: null };
-  let at = 100;
-  try { at = switchAtFor(fallbackAt(), def, machineValue(FULL_UNTIL_KEY), now).pct; } catch { /* unread: the window full */ }
+  let sw = { pct: 100, fullUntil: null };
+  try { sw = switchAtFor(fallbackAt(), def, machineValue(FULL_UNTIL_KEY), now); } catch { /* unread: the window full */ }
+  const at = sw.pct;
   // A recorded switch holds the default full until its limit resets, as the pass reads it; one made at
   // the switch share holds nothing, the share judged afresh. The fallback is still judged afresh below,
   // so one now past the switch share itself takes no new work.
-  const rec = ((r) => (r?.share ? null : r))(switchOn(queues, fb, now));
+  const rec = ((r) => (limitSwitch(r) ? r : null))(switchOn(queues, fb, now));
   let full;
   if (rec) full = { full: true, why: rec.why ?? 'full', limit: { type: rec.type ?? 'unknown', resetsAt: rec.resets_at ?? null } };
   else {
@@ -113,7 +116,7 @@ export function newWorkLogin(sub, { queues = [], own, limit = null, now = Date.n
     const hold = held ?? (stored ? { type: stored.type ?? 'unknown', resetsAt: stored.resets_at ?? null } : null);
     const reading = newestReading({ files: [loginProbeLog(usageDir(), def)], login: def, now });
     let pace = null;
-    try { pace = usagePace({ usage: reading.seven_day, now }); } catch { /* unread: no pacing */ }
+    try { pace = pacedFor(usagePace({ usage: reading.seven_day, now }), sw); } catch { /* unread: no pacing */ }
     full = defaultFull({ hold, reading, pace, at, now });
   }
   if (!full.full) return { login: def, fallback: false, why: null };

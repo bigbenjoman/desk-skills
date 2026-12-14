@@ -25,7 +25,7 @@ process.env.NO_COLOR = '1';
 process.env.TZ = 'UTC';
 delete process.env.DESK_AUTOPILOT_WORKER;
 mkdirSync(process.env.HOME, { recursive: true });
-const { defaultFull, fallbackCall, fullUntil, switchAtFor } = await import('../desk/bin/fallback-login.mjs');
+const { defaultFull, fallbackCall, fullUntil, limitSwitch, pacedFor, switchAtFor } = await import('../desk/bin/fallback-login.mjs');
 const { FULL_UNTIL_KEY, benchSettingError, readProfile } = await import('../desk/bin/machine.mjs');
 const { usageLines } = await import('../desk/bin/desk-q.mjs');
 
@@ -58,6 +58,12 @@ const at = switchAtFor({ pct: 95, bad: null }, DEF, raw, NOW);
 t('switchAtFor: a repo row of 95 reads as 100 while it lasts', `${at.pct} ${at.fullUntil === RESET}`, '100 true');
 t('a default at 97% is not full while used to full', defaultFull({ reading: reading(0.97), at: at.pct, now: NOW }).full, false);
 t('at its limit it is full all the same', defaultFull({ reading: reading(1), at: at.pct, now: NOW }).full, true);
+// Pacing would move new work to the fallback well short of the limit; while used to full it is lifted.
+const ahead = { hold: true, bad: null, line: 'usage: 7-day 95%, pace 69% + 5: holding spawns' };
+t('pacing ahead is lifted while used to full, saying so', `${defaultFull({ reading: reading(0.95), pace: pacedFor(ahead, at), at: at.pct, now: NOW }).full} ${pacedFor(ahead, at).line}`,
+  'false usage: 7-day 95%, pace 69% + 5, pacing lifted while it is used to full until 2026-12-17 06:00 UTC');
+t('without the override pacing still moves it', defaultFull({ reading: reading(0.5), pace: pacedFor(ahead, { pct: 95, fullUntil: null }), at: 95, now: NOW }).limit.type, 'pace');
+t('a pacing row that does not read still holds', pacedFor({ hold: true, bad: 'bad row', line: 'x' }, at).hold, true);
 
 // ---- show: on the default's line, with when it ends
 const side = (full) => ({ logins: { claude: { name: 'studia', reading: { ...reading(0.97), at: NOW }, pinned: 0, fallbackAt: [95], fullUntil: full } } });
@@ -86,6 +92,8 @@ const raised = switchAtFor({ pct: 95, bad: null }, DEF, value, NOW);
 const back = fallbackCall({ def: DEF, fallback: FBL, full: defaultFull({ reading: reading(0.95), at: raised.pct, now: NOW }), record: moved.record, at: raised, now: NOW });
 t('the share raised by the override: back on the default, saying why', `${back.on} ${back.record} ${back.line}`,
   'default null login: new workers start on default login studia again, as it has room under the switch to the fallback at 100% while it is used to full until 2026-12-17 06:00 UTC; workers on fallback login gmail finish there');
+t('only a switch at a limit holds the default; one at the share, or one from before records said which, does not',
+  `${limitSwitch(moved.record)} ${limitSwitch({ ...moved.record, share: false })} ${limitSwitch({ type: 'seven_day', why: 'at the weekly usage limit' })}`, 'false true false');
 const rowRaised = fallbackCall({ def: DEF, fallback: FBL, full: defaultFull({ reading: reading(0.95), at: 100, now: NOW }), record: moved.record, at: { pct: 100, fullUntil: null }, now: NOW });
 t('the share row raised to 100: back on the default, naming the share', rowRaised.line.includes('as it has room under the switch to the fallback at 100%;'), true);
 

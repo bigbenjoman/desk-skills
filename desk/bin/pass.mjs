@@ -434,8 +434,10 @@ import {
   defaultFull,
   fallbackCall,
   fallbackUnusable,
+  limitSwitch,
   liveEmail,
   loginUnusable,
+  pacedFor,
   switchAtFor,
 } from './fallback-login.mjs';
 import {
@@ -1903,13 +1905,13 @@ const FALLBACK = (() => {
   const storedLogin = stored ? storedHoldLogin(stored, DEFAULT_LOGIN) : null;
   const limits = [
     ...(stored && sameLogin(DEFAULT_LOGIN, storedLogin) ? [{ type: stored.type ?? 'unknown', resetsAt: stored.resets_at ?? null }] : []),
-    ...(record?.type && record.type !== 'pace' && !record.share ? [{ type: record.type, resetsAt: record.resets_at ?? null }] : []),
+    ...(record?.type && record.type !== 'pace' && limitSwitch(record) ? [{ type: record.type, resetsAt: record.resets_at ?? null }] : []),
   ];
   const hold = limits.find((l) => !lifted(l, DEFAULT_LOGIN)) ?? null;
   let reading = loginReading(DEFAULT_LOGIN);
   // While new work runs on the fallback no worker starts on the default, so only a probe reads it again.
   if (record && !hold && probeDue({ running: 0, reading, now: Date.now() }) && probeOnce(DEFAULT_LOGIN).ok) reading = loginReading(DEFAULT_LOGIN);
-  const full = defaultFull({ hold, reading, pace: usagePace({ usage: reading.seven_day }), at: SWITCH_AT.pct });
+  const full = defaultFull({ hold, reading, pace: pacedFor(usagePace({ usage: reading.seven_day }), SWITCH_AT), at: SWITCH_AT.pct });
   const usable = full.full ? fallbackUsable(full) : null;
   return { ...fallbackCall({ def: DEFAULT_LOGIN, fallback: FALLBACK_LOGIN, full, usable, record, at: SWITCH_AT }), full, usable };
 })();
@@ -5512,8 +5514,10 @@ if (!HEALTH.reviewer && !DRY) for (const t of all.filter((x) => x.gate_hold)) { 
 let PACE_LOGIN = REPO_LOGIN ?? OWN_LOGIN;
 let PACE_NAME = PACE_LOGIN.configDir ? PACE_LOGIN.name : 'default';
 const paceReading = () => loginReading(PACE_LOGIN);
+// Pacing on READING, lifted while it is the default's and the default is used to full (pacedFor).
+const paceOf = () => ((p) => (sameLogin(PACE_LOGIN, DEFAULT_LOGIN) ? pacedFor(p, SWITCH_AT) : p))(usagePace({ usage: READING.seven_day }));
 let READING = paceReading();
-let PACE = usagePace({ usage: READING.seven_day });
+let PACE = paceOf();
 let paceProbe = '';
 let paceProbeFailed = null;
 // A plan whose newest event names no 7-day window (READING.none) has nothing a probe could read.
@@ -5526,7 +5530,7 @@ else if (noReading || (PACE.hold && !PACE.bad && probeDue({ running: running.len
   const p = probeOnce(PACE_LOGIN);
   if (p.ok) {
     READING = paceReading();
-    PACE = usagePace({ usage: READING.seven_day });
+    PACE = paceOf();
     paceProbe = p.shared ? '; read by a probe another pass or desk-q started just now' : '; read by a probe call just now';
   } else {
     paceProbeFailed = p.why;
@@ -5540,7 +5544,7 @@ if (PACE.hold && !PACE.bad && !ON_FALLBACK && fallBackMidPass(null, defaultFull(
   PACE_LOGIN = REPO_LOGIN;
   PACE_NAME = PACE_LOGIN.configDir ? PACE_LOGIN.name : 'default';
   READING = paceReading();
-  PACE = usagePace({ usage: READING.seven_day });
+  PACE = paceOf();
   paceProbe = '';
   paceProbeFailed = null;
 }

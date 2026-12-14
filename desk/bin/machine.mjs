@@ -219,7 +219,7 @@ const BENCH_RULES = Object.freeze({
   'fallback-login-pct': { ok: (n) => Number.isInteger(n) && n >= 1 && n <= 100, want: 'a whole percentage from 1 to 100',
     why: 'share of the default login\'s 5-hour or 7-day window at which new work moves to the fallback login; 100 when unset' },
   [FULL_UNTIL_KEY]: { text: true, problem: (v) => (v === 'off' || fullUntilOf(v) ? null : `\`${FULL_UNTIL_KEY}\` is "${v}": want <login> <ISO time>, or off`),
-    why: 'the Claude login new work keeps starting on up to 100% of its window, over every switch share, until that time; desk-q\'s f on Usage sets it to the login\'s weekly reset and ends it; off when unset' },
+    why: 'the Claude login new work keeps starting on up to 100% of its window, over every switch share and usage pacing, until that time; desk-q\'s f on Usage sets it to the login\'s weekly reset and ends it; off when unset' },
   // The lease broker's per-kind lever, read as text rather than a number.
   'lease-kinds': { text: true, problem: (v) => leaseKindsProblem(v),
     why: 'off, shadow or on for each lease kind desk-env lease decides; a kind not named is on' },

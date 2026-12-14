@@ -25,6 +25,15 @@ export function switchAtFor(at, def, raw, now = Date.now()) {
   const until = fullUntil(raw, def, now);
   return until ? { ...at, pct: 100, fullUntil: until } : { ...at, fullUntil: null };
 }
+// Usage pacing `pace` (usage-pace.mjs usagePace) on the default while switchAtFor's `at` has it used to
+// full: lifted, so new work stays on it up to its limit. A pacing row that does not read still holds.
+export function pacedFor(pace, at) {
+  if (!at?.fullUntil || !pace || pace.bad) return pace;
+  return { ...pace, hold: false, line: `${String(pace.line).replace(/: holding spawns$/, '')}, pacing lifted while it is used to full${untilText({ resetsAt: at.fullUntil / 1000 })}` };
+}
+// Whether switch record `r` (the queue's login_fallback) was made at a limit, so it holds the default until
+// that limit resets. One made at the switch share, or written before records said which, is judged afresh.
+export const limitSwitch = (r) => r?.share === false;
 
 // Whether the default login is full. Snapshot:
 //   hold     a usage limit still holding the default ({ type, resetsAt }): a refused preflight or a paused
@@ -62,7 +71,7 @@ export function fallbackPast({ reading = null, at = 100, now = Date.now() } = {}
 //   full      defaultFull's answer
 //   usable    null when the fallback can take work, else why not ("signed out")
 //   record    the queue's login_fallback, the switch the last pass made, or null; `share` true when it was
-//             made at the switch share, not at a limit, so a later pass judges the share afresh
+//             made at the switch share, not at a limit, so a later pass judges the share afresh (limitSwitch)
 //   at        switchAtFor's answer, or null, named when new work goes back after a switch at the share
 //   now       the time, in ms
 //   -> { on: 'default' | 'fallback', record: what login_fallback becomes (undefined: unchanged), line: the
@@ -77,7 +86,7 @@ export function fallbackCall({ def, fallback, full, usable = null, record = null
     return { on: 'fallback', record: rec, line };
   }
   if (full.full) return { on: 'default', record: record ? null : undefined, held: true, line: `login: default login ${name(def)} is ${full.why}, and fallback login ${name(fallback)} ${usable}, so new workers ${full.share ? 'stay on the default, which has room still' : 'wait for the default as before'}` };
-  if (record) return { on: 'default', record: null, line: `login: new workers start on default login ${name(def)} again, as it has room${record.share && at ? backWhy(at) : ''}; workers on fallback login ${record.login} finish there` };
+  if (record) return { on: 'default', record: null, line: `login: new workers start on default login ${name(def)} again, as it has room${!limitSwitch(record) && at ? backWhy(at) : ''}; workers on fallback login ${record.login} finish there` };
   return { on: 'default', record: undefined, line: null };
 }
 
