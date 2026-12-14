@@ -699,6 +699,8 @@ function wokenSkips(b, states) {
 const readWake = () => { try { return JSON.parse(readFileSync(wakeFile(), 'utf8')) ?? {}; } catch { return {}; } };
 const wakeAt = (k) => Date.parse(readWake()[k] ?? '') || 0;
 const noteWake = (k, ms) => { try { writeFileSync(wakeFile(), `${JSON.stringify({ ...readWake(), [k]: new Date(ms).toISOString() })}\n`); } catch { /* the next tick runs as if never */ } };
+// Whether a round that passes every batch is due: an interval has passed since the last one started.
+const fullDue = (ms = Date.now()) => ms - wakeAt('full') >= countDueMs();
 // <batch state>/supervisor.counted: when the batch's last pass that counted a quiet pass started. Its own
 // file, read and replaced only under the batch's supervisor.lock, so two ticks passing different batches
 // at once never write over each other's. Unreadable reads as never.
@@ -780,28 +782,34 @@ function interval() {
   try { keepAwake(tickBatches(batchPinned())); } catch { /* the round's own renewal tries again */ }
   const exits = exitsDir();
   const woken = exitFiles(exits).length > 0;
-  // A push's lines waiting mean intake push started this tick, which runs whenever it lands.
-  if (!woken && !pushWaiting(E.stateDir()) && Date.now() - wakeAt('consumed') < WAKE_QUIET_MS) return;
+  // A push's lines waiting mean intake push started this tick, which runs whenever it lands. A round that
+  // passes every batch, once due, runs though a woken round has just consumed exits: that one may have
+  // left batches to this timer.
+  if (!woken && !pushWaiting(E.stateDir()) && !fullDue() && Date.now() - wakeAt('consumed') < WAKE_QUIET_MS) return;
   // An interval's tick that finds the lock held runs as it always has; it takes the lock when free, so a
   // woken tick waits for its round.
   const held = takeTickLock(woken);
   if (woken && !held) return;
   try {
     if (woken) sleep(wakeAt('round') + WAKE_GAP_MS - Date.now());
-    if (woken && !exitFiles(exits).length && !pushWaiting(E.stateDir())) return;
+    if (woken && !exitFiles(exits).length && !pushWaiting(E.stateDir()) && !fullDue()) return;
     // Pinned once: a round enters each batch in turn, which would read as a pin to the next round.
     const named = batchPinned();
     for (let round = 1; ; round += 1) {
       const start = Date.now();
       noteWake('round', start);
       // A round exits started passes the batches those workers were in; the timer's passes them all, and
-      // so does any round once an interval has passed since the last that did, whatever started it.
-      const keys = (woken || round > 1) && !named && start - wakeAt('full') < countDueMs() ? exitKeys(exitFiles(exits)) : null;
+      // so does any round once an interval has passed since the last that did, whatever started it. It
+      // consumes only the exits it read here: one renamed in later keeps its earlier mtime, and its batch
+      // may not have been passed, so it gets the next round.
+      const seen = exitFiles(exits);
+      const keys = (woken || round > 1) && !named && !fullDue(start) ? exitKeys(seen) : null;
       if (!keys && !named) noteWake('full', start);
       if (!intervalRound(named, keys)) return;
+      const read = new Set(seen.map((f) => f.file));
       const left = exitFiles(exits);
-      consumeExits(left.filter((f) => f.at < start));
-      if (round >= WAKE_ROUNDS || !left.some((f) => f.at >= start)) return;
+      consumeExits(left.filter((f) => read.has(f.file)));
+      if (round >= WAKE_ROUNDS || left.every((f) => read.has(f.file))) return;
       sleep(start + WAKE_GAP_MS - Date.now());
     }
   } finally {

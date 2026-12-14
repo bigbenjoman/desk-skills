@@ -63,12 +63,14 @@ cp "$B/supervisor.mjs" "$B/installed.mjs" "$T/bin/"
 # The fake pass reads its batch's base as the real one does, so a base it inherited is refused here too.
 # verdict.<batch>.json (standing for the standing batch), where it exists, is that batch's own verdict.
 cat > "$T/bin/pass.mjs" <<EOF
-import { appendFileSync, readFileSync, existsSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, readFileSync, existsSync, rmSync, writeFileSync, mkdirSync, utimesSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import * as E from './desk-env.mjs';
 appendFileSync('$T/pass.calls', \`\${process.env.AUTOPILOT_USER_APPROVED ?? '-'} \${process.env.AUTOPILOT_BASE_PUSH_APPROVED ?? '-'}\\n\`);
 // exit.during: a worker exits while this pass runs, once.
 if (existsSync('$T/exit.during')) { rmSync('$T/exit.during'); mkdirSync(E.exitsDir(), { recursive: true }); writeFileSync(\`\${E.exitsDir()}/B.2.json\`, '{}\\n'); }
+// exit.renamed: Y-1's worker's exit is renamed in while this pass runs, keeping the mtime of a file written long before, once.
+if (existsSync('$T/exit.renamed')) { rmSync('$T/exit.renamed'); const f = \`\${E.exitsDir()}/Y1.9.json\`; writeFileSync(f, '{}\\n'); utimesSync(f, new Date('2020-01-01'), new Date('2020-01-01')); }
 // exit.burst: ten workers exit over a second from now, the first while this pass runs, once.
 if (existsSync('$T/exit.burst')) {
   rmSync('$T/exit.burst'); writeFileSync(\`\${E.exitsDir()}/A.b1.json\`, '{}\\n');
@@ -1213,6 +1215,11 @@ check "DS-1678 AC2: a woken round passes a feature batch whose last tick began a
 printf '{"full":"2020-01-01T00:00:00.000Z"}\n' > "$SS/supervisor.wake"
 : > "$T/pass.batches"; exit_at X1.5; out=$(DESK_WAKE_GAP_MS=0 mtick)
 check "DS-1678 AC2: the first woken round an interval after the last full one passes every batch, and records it" '[ "$(order)" = "- X-1 Y-1 " ] && ! grep -q "2020-01-01" "$SS/supervisor.wake"'
+: > "$T/pass.batches"; exit_at X1.8; touch "$T/exit.renamed"; out=$(DESK_WAKE_GAP_MS=0 mtick)
+check "DS-1678 AC1: an exit renamed in during a round, with an older mtime, is not consumed unread: the next round passes its batch" '[ "$(order)" = "- X-1 - Y-1 " ] && [ -z "$(ls -A "$SS/exits")" ]'
+printf '{"full":"2020-01-01T00:00:00.000Z","consumed":"%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$SS/supervisor.wake"
+: > "$T/pass.batches"; out=$(mtick)
+check "DS-1678 AC2: a timer tick just after a woken round consumed exits still runs, once a full round is due" '[ "$(order)" = "- X-1 Y-1 " ]'
 bq "$YQ" Y-1 false "$XRUN"; rm -f "$SS/supervisor.wake"
 # A long round holds the tick lock while a worker's exit wakes another tick: the waiting one passes the
 # batch that round has left overdue, once, and leaves the rest and the exit file to the round.
