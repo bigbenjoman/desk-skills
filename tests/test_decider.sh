@@ -227,7 +227,7 @@ page=$(node --input-type=module -e "import { renderPage } from '$B/digest.mjs'; 
 check "the digest offers no answer command for it" 'grep -q "no answer to record" <<< "$page" && ! grep -q "answer s BASE GATE" <<< "$page"'
 verdict '{"status":"nothing_yet","code":10,"message":"no change this pass","waiting":[],"parked":[],"notify":false,"push":[]}'
 out=$(tick)
-check "DS-1663: a quiet pass keeps a wait line no pass lists any more on the digest, marked unlisted, through its grace" '[ -n "$(handed)" ] && grep -q "\"unlisted\"" "$T/state/handed.json"'
+check "DS-1663: a quiet pass keeps a waiting line no pass lists any more on the digest, marked unlisted, through its grace" '[ -n "$(handed)" ] && grep -q "\"unlisted\"" "$T/state/handed.json"'
 node -e 'const f = process.argv[1], fs = require("fs"), r = JSON.parse(fs.readFileSync(f, "utf8")); for (const e of Object.values(r)) if (e.unlisted) e.unlisted = new Date(Date.now() - 3 * 3600e3).toISOString(); fs.writeFileSync(f, JSON.stringify(r))' "$T/state/handed.json"
 out=$(tick)
 check "a quiet pass drops what no pass lists any more once its grace has run out" '[ -z "$(handed)" ]'
