@@ -333,10 +333,7 @@ export function auditOutcome(a, timeoutMs) {
   return { breaks };
 }
 
-// The one line a pass prints for its audit, from auditOutcome's `outcome` and `log(breaks)`, which logs
-// them as desk findings and returns the invariants logged now. Every outcome prints a line: promises.mjs's
-// desk-q-audit flow reads any line but "did not run" as the audit running, so a clean pass that printed
-// nothing reads as an audit that stopped (DS-1665).
+// The line a pass prints for every audit outcome: promises.mjs reads any but "did not run" as the audit running.
 export function auditLine(id, { why, breaks = [] }, log) {
   if (why) return `desk-q audit: did not run for ${id} (${why})`;
   if (!breaks.length) return `desk-q audit: ${id} clean`;
