@@ -434,11 +434,8 @@ import {
   defaultFull,
   fallbackCall,
   fallbackUnusable,
-  limitSwitch,
   liveEmail,
   loginUnusable,
-  pacedFor,
-  switchAtFor,
 } from './fallback-login.mjs';
 import {
   addFindings,
@@ -491,6 +488,7 @@ import {
   harvestFollow,
   startFollow,
 } from './follow-steps.mjs';
+import * as Full from './full-use.mjs';
 import * as GR from './gate-reviewer.mjs';
 import {
   FAILED,
@@ -648,7 +646,6 @@ import {
   untrustedRepos,
 } from './logins.mjs';
 import {
-  FULL_UNTIL_KEY,
   PAUSED_LOGIN_MOVE_KEY,
   SPEND_CEILING_KEY,
   overrideWhy,
@@ -1886,13 +1883,11 @@ const loginReading = (login, recent) => newestReading({ files: [loginProbeLog(us
 const storedHoldLogin = (h, on) => ((l) => (sameAccount(on, l) ? on : l))(h.login_dir === undefined ? OWN_LOGIN : loginOf(h.login_dir));
 
 // A repo following the default whose computer names a Claude fallback login starts new sessions there
-// while the default is full (fallback-login.mjs), and on the default once it has room. The switch is
-// kept in the queue's login_fallback, with the limit it was for, so it holds until that limit lifts; one
-// made at the switch share holds nothing, as the share is judged afresh each pass.
+// while the default is full (fallback-login.mjs), and on the default once it has room. The switch is kept in the queue's
+// login_fallback, with the limit it was for, so it holds until that limit lifts; one made at the switch share is judged afresh.
 const FALLBACK_LOGIN = !INHERITS && DEFAULT_LOGIN ? REPO_SUB.fallback ?? null : null;
-// The share of a window at which the switch happens (config §3b "Switch to the fallback login at %"),
-// 100 while the default is used to full (fallback-login.mjs switchAtFor).
-const SWITCH_AT = FALLBACK_LOGIN ? switchAtFor(E.fallbackAt(), DEFAULT_LOGIN, E.machineValue(FULL_UNTIL_KEY)) : { pct: 100, bad: null, fullUntil: null };
+// The share of a window at which the switch happens (config §3b "Switch to the fallback login at %"), 100 while used to full.
+const SWITCH_AT = FALLBACK_LOGIN ? Full.switchAt(E.fallbackAt(), DEFAULT_LOGIN) : { pct: 100, bad: null, fullUntil: null };
 if (SWITCH_AT.bad) sayWait('rerun', `fallback login: ${SWITCH_AT.bad}`);
 let FALLBACK_CHECK = null;
 // `login`'s first-run prompts still to answer for this checkout, from its .claude.json, as
@@ -1905,13 +1900,13 @@ const FALLBACK = (() => {
   const storedLogin = stored ? storedHoldLogin(stored, DEFAULT_LOGIN) : null;
   const limits = [
     ...(stored && sameLogin(DEFAULT_LOGIN, storedLogin) ? [{ type: stored.type ?? 'unknown', resetsAt: stored.resets_at ?? null }] : []),
-    ...(record?.type && record.type !== 'pace' && limitSwitch(record) ? [{ type: record.type, resetsAt: record.resets_at ?? null }] : []),
+    ...(record?.type && record.type !== 'pace' && Full.limitSwitch(record) ? [{ type: record.type, resetsAt: record.resets_at ?? null }] : []),
   ];
   const hold = limits.find((l) => !lifted(l, DEFAULT_LOGIN)) ?? null;
   let reading = loginReading(DEFAULT_LOGIN);
   // While new work runs on the fallback no worker starts on the default, so only a probe reads it again.
   if (record && !hold && probeDue({ running: 0, reading, now: Date.now() }) && probeOnce(DEFAULT_LOGIN).ok) reading = loginReading(DEFAULT_LOGIN);
-  const full = defaultFull({ hold, reading, pace: pacedFor(usagePace({ usage: reading.seven_day }), SWITCH_AT), at: SWITCH_AT.pct });
+  const full = defaultFull({ hold, reading, pace: Full.pacedFor(usagePace({ usage: reading.seven_day }), SWITCH_AT), at: SWITCH_AT.pct });
   const usable = full.full ? fallbackUsable(full) : null;
   return { ...fallbackCall({ def: DEFAULT_LOGIN, fallback: FALLBACK_LOGIN, full, usable, record, at: SWITCH_AT }), full, usable };
 })();
@@ -1952,10 +1947,7 @@ const onRepoLogin = (login) => sameLogin(REPO_LOGIN, login);
 // the fallback, so a fallback past its own pacing headroom takes no new work: the pass holds as before.
 let midPassTried = false;
 let PACE_READ = false;
-function fallbackPaced() {
-  const p = usagePace({ usage: loginReading(FALLBACK_LOGIN).seven_day });
-  return p.hold && !p.bad ? `is past its usage pacing headroom (${String(p.line).replace(/^usage: /, '')})` : null;
-}
+const fallbackPaced = () => Full.pastPacing(usagePace({ usage: loginReading(FALLBACK_LOGIN).seven_day }));
 // Whether this pass may still try the fallback: there is one, new work is not on it yet, and no try
 // was made this pass.
 const mayFallBack = () => !!FALLBACK_LOGIN && !ON_FALLBACK && !FALLBACK.held && !midPassTried;
@@ -5515,7 +5507,7 @@ let PACE_LOGIN = REPO_LOGIN ?? OWN_LOGIN;
 let PACE_NAME = PACE_LOGIN.configDir ? PACE_LOGIN.name : 'default';
 const paceReading = () => loginReading(PACE_LOGIN);
 // Pacing on READING, lifted while it is the default's and the default is used to full (pacedFor).
-const paceOf = () => ((p) => (sameLogin(PACE_LOGIN, DEFAULT_LOGIN) ? pacedFor(p, SWITCH_AT) : p))(usagePace({ usage: READING.seven_day }));
+const paceOf = () => Full.pacedFor(usagePace({ usage: READING.seven_day }), sameLogin(PACE_LOGIN, DEFAULT_LOGIN) && SWITCH_AT);
 let READING = paceReading();
 let PACE = paceOf();
 let paceProbe = '';

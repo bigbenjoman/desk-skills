@@ -174,7 +174,6 @@ import {
   concurrencyLimits,
   costsPath,
   deskConfigRoot,
-  fallbackAt,
   isNone,
   machineProfilePath,
   machineValue,
@@ -257,10 +256,6 @@ import {
   readyWaits,
 } from './desk-q-waits.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
-import {
-  fullUntil,
-  pacedFor,
-} from './fallback-login.mjs';
 import { statusLines as findingsStatus } from './findings-log.mjs';
 import {
   FIX_TRIES_MAX,
@@ -277,6 +272,7 @@ import {
   treeConflicting,
   triesMade,
 } from './fix-tries.mjs';
+import * as Full from './full-use.mjs';
 import {
   readRecord as gateReviewerRecord,
   waitingOnDown,
@@ -360,7 +356,6 @@ import {
 } from './logins.mjs';
 import * as Logins from './logins.mjs';
 import {
-  FULL_UNTIL_KEY,
   HOME_PINNED_LINES_KEY,
   LEASE_KINDS,
   RULES,
@@ -3240,9 +3235,7 @@ export function usageOf(repos, now, shown = repos) {
   const login = lineLogin();
   const own = heldFile(['usage reading', usageDir(), login?.configDir ?? null], () => readUsage({ dirs: stateDirs({ self: usageDir() }), login, now }));
   const reading = logins?.claude ? logins.claude.reading ?? NO_READING : own;
-  // A repo following the Claude default is not paced while the default is used to full, as its pass lifts it.
-  const full = (r) => (logins?.claude?.fullUntil && logins.claude.follows(r.slug) ? { fullUntil: logins.claude.fullUntil } : null);
-  const pace = (r) => pacedFor(usagePace({ setting: pacingSetting(repoConfigValue(r.slug, 'usage-pacing')), usage: own.seven_day, now }), full(r));
+  const pace = (r) => Full.paceRepo(usagePace({ setting: pacingSetting(repoConfigValue(r.slug, 'usage-pacing')), usage: own.seven_day, now }), logins?.claude, r.slug);
   const heldBy = shown.filter((r) => r.q && !r.error && ((p) => p.hold && !p.bad)(pace(r))).map((r) => r.name);
   return { reading, running: machineRunning(repos), held: heldBy.length > 0, heldBy, logins };
 }
@@ -3266,9 +3259,8 @@ export function loginsNow(repos, now) {
   return v;
 }
 // A row naming the default's own email runs on the default, so it is not pinned elsewhere.
-// `fallbackAt` is switchShares' figures while Claude has a fallback login, carried on the default's
-// line, and `fullUntil` when the default stops being used to full (fallback-login.mjs fullUntil), or
-// null; `others` is othersOn's, a line each under it.
+// `fallbackAt` is switchShares' figures while Claude has a fallback login, carried on the default's line,
+// and `fullUntil` when it stops being used to full (full-use.mjs untilOf); `others` is othersOn's.
 function claudeSide(repos, now, subs) {
   const uses = loginUses(subs);
   const { defaults: { claude: login }, fallback, bySlug } = uses;
@@ -3277,7 +3269,7 @@ function claudeSide(repos, now, subs) {
   const on = (s) => onDefault(s, login);
   const follows = followsDefault(uses);
   return { login, name: loginLabel(login), reading, n: claudeLogins().length, pinned: [...bySlug.values()].filter((s) => !on(s)).length, bySlug,
-    follows, fallbackAt: fallback ? switchShares(repos, follows) : [], fullUntil: fullUntil(machineValue(FULL_UNTIL_KEY), login, now),
+    follows, fallbackAt: fallback ? Full.switchShares(repos, follows) : [], fullUntil: Full.untilOf(login, now),
     limit: limitOf({ out: accountHoldOut(repos, login, now), reading }, now), others: othersOn(repos, now, login, uses) };
 }
 // The repo rows of loginUses' `uses` pinned to Claude login `l`.
@@ -3297,15 +3289,6 @@ function othersOn(repos, now, def, uses) {
   return [...logins.values()].map((l) => ({ login: l, name: loginLabel(l), reading: readUsage({ dirs, login: l, now }), pinned: pinnedTo(uses, l).length, fallback: switched && l.dir === fb.dir }))
     .sort((a, b) => b.pinned - a.pinned || a.name.localeCompare(b.name));
 }
-// Config §3b "Switch to the fallback login at %" of the repos following the default (`follows`), each
-// figure once, lowest first; [] with no such repo.
-function switchShares(repos, follows) {
-  const at = (slug) => { try { return fallbackAt(repoConfigValue(slug, 'fallback-at')).pct; } catch { return FALLBACK_AT_DEFAULT; } };
-  return [...new Set([...new Set(repos.map((r) => r.slug))].filter(follows).map(at))].sort((a, b) => a - b);
-}
-const fallbackAtText = (ats) => `fallback at ${ats.join('/')}%`;
-// A login used to full, as its row says it: "used to full until Thu 17 Dec 06:00".
-export const fullUntilText = (t) => `used to full until ${new Date(t).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })} ${clock(t)}`;
 function codexSide(now, subs) {
   const login = toolDefault(subs, 'codex');
   return { login, name: loginLabel(login), reading: codexReading(login, now).claude };
@@ -3370,8 +3353,7 @@ function loginLine(tool, s, { now, solid = false, nameW = 0 }, { held = false, h
   const segs = [[pad(tool, 8), GREY], [`${s.name.padEnd(nameW)}  `, null]];
   if (r?.at == null) segs.push(['no reading yet', GREY]);
   else segs.push(...barSegs(r, false, now, solid));
-  const share = s.fullUntil ? ` · ${fullUntilText(s.fullUntil)}` : s.fallbackAt?.length ? ` · ${fallbackAtText(s.fallbackAt)}` : '';
-  segs.push([`  │ ${why ?? `default${s.pinned ? ` · ${repoCount(s.pinned)}` : ''}${share}`}`, GREY]);
+  segs.push([`  │ ${why ?? `default${s.pinned ? ` · ${repoCount(s.pinned)}` : ''}${Full.shareText(s)}`}`, GREY]);
   segs.push(...tailSegs(r, { running, held, heldBy }, now));
   return segLine(segs.filter(([x]) => x));
 }
@@ -3521,12 +3503,9 @@ function usageTable(repos, now, checked = null, keep = []) {
   // One login of a tool is its default, whatever the file says.
   for (const list of [claude, codex]) if (list.length === 1) list[0].use = { ...list[0].use, def: list[0].login, isDefault: true };
   holdsByAccount(claude, unlistedDefault(repos, claude.map((x) => x.login), now));
-  const full = machineValue(FULL_UNTIL_KEY);
-  for (const x of claude) Object.assign(x, { limit: limitOf(x, now), fullUntil: fullUntil(full, x.login, now), switches: !!uses.fallback && uses.fallback.dir !== x.login.dir });
+  for (const x of claude) Object.assign(x, { limit: limitOf(x, now), ...Full.rowFull(x, uses.fallback, now) });
   const follows = followsDefault(uses);
-  // While the default is used to full its switch share is 100, over every repo's own (pass.mjs SWITCH_AT).
-  const fullUntilAt = claude.find((x) => x.use.isDefault)?.fullUntil ?? null;
-  const fallbackAt = !uses.fallback ? [] : fullUntilAt ? [100] : switchShares(repos, follows);
+  const fallbackAt = Full.tableShares(repos, follows, uses.fallback, claude);
   // A switch at the share skips a fallback with a first-run prompt still to answer in a following repo's
   // checkout, as the pass does (pass.mjs fallbackUsable).
   let fallbackUntrusted = false;
@@ -3720,14 +3699,8 @@ function otherLines(x, now) {
   if (x.reading?.at == null || x.refused || unusable(x)) return [];
   return Object.entries(x.reading.others ?? {}).map(([k, w]) => segLine([[' '.repeat(2 + U_NO), null], [`${k} `, GREY], ...useCells(claudeRead(w, now), x.login.rule === 'off', now)]));
 }
-// When a Claude login's 7-day window resets (ms), from its reading, or null with none still to come: the
-// time f uses it to full until.
-const weekEnds = (x, now) => { const t = x.tool === 'claude' ? x.reading?.seven_day?.resetsAt * 1000 : NaN; return t > now ? t : null; };
-// The line under a Claude login used to full: until when, and that f ends it.
-function fullLines(x, now) {
-  if (!x.fullUntil || x.fullUntil <= now) return [];
-  return [segLine([[' '.repeat(2 + U_NO), null], [fullUntilText(x.fullUntil), WARN], [': new workers start on it up to its limit, not the switch share. f ends it now.', GREY]])];
-}
+// The line under a Claude login used to full (full-use.mjs note): until when, and that f ends it.
+const fullLines = (x, now) => ((n) => (n ? [segLine([[' '.repeat(2 + U_NO), null], [n[0], WARN], [n[1], GREY]])] : []))(Full.note(x, now));
 // Whether a row is a role's default, as numberRows set it. Claude's fallback is neither.
 const codesAll = (x) => !!x.codes;
 const reviewsAll = (x) => !!x.reviews;
@@ -3787,7 +3760,7 @@ export function loginRow(x, now, cols = usageCols(null)) {
     ...fitCell([[cut(plan ?? '—', U_PLAN - 1), plan ? null : GREY]], U_PLAN), ...fitCell([[cut(m, cols.model - 1), mk]], cols.model),
     ...fitCell([roleCell(codesAll(x), x.pins?.coding ?? x.use?.pinned ?? [])], U_ROLE), ...fitCell([roleCell(reviewsAll(x), x.pins?.reviews ?? [])], U_ROLE), ...windows];
   const sub = { n: x.n ?? null, tool: x.tool, login: x.login, name: subName(x), codes: codesAll(x), reviews: reviewsAll(x),
-    running: x.workers ? x.workers.local + (x.workers.cloud ?? 0) : null, no, model: x.model ?? null, fullUntil: x.fullUntil ?? null, weekEnds: weekEnds(x, now), switches: !!x.switches };
+    running: x.workers ? x.workers.local + (x.workers.cloud ?? 0) : null, no, model: x.model ?? null, fullUntil: x.fullUntil ?? null, weekEnds: Full.weekEnds(x, now), switches: !!x.switches };
   return { id: rowId(x), segs: segs.filter(([s]) => s), line: segText(segs), login: x.login, check: x.check, use: x.use, fix: x.tool === GO ? null : fixCommand(x), sub };
 }
 const usageHead = (cols) => bold(`  ${pad('#', U_NO)}${pad('SUBSCRIPTION', cols.name)}${pad('PLAN', U_PLAN)}${pad('MODEL', cols.model)}${pad('CODING', U_ROLE)}${pad('REVIEWS', U_ROLE)}`
