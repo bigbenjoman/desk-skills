@@ -198,6 +198,10 @@
 //                                             autoMemoryReclaim (AUTO_MEMORY_RECLAIM=, unset where none);
 //                                             set writes autoMemoryReclaim=dropCache under [experimental],
 //                                             which applies after the next WSL restart. Exit 3 off WSL
+//   node desk-env.mjs hold <HH:MM | ISO time | +30m> | hold off | hold status
+//                                             hold every new local worker on this computer until that
+//                                             time, lift the hold, or say it (spawn-hold.mjs); a hold
+//                                             with no end time is refused, exit 2
 //   node desk-env.mjs costs detect            print the GitHub repos, Vercel teams and projects and AWS
 //                                             profiles this computer can see
 //   node desk-env.mjs costs propose [edits]   print which name each source would be saved under, merged
@@ -1587,6 +1591,11 @@ try {
       const lease = previewSlotArgs(label, wait);
       if (!lease) { console.log('no preview slot to take: §4 Vercel names no team'); process.exit(0); }
       process.exit((await import('./leases.mjs')).leaseCli(lease, { env: { machineValue, testLockSlots, lightLockSlots, psRows } }));
+    }
+    case 'hold': {
+      const r = (await import('./spawn-hold.mjs')).holdCli(args);
+      (r.code === 0 ? console.log : console.error)(r.out);
+      process.exit(r.code);
     }
     case 'tree-status': {
       // tree-status [--run <run>]: this tree's changes, as `git status --porcelain --untracked-files=all`
