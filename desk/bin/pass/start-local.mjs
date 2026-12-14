@@ -436,7 +436,7 @@ export async function spawnHandoff(ctx, t, pick) {
   const tierBase = models.off ? '' : models[tier];
   const drawn = stage === '7' ? textModel(t, tierBase) : null;
   const base = drawn?.base ?? (text ? models.text : tierBase);
-  const baseEnv = { AUTOPILOT_BRANCH: t.branch, AUTOPILOT_DATABASE: t.database ?? 'none', AUTOPILOT_MODEL: text ? base : startModel(t, base), ...drawn?.env };
+  const baseEnv = { AUTOPILOT_BRANCH: t.branch, AUTOPILOT_DATABASE: t.database ?? 'none', AUTOPILOT_MODEL: text ? base : startModel(t, base), ...drawn?.env, ...(text || drawn ? { AUTOPILOT_TEXT_STEP: '1' } : {}) };
   let workerEnv = { ...baseEnv, ...pick.vars, ...handoffPctEnv(t) };
   const fail = (why) => {
     markFailed(t.key, `handed off to Stage ${stage}, and the new session could not be spawned: ${why}`, { sets: ['handoff=null', 'session_id=null', 'port=null', 'spawn_failed=true'] });

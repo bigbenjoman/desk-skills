@@ -44,7 +44,8 @@
 //                                          comments(id) (a review's inline comments), atHead(payload, carry, scope)
 //                                          and verdict(payload, carry, scope) (the verdict at the head, read
 //                                          whether or not anything waits on it: mergeOnlyOf)
-//   feedback {key, pr}                  -> the PR's review threads (review-threads.mjs readThreads, with its payload), or null
+//   feedback {key, pr, fresh?}          -> the PR's review threads (review-threads.mjs readThreads, with its payload), or null;
+//                                          `fresh` reads GitHub, not the copy kept while the PR is unchanged
 //   settle-worked {key, pr, head, worked}   -> the ids of the threads a finished feedback try worked, replied on and resolved
 //   fix-commits {key, branch, from, to} -> the commits from..to, merges left out, oldest first: [{ commit, subject,
 //                                          files }] (fix-tries.mjs diffHunks), or null unread
@@ -381,7 +382,8 @@ function* fixTry(t, p, s) {
   // new try until a later pass settles it: a new try would replace the record of what was worked.
   let settled = [];
   if (p.state === 'OPEN' && p.isDraft === false && p.head && resolvable(t, p.head).length) {
-    const fb = yield { type: 'feedback', key: t.key, pr: n };
+    // Read live: it decides which threads are resolved, and a kept read may predate a reply.
+    const fb = yield { type: 'feedback', key: t.key, pr: n, fresh: true };
     const worked = fb && fb.head === p.head ? settleable(t, p.head, fb.left) : [];
     settled = worked.length ? yield { type: 'settle-worked', key: t.key, pr: n, head: p.head, worked } : [];
     if (settled.length < worked.length && !s.dry) return;
@@ -516,7 +518,8 @@ function* sweepRedoTry(t, p, s) {
 // replied on (answer-addressed) and resolved where s.prReply is yes. -> t, its fix.answered as recorded.
 function* answerAddressed(t, p, s) {
   const f = t.fix;
-  const fb = yield { type: 'feedback', key: t.key, pr: p.pr };
+  // Read live, as its replies may resolve the threads it names.
+  const fb = yield { type: 'feedback', key: t.key, pr: p.pr, fresh: true };
   if (!fb || fb.head !== p.head) return t;
   const was = new Set((f.answered ?? []).map((a) => a.id));
   const open = fb.left.filter((x) => x.id && x.path && x.line && !was.has(x.id));

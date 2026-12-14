@@ -162,6 +162,16 @@ export const shippedSet = (t, how, pr = null, mergedAt = null) => ['set', t.key,
   `result.summary=shipped outside its worker: ${how}`, ...(pr == null ? [] : [`result.pr=${pr}`]),
   ...(pr != null && Number(t.pr_status?.pr) === Number(pr) ? ['pr_status.state=MERGED', ...(mergedAt ? [`pr_status.merged_at=${mergedAt}`] : [])] : [])];
 
+// How a done record shipped on PR #pr of GitHub repo `repo` (owner/name), another repo's, says so in its summary
+// (needs-you.mjs), and that PR, { pr, url }, read back from a summary holding it, else null. The queue keeps the
+// PR's url only in pr_status, which the ticket ledger never records, so the summary is the ledger's one record
+// that the PR was another repo's.
+export const shippedElsewhere = (pr, repo) => `PR #${pr} merged in ${repo}`;
+export function shippedElsewhereOf(summary) {
+  const m = /\bPR #(\d+) merged in ([\w.-]+\/[\w.-]+)/.exec(typeof summary === 'string' ? summary : '');
+  return m ? { pr: Number(m[1]), url: `https://github.com/${m[2]}/pull/${m[1]}` } : null;
+}
+
 // A parked ticket recorded done on PR #pr, its park cleared: the `queue.mjs set` fields the pass writes
 // when it opens a refused worker's draft itself, and queue.mjs finish when the orchestrator finished the
 // last step. draft_pr only while the PR is a draft.

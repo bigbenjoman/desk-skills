@@ -29,7 +29,8 @@
 // SNAPSHOT_EMPTY_MS for a repo with no open PR. Past the daemon's first snapshot of a repo, a snapshot
 // is light: it reads each PR's own fields and check rollup state, and only the PRs whose head,
 // updatedAt or rollup state moved, or with a check running, have their checks, reviews and review
-// threads read again, each at least every FULL_EVERY_MS. Each repo has an hourly budget of GraphQL
+// threads read again, each at least every FULL_EVERY_MS; a PR's review threads and head check contexts
+// past the snapshot's first page are paged through in the same cycle. Each repo has an hourly budget of GraphQL
 // points (REPO_POINTS_KEY, repoBudget): a repo that spent it in the last hour is snapshotted at most
 // every OVER_BUDGET_EVERY_MS, logged once, until its spend is under it. A
 // snapshot page GitHub fails with a 5xx or a timeout is asked again at half the size, down to MIN_PAGE,
@@ -73,7 +74,7 @@ import { appAuth } from './app-token.mjs';
 export const JITTER_MS = 120 * 1000;
 // Below the reserve, a repo is read at most this often.
 export const RESERVE_EVERY_MS = 5 * 60 * 1000;
-const PAGE = 100, CONTEXTS = 50, THREADS = 20, MORE_THREADS = 100;
+const PAGE = 100, CONTEXTS = 50, MORE_CONTEXTS = 100, THREADS = 20, MORE_THREADS = 100;
 // A snapshot page GitHub fails with a 5xx or a timeout (the query took too long) is asked again at half
 // as many PRs, down to MIN_PAGE. After PAGE_GROW_AFTER snapshots in a row succeed at a reduced size with
 // no step-down, the next one asks for twice as many, up to PAGE.
@@ -102,12 +103,13 @@ const PR_SCALARS = `number title url body createdAt state mergedAt closedAt isDr
 // reviews or review threads, which cost nearly all of a snapshot's points.
 const PR_LIGHT = `${PR_SCALARS}
   commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { state } } } }`;
+const CONTEXT_NODE = `__typename ... on CheckRun { name status conclusion startedAt completedAt detailsUrl checkSuite { workflowRun { workflow { name } } } }
+      ... on StatusContext { context state description targetUrl createdAt }`;
 const PR_FIELDS = `${PR_SCALARS}
   reviews(last: ${S.REVIEWS_LAST}) { nodes { ${S.REVIEW_NODE} } }
   reviewThreads(first: ${THREADS}) { totalCount pageInfo { hasNextPage endCursor } nodes { ${S.THREAD_NODE} } }
-  commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { state contexts(first: ${CONTEXTS}) { totalCount pageInfo { hasNextPage }
-    nodes { __typename ... on CheckRun { name status conclusion startedAt completedAt detailsUrl checkSuite { workflowRun { workflow { name } } } }
-      ... on StatusContext { context state description targetUrl createdAt } } } } } } }`;
+  commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { state contexts(first: ${CONTEXTS}) { totalCount pageInfo { hasNextPage endCursor }
+    nodes { ${CONTEXT_NODE} } } } } } }`;
 // The snapshot: a page of a repo's open PRs (`page` of them), oldest first, with what the gate and the
 // merge driver read of each. The repo is written into the query, not passed as a variable, so the call
 // log can name it. `light` asks for PR_LIGHT's fields only.
@@ -119,6 +121,12 @@ export const snapshotQuery = (owner, name, page = PAGE, light = false) => `query
 export const threadsQuery = (owner, name, number) => `query($after: String) { rateLimit { cost remaining resetAt }
   repository(owner: ${lit(owner)}, name: ${lit(name)}) { pullRequest(number: ${Number(number)}) {
     reviewThreads(first: ${MORE_THREADS}, after: $after) { pageInfo { hasNextPage endCursor } nodes { ${S.THREAD_NODE} } } } } }`;
+// A PR's head check contexts past those the snapshot carried, with the head's oid so a head that moved
+// between the two reads is not stitched onto the first page.
+export const contextsQuery = (owner, name, number) => `query($after: String) { rateLimit { cost remaining resetAt }
+  repository(owner: ${lit(owner)}, name: ${lit(name)}) { pullRequest(number: ${Number(number)}) {
+    commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: ${MORE_CONTEXTS}, after: $after) { pageInfo { hasNextPage endCursor }
+      nodes { ${CONTEXT_NODE} } } } } } } } } }`;
 // Named PRs, open or not, in one query: each under the alias `pr<n>`, with `fields` of each (the
 // mirror's own by default; the supervisor tick's status read gives its own, pr-status-batch.mjs).
 export const prsQuery = (owner, name, numbers, fields = PR_FIELDS) => `query { rateLimit { cost remaining resetAt }
@@ -126,11 +134,12 @@ export const prsQuery = (owner, name, numbers, fields = PR_FIELDS) => `query { r
 
 const PENDING = new Set(['PENDING', 'EXPECTED']);
 // One snapshot node as the store keeps it. `more` is the rest of its review threads, where it had more
-// than the snapshot carried: { nodes, complete }.
-export function prOf(n, more = null) {
+// than the snapshot carried: { nodes, complete }; `moreChecks` the rest of its head's check contexts,
+// where it had more than the snapshot carried: { nodes, complete }.
+export function prOf(n, more = null, moreChecks = null) {
   const commit = n.commits?.nodes?.[0]?.commit;
   const roll = commit?.statusCheckRollup, ctx = roll?.contexts, th = n.reviewThreads;
-  const contexts = (ctx?.nodes ?? []).map((c) => (c.__typename === 'StatusContext'
+  const contexts = [...(ctx?.nodes ?? []), ...(moreChecks?.nodes ?? [])].map((c) => (c.__typename === 'StatusContext'
     ? { kind: 'status', name: c.context, status: PENDING.has(c.state) ? 'PENDING' : 'COMPLETED', conclusion: PENDING.has(c.state) ? null : c.state, started_at: c.createdAt ?? null, completed_at: null, url: c.targetUrl ?? null, description: c.description ?? null }
     : { kind: 'check', name: c.name, status: c.status, conclusion: c.conclusion ?? null, started_at: c.startedAt ?? null, completed_at: c.completedAt ?? null, url: c.detailsUrl ?? null, workflow: c.checkSuite?.workflowRun?.workflow?.name ?? null }));
   const firstPage = th?.pageInfo?.hasNextPage ? false : true;
@@ -144,7 +153,7 @@ export function prOf(n, more = null) {
     base_ref: n.baseRefName ?? null, base_sha: n.baseRefOid ?? null, merge_commit: n.mergeCommit?.oid ?? null, updated_at: n.updatedAt ?? null,
     merge_state: n.mergeStateStatus ?? null, mergeable: n.mergeable ?? null, review_decision: n.reviewDecision ?? null,
     auto_merge: n.autoMergeRequest ? { enabled_at: n.autoMergeRequest.enabledAt ?? null, method: n.autoMergeRequest.mergeMethod ?? null } : null,
-    checks: { state: roll?.state ?? null, complete: !ctx?.pageInfo?.hasNextPage, contexts },
+    checks: { state: roll?.state ?? null, complete: !ctx?.pageInfo?.hasNextPage || !!moreChecks?.complete, contexts },
     reviews: (n.reviews?.nodes ?? []).map(S.reviewOf),
     threads: {
       total: th?.totalCount ?? 0,
@@ -245,19 +254,27 @@ function gh(ctx, args) {
   return answerOf(ctx.run(args, envOf(ctx.as)));
 }
 
-// The rest of one PR's review threads, after `cursor`: their GraphQL nodes. -> { nodes, complete, calls, cost }
-function moreThreads(owner, name, number, cursor, ctx) {
+// The rest of one of a PR's connections, after `cursor`, a page per request held to the graphql bucket:
+// its GraphQL nodes. `query` is the page's query, `connOf(data)` the connection in its answer, `what` the
+// connection's name for the log, and `stop(data)`, where given, a reason a page that answered still
+// leaves the rest unread. -> { nodes, complete, calls, cost }
+function restOf(owner, name, number, cursor, ctx, { query, connOf, what, stop = () => null }) {
   const nodes = [];
   let calls = 0, cost = 0;
   for (let after = cursor; after;) {
     if (!bucketOpen(ctx, 'graphql')) return { nodes, complete: false, calls, cost };
-    const a = gh(ctx, ['api', 'graphql', '-i', '-f', `query=${threadsQuery(owner, name, number)}`, '-f', `after=${after}`]);
+    const a = gh(ctx, ['api', 'graphql', '-i', '-f', `query=${query}`, '-f', `after=${after}`]);
     calls++;
     noteRate(ctx, a, 'graphql');
     cost += a.json?.data?.rateLimit?.cost ?? 0;
-    const conn = a.json?.data?.repository?.pullRequest?.reviewThreads;
+    const conn = connOf(a.json?.data);
     if (a.status !== 200 || a.json?.errors?.length || !conn) {
-      ctx.log(`${owner}/${name}#${number}: the rest of its review threads could not be read: ${failure(a)}`);
+      ctx.log(`${owner}/${name}#${number}: the rest of its ${what} could not be read: ${failure(a)}`);
+      return { nodes, complete: false, calls, cost };
+    }
+    const why = stop(a.json.data);
+    if (why) {
+      ctx.log(`${owner}/${name}#${number}: ${why}`);
       return { nodes, complete: false, calls, cost };
     }
     nodes.push(...(conn.nodes ?? []));
@@ -265,6 +282,19 @@ function moreThreads(owner, name, number, cursor, ctx) {
   }
   return { nodes, complete: true, calls, cost };
 }
+
+// The rest of one PR's review threads, after `cursor`. -> restOf's answer
+const moreThreads = (owner, name, number, cursor, ctx) => restOf(owner, name, number, cursor, ctx, {
+  query: threadsQuery(owner, name, number), what: 'review threads', connOf: (d) => d?.repository?.pullRequest?.reviewThreads,
+});
+
+// The rest of one PR's head check contexts, after `cursor`, for the head `oid` the first page was read
+// at. A head that moved since leaves them incomplete, for the next snapshot to read whole. -> restOf's answer
+const headOf = (d) => d?.repository?.pullRequest?.commits?.nodes?.[0]?.commit;
+const moreContexts = (owner, name, number, oid, cursor, ctx) => restOf(owner, name, number, cursor, ctx, {
+  query: contextsQuery(owner, name, number), what: 'check contexts', connOf: (d) => headOf(d)?.statusCheckRollup?.contexts,
+  stop: (d) => (oid && headOf(d).oid !== oid ? 'its head moved while the rest of its check contexts were read, so they are read whole at the next snapshot' : null),
+});
 
 // One snapshot of a repo's open PRs, `page` to a query, every request held to the graphql bucket. A page
 // GitHub fails with a 5xx or a timeout is asked again from the same cursor at half the size, down to
@@ -343,14 +373,22 @@ function readChanged(owner, name, numbers, ctx, page) {
   return { prs: done.prs, calls: calls + done.calls, cost: cost + done.cost, page };
 }
 
-// PR nodes as the store keeps them, each with the rest of its review threads read. -> { prs, calls, cost }
+// PR nodes as the store keeps them, each with the rest of its review threads and of its head's check
+// contexts read. -> { prs, calls, cost }
 function withThreads(owner, name, nodes, ctx) {
   let calls = 0, cost = 0;
   const prs = nodes.map((n) => {
-    if (!n.reviewThreads?.pageInfo?.hasNextPage) return prOf(n);
-    const more = moreThreads(owner, name, n.number, n.reviewThreads.pageInfo.endCursor, ctx);
-    calls += more.calls; cost += more.cost;
-    return prOf(n, more);
+    let more = null, moreChecks = null;
+    if (n.reviewThreads?.pageInfo?.hasNextPage) {
+      more = moreThreads(owner, name, n.number, n.reviewThreads.pageInfo.endCursor, ctx);
+      calls += more.calls; cost += more.cost;
+    }
+    const commit = n.commits?.nodes?.[0]?.commit, page = commit?.statusCheckRollup?.contexts?.pageInfo;
+    if (page?.hasNextPage) {
+      moreChecks = page.endCursor ? moreContexts(owner, name, n.number, commit.oid ?? null, page.endCursor, ctx) : { nodes: [], complete: false, calls: 0, cost: 0 };
+      calls += moreChecks.calls; cost += moreChecks.cost;
+    }
+    return prOf(n, more, moreChecks);
   });
   return { prs, calls, cost };
 }
