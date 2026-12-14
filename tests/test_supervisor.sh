@@ -1192,6 +1192,27 @@ printf '{}\n' > "$SS/exits/A.7.json"; touch -t 202001010000 "$SS/exits/A.7.json"
 out=$(DESK_WAKE_GAP_MS=0 mtick)
 check "DS-695: each batch's count is decided by its own last counted pass" '[ "$(head -1 "$T/pass.woken")" = "- true" ] && [ "$(sed -n 2p "$T/pass.woken")" = "X-1 false" ]'
 rm -f "$SS/supervisor.wake" "$SS/supervisor.counted" "$XS/supervisor.counted"
+# ---- DS-1678: a worker's exit wakes only its own feature batch's pass ----------------------------
+# exit_at <name>: a worker's exit file, written before any round now starts.
+exit_at(){ printf '{}\n' > "$SS/exits/$1.json"; touch -t 202001010000 "$SS/exits/$1.json"; }
+bq "$YQ" Y-1 true '{"Y1":{"key":"Y1","state":"running"}}' feat/y
+: > "$T/pass.batches"; out=$(mtick)
+check "DS-1678 AC2: a round the timer starts passes every batch, and records that it did" '[ "$(order)" = "- X-1 Y-1 " ] && grep -q "\"full\"" "$SS/supervisor.wake"'
+: > "$T/pass.batches"; exit_at X1.1; out=$(DESK_WAKE_GAP_MS=0 mtick)
+check "DS-1678 AC1: an exit in X-1 passes the standing batch and X-1, and leaves Y-1 to its timer" '[ "$(order)" = "- X-1 " ] && [ -z "$(ls -A "$SS/exits")" ]'
+mkdir -p "$YS/workers"; printf '{}\n' > "$YS/workers/FIX-1.exit.json"
+: > "$T/pass.batches"; exit_at FIX-1.2; out=$(DESK_WAKE_GAP_MS=0 mtick)
+check "DS-1678 AC1: an exit whose ticket no queue holds passes the batch holding its worker's exit record" '[ "$(order)" = "- Y-1 " ]'
+rm -f "$YS/workers/FIX-1.exit.json"
+: > "$T/pass.batches"; exit_at GONE-1.3; out=$(DESK_WAKE_GAP_MS=0 mtick)
+check "DS-1678: an exit no batch holds passes every batch" '[ "$(order)" = "- X-1 Y-1 " ]'
+printf '{"at":"2020-01-01T00:00:00.000Z","began":"2020-01-01T00:00:00.000Z","held":null}\n' > "$YS/supervisor.ticked"
+: > "$T/pass.batches"; exit_at X1.4; out=$(DESK_WAKE_GAP_MS=0 mtick)
+check "DS-1678 AC2: a woken round passes a feature batch whose last tick began an interval ago" '[ "$(order)" = "- X-1 Y-1 " ]'
+printf '{"full":"2020-01-01T00:00:00.000Z"}\n' > "$SS/supervisor.wake"
+: > "$T/pass.batches"; exit_at X1.5; out=$(DESK_WAKE_GAP_MS=0 mtick)
+check "DS-1678 AC2: the first woken round an interval after the last full one passes every batch, and records it" '[ "$(order)" = "- X-1 Y-1 " ] && ! grep -q "2020-01-01" "$SS/supervisor.wake"'
+bq "$YQ" Y-1 false "$XRUN"; rm -f "$SS/supervisor.wake"
 # A long round holds the tick lock while a worker's exit wakes another tick: the waiting one passes the
 # batch that round has left overdue, once, and leaves the rest and the exit file to the round.
 # late <state>: no tick has finished that batch's step since 2020. waiting: a tick woken behind a 5s round.
