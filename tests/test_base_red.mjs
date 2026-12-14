@@ -194,6 +194,23 @@ test('the green read is kept for its own branch only', () => {
   assert.deepEqual([readGreen(dir, 'main'), readGreen(dir, 'develop'), readGreen(join(dir, 'none'), 'main')], ['2026-11-18T12:30:00.000Z', null, null]);
 });
 
+// DS-1659 AC3: passes of different batches write the repo's one spells file at once. Under its lock each
+// spell is one line and no other batch's line is lost to a rewrite from a stale read. (Moved from
+// test_pass_base_gate.mjs, an L1 suite, since it starts processes.)
+const { spellLine } = await import('../desk/bin/base-red-spells.mjs');
+test('DS-1659 AC3 twelve passes writing at once leave one line per spell, none dropped, the fuller kept', () => {
+  const T0 = Date.parse('2026-11-18T10:00:00.000Z'), at = (m) => new Date(T0 + m * 60_000).toISOString();
+  const thin = spellLine({ since: at(0), checks: ['tests'] }, at(170));
+  const full = spellLine({ since: at(0), branch: 'main', checks: ['tests'], repairs_seen: { 'base-red-main-1': { spawned: at(30), pr: 7, opened: at(60), merged: at(120) } } }, at(160));
+  assert.deepEqual([thin.phases.length, full.phases.length], [1, 4]);
+  const RD = scratch('base-red-spells-race-'), mod = new URL('../desk/bin/base-red-spells.mjs', import.meta.url).href;
+  const racer = (branch, line) => `node --input-type=module -e 'import { recordSpell } from "${mod}"; recordSpell(process.argv[1], JSON.parse(process.argv[2]));' '${RD}' '${JSON.stringify({ ...line, branch })}' &`;
+  const racers = Array.from({ length: 6 }, (_, i) => [racer(`b${i}`, thin), racer('main', i % 2 ? full : thin)]).flat();
+  spawnSync('bash', ['-c', `${racers.join('\n')}\nwait`], { stdio: 'inherit' });
+  const raced = readFileSync(join(RD, 'base-red-spells.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(raced.map((l) => [l.branch, l.phases.length]).sort(), [['b0', 1], ['b1', 1], ['b2', 1], ['b3', 1], ['b4', 1], ['b5', 1], ['main', 4]]);
+});
+
 test('AC6 a record no driver has rewritten for STALE_MS, or kept for another branch, is not current', () => {
   const dir = scratch('base-red-live-');
   const now = Date.parse('2026-11-21T12:00:00Z');
@@ -459,21 +476,37 @@ else process.exit(1);
 `, { mode: 0o755 });
   const cfg = join(dir, 'config.md');
   writeFileSync(cfg, '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/widgets` |\n| Default branch | `main` |\n\n## 4. Checks\n| Field | Value |\n|---|---|\n| Required checks | `tests` |\n');
+  let said = null;
   const check = () => {
     const r = spawnSync('node', [join(import.meta.dirname, '..', 'desk', 'bin', 'base-red.mjs'), 'check', '--branch', 'main', '--repo', 'acme/widgets', '--state', state, '--cache', cachePath],
       { cwd: dir, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, DESK_CONFIG: cfg, DESK_REPO_OVERRIDE: 'acme/widgets' }, encoding: 'utf8' });
-    return JSON.parse(r.stdout.trim()).state;
+    said = JSON.parse(r.stdout.trim());
+    return said.state;
+  };
+  const age = () => {
+    const kept = JSON.parse(readFileSync(cachePath, 'utf8'));
+    for (const v of Object.values(kept)) if (v?.value?.red != null) v.value.red -= RED_KEEP_MS + 1000;
+    writeFileSync(cachePath, JSON.stringify(kept));
   };
   writeFileSync(runsFile, JSON.stringify([att(901, 'failure')]));
   assert.equal(check(), 'red');
   assert.equal(existsSync(join(state, 'base-red.json')), true);
+  const first = JSON.parse(readFileSync(join(state, 'base-red.json'), 'utf8'));
   // The rerun's attempt 2 passes. Read again within five minutes, the kept red read still holds.
   writeFileSync(runsFile, JSON.stringify([att(902, 'success')]));
   assert.equal(check(), 'red');
-  // Past five minutes it is read afresh: green, and the hold's record goes.
-  const kept = JSON.parse(readFileSync(cachePath, 'utf8'));
-  for (const v of Object.values(kept)) if (v?.value?.red != null) v.value.red -= RED_KEEP_MS + 1000;
-  writeFileSync(cachePath, JSON.stringify(kept));
+  // DS-1660: a third attempt still going, read afresh past five minutes, is unknown: the red read
+  // stands, and so does the hold, its record rewritten with the spell's since and repair key.
+  writeFileSync(runsFile, JSON.stringify([{ ...att(903, null), status: 'in_progress' }]));
+  age();
+  assert.equal(check(), 'red');
+  assert.equal(said.repair_key, first.repair_key);
+  assert.match(said.line, /^HOLDING on red main: .*; it reads unknown now \(no completed run of tests on the newest 5 commits of main\), so this red stands until a completed run reads green$/);
+  const held = JSON.parse(readFileSync(join(state, 'base-red.json'), 'utf8'));
+  assert.equal(held.since, first.since);
+  assert.deepEqual(held.checks.map((c) => c.url), first.checks.map((c) => c.url));
+  // A completed run that passed is read afresh (a list with a run going is not kept): green, and the hold's record goes.
+  writeFileSync(runsFile, JSON.stringify([att(903, 'success')]));
   assert.equal(check(), 'green');
   assert.equal(existsSync(join(state, 'base-red.json')), false);
 });
@@ -1433,7 +1466,10 @@ else process.exit(1);
     assert.equal(s.state, 'green');
     assert.equal(redNow(kept, s), null);
     const acts = decideBaseRed({ recorded, red: redNow(kept, s), known: true, line: null, repairWait: null, at, dry: false });
-    assert.deepEqual(acts, [{ type: 'set-batch', fields: ['base_red=null'] }]);
+    // The spell's phase times go to the spells log first.
+    assert.deepEqual(acts.map((a) => a.type), ['spell', 'set-batch']);
+    assert.deepEqual(acts[1], { type: 'set-batch', fields: ['base_red=null'] });
+    assert.deepEqual([acts[0].line.detected, acts[0].line.green, acts[0].line.phases], [kept.since, at, [{ from: 'detected', to: 'green', minutes: 119.4 }]]);
   });
   test('DS-1214 AC1 still red on the latest completed run, or unread, the record stands and its line is said', () => {
     const red = now({ [sha('b')]: { parent: sha('a'), runs: [run('CI gate', 'failure', 'u/2')] }, [sha('a')]: { parent: null, runs: [] } });
@@ -1444,10 +1480,12 @@ else process.exit(1);
     const acts = decideBaseRed({ recorded, red: redNow(kept, red), known: true, line: 'l', repairWait: null, at, dry: false });
     assert.ok(acts.some((a) => a.type === 'report' && /main: RED BASE — it has been red for \d+ minutes/.test(a.line)));
   });
-  test('DS-1214 AC1 green, unknown and no_ci are no red, as the driver removes its record on each; none (no check to read by) keeps it', () => {
-    for (const state of ['green', 'unknown', 'no_ci']) assert.equal(redNow(kept, { state }), null, state);
+  test('DS-1214 AC1 green and no_ci are no red, as the driver removes its record on each; unknown (DS-1660) and none (no check to read by) keep it', () => {
+    for (const state of ['green', 'no_ci']) assert.equal(redNow(kept, { state }), null, state);
+    assert.equal(redNow(kept, { state: 'unknown', why: 'x' }), kept);
     assert.equal(redNow(kept, { state: 'none' }), kept);
     assert.equal(redNow(null, { state: 'red' }), null);
+    assert.equal(redNow(null, { state: 'unknown' }), null);
     assert.equal(readBaseNow({ repo: 'o/r', branch: 'main', checks: [], read: reader({}) }).state, 'none');
     const going = now({ [sha('b')]: { parent: null, runs: [{ name: 'CI gate', status: 'in_progress', conclusion: null }] } });
     assert.equal(going.state, 'unknown');
@@ -1462,6 +1500,61 @@ else process.exit(1);
     assert.equal(at1554({ ...read, commit: () => null }).state, 'unread');
     // and one with no parent at all ends the walk as before
     assert.equal(at1554({ ...read, commit: (s) => ({ sha: s, parent: null }) }).state, 'unknown');
+  });
+}
+
+// DS-1660: a red read stands through an unknown one (no completed run of a check yet), in the pass and in
+// the driver, until a completed run reads green; and the repair after a merged one is admitted while it does.
+{
+  const { readBaseNow, redNow, keptRed, repairAfter } = await import('../desk/bin/base-red.mjs');
+  const { decideBaseRed } = await import('../desk/bin/pass/base-gate.mjs');
+  // 2026-12-09: the driver read main red at 00:57:30Z, "tests" failed on run 48191492633; every pass to
+  // 04:22Z read "tests" still going on each of main's newest WALK commits, and cleared the red.
+  const since = '2026-12-09T00:57:30.572Z', T0 = Date.parse('2026-12-09T01:10:00Z');
+  const url = 'https://github.com/bigbenjoman/desk-skills/actions/runs/48191492633/job/147949375698';
+  const red0912 = { branch: 'main', sha: sha('f'), checks: [{ name: 'tests', sha: sha('f'), url, jobs: [] }], merges: [], repair_key: E.baseRedKey('main', since), since, at: '2026-12-09T01:04:52.388Z' };
+  const going = {};
+  const line = 'abcde'.split('');
+  line.forEach((c, i) => { going[sha(c)] = { parent: i + 1 < line.length ? sha(line[i + 1]) : sha('f'), runs: [{ name: 'tests', status: 'in_progress', conclusion: null }] }; });
+  going[sha('f')] = { parent: null, runs: [run('tests', 'failure', url)] };
+  const s0912 = readBaseNow({ repo: 'o/r', branch: 'main', checks: ['tests'], was: red0912, read: reader(going) });
+  test('DS-1660 AC1 the 2026-12-09 case: "tests" still going on main\'s newest commits reads unknown, and the pass keeps the driver\'s red', () => {
+    assert.equal(s0912.state, 'unknown');
+    assert.match(s0912.why, /^no completed run of tests on the newest 5 commits of main$/);
+    assert.equal(redNow(red0912, s0912), red0912);
+    const acts = decideBaseRed({ recorded: null, red: redNow(red0912, s0912), known: true, line: 'l', repairWait: null, at: new Date(T0).toISOString(), dry: false });
+    assert.ok(!acts.some((a) => a.type === 'set-batch' && a.fields.includes('base_red=null')));
+    assert.ok(acts.some((a) => a.type === 'set-batch' && a.fields.some((f) => f.startsWith('base_red=') && f.includes(since))));
+    // A completed run that passed, past the going ones, is what ends it.
+    const greenNow = readBaseNow({ repo: 'o/r', branch: 'main', checks: ['tests'], was: red0912, read: reader({ ...going, [sha('a')]: { parent: sha('b'), runs: [run('tests', 'success', 'u/ok')] } }) });
+    assert.equal(greenNow.state, 'green');
+    assert.equal(redNow(red0912, greenNow), null);
+  });
+  test('DS-1660 AC1 the driver keeps its current record through an unknown read, as red; a stale record, another branch\'s or a green read does not', () => {
+    const k = keptRed(red0912, s0912, { branch: 'main', now: T0 });
+    assert.deepEqual(k, { state: 'red', sha: sha('f'), checks: red0912.checks, kept: s0912.why });
+    // The record it then writes keeps the spell's since, so its repair key.
+    const next = nextRecord(red0912, k, { branch: 'main', merges: [], at: new Date(T0).toISOString() });
+    assert.equal(next.since, since);
+    assert.equal(next.repair_key, red0912.repair_key);
+    assert.equal(keptRed(red0912, s0912, { branch: 'main', now: Date.parse(red0912.at) + STALE_MS + 1000 }), s0912);
+    assert.equal(keptRed(red0912, s0912, { branch: 'release', now: T0 }), s0912);
+    assert.equal(keptRed(null, s0912, { branch: 'main', now: T0 }), s0912);
+    for (const s of [{ state: 'green' }, { state: 'no_ci' }, { state: 'unread', why: 'x' }]) assert.equal(keptRed(red0912, s, { branch: 'main', now: T0 }), s);
+    const idle = { ...red0912, no_work: [{ name: 'tests', sha: sha('e'), url: 'u/idle' }] };
+    assert.deepEqual(keptRed(idle, s0912, { branch: 'main', now: T0 }).no_work, idle.no_work);
+  });
+  test('DS-1660 AC2 a repair merged, main\'s next completed run on it failed, and the pass reading main unknown: the next repair is admitted that pass', () => {
+    // #2402 merged at 05:07:35Z; the driver's record names the failed run on a commit holding it, and the
+    // pass's own read finds the newer commits' runs still going.
+    const repair = { key: red0912.repair_key, state: 'done', merged_at: '2026-12-09T05:07:35Z', result: { pr: 2402 } };
+    const after = { ...red0912, at: '2026-12-09T05:39:10Z' };
+    const kept = redNow(after, s0912);
+    assert.equal(kept, after);
+    const r = repairAfter(kept, { row: (k) => (k === repair.key ? repair : null), contains: () => ({ holds: true }), merged: [repair], now: Date.parse('2026-12-09T05:45:00Z') });
+    assert.equal(r.key, E.baseRedKey('main', repair.merged_at));
+    assert.equal(r.after.key, repair.key);
+    assert.equal(r.wait, undefined);
   });
 }
 

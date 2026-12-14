@@ -12,10 +12,10 @@ import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { batchPaths, SAFE_ID } from './desk-env.mjs';
 import { withDirLock } from './dir-lock.mjs';
-import { REGISTRY, REASON_CODES } from './lever-registry.mjs';
+import { REGISTRY, REASON_CODES, stopsArms } from './lever-registry.mjs';
 
 export const VERSION = 1;
-export const KINDS = Object.freeze(['assign', 'transition', 'trip', 'ramp', 'override', 'freeze', 'thaw', 'row_change', 'fp_reset', 'evidence_incomplete', 'audit', 'audit_deferred', 'needs_you', 'pair', 'recount']);
+export const KINDS = Object.freeze(['assign', 'transition', 'trip', 'ramp', 'override', 'freeze', 'thaw', 'row_change', 'fp_reset', 'evidence_incomplete', 'audit', 'audit_deferred', 'needs_you', 'pair', 'recount', 'arm_stop', 'arm_clear']);
 // The kinds that change one lever's state, and whether `e` is such a change (of `lever`, when given).
 export const STATE_KINDS = Object.freeze(['transition', 'override', 'trip']);
 export const isStateChange = (e, lever) => STATE_KINDS.includes(e?.kind) && e.to != null && (lever === undefined || e.lever === lever);
@@ -76,6 +76,15 @@ function check(event, registry = REGISTRY) {
   if (kind === 'trip') {
     for (const key of ['from', 'to', 'ticket', 'evidence_file']) need(key);
     if (!Number.isInteger(event.evidence_line) || event.evidence_line < 1) throw new LeverLogError('lever-log: a trip event needs "evidence_line", the triggering record\'s 1-based line');
+  }
+  // An arm stop, and Ben's clearing of one, name an arm of a lever that stops arms alone: one of its
+  // values but the baseline.
+  if (kind === 'arm_stop' || kind === 'arm_clear') {
+    need('arm');
+    const l = registry[event.lever];
+    if (!stopsArms(l) || event.arm === l.baseline || !l.values.includes(event.arm)) {
+      throw new LeverLogError(`lever-log: an ${kind} event needs "arm", one of the values but the baseline of a lever that stops arms alone`);
+    }
   }
   if (event.at != null && Number.isNaN(Date.parse(event.at))) throw new LeverLogError(`lever-log: at "${event.at}" is not a date`);
 }
@@ -146,12 +155,14 @@ export function appendChecked(slug, build, { registry = REGISTRY } = {}) {
 // Ben's answer: while a lever change has moved the pair off it, it is hidden instead (levers-auto.mjs
 // pairAsked), so an undo that puts the pair back asks again. The levers view lists an item until one
 // follows it; levers undo relists the ones a decision it reverses spent.
-// A recount's ask about a trial it would empty is spent too by a recount that accepts the reset.
+// A recount's ask about a trial it would empty is spent too by a recount that accepts the reset, and the
+// ask about a lever with every arm stopped by Ben clearing one of them.
 const SPENDS = Object.freeze(['transition', 'override', 'thaw', 'trip']);
 export const spendsNeedsYou = (item, later) => (item.pair != null
   ? later.kind === 'pair' && later.pair === item.pair
   : (SPENDS.includes(later.kind) && (item.lever == null || later.lever === item.lever))
-    || (item.reason_code === 'recount_review' && item.lever_state === 'trial' && later.kind === 'recount' && later.accept_reset === true));
+    || (item.reason_code === 'recount_review' && item.lever_state === 'trial' && later.kind === 'recount' && later.accept_reset === true)
+    || (item.reason_code === 'arms_all_stopped' && later.kind === 'arm_clear' && later.lever === item.lever));
 
 // The log's events, oldest first, narrowed to `kinds` and to those at or after `since` when given. A
 // line that does not parse as an event is skipped and named in `bad` by its 1-based line number.

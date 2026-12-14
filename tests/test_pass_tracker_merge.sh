@@ -696,7 +696,8 @@ check "DS-1216 a ticket with another PR open on its key is not moved, and stays 
 check "DS-1216 a moved ticket's linked GitHub issues are closed as the driver closes them" 'echo "$out" | grep -q "^DD-1 linked-issues"'
 check "DS-1334 AC5 the tickets' Done steps and the ticketless step share one open-PR list, with no search" \
   '[ "$(wc -l < "$T/dd-open-lists" | tr -d " ")" = 1 ] && [ "$(bfield ticketless_prs.0.pr)" = 930 ] && [ "$(bfield ticketless_prs.length)" = 1 ] && ! grep -qE -- "--search|--author" "$T/dd-open-lists"'
-rm -f "$T/dd5-open"; : > "$T/dd-calls"; out=$(node "$B/pass.mjs" 2>&1)
+# The open-PR list is kept for LIST_MS (pass/pr-lists.mjs): the next pass past it reads it again.
+rm -f "$T/dd5-open"; find "$T" -type d -name pr-lists -prune -exec rm -rf {} +; : > "$T/dd-calls"; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1216 once no other PR is open on its key, the next pass moves it" 'grep -qx "transition DD-5 31" "$T/dd-calls" && [ "$(field DD-5 tracker_done)" != "\"due\"" ]'
 check "DS-1216 and makes no Done step again for those already moved" '! grep -qE "^(transition|comment|transitions) DD-[12]" "$T/dd-calls" && [ "$(field DD-2 tracker_done)" != "\"due\"" ]'
 # AC2: §3 jira-close-own-merged is not yes, so the move is the person's: one needs-you item naming it.
