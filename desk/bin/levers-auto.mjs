@@ -156,9 +156,12 @@ export function leverStatesIn(events, registry = REGISTRY) {
       : legacy && KEPT_STATES.includes(state) ? MODEL_LEGACY_ON[e.lever] : undefined;
     const kept = KEPT_STATES.includes(state) && isValued(registry[e.lever]) && keptValue ? { value: keptValue } : {};
     // An overridden lever with more than two arms carries the value it was set to, or none where the
-    // override named no value of its own (the draw refuses it then).
+    // override named no value of its own (the draw refuses it then). A row_set lever's `on` or `off`
+    // override from when it had two arms keeps which it was as `legacy`, which the draw reads as the
+    // row reads it.
     const vals = registry[e.lever].values;
-    const overridden = vals ? (vals.includes(value) ? { value } : {}) : { value: value === 'on' ? 'on' : 'off' };
+    const overridden = vals ? (vals.includes(value) ? { value } : pinned && registry[e.lever].row_set ? { legacy: e.to } : {})
+      : { value: value === 'on' ? 'on' : 'off' };
     out[e.lever] = { state, at: from.at ?? null, id: from.id ?? null, ...(state === 'overridden' ? overridden : kept) };
   }
   return out;
@@ -681,13 +684,21 @@ function draw({ slug, key, size, machine = hostname(), events, states, frozen, v
     if (!auto(name)) continue;
     const l = registry[name];
     const s = byLever[name];
-    if (isValued(l) && ['overridden', ...KEPT_STATES].includes(s.state) && !s.value) {
+    // A row_set lever set or kept with no value is a decision from when it had two arms, read as its
+    // on/off arm with no value, as a row naming it is: set by hand `off` it is off and `on` set; kept,
+    // it is drawn as any kept lever is, its holdback arm off.
+    if (l.row_set && s.state === 'overridden' && !s.value) {
+      if (s.legacy !== 'off') set.push(name);
+      continue;
+    }
+    const legacyKept = !!l.row_set && KEPT_STATES.includes(s.state) && !s.value;
+    if (isValued(l) && !legacyKept && ['overridden', ...KEPT_STATES].includes(s.state) && !s.value) {
       throw new ValueMissing(name, `${name} is ${s.state} with no value of its own recorded (want one of ${l.values.join(', ')}); set one with levers decide`);
     }
     // A valued lever runs on its baseline unless drawn, kept on or set to another value below. One off
     // in this repo (never trialled or set) carries no value, so desk's own reads for the ticket
     // (lever-pin.mjs leverValueFor) find it off, not on its baseline.
-    if (isValued(l) && s.state !== 'off') leverValues[name] = ['overridden', ...KEPT_STATES].includes(s.state) ? s.value : l.baseline;
+    if (isValued(l) && s.state !== 'off' && !legacyKept) leverValues[name] = ['overridden', ...KEPT_STATES].includes(s.state) ? s.value : l.baseline;
     // Set by hand: pinned to its value, with no arm, whatever the freeze or the layer; on its baseline
     // while that value is an endpoint model the gate refuses.
     if (s.state === 'overridden') {

@@ -177,6 +177,28 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   const efRowOff = assignPin('EFR-2', { slug: 'effort-row-off', size: 'M', states: { ...rowStates('preflight'), effort: 'pinned' }, now: NOW });
   t('DS-1633 a row pin of effort puts it in the set with no value, an M ticket too, unwarned',
     [efRow.pin.set.includes('effort'), efRow.pin.values?.effort ?? null, /names effort/.test(efRow.warning ?? ''), efRowOff.pin.set.includes('effort'), /names effort/.test(efRowOff.warning ?? '')], [true, null, false, true, false]);
+  // An effort decision logged while it had two arms (the log refuses one now, so written raw) is read as
+  // its on/off arm with no value: set by hand `off` it is off and `on` set; adopted, its holdback draw
+  // runs as any kept lever's, `adopted` set and `holdback` off. The draw of every other lever goes on.
+  const legacyEffort = (slug, e, n = 1) => {
+    mkdirSync(dirname(logFile(slug)), { recursive: true });
+    appendFileSync(logFile(slug), `${JSON.stringify({ lever: 'effort', actor: 'ben', reason_code: 'ben_override', reason: 'legacy', at: daysAgo(5), ...e })}\n`);
+    return Array.from({ length: n }, (_, i) => assignPin(`EFL-${i + 1}`, { slug, size: 'S', random: seededRandom(i + 1), now: NOW }));
+  };
+  const unharmed = (r) => [r.assigned, r.warning ?? null, r.pin.values?.effort ?? null, Object.keys(r.pin.arms).some((k) => k !== 'effort')];
+  for (const [slug, label, e, inSet] of [
+    ['effort-legacy-off', 'an off override', { kind: 'override', to: 'off', value: 'off' }, false],
+    ['effort-legacy-on', 'an on override', { kind: 'override', to: 'on', value: 'on' }, true],
+  ]) {
+    const [r] = legacyEffort(slug, e);
+    t(`DS-1633 a legacy effort ${label}: assigned, unwarned, no effort value, other levers drawn; effort ${inSet ? 'set' : 'off'} with no arm`,
+      [...unharmed(r), r.pin.set.includes('effort'), r.pin.arms.effort ?? null], [true, null, null, true, inSet, null]);
+  }
+  const adopted = legacyEffort('effort-legacy-adopt', { kind: 'transition', from: 'trial', to: 'adopted', actor: 'levers-auto', reason_code: 'adopt_all_conditions' }, 20);
+  t('DS-1633 a legacy effort adopt naming no value: every ticket assigned, unwarned, no effort value, other levers drawn',
+    adopted.every((r) => JSON.stringify(unharmed(r)) === JSON.stringify([true, null, null, true])), true);
+  t('DS-1633 a legacy effort adopt naming no value: both holdback arms drawn, effort set on `adopted` alone',
+    [['adopted', 'holdback'].every((a) => adopted.some((r) => r.pin.arms.effort === a)), adopted.every((r) => r.pin.set.includes('effort') === (r.pin.arms.effort === 'adopted'))], [true, true]);
   // A valued lever declared but not on trial here leaves the repo's on/off blocks and draws as they were.
   const drawsIn = (slug, later) => {
     byHand(slug, 'wrappers', 'reverted', daysAgo(1));
