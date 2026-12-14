@@ -410,7 +410,9 @@ export const archiveRunsHere = (t, { now, cloudFix = null, personUse = false } =
 // goes 'new' too where localConflictCloud holds, `unpushed` its worktree's read. One that
 // conflict try put on the cloud (`cloud.local_pr`) sends only a conflict try there again, on the same
 // test: its review, checks and feedback tries stay a local worker's, as on any locally built PR.
-export function cloudFixRoute(t, { effort = false, unpushed = () => null } = {}) {
+// The effort lever counts as on, too, for a ticket whose pin carries an effort arm's value (effortDrawn).
+export function cloudFixRoute(t, { effort: on = false, unpushed = () => null } = {}) {
+  const effort = on || effortDrawn(t);
   const f = t?.fix;
   if (!f || f.finished || f.escalate) return null;
   if (!cloudPrHere(t)) return !effort && localConflictCloud(t, unpushed) ? 'new' : null;
@@ -419,6 +421,9 @@ export function cloudFixRoute(t, { effort = false, unpushed = () => null } = {})
   if (!cloudTakes(f) || toResume(t) || toHandoff(t) || effort) return null;
   return cloudSessionLive(t) ? 'send' : 'new';
 }
+// Whether ticket t's pin carries a value of the effort lever: an arm of its trial, its baseline `medium`
+// included, which is not in the pin's set, or a kept or hand-set value. Every one is a launch effort.
+export const effortDrawn = (t) => typeof t?.levers?.values?.effort === 'string';
 // A conflict-only fix try: a conflict try a cloud session takes (cloudTakes: not one the
 // §4 Merged-tree check holds), on a PR whose last read (pr_status) shows no change requested by a review
 // and no check failed (gate.mjs FAILED, the gate's own set, on the conclusions readPrStatus normalised).
@@ -499,7 +504,7 @@ export function pushedCloud(t, { on = false, route = null, effort = false, unpus
   if (pinnedLocal(t) && t.pinned === LOCAL_SHARE) return no(`it is ${LOCAL_SHARE_WHY}, pinned to this computer`);
   if (t.cloud_ok !== true) return no('its triage record says it needs this computer');
   if (pinnedLocal(t)) return no('it is pinned to this computer (location=local)');
-  if (effort) return no('the effort lever is on, and a cloud session cannot be given an effort');
+  if (effort || effortDrawn(t)) return no('the effort lever is on, and a cloud session cannot be given an effort');
   if (!t.branch) return no('it has no branch recorded');
   const n = unpushed();
   if (n == null) return no('its worktree could not be read for work origin lacks');

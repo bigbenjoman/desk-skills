@@ -4,6 +4,7 @@
 //
 //   startModels   what a ticket's start records say of it (phase0-report.mjs startRecords)
 //   armProof      each arm's starts counted over the rows an evaluation weighs (levers-evaluate.mjs)
+//   effortProof   the effort lever's arms' worker starts, each launched on its arm or not (below)
 import { ALIAS, MODEL_BASELINE } from './config-schema.mjs';
 import { REGISTRY } from './lever-registry.mjs';
 
@@ -100,3 +101,60 @@ export function shortArms(proof) {
 
 // `proof` as the evaluation prints it.
 export const proofWords = (proof) => Object.entries(proof).map(([arm, n]) => `${arm} ${n.starts} drawn, ${n.proven} proven, ${n.fallbacks} fell back, ${n.unproven} unproven${n.other ? `, ${n.other} on another model` : ''}`).join('; ');
+
+// ---- the effort lever's launches ---------------------------------------------------------------------------
+// Each arm of the effort lever launches its worker starts at its own effort on the model the other arm's
+// start would have used. A start launched off its arm stays in that arm, its cost with it, and is counted
+// as a mismatch: at another effort than the arm's (or, from a rollback on, the rollback's), with no spawn
+// record to say, or on another model (one that fell back, a ticket carrying a worker-model value but its
+// baseline, or a session naming another model than it was launched with). With more than MAX_MISMATCH of
+// an arm's starts mismatched, the lever holds, naming the arm and its share.
+export const EFFORT_LEVER = 'effort';
+export const MAX_MISMATCH = 0.1;
+const movedModel = (pin, registry) => {
+  const wm = registry[WORKER_LEVER];
+  const v = pin?.values?.[WORKER_LEVER];
+  return !!wm && v != null && v !== wm.baseline && (pin.set ?? []).includes(WORKER_LEVER);
+};
+// Why worker start `s` of a ticket with pin `pin` launched off the effort `want`: 'unrecorded', 'effort' or
+// 'model', or null where it launched on it.
+function launchedOff(s, want, pin, registry) {
+  if (s.stage == null || s.effort == null) return 'unrecorded';
+  if (s.effort !== want) return 'effort';
+  if (s.model_fallback || movedModel(pin, registry)) return 'model';
+  return s.launched_model && s.model && s.model !== 'default' && !isModel(s.model, s.launched_model) ? 'model' : null;
+}
+// Each of `arms`' worker starts (the lever's `mechanism.starts`, a Fable escalation's left out, as its own
+// model and effort are set by the escalation) over per-ticket `rows`, one with none there too. A start with
+// no spawn record counts, as nothing says it was not a worker start.
+//   -> { <arm>: { starts, matched, mismatched, unrecorded, effort, model } }
+export function effortProof(rows, arms, registry = REGISTRY) {
+  const starts = registry[EFFORT_LEVER]?.mechanism?.starts ?? [];
+  const out = Object.fromEntries(arms.map((a) => [a, { starts: 0, matched: 0, mismatched: 0, unrecorded: 0, effort: 0, model: 0 }]));
+  for (const r of rows) {
+    const arm = r.pin?.arms?.[EFFORT_LEVER];
+    const n = arms.includes(arm) ? out[arm] : null;
+    if (!n) continue;
+    const back = r.pin?.rollbacks?.[EFFORT_LEVER];
+    for (const s of r.start_records ?? []) {
+      if (s.stage != null && (!starts.includes(String(s.stage)) || s.escalate === 'fable')) continue;
+      const want = back && Date.parse(s.at ?? '') >= Date.parse(back.at ?? '') ? back.to : arm;
+      const off = launchedOff(s, want, r.pin, registry);
+      n.starts += 1;
+      if (!off) { n.matched += 1; continue; }
+      n.mismatched += 1;
+      n[off] += 1;
+    }
+  }
+  return out;
+}
+// The arms of `proof` with more than MAX_MISMATCH of their starts mismatched, in words, or null with none.
+// The share is rounded up, so one just over the bar never reads as at it.
+export function mismatchedArms(proof) {
+  const over = Object.entries(proof).filter(([, n]) => n.starts && n.mismatched / n.starts > MAX_MISMATCH);
+  if (!over.length) return null;
+  return `starts launched off their arm's effort or model are over ${MAX_MISMATCH * 100}%: ${over.map(([arm, n]) => `${arm} ${Math.ceil((100 * n.mismatched) / n.starts)}% (${n.mismatched} of ${n.starts})`).join(', ')}`;
+}
+// `proof` as the decision line names it: each arm's mismatches over its starts, and why.
+export const mismatchWords = (proof) => Object.entries(proof).map(([arm, n]) => `${arm} ${n.mismatched} of ${n.starts}`
+  + `${n.mismatched ? ` (${['effort', 'model', 'unrecorded'].filter((k) => n[k]).map((k) => `${n[k]} ${k === 'unrecorded' ? 'with no record' : `on another ${k}`}`).join(', ')})` : ''}`).join(', ');

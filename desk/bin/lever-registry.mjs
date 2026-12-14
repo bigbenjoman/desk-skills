@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { workerLocation, workerLocalShare, workerModels, parseWorkerModels, parseWorkerLocation, parseLocalShare, repoConfigValue, repoConfigValues, configValues, LEVERS, MODEL_BASELINE, parseLevers, HOME, deskHome, skillsDir } from './desk-env.mjs';
-import { ALIAS, EFFORT_STARTS, ROWS, legacyModelValue } from './config-schema.mjs';
+import { ALIAS, ROWS, WORKER_STARTS, legacyModelValue } from './config-schema.mjs';
 import { SIZES } from './desk-q-eta.mjs';
 import { ARMS as REREVIEW_ARMS } from './rereview-seats.mjs';
 
@@ -128,6 +128,10 @@ const metric = (name, minimum) => Object.freeze({ metric: name, direction: 'down
 // any lever but another model lever on the same start (levers-auto.mjs qualityDraw).
 // A quality-risk or factorial lever may name the `bands` (BANDS) whose tickets alone draw it and a fixed
 // `share` (at most MAX_SHARE) it is drawn on for in place of its layer's ramp or on share (scopeOf).
+// A valued lever whose arms must all run on one model declares `same_model: true`: a ticket carrying a
+// worker-model value but its baseline draws no arm of it and carries no value of it (levers-auto.mjs).
+// It also carries a value only where its arm, a kept or hand-set state or the set puts it there, never
+// as a bare baseline on a ticket that drew no arm, since its baseline is a launch setting of its own.
 // A lever whose dropped review seats run in shadow beside it declares `shadow: true`, and like a finder
 // model lever is loaded with SHADOW_MISSES as its `shadow` guardrail. One that may adopt only once enough
 // of its arm's rounds ran in shadow names how many in `shadow_rounds`.
@@ -189,9 +193,14 @@ export const ENTRIES = Object.freeze({
     code: [code('desk/bin/undraft.mjs', 'review reuse'), code('desk/bin/review-threads.mjs', 'review reuse')],
     preconditions: [],
   },
+  // The effort a worker start launches at, on the same model either way: `medium`, the baseline, against
+  // `low`, set on the worker starts alone (WORKER_STARTS); a review round's and Stage 7's start launch as
+  // they do with the lever off. Only XS and S tickets draw it, and never one carrying a worker-model value
+  // but its baseline (`same_model`). Weighed on worker-stage dollars per worker start, with each arm's
+  // starts checked against the effort and model they launched with (levers-evaluate.mjs effortProof).
   effort: {
-    layer: 'quality-risk', trialled: true,
-    mechanism: metric('dollars per start', null),
+    layer: 'quality-risk', trialled: true, values: ['medium', 'low'], baseline: 'medium', bands: ['XS', 'S'], same_model: true,
+    mechanism: Object.freeze({ ...metric('worker-stage dollars per start', 0.1), starts: WORKER_STARTS }),
     trips: [POST_MERGE_REVERT, ownStepError('desk-env effort'), AUDIT_P0],
     code: [code('desk/bin/desk-env.mjs', 'effort'), code('desk/bin/desk-env-cli.mjs', 'effort')],
     preconditions: [Object.freeze({ id: 'worker-location', want: 'local', status: 'needs local workers', why: 'effort is set on the local claude launch; a cloud worker never takes it' })],
@@ -230,7 +239,7 @@ export const ENTRIES = Object.freeze({
   // outside a run are not in it. Only XS and S tickets draw it: a larger one stays on config.
   'worker-model': {
     layer: 'quality-risk', trialled: true, model: 'worker', values: [MODEL_BASELINE, ...WORKER_MODELS], baseline: MODEL_BASELINE, bands: ['XS', 'S'],
-    mechanism: Object.freeze({ ...metric('worker-stage dollars per merged ticket', 0.15), starts: Object.freeze(EFFORT_STARTS.filter((s) => !['4b', '7'].includes(s))) }),
+    mechanism: Object.freeze({ ...metric('worker-stage dollars per merged ticket', 0.15), starts: WORKER_STARTS }),
     trips: [POST_MERGE_REVERT, AUDIT_P0],
     code: [code('desk/bin/pass.mjs', 'startModel')],
     preconditions: [
@@ -407,6 +416,7 @@ export const REASON_CODES = Object.freeze({
   arm_cleared: 'Ben cleared an arm\'s stop, so it draws again',
   arms_all_stopped: 'every arm but the baseline is stopped for harm, so its tickets run on the baseline and Ben decides',
   arm_model_unproven: 'too few of an arm\'s starts are proven to have run the model it assigned, so the arms cannot be judged',
+  arm_launch_mismatch: 'more than 10% of an arm\'s worker starts launched at another effort or model than the arm gave them, so the arms cannot be judged',
   instrument_trial_open: 'a worker model lever\'s trial is open in the repo, so a finder lever does not adopt until it adopts or stops',
 });
 
@@ -520,11 +530,13 @@ export function loadRegistry(entries = ENTRIES, names = LEVERS) {
     if ('rows' in e && !(typeof e.rows === 'string' && e.rows)) throw missing('rows');
     if ('stage' in e && !(Number.isInteger(e.stage) && e.stage >= 0 && e.stage <= 9)) throw new LeverRegistryError(`lever-registry: lever "${name}" has stage "${e.stage}"; want a desk-ticket stage from 0 to 9`);
     const scope = scopeOf(name, e);
+    if ('same_model' in e && !(e.same_model === true && 'values' in e && !('model' in e))) throw new LeverRegistryError(`lever-registry: lever "${name}" has same_model "${e.same_model}"; want true on a valued lever that is no model lever, or no same_model key`);
     if ('shadow' in e && e.shadow !== true) throw new LeverRegistryError(`lever-registry: lever "${name}" has shadow "${e.shadow}"; want true, or no shadow key`);
     const shadow = e.shadow === true || e.model === 'finder';
     if ('shadow_rounds' in e && !(shadow && Number.isInteger(e.shadow_rounds) && e.shadow_rounds > 0)) throw new LeverRegistryError(`lever-registry: lever "${name}" has shadow_rounds "${e.shadow_rounds}"; want a whole number above 0 on a lever judged on its shadow sample`);
     out[name] = Object.freeze({
       name, layer: e.layer, trialled: e.trialled, ...('model' in e ? { model: e.model } : {}), ...('stage' in e ? { stage: e.stage } : {}), ...(shadow ? { shadow: SHADOW_MISSES } : {}),
+      ...(e.same_model ? { same_model: true } : {}),
       ...('shadow_rounds' in e ? { shadow_rounds: e.shadow_rounds } : {}), ...valuesOf(name, e), mechanism: Object.freeze({ ...e.mechanism }),
       ...('rows' in e ? { rows: e.rows } : {}), guardrails: ownGuardrails(name, e), trips: Object.freeze([...e.trips]), code: Object.freeze([...e.code]),
       ramp: RAMPS[e.layer], ...scope, preconditions: Object.freeze([...e.preconditions]),

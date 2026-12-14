@@ -350,6 +350,9 @@ export function parseLevers(items) {
 export const EFFORTS = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']);
 export const RESUME_STAGES = Object.freeze(['3', '4', '4b', '5', '6', '7', '8', '9']);
 export const EFFORT_STARTS = Object.freeze(['0', ...RESUME_STAGES, 'task', 'resume']);
+// The worker starts: every start a worker makes but a review round's (4b) and Stage 7's. The
+// worker-model and effort levers are weighed on these, and the effort lever's arm sets these alone.
+export const WORKER_STARTS = Object.freeze(EFFORT_STARTS.filter((s) => !['4b', '7'].includes(s)));
 export function parseWorkerEffort(items) {
   const row = (items ?? []).join(' ').trim();
   const bad = (why) => new DeskConfigError(`desk: config §3b "Worker effort" is "${row}" — ${why}want \`none\`, or \`<start>=<effort>\` pairs: a start of ${EFFORT_STARTS.join(', ')}, and an effort of ${EFFORTS.join(', ')}. Refusing to guess.`);

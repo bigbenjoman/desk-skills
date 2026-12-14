@@ -622,6 +622,23 @@ function drawGroup(out, { slug, size, machine, events, byLever, frozen, random, 
   instrumentRule(out, registry, random);
 }
 
+// A lever whose arms share one model (lever-registry.mjs `same_model`), in a ticket's draw: a ticket
+// carrying a worker-model value but its baseline drops its arm, trial id, value and set entry, so its arms
+// never differ by model; so does one outside its bands, or one that drew no arm of it and neither carries
+// it in the set nor has it set by hand, so no ticket off its trial launches on its baseline's setting.
+function sameModel({ registry, size, set, arms, trialIds, leverValues, byLever }) {
+  const wm = Object.values(registry).find((l) => l.model === 'worker');
+  const moved = !!wm && set.includes(wm.name) && leverValues[wm.name] != null && leverValues[wm.name] !== wm.baseline;
+  for (const [name, l] of Object.entries(registry)) {
+    if (!l.same_model) continue;
+    if (!moved && inBand(l, size) && (arms[name] != null || set.includes(name) || byLever[name]?.state === 'overridden')) continue;
+    delete arms[name];
+    delete trialIds[name];
+    delete leverValues[name];
+    if (set.includes(name)) set.splice(set.indexOf(name), 1);
+  }
+}
+
 // The draw for ticket `key` from the repo's log events: the pin and the assign event recording it.
 // `cloudShare` names the levers it draws none of because it runs in the cloud share (ticketValues), and
 // `cloudOff` each lever on trial here it draws none of because it runs in the cloud, with why (its
@@ -734,6 +751,7 @@ function draw({ slug, key, size, machine = hostname(), events, states, frozen, v
     if (l.values.includes(arms[name])) leverValues[name] = arms[name];
     else if (!set.includes(name)) leverValues[name] = l.baseline;
   }
+  sameModel({ registry, size, set, arms, trialIds, leverValues, byLever });
   const at = now.toISOString();
   const valued = Object.keys(leverValues).length ? { values: leverValues } : {};
   const none = Object.keys(cloudOff).length ? { drew_none: cloudOff } : {};
