@@ -7,6 +7,21 @@ import { fullWindow } from './usage-pace.mjs';
 import { liveEmail, loginUnusable } from './logins.mjs';
 import { limitName } from './usage-limit.mjs';
 import { untilText } from './pass/shared.mjs';
+import { loginKey } from './claude-logins.mjs';
+import { fullUntilOf } from './machine.mjs';
+
+// When login `login` stops being used to full, in ms, from the machine profile's fallback-login-full-until
+// (`raw`, machine.mjs FULL_UNTIL_KEY), or null: unset, off, another login's, or past, so it ends by itself.
+export function fullUntil(raw, login, now = Date.now()) {
+  const o = fullUntilOf(raw);
+  return o && login && o.login === loginKey(login) && now < o.until ? o.until : null;
+}
+// The switch share `at` (desk-env.mjs fallbackAt's answer) for default login `def`: 100 while it is used to
+// full (fullUntil), over the repo's own row and the machine figure, `fullUntil` saying until when.
+export function switchAtFor(at, def, raw, now = Date.now()) {
+  const until = fullUntil(raw, def, now);
+  return until ? { ...at, pct: 100, fullUntil: until } : { ...at, fullUntil: null };
+}
 
 // Whether the default login is full. Snapshot:
 //   hold     a usage limit still holding the default ({ type, resetsAt }): a refused preflight or a paused
@@ -43,23 +58,27 @@ export function fallbackPast({ reading = null, at = 100, now = Date.now() } = {}
 //   def       the default login, fallback the fallback login (or null)
 //   full      defaultFull's answer
 //   usable    null when the fallback can take work, else why not ("signed out")
-//   record    the queue's login_fallback, the switch the last pass made, or null
+//   record    the queue's login_fallback, the switch the last pass made, or null; `share` true when it was
+//             made at the switch share, not at a limit, so a later pass judges the share afresh
+//   at        switchAtFor's answer, or null, named when new work goes back after a switch at the share
 //   now       the time, in ms
 //   -> { on: 'default' | 'fallback', record: what login_fallback becomes (undefined: unchanged), line: the
 //      report's line, or null, held: true when the fallback could not take the work }
-export function fallbackCall({ def, fallback, full, usable = null, record = null, now = Date.now() }) {
+export function fallbackCall({ def, fallback, full, usable = null, record = null, at = null, now = Date.now() }) {
   if (!fallback) return { on: 'default', record: record ? null : undefined, line: null };
   const name = (l) => (l.configDir ? l.name : 'default');
   if (full.full && !usable) {
     const kept = record && record.login === fallback.name;
-    const rec = { since: kept ? record.since : new Date(now).toISOString(), login: fallback.name, why: full.why, type: full.limit?.type ?? null, resets_at: full.limit?.resetsAt ?? null };
+    const rec = { since: kept ? record.since : new Date(now).toISOString(), login: fallback.name, why: full.why, type: full.limit?.type ?? null, resets_at: full.limit?.resetsAt ?? null, share: !!full.share };
     const line = kept ? null : `login: new workers start on fallback login ${name(fallback)}, as default login ${name(def)} is ${full.why}; workers already running stay on their own login`;
     return { on: 'fallback', record: rec, line };
   }
   if (full.full) return { on: 'default', record: record ? null : undefined, held: true, line: `login: default login ${name(def)} is ${full.why}, and fallback login ${name(fallback)} ${usable}, so new workers ${full.share ? 'stay on the default, which has room still' : 'wait for the default as before'}` };
-  if (record) return { on: 'default', record: null, line: `login: new workers start on default login ${name(def)} again, as it has room; workers on fallback login ${record.login} finish there` };
+  if (record) return { on: 'default', record: null, line: `login: new workers start on default login ${name(def)} again, as it has room${record.share && at ? backWhy(at) : ''}; workers on fallback login ${record.login} finish there` };
   return { on: 'default', record: undefined, line: null };
 }
+
+const backWhy = (at) => ` under the switch to the fallback at ${at.pct}%${at.fullUntil ? ` while it is used to full${untilText({ resetsAt: at.fullUntil / 1000 })}` : ''}`;
 
 // The one account rule, kept in logins.mjs so a review's login choice (codex-login.mjs) shares it.
 export { liveEmail, loginUnusable };

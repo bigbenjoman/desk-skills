@@ -436,6 +436,7 @@ import {
   fallbackUnusable,
   liveEmail,
   loginUnusable,
+  switchAtFor,
 } from './fallback-login.mjs';
 import {
   addFindings,
@@ -645,6 +646,7 @@ import {
   untrustedRepos,
 } from './logins.mjs';
 import {
+  FULL_UNTIL_KEY,
   PAUSED_LOGIN_MOVE_KEY,
   SPEND_CEILING_KEY,
   overrideWhy,
@@ -1883,10 +1885,12 @@ const storedHoldLogin = (h, on) => ((l) => (sameAccount(on, l) ? on : l))(h.logi
 
 // A repo following the default whose computer names a Claude fallback login starts new sessions there
 // while the default is full (fallback-login.mjs), and on the default once it has room. The switch is
-// kept in the queue's login_fallback, with the limit it was for, so it holds until that limit lifts.
+// kept in the queue's login_fallback, with the limit it was for, so it holds until that limit lifts; one
+// made at the switch share holds nothing, as the share is judged afresh each pass.
 const FALLBACK_LOGIN = !INHERITS && DEFAULT_LOGIN ? REPO_SUB.fallback ?? null : null;
-// The share of a window at which the switch happens (config §3b "Switch to the fallback login at %").
-const SWITCH_AT = FALLBACK_LOGIN ? E.fallbackAt() : { pct: 100, bad: null };
+// The share of a window at which the switch happens (config §3b "Switch to the fallback login at %"),
+// 100 while the default is used to full (fallback-login.mjs switchAtFor).
+const SWITCH_AT = FALLBACK_LOGIN ? switchAtFor(E.fallbackAt(), DEFAULT_LOGIN, E.machineValue(FULL_UNTIL_KEY)) : { pct: 100, bad: null, fullUntil: null };
 if (SWITCH_AT.bad) sayWait('rerun', `fallback login: ${SWITCH_AT.bad}`);
 let FALLBACK_CHECK = null;
 // `login`'s first-run prompts still to answer for this checkout, from its .claude.json, as
@@ -1899,7 +1903,7 @@ const FALLBACK = (() => {
   const storedLogin = stored ? storedHoldLogin(stored, DEFAULT_LOGIN) : null;
   const limits = [
     ...(stored && sameLogin(DEFAULT_LOGIN, storedLogin) ? [{ type: stored.type ?? 'unknown', resetsAt: stored.resets_at ?? null }] : []),
-    ...(record?.type && record.type !== 'pace' ? [{ type: record.type, resetsAt: record.resets_at ?? null }] : []),
+    ...(record?.type && record.type !== 'pace' && !record.share ? [{ type: record.type, resetsAt: record.resets_at ?? null }] : []),
   ];
   const hold = limits.find((l) => !lifted(l, DEFAULT_LOGIN)) ?? null;
   let reading = loginReading(DEFAULT_LOGIN);
@@ -1907,7 +1911,7 @@ const FALLBACK = (() => {
   if (record && !hold && probeDue({ running: 0, reading, now: Date.now() }) && probeOnce(DEFAULT_LOGIN).ok) reading = loginReading(DEFAULT_LOGIN);
   const full = defaultFull({ hold, reading, pace: usagePace({ usage: reading.seven_day }), at: SWITCH_AT.pct });
   const usable = full.full ? fallbackUsable(full) : null;
-  return { ...fallbackCall({ def: DEFAULT_LOGIN, fallback: FALLBACK_LOGIN, full, usable, record }), full, usable };
+  return { ...fallbackCall({ def: DEFAULT_LOGIN, fallback: FALLBACK_LOGIN, full, usable, record, at: SWITCH_AT }), full, usable };
 })();
 // Why the fallback login cannot take new work, or null (fallbackCall's `usable`). A fallback signed in to
 // the default's own account shares its limits, so it has no room to give, and one at or past the switch
@@ -1957,7 +1961,7 @@ function fallBackMidPass(limit, full = defaultFull({ hold: limit })) {
   if (!mayFallBack()) return false;
   midPassTried = true;
   const usable = fallbackUsable() ?? (PACE_READ ? fallbackPaced() : null);
-  const call = fallbackCall({ def: DEFAULT_LOGIN, fallback: FALLBACK_LOGIN, full, usable, record: queue().login_fallback ?? null });
+  const call = fallbackCall({ def: DEFAULT_LOGIN, fallback: FALLBACK_LOGIN, full, usable, record: queue().login_fallback ?? null, at: SWITCH_AT });
   recordFallback(call, full);
   if (call.on !== 'fallback') return false;
   ON_FALLBACK = true;

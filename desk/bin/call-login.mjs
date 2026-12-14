@@ -12,13 +12,14 @@
 import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fallbackAt, queueFile, repoRoot, subscriptionsPath, thisRepoSubscription } from './desk-env.mjs';
+import { fallbackAt, machineValue, queueFile, repoRoot, subscriptionsPath, thisRepoSubscription } from './desk-env.mjs';
+import { FULL_UNTIL_KEY } from './machine.mjs';
 import { readQueue } from './batch-state.mjs';
 import { listBatches } from './batches.mjs';
 import { loginOf } from './claude-logins.mjs';
 import { checkLogin, claudeDefaultSubscription, loginEnv, readSubscriptions, repoSubscription, untrustedRepos } from './logins.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
-import { defaultFull, fallbackUnusable, liveEmail } from './fallback-login.mjs';
+import { defaultFull, fallbackUnusable, liveEmail, switchAtFor } from './fallback-login.mjs';
 import { newestReading, usageDir, usagePace } from './usage-pace.mjs';
 import { loginProbeLog } from './usage-probe.mjs';
 
@@ -73,10 +74,11 @@ export function newWorkLogin(sub, { queues = [], own, limit = null, now = Date.n
   const fb = sub.source === 'default' && def ? sub.fallback ?? null : null;
   if (!fb || fb.dir === def.dir) return { login: def, fallback: false, why: null };
   let at = 100;
-  try { at = fallbackAt().pct; } catch { /* unread: the window full */ }
-  // A recorded switch holds the default full until its limit resets, as the pass reads it; the fallback
-  // is still judged afresh below, so one now past the switch share itself takes no new work.
-  const rec = switchOn(queues, fb, now);
+  try { at = switchAtFor(fallbackAt(), def, machineValue(FULL_UNTIL_KEY), now).pct; } catch { /* unread: the window full */ }
+  // A recorded switch holds the default full until its limit resets, as the pass reads it; one made at
+  // the switch share holds nothing, the share judged afresh. The fallback is still judged afresh below,
+  // so one now past the switch share itself takes no new work.
+  const rec = ((r) => (r?.share ? null : r))(switchOn(queues, fb, now));
   let full;
   if (rec) full = { full: true, why: rec.why ?? 'full', limit: { type: rec.type ?? 'unknown', resetsAt: rec.resets_at ?? null } };
   else {

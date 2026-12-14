@@ -188,6 +188,14 @@ export const BENCH_RESERVE_KEY = 'bench-reserve-percent';
 // This computer's monthly ceiling on paid test calls (desk-spend.mjs), in dollars, set by its user:
 // $10 on one Mac and $34 on the other, the $44 D6 sets across both. Unset refuses every reservation.
 export const SPEND_CEILING_KEY = 'spend-ceiling-usd';
+// A Claude login used to full until its window resets (fallback-login.mjs fullUntil): `<login key> <ISO
+// time>`, or off.
+export const FULL_UNTIL_KEY = 'fallback-login-full-until';
+export function fullUntilOf(raw) {
+  const m = /^(\S+)\s+(\S+)$/.exec(String(raw ?? '').trim());
+  const until = m ? Date.parse(m[2]) : NaN;
+  return m && Number.isFinite(until) ? { login: m[1], until } : null;
+}
 const BENCH_RULES = Object.freeze({
   [SPEND_CEILING_KEY]: { ok: (n) => n >= 0, want: 'a number of US dollars, 0 or more',
     why: 'US dollars a month that paid test calls from every repo on this computer may spend, read by desk-spend.mjs; every reservation is refused when unset' },
@@ -202,6 +210,8 @@ const BENCH_RULES = Object.freeze({
   // Config §3b "Switch to the fallback login at %"'s machine-wide figure, for a repo whose row is unset.
   'fallback-login-pct': { ok: (n) => Number.isInteger(n) && n >= 1 && n <= 100, want: 'a whole percentage from 1 to 100',
     why: 'share of the default login\'s 5-hour or 7-day window at which new work moves to the fallback login; 100 when unset' },
+  [FULL_UNTIL_KEY]: { text: true, problem: (v) => (v === 'off' || fullUntilOf(v) ? null : `\`${FULL_UNTIL_KEY}\` is "${v}": want <login> <ISO time>, or off`),
+    why: 'the Claude login new work keeps starting on up to 100% of its window, over every switch share, until that time; desk-q\'s f on Usage sets it to the login\'s weekly reset and ends it; off when unset' },
   // The lease broker's per-kind lever, read as text rather than a number.
   'lease-kinds': { text: true, problem: (v) => leaseKindsProblem(v),
     why: 'off, shadow or on for each lease kind desk-env lease decides; a kind not named is on' },
