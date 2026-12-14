@@ -1256,7 +1256,7 @@ import {
   wanted as shadowWanted,
 } from './shadow-review.mjs';
 import { shipTimes } from './ship-times.mjs';
-import { holdStep } from './spawn-hold.mjs';
+import { holdStep as timedHoldStep } from './spawn-hold.mjs';
 import {
   FIRST_TIERS,
   deferringOrder,
@@ -4694,7 +4694,7 @@ const MAINT = await maintenance({
 // A timed spawn hold (spawn-hold.mjs), one per computer, holds every local spawn until its end, resumes
 // and base workers included; running workers carry on and cloud sessions are not held. The pass that
 // finds it past its end removes it and says so.
-const TIMED = holdStep({ dry: DRY });
+const TIMED = timedHoldStep({ dry: DRY });
 if (TIMED.line) report.recovered.push(TIMED.line);
 
 const dateLines = [];
