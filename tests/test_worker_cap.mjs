@@ -13,6 +13,7 @@ import {
 import {
   capValue,
   changeLine,
+  fullUseOf,
   heldLine,
   lockShareOf,
   logChange,
@@ -158,6 +159,10 @@ const roomy = { busy: 4, ready: 3, availGb: 8, swapGb: 0, lockShare: 0.1, usage:
   t('DS-1645 AC4 sticky swap with memory free: no raise before raise-min', [c, s.at_cap_since], [null, at(5)]);
   ({ state: s, change: c } = nextCap(s, { ...roomy, swapGb: 3.5, availGb: 16.8 }, rows, 4, at(125)));
   t('DS-1645 AC4 sticky swap with memory free: raised after raise-min', [c?.from, c?.to], [4, 5]);
+  // A pass that could not read swap keeps the last figure, so the same level after it is not growth.
+  const unread = nextCap(s, { ...roomy, swapGb: null }, rows, 5, at(130));
+  const after = nextCap(unread.state, { ...roomy, swapGb: 3.5 }, rows, 5, at(135));
+  t('DS-1645 AC1 swap unread for a pass, then at the same level: kept, not lowered', [unread.state.swap_gb, after.change], [3.5, null]);
 
   // A login used fully before its reset: its pace holds no raise, only its limit.
   const ahead = { used: 95, pace: 52 };
@@ -168,6 +173,12 @@ const roomy = { busy: 4, ready: 3, availGb: 8, swapGb: 0, lockShare: 0.1, usage:
   for (const m of [0, 30, 60, 90, 120]) ({ state: f, change: c } = nextCap(f, { ...roomy, usage: { ...ahead, fullUse: true } }, rows, 4, at(m)));
   t('DS-1645 AC4 ahead of pace on a login used fully: raised after raise-min', c?.to, 5);
   const now = Date.parse(at(0));
+  // Which login counts as used fully: the default, with a fallback only once it is full, pacing not holding it.
+  const fu = { fallback: { name: 'login-2' }, switchAt: { pct: 100, bad: null }, paceOnDefault: true, paceHold: false };
+  t('DS-1645 AC2 the default with a fallback at a switch share of 100 is used fully', fullUseOf(fu), true);
+  t('DS-1645 AC2 not used fully: no fallback, a lower share, a bad share, pace read on the fallback, or pacing holding it',
+    [fullUseOf({ ...fu, fallback: null }), fullUseOf({ ...fu, switchAt: { pct: 90, bad: null } }), fullUseOf({ ...fu, switchAt: { pct: 100, bad: 'not a number' } }), fullUseOf({ ...fu, paceOnDefault: false }), fullUseOf({ ...fu, paceHold: true })],
+    [false, false, false, false, false]);
   t('DS-1645 AC2 usageOf carries the choice', usageOf({ utilization: 0.95, resetsAt: (now + 3.5 * 86_400_000) / 1000 }, now, { fullUse: true }), { used: 95, pace: 50, fullUse: true });
 
   // AC3: the state names what holds a raise while the cap's workers are busy and a ticket waits.

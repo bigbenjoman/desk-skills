@@ -1398,6 +1398,7 @@ import {
 import {
   capValue,
   changeLine,
+  fullUseOf,
   lockShareOf,
   logChange as logCapChange,
   nextCap,
@@ -6530,7 +6531,9 @@ const noBaseFixRoom = () => baseWorkerHeld ?? (harmWhy ? harmWhy
 // this pass takes a reading of the computer and may raise or lower the cap in the profile's
 // autopilot-concurrency by one; the new cap binds from the next pass, as this one has counted its slots.
 // Running workers are never stopped. Off (unset), nothing is read or written. AUTOPILOT_WORKER_CAP=off
-// skips it, as every test suite but the one that tests it sets.
+// skips it, as every test suite but the one that tests it sets. CAP_HELD is the footer's line naming
+// what held a raise at this reading (nextCap's state.held), or null.
+let CAP_HELD = null;
 if (process.env.AUTOPILOT_WORKER_CAP !== 'off' && MACHINE_CAP != null && !DRY) (() => {
   const lim = E.concurrencyLimits(E.machineValue('autopilot-concurrency'));
   const rows = workerCapRows((k) => E.machineValue(k), { cap: lim.cap, def: lim.def });
@@ -6544,8 +6547,9 @@ if (process.env.AUTOPILOT_WORKER_CAP !== 'off' && MACHINE_CAP != null && !DRY) (
   // this batch's.
   const localElsewhere = otherRepos.filter((o) => o.q).reduce((n, o) => n + runningIn(o.q, o.unstarted), 0);
   // A default login whose fallback takes over only once it is full (a switch share of 100) is one the
-  // person has chosen to use fully before its reset: its pace holds no raise, only its limit.
-  const fullUse = !!FALLBACK_LOGIN && !SWITCH_AT.bad && SWITCH_AT.pct >= 100 && sameLogin(PACE_LOGIN, DEFAULT_LOGIN);
+  // person has chosen to use fully before its reset: its pace holds no raise, only its limit, unless
+  // this pass's pacing holds spawns on it.
+  const fullUse = fullUseOf({ fallback: FALLBACK_LOGIN, switchAt: SWITCH_AT, paceOnDefault: sameLogin(PACE_LOGIN, DEFAULT_LOGIN), paceHold: PACE.hold });
   const reading = {
     busy: running.length + localElsewhere + SLOTS_SNAP.ownBaseFix + SLOTS_SNAP.auditWorkers,
     ready: spawnableLocal.length, availGb: mem.availGb, swapGb: mem.swapGb, lockShare: lockShareOf(LOCK_QUEUE),
@@ -6563,6 +6567,7 @@ if (process.env.AUTOPILOT_WORKER_CAP !== 'off' && MACHINE_CAP != null && !DRY) (
       report.recovered.push(changeLine(change));
     }
     writeCapState(profilePath, state);
+    CAP_HELD = state.held ? `worker cap: ${state.held}` : null;
   } catch (e) { report.recovered.push(`worker cap: not adjusted this pass (${String(e?.message ?? e).split('\n')[0]})`); }
 })();
 if (BASE && SOURCE && BASE !== SOURCE) {
@@ -10571,6 +10576,7 @@ runPhase({
   snapshot: () => {
     const footer = [HEALTH.line, ...(paceBlindLine ? [paceBlindLine] : []), PACE.line, `memory: vmmem=${E.usedGiB().toFixed(1)}G avail=${availGB.toFixed(1)}G`, CEILING.line, CONC.line, machineSpawnedLine(machineLine, { all: machineAll, spawned: localSpawned() })];
     if (memLine) footer.push(memLine);
+    if (CAP_HELD) footer.push(CAP_HELD);
     if (repoLine) footer.push(repoLine);
     if (BORROW.bad) footer.push(`borrowing: ${BORROW.bad}`);
     if (BATCH_PRIORITY.bad) footer.push(`batch priority: ${BATCH_PRIORITY.bad}`);

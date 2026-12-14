@@ -12,8 +12,8 @@
 //     which its page cache keeps low by design), at or over `worker-cap-raise-gb`;
 //   - the lock queues' waiting runs under `worker-cap-lock-share` of their hold points;
 //   - the login's 7-day usage at or under the even pace for the time left before its reset, or, for a
-//     login the person has chosen to use fully before its reset (a fallback switch share of 100),
-//     under its limit;
+//     login the person has chosen to use fully before its reset (a fallback switch share of 100, while
+//     the pass's pacing holds no spawns on it), under its limit;
 //   - the open PRs of every queue on this computer at or under `worker-cap-open-prs`;
 //   - the person not using this computer (person-use.mjs), which caps it regardless.
 // A reading that cannot be taken counts against a raise. Swap use is not one of them: on WSL swapped-out
@@ -123,6 +123,12 @@ export function usageOf(seven, now, { fullUse = false } = {}) {
   if (!seven || !(seven.resetsAt * 1000 > now)) return null;
   return { used: round1(seven.utilization * 100), pace: round1(paceAt(seven.resetsAt, now)), fullUse };
 }
+// Whether the login the pace is read on is one the person has chosen to use fully before its reset: the
+// default login, with a fallback that takes over only once it is full (a valid switch share of 100).
+// Never while the pass's own pacing holds spawns on it (`paceHold`): the cap does not rise past a pace
+// the pass is itself holding new work on.
+export const fullUseOf = ({ fallback, switchAt, paceOnDefault, paceHold }) =>
+  !!fallback && !switchAt?.bad && switchAt?.pct >= 100 && !!paceOnDefault && !paceHold;
 
 // What keeps this reading from counting toward a raise, one line each ([] when nothing does).
 // `r` is the reading: { busy, ready, availGb, lockShare, usage, openPrs, personUse }, `cap` the cap.
@@ -165,7 +171,8 @@ export function nextCap(prev, r, rows, cap, now, def = cap) {
   const gap = prev?.seen_at && t - Date.parse(prev.seen_at) > GAP_MS;
   const last = prev?.last ?? null;
   const keptDef = prev?.def != null && last?.to === cap && def === Math.min(prev.def, cap) ? prev.def : def;
-  const state = (o) => ({ at_cap_since: null, low: 0, held: null, ...o, swap_gb: r.swapGb ?? null, def: keptDef, seen_at: now, last: o.last ?? last });
+  // A reading with no swap figure keeps the last one, so swap that has not grown never reads as new.
+  const state = (o) => ({ at_cap_since: null, low: 0, held: null, ...o, swap_gb: r.swapGb ?? prev?.swap_gb ?? null, def: keptDef, seen_at: now, last: o.last ?? last });
   const change = (to, why) => ({ at: now, from: cap, to, why, figures: figures(r, cap) });
   // Lowering first: memory running short outranks every reason to raise. Swap lowers only as it grows
   // over the limit: swap left in use after the pressure has gone, which lowering stops no worker to
@@ -194,7 +201,8 @@ export function nextCap(prev, r, rows, cap, now, def = cap) {
 export const capValue = (def, to) => `${Math.min(def, to)} / ${to}`;
 // The line the pass and desk-q show for a change.
 export const changeLine = (c) => `worker cap: ${c.to > c.from ? 'raised' : 'lowered'} ${c.from} → ${c.to}, ${c.why} (${c.figures})`;
-// The line desk-q shows for a raise held at the last reading (nextCap's state.held), or null.
+// The line desk-q shows for a raise held at the last reading (nextCap's state.held), or null. The pass's
+// own footer shows `worker cap: <held>` for the reading it has just taken.
 export const heldLine = (s) => (s?.held ? `worker cap: ${s.held} · ${String(s.seen_at).slice(0, 16).replace('T', ' ')}` : null);
 
 // The state file and the change log, beside the machine profile.
