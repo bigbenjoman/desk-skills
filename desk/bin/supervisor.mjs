@@ -779,22 +779,24 @@ function sideRound() {
 function interval() {
   // Every tick renews the keep-awake first, whatever it then runs or skips, so one held up behind
   // a long round never lets it lapse while work remains.
-  try { keepAwake(tickBatches(batchPinned())); } catch { /* the round's own renewal tries again */ }
+  // Pinned once: a round enters each batch in turn, which would read as a pin to the next round.
+  const named = batchPinned();
+  try { keepAwake(tickBatches(named)); } catch { /* the round's own renewal tries again */ }
   const exits = exitsDir();
   const woken = exitFiles(exits).length > 0;
-  // A push's lines waiting mean intake push started this tick, which runs whenever it lands. A round that
-  // passes every batch, once due, runs though a woken round has just consumed exits: that one may have
-  // left batches to this timer.
-  if (!woken && !pushWaiting(E.stateDir()) && !fullDue() && Date.now() - wakeAt('consumed') < WAKE_QUIET_MS) return;
+  // A round that passes every batch, once due, runs though a woken round has just consumed exits: that
+  // one may have left batches to this timer. A pinned tick passes its one batch whatever woke it, so it
+  // is never owed one.
+  const fullOwed = () => !named && fullDue();
+  // A push's lines waiting mean intake push started this tick, which runs whenever it lands.
+  if (!woken && !pushWaiting(E.stateDir()) && !fullOwed() && Date.now() - wakeAt('consumed') < WAKE_QUIET_MS) return;
   // An interval's tick that finds the lock held runs as it always has; it takes the lock when free, so a
   // woken tick waits for its round.
   const held = takeTickLock(woken);
   if (woken && !held) return;
   try {
     if (woken) sleep(wakeAt('round') + WAKE_GAP_MS - Date.now());
-    if (woken && !exitFiles(exits).length && !pushWaiting(E.stateDir()) && !fullDue()) return;
-    // Pinned once: a round enters each batch in turn, which would read as a pin to the next round.
-    const named = batchPinned();
+    if (woken && !exitFiles(exits).length && !pushWaiting(E.stateDir()) && !fullOwed()) return;
     for (let round = 1; ; round += 1) {
       const start = Date.now();
       noteWake('round', start);

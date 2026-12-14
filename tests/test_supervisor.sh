@@ -1172,7 +1172,7 @@ SECTION4=""; config yes yes; bq "$YQ" Y-1 false "$XRUN"; out=$(mtick)
 check "DS-872: a clean check forgets the repo's record of pushed rows" 'grep -q "\"keys\": \[\]" "$SS/config-pushed.json"'
 # An exit landing during the standing batch's pass: the round it adds runs the standing batch again, though
 # the round before it ended inside the last batch it entered. That exit (B) is the standing batch's, so
-# X-1, which X1's exit passed in the first round, waits for its timer (DS-1678).
+# X-1, which X1's exit passed in the first round, waits for its timer.
 : > "$T/pass.batches"; mkdir -p "$SS/exits"; printf '{}\n' > "$SS/exits/X1.1.json"; touch -t 202001010000 "$SS/exits/X1.1.json"; touch "$T/exit.during"
 out=$(DESK_WAKE_GAP_MS=0 mtick)
 check "DS-695: the round an exit adds passes the standing batch, and X-1 only for its own exit" '[ "$(grep -c "^- " "$T/pass.batches")" = 2 ] && [ "$(grep -c "^X-1 " "$T/pass.batches")" = 1 ] && [ -z "$(ls -A "$SS/exits")" ]'
@@ -1195,7 +1195,7 @@ printf '{}\n' > "$SS/exits/X1.7.json"; touch -t 202001010000 "$SS/exits/X1.7.jso
 out=$(DESK_WAKE_GAP_MS=0 mtick)
 check "DS-695: each batch's count is decided by its own last counted pass" '[ "$(head -1 "$T/pass.woken")" = "- true" ] && [ "$(sed -n 2p "$T/pass.woken")" = "X-1 false" ]'
 rm -f "$SS/supervisor.wake" "$SS/supervisor.counted" "$XS/supervisor.counted"
-# ---- DS-1678: a worker's exit wakes only its own feature batch's pass ----------------------------
+# ---- A worker's exit wakes only its own feature batch's pass ------------------------------------
 # exit_at <name>: a worker's exit file, written before any round now starts.
 exit_at(){ printf '{}\n' > "$SS/exits/$1.json"; touch -t 202001010000 "$SS/exits/$1.json"; }
 bq "$YQ" Y-1 true '{"Y1":{"key":"Y1","state":"running"}}' feat/y
