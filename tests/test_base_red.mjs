@@ -194,6 +194,23 @@ test('the green read is kept for its own branch only', () => {
   assert.deepEqual([readGreen(dir, 'main'), readGreen(dir, 'develop'), readGreen(join(dir, 'none'), 'main')], ['2026-11-18T12:30:00.000Z', null, null]);
 });
 
+// DS-1659 AC3: passes of different batches write the repo's one spells file at once. Under its lock each
+// spell is one line and no other batch's line is lost to a rewrite from a stale read. (Moved from
+// test_pass_base_gate.mjs, an L1 suite, since it starts processes.)
+const { spellLine } = await import('../desk/bin/base-red-spells.mjs');
+test('DS-1659 AC3 twelve passes writing at once leave one line per spell, none dropped, the fuller kept', () => {
+  const T0 = Date.parse('2026-11-18T10:00:00.000Z'), at = (m) => new Date(T0 + m * 60_000).toISOString();
+  const thin = spellLine({ since: at(0), checks: ['tests'] }, at(170));
+  const full = spellLine({ since: at(0), branch: 'main', checks: ['tests'], repairs_seen: { 'base-red-main-1': { spawned: at(30), pr: 7, opened: at(60), merged: at(120) } } }, at(160));
+  assert.deepEqual([thin.phases.length, full.phases.length], [1, 4]);
+  const RD = scratch('base-red-spells-race-'), mod = new URL('../desk/bin/base-red-spells.mjs', import.meta.url).href;
+  const racer = (branch, line) => `node --input-type=module -e 'import { recordSpell } from "${mod}"; recordSpell(process.argv[1], JSON.parse(process.argv[2]));' '${RD}' '${JSON.stringify({ ...line, branch })}' &`;
+  const racers = Array.from({ length: 6 }, (_, i) => [racer(`b${i}`, thin), racer('main', i % 2 ? full : thin)]).flat();
+  spawnSync('bash', ['-c', `${racers.join('\n')}\nwait`], { stdio: 'inherit' });
+  const raced = readFileSync(join(RD, 'base-red-spells.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(raced.map((l) => [l.branch, l.phases.length]).sort(), [['b0', 1], ['b1', 1], ['b2', 1], ['b3', 1], ['b4', 1], ['b5', 1], ['main', 4]]);
+});
+
 test('AC6 a record no driver has rewritten for STALE_MS, or kept for another branch, is not current', () => {
   const dir = scratch('base-red-live-');
   const now = Date.parse('2026-11-21T12:00:00Z');
@@ -1449,7 +1466,10 @@ else process.exit(1);
     assert.equal(s.state, 'green');
     assert.equal(redNow(kept, s), null);
     const acts = decideBaseRed({ recorded, red: redNow(kept, s), known: true, line: null, repairWait: null, at, dry: false });
-    assert.deepEqual(acts, [{ type: 'set-batch', fields: ['base_red=null'] }]);
+    // The spell's phase times go to the spells log first.
+    assert.deepEqual(acts.map((a) => a.type), ['spell', 'set-batch']);
+    assert.deepEqual(acts[1], { type: 'set-batch', fields: ['base_red=null'] });
+    assert.deepEqual([acts[0].line.detected, acts[0].line.green, acts[0].line.phases], [kept.since, at, [{ from: 'detected', to: 'green', minutes: 119.4 }]]);
   });
   test('DS-1214 AC1 still red on the latest completed run, or unread, the record stands and its line is said', () => {
     const red = now({ [sha('b')]: { parent: sha('a'), runs: [run('CI gate', 'failure', 'u/2')] }, [sha('a')]: { parent: null, runs: [] } });
