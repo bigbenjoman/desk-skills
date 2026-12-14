@@ -13,14 +13,17 @@ import {
   readHandoff,
   roundStage,
 } from './handoff.mjs';
+import {
+  markersIn,
+  saidIn,
+  tailText,
+} from './harvest.mjs';
+import { resultsIn } from './log-tool-calls.mjs';
 import { execFileSync } from 'node:child_process';
 import {
-  closeSync,
   existsSync,
-  fstatSync,
   mkdirSync,
-  openSync,
-  readSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -33,28 +36,25 @@ const SAID_CHARS = 1500;
 const RESULT_CHARS = 1500;
 const COMMAND_CHARS = 600;
 
-// Read as desk-handoff.py reads a worker's stage: a text line, decoration allowed, or a Bash command
-// that starts by echoing it.
-const STAGE_LINE = /^[\s`>*#-]*AUTOPILOT_STAGE:[ \t]*(4b|\d)(?:\/9)?\b/gim;
-const ECHO_STAGE = /^\s*echo\s+(["'])AUTOPILOT_STAGE:[ \t]*(4b|\d)(?:\/9)?\b/i;
-
 // The end of a text, at most n units, starting on a whole character.
 const tailOf = (s, n) => (s.length > n ? `…${s.slice(-(n - 1)).replace(/^[\uDC00-\uDFFF]/, '')}` : s);
 
-const resultText = (c) => (typeof c === 'string' ? c
-  : Array.isArray(c) ? c.map((x) => (typeof x === 'string' ? x : x?.type === 'text' ? String(x.text ?? '') : '')).join('\n') : '');
+// The stage one assistant content block marks, read through harvest's one reading of markers ("4", "4b"),
+// or null.
+function stageIn(c) {
+  let stage = null;
+  for (const [k, v] of markersIn([saidIn(c) ?? ''])) {
+    const s = k === 'AUTOPILOT_STAGE' ? /^(4b|\d)(?:\/9)?\b/i.exec(v.trim())?.[1] : null;
+    if (s) stage = s.toLowerCase();
+  }
+  return stage;
+}
 
 // The transcript's last `limit` bytes, a first line the cut split dropped.
 function tailRead(path, limit = TAIL_BYTES) {
-  const fd = openSync(path, 'r');
-  try {
-    const size = fstatSync(fd).size;
-    const start = Math.max(0, size - limit);
-    const buf = Buffer.alloc(size - start);
-    readSync(fd, buf, 0, buf.length, start);
-    const text = buf.toString('utf8');
-    return start > 0 ? text.slice(text.indexOf('\n') + 1) : text;
-  } finally { closeSync(fd); }
+  const size = statSync(path).size;
+  const text = tailText(path, limit, size);
+  return size > limit ? text.slice(text.indexOf('\n') + 1) : text;
 }
 
 // What a stopped session's transcript (Claude Code's JSONL) says, read from its main chain only:
@@ -77,19 +77,17 @@ export function transcriptDigest(text) {
     const content = e?.message?.content;
     if (!Array.isArray(content)) continue;
     if (e.type === 'user') {
-      for (const c of content) if (c?.type === 'tool_result' && c.tool_use_id) results.set(c.tool_use_id, { text: resultText(c.content), error: c.is_error === true });
+      for (const r of resultsIn(e)) if (r.id) results.set(r.id, { text: r.text, error: r.failed });
       continue;
     }
     if (e.type !== 'assistant') continue;
     for (const c of content) {
+      stage = stageIn(c) ?? stage;
       if (c?.type === 'text' && String(c.text ?? '').trim()) {
         said.push(String(c.text).trim());
-        for (const m of String(c.text).matchAll(STAGE_LINE)) stage = m[1].toLowerCase();
       } else if (c?.type === 'tool_use') {
         const input = c.input ?? {};
         if (c.name === 'Bash') {
-          const echoed = ECHO_STAGE.exec(String(input.command ?? ''));
-          if (echoed) stage = echoed[2].toLowerCase();
           last = { id: c.id, command: String(input.command ?? '') };
         } else if (c.name === 'TodoWrite' && Array.isArray(input.todos)) {
           todos = input.todos.map((x) => ({ status: String(x?.status ?? 'pending'), text: String(x?.content ?? x?.activeForm ?? '') })).filter((x) => x.text);
