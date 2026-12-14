@@ -576,7 +576,7 @@ function* findingsFix(t, p, s, fb, reads, gate = false) {
   // Read once: reviewFix may run twice when a judge upholds a dispute (judgeDisputes' refix).
   let read;
   const comments = () => (read ??= { got: reads.comments(fb.review.id) }).got;
-  const fixFor = (tk) => reviewFix(tk, { pr: p.pr, head: p.head, verdict: fb.review.verdict, body: fb.review.body, comments }, { judgement: s.judgement, workerMay: s.workerMay, outside: reads.outside, title: reads.title, settled: reads.settled });
+  const fixFor = (tk) => reviewFix(tk, { pr: p.pr, head: p.head, verdict: fb.review.verdict, body: fb.review.body, comments }, { judgement: s.judgement, workerMay: s.workerMay, outside: reads.outside, title: reads.title, settled: reads.settled, accepted: reads.accepted });
   const rf = yield* judgeDisputes(t, fixFor(t), { pr: p.pr, head: p.head, body: fb.review.body, gate, dry: s.dry, refix: fixFor });
   return rf?.call === 'requeue' ? { ...rf, fix: { ...rf.fix, ready: true } } : rf;
 }
