@@ -3,11 +3,35 @@
 // covers: desk/bin/worker-cap.mjs desk/bin/machine.mjs
 // worker-cap.mjs on fixture readings and /proc/meminfo text with a fixed clock; the machine profile's
 // row checks; the state file, the change log and the profile row a change rewrites.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { workerCapRows, readMemory, lockShareOf, usageOf, raiseBlockers, nextCap, capValue, changeLine, heldLine, readState, writeState, logChange, logPath } from '../desk/bin/worker-cap.mjs';
-import { benchSettingError, benchWhy, setSizingRows, parseProfile, overrideWhy } from '../desk/bin/machine.mjs';
+import {
+  benchSettingError,
+  benchWhy,
+  overrideWhy,
+  parseProfile,
+  setSizingRows,
+} from '../desk/bin/machine.mjs';
+import {
+  capValue,
+  changeLine,
+  heldLine,
+  lockShareOf,
+  logChange,
+  logPath,
+  nextCap,
+  raiseBlockers,
+  readMemory,
+  readState,
+  usageOf,
+  workerCapRows,
+  writeState,
+} from '../desk/bin/worker-cap.mjs';
 import { scratch } from './scratch.mjs';
+import {
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };

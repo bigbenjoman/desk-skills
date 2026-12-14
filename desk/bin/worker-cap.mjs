@@ -34,12 +34,21 @@
 //   worker-cap-swap-gb         swap used over which it lowers     10% of memory-gb, at least 1
 //   worker-cap-lock-share      lock waits / hold point under      0.5
 //   worker-cap-open-prs        open PRs at or under               2 x the cap
-import { appendFileSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
 import { writeTextAtomic } from './dir-lock.mjs';
-import { parseMeminfo, RULES } from './machine.mjs';
+import {
+  RULES,
+  parseMeminfo,
+} from './machine.mjs';
 import { personUseRows } from './person-use.mjs';
 import { paceAt } from './usage-pace.mjs';
+import {
+  appendFileSync,
+  readFileSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
 
 const GiB = 1024 ** 3;
 const num = (v) => (v == null || String(v).trim() === '' ? NaN : Number(String(v).trim()));
