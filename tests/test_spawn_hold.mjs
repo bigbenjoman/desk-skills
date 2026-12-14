@@ -1,5 +1,5 @@
 // suite: spawn-hold (a timed hold that starts no local worker on this computer until a set time)
-// layer: L1
+// layer: L2
 // covers: desk/bin/spawn-hold.mjs desk/bin/desk-env-cli.mjs desk/bin/pass/eligibility.mjs desk/bin/pass/report.mjs desk/bin/stuck-time.mjs desk/bin/repo-stall.mjs desk/bin/desk-q-model.mjs
 // A scratch hold directory (DESK_MAINT_DIR) and HOME, on a fixed clock in UTC: the end-time forms, the
 // command, the pass's step and spawn gate, the hold's cause, the repo-stalled check and desk-q's note.
