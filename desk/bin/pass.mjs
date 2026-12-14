@@ -420,6 +420,7 @@ import {
   missingShots,
   parseEvidenceRow,
   pathsIn,
+  samePairs,
   ticketShotDir,
   ticketShots,
 } from './evidence.mjs';
@@ -2610,18 +2611,6 @@ function prBody(prNo) {
 function cellsFor(prNo, shots) {
   const { body } = prBody(prNo);
   return body == null ? null : dragFiles(body).filter((f) => shots.includes(f)).length;
-}
-// The screenshots in `dir` that are one half of a before-<view>/after-<view> pair whose two files are
-// byte for byte the same (desk-pr screenshots.md names them so). [] where a file cannot be read.
-function samePairs(dir, shots) {
-  const out = [];
-  for (const f of shots) {
-    const m = /^before-(.+)$/i.exec(f);
-    const pair = m && shots.find((g) => g.toLowerCase() === `after-${m[1]}`.toLowerCase());
-    if (!pair) continue;
-    try { if (readFileSync(join(dir, f)).equals(readFileSync(join(dir, pair)))) out.push(f, pair); } catch { /* read as changed */ }
-  }
-  return out;
 }
 // A worker killed before it finished (no result event, no marker, no open PR) is resumed in its own
 // session, worktree and branch by the spawn below, up to config §3b "Resume a killed worker (times)"
@@ -9650,14 +9639,12 @@ if (!DRY) {
 // The room the pass counted, less what it has spawned since, within the batch's own number less its base
 // conflict fix, running or started this pass: for a blind audit, and for a shadow review. A higher Batch
 // priority claim's slots are not its room either.
-// While the GitHub budget (health.mjs budgetHold) or a timed spawn hold holds spawns neither starts either:
-// both are local workers.
+// While the GitHub budget (health.mjs budgetHold) or a timed spawn hold holds spawns neither starts: both are local.
 // Past the soft deadline neither starts: the item stays queued, untried, for the next pass (levers-audit.mjs
 // and shadow-review.mjs read a room reason as that), and a shadow review's merge hold stays on meanwhile.
 // A shadow review past its hold limit (SHADOW_OVERDUE) is not bound by the batch's own number (`batch`).
 const reviewRoom = ({ batch = true } = {}) => (SOFT.defer('blind audits and shadow reviews: none is started, each stays queued') ? 'deferred: past soft deadline'
-  : HEALTH.budgetHold ? HEALTH.budgetHold.text
-  : TIMED.hold ? TIMED.hold
+  : HEALTH.budgetHold ? HEALTH.budgetHold.text : TIMED.hold ? TIMED.hold
   : lowMemory || usageStop || envStop || MAINT.hold || repoUnlocked || MACHINE.room - localSpawned() <= 0 || REPO.room - localSpawned() <= 0
   || (batch ? attempts >= reviewSlots() : attempts >= PERSON_ROOM) ? 'no room'
   : PRIORITY_ROOM - localSpawned() <= 0 || attempts >= PRIORITY_ROOM ? PRIORITY_LINE : null);

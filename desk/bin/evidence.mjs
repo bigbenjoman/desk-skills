@@ -62,6 +62,18 @@ export const dragFiles = (body) => [...new Set([...outsideCode(body).matchAll(/_
 // The files a body's cells name that `shots` (the file names in the ticket's screenshot directory)
 // does not hold: screenshots nobody took, which a capture try (fix-tries.mjs captureTry) takes.
 export const missingShots = (body, shots) => dragFiles(body).filter((f) => !(shots ?? []).includes(f));
+// The screenshots in `dir` that are one half of a before-<view>/after-<view> pair whose two files are
+// byte for byte the same (desk-pr screenshots.md names them so). [] where a file cannot be read.
+export function samePairs(dir, shots) {
+  const out = [];
+  for (const f of shots) {
+    const m = /^before-(.+)$/i.exec(f);
+    const pair = m && shots.find((g) => g.toLowerCase() === `after-${m[1]}`.toLowerCase());
+    if (!pair) continue;
+    try { if (readFileSync(join(dir, f)).equals(readFileSync(join(dir, pair)))) out.push(f, pair); } catch { /* read as changed */ }
+  }
+  return out;
+}
 // A ticket's screenshot directory: the one its worker was briefed with, or the one a handed-off session
 // printed (images_dir). The pass also uploads from it where no round's log names one.
 export const ticketShotDir = (t, stateDir) => expandHome(t.images_dir ?? join(stateDir, 'images', t.key));
