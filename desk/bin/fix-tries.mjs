@@ -46,7 +46,7 @@ import { normaliseLine, readError, pathsIn } from './evidence.mjs';
 import { clipText, cutText } from './cut-text.mjs';
 import { stepFits } from './workflow-yaml.mjs';
 import { askCategoryIn } from './decisions.mjs';
-import { AGENT_SETTLED, GRANTED, acceptOnly, acceptanceOn, acceptedAnswer, agentSettles, deskAccepted, evidenceIn, grantComment, nameable, personsCall, recommendedOf, spokenFor } from './accept-gaps.mjs';
+import { AGENT_SETTLED, GRANTED, acceptOnly, acceptanceOn, acceptancesOn, acceptedAnswer, agentSettles, deskAccepted, evidenceIn, gapName, grantComment, nameable, personsCall, recommendedOf, spokenFor } from './accept-gaps.mjs';
 import { parseVerdict as markerOf, COUNTS } from '../templates/scripts/desk/review-gate.mjs';
 import { statesPhrase, leftOver } from './review-plain.mjs';
 import { pairs, levers, configValues, configPathOrNull, isNone, credsDir, repoRoot, ticketlessLabel } from './desk-env.mjs';
@@ -1577,6 +1577,20 @@ const survivedLead = (n) => `still open after ${n === 1 ? 'the fix try' : `${n} 
 const SURVIVED = /^still open after (?:the fix try|\d+ fix tries) that quoted it: /;
 const STUCK_FINDINGS = new RegExp(`^review not clean\\b.*? — (?:${SURVIVED.source.slice(1)})?(.+)$`);
 
+// The requirement gaps a review leaves a try under §3 autopilot-judgement yes: `open`, the verdict's count
+// less the gaps the person accepted (opts.accepted, as reviewFix takes it); `gaps`, those its body lists
+// less the accepted; and `accepted`, those.
+function openGaps(review, opts) {
+  const count = opts.judgement === 'yes' ? Number(review.verdict?.gaps) || 0 : 0;
+  const listed = count ? reviewGaps(review.body) : [];
+  const said = listed.length && opts.accepted ? (typeof opts.accepted === 'function' ? opts.accepted() : opts.accepted) ?? [] : [];
+  const accepted = listed.filter((g) => said.includes(g));
+  return { open: Math.max(0, count - accepted.length), gaps: listed.filter((g) => !accepted.includes(g)), accepted };
+}
+// reviewFix's answer where the only gaps it would send a try are ones the person accepted: the pass sends
+// them to the worker that posts the verdict again with them accepted (pass.mjs settleAcceptance).
+const acceptedCall = (gaps) => ({ call: 'accepted', gaps, why: `review gaps the person accepted on the PR, which the verdict at its head still lists: ${gaps.map(gapName).join(', ')}` });
+
 // A draft PR whose posted review at its head is not clean goes back to a fix worker when the review
 // found a P0 or a P1: FIX_TRIES_MAX review fix tries per finding (itemTries), and never more than
 // REVIEW_TRIES_CEILING per PR (reviewTriesLeft). A finding or gap still at the head whose tries are
@@ -1598,13 +1612,17 @@ const STUCK_FINDINGS = new RegExp(`^review not clean\\b.*? — (?:${SURVIVED.sou
 // review: { pr, head, verdict, body, comments } (comments as inlineFindings reads them, or a function
 // returning them, called only once a try is left, or where the ticket has disputes or rulings to match;
 // null when they could not be read, so only the body counts).
+// `opts.accepted`: the gaps the person accepted on the PR since this review (acceptedGaps), or a function
+// returning them, called only where the review has gaps a try would count.
 export function reviewFix(t, review, opts = {}) {
   const v = review.verdict;
   const p2s = !reviewCounts(v) && Number(v?.p2) > 0 && !(Number(v?.deferred) > 0) ? Number(v.p2) : 0;
   const counts = reviewCounts(v) || (p2s ? `${p2s} P2` : '');
   const sevs = p2s ? ['P2'] : undefined;
-  const gapsOpen = opts.judgement === 'yes' ? Number(review.verdict?.gaps) || 0 : 0;
-  const allGaps = gapsOpen ? reviewGaps(review.body) : [];
+  const { open: gapsOpen, gaps: allGaps, accepted } = openGaps(review, opts);
+  // A gap the person accepted gets no try, which may post no review and so could never record it
+  // (DS-1674). Where no try goes for anything else, the pass sends it to acceptedFix's worker, which does.
+  const none = accepted.length && review.head ? acceptedCall(accepted) : null;
   // The person's: a gap tagged their call, or one whose recommendation needs a route §3 denies workers.
   const persons = (g) => (personsCall(g) || deniedRoute(g, opts.workerMay) != null) && !answeredMeasure(g, opts.settled);
   const label = personLabel(opts.workerMay);
@@ -1614,7 +1632,7 @@ export function reviewFix(t, review, opts = {}) {
   const personGaps = taken.length ? [] : tagged;
   const codeGaps = Math.max(0, gapsOpen - personGaps.length);
   const what = [counts, codeGaps ? gapCount(codeGaps) : ''].filter(Boolean).join(', ');
-  if (!what || !review.head) return null;
+  if (!what || !review.head) return none;
   const done = t.fix_tries ?? [];
   const made = reviewTriesMade(done);
   const room = reviewTriesLeft(done);
@@ -1659,7 +1677,7 @@ export function reviewFix(t, review, opts = {}) {
   }
   const findings = readFindings();
   const gaps = codeGaps ? allGaps.filter((g) => !persons(g)).map((g) => (answeredMeasure(g, opts.settled) ? `${untagged(g)}${ANSWERED_NOTE}` : g)) : [];
-  if (counts ? !findings.length : !gaps.length && !taken.length) return null;
+  if (counts ? !findings.length : !gaps.length && !taken.length) return none;
   // Before itemTries, which reads new sites of an earlier gap's criterion as new gaps.
   const wide = !findings.length && !taken.length ? widening(done, gaps, opts) : null;
   if (wide) return { call: 'stuck', why: `${PERSON_GAPS}${[scopeQuestion(wide, typeof opts.title === 'function' ? opts.title() : opts.title), ...personGaps].join('; ')}` };
@@ -1969,16 +1987,37 @@ export function routableGaps(t, reviewBody = null) {
 // handle first, whose comment alone accepts. Read against desk's latest review at the head: only a
 // comment or review posted after it counts, so the verdict that records the acceptance is not read as
 // waiting on it again. null where nothing is accepted, or this acceptance already went to a worker.
+// Any gap the review lists counts, tagged or not (DS-1674): one a person accepted is theirs to settle, and
+// a fix try, which may post no review, could never record it. Every acceptance posted since the review is
+// quoted, so the worker records each gap they accept; the newest names the fix.
 export function acceptedFix(t, v, { logins }) {
+  if (t.fix && !t.fix.finished) return null;
+  const r = acceptancesAtHead(t, v, logins);
+  if (!r) return null;
+  return { acceptance: { ...r.newest, gaps: r.accepted }, fix: { ...gapsFix({ pr: t.result.pr, head: r.head, ready: v.isDraft === false, answer: r.all.map(acceptedAnswer).join('\n\n') }), accepted: r.newest.url ?? r.newest.at } };
+}
+// The gaps acceptedFix would send to a worker on ticket t's PR (`v` as it reads it): settled by the person,
+// so reviewFix opens no fix try for them. [] where there are none, or the PR has moved off `head`. One read
+// with acceptedFix's, so a gap given no try is always one that worker is sent for: once it has been, and
+// the verdict still lists the gap, the gap is read as open again and takes the fix tries as before.
+export function acceptedGaps(t, v, { logins, head = v?.headRefOid }) {
+  return v?.headRefOid === head ? acceptancesAtHead(t, v, logins)?.accepted ?? [] : [];
+}
+// The acceptances by the §1 GitHub handle (the first of `logins`) posted since desk's latest review at the
+// open PR's head, on the gaps that review lists: { head, newest, all, accepted }, accepted being the gaps
+// any of them names. null where there are none, or the newest already went to ticket t's gaps worker.
+function acceptancesAtHead(t, v, logins) {
   const handle = String(logins ?? '').split(',')[0].trim();
-  if (!handle || v?.state !== 'OPEN' || !v.headRefOid || (t.fix && !t.fix.finished)) return null;
-  const head = v.headRefOid;
-  const review = verdictReviewAt(v.reviews, logins, head);
+  if (!handle || v?.state !== 'OPEN' || !v.headRefOid) return null;
+  const review = verdictReviewAt(v.reviews, logins, v.headRefOid);
   if (!review) return null;
-  const gaps = reviewGaps(review.body).filter(acceptOnly);
-  const a = acceptanceOn(gaps, [...(v.comments ?? []), ...(v.reviews ?? [])], { handle, since: review.submittedAt });
-  if (!a || (t.fix?.kind === 'gaps' && t.fix.accepted === (a.url ?? a.at))) return null;
-  return { acceptance: a, fix: { ...gapsFix({ pr: t.result.pr, head, ready: v.isDraft === false, answer: acceptedAnswer(a) }), accepted: a.url ?? a.at } };
+  const items = [...(v.comments ?? []), ...(v.reviews ?? [])];
+  const opts = { handle, since: review.submittedAt };
+  const gaps = reviewGaps(review.body);
+  const newest = acceptanceOn(gaps, items, opts);
+  if (!newest || (t?.fix?.kind === 'gaps' && t.fix.accepted === (newest.url ?? newest.at))) return null;
+  const all = acceptancesOn(gaps, items, opts);
+  return { head: v.headRefOid, newest, all, accepted: gaps.filter((g) => all.some((x) => x.gaps.includes(g))) };
 }
 // The acceptance the pass posts as the §1 GitHub handle where config §3 accept-review-gaps is yes
 // (accept-gaps.mjs grantComment), for the gaps only that comment accepts on desk's latest review at the
