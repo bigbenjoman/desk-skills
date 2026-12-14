@@ -104,18 +104,32 @@ function dropOrPaste(textarea, wait, tried) {
   };
 }
 
+// A try that timed out with the element it started on gone from the page: Playwright re-finds a
+// replaced element inside its own retries, so its timeout can name no replacement. -> the timeout as
+// a replacement error, else e unchanged.
+async function replacedDuring(e, held) {
+  if (!held || !isTimeout(e)) return e;
+  const there = await held.evaluate((el) => el.isConnected).catch(() => false);
+  if (there) return e;
+  return new Error(`Element is not attached to the DOM: the textarea was replaced during a try that timed out\n${e.message}`);
+}
+
 // Runs act() again while the textarea it acts on is replaced under it, starting no new try once `wait`
 // has passed: the locator finds the fresh one each time. A try that times out after a replacement
 // throws the replacement's error, as that is what kept the textarea from settling.
-async function whileReplaced(act, wait) {
+async function whileReplaced(act, wait, textarea) {
   const until = Date.now() + wait;
   let replaced = null;
   for (;;) {
-    try { return await act(); } catch (e) {
+    const held = await textarea.elementHandle({ timeout: Math.max(1, until - Date.now()) }).catch(() => null);
+    try { return await act(); } catch (thrown) {
+      const e = await replacedDuring(thrown, held);
       if (!isReplaced(e)) throw replaced && isTimeout(e) ? replaced : e;
       replaced = e;
       if (Date.now() + REPLACED_PAUSE_MS >= until) throw e;
       await new Promise((r) => { setTimeout(r, REPLACED_PAUSE_MS); });
+    } finally {
+      await held?.dispose().catch(() => {});
     }
   }
 }
@@ -130,7 +144,7 @@ async function focusOn(textarea, focus, tried) {
     await whileReplaced(async () => {
       await textarea.scrollIntoViewIfNeeded({ timeout: focus });
       await textarea.click({ timeout: focus });   // no file input, and no upload POST, until it is focused
-    }, focus);
+    }, focus, textarea);
     tried.push({ looked: 'a click on the textarea', found: 'focused' });
     return 'click';
   } catch (e) {
@@ -142,7 +156,7 @@ async function focusOn(textarea, focus, tried) {
     const on = await whileReplaced(async () => {
       await textarea.focus({ timeout: focus });
       return textarea.evaluate((el) => document.activeElement === el);
-    }, focus);
+    }, focus, textarea);
     tried.push({ looked: 'a direct focus on the textarea', found: on ? 'focused' : 'not focused' });
     if (on) return 'focus';
   } catch (e) {
