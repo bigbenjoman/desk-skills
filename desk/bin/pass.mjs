@@ -3912,7 +3912,8 @@ function acceptedAt(n, head) {
 }
 // One ticket's PR, as the loop below reads it: true once it requeued the ticket for a worker on the PR.
 // The fix-tries step calls it too, for a PR it has just found stuck on gaps desk settles itself
-// (DS-1460), so the gap is settled in that pass and never waits on the person.
+// (DS-1460), so the gap is settled in that pass and never waits on the person, and for a draft whose
+// only open review gaps the person accepted, tagged their call or not (DS-1674), which get no fix try.
 function settleAcceptance(t) {
   const n = t.result.pr;
   // The tick's view first, and a live read only where that would act: the tick may predate a comment.
