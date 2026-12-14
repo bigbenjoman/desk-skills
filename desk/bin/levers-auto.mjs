@@ -159,8 +159,11 @@ export function leverStatesIn(events, registry = REGISTRY) {
     // override named no value of its own (the draw refuses it then). A row_set lever's `on` or `off`
     // override from when it had two arms keeps which it was as `legacy`, which the draw reads as the
     // row reads it.
+    // The arm such an override named: `to` where levers decide pinned it (`to` and `value` both on or
+    // off), `value` where the digest set it (`to: overridden`, lever-changes.mjs overrideEvent).
     const vals = registry[e.lever].values;
-    const overridden = vals ? (vals.includes(value) ? { value } : pinned && registry[e.lever].row_set ? { legacy: e.to } : {})
+    const legacyArm = pinned ? e.to : e.kind === 'override' && e.to === 'overridden' && (e.value === 'on' || e.value === 'off') ? e.value : null;
+    const overridden = vals ? (vals.includes(value) ? { value } : legacyArm && registry[e.lever].row_set ? { legacy: legacyArm } : {})
       : { value: value === 'on' ? 'on' : 'off' };
     out[e.lever] = { state, at: from.at ?? null, id: from.id ?? null, ...(state === 'overridden' ? overridden : kept) };
   }

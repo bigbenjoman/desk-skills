@@ -189,6 +189,9 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   for (const [slug, label, e, inSet] of [
     ['effort-legacy-off', 'an off override', { kind: 'override', to: 'off', value: 'off' }, false],
     ['effort-legacy-on', 'an on override', { kind: 'override', to: 'on', value: 'on' }, true],
+    // The digest's override (lever-changes.mjs overrideEvent) wrote `to: overridden` with the arm as value.
+    ['effort-legacy-digest-off', 'digest override to off', { kind: 'override', to: 'overridden', value: 'off' }, false],
+    ['effort-legacy-digest-on', 'digest override to on', { kind: 'override', to: 'overridden', value: 'on' }, true],
   ]) {
     const [r] = legacyEffort(slug, e);
     t(`DS-1633 a legacy effort ${label}: assigned, unwarned, no effort value, other levers drawn; effort ${inSet ? 'set' : 'off'} with no arm`,
