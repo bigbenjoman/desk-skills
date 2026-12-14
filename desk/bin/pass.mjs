@@ -365,6 +365,7 @@ import {
   runStep as findingsStep,
 } from './desk-findings.mjs';
 import {
+  auditLine,
   auditOutcome,
   logBreaks,
   passWorkers,
@@ -10804,18 +10805,7 @@ if (!DRY) {
   try { batch = E.batchName(); } catch { /* the standing batch */ }
   const id = batch ? `${SLUG}:${batch}` : SLUG;
   const a = spawnSync('node', [join(BIN, 'desk-q.mjs'), 'audit', id, '--own-batch'], { encoding: 'utf8', timeout: AUDIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
-  const { why, breaks = [] } = auditOutcome(a, AUDIT_TIMEOUT_MS);
-  if (why) {
-    lines.push(`desk-q audit: did not run for ${id} (${why})`);
-  } else if (breaks.length) {
-    try {
-      const fresh = logBreaks(E.repoStateOf(STATE), breaks, { repo: id, day: localDay(), findingsDir: STATE });
-      lines.push(`desk-q audit: ${breaks.length} break${breaks.length === 1 ? '' : 's'} in ${id}${fresh.length ? `, ${fresh.join(', ')} logged as a desk finding` : ', each logged as a desk finding already today'}`);
-    } catch (e) { lines.push(`desk-q audit: ${breaks.length} break(s) in ${id} not logged as a desk finding (${String(e?.message ?? e).split('\n')[0]})`); }
-  } else {
-    // A clean audit says so too: it is the evidence desk-env promises reads that the audit still runs.
-    lines.push(`desk-q audit: ${id} clean`);
-  }
+  lines.push(auditLine(id, auditOutcome(a, AUDIT_TIMEOUT_MS), (breaks) => logBreaks(E.repoStateOf(STATE), breaks, { repo: id, day: localDay(), findingsDir: STATE })));
 }
 lines[tableAt] = sh('node', [join(BIN, 'queue.mjs'), 'render'], { tolerant: true });
 // The last write's refusals, and fields another writer had changed, are the person's too.
