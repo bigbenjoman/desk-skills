@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { workerLocation, workerLocalShare, workerModels, parseWorkerModels, parseWorkerLocation, parseLocalShare, repoConfigValue, repoConfigValues, configValues, LEVERS, MODEL_BASELINE, parseLevers, HOME, deskHome, skillsDir } from './desk-env.mjs';
-import { ALIAS, ROWS, legacyModelValue } from './config-schema.mjs';
+import { ALIAS, EFFORT_STARTS, ROWS, legacyModelValue } from './config-schema.mjs';
 import { SIZES } from './desk-q-eta.mjs';
 import { ARMS as REREVIEW_ARMS } from './rereview-seats.mjs';
 
@@ -224,10 +224,13 @@ export const ENTRIES = Object.freeze({
   // Every start of a ticket on each model in place of §3b Worker models' standard and high models
   // (`config`), its Stage 7 text model and its finders' left as they are (pass.mjs startModel). A model
   // the CLI cannot start on, or an endpoint model whose endpoint refuses the start, runs the start on the
-  // row's model instead, recorded as model_fallback.
+  // row's model instead, recorded as model_fallback. Its mechanism weighs the worker starts it governs,
+  // by the stage each started at (`starts`: every start a worker makes, the build, a fresh session at any
+  // stage, a resume and a fix try), fallbacks included; a review round's start (4b), Stage 7 and calls
+  // outside a run are not in it. Only XS and S tickets draw it: a larger one stays on config.
   'worker-model': {
-    layer: 'quality-risk', trialled: true, model: 'worker', values: [MODEL_BASELINE, ...WORKER_MODELS], baseline: MODEL_BASELINE,
-    mechanism: metric('dollars per ticket', null),
+    layer: 'quality-risk', trialled: true, model: 'worker', values: [MODEL_BASELINE, ...WORKER_MODELS], baseline: MODEL_BASELINE, bands: ['XS', 'S'],
+    mechanism: Object.freeze({ ...metric('worker-stage dollars per merged ticket', 0.15), starts: Object.freeze(EFFORT_STARTS.filter((s) => !['4b', '7'].includes(s))) }),
     trips: [POST_MERGE_REVERT, AUDIT_P0],
     code: [code('desk/bin/pass.mjs', 'startModel')],
     preconditions: [
@@ -400,6 +403,9 @@ export const REASON_CODES = Object.freeze({
   value_missing: 'a lever with more than two arms is kept or set by hand with no value of its own recorded, so its tickets cannot be assigned arms',
   pair_revert_no_figure: 'the pair trial was ended on a guardrail with no figure, so that end no longer counts',
   held_for_harm: 'a signal crossed its sequential test\'s boundary, so the lever is held for harm and Ben decides',
+  arm_stopped_for_harm: 'a signal crossed its sequential test\'s boundary on one arm, so that arm alone is stopped and the others keep drawing',
+  arm_cleared: 'Ben cleared an arm\'s stop, so it draws again',
+  arms_all_stopped: 'every arm but the baseline is stopped for harm, so its tickets run on the baseline and Ben decides',
   arm_model_unproven: 'too few of an arm\'s starts are proven to have run the model it assigned, so the arms cannot be judged',
   instrument_trial_open: 'a worker model lever\'s trial is open in the repo, so a finder lever does not adopt until it adopts or stops',
 });
@@ -555,6 +561,9 @@ export function heldValues(l, evaluated) {
 export const lever = (name, registry = REGISTRY) => registry[name] ?? null;
 // Whether a registry lever has more than two arms, each a value.
 export const isValued = (l) => Array.isArray(l?.values);
+// Whether registry lever `l` stops a harmed arm alone on trial (levers-auto.mjs armStops), rather than
+// holding the whole lever: a worker model lever with more than two arms.
+export const stopsArms = (l) => l?.model === 'worker' && isValued(l);
 // Whether registry lever `l` moves the model of one stage's start alone.
 export const startScoped = (l) => !!l?.model && l.stage != null;
 // Whether a ticket's trial arm `arm` for registry lever `l` (undefined for a pair key) is its on arm:

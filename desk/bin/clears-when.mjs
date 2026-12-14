@@ -628,7 +628,10 @@ export function baseHasBranch(git, base, branch, { merged, why = '' } = {}) {
 //   file(c) → bool, the file condPath names is there
 //   queued(ticket, repo) → {holds, note?}, queuedIn over this computer's other queues
 //   checks(n) → {headRefOid, checks: [{name, workflow, status, conclusion, runId, jobId}]}, the latest
-//              run of each check on the head (gate.mjs latestPerCheck over normaliseRollup)
+//              run of each check on the head (gate.mjs latestPerCheck over normaliseRollup); or
+//              {unread: why} where the GitHub mirror's copy is too old to decide on and a fresh one is
+//              asked (pass/pr-read.mjs checksView): the condition does not hold this pass, and nothing
+//              is read live in its place
 //   attempt?(jobId) → the run attempt that job belongs to, or null when it cannot be read: a passing
 //              checks-pass note names it beside the run id
 //   commitOn(sha, branch) → {holds, note?, never?}, having fetched origin's branch (commitOnBranch)
@@ -662,6 +665,7 @@ export function checkCond(c, read) {
       case 'ticket-queued': return read.queued(c.ticket, c.repo);
       case 'checks-pass': {
         const p = read.checks(c.pr);
+        if (p?.unread) return { holds: false, note: `PR #${c.pr}'s checks are unread this pass: ${p.unread}; a fresh copy was asked of the GitHub mirror` };
         if (!p?.headRefOid) throw new Error(`gh pr view ${c.pr}: no head commit`);
         const head = p.headRefOid.slice(0, 9);
         const behind = (c.checks ?? []).flatMap((name) => {

@@ -150,10 +150,11 @@ export function liveNamed() { try { return listBatches().map((b) => b.name).filt
 // `t`, the PR's ticket, where it has one: on a cloud ticket's own PR the login that opened it counts with
 // the handle (verdictHandle), as in the verdict read at its head.
 // The read comes from the disk cache the merge driver shares while the PR's head and updatedAt, as this
-// pass's status read gave them, are unchanged (PR_FINGERPRINTS); a PR not read this pass goes to GitHub.
-export function readFeedback(ctx, n, gate = false, t = null) {
+// pass's status read gave them, are unchanged (PR_FINGERPRINTS); a PR not read this pass goes to GitHub,
+// and so does a `fresh` read: the one a step that resolves threads decides on (pass/pr-read.mjs).
+export function readFeedback(ctx, n, gate = false, t = null, fresh = false) {
   const [owner, name] = ctx.GH_REPO.split('/');
-  const r = cachedThreads({ dir: ctx.E.cacheDir(), repo: ctx.GH_REPO, n, ...ctx.PR_FINGERPRINTS.get(String(n)),
+  const r = cachedThreads({ dir: ctx.E.cacheDir(), repo: ctx.GH_REPO, n, ...(fresh ? {} : ctx.PR_FINGERPRINTS.get(String(n))),
     read: () => ctx.shOut('gh', ['api', 'graphql', '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `n=${n}`, '-f', `query=${THREADS_QUERY}`]) });
   if (!r.ok) return null;
   try {
@@ -183,7 +184,7 @@ export function settleWorked(ctx, t, n, head, worked) {
   }
   // The replies and resolves change what the PR's kept threads say, and a resolve need not move updatedAt.
   // Dropped after them, so a read the merge driver kept meanwhile goes too.
-  if (worked.length) dropThreads(ctx.E.cacheDir(), ctx.GH_REPO, n);
+  if (worked.length) { dropThreads(ctx.E.cacheDir(), ctx.GH_REPO, n); ctx.facts.wrote(n); }
   ctx.q('set', t.key, `fix.replied=${JSON.stringify(replied)}`, `fix.resolved=${JSON.stringify(resolved)}`);
   t.fix = { ...t.fix, replied, resolved };
   const now = worked.filter((x) => resolved.includes(x.id));
@@ -198,7 +199,7 @@ export function settleWorked(ctx, t, n, head, worked) {
 export function refreshBranch(ctx, t, n, head, c) {
   const { DEFAULT_BRANCH, lastLine } = ctx;
   if (ctx.dry) { ctx.out.push(`fix tries (dry run): would update PR #${n} (${t.key})'s branch from ${DEFAULT_BRANCH}: ${c.why}`); return; }
-  const r = updateBranch(ctx, t, n, t.branch);
+  const r = updateBranch(ctx, t, n, t.branch, head);
   if (r.wait) { ctx.out.push(`fix tries: PR #${n} (${t.key}) waits for its branch update from ${DEFAULT_BRANCH}: it ${r.wait}`); return; }
   if (r.unreached) { ctx.out.push(`fix tries: PR #${n} (${t.key})'s branch update from ${DEFAULT_BRANCH} got no answer (${lastLine(r.out)}); the next pass tries again`); return; }
   const rec = { head, at: ctx.PASS_AT, ok: r.ok, checks: c.checks, ...(r.ok ? {} : { out: lastLine(r.out) }) };

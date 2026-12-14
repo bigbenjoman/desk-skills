@@ -22,7 +22,8 @@
 //   finders        the desk-review finder seats it ran (runFacts), or null with none
 //   effort, runner (claude | codex | an endpoint's provider, opencode-go among them), subscription,
 //   login, account
-//   windows        the 5-hour and 7-day usage window readings its log holds at its start and its end
+//   windows        the 5-hour and 7-day usage window readings its log holds at its start and its end, and
+//                  how many readings it holds (`readings`)
 //   arms           its pin's trial arms (lever-pin.mjs), null with none; arm_applied whether its start
 //                  ran on them, arm_why why not: stage7-text-model, escalation or model-fallback
 //   location       cloud on a cloud session's line (cloud-worker.mjs cloudLedgerLine), written once its
@@ -80,6 +81,7 @@ import {
   workerMarkers,
 } from './harvest.mjs';
 import { withDirLock } from './dir-lock.mjs';
+import { SAME_WINDOW_S } from './bench-quota.mjs';
 import { jsonEvents } from './jsonl-rows.mjs';
 import { modelStep } from './launched-model.mjs';
 import { codexReviews, codexSeat, resultsIn } from './log-tool-calls.mjs';
@@ -228,7 +230,7 @@ export function runFacts(logText, { experts = [] } = {}) {
     // A result event that names no cost (a failed Codex build's, codex-worker.mjs) is unknown, never zero,
     // and so is a log whose last start ended with none: the earlier start's total leaves out what it spent.
     usd: Number.isFinite(result?.total_cost_usd) && events.lastIndexOf(result) > events.findLastIndex((d) => d.type === 'desk_spawn') ? usage.cost : null, ms: usage ? usage.ms : null, preflight_usd: preflightUsage(logText).cost,
-    windows: { start: readings[0] ?? null, end: readings.at(-1) ?? null },
+    windows: { start: readings[0] ?? null, end: readings.at(-1) ?? null, readings: readings.length },
     stopped_mid: !saidDone(logText) && !said.includes('AUTOPILOT_PARK'),
   };
 }
@@ -592,8 +594,9 @@ export function matchesLogs(entries, stateDirs, key) {
 // whatever number of readings name it (latestRuns), its dollars and its preflights'. `starts` are the
 // starts expected among them ({ session, at }), and `runs` how many runs its worker logs hold. A run with
 // no dollars recorded, or one expected with no line, leaves the cost null, never the sum of the rest.
-// `by_stage` is each stage the runs started at (a fresh session's stage, `resume`, or `task` for a fix try)
-// in the order first reached, its dollars null where a run of it has none. `calls` are the ticket's call and
+// `by_stage` is each stage the runs started at (a fresh session's stage, `resume`, or `task` for a fix try),
+// or `escalation` for a Fable try's run, which starts on its own model, in the order first reached, its
+// dollars null where a run of it has none. `calls` are the ticket's call and
 // shadow seat lines (readCallLog), each once: a call adds its dollars under its caller, or leaves the cost
 // null where they are not known; a seat's dollars are in its run's already, so they move from the run's
 // stage to `shadow` and the cost stays, and a seat with none known stays in its run's stage.
@@ -611,7 +614,7 @@ export function ticketRunCost(entries, { starts = [], runs = 0, calls = [] } = {
   for (const l of held) {
     const usd = runUsd(l);
     const seats = calls.filter((c) => c.of_run === l.run);
-    put(l.start_stage ?? 'not recorded', plus(usd, -seats.reduce((n, c) => n + (c.usd ?? 0), 0)));
+    put(runStage(l), plus(usd, -seats.reduce((n, c) => n + (c.usd ?? 0), 0)));
     for (const c of seats) put(c.stage, c.usd);
     cost = plus(cost, usd);
   }
@@ -621,6 +624,34 @@ export function ticketRunCost(entries, { starts = [], runs = 0, calls = [] } = {
     cost = plus(cost, c.usd);
   }
   return { cost, by_stage: [...stages.values()] };
+}
+
+// The stage a run is costed under in ticketRunCost's `by_stage`.
+const runStage = (l) => (l.escalation === 'fable' ? 'escalation' : l.start_stage ?? 'not recorded');
+// The points of its login's 7-day window a run's own readings saw used, from its first reading to its last
+// (`windows`), or null where it holds no reading at either end, only one reading (both ends are that one;
+// a line written before `readings` was recorded counts as one where its ends are the same reading), or
+// they fall in different windows (bench-quota.mjs SAME_WINDOW_S). Any other session on the login in that
+// time is counted with it.
+export function windowPoints(l) {
+  const [a, b] = [l?.windows?.start?.seven_day, l?.windows?.end?.seven_day];
+  const one = l?.windows?.readings == null ? a?.utilization === b?.utilization && a?.resetsAt === b?.resetsAt : l.windows.readings < 2;
+  if (one || !Number.isFinite(a?.utilization) || !Number.isFinite(b?.utilization)
+    || !(Math.abs(a.resetsAt - b.resetsAt) <= SAME_WINDOW_S) || b.utilization < a.utilization) return null;
+  return Math.round((b.utilization - a.utilization) * 1e4) / 100;
+}
+// Each stage's runs among readings `entries` (each run once, as ticketRunCost reads them) and the 7-day
+// points they saw used (windowPoints), null where a run of it has none.
+//   -> [{ stage, runs, points }]
+export function pointsByStage(entries) {
+  const stages = new Map();
+  for (const l of latestRuns(entries).values()) {
+    const k = runStage(l);
+    const s = stages.get(k) ?? { stage: k, runs: 0, points: 0 };
+    const p = windowPoints(l);
+    stages.set(k, { stage: k, runs: s.runs + 1, points: s.points == null || p == null ? null : Math.round((s.points + p) * 100) / 100 });
+  }
+  return [...stages.values()];
 }
 
 // ---- reconciliation ---------------------------------------------------------------------------------
