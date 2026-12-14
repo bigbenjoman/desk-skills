@@ -38,7 +38,8 @@
 // With no trigger found the flow is n/a; its evidence must then appear at or after the trigger's last
 // time, and only once the trigger is older than the window is its absence broken. A `log` trigger whose
 // named group `pr` captures a PR number is a call for a try on that PR: one whose PR has merged or
-// closed since is settled, not owed. A `log` trigger with `repeats` is logged on every pass the flow is
+// closed since is settled, not owed, and so is one its `settled` pattern (naming the same PR) logs after
+// it, a try the pass ended with no worker. A `log` trigger with `repeats` is logged on every pass the flow is
 // due (a pass with a free slot), so it is owed from its first call after the last evidence, not its
 // last, and never from a call older than the evidence log's first line read. A `file` trigger with `uploaded` is a screenshot: one whose sha256 the tags file beside its
 // folder (upload-batches.mjs) records with an uploaded URL, or as skipped by a finished upload, is
@@ -112,6 +113,9 @@ const LOOP_TICKS = ['<state>/loop-tick.json', '<state>/batches/*/loop-tick.json'
 // The uploader's line for images it placed in a PR, bounded so a dry run or a wait (busy profile,
 // throttle, upload queue) is not read as an upload: pr-images and upload-retry both read it.
 const IMAGES_PLACED = 'images → #\\d+(?=$| \\||, \\d+ cell)';
+// A fix try's label, any escalation included (fix-tries.mjs tryLabel): the fix-try row's evidence and
+// settled patterns both read it.
+const FIX_TRY_LABEL = '(extra fix try|fix try \\d+ of \\d+( \\([^)]*\\))?)';
 
 export const FLOWS = Object.freeze([
   { id: 'supervisor-tick', what: 'the supervisor ticks every 3 minutes', source: 'docs/guide/autopilot.md "runs a pass at login and every 3 minutes"',
@@ -267,8 +271,10 @@ export const FLOWS = Object.freeze([
   // its spawn, locally or in a new cloud session, or its send to the ticket's live session (sendCloudFix).
   { id: 'fix-try', what: 'the pass sends a red PR back to a fix worker', source: 'skills/desk-autopilot/SKILL.md "checks the pass never sends back to a fix worker"',
     window: '2h', evidence: { kind: 'log', path: BATCH_LOGS,
-      pattern: '^spawned: .*\\((extra fix try|fix try \\d+ of \\d+( \\([^)]*\\))?) on PR #\\d+[),]|(^spawned: | \\| )\\S+: (extra fix try|fix try \\d+ of \\d+( \\([^)]*\\))?) on PR #\\d+ sent to its cloud session ' },
-    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'fix try \\d+ of \\d+( \\([^)]*\\))?: \\S+ (requeued|sent) for PR #(?<pr>\\d+) — ' }, when: SUPERVISED },
+      pattern: `^spawned: .*\\(${FIX_TRY_LABEL} on PR #\\d+[),]|(^spawned: | \\| )\\S+: ${FIX_TRY_LABEL} on PR #\\d+ sent to its cloud session ` },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'fix try \\d+ of \\d+( \\([^)]*\\))?: \\S+ (requeued|sent) for PR #(?<pr>\\d+) — ',
+      // pass.mjs fixTryStale: a queued try whose PR merged, closed or moved past its head ends with no worker.
+      settled: `its ${FIX_TRY_LABEL} on PR #(?<pr>\\d+) was not (spawned|spawned again|resumed), [^|]*: the try is finished(?![^|]*\\(dry run)` }, when: SUPERVISED },
 ]);
 
 // '15m', '6h', '2d' as milliseconds; null for anything else.
@@ -310,6 +316,10 @@ export function rowErrors(f) {
     else pathErrors(f.trigger, 'trigger');
     if (f.trigger.repeats && f.trigger.kind !== 'log') out.push(`${f?.id}: only a log trigger repeats`);
     if (f.trigger.uploaded && f.trigger.kind !== 'file') out.push(`${f?.id}: only a file trigger is uploaded`);
+    if (f.trigger.settled != null) {
+      if (!perPr(f.trigger) || !String(f.trigger.settled).includes('(?<pr>')) out.push(`${f?.id}: only a log trigger naming its PR is settled, by a pattern naming one`);
+      else try { new RegExp(f.trigger.settled); } catch { out.push(`${f?.id}: trigger settled pattern does not compile`); }
+    }
   }
   if (f?.when?.lever != null && !/^[a-z0-9-]+$/.test(f.when.lever)) out.push(`${f?.id}: when lever "${f.when.lever}" is not a lever name`);
   if (ev.kind === 'workflow' && !ev.workflow) out.push(`${f?.id}: workflow evidence has no workflow file`);
@@ -387,15 +397,18 @@ function logLines(p, ctx) {
   return lines;
 }
 
-// Each match of a log evidence's pattern, as { p, m, at }: at is the time the match's group `at` captured,
+// Each match of a log evidence's pattern (or of each of `patterns`, in one walk), in log order, as
+// { p, m, at, k }: k is the index of the pattern matched, at the time the match's group `at` captured,
 // else the line's own (lineTime), else the nearest timed line's above it, else its file's mtime.
-function* logMatches(ev, ctx) {
-  const re = new RegExp(ev.pattern, 'g');
+function* logMatches(ev, ctx, patterns = [ev.pattern]) {
+  const res = patterns.map((s) => new RegExp(s, 'g'));
   for (const p of filesOf(expand(ev.path, ctx.dirs))) {
     for (const { l, at } of logLines(p, ctx) ?? []) {
-      for (const m of l.matchAll(re)) {
-        const said = m.groups?.at ? Date.parse(m.groups.at) : NaN;
-        yield { p, m, at: Number.isFinite(said) ? said : at ?? mtime(p) };
+      for (const [k, re] of res.entries()) {
+        for (const m of l.matchAll(re)) {
+          const said = m.groups?.at ? Date.parse(m.groups.at) : NaN;
+          yield { p, m, at: Number.isFinite(said) ? said : at ?? mtime(p), k };
+        }
       }
     }
   }
@@ -484,27 +497,36 @@ function settledShots(queueDir) {
   return settled;
 }
 
-// The newest call per PR that trigger `t` logged after `since` (ms, null for any), newest first: [{ pr, at }].
+// The newest call per PR that trigger `t` logged after `since` (ms, null for any), newest first, as
+// { calls: [{ pr, at }], ended }: a call its `settled` line follows for the same PR (in the same log,
+// else at a later time) is left out, and `ended` counts those.
 function prCalls(t, ctx, since) {
   const calls = new Map();
-  for (const { m, at } of logMatches(t, ctx)) if (at != null && (since == null || at > since)) calls.set(m.groups.pr, Math.max(at, calls.get(m.groups.pr) ?? at));
-  return [...calls].map(([pr, at]) => ({ pr, at })).sort((a, b) => b.at - a.at);
+  let ended = 0;
+  for (const { p, m, at, k } of logMatches(t, ctx, [t.pattern, ...(t.settled ? [t.settled] : [])])) {
+    const pr = m.groups.pr, c = calls.get(pr);
+    if (k === 1) {
+      if (c && (c.p === p || at > c.at)) { calls.delete(pr); ended += 1; }
+    } else if (at != null && (since == null || at > since)) calls.set(pr, { p, at: Math.max(at, c?.at ?? at) });
+  }
+  return { calls: [...calls].map(([pr, c]) => ({ pr, at: c.at })).sort((a, b) => b.at - a.at), ended };
 }
 
 // Whether a trigger's calls name the PR each is for, so a merge or close can settle one.
 const perPr = (t) => t.kind === 'log' && t.pattern.includes('(?<pr>');
 
-// The newest call after `since` whose PR is still open, as { at } (null when every one is settled), or
-// { error } when GitHub did not say.
+// The newest call after `since` whose PR is still open and whose try the pass did not end unrun, as
+// { at } (null when every one is settled, with `ended` the count the pass ended), or { error } when
+// GitHub did not say.
 function openCall(t, ctx, since) {
-  const calls = prCalls(t, ctx, since);
+  const { calls, ended } = prCalls(t, ctx, since);
   if (calls.length && !ctx.ghRepo) return { error: 'no <gh-repo> to read its PRs in' };
   for (const c of calls) {
     const state = (ctx.gh ?? ghJson)(['pr', 'view', c.pr, '--repo', ctx.ghRepo, '--json', 'state'])?.state;
     if (!state) return { error: `GitHub did not answer for PR #${c.pr} in ${ctx.ghRepo}` };
     if (state === 'OPEN') return { at: c.at };
   }
-  return { at: null };
+  return { at: null, ended };
 }
 
 // The default GitHub reader: `gh` with its JSON output, null when it fails or times out.
@@ -616,7 +638,7 @@ function rowsOf(flows, ctx, now) {
       if (perPr(f.trigger)) {
         const open = openCall(f.trigger, ctx, e.at);
         if (open.error) return { ...base, ...seen, state: 'unread', why: open.error };
-        if (open.at == null) return { ...base, ...seen, state: 'n/a', why: 'the PR of each try it was called for merged or closed before the try started' };
+        if (open.at == null) return { ...base, ...seen, state: 'n/a', why: open.ended ? 'each try it was called for ended before it started: the pass ended it with no worker, or its PR merged or closed' : 'the PR of each try it was called for merged or closed before the try started' };
         called = open.at;
       }
       if (f.trigger.uploaded) {
