@@ -371,7 +371,7 @@ import {
   shortSha,
 } from './merge-log.mjs';
 import * as MS from './merge-stages.mjs';
-import { moveText } from './move-handoff.mjs';
+import { movedNote } from './move-handoff.mjs';
 import { andList } from './needs-you-contract.mjs';
 import {
   TEXT_ACTIONS,
@@ -5237,10 +5237,7 @@ function runningStage(r, x) {
   const { st } = x;
   const p = x.t?.usage_paused;
   const cl = x.t?.stage === 'cloud' ? x.t.cloud?.login : null;
-  // A worker moved off a login at its usage limit says so while it is still in the stage it was moved at.
-  const mv = x.t?.login_moved;
-  const moved = mv && mv.stage != null && String(x.t.stage ?? '').split('/')[0] === String(mv.stage) ? ` · moved off login ${mv.from} ${moveText(mv)}` : '';
-  const on = `${x.t?.login?.fallback ? ` · on fallback ${x.t.login.email ?? x.t.login.name}` : cl ? ` · on ${cl.email ?? `login ${cl.name}`}` : ''}${moved}`;
+  const on = `${x.t?.login?.fallback ? ` · on fallback ${x.t.login.email ?? x.t.login.name}` : cl ? ` · on ${cl.email ?? `login ${cl.name}`}` : ''}${movedNote(x.t)}`;
   if (p) return `paused on ${limitName(p.type)}${p.resets_at != null ? ` until ${resetsWhen(p.resets_at)}` : ''}, then resumes by itself${on}`;
   const idle = cloudIdleText(x.t);
   if (idle) return `${idle}${on}`;

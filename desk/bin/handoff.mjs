@@ -17,7 +17,7 @@ import { execGit, REMOTE_GIT_MS } from './remote-git.mjs';
 
 // The stages a session may start at after a handoff (those a resume starts at), and the stage each
 // one follows.
-const STAGE_ORDER = ['0', '1', '2', '3', '4', '4b', '5', '6', '7', '8', '9'];
+export const STAGE_ORDER = Object.freeze(['0', '1', '2', '3', '4', '4b', '5', '6', '7', '8', '9']);
 export const HANDOFF_STAGES = Object.freeze(Object.fromEntries(RESUME_STAGES.map((s) => [s, STAGE_ORDER[STAGE_ORDER.indexOf(s) - 1]])));
 
 // The stage a marker names ("4b", "4b/9", "7"), or null for one no session starts at.

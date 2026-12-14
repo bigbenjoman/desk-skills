@@ -9,6 +9,7 @@ import { transcriptOf } from './claims.mjs';
 import { clipText } from './cut-text.mjs';
 import {
   HANDOFF_STAGES,
+  STAGE_ORDER,
   handoffPath,
   readHandoff,
   roundStage,
@@ -163,4 +164,15 @@ export function moveText(m) {
   const wip = m.wip ? `WIP ${String(m.wip).slice(0, 12)}` : 'no WIP commit'; // cut-ok: a commit sha
   const alone = m.wip ? ', so it starts from its WIP commit alone' : '';
   return `at Stage ${m.stage ?? '?'}, ${wip}, ${m.handoff ? 'handoff carried from its transcript' : `no handoff carried (${m.why ?? 'not recorded'})${alone}`}`;
+}
+
+// What desk-q's running row adds for ticket `t` moved off a login at its usage limit, or '': shown while
+// its worker is at or before the stage it was moved at, since a fresh session with no handoff carried
+// starts again earlier. A move whose stage was never recorded shows while its worker is at Stage 0.
+export function movedNote(t) {
+  const m = t?.login_moved;
+  if (!m) return '';
+  const at = STAGE_ORDER.indexOf(String(t.stage ?? '').split('/')[0]);
+  const was = m.stage == null ? 0 : STAGE_ORDER.indexOf(String(m.stage));
+  return at >= 0 && at <= was ? ` · moved off login ${m.from} ${moveText(m)}` : '';
 }

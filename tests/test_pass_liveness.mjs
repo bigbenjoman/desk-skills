@@ -109,7 +109,7 @@ const H = 'tokens in=10 out=20 notional=$1.25';
     'handoff_mid_runs=2', 'handoffs=4', 'handoff_head=abc123', 'handoff_stuck=1', 'handoff_cost=1.25']]));
   t('DS-1646 and is reported as the switch share, not context', j(ctx.report.advanced), j(['K-1 handed off partway through Stage 4b as its login passed the switch share: queued for a fresh session from Stage 4b']));
   t('DS-1646 nothing parked', ctx.report.parked.length, 0);
-  // Another session's share handoff record is not this one's: the stageless repeat parks as before.
+  // Another session's share handoff record is not this one's: the repeat parks as before.
   const s2 = stateDir();
   brief(s2, { left: ['finish the review round'], context: 52, threshold: 45 });
   const two = liveCtx(s2, { git: (args) => (args[0] === 'rev-parse' ? 'def456' : '0') });

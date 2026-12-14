@@ -8,6 +8,7 @@ import {
 import {
   commitFiles,
   moveText,
+  movedNote,
   transcriptDigest,
   writeMoveHandoff,
 } from '../desk/bin/move-handoff.mjs';
@@ -112,6 +113,14 @@ t('AC4 and none of these wrote a briefing', [readHandoff(state, 'M-3').ok, readH
 // AC3: the move's line names the stage, the WIP commit and whether a handoff was carried.
 t('AC3 a move with a handoff', moveText({ stage: '4', wip: sha, handoff: true }), `at Stage 4, WIP ${sha.slice(0, 12)}, handoff carried from its transcript`);
 t('AC3 a move without one says why, and that it starts from its WIP commit alone', moveText({ stage: '4', wip: sha, handoff: false, why: 'no transcript' }), `at Stage 4, WIP ${sha.slice(0, 12)}, no handoff carried (no transcript), so it starts from its WIP commit alone`);
+
+// AC3: desk-q's row shows the move while its worker is at or before the stage it was moved at.
+const mv = { from: 'studia', stage: '6', wip: sha, handoff: false, why: 'no transcript' };
+t('AC3 desk-q shows a move carried to its stage', movedNote({ stage: '6/9', login_moved: { ...mv, handoff: true } }), ` · moved off login studia ${moveText({ ...mv, handoff: true })}`);
+t('AC3 desk-q shows a move with no handoff while its fresh session redoes earlier stages', movedNote({ stage: '3/9', login_moved: mv }), ` · moved off login studia ${moveText(mv)}`);
+t('AC3 desk-q stops showing it once its worker is past that stage', movedNote({ stage: '7/9', login_moved: mv }), '');
+t('AC3 a move whose stage was never recorded shows at Stage 0 only', [movedNote({ stage: '0/9', login_moved: { ...mv, stage: null } }) !== '', movedNote({ stage: '3/9', login_moved: { ...mv, stage: null } })].join(' '), 'true ');
+t('AC3 no move, nothing shown', movedNote({ stage: '6/9' }), '');
 
 console.log(fails ? `\n${fails} failed` : '\nall passed');
 process.exit(fails ? 1 : 0);

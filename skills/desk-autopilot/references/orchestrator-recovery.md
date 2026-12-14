@@ -265,7 +265,7 @@ re-running a ticket from scratch.
   no call on the default; `move-handoff.mjs`). Where the transcript cannot be read it starts from its
   handoff stage and WIP commit alone, as before, and the pass's line says why. Each move's line names
   the ticket, the stage, the WIP commit and whether a handoff was carried, and desk-q's row says
-  `moved off login <name>` while the worker is still in that stage. A red-main repair paused there starts a
+  `moved off login <name>` until the worker passes that stage. A red-main repair paused there starts a
   new repair session on the fallback. An unfinished fix try moves too, its worktree left as its
   worker left it for the same try's fresh worker, and so does a feature base's conflict, epic PR
   review or promotion check try, ended spending no try and started again on the fallback. The
