@@ -2,12 +2,18 @@
 // layer: L2
 // covers: desk/bin/desk-env.mjs desk/bin/desk-env-cli.mjs
 // Scratch directories only.
-import { readFileSync, rmSync } from 'node:fs';
-import { join, dirname } from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { DESK_ENV_COMMANDS } from '../desk/bin/desk-env.mjs';
 import { scratch } from './scratch.mjs';
+import { spawnSync } from 'node:child_process';
+import {
+  readFileSync,
+  rmSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -31,7 +37,7 @@ function parity(text, list) {
   ];
 }
 
-t('the switch handles every listed subcommand (54)', DESK_ENV_COMMANDS.length, 54);
+t('the switch handles every listed subcommand (55)', DESK_ENV_COMMANDS.length, 55);
 t('the switch equals DESK_ENV_COMMANDS', parity(source, DESK_ENV_COMMANDS), []);
 const added = source.replace("    case 'uuid':", "    case 'frob':\n      break;\n    case 'uuid':");
 t('a subcommand the list lacks fails, named', parity(added, DESK_ENV_COMMANDS), ['desk-env-cli.mjs handles "frob", which DESK_ENV_COMMANDS lacks']);
