@@ -244,7 +244,12 @@ export function databaseBrief(E, database) {
 // answer it was blocked on. A session started from a handoff gets the handoff briefing in place of the
 // sibling notes: what it needs is what the session before it did, and paying for the notes again is
 // what the handoff saves. A round resumed after a park keeps the notes: it may still be building.
-export function writeBrief(ctx, t, wt, handoff = '', { notes = !handoff, migrateFailed = null, database = t?.database ?? null } = {}) {
+// `setup` is setup-worktree.sh's output this round, which says whether migrate failed.
+export function writeBrief(ctx, t, wt, handoff = '', { notes = !handoff, setup = '', database = t?.database ?? null } = {}) {
+  // With several apps, `database=` lists every app's database and `migrate-failed=` the ones that failed.
+  const migrateFailed = /\[setup-worktree\] migrate=failed/.test(setup)
+    ? ([...setup.matchAll(/\[setup-worktree\] migrate-failed=(\S+)/g)].pop()?.[1] ?? database).replaceAll(',', ', ')
+    : null;
   const { state: STATE, E, baselineBrief, ownedBrief, reviewRun, triageBrief } = ctx;
   const notesFile = join(STATE, 'batch-notes.md');
   const notesHead = `${SIBLING_HEAD} in this batch have found\n\n`;

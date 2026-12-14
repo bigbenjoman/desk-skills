@@ -550,7 +550,6 @@ import {
   ghLimitResetNow,
   health,
   markFailed as markHealthFailed,
-  perTicketDb,
   serverDelay,
 } from './health.mjs';
 import {
@@ -763,6 +762,7 @@ import {
   queueCommand,
   refusedLine,
 } from './pass/ctx.mjs';
+import { dbParksStep } from './pass/db-parks-run.mjs';
 import { deadlineConfig } from './pass/deadlines-run.mjs';
 import {
   decideDeadlines,
@@ -836,7 +836,6 @@ import {
   decideClaimRelease,
   decideClears,
   decideDateHolds,
-  decideDbParks,
   decideDeferred,
   decideLapsedRestates,
   decideMergeHolds,
@@ -3581,32 +3580,7 @@ const runClears = (onBase) => runSteps({
 });
 runClears(false);
 
-// The decision is pass/parks.mjs decideDbParks: a park saying the worktree has no database is checked
-// against the Postgres container, and requeued with the database named where it is there. The one read
-// is the handler below: the container's pg_database, as its own superuser (POSTGRES_USER, else postgres).
-const DB_PSQL_MS = 30000;
-runSteps({
-  name: 'parks claiming no database',
-  snapshot: () => {
-    const { tickets } = queue();
-    const db = perTicketDb();
-    return { tickets, dry: DRY, passAt: PASS_AT, container: db.container, noDb: db.none,
-      putOff: new Set(Object.values(tickets).filter(putOff).map((t) => t.key)) };
-  },
-  decide: decideDbParks,
-  handlers: {
-    ...CLEARS_HANDLERS,
-    'db-exists': (a) => {
-      const list = a.names.map((n) => `'${n}'`).join(',');
-      const r = shOut('docker', ['exec', perTicketDb().container, 'sh', '-c', 'psql -U "${POSTGRES_USER:-postgres}" -d postgres -Atc "$1"', 'sh',
-        `SELECT datname FROM pg_database WHERE datname IN (${list})`], { timeout: DB_PSQL_MS });
-      if (!r.ok) return { error: r.timedOut ? `psql did not answer within ${DB_PSQL_MS / 1000}s` : r.out.split('\n').pop() };
-      const have = new Set(r.out.split('\n').map((l) => l.trim()));
-      return { missing: a.names.filter((n) => !have.has(n)) };
-    },
-  },
-  report,
-});
+runSteps(dbParksStep({ queue, putOff, dry: DRY, passAt: PASS_AT, shOut, handlers: CLEARS_HANDLERS, report }));
 
 // ---- steps routed to another person -----------------------------------------------------
 // The answer `by` gave on ticket `key` to a routed step: in its briefing, for the worker that resumes
@@ -7889,11 +7863,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const restart = t.fix && !t.fix.finished ? null : decisionsRestart(CTX, t, { resumable });
   const resumed = restart ? { ...restart, brief: `${restart.brief}${round.brief}` }
     : round.stage && refreshed.brief ? { ...round, brief: `${refreshed.brief}${round.brief}` } : round;
-  // With several apps, `database=` lists every app's database and `migrate-failed=` the ones that failed.
-  const migrateFailed = /\[setup-worktree\] migrate=failed/.test(setup)
-    ? ([...setup.matchAll(/\[setup-worktree\] migrate-failed=(\S+)/g)].pop()?.[1] ?? database).replaceAll(',', ', ')
-    : null;
-  const briefPath = writeBrief(CTX, t, wt, resumed.brief, { notes: true, migrateFailed, database });
+  const briefPath = writeBrief(CTX, t, wt, resumed.brief, { notes: true, setup, database });
 
   // The attempt's route evidence (model-router-evidence.mjs), recorded once at whichever outcome it meets.
   const kind = t.fix && !t.fix.finished ? 'fix' : resumed.stage ? 'resumed' : startsFresh(t) ? 'fresh' : 'restarted';
