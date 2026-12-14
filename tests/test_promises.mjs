@@ -394,6 +394,41 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t(`AC3 ${id}: an ask raised while its PR was open clears once it merges`, [raised.length, cleared, Object.keys(readWatch(W).open)], [1, [1], []]);
 }
 
+// A fix try the pass ended with no worker (pass.mjs fixTryStale) while its PR stays open is settled too.
+{
+  const O = join(S, 'ended-fix-try');
+  mkdirSync(O, { recursive: true });
+  const fflows = [{ ...flow('fix-try'), when: undefined }];
+  const header = (time) => `== 2026-12-09T${time}Z pass: exit 0\n`;
+  const call = (pr) => `fix try 2 of 6 (escalated: Fable at high effort): DS-1 requeued for PR #${pr} — review not clean: 1 gap\n`;
+  const ended = (pr, tail = '') => `done: DS-1: review read from the PR: round 3 at abc; its fix try 2 of 6 (escalated: Fable at high effort) on PR #${pr} was not spawned, head moved: PR #${pr} is at def, past abc the try was made for: the try is finished and the ticket done on its PR again${tail}\n`;
+  const log = (s) => writeFileSync(join(O, 'supervisor.log'), s);
+  const asked = [];
+  const on = () => check(fflows, { ...ctx, dirs: { ...dirs, state: O }, gh: (args) => { asked.push(args[2]); return { state: 'OPEN' }; } })[0];
+
+  log(`${header('07:00:00')}${call(4367)}${header('07:03:00')}${ended(4367)}`);
+  t('a try the pass ended unspawned on an open PR is settled, its PR not asked about', [on()].map((r) => [r.state, r.why, asked.length])[0],
+    ['n/a', 'each try it was called for ended before it started: the pass ended it with no worker, or its PR merged or closed', 0]);
+  log(`${header('07:00:00')}${call(4367)}${header('07:03:00')}${ended(4367)}${call(4367)}`);
+  t('a call for the new head logged after the ending is owed', on().state, 'never');
+  log(`${header('07:00:00')}${call(4367)}${header('07:03:00')}${ended(4418)}`);
+  t('an ending for another PR settles nothing', on().state, 'never');
+  log(`${header('07:00:00')}${call(4367)}${header('07:03:00')}${ended(4367, ' (dry run: nothing recorded)')}`);
+  t('a dry run\'s ending settles nothing', on().state, 'never');
+  // The pass joins a pass's done items on one line with ' | ' (pass/report.mjs decideReportOpening).
+  const joined = (...items) => `done: ${items.map((i) => i.replace(/^done: |\n$/g, '')).join(' | ')}\n`;
+  log(`${header('07:00:00')}${call(4367)}${call(4418)}${header('07:03:00')}${joined(ended(4367), 'DS-2: PR #9 merged', ended(4418))}`);
+  t('two tries ended on one done line are each settled', on().state, 'n/a');
+  log(`${header('07:00:00')}${call(4367)}${header('07:03:00')}${joined(ended(4367), ended(4418, ' (dry run: nothing recorded)'))}`);
+  t('a dry run\'s ending joined after a real one leaves the real one settled', on().state, 'n/a');
+  log(`${header('07:00:00')}${call(4367)}${header('07:03:00')}${joined(ended(4367, ' (dry run: nothing recorded)'), ended(4418))}`);
+  t('a dry run\'s ending joined before another settles nothing for its own PR', on().state, 'never');
+  const settles = (line) => new RegExp(flow('fix-try').trigger.settled).test(line);
+  t('a resumed try ended unrun settles, a PR that could not be read does not', [
+    settles('done: DS-1: its fix try 1 of 2 on PR #12 was not resumed, PR #12 was closed unmerged: the try is finished and the ticket done on its PR again'),
+    settles('DS-1: its fix try 1 of 2 on PR #12 was not spawned: the PR could not be read to check it is still open (x). The next pass reads it again')], [true, false]);
+}
+
 // DS-1465: the hourly watch, over rows set by hand and fake needs-you, findings and comment deps.
 {
   const W = join(S, 'watch');
