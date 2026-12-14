@@ -24,14 +24,33 @@
 //   node stuck-time.mjs link <cause> <issue number | #N | URL>     node stuck-time.mjs unlink <cause>
 //   node stuck-time.mjs                                            this week's and last week's lines
 // DESK_STUCK_NOW (ISO) stands in for the clock those lines are read at.
-import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { writeJsonAtomic } from './dir-lock.mjs';
-import { keys, prClosed } from './queue-store.mjs';
 import { unpromotedHolds } from './batch-state.mjs';
-import { HUMAN_CAPABILITY, REVIEW_WAIT, causeOfStuck } from './park-cause.mjs';
+import { writeJsonAtomic } from './dir-lock.mjs';
+import {
+  HUMAN_CAPABILITY,
+  REVIEW_WAIT,
+  causeOfStuck,
+} from './park-cause.mjs';
+import {
+  keys,
+  prClosed,
+} from './queue-store.mjs';
 import { reviewWaitOf } from './review-wait.mjs';
+import {
+  appendFileSync,
+  closeSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const fileOf = (state) => join(state, 'stuck-intervals.jsonl');
 const linksFile = (state) => join(state, 'stuck-links.json');
@@ -101,7 +120,7 @@ export function spawnHoldCause({ why = null, held = null, harm = null } = {}) {
   if (why === 'memory') return harm ? `memory harm: ${harm}` : 'memory: low available';
   if (why === 'lock') return 'lock';
   if (!held) return null;
-  return /maintenance/.test(held) ? 'maintenance' : /budget/.test(held) ? 'budget' : /health check/.test(held) ? 'health check' : 'config';
+  return /maintenance/.test(held) ? 'maintenance' : /^a timed spawn hold/.test(held) ? 'spawn hold' : /budget/.test(held) ? 'budget' : /health check/.test(held) ? 'health check' : 'config';
 }
 
 // The cause a usage spawn hold records for one held ticket: an escalation try waiting to start, new work
@@ -406,7 +425,7 @@ const many = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const CAUSE_NAMES = {
   'suite starts this pass': 'waiting for the test suite', 'test lock queue': 'queued for the test lock', collision: 'waiting on shared files',
   'base red': 'base branch red', 'gate reviewer down': 'outside reviewer down', usage: 'usage limit', lock: "waiting for the repo's shared-cap lock",
-  'memory: low available': 'low memory', maintenance: 'maintenance window', budget: 'batch budget', 'health check': 'health check failing', config: 'a config row',
+  'memory: low available': 'low memory', maintenance: 'maintenance window', 'spawn hold': 'timed spawn hold', budget: 'batch budget', 'health check': 'health check failing', config: 'a config row',
   [MERGE_HELD]: 'held for a merge', [PERSON_WAIT]: 'waiting on your step', [PUT_OFF]: 'question put off', [UNPROMOTED]: 'blocker not yet on the default branch',
   [REVIEW_WAITS]: 'review waiting on its subscription',
   [USAGE_CAUSES.login]: 'login usage limit', [USAGE_CAUSES.model]: 'model usage limit', [USAGE_CAUSES.pacing]: 'usage pacing',
