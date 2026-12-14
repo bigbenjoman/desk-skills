@@ -112,7 +112,10 @@ import {
   staleReads,
   unheld,
 } from './build-memo.mjs';
-import { claudeLogins, loginKey } from './claude-logins.mjs';
+import {
+  claudeLogins,
+  loginKey,
+} from './claude-logins.mjs';
 import { codexLogins } from './codex-usage.mjs';
 import { startRefresh } from './cost-cache.mjs';
 import { readCosts } from './costs.mjs';
@@ -760,7 +763,7 @@ export function interactive({
       const x = s.rows.find((row) => row.id != null && row.id === selId) ?? s.rows.find((row) => row.id != null);
       if (x?.repo) return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · enter or c change coding · r change reviewer · a add${undo ? ' · u undo' : ''} · ${cmdKeys}` };
       const copy = x?.fix ? ' · y copy command' : '';
-      const model = x?.sub?.tool === GO ? 'm model · ' : x?.sub?.tool === 'claude' && x.sub.codes ? `f ${x.sub.fullUntil ? 'end use to full' : 'use fully until reset'} · ` : '';
+      const model = x?.sub?.tool === GO ? 'm model · ' : x?.sub?.tool === 'claude' && x.sub.codes && (x.sub.switches || x.sub.fullUntil) ? `f ${x.sub.fullUntil ? 'end use to full' : 'use fully until reset'} · ` : '';
       return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · ${s.rows.length ? `c use for coding · r use for reviews · ${model}` : ''}a add${s.rows.length ? ` · x remove${copy}` : ''}${undo ? ' · u undo' : ''} · ${cmdKeys}` };
     }
     if (tab === 'whatsnew' && hasTabs()) {
@@ -1533,6 +1536,7 @@ export function interactive({
     const s = x.sub;
     if (saving) { msg = 'Still saving the last change.'; return; }
     if (s.tool !== 'claude' || !s.codes) { msg = `Only the Claude coding default can be used to full: it is the login new work switches away from. ${s.name} is not.`; return; }
+    if (!s.switches && !s.fullUntil) { msg = `This computer has no Claude fallback login, so new work stays on ${s.name} up to its limit already.`; return; }
     if (s.fullUntil) { saveFull('off', `✓ ${s.name} is no longer used to full. New work moves to the fallback at the switch share again.`); return; }
     if (!s.weekEnds) { msg = `${s.name} has no reading of its 7-day window yet, so desk can't tell when it resets. Press f again once it shows one.`; return; }
     saveFull(`${loginKey(s.login)} ${new Date(s.weekEnds).toISOString()}`, `✓ ${s.name} is ${fullUntilText(s.weekEnds)}. New workers start on it up to its limit; f ends it sooner.`);

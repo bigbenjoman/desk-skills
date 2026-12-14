@@ -3517,7 +3517,7 @@ function usageTable(repos, now, checked = null, keep = []) {
   for (const list of [claude, codex]) if (list.length === 1) list[0].use = { ...list[0].use, def: list[0].login, isDefault: true };
   holdsByAccount(claude, unlistedDefault(repos, claude.map((x) => x.login), now));
   const full = machineValue(FULL_UNTIL_KEY);
-  for (const x of claude) Object.assign(x, { limit: limitOf(x, now), fullUntil: fullUntil(full, x.login, now) });
+  for (const x of claude) Object.assign(x, { limit: limitOf(x, now), fullUntil: fullUntil(full, x.login, now), switches: !!uses.fallback && uses.fallback.dir !== x.login.dir });
   const follows = followsDefault(uses);
   // While the default is used to full its switch share is 100, over every repo's own (pass.mjs SWITCH_AT).
   const fullUntilAt = claude.find((x) => x.use.isDefault)?.fullUntil ?? null;
@@ -3782,7 +3782,7 @@ export function loginRow(x, now, cols = usageCols(null)) {
     ...fitCell([[cut(plan ?? '—', U_PLAN - 1), plan ? null : GREY]], U_PLAN), ...fitCell([[cut(m, cols.model - 1), mk]], cols.model),
     ...fitCell([roleCell(codesAll(x), x.pins?.coding ?? x.use?.pinned ?? [])], U_ROLE), ...fitCell([roleCell(reviewsAll(x), x.pins?.reviews ?? [])], U_ROLE), ...windows];
   const sub = { n: x.n ?? null, tool: x.tool, login: x.login, name: subName(x), codes: codesAll(x), reviews: reviewsAll(x),
-    running: x.workers ? x.workers.local + (x.workers.cloud ?? 0) : null, no, model: x.model ?? null, fullUntil: x.fullUntil ?? null, weekEnds: weekEnds(x, now) };
+    running: x.workers ? x.workers.local + (x.workers.cloud ?? 0) : null, no, model: x.model ?? null, fullUntil: x.fullUntil ?? null, weekEnds: weekEnds(x, now), switches: !!x.switches };
   return { id: rowId(x), segs: segs.filter(([s]) => s), line: segText(segs), login: x.login, check: x.check, use: x.use, fix: x.tool === GO ? null : fixCommand(x), sub };
 }
 const usageHead = (cols) => bold(`  ${pad('#', U_NO)}${pad('SUBSCRIPTION', cols.name)}${pad('PLAN', U_PLAN)}${pad('MODEL', cols.model)}${pad('CODING', U_ROLE)}${pad('REVIEWS', U_ROLE)}`
