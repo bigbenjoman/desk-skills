@@ -333,6 +333,19 @@ export function auditOutcome(a, timeoutMs) {
   return { breaks };
 }
 
+// The one line a pass prints for its audit, from auditOutcome's `outcome` and `log(breaks)`, which logs
+// them as desk findings and returns the invariants logged now. Every outcome prints a line: promises.mjs's
+// desk-q-audit flow reads any line but "did not run" as the audit running, so a clean pass that printed
+// nothing reads as an audit that stopped (DS-1665).
+export function auditLine(id, { why, breaks = [] }, log) {
+  if (why) return `desk-q audit: did not run for ${id} (${why})`;
+  if (!breaks.length) return `desk-q audit: ${id} clean`;
+  try {
+    const fresh = log(breaks);
+    return `desk-q audit: ${breaks.length} break${breaks.length === 1 ? '' : 's'} in ${id}${fresh.length ? `, ${fresh.join(', ')} logged as a desk finding` : ', each logged as a desk finding already today'}`;
+  } catch (e) { return `desk-q audit: ${breaks.length} break(s) in ${id} not logged as a desk finding (${String(e?.message ?? e).split('\n')[0]})`; }
+}
+
 // Logs each invariant `breaks` names as a desk finding in the findings log of the batch's state folder
 // `findingsDir` (desk-findings.mjs, which files it against desk-skills), at most once per invariant
 // per local day `day` (YYYY-MM-DD), kept in the repo's standing state folder `repoState` as

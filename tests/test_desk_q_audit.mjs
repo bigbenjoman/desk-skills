@@ -10,12 +10,13 @@ import { dirname, join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
-import { auditViews, auditOutcome, headerCounts, homeNeedsOf, sectionsOf, shownHold, liveWorkers, parseBreaks, passWorkers, ranAtPass, logBreaks, INVARIANTS } from '../desk/bin/desk-q-audit.mjs';
+import { auditViews, auditLine, auditOutcome, headerCounts, homeNeedsOf, sectionsOf, shownHold, liveWorkers, parseBreaks, passWorkers, ranAtPass, logBreaks, INVARIANTS } from '../desk/bin/desk-q-audit.mjs';
 import { heldBy, effectiveCap, capExceeded, latestLine } from '../desk/bin/pass-metrics.mjs';
 import { batchConcurrency } from '../desk/bin/batch-state.mjs';
 import { decideSlots } from '../desk/bin/pass/eligibility.mjs';
 import { readAsks } from '../desk/bin/asks.mjs';
 import { findingsPath, parseFinding } from '../desk/bin/desk-findings.mjs';
+import { FLOWS } from '../desk/bin/promises.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -671,6 +672,32 @@ t('auditOutcome: exit 1 naming no break did not run', auditOutcome({ status: 1, 
 t('auditOutcome: a timeout did not run', auditOutcome({ status: null, signal: 'SIGTERM' }, 60000).why, 'no answer within 60s');
 t('auditOutcome: exit 2 did not run', auditOutcome({ status: 2, stderr: 'usage' }, 60000).why, 'exited 2: usage');
 t('parseBreaks reads only known invariants', JSON.stringify(parseBreaks('cap: x\nnoise: y\ndesk-q audit: shop clean')), '[{"invariant":"cap","text":"x"}]');
+
+// ---- DS-1665: every audit a pass runs prints the line promises.mjs's desk-q-audit flow reads as its
+// evidence, a clean one included; one that did not run prints a line the flow does not count
+{
+  const ev = FLOWS.find((f) => f.id === 'desk-q-audit').evidence;
+  const line = (outcome, log = () => []) => auditLine('acme__shop', outcome, log);
+  const lines = {
+    clean: line({ breaks: [] }),
+    logged: line({ breaks: [{ invariant: 'cap', text: 'x' }] }, () => ['cap']),
+    already: line({ breaks: [{ invariant: 'cap', text: 'x' }, { invariant: 'cap', text: 'y' }] }),
+    unlogged: line({ breaks: [{ invariant: 'cap', text: 'x' }] }, () => { throw new Error('disk full\nmore'); }),
+    'did not run': line({ why: 'no answer within 60s' }),
+  };
+  t('DS-1665 each outcome prints its line', JSON.stringify(lines), JSON.stringify({
+    clean: 'desk-q audit: acme__shop clean',
+    logged: 'desk-q audit: 1 break in acme__shop, cap logged as a desk finding',
+    already: 'desk-q audit: 2 breaks in acme__shop, each logged as a desk finding already today',
+    unlogged: 'desk-q audit: 1 break(s) in acme__shop not logged as a desk finding (disk full)',
+    'did not run': 'desk-q audit: did not run for acme__shop (no answer within 60s)',
+  }));
+  const re = new RegExp(ev.pattern);
+  t('DS-1665 the flow reads the supervisor log', ev.path, '<state>/supervisor.log');
+  t('DS-1665 every audit that ran, a clean one included, is the flow\'s evidence, and one that did not run is not',
+    JSON.stringify(Object.fromEntries(Object.entries(lines).map(([k, l]) => [k, re.test(l)]))),
+    JSON.stringify({ clean: true, logged: true, already: true, unlogged: true, 'did not run': false }));
+}
 
 // ---- pass-metrics: held_by and the effective cap the pass records
 t('heldBy: a collision keeps its reason, the rest take the spawn hold',
