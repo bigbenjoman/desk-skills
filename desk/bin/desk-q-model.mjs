@@ -257,7 +257,10 @@ import {
   readyWaits,
 } from './desk-q-waits.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
-import { fullUntil } from './fallback-login.mjs';
+import {
+  fullUntil,
+  pacedFor,
+} from './fallback-login.mjs';
 import { statusLines as findingsStatus } from './findings-log.mjs';
 import {
   FIX_TRIES_MAX,
@@ -3237,7 +3240,9 @@ export function usageOf(repos, now, shown = repos) {
   const login = lineLogin();
   const own = heldFile(['usage reading', usageDir(), login?.configDir ?? null], () => readUsage({ dirs: stateDirs({ self: usageDir() }), login, now }));
   const reading = logins?.claude ? logins.claude.reading ?? NO_READING : own;
-  const pace = (r) => usagePace({ setting: pacingSetting(repoConfigValue(r.slug, 'usage-pacing')), usage: own.seven_day, now });
+  // A repo following the Claude default is not paced while the default is used to full, as its pass lifts it.
+  const full = (r) => (logins?.claude?.fullUntil && logins.claude.follows(r.slug) ? { fullUntil: logins.claude.fullUntil } : null);
+  const pace = (r) => pacedFor(usagePace({ setting: pacingSetting(repoConfigValue(r.slug, 'usage-pacing')), usage: own.seven_day, now }), full(r));
   const heldBy = shown.filter((r) => r.q && !r.error && ((p) => p.hold && !p.bad)(pace(r))).map((r) => r.name);
   return { reading, running: machineRunning(repos), held: heldBy.length > 0, heldBy, logins };
 }
