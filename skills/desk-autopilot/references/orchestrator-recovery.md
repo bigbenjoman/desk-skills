@@ -273,7 +273,7 @@ re-running a ticket from scratch.
   it. A running session is never switched to another login mid-session: it is moved only once it has
   ended at the limit. Where config §3b "Switch to the fallback login at %" is under `100` and the
   default passes it short of its limit, each worker still running on the default is sent the
-  mid-stage handoff signal once (`pass/share-handoff-run.mjs`, read by `hooks/desk-handoff.py` as the
+  mid-stage handoff signal once (`desk/bin/pass/share-handoff-run.mjs`, read by `hooks/desk-handoff.py` as the
   context threshold crossed), so it writes its own handoff while the default has usage left, and its
   next session starts on the fallback from that briefing. A repo pinned to an email never falls back, and with no fallback, or a fallback that is
   signed out, signed in to the default's own account, or at its own limit too, the workers wait for
