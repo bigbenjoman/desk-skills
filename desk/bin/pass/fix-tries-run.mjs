@@ -122,7 +122,7 @@ export function fixReads(ctx, t, s, dirty, dirtyFiles) {
     // The criteria the ticket file's Decisions settle, so a measurement asked and answered is not asked again.
     settled: () => ctx.settledOf(t.key),
     // The review gaps the person accepted on the PR at its head, which get no fix try (DS-1674).
-    accepted: () => ctx.acceptedAt(n, s.head),
+    accepted: () => ctx.acceptedAt(t, s.head),
     comments: (id) => {
       const r = reviewComments(ctx, id);
       if (r.error) ctx.out.push(`fix tries: PR #${n} (${t.key}): its review's inline comments could not be read (${r.error}), so only its body's findings count`);

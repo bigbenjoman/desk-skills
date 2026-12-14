@@ -3905,10 +3905,11 @@ function logAgentAccept(t, n, post) {
 }
 const ACCEPT_FIELDS = 'state,isDraft,headRefOid,body,comments,reviews';
 const readAccepting = (n) => JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', ACCEPT_FIELDS], { fresh: true }));
-// The review gaps the person accepted on PR n since desk's review at `head` (fix-tries.mjs acceptedGaps),
-// read live as below, so the fix tries step opens no try for one (DS-1674). [] where it cannot be read.
-function acceptedAt(n, head) {
-  try { return acceptedGaps(readAccepting(n), { logins: conflictHandle, head }); } catch { return []; }
+// The review gaps the person accepted on ticket t's PR since desk's review at `head` that settleAcceptance
+// would send to a worker (fix-tries.mjs acceptedGaps), read live as below with its logins, so the fix
+// tries step opens no try for one (DS-1674). [] where it cannot be read.
+function acceptedAt(t, head) {
+  try { return acceptedGaps(t, readAccepting(t.result.pr), { logins: conflictHandle, head }); } catch { return []; }
 }
 // One ticket's PR, as the loop below reads it: true once it requeued the ticket for a worker on the PR.
 // The fix-tries step calls it too, for a PR it has just found stuck on gaps desk settles itself

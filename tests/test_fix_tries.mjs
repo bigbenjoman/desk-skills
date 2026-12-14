@@ -544,7 +544,8 @@ t('#1434 grant negative: nor on a closed PR, nor while another fix waits for its
   const codePr = (comments, o = {}) => accPr(comments, { reviews: [{ author: { login: 'me' }, submittedAt: '2026-11-20T10:00:00Z', body: personBody(1, CODE_GAP) }], ...o });
   const ACCEPTS_AC3 = 'I accept this requirement gap as it stands on this PR:\n- AC3: "export includes VAT"';
   const prv = codePr([said('me', '2026-11-20T11:00:00Z', ACCEPTS_AC3)]);
-  const accepted3 = acceptedGaps(prv, accOpts);
+  const T0 = accT({ stuck: null });
+  const accepted3 = acceptedGaps(T0, prv, accOpts);
   const review = { pr: 702, head: HEAD, verdict: { gaps: '1' }, body: personBody(1, CODE_GAP) };
   t('DS-1674 AC4 the loop, reproduced: with the acceptance unread, the accepted gap still listed on the head\'s verdict gets a review fix try', reviewFix(tk(), review, { judgement: 'yes' })?.fix?.kind, 'review');
   t('DS-1674 acceptedGaps reads the gap the person\'s comment after the review accepts', JSON.stringify(accepted3), JSON.stringify([CODE_GAP.slice(2)]));
@@ -559,18 +560,27 @@ t('#1434 grant negative: nor on a closed PR, nor while another fix waits for its
   t('DS-1674 AC2 beside a P1, the try fixes the P1 alone: the accepted gap is neither counted nor quoted', `${mixed?.call} | ${mixed?.fix.what} | ${mixed?.fix.gaps}`, 'requeue | review not clean: 1 P1 | undefined');
   const other = reviewFix(tk(), { ...review, verdict: { gaps: '2' }, body: personBody(2, CODE_GAP, '- AC4: "the CSV has a header" — no header row') }, { judgement: 'yes', accepted: accepted3 });
   t('DS-1674 AC2 an unaccepted gap beside it still gets its try, quoting it alone', `${other?.call} ${other?.fix.what} ${JSON.stringify(other?.fix.gaps)}`, `requeue review not clean: 1 gap ${JSON.stringify(['AC4: "the CSV has a header" — no header row'])}`);
-  t('DS-1674 negative: an acceptance before the review accepts nothing, so the gap keeps its try', `${JSON.stringify(acceptedGaps(codePr([said('me', '2026-11-20T09:00:00Z', ACCEPTS_AC3)]), accOpts))} ${reviewFix(tk(), review, { judgement: 'yes', accepted: [] })?.call}`, '[] requeue');
-  t('DS-1674 negative: nor anyone else\'s, nor at another head', `${JSON.stringify(acceptedGaps(codePr([said('stranger', '2026-11-20T11:00:00Z', ACCEPTS_AC3)]), accOpts))} ${JSON.stringify(acceptedGaps(prv, { ...accOpts, head: 'b'.repeat(40) }))}`, '[] []');
+  t('DS-1674 negative: an acceptance before the review accepts nothing, so the gap keeps its try', `${JSON.stringify(acceptedGaps(T0, codePr([said('me', '2026-11-20T09:00:00Z', ACCEPTS_AC3)]), accOpts))} ${reviewFix(tk(), review, { judgement: 'yes', accepted: [] })?.call}`, '[] requeue');
+  t('DS-1674 negative: nor anyone else\'s, nor at another head', `${JSON.stringify(acceptedGaps(T0, codePr([said('stranger', '2026-11-20T11:00:00Z', ACCEPTS_AC3)]), accOpts))} ${JSON.stringify(acceptedGaps(T0, prv, { ...accOpts, head: 'b'.repeat(40) }))}`, '[] []');
   const fix = acceptedFix(accT({ stuck: null }), prv, accOpts);
   t('DS-1674 AC1 the accepted route sends an untagged gap the person accepted to a gaps fix at the head, as a tagged one', `${fix?.fix.kind} ${fix?.fix.head === HEAD} ${JSON.stringify(fix?.acceptance.gaps)}`, `gaps true ${JSON.stringify([CODE_GAP.slice(2)])}`);
   t('DS-1674 AC1 whose worker posts the verdict again at the head with the gap moved into accepted', fixBrief(tk({ key: 'T-1', fix: fix.fix })).includes("post that round's verdict again at the same head"), true);
   const two = codePr([said('me', '2026-11-20T11:00:00Z', 'Accepted: AC3 as built.'), said('me', '2026-11-20T12:00:00Z', 'Accepted: AC4 as built.')],
     { reviews: [{ author: { login: 'me' }, submittedAt: '2026-11-20T10:00:00Z', body: personBody(2, CODE_GAP, '- AC4: "the CSV has a header" — no header row') }] });
   const both = acceptedFix(accT({ stuck: null }), two, accOpts);
-  t('DS-1674 AC1 gaps accepted in two comments are all read, and the worker is given both', `${acceptedGaps(two, accOpts).length} ${both?.acceptance.gaps.length} ${both?.fix.answer.includes('AC3 as built') && both.fix.answer.includes('AC4 as built')} ${both?.fix.accepted.endsWith('-12')}`, '2 2 true true');
+  // A gap is dropped from the try only where settleAcceptance's acceptedFix sends its worker: the two agree.
+  const sent = accT({ stuck: null, fix: { ...fix.fix, finished: true } });
+  t('DS-1674 once the worker for this acceptance has run and the verdict still lists the gap, it is open again: no silent wait, the tries take it',
+    `${JSON.stringify(acceptedGaps(sent, prv, accOpts))} ${acceptedFix(sent, prv, accOpts)} ${reviewFix(sent, review, { judgement: 'yes', accepted: () => acceptedGaps(sent, prv, accOpts) })?.fix?.kind}`, '[] null review');
+  const byOpener = codePr([said('me', '2026-11-20T11:00:00Z', ACCEPTS_AC3)], { reviews: [{ ...prv.reviews[0], author: { login: 'cloud-opener' } }] });
+  t('DS-1674 a verdict by a login settleAcceptance does not read (a cloud PR\'s opener) accepts nothing here either, so the gap keeps its try',
+    `${JSON.stringify(acceptedGaps(T0, byOpener, accOpts))} ${acceptedFix(T0, byOpener, accOpts)}`, '[] null');
+  t('DS-1674 the undraft step reads accepted gaps with settleAcceptance\'s logins (cfg.handle), never the widened verdict logins',
+    readFileSync(new URL('../desk/bin/pass/undraft.mjs', import.meta.url), 'utf8').includes('acceptedGaps(tk, v, { logins: cfg.handle, head })'), true);
+  t('DS-1674 AC1 gaps accepted in two comments are all read, and the worker is given both', `${acceptedGaps(T0, two, accOpts).length} ${both?.acceptance.gaps.length} ${both?.fix.answer.includes('AC3 as built') && both.fix.answer.includes('AC4 as built')} ${both?.fix.accepted.endsWith('-12')}`, '2 2 true true');
   const reposted = codePr([said('me', '2026-11-20T11:00:00Z', ACCEPTS_AC3)], { reviews: [...prv.reviews, { author: { login: 'me' }, submittedAt: '2026-11-20T12:00:00Z', body: gapBody('p0=0 p1=0 p2=0', 0, ['### Requirement gaps', 'None.', '', '### Accepted', `- ${CODE_GAP.slice(2)}`]) }] });
   t('DS-1674 AC3 once the verdict is posted again with the gap accepted, nothing is left accepted-but-open, and the PR moves on as with no gaps',
-    `${JSON.stringify(acceptedGaps(reposted, accOpts))} ${reviewFix(tk(), { ...review, verdict: { gaps: '0' }, body: reposted.reviews[1].body }, { judgement: 'yes', accepted: () => acceptedGaps(reposted, accOpts) })}`, '[] null');
+    `${JSON.stringify(acceptedGaps(T0, reposted, accOpts))} ${reviewFix(tk(), { ...review, verdict: { gaps: '0' }, body: reposted.reviews[1].body }, { judgement: 'yes', accepted: () => acceptedGaps(T0, reposted, accOpts) })}`, '[] null');
 }
 t('#1434 AC3 negative: not one stuck on a gap the person settles another way, nor a merged PR', `${awaitsAcceptance(accT({ stuck: { why: `review gaps only you can settle: ${PERSON_GAP.slice(2)}` } }))} ${awaitsAcceptance(accT({ pr_status: { state: 'MERGED' } }))}`, 'false false');
 t('DS-585 recommendedOf reads the last Recommended: and drops a trailing full stop', `${recommendedOf(`${REC_GAP}.`)}|${recommendedOf(PERSON_GAP)}`, `${REC}|null`);

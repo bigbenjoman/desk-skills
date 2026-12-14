@@ -1991,32 +1991,33 @@ export function routableGaps(t, reviewBody = null) {
 // a fix try, which may post no review, could never record it. Every acceptance posted since the review is
 // quoted, so the worker records each gap they accept; the newest names the fix.
 export function acceptedFix(t, v, { logins }) {
+  if (t.fix && !t.fix.finished) return null;
+  const r = acceptancesAtHead(t, v, logins);
+  if (!r) return null;
+  return { acceptance: { ...r.newest, gaps: r.accepted }, fix: { ...gapsFix({ pr: t.result.pr, head: r.head, ready: v.isDraft === false, answer: r.all.map(acceptedAnswer).join('\n\n') }), accepted: r.newest.url ?? r.newest.at } };
+}
+// The gaps acceptedFix would send to a worker on ticket t's PR (`v` as it reads it): settled by the person,
+// so reviewFix opens no fix try for them. [] where there are none, or the PR has moved off `head`. One read
+// with acceptedFix's, so a gap given no try is always one that worker is sent for: once it has been, and
+// the verdict still lists the gap, the gap is read as open again and takes the fix tries as before.
+export function acceptedGaps(t, v, { logins, head = v?.headRefOid }) {
+  return v?.headRefOid === head ? acceptancesAtHead(t, v, logins)?.accepted ?? [] : [];
+}
+// The acceptances by the §1 GitHub handle (the first of `logins`) posted since desk's latest review at the
+// open PR's head, on the gaps that review lists: { head, newest, all, accepted }, accepted being the gaps
+// any of them names. null where there are none, or the newest already went to ticket t's gaps worker.
+function acceptancesAtHead(t, v, logins) {
   const handle = String(logins ?? '').split(',')[0].trim();
-  if (!handle || v?.state !== 'OPEN' || !v.headRefOid || (t.fix && !t.fix.finished)) return null;
-  const head = v.headRefOid;
-  const review = verdictReviewAt(v.reviews, logins, head);
+  if (!handle || v?.state !== 'OPEN' || !v.headRefOid) return null;
+  const review = verdictReviewAt(v.reviews, logins, v.headRefOid);
   if (!review) return null;
   const items = [...(v.comments ?? []), ...(v.reviews ?? [])];
   const opts = { handle, since: review.submittedAt };
   const gaps = reviewGaps(review.body);
-  const a = acceptanceOn(gaps, items, opts);
-  if (!a || (t.fix?.kind === 'gaps' && t.fix.accepted === (a.url ?? a.at))) return null;
+  const newest = acceptanceOn(gaps, items, opts);
+  if (!newest || (t?.fix?.kind === 'gaps' && t.fix.accepted === (newest.url ?? newest.at))) return null;
   const all = acceptancesOn(gaps, items, opts);
-  const accepted = gaps.filter((g) => all.some((x) => x.gaps.includes(g)));
-  return { acceptance: { ...a, gaps: accepted }, fix: { ...gapsFix({ pr: t.result.pr, head, ready: v.isDraft === false, answer: all.map(acceptedAnswer).join('\n\n') }), accepted: a.url ?? a.at } };
-}
-// The gaps desk's latest review at the PR's head lists that a comment or review by the §1 GitHub handle
-// posted since accepts (acceptedFix reads the same): settled by the person, so reviewFix opens no fix try
-// for them and the pass sends them to acceptedFix's worker instead. `v` as acceptedFix reads it; [] where
-// none are, or the PR has moved off `head`.
-export function acceptedGaps(v, { logins, head = v?.headRefOid }) {
-  const handle = String(logins ?? '').split(',')[0].trim();
-  if (!handle || !head || v?.headRefOid !== head) return [];
-  const review = verdictReviewAt(v.reviews, logins, head);
-  if (!review) return [];
-  const gaps = reviewGaps(review.body);
-  const all = acceptancesOn(gaps, [...(v.comments ?? []), ...(v.reviews ?? [])], { handle, since: review.submittedAt });
-  return gaps.filter((g) => all.some((x) => x.gaps.includes(g)));
+  return { head: v.headRefOid, newest, all, accepted: gaps.filter((g) => all.some((x) => x.gaps.includes(g))) };
 }
 // The acceptance the pass posts as the §1 GitHub handle where config §3 accept-review-gaps is yes
 // (accept-gaps.mjs grantComment), for the gaps only that comment accepts on desk's latest review at the
