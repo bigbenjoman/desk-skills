@@ -161,6 +161,11 @@ export const LOCK_HANDOFF_MIN = 10;
 export const LOCK_EXIT_KEY = 'lock-exit-resume';
 const LOCK_EXIT_MODES = Object.freeze(['off', 'shadow', 'on']);
 export const lockExitMode = (v) => { const s = String(v ?? '').trim(); return LOCK_EXIT_MODES.includes(s) ? s : 'off'; };
+// Background reads outside the GitHub mirror (gh-direct-reads.mjs): `log` sends and logs them, `deny`
+// has desk's gh wrapper refuse them. Anything else, and an unset row, reads as log.
+export const DIRECT_READS_KEY = 'gh-direct-reads';
+const DIRECT_READS_MODES = Object.freeze(['log', 'deny']);
+export const directReadsMode = (v) => (String(v ?? '').trim() === 'deny' ? 'deny' : 'log');
 // Cloud cap: adjust from data (cloud-cap.mjs reads them). Here, as this file imports nothing: some
 // suites run it on its own.
 export const CLOUD_ADJUST_KEY = 'cloud-cap-adjust';
@@ -220,6 +225,8 @@ const BENCH_RULES = Object.freeze({
     why: 'GraphQL points an hour the GitHub mirror may spend on one repo before it snapshots that repo at most every 10 minutes; a quarter of the hourly limit of the bucket the repo reads from (1,350 of an App installation\'s 5,400) when unset' },
   'github-budget-hold': onOffRule('github-budget-hold',
     'on holds new worker spawns while the GitHub core or GraphQL budget is below github-reserve\'s reserve (used up, with that row off) and resets over 10 minutes from now; off when unset, so spawns go as usual'),
+  [DIRECT_READS_KEY]: { text: true, problem: (v) => (DIRECT_READS_MODES.includes(v) ? null : `\`${DIRECT_READS_KEY}\` is "${v}": want log or deny`),
+    why: 'deny has desk\'s gh wrapper refuse a background read that bypasses the GitHub mirror (gh-direct-reads.mjs), with the budget exit code; log when unset, which sends it and logs it in the GitHub call log' },
   [LOCK_PRIORITY_KEY]: { text: true, problem: (v) => (LOCK_PRIORITY_MODES.includes(v) ? null : `\`${LOCK_PRIORITY_KEY}\` is "${v}": want off, log or on`),
     why: 'on never skips the lock wait of a base sync or red-main repair; off when unset (log reads as off: where a repair goes in the queue is lock-order\'s)' },
   [LOCK_ORDER_KEY]: { text: true, problem: (v) => (LOCK_ORDER_MODES.includes(v) ? null : `\`${LOCK_ORDER_KEY}\` is "${v}": want ${LOCK_ORDER_MODES.join(', ')}`),
@@ -275,7 +282,7 @@ const BENCH_RULES = Object.freeze({
 // fails on one that is not).
 export const ON_OFF_KEYS = Object.freeze(Object.keys(BENCH_RULES).filter((k) => BENCH_RULES[k].onOff));
 // The lever rows profileProblems checks, each with what reads as off when its row is wrong.
-const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off'], [LOCK_PRIORITY_KEY, 'lock priority stays off'], [LOCK_ORDER_KEY, 'the lock queue stays first in, first out'], [LOCK_REPAIR_LANE_KEY, 'repairs get no lane of their own'],[LOCK_DURABLE_KEY, 'lock requests stay dropped when their owner exits'], [LOCK_EXIT_KEY, 'a worker waits for a busy lock'], ['vmmem-reclaim', 'the WSL reclaim stays off'], [PAUSED_LOGIN_MOVE_KEY, 'a paused worker waits on its own login'], [HOME_PINNED_LINES_KEY, 'home shows no line per pinned login'], ['gh-call-log', 'gh calls go unlogged'], ['github-mirror', 'the GitHub mirror stays idle'], ['github-reserve', 'the mirror keeps no reserve'], ['github-budget-hold', 'a low GitHub budget holds no spawn'], ['github-mirror-reads', 'every PR read stays live']]);
+const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off'], [LOCK_PRIORITY_KEY, 'lock priority stays off'], [LOCK_ORDER_KEY, 'the lock queue stays first in, first out'], [LOCK_REPAIR_LANE_KEY, 'repairs get no lane of their own'],[LOCK_DURABLE_KEY, 'lock requests stay dropped when their owner exits'], [LOCK_EXIT_KEY, 'a worker waits for a busy lock'], ['vmmem-reclaim', 'the WSL reclaim stays off'], [PAUSED_LOGIN_MOVE_KEY, 'a paused worker waits on its own login'], [HOME_PINNED_LINES_KEY, 'home shows no line per pinned login'], ['gh-call-log', 'gh calls go unlogged'], ['github-mirror', 'the GitHub mirror stays idle'], ['github-reserve', 'the mirror keeps no reserve'], ['github-budget-hold', 'a low GitHub budget holds no spawn'], ['github-mirror-reads', 'every PR read stays live'], [DIRECT_READS_KEY, 'background reads outside the mirror are sent and logged']]);
 
 // ---- lease kinds ------------------------------------------------------------------------------
 // The lease broker's kinds (leases.mjs takes its list from here, as this file cannot import it) and
