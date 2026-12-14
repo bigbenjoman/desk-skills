@@ -720,9 +720,13 @@ import {
   logMarkers,
 } from './pass/advance.mjs';
 import {
+  capAsksOf,
   decideBaseGate,
   decideBaseRed,
+  keepsBaseRed,
   redChecks,
+  spellGreenAfter,
+  writeSpell,
 } from './pass/base-gate.mjs';
 import {
   repairStall,
@@ -9467,7 +9471,7 @@ const repoGql = (query, vars = {}) => {
   try { const v = E.declaredValue('infra-owner'); owner = v && !/^(you|none|todo)$/i.test(v.trim()) ? v.trim() : null; } catch { /* unread: none named */ }
   // A reviewer new to the record, or a PR new to its waits, is read from GitHub (gate-reviewer.mjs seeded).
   const seed = (login, prs, cold) => GR.seedRead(repoGql, GH_REPO, login, prs, cold);
-  out.push(...GR.reviewerStep(E.repoStateOf(STATE), { seen: externalSeen, waits: externalWaits, owner, repo: GH_REPO, dry: DRY, batch: E.batchName() ?? null, live: liveNamed(), seed }));
+  out.push(...GR.reviewerStep(E.repoStateOf(STATE), { seen: externalSeen, waits: externalWaits, owner, repo: GH_REPO, dry: DRY, batch: E.batchName() ?? null, live: liveNamed(), seed, urgent: BASE_RED ? (k) => E.isBaseRedKey(k, DEFAULT_BRANCH) : null }));
 }
 // Each merged ticket's PR time by stage (merge-stages.mjs stagesStep), read from its GitHub timeline
 // once it has merged, a few a pass, into the repo's merge-stages.jsonl and, with the ledger lever on,
@@ -10383,7 +10387,7 @@ runPhase({
 // only once the driver has removed its record (a green read): one left stale, or caught mid-write and
 // unreadable, says nothing about the base now, so the batch's is kept as it is.
 let baseRedNotice = null;
-let capDropFailed = false;
+let capDropFailed = false, spellFailed = false;
 {
   const kept = readBaseRed(STATE);
   runPhase({
@@ -10393,17 +10397,16 @@ let capDropFailed = false;
       line: BASE_RED ? batchLine(BASE_RED, { held: baseRedHeld, repair: baseRedRepair }) : null,
       repair: BASE_RED ? baseRedRepairMark : null,
       liveRepair: !!BASE_RED && baseRedLive(),
-      capAsks: capAsksOf(),
+      capAsks: capAsksOf(queue().tickets, readAsks(E.repoStateOf(STATE)).filter((a) => isCapAsk(a.text, DEFAULT_BRANCH))),
       repairWait: BASE_RED && baseRedRepair?.needs ? `${BASE_RED.branch}: RED BASE REPAIR — ${baseRedRepair.off ?? baseRedRepair.line ?? `repair ticket ${baseRedRepair.key} is ${baseRedRepair.state}`}` : null,
-      repairStart: REPAIR_WAIT,
-      at: PASS_AT, dry: DRY,
+      repairStart: REPAIR_WAIT, repairRows: Object.values(everyTicket(queue())).filter((x) => E.isBaseRedKey(x.key, DEFAULT_BRANCH)),
+      at: PASS_AT, dry: DRY, greenRead: BASE_RED ? spellGreenAfter(E.repoStateOf(STATE), BASE_RED.branch, BASE_RED.since, PASS_AT) : null, readNow: BASE_NOW?.state ?? null,
     }),
     decide: decideBaseRed,
-    // A cap ask that could not be taken off keeps the batch's red record, which the decision lists
-    // before it, so the next pass, still holding it, tries again.
-    handlers: { ...PHASE_HANDLERS, 'set-batch': (a) => { if (!(capDropFailed && a.fields.includes('base_red=null'))) q('set-batch', ...a.fields); }, notice: (a) => { baseRedNotice = a.line; },
-      // The repair-cap ask a red base put on needs-you goes once the base reads green, and its mark with it,
-      // so a later red past the cap asks again.
+    // A cap ask that could not be taken off, or a spell line that could not be written, keeps the batch's red record (keepsBaseRed), so the next pass, still holding it, tries again.
+    handlers: { ...PHASE_HANDLERS, 'set-batch': (a) => { if (!keepsBaseRed(a.fields, { capDropFailed, spellFailed })) q('set-batch', ...a.fields); }, notice: (a) => { baseRedNotice = a.line; },
+      spell: (a) => { if (capDropFailed) return; const w = writeSpell(E.repoStateOf(STATE), a); if (!w.ok) spellFailed = true; report.recovered.push(w.line); },
+      // The repair-cap ask a red base put on needs-you goes once the base reads green, and its mark with it, so a later red past the cap asks again.
       'drop-cap-ask': (a) => {
         let gone;
         try { gone = removeAsk(E.repoStateOf(STATE), a.id); } catch (e) { capDropFailed = true; report.recovered.push(`${DEFAULT_BRANCH}: its repair-cap ask ${a.id} could not be taken off needs-you (${lastLine(e.message)}); the next pass tries again`); return; }
@@ -10412,14 +10415,6 @@ let capDropFailed = false;
       } },
     report,
   });
-}
-// The repair-cap asks to take off once the base reads green, each { id, key }: every cap ask on needs-you
-// for this base, found by its text, with the live row marked with it (key null where that row is archived
-// or never took the mark), and each live row still marked for an ask no longer there, so its mark clears.
-function capAsksOf() {
-  const marked = Object.values(queue().tickets).filter((t) => t.cap_asked != null);
-  const ids = new Set([...readAsks(E.repoStateOf(STATE)).filter((a) => isCapAsk(a.text, DEFAULT_BRANCH)).map((a) => a.id), ...marked.map((t) => t.cap_asked)]);
-  return [...ids].map((id) => ({ id, key: marked.find((t) => t.cap_asked === id)?.key ?? null }));
 }
 
 // The report's lines after the ledger (pass/report.mjs decideReportLines): a §4 Merge hold on the

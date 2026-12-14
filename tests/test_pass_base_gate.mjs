@@ -2,7 +2,8 @@
 // layer: L1
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { readFileSync } from 'node:fs';
-import { decideBaseGate, decideBaseRed, sliceLabel, baseGateRed, baseChecksHold, redChecks } from '../desk/bin/pass/base-gate.mjs';
+import { decideBaseGate, decideBaseRed, sliceLabel, baseGateRed, baseChecksHold, redChecks, recordSpell, spellGreenAfter, keepsBaseRed } from '../desk/bin/pass/base-gate.mjs';
+import { scratch } from './scratch.mjs';
 import { normaliseRollup, parseStateChecks } from '../desk/bin/gate.mjs';
 import { batchLine } from '../desk/bin/base-red.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
@@ -257,7 +258,144 @@ t('sliceLabel says no slice as null', sliceLabel(undefined), null);
     j([notices(decide({ recorded: rec, repair: 'main-red-2', at: minsOn(20) })).length, recordOf(decide({ recorded: rec, repair: 'main-red-2', at: minsOn(20) }))?.repair]), j([0, 'main-red-2']));
 
   t('AC4 once the driver reads it green, the record is cleared', j(batchWrites(decide({ recorded: esc, red: null, line: null }))), j(['base_red=null']));
-  t('AC4 with nothing said', j(decide({ recorded: esc, red: null, line: null }).filter((a) => a.type !== 'set-batch')), '[]');
+  t('AC4 with nothing said but the spell\'s line', j(decide({ recorded: esc, red: null, line: null }).filter((a) => !['set-batch', 'spell'].includes(a.type))), '[]');
+  // Each spell's phase times, kept on the record pass by pass, are one line once it ends.
+  const repairRows = (fields = {}) => [{ key: 'base-red-main-20261118113000', added_at: minsOn(1), spawned_at: minsOn(12), ...fields },
+    { key: 'base-red-main-20261117090000', added_at: '2026-11-17T09:00:00.000Z', merged_at: '2026-11-17T12:00:00.000Z', result: { pr: 700 } }];
+  const s1 = recordOf(decide({ recorded: rec, at: minsOn(15), repairRows: repairRows(), repair: 'base-red-main-20261118113000' }));
+  t('DS-1659 AC3 the record keeps this spell\'s repair as it spawned, and not an earlier spell\'s merged one',
+    j(s1?.repairs_seen), j({ 'base-red-main-20261118113000': { spawned: minsOn(12), pr: null, opened: null, merged: null } }));
+  const s2 = recordOf(decide({ recorded: s1, at: minsOn(40), repairRows: repairRows({ draft_pr: 901 }), repair: 'base-red-main-20261118113000' }));
+  t('DS-1659 AC3 its PR is opened at the first pass that reads it', j(s2?.repairs_seen?.['base-red-main-20261118113000']), j({ spawned: minsOn(12), pr: 901, opened: minsOn(40), merged: null }));
+  const s3 = recordOf(decide({ recorded: s2, at: minsOn(50), repairRows: repairRows({ result: { pr: 901 }, merged_at: minsOn(130) }), repair: 'base-red-main-20261118113000' }));
+  t('DS-1659 AC3 a later pass keeps when it was first read, and adds the merge', j(s3?.repairs_seen?.['base-red-main-20261118113000']), j({ spawned: minsOn(12), pr: 901, opened: minsOn(40), merged: minsOn(130) }));
+  const ended = decide({ recorded: s3, red: null, line: null, at: minsOn(160), repairRows: repairRows({ result: { pr: 901 }, merged_at: minsOn(130) }) });
+  const sp = ended.find((a) => a.type === 'spell');
+  t('DS-1659 AC3 green writes the spell as one line: detected, spawned, PR opened, merged, green, each phase timed, the longest named',
+    j([sp?.line.detected, sp?.line.green, sp?.line.minutes, sp?.line.phases.map((p) => `${p.from}>${p.to}:${p.minutes}`), sp?.line.longest, sp?.line.repairs.map((r) => r.key)]),
+    j([SINCE, minsOn(160), 160, ['detected>repair spawned:12', 'repair spawned>PR opened:28', 'PR opened>repair merged:90', 'repair merged>green:30'], 'PR opened → repair merged', ['base-red-main-20261118113000']]));
+  t('DS-1659 AC3 with its report line', sp?.words, `main: RED BASE spell over, red 2.7h from ${SINCE}: detected → repair spawned 12m, repair spawned → PR opened 28m, PR opened → repair merged 1.5h, repair merged → green 30m (longest: PR opened → repair merged)`);
+  const byHand = decide({ recorded: rec, red: null, line: null, at: minsOn(200), repairRows: [] }).find((a) => a.type === 'spell');
+  t('DS-1659 AC3 a spell no repair ran in is one phase, detected to green', j([byHand?.line.phases, byHand?.line.longest]), j([[{ from: 'detected', to: 'green', minutes: 200 }], 'detected → green']));
+  // A spell that ended and a new one that began between two passes: the old one's line comes before the
+  // record is replaced, its green the new spell's start.
+  const NEXT = minsOn(300), nextRed = { ...red, since: NEXT };
+  const gap = decide({ recorded: s3, red: nextRed, at: minsOn(310), repairRows: repairRows({ result: { pr: 901 }, merged_at: minsOn(130) }) });
+  const gapSpell = gap.find((a) => a.type === 'spell');
+  t('DS-1659 AC3 a spell replaced by a new one no pass saw the green between writes its line before the record is replaced',
+    j([gap.map((a) => a.type).slice(0, 2), gapSpell?.line.detected, gapSpell?.line.green, gapSpell?.line.green_by, gapSpell?.line.phases.at(-1), recordOf(gap)?.since]),
+    j([['spell', 'set-batch'], SINCE, NEXT, 'next red', { from: 'repair merged', to: 'green', minutes: 170 }, NEXT]));
+  t('DS-1659 AC3 and its report line says the green is taken from the next spell', /no pass read its green, so it is taken as the next spell's start/.test(gapSpell?.words ?? ''), true);
+  // Its repair opened, merged and went green, then a new red, all inside one pass interval: the PR first
+  // read on this pass is stamped after the taken green, and that phase is left out, not the whole line.
+  const onlySpawned = recordOf(decide({ recorded: rec, at: minsOn(15), repairRows: repairRows(), repair: 'base-red-main-20261118113000' }));
+  const quick = decide({ recorded: onlySpawned, red: nextRed, at: minsOn(310), repairRows: repairRows({ result: { pr: 902 }, merged_at: minsOn(130) }) }).find((a) => a.type === 'spell');
+  t('DS-1659 AC3 a replaced spell whose PR was first read after the next red still writes its line, without that phase',
+    j(quick?.line.phases.map((p) => `${p.from}>${p.to}`)), j(['detected>repair spawned', 'repair spawned>repair merged', 'repair merged>green']));
+  // The new spell's repair already spawned when the pass reads the red: it is not the old spell's.
+  const newRepair = { key: 'base-red-main-20261118163000', added_at: minsOn(301), spawned_at: minsOn(302) };
+  const both = decide({ recorded: rec, red: nextRed, at: minsOn(310), repairRows: [newRepair], repair: newRepair.key });
+  const bothSpell = both.find((a) => a.type === 'spell');
+  t('DS-1659 AC3 the new spell\'s repair, spawned before the pass, is not the replaced spell\'s, and the old line is written',
+    j([bothSpell?.line.repairs.map((r) => r.key), bothSpell?.line.phases.map((p) => `${p.from}>${p.to}`), Object.keys(recordOf(both)?.repairs_seen ?? {})]),
+    j([[], ['detected>green'], [newRepair.key]]));
+  t('DS-1659 AC3 the same spell read again, or a dry run, writes no such line',
+    j([decide({ recorded: s3, at: minsOn(140) }).some((a) => a.type === 'spell'), decide({ recorded: s3, red: nextRed, dry: true }).some((a) => a.type === 'spell')]), j([false, false]));
+  t('DS-1659 AC3 a stale driver record, or a dry run, writes no spell', j([decide({ recorded: s3, red: null, known: false, line: null }), decide({ recorded: s3, red: null, line: null, dry: true })]), '[[],[]]');
+  // Every batch that held the red writes to the repo's one file, so one spell stays one line: the fuller.
+  const SD = scratch('base-red-spells-');
+  const spells = () => readFileSync(`${SD}/base-red-spells.jsonl`, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  // Every batch copies the spell's start from the one driver record, so the same spell has the same `detected`.
+  const other = { ...byHand.line, green: minsOn(170) };
+  const kept = [recordSpell(SD, other).kept, recordSpell(SD, sp.line).kept, recordSpell(SD, other).kept, recordSpell(SD, { ...other, branch: 'release' }).kept];
+  t('DS-1659 AC3 one spell written by two batches is one line in the repo file, the one with more phases; another branch\'s is its own',
+    j([kept, spells().map((l) => [l.branch, l.phases.length])]), j([['added', 'replaced', 'already', 'added'], [['main', 4], ['release', 1]]]));
+  // Two spells back to back: the first's green is the second's start (`green_by: 'next red'`), so the two
+  // touch there and are still two lines, whichever has more phases.
+  const BD = scratch('base-red-spells-back-');
+  const firstOf = { ...gapSpell.line }, secondOf = { ...sp.line, detected: NEXT, green: minsOn(400) };
+  const backToBack = [recordSpell(BD, firstOf).kept, recordSpell(BD, secondOf).kept, recordSpell(BD, { ...byHand.line, detected: NEXT, green: minsOn(400) }).kept];
+  t('DS-1659 AC3 a spell starting where a replaced one\'s green was taken is a line of its own',
+    j([backToBack, readFileSync(`${BD}/base-red-spells.jsonl`, 'utf8').trim().split('\n').map((l) => JSON.parse(l).detected)]), j([['added', 'added', 'already'], [SINCE, NEXT]]));
+  // Another batch whose pass missed the second spell closes the first at the second's green, as one long
+  // line: it is cut back to the second's start, whichever batch writes first, and the two stay two lines.
+  const missed = { ...sp.line, green: minsOn(400) };
+  const cut = (dir, order) => { order.forEach((l) => recordSpell(dir, l)); return readFileSync(`${dir}/base-red-spells.jsonl`, 'utf8').trim().split('\n').map((l) => JSON.parse(l)); };
+  const after = cut(scratch('base-red-spells-missed-'), [firstOf, secondOf, missed]), before = cut(scratch('base-red-spells-missed-first-'), [missed, firstOf, secondOf]);
+  const shape = (ls) => ls.map((l) => [l.detected, l.green, l.green_by ?? null]);
+  t('DS-1659 AC3 a batch that missed the next spell does not merge two spells into one line, written after or before the others',
+    j([shape(after), shape(before), before[0].phases.map((p) => `${p.from}>${p.to}`)]),
+    j([[[SINCE, NEXT, 'next red'], [NEXT, minsOn(400), null]], [[SINCE, NEXT, 'next red'], [NEXT, minsOn(400), null]],
+      ['detected>repair spawned', 'repair spawned>PR opened', 'PR opened>repair merged', 'repair merged>green']]));
+  // A spell is matched by its start, never by overlapping times, so no write order folds two spells into
+  // one line: neither line ended by a next red (a batch that missed the green and the next spell closes
+  // the first at the second's green), and both so ended at different starts (a batch that missed the
+  // second spell closes the first at the third's start). Each keeps only its own repairs.
+  const spell2Repair = { key: 'base-red-main-20261118163000', spawned: minsOn(302), pr: null, opened: null, merged: null };
+  const wide = (green, by) => ({ ...sp.line, green, ...(by ? { green_by: by } : {}), repairs: [...sp.line.repairs, spell2Repair] });
+  const sorted = (ls) => shape(ls).sort((a, b) => Date.parse(a[0]) - Date.parse(b[0]));
+  const ownRepairs = (ls) => ls.find((l) => l.detected === SINCE)?.repairs.map((r) => r.key);
+  const noNext = { ...sp.line }, bWide = wide(minsOn(400)), cWide = wide(minsOn(500), 'next red');
+  const noNextRuns = [[noNext, secondOf, bWide], [bWide, noNext, secondOf], [bWide, secondOf, noNext], [noNext, bWide, secondOf]]
+    .map((order, k) => cut(scratch(`base-red-spells-nonext-${k}-`), order));
+  t('DS-1659 AC3 a batch that missed a green and the next spell, with neither line ended by a next red, keeps two spells, in any order',
+    j(noNextRuns.map((ls) => [sorted(ls), ownRepairs(ls)])), j(noNextRuns.map(() => [[[SINCE, minsOn(160), null], [NEXT, minsOn(400), null]], ['base-red-main-20261118113000']])));
+  const bothNextRuns = [[firstOf, cWide, secondOf], [cWide, secondOf, firstOf], [cWide, firstOf, secondOf], [secondOf, cWide, firstOf]]
+    .map((order, k) => cut(scratch(`base-red-spells-bothnext-${k}-`), order));
+  t('DS-1659 AC3 two lines both ended by a next red at different starts keep two spells, in any order',
+    j(bothNextRuns.map((ls) => [sorted(ls), ownRepairs(ls)])), j(bothNextRuns.map(() => [[[SINCE, NEXT, 'next red'], [NEXT, minsOn(400), null]], ['base-red-main-20261118113000']])));
+  // A green only a pass read: the driver keeps its `since` while main goes red again, so a later batch
+  // record starts its spell at the green the spells log holds (`spell_from`), not at the ended spell's start,
+  // and a batch that held the red across that green and missed it cannot fold the two into one line.
+  const passGreen = (orderB) => {
+    const GD = scratch('base-red-spells-passgreen-');
+    const write = (acts) => { const l = acts.find((a) => a.type === 'spell')?.line; if (l) recordSpell(GD, l); return l; };
+    const none = spellGreenAfter(GD, 'main', SINCE, minsOn(20));
+    write(decide({ recorded: rec, red: null, line: null, at: minsOn(10) }));
+    const greenRead = spellGreenAfter(GD, 'main', SINCE, minsOn(20));
+    const rec2 = recordOf(decide({ at: minsOn(20), greenRead, readNow: 'red' }));
+    const bLine = decide({ recorded: rec, red: null, line: null, at: minsOn(30) });
+    if (orderB === 'first') write(bLine);
+    const second = write(decide({ recorded: rec2, red: null, line: null, at: minsOn(30) }));
+    if (orderB !== 'first') write(bLine);
+    return [none, greenRead, rec2?.since, rec2?.spell_from, second?.detected, shape(readFileSync(`${GD}/base-red-spells.jsonl`, 'utf8').trim().split('\n').map((l) => JSON.parse(l)))];
+  };
+  t('DS-1659 AC3 a green only a pass read starts the next record\'s spell there, and the two spells stay two lines whichever batch writes first',
+    j([passGreen('first'), passGreen('last')]),
+    j([0, 1].map(() => [null, minsOn(10), SINCE, minsOn(10), minsOn(10), [[SINCE, minsOn(10), null], [minsOn(10), minsOn(30), null]]])));
+  // The batch left holding the next spell held its record through that green, and the driver kept its
+  // `since`: its record ends at the green the log holds, and a new one starts there.
+  const heldGreen = () => {
+    const GD = scratch('base-red-spells-heldgreen-');
+    const write = (acts) => { const l = acts.find((a) => a.type === 'spell')?.line; if (l) recordSpell(GD, l); return l; };
+    write(decide({ recorded: rec, red: null, line: null, at: minsOn(10) }));
+    const held = decide({ recorded: rec, at: minsOn(20), greenRead: spellGreenAfter(GD, 'main', SINCE, minsOn(20)), readNow: 'red' });
+    const endedLine = write(held), recH = recordOf(held);
+    const again = decide({ recorded: recH, at: minsOn(25), greenRead: spellGreenAfter(GD, 'main', SINCE, minsOn(25)), readNow: 'red' });
+    write(decide({ recorded: recH, red: null, line: null, at: minsOn(30) }));
+    return [[endedLine?.detected, endedLine?.green, endedLine?.green_by ?? null], notices(held).length, recH?.spell_from, again.some((a) => a.type === 'spell') || notices(again).length,
+      shape(readFileSync(`${GD}/base-red-spells.jsonl`, 'utf8').trim().split('\n').map((l) => JSON.parse(l)))];
+  };
+  t('DS-1659 AC3 a record held through a green only a pass read ends at that green, and the next spell is a line of its own',
+    j(heldGreen()), j([[SINCE, minsOn(10), null], 1, minsOn(10), 0, [[SINCE, minsOn(10), null], [minsOn(10), minsOn(30), null]]]));
+  // A pass that could not read the base now (unread, or no completed run yet) holds the driver's red as it
+  // stands: the green in the log is no sign of a new spell after it, so neither record starts one there.
+  const G10 = minsOn(10);
+  const blind = ['unread', 'unknown', null].map((readNow) => {
+    const held = decide({ recorded: rec, at: minsOn(20), greenRead: G10, readNow }), fresh = recordOf(decide({ at: minsOn(20), greenRead: G10, readNow }));
+    return [held.some((a) => a.type === 'spell'), notices(held).length, recordOf(held)?.spell_from ?? null, fresh?.since, fresh?.spell_from ?? null];
+  });
+  t('DS-1659 AC3 a pass that read the base unread or unknown starts no spell at a green in the log, held or new',
+    j(blind), j(['unread', 'unknown', null].map(() => [false, 0, null, SINCE, null])));
+  t('DS-1659 AC3 the green read is only the branch\'s, from the driver\'s since on, and no later than now',
+    j([spellGreenAfter(SD, 'release', minsOn(0), minsOn(1000)), spellGreenAfter(SD, 'main', minsOn(1), minsOn(1000)), spellGreenAfter(SD, 'main', SINCE, minsOn(100))]), j([minsOn(170), null, null]));
+  t('DS-1659 AC3 an unwritable state folder is said, not thrown', j([recordSpell(`${SD}/base-red-spells.jsonl/x`, sp.line).ok]), j([false]));
+  const rep = [`base_red=${j({ since: NEXT })}`];
+  t('DS-1659 AC3 a spell line not written keeps the record, cleared or replaced, for the next pass to write it',
+    j([keepsBaseRed(['base_red=null'], { spellFailed: true }), keepsBaseRed(rep, { spellFailed: true }), keepsBaseRed(['base_red=null']), keepsBaseRed(rep)]), j([true, true, false, false]));
+  t('DS-1659 AC3 a cap ask not taken off keeps it from being cleared, not from being replaced',
+    j([keepsBaseRed(['base_red=null'], { capDropFailed: true }), keepsBaseRed(rep, { capDropFailed: true })]), j([true, false]));
+  // Twelve passes writing the one file at once start processes, so that case is in test_base_red.mjs (L2).
   t('AC4 a stale driver record keeps the batch\'s as it is', j(decide({ recorded: esc, red: null, known: false, line: null })), '[]');
   t('no red base and none recorded: nothing', j(decide({ red: null, line: null })), '[]');
   t('a dry run says the notice and records nothing', j([notices(decide({ dry: true })).length, batchWrites(decide({ dry: true }))]), j([1, []]));
@@ -291,7 +429,7 @@ t('sliceLabel says no slice as null', sliceLabel(undefined), null);
     j([decide({ recorded: esc, red: null, line: null, capAsks: [{ key: null, id: 4 }] }).filter((a) => a.type === 'drop-cap-ask'), decide({ red: null, line: null, capAsks: [{ key: null, id: 4 }] })]),
     j([[{ type: 'drop-cap-ask', key: null, id: 4 }], []]));
   t('DS-1126 AC3 the cap asks are taken off before the record is cleared, so a failed one can keep it',
-    j(decide({ recorded: esc, red: null, line: null, capAsks: [{ key: 'k', id: 3 }] }).map((a) => a.type)), j(['drop-cap-ask', 'set-batch']));
+    j(decide({ recorded: esc, red: null, line: null, capAsks: [{ key: 'k', id: 3 }] }).map((a) => a.type)), j(['drop-cap-ask', 'spell', 'set-batch']));
   t('DS-1126 AC3 a stale driver record, or a dry run, takes nothing off', j([decide({ recorded: esc, red: null, known: false, line: null, capAsks: [{ key: 'k', id: 3 }] }), decide({ recorded: esc, red: null, line: null, dry: true, capAsks: [{ key: 'k', id: 3 }] })]), '[[],[]]');
 }
 
