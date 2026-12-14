@@ -202,7 +202,7 @@
 //                                             hold every new local worker on this computer until that
 //                                             time, lift the hold, or say it (spawn-hold.mjs); a hold
 //                                             with no end time is refused, exit 2
-//   node desk-env.mjs costs detect           print the GitHub repos, Vercel teams and projects and AWS
+//   node desk-env.mjs costs detect            print the GitHub repos, Vercel teams and projects and AWS
 //                                             profiles this computer can see
 //   node desk-env.mjs costs propose [edits]   print which name each source would be saved under, merged
 //                                             with ~/.config/desk/costs.md; writes nothing
