@@ -35,15 +35,32 @@
 //
 // auditViews(input) -> [{ invariant, text }], one per break, [] when clean. logBreaks, below, is what
 // a pass does with them, and the one write here.
-import { readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
 import { cutText } from './cut-text.mjs';
 import { baseFixKey } from './desk-env.mjs';
-import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
-import { addFindings, findingEntry, parseFinding } from './findings-log.mjs';
-import { endedNormally, logStage } from './harvest.mjs';
-import { FRESH_LOG_MS, runningHere, runsInCloud } from './pass/shared.mjs';
+import {
+  withDirLock,
+  writeJsonAtomic,
+} from './dir-lock.mjs';
+import {
+  addFindings,
+  findingEntry,
+  parseFinding,
+} from './findings-log.mjs';
+import {
+  endedNormally,
+  logStage,
+} from './harvest.mjs';
 import { capExceeded } from './pass-metrics.mjs';
+import {
+  FRESH_LOG_MS,
+  runningHere,
+  runsInCloud,
+} from './pass/shared.mjs';
+import {
+  readFileSync,
+  statSync,
+} from 'node:fs';
+import { join } from 'node:path';
 
 export const INVARIANTS = ['render', 'counts', 'workers', 'pass-running', 'ready-hold', 'finishing', 'conflict', 'cap', 'needs', 'width', 'tools'];
 // The invariants whose break stops a desk-q key working, not only misreports something.

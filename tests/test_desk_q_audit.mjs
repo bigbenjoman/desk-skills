@@ -5,18 +5,51 @@
 // registry under a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT; then the pure checks
 // (desk-q-audit.mjs auditViews) fed a fixture per invariant, pass-metrics.mjs's held_by and cap, and
 // logBreaks's once-a-day desk finding. Nothing touches your real ~/.claude, ~/.config/desk or state.
-import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
-import { scratch } from './scratch.mjs';
-import { auditViews, auditLine, auditOutcome, headerCounts, homeNeedsOf, sectionsOf, shownHold, liveWorkers, parseBreaks, passWorkers, ranAtPass, logBreaks, INVARIANTS } from '../desk/bin/desk-q-audit.mjs';
-import { heldBy, effectiveCap, capExceeded, latestLine } from '../desk/bin/pass-metrics.mjs';
-import { batchConcurrency } from '../desk/bin/batch-state.mjs';
-import { decideSlots } from '../desk/bin/pass/eligibility.mjs';
 import { readAsks } from '../desk/bin/asks.mjs';
-import { findingsPath, parseFinding } from '../desk/bin/desk-findings.mjs';
+import { batchConcurrency } from '../desk/bin/batch-state.mjs';
+import {
+  findingsPath,
+  parseFinding,
+} from '../desk/bin/desk-findings.mjs';
+import {
+  INVARIANTS,
+  auditLine,
+  auditOutcome,
+  auditViews,
+  headerCounts,
+  homeNeedsOf,
+  liveWorkers,
+  logBreaks,
+  parseBreaks,
+  passWorkers,
+  ranAtPass,
+  sectionsOf,
+  shownHold,
+} from '../desk/bin/desk-q-audit.mjs';
+import {
+  capExceeded,
+  effectiveCap,
+  heldBy,
+  latestLine,
+} from '../desk/bin/pass-metrics.mjs';
+import { decideSlots } from '../desk/bin/pass/eligibility.mjs';
 import { FLOWS } from '../desk/bin/promises.mjs';
+import { scratch } from './scratch.mjs';
+import {
+  spawn,
+  spawnSync,
+} from 'node:child_process';
+import {
+  mkdirSync,
+  readFileSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
