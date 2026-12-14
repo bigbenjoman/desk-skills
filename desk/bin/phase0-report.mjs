@@ -261,7 +261,7 @@ const startRecords = (x, pin = null) => {
     lever_fp: s?.lever_fp ?? null, system_bytes: s?.system_bytes ?? null, prompt_bytes: s?.prompt_bytes ?? null,
     agents_bytes: s?.agents_bytes ?? null, desk_read_bytes: read ?? null,
     // The model and effort it was launched with, as its spawn line names them (`default`: none passed).
-    model: s?.model ?? null, effort: s?.effort ?? null, ...(s?.escalate ? { escalate: s.escalate } : {}),
+    ...(s?.model != null ? { model: s.model } : {}), ...(s?.effort != null ? { effort: s.effort } : {}), ...(s?.escalate ? { escalate: s.escalate } : {}),
     ...(s?.model_fallback ? { model_fallback: s.model_fallback } : {}),
     ...(s?.finder_fallback ? { finder_fallback: s.finder_fallback } : {}),
     ...models[i],
