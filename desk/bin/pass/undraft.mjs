@@ -45,7 +45,7 @@
 //   judge {key, pr, head, gate, dispute, finding}   -> the ruling on a disputed review finding (pass/shared.mjs judgeDisputes)
 import { cutText } from '../cut-text.mjs';
 import { undraftCall, undraftComment, personHold, redraftAsk, redraftAnswered, repairSaid, verdictReadAt, verdictAtHead } from '../undraft.mjs';
-import { reviewFix, instructionFix, conflictFix, syncFix, renamesFix, reviewTry, draftChecksFix, draftGateTry, captureTry, outsideRerunWait, personState, prInConflict, treeConflicting } from '../fix-tries.mjs';
+import { acceptedGaps, reviewFix, instructionFix, conflictFix, syncFix, renamesFix, reviewTry, draftChecksFix, draftGateTry, captureTry, outsideRerunWait, personState, prInConflict, treeConflicting } from '../fix-tries.mjs';
 import { latestPerCheck, normaliseRollup } from '../gate.mjs';
 import { dragCells, dragFiles } from '../evidence.mjs';
 import { FOLLOW_ON_MAX } from '../harvest.mjs';
@@ -269,7 +269,11 @@ export function* decideUndraft(snap) {
     else if (gated) rf = null;
     else if (gateFix) rf = gateFix;
     else if (c.call === 'findings') {
-      const fixFor = (tk) => reviewFix(tk, { pr: n, head, verdict: c.verdict, body: c.review, comments }, { judgement: cfg.judgement, workerMay: cfg.workerMay, outside: () => reads.outside?.(n, head, t.key) ?? null, title: () => reads.title?.(t.key) ?? null, settled: () => reads.settled?.(t.key) ?? [] });
+      const fixFor = (tk) => reviewFix(tk, { pr: n, head, verdict: c.verdict, body: c.review, comments }, { judgement: cfg.judgement, workerMay: cfg.workerMay, outside: () => reads.outside?.(n, head, t.key) ?? null, title: () => reads.title?.(t.key) ?? null, settled: () => reads.settled?.(t.key) ?? [],
+        // The gaps the person accepted since the review, read off this same PR view: no fix try for them (DS-1674).
+        // With settleAcceptance's logins (cfg.handle), never the widened `handle`: a gap is dropped only where
+        // that step can send the worker that records it.
+        accepted: () => acceptedGaps(tk, v, { logins: cfg.handle, head }) });
       rf = yield* judgeDisputes(t, fixFor(t), { pr: n, head, body: c.review, dry: snap.dry, refix: fixFor });
     }
     // A draft the outage step re-ran this pass, its hold cleared, waits for that run, as a ready PR does.
