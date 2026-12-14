@@ -96,6 +96,7 @@ import { fileURLToPath } from 'node:url';
 import { leverStates, leversFrozen, queueFile, repoSlug, stateDir, subscriptionsPath, thisRepoSubscription, SAFE_ID } from './desk-env.mjs';
 import { MODEL_LEGACY_ON, legacyModelValue } from './config-schema.mjs';
 import { REGISTRY, KEPT_STATES, leverFingerprints, preconditions, repoValues, unassignableText, isValued, armOn, heldValues, leverEvaluated, inBand, notDrawing, startScoped, stopsArms, trialArms, trialValues } from './lever-registry.mjs';
+import { workerModelMoved } from './launched-model.mjs';
 import { appendWith, isStateChange, logFile, read, spendsNeedsYou } from './lever-log.mjs';
 import { pinAtAdmission } from './lever-pin.mjs';
 import { readQueue } from './batch-state.mjs';
@@ -626,11 +627,11 @@ function drawGroup(out, { slug, size, machine, events, byLever, frozen, random, 
 // carrying a worker-model value but its baseline drops its arm, trial id, value and set entry, so its arms
 // never differ by model; so does one outside its bands, or one that drew no arm of it and neither carries
 // it in the set nor has it set by hand, so no ticket off its trial launches on its baseline's setting.
-function sameModel({ registry, size, set, arms, trialIds, leverValues, byLever }) {
-  const wm = Object.values(registry).find((l) => l.model === 'worker');
-  const moved = !!wm && set.includes(wm.name) && leverValues[wm.name] != null && leverValues[wm.name] !== wm.baseline;
+// One the levers row pins (row_set) is no trial, so it stays as the row put it.
+function sameModel({ registry, size, set, arms, trialIds, leverValues, byLever, states = {} }) {
+  const moved = workerModelMoved(set, leverValues, registry);
   for (const [name, l] of Object.entries(registry)) {
-    if (!l.same_model) continue;
+    if (!l.same_model || states[name] === 'pinned') continue;
     if (!moved && inBand(l, size) && (arms[name] != null || set.includes(name) || byLever[name]?.state === 'overridden')) continue;
     delete arms[name];
     delete trialIds[name];
@@ -670,9 +671,10 @@ function draw({ slug, key, size, machine = hostname(), events, states, frozen, v
   const roomFor = (l) => (factorialRoom ??= capRoom(inFlight, registry, l.ramp.cap, FACTORIAL_KEY));
   for (const name of Object.keys(registry)) {
     const row = states[name];
-    // The row names no value, so it pins a lever with more than two arms only on its row_value.
+    // The row names no value, so it pins a lever with more than two arms only on its row_value, or with
+    // none where it declares row_set.
     if (row === 'pinned' && isValued(registry[name])) {
-      if (registry[name].row_value) { set.push(name); leverValues[name] = registry[name].row_value; } else refused.push(name);
+      if (registry[name].row_value) { set.push(name); leverValues[name] = registry[name].row_value; } else if (registry[name].row_set) set.push(name); else refused.push(name);
       continue;
     }
     if (row === 'pinned') { set.push(name); continue; }
@@ -751,7 +753,7 @@ function draw({ slug, key, size, machine = hostname(), events, states, frozen, v
     if (l.values.includes(arms[name])) leverValues[name] = arms[name];
     else if (!set.includes(name)) leverValues[name] = l.baseline;
   }
-  sameModel({ registry, size, set, arms, trialIds, leverValues, byLever });
+  sameModel({ registry, size, set, arms, trialIds, leverValues, byLever, states });
   const at = now.toISOString();
   const valued = Object.keys(leverValues).length ? { values: leverValues } : {};
   const none = Object.keys(cloudOff).length ? { drew_none: cloudOff } : {};
@@ -809,8 +811,8 @@ export function assignPin(key, {
   if (trial) trial = checked.trial;
   arms = checked.arms;
   // A lever with more than two arms is never pinned by the row, which names no value for it, but on
-  // its row_value.
-  const rowRefused = Object.keys(states).filter((n) => states[n] === 'pinned' && isValued(registry[n]) && !registry[n].row_value);
+  // its row_value, or with none where it declares row_set.
+  const rowRefused = Object.keys(states).filter((n) => states[n] === 'pinned' && isValued(registry[n]) && !registry[n].row_value && !registry[n].row_set);
   const refusedText = (names) => (names.length ? `levers: the levers row names ${names.join(', ')}, which ha${names.length === 1 ? 's' : 've'} more than two arms and no value the row can give, so ${key} is not pinned with ${names.length === 1 ? 'it' : 'them'}; leave ${names.length === 1 ? 'it' : 'them'} to auto` : null);
   const rowPin = () => pinAtAdmission({ on: Object.keys(states).filter((n) => states[n] === 'pinned' && !rowRefused.includes(n)) }, now);
   const warn = (...lines) => [...armsRefused, ...lines].filter(Boolean).join('\n') || null;

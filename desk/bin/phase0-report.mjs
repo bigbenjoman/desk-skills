@@ -485,6 +485,9 @@ export function ticketRow({ q, state, slug, batch = null, t, records, ciRuns = n
     // arm it drew.
     pin_mismatch: off.length > 0,
     ...(off.length && off.every((s) => s.worker_fallback && !offPin(t, { ...s, model_fallback: null })) ? { worker_fallback_only: true } : {}),
+    // `model_fallback_only` where each is off it for nothing but a model fallback of any lever, which a
+    // same_model lever's evaluation keeps in the arm it drew and counts as a launch on another model.
+    ...(off.length && off.every((s) => !offPin(t, { ...s, model_fallback: null })) ? { model_fallback_only: true } : {}),
     // What the starts after the first cost, as a share of `cost`, by cause and failure class (rework.mjs).
     rework_share: rework.share, rework_cost: rework.cost, rework_by_cause: rework.by_cause, rework_by_class: rework.by_class,
     rework_starts: rework.starts,

@@ -178,6 +178,8 @@ const PS = [
   t('issue-1587 AC1 cloud_ok makes a ticket cloud-able, and so does an older location=cloud', [cloudAble({ cloud_ok: true }), cloudAble({ location: 'cloud' }), cloudAble({})], [true, true, false]);
   t('issue-1587 AC1 not once its PR is read: what follows runs here', cloudAble({ cloud_ok: true, location: 'cloud', result: { pr: 4 } }), false);
   t('issue-1587 nor once it has started on this computer: its work is in a local worktree', cloudAble({ cloud_ok: true, start_place: { where: 'local' } }), false);
+  t('DS-1633 nor one carrying an effort arm, its medium baseline included: a cloud session takes no effort',
+    [cloudAble({ cloud_ok: true, levers: { set: [], values: { effort: 'medium' } } }), cloudAble({ cloud_ok: true, levers: { set: ['effort'], values: { effort: 'low' } } })], [false, false]);
   t('issue-1587 a resume of a cloud-able ticket runs here', startsInCloud({ cloud_ok: true, resume: 'pending' }), false);
   t('issue-1689 AC1 a pin to this computer overrides triage\'s runs: cloud, until location=auto clears it (stored as none)',
     [startsInCloud({ cloud_ok: true, location: 'local' }), startsInCloud({ cloud_ok: true, location: null })], [false, true]);

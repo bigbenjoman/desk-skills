@@ -698,9 +698,10 @@ export function frontWaitsPass(tickets, { spawnable = [], slotStopAt = null, slo
 // writes cloud_ok; a ticket admitted before that carries location=cloud), no PR of its is read yet, and
 // it has not started on this computer (its work is then in a local worktree, and stays there). Where it
 // runs is decided when it starts (placeAtStart), not at admission. One pinned to this computer
-// (pinnedLocal) is not, whatever triage's `runs:` said, until `location=auto` clears the pin.
+// (pinnedLocal) is not, whatever triage's `runs:` said, until `location=auto` clears the pin. Nor is one
+// carrying an effort arm's value (effortDrawn), its baseline included: a cloud session takes no effort.
 export const cloudAble = (t) => (t?.cloud_ok === true || t?.location === 'cloud') && !cloudPrHere(t)
-  && !pinnedLocal(t) && t.cloud?.pr_at == null && t.result?.pr == null && t.start_place?.where !== 'local';
+  && !pinnedLocal(t) && t.cloud?.pr_at == null && t.result?.pr == null && t.start_place?.where !== 'local' && !effortDrawn(t);
 // ---- trust pins ----
 // The reason a pin to this computer carries when it was made only because `login` (the one cloud
 // sessions start on) had not trusted this checkout: queue.mjs local <KEY> --reason login-trust:<name>.

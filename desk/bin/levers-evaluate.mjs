@@ -154,11 +154,9 @@ const overStages = (by, key, stages) => (r) => {
 const WORKER_STARTS = REGISTRY['worker-model'].mechanism.starts;
 export const workerUsd = overStages('cost_by_stage', 'usd', WORKER_STARTS);
 export const workerPoints = overStages('points_by_stage', 'points', WORKER_STARTS);
-// The effort lever's: the dollars of the worker starts it sets, over how many of them a ticket made (a Fable
-// escalation's run is booked as `escalation`, so neither counts it).
-const EFFORT_ARM_STARTS = REGISTRY.effort.mechanism.starts;
-export const effortUsd = overStages('cost_by_stage', 'usd', EFFORT_ARM_STARTS);
-export const effortStarts = (r) => (r.start_records ?? []).filter((s) => EFFORT_ARM_STARTS.includes(String(s.stage)) && s.escalate !== 'fable').length;
+// The effort lever sets the same worker starts: its mechanism is workerUsd over how many of them a ticket
+// made (a Fable escalation's run is booked as `escalation`, so neither counts it).
+export const effortStarts = (r) => (r.start_records ?? []).filter((s) => WORKER_STARTS.includes(String(s.stage)) && s.escalate !== 'fable').length;
 // What review cost a ticket: its `cost_by_stage` (withLedgerCost) under every run that can hold a desk-review
 // round, and the seats run in shadow beside them. `cost_by_stage` books a run under the stage it started at,
 // so these are the runs started at Stage 4b or later (a worker hands off before 4b), the fix tries (`task`)
@@ -181,7 +179,7 @@ export const MECHANISMS = Object.freeze({
   codex: { num: (r) => r.codex_dead, den: (r) => r.review_rounds },
   'review-reuse': { num: (r) => r.review_rounds, den: () => 1 },
   // Worker-stage dollars per worker start.
-  effort: { num: effortUsd, den: effortStarts },
+  effort: { num: workerUsd, den: effortStarts },
   'finder-model': { num: (r) => r.cost, den: (r) => r.starts },
   // Dollars at list prices over every measured step of the ticket's asks (withAsks), per asking ticket.
   'question-handling': { num: (r) => r.ask_usd, den: () => 1 },
@@ -687,9 +685,10 @@ export const costCompleteByArm = (rows) => byArm(rows, (rs) => ({ tickets: rs.le
 
 // Why a row is left out of a lever's evidence, or null. `map` is the recount's fingerprint map. A row off
 // its pin for nothing but starts its drawn worker model could not run (phase0-report.mjs
-// worker_fallback_only) stays in a worker lever's evidence, under the arm it drew.
+// worker_fallback_only) stays in a worker lever's evidence, under the arm it drew; one off it for nothing
+// but a model fallback (model_fallback_only) stays in a same_model lever's, whose launch check counts it.
 export function excludedWhy(r, lever, fp, map = null, registry = REGISTRY) {
-  if (r.pin_mismatch && !(r.worker_fallback_only && registry[lever]?.model === 'worker')) return 'pin_mismatch';
+  if (r.pin_mismatch && !(r.worker_fallback_only && registry[lever]?.model === 'worker') && !(r.model_fallback_only && registry[lever]?.same_model)) return 'pin_mismatch';
   if (cloudUsageMissing(r)) return CLOUD_USAGE_MISSING;
   if (lever && r.location === 'cloud' && needsLocal(registry[lever])) return RAN_IN_CLOUD;
   if (registry[lever]?.model === 'text' && otherStage7Model(r, registry[lever])) return OTHER_STAGE7_MODEL;

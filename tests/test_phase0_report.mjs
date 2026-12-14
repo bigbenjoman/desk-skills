@@ -696,6 +696,8 @@ t('AC1: spawn-worker\'s line carries the claude version and a hash per declared 
     row('dead-resume').start_records.map((s) => `${s.launched_model ?? null} ${s.other_model_step}`).join('; '), 'claude-fable-5-2 escalation; null escalation');
   t('DS-1634 a Stage 7 start is the text model\'s where its record says so, whichever model that is', ['stage7-text', 'stage7-own', 'stage7-baseline'].map((k) => row(k).start_records[0].other_model_step ?? 'arm').join(' '), 'stage7-text-model arm stage7-text-model');
   t('DS-1634 AC4 one off its pin for anything else does not',['finder', 'codex', 'proven'].map((k) => `${row(k).pin_mismatch} ${!!row(k).worker_fallback_only}`).join(', '), 'true false, true false, false false');
+  t('DS-1633 a ticket off its pin only for a model fallback says so, for the effort lever to keep, and one off it for a finder fallback does not',
+    ['fallback', 'finder', 'proven'].map((k) => `${row(k).pin_mismatch} ${!!row(k).model_fallback_only}`).join(', '), 'true true, true false, false false');
 }
 
 if (fails) { console.log(`\n${fails} failure(s)`); process.exit(1); }

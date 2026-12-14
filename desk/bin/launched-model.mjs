@@ -111,11 +111,15 @@ export const proofWords = (proof) => Object.entries(proof).map(([arm, n]) => `${
 // an arm's starts mismatched, the lever holds, naming the arm and its share.
 export const EFFORT_LEVER = 'effort';
 export const MAX_MISMATCH = 0.1;
-const movedModel = (pin, registry) => {
+// Whether a ticket with the pin set `set` and lever values `values` carries a worker-model value but its
+// baseline: the draw gives such a ticket no arm of a same_model lever (levers-auto.mjs sameModel), and its
+// starts count here as on another model.
+export function workerModelMoved(set, values, registry = REGISTRY) {
   const wm = registry[WORKER_LEVER];
-  const v = pin?.values?.[WORKER_LEVER];
-  return !!wm && v != null && v !== wm.baseline && (pin.set ?? []).includes(WORKER_LEVER);
-};
+  const v = values?.[WORKER_LEVER];
+  return !!wm && v != null && v !== wm.baseline && (set ?? []).includes(WORKER_LEVER);
+}
+const movedModel = (pin, registry) => workerModelMoved(pin?.set, pin?.values, registry);
 // Why worker start `s` of a ticket with pin `pin` launched off the effort `want`: 'unrecorded', 'effort' or
 // 'model', or null where it launched on it.
 function launchedOff(s, want, pin, registry) {

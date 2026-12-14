@@ -171,6 +171,12 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   t('a row pin of a valued lever is refused, with a warning', [rp.pin.set.includes('wrappers'), rp.pin.arms.wrappers ?? null, /names wrappers, which has more than two arms/.test(rp.warning ?? '')], [false, null, true]);
   const rpOff = assignPin('RP-2', { slug: 'valued-row-off', size: 'S', states: { ...rowStates('preflight'), wrappers: 'pinned' }, now: NOW, registry: reg });
   t('and in a repo with no auto', [rpOff.pin.set, /names wrappers/.test(rpOff.warning ?? '')], [['preflight'], true]);
+  // DS-1633: effort declares row_set, so a row naming it still pins it, with no value, at any size, and
+  // the worker reads §3b Worker effort as before.
+  const efRow = assignPin('EFR-1', { slug: 'effort-row', size: 'M', states: { ...rowStates('auto'), effort: 'pinned' }, random: seededRandom(1), now: NOW });
+  const efRowOff = assignPin('EFR-2', { slug: 'effort-row-off', size: 'M', states: { ...rowStates('preflight'), effort: 'pinned' }, now: NOW });
+  t('DS-1633 a row pin of effort puts it in the set with no value, an M ticket too, unwarned',
+    [efRow.pin.set.includes('effort'), efRow.pin.values?.effort ?? null, /names effort/.test(efRow.warning ?? ''), efRowOff.pin.set.includes('effort'), /names effort/.test(efRowOff.warning ?? '')], [true, null, false, true, false]);
   // A valued lever declared but not on trial here leaves the repo's on/off blocks and draws as they were.
   const drawsIn = (slug, later) => {
     byHand(slug, 'wrappers', 'reverted', daysAgo(1));

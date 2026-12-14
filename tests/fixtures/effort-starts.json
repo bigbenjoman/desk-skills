@@ -41,6 +41,14 @@
     ],
     "cost_by_stage": [{ "stage": "0", "runs": 1, "usd": 3 }]
   },
+  "low-fell-back": {
+    "arm": "low",
+    "row": { "pin_mismatch": true, "model_fallback_only": true },
+    "starts": [
+      { "stage": "0", "effort": "low", "model": "opus", "launched_model": "claude-opus-5-5", "model_fallback": "sonnet" }
+    ],
+    "cost_by_stage": [{ "stage": "0", "runs": 1, "usd": 3 }]
+  },
   "low-unrecorded": {
     "arm": "low",
     "starts": [

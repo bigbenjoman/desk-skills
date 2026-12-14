@@ -1262,7 +1262,7 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
 
 // ---- DS-1633: the effort lever trials low against medium on one model, weighed per worker start --------------
 {
-  const { leverLine, effortUsd, effortStarts, MECHANISMS } = await import('../desk/bin/levers-evaluate.mjs');
+  const { leverLine, workerUsd, effortStarts, excludedWhy, MECHANISMS } = await import('../desk/bin/levers-evaluate.mjs');
   const { effortProof, mismatchedArms } = await import('../desk/bin/launched-model.mjs');
   const EF = 'effort';
   const CASES = JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'effort-starts.json'), 'utf8'));
@@ -1270,11 +1270,11 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   // A merged ticket of repo `slug` of the fixture's `kind`, sized XS or S in turn, its cost scaled by `f`.
   let k = 0;
   const ticket = (slug, kind, f = 1, o = {}) => {
-    const { arm, starts, cost_by_stage } = CASES[kind];
+    const { arm, starts, cost_by_stage, row: rowFacts = {} } = CASES[kind];
     const pin = { set: arm === 'low' ? [EF] : [], arms: { [EF]: arm }, trial_ids: { [EF]: `${slug}/${EF}/initial` }, values: { [EF]: arm }, fp: null };
     const byStage = cost_by_stage.map((s) => ({ ...s, usd: s.usd * f }));
     return row(slug, 'off', null, { size: k++ % 2 ? 'XS' : 'S', pin, cost: byStage.reduce((a, s) => a + s.usd, 0), cost_by_stage: byStage,
-      start_records: starts.map((s) => ({ at: at(-19), lever_fp: null, ...s })), ...o });
+      start_records: starts.map((s) => ({ at: at(-19), lever_fp: null, ...s })), ...rowFacts, ...o });
   };
   const weigh = (slug, counts, o = () => ({})) => {
     const rows = Object.entries(counts).flatMap(([kind, n]) => Array.from({ length: n }, (_, i) => ticket(slug, kind, 1 + (i % 5) * 0.01, o(kind, i))));
@@ -1285,8 +1285,8 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
 
   // AC2: the mechanism, from start records through to the decision line.
   t('DS-1633 AC2 the mechanism is worker-stage dollars over worker starts: a review round, Stage 7 and a Fable try are in neither',
-    ['medium', 'low', 'low-resumed'].map((x) => [r2(effortUsd(one(x))), effortStarts(one(x))]), [[6, 1], [4, 1], [5, 2]]);
-  t('DS-1633 AC2 it is the effort lever\'s mechanism', [MECHANISMS.effort.num === effortUsd, MECHANISMS.effort.den === effortStarts], [true, true]);
+    ['medium', 'low', 'low-resumed'].map((x) => [r2(workerUsd(one(x))), effortStarts(one(x))]), [[6, 1], [4, 1], [5, 2]]);
+  t('DS-1633 AC2 it is the effort lever\'s mechanism', [MECHANISMS.effort.num === workerUsd, MECHANISMS.effort.den === effortStarts], [true, true]);
   const ok = weigh('acme__ef-ok', { medium: 150, low: 150 });
   t('DS-1633 AC2 the evaluation weighs low per worker start, a third under medium', [ok.values?.low?.mechanism?.metric, r2(ok.values?.low?.mechanism?.est)], ['worker-stage dollars per start', -0.33]);
   t('DS-1633 AC2 the registered minimum is that figure down 10%, and the line names it', [ok.values?.low?.mechanism?.min_benefit, leverLine(ok, 'ef-ok').includes(', weighed on worker-stage dollars per start, minimum down 10%')], [-0.1, true]);
@@ -1294,7 +1294,7 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
     [{ medium: { starts: 150, matched: 150, mismatched: 0, unrecorded: 0, effort: 0, model: 0 }, low: { starts: 150, matched: 150, mismatched: 0, unrecorded: 0, effort: 0, model: 0 } }, false, false]);
 
   // AC6: a mismatched start keeps its cost in its assigned arm and is counted on the decision line.
-  const bar = weigh('acme__ef-bar', { medium: 150, low: 135, 'low-at-medium': 10, 'low-other-model': 5 });
+  const bar = weigh('acme__ef-bar', { medium: 150, low: 135, 'low-at-medium': 10, 'low-other-model': 3, 'low-fell-back': 2 });
   t('DS-1633 AC6 mismatched starts stay in their assigned arm, cost and all', [bar.n?.on, bar.n?.off, bar.n?.excluded?.pin_mismatch, bar.cost_complete.low], [150, 150, 0, { tickets: 150, complete: 150 }]);
   t('DS-1633 AC6 and are counted by why', bar.launch_proof.low, { starts: 150, matched: 135, mismatched: 15, unrecorded: 0, effort: 10, model: 5 });
   t('DS-1633 AC7 at 10% the lever is still judged', bar.reason_code === 'arm_launch_mismatch', false);
@@ -1315,6 +1315,9 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
     effortProof([{ pin: pinOf('low', { set: [EF, 'worker-model'], values: { [EF]: 'low', 'worker-model': 'sonnet' } }), start_records: CASES.low.starts }], ['medium', 'low']).low, { starts: 1, matched: 0, mismatched: 1, unrecorded: 0, effort: 0, model: 1 });
   t('DS-1633 a rolled-back ticket is checked on the rollback\'s effort from the rollback on',
     effortProof([{ pin: pinOf('low', { rollbacks: { [EF]: { at: at(-30), to: 'medium' } } }), start_records: CASES.medium.starts.map((s) => ({ ...s, at: at(-19) })) }], ['medium', 'low']).low.matched, 1);
+  const fell = ticket('acme__ef-unit', 'low-fell-back');
+  t('DS-1633 AC6 a ticket off its pin only for a model fallback stays in the effort lever\'s evidence, and in no other non-model lever\'s',
+    [excludedWhy(fell, EF, null), excludedWhy(fell, 'wrappers', null), excludedWhy({ ...fell, model_fallback_only: false }, EF, null)], [null, 'pin_mismatch', 'pin_mismatch']);
   t('DS-1633 one start in ten is at the bar, not over it', mismatchedArms({ low: { starts: 10, mismatched: 1 } }), null);
   t('DS-1633 one just over reads its share rounded up', mismatchedArms({ low: { starts: 99, mismatched: 10 } }), 'starts launched off their arm\'s effort or model are over 10%: low 11% (10 of 99)');
 

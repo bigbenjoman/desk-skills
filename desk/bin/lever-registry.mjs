@@ -115,7 +115,9 @@ const metric = (name, minimum) => Object.freeze({ metric: name, direction: 'down
 // is, and a ticket drawn on carries one of its other values (levers-auto.mjs). Every other value is
 // weighed against the baseline (levers-evaluate.mjs). A lever with no `values` is on or off. A valued
 // lever may name a `row_value`, the value a levers row naming it runs it on (and a pin from when it had
-// two arms, on), where any other is refused since the row names no value; and in `after_evaluation` the
+// two arms, on), where any other is refused since the row names no value, or declare `row_set: true`,
+// where a row naming it puts it in the pin's set with no value (a setting of its own the lever reads
+// then, as effort reads §3b Worker effort); and in `after_evaluation` the
 // values a low-risk one is drawn on only once it has an evaluation on record in the repo
 // (leverEvaluated). A model
 // lever names in `model` the §3b Worker models model it moves (`worker`, every start's, `finder`,
@@ -199,7 +201,7 @@ export const ENTRIES = Object.freeze({
   // but its baseline (`same_model`). Weighed on worker-stage dollars per worker start, with each arm's
   // starts checked against the effort and model they launched with (levers-evaluate.mjs effortProof).
   effort: {
-    layer: 'quality-risk', trialled: true, values: ['medium', 'low'], baseline: 'medium', bands: ['XS', 'S'], same_model: true,
+    layer: 'quality-risk', trialled: true, values: ['medium', 'low'], baseline: 'medium', bands: ['XS', 'S'], same_model: true, row_set: true,
     mechanism: Object.freeze({ ...metric('worker-stage dollars per start', 0.1), starts: WORKER_STARTS }),
     trips: [POST_MERGE_REVERT, ownStepError('desk-env effort'), AUDIT_P0],
     code: [code('desk/bin/desk-env.mjs', 'effort'), code('desk/bin/desk-env-cli.mjs', 'effort')],
@@ -456,13 +458,14 @@ function valuesOf(name, e) {
   }
   const onValue = (x) => typeof x === 'string' && x !== e.baseline && v.includes(x);
   if ('row_value' in e && !onValue(e.row_value)) throw bad(`has row_value "${e.row_value}"; want one of its values but the baseline`);
+  if ('row_set' in e && !(e.row_set === true && !('row_value' in e))) throw bad(`has row_set "${e.row_set}"; want true on a lever with no row_value, or no row_set key`);
   if ('after_evaluation' in e) {
     const a = e.after_evaluation;
     if (!Array.isArray(a) || !a.length || !a.every(onValue)) throw bad('has "after_evaluation" that is not a list of its values but the baseline');
     if (e.layer !== 'low-risk') throw bad('has "after_evaluation", which only the low-risk block draw reads');
     if (!v.some((x) => onValue(x) && !a.includes(x))) throw bad('has "after_evaluation" naming every value but the baseline, so none could be drawn before an evaluation');
   }
-  return { values: Object.freeze([...v]), baseline: e.baseline, ...('row_value' in e ? { row_value: e.row_value } : {}),
+  return { values: Object.freeze([...v]), baseline: e.baseline, ...('row_value' in e ? { row_value: e.row_value } : {}), ...(e.row_set ? { row_set: true } : {}),
     ...('after_evaluation' in e ? { after_evaluation: Object.freeze([...e.after_evaluation]) } : {}) };
 }
 

@@ -583,13 +583,14 @@ try {
         // A lever with more than two arms prints the value this ticket's pin gave it, else off, as
         // desk's own reads take it (lever-pin.mjs leverValueFor): the row names no value. One with a
         // row_value that is on with no value (the row names it, or a pin from when it had two arms
-        // has it on) prints that. The registry imports desk-env.mjs, so it is loaded without await.
+        // has it on) prints that, and one with row_set on with no value prints on. The registry imports
+        // desk-env.mjs, so it is loaded without await.
         const value = leverValue(args[0]);
         if (value) { console.log(value); break; }
         import('./lever-registry.mjs').then(({ REGISTRY, isValued }) => {
           const reg = REGISTRY[args[0]];
           const on = leverOn(args[0], l);
-          console.log(!isValued(reg) ? (on ? 'on' : 'off') : on && reg.row_value ? reg.row_value : 'off');
+          console.log(!isValued(reg) || (on && reg.row_set) ? (on ? 'on' : 'off') : on && reg.row_value ? reg.row_value : 'off');
           if (!LEVERS.includes(args[0])) console.error(`desk-env: "${args[0]}" is not a lever desk knows (${known}); read as off`);
         }, (e) => { console.error(`desk-env levers: the lever registry: ${e.message}`); process.exitCode = 1; });
         break;
