@@ -221,6 +221,7 @@ import {
   settles,
   shownRepos,
   shownState,
+  spawnHoldLines,
   staleReleaseLines,
   stateStamp,
   stateStampAsync,
@@ -912,12 +913,11 @@ export function interactive({
     : JSON.stringify([view, t, checkin, zoom, details, [...unfold], width(), view.kind === 'ticket' ? selId : null]));
   const redraw = () => draw(false);
 
-  // While desk is installed at another release than this desk-q's, or has waited on macOS behind main past
-  // MACOS_WAIT_NOTICE_MS, every screen says so under its summary lines: before the head's first blank
-  // line, else at its end. Read on every build, so within one refresh.
+  // While desk is installed at another release than this desk-q's, has waited on macOS behind main past MACOS_WAIT_NOTICE_MS,
+  // or a timed spawn hold holds new workers, every screen says so: before the head's first blank line, else at its end, each build.
   function withRelease(s) {
     try { newer = newerRelease(started); } catch { newer = null; }
-    const wait = macosWaitLines({ width: width() });
+    const wait = [...macosWaitLines({ width: width() }), ...spawnHoldLines({ width: width() })];
     if (!newer && !wait.length) return s;
     const head = [...s.head], at = head.indexOf('');
     head.splice(at < 0 ? head.length : at, 0, ...(newer ? staleReleaseLines(newer, { width: width() }) : []), ...wait);
@@ -2267,7 +2267,7 @@ export async function main(argv = process.argv.slice(2), { early = null, saved =
       // Plain text says the same first, while this desk-q's release is not the installed one.
       const notes = !['--json', '--help'].some((f) => argv.includes(f));
       const newer = notes ? newerRelease(startedRelease()) : null;
-      const wait = notes ? macosWaitLines() : [];
+      const wait = notes ? [...macosWaitLines(), ...spawnHoldLines()] : [];
       const out = await (settles(argv) ? settledRun : run)(argv, { columns: process.stdout.columns ?? null });
       console.log([...(newer ? staleReleaseLines(newer, { plain: true }).map((l) => l.line) : []), ...wait.map((l) => l.line), out].join('\n'));
     }
