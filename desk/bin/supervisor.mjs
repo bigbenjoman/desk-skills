@@ -1916,7 +1916,7 @@ function originHead(q) {
 function decide(state, s, v, q, now = new Date()) {
   if (v.status === 'error') return [];
   const items = deciderItems(v, q, state, { baseSha: baseHead(q, v), askGate: effectiveMode(state, E.configValue('ask-gate')).mode });
-  const { back } = pruneHanded(state, items, now);
+  const { back } = pruneHanded(state, items, now, { q, grace: v.status !== 'idle' });
   const lines = back.length ? [`decider: listed again within 24 h of leaving the digest, so not handed on again: ${back.map((e) => `${e.ticket} (repeat ${e.repeats})`).join(', ')}`] : [];
   // What the last session settled, checked against this pass only.
   const settled = (s.settled ?? []).map((x) => (typeof x === 'string' ? { id: x } : x));
