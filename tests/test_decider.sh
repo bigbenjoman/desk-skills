@@ -678,7 +678,7 @@ out.push(item(L1).id === item(L1B).id, waitKey(L1) === waitKey(L1B), item(L2).id
 const a = item(L1);
 const b = item(L1B);
 handItems(S, presort([a]).hand, at(0));
-// A wait line left out stays through its 2-hour grace (DS-1663), so each leaving below is two passes apart.
+// A wait line left out stays through its 2-hour grace, so each leaving below is two passes apart.
 pruneHanded(S, [], at(1));
 pruneHanded(S, [], at(3.5));
 out.push(Object.keys(readHanded(S)).length, !!readGone(S)[a.id]);
@@ -721,7 +721,7 @@ writeFileSync(S + '/handed.json', JSON.stringify({ 'park-old': { id: 'park-old',
 const r5 = pruneHanded(S, [ap], at(51));
 const agedAgain = handItems(S, presort([ap]).hand, at(51));
 out.push(ap.text !== P2, Object.keys(r5.kept).join() === ap.id, readHanded(S)[ap.id]?.at === at(50).toISOString(), agedAgain.length);
-// DS-1663: a wait line left out for less than its grace goes on as it was, with no tombstone or repeat.
+// A wait line left out for less than its grace goes on as it was, with no tombstone or repeat.
 const fresh = () => { writeFileSync(S + '/handed.json', '{}'); writeFileSync(S + '/handed-gone.json', '{}'); };
 fresh();
 const w = item(L1);

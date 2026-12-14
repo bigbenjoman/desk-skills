@@ -565,8 +565,8 @@ export function freshItems(state, items, handed = readHanded(state)) {
 // A tombstone is kept TOMBSTONE_KEEP_MS.
 export const TOMBSTONE_MS = 24 * 60 * 60 * 1000;
 export const TOMBSTONE_KEEP_MS = 7 * TOMBSTONE_MS;
-// A handed wait line the pass stops listing stays on the digest this long, marked `unlisted` with when the
-// pass first left it out, before it leaves: a base read flipping between red and unknown, an outage hold
+// A handed wait line the pass stops listing stays on the digest this long, its entry marked `unlisted` with
+// when the pass first left it out, before it leaves: a base read flipping between red and unknown, an outage hold
 // lifting and coming back as PRs cross its threshold, or a pass that skips the check writing the line
 // leaves a line out for about an hour, and it is the same item when it comes back.
 export const UNLISTED_GRACE_MS = 2 * 60 * 60 * 1000;
@@ -604,7 +604,7 @@ export function dropHanded(state, ids) {
 // settled some other way, or it is gone for now. A wait line (any kind but a park) is kept through
 // UNLISTED_GRACE_MS first, marked `unlisted`, and listed again in that time it simply goes on; one whose
 // ticket is done or that was answered since it was handed on leaves at once, as does every item with
-// `grace` false (an idle batch, which lists nothing because nothing waits). `q` is the queue as the pass
+// `grace` false (the supervisor sets it false on an idle verdict). `q` is the queue as the pass
 // left it. One it still lists keeps its time and takes the line's latest wording, unless it was handed on
 // at another base than the item now names, which drops it with no tombstone. One listed again that its
 // tombstone puts back is returned in `back`. The archive check's own items (kind `archive`, batch.mjs)
