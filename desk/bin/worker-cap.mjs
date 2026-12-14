@@ -204,6 +204,11 @@ export const changeLine = (c) => `worker cap: ${c.to > c.from ? 'raised' : 'lowe
 // The line desk-q shows for a raise held at the last reading (nextCap's state.held), or null. The pass's
 // own footer shows `worker cap: <held>` for the reading it has just taken.
 export const heldLine = (s) => (s?.held ? `worker cap: ${s.held} · ${String(s.seen_at).slice(0, 16).replace('T', ' ')}` : null);
+// desk-q's head lines from the state `s`: the last change with when it was made, then heldLine's.
+export const headLines = (s) => [
+  ...(s?.last ? [`${changeLine(s.last)} · ${String(s.last.at).slice(0, 16).replace('T', ' ')}`] : []),
+  ...(heldLine(s) ? [heldLine(s)] : []),
+];
 
 // The state file and the change log, beside the machine profile.
 export const statePath = (profilePath) => join(dirname(profilePath), 'worker-cap.json');
