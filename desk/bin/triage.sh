@@ -630,6 +630,8 @@ if (o.unknowns.length && fs.existsSync(brief) && answerEntriesSince(fs.readFileS
 const t = (s) => String(s ?? '').trim();
 const why = new Map((Array.isArray(d.dropped_earlier) ? d.dropped_earlier : [])
   .filter((x) => x && t(x.item) && t(x.why)).map((x) => [t(x.item), t(x.why)]));
+// A reserved unknown is held as "<question> (recommended: <option>)", while a drop may name the bare question.
+const whyOf = (u) => why.get(u) ?? [...why].find(([q]) => u.startsWith(`${q} (recommended: `))?.[1];
 d.ben_steps = Array.isArray(d.ben_steps) ? d.ben_steps : [];
 const said = [];
 const dropped = [];
@@ -637,7 +639,8 @@ let unknowns = 0;
 let steps = 0;
 for (const u of o.unknowns) {
   if (d.unknowns.some((x) => t(x) === u)) continue;
-  if (why.has(u)) { dropped.push({ item: u, kind: 'unknown', why: why.get(u) }); continue; }
+  const w = whyOf(u);
+  if (w) { dropped.push({ item: u, kind: 'unknown', why: w }); continue; }
   d.unknowns.push(u);
   // A reserved unknown is asked as "<question> (recommended: <option>)" (decisions.mjs triageCalls),
   // while this pass's taken call on it holds the bare question.
