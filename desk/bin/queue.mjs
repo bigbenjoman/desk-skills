@@ -6,59 +6,339 @@
 // workers never touch it — their state is derived from their own logs plus `claude agents --json`.
 // Created on first use; never shipped.
 // Exits 0, or 11 (show the person) on any refusal or error: EXIT in batch-state.mjs.
-import { readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync, copyFileSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { isHeld, STOPPED_PREFIX, stoppedHold, capacityHold, capacityText, bareHold, bareHoldText, heldBehindOf, holdsAmong, dateHeld, badLabelText, spinePark, spineHolds, planPark, childDone, leftPark, LEFT_PREFIX, waitingOnMerge, waitingOnPark, lanePark, designPark, sizePark, triagePark, labelPark, personStepPark, personInputPark, blockerHold, triageGate, needsSession, neverStep, passRuns, HOST_ACTION, EXIT, crashShowsPerson, readQueue, readTriage, openQuestion, prStatusOf, checksRerun, failedWhy, ownPr, shippedSet, keyPattern, doneOnPr, mergedCurrent, stepLabel, UNTIL_PREFIX, untilHeld, untilWords } from './batch-state.mjs';
-import { parseUntil, describeUntil, UNTIL_FORMS } from './hold-until.mjs';
-import { saveAnswer, collectAnswers } from './briefing.mjs';
-import { handoffTarget, openPrOf, fetchPrHead, repointToPr, requeueStage, writeHandback, workerHeadRecord } from './handoff.mjs';
-import { answered } from './decider.mjs';
-import { notReached } from './park-words.mjs';
-import { prNames } from './recoveries.mjs';
-import { cutText, wellFormed } from './cut-text.mjs';
-import { ownedIds, spineMerger } from './spine-check.mjs';
-import { isSpineOf, ownsSpecsOf, runsInCloud, notDeskPr } from './pass/shared.mjs';
-import { sessionProcs, startNeverCame } from './never-started.mjs';
-import { parseClearsWhen, describeCond, CLEARS_WHEN_FORMS, LOCK_KIND, runCheck, ownDraftWhy, withQuestion, personClears } from './clears-when.mjs';
-import { recordMerge, recordEstimateMerge, ghMergedPrs, describe as describeHistory, sizeOf } from './desk-q-eta.mjs';
-import { LIVE_MS, beatFile, parseNext } from './borrow.mjs';
-import { markRearmed } from './loop-tick.mjs';
-import { appendOnlyFrom, sharedFiles } from './scope-report.mjs';
-import { queueFile, stateDir, wakeMergeDriver, skillsDir, concurrencyLimits, SAFE_ID, BRANCH_NAME, PRODUCTION_BRANCH, configValue, configValues, repoRoot, rotateRound, sessionDefaultMode, DONTASK_WARNING,
-  ghRepo, githubHandle, ticketKind, ticketedKind, adoptedTicketless, permission, permissionKey, memStatusLine, repoSlug, worktreesDir, personStepLabels, personInputLabels, workerLocation, workerLocalShare, cloudEnvironment, isBaseRedKey, recordStop, repoStateOf, deskHome, verdictLogins } from './desk-env.mjs';
-import { placement, featureRole, runsText, handOver, cliNamesEnvironment, LOCAL_SHARE } from './cloud-worker.mjs';
-import { lock as takeDirLock, unlock, alive, sleepSync, tryLockFile } from './dir-lock.mjs';
-import { processRows, workerProcs, endProcs, targetPids } from './worker-stop.mjs';
-import { logMarkersOf, recordSessionStop } from './stop-row.mjs';
-import { writeQueueFile, versionOf, archivePath, isArchived, archivedOf, keepPrs, recordedPr, mergedPrs } from './queue-store.mjs';
-import { gapsOnOpenPr, reviewOnlyRefusal, stuckAtHead, stuckFindings, instructionFix } from './fix-tries.mjs';
-import { fixClass } from './failure-class.mjs';
 import { gapsRoute } from './accept-gaps.mjs';
-import { repoOfPr } from './pass/pr-status.mjs';
-import { dirtyOf, unpushedOf, listed as firstFive } from './pass/settle.mjs';
-import { execGit, REMOTE_GIT_MS } from './remote-git.mjs';
-import { isNone } from './config-schema.mjs';
-import { takePreviewSlot, freePreviewSlot, keepPreviewSlot } from './preview-slot.mjs';
-import { blockersOf, isBaseRedRepair } from './queue-states.mjs';
-import { LEDGER_BY_ENV, queueDifference, ledgerOn, ledgerTarget } from './queue-ledger.mjs';
 import { addAsk } from './asks.mjs';
-import { isSha, append as ledgerAppend } from './ticket-ledger.mjs';
-import { closeTicket, stuckEvent } from './stuck-time.mjs';
-import { newPark, parkArgs, FINISHED, unfinished, toFront, layOrder, applySet, applySetBatch, holdForCapacity, releaseCapacity, CAPACITY_USAGE, LOCK_WAIT_MS, expediteLabel, toExpedited, expeditedFirst } from './queue-writer.mjs';
-import { followOnPending, postMergeUnmade, workerMarkers, lastStage, logStage, settleSteps, unreadableFollowOn } from './harvest.mjs';
-import { workerCalls, appendDecisions, noteLine, appendNotes } from './decisions.mjs';
-import { workerFindings, addFindings, unreadableNote } from './findings-log.mjs';
-import { SESSION_ID, transcriptOf, claimQuestion, claimLive, claimHours } from './claims.mjs';
-import { readRegister, claimOf } from './not-now.mjs';
-import { projectsDirs, readRegistry } from './claude-logins.mjs';
-import { belongsElsewhere, useTicketBatch, listBatches, finished, otherRunningBatches, ownRows, mergeAfterKinds, batchOnBase, settleStarted, clearStartMark } from './batches.mjs';
-import { assignPin } from './levers-auto.mjs';
-import { leverOnFor } from './lever-pin.mjs';
-import { QUEUE_COMMANDS, unknownQueueCommand } from './queue-commands.mjs';
-import { tapWaiting, shownOf } from './standing.mjs';
+import {
+  EXIT,
+  HOST_ACTION,
+  LEFT_PREFIX,
+  STOPPED_PREFIX,
+  UNTIL_PREFIX,
+  badLabelText,
+  bareHold,
+  bareHoldText,
+  blockerHold,
+  capacityHold,
+  capacityText,
+  checksRerun,
+  childDone,
+  crashShowsPerson,
+  dateHeld,
+  designPark,
+  doneOnPr,
+  failedWhy,
+  heldBehindOf,
+  holdsAmong,
+  isHeld,
+  keyPattern,
+  labelPark,
+  lanePark,
+  leftPark,
+  mergedCurrent,
+  needsSession,
+  neverStep,
+  openQuestion,
+  ownPr,
+  passRuns,
+  personInputPark,
+  personStepPark,
+  planPark,
+  prStatusOf,
+  readQueue,
+  readTriage,
+  shippedSet,
+  sizePark,
+  spineHolds,
+  spinePark,
+  stepLabel,
+  stoppedHold,
+  triageGate,
+  triagePark,
+  untilHeld,
+  untilWords,
+  waitingOnMerge,
+  waitingOnPark,
+} from './batch-state.mjs';
+import {
+  batchOnBase,
+  belongsElsewhere,
+  clearStartMark,
+  finished,
+  listBatches,
+  mergeAfterKinds,
+  otherRunningBatches,
+  ownRows,
+  settleStarted,
+  useTicketBatch,
+} from './batches.mjs';
+import {
+  LIVE_MS,
+  beatFile,
+  parseNext,
+} from './borrow.mjs';
+import {
+  collectAnswers,
+  saveAnswer,
+} from './briefing.mjs';
+import {
+  SESSION_ID,
+  claimHours,
+  claimLive,
+  claimQuestion,
+  transcriptOf,
+} from './claims.mjs';
+import {
+  loginOf,
+  projectsDirs,
+  readRegistry,
+  workerLoginDir,
+} from './claude-logins.mjs';
+import {
+  CLEARS_WHEN_FORMS,
+  LOCK_KIND,
+  describeCond,
+  ownDraftWhy,
+  parseClearsWhen,
+  personClears,
+  runCheck,
+  withQuestion,
+} from './clears-when.mjs';
+import {
+  LOCAL_SHARE,
+  cliNamesEnvironment,
+  featureRole,
+  handOver,
+  placement,
+  runsText,
+} from './cloud-worker.mjs';
+import { isNone } from './config-schema.mjs';
 import { coveredPark } from './covered.mjs';
+import {
+  cutText,
+  wellFormed,
+} from './cut-text.mjs';
+import { answered } from './decider.mjs';
+import {
+  appendDecisions,
+  appendNotes,
+  noteLine,
+  workerCalls,
+} from './decisions.mjs';
+import {
+  BRANCH_NAME,
+  DONTASK_WARNING,
+  PRODUCTION_BRANCH,
+  SAFE_ID,
+  adoptedTicketless,
+  cloudEnvironment,
+  concurrencyLimits,
+  configValue,
+  configValues,
+  deskHome,
+  ghRepo,
+  githubHandle,
+  isBaseRedKey,
+  memStatusLine,
+  permission,
+  permissionKey,
+  personInputLabels,
+  personStepLabels,
+  queueFile,
+  recordStop,
+  repoRoot,
+  repoSlug,
+  repoStateOf,
+  rotateRound,
+  sessionDefaultMode,
+  skillsDir,
+  stateDir,
+  ticketKind,
+  ticketedKind,
+  verdictLogins,
+  wakeMergeDriver,
+  workerLocalShare,
+  workerLocation,
+  worktreesDir,
+} from './desk-env.mjs';
+import {
+  describe as describeHistory,
+  ghMergedPrs,
+  recordEstimateMerge,
+  recordMerge,
+  sizeOf,
+} from './desk-q-eta.mjs';
+import {
+  alive,
+  lock as takeDirLock,
+  sleepSync,
+  tryLockFile,
+  unlock,
+} from './dir-lock.mjs';
+import { fixClass } from './failure-class.mjs';
+import {
+  addFindings,
+  unreadableNote,
+  workerFindings,
+} from './findings-log.mjs';
+import {
+  gapsOnOpenPr,
+  instructionFix,
+  reviewOnlyRefusal,
+  stuckAtHead,
+  stuckFindings,
+} from './fix-tries.mjs';
+import {
+  fetchPrHead,
+  handoffTarget,
+  openPrOf,
+  repointToPr,
+  requeueStage,
+  workerHeadRecord,
+  writeHandback,
+} from './handoff.mjs';
+import {
+  followOnPending,
+  lastStage,
+  logStage,
+  postMergeUnmade,
+  settleSteps,
+  unreadableFollowOn,
+  workerMarkers,
+} from './harvest.mjs';
+import {
+  UNTIL_FORMS,
+  describeUntil,
+  parseUntil,
+} from './hold-until.mjs';
+import { leverOnFor } from './lever-pin.mjs';
+import { assignPin } from './levers-auto.mjs';
+import { markRearmed } from './loop-tick.mjs';
+import {
+  commitFiles,
+  moveText,
+  writeMoveHandoff,
+} from './move-handoff.mjs';
+import {
+  sessionProcs,
+  startNeverCame,
+} from './never-started.mjs';
+import {
+  claimOf,
+  readRegister,
+} from './not-now.mjs';
+import { notReached } from './park-words.mjs';
+import { repoOfPr } from './pass/pr-status.mjs';
+import {
+  dirtyOf,
+  listed as firstFive,
+  unpushedOf,
+} from './pass/settle.mjs';
+import {
+  isSpineOf,
+  notDeskPr,
+  ownsSpecsOf,
+  runsInCloud,
+} from './pass/shared.mjs';
+import {
+  freePreviewSlot,
+  keepPreviewSlot,
+  takePreviewSlot,
+} from './preview-slot.mjs';
 import { readyPromotion } from './promotion-owner.mjs';
+import {
+  QUEUE_COMMANDS,
+  unknownQueueCommand,
+} from './queue-commands.mjs';
+import {
+  LEDGER_BY_ENV,
+  ledgerOn,
+  ledgerTarget,
+  queueDifference,
+} from './queue-ledger.mjs';
+import {
+  blockersOf,
+  isBaseRedRepair,
+} from './queue-states.mjs';
+import {
+  archivePath,
+  archivedOf,
+  isArchived,
+  keepPrs,
+  mergedPrs,
+  recordedPr,
+  versionOf,
+  writeQueueFile,
+} from './queue-store.mjs';
+import {
+  CAPACITY_USAGE,
+  FINISHED,
+  LOCK_WAIT_MS,
+  applySet,
+  applySetBatch,
+  expediteLabel,
+  expeditedFirst,
+  holdForCapacity,
+  layOrder,
+  newPark,
+  parkArgs,
+  releaseCapacity,
+  toExpedited,
+  toFront,
+  unfinished,
+} from './queue-writer.mjs';
+import { prNames } from './recoveries.mjs';
+import {
+  REMOTE_GIT_MS,
+  execGit,
+} from './remote-git.mjs';
+import {
+  appendOnlyFrom,
+  sharedFiles,
+} from './scope-report.mjs';
+import {
+  ownedIds,
+  spineMerger,
+} from './spine-check.mjs';
+import {
+  shownOf,
+  tapWaiting,
+} from './standing.mjs';
+import {
+  logMarkersOf,
+  recordSessionStop,
+} from './stop-row.mjs';
+import {
+  closeTicket,
+  stuckEvent,
+} from './stuck-time.mjs';
+import {
+  append as ledgerAppend,
+  isSha,
+} from './ticket-ledger.mjs';
+import {
+  endProcs,
+  processRows,
+  targetPids,
+  workerProcs,
+} from './worker-stop.mjs';
+import { execFileSync } from 'node:child_process';
+import {
+  appendFileSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+  resolve,
+} from 'node:path';
 
 crashShowsPerson((e) => console.error(`queue: ${e?.message ?? e}`));
 
@@ -536,7 +816,21 @@ function openPrRefusal(t, key, pr) {
     + `${instead}. To send PR #${pr} back for a fix try on what you found: queue.mjs handback ${key} "<what to fix>". Only to start it over from Stage 0: queue.mjs requeue ${key} --fresh`;
 }
 
-function requeue(q, key, { handedBack = false, fresh = false } = {}) {
+// A worker moved off its login at a usage limit (requeue --end-paused, pass.mjs move-login): its fresh
+// session's handoff built from the stopped session's transcript, read from the old login's projects
+// folder (move-handoff.mjs), so it starts at the stage it was in. `wip` is keepPaused's result.
+// -> the ticket's login_moved record: { at, from, stage, wip, handoff, why }.
+function movedHandoff(t, key, wip) {
+  const wt = t.worktree ?? join(worktreesDir(), key);
+  const logged = logStage(join(stateDir(), 'logs', `${key}.log`))?.stage ?? t.stage ?? null;
+  const from = loginOf(t.login ? t.login.config_dir : workerLoginDir(stateDir(), key, process.env.CLAUDE_CONFIG_DIR ?? null));
+  const rec = { at: new Date().toISOString(), from: from.name, stage: logged == null ? null : String(logged).split('/')[0], wip: wip.sha ?? null, handoff: false, why: null };
+  if (t.fix && !t.fix.finished) return { ...rec, why: 'an unfinished fix try, whose next worker takes the same try over' };
+  const r = writeMoveHandoff(stateDir(), { key, session: t.session_id, loginDir: from.dir, stage: logged, from: from.name, wip, files: commitFiles(wt, wip.sha) });
+  return { ...rec, stage: r.stage ?? rec.stage, handoff: r.ok, why: r.ok ? null : r.why };
+}
+
+function requeue(q, key, { handedBack = false, fresh = false, movedOff = false } = {}) {
   const t = ticket(q, key);
   // A done ticket on an open PR requeued restarts from Stage 0 with a new worker, paying for the whole
   // ticket again: what it wants is a fix or review try on that PR. Only --fresh restarts it.
@@ -586,6 +880,8 @@ function requeue(q, key, { handedBack = false, fresh = false } = {}) {
     if (!holdPassLock(key)) throw new Error(`${key} waits to resume its session after a usage limit, but a pass is running now and may resume it: requeue it again once the pass has finished`);
     pausedWip = keepPaused(t, key, 'its worker, which exited at a usage limit, was waiting to resume and queue.mjs requeue sent it to a new one');
   }
+  // Read before the round's log moves aside.
+  const loginMove = movedOff && pausedWip ? movedHandoff(t, key, pausedWip) : null;
   // The exited session's park, recorded here rather than by a pass: its stop row is written once saved.
   let parkedStop = null;
   if (t.state === 'running' && p) {
@@ -648,8 +944,9 @@ function requeue(q, key, { handedBack = false, fresh = false } = {}) {
   // worktree, rather than at Stage 0 (pass.mjs spawnHandoff). `handoff_stage=null` first starts it over.
   // One whose last round parked past that stage resumes that round instead, the handoff kept for a round
   // it cannot resume (pass.mjs spawnHandoff); a handback keeps the Stage 4b it set.
-  const fromStage = t.handoff_stage ?? null;
-  const next = handedBack || fromStage == null ? null : requeueStage(t);
+  // A move with a handoff built from its transcript starts at the stage it stopped in, from that handoff.
+  const fromStage = loginMove?.handoff ? loginMove.stage : t.handoff_stage ?? null;
+  const next = handedBack || loginMove?.handoff || fromStage == null ? null : requeueStage(t);
   const past = next?.from === 'round' ? next.stage : null;
   // The park this requeue clears, and which park in a row it was, so the decider can tell when the
   // next worker parks the same way again (decider.mjs deciderItems). A requeue that clears no park (a
@@ -676,6 +973,9 @@ function requeue(q, key, { handedBack = false, fresh = false } = {}) {
   // A fresh session, so a killed worker waiting to resume no longer does.
   Object.assign(t, keepRequeuedPr(t), { prev_park: prevPark, ...(byOther ? { merged_at: null } : {}), state: pending.length ? 'parked' : 'triaged', open_questions: 0, park: pending.length ? heldPark(pending) : null, held_by: pending.join('|') || null, ...(t.held_outside ? { held_outside: outside.join('|') || null } : {}), session_id: null, pid: null, running_at: null, idle_passes: 0, log_bytes: 0, resume: null, resume_why: null, usage_paused: null, login_move: null, failed: null,
     handoff: fromStage ? 'pending' : null,
+    ...(loginMove?.handoff ? { handoff_stage: loginMove.stage } : {}),
+    // The move off a login at a usage limit this requeue made, or null for any other requeue.
+    login_moved: loginMove,
     // Sent to start over (--fresh): the pass then records it on no open PR of its own (pass/stuck-prs.mjs).
     requeued_fresh: fresh || null,
     // Done by another's PR no longer, once sent back for work of its own.
@@ -709,7 +1009,7 @@ function requeue(q, key, { handedBack = false, fresh = false } = {}) {
   const pushed = pausedWip?.sha ? pushWip(t.worktree ?? join(worktreesDir(), key), pausedWip, t.branch, ownPr(t)) : '';
   const wip = !pausedWip ? '' : `; its worker, ${resumeWaited ? 'waiting to resume after a usage limit' : 'paused at a usage limit, was gone'}: its work so far is ${keptText(pausedWip)}${pushed}, and a new worker starts on whichever login the next spawn picks`;
   const restart = openPr != null ? `; it was done on open PR #${openPr}, and --fresh restarts it${fromStage ? '' : ' from Stage 0'} with a new worker` : '';
-  return `${key} requeued: ${placed}${wip}${harvested}${neverCame}${repointed}${pending.length ? `; held behind ${pending.join(', ')} until they merge` : ''}${past ? `; it resumes at Stage ${past}, where its last round parked, not at Stage ${fromStage}, where its handoff began (at Stage ${fromStage} if that round cannot be resumed)` : fromStage ? `; it starts again at Stage ${fromStage}, where its last session was handed off` : ''}${restart}${bumped}${moved.length ? `; moved aside: ${moved.join(', ')}` : ''}${undrafted}`;
+  return `${key} requeued: ${placed}${wip}${harvested}${neverCame}${repointed}${pending.length ? `; held behind ${pending.join(', ')} until they merge` : ''}${past ? `; it resumes at Stage ${past}, where its last round parked, not at Stage ${fromStage}, where its handoff began (at Stage ${fromStage} if that round cannot be resumed)` : loginMove?.handoff ? `; it starts again at Stage ${fromStage}, where its session stopped, from a handoff built from its transcript` : fromStage ? `; it starts again at Stage ${fromStage}, where its last session was handed off` : ''}${loginMove && !loginMove.handoff ? `; no handoff was built from its transcript: ${loginMove.why}` : ''}${restart}${bumped}${moved.length ? `; moved aside: ${moved.join(', ')}` : ''}${undrafted}`;
 }
 
 // A lane C or D park whose step the person has done (desk-needs-you's resume on a session item), handed
@@ -1967,7 +2267,10 @@ switch (cmd) {
   case 'requeue': {
     const [key] = args;
     if (!key || key.startsWith('--')) throw new Error('usage: queue.mjs requeue <TICKET> [--fresh] [--end-paused]');
-    console.log(requeue(q, key, { fresh: requeueFresh }));
+    console.log(requeue(q, key, { fresh: requeueFresh, movedOff: args.includes('--end-paused') }));
+    const m = q.tickets[key]?.login_moved;
+    // The move's own line, which pass.mjs's move-login reports.
+    if (m) console.log(`${key} moved: ${moveText(m)}`);
     break;
   }
 

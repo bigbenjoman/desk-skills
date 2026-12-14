@@ -260,13 +260,22 @@ re-running a ticket from scratch.
   lifts, and logs the switch back once the default has room. A spawn line names the login
   (`login=<name> (fallback)`), and desk-q's row says `on fallback <account>`. A worker paused at the
   default's limit then has its work committed and is requeued as a fresh session on the fallback,
-  from its handoff stage, as `queue.mjs requeue` moves one; a red-main repair paused there starts a
+  at the stage it stopped in, from a handoff desk builds from its transcript in the default's
+  projects folder (its stage, WIP commit and files, last messages, task list and last command, with
+  no call on the default; `move-handoff.mjs`). Where the transcript cannot be read it starts from its
+  handoff stage and WIP commit alone, as before, and the pass's line says why. Each move's line names
+  the ticket, the stage, the WIP commit and whether a handoff was carried, and desk-q's row says
+  `moved off login <name>` while the worker is still in that stage. A red-main repair paused there starts a
   new repair session on the fallback. An unfinished fix try moves too, its worktree left as its
   worker left it for the same try's fresh worker, and so does a feature base's conflict, epic PR
   review or promotion check try, ended spending no try and started again on the fallback. The
   default's reset each moved worker was paused until is noted, so no probe of the default runs before
   it. A running session is never switched to another login mid-session: it is moved only once it has
-  ended at the limit. A repo pinned to an email never falls back, and with no fallback, or a fallback that is
+  ended at the limit. Where config §3b "Switch to the fallback login at %" is under `100` and the
+  default passes it short of its limit, each worker still running on the default is sent the
+  mid-stage handoff signal once (`pass/share-handoff-run.mjs`, read by `hooks/desk-handoff.py` as the
+  context threshold crossed), so it writes its own handoff while the default has usage left, and its
+  next session starts on the fallback from that briefing. A repo pinned to an email never falls back, and with no fallback, or a fallback that is
   signed out, signed in to the default's own account, or at its own limit too, the workers wait for
   the reset as above.
 - **A queue from before subscriptions is cleaned up on its first pass.** A record a pass from before

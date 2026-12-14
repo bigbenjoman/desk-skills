@@ -942,6 +942,7 @@ import {
   unlinkArgs,
   worktreeRead,
 } from './pass/settle.mjs';
+import { shareHandoffStep } from './pass/share-handoff-run.mjs';
 import {
   FRESH_LOG_MS,
   FROM_ZERO,
@@ -3050,7 +3051,9 @@ runSteps({
       // The worker was what kept its login from being probed: its known reset is noted for the login it
       // left, so desk-q's probe and a pass's wait for it (usage-probe.mjs probeHeld).
       if (line && a.limit) noteLimit(a.from, a.limit);
-      if (line) return line.slice(head.length);
+      // The stage it stopped in, its WIP commit and whether a handoff was carried lead the report's line.
+      const moved = r.out.split('\n').find((l) => l.startsWith(`${a.key} moved: `));
+      if (line) return `${moved ? `${moved.slice(`${a.key} moved: `.length)}; ` : ''}${line.slice(head.length)}`;
       report.failed.push(`${a.key}: not moved off login ${a.from.name ?? a.from.dir}, where it waits at a usage limit: queue.mjs requeue refused (${r.out.split('\n').pop()})`);
       return null;
     },
@@ -3063,6 +3066,16 @@ runSteps({
   },
   report,
 });
+
+// ---- the switch share ----------------------------------------------------
+// The default past the switch share short of its limit, with new sessions on the fallback: each worker
+// still running on the default is told to hand off (pass/share-handoff-run.mjs).
+{
+  const loginName = (l) => (l.configDir ? l.name : 'default');
+  const share = FALLBACK_LOGIN && ON_FALLBACK && FALLBACK.full?.share
+    ? { pct: SWITCH_AT.pct, why: FALLBACK.full.why, def: loginName(DEFAULT_LOGIN), fallback: loginName(FALLBACK_LOGIN) } : null;
+  if (share) runSteps(shareHandoffStep({ queue, share, onDefault: (t) => !runsInCloud(t) && sameLogin(DEFAULT_LOGIN, loginOf(loginDirOf(t))), stateDir: STATE, dry: DRY, handlers: PHASE_HANDLERS, report }));
+}
 
 // ---- batch notes ---------------------------------------------------------
 if (notes.length) appendNotes(notes, STATE);

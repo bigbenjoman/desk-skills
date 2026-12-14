@@ -24,6 +24,9 @@ export const HANDOFF_STAGES = Object.freeze(Object.fromEntries(RESUME_STAGES.map
 export const handoffStage = (v) => roundStage(String(v ?? '').replace(/^\s*stage\s+/i, ''));
 
 export const handoffPath = (stateDir, key) => join(stateDir, 'handoffs', `${key}.json`);
+// The pass's signal to a running worker to hand off now (pass/share-handoff-run.mjs), which
+// hooks/desk-handoff.py reads beside the worker's handoff briefing path.
+export const handoffSignalPath = (stateDir, key) => join(stateDir, 'handoff-signals', `${key}.json`);
 
 const list = (v) => (Array.isArray(v) ? v : v == null || v === '' ? [] : [v]).map((x) => String(x).trim()).filter(Boolean);
 
@@ -65,12 +68,28 @@ export function readHandoff(stateDir, key) {
   const left = list(d.left);
   const seats = list(d.seats);
   const verdict = String(d.verdict ?? '').trim();
+  const moved = d.moved && typeof d.moved === 'object' ? movedOf(d.moved) : null;
   return {
     ok: true,
     data: { criteria, lane: String(d.lane ?? '').trim() || 'not recorded', verification: list(d.verification), review: list(d.review), evidence: list(d.evidence),
-      ...(seats.length ? { seats } : {}), ...(verdict ? { verdict } : {}),
+      ...(seats.length ? { seats } : {}), ...(verdict ? { verdict } : {}), ...(moved ? { moved } : {}),
       ...(back ? { handedBack: { note: back, at: d.handed_back.at ?? null } } : {}),
       ...(left.length ? { midStage: { left, context: d.context ?? null, threshold: d.threshold ?? null } } : {}) },
+  };
+}
+
+// A briefing desk built from a session moved off its login at a usage limit (move-handoff.mjs), its
+// fields as the briefing shows them.
+function movedOf(m) {
+  const last = m.last && typeof m.last === 'object' ? { command: String(m.last.command ?? ''), result: m.last.result == null ? null : String(m.last.result), error: m.last.error === true } : null;
+  return {
+    from: String(m.from ?? 'not recorded'),
+    transcript: m.transcript ? String(m.transcript) : null,
+    wip: m.wip?.sha ? { sha: String(m.wip.sha), files: list(m.wip.files) } : null,
+    wipNote: m.wip_note ? String(m.wip_note) : null,
+    said: list(m.said),
+    tasks: (Array.isArray(m.tasks) ? m.tasks : []).map((x) => ({ status: String(x?.status ?? 'pending'), text: String(x?.text ?? '').trim() })).filter((x) => x.text),
+    last: last?.command ? last : null,
   };
 }
 
@@ -430,6 +449,35 @@ export function pushFirst(pr, stage = '7') {
   ];
 }
 
+// A moved session's sections: its WIP commit and files, its last messages, its task list, and the
+// last command it ran with its result.
+function movedLines(m, items) {
+  const quote = (s) => s.split('\n').map((l) => `> ${l}`).join('\n');
+  const fence = (s) => ['```', s.replace(/```/g, '`​``'), '```'];
+  return [
+    '### Where it stopped',
+    '',
+    m.wip ? `Its unfinished work is the WIP commit \`${m.wip.sha}\`, which changed:` : `No WIP commit was made${m.wipNote ? ` (${m.wipNote})` : ''}.`,
+    '',
+    ...(m.wip ? [...items(m.wip.files, 'no files listed'), ''] : []),
+    `Read from its transcript ${m.transcript ?? '(path not recorded)'}.`,
+    '',
+    '### Its last messages',
+    '',
+    ...(m.said.length ? m.said.flatMap((s) => [quote(s), '']) : ['- none', '']),
+    '### Its task list',
+    '',
+    ...items(m.tasks.map((x) => `[${x.status}] ${x.text}`), 'none kept'),
+    '',
+    '### The last command it ran',
+    '',
+    ...(m.last
+      ? [...fence(m.last.command), '', m.last.result == null ? 'No result came back before it stopped.' : `Its result${m.last.error ? ' (an error)' : ''}:`, '',
+        ...(m.last.result == null ? [] : [...fence(m.last.result), ''])]
+      : ['- none', '']),
+  ];
+}
+
 // The briefing: the ticket key, its acceptance criteria, the branch and its commits, the lane, the
 // verification results, the self-review findings so far, the review seats and verdict draft of a round
 // in progress, and the evidence paths, and nothing else. A Stage 7 briefing opens with pushFirst(pr), and
@@ -443,6 +491,11 @@ export function renderHandoff({ key, stage, data, branch, worktree, base, commit
       ? ['This ticket needed an interactive session, and the person did that step and handed it back to a worker. What they did, in their words:', '',
         `> ${data.handedBack.note.split('\n').join('\n> ')}`, '',
         'Self-review the branch as it stands, then finish the ticket from there (evidence, the PR, Jira). This is everything handed on.']
+      : data.moved
+        ? [`An earlier session of this ticket finished Stages 0 to ${HANDOFF_STAGES[stage]} and was partway through Stage ${stage} when its login, ${data.moved.from}, reached its usage limit. ` +
+          'It could not write a handoff there, so desk ended it, committed its worktree and built this briefing from its transcript. ' +
+          `Carry on with Stage ${stage} from where it stopped: do not redo the stages before it, and check git status and git log first. ` +
+          'Its last messages and the last command below say what it was doing; a command that got no result may not have finished, so check what it changed before running it again.']
       : data.midStage
         ? [`An earlier session of this ticket finished Stages 0 to ${HANDOFF_STAGES[stage]} and handed off partway through Stage ${stage}, as its context passed the handoff threshold ` +
           `(${data.midStage.context ?? '?'}% used; handoff-threshold ${data.midStage.threshold ?? 'config'}). Carry on with Stage ${stage} from what is left below: do not redo the stages before it, ` +
@@ -450,6 +503,7 @@ export function renderHandoff({ key, stage, data, branch, worktree, base, commit
         : [`An earlier session of this ticket finished Stages 0 to ${HANDOFF_STAGES[stage]} and ended so that this one starts fresh. This is everything it handed on.`]),
     '',
     ...(data.midStage ? [`### Left of Stage ${stage}`, '', ...items(data.midStage.left, 'not recorded'), ''] : []),
+    ...(data.moved ? movedLines(data.moved, items) : []),
     ...(stage === '7' || (stage === '4b' && (commits.length || pr != null)) ? pushFirst(pr, stage) : []),
     '### Ticket',
     '',
