@@ -35,15 +35,32 @@
 //
 // auditViews(input) -> [{ invariant, text }], one per break, [] when clean. logBreaks, below, is what
 // a pass does with them, and the one write here.
-import { readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
 import { cutText } from './cut-text.mjs';
 import { baseFixKey } from './desk-env.mjs';
-import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
-import { addFindings, findingEntry, parseFinding } from './findings-log.mjs';
-import { endedNormally, logStage } from './harvest.mjs';
-import { FRESH_LOG_MS, runningHere, runsInCloud } from './pass/shared.mjs';
+import {
+  withDirLock,
+  writeJsonAtomic,
+} from './dir-lock.mjs';
+import {
+  addFindings,
+  findingEntry,
+  parseFinding,
+} from './findings-log.mjs';
+import {
+  endedNormally,
+  logStage,
+} from './harvest.mjs';
 import { capExceeded } from './pass-metrics.mjs';
+import {
+  FRESH_LOG_MS,
+  runningHere,
+  runsInCloud,
+} from './pass/shared.mjs';
+import {
+  readFileSync,
+  statSync,
+} from 'node:fs';
+import { join } from 'node:path';
 
 export const INVARIANTS = ['render', 'counts', 'workers', 'pass-running', 'ready-hold', 'finishing', 'conflict', 'cap', 'needs', 'width', 'tools'];
 // The invariants whose break stops a desk-q key working, not only misreports something.
@@ -331,6 +348,16 @@ export function auditOutcome(a, timeoutMs) {
   if (a.signal) return { why: `no answer within ${timeoutMs / 1000}s` };
   if ((a.status !== 0 && a.status !== 1) || (a.status === 1 && !breaks.length)) return { why: `exited ${a.status}: ${String(a.stderr ?? '').trim().split('\n').pop()}` };
   return { breaks };
+}
+
+// The line a pass prints for every audit outcome: promises.mjs reads any but "did not run" as the audit running.
+export function auditLine(id, { why, breaks = [] }, log) {
+  if (why) return `desk-q audit: did not run for ${id} (${why})`;
+  if (!breaks.length) return `desk-q audit: ${id} clean`;
+  try {
+    const fresh = log(breaks);
+    return `desk-q audit: ${breaks.length} break${breaks.length === 1 ? '' : 's'} in ${id}${fresh.length ? `, ${fresh.join(', ')} logged as a desk finding` : ', each logged as a desk finding already today'}`;
+  } catch (e) { return `desk-q audit: ${breaks.length} break(s) in ${id} not logged as a desk finding (${String(e?.message ?? e).split('\n')[0]})`; }
 }
 
 // Logs each invariant `breaks` names as a desk finding in the findings log of the batch's state folder

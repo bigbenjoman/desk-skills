@@ -16,7 +16,8 @@
 //     answered through needs-you record ... answer and logged, or, while its worker runs, logged and
 //     kept in its briefing for the next worker on the PR, the running one left alone; a call is taken once;
 //   - a waiting line for a done ticket is dropped: nothing is left for the decider or the digest to do;
-//   - a park with a recorded clears-when waits on it, neither handed on nor given to a session;
+//   - a park with a recorded clears-when waits on it, neither handed on nor given to a session, as does
+//     one saying its worktree has no database until a pass has checked the container (pass/parks.mjs decideDbParks);
 //   - a park whose clears-when no form read goes to a session to restate as a form, or as none; once a
 //     session has seen it, or none will, the supervisor records it none (restateKeys);
 //   - of the rest, under config §3b "Decider: judgement items only" at `on`, one a code step settles once
@@ -28,32 +29,86 @@
 // Handed items live in <state>/handed.json, which the digest lists; one the pass no longer lists is dropped
 // (a wait line once it has gone unlisted for UNLISTED_GRACE_MS), and listed again within 24 hours,
 // unanswered, goes back on the digest without being handed on again.
-import { existsSync, readFileSync, writeFileSync, appendFileSync, mkdirSync, openSync, closeSync } from 'node:fs';
-import { spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { join } from 'node:path';
-import { answerEntriesSince } from './handoff.mjs';
+import {
+  acceptCall,
+  personsCall,
+  recommendedOf,
+} from './accept-gaps.mjs';
+import {
+  LEFT_PREFIX,
+  leftPark,
+  moveOffer,
+  moveTargetsOf,
+  needsSession,
+  noDbPark,
+  openUnknowns,
+  passRuns,
+  personOnlyStep,
+  planPark,
+  targetsText,
+} from './batch-state.mjs';
 import { saveAnswer } from './briefing.mjs';
-import { CLEARS_WHEN_FORMS, asksStep, describeCond, personClears, recorded, restating } from './clears-when.mjs';
-import { acceptCall, personsCall, recommendedOf } from './accept-gaps.mjs';
-import { takeableGap } from './fix-tries.mjs';
-import { needsSession, passRuns, planPark, leftPark, personOnlyStep, LEFT_PREFIX, moveTargetsOf, targetsText, moveOffer, openUnknowns } from './batch-state.mjs';
-import { clearsKeys, typedKey } from './reconcile-modes.mjs';
-import { revertFirstMode } from './revert-first.mjs';
-import { compareLine } from './stop-review.mjs';
-import { jsonlRows } from './jsonl-rows.mjs';
-import { questionKey, readRegister, lookup } from './not-now.mjs';
-import { usageLimit } from './usage-limit.mjs';
-import { clipText, cutText } from './cut-text.mjs';
+import {
+  deciderFingerprint,
+  inOrder,
+} from './call-fingerprint.mjs';
 import { callLogin } from './call-login.mjs';
-import { refusedLogin } from './health.mjs';
 import { loginOf } from './claude-logins.mjs';
-import { TAKE_CATEGORIES, decisionEntry, appendDecisions } from './decisions.mjs';
-import { recommendedAnswer } from './recoveries.mjs';
-import { appendRows, costText } from './session-cost.mjs';
+import {
+  CLEARS_WHEN_FORMS,
+  asksStep,
+  describeCond,
+  personClears,
+  recorded,
+  restating,
+} from './clears-when.mjs';
+import {
+  clipText,
+  cutText,
+} from './cut-text.mjs';
+import {
+  TAKE_CATEGORIES,
+  appendDecisions,
+  decisionEntry,
+} from './decisions.mjs';
+import { takeableGap } from './fix-tries.mjs';
+import { answerEntriesSince } from './handoff.mjs';
+import { refusedLogin } from './health.mjs';
+import { jsonlRows } from './jsonl-rows.mjs';
+import {
+  lookup,
+  questionKey,
+  readRegister,
+} from './not-now.mjs';
 import { DECIDER_STATE } from './prompt-openings.mjs';
+import {
+  clearsKeys,
+  typedKey,
+} from './reconcile-modes.mjs';
+import { recommendedAnswer } from './recoveries.mjs';
+import { revertFirstMode } from './revert-first.mjs';
+import {
+  appendRows,
+  costText,
+} from './session-cost.mjs';
+import { compareLine } from './stop-review.mjs';
+import { usageLimit } from './usage-limit.mjs';
 import { lastResult } from './worker-cost.mjs';
-import { deciderFingerprint, inOrder } from './call-fingerprint.mjs';
+import {
+  spawn,
+  spawnSync,
+} from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
 
 export const DECIDER_TIMEOUT_MS = 15 * 60 * 1000;
 export const DECIDER_EFFORT = 'low';
@@ -156,6 +211,8 @@ export function deciderItems(v, q = {}, state = null, { baseSha = null, askGate 
       takenOnce: !!tickets[p.key]?.auto_answered && samePark(tickets[p.key].auto_answered.question, p.question, p.key),
       ...(tickets[p.key]?.park?.session_step ? { step: tickets[p.key].park.session_step } : {}),
       ...(gate ? { gate } : {}),
+      // A park saying it has no database that no pass has checked against the container yet (park.db_check).
+      ...(noDbPark(p.question) && !tickets[p.key]?.park?.db_check ? { dbUnchecked: true } : {}),
       ...(restating(tickets[p.key]?.park?.clears_when) ? { restate: String(tickets[p.key].park.clears_when.text ?? '') } : {}),
     };
   });
@@ -229,7 +286,8 @@ export function withGapText(items, listed) {
 // cleared asked, with no answer since that one, is handed on: another worker would park the same way.
 // So is a park on a step only a person or another account takes, with no answer since it parked.
 // With no `state` to read answers from, none is counted. A park with a recorded clears-when waits on
-// it: each pass checks it and settles the park, so it needs neither a session nor the person. One whose
+// it: each pass checks it and settles the park, so it needs neither a session nor the person. So does a
+// park saying the worktree has no database until a pass has checked that against the container. One whose
 // clears-when no form read goes to the session to restate, unless the rules above hand it on first.
 // Under config §3 autopilot-judgement yes (`judgement`), a line about a PR whose review gaps are the
 // person's call, each with a recommendation outside the ask categories (gapCall), is taken: the
@@ -260,6 +318,10 @@ export function presort(items, state = null, { judgement = null, workerMay = nul
       // the gate asks on (batch-state.mjs waitingOnRead), so none settles it. The session acts on the answer:
       // a yes releases the gate (queue.mjs gate-yes) so the pass runs the step, a no records clears-when none.
       ask.push(item);
+    } else if (item.kind === 'parked' && item.dbUnchecked) {
+      // A pass checks it against the container (pass/parks.mjs decideDbParks), requeueing it with its
+      // database where that exists, and records the check, after which it is sorted as any other park.
+      waits.push(item);
     } else if (item.kind === 'parked' && item.restate != null) {
       ask.push(item);
     } else if (item.kind === 'parked' && item.clears && personClears(JSON.parse(item.clears), item.text)) {

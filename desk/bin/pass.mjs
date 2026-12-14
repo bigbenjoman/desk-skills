@@ -368,6 +368,7 @@ import {
   runStep as findingsStep,
 } from './desk-findings.mjs';
 import {
+  auditLine,
   auditOutcome,
   logBreaks,
   passWorkers,
@@ -420,6 +421,7 @@ import {
   missingShots,
   parseEvidenceRow,
   pathsIn,
+  samePairs,
   ticketShotDir,
   ticketShots,
 } from './evidence.mjs';
@@ -762,6 +764,7 @@ import {
   queueCommand,
   refusedLine,
 } from './pass/ctx.mjs';
+import { dbParksStep } from './pass/db-parks-run.mjs';
 import { deadlineConfig } from './pass/deadlines-run.mjs';
 import {
   decideDeadlines,
@@ -1256,6 +1259,7 @@ import {
   wanted as shadowWanted,
 } from './shadow-review.mjs';
 import { shipTimes } from './ship-times.mjs';
+import { holdStep as timedHoldStep } from './spawn-hold.mjs';
 import {
   FIRST_TIERS,
   deferringOrder,
@@ -2609,18 +2613,6 @@ function cellsFor(prNo, shots) {
   const { body } = prBody(prNo);
   return body == null ? null : dragFiles(body).filter((f) => shots.includes(f)).length;
 }
-// The screenshots in `dir` that are one half of a before-<view>/after-<view> pair whose two files are
-// byte for byte the same (desk-pr screenshots.md names them so). [] where a file cannot be read.
-function samePairs(dir, shots) {
-  const out = [];
-  for (const f of shots) {
-    const m = /^before-(.+)$/i.exec(f);
-    const pair = m && shots.find((g) => g.toLowerCase() === `after-${m[1]}`.toLowerCase());
-    if (!pair) continue;
-    try { if (readFileSync(join(dir, f)).equals(readFileSync(join(dir, pair)))) out.push(f, pair); } catch { /* read as changed */ }
-  }
-  return out;
-}
 // A worker killed before it finished (no result event, no marker, no open PR) is resumed in its own
 // session, worktree and branch by the spawn below, up to config §3b "Resume a killed worker (times)"
 // per ticket (pass/shared.mjs resumeSetting).
@@ -3578,6 +3570,8 @@ const runClears = (onBase) => runSteps({
   report,
 });
 runClears(false);
+
+runSteps(dbParksStep({ queue, putOff, dry: DRY, passAt: PASS_AT, shOut, handlers: CLEARS_HANDLERS, report }));
 
 // ---- steps routed to another person -----------------------------------------------------
 // The answer `by` gave on ticket `key` to a routed step: in its briefing, for the worker that resumes
@@ -4690,6 +4684,11 @@ const MAINT = await maintenance({
     return r;
   },
 });
+// A timed spawn hold (spawn-hold.mjs), one per computer, holds every local spawn until its end, resumes
+// and base workers included; running workers carry on and cloud sessions are not held. The pass that
+// finds it past its end removes it and says so.
+const TIMED = timedHoldStep({ dry: DRY });
+if (TIMED.line) report.recovered.push(TIMED.line);
 
 const dateLines = [];
 
@@ -6006,7 +6005,7 @@ runSteps({
     pace: { bad: PACE.bad, hold: PACE.hold, line: PACE.line }, paceProbe,
     memory: { low: lowMemory, avail: availGB, hold: GATE.hold, start: GATE.start, dropTo: GATE.dropTo, harm: harmWhy }, lockQueue: LOCK_QUEUE,
     spawnGrant: { may: maySpawn, key: HEADLESS_KEY, perm: headlessPerm, queueBin: join(SHOWN_BIN, 'queue.mjs') },
-    maintHold: MAINT.hold, usageHold: USAGE_HOLD, probes: [...PROBES.values()].map((p) => p.why), pacingRow: E.CONFIG_ROWS['usage-pacing'].row,
+    maintHold: MAINT.hold, timedHold: TIMED.hold, usageHold: USAGE_HOLD, probes: [...PROBES.values()].map((p) => p.why), pacingRow: E.CONFIG_ROWS['usage-pacing'].row,
   }),
   decide: decideEligibility,
   handlers: {
@@ -6075,7 +6074,7 @@ const promotionChecksDue = baseWorkerMay && promoRed != null && !fresh.base_fix?
   && promotionChecksCall(fresh.base_fix, { pr: promoPr.pr, head: promoPr.head, failing: promoRed }, { alive: false, push: BASE_PUSH }).call === 'spawn';
 // A blind audit due in the repo (levers-audit.mjs) claims its one slot too, within the batch's own
 // number, where this pass could start it; runAudits defers it under pacing rather than starting it.
-const auditDue = !DRY && REPO_SLUG != null && !lowMemory && !MAINT.hold && !PACE.hold && !usageStop && !ENV_HOLD && !HEALTH.budgetHold
+const auditDue = !DRY && REPO_SLUG != null && !lowMemory && !MAINT.hold && !PACE.hold && !usageStop && !ENV_HOLD && !HEALTH.budgetHold && !TIMED.hold
   && running.length + (fresh.base_fix?.running ? 1 : 0) < concurrency
   && (() => { try { return Object.values(E.leverStates({}).states).includes('auto') && auditWanted(REPO_SLUG); } catch { return false; } })();
 // The person is using this computer (person-use.mjs): while the keyboard or mouse has had input within
@@ -7860,11 +7859,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const restart = t.fix && !t.fix.finished ? null : decisionsRestart(CTX, t, { resumable });
   const resumed = restart ? { ...restart, brief: `${restart.brief}${round.brief}` }
     : round.stage && refreshed.brief ? { ...round, brief: `${refreshed.brief}${round.brief}` } : round;
-  // With several apps, `database=` lists every app's database and `migrate-failed=` the ones that failed.
-  const migrateFailed = /\[setup-worktree\] migrate=failed/.test(setup)
-    ? ([...setup.matchAll(/\[setup-worktree\] migrate-failed=(\S+)/g)].pop()?.[1] ?? database).replaceAll(',', ', ')
-    : null;
-  const briefPath = writeBrief(CTX, t, wt, resumed.brief, { notes: true, migrateFailed });
+  const briefPath = writeBrief(CTX, t, wt, resumed.brief, { notes: true, setup, database });
 
   // The attempt's route evidence (model-router-evidence.mjs), recorded once at whichever outcome it meets.
   const kind = t.fix && !t.fix.finished ? 'fix' : resumed.stage ? 'resumed' : startsFresh(t) ? 'fresh' : 'restarted';
@@ -8403,7 +8398,7 @@ const admitCandidate = (key) => {
   const { admitted, limited, assigned, why } = intakeAdmit(key);
   return admitted ? { admitted: true, assigned } : { admitted: false, retry: limited, why };
 };
-const FREE_SLOT = onJira && !E.batchName() && queue().supervised === true && running.length < concurrency && !spawnable.length && !lowMemory && !MAINT.hold;
+const FREE_SLOT = onJira && !E.batchName() && queue().supervised === true && running.length < concurrency && !spawnable.length && !lowMemory && !MAINT.hold && !TIMED.hold;
 if (FREE_SLOT) {
   epicLines.push(...slotLines({ state: STATE, now: PASS_NOW, dry: DRY, ownOnly: !slotCandidatesOn() }));
   // The person's own left out as outside work are routed to whoever can take the step (route-step.mjs
@@ -9645,12 +9640,12 @@ if (!DRY) {
 // The room the pass counted, less what it has spawned since, within the batch's own number less its base
 // conflict fix, running or started this pass: for a blind audit, and for a shadow review. A higher Batch
 // priority claim's slots are not its room either.
-// While the GitHub budget holds spawns (health.mjs budgetHold) neither starts either: both are local workers.
+// While the GitHub budget (health.mjs budgetHold) or a timed spawn hold holds spawns neither starts: both are local.
 // Past the soft deadline neither starts: the item stays queued, untried, for the next pass (levers-audit.mjs
 // and shadow-review.mjs read a room reason as that), and a shadow review's merge hold stays on meanwhile.
 // A shadow review past its hold limit (SHADOW_OVERDUE) is not bound by the batch's own number (`batch`).
 const reviewRoom = ({ batch = true } = {}) => (SOFT.defer('blind audits and shadow reviews: none is started, each stays queued') ? 'deferred: past soft deadline'
-  : HEALTH.budgetHold ? HEALTH.budgetHold.text
+  : HEALTH.budgetHold ? HEALTH.budgetHold.text : TIMED.hold ? TIMED.hold
   : lowMemory || usageStop || envStop || MAINT.hold || repoUnlocked || MACHINE.room - localSpawned() <= 0 || REPO.room - localSpawned() <= 0
   || (batch ? attempts >= reviewSlots() : attempts >= PERSON_ROOM) ? 'no room'
   : PRIORITY_ROOM - localSpawned() <= 0 || attempts >= PRIORITY_ROOM ? PRIORITY_LINE : null);
@@ -10822,18 +10817,7 @@ if (!DRY) {
   try { batch = E.batchName(); } catch { /* the standing batch */ }
   const id = batch ? `${SLUG}:${batch}` : SLUG;
   const a = spawnSync('node', [join(BIN, 'desk-q.mjs'), 'audit', id, '--own-batch'], { encoding: 'utf8', timeout: AUDIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
-  const { why, breaks = [] } = auditOutcome(a, AUDIT_TIMEOUT_MS);
-  if (why) {
-    lines.push(`desk-q audit: did not run for ${id} (${why})`);
-  } else if (breaks.length) {
-    try {
-      const fresh = logBreaks(E.repoStateOf(STATE), breaks, { repo: id, day: localDay(), findingsDir: STATE });
-      lines.push(`desk-q audit: ${breaks.length} break${breaks.length === 1 ? '' : 's'} in ${id}${fresh.length ? `, ${fresh.join(', ')} logged as a desk finding` : ', each logged as a desk finding already today'}`);
-    } catch (e) { lines.push(`desk-q audit: ${breaks.length} break(s) in ${id} not logged as a desk finding (${String(e?.message ?? e).split('\n')[0]})`); }
-  } else {
-    // A clean audit says so too: it is the evidence desk-env promises reads that the audit still runs.
-    lines.push(`desk-q audit: ${id} clean`);
-  }
+  lines.push(auditLine(id, auditOutcome(a, AUDIT_TIMEOUT_MS), (breaks) => logBreaks(E.repoStateOf(STATE), breaks, { repo: id, day: localDay(), findingsDir: STATE })));
 }
 lines[tableAt] = sh('node', [join(BIN, 'queue.mjs'), 'render'], { tolerant: true });
 // The last write's refusals, and fields another writer had changed, are the person's too.
