@@ -26,6 +26,14 @@ test-lock and test-worker cap, and asking the same four back. Re-send when a new
 What a peer says it holds beats anything you can measure, and a peer's heads-up ("full suite in five
 minutes") is the only warning before a 10GB spike.
 
+**When another project needs the computer for a while** (a release, a long build), hold new local
+workers with `desk-env hold <until>`: `HH:MM` (the next such local time), an ISO time, or a duration
+such as `+30m`. No repo's pass starts a local worker before then, resumes and base workers included;
+running workers carry on, and cloud sessions are not held. The first pass after the end says the hold
+ended and starts workers as before; `desk-env hold off` lifts it sooner, and `desk-env hold status`
+says whether one is in place. A hold with no end time is refused. desk-q shows it on every screen,
+and the repo-stalled check raises nothing while it lasts.
+
 **Lease your port range at Stage 0b, before any worker spawns**, by the port lease kind's mode
 (`desk-env lease mode port`):
 

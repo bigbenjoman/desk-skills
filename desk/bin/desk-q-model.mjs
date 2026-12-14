@@ -442,6 +442,10 @@ import {
   shipTimes,
 } from './ship-times.mjs';
 import {
+  activeHold,
+  holdEnd,
+} from './spawn-hold.mjs';
+import {
   gainText,
   priorityWaitWords,
   resortable,
@@ -4259,6 +4263,10 @@ function holdCopy(h, g, now = Date.now()) {
     }
     case 'harm': return { what: 'the computer is under strain.', grey: true, then: 'Nothing to do: workers start once it eases.' };
     case 'maintenance': return { what: 'the maintenance window is on.', grey: true, then: 'Nothing to do: workers start when it ends.' };
+    case 'spawn-hold': {
+      const end = holdEnd(h.detail);
+      return { what: `new workers on this computer are on hold${end ? ` until ${todayOrDay(+end, now)}` : ''}.`, grey: true, then: `Workers start when it ends. To start them now, run: ${HOLD_OFF}` };
+    }
     case 'collision': return { what: 'the ready tickets change the same files as running ones.', grey: true, then: 'Nothing to do: they start as those merge.' };
     // Named by batch, since the base is one batch's: which one stalled, and why.
     case 'base': {
@@ -4417,6 +4425,16 @@ export function macosWaitLines({ width = null, now = Date.now(), wait } = {}) {
   if (w === undefined) { try { w = macosWait({ at: now }); } catch { w = null; } }
   return w ? noteLines([warnNote(STALE_TAG, `${macosWaitText(w, now)}. `, 'needs-you has it')], STALE_TAG.length, width) : [];
 }
+// The note every screen shows while a timed spawn hold (spawn-hold.mjs) holds new local workers: its end
+// and how to lift it sooner. -> note lines, none while there is no hold
+const HOLD_OFF = 'desk-env hold off';
+export function spawnHoldLines({ width = null, now = Date.now(), hold } = {}) {
+  let h = hold;
+  if (h === undefined) { try { h = activeHold({ now: new Date(now) }); } catch { h = null; } }
+  if (!h) return [];
+  const text = `new local workers are on hold until ${todayOrDay(+h.until, now)}; running ones carry on. To start them now, run: ${HOLD_OFF}`;
+  return noteLines([greyNote('desk', text)], STALE_TAG.length, width);
+}
 function oldCodeNotes(shown) {
   const at = new Map();
   for (const [kind, one, many, fix] of OLD_CODE) {
@@ -4439,7 +4457,7 @@ function oldCodeNotes(shown) {
 // grey for DRIVER_WAIT_MS, while the supervisor's next round can start it again, then amber with its log.
 const BASE_FIX_WAIT_PASSES = 3;
 // The structured holds that stop every start in a batch, a base fix's included, as holdCopy words them.
-const SPAWN_HOLDS = new Set(['memory', 'harm', 'maintenance', 'concurrency', 'usage', 'budget', 'health', 'config']);
+const SPAWN_HOLDS = new Set(['memory', 'harm', 'maintenance', 'spawn-hold', 'concurrency', 'usage', 'budget', 'health', 'config']);
 const DRIVER_WAIT_MS = 5 * 60e3;
 const RESTARTS = 'Nothing to do: the supervisor starts it again once a PR is ready to merge.';
 const logCmd = (r, file) => `tail -n 40 ${tildeOf(join(r.stateDir, file))}`;

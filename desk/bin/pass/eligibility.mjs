@@ -19,13 +19,24 @@
 //   slots {plan, machine, repo, repoUnlocked, slots, machineLine, repoLine, memLine}
 //                      what decideSlots decided; machine is the stricter of the worker count
 //                      (machineLine) and the memory reservations (memLine, null where none are read)
+import {
+  borrowPlan,
+  machineBudget,
+  repoBudget,
+} from '../borrow.mjs';
 import { parseBudget } from '../desk-env.mjs';
 import { keysOf } from '../desk-q-model.mjs';
-import { isBaseRedRepair } from '../queue-states.mjs';
-import { borrowPlan, machineBudget, repoBudget } from '../borrow.mjs';
 import { memBudget } from '../mem-lease.mjs';
+import { isBaseRedRepair } from '../queue-states.mjs';
 import { FIRST_TIERS } from '../spawn-order.mjs';
-import { readyToStart, say, usageHeldText, toResume, toHandoff, frontFirst } from './shared.mjs';
+import {
+  frontFirst,
+  readyToStart,
+  say,
+  toHandoff,
+  toResume,
+  usageHeldText,
+} from './shared.mjs';
 
 const stall = (line) => ({ type: 'stall', line });
 
@@ -86,7 +97,9 @@ function budgetOf(budget) {
 //   lockQueue     suite-wait.mjs lockGate's reading, or null where it is not read
 //   spawnGrant    {may, key, perm, queueBin}: config §3 autopilot-workers, and the queue.mjs path
 //   maintHold     whether the maintenance window holds
-//   usageHold     the usage limit holding the batch, or null, and probes each probe call's why
+//   timedHold     a timed spawn hold's words (spawn-hold.mjs holdStep), or null: it holds every spawn on
+//                 this computer, never a cloud session
+//   usageHold    the usage limit holding the batch, or null, and probes each probe call's why
 //   pacingRow     config §3b's usage-pacing row name
 export function* decideEligibility(s) {
   const all = Object.values(s.tickets);
@@ -115,6 +128,7 @@ export function* decideEligibility(s) {
         `(${running} running; a worker mid-suite will drain)`);
   }
   if (s.health.budgetHold) yield say(null, 'stalled', `${s.health.budgetHold.text} (${running} running carry on)`);
+  if (s.timedHold) yield say(null, 'stalled', `${s.timedHold} (${running} running carry on)`);
   for (const q of s.lockQueue?.queues ?? []) if (q.unread) yield say(null, 'stalled', q.line);
 
   const eligibleBase = [];
@@ -148,12 +162,13 @@ export function* decideEligibility(s) {
     yield say(null, 'stalled', `waiting on the batch budget ($${spent.toFixed(2)} of $${cap}) to resume after a per-worker budget stop: ${budgetWaits.map((r) => r.key).join(', ')}`);
   }
   if (s.usageHold) yield say(null, 'stalled', `${usageHeldText(s.usageHold)} (probe: ${s.probes.filter(Boolean).join('; ') || 'not run'})`);
-  // What holds every spawn, the first that applies. `harm` false leaves out memory harm and the GitHub
-  // budget, which are this computer's and so hold no cloud session: what is left holds those too (cloudHeld).
+  // What holds every spawn, the first that applies. `harm` false leaves out a timed spawn hold, memory
+  // harm and the GitHub budget, which are this computer's and so hold no cloud session: what is left holds those too (cloudHeld).
   const holdOf = (harm) => s.maintHold ? 'the maintenance window holds every spawn' : s.usageHold ? usageHeldText(s.usageHold) : overBudget ? 'the batch budget holds every spawn' : s.modelsBad ? 'config §3b "Worker models" holds every spawn'
     : !s.checkin.ok ? 'config §3b "Check-in times" holds every spawn'
     : s.health.holding.length ? `a failing health check (${s.health.holding.join(', ')}) holds every spawn`
     : !g.may ? `config §3 ${g.key} is "${g.perm}"`
+    : harm && s.timedHold ? s.timedHold
     : harm && s.memory.harm ? s.memory.harm
     : harm && s.health.budgetHold ? s.health.budgetHold.text
     : s.pace.bad ? `config §3b "${s.pacingRow}" holds every spawn`
