@@ -450,7 +450,6 @@ import {
 } from './findings.mjs';
 import {
   acceptedFix,
-  acceptedGaps,
   awaitsAcceptance,
   baseSpells,
   ciReviewOwed,
@@ -2093,7 +2092,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
 // this pass's outage step sets, and `readCheckout` the live reads' checkout, brought up once a pass.
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   CONFLICT_TREES, PASS_BY, PR_FINGERPRINTS, frozen, hostFullNow, baseSnapshot,
-  takenRerun, waivedAt, settledOf, recordVerdict, enrollShadow, replyThread, resolveThread, addWaiverLabel, settleAcceptance, acceptedAt,
+  takenRerun, waivedAt, settledOf, recordVerdict, enrollShadow, replyThread, resolveThread, addWaiverLabel, settleAcceptance, readAccepting,
   outageHeld: null, outageRerun: [],
   get acceptAgent() { return acceptAgent; },
   get readCheckout() { return readCheckout; },
@@ -3904,17 +3903,10 @@ function logAgentAccept(t, n, post) {
   if (!r || !rulingPlaced(r)) report.recovered.push(`${t.key}: settled ${named} on PR #${n}, but its Decisions entry is not everywhere it belongs (${!r ? 'its text names no criterion' : r.file === 'failed' ? r.fileWhy : r.tracker?.why ?? r.file}): the decision log has it`);
 }
 const ACCEPT_FIELDS = 'state,isDraft,headRefOid,body,comments,reviews';
-const readAccepting = (n) => JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', ACCEPT_FIELDS], { fresh: true }));
-// The review gaps the person accepted on ticket t's PR since desk's review at `head` that settleAcceptance
-// would send to a worker (fix-tries.mjs acceptedGaps), read live as below with its logins, so the fix
-// tries step opens no try for one (DS-1674). [] where it cannot be read.
-function acceptedAt(t, head) {
-  try { return acceptedGaps(t, readAccepting(t.result.pr), { logins: conflictHandle, head }); } catch { return []; }
-}
+function readAccepting(n) { return JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', ACCEPT_FIELDS], { fresh: true })); }
 // One ticket's PR, as the loop below reads it: true once it requeued the ticket for a worker on the PR.
-// The fix-tries step calls it too, for a PR it has just found stuck on gaps desk settles itself
-// (DS-1460), so the gap is settled in that pass and never waits on the person, and for a draft whose
-// only open review gaps the person accepted, tagged their call or not (DS-1674), which get no fix try.
+// The fix-tries step calls it for gaps desk settles itself (DS-1460) or the person accepted (DS-1674),
+// so the gap is settled in that pass, never waits on the person, and gets no fix try.
 function settleAcceptance(t) {
   const n = t.result.pr;
   // The tick's view first, and a live read only where that would act: the tick may predate a comment.

@@ -15,6 +15,7 @@ import {
   keptHold,
 } from '../failure-class.mjs';
 import {
+  acceptedGaps,
   adoptedCall,
   awaitsAcceptance,
   ciReviewOwed,
@@ -121,8 +122,11 @@ export function fixReads(ctx, t, s, dirty, dirtyFiles) {
     title: () => triageTitle(ctx, t.key),
     // The criteria the ticket file's Decisions settle, so a measurement asked and answered is not asked again.
     settled: () => ctx.settledOf(t.key),
-    // The review gaps the person accepted on the PR at its head, which get no fix try (DS-1674).
-    accepted: () => ctx.acceptedAt(t, s.head),
+    // The review gaps the person accepted on the PR since desk's review at its head that settleAcceptance
+    // would send to a worker, read live with its logins, which get no fix try (DS-1674). [] where unread.
+    accepted: () => {
+      try { return acceptedGaps(t, ctx.readAccepting(n), { logins: ctx.conflictHandle, head: s.head }); } catch { return []; }
+    },
     comments: (id) => {
       const r = reviewComments(ctx, id);
       if (r.error) ctx.out.push(`fix tries: PR #${n} (${t.key}): its review's inline comments could not be read (${r.error}), so only its body's findings count`);
