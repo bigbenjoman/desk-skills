@@ -306,9 +306,14 @@ import {
   readInstalled,
 } from './installed.mjs';
 import {
+  SLOT_RUN,
+  leaseHolder,
+  leaseThing,
+  slotRun,
+} from './lease-words.mjs';
+import {
   LeaseStoreError,
   RESET_COMMAND,
-  SLOTS,
   forceReleaseCommand,
   kindMode,
   overdue,
@@ -410,6 +415,7 @@ import {
   mergedPr,
   readPostMerge,
 } from './post-merge.mjs';
+import { printable } from './printable.mjs';
 import {
   FINISHED,
   blockersOf,
@@ -441,6 +447,10 @@ import {
   TARGETS,
   shipTimes,
 } from './ship-times.mjs';
+import {
+  activeHold,
+  holdEnd,
+} from './spawn-hold.mjs';
 import {
   gainText,
   priorityWaitWords,
@@ -4260,6 +4270,10 @@ function holdCopy(h, g, now = Date.now()) {
     }
     case 'harm': return { what: 'the computer is under strain.', grey: true, then: 'Nothing to do: workers start once it eases.' };
     case 'maintenance': return { what: 'the maintenance window is on.', grey: true, then: 'Nothing to do: workers start when it ends.' };
+    case 'spawn-hold': {
+      const end = holdEnd(h.detail);
+      return { what: `new workers on this computer are on hold${end ? ` until ${todayOrDay(+end, now)}` : ''}.`, grey: true, then: `Workers start when it ends. To start them now, run: ${HOLD_OFF}` };
+    }
     case 'collision': return { what: 'the ready tickets change the same files as running ones.', grey: true, then: 'Nothing to do: they start as those merge.' };
     // Named by batch, since the base is one batch's: which one stalled, and why.
     case 'base': {
@@ -4418,6 +4432,16 @@ export function macosWaitLines({ width = null, now = Date.now(), wait } = {}) {
   if (w === undefined) { try { w = macosWait({ at: now }); } catch { w = null; } }
   return w ? noteLines([warnNote(STALE_TAG, `${macosWaitText(w, now)}. `, 'needs-you has it')], STALE_TAG.length, width) : [];
 }
+// The note every screen shows while a timed spawn hold (spawn-hold.mjs) holds new local workers: its end
+// and how to lift it sooner. -> note lines, none while there is no hold
+const HOLD_OFF = 'desk-env hold off';
+export function spawnHoldLines({ width = null, now = Date.now(), hold } = {}) {
+  let h = hold;
+  if (h === undefined) { try { h = activeHold({ now: new Date(now) }); } catch { h = null; } }
+  if (!h) return [];
+  const text = `new local workers are on hold until ${todayOrDay(+h.until, now)}; running ones carry on. To start them now, run: ${HOLD_OFF}`;
+  return noteLines([greyNote('desk', text)], STALE_TAG.length, width);
+}
 function oldCodeNotes(shown) {
   const at = new Map();
   for (const [kind, one, many, fix] of OLD_CODE) {
@@ -4440,7 +4464,7 @@ function oldCodeNotes(shown) {
 // grey for DRIVER_WAIT_MS, while the supervisor's next round can start it again, then amber with its log.
 const BASE_FIX_WAIT_PASSES = 3;
 // The structured holds that stop every start in a batch, a base fix's included, as holdCopy words them.
-const SPAWN_HOLDS = new Set(['memory', 'harm', 'maintenance', 'concurrency', 'usage', 'budget', 'health', 'config']);
+const SPAWN_HOLDS = new Set(['memory', 'harm', 'maintenance', 'spawn-hold', 'concurrency', 'usage', 'budget', 'health', 'config']);
 const DRIVER_WAIT_MS = 5 * 60e3;
 const RESTARTS = 'Nothing to do: the supervisor starts it again once a PR is ready to merge.';
 const logCmd = (r, file) => `tail -n 40 ${tildeOf(join(r.stateDir, file))}`;
@@ -4890,40 +4914,6 @@ function stuckNote(l, repos, now) {
   return { tag: `▲ ${repo ?? 'leases'}`, sgr: WARN,
     text: [[`${who} holds ${leaseThing(l.kind, l.key, l.units)} but stopped checking in ${span(now - Date.parse(l.expires))} ago.`, null]],
     more: [[[`If it is stuck, free ${what}:`, null]]], cmd: forceReleaseCommand(l.id) };
-}
-
-// Who a lease's label names, as a person reads it: a worker's ticket (`worker`), the session holding
-// a batch's port range, what a slot's run is and where, a preview build's PR, else the label itself.
-// `repo` is the owner/name the label names, where it names one.
-const SLOT_RUN = { test: 'test run', tsc: 'typecheck', lint: 'lint run', browser: 'browser run', light: 'light run' };
-// A run holding a `lock` slot from directory `where` (a path, or `pid <n>` where none was read), as a
-// person reads it: a ticket's by its worktree's name, else the run in the folder it works in, never the
-// path. -> { name, ticket }, `ticket` null where the folder is no ticket's.
-function slotRun(lock, where) {
-  const run = SLOT_RUN[lock] ?? `${lock} run`;
-  const dir = /^pid \d+$/.test(where ?? '') ? null : String(where ?? '').split('/').filter(Boolean).pop();
-  if (!dir) return { name: `a ${run}`, ticket: null };
-  const ticket = /^[A-Z][A-Z0-9]*-\d+$/.test(dir) ? dir : null;
-  return { name: ticket ? `${ticket}'s ${run}` : `the ${run} in ${dir}`, ticket };
-}
-function leaseHolder(kind, label) {
-  const s = printable(String(label ?? ''));
-  const port = kind === 'port' && /^(\S+\/\S+) (\S+) (\S+)$/.exec(s);
-  if (port) return port[3] === 'range' ? { name: `the session running ${port[2] === 'standing' ? 'the default batch' : `batch ${port[2]}`}`, repo: port[1] } : { name: port[3], worker: true, repo: port[1] };
-  const slot = kind === 'slot' && /^([\w-]+) (\S+): /.exec(s);
-  if (slot) return { name: slotRun(slot[1], slot[2]).name };
-  const pr = kind === 'preview-build' && /^(\S+\/\S+?)(#\d+|@\S+)$/.exec(s);
-  if (pr) return { name: pr[2].startsWith('#') ? `PR ${pr[2]}` : `branch ${pr[2].slice(1)}`, repo: pr[1] };
-  return { name: s || 'an unlabelled holder' };
-}
-// What a lease holds, as a person reads it.
-function leaseThing(kind, key, units = 1) {
-  const k = printable(String(key ?? '?'));
-  if (kind === 'port') return `port ${k}`;
-  if (kind === 'slot') return SLOTS[k] === 'heavy' ? 'a heavy slot' : `the ${SLOTS[k] ?? k} slot`;
-  if (kind === 'preview-build') return `the preview-build slot for ${k}`;
-  if (kind === 'merge') return `the merge lock for ${k}`;
-  return `${units} GiB of memory for ${k}`;
 }
 
 // The port lease a ticket's worker holds in this repo, or null: none, or a store that cannot be read
@@ -7046,8 +7036,8 @@ export function keysBroken(deps = {}) {
     ...(copier ? [`y may copy nothing here: no clipboard command can run (${copier}), so it relies on the terminal taking OSC 52.`] : [])];
 }
 
-// Log text can carry a worker's own escape codes; only printable text reaches the screen.
-export const printable = (s) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\t/g, '  ').replace(/[\x00-\x1f\x7f]/g, '');
+// Only printable text reaches the screen (printable.mjs).
+export { printable };
 
 // The selected row's background: on a dark theme 256-colour 236, a tint dark enough that grey 247 and
 // every state colour keep 4.5:1 on it; on a light theme 254, on which grey 240 keeps it.
