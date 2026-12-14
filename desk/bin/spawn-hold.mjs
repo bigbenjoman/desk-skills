@@ -2,9 +2,9 @@
 // while: `desk-env hold <until>` sets it, and until then no repo's pass starts a local worker, resumes
 // and base workers included. Workers already running carry on, and cloud sessions are not held. A hold
 // always has an end: once it passes, the first pass to read the hold removes it and says it ended;
-// `desk-env hold off` lifts it sooner. The record is spawn-hold.json beside the maintenance window's
-// state (maintenance.mjs maintDir, DESK_MAINT_DIR overrides): { until, set_at }, both ISO.
-import * as E from './desk-env.mjs';
+// `desk-env hold off` lifts it sooner. The record is spawn-hold.json in maintDir, beside the
+// maintenance window's state: { until, set_at }, both ISO.
+import { maintDir } from './maintenance.mjs';
 import {
   mkdirSync,
   readFileSync,
@@ -13,8 +13,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 
-const holdDir = () => E.expandHome(process.env.DESK_MAINT_DIR ?? join(E.HOME, '.desk-autopilot', 'maintenance'));
-export const holdFile = (dir = holdDir()) => join(dir, 'spawn-hold.json');
+export const holdFile = (dir = maintDir()) => join(dir, 'spawn-hold.json');
 const stamp = (d) => d.toISOString().replace(/\.\d+Z$/, 'Z');
 const pad = (n) => String(n).padStart(2, '0');
 // A time in this computer's own zone, as the person set it: `2026-12-14 14:30`.
@@ -45,7 +44,7 @@ export function parseUntil(raw, now = new Date()) {
 
 // The hold as recorded, { until: Date, set_at }, whether or not it has ended; null with none, or with a
 // record that names no end time, which holds nothing.
-export function readHold(dir = holdDir()) {
+export function readHold(dir = maintDir()) {
   let h;
   try { h = JSON.parse(readFileSync(holdFile(dir), 'utf8')); } catch { return null; }
   const until = Date.parse(h?.until ?? '');
@@ -53,19 +52,19 @@ export function readHold(dir = holdDir()) {
 }
 
 // The hold in place at `now`, or null: what desk-q and the repo-stalled check read, changing nothing.
-export function activeHold({ dir = holdDir(), now = new Date() } = {}) {
+export function activeHold({ dir = maintDir(), now = new Date() } = {}) {
   const h = readHold(dir);
   return h && now < h.until ? h : null;
 }
 
-export function setHold(at, { dir = holdDir(), now = new Date() } = {}) {
+export function setHold(at, { dir = maintDir(), now = new Date() } = {}) {
   mkdirSync(dir, { recursive: true });
   writeFileSync(holdFile(dir), `${JSON.stringify({ until: stamp(at), set_at: stamp(now) }, null, 2)}\n`);
   return { until: at, set_at: stamp(now) };
 }
 
 // Removes the hold. -> whether there was one to remove.
-export function liftHold(dir = holdDir()) {
+export function liftHold(dir = maintDir()) {
   try { unlinkSync(holdFile(dir)); return true; } catch { return false; }
 }
 
@@ -75,7 +74,7 @@ export const holdEnd = (text) => ((m) => (m ? new Date(m[1]) : null))(/ until (\
 
 // One pass's step: { hold: its words while it holds, else null; line: what the pass says, else null }.
 // A hold past its end is removed, and only the pass that removed it says so; a dry run removes nothing.
-export function holdStep({ dir = holdDir(), now = new Date(), dry = false } = {}) {
+export function holdStep({ dir = maintDir(), now = new Date(), dry = false } = {}) {
   const h = readHold(dir);
   if (!h) return { hold: null, line: null };
   if (now < h.until) return { hold: holdWhy(h), line: null };
@@ -85,7 +84,7 @@ export function holdStep({ dir = holdDir(), now = new Date(), dry = false } = {}
 }
 
 // `desk-env hold …`: -> { out, code }.
-export function holdCli(args, { dir = holdDir(), now = new Date(), worker = process.env.DESK_AUTOPILOT_WORKER === '1' } = {}) {
+export function holdCli(args, { dir = maintDir(), now = new Date(), worker = process.env.DESK_AUTOPILOT_WORKER === '1' } = {}) {
   const [what, ...more] = args;
   if (more.length) return { out: HOLD_USAGE, code: 2 };
   if (what === 'status') {

@@ -124,8 +124,14 @@ t('its end reads back from its words', SH.holdEnd(why)?.toISOString(), '2026-12-
 const since = new Date(NOW.getTime() - 3600e3).toISOString();
 const failing = { at: NOW.toISOString(), holding: ['disk'], since: { disk: since }, results: { disk: { why: 'full' } }, fixes: { disk: 'free some disk' } };
 const stall = (o) => stallOf({ slug: 'acme__widgets', state: join(T, 'state'), queue: join(T, 'queue.json'), now: +NOW, health: failing, beat: null, tick: null, lines: [], ...o });
-t('without a hold a repo that has not moved is listed', stall({ hold: null })?.cause, 'health');
-t('AC6 with a hold the repo-stalled check raises nothing', stall({ hold: SH.activeHold({ dir: DIR, now: NOW }) }), null);
+const pass = (m) => ({ at: new Date(NOW.getTime() - m * 60000).toISOString(), eligible: 2, spawned: 0, merged: 0, running: 0, held_by: { 'W-1': 'other' }, cap: { effective: 2 } });
+const idle = { health: null, beat: { at: +NOW - 60000 }, lines: [pass(61), pass(30), pass(1)] };
+const live = SH.activeHold({ dir: DIR, now: NOW });
+t('without a hold passes that start nothing for an hour are listed', stall({ ...idle, hold: null })?.cause, 'no-start');
+t('AC6 with a hold the repo-stalled check raises nothing for the stop it makes', stall({ ...idle, hold: live }), null);
+t('AC6 nor once it has ended, until the pass that removes it starts workers', [SH.activeHold({ dir: DIR, now: after }), stall({ ...idle, hold: SH.readHold(DIR) })], [null, null]);
+t('the check reads the hold itself', stall({ ...idle })?.cause, undefined);
+t('a failing health check is still listed under a hold: the hold does not cause it', stall({ hold: live })?.cause, 'health');
 
 // ---- AC4: desk-q's note ---------------------------------------------------------------------------
 const note = spawnHoldLines({ now: +NOW, hold: SH.activeHold({ dir: DIR, now: NOW }) }).map((l) => l.line).join(' ');

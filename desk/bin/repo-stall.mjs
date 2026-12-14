@@ -25,8 +25,9 @@
 //             last pass is under LIVE_MS old): a batch whose passes have stopped is not this cause, as
 //             desk-q's no-progress note requires a live batch too
 //   stallOf({ slug, batch, state, queue, q, loaded, now }) -> null, or { key, cause, since, need, fix },
-//             with `told` on a no-pass cause whose own push the batch's supervisor has shown. Null for
-//             every repo while a timed spawn hold (spawn-hold.mjs) is in place: its stop is on purpose
+//             with `told` on a no-pass cause whose own push the batch's supervisor has shown. No no-start
+//             cause in any repo while a timed spawn hold's record (spawn-hold.mjs) stands: that stop is
+//             on purpose. Its other causes still report
 import {
   LIVE_MS,
   PASS_GRACE_MS,
@@ -45,7 +46,7 @@ import {
   triedOf,
 } from './health.mjs';
 import { supervisorLoaded } from './run-by.mjs';
-import { activeHold } from './spawn-hold.mjs';
+import { readHold } from './spawn-hold.mjs';
 import {
   diagnose,
   ready,
@@ -161,9 +162,7 @@ export function noStartRun(lines) {
 export function stallOf({ slug, batch = null, state, queue, q = null, loaded = false, now = Date.now(),
   health = heldFile(['health record', state], () => readRecord(state)), beat = heldFile(['last beat', state, queue], () => lastBeat(state, queue)),
   tick = heldFile(['last tick', state], () => lastTick(state)), lines = heldFile(['pass lines', state], () => recentLines(state)),
-  hold = activeHold({ now: new Date(now) }) } = {}) {
-  // A timed spawn hold stops every repo's starts on purpose, so none is stalled while it lasts.
-  if (hold) return null;
+  hold = readHold() } = {}) {
   const where = `${slug}${batch ? ` (batch ${batch})` : ''}`;
   const tag = `${slug}${batch ? `:${batch}` : ''}`;
   // health: the oldest check holding spawns past HEALTH_HOLD_MS, in a record a pass wrote lately.
@@ -202,7 +201,10 @@ export function stallOf({ slug, batch = null, state, queue, q = null, loaded = f
       need: `${where}: its supervisor ticks it, but no pass has run there since ${utc(beat.at)} (${mins(now - beat.at)} ago): ${w.why}. So nothing new starts or merges there. Desk tried nothing: ${w.tried}. Fix: ${w.fix}`,
     };
   }
-  // no-start: passes run, and start nothing with work ready.
+  // no-start: passes run, and start nothing with work ready. A timed spawn hold stops every repo's
+  // starts on purpose, so this cause is left out while its record stands: until the first pass after
+  // its end removes it, and that pass starts workers again.
+  if (hold) return null;
   const run = noStartRun(lines ?? recentLines(state));
   const since = run ? Date.parse(run.since) : NaN;
   const lastAt = run ? Date.parse(run.lines.at(-1)?.at ?? '') : NaN;
