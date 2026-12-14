@@ -32,7 +32,8 @@ such as `+30m`. No repo's pass starts a local worker before then, resumes and ba
 running workers carry on, and cloud sessions are not held. The first pass after the end says the hold
 ended and starts workers as before; `desk-env hold off` lifts it sooner, and `desk-env hold status`
 says whether one is in place. A hold with no end time is refused. desk-q shows it on every screen,
-and the repo-stalled check raises nothing while it lasts.
+and the repo-stalled check does not list the stop it makes; a failing health check or a stopped
+supervisor is still listed.
 
 **Lease your port range at Stage 0b, before any worker spawns**, by the port lease kind's mode
 (`desk-env lease mode port`):
