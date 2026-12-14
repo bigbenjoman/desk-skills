@@ -104,13 +104,26 @@ function dropOrPaste(textarea, wait, tried) {
   };
 }
 
-// A try that timed out with the element it started on gone from the page: Playwright re-finds a
-// replaced element inside its own retries, so its timeout can name no replacement. -> the timeout as
-// a replacement error, else e unchanged.
-async function replacedDuring(e, held) {
+// How long a check on the held textarea may take: it only reads elements already on the page, and a
+// renderer that stalls must not hold the upload past the focus wait.
+const PROBE_MS = 1000;
+const NO_ANSWER = Symbol('no answer');
+// -> what `p` gives within `ms`, or NO_ANSWER where it fails or takes longer.
+async function within(p, ms) {
+  let timer;
+  const late = new Promise((r) => { timer = setTimeout(() => r(NO_ANSWER), ms); });
+  try { return await Promise.race([p.catch(() => NO_ANSWER), late]); } finally { clearTimeout(timer); }
+}
+
+// A try that timed out with the element it started on gone from the page and a fresh one in its
+// place: Playwright re-finds a replaced element inside its own retries, so its timeout can name no
+// replacement. -> the timeout as a replacement error, else e unchanged (a composer removed with none
+// in its place, or a page gone, stays a timeout, so it still reads as a page change).
+async function replacedDuring(e, held, textarea) {
   if (!held || !isTimeout(e)) return e;
-  const there = await held.evaluate((el) => el.isConnected).catch(() => false);
-  if (there) return e;
+  if (await within(held.evaluate((el) => el.isConnected), PROBE_MS) !== false) return e;
+  const fresh = await within(textarea.count(), PROBE_MS);
+  if (fresh === NO_ANSWER || fresh < 1) return e;
   return new Error(`Element is not attached to the DOM: the textarea was replaced during a try that timed out\n${e.message}`);
 }
 
@@ -121,15 +134,16 @@ async function whileReplaced(act, wait, textarea) {
   const until = Date.now() + wait;
   let replaced = null;
   for (;;) {
-    const held = await textarea.elementHandle({ timeout: Math.max(1, until - Date.now()) }).catch(() => null);
+    const handle = await within(textarea.elementHandle({ timeout: Math.max(1, Math.min(PROBE_MS, until - Date.now())) }), PROBE_MS);
+    const held = handle === NO_ANSWER ? null : handle;
     try { return await act(); } catch (thrown) {
-      const e = await replacedDuring(thrown, held);
+      const e = await replacedDuring(thrown, held, textarea);
       if (!isReplaced(e)) throw replaced && isTimeout(e) ? replaced : e;
       replaced = e;
       if (Date.now() + REPLACED_PAUSE_MS >= until) throw e;
       await new Promise((r) => { setTimeout(r, REPLACED_PAUSE_MS); });
     } finally {
-      await held?.dispose().catch(() => {});
+      if (held) await within(held.dispose(), PROBE_MS);
     }
   }
 }
