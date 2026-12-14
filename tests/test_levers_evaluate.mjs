@@ -1295,7 +1295,7 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
 
   // AC6: a mismatched start keeps its cost in its assigned arm and is counted on the decision line.
   const bar = weigh('acme__ef-bar', { medium: 150, low: 135, 'low-at-medium': 10, 'low-other-model': 5 });
-  t('DS-1633 AC6 mismatched starts stay in their assigned arm, cost and all', [bar.n, bar.cost_complete.low], [{ on: 150, off: 150 }, { tickets: 150, complete: 150 }]);
+  t('DS-1633 AC6 mismatched starts stay in their assigned arm, cost and all', [bar.n?.on, bar.n?.off, bar.n?.excluded?.pin_mismatch, bar.cost_complete.low], [150, 150, 0, { tickets: 150, complete: 150 }]);
   t('DS-1633 AC6 and are counted by why', bar.launch_proof.low, { starts: 150, matched: 135, mismatched: 15, unrecorded: 0, effort: 10, model: 5 });
   t('DS-1633 AC7 at 10% the lever is still judged', bar.reason_code === 'arm_launch_mismatch', false);
   t('DS-1633 AC6 the decision line counts them', [bar.reason.endsWith('; starts launched off their arm: medium 0 of 150, low 15 of 150 (10 on another effort, 5 on another model)'),
