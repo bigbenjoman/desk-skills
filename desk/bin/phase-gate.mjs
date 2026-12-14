@@ -25,12 +25,19 @@
 // its window over, so the passes between have recorded that window's last merges and parks. A ticket is
 // never labelled while it is decision-blocked with no Decisions line saying Ben decided it, or while its
 // Verification starts with a Precondition line.
+//
+// A row may also carry `requires` (machine rows, levers and config rows that must be in force for the
+// whole window), `window_rule` (where its window starts and how long it runs, in active days) and
+// criteria beyond gate 0 to 1's (gate-conditions.mjs). A window whose requirements were not in force,
+// or a criterion desk does not measure, is not yet measurable: no verdict is recorded and it is said
+// once.
 import { appendFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
+import * as C from './gate-conditions.mjs';
 import * as G from './gate-report.mjs';
 import * as P1 from './phase1-metrics.mjs';
 import * as P2 from './phase2-metrics.mjs';
@@ -39,6 +46,8 @@ import { repoTickets } from './batches.mjs';
 import { reworked } from './batch-state.mjs';
 import { sections } from './desk-design.mjs';
 import { readLog } from './merge-log.mjs';
+import { maintDir } from './maintenance.mjs';
+import { readReleases } from './release-watch.mjs';
 import { addAsk } from './asks.mjs';
 import { withDirLock, writeTextAtomic } from './dir-lock.mjs';
 
@@ -84,7 +93,27 @@ export function merged(gate, times) {
 // The extension recorded for the window that starts at `last`, or null: a later merge (a ticket that
 // went round again) starts a new window, which the old extension does not cover.
 export const extensionOf = (rec, last) => (rec.extended && rec.extended.from === last ? rec.extended : null);
-export const windowOf = (gate, last, rec = {}) => ({ name: 'current', from: last, to: extensionOf(rec, last)?.until ?? last + gate.window_days * DAY_MS });
+// The window from the last merge `last`: window_days long, or as the row's window_rule gives it from the
+// repo's `activity` (activityFor), where `to` is Infinity while a pause it reaches is open and
+// { unstarted: why } stands for a window that has not started. An extension under a rule that leaves out
+// usage pauses is `active_ms` more active time, its end worked out afresh from the pauses each time.
+export function windowOf(gate, last, rec = {}, activity = null) {
+  const ext = extensionOf(rec, last);
+  if (!gate.window_rule) return { name: 'current', from: last, to: ext?.until ?? last + gate.window_days * DAY_MS };
+  const rule = C.windowRule(gate.window_rule);
+  const w = C.ruleWindow(rule, last, activity ?? {}, gate.window_days);
+  if (w.unstarted) return { name: 'current', ...w };
+  const to = w.to ?? Infinity;
+  const extTo = !ext ? null : ext.active_ms != null && rule.excludePauses ? (to === Infinity ? to : C.activeUntil(to, ext.active_ms, activity?.pauses ?? []) ?? Infinity) : ext.until;
+  return { name: 'current', from: w.from, to: extTo ?? to };
+}
+// The extension a window `w` that is too few to judge gets: window_days more, as active time under a rule
+// that leaves out usage pauses. -> { until, active_ms? }, `until` Infinity while a pause it reaches is open.
+function extensionFor(gate, w, activity = null) {
+  const ms = gate.window_days * DAY_MS;
+  if (!gate.window_rule || !C.windowRule(gate.window_rule).excludePauses) return { until: w.to + ms };
+  return { until: C.activeUntil(w.to, ms, activity?.pauses ?? []) ?? Infinity, active_ms: ms };
+}
 export const baselineOf = (gate) => rangeWindow('baseline', `${gate.baseline.from}..${gate.baseline.to}`);
 
 // The gate's figures and metrics over `w`: { checks, verdict, metrics, baseline }. A "phase1-exit" or
@@ -103,34 +132,51 @@ export function judge(gate, records, w, cycle) {
     const j = P2.judge({ slug: records.slug, baseline: P2.figuresOf(records, base), current: P2.figuresOf(records, w) });
     return { ...j, baseline: { from: base.from, to: base.to } };
   }
+  const rules = C.criteriaRules(gate.criteria);
   const baseline = G.figuresOf(records, base), current = G.figuresOf(records, w);
-  const g = G.gate({ baseline, current, cycleS: cycle.s });
+  const holdRange = rules.hold ? rangeWindow('hold', `${rules.hold.from}..${rules.hold.to}`) : null;
+  const g = G.gate({ baseline, current, cycleS: cycle.s, rules, holdRef: holdRange ? G.figuresOf(records, holdRange) : null });
   const cls = current.locks.all.classes, was = baseline.locks.all.classes;
+  const cut = rules.cut ?? G.FALSE_STALL_CUT;
+  const rate = (s) => (rules.perSpells ? s.per100 : s.perDay);
   const metrics = {
-    repair_lock_wait_p90_s: { value: cls.repair.p90, waits: cls.repair.n, threshold: cycle.s, rule: 'under one pass cycle' },
+    repair_lock_wait_p90_s: { value: g.repair.p90, waits: g.repair.n, threshold: cycle.s, rule: `under one pass cycle${rules.boundedOnly ? ', bounded-order lines only' : ''}` },
     standing_lock_wait_p90_s: G.standingMetric(cls.standing, was.standing),
-    false_stalls_per_day: { value: current.stalls.perDay, open: current.stalls.open, threshold: baseline.stalls.perDay == null ? null : baseline.stalls.perDay * (1 - G.FALSE_STALL_CUT),
-      baseline: baseline.stalls.perDay, rule: `down at least ${G.FALSE_STALL_CUT * 100}% on the baseline` },
+    [rules.perSpells ? 'false_stalls_per_100_spells' : 'false_stalls_per_day']: { value: rate(current.stalls), open: current.stalls.open,
+      threshold: rate(baseline.stalls) == null ? null : rate(baseline.stalls) * (1 - cut), baseline: rate(baseline.stalls), rule: `down at least ${Math.round(cut * 100)}% on the baseline` },
+    ...(rules.hold ? { standing_hold_p50_s: { value: current.holds.standing.p50, runs: current.holds.standing.n, rule: `up at most ${Math.round(rules.hold.maxUp * 100)}% on ${rules.hold.from}..${rules.hold.to}` } } : {}),
   };
-  return { verdict: g.verdict, checks: g.checks, metrics, baseline: { from: base.from, to: base.to } };
+  // A row that requires something not in force for the whole window, or names a criterion desk does not
+  // measure, gives no pass or fail.
+  const req = gate.requires ? G.requiresOf(gate, records, w) : null;
+  const blocked = [
+    ...(req && !req.met ? [{ name: 'requires', verdict: G.UNMEASURABLE, text: `not yet measurable: ${req.lines.filter((l) => l.includes(' was not ')).join('; ')}` }] : []),
+    ...rules.unknown.map((c) => ({ name: 'criterion', verdict: G.UNMEASURABLE, text: `not yet measurable: desk does not measure "${c}"` })),
+  ];
+  const checks = [...g.checks, ...blocked];
+  return { verdict: G.verdictOf(checks), checks, metrics, baseline: { from: base.from, to: base.to }, ...(req ? { requires: req.lines } : {}) };
 }
 
-// What the gate is at `now`, from its record `rec`: { kind: off | undone | decided | unmerged | waiting | closing | extend | verdict, … }.
+// What the gate is at `now`, from its record `rec`: { kind: off | undone | decided | unmerged | unstarted | waiting | closing | unmeasurable | extend | verdict, … }.
 // `read(gate, window)` gives the records and cycle (gate-report.mjs gather and cycleOf), read only once the window has elapsed.
-export function decide({ gate, times, rec = {}, now = Date.now(), read }) {
+// `activity` is the repo's pauses and worker starts a window_rule reads (gate-report.mjs repoActivity).
+export function decide({ gate, times, rec = {}, now = Date.now(), read, activity = null }) {
   if (rec.undone) return { kind: 'undone' };
   if (rec.verdict) return { kind: 'decided' };
   const m = merged(gate, times);
   if (m.missing.length) return { kind: 'unmerged', ...m };
-  const w = windowOf(gate, m.last, rec);
+  const w = windowOf(gate, m.last, rec, activity);
+  if (w.unstarted) return { kind: 'unstarted', why: w.unstarted, ...m };
   if (now < w.to) return { kind: 'waiting', until: w.to, ...m };
   // The gate runs before its tick's passes, which record what the window's last minutes held.
   if (gate.metrics === PHASE2 && rec.closed !== w.to) return { kind: 'closing', closed: w.to, ...m };
   const { records, cycle } = read(gate, w);
   const j = judge(gate, records, w, cycle);
+  // Not yet measurable is no verdict: nothing is recorded, and the window is not extended for it.
+  if (j.verdict === G.UNMEASURABLE) return { kind: 'unmeasurable', why: j.checks.filter((c) => c.verdict === G.UNMEASURABLE).map((c) => c.text).join('; '), ...m };
   if (j.verdict === 'too few to judge' && !extensionOf(rec, m.last)) {
     const why = j.checks.filter((c) => c.verdict === 'too few').map((c) => c.text).join('; ');
-    return { kind: 'extend', until: w.to + gate.window_days * DAY_MS, why, ...m };
+    return { kind: 'extend', ...extensionFor(gate, w, activity), why, ...m };
   }
   const verdict = j.verdict === 'pass' ? 'pass' : 'fail';
   return { kind: 'verdict', ...j, ...m, verdict, window: { from: w.from, to: w.to }, cycle,
@@ -249,23 +295,27 @@ export function failAsk(gate, rec, state, now) {
 export function stepGate({ lockWaitMs = STEP_LOCK_WAIT_MS, ...o }) {
   return withGate(o.state, o.gate.id, lockWaitMs, () => stepLocked(o));
 }
-function stepLocked({ gate, state, mode, times, read, jira = deskJira, now = Date.now(), ask = failAsk }) {
+function stepLocked({ gate, state, mode, times, read, jira = deskJira, now = Date.now(), ask = failAsk, activity = activityFor(gate) }) {
   const rec = readRec(state, gate.id);
   const save = () => writeRec(state, gate.id, rec);
-  const d = decide({ gate, times, rec, now, read });
+  const d = decide({ gate, times, rec, now, read, activity });
   const lines = [];
   const say = (line) => { if (rec.said !== line) { rec.said = line; lines.push(line); } };
   if (d.kind === 'undone') return [];
   const stale = rec.extended && d.last != null && !extensionOf(rec, d.last);
   if (stale) delete rec.extended;
   if (d.kind === 'unmerged') say(`gate ${gate.id}: waiting on ${d.missing.length} of ${gate.measured.length} measured tickets to merge (${d.missing.join(', ')})`);
-  else if (d.kind === 'waiting') say(`gate ${gate.id}: decided after ${when(d.until)} (${rec.extended ? 'the window extended once' : `${gate.window_days} days after the last merge, ${d.lastKey}`}); waiting on nobody`);
+  else if (d.kind === 'unstarted') say(`gate ${gate.id}: its window has not started (${d.why}); waiting on nobody`);
+  else if (d.kind === 'waiting') {
+    say(d.until === Infinity ? `gate ${gate.id}: its window waits for a usage pause to end before it can hold ${gate.window_days} active days; waiting on nobody`
+      : `gate ${gate.id}: decided after ${when(d.until)} (${rec.extended ? 'the window extended once' : gate.window_rule ? 'its window rule' : `${gate.window_days} days after the last merge, ${d.lastKey}`}); waiting on nobody`);
+  } else if (d.kind === 'unmeasurable') say(`gate ${gate.id}: ${d.why}; no verdict is recorded`);
   else if (d.kind === 'closing') {
     rec.closed = d.closed;
     say(`gate ${gate.id}: its window ended ${when(d.closed)}; decided next tick, once this tick's passes have recorded its last merges and parks; waiting on nobody`);
   } else if (d.kind === 'extend') {
-    rec.extended = { at: when(now), from: d.last, until: d.until, why: d.why };
-    say(`gate ${gate.id}: too few to judge (${d.why}); the window is extended once by ${gate.window_days} days, decided after ${when(d.until)}; waiting on nobody`);
+    rec.extended = { at: when(now), from: d.last, until: d.until === Infinity ? null : d.until, ...(d.active_ms != null ? { active_ms: d.active_ms } : {}), why: d.why };
+    say(`gate ${gate.id}: too few to judge (${d.why}); the window is extended once by ${gate.window_days} ${d.active_ms != null ? 'active ' : ''}days, decided after ${d.until === Infinity ? 'a usage pause ends' : when(d.until)}; waiting on nobody`);
   } else if (d.kind === 'verdict') {
     Object.assign(rec, { gate: gate.id, verdict: d.verdict, mode, decided_at: when(now), window: d.window, baseline: d.baseline, cycle: d.cycle,
       checks: d.checks, metrics: d.metrics, last_merge: { key: d.lastKey, at: when(d.last) }, ...(d.why ? { why: d.why } : {}) });
@@ -295,6 +345,13 @@ export const repoGates = (gates, repo) => gates.filter((g) => !g.repo || g.repo 
 export const readRecords = (gate = null, w = null, slug = E.repoSlug()) => ({
   records: gate?.metrics === PHASE1 ? P1.gather(P1.repoRecords(slug)) : gate?.metrics === PHASE2 ? P2.gather(P2.repoRecords(slug, gate.repo ?? E.ghRepo()), { since: w?.from, until: w?.to }) : G.gather(),
   cycle: G.cycleOf(slug) });
+// Desk's installs (ms, oldest first) as release-watch.mjs records them, leaving out one made while a
+// release was pinned, which need not be main's head.
+function installTimes(dir = maintDir()) {
+  return readReleases(dir).filter((r) => !r.pinned).map((r) => Date.parse(r.at)).filter(Number.isFinite).sort((a, b) => a - b);
+}
+// The repo activity a gate's window_rule reads, with desk's installs, or null for a gate with none.
+export const activityFor = (gate) => (gate.window_rule ? { ...G.repoActivity(gate.repo ? E.slugOf(String(gate.repo)) : E.repoSlug()), installs: installTimes() } : null);
 export function configMode() { try { return gateMode(E.configValue('gate-advance')); } catch { return DEFAULT_MODE; } }
 
 // A gate is the repo's, not a batch's: its record, lock and undo live in the repo's state folder, so a
@@ -350,21 +407,22 @@ const num = (x) => (x == null ? '-' : Number(x).toFixed(2));
 const metricLines = (metrics, pad = '  ') => Object.entries(metrics).flatMap(([k, m]) => (m?.rule == null
   ? [`${pad}${k}:`, ...metricLines(m ?? {}, `${pad}  `)]
   : [`${pad}${k}: ${num(m.value)} (threshold ${num(m.threshold)}, ${m.rule})`]));
-function dryText(gate, { times, read, jira, state, now }) {
+function dryText(gate, { times, read, jira, state, now, activity = activityFor(gate) }) {
   const rec = readRec(state, gate.id);
   const { last } = merged(gate, times);
-  const closed = last == null ? null : windowOf(gate, last, rec).to;
-  const d = decide({ gate, times, rec: { ...rec, verdict: null, undone: null, closed }, now, read });
+  const full = last == null ? null : windowOf(gate, last, rec, activity);
+  const d = decide({ gate, times, rec: { ...rec, verdict: null, undone: null, closed: full?.to }, now, read, activity });
   const out = [`gate ${gate.id}: ${d.kind === 'unmerged' ? `${d.missing.length} measured tickets not merged (${d.missing.join(', ')})`
-    : d.kind === 'waiting' ? `due after ${when(d.until)}` : d.kind === 'extend' ? `due now: the window would be extended once (${d.why})` : 'due now'}`];
+    : d.kind === 'unstarted' ? `its window has not started (${d.why})` : d.kind === 'waiting' ? `due after ${d.until === Infinity ? 'a usage pause ends' : when(d.until)}`
+      : d.kind === 'extend' ? `due now: the window would be extended once (${d.why})` : d.kind === 'unmeasurable' ? 'due now, but not yet measurable' : 'due now'}`];
   if (rec.verdict) out.push(`recorded: ${rec.verdict} at ${rec.decided_at}${rec.undone ? `, undone at ${rec.undone.at}` : ''}`);
-  // As if decided now: the window so far from the last merge among those merged.
-  if (d.last == null) return out.join('\n');
-  const w = d.kind === 'verdict' ? d.window : { name: 'current', from: d.last, to: Math.max(now, d.last + 1) };
+  // As if decided now: the window so far from its start (the last merge among those merged, or its rule's).
+  if (d.last == null || full?.unstarted) return out.join('\n');
+  const w = d.kind === 'verdict' ? d.window : { name: 'current', from: full.from, to: Math.min(full.to, Math.max(now, full.from + 1)) };
   const { records, cycle } = read(gate, w);
   const j = judge(gate, records, w, cycle);
   out.push(`${d.kind === 'verdict' || d.kind === 'extend' ? 'verdict' : 'if decided now'} over ${day(w.from)}..${day(w.to - 1)}: ${j.verdict.toUpperCase()}: ${checksText(j.checks)}`);
-  out.push(...metricLines(j.metrics));
+  out.push(...metricLines(j.metrics), ...(j.requires ?? []).map((l) => `  requires: ${l}`));
   const scratch = {};
   admit({ gate, rec: scratch, mode: 'dry', jira, now });
   out.push(`would label (${scratch.would_label.length}): ${scratch.would_label.join(' ') || 'none'}`);

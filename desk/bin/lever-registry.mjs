@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { workerLocation, workerLocalShare, workerModels, parseWorkerModels, parseWorkerLocation, parseLocalShare, repoConfigValue, repoConfigValues, configValues, LEVERS, MODEL_BASELINE, parseLevers, HOME, deskHome, skillsDir } from './desk-env.mjs';
-import { ALIAS, ROWS, legacyModelValue } from './config-schema.mjs';
+import { ALIAS, EFFORT_STARTS, ROWS, legacyModelValue } from './config-schema.mjs';
 import { SIZES } from './desk-q-eta.mjs';
 import { ARMS as REREVIEW_ARMS } from './rereview-seats.mjs';
 
@@ -30,7 +30,7 @@ export const OFF_STATES = Object.freeze(['reverted', 'frozen']);
 // on a guardrail may come before the minimum sample but not below `revert_min_per_arm`.
 export const DECISION_RULE = Object.freeze({
   probability: 0.9,
-  cost_ratio_max: 1.05,
+  cost_ratio_max: 1,
   time_ratio_max: 1.05,
   min_per_arm: Object.freeze({ 'low-risk': 30, 'quality-risk': 40, factorial: 40 }),
   max_per_arm: 150,
@@ -129,7 +129,8 @@ const metric = (name, minimum) => Object.freeze({ metric: name, direction: 'down
 // A quality-risk or factorial lever may name the `bands` (BANDS) whose tickets alone draw it and a fixed
 // `share` (at most MAX_SHARE) it is drawn on for in place of its layer's ramp or on share (scopeOf).
 // A lever whose dropped review seats run in shadow beside it declares `shadow: true`, and like a finder
-// model lever is loaded with SHADOW_MISSES as its `shadow` guardrail.
+// model lever is loaded with SHADOW_MISSES as its `shadow` guardrail. One that may adopt only once enough
+// of its arm's rounds ran in shadow names how many in `shadow_rounds`.
 export const ENTRIES = Object.freeze({
   // How a start's preflight runs: `config` runs every check on the worker's model at its default effort;
   // `fingerprint` skips a preflight whose inputs passed before (preflight-fingerprint.mjs) and runs the
@@ -210,10 +211,12 @@ export const ENTRIES = Object.freeze({
   // desk-review's seats per round (rereview-seats.mjs): `config` runs the whole panel every round;
   // `narrow` runs only correctness and codex from round 2, with each seat holding an open finding and
   // requirements on an open gap; `narrow+small` also runs a small diff's round 1 on correctness and
-  // requirements alone. The seats an arm drops run in shadow on a sample of its rounds.
+  // requirements alone. The seats an arm drops run in shadow on a sample of its rounds. It is weighed on
+  // what review costs (levers-evaluate.mjs reviewCost), and adopts only once `shadow_rounds` of its arm's
+  // rounds have run their dropped seats in shadow.
   'rereview-seats': {
-    layer: 'quality-risk', trialled: true, values: REREVIEW_ARMS, baseline: 'config', shadow: true,
-    mechanism: metric('dollars per ticket', null),
+    layer: 'quality-risk', trialled: true, values: REREVIEW_ARMS, baseline: 'config', shadow: true, shadow_rounds: 20,
+    mechanism: metric('review-stage dollars per merged ticket', 0.15),
     trips: [POST_MERGE_REVERT, ownStepError('desk-env seats'), AUDIT_P0],
     code: [code('desk/bin/rereview-seats.mjs'), code('desk/bin/desk-env-cli.mjs', 'seats')],
     preconditions: [],
@@ -221,10 +224,13 @@ export const ENTRIES = Object.freeze({
   // Every start of a ticket on each model in place of §3b Worker models' standard and high models
   // (`config`), its Stage 7 text model and its finders' left as they are (pass.mjs startModel). A model
   // the CLI cannot start on, or an endpoint model whose endpoint refuses the start, runs the start on the
-  // row's model instead, recorded as model_fallback.
+  // row's model instead, recorded as model_fallback. Its mechanism weighs the worker starts it governs,
+  // by the stage each started at (`starts`: every start a worker makes, the build, a fresh session at any
+  // stage, a resume and a fix try), fallbacks included; a review round's start (4b), Stage 7 and calls
+  // outside a run are not in it. Only XS and S tickets draw it: a larger one stays on config.
   'worker-model': {
-    layer: 'quality-risk', trialled: true, model: 'worker', values: [MODEL_BASELINE, ...WORKER_MODELS], baseline: MODEL_BASELINE,
-    mechanism: metric('dollars per ticket', null),
+    layer: 'quality-risk', trialled: true, model: 'worker', values: [MODEL_BASELINE, ...WORKER_MODELS], baseline: MODEL_BASELINE, bands: ['XS', 'S'],
+    mechanism: Object.freeze({ ...metric('worker-stage dollars per merged ticket', 0.15), starts: Object.freeze(EFFORT_STARTS.filter((s) => !['4b', '7'].includes(s))) }),
     trips: [POST_MERGE_REVERT, AUDIT_P0],
     code: [code('desk/bin/pass.mjs', 'startModel')],
     preconditions: [
@@ -393,9 +399,14 @@ export const REASON_CODES = Object.freeze({
   ramp_clean: 'its tickets so far ran with no hard trip, so it reaches more tickets',
   audit_missing: 'no blind audit has been recorded in this repo yet',
   audits_pending: 'blind audits are due and not yet recorded',
+  shadow_rounds_short: 'too few of its arm\'s review rounds have run its dropped seats in shadow to judge what they would miss',
   value_missing: 'a lever with more than two arms is kept or set by hand with no value of its own recorded, so its tickets cannot be assigned arms',
   pair_revert_no_figure: 'the pair trial was ended on a guardrail with no figure, so that end no longer counts',
   held_for_harm: 'a signal crossed its sequential test\'s boundary, so the lever is held for harm and Ben decides',
+  arm_stopped_for_harm: 'a signal crossed its sequential test\'s boundary on one arm, so that arm alone is stopped and the others keep drawing',
+  arm_cleared: 'Ben cleared an arm\'s stop, so it draws again',
+  arms_all_stopped: 'every arm but the baseline is stopped for harm, so its tickets run on the baseline and Ben decides',
+  arm_model_unproven: 'too few of an arm\'s starts are proven to have run the model it assigned, so the arms cannot be judged',
   instrument_trial_open: 'a worker model lever\'s trial is open in the repo, so a finder lever does not adopt until it adopts or stops',
 });
 
@@ -511,8 +522,10 @@ export function loadRegistry(entries = ENTRIES, names = LEVERS) {
     const scope = scopeOf(name, e);
     if ('shadow' in e && e.shadow !== true) throw new LeverRegistryError(`lever-registry: lever "${name}" has shadow "${e.shadow}"; want true, or no shadow key`);
     const shadow = e.shadow === true || e.model === 'finder';
+    if ('shadow_rounds' in e && !(shadow && Number.isInteger(e.shadow_rounds) && e.shadow_rounds > 0)) throw new LeverRegistryError(`lever-registry: lever "${name}" has shadow_rounds "${e.shadow_rounds}"; want a whole number above 0 on a lever judged on its shadow sample`);
     out[name] = Object.freeze({
-      name, layer: e.layer, trialled: e.trialled, ...('model' in e ? { model: e.model } : {}), ...('stage' in e ? { stage: e.stage } : {}), ...(shadow ? { shadow: SHADOW_MISSES } : {}), ...valuesOf(name, e), mechanism: Object.freeze({ ...e.mechanism }),
+      name, layer: e.layer, trialled: e.trialled, ...('model' in e ? { model: e.model } : {}), ...('stage' in e ? { stage: e.stage } : {}), ...(shadow ? { shadow: SHADOW_MISSES } : {}),
+      ...('shadow_rounds' in e ? { shadow_rounds: e.shadow_rounds } : {}), ...valuesOf(name, e), mechanism: Object.freeze({ ...e.mechanism }),
       ...('rows' in e ? { rows: e.rows } : {}), guardrails: ownGuardrails(name, e), trips: Object.freeze([...e.trips]), code: Object.freeze([...e.code]),
       ramp: RAMPS[e.layer], ...scope, preconditions: Object.freeze([...e.preconditions]),
     });
@@ -548,6 +561,9 @@ export function heldValues(l, evaluated) {
 export const lever = (name, registry = REGISTRY) => registry[name] ?? null;
 // Whether a registry lever has more than two arms, each a value.
 export const isValued = (l) => Array.isArray(l?.values);
+// Whether registry lever `l` stops a harmed arm alone on trial (levers-auto.mjs armStops), rather than
+// holding the whole lever: a worker model lever with more than two arms.
+export const stopsArms = (l) => l?.model === 'worker' && isValued(l);
 // Whether registry lever `l` moves the model of one stage's start alone.
 export const startScoped = (l) => !!l?.model && l.stage != null;
 // Whether a ticket's trial arm `arm` for registry lever `l` (undefined for a pair key) is its on arm:
@@ -601,6 +617,9 @@ export const NOT_DRAWING = 'eligible, not drawing';
 // What a lever draws in a repo, as desk-env levers and the Levers page word it, or null with nothing to
 // add. `arms` is the arms the row names for its trial (trialArms).
 export const drawWords = (l, { state, trial, arms } = {}) => (notDrawing(l, state, trial) ? NOT_DRAWING : arms?.length ? `drawing ${trialValues(l, arms).join(' and ')}` : null);
+// A lever's state as desk-env levers prints it: `auto` resolves a lever the registry has not trialled
+// to off (levers-auto.mjs leverStatesIn), so it prints as that, with how to turn it on.
+export const stateWord = (l, state) => (state === 'auto' && l && !l.trialled ? 'off (pin to enable)' : state);
 
 // Which levers in a repo's levers row (its items, read as desk-env's parseLevers reads them) may be
 // trialled: the ones the registry declares. Every other name is refused, and `message` names each

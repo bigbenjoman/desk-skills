@@ -1,0 +1,110 @@
+// suite: call fingerprint (a decider call records what it was given and its verdict, so repeats can be counted)
+// layer: L1
+// covers: desk/bin/call-fingerprint.mjs desk/bin/decider.mjs desk/bin/control-plane-records.mjs
+// The fingerprint stays the same while only times, ages, the pass report and the items' order change, and
+// moves with each input a verdict rests on; a session row holds it beside the verdict; and the calls in
+// fixtures/control-plane/repeat-calls.jsonl are counted as first, repeat or unknown.
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { FINGERPRINT_VERSION, deciderFingerprint, repeatVerdicts, timeless } from '../desk/bin/call-fingerprint.mjs';
+import { deciderCalls } from '../desk/bin/control-plane-records.mjs';
+import { deciderItems, logDecider, outcome, readDeciderLog, sessionRow } from '../desk/bin/decider.mjs';
+import { scratch } from './scratch.mjs';
+
+let fails = 0;
+const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : `: ${JSON.stringify(got)} (want ${JSON.stringify(want)})`}`); };
+
+// ---- what a fingerprint covers ---------------------------------------------------------------------
+const park = (over = {}) => ({ key: 'DS-1', state: 'parked', lane: 'A', park: { question: 'the tests fail in tests/a.sh', since: '2026-11-03T10:00:00Z', ...over } });
+const itemsAt = ({ mins = 121, since = '2026-11-03T10:00:00Z', ageing = null, flip = false, ...over } = {}) => {
+  const q = { tickets: { 'DS-1': park({ since, ...over }) } };
+  const v = { parked: [{ key: 'DS-1', question: q.tickets['DS-1'].park.question, ...(ageing ? { ageing } : {}) }],
+    waiting: [`main: RED BASE — it has been red for ${mins} minutes, since ${since}: see the run`, `follow: DS-9 follow-on. It is ${mins} days old and holds 0 tickets.`] };
+  const items = deciderItems(v, q);
+  return flip ? items.reverse() : items;
+};
+const call = (over = {}) => ({ state: '/s/acme__a', items: itemsAt(), rules: 'requeue lane A', webRead: true, targets: [{ word: 'standing', base: 'main' }], judgement: 'yes', ...over });
+const print = (over) => deciderFingerprint(call(over)).fingerprint;
+const base = print();
+t('AC1 a fingerprint carries its version', deciderFingerprint(call()), { fingerprint: base, fingerprint_version: FINGERPRINT_VERSION });
+t('a later pass listing the same items, older and in another order, has the same fingerprint',
+  print({ items: itemsAt({ mins: 216, since: '2026-11-04T11:30:00Z', ageing: 'parked 30 h', flip: true }) }), base);
+t('a pass report is no part of it', print({ report: 'PARKED: DS-1' }), base);
+for (const [what, over] of Object.entries({
+  'an item\'s question': { items: itemsAt({ question: 'the tests fail in tests/b.sh' }) },
+  'one item fewer': { items: itemsAt().slice(1) },
+  'a clears-when': { items: itemsAt({ clears_when: { kind: 'ticket-done', ticket: 'DS-2' } }) },
+  'an answer': { items: itemsAt().map((i) => ({ ...i, answers: [{ at: '2026-11-03T11:00:00Z', text: 'carry on' }] })) },
+  'an open question': { items: itemsAt().map((i) => ({ ...i, questions: ['which rule?'] })) },
+  'the recovery rules': { rules: 'requeue lane B' },
+  'autopilot-judgement': { judgement: 'ask' },
+  'worker-web-read': { webRead: false },
+  'the batches a ticket may move to': { targets: [] },
+  'the batch': { state: '/s/acme__a/batches/feat' },
+})) t(`${what} moves it`, print(over) === base, false);
+const answered = (at) => print({ items: itemsAt().map((i) => ({ ...i, answers: [{ at, text: 'carry on' }] })) });
+t('when an answer was given does not', answered('2026-11-03T11:00:00Z'), answered('2026-11-04T09:00:00Z'));
+for (const [what, over] of Object.entries({
+  'an answer': (d, n) => ({ answers: [{ at: 'a', text: `not before ${d}, and keep it for ${n} minutes` }] }),
+  'an open question': (d, n) => ({ questions: [`keep logs for ${n} days?`] }),
+  'a clears-when to restate': (d) => ({ restate: `usage resets at ${d} 10:00 UTC` }),
+  'a clears-when': (d) => ({ clears: JSON.stringify({ kind: 'after', at: `${d}T10:00:00Z` }) }),
+})) t(`a date or limit in ${what} moves it`, print({ items: itemsAt().map((i) => ({ ...i, ...over('2026-12-08', 5) })) }) === print({ items: itemsAt().map((i) => ({ ...i, ...over('2026-12-09', 15) })) }), false);
+
+t('times and ages are blanked', [
+  'since 2026-12-08T01:24:33.120Z', 'until 2026-12-12, which has passed', 'reset at 14:30', 'parked 30 h', 'red for 1h 20m', '40 minutes after its handoff', '12 min ago',
+  'no stage change, commit or push for 47 minutes', 'red on every open PR with a run of it for 63 minutes, since 2026-12-08T01:24:33.120Z',
+].map(timeless), ['since <time>', 'until <time>, which has passed', 'reset at <time>', 'parked <age>', 'red for <age>', '<age> after its handoff', '<age> ago',
+  'no stage change, commit or push for <age>', 'red on every open PR with a run of it for <age>, since <time>']);
+const kept = ['2 repairs merged within 24 hours', 'keep logs for 30 days', 'FAILED 3 times at head abc123456', 'for 3 merges', 'tests/a.mjs:12'];
+t('a limit, a count, a SHA and a line number are not', kept.map(timeless), kept);
+
+// ---- the recorded row ------------------------------------------------------------------------------
+const now = new Date('2026-11-03T12:05:00.000Z');
+const items = ['DS-3', 'DS-1', 'DS-2', 'DS-4'].map((ticket) => ({ id: `park-${ticket}`, ticket, kind: 'parked', text: `${ticket}?`, since: 's1', clears: null }));
+const rec = { id: '2026-11-03T12-00-00-000Z', items, ...deciderFingerprint(call({ items })) };
+const parkedAt = (ticket, over = {}) => ({ key: ticket, state: 'parked', park: { question: `${ticket}?`, since: 's1', ...over } });
+const q = { tickets: { 'DS-1': { key: 'DS-1', state: 'triaged', park: null }, 'DS-2': parkedAt('DS-2'), 'DS-3': parkedAt('DS-3', { clears_when: { kind: 'ticket-done', ticket: 'DS-7' } }) } };
+const told = outcome(rec, { cost: 0.1, settled: { 'park-DS-1': 'sent it back for another round', 'park-DS-4': 'moved it' }, handed: { 'park-DS-2': 'a product call', 'park-DS-3': 'waits' } }, q);
+const row = sessionRow(rec, told, q, now);
+t('AC1 a row names its caller and holds the fingerprint, its version and the verdict per ticket', [row.caller, row.fingerprint, row.fingerprint_version, row.verdict],
+  ['decider', rec.fingerprint, FINGERPRINT_VERSION, [['DS-1', 'requeued'], ['DS-2', 'handed'], ['DS-3', 'waits on DS-7 done'], ['DS-4', 'left the batch']]]);
+const reworded = outcome(rec, { cost: 0.1, settled: { 'park-DS-1': 'requeued', 'park-DS-4': 'moved to standing' }, handed: { 'park-DS-2': 'the person decides' } }, q);
+t('the same verdict in other words reads the same', sessionRow(rec, reworded, q, now).verdict, row.verdict);
+t('AC1 a session with no readable answer or stopped at the limit holds its fingerprint and no verdict',
+  [{ cost: 0.1, error: 'timed out' }, { cost: null, limit: true, error: 'stopped at the usage limit' }].map((r) => { const x = sessionRow(rec, outcome(rec, r, q), q, now); return [x.fingerprint, x.verdict]; }),
+  [[rec.fingerprint, null], [rec.fingerprint, null]]);
+// DS-5's verdict, its park holding `park` before the session and `after` since, listed fresh or with an ageing marker.
+const cameTo = (park, after, ageing) => {
+  const r = { ...rec, items: deciderItems({ parked: [{ key: 'DS-5', question: 'DS-5?', ...(ageing ? { ageing } : {}) }] }, { tickets: { 'DS-5': parkedAt('DS-5', park) } }) };
+  const left = { tickets: { 'DS-5': parkedAt('DS-5', { ...park, ...after }) } };
+  return sessionRow(r, outcome(r, { cost: 0.1, settled: { [r.items[0].id]: 'done' }, handed: {} }, left), left, now).verdict[0][1];
+};
+const gate = { asked: true };
+for (const ageing of [null, 'parked 30 h']) {
+  t(`a park${ageing ? ' listed as ageing' : ''}: its ask gate released, a clears-when recorded, or left as it was`,
+    [cameTo({ gate }, { gate: { asked: false, yes_at: now.toISOString() } }, ageing), cameTo({}, { clears_when: { kind: 'ticket-done', ticket: 'DS-7' } }, ageing), cameTo({ gate }, {}, ageing)],
+    ['gate released', 'waits on DS-7 done', 'handed']);
+}
+
+// ---- the count, on the checked-in calls ------------------------------------------------------------
+const root = scratch('call-fingerprint-');
+const state = join(root, 'state');
+mkdirSync(join(state, 'decider'), { recursive: true });
+writeFileSync(join(state, 'decider.jsonl'), readFileSync(new URL('./fixtures/control-plane/repeat-calls.jsonl', import.meta.url), 'utf8'));
+const count = (from, to) => repeatVerdicts(deciderCalls([state]), { from: Date.parse(from), to: Date.parse(to) })[0];
+const DAY = ['2026-11-03T00:00:00Z', '2026-11-04T00:00:00Z'];
+t('AC2 repeats are counted, one of a call before the window too, with whether the verdict matched', count(...DAY),
+  { caller: 'decider', calls: 8, first: 2, repeats: 4, same: 2, changed: 1, unjudged: 1, unknown: 2 });
+t('AC3 calls with no fingerprint are unknown, never first', count('2026-11-03T08:00:00Z', '2026-11-03T11:00:00Z'), { caller: 'decider', calls: 2, first: 0, repeats: 0, same: 0, changed: 0, unjudged: 0, unknown: 2 });
+t('AC4 the same fingerprint at another version is no repeat', count('2026-11-03T15:30:00Z', '2026-11-03T16:30:00Z'), { caller: 'decider', calls: 1, first: 1, repeats: 0, same: 0, changed: 0, unjudged: 0, unknown: 0 });
+writeFileSync(join(state, 'decider', '2026-11-03T18-00-00-000Z.json'), '');
+writeFileSync(join(state, 'decider', '2026-11-03T18-00-00-000Z.settings.json'), '{}');
+t('AC3 a result file with no row is unknown too', [count(...DAY).calls, count(...DAY).unknown], [9, 3]);
+t('AC2 another caller\'s call is not matched', repeatVerdicts(['decider', 'other'].map((caller, at) => ({ caller, at, fingerprint: 'a', version: 1, verdict: [] })), { from: 0, to: 9 }).map((r) => r.first), [1, 1]);
+logDecider(state, [row, { ...row, id: '2026-11-03T19-00-00-000Z' }]);
+t('a written row is read back and matched', readDeciderLog(state).length === 12 && count('2026-11-03T18:30:00Z', DAY[1]).same, 1);
+
+rmSync(root, { recursive: true, force: true });
+console.log(fails ? `${fails} failed` : 'all passed');
+process.exit(fails ? 1 : 0);

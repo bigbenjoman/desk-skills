@@ -193,10 +193,24 @@ const late = scene('late', {
 utimesSync(join(late, 'state/investigators/i1.json'), (midnight + 180000) / 1000, (midnight + 180000) / 1000);
 t('AC3 an investigation begun before the window is no call of its first day', rowsOf(of(late)), []);
 
+// ---- repeat verdicts, on fixtures/control-plane/repeat-calls.jsonl (the count itself: test_call_fingerprint.mjs)
+const repeated = reportText(of(scene('repeats', {
+  'a/projects/p/w.jsonl': said('fix this', same, { entrypoint: 'cli' }),
+  'state/decider.jsonl': readFileSync(new URL('./fixtures/control-plane/repeat-calls.jsonl', import.meta.url), 'utf8').trim().split('\n'),
+})));
+t('the report counts the calls that repeat, whether the verdict matched, and the unknown apart',
+  [/^ {2}caller\s+calls\s+first\s+repeats\s+same verdict\s+changed\s+no verdict\s+unknown$/m.test(repeated), /^ {2}decider\s+8\s+2\s+4\s+2\s+1\s+1\s+2$/m.test(repeated)], [true, true]);
+t('calls from before fingerprints are all unknown', /^ {2}decider\s+4\s+0\s+0\s+0\s+0\s+0\s+4$/m.test(text), true);
+
 // ---- AC10: missing, not zero
 t('AC10 a day with no transcript is missing', [day(8).missing, /^ {2}2026-11-08\s+-\s+-\s+-\s+-\s+- {2}missing: no transcript under any login$/m.test(text)], [true, true]);
 t('AC10 a day with only a worker and a person has no calls, and is not missing', [day(7).missing, /^ {2}2026-11-07\s+-\s+0 .*no control-plane calls$/m.test(text)], [false, true]);
 t('a line that is not JSON is counted', rep.skipped, 1);
+// Read 16 bytes at a time, every line spans chunks; 5 at a time, a character of several bytes does too.
+const chunked = report('2026-11-02..2026-11-08', { chunk: 16 });
+const accents = scene('accents', { 'a/projects/p/w.jsonl': said('Résumé — 日本語のまとめ', same, { cwd: '/x/tools' }) });
+t('a transcript larger than a chunk is counted as when read whole', [JSON.stringify(chunked) === JSON.stringify(rep), reportText(chunked) === text,
+  reportText(of(accents, DAY3, { chunk: 5 })) === reportText(of(accents)), reportText(of(accents)).includes('Résumé — 日本語のまとめ')], [true, true, true, true]);
 t('a subagent whose session\'s transcript is gone is listed, not dropped', (() => {
   const G = join(T, 'gone');
   unpack(G);

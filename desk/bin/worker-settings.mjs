@@ -70,7 +70,10 @@
 //     path must be DENIED by both too, or `/usr/bin/git push` walks past a `git push` deny. So every
 //     rule for a binary, allow or deny, is built by `bash()` below; never write one by hand.
 import { baseRefspec } from './base-fix.mjs';
-import { grantPush } from './batch-state.mjs';
+import {
+  grantPush,
+  ticketDbs,
+} from './batch-state.mjs';
 import { mergeFixRows } from './config-schema.mjs';
 import * as E from './desk-env.mjs';
 import {
@@ -178,9 +181,8 @@ const FORBIDDEN = pmRaw && /forbid|block|never|not allowed|banned|disallow/i.tes
 // Which database the worktree was given (setup-worktree.sh's `database=` line). Migrate and seed
 // write to a database, so they are allowed only against a per-ticket one.
 // With an app per database it lists each app's, joined by commas.
-const DATABASE = (opt.database ?? 'none').trim();
-const DATABASES = DATABASE.split(',').map((d) => d.trim());
-const HAS_TICKET_DB = DATABASES.every((d) => /^[a-z0-9_]{1,63}$/.test(d) && !['none', 'shared', 'unknown'].includes(d));
+const DATABASES = ticketDbs(opt.database ?? 'none');
+const HAS_TICKET_DB = DATABASES.length > 0;
 const PG_CONTAINER = /^postgres container\s+(\S+)$/i.exec((cfg('local-db') ?? '').trim())?.[1] ?? null;
 
 // The §4 command rows a worker may run; the lock each takes when wrapped by with-lock.sh is E.lockFor.
@@ -496,6 +498,9 @@ if (mode === 'triage') {
     ...BIN_FORMS.flatMap((b) => [`Bash(${b}/closing-keywords.mjs:*)`, `Bash(node ${b}/closing-keywords.mjs:*)`]),
     // desk-review's learned bar (phase 3): review-misses.mjs only prints its path and lines, whatever the arguments.
     ...BIN_FORMS.flatMap((b) => [`Bash(${b}/review-misses.mjs:*)`, `Bash(node ${b}/review-misses.mjs:*)`]),
+    // What a review round is about to read, fingerprinted (phase 2): it reads git, the PR and the ticket, and
+    // writes only a desk-review-results-<run>.fingerprint.json.
+    ...BIN_FORMS.flatMap((b) => [`Bash(${b}/review-fingerprint.mjs:*)`, `Bash(node ${b}/review-fingerprint.mjs:*)`]),
     // `render` and `compare` open Chromium on the saved boards (and a built Storybook), so only
     // under the browser lock.
     ...BIN_FORMS.flatMap((b) => BIN_FORMS.flatMap((d) => [' render', ' compare'].map((s) => `Bash(${b}/with-lock.sh browser node ${d}/desk-design.mjs${s}:*)`))),

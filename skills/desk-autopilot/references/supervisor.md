@@ -72,9 +72,12 @@ batch and the log's tail. Each tick, for a batch handed over at Stage 4:
   A lane C park, a lane D parked at triage on its design, and anything needing a §3 row that is not `yes` go to the digest without a
   session; an item handed on and not answered since starts none, and an answer to one (`answer.mjs`,
   the digest's included) runs a pass again even in an idle batch. An item is its ticket, class and
-  subject (the PR it names, else its specific terms), so a wait reworded stays one item; one the pass
-  stops listing that comes back within 24 hours, unanswered, goes back on the digest without being
-  handed on again, its repeat count one more (`<state>/handed-gone.json`). A decider still running after 15
+  subject (the PR it names, else its specific terms; an outage line, the check it holds), so a wait
+  reworded stays one item. A wait line the pass stops listing stays on the digest for 2 hours, and
+  listed again in that time it simply goes on; one whose ticket is done, that was answered, or in an
+  idle batch leaves at once, as does a park. One that comes back within 24 hours of leaving,
+  unanswered, goes back on the digest without being handed on again, its repeat count one more
+  (`<state>/handed-gone.json`). A decider still running after 15
   minutes is stopped and its items handed on as `decider timed out`. What each session cost, settled
   and handed on goes in the next report in `<state>/supervisor.log` and in the batch notes;
 - where a ticket's pin sets the `question-handling` lever (`question-arms.mjs`), pushes a park it
@@ -93,7 +96,8 @@ batch and the log's tail. Each tick, for a batch handed over at Stage 4:
 - once a pass reports the batch idle, runs nothing more for it until the queue changes (a new batch,
   or a ticket admitted or requeued into this one), a park is answered, or, with anything parked,
   failed or held behind a blocker in no batch, `DESK_IDLE_RECHECK_MS` (30 minutes) passes, or
-  `DESK_RUN_RECHECK_MS` (2 minutes) while a park waits on an Actions run, a PR's checks or a lock slot. A pass asks
+  `DESK_RUN_RECHECK_MS` (2 minutes) while a park waits on an Actions run, a PR's checks or a lock slot,
+  or a park's timer or a failed ticket's retry falls due. A pass asks
   GitHub whether a held ticket's outside blockers landed at most once in that interval, busy batch or
   idle;
 - once a pass found nothing that could start, with no worker running, and changed nothing, skips the

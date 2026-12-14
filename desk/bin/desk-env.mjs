@@ -1808,13 +1808,19 @@ export const baseRedKey = (branch, since = null, n = 1) => {
   const h = createHash('sha1').update(String(branch)).digest('hex').slice(0, 8);
   return `base-red-${slug.slice(0, 100 - 'base-red-'.length - h.length - spell.length - rep.length - 2)}-${h}-${spell}${rep}`; // cut-ok: a branch name's slug
 };
-// Whether `k` is a repair key baseRedKey gives for `branch`, any spell's, any repeat's.
-export const isBaseRedKey = (k, branch) => {
-  if (k === baseRedKey(branch)) return true;
+// The spell and repeat a repair key ends in, { since, n }, or null where it ends in none.
+const spellOf = (k) => {
   const m = /-(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(?:-([1-9]\d{0,2}))?$/.exec(k);
   const n = Number(m?.[7] ?? 1);
-  return !!m && (m[7] == null || n > 1) && k === baseRedKey(branch, `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}Z`, n);
+  return m && (m[7] == null || n > 1) ? { since: `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}Z`, n } : null;
 };
+// Whether `k` is a repair key baseRedKey gives for `branch`, any spell's, any repeat's.
+export const isBaseRedKey = (k, branch) => {
+  const s = spellOf(k);
+  return k === baseRedKey(branch) || (!!s && k === baseRedKey(branch, s.since, s.n));
+};
+// Whether `k` is a red spell's repair key for some branch, where the caller does not know which.
+export const isSpellKey = (k) => /^base-red-./.test(k) && spellOf(k) != null;
 // Whether a sync of the batch base may push it: §3 batch-base-push, unset meaning `ask`, which is one
 // approval per batch passed to every pass (and every base conflict fix worker) as
 // AUTOPILOT_BASE_PUSH_APPROVED=1. The pass, the base gate and the worker's settings all read it here.
@@ -1826,6 +1832,9 @@ export function basePushGrant() {
   const key = permissionKey(a.by === 'row' ? 'standing-base-push' : 'batch-base-push');
   return { perm, key, ok: perm === 'yes' || (perm === 'ask' && !!process.env.AUTOPILOT_BASE_PUSH_APPROVED), standing: a };
 }
+// Where a review's bar may be in the reviewed repo, first choice first: the file its §4 Review bar (`row`)
+// names, then desk-review's own, where the repo ships it. With neither there it is the installed one.
+export const barPaths = (row) => [...(row && !/^(default|none)\b/i.test(row) ? [row] : []), 'skills/desk-review/references/review-bar.md'];
 export const skillsDir = () => expandHome(process.env.DESK_SKILLS_DIR ?? join(HOME, '.agents', 'skills'));
 export const lockDir = () => expandHome(process.env.DESK_LOCK_DIR ?? '/tmp');
 // Claude Code keys a project's memory dir by the absolute cwd with every non-alphanumeric char as `-`.

@@ -65,7 +65,8 @@
 //     or a tracker Done step still owed (tracker_done due: only a pass sees the key's last PR merged),
 //     DESK_IDLE_RECHECK_MS (30 minutes) has passed since the batch went idle, so a pass sees what
 //     cleared a park, or landed a blocker, outside the queue; DESK_RUN_RECHECK_MS (2 minutes) while a
-//     park a pass settles waits on an Actions run, a PR's checks or a lock slot. The standing batch also ends its
+//     park a pass settles waits on an Actions run, a PR's checks or a lock slot; or a park's timer
+//     (timersOver) or a failed ticket's retry (the verdict's next_at) falls due. The standing batch also ends its
 //     idle when either free-slot row in config §3b changes, and, with "Propose candidates for a free
 //     slot" on, once CANDIDATES_EVERY_MS (30 minutes) has passed, so a pass lists the tracker's
 //     candidates and, with "Admit candidates" on too, admits one; with either row off, on the same
@@ -160,6 +161,7 @@ import {
   tickLine,
   writeTick,
 } from './pr-status-batch.mjs';
+import { checkCond } from './clears-when.mjs';
 import { readCloseouts } from './closeout.mjs';
 import { admits } from './dependabot.mjs';
 import { postMergeDue } from './post-merge.mjs';
@@ -187,7 +189,8 @@ import { recordAsks } from './ask-ledger.mjs';
 import { raised, duePushes, markPushed } from './question-arms.mjs';
 import { due as filingDue, retryDue } from './findings-log.mjs';
 import { DECIDER_TIMEOUT_MS, deciderItems, presort, freshItems, handItems, pruneHanded, readHanded, dropHanded, answered, liveState, startDecider, readResult, outcome, reportLine, noteOutcome, runningBatches, restateKeys, baseSyncLine, takeGaps, gapTextWanted, withGapText,
-  JUDGEMENT_ROW, judgementMode, judgementSort, logDecider, repeatRows, sessionRow } from './decider.mjs';
+  JUDGEMENT_ROW, judgementMode, judgementSort, logDecider, repeatRows, sessionRow, ticketOfItems } from './decider.mjs';
+import { recordCalls } from './usage-ledger.mjs';
 import { ruleModes } from './reconcile-modes.mjs';
 import { dailyDone as graduationDone } from './graduation.mjs';
 import { appendDecisions, decisionEntry } from './decisions.mjs';
@@ -405,6 +408,11 @@ function unchangedSig(q, outside, now = Date.now()) {
 function holdOver(t) {
   const day = dateHeld(t)?.until, cond = untilHeld(t)?.cond;
   return Boolean(day && day <= localDay()) || Boolean(cond && untilMet(cond, { runningOf: (slug) => liveRunning(slug) }));
+}
+// The park timers of `q` that had come by `now`, each as `<ticket> <time>`, so a timer moved is another one.
+function timersOver(q, now) {
+  const due = ({ park }) => park?.clears_when?.kind === 'after' && checkCond(park.clears_when, { now: () => now }).holds;
+  return Object.values(q.tickets ?? {}).filter((t) => t.state === 'parked' && due(t)).map((t) => `${t.key} ${t.park.clears_when.at}`);
 }
 // The PRs a pass of `q` acts on: its tickets' open ones and its unmerged epic or promotion PR.
 const passPrs = (q) => [...new Set([...openTicketPrs([q]), ...(q.promotion?.pr && !q.promotion.merged_at ? [Number(q.promotion.pr)] : [])])];
@@ -1180,7 +1188,9 @@ function batchInterval(intake) {
   const since = Date.now() - idleAt;
   const recheck = (unchanged && (since >= IDLE_RECHECK_MS || s.settled?.length > 0 || Date.now() >= (Date.parse(s.unchanged.next ?? '') || Infinity))) || ((all.some(waitingOnRun) || all.some(bareHold)) && since >= RUN_RECHECK_MS)
     || ((all.some((t) => (t.state === 'parked' && !isHeld(t)) || t.state === 'failed' || heldOutside(t)) || ticketlessHeld(q) || trackerDoneOwed(q)
-      || q.base_sync_stuck?.base) && since >= IDLE_RECHECK_MS);
+      || q.base_sync_stuck?.base) && since >= IDLE_RECHECK_MS)
+    // A failed ticket's retry falling due, or a park's timer the last pass began too early to act on.
+    || (idle && (Date.now() >= (Date.parse(s.idle_next ?? '') || Infinity) || timersOver(q, Date.now()).some((k) => !s.idle_over?.includes(k))));
   // And a post-merge scan falling due while a merged PR is still watched, or a follow step that waits a
   // set time after its merge falling due: only a pass runs either.
   // And a merge revert-first is still judging, on the run-recheck timer.
@@ -1621,11 +1631,14 @@ function runPass(state, q, s, log, stamp, intake = [], outside = null) {
     s.idle = fingerprint(qAfter);
     s.idle_at = startedAt;
     s.idle_slots = slotRows();
+    s.idle_next = v.next_at ?? null;
+    // From the queue before the pass: a timer set while it ran may have missed its checks.
+    s.idle_over = timersOver(q, passStart);
     const slotTimer = s.idle_slots?.startsWith('on/') ? `, or ${CANDIDATES_EVERY_MS / 60000} minutes pass with candidates for a free slot on (config §3b)` : '';
     // What rechecks on the shorter interval (the recheck in the idle tick).
     const after = Object.values(qAfter.tickets ?? {});
     const soon = [...(after.some(waitingOnRun) ? ["a park waits on an Actions run, a PR's checks or a lock slot"] : []), ...(after.some(bareHold) ? ['a hold has no blocker left, which a pass releases'] : [])];
-    out.push(`supervisor: batch ${qAfter.batch ?? '?'} is idle: ${ticketless.length ? `a merge driver only for ${ticketless.join(', ')}, which no ticket owns` : 'no merge driver'}, and no pass until a new batch starts, a ticket is added to this one, a park is answered, or ${IDLE_RECHECK_MS / 60000} minutes pass with anything parked, failed or held behind a blocker in no batch${ticketlessHeld(qAfter) ? ', or a PR no ticket owns still recorded' : ''}${trackerDoneOwed(qAfter) ? ', or a ticket still owed its move to Done' : ''}${soon.length ? ` (${RUN_RECHECK_MS / 60000} minutes while ${soon.join(', or ')})` : ''}${slotTimer}`);
+    out.push(`supervisor: batch ${qAfter.batch ?? '?'} is idle: ${ticketless.length ? `a merge driver only for ${ticketless.join(', ')}, which no ticket owns` : 'no merge driver'}, and no pass until a new batch starts, a ticket is added to this one, a park is answered, or ${IDLE_RECHECK_MS / 60000} minutes pass with anything parked, failed or held behind a blocker in no batch${ticketlessHeld(qAfter) ? ', or a PR no ticket owns still recorded' : ''}${trackerDoneOwed(qAfter) ? ', or a ticket still owed its move to Done' : ''}${soon.length ? ` (${RUN_RECHECK_MS / 60000} minutes while ${soon.join(', or ')})` : ''}${slotTimer}${s.idle_next || timersOver(qAfter, Infinity).length ? ", or a park's timer or a failed ticket's retry falls due" : ''}`);
   }
   writeState(state, s);
   log(out);
@@ -1819,6 +1832,7 @@ function reapDecider(state, s, now = new Date()) {
   const repeated = handItems(state, o.handed, new Date(Math.floor((Date.parse(rec.started) || now.getTime()) / 1000) * 1000)).filter((x) => x.repeats);
   noteOutcome(state, o, now);
   logDecider(state, [sessionRow(rec, o, q, now)]);
+  const unwritten = recordCalls({ queue: E.queueFile(), caller: 'decider', ticket: ticketOfItems(rec.items), admitted_at: rec.admitted_at, id: rec.id, out: rec.out, at: rec.started });
   s.decider = null;
   s.settled = o.settled.map((x) => ({ id: x.item.id, was: liveState(x.item) }));
   // A queue that could not be read says nothing of which parks are gone.
@@ -1829,7 +1843,7 @@ function reapDecider(state, s, now = new Date()) {
   ];
   // A session the usage limit refused saw nothing: its items wait for the next one.
   const repeats = repeated.length ? [`decider: handed on again, more than 24 h after it left the digest: ${repeated.map((x) => `${x.item.ticket} (repeat ${x.repeats})`).join(', ')}`] : [];
-  return [reportLine(rec, o), ...repeats, ...(o.kept ? [] : restatedNone(rec.items)), ...asked];
+  return [reportLine(rec, o), ...unwritten, ...repeats, ...(o.kept ? [] : restatedNone(rec.items)), ...asked];
 }
 
 // origin's head of the batch base, as the pass fetched it, when the pass lists a base sync line: or null.
@@ -1847,7 +1861,7 @@ function originHead(q) {
 function decide(state, s, v, q, now = new Date()) {
   if (v.status === 'error') return [];
   const items = deciderItems(v, q, state, { baseSha: baseHead(q, v), askGate: effectiveMode(state, E.configValue('ask-gate')).mode });
-  const { back } = pruneHanded(state, items, now);
+  const { back } = pruneHanded(state, items, now, { q, grace: v.status !== 'idle' });
   const lines = back.length ? [`decider: listed again within 24 h of leaving the digest, so not handed on again: ${back.map((e) => `${e.ticket} (repeat ${e.repeats})`).join(', ')}`] : [];
   // What the last session settled, checked against this pass only.
   const settled = (s.settled ?? []).map((x) => (typeof x === 'string' ? { id: x } : x));
@@ -1934,7 +1948,7 @@ function decide(state, s, v, q, now = new Date()) {
   const started = startDecider({ state, slug: E.repoSlug(), bin: HERE, report: v.message, items: fresh, rules: readFileSync(rules, 'utf8'),
     webRead: E.permission('worker-web-read') === 'yes', judgement, targets: runningBatches(HERE, { cwd: process.cwd() }), cwd: process.cwd(), now });
   if (started.wait) return [...lines, `decider: not started, ${started.wait}; ${fresh.map((i) => i.ticket).join(', ')} wait for the next decider`, ...restampRestate(fresh, now)];
-  s.decider = started;
+  s.decider = { ...started, admitted_at: q.tickets?.[ticketOfItems(fresh)]?.added_at ?? null };
   lines.push(...asksOf(fresh, q, [raised, () => ({ step: 'presented', via: 'decider', ref: started.id })]));
   const at = now.toISOString();
   const wouldSkip = mode === 'shadow' ? sorted.code.filter((x) => freshIds.has(x.item.id)) : [];

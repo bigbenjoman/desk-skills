@@ -6,6 +6,7 @@
 import {
   leaseRefusedBrief,
   ownPr,
+  ticketDbs,
 } from '../batch-state.mjs';
 import { isEndpointModel } from '../bench-gate.mjs';
 import {
@@ -235,14 +236,32 @@ export function mergeGateBrief(t) {
     `Build, verify and open your PR now, as for any ticket. Never park because ${k} ${one ? 'is' : 'are'} not done yet: that leaves the change unbuilt until ${one ? 'it closes' : 'they close'}.\n`;
 }
 
+// The worktree's own per-ticket database (setup-worktree.sh's `database=` line, every app's joined by
+// commas), named with §4 Database migrate, so a worker that needs database-backed tests runs them there
+// rather than parking for a database it already has. '' with none.
+export function databaseBrief(E, database) {
+  const names = ticketDbs(database);
+  if (!names.length) return '';
+  let items = [];
+  try { items = [].concat(E?.configValues('db-migrate-cmd') ?? []).filter((v) => !E.isNone(v)); } catch { /* unread: said as not set */ }
+  const migrate = items.length ? items.map((i) => `\`${i}\``).join(', ') : 'none set in config §4 Database migrate';
+  return `## Your database\n\nYour worktree has its own per-ticket database: ${names.join(', ')}, in the local Postgres container. Its §4 Database URL variables point at it. ` +
+    `Before database-backed tests, run §4 Database migrate (${migrate}) against it. Do not park asking for a database.\n`;
+}
+
 // The briefing carries what a fresh `claude -p` cannot infer: who to ask, what sibling tickets have
 // learnt, and — critically — the answers the user has already given. Compose it, never overwrite the
 // answers: answer.mjs writes into this file, and clobbering it silently sends the worker in without the
 // answer it was blocked on. A session started from a handoff gets the handoff briefing in place of the
 // sibling notes: what it needs is what the session before it did, and paying for the notes again is
 // what the handoff saves. A round resumed after a park keeps the notes: it may still be building.
-export function writeBrief(ctx, t, wt, handoff = '', { notes = !handoff, migrateFailed = null } = {}) {
-  const { state: STATE, baselineBrief, ownedBrief, reviewRun, triageBrief } = ctx;
+// `setup` is setup-worktree.sh's output this round, which says whether migrate failed.
+export function writeBrief(ctx, t, wt, handoff = '', { notes = !handoff, setup = '', database = t?.database ?? null } = {}) {
+  // With several apps, `database=` lists every app's database and `migrate-failed=` the ones that failed.
+  const migrateFailed = /\[setup-worktree\] migrate=failed/.test(setup)
+    ? ([...setup.matchAll(/\[setup-worktree\] migrate-failed=(\S+)/g)].pop()?.[1] ?? database).replaceAll(',', ', ')
+    : null;
+  const { state: STATE, E, baselineBrief, ownedBrief, reviewRun, triageBrief } = ctx;
   const notesFile = join(STATE, 'batch-notes.md');
   const notesHead = `${SIBLING_HEAD} in this batch have found\n\n`;
   const answerFile = join(STATE, 'answers', `${t.key}.txt`);
@@ -273,6 +292,7 @@ export function writeBrief(ctx, t, wt, handoff = '', { notes = !handoff, migrate
     mergeGateBrief(t),
     migrateFailed && `## Your database did not migrate\n\nSetup could not apply migrations to ${migrateFailed} (with an app per database, a failed seed counts too), so it is empty or partial. The output is in ${join(wt, '.desk-migrate.log')}. ` +
       'Read it and run §4 Database migrate (and §4 Seed, where a seed failed) yourself, for the database that failed only, before trusting anything that needs data; if it still fails, say so rather than reporting a data-dependent check as passed.\n',
+    !migrateFailed && databaseBrief(E, database),
     fixturesBrief(ctx, t.key, wt),
     t.cleared?.tail ? tailBrief(t) : clearedBrief(t, wt),
     leaseRefusedBrief(t),
@@ -433,7 +453,7 @@ export async function spawnHandoff(ctx, t, pick) {
   const tierBase = models.off ? '' : models[tier];
   const drawn = stage === '7' ? textModel(t, tierBase) : null;
   const base = drawn?.base ?? (text ? models.text : tierBase);
-  const baseEnv = { AUTOPILOT_BRANCH: t.branch, AUTOPILOT_DATABASE: t.database ?? 'none', AUTOPILOT_MODEL: text ? base : startModel(t, base), ...drawn?.env };
+  const baseEnv = { AUTOPILOT_BRANCH: t.branch, AUTOPILOT_DATABASE: t.database ?? 'none', AUTOPILOT_MODEL: text ? base : startModel(t, base), ...drawn?.env, ...(text || drawn ? { AUTOPILOT_TEXT_STEP: '1' } : {}) };
   let workerEnv = { ...baseEnv, ...pick.vars, ...handoffPctEnv(t) };
   const fail = (why) => {
     markFailed(t.key, `handed off to Stage ${stage}, and the new session could not be spawned: ${why}`, { sets: ['handoff=null', 'session_id=null', 'port=null', 'spawn_failed=true'] });

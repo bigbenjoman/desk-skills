@@ -516,13 +516,17 @@ function rerunCall(gate, cfg, n) {
 // [{ databaseId, name, status, startedAt }] } or null (gh run view), cfg.now, and cfg.reruns(name) and
 // cfg.cancels(name), what was tried for it at this head. The first stuck check gives a `rerun` of its job
 // (an orphan) or a `cancel` of its run (still in progress), and the person once one was tried at this
-// head or §3 ci-rerun is not yes. Null while every pending check may yet finish.
+// head or §3 ci-rerun is not yes. Null while every pending check may yet finish. With cfg.mirrored (the
+// PR was read from the GitHub mirror, which holds no runs) no run is read for a check whose own start is
+// inside PENDING_LIMIT_MS, so an orphaned one is found once that passes.
 const isoMs = (s) => (s && !String(s).startsWith('0001-') ? Date.parse(s) || null : null);
 function stuckCall(gate, checks, cfg, n) {
   if (!cfg.runOf || !gate.pending.length) return null;
   const now = cfg.now ?? Date.now();
   const open = latestPerCheck(checks ?? []).filter((c) => c.status !== 'completed' && c.runId && gate.pending.includes(c.name));
   for (const c of open) {
+    const began = isoMs(c.startedAt);
+    if (cfg.mirrored && began != null && now - began < PENDING_LIMIT_MS) continue;
     const run = cfg.runOf(String(c.runId));
     if (!run) continue;
     const job = (run.jobs ?? []).find((j) => j.name === c.name);
@@ -941,12 +945,18 @@ export function undraftCall(t, pr, cfg) {
   // Under a plain-text row the latest review may still be a desk-review verdict (plainVerdictAt reads
   // it against desk-review's own counts), and its P0s and P1s go the same way.
   // `verdictHandle`, where given, is the logins whose verdict counts on this PR (pass/shared.mjs verdictHandle).
-  const { plain, review, verdict, v, found, carried, range, targeted } = verdictAtHead(pr.reviews, cfg.verdictHandle ?? cfg.handle, pr.head, clean, pr.carry, pr.scope);
-  const withCarried = (c) => (carried ? { ...c, carried, ...(range ? { range } : {}) } : c);
+  const atHead = verdictAtHead(pr.reviews, cfg.verdictHandle ?? cfg.handle, pr.head, clean, pr.carry, pr.scope);
+  const { plain, review, verdict, found, range, targeted } = atHead;
   // Under §3 autopilot-judgement yes, its requirement gaps go the same way: a worker makes the call.
   const gaps = cfg.judgement === 'yes' && Number(found?.gaps) > 0;
   // A P2 it lists is a fix worker's too; one deferred, or listed nowhere, is the person's.
   const p2s = Number(found?.p2) > 0 && !(Number(found?.deferred) > 0) && openFindings(review?.body, ['P2']).length > 0;
+  // A gap fix try settles its gaps with an empty commit, which carries the verdict it answered: a verdict
+  // whose only open items are gaps, carried to the head, is not at it, so the head goes to a review try.
+  const gapsCarried = !!atHead.carried && gaps && !(Number(found?.p0) > 0 || Number(found?.p1) > 0 || p2s);
+  const v = gapsCarried ? verdictAt(found, pr.head, clean) : atHead.v;
+  const carried = gapsCarried ? null : atHead.carried;
+  const withCarried = (c) => (carried ? { ...c, carried, ...(range ? { range } : {}) } : c);
   if (v.settle && found && (Number(found.p0) > 0 || Number(found.p1) > 0 || p2s || gaps)) {
     return { ...person(v.why, `settle the ${gaps ? 'findings or gaps' : 'findings'} on #${n}`), call: 'findings', verdict: found, review: review.body, reviewId: review.id };
   }

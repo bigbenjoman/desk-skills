@@ -61,6 +61,19 @@ day for the last seven days, then its fee and overage per month. The cash comes 
 `~/.config/desk/billing.md`, filled in by hand (`/desk-setup costs`), and a month with no entry prints
 `unknown`, whatever the Fees table says.
 
+**The weekly score a token cut has to move** (`cohort-score.mjs`).
+`node ~/.claude/desk/bin/cohort-score.mjs [--from <day>] [--to <day>]` takes each UTC week's admitted
+tickets (Sunday to Saturday), per repo, and prints what they cost within 14 days of admission over the
+unique merges to main they produced in that time, parked and failed tickets' spend included. Merge
+yield, size mix, merges, guardrail rates, quota and cash print beside it. A week gets no figure until
+its last 14 days have passed, when a day it needs fails the coverage check of `usage-ledger.mjs
+reconcile --week`, or when the repo's ticket ledger lost a record since the week began or lacks an
+admission or a merge of the week's that its queues hold. A ticket with a merge recorded with no PR has
+its merges read from GitHub instead, each at GitHub's merge time; a week that may hold one gets no
+figure while GitHub cannot be read or shows none of the ticket's PRs merged by then to match it. The
+coverage check reads the session transcripts, which are kept for a limited time, so run the score soon
+after a week matures.
+
 **A batch with work ready and nothing moving gets a named diagnosis** (`stall-sentinel.mjs`, config
 §3b "Stall sentinel" and "Stall hours"). Once every pass for "Stall hours" (unset: 3) has had ready
 work and no spawn or merge, the pass logs one diagnosis in `stall-sentinel.jsonl`: each held ticket's
@@ -143,9 +156,20 @@ cache-TTL audit (DS-1439) with no change. `tests/test_spawn_worker_agents.mjs` h
 unset override. `tests/test_triage_inputs.sh`, `tests/test_decider.sh` and `tests/test_desk_q_usage.mjs`
 hold the review seats' `1`.
 
+**Review rounds that re-read identical inputs are counted, not skipped.** Each round's findings row holds
+a versioned fingerprint of what it was about to read (`review-fingerprint.mjs`: the commit, the base and
+its commit, where its range starts, the PR's state and description, the ticket's text, the seats and the
+review instructions).
+`node ~/.claude/desk/bin/duplicate-rounds.mjs [--days <n>]` (21 by default) prints, per repo, the count
+and dollars of rounds whose fingerprint matches an earlier round on the same PR. A round with no
+fingerprint is listed as unknown, never as unique, and fingerprints of two versions never match. It is
+read-only, and nothing in a review reads a fingerprint.
+
 **What the control plane costs a day** is `node desk/bin/control-plane-report.mjs` (the last 14 days, or
 `--since <day> --until <day>`): dollars and calls per caller per day, each checked against that
-caller's own records and marked `reconciled`, `not reconciled`, `pruned` or `unknown`.
+caller's own records and marked `reconciled`, `not reconciled`, `pruned` or `unknown`. It also counts the
+decider's repeat verdicts: calls given the same inputs as an earlier one, by the versioned fingerprint
+each records, and whether the verdict was the same. Calls with no fingerprint count as `unknown`.
 
 **Every paid test call takes a reservation first** (`desk-spend.mjs reserve <repo> <ticket> <cents>`,
 then `settle <id> <cents>` with its actual cost). One lock on this computer's ledger
@@ -199,15 +223,21 @@ The `worker-model` lever trials the worker's own model the same way: a ticket dr
 every start on its model (`sonnet`) in place of the standard and high models, its Stage 7 text model
 and finder model left as the row sets them. A model the CLI cannot start on fails the preflight's
 `MODEL` check, and the start runs on the row's model instead: the queue's `model_fallback` and the
-start's `runs.jsonl` line name the model it drew, and the ticket is left out of the lever's evidence.
-A repo whose `standard=` already names its model never draws it, nor does one with cloud workers.
+start's `runs.jsonl` line name the model it drew. The ticket and its cost stay in the arm it drew, and
+the start counts there as a fallback. A start is proven on its arm's model only by the model its own
+session names in the worker log; one that names none is unproven. A Fable escalation and a Stage 7 start
+on the text model count in no arm. With under 90% of an arm's starts
+proven, the evaluation holds the lever, naming the arm and its share. A repo whose `standard=` already
+names its model never draws it, nor does one with cloud workers. A model this computer has no key or
+login for, or that the repo's Codex or OpenCode Go coding subscription would not start, is not drawn
+either, and each assign event names it under `undrawn` with why.
 
 The `text-model` lever trials the Stage 7 model: a ticket drawn on for it runs its Stage 7 start on its
 model (`sonnet`) at `high` effort, in place of `text=` (or of the ticket's tier with none set), and
 every other start as it would have. `trial:text-model` in the Phase 0 levers row enrols a repo. Since it
 moves that one start, a ticket may carry it beside any other lever, `worker-model` included, whose
 model never reaches that ticket's Stage 7 start. A model the CLI cannot start on falls back as
-`worker-model`'s does. It is weighed on the Stage 7 starts' dollars per ticket, and its redo guardrail
+`worker-model`'s does, but the ticket is left out of the lever's evidence. It is weighed on the Stage 7 starts' dollars per ticket, and its redo guardrail
 counts each later start that wrote the PR's title or body or a ticket comment again, and one more where
 the person rewrote any of them by hand. A ticket whose
 Stage 7 runs in the cloud draws no arm, its pin's `drew_none` saying why, and one whose Stage 7 ran on
@@ -560,7 +590,9 @@ quiet, check the log tail's newest `tool_progress` `elapsed_time_seconds` too. S
 each running worker's last progress (a stage change, a commit on its worktree's HEAD or a push of its
 branch) and, with none for 45 minutes (90 at Stage 5), lists it once under WAITING ON YOU as `NOT
 PROGRESSING`, leaving it running; a suite wait under its ceiling pauses that clock, a usage hold
-stops it until the hold lifts, and every new session starts it again. Recovery for both is
+stops it until the hold lifts, and every new session starts it again. With config §3b "Progress clock
+pauses for test runs" at `on`, the worker's own test run, queued or running inside its deadline, pauses
+it too; at `shadow` each flag that pause would have spared is a line in `progress-run-aware.jsonl`. Recovery for both is
 in `references/orchestrator-recovery.md`.
 
 **Stages 4b and 7 run in a fresh session.** A worker ends its session after Stage 4 and after

@@ -1,22 +1,40 @@
 // suite: pass phase: advance running tickets and the usage limit (the decisions, and the generator runner)
 // layer: L1
-import { runSteps } from '../desk/bin/pass/run-phase.mjs';
-import { decideAdvance, decideUsageLimit, logMarkers, REBOOT } from '../desk/bin/pass/advance.mjs';
-import { registryView, BUDGET_RESUME_USD, UPLOAD_STEP } from '../desk/bin/pass/shared.mjs';
-import { workerLive } from '../desk/bin/desk-q-audit.mjs';
-import { budgetStop, startFailure } from '../desk/bin/harvest.mjs';
-import { withNoIo } from './pass_phase_trap.mjs';
-import { parkApproval, parkFileFault } from '../desk/bin/batch-state.mjs';
-import { workerProcs } from '../desk/bin/worker-stop.mjs';
-import { withCodexSessions } from '../desk/bin/codex-worker.mjs';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { scratch } from './scratch.mjs';
+import {
+  parkApproval,
+  parkFileFault,
+} from '../desk/bin/batch-state.mjs';
 import { saveAnswer } from '../desk/bin/briefing.mjs';
+import { withCodexSessions } from '../desk/bin/codex-worker.mjs';
 import { answers } from '../desk/bin/decider.mjs';
-import { waitOnly } from '../desk/bin/worker-cost.mjs';
-import { nextWaits } from '../desk/bin/pass/deadlines.mjs';
+import { workerLive } from '../desk/bin/desk-q-audit.mjs';
+import {
+  budgetStop,
+  startFailure,
+} from '../desk/bin/harvest.mjs';
+import {
+  REBOOT,
+  decideAdvance,
+  decideUsageLimit,
+  logMarkers,
+} from '../desk/bin/pass/advance.mjs';
 import { listOf } from '../desk/bin/pass/causes.mjs';
+import { nextWaits } from '../desk/bin/pass/deadlines.mjs';
+import { runSteps } from '../desk/bin/pass/run-phase.mjs';
+import {
+  BUDGET_RESUME_USD,
+  UPLOAD_STEP,
+  registryView,
+} from '../desk/bin/pass/shared.mjs';
+import { waitOnly } from '../desk/bin/worker-cost.mjs';
+import { workerProcs } from '../desk/bin/worker-stop.mjs';
+import { withNoIo } from './pass_phase_trap.mjs';
+import { scratch } from './scratch.mjs';
+import {
+  mkdirSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -50,6 +68,7 @@ const READS = {
   'settle-links': [], 'live-read': null, 'host-action': null, 'clears-when': { kind: 'none' }, register: { inputs: {}, status: 'new' }, recommends: null, 'ask-gate': null,
   'refuse-lease': false, lifted: false, outage: false, 'exit-code': null, uncommitted: null, approval: { approve: null, missing: null }, 'pr-owner': null,
   'pr-verdict': null, 'park-file': null, 'session-procs': null, progress: PROGRESS, 'pr-conflict': null, 'move-login': null, 'fall-back': null, 'step-label': null,
+  'send-back': true,
 };
 const WRITES = ['set', 'report', 'cloud', 'note', 'finding', 'hold', 'kill', 'park', 'upload', 'worker-head', 'done', 'park-links', 'keep-links', 'decisions', 'handoff', 'fail', 'keep-holds', 'usage-hold'];
 function drive(decide, s, answers = {}) {
@@ -842,12 +861,64 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   t('issue-1669 AC2 with the round it parked at, so a requeue reads it as a Stage 7 resume', j(sets(conflict).some((f) => f.startsWith('last_round=') && JSON.parse(f.slice(11)).stage === '7/9')), 'true');
   const clean = run({ stage: '7/9' });
   t('issue-1669 a Stage 7 DONE on a PR not in conflict is recorded done as before', j(types(clean).includes('done')), 'true');
+  const unread = run({ stage: '7/9' }, { 'pr-conflict': () => ({ unread: true }) });
+  t('a Stage 7 DONE whose PR the GitHub mirror has not read since the finish is neither recorded done nor parked, until a pass reads it',
+    j([types(unread).includes('done'), types(unread).includes('park'), /read next pass, before it is recorded done/.test(JSON.stringify(unread))]), '[false,false,true]');
+  const gone = run({ stage: '7/9' }, { 'pr-conflict': () => ({ gone: 'GitHub has no PR 1655 in this repo' }) });
+  t('a Stage 7 DONE whose PR the GitHub mirror says GitHub does not have is parked naming that, not left unread',
+    j([types(gone).includes('done'), types(gone).includes('park'), /PR #1655, which is not on GitHub in this repo/.test(JSON.stringify(gone))]), '[false,true,true]');
   let early = 0;
-  const atFour = advance(snap(ticket('C', { stage: '4/9' }), logOf('C', 'AUTOPILOT_STAGE: 4/9\nAUTOPILOT_DONE: pr=1655 jira=Done', [said('x'), RESULT])), { 'pr-conflict': () => { early += 1; return { base: 'main' }; } });
+  // Its PR merged, so the DONE gets past DS-1641's stop short and reaches the Stage 7 gate on the conflict read.
+  const atFour = advance(snap(ticket('C', { stage: '4/9' }), logOf('C', 'AUTOPILOT_STAGE: 4/9\nAUTOPILOT_DONE: pr=1655 jira=Done', [said('x'), RESULT])), { 'pr-conflict': () => { early += 1; return { base: 'main' }; }, 'pr-owner': { pr: '1655', state: 'MERGED' } });
   t('issue-1669 a DONE before Stage 7 does not read the PR\'s conflict', j([types(atFour).includes('done'), early]), '[true,0]');
   let fixAsked = 0;
   const fixDone = run({ stage: '7/9', fix: { kind: 'conflict', started: 'x' } }, { 'pr-conflict': () => { fixAsked += 1; return { base: 'main' }; } });
   t('issue-1669 a fix try\'s own DONE is the fix tries\' to judge', j([types(fixDone).includes('done'), fixAsked]), '[true,0]');
+}
+
+// DS-1641: a worker that says DONE before Stage 7 with its PR open stopped short of its PR stage: not
+// recorded done, but parked with why and sent back to resume the round at that stage, once per stage.
+{
+  const SHORT = 'AUTOPILOT_DONE: pr=4489 jira=In Development';
+  const OPEN = { pr: '4489', branch: 'fix/S', author: null, state: 'OPEN' };
+  const run = (stage, fields = {}, answers = {}, extra = {}) => {
+    const h = `${stage ? `AUTOPILOT_STAGE: ${stage} verify\n` : ''}${SHORT}`;
+    return advance({ ...snap(ticket('S', { stage: stage ?? '3/9', ...fields }), logOf('S', h, [said(h), RESULT])), ...extra }, { 'pr-owner': OPEN, ...answers });
+  };
+  const sv = run('4/9');
+  const back = sv.find((a) => a.type === 'send-back');
+  const round = sets(sv).find((f) => f.startsWith('last_round='));
+  t('DS-1641 AC3 SV-5570\'s shape (DONE at 4/9, its PR named and open) is not recorded done', types(sv).includes('done'), false);
+  t('DS-1641 AC1 it is parked with the reason, then sent back to resume at the stage it stopped at', j([types(sv).slice(types(sv).indexOf('decisions')), back?.stage]), j([['decisions', 'park', 'set', 'send-back'], '4']));
+  t('DS-1641 AC1 the reason names the stage, the open PR and what the worker said', /^STOPPED SHORT — its worker finished at Stage 4\/9 with PR #4489 still open, before Stage 7, .*\(it said: pr=4489 jira=In Development\): not recorded done\. Resume it at Stage 4/.test(sv.find((a) => a.type === 'park')?.question), true);
+  t('DS-1641 AC1 the round it stopped in is kept, so the requeue resumes it at Stage 4', JSON.parse(round.slice('last_round='.length)).stage, '4/9');
+  t('DS-1641 a send-back said nothing more: the handler reports it', lines(sv, 'parked').length, 0);
+  // AC2: whatever its checks, the stage alone decides; the PR's state is acted on only below Stage 7.
+  const atSeven = run('7/9');
+  t('DS-1641 AC2 a DONE at Stage 7 or later is recorded done as before', j([types(atSeven).includes('done'), types(atSeven).includes('send-back')]), '[true,false]');
+  t('DS-1641 a DONE at 4b stopped short too', run('4b/9').find((a) => a.type === 'send-back')?.stage, '4b');
+  const again = run('4/9', { early_done: 4 });
+  t('DS-1641 AC1 a second stop short at the same stage stays parked, saying so, with no send-back', j([types(again).includes('send-back'), types(again).includes('done'), /not sent back again/.test(again.find((a) => a.type === 'park')?.question)]), '[false,false,true]');
+  t('DS-1641 and it is reported parked', lines(again, 'parked').length, 1);
+  t('DS-1641 at another stage it is sent back again', run('5/9', { early_done: 4 }).find((a) => a.type === 'send-back')?.stage, '5');
+  const two = run('2/9');
+  t('DS-1641 a stop before Stage 3, which no session resumes, parks for the person', j([types(two).includes('send-back'), /no session resumes a round before Stage 3/.test(two.find((a) => a.type === 'park')?.question)]), '[false,true]');
+  const refused = run('4/9', {}, { 'send-back': false });
+  t('DS-1641 a send-back the requeue refused leaves it parked and reported', j([types(refused).includes('done'), lines(refused, 'parked').length]), '[false,1]');
+  t('DS-1641 a fix try\'s own DONE before Stage 7 is the fix tries\' to judge', types(run('4b/9', { fix: { kind: 'rereview', started: 'x' } })).includes('done'), true);
+  t('DS-1641 a task of the pass\'s own runs no desk-ticket stages: its DONE stands', types(run('4/9', {}, {}, { task: true })).includes('done'), true);
+  t('DS-1641 a DONE naming no stage this round stands', types(run(null)).includes('done'), true);
+  t('DS-1641 a merged or closed PR is not one to send back to', j(['MERGED', 'CLOSED'].map((state) => types(run('4/9', {}, { 'pr-owner': { ...OPEN, state } })).includes('done'))), '[true,true]');
+  const unread = run('4/9', {}, { 'pr-owner': null });
+  // Waiting on it instead held the ticket running for good where the read never succeeds (a PR number not in the repo).
+  t('DS-1641 a PR that could not be read stops short too: parked saying so, and sent back, not left waiting', j([types(unread).includes('done'), unread.find((a) => a.type === 'send-back')?.stage, /with PR #4489 unread \(GitHub could not say whether it is open\)/.test(unread.find((a) => a.type === 'park')?.question)]), '[false,"4",true]');
+  t('DS-1641 and a second unread stop short at that stage parks for the person, so it is bounded', types(run('4/9', { early_done: '4' }, { 'pr-owner': null })).includes('send-back'), false);
+  t('DS-1641 a later DONE recorded done clears the stage it was sent back from', (run('7/9', { early_done: '4' }).find((a) => a.type === 'done')?.sets ?? []).includes('early_done=null'), true);
+  // The same with no marker: an exited worker whose branch has its PR open.
+  const quiet = advance(snap(ticket('S', { stage: '4/9' }), logOf('S', 'AUTOPILOT_STAGE: 4/9 verify', [said('AUTOPILOT_STAGE: 4/9 verify'), RESULT])), { 'open-pr': '4489' });
+  t('DS-1641 AC2 a worker that exits with no marker at Stage 4, its PR open, is sent back too', j([types(quiet).includes('done'), quiet.find((a) => a.type === 'send-back')?.stage, /it said: nothing: it printed no marker/.test(quiet.find((a) => a.type === 'park')?.question)]), '[false,"4",true]');
+  const quietDone = advance(snap(ticket('S', { stage: '7/9', early_done: '4' }), logOf('S', 'AUTOPILOT_STAGE: 7/9 pr', [said('AUTOPILOT_STAGE: 7/9 pr'), RESULT])), { 'open-pr': '4489' });
+  t('DS-1641 a markerless exit at Stage 7 recorded done clears the stage it was sent back from too', (quietDone.find((a) => a.type === 'done')?.sets ?? []).includes('early_done=null'), true);
 }
 
 // issue-1592 AC1: a DESK_FINDING line in a worker's harvested output is handed to the findings log, and

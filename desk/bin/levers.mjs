@@ -16,6 +16,9 @@
 //                                            turned off by hand; Ben's own call puts the lever back in
 //                                            the state it had before it, with the needs-you items that
 //                                            call cleared
+//   levers clear <repo> <lever> <arm>        clears the stop on a worker model lever's arm stopped for
+//                                            harm alone: one `arm_clear` event, actor ben; the arm draws
+//                                            again, tested on its tickets admitted from then
 //
 // <repo> is the repo's name as desk-q shows it, or its slug. The override is read by admission and
 // the levers view as any other (levers-auto.mjs leverStatesIn): `off` pins the lever off, `trial` puts it
@@ -30,9 +33,9 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { batchPaths, configuredRepos, deskConfigRoot, leverRow, repoConfigValues, rowArms, rowStates } from './desk-env.mjs';
 import { auditP0Replay } from './levers-audit.mjs';
-import { KEPT_STATES, PAIR_CHOICES, REGISTRY, decideChoices, isValued, trialArms } from './lever-registry.mjs';
+import { KEPT_STATES, PAIR_CHOICES, REGISTRY, decideChoices, isValued, stopsArms, trialArms } from './lever-registry.mjs';
 import { appendChecked, isStateChange, read, spendsNeedsYou, stampAfter as stamp } from './lever-log.mjs';
-import { exposureOf, isPairKey, leverStatesIn, pairKey, pairTrial, trialId } from './levers-auto.mjs';
+import { armStops, exposureOf, isPairKey, leverStatesIn, pairKey, pairTrial, trialId } from './levers-auto.mjs';
 import { CATEGORY, VALUES, choicesOf, recordLeverDecision } from './lever-changes.mjs';
 import { appendDecisions } from './decisions.mjs';
 import { readDecisions } from './digest.mjs';
@@ -370,7 +373,35 @@ export function undo({ repo, lever, configRoot = deskConfigRoot(), now = new Dat
   return { event, entry, relisted: items, replayed, repo: r, text };
 }
 
-const USAGE = 'usage: levers decide <repo> <lever> off|trial|<value> [--share <s>] · levers undo <repo> <lever>';
+// Clears the stop on `lever`'s arm `arm` in `repo` (levers-auto.mjs armStops): one `arm_clear` event, actor
+// ben, after which the arm draws again and its tests count only its tickets admitted since. Refuses a
+// lever that does not stop arms alone, and an arm not stopped now. -> { event, repo, text }
+export function clear({ repo, lever, arm, configRoot = deskConfigRoot(), now = new Date(), registry = REGISTRY }) {
+  const r = resolveRepo(repo, configRoot);
+  checkLever(lever, registry);
+  const l = registry[lever];
+  if (!stopsArms(l)) refuse(`levers clear: ${lever} does not stop an arm alone; only ${Object.keys(registry).filter((n) => stopsArms(registry[n])).join(', ')} does`);
+  const arms = l.values.filter((v) => v !== l.baseline);
+  if (!arms.includes(arm)) refuse(`levers clear: the arm is one of ${lever}'s values but its baseline ${l.baseline} (${arms.join(', ')}), not "${arm}"`);
+  checkRow(r, lever, configRoot);
+  const why = (events) => {
+    const stops = armStops(events, lever, leverStatesIn(events, registry));
+    return stops.has(arm) ? null : `levers clear: ${lever}'s ${arm} arm is not stopped in ${r.name}${stops.size ? ` (stopped: ${[...stops.keys()].join(', ')})` : ''}, so there is nothing to clear`;
+  };
+  const before = why(read(r.slug).events);
+  if (before) refuse(before);
+  const event = appendFrom(r.slug, (events) => {
+    if (why(events)) return { why: why(events) };
+    const stop = armStops(events, lever, leverStatesIn(events, registry)).get(arm);
+    return {
+      kind: 'arm_clear', lever, arm, actor: BY_HAND, reason_code: 'arm_cleared', at: stamp(events, now), state_id: stop.state_id ?? null, trial_id: stop.trial_id ?? null, clears: stop.id ?? null,
+      reason: `cleared by hand with levers clear: ${arm} draws again, its tests counting its tickets admitted from now`,
+    };
+  }, registry);
+  return { event, repo: r, text: `levers clear: arm_clear recorded in ${r.name}/levers.jsonl (${lever} ${arm} draws again, actor ${BY_HAND}); its tests count only its tickets admitted from ${event.at}` };
+}
+
+const USAGE = 'usage: levers decide <repo> <lever> off|trial|<value> [--share <s>] · levers undo <repo> <lever> · levers clear <repo> <lever> <arm>';
 
 // `--share <s>` or `--share=<s>` from the arguments after the choice. -> { share, ok }
 function shareArg(extra) {
@@ -386,10 +417,10 @@ const isMain = (() => {
 if (isMain) {
   const [cmd, repo, lever, choice, ...extra] = process.argv.slice(2);
   const { share, ok: shareOk } = cmd === 'decide' ? shareArg(extra) : { share: null, ok: !extra.length };
-  const ok = shareOk && repo && lever && ((cmd === 'decide' && choice) || (cmd === 'undo' && choice == null));
+  const ok = shareOk && repo && lever && ((['decide', 'clear'].includes(cmd) && choice) || (cmd === 'undo' && choice == null));
   if (!ok) { console.error(USAGE); process.exit(2); }
   try {
-    const r = cmd === 'decide' ? decide({ repo, lever, choice, share }) : undo({ repo, lever });
+    const r = cmd === 'decide' ? decide({ repo, lever, choice, share }) : cmd === 'clear' ? clear({ repo, lever, arm: choice }) : undo({ repo, lever });
     console.log(r.text);
   } catch (e) {
     console.error(e.message);

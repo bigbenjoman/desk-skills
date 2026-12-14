@@ -41,7 +41,7 @@ import { noMerge } from './bench-arm1.mjs';
 import { runCodex } from './bench-arm3.mjs';
 import { haveCommit } from './bench-build.mjs';
 import { loadRun, notComparable } from './bench-report.mjs';
-import { parseCodexReview, skillsDir } from './desk-env.mjs';
+import { barPaths, parseCodexReview, skillsDir } from './desk-env.mjs';
 import { parseAgent } from './worker-agents.mjs';
 import * as Q from './bench-quota.mjs';
 
@@ -254,8 +254,7 @@ const optional = (repo, ...args) => { try { return deskEnv(repo, ...args); } cat
 // The bar a review of this checkout reads: the repo's §4 Review bar, else its own copy of the default, else
 // the installed default.
 export function reviewBar(repo, wt, parts) {
-  const row = optional(repo, 'get', 'review-bar').trim();
-  const file = [row && !/^(default|none)\b/i.test(row) ? join(wt, row) : null, join(wt, 'skills', 'desk-review', 'references', 'review-bar.md'), parts.defaultBar].find((f) => f && existsSync(f));
+  const file = [...barPaths(optional(repo, 'get', 'review-bar').trim()).map((p) => join(wt, p)), parts.defaultBar].find((f) => f && existsSync(f));
   if (!file) throw new Error(`no review bar: looked for ${parts.defaultBar}`);
   return readFileSync(file, 'utf8').trim();
 }

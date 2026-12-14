@@ -105,6 +105,8 @@ export const SPLITS = [
       ['DS-1164', 'the repo\'s own promotion steps are then the person\'s, since skills never', 1], // the standing promotion item runs a promotion itself
       ['DS-1157', 'the previous pass\'s `push` did not already list', 2], // a pass's push is checked against the remembered keys, and `push_keep` keeps a held PR's key
       ['DS-1157', '*The weekly maintenance window*). Empty otherwise', 1], // a held PR green at its recorded head is pushed
+      ['DS-1250', 'merged or closed; every 60s, or --interval <s>', 1], // pr-watch waits on the GitHub mirror with mirror reads on
+      ['DS-1250', 'exits non-zero. Like the queue\'s watch, each is one plain', 1], // it polls only while the mirror is down
     ],
   },
   {

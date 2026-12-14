@@ -24,6 +24,7 @@
 //   read           { branch, checkout }: the live reads' branch and their clean checkout
 //   lockAware      whether the liveness-lock-aware lever is on for the ticket
 //   locked         whether the pass holds the pass lock (it always does: pass.mjs claim refuses it otherwise)
+//   task           whether the pass gives every worker a task of its own (AUTOPILOT_TASK), not desk-ticket's stages
 //
 // Actions, beside the shared `set` and `report` ({ type, key, ... }; "->" is what the handler returns):
 //   cloud {key}                    advance a cloud session (no log here)
@@ -45,8 +46,11 @@
 //   upload {key, pr, dir}          put dir's screenshots in PR #pr's body
 //   open-question {key}            -> the question a live worker is waiting on, or null
 //   worker-head {key}              record the head the exited worker left
-//   pr-conflict {key, pr}         -> { base } where PR #pr is open and in conflict with that base, else null (unread too)
+//   pr-conflict {key, pr}         -> { base } where PR #pr is open and in conflict with that base, { unread: true }
+//                                    where the GitHub mirror's copy is unread, else null (a failed read too)
 //   done {key, pr, summary, line, sets}   record the ticket done
+//   pr-owner {key, pr}             -> { pr, branch, author, state } of PR #pr, or null unread
+//   send-back {key, stage, line}   -> whether the parked ticket was requeued to resume its round at `stage`
 //   then-stage {key, pr, stage, line}     finish its fix try on PR #pr and queue `stage` for a fresh session
 //   settle-links {key}             -> the issue links the worker asked for that were not made
 //   park-links {key, needs, pr}    park a done ticket on the links not made
@@ -66,22 +70,87 @@
 //   outage {key, said, stage}      -> whether a start failing with `said` is an environment outage (pass.mjs envOutage), held if so
 //   uncommitted {key}              -> how many files git status lists in the worktree, or null unread
 //   fail {key, why, tail, subtype} mark the ticket failed, with the error its session ended in (or null)
+import {
+  HOST_ACTION,
+  LIVE_READ,
+  approvalText,
+  namedFirst,
+  needsSession,
+  unnamedForcePush,
+} from '../batch-state.mjs';
+import {
+  codexAttemptOf,
+  interruptedQuestion,
+} from '../codex-attempt.mjs';
 import { cutText } from '../cut-text.mjs';
-import { expandHome, SCREENSHOT_FILE } from '../desk-env.mjs';
-import { codexAttemptOf, interruptedQuestion } from '../codex-attempt.mjs';
-import { LIVE_READ, HOST_ACTION, needsSession, unnamedForcePush, approvalText, namedFirst } from '../batch-state.mjs';
-import { endedNormally, followOnIn, unreadableFollowOn, workerEnd, budgetStop, hostFault, errorSubtype, startFailure } from '../harvest.mjs';
 import { noteLine } from '../decisions.mjs';
-import { repeatedFailure } from '../no-progress.mjs';
-import { usageLimit, resetText, limitName } from '../usage-limit.mjs';
-import { wroteSince, heartbeatOnly, waitOnly, workerWrote } from '../worker-cost.mjs';
-import { progressMs, suiteHoldMs } from './deadlines.mjs';
-import { crashOf } from '../undraft.mjs';
+import {
+  SCREENSHOT_FILE,
+  expandHome,
+} from '../desk-env.mjs';
 import { ticketShotDir } from '../evidence.mjs';
-import { SUITE_WAIT_TEXT } from '../suite-wait.mjs';
 import { STAGE7_CONFLICT } from '../fix-tries.mjs';
-import { reviewWaitOf, reviewWaitText } from '../review-wait.mjs';
-import { QUIET_PASSES, WEDGE_PASSES, SUITE_WAIT_CEILING_MS, FRESH_LOG_MS, TOOL_CALL_CEILING_MS, BUDGET_RESUME_USD, WORKER_BUDGET_ROW, neverStarted, sameLogin, liftedHow, untilText, resumeText, pausedOn, linksLine, deskSteps, staleUpload, parkFollowOn, resumeRefusal, set, say, waitOn, runsInCloud, notOwnPr, foreignQuestion } from './shared.mjs';
+import { roundStage } from '../handoff.mjs';
+import {
+  budgetStop,
+  endedNormally,
+  errorSubtype,
+  followOnIn,
+  hostFault,
+  startFailure,
+  unreadableFollowOn,
+  workerEnd,
+} from '../harvest.mjs';
+import { repeatedFailure } from '../no-progress.mjs';
+import {
+  reviewWaitOf,
+  reviewWaitText,
+} from '../review-wait.mjs';
+import { SUITE_WAIT_TEXT } from '../suite-wait.mjs';
+import { crashOf } from '../undraft.mjs';
+import {
+  limitName,
+  resetText,
+  usageLimit,
+} from '../usage-limit.mjs';
+import {
+  heartbeatOnly,
+  waitOnly,
+  workerWrote,
+  wroteSince,
+} from '../worker-cost.mjs';
+import {
+  progressMs,
+  suiteHoldMs,
+} from './deadlines.mjs';
+import {
+  BUDGET_RESUME_USD,
+  FRESH_LOG_MS,
+  PR_STAGE,
+  QUIET_PASSES,
+  STOPPED_SHORT,
+  SUITE_WAIT_CEILING_MS,
+  TOOL_CALL_CEILING_MS,
+  WEDGE_PASSES,
+  WORKER_BUDGET_ROW,
+  deskSteps,
+  foreignQuestion,
+  liftedHow,
+  linksLine,
+  neverStarted,
+  notOwnPr,
+  parkFollowOn,
+  pausedOn,
+  resumeRefusal,
+  resumeText,
+  runsInCloud,
+  sameLogin,
+  say,
+  set,
+  staleUpload,
+  untilText,
+  waitOn,
+} from './shared.mjs';
 
 // A ticket recorded done on PR `pr` drops any upload step kept for an earlier PR of it (one closed
 // unmerged before a requeue): that PR will never merge, so its step would never be due.
@@ -134,6 +203,35 @@ function* hostPark(t, fault, verb) {
   yield say(t.key, 'parked', `${t.key}: ${question}`);
 }
 
+// A session that finished short of its PR (DS-1641). A worker's terminal state is its draft PR with its
+// review posted, which Stage 7 gives, so one that says it finished (or exits with no marker) at an
+// earlier stage, its PR open, skipped what lies between: self-review, evidence, the PR body, the
+// tracker step. Recorded done, its draft read as finished work and nothing sent it back. A fix try ends
+// before Stage 7 by design, and a task of the pass's own runs no desk-ticket stages, so neither counts.
+// `stage` is the last stage this round's log names: none names no stage, and the DONE stands.
+export const stopsShort = (t, stage, s) => !s.task && !(t.fix && !t.fix.finished) && parseInt(String(stage ?? ''), 10) < PR_STAGE;
+// Either done clears the stage a stop short was sent back from, so a later round stopping there is sent back too.
+const earlyDoneOff = (t) => (t.early_done != null ? ['early_done=null'] : []);
+
+// The ticket parked with why, and the round it stopped in kept as last_round, so its requeue resumes it
+// at that stage in its worktree (handoff.mjs resumedStage), as after a worker's own park: sent back
+// there once (send-back), and parked for the person where no session resumes it (before Stage 3) or a
+// session sent back already stopped short at the same stage (early_done).
+// `unread`: GitHub could not say whether the PR is open, which is no evidence it finished either.
+function* stoppedShort(t, { stage, pr, said, at, unread }) {
+  const from = roundStage(stage);
+  const again = from != null && t.early_done != null && String(t.early_done) === from;
+  const why = `${STOPPED_SHORT} its worker finished at Stage ${stage} with PR #${pr} ${unread ? 'unread (GitHub could not say whether it is open)' : 'still open'}, before Stage ${PR_STAGE}, where a worker finishes with its PR and its review posted, so the stages between were skipped (it said: ${said})`;
+  const question = !from ? `${why}: not recorded done, and no session resumes a round before Stage 3. Requeue it to start again from Stage 0 (queue.mjs requeue ${t.key}), or finish it from its worktree`
+    : again ? `${why}: not recorded done, and not sent back again, as the worker sent back to Stage ${from} stopped short there too. Read its log, then requeue it to resume at Stage ${from} (queue.mjs requeue ${t.key}), or finish it from its worktree`
+      : `${why}: not recorded done. Resume it at Stage ${from}, and carry on from there through Stage ${PR_STAGE} and the stages after it, finishing only once its PR's review is posted`;
+  yield { type: 'decisions', key: t.key, pr: null };
+  yield { type: 'park', key: t.key, question };
+  yield set(t.key, `last_round=${JSON.stringify({ stage, question, at })}`);
+  if (from && !again && (yield { type: 'send-back', key: t.key, stage: from, line: `${t.key}: ${why}: sent back to a worker that resumes at Stage ${from}` })) return;
+  yield say(t.key, 'parked', `${t.key}: ${question}`);
+}
+
 // A wedged worker's park, once the pass has stopped it: `why` says what read as wedged.
 function* wedgedPark(t, why) {
   yield { type: 'park', key: t.key, question: `wedged — ${why}, worker stopped (session ${t.session_id}). Requeue it with queue.mjs requeue ${t.key} (desk-autopilot's orchestrator-recovery.md); never resume the session by hand, which would run it without the worker sandbox` };
@@ -170,7 +268,7 @@ export function* decideAdvance(s) {
   // A worker opens its draft PR at Stage 7 and carries on (review, Jira) before it prints DONE, and
   // only DONE records result.pr. From Stage 7 on, ask GitHub once a pass until the PR shows, and keep
   // it as draft_pr, so the status watch shows a PR opened while its worker still runs.
-  if (t.draft_pr == null && t.branch && parseInt(stage ?? t.stage, 10) >= 7) {
+  if (t.draft_pr == null && t.branch && parseInt(stage ?? t.stage, 10) >= PR_STAGE) {
     const opened = yield { type: 'open-pr', key: t.key, branch: t.branch };
     if (/^\d+$/.test(opened)) yield* setAndSay(t.key, [`draft_pr=${opened}`], 'advanced', `${t.key} opened PR #${opened}`);
   }
@@ -486,11 +584,33 @@ export function* decideAdvance(s) {
       yield say(t.key, 'parked', `${t.key}: its worker reported PR #${pr}, which is not its own (${foreign}): parked, not recorded done`);
       return;
     }
+    // A DONE short of Stage 7 on its open PR is not done (stoppedShort). Whether the PR is open is read
+    // with whose it is. Unread, it stops short too: only a PR read merged or closed lets the DONE stand,
+    // and waiting on a read that never succeeds (a PR number not in the repo) would hold the ticket running.
+    if (pr && stopsShort(t, stage, s) && (!owner || owner.state === 'OPEN')) {
+      yield* stoppedShort(t, { stage, pr, said: done.trim(), at: new Date(log.mtimeMs).toISOString(), unread: !owner });
+      return;
+    }
     // A Stage 7 session that finishes with its PR in conflict with the base has not brought the base in
     // (issue-1669): parked naming the conflict, not recorded done, and the pass sends it to a conflict
     // fix try (pass.mjs). A fix try's own DONE is the fix tries' to judge.
-    if (pr && parseInt(stage ?? t.stage, 10) === 7 && !(t.fix && !t.fix.finished)) {
+    if (pr && parseInt(stage ?? t.stage, 10) === PR_STAGE && !(t.fix && !t.fix.finished)) {
       const conflict = yield { type: 'pr-conflict', key: t.key, pr };
+      // The GitHub mirror's copy predates the session's finish, and a fresh one is asked for: neither
+      // recorded done nor parked until a pass can read it.
+      if (conflict?.unread) {
+        yield say(t.key, 'quiet', `${t.key}: finished with PR #${pr}, whose copy in the GitHub mirror predates the finish — whether it conflicts with its base is read next pass, before it is recorded done`);
+        return;
+      }
+      // The mirror's copy is GitHub answering it has no such PR: parked naming that, as a refresh would
+      // only store the same answer and leave the ticket neither done nor parked on every pass.
+      if (conflict?.gone) {
+        const question = `its worker reported PR #${pr}, which is not on GitHub in this repo (${conflict.gone}): not recorded done. Check the PR number its worker said (${done.trim()})`;
+        yield { type: 'decisions', key: t.key, pr: null };
+        yield { type: 'park', key: t.key, question };
+        yield say(t.key, 'parked', `${t.key}: ${question}`);
+        return;
+      }
       if (conflict) {
         const question = `${STAGE7_CONFLICT} PR #${pr} conflicts with ${conflict.base}, and its Stage 7 session finished without bringing ${conflict.base} in (it said: ${done.trim()}): not recorded done. It goes to a conflict fix try, which merges ${conflict.base} in, resolves the conflict, runs the targeted suites and pushes`;
         yield { type: 'decisions', key: t.key, pr: null };
@@ -524,6 +644,7 @@ export function* decideAdvance(s) {
     }
     yield { type: 'done', key: t.key, pr, summary: done.trim(), line: `${review ? `${review}; its worker said: ` : ''}${done.trim()}${stopped}`, sets: [
       ...(said ? [`result.done=${JSON.stringify({ said: cutText(said, 2000) })}`] : []),
+      ...earlyDoneOff(t),
       // An upload step kept for an earlier PR of this ticket is dropped: it names a PR that will not merge.
       ...(follow.steps.length ? [`follow_on=${JSON.stringify([...deskSteps(t.follow_on, pr), ...follow.steps])}`] : staleUploadsOff(t, pr)),
       ...unreadable,
@@ -630,9 +751,10 @@ export function* decideAdvance(s) {
     // An open PR says nothing about whether it was carried out, and done would close the fix that holds
     // the merge (merge-driver.sh instruction_held) and, for a rename, spend its one try (renamesFix).
     const held = !t.fix?.finished && ['instruction', 'renames'].includes(t.fix?.kind) ? t.fix.kind : null;
-    if (prOpen && !held) {
+    if (prOpen && !held && stopsShort(t, stage, s)) yield* stoppedShort(t, { stage, pr, said: 'nothing: it printed no marker', at: new Date(log.mtimeMs).toISOString() });
+    else if (prOpen && !held) {
       const review = yield { type: 'pr-verdict', key: t.key, pr };
-      yield { type: 'done', key: t.key, pr, summary: 'completed without printing a marker', line: `${review ? `${review}; ` : ''}PR #${pr} (no marker printed — PR exists on GitHub; verify its merge state)`, sets: staleUploadsOff(t, pr) };
+      yield { type: 'done', key: t.key, pr, summary: 'completed without printing a marker', line: `${review ? `${review}; ` : ''}PR #${pr} (no marker printed — PR exists on GitHub; verify its merge state)`, sets: [...staleUploadsOff(t, pr), ...earlyDoneOff(t)] };
     } else {
       yield { type: 'decisions', key: t.key, pr: null };
       if (prOpen) {

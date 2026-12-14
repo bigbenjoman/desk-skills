@@ -1,0 +1,137 @@
+// Where pass.mjs readPrStatus takes a PR's view from. A PR the supervisor tick's batched read covers
+// (pr-status-batch.mjs) is answered from it with no GitHub read. One read `finished` (the ms its worker
+// finished), just after its worker finished, is not: it may have pushed since the tick, so the PR is
+// dropped from the tick's read for the rest of the pass. Any other is read from the GitHub mirror's copy
+// with mirror reads on (mirror/reads.mjs), one too old to decide on unread this pass (null, as a failed
+// read is) while a fresh one is asked of the mirror, and so is a `finished` read's copy fetched before
+// its worker finished, which may predate its push; else live, under DESK_GH_MIRROR=degraded with the
+// mirror down. Every read's head and updatedAt key the PR's kept review threads (pass.mjs
+// PR_FINGERPRINTS), the tick's and the mirror's too: a kept thread read is then at most as old as the
+// tick, and the two steps that resolve a thread (pass/fix-tries.mjs settle-worked and answer-addressed)
+// read the threads live first (`feedback`'s `fresh`), as a copy may predate a reply.
+//
+// The pass's other `gh pr view` reads take the fields the tick holds from it (tickAnswer), and the
+// undraft step's read of a draft its body and comments too (tickView): with N open ticket PRs a pass
+// makes the tick's one batched read and no per-PR view. An undraft decided on the tick's read
+// confirms the head live before it marks the PR ready (headMoved): that read decides a write.
+import { logWrittenAt } from '../desk-q-audit.mjs';
+import { latestPerCheck, normaliseRollup } from '../gate.mjs';
+import { DEGRADED_MS, degradedRun, prRead, viewOf } from '../mirror/reads.mjs';
+import { asksPast, readRequest, slugOf, storedPr } from '../mirror/store.mjs';
+import { FRESH_PR_FIELDS, prViewOf } from '../pr-reads.mjs';
+
+// The tick holds only a PR's last commit, where gh lists them all.
+const NOT_FROM_TICK = new Set([...FRESH_PR_FIELDS, 'commits']);
+// The view `fields` (gh's --json names) of PR `n` in the tick's reads, or null where the tick has no
+// view of it holding every one.
+const fromTick = (tick, n, fields) => {
+  const v = tick.get(Number(n));
+  return v && fields.every((f) => f in v) ? Object.fromEntries(fields.map((f) => [f, v[f]])) : null;
+};
+// What `gh args` prints, answered from the tick's reads `tick` (readTick's map) for repo `repo`: a `gh pr
+// view <n> --repo <repo> --json <fields>` whose fields the tick holds, none of them a body, comments or
+// commits. Undefined for any other command, which is run, and for a read made with the mirror down
+// (`opts`, degradedRun's env): that one is read live.
+export function tickAnswer(tick, repo, cmd, args, opts) {
+  if (cmd !== 'gh' || !tick?.size || opts?.env?.DESK_GH_MIRROR === 'degraded') return undefined;
+  const p = prViewOf(args);
+  if (!p || p.fields.some((f) => NOT_FROM_TICK.has(f))) return undefined;
+  const [r, n] = p.key.split('#');
+  if (r.toLowerCase() !== String(repo).toLowerCase()) return undefined;
+  const v = fromTick(tick, n, p.fields);
+  if (!v) return undefined;
+  if (p.jq) return typeof v[p.jq] === 'string' ? v[p.jq] : undefined;
+  return JSON.stringify(v);
+}
+// The fields the undraft step reads of a draft (pass/undraft.mjs decideUndraft's `pr-view`).
+export const UNDRAFT_FIELDS = 'headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,body,reviews,comments,statusCheckRollup';
+// The PRs whose undraft read came from the tick (tickView), for headMoved.
+export const TICK_SERVED = new Set();
+// The undraft step's view of draft PR `n` (`fields`, a comma list), body and comments included, from the
+// tick's reads, or null where the tick holds none: read live then.
+export function tickView(tick, n, fields) {
+  const v = tickFields(tick, n, fields);
+  if (v) TICK_SERVED.add(Number(n));
+  return v;
+}
+// PR `n`'s `fields` (a comma list), body and comments included, from the tick's reads, or null where the
+// tick holds none. Only a first look for a read that decides a write: the caller reads the PR again live
+// before it acts on it (pass.mjs tickFirst and settleAcceptance).
+export const tickFields = (tick, n, fields) => (tick?.size ? fromTick(tick, n, String(fields).split(',')) : null);
+// The open PR from `branch` in the tick's reads, as `gh pr list --head <branch> --state open --json
+// <fields> -q '.[0]'` prints it ({ number, ...fields }), or null where the tick holds no open PR from it:
+// the tick covers only the ticket PRs it was asked for, so that is not "no PR", and the caller reads live.
+export function tickOnBranch(tick, branch, fields) {
+  if (!tick?.size || !branch) return null;
+  const want = String(fields).split(',').filter((f) => f !== 'number');
+  for (const [n, v] of tick) {
+    if (v?.state !== 'OPEN' || v.headRefName !== branch) continue;
+    const got = fromTick(tick, n, want);
+    return got ? { number: n, ...got } : null;
+  }
+  return null;
+}
+// Before `gh pr ready` on a draft the undraft step read from the tick (`a`: { pr, head }), one fresh read
+// of its head: `view(args)` is shOut. -> null to go on, or a refusal { ok: false, moved: true, out } where
+// the head has moved, the PR is no longer a draft, or the read could not confirm either: it waits a pass.
+export function headMoved(a, view, repo) {
+  if (!a?.head || !TICK_SERVED.has(Number(a.pr))) return null;
+  const r = view(['pr', 'view', String(a.pr), '--repo', repo, '--json', 'headRefOid,isDraft']);
+  let v = null;
+  try { v = r?.ok ? JSON.parse(r.out) : null; } catch { /* unread: it waits */ }
+  if (!v?.headRefOid || typeof v.isDraft !== 'boolean') return { ok: false, moved: true, out: `its head could not be confirmed since the supervisor tick's read${r?.ok ? '' : ` (${String(r?.out ?? '').trim().split('\n').pop() || 'no answer'})`}` };
+  if (v.headRefOid !== a.head) return { ok: false, moved: true, out: `its head moved to ${String(v.headRefOid).slice(0, 12)} since the supervisor tick's read` };
+  if (v.isDraft === false) return { ok: false, moved: true, out: 'it is out of draft already' };
+  return null;
+}
+
+// When ticket `key`'s worker finished, for a `finished` read: its log's last write, else 0 (unknown:
+// any copy fresh enough is taken).
+export const finishedAt = (state, key) => logWrittenAt(state, key) ?? 0;
+
+// PR #n's view as { v, copied, live }, or null for a failed or unread read. `tick` is the tick's reads
+// by PR number, `before(args)` the pass's own earlier answer to `gh args` (undefined for none: a read
+// this pass already made is not a live read to compare), and `run(args, opts)` runs `gh args`, opts
+// carrying the degraded mirror's env. `unread` is called where the mirror's copy is unread, so a caller
+// can tell that from a failed read. `gone` is called with the mirror's reason where its copy is GitHub
+// saying it has no such PR: a failed read, as a live one would be, never unread (a refresh would only
+// store the same answer).
+export function prView(n, { repo, args, tick, before, run, finished = null, unread = null, gone = null }) {
+  if (finished != null) tick.delete(Number(n));
+  const fromTick = tick.get(Number(n));
+  if (fromTick) return { v: fromTick, copied: true, live: false };
+  const m = prRead(repo, n, { since: finished });
+  if (m.source === 'unread') { unread?.(); return null; }
+  if (m.source === 'gone') { gone?.(m.why); return null; }
+  if (m.source === 'mirror') return { v: m.view, copied: true, live: false };
+  const live = before(args) === undefined;
+  const raw = run(args, degradedRun(m.mode));
+  try { return { v: JSON.parse(raw), copied: false, live }; } catch { return null; }
+}
+
+// prRead of PR #n for a parked ticket's condition. The mirror fetches a closed PR only when asked, so by
+// the next pass its copy is past the open PRs' limit and would never be read: one that answered the last
+// request is taken if fetched within DEGRADED_MS, unless `checks` is wanted and it holds only the first
+// of them. Looked at before prRead asks for a newer one.
+export function prCopy(repo, n, { checks = true } = {}) {
+  const slug = slugOf(repo), kept = storedPr(slug, n)?.p;
+  const shut = kept?.value?.state === 'CLOSED' && !asksPast(readRequest(slug, n), kept)
+    && Date.now() - Date.parse(kept.fetched_at) <= DEGRADED_MS;
+  const m = prRead(repo, n, { checks });
+  if (m.source === 'unread' && shut && !(checks && kept.value.checks?.complete === false)) return { source: 'mirror', view: viewOf(kept.value) };
+  return m;
+}
+
+// PR #n's checks for a clears-when checks-pass (clears-when.mjs checkCond): { headRefOid, checks },
+// checks the latest run of each, as the gate reads them (gate.mjs latestPerCheck). With mirror reads on
+// they are the mirror's copy; a copy too old to decide on is { unread: why }, a fresh
+// one asked of the mirror and nothing read live, so the condition stays uncleared this pass. Else
+// `run(opts)` reads `gh pr view n --json headRefOid,statusCheckRollup`, under
+// DESK_GH_MIRROR=degraded with the mirror down. Throws where GitHub has no such PR, as a live read would.
+export function checksView(n, { repo, run }) {
+  const m = prCopy(repo, n);
+  if (m.source === 'unread') return { unread: m.why };
+  if (m.source === 'gone') throw new Error(`gh pr view ${n}: ${m.why}`);
+  const v = m.source === 'mirror' ? m.view : JSON.parse(run(degradedRun(m.mode)));
+  return { headRefOid: v?.headRefOid, checks: latestPerCheck(normaliseRollup(v?.statusCheckRollup)) };
+}

@@ -83,6 +83,11 @@ appendFileSync('$T/pass.limit', \`\${process.env.DESK_PASS_LIMIT_MS ?? '-'}\\n\`
 // Whether the keep-awake was held as this pass began (DS-1202 AC4).
 appendFileSync('$T/pass.awake', \`\${existsSync('$T/state/keep-awake.json') ? 'held' : 'none'}\\n\`);
 appendFileSync('$T/pass.woken', \`\${process.env.DESK_BATCH ?? '-'} \${process.argv.includes('--woken')}\\n\`);
+// pass.outlasts: the pass is still running as the time in it comes, once.
+if (existsSync('$T/pass.outlasts')) {
+  const at = Date.parse(readFileSync('$T/pass.outlasts', 'utf8')); rmSync('$T/pass.outlasts');
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(0, at - Date.now()) + 50);
+}
 let base;
 try { E.applyBatchBase(); base = E.defaultBranch(); } catch { base = 'REFUSED'; }
 appendFileSync('$T/pass.batches', \`\${process.env.DESK_BATCH ?? '-'} \${base}\\n\`);
@@ -824,6 +829,38 @@ out=$(DESK_RUN_RECHECK_MS=300000 tick)
 check "#1681 AC2 once that interval has passed, the idle batch runs the pass that releases it" '[ "$(count "$T/pass.calls")" = 2 ]'
 queue true '{}' "$DONE" b1681b
 
+# ---- DS-1642: an idle batch's rest ends when a time it waits on comes, not at the next recheck ------
+# soon <seconds>: the time that far ahead, as the queue writes one. A tick can run past a short one on a
+# loaded machine, so each check that a batch rests uses an hour.
+soon(){ node -e 'console.log(new Date(Date.now() + Number(process.argv[1]) * 1000).toISOString())' "$1"; }
+# timed <time>: the tickets of a batch parked on that time.
+timed(){ printf '{"U1":{"key":"U1","state":"parked","park":{"question":"a timer","clears_when":{"kind":"after","at":"%s"}}}}' "$1"; }
+queue true '{}' "$(timed "$(soon 3600)")" b1642; : > "$T/pass.calls"
+out=$(tick); out=$(tick)
+check "DS-1642 AC3 an idle batch whose timer is still to come runs no pass" '[ "$(count "$T/pass.calls")" = 1 ]'
+queue true '{}' "$(timed "$(soon 5)")" b1642
+sleep 6; out=$(tick)
+check "DS-1642 AC1 the first tick after the timer runs a pass" '[ "$(count "$T/pass.calls")" = 2 ]'
+out=$(tick)
+check "DS-1642 AC1 a timer that has passed wakes the batch once" '[ "$(count "$T/pass.calls")" = 2 ]'
+queue true '{}' "$(timed 2020-01-01T00:00:00.000Z)" b1642
+out=$(tick); out=$(tick)
+check "DS-1642 a timer moved to a time already past wakes the idle batch, once" '[ "$(count "$T/pass.calls")" = 3 ]'
+# A pass checks each park once, so a timer that comes later in that pass is left for the next one.
+at=$(soon 10); queue true '{}' "$(timed "$at")" b1642m; printf '%s' "$at" > "$T/pass.outlasts"; : > "$T/pass.calls"
+out=$(tick); out=$(tick); out=$(tick)
+check "DS-1642 a timer that comes while the pass runs wakes the batch at the next tick, once" '[ "$(count "$T/pass.calls")" = 2 ]'
+# The failed ticket's retry time is in no queue field: only the pass's verdict gives it.
+queue true '{}' '{"F":{"key":"F","state":"failed","lane":"A","failed":{"why":"x","at":"2020-01-01T09:00:00.000Z"}}}' b1642f
+verdict '{"status":"idle","code":11,"message":"IDLE","waiting":[],"parked":[],"notify":true,"push":[],"next_at":"'"$(soon 3600)"'"}'
+: > "$T/pass.calls"; out=$(tick); out=$(tick)
+check "DS-1642 AC3 an idle batch whose retry is still to come runs no pass" '[ "$(count "$T/pass.calls")" = 1 ]'
+node -e 'const fs = require("fs"), f = process.argv[1], s = JSON.parse(fs.readFileSync(f, "utf8")); if (s.idle_next) s.idle_next = "2020-01-01T00:00:00.000Z"; fs.writeFileSync(f, JSON.stringify(s))' "$T/state/supervisor.json"
+verdict '{"status":"idle","code":11,"message":"IDLE","waiting":[],"parked":[],"notify":true,"push":[]}'
+out=$(tick)
+check "DS-1642 AC2 once the retry time the verdict gave has come, the next tick runs a pass" '[ "$(count "$T/pass.calls")" = 2 ]'
+queue true '{}' "$DONE" b1642z
+
 # ---- a pass that gives no verdict -------------------------------------------------------------
 printf 'not json\n' > "$T/verdict.json"
 out=$(tick)
@@ -1027,8 +1064,6 @@ out=$(mtick); : > "$T/pass.batches"; out=$(mtick)
 check "DS-1618: a date hold whose day has come is not skipped, and one still to come is" '[ "$(order)" = "Y-1 " ]'
 # Any other time the queue names ends the skip as it comes, or once it is moved, and so does the retry
 # time a pass's verdict gives.
-soon(){ python3 -c 'import datetime,sys; print((datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(seconds=int(sys.argv[1]))).strftime("%Y-%m-%dT%H:%M:%S.000Z"))' "$1"; }
-timed(){ printf '{"U1":{"key":"U1","state":"parked","park":{"question":"a timer","clears_when":{"kind":"after","at":"%s"}}}}' "$1"; }
 fresh; bq "$XQ" X-1 true "$(timed "$(soon 3600)")" feat/x; bq "$YQ" Y-1 true "$HELD" feat/y
 out=$(mtick); bq "$XQ" X-1 true "$(timed "$(soon 12)")" feat/x; : > "$T/pass.batches"; out=$(mtick); moved=$(order)
 : > "$T/pass.batches"; out=$(mtick); was=$(order); sleep 12; : > "$T/pass.batches"; out=$(mtick)

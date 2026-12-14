@@ -4,10 +4,11 @@
 // Pure functions, plus scratch output files under a throwaway directory.
 import { writeFileSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { followKind, followWho, followDelayMs, followDueAt, followDueSince, owedSteps, checkOf, readFollow, failedRun, followComment, followSettings, followPrompt, followFilesUnknown, settled, FOLLOW_RESULT_MARK, FOLLOW_TIMEOUT_MS, FOLLOW_RETRY_MS, FOLLOW_WAIT_MS, FOLLOW_BROKEN_RETRY_MS } from '../desk/bin/follow-steps.mjs';
+import { followKind, followWho, followDelayMs, followDueAt, followDueSince, owedSteps, checkOf, readFollow, harvestFollow, failedRun, followComment, followSettings, followPrompt, followFilesUnknown, settled, FOLLOW_RESULT_MARK, FOLLOW_TIMEOUT_MS, FOLLOW_RETRY_MS, FOLLOW_WAIT_MS, FOLLOW_BROKEN_RETRY_MS } from '../desk/bin/follow-steps.mjs';
 import { decideFollowSteps, followAwaits } from '../desk/bin/pass/follow-steps.mjs';
 import { followGrants } from '../desk/bin/follow-tools.mjs';
 import { readVerdict, readRoots } from '../desk/bin/follow-read.mjs';
+import { readCallLog } from '../desk/bin/usage-ledger.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -260,6 +261,16 @@ const STEPS = [CI, { step: 'read audit.jsonl for the cost', row: null }];
   const p = output('two', `Checked.\n${FOLLOW_RESULT_MARK} ${j({ steps: [{ n: 0, result: 'pass', found: 'run 9 passed', evidence: 'https://github.com/a/b/actions/runs/9' }, { n: 1, result: 'fail', found: 'no cost line', evidence: '/s/audit.jsonl' }] })}`);
   t('AC1 AC2 each step\'s result, what it found and its evidence are read, with the cost', j(readFollow(p, STEPS)),
     j({ cost: 0.04, results: [{ ...CI, result: 'pass', found: 'run 9 passed', evidence: 'https://github.com/a/b/actions/runs/9' }, { ...STEPS[1], result: 'fail', found: 'no cost line', evidence: '/s/audit.jsonl' }] }));
+}
+{
+  const p = output('ledger', `${FOLLOW_RESULT_MARK} ${j({ steps: [{ n: 0, result: 'pass', found: 'ok', evidence: 'u' }] })}`);
+  process.env.DESK_COST_DIR = join(T, 'costs');
+  const run = { id: 'f1', out: p, steps: [CI], started: '2026-11-22T10:00:00.000Z' };
+  const read = () => harvestFollow(run, { t: { key: 'B', added_at: '2026-11-20T08:00:00.000Z' }, queue: join(T, 'acme__w', 'queue.json') });
+  const { unwritten, ...r } = read();
+  read();
+  t('DS-1623 AC1 a harvested checker reads as before, and its usage line carries the ticket and the caller, once', j([r, unwritten, readCallLog().map((c) => [c.repo, c.ticket, c.admitted_at, c.caller, c.usd, c.at])]),
+    j([readFollow(p, [CI]), [], [['acme__w', 'B', '2026-11-20T08:00:00.000Z', 'follow-steps', 0.04, run.started]]]));
 }
 {
   const p = output('one', `${FOLLOW_RESULT_MARK} ${j({ steps: [{ n: 0, result: 'pass', found: 'ok', evidence: 'u' }] })}`);

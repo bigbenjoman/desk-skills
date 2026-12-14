@@ -55,6 +55,8 @@ n=$(ls "$STUB_LOG".* 2>/dev/null | wc -l | tr -d ' ')
 printf '%s\0' "$@" > "$STUB_LOG.$n"
 [ -z "${STUB_LOGINS:-}" ] || printf '%s\n' "${CLAUDE_CONFIG_DIR-unset}" >> "$STUB_LOGINS"
 [ -z "${STUB_CACHE:-}" ] || printf '%s\n' "${FORCE_PROMPT_CACHING_5M-unset}" >> "$STUB_CACHE"
+# STUB_QUEUE is the queue another writer leaves while the call runs.
+[ -z "${STUB_QUEUE:-}" ] || printf '%s\n' "$STUB_QUEUE" > "$DESK_QUEUE"
 # Call STUB_LIMIT is refused at the weekly limit (its reset left out with STUB_NO_RESET); call STUB_NOREC
 # writes nothing and talks, as any other failure would.
 if [ "${STUB_LIMIT:-}" = "$n" ]; then

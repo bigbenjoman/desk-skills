@@ -1,0 +1,12 @@
+{
+  "tickets": {
+    "F-1": { "key": "F-1", "state": "done", "merged_at": "2026-12-05T10:00:00Z", "pr_status": { "pr": 101, "state": "MERGED" } },
+    "F-2": { "key": "F-2", "state": "done", "merged_at": "2026-12-05T10:00:00Z", "pr_status": { "pr": 102, "state": "MERGED" } },
+    "F-3": { "key": "F-3", "state": "done", "merged_at": "2026-12-05T10:00:00Z", "pr_status": { "pr": 103, "state": "MERGED" } },
+    "F-4": { "key": "F-4", "state": "done", "merged_at": "2026-12-05T10:00:00Z", "pr_status": { "pr": 104, "state": "MERGED" } },
+    "F-5": { "key": "F-5", "state": "done", "merged_at": "2026-12-05T10:00:00Z", "pr_status": { "pr": 105, "state": "MERGED" } },
+    "F-6": { "key": "F-6", "state": "done", "merged_at": "2026-12-05T10:00:00Z", "pr_status": { "pr": 106, "state": "MERGED" } },
+    "F-7": { "key": "F-7", "state": "done", "merged_at": "2026-12-05T10:00:00Z", "pr_status": { "pr": 107, "state": "MERGED" } },
+    "F-8": { "key": "F-8", "state": "done", "merged_at": "2026-12-05T10:00:00Z", "pr_status": { "pr": 108, "state": "MERGED" } }
+  }
+}

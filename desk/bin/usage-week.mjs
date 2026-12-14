@@ -45,7 +45,7 @@ export function weekTo(last = dayOf(Date.now() - DAY_MS)) {
 }
 
 // A ledger line as a run: its provider, when it ran, and its dollars, null where none were recorded.
-function runOf(l) {
+export function runOf(l) {
   const provider = l.location === 'cloud' ? `${l.runner} (cloud)` : l.runner;
   // A failed Codex build closes with a result event that carries no cost, which reads as 0.
   const unread = l.usd == null || (provider === 'codex' && l.usd === 0);
@@ -100,7 +100,7 @@ const gapOf = (g) => { const top = Math.max(g.ledger, g.transcript); return top 
 // The week's check of ledger `lines` (readLines') against `spend` (readSpend's).
 //   -> { ok, week, groups: { repo, provider, caller: Map name -> { ledger, transcript } }, over: [{ repo, gap,
 //        sessions, more }], coverage: { ok, days: [day row], problems: [line] }, byDay: Map day -> Map repo ->
-//        dollars, writes, total }
+//        dollars, unattributed: Map repo -> the transcript dollars no ticket's ledger line covers, writes, total }
 export function weekReport({ lines, spend, week }) {
   const all = lines.map(runOf).filter((r) => Number.isFinite(r.end));
   const runs = all.filter((r) => within(week, r.end));
@@ -119,6 +119,7 @@ export function weekReport({ lines, spend, week }) {
   };
 
   const kept = new Set(); // the Claude sessions with a transcript, and the Codex runs with a log
+  const unattributed = new Map();
   let writes = 0, total = 0;
   for (const q of spend) {
     const run = find(q);
@@ -132,6 +133,7 @@ export function weekReport({ lines, spend, week }) {
     d.requests += 1;
     if (q.usd == null) { const m = q.model ?? 'unnamed'; d.unpriced.set(m, (d.unpriced.get(m) ?? 0) + 1); continue; }
     byDay.get(day).set(repo, (byDay.get(day).get(repo) ?? 0) + q.usd);
+    if (!run?.l.ticket) unattributed.set(repo, (unattributed.get(repo) ?? 0) + q.usd);
     writes += q.write;
     total += q.usd;
   }
@@ -153,7 +155,7 @@ export function weekReport({ lines, spend, week }) {
     const rows = [...sessions.values()].filter((s) => s.repo === x.repo && s.ledger !== s.transcript).sort((a, b) => Math.abs(b.ledger - b.transcript) - Math.abs(a.ledger - a.transcript));
     return { ...x, sessions: rows.slice(0, SHOWN_SESSIONS), more: Math.max(0, rows.length - SHOWN_SESSIONS) }; // cut-ok: a list
   });
-  return { ok: coverage.ok && !over.length, week, groups, over, coverage, byDay, writes, total };
+  return { ok: coverage.ok && !over.length, week, groups, over, coverage, byDay, unattributed, writes, total };
 }
 
 // Each day's coverage and the week's problems. A name on the ledger side only is one with no transcript

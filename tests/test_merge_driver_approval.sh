@@ -107,7 +107,8 @@ mloop "$T/config-ask.md"; mloop "$T/config-ask.md"
 check "DS-1158 AC4: a PR whose head moved after the tap is not merged on it" '[ -z "$(merged)" ] && echo "$out" | grep -qF "#121'"'"'s head moved from b11111111, the head approved, to b11111111"'
 check "DS-1158 AC4: and one item asks again, at the new head" '[ "$(jq -r ".merge_tap.heads[\"121\"]" "$DESK_QUEUE")" = "$SHA21B" ]'
 q approve-batch --shown "main:121@$SHA21B"
-mloop "$T/config-ask.md"
+# Its verdict was reused while the tap held it, so the tap's loop reads it afresh and the next one merges.
+mloop "$T/config-ask.md"; mloop "$T/config-ask.md"
 check "DS-203 AC2: once tapped, the green PR merges with no further question, pinned to its head" '[ "$(merged)" = 121 ] && grep -qx "121 main $SHA21B" "$T/merges.log"'
 check "DS-203 AC2: the merge is noted in batch-notes.md" 'grep -qxF -- "- [T-21] merged #121 at $SHA21B: $ASKED, and merging was approved for this batch (each PR at the head and into the target the batch'"'"'s tap approved)" "$T/state/batch-notes.md"'
 mloop "$T/config-ask.md"
