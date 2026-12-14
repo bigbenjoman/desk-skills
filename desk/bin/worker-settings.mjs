@@ -70,7 +70,10 @@
 //     path must be DENIED by both too, or `/usr/bin/git push` walks past a `git push` deny. So every
 //     rule for a binary, allow or deny, is built by `bash()` below; never write one by hand.
 import { baseRefspec } from './base-fix.mjs';
-import { grantPush, ticketDbs } from './batch-state.mjs';
+import {
+  grantPush,
+  ticketDbs,
+} from './batch-state.mjs';
 import { mergeFixRows } from './config-schema.mjs';
 import * as E from './desk-env.mjs';
 import {
