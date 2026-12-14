@@ -9,19 +9,45 @@
 // repo holds on it) the decider waits for the next one; triage and epic planning still run on it. With
 // the subscription naming an account no login here is signed in to, there is no login to run on: no
 // call runs (`refuse` says why), and none falls back to the caller's login.
-import { realpathSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { fallbackAt, machineValue, queueFile, repoRoot, subscriptionsPath, thisRepoSubscription } from './desk-env.mjs';
-import { FULL_UNTIL_KEY } from './machine.mjs';
 import { readQueue } from './batch-state.mjs';
 import { listBatches } from './batches.mjs';
 import { loginOf } from './claude-logins.mjs';
-import { checkLogin, claudeDefaultSubscription, loginEnv, readSubscriptions, repoSubscription, untrustedRepos } from './logins.mjs';
-import { limitName, resetText } from './usage-limit.mjs';
-import { defaultFull, fallbackUnusable, liveEmail, switchAtFor } from './fallback-login.mjs';
-import { newestReading, usageDir, usagePace } from './usage-pace.mjs';
+import {
+  fallbackAt,
+  machineValue,
+  queueFile,
+  repoRoot,
+  subscriptionsPath,
+  thisRepoSubscription,
+} from './desk-env.mjs';
+import {
+  defaultFull,
+  fallbackUnusable,
+  liveEmail,
+  switchAtFor,
+} from './fallback-login.mjs';
+import {
+  checkLogin,
+  claudeDefaultSubscription,
+  loginEnv,
+  readSubscriptions,
+  repoSubscription,
+  untrustedRepos,
+} from './logins.mjs';
+import { FULL_UNTIL_KEY } from './machine.mjs';
+import {
+  limitName,
+  resetText,
+} from './usage-limit.mjs';
+import {
+  newestReading,
+  usageDir,
+  usagePace,
+} from './usage-pace.mjs';
 import { loginProbeLog } from './usage-probe.mjs';
+import { realpathSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // The first usage limit among `queues` (queue objects) holding work on `login` whose reset has not
 // passed at `now`, or null. A pass records a hold only for a limit on the repo's subscription, its

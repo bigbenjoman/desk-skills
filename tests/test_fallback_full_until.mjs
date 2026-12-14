@@ -4,11 +4,18 @@
 // Set and ended through desk-env machine set on a scratch profile (the previous copy kept), read by
 // fallback-login.mjs fullUntil and switchAtFor over a repo's 95% row, shown on desk-q's usage line, and
 // ended by itself at the reset. Then a switch made at the share holds nothing once the share is raised.
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
+import { spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const T = scratch('desk-full-until-');
 process.env.HOME = join(T, 'home');

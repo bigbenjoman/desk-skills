@@ -10,8 +10,16 @@
 // Detection is split from parsing so the parsers run on fixture output: gather() runs the
 // platform's commands, parseMac()/parseLinux() turn their raw text into the hardware rows.
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { arch as osArch, cpus, platform as osPlatform } from 'node:os';
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+} from 'node:fs';
+import {
+  arch as osArch,
+  cpus,
+  platform as osPlatform,
+} from 'node:os';
 import { join } from 'node:path';
 
 export const HARDWARE_KEYS = Object.freeze([
