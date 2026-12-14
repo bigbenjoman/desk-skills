@@ -759,6 +759,7 @@ import {
   queueCommand,
   refusedLine,
 } from './pass/ctx.mjs';
+import { dbParksStep } from './pass/db-parks-run.mjs';
 import { deadlineConfig } from './pass/deadlines-run.mjs';
 import {
   decideDeadlines,
@@ -3585,6 +3586,8 @@ const runClears = (onBase) => runSteps({
   report,
 });
 runClears(false);
+
+runSteps(dbParksStep({ queue, putOff, dry: DRY, passAt: PASS_AT, shOut, handlers: CLEARS_HANDLERS, report }));
 
 // ---- steps routed to another person -----------------------------------------------------
 // The answer `by` gave on ticket `key` to a routed step: in its briefing, for the worker that resumes
@@ -7843,11 +7846,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const restart = t.fix && !t.fix.finished ? null : decisionsRestart(CTX, t, { resumable });
   const resumed = restart ? { ...restart, brief: `${restart.brief}${round.brief}` }
     : round.stage && refreshed.brief ? { ...round, brief: `${refreshed.brief}${round.brief}` } : round;
-  // With several apps, `database=` lists every app's database and `migrate-failed=` the ones that failed.
-  const migrateFailed = /\[setup-worktree\] migrate=failed/.test(setup)
-    ? ([...setup.matchAll(/\[setup-worktree\] migrate-failed=(\S+)/g)].pop()?.[1] ?? database).replaceAll(',', ', ')
-    : null;
-  const briefPath = writeBrief(CTX, t, wt, resumed.brief, { notes: true, migrateFailed });
+  const briefPath = writeBrief(CTX, t, wt, resumed.brief, { notes: true, setup, database });
 
   // The attempt's route evidence (model-router-evidence.mjs), recorded once at whichever outcome it meets.
   const kind = t.fix && !t.fix.finished ? 'fix' : resumed.stage ? 'resumed' : startsFresh(t) ? 'fresh' : 'restarted';
