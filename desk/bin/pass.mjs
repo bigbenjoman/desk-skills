@@ -3581,7 +3581,7 @@ runSteps({
   snapshot: () => {
     const { tickets } = queue();
     const db = perTicketDb();
-    return { tickets, dry: DRY, passAt: PASS_AT, container: db.container, noDb: db.none, migrate: [].concat(E.configValues('db-migrate-cmd') ?? []).filter((v) => !E.isNone(v)),
+    return { tickets, dry: DRY, passAt: PASS_AT, container: db.container, noDb: db.none,
       putOff: new Set(Object.values(tickets).filter(putOff).map((t) => t.key)) };
   },
   decide: decideDbParks,

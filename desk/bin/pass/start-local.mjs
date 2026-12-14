@@ -6,6 +6,7 @@
 import {
   leaseRefusedBrief,
   ownPr,
+  ticketDbs,
 } from '../batch-state.mjs';
 import { isEndpointModel } from '../bench-gate.mjs';
 import {
@@ -53,10 +54,6 @@ import {
 } from '../ticket-refresh.mjs';
 import { parseVerdict } from '../undraft.mjs';
 import { endpointStartWhy } from '../worker-endpoint.mjs';
-import {
-  dbNames,
-  migrateWords,
-} from './parks.mjs';
 import {
   BUDGET_RESUME_USD,
   fromCloudPr,
@@ -232,12 +229,13 @@ function clearedBrief(t, wt) {
 // commas), named with §4 Database migrate, so a worker that needs database-backed tests runs them there
 // rather than parking for a database it already has. '' with none.
 export function databaseBrief(E, database) {
-  const names = dbNames(database);
+  const names = ticketDbs(database);
   if (!names.length) return '';
   let items = [];
   try { items = [].concat(E?.configValues('db-migrate-cmd') ?? []).filter((v) => !E.isNone(v)); } catch { /* unread: said as not set */ }
+  const migrate = items.length ? items.map((i) => `\`${i}\``).join(', ') : 'none set in config §4 Database migrate';
   return `## Your database\n\nYour worktree has its own per-ticket database: ${names.join(', ')}, in the local Postgres container. Its §4 Database URL variables point at it. ` +
-    `Before database-backed tests, run §4 Database migrate (${migrateWords(items)}) against it. Do not park asking for a database.\n`;
+    `Before database-backed tests, run §4 Database migrate (${migrate}) against it. Do not park asking for a database.\n`;
 }
 
 // The briefing carries what a fresh `claude -p` cannot infer: who to ask, what sibling tickets have

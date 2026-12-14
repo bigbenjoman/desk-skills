@@ -934,10 +934,21 @@ export const personOnlyStep = (question) => String(question ?? '').split(/(?<=[.
   .find((c) => PERSON_ONLY.test(c))?.replace(/\s+/g, ' ').trim() ?? null;
 
 // A park claiming the worktree has no database of its own ("this worktree has no database of its own",
-// "no per-ticket database", "without a database"), which a pass checks against the container
-// (pass/parks.mjs decideDbParks) before the decider or the person sees it.
-const NO_DB = /\bno (?:per-ticket |local |test )?(?:database|db)(?![\w-])|\bdatabase of (?:its|their|my|your) own\b|\bwithout (?:a |an |its own )?(?:per-ticket |local )?(?:database|db)(?![\w-])/i;
+// "no per-ticket database", "can't run without a database"), which a pass checks against the container
+// (pass/parks.mjs decideDbParks) before the decider or the person sees it. A bare "no database" is not
+// one, nor a database word naming something else ("no database migrations", "without db changes").
+const DB_WORD = String.raw`(?:database|db)(?![\w-])(?!\s+(?:changes?|migrations?|schemas?|tests?|quer(?:y|ies)|calls?|access|writes?|reads?|work|code)\b)`;
+const NO_DB = new RegExp(String.raw`\bno (?:per-ticket|local|test) ${DB_WORD}|\bdatabase of (?:its|their|my|your) own\b|\b(?:worktree|it) (?:has|had) no (?:per-ticket |local |test )?${DB_WORD}|\bwithout (?:a |an |its own )(?:per-ticket |local |test )?${DB_WORD}`, 'i');
 export const noDbPark = (question) => NO_DB.test(String(question ?? ''));
+
+// The per-ticket databases setup-worktree.sh's `database=` value names (an app per database joins
+// each app's with commas), or [] where any entry is not one: `none`, `shared`, `unknown` or a name
+// Postgres would not take as given. worker-settings.mjs grants migrate and psql by the same answer.
+const TICKET_DB = /^[a-z0-9_]{1,63}$/;
+export const ticketDbs = (database) => {
+  const names = String(database ?? '').split(',').map((d) => d.trim());
+  return names.every((d) => TICKET_DB.test(d) && !['none', 'shared', 'unknown'].includes(d)) ? names : [];
+};
 
 // A queue ticket only an interactive session takes on: lane C, one parked at triage on its lane, or
 // one whose worker parked it in lane C or a canvas-less lane D, or one whose park's step the person

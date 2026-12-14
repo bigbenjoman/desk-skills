@@ -303,25 +303,24 @@ function* requeueCleared(t, what, lead, s) {
 // ---- parks claiming no database --------------------------------------------
 // A worker that parks saying its worktree has no database of its own (batch-state.mjs noDbPark) is
 // checked against the container: where setup recorded the ticket's per-ticket database (t.database) and
-// the container lists it, the park is a question the machine answers, so the ticket is requeued with the
-// database's name and §4 Database migrate in its briefing (cleared.what), never handed to the person.
-// Otherwise the result is recorded on the park (park.db_check), so it is checked once and the decider's
-// presort, which leaves an unchecked one to this step, sorts it as any other park. A second such park
-// right after a requeue that named the database is not requeued again: it is the person's.
+// the container lists it, the park is a question the machine answers, so the ticket is requeued saying
+// the database exists (cleared.what), never handed to the person; its next briefing names the database
+// and §4 Database migrate (start-local.mjs databaseBrief). Otherwise the result is recorded on the park
+// (park.db_check), so it is checked once and the decider's presort, which leaves an unchecked one to this
+// step, sorts it as any other park. A read that fails is tried again on the next pass, up to
+// DB_READ_TRIES passes (park.db_read_errors), as a container that is restarting answers soon. A second
+// such park right after a requeue that named the database is not requeued again: it is the person's.
 //
 // The snapshot: tickets, dry, container (the Postgres container §4 Local database names, or null), noDb
-// (why no per-ticket database is made, or null: health.mjs perTicketDb), migrate (§4 Database migrate's
-// items). Actions: db-exists {key, names} -> {missing: [names the container does not list]} or {error}.
-// The per-ticket databases a `database=` value names (worker-settings.mjs reads it the same way).
-const DB_NAME = /^[a-z0-9_]{1,63}$/;
-export const dbNames = (database) => String(database ?? '').split(',').map((d) => d.trim()).filter((d) => DB_NAME.test(d) && !['none', 'shared', 'unknown'].includes(d));
+// (why no per-ticket database is made, or null: health.mjs perTicketDb). Actions: db-exists {key, names}
+// -> {missing: [names the container does not list]} or {error}.
+export const DB_READ_TRIES = 3;
 const dbCheckable = (t) => t.state === 'parked' && !isHeld(t) && !spinePark(t) && !leftPark(t) && !t.park?.claim?.session && !needsSession(t)
   && !t.park?.db_check && noDbPark(t.park?.question);
-export const migrateWords = (items) => (items?.length ? items.map((i) => `\`${i}\``).join(', ') : 'none set in config §4 Database migrate');
 export function* decideDbParks(s) {
   for (const t of Object.values(s.tickets)) {
     if (!dbCheckable(t)) continue;
-    const names = dbNames(t.database);
+    const names = ticketDbs(t.database);
     const record = (found, why) => set(t.key, `park.db_check=${JSON.stringify({ found, why, at: s.passAt })}`);
     const why = s.noDb ? `${s.noDb}, so no per-ticket database is made`
       : !s.container ? 'no Postgres container is named'
@@ -334,15 +333,27 @@ export function* decideDbParks(s) {
       continue;
     }
     const r = yield { type: 'db-exists', key: t.key, names };
-    // Only a read that lists every name requeues: no answer, or an error, leaves it for the person.
-    if (!Array.isArray(r?.missing) || r.missing.length) {
-      const what = !Array.isArray(r?.missing) ? `the container ${s.container} could not be read (${r?.error ?? 'no answer'})` : `${r.missing.join(', ')} is not in the container ${s.container}`;
+    // Only a read that lists every name requeues. One with no answer, or an error, is tried again on the
+    // next pass, and left for the person once DB_READ_TRIES passes in a row have failed.
+    if (!Array.isArray(r?.missing)) {
+      const tries = (Number(t.park?.db_read_errors) || 0) + 1;
+      const what = `the container ${s.container} could not be read (${r?.error ?? 'no answer'})`;
+      if (tries < DB_READ_TRIES) {
+        if (!s.dry) yield set(t.key, `park.db_read_errors=${tries}`);
+        yield say(t.key, 'clears', `${t.key}: parked saying it has no database, and ${what}: tried again next pass (${tries} of ${DB_READ_TRIES})`);
+        continue;
+      }
+      if (!s.dry) yield record(false, `${what}, ${tries} passes in a row`);
+      yield say(t.key, 'clears', `${t.key}: parked saying it has no database, and ${what}, ${tries} passes in a row: left for the person`);
+      continue;
+    }
+    if (r.missing.length) {
+      const what = `${r.missing.join(', ')} is not in the container ${s.container}`;
       if (!s.dry) yield record(false, what);
       yield say(t.key, 'clears', `${t.key}: parked saying it has no database, and ${what}: left for the person`);
       continue;
     }
-    const what = `its per-ticket database ${names.join(', ')} exists in the container ${s.container}, and its worktree's §4 Database URL variables point at it. `
-      + `Run §4 Database migrate (${migrateWords(s.migrate)}) against it first, then the database-backed tests; do not park asking for a database`;
+    const what = `its per-ticket database ${names.join(', ')} exists in the container ${s.container}, and its worktree's §4 Database URL variables point at it`;
     yield* requeueCleared(t, what, `${t.key}: parked saying it has no database, but ${names.join(', ')} exists in ${s.container}`, s);
   }
 }
