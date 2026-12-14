@@ -1,10 +1,19 @@
 // The worker cap's write at the end of a pass's reading (worker-cap.mjs nextCap): a change is set in
 // the machine profile's autopilot-concurrency, logged beside it and reported, then the state is kept.
 // What it decides is nextCap's; this is only the write.
-import { readFileSync } from 'node:fs';
 import { writeTextAtomic } from '../dir-lock.mjs';
-import { overrideWhy, setSizingRows } from '../machine.mjs';
-import { capValue, changeLine, logChange, readState, writeState } from '../worker-cap.mjs';
+import {
+  overrideWhy,
+  setSizingRows,
+} from '../machine.mjs';
+import {
+  capValue,
+  changeLine,
+  logChange,
+  readState,
+  writeState,
+} from '../worker-cap.mjs';
+import { readFileSync } from 'node:fs';
 
 // Writes nextCap's { state, change } for the reading taken from `prev` (the state as this pass read it),
 // at `passAt` from repo `repo`, pushing the change's line to report.recovered. Returns the footer's line
