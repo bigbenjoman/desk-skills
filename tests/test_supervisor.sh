@@ -1168,27 +1168,28 @@ check "DS-872: a batch not run when the row was pushed does not push it again wh
 check "DS-1462 AC5: each batch the row holds records its own tick, the row told for the repo" 'ticked "$XS" | grep -q "\"by\":\"config\".*\"told\":true}$" && ticked "$YS" | grep -q "\"by\":\"config\".*\"told\":true}$"'
 SECTION4=""; config yes yes; bq "$YQ" Y-1 false "$XRUN"; out=$(mtick)
 check "DS-872: a clean check forgets the repo's record of pushed rows" 'grep -q "\"keys\": \[\]" "$SS/config-pushed.json"'
-# An exit landing during the standing batch's pass: the round it adds runs every batch again, though
-# the round before it ended inside the last batch it entered.
-: > "$T/pass.batches"; mkdir -p "$SS/exits"; printf '{}\n' > "$SS/exits/A.1.json"; touch -t 202001010000 "$SS/exits/A.1.json"; touch "$T/exit.during"
+# An exit landing during the standing batch's pass: the round it adds runs the standing batch again, though
+# the round before it ended inside the last batch it entered. That exit (B) is the standing batch's, so
+# X-1, which X1's exit passed in the first round, waits for its timer (DS-1678).
+: > "$T/pass.batches"; mkdir -p "$SS/exits"; printf '{}\n' > "$SS/exits/X1.1.json"; touch -t 202001010000 "$SS/exits/X1.1.json"; touch "$T/exit.during"
 out=$(DESK_WAKE_GAP_MS=0 mtick)
-check "DS-695: the round an exit adds passes every batch, the standing one included" '[ "$(grep -c "^- " "$T/pass.batches")" = 2 ] && [ "$(grep -c "^X-1 " "$T/pass.batches")" = 2 ] && [ -z "$(ls -A "$SS/exits")" ]'
+check "DS-695: the round an exit adds passes the standing batch, and X-1 only for its own exit" '[ "$(grep -c "^- " "$T/pass.batches")" = 2 ] && [ "$(grep -c "^X-1 " "$T/pass.batches")" = 1 ] && [ -z "$(ls -A "$SS/exits")" ]'
 # Each batch counts its own quiet pass, decided as its pass starts. One batch skipped for its pass lock
 # leaves the round unconsumed, but X-1, which passed, has counted: the next woken round counts it no
 # second time, while the standing batch, which passed nothing, counts.
 rm -f "$SS/supervisor.wake" "$SS/supervisor.counted" "$XS/supervisor.counted"
 sleep 30 & HOLDER=$!
 printf '{"pid":%s,"since":"x"}\n' "$HOLDER" > "$SS/supervisor.lock"
-printf '{}\n' > "$SS/exits/A.6.json"; touch -t 202001010000 "$SS/exits/A.6.json"; : > "$T/pass.woken"
+printf '{}\n' > "$SS/exits/X1.6.json"; touch -t 202001010000 "$SS/exits/X1.6.json"; : > "$T/pass.woken"
 out=$(DESK_WAKE_GAP_MS=0 mtick)
-check "DS-695: a round with one batch skipped for its lock still counts the batch that passed" '[ "$(cat "$T/pass.woken")" = "X-1 false" ] && [ -e "$SS/exits/A.6.json" ] && [ -s "$XS/supervisor.counted" ] && [ ! -e "$SS/supervisor.counted" ]'
+check "DS-695: a round with one batch skipped for its lock still counts the batch that passed" '[ "$(cat "$T/pass.woken")" = "X-1 false" ] && [ -e "$SS/exits/X1.6.json" ] && [ -s "$XS/supervisor.counted" ] && [ ! -e "$SS/supervisor.counted" ]'
 kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null; rm -f "$SS/supervisor.lock"; : > "$T/pass.woken"
 out=$(DESK_WAKE_GAP_MS=0 mtick)
 check "DS-695: the next woken round counts the skipped batch and not again the one that passed" '[ "$(grep -c "^- false$" "$T/pass.woken")" = 1 ] && [ "$(grep -c "^X-1 true$" "$T/pass.woken")" = 1 ] && [ -z "$(ls -A "$SS/exits")" ]'
 # A batch whose quiet pass is due counts it though another batch in the same round is not due: the
 # standing batch counted just now, X-1 an interval ago.
 date -u +%Y-%m-%dT%H:%M:%SZ > "$SS/supervisor.counted"; printf '2020-01-01T00:00:00.000Z\n' > "$XS/supervisor.counted"
-printf '{}\n' > "$SS/exits/A.7.json"; touch -t 202001010000 "$SS/exits/A.7.json"; : > "$T/pass.woken"
+printf '{}\n' > "$SS/exits/X1.7.json"; touch -t 202001010000 "$SS/exits/X1.7.json"; : > "$T/pass.woken"
 out=$(DESK_WAKE_GAP_MS=0 mtick)
 check "DS-695: each batch's count is decided by its own last counted pass" '[ "$(head -1 "$T/pass.woken")" = "- true" ] && [ "$(sed -n 2p "$T/pass.woken")" = "X-1 false" ]'
 rm -f "$SS/supervisor.wake" "$SS/supervisor.counted" "$XS/supervisor.counted"
