@@ -332,12 +332,30 @@ export function goLimit(plans, arm) {
   if (!plans?.ok) return { why: plans?.why ?? 'no plan table was given' };
   const m = planFor(plans, { arm: arm?.name, model: arm?.model });
   if (!m) return { why: `no row in the plan table ${plans.path} serves it` };
-  const row = `the plan table's ${m.plan.provider} ${m.plan.plan} row`;
-  if (m.plan.why) return { why: `${row} cannot be read: ${m.plan.why}` };
-  const month = (m.served.windows ?? m.plan.windows).filter((w) => lower(w.unit) === 'usd').sort((a, b) => b.hours - a.hours)[0];
+  return monthLimit(m.plan, m.served);
+}
+// A plan row's monthly limit in USD for the entry it serves (whose own windows replace the plan's), with
+// the plan's name: an OpenCode Go subscription whose row names no plan reads it here (go-usage.mjs goReading).
+function monthLimit(plan, served) {
+  const row = `the plan table's ${plan.provider} ${plan.plan} row`;
+  if (plan.why) return { why: `${row} cannot be read: ${plan.why}` };
+  const month = (served?.windows ?? plan.windows ?? []).filter((w) => lower(w.unit) === 'usd').sort((a, b) => b.hours - a.hours)[0];
   if (!month || month.hours < MONTH_MIN_HOURS) return { why: `${row} gives it no monthly limit in usd` };
-  // The plan's name with it: an OpenCode Go subscription whose row names no plan reads it here (go-usage.mjs goReading).
-  return { limit: month.size, plan: m.plan.plan ?? null };
+  return { limit: month.size, plan: plan.plan ?? null };
+}
+
+// The plan table's OpenCode Go rows: an OpenCode provider's, or one serving an OpenCode Go model.
+const servesGo = (s) => lower(s?.model).startsWith(`${GO}/`);
+export const goPlans = (plans) => (plans?.ok ? plans.plans.filter((p) => typeof p.plan === 'string' && p.plan
+  && (lower(p.provider).startsWith('opencode') || (Array.isArray(p.serves) && p.serves.some(servesGo)))) : []);
+
+// The monthly limit of Go plan `name` for `model`: that plan row's own entry for the model, else the
+// plan's windows. Null where the table names no such Go plan.  -> null | { limit, plan } | { why }
+export function goPlanLimit(plans, name, model) {
+  const plan = goPlans(plans).find((p) => lower(p.plan) === lower(name));
+  if (!plan) return null;
+  const served = (Array.isArray(plan.serves) ? plan.serves : []).find((s) => s?.model && lower(s.model) === lower(model));
+  return monthLimit(plan, served);
 }
 
 // One run's allowance from what each response reported: the sum of the numbers, with how many responses

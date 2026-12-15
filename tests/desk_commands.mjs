@@ -77,7 +77,7 @@ export const COMMANDS = Object.freeze({
     'costs detect': R, 'costs propose': R, 'costs write': W, 'costs show': R, 'logins list': R, 'logins check': R, 'logins set': W,
     'logins default': W, 'logins remove': W, 'logins pin': W, 'logins fee': W, 'logins migrate': W, subscription: R,
     'subscription list': R, 'subscription set': W, 'subscription default': W, 'subscription add': W, 'subscription remove': W,
-    'subscription models': R, 'subscription model': W, 'subscription cloud-trust': R, 'preview-slot': W, 'tree-status': R, seats: R,
+    'subscription models': R, 'subscription model': W, 'subscription plan': W, 'subscription account': W, 'subscription cloud-trust': R, 'preview-slot': W, 'tree-status': R, seats: R,
     // `desk-env lease <subcommand>` is leases.mjs's command line, classified under leases.mjs.
   },
   'desk-env.mjs': { '': R },

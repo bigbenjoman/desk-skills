@@ -428,6 +428,23 @@ t('a run whose spend was never recorded makes the reading unreadable, as it hold
 t('DS-1276 AC2 a row with no plan reads the plan table\'s', G.goReading({ sub: { ...subA, plan: null }, entries: goLines, limit: { limit: 15, plan: 'Go Plus' }, benchKey: keyA, now }).plan, 'Go Plus');
 t('DS-1276 AC2 the row\'s own plan comes first', G.goReading({ sub: subB, entries: goLines, limit: { limit: 15, plan: 'Go Plus' }, benchKey: keyA, now }).plan, 'Go');
 t('DS-1276 AC2 the plan table names its row\'s plan with the limit', JSON.stringify(Q.goLimit({ ok: true, path: 'p', plans: [{ provider: 'OpenCode', plan: 'Go Plus', windows: [{ name: 'monthly', hours: 720, size: 60, unit: 'usd' }], serves: [{ model: 'opencode-go/kimi-k3' }] }] }, { model: 'opencode-go/kimi-k3' })), JSON.stringify({ limit: 60, plan: 'Go Plus' }));
+// DS-1696 AC3: a row whose plan the newest bench report's plan table names takes that plan's monthly limit.
+const monthly = (size) => [{ name: 'monthly', hours: 720, size, unit: 'usd' }];
+const goTable = { ok: true, path: 'new.json', plans: [
+  { provider: 'OpenCode', plan: 'Go', windows: monthly(12), serves: [{ model: 'opencode-go/kimi-k3' }] },
+  { provider: 'OpenCode', plan: 'Go Plus', windows: monthly(60), serves: [{ model: 'opencode-go/kimi-k3', windows: monthly(45) }] },
+  { provider: 'Anthropic', plan: 'Max', windows: monthly(100), serves: [{ model: 'claude-opus-5-5' }] }] };
+const oldTable = { ok: true, path: 'old.json', plans: [{ provider: 'OpenCode', plan: 'Go', windows: monthly(5), serves: [{ model: 'opencode-go/kimi-k3' }] }] };
+const benchRows = [{ report: 'r1', plans: 'old.json', arms: [{ arm: 'kimi', model: 'opencode-go/kimi-k3' }] }, { report: 'r2', plans: 'new.json', arms: [{ arm: 'opus', model: 'claude-opus-5-5' }] }];
+const tables = (p) => (p === 'new.json' ? goTable : oldTable);
+t('DS-1696 AC3 the row\'s plan sets the limit, from the newest report\'s plan table', JSON.stringify(G.subscriptionLimit({ ...subB, plan: 'go' }, { rows: benchRows, plansOf: tables })), JSON.stringify({ limit: 12, plan: 'Go' }));
+t('DS-1696 AC3 a plan\'s own entry for the model stands over its windows', G.subscriptionLimit({ ...subA, plan: 'Go Plus' }, { rows: benchRows, plansOf: tables }).limit, 45);
+t('DS-1696 AC3 and the reading measures the windows against it', G.goReading({ sub: subB, entries: goLines, limit: G.subscriptionLimit(subB, { rows: benchRows, plansOf: tables }), benchKey: keyA, now }).monthly.size, 12);
+t('DS-1696 a row with no plan still reads the table of the report that ran its model', G.subscriptionLimit({ ...subA, plan: null }, { rows: benchRows, plansOf: tables }).limit, 5);
+t('DS-1696 a plan the table no longer names falls back to that too', G.subscriptionLimit({ ...subA, plan: 'Go Ultra' }, { rows: benchRows, plansOf: tables }).limit, 5);
+t('DS-1696 AC4 the Go plans a table names, an OpenCode provider\'s or one serving a Go model', Q.goPlans(goTable).map((p) => p.plan).join(', '), 'Go, Go Plus');
+t('DS-1696 the newest report naming a plan table is read', G.newestPlans([...benchRows, { report: 'r3', arms: [] }], tables).path, 'new.json');
+t('DS-1696 no report naming one says so', G.newestPlans([{ report: 'r0', arms: [] }], tables).why, 'no bench report names a plan table');
 // DS-1274: one unreadable line holds the subscription, however little its known lines spent, as the
 // bench gate holds the bench key, so no start goes past a cap the ledger cannot read.
 const unread = G.goReading({ sub: subB, entries: [...goLines, spent('u', 1, null, { keyFile: keyB })], limit: limit15, benchKey: keyA, now });
