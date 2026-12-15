@@ -52,7 +52,10 @@ t('lintable: ESLint reads scripts, stylelint styles, ruff Python, an unknown lin
 const prop = (cmd, scripts = {}, pm = 'npm') => { const w = wholeLint(cmd, { scripts, pm }); return w ? `${w.why} => ${w.proposal}` : 'null'; };
 t('AC2 a lint script running eslint . proposes ESLint alone with its flags, through bunx',
   prop('bun run lint', { lint: 'eslint . --max-warnings=0 && stylelint "**/*.css"' }, 'bun'),
-  'runs the lint script, which runs ESLint over the whole package and 1 other command => bunx eslint --max-warnings=0');
+  'runs the lint script, which runs ESLint over the whole package and 1 other command => bunx eslint --max-warnings=0 --no-warn-ignored');
+t('AC2 --max-warnings as two words also gets --no-warn-ignored, which is not added twice',
+  [prop('npx eslint . --max-warnings 0'), prop('npx eslint . --max-warnings=0 --no-warn-ignored')].join(' ; '),
+  'runs ESLint over the whole package => npx eslint --max-warnings 0 --no-warn-ignored ; runs ESLint over the whole package => npx eslint --max-warnings=0 --no-warn-ignored');
 t('AC2 pnpm runs a script without `run`', prop('pnpm lint', { lint: 'eslint --cache -c eslint.config.mjs .' }, 'pnpm'),
   'runs the lint script, which runs ESLint over the whole package => pnpm exec eslint --cache -c eslint.config.mjs');
 t('AC2 a direct whole-package eslint', prop('npx eslint src --ext .ts,.tsx'), 'runs ESLint over the whole package => npx eslint --ext .ts,.tsx');
@@ -101,7 +104,7 @@ t('AC1 cli: Full lint before push ci leaves the full lint to CI', cli(cfg(`${LIN
 t('AC1 cli: Related lint none lints in full', cli(cfg(`${LINT}| Related lint | \`none\` |\n`), 'lint-scope'),
   `scope=full | reason=§4 Related lint is none or unset | changed=3 | skipped=0 | ${WEB}\tbun run lint\t`);
 
-const FULLLINT = `FULLLINT §4 Lint item "${WEB}: bun run lint" runs the lint script, which runs ESLint over the whole package and 1 other command and §4 Related lint is unset, so every worker's self-check lints the whole package: set §4 Related lint to \`${WEB}: bunx eslint --max-warnings=0\`, or \`none\``;
+const FULLLINT = `FULLLINT §4 Lint item "${WEB}: bun run lint" runs the lint script, which runs ESLint over the whole package and 1 other command and §4 Related lint is unset, so every worker's self-check lints the whole package: set §4 Related lint to \`${WEB}: bunx eslint --max-warnings=0 --no-warn-ignored\`, or \`none\``;
 const drift = (config) => cli(config, 'drift').split(' | ').filter((l) => l.startsWith('FULLLINT')).join(' | ');
 t('AC2 drift proposes a Related lint item for a whole-package ESLint', drift(cfg(LINT)), FULLLINT);
 t('AC2 drift is quiet once Related lint is set', drift(withRelated), '');

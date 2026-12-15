@@ -7,6 +7,7 @@
 // full, as test-scope.mjs runs() does for suites. wholeLint() reads whether a Lint item lints a whole
 // package with ESLint, and the Related lint item to propose for it (desk-env drift's FULLLINT).
 // Pure: the package.json scripts are passed in.
+import { words } from './run-bounds.mjs';
 import { isConfig, isLockfile, nearestDir } from './test-scope.mjs';
 
 const LINT_CONFIG = /(^|\/)(\.eslintrc[^/]*|\.eslintignore|eslint\.config\.[^/]+|biome\.jsonc?|\.oxlintrc[^/]*|\.stylelintrc[^/]*|stylelint\.config\.[^/]+|ruff\.toml|\.ruff\.toml|\.flake8|\.pylintrc)$/;
@@ -58,7 +59,6 @@ const ESLINT_VALUE = new Set(['-c', '--config', '--ext', '-f', '--format', '-o',
 // What runs a package's own binary, per package manager.
 const RUNNER = { bun: 'bunx', pnpm: 'pnpm exec', yarn: 'yarn', npm: 'npx' };
 const PMS = new Set(Object.keys(RUNNER));
-const words = (s) => String(s ?? '').trim().split(/\s+/).filter(Boolean);
 
 // The ESLint run in one shell command line: { runner, args, others } or null, `runner` the words that
 // fetch it (`bunx`, `pnpm exec`), `args` its own and `others` how many other commands the line chains.
@@ -101,5 +101,7 @@ export function wholeLint(cmd, { scripts = {}, pm = 'npm' } = {}) {
   const runner = found.runner === 'pnpm' ? RUNNER.pnpm : found.runner || RUNNER[PMS.has(ws[0]) ? ws[0] : pm] || RUNNER.npm;
   const more = found.others ? ` and ${found.others} other command${found.others > 1 ? 's' : ''}` : '';
   const why = via ? `runs the ${via} script, which runs ESLint over the whole package${more}` : 'runs ESLint over the whole package';
-  return { why, proposal: [runner, 'eslint', ...flags].join(' ') };
+  // Given a path its config ignores, ESLint warns, and under --max-warnings that warning fails the run.
+  const quiet = flags.some((f) => f.startsWith('--max-warnings')) && !flags.includes('--no-warn-ignored') ? ['--no-warn-ignored'] : [];
+  return { why, proposal: [runner, 'eslint', ...flags, ...quiet].join(' ') };
 }

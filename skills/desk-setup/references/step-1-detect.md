@@ -456,8 +456,10 @@ How to turn what you find into rows:
   suites, and changes nothing else.
 - **Related lint.** For each Lint item that runs ESLint over a whole package (`eslint .`, or a lint
   script that does), the linter alone with the same flags, in the same directory, through the package
-  manager's binary runner, e.g. `` `packages/web: bunx eslint --max-warnings=0` `` for a
-  `` `packages/web: bun run lint` `` whose script is `eslint . --max-warnings=0`. Workers append the
+  manager's binary runner, e.g. `` `packages/web: bunx eslint --max-warnings=0 --no-warn-ignored` ``
+  for a `` `packages/web: bun run lint` `` whose script is `eslint . --max-warnings=0`. With
+  `--max-warnings`, add `--no-warn-ignored` (ESLint 9, or 8 with a flat config): a changed file the
+  config ignores warns, and the warning fails the run. Workers append the
   changed files their linter reads, and a lockfile or config change still runs Lint in full. Call
   ESLint, not the script: a script that also runs stylelint would hand it the same files.
   `desk-env drift` prints the item as `FULLLINT`. `none` keeps workers on the full Lint.

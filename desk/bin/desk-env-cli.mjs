@@ -1000,7 +1000,7 @@ try {
       if (!top) throw new Error('desk-env baseline: not inside a git work tree');
       const row = B.CHECKS[name];
       const v = configValues(row);
-      const list = v && !isNone(v) ? v.map(parseCommandItem) : [];
+      const list = commandItems(row);
       if (!list.length) { console.log(`config §4 ${CONFIG_ROWS[row].row} is ${v ? 'none' : 'unset'}: nothing to run`); break; }
       const branch = defaultBranch();
       const a = B.activeBaseline({ setting: configValue('baseline-checks'), base: branch !== configValue('default-branch') ? branch : null, stateDir: stateDir() });
