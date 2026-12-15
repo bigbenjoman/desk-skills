@@ -1,12 +1,12 @@
 // suite: usage ledger (each ended worker session's line in costs/usage.jsonl, the PR roll-up, and the reconciliation across the ledger, the worker log and the use cache)
 // layer: L2
-// covers: desk/bin/usage-ledger.mjs desk/bin/subscription-use.mjs desk/bin/phase0-report.mjs desk/bin/log-tool-calls.mjs
+// covers: desk/bin/usage-ledger.mjs desk/bin/subscription-use.mjs desk/bin/phase0-report.mjs desk/bin/log-tool-calls.mjs desk/bin/log-fingerprints.mjs
 // recordSessions in process against fixture batches: worker logs (a moved-aside round, a gzipped one, a
 // running one, one resumed in the same log), start records, and a month of fixture transcripts under a
 // login's projects folder, each batch with its own ledger file. Scratch state only.
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { scratch } from './scratch.mjs';
@@ -22,6 +22,7 @@ const { ledgerPaths } = await import('../desk/bin/ticket-ledger.mjs');
 const { readUse } = await import('../desk/bin/subscription-use.mjs');
 const { spawnLine: phase0SpawnLine } = await import('../desk/bin/phase0-report.mjs');
 const { NO_RESULT_WHY } = await import('../desk/bin/worker-cost.mjs');
+const { readLogFile } = await import('../desk/bin/harvest.mjs');
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -406,7 +407,8 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   const projects = join(T, 'shadow-login', 'projects');
   const line = (output) => ({ type: 'assistant', requestId: 'rq', isSidechain: true, timestamp: at('17', '08:10'), message: { id: 'x', model: OPUS, content: [], usage: { input_tokens: 0, output_tokens: output, cache_read_input_tokens: 1_000_000, cache_creation_input_tokens: 0 } } });
   for (const a of ['ag1', 'ag2', 'ag4', 'ag5', 'ag6']) write(join(projects, '-wt-DS-12', 'r-1', 'subagents', `agent-${a}.jsonl`), jsonl([line(1), line(40_000)]));
-  const rec = () => recordAll(b, { projectsFor: () => projects });
+  let reads = 0;
+  const rec = () => recordAll(b, { projectsFor: () => projects, readLog: (f) => { reads += 1; return readLogFile(f); } });
   await rec();
   await rec();
   const run = `r-1@${at('17', '08:00')}`;
@@ -415,8 +417,9 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   t('AC3: priced from its own transcript, unknown where that is gone', j(got.map((c) => [c.usd, c.tokens?.output ?? null])), j([[1, 40000], [null, null], [1, 40000]]));
   t('AC3: run again, nothing is written twice', readFileSync(b.usage, 'utf8').trim().split('\n').length, 4);
   write(join(projects, '-wt-DS-12', 'r-1', 'subagents', 'agent-ag3.jsonl'), jsonl([line(40_000)]));
+  reads = 0;
   await rec();
-  t('a seat whose transcript was not there yet is priced once it is', j(U.readCallLog(b.usage).map((c) => c.usd)), j([1, 1, 1]));
+  t('a seat whose transcript was not there yet is priced once it is, its unchanged log not read again', j([U.readCallLog(b.usage).map((c) => c.usd), reads]), j([[1, 1, 1], 0]));
 }
 
 // ---- a Codex seat run in shadow ---------------------------------------------------------------------
@@ -468,6 +471,38 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   t('AC11: nothing but the usage ledger names its file', j(readers2), '[]');
   const failing = await U.recordSessions(join(T, 'none'), { queue: join(T, 'none', 'queue.json'), path: join(T, 'none', 'usage.jsonl'), loginFor: login, readers });
   t('AC11: a write that fails says so in a fixed line, with no figure of its own', j([failing.length, /^usage ledger: this batch's session lines could not be written \(/.test(failing[0] ?? ''), (failing[0] ?? '').includes('3910')]), j([1, true, false]));
+}
+
+// ---- a log unchanged since the last call is not read again ------------------------------------------
+{
+  const b = batch({ 'DS-20': { key: 'DS-20', lane: 'A', state: 'done' } });
+  log(b, 'DS-20.log.round1.gz', [spawnEv('f-1', at('19', '08:00')), initEv('f-1'), resultEv('f-1')], at('19', '08:30'), true);
+  const second = [spawnEv('f-2', at('19', '09:00')), initEv('f-2'), say('f2', 'AUTOPILOT_DONE: shipped'), resultEv('f-2')];
+  log(b, 'DS-20.log', second, at('19', '09:30'));
+  // Only preflights: nothing to record, and not read again either.
+  log(b, 'DS-20.log.round2', [{ type: 'desk_preflight', total_cost_usd: 0, at: at('19', '08:45') }], at('19', '08:45'));
+  let reads = [];
+  const rec = () => recordAll(b, { readLog: (f) => { reads.push(basename(f)); return readLogFile(f); } });
+  await rec();
+  const first = readFileSync(b.usage, 'utf8');
+  reads = [];
+  await rec();
+  t('DS-1707 AC1: logs unchanged since the last call are not read, and the ledger is as it was', j([reads, readFileSync(b.usage, 'utf8') === first]), j([[], true]));
+  log(b, 'DS-20.log', [...second, spawnEv('f-2', at('19', '10:00'), 'resume'), initEv('f-2'), resultEv('f-2', { input: 400 })], at('19', '10:30'));
+  reads = [];
+  await rec();
+  await rec();
+  t('DS-1707 AC2: a log that grew is the only one read, its new reading written once', j([reads, lines(b).map((l) => l.tokens.input), usageEvents(b)]), j([['DS-20.log'], [100, 400], 3]));
+  // The ledger no longer holds the line a log's read gave (a ledger rewritten, say): read again.
+  writeFileSync(b.usage, jsonl(U.readUsageLog(b.usage).filter((l) => l.session !== 'f-1')));
+  reads = [];
+  await rec();
+  t('DS-1707: a log whose line the ledger lost is read again and its line written again', j([reads, lines(b).map((l) => l.session)]), j([['DS-20.log.round1.gz'], ['f-1', 'f-2']]));
+  const whole = readFileSync(b.usage, 'utf8');
+  write(join(b.state, 'log-fingerprints.json'), '{"v": 1, "sessions": ');
+  reads = [];
+  await rec();
+  t('DS-1707 AC4: a store that cannot be read reads every log, and the ledger is unchanged', j([reads.sort(), readFileSync(b.usage, 'utf8') === whole]), j([['DS-20.log', 'DS-20.log.round1.gz', 'DS-20.log.round2'], true]));
 }
 
 // ---- the PR a ticket opened after some of its sessions ended -------------------------------------

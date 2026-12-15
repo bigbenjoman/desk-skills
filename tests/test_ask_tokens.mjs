@@ -1,6 +1,6 @@
 // suite: ask tokens (what each step of an ask cost: the parked round, the decider's share or the person's session, and the round that acted)
 // layer: L1
-// covers: desk/bin/ask-ledger.mjs desk/bin/ticket-ledger.mjs desk/bin/worker-cost.mjs desk/bin/cache-report.mjs
+// covers: desk/bin/ask-ledger.mjs desk/bin/ticket-ledger.mjs desk/bin/worker-cost.mjs desk/bin/cache-report.mjs desk/bin/log-fingerprints.mjs
 // measure in process against fixture batches: worker logs (gzipped rounds, a resumed round, a killed
 // worker), decider records, and session transcripts under two logins' projects folders, each beside a
 // fixture queue whose ledger names its batch. Scratch state only.
@@ -243,6 +243,41 @@ const fig = (x) => (x ? [x.input, x.output, x.cache_read, x.cache_write, x.usd, 
   measure(join(repo, 'batches', 'B-2', 'state'), { queue: named, on: true, dirs: [login] });
   const b1 = A.readAsks(fold(repo)).find((a) => a.key === 'B-1')?.tokens?.['present:session'];
   t('a batch\'s answer in a session takes the requests after that session\'s answer in another batch, not before it', j(fig(b1)), j([7, 3, 0, 0, usd({ input: 7, output: 3 }), true]));
+}
+
+// ---- a ticket's logs unchanged since the last call are not read again --------------------------------
+{
+  const b = batch({ 'U-1': parked('U-1', at('08:00')), 'U-2': parked('U-2', at('08:00')), 'U-3': parked('U-3', at('08:00')), 'U-4': parked('U-4', at('10:05')) });
+  // U-1 and U-2 are before their first marker, so their acts wait; U-3 has no start near its act yet.
+  const u1 = [spawnLine(at('12:00')), msg('u1', { text: 'starting', input: 1, output: 1 })];
+  write(join(b.state, 'logs', 'U-1.log'), jsonl(u1));
+  write(join(b.state, 'logs', 'U-2.log'), jsonl([spawnLine(at('12:00')), msg('v1', { text: 'starting', input: 2, output: 2 })]));
+  // U-4's raise reads one log for every one of its steps, once.
+  write(join(b.state, 'logs', 'U-4.log.round1'), jsonl([spawnLine(at('09:00')), msg('p1', { tool: parkWrite('U-4'), input: 3, output: 3 }), result]));
+  setTime(join(b.state, 'logs', 'U-4.log.round1'), at('10:00'));
+  for (const key of ['U-1', 'U-2']) rec(b.queue, [{ step: 'acted', key, since: at('08:00'), round: 1 }], { now: new Date(at('12:01')) });
+  rec(b.queue, [{ step: 'acted', key: 'U-3', since: at('08:00'), round: 1 }], { now: new Date(at('12:00')) });
+  rec(b.queue, [{ step: 'raised', key: 'U-4', since: at('10:05'), kind: 'question' }]);
+  let reads = [];
+  const pass = (now = new Date(at('12:02'))) => measure(b.state, { queue: b.queue, on: true, dirs: [], now, readLog: (f) => { reads.push(f.split('/').at(-1)); return readFileSync(f, 'utf8'); } });
+  pass();
+  t('DS-1707: each log is read once a call, whatever number of steps read it', j(reads.sort()), j(['U-1.log', 'U-2.log', 'U-4.log.round1']));
+  const before = j(asks(b));
+  reads = [];
+  pass();
+  t('DS-1707 AC1: with no log changed, no log is read and the measures are as they were', j([reads, j(asks(b)) === before]), j([[], true]));
+  write(join(b.state, 'logs', 'U-1.log'), jsonl([...u1, msg('u2', { text: 'AUTOPILOT_STAGE: 1/9', input: 1, output: 1 })]));
+  reads = [];
+  pass();
+  t('DS-1707 AC2: a log that grew is the only one read, and its step written once', j([reads, fig(asks(b)['U-1']?.['act:log']), tokensLines(b)]), j([['U-1.log'], [1, 1, 0, 0, usd({ input: 1, output: 1 }), true], 2]));
+  reads = [];
+  pass(new Date(at('12:30')));
+  t('DS-1707: an act with no start near it is settled once past finding, its unchanged logs not read', j([reads, fig(asks(b)['U-3']?.['act:log'])]), j([[], [null, null, null, null, null, false]]));
+  write(join(b.state, 'log-fingerprints.json'), 'not json');
+  const now = j(asks(b));
+  reads = [];
+  pass(new Date(at('12:30')));
+  t('DS-1707 AC4: a store that cannot be read reads every log it needs, and the measures are unchanged', j([reads, j(asks(b)) === now]), j([['U-2.log'], true]));
 }
 
 // ---- measure never throws: a queue it cannot place is a line ---------------------------------------
