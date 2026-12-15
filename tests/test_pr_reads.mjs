@@ -42,7 +42,7 @@ t('a push drops it', (R.before('git', ['-C', '/r', 'push', 'origin', 'b']), R.si
 run(view(7, 'state'), j({ state: 'OPEN' }));
 t('clear() drops it (a base sync pushes without sh)', (R.clear(), R.size), 0);
 
-// DS-1662: a write to one PR names it, so the tick's reads of every other PR stand (pass/pr-read.mjs dropWritten).
+// A write to one PR names it, so the tick's reads of every other PR stand (pass/pr-read.mjs dropWritten).
 t('gh pr edit, ready, comment and close name their PR', j([['pr', 'edit', '12', '--repo', 'acme/w', '--body', 'x'], ['pr', 'ready', '12', '--repo', 'acme/w'],
   ['pr', 'comment', '12', '--repo', 'acme/w', '--body', 'y'], ['pr', 'close', '12', '--repo', 'acme/w']].map(prWritten)), j([12, 12, 12, 12]));
 t('a merge moves its base, so it names none', prWritten(['pr', 'merge', '12', '--repo', 'acme/w', '--squash']), null);

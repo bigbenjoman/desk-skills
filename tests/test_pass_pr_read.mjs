@@ -86,7 +86,7 @@ t('a ticket with no log has an unknown finish, 0', finishedAt(join(T, 'state'), 
     [null, null, null, null]);
 }
 
-// DS-1662: the tick's reads outlive the pass's own writes that cannot change them.
+// The tick's reads outlive the pass's own writes that cannot change them.
 {
   const tick = () => new Map([[12, { state: 'OPEN' }], [13, { state: 'OPEN' }]]);
   const a = tick(); dropWritten(a, 'gh', ['pr', 'edit', '12', '--repo', 'acme/w', '--body', 'x']);
