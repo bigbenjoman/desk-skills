@@ -72,14 +72,16 @@ export function repairLaneMode(cls, env = process.env) {
 const ttl = () => (/^\d+$/.test(process.env.DESK_SLOT_LEASE_TTL ?? '') && Number(process.env.DESK_SLOT_LEASE_TTL) > 0 ? Number(process.env.DESK_SLOT_LEASE_TTL) : 600);
 const LINTERS = new Set(E.LINT_BINS);
 
-// This repo's §4 Lint commands, without their directories; [] with no config or row.
+// This repo's §4 Lint and Related lint commands, without their directories; [] with no config or row.
 function lintItems() {
-  try {
-    const v = E.configValues('lint-cmd');
-    return v == null || E.isNone(v) ? [] : v.map((x) => E.parseCommandItem(x).cmd);
-  } catch { return []; }
+  return ['lint-cmd', 'related-lint-cmd'].flatMap((id) => {
+    try {
+      const v = E.configValues(id);
+      return v == null || E.isNone(v) ? [] : v.map((x) => E.parseCommandItem(x).cmd);
+    } catch { return []; }
+  });
 }
-// Whether `words` is a lint: a linter binary, or a §4 Lint item with or without arguments added (the
+// Whether `words` is a lint: a linter binary, or a §4 Lint or Related lint item with or without arguments added (the
 // pre-push hook's rule for which items take the lock), run as it is or as the one argument of
 // `bash -c` / `sh -c`, which is how the pre-push hook and the baseline runner run each item.
 export function isLint(words) {
