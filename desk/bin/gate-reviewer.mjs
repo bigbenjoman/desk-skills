@@ -16,6 +16,7 @@ import { existsSync, readFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeJsonAtomic, lock, unlock } from './dir-lock.mjs';
 import { addAsk, readAsks, settleReviewer } from './asks.mjs';
+import { dayAndTime } from './desk-q-eta.mjs';
 import { loginIn } from './gate.mjs';
 
 export const FLOOR_MIN = 60;
@@ -242,10 +243,6 @@ export function workingHours(times, now = Date.now()) {
   }
   return { open: false, next: null };
 }
-const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const p2 = (x) => String(x).padStart(2, '0');
-const localWhen = (t) => `${DAYS[t.getDay()]} ${t.getDate()} ${MONTHS[t.getMonth()]} ${p2(t.getHours())}:${p2(t.getMinutes())}`;
 
 // A red base's repair PR waiting on a gate reviewer holds every merge into that base behind it, so it
 // is put to the person once it has waited REPAIR_WAIT_MIN, rather than after the reviewer's outage
@@ -331,7 +328,7 @@ function step(state, { seen, waits, now, owner, repo, dry, batch, live, seed, ho
     const reads = `gate reviewer: ${login} reads as down: no review since ${v.since}, over its ${v.threshold}-minute threshold, while ${v.prs.length} ready PR(s) wait on it (${v.prs.map((n) => `#${n}`).join(', ')})`;
     const wh = hours?.length ? workingHours(hours, now) : { open: true };
     if (!wh.open) {
-      lines.push(`${reads}: outside working hours (Monday to Friday, ${hours[0]} to ${hours.length > 1 ? hours.at(-1) : 'midnight'} local), so no one is asked now; it is put on the needs-you list at the next working-hours start${wh.next ? `, ${localWhen(wh.next)}` : ''}, if still down`);
+      lines.push(`${reads}: outside working hours (Monday to Friday, ${hours[0]} to ${hours.length > 1 ? hours.at(-1) : 'midnight'} local), so no one is asked now; it is put on the needs-you list at the next working-hours start${wh.next ? `, ${dayAndTime(wh.next)}` : ''}, if still down`);
       continue;
     }
     const asked = rec.reviewers[login].asked;

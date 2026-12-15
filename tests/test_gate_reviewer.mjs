@@ -253,6 +253,26 @@ t('#1365 a repo with no record and nothing seen or waiting does nothing', j(GR.r
   const fl = GR.reviewerStep(P, { seen: [{ login: BOT, pr: 3, head: 'h3', reviewedAtHead: true, last: new Date(MON + 60000).toISOString() }], waits: [], hours: HOURS, now: SAT + 7 * 86400000 });
   t('DS-1650 AC4 a review clears a raised ask, even outside working hours', j([readAsks(P).length, fl.some((x) => /^needs-you: ask \d+ dropped/.test(x))]), j([0, true]));
   t('DS-1650 with no check-in times read, it asks at any hour as before', (() => { const N = scratch('gate-reviewer-hours-none-'); GR.writeRecord(N, fri); GR.reviewerStep(N, { waits: [wait(3, 'h3')], now: SAT }); return readAsks(N).length; })(), 1);
+  // In summer the UK clock is an hour ahead of UTC, so these fail if the hours are read in UTC.
+  const BST_EARLY = Date.parse('2026-07-13T06:30:00Z'); // Monday 07:30 UK
+  t('DS-1650 AC1 hours are local: Monday 08:30 UK in summer is inside them, 07:30 is not, and opens at 08:00 UK', j([
+    GR.workingHours(HOURS, Date.parse('2026-07-13T07:30:00Z')).open, GR.workingHours(HOURS, BST_EARLY).open, GR.workingHours(HOURS, BST_EARLY).next?.toISOString()]), j([true, false, '2026-07-13T07:00:00.000Z']));
+  const sun = '2026-07-12T20:00:00.000Z';
+  const B = scratch('gate-reviewer-hours-bst-');
+  GR.writeRecord(B, { reviewers: { [BOT]: { last: sun, lags: [5, 6, 7], seeded: sun, waiting: { 3: { head: 'h3', since: sun } } } } });
+  const bl = GR.reviewerStep(B, { waits: [wait(3, 'h3')], hours: HOURS, now: BST_EARLY });
+  t('DS-1650 AC1 the line gives the next start in local time', j([readAsks(B).length, bl[0]?.endsWith('at the next working-hours start, Mon 13 Jul 08:00, if still down')]), j([0, true]));
+  // A down ask later rewritten as a red base repair's keeps none of the outage's contract.
+  const REPAIR = 'base-red-main-20261214080000';
+  const RC = scratch('gate-reviewer-hours-repair-');
+  GR.writeRecord(RC, fri);
+  const rstep = (o) => GR.reviewerStep(RC, { repo: 'acme/widgets', hours: HOURS, urgent: (k) => k === REPAIR, ...o });
+  rstep({ waits: [{ ...wait(3, 'h3'), key: REPAIR }, wait(4)], now: MON });
+  const down = readAsks(RC)[0];
+  rstep({ seen: [{ login: BOT, pr: 4, head: 'h4', reviewedAtHead: true, last: new Date(MON + 60000).toISOString() }], waits: [{ ...wait(3, 'h3'), key: REPAIR }], now: MON + 2 * 60000 });
+  const rep = readAsks(RC);
+  t('DS-1650 AC3 a down ask rewritten as a repair\'s keeps its id and drops the outage\'s contract', j([!!down?.blocked, rep.length, rep[0]?.id === down?.id, /^red base repair waits on review/.test(rep[0]?.text ?? ''), rep[0]?.blocked ?? null, rep[0]?.if_silent ?? null]),
+    j([true, 1, true, true, null, null]));
 }
 
 // #1417: a PR red only on a down reviewer's gate waits on that reviewer (desk-q), and no rerun is spent on it.

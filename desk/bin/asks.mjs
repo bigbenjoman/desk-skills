@@ -42,7 +42,7 @@ function update(stateDir, change) {
 // settleAdmitted drops. `settles: 'drift'` with `rows` marks one naming config rows a release added
 // that the config lacks (drift-asks.mjs), which settleDrift drops; `settles: 'reviewer'` with `login` one
 // saying that gate reviewer is down (gate-reviewer.mjs), which settleReviewer drops; asked again for that
-// login with other text, it takes that text (and any contract) under its own id. `settles: 'tmpfs'` marks the one saying what
+// login with other text, it takes that text and that call's contract (none: none) under its own id. `settles: 'tmpfs'` marks the one saying what
 // still holds a tmpfs /tmp over its line (tmp-sweep.mjs), of which there is one: asked again with other
 // text, it takes that text under its own id too. settleTmpfs drops it.
 // `choice` ({ options, recommended, apply_by, never_default }) makes it a choice between `options` (each
@@ -75,7 +75,8 @@ export function addAsk(stateDir, text, now = Date.now(), { until = [], settles =
         : settles === 'promise' && flow ? f.asks.find((a) => a.settles === 'promise' && a.flow === flow && now - Date.parse(a.at) < window) : null;
     if (kept) {
       kept.text = text;
-      if (told) { for (const k of CONTRACT_KEYS) delete kept[k]; Object.assign(kept, told); }
+      for (const k of CONTRACT_KEYS) delete kept[k];
+      if (told) Object.assign(kept, told);
       return { id: kept.id, added: false, until: [], ask: { ...kept } };
     }
     const id = f.next ?? Math.max(0, ...f.asks.map((a) => a.id)) + 1;
