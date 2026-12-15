@@ -10682,9 +10682,9 @@ if (!DRY) {
   // Those the spawn loop held behind a higher priority, still unspawned as the pass ends.
   const priorityKeys = unspawnedKeys.filter((k) => priorityHeld[k]);
   // Those their worktree held, by its hold's cause: in use, or its push waiting on the preview-build slots.
-  const busyKeys = Object.fromEntries(unspawnedKeys.filter((k) => busyNow.has(k) && !priorityHeld[k]).map((k) => [k, busyReason(busyNow.get(k))]));
-  // A ticket the loop held on its worktree keeps that reason, though a worker started after it now collides with it.
-  const collided = heldBack.filter((r) => !Object.hasOwn(busyKeys, r.key)).map((r) => r.key);
+  // One a worker started after it now collides with stays a collision, which the shared slots and the
+  // collision warning read, and is counted once.
+  const busyKeys = Object.fromEntries(unspawnedKeys.filter((k) => busyNow.has(k) && !priorityHeld[k] && !heldBack.some((r) => r.key === k)).map((k) => [k, busyReason(busyNow.get(k))]));
   // usageStop and USAGE_HOLD also cover a limit met mid-pass, after `held` was fixed.
   // A harm signal holds through `held` and is a memory hold all the same.
   const holdWhy = !MAINT.hold && (held === PACE_HELD || USAGE_HOLD || usageStop) ? 'usage' : held && held !== harmWhy ? null : lowMemory ? 'memory' : repoUnlocked ? 'lock' : null;
@@ -10700,9 +10700,9 @@ if (!DRY) {
   const line = {
     at: PASS_AT, repo: SLUG, batch, by: PASS_BY,
     running: runningEnd.length, workers: passWorkers(qEnd, STATE, () => registryView(readWorkers()).liveSids), concurrency, eligible: eligible.length, free_slot: FREE_SLOT,
-    held: heldCounts({ collision: collided.length, unspawned: unspawned - priorityKeys.length - Object.keys(busyKeys).length, why: holdWhy, priority: priorityKeys.length, busy: Object.values(busyKeys) }),
+    held: heldCounts({ collision: heldBack.length, unspawned: unspawned - priorityKeys.length - Object.keys(busyKeys).length, why: holdWhy, priority: priorityKeys.length, busy: Object.values(busyKeys) }),
     // Per ticket, and the cap the pass ran under, which desk-q audit checks the screens against.
-    held_by: heldBy({ collisions: collided, unspawned: unspawnedKeys, why: holdWhy, held: !!held, priority: priorityKeys, busy: busyKeys,
+    held_by: heldBy({ collisions: heldBack.map((r) => r.key), unspawned: unspawnedKeys, why: holdWhy, held: !!held, priority: priorityKeys, busy: busyKeys,
       // Read from the queue as the pass ends: the fix tries step queues a try after `eligible` is chosen.
       // One in a blocker cycle counts too, as desk-q shows its wait.
       archive: Object.values(qEnd.tickets).filter((t) => t.state === 'triaged' && (t.open_questions ?? 0) === 0 && !heldBack.some((r) => r.key === t.key) && archiveHeld(t)).map((t) => t.key), order: Object.keys(fresh.tickets) }),
