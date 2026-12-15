@@ -73,6 +73,10 @@ import {
 import { loginIn } from './gate.mjs';
 import { jiraSearch } from './jira-search.mjs';
 import {
+  PASS_LIMIT_ENV,
+  softDeadline,
+} from './pass/soft-deadline.mjs';
+import {
   mergedNaming,
   prNames,
 } from './recoveries.mjs';
@@ -680,6 +684,10 @@ export const ADMIT_RETRY_MS = 24 * 60 * 60 * 1000;
 // How many admits one run tries before it stops, each refused one passed over: a triage each, so a run of
 // refusals costs at most this many.
 export const ADMIT_TRIES = 3;
+// The share of the pass's hard limit (pass/soft-deadline.mjs) after which no admit past a run's first
+// starts: an admit's triage can take over ten minutes (triage.sh's model-call timeouts), and a pass killed
+// at its limit loses every step after this one, so a second or third admit starts only with that much left.
+export const ADMIT_SHARE = 0.3;
 
 // Why offered candidate `c` is not admitted unattended, or null: any flag on it (no Acceptance criteria
 // or Design section, an open PR to adopt, a read that failed), a blocker not Done or whose code is not
@@ -717,16 +725,20 @@ export function admitText(run) {
 
 // One unattended admission for a free slot, at most every CANDIDATES_EVERY_MS: the listing read afresh,
 // and each offered candidate, in its order, checked (admitRefusal) until one passes; that one is
-// admitted, at normal position, with `admit(key)` -> {admitted, assigned, why, retry}. One the admit
+// admitted, at normal position, with `admit(key)` -> {admitted, assigned, why, retry, stop}. One the admit
 // refused is passed over for ADMIT_RETRY_MS and the run tries the next that passes, at most ADMIT_TRIES
-// admits a run; a refusal with `retry` (a usage limit or a service error, no fault of the ticket's) is
-// not passed over and stops the run, since the next admit would meet it too. The admit itself assigns an
+// admits a run, and none after the first once `clock()` reaches `deadline` (by default ADMIT_SHARE of the
+// pass's hard limit, from the pass's start; none for a pass run by hand). A
+// refusal with `retry` (a usage limit or a service error, no fault of the ticket's) is not passed over
+// and stops the run, since the next admit would meet it too; one with `stop` (a triage that failed, which
+// may be the ticket's or the model's) is passed over and stops the run. The run is kept after each
+// refused admit, so a pass killed in the next one keeps it. The admit itself assigns an
 // unassigned one to the person (intake.mjs, own-ticket.mjs) where `assignSelf` (config §3
 // jira-assign-self) is `yes`; the run says whether it did. The run is kept
 // in <state>/candidate-admit.json, which desk-q reads, unless `dry`. `on` is both §3b rows on: off, it
 // does nothing. -> the pass's lines.
 export function admitRun({ state, base, now = Date.now(), dry = false, list = runList, checks, admit, assignSelf = 'no',
-  on = slotCandidatesOn() && admitCandidatesOn(), design = null }) {
+  on = slotCandidatesOn() && admitCandidatesOn(), design = null, deadline = softDeadline(process.env[PASS_LIMIT_ENV], performance.timeOrigin, ADMIT_SHARE), clock = Date.now }) {
   if (!on) return [];
   const file = join(state, ADMIT_FILE);
   let kept = null;
@@ -740,6 +752,7 @@ export function admitRun({ state, base, now = Date.now(), dry = false, list = ru
   const said = [];
   let ds = design;
   let tries = 0;
+  const save = () => { if (!dry) { try { writeFileSync(file, `${JSON.stringify({ ...run, passed_over: passed, design_waits: waits }, null, 2)}\n`); } catch { /* run again next pass */ } } };
   const r = list({ ownOnly: false }).result;
   if (!r?.ok) run.why = r?.why ?? 'the candidates could not be listed';
   else {
@@ -756,15 +769,18 @@ export function admitRun({ state, base, now = Date.now(), dry = false, list = ru
       }
       if (why) { run.refused.push({ key: c.key, why }); continue; }
       if (dry) { run.admitted = { key: c.key, dry: true, ...(borrowed ? { note: borrowed } : {}) }; break; }
+      if (tries && deadline != null && clock() >= deadline) { run.why = `${run.why}, and the pass has no time left for another admit`; break; }
       const a = admit(c.key);
       tries += 1;
       if (!a?.admitted) {
         run.refused.push({ key: c.key, why: a?.why ?? 'the admit failed' });
         if (a?.retry) { run.why = `the admit of ${c.key} met a usage limit or a service error, so no other candidate was tried`; break; }
         passed[c.key] = { at, why: a?.why ?? null };
-        run.why = tries >= ADMIT_TRIES ? `the ${tries} candidates tried this run were refused, the most one run tries`
-          : `the ${tries === 1 ? 'one candidate' : `${tries} candidates`} tried this run ${tries === 1 ? 'was' : 'were'} refused`;
-        if (tries >= ADMIT_TRIES) break;
+        run.why = a?.stop ? `the triage of ${c.key} failed, so no other candidate was tried`
+          : tries >= ADMIT_TRIES ? `the ${tries} candidates tried this run were refused, the most one run tries`
+            : `the ${tries === 1 ? 'one candidate' : `${tries} candidates`} tried this run ${tries === 1 ? 'was' : 'were'} refused`;
+        if (a?.stop || tries >= ADMIT_TRIES) break;
+        save();
         continue;
       }
       run.why = null;
@@ -779,7 +795,7 @@ export function admitRun({ state, base, now = Date.now(), dry = false, list = ru
       break;
     }
   }
-  if (!dry) { try { writeFileSync(file, `${JSON.stringify({ ...run, passed_over: passed, design_waits: waits }, null, 2)}\n`); } catch { /* run again next pass */ } }
+  save();
   return [...said, ...admitText(run)].map((l) => `free slot: ${l}`);
 }
 

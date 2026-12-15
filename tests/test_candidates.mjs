@@ -438,12 +438,14 @@ t('#1484 AC1 the §1 row read as the person, none and TODO as unset', ['712020:0
 
   // admitRun: the listing's offered entries, the admit stubbed: it assigns an unassigned one at assign-self yes, as intake.mjs does.
   const now = Date.parse('2026-11-28T12:00:00Z');
-  const runWith = (S, offered, { admitted = () => true, retry = () => false, own = false, assignSelf = 'yes', at = now, dry = false, landed = {}, away = {}, on = true, design = null } = {}) => {
+  const runWith = (S, offered, { admitted = () => true, retry = () => false, stop = () => false, own = false, assignSelf = 'yes', at = now, dry = false, landed = {}, away = {}, on = true, design = null,
+    deadline = null, clock = Date.now, onAdmit = () => {} } = {}) => {
     const calls = { admit: [], list: 0 };
-    const lines = admitRun({ state: S, base: 'main', now: at, dry, assignSelf, on, checks: checks(landed, away), design,
+    const lines = admitRun({ state: S, base: 'main', now: at, dry, assignSelf, on, checks: checks(landed, away), design, deadline, clock,
       list: () => { calls.list++; return { result: { ok: true, offered: offered.map((c) => ({ ...c, own: own || c.own })) } }; },
-      admit: (k) => { calls.admit.push(k); return admitted(k) ? { admitted: true, assigned: assignSelf === 'yes' && !own }
-        : retry(k) ? { admitted: false, retry: true, why: `not admitted ${k}: the usage limit` } : { admitted: false, why: `not admitted ${k}: open questions` }; } });
+      admit: (k) => { calls.admit.push(k); onAdmit(k); return admitted(k) ? { admitted: true, assigned: assignSelf === 'yes' && !own }
+        : retry(k) ? { admitted: false, retry: true, why: `not admitted ${k}: the usage limit` }
+          : stop(k) ? { admitted: false, stop: true, why: `not admitted ${k}: triage failed` } : { admitted: false, why: `not admitted ${k}: open questions` }; } });
     return { lines, calls, kept: (() => { try { return JSON.parse(readFileSync(join(S, 'candidate-admit.json'), 'utf8')); } catch { return null; } })() };
   };
   {
@@ -492,6 +494,20 @@ t('#1484 AC1 the §1 row read as the person, none and TODO as unset', ['712020:0
     t('DS-1704 AC3 a usage limit or service error stops the run at once, trying no other candidate', [r.calls.admit, r.lines], [['ACME-45'],
       ['free slot: refused ACME-45 (not admitted ACME-45: the usage limit)', 'free slot: admitted nothing: the admit of ACME-45 met a usage limit or a service error, so no other candidate was tried']]);
     t('DS-1704 AC3 and it is not passed over: the next run tries it again', [r.kept.passed_over, runWith(S, [cand('ACME-45')], { at: now + CANDIDATES_EVERY_MS }).calls.admit], [{}, ['ACME-45']]);
+    const St = scratch('candidates-admit-triage-failed-');
+    const tf = runWith(St, [cand('ACME-47'), cand('ACME-48')], { admitted: () => false, stop: (k) => k === 'ACME-47' });
+    t('DS-1704 AC3 a failed triage stops the run, and is passed over so it cannot hold the next run', [tf.calls.admit, tf.lines.at(-1), Object.keys(tf.kept.passed_over)],
+      [['ACME-47'], 'free slot: admitted nothing: the triage of ACME-47 failed, so no other candidate was tried', ['ACME-47']]);
+  }
+  {
+    // A refused admit is kept before the next starts, and none after the first starts at the pass's deadline.
+    const S = scratch('candidates-admit-deadline-');
+    let seen = null;
+    const r = runWith(S, [cand('ACME-80'), cand('ACME-81'), cand('ACME-82')], { admitted: () => false, deadline: 1000, clock: () => (seen ? 1000 : 0),
+      onAdmit: (k) => { if (k === 'ACME-81') seen = JSON.parse(readFileSync(join(S, 'candidate-admit.json'), 'utf8')); } });
+    t('DS-1704 the first refusal is kept before the second admit starts', Object.keys(seen.passed_over), ['ACME-80']);
+    t('DS-1704 past the deadline no further admit starts, saying so', [r.calls.admit, r.lines.at(-1)],
+      [['ACME-80', 'ACME-81'], 'free slot: admitted nothing: the 2 candidates tried this run were refused, and the pass has no time left for another admit']);
   }
   {
     const S = scratch('candidates-admit-assign-');
