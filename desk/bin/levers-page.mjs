@@ -106,25 +106,36 @@ export const MET = Object.freeze({
   fixes: { title: 'Fix tries per ticket', short: 'fix tries', v: (x) => x.toFixed(2), axis: (v, dp) => v.toFixed(dp), scale: 1, less: 'fewer', more: 'more', minStep: 0.05, missing: 'a fix-try count' },
   prompts: { title: 'Permission prompts per start', short: 'permission prompts', v: (x) => x.toFixed(2), axis: (v, dp) => v.toFixed(dp), scale: 1, less: 'fewer', more: 'more', missing: 'a prompt count' },
 });
-const TILES = ['cost', 'tokens', 'time', 'fixes'];
+export const TILES = ['cost', 'tokens', 'time', 'fixes'];
 const TREND_ORDER = ['cost', 'time', 'tokens', 'fixes', 'prompts'];
 const scaled = (m, v) => (v == null ? null : v * m.scale);
 const limitOf = (metric) => metric.limit?.value ?? null;
 export const figure = (key, v) => (v == null ? DASH : MET[key].v(scaled(MET[key], v)));
 
+// Which side of its line a metric is on to date: over or under its limit where it has one, else over,
+// under or the same as before levers, within 1% of which it is the same. -> 'over' | 'under' | 'same' | null
+export function sideOf(metric) {
+  const c = metric?.callouts ?? {};
+  const limit = limitOf(metric ?? {});
+  if (limit != null && c.to_date != null) return c.to_date > limit ? 'over' : 'under';
+  const pct = c.to_date_vs_before_pct;
+  if (pct == null) return null;
+  return Math.abs(pct) < 1 ? 'same' : pct < 0 ? 'under' : 'over';
+}
+
 // How a metric stands since desk started recording: over its limit, or better, worse or the same as
 // before levers. -> { cls, mark, words, over }
 function standing(key, metric) {
   const m = MET[key];
-  const c = metric.callouts ?? {};
   const limit = limitOf(metric);
-  if (limit != null && c.to_date != null) {
-    return c.to_date > limit ? { cls: 's-fail', mark: '✕', words: `Over the ${limit.toFixed(2)} limit`, over: true } : { cls: 's-done', words: `Under the ${limit.toFixed(2)} limit` };
+  const side = sideOf(metric);
+  if (limit != null && metric.callouts?.to_date != null) {
+    return side === 'over' ? { cls: 's-fail', mark: '✕', words: `Over the ${limit.toFixed(2)} limit`, over: true } : { cls: 's-done', words: `Under the ${limit.toFixed(2)} limit` };
   }
-  const pct = c.to_date_vs_before_pct;
-  if (pct == null) return { cls: 's-grey', words: 'No comparison yet' };
-  if (Math.abs(pct) < 1) return { cls: 's-grey', words: 'About the same as before levers' };
-  return pct < 0 ? { cls: 's-done', words: `${Math.round(-pct)}% ${m.less} than before levers` } : { cls: 's-fail', mark: '✕', words: `${Math.round(pct)}% ${m.more} than before levers` };
+  if (side == null) return { cls: 's-grey', words: 'No comparison yet' };
+  if (side === 'same') return { cls: 's-grey', words: 'About the same as before levers' };
+  const pct = metric.callouts.to_date_vs_before_pct;
+  return side === 'under' ? { cls: 's-done', words: `${Math.round(-pct)}% ${m.less} than before levers` } : { cls: 's-fail', mark: '✕', words: `${Math.round(pct)}% ${m.more} than before levers` };
 }
 const statusHtml = (s) => `<span class="st ${s.cls}">${s.mark ? `<span class="g">${s.mark}</span>` : '<span class="dot"></span>'}${esc(s.words)}</span>`;
 

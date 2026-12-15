@@ -19,12 +19,12 @@ import { configValue, repoStateOf, stateDir } from './desk-env.mjs';
 import { utcDay } from './desk-spend.mjs';
 import { tryLock, unlock } from './dir-lock.mjs';
 import { awsSecret } from './host-actions.mjs';
-import { MET, figure } from './levers-page.mjs';
+import { MET, TILES, figure, sideOf } from './levers-page.mjs';
 import { leversDir } from './levers-view.mjs';
 import { checkItem } from './needs-you-contract.mjs';
 
 export const TABLE_HEADING = 'Per-ticket measures and the plan';
-export const KEYS = ['cost', 'tokens', 'time', 'fixes'];
+const KEYS = TILES;
 const COLUMNS = { now: 'Now', before: 'Before levers', last: 'Last week' };
 const HTTP_TIMEOUT_MS = 30_000;
 
@@ -34,18 +34,11 @@ export function figuresOf(view) {
   const metrics = view?.panels?.trends?.metrics ?? {};
   return Object.fromEntries(KEYS.map((k) => {
     const m = metrics[k] ?? {};
-    return [k, { now: m.callouts?.to_date ?? null, before: m.baseline?.value ?? null, last: m.callouts?.last_week ?? null, limit: m.limit?.value ?? null }];
+    return [k, { now: m.callouts?.to_date ?? null, before: m.baseline?.value ?? null, last: m.callouts?.last_week ?? null, limit: m.limit?.value ?? null, side: sideOf(m) }];
   }));
 }
 export const cellsOf = (figs) => Object.fromEntries(KEYS.map((k) => [k, Object.fromEntries(Object.keys(COLUMNS).map((c) => [c, figure(k, figs[k][c])]))]));
 
-// Which side of its line a measure is on to date: its limit where it has one, else before levers.
-export function statusOf(f) {
-  if (f.now == null) return null;
-  if (f.limit != null) return f.now > f.limit ? 'over' : 'under';
-  if (f.before == null) return null;
-  return f.now > f.before ? 'over' : 'under';
-}
 const lineWords = (k, f) => (f.limit != null ? `the ${figure(k, f.limit)} limit` : `the ${figure(k, f.before)} before levers`);
 
 // ---- the table -----------------------------------------------------------------------------------
@@ -128,10 +121,13 @@ export function authOf(value) {
 
 // ---- the daily run -------------------------------------------------------------------------------
 const readJson = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
-const summary = (cells) => KEYS.map((k) => `${MET[k].short} ${cells[k].now}`).join(', ');
+// One measure's figures as the table shows them, the period named on each.
+export const rowLine = (k, c) => `${MET[k].title}: ${c.now} to date, ${c.before} before levers, ${c.last} last week`;
+const summary = (cells) => KEYS.map((k) => rowLine(k, cells[k])).join('; ');
 
 function raiseCrossing(state, k, f, was, now) {
-  const words = `${MET[k].title} is now ${f.now > (f.limit ?? f.before) ? 'over' : 'back under'} ${lineWords(k, f)} (${figure(k, f.now)} to date)`;
+  const where = { over: 'over', under: 'under', same: 'about level with' }[f.side];
+  const words = `${MET[k].title} is now ${where} ${lineWords(k, f)} (${figure(k, f.now)} to date)`;
   const checked = checkItem({
     blocked: `the ${MET[k].title} status on the Desk roadmap`,
     why_you: 'a roadmap status is your call: desk updates only the figures',
@@ -161,19 +157,28 @@ export async function run({ now = Date.now(), cfg = configValue, state = repoSta
     try { figs = figuresOf(readView()); } catch (e) { return [`roadmap sync: the levers view could not be read (${e.message}); the next tick tries again`]; }
     const cells = cellsOf(figs);
     const lines = [];
-    const statuses = Object.fromEntries(KEYS.map((k) => [k, statusOf(figs[k])]));
+    const statuses = Object.fromEntries(KEYS.map((k) => [k, figs[k].side]));
     for (const k of KEYS) {
       const was = rec.statuses?.[k];
       if (was && statuses[k] && was !== statuses[k]) lines.push(`roadmap sync: raised a needs-you item: ${raiseCrossing(state, k, figs[k], was, now)}`);
     }
-    lines.push(await publish({ cfg, page, cells, secret, fetch }));
+    const broken = (why) => {
+      const checked = checkItem({
+        blocked: 'the daily update of the Desk roadmap page\'s per-ticket measures',
+        why_you: 'the page is yours to lay out: desk only fills in the figures of the table it finds there',
+        recommendation: `put back a table under the "${TABLE_HEADING}" heading with Now, Before levers and Last week columns, or set §4 Roadmap page to none`,
+        if_silent: 'the table keeps its old figures, and each day\'s run tries again',
+      });
+      addAsk(state, `Roadmap: the page's measures table was not updated: ${why}`, now, { contract: checked.contract });
+    };
+    lines.push(await publish({ cfg, page, cells, secret, fetch, broken }));
     mkdirSync(state, { recursive: true });
     writeFileSync(file, `${JSON.stringify({ day, at: new Date(now).toISOString(), statuses: { ...rec.statuses, ...Object.fromEntries(Object.entries(statuses).filter(([, s]) => s)) } })}\n`);
     return lines;
   } finally { unlock(lock); }
 }
 
-async function publish({ cfg, page, cells, secret, fetch }) {
+async function publish({ cfg, page, cells, secret, fetch, broken }) {
   const would = `it would write ${summary(cells)}`;
   const id = cfg('roadmap-secret');
   if (!id || isNone(id)) return `roadmap sync: §4 Roadmap token secret is unset, so nothing was written; ${would}`;
@@ -184,7 +189,7 @@ async function publish({ cfg, page, cells, secret, fetch }) {
   try {
     const current = await getPage(fetch, page, a.auth);
     const r = rewriteTable(current.body, cells);
-    if (r.error) return `roadmap sync: ${r.error}, so nothing was written; ${would}`;
+    if (r.error) { broken(r.error); return `roadmap sync: ${r.error}, so nothing was written and a needs-you item says so; ${would}`; }
     if (!r.changed.length) return `roadmap sync: the page already shows ${summary(cells)}`;
     const v = await putPage(fetch, page, a.auth, current, r.body);
     return `roadmap sync: published version ${v}, changing ${r.changed.join(', ')}`;
@@ -198,7 +203,7 @@ async function main(argv) {
   if (cmd === 'run') { for (const l of await run()) console.log(l); return 0; }
   if (cmd === 'show') {
     const cells = cellsOf(figuresOf(JSON.parse(readFileSync(join(leversDir(), 'view.json'), 'utf8'))));
-    for (const k of KEYS) console.log(`${MET[k].title}: now ${cells[k].now} · before levers ${cells[k].before} · last week ${cells[k].last}`);
+    for (const k of KEYS) console.log(rowLine(k, cells[k]));
     return 0;
   }
   console.error('usage: roadmap-sync.mjs run | show');
