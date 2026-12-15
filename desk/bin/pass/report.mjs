@@ -614,6 +614,8 @@ export function heldText(hold) {
 //   slotsStarted  false where some of those slots went to starts that never came up
 //   said          the pass's report lines (report.waiting, report.waits, report.stalled)
 //   running, concurrency   the batch's workers running, and its cap
+//   handCap       hand-cap.mjs handCapHold's words for `hold`, or null: a machine worker cap set by hand,
+//                 named with its override note after the hold
 // -> { line, unexplained }: `unexplained` the keys no hold, wait or line of the pass accounts for, which
 // the line says have no reason recorded.
 const keyed = (said, key) => said.some((l) => String(l).startsWith(`${key}: `));
@@ -624,7 +626,7 @@ export function whyIdle(s) {
   const whole = (s.hold?.cause === 'test-lock' ? null : heldText(s.hold))
     ?? (s.usage ? 'the usage limit was met this pass' : s.mem ? 'a local start was refused its memory share, so no other local ticket started'
       : s.soft ? 'the pass was past its soft deadline, so it started none; the next pass does' : null);
-  if (whole) return { line: `${lead} — ${whole}`, unexplained: [] };
+  if (whole) return { line: `${lead} — ${whole}${s.hold && s.handCap ? `; ${s.handCap}` : ''}`, unexplained: [] };
   const groups = new Map();
   const add = (why, key) => groups.set(why, [...(groups.get(why) ?? []), key]);
   const unexplained = [];

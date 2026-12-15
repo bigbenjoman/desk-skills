@@ -1,16 +1,52 @@
 // suite: pass phase: report (base drift, the report's lines, the groups and the verdict)
 // layer: L1
-import { driftCandidates, decideDrift, decideReportOpening, blockedOf, decidePutOffRefresh, decideReportLines, decideGroups, verdictOf, decideVerdict, decideVerdictLines, holdOf, heldText, lockHeldLine, crashVerdict, mergeGaps, mergeGapLine, heldRoots, whyIdle, unexplainedFinding, heldGreenPushes, verdictPushes, promisesPass } from '../desk/bin/pass/report.mjs';
-import { parseFinding, findingEntry } from '../desk/bin/desk-findings.mjs';
-import { hoursMs } from '../desk/bin/claims.mjs';
-import { agedPark, leftToPass } from '../desk/bin/batch-state.mjs';
-import { lockGate, lockQueue } from '../desk/bin/suite-wait.mjs';
-import { inputsHash, entryKey, lookup } from '../desk/bin/not-now.mjs';
+import {
+  agedPark,
+  leftToPass,
+} from '../desk/bin/batch-state.mjs';
 import { HELD_PREFIX } from '../desk/bin/batch-state.mjs';
+import { hoursMs } from '../desk/bin/claims.mjs';
 import { deciderItems } from '../desk/bin/decider.mjs';
-import { priorityHoldLine } from '../desk/bin/spawn-order.mjs';
-import { withNoIo } from './pass_phase_trap.mjs';
+import {
+  findingEntry,
+  parseFinding,
+} from '../desk/bin/desk-findings.mjs';
+import {
+  entryKey,
+  inputsHash,
+  lookup,
+} from '../desk/bin/not-now.mjs';
 import { causedReport } from '../desk/bin/pass/causes.mjs';
+import {
+  blockedOf,
+  crashVerdict,
+  decideDrift,
+  decideGroups,
+  decidePutOffRefresh,
+  decideReportLines,
+  decideReportOpening,
+  decideVerdict,
+  decideVerdictLines,
+  driftCandidates,
+  heldGreenPushes,
+  heldRoots,
+  heldText,
+  holdOf,
+  lockHeldLine,
+  mergeGapLine,
+  mergeGaps,
+  promisesPass,
+  unexplainedFinding,
+  verdictOf,
+  verdictPushes,
+  whyIdle,
+} from '../desk/bin/pass/report.mjs';
+import { priorityHoldLine } from '../desk/bin/spawn-order.mjs';
+import {
+  lockGate,
+  lockQueue,
+} from '../desk/bin/suite-wait.mjs';
+import { withNoIo } from './pass_phase_trap.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -511,6 +547,11 @@ const vsnap = (tickets, fields = {}) => {
   const memory = holdOf({ spawned: 0, eligible: 1, lowMemory: true, availGB: 2, minAvailGB: 4, machine: { room: 1 }, repo: { room: 1 }, concurrency: 2 });
   t('DS-1132 AC2 a hold on every spawn is the reason, said in its own words', whyIdle({ ...base, hold: memory }).line,
     'why idle: 6 eligible ticket(s) spawned nothing — memory: 2.0G available, under the 4G spawn gate');
+  const capped = holdOf({ spawned: 0, eligible: 1, machine: { room: 0, line: 'machine budget: 1 of the machine\'s 1 worker(s) running across every repo: the machine is at its cap, so nothing starts this pass' }, repo: { room: 1 }, concurrency: 2 });
+  t('DS-1647 AC1 a machine cap set by hand is named with its override note after the hold', whyIdle({ ...base, hold: capped, handCap: 'the machine\'s worker cap (autopilot-concurrency) is 1 / 1, set by hand: "override: set by hand with desk-env machine set"' }).line,
+    'why idle: 6 eligible ticket(s) spawned nothing — the machine budget: machine budget: 1 of the machine\'s 1 worker(s) running across every repo: the machine is at its cap, so nothing starts this pass; the machine\'s worker cap (autopilot-concurrency) is 1 / 1, set by hand: "override: set by hand with desk-env machine set"');
+  t('DS-1647 AC2 with no cap set by hand the line is as it was', whyIdle({ ...base, hold: capped, handCap: null }).line,
+    'why idle: 6 eligible ticket(s) spawned nothing — the machine budget: machine budget: 1 of the machine\'s 1 worker(s) running across every repo: the machine is at its cap, so nothing starts this pass');
   t('DS-1132 AC2 so is the usage limit met mid-pass', j(whyIdle({ ...base, usage: true })), j({ line: 'why idle: 6 eligible ticket(s) spawned nothing — the usage limit was met this pass', unexplained: [] }));
   t('a spawn loop stopped at the pass\'s soft deadline is the reason, so no ticket is logged as unexplained', j(whyIdle({ ...base, soft: true })),
     j({ line: 'why idle: 6 eligible ticket(s) spawned nothing — the pass was past its soft deadline, so it started none; the next pass does', unexplained: [] }));

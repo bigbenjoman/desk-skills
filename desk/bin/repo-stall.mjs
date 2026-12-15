@@ -27,7 +27,8 @@
 //   stallOf({ slug, batch, state, queue, q, loaded, now }) -> null, or { key, cause, since, need, fix },
 //             with `told` on a no-pass cause whose own push the batch's supervisor has shown. No no-start
 //             cause in any repo while a timed spawn hold's record (spawn-hold.mjs) stands: that stop is
-//             on purpose. Its other causes still report
+//             on purpose. Its other causes still report. Nor while the queue's last pass was held only by
+//             a machine worker cap set by hand (hand-cap.mjs; `cap` is handCap()'s, read unless given)
 import {
   LIVE_MS,
   PASS_GRACE_MS,
@@ -39,6 +40,7 @@ import {
 import { heldFile } from './build-memo.mjs';
 import * as E from './desk-env.mjs';
 import { writeTextAtomic } from './dir-lock.mjs';
+import { handCapHold } from './hand-cap.mjs';
 import {
   HEALTH_TTL_MS,
   checkName,
@@ -162,7 +164,7 @@ export function noStartRun(lines) {
 export function stallOf({ slug, batch = null, state, queue, q = null, loaded = false, now = Date.now(),
   health = heldFile(['health record', state], () => readRecord(state)), beat = heldFile(['last beat', state, queue], () => lastBeat(state, queue)),
   tick = heldFile(['last tick', state], () => lastTick(state)), lines = heldFile(['pass lines', state], () => recentLines(state)),
-  hold = readHold() } = {}) {
+  hold = readHold(), cap = undefined } = {}) {
   const where = `${slug}${batch ? ` (batch ${batch})` : ''}`;
   const tag = `${slug}${batch ? `:${batch}` : ''}`;
   // health: the oldest check holding spawns past HEALTH_HOLD_MS, in a record a pass wrote lately.
@@ -205,6 +207,9 @@ export function stallOf({ slug, batch = null, state, queue, q = null, loaded = f
   // starts on purpose, so this cause is left out while its record stands: until the first pass after
   // its end removes it, and that pass starts workers again.
   if (hold) return null;
+  // Nor while the last pass was held only by a machine worker cap someone set by hand: that stop is on
+  // purpose too (hand-cap.mjs). One worker-cap-adjust lowered, or the memory ceiling, still reports.
+  if (handCapHold(q?.pass?.hold, cap)) return null;
   const run = noStartRun(lines ?? recentLines(state));
   const since = run ? Date.parse(run.since) : NaN;
   const lastAt = run ? Date.parse(run.lines.at(-1)?.at ?? '') : NaN;

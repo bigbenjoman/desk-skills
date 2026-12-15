@@ -910,4 +910,22 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t('DS-1616 AC1 a merged PR naming #<n0> does not', one().state, 'never');
 }
 
+// DS-1647: a flow that needs a spawn, while a machine worker cap set by hand leaves no slot, reads that
+// cap as its cause, not a stopped flow.
+{
+  const st = join(S, '1647', 'state');
+  mkdirSync(st, { recursive: true });
+  writeFileSync(join(st, 'supervisor.log'), '== 2026-12-12T20:50:00Z pass: exit 0\nadvanced: DS-1 handed off at Stage 4: queued for a fresh session from Stage 4b\n');
+  const words = 'the machine\'s worker cap (autopilot-concurrency) is 1 / 1, set by hand: "override: set by hand with desk-env machine set"';
+  const cctx = (capHeld) => ({ dirs: { state: st }, platform: 'linux', wsl: false, ghRepo: 'o/r', gh: () => [], row: (id) => (id === 'batches-run-by' ? 'supervisor' : null), machine: () => null, perm: () => 'yes', lever: () => false, capHeld });
+  const at = Date.parse('2026-12-12T23:54:00Z');
+  const row = (capHeld, id = 'handoff-spawn') => check([flow(id)], cctx(capHeld), at)[0];
+  t('DS-1647 a handed-off worker not spawned for 3h with no cap held is a stopped flow', row(() => null).state, 'never');
+  const held = row(() => words);
+  t('DS-1647 while a cap set by hand holds the slot it is n/a, naming the cap, and owes nothing', [held.state, held.why.startsWith(`${words}, and it leaves no slot to start one: called for 3h ago`), held.due], ['n/a', true, undefined]);
+  t('DS-1647 every flow that needs a spawn says so', FLOWS.filter((f) => f.spawns).map((f) => f.id).sort(), ['capture-try', 'fix-try', 'handoff-spawn', 'worker-resume']);
+  writeFileSync(join(st, 'supervisor.log'), '== 2026-12-11T20:50:00Z pass: exit 0\n');
+  t('DS-1647 a flow that needs no spawn is broken as before, whatever the cap', row(() => words, 'desk-q-audit').state, 'never');
+}
+
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }

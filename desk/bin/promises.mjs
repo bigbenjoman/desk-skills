@@ -46,6 +46,9 @@
 // delivered, and calls for nothing; so is any shot of a ticket a queue records images_uploaded for,
 // which the pass has settled, and any taken before its ticket's PRs all merged or closed.
 //
+// A flow with `spawns` needs a worker started for it: while a machine worker cap set by hand held the
+// repo's last pass (hand-cap.mjs, `ctx.capHeld`), its broken row reads n/a naming the cap, not stopped.
+//
 // A broken row records why the flow was due (`due`: the trigger's call, else the `when` conditions it
 // is owed under, else that it is owed on every machine); the hourly watch raises nothing without one.
 import { SCREENSHOT_FILE } from './desk-env.mjs';
@@ -62,6 +65,7 @@ import {
   readRuns,
   refLabel,
 } from './findings-log.mjs';
+import { handCapHold } from './hand-cap.mjs';
 import { tailText } from './harvest.mjs';
 import {
   attachArchive,
@@ -207,7 +211,7 @@ export const FLOWS = Object.freeze([
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^BASE GATE: passed on .*, the last\\)' }, when: SUPERVISED },
   { id: 'handoff-spawn', what: 'after a worker hands off, the next pass starts a fresh worker at the same stage', source: 'docs/guide/install.md "starts a fresh worker at the same stage"',
     window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^spawned: (.* )?\\S+ (fresh session from Stage \\S+ \\(handed off|in a cloud session on )' },
-    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^advanced: .*handed off .*: queued for a fresh session from Stage' }, when: SUPERVISED },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^advanced: .*handed off .*: queued for a fresh session from Stage' }, when: SUPERVISED, spawns: true },
   // Told: the hook asked the session to re-arm its lost loop. Then the re-arm, or the session's why it could not.
   { id: 'loop-rearm', what: 'a session told its /loop is lost re-arms it, and the re-arm is logged for needs-you', source: 'docs/guide/install.md "it tells the session\'s next turn to re-arm the loop"',
     window: '2h', evidence: { kind: 'log', path: LOOP_TICKS, pattern: '"rearmed_at":"(?<at>[^"]+)"|"why":"' },
@@ -241,10 +245,10 @@ export const FLOWS = Object.freeze([
   { id: 'worker-resume', what: 'a worker a reboot or crash killed is resumed in its own session', source: 'skills/desk-autopilot/SKILL.md "how often a worker a reboot or crash killed is resumed in its own session"',
     window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^spawned: .*\\S+ resumed (after it was killed|after its stop for a planned reboot)' },
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: '(killed before it finished \\(.*\\): queued to resume|stopped for a planned reboot .*: queued to resume)' },
-    when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['resume-killed', '!0']] } },
+    when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['resume-killed', '!0']] }, spawns: true },
   { id: 'capture-try', what: 'a _drag_ cell left in a PR body goes to a capture worker, once per PR', source: 'skills/desk-autopilot/SKILL.md "to a capture worker on the PR\'s branch (`captureTry`, once per PR"',
     window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^spawned: .*\\(capture try on PR #\\d+[),]|(^spawned: | \\| )\\S+: capture try on PR #\\d+ sent to its cloud session ' },
-    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'capture try: \\S+ (requeued|sent) for PR #(?<pr>\\d+) — ' }, when: SUPERVISED },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'capture try: \\S+ (requeued|sent) for PR #(?<pr>\\d+) — ' }, when: SUPERVISED, spawns: true },
   // The crash line that promises a retry is not itself the retry: a later upload line for a PR is.
   { id: 'upload-retry', what: 'a crashed image upload is retried once by a later pass', source: 'skills/desk-autopilot/SKILL.md "a later pass retries it once from the same directory"',
     window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: `${IMAGES_PLACED}|image upload to PR #\\d+ (placed no image|crashed (?![^|]*the next pass tries it again))` },
@@ -274,7 +278,7 @@ export const FLOWS = Object.freeze([
       pattern: `^spawned: .*\\(${FIX_TRY_LABEL} on PR #\\d+[),]|(^spawned: | \\| )\\S+: ${FIX_TRY_LABEL} on PR #\\d+ sent to its cloud session ` },
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'fix try \\d+ of \\d+( \\([^)]*\\))?: \\S+ (requeued|sent) for PR #(?<pr>\\d+) — ',
       // pass.mjs fixTryStale: a queued try whose PR merged, closed or moved past its head ends with no worker.
-      settled: `its ${FIX_TRY_LABEL} on PR #(?<pr>\\d+) was not (spawned|spawned again|resumed), [^|]*: the try is finished(?![^|]*\\(dry run)` }, when: SUPERVISED },
+      settled: `its ${FIX_TRY_LABEL} on PR #(?<pr>\\d+) was not (spawned|spawned again|resumed), [^|]*: the try is finished(?![^|]*\\(dry run)` }, when: SUPERVISED, spawns: true },
 ]);
 
 // '15m', '6h', '2d' as milliseconds; null for anything else.
@@ -612,6 +616,22 @@ export function check(flows, ctx, now = ctx.now ?? Date.now()) {
 }
 
 function rowsOf(flows, ctx, now) {
+  return flowRows(flows, ctx, now).map((r, i) => capHeld(flows[i], ctx, r));
+}
+
+// A broken row of a flow that needs a spawn (`spawns`) while a machine worker cap set by hand leaves no
+// slot (`ctx.capHeld()`, the words for it, hand-cap.mjs handCapHold) is held on purpose: n/a, naming the
+// cap, never a stopped flow. -> the row as it was otherwise.
+function capHeld(f, ctx, r) {
+  if (!f.spawns || !broken(r)) return r;
+  let held = null;
+  try { held = ctx.capHeld?.() ?? null; } catch { held = null; }
+  if (!held) return r;
+  const { due: _due, ...rest } = r;
+  return { ...rest, state: 'n/a', why: `${held}, and it leaves no slot to start one: ${r.why}` };
+}
+
+function flowRows(flows, ctx, now) {
   return flows.map((f) => {
     const base = { id: f.id, what: f.what, window: f.window, ticket: f.ticket ?? null, last: null, age: null };
     const bad = rowErrors(f);
@@ -1001,9 +1021,10 @@ export function liveContext(E) {
   // A flow's ticket is desk's own, read in its home repo's Jira from desk's source checkout, as findings are filed.
   let jira;
   const done = new Map();
+  const queueDir = quiet(() => dirname(E.batchPaths(E.repoSlug()).queue), null);
   return {
     dirs: { state: E.stateDir(), desk: E.deskHome(), autopilot: join(home, '.desk-autopilot'), checkout: common.status === 0 ? dirname(common.stdout.trim()) : null, home,
-      queue: quiet(() => dirname(E.batchPaths(E.repoSlug()).queue), null) },
+      queue: queueDir },
     platform: process.platform, wsl: E.isWSL(), ghRepo: E.ghRepo(),
     homeRepo,
     ticketDone: (key) => {
@@ -1018,5 +1039,8 @@ export function liveContext(E) {
     machine: (k) => quiet(() => E.machineValue(k), null),
     perm: (k) => quiet(() => E.permission(k), 'no'),
     lever: (k) => quiet(() => E.leverOn(k), false),
+    // The hand-set cap's words where it held the last pass of any of this repo's batches, else null.
+    capHeld: () => quiet(() => (queueDir ? filesOf([join(queueDir, 'queue.json'), join(queueDir, 'batches', '*', 'queue.json')]) : [])
+      .map((p) => handCapHold(readQueueAt(p)?.pass?.hold)).find(Boolean) ?? null, null),
   };
 }
