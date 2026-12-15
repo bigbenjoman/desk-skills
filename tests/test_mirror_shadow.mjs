@@ -144,7 +144,7 @@ const pick = (r) => r && { result: r.result, skip: r.skip, age_s: r.age_s, misma
   ];
   const s = SH.summarise(lines.slice(0, 6));
   t('AC3 per field: comparisons, mismatches, how many the age explains and how many had no time to judge by', s.fields,
-    { draft: { compared: 4, mismatched: 1, explained: 0, untimed: 1 }, checks: { compared: 4, mismatched: 2, explained: 1, untimed: 0 } });
+    { draft: { compared: 4, mismatched: 1, explained: 0, untimed: 1, unjudged: 0 }, checks: { compared: 4, mismatched: 2, explained: 1, untimed: 0, unjudged: 0 } });
   t('AC3 skipped reads counted by why', [s.compared, s.skipped], [4, { old: 1, missing: 1 }]);
   const dir = join(T, 'log-ac3');
   for (const l of lines) appendRecord(l, dir, new Date(Date.parse(l.at)));
@@ -203,7 +203,7 @@ const pick = (r) => r && { result: r.result, skip: r.skip, age_s: r.age_s, misma
   const pushed = rec(root, 1, threads('h2', NOW - 10000), 'threads');
   t('DS-1694 AC3 a threads head pushed after the mirror fetched: the mismatch carries the commit time, explained',
     pushed.mismatches.map((m) => [m.field, m.live, m.mirror, m.changed_at, m.explained]),
-    [['head_sha', 'h2', 'h1', iso(NOW - 10000), true], ['head_at', iso(NOW - 10000), iso(NOW - 3600000), true]]);
+    [['head_sha', 'h2', 'h1', iso(NOW - 10000), true], ['head_at', iso(NOW - 10000), iso(NOW - 3600000), iso(NOW - 10000), true]]);
   t('DS-1694 AC3 one committed before the fetch: not explained', pick(rec(root, 1, threads('h2', NOW - 600000), 'threads')).mismatches.map(([f, , , e]) => [f, e]),
     [['head_sha', false], ['head_at', false]]);
   // The report: unjudged reads counted apart, and the mirror's age on reads with a checks mismatch.
