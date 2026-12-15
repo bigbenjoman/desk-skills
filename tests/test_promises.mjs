@@ -917,14 +917,26 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   mkdirSync(st, { recursive: true });
   writeFileSync(join(st, 'supervisor.log'), '== 2026-12-12T20:50:00Z pass: exit 0\nadvanced: DS-1 handed off at Stage 4: queued for a fresh session from Stage 4b\n');
   const words = 'the machine\'s worker cap (autopilot-concurrency) is 1 / 1, set by hand: "override: set by hand with desk-env machine set"';
-  const cctx = (capHeld) => ({ dirs: { state: st }, platform: 'linux', wsl: false, ghRepo: 'o/r', gh: () => [], row: (id) => (id === 'batches-run-by' ? 'supervisor' : null), machine: () => null, perm: () => 'yes', lever: () => false, capHeld });
+  const cctx = (capHeld, cloudStarts = () => false) => ({ dirs: { state: st }, platform: 'linux', wsl: false, ghRepo: 'o/r', gh: () => [], row: (id) => (id === 'batches-run-by' ? 'supervisor' : null), machine: () => null, perm: () => 'yes', lever: () => false, capHeld, cloudStarts });
   const at = Date.parse('2026-12-12T23:54:00Z');
-  const row = (capHeld, id = 'handoff-spawn') => check([flow(id)], cctx(capHeld), at)[0];
+  const row = (capHeld, id = 'handoff-spawn', cloud) => check([flow(id)], cctx(capHeld, cloud), at)[0];
   t('DS-1647 a handed-off worker not spawned for 3h with no cap held is a stopped flow', row(() => null).state, 'never');
-  const held = row(() => words);
+  const asked = [];
+  const held = row((b) => { asked.push(b); return words; });
   t('DS-1647 while a cap set by hand holds the slot it is n/a, naming the cap, and owes nothing', [held.state, held.why.startsWith(`${words}, and it leaves no slot to start one: called for 3h ago`), held.due], ['n/a', true, undefined]);
-  t('DS-1647 every flow that needs a spawn says so', FLOWS.filter((f) => f.spawns).map((f) => f.id).sort(), ['capture-try', 'fix-try', 'handoff-spawn', 'worker-resume']);
+  t('DS-1647 the cap read is the standing batch\'s, whose log holds the call', asked, [null]);
+  t('DS-1647 every flow that needs a spawn says where it may start', Object.fromEntries(FLOWS.filter((f) => f.spawns).map((f) => [f.id, f.spawns])),
+    { 'handoff-spawn': 'either', 'worker-resume': 'local', 'capture-try': 'either', 'fix-try': 'either' });
+  // review of PR 2672: the machine cap never gates a cloud start, so a flow a cloud session could serve stays broken.
+  t('DS-1647 a flow that may start in the cloud, in a repo that starts cloud sessions, is broken whatever the cap', row(() => words, 'handoff-spawn', () => true).state, 'never');
+  t('DS-1647 and so where it cannot read whether the repo starts them', row(() => words, 'handoff-spawn', () => undefined).state, 'never');
+  // ... and a cap hold in one batch does not excuse a flow another batch owes.
   writeFileSync(join(st, 'supervisor.log'), '== 2026-12-11T20:50:00Z pass: exit 0\n');
+  mkdirSync(join(st, 'batches', 'b2'), { recursive: true });
+  writeFileSync(join(st, 'batches', 'b2', 'supervisor.log'), '== 2026-12-12T20:50:00Z pass: exit 0\nadvanced: DS-1 handed off at Stage 4: queued for a fresh session from Stage 4b\n');
+  t('DS-1647 a cap that held only another batch leaves the owing batch\'s flow broken', row((b) => (b === 'b1' ? words : null)).state, 'never');
+  t('DS-1647 a cap that held the owing batch reads n/a', row((b) => (b === 'b2' ? words : null)).state, 'n/a');
+  writeFileSync(join(st, 'batches', 'b2', 'supervisor.log'), '== 2026-12-11T20:50:00Z pass: exit 0\n');
   t('DS-1647 a flow that needs no spawn is broken as before, whatever the cap', row(() => words, 'desk-q-audit').state, 'never');
 }
 

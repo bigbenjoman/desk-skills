@@ -36,7 +36,8 @@ and the repo-stalled check does not list the stop it makes; a failing health che
 supervisor is still listed. A machine worker cap set by hand (`desk-env machine set
 autopilot-concurrency=<n>`) that leaves no slot is a stop on purpose too: the repo-stalled check does
 not list it, the pass's why-idle line names the cap and its override note, and the promised flows
-that need a spawn read `n/a`. A cap worker-cap-adjust lowered, or the memory ceiling, is still listed.
+that need a spawn on this computer read `n/a` in the batch it held; one a cloud session could start, in
+a repo that starts them, is still listed. A cap worker-cap-adjust lowered, or the memory ceiling, is still listed.
 
 **Lease your port range at Stage 0b, before any worker spawns**, by the port lease kind's mode
 (`desk-env lease mode port`):
