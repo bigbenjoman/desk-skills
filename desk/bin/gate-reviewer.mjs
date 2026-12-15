@@ -3,18 +3,19 @@
 // fix-tries step reads that reviewer's reviews on every ready PR waiting for it; the pass records here,
 // per reviewer login, the latest review it saw, how long each of its recent reviews took after the PR
 // first waited on it, and which PRs wait now, in <repo state>/gate-reviewer.json:
-//   { reviewers: { <login>: { last: ISO|null, lags: [minutes], seeded?: ISO, waiting: { <pr>: { head, since, batch? } } } },
+//   { reviewers: { <login>: { last: ISO|null, lags: [minutes], seeded?: ISO, asked?: { id, since }, waiting: { <pr>: { head, since, batch? } } } },
 //     outages: [{ login, from, to: ISO|null }] }   (outagesAfter)
 // A reviewer new to the record is seeded from GitHub once (seedOf): its latest review on the repo, its
 // recent lags, and when each PR waiting on it began waiting, so an outage already under way when the
 // record starts reads as down at once, from when it began.
 // Down is: ready PRs waiting on it, none reviewed for longer than its threshold (four times its recent
 // median lag, at least an hour), and no review from it in that time. The pass then puts one repo-level
-// ask to the person in place of each PR's wait, and drops it on the reviewer's next review.
+// ask to the person in place of each PR's wait, within working hours only, and drops it on the
+// reviewer's next review. The reviewer's `asked` ({ id, since }) is the ask raised for its quiet spell.
 import { existsSync, readFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeJsonAtomic, lock, unlock } from './dir-lock.mjs';
-import { addAsk, settleReviewer } from './asks.mjs';
+import { addAsk, readAsks, settleReviewer } from './asks.mjs';
 import { loginIn } from './gate.mjs';
 
 export const FLOOR_MIN = 60;
@@ -208,15 +209,43 @@ export function verdict(rec, login, now = Date.now()) {
 }
 
 // The ask for a reviewer that reads as down, and a message the person can send as it is. `owner`: who
-// runs it, from §4 Infra and security owner, or null. -> { text, draft }
+// runs it, from §4 Infra and security owner, or null. -> { text, draft, contract (needs-you-contract.mjs) }
 export function downAsk(login, v, { repo, owner = null } = {}) {
   const prs = v.prs.map((n) => `#${n}`).join(', ');
   const n = v.prs.length;
   const when = v.lastSeen ? `since ${v.since}` : `since ${v.since}, when the oldest PR began waiting on it`;
   const draft = `${owner ? `Hi ${owner}, ` : ''}${login} has posted no review on ${repo} ${when}, and ${n} ready PR${n === 1 ? ' is' : 's are'} waiting on it (${prs}). It usually reviews well within ${Math.round(v.threshold / 4)} minutes. Could you check whether it is running?`;
   const text = `gate reviewer down: ${login} has posted no review ${when} (over ${v.threshold} minutes, four times its usual wait), and ${n} ready PR${n === 1 ? ' is' : 's are'} waiting on it (${prs}). ${owner ? `${owner} runs it (§4 Infra and security owner): send` : 'Send whoever runs it'} this as it is: "${draft}". This clears itself on ${login}'s next review`;
-  return { text, draft };
+  const contract = {
+    blocked: `${prs}: ${n === 1 ? 'it cannot' : 'none of them can'} merge until ${login} reviews ${n === 1 ? 'it' : 'them'}`,
+    why_you: `only ${owner ?? 'whoever runs it'} can restart ${login}, and desk has no way to reach them`,
+    recommendation: `send ${owner ?? 'whoever runs it'} the message above`,
+    if_silent: `${n === 1 ? 'the PR waits' : 'the PRs wait'} for ${login} to review; each pass checks again and drops this on its next review`,
+  };
+  return { text, draft, contract };
 }
+
+// Working hours, when a down reviewer is put to the person: Monday to Friday, local time, from the first
+// of `times` (§3b Check-in times, digest.mjs checkinTimes's, sorted) to the last, or to midnight with one.
+// -> { open, next (a Date: the next start, null while open) }
+export function workingHours(times, now = Date.now()) {
+  const d = new Date(now);
+  const hm = (t) => t.split(':').map(Number);
+  const at = (day, [h, m]) => new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, m);
+  const weekday = (x) => x.getDay() >= 1 && x.getDay() <= 5;
+  const first = hm(times[0]);
+  const end = times.length > 1 && times.at(-1) !== times[0] ? at(d, hm(times.at(-1))) : at(d, [24, 0]);
+  if (weekday(d) && d >= at(d, first) && d < end) return { open: true, next: null };
+  for (let ahead = 0; ahead < 8; ahead++) {
+    const s = at(new Date(d.getFullYear(), d.getMonth(), d.getDate() + ahead), first);
+    if (weekday(s) && s > d) return { open: false, next: s };
+  }
+  return { open: false, next: null };
+}
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const p2 = (x) => String(x).padStart(2, '0');
+const localWhen = (t) => `${DAYS[t.getDay()]} ${t.getDate()} ${MONTHS[t.getMonth()]} ${p2(t.getHours())}:${p2(t.getMinutes())}`;
 
 // A red base's repair PR waiting on a gate reviewer holds every merge into that base behind it, so it
 // is put to the person once it has waited REPAIR_WAIT_MIN, rather than after the reviewer's outage
@@ -246,7 +275,10 @@ export function repairAsk(login, ws, { repo, owner = null, now = Date.now() } = 
 // `seed`: seeded's reader, also the repo-wide read of a reviewer's latest review before it is called
 // down (repoLast), or null to read nothing from GitHub.
 // `urgent(key)`: whether the PR of ticket `key` is a red base's repair, or null where none is.
-export function reviewerStep(state, { seen = [], waits: all = [], now = Date.now(), owner = null, repo = '', dry = false, batch = null, live = null, seed = null, urgent = null } = {}) {
+// `hours`: §3b Check-in times (workingHours), outside which a down reviewer raises no ask, the pass line
+// saying when it will; null asks at any hour. An ask the person took off the list is not raised again
+// while the same quiet spell (its `since`) goes on.
+export function reviewerStep(state, { seen = [], waits: all = [], now = Date.now(), owner = null, repo = '', dry = false, batch = null, live = null, seed = null, urgent = null, hours = null } = {}) {
   const waits = urgent ? all.map((w) => (urgent(w.key) ? { ...w, repair: true } : w)) : all;
   if (!seen.length && !waits.length && !hasRecord(state)) return [];
   // The record is the repo's, shared by its batches' passes: read, changed and written under its lock.
@@ -256,9 +288,9 @@ export function reviewerStep(state, { seen = [], waits: all = [], now = Date.now
       return [...waits.map((w) => w.line), `gate reviewer: its record could not be locked (${firstLine(e)}), so whether it is down is not known this pass`];
     }
   }
-  try { return step(state, { seen, waits, now, owner, repo, dry, batch, live, seed }); } finally { if (held) unlock(held); }
+  try { return step(state, { seen, waits, now, owner, repo, dry, batch, live, seed, hours }); } finally { if (held) unlock(held); }
 }
-function step(state, { seen, waits, now, owner, repo, dry, batch, live, seed }) {
+function step(state, { seen, waits, now, owner, repo, dry, batch, live, seed, hours }) {
   const lines = [];
   let rec;
   let sd;
@@ -295,14 +327,29 @@ function step(state, { seen, waits, now, owner, repo, dry, batch, live, seed }) 
     }
     down.add(login);
     downSince[login] = v.since;
-    const { text } = downAsk(login, v, { repo, owner });
-    lines.push(`gate reviewer: ${login} reads as down: no review since ${v.since}, over its ${v.threshold}-minute threshold, while ${v.prs.length} ready PR(s) wait on it (${v.prs.map((n) => `#${n}`).join(', ')}): on the needs-you list in place of each PR's wait`);
+    const { text, contract } = downAsk(login, v, { repo, owner });
+    const reads = `gate reviewer: ${login} reads as down: no review since ${v.since}, over its ${v.threshold}-minute threshold, while ${v.prs.length} ready PR(s) wait on it (${v.prs.map((n) => `#${n}`).join(', ')})`;
+    const wh = hours?.length ? workingHours(hours, now) : { open: true };
+    if (!wh.open) {
+      lines.push(`${reads}: outside working hours (Monday to Friday, ${hours[0]} to ${hours.length > 1 ? hours.at(-1) : 'midnight'} local), so no one is asked now; it is put on the needs-you list at the next working-hours start${wh.next ? `, ${localWhen(wh.next)}` : ''}, if still down`);
+      continue;
+    }
+    const asked = rec.reviewers[login].asked;
+    if (asked?.since === v.since && !readAsks(state).some((a) => a.id === asked.id)) {
+      lines.push(`${reads}: needs-you ask ${asked.id} for this quiet spell was taken off the list, so it is not raised again until ${login} reviews or a new spell starts`);
+      continue;
+    }
+    lines.push(`${reads}: on the needs-you list in place of each PR's wait`);
     if (dry) continue;
     try {
       // The same outage keeps its ask, its text brought up to date; an ended one's ask goes for a fresh one.
       settleReviewer(state, (a) => a.login === login && ended(a));
-      addAsk(state, text, now, { settles: 'reviewer', login });
+      const { id } = addAsk(state, text, now, { settles: 'reviewer', login, contract });
+      rec.reviewers[login] = { ...rec.reviewers[login], asked: { id, since: v.since } };
     } catch (e) { lines.push(`gate reviewer: the ask for ${login} could not be recorded (${firstLine(e)})`); }
+  }
+  for (const login of Object.keys(rec.reviewers)) {
+    if (!down.has(login) && rec.reviewers[login].asked) { const { asked, ...r } = rec.reviewers[login]; rec.reviewers[login] = r; }
   }
   const repairs = new Set();
   for (const login of Object.keys(rec.reviewers)) {
