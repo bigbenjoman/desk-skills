@@ -546,10 +546,10 @@ import {
   keepReviewResults,
   prBodyIn,
   readLog,
-  saidDone,
   sameStep,
   settleSteps,
   workerMarkers,
+  workerSaidDone,
 } from './harvest.mjs';
 import {
   SERVER_BACKOFF_STEPS,
@@ -3501,7 +3501,7 @@ runPhase({
   report,
 });
 // Made here, before any resume starts: with lock-exit-resume not acting, it drops this repo's away requests.
-const LOCK_REQUESTS = lockRequestsRun({ env: E, dry: DRY, queueFile: QUEUE_FILE, tickets: () => queue().tickets, report });
+const LOCK_REQUESTS = lockRequestsRun({ env: E, dry: DRY, queueFile: QUEUE_FILE, tickets: () => queue().tickets, rerun: (k) => rerunAllowed.has(k), report });
 const CLEARS_HANDLERS = {
   ...PHASE_HANDLERS,
   'merge-park': (a, s) => {
@@ -5934,11 +5934,9 @@ const rerunAllowed = new Set((process.env.AUTOPILOT_RERUN ?? '').split(/[,\s]+/)
 
 const alreadyFinished = (r) => {
   if (rerunAllowed.has(r.key)) return false;
-  const log = join(STATE, 'logs', `${r.key}.log`);
-  if (!existsSync(log)) return false;
   // Only what the worker printed, read the way harvest reads it: a tool call or tool result that
   // quotes the marker (a grep for it, say) is not the worker finishing.
-  try { return saidDone(readFileSync(log, 'utf8')); } catch { return false; }
+  return workerSaidDone(STATE, r.key) === true;
 };
 
 // A ticket at the front: one a person placed (`--front`, or queue.mjs move or order --placed), not yet

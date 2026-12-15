@@ -2,7 +2,7 @@
 // Read a worker's stream-json log and print what the orchestrator needs: the
 // AUTOPILOT_* markers and the final result. Never print the whole log — that is
 // how the orchestrator's context stops being O(1).
-import { readFileSync, realpathSync, readdirSync, mkdirSync, openSync, closeSync, readSync, statSync, writeFileSync, constants } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, readdirSync, mkdirSync, openSync, closeSync, readSync, statSync, writeFileSync, constants } from 'node:fs';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
@@ -152,6 +152,13 @@ export function saidDone(logText) {
     if (markersIn(saidBy(d)).some(([k]) => k === 'AUTOPILOT_DONE')) return true;
   }
   return false;
+}
+// Whether ticket `key`'s worker said it finished (saidDone), from its log in batch state folder `state`:
+// false where it has no log, null where the log could not be read.
+export function workerSaidDone(state, key) {
+  const log = join(state, 'logs', `${key}.log`);
+  if (!existsSync(log)) return false;
+  try { return saidDone(readFileSync(log, 'utf8')); } catch { return null; }
 }
 // A last stage that is the final one and says it is done: "9/9 done".
 const finalStageDone = (s) => /^(\d+)\/\1\s+done\b/i.test(s?.label ?? '');
