@@ -1225,7 +1225,8 @@ export async function admitByHand(keys, { state = E.stateDir(), by = 'hand', fro
 // reads it. Held behind the spine until it is done (as plan-batch holds every child it seeds), its
 // blockers there, and every unfinished ticket there whose files it shares, so it waits for their PRs
 // to merge, and its blockers in no batch until each is Done and on the batch's base.
-// -> {batch, base, held, outside, rec} or {why}, with `limit` when that triage stopped at a usage limit.
+// -> {batch, base, held, outside, rec} or {why}, with `limit` when that triage stopped at a usage limit,
+// `untriaged` when it failed short of one, and `failed` when a service did (its intake busy, its queue unread).
 async function joinFeature(key, epic, { by, say = () => {}, freeOnBase = false }) {
   const b = liveFeatureBatches().find((x) => x.name === epic);
   if (!b) return { why: `batch ${epic} is no longer live: run /desk-admit ${key} again` };
@@ -1240,13 +1241,13 @@ async function joinFeature(key, epic, { by, say = () => {}, freeOnBase = false }
   // A rule settled it there with no model call: routed to its own repo, or kept out with the rule's reason.
   if (t.rule) {
     const s = ruleSettles(key, t.rule, by);
-    if (s.busy) return { why: `${s.busy}: run /desk-admit ${key} again` };
+    if (s.busy) return { why: `${s.busy}: run /desk-admit ${key} again`, failed: true };
     // A hold also carries its typed condition (`hold`), so intake records the ticket held, not handed.
     return { why: s.routed ?? s.refuse ?? `${s.text}: run /desk-admit ${key} again once ${s.hold.length === 1 ? 'it has' : 'they have'} landed`, ...(s.hold ? { hold: s } : {}) };
   }
-  if (!t.rec) return { why: `${t.why} in feature batch ${epic}: ${triageAgain(t, key)}`, limit: t.limit ?? null };
+  if (!t.rec) return { why: `${t.why} in feature batch ${epic}: ${triageAgain(t, key)}`, limit: t.limit ?? null, untriaged: !t.limit };
   let fq;
-  try { fq = readQueueAt(b.queue); } catch (e) { return { why: `feature batch ${epic}'s queue cannot be read (${e.message})` }; }
+  try { fq = readQueueAt(b.queue); } catch (e) { return { why: `feature batch ${epic}'s queue cannot be read (${e.message})`, failed: true }; }
   const base = fq.base ?? (E.configValue('default-branch') || 'main');
   const holds = holdsFor(t.rec, fq.tickets ?? {}, base, { freeOnBase });
   const reasons = reasonsAgainst(t.rec, holds);
@@ -1290,9 +1291,14 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
   const refuse = (key, text) => { refused.push(key); say(`not admitted ${key}: ${text}`); };
   // The refused tickets a usage limit stopped, refused or put off: each is admitted again once it lifts.
   const limited = new Set();
+  // The refused tickets a service failed for (a queue or GitHub unread, an intake busy, a batch not
+  // started), no fault of the ticket's, and those whose triage failed short of a usage limit, which may be
+  // the ticket's fault or the model's: a caller admitting unattended stops at either (candidates.mjs admitRun).
+  const failed = new Set();
+  const triageFailed = new Set();
   // The tickets ownTicket assigned to the person in this call, for a caller that says so (candidates.mjs admitRun).
   const assigned = [];
-  const done = (extra = {}) => ({ ran: true, lines, admitted, refused, limited: [...limited], plan, epics, assigned, ...extra });
+  const done = (extra = {}) => ({ ran: true, lines, admitted, refused, limited: [...limited], failed: [...failed], untriaged: [...triageFailed], plan, epics, assigned, ...extra });
   // Starting a standing batch has no plan approval, so it needs what standing intake needs.
   const mayStart = E.permission('autopilot-workers') === 'yes';
   // Where §3b Batches run by is `session`, or unset where no supervisor can run, no supervisor runs a
@@ -1312,7 +1318,7 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
   }[code]?.() ?? null);
   const nowhere = (b) => said(closed(b, session) ?? (free(b) && !mayStart && !bySession ? 'free' : null), b);
   let q;
-  try { q = readQueue(); } catch (e) { say(`admits nothing: the queue at ${E.queueFile()} cannot be read (${e.message})`); return done({ refused: keys }); }
+  try { q = readQueue(); } catch (e) { say(`admits nothing: the queue at ${E.queueFile()} cannot be read (${e.message})`); keys.forEach((k) => failed.add(k)); return done({ refused: keys }); }
   // --base: one ticket, onto that feature branch alone, whatever the standing batch is doing.
   const why = into || base ? null : nowhere(q);
   if (why) { say(`admits nothing: ${why}`); return done({ refused: keys }); }
@@ -1342,7 +1348,7 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
     if (drop && by !== 'hand') { refuse(key, drop); continue; }
     if (drop) say(`${key} was dropped as already covered; admitting it all the same, as you named it`);
     const prs = othersPrs(key);
-    if (prs == null) { refuse(key, 'whether another person already has a PR for it could not be read from GitHub: run /desk-admit again'); continue; }
+    if (prs == null) { failed.add(key); refuse(key, 'whether another person already has a PR for it could not be read from GitHub: run /desk-admit again'); continue; }
     const theirs = othersWork(prs);
     if (theirs?.refuse) { refuse(key, theirs.refuse); continue; }
     if (theirs?.done) { say(`${key} is ${theirs.done}: nothing triaged or admitted`); continue; }
@@ -1384,7 +1390,7 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
     if (!away) return false;
     const there = inBatch(key, away.held, away.batch);
     if (there) sayThere(key, away.held, there);
-    else refuse(key, away.why);
+    else { if (away.unreadable) failed.add(key); refuse(key, away.why); }
     return true;
   };
 
@@ -1406,7 +1412,7 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
     // condition in code rather than triaging it again.
     if (t.rule) {
       const s = ruleSettles(key, t.rule, by);
-      if (s.busy) return refuse(key, `${s.busy}: run /desk-admit ${key} again`);
+      if (s.busy) { failed.add(key); return refuse(key, `${s.busy}: run /desk-admit ${key} again`); }
       if (s.refuse) return refuse(key, s.refuse);
       const reg = readIntake(state);
       if (s.hold) {
@@ -1422,7 +1428,7 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
       routed.push(key);
       return say(`${key} ${s.routed}`);
     }
-    if (!t.rec) { if (t.limit) limited.add(key); return refuse(key, `${t.why}: ${triageAgain(t, key)}`); }
+    if (!t.rec) { (t.limit ? limited : triageFailed).add(key); return refuse(key, `${t.why}: ${triageAgain(t, key)}`); }
     if (isEpic({ name: t.rec.type })) {
       // Each epic runs as its own feature batch, beside the standing batch and any other epic's.
       if (liveFeatureBatches().some((b) => b.name === key)) return refuse(key, `an epic, and its feature batch ${key} is already running: admit its children, which join that batch`);
@@ -1496,6 +1502,8 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
       const j = await joinFeature(key, joinTo, { by, say, freeOnBase: !!onto });
       limit ??= j.limit ?? null;
       if (j.limit) limited.add(key);
+      if (j.failed) failed.add(key);
+      if (j.untriaged) triageFailed.add(key);
       const why = r.elsewhere.epic ? `${key} is a child of epic ${joinTo}, but not admitted into its feature batch` : `${r.elsewhere.why}, but it was not admitted there`;
       r = j.why ? { admitFailed: `${why}: ${j.why}` } : j;
       feature = j.batch ?? null;
@@ -1505,6 +1513,7 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
     const fail = r.unreadable ?? (r.closed && said(r.closed, r.cur)) ?? r.elsewhere?.why ?? r.reasons?.join('; ')
       ?? (r.startFailed && `a standing batch could not be started (${r.startFailed})`) ?? r.admitFailed;
     if (r.closed === 'unrun') unrunKeys.push(key);
+    if (r.unreadable || r.startFailed || r.elsewhere?.unreadable) failed.add(key);
     if (fail) return refuse(key, fail);
     took ??= logTaken(key, rec, state, r.free);
     const reg = readIntake(state);
