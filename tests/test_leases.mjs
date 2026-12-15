@@ -1330,8 +1330,8 @@ try {
         t('DS-1700 AC3 a repo with no autopilot state here has no supervisor to wake: nothing is written', [none.status !== 0, existsSync(join(home, '.desk-autopilot'))], [true, false]);
         mkdirSync(join(home, '.desk-autopilot', 'acme__web'), { recursive: true });
         const w = wake('acme__web', 'DS-15');
-        t('DS-1700 AC1 wakeBatch writes <ticket>.<ts>.json in the repo\'s exits folder, as a worker exit does, and leaves no temporary file',
-          [w.status, /^DS-15\.\d+\.json$/.test(readdirSync(ex).join(' ')), w.stdout.trim().startsWith(ex)], [0, true, true]);
+        t('DS-1700 AC1 wakeBatch writes <ticket>.<ts>w.json in the repo\'s exits folder, as a worker exit does, and leaves no temporary file',
+          [w.status, /^DS-15\.\d+w\.json$/.test(readdirSync(ex).join(' ')), w.stdout.trim().startsWith(ex)], [0, true, true]);
         t('DS-1700 a repo or ticket that is not a safe name wakes nothing', [wake('../x', 'DS-1').status !== 0, wake('acme__web', '../DS-1').status !== 0, readdirSync(ex).length], [true, true, 1]);
       }
       // AC4: the pass drops the away request of an ended ticket; one whose run is live stays.
