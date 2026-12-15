@@ -53,6 +53,9 @@ export const BEHAVIOURS = Object.freeze([
     what: 'each suite tests/run.sh starts holds one machine-wide job token, so parallel runs cannot oversubscribe the cores' },
   { name: 'lock-durable-requests', where: 'machine', shipped: '2026-12-01', default: 'off', isNew: true,
     what: 'a resumable lock request keeps its place when its worker exits, so the resume the pass starts does not queue again from the back' },
+  // opt-in: 2026-12-12 desk (DS-1149): it runs in shadow first, and goes on only where the gate report shows standing waits over the queue deadline, so no channel turns it on
+  { name: 'lock-exit-resume', where: 'machine', shipped: '2026-12-04', default: 'off', isNew: false,
+    what: 'a worker whose suite finds the lock busy leaves a resumable request and ends parked until a slot is free, so it holds no worker slot while it waits; shadow only logs where it would' },
   { name: 'person-use', where: 'machine', shipped: '2026-11-27', default: 'off', isNew: true,
     what: 'while the person uses this computer the local worker cap loses the workers their measured use leaves no room for, never under its floor, so desk keeps out of their way' },
   { name: 'vmmem-reclaim', where: 'machine', shipped: '2026-11-28', default: 'off', isNew: true,
@@ -69,6 +72,8 @@ export const BEHAVIOURS = Object.freeze([
     what: 'one mirror daemon per computer keeps every configured repo\'s open PRs, their checks and reviews on disk, read with mirror.mjs read and wait; in shadow, so nothing reads it yet' },
   { name: 'github-reserve', where: 'machine', shipped: '2026-12-05', default: 'off', isNew: true,
     what: 'the GitHub mirror keeps 15% of each rate-limit bucket in reserve for merges, review posts and your own sessions: below it, it reads each repo at most every 5 minutes and defers display-only refreshes' },
+  { name: 'github-mirror-reads', where: 'machine', shipped: '2026-12-06', default: 'off', isNew: true,
+    what: 'the gate, the pass and the merge driver read PRs from the GitHub mirror instead of GitHub, reuse a verdict while a PR is unchanged, and merge only after one live read of its head; turn it on once the mirror shadow report shows its copies agree' },
   { name: 'github-budget-hold', where: 'machine', shipped: '2026-12-06', default: 'off', isNew: true,
     what: 'a pass starts no worker on this computer while the GitHub core or GraphQL budget is below the reserve (used up, with github-reserve off) and resets over 10 minutes from now, and tickets parked on the limit wait its reset plus up to 2 minutes' },
 ].map((r) => Object.freeze(r)));

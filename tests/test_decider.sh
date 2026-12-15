@@ -111,7 +111,7 @@ handed(){ node -e 'console.log(Object.values(JSON.parse(require("fs").readFileSy
 questions(){ node --input-type=module -e "import { openQuestions } from '$B/digest.mjs'; for (const q of openQuestions({ slug: 'acme__widgets', state: '$T/state', queue: '$DESK_QUEUE' })) console.log(q.ticket + '|' + q.kind + '|' + q.text);"; }
 
 # ---- AC1 and AC7: a lane A park asking for more agent work is requeued ----------------------------
-Q='"A":{"key":"A","state":"parked","lane":"A","park":{"question":"needs another round: the tests fail"}}'
+Q='"A":{"key":"A","state":"parked","lane":"A","added_at":"2026-10-20T08:00:00.000Z","park":{"question":"needs another round: the tests fail"}}'
 queue "{$Q}"; verdict "$(parked A "needs another round: the tests fail")"; echo "requeue A" > "$T/claude.mode"
 out=$(tick); settle
 check "AC1: one headless session starts" '[ "$(calls)" = 1 ] && grep -q "decider: started (pid [0-9]*) for A" "$LOG"'
@@ -125,6 +125,9 @@ out=$(tick)
 check "AC1: what it did is in the batch notes" 'grep -q "^- \[decider\] .* A: requeued A for more agent work$" "$T/state/batch-notes.md"'
 check "AC8: the report gives the cost and what it settled" 'grep -q "decider .*: \$0.12; settled A (requeued A for more agent work); handed to the digest nothing" "$LOG"'
 check "AC1: nothing handed on" '[ -z "$(handed)" ]'
+usage(){ jq -c '[.ticket, .admitted_at, .caller, .usd]' "$HOME/.desk-autopilot/costs/usage.jsonl" | tail -1; }
+check "DS-1623 AC1: its usage line carries the one ticket it was about, its admission and its caller" '[ "$(usage)" = "[\"A\",\"2026-10-20T08:00:00.000Z\",\"decider\",0.1234]" ]'
+check "DS-1628 AC1: its row holds the fingerprint of its inputs, the version and the verdict" 'grep -qE "\"caller\":\"decider\".*\"fingerprint\":\"[0-9a-f]{16}\",\"fingerprint_version\":[0-9]+,\"verdict\":\[\[\"A\",\"requeued\"\]\]" "$T/state/decider.jsonl"'
 
 # ---- AC2: a lane C park goes to the digest with its question, no session, no requeue ---------------
 mark
@@ -218,12 +221,16 @@ cp "$T/config.good" "$CFG"
 mark; queue '{}'; echo "hand" > "$T/claude.mode"
 verdict '{"status":"show_person","code":11,"message":"x","waiting":["BASE GATE: failed on main. Fix it on main"],"parked":[],"notify":true,"push":[]}'
 out=$(tick); settle; out=$(tick)
+check "DS-1623 AC5: a session about the batch has a usage line with its caller and no ticket" '[ "$(usage)" = "[null,null,\"decider\",0.05]" ]'
 check "a batch-level line is handed on as the batch's" 'questions | grep -q "^BASE GATE|batch|BASE GATE: failed on main. Fix it on main (a product call)"'
 page=$(node --input-type=module -e "import { renderPage } from '$B/digest.mjs'; console.log(renderPage({ slot: '2026-10-23T08:00', since: null, groups: [{ slug: 's', questions: [{ ticket: 'BASE GATE', kind: 'batch', text: 'x' }], decisions: [] }] }));")
 check "the digest offers no answer command for it" 'grep -q "no answer to record" <<< "$page" && ! grep -q "answer s BASE GATE" <<< "$page"'
 verdict '{"status":"nothing_yet","code":10,"message":"no change this pass","waiting":[],"parked":[],"notify":false,"push":[]}'
 out=$(tick)
-check "a quiet pass drops what no pass lists any more" '[ -z "$(handed)" ]'
+check "DS-1663: a quiet pass keeps a waiting line no pass lists any more on the digest, marked unlisted, through its grace" '[ -n "$(handed)" ] && grep -q "\"unlisted\"" "$T/state/handed.json"'
+node -e 'const f = process.argv[1], fs = require("fs"), r = JSON.parse(fs.readFileSync(f, "utf8")); for (const e of Object.values(r)) if (e.unlisted) e.unlisted = new Date(Date.now() - 3 * 3600e3).toISOString(); fs.writeFileSync(f, JSON.stringify(r))' "$T/state/handed.json"
+out=$(tick)
+check "a quiet pass drops what no pass lists any more once its grace has run out" '[ -z "$(handed)" ]'
 
 # ---- an answer in an idle batch ends idle, so a session acts on it -----------------------------------
 mark; echo "hand" > "$T/claude.mode"
@@ -671,26 +678,29 @@ out.push(item(L1).id === item(L1B).id, waitKey(L1) === waitKey(L1B), item(L2).id
 const a = item(L1);
 const b = item(L1B);
 handItems(S, presort([a]).hand, at(0));
+// A wait line left out stays through its 2-hour grace, so each leaving below is two passes apart.
 pruneHanded(S, [], at(1));
+pruneHanded(S, [], at(3.5));
 out.push(Object.keys(readHanded(S)).length, !!readGone(S)[a.id]);
-const r1 = pruneHanded(S, [b], at(2));
-const again = handItems(S, presort([b]).hand, at(2));
+const r1 = pruneHanded(S, [b], at(4));
+const again = handItems(S, presort([b]).hand, at(4));
 const e1 = readHanded(S)[b.id];
 out.push(r1.back.map((e) => e.ticket + ':' + e.repeats).join(), again.length, e1.at === at(0).toISOString(), e1.text === L1B, e1.repeats, !readGone(S)[a.id]);
-pruneHanded(S, [], at(3));
-const r2 = pruneHanded(S, [a], at(28));
-const later = handItems(S, presort([a]).hand, at(28));
-out.push(r2.back.length, later.map((x) => x.repeats).join(), readHanded(S)[a.id].repeats, readHanded(S)[a.id].at === at(28).toISOString(), !readGone(S)[a.id]);
-pruneHanded(S, [], at(29));
-writeFileSync(S + '/briefings/DS-1091.md', '\n## Answer from the user (' + at(29.5).toISOString() + ')\n\nrun it first\n');
-const r3 = pruneHanded(S, [a], at(30));
-const answered = handItems(S, presort([a]).hand, at(30));
+pruneHanded(S, [], at(5));
+const r2 = pruneHanded(S, [a], at(32));
+const later = handItems(S, presort([a]).hand, at(32));
+out.push(r2.back.length, later.map((x) => x.repeats).join(), readHanded(S)[a.id].repeats, readHanded(S)[a.id].at === at(32).toISOString(), !readGone(S)[a.id]);
+pruneHanded(S, [], at(33));
+writeFileSync(S + '/briefings/DS-1091.md', '\n## Answer from the user (' + at(33.5).toISOString() + ')\n\nrun it first\n');
+const r3 = pruneHanded(S, [a], at(34));
+const answered = handItems(S, presort([a]).hand, at(34));
 out.push(r3.back.length, !readGone(S)[a.id], answered.length, answered[0]?.repeats ?? 0);
 const c = item(L2);
-handItems(S, presort([c]).hand, at(30));
-pruneHanded(S, [], at(31));
+handItems(S, presort([c]).hand, at(34));
+pruneHanded(S, [], at(35));
+pruneHanded(S, [], at(37.5));
 const kept = !!readGone(S)[c.id];
-pruneHanded(S, [], at(31 + 7 * 24));
+pruneHanded(S, [], at(37.5 + 7 * 24));
 out.push(kept, !readGone(S)[c.id]);
 out.push(item('DS-1091: waits for DS-1073, a higher priority').id === item('DS-1091: held behind DS-1073 by the priority rule').id,
   item('DS-1091: waits for DS-1073, a higher priority').id !== item('DS-1091: waits for DS-1050, a higher priority').id,
@@ -711,6 +721,46 @@ writeFileSync(S + '/handed.json', JSON.stringify({ 'park-old': { id: 'park-old',
 const r5 = pruneHanded(S, [ap], at(51));
 const agedAgain = handItems(S, presort([ap]).hand, at(51));
 out.push(ap.text !== P2, Object.keys(r5.kept).join() === ap.id, readHanded(S)[ap.id]?.at === at(50).toISOString(), agedAgain.length);
+// A wait line left out for less than its grace goes on as it was, with no tombstone or repeat.
+const fresh = () => { writeFileSync(S + '/handed.json', '{}'); writeFileSync(S + '/handed-gone.json', '{}'); };
+fresh();
+const w = item(L1);
+handItems(S, presort([w]).hand, at(60));
+pruneHanded(S, [], at(61));
+const held = readHanded(S)[w.id];
+const r6 = pruneHanded(S, [item(L1B)], at(62.5));
+out.push(!!held?.unlisted, held?.unlisted === at(61).toISOString(), r6.back.length, !readGone(S)[w.id], readHanded(S)[w.id]?.unlisted === undefined, readHanded(S)[w.id]?.at === at(60).toISOString(), readHanded(S)[w.id]?.text === L1B);
+// Its ticket done, an idle batch (grace false), a park, or an answer since it was handed on: it leaves at once.
+pruneHanded(S, [], at(63), { q: { tickets: { 'DS-1091': { key: 'DS-1091', state: 'done' } } } });
+out.push(!readHanded(S)[w.id], !!readGone(S)[w.id]);
+const c2 = item(L2);
+handItems(S, presort([c2]).hand, at(64));
+pruneHanded(S, [], at(65), { grace: false });
+out.push(!readHanded(S)[c2.id], !!readGone(S)[c2.id]);
+const p = deciderItems({ parked: [{ key: 'DS-313', question: P3 }] }, {})[0];
+handItems(S, [{ item: p, why: 'w' }], at(66));
+pruneHanded(S, [], at(67));
+out.push(!readHanded(S)[p.id], !!readGone(S)[p.id]);
+const w2 = item(L2B);
+handItems(S, presort([w2]).hand, at(70));
+writeFileSync(S + '/briefings/DS-1064.md', '\n## Answer from the user (' + at(70.5).toISOString() + ')\n\nok\n');
+pruneHanded(S, [], at(71));
+out.push(!readHanded(S)[w2.id]);
+// Left out past its grace, it left the digest when the grace ran out: listed again, it is back as a repeat.
+fresh();
+handItems(S, presort([w]).hand, at(80));
+pruneHanded(S, [], at(81));
+const r7 = pruneHanded(S, [w], at(83.5));
+out.push(r7.back.map((e) => e.repeats).join(), readHanded(S)[w.id]?.unlisted === undefined, readHanded(S)[w.id]?.at === at(80).toISOString());
+// An outage line is keyed on the check it holds, whatever PRs and figures it names; an entry recorded under
+// its old key takes the new id.
+const O = (check, prs, secs) => 'OUTAGE — the deploy platform is failing for every PR: "' + check + '" is red on ' + prs.length + ' open PRs (' + prs.map((n) => '#' + n).join(', ') + ') with the same error, "test_with_lock.mjs used ' + secs + ' CPU seconds, over its budget of 30", so no fix try is spent on it and none of them is stuck.';
+const oi = (l) => deciderItems({ waiting: [l] }, q)[0];
+out.push(oi(O('shard 6/6', [2336, 2340, 2342], '113.786')).id === oi(O('shard 6/6', [2303, 2342], '99.429')).id, oi(O('shard 6/6', [2336], '1')).id !== oi(O('shard 4/6', [2336], '1')).id, oi(O('shard 6/6', [1], '1')).kind);
+const o = oi(O('shard 2/6', [2336, 2342], '230.985'));
+writeFileSync(S + '/handed.json', JSON.stringify({ 'wait-oldout': { id: 'wait-oldout', ticket: o.ticket, kind: o.kind, text: O('shard 2/6', [2289], '237.287'), why: 'w', at: at(90).toISOString() } }));
+const r8 = pruneHanded(S, [o], at(91));
+out.push(Object.keys(r8.kept).join() === o.id, readHanded(S)[o.id]?.at === at(90).toISOString());
 console.log(out.join(' '));
 EOF
 out=$(L1="$L1" L1B="$L1B" L2="$L2" L2B="$L2B" P1="$P1" P2="$P2" P3="$P3" node "$T/ds1096.mjs" 2>&1)
@@ -724,14 +774,18 @@ check "DS-1096 AC1: a wait naming one blocker keeps its id reworded; another blo
 check "DS-1096: an entry recorded under its old whole-text id takes the new id, keeps its time and is not handed on again" '[ "$(cut -d" " -f29-32 <<< "$out")" = "true true 0 true" ]'
 check "DS-1096: a failed base gate's red checks and its summary on one promotion PR stay apart; a check line reworded keeps its id; checks differing only in case stay apart" '[ "$(cut -d" " -f33-35 <<< "$out")" = "true true true" ]'
 check "DS-1095: an aged park whose entry predates its ageing marker takes the new id, keeps its time and is not handed on again" '[ "$(cut -d" " -f36-39 <<< "$out")" = "true true true 0" ]'
+check "DS-1663 AC2: a wait line the pass leaves out stays on the digest marked unlisted, and listed again within 2 hours goes on with no tombstone or repeat, its time kept and its text the latest" '[ "$(cut -d" " -f40-46 <<< "$out")" = "true true 0 true true true true" ]'
+check "DS-1663: left out, a wait line whose ticket is done, one in an idle batch, a park, and one answered since it was handed on each leave at once" '[ "$(cut -d" " -f47-53 <<< "$out")" = "true true true true true true true" ]'
+check "DS-1663 AC3: left out past its 2-hour grace, a wait line left the digest when the grace ran out, so listed again it is back as a repeat with its time kept" '[ "$(cut -d" " -f54-56 <<< "$out")" = "1 true true" ]'
+check "DS-1663 AC2: an outage line keeps one id as its PRs and figures change, another check gets another, and an entry under its old key takes the new id with its time" '[ "$(cut -d" " -f57-61 <<< "$out")" = "true true batch true true" ]'
 mark; rm -f "$T/state/handed.json" "$T/state/handed-gone.json"
 queue '{"DS-1091":{"key":"DS-1091","state":"running","lane":"A"}}'
 verdict "$(waits "[\"$(sed 's/"/\\"/g' <<< "$L1")\"]")"; out=$(tick)
 verdict '{"status":"nothing_yet","code":10,"message":"x","waiting":[],"parked":[],"notify":false,"push":[]}'; out=$(tick)
 gone=$(handed | grep -c "^DS-1091|")
 verdict "$(waits "[\"$L1B\"]")"; out=$(tick)
-check "DS-1096 AC1: on the supervisor, the reworded wait is not handed on again, the tick says it is a repeat, and the digest shows its latest text" \
-  '[ "$gone" = 0 ] && [ "$(calls)" = 0 ] && [ "$(grep -c "^decider: handed to the digest without a session: DS-1091" "$LOG")" = 1 ] && grep -q "^decider: listed again within 24 h of leaving the digest, so not handed on again: DS-1091 (repeat 1)$" "$LOG" && questions | grep -q "^DS-1091|handed on|DS-1091: held behind DS-1073"'
+check "DS-1096 AC1 / DS-1663 AC2: on the supervisor, a pass that leaves the wait out keeps it on the digest, and the reworded wait listed again is not handed on again, logs no repeat, and the digest shows its latest text" \
+  '[ "$gone" = 1 ] && [ "$(calls)" = 0 ] && [ "$(grep -c "^decider: handed to the digest without a session: DS-1091" "$LOG")" = 1 ] && ! grep -q "^decider: listed again within 24 h of leaving the digest, so not handed on again: DS-1091" "$LOG" && questions | grep -q "^DS-1091|handed on|DS-1091: held behind DS-1073"'
 verdict '{"status":"nothing_yet","code":10,"message":"x","waiting":[],"parked":[],"notify":false,"push":[]}'; out=$(tick)
 
 # ---- the ask ledger: with the ledger lever on, a park handed to the decider is raised and presented by

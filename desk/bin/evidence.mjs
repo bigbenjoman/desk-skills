@@ -12,15 +12,34 @@
 // The run is read back by its id (gh workflow run prints the run's URL). A run whose id was not
 // printed is read as done once DISPATCH_GRACE_MS has passed, so its cells go on from then as any left
 // by a finished run do (undraft.mjs undraftCall).
+import { clipText } from './cut-text.mjs';
+import {
+  CODE_SPAN as SPAN,
+  SCREENSHOT_FILE,
+  configValue,
+  configValues,
+  expandHome,
+  ghRepo,
+  permission,
+  stateDir,
+} from './desk-env.mjs';
+import { failureLines } from './gate.mjs';
+import {
+  isPrNumber,
+  ownOpenPrRefusal,
+  readPrView,
+} from './own-pr.mjs';
+import { evidenceHold } from './preview-db.mjs';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, readdirSync, writeFileSync, mkdirSync, realpathSync } from 'node:fs';
+import {
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SCREENSHOT_FILE, expandHome, configValue, configValues, ghRepo, permission, stateDir, CODE_SPAN as SPAN } from './desk-env.mjs';
-import { clipText } from './cut-text.mjs';
-import { evidenceHold } from './preview-db.mjs';
-import { failureLines } from './gate.mjs';
-import { isPrNumber, ownOpenPrRefusal, readPrView } from './own-pr.mjs';
 
 export const DISPATCH_GRACE_MS = 30 * 60 * 1000;
 
@@ -62,6 +81,18 @@ export const dragFiles = (body) => [...new Set([...outsideCode(body).matchAll(/_
 // The files a body's cells name that `shots` (the file names in the ticket's screenshot directory)
 // does not hold: screenshots nobody took, which a capture try (fix-tries.mjs captureTry) takes.
 export const missingShots = (body, shots) => dragFiles(body).filter((f) => !(shots ?? []).includes(f));
+// The screenshots in `dir` that are one half of a before-<view>/after-<view> pair whose two files are
+// byte for byte the same (desk-pr screenshots.md names them so). [] where a file cannot be read.
+export function samePairs(dir, shots) {
+  const out = [];
+  for (const f of shots) {
+    const m = /^before-(.+)$/i.exec(f);
+    const pair = m && shots.find((g) => g.toLowerCase() === `after-${m[1]}`.toLowerCase());
+    if (!pair) continue;
+    try { if (readFileSync(join(dir, f)).equals(readFileSync(join(dir, pair)))) out.push(f, pair); } catch { /* read as changed */ }
+  }
+  return out;
+}
 // A ticket's screenshot directory: the one its worker was briefed with, or the one a handed-off session
 // printed (images_dir). The pass also uploads from it where no round's log names one.
 export const ticketShotDir = (t, stateDir) => expandHome(t.images_dir ?? join(stateDir, 'images', t.key));

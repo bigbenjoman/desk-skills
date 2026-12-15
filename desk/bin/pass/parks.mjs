@@ -34,19 +34,77 @@
 //   landed {key}                  -> intake.mjs blockerTruth(key) on the default branch: {landed, onBase, open}
 //   unpromoted {key, into}        -> intake.mjs unpromotedBase(key, into): the branch key merged into instead, and its promotion PR into `into`
 //   landed-here {key}             -> whether key is in another configured repo, or landed on the default branch
-import { isHeld, spinePark, leftPark, needsSession, mergedTailPr, holdsKept, stoppedHold, capacityHold, dateHeld, dateHoldOf, badLabelText, UNPROMOTED_AFTER_MS, promotionWords,
-  HELD_PREFIX, passRuns, personStep, triageGate, IDLE_RECHECK_MS, doneOnPr, holdThrough, mergedCurrent, untilHeld, UNTIL_PREFIX, inheritedBlockers, containerSubtasks, deferredChild, deferredMovable, stepLabel } from '../batch-state.mjs';
+//   db-exists {key, names}        -> {missing: the names the Postgres container does not list}, or {error}
+import {
+  HELD_PREFIX,
+  IDLE_RECHECK_MS,
+  UNPROMOTED_AFTER_MS,
+  UNTIL_PREFIX,
+  badLabelText,
+  capacityHold,
+  containerSubtasks,
+  dateHeld,
+  dateHoldOf,
+  deferredChild,
+  deferredMovable,
+  doneOnPr,
+  holdThrough,
+  holdsKept,
+  inheritedBlockers,
+  isHeld,
+  leftPark,
+  mergedCurrent,
+  mergedTailPr,
+  needsSession,
+  noDbPark,
+  passRuns,
+  personStep,
+  promotionWords,
+  spinePark,
+  stepLabel,
+  stoppedHold,
+  ticketDbs,
+  triageGate,
+  untilHeld,
+} from '../batch-state.mjs';
+import {
+  RESTATE_MS,
+  describeCond,
+  recorded,
+  restateLapsed,
+} from '../clears-when.mjs';
 import { cutText } from '../cut-text.mjs';
-import { describeUntil, parseUntil, untilMet } from '../hold-until.mjs';
-import { describeCond, recorded, restateLapsed, RESTATE_MS } from '../clears-when.mjs';
-import { splitOwnEpic, closedUnlanded, isEpic, openLanded } from '../desk-q-eta.mjs';
+import {
+  closedUnlanded,
+  isEpic,
+  openLanded,
+  splitOwnEpic,
+} from '../desk-q-eta.mjs';
 import { keysOf } from '../desk-q-model.mjs';
-import { blockersOf } from '../queue-states.mjs';
+import {
+  redraftable,
+  unrunFields,
+} from '../fix-tries.mjs';
+import {
+  describeUntil,
+  parseUntil,
+  untilMet,
+} from '../hold-until.mjs';
 import { INTAKE_EVERY_MS } from '../intake.mjs';
+import { blockersOf } from '../queue-states.mjs';
 import { personMoves } from '../wait-graph.mjs';
-import { LINKS_MADE, ownWords, deskSteps, parkFollowOn, set, say, foreignParkPr, openPrLine } from './shared.mjs';
-import { redraftable, unrunFields } from '../fix-tries.mjs';
 import { tryLabel } from './fix-tries.mjs';
+import { LOCK_PARK_KIND } from './lock-requests.mjs';
+import {
+  LINKS_MADE,
+  deskSteps,
+  foreignParkPr,
+  openPrLine,
+  ownWords,
+  parkFollowOn,
+  say,
+  set,
+} from './shared.mjs';
 
 // ---- parks whose condition cleared ---------------------------------------------
 // A park that recorded what clears it (clears-when.mjs) is checked each pass, and settled once that
@@ -228,6 +286,11 @@ function* requeueCleared(t, what, lead, s) {
   const wasPutOff = s.putOff.has(t.key);
   const rq = yield { type: 'requeue', key: t.key };
   if (rq.ok && what) yield set(t.key, `cleared=${JSON.stringify({ what })}`);
+  // A park on its lock (lock-exit-resume) that cleared: requeued at the front like any cleared park, its
+  // resume starts as the same run, keeping its handoff counters (pass.mjs recordRunning's spawn reads
+  // lock_resume), so the exit counts as no handoff.
+  const lock = what && t.park?.clears_when?.kind === LOCK_PARK_KIND ? t.park.clears_when : null;
+  if (rq.ok && lock) yield set(t.key, `lock_resume=${JSON.stringify({ pool: lock.pool, at: s.passAt })}`);
   // A park put off with not-now that clears is no longer put off: the same question parked again is
   // asked, and desk-needs-you no longer lists it under Put off.
   let lifted = '';
@@ -236,6 +299,64 @@ function* requeueCleared(t, what, lead, s) {
     lifted = cl.ok ? ', its not-now entry lifted' : `, but its not-now entry could not be lifted (${cl.why})`;
   }
   yield say(t.key, 'clears', rq.ok ? `${lead}: requeued${lifted}` : `${lead}, but the requeue was refused (${String(rq.out).split('\n').pop()}): left parked`);
+}
+
+// ---- parks claiming no database --------------------------------------------
+// A worker that parks saying its worktree has no database of its own (batch-state.mjs noDbPark) is
+// checked against the container: where setup recorded the ticket's per-ticket database (t.database) and
+// the container lists it, the park is a question the machine answers, so the ticket is requeued saying
+// the database exists (cleared.what), never handed to the person; its next briefing names the database
+// and §4 Database migrate (start-local.mjs databaseBrief). Otherwise the result is recorded on the park
+// (park.db_check), so it is checked once and the decider's presort, which leaves an unchecked one to this
+// step, sorts it as any other park. A read that fails is tried again on the next pass, up to
+// DB_READ_TRIES passes (park.db_read_errors), as a container that is restarting answers soon. A second
+// such park right after a requeue that named the database is not requeued again: it is the person's.
+//
+// The snapshot: tickets, dry, container (the Postgres container §4 Local database names, or null), noDb
+// (why no per-ticket database is made, or null: health.mjs perTicketDb). Actions: db-exists {key, names}
+// -> {missing: [names the container does not list]} or {error}.
+export const DB_READ_TRIES = 3;
+const dbCheckable = (t) => t.state === 'parked' && !isHeld(t) && !spinePark(t) && !leftPark(t) && !t.park?.claim?.session && !needsSession(t)
+  && !t.park?.db_check && noDbPark(t.park?.question);
+export function* decideDbParks(s) {
+  for (const t of Object.values(s.tickets)) {
+    if (!dbCheckable(t)) continue;
+    const names = ticketDbs(t.database);
+    const record = (found, why) => set(t.key, `park.db_check=${JSON.stringify({ found, why, at: s.passAt })}`);
+    const why = s.noDb ? `${s.noDb}, so no per-ticket database is made`
+      : !s.container ? 'no Postgres container is named'
+        : !names.length ? 'setup recorded no per-ticket database for it'
+          : noDbPark(t.prev_park?.question) ? 'it parked on its database again after a requeue that named it'
+            : null;
+    if (why) {
+      if (!s.dry) yield record(false, why);
+      yield say(t.key, 'clears', `${t.key}: parked saying it has no database, and ${why}: left for the person`);
+      continue;
+    }
+    const r = yield { type: 'db-exists', key: t.key, names };
+    // Only a read that lists every name requeues. One with no answer, or an error, is tried again on the
+    // next pass, and left for the person once DB_READ_TRIES passes in a row have failed.
+    if (!Array.isArray(r?.missing)) {
+      const tries = (Number(t.park?.db_read_errors) || 0) + 1;
+      const what = `the container ${s.container} could not be read (${r?.error ?? 'no answer'})`;
+      if (tries < DB_READ_TRIES) {
+        if (!s.dry) yield set(t.key, `park.db_read_errors=${tries}`);
+        yield say(t.key, 'clears', `${t.key}: parked saying it has no database, and ${what}: tried again next pass (${tries} of ${DB_READ_TRIES})`);
+        continue;
+      }
+      if (!s.dry) yield record(false, `${what}, ${tries} passes in a row`);
+      yield say(t.key, 'clears', `${t.key}: parked saying it has no database, and ${what}, ${tries} passes in a row: left for the person`);
+      continue;
+    }
+    if (r.missing.length) {
+      const what = `${r.missing.join(', ')} is not in the container ${s.container}`;
+      if (!s.dry) yield record(false, what);
+      yield say(t.key, 'clears', `${t.key}: parked saying it has no database, and ${what}: left for the person`);
+      continue;
+    }
+    const what = `its per-ticket database ${names.join(', ')} exists in the container ${s.container}, and its worktree's §4 Database URL variables point at it`;
+    yield* requeueCleared(t, what, `${t.key}: parked saying it has no database, but ${names.join(', ')} exists in ${s.container}`, s);
+  }
 }
 
 // ---- person-step holds ---------------------------------------------------

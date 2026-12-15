@@ -1,7 +1,7 @@
 // suite: needs-you, part 1 (every item desk-q counts as needing the person, and recording each answer)
 // layer: L2
 // budget: 90 DS-1418 (the unsplit suite ran 294 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08; this part ran 62 s locally where the unsplit one ran 254, so about 72 at p90)
-// covers: desk/bin/needs-you.mjs desk/bin/feedback-options.mjs desk/bin/asks.mjs desk/bin/decider.mjs desk/bin/cloud-worker.mjs skills/desk-needs-you/**
+// covers: desk/bin/needs-you.mjs desk/bin/needs-you-shared.mjs desk/bin/needs-you-uploads.mjs desk/bin/feedback-options.mjs desk/bin/asks.mjs desk/bin/decider.mjs desk/bin/cloud-worker.mjs skills/desk-needs-you/**
 // Fixture repos, queues, heartbeats, triage records and decision logs under a throwaway HOME,
 // DESK_HOME and DESK_CONFIG_ROOT. DESK_HOME/bin links the real scripts, except answer.mjs: a fake
 // that logs each call and then runs the real one. Nothing touches your real ~/.claude or state.
@@ -2020,9 +2020,11 @@ writeFileSync(fq, JSON.stringify({ version: 1, batch: 'f1-batch', base: 'feat/f'
 const fQueue = () => JSON.parse(readFileSync(fq, 'utf8'));
 const omegaList = here('list', 'omega').out.split('\n');
 t('DS-380 a parked ticket offers move, naming the running batch and its base', omegaList.some((l) => l.startsWith('omega M-1 parked') && l.includes('move (move <batch> takes it out of this batch and queues it in another, its next worker on that base: F-1 (on feat/f))')), true);
+const m1Added = queueOf('omega').tickets['M-1'].added_at;
 const m1 = N.record({ word: 'omega', ticket: 'M-1', action: 'move', text: 'F-1' });
 const mv1 = fQueue().tickets['M-1'];
 t('DS-380 AC1 the ticket is out of the first queue and queued in the feature batch', `${m1.ok} ${'M-1' in queueOf('omega').tickets} ${mv1?.state} ${mv1?.moved_from?.base}`, 'true false triaged main');
+t('the moved ticket keeps when it was first added, which its calls\' usage lines name', JSON.stringify(mv1?.moved_from?.admitted), JSON.stringify([m1Added]));
 t('DS-380 AC1 its triage record goes with it, so the feature batch admits it', existsSync(join(fs, 'triage', 'M-1.json')), true);
 t('DS-380 AC1 its next worker starts on the feature branch: the stale worktree and branch cut from main are gone', `${/its next worker starts on feat\/f\. Its worktree .*M-1, cut from main with no work of its own, was removed/.test(m1.line)} ${existsSync(wt('M-1'))} ${og('show-ref', '--verify', '--quiet', 'refs/heads/fix/M-1').status}`, 'true false 1');
 const m2 = N.record({ word: 'omega', ticket: 'M-2', action: 'move', text: 'omega:F-1' });
@@ -2664,6 +2666,59 @@ if (PART === 1) {
   writeFileSync(uq, JSON.stringify({ jobs: [], page: null }));
   t('DS-790 AC4 the pause cleared, the item is gone', `${N.collect().items.some((i) => i.kind === 'upload-page')} ${N.needsCount(rvBatch()).shown - rvBefore}`, 'false 0');
   rmSync(uq);
+}
+
+// ---- uploads that fail at the upload queue are one item for the repo ---------------------------------
+if (PART === 1) {
+  const { settleUploadFault } = await import('../desk/bin/upload-queue.mjs');
+  const rvState = join(env.HOME, '.desk-autopilot', 'acme__rv');
+  const rvBatch = () => N.collect({ word: 'rv' }).scope[0];
+  const faults = (word) => N.collect(word ? { word } : {}).items.filter((i) => i.kind === 'upload-fault');
+  const before = N.needsCount(rvBatch()).shown;
+  const locked = (pid) => `RV-1: image upload to PR #301 did not join the machine's upload queue: the upload queue is locked by pid ${pid} past the 10s wait`;
+  settleUploadFault(rvState, [{ key: 'RV-1', pr: 301, why: locked(41) }]);
+  const [item] = faults();
+  t('DS-1603 AC2 an upload that did not join the queue is listed with its cause and its PR', `${faults().length} ${item?.r.slug} ${item?.need.includes(locked(41))} ${item?.note}`, '1 acme__rv true Waiting for their screenshots: PR #301 (RV-1).');
+  t('DS-1603 AC2 desk-q counts it once, and another repo lists none', `${N.needsCount(rvBatch()).shown - before} ${faults('alpha').length}`, '1 0');
+  const done = N.record({ word: 'rv', ticket: 'upload-fault', action: 'done' });
+  t('DS-1603 AC2 done records nothing and says the next pass tries again', `${done.ok} ${/next pass tries the uploads again/.test(done.line)} ${faults('rv').length}`, 'true true 1');
+  const off = N.record({ word: 'rv', ticket: 'upload-fault', action: 'not-now' });
+  settleUploadFault(rvState, [{ key: 'RV-1', pr: 301, why: locked(42) }]);
+  t('DS-1603 AC2 put off, it stays off while the same fault names another pid', `${off.ok} ${faults('rv').length}`, 'true 0');
+  settleUploadFault(rvState, [{ key: null, pr: null, why: 'the machine\'s upload queue did not run: ENOSPC: no space left on device' }]);
+  t('DS-1603 AC2 another cause in the same outage is listed', faults('rv').length, 1);
+  // Done on the put-off item drops it for good, but only for the outage it was put off in.
+  settleUploadFault(rvState, [{ key: 'RV-1', pr: 301, why: locked(43) }]);
+  const dropped = N.record({ word: 'rv', ticket: 'upload-fault', action: 'done' });
+  t('DS-1603 AC2 dropped, it stays off for the rest of that outage', `${dropped.ok} ${faults('rv').length}`, 'true 0');
+  settleUploadFault(rvState, []);
+  settleUploadFault(rvState, [{ key: 'RV-1', pr: 301, why: locked(44) }], { now: () => Date.now() + 60_000 });
+  t('DS-1603 AC2 the same cause in a later outage is listed', faults('rv').length, 1);
+  rmSync(join(rvState, 'not-now.jsonl'), { force: true });
+  settleUploadFault(rvState, []);
+  t('DS-1603 AC2 a pass with no fault drops it', `${faults('rv').length} ${N.needsCount(rvBatch()).shown - before}`, '0 0');
+  // A second batch of the repo: its outage is its own, and counts only while its passes run.
+  const bq = join(env.DESK_HOME, 'repos', 'acme__rv', 'batches', 'RV-B', 'queue.json');
+  const bs = join(rvState, 'batches', 'RV-B');
+  const beat = (m) => writeFileSync(join(bs, 'orchestrators', 'q.json'), JSON.stringify({ queue: bq, batch: 'rvb-batch', pid: 1, at: minsAgo(m) }));
+  mkdirSync(dirname(bq), { recursive: true });
+  mkdirSync(join(bs, 'orchestrators'), { recursive: true });
+  writeFileSync(bq, JSON.stringify({ version: 1, batch: 'rvb-batch', concurrency: 1, supervised: true, tickets: {} }));
+  beat(1);
+  const full = [{ key: null, pr: null, why: 'the machine\'s upload queue did not run: ENOSPC: no space left on device' }];
+  settleUploadFault(bs, full, { now: () => Date.now() - 3600_000 });
+  t('DS-1603 AC2 another batch\'s fault is listed for the repo', faults('rv').length, 1);
+  N.record({ word: 'rv', ticket: 'upload-fault', action: 'not-now' });
+  const bOff = faults('rv').length;
+  settleUploadFault(rvState, full);
+  t('DS-1603 AC2 put off for one batch, the same cause starting later in another is listed', `${bOff} ${faults('rv').length}`, '0 1');
+  settleUploadFault(rvState, []);
+  rmSync(join(rvState, 'not-now.jsonl'), { force: true });
+  const running = faults('rv').length;
+  beat(600);
+  t('DS-1603 AC2 a batch whose passes have stopped leaves no fault listed', `${running} ${faults('rv').length}`, '1 0');
+  rmSync(dirname(bq), { recursive: true, force: true });
+  rmSync(bs, { recursive: true, force: true });
 }
 
 // ---- DS-396: an idle batch the loaded supervisor runs is not stopped; one with no agent is
@@ -6326,6 +6381,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     'base-fix-start': 'a conflict or merged-tree check resolved by hand in the base worktree',
     'browser-signin': 'signing the shared browser profile in to GitHub',
     'upload-page': 'installing desk again after GitHub changed the upload page',
+    'upload-fault': 'making the upload queue\'s folder writable, where the next pass does not clear it',
     'dead-root': 'deciding what waits on a post-launch or put-off root',
     stalled: 'restarting the passes',
     'repo-stalled': 'clearing what stopped the batch',
@@ -6379,7 +6435,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
   const BOTH = ['proposal', 'repair-wait'];
   const BUILT = {
     1: [...BOTH, 'approve-batch', 'artifacts', 'base-fix-start', 'base-push', 'base-sync', 'browser-signin', 'config', 'dead-root', 'held', 'parked', 'plan', 'pr', 'reviewer', 'session', 'spine',
-      'stalled', 'step', 'stopped', 'subscription-off', 'templates', 'triage', 'upload-page', 'worktree'],
+      'stalled', 'step', 'stopped', 'subscription-off', 'templates', 'triage', 'upload-fault', 'upload-page', 'worktree'],
     2: [...BOTH, 'ask', 'base-no-ci', 'base-red', 'ci-red', 'duplicate', 'follow', 'offline-runner', 'promote', 'promotion-refused', 'routed', 'ticketless', 'unadmitted',
       'plan-first', 'others-prs', 'cloud-archive', 'repo-stalled', 'person-use-hold', 'lease-trial', 'macos-wait'],
   };

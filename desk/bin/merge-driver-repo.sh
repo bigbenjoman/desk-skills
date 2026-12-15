@@ -9,7 +9,8 @@
 #     read afresh each sweep, so a batch made before the driver started and one made while it runs are
 #     covered alike;
 #   - reads the open PRs on every base in one `gh pr list`, without their checks, keeps the author's, and
-#     reads only those PRs' checks (pr-states.mjs), into <state>/merge-driver/open-prs.json. A list
+#     reads only those PRs' checks (pr-states.mjs), into <state>/merge-driver/open-prs.json (the GitHub
+#     mirror's copy, each PR's checks with it, with mirror reads on: merge-driver-lib.sh open_prs). A list
 #     that fails is logged with gh's error and its run of failures (list_failed), and the sweep's batches
 #     then list their own PRs, unless GitHub's rate limit is spent. It is not asked for again until a wait
 #     of 120s, doubled for each failure in a row up to 600s, has passed (list_wait), the batches listing
@@ -27,7 +28,10 @@
 # while no sweep finds any of them changed (or only until the soonest confirmation hold a batch's loop
 # reported ends), and otherwise backs off
 # as an idle driver does, ending the wait once a worker exits or any covered batch's PR leaves draft, at
-# most once every 2 minutes. Its run of idle sweeps is kept in <state>/merge-driver/idle-run.
+# most once every 2 minutes. Its run of idle sweeps is kept in <state>/merge-driver/idle-run. With mirror
+# reads on, an idle sweep has no timer while no base its loops ran reads red: it waits until the GitHub
+# mirror records a change to the repo's PRs (or a wake), and a busy pause ends on such a change too; a
+# mirror down for 10 minutes brings the timed pauses back, logged mirror-degraded.
 # It holds the repo's lock, <state>/merge-driver/repo.lock.d of the standing batch (or of the one batch
 # named), and writes its pid into the lock of each batch it covers, and only while it covers it, so
 # whatever reads a batch's lock sees the driver that merges it. Every lock it holds or points goes when
@@ -46,6 +50,10 @@ IFS="$(printf '\t')" read -r R_STATE R_REPO R_AUTHOR R_BIN R_EXITS <<EOF_R
 $R
 EOF_R
 mkdir -p "$R_STATE/merge-driver" || exit 1
+# shellcheck disable=SC2034  # read by mirror_look and open_prs in merge-driver-lib.sh
+MIRROR_READS="$R_BIN/mirror/reads.mjs"
+# shellcheck disable=SC2034  # read by the mirror waits in merge-driver-lib.sh
+MIRROR_CLI="$R_BIN/mirror/mirror.mjs"
 if [ -n "$LOG" ]; then exec >>"$R_STATE/merge-driver.log" 2>&1; fi
 log(){ echo "$(date -u +%H:%M:%SZ) $*"; }
 
@@ -214,6 +222,10 @@ SWEEP=0; STANDING_LOOP=""
 while true; do
   stop_if_asked
   SWEEP=$((SWEEP + 1)); touch "$R_MARK"; rm -f "$R_LOCK/idle"
+  # How this sweep reads PRs, and the mirror's sequence number its pause waits from (merge-driver-lib.sh
+  # mirror_look): with mirror reads on, an idle sweep waits on the mirror rather than a timer. BASE_DIRS
+  # names the base records this sweep's loops keep (base_held), none until they run.
+  mirror_look "$R_REPO"; BASE_DIRS=()
   SAID_LAST="$SAID_NOW"; SAID_NOW=""
   if [ -n "$LOG" ] && ! [ /dev/fd/1 -ef "$R_STATE/merge-driver.log" ]; then exec >>"$R_STATE/merge-driver.log" 2>&1; fi
   list=$(batches </dev/null) || { say "could not list the repo's batches"; list=""; }
@@ -250,13 +262,22 @@ EOF_P
   # many PRs are open: asked with them, GitHub's GraphQL times the list out (HTTP 502/504) once many PRs
   # are open. Then only the author's are read for their checks and
   # review decision (pr-states.mjs, a few to a query), so a loop reuses an unchanged PR's verdict.
-  shared="$OPEN_PRS"; kept_bases=""; now_s=$(date +%s)
+  # With mirror reads on, the GitHub mirror's list, each PR's state and fingerprint with it (open_prs);
+  # with the mirror down, read live and marked so in the call log (DESK_GH_MIRROR=degraded).
+  shared="$OPEN_PRS"; kept_bases=""; now_s=$(date +%s); mirrored=""; list_unread=""
+  degraded=""; [ "$MIRROR_MODE" != degraded ] || degraded=degraded
   if [ "$LIST_FAILS" -gt 0 ] && [ "$now_s" -lt "$LIST_NEXT" ]; then
     # Backing off after a failed list (list_failed): not asked for this sweep.
     log "the open PR list is not tried again for $((LIST_NEXT - now_s))s more, after $LIST_FAILS failure(s) in a row; each batch lists its own"
     rc=-1
+  elif [ "$MIRROR_MODE" = on ]; then
+    raw=$(open_prs "$R_REPO" "" "$R_AUTHOR" "$LIST_LIMIT" number,title,headRefName,baseRefName,isDraft,author states); rc=$?
+    # Unread: no batch merges, but each one's loop runs, as it turns off an auto-merge armed on an epic PR
+    # it holds (merge-driver.sh epic_pr). -1: no failed list, so it starts no backoff.
+    if [ "$rc" -eq 3 ]; then say "the open PRs are unread this sweep: $(gh_err_line "$GH_ERR") — a fresh copy comes with the mirror's next cycle"; list_unread=1; rc=-1; fi
+    [ "$rc" -ne 0 ] || { printf '%s' "$raw" > "$OPEN_PRS"; mirrored=1; }
   else
-    raw=$(gh pr list --repo "$R_REPO" --state open --limit "$LIST_LIMIT" \
+    raw=$(DESK_GH_MIRROR="$degraded" gh pr list --repo "$R_REPO" --state open --limit "$LIST_LIMIT" \
         --json "number,title,headRefName,baseRefName,isDraft,author" 2>"$GH_ERR"); rc=$?
     if [ "$rc" -eq 0 ] && ! printf '%s' "$raw" | by_author "$R_AUTHOR" > "$OPEN_PRS" 2>"$GH_ERR"; then
       rc=1; printf 'its answer was not a PR list\n' >> "$GH_ERR"
@@ -277,13 +298,15 @@ EOF_P
     shared=""; printf '[]' > "$OPEN_PRS"; kept_bases=$(cat "$LIGHT_BASES" 2>/dev/null)
   else
     list_ok
-    if [ "$(printf '%s' "$raw" | jq length 2>/dev/null || echo 0)" -ge "$LIST_LIMIT" ]; then
+    # The mirror's list is the author's already, each with its state: none is left to read.
+    if [ -n "$mirrored" ]; then :
+    elif [ "$(printf '%s' "$raw" | jq length 2>/dev/null || echo 0)" -ge "$LIST_LIMIT" ]; then
       say "the open PR list reached its limit of $LIST_LIMIT, so each batch lists its own this sweep, and the light loops' bases last recorded are kept"
       shared=""
       # Every author's PRs fill the list, so the author's older ones may be past its end: a base recorded
       # last sweep stays rather than dropping with them.
       kept_bases=$(cat "$LIGHT_BASES" 2>/dev/null)
-    elif full=$(node "$DESK_ENV_DIR/pr-states.mjs" --repo "$R_REPO" < "$OPEN_PRS" 2>"$GH_ERR.states"); [ -n "$full" ]; then
+    elif full=$(DESK_GH_MIRROR="$degraded" node "$DESK_ENV_DIR/pr-states.mjs" --repo "$R_REPO" < "$OPEN_PRS" 2>"$GH_ERR.states"); [ -n "$full" ]; then
       # A PR whose checks could not be read is listed without them, and its loop gates it afresh.
       printf '%s' "$full" > "$OPEN_PRS"
       [ ! -s "$GH_ERR.states" ] || say "could not read the checks of every one of the author's open PRs (gh: $(gh_err_line "$GH_ERR.states")); each one unread is gated afresh"
@@ -325,8 +348,18 @@ EOF_C
   done <<EOF_B
 $LIGHT
 EOF_B
+  # Each batch loop keeps its base record in the batch's state, and a light loop in its base's own folder
+  # (merge-driver.sh RED_STATE): while one reads red, the idle pause below keeps its timer.
+  while IFS="$TAB" read -r _ state _; do [ -z "$state" ] || BASE_DIRS+=("$state"); done <<EOF_D
+$COVER
+EOF_D
+  while IFS= read -r b; do [ -z "$b" ] || BASE_DIRS+=("$R_STATE/merge-driver/bases/$(printf '%s' "$b" | tr '/' '~')"); done <<EOF_D
+$LIGHT
+EOF_D
   # The busy pause backs off only while every sweep finds the same PRs waiting in the same states.
+  # An unread list is asked for again in 60s, whatever the loops found, with the idle run as it stands.
   if [ -n "$merged" ]; then idle_reset; busy_reset "$SEEN"; pause 30
+  elif [ -n "$list_unread" ]; then pause 60
   elif [ -n "$busy" ]; then
     idle_reset; due=$(awk 'NR == 1 || $1 < m { m = $1 } END { print m }' "$DUE" 2>/dev/null)
     if [ -n "$due" ]; then busy_reset "$SEEN"; pause "$(hold_left "$due")"

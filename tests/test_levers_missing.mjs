@@ -62,11 +62,18 @@ function repo(slug, groups, lever, tid, { set = lever, more = [] } = {}) {
     const dir = join(batch ? unwatched : state, 'workers');
     if (g.lost === 'review') lines(join(dir, `${key}.runs.jsonl`), [{ ticket: key, findings_missing: { head: UNSAMPLED, round: 2, reviewer: 'self' } }]);
     else if (g.lost === 'shadow') lines(join(dir, `${key}.findings.jsonl`), [found(key, i % 2), found(key, 0, { round: 2, head: SAMPLED })]);
-    else if (g.review) lines(join(dir, `${key}.findings.jsonl`), [found(key, g.review[i % g.review.length])]);
+    // A rereview-seats arm adopts only once enough of its rounds ran in shadow (its `shadow_rounds`), so each
+    // of its tickets whose outcomes are in ran its round 2 in shadow. The first confirms the P1 the arm found
+    // (missing none), so the shadow-misses signal has a figure; the rest find nothing. One confirmed finding
+    // leaves three lost rounds still crossing the boundary, and one lost round still short of it.
+    else if (g.review) lines(join(dir, `${key}.findings.jsonl`), [found(key, g.review[i % g.review.length]), ...(lever === 'rereview-seats' && g.arm !== 'config' ? [found(key, 0, { round: 2, head: SAMPLED, codex: null, shadow_confirmed: i === 0 ? 1 : 0, shadow_missed: 0 })] : [])]);
     if (g.post_merge?.[i % g.post_merge.length]) reverts.push({ kind: 'revert', ticket: key, pr: seq, merged_at: at(-10), commit: 'c', subject: 's', at: at(-9) });
     const on = ['on', 'adopted'].includes(g.arm) || !['off', 'holdback', 'config'].includes(g.arm);
+    // rereview-seats is weighed on review-stage dollars (levers-evaluate.mjs reviewCost): the fixture's cost is all Stage 4b.
+    const reviewStage = (cost) => (lever === 'rereview-seats' ? { cost_by_stage: [{ stage: '4b', runs: 1, usd: cost }] } : {});
     return {
-      slug, batch, key, type: 'Story', size: seq % 2 ? 'S' : 'M', admitted_at: at(-20), merged_at: at(-10), state: 'done', cost: 10, cost_complete: true,
+      ...reviewStage(g.row?.cost ?? (on ? 9 : 10)),
+      slug, batch, key, type: 'Story', size: seq % 2 ? 'S' : 'M', admitted_at: at(-20), merged_at: at(-10), state: 'done', cost: on ? 9 : 10, cost_complete: true,
       preflight_cost: 0.1, starts: 1, fix_tries: 0, parks: 0, parks_by_class: {}, denials: 1, ci_reds: 0, stage7_redos: 0, review_rounds: 1, pin_mismatch: false,
       start_records: [{ at: at(-19), desk_commit: 'a'.repeat(40), claude_version: '2.4.1', lever_fp: null }],
       pin: { set: on ? set.split('+') : [], arms: { [lever]: g.arm }, trial_ids: { [lever]: tid }, fp: null }, ...g.row,
@@ -109,11 +116,11 @@ const said = (x) => [x.decision, x.reason_code];
 
   // ---- AC2, AC3: those tickets stay in the rates
   // On: 50 tickets, 34 merged, 4 with two fix tries (their review missing), 10 with one (their cost incomplete,
-  // 4 of them merged at $1000 so far). Off: 40, all merged, one fix try each. Every other ticket cost $10.
+  // 4 of them merged at $1000 so far). Off: 40, all merged, one fix try each. Every other ticket cost $9 on and $10 off.
   t('AC2, AC3 acceptance is read over every one of them: 34 of 50 against 40 of 40', guard(x, 'acceptance').est, -0.32);
   t('AC2, AC3 so is rework: 18 fix tries over 50 against 40 over 40', guard(x, 'fix-tries-parks').est, 0.36);
   t('AC3 the sample still leaves the cost-incomplete tickets out, counted', [x.n.on, x.n.outcomes, x.n.excluded.cost_incomplete], [30, { on: 50, off: 40 }, 10]);
-  t('AC3 so does the cost estimate, though four of them merged', x.cost.ratio, 1);
+  t('AC3 so does the cost estimate, though four of them merged', x.cost.ratio, 0.9);
   t('AC3 a cost-incomplete ticket run on other lever code is in no rate', (() => {
     const slug = 'acme__oldcode';
     const r = repo(slug, FIX.on_off.parked_and_failed, 'wrappers', `${slug}/wrappers/initial`);
@@ -254,7 +261,9 @@ const said = (x) => [x.decision, x.reason_code];
   t('AC11 a repair is in no arm\'s count and no list of what is missing', [x.n.on, x.n.outcomes, x.missing_outcomes.review.on.of, x.missing.some((f) => f.includes('base-red'))], [38 + 2, { on: 40, off: 40 }, 40, false]);
   t('AC11 nor is it in the evidence', jsonl(join(stateOf(SLUG), x.evidence_file)).some((e) => e.base_red_repair), false);
   t('AC11 the run prints what the repairs cost, one whose cost is not whole included and counted', ran.detail.at(-1), '  base-red repair spend, in no lever\'s sample: $7.05 over 2 repair(s) (repairs $7.05), 1 with its cost not fully recorded');
-  t('AC1 and the decision line of each lever with missing outcomes', [ran.detail.length, ran.detail[0] === `  wrappers in repairs: adopt (adopt_all_conditions): ${x.reason}`], [2, true]);
+  // The second line is the lever's share of tickets with a complete cost, the third the unattributed
+  // control-plane spend (test_lever_cost.mjs AC6).
+  t('AC1 and the decision line of each lever with missing outcomes', [ran.detail.length, ran.detail[0] === `  wrappers in repairs: adopt (adopt_all_conditions): ${x.reason}`], [4, true]);
   t('AC11 the day\'s pooled record keeps it', jsonl(join(T, 'home', '.desk-autopilot', 'levers', 'pooled-evals.jsonl')).find((p) => p.lever === null)?.repairs, [{ repo: SLUG, name: 'repairs', tickets: 2, usd: 7.05, unknown: 1 }]);
 }
 

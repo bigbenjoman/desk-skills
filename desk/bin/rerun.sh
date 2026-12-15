@@ -68,6 +68,16 @@ $names
 EOF_NAMES
   cd_file="$SD/cooldown-$1"; now=$(date +%s); last=$(cat "$cd_file" 2>/dev/null || echo 0)
   if [ $((now - last)) -lt "$RERUN_COOLDOWN" ]; then log "#$1 red, cooling down ($(( (RERUN_COOLDOWN - (now - last)) / 60 ))m left)"; return; fi
+  # The merge driver, deciding on the GitHub mirror's copy, reads the PR live once first (merge-driver-lib.sh
+  # write_confirm): the reruns wait while it is at another head or a check to rerun no longer failed. The
+  # pass, which runs this file, has no such read here.
+  if declare -F write_confirm >/dev/null; then
+    local -a red=()
+    while IFS= read -r name; do [ -z "$name" ] || red+=("$name"); done <<EOF_RED
+$names
+EOF_RED
+    write_confirm "$1" rerun "$2" ${red[@]+"${red[@]}"} || return
+  fi
   # gate.full reruns every job of each run, so a job that reads other jobs' results reads the new ones.
   full=$(printf '%s' "$g" | jq -r '.gate.full // false')
   preview_lease "$1" "$(printf '%s' "$g" | jq -r '.gate.failing[] | select(.runId != null) | .name')" "$full" || return
@@ -100,6 +110,8 @@ EOF_JOBS
   printf '%s\n' "$names" >> "$SD/reruns-$1-$2"
   ok=$(printf '%s\n' "$ok" | awk 'NF && !seen[$0]++')
   if [ -n "$ok" ]; then
+    # The merge driver tells the GitHub mirror of the reruns, so its next read shows them running.
+    if declare -F mirror_note >/dev/null; then mirror_note "$1"; fi
     printf '%s\n' "$ok" >> "$SD/reruns-ok-$1-$2"
     # Under config §3 standing-ci-rerun yes, listed under Taken for you (standing.mjs); never stops the rerun.
     node "$RERUN_BIN/standing.mjs" taken ci-rerun "reran $(printf '%s' "$ok" | paste -sd ',' - | sed 's/,/, /g') on #$1 at ${2:0:9}" --pr "$1" >/dev/null 2>&1 || true

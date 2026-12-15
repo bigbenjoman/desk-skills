@@ -13,7 +13,9 @@
 //                               and drop (a place whose owner exited, or whose rejoin time passed);
 //                               with lock-order fifo-repair-bounded, pass-over (a repair served before a
 //                               standing want that waited longer), and in shadow, would-serve (at a grant,
-//                               the order fifo-repair-bounded would serve, where it differs). A
+//                               the order fifo-repair-bounded would serve, where it differs); with
+//                               lock-repair-lane shadow, would-lane (a repair the pool refused, where
+//                               on would have tried the repair lane). A
 //                               lock run's grant line names the release that took it (`release`). With
 //                               lock-durable-requests on, a resumable place: keep (its owner left, and it
 //                               stays), resume (its resume took it back), offer, miss, requeue and idle
@@ -47,7 +49,7 @@ import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { alive, lock, sleepSync, unlock, writeJsonAtomic } from './dir-lock.mjs';
-import { DEFAULT_LEASE_MODE, LEASE_KINDS, LOCK_DURABLE_KEY, LOCK_HANDOFF_KEY, LOCK_HANDOFF_MIN, LOCK_ORDER_KEY, LOCK_PASS_LIMIT, LOCK_PASS_LIMIT_KEY, LOCK_STANDING_CAP_KEY, LOCK_STANDING_CAP_MIN, admissionRows, leaseKindsLine, leaseKindsProblem, lockDurableOn, lockOrderMode, olderWaitersProblem, parseLeaseKinds, parseMeminfo, profileValue, slotNamed } from './machine.mjs';
+import { DEFAULT_LEASE_MODE, LEASE_KINDS, LOCK_DURABLE_KEY, LOCK_EXIT_KEY, LOCK_HANDOFF_KEY, LOCK_HANDOFF_MIN, LOCK_ORDER_KEY, LOCK_PASS_LIMIT, LOCK_PASS_LIMIT_KEY, LOCK_REPAIR_LANE_KEY, LOCK_STANDING_CAP_KEY, LOCK_STANDING_CAP_MIN, admissionRows, leaseKindsLine, leaseKindsProblem, lockDurableOn, lockExitMode, lockOrderMode, lockRepairLaneMode, olderWaitersProblem, parseLeaseKinds, parseMeminfo, profileValue, slotNamed } from './machine.mjs';
 import { LOCK_OF, liveAdmits, liveWaiters, lockWaitingDir, poolRows, readLedger, startStamp } from './admit-ledger.mjs';
 
 const HOME = process.env.HOME || homedir();
@@ -99,8 +101,12 @@ export function slotPools(env) {
 // Each pid's process start time as the ledger records it (admit-ledger.mjs startStamp): Map pid -> stamp.
 export const ledgerStarts = (pids, psRows) => new Map([...startTimes(pids, psRows)].map(([p, s]) => [p, startStamp(s)]));
 // The job pool's size: a token for each test worker every heavy slot may run, test-lock-slots x
-// test-cap (test-cap 1 where unset), which bounds the suites running across the machine.
-const jobTokens = (env) => env.testLockSlots() * (whole(env.machineValue('test-cap')) ?? 1);
+// test-cap (test-cap 1 where unset), plus test-cap for the repair lane's slot with lock-repair-lane on,
+// which bounds the suites running across the machine.
+const jobTokens = (env) => {
+  const cap = whole(env.machineValue('test-cap')) ?? 1;
+  return (env.testLockSlots() + (lockRepairLaneMode(env.machineValue(LOCK_REPAIR_LANE_KEY)) === 'on' ? 1 : 0)) * cap;
+};
 // The pools' sizes: the heavy and light slots' current sizes (slotPools), the job pool (jobTokens),
 // preview builds per Vercel team from preview-build-slots, memory from memory-ceiling-gb. `env` is
 // desk-env's exports.
@@ -365,11 +371,14 @@ export function sampleLoad({ platform = process.platform, proc = '/proc', run = 
 // worktree, the seconds it has waited, how many other runs wait for the same lock, and the load
 // and memory (sampleLoad) at that moment. Where given, its caller's class (lock-priority.mjs
 // callerClass: repair or standing) and the modes in force as it waited, the lock-priority-repair
-// lever's (`priority`) and the slot kind's (`broker`), which gate-report.mjs reads.
-export const waitFields = ({ cls, worktree, waited, queue, sample, caller = null, priority = null, broker = null }) => ({
+// lever's (`priority`), the slot kind's (`broker`) and the lock-order row's (`order`), and the lane it
+// waited in (`lane`: express, the light lock's express lane; repair, the heavy pool's repair lane; else
+// shared), which gate-report.mjs reads.
+export const waitFields = ({ cls, worktree, waited, queue, sample, caller = null, priority = null, broker = null, order = null, lane = null }) => ({
   class: cls, worktree, wait_s: waited, queue,
   load_1m: sample?.load_1m ?? null, mem_free_pct: sample?.mem_free_pct ?? null, compressed_gb: sample?.compressed_gb ?? null,
   ...(caller ? { caller } : {}), ...(priority ? { priority_mode: priority } : {}), ...(broker ? { slot_mode: broker } : {}),
+  ...(order ? { order_mode: order } : {}), ...(lane ? { lane } : {}),
 });
 
 // Appends one line to the log without the store lock: a lock run's queued, grant or gave-up line
@@ -454,6 +463,11 @@ const wantBrief = (w) => ({ want: w.want, kind: w.kind, key: w.key, pool: w.pool
   ...(w.resumable ? { resumable: w.resumable } : {}) });
 // The lock-durable-requests lever, and lock-handoff-min in ms, from the machine profile through `env`.
 const durableOn = (env) => { try { return lockDurableOn(env?.machineValue?.(LOCK_DURABLE_KEY)); } catch { return false; } };
+// Whether lock-exit-resume acts, read through `env` (desk-env's exports): the lever `on`, with the slot
+// kind on and durable requests on, so a worker's request outlives it for its resume. The one rule both
+// ends of the handoff read: slot-lease.mjs exitMode (the worker reclaims its request) and the pass (it
+// keeps the request for a lock park, else drops it). Throws where the profile cannot be read.
+export const lockExitActs = (env) => lockExitMode(env.machineValue(LOCK_EXIT_KEY)) === 'on' && kindMode('slot', env).mode === 'on' && durableOn(env);
 function handoffMs(env) {
   let v = null;
   try { v = env?.machineValue?.(LOCK_HANDOFF_KEY); } catch { /* unread: the default */ }
@@ -538,17 +552,25 @@ function settleOrder(store, log, p, w, order, t) {
 // ahead of those behind them, in order: every live one, and each away one offered or still waiting for
 // room. An away want room has freed for is offered it; one offered past `limit` ms misses and is passed;
 // a passed one is offered again once a slot frees after a grant (`refilled`), or after its second miss
-// goes to the back; after a miss there it is idle, counted by nobody and offered nothing. `order` is
-// lockOrder's, the order the pool is served in.
-function advanceWants(store, log, p, held, t, limit, order) {
+// goes to the back; after a miss there it is idle, counted by nobody and offered nothing. An offer whose
+// room has gone (the pool shrank) is withdrawn with no miss, and the want waits for room again. `order`
+// is lockOrder's, the order the pool is served in; `own` the units headroom admission added to the pool
+// for the run now asking, which are offered to nobody else, as they go when that run does.
+function advanceWants(store, log, p, held, t, limit, order, own = 0) {
   const walk = () => {
     const counted = [];
     let ahead = 0, moved = false;
     for (const w of poolOrder(store, p, order, t).live) {
       const count = () => { counted.push(w); ahead += w.units; };
       if (w.away == null) { count(); continue; }
-      const room = held + ahead + w.units <= p.capacity;
+      const room = held + ahead + w.units + own <= p.capacity;
       if (w.offered != null) {
+        if (held + ahead + w.units > p.capacity) {
+          log({ event: 'withdraw', ...wantBrief(w), offered: w.offered, why: 'the pool has no room left for the slot offered to it, so it waits for the next one' });
+          delete w.offered;
+          count();
+          continue;
+        }
         if (t - Date.parse(w.offered) <= limit) { count(); continue; }
         w.misses = (w.misses ?? 0) + 1;
         log({ event: 'miss', ...wantBrief(w), offered: w.offered, misses: w.misses, why: `its resume did not start within ${limit / 60_000} minutes of the slot freeing for it, so the slot goes to the next request` });
@@ -638,9 +660,9 @@ function advanceAway(store, log, env, t, caps = null, outside = null) {
 }
 // The resumable wants of `store` as the pass reads them.
 const requestRows = (store) => (store.wants ?? []).filter((w) => w.resumable).map((w) => ({ want: w.want, pool: w.pool, repo: w.resumable.repo, ticket: w.resumable.ticket,
-  arrived: w.arrived, away: w.away ?? null, offered: w.offered ?? null, passed: w.passed ?? null, misses: w.misses ?? 0, ...(w.requeued ? { requeued: w.requeued } : {}) }));
+  arrived: w.arrived, away: w.away ?? null, offered: w.offered ?? null, passed: w.passed ?? null, misses: w.misses ?? 0, idle: w.idle ?? null, ...(w.requeued ? { requeued: w.requeued } : {}) }));
 // The resumable requests in the queue, read without the store lock and changing nothing:
-// [{ want, pool, repo, ticket, arrived, away, offered, passed, misses, requeued? }]. Throws
+// [{ want, pool, repo, ticket, arrived, away, offered, passed, misses, idle, requeued? }]. Throws
 // LeaseStoreError when the store cannot be read.
 export const resumableRequests = ({ dir = leaseDir() } = {}) => requestRows(readStore(storeFile(dir)));
 // Under the store lock: lapses what has lapsed, keeps or drops wants whose owner exited as
@@ -770,18 +792,22 @@ function settleClaim(store, log, req, p, t, granted) {
   if (!store.claims.length) delete store.claims;
 }
 
-// One try at a lease. req: { kind, key, units, ttl, label, pid (null: no owner), final, waited, front? };
+// One try at a lease. req: { kind, key, units, ttl, label, pid (null: no owner), final, waited, front?,
+// admitted? }, `admitted` true where headroom admission grew the pool for this run (slot-lease.mjs);
 // a refused try is logged only when `final` (a refuse with no wait, else gave-up). An ownerless
 // request whose label a live ownerless lease of the pool holds renews that lease instead. With the kind
 // on, a request with an owner that names its `queue` waits its turn in it (joinQueue); `lane()`, where
 // given and the request's queue is `express`, is tried when the pool refuses it and it is the oldest
-// live express waiter (the light lock's express lane, true once taken). `caps` is capacities(), or a
+// live express waiter (the light lock's express lane, or the heavy pool's repair lane, true once
+// taken). `wouldLane()`, where given, is the repair lane in shadow: the first time the pool refuses a
+// repair's request while it is the oldest live repair waiting, a would-lane line is logged with the
+// fields it returns. `caps` is capacities(), or a
 // function read under the store lock. `env` is desk-env's exports; `note` is place()'s. With the kind
 // on, `outside(p, leases)`, where given, names pool `p`'s holders that hold none of `leases` (a run on
 // the lock files, slot-lease.mjs), read under the store lock, and each holds a unit. -> { lease,
 // shadow? }, { lane: true }, or { refused: why, at? }, `at` its place in the queue: { position,
-// waiting, held, capacity }.
-export function tryAcquire(req, { env, dir = leaseDir(), caps = capacities(env), now = Date.now, mode = kindMode(req.kind, env).mode, note = null, lane = null, outside = null }) {
+// waiting, held, capacity, next? }, `next` true where every want ahead of it is away with no slot offered.
+export function tryAcquire(req, { env, dir = leaseDir(), caps = capacities(env), now = Date.now, mode = kindMode(req.kind, env).mode, note = null, lane = null, wouldLane = null, outside = null }) {
   const sized = () => {
     const p = poolOf(req.kind, req.key, typeof caps === 'function' ? caps() : caps);
     if (req.units > p.capacity) throw usage(`this asks for ${req.units} of ${p.many}, more than the ${p.capacity} there are`);
@@ -812,15 +838,23 @@ export function tryAcquire(req, { env, dir = leaseDir(), caps = capacities(env),
     const w = joinQueue(store, log, req, p, owner, t, durable);
     const order = lockOrder(env);
     const { held } = heldIn(store, p, off);
-    const counted = advanceWants(store, log, p, held, t, handoffMs(env), order);
+    const counted = advanceWants(store, log, p, held, t, handoffMs(env), order, req.admitted ? req.units : 0);
     const { live, inOrder } = poolOrder(store, p, order, t);
     const i = live.indexOf(w);
-    const ahead = counted.slice(0, counted.indexOf(w)).reduce((n, x) => n + x.units, 0);
-    const at = { position: i + 1, waiting: live.length, held, capacity: p.capacity };
-    // The express lane serves its small waiters oldest first, whatever lock-order says.
-    if (held + ahead + req.units > p.capacity && lane && w.express && inOrder.find((x) => x.express && x.away == null) === w && lane()) {
+    const next = i > 0 && !live.slice(0, i).some(servable);
+    // A run headroom admission let in takes the slot added for it past requests that are away: it adds
+    // the unit it holds, so the next floor slot to free is still theirs.
+    const ahead = req.admitted && next ? 0 : counted.slice(0, counted.indexOf(w)).reduce((n, x) => n + x.units, 0);
+    const at = { position: i + 1, waiting: live.length, held, capacity: p.capacity, ...(next ? { next } : {}) };
+    // A lane serves its waiters oldest first, whatever lock-order says.
+    const full = held + ahead + req.units > p.capacity;
+    if (full && lane && w.express && inOrder.find((x) => x.express && x.away == null) === w && lane()) {
       leaveQueue(store, w);
       return { lane: true };
+    }
+    if (full && wouldLane && w.priority === 'repair' && w.wouldLane == null && inOrder.find((x) => x.priority === 'repair' && x.away == null) === w) {
+      w.wouldLane = iso(t);
+      log({ event: 'would-lane', kind: req.kind, key: p.key, want: w.want, owner, label: req.label, position: at.position, waiting: at.waiting, held, capacity: p.capacity, ...wouldLane() });
     }
     const r = place(store, log, req, p, owner, t, { mode, final: req.final, waited: req.waited, note, ahead, at: { position: at.position, waiting: at.waiting }, outside: off });
     if (r.lease) { settleOrder(store, log, p, w, order, t); leaveQueue(store, w); refill(store, p); }
@@ -833,12 +867,12 @@ export function tryAcquire(req, { env, dir = leaseDir(), caps = capacities(env),
 // Takes a lease, waiting up to `wait` seconds for it (Infinity: until it is granted), trying every
 // `poll` ms and calling `onWait(why, at)` at the first refusal it waits past (`at` its place in the
 // queue, tryAcquire's), and `beforeTry(at)` before each try after that, `at` the last refusal's place
-// (null where it had none). With the kind off, takes nothing.
+// (null where it had none), true from it being tryAcquire's `admitted`. With the kind off, takes nothing.
 // `caps` is capacities(), or a function giving them afresh for each try, read under the store lock (a
-// pool headroom admission grows while the run waits). `note`, `lane` and `outside` are tryAcquire's. ->
+// pool headroom admission grows while the run waits). `note`, `lane`, `wouldLane` and `outside` are tryAcquire's. ->
 // { code, lease?, lane?, why?, at? }, `why` beside a lease saying what shadow let through, `at` beside a give-up.
 // `mode`, where given, stands in for the kind's (a job token's lever is its own profile row).
-export function acquire(req, { env, dir = leaseDir(), caps = capacities(env), now = Date.now, poll = POLL_MS, onWait = null, note = null, beforeTry = null, lane = null, outside = null, mode: given = null }) {
+export function acquire(req, { env, dir = leaseDir(), caps = capacities(env), now = Date.now, poll = POLL_MS, onWait = null, note = null, beforeTry = null, lane = null, wouldLane = null, outside = null, mode: given = null }) {
   const capsNow = typeof caps === 'function' ? caps : () => caps;
   const mode = given ?? kindMode(req.kind, env).mode;
   if (mode === 'off') {
@@ -850,8 +884,8 @@ export function acquire(req, { env, dir = leaseDir(), caps = capacities(env), no
   let waiting = false, lastAt = null;
   for (;;) {
     const final = now() >= until;
-    if (waiting) beforeTry?.(lastAt);
-    const r = tryAcquire({ ...req, final, waited: wait }, { env, dir, caps: capsNow, now, mode, note, lane, outside });
+    const admitted = waiting && beforeTry?.(lastAt) === true;
+    const r = tryAcquire({ ...req, final, waited: wait, admitted }, { env, dir, caps: capsNow, now, mode, note, lane, wouldLane, outside });
     if (r.lane) return { code: EXIT_OK, lane: true };
     // A renewed unit says so (`renewed …` on stderr), so a caller whose push fails keeps a build's unit.
     if (r.lease) return { code: EXIT_OK, lease: r.lease, ...(r.shadow ? { why: `shadow: granted, but on would refuse: ${r.shadow}` } : r.renewed ? { why: `renewed ${r.lease.kind} ${r.lease.key} (lease ${r.lease.id}), which the label ${r.lease.label} already held` } : {}) };

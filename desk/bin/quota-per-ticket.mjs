@@ -26,7 +26,7 @@
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { SAME_WINDOW_S } from './bench-quota.mjs';
-import { addRequestTokens, isSubagentFile, requestOf, sessionOfFile, transcriptCaller, transcripts } from './cache-report.mjs';
+import { addRequestTokens, isSubagentFile, keepRequest, requestOf, sessionOfFile, transcriptCaller, transcripts } from './cache-report.mjs';
 import { addDays, weekStart } from './day-keys.mjs';
 import { usageDir } from './usage-files.mjs';
 import { TOKEN_KINDS } from './worker-cost.mjs';
@@ -361,14 +361,10 @@ function readTranscript(file, worktrees) {
   const seen = new Map();
   for (const d of lines) {
     const r = requestOf(d);
-    if (!r || !Number.isFinite(r.at) || !r.model) continue;
-    const key = r.id ?? `line-${seen.size}`;
-    const had = seen.get(key);
-    if (had) had.output = Math.max(had.output, r.output);
-    else seen.set(key, { ...r });
+    if (r && Number.isFinite(r.at) && r.model) keepRequest(seen, r);
   }
   const buckets = {};
-  for (const r of seen.values()) {
+  for (const { r } of seen.values()) {
     const m = Math.floor(r.at / MINUTE_MS) * MINUTE_MS;
     buckets[m] ??= {};
     addRequestTokens(buckets[m][r.model] ??= Object.fromEntries(TOKEN_KINDS.map((k) => [k, 0])), r);

@@ -95,7 +95,15 @@ mkdir -p "$STATE/triage" "$STATE/workers"
 CALLS=0
 CALLS_FILE="$STATE/triage/$TICKET.calls"
 rm -f "$CALLS_FILE"
-trap 'printf "%s\n" "$CALLS" > "$CALLS_FILE" 2>/dev/null || true' EXIT
+# Each of those calls gets its line in the usage ledger then too, a failed write said in $LOG.
+calls_made() {
+  printf "%s\n" "$CALLS" > "$CALLS_FILE" 2>/dev/null || true
+  [ "$CALLS" = 0 ] || node "$DESK_RUN_BIN/usage-ledger.mjs" triage "$TICKET" "$LOG" "$TRIAGE_START" "$ADMITTED" >> "$LOG" 2>&1 || true
+}
+trap calls_made EXIT
+# The words both prompts put before the path to write, by which control-plane-records.mjs finds this record.
+WRITES="$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).writes)' "$DESK_RUN_BIN/triage-openings.json")" \
+  || { echo "FAIL: $TICKET triage prompt's words could not be read from $DESK_RUN_BIN/triage-openings.json" >&2; exit 1; }
 
 [ -f "$ROUTING" ] || { echo "FAIL: routing file missing at $ROUTING — is desk-ticket installed?" >&2; exit 1; }
 # Where each Claude Design artifact the ticket links is snapshotted, found by URL: an epic's child
@@ -442,7 +450,7 @@ criterion or any other, and judge the lane and scope with them applied.
 
 $RECORDED
 }$OPEN_SECTION$SEMANTIC_SECTION
-Write ONLY this JSON to $OUT — no prose, no code fence:
+${WRITES}$OUT —no prose, no code fence:
 
 {
   "ticket": "$TICKET",
@@ -503,6 +511,9 @@ if [ -f "$EARLIER" ]; then rm -f "$OUT"; elif [ -f "$OUT" ]; then mv -f "$OUT" "
 # read-only triage settings. The settings file alone decides what triage may run.
 # Its status is kept so a pass cut off at the timeout (desk_timeout's 124, or 137) is said as one.
 FIRST_RC=0
+# The admission these calls are charged to, read before they start: the ticket can be dropped and added
+# again while they run.
+ADMITTED="$(node "$DESK_RUN_BIN/usage-ledger.mjs" admission "$TICKET" 2>/dev/null || true)"
 CALLS=$((CALLS + 1))
 desk_timeout 600 claude -p "$PROMPT" \
   --setting-sources "" --strict-mcp-config \
@@ -619,6 +630,10 @@ if (o.unknowns.length && fs.existsSync(brief) && answerEntriesSince(fs.readFileS
 const t = (s) => String(s ?? '').trim();
 const why = new Map((Array.isArray(d.dropped_earlier) ? d.dropped_earlier : [])
   .filter((x) => x && t(x.item) && t(x.why)).map((x) => [t(x.item), t(x.why)]));
+// A reserved unknown is asked as "<question> (recommended: <option>)" (decisions.mjs triageCalls),
+// while a drop or this pass's taken call on it may hold the bare question.
+const asks = (u, q) => u === q || u.startsWith(`${q} (recommended: `);
+const whyOf = (u) => why.get(u) ?? [...why].find(([q]) => asks(u, q))?.[1];
 d.ben_steps = Array.isArray(d.ben_steps) ? d.ben_steps : [];
 const said = [];
 const dropped = [];
@@ -626,11 +641,10 @@ let unknowns = 0;
 let steps = 0;
 for (const u of o.unknowns) {
   if (d.unknowns.some((x) => t(x) === u)) continue;
-  if (why.has(u)) { dropped.push({ item: u, kind: 'unknown', why: why.get(u) }); continue; }
+  const w = whyOf(u);
+  if (w) { dropped.push({ item: u, kind: 'unknown', why: w }); continue; }
   d.unknowns.push(u);
-  // A reserved unknown is asked as "<question> (recommended: <option>)" (decisions.mjs triageCalls),
-  // while this pass's taken call on it holds the bare question.
-  d.decided = d.decided.filter((c) => c.question !== u && !u.startsWith(`${c.question} (recommended: `));
+  d.decided = d.decided.filter((c) => !asks(u, c.question));
   unknowns += 1;
 }
 for (const s of o.ben_steps) {
@@ -746,7 +760,7 @@ definition, so requiring the list there makes the size trigger unfalsifiable and
 time. For that trigger the question is instead whether the work is mechanical and bounded — the same
 edit repeated, or an extension of something that exists — in which case downgrade and say so.
 
-Write ONLY this JSON to $CHAL — no prose, no code fence:
+${WRITES}$CHAL —no prose, no code fence:
 
 {
   "verdict": "CONFIRM|DOWNGRADE|INCONCLUSIVE",

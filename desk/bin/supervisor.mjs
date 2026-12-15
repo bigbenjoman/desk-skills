@@ -65,7 +65,8 @@
 //     or a tracker Done step still owed (tracker_done due: only a pass sees the key's last PR merged),
 //     DESK_IDLE_RECHECK_MS (30 minutes) has passed since the batch went idle, so a pass sees what
 //     cleared a park, or landed a blocker, outside the queue; DESK_RUN_RECHECK_MS (2 minutes) while a
-//     park a pass settles waits on an Actions run or a PR's checks. The standing batch also ends its
+//     park a pass settles waits on an Actions run, a PR's checks or a lock slot; or a park's timer
+//     (timersOver) or a failed ticket's retry (the verdict's next_at) falls due. The standing batch also ends its
 //     idle when either free-slot row in config §3b changes, and, with "Propose candidates for a free
 //     slot" on, once CANDIDATES_EVERY_MS (30 minutes) has passed, so a pass lists the tracker's
 //     candidates and, with "Admit candidates" on too, admits one; with either row off, on the same
@@ -92,13 +93,18 @@
 // round's passes count a quiet pass only once an interval has passed since the last that did. One more
 // woken tick waits (supervisor.tick.wait), passing the batches that round has left overdue (sideRound);
 // any other ends at once, as the one waiting reads its exit too.
+// A woken round passes the standing batch and the feature batches its exits came from (the batch whose
+// queue holds the ticket, or whose state holds its worker's exit record; every batch for a ticket in
+// none), and leaves each other feature batch to its timer: the first round an interval after the last
+// that passed every batch passes every batch again, whatever started it (exitBatches, wokenSkips).
 //
 // Before the round's passes, each tick reads every open ticket, epic and promotion PR of the round's batches in batched
 // GraphQL queries (pr-status-batch.mjs) and names the file it keeps to the passes in DESK_PR_TICK, so a
 // pass reads those PRs' status from it rather than one `gh pr view` each.
 // After intake, each tick runs repo-templates.mjs check, which at most hourly records in the standing
 // batch's templates.json which of the repo's committed copies of desk's templates are behind them.
-// After every batch, each tick refreshes the machine-wide Levers page (levers-refresh.mjs).
+// After every batch, each tick refreshes the machine-wide Levers page (levers-refresh.mjs), and the first
+// of a UTC day records each subscription's quota use (quota-snapshot.mjs).
 // After intake, a tick not pinned to one batch runs the hourly promises check (promiseCheck): a needs-you
 // item and a serious desk finding for each promised flow whose evidence stopped, cleared once it is back.
 // Before its batches, each tick checks the WSL page-cache reclaim's gap and runs one when it is due
@@ -159,6 +165,7 @@ import {
   tickLine,
   writeTick,
 } from './pr-status-batch.mjs';
+import { checkCond } from './clears-when.mjs';
 import { readCloseouts } from './closeout.mjs';
 import { admits } from './dependabot.mjs';
 import { postMergeDue } from './post-merge.mjs';
@@ -186,7 +193,8 @@ import { recordAsks } from './ask-ledger.mjs';
 import { raised, duePushes, markPushed } from './question-arms.mjs';
 import { due as filingDue, retryDue } from './findings-log.mjs';
 import { DECIDER_TIMEOUT_MS, deciderItems, presort, freshItems, handItems, pruneHanded, readHanded, dropHanded, answered, liveState, startDecider, readResult, outcome, reportLine, noteOutcome, runningBatches, restateKeys, baseSyncLine, takeGaps, gapTextWanted, withGapText,
-  JUDGEMENT_ROW, judgementMode, judgementSort, logDecider, repeatRows, sessionRow } from './decider.mjs';
+  JUDGEMENT_ROW, judgementMode, judgementSort, logDecider, repeatRows, sessionRow, ticketOfItems } from './decider.mjs';
+import { recordCalls } from './usage-ledger.mjs';
 import { ruleModes } from './reconcile-modes.mjs';
 import { dailyDone as graduationDone } from './graduation.mjs';
 import { appendDecisions, decisionEntry } from './decisions.mjs';
@@ -404,6 +412,11 @@ function unchangedSig(q, outside, now = Date.now()) {
 function holdOver(t) {
   const day = dateHeld(t)?.until, cond = untilHeld(t)?.cond;
   return Boolean(day && day <= localDay()) || Boolean(cond && untilMet(cond, { runningOf: (slug) => liveRunning(slug) }));
+}
+// The park timers of `q` that had come by `now`, each as `<ticket> <time>`, so a timer moved is another one.
+function timersOver(q, now) {
+  const due = ({ park }) => park?.clears_when?.kind === 'after' && checkCond(park.clears_when, { now: () => now }).holds;
+  return Object.values(q.tickets ?? {}).filter((t) => t.state === 'parked' && due(t)).map((t) => `${t.key} ${t.park.clears_when.at}`);
 }
 // The PRs a pass of `q` acts on: its tickets' open ones and its unmerged epic or promotion PR.
 const passPrs = (q) => [...new Set([...openTicketPrs([q]), ...(q.promotion?.pr && !q.promotion.merged_at ? [Number(q.promotion.pr)] : [])])];
@@ -654,11 +667,40 @@ function exitFiles(dir) {
     try { return [{ file: join(dir, n), at: statSync(join(dir, n)).mtimeMs }]; } catch { return []; }
   });
 }
-// <repo state>/supervisor.wake, { consumed, round }: when a tick last deleted exit files and last started
-// a round. Unreadable reads as never.
+// The tickets whose workers left `files`, each named <KEY>.<ts>.json.
+const exitKeys = (files) => new Set(files.map((f) => basename(f.file).replace(/\.[^.]*\.json$/, '')));
+// The state folders of the batches a round woken by exits `keys` passes, or null for every batch: a
+// batch holding one of those tickets, or whose worker left that ticket's exit record in its state, and
+// every batch where a key is in none, since nothing then says which batch it came from. The rest wait
+// for their regular timer (wokenSkips).
+function exitBatches(batches, keys) {
+  const has = (b, k) => {
+    if (existsSync(join(b.state, 'workers', `${k}.exit.json`))) return true;
+    try { return Boolean(readQueue(b.queue).tickets?.[k]); } catch { return true; }
+  };
+  const states = new Set();
+  for (const k of keys) {
+    const own = batches.filter((b) => has(b, k));
+    if (!own.length) return null;
+    for (const b of own) states.add(b.state);
+  }
+  return states;
+}
+// Whether a woken round leaves feature batch `b` to its timer: no exit is its own (`states`, from
+// exitBatches) and its last tick began under an interval ago, so the timer still comes before a missed
+// event is left unseen. A batch with no tick recorded is passed.
+function wokenSkips(b, states) {
+  if (!states || states.has(b.state)) return false;
+  const t = lastTick(b.state);
+  return Boolean(t) && Date.now() - (t.began ?? t.at) < countDueMs();
+}
+// <repo state>/supervisor.wake, { consumed, round, full }: when a tick last deleted exit files, last started
+// a round, and last started one that passed every batch. Unreadable reads as never.
 const readWake = () => { try { return JSON.parse(readFileSync(wakeFile(), 'utf8')) ?? {}; } catch { return {}; } };
 const wakeAt = (k) => Date.parse(readWake()[k] ?? '') || 0;
 const noteWake = (k, ms) => { try { writeFileSync(wakeFile(), `${JSON.stringify({ ...readWake(), [k]: new Date(ms).toISOString() })}\n`); } catch { /* the next tick runs as if never */ } };
+// Whether a round that passes every batch is due: an interval has passed since the last one started.
+const fullDue = (ms = Date.now()) => ms - wakeAt('full') >= countDueMs();
 // <batch state>/supervisor.counted: when the batch's last pass that counted a quiet pass started. Its own
 // file, read and replaced only under the batch's supervisor.lock, so two ticks passing different batches
 // at once never write over each other's. Unreadable reads as never.
@@ -737,27 +779,39 @@ function sideRound() {
 function interval() {
   // Every tick renews the keep-awake first, whatever it then runs or skips, so one held up behind
   // a long round never lets it lapse while work remains.
-  try { keepAwake(tickBatches(batchPinned())); } catch { /* the round's own renewal tries again */ }
+  // Pinned once: a round enters each batch in turn, which would read as a pin to the next round.
+  const named = batchPinned();
+  try { keepAwake(tickBatches(named)); } catch { /* the round's own renewal tries again */ }
   const exits = exitsDir();
   const woken = exitFiles(exits).length > 0;
+  // A round that passes every batch, once due, runs though a woken round has just consumed exits: that
+  // one may have left batches to this timer. A pinned tick passes its one batch whatever woke it, so it
+  // is never owed one.
+  const fullOwed = () => !named && fullDue();
   // A push's lines waiting mean intake push started this tick, which runs whenever it lands.
-  if (!woken && !pushWaiting(E.stateDir()) && Date.now() - wakeAt('consumed') < WAKE_QUIET_MS) return;
+  if (!woken && !pushWaiting(E.stateDir()) && !fullOwed() && Date.now() - wakeAt('consumed') < WAKE_QUIET_MS) return;
   // An interval's tick that finds the lock held runs as it always has; it takes the lock when free, so a
   // woken tick waits for its round.
   const held = takeTickLock(woken);
   if (woken && !held) return;
   try {
     if (woken) sleep(wakeAt('round') + WAKE_GAP_MS - Date.now());
-    if (woken && !exitFiles(exits).length && !pushWaiting(E.stateDir())) return;
-    // Pinned once: a round enters each batch in turn, which would read as a pin to the next round.
-    const named = batchPinned();
+    if (woken && !exitFiles(exits).length && !pushWaiting(E.stateDir()) && !fullOwed()) return;
     for (let round = 1; ; round += 1) {
       const start = Date.now();
       noteWake('round', start);
-      if (!intervalRound(named)) return;
+      // A round exits started passes the batches those workers were in; the timer's passes them all, and
+      // so does any round once an interval has passed since the last that did, whatever started it. It
+      // consumes only the exits it read here: one renamed in later keeps its earlier mtime, and its batch
+      // may not have been passed, so it gets the next round.
+      const seen = exitFiles(exits);
+      const keys = (woken || round > 1) && !named && !fullDue(start) ? exitKeys(seen) : null;
+      if (!keys && !named) noteWake('full', start);
+      if (!intervalRound(named, keys)) return;
+      const read = new Set(seen.map((f) => f.file));
       const left = exitFiles(exits);
-      consumeExits(left.filter((f) => f.at < start));
-      if (round >= WAKE_ROUNDS || !left.some((f) => f.at >= start)) return;
+      consumeExits(left.filter((f) => read.has(f.file)));
+      if (round >= WAKE_ROUNDS || left.every((f) => read.has(f.file))) return;
       sleep(start + WAKE_GAP_MS - Date.now());
     }
   } finally {
@@ -811,8 +865,9 @@ function startDriver(batches) {
   }
 }
 
-// -> false when a batch's pass was skipped because another run held its lock.
-function intervalRound(named) {
+// -> false when a batch's pass was skipped because another run held its lock. `keys`: the tickets whose
+// exits started the round, or null for a round the timer started.
+function intervalRound(named, keys = null) {
   let ran = true;
   const start = Date.now();
   driverWanted = false;
@@ -832,11 +887,14 @@ function intervalRound(named) {
   reclaimCheck(batches[0].state);
   graduationDaily(batches[0].state);
   prStatusTick(batches);
+  const own = keys ? exitBatches(batches, keys) : null;
   passOrder(batches).forEach((b) => {
     // A waiting tick's pass that began after this round did (sideRound) saw every exit this round answers,
     // so the batch is not passed again. The standing batch always is: its pass reports the intake lines.
+    // A woken round leaves a feature batch no exit is in to its timer (wokenSkips).
     const standing = b === batches[0], t = standing ? null : lastTick(b.state);
     if (t && !t.held && t.began > start) return;
+    if (!standing && wokenSkips(b, own)) return;
     if (passBatch(b, batches[0].state, { named, intake: standing ? intake : [] }) === 'skipped') ran = false;
   });
   if (!named) enterBatch(null);
@@ -850,6 +908,8 @@ function intervalRound(named) {
   // still to come.
   if (!named && ran) promiseCheck(batches[0].state, start);
   leversRefresh(batches[0].state);
+  // After the passes: an idle login's probe can take seconds, and no pass of this round waits on the snapshot.
+  quotaSnapshot(batches[0].state);
   try { stalledRepos(batches[0].state); } catch (e) {
     try { logTo(batches[0].state)([`== ${stamp()} stalled repos: the check failed and the next tick tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
   }
@@ -1051,18 +1111,21 @@ function promiseCheck(standing, start) {
   try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} promises check:`, ...lines]); } catch { /* nowhere to say it */ }
 }
 
-// The daily spend drift check (spend-check.mjs run): it reads each provider at most once a UTC day, so a
-// tick after the day's checks have run reads nothing. What it recorded, and a failure, are logged.
-const SPEND_CHECK_MS = 3 * 60 * 1000;
-function spendCheck(standing) {
-  const script = join(HERE, 'spend-check.mjs');
+// One of desk's once-a-UTC-day scripts (`<file> run`), which keeps its own record of the day, so a tick
+// after the day's run does nothing. What it recorded, and a failure, are logged under `name`.
+function dailyRun(standing, name, file, timeout) {
+  const script = join(HERE, file);
   if (!existsSync(script)) return;
-  const r = spawnSync(process.execPath, [script, 'run'], { encoding: 'utf8', env: process.env, timeout: SPEND_CHECK_MS, killSignal: 'SIGKILL' });
-  const lines = r.status === 0 ? String(r.stdout ?? '').trim().split('\n').filter((l) => l && !l.startsWith('spend check: another'))
+  const r = spawnSync(process.execPath, [script, 'run'], { encoding: 'utf8', env: process.env, timeout, killSignal: 'SIGKILL' });
+  const lines = r.status === 0 ? String(r.stdout ?? '').trim().split('\n').filter((l) => l && !l.startsWith(`${name}: another`))
     : [`failed: ${String(r.stderr || r.error?.message || `exit ${r.status ?? r.signal}`).trim().split('\n')[0]}`];
   if (!lines.length) return;
-  try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} spend check:`, ...lines]); } catch { /* nowhere to say it */ }
+  try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} ${name}:`, ...lines]); } catch { /* nowhere to say it */ }
 }
+// The spend drift check: it reads each provider at most once a day.
+const spendCheck = (standing) => dailyRun(standing, 'spend check', 'spend-check.mjs', 3 * 60 * 1000);
+// Each subscription's quota row for the day. A run cut off at its limit leaves the rest to the next tick.
+const quotaSnapshot = (standing) => dailyRun(standing, 'quota snapshot', 'quota-snapshot.mjs', 5 * 60 * 1000);
 
 // The WSL page-cache reclaim on the gap (vmmem-reclaim.mjs reclaimTick), every tick, idle batches
 // included, so it never depends on a session's `desk-env mem watch`. Off the machine profile's
@@ -1164,8 +1227,8 @@ function batchInterval(intake) {
     const by = blockersOf(t);
     return isHeld(t) && String(t.held_outside ?? '').split('|').some((k) => k && by.includes(k) && !q.tickets[k]);
   };
-  // A park waiting on an Actions run or a PR's checks is rechecked sooner, so it is requeued within
-  // minutes of the run finishing, and so is a hold left with no blocker (bareHold), which only a pass
+  // A park waiting on an Actions run, a PR's checks or a lock slot is rechecked sooner, so it is requeued
+  // within minutes of the run finishing or the slot freeing, and so is a hold left with no blocker (bareHold), which only a pass
   // releases and whose held_by the fingerprint does not read. A PR no ticket owns (ticketless_prs) is
   // rechecked on the same timer as a park: only a pass sees it merged or closed and drops the needs-you item.
   // So is a base sync stuck on needs-you (base_sync_stuck), with no ticket left or none to spawn: only a
@@ -1174,7 +1237,9 @@ function batchInterval(intake) {
   const since = Date.now() - idleAt;
   const recheck = (unchanged && (since >= IDLE_RECHECK_MS || s.settled?.length > 0 || Date.now() >= (Date.parse(s.unchanged.next ?? '') || Infinity))) || ((all.some(waitingOnRun) || all.some(bareHold)) && since >= RUN_RECHECK_MS)
     || ((all.some((t) => (t.state === 'parked' && !isHeld(t)) || t.state === 'failed' || heldOutside(t)) || ticketlessHeld(q) || trackerDoneOwed(q)
-      || q.base_sync_stuck?.base) && since >= IDLE_RECHECK_MS);
+      || q.base_sync_stuck?.base) && since >= IDLE_RECHECK_MS)
+    // A failed ticket's retry falling due, or a park's timer the last pass began too early to act on.
+    || (idle && (Date.now() >= (Date.parse(s.idle_next ?? '') || Infinity) || timersOver(q, Date.now()).some((k) => !s.idle_over?.includes(k))));
   // And a post-merge scan falling due while a merged PR is still watched, or a follow step that waits a
   // set time after its merge falling due: only a pass runs either.
   // And a merge revert-first is still judging, on the run-recheck timer.
@@ -1615,11 +1680,14 @@ function runPass(state, q, s, log, stamp, intake = [], outside = null) {
     s.idle = fingerprint(qAfter);
     s.idle_at = startedAt;
     s.idle_slots = slotRows();
+    s.idle_next = v.next_at ?? null;
+    // From the queue before the pass: a timer set while it ran may have missed its checks.
+    s.idle_over = timersOver(q, passStart);
     const slotTimer = s.idle_slots?.startsWith('on/') ? `, or ${CANDIDATES_EVERY_MS / 60000} minutes pass with candidates for a free slot on (config §3b)` : '';
     // What rechecks on the shorter interval (the recheck in the idle tick).
     const after = Object.values(qAfter.tickets ?? {});
-    const soon = [...(after.some(waitingOnRun) ? ["a park waits on an Actions run or a PR's checks"] : []), ...(after.some(bareHold) ? ['a hold has no blocker left, which a pass releases'] : [])];
-    out.push(`supervisor: batch ${qAfter.batch ?? '?'} is idle: ${ticketless.length ? `a merge driver only for ${ticketless.join(', ')}, which no ticket owns` : 'no merge driver'}, and no pass until a new batch starts, a ticket is added to this one, a park is answered, or ${IDLE_RECHECK_MS / 60000} minutes pass with anything parked, failed or held behind a blocker in no batch${ticketlessHeld(qAfter) ? ', or a PR no ticket owns still recorded' : ''}${trackerDoneOwed(qAfter) ? ', or a ticket still owed its move to Done' : ''}${soon.length ? ` (${RUN_RECHECK_MS / 60000} minutes while ${soon.join(', or ')})` : ''}${slotTimer}`);
+    const soon = [...(after.some(waitingOnRun) ? ["a park waits on an Actions run, a PR's checks or a lock slot"] : []), ...(after.some(bareHold) ? ['a hold has no blocker left, which a pass releases'] : [])];
+    out.push(`supervisor: batch ${qAfter.batch ?? '?'} is idle: ${ticketless.length ? `a merge driver only for ${ticketless.join(', ')}, which no ticket owns` : 'no merge driver'}, and no pass until a new batch starts, a ticket is added to this one, a park is answered, or ${IDLE_RECHECK_MS / 60000} minutes pass with anything parked, failed or held behind a blocker in no batch${ticketlessHeld(qAfter) ? ', or a PR no ticket owns still recorded' : ''}${trackerDoneOwed(qAfter) ? ', or a ticket still owed its move to Done' : ''}${soon.length ? ` (${RUN_RECHECK_MS / 60000} minutes while ${soon.join(', or ')})` : ''}${slotTimer}${s.idle_next || timersOver(qAfter, Infinity).length ? ", or a park's timer or a failed ticket's retry falls due" : ''}`);
   }
   writeState(state, s);
   log(out);
@@ -1813,6 +1881,7 @@ function reapDecider(state, s, now = new Date()) {
   const repeated = handItems(state, o.handed, new Date(Math.floor((Date.parse(rec.started) || now.getTime()) / 1000) * 1000)).filter((x) => x.repeats);
   noteOutcome(state, o, now);
   logDecider(state, [sessionRow(rec, o, q, now)]);
+  const unwritten = recordCalls({ queue: E.queueFile(), caller: 'decider', ticket: ticketOfItems(rec.items), admitted_at: rec.admitted_at, id: rec.id, out: rec.out, at: rec.started });
   s.decider = null;
   s.settled = o.settled.map((x) => ({ id: x.item.id, was: liveState(x.item) }));
   // A queue that could not be read says nothing of which parks are gone.
@@ -1823,7 +1892,7 @@ function reapDecider(state, s, now = new Date()) {
   ];
   // A session the usage limit refused saw nothing: its items wait for the next one.
   const repeats = repeated.length ? [`decider: handed on again, more than 24 h after it left the digest: ${repeated.map((x) => `${x.item.ticket} (repeat ${x.repeats})`).join(', ')}`] : [];
-  return [reportLine(rec, o), ...repeats, ...(o.kept ? [] : restatedNone(rec.items)), ...asked];
+  return [reportLine(rec, o), ...unwritten, ...repeats, ...(o.kept ? [] : restatedNone(rec.items)), ...asked];
 }
 
 // origin's head of the batch base, as the pass fetched it, when the pass lists a base sync line: or null.
@@ -1841,7 +1910,7 @@ function originHead(q) {
 function decide(state, s, v, q, now = new Date()) {
   if (v.status === 'error') return [];
   const items = deciderItems(v, q, state, { baseSha: baseHead(q, v), askGate: effectiveMode(state, E.configValue('ask-gate')).mode });
-  const { back } = pruneHanded(state, items, now);
+  const { back } = pruneHanded(state, items, now, { q, grace: v.status !== 'idle' });
   const lines = back.length ? [`decider: listed again within 24 h of leaving the digest, so not handed on again: ${back.map((e) => `${e.ticket} (repeat ${e.repeats})`).join(', ')}`] : [];
   // What the last session settled, checked against this pass only.
   const settled = (s.settled ?? []).map((x) => (typeof x === 'string' ? { id: x } : x));
@@ -1928,7 +1997,7 @@ function decide(state, s, v, q, now = new Date()) {
   const started = startDecider({ state, slug: E.repoSlug(), bin: HERE, report: v.message, items: fresh, rules: readFileSync(rules, 'utf8'),
     webRead: E.permission('worker-web-read') === 'yes', judgement, targets: runningBatches(HERE, { cwd: process.cwd() }), cwd: process.cwd(), now });
   if (started.wait) return [...lines, `decider: not started, ${started.wait}; ${fresh.map((i) => i.ticket).join(', ')} wait for the next decider`, ...restampRestate(fresh, now)];
-  s.decider = started;
+  s.decider = { ...started, admitted_at: q.tickets?.[ticketOfItems(fresh)]?.added_at ?? null };
   lines.push(...asksOf(fresh, q, [raised, () => ({ step: 'presented', via: 'decider', ref: started.id })]));
   const at = now.toISOString();
   const wouldSkip = mode === 'shadow' ? sorted.code.filter((x) => freshIds.has(x.item.id)) : [];

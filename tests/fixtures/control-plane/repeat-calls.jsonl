@@ -1,0 +1,10 @@
+{"at":"2026-11-01T12:05:00.000Z","kind":"session","caller":"decider","id":"2026-11-01T12-00-00-000Z","items":1,"settled":1,"changed":1,"cost":0.1,"fingerprint":"aaaa","fingerprint_version":1,"verdict":[["DS-1","requeued"]]}
+{"at":"2026-11-03T09:05:00.000Z","kind":"session","id":"2026-11-03T09-00-00-000Z","items":1,"settled":0,"changed":0,"cost":0.1}
+{"at":"2026-11-03T10:05:00.000Z","kind":"session","id":"2026-11-03T10-00-00-000Z","items":1,"settled":0,"changed":0,"cost":0.1}
+{"at":"2026-11-03T12:05:00.000Z","kind":"session","caller":"decider","id":"2026-11-03T12-00-00-000Z","items":1,"settled":1,"changed":1,"cost":0.1,"fingerprint":"aaaa","fingerprint_version":1,"verdict":[["DS-1","requeued"]]}
+{"at":"2026-11-03T13:05:00.000Z","kind":"session","caller":"decider","id":"2026-11-03T13-00-00-000Z","items":1,"settled":0,"changed":0,"cost":0.1,"fingerprint":"aaaa","fingerprint_version":1,"verdict":[["DS-1","handed"]]}
+{"at":"2026-11-03T14:05:00.000Z","kind":"session","caller":"decider","id":"2026-11-03T14-00-00-000Z","items":1,"settled":0,"changed":0,"cost":null,"kept":true,"fingerprint":"aaaa","fingerprint_version":1,"verdict":null}
+{"at":"2026-11-03T15:05:00.000Z","kind":"session","caller":"decider","id":"2026-11-03T15-00-00-000Z","items":1,"settled":0,"changed":0,"cost":0.1,"fingerprint":"aaaa","fingerprint_version":1,"verdict":[["DS-1","handed"]]}
+{"at":"2026-11-03T16:05:00.000Z","kind":"session","caller":"decider","id":"2026-11-03T16-00-00-000Z","items":1,"settled":0,"changed":0,"cost":0.1,"fingerprint":"aaaa","fingerprint_version":2,"verdict":[["DS-1","handed"]]}
+{"at":"2026-11-03T17:05:00.000Z","kind":"session","caller":"decider","id":"2026-11-03T17-00-00-000Z","items":1,"settled":0,"changed":0,"cost":0.1,"fingerprint":"bbbb","fingerprint_version":1,"verdict":[["DS-2","handed"]]}
+{"at":"2026-11-03T17:06:00.000Z","kind":"repeat","ticket":"DS-9","since":null}

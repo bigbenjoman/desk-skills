@@ -80,10 +80,10 @@ export function exposuresIn(states, repoState, { since = 0, until = Infinity, ro
   return leaks;
 }
 
-// PR #n of `repo` as GitHub has it, { state, createdAt, mergedAt }, `state` NONE where the repo has no such
-// PR, or null where it could not be read.
-function ghPr(repo, n) {
-  const r = spawnSync('gh', ['pr', 'view', String(n), '--repo', repo, '--json', 'state,createdAt,mergedAt'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 });
+// PR #n of `repo` as GitHub has it, { state, createdAt, mergedAt, baseRefName }, `state` NONE where the repo
+// has no such PR, or null where it could not be read.
+export function ghPr(repo, n) {
+  const r = spawnSync('gh', ['pr', 'view', String(n), '--repo', repo, '--json', 'state,createdAt,mergedAt,baseRefName'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 });
   if (/Could not resolve to a PullRequest/.test(r.stderr ?? '')) return { state: 'NONE' };
   try { return r.status === 0 ? JSON.parse(r.stdout) : null; } catch { return null; }
 }
@@ -137,7 +137,7 @@ export function hostParks(states) {
 // that PR's own merge time was not read and the ticket's first stands for it. `kept` are the PRs it kept
 // when it went round again (merged_pr): one that never merged is kept too (queue-store.mjs
 // keepPrs), so each is a merge only where something else shows it.
-function ticketPrs(t, repo) {
+export function ticketPrs(t, repo) {
   const here = repoOfPr(`https://github.com/${repo}/pull/`);
   const ours = (x) => !x.url || repoOfPr(x.url) === here;
   const own = (n) => n != null && ours(recordedPr(t, n));

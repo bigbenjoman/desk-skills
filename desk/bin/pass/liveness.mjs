@@ -6,7 +6,12 @@
 // upload state of one pass (`uploadedThisPass`, `pumpedThisPass`, `uploadStop`, `selfTested`) is kept
 // on the context.
 import { cutText } from '../cut-text.mjs';
+import { sizeOf } from '../desk-q-eta.mjs';
 import { dragCells } from '../evidence.mjs';
+import {
+  findingEntry,
+  hasFinding,
+} from '../findings-log.mjs';
 import {
   EMPTY_SEVEN_MAX,
   EMPTY_STAGES,
@@ -20,19 +25,24 @@ import {
   readHandoff,
   sessionThreshold,
 } from '../handoff.mjs';
+import { jsonlRows } from '../jsonl-rows.mjs';
+import {
+  flagRecord,
+  recordsPath,
+} from '../no-progress.mjs';
 import {
   UPLOAD_TRIES,
   crashOf,
 } from '../undraft.mjs';
 import * as UQ from '../upload-queue.mjs';
-import { findingEntry, hasFinding } from '../findings-log.mjs';
-import { createHash } from 'node:crypto';
 import {
   FROM_ZERO,
   HANDOFF_ORDER,
   RESUME_OR_ZERO,
 } from './shared.mjs';
+import { createHash } from 'node:crypto';
 import {
+  appendFileSync,
   mkdirSync,
   readFileSync,
   writeFileSync,
@@ -48,6 +58,18 @@ export function exitCodeOf(ctx, key, sid) {
   } catch { return null; }
 }
 
+// The shadow record of the failure `repeat` ticket t's session repeated (no-progress.mjs), once for each
+// session, however many passes read its log again.
+export function recordNoProgress(ctx, t, log, repeat) {
+  const { state: STATE, dry: DRY, report } = ctx;
+  if (DRY) return;
+  try {
+    const file = recordsPath(STATE);
+    const record = flagRecord(log.text, repeat, { key: t.key, size: sizeOf(STATE, t.key), file: log.path });
+    if (!jsonlRows(file).some((r) => r.run === record.run)) appendFileSync(file, `${JSON.stringify(record)}\n`);
+  } catch (e) { report.failed.push(`${t.key}: its shadow no-progress record was not written (${String(e?.message ?? e).split('\n')[0]}); the next pass tries again`); }
+}
+
 // A finished ticket recorded done: its cost (a ticket whose sessions handed off spent what each of them
 // did), its decisions, the done record with `sets` beside it, the report line, and its scope and specs.
 export function recordDone(ctx, t, { log, h, pr, summary, line, sets = [] }) {
@@ -61,6 +83,26 @@ export function recordDone(ctx, t, { log, h, pr, summary, line, sets = [] }) {
   recordScope(t);
   if (isSpine(t)) parkSpine(t, pr);
   else if (ownsSpecs(t)) checkOwned(t, pr);
+}
+
+// A ticket the advance step parked because its worker finished short of its PR (pass/advance.mjs
+// stoppedShort), sent back to a worker that resumes its round at `stage`: requeued as queue.mjs requeue
+// does it, which moves the round's log aside (its AUTOPILOT_DONE would keep any worker from spawning)
+// and lets this pass's spawn start it. `early_done` keeps the stage, so a second stop short there stays
+// parked. A refused requeue leaves it parked, saying why. -> whether it went.
+export function sentBack(ctx, t, { stage, line }) {
+  const { q, qRun, report, dry: DRY } = ctx;
+  if (DRY) { report.advanced.push(`${line} (dry run: not sent back)`); return false; }
+  const rq = qRun(['requeue', t.key]);
+  if (!rq.ok) {
+    const why = `its requeue to resume at Stage ${stage} was refused (${String(rq.out).split('\n').pop()})`;
+    q('set', t.key, `park.recovery=${why}`);
+    report.failed.push(`${t.key}: ${why}; it stays parked`);
+    return false;
+  }
+  q('set', t.key, `early_done=${stage}`);
+  report.advanced.push(line);
+  return true;
 }
 
 // Mid-stage handoffs in a row at one stage before the ticket parks (handedOff).
@@ -82,15 +124,18 @@ export function handedOff(ctx, t, said, { log, h, imgs, stopped }) {
   // one was also mid-way through counts as a repeat, and the third in a row parks, so a stage whose
   // own start fills the context past the threshold cannot hand off for ever.
   const mid = readHandoff(STATE, t.key).data?.midStage ?? null;
-  const again = Boolean(mid && t.handoff_mid != null && String(t.handoff_mid) === stage);
-  let repeats = again ? (Number(t.handoff_repeats) || 0) + 1 : 0;
+  // One the pass asked for as the default login passed its switch share (pass/share-handoff-run.mjs) is a
+  // login switch, not the context: it leaves the ticket's run of context handoffs as it found it.
+  const share = Boolean(mid && t.session_id && t.share_handoff === t.session_id);
+  const again = !share && Boolean(mid && t.handoff_mid != null && String(t.handoff_mid) === stage);
+  let repeats = share ? Number(t.handoff_repeats) || 0 : again ? (Number(t.handoff_repeats) || 0) + 1 : 0;
   // This handoff's place in the run of mid-stage handoffs at this stage, commits or none.
-  let runs = again ? (Number(t.handoff_mid_runs) || repeats) + 1 : 1;
+  let runs = share ? Number(t.handoff_mid_runs) || 0 : again ? (Number(t.handoff_mid_runs) || repeats) + 1 : 1;
   // A session that started at this stage (the last handoff's) and handed off partway through it with
   // the branch where that handoff left it moved no stage and added no commit. The second such session
   // in a row raises the ticket's threshold once, for the sessions after it, before any repeat parks.
   const head = t.worktree ? sh('git', ['-C', t.worktree, 'rev-parse', 'HEAD'], { tolerant: true }) : '';
-  const stageless = Boolean(mid && head && t.handoff_stage != null && String(t.handoff_stage) === stage && head === t.handoff_head);
+  const stageless = !share && Boolean(mid && head && t.handoff_stage != null && String(t.handoff_stage) === stage && head === t.handoff_head);
   // A session that added a commit of its own since the last handoff made progress, so its handoff
   // starts the streak again. Commits from the base, merges, and a rebase's copies of commits the
   // branch already had are not its own.
@@ -99,12 +144,12 @@ export function handedOff(ctx, t, said, { log, h, imgs, stopped }) {
   // At Stage 7 or 4b a session that posted a review verdict at the head moved the PR on, commit or none.
   const seven = stageless && EMPTY_STAGES[stage] ? prAtHandoff(handoffPr(queue().tickets[t.key] ?? t)) : null;
   const posted = Boolean(seven?.verdict && head.startsWith(seven.verdict.sha));
-  const stuck = stageless && !posted ? (Number(t.handoff_stuck) || 0) + 1 : 0;
+  const stuck = share ? Number(t.handoff_stuck) || 0 : stageless && !posted ? (Number(t.handoff_stuck) || 0) + 1 : 0;
   // Stage 7 or 4b stops resuming in a session after EMPTY_SEVEN_MAX empty handoffs: its PR's head goes
   // to a review try, then Stage 4b to a Stage 5 session and a tracker ticket's Stage 7 to a Stage 8 one
   // (fix-tries.mjs emptySevenTry, thenStage). A PR that could not be read is not one with no PR: the
   // stage resumes this pass, and the next empty handoff reads it again.
-  const instead = EMPTY_STAGES[stage] && mid && !seven?.unread ? emptySevenTry(t, { empties: stuck, s: seven, head, tracker: E.ticketKind(t.key).kind === 'tracker', stage }) : null;
+  const instead = EMPTY_STAGES[stage] && mid && !share && !seven?.unread ? emptySevenTry(t, { empties: stuck, s: seven, head, tracker: E.ticketKind(t.key).kind === 'tracker', stage }) : null;
   if (seven?.unread && stuck >= EMPTY_SEVEN_MAX) sayWait('rerun', `${t.key}: handed off partway through Stage ${stage} ${stuck} times in a row with no new commit and no review verdict posted, but PR #${seven.pr} could not be read (${seven.unread}), so Stage ${stage} resumes in a session this pass and the next empty handoff reads it again`);
   const empty = `handed off partway through Stage ${stage} ${stuck} times in a row with no new commit and no review verdict posted`;
   if (instead?.call === 'park') return parkIt(`${empty}, and ${instead.why}: there is no PR head for a review try to read. ${FROM_ZERO(t)}`);
@@ -122,10 +167,10 @@ export function handedOff(ctx, t, said, { log, h, imgs, stopped }) {
   // ticket's threshold once first, as STAGELESS_RAISE stageless ones do, and starts the run again: it
   // parks only when the run recurs at the raised threshold.
   const wouldPark = repeats >= MID_STAGE_REPEATS || runs >= MID_STAGE_CEILING;
-  const ran = (stuck >= STAGELESS_RAISE || wouldPark) && t.handoff_pct == null ? ranOn() : null;
+  const ran = !share && (stuck >= STAGELESS_RAISE || wouldPark) && t.handoff_pct == null ? ranOn() : null;
   const raise = ran && raisedThreshold(ran) > ran ? raisedThreshold(ran) : null;
   if (raise) { repeats = 0; if (wouldPark) runs = 1; }
-  if (repeats >= MID_STAGE_REPEATS || runs >= MID_STAGE_CEILING) {
+  if (!share && (repeats >= MID_STAGE_REPEATS || runs >= MID_STAGE_CEILING)) {
     q('set', t.key, 'handoff_mid=null', 'handoff_repeats=null', 'handoff_mid_runs=null', 'handoff_stuck=null');
     // Resuming at the stage with a higher threshold is the first option, unless it is at the cap.
     const cur = Number(t.handoff_pct) || ranOn();
@@ -136,14 +181,16 @@ export function handedOff(ctx, t, said, { log, h, imgs, stopped }) {
   }
   // The session's cost so far, added to the ticket's when its last session finishes.
   const cost = /notional=\$([\d.]+)/.exec(h)?.[1];
-  q('set', t.key, 'state=triaged', 'handoff=pending', `handoff_stage=${stage}`, `handoff_mid=${mid ? stage : 'null'}`, `handoff_repeats=${mid ? repeats : 'null'}`, `handoff_mid_runs=${mid ? runs : 'null'}`,
+  const midAt = share ? t.handoff_mid ?? 'null' : mid ? stage : 'null';
+  q('set', t.key, 'state=triaged', 'handoff=pending', `handoff_stage=${stage}`, `handoff_mid=${midAt}`, `handoff_repeats=${midAt === 'null' ? 'null' : repeats}`, `handoff_mid_runs=${midAt === 'null' ? 'null' : runs}`,
     `handoffs=${(Number(t.handoffs) || 0) + 1}`, `handoff_head=${head || 'null'}`, `handoff_stuck=${raise ? 0 : stuck}`, ...(raise ? [`handoff_pct=${raise}`] : []),
     ...(cost ? [`handoff_cost=${(Number(cost) + (Number(t.handoff_cost) || 0)).toFixed(2)}`] : []), ...(imgs ? [`images_dir=${imgs}`] : []));
   const raised = !raise ? ''
     : stuck >= STAGELESS_RAISE ? `; its last ${stuck} sessions handed off partway through Stage ${stage} without moving a stage or adding a commit, so its handoff threshold is raised from ${ran}% to ${raise}% for the sessions after this`
       : `; its run of handoffs partway through Stage ${stage} would have parked it, so its handoff threshold is raised once, from ${ran}% to ${raise}%, and Stage ${stage} resumes instead`;
-  report.advanced.push(mid
-    ? `${t.key} handed off partway through Stage ${stage} on context (${mid.context}% used; handoff-threshold ${mid.threshold}): queued for a fresh session from Stage ${stage}${raised}${stopped}`
+  report.advanced.push(share
+    ? `${t.key} handed off partway through Stage ${stage} as its login passed the switch share: queued for a fresh session from Stage ${stage}${stopped}`
+    : mid ? `${t.key} handed off partway through Stage ${stage} on context (${mid.context}% used; handoff-threshold ${mid.threshold}): queued for a fresh session from Stage ${stage}${raised}${stopped}`
     : `${t.key} handed off at the end of Stage ${HANDOFF_STAGES[stage]}: queued for a fresh session from Stage ${stage}${stopped}`);
   return undefined;
 }
@@ -191,6 +238,18 @@ export function pageFinding(ctx, p) {
     label: 'serious',
   } }));
 }
+// The upload queue not run, a job not joined to it or its results not read: said in the report, and
+// kept for needs-you as the pass ends (settleUploadFaults).
+function uploadFault(ctx, why, next, { key = null, pr = null } = {}) {
+  ctx.report.failed.push(`${why}; ${next}`);
+  if (!ctx.uploadFaults.some((f) => f.why === why)) ctx.uploadFaults.push({ key, pr, why });
+}
+// Once every upload step of the pass has run: its faults recorded, or the last pass's record removed.
+export function settleUploadFaults(ctx) {
+  const { state: STATE, dry: DRY, report } = ctx;
+  if (DRY) return;
+  try { UQ.settleUploadFault(STATE, ctx.uploadFaults); } catch (e) { report.failed.push(`the pass's upload faults were not recorded for needs-you: ${e.message}`); }
+}
 export function pumpUploads(ctx) {
   const { dry: DRY, QUEUE_FILE, report, queue } = ctx;
   if (DRY) return;
@@ -205,11 +264,11 @@ export function pumpUploads(ctx) {
   }
   try {
     ctx.uploadStop = UQ.pump({ run: (job, max) => runUploadJob(ctx, job, max), tried: ctx.pumpedThisPass, eligible: (job) => uploadable(ctx, job) }).stop;
-  } catch (e) { report.failed.push(`the machine's upload queue did not run: ${e.message}; the next pass tries again`); }
+  } catch (e) { uploadFault(ctx, `the machine's upload queue did not run: ${e.message}`, 'the next pass tries again'); }
   const pause = UQ.uploadPause();
   if (pause) pageFinding(ctx, pause.page);
   let results = [];
-  try { results = UQ.takeResults(QUEUE_FILE); } catch (e) { report.failed.push(`the upload queue's results were not read: ${e.message}; the next pass reads them`); }
+  try { results = UQ.takeResults(QUEUE_FILE); } catch (e) { uploadFault(ctx, `the upload queue's results were not read: ${e.message}`, 'the next pass reads them'); }
   for (const r of results) {
     const t = queue().tickets[r.key];
     if (!t) continue;
@@ -237,7 +296,7 @@ export function uploadShots(ctx, t, prNo, imgDir) {
     const before = queued && 'cells_before' in queued ? queued.cells_before : cellsIn(ctx, prNo);
     UQ.enqueue({ queue: QUEUE_FILE, repo: GH_REPO, root: MAIN, key: t.key, round, pr: Number(prNo), dir: imgDir, state: STATE, approved: uploadPerm !== 'yes' && !!process.env.DESK_UPLOAD_APPROVED, cells_before: before, profile: E.browserProfile() });
   } catch (e) {
-    report.failed.push(`${t.key}: image upload to PR #${prNo} did not join the machine's upload queue: ${e.message}; a later pass tries again`);
+    uploadFault(ctx, `${t.key}: image upload to PR #${prNo} did not join the machine's upload queue: ${e.message}`, 'a later pass tries again', { key: t.key, pr: Number(prNo) });
     return;
   }
   pumpUploads(ctx);

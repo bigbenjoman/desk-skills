@@ -17,7 +17,8 @@ q init e2e
 
 # ---- AC1 + AC2: two independent tickets and a third that collides with the first ------------------
 record T-1 src/a.txt; record T-2 src/b.txt; record T-3 src/a.txt
-printf 'WAIT\nAUTOPILOT_STAGE: 4/9 verify\nAUTOPILOT_DONE: pr=101 jira=none\n' > "$T/scripts/T-1.1"
+# T-1 finishes at Stage 7, where a worker's PR is opened: a DONE short of it on an open PR is sent back (DS-1641).
+printf 'WAIT\nAUTOPILOT_STAGE: 7/9 pr\nAUTOPILOT_DONE: pr=101 jira=none\n' > "$T/scripts/T-1.1"
 printf 'WAIT\nAUTOPILOT_DONE: pr=102 jira=none\n' > "$T/scripts/T-2.1"
 printf 'WAIT\nAUTOPILOT_DONE: pr=103 jira=none\n' > "$T/scripts/T-3.1"
 for k in T-1 T-2 T-3; do q admit "$k"; done
@@ -50,7 +51,7 @@ pass
 rm -f "$T/preflight-text"
 check "DS-158 AC3 a preflight that gives no result says its cost is unknown, not zero" 'echo "$out" | grep "^spawned: " | grep -q "T-3 .*; preflight cost unknown, turns unknown"'
 check "both tickets reach done with the PRs their workers printed" '[ "$(state T-1)" = done ] && [ "$(field T-1 result.pr)" = 101 ] && [ "$(state T-2)" = done ] && [ "$(field T-2 result.pr)" = 102 ]'
-check "the stage a worker printed is recorded"                  '[ "$(field T-1 stage)" = "\"4/9\"" ]'
+check "the stage a worker printed is recorded"                  '[ "$(field T-1 stage)" = "\"7/9\"" ]'
 # The exit file also holds the stop row the pass wrote once it recorded T-1 done, so the
 # wrapper's record is read as its three fields (del, not an object filter: bash 3.2 brace-expands one in an eval).
 check "DS-554 AC1 the worker's exit code is recorded for its session once it exits" '"$JQ" -e "(.session | test(\"^[0-9a-f-]{36}$\")) and .code == 0 and (.at | test(\"^[0-9T:-]+Z$\"))" "$T/state/workers/T-1.exit.json" >/dev/null'

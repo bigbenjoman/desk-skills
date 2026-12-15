@@ -105,6 +105,7 @@ import {
   capReach,
   reachText,
 } from './jest-cap-reach.mjs';
+import * as LS from './lint-scope.mjs';
 // Not from harvest.mjs: its CLI awaits desk-env at top level, so that import would never settle.
 import { toolResults } from './log-tool-calls.mjs';
 import * as M from './machine.mjs';
@@ -1122,9 +1123,9 @@ export function reviewPlan(rows, clean, root) {
 }
 
 // The lock a §4 command row's items take under with-lock.sh; every other row runs `nolock`.
-export const LOCK_OF = { 'test-cmd': 'test', 'related-test-cmd': 'test', 'integration-cmd': 'test', 'typecheck-cmd': 'tsc', 'lint-cmd': 'tsc', 'e2e-cmd': 'browser', 'storybook-cmd': 'browser' };
+export const LOCK_OF = { 'test-cmd': 'test', 'related-test-cmd': 'test', 'integration-cmd': 'test', 'typecheck-cmd': 'tsc', 'lint-cmd': 'tsc', 'related-lint-cmd': 'tsc', 'e2e-cmd': 'browser', 'storybook-cmd': 'browser' };
 // Rows a worker runs only under their lock, never bare. A type-aware lint is as heavy as a typecheck.
-export const LOCK_ONLY = new Set(['storybook-cmd', 'lint-cmd']);
+export const LOCK_ONLY = new Set(['storybook-cmd', 'lint-cmd', 'related-lint-cmd']);
 export const lockFor = (id) => LOCK_OF[id] ?? 'nolock';
 // The linters a worker runs as a node_modules binary, only under `with-lock.sh tsc`: worker-settings.mjs
 // allows them there, and slot-lease.mjs gives each run a `lint` slot.
@@ -1132,7 +1133,7 @@ export const LINT_BINS = Object.freeze(['eslint', 'biome', 'oxlint', 'stylelint'
 
 // The §4 command rows a worker may run (migrate and seed only against a per-ticket database). Its
 // settings allow each item as the exact configured command, so an item must be one plain command.
-export const WORKER_COMMAND_IDS = ['install-cmd', 'dev-cmd', 'typecheck-cmd', 'lint-cmd', 'test-cmd', 'related-test-cmd', 'integration-cmd', 'e2e-cmd', 'storybook-cmd', 'build-cmd', 'codegen-cmd', 'format-cmd', 'agents-sync',
+export const WORKER_COMMAND_IDS = ['install-cmd', 'dev-cmd', 'typecheck-cmd', 'lint-cmd', 'related-lint-cmd', 'test-cmd', 'related-test-cmd', 'integration-cmd', 'e2e-cmd', 'storybook-cmd', 'build-cmd', 'codegen-cmd', 'format-cmd', 'agents-sync',
   'merged-tree-check-cmd', 'pr-description-checks', 'db-migrate-cmd', 'seed-cmd'];
 // Never allowed even as the exact configured command: a prefix rule for `rm -rf build` also matches
 // `rm -rf build /`, and a shell, fetcher or privilege tool is an allow-everything. git, gh and docker
@@ -1808,13 +1809,19 @@ export const baseRedKey = (branch, since = null, n = 1) => {
   const h = createHash('sha1').update(String(branch)).digest('hex').slice(0, 8);
   return `base-red-${slug.slice(0, 100 - 'base-red-'.length - h.length - spell.length - rep.length - 2)}-${h}-${spell}${rep}`; // cut-ok: a branch name's slug
 };
-// Whether `k` is a repair key baseRedKey gives for `branch`, any spell's, any repeat's.
-export const isBaseRedKey = (k, branch) => {
-  if (k === baseRedKey(branch)) return true;
+// The spell and repeat a repair key ends in, { since, n }, or null where it ends in none.
+const spellOf = (k) => {
   const m = /-(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(?:-([1-9]\d{0,2}))?$/.exec(k);
   const n = Number(m?.[7] ?? 1);
-  return !!m && (m[7] == null || n > 1) && k === baseRedKey(branch, `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}Z`, n);
+  return m && (m[7] == null || n > 1) ? { since: `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}Z`, n } : null;
 };
+// Whether `k` is a repair key baseRedKey gives for `branch`, any spell's, any repeat's.
+export const isBaseRedKey = (k, branch) => {
+  const s = spellOf(k);
+  return k === baseRedKey(branch) || (!!s && k === baseRedKey(branch, s.since, s.n));
+};
+// Whether `k` is a red spell's repair key for some branch, where the caller does not know which.
+export const isSpellKey = (k) => /^base-red-./.test(k) && spellOf(k) != null;
 // Whether a sync of the batch base may push it: §3 batch-base-push, unset meaning `ask`, which is one
 // approval per batch passed to every pass (and every base conflict fix worker) as
 // AUTOPILOT_BASE_PUSH_APPROVED=1. The pass, the base gate and the worker's settings all read it here.
@@ -1826,6 +1833,9 @@ export function basePushGrant() {
   const key = permissionKey(a.by === 'row' ? 'standing-base-push' : 'batch-base-push');
   return { perm, key, ok: perm === 'yes' || (perm === 'ask' && !!process.env.AUTOPILOT_BASE_PUSH_APPROVED), standing: a };
 }
+// Where a review's bar may be in the reviewed repo, first choice first: the file its §4 Review bar (`row`)
+// names, then desk-review's own, where the repo ships it. With neither there it is the installed one.
+export const barPaths = (row) => [...(row && !/^(default|none)\b/i.test(row) ? [row] : []), 'skills/desk-review/references/review-bar.md'];
 export const skillsDir = () => expandHome(process.env.DESK_SKILLS_DIR ?? join(HOME, '.agents', 'skills'));
 export const lockDir = () => expandHome(process.env.DESK_LOCK_DIR ?? '/tmp');
 // Claude Code keys a project's memory dir by the absolute cwd with every non-alphanumeric char as `-`.
@@ -2855,7 +2865,24 @@ export function configDrift({ config, template = templatePath(), root = null, ho
   const w = suiteWeightIn(parsed, root);
   const weight = w.committed && w.row != null && w.row !== w.committed.value ? { row: w.row, committed: w.committed.value, file: w.committed.file } : null;
   return { missing, stalls, unlisted, invalid: invalidRows(parsed), conflicts: forcedConflicts(parsed), noDev: root ? devServerGaps(parsed, root) : [], unbound: unboundRuns(parsed, root), weight,
-    startup: startupDrift(parsed, root), dontAsk: mode === 'dontAsk' ? file : null, noCap: root ? noCapRuns(parsed, root) : [] };
+    startup: startupDrift(parsed, root), dontAsk: mode === 'dontAsk' ? file : null, noCap: root ? noCapRuns(parsed, root) : [],
+    wholeLint: root ? wholeLintRuns(parsed, root) : [] };
+}
+
+// §4 Lint items that run ESLint over a whole package while §4 Related lint is unset, each with the
+// Related lint item to propose (lint-scope.mjs wholeLint): -> [{ item, why, related }]. A Related lint
+// row that is set, `none` included, is a decision, so it names none.
+export function wholeLintRuns(parsed, root) {
+  if (driftValues(parsed, 'related-lint-cmd')) return [];
+  const values = driftValues(parsed, 'lint-cmd');
+  if (!values || isNone(values)) return [];
+  const pmItems = driftValues(parsed, 'package-manager');
+  const pm = TS.packageManager(root, pmItems && !isNone(pmItems) ? pmItems[0] : null);
+  return values.flatMap((item) => {
+    const { dir, cmd } = parseCommandItem(item);
+    const w = LS.wholeLint(cmd, { scripts: readPackage(root, dir)?.scripts ?? {}, pm, flat: flatEslint(root, dir) });
+    return w ? [{ item, why: w.why, related: `${dir === '.' ? '' : `${dir}: `}${w.proposal}` }] : [];
+  });
 }
 
 // §4 Unit tests items whose run takes the JEST_WORKER_CAP fallback (run-bounds.mjs bound's `env`)
@@ -2977,6 +3004,15 @@ function devServed(items) {
     for (const m of cmd.matchAll(/(?:--filter[=\s]|-F\s)\s*['"]?([^\s'"]+)/g)) served.add(m[1].replace(/^\.\//, '').replace(/\/+$/, ''));
   }
   return served;
+}
+// Whether ESLint run in `dir` finds a flat config: an eslint.config.* there or in a directory above it, up to `root`.
+function flatEslint(root, dir) {
+  for (let d = join(root, dir); ; d = dirname(d)) {
+    let names = [];
+    try { names = readdirSync(d); } catch { /* not a directory */ }
+    if (names.some(LS.isFlatConfig)) return true;
+    if (d === root || dirname(d) === d) return false;
+  }
 }
 const readPackage = (root, dir) => { try { return JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8')); } catch { return null; } };
 
@@ -3100,7 +3136,7 @@ const jobKeyedLine = (j) => {
 const startupLine = (s) => `STARTUP  §2 ${s.row} is ${s.pct}, but a fresh session's start-up already uses ${s.share.toFixed(0)}% of its ${s.window.toLocaleString('en-US')}-token window ` +
   `(the median of its last ${s.n} session${s.n === 1 ? '' : 's'}), so its sessions hand off as soon as they start: set it above ${Math.ceil(s.share)}`;
 
-export function driftLines({ missing, stalls, grants = [], budgets = [], unlisted = [], invalid = [], conflicts = [], noDev = [], unbound = [], noCap = [], weight = null, jobKeyed = [], ciChecks = [], startup = [], dontAsk }) {
+export function driftLines({ missing, stalls, grants = [], budgets = [], unlisted = [], invalid = [], conflicts = [], noDev = [], unbound = [], noCap = [], wholeLint = [], weight = null, jobKeyed = [], ciChecks = [], startup = [], dontAsk }) {
   const lines = [
     ...missing.map((m) => `MISSING  §${m.section} ${m.label}: the template has this row, the config does not${m.keep ? keepText(m.keep) : ''}`),
     ...invalid.map(invalidLine),
@@ -3111,6 +3147,7 @@ export function driftLines({ missing, stalls, grants = [], budgets = [], unliste
     ...unlisted.map((u) => `UNLISTED §4 ${u.row} item "${u.item}" ${u.why}: every worker is refused it`),
     ...unbound.map((u) => `UNBOUND  §4 ${u.row} item "${u.item}" ${u.why}, so one locked run can take the whole machine: set it to \`${u.bounded}\``),
     ...noCap.map((n) => `NOCAP    §4 ${n.row} item "${n.item}" sets JEST_WORKER_CAP, the test cap, as ${n.why}, but it will not reach Jest: ${reachText([n.drop])}`),
+    ...wholeLint.map((w) => `FULLLINT §4 Lint item "${w.item}" ${w.why} and §4 Related lint is unset, so every worker's self-check lints the whole package: set §4 Related lint to \`${w.related}\`, or \`none\``),
     ...noDev.map((g) => `NODEV    §4 Dev server has no item for ${g.dir}, which §4 ${g.rows.join(', ')} name${g.rows.length > 1 ? '' : 's'} and whose package.json has a dev script: a worker on a ticket there cannot run its dev server`),
     ...(weight ? [`WEIGHT   §4 Suite weight is ${weight.row} in the config but ${weight.committed} in the repo's committed settings (env.DESK_SUITE_WEIGHT in ${weight.file}), which win: set the row to ${weight.committed} or remove it`] : []),
     ...jobKeyed.map(jobKeyedLine),
@@ -3690,8 +3727,8 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // tests/test_desk_env_commands.mjs holds that file's switch equal to it.
 export const DESK_ENV_COMMANDS = Object.freeze(['where', 'list', 'cmds', 'required-fields', 'get', 'review-cmd', 'verdict-logins',
   'levers', 'lines', 'batch-base', 'ticket-kind', 'ticketless-label', 'tracker-change', 'branch-check', 'perm-or-unset', 'perm', 'config', 'merge-grant', 'key', 'model',
-  'effort', 'budget', 'ids', 'paths', 'take-batch', 'identity', 'git-author', 'sentry', 'mem', 'heavy', 'test-scope', 'workspace-test',
-  'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'row', 'port-in-use', 'ports', 'machine', 'repo', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status', 'seats', 'promises']);
+  'effort', 'budget', 'ids', 'paths', 'take-batch', 'identity', 'git-author', 'sentry', 'mem', 'heavy', 'test-scope', 'lint-scope', 'workspace-test',
+  'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'row', 'port-in-use', 'ports', 'machine', 'repo', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'hold', 'tree-status', 'seats', 'promises']);
 
 // Run as a command, this file hands on to desk-env-cli.mjs: a repo's scripts/desk/pre-push.sh committed
 // before the command line moved still runs `node desk-env.mjs cmds pre-push-checks`, and would read an

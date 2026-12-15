@@ -9,6 +9,7 @@ import { join, dirname } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { leverRow, parseLevers } from '../desk/bin/desk-env.mjs';
+import { REGISTRY } from '../desk/bin/lever-registry.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -91,6 +92,15 @@ t('AC1 exits 0', r.status, 0);
 t('AC1 preflight is pinned', state(r, 'preflight'), 'pinned');
 t('AC1 every other lever is auto', others(r, 'preflight').sort(), ['auto', 'auto, eligible, not drawing']);
 t('AC1 only the pin is on', lines(r)[0], 'on: preflight');
+// auto resolves a lever the registry has not trialled to off, so it prints as off, not auto.
+const untrialled = Object.keys(REGISTRY).filter((n) => !REGISTRY[n].trialled);
+t('DS-1652 AC3 the registry has untrialled levers to check', untrialled.length > 0, true);
+t('DS-1652 AC3 every untrialled lever under auto prints off (pin to enable)', untrialled.map((n) => [n, state(r, n)]), untrialled.map((n) => [n, 'off (pin to enable)']));
+setRow('`auto liveness-lock-aware`');
+t('DS-1652 AC1 an untrialled lever the row names prints pinned', state(run([]), 'liveness-lock-aware'), 'pinned');
+setRow('`liveness-lock-aware`');
+t('DS-1652 without auto an untrialled lever the row leaves out prints off', state(run([]), 'ledger'), 'off');
+setRow('`auto preflight`');
 const autoPin = admitPin();
 t('AC2 a ticket admitted under auto preflight is pinned with preflight on, outside any trial', [autoPin?.set.includes('preflight'), Object.hasOwn(autoPin?.arms ?? {}, 'preflight')], [true, false]);
 // The row names no `trial:<lever>`, so no quality-risk lever is enrolled: only the low-risk ones draw.

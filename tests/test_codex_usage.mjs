@@ -179,6 +179,17 @@ const ev = C.reviewCallEvidence({ dir: W, wt: T, since: now - 10 * 60 * 1000, no
 tj('DS-1451 AC2 the call\'s own session log names the model and effort it ran', [ev.ran.model, ev.ran.effort, ev.ran.why, ev.allowance.used], ['gpt-6.1-sol', 'medium', null, 42]);
 t('DS-1451 a log of another checkout is not the call\'s', C.reviewCallEvidence({ dir: W, wt: H, since: now - 10 * 60 * 1000, now }).ran.model, null);
 t('DS-1451 nor one written before the call began', C.reviewCallEvidence({ dir: W, wt: T, since: now + 60 * 1000, now }).ran.model, null);
+// Two calls at once in one checkout: the other's log was written last.
+const two = join(T, 'two-calls');
+const asked = (name, prompt, model, minsAgo) => log(two, name, [{ type: 'session_meta', payload: { cwd: T } }, { type: 'turn_context', payload: { model, effort: 'low' } },
+  { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: prompt }] } }].map((e) => JSON.stringify(e)).join('\n'), minsAgo);
+asked('11-30-00-mine', 'Refute one', 'm-mine', 2);
+asked('11-30-00-other', 'Refute two', 'm-other', 1);
+const evidence = (prompt, dir = two) => { const e = C.reviewCallEvidence({ dir, wt: T, since: now - 10 * 60 * 1000, prompt, now }); return [e.log, e.ran.model]; };
+tj('DS-1627 a call\'s log is the one that holds its prompt, not the last written', evidence('Refute one'), ['rollout-2026-11-06T11-30-00-mine.jsonl', 'm-mine']);
+tj('DS-1627 with no log holding it none is named, and with no log at all it is null', [evidence('Refute three')[0] === undefined, evidence('x', join(T, 'no-codex'))[0]], [true, null]);
+asked('11-30-00-again', 'Refute one', 'm-mine', 1);
+t('DS-1627 nor is one named where two hold the same prompt', evidence('Refute one')[0], undefined);
 writeFileSync(call, rollout([{ primary: win(10, 300, 2), plan: 'plus' }]));
 stamp(call);
 t('DS-1451 AC4 a plan with no weekly window says so', C.weeklyAllowance(W, now).why, 'its plan has no weekly window');

@@ -1,18 +1,41 @@
 // What a batch's queue says about itself, shared by pass.mjs and queue.mjs. Pure: takes the parsed
 // queue, reads nothing. Also the exit-code contract every orchestration script shares, and the one
 // place they read the queue and triage records, so a corrupt file refuses the same way in all four.
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { heldFile } from './build-memo.mjs';
-import { describeCond, personClears, restating } from './clears-when.mjs';
-import { cutText } from './cut-text.mjs';
-import { attachArchive, mergedPrs } from './queue-store.mjs';
-import { PARK_KINDS, blockersOf } from './queue-states.mjs';
-import { postMergeUnmade } from './harvest.mjs';
-import { isRealDay, localDay } from './machine.mjs';
-import { describeUntil, parseUntil } from './hold-until.mjs';
+import {
+  LOCK_KIND,
+  describeCond,
+  personClears,
+  restating,
+} from './clears-when.mjs';
 import { ticketIssue } from './closing-keywords.mjs';
-import { listTail, parkClauses } from './park-words.mjs';
+import { cutText } from './cut-text.mjs';
+import { postMergeUnmade } from './harvest.mjs';
+import {
+  describeUntil,
+  parseUntil,
+} from './hold-until.mjs';
+import {
+  isRealDay,
+  localDay,
+} from './machine.mjs';
+import {
+  listTail,
+  parkClauses,
+} from './park-words.mjs';
+import {
+  PARK_KINDS,
+  blockersOf,
+} from './queue-states.mjs';
+import {
+  attachArchive,
+  mergedPrs,
+} from './queue-store.mjs';
+import {
+  existsSync,
+  readFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
 
 // pass.mjs, plan-batch.mjs, queue.mjs and answer.mjs exit only with these, so the orchestrator branches
 // on a number rather than on wording: go on; nothing to do yet, keep looping; show the person (an
@@ -138,6 +161,16 @@ export const reworked = (t) => !!t?.merged_at && !through(t) && (awaitingWorker(
 export const shippedSet = (t, how, pr = null, mergedAt = null) => ['set', t.key, 'state=done', 'park=null', 'handoff=null', 'handoff_stage=null', 'resume=null',
   `result.summary=shipped outside its worker: ${how}`, ...(pr == null ? [] : [`result.pr=${pr}`]),
   ...(pr != null && Number(t.pr_status?.pr) === Number(pr) ? ['pr_status.state=MERGED', ...(mergedAt ? [`pr_status.merged_at=${mergedAt}`] : [])] : [])];
+
+// How a done record shipped on PR #pr of GitHub repo `repo` (owner/name), another repo's, says so in its summary
+// (needs-you.mjs), and that PR, { pr, url }, read back from a summary holding it, else null. The queue keeps the
+// PR's url only in pr_status, which the ticket ledger never records, so the summary is the ledger's one record
+// that the PR was another repo's.
+export const shippedElsewhere = (pr, repo) => `PR #${pr} merged in ${repo}`;
+export function shippedElsewhereOf(summary) {
+  const m = /\bPR #(\d+) merged in ([\w.-]+\/[\w.-]+)/.exec(typeof summary === 'string' ? summary : '');
+  return m ? { pr: Number(m[1]), url: `https://github.com/${m[2]}/pull/${m[1]}` } : null;
+}
 
 // A parked ticket recorded done on PR #pr, its park cleared: the `queue.mjs set` fields the pass writes
 // when it opens a refused worker's draft itself, and queue.mjs finish when the orchestrator finished the
@@ -910,6 +943,23 @@ const PERSON_ONLY = /\bno (?:headless |autopilot )?worker (?:can|could|is able t
 export const personOnlyStep = (question) => String(question ?? '').split(/(?<=[.?!;])\s+|\n+/)
   .find((c) => PERSON_ONLY.test(c))?.replace(/\s+/g, ' ').trim() ?? null;
 
+// A park claiming the worktree has no database of its own ("this worktree has no database of its own",
+// "no per-ticket database", "can't run without a database"), which a pass checks against the container
+// (pass/parks.mjs decideDbParks) before the decider or the person sees it. A bare "no database" is not
+// one, nor a database word naming something else ("no database migrations", "without db changes").
+const DB_WORD = String.raw`(?:database|db)(?![\w-])(?!\s+(?:changes?|migrations?|schemas?|tests?|quer(?:y|ies)|calls?|access|writes?|reads?|work|code)\b)`;
+const NO_DB = new RegExp(String.raw`\bno (?:per-ticket|local|test) ${DB_WORD}|\bdatabase of (?:its|their|my|your) own\b|\b(?:worktree|it) (?:has|had) no (?:per-ticket |local |test )?${DB_WORD}|\bwithout (?:a |an |its own )(?:per-ticket |local |test )?${DB_WORD}`, 'i');
+export const noDbPark = (question) => NO_DB.test(String(question ?? ''));
+
+// The per-ticket databases setup-worktree.sh's `database=` value names (an app per database joins
+// each app's with commas), or [] where any entry is not one: `none`, `shared`, `unknown` or a name
+// Postgres would not take as given. worker-settings.mjs grants migrate and psql by the same answer.
+const TICKET_DB = /^[a-z0-9_]{1,63}$/;
+export const ticketDbs = (database) => {
+  const names = String(database ?? '').split(',').map((d) => d.trim());
+  return names.every((d) => TICKET_DB.test(d) && !['none', 'shared', 'unknown'].includes(d)) ? names : [];
+};
+
 // A queue ticket only an interactive session takes on: lane C, one parked at triage on its lane, or
 // one whose worker parked it in lane C or a canvas-less lane D, or one whose park's step the person
 // approved where no worker can run it (park.session_step, answer.mjs). Any other lane D park is requeued.
@@ -964,9 +1014,10 @@ export const ageingText = (t, now = Date.now()) => {
   return `parked ${Math.floor((now - Date.parse(t.park.since)) / 3600e3)} h${c?.kind && c.kind !== 'none' ? `, still waiting on ${describeCond(c)}` : ''}`;
 };
 
-// A park a pass settles that waits on an Actions run or a PR's checks: those finish within minutes, so
-// an idle batch holding one is rechecked every RUN_RECHECK_MS (supervisor.mjs), not IDLE_RECHECK_MS.
-const RUN_KINDS = new Set(['run-completed', 'checks-pass']);
+// A park a pass settles that waits on an Actions run, a PR's checks or a lock slot: those finish within
+// minutes, and a slot is held for its request only for leases.mjs handoffMs, so an idle batch holding
+// one is rechecked every RUN_RECHECK_MS (supervisor.mjs), not IDLE_RECHECK_MS.
+const RUN_KINDS = new Set(['run-completed', 'checks-pass', LOCK_KIND]);
 export const waitingOnRun = (t) => settlesByScript(t) && RUN_KINDS.has(t.park.clears_when.kind);
 export const RUN_RECHECK_MS = Number(process.env.DESK_RUN_RECHECK_MS) || 2 * 60 * 1000;
 
