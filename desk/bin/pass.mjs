@@ -701,6 +701,7 @@ import { assignedToPerson } from './own-ticket.mjs';
 import { parkCauseOf } from './park-cause.mjs';
 import {
   appendMetrics,
+  busyReason,
   collisionStep,
   effectiveCap,
   heldBy,
@@ -7538,7 +7539,8 @@ function rowsNeeded(key, rec) {
 
 // A worktree held is kept on the ticket (`worktree_busy`), so desk-q and desk-needs-you show it as
 // needing the person (desk-q worktreeBusy) and not as ready; it is dropped once a pass finds it clean.
-const busyNow = new Set();
+// Keyed to its hold's cause, which the pass metrics record (pass-metrics.mjs busyReason).
+const busyNow = new Map();
 for (const { name, why } of pruneReadRepos()) report.failed.push(`read-only clone ${name}: no longer listed in §4 Worker read-only repos, and could not be deleted — ${why}`);
 // Refreshed once a pass, and only by a pass about to start a local worker: a cloud session cannot read a clone.
 let readRepoFailures = null;
@@ -7572,7 +7574,7 @@ const SPAWN_HANDLERS = {
   placement: (a) => E.triagePlacement(triageRec(a.key)),
   'rows-needed': (a) => rowsNeeded(a.key, triageRec(a.key)),
   busy: (a, s) => busyWorktree(s.t, { push: true }),
-  'busy-held': (a) => { busyNow.add(a.key); },
+  'busy-held': (a) => { busyNow.set(a.key, a.cause); },
   'lock-queue': (a, s) => lockQueueHolds(s.t),
   'lock-queue-held': (a) => { lockQueueHeld.push(a.key); },
   'claim-upload': (a) => {
@@ -10679,6 +10681,8 @@ if (!DRY) {
   const unspawned = unspawnedKeys.length;
   // Those the spawn loop held behind a higher priority, still unspawned as the pass ends.
   const priorityKeys = unspawnedKeys.filter((k) => priorityHeld[k]);
+  // Those their worktree held, by its hold's cause: in use, or its push waiting on the preview-build slots.
+  const busyKeys = Object.fromEntries(unspawnedKeys.filter((k) => busyNow.has(k) && !priorityHeld[k]).map((k) => [k, busyReason(busyNow.get(k))]));
   // usageStop and USAGE_HOLD also cover a limit met mid-pass, after `held` was fixed.
   // A harm signal holds through `held` and is a memory hold all the same.
   const holdWhy = !MAINT.hold && (held === PACE_HELD || USAGE_HOLD || usageStop) ? 'usage' : held && held !== harmWhy ? null : lowMemory ? 'memory' : repoUnlocked ? 'lock' : null;
@@ -10694,9 +10698,9 @@ if (!DRY) {
   const line = {
     at: PASS_AT, repo: SLUG, batch, by: PASS_BY,
     running: runningEnd.length, workers: passWorkers(qEnd, STATE, () => registryView(readWorkers()).liveSids), concurrency, eligible: eligible.length, free_slot: FREE_SLOT,
-    held: heldCounts({ collision: heldBack.length, unspawned: unspawned - priorityKeys.length, why: holdWhy, priority: priorityKeys.length }),
+    held: heldCounts({ collision: heldBack.length, unspawned: unspawned - priorityKeys.length - Object.keys(busyKeys).length, why: holdWhy, priority: priorityKeys.length, busy: Object.values(busyKeys) }),
     // Per ticket, and the cap the pass ran under, which desk-q audit checks the screens against.
-    held_by: heldBy({ collisions: heldBack.map((r) => r.key), unspawned: unspawnedKeys, why: holdWhy, held: !!held, priority: priorityKeys,
+    held_by: heldBy({ collisions: heldBack.map((r) => r.key), unspawned: unspawnedKeys, why: holdWhy, held: !!held, priority: priorityKeys, busy: busyKeys,
       // Read from the queue as the pass ends: the fix tries step queues a try after `eligible` is chosen.
       // One in a blocker cycle counts too, as desk-q shows its wait.
       archive: Object.values(qEnd.tickets).filter((t) => t.state === 'triaged' && (t.open_questions ?? 0) === 0 && !heldBack.some((r) => r.key === t.key) && archiveHeld(t)).map((t) => t.key), order: Object.keys(fresh.tickets) }),

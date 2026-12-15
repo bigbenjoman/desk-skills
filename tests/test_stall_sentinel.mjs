@@ -87,6 +87,8 @@ t('stall-sentinel unset or unknown is shadow; on and off are read', [stallMode(u
   t('AC2 slots with every slot running: the slot count agrees', full.events.find((e) => e.kind === 'diagnosis').slots_disagree, false);
   const lock = replay(series({ 'F-1': 'slots', 'F-2': 'slots' }, 62, { running: 0, test_lock: ['F-1', 'F-2'] }), { mode: 'on' });
   t('AC5 a ticket the test-lock queue held is a hard hold under its own name, not slots', [lock.events.find((e) => e.kind === 'diagnosis').holds.map((h) => [h.reason, h.soft]), lock.events.filter((e) => /release/.test(e.kind)).length, lock.pushes.length], [[['test-lock', false], ['test-lock', false]], 0, 1]);
+  const busy = replay(series({ 'W-1': 'worktree', 'P-1': 'preview-build' }, 62, { running: 0 }), { mode: 'on' });
+  t('DS-1705 a worktree or preview-build hold is hard under its own name, not soft slots', [busy.events.find((e) => e.kind === 'diagnosis').holds.map((h) => [h.reason, h.soft]), busy.events.filter((e) => /release/.test(e.kind)).length, busy.pushes.length], [[['worktree', false], ['preview-build', false]], 0, 1]);
   // Memory and usage hold, then usage clears with the stall going on: memory was pushed already.
   const mixed = [...series({ 'G-1': 'memory', 'G-2': 'usage' }, 62), ...series({ 'G-1': 'memory', 'G-2': 'memory' }, 30).map((l, i) => ({ ...l, at: at(62 * 3 + i * 3) }))];
   t('AC7 a rule pushed beside another is not pushed again once that other clears', replay(mixed).pushes.length, 1);
