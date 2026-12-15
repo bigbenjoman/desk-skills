@@ -992,7 +992,7 @@ try {
     }
     case 'baseline': {
       // A worker's §4 Typecheck or Lint, compared with the batch base's recorded errors where config
-      // §4 Baseline checks is on (baseline.mjs); otherwise the full check, saying why.
+      // §4 Baseline checks is on (baseline.mjs); otherwise its own exit decides, saying why.
       const B = await import('./baseline.mjs');
       const name = args[0];
       if (!B.CHECKS[name]) { console.error('usage: desk-env.mjs baseline typecheck|lint'); process.exit(2); }
@@ -1008,7 +1008,7 @@ try {
         console.log(`baseline: ${a.b.base} at ${a.b.sha.slice(0, 12)}, recorded ${a.b.at}`);
         const at = git(top, 'merge-base', 'HEAD', `origin/${a.b.base}`);
         if (at && at !== a.b.sha) console.log(`note: this branch is on ${at.slice(0, 12)}, not the recorded ${a.b.sha.slice(0, 12)}: an error the base fixed or added since reads differently until you rebase`);
-      } else console.log(`baseline: off (${a.why}): the full check`);
+      } else console.log(`baseline: off (${a.why}): no comparison, so every error fails`);
       const prefix = commandPrefix();
       // Lint runs what `desk-env lint-scope` picks: §4 Related lint on the changed files where it can.
       let plan = list.map(({ dir, cmd }) => ({ dir, cmd, run: cmd, label: cmd, of: null }));
