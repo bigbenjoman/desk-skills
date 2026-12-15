@@ -390,7 +390,7 @@ if (isMain && process.argv[2] === '--check-done') {
   // follow-steps.mjs imports this file, so it is loaded once this one has finished evaluating: awaited
   // here, at the top level, the two would wait on each other. It sets exitCode rather than calling
   // process.exit: exiting just after that import can deadlock Node's shutdown against V8's background
-  // compiling the code it loaded, leaving the process alive at no CPU (DS-1457, mostly on macOS pipes).
+  // compiling the code it loaded, leaving the process alive at no CPU (mostly on macOS pipes).
   import('./follow-steps.mjs').then(({ followKind, followFilesUnknown }) => {
     const missing = f.steps.map((x) => [x, followKind(x) === 'runnable' ? followFilesUnknown(x) : []]).filter(([, m]) => m.length);
     if (missing.length) {

@@ -16,7 +16,7 @@
 #                                         of the cores (at least 1).
 # With -j above 1, a run that prints nothing for DESK_STILL_RUNNING_AFTER seconds (300 unset) prints a `still running <suite>
 # <secs>s` line for each suite still going, and again after each such quiet spell, so a suite that hangs is
-# named long before a CI job's timeout cancels it (DS-1457).
+# named long before a CI job's timeout cancels it.
 # Every suite's TMPDIR is a symlink to a real temporary directory of its own, on Linux as on a Mac.
 # A merge-driver.sh still running with its HOME, log or script under it once the suite ends fails the
 # suite, with no retry, and is stopped (tests/lib/stray_drivers.sh).

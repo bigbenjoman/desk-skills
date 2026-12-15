@@ -46,7 +46,7 @@ out=$(cat "$T/killed.out")
 check "AC2 a run killed part way: every suite that finished has a done line, the hung one has none" \
   '[ -e "$STARTED" ] && printf "%s\n" "$out" | grep -qE "^done test_b_quick.sh [0-9]+s$" && printf "%s\n" "$out" | grep -qE "^done test_c_quicker.sh [0-9]+s$" && ! printf "%s\n" "$out" | grep -q "^done test_d_hang.sh"'
 
-# AC5 (DS-1457): a suite still going after DESK_STILL_RUNNING_AFTER quiet seconds is named by a
+# AC5: a suite still going after DESK_STILL_RUNNING_AFTER quiet seconds is named by a
 # `still running` line before the run ends, and a suite is not once its done line is out.
 out=$(DESK_STILL_RUNNING_AFTER=1 bash "$R/run.sh" --no-hook-test -j 2 test_b_quick.sh test_e_slower.sh 2>&1); rc=$?
 check "AC5 a suite running past the quiet limit gets 'still running <suite> <secs>s' before its done line" \
