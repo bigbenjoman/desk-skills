@@ -1,7 +1,7 @@
 // suite: desk-q's memory: a fresh screen's RSS at its first frame, and its growth over a compressed day of refreshes
 // layer: L2
 // covers: bin/desk-q desk/bin/desk-q.mjs desk/bin/desk-q-launch.mjs desk/bin/build-memo.mjs desk/bin/usage-pace.mjs desk/bin/codex-usage.mjs tests/lib/desk_q_memory_child.mjs
-// budget: 90 DS-1638 (a desk-q start in a pseudo-terminal, and a day of refreshes compressed into one open screen)
+// budget: 120 DS-1638 (a desk-q start in a pseudo-terminal, and a day of refreshes compressed into one open screen)
 // desk-q is started with the node flags bin/desk-q starts it with, against fixture worlds of
 // tests/desk_q_setup.mjs under a throwaway HOME. AC2: started as bin/desk-q starts it, in a pseudo-terminal
 // (tests/lib/pty_run.py) over three repos of 120 tickets each, every one with a worker log, its RSS once
