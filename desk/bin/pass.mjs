@@ -523,7 +523,6 @@ import {
   workerPostsMarkedSince,
 } from './gh-calls.mjs';
 import { goStartGate } from './go-usage.mjs';
-import { handCapHold } from './hand-cap.mjs';
 import {
   HANDOFF_STAGES,
   answersSince,
@@ -10596,7 +10595,6 @@ const runningEnd = Object.values(qEnd.tickets).filter(runningHere);
     archive: eligible.filter((r) => archiveHeld(r)).map((r) => r.key), lockQueue: lockQueueHeld, collisions: heldBack.map((r) => r.key), cloud: cloudFull,
     slotted: slotFull, slotsStarted: slotsAllStarted,
     said: [...report.waiting, ...report.waits, ...report.stalled], running: runningEnd.length, concurrency,
-    handCap: handCapHold(HOLD),
   });
   if (idleWhy) {
     let logged = '';

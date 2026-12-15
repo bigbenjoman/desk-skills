@@ -548,7 +548,7 @@ const vsnap = (tickets, fields = {}) => {
   t('DS-1132 AC2 a hold on every spawn is the reason, said in its own words', whyIdle({ ...base, hold: memory }).line,
     'why idle: 6 eligible ticket(s) spawned nothing — memory: 2.0G available, under the 4G spawn gate');
   const capped = holdOf({ spawned: 0, eligible: 1, machine: { room: 0, line: 'machine budget: 1 of the machine\'s 1 worker(s) running across every repo: the machine is at its cap, so nothing starts this pass' }, repo: { room: 1 }, concurrency: 2 });
-  t('DS-1647 AC1 a machine cap set by hand is named with its override note after the hold', whyIdle({ ...base, hold: capped, handCap: 'the machine\'s worker cap (autopilot-concurrency) is 1 / 1, set by hand: "override: set by hand with desk-env machine set"' }).line,
+  t('DS-1647 AC1 a machine cap set by hand is named with its override note after the hold', whyIdle({ ...base, hold: capped, handCap: { value: '1 / 1', why: 'override: set by hand with desk-env machine set' } }).line,
     'why idle: 6 eligible ticket(s) spawned nothing — the machine budget: machine budget: 1 of the machine\'s 1 worker(s) running across every repo: the machine is at its cap, so nothing starts this pass; the machine\'s worker cap (autopilot-concurrency) is 1 / 1, set by hand: "override: set by hand with desk-env machine set"');
   t('DS-1647 AC2 with no cap set by hand the line is as it was', whyIdle({ ...base, hold: capped, handCap: null }).line,
     'why idle: 6 eligible ticket(s) spawned nothing — the machine budget: machine budget: 1 of the machine\'s 1 worker(s) running across every repo: the machine is at its cap, so nothing starts this pass');
