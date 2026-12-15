@@ -1,13 +1,38 @@
 // suite: bench (frozen tasks in throwaway checkouts, scored by hidden tests)
 // layer: L2
 // budget: 95 DS-1418 (whole bench runs: a checkout, a stub session and the hidden tests per task and arm; 76 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
-import { mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, rmSync, readdirSync, realpathSync, utimesSync } from 'node:fs';
-import { spawnSync, execFileSync } from 'node:child_process';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { parseArgs, loadBenchTasks, armOrder, armSettings, reachAttempts, runKey, testRuns } from '../desk/bin/bench.mjs';
+import {
+  armOrder,
+  armSettings,
+  loadBenchTasks,
+  parseArgs,
+  reachAttempts,
+  runKey,
+  testRuns,
+} from '../desk/bin/bench.mjs';
 import { logTokens } from '../desk/bin/worker-cost.mjs';
 import { scratch } from './scratch.mjs';
+import {
+  execFileSync,
+  spawnSync,
+} from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import {
+  dirname,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -15,6 +40,9 @@ const throws = (fn) => { try { fn(); return ''; } catch (e) { return e.message; 
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'bench.mjs');
 const dir = realpathSync(scratch('bench-test-'));
+// A path with the suite's temp dir cut off: a worker's TMPDIR can sit under ~/.desk-autopilot/<slug>/cache.
+const tmpRoots = [...new Set([dir, realpathSync(tmpdir()), tmpdir()])];
+const underTmp = (p) => { const r = tmpRoots.find((d) => p === d || p.startsWith(`${d}/`)); return r ? p.slice(r.length) : p; };
 const home = join(dir, 'home');
 mkdirSync(home);
 const gitEnv = { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
@@ -210,7 +238,7 @@ t('AC2 the test output is kept', readFileSync(join(res['wrong.a'].dir, 'test-out
 t('DS-547 AC2 the result records the added checks, not measured where the output names none',
   JSON.stringify(res['wrong.a'].added_checks), '{"passed":null,"of":1,"why":"the test output has no tests/run.sh suite headings to read checks from"}');
 t('DS-547 a task naming no added checks records none', 'added_checks' in res['fixed.a'], false);
-t('AC6 nothing disables caching', c.every((x) => !x.caching.length && !x.args.some((a) => /cach/i.test(a))), true);
+t('AC6 nothing disables caching', c.every((x) => !x.caching.length && !x.args.some((a) => /cach/i.test(underTmp(a)))), true);
 t('AC6 tokens recorded by kind', JSON.stringify(res['fixed.a'].tokens), '{"uncached":10,"cacheWrite":30,"cacheRead":40,"output":20}');
 t('AC9 the checkout is removed', c.every((x) => !existsSync(x.cwd)), true);
 t('AC9 the diff is kept', /^\+new$/m.test(readFileSync(join(res['fixed.a'].dir, 'diff.patch'), 'utf8')), true);
@@ -239,7 +267,7 @@ t('an arm still runs the repo\'s tests', rules.some((a) => a.includes('sh run-te
 t('the primary checkout is denied by name', s.permissions.deny.includes(`Bash(*${repo}*)`) && s.permissions.deny.includes(`Read(/${repo}/**)`), true);
 t('the hidden tests are denied by name', s.permissions.deny.includes(`Bash(*${hidden}*)`), true);
 t('the results are denied by name', s.permissions.deny.includes(`Read(/${out}/**)`), true);
-t('no desk state reaches an arm', s.permissions.additionalDirectories.every((d) => !d.includes('.desk-autopilot') && !d.includes('skills')), true);
+t('no desk state reaches an arm', s.permissions.additionalDirectories.map(underTmp).every((d) => !d.includes('.desk-autopilot') && !d.includes('skills')), true);
 t('armSettings leaves its input alone', (() => {
   const g = { permissions: { allow: ['Bash(gh pr view:*)', 'Edit(//wt/**)', 'Edit(//state/x)'], deny: [], additionalDirectories: ['/lock', '/state'] } };
   const a = armSettings(g, { wt: '/wt', secrets: [], lockDirs: ['/lock'] });
