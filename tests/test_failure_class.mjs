@@ -617,13 +617,15 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
     ghLine('== tests/test_b.mjs'), ghLine('-- first run'), ghLine('FAIL b flaked: got x'), ghLine('-- retry'), ghLine('ok: 2'), ghLine(''), ghLine('FAILURES above (6 checks passed)'), ghLine('failed suites: test_tz.sh')].join('\n');
   // Compared as a boolean: tests/run.sh fails a suite whose output prints a FAIL line.
   t('DS-1537 AC1 a tests/run.sh log gives the heading each failing line sits under and its failed suites line, a retried first run aside',
-    JSON.stringify(failingSuites(shardLog)) === JSON.stringify({ lines: ['FAIL DS-9 AC1 midnight rolls over: got 23 (want 0)', 'failed suites: test_tz.sh'], suites: ['timezone', 'test_tz.sh'] }), true);
+    JSON.stringify(failingSuites(shardLog)) === JSON.stringify({ lines: ['FAIL DS-9 AC1 midnight rolls over: got 23 (want 0)', 'failed suites: test_tz.sh'], lineSuites: ['timezone', null], suites: ['timezone', 'test_tz.sh'] }), true);
+  const twoSuites = [ghLine('== test_tz.sh'), ghLine('FAIL tz broke: got 23'), ghLine('== test_cart.sh'), ghLine('FAIL cart broke: got 0'), ghLine('failed suites: test_tz.sh test_cart.sh')].join('\n');
+  t('DS-1669 each failing line keeps the suite it sits under, and the failed suites line none', JSON.stringify(failingSuites(twoSuites).lineSuites), '["test_tz.sh","test_cart.sh",null]');
   t('DS-1537 AC1 Jest, pytest and go lines give their file, file and test', JSON.stringify(failingSuites(runners).suites), '["tests/test_x.py","TestParse","github.com/acme/parse","src/b.test.ts"]');
   const lastFlaked = [ghLine('== tests/test_c.mjs'), ghLine('FAIL c broke: got y'), ghLine('== tests/test_d.mjs'), ghLine('-- first run'), ghLine('FAIL d flaked: got z'),
     ghLine(''), ghLine('flaked: test_d.mjs'), ghLine('failed suites: test_c.mjs')].join('\n');
   t('DS-1537 the failed suites line after a last suite that flaked is still read', JSON.stringify(failingSuites(lastFlaked).suites), '["tests/test_c.mjs","test_c.mjs"]');
   t('DS-1537 a Vitest failure line gives its file, not the test path after it', JSON.stringify(failingSuites(' FAIL  src/x.test.ts > clock > rolls over').suites), '["src/x.test.ts"]');
-  t('DS-1537 an unread log names none', JSON.stringify(failingSuites(undefined)), '{"lines":[],"suites":[]}');
+  t('DS-1537 an unread log names none', JSON.stringify(failingSuites(undefined)), '{"lines":[],"lineSuites":[],"suites":[]}');
   // The reads, through gh: the PR's job by name in its failed run, the base's by the job in its check run's URL.
   const R = 'acme/widgets', JOB_PR = '140393593637', JOB_BASE = '777';
   const answers = {

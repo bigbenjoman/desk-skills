@@ -2281,7 +2281,7 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   const suiteRed = pr([{ ...red('tests', '901'), jobId: '91', errors: [], log_errors: [TZ], log_suites: ['timezone', 'test_tz.sh'], log_fail_lines: [TZ, 'failed suites: test_tz.sh'] }, red('lint', '902')]);
   const sCheck = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint'])] }), suiteRed, cx());
   // Values holding a FAIL line are compared as booleans: tests/run.sh fails a suite printing one.
-  t('DS-1537 AC1 a Fable red-check try carries its failed log\'s failing suites and the lines naming them', JSON.stringify(sCheck?.fix.fails) === JSON.stringify([{ name: 'tests', suites: ['timezone', 'test_tz.sh'], lines: [TZ, 'failed suites: test_tz.sh'] }]), true);
+  t('DS-1537 AC1 a Fable red-check try carries its failed log\'s failing suites and the lines naming them', JSON.stringify(sCheck?.fix.fails) === JSON.stringify([{ name: 'tests', suites: ['timezone', 'test_tz.sh'], lines: [TZ, 'failed suites: test_tz.sh'], lineSuites: [] }]), true);
   const sPrompt = diagnosisPrompt(sCheck.fix);
   t('DS-1537 AC1 the diagnose prompt lists the failing lines and the failing suites', [`  tests: ${TZ}`, '  tests: failed suites: test_tz.sh', 'Only these suites failed: timezone, test_tz.sh'].every((x) => sPrompt.includes(x)), true);
   t('DS-1537 AC1 and asks for the failing suite before a cause', sPrompt.includes('Start your answer with one line `Failing suite: <suite>`'), true);
@@ -2312,6 +2312,15 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('DS-1669 AC2 and one quoting the failing line of another check than the suite it names', Boolean(iSaid(`Failing suite: test_cart.sh\n${TZ}`).why), true);
   t('DS-1669 AC2 one quoting the failing line it explains is kept', Boolean(iSaid(`Failing suite: test_tz.sh\nThe log says \`${TZ}\`: src/clock.ts:8 reads local time.`).text), true);
   t('DS-1669 AC1 where the log gives only the failed suites list, quoting it is kept', Boolean(iSaid('Failing suite: test_cart.sh\nfailed suites: test_cart.sh, from src/cart.ts:4').text), true);
+  // One check failing two suites: the quote is held to the named suite's own line, by the suite each line sits under.
+  const CART = 'FAIL cart broke: got 0 (want 2)';
+  const twoRed = pr([{ ...red('tests', '901'), jobId: '91', errors: [], log_errors: [], log_suites: ['test_tz.sh', 'test_cart.sh'],
+    log_fail_lines: [TZ, CART, 'failed suites: test_tz.sh test_cart.sh'], log_fail_suites: ['test_tz.sh', 'test_cart.sh', null] }]);
+  const wCheck = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests'])] }), twoRed, cx());
+  const wSaid = (out) => diagnose(wCheck.fix, '/wt', { run: () => ({ status: 0, stdout: out }) });
+  t('DS-1669 AC2 the prompt says which suite each failing line is under', diagnosisPrompt(wCheck.fix).includes(`  tests (test_cart.sh): ${CART}`), true);
+  t('DS-1669 AC2 a diagnosis quoting another suite\'s line in the same check is dropped', Boolean(wSaid(`Failing suite: test_tz.sh\n${CART}`).why), true);
+  t('DS-1669 AC2 and one quoting the named suite\'s own line is kept', Boolean(wSaid(`Failing suite: test_cart.sh\n${CART}`).text), true);
   // AC3: the Fable try with no progress is followed by a clean rebuild from the ticket; then none.
   const fabled = [chk(B, ['tests', 'lint']), chk(C, ['tests', 'lint'], { escalate: 'fable' })];
   const clean = fixCall(tk({ ...ON, fix_tries: fabled }), stillRed, cx());
