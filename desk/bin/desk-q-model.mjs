@@ -498,7 +498,7 @@ import {
   withValues,
 } from './whats-new.mjs';
 import {
-  changeLine as capChangeLine,
+  headLines as capHeadLines,
   readState as readCapState,
 } from './worker-cap.mjs';
 import { execFileSync } from 'node:child_process';
@@ -6006,12 +6006,10 @@ const personHead = (r) => {
 };
 
 // The worker cap's last change from measured data (worker-cap.mjs), with its figures and when it was
-// made: only where this machine's profile has `worker-cap-adjust` on.
-const capHead = () => {
-  if (String(machineValue('worker-cap-adjust') ?? '').trim() !== 'on') return [];
-  const c = readCapState(machineProfilePath())?.last;
-  return c ? [`${capChangeLine(c)} · ${String(c.at).slice(0, 16).replace('T', ' ')}`] : [];
-};
+// made, and what held a raise at the last reading: only where this machine's profile has
+// `worker-cap-adjust` on.
+const capHead = () => (String(machineValue('worker-cap-adjust') ?? '').trim() === 'on'
+  ? capHeadLines(readCapState(machineProfilePath())) : []);
 // Cloud cap: adjust from data (cloud-cap.mjs): the repo's one cap, as the last pass of any of its
 // batches recorded it in the repo's state folder, and its last change. Only where this machine's
 // profile has cloud-cap-adjust on.
