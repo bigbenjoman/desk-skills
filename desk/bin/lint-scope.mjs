@@ -12,6 +12,8 @@ import { isConfig, isLockfile, nearestDir } from './test-scope.mjs';
 
 const LINT_CONFIG = /(^|\/)(\.eslintrc[^/]*|\.eslintignore|eslint\.config\.[^/]+|biome\.jsonc?|\.oxlintrc[^/]*|\.stylelintrc[^/]*|stylelint\.config\.[^/]+|ruff\.toml|\.ruff\.toml|\.flake8|\.pylintrc)$/;
 export const isLintConfig = (path) => LINT_CONFIG.test(path);
+// An ESLint flat config file, which ESLint finds from the directory it runs in upwards.
+export const isFlatConfig = (path) => /(^|\/)eslint\.config\.[cm]?[jt]s$/.test(path);
 const LINTERS = [
   [/(^|[\s/])(eslint|oxlint|biome)(\s|$)/, /\.([cm]?[jt]sx?|vue|svelte|astro)$/],
   [/(^|[\s/])stylelint(\s|$)/, /\.(css|scss|sass|less)$/],
@@ -76,8 +78,9 @@ function eslintIn(line) {
 // Whether a §4 Lint item `cmd` runs ESLint over a whole package (no path, `.`, or a directory), directly
 // or through the package.json script it names (`scripts`, the item directory's), and what to propose as
 // its §4 Related lint item: ESLint alone with the same flags, run as the item's package manager (else
-// `pm`) runs a package binary, so a script's other linters do not pick the changed files up. -> { why, proposal } | null
-export function wholeLint(cmd, { scripts = {}, pm = 'npm' } = {}) {
+// `pm`) runs a package binary, so a script's other linters do not pick the changed files up. `flat`:
+// whether the item's directory runs a flat config (an eslint.config.* there or above it). -> { why, proposal } | null
+export function wholeLint(cmd, { scripts = {}, pm = 'npm', flat = false } = {}) {
   const ws = words(cmd);
   let found = eslintIn(cmd);
   let via = null;
@@ -102,6 +105,8 @@ export function wholeLint(cmd, { scripts = {}, pm = 'npm' } = {}) {
   const more = found.others ? ` and ${found.others} other command${found.others > 1 ? 's' : ''}` : '';
   const why = via ? `runs the ${via} script, which runs ESLint over the whole package${more}` : 'runs ESLint over the whole package';
   // Given a path its config ignores, ESLint warns, and under --max-warnings that warning fails the run.
-  const quiet = flags.some((f) => f.startsWith('--max-warnings')) && !flags.includes('--no-warn-ignored') ? ['--no-warn-ignored'] : [];
+  // --no-warn-ignored turns that off, but only a flat config defines it: an .eslintrc run rejects it.
+  const named = flags.some((f, i) => ['-c', '--config'].includes(flags[i - 1]) && isFlatConfig(f));
+  const quiet = (flat || named) && flags.some((f) => f.startsWith('--max-warnings')) && !flags.includes('--no-warn-ignored') ? ['--no-warn-ignored'] : [];
   return { why, proposal: [runner, 'eslint', ...flags, ...quiet].join(' ') };
 }

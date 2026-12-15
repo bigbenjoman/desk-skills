@@ -6,7 +6,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { lintRuns, lintable, wholeLint } from '../desk/bin/lint-scope.mjs';
+import { isFlatConfig, lintRuns, lintable, wholeLint } from '../desk/bin/lint-scope.mjs';
 import { parseNameStatus } from '../desk/bin/test-scope.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -49,13 +49,19 @@ t('lintable: ESLint reads scripts, stylelint styles, ruff Python, an unknown lin
   'true false true true true');
 
 // ---- the drift proposal -------------------------------------------------------------------------
-const prop = (cmd, scripts = {}, pm = 'npm') => { const w = wholeLint(cmd, { scripts, pm }); return w ? `${w.why} => ${w.proposal}` : 'null'; };
+const prop = (cmd, scripts = {}, pm = 'npm', flat = false) => { const w = wholeLint(cmd, { scripts, pm, flat }); return w ? `${w.why} => ${w.proposal}` : 'null'; };
 t('AC2 a lint script running eslint . proposes ESLint alone with its flags, through bunx',
-  prop('bun run lint', { lint: 'eslint . --max-warnings=0 && stylelint "**/*.css"' }, 'bun'),
+  prop('bun run lint', { lint: 'eslint . --max-warnings=0 && stylelint "**/*.css"' }, 'bun', true),
   'runs the lint script, which runs ESLint over the whole package and 1 other command => bunx eslint --max-warnings=0 --no-warn-ignored');
 t('AC2 --max-warnings as two words also gets --no-warn-ignored, which is not added twice',
-  [prop('npx eslint . --max-warnings 0'), prop('npx eslint . --max-warnings=0 --no-warn-ignored')].join(' ; '),
+  [prop('npx eslint . --max-warnings 0', {}, 'npm', true), prop('npx eslint . --max-warnings=0 --no-warn-ignored', {}, 'npm', true)].join(' ; '),
   'runs ESLint over the whole package => npx eslint --max-warnings 0 --no-warn-ignored ; runs ESLint over the whole package => npx eslint --max-warnings=0 --no-warn-ignored');
+t('AC2 an .eslintrc package gets no --no-warn-ignored, which only a flat config defines',
+  prop('npx eslint . --max-warnings=0'), 'runs ESLint over the whole package => npx eslint --max-warnings=0');
+t('AC2 a flat config named with -c gets --no-warn-ignored', prop('npx eslint -c eslint.config.mjs . --max-warnings=0'),
+  'runs ESLint over the whole package => npx eslint -c eslint.config.mjs --max-warnings=0 --no-warn-ignored');
+t('AC2 isFlatConfig reads eslint.config.* only', ['eslint.config.mjs', 'web/eslint.config.ts', '.eslintrc.js', 'eslint.config.json'].map(isFlatConfig).join(' '),
+  'true true false false');
 t('AC2 pnpm runs a script without `run`', prop('pnpm lint', { lint: 'eslint --cache -c eslint.config.mjs .' }, 'pnpm'),
   'runs the lint script, which runs ESLint over the whole package => pnpm exec eslint --cache -c eslint.config.mjs');
 t('AC2 a direct whole-package eslint', prop('npx eslint src --ext .ts,.tsx'), 'runs ESLint over the whole package => npx eslint --ext .ts,.tsx');
@@ -80,6 +86,7 @@ writeFileSync(join(repo, WEB, 'src', 'old.ts'), 'export const o = 1;\n');
 writeFileSync(join(repo, WEB, 'src', 'gone.ts'), 'export const x = 1;\n');
 writeFileSync(join(repo, WEB, 'package.json'), JSON.stringify({ name: 'web', scripts: { lint: 'eslint . --max-warnings=0 && stylelint "**/*.css"' } }));
 writeFileSync(join(repo, 'bun.lock'), '{}\n');
+writeFileSync(join(repo, 'eslint.config.mjs'), 'export default [];\n'); // a flat config above the package, so drift adds --no-warn-ignored
 g('add', '.'); g('commit', '-qm', 'base'); g('remote', 'add', 'origin', bare); g('push', '-q', 'origin', 'main');
 g('switch', '-qc', 'feat/x');
 writeFileSync(join(repo, WEB, 'src', 'a.ts'), 'export const a = 2;\n');

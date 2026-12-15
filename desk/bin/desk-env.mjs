@@ -2876,7 +2876,7 @@ export function wholeLintRuns(parsed, root) {
   const pm = TS.packageManager(root, pmItems && !isNone(pmItems) ? pmItems[0] : null);
   return values.flatMap((item) => {
     const { dir, cmd } = parseCommandItem(item);
-    const w = LS.wholeLint(cmd, { scripts: readPackage(root, dir)?.scripts ?? {}, pm });
+    const w = LS.wholeLint(cmd, { scripts: readPackage(root, dir)?.scripts ?? {}, pm, flat: flatEslint(root, dir) });
     return w ? [{ item, why: w.why, related: `${dir === '.' ? '' : `${dir}: `}${w.proposal}` }] : [];
   });
 }
@@ -3000,6 +3000,15 @@ function devServed(items) {
     for (const m of cmd.matchAll(/(?:--filter[=\s]|-F\s)\s*['"]?([^\s'"]+)/g)) served.add(m[1].replace(/^\.\//, '').replace(/\/+$/, ''));
   }
   return served;
+}
+// Whether ESLint run in `dir` finds a flat config: an eslint.config.* there or in a directory above it, up to `root`.
+function flatEslint(root, dir) {
+  for (let d = join(root, dir); ; d = dirname(d)) {
+    let names = [];
+    try { names = readdirSync(d); } catch { /* not a directory */ }
+    if (names.some(LS.isFlatConfig)) return true;
+    if (d === root || dirname(d) === d) return false;
+  }
 }
 const readPackage = (root, dir) => { try { return JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8')); } catch { return null; } };
 
