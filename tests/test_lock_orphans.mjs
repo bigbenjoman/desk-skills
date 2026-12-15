@@ -1,7 +1,7 @@
 // suite: lock orphans (a test lock holder whose caller is gone is named, reclaimed past its grace, and ended by with-lock.sh's caller watch)
 // layer: L2
 // covers: desk/bin/lock-orphans.mjs desk/bin/lock-caller-watch.mjs desk/bin/with-lock.sh
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
@@ -9,6 +9,7 @@ import { callersOf, endTarget, orphanActs, orphanReason, readRows, reclaimOrphan
 import { processCwds } from '../desk/bin/suite-wait.mjs';
 import { endProcs } from '../desk/bin/worker-stop.mjs';
 import { scratch } from './scratch.mjs';
+import { wrapperCases } from './with_lock_cases.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -172,80 +173,86 @@ try {
 // One slot, held by a run whose caller stays; a second run queues behind it under a caller that is then
 // killed. With the slot lease on (the lease client waits), and off on the lock files: flock's blocking
 // wait, and the mkdir path where there is no flock.
-const Q = scratch('lock-queued-');
+const W = wrapperCases('lock-queued-');
 try {
-  const noFlock = join(Q, 'bin');
-  mkdirSync(noFlock);
-  for (const tool of ['bash', 'sh', 'node', 'git', 'mkdir', 'cat', 'rm', 'mv', 'find', 'sleep', 'dirname', 'ps', 'true', 'pwd', 'sysctl', 'touch']) {
-    const at = spawnSync('sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).stdout.trim();
-    if (at.startsWith('/')) symlinkSync(at, join(noFlock, tool));
-  }
-  const hasFlock = spawnSync('sh', ['-c', 'command -v flock'], { encoding: 'utf8' }).status === 0;
-  const profile = (kind) => { const f = join(Q, `machine-${kind}.md`); writeFileSync(f, `## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| \`lease-kinds\` | \`slot=${kind}\` | test |\n| \`test-lock-slots\` | \`1\` | test |\n`); return f; };
-  let n = 0;
-  const cases = [['lease on', profile('on'), {}], ...(hasFlock ? [['flock', profile('off'), {}]] : []), ['mkdir', profile('off'), { PATH: noFlock }]];
-  for (const [path, machine, extra] of cases) {
-    const d = join(Q, `c${n++}`); mkdirSync(d);
-    const env = { ...process.env, HOME: d, DESK_LOCK_DIR: d, DESK_LEASE_DIR: d, DESK_MACHINE: machine, DESK_CONFIG: join(d, 'no-config.md'), DESK_CALLER_WATCH_MS: '200', ...extra };
+  const profile = (kind) => W.machine({ 'lease-kinds': `slot=${kind}`, 'test-lock-slots': '1' });
+  const caseEnv = (machine, extra = {}) => {
+    const d = W.fresh('c');
+    const env = { ...process.env, HOME: d, DESK_LOCK_DIR: d, DESK_LEASE_DIR: d, DESK_MACHINE: machine, DESK_CONFIG: join(d, 'no-config.md'), DESK_CALLER_WATCH_MS: '200' };
     for (const k of ['DESK_LOCK_HELD', 'DESK_TEST_LOCK_SLOTS', 'TEST_JOB_TOKENS', 'DESK_AUTOPILOT_WORKER']) delete env[k];
-    const go = join(d, 'go'), started = join(d, 'started'), ran = join(d, 'ran'), err = join(d, 'err');
-    const holder = spawn('bash', [script, 'test', '--', 'sh', '-c', `: > '${started}'; while [ ! -e '${go}' ]; do sleep 0.05; done`], { env, stdio: 'ignore' });
-    const held = new Promise((r) => holder.on('exit', r));
+    return { d, env: { ...env, ...extra } };
+  };
+  for (const [path, machine, extra] of [['lease on', profile('on'), {}], ...W.PATHS.map(([p, e]) => [p, profile('off'), e])]) {
+    const { d, env } = caseEnv(machine, extra);
+    const ran = join(d, 'ran'), err = join(d, 'err'), mark = `sh -c ': > "${ran}"'`;
     const waiting = join(d, 'desk-test.waiting');
-    const queuedPid = () => { try { return readdirSync(waiting).filter((f) => /^\d+$/.test(f)).map(Number).find((p) => p !== holder.pid && alive(p)) ?? null; } catch { return null; } };
+    const queued = (not = []) => () => { try { return readdirSync(waiting).filter((f) => /^\d+$/.test(f)).map(Number).find((p) => !not.includes(p) && alive(p)) ?? null; } catch { return null; } };
     let caller = null;
     try {
-      await until(() => existsSync(started));
-      caller = spawn('sh', ['-c', `bash '${script}' test -- touch '${ran}' 2>'${err}'; :`], { env, detached: true, stdio: 'ignore' });
-      const run = await until(queuedPid);
+      const h1 = await W.hold(env, ['test']);
+      caller = spawn('sh', ['-c', `bash '${script}' test -- ${mark} 2>'${err}'; :`], { env, detached: true, stdio: 'ignore' });
+      const run = await until(queued([h1.c.pid]));
       t(`${path}: the second run queues behind the held slot`, !!run, true);
       process.kill(caller.pid, 'SIGKILL');
       t(`${path}: AC1 once its caller exits, the queued run ends within a poll or two`, await until(() => !alive(run), 3000), true);
       t(`${path}: AC1 it has left the queue`, readdirSync(waiting).filter((f) => f.startsWith(String(run))), []);
       t(`${path}: AC1 and says its caller has gone`, /the caller of this test run \(pid \d+\) has gone, so it leaves the queue without running/.test(readFileSync(err, 'utf8')), true);
-      writeFileSync(go, '');
-      await held;
+      // A caller further up: the session above the tool shell exits while the shell stays. The run
+      // still leaves the queue, exits non-zero to that shell, and names the caller that went.
+      if (path === 'lease on') {
+        const rc = join(d, 'rc'), err2 = join(d, 'err2');
+        const shell = `bash '${script}' test -- ${mark} 2>'${err2}'; echo $? > '${rc}'`;
+        const owner = spawn(process.execPath, ['-e', `require('child_process').spawn('sh', ['-c', ${JSON.stringify(shell)}], { stdio: 'ignore' }); setInterval(() => {}, 1000);`], { env, detached: true, stdio: 'ignore' });
+        try {
+          const run2 = await until(queued([h1.c.pid]));
+          t(`${path}: a run under a tool shell queues`, !!run2, true);
+          process.kill(owner.pid, 'SIGKILL');
+          await until(() => existsSync(rc) && readFileSync(rc, 'utf8').trim() !== '', 5000);
+          t(`${path}: AC1 once the session above its shell exits, the run exits non-zero to the shell`, existsSync(rc) ? readFileSync(rc, 'utf8').trim() : null, '143');
+          t(`${path}: AC1 and names that caller as gone`, readFileSync(err2, 'utf8').includes(`the caller of this test run (pid ${owner.pid}) has gone`), true);
+          t(`${path}: AC1 and has left the queue`, readdirSync(waiting).filter((f) => f.startsWith(String(run2))), []);
+        } finally { try { process.kill(-owner.pid, 'SIGKILL'); } catch { /* gone */ } }
+      }
+      h1.release(); await h1.done;
       await sleep(500);
       t(`${path}: AC1 its command never runs, even once the slot frees`, existsSync(ran), false);
       // AC2: a queued run whose caller stays takes the slot as before.
-      rmSync(go); rmSync(started);
-      const h2 = spawn('bash', [script, 'test', '--', 'sh', '-c', `: > '${started}'; while [ ! -e '${go}' ]; do sleep 0.05; done`], { env, stdio: 'ignore' });
-      const held2 = new Promise((r) => h2.on('exit', r));
-      await until(() => existsSync(started));
-      const stays = spawn('bash', [script, 'test', '--', 'touch', ran], { env, stdio: ['ignore', 'ignore', 'pipe'] });
-      let out = ''; stays.stderr.on('data', (b) => { out += b; });
+      const h2 = await W.hold(env, ['test']);
+      const stays = spawn('bash', [script, 'test', '--', 'sh', '-c', `: > '${ran}'`], { env, stdio: 'ignore' });
       const stayed = new Promise((r) => stays.on('exit', r));
-      await until(queuedPid);
-      writeFileSync(go, '');
-      await held2;
+      await until(queued([h2.c.pid]));
+      h2.release(); await h2.done;
       t(`${path}: AC2 a queued run whose caller stays takes the slot once it frees`, [await stayed, existsSync(ran)], [0, true]);
-      // The caller watch ending the run's tree sends it TERM: it leaves the queue and exits non-zero.
-      rmSync(go); rmSync(started); rmSync(ran);
-      const h3 = spawn('bash', [script, 'test', '--', 'sh', '-c', `: > '${started}'; while [ ! -e '${go}' ]; do sleep 0.05; done`], { env, stdio: 'ignore' });
-      const held3 = new Promise((r) => h3.on('exit', r));
-      await until(() => existsSync(started));
-      const termed = spawn('bash', [script, 'test', '--', 'touch', ran], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+      rmSync(ran);
+      // A TERM to the wrapper alone, as a spawnSync timeout sends it: its wait (the lease client, flock)
+      // is ended with it, not waited out.
+      const h3 = await W.hold(env, ['test']);
+      const termed = spawn('bash', [script, 'test', '--', 'sh', '-c', `: > '${ran}'`], { env, stdio: ['ignore', 'ignore', 'pipe'] });
       let terr = ''; termed.stderr.on('data', (b) => { terr += b; });
       const ended = new Promise((r) => termed.on('exit', (code, sig) => r(code ?? sig)));
-      await until(queuedPid);
-      const tree = endTarget(termed.pid, readRows() ?? []);
-      for (const p of tree.pids) { try { process.kill(p, 'SIGTERM'); } catch { /* gone */ } }
-      t(`${path}: a TERM while queued exits non-zero having left the queue`, [await ended, readdirSync(waiting).filter((f) => f.startsWith(String(termed.pid)))], [143, []]);
+      await until(queued([h3.c.pid]));
+      const waits = (readRows() ?? []).filter((r) => r.ppid === termed.pid && !/lock-caller-watch/.test(r.args)).map((r) => r.pid);
+      process.kill(termed.pid, 'SIGTERM');
+      t(`${path}: a TERM to the waiting wrapper alone exits non-zero at once, having left the queue`, [await Promise.race([ended, sleep(5000).then(() => 'still waiting')]), readdirSync(waiting).filter((f) => f.startsWith(String(termed.pid)))], [143, []]);
+      t(`${path}: and ends the wait it ran`, waits.filter(alive), []);
       t(`${path}: and says it left the queue without running`, /leaves the queue without running/.test(terr), true);
-      writeFileSync(go, '');
-      await held3;
+      h3.release(); await h3.done;
       t(`${path}: and never runs its command`, existsSync(ran), false);
     } finally {
-      writeFileSync(go, '');
       if (caller) { try { process.kill(-caller.pid, 'SIGKILL'); } catch { /* gone */ } }
     }
   }
-  // AC3: a run inside another locked run starts no watch and checks no caller, as before.
-  const d = join(Q, 'nested'); mkdirSync(d);
-  const env = { ...process.env, HOME: d, DESK_LOCK_DIR: d, DESK_LEASE_DIR: d, DESK_MACHINE: profile('on'), DESK_CONFIG: join(d, 'no-config.md'), DESK_LOCK_HELD: 'test' };
-  const nested = spawnSync('bash', [script, 'light', '--', 'sh', '-c', 'echo ran'], { env, encoding: 'utf8', timeout: 20000 });
-  t('AC3 a nested run runs as before', [nested.status, nested.stdout.trim()], [0, 'ran']);
-} finally { rmSync(Q, { recursive: true, force: true }); }
+  // AC3: a run inside another locked run starts no watch, so it ends with its outer run, not its caller:
+  // with its caller killed it still runs its command to the end.
+  const { d, env } = caseEnv(profile('on'), { DESK_LOCK_HELD: 'test' });
+  const started = join(d, 'started'), done = join(d, 'done');
+  const caller = spawn('sh', ['-c', `bash '${script}' light -- sh -c ': > "${started}"; sleep 1.5; : > "${done}"'; :`], { env, detached: true, stdio: 'ignore' });
+  try {
+    await until(() => existsSync(started));
+    process.kill(caller.pid, 'SIGKILL');
+    t('AC3 a nested run whose caller exits still runs its command to the end, as before', await until(() => existsSync(done), 5000), true);
+  } finally { try { process.kill(-caller.pid, 'SIGKILL'); } catch { /* gone */ } }
+} finally { W.cleanup(); }
 
 console.log(fails ? `\n${fails} FAILED` : '\nall passed');
 process.exit(fails ? 1 : 0);

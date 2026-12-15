@@ -3,7 +3,7 @@
 // nor keeps the test lock. with-lock.sh starts it in the background as the run starts to wait for its
 // slot (a queued run it ends leaves the queue, with-lock.sh left_wait), then runs the command:
 //
-//   lock-caller-watch.mjs <run pid> [<parent pid>]
+//   lock-caller-watch.mjs <run pid> [<parent pid> [<gone file>]]
 //
 // The run is with-lock.sh's own pid (it execs into the command, or stays as the command's parent), and
 // the parent is the one with-lock.sh started under ($PPID), passed before the command runs. Its
@@ -15,12 +15,17 @@
 // already gone when the watch first looks (it started late, under load) ends the run the same way. A
 // run whose callers reach init with no owner is left to the pass (lock-orphans.mjs orphanReason).
 // It closes the lock's descriptor and its own output, so it never holds the lock or a reader's pipe.
+// With a gone file, it writes there the pid of the caller that exited before it ends the run, so a
+// queued run can say its caller has gone however far up the callers it was, and removes the file once
+// the run has ended.
+import { unlinkSync, writeFileSync } from 'node:fs';
 import { callersOf, endTarget, readRows } from './lock-orphans.mjs';
 
 const POLL_MS = Number(process.env.DESK_CALLER_WATCH_MS) || 2000;
 const TERM_MS = 10_000;
 const run = Number(process.argv[2]);
 const parent = Number(process.argv[3]) || 0;
+const goneFile = process.argv[4] || null;
 if (!Number.isInteger(run) || run <= 1) process.exit(2);
 
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -52,17 +57,25 @@ function end() {
   for (const r of left()) { try { process.kill(r.pid, 'SIGKILL'); } catch { /* gone */ } }
 }
 
+// Ends the run because caller `pid` exited, saying so in the gone file while the run ends.
+function callerLeft(pid) {
+  if (goneFile) try { writeFileSync(goneFile, `${pid}\n`); } catch { /* the run says it was stopped */ }
+  end();
+  if (goneFile) try { unlinkSync(goneFile); } catch { /* gone already */ }
+}
+
 const rows0 = readRows();
 const me = rows0?.find((r) => r.pid === run);
 if (!me) process.exit(0);
 // The parent the run started under has gone, or the run was re-parented away from it: its caller
 // exited before this watch first looked.
-if (parent > 1 && (me.ppid !== parent || !alive(parent))) { end(); process.exit(0); }
+if (parent > 1 && (me.ppid !== parent || !alive(parent))) { callerLeft(parent); process.exit(0); }
 const up = callersOf(run, rows0);
 if (!up?.callers.length || !up.owner) process.exit(0);
 const callers = up.callers;
 
 const timer = setInterval(() => {
   if (!alive(run)) { clearInterval(timer); process.exit(0); }
-  if (callers.some((p) => !alive(p))) { clearInterval(timer); end(); process.exit(0); }
+  const gone = callers.find((p) => !alive(p));
+  if (gone) { clearInterval(timer); callerLeft(gone); process.exit(0); }
 }, POLL_MS);
