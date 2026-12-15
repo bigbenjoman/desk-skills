@@ -14,7 +14,6 @@ import { listBatches } from './batches.mjs';
 import { loginOf } from './claude-logins.mjs';
 import {
   fallbackAt,
-  machineValue,
   queueFile,
   repoRoot,
   subscriptionsPath,
@@ -26,8 +25,8 @@ import {
   limitSwitch,
   liveEmail,
   pacedFor,
-  switchAtFor,
 } from './fallback-login.mjs';
+import { switchAt } from './full-use.mjs';
 import {
   checkLogin,
   claudeDefaultSubscription,
@@ -36,7 +35,6 @@ import {
   repoSubscription,
   untrustedRepos,
 } from './logins.mjs';
-import { FULL_UNTIL_KEY } from './machine.mjs';
 import {
   limitName,
   resetText,
@@ -102,7 +100,7 @@ export function newWorkLogin(sub, { queues = [], own, limit = null, now = Date.n
   const fb = sub.source === 'default' && def ? sub.fallback ?? null : null;
   if (!fb || fb.dir === def.dir) return { login: def, fallback: false, why: null };
   let sw = { pct: 100, fullUntil: null };
-  try { sw = switchAtFor(fallbackAt(), def, machineValue(FULL_UNTIL_KEY), now); } catch { /* unread: the window full */ }
+  try { sw = switchAt(fallbackAt(), def, now); } catch { /* unread: the window full */ }
   const at = sw.pct;
   // A recorded switch holds the default full until its limit resets, as the pass reads it; one made at
   // the switch share holds nothing, the share judged afresh. The fallback is still judged afresh below,

@@ -600,6 +600,18 @@ got = calling(env);
 t('issue-1961 AC1 while a pass has moved new work to the fallback, triage and the decider run there', `${got.triage} ${got.decider} ${got.epic}`, `${dirOf('c')} ${dirOf('c')} ${dirOf('c')}`);
 preset(SWITCH(Math.round(Date.now() / 1000) - 60));
 t('issue-1961 a switch whose limit has reset moves nothing', calling(env).triage, dirOf('b'));
+// DS-1643: a switch made at the share, short of any limit, holds nothing once the default has room under
+// it (fallback-login.mjs limitSwitch), in call-login's choice and in the pass alike, before its reset.
+const SHARE_SWITCH = { login_fallback: { ...SWITCH().login_fallback, why: 'at 96% of the weekly usage limit, past the switch to the fallback at 95%', share: true } };
+env = world([['b', 'default', 10, 10], ['c', 'fallback', 10, 14]], {}, { switchAt: '95' });
+trustC();
+preset(SHARE_SWITCH);
+t('DS-1643 a switch made at the share moves no call once the default has room', calling(env).triage, dirOf('b'));
+env = world([['b', 'default', 10, 10], ['c', 'fallback', 10, 14]], fresh, { switchAt: '95' });
+trustC();
+preset(SHARE_SWITCH);
+out = pass(env);
+t('DS-1643 a switch made at the share: the pass starts new work on the default again', `${row('Y-1').state} ${on('Y-1')} ${batchOf().login_fallback ?? null} ${out.includes('login: new workers start on default login b again')}`, 'running b null true');
 // The fallback is judged afresh under a recorded switch, as the pass judges it: one now itself past the
 // switch share takes no new work, so the calls (and the model router's reading) stay on the default.
 env = world([['b', 'default', 10, 10], ['c', 'fallback', 97, 14]], {}, { switchAt: '95' });
