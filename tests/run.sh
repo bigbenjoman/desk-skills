@@ -14,6 +14,9 @@
 #                                         suite prints the moment it finishes. -j 1 runs them one after another in
 #                                         name order. Without -j: `desk-env get test-cap`, else a quarter
 #                                         of the cores (at least 1).
+# With -j above 1, a run that prints nothing for DESK_STILL_RUNNING_AFTER seconds (300 unset) prints a `still running <suite>
+# <secs>s` line for each suite still going, and again after each such quiet spell, so a suite that hangs is
+# named long before a CI job's timeout cancels it.
 # Every suite's TMPDIR is a symlink to a real temporary directory of its own, on Linux as on a Mac.
 # A merge-driver.sh still running with its HOME, log or script under it once the suite ends fails the
 # suite, with no retry, and is stopped (tests/lib/stray_drivers.sh).
@@ -40,6 +43,7 @@
 # file the run writes { seconds, cpu } to, each keyed by suite file, for tests/plan_shards.mjs --merge.
 set -u
 BUDGETS_FAIL_FROM=2026-12-22
+quiet=${DESK_STILL_RUNNING_AFTER:-300}; case "$quiet" in ''|*[!0-9]*|0) quiet=300 ;; esac
 budgets=${DESK_SUITE_BUDGETS:-}; today=${DESK_SUITE_BUDGETS_TODAY:-$(date -u +%Y-%m-%d)}; durations_out=${DESK_SUITE_DURATIONS:-}
 case "$budgets" in
   '') ;;
@@ -310,13 +314,18 @@ fi
 # mktemp), and each is reported once it and every suite before it in name order have finished. With
 # -j 1 each runs in the foreground, one after another. $live holds the started suites not yet done.
 started=0; shown=0; live=""; said=" "
+heard=$SECONDS
 # A one-line mark `done <suite> <seconds>s` for each suite as it finishes, whatever its place in name
 # order, so a run cut off part way still shows which suites finished. The reports follow in name order.
 say_done() { for k in $live; do
     [ -f "$OUT/$k.done" ] || continue
     case "$said" in *" $k "*) continue ;; esac
-    said="$said$k "; read -r _ dsecs _ <"$OUT/$k.done"; echo "done ${name[$k]} ${dsecs}s"
+    said="$said$k "; read -r _ dsecs _ <"$OUT/$k.done"; echo "done ${name[$k]} ${dsecs}s"; heard=$SECONDS
   done; }
+# After $quiet seconds with no line printed, a `still running <suite> <secs>s` line for each suite in
+# $live without a done file, its seconds counted from its start.
+say_still() { [ $((SECONDS - heard)) -ge "$quiet" ] || return 0; heard=$SECONDS
+  for k in $live; do [ -f "$OUT/$k.done" ] || echo "still running ${name[$k]} $((SECONDS - began[k]))s"; done; }
 while [ $shown -lt $n ]; do
   if [ -f "$OUT/$shown.done" ]; then say_done; report $shown; shown=$((shown + 1)); continue; fi
   say_done; still=""; running=0
@@ -329,10 +338,11 @@ while [ $shown -lt $n ]; do
   live=$still
   if [ $running -lt "$jobs" ] && [ $started -lt $n ]; then
     i=${ord[$started]}
+    began[i]=$SECONDS
     if [ "$jobs" -eq 1 ]; then (job "$i"); else job "$i" & pids="$pids $!"; fi
     live="$live $i"; started=$((started + 1)); continue
   fi
-  sleep 0.2
+  say_still; sleep 0.2
 done
 wait; pids=""
 wall=$((SECONDS - start))

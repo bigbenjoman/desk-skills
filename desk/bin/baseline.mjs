@@ -4,7 +4,8 @@
 // With config §4 "Baseline checks" on and a batch base, pass.mjs records the base's §4 Typecheck and
 // Lint output in the base worktree before a pass spawns, whenever the base has moved since the last
 // record. A worker runs `desk-env baseline typecheck|lint`, which runs the same commands in its own
-// worktree and compares. Errors are counted per file, rule and message, never by line number, so an
+// worktree and compares; for Lint, §4 Related lint on the changed files where `desk-env lint-scope`
+// would, compared against the Lint record of the same directory (lintPlan, entryFor). Errors are counted per file, rule and message, never by line number, so an
 // edit that moves a recorded error is not a new one, and a second identical error in one file is.
 // Output the comparison cannot read, on either side, falls back to the full check and says so. CI and
 // the pre-push hook keep running the full checks.
@@ -212,6 +213,31 @@ export function compareRun({ entry, run, root, dir, cmd }) {
     lines: [`FAIL ${head}: ${extra.length} new error(s) beyond the base's ${entry.count}`,
       ...extra.map((p) => `  ${p.file || '(no file)'}${p.line ? `:${p.line}` : ''}  ${p.rule ? `${p.rule}  ` : ''}${p.message}`)],
   };
+}
+
+// What `desk-env baseline lint` runs, from lint-scope.mjs lintRuns' plan `d`: a related run lints its
+// changed files and is compared against the errors recorded for every §4 Lint item (`fullItems`) in its
+// directory; a full run is a Lint item, compared against its own record.
+//   -> [{ dir, cmd, run, label, of }]: `run` the command line, `of` the Lint commands it stands in for, or null
+const shq = (s) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`);
+export function lintPlan(d, fullItems = []) {
+  return d.runs.map((r) => (r.files.length
+    ? { dir: r.dir, cmd: r.cmd, run: `${r.cmd} ${r.files.map(shq).join(' ')}`, label: `${r.cmd} (on ${r.files.length} changed file(s))`, of: fullItems.filter((i) => i.dir === r.dir).map((i) => i.cmd) }
+    : { dir: r.dir, cmd: r.cmd, run: r.cmd, label: r.cmd, of: null }));
+}
+
+// The recorded entry an item of lintPlan() compares against: its own, or for a related run every Lint
+// item of its directory with their errors summed. Undefined where one is missing, and an unreadable one
+// where any is, so the caller runs the full check.
+export function entryFor(entries = [], item) {
+  if (!item.of) return entries.find((e) => e.dir === item.dir && e.cmd === item.cmd);
+  const es = entries.filter((e) => e.dir === item.dir && item.of.includes(e.cmd));
+  if (!item.of.length || es.length < item.of.length) return undefined;
+  const bad = es.find((e) => !e.ok);
+  if (bad) return bad;
+  const errors = {};
+  for (const e of es) for (const [k, n] of Object.entries(e.errors)) errors[k] = (errors[k] ?? 0) + n;
+  return { dir: item.dir, cmd: item.of.join(' + '), ok: true, tool: es[0].tool, count: es.reduce((n, e) => n + e.count, 0), errors };
 }
 
 // Whether a worker's check compares, and against what. -> { on: true, b } | { on: false, why }

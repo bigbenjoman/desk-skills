@@ -296,8 +296,8 @@ import {
   STAGE_TAIL,
   endedNormally,
   logStage,
-  saidDone,
   tailText,
+  workerSaidDone,
 } from './harvest.mjs';
 import {
   agentVersion,
@@ -497,7 +497,7 @@ import {
   withValues,
 } from './whats-new.mjs';
 import {
-  changeLine as capChangeLine,
+  headLines as capHeadLines,
   readState as readCapState,
 } from './worker-cap.mjs';
 import {
@@ -717,9 +717,9 @@ function holdContext(r) {
   const stage = (key) => { const s = rowStage(r.stateDir, r.q.tickets[key], r.last); return s.label ?? s.stage; };
   // Whether running ticket `key`'s worker said it finished, so only the next pass's record is left.
   const finished = (key) => rowStage(r.stateDir, r.q.tickets[key], r.last).done === true;
-  // Whether ticket `key`'s log holds a worker's AUTOPILOT_DONE, read as pass.mjs alreadyFinished reads
-  // it before a respawn: the whole log, and no "9/9 done" stage standing in for the marker.
-  const printedDone = (key) => { const p = join(r.stateDir, 'logs', `${key}.log`); return heldFile(['said done', p], () => { try { return saidDone(readFileSync(p, 'utf8')); } catch { return false; } }); };
+  // Whether ticket `key`'s log holds a worker's AUTOPILOT_DONE (harvest.mjs workerSaidDone, which the
+  // pass reads before a respawn): the whole log, and no "9/9 done" stage standing in for the marker.
+  const printedDone = (key) => heldFile(['said done', join(r.stateDir, 'logs', `${key}.log`)], () => workerSaidDone(r.stateDir, key) === true);
   // The Jira status category ticket `key`'s triage record last read for its blocker `b`, or undefined.
   const blockerCategory = (key, b) => (triageOf(r, key)?.blockers ?? []).find((x) => x?.key === b)?.category;
   // Whether queued ticket `t` has a triage record and a pass has run since it was added (one with no
@@ -5767,12 +5767,10 @@ const personHead = (r) => {
 };
 
 // The worker cap's last change from measured data (worker-cap.mjs), with its figures and when it was
-// made: only where this machine's profile has `worker-cap-adjust` on.
-const capHead = () => {
-  if (String(machineValue('worker-cap-adjust') ?? '').trim() !== 'on') return [];
-  const c = readCapState(machineProfilePath())?.last;
-  return c ? [`${capChangeLine(c)} · ${String(c.at).slice(0, 16).replace('T', ' ')}`] : [];
-};
+// made, and what held a raise at the last reading: only where this machine's profile has
+// `worker-cap-adjust` on.
+const capHead = () => (String(machineValue('worker-cap-adjust') ?? '').trim() === 'on'
+  ? capHeadLines(readCapState(machineProfilePath())) : []);
 // Cloud cap: adjust from data (cloud-cap.mjs): the repo's one cap, as the last pass of any of its
 // batches recorded it in the repo's state folder, and its last change. Only where this machine's
 // profile has cloud-cap-adjust on.
