@@ -79,8 +79,8 @@
 // of the repo named, resolve's needs-you.mjs record, and the ticket keys on a Queue or a ticket's screen:
 // r requeue, p park, u resume (release or requeue), x drop, m move to another batch (transfer), e set
 // a field, each queue.mjs run in the repo's checkout, and i on a repo's Queue, intake.mjs admit. Usage changes a login's rule or removes it with desk-env's logins set and remove,
-// and adds one by showing its sign-in command and waiting until it is signed in; a Codex login's folder
-// is made then, with the label it is listed under. What's new's o switches a setting on or off with
+// and adds one by showing its sign-in command and waiting until it is signed in; a Codex login's folder is made then, with the label it is listed
+// under; f uses the Claude coding default fully until its weekly reset, or ends that, with desk-env's machine set. What's new's o switches a setting on or off with
 // desk-env's machine set, or on a repo's row with desk-env's repo set, each keeping the file's previous
 // copy, and reads it back. The supervisor command runs that repo's supervisor.mjs install, uninstall or
 // status, or with install run-by.mjs ensure, and changes no config row or approval. claim (k on a Queue's
@@ -281,6 +281,7 @@ import {
   setPair,
 } from './desk-q-ticket-acts.mjs';
 import { schedulerFresh } from './desk-ui-probes.mjs';
+import * as Full from './full-use.mjs';
 import {
   checkGoKey,
   goSubscriptions,
@@ -722,7 +723,7 @@ export function interactive({
       const x = s.rows.find((row) => row.id != null && row.id === selId) ?? s.rows.find((row) => row.id != null);
       if (x?.repo) return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · enter or c change coding · r change reviewer · a add${undo ? ' · u undo' : ''} · ${cmdKeys}` };
       const copy = x?.fix ? ' · y copy command' : '';
-      const model = x?.sub?.tool === GO ? 'm model · ' : '';
+      const model = x?.sub?.tool === GO ? 'm model · ' : Full.keyHint(x?.sub);
       return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · ${s.rows.length ? `c use for coding · r use for reviews · ${model}` : ''}a add${s.rows.length ? ` · x remove${copy}` : ''}${undo ? ' · u undo' : ''} · ${cmdKeys}` };
     }
     if (tab === 'whatsnew' && hasTabs()) {
@@ -1261,19 +1262,19 @@ export function interactive({
   // desk-env's reason for refusing a write: the last line it printed, without its command's prefix.
   const whyNot = (r) => (r.err || r.out || '').trim().split('\n').filter(Boolean).at(-1)?.replace(/^(logins|desk-env subscription set): /, '') ?? `desk-env exited ${r.code}`;
   const notSaved = (r) => `Not saved: ${whyNot(r)}`;
+  // A desk-env write `args` through `run` (deskEnvWith unless named): Saving… until it ends, then the
+  // footer says `said(r)` of its result.
+  function saveWith(args, said, run = deskEnvWith) {
+    saveStarted();
+    msg = 'Saving…';
+    run(args, (r) => { msg = said(r); saveEnded(); if (!done) draw(); });
+  }
   // A login made the default, given a rule or removed, then the footer says what changed (`said`,
   // `\n` between its lines) and u puts back `then`: { args, said }, the desk-env logins command that
   // undoes it and what the footer says once it has.
   // `run` is the desk-env command it goes through, logins unless named; an undo names its own.
   function saveLogin(args, said, then, run = loginsWith) {
-    saveStarted();
-    msg = 'Saving…';
-    run(args, (r) => {
-      if (r.code === 0) { undo = then; msg = said; refused = null; }
-      else msg = notSaved(r);
-      saveEnded();
-      if (!done) draw();
-    });
+    saveWith(args, (r) => { if (r.code !== 0) return notSaved(r); undo = then; refused = null; return said; }, run);
   }
   // enter, c or r on a repo row, or a click on its CODES ON or REVIEWED BY cell: that role's menu opens under it.
   function openDrop(x, role = 'coding') {
@@ -1479,6 +1480,7 @@ export function interactive({
       return;
     }
     if (k === 'c' || k === 'r') useFor(k === 'c' ? 'coding' : 'reviews', x);
+    if (k === 'f') ((c) => (c.msg ? (msg = c.msg) : saveWith(Full.setArgs(c), (r) => Full.saved(c, r, notSaved))))(Full.keyCall(x.sub));
     if (k === 'x') removeKey(x);
   }
 
@@ -1493,13 +1495,7 @@ export function interactive({
     if (saving) { msg = 'Still saving the last change.'; return; }
     const slug = x.repo?.slug ?? null;
     const want = switchTo(r, x.repo);
-    saveStarted();
-    msg = 'Saving…';
-    deskEnvWith(switchArgs(r.name, want, slug), (res) => {
-      try { msg = switchResult(r.name, want, res, { slug }).said; } catch (e) { msg = `Not turned ${want}: ${describeCrash(e)}`; }
-      saveEnded();
-      if (!done) draw();
-    });
+    saveWith(switchArgs(r.name, want, slug), (res) => { try { return switchResult(r.name, want, res, { slug }).said; } catch (e) { return `Not turned ${want}: ${describeCrash(e)}`; } });
   }
   // e: the command that sets the selected setting, typed after : for the person to finish with its value:
   // on a repo's row under the setting, or on a repo's screen, a repo setting's row in that repo's config,
@@ -1972,7 +1968,7 @@ export function interactive({
       // sign-in command to copy, so a new selection there is a new screen: on a ticket one kept by its
       // selected blocker (screenKey), so a blocker seen before draws at once.
       return (view.kind === 'ticket' || usageTab()) && selId !== was ? draw(false, view.kind === 'ticket') : frame();
-    } else if (usageTab() && (['x', 'u', 'y'].includes(str) || (['c', 'r'].includes(str) && rows[sel]?.sub))) usageKey(str, rows[sel]);
+    } else if (usageTab() && (['x', 'u', 'y'].includes(str) || ((['c', 'r'].includes(str) || (str === 'f' && !adding)) && rows[sel]?.sub))) usageKey(str, rows[sel]);
     else if (usageTab() && str === 'm' && rows[sel]?.sub && !adding) openModels(rows[sel]);
     else if (usageTab() && str === 'a') addKey(rows[sel]);
     else if (usageTab() && (key.name === 'return' || key.name === 'enter' || str === 'c' || str === 'r') && rows[sel]?.repo && !adding) openDrop(rows[sel], str === 'r' ? 'reviews' : 'coding');
