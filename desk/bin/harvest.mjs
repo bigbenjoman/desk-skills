@@ -388,15 +388,17 @@ if (isMain && process.argv[2] === '--check-done') {
     : `follow_on= ${f.repaired}; with no steps leave follow_on= out, else write it as the JSON array`);
   if (why) { console.error(`${why}: follow_on=[{"step": "<one line>", "row": "<§3 key or null>"}]`); process.exit(1); }
   // follow-steps.mjs imports this file, so it is loaded once this one has finished evaluating: awaited
-  // here, at the top level, the two would wait on each other.
+  // here, at the top level, the two would wait on each other. It sets exitCode rather than calling
+  // process.exit: exiting just after that import can deadlock Node's shutdown against V8's background
+  // compiling the code it loaded, leaving the process alive at no CPU (DS-1457, mostly on macOS pipes).
   import('./follow-steps.mjs').then(({ followKind, followFilesUnknown }) => {
     const missing = f.steps.map((x) => [x, followKind(x) === 'runnable' ? followFilesUnknown(x) : []]).filter(([, m]) => m.length);
     if (missing.length) {
       for (const [x, m] of missing) console.error(`follow_on= step ${JSON.stringify(x.step)} names ${m.join(', ')}, which no desk file is and desk does not write: a follow-step checker would find nothing to read. Reword it by the file, command or log desk writes that holds what it checks, or give it a row for the person`);
-      process.exit(1);
+      process.exitCode = 1;
+      return;
     }
     console.log(f.steps.length ? `reads as ${f.steps.length} follow-on step(s)` : 'no follow_on=');
-    process.exit(0);
   });
 }
 
