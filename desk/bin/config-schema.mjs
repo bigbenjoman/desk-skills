@@ -1031,6 +1031,7 @@ export const ROWS = Object.freeze([
   l('jira-required-fields', '4', 'Required fields', 'required-fields', ['Epic, Story, Task, Bug: customfield_10208, customfield_10207']),
   l('jira-field-defaults', '4', 'Field defaults', 'field-defaults', ['customfield_10209 = Tech Debt', 'customfield_10211 = from parent']),
   v('jira-size-field', '4', 'Size field', 'text', 'customfield_10208'),
+  v('jira-domain-field', '4', 'Domain field', 'text', 'customfield_10212', dflt('none')),
   l('jira-priority-user-only', '4', 'Priorities only you set', 'text', ['P0', 'P1']),
   l('labels', '4', 'Labels', 'text', ['any']),
   v('ticketless-label', '4', 'Ticketless PR label', 'text', 'no-jira', dflt('none')),

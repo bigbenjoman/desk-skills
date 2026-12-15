@@ -35,7 +35,9 @@
 // own as ready to admit (slotLines), and with config §3b "Propose candidates for a free slot" on, the
 // unassigned ones too, read at most every CANDIDATES_EVERY_MS and kept in <state>/candidates.json
 // between reads. With §3b "Admit candidates for a free slot" on as well, the pass admits the first
-// candidate that passes admitRefusal's checks, one a run (admitRun). With it off, one of the person's
+// candidate that passes admitRefusal's checks, one a run (admitRun); one refused only for a missing
+// design link first borrows one from a recent ticket in the same area (siblingDesign), else asks the
+// designer for it on needs-you in that run. With it off, one of the person's
 // own listed there for OWN_WAIT_MS puts one needs-you item naming them (ownWaitLines).
 import {
   addAsk,
@@ -56,6 +58,12 @@ import {
   droppedWhy,
   jiraTime,
 } from './covered.mjs';
+import {
+  FIGMA_URL,
+  claudeDesignLinks,
+  designSection,
+  sections,
+} from './desk-design.mjs';
 import * as E from './desk-env.mjs';
 import {
   MERGED_WINDOW,
@@ -68,7 +76,12 @@ import {
   mergedNaming,
   prNames,
 } from './recoveries.mjs';
-import { routedAnswered } from './route-step.mjs';
+import {
+  ownerOf,
+  peopleRows,
+  routedAnswered,
+} from './route-step.mjs';
+import { borrowDesign } from './ticket-fill.mjs';
 import { lintTicket } from './ticket-lint.mjs';
 import { spawnSync } from 'node:child_process';
 import {
@@ -402,9 +415,9 @@ const ghJson = (args) => {
 // Merged PRs are listed by base and state and matched here, never by a GitHub search (--search), whose
 // limit is far tighter than ordinary reads. gh lists them newest-created first: the PRs naming a key are
 // looked for in the newest MERGED_WINDOW, read once, and the recently merged ones in the newest RECENT_MAX.
-export function defaultReads({ repo, root, base }) {
-  let merged;
-  const mergedList = () => (merged === undefined ? (merged = ghJson(['pr', 'list', '--repo', repo, '--state', 'merged', '--base', base, '--json', 'number,title,headRefName', '--limit', String(MERGED_WINDOW)])) : merged);
+// The Jira reads, each issue got once: get(key) -> {ok, issue} | {ok: false, why}; description(key) ->
+// {ok, text, repository, fields} | {ok: false, why}; search as listCandidates' reads take it.
+function jiraReads() {
   const got = new Map();
   const get = (key) => {
     if (got.has(key)) return got.get(key);
@@ -416,8 +429,19 @@ export function defaultReads({ repo, root, base }) {
     return v;
   };
   return {
+    get,
     search: (jql, max, fields) => jiraSearch({ partial: true }, jql, max, fields),
-    description: (key) => { const g = get(key); return g.ok ? { ok: true, text: String(g.issue?.fields?.description ?? ''), repository: repositoryOf(g.issue) } : g; },
+    description: (key) => { const g = get(key); return g.ok ? { ok: true, text: String(g.issue?.fields?.description ?? ''), repository: repositoryOf(g.issue), fields: g.issue?.fields ?? {} } : g; },
+  };
+}
+
+export function defaultReads({ repo, root, base }) {
+  let merged;
+  const mergedList = () => (merged === undefined ? (merged = ghJson(['pr', 'list', '--repo', repo, '--state', 'merged', '--base', base, '--json', 'number,title,headRefName', '--limit', String(MERGED_WINDOW)])) : merged);
+  const { get, search, description } = jiraReads();
+  return {
+    search,
+    description,
     dropped: (issue) => { try { return droppedWhy(E.stateDir(), issue?.key, { labels: issue?.fields?.labels, updatedOf: () => get(issue?.key).issue?.fields?.updated ?? null }); } catch { return null; } },
     repoFiles: () => {
       const r = spawnSync('git', ['-C', root, 'ls-tree', '-r', '--name-only', `origin/${base}`], { encoding: 'utf8', maxBuffer: 256 << 20 });
@@ -531,6 +555,121 @@ export function ownWaitLines({ state, own, now = Date.now(), dry = false, admits
   return lines;
 }
 
+// ---- a design link from a sibling ticket ----------------------------------------------------
+// A candidate refused only for its missing design link looks for one on tickets in its §4 Jira project
+// updated in the last SIBLING_DAYS days in the same area, newest first: the first SIBLING_MAX the
+// search finds, of which the first SIBLING_READS are read.
+export const SIBLING_DAYS = 180;
+const SIBLING_MAX = 20;
+const SIBLING_READS = 5;
+const FIGMA_LINK = new RegExp(`${FIGMA_URL.source}[^\\s|\\])>"'}]+`, 'gi');
+// Characters Jira's text search reserves, dropped from a phrase it is asked for.
+const JQL_RESERVED = /[+\-&|!(){}[\]^~*?\\:/]/g;
+
+// The design links `text` holds as ticket lint counts them: a Figma URL anywhere, a claude.ai link in
+// its Design section.
+export function designLinks(text) {
+  const figma = [...String(text ?? '').matchAll(FIGMA_LINK)].map((m) => m[0].replace(/[.,;:!]+$/, ''));
+  return [...new Set([...figma, ...claudeDesignLinks(designSection(text))])];
+}
+
+// A ticket's area: its summary's prefix (a leading [tag], else the words before its first colon), the
+// files its Build on section names, and its Domain field's value (`domain`), each null or [] when absent.
+export function areaOf(summary, text, domain = null) {
+  const s = String(summary ?? '').trim();
+  const prefix = (/^\[([^\]]{2,60})\]/.exec(s)?.[1] ?? /^([^:[\]]{2,60}):\s/.exec(s)?.[1] ?? '').trim() || null;
+  const build = sections(text).filter((x) => /^build on\b/i.test(x.name)).flatMap((x) => x.lines.map((l) => l.text)).join('\n');
+  return { prefix, files: [...namedFiles(build)], domain: valueOf(domain) || null };
+}
+
+// The search for tickets sharing `area` with `key`, newest first, or null where the area names nothing
+// to search by. `domainField` is §4 Domain field's id, or null.
+export function siblingsJql(project, key, area, domainField = null) {
+  const phrase = (s) => jqlValue(`"${s.replace(JQL_RESERVED, ' ').replace(/\s+/g, ' ').trim()}"`);
+  const any = [
+    ...(domainField && area.domain ? [`cf[${domainField.slice('customfield_'.length)}] = ${jqlValue(area.domain)}`] : []),
+    ...(area.prefix ? [`summary ~ ${phrase(area.prefix)}`] : []),
+    ...area.files.slice(0, 5).map((f) => `text ~ ${phrase(f)}`),
+  ];
+  return any.length ? `project = "${project}" AND key != ${key} AND updated >= -${SIBLING_DAYS}d AND (${any.join(' OR ')}) ORDER BY updated DESC` : null;
+}
+
+// What area `a` shares with ticket `b` ({prefix, domain, text}), said as the Design section names it,
+// or null: the same Domain, the same summary prefix, or a file a's Build on names that b names too.
+export function sharedArea(a, b) {
+  const same = (x, y) => !!x && !!y && x.toLowerCase() === y.toLowerCase();
+  if (same(a.domain, b.domain)) return `same Domain, ${a.domain}`;
+  if (same(a.prefix, b.prefix)) return `same summary prefix, "${a.prefix}"`;
+  const theirs = namedFiles(b.text);
+  const f = a.files.find((x) => namesFile(theirs, x));
+  return f ? `both name ${f}` : null;
+}
+
+// A design link for offered candidate `c` from a recent ticket in its area, read through `reads`
+// (description and search, as listCandidates takes them): {ok, link: {url, from, why} | null, why}, with
+// `other` set where its description lints blocking for more than its design link, so nothing is looked
+// for or asked; or {ok: false, why} where a read failed.
+export function siblingDesign(c, { project, domainField = null, reads }) {
+  const d = reads.description(c.key);
+  if (!d?.ok) return { ok: false, why: `its description could not be read (${d?.why ?? 'desk-jira get failed'})` };
+  const other = [...new Set(lintTicket({ key: c.key, text: d.text }).filter((f) => f.severity === 'blocking' && f.rule !== 'design').map((f) => f.rule))];
+  if (other.length) return { ok: true, link: null, other: true, why: `it also lints blocking for ${other.join(', ')}, which a design link does not settle` };
+  const area = areaOf(c.summary, d.text, domainField ? d.fields?.[domainField] : null);
+  const jql = siblingsJql(project, c.key, area, domainField);
+  if (!jql) return { ok: true, link: null, why: `its summary has no prefix and its Build on section names no file${domainField ? ', and its Domain field is unset' : ''}, so no ticket shares its area` };
+  const res = reads.search(jql, SIBLING_MAX, ['summary', 'updated', ...(domainField ? [domainField] : [])]);
+  if (!res?.ok) return { ok: false, why: `the search for tickets in the same area failed (${res?.why ?? 'desk-jira search failed'})` };
+  const found = (res.issues ?? []).filter((i) => i?.key && i.key !== c.key).slice(0, SIBLING_READS); // cut-ok: a list of issues, not text
+  let shared = 0;
+  for (const i of found) {
+    const s = reads.description(i.key);
+    if (!s?.ok) continue;
+    const why = sharedArea(area, { ...areaOf(i.fields?.summary, s.text, domainField ? s.fields?.[domainField] ?? i.fields?.[domainField] : null), text: s.text });
+    if (!why) continue;
+    shared += 1;
+    const url = designLinks(s.text)[0];
+    if (url) return { ok: true, link: { url, from: i.key, why } };
+  }
+  return { ok: true, link: null, why: shared ? `none of the ${shared} recent ticket${shared === 1 ? '' : 's'} in its area read has one` : 'no recent ticket shares its area' };
+}
+
+// Who a missing design link is asked of: §4 Designer, else §4 Product owner, by name.
+export function designAsker(read = (id) => E.configValue(id)) {
+  const o = ownerOf('designer', peopleRows(read));
+  return o ? `the ${o.label.toLowerCase()}, ${o.name}` : 'the designer';
+}
+
+// The needs-you text for candidate `c` with no design link: `found` names one a sibling holds that was
+// not written (`why`, with `command` the edit to run), else none was found.
+export function designAskText(c, who, { found = null, why = null, command = null } = {}) {
+  const head = `${c.key} (${c.summary}) waits for a free slot with no design link`;
+  if (found) return `${head}. ${found.from}, a recent ticket in the same area (${found.why}), links ${found.url}, but desk wrote nothing: ${why}.${command ? ` Run ${command} to write it,` : ' Write it into its Design section,'} or put the right link there; the next free-slot run admits it.`;
+  return `${head}, and no recent ticket in the same area has one. Ask ${who} for its Figma or Claude Design link and put it in its Design section, or write "No UI." there if nothing renders; the next free-slot run admits it.`;
+}
+
+// Whether offered candidate `c` is refused for its missing design link and nothing else.
+export const designOnly = (c) => c.flags?.length === 1 && c.flags[0] === SECTION_FLAGS.design;
+
+// The real design step: siblingDesign on this repo's tracker, borrowDesign's write under §3 jira-edit
+// (ok once the ticket lints with no design finding), and needs-you's ask, settled by the admit. Each
+// of `tracker` (trackerOf's), `reads` (siblingDesign's), `domainField`, `who`, `perm` (borrowDesign's)
+// and `ask(text, key)` stands in for the real one where given.
+export function defaultDesign(state, now = Date.now(), { tracker = trackerOf(), reads = jiraReads(), domainField = E.jiraDomainFieldId(), who = designAsker(), perm = null,
+  ask = (text, key) => addAsk(E.repoStateOf(state), text, now, { until: [key], settles: 'admit' }) } = {}) {
+  return {
+    who,
+    find: (c) => (tracker.why ? { ok: false, why: tracker.why } : siblingDesign(c, { project: tracker.project, domainField, reads })),
+    write: (key, link) => {
+      const { rec, lines } = borrowDesign(key, link, { state, ...(perm ? { perm } : {}) });
+      const still = Array.isArray(rec.lint) && rec.lint.some((f) => f.severity === 'blocking' && f.rule === 'design');
+      const ok = !rec.fill && Array.isArray(rec.lint) && !still;
+      const why = rec.fill?.why ?? (still ? 'the ticket still lints with no design link' : !Array.isArray(rec.lint) ? lines.at(-1) ?? 'it was not written' : null);
+      return { ok, lines, why, command: rec.fill?.jira ?? null };
+    },
+    ask,
+  };
+}
+
 // Config §3b "Admit candidates for a free slot": on, or off for anything else. The pass admits only with
 // "Propose candidates for a free slot" on as well.
 export const admitCandidatesOn = (raw = E.configValue('admit-candidates')) => String(raw ?? '').trim().toLowerCase() === 'on';
@@ -582,24 +721,35 @@ export function admitText(run) {
 // in <state>/candidate-admit.json, which desk-q reads, unless `dry`. `on` is both §3b rows on: off, it
 // does nothing. -> the pass's lines.
 export function admitRun({ state, base, now = Date.now(), dry = false, list = runList, checks, admit, assignSelf = 'no',
-  on = slotCandidatesOn() && admitCandidatesOn() }) {
+  on = slotCandidatesOn() && admitCandidatesOn(), design = null }) {
   if (!on) return [];
   const file = join(state, ADMIT_FILE);
   let kept = null;
   try { kept = JSON.parse(readFileSync(file, 'utf8')); } catch { /* no run yet */ }
   if (now - Date.parse(kept?.at) < CANDIDATES_EVERY_MS) return [];
   const at = new Date(now).toISOString();
-  const passed = Object.fromEntries(Object.entries(kept?.passed_over ?? {}).filter(([, v]) => now - Date.parse(v?.at) < ADMIT_RETRY_MS));
+  const fresh = (m) => Object.fromEntries(Object.entries(m ?? {}).filter(([, v]) => now - Date.parse(v?.at) < ADMIT_RETRY_MS));
+  const passed = fresh(kept?.passed_over);
+  const waits = fresh(kept?.design_waits);
   const run = { at, admitted: null, refused: [], why: null };
+  const said = [];
+  let ds = design;
   const r = list({ ownOnly: false }).result;
   if (!r?.ok) run.why = r?.why ?? 'the candidates could not be listed';
   else {
     const offered = r.offered.filter((c) => !passed[c.key]);
     if (!offered.length) run.why = r.offered.length ? 'every candidate was refused by its admit in the last day' : 'no candidates';
     for (const c of offered) {
-      const why = admitRefusal(c, base, checks);
+      let why = admitRefusal(c, base, checks);
+      let borrowed = null;
+      if (why && designOnly(c)) {
+        const d = designStep(c, { ds: ds ??= defaultDesign(state, now), dry, now, at, waits });
+        said.push(...d.lines.flatMap((l) => String(l).split('\n')));
+        if (d.link) { borrowed = `design link taken from ${d.link.from}`; why = admitRefusal({ ...c, flags: [] }, base, checks); }
+        else why = `${why}: ${d.why}`;
+      }
       if (why) { run.refused.push({ key: c.key, why }); continue; }
-      if (dry) { run.admitted = { key: c.key, dry: true }; break; }
+      if (dry) { run.admitted = { key: c.key, dry: true, ...(borrowed ? { note: borrowed } : {}) }; break; }
       const a = admit(c.key);
       if (!a?.admitted) {
         run.refused.push({ key: c.key, why: a?.why ?? 'the admit failed' });
@@ -608,16 +758,50 @@ export function admitRun({ state, base, now = Date.now(), dry = false, list = ru
         break;
       }
       run.admitted = { key: c.key };
+      const notes = borrowed ? [borrowed] : [];
       if (!c.own) {
         const yes = String(assignSelf ?? '').trim().toLowerCase() === 'yes';
-        run.admitted.note = a.assigned ? 'assigned to you'
-          : yes ? 'not assigned: the admit did not assign it' : `not assigned: config §3 jira-assign-self is ${String(assignSelf ?? '').trim() || 'unset'}`;
+        notes.push(a.assigned ? 'assigned to you'
+          : yes ? 'not assigned: the admit did not assign it' : `not assigned: config §3 jira-assign-self is ${String(assignSelf ?? '').trim() || 'unset'}`);
       }
+      if (notes.length) run.admitted.note = notes.join('; ');
       break;
     }
   }
-  if (!dry) { try { writeFileSync(file, `${JSON.stringify({ ...run, passed_over: passed }, null, 2)}\n`); } catch { /* run again next pass */ } }
-  return admitText(run).map((l) => `free slot: ${l}`);
+  if (!dry) { try { writeFileSync(file, `${JSON.stringify({ ...run, passed_over: passed, design_waits: waits }, null, 2)}\n`); } catch { /* run again next pass */ } }
+  return [...said, ...admitText(run)].map((l) => `free slot: ${l}`);
+}
+
+// The design step for candidate `c`, refused only for its missing design link: a link from a recent
+// ticket in its area (`ds.find`) written into it (`ds.write`) -> {link, lines}; otherwise one needs-you
+// item asks for it (`ds.ask`) -> {why, lines}. Either outcome short of a link is kept in `waits` for
+// ADMIT_RETRY_MS, so a run inside it neither searches nor asks again. `dry` writes and asks nothing.
+function designStep(c, { ds, dry, at, waits }) {
+  const w = waits[c.key];
+  if (w) return { why: w.why, lines: [] };
+  const f = ds.find(c);
+  if (f.other) return { why: f.why, lines: [] };
+  let lines = [];
+  let text;
+  let why;
+  if (f.ok && f.link) {
+    if (dry) return { link: f.link, lines: [] };
+    const wr = ds.write(c.key, f.link);
+    if (wr.ok) return { link: f.link, lines: wr.lines ?? [] };
+    lines = wr.lines ?? [];
+    why = `${f.link.from} links one, but it was not written (${wr.why})`;
+    text = designAskText(c, ds.who, { found: f.link, why: wr.why, command: wr.command });
+  } else {
+    why = f.ok ? f.why : `no link was looked for: ${f.why}`;
+    text = designAskText(c, ds.who);
+  }
+  if (dry) return { why, lines };
+  try {
+    ds.ask(text, c.key);
+    why = `${why}; asked ${ds.who} on needs-you`;
+  } catch (e) { why = `${why}; needs-you could not be told (${e.message}), so the next run tries again`; return { why, lines }; }
+  waits[c.key] = { at, why };
+  return { why, lines };
 }
 
 const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
