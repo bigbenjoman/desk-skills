@@ -488,8 +488,8 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
   const overOn = advance(over, { 'suite-wait': 'suite' });
   t('DS-1695 AC2 the first pass past its hold says the hold ended and marks it said', j([holdSaid(overOn), sets(overOn).filter((f) => /^suite_/.test(f))]),
     j([['L-1f: liveness-lock-aware hold on its progress wait ended at Stage 4/9 after 46 minutes: past its 45-minute hold, so its progress clock runs again'], ['suite_hold_ended=true']]));
-  const early = { ...over, t: { ...over.t, key: 'L-1n' }, passAt: NOW - 2 * 60000 };
-  t('DS-1695 AC2 past its hold is read by the deadline sweep\'s clock, the pass\'s start', holdSaid(advance(early, { 'suite-wait': 'suite' })).length, 0);
+  const startedEarlier = { ...over, t: { ...over.t, key: 'L-1n' }, passAt: NOW - 2 * 60000 };
+  t('DS-1695 AC2 past its hold is read by the deadline sweep\'s clock, the pass\'s start', holdSaid(advance(startedEarlier,{ 'suite-wait': 'suite' })).length, 0);
   const marked = waiting('L-1g', [beat(30)], { mins: 91, fields: { suite_wait_since: NOW - 50 * 60000, suite_hold_ended: true } });
   t('DS-1695 AC3 a later pass past its hold says nothing', holdSaid(advance(marked, { 'suite-wait': 'suite' })).length, 0);
   const markedEnd = advance(waiting('L-1h', [beat(30), call('x6', 'git status')], { mins: 91, fields: { suite_wait_since: NOW - 50 * 60000, suite_hold_ended: true } }));
