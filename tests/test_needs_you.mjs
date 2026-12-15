@@ -4793,6 +4793,8 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   put('ds609', { port: 3609, beat: 1, supervised: true, tickets: Object.fromEntries(['F-1', 'F-2', 'F-3', 'F-4', 'F-5'].map((k) => [k, parked('A', 30, 'I need a real capture from a test Meet')])) });
   const fx = (k) => join(env.HOME, '.desk-autopilot', 'acme__ds609', 'fixtures', k);
   const ls = (d) => (existsSync(d) ? readdirSync(d).sort().join() : '-');
+  // A copied file's text, or '-' where it was not copied, so its check fails and the suite carries on.
+  const cat = (f) => (existsSync(f) ? readFileSync(f, 'utf8') : '-');
   // In the suite's home, as the copier refuses any other path with a dot-folder above it, and a worker's temp dir has one.
   const saved = join(env.HOME, 'Downloads');
   const cap = join(saved, 'AA-48-recall-capture');
@@ -4853,15 +4855,15 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   mkdirSync(fxb('F-6'), { recursive: true });
   writeFileSync(join(fxb('F-6'), 'notes.txt'), 'old');
   const f6 = N.record({ word: 'ds609b', ticket: 'F-6', action: 'resume', text: `old is ${ca} and new is ${cb}` });
-  t('DS-609 a second file of the same name is not copied over the first, and says so', `${readFileSync(join(fxb('F-6'), 'data.csv'), 'utf8') === ca} ${f6.line.includes(`${join(cb, 'data.csv')} was not copied: a file named data.csv was already copied from ${ca}`)} ${f6.line.includes(`Copied ${cb}`)}`, 'true true false');
-  t('DS-609 a file already in the fixtures folder that a copy replaces is named', `${readFileSync(join(fxb('F-6'), 'notes.txt'), 'utf8')} ${f6.line.includes('That replaced the copies already there of notes.txt.')}`, 'new true');
+  t('DS-609 a second file of the same name is not copied over the first, and says so', `${cat(join(fxb('F-6'), 'data.csv')) === ca} ${f6.line.includes(`${join(cb, 'data.csv')} was not copied: a file named data.csv was already copied from ${ca}`)} ${f6.line.includes(`Copied ${cb}`)}`, 'true true false');
+  t('DS-609 a file already in the fixtures folder that a copy replaces is named', `${cat(join(fxb('F-6'), 'notes.txt'))} ${f6.line.includes('That replaced the copies already there of notes.txt.')}`, 'new true');
 
   const cc = join(saved, 'cap-c');
   mkdirSync(cc); writeFileSync(join(cc, 'kept'), 'incoming');
   mkdirSync(join(fxb('F-9'), 'kept'), { recursive: true });
   writeFileSync(join(fxb('F-9'), 'kept', 'mine.txt'), 'person');
   const f9 = N.record({ word: 'ds609b', ticket: 'F-9', action: 'resume', text: `see ${cc}` });
-  t('DS-609 a folder in the fixtures folder is never removed for a same-named file', `${f9.ok} ${readFileSync(join(fxb('F-9'), 'kept', 'mine.txt'), 'utf8')} ${f9.line.includes(`${join(cc, 'kept')} was not copied: ${join(fxb('F-9'), 'kept')} is a folder, which is never replaced.`)}`, 'true person true');
+  t('DS-609 a folder in the fixtures folder is never removed for a same-named file', `${f9.ok} ${cat(join(fxb('F-9'), 'kept', 'mine.txt'))} ${f9.line.includes(`${join(cc, 'kept')} was not copied: ${join(fxb('F-9'), 'kept')} is a folder, which is never replaced.`)}`, 'true person true');
 }
 
 // With the row reading failure-class, the park of a ticket pinned without it is listed as
