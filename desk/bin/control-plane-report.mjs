@@ -7,8 +7,9 @@
 //
 //   node control-plane-report.mjs [--since <YYYY-MM-DD> [--until <YYYY-MM-DD>]]      the last 14 days by default
 //
-// A call is one session, told apart by cache-report.mjs callerOf, its subagents' requests its own, and it
-// counts whole on the local day it started. Dollars are API-equivalent at list prices. Each caller's day
+// A call is one session, told apart by cache-report.mjs callerOf, its subagents' requests its own (a
+// subagent's transcript filed beside its session's too, by the session its lines name), and it counts whole
+// on the local day it started. Dollars are API-equivalent at list prices. Each caller's day
 // is then checked against the caller's own records (control-plane-records.mjs) and reads:
 //   reconciled       the counts match and, where the records hold dollars, they are within GAP of each other
 //   not reconciled   they do not, with both figures
@@ -19,7 +20,7 @@
 //
 // Below the dollars it counts the calls that repeat: those whose recorded fingerprint of their inputs an
 // earlier call of the same caller had, and whether the verdict was the same (call-fingerprint.mjs
-// repeatVerdicts). Only the decider records one. It only reads.
+// repeatVerdicts). The decider records one per call, and triage one per run (triage-runs.mjs). It only reads.
 import { closeSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { localDay } from './batch-state.mjs';
@@ -29,6 +30,7 @@ import { logText, reviewCallsPath, rolloutLogs, rolloutName, userPrompts } from 
 import { repeatVerdicts } from './call-fingerprint.mjs';
 import { RECORDED, canon, deciderCalls, lostRecord, readRecords, recordOf } from './control-plane-records.mjs';
 import { clipText } from './cut-text.mjs';
+import { triageCalls } from './triage-runs.mjs';
 import { jsonEvents, jsonlRows } from './jsonl-rows.mjs';
 import { CODEX_PROBE_PROMPT, DIAGNOSIS_OPENING, JUDGE_OPENING } from './prompt-openings.mjs';
 import { codexTurns, codexUseDirs } from './subscription-use.mjs';
@@ -87,9 +89,14 @@ const HEAD = [(d) => !d.isSidechain && d.type === 'user' && textOf(d.message?.co
 // One transcript, a line at a time, folded as it is read: its caller (`caller` where its session's is
 // already known), and for a control-plane caller its first prompt, folder, first and last time, requests
 // and how many lines are not JSON. Every line's timestamps go to `see`, a worker's and a person's too.
+// `sidechainOnly` is whether every line that says is a sidechain's: a subagent's transcript filed beside
+// its session's (agent-<id>.jsonl) rather than under <session>/subagents/, `sessionId` the session its
+// lines name. It has no prompt of its session's own, so read as a session it would be one with
+// "(no prompt)" in the main checkout, never the subagent of its caller it is.
 function readTranscript(file, { sub, caller, worktrees, see, chunk }) {
   const head = [], found = HEAD.map(() => false);
-  const t = { caller, head, user: null, timed: false, at: Infinity, end: -Infinity, requests: [], bad: 0 };
+  const t = { caller, head, user: null, timed: false, at: Infinity, end: -Infinity, requests: [], bad: 0, sessionId: null, sidechainOnly: false };
+  let side = false, main = false;
   // A subagent's own lines name no caller: with its session's transcript gone, its folder still tells a worker's.
   const name = () => (sub ? callerOf({ cwd: head.find((d) => d.cwd)?.cwd, entrypoint: head.find((d) => d.entrypoint)?.entrypoint }, worktrees) : transcriptCaller(head, worktrees));
   for (const l of fileLines(file, chunk)) {
@@ -98,6 +105,8 @@ function readTranscript(file, { sub, caller, worktrees, see, chunk }) {
     let d;
     try { d = JSON.parse(l); } catch { t.bad += 1; continue; }
     if (!d || typeof d !== 'object') continue;
+    if ('isSidechain' in d) { if (d.isSidechain) side = true; else main = true; }
+    if (!t.sessionId && d.sessionId) t.sessionId = d.sessionId;
     if (found.includes(false)) {
       const kinds = HEAD.map((k, i) => !found[i] && !!k(d));
       if (kinds.some(Boolean)) { head.push(d); kinds.forEach((k, i) => { found[i] ||= k; }); }
@@ -109,6 +118,7 @@ function readTranscript(file, { sub, caller, worktrees, see, chunk }) {
     if (r) t.requests.push(r);
     if (!t.caller && (sub ? found[3] && found[4] : told(head))) t.caller = name();
   }
+  t.sidechainOnly = side && !main;
   t.caller ||= name();
   return t;
 }
@@ -136,11 +146,18 @@ export function controlSessions({ dirs, window, worktrees, chunk = CHUNK }) {
   };
   const files = [...new Set(dirs)].flatMap((projects) => transcripts(projects).map((file) => ({ file, projects })))
     .filter(({ file }) => { try { return statSync(file).mtimeMs >= window.from - LAG_MS; } catch { return false; } });
-  // A session's own transcript before its subagents', which are counted under it.
-  for (const { file, projects } of [...files.filter((f) => !isSubagentFile(f.file)), ...files.filter((f) => isSubagentFile(f.file))]) {
-    const id = sessionOfFile(file);
-    const sub = isSubagentFile(file);
-    const t = readTranscript(file, { sub, caller: sub ? callers.get(id) : null, worktrees, see, chunk });
+  // A session's own transcript before its subagents', which are counted under it. One filed beside its
+  // session's is found a subagent's only once read, so it is read again as one after the rest.
+  const queue = [...files.filter((f) => !isSubagentFile(f.file)), ...files.filter((f) => isSubagentFile(f.file))];
+  const later = [];
+  for (let i = 0; i < queue.length + later.length; i += 1) {
+    const { file, projects, of } = i < queue.length ? queue[i] : later[i - queue.length];
+    // Its session is the one its lines name, as interactive-usage.mjs reads it, else its file's.
+    const id = of ?? sessionOfFile(file);
+    const sub = !!of || isSubagentFile(file);
+    // A second read's timestamps were all seen on its first.
+    const t = readTranscript(file, { sub, caller: sub ? callers.get(id) : null, worktrees, see: of ? () => {} : see, chunk });
+    if (!sub && t.sidechainOnly) { later.push({ file, projects, of: t.sessionId ?? id }); continue; }
     const { caller, at, end } = t;
     callers.set(id, caller);
     if (NOT_OURS.has(caller)) continue;
@@ -150,7 +167,9 @@ export function controlSessions({ dirs, window, worktrees, chunk = CHUNK }) {
     if (!t.timed || (!prompt && !t.requests.length)) continue;
     if (!sessions.has(id)) {
       const cwd = t.head.find((d) => d.cwd)?.cwd ?? '';
-      sessions.set(id, { id, caller, at, end, usd: 0, unpriced: 0, prompt: firstLine(prompt), cwd, records: recordOf({ caller, prompt, cwd, projects }) });
+      // One with no prompt is told by what started it, so its caller can still be named.
+      const said = prompt.trim() ? firstLine(prompt) : `(no prompt, entrypoint ${t.head.find((d) => d.entrypoint)?.entrypoint ?? 'unknown'})`;
+      sessions.set(id, { id, caller, at, end, usd: 0, unpriced: 0, prompt: said, cwd, records: recordOf({ caller, prompt, cwd, projects }) });
     }
     const s = sessions.get(id);
     s.at = Math.min(s.at, at);
@@ -276,7 +295,7 @@ export function controlPlane({ window, dirs = projectsDirs(), worktrees = worktr
     }
     return { day, missing: !seen.has(day) && !codex.seen.has(day), claude: seen.has(day), rows };
   });
-  return { window, days, repeats: repeatVerdicts(deciderCalls(states), window), other: [...sessions.filter((s) => s.caller === 'other'), ...codex.calls.filter((c) => c.caller === 'codex: other')], workers: codex.workers, skipped };
+  return { window, days, repeats: repeatVerdicts([...deciderCalls(states), ...triageCalls(states)], window), other: [...sessions.filter((s) => s.caller === 'other'), ...codex.calls.filter((c) => c.caller === 'codex: other')], workers: codex.workers, skipped };
 }
 // Every repo's and batch's state folder on this computer, archived batches' too; outside a configured repo,
 // with no current one.
@@ -315,7 +334,8 @@ export function reportText(rep) {
     ...(rep.repeats.length ? ['Repeat verdicts: recorded calls given the same inputs as an earlier call of the same caller, by input fingerprint',
       ...table(['caller', '', 'calls', 'first', 'repeats', 'same verdict', 'changed', 'no verdict', 'unknown'],
         rep.repeats.map((r) => [r.caller, '', r.calls, r.first, r.repeats, r.same, r.changed, r.unjudged, r.unknown])),
-      ...(rep.repeats.some((r) => r.unknown) ? ['  (unknown: recorded with no fingerprint, so it may be a first call or a repeat)'] : [])] : []),
+      ...(rep.repeats.some((r) => r.unknown) ? ['  (unknown: recorded with no fingerprint, so it may be a first call or a repeat)'] : []),
+      ...(rep.repeats.some((r) => r.caller === 'triage') ? ['  (triage: a call is a run of the ticket, of one or two passes, its fingerprint the ticket\'s inputs and its verdict the lane and the size triage estimated)']: [])] : []),
     ...(rep.other.length ? ['Other sessions, by the first line of the prompt', ...rep.other.map((s) => `  ${at(s.at)}  ${dollars({ usd: s.usd, unpriced: s.unpriced ?? 0 })}  ${s.prompt}  (${s.cwd || 'no folder'})`)] : []),
     ...(rows.some((r) => r.unpriced || r.uncosted) ? ['  ($ with a + leaves out a request on a model with no price, or a Codex call with no reading of its cost)'] : []),
     ...(rep.workers ? [`  (${rep.workers} Codex call(s) left out as a worker's: their record says so, or has no word on it and they ran in a worktrees folder)`] : []),
