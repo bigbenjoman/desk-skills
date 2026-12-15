@@ -812,8 +812,9 @@ function* linksOnDone(t, pr) {
 // limit lifts. A hold whose limit has lifted holds nothing, and spawns and resumes go ahead as normal.
 // A started worker paused at a limit, or waiting to resume after one, on a login other than the one new
 // sessions start on (repoLogin, the repo's subscription) moves onto that login: its worktree is
-// committed and a fresh session starts from its handoff stage, as queue.mjs requeue sends a paused
-// worker whose process is gone (requeue --end-paused ends a live one first). One already on that login
+// committed and a fresh session starts at the stage it stopped in, from a handoff built from its
+// transcript (move-handoff.mjs; where none can be built, from its handoff stage as before), as queue.mjs
+// requeue sends a paused worker whose process is gone (requeue --end-paused ends a live one first). One already on that login
 // waits for its limit, and the batch with it, as before; and while a limit there holds the batch
 // nothing moves onto it, unless it is the default and a fallback login takes new sessions over: then
 // they move to fresh sessions on the fallback. An unfinished fix try (a red-main repair's too) moves as

@@ -942,6 +942,7 @@ import {
   unlinkArgs,
   worktreeRead,
 } from './pass/settle.mjs';
+import { shareHandoffStep } from './pass/share-handoff-run.mjs';
 import {
   FRESH_LOG_MS,
   FROM_ZERO,
@@ -2016,7 +2017,6 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   get markFailed() { return markFailed; },
   get sayWait() { return sayWait; },
   get loginDirOf() { return loginDirOf; },
-  get handoffPctEnv() { return handoffPctEnv; },
   get rebootReady() { return rebootReady; },
   get resumeRefusal() { return resumeRefusal; },
   get tierFor() { return tierFor; },
@@ -2587,9 +2587,6 @@ function thenStage(t, { log, h, pr, stage, line }) {
   report.advanced.push(`${t.key}: ${line}: its review try on PR #${pr} is finished, and a fresh session from Stage ${stage} is queued ${stage === '8' ? 'for the tracker step' : 'to carry on from its verdict'}`);
   return undefined;
 }
-// The ticket's raised handoff threshold (handedOff's handoff_pct) for a worker's env, on every session
-// it runs after the raise: one spawned from its handoff and one resumed after it was stopped.
-const handoffPctEnv = (t) => (t.handoff_pct != null ? { DESK_HANDOFF_PCT: String(t.handoff_pct) } : {});
 
 // The PR a Stage 7 or 4b handoff works on: the one the ticket recorded, else the one open PR whose head
 // is its branch, since a PR the session opened itself is not recorded on the ticket yet. Null with none,
@@ -3063,6 +3060,9 @@ runSteps({
   },
   report,
 });
+
+// ---- the switch share: each worker still on the default past it hands off (pass/share-handoff-run.mjs)
+runSteps(shareHandoffStep({ queue, logins: { def: DEFAULT_LOGIN, fallback: FALLBACK_LOGIN, on: ON_FALLBACK, full: FALLBACK.full, pct: SWITCH_AT.pct }, onDefault: (t) => !runsInCloud(t) && sameLogin(DEFAULT_LOGIN, loginOf(loginDirOf(t))), stateDir: STATE, dry: DRY, handlers: PHASE_HANDLERS, report }));
 
 // ---- batch notes ---------------------------------------------------------
 if (notes.length) appendNotes(notes, STATE);

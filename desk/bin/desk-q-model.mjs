@@ -371,6 +371,7 @@ import {
   shortSha,
 } from './merge-log.mjs';
 import * as MS from './merge-stages.mjs';
+import { loginNote } from './move-handoff.mjs';
 import { andList } from './needs-you-contract.mjs';
 import {
   TEXT_ACTIONS,
@@ -5230,13 +5231,12 @@ export function cloudIdleText(t) {
 }
 
 // A running ticket's stage: "stage 4/9 verify since 06:38" from its worker's log; with no marker
-// there, the last pass's reading, which the worker may be further on from. A worker started on the
-// fallback login (fallback-login.mjs) says which, and a cloud session the account it started under.
+// there, the last pass's reading, which the worker may be further on from, then the login it runs on
+// (move-handoff.mjs loginNote).
 function runningStage(r, x) {
   const { st } = x;
   const p = x.t?.usage_paused;
-  const cl = x.t?.stage === 'cloud' ? x.t.cloud?.login : null;
-  const on = x.t?.login?.fallback ? ` · on fallback ${x.t.login.email ?? x.t.login.name}` : cl ? ` · on ${cl.email ?? `login ${cl.name}`}` : '';
+  const on = loginNote(x.t);
   if (p) return `paused on ${limitName(p.type)}${p.resets_at != null ? ` until ${resetsWhen(p.resets_at)}` : ''}, then resumes by itself${on}`;
   const idle = cloudIdleText(x.t);
   if (idle) return `${idle}${on}`;

@@ -77,7 +77,10 @@ compaction; DESK_HANDOFF_MIN_GROWTH overrides it), and partway through a stage a
 (the last `AUTOPILOT_STAGE:` line the worker printed names Stage 3 or later, else, before it prints
 one, the stage a fresh session was started at, DESK_START_STAGE), inject once: commit, write the handoff briefing with `handoff.mjs write
 --stage <stage> --left …`, print `AUTOPILOT_HANDOFF: <stage>` and end the turn; pass.mjs then starts
-a fresh worker at that stage from the briefing. Stop blocks once while DESK_HANDOFF_FILE is unwritten
+a fresh worker at that stage from the briefing. A signal from the pass beside the briefing path
+(<state>/handoff-signals/<key>.json naming this session: the default login past its switch share,
+pass/share-handoff-run.mjs) counts as the threshold crossed, whatever the context and its growth, and
+the injection names why. Stop blocks once while DESK_HANDOFF_FILE is unwritten
 since. A worker whose own text has printed `AUTOPILOT_DONE:` has finished: neither event hands it
 off. No .handoffs/ file is named and the loop step never runs; SessionStart records the model and,
 on a compaction, makes the next crossing a new one. A headless worker's SessionStart names no model:
@@ -743,6 +746,21 @@ def said_done(transcript):
     return False
 
 
+def handoff_signal(path, session):
+    """Why the pass told this worker to hand off now, or None: its signal beside the briefing path
+    (<state>/handoff-signals/<key>.json, pass/share-handoff-run.mjs), where it names this session."""
+    key = os.path.splitext(os.path.basename(path))[0]
+    sig = os.path.join(os.path.dirname(os.path.dirname(path)), "handoff-signals", key + ".json")
+    try:
+        with open(sig) as f:
+            d = json.load(f)
+    except Exception:
+        return None
+    if not isinstance(d, dict) or d.get("session") != session:
+        return None
+    return str(d.get("why") or "desk asked it to hand off")
+
+
 def on_worker_context(event, data, session, root, path):
     state = load_state(session)
     if state.get("fired_at"):
@@ -778,7 +796,9 @@ def on_worker_context(event, data, session, root, path):
         state["arm"] = {"pct": pct, "window": w}
     now = used * 100.0 / w
     grown = used - state["base_used"] >= min_growth()
-    stage = worker_stage(transcript) if pct and now >= pct and grown else None
+    # The pass's signal counts as the threshold crossed, whatever the context.
+    signal = handoff_signal(path, session)
+    stage = worker_stage(transcript) if signal or (pct and now >= pct and grown) else None
     # Before Stage 3 no fresh session can start where this one is: it carries on, checked again later.
     # A worker that has printed AUTOPILOT_DONE has finished: a handoff now would undo it.
     if stage not in RESUME_STAGES or said_done(transcript):
@@ -791,14 +811,17 @@ def on_worker_context(event, data, session, root, path):
     source = ("raised for this ticket, DESK_HANDOFF_PCT" if raised else
               f"handoff-threshold {value}" if pin else
               "config §2 Handoff at context %" + (" on a 1M window" if w >= LARGE_WINDOW else ""))
+    lead = (f"desk handoff: {signal}, so this worker hands off now while it still has usage, "
+            f"partway through Stage {stage}; its next session starts on another login. " if signal else
+            f"desk handoff: context is at {now:.0f}% of a {w:,}-token window, past this worker's "
+            f"threshold of {pct:g}% ({source}), partway through Stage {stage}. ")
     inject(event, (
-        f"desk handoff: context is at {now:.0f}% of a {w:,}-token window, past this worker's "
-        f"threshold of {pct:g}% ({source}), partway through Stage {stage}. Finish the tool step "
+        f"{lead}Finish the tool step "
         "you are on and start nothing new. Then hand off to a fresh session at the same stage: "
         "1. commit what you have on your branch (work in progress is fine; do not push), so "
         "git status --porcelain is clean. 2. Update your resume file ($DESK_STATE/resume/"
         f"{key}.json). 3. Write the briefing in one line, one flag per item: "
-        f"`~/.claude/desk/bin/handoff.mjs write {key} --stage {stage} --context {now:.0f} "
+        f"`~/.claude/desk/bin/handoff.mjs write {key} --stage {stage} --context {max(1, now):.0f} "
         "--left '<each piece of this stage still to do, and the next step>' --lane '<lane>' "
         "--criterion '<each acceptance criterion, verbatim>' --verification '<each check run so "
         "far: command, scope, result>'` (add --review and --evidence as the Stage 4 file's "

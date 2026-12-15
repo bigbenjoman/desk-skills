@@ -124,15 +124,18 @@ export function handedOff(ctx, t, said, { log, h, imgs, stopped }) {
   // one was also mid-way through counts as a repeat, and the third in a row parks, so a stage whose
   // own start fills the context past the threshold cannot hand off for ever.
   const mid = readHandoff(STATE, t.key).data?.midStage ?? null;
-  const again = Boolean(mid && t.handoff_mid != null && String(t.handoff_mid) === stage);
-  let repeats = again ? (Number(t.handoff_repeats) || 0) + 1 : 0;
+  // One the pass asked for as the default login passed its switch share (pass/share-handoff-run.mjs) is a
+  // login switch, not the context: it leaves the ticket's run of context handoffs as it found it.
+  const share = Boolean(mid && t.session_id && t.share_handoff === t.session_id);
+  const again = !share && Boolean(mid && t.handoff_mid != null && String(t.handoff_mid) === stage);
+  let repeats = share ? Number(t.handoff_repeats) || 0 : again ? (Number(t.handoff_repeats) || 0) + 1 : 0;
   // This handoff's place in the run of mid-stage handoffs at this stage, commits or none.
-  let runs = again ? (Number(t.handoff_mid_runs) || repeats) + 1 : 1;
+  let runs = share ? Number(t.handoff_mid_runs) || 0 : again ? (Number(t.handoff_mid_runs) || repeats) + 1 : 1;
   // A session that started at this stage (the last handoff's) and handed off partway through it with
   // the branch where that handoff left it moved no stage and added no commit. The second such session
   // in a row raises the ticket's threshold once, for the sessions after it, before any repeat parks.
   const head = t.worktree ? sh('git', ['-C', t.worktree, 'rev-parse', 'HEAD'], { tolerant: true }) : '';
-  const stageless = Boolean(mid && head && t.handoff_stage != null && String(t.handoff_stage) === stage && head === t.handoff_head);
+  const stageless = !share && Boolean(mid && head && t.handoff_stage != null && String(t.handoff_stage) === stage && head === t.handoff_head);
   // A session that added a commit of its own since the last handoff made progress, so its handoff
   // starts the streak again. Commits from the base, merges, and a rebase's copies of commits the
   // branch already had are not its own.
@@ -141,12 +144,12 @@ export function handedOff(ctx, t, said, { log, h, imgs, stopped }) {
   // At Stage 7 or 4b a session that posted a review verdict at the head moved the PR on, commit or none.
   const seven = stageless && EMPTY_STAGES[stage] ? prAtHandoff(handoffPr(queue().tickets[t.key] ?? t)) : null;
   const posted = Boolean(seven?.verdict && head.startsWith(seven.verdict.sha));
-  const stuck = stageless && !posted ? (Number(t.handoff_stuck) || 0) + 1 : 0;
+  const stuck = share ? Number(t.handoff_stuck) || 0 : stageless && !posted ? (Number(t.handoff_stuck) || 0) + 1 : 0;
   // Stage 7 or 4b stops resuming in a session after EMPTY_SEVEN_MAX empty handoffs: its PR's head goes
   // to a review try, then Stage 4b to a Stage 5 session and a tracker ticket's Stage 7 to a Stage 8 one
   // (fix-tries.mjs emptySevenTry, thenStage). A PR that could not be read is not one with no PR: the
   // stage resumes this pass, and the next empty handoff reads it again.
-  const instead = EMPTY_STAGES[stage] && mid && !seven?.unread ? emptySevenTry(t, { empties: stuck, s: seven, head, tracker: E.ticketKind(t.key).kind === 'tracker', stage }) : null;
+  const instead = EMPTY_STAGES[stage] && mid && !share && !seven?.unread ? emptySevenTry(t, { empties: stuck, s: seven, head, tracker: E.ticketKind(t.key).kind === 'tracker', stage }) : null;
   if (seven?.unread && stuck >= EMPTY_SEVEN_MAX) sayWait('rerun', `${t.key}: handed off partway through Stage ${stage} ${stuck} times in a row with no new commit and no review verdict posted, but PR #${seven.pr} could not be read (${seven.unread}), so Stage ${stage} resumes in a session this pass and the next empty handoff reads it again`);
   const empty = `handed off partway through Stage ${stage} ${stuck} times in a row with no new commit and no review verdict posted`;
   if (instead?.call === 'park') return parkIt(`${empty}, and ${instead.why}: there is no PR head for a review try to read. ${FROM_ZERO(t)}`);
@@ -164,10 +167,10 @@ export function handedOff(ctx, t, said, { log, h, imgs, stopped }) {
   // ticket's threshold once first, as STAGELESS_RAISE stageless ones do, and starts the run again: it
   // parks only when the run recurs at the raised threshold.
   const wouldPark = repeats >= MID_STAGE_REPEATS || runs >= MID_STAGE_CEILING;
-  const ran = (stuck >= STAGELESS_RAISE || wouldPark) && t.handoff_pct == null ? ranOn() : null;
+  const ran = !share && (stuck >= STAGELESS_RAISE || wouldPark) && t.handoff_pct == null ? ranOn() : null;
   const raise = ran && raisedThreshold(ran) > ran ? raisedThreshold(ran) : null;
   if (raise) { repeats = 0; if (wouldPark) runs = 1; }
-  if (repeats >= MID_STAGE_REPEATS || runs >= MID_STAGE_CEILING) {
+  if (!share && (repeats >= MID_STAGE_REPEATS || runs >= MID_STAGE_CEILING)) {
     q('set', t.key, 'handoff_mid=null', 'handoff_repeats=null', 'handoff_mid_runs=null', 'handoff_stuck=null');
     // Resuming at the stage with a higher threshold is the first option, unless it is at the cap.
     const cur = Number(t.handoff_pct) || ranOn();
@@ -178,14 +181,16 @@ export function handedOff(ctx, t, said, { log, h, imgs, stopped }) {
   }
   // The session's cost so far, added to the ticket's when its last session finishes.
   const cost = /notional=\$([\d.]+)/.exec(h)?.[1];
-  q('set', t.key, 'state=triaged', 'handoff=pending', `handoff_stage=${stage}`, `handoff_mid=${mid ? stage : 'null'}`, `handoff_repeats=${mid ? repeats : 'null'}`, `handoff_mid_runs=${mid ? runs : 'null'}`,
+  const midAt = share ? t.handoff_mid ?? 'null' : mid ? stage : 'null';
+  q('set', t.key, 'state=triaged', 'handoff=pending', `handoff_stage=${stage}`, `handoff_mid=${midAt}`, `handoff_repeats=${midAt === 'null' ? 'null' : repeats}`, `handoff_mid_runs=${midAt === 'null' ? 'null' : runs}`,
     `handoffs=${(Number(t.handoffs) || 0) + 1}`, `handoff_head=${head || 'null'}`, `handoff_stuck=${raise ? 0 : stuck}`, ...(raise ? [`handoff_pct=${raise}`] : []),
     ...(cost ? [`handoff_cost=${(Number(cost) + (Number(t.handoff_cost) || 0)).toFixed(2)}`] : []), ...(imgs ? [`images_dir=${imgs}`] : []));
   const raised = !raise ? ''
     : stuck >= STAGELESS_RAISE ? `; its last ${stuck} sessions handed off partway through Stage ${stage} without moving a stage or adding a commit, so its handoff threshold is raised from ${ran}% to ${raise}% for the sessions after this`
       : `; its run of handoffs partway through Stage ${stage} would have parked it, so its handoff threshold is raised once, from ${ran}% to ${raise}%, and Stage ${stage} resumes instead`;
-  report.advanced.push(mid
-    ? `${t.key} handed off partway through Stage ${stage} on context (${mid.context}% used; handoff-threshold ${mid.threshold}): queued for a fresh session from Stage ${stage}${raised}${stopped}`
+  report.advanced.push(share
+    ? `${t.key} handed off partway through Stage ${stage} as its login passed the switch share: queued for a fresh session from Stage ${stage}${stopped}`
+    : mid ? `${t.key} handed off partway through Stage ${stage} on context (${mid.context}% used; handoff-threshold ${mid.threshold}): queued for a fresh session from Stage ${stage}${raised}${stopped}`
     : `${t.key} handed off at the end of Stage ${HANDOFF_STAGES[stage]}: queued for a fresh session from Stage ${stage}${stopped}`);
   return undefined;
 }
