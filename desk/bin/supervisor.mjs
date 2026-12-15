@@ -114,7 +114,7 @@
 // early-channel computer it records which new behaviour settings read on and opens the flip PR of each
 // one due; each PR it opens goes in the standing batch's decision log, so the check-in digest lists it.
 // On macOS each tick, at its start, before each batch's pass and after its round, keeps idle system sleep
-// off while a pass runs or any batch has a running worker, a handed-over batch not yet idle, or the merge
+// off while a pass runs or any batch has a running worker, a handed-over batch not yet at rest, or the merge
 // driver with something to merge (keepAwake, a timed
 // `caffeinate -i` recorded in <repo state>/keep-awake.json), and lets it go once none has.
 // Each tick records, for every batch it finishes its step in, when it did and what kept it from running
@@ -431,6 +431,14 @@ function outsideSig(q) {
     });
     return [prs.map((n) => [n, views.get(n)]), elsewhere, originHead(q), readInstalled()?.commit ?? null, statSync(E.configPathOrNull()).mtimeMs];
   } catch { return null; }
+}
+// Whether a handed-over batch is at rest: idle, or left unchanged by a pass that had nothing to start
+// (s.unchanged, unchangedSig). Its tick skips the pass on either, and keepAwake reads it as no work.
+function restOf(q, s) {
+  const idle = Boolean(s.idle) && s.idle === fingerprint(q);
+  const outside = idle ? null : outsideSig(q);
+  const unchanged = !idle && Boolean(s.unchanged) && s.unchanged.sig === unchangedSig(q, outside);
+  return { idle, unchanged, outside };
 }
 
 // Config §3b "Propose candidates for a free slot" and "Admit candidates for a free slot" as
@@ -1000,8 +1008,10 @@ function graduationDaily(standing) {
 // ---- keep-awake (macOS) ----------------------------------------------------------------------
 // Idle system sleep freezes passes and workers on a Mac, so while any batch has work the repo holds
 // an idle-sleep assertion (`caffeinate -i`: the display may still sleep). Work is a pass about to run or
-// running in another tick, a running worker, a handed-over batch not yet idle, a batch's own merge
-// driver, or the repo's merge driver merging or watching a PR: the repo's one waiting with nothing to
+// running in another tick, a running worker, a handed-over batch not yet at rest (idle, or skipped as
+// unchanged), a batch's own merge
+// driver, or the repo's merge driver merging, watching a PR or started by this tick and not yet holding
+// its lock: the repo's one waiting with nothing to
 // merge (its lock's `idle` holds its pid) is not work. The caffeinate is bounded by
 // time (-t), long enough to outlast two missed ticks and a pass at its limit, and each tick that finds
 // it past one interval old starts its successor before stopping it, so the hold never gaps and lapses
@@ -1030,8 +1040,14 @@ function hasWork(batches) {
     let q;
     try { q = readQueue(b.queue); } catch { continue; }
     if (Object.values(q.tickets ?? {}).some((t) => t.state === 'running')) return true;
-    if (q.supervised === true && readState(b.state).idle !== fingerprint(q)) return true;
+    // At rest (restOf), its recheck pass, when due, holds sleep off as a pass about to run.
+    if (q.supervised === true) {
+      const r = restOf(q, readState(b.state));
+      if (!r.idle && !r.unchanged) return true;
+    }
   }
+  // The repo's driver this tick started takes its lock only after its setup: work until it does or exits.
+  if (!repo && driverStarted?.started && startOf(driverStarted.pid) === driverStarted.started) return true;
   return Boolean(repo) && !driverIdle(batches[0].state, repo);
 }
 // `passing`: a pass is about to run, which is work whatever the batches read.
@@ -1239,10 +1255,7 @@ function batchInterval(intake) {
   // An answer leaves its ticket parked, so it does not change the fingerprint: an answer to an item
   // handed on, or to any park since the batch went idle, ends idle by itself, so a pass lists it and a
   // decider can act on the answer.
-  // Resting: idle, or left unchanged by a pass that had nothing to start (s.unchanged, unchangedSig).
-  const idle = Boolean(s.idle) && s.idle === fingerprint(q);
-  const outside = idle ? null : outsideSig(q);
-  const unchanged = !idle && Boolean(s.unchanged) && s.unchanged.sig === unchangedSig(q, outside);
+  const { idle, unchanged, outside } = restOf(q, s);
   const idleAt = Date.parse((unchanged ? s.unchanged.at : s.idle_at) ?? '') || 0;
   const answeredNow = Object.values(readHanded(state)).some((e) => answered(state, e))
     || Object.values(q.tickets ?? {}).some((t) => t.state === 'parked' && !isHeld(t)
@@ -1757,6 +1770,8 @@ const DRIVER_NOTIFY_AFTER = 2;
 const driverLog = (state) => join(state, 'merge-driver.log');
 // Whether a batch's pass this round left tickets to merge under a merge grant, with no driver running.
 let driverWanted = false;
+// The repo's driver this tick started, by pid and start time, until it takes the repo's lock (hasWork).
+let driverStarted = null;
 
 // Once every batch has had its round: the repo's driver, and any batch's own driver (one a session
 // started, or one from before the repo had one driver), on old code is moved to the installed code;
@@ -1793,6 +1808,7 @@ function watchOrStart(state, batches) {
       const child = spawn(E.installedDriver(HERE), ['--all-batches', '--log'], { cwd: process.cwd(), env, detached: true, stdio: ['ignore', fd, fd] });
       child.on('error', () => {});
       child.unref();
+      if (child.pid) driverStarted = { pid: child.pid, started: startOf(child.pid) };
       s.driver = { failures: 0, notified: false, ...s.driver, pid: child.pid, started: new Date().toISOString(), from };
       lines.push(`merge driver: started (pid ${child.pid}) for the repo's batches; its log is ${driverLog(state)}`);
     } catch (e) { lines.push(`merge driver: could not start: ${e.message}`); }
