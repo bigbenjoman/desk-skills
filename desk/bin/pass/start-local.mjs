@@ -40,6 +40,7 @@ import { loginIn } from '../gate.mjs';
 import {
   answersSince,
   branchCommits,
+  handoffPctEnv,
   readHandoff,
   renderHandoff,
   renderLastRound,
@@ -94,7 +95,7 @@ import { join } from 'node:path';
 // instruction to commit, push and finish its stage, not counted either; the advance step parks a
 // second stop in that session.
 export async function resumeKilled(ctx, t) {
-  const { state: STATE, dry: DRY, bin: BIN, main: MAIN, inherits: INHERITS, E, RESUME, freePort, handoffPctEnv, leaseToWorker, logPreflight, loginDirOf, markFailed, memHeld, q, rebootReady, recordRunning, recordUnlessTalk, report, resumeRefusal, reviewKeys, runningKeys, sayWait, shOut, spawnRefusal, textModel, fixStarted } = ctx;
+  const { state: STATE, dry: DRY, bin: BIN, main: MAIN, inherits: INHERITS, E, RESUME, freePort, leaseToWorker, logPreflight, loginDirOf, markFailed, memHeld, q, rebootReady, recordRunning, recordUnlessTalk, report, resumeRefusal, reviewKeys, runningKeys, sayWait, shOut, spawnRefusal, textModel, fixStarted } = ctx;
   const usage = t.resume === 'usage';
   const maint = t.resume === 'maintenance';
   const budget = t.resume === 'budget';
@@ -417,7 +418,7 @@ export function decisionsRestart(ctx, t, { resumable = true } = {}) {
 // on the same branch, starting at the stage it named with the handoff briefing in its first message.
 // Its log starts as a round of its own, so the batch report adds every session's tokens and cost.
 export async function spawnHandoff(ctx, t, pick) {
-  const { state: STATE, dry: DRY, bin: BIN, main: MAIN, DEFAULT_BRANCH, E, actedOn, fixStarted, freePort, handoffMemHeld, handoffPctEnv, handoffPr, handoffStart, leaseToWorker, logPreflight, markFailed, memHeld, models, preflightStart, q, recordRunning, recordUnlessTalk, report, reviewKeys, runningKeys, sayWait, shOut, spawnRefusal, startModel, textModel, tierFor } = ctx;
+  const { state: STATE, dry: DRY, bin: BIN, main: MAIN, DEFAULT_BRANCH, E, actedOn, fixStarted, freePort, handoffMemHeld, handoffPr, handoffStart, leaseToWorker, logPreflight, markFailed, memHeld, models, preflightStart, q, recordRunning, recordUnlessTalk, report, reviewKeys, runningKeys, sayWait, shOut, spawnRefusal, startModel, textModel, tierFor } = ctx;
   const parkIt = (why) => { q('set', t.key, 'handoff=null'); q('park', t.key, why); report.parked.push(`${t.key}: ${why}`); };
   const { stage: handedTo, refused } = handoffStart(t);
   if (refused) return parkIt(refused);
