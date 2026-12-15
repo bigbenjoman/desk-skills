@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 // Which environment variables hold a key: provider, cloud, chat or payment credentials a worker must
-// never be given. Only fixed privileged handlers hold keys; a worker's worktree and test runs hold none.
+// never be given. Only fixed privileged handlers hold keys; a worker's worktree and test runs hold none,
+// with one exception (WORKER_DEV_KEY): a development Clerk secret key (`sk_test_`) stays in a worktree's
+// env file, since desk's signed-in screenshots (desk-pr screenshot-surfaces.md) read it there. It reaches
+// a development Clerk instance only; a live Clerk key and every other `sk_test_` (Stripe's) still go.
 //
 //   env-secrets.mjs strip <src> <dest>     copy a dotenv file without its key lines; prints each name left out
 //   env-secrets.mjs names [--keep-runtime|--keep-worker]
@@ -512,6 +515,13 @@ const closes = (line, q) => {
   return false;
 };
 
+// The one key a worktree's env file keeps (see the header): CLERK_SECRET_KEY set to a development key
+// alone, quoted or not, on its own line. The same test as desk-env.mjs isClerkDevKey. Anything more on
+// the line (a comment, a second value) and it goes as any key does.
+const WORKER_DEV_KEY = /^CLERK_SECRET_KEY$/;
+const CLERK_DEV_VALUE = /^(["']?)sk_test_[A-Za-z0-9_-]+\1$/;
+const keptDevKey = (name, value, block) => block.length === 1 && WORKER_DEV_KEY.test(name) && CLERK_DEV_VALUE.test(value.trim());
+
 // The file's text with every key variable left out, a multi-line quoted value whole, and the names
 // left out. A comment stands where each was, so a reader sees the variable exists and why it is empty.
 export function stripEnvText(text) {
@@ -581,7 +591,8 @@ export function stripEnvText(text) {
       return !!a && isSecret(a[1], a[2]);
     });
     // The whole value is checked, so a private key, service account or key prefix on a later line is seen.
-    const key = inner || isSecret(name, [value, ...block.slice(1)].join('\n'));
+    const key = !inner && keptDevKey(name, value, block) ? false
+      : inner || isSecret(name, [value, ...block.slice(1)].join('\n'));
     body = !key ? false : pemOpen(block.join('\n')) ? 'pem' : 'var';
     // A key with no value on its own line (`SIGNING_KEY=`) runs on to the next: its value is there.
     continued = key && block.length === 1 && !value.trim();
