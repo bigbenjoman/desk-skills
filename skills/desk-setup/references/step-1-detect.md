@@ -455,6 +455,18 @@ How to turn what you find into rows:
   runs that suite in full. A turbo or nx script that fans out over packages has no related form:
   propose each package's runner in its directory, or `none`. `none` keeps workers on the full
   suites, and changes nothing else.
+- **Related lint.** For each Lint item that runs ESLint over a whole package (`eslint .`, or a lint
+  script that does), the linter alone with the same flags, in the same directory, through the package
+  manager's binary runner, e.g. `` `packages/web: bunx eslint --max-warnings=0 --no-warn-ignored` ``
+  for a `` `packages/web: bun run lint` `` whose script is `eslint . --max-warnings=0`. With
+  `--max-warnings` and a flat config (an `eslint.config.*` in the item's directory or above it), add
+  `--no-warn-ignored`: a changed file the config ignores warns, and the warning fails the run. An
+  `.eslintrc` run rejects that flag, so leave it out there. Workers append the
+  changed files their linter reads, and a lockfile or config change still runs Lint in full. Call
+  ESLint, not the script: a script that also runs stylelint would hand it the same files.
+  `desk-env drift` prints the item as `FULLLINT`. `none` keeps workers on the full Lint.
+- **Full lint before push.** `ci` where a §4 Required checks entry runs the lint and Related lint is
+  set, so a worker's pre-push check lints its changed files and CI the rest; otherwise `local`.
 - **Timezone tests.** Where the tests run under more than one time zone (a Jest config with a
   project per `TZ`, a package script that sets `TZ=`, or a timezone matrix script), one item per zone
   as `<IANA zone>: [<dir>: ]<command>`, the command one that does not set `TZ` itself (the runner,
