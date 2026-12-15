@@ -72,6 +72,8 @@ t('an interactive session in a worktree is interactive, not a worker', callerOf(
 t('a headless session in a worktree is a worker', callerOf({ prompt: 'x', cwd: '/x/repo-worktrees/K', entrypoint: 'sdk-cli' }, WORKTREES), 'worker');
 t('so is one in a configured worktrees folder of another name', callerOf({ prompt: 'x', cwd: '/y/trees/K', entrypoint: 'sdk-cli' }, WORKTREES), 'worker');
 t('a headless session in a folder no repo runs workers in is other', callerOf({ prompt: 'x', cwd: '/z/other-worktrees/K', entrypoint: 'sdk-cli' }, WORKTREES), 'other');
+t('a headless session in a /desk-bench workspace is bench', callerOf({ prompt: 'DS-1: x', cwd: '/private/var/T/desk-bench-xjZPJC/checkout', entrypoint: 'sdk-cli' }, WORKTREES), 'bench');
+t('an interactive one there is still interactive', callerOf({ prompt: 'x', cwd: '/private/var/T/desk-bench-xjZPJC/checkout', entrypoint: 'cli' }, WORKTREES), 'interactive');
 t('each other control-plane caller is named by its opening', [O.FOLLOW_OPENING, O.INVESTIGATOR_OPENING, O.EPIC_DRAFT_OPENING, O.EPIC_EDIT_OPENING, O.MISSES_OPENING].map((o) => callerOf({ prompt: `${o}x`, cwd: '/x/repo', entrypoint: 'sdk-cli' }, WORKTREES)),
   ['follow-steps', 'investigator', 'epic planning', 'epic planning', 'review misses']);
 t('a dispute judge in a worktree is not a worker', callerOf({ prompt: `${O.JUDGE_OPENING}7`, cwd: '/x/repo-worktrees/K', entrypoint: 'sdk-cli' }, WORKTREES), 'dispute judge');

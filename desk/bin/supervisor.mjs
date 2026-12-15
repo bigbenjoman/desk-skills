@@ -195,7 +195,7 @@ import { recordAsks } from './ask-ledger.mjs';
 import { raised, duePushes, markPushed } from './question-arms.mjs';
 import { due as filingDue, retryDue } from './findings-log.mjs';
 import { DECIDER_TIMEOUT_MS, deciderItems, presort, freshItems, handItems, pruneHanded, readHanded, dropHanded, answered, liveState, startDecider, readResult, outcome, reportLine, noteOutcome, runningBatches, restateKeys, baseSyncLine, takeGaps, gapTextWanted, withGapText,
-  JUDGEMENT_ROW, judgementMode, judgementSort, logDecider, repeatRows, sessionRow, ticketOfItems } from './decider.mjs';
+  JUDGEMENT_ROW, judgementMode, judgementSort, logDecider, repeatRows, sessionRow, startRow, ticketOfItems } from './decider.mjs';
 import { recordCalls } from './usage-ledger.mjs';
 import { ruleModes } from './reconcile-modes.mjs';
 import { dailyDone as graduationDone } from './graduation.mjs';
@@ -2074,6 +2074,7 @@ function decide(state, s, v, q, now = new Date()) {
   const wouldSkip = mode === 'shadow' ? sorted.code.filter((x) => freshIds.has(x.item.id)) : [];
   const unclassified = sorted.unclassified.filter((i) => freshIds.has(i.id));
   logDecider(state, [
+    startRow(started, now),
     ...wouldSkip.map((x) => ({ at, kind: 'would-skip', ticket: x.item.ticket, item: x.item.id, rule: x.rule })),
     ...unclassified.map((i) => ({ at, kind: 'unclassified', ticket: i.ticket, item: i.id, text: i.text })),
   ]);
