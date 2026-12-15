@@ -1,15 +1,17 @@
 // suite: desk-q's memory: a fresh screen's RSS at its first frame, and its growth over a compressed day of refreshes
 // layer: L2
 // covers: bin/desk-q desk/bin/desk-q.mjs desk/bin/desk-q-launch.mjs desk/bin/build-memo.mjs desk/bin/usage-pace.mjs desk/bin/codex-usage.mjs tests/lib/desk_q_memory_child.mjs
-// budget: 120 DS-1638 (a desk-q start in a pseudo-terminal, and a day of refreshes compressed into one open screen)
+// budget: 600 DS-1638 (a desk-q start in a pseudo-terminal, and 1,350 refreshes of one open screen, its probe and login check starting real children)
 // desk-q is started with the node flags bin/desk-q starts it with, against fixture worlds of
 // tests/desk_q_setup.mjs under a throwaway HOME. AC2: started as bin/desk-q starts it, in a pseudo-terminal
 // (tests/lib/pty_run.py) over three repos of 120 tickets each, every one with a worker log, its RSS once
 // its first frame holding the queues is drawn is at most FIRST_MB. AC3: an open screen
 // (tests/lib/desk_q_memory_child.mjs) whose queue changes on every refresh, its clock run through a day
-// (the first five minutes at two seconds a refresh, the rest compressed), grows its RSS at most GROWTH
-// over its value after the first five minutes, holds no more read answers than build-memo.mjs's cap, keeps
-// its listeners constant, and leaves no timer, listener or other handle behind once it finishes. Each
+// (the first five minutes at two seconds a refresh, the rest compressed into DAY_RUN refreshes), grows its
+// RSS and heap at most GROWTH over their values after the first five minutes, at every mark and with its
+// heap's rise carried across a real day's 43,200 refreshes, holds no more read answers than build-memo.mjs's
+// cap, keeps its listeners constant, and, its usage probe and login check each starting real children,
+// leaves no timer, listener or other handle behind once it finishes. Each
 // per-tick cache's cap is also checked on its own: build-memo's held answers, usage-pace's parsed logs and
 // codex-usage's log readings.
 import { spawn, spawnSync } from 'node:child_process';
@@ -25,6 +27,9 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
 const LAUNCH = join(ROOT, 'desk', 'bin', 'desk-q-launch.mjs');
 const FIRST_MB = 150, GROWTH = 0.2;
+// A real day at desk-q's two-second refresh is 43,200 refreshes; the run compresses it into DAY_RUN
+// after the first five minutes, and carries the heap's rise per refresh across the rest of the day.
+const REAL_DAY = 24 * 3600 / 2, DAY_RUN = 1200;
 const MB = 1024 * 1024;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -36,11 +41,11 @@ t('bin/desk-q starts node with flags this suite can read', Array.isArray(FLAGS),
 // A repo of `n` tickets in every state, each with a triage record and a worker log.
 const STATES = [{ state: 'running', stage: '4/9' }, { state: 'parked', park: { question: 'which copy?' } }, { state: 'triaged', open_questions: 0 },
   { state: 'done', result: { pr: 7 } }, { state: 'failed' }];
-function repos(names, n) {
+function repos(names, n, states = STATES) {
   return Object.fromEntries(names.map((name, r) => {
     const keys = Array.from({ length: n }, (_, i) => `M${r}-${i}`);
     return [name, { port: 4000 + r * 10, conc: '3 / 5', beat: 1,
-      queue: { batch: name, concurrency: 3, tickets: Object.fromEntries(keys.map((k, i) => [k, { session_id: `S-${k}`, ...STATES[i % STATES.length] }])) },
+      queue: { batch: name, concurrency: 3, tickets: Object.fromEntries(keys.map((k, i) => [k, { session_id: `S-${k}`, ...states[i % states.length] }])) },
       triage: Object.fromEntries(keys.map((k) => [k, { summary: `${k} title`, size: 'M', lane: 'A' }])) }];
   }));
 }
@@ -77,11 +82,16 @@ if (code === 'still running') p.kill('SIGKILL');
 t('it left on q', code, 0);
 
 // ---- AC3: a day of refreshes on one open screen ------------------------------------------------------
-const dayRepos = repos(['day-a'], 40);
-const W3 = withLogs(world(dayRepos), dayRepos);
-const args = { BIN, QUEUE: qPath(W3, 'day-a'), LOGS: join(W3.env.HOME, '.desk-autopilot', 'acme__day-a', 'logs'), WARM_TICKS: 150, DAY_TICKS: 150, NEW_EVERY: 25 };
+// No worker runs on this machine (the fixture world's voicepa, whose do, is left out), and the screen runs
+// on the default login whatever login runs the suite, so the usage probe is due whenever its timer fires
+// (probesDue).
+const dayRepos = repos(['day-a'], 40, STATES.filter((s) => s.state !== 'running'));
+const W3 = withLogs(world({ ...dayRepos, voicepa: null }), dayRepos);
+const args = { BIN, QUEUE: qPath(W3, 'day-a'), LOGS: join(W3.env.HOME, '.desk-autopilot', 'acme__day-a', 'logs'), WARM_TICKS: 150, DAY_TICKS: DAY_RUN, NEW_EVERY: 25, MARK_EVERY: 20, PROBE_MS: 20 };
+const env3 = { ...process.env, ...W3.env };
+delete env3.CLAUDE_CONFIG_DIR;
 const r = spawnSync(process.execPath, [...(FLAGS ?? []), join(HERE, 'lib', 'desk_q_memory_child.mjs'), JSON.stringify(args)],
-  { env: { ...process.env, ...W3.env }, cwd: W3.T, encoding: 'utf8', timeout: 600000 });
+  { env: env3, cwd: W3.T, encoding: 'utf8', timeout: 600000 });
 const out = r.stdout.split('\n').filter((l) => l.startsWith('{')).map((l) => JSON.parse(l));
 const at5 = out.find((o) => o.mark === '5min'), at24 = out.find((o) => o.mark === '24h'), end = out.find((o) => o.done);
 if (!at5 || !at24 || !end) console.log(r.stdout, r.stderr);
@@ -90,6 +100,25 @@ if (at5 && at24) console.log(`after 5 minutes: RSS ${mb(at5.rss)}, heap ${mb(at5
 t('AC3 the screen ran the day through, every reread read', [!!at5, !!at24, end?.rereadFailed, r.status], [true, true, false, 0]);
 t(`AC3 its RSS after 24 hours is within ${GROWTH * 100}% of its RSS after the first 5 minutes`, !!at5 && !!at24 && at24.rss <= at5.rss * (1 + GROWTH), true);
 t(`AC3 its live heap after 24 hours is within ${GROWTH * 100}% of its heap after the first 5 minutes`, !!at5 && !!at24 && at24.heap <= at5.heap * (1 + GROWTH), true);
+// The endpoints alone pass a small retention on every refresh. So every mark of the day run stays within
+// GROWTH of the 5-minute heap, and the heap's ceiling is carried across a real day: the rise per refresh
+// from the highest mark of the run's middle third to the highest of its last third, carried over the real
+// day's refreshes the run did not make, added to that last peak, stays within GROWTH too. Peaks, not a
+// fitted line: the heap rises for some hundreds of refreshes after the 5-minute mark, then levels off into
+// a sawtooth as capped caches trim, and a line through either reads as a climb.
+const dayMarks = out.filter((o) => o.mark === 'day' || o.mark === '24h');
+const third = Math.floor(dayMarks.length / 3);
+const peak = (ms) => ms.reduce((a, o) => (o.heap > a.heap ? o : a));
+const mid = dayMarks.length >= 9 ? peak(dayMarks.slice(third, 2 * third)) : null, last = dayMarks.length >= 9 ? peak(dayMarks.slice(2 * third)) : null;
+// The thirds' centres are a third of the marks apart, so the rise is over that many refreshes.
+const perRefresh = mid && last ? Math.max(0, last.heap - mid.heap) / (third * args.MARK_EVERY) : NaN;
+const projected = last ? last.heap + perRefresh * (REAL_DAY - (at24?.tick ?? 0)) : NaN;
+if (at5 && last) console.log(`heap peaks over the day run: ${mb(mid.heap)} in its middle third, ${mb(last.heap)} in its last; ${perRefresh.toFixed(0)} bytes a refresh, ${mb(projected)} at the end of a real day's ${REAL_DAY} refreshes`);
+t(`AC3 every mark of the day run keeps its heap within ${GROWTH * 100}% of its heap after the first 5 minutes`,
+  [dayMarks.length >= 9, !!at5 && dayMarks.every((o) => o.heap <= at5.heap * (1 + GROWTH))], [true, true]);
+t(`AC3 its heap's peak, its rise carried across a real day's ${REAL_DAY} refreshes, stays within ${GROWTH * 100}% of its heap after 5 minutes`,
+  !!at5 && projected <= at5.heap * (1 + GROWTH), true);
+t('AC3 the usage probe and the login check each started real children during the day', [end?.started?.probe > 0, end?.started?.logins > 0], [true, true]);
 const { HELD_MAX } = await import(join(ROOT, 'desk', 'bin', 'build-memo.mjs'));
 t(`AC3 it holds no more than ${HELD_MAX} read answers`, !!at24 && at24.held <= HELD_MAX, true);
 t('AC3 its input and output listeners are the same after 24 hours as after 5 minutes', [at5?.listeners > 0, at24?.listeners === at5?.listeners], [true, true]);

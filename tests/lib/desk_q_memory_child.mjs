@@ -1,8 +1,10 @@
 // The open screen of tests/test_desk_q_memory.mjs, run in a process of its own under bin/desk-q's node
 // flags: desk-q.mjs's interactive() on an injected terminal over the fixture world the suite's env names,
 // its refresh compressed. Every tick the clock moves and one queue changes, so each tick rereads; a new
-// ticket joins every NEW_EVERY ticks. Prints one JSON line per mark: { mark, tick, rss, heap, held, listeners },
-// heap after a full collection, then { done, timers, listeners, handles, rereadFailed } once the screen has finished.
+// ticket joins every NEW_EVERY ticks and the oldest leaves. Prints one JSON line per mark (5min, a day mark
+// every MARK_EVERY ticks of the day run, 24h): { mark, tick, rss, heap, held, listeners }, heap after a full
+// collection, then { done, timers, listeners, handles, rereadFailed, started } once the screen has finished.
+import { spawn } from 'node:child_process';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -11,7 +13,7 @@ import vm from 'node:vm';
 
 v8.setFlagsFromString('--expose-gc');
 const gc = vm.runInNewContext('gc');
-const { BIN, QUEUE, LOGS, WARM_TICKS, DAY_TICKS, NEW_EVERY } = JSON.parse(process.argv[2]);
+const { BIN, QUEUE, LOGS, WARM_TICKS, DAY_TICKS, NEW_EVERY, MARK_EVERY, PROBE_MS } = JSON.parse(process.argv[2]);
 const STEP_MS = 2000, DAY_MS = 24 * 3600 * 1000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const timers = () => process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
@@ -33,10 +35,33 @@ const outputHeard = new Set();
 const output = { columns: 160, rows: 45, write(s) { if (s.includes('Could not reread')) rereadFailed = true; },
   on(_, f) { outputHeard.add(f); }, removeListener(_, f) { outputHeard.delete(f); } };
 const listeners = () => input.listenerCount('data') + outputHeard.size;
+// The usage probe and desk-env's login check each start a real child process, piped as desk-q's own
+// nodeRun pipes it, so a child handle, pipe or listener either path keeps past its end is left after
+// finish. A probe already running refuses a second, as the real probe's start lock does. `kids`: the
+// children running now; `started`: how many each path started.
+let kids = 0;
+const started = { probe: 0, logins: 0 };
+const child = (path, out) => new Promise((res) => {
+  kids += 1; started[path] += 1;
+  const p = spawn('echo', [out], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let text = '';
+  p.stdout.on('data', (d) => { text += d; });
+  p.stderr.on('data', () => {});
+  p.on('close', (code) => { kids -= 1; res({ code, out: text, err: '' }); });
+});
+let probing = false;
+const probeWith = async ({ done }) => {
+  if (probing) return { ran: false };
+  probing = true;
+  await child('probe', '');
+  probing = false;
+  done();
+  return { ran: true };
+};
 M.holdReads();
 const ui = Q.interactive({ input, output, start: { kind: 'overview', all: true }, exit: () => {}, opener: () => {}, refreshMs: 5, clock: () => { reads += 1; return now; },
-  probeMs: 1e9, probeWith: async () => ({ ran: false }), holdsReads: true,
-  loginsWith: (a, done) => setImmediate(() => done({ code: 0, out: '{"logins":[]}', err: '' })) });
+  probeMs: PROBE_MS, probeWith, holdsReads: true,
+  loginsWith: (a, done) => { child('logins', '{"logins":[]}').then(done); } });
 const q = JSON.parse(readFileSync(QUEUE, 'utf8'));
 const keys = Object.keys(q.tickets);
 // Until the screen has refreshed twice from now: the second refresh's stamp is taken after this call.
@@ -44,9 +69,13 @@ async function refreshed() {
   for (let n = 0; n < 2; n++) { const r = reads; while (reads === r) await sleep(2); }
 }
 // One tick: the clock moves `step`, a ticket's stage and its log change, and the screen refreshes.
+// Every other tick the screen shows Usage (key 6), whose login check runs once the clock has moved a
+// minute, and the Queue (key 1) between them.
 async function tick(i, step) {
   now += step;
-  if (i % NEW_EVERY === 0) { const k = `NEW-${i}`; q.tickets[k] = { key: k, state: 'running', stage: '1/9' }; keys.push(k); }
+  input.write(i % 2 ? '6' : '1');
+  // A new ticket joins and the oldest leaves, so the queue keeps its size while its keys keep changing.
+  if (i % NEW_EVERY === 0) { const k = `NEW-${i}`; q.tickets[k] = { key: k, state: 'triaged', stage: '1/9' }; keys.push(k); delete q.tickets[keys.shift()]; }
   const k = keys[i % keys.length];
   q.tickets[k].stage = `${(i % 9) + 1}/9`;
   writeFileSync(QUEUE, JSON.stringify(q));
@@ -65,9 +94,14 @@ for (; i < WARM_TICKS; i++) await tick(i, STEP_MS);
 mark('5min', i);
 // The rest of the day in DAY_TICKS ticks, the clock moving further each one.
 const step = (DAY_MS - WARM_TICKS * STEP_MS) / DAY_TICKS;
-for (let j = 0; j < DAY_TICKS; j++, i++) await tick(i, step);
+for (let j = 1; j <= DAY_TICKS; j++, i++) {
+  await tick(i, step);
+  if (j % MARK_EVERY === 0 && j < DAY_TICKS) mark('day', i + 1);
+}
 mark('24h', i);
 ui.finish(0);
+// A child started before finish runs to its end; only what outlives it is left behind.
+for (let n = 0; kids > 0 && n < 500; n++) await sleep(10);
 await sleep(50);
-console.log(JSON.stringify({ done: true, timers: timers() - timers0, listeners: listeners(), handles: newHandles(), rereadFailed }));
+console.log(JSON.stringify({ done: true, timers: timers() - timers0, listeners: listeners(), handles: newHandles(), rereadFailed, started }));
 process.exit(0);
