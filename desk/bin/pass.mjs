@@ -488,6 +488,7 @@ import {
   harvestFollow,
   startFollow,
 } from './follow-steps.mjs';
+import * as Full from './full-use.mjs';
 import * as GR from './gate-reviewer.mjs';
 import {
   FAILED,
@@ -942,6 +943,7 @@ import {
   unlinkArgs,
   worktreeRead,
 } from './pass/settle.mjs';
+import { shareHandoffStep } from './pass/share-handoff-run.mjs';
 import {
   FRESH_LOG_MS,
   FROM_ZERO,
@@ -1882,11 +1884,11 @@ const loginReading = (login, recent) => newestReading({ files: [loginProbeLog(us
 const storedHoldLogin = (h, on) => ((l) => (sameAccount(on, l) ? on : l))(h.login_dir === undefined ? OWN_LOGIN : loginOf(h.login_dir));
 
 // A repo following the default whose computer names a Claude fallback login starts new sessions there
-// while the default is full (fallback-login.mjs), and on the default once it has room. The switch is
-// kept in the queue's login_fallback, with the limit it was for, so it holds until that limit lifts.
+// while the default is full (fallback-login.mjs), and on the default once it has room. The switch is kept in the queue's
+// login_fallback, with the limit it was for, so it holds until that limit lifts; one made at the switch share is judged afresh.
 const FALLBACK_LOGIN = !INHERITS && DEFAULT_LOGIN ? REPO_SUB.fallback ?? null : null;
-// The share of a window at which the switch happens (config §3b "Switch to the fallback login at %").
-const SWITCH_AT = FALLBACK_LOGIN ? E.fallbackAt() : { pct: 100, bad: null };
+// The share of a window at which the switch happens (config §3b "Switch to the fallback login at %"), 100 while used to full.
+const SWITCH_AT = FALLBACK_LOGIN ? Full.switchAt(E.fallbackAt(), DEFAULT_LOGIN) : { pct: 100, bad: null, fullUntil: null };
 if (SWITCH_AT.bad) sayWait('rerun', `fallback login: ${SWITCH_AT.bad}`);
 let FALLBACK_CHECK = null;
 // `login`'s first-run prompts still to answer for this checkout, from its .claude.json, as
@@ -1899,15 +1901,15 @@ const FALLBACK = (() => {
   const storedLogin = stored ? storedHoldLogin(stored, DEFAULT_LOGIN) : null;
   const limits = [
     ...(stored && sameLogin(DEFAULT_LOGIN, storedLogin) ? [{ type: stored.type ?? 'unknown', resetsAt: stored.resets_at ?? null }] : []),
-    ...(record?.type && record.type !== 'pace' ? [{ type: record.type, resetsAt: record.resets_at ?? null }] : []),
+    ...(record?.type && record.type !== 'pace' && Full.limitSwitch(record) ? [{ type: record.type, resetsAt: record.resets_at ?? null }] : []),
   ];
   const hold = limits.find((l) => !lifted(l, DEFAULT_LOGIN)) ?? null;
   let reading = loginReading(DEFAULT_LOGIN);
   // While new work runs on the fallback no worker starts on the default, so only a probe reads it again.
   if (record && !hold && probeDue({ running: 0, reading, now: Date.now() }) && probeOnce(DEFAULT_LOGIN).ok) reading = loginReading(DEFAULT_LOGIN);
-  const full = defaultFull({ hold, reading, pace: usagePace({ usage: reading.seven_day }), at: SWITCH_AT.pct });
+  const full = defaultFull({ hold, reading, pace: Full.pacedFor(usagePace({ usage: reading.seven_day }), SWITCH_AT), at: SWITCH_AT.pct });
   const usable = full.full ? fallbackUsable(full) : null;
-  return { ...fallbackCall({ def: DEFAULT_LOGIN, fallback: FALLBACK_LOGIN, full, usable, record }), full, usable };
+  return { ...fallbackCall({ def: DEFAULT_LOGIN, fallback: FALLBACK_LOGIN, full, usable, record, at: SWITCH_AT }), full, usable };
 })();
 // Why the fallback login cannot take new work, or null (fallbackCall's `usable`). A fallback signed in to
 // the default's own account shares its limits, so it has no room to give, and one at or past the switch
@@ -1946,10 +1948,7 @@ const onRepoLogin = (login) => sameLogin(REPO_LOGIN, login);
 // the fallback, so a fallback past its own pacing headroom takes no new work: the pass holds as before.
 let midPassTried = false;
 let PACE_READ = false;
-function fallbackPaced() {
-  const p = usagePace({ usage: loginReading(FALLBACK_LOGIN).seven_day });
-  return p.hold && !p.bad ? `is past its usage pacing headroom (${String(p.line).replace(/^usage: /, '')})` : null;
-}
+const fallbackPaced = () => Full.pastPacing(usagePace({ usage: loginReading(FALLBACK_LOGIN).seven_day }));
 // Whether this pass may still try the fallback: there is one, new work is not on it yet, and no try
 // was made this pass.
 const mayFallBack = () => !!FALLBACK_LOGIN && !ON_FALLBACK && !FALLBACK.held && !midPassTried;
@@ -1957,7 +1956,7 @@ function fallBackMidPass(limit, full = defaultFull({ hold: limit })) {
   if (!mayFallBack()) return false;
   midPassTried = true;
   const usable = fallbackUsable() ?? (PACE_READ ? fallbackPaced() : null);
-  const call = fallbackCall({ def: DEFAULT_LOGIN, fallback: FALLBACK_LOGIN, full, usable, record: queue().login_fallback ?? null });
+  const call = fallbackCall({ def: DEFAULT_LOGIN, fallback: FALLBACK_LOGIN, full, usable, record: queue().login_fallback ?? null, at: SWITCH_AT });
   recordFallback(call, full);
   if (call.on !== 'fallback') return false;
   ON_FALLBACK = true;
@@ -2016,7 +2015,6 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   get markFailed() { return markFailed; },
   get sayWait() { return sayWait; },
   get loginDirOf() { return loginDirOf; },
-  get handoffPctEnv() { return handoffPctEnv; },
   get rebootReady() { return rebootReady; },
   get resumeRefusal() { return resumeRefusal; },
   get tierFor() { return tierFor; },
@@ -2587,9 +2585,6 @@ function thenStage(t, { log, h, pr, stage, line }) {
   report.advanced.push(`${t.key}: ${line}: its review try on PR #${pr} is finished, and a fresh session from Stage ${stage} is queued ${stage === '8' ? 'for the tracker step' : 'to carry on from its verdict'}`);
   return undefined;
 }
-// The ticket's raised handoff threshold (handedOff's handoff_pct) for a worker's env, on every session
-// it runs after the raise: one spawned from its handoff and one resumed after it was stopped.
-const handoffPctEnv = (t) => (t.handoff_pct != null ? { DESK_HANDOFF_PCT: String(t.handoff_pct) } : {});
 
 // The PR a Stage 7 or 4b handoff works on: the one the ticket recorded, else the one open PR whose head
 // is its branch, since a PR the session opened itself is not recorded on the ticket yet. Null with none,
@@ -3063,6 +3058,9 @@ runSteps({
   },
   report,
 });
+
+// ---- the switch share: each worker still on the default past it hands off (pass/share-handoff-run.mjs)
+runSteps(shareHandoffStep({ queue, logins: { def: DEFAULT_LOGIN, fallback: FALLBACK_LOGIN, on: ON_FALLBACK, full: FALLBACK.full, pct: SWITCH_AT.pct }, onDefault: (t) => !runsInCloud(t) && sameLogin(DEFAULT_LOGIN, loginOf(loginDirOf(t))), stateDir: STATE, dry: DRY, handlers: PHASE_HANDLERS, report }));
 
 // ---- batch notes ---------------------------------------------------------
 if (notes.length) appendNotes(notes, STATE);
@@ -5508,8 +5506,10 @@ if (!HEALTH.reviewer && !DRY) for (const t of all.filter((x) => x.gate_hold)) { 
 let PACE_LOGIN = REPO_LOGIN ?? OWN_LOGIN;
 let PACE_NAME = PACE_LOGIN.configDir ? PACE_LOGIN.name : 'default';
 const paceReading = () => loginReading(PACE_LOGIN);
+// Pacing on READING, lifted while it is the default's and the default is used to full (pacedFor).
+const paceOf = () => Full.pacedFor(usagePace({ usage: READING.seven_day }), sameLogin(PACE_LOGIN, DEFAULT_LOGIN) && SWITCH_AT);
 let READING = paceReading();
-let PACE = usagePace({ usage: READING.seven_day });
+let PACE = paceOf();
 let paceProbe = '';
 let paceProbeFailed = null;
 // A plan whose newest event names no 7-day window (READING.none) has nothing a probe could read.
@@ -5522,7 +5522,7 @@ else if (noReading || (PACE.hold && !PACE.bad && probeDue({ running: running.len
   const p = probeOnce(PACE_LOGIN);
   if (p.ok) {
     READING = paceReading();
-    PACE = usagePace({ usage: READING.seven_day });
+    PACE = paceOf();
     paceProbe = p.shared ? '; read by a probe another pass or desk-q started just now' : '; read by a probe call just now';
   } else {
     paceProbeFailed = p.why;
@@ -5536,7 +5536,7 @@ if (PACE.hold && !PACE.bad && !ON_FALLBACK && fallBackMidPass(null, defaultFull(
   PACE_LOGIN = REPO_LOGIN;
   PACE_NAME = PACE_LOGIN.configDir ? PACE_LOGIN.name : 'default';
   READING = paceReading();
-  PACE = usagePace({ usage: READING.seven_day });
+  PACE = paceOf();
   paceProbe = '';
   paceProbeFailed = null;
 }
@@ -9450,7 +9450,7 @@ const repoGql = (query, vars = {}) => {
   try { const v = E.declaredValue('infra-owner'); owner = v && !/^(you|none|todo)$/i.test(v.trim()) ? v.trim() : null; } catch { /* unread: none named */ }
   // A reviewer new to the record, or a PR new to its waits, is read from GitHub (gate-reviewer.mjs seeded).
   const seed = (login, prs, cold) => GR.seedRead(repoGql, GH_REPO, login, prs, cold);
-  out.push(...GR.reviewerStep(E.repoStateOf(STATE), { seen: externalSeen, waits: externalWaits, owner, repo: GH_REPO, dry: DRY, batch: E.batchName() ?? null, live: liveNamed(), seed, urgent: BASE_RED ? (k) => E.isBaseRedKey(k, DEFAULT_BRANCH) : null }));
+  out.push(...GR.reviewerStep(E.repoStateOf(STATE), { seen: externalSeen, waits: externalWaits, owner, repo: GH_REPO, dry: DRY, batch: E.batchName() ?? null, live: liveNamed(), seed, urgent: BASE_RED ? (k) => E.isBaseRedKey(k, DEFAULT_BRANCH) : null, hours: checkinTimesNow() }));
 }
 // Each merged ticket's PR time by stage (merge-stages.mjs stagesStep), read from its GitHub timeline
 // once it has merged, a few a pass, into the repo's merge-stages.jsonl and, with the ledger lever on,

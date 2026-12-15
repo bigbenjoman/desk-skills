@@ -6,8 +6,16 @@ import {
   writeBrief,
 } from '../desk/bin/pass/start-local.mjs';
 import { scratch } from './scratch.mjs';
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import {
+  chmodSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  join,
+  resolve,
+} from 'node:path';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -125,7 +133,6 @@ const spawnCtx = (state, extra = {}) => {
     spawnRefusal: () => null,
     resumeRefusal: () => null,
     rebootReady: () => ({ why: null }),
-    handoffPctEnv: () => ({}),
     fixStarted: () => [],
     runningKeys: new Set(),
     reviewKeys: new Set(),
