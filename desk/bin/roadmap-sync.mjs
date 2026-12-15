@@ -1,0 +1,210 @@
+#!/usr/bin/env node
+// The roadmap page's per-ticket measures, kept to the levers view's figures once a UTC day (§4 Roadmap
+// page). Only the figure cells of the table under the "Per-ticket measures and the plan" heading change:
+// the Now, Before levers and Last week columns of the cost, tokens, time and fix-tries rows. Statuses and
+// prose are a person's, so a measure that crosses its line raises a needs-you item instead.
+//
+//   roadmap-sync.mjs run    today's update, once: a later run the same day does nothing
+//   roadmap-sync.mjs show   the figures it would write, sending and recording nothing
+//
+// The page is written through the Confluence REST API with the token held in the Secrets Manager secret
+// §4 Roadmap token secret names, a JSON object { "email", "token" }. Without it nothing is written, and
+// the run says what it would have written.
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { addAsk } from './asks.mjs';
+import { isNone } from './config-schema.mjs';
+import { configValue, repoStateOf, stateDir } from './desk-env.mjs';
+import { utcDay } from './desk-spend.mjs';
+import { tryLock, unlock } from './dir-lock.mjs';
+import { awsSecret } from './host-actions.mjs';
+import { MET, figure } from './levers-page.mjs';
+import { leversDir } from './levers-view.mjs';
+import { checkItem } from './needs-you-contract.mjs';
+
+export const TABLE_HEADING = 'Per-ticket measures and the plan';
+export const KEYS = ['cost', 'tokens', 'time', 'fixes'];
+const COLUMNS = { now: 'Now', before: 'Before levers', last: 'Last week' };
+const HTTP_TIMEOUT_MS = 30_000;
+
+// ---- the figures ---------------------------------------------------------------------------------
+// Each tile's figures from the levers view, as the Overview tiles read them (levers-page.mjs tileHtml).
+export function figuresOf(view) {
+  const metrics = view?.panels?.trends?.metrics ?? {};
+  return Object.fromEntries(KEYS.map((k) => {
+    const m = metrics[k] ?? {};
+    return [k, { now: m.callouts?.to_date ?? null, before: m.baseline?.value ?? null, last: m.callouts?.last_week ?? null, limit: m.limit?.value ?? null }];
+  }));
+}
+export const cellsOf = (figs) => Object.fromEntries(KEYS.map((k) => [k, Object.fromEntries(Object.keys(COLUMNS).map((c) => [c, figure(k, figs[k][c])]))]));
+
+// Which side of its line a measure is on to date: its limit where it has one, else before levers.
+export function statusOf(f) {
+  if (f.now == null) return null;
+  if (f.limit != null) return f.now > f.limit ? 'over' : 'under';
+  if (f.before == null) return null;
+  return f.now > f.before ? 'over' : 'under';
+}
+const lineWords = (k, f) => (f.limit != null ? `the ${figure(k, f.limit)} limit` : `the ${figure(k, f.before)} before levers`);
+
+// ---- the table -----------------------------------------------------------------------------------
+const textOf = (html) => html.replace(/<[^>]+>/g, '').replace(/&nbsp;|&#160;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+const escHtml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+// `body` (Confluence storage format) with the measures table's figure cells set to `cells`. Everything
+// outside those cells is kept byte for byte, and so is a cell already showing its figure.
+// -> { body, changed: [<key> <column>], error? }
+export function rewriteTable(body, cells, heading = TABLE_HEADING) {
+  const h = [...body.matchAll(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/g)].find((m) => textOf(m[2]) === heading);
+  if (!h) return { body, changed: [], error: `no "${heading}" heading on the page` };
+  const after = h.index + h[0].length;
+  const start = body.indexOf('<table', after);
+  const nextHeading = body.slice(after).search(/<h[1-6]\b/);
+  if (start < 0 || (nextHeading >= 0 && start > after + nextHeading)) return { body, changed: [], error: `no table under "${heading}"` };
+  const end = body.indexOf('</table>', start);
+  if (end < 0 || body.slice(start + 6, end).includes('<table')) return { body, changed: [], error: `the table under "${heading}" could not be read` };
+  const table = body.slice(start, end);
+  const rows = [...table.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/g)];
+  const cellsIn = (row) => [...row[1].matchAll(/<(t[hd])\b([^>]*)>([\s\S]*?)<\/\1>/g)];
+  const head = rows.length ? cellsIn(rows[0]).map((c) => textOf(c[3])) : [];
+  const at = Object.fromEntries(Object.entries(COLUMNS).map(([c, title]) => [c, head.indexOf(title)]));
+  const gone = Object.entries(at).filter(([, i]) => i < 0).map(([c]) => COLUMNS[c]);
+  if (gone.length) return { body, changed: [], error: `the table has no ${gone.join(', ')} column` };
+  const changed = [];
+  const found = new Set();
+  let out = table;
+  for (const row of rows.slice(1).reverse()) {
+    const cs = cellsIn(row);
+    const key = KEYS.find((k) => cs.length && textOf(cs[0][3]).startsWith(MET[k].title));
+    if (!key) continue;
+    found.add(key);
+    let inner = row[1];
+    // Right to left, so each cell's offset still holds after the one beyond it changed.
+    for (const [c, i] of Object.entries(at).sort((a, b) => b[1] - a[1])) {
+      const cell = cs[i];
+      if (!cell || textOf(cell[3]) === cells[key][c]) continue;
+      const open = `<${cell[1]}${cell[2]}>`;
+      inner = inner.slice(0, cell.index) + `${open}<p>${escHtml(cells[key][c])}</p></${cell[1]}>` + inner.slice(cell.index + cell[0].length);
+      changed.push(`${key} ${COLUMNS[c]}`);
+    }
+    const rowAt = row.index + row[0].indexOf(row[1]);
+    out = out.slice(0, rowAt) + inner + out.slice(rowAt + row[1].length);
+  }
+  const missing = KEYS.filter((k) => !found.has(k));
+  return { body: body.slice(0, start) + out + body.slice(end), changed: changed.reverse(), ...(missing.length ? { error: `no row for ${missing.map((k) => MET[k].title).join(', ')}` } : {}) };
+}
+
+// ---- Confluence ----------------------------------------------------------------------------------
+// The site and page id of a Confluence page link, or null.
+export function pageOf(url) {
+  const m = /^(https:\/\/[^/]+)\/wiki\/.*?\/pages\/(\d+)(?:[/?#]|$)/.exec(String(url ?? '').trim());
+  return m ? { site: m[1], id: m[2] } : null;
+}
+async function call(fetch, url, auth, init = {}) {
+  const r = await fetch(url, { ...init, signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
+    headers: { Authorization: `Basic ${auth}`, Accept: 'application/json', ...(init.body ? { 'Content-Type': 'application/json' } : {}) } });
+  if (!r.ok) throw new Error(`${init.method ?? 'GET'} ${url.replace(/\?.*$/, '')} returned HTTP ${r.status}`);
+  return r.json();
+}
+export async function getPage(fetch, { site, id }, auth) {
+  const j = await call(fetch, `${site}/wiki/api/v2/pages/${id}?body-format=storage`, auth);
+  return { title: j.title, version: j.version?.number, body: j.body?.storage?.value ?? '' };
+}
+export async function putPage(fetch, { site, id }, auth, page, body) {
+  const j = await call(fetch, `${site}/wiki/api/v2/pages/${id}`, auth, { method: 'PUT', body: JSON.stringify({
+    id, status: 'current', title: page.title, body: { representation: 'storage', value: body },
+    version: { number: page.version + 1, message: 'desk: per-ticket measures from the levers view' } }) });
+  return j.version?.number ?? page.version + 1;
+}
+// Basic auth from the secret's JSON, never naming the value in an error.
+export function authOf(value) {
+  let o = null;
+  try { o = JSON.parse(value); } catch { /* not JSON */ }
+  if (!o?.email || !o?.token) return { error: 'it is not a JSON object with "email" and "token"' };
+  return { auth: Buffer.from(`${o.email}:${o.token}`).toString('base64') };
+}
+
+// ---- the daily run -------------------------------------------------------------------------------
+const readJson = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
+const summary = (cells) => KEYS.map((k) => `${MET[k].short} ${cells[k].now}`).join(', ');
+
+function raiseCrossing(state, k, f, was, now) {
+  const words = `${MET[k].title} is now ${f.now > (f.limit ?? f.before) ? 'over' : 'back under'} ${lineWords(k, f)} (${figure(k, f.now)} to date)`;
+  const checked = checkItem({
+    blocked: `the ${MET[k].title} status on the Desk roadmap`,
+    why_you: 'a roadmap status is your call: desk updates only the figures',
+    recommendation: `review the ${MET[k].title} row's status and where it stands on the roadmap page`,
+    if_silent: 'the row keeps its old status while its figures stay current',
+  });
+  addAsk(state, `Roadmap: ${words}, so its status may need to change (it was ${was})`, now, { contract: checked.contract });
+  return words;
+}
+
+// -> the lines to log; none where the row is unset or today's run is done.
+export async function run({ now = Date.now(), cfg = configValue, state = repoStateOf(stateDir()),
+  readView = () => JSON.parse(readFileSync(join(leversDir(), 'view.json'), 'utf8')), secret = awsSecret, fetch = globalThis.fetch } = {}) {
+  const url = cfg('roadmap-page');
+  if (!url || isNone(url)) return [];
+  const page = pageOf(url);
+  if (!page) return [`roadmap sync: ${url} is not a Confluence page link`];
+  const file = join(state, 'roadmap-sync.json');
+  const day = utcDay(now);
+  if (readJson(file)?.day === day) return [];
+  const lock = join(state, 'roadmap-sync.lock');
+  if (tryLock(lock) !== true) return ['roadmap sync: another run holds the lock'];
+  try {
+    const rec = readJson(file) ?? {};
+    if (rec.day === day) return [];
+    let figs;
+    try { figs = figuresOf(readView()); } catch (e) { return [`roadmap sync: the levers view could not be read (${e.message}); the next tick tries again`]; }
+    const cells = cellsOf(figs);
+    const lines = [];
+    const statuses = Object.fromEntries(KEYS.map((k) => [k, statusOf(figs[k])]));
+    for (const k of KEYS) {
+      const was = rec.statuses?.[k];
+      if (was && statuses[k] && was !== statuses[k]) lines.push(`roadmap sync: raised a needs-you item: ${raiseCrossing(state, k, figs[k], was, now)}`);
+    }
+    lines.push(await publish({ cfg, page, cells, secret, fetch }));
+    mkdirSync(state, { recursive: true });
+    writeFileSync(file, `${JSON.stringify({ day, at: new Date(now).toISOString(), statuses: { ...rec.statuses, ...Object.fromEntries(Object.entries(statuses).filter(([, s]) => s)) } })}\n`);
+    return lines;
+  } finally { unlock(lock); }
+}
+
+async function publish({ cfg, page, cells, secret, fetch }) {
+  const would = `it would write ${summary(cells)}`;
+  const id = cfg('roadmap-secret');
+  if (!id || isNone(id)) return `roadmap sync: §4 Roadmap token secret is unset, so nothing was written; ${would}`;
+  const got = secret(id);
+  if (got.error) return `roadmap sync: secret ${id} could not be read (${got.error}), so nothing was written; ${would}`;
+  const a = authOf(got.value);
+  if (a.error) return `roadmap sync: secret ${id} could not be used (${a.error}), so nothing was written; ${would}`;
+  try {
+    const current = await getPage(fetch, page, a.auth);
+    const r = rewriteTable(current.body, cells);
+    if (r.error) return `roadmap sync: ${r.error}, so nothing was written; ${would}`;
+    if (!r.changed.length) return `roadmap sync: the page already shows ${summary(cells)}`;
+    const v = await putPage(fetch, page, a.auth, current, r.body);
+    return `roadmap sync: published version ${v}, changing ${r.changed.join(', ')}`;
+  } catch (e) {
+    return `roadmap sync: ${e.message}, so nothing was written; the next day's run tries again`;
+  }
+}
+
+async function main(argv) {
+  const [cmd] = argv;
+  if (cmd === 'run') { for (const l of await run()) console.log(l); return 0; }
+  if (cmd === 'show') {
+    const cells = cellsOf(figuresOf(JSON.parse(readFileSync(join(leversDir(), 'view.json'), 'utf8'))));
+    for (const k of KEYS) console.log(`${MET[k].title}: now ${cells[k].now} · before levers ${cells[k].before} · last week ${cells[k].last}`);
+    return 0;
+  }
+  console.error('usage: roadmap-sync.mjs run | show');
+  return 2;
+}
+
+const isMain = () => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+};
+if (isMain()) main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (e) => { console.error(`roadmap-sync: ${e.message}`); process.exitCode = 1; });

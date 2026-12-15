@@ -99,7 +99,7 @@ const monthName = (m) => `${MONTHS[Number(m.slice(5, 7)) - 1].slice(0, 3)} ${m.s
 
 // ---- the metrics, as the pages title and format them ----------------------------------------------------
 // `less` and `more` word a figure below and above before levers; every metric is lower-is-better.
-const MET = Object.freeze({
+export const MET = Object.freeze({
   cost: { title: 'Cost per ticket', short: 'cost', v: (x) => `$${x.toFixed(2)}`, axis: (v, dp) => `$${v.toFixed(dp)}`, scale: 1, less: 'less', more: 'more', missing: 'a cost' },
   time: { title: 'Time per ticket', short: 'time', v: (x) => `${x.toFixed(1)}h`, axis: (v, dp) => `${v.toFixed(dp)}h`, scale: 1, less: 'faster', more: 'slower', sub: 'median, first start to merge', missing: 'a first-start time' },
   tokens: { title: 'Tokens per ticket', short: 'tokens', v: (x) => `${x.toFixed(1)}M`, axis: (v, dp) => `${v.toFixed(dp)}M`, scale: 1e-6, less: 'fewer', more: 'more', missing: 'a token count' },
@@ -110,7 +110,7 @@ const TILES = ['cost', 'tokens', 'time', 'fixes'];
 const TREND_ORDER = ['cost', 'time', 'tokens', 'fixes', 'prompts'];
 const scaled = (m, v) => (v == null ? null : v * m.scale);
 const limitOf = (metric) => metric.limit?.value ?? null;
-const figure = (key, v) => (v == null ? DASH : MET[key].v(scaled(MET[key], v)));
+export const figure = (key, v) => (v == null ? DASH : MET[key].v(scaled(MET[key], v)));
 
 // How a metric stands since desk started recording: over its limit, or better, worse or the same as
 // before levers. -> { cls, mark, words, over }

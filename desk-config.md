@@ -589,6 +589,8 @@ such thing.
 | Vercel | `TODO` (team slug, then one span per project, `` `<app>: <project id>` ``; or `none`) |
 | Slack channels | `TODO` (channels relevant to this repo, or `none`) |
 | Check-out destination | `TODO` (where `/desk-checkout` drafts go: a Slack channel, a file path, or `none`) |
+| Roadmap page | `none` (a Confluence page link whose table under the "Per-ticket measures and the plan" heading the supervisor keeps to the levers view's figures once a day: the Now, Before levers and Last week cells of its Cost, Tokens, Time and Fix tries per ticket rows, nothing else. A measure that crosses its limit, or its before-levers figure, raises one needs-you item rather than changing a status. Unset is `none`) |
+| Roadmap token secret | `none` (the AWS Secrets Manager secret id holding `{"email": …, "token": …}`, an Atlassian API token that can edit the Roadmap page: the id, never the token. Unset or `none`, the daily run writes nothing and logs what it would have written) |
 
 ### Sentry
 
