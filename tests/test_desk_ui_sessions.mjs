@@ -417,7 +417,8 @@ const vpBefore = readFileSync(vpQueue, 'utf8');
 const withFallback = (rec) => writeFileSync(vpQueue, JSON.stringify({ ...JSON.parse(vpBefore), login_fallback: rec }));
 // A limit's reset is read on the real clock (desk-ui's events clock), not the conversations' NOW.
 const REAL = Math.floor(Date.now() / 1000);
-const fbRec = { since: new Date().toISOString(), login: 'login-2', why: 'at the usage limit', type: 'five_hour', resets_at: REAL + 2 * 3600 };
+// `share: false` marks a switch made at a limit (fallback-login.mjs limitSwitch); one with no `share` is judged afresh, no limit.
+const fbRec = { since: new Date().toISOString(), login: 'login-2', why: 'at the usage limit', type: 'five_hour', resets_at: REAL + 2 * 3600, share: false };
 // Only a record naming the current fallback holds: login-2 is Claude's fallback for this section.
 const subsBefore = readFileSync(process.env.DESK_SUBSCRIPTIONS, 'utf8');
 writeFileSync(process.env.DESK_SUBSCRIPTIONS, subsBefore.replace('| `login-2` | `~/.claude-logins/login-2` | `unused` |', '| `login-2` | `~/.claude-logins/login-2` | `fallback` |'));
