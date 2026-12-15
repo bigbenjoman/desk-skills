@@ -2,8 +2,8 @@
 // flags: desk-q.mjs's interactive() on an injected terminal over the fixture world the suite's env names,
 // its refresh compressed. Every tick the clock moves and one queue changes, so each tick rereads; a new
 // ticket joins every NEW_EVERY ticks and the oldest leaves. Prints one JSON line per mark (5min, a day mark
-// every MARK_EVERY ticks of the day run, 24h): { mark, tick, rss, heap, held, listeners }, heap after a full
-// collection, then { done, timers, listeners, handles, rereadFailed, started } once the screen has finished.
+// every MARK_EVERY ticks of the day run, 24h): { mark, tick, rss, heap, held, listeners, entries }, heap
+// after a full collection, entries each loaded Map and Set's count by the line that made it, then { done, timers, listeners, handles, rereadFailed, started } once the screen has finished.
 import { spawn } from 'node:child_process';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -24,8 +24,29 @@ void [process.stdout, process.stderr];
 const timers0 = timers(), handles0 = handles();
 // The handles open now that were not before desk-q was imported, by kind.
 const newHandles = () => { const was = [...handles0]; return handles().filter((h) => { const i = was.indexOf(h); if (i < 0) return true; was.splice(i, 1); return false; }); };
+// Every Map and Set made while desk-q's modules load, by the file:line that made it: the modules' own
+// caches among them, whatever module holds one, so a cache that gains a key every refresh shows as a
+// count that climbs, however few bytes each key costs. Tracked only during the import; WeakRefs, so a
+// collection the modules drop is not kept alive by the count.
+const loaded = [];
+const counted = (Base) => class extends Base {
+  constructor(...a) {
+    super(...a);
+    const at = new Error().stack.split('\n')[2]?.match(/\/desk\/bin\/(.+?):(\d+):\d+\)?$/);
+    if (at) loaded.push({ at: `${at[1]}:${at[2]}`, ref: new WeakRef(this) });
+  }
+};
+const [Map0, Set0] = [globalThis.Map, globalThis.Set];
+Object.assign(globalThis, { Map: counted(Map0), Set: counted(Set0) });
 const Q = await import(BIN);
+Object.assign(globalThis, { Map: Map0, Set: Set0 });
 const M = await import(join(BIN, '..', 'build-memo.mjs'));
+// Each live loaded collection's entry count, summed by the line that made it.
+const entries = () => {
+  const by = {};
+  for (const { at, ref } of loaded) { const c = ref.deref(); if (c) by[at] = (by[at] ?? 0) + c.size; }
+  return by;
+};
 // `reads`: the screen's reads of its clock, which every refresh makes.
 let now = Date.now(), reads = 0;
 const input = new PassThrough();
@@ -85,7 +106,7 @@ async function tick(i, step) {
 const mark = (name, i) => {
   gc(); gc();
   const m = process.memoryUsage();
-  console.log(JSON.stringify({ mark: name, tick: i, rss: m.rss, heap: m.heapUsed, held: M.askedKeys().length, listeners: listeners() }));
+  console.log(JSON.stringify({ mark: name, tick: i, rss: m.rss, heap: m.heapUsed, held: M.askedKeys().length, listeners: listeners(), entries: entries() }));
 };
 await sleep(500);
 let i = 0;

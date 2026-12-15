@@ -10,7 +10,8 @@
 // (the first five minutes at two seconds a refresh, the rest compressed into DAY_RUN refreshes), grows its
 // RSS and heap at most GROWTH over their values after the first five minutes, at every mark and with its
 // heap's rise carried across a real day's 43,200 refreshes, holds no more read answers than build-memo.mjs's
-// cap, keeps its listeners constant, and, its usage probe and login check each starting real children,
+// cap, keeps its listeners constant, gains no entries in any Map or Set its modules made as they loaded
+// from the middle third of the day run to its last, and, its usage probe and login check each starting real children,
 // leaves no timer, listener or other handle behind once it finishes. Each
 // per-tick cache's cap is also checked on its own: build-memo's held answers, usage-pace's parsed logs and
 // codex-usage's log readings.
@@ -118,6 +119,20 @@ t(`AC3 every mark of the day run keeps its heap within ${GROWTH * 100}% of its h
   [dayMarks.length >= 9, !!at5 && dayMarks.every((o) => o.heap <= at5.heap * (1 + GROWTH))], [true, true]);
 t(`AC3 its heap's peak, its rise carried across a real day's ${REAL_DAY} refreshes, stays within ${GROWTH * 100}% of its heap after 5 minutes`,
   !!at5 && projected <= at5.heap * (1 + GROWTH), true);
+// The projection above cannot see a retention smaller than its noise, so the entries of every Map and
+// Set desk-q's modules made as they loaded (the modules' caches, whichever module holds one) are counted
+// at every mark too. A collection's largest count in the last third of the day run is no more than its
+// largest in the middle third: a cache gaining a key every refresh climbs by hundreds between the two,
+// however few bytes a key costs (one key a forecast, planted in desk-q-model.mjs's forecasts, climbed
+// 480 -> 680 while the projection above read 0 bytes a refresh), and one gaining a key with every new
+// ticket climbs too.
+const sites = [...new Set(dayMarks.flatMap((o) => Object.keys(o.entries ?? {})))];
+const most = (ms, s) => Math.max(0, ...ms.map((o) => o.entries?.[s] ?? 0));
+const climbs = sites.filter((s) => most(dayMarks.slice(2 * third), s) > most(dayMarks.slice(third, 2 * third), s))
+  .map((s) => `${s} ${at5?.entries?.[s] ?? 0} -> ${most(dayMarks.slice(third, 2 * third), s)} -> ${most(dayMarks.slice(2 * third), s)}`);
+console.log(`loaded collections counted: ${sites.length}; their entries after 5 minutes ${Object.values(at5?.entries ?? {}).reduce((a, n) => a + n, 0)}, after 24 hours ${Object.values(at24?.entries ?? {}).reduce((a, n) => a + n, 0)}`);
+for (const s of sites) if ((at24?.entries?.[s] ?? 0) !== (at5?.entries?.[s] ?? 0)) console.log(`  ${s}: ${at5?.entries?.[s] ?? 0} after 5 minutes, ${most(dayMarks.slice(third, 2 * third), s)} at most in the middle third, ${most(dayMarks.slice(2 * third), s)} in the last`);
+t('AC3 no Map or Set its modules made as they loaded gains entries from the middle third of the day run to its last', [sites.length > 0, climbs], [true, []]);
 t('AC3 the usage probe and the login check each started real children during the day', [end?.started?.probe > 0, end?.started?.logins > 0], [true, true]);
 const { HELD_MAX } = await import(join(ROOT, 'desk', 'bin', 'build-memo.mjs'));
 t(`AC3 it holds no more than ${HELD_MAX} read answers`, !!at24 && at24.held <= HELD_MAX, true);
