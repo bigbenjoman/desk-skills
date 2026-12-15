@@ -63,12 +63,14 @@ cp "$B/supervisor.mjs" "$B/installed.mjs" "$T/bin/"
 # The fake pass reads its batch's base as the real one does, so a base it inherited is refused here too.
 # verdict.<batch>.json (standing for the standing batch), where it exists, is that batch's own verdict.
 cat > "$T/bin/pass.mjs" <<EOF
-import { appendFileSync, readFileSync, existsSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, readFileSync, existsSync, rmSync, writeFileSync, mkdirSync, utimesSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import * as E from './desk-env.mjs';
 appendFileSync('$T/pass.calls', \`\${process.env.AUTOPILOT_USER_APPROVED ?? '-'} \${process.env.AUTOPILOT_BASE_PUSH_APPROVED ?? '-'}\\n\`);
 // exit.during: a worker exits while this pass runs, once.
 if (existsSync('$T/exit.during')) { rmSync('$T/exit.during'); mkdirSync(E.exitsDir(), { recursive: true }); writeFileSync(\`\${E.exitsDir()}/B.2.json\`, '{}\\n'); }
+// exit.renamed: Y-1's worker's exit is renamed in while this pass runs, keeping the mtime of a file written long before, once.
+if (existsSync('$T/exit.renamed')) { rmSync('$T/exit.renamed'); const f = \`\${E.exitsDir()}/Y1.9.json\`; writeFileSync(f, '{}\\n'); utimesSync(f, new Date('2020-01-01'), new Date('2020-01-01')); }
 // exit.burst: ten workers exit over a second from now, the first while this pass runs, once.
 if (existsSync('$T/exit.burst')) {
   rmSync('$T/exit.burst'); writeFileSync(\`\${E.exitsDir()}/A.b1.json\`, '{}\\n');
@@ -127,6 +129,8 @@ case "\$(cat "$T/driver.mode" 2>/dev/null)" in
         echo "00:00:01Z merge driver exited 1"; echo "\$@" >> "$T/driver.calls"; exit 1 ;;
   hang) mkdir -p "$T/state/merge-driver/repo.lock.d"; echo \$\$ > "$T/state/merge-driver/repo.lock.d/pid"
         echo "\$@" >> "$T/driver.calls"; exec sleep 30 ;;
+  # setup: still in the setup the real one runs before it takes the repo's lock.
+  setup) echo "\$@" >> "$T/driver.calls"; exec sleep 30 ;;
   # loop: as the real one at rest, it records the version of the release it runs from in its lock,
   # sleeps between loops (or, with $T/busy, is mid-loop: its child is not sleep), and on TERM drops the lock.
   loop) D="\${DESK_AUTOPILOT_STATE:-$HOME/.desk-autopilot/acme__widgets}/merge-driver.lock.d"
@@ -1168,30 +1172,57 @@ check "DS-872: a batch not run when the row was pushed does not push it again wh
 check "DS-1462 AC5: each batch the row holds records its own tick, the row told for the repo" 'ticked "$XS" | grep -q "\"by\":\"config\".*\"told\":true}$" && ticked "$YS" | grep -q "\"by\":\"config\".*\"told\":true}$"'
 SECTION4=""; config yes yes; bq "$YQ" Y-1 false "$XRUN"; out=$(mtick)
 check "DS-872: a clean check forgets the repo's record of pushed rows" 'grep -q "\"keys\": \[\]" "$SS/config-pushed.json"'
-# An exit landing during the standing batch's pass: the round it adds runs every batch again, though
-# the round before it ended inside the last batch it entered.
-: > "$T/pass.batches"; mkdir -p "$SS/exits"; printf '{}\n' > "$SS/exits/A.1.json"; touch -t 202001010000 "$SS/exits/A.1.json"; touch "$T/exit.during"
+# An exit landing during the standing batch's pass: the round it adds runs the standing batch again, though
+# the round before it ended inside the last batch it entered. That exit (B) is the standing batch's, so
+# X-1, which X1's exit passed in the first round, waits for its timer.
+: > "$T/pass.batches"; mkdir -p "$SS/exits"; printf '{}\n' > "$SS/exits/X1.1.json"; touch -t 202001010000 "$SS/exits/X1.1.json"; touch "$T/exit.during"
 out=$(DESK_WAKE_GAP_MS=0 mtick)
-check "DS-695: the round an exit adds passes every batch, the standing one included" '[ "$(grep -c "^- " "$T/pass.batches")" = 2 ] && [ "$(grep -c "^X-1 " "$T/pass.batches")" = 2 ] && [ -z "$(ls -A "$SS/exits")" ]'
+check "DS-695: the round an exit adds passes the standing batch, and X-1 only for its own exit" '[ "$(grep -c "^- " "$T/pass.batches")" = 2 ] && [ "$(grep -c "^X-1 " "$T/pass.batches")" = 1 ] && [ -z "$(ls -A "$SS/exits")" ]'
 # Each batch counts its own quiet pass, decided as its pass starts. One batch skipped for its pass lock
 # leaves the round unconsumed, but X-1, which passed, has counted: the next woken round counts it no
 # second time, while the standing batch, which passed nothing, counts.
 rm -f "$SS/supervisor.wake" "$SS/supervisor.counted" "$XS/supervisor.counted"
 sleep 30 & HOLDER=$!
 printf '{"pid":%s,"since":"x"}\n' "$HOLDER" > "$SS/supervisor.lock"
-printf '{}\n' > "$SS/exits/A.6.json"; touch -t 202001010000 "$SS/exits/A.6.json"; : > "$T/pass.woken"
+printf '{}\n' > "$SS/exits/X1.6.json"; touch -t 202001010000 "$SS/exits/X1.6.json"; : > "$T/pass.woken"
 out=$(DESK_WAKE_GAP_MS=0 mtick)
-check "DS-695: a round with one batch skipped for its lock still counts the batch that passed" '[ "$(cat "$T/pass.woken")" = "X-1 false" ] && [ -e "$SS/exits/A.6.json" ] && [ -s "$XS/supervisor.counted" ] && [ ! -e "$SS/supervisor.counted" ]'
+check "DS-695: a round with one batch skipped for its lock still counts the batch that passed" '[ "$(cat "$T/pass.woken")" = "X-1 false" ] && [ -e "$SS/exits/X1.6.json" ] && [ -s "$XS/supervisor.counted" ] && [ ! -e "$SS/supervisor.counted" ]'
 kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null; rm -f "$SS/supervisor.lock"; : > "$T/pass.woken"
 out=$(DESK_WAKE_GAP_MS=0 mtick)
 check "DS-695: the next woken round counts the skipped batch and not again the one that passed" '[ "$(grep -c "^- false$" "$T/pass.woken")" = 1 ] && [ "$(grep -c "^X-1 true$" "$T/pass.woken")" = 1 ] && [ -z "$(ls -A "$SS/exits")" ]'
 # A batch whose quiet pass is due counts it though another batch in the same round is not due: the
 # standing batch counted just now, X-1 an interval ago.
 date -u +%Y-%m-%dT%H:%M:%SZ > "$SS/supervisor.counted"; printf '2020-01-01T00:00:00.000Z\n' > "$XS/supervisor.counted"
-printf '{}\n' > "$SS/exits/A.7.json"; touch -t 202001010000 "$SS/exits/A.7.json"; : > "$T/pass.woken"
+printf '{}\n' > "$SS/exits/X1.7.json"; touch -t 202001010000 "$SS/exits/X1.7.json"; : > "$T/pass.woken"
 out=$(DESK_WAKE_GAP_MS=0 mtick)
 check "DS-695: each batch's count is decided by its own last counted pass" '[ "$(head -1 "$T/pass.woken")" = "- true" ] && [ "$(sed -n 2p "$T/pass.woken")" = "X-1 false" ]'
 rm -f "$SS/supervisor.wake" "$SS/supervisor.counted" "$XS/supervisor.counted"
+# ---- A worker's exit wakes only its own feature batch's pass ------------------------------------
+# exit_at <name>: a worker's exit file, written before any round now starts.
+exit_at(){ printf '{}\n' > "$SS/exits/$1.json"; touch -t 202001010000 "$SS/exits/$1.json"; }
+bq "$YQ" Y-1 true '{"Y1":{"key":"Y1","state":"running"}}' feat/y
+: > "$T/pass.batches"; out=$(mtick)
+check "DS-1678 AC2: a round the timer starts passes every batch, and records that it did" '[ "$(order)" = "- X-1 Y-1 " ] && grep -q "\"full\"" "$SS/supervisor.wake"'
+: > "$T/pass.batches"; exit_at X1.1; out=$(DESK_WAKE_GAP_MS=0 mtick)
+check "DS-1678 AC1: an exit in X-1 passes the standing batch and X-1, and leaves Y-1 to its timer" '[ "$(order)" = "- X-1 " ] && [ -z "$(ls -A "$SS/exits")" ]'
+mkdir -p "$YS/workers"; printf '{}\n' > "$YS/workers/FIX-1.exit.json"
+: > "$T/pass.batches"; exit_at FIX-1.2; out=$(DESK_WAKE_GAP_MS=0 mtick)
+check "DS-1678 AC1: an exit whose ticket no queue holds passes the batch holding its worker's exit record" '[ "$(order)" = "- Y-1 " ]'
+rm -f "$YS/workers/FIX-1.exit.json"
+: > "$T/pass.batches"; exit_at GONE-1.3; out=$(DESK_WAKE_GAP_MS=0 mtick)
+check "DS-1678: an exit no batch holds passes every batch" '[ "$(order)" = "- X-1 Y-1 " ]'
+printf '{"at":"2020-01-01T00:00:00.000Z","began":"2020-01-01T00:00:00.000Z","held":null}\n' > "$YS/supervisor.ticked"
+: > "$T/pass.batches"; exit_at X1.4; out=$(DESK_WAKE_GAP_MS=0 mtick)
+check "DS-1678 AC2: a woken round passes a feature batch whose last tick began an interval ago" '[ "$(order)" = "- X-1 Y-1 " ]'
+printf '{"full":"2020-01-01T00:00:00.000Z"}\n' > "$SS/supervisor.wake"
+: > "$T/pass.batches"; exit_at X1.5; out=$(DESK_WAKE_GAP_MS=0 mtick)
+check "DS-1678 AC2: the first woken round an interval after the last full one passes every batch, and records it" '[ "$(order)" = "- X-1 Y-1 " ] && ! grep -q "2020-01-01" "$SS/supervisor.wake"'
+: > "$T/pass.batches"; exit_at X1.8; touch "$T/exit.renamed"; out=$(DESK_WAKE_GAP_MS=0 mtick)
+check "DS-1678 AC1: an exit renamed in during a round, with an older mtime, is not consumed unread: the next round passes its batch" '[ "$(order)" = "- X-1 - Y-1 " ] && [ -z "$(ls -A "$SS/exits")" ]'
+printf '{"full":"2020-01-01T00:00:00.000Z","consumed":"%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$SS/supervisor.wake"
+: > "$T/pass.batches"; out=$(mtick)
+check "DS-1678 AC2: a timer tick just after a woken round consumed exits still runs, once a full round is due" '[ "$(order)" = "- X-1 Y-1 " ]'
+bq "$YQ" Y-1 false "$XRUN"; rm -f "$SS/supervisor.wake"
 # A long round holds the tick lock while a worker's exit wakes another tick: the waiting one passes the
 # batch that round has left overdue, once, and leaves the rest and the exit file to the round.
 # late <state>: no tick has finished that batch's step since 2020. waiting: a tick woken behind a 5s round.
@@ -1420,6 +1451,32 @@ queue true '{}' '{"A":{"key":"A","state":"failed"}}'; verdict "$IDLE"; out=$(tic
 : > "$T/pass.awake"; backdate 600; out=$(DESK_IDLE_RECHECK_MS=300000 tick)
 check "DS-1202 AC4: an idle batch's recheck pass starts with the keep-awake held, and the idle round's end lets it go" '[ "$(cat "$T/pass.awake")" = held ] && [ ! -e "$KA" ]'
 rm -f "$KA" "$T/pass.awake"
+# ---- DS-1680: a batch resting as unchanged is not work, so its ticks let the hold go ---------------
+# A pass with nothing to start leaves the batch unchanged: the pass holds sleep off, and its round's
+# end lets it go.
+HELD1='{"H1":{"key":"H1","state":"parked","held_by":"H0","park":{"question":"held by orchestrator: blocked by H0"}}}'
+queue true '{}' "$HELD1"; verdict "$NOTHING"; : > "$T/pass.awake"; r=$(grep -c "keep-awake: released" "$LOG"); out=$(tick)
+check "DS-1680 AC3: a pass that runs starts with the keep-awake held" '[ "$(cat "$T/pass.awake")" = held ]'
+check "DS-1680 AC2: once its pass leaves the batch unchanged, the round's end releases the hold" '[ ! -e "$KA" ] && [ "$(grep -c "keep-awake: released" "$LOG")" = $((r + 1)) ]'
+# A hold left from earlier work, and the next tick skips the batch as unchanged.
+"$T/fakes/held/caffeinate" 60 & HELDCAF=$!
+sleep 0.3; karec "$HELDCAF" "$(kastart "$HELDCAF")"
+: > "$T/pass.awake"; n=$(count "$T/caffeinate.calls"); out=$(tick)
+i=0; while kill -0 "$HELDCAF" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+check "DS-1680 AC2: a tick that skips an unchanged batch stops the held caffeinate, removes its record and says so" 'tail -5 "$LOG" | grep -q "skipped as unchanged" && ! kill -0 "$HELDCAF" 2>/dev/null && [ ! -e "$KA" ] && grep -q "keep-awake: released (caffeinate pid $HELDCAF)" "$LOG"'
+out=$(tick)
+check "DS-1680 AC1: and the next tick that skips it starts no caffeinate" '[ ! -s "$T/pass.awake" ] && [ ! -e "$KA" ] && [ "$(count "$T/caffeinate.calls")" = "$n" ]'
+kill "$HELDCAF" 2>/dev/null; wait "$HELDCAF" 2>/dev/null
+rm -f "$KA" "$T/pass.awake"
+# A skipping tick still starts the merge driver for the held ticket, and the driver takes the repo's
+# lock only after its setup: until then it is work, so the tick ends holding sleep off. (Its first
+# keep-awake, before the round, rightly finds nothing running: the last tick's driver has exited.)
+echo setup > "$T/driver.mode"
+n=$(started); out=$(tick); kawait; SETUPCAF=$(ka pid)
+check "DS-1680: a skipping tick that starts the merge driver holds sleep off while the driver has not taken its lock" 'tail -8 "$LOG" | grep -q "skipped as unchanged" && [ "$(started)" = $((n + 1)) ] && [ ! -e "$RL/pid" ] && [ -n "$SETUPCAF" ] && kill -0 "$SETUPCAF" 2>/dev/null && tail -1 "$LOG" | grep -q "keep-awake: holding"'
+SETUPDRV=$(drv pid); kill "$SETUPDRV" "$SETUPCAF" 2>/dev/null
+i=0; while kill -0 "$SETUPDRV" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+rm -f "$KA" "$T/driver.mode"
 rm -f "$T/verdict.json"; verdict "$NOTHING"
 
 # ---- AC10: uninstall ----------------------------------------------------------------------------

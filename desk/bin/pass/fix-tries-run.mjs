@@ -15,6 +15,7 @@ import {
   keptHold,
 } from '../failure-class.mjs';
 import {
+  acceptedGaps,
   adoptedCall,
   awaitsAcceptance,
   ciReviewOwed,
@@ -121,6 +122,11 @@ export function fixReads(ctx, t, s, dirty, dirtyFiles) {
     title: () => triageTitle(ctx, t.key),
     // The criteria the ticket file's Decisions settle, so a measurement asked and answered is not asked again.
     settled: () => ctx.settledOf(t.key),
+    // The review gaps the person accepted on the PR since desk's review at its head that settleAcceptance
+    // would send to a worker, read live with its logins, which get no fix try (DS-1674). [] where unread.
+    accepted: () => {
+      try { return acceptedGaps(t, ctx.readAccepting(n), { logins: ctx.conflictHandle, head: s.head }); } catch { return []; }
+    },
     comments: (id) => {
       const r = reviewComments(ctx, id);
       if (r.error) ctx.out.push(`fix tries: PR #${n} (${t.key}): its review's inline comments could not be read (${r.error}), so only its body's findings count`);
@@ -254,6 +260,14 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
   if (c.call === 'rerun') {
     if (ctx.dry) ctx.out.push(`${c.ready ? 'fix tries' : 'undraft'} (dry run): would re-run ${[...c.gate.failedRuns.map((r) => `run ${r}`), ...(c.gate.failedJobs ?? []).map((j) => `job ${j.jobId} of run ${j.runId}`)].join(', ')} on PR #${n} (${t.key}): ${c.why}`);
     else rerunDraft(ctx, t, n, head, c);
+    return;
+  }
+  // Gaps the person accepted, which only a verdict records (DS-1674): no fix try, but the worker that posts
+  // the verdict again with them accepted (pass.mjs settleAcceptance), as for any acceptance on the PR.
+  if (c.call === 'accepted') {
+    const now = ctx.queue().tickets[t.key];
+    if (now && now.state !== 'running' && now.state !== 'queued' && ctx.settleAcceptance(now)) return;
+    ctx.sayWait('step', `${t.key}: PR #${n} gets no fix try for ${c.why}: a worker on the PR posts the verdict again with them accepted, and the next pass sends one if none has yet`);
     return;
   }
   if (c.call === 'stuck') {
