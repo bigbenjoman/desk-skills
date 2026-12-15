@@ -1657,7 +1657,7 @@ let refsMoved = 0;
 const REF_MOVES = new Set(['fetch', 'push', 'pull', 'merge', 'reset', 'update-ref', 'rebase']);
 const beforeRun = (cmd, args, fresh, opts) => {
   if (cmd === 'git' && REF_MOVES.has(args[args[0] === '-C' ? 2 : 0])) refsMoved++;
-  if ((cmd === 'gh' || cmd === 'git') && mayChangePr(cmd, args)) { PR_TICK.clear(); prListsNow().wrote(cmd, args); }
+  if ((cmd === 'gh' || cmd === 'git') && mayChangePr(cmd, args)) { PRR.dropWritten(PR_TICK, cmd, args); prListsNow().wrote(cmd, args); }
   return fresh ? undefined : PR_READS.before(cmd, args) ?? PRR.tickAnswer(PR_TICK, GH_REPO, cmd, args, opts);
 };
 // A fresh gh read is the live read that confirms a write, so the gh wrapper sends it even on an empty
@@ -6618,11 +6618,11 @@ if (BASE && SOURCE && BASE !== SOURCE) {
       'usage-hold': (a) => { if (fallBackMidPass(a.hold)) return true; USAGE_HOLD = a.hold; return false; },
       'usage-stop': () => { usageStop = true; },
       'origin-sha': (a) => sh('git', ['-C', MAIN, 'rev-parse', '--verify', '-q', `origin/${a.branch}`], { tolerant: true }) || null,
-      // A base push moves its PRs' merge state and the base's refs, and syncBase runs git without sh or shOut.
+      // A base push moves its PRs' merge state and the base's refs (a sync that pushed nothing keeps the PR reads), and syncBase runs git without sh or shOut.
       // Each push starts a preview build, so it holds the base's preview-build unit.
       // Under the base-sync lock the merge driver's own sync of a feature base takes (promotion-owner.mjs).
-      sync: (a) => (PR_READS.clear(), PR_TICK.clear(), refsMoved++, withBaseSyncLock(STATE, BASE, () => syncBase({ path: a.path, base: BASE, branch: SOURCE, push: mayPushBase, dry: DRY, check: mergedTreeCheck(), state: STATE,
-        slot: baseSyncSlot(BASE, { ...slotOpts(), front: !!a.front }), promoted: mergedPromotion }))),
+      sync: (a) => (refsMoved++, PRR.afterSync(withBaseSyncLock(STATE, BASE, () => syncBase({ path: a.path, base: BASE, branch: SOURCE, push: mayPushBase, dry: DRY, check: mergedTreeCheck(), state: STATE,
+        slot: baseSyncSlot(BASE, { ...slotOpts(), front: !!a.front }), promoted: mergedPromotion })), () => (PR_READS.clear(), PR_TICK.clear()))),
       'drop-ref': (a) => { sh('git', ['-C', MAIN, 'update-ref', '-d', a.ref], quiet); },
       'note-conflict': (a) => noteConflict(CTX, a.what, a.entry),
       fetch: () => { fetchBase({ tolerant: true }); },
@@ -10110,9 +10110,9 @@ if (featureBase) {
 async function promotionChecksStep(qx) {
   const p = qx.promotion ?? {};
   const clear = () => { if (p.red && !DRY) q('set-batch', 'promotion.red=null'); };
-  // Read again here: the base sync may have moved its head and the base gate put it back to draft since
-  // the pass began, and its checks may have turned since. It decides a write, so it is made fresh.
-  const now = promoPr ? readPromotionPr(qx, { fresh: true }) : null;
+  // Read again here, as the base sync or base gate may have moved it since the pass began: fresh where it decides a write (read red or
+  // unread, or recorded red); a PR read green with nothing recorded writes nothing, and the next pass meets a red since the tick.
+  const now = PRR.rereadWhere(promoPr ? readPromotionPr(qx) : null, (v) => v.unreadable || promotionRed(qx, v) || p.red, () => readPromotionPr(qx, { fresh: true }));
   // Unread, what was recorded stands until a pass can read it, and a PR this pass found red keeps the
   // batch from idling until one does.
   if (now?.unreadable && p.pr === now.pr) { out.push(`promotion PR #${now.pr}: its checks could not be read; the next pass tries again`); return !!p.red || promoRed != null; }
