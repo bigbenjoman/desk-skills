@@ -1,4 +1,4 @@
-// The GitHub App the mirror reads as: a read-only App installed on each repo owner, so the mirror's
+// The GitHub App the mirror reads as: an App installed on each repo owner, so the mirror's
 // reads spend each installation's own rate-limit bucket rather than the gh login's (DS-1255).
 //
 // The App's id and private key are in the macOS Keychain, items desk-github-app-id and
@@ -12,7 +12,9 @@
 // Where there is no key, it does not read or is refused, the App is unavailable and every repo reads on
 // the gh login; an owner the App is not installed on, or whose token could not be minted or was refused
 // twice, reads on the gh login alone. Either way the App is tried again RETRY_MS later. Writes (merges,
-// review posts) never come here: they keep the identity they use today.
+// review posts) never come here: they keep the identity they use today. The one write the App makes is
+// the desk/local-gate commit status, with a token of its own scoped to one repo and statuses write
+// (local-gate.mjs statusToken), so the App needs "Commit statuses: write" as well as its reads.
 import { spawnSync } from 'node:child_process';
 import { createPrivateKey, createSign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -65,12 +67,15 @@ export function appJwt(appId, key, now) {
 }
 
 // One request to GitHub with a bearer, made by a child node so the mirror's cycle stays synchronous and
-// the bearer reaches it on stdin, never its command line. -> { status, json, error }
+// the bearer reaches it on stdin, never its command line. `body`, where given, is sent as JSON.
+// -> { status, json, error }
 const FETCH = `let s='';process.stdin.on('data',(d)=>{s+=d});process.stdin.on('end',async()=>{const q=JSON.parse(s);
-try{const r=await fetch(q.url,{method:q.method,headers:{Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','User-Agent':'desk-mirror',Authorization:'Bearer '+q.bearer}});
+const h={Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','User-Agent':'desk-mirror',Authorization:'Bearer '+q.bearer};
+if(q.body!=null)h['Content-Type']='application/json';
+try{const r=await fetch(q.url,{method:q.method,headers:h,body:q.body==null?undefined:JSON.stringify(q.body)});
 process.stdout.write(JSON.stringify({status:r.status,body:await r.text()}))}catch(e){process.stdout.write(JSON.stringify({status:null,error:String(e.message)}))}})`;
-export function httpSync({ method, url, bearer }) {
-  const r = spawnSync(process.execPath, ['-e', FETCH], { input: JSON.stringify({ method, url, bearer }), encoding: 'utf8', timeout: HTTP_TIMEOUT_MS });
+export function httpSync({ method, url, bearer, body = null }) {
+  const r = spawnSync(process.execPath, ['-e', FETCH], { input: JSON.stringify({ method, url, bearer, body }), encoding: 'utf8', timeout: HTTP_TIMEOUT_MS });
   let o;
   try { o = JSON.parse(r.stdout); } catch { return { status: null, json: null, error: r.error?.message || String(r.stderr ?? '').trim() || 'no answer' }; }
   let json = null;

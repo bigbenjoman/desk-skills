@@ -18,15 +18,21 @@
 //    git directory (desk-local-gate.jsonl).
 // 2. Posting. push-retry.mjs calls attest() before it pushes the branch. It reads the records for the
 //    branch head's tree, and where the head contains the PR base's tip (the base branch's commit on
-//    origin now), it pushes the head to refs/desk/gate/<sha>, a ref no workflow runs on, then posts the
-//    status on that commit, and only then is the branch pushed: CI reads the status once, seconds after
-//    the push, so it must already be there. The gate ref is deleted after the branch push. Every
-//    failure is said and never stops the push; CI then runs the suites in full.
+//    origin now), it mints a token as desk's GitHub App, pushes the head to refs/desk/gate/<sha>, a ref
+//    no workflow runs on, then posts the status on that commit, and only then is the branch pushed: CI
+//    reads the status once, seconds after the push, so it must already be there. The gate ref is
+//    deleted after the branch push. Every failure is said and never stops the push; CI then runs the
+//    suites in full. A token that cannot be minted posts nothing and pushes no gate ref.
+//    The App: CI counts a status only from desk's App bot (tests/plan_shards.mjs), so the status is
+//    never posted with the gh login. It is the mirror's App (mirror/app-token.mjs, Keychain items
+//    desk-github-app-id and desk-github-app-key), which needs "Commit statuses: write". Each post
+//    mints a token for the one repo with statuses write only, held in memory and handed to the request
+//    on stdin: never on a command line, in a log or in a file.
 //    Status: context desk/local-gate, state success, description `tree=<head tree> suites=<a,b,…>`,
 //    at most 140 characters (suites that would not fit are left off and run in CI).
 // 3. Revoking. A status is about its commit's tree, which never changes, so it does not go stale; CI
-//    checks the base itself. `revoke <sha> [failure|pending]` posts a newer one where a person wants
-//    CI to run everything on that commit after all.
+//    checks the base itself. `revoke <sha> [failure|pending]` posts a newer one, as the App too, where a
+//    person wants CI to run everything on that commit after all.
 //
 //   node local-gate.mjs match -- <command...>          prints the matched item's key, or nothing
 //   node local-gate.mjs run --key <key> -- <command...> runs it and records a pass (with-lock.sh)
@@ -39,6 +45,7 @@ import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isNone, parseGateItem } from './config-schema.mjs';
+import { API, appJwt, appKey, httpSync, keychain, tokenOf } from './mirror/app-token.mjs';
 
 export const CONTEXT = 'desk/local-gate';
 export const DESCRIPTION_MAX = 140;
@@ -164,6 +171,48 @@ async function rowItems() {
 }
 const relDir = (top, cwd) => { const r = relative(top, realpathSync(cwd)); return r === '' ? '.' : r.split(sep).join('/'); };
 
+// ---- desk's App --------------------------------------------------------------------------------
+// The one permission the status token asks for, and the only one it may come back with but GitHub's
+// implicit metadata read.
+export const STATUS_PERMISSIONS = Object.freeze({ statuses: 'write' });
+const failed = (a) => `HTTP ${a.status ?? '?'}${a.json?.message ? ` ${a.json.message}` : a.error ? `: ${a.error}` : ''}`;
+// A minted token's answer covers `name` alone with statuses write alone.
+function scopedTo(json, name) {
+  const perms = Object.entries(json?.permissions ?? {});
+  const repos = json?.repositories;
+  return json?.permissions?.statuses === 'write'
+    && perms.every(([k, v]) => (k === 'statuses' && v === 'write') || (k === 'metadata' && v === 'read'))
+    && Array.isArray(repos) && repos.length === 1 && String(repos[0]?.name).toLowerCase() === name.toLowerCase();
+}
+// A token as desk's GitHub App for `repo` (owner/name) only, with statuses write only. -> { token } or
+// { why }. `read` reads a Keychain item, `http` makes one request (mirror/app-token.mjs httpSync's shape).
+// The token is never logged or written: a why never holds it.
+export function statusToken(repo, { read = keychain, http = httpSync, now = Date.now() } = {}) {
+  const m = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(String(repo ?? ''));
+  if (!m) return { why: `${repo} does not name a GitHub repo as owner/name` };
+  const k = appKey(read);
+  if (k.why) return { why: `desk's GitHub App is unavailable: ${k.why}` };
+  const bearer = appJwt(k.appId, k.key, now);
+  const inst = http({ method: 'GET', url: `${API}/repos/${m[1]}/${m[2]}/installation`, bearer });
+  if (inst.status !== 200 || !Number.isInteger(inst.json?.id)) {
+    return { why: inst.status === 404 ? `desk's GitHub App is not installed on ${repo}` : `desk's GitHub App installation on ${repo} could not be read (${failed(inst)})` };
+  }
+  const a = http({ method: 'POST', url: `${API}/app/installations/${inst.json.id}/access_tokens`, bearer, body: { repositories: [m[2]], permissions: STATUS_PERMISSIONS } });
+  const t = a.status === 201 ? tokenOf(a.json) : null;
+  if (!t) return { why: `desk's GitHub App could not mint a statuses token for ${repo} (${failed(a)}${a.status === 422 ? '; give the App "Commit statuses: write"' : ''})` };
+  if (!scopedTo(a.json, m[2])) {
+    http({ method: 'DELETE', url: `${API}/installation/token`, bearer: t.token });
+    return { why: `the token GitHub minted is not scoped to ${repo} with statuses write alone, so it was revoked unused` };
+  }
+  return { token: t.token };
+}
+// Posts one commit status with a token from statusToken(). -> { ok: true } or { why }.
+export function postStatus(repo, sha, { context, state, description }, token, { http = httpSync } = {}) {
+  const r = http({ method: 'POST', url: `${API}/repos/${repo}/statuses/${sha}`, bearer: token, body: { context, state, description } });
+  return r.status === 201 ? { ok: true } : { why: failed(r) };
+}
+export const APP = { token: (repo) => statusToken(repo), post: (repo, sha, status, token) => postStatus(repo, sha, status, token) };
+
 // ---- posting ---------------------------------------------------------------------------------
 // The base a PR from `branch` merges into: its open PR's, else the batch base, else the default branch.
 function baseOf({ E, repo, branch, gh }) {
@@ -173,8 +222,9 @@ function baseOf({ E, repo, branch, gh }) {
   try { return E?.batchBase() ?? E?.defaultBranch() ?? 'main'; } catch { return 'main'; }
 }
 // Before a push of `branch`: post the status where the row is set and the head's tree passed something.
-// -> { ref } the gate ref pushed (for after()), or {}. Says each step with say(); never throws.
-export async function attest({ branch, repo, cwd = process.cwd(), say = (l) => console.error(l), git = (a) => gitIn(cwd, a, { timeout: 120_000 }), gh = (a) => spawnSync('gh', a, { cwd, encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] }) } = {}) {
+// -> { ref } the gate ref pushed (for after()), or {}. Says each step with say(); never throws. `app`
+// mints the App's token and posts with it (APP's shape).
+export async function attest({ branch, repo, cwd = process.cwd(), say = (l) => console.error(l), git = (a) => gitIn(cwd, a, { timeout: 120_000 }), gh = (a) => spawnSync('gh', a, { cwd, encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] }), app = APP } = {}) {
   try {
     const { items, E } = await rowItems();
     if (!items.length || !repo) return {};
@@ -186,11 +236,14 @@ export async function attest({ branch, repo, cwd = process.cwd(), say = (l) => c
     const contained = !!(tip && head && git(['merge-base', '--is-ancestor', tip, head]).status === 0);
     const d = decide({ items, passed, tree, base, baseTip: tip, contained });
     if (d.skip) { say(`local-gate: not attesting ${head?.slice(0, 9) ?? branch}: ${d.skip}; CI runs every suite`); return {}; }
+    // Minted first: with no token there is nothing to post, so no gate ref is pushed either.
+    const minted = app.token(repo);
+    if (!minted?.token) { say(`local-gate: not attesting ${head.slice(0, 9)}: ${minted?.why ?? 'no App token'}; CI runs every suite`); return {}; }
     const ref = `${GATE_REF_PREFIX}${head}`;
     const pushed = git(['push', '--no-verify', '--quiet', 'origin', `${head}:${ref}`]);
     if (pushed.status !== 0) { say(`local-gate: could not push ${ref} (${(pushed.stderr || '').trim().split('\n').pop()}); not attesting, CI runs every suite`); return {}; }
-    const posted = gh(['api', '-X', 'POST', `repos/${repo}/statuses/${head}`, '-f', `context=${CONTEXT}`, '-f', `state=${d.post.state}`, '-f', `description=${d.post.description}`, '--silent']);
-    if (posted.status !== 0) { say(`local-gate: could not post ${CONTEXT} on ${head.slice(0, 9)} (${(posted.stderr || '').trim().split('\n').pop()}); CI runs every suite`); return { ref }; }
+    const posted = app.post(repo, head, { context: CONTEXT, state: d.post.state, description: d.post.description }, minted.token);
+    if (!posted?.ok) { say(`local-gate: could not post ${CONTEXT} on ${head.slice(0, 9)} as desk's GitHub App (${posted?.why ?? 'no answer'}); CI runs every suite`); return { ref }; }
     say(`local-gate: ${CONTEXT} success on ${head.slice(0, 9)}: ${d.suites.join(', ')}${d.dropped.length ? ` (left off to fit: ${d.dropped.join(', ')})` : ''}`);
     return { ref };
   } catch (e) {
@@ -205,6 +258,16 @@ export function after({ ref } = {}, { cwd = process.cwd(), say = (l) => console.
     const r = git(['push', '--no-verify', '--quiet', 'origin', `:${ref}`]);
     if (r.status !== 0) say(`local-gate: could not delete ${ref} on origin; harmless, delete it with git push origin :${ref}`);
   } catch { /* harmless */ }
+}
+
+// A newer non-success status on `sha`, as desk's App, so CI runs every suite there. -> the exit code.
+export function revoke({ repo, sha, state, say = (l) => console.error(l), app = APP }) {
+  const minted = app.token(repo);
+  if (!minted?.token) { say(`local-gate: not revoking ${sha.slice(0, 9)}: ${minted?.why ?? 'no App token'}`); return 1; }
+  const posted = app.post(repo, sha, { context: CONTEXT, state, description: 'revoked by desk: CI runs every suite' }, minted.token);
+  if (!posted?.ok) { say(`local-gate: could not revoke ${CONTEXT} on ${sha.slice(0, 9)} (${posted?.why ?? 'no answer'})`); return 1; }
+  say(`local-gate: ${CONTEXT} ${state} on ${sha.slice(0, 9)}: CI runs every suite there`);
+  return 0;
 }
 
 // ---- the CLI ---------------------------------------------------------------------------------
@@ -266,9 +329,7 @@ async function main(argv) {
     const [sha, state = 'failure'] = a;
     if (!/^[0-9a-f]{40}$/.test(sha ?? '') || !['failure', 'pending', 'error'].includes(state)) { console.error('usage: local-gate.mjs revoke <40-hex sha> [failure|pending]'); return 2; }
     const E = await import('./desk-env.mjs');
-    const repo = E.configValue('gh-repo');
-    const r = spawnSync('gh', ['api', '-X', 'POST', `repos/${repo}/statuses/${sha}`, '-f', `context=${CONTEXT}`, '-f', `state=${state}`, '-f', 'description=revoked by desk: CI runs every suite', '--silent'], { stdio: 'inherit' });
-    return r.status ?? 1;
+    return revoke({ repo: E.configValue('gh-repo'), sha, state });
   }
   console.error('usage: local-gate.mjs match|run|suites|attest|revoke …');
   return 2;
