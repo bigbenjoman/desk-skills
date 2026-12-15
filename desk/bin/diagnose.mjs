@@ -49,16 +49,27 @@ const failsOf = (f) => (f.kind === 'review' ? [] : (f.fails ?? []).filter((x) =>
 }));
 const suitesOf = (f) => [...new Set(failsOf(f).flatMap((x) => x.suites))];
 const squash = (s) => String(s).replace(/\s+/g, ' ').trim();
-// The FAIL lines diagnosis `text` may quote: those of the suite it names in the checks failing it, else
+// The file each heading a check's lines sit under stands for: tests/run.sh heads a suite with its `suite:`
+// label but lists its file in `failed suites:`, both in the order it reports the failed suites. Paired
+// only where the counts agree. -> Map label -> file
+const filesOf = (x) => {
+  const heads = [...new Set(x.lineSuites.filter(Boolean))];
+  const files = x.lines.filter((_, i) => x.lineSuites[i] === null).flatMap((l) => SUITE_LIST.exec(l)?.[1].split(/\s+/).filter(Boolean) ?? []);
+  return new Map(heads.length === files.length ? heads.map((h, i) => [h, files[i]]) : []);
+};
+// The FAIL lines diagnosis `text` may quote: those of the suite it names in the checks failing it, by
+// heading or the file it stands for (filesOf); all their test lines where no line is that suite's; else
 // their closing `failed suites:` list. Where it names no failing suite, any check's test lines, else its
 // list. [] where the try has none.
 const failLinesFor = (f, text) => {
   const { named } = namedSuite(f, text);
   const of = failsOf(f).filter((x) => x.lines.length);
   const own = of.filter((x) => named && x.suites.some((s) => sameSuite(named, s)));
-  const fits = (s) => !own.length || s === undefined || sameSuite(named, s);
   return (own.length ? own : of).flatMap((x) => {
-    const tests = x.lines.filter((_, i) => x.lineSuites[i] !== null && fits(x.lineSuites[i]));
+    const file = filesOf(x);
+    const fits = (s) => sameSuite(named, s) || (file.has(s) && sameSuite(named, file.get(s)));
+    const held = own.length && x.lineSuites.some((s) => s && fits(s));
+    const tests = x.lines.filter((_, i) => x.lineSuites[i] !== null && (!held || x.lineSuites[i] === undefined || fits(x.lineSuites[i])));
     return tests.length ? tests : x.lines.filter((_, i) => x.lineSuites[i] === null);
   });
 };

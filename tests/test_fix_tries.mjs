@@ -2321,6 +2321,15 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('DS-1669 AC2 the prompt says which suite each failing line is under', diagnosisPrompt(wCheck.fix).includes(`  tests (test_cart.sh): ${CART}`), true);
   t('DS-1669 AC2 a diagnosis quoting another suite\'s line in the same check is dropped', Boolean(wSaid(`Failing suite: test_tz.sh\n${CART}`).why), true);
   t('DS-1669 AC2 and one quoting the named suite\'s own line is kept', Boolean(wSaid(`Failing suite: test_cart.sh\n${CART}`).text), true);
+  // tests/run.sh heads a suite with its `suite:` label and lists its file: either name holds the quote to its line.
+  const labelled = (lines, suites) => ((c) => (out) => diagnose(c.fix, '/wt', { run: () => ({ status: 0, stdout: out }) }))(fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests'])] }),
+    pr([{ ...red('tests', '901'), jobId: '91', errors: [], log_errors: [], log_suites: [...new Set(suites.filter(Boolean)), 'test_tz.sh', 'test_cart.sh'], log_fail_lines: lines, log_fail_suites: suites }]), cx()));
+  const lSaid = labelled([TZ, CART, 'failed suites: test_tz.sh test_cart.sh'], ['timezone', 'cart', null]);
+  t('DS-1669 AC2 a diagnosis naming a labelled suite by its file and quoting its line is kept', Boolean(lSaid(`Failing suite: test_cart.sh\n${CART}`).text), true);
+  t('DS-1669 AC2 and by its label', Boolean(lSaid(`Failing suite: cart\n${CART}`).text), true);
+  t('DS-1669 AC2 one naming a file and quoting the other labelled suite\'s line is dropped', Boolean(lSaid(`Failing suite: test_tz.sh\n${CART}`).why), true);
+  const uneven = labelled([TZ, 'failed suites: test_tz.sh test_cart.sh'], ['timezone', null]);
+  t('DS-1669 AC2 where labels and files do not pair up, a named check\'s test lines may all be quoted', Boolean(uneven(`Failing suite: test_tz.sh\n${TZ}`).text), true);
   // AC3: the Fable try with no progress is followed by a clean rebuild from the ticket; then none.
   const fabled = [chk(B, ['tests', 'lint']), chk(C, ['tests', 'lint'], { escalate: 'fable' })];
   const clean = fixCall(tk({ ...ON, fix_tries: fabled }), stillRed, cx());
