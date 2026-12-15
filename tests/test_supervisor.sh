@@ -129,6 +129,8 @@ case "\$(cat "$T/driver.mode" 2>/dev/null)" in
         echo "00:00:01Z merge driver exited 1"; echo "\$@" >> "$T/driver.calls"; exit 1 ;;
   hang) mkdir -p "$T/state/merge-driver/repo.lock.d"; echo \$\$ > "$T/state/merge-driver/repo.lock.d/pid"
         echo "\$@" >> "$T/driver.calls"; exec sleep 30 ;;
+  # setup: still in the setup the real one runs before it takes the repo's lock.
+  setup) echo "\$@" >> "$T/driver.calls"; exec sleep 30 ;;
   # loop: as the real one at rest, it records the version of the release it runs from in its lock,
   # sleeps between loops (or, with $T/busy, is mid-loop: its child is not sleep), and on TERM drops the lock.
   loop) D="\${DESK_AUTOPILOT_STATE:-$HOME/.desk-autopilot/acme__widgets}/merge-driver.lock.d"
@@ -1466,6 +1468,16 @@ out=$(tick)
 check "DS-1680 AC1: and the next tick that skips it starts no caffeinate" '[ ! -s "$T/pass.awake" ] && [ ! -e "$KA" ] && [ "$(count "$T/caffeinate.calls")" = "$n" ]'
 kill "$HELDCAF" 2>/dev/null; wait "$HELDCAF" 2>/dev/null
 rm -f "$KA" "$T/pass.awake"
+# A skipping tick still starts the merge driver for the held ticket, and the driver takes the repo's
+# lock only after its setup: until then it is work, so the hold stays.
+echo setup > "$T/driver.mode"
+"$T/fakes/held/caffeinate" 60 & HELDCAF=$!
+sleep 0.3; karec "$HELDCAF" "$(kastart "$HELDCAF")"
+n=$(started); out=$(tick)
+check "DS-1680: a skipping tick that starts the merge driver keeps the hold while the driver has not taken its lock" 'tail -8 "$LOG" | grep -q "skipped as unchanged" && [ "$(started)" = $((n + 1)) ] && [ ! -e "$RL/pid" ] && kill -0 "$HELDCAF" 2>/dev/null && [ -e "$KA" ]'
+SETUPDRV=$(drv pid); kill "$SETUPDRV" 2>/dev/null; kill "$HELDCAF" 2>/dev/null; wait "$HELDCAF" 2>/dev/null
+i=0; while kill -0 "$SETUPDRV" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+rm -f "$KA" "$T/driver.mode"
 rm -f "$T/verdict.json"; verdict "$NOTHING"
 
 # ---- AC10: uninstall ----------------------------------------------------------------------------
