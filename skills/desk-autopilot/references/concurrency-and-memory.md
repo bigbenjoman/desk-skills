@@ -198,7 +198,7 @@ runaway process is a call to make from the monitor, not a park.
 until it clears. The thresholds are §3b rows (`desk-env get harm-swap-growth`, `desk-env get
 harm-tmpfs`, `desk-env get harm-vmmem`); unset, they are the figures below:
 
-- `SWAP-GROWING` (Linux): swap used up 2 GiB or more within 10 minutes. Hold new spawns until it
+- `SWAP-GROWING` (Linux and macOS): swap used up 2 GiB or more within 10 minutes. Hold new spawns until it
   settles.
 - `OOM-KILL` (Linux): the kernel killed a process for memory since the watch started; the line names
   it. Drop to the ladder's lowest count (§3b "Spawn gate (available memory)" `drop to`) before
