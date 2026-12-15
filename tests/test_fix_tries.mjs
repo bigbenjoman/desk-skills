@@ -1,20 +1,138 @@
 // suite: fix tries (a red or conflicted ready PR goes back to a worker, twice)
 // layer: L1
-import { readFileSync } from 'node:fs';
-import { deniedRoute, triesMade, fixCall as fixCallRaw, stuckLessHeld, outageChecks, outageLine, outageSource, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, pullbotFindings, openFindings, reviewFix as reviewFixRaw, reviewGaps, reviewTry, verdictTry, absentReviewGates, draftChecksFix as draftChecksFixRaw, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, acceptedGaps, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING, PROGRESS_CEILING, budgetOn, budgetTries, sameFinding, matchFindings, progressOf, budgetSpent, escalationStep, rebuildPush, landingRefusal, landingRetries, ESCALATE_MODEL, ESCALATE_EFFORT, ESCALATIONS, stuckFindings, resumeConflict, conflictTriesMade, conflictSpent, resumesAtSeven, notesConflict, stageSevenConflictPark, STAGE7_CONFLICT, fixItems, emptySevenTry, confirmMergeable, prInConflict, treeConflicting, stuckAtHead, gapsOnOpenPr, verdictAt, withVerdictHead, reviewOnlyRefusal, VERDICT_HEADS_KEPT } from '../desk/bin/fix-tries.mjs';
-import { AGENT_SETTLED, GRANTED, agentRuling, agentSettles, gapName } from '../desk/bin/accept-gaps.mjs';
-import { answerEntry } from '../desk/bin/decisions-change.mjs';
-import { externalPassed } from '../desk/bin/gate.mjs';
-import { askCategoryIn } from '../desk/bin/decisions.mjs';
-import { undraftCall, undraftComment, movedByBase, buildCall } from '../desk/bin/undraft.mjs';
-import { readVerdict, readThreads, localReviewSet, externalReview } from '../desk/bin/review-threads.mjs';
-import { verdictHandle, fixTryQuote } from '../desk/bin/pass/shared.mjs';
-import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
-import { diagnose, diagnosisPrompt, grounded, namedSuite } from '../desk/bin/diagnose.mjs';
-import { parseVerdict as readVerdictOf } from '../desk/templates/scripts/desk/review-gate.mjs';
-import { pullbotRound, PULLBOT_SHA, PULLBOT_CLEAN_COUNTS } from './fixtures/pullbot-review.mjs';
-import { errorLinesIn, readError, pathsIn } from '../desk/bin/evidence.mjs';
+import {
+  AGENT_SETTLED,
+  GRANTED,
+  agentRuling,
+  agentSettles,
+  gapName,
+} from '../desk/bin/accept-gaps.mjs';
 import { cloudFixMsg } from '../desk/bin/cloud-worker.mjs';
+import { answerEntry } from '../desk/bin/decisions-change.mjs';
+import { askCategoryIn } from '../desk/bin/decisions.mjs';
+import {
+  diagnose,
+  diagnosisPrompt,
+  grounded,
+  namedSuite,
+} from '../desk/bin/diagnose.mjs';
+import {
+  errorLinesIn,
+  pathsIn,
+  readError,
+} from '../desk/bin/evidence.mjs';
+import {
+  ESCALATE_EFFORT,
+  ESCALATE_MODEL,
+  ESCALATIONS,
+  FIX_TRIES_MAX,
+  OUTAGE_PRS,
+  PROGRESS_CEILING,
+  PUSH_NOTHING,
+  PUSH_NOTHING_ACCEPTED,
+  REVIEW_TRIES_CEILING,
+  STAGE7_CONFLICT,
+  VERDICT_HEADS_KEPT,
+  absentReviewGates,
+  acceptedFix,
+  acceptedGaps,
+  awaitsAcceptance,
+  bodyFeedback,
+  budgetOn,
+  budgetSpent,
+  budgetTries,
+  captureTry,
+  confirmMergeable,
+  conflictFix,
+  conflictSpent,
+  conflictTriesMade,
+  deniedRoute,
+  draftChecksFix as draftChecksFixRaw,
+  draftGateTry,
+  driverReviewTry,
+  emptySevenTry,
+  escalationStep,
+  externalTry,
+  failedSteps,
+  feedbackFix,
+  feedbackReply,
+  fixBrief,
+  fixCall as fixCallRaw,
+  fixItems,
+  fixStartStage,
+  fixTask,
+  gapsFix,
+  gapsOnOpenPr,
+  gateTry,
+  grantedPost,
+  landingRefusal,
+  landingRetries,
+  matchFindings,
+  notesConflict,
+  openFindings,
+  outageChecks,
+  outageLine,
+  outageSource,
+  outageText,
+  parseOperatorChecks,
+  personGapsCall,
+  personGapsIn,
+  personReviewFix,
+  prInConflict,
+  progressOf,
+  pullbotFindings,
+  pushNothing,
+  rebuildPush,
+  recommendedOf,
+  resolvable,
+  resumeConflict,
+  resumesAtSeven,
+  reviewFindings,
+  reviewFix as reviewFixRaw,
+  reviewGaps,
+  reviewGates,
+  reviewOnlyRefusal,
+  reviewTry,
+  sameFinding,
+  settleable,
+  stageSevenConflictPark,
+  stuckAtHead,
+  stuckFindings,
+  stuckLessHeld,
+  stuckWhy,
+  syncFix,
+  syncSaid,
+  treeConflicting,
+  triesMade,
+  verdictAt,
+  verdictTry,
+  withVerdictHead,
+} from '../desk/bin/fix-tries.mjs';
+import { externalPassed } from '../desk/bin/gate.mjs';
+import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
+import {
+  fixTryQuote,
+  verdictHandle,
+} from '../desk/bin/pass/shared.mjs';
+import {
+  externalReview,
+  localReviewSet,
+  readThreads,
+  readVerdict,
+} from '../desk/bin/review-threads.mjs';
+import {
+  buildCall,
+  movedByBase,
+  undraftCall,
+  undraftComment,
+} from '../desk/bin/undraft.mjs';
+import { parseVerdict as readVerdictOf } from '../desk/templates/scripts/desk/review-gate.mjs';
+import {
+  PULLBOT_CLEAN_COUNTS,
+  PULLBOT_SHA,
+  pullbotRound,
+} from './fixtures/pullbot-review.mjs';
+import { readFileSync } from 'node:fs';
 
 // Since DS-1133 a PR whose review fix tries are spent gets one diagnosis try before the person, and its
 // `stuck_why` is the reason the person is then given. These suites test that reason, so they read it

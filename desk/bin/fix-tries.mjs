@@ -36,23 +36,90 @@
 // check a worker can fix it is named in the brief as not theirs. Out of draft, where the pass builds a
 // §4 Check builds check (ctx.build), it goes the draft's way instead (buildStep): built once nothing a
 // worker fixes is red or no try is left, synced by a fix worker when its build failed behind the base.
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { evaluateGate, stateFailing, approvalFiles, staleVerdict, stepFailed, latestPerCheck, externalPassed, loginIn, PENDING_LIMIT_MS, FAILED } from './gate.mjs';
-import { baseSplit, heldReleased, runnerOrResource } from './failure-class.mjs';
-import { IDLE_RECHECK_MS, outsideRerunRecord } from './batch-state.mjs';
-import { normaliseLine, readError, pathsIn } from './evidence.mjs';
-import { clipText, cutText } from './cut-text.mjs';
-import { stepFits } from './workflow-yaml.mjs';
+import {
+  COUNTS,
+  parseVerdict as markerOf,
+} from '../templates/scripts/desk/review-gate.mjs';
+import {
+  AGENT_SETTLED,
+  GRANTED,
+  acceptOnly,
+  acceptanceOn,
+  acceptancesOn,
+  acceptedAnswer,
+  agentSettles,
+  deskAccepted,
+  evidenceIn,
+  gapName,
+  grantComment,
+  nameable,
+  personsCall,
+  recommendedOf,
+  spokenFor,
+} from './accept-gaps.mjs';
+import {
+  IDLE_RECHECK_MS,
+  outsideRerunRecord,
+} from './batch-state.mjs';
+import {
+  clipText,
+  cutText,
+} from './cut-text.mjs';
 import { askCategoryIn } from './decisions.mjs';
-import { AGENT_SETTLED, GRANTED, acceptOnly, acceptanceOn, acceptancesOn, acceptedAnswer, agentSettles, deskAccepted, evidenceIn, gapName, grantComment, nameable, personsCall, recommendedOf, spokenFor } from './accept-gaps.mjs';
-import { parseVerdict as markerOf, COUNTS } from '../templates/scripts/desk/review-gate.mjs';
-import { statesPhrase, leftOver } from './review-plain.mjs';
-import { pairs, levers, configValues, configPathOrNull, isNone, credsDir, repoRoot, ticketlessLabel } from './desk-env.mjs';
+import {
+  configPathOrNull,
+  configValues,
+  credsDir,
+  isNone,
+  levers,
+  pairs,
+  repoRoot,
+  ticketlessLabel,
+} from './desk-env.mjs';
+import {
+  envFileRels,
+  readRefusal,
+  workerReads,
+} from './desk-lines.mjs';
+import {
+  normaliseLine,
+  pathsIn,
+  readError,
+} from './evidence.mjs';
+import {
+  baseSplit,
+  heldReleased,
+  runnerOrResource,
+} from './failure-class.mjs';
+import {
+  FAILED,
+  PENDING_LIMIT_MS,
+  approvalFiles,
+  evaluateGate,
+  externalPassed,
+  latestPerCheck,
+  loginIn,
+  staleVerdict,
+  stateFailing,
+  stepFailed,
+} from './gate.mjs';
 import { leverOnFor } from './lever-pin.mjs';
-import { envFileRels, readRefusal, workerReads } from './desk-lines.mjs';
 import { sameHead } from './merge-log.mjs';
+import {
+  leftOver,
+  statesPhrase,
+} from './review-plain.mjs';
+import { stepFits } from './workflow-yaml.mjs';
+import {
+  existsSync,
+  readFileSync,
+  realpathSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // What a worker is told to run after it merges the base in, before it pushes (config-schema.mjs
 // mergeFixRows' rows). It lives here, not beside mergeFixRows: config-schema.mjs is shared by every
