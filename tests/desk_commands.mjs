@@ -291,6 +291,8 @@ export const EXEMPT = Object.freeze({
   'desk-env-cli.mjs machine write': hereAction("the person writes this computer's profile"),
   'desk-env-cli.mjs costs write': hereAction("the person writes this computer's costs config"),
   'desk-env-cli.mjs logins fee': hereAction("the person records a login's plan and fee"),
+  'desk-env-cli.mjs subscription plan': hereAction("the person records an OpenCode Go subscription's plan"),
+  'desk-env-cli.mjs subscription account': hereAction("the person records an OpenCode Go subscription's email"),
   'desk-findings.mjs file': hereAction("the person files the batch's findings in desk's home repo"),
   'digest.mjs answer': ticketAction("the person answers a parked ticket from the check-in digest"),
   'digest.mjs override': ticketAction('the person overrides a decision desk took'),
