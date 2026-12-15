@@ -105,6 +105,7 @@ import {
   capReach,
   reachText,
 } from './jest-cap-reach.mjs';
+import * as LS from './lint-scope.mjs';
 // Not from harvest.mjs: its CLI awaits desk-env at top level, so that import would never settle.
 import { toolResults } from './log-tool-calls.mjs';
 import * as M from './machine.mjs';
@@ -124,7 +125,6 @@ import {
   permOf as standingPermOf,
 } from './standing.mjs';
 import * as TS from './test-scope.mjs';
-import * as LS from './lint-scope.mjs';
 import {
   KNOWN_UNTRACKED,
   treeStatus,

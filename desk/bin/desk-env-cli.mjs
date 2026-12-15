@@ -443,9 +443,9 @@ import {
   wslOrNot,
   wslconfigPath,
 } from './desk-env.mjs';
+import * as LS from './lint-scope.mjs';
 import * as M from './machine.mjs';
 import * as TS from './test-scope.mjs';
-import * as LS from './lint-scope.mjs';
 import { treeStatus } from './untracked.mjs';
 import { benchedModels } from './usage-files.mjs';
 import * as RC from './vmmem-reclaim.mjs';
