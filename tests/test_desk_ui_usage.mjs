@@ -117,7 +117,7 @@ s = Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED });
 t('the fallback badge reads Fallback', [byEmail(s.claude, 'ben@personal.example').badge, byEmail(s.claude, 'ben@personal.example').is_fallback], ['Fallback', true]);
 t('with no switch recorded, the fallback takes no work and desk-skills waits for the default', [s.fallback, s.waiting.map((w) => w.repos.map((r) => r.name))],
   [{ name: 'spare', email: 'ben@personal.example', active: false, why: null }, [['desk-skills']]]);
-const switched = { since: new Date(FIXED - 60 * MIN).toISOString(), login: 'spare', why: 'at the 7-day limit', type: 'seven_day', resets_at: at(31, 8, 0) };
+const switched = { since: new Date(FIXED - 60 * MIN).toISOString(), login: 'spare', why: 'at the 7-day limit', type: 'seven_day', resets_at: at(31, 8, 0), share: false };
 queue('studia__desk-skills', 3, { login_fallback: switched });
 s = Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED });
 t('with the switch recorded, new work is on the fallback, moved at a limit', [s.fallback.active, s.fallback.why, s.repos.find((r) => r.name === 'desk-skills').on_fallback], [true, 'limit', true]);
@@ -159,6 +159,13 @@ claudeReading('personal', [0.32, at(26, 13, 10)], [0.88, at(1 + 30, 8, 0)]);
 s = Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED });
 t('a moved repo whose default is past its pacing headroom waits on the fallback, not back on the default',
   s.waiting, [{ email: 'ben@personal.example', name: 'spare', type: 'seven_day', at: at(28, 9, 0) * 1000, repos: [{ name: 'desk-skills', ready: 3 }], back: false, via: null }]);
+// The default used to full past that lift (machine profile fallback-login-full-until): the pass lifts its
+// pacing (full-use.mjs pacedFor), so the repo goes back to the default at its 5-hour reset after all.
+writeFileSync(env.DESK_MACHINE, `## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | \`5 / 10\` | x |\n| fallback-login-full-until | \`personal ${new Date(at(31, 8, 0) * 1000).toISOString()}\` | x |\n`);
+s = Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED });
+t('a moved repo whose default is used to full goes back at the lift, its pacing lifted as the pass lifts it',
+  s.waiting, [{ email: 'ben@studia.example', name: 'personal', type: 'five_hour', at: at(26, 13, 10) * 1000, repos: [{ name: 'desk-skills', ready: 3 }], back: true, via: 'ben@personal.example' }]);
+writeFileSync(env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 10` | x |\n');
 // Two moved repos, studia-zendesk with pacing off: it goes back to the default, while desk-skills, held
 // by pacing, still waits on the fallback and is never dropped.
 {
@@ -217,6 +224,12 @@ t('a switch at the share moves new work, says why, and is no limit on the defaul
   [true, 'share', null, 88, []]);
 t('desk-q\'s loginLimit reads no limit on the default from a switch at the share',
   Q.loginLimit(Q.loadRepos(FIXED), (await import(join(BIN, 'claude-logins.mjs'))).loginOf(PERSONAL), FIXED), null);
+// A record written before records said which (no `share`): the pass judges it afresh (fallback-login.mjs
+// limitSwitch), so the screen reads no limit from it either, and the move as at the share.
+queue('studia__desk-skills', 3, { login_fallback: (({ share, ...r }) => r)(switched) });
+s = Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED });
+t('a switch record with no share field is no limit on the default, as the pass reads it',
+  [s.fallback.active, s.fallback.why, byEmail(s.claude, 'ben@studia.example').limit], [true, 'share', null]);
 queue('studia__desk-skills', 3, { login_fallback: switched });
 subscriptions([['claude', 'personal', '~/.claude-logins/personal', 'ben@studia.example', 'default'],
   ['claude', 'work', '~/.claude-logins/work', 'ops@studia.example', 'unused'],

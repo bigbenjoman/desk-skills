@@ -124,6 +124,7 @@ import {
   workersRunning,
 } from './desk-q-model.mjs';
 import { badgeOf } from './desk-ui-settings.mjs';
+import * as Full from './full-use.mjs';
 import {
   evaluateGate,
   requiredPasses,
@@ -599,11 +600,12 @@ export function subscriptionsJson(repos, { now = Date.now() } = {}) {
   // the switch) is the default's limit here too (loginLimit), so the screen reads the limit the pass
   // honours. A record left for a login that is no longer the fallback is none.
   if (def && moved.size) def.limit ??= fallbackOut(repos, def.login, now);
-  // Why the pass moved: the default at a limit; else a window past the switch share but short of its
-  // limit ('share', a `share` record); else only past its usage pacing headroom (a 'pace' record,
-  // fallback-login.mjs defaultFull). With 'share' or 'pace' the default has room left and no limit holds.
+  // Why the pass moved: the default at a limit (a limitSwitch record); else a window past the switch share
+  // but short of its limit ('share': a `share` record, or one written before records said which, which the
+  // pass judges afresh); else only past its usage pacing headroom (a 'pace' record, fallback-login.mjs
+  // defaultFull). With 'share' or 'pace' the default has room left and no limit holds.
   const sw = [...switches.values()];
-  const why = !moved.size ? null : def?.limit || sw.some((f) => f.type !== 'pace' && !f.share) ? 'limit' : sw.some((f) => f.share) ? 'share' : 'pace';
+  const why = !moved.size ? null : def?.limit || sw.some((f) => f.type !== 'pace' && Full.limitSwitch(f)) ? 'limit' : sw.some((f) => f.type !== 'pace') ? 'share' : 'pace';
   // A repo whose new work moved waits on the fallback, should that reach its own limit, never the default.
   const runsOn = u.repos.map((r) => (moved.has(r.slug) ? { ...r, sub: { ...r.sub, login: fb.login } } : r));
   const entry = (w, back = null) => ({ email: email(w.x) ?? loginLabel(w.x.login), name: w.x.login.name, type: w.limit.type, at: secMs(w.limit.at),
@@ -626,13 +628,15 @@ export function subscriptionsJson(repos, { now = Date.now() } = {}) {
   const liftOf = (r) => {
     const f = switches.get(r.slug);
     const h = ownHold(r.slug);
-    const held = [def.limit, ...(f?.type && f.type !== 'pace' ? [{ type: f.type, at: f.resets_at ?? null }] : []),
+    const held = [def.limit, ...(f?.type && f.type !== 'pace' && Full.limitSwitch(f) ? [{ type: f.type, at: f.resets_at ?? null }] : []),
       ...(h ? [{ type: h.type ?? def.limit.type, at: h.resets_at ?? null }] : [])];
     const last = held.reduce((a, b) => (lifts(b) > lifts(a) ? b : a));
     const w = last.at == null ? null : fullWindow(def.reading, last.at * 1000);
     return w ? { type: w.type, at: w.resetsAt } : last;
   };
-  const paced = (r, l) => ((p) => p.hold && !p.bad)(usagePace({ setting: pacingSetting(repoConfigValue(r.slug, 'usage-pacing')), usage: def.reading?.seven_day ?? null, now: l.at * 1000 }));
+  // Pacing is lifted while the default is used to full at the lift (full-use.mjs pacedFor), as the pass lifts it.
+  const paced = (r, l) => ((p) => p.hold && !p.bad)(Full.pacedFor(usagePace({ setting: pacingSetting(repoConfigValue(r.slug, 'usage-pacing')), usage: def.reading?.seven_day ?? null, now: l.at * 1000 }),
+    { fullUntil: Full.untilOf(def.login, l.at * 1000) }));
   const waiting = waitingFor(u, runsOn, null).flatMap((w) => {
     const back = w.x === fb && def?.limit ? w.repos.filter((r) => moved.has(r.slug)).map((r) => ({ r, l: liftOf(r) }))
       .filter(({ r, l }) => lifts(l) < lifts(w.limit) && !paced(r, l)) : [];

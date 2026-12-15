@@ -3729,9 +3729,9 @@ function limitOf(x, now) {
 // While a repo's new work runs on the fallback (fallback-login.mjs), the pass keeps the default's limit in
 // the queue's login_fallback rather than usage_hold. One still holding, a limit and not pacing, its reset
 // not passed, is the default login's limit as { at, type }, as the pass reads it until a probe finds it
-// lifted; null for any other login, or with none. A switch at the share (`share`, fallback-login.mjs
-// fallbackCall), its window past the switch but short of its limit, is no limit either: the default
-// still has room. Only a record naming the current fallback counts: one
+// lifted; null for any other login, or with none. Only a switch made at a limit counts (fallback-login.mjs
+// limitSwitch, as the pass reads it): one at the share, its window past the switch but short of its
+// limit, or one written before records said which, is no limit. Only a record naming the current fallback counts: one
 // left for a login that is no longer the fallback (an idle batch's, which no pass has rewritten) holds
 // nothing.
 export function fallbackOut(repos, l, now) {
@@ -3742,7 +3742,7 @@ export function fallbackOut(repos, l, now) {
   if (!def || !fb || def.dir !== l.dir) return null;
   for (const q of withOthers(repos).flatMap((r) => (r.batches ?? [r]).map((b) => b.q))) {
     const f = liveSwitch(q?.login_fallback, fb.name, now);
-    if (f?.type && f.type !== 'pace' && !f.share) return { at: f.resets_at ?? null, type: f.type };
+    if (f?.type && f.type !== 'pace' && Full.limitSwitch(f)) return { at: f.resets_at ?? null, type: f.type };
   }
   return null;
 }
