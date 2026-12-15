@@ -313,6 +313,9 @@ export const STAGELESS_RAISE = 2;
 const RAISE_POINTS = 25;
 const RAISE_CAP = 80;
 export const raisedThreshold = (ran) => Math.min(RAISE_CAP, ran + RAISE_POINTS);
+// The ticket's raised threshold (pass.mjs handedOff's handoff_pct) for a worker's env, on every session
+// it runs after the raise: one spawned from its handoff and one resumed after it was stopped.
+export const handoffPctEnv = (t) => (t.handoff_pct != null ? { DESK_HANDOFF_PCT: String(t.handoff_pct) } : {});
 
 // The handoff hook's per-session state (<dir>/<session>.json, dir being <deskHome>/handoff), or null.
 export function hookState(dir, session) {

@@ -5,6 +5,7 @@ import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import {
   decideShareHandoff,
   shareHandoffStep,
+  shareOf,
   writeHandoffSignal,
 } from '../desk/bin/pass/share-handoff-run.mjs';
 import { scratch } from './scratch.mjs';
@@ -48,17 +49,24 @@ t('AC2 with no share reached, nothing', drive({ tickets, share: null, onDefault 
 const refused = drive({ tickets, share, onDefault }, { 'handoff-signal': false });
 t('a signal not written records nothing', refused.filter((a) => a.type !== 'handoff-signal').length, 0);
 
+// shareOf reads the share off the pass's logins: a login with no configDir is named `default`.
+const full = { share: true, why: share.why };
+const logins = { def: { name: 'studia', configDir: '/c/studia' }, fallback: { name: 'gmail', configDir: '/c/gmail' }, on: true, full, pct: 95 };
+t('AC2 shareOf: on the fallback by the switch share, the share with both logins named', j(shareOf(logins)), j(share));
+t('AC2 shareOf: a default with no config directory is named default', shareOf({ ...logins, def: { name: 'x' } }).def, 'default');
+t('AC2 shareOf: not on the fallback, on it at a limit rather than the share, or no fallback login, null', j([shareOf({ ...logins, on: false }), shareOf({ ...logins, full: { why: 'x' } }), shareOf({ ...logins, fallback: null })]), j([null, null, null]));
+
 // The step writes the file the hook reads, and the pass's set records it.
 const state = scratch('share-handoff-');
 const report = { advanced: [], failed: [] };
 const sets = [];
-runSteps(shareHandoffStep({ queue: () => ({ tickets }), share, onDefault, stateDir: state, dry: false, report,
+runSteps(shareHandoffStep({ queue: () => ({ tickets }), logins, onDefault, stateDir: state, dry: false, report,
   handlers: { set: (a) => sets.push([a.key, ...a.fields]), report: (a) => report[a.list].push(a.line) } }));
 const sig = JSON.parse(readFileSync(handoffSignalPath(state, 'A'), 'utf8'));
 t('AC2 the step writes the signal beside the handoff briefings, naming the session and why', j([handoffSignalPath(state, 'A'), sig.session, sig.why]), j([join(state, 'handoff-signals', 'A.json'), 's-a', `default login studia is ${share.why}`]));
 t('AC2 and records the session signalled', j(sets), j([['A', 'share_handoff=s-a']]));
 const dry = { advanced: [], failed: [] };
-runSteps(shareHandoffStep({ queue: () => ({ tickets: { G: { key: 'G', state: 'running', session_id: 's-g' } } }), share, onDefault, stateDir: state, dry: true, report: dry, handlers: { set: () => { throw new Error('no set in a dry run'); }, report: () => {} } }));
+runSteps(shareHandoffStep({ queue: () => ({ tickets: { G: { key: 'G', state: 'running', session_id: 's-g' } } }), logins, onDefault, stateDir: state, dry: true, report: dry, handlers: { set: () => { throw new Error('no set in a dry run'); }, report: () => {} } }));
 t('a dry run writes nothing and says what it would do', j([dry.advanced.length, dry.advanced[0]?.includes('would be told to hand off')]), j([1, true]));
 t('writeHandoffSignal returns the path it wrote', writeHandoffSignal(state, { key: 'H', session: 's-h', why: 'x' }), handoffSignalPath(state, 'H'));
 

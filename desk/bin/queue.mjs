@@ -2267,10 +2267,11 @@ switch (cmd) {
   case 'requeue': {
     const [key] = args;
     if (!key || key.startsWith('--')) throw new Error('usage: queue.mjs requeue <TICKET> [--fresh] [--end-paused]');
-    console.log(requeue(q, key, { fresh: requeueFresh, movedOff: args.includes('--end-paused') }));
+    const line = requeue(q, key, { fresh: requeueFresh, movedOff: args.includes('--end-paused') });
     const m = q.tickets[key]?.login_moved;
-    // The move's own line, which pass.mjs's move-login reports.
-    if (m) console.log(`${key} moved: ${moveText(m)}`);
+    // A move's stage, WIP commit and handoff lead its line, which pass.mjs's move-login reports.
+    const head = `${key} requeued: `;
+    console.log(m && line.startsWith(head) ? `${head}${moveText(m)}; ${line.slice(head.length)}` : line);
     break;
   }
 

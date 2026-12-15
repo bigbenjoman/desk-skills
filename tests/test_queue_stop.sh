@@ -260,7 +260,7 @@ out=$(CLAUDE_CONFIG_DIR="$LOGIN" node "$B/queue.mjs" requeue U-10 --end-paused 2
 sha=$(git -C "$T/wt/U-10" rev-parse HEAD)
 check "DS-1646 AC1 a move starts again at the stage it stopped in, from a handoff built from its transcript" \
   '[ $rc -eq 0 ] && [ "$(f U-10 handoff)" = "\"pending\"" ] && [ "$(f U-10 handoff_stage)" = "\"6\"" ] && [ "$(f U-10 login_moved.handoff)" = true ] && jq -e ".moved.wip.sha == \"$sha\" and .stage == \"6\"" "$T/state/handoffs/U-10.json" >/dev/null'
-check "DS-1646 AC3 its line names the stage, the WIP commit and the handoff carried" '[[ "$out" == *"U-10 moved: at Stage 6, WIP ${sha:0:12}, handoff carried from its transcript"* ]]'
+check "DS-1646 AC3 its line names the stage, the WIP commit and the handoff carried" '[[ "$out" == *"U-10 requeued: at Stage 6, WIP ${sha:0:12}, handoff carried from its transcript; "* ]]'
 running U-11; q set U-11 "$PAUSED"; worker U-11; echo "x" > "$T/wt/U-11/x.txt"
 out=$(CLAUDE_CONFIG_DIR="$LOGIN" node "$B/queue.mjs" requeue U-11 --end-paused 2>&1); rc=$?; wait "$WPID" 2>/dev/null
 check "DS-1646 AC4 with no transcript to read it falls back to the WIP-only requeue and says so" \

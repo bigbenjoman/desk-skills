@@ -42,9 +42,18 @@ export function writeHandoffSignal(stateDir, { key, session, why, at = new Date(
   return path;
 }
 
-// The step runSteps (run-phase.mjs) runs. `queue()` reads the queue as it stands; `share` and
-// `onDefault` are the snapshot's; `handlers` and `report` the pass's.
-export function shareHandoffStep({ queue, share, onDefault, stateDir, dry, handlers, report }) {
+// The snapshot's `share` from the pass's login reads: the default login `def` and fallback login
+// `fallback`, whether new sessions start on the fallback (`on`), the default's defaultFull reading
+// (`full`) and the switch share `pct`. Null unless the switch share put new sessions on the fallback.
+export function shareOf({ def, fallback, on, full, pct }) {
+  const name = (l) => (l.configDir ? l.name : 'default');
+  return fallback && on && full?.share ? { pct, why: full.why, def: name(def), fallback: name(fallback) } : null;
+}
+
+// The step runSteps (run-phase.mjs) runs. `queue()` reads the queue as it stands; `logins` are
+// shareOf's, and `onDefault` the snapshot's; `handlers` and `report` the pass's.
+export function shareHandoffStep({ queue, logins, onDefault, stateDir, dry, handlers, report }) {
+  const share = shareOf(logins);
   return {
     name: 'switch share handoffs',
     snapshot: () => ({ tickets: queue().tickets, share, onDefault }),

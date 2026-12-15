@@ -125,7 +125,6 @@ const spawnCtx = (state, extra = {}) => {
     spawnRefusal: () => null,
     resumeRefusal: () => null,
     rebootReady: () => ({ why: null }),
-    handoffPctEnv: () => ({}),
     fixStarted: () => [],
     runningKeys: new Set(),
     reviewKeys: new Set(),

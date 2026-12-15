@@ -2017,7 +2017,6 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   get markFailed() { return markFailed; },
   get sayWait() { return sayWait; },
   get loginDirOf() { return loginDirOf; },
-  get handoffPctEnv() { return handoffPctEnv; },
   get rebootReady() { return rebootReady; },
   get resumeRefusal() { return resumeRefusal; },
   get tierFor() { return tierFor; },
@@ -2588,9 +2587,6 @@ function thenStage(t, { log, h, pr, stage, line }) {
   report.advanced.push(`${t.key}: ${line}: its review try on PR #${pr} is finished, and a fresh session from Stage ${stage} is queued ${stage === '8' ? 'for the tracker step' : 'to carry on from its verdict'}`);
   return undefined;
 }
-// The ticket's raised handoff threshold (handedOff's handoff_pct) for a worker's env, on every session
-// it runs after the raise: one spawned from its handoff and one resumed after it was stopped.
-const handoffPctEnv = (t) => (t.handoff_pct != null ? { DESK_HANDOFF_PCT: String(t.handoff_pct) } : {});
 
 // The PR a Stage 7 or 4b handoff works on: the one the ticket recorded, else the one open PR whose head
 // is its branch, since a PR the session opened itself is not recorded on the ticket yet. Null with none,
@@ -3051,9 +3047,7 @@ runSteps({
       // The worker was what kept its login from being probed: its known reset is noted for the login it
       // left, so desk-q's probe and a pass's wait for it (usage-probe.mjs probeHeld).
       if (line && a.limit) noteLimit(a.from, a.limit);
-      // The stage it stopped in, its WIP commit and whether a handoff was carried lead the report's line.
-      const moved = r.out.split('\n').find((l) => l.startsWith(`${a.key} moved: `));
-      if (line) return `${moved ? `${moved.slice(`${a.key} moved: `.length)}; ` : ''}${line.slice(head.length)}`;
+      if (line) return line.slice(head.length);
       report.failed.push(`${a.key}: not moved off login ${a.from.name ?? a.from.dir}, where it waits at a usage limit: queue.mjs requeue refused (${r.out.split('\n').pop()})`);
       return null;
     },
@@ -3067,15 +3061,8 @@ runSteps({
   report,
 });
 
-// ---- the switch share ----------------------------------------------------
-// The default past the switch share short of its limit, with new sessions on the fallback: each worker
-// still running on the default is told to hand off (pass/share-handoff-run.mjs).
-{
-  const loginName = (l) => (l.configDir ? l.name : 'default');
-  const share = FALLBACK_LOGIN && ON_FALLBACK && FALLBACK.full?.share
-    ? { pct: SWITCH_AT.pct, why: FALLBACK.full.why, def: loginName(DEFAULT_LOGIN), fallback: loginName(FALLBACK_LOGIN) } : null;
-  if (share) runSteps(shareHandoffStep({ queue, share, onDefault: (t) => !runsInCloud(t) && sameLogin(DEFAULT_LOGIN, loginOf(loginDirOf(t))), stateDir: STATE, dry: DRY, handlers: PHASE_HANDLERS, report }));
-}
+// ---- the switch share: each worker still on the default past it hands off (pass/share-handoff-run.mjs)
+runSteps(shareHandoffStep({ queue, logins: { def: DEFAULT_LOGIN, fallback: FALLBACK_LOGIN, on: ON_FALLBACK, full: FALLBACK.full, pct: SWITCH_AT.pct }, onDefault: (t) => !runsInCloud(t) && sameLogin(DEFAULT_LOGIN, loginOf(loginDirOf(t))), stateDir: STATE, dry: DRY, handlers: PHASE_HANDLERS, report }));
 
 // ---- batch notes ---------------------------------------------------------
 if (notes.length) appendNotes(notes, STATE);
