@@ -3961,10 +3961,11 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
   // A park a session claimed has no row here (desk-q shows it waiting on that session), but a resume on
   // it is the same as on one unclaimed: its own row is taken, and its claim dropped before the resume acts.
   const holder = verb === 'resume' && r.q ? parkHolder(r, queued, now) : null;
+  const own = row ?? (holder ? r.rows.find((y) => y.t.key === ticket) ?? null : null);
   // A copy queued in another repo too is its duplicate item, which a drop answers whatever its own row
   // offers, and a not-now puts off beside its own row's item.
   const dup = r.q ? duplicateRow(r, ticket) : null;
-  const x = (!row || verb === 'drop' ? dup ?? row : row) ?? (holder ? r.rows.find((y) => y.t.key === ticket) ?? null : null);
+  const x = !own || verb === 'drop' ? dup ?? own : own;
   // A drop or done the ticket's own row does not take may name a put-off item by the ticket key desk-q shows.
   const offDrop = () => (verb === 'drop' ? dropPutOff(collect({ word, now, repos, reads: null }), ticket, now)
     : verb === 'done' ? donePutOff(collect({ word, now, repos, reads: null }), ticket, { word, now, repos, reads }) : null);

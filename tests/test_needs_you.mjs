@@ -2806,14 +2806,14 @@ if (PART === 1) {
   t('DS-1198 AC1 the answer is in its briefing', readFileSync(join(env.HOME, '.desk-autopilot', 'acme__ds1198', 'briefings', 'U-1.md'), 'utf8').includes('split agreed: three PRs'), true);
 }
 
-// ---- DS-1687: a resume on a parked ticket a session claimed hands it back as on an unclaimed park,
+// ---- A resume on a parked ticket a session claimed hands it back as on an unclaimed park,
 // drops the claim and says so; needs-you list shows the claim with that resume.
 if (PART === 1) {
   const kWt = join(T, 'ds1687-wt');
   spawnSync('git', ['init', '-q', '-b', 'fix/K-1', kWt]);
   spawnSync('git', ['-C', kWt, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'x']);
   const kTr = (s) => { const p = join(env.HOME, '.claude', 'projects', '-x', `${s}.jsonl`); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, '{}\n'); };
-  ['sess-k1', 'sess-k2', 'sess-k4'].forEach(kTr);
+  ['sess-k1', 'sess-k2', 'sess-k4', 'sess-k5'].forEach(kTr);
   const claimedPark = (session, extra = {}) => ({ ...parked('C', 30, 'lane C: the plan needs agreeing'), branch: 'fix/K-1', worktree: kWt, ...extra,
     park: { question: 'lane C: the plan needs agreeing', since: minsAgo(30), claim: { session, at: minsAgo(10) } } });
   put('ds1687', { port: 5420, beat: 1, supervised: true, tickets: {
@@ -2857,6 +2857,16 @@ if (PART === 1) {
   if (was != null) process.env.CLAUDE_CODE_SESSION_ID = was;
   t('DS-1687 a claimed park with no resume to offer is refused and stays claimed',
     `${k3.ok} ${/resume is not an action/.test(k3.line)} ${kq()['K-3'].state} ${kq()['K-3'].park?.claim?.session}`, 'false true parked sess-k2');
+  // A claimed park also queued in another repo on the same site: the resume list offers is its own row's,
+  // not the duplicate item's, so it is taken.
+  const site = 'acme1687.atlassian.net';
+  put('ds1687d', { port: 5430, beat: 1, supervised: true, site, tickets: { 'K-5': claimedPark('sess-k5') } });
+  put('ds1687e', { port: 5440, beat: 1, supervised: true, site, tickets: { 'K-5': { state: 'triaged', lane: 'A' } } });
+  t('a claimed park queued in another repo too lists its own resume',
+    N.listItems({ word: 'ds1687d', reads: null }).claimed.map((c) => `${c.key}:${c.actions.map((a) => a.action).join()}`).join(), 'K-5:resume');
+  const k5 = N.record({ word: 'ds1687d', ticket: 'K-5', action: 'resume', text: 'plan agreed' });
+  t('a resume on it hands it back and drops the claim, its duplicate notwithstanding',
+    `${k5.ok} ${queueOf('ds1687d').tickets['K-5'].state} ${/Its claim by session sess-k5 was dropped\./.test(k5.line)}`, 'true triaged true');
 }
 
 // ---- DS-566: approving a step a park says no worker can run makes a session item naming it, never a
