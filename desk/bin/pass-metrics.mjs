@@ -41,6 +41,8 @@ import { quantile } from './quantile.mjs';
 export const STREAK_PASSES = 10;
 export const IDLE_SHARE = 0.25;
 export const HOLD_REASONS = ['collision', 'memory', 'lock', 'usage', 'priority', 'worktree', 'preview-build'];
+// The holds the pass places on every eligible ticket it left unspawned (`why`).
+const PASS_WIDE = ['memory', 'lock', 'usage'];
 // The hold reason of a ticket its worktree held (pass.mjs busyWorktree's cause): `slot` is the push of
 // its last worker's commits waiting on the preview-build slots, any other cause the worktree itself.
 export const busyReason = (cause) => (cause === 'slot' ? 'preview-build' : 'worktree');
@@ -57,7 +59,7 @@ export function heldCounts({ collision = 0, unspawned = 0, why = null, priority 
   held.collision = collision;
   held.priority = priority;
   for (const r of busy) held[r] += 1;
-  if (why && !['collision', 'priority', 'worktree', 'preview-build'].includes(why) && HOLD_REASONS.includes(why)) held[why] += unspawned;
+  if (PASS_WIDE.includes(why)) held[why] += unspawned;
   return held;
 }
 
@@ -70,7 +72,7 @@ export function heldCounts({ collision = 0, unspawned = 0, why = null, priority 
 // cloudArchiveWait), is `archive` whatever else held it, as desk-q names that wait first. The keys come
 // in `order`, the queue's (a key it lacks last), so the first held is the highest ranked.
 export function heldBy({ collisions = [], unspawned = [], why = null, held = false, archive = [], priority = [], busy = {}, order = [] }) {
-  const rest = why && !['collision', 'priority', 'worktree', 'preview-build'].includes(why) && HOLD_REASONS.includes(why) ? why : held ? 'other' : 'slots';
+  const rest = PASS_WIDE.includes(why) ? why : held ? 'other' : 'slots';
   const byPriority = new Set(priority);
   const by = { ...Object.fromEntries(unspawned.map((k) => [k, byPriority.has(k) ? 'priority' : busy[k] ?? rest])), ...Object.fromEntries(collisions.map((k) => [k, 'collision'])),
     ...Object.fromEntries(archive.map((k) => [k, 'archive'])) };
