@@ -357,7 +357,7 @@ const refused = ['set ai-agents reviews 4', 'default coding 1', 'add opencode-go
 });
 t('DS-1275 AC20 every write command exits 4 in a worker, saying so', `${refused.join(',')} ${readFileSync(S2, 'utf8') === snap}`, 'true,true,true,true,true true');
 
-// ---- DS-1696: a Go subscription's account and plan, set by hand, its plan one the newest bench
+// ---- A Go subscription's account and plan, set by hand, its plan one the newest bench
 // report's plan table names. Its own usage dir, so the bench rows the rest of this file reads stay as they are.
 const U2 = join(T, 'usage-plans');
 mkdirSync(U2, { recursive: true });

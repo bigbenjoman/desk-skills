@@ -428,7 +428,7 @@ t('a run whose spend was never recorded makes the reading unreadable, as it hold
 t('DS-1276 AC2 a row with no plan reads the plan table\'s', G.goReading({ sub: { ...subA, plan: null }, entries: goLines, limit: { limit: 15, plan: 'Go Plus' }, benchKey: keyA, now }).plan, 'Go Plus');
 t('DS-1276 AC2 the row\'s own plan comes first', G.goReading({ sub: subB, entries: goLines, limit: { limit: 15, plan: 'Go Plus' }, benchKey: keyA, now }).plan, 'Go');
 t('DS-1276 AC2 the plan table names its row\'s plan with the limit', JSON.stringify(Q.goLimit({ ok: true, path: 'p', plans: [{ provider: 'OpenCode', plan: 'Go Plus', windows: [{ name: 'monthly', hours: 720, size: 60, unit: 'usd' }], serves: [{ model: 'opencode-go/kimi-k3' }] }] }, { model: 'opencode-go/kimi-k3' })), JSON.stringify({ limit: 60, plan: 'Go Plus' }));
-// DS-1696 AC3: a row whose plan the newest bench report's plan table names takes that plan's monthly limit.
+// A row whose plan the newest bench report's plan table names takes that plan's monthly limit.
 const monthly = (size) => [{ name: 'monthly', hours: 720, size, unit: 'usd' }];
 const goTable = { ok: true, path: 'new.json', plans: [
   { provider: 'OpenCode', plan: 'Go', windows: monthly(12), serves: [{ model: 'opencode-go/kimi-k3' }] },

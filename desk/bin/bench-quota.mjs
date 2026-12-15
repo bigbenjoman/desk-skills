@@ -27,7 +27,7 @@ import { BENCH_CAP_KEY, BENCH_RESERVE_KEY, benchRunLimitKey, benchSettingError a
 import { loginProbeLog, probeNow, readLoginUsage, usageDir } from './usage-probe.mjs';
 import { loginOf } from './claude-logins.mjs';
 import { cutText } from './cut-text.mjs';
-import { defaultLogin, loginAccount, login as makeLogin } from './logins.mjs';
+import { defaultLogin, isGoModel, loginAccount, login as makeLogin } from './logins.mjs';
 import { readCodexUsage } from './codex-usage.mjs';
 import { planFor } from './bench-report.mjs';
 import { alive } from './dir-lock.mjs';
@@ -345,9 +345,8 @@ function monthLimit(plan, served) {
 }
 
 // The plan table's OpenCode Go rows: an OpenCode provider's, or one serving an OpenCode Go model.
-const servesGo = (s) => lower(s?.model).startsWith(`${GO}/`);
 export const goPlans = (plans) => (plans?.ok ? plans.plans.filter((p) => typeof p.plan === 'string' && p.plan
-  && (lower(p.provider).startsWith('opencode') || (Array.isArray(p.serves) && p.serves.some(servesGo)))) : []);
+  && (lower(p.provider).startsWith('opencode') || (Array.isArray(p.serves) && p.serves.some((s) => isGoModel(s?.model))))) : []);
 
 // The monthly limit of Go plan `name` for `model`: that plan row's own entry for the model, else the
 // plan's windows. Null where the table names no such Go plan.  -> null | { limit, plan } | { why }
