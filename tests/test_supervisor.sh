@@ -1469,13 +1469,12 @@ check "DS-1680 AC1: and the next tick that skips it starts no caffeinate" '[ ! -
 kill "$HELDCAF" 2>/dev/null; wait "$HELDCAF" 2>/dev/null
 rm -f "$KA" "$T/pass.awake"
 # A skipping tick still starts the merge driver for the held ticket, and the driver takes the repo's
-# lock only after its setup: until then it is work, so the hold stays.
+# lock only after its setup: until then it is work, so the tick ends holding sleep off. (Its first
+# keep-awake, before the round, rightly finds nothing running: the last tick's driver has exited.)
 echo setup > "$T/driver.mode"
-"$T/fakes/held/caffeinate" 60 & HELDCAF=$!
-sleep 0.3; karec "$HELDCAF" "$(kastart "$HELDCAF")"
-n=$(started); out=$(tick)
-check "DS-1680: a skipping tick that starts the merge driver keeps the hold while the driver has not taken its lock" 'tail -8 "$LOG" | grep -q "skipped as unchanged" && [ "$(started)" = $((n + 1)) ] && [ ! -e "$RL/pid" ] && kill -0 "$HELDCAF" 2>/dev/null && [ -e "$KA" ]'
-SETUPDRV=$(drv pid); kill "$SETUPDRV" 2>/dev/null; kill "$HELDCAF" 2>/dev/null; wait "$HELDCAF" 2>/dev/null
+n=$(started); out=$(tick); kawait; SETUPCAF=$(ka pid)
+check "DS-1680: a skipping tick that starts the merge driver holds sleep off while the driver has not taken its lock" 'tail -8 "$LOG" | grep -q "skipped as unchanged" && [ "$(started)" = $((n + 1)) ] && [ ! -e "$RL/pid" ] && [ -n "$SETUPCAF" ] && kill -0 "$SETUPCAF" 2>/dev/null && tail -1 "$LOG" | grep -q "keep-awake: holding"'
+SETUPDRV=$(drv pid); kill "$SETUPDRV" "$SETUPCAF" 2>/dev/null
 i=0; while kill -0 "$SETUPDRV" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
 rm -f "$KA" "$T/driver.mode"
 rm -f "$T/verdict.json"; verdict "$NOTHING"
