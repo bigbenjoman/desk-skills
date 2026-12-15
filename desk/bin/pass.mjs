@@ -10576,7 +10576,7 @@ runPhase({
 });
 const HOLD = holdOf({
   spawned: report.spawned.length, eligible: eligible.length, held, baseHold, baseLag, baseWhy: baseNotSynced, lowMemory, harmWhy, availGB, minAvailGB: MIN_AVAIL_GB,
-  lockHold: LOCK_HELD?.hold ?? null, machine: MACHINE, repoUnlocked, repoLine, repo: REPO, concurrency,
+  lockHold: LOCK_HELD?.hold ?? null, machine: MACHINE, slotted: slotFull, repoUnlocked, repoLine, repo: REPO, concurrency,
   person: PERSON.on ? { cap: PERSON.cap.cap, room: PERSON_ROOM, used: PERSON_USED, busy: PERSON_BUSY, since: PERSON.next.since, slots: ticketSlots } : null,
   heldBack: heldBack.map((r) => r.key),
   bins: { queue: join(SHOWN_BIN, 'queue.mjs'), pass: join(SHOWN_BIN, 'pass.mjs') },

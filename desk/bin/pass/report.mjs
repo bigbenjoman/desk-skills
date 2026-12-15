@@ -531,7 +531,8 @@ function eligibilityAction(text, bins) {
 //   scope    machine, repo or batch: what the cause holds
 //   numbers  the figures it was read from, or null
 //   holders  the test lock's holders (test-lock only, else [])
-//   tickets  the tickets it kept waiting, where the pass names them, else []
+//   tickets  the tickets it kept waiting, where the pass names them, else []: a machine hold names those
+//            the spawn loop refused a local slot (`s.slotted`), never one that waited on anything else
 //   action   { text, cmd } where the person can clear it, else null
 //   detail   the line of another module's it quotes (the machine or repo budget's, the base lag, an
 //            eligibility hold's words), where heldText says it as it is
@@ -556,7 +557,7 @@ export function holdOf(s) {
   if (s.harmWhy) return h('harm', 'machine', { detail: s.harmWhy });
   if (s.lowMemory) return h('memory', 'machine', { numbers: { availGB: s.availGB, minAvailGB: s.minAvailGB } });
   if (s.lockHold) return s.lockHold;
-  if (s.machine.room <= 0) return h('machine', 'machine', { numbers: { room: s.machine.room }, detail: s.machine.line });
+  if (s.machine.room <= 0) return h('machine', 'machine', { numbers: { room: s.machine.room }, detail: s.machine.line, tickets: [...new Set(s.slotted ?? [])] });
   if (s.repoUnlocked) return h('repo-cap', 'repo', { numbers: { unlocked: true }, detail: s.repoLine });
   if (s.repo.room <= 0) return h('repo-cap', 'repo', { numbers: { room: s.repo.room }, detail: s.repo.line });
   // Only where the person-use cap is what binds: it left the batch no room (`room`), and the slots the

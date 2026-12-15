@@ -3,8 +3,8 @@
 // worker-cap-adjust did not write. A pass held only by that cap is a hold the person chose, not a stall:
 // the repo-stalled check raises nothing for it (repo-stall.mjs stallOf), the pass's why-idle line names
 // the cap and its note (pass/report.mjs whyIdle), and a promised flow that needs a spawn reads it as the
-// cause rather than a broken flow (promises.mjs `spawns`). A cap worker-cap-adjust lowered, and a machine
-// held by its memory ceiling, are neither.
+// cause rather than a broken flow, for the tickets that pass refused a local slot (promises.mjs `spawns`).
+// A cap worker-cap-adjust lowered, and a machine held by its memory ceiling, are neither.
 import * as E from './desk-env.mjs';
 import { isOverride } from './machine.mjs';
 
@@ -33,3 +33,8 @@ export function handCapHold(hold, cap) {
   const c = cap === undefined ? handCap() : cap;
   return c ? `the machine's worker cap (autopilot-concurrency) is ${c.value}, set by hand: "${c.why}"` : null;
 }
+
+// Those words where that hold refused ticket `key` a local slot, else null. A machine hold names each
+// ticket its pass refused one (`tickets`, pass/report.mjs holdOf), so a ticket it does not name waited on
+// something the cap never gates: a send to its live cloud session, a cloud session, another batch's pass.
+export const handCapRefused = (hold, key, cap) => (key != null && (hold?.tickets ?? []).includes(key) ? handCapHold(hold, cap) : null);

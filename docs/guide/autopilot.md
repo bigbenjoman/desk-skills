@@ -183,7 +183,7 @@ happened; a fix or capture try whose PR merged or closed before it started is no
 try the pass ended with no worker because its PR moved past the head the try was made for. `desk-env promises` prints, for this
 computer and repo, each flow's last evidence and whether it is inside its window: `working`,
 `BROKEN`, or `n/a` where the flow is not owed here (a WSL-only flow on macOS, a supervisor flow in a
-repo whose batches a session runs, a pass while the batch is idle, a free slot no pass had, an upload of screenshots already uploaded or of a ticket whose upload the pass already settled, or a flow that needs a spawn on this computer while a machine worker cap set by hand leaves its batch no slot). A broken flow with an open ticket names it, and one whose ticket Jira reads done is uncovered again; `desk-env promises
+repo whose batches a session runs, a pass while the batch is idle, a free slot no pass had, an upload of screenshots already uploaded or of a ticket whose upload the pass already settled, or a flow that needs a spawn while a machine worker cap set by hand refused each ticket it was called for a slot on this computer). A broken flow with an open ticket names it, and one whose ticket Jira reads done is uncovered again; `desk-env promises
 --findings` adds a finding for each of the others. The supervisor checks them once an hour on its
 own: each flow that stops gets one item on `/desk-needs-you`, saying why the flow was due, and, where no open ticket covers it, one
 serious desk finding naming the flow, its promise and the evidence missing, and neither is added again

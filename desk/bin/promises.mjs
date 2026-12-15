@@ -46,10 +46,12 @@
 // delivered, and calls for nothing; so is any shot of a ticket a queue records images_uploaded for,
 // which the pass has settled, and any taken before its ticket's PRs all merged or closed.
 //
-// A flow with `spawns` needs a worker started for it: `local` on this computer, `either` here or in a
-// cloud session. While a machine worker cap set by hand held the last pass of the batch owing it
-// (hand-cap.mjs, `ctx.capHeld`), its broken row reads n/a naming the cap, not stopped; for `either` only
-// where the repo starts no cloud sessions (`ctx.cloudStarts`), as the machine cap never gates those.
+// A flow with `spawns` needs a worker started for it, and its trigger's named group `key` captures the
+// ticket each call is for. Its broken row reads n/a naming the cap, not stopped, only where a machine
+// worker cap set by hand refused every call still owed a local slot: the last pass of the batch whose log
+// holds the call was held at that cap, and its hold names the call's ticket among those it refused one
+// (hand-cap.mjs handCapRefused, `ctx.capHeld`). A call for a ticket that hold does not name (one sent to
+// its live cloud session, one waiting for a cloud session, one another batch owes) leaves the row broken.
 //
 // A broken row records why the flow was due (`due`: the trigger's call, else the `when` conditions it
 // is owed under, else that it is owed on every machine); the hourly watch raises nothing without one.
@@ -67,7 +69,7 @@ import {
   readRuns,
   refLabel,
 } from './findings-log.mjs';
-import { handCapHold } from './hand-cap.mjs';
+import { handCapRefused } from './hand-cap.mjs';
 import { tailText } from './harvest.mjs';
 import {
   attachArchive,
@@ -213,7 +215,7 @@ export const FLOWS = Object.freeze([
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^BASE GATE: passed on .*, the last\\)' }, when: SUPERVISED },
   { id: 'handoff-spawn', what: 'after a worker hands off, the next pass starts a fresh worker at the same stage', source: 'docs/guide/install.md "starts a fresh worker at the same stage"',
     window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^spawned: (.* )?\\S+ (fresh session from Stage \\S+ \\(handed off|in a cloud session on )' },
-    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^advanced: .*handed off .*: queued for a fresh session from Stage' }, when: SUPERVISED, spawns: 'either' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '(?:^advanced: | \\| )(?<key>\\S+) handed off [^|]*: queued for a fresh session from Stage' }, when: SUPERVISED, spawns: true },
   // Told: the hook asked the session to re-arm its lost loop. Then the re-arm, or the session's why it could not.
   { id: 'loop-rearm', what: 'a session told its /loop is lost re-arms it, and the re-arm is logged for needs-you', source: 'docs/guide/install.md "it tells the session\'s next turn to re-arm the loop"',
     window: '2h', evidence: { kind: 'log', path: LOOP_TICKS, pattern: '"rearmed_at":"(?<at>[^"]+)"|"why":"' },
@@ -246,11 +248,11 @@ export const FLOWS = Object.freeze([
     when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['baseline-checks', 'on']], perm: 'batch-base-push' } },
   { id: 'worker-resume', what: 'a worker a reboot or crash killed is resumed in its own session', source: 'skills/desk-autopilot/SKILL.md "how often a worker a reboot or crash killed is resumed in its own session"',
     window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^spawned: .*\\S+ resumed (after it was killed|after its stop for a planned reboot)' },
-    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '(killed before it finished \\(.*\\): queued to resume|stopped for a planned reboot .*: queued to resume)' },
-    when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['resume-killed', '!0']] }, spawns: 'local' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '(?<key>\\S+) (killed before it finished \\(.*?\\): queued to resume|stopped for a planned reboot .*?: queued to resume)' },
+    when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['resume-killed', '!0']] }, spawns: true },
   { id: 'capture-try', what: 'a _drag_ cell left in a PR body goes to a capture worker, once per PR', source: 'skills/desk-autopilot/SKILL.md "to a capture worker on the PR\'s branch (`captureTry`, once per PR"',
     window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^spawned: .*\\(capture try on PR #\\d+[),]|(^spawned: | \\| )\\S+: capture try on PR #\\d+ sent to its cloud session ' },
-    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'capture try: \\S+ (requeued|sent) for PR #(?<pr>\\d+) — ' }, when: SUPERVISED, spawns: 'either' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'capture try: (?<key>\\S+) (requeued|sent) for PR #(?<pr>\\d+) — ' }, when: SUPERVISED, spawns: true },
   // The crash line that promises a retry is not itself the retry: a later upload line for a PR is.
   { id: 'upload-retry', what: 'a crashed image upload is retried once by a later pass', source: 'skills/desk-autopilot/SKILL.md "a later pass retries it once from the same directory"',
     window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: `${IMAGES_PLACED}|image upload to PR #\\d+ (placed no image|crashed (?![^|]*the next pass tries it again))` },
@@ -278,9 +280,9 @@ export const FLOWS = Object.freeze([
   { id: 'fix-try', what: 'the pass sends a red PR back to a fix worker', source: 'skills/desk-autopilot/SKILL.md "checks the pass never sends back to a fix worker"',
     window: '2h', evidence: { kind: 'log', path: BATCH_LOGS,
       pattern: `^spawned: .*\\(${FIX_TRY_LABEL} on PR #\\d+[),]|(^spawned: | \\| )\\S+: ${FIX_TRY_LABEL} on PR #\\d+ sent to its cloud session ` },
-    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'fix try \\d+ of \\d+( \\([^)]*\\))?: \\S+ (requeued|sent) for PR #(?<pr>\\d+) — ',
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'fix try \\d+ of \\d+( \\([^)]*\\))?: (?<key>\\S+) (requeued|sent) for PR #(?<pr>\\d+) — ',
       // pass.mjs fixTryStale: a queued try whose PR merged, closed or moved past its head ends with no worker.
-      settled: `its ${FIX_TRY_LABEL} on PR #(?<pr>\\d+) was not (spawned|spawned again|resumed), [^|]*: the try is finished(?![^|]*\\(dry run)` }, when: SUPERVISED, spawns: 'either' },
+      settled: `its ${FIX_TRY_LABEL} on PR #(?<pr>\\d+) was not (spawned|spawned again|resumed), [^|]*: the try is finished(?![^|]*\\(dry run)` }, when: SUPERVISED, spawns: true },
 ]);
 
 // '15m', '6h', '2d' as milliseconds; null for anything else.
@@ -327,6 +329,7 @@ export function rowErrors(f) {
       else try { new RegExp(f.trigger.settled); } catch { out.push(`${f?.id}: trigger settled pattern does not compile`); }
     }
   }
+  if (f?.spawns && !(f.trigger?.kind === 'log' && String(f.trigger.pattern).includes('(?<key>'))) out.push(`${f?.id}: a flow that spawns needs a log trigger naming each call's ticket, (?<key>...)`);
   if (f?.when?.lever != null && !/^[a-z0-9-]+$/.test(f.when.lever)) out.push(`${f?.id}: when lever "${f.when.lever}" is not a lever name`);
   if (ev.kind === 'workflow' && !ev.workflow) out.push(`${f?.id}: workflow evidence has no workflow file`);
   if (f?.ticket != null && !/^[A-Z][A-Z0-9]*-\d+$/.test(f.ticket)) out.push(`${f?.id}: ticket "${f.ticket}" is not a key`);
@@ -504,8 +507,9 @@ function settledShots(queueDir) {
 }
 
 // The newest call per PR that trigger `t` logged after `since` (ms, null for any), newest first, as
-// { calls: [{ pr, at }], ended }: a call its `settled` line follows for the same PR (in the same log,
-// else at a later time) is left out, and `ended` counts those.
+// { calls: [{ pr, at, p, key }], ended }: `p` the log holding the call and `key` the ticket it names. A
+// call its `settled` line follows for the same PR (in the same log, else at a later time) is left out,
+// and `ended` counts those.
 function prCalls(t, ctx, since) {
   const calls = new Map();
   let ended = 0;
@@ -513,26 +517,51 @@ function prCalls(t, ctx, since) {
     const pr = m.groups.pr, c = calls.get(pr);
     if (k === 1) {
       if (c && (c.p === p || at > c.at)) { calls.delete(pr); ended += 1; }
-    } else if (at != null && (since == null || at > since)) calls.set(pr, { p, at: Math.max(at, c?.at ?? at) });
+    } else if (at != null && (since == null || at > since)) calls.set(pr, { p, key: m.groups.key, at: Math.max(at, c?.at ?? at) });
   }
-  return { calls: [...calls].map(([pr, c]) => ({ pr, at: c.at })).sort((a, b) => b.at - a.at), ended };
+  return { calls: [...calls].map(([pr, c]) => ({ pr, ...c })).sort((a, b) => b.at - a.at), ended };
 }
 
 // Whether a trigger's calls name the PR each is for, so a merge or close can settle one.
 const perPr = (t) => t.kind === 'log' && t.pattern.includes('(?<pr>');
 
-// The newest call after `since` whose PR is still open and whose try the pass did not end unrun, as
-// { at } (null when every one is settled, with `ended` the count the pass ended), or { error } when
-// GitHub did not say.
-function openCall(t, ctx, since) {
+// The newest call after `since` whose PR is still open, whose try the pass did not end unrun, and which
+// `held` does not excuse (capRefused: the hand-set cap's words for a call it kept from starting), as
+// { at }. Where `held` excuses every open one, the newest of them with those words, { at, held }. With
+// none open, { at: null, ended } (`ended` the count the pass ended), or { error } when GitHub did not say.
+function openCall(t, ctx, since, held = () => null) {
   const { calls, ended } = prCalls(t, ctx, since);
   if (calls.length && !ctx.ghRepo) return { error: 'no <gh-repo> to read its PRs in' };
+  let excused = null;
   for (const c of calls) {
     const state = (ctx.gh ?? ghJson)(['pr', 'view', c.pr, '--repo', ctx.ghRepo, '--json', 'state'])?.state;
     if (!state) return { error: `GitHub did not answer for PR #${c.pr} in ${ctx.ghRepo}` };
-    if (state === 'OPEN') return { at: c.at };
+    if (state !== 'OPEN') continue;
+    const why = held(c);
+    if (!why) return { at: c.at };
+    excused ??= { at: c.at, held: why };
   }
-  return { at: null, ended };
+  return excused ?? { at: null, ended };
+}
+
+// The words for the machine worker cap set by hand that refused call `c` ({ p, key }) a local slot, else
+// null: the last pass of the batch whose log `p` holds the call (its name under `batches/`, null for the
+// standing batch's own log) was held at that cap, and its hold names the call's ticket (`ctx.capHeld`).
+function capRefused(ctx, c) {
+  if (!c?.p || !c.key) return null;
+  try { return ctx.capHeld?.(/\/batches\/([^/]+)\/[^/]+$/.exec(c.p)?.[1] ?? null, c.key) ?? null; } catch { return null; }
+}
+
+// Those words where the cap refused every call trigger `t` logged after `since` (ms, null for any), each
+// still unanswered, else null: one call it did not refuse is a flow that stopped.
+function everyCallRefused(t, ctx, since) {
+  let words = null;
+  for (const { p, m, at } of logMatches(t, ctx)) {
+    if (at == null || (since != null && at <= since)) continue;
+    words = capRefused(ctx, { p, key: m.groups?.key });
+    if (!words) return null;
+  }
+  return words;
 }
 
 // The default GitHub reader: `gh` with its JSON output, null when it fails or times out.
@@ -618,38 +647,6 @@ export function check(flows, ctx, now = ctx.now ?? Date.now()) {
 }
 
 function rowsOf(flows, ctx, now) {
-  return flowRows(flows, ctx, now).map((r, i) => capHeld(flows[i], ctx, r));
-}
-
-// A broken row of a flow that needs a spawn (`spawns`) while a machine worker cap set by hand leaves no
-// slot (`ctx.capHeld()`, the words for it, hand-cap.mjs handCapHold) is held on purpose: n/a, naming the
-// cap, never a stopped flow. -> the row as it was otherwise.
-// Only a spawn that needed a local slot: `spawns: 'either'` may start in a cloud session, which the machine
-// cap never gates, so it is excused only where this repo starts none (`ctx.cloudStarts()` false). And only
-// the cap that held the batch owing it: the one whose log holds the newest call (`batchOf`).
-function capHeld(f, ctx, r) {
-  if (!f.spawns || !broken(r)) return r;
-  let held = null;
-  try {
-    const local = f.spawns !== 'either' || ctx.cloudStarts?.() === false;
-    const owing = local && f.trigger ? callBatch(f.trigger, ctx) : undefined;
-    held = owing === undefined ? null : ctx.capHeld?.(owing) ?? null;
-  } catch { held = null; }
-  if (!held) return r;
-  const { due: _due, ...rest } = r;
-  return { ...rest, state: 'n/a', why: `${held}, and it leaves no slot to start one: ${r.why}` };
-}
-
-// The batch whose log holds trigger `t`'s newest call: its name under `batches/`, null for the standing
-// batch's own log, undefined with no call found.
-function callBatch(t, ctx) {
-  let at = null, p = null;
-  for (const m of logMatches(t, ctx)) if (m.at != null && (at == null || m.at >= at)) ({ at, p } = m);
-  if (p == null) return undefined;
-  return /\/batches\/([^/]+)\/[^/]+$/.exec(p)?.[1] ?? null;
-}
-
-function flowRows(flows, ctx, now) {
   return flows.map((f) => {
     const base = { id: f.id, what: f.what, window: f.window, ticket: f.ticket ?? null, last: null, age: null };
     const bad = rowErrors(f);
@@ -673,12 +670,16 @@ function flowRows(flows, ctx, now) {
       }
       const within = Math.max(0, now - called);
       if (within <= parseSpan(f.window)) return { ...base, ...seen, state: 'ok', why: `called for ${spanWords(within)} ago, due within ${f.window}` };
+      // A flow that needs a spawn, while a machine worker cap set by hand refused every call still owed a
+      // local slot, is held on purpose (`cap`, the words for it): n/a naming the cap, never a stopped flow.
+      let cap = null;
       if (perPr(f.trigger)) {
-        const open = openCall(f.trigger, ctx, e.at);
+        const open = openCall(f.trigger, ctx, e.at, f.spawns ? (c) => capRefused(ctx, c) : undefined);
         if (open.error) return { ...base, ...seen, state: 'unread', why: open.error };
         if (open.at == null) return { ...base, ...seen, state: 'n/a', why: open.ended ? 'each try it was called for ended before it started: the pass ended it with no worker, or its PR merged or closed' : 'the PR of each try it was called for merged or closed before the try started' };
         called = open.at;
-      }
+        cap = open.held ?? null;
+      } else if (f.spawns) cap = everyCallRefused(f.trigger, ctx, e.at);
       if (f.trigger.uploaded) {
         const live = liveShot(f.trigger, ctx);
         if (live.error) return { ...base, ...seen, state: 'unread', why: live.error };
@@ -687,9 +688,9 @@ function flowRows(flows, ctx, now) {
         if (now - live.at <= parseSpan(f.window)) return { ...base, ...seen, state: 'ok', why: `called for ${spanWords(Math.max(0, now - live.at))} ago, due within ${f.window}` };
         called = live.at;
       }
-      const since = Math.max(0, now - called);
-      return { ...base, ...seen, state: e.at == null ? 'never' : 'late', why: `called for ${spanWords(since)} ago (${evidenceWords({ evidence: f.trigger })}), and no ${evidenceWords(f)} since`,
-        due: `${evidenceWords({ evidence: f.trigger })} called for it at ${new Date(called).toISOString()}` };
+      const why = `called for ${spanWords(Math.max(0, now - called))} ago (${evidenceWords({ evidence: f.trigger })}), and no ${evidenceWords(f)} since`;
+      if (cap) return { ...base, ...seen, state: 'n/a', why: `${cap}, and it leaves no slot to start one: ${why}` };
+      return { ...base, ...seen, state: e.at == null ? 'never' : 'late', why, due: `${evidenceWords({ evidence: f.trigger })} called for it at ${new Date(called).toISOString()}` };
     }
     if (e.at == null) return { ...base, state: 'never', why: `no ${f.evidence.kind} evidence: ${evidenceWords(f)}`, due: owedWords(f) };
     const late = seen.age > parseSpan(f.window);
@@ -1057,9 +1058,8 @@ export function liveContext(E) {
     machine: (k) => quiet(() => E.machineValue(k), null),
     perm: (k) => quiet(() => E.permission(k), 'no'),
     lever: (k) => quiet(() => E.leverOn(k), false),
-    // The hand-set cap's words where it held the last pass of batch `b` (null: the standing batch), else null.
-    capHeld: (b) => quiet(() => (queueDir ? handCapHold(readQueueAt(b == null ? join(queueDir, 'queue.json') : join(queueDir, 'batches', b, 'queue.json'))?.pass?.hold) : null), null),
-    // Whether this repo starts cloud sessions at all (§3b Worker location and Cloud sessions at once).
-    cloudStarts: () => quiet(() => E.workerLocation() !== 'local' && E.cloudSessions().n > 0, true),
+    // The hand-set cap's words where the last pass of batch `b` (null: the standing batch) was held at it
+    // and refused ticket `key` a local slot, else null.
+    capHeld: (b, key) => quiet(() => (queueDir ? handCapRefused(readQueueAt(b == null ? join(queueDir, 'queue.json') : join(queueDir, 'batches', b, 'queue.json'))?.pass?.hold, key) : null), null),
   };
 }
