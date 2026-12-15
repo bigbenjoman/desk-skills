@@ -9466,7 +9466,7 @@ const repoGql = (query, vars = {}) => {
   try { const v = E.declaredValue('infra-owner'); owner = v && !/^(you|none|todo)$/i.test(v.trim()) ? v.trim() : null; } catch { /* unread: none named */ }
   // A reviewer new to the record, or a PR new to its waits, is read from GitHub (gate-reviewer.mjs seeded).
   const seed = (login, prs, cold) => GR.seedRead(repoGql, GH_REPO, login, prs, cold);
-  out.push(...GR.reviewerStep(E.repoStateOf(STATE), { seen: externalSeen, waits: externalWaits, owner, repo: GH_REPO, dry: DRY, batch: E.batchName() ?? null, live: liveNamed(), seed, urgent: BASE_RED ? (k) => E.isBaseRedKey(k, DEFAULT_BRANCH) : null }));
+  out.push(...GR.reviewerStep(E.repoStateOf(STATE), { seen: externalSeen, waits: externalWaits, owner, repo: GH_REPO, dry: DRY, batch: E.batchName() ?? null, live: liveNamed(), seed, urgent: BASE_RED ? (k) => E.isBaseRedKey(k, DEFAULT_BRANCH) : null, hours: checkinTimesNow() }));
 }
 // Each merged ticket's PR time by stage (merge-stages.mjs stagesStep), read from its GitHub timeline
 // once it has merged, a few a pass, into the repo's merge-stages.jsonl and, with the ledger lever on,
