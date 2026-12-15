@@ -7,6 +7,7 @@
 // tracker. Scratch directories only.
 import {
   ADMIT_RETRY_MS,
+  ADMIT_TRIES,
   CANDIDATES_EVERY_MS,
   OWN_GAP_MS,
   OWN_WAIT_MS,
@@ -437,11 +438,12 @@ t('#1484 AC1 the §1 row read as the person, none and TODO as unset', ['712020:0
 
   // admitRun: the listing's offered entries, the admit stubbed: it assigns an unassigned one at assign-self yes, as intake.mjs does.
   const now = Date.parse('2026-11-28T12:00:00Z');
-  const runWith = (S, offered, { admitted = () => true, own = false, assignSelf = 'yes', at = now, dry = false, landed = {}, away = {}, on = true, design = null } = {}) => {
+  const runWith = (S, offered, { admitted = () => true, retry = () => false, own = false, assignSelf = 'yes', at = now, dry = false, landed = {}, away = {}, on = true, design = null } = {}) => {
     const calls = { admit: [], list: 0 };
     const lines = admitRun({ state: S, base: 'main', now: at, dry, assignSelf, on, checks: checks(landed, away), design,
       list: () => { calls.list++; return { result: { ok: true, offered: offered.map((c) => ({ ...c, own: own || c.own })) } }; },
-      admit: (k) => { calls.admit.push(k); return admitted(k) ? { admitted: true, assigned: assignSelf === 'yes' && !own } : { admitted: false, why: `not admitted ${k}: open questions` }; } });
+      admit: (k) => { calls.admit.push(k); return admitted(k) ? { admitted: true, assigned: assignSelf === 'yes' && !own }
+        : retry(k) ? { admitted: false, retry: true, why: `not admitted ${k}: the usage limit` } : { admitted: false, why: `not admitted ${k}: open questions` }; } });
     return { lines, calls, kept: (() => { try { return JSON.parse(readFileSync(join(S, 'candidate-admit.json'), 'utf8')); } catch { return null; } })() };
   };
   {
@@ -463,13 +465,33 @@ t('#1484 AC1 the §1 row read as the person, none and TODO as unset', ['712020:0
   }
   {
     const S = scratch('candidates-admit-refused-');
-    const r = runWith(S, [cand('ACME-30'), cand('ACME-31')], { admitted: (k) => k !== 'ACME-30' });
-    t('#1710 AC2 a candidate the admit refuses stops the run: one admit a pass', [r.calls.admit, r.lines], [['ACME-30'],
-      ['free slot: refused ACME-30 (not admitted ACME-30: open questions)', 'free slot: admitted nothing: the one candidate tried this run was refused']]);
-    const next = runWith(S, [cand('ACME-30'), cand('ACME-31')], { at: now + CANDIDATES_EVERY_MS });
-    t('#1710 AC2 it is passed over next run, and the next candidate admitted', next.calls.admit, ['ACME-31']);
+    const r = runWith(S, [cand('ACME-30'), cand('ACME-31'), cand('ACME-32')], { admitted: (k) => k !== 'ACME-30' });
+    t('DS-1704 AC1 a candidate the admit refuses does not stop the run: the next is tried and admitted', [r.calls.admit, r.kept.admitted, r.lines], [['ACME-30', 'ACME-31'], { key: 'ACME-31', note: 'assigned to you' },
+      ['free slot: admitted ACME-31 (assigned to you)', 'free slot: refused ACME-30 (not admitted ACME-30: open questions)']]);
+    t('DS-1704 AC1 the refused one is kept under refused with its reason, and passed over', [r.kept.refused, Object.keys(r.kept.passed_over), r.kept.why],
+      [[{ key: 'ACME-30', why: 'not admitted ACME-30: open questions' }], ['ACME-30'], null]);
+    const next = runWith(S, [cand('ACME-30'), cand('ACME-32')], { at: now + CANDIDATES_EVERY_MS });
+    t('DS-1704 AC4 a run within ADMIT_RETRY_MS passes the refused one over, as before', next.calls.admit, ['ACME-32']);
     const day = runWith(S, [cand('ACME-30')], { at: now + 2 * CANDIDATES_EVERY_MS + ADMIT_RETRY_MS });
     t('#1710 after a day it is tried again', day.calls.admit, ['ACME-30']);
+  }
+  {
+    const S = scratch('candidates-admit-all-refused-');
+    const r = runWith(S, ['ACME-33', 'ACME-34', 'ACME-35', 'ACME-36', 'ACME-37'].map((k) => cand(k)), { admitted: () => false });
+    t('DS-1704 AC2 with every candidate refused the run tries ADMIT_TRIES admits and stops, saying why', [ADMIT_TRIES, r.calls.admit, r.kept.admitted, r.lines.at(-1)],
+      [3, ['ACME-33', 'ACME-34', 'ACME-35'], null, 'free slot: admitted nothing: the 3 candidates tried this run were refused, the most one run tries']);
+    t('DS-1704 AC2 the three tried are passed over, the two untried are not', Object.keys(r.kept.passed_over), ['ACME-33', 'ACME-34', 'ACME-35']);
+    const S2 = scratch('candidates-admit-two-refused-');
+    const two = runWith(S2, [cand('ACME-38'), cand('ACME-39')], { admitted: () => false });
+    t('DS-1704 AC2 fewer candidates than the cap: each is tried once, and the run says so', [two.calls.admit, two.lines.at(-1)],
+      [['ACME-38', 'ACME-39'], 'free slot: admitted nothing: the 2 candidates tried this run were refused']);
+  }
+  {
+    const S = scratch('candidates-admit-limit-');
+    const r = runWith(S, [cand('ACME-45'), cand('ACME-46')], { admitted: () => false, retry: (k) => k === 'ACME-45' });
+    t('DS-1704 AC3 a usage limit or service error stops the run at once, trying no other candidate', [r.calls.admit, r.lines], [['ACME-45'],
+      ['free slot: refused ACME-45 (not admitted ACME-45: the usage limit)', 'free slot: admitted nothing: the admit of ACME-45 met a usage limit or a service error, so no other candidate was tried']]);
+    t('DS-1704 AC3 and it is not passed over: the next run tries it again', [r.kept.passed_over, runWith(S, [cand('ACME-45')], { at: now + CANDIDATES_EVERY_MS }).calls.admit], [{}, ['ACME-45']]);
   }
   {
     const S = scratch('candidates-admit-assign-');

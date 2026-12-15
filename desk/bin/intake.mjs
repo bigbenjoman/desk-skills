@@ -1290,9 +1290,12 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
   const refuse = (key, text) => { refused.push(key); say(`not admitted ${key}: ${text}`); };
   // The refused tickets a usage limit stopped, refused or put off: each is admitted again once it lifts.
   const limited = new Set();
+  // The refused tickets a service failed for (the queue or GitHub unread, a triage that failed short of a
+  // usage limit), no fault of the ticket's: a caller admitting unattended stops there (candidates.mjs admitRun).
+  const failed = new Set();
   // The tickets ownTicket assigned to the person in this call, for a caller that says so (candidates.mjs admitRun).
   const assigned = [];
-  const done = (extra = {}) => ({ ran: true, lines, admitted, refused, limited: [...limited], plan, epics, assigned, ...extra });
+  const done = (extra = {}) => ({ ran: true, lines, admitted, refused, limited: [...limited], failed: [...failed], plan, epics, assigned, ...extra });
   // Starting a standing batch has no plan approval, so it needs what standing intake needs.
   const mayStart = E.permission('autopilot-workers') === 'yes';
   // Where §3b Batches run by is `session`, or unset where no supervisor can run, no supervisor runs a
@@ -1312,7 +1315,7 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
   }[code]?.() ?? null);
   const nowhere = (b) => said(closed(b, session) ?? (free(b) && !mayStart && !bySession ? 'free' : null), b);
   let q;
-  try { q = readQueue(); } catch (e) { say(`admits nothing: the queue at ${E.queueFile()} cannot be read (${e.message})`); return done({ refused: keys }); }
+  try { q = readQueue(); } catch (e) { say(`admits nothing: the queue at ${E.queueFile()} cannot be read (${e.message})`); keys.forEach((k) => failed.add(k)); return done({ refused: keys }); }
   // --base: one ticket, onto that feature branch alone, whatever the standing batch is doing.
   const why = into || base ? null : nowhere(q);
   if (why) { say(`admits nothing: ${why}`); return done({ refused: keys }); }
@@ -1342,7 +1345,7 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
     if (drop && by !== 'hand') { refuse(key, drop); continue; }
     if (drop) say(`${key} was dropped as already covered; admitting it all the same, as you named it`);
     const prs = othersPrs(key);
-    if (prs == null) { refuse(key, 'whether another person already has a PR for it could not be read from GitHub: run /desk-admit again'); continue; }
+    if (prs == null) { failed.add(key); refuse(key, 'whether another person already has a PR for it could not be read from GitHub: run /desk-admit again'); continue; }
     const theirs = othersWork(prs);
     if (theirs?.refuse) { refuse(key, theirs.refuse); continue; }
     if (theirs?.done) { say(`${key} is ${theirs.done}: nothing triaged or admitted`); continue; }
@@ -1422,7 +1425,7 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
       routed.push(key);
       return say(`${key} ${s.routed}`);
     }
-    if (!t.rec) { if (t.limit) limited.add(key); return refuse(key, `${t.why}: ${triageAgain(t, key)}`); }
+    if (!t.rec) { (t.limit ? limited : failed).add(key); return refuse(key, `${t.why}: ${triageAgain(t, key)}`); }
     if (isEpic({ name: t.rec.type })) {
       // Each epic runs as its own feature batch, beside the standing batch and any other epic's.
       if (liveFeatureBatches().some((b) => b.name === key)) return refuse(key, `an epic, and its feature batch ${key} is already running: admit its children, which join that batch`);

@@ -677,6 +677,9 @@ export const ADMIT_FILE = 'candidate-admit.json';
 // How long a candidate the admit itself refused (its triage found a question, a lane needing a person, a
 // failed lint) is passed over, so the same triage is not paid for every run.
 export const ADMIT_RETRY_MS = 24 * 60 * 60 * 1000;
+// How many admits one run tries before it stops, each refused one passed over: a triage each, so a run of
+// refusals costs at most this many.
+export const ADMIT_TRIES = 3;
 
 // Why offered candidate `c` is not admitted unattended, or null: any flag on it (no Acceptance criteria
 // or Design section, an open PR to adopt, a read that failed), a blocker not Done or whose code is not
@@ -713,9 +716,11 @@ export function admitText(run) {
 }
 
 // One unattended admission for a free slot, at most every CANDIDATES_EVERY_MS: the listing read afresh,
-// and each offered candidate, in its order, checked (admitRefusal) until one passes; that one alone is
+// and each offered candidate, in its order, checked (admitRefusal) until one passes; that one is
 // admitted, at normal position, with `admit(key)` -> {admitted, assigned, why, retry}. One the admit
-// refused is passed over for ADMIT_RETRY_MS unless `retry` (a usage limit). The admit itself assigns an
+// refused is passed over for ADMIT_RETRY_MS and the run tries the next that passes, at most ADMIT_TRIES
+// admits a run; a refusal with `retry` (a usage limit or a service error, no fault of the ticket's) is
+// not passed over and stops the run, since the next admit would meet it too. The admit itself assigns an
 // unassigned one to the person (intake.mjs, own-ticket.mjs) where `assignSelf` (config §3
 // jira-assign-self) is `yes`; the run says whether it did. The run is kept
 // in <state>/candidate-admit.json, which desk-q reads, unless `dry`. `on` is both §3b rows on: off, it
@@ -734,6 +739,7 @@ export function admitRun({ state, base, now = Date.now(), dry = false, list = ru
   const run = { at, admitted: null, refused: [], why: null };
   const said = [];
   let ds = design;
+  let tries = 0;
   const r = list({ ownOnly: false }).result;
   if (!r?.ok) run.why = r?.why ?? 'the candidates could not be listed';
   else {
@@ -751,12 +757,17 @@ export function admitRun({ state, base, now = Date.now(), dry = false, list = ru
       if (why) { run.refused.push({ key: c.key, why }); continue; }
       if (dry) { run.admitted = { key: c.key, dry: true, ...(borrowed ? { note: borrowed } : {}) }; break; }
       const a = admit(c.key);
+      tries += 1;
       if (!a?.admitted) {
         run.refused.push({ key: c.key, why: a?.why ?? 'the admit failed' });
-        if (!a?.retry) passed[c.key] = { at, why: a?.why ?? null };
-        run.why = 'the one candidate tried this run was refused';
-        break;
+        if (a?.retry) { run.why = `the admit of ${c.key} met a usage limit or a service error, so no other candidate was tried`; break; }
+        passed[c.key] = { at, why: a?.why ?? null };
+        run.why = tries >= ADMIT_TRIES ? `the ${tries} candidates tried this run were refused, the most one run tries`
+          : `the ${tries === 1 ? 'one candidate' : `${tries} candidates`} tried this run ${tries === 1 ? 'was' : 'were'} refused`;
+        if (tries >= ADMIT_TRIES) break;
+        continue;
       }
+      run.why = null;
       run.admitted = { key: c.key };
       const notes = borrowed ? [borrowed] : [];
       if (!c.own) {
