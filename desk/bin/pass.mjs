@@ -488,6 +488,7 @@ import {
   harvestFollow,
   startFollow,
 } from './follow-steps.mjs';
+import * as Full from './full-use.mjs';
 import * as GR from './gate-reviewer.mjs';
 import {
   FAILED,
@@ -541,10 +542,10 @@ import {
   keepReviewResults,
   prBodyIn,
   readLog,
-  saidDone,
   sameStep,
   settleSteps,
   workerMarkers,
+  workerSaidDone,
 } from './harvest.mjs';
 import {
   SERVER_BACKOFF_STEPS,
@@ -940,6 +941,7 @@ import {
   unlinkArgs,
   worktreeRead,
 } from './pass/settle.mjs';
+import { shareHandoffStep } from './pass/share-handoff-run.mjs';
 import {
   FRESH_LOG_MS,
   FROM_ZERO,
@@ -1647,7 +1649,7 @@ let refsMoved = 0;
 const REF_MOVES = new Set(['fetch', 'push', 'pull', 'merge', 'reset', 'update-ref', 'rebase']);
 const beforeRun = (cmd, args, fresh, opts) => {
   if (cmd === 'git' && REF_MOVES.has(args[args[0] === '-C' ? 2 : 0])) refsMoved++;
-  if ((cmd === 'gh' || cmd === 'git') && mayChangePr(cmd, args)) { PR_TICK.clear(); prListsNow().wrote(cmd, args); }
+  if ((cmd === 'gh' || cmd === 'git') && mayChangePr(cmd, args)) { PRR.dropWritten(PR_TICK, cmd, args); prListsNow().wrote(cmd, args); }
   return fresh ? undefined : PR_READS.before(cmd, args) ?? PRR.tickAnswer(PR_TICK, GH_REPO, cmd, args, opts);
 };
 // A fresh gh read is the live read that confirms a write, so the gh wrapper sends it even on an empty
@@ -1878,11 +1880,11 @@ const loginReading = (login, recent) => newestReading({ files: [loginProbeLog(us
 const storedHoldLogin = (h, on) => ((l) => (sameAccount(on, l) ? on : l))(h.login_dir === undefined ? OWN_LOGIN : loginOf(h.login_dir));
 
 // A repo following the default whose computer names a Claude fallback login starts new sessions there
-// while the default is full (fallback-login.mjs), and on the default once it has room. The switch is
-// kept in the queue's login_fallback, with the limit it was for, so it holds until that limit lifts.
+// while the default is full (fallback-login.mjs), and on the default once it has room. The switch is kept in the queue's
+// login_fallback, with the limit it was for, so it holds until that limit lifts; one made at the switch share is judged afresh.
 const FALLBACK_LOGIN = !INHERITS && DEFAULT_LOGIN ? REPO_SUB.fallback ?? null : null;
-// The share of a window at which the switch happens (config §3b "Switch to the fallback login at %").
-const SWITCH_AT = FALLBACK_LOGIN ? E.fallbackAt() : { pct: 100, bad: null };
+// The share of a window at which the switch happens (config §3b "Switch to the fallback login at %"), 100 while used to full.
+const SWITCH_AT = FALLBACK_LOGIN ? Full.switchAt(E.fallbackAt(), DEFAULT_LOGIN) : { pct: 100, bad: null, fullUntil: null };
 if (SWITCH_AT.bad) sayWait('rerun', `fallback login: ${SWITCH_AT.bad}`);
 let FALLBACK_CHECK = null;
 // `login`'s first-run prompts still to answer for this checkout, from its .claude.json, as
@@ -1895,15 +1897,15 @@ const FALLBACK = (() => {
   const storedLogin = stored ? storedHoldLogin(stored, DEFAULT_LOGIN) : null;
   const limits = [
     ...(stored && sameLogin(DEFAULT_LOGIN, storedLogin) ? [{ type: stored.type ?? 'unknown', resetsAt: stored.resets_at ?? null }] : []),
-    ...(record?.type && record.type !== 'pace' ? [{ type: record.type, resetsAt: record.resets_at ?? null }] : []),
+    ...(record?.type && record.type !== 'pace' && Full.limitSwitch(record) ? [{ type: record.type, resetsAt: record.resets_at ?? null }] : []),
   ];
   const hold = limits.find((l) => !lifted(l, DEFAULT_LOGIN)) ?? null;
   let reading = loginReading(DEFAULT_LOGIN);
   // While new work runs on the fallback no worker starts on the default, so only a probe reads it again.
   if (record && !hold && probeDue({ running: 0, reading, now: Date.now() }) && probeOnce(DEFAULT_LOGIN).ok) reading = loginReading(DEFAULT_LOGIN);
-  const full = defaultFull({ hold, reading, pace: usagePace({ usage: reading.seven_day }), at: SWITCH_AT.pct });
+  const full = defaultFull({ hold, reading, pace: Full.pacedFor(usagePace({ usage: reading.seven_day }), SWITCH_AT), at: SWITCH_AT.pct });
   const usable = full.full ? fallbackUsable(full) : null;
-  return { ...fallbackCall({ def: DEFAULT_LOGIN, fallback: FALLBACK_LOGIN, full, usable, record }), full, usable };
+  return { ...fallbackCall({ def: DEFAULT_LOGIN, fallback: FALLBACK_LOGIN, full, usable, record, at: SWITCH_AT }), full, usable };
 })();
 // Why the fallback login cannot take new work, or null (fallbackCall's `usable`). A fallback signed in to
 // the default's own account shares its limits, so it has no room to give, and one at or past the switch
@@ -1942,10 +1944,7 @@ const onRepoLogin = (login) => sameLogin(REPO_LOGIN, login);
 // the fallback, so a fallback past its own pacing headroom takes no new work: the pass holds as before.
 let midPassTried = false;
 let PACE_READ = false;
-function fallbackPaced() {
-  const p = usagePace({ usage: loginReading(FALLBACK_LOGIN).seven_day });
-  return p.hold && !p.bad ? `is past its usage pacing headroom (${String(p.line).replace(/^usage: /, '')})` : null;
-}
+const fallbackPaced = () => Full.pastPacing(usagePace({ usage: loginReading(FALLBACK_LOGIN).seven_day }));
 // Whether this pass may still try the fallback: there is one, new work is not on it yet, and no try
 // was made this pass.
 const mayFallBack = () => !!FALLBACK_LOGIN && !ON_FALLBACK && !FALLBACK.held && !midPassTried;
@@ -1953,7 +1952,7 @@ function fallBackMidPass(limit, full = defaultFull({ hold: limit })) {
   if (!mayFallBack()) return false;
   midPassTried = true;
   const usable = fallbackUsable() ?? (PACE_READ ? fallbackPaced() : null);
-  const call = fallbackCall({ def: DEFAULT_LOGIN, fallback: FALLBACK_LOGIN, full, usable, record: queue().login_fallback ?? null });
+  const call = fallbackCall({ def: DEFAULT_LOGIN, fallback: FALLBACK_LOGIN, full, usable, record: queue().login_fallback ?? null, at: SWITCH_AT });
   recordFallback(call, full);
   if (call.on !== 'fallback') return false;
   ON_FALLBACK = true;
@@ -2012,7 +2011,6 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   get markFailed() { return markFailed; },
   get sayWait() { return sayWait; },
   get loginDirOf() { return loginDirOf; },
-  get handoffPctEnv() { return handoffPctEnv; },
   get rebootReady() { return rebootReady; },
   get resumeRefusal() { return resumeRefusal; },
   get tierFor() { return tierFor; },
@@ -2088,7 +2086,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
 // this pass's outage step sets, and `readCheckout` the live reads' checkout, brought up once a pass.
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   CONFLICT_TREES, PASS_BY, PR_FINGERPRINTS, frozen, hostFullNow, baseSnapshot,
-  takenRerun, waivedAt, settledOf, recordVerdict, enrollShadow, replyThread, resolveThread, addWaiverLabel, settleAcceptance,
+  takenRerun, waivedAt, settledOf, recordVerdict, enrollShadow, replyThread, resolveThread, addWaiverLabel, settleAcceptance, readAccepting,
   outageHeld: null, outageRerun: [],
   get acceptAgent() { return acceptAgent; },
   get readCheckout() { return readCheckout; },
@@ -2583,9 +2581,6 @@ function thenStage(t, { log, h, pr, stage, line }) {
   report.advanced.push(`${t.key}: ${line}: its review try on PR #${pr} is finished, and a fresh session from Stage ${stage} is queued ${stage === '8' ? 'for the tracker step' : 'to carry on from its verdict'}`);
   return undefined;
 }
-// The ticket's raised handoff threshold (handedOff's handoff_pct) for a worker's env, on every session
-// it runs after the raise: one spawned from its handoff and one resumed after it was stopped.
-const handoffPctEnv = (t) => (t.handoff_pct != null ? { DESK_HANDOFF_PCT: String(t.handoff_pct) } : {});
 
 // The PR a Stage 7 or 4b handoff works on: the one the ticket recorded, else the one open PR whose head
 // is its branch, since a PR the session opened itself is not recorded on the ticket yet. Null with none,
@@ -3060,6 +3055,9 @@ runSteps({
   report,
 });
 
+// ---- the switch share: each worker still on the default past it hands off (pass/share-handoff-run.mjs)
+runSteps(shareHandoffStep({ queue, logins: { def: DEFAULT_LOGIN, fallback: FALLBACK_LOGIN, on: ON_FALLBACK, full: FALLBACK.full, pct: SWITCH_AT.pct }, onDefault: (t) => !runsInCloud(t) && sameLogin(DEFAULT_LOGIN, loginOf(loginDirOf(t))), stateDir: STATE, dry: DRY, handlers: PHASE_HANDLERS, report }));
+
 // ---- batch notes ---------------------------------------------------------
 if (notes.length) appendNotes(notes, STATE);
 if (deskFindings.length && !DRY) addFindings(deskFindings, STATE);
@@ -3495,7 +3493,7 @@ runPhase({
   report,
 });
 // Made here, before any resume starts: with lock-exit-resume not acting, it drops this repo's away requests.
-const LOCK_REQUESTS = lockRequestsRun({ env: E, dry: DRY, queueFile: QUEUE_FILE, tickets: () => queue().tickets, report });
+const LOCK_REQUESTS = lockRequestsRun({ env: E, dry: DRY, queueFile: QUEUE_FILE, tickets: () => queue().tickets, rerun: (k) => rerunAllowed.has(k), report });
 const CLEARS_HANDLERS = {
   ...PHASE_HANDLERS,
   'merge-park': (a, s) => {
@@ -3899,10 +3897,10 @@ function logAgentAccept(t, n, post) {
   if (!r || !rulingPlaced(r)) report.recovered.push(`${t.key}: settled ${named} on PR #${n}, but its Decisions entry is not everywhere it belongs (${!r ? 'its text names no criterion' : r.file === 'failed' ? r.fileWhy : r.tracker?.why ?? r.file}): the decision log has it`);
 }
 const ACCEPT_FIELDS = 'state,isDraft,headRefOid,body,comments,reviews';
-const readAccepting = (n) => JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', ACCEPT_FIELDS], { fresh: true }));
+function readAccepting(n) { return JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', ACCEPT_FIELDS], { fresh: true })); }
 // One ticket's PR, as the loop below reads it: true once it requeued the ticket for a worker on the PR.
-// The fix-tries step calls it too, for a PR it has just found stuck on gaps desk settles itself
-// (DS-1460), so the gap is settled in that pass and never waits on the person.
+// The fix-tries step calls it for gaps desk settles itself (DS-1460) or the person accepted (DS-1674),
+// so the gap is settled in that pass, never waits on the person, and gets no fix try.
 function settleAcceptance(t) {
   const n = t.result.pr;
   // The tick's view first, and a live read only where that would act: the tick may predate a comment.
@@ -5504,8 +5502,10 @@ if (!HEALTH.reviewer && !DRY) for (const t of all.filter((x) => x.gate_hold)) { 
 let PACE_LOGIN = REPO_LOGIN ?? OWN_LOGIN;
 let PACE_NAME = PACE_LOGIN.configDir ? PACE_LOGIN.name : 'default';
 const paceReading = () => loginReading(PACE_LOGIN);
+// Pacing on READING, lifted while it is the default's and the default is used to full (pacedFor).
+const paceOf = () => Full.pacedFor(usagePace({ usage: READING.seven_day }), sameLogin(PACE_LOGIN, DEFAULT_LOGIN) && SWITCH_AT);
 let READING = paceReading();
-let PACE = usagePace({ usage: READING.seven_day });
+let PACE = paceOf();
 let paceProbe = '';
 let paceProbeFailed = null;
 // A plan whose newest event names no 7-day window (READING.none) has nothing a probe could read.
@@ -5518,7 +5518,7 @@ else if (noReading || (PACE.hold && !PACE.bad && probeDue({ running: running.len
   const p = probeOnce(PACE_LOGIN);
   if (p.ok) {
     READING = paceReading();
-    PACE = usagePace({ usage: READING.seven_day });
+    PACE = paceOf();
     paceProbe = p.shared ? '; read by a probe another pass or desk-q started just now' : '; read by a probe call just now';
   } else {
     paceProbeFailed = p.why;
@@ -5532,7 +5532,7 @@ if (PACE.hold && !PACE.bad && !ON_FALLBACK && fallBackMidPass(null, defaultFull(
   PACE_LOGIN = REPO_LOGIN;
   PACE_NAME = PACE_LOGIN.configDir ? PACE_LOGIN.name : 'default';
   READING = paceReading();
-  PACE = usagePace({ usage: READING.seven_day });
+  PACE = paceOf();
   paceProbe = '';
   paceProbeFailed = null;
 }
@@ -5926,11 +5926,9 @@ const rerunAllowed = new Set((process.env.AUTOPILOT_RERUN ?? '').split(/[,\s]+/)
 
 const alreadyFinished = (r) => {
   if (rerunAllowed.has(r.key)) return false;
-  const log = join(STATE, 'logs', `${r.key}.log`);
-  if (!existsSync(log)) return false;
   // Only what the worker printed, read the way harvest reads it: a tool call or tool result that
   // quotes the marker (a grep for it, say) is not the worker finishing.
-  try { return saidDone(readFileSync(log, 'utf8')); } catch { return false; }
+  return workerSaidDone(STATE, r.key) === true;
 };
 
 // A ticket at the front: one a person placed (`--front`, or queue.mjs move or order --placed), not yet
@@ -6604,11 +6602,11 @@ if (BASE && SOURCE && BASE !== SOURCE) {
       'usage-hold': (a) => { if (fallBackMidPass(a.hold)) return true; USAGE_HOLD = a.hold; return false; },
       'usage-stop': () => { usageStop = true; },
       'origin-sha': (a) => sh('git', ['-C', MAIN, 'rev-parse', '--verify', '-q', `origin/${a.branch}`], { tolerant: true }) || null,
-      // A base push moves its PRs' merge state and the base's refs, and syncBase runs git without sh or shOut.
+      // A base push moves its PRs' merge state and the base's refs (a sync that pushed nothing keeps the PR reads), and syncBase runs git without sh or shOut.
       // Each push starts a preview build, so it holds the base's preview-build unit.
       // Under the base-sync lock the merge driver's own sync of a feature base takes (promotion-owner.mjs).
-      sync: (a) => (PR_READS.clear(), PR_TICK.clear(), refsMoved++, withBaseSyncLock(STATE, BASE, () => syncBase({ path: a.path, base: BASE, branch: SOURCE, push: mayPushBase, dry: DRY, check: mergedTreeCheck(), state: STATE,
-        slot: baseSyncSlot(BASE, { ...slotOpts(), front: !!a.front }), promoted: mergedPromotion }))),
+      sync: (a) => (refsMoved++, PRR.afterSync(withBaseSyncLock(STATE, BASE, () => syncBase({ path: a.path, base: BASE, branch: SOURCE, push: mayPushBase, dry: DRY, check: mergedTreeCheck(), state: STATE,
+        slot: baseSyncSlot(BASE, { ...slotOpts(), front: !!a.front }), promoted: mergedPromotion })), () => (PR_READS.clear(), PR_TICK.clear()))),
       'drop-ref': (a) => { sh('git', ['-C', MAIN, 'update-ref', '-d', a.ref], quiet); },
       'note-conflict': (a) => noteConflict(CTX, a.what, a.entry),
       fetch: () => { fetchBase({ tolerant: true }); },
@@ -6833,7 +6831,7 @@ const baselineBrief = () => {
     '## Baseline checks',
     '',
     `This batch's base, ${a.b.base}, has errors recorded at ${a.b.sha.slice(0, 12)}: ${BL.summary(a.b)}.`,
-    'Run `desk-env baseline typecheck` and `desk-env baseline lint` in place of §4 Typecheck and Lint, from your worktree. Each runs the same commands under the same locks and fails only on errors your branch adds, in any file, naming each one. A `FULL` line means the comparison could not read that output, and that check ran in full.',
+    'Run `desk-env baseline typecheck` and `desk-env baseline lint` in place of §4 Typecheck and Lint, from your worktree. Each runs the same commands under the same locks (lint as `desk-env lint-scope` prints, and with `--push` before a push, as `lint-scope --push` does) and fails only on errors your branch adds, in any file, naming each one. A `FULL` line means the comparison could not read that output, and that check ran in full.',
     'Do not fix a recorded error your ticket does not need. CI and the pre-push hook still run the full checks, so a base with existing errors stays red there.',
     '',
   ].join('\n');
@@ -8305,8 +8303,8 @@ runSteps({
   report,
 });
 
-// One ticket through intake.mjs admit (/desk-admit's checks) with its --json result read: whether it
-// was admitted to any batch, whether a usage limit cut its triage off (`limited`), whether the admit
+// One ticket through intake.mjs admit (/desk-admit's checks) with its --json result read: whether it was admitted to any batch,
+// whether a usage limit cut its triage off (`limited`), a service failed it (`failed`: intake's list, or no result) or its triage failed (`untriaged`), whether the admit
 // assigned it to the person (`assigned`), and `why`, intake's last line naming it (else its last line,
 // else the exit code). No one is here to answer §3 jira-assign-self `ask`, so the admit is told no
 // (--assign no): an unassigned ticket is admitted unassigned there, and assigned only at `yes`.
@@ -8316,7 +8314,7 @@ const intakeAdmit = (key, extra = []) => {
   let res = null;
   try { res = JSON.parse(r.out.split('\n').filter((line) => line.startsWith('{')).pop() ?? ''); } catch { /* said below as its output */ }
   const said = (Array.isArray(res?.lines) ? res.lines : r.out.split('\n')).filter((line) => line && !isProgress(line));
-  return { admitted: !!res?.admitted?.includes(key), limited: !!res?.limited?.includes(key), assigned: !!res?.assigned?.includes(key),
+  return { admitted: !!res?.admitted?.includes(key), limited: !!res?.limited?.includes(key), assigned: !!res?.assigned?.includes(key), failed: !res || res.ran === false || !!res.failed?.includes(key), untriaged: !!res?.untriaged?.includes(key),
     why: said.filter((line) => line.includes(key)).pop() ?? said.pop() ?? `exit ${r.code}` };
 };
 
@@ -8380,13 +8378,13 @@ const PASS_NOW = Date.parse(process.env.DESK_PASS_AT ?? '') || Date.now();
 // A standing batch the supervisor runs, with a slot free and nothing ready to take it, names the
 // person's own unstarted assigned tickets as ready to admit, and with config §3b "Propose candidates
 // for a free slot" on, the unassigned ones too (candidates.mjs slotLines). With §3b "Admit candidates for
-// a free slot" on as well, it admits the first that passes the checks, one a run, through intake.mjs
+// a free slot" on as well, it admits the first that passes the checks and its admit, one a run, through intake.mjs
 // admit, which assigns an unassigned one to the person under §3 jira-assign-self (candidates.mjs admitRun).
 // With it off, the person's own listed for a day put one needs-you item (candidates.mjs ownWaitLines).
-// The intake admit's own refusal, as its line naming the ticket.
+// The intake admit's refusal is its line naming the ticket; `retry` (a usage limit or a service failed) or `stop` (its triage failed) stops the run.
 const admitCandidate = (key) => {
-  const { admitted, limited, assigned, why } = intakeAdmit(key);
-  return admitted ? { admitted: true, assigned } : { admitted: false, retry: limited, why };
+  const { admitted, limited, failed, untriaged, assigned, why } = intakeAdmit(key);
+  return admitted ? { admitted: true, assigned } : { admitted: false, retry: limited || failed, stop: untriaged, why };
 };
 const FREE_SLOT = onJira && !E.batchName() && queue().supervised === true && running.length < concurrency && !spawnable.length && !lowMemory && !MAINT.hold && !TIMED.hold;
 if (FREE_SLOT) {
@@ -9440,7 +9438,7 @@ const repoGql = (query, vars = {}) => {
   try { const v = E.declaredValue('infra-owner'); owner = v && !/^(you|none|todo)$/i.test(v.trim()) ? v.trim() : null; } catch { /* unread: none named */ }
   // A reviewer new to the record, or a PR new to its waits, is read from GitHub (gate-reviewer.mjs seeded).
   const seed = (login, prs, cold) => GR.seedRead(repoGql, GH_REPO, login, prs, cold);
-  out.push(...GR.reviewerStep(E.repoStateOf(STATE), { seen: externalSeen, waits: externalWaits, owner, repo: GH_REPO, dry: DRY, batch: E.batchName() ?? null, live: liveNamed(), seed, urgent: BASE_RED ? (k) => E.isBaseRedKey(k, DEFAULT_BRANCH) : null }));
+  out.push(...GR.reviewerStep(E.repoStateOf(STATE), { seen: externalSeen, waits: externalWaits, owner, repo: GH_REPO, dry: DRY, batch: E.batchName() ?? null, live: liveNamed(), seed, urgent: BASE_RED ? (k) => E.isBaseRedKey(k, DEFAULT_BRANCH) : null, hours: checkinTimesNow() }));
 }
 // Each merged ticket's PR time by stage (merge-stages.mjs stagesStep), read from its GitHub timeline
 // once it has merged, a few a pass, into the repo's merge-stages.jsonl and, with the ledger lever on,
@@ -10078,9 +10076,9 @@ if (featureBase) {
 async function promotionChecksStep(qx) {
   const p = qx.promotion ?? {};
   const clear = () => { if (p.red && !DRY) q('set-batch', 'promotion.red=null'); };
-  // Read again here: the base sync may have moved its head and the base gate put it back to draft since
-  // the pass began, and its checks may have turned since. It decides a write, so it is made fresh.
-  const now = promoPr ? readPromotionPr(qx, { fresh: true }) : null;
+  // Read again here, as the base sync or base gate may have moved it since the pass began: fresh where it decides a write (read red or
+  // unread, or recorded red); a PR read green with nothing recorded writes nothing, and the next pass meets a red since the tick.
+  const now = PRR.rereadWhere(promoPr ? readPromotionPr(qx) : null, (v) => v.unreadable || promotionRed(qx, v) || p.red, () => readPromotionPr(qx, { fresh: true }));
   // Unread, what was recorded stands until a pass can read it, and a PR this pass found red keeps the
   // batch from idling until one does.
   if (now?.unreadable && p.pr === now.pr) { out.push(`promotion PR #${now.pr}: its checks could not be read; the next pass tries again`); return !!p.red || promoRed != null; }

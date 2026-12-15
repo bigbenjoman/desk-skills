@@ -7,8 +7,8 @@
 // A request is one assistant line's usage, counted once by requestId however many lines repeat it. A
 // transcript is one session, attributed by how it started: its first prompt names the usage probe,
 // the decider, a triage pass or another control-plane caller (OPENINGS); an interactive session is
-// entrypoint `cli`; any other headless one in a configured repo's worktrees folder is a worker; anything
-// else is `other`. Sidechain requests are `subagent`, whoever called them.
+// entrypoint `cli`; any other headless one in a configured repo's worktrees folder is a worker, in a
+// /desk-bench workspace a bench run; anything else is `other`. Sidechain requests are `subagent`, whoever called them.
 import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,7 +20,8 @@ import { EPIC_DRAFT_OPENING, EPIC_EDIT_OPENING, FOLLOW_OPENING, INVESTIGATOR_OPE
 import { PROBE_ARGS } from './usage-probe.mjs';
 import { MODEL_PRICES, modelFamily } from './worker-cost.mjs';
 
-export const CALLERS = ['worker', 'triage', 'decider', 'follow-steps', 'investigator', 'epic planning', 'dispute judge', 'review misses', 'usage probe', 'subagent', 'interactive', 'other'];
+export const CALLERS = ['worker', 'triage', 'decider', 'follow-steps', 'investigator', 'epic planning', 'dispute judge', 'review misses', 'usage probe', 'bench', 'subagent', 'interactive', 'other'];
+const BENCH_DIR = /\/desk-bench-[^/]+\//;
 // The callers told by how their prompt starts, wherever they run: a dispute judge reads a ticket's own
 // worktree, where any other headless session is a worker.
 const OPENINGS = [[FOLLOW_OPENING, 'follow-steps'], [INVESTIGATOR_OPENING, 'investigator'], [EPIC_DRAFT_OPENING, 'epic planning'],
@@ -45,6 +46,8 @@ export function callerOf({ prompt = '', cwd = '', entrypoint = null }, worktrees
   if (named) return named[1];
   if (entrypoint === 'cli') return 'interactive';
   if (entrypoint && worktrees.some((d) => `${cwd}/`.startsWith(`${d}/`))) return 'worker';
+  // /desk-bench runs its arms in a throwaway `desk-bench-*` folder (bench.mjs runInWorkspace), outside any worktrees one.
+  if (entrypoint && BENCH_DIR.test(`${cwd}/`)) return 'bench';
   return 'other';
 }
 

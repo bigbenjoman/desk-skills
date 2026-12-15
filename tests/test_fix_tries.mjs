@@ -1,20 +1,138 @@
 // suite: fix tries (a red or conflicted ready PR goes back to a worker, twice)
 // layer: L1
-import { readFileSync } from 'node:fs';
-import { deniedRoute, triesMade, fixCall as fixCallRaw, stuckLessHeld, outageChecks, outageLine, outageSource, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, pullbotFindings, openFindings, reviewFix as reviewFixRaw, reviewGaps, reviewTry, verdictTry, absentReviewGates, draftChecksFix as draftChecksFixRaw, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING, PROGRESS_CEILING, budgetOn, budgetTries, sameFinding, matchFindings, progressOf, budgetSpent, escalationStep, rebuildPush, landingRefusal, landingRetries, ESCALATE_MODEL, ESCALATE_EFFORT, ESCALATIONS, stuckFindings, resumeConflict, conflictTriesMade, conflictSpent, resumesAtSeven, notesConflict, stageSevenConflictPark, STAGE7_CONFLICT, fixItems, emptySevenTry, confirmMergeable, prInConflict, treeConflicting, stuckAtHead, gapsOnOpenPr, verdictAt, withVerdictHead, reviewOnlyRefusal, VERDICT_HEADS_KEPT } from '../desk/bin/fix-tries.mjs';
-import { AGENT_SETTLED, GRANTED, agentRuling, agentSettles, gapName } from '../desk/bin/accept-gaps.mjs';
-import { answerEntry } from '../desk/bin/decisions-change.mjs';
-import { externalPassed } from '../desk/bin/gate.mjs';
-import { askCategoryIn } from '../desk/bin/decisions.mjs';
-import { undraftCall, undraftComment, movedByBase, buildCall } from '../desk/bin/undraft.mjs';
-import { readVerdict, readThreads, localReviewSet, externalReview } from '../desk/bin/review-threads.mjs';
-import { verdictHandle, fixTryQuote } from '../desk/bin/pass/shared.mjs';
-import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
-import { diagnose, diagnosisPrompt, grounded, namedSuite } from '../desk/bin/diagnose.mjs';
-import { parseVerdict as readVerdictOf } from '../desk/templates/scripts/desk/review-gate.mjs';
-import { pullbotRound, PULLBOT_SHA, PULLBOT_CLEAN_COUNTS } from './fixtures/pullbot-review.mjs';
-import { errorLinesIn, readError, pathsIn } from '../desk/bin/evidence.mjs';
+import {
+  AGENT_SETTLED,
+  GRANTED,
+  agentRuling,
+  agentSettles,
+  gapName,
+} from '../desk/bin/accept-gaps.mjs';
 import { cloudFixMsg } from '../desk/bin/cloud-worker.mjs';
+import { answerEntry } from '../desk/bin/decisions-change.mjs';
+import { askCategoryIn } from '../desk/bin/decisions.mjs';
+import {
+  diagnose,
+  diagnosisPrompt,
+  grounded,
+  namedSuite,
+} from '../desk/bin/diagnose.mjs';
+import {
+  errorLinesIn,
+  pathsIn,
+  readError,
+} from '../desk/bin/evidence.mjs';
+import {
+  ESCALATE_EFFORT,
+  ESCALATE_MODEL,
+  ESCALATIONS,
+  FIX_TRIES_MAX,
+  OUTAGE_PRS,
+  PROGRESS_CEILING,
+  PUSH_NOTHING,
+  PUSH_NOTHING_ACCEPTED,
+  REVIEW_TRIES_CEILING,
+  STAGE7_CONFLICT,
+  VERDICT_HEADS_KEPT,
+  absentReviewGates,
+  acceptedFix,
+  acceptedGaps,
+  awaitsAcceptance,
+  bodyFeedback,
+  budgetOn,
+  budgetSpent,
+  budgetTries,
+  captureTry,
+  confirmMergeable,
+  conflictFix,
+  conflictSpent,
+  conflictTriesMade,
+  deniedRoute,
+  draftChecksFix as draftChecksFixRaw,
+  draftGateTry,
+  driverReviewTry,
+  emptySevenTry,
+  escalationStep,
+  externalTry,
+  failedSteps,
+  feedbackFix,
+  feedbackReply,
+  fixBrief,
+  fixCall as fixCallRaw,
+  fixItems,
+  fixStartStage,
+  fixTask,
+  gapsFix,
+  gapsOnOpenPr,
+  gateTry,
+  grantedPost,
+  landingRefusal,
+  landingRetries,
+  matchFindings,
+  notesConflict,
+  openFindings,
+  outageChecks,
+  outageLine,
+  outageSource,
+  outageText,
+  parseOperatorChecks,
+  personGapsCall,
+  personGapsIn,
+  personReviewFix,
+  prInConflict,
+  progressOf,
+  pullbotFindings,
+  pushNothing,
+  rebuildPush,
+  recommendedOf,
+  resolvable,
+  resumeConflict,
+  resumesAtSeven,
+  reviewFindings,
+  reviewFix as reviewFixRaw,
+  reviewGaps,
+  reviewGates,
+  reviewOnlyRefusal,
+  reviewTry,
+  sameFinding,
+  settleable,
+  stageSevenConflictPark,
+  stuckAtHead,
+  stuckFindings,
+  stuckLessHeld,
+  stuckWhy,
+  syncFix,
+  syncSaid,
+  treeConflicting,
+  triesMade,
+  verdictAt,
+  verdictTry,
+  withVerdictHead,
+} from '../desk/bin/fix-tries.mjs';
+import { externalPassed } from '../desk/bin/gate.mjs';
+import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
+import {
+  fixTryQuote,
+  verdictHandle,
+} from '../desk/bin/pass/shared.mjs';
+import {
+  externalReview,
+  localReviewSet,
+  readThreads,
+  readVerdict,
+} from '../desk/bin/review-threads.mjs';
+import {
+  buildCall,
+  movedByBase,
+  undraftCall,
+  undraftComment,
+} from '../desk/bin/undraft.mjs';
+import { parseVerdict as readVerdictOf } from '../desk/templates/scripts/desk/review-gate.mjs';
+import {
+  PULLBOT_CLEAN_COUNTS,
+  PULLBOT_SHA,
+  pullbotRound,
+} from './fixtures/pullbot-review.mjs';
+import { readFileSync } from 'node:fs';
 
 // Since DS-1133 a PR whose review fix tries are spent gets one diagnosis try before the person, and its
 // `stuck_why` is the reason the person is then given. These suites test that reason, so they read it
@@ -537,6 +655,51 @@ t('#1434 grant negative: nor on a closed PR, nor while another fix waits for its
   t('DS-1460 AC1 agentSettles takes an accepting gap that names nothing only the person has, and never a non-accepting one', `${agentSettles(ACC_GAP.slice(2), askCategoryIn)} ${agentSettles(REC_GAP.slice(2), askCategoryIn)}`, 'true false');
   t('DS-1460 the grant (accept-review-gaps yes) still posts any accepting gap, marked GRANTED', grantedPost(accT(), grantPr([], { reviews: [{ author: { login: 'me' }, submittedAt: '2026-11-20T10:00:00Z', body: accBody([named('whether the link stays is a product decision')]) }] }), accOpts)?.body.endsWith(GRANTED), true);
 }
+// DS-1674: a gap the person accepted on the PR, still listed as a gap on the head's verdict, went to a review
+// fix try, whose worker may post no review and so could never record it: each try left the verdict as it
+// was until the tries ran out. It now gets no try, and goes to the worker that posts the verdict again.
+{
+  const codePr = (comments, o = {}) => accPr(comments, { reviews: [{ author: { login: 'me' }, submittedAt: '2026-11-20T10:00:00Z', body: personBody(1, CODE_GAP) }], ...o });
+  const ACCEPTS_AC3 = 'I accept this requirement gap as it stands on this PR:\n- AC3: "export includes VAT"';
+  const prv = codePr([said('me', '2026-11-20T11:00:00Z', ACCEPTS_AC3)]);
+  const T0 = accT({ stuck: null });
+  const accepted3 = acceptedGaps(T0, prv, accOpts);
+  const review = { pr: 702, head: HEAD, verdict: { gaps: '1' }, body: personBody(1, CODE_GAP) };
+  t('DS-1674 AC4 the loop, reproduced: with the acceptance unread, the accepted gap still listed on the head\'s verdict gets a review fix try', reviewFix(tk(), review, { judgement: 'yes' })?.fix?.kind, 'review');
+  t('DS-1674 acceptedGaps reads the gap the person\'s comment after the review accepts', JSON.stringify(accepted3), JSON.stringify([CODE_GAP.slice(2)]));
+  const spent = [{ try: 1, of: 2, head: HEAD, kind: 'review', gaps: [CODE_GAP.slice(2)], item_tries: [{ item: CODE_GAP.slice(2), try: 1 }], finished: true }];
+  for (const [what, done] of [['', []], [', after a try at this head that quoted it', spent], [', after both tries are spent', [...spent, { ...spent[0], try: 2, head: 'b'.repeat(40) }]]]) {
+    const c = reviewFix(tk({ fix_tries: done }), review, { judgement: 'yes', accepted: accepted3 });
+    t(`DS-1674 AC2 AC4 no fix try is spent on the accepted gap${what}: it goes to the accepted route, naming it`, `${c?.call} ${c?.fix ?? 'no-try'} ${JSON.stringify(c?.gaps)} ${/AC3$/.test(c?.why ?? '')}`, `accepted no-try ${JSON.stringify([CODE_GAP.slice(2)])} true`);
+  }
+  t('DS-1674 AC2 a function is read lazily too', reviewFix(tk(), review, { judgement: 'yes', accepted: () => accepted3 })?.call, 'accepted');
+  t('DS-1674 AC2 and not read where the review has no gaps', reviewFix(tk(), { ...review, verdict: { p1: '1' }, body: p1Body }, { judgement: 'yes', accepted: () => { throw new Error('read'); } })?.call, 'requeue');
+  const mixed = reviewFix(tk(), { pr: 702, head: HEAD, verdict: { p0: '0', p1: '1', gaps: '1' }, body: p1Body }, { judgement: 'yes', accepted: reviewGaps(p1Body) });
+  t('DS-1674 AC2 beside a P1, the try fixes the P1 alone: the accepted gap is neither counted nor quoted', `${mixed?.call} | ${mixed?.fix.what} | ${mixed?.fix.gaps}`, 'requeue | review not clean: 1 P1 | undefined');
+  const other = reviewFix(tk(), { ...review, verdict: { gaps: '2' }, body: personBody(2, CODE_GAP, '- AC4: "the CSV has a header" — no header row') }, { judgement: 'yes', accepted: accepted3 });
+  t('DS-1674 AC2 an unaccepted gap beside it still gets its try, quoting it alone', `${other?.call} ${other?.fix.what} ${JSON.stringify(other?.fix.gaps)}`, `requeue review not clean: 1 gap ${JSON.stringify(['AC4: "the CSV has a header" — no header row'])}`);
+  t('DS-1674 negative: an acceptance before the review accepts nothing, so the gap keeps its try', `${JSON.stringify(acceptedGaps(T0, codePr([said('me', '2026-11-20T09:00:00Z', ACCEPTS_AC3)]), accOpts))} ${reviewFix(tk(), review, { judgement: 'yes', accepted: [] })?.call}`, '[] requeue');
+  t('DS-1674 negative: nor anyone else\'s, nor at another head', `${JSON.stringify(acceptedGaps(T0, codePr([said('stranger', '2026-11-20T11:00:00Z', ACCEPTS_AC3)]), accOpts))} ${JSON.stringify(acceptedGaps(T0, prv, { ...accOpts, head: 'b'.repeat(40) }))}`, '[] []');
+  const fix = acceptedFix(accT({ stuck: null }), prv, accOpts);
+  t('DS-1674 AC1 the accepted route sends an untagged gap the person accepted to a gaps fix at the head, as a tagged one', `${fix?.fix.kind} ${fix?.fix.head === HEAD} ${JSON.stringify(fix?.acceptance.gaps)}`, `gaps true ${JSON.stringify([CODE_GAP.slice(2)])}`);
+  t('DS-1674 AC1 whose worker posts the verdict again at the head with the gap moved into accepted', fixBrief(tk({ key: 'T-1', fix: fix.fix })).includes("post that round's verdict again at the same head"), true);
+  const two = codePr([said('me', '2026-11-20T11:00:00Z', 'Accepted: AC3 as built.'), said('me', '2026-11-20T12:00:00Z', 'Accepted: AC4 as built.')],
+    { reviews: [{ author: { login: 'me' }, submittedAt: '2026-11-20T10:00:00Z', body: personBody(2, CODE_GAP, '- AC4: "the CSV has a header" — no header row') }] });
+  const both = acceptedFix(accT({ stuck: null }), two, accOpts);
+  // A gap is dropped from the try only where settleAcceptance's acceptedFix sends its worker: the two agree.
+  const sent = accT({ stuck: null, fix: { ...fix.fix, finished: true } });
+  t('DS-1674 once the worker for this acceptance has run and the verdict still lists the gap, it is open again: no silent wait, the tries take it',
+    `${JSON.stringify(acceptedGaps(sent, prv, accOpts))} ${acceptedFix(sent, prv, accOpts)} ${reviewFix(sent, review, { judgement: 'yes', accepted: () => acceptedGaps(sent, prv, accOpts) })?.fix?.kind}`, '[] null review');
+  const byOpener = codePr([said('me', '2026-11-20T11:00:00Z', ACCEPTS_AC3)], { reviews: [{ ...prv.reviews[0], author: { login: 'cloud-opener' } }] });
+  t('DS-1674 a verdict by a login settleAcceptance does not read (a cloud PR\'s opener) accepts nothing here either, so the gap keeps its try',
+    `${JSON.stringify(acceptedGaps(T0, byOpener, accOpts))} ${acceptedFix(T0, byOpener, accOpts)}`, '[] null');
+  t('DS-1674 the undraft step reads accepted gaps with settleAcceptance\'s logins (cfg.handle), never the widened verdict logins',
+    readFileSync(new URL('../desk/bin/pass/undraft.mjs', import.meta.url), 'utf8').includes('acceptedGaps(tk, v, { logins: cfg.handle, head })'), true);
+  t('DS-1674 AC1 gaps accepted in two comments are all read, and the worker is given both', `${acceptedGaps(T0, two, accOpts).length} ${both?.acceptance.gaps.length} ${both?.fix.answer.includes('AC3 as built') && both.fix.answer.includes('AC4 as built')} ${both?.fix.accepted.endsWith('-12')}`, '2 2 true true');
+  const reposted = codePr([said('me', '2026-11-20T11:00:00Z', ACCEPTS_AC3)], { reviews: [...prv.reviews, { author: { login: 'me' }, submittedAt: '2026-11-20T12:00:00Z', body: gapBody('p0=0 p1=0 p2=0', 0, ['### Requirement gaps', 'None.', '', '### Accepted', `- ${CODE_GAP.slice(2)}`]) }] });
+  t('DS-1674 AC3 once the verdict is posted again with the gap accepted, nothing is left accepted-but-open, and the PR moves on as with no gaps',
+    `${JSON.stringify(acceptedGaps(T0, reposted, accOpts))} ${reviewFix(tk(), { ...review, verdict: { gaps: '0' }, body: reposted.reviews[1].body }, { judgement: 'yes', accepted: () => acceptedGaps(T0, reposted, accOpts) })}`, '[] null');
+}
 t('#1434 AC3 negative: not one stuck on a gap the person settles another way, nor a merged PR', `${awaitsAcceptance(accT({ stuck: { why: `review gaps only you can settle: ${PERSON_GAP.slice(2)}` } }))} ${awaitsAcceptance(accT({ pr_status: { state: 'MERGED' } }))}`, 'false false');
 t('DS-585 recommendedOf reads the last Recommended: and drops a trailing full stop', `${recommendedOf(`${REC_GAP}.`)}|${recommendedOf(PERSON_GAP)}`, `${REC}|null`);
 t('DS-585 recommendedOf keeps the option as written, dropping only emphasis around it', JSON.stringify(['Recommended: rename it to batch_name', 'Recommended: **keep `__init__`**.', '**Recommended:** _the batch name_'].map(recommendedOf)), JSON.stringify(['rename it to batch_name', 'keep `__init__`', 'the batch name']));
@@ -993,6 +1156,19 @@ t('DS-406 a reason that quotes no finding gives no try', personReviewFix(tk(), {
 t('DS-436 AC4 a P2 the review fix tries left gives the person one more try at it', JSON.stringify(personReviewFix(tk(), { why: p2Spent.why })?.findings.map((x) => x.sev)), '["P2"]');
 t('DS-406 findings listed at the same depth are each their own', reviewFindings('### P1\n  - src/a.ts:1 one\n  - src/b.ts:2 two').length, 2);
 t('DS-406 a deeper bullet under the next severity heading is not joined to the finding above it', reviewFindings('P0 (1)\n- src/a.ts:1 one\nP1 (1)\n  - src/b.ts:2 two').map((x) => x.sev).join(','), 'P0,P1');
+
+// DS-1671: a paragraph the review refuted and did not count is no finding.
+const refuted1671 = (rest) => reviewFindings(`## P0 (1)\n- ${BT}src/a.ts:4${BT} off by one\n\n${rest}`).map((x) => `${x.sev} ${x.text}`).join('|');
+const only1671 = `P0 - ${BT}src/a.ts:4${BT} off by one`;
+t('DS-1671 AC1 a Rejected by refutation paragraph under a severity heading is no second finding', refuted1671(`Rejected by refutation (not counted): ${BT}src/b.ts:9${BT} drops the row; the caller filters it first.`), only1671);
+t('DS-1671 AC1 nor are the lines continuing it, a file:line or a bullet', refuted1671(`**Rejected by refutation (not counted):** P0 ${BT}src/b.ts:9${BT} drops the row.\nThe caller at ${BT}src/c.ts:3${BT} filters it first.\n- see ${BT}src/d.ts:1${BT}`), only1671);
+t('DS-1671 a finding after the paragraph, past a blank line, is still read', refuted1671(`Rejected by refutation (not counted): ${BT}src/b.ts:9${BT} drops the row.\n\n- ${BT}src/e.ts:2${BT} leaks the handle`), `${only1671}|P0 - ${BT}src/e.ts:2${BT} leaks the handle`);
+t('DS-1671 a severity heading ends the paragraph, the bare one the report writes too', refuted1671(`Rejected by refutation (not counted): ${BT}src/b.ts:9${BT} drops the row.\nP1 (1)\n- ${BT}src/f.ts:5${BT} stale`), `${only1671}|P1 - ${BT}src/f.ts:5${BT} stale`);
+t('DS-1671 a finding opening with its own severity ends the paragraph', refuted1671(`Rejected by refutation (not counted): ${BT}src/b.ts:9${BT} drops the row.\n**P1** ${BT}src/c.ts:3${BT} stale\nF2 · P0 ${BT}src/g.ts:7${BT} races`), `${only1671}|P1 **P1** ${BT}src/c.ts:3${BT} stale|P0 F2 · P0 ${BT}src/g.ts:7${BT} races`);
+t('DS-1671 a sibling bullet ends a refuted bullet, a deeper one continues it', reviewFindings(`## P0 (2)\n- ${BT}a.ts:1${BT} x\n- Rejected by refutation (not counted): ${BT}b.ts:2${BT} y\n  - see ${BT}d.ts:4${BT}\n- ${BT}c.ts:3${BT} real`).map((x) => x.text).join('|'), `- ${BT}a.ts:1${BT} x|- ${BT}c.ts:3${BT} real`);
+t('DS-1671 a bare finding takes no claim from the paragraph', reviewFindings(`P0 (1)\n- ${BT}src/a.ts:4${BT}\nRejected by refutation (not counted): ${BT}src/b.ts:9${BT} wrong.`)[0]?.claim, undefined);
+t('DS-1671 a bold heading of that name still ends the run, as any heading does', refuted1671(`**Rejected by refutation (not counted)**\n\n- ${BT}src/b.ts:9${BT} drops the row`), only1671);
+t('DS-1671 the fix try sent for that review quotes the one counted finding', JSON.stringify(reviewFix(tk(), { pr: 1671, head: HEAD, verdict: { p0: '1', p1: '0', p2: '0' }, body: `## P0 (1)\n- ${BT}src/a.ts:4${BT} off by one\n\nRejected by refutation (not counted): ${BT}src/b.ts:9${BT} drops the row.` })?.fix.findings.map((x) => x.text)), JSON.stringify([`- ${BT}src/a.ts:4${BT} off by one`]));
 
 // DS-419: a ready PR held for review feedback goes to a fix worker, under the same tries.
 const th = [{ id: 'PRRT_1', text: 'src/rail.ts:40 "**P0** a class that goes live early is missing from the rail"', path: 'src/rail.ts' }];

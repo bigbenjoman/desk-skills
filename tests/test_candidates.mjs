@@ -7,6 +7,7 @@
 // tracker. Scratch directories only.
 import {
   ADMIT_RETRY_MS,
+  ADMIT_TRIES,
   CANDIDATES_EVERY_MS,
   OWN_GAP_MS,
   OWN_WAIT_MS,
@@ -14,8 +15,12 @@ import {
   admitCandidatesOn,
   admitRefusal,
   admitRun,
+  areaOf,
   candidatesJqls,
+  defaultDesign,
   defaultReads,
+  designAsker,
+  designLinks,
   leftOut,
   listCandidates,
   missingSections,
@@ -29,6 +34,7 @@ import {
   priorityOf,
   rankOf,
   renderLines,
+  siblingsJql,
   slotCandidatesOn,
   slotLines,
   slotOwn,
@@ -432,11 +438,14 @@ t('#1484 AC1 the §1 row read as the person, none and TODO as unset', ['712020:0
 
   // admitRun: the listing's offered entries, the admit stubbed: it assigns an unassigned one at assign-self yes, as intake.mjs does.
   const now = Date.parse('2026-11-28T12:00:00Z');
-  const runWith = (S, offered, { admitted = () => true, own = false, assignSelf = 'yes', at = now, dry = false, landed = {}, away = {}, on = true } = {}) => {
+  const runWith = (S, offered, { admitted = () => true, retry = () => false, stop = () => false, own = false, assignSelf = 'yes', at = now, dry = false, landed = {}, away = {}, on = true, design = null,
+    deadline = null, clock = Date.now, onAdmit = () => {} } = {}) => {
     const calls = { admit: [], list: 0 };
-    const lines = admitRun({ state: S, base: 'main', now: at, dry, assignSelf, on, checks: checks(landed, away),
+    const lines = admitRun({ state: S, base: 'main', now: at, dry, assignSelf, on, checks: checks(landed, away), design, deadline, clock,
       list: () => { calls.list++; return { result: { ok: true, offered: offered.map((c) => ({ ...c, own: own || c.own })) } }; },
-      admit: (k) => { calls.admit.push(k); return admitted(k) ? { admitted: true, assigned: assignSelf === 'yes' && !own } : { admitted: false, why: `not admitted ${k}: open questions` }; } });
+      admit: (k) => { calls.admit.push(k); onAdmit(k); return admitted(k) ? { admitted: true, assigned: assignSelf === 'yes' && !own }
+        : retry(k) ? { admitted: false, retry: true, why: `not admitted ${k}: the usage limit` }
+          : stop(k) ? { admitted: false, stop: true, why: `not admitted ${k}: triage failed` } : { admitted: false, why: `not admitted ${k}: open questions` }; } });
     return { lines, calls, kept: (() => { try { return JSON.parse(readFileSync(join(S, 'candidate-admit.json'), 'utf8')); } catch { return null; } })() };
   };
   {
@@ -458,13 +467,47 @@ t('#1484 AC1 the §1 row read as the person, none and TODO as unset', ['712020:0
   }
   {
     const S = scratch('candidates-admit-refused-');
-    const r = runWith(S, [cand('ACME-30'), cand('ACME-31')], { admitted: (k) => k !== 'ACME-30' });
-    t('#1710 AC2 a candidate the admit refuses stops the run: one admit a pass', [r.calls.admit, r.lines], [['ACME-30'],
-      ['free slot: refused ACME-30 (not admitted ACME-30: open questions)', 'free slot: admitted nothing: the one candidate tried this run was refused']]);
-    const next = runWith(S, [cand('ACME-30'), cand('ACME-31')], { at: now + CANDIDATES_EVERY_MS });
-    t('#1710 AC2 it is passed over next run, and the next candidate admitted', next.calls.admit, ['ACME-31']);
+    const r = runWith(S, [cand('ACME-30'), cand('ACME-31'), cand('ACME-32')], { admitted: (k) => k !== 'ACME-30' });
+    t('DS-1704 AC1 a candidate the admit refuses does not stop the run: the next is tried and admitted', [r.calls.admit, r.kept.admitted, r.lines], [['ACME-30', 'ACME-31'], { key: 'ACME-31', note: 'assigned to you' },
+      ['free slot: admitted ACME-31 (assigned to you)', 'free slot: refused ACME-30 (not admitted ACME-30: open questions)']]);
+    t('DS-1704 AC1 the refused one is kept under refused with its reason, and passed over', [r.kept.refused, Object.keys(r.kept.passed_over), r.kept.why],
+      [[{ key: 'ACME-30', why: 'not admitted ACME-30: open questions' }], ['ACME-30'], null]);
+    const next = runWith(S, [cand('ACME-30'), cand('ACME-32')], { at: now + CANDIDATES_EVERY_MS });
+    t('DS-1704 AC4 a run within ADMIT_RETRY_MS passes the refused one over, as before', next.calls.admit, ['ACME-32']);
     const day = runWith(S, [cand('ACME-30')], { at: now + 2 * CANDIDATES_EVERY_MS + ADMIT_RETRY_MS });
     t('#1710 after a day it is tried again', day.calls.admit, ['ACME-30']);
+  }
+  {
+    const S = scratch('candidates-admit-all-refused-');
+    const r = runWith(S, ['ACME-33', 'ACME-34', 'ACME-35', 'ACME-36', 'ACME-37'].map((k) => cand(k)), { admitted: () => false });
+    t('DS-1704 AC2 with every candidate refused the run tries ADMIT_TRIES admits and stops, saying why', [ADMIT_TRIES, r.calls.admit, r.kept.admitted, r.lines.at(-1)],
+      [3, ['ACME-33', 'ACME-34', 'ACME-35'], null, 'free slot: admitted nothing: the 3 candidates tried this run were refused, the most one run tries']);
+    t('DS-1704 AC2 the three tried are passed over, the two untried are not', Object.keys(r.kept.passed_over), ['ACME-33', 'ACME-34', 'ACME-35']);
+    const S2 = scratch('candidates-admit-two-refused-');
+    const two = runWith(S2, [cand('ACME-38'), cand('ACME-39')], { admitted: () => false });
+    t('DS-1704 AC2 fewer candidates than the cap: each is tried once, and the run says so', [two.calls.admit, two.lines.at(-1)],
+      [['ACME-38', 'ACME-39'], 'free slot: admitted nothing: the 2 candidates tried this run were refused']);
+  }
+  {
+    const S = scratch('candidates-admit-limit-');
+    const r = runWith(S, [cand('ACME-45'), cand('ACME-46')], { admitted: () => false, retry: (k) => k === 'ACME-45' });
+    t('DS-1704 AC3 a usage limit or service error stops the run at once, trying no other candidate', [r.calls.admit, r.lines], [['ACME-45'],
+      ['free slot: refused ACME-45 (not admitted ACME-45: the usage limit)', 'free slot: admitted nothing: the admit of ACME-45 met a usage limit or a service error, so no other candidate was tried']]);
+    t('DS-1704 AC3 and it is not passed over: the next run tries it again', [r.kept.passed_over, runWith(S, [cand('ACME-45')], { at: now + CANDIDATES_EVERY_MS }).calls.admit], [{}, ['ACME-45']]);
+    const St = scratch('candidates-admit-triage-failed-');
+    const tf = runWith(St, [cand('ACME-47'), cand('ACME-48')], { admitted: () => false, stop: (k) => k === 'ACME-47' });
+    t('DS-1704 AC3 a failed triage stops the run, and is passed over so it cannot hold the next run', [tf.calls.admit, tf.lines.at(-1), Object.keys(tf.kept.passed_over)],
+      [['ACME-47'], 'free slot: admitted nothing: the triage of ACME-47 failed, so no other candidate was tried', ['ACME-47']]);
+  }
+  {
+    // A refused admit is kept before the next starts, and none after the first starts at the pass's deadline.
+    const S = scratch('candidates-admit-deadline-');
+    let seen = null;
+    const r = runWith(S, [cand('ACME-80'), cand('ACME-81'), cand('ACME-82')], { admitted: () => false, deadline: 1000, clock: () => (seen ? 1000 : 0),
+      onAdmit: (k) => { if (k === 'ACME-81') seen = JSON.parse(readFileSync(join(S, 'candidate-admit.json'), 'utf8')); } });
+    t('DS-1704 the first refusal is kept before the second admit starts', Object.keys(seen.passed_over), ['ACME-80']);
+    t('DS-1704 past the deadline no further admit starts, saying so', [r.calls.admit, r.lines.at(-1)],
+      [['ACME-80', 'ACME-81'], 'free slot: admitted nothing: the 2 candidates tried this run were refused, and the pass has no time left for another admit']);
   }
   {
     const S = scratch('candidates-admit-assign-');
@@ -492,6 +535,100 @@ t('#1484 AC1 the §1 row read as the person, none and TODO as unset', ['712020:0
     const S = scratch('candidates-admit-off-');
     const off = runWith(S, [cand('ACME-50')], { on: false });
     t('#1710 AC4 with the row off nothing is listed, admitted or kept', [off.lines, off.calls, off.kept], [[], { admit: [], list: 0 }, null]);
+  }
+  {
+    // DS-1613: a candidate refused only for its missing design link borrows one from a recent ticket in
+    // the same area, written through a fake desk-jira, linted again and admitted; with none, needs-you
+    // asks the designer (here the product owner) in that run.
+    const S = scratch('candidates-design-');
+    const J = join(S, 'jira');
+    mkdirSync(J);
+    mkdirSync(join(S, 'bin'));
+    const log = join(S, 'desk-jira.log');
+    writeFileSync(join(S, 'bin', 'desk-jira'), `#!/bin/sh
+echo "$*" >> '${log}'
+case "$1" in
+  get) cat '${J}'/"$2".json ;;
+  edit) for a in "$@"; do case "$a" in description=@*) cp "\${a#description=@}" '${J}'/"$2".edited.wiki ;; esac; done; echo "$2 updated: description" ;;
+  lint) if grep -q figma.com '${J}'/"$2".edited.wiki 2>/dev/null; then echo '[]'; else echo '[{"severity":"blocking","rule":"design","message":"no design link"}]'; exit 1; fi ;;
+esac
+`, { mode: 0o755 });
+    const FIGMA = 'https://www.figma.com/design/AbC123/Tutor-profiles?node-id=1-2';
+    const NO_DESIGN = 'h2. Acceptance criteria\n* Given x, when y, then z\nh2. Build on\ndesk/bin/tutor.mjs';
+    // The fixture project: the candidates, a sibling sharing the summary prefix that carries a Figma link,
+    // a newer one sharing it with none, and one sharing nothing that has a link.
+    const tickets = {
+      'ACME-70': { summary: 'Tutor profiles: show the bio', description: NO_DESIGN },
+      'ACME-71': { summary: 'Calendar: drag to move', description: NO_DESIGN.replace('tutor.mjs', 'calendar.mjs') },
+      'ACME-61': { summary: 'Tutor profiles: sort reviews', description: 'h2. Design\nNo UI.', updated: '2026-11-27' },
+      'ACME-60': { summary: 'Tutor profiles: photo upload', description: `h2. Design\n[Tutor profiles|${FIGMA}]`, updated: '2026-11-20' },
+      'ACME-59': { summary: 'Billing: invoices', description: 'h2. Design\nhttps://www.figma.com/design/Zz9/Billing', updated: '2026-11-26' },
+      'ACME-58': { summary: 'Calendar: week view', description: 'h2. Design\nNo UI.', updated: '2026-11-25' },
+    };
+    for (const [k, v] of Object.entries(tickets)) writeFileSync(join(J, `${k}.json`), JSON.stringify({ key: k, fields: { description: v.description } }));
+    // The fake tracker's search: every other ticket, newest first, so the out-of-area ACME-59 and its link
+    // are read before ACME-60 and only the code's own area check keeps it out.
+    const jqls = [];
+    const project = {
+      description: (k) => (tickets[k] ? { ok: true, text: tickets[k].description, fields: {} } : { ok: false, why: 'no such issue' }),
+      search: (jql) => {
+        jqls.push(jql);
+        const hits = Object.entries(tickets).filter(([k]) => !jql.includes(`key != ${k} `))
+          .sort(([, a], [, b]) => String(b.updated ?? '').localeCompare(String(a.updated ?? '')));
+        return { ok: true, issues: hits.map(([key, v]) => ({ key, fields: { summary: v.summary } })), more: false };
+      },
+    };
+    const asks = [];
+    const design = (perm) => defaultDesign(S, now, { tracker: { project: 'ACME' }, reads: project, domainField: null, who: 'the product owner, Ben Lavender', perm: () => perm,
+      ask: (text, key) => asks.push({ text, key }) });
+    const offered = (key) => list(readsOf({ issues: [issue(key, 'Task', 'P1', { summary: tickets[key].summary })], desc: { [key]: tickets[key].description } })).offered;
+    t('DS-1613 the candidate is offered flagged for its design link alone', offered('ACME-70').map((c) => c.flags), [['no Design section (no design link or "No UI." line)']]);
+    t('DS-1613 the area is its summary prefix and the files its Build on names', areaOf(tickets['ACME-70'].summary, NO_DESIGN), { prefix: 'Tutor profiles', files: ['desk/bin/tutor.mjs'], domain: null });
+    t('DS-1613 a Domain field is searched only where §4 Domain field is set', [siblingsJql('ACME', 'ACME-1', { prefix: null, files: [], domain: 'Tutors' }), siblingsJql('ACME', 'ACME-1', { prefix: null, files: [], domain: 'Tutors' }, 'customfield_10212')],
+      [null, 'project = "ACME" AND key != ACME-1 AND updated >= -180d AND (cf[10212] = "Tutors") ORDER BY updated DESC']);
+    t('DS-1613 a Claude Design link counts only in the Design section, a Figma one anywhere', [designLinks('see https://claude.ai/design/p/abc'), designLinks('h2. Design\nhttps://claude.ai/design/p/abc.'), designLinks(`h2. Goal\n[x|${FIGMA}]`)],
+      [[], ['https://claude.ai/design/p/abc'], [FIGMA]]);
+    t('DS-1613 the person asked is the designer, else the product owner', [designAsker((id) => ({ designer: 'none', 'product-owner': 'Ben Lavender (bigbenjoman)' })[id]), designAsker((id) => ({ designer: 'Muriel (mu)' })[id])],
+      ['the product owner, Ben Lavender', 'the designer, Muriel']);
+
+    const path = process.env.PATH;
+    process.env.PATH = `${join(S, 'bin')}:${path}`;
+    try {
+      const r = runWith(S, offered('ACME-70'), { design: design('yes') });
+      t('DS-1613 AC1 the search asks for recent tickets sharing its summary prefix or naming its Build on files', jqls[0],
+        'project = "ACME" AND key != ACME-70 AND updated >= -180d AND (summary ~ "\\"Tutor profiles\\"" OR text ~ "\\"desk bin tutor.mjs\\"") ORDER BY updated DESC');
+      const edited = readFileSync(join(J, 'ACME-70.edited.wiki'), 'utf8');
+      t('DS-1613 AC1 the sibling\'s Figma link is written into a Design section naming its source ticket', [edited.includes(`h2. Design\n${FIGMA}\nTaken from ACME\\-60, a recent ticket in the same area (same summary prefix, "Tutor profiles").`), edited.startsWith(NO_DESIGN)], [true, true]);
+      t('DS-1613 AC1 it is written under jira-edit with the block printed, linted again and admitted', [r.calls.admit, r.lines.includes('free slot: JIRA EDIT ACME-70 — posted'), r.lines.at(-1), asks],
+        [['ACME-70'], true, 'free slot: admitted ACME-70 (design link taken from ACME-60; assigned to you)', []]);
+      t('DS-1613 AC1 desk-jira got, edited and linted the candidate, reading no other ticket', readFileSync(log, 'utf8').trim().split('\n').map((l) => l.split(' ').slice(0, 2).join(' ')), ['get ACME-70', 'edit ACME-70', 'lint ACME-70']);
+
+      const S2 = scratch('candidates-design-none-');
+      const none = runWith(S2, offered('ACME-71'), { design: design('yes') });
+      t('DS-1613 AC2 with no link in its area, one needs-you item asks for it in that run, naming who', [none.calls.admit, asks.map((a) => a.key), asks[0]?.text],
+        [[], ['ACME-71'], 'ACME-71 (Calendar: drag to move) waits for a free slot with no design link, and no recent ticket in the same area has one. Ask the product owner, Ben Lavender for its Figma or Claude Design link and put it in its Design section, or write "No UI." there if nothing renders; the next free-slot run admits it.']);
+      t('DS-1613 AC2 the pass says why it was refused and that it asked', none.lines, [
+        'free slot: refused ACME-71 (no Design section (no design link or "No UI." line): none of the 1 recent ticket in its area read has one; asked the product owner, Ben Lavender on needs-you)',
+        'free slot: admitted nothing: no candidate passed the checks']);
+      const searched = jqls.length;
+      const again = runWith(S2, offered('ACME-71'), { design: design('yes'), at: now + CANDIDATES_EVERY_MS });
+      t('DS-1613 AC2 the next run neither searches nor asks again', [jqls.length - searched, asks.length, again.lines[0]], [0, 1, none.lines[0]]);
+
+      const S4 = scratch('candidates-design-open-');
+      asks.length = 0;
+      const searchedBefore = jqls.length;
+      tickets['ACME-72'] = { summary: 'Tutor profiles: badges', description: `${NO_DESIGN}\nh2. Notes\nBadge colours TBD` };
+      const open = runWith(S4, offered('ACME-72'), { design: design('yes') });
+      t('DS-1613 a candidate that also lints blocking for an open decision is neither searched for nor asked about', [open.calls.admit, jqls.length - searchedBefore, asks.length, open.lines[0]],
+        [[], 0, 0, 'free slot: refused ACME-72 (no Design section (no design link or "No UI." line): it also lints blocking for open-decision, which a design link does not settle)']);
+      delete tickets['ACME-72'];
+
+      const S3 = scratch('candidates-design-ask-');
+      asks.length = 0;
+      const wait = runWith(S3, offered('ACME-70'), { design: design('ask') });
+      t('DS-1613 at jira-edit ask nothing is written: the block awaits approval and needs-you names the edit to run', [wait.calls.admit, wait.lines.includes('free slot: JIRA EDIT ACME-70 — awaiting approval'),
+        asks.length, /Run DESK_STATE=\S+ desk-jira edit ACME-70 description=@\S+ACME-70\.wiki to write it/.test(asks[0]?.text ?? '')], [[], true, 1, true]);
+    } finally { process.env.PATH = path; }
   }
 }
 
