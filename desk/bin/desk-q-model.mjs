@@ -174,7 +174,6 @@ import {
   concurrencyLimits,
   costsPath,
   deskConfigRoot,
-  fallbackAt,
   isNone,
   machineProfilePath,
   machineValue,
@@ -273,6 +272,7 @@ import {
   treeConflicting,
   triesMade,
 } from './fix-tries.mjs';
+import * as Full from './full-use.mjs';
 import {
   readRecord as gateReviewerRecord,
   waitingOnDown,
@@ -306,9 +306,14 @@ import {
   readInstalled,
 } from './installed.mjs';
 import {
+  SLOT_RUN,
+  leaseHolder,
+  leaseThing,
+  slotRun,
+} from './lease-words.mjs';
+import {
   LeaseStoreError,
   RESET_COMMAND,
-  SLOTS,
   forceReleaseCommand,
   kindMode,
   overdue,
@@ -366,6 +371,7 @@ import {
   shortSha,
 } from './merge-log.mjs';
 import * as MS from './merge-stages.mjs';
+import { loginNote } from './move-handoff.mjs';
 import { andList } from './needs-you-contract.mjs';
 import {
   TEXT_ACTIONS,
@@ -410,6 +416,7 @@ import {
   mergedPr,
   readPostMerge,
 } from './post-merge.mjs';
+import { printable } from './printable.mjs';
 import {
   FINISHED,
   blockersOf,
@@ -441,6 +448,10 @@ import {
   TARGETS,
   shipTimes,
 } from './ship-times.mjs';
+import {
+  activeHold,
+  holdEnd,
+} from './spawn-hold.mjs';
 import {
   gainText,
   priorityWaitWords,
@@ -3225,7 +3236,7 @@ export function usageOf(repos, now, shown = repos) {
   const login = lineLogin();
   const own = heldFile(['usage reading', usageDir(), login?.configDir ?? null], () => readUsage({ dirs: stateDirs({ self: usageDir() }), login, now }));
   const reading = logins?.claude ? logins.claude.reading ?? NO_READING : own;
-  const pace = (r) => usagePace({ setting: pacingSetting(repoConfigValue(r.slug, 'usage-pacing')), usage: own.seven_day, now });
+  const pace = (r) => Full.paceRepo(usagePace({ setting: pacingSetting(repoConfigValue(r.slug, 'usage-pacing')), usage: own.seven_day, now }), logins?.claude, r.slug);
   const heldBy = shown.filter((r) => r.q && !r.error && ((p) => p.hold && !p.bad)(pace(r))).map((r) => r.name);
   return { reading, running: machineRunning(repos), held: heldBy.length > 0, heldBy, logins };
 }
@@ -3249,8 +3260,8 @@ export function loginsNow(repos, now) {
   return v;
 }
 // A row naming the default's own email runs on the default, so it is not pinned elsewhere.
-// `fallbackAt` is switchShares' figures while Claude has a fallback login, carried on the default's
-// line; `others` is othersOn's, a line each under it.
+// `fallbackAt` is switchShares' figures while Claude has a fallback login, carried on the default's line,
+// and `fullUntil` when it stops being used to full (full-use.mjs untilOf); `others` is othersOn's.
 function claudeSide(repos, now, subs) {
   const uses = loginUses(subs);
   const { defaults: { claude: login }, fallback, bySlug } = uses;
@@ -3259,7 +3270,7 @@ function claudeSide(repos, now, subs) {
   const on = (s) => onDefault(s, login);
   const follows = followsDefault(uses);
   return { login, name: loginLabel(login), reading, n: claudeLogins().length, pinned: [...bySlug.values()].filter((s) => !on(s)).length, bySlug,
-    follows, fallbackAt: fallback ? switchShares(repos, follows) : [],
+    follows, fallbackAt: fallback ? Full.switchShares(repos, follows) : [], fullUntil: Full.untilOf(login, now),
     limit: limitOf({ out: accountHoldOut(repos, login, now), reading }, now), others: othersOn(repos, now, login, uses) };
 }
 // The repo rows of loginUses' `uses` pinned to Claude login `l`.
@@ -3279,13 +3290,6 @@ function othersOn(repos, now, def, uses) {
   return [...logins.values()].map((l) => ({ login: l, name: loginLabel(l), reading: readUsage({ dirs, login: l, now }), pinned: pinnedTo(uses, l).length, fallback: switched && l.dir === fb.dir }))
     .sort((a, b) => b.pinned - a.pinned || a.name.localeCompare(b.name));
 }
-// Config §3b "Switch to the fallback login at %" of the repos following the default (`follows`), each
-// figure once, lowest first; [] with no such repo.
-function switchShares(repos, follows) {
-  const at = (slug) => { try { return fallbackAt(repoConfigValue(slug, 'fallback-at')).pct; } catch { return FALLBACK_AT_DEFAULT; } };
-  return [...new Set([...new Set(repos.map((r) => r.slug))].filter(follows).map(at))].sort((a, b) => a - b);
-}
-const fallbackAtText = (ats) => `fallback at ${ats.join('/')}%`;
 function codexSide(now, subs) {
   const login = toolDefault(subs, 'codex');
   return { login, name: loginLabel(login), reading: codexReading(login, now).claude };
@@ -3350,7 +3354,7 @@ function loginLine(tool, s, { now, solid = false, nameW = 0 }, { held = false, h
   const segs = [[pad(tool, 8), GREY], [`${s.name.padEnd(nameW)}  `, null]];
   if (r?.at == null) segs.push(['no reading yet', GREY]);
   else segs.push(...barSegs(r, false, now, solid));
-  segs.push([`  │ ${why ?? `default${s.pinned ? ` · ${repoCount(s.pinned)}` : ''}${s.fallbackAt?.length ? ` · ${fallbackAtText(s.fallbackAt)}` : ''}`}`, GREY]);
+  segs.push([`  │ ${why ?? `default${s.pinned ? ` · ${repoCount(s.pinned)}` : ''}${Full.shareText(s)}`}`, GREY]);
   segs.push(...tailSegs(r, { running, held, heldBy }, now));
   return segLine(segs.filter(([x]) => x));
 }
@@ -3500,9 +3504,9 @@ function usageTable(repos, now, checked = null, keep = []) {
   // One login of a tool is its default, whatever the file says.
   for (const list of [claude, codex]) if (list.length === 1) list[0].use = { ...list[0].use, def: list[0].login, isDefault: true };
   holdsByAccount(claude, unlistedDefault(repos, claude.map((x) => x.login), now));
-  for (const x of claude) x.limit = limitOf(x, now);
+  for (const x of claude) Object.assign(x, { limit: limitOf(x, now), ...Full.rowFull(x, uses.fallback, now) });
   const follows = followsDefault(uses);
-  const fallbackAt = uses.fallback ? switchShares(repos, follows) : [];
+  const fallbackAt = Full.tableShares(repos, follows, uses.fallback, claude);
   // A switch at the share skips a fallback with a first-run prompt still to answer in a following repo's
   // checkout, as the pass does (pass.mjs fallbackUsable).
   let fallbackUntrusted = false;
@@ -3696,6 +3700,8 @@ function otherLines(x, now) {
   if (x.reading?.at == null || x.refused || unusable(x)) return [];
   return Object.entries(x.reading.others ?? {}).map(([k, w]) => segLine([[' '.repeat(2 + U_NO), null], [`${k} `, GREY], ...useCells(claudeRead(w, now), x.login.rule === 'off', now)]));
 }
+// The line under a Claude login used to full (full-use.mjs note): until when, and that f ends it.
+const fullLines = (x, now) => ((n) => (n ? [segLine([[' '.repeat(2 + U_NO), null], [n[0], WARN], [n[1], GREY]])] : []))(Full.note(x, now));
 // Whether a row is a role's default, as numberRows set it. Claude's fallback is neither.
 const codesAll = (x) => !!x.codes;
 const reviewsAll = (x) => !!x.reviews;
@@ -3755,7 +3761,7 @@ export function loginRow(x, now, cols = usageCols(null)) {
     ...fitCell([[cut(plan ?? '—', U_PLAN - 1), plan ? null : GREY]], U_PLAN), ...fitCell([[cut(m, cols.model - 1), mk]], cols.model),
     ...fitCell([roleCell(codesAll(x), x.pins?.coding ?? x.use?.pinned ?? [])], U_ROLE), ...fitCell([roleCell(reviewsAll(x), x.pins?.reviews ?? [])], U_ROLE), ...windows];
   const sub = { n: x.n ?? null, tool: x.tool, login: x.login, name: subName(x), codes: codesAll(x), reviews: reviewsAll(x),
-    running: x.workers ? x.workers.local + (x.workers.cloud ?? 0) : null, no, model: x.model ?? null };
+    running: x.workers ? x.workers.local + (x.workers.cloud ?? 0) : null, no, model: x.model ?? null, fullUntil: x.fullUntil ?? null, weekEnds: Full.weekEnds(x, now), switches: !!x.switches };
   return { id: rowId(x), segs: segs.filter(([s]) => s), line: segText(segs), login: x.login, check: x.check, use: x.use, fix: x.tool === GO ? null : fixCommand(x), sub };
 }
 const usageHead = (cols) => bold(`  ${pad('#', U_NO)}${pad('SUBSCRIPTION', cols.name)}${pad('PLAN', U_PLAN)}${pad('MODEL', cols.model)}${pad('CODING', U_ROLE)}${pad('REVIEWS', U_ROLE)}`
@@ -4039,7 +4045,7 @@ function usageParts(repos, { now = Date.now(), width = null, checked = null, add
   const goAt = !adding && !picking && menu ? subRows.findIndex((r) => r.sub.tool === GO && r.sub.n === menu.n) : -1;
   const m = goAt >= 0 ? modelMenu(menu) : null;
   const waitingRow = adding || picking ? [addingRow(adding, cols, picking)] : [];
-  const subTable = subRows.length || waitingRow.length ? [usageHead(cols), ...subRows.flatMap((r, i) => [r, ...otherLines(subs[i], now), ...(i === goAt ? modelMenuRows(m, cols) : [])]), ...waitingRow] : [];
+  const subTable = subRows.length || waitingRow.length ? [usageHead(cols), ...subRows.flatMap((r, i) => [r, ...fullLines(subs[i], now), ...otherLines(subs[i], now), ...(i === goAt ? modelMenuRows(m, cols) : [])]), ...waitingRow] : [];
   const defaults = { coding: subRows.find((r) => r.sub.codes)?.sub ?? null, reviews: subRows.find((r) => r.sub.reviews)?.sub ?? null };
   // The repos sit under the subscriptions they run on, so ↓ from the last subscription selects the first
   // repo. A repo whose dropdown is open has it under its row, in place of the hint under the table.
@@ -4259,6 +4265,10 @@ function holdCopy(h, g, now = Date.now()) {
     }
     case 'harm': return { what: 'the computer is under strain.', grey: true, then: 'Nothing to do: workers start once it eases.' };
     case 'maintenance': return { what: 'the maintenance window is on.', grey: true, then: 'Nothing to do: workers start when it ends.' };
+    case 'spawn-hold': {
+      const end = holdEnd(h.detail);
+      return { what: `new workers on this computer are on hold${end ? ` until ${todayOrDay(+end, now)}` : ''}.`, grey: true, then: `Workers start when it ends. To start them now, run: ${HOLD_OFF}` };
+    }
     case 'collision': return { what: 'the ready tickets change the same files as running ones.', grey: true, then: 'Nothing to do: they start as those merge.' };
     // Named by batch, since the base is one batch's: which one stalled, and why.
     case 'base': {
@@ -4417,6 +4427,16 @@ export function macosWaitLines({ width = null, now = Date.now(), wait } = {}) {
   if (w === undefined) { try { w = macosWait({ at: now }); } catch { w = null; } }
   return w ? noteLines([warnNote(STALE_TAG, `${macosWaitText(w, now)}. `, 'needs-you has it')], STALE_TAG.length, width) : [];
 }
+// The note every screen shows while a timed spawn hold (spawn-hold.mjs) holds new local workers: its end
+// and how to lift it sooner. -> note lines, none while there is no hold
+const HOLD_OFF = 'desk-env hold off';
+export function spawnHoldLines({ width = null, now = Date.now(), hold } = {}) {
+  let h = hold;
+  if (h === undefined) { try { h = activeHold({ now: new Date(now) }); } catch { h = null; } }
+  if (!h) return [];
+  const text = `new local workers are on hold until ${todayOrDay(+h.until, now)}; running ones carry on. To start them now, run: ${HOLD_OFF}`;
+  return noteLines([greyNote('desk', text)], STALE_TAG.length, width);
+}
 function oldCodeNotes(shown) {
   const at = new Map();
   for (const [kind, one, many, fix] of OLD_CODE) {
@@ -4439,7 +4459,7 @@ function oldCodeNotes(shown) {
 // grey for DRIVER_WAIT_MS, while the supervisor's next round can start it again, then amber with its log.
 const BASE_FIX_WAIT_PASSES = 3;
 // The structured holds that stop every start in a batch, a base fix's included, as holdCopy words them.
-const SPAWN_HOLDS = new Set(['memory', 'harm', 'maintenance', 'concurrency', 'usage', 'budget', 'health', 'config']);
+const SPAWN_HOLDS = new Set(['memory', 'harm', 'maintenance', 'spawn-hold', 'concurrency', 'usage', 'budget', 'health', 'config']);
 const DRIVER_WAIT_MS = 5 * 60e3;
 const RESTARTS = 'Nothing to do: the supervisor starts it again once a PR is ready to merge.';
 const logCmd = (r, file) => `tail -n 40 ${tildeOf(join(r.stateDir, file))}`;
@@ -4891,40 +4911,6 @@ function stuckNote(l, repos, now) {
     more: [[[`If it is stuck, free ${what}:`, null]]], cmd: forceReleaseCommand(l.id) };
 }
 
-// Who a lease's label names, as a person reads it: a worker's ticket (`worker`), the session holding
-// a batch's port range, what a slot's run is and where, a preview build's PR, else the label itself.
-// `repo` is the owner/name the label names, where it names one.
-const SLOT_RUN = { test: 'test run', tsc: 'typecheck', lint: 'lint run', browser: 'browser run', light: 'light run' };
-// A run holding a `lock` slot from directory `where` (a path, or `pid <n>` where none was read), as a
-// person reads it: a ticket's by its worktree's name, else the run in the folder it works in, never the
-// path. -> { name, ticket }, `ticket` null where the folder is no ticket's.
-function slotRun(lock, where) {
-  const run = SLOT_RUN[lock] ?? `${lock} run`;
-  const dir = /^pid \d+$/.test(where ?? '') ? null : String(where ?? '').split('/').filter(Boolean).pop();
-  if (!dir) return { name: `a ${run}`, ticket: null };
-  const ticket = /^[A-Z][A-Z0-9]*-\d+$/.test(dir) ? dir : null;
-  return { name: ticket ? `${ticket}'s ${run}` : `the ${run} in ${dir}`, ticket };
-}
-function leaseHolder(kind, label) {
-  const s = printable(String(label ?? ''));
-  const port = kind === 'port' && /^(\S+\/\S+) (\S+) (\S+)$/.exec(s);
-  if (port) return port[3] === 'range' ? { name: `the session running ${port[2] === 'standing' ? 'the default batch' : `batch ${port[2]}`}`, repo: port[1] } : { name: port[3], worker: true, repo: port[1] };
-  const slot = kind === 'slot' && /^([\w-]+) (\S+): /.exec(s);
-  if (slot) return { name: slotRun(slot[1], slot[2]).name };
-  const pr = kind === 'preview-build' && /^(\S+\/\S+?)(#\d+|@\S+)$/.exec(s);
-  if (pr) return { name: pr[2].startsWith('#') ? `PR ${pr[2]}` : `branch ${pr[2].slice(1)}`, repo: pr[1] };
-  return { name: s || 'an unlabelled holder' };
-}
-// What a lease holds, as a person reads it.
-function leaseThing(kind, key, units = 1) {
-  const k = printable(String(key ?? '?'));
-  if (kind === 'port') return `port ${k}`;
-  if (kind === 'slot') return SLOTS[k] === 'heavy' ? 'a heavy slot' : `the ${SLOTS[k] ?? k} slot`;
-  if (kind === 'preview-build') return `the preview-build slot for ${k}`;
-  if (kind === 'merge') return `the merge lock for ${k}`;
-  return `${units} GiB of memory for ${k}`;
-}
-
 // The port lease a ticket's worker holds in this repo, or null: none, or a store that cannot be read
 // (the Queue view carries that warning).
 function portLeaseOf(r, key, now) {
@@ -5240,13 +5226,12 @@ export function cloudIdleText(t) {
 }
 
 // A running ticket's stage: "stage 4/9 verify since 06:38" from its worker's log; with no marker
-// there, the last pass's reading, which the worker may be further on from. A worker started on the
-// fallback login (fallback-login.mjs) says which, and a cloud session the account it started under.
+// there, the last pass's reading, which the worker may be further on from, then the login it runs on
+// (move-handoff.mjs loginNote).
 function runningStage(r, x) {
   const { st } = x;
   const p = x.t?.usage_paused;
-  const cl = x.t?.stage === 'cloud' ? x.t.cloud?.login : null;
-  const on = x.t?.login?.fallback ? ` · on fallback ${x.t.login.email ?? x.t.login.name}` : cl ? ` · on ${cl.email ?? `login ${cl.name}`}` : '';
+  const on = loginNote(x.t);
   if (p) return `paused on ${limitName(p.type)}${p.resets_at != null ? ` until ${resetsWhen(p.resets_at)}` : ''}, then resumes by itself${on}`;
   const idle = cloudIdleText(x.t);
   if (idle) return `${idle}${on}`;
@@ -7042,8 +7027,8 @@ export function keysBroken(deps = {}) {
     ...(copier ? [`y may copy nothing here: no clipboard command can run (${copier}), so it relies on the terminal taking OSC 52.`] : [])];
 }
 
-// Log text can carry a worker's own escape codes; only printable text reaches the screen.
-export const printable = (s) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\t/g, '  ').replace(/[\x00-\x1f\x7f]/g, '');
+// Only printable text reaches the screen (printable.mjs).
+export { printable };
 
 // The selected row's background: on a dark theme 256-colour 236, a tint dark enough that grey 247 and
 // every state colour keep 4.5:1 on it; on a light theme 254, on which grey 240 keeps it.

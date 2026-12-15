@@ -16,7 +16,8 @@
 //     answered through needs-you record ... answer and logged, or, while its worker runs, logged and
 //     kept in its briefing for the next worker on the PR, the running one left alone; a call is taken once;
 //   - a waiting line for a done ticket is dropped: nothing is left for the decider or the digest to do;
-//   - a park with a recorded clears-when waits on it, neither handed on nor given to a session;
+//   - a park with a recorded clears-when waits on it, neither handed on nor given to a session, as does
+//     one saying its worktree has no database until a pass has checked the container (pass/parks.mjs decideDbParks);
 //   - a park whose clears-when no form read goes to a session to restate as a form, or as none; once a
 //     session has seen it, or none will, the supervisor records it none (restateKeys);
 //   - of the rest, under config §3b "Decider: judgement items only" at `on`, one a code step settles once
@@ -25,34 +26,89 @@
 //     answer.mjs, which the ticket's briefing records), and an answered one goes with its answers;
 //   - what the session does not report settled is handed on with its reason, unless the usage limit
 //     refused the session, which keeps every item for the next one.
-// Handed items live in <state>/handed.json, which the digest lists; one the pass no longer lists is dropped,
-// and listed again within 24 hours, unanswered, goes back on the digest without being handed on again.
-import { existsSync, readFileSync, writeFileSync, appendFileSync, mkdirSync, openSync, closeSync } from 'node:fs';
-import { spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { join } from 'node:path';
-import { answerEntriesSince } from './handoff.mjs';
+// Handed items live in <state>/handed.json, which the digest lists; one the pass no longer lists is dropped
+// (a wait line once it has gone unlisted for UNLISTED_GRACE_MS), and listed again within 24 hours,
+// unanswered, goes back on the digest without being handed on again.
+import {
+  acceptCall,
+  personsCall,
+  recommendedOf,
+} from './accept-gaps.mjs';
+import {
+  LEFT_PREFIX,
+  leftPark,
+  moveOffer,
+  moveTargetsOf,
+  needsSession,
+  noDbPark,
+  openUnknowns,
+  passRuns,
+  personOnlyStep,
+  planPark,
+  targetsText,
+} from './batch-state.mjs';
 import { saveAnswer } from './briefing.mjs';
-import { CLEARS_WHEN_FORMS, asksStep, describeCond, personClears, recorded, restating } from './clears-when.mjs';
-import { acceptCall, personsCall, recommendedOf } from './accept-gaps.mjs';
-import { takeableGap } from './fix-tries.mjs';
-import { needsSession, passRuns, planPark, leftPark, personOnlyStep, LEFT_PREFIX, moveTargetsOf, targetsText, moveOffer, openUnknowns } from './batch-state.mjs';
-import { clearsKeys, typedKey } from './reconcile-modes.mjs';
-import { revertFirstMode } from './revert-first.mjs';
-import { compareLine } from './stop-review.mjs';
-import { jsonlRows } from './jsonl-rows.mjs';
-import { questionKey, readRegister, lookup } from './not-now.mjs';
-import { usageLimit } from './usage-limit.mjs';
-import { clipText, cutText } from './cut-text.mjs';
+import {
+  deciderFingerprint,
+  inOrder,
+} from './call-fingerprint.mjs';
 import { callLogin } from './call-login.mjs';
-import { refusedLogin } from './health.mjs';
 import { loginOf } from './claude-logins.mjs';
-import { TAKE_CATEGORIES, decisionEntry, appendDecisions } from './decisions.mjs';
-import { recommendedAnswer } from './recoveries.mjs';
-import { appendRows, costText } from './session-cost.mjs';
+import {
+  CLEARS_WHEN_FORMS,
+  asksStep,
+  describeCond,
+  personClears,
+  recorded,
+  restating,
+} from './clears-when.mjs';
+import {
+  clipText,
+  cutText,
+} from './cut-text.mjs';
+import {
+  TAKE_CATEGORIES,
+  appendDecisions,
+  decisionEntry,
+} from './decisions.mjs';
+import { takeableGap } from './fix-tries.mjs';
+import { answerEntriesSince } from './handoff.mjs';
+import { refusedLogin } from './health.mjs';
+import { jsonlRows } from './jsonl-rows.mjs';
+import {
+  lookup,
+  questionKey,
+  readRegister,
+} from './not-now.mjs';
 import { DECIDER_STATE } from './prompt-openings.mjs';
+import {
+  clearsKeys,
+  typedKey,
+} from './reconcile-modes.mjs';
+import { recommendedAnswer } from './recoveries.mjs';
+import { revertFirstMode } from './revert-first.mjs';
+import {
+  appendRows,
+  costText,
+} from './session-cost.mjs';
+import { compareLine } from './stop-review.mjs';
+import { usageLimit } from './usage-limit.mjs';
 import { lastResult } from './worker-cost.mjs';
-import { deciderFingerprint, inOrder } from './call-fingerprint.mjs';
+import {
+  spawn,
+  spawnSync,
+} from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
 
 export const DECIDER_TIMEOUT_MS = 15 * 60 * 1000;
 export const DECIDER_EFFORT = 'low';
@@ -66,12 +122,17 @@ const readJson = (path, fallback) => { try { return JSON.parse(readFileSync(path
 // What a WAITING ON YOU line waits on, for its id: its ticket, its class (`DRAFT`, `STUCK`, `READY TO
 // MERGE`) and the PR it names, so a line whose check states or reason reword keeps its id. The batch's
 // base sync line is keyed on its label alone, as its cause and commit count change pass to pass. Any
-// other line with no class is keyed on its ticket and its subject (subjectOf).
+// other line with no class is keyed on its ticket and its subject (subjectOf). An outage line
+// (pass/fix-tries.mjs) is keyed on the check it holds, as the open PRs it names and the figures in its
+// error change while the hold goes on.
 const BASE_SYNC = 'base sync';
+const OUTAGE_LINE = /^OUTAGE — [^:]*: "([^"\n]+)"/;
 export const baseSyncLine = (line) => String(line).split(':')[0] === BASE_SYNC;
 export function waitKey(line) {
   const s = String(line);
   if (baseSyncLine(s)) return BASE_SYNC;
+  const outage = OUTAGE_LINE.exec(s);
+  if (outage) return `OUTAGE\0${outage[1]}`;
   const m = /^([^:]*): ([A-Z][A-Z ]*[A-Z]) — /.exec(s);
   if (!m) {
     const label = s.split(':')[0];
@@ -150,6 +211,8 @@ export function deciderItems(v, q = {}, state = null, { baseSha = null, askGate 
       takenOnce: !!tickets[p.key]?.auto_answered && samePark(tickets[p.key].auto_answered.question, p.question, p.key),
       ...(tickets[p.key]?.park?.session_step ? { step: tickets[p.key].park.session_step } : {}),
       ...(gate ? { gate } : {}),
+      // A park saying it has no database that no pass has checked against the container yet (park.db_check).
+      ...(noDbPark(p.question) && !tickets[p.key]?.park?.db_check ? { dbUnchecked: true } : {}),
       ...(restating(tickets[p.key]?.park?.clears_when) ? { restate: String(tickets[p.key].park.clears_when.text ?? '') } : {}),
     };
   });
@@ -223,7 +286,8 @@ export function withGapText(items, listed) {
 // cleared asked, with no answer since that one, is handed on: another worker would park the same way.
 // So is a park on a step only a person or another account takes, with no answer since it parked.
 // With no `state` to read answers from, none is counted. A park with a recorded clears-when waits on
-// it: each pass checks it and settles the park, so it needs neither a session nor the person. One whose
+// it: each pass checks it and settles the park, so it needs neither a session nor the person. So does a
+// park saying the worktree has no database until a pass has checked that against the container. One whose
 // clears-when no form read goes to the session to restate, unless the rules above hand it on first.
 // Under config §3 autopilot-judgement yes (`judgement`), a line about a PR whose review gaps are the
 // person's call, each with a recommendation outside the ask categories (gapCall), is taken: the
@@ -254,6 +318,10 @@ export function presort(items, state = null, { judgement = null, workerMay = nul
       // the gate asks on (batch-state.mjs waitingOnRead), so none settles it. The session acts on the answer:
       // a yes releases the gate (queue.mjs gate-yes) so the pass runs the step, a no records clears-when none.
       ask.push(item);
+    } else if (item.kind === 'parked' && item.dbUnchecked) {
+      // A pass checks it against the container (pass/parks.mjs decideDbParks), requeueing it with its
+      // database where that exists, and records the check, after which it is sorted as any other park.
+      waits.push(item);
     } else if (item.kind === 'parked' && item.restate != null) {
       ask.push(item);
     } else if (item.kind === 'parked' && item.clears && personClears(JSON.parse(item.clears), item.text)) {
@@ -566,6 +634,11 @@ export function freshItems(state, items, handed = readHanded(state)) {
 // A tombstone is kept TOMBSTONE_KEEP_MS.
 export const TOMBSTONE_MS = 24 * 60 * 60 * 1000;
 export const TOMBSTONE_KEEP_MS = 7 * TOMBSTONE_MS;
+// A handed wait line the pass stops listing stays on the digest this long, its entry marked `unlisted` with
+// when the pass first left it out, before it leaves: a base read flipping between red and unknown, an outage hold
+// lifting and coming back as PRs cross its threshold, or a pass that skips the check writing the line
+// leaves a line out for about an hour, and it is the same item when it comes back.
+export const UNLISTED_GRACE_MS = 2 * 60 * 60 * 1000;
 export const gonePath = (state) => join(state, 'handed-gone.json');
 export const readGone = (state) => readJson(gonePath(state), {}) ?? {};
 const writeGone = (state, r) => writeFileSync(gonePath(state), `${JSON.stringify(r, null, 2)}\n`);
@@ -597,24 +670,42 @@ export function dropHanded(state, ids) {
 }
 
 // Takes every handed item the latest pass no longer lists off the digest, leaving its tombstone: it was
-// settled some other way, or it is gone for now. One it still lists keeps its time and takes the line's
-// latest wording, unless it was handed on at another base than the item now names, which drops it with
-// no tombstone. One listed again that its tombstone puts back is returned in `back`. The archive check's
-// own items (kind `archive`, batch.mjs) are no pass's, and that check drops them. Returns {kept, back}.
-export function pruneHanded(state, items, now = new Date()) {
+// settled some other way, or it is gone for now. A wait line (any kind but a park) is kept through
+// UNLISTED_GRACE_MS first, marked `unlisted`, and listed again in that time it simply goes on; one whose
+// ticket is done or that was answered since it was handed on leaves at once, as does every item with
+// `grace` false (the supervisor sets it false on an idle verdict). `q` is the queue as the pass
+// left it. One it still lists keeps its time and takes the line's latest wording, unless it was handed on
+// at another base than the item now names, which drops it with no tombstone. One listed again that its
+// tombstone puts back is returned in `back`. The archive check's own items (kind `archive`, batch.mjs)
+// are no pass's, and that check drops them. Returns {kept, back}.
+export function pruneHanded(state, items, now = new Date(), { q = null, grace = true } = {}) {
   const r = readHanded(state);
   const gone = readGone(state);
   const live = new Map(items.map((i) => [i.id, i]));
   const age = (t) => now - Date.parse(t.gone);
   const back = [];
   let tombs = false;
-  // An entry recorded under the id an earlier key gave the same item (its ticket, kind and text) takes
-  // the item's id, so a register written before the key changed is not handed on afresh. An aged park's
-  // text carries its ageing marker, which that entry predates, so its `plain` text matches too.
+  let unlisting = false;
+  const leaves = (id, e, at) => {
+    const { unlisted: _, ...rest } = e;
+    gone[id] = { ...rest, gone: at };
+    delete r[id];
+    tombs = true;
+  };
+  // One left out past its grace left the digest when the grace ran out, whether or not it is listed now.
+  for (const [id, e] of Object.entries(r)) {
+    const end = e.unlisted ? Date.parse(e.unlisted) + UNLISTED_GRACE_MS : NaN;
+    if (end <= now.getTime()) leaves(id, e, new Date(end).toISOString());
+  }
+  // An entry recorded under the id an earlier key gave the same item (its ticket, kind and text, or for a
+  // wait line the key its text gives now) takes the item's id, so a register written before the key changed
+  // is not handed on afresh. An aged park's text carries its ageing marker, which that entry predates, so
+  // its `plain` text matches too.
   let rekeyed = false;
   for (const [id, i] of live) {
     if (r[id] || gone[id]) continue;
-    const old = Object.entries(r).find(([k, e]) => !live.has(k) && e.ticket === i.ticket && e.kind === i.kind && (e.text === i.text || (i.plain != null && e.text === i.plain)));
+    const old = Object.entries(r).find(([k, e]) => !live.has(k) && e.ticket === i.ticket && e.kind === i.kind
+      && (e.text === i.text || (i.plain != null && e.text === i.plain) || (i.kind !== 'parked' && waitKey(e.text) === waitKey(i.text))));
     if (!old) continue;
     r[id] = { ...old[1], id };
     delete r[old[0]];
@@ -635,11 +726,21 @@ export function pruneHanded(state, items, now = new Date()) {
     }
   }
   const moved = (e, i) => !!(e.base && i.base && e.base !== i.base);
-  const kept = Object.fromEntries(Object.entries(r).filter(([id, e]) => (live.has(id) && !moved(e, live.get(id))) || e.kind === 'archive'));
+  const kept = {};
+  const graced = (e) => grace && e.kind !== 'parked' && q?.tickets?.[e.ticket]?.state !== 'done' && !answered(state, e);
   for (const [id, e] of Object.entries(r)) {
-    if (kept[id] || live.has(id)) continue;
-    gone[id] = { ...e, gone: now.toISOString() };
-    tombs = true;
+    if ((live.has(id) && !moved(e, live.get(id))) || e.kind === 'archive') {
+      const { unlisted, ...rest } = e;
+      kept[id] = unlisted && live.has(id) ? rest : e;
+      if (unlisted && live.has(id)) unlisting = true;
+    } else if (live.has(id)) {
+      // Handed on at another base: dropped, with no tombstone.
+    } else if (graced(e)) {
+      kept[id] = e.unlisted ? e : { ...e, unlisted: now.toISOString() };
+      if (!e.unlisted) unlisting = true;
+    } else {
+      leaves(id, e, now.toISOString());
+    }
   }
   for (const [id, t] of Object.entries(gone)) {
     if (!(age(t) < TOMBSTONE_KEEP_MS)) { delete gone[id]; tombs = true; }
@@ -649,7 +750,7 @@ export function pruneHanded(state, items, now = new Date()) {
     e.text = live.get(id).text;
     if (live.get(id).base) e.base = live.get(id).base;
   }
-  if (Object.keys(kept).length !== Object.keys(r).length || reworded.length || back.length || rekeyed) writeHanded(state, kept);
+  if (Object.keys(kept).length !== Object.keys(r).length || reworded.length || back.length || rekeyed || unlisting || tombs) writeHanded(state, kept);
   if (tombs) writeGone(state, gone);
   return { kept, back: back.filter((e) => kept[e.id]) };
 }

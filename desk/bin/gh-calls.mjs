@@ -4,7 +4,7 @@
 // machine's log, a file a local day, kept KEEP_DAYS:
 //
 //   ~/.desk-autopilot/machine/gh-calls/<YYYY-MM-DD>.jsonl      (DESK_GH_LOG_DIR overrides the folder)
-//   { at, repo, caller, role, identity, token, cmd, api, exit, counted[, read][, status][, cost][, requests][, held][, refused][, stderr][, confirm][, mirror][, cacheRemoved] }
+//   { at, repo, caller, role, identity, token, cmd, api, exit, counted[, read][, status][, cost][, requests][, held][, refused][, bypass][, stderr][, confirm][, mirror][, cacheRemoved] }
 //
 // `api` is rest, graphql or none (a gh command that makes no API call), read from the command, not the
 // wire. `counted` is false for a call GitHub answered 304, which its rate limit does not count, and for
@@ -49,6 +49,10 @@
 // way, whichever bucket it spends from, since the counter that refuses is not always the one
 // /rate_limit shows. Its stderr is read for it wherever the wrapper keeps stderr (wrap): a desk process's
 // always, the person's own only where it is not a terminal.
+//
+// A background process's read that bypasses the GitHub mirror (gh-direct-reads.mjs) is logged
+// `bypass: true` with the log on or off. With the machine profile's gh-direct-reads row `deny` it is not
+// sent: it fails with the budget exit code, logged `held: direct-reads` with its caller.
 import { spawn } from 'node:child_process';
 import { accessSync, appendFileSync, closeSync, constants as fsConstants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { constants as osConstants, homedir, tmpdir } from 'node:os';
@@ -57,6 +61,7 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import { cutText } from './cut-text.mjs';
+import { DIRECT_READS_KEY, directReadsMode, liveWhy } from './gh-direct-reads.mjs';
 import { httpHeader, splitHttp } from './http-answer.mjs';
 import { isClaudeProcess } from './leases.mjs';
 import { passThrough } from './lock-orphans.mjs';
@@ -474,7 +479,7 @@ export function debugFilter({ strip = true } = {}) {
 // `stderr` the first line of gh's stderr for a call GitHub refused for a rate limit (refusedLine).
 // `requests`: the API requests a call made, where the wrapper counted them (manyRequests) and it was
 // more than one.
-export function record({ args, exit, status = null, cost = null, cacheRemoved = [], held = null, refused = false, stderr = null, requests = null, at = new Date(), env = process.env, cwd = process.cwd(), caller = null, gitRemote = () => null }) {
+export function record({ args, exit, status = null, cost = null, cacheRemoved = [], held = null, refused = false, stderr = null, requests = null, bypass = false, at = new Date(), env = process.env, cwd = process.cwd(), caller = null, gitRemote = () => null }) {
   const api = apiOf(args);
   const rec = { at: at.toISOString(), repo: repoOf(args, env, cwd, gitRemote), caller: caller ?? callerOf(),
     role: env.DESK_GH_ROLE || 'interactive', identity: identityOf(env), token: tokenTypeOf(env), cmd: commandOf(args), api, exit };
@@ -482,6 +487,7 @@ export function record({ args, exit, status = null, cost = null, cacheRemoved = 
   if (api === 'graphql' && cost != null) rec.cost = cost;
   if (held) rec.held = held;
   if (refused) rec.refused = true;
+  if (bypass) rec.bypass = true;
   if (stderr) rec.stderr = stderr;
   if (env.DESK_GH_CONFIRM === '1') rec.confirm = true;
   if (env.DESK_GH_MIRROR) rec.mirror = String(env.DESK_GH_MIRROR);
@@ -512,15 +518,34 @@ function prune(dir, now) {
 
 // Adds one call's line, unless the machine profile turns the log off (one it cannot read leaves it
 // on). desk-env.mjs, for that and for the repo a call names nowhere, loads only now, after gh has run.
-async function logCall(args, { exit, head, cacheRemoved = [], held = null, refused = false, stderr = null, requests = null, caller = null, env }) {
+// `force` logs it with the log off too: a background read outside the mirror (gh-direct-reads.mjs),
+// sent or refused, is always logged, as the call-log report is how a machine is checked before its
+// gh-direct-reads row goes to deny.
+async function logCall(args, { exit, head, cacheRemoved = [], held = null, refused = false, stderr = null, requests = null, caller = null, bypass = false, force = false, env }) {
   const E = await import('./desk-env.mjs');
   let on = true;
   try { on = E.machineBehaviour(BEHAVIOUR).value === 'on'; } catch { /* left on */ }
-  if (!on) return;
+  if (!on && !force) return;
   const status = head == null ? null : parseHttp(head).status;
   const cost = head == null ? null : graphqlCost(head);
   const gitRemote = () => { try { return E.currentRepo().ownerRepo; } catch { return null; } };
-  appendRecord(record({ args, exit, status, cost, cacheRemoved, held, refused, stderr, requests, caller, env, gitRemote }));
+  appendRecord(record({ args, exit, status, cost, cacheRemoved, held, refused, stderr, requests, caller, bypass, env, gitRemote }));
+}
+// Whether a call is a background read outside the GitHub mirror (gh-direct-reads.mjs): a read (isRead)
+// that reaches the API, by a process in the background role, that liveWhy does not keep live.
+export function bypassesMirror({ role, args, env = {} }) {
+  return role === 'background' && apiOf(args) !== 'none' && isRead(args) && liveWhy(args, commandOf(args), env) == null;
+}
+// For a background read outside the mirror (bypassesMirror): { mode, key, code }, `mode` the machine
+// profile's gh-direct-reads row (log or deny) and `code` the budget exit code; null for any other call.
+// Never throws: a row it cannot read is log.
+async function directRead(args, env) {
+  try {
+    if (!bypassesMirror({ role: env.DESK_GH_ROLE, args, env })) return null;
+    let raw = null;
+    try { raw = (await import('./desk-env.mjs')).machineValue(DIRECT_READS_KEY); } catch { /* log */ }
+    return { mode: directReadsMode(raw), key: DIRECT_READS_KEY, code: (await import('./gh-budget.mjs')).BUDGET_EXIT };
+  } catch { return null; }
 }
 
 // A call GitHub refused for a rate limit (`line`, refusedLine) has gh-budget.mjs probeRefusal read which
@@ -724,6 +749,15 @@ export async function wrap(args, env = process.env) {
     process.exitCode = code;
     return;
   }
+  const direct = await directRead(args, env);
+  if (direct?.mode === 'deny') {
+    const caller = callerOf();
+    process.stderr.write(`desk gh wrapper: this background read was not sent: \`gh ${commandOf(args)}\` from ${caller} bypasses the GitHub mirror, and this computer's ${direct.key} row is deny. `
+      + `It ends at once with exit ${direct.code}, the budget exit code: read it from the mirror (mirror/reads.mjs), or mark the one live read before a write DESK_GH_CONFIRM=1. Writes are still sent.\n`);
+    try { await logCall(args, { exit: direct.code, head: null, held: 'direct-reads', bypass: true, caller, env, force: true }); } catch { /* the refusal stands */ }
+    process.exitCode = direct.code;
+    return;
+  }
   let post = null;
   try { post = await workerPost(args, env); } catch (e) {
     process.stderr.write(`desk gh wrapper: this worker's post was not sent: its body could not be marked as a worker's (${e.message}). Nothing was posted: post it again.\n`);
@@ -782,7 +816,7 @@ export async function wrap(args, env = process.env) {
       const line = refusedLine(err);
       const caller = line ? callerOf() : null;
       const requests = count ? count.requests() : null;
-      try { await logCall(args, { exit: code ?? `signal ${signal}`, head: include ? head : null, cacheRemoved, refused, stderr: line, requests, caller, env }); } catch { /* the call stands */ }
+      try { await logCall(args, { exit: code ?? `signal ${signal}`, head: include ? head : null, cacheRemoved, refused, stderr: line, requests, caller, env, bypass: !!direct, force: !!direct }); } catch { /* the call stands */ }
       if (include && head) await budgetAnswer(args, head, env);
       if (line) await probe(args, line, caller, env);
       await budget;
@@ -843,7 +877,7 @@ export function reportLines(records, { from, to, top = 10, dir = '' } = {}) {
   for (const [api, label] of [['rest', 'REST'], ['graphql', 'GraphQL']]) {
     const rows = records.filter((r) => r.api === api);
     const free = rows.filter((r) => r.counted === false).length;
-    const kept = held.filter((r) => r.api === api).length;
+    const kept = held.filter((r) => r.api === api && r.held === 'budget').length;
     // A call the wrapper counted several requests for (`requests`) counts each.
     const sent = rows.filter((r) => r.counted !== false), reqs = sent.reduce((s, r) => s + (r.requests > 1 ? r.requests : 1), 0);
     lines.push('', `${label}: ${rows.length} call${rows.length === 1 ? '' : 's'}${reqs > sent.length ? ` (${reqs} requests)` : ''}${free ? `, ${free} answered 304 and not counted` : ''}${kept ? `; ${kept} more read${kept === 1 ? '' : 's'} held for an empty budget and not sent` : ''}`);
@@ -882,7 +916,22 @@ export function reportLines(records, { from, to, top = 10, dir = '' } = {}) {
   }
   const none = records.filter((r) => r.api === 'none').length;
   if (none) lines.push('', `No API call: ${none} (gh commands that only run locally)`);
-  return [...lines, ...cadenceLines(records), ...pointsLines(records, top)];
+  return [...lines, ...bypassLines([...records, ...held], top), ...cadenceLines(records), ...pointsLines(records, top)];
+}
+// Background reads outside the GitHub mirror (gh-direct-reads.mjs; `bypass` on the line), sent and
+// refused, by caller and command, busiest first; a window with none says so, the check a machine's
+// gh-direct-reads row is set to deny on.
+function bypassLines(records, top) {
+  const rows = records.filter((r) => r.bypass);
+  const refused = rows.filter((r) => r.held === 'direct-reads').length;
+  if (!rows.length) return ['', 'Background reads outside the mirror: none'];
+  const by = new Map();
+  for (const r of rows) { const k = `${r.caller ?? 'unknown'}  gh ${r.cmd}`; by.set(k, (by.get(k) ?? 0) + 1); }
+  const ranked = [...by].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const w = String(ranked[0][1]).length;
+  return ['', `Background reads outside the mirror: ${rows.length}${refused ? `, ${refused} refused (gh-direct-reads deny)` : ''}`,
+    ...ranked.slice(0, top).map(([k, n]) => `  ${String(n).padStart(w)}  ${k}`), // cut-ok: a list
+    ...(ranked.length > top ? [`  … and ${ranked.length - top} more`] : [])];
 }
 
 const pointsOf = (r) => (Number.isFinite(r.cost) ? r.cost : 1);

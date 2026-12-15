@@ -27,7 +27,10 @@
 // unproven quality-risk lever, this one counted, stay within 30% (`cap`) of the tickets in flight, this
 // one counted; so with fewer than three others in flight, none is. A quality-risk lever with more than
 // two arms has its values for arms: drawn on, a ticket carries one of its values but the baseline, each
-// as likely, and its off arm is the baseline. Two quality-risk levers kept alone, past their holdbacks, are tried as a
+// as likely, and its off arm is the baseline. A worker model lever is balanced instead (balancedArm): the
+// exposure share and the cap decide only whether a ticket enters its trial, one that enters draws the arm,
+// its baseline included, with the fewest tickets of its size band on this machine among those this machine
+// can run and that are not held, and one that does not enter draws no arm. Two quality-risk levers kept alone, past their holdbacks, are tried as a
 // pair: the pair's `on` arm carries both, its `off` arm the kept set as it stands. A pair's state is
 // its latest `pair` event for that trial (levers-evaluate.mjs writes them): adopted or settled is the
 // repo's default, both on; reverted ends the trial with the levers kept alone.
@@ -46,7 +49,9 @@
 // layer's own in-flight cap. A band-scoped lever (`bands`) draws only tickets of those triage sizes, at its
 // fixed `share` where it declares one, which never ramps. A ticket dropped and admitted again with the
 // same key keeps its earlier draw (keptDraw). A hold for harm rolls back the tickets in flight on the held
-// lever's arm at their next start (rollbackPin, run by spawn-worker.sh).
+// lever's arm at their next start (rollbackPin, run by spawn-worker.sh). A worker model lever's arm
+// stopped for harm alone (armStops) is drawn by no ticket until Ben clears it, and its tickets in flight
+// roll back the same way; with every arm but the baseline stopped, its tickets run on the baseline.
 //
 // A valued lever is in the set on any value but its baseline, and the pin's `values` names the value
 // each valued lever runs on: its arm on trial, its adopted value while kept or on its holdback's
@@ -85,11 +90,12 @@
 //                                          since it was drawn, recording it on the pin (rollbackPin)
 import { randomBytes } from 'node:crypto';
 import { existsSync, realpathSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { leverStates, leversFrozen, queueFile, repoSlug, stateDir, subscriptionsPath, thisRepoSubscription, SAFE_ID } from './desk-env.mjs';
 import { MODEL_LEGACY_ON, legacyModelValue } from './config-schema.mjs';
-import { REGISTRY, KEPT_STATES, leverFingerprints, preconditions, repoValues, unassignableText, isValued, armOn, heldValues, leverEvaluated, inBand, notDrawing, startScoped, trialArms, trialValues } from './lever-registry.mjs';
+import { REGISTRY, KEPT_STATES, leverFingerprints, preconditions, repoValues, unassignableText, isValued, armOn, heldValues, leverEvaluated, inBand, notDrawing, startScoped, stopsArms, trialArms, trialValues } from './lever-registry.mjs';
 import { appendWith, isStateChange, logFile, read, spendsNeedsYou } from './lever-log.mjs';
 import { pinAtAdmission } from './lever-pin.mjs';
 import { readQueue } from './batch-state.mjs';
@@ -314,6 +320,35 @@ export const harmHeld = (events, t, byLever) => events.find((e, i) => e.kind ===
   && (isPairKey(t.key) ? e.pair === t.key && e.trial_id === t.id : e.lever === t.key && (e.state_id ?? null) === (byLever[t.key]?.id ?? null))
   && !events.slice(i + 1).some((x) => spendsNeedsYou(e, x)));
 
+// The arms of `lever` (one that stops arms alone, lever-registry.mjs stopsArms) stopped for harm in the
+// run of its state in `byLever` (leverStatesIn), each with the `arm_stop` event that stopped it. An arm
+// stays stopped until Ben clears it (levers.mjs clear); a change of the lever's state ends every stop.
+//   -> Map<arm, event>
+export const armStops = (events, lever, byLever) => armEvents(events, lever, byLever, 'arm_stop');
+// The latest clear of each arm of `lever` in the run of its state, by a later stop or not. -> Map<arm, event>
+export const armClears = (events, lever, byLever) => armEvents(events, lever, byLever, 'arm_clear');
+function armEvents(events, lever, byLever, kind) {
+  const id = byLever[lever]?.id ?? null;
+  const out = new Map();
+  for (const e of events) {
+    if (e.lever !== lever || (e.state_id ?? null) !== id || !['arm_stop', 'arm_clear'].includes(e.kind)) continue;
+    if (e.kind === kind) out.set(e.arm, e);
+    else if (kind === 'arm_stop') out.delete(e.arm);
+  }
+  return out;
+}
+// A trial's rows (each with its `arm`) less a cleared arm's tickets drawn before its latest clear in
+// `clears` (armClears), so that arm's tests count from the clear while every other arm keeps its evidence.
+// A ticket is timed by its first `assign` of that arm under the same trial in `events`, since a move or a
+// readmission keeps the draw under a fresh admission; with none, by its admission.
+export const sinceClears = (rows, clears, events = [], lever = null) => rows.filter((r) => {
+  const c = clears.get(r.arm);
+  if (!c) return true;
+  const drawn = events.find((e) => e.kind === 'assign' && e.ticket === r.key && e.arms?.[lever] === r.arm
+    && (e.trial_ids?.[lever] ?? null) === (r.pin?.trial_ids?.[lever] ?? null));
+  return Date.parse(drawn?.at ?? r.admitted_at) > Date.parse(c.at);
+});
+
 // The next ramp event due among the repo's quality-risk trials, or null: a trial whose `step_after`
 // merged tickets at its current share ran with no hard trip steps to the ramp's next share. A hard trip
 // reverts its lever (levers-trips.mjs), which ends the trial, so a trial still running has had none.
@@ -438,6 +473,40 @@ const gateOf = (l, gate, coding) => (l.model !== 'worker' ? gate : (v) => {
 // The refusals that stand until something on this computer changes, unlike a spent allowance.
 const STANDING = Object.freeze(['bench', 'endpoint', 'provider']);
 
+// A worker model lever's draw is balanced: a ticket that enters its trial, by its exposure share under the
+// in-flight cap, draws whichever of its arms this machine can run and that are not held, its baseline
+// among them, has the fewest tickets of the ticket's size band drawn under the trial on this machine, one
+// of the fewest at random. A ticket that does not enter draws no arm and runs on the baseline. An arm the
+// gate refuses for good here (STANDING) is not eligible; one it refuses for now (a spent allowance), or
+// one stopped for harm (armStops), is held.
+const balanced = (l) => l?.model === 'worker';
+// Each such arm of lever `l` (its trial's `arms`), `stopped` those stopped for harm:
+//   -> { eligible: [arm], held: { values, why } | null }
+function balancedArms(l, gate, arms, stopped = new Map()) {
+  const eligible = [], held = [], why = [];
+  for (const v of trialValues(l, arms)) {
+    if (stopped.has(v)) { held.push(v); why.push(`${l.name} draws no ticket on ${v}: it is stopped for harm until you clear it (levers clear)`); continue; }
+    const g = v === l.baseline ? null : gate(v);
+    if (!g) eligible.push(v);
+    else if (!STANDING.includes(g.kind)) { held.push(v); why.push(`${l.name} draws no ticket on ${v} here: ${g.why}`); }
+  }
+  return { eligible, held: held.length ? { values: held, why: why.join('; ') } : null };
+}
+// The arm of `eligible` drawn fewest times under `trial` among the repo's assign events for tickets of
+// `size` on `machine`, one of the fewest at random. An event naming no machine was drawn before arms were
+// balanced, when a ticket that missed the exposure draw still recorded the baseline, so it is not counted.
+export function balancedArm(events, { lever, trial, size, machine, eligible, random }) {
+  const n = new Map(eligible.map((a) => [a, 0]));
+  for (const e of events) {
+    if (e.kind !== 'assign' || e.trial_ids?.[lever] !== trial || (e.size ?? null) !== (size ?? null) || e.machine !== machine) continue;
+    const a = e.arms?.[lever];
+    if (n.has(a)) n.set(a, n.get(a) + 1);
+  }
+  const least = Math.min(...n.values());
+  const fewest = eligible.filter((a) => n.get(a) === least);
+  return fewest[Math.min(fewest.length - 1, Math.floor(random() * fewest.length))];
+}
+
 // The quality-risk part of a ticket's draw: { set, arms, trialIds, fallbacks, undrawn }. A trial whose lever has
 // no value a ticket may be drawn on is never picked, so each ticket is on its off arm. A ticket picked
 // for an endpoint model the gate refuses now (its allowance is spent) is on the baseline instead, and
@@ -447,9 +516,9 @@ const STANDING = Object.freeze(['bench', 'endpoint', 'provider']);
 // the codex trial runs no worker model lever is drawn: `barred` names each such lever with that trial.
 // The exclusive levers are drawn first, then each stage's start-scoped model levers (lever-registry.mjs
 // startScoped) apart from them, so one shares a ticket with any lever but another of its own stage.
-function qualityDraw({ slug, size = null, events, byLever, states, frozen, values, random, now, registry, inFlight, gate, coding, trial, arms = {} }) {
+function qualityDraw({ slug, size = null, machine = null, events, byLever, states, frozen, values, random, now, registry, inFlight, gate, coding, trial, arms = {} }) {
   const q = qualityLevers({ states, values, byLever, registry, trial });
-  const out = { set: [], arms: {}, trialIds: {}, fallbacks: {}, undrawn: {}, barred: {} };
+  const out = { set: [], arms: {}, trialIds: {}, fallbacks: {}, undrawn: {}, barred: {}, held: {} };
   const pair = pairTrial({ slug, events, states, values, registry });
   const running = frozen ? [] : qualityTrials({ slug, events, states, values, registry, trial, arms });
   const codexTrial = running.find((t) => t.key === REVIEW_LEVER);
@@ -464,7 +533,7 @@ function qualityDraw({ slug, size = null, events, byLever, states, frozen, value
     const refused = trialValues(registry[key], arms[key]).map((v) => [v, gateFor(registry[key])(v)]).filter(([, g]) => STANDING.includes(g?.kind));
     if (refused.length) out.undrawn[key] = Object.fromEntries(refused.map(([v, g]) => [v, [g.endpoint_why, g.why].filter(Boolean).join('; ')]));
   }
-  const draws = { slug, events, byLever, frozen, random, now, registry, inFlight, gateFor, arms };
+  const draws = { slug, size, machine, events, byLever, frozen, random, now, registry, inFlight, gateFor, arms };
   const group = (inIt, groupPair) => drawGroup(out, { ...draws, pair: groupPair, trials: trials.filter((t) => inIt(registry[t.key])), keptLevers: q.kept.filter((n) => inIt(registry[n])) });
   group((l) => !startScoped(l), pair);
   for (const stage of new Set(Object.values(registry).filter(startScoped).map((l) => l.stage))) group((l) => startScoped(l) && l.stage === stage, null);
@@ -472,8 +541,13 @@ function qualityDraw({ slug, size = null, events, byLever, states, frozen, value
 }
 // One group of quality-risk levers, at most one of them (or the pair) carried by the ticket, drawn into
 // `out`.
-function drawGroup(out, { slug, events, byLever, frozen, random, now, registry, inFlight, gateFor, arms, pair, trials, keptLevers }) {
-  const drawable = trials.filter((t) => isPairKey(t.key) || !isValued(registry[t.key]) || onValues(registry[t.key], gateFor(registry[t.key]), arms[t.key]).length);
+function drawGroup(out, { slug, size, machine, events, byLever, frozen, random, now, registry, inFlight, gateFor, arms, pair, trials, keptLevers }) {
+  const balance = Object.fromEntries(trials.filter((t) => balanced(registry[t.key])).map((t) => [t.key,
+    balancedArms(registry[t.key], gateFor(registry[t.key]), arms[t.key], stopsArms(registry[t.key]) ? armStops(events, t.key, byLever) : undefined)]));
+  for (const [k, b] of Object.entries(balance)) if (b.held) out.held[k] = b.held;
+  // A balanced lever is drawable while an arm but its baseline is eligible and not held.
+  const drawable = trials.filter((t) => (balance[t.key] ? balance[t.key].eligible.length > 1
+    : isPairKey(t.key) || !isValued(registry[t.key]) || onValues(registry[t.key], gateFor(registry[t.key]), arms[t.key]).length));
   let picked = null;
   if (drawable.length) {
     // Drawn on only while the repo's tickets in flight, this one counted, stay within the cap.
@@ -503,6 +577,16 @@ function drawGroup(out, { slug, events, byLever, frozen, random, now, registry, 
   for (const t of trials) {
     if (picked && picked !== t) continue;
     const l = registry[t.key];
+    // A balanced lever records no arm on a ticket that did not enter its trial. One that entered carries
+    // no other lever of the group on any arm, its baseline included, so every arm runs beside the same rest.
+    if (balance[t.key]) {
+      if (picked !== t) continue;
+      const arm = balancedArm(events, { lever: t.key, trial: t.id, size, machine, eligible: balance[t.key].eligible, random });
+      out.arms[t.key] = arm;
+      out.trialIds[t.key] = t.id;
+      if (arm !== l.baseline) out.set.push(...picked.levers);
+      return;
+    }
     let arm = !isValued(l) ? (picked === t ? 'on' : 'off') : picked === t ? onValue(l, random, gateFor(l), arms[t.key]) : l.baseline;
     const refused = picked === t && isValued(l) ? gateFor(l)(arm) : null;
     if (refused) {
@@ -543,7 +627,7 @@ function drawGroup(out, { slug, events, byLever, frozen, random, now, registry, 
 // `cloudOff` each lever on trial here it draws none of because it runs in the cloud, with why (its
 // worker-location precondition's status), which the pin and the event keep as `drew_none`. `arms` is
 // the arms the row names for each lever's trial (lever-registry.mjs trialArms).
-function draw({ slug, key, size, events, states, frozen, values, random, now, registry, inFlight = [], gate = () => null, coding = () => null, evaluated = () => true, cloudShare = [], cloudOff = {}, trial, arms: rowArms = {} }) {
+function draw({ slug, key, size, machine = hostname(), events, states, frozen, values, random, now, registry, inFlight = [], gate = () => null, coding = () => null, evaluated = () => true, cloudShare = [], cloudOff = {}, trial, arms: rowArms = {} }) {
   const byLever = leverStatesIn(events, registry);
   const set = [];
   const arms = {};
@@ -636,11 +720,12 @@ function draw({ slug, key, size, events, states, frozen, values, random, now, re
   }
   // The block is the low-risk layer's: a quality-risk arm is drawn by its exposure, not in blocks.
   const block = blocked ? b.id : null;
-  const qd = qualityDraw({ slug, size, events, byLever, states, frozen, values, random, now, registry, inFlight, gate, coding, trial, arms: rowArms });
+  const qd = qualityDraw({ slug, size, machine, events, byLever, states, frozen, values, random, now, registry, inFlight, gate, coding, trial, arms: rowArms });
   for (const n of qd.set) if (!set.includes(n)) set.push(n);
   Object.assign(arms, qd.arms);
   Object.assign(trialIds, qd.trialIds);
   Object.assign(fallbacks, qd.fallbacks);
+  Object.assign(held, qd.held);
   // A quality-risk lever with more than two arms runs on the value it drew, else on its kept or set
   // value where the ticket carries it, and on its baseline where it does not (its holdback arm, or
   // another quality-risk lever drawn or kept in its place).
@@ -666,7 +751,7 @@ function draw({ slug, key, size, events, states, frozen, values, random, now, re
     kind: 'assign', actor: ACTOR, reason_code: 'assigned_at_admission', at,
     reason: `${frozen ? `${key} was admitted while trials were frozen: kept levers only, no arm`
       : `${key} drew ${drawn ? Object.entries(arms).map(([n, a]) => `${n} ${a}`).join(', ') : 'no arm'} at admission`}${fellText}`,
-    ticket: key, size, block, arms, trial_ids: trialIds, set, ...valued, ...none, ...(fell.length ? { fallbacks } : {}), ...(Object.keys(held).length ? { held } : {}),
+    ticket: key, size, machine, block, arms, trial_ids: trialIds, set, ...valued, ...none, ...(fell.length ? { fallbacks } : {}), ...(Object.keys(held).length ? { held } : {}),
     ...(Object.keys(qd.undrawn).length ? { undrawn: qd.undrawn } : {}),
     ...(Object.keys(qd.barred).length ? { barred: qd.barred } : {}),
   };
@@ -813,8 +898,9 @@ export function keptDraw({ slug, key, events, registry = REGISTRY, now = new Dat
 // A hold for harm rolls back the tickets in flight on the held lever's arm: from its next start, a ticket
 // whose pin drew the lever on (or its `adopted` holdback arm) under the run of its state that the
 // `held_for_harm` item names runs on its baseline, off or the baseline value, and its pin records the
-// rollback under `rollbacks`. Its drawn arm stays, so the evaluation still reads the draw. A hold for any
-// other reason (a trip held for Ben's call, a breach with no upper bound) leaves the pin as it is.
+// rollback under `rollbacks`. Its drawn arm stays, so the evaluation still reads the draw. So does an arm
+// stopped for harm alone (armStops), for the tickets drawn on that arm. A hold for any other reason (a
+// trip held for Ben's call, a breach with no upper bound) leaves the pin as it is.
 //   -> the new pin, or null where nothing rolls back
 export function rollbackPin(pin, { slug, events, registry = REGISTRY, now = new Date() }) {
   if (!pin || typeof pin !== 'object' || !pin.arms || typeof pin.arms !== 'object') return null;
@@ -825,13 +911,14 @@ export function rollbackPin(pin, { slug, events, registry = REGISTRY, now = new 
     if (!l || pin.rollbacks?.[lever] || !(armOn(l, arm) || arm === 'adopted')) continue;
     const s = byLever[lever];
     if (!inTrialRun(pin.trial_ids?.[lever], slug, lever, s)) continue;
-    const hold = harmHeld(events, { key: lever }, byLever);
+    const stop = stopsArms(l) && s.state === 'trial' ? armStops(events, lever, byLever).get(legacyModelValue(lever, arm)) : undefined;
+    const hold = harmHeld(events, { key: lever }, byLever) ?? stop;
     if (!hold) continue;
     out ??= { ...pin, set: [...(pin.set ?? [])], ...(pin.values ? { values: { ...pin.values } } : {}), rollbacks: { ...(pin.rollbacks ?? {}) } };
     const to = isValued(l) ? l.baseline : 'off';
     if (isValued(l)) out.values = { ...(out.values ?? {}), [lever]: to };
     out.set = out.set.filter((n) => n !== lever);
-    out.rollbacks[lever] = { arm, to, at: now.toISOString(), reason_code: 'held_for_harm', event_id: hold.id ?? null, guardrail: hold.guardrail ?? null };
+    out.rollbacks[lever] = { arm, to, at: now.toISOString(), reason_code: hold.kind === 'arm_stop' ? 'arm_stopped_for_harm' : 'held_for_harm', event_id: hold.id ?? null, guardrail: hold.guardrail ?? null };
   }
   return out;
 }
@@ -869,7 +956,7 @@ if (isMain && process.argv[2] === 'evaluate' && process.argv.length === 3) {
     const pin = t ? rollbackPin(t.levers, { slug, events: log.events }) : null;
     if (pin) { t.levers = pin; writeQueueFile(qf, q); }
     unlock(qLock);
-    for (const [lever, r] of Object.entries(pin?.rollbacks ?? {})) if (!before[lever]) console.log(`${key} rolled back off ${lever}: ${r.arm} -> ${r.to}, as ${lever} is held for harm`);
+    for (const [lever, r] of Object.entries(pin?.rollbacks ?? {})) if (!before[lever]) console.log(`${key} rolled back off ${lever}: ${r.arm} -> ${r.to}, as ${r.reason_code === 'arm_stopped_for_harm' ? `its ${r.arm} arm is stopped for harm` : `${lever} is held for harm`}`);
   } catch (e) {
     console.error(`levers-auto: ${e.message ?? e}`);
     process.exit(1);

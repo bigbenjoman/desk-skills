@@ -21,7 +21,8 @@
 //   events {key, t, pr}                -> { hold } as personHold gives it, or { unread } with why the PR's events could not say
 //   apply-fix {key, t, pr, head, fix}  carry out a fix-tries answer (pass.mjs applyFix)
 //   take {key, list, entry}            take the entry out of the pass's drafts or undrafted list
-//   pr-view {key, pr}                  -> the draft's gh pr view, or null unread
+//   pr-view {key, pr}                  -> the draft's gh pr view (from the supervisor tick's read where it holds
+//                                         the draft: pass/pr-read.mjs tickView), or null unread
 //   gate-hold {key, t, s, on}          record, or clear, the reviewer check's hold (pass.mjs markGateHold)
 //   pr-files {key, pr, head}           -> the files the PR changes at head, or null unread
 //   conflict-files {key, branch}       -> the files the PR conflicts on, or null
@@ -31,7 +32,9 @@
 //   cancel|build|rebuilt|evidence {key, t, pr, head, c, rec}   -> the undraft record after it
 //   update-branch {key, t, pr, branch} -> { ok, out } (gh pr update-branch, under the preview-build
 //                                      slot), or { wait } naming why it waits for a later pass
-//   ready {key, pr}                    -> { ok, out } (gh pr ready)
+//   ready {key, pr, head}              -> { ok, out } (gh pr ready), or { ok: false, moved: true, out } where a head
+//                                         read from the supervisor tick has moved since, or could not be confirmed
+//                                         (pass/pr-read.mjs headMoved)
 //   comment {key, pr, body}            -> { ok, out } (gh pr comment)
 //   body-note {key, pr, queued}        -> { ok, out, already } the PR body gets the note naming the files
 //                                      queued (../undraft.mjs withQueuedNote); already: it had it
@@ -42,7 +45,7 @@
 //   judge {key, pr, head, gate, dispute, finding}   -> the ruling on a disputed review finding (pass/shared.mjs judgeDisputes)
 import { cutText } from '../cut-text.mjs';
 import { undraftCall, undraftComment, personHold, redraftAsk, redraftAnswered, repairSaid, verdictReadAt, verdictAtHead } from '../undraft.mjs';
-import { reviewFix, instructionFix, conflictFix, syncFix, renamesFix, reviewTry, draftChecksFix, draftGateTry, captureTry, outsideRerunWait, personState, prInConflict, treeConflicting } from '../fix-tries.mjs';
+import { acceptedGaps, reviewFix, instructionFix, conflictFix, syncFix, renamesFix, reviewTry, draftChecksFix, draftGateTry, captureTry, outsideRerunWait, personState, prInConflict, treeConflicting } from '../fix-tries.mjs';
 import { latestPerCheck, normaliseRollup } from '../gate.mjs';
 import { dragCells, dragFiles } from '../evidence.mjs';
 import { FOLLOW_ON_MAX } from '../harvest.mjs';
@@ -88,7 +91,7 @@ export function* decideReopen(snap) {
   for (const { t, s, owed } of toReopen) {
     const n = String(s.pr);
     if (!owed) yield set(t.key, `reopening=${n}`);
-    const closed = s.state === 'CLOSED' ? { ok: true } : yield { type: 'pr-close', key: t.key, pr: n };
+    const closed = s.state === 'CLOSED' ? { ok: true } : yield { type: 'pr-close', key: t.key, pr: n, head: s.head };
     const r = closed.ok ? yield { type: 'pr-reopen', key: t.key, pr: n } : closed;
     if (r.ok) {
       // Until the next pass reads it, desk-q shows it reopened rather than its unreported checks.
@@ -189,7 +192,7 @@ export function* decideUndraft(snap) {
     // confirmMergeable, on this pass's status read) reads as in conflict here too.
     const merge = treeConflicting(s, head) ? { mergeState: 'DIRTY', mergeable: 'CONFLICTING' } : { mergeState: v.mergeStateStatus, mergeable: v.mergeable };
     const c = undraftCall(t, { number: n, head, base: v.baseRefName ?? null, baseHead: s.base_head ?? null, branch: v.headRefName ?? null, ...merge, body: v.body, reviews: v.reviews, comments: v.comments, checks: latestPerCheck(normaliseRollup(v.statusCheckRollup)), carry, scope },
-      { ...passCfg, verdictHandle: handle, passAt: snap.at, spine, ...reads.driver(n, head), built: (h) => reads.built(n, h), behind, evidenceRun: (h) => reads.evidenceRun(n, h), shotDir: reads.shotDir(t),
+      { ...passCfg, mirrored: !!v.mirrored, verdictHandle: handle, passAt: snap.at, spine, ...reads.driver(n, head), built: (h) => reads.built(n, h), behind, evidenceRun: (h) => reads.evidenceRun(n, h), shotDir: reads.shotDir(t),
         // Files a preview-database PR's cells name that did not pass its error-page check as they are count
         // as not taken, so a capture worker takes and checks them rather than their being uploaded.
         missingShots: (body) => {
@@ -266,7 +269,11 @@ export function* decideUndraft(snap) {
     else if (gated) rf = null;
     else if (gateFix) rf = gateFix;
     else if (c.call === 'findings') {
-      const fixFor = (tk) => reviewFix(tk, { pr: n, head, verdict: c.verdict, body: c.review, comments }, { judgement: cfg.judgement, workerMay: cfg.workerMay, outside: () => reads.outside?.(n, head, t.key) ?? null, title: () => reads.title?.(t.key) ?? null, settled: () => reads.settled?.(t.key) ?? [] });
+      const fixFor = (tk) => reviewFix(tk, { pr: n, head, verdict: c.verdict, body: c.review, comments }, { judgement: cfg.judgement, workerMay: cfg.workerMay, outside: () => reads.outside?.(n, head, t.key) ?? null, title: () => reads.title?.(t.key) ?? null, settled: () => reads.settled?.(t.key) ?? [],
+        // The gaps the person accepted since the review, read off this same PR view: no fix try for them (DS-1674).
+        // With settleAcceptance's logins (cfg.handle), never the widened `handle`: a gap is dropped only where
+        // that step can send the worker that records it.
+        accepted: () => acceptedGaps(tk, v, { logins: cfg.handle, head }) });
       rf = yield* judgeDisputes(t, fixFor(t), { pr: n, head, body: c.review, dry: snap.dry, refix: fixFor });
     }
     // A draft the outage step re-ran this pass, its hold cleared, waits for that run, as a ready PR does.
@@ -321,7 +328,7 @@ export function* decideUndraft(snap) {
     else if (c.call === 'repair') {
       // One repair per spell with no answer: refused, it is the person's at once; a wait on the
       // preview build records nothing, so the next pass tries it.
-      const r = yield { type: 'update-branch', key: t.key, t, pr: n, branch: v.headRefName ?? t.branch ?? null };
+      const r = yield { type: 'update-branch', key: t.key, t, pr: n, branch: v.headRefName ?? t.branch ?? null, head };
       if (r.wait) {
         yield out(`undraft: PR #${n} (${t.key}) stays draft for now: ${c.stuck}; its branch update ${r.wait}`);
         rec = { ...rec, call: 'wait', why: `${c.stuck}; its branch update ${r.wait}`, action: null };
@@ -348,8 +355,14 @@ export function* decideUndraft(snap) {
       rec = { ...rec, call: 'wait', why: noteWait, action: null };
     }
     else {
-      const r = yield { type: 'ready', key: t.key, pr: n };
-      if (r.ok) {
+      // `head` is what the read gave: one taken from the supervisor tick's read is confirmed before the
+      // undraft (pass/pr-read.mjs headMoved), and a head moved since or unconfirmed, or a PR out of draft
+      // already, waits.
+      const r = yield { type: 'ready', key: t.key, pr: n, head, seen: v.statusCheckRollup, reviews: v.reviews ?? [] };
+      if (r.moved) {
+        yield out(`undraft: PR #${n} (${t.key}) stays draft for now: ${r.out}; the next pass reads it again`);
+        rec = { ...rec, call: 'wait', why: r.out, action: null };
+      } else if (r.ok) {
         yield out(`undrafted: PR #${n} (${t.key}) at ${String(head).slice(0, 12)}${carried}${read?.location === 'cloud' ? ', on the verdict its cloud session posted' : ''}; the merge driver merges it once it is green`);
         const said = yield { type: 'comment', key: t.key, pr: n, body: undraftComment(c.verdict, head, cfg.clean, c.carried, c.range) };
         if (!said.ok) yield out(`undraft: PR #${n} (${t.key}) left draft, but its comment was not posted (${lastLine(said.out)})`);
@@ -357,6 +370,9 @@ export function* decideUndraft(snap) {
         else if (c.range) yield { type: 'carried', key: t.key, pr: n, head };
         if (c.note) yield { type: 'note', line: c.note };
         if (c.past && !c.past.queued) yield* crashedPast(t, n, c.past, true);
+      } else if (r.skipped) {
+        yield out(`undraft: PR #${n} (${t.key}) stays draft for now: marking it ready was ${r.out}; the next pass tries again`);
+        rec = { ...rec, call: 'wait', why: `marking it ready was ${r.out}`, action: null };
       } else {
         const why = lastLine(r.out);
         yield { type: 'undraft-error', line: `${t.key}: gh pr ready ${n} failed: ${why}` };

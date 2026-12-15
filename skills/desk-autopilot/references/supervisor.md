@@ -72,9 +72,12 @@ batch and the log's tail. Each tick, for a batch handed over at Stage 4:
   A lane C park, a lane D parked at triage on its design, and anything needing a §3 row that is not `yes` go to the digest without a
   session; an item handed on and not answered since starts none, and an answer to one (`answer.mjs`,
   the digest's included) runs a pass again even in an idle batch. An item is its ticket, class and
-  subject (the PR it names, else its specific terms), so a wait reworded stays one item; one the pass
-  stops listing that comes back within 24 hours, unanswered, goes back on the digest without being
-  handed on again, its repeat count one more (`<state>/handed-gone.json`). A decider still running after 15
+  subject (the PR it names, else its specific terms; an outage line, the check it holds), so a wait
+  reworded stays one item. A wait line the pass stops listing stays on the digest for 2 hours, and
+  listed again in that time it simply goes on; one whose ticket is done, that was answered, or in an
+  idle batch leaves at once, as does a park. One that comes back within 24 hours of leaving,
+  unanswered, goes back on the digest without being handed on again, its repeat count one more
+  (`<state>/handed-gone.json`). A decider still running after 15
   minutes is stopped and its items handed on as `decider timed out`. What each session cost, settled
   and handed on goes in the next report in `<state>/supervisor.log` and in the batch notes;
 - where a ticket's pin sets the `question-handling` lever (`question-arms.mjs`), pushes a park it
@@ -107,8 +110,8 @@ batch and the log's tail. Each tick, for a batch handed over at Stage 4:
   rerun in its cooldown) is never followed by a skip. Its log says `skipped as unchanged`. What ends
   an idle batch's rest ends this one's too.
 
-On macOS, while any of the repo's batches has a running worker, a handed-over batch is not yet idle,
-or the merge driver runs, each tick holds idle system sleep off with a timed `caffeinate -i` (the
+On macOS, while any of the repo's batches has a running worker, a handed-over batch is not yet at
+rest (idle, or skipped as unchanged), a pass is about to run, or the merge driver runs, each tick holds idle system sleep off with a timed `caffeinate -i` (the
 display may still sleep), renewed before it lapses and recorded in `<repo state>/keep-awake.json`. A
 tick that finds none of those stops it; a supervisor that stops lets it lapse by itself. Linux is
 unchanged.

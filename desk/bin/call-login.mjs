@@ -9,18 +9,45 @@
 // repo holds on it) the decider waits for the next one; triage and epic planning still run on it. With
 // the subscription naming an account no login here is signed in to, there is no login to run on: no
 // call runs (`refuse` says why), and none falls back to the caller's login.
-import { realpathSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { fallbackAt, queueFile, repoRoot, subscriptionsPath, thisRepoSubscription } from './desk-env.mjs';
 import { readQueue } from './batch-state.mjs';
 import { listBatches } from './batches.mjs';
 import { loginOf } from './claude-logins.mjs';
-import { checkLogin, claudeDefaultSubscription, loginEnv, readSubscriptions, repoSubscription, untrustedRepos } from './logins.mjs';
-import { limitName, resetText } from './usage-limit.mjs';
-import { defaultFull, fallbackUnusable, liveEmail } from './fallback-login.mjs';
-import { newestReading, usageDir, usagePace } from './usage-pace.mjs';
+import {
+  fallbackAt,
+  queueFile,
+  repoRoot,
+  subscriptionsPath,
+  thisRepoSubscription,
+} from './desk-env.mjs';
+import {
+  defaultFull,
+  fallbackUnusable,
+  limitSwitch,
+  liveEmail,
+  pacedFor,
+} from './fallback-login.mjs';
+import { switchAt } from './full-use.mjs';
+import {
+  checkLogin,
+  claudeDefaultSubscription,
+  loginEnv,
+  readSubscriptions,
+  repoSubscription,
+  untrustedRepos,
+} from './logins.mjs';
+import {
+  limitName,
+  resetText,
+} from './usage-limit.mjs';
+import {
+  newestReading,
+  usageDir,
+  usagePace,
+} from './usage-pace.mjs';
 import { loginProbeLog } from './usage-probe.mjs';
+import { realpathSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // The first usage limit among `queues` (queue objects) holding work on `login` whose reset has not
 // passed at `now`, or null. A pass records a hold only for a limit on the repo's subscription, its
@@ -72,11 +99,13 @@ export function newWorkLogin(sub, { queues = [], own, limit = null, now = Date.n
   const def = sub.login;
   const fb = sub.source === 'default' && def ? sub.fallback ?? null : null;
   if (!fb || fb.dir === def.dir) return { login: def, fallback: false, why: null };
-  let at = 100;
-  try { at = fallbackAt().pct; } catch { /* unread: the window full */ }
-  // A recorded switch holds the default full until its limit resets, as the pass reads it; the fallback
-  // is still judged afresh below, so one now past the switch share itself takes no new work.
-  const rec = switchOn(queues, fb, now);
+  let sw = { pct: 100, fullUntil: null };
+  try { sw = switchAt(fallbackAt(), def, now); } catch { /* unread: the window full */ }
+  const at = sw.pct;
+  // A recorded switch holds the default full until its limit resets, as the pass reads it; one made at
+  // the switch share holds nothing, the share judged afresh. The fallback is still judged afresh below,
+  // so one now past the switch share itself takes no new work.
+  const rec = ((r) => (limitSwitch(r) ? r : null))(switchOn(queues, fb, now));
   let full;
   if (rec) full = { full: true, why: rec.why ?? 'full', limit: { type: rec.type ?? 'unknown', resetsAt: rec.resets_at ?? null } };
   else {
@@ -85,7 +114,7 @@ export function newWorkLogin(sub, { queues = [], own, limit = null, now = Date.n
     const hold = held ?? (stored ? { type: stored.type ?? 'unknown', resetsAt: stored.resets_at ?? null } : null);
     const reading = newestReading({ files: [loginProbeLog(usageDir(), def)], login: def, now });
     let pace = null;
-    try { pace = usagePace({ usage: reading.seven_day, now }); } catch { /* unread: no pacing */ }
+    try { pace = pacedFor(usagePace({ usage: reading.seven_day, now }), sw); } catch { /* unread: no pacing */ }
     full = defaultFull({ hold, reading, pace, at, now });
   }
   if (!full.full) return { login: def, fallback: false, why: null };

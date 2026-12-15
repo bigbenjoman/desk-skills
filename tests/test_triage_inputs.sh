@@ -186,6 +186,15 @@ check "DS-823 AC2: an earlier unknown the ticket now answers is dropped, naming 
 check "DS-823 AC3: an earlier person step the ticket now removes is dropped, naming it and why" \
   '[ "$(lc -c .ben_steps)" = "[]" ] && [[ "$out" == *"dropped earlier person step \"$ES\": the ticket no longer adds a migration"* ]] && [ "$(lc ".dropped_earlier | length")" = 2 ]'
 rm -f "$STUB_LOG".*; earlier
+EQB="${EQ% (recommended: *}"
+out=$(STUB_LANE=A STUB_EXTRA=",\"dropped_earlier\":[{\"item\":\"$EQB\",\"why\":\"Decisions: ship the current consent text\"}]" bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+check "DS-1677 AC1: an earlier unknown asked with a recommendation is dropped when the drop names the bare question" \
+  '[ $rc -eq 0 ] && [ "$EQB" != "$EQ" ] && [ "$(lc -c .unknowns)" = "[]" ] && [[ "$out" == *"dropped earlier unknown \"$EQ\": Decisions: ship the current consent text"* ]] && [[ "$out" != *"carried 1 earlier unknown"* ]]'
+rm -f "$STUB_LOG".*; earlier
+out=$(STUB_LANE=A STUB_EXTRA=",\"dropped_earlier\":[{\"item\":\"Which banner wording ships?\",\"why\":\"Decisions: the current banner\"}]" bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+check "DS-1677 AC2: an earlier unknown with a recommendation is still carried when the drop names another question" \
+  '[ $rc -eq 0 ] && [ "$(lc -c .unknowns)" = "$(jq -cn --arg q "$EQ" "[\$q]")" ] && [[ "$out" == *"carried 1 earlier unknown(s)"* ]] && [[ "$out" != *"dropped earlier unknown"* ]]'
+rm -f "$STUB_LOG".*; earlier
 out=$(STUB_LANE=A STUB_EXTRA=",\"dropped_earlier\":[{\"item\":\"$ES\",\"why\":\"\"}]" bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-823 AC3: a drop that gives no reason does not drop the step" \
   '[ $rc -eq 0 ] && [ "$(lc -r ".ben_steps[0].step")" = "$ES" ] && [ "$(lc .dropped_earlier)" = null ]'

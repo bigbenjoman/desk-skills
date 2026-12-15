@@ -3,7 +3,11 @@
 // Each takes the pass context (pass/ctx.mjs) first and reads from it, at the call, the pass's state and
 // helpers by their pass.mjs names (STATE, DRY, BIN, MAIN and INHERITS as its state, dry, bin, main and
 // inherits).
-import { leaseRefusedBrief, ownPr } from '../batch-state.mjs';
+import {
+  leaseRefusedBrief,
+  ownPr,
+  ticketDbs,
+} from '../batch-state.mjs';
 import { isEndpointModel } from '../bench-gate.mjs';
 import {
   ANSWER_HEAD,
@@ -30,6 +34,7 @@ import { loginIn } from '../gate.mjs';
 import {
   answersSince,
   branchCommits,
+  handoffPctEnv,
   readHandoff,
   renderHandoff,
   renderLastRound,
@@ -37,7 +42,10 @@ import {
   requeueStage,
   resumeCheck,
 } from '../handoff.mjs';
-import { copyFixtures, worktreeHead } from '../live-read.mjs';
+import {
+  copyFixtures,
+  worktreeHead,
+} from '../live-read.mjs';
 import { parseSetupSteps } from '../pass-metrics.mjs';
 import { remoteHung } from '../remote-git.mjs';
 import {
@@ -81,7 +89,7 @@ import { join } from 'node:path';
 // instruction to commit, push and finish its stage, not counted either; the advance step parks a
 // second stop in that session.
 export async function resumeKilled(ctx, t) {
-  const { state: STATE, dry: DRY, bin: BIN, main: MAIN, inherits: INHERITS, E, RESUME, freePort, handoffPctEnv, leaseToWorker, logPreflight, loginDirOf, markFailed, memHeld, q, rebootReady, recordRunning, report, resumeRefusal, reviewKeys, runningKeys, sayWait, shOut, spawnRefusal, textModel, fixStarted } = ctx;
+  const { state: STATE, dry: DRY, bin: BIN, main: MAIN, inherits: INHERITS, E, RESUME, freePort, leaseToWorker, logPreflight, loginDirOf, markFailed, memHeld, q, rebootReady, recordRunning, report, resumeRefusal, reviewKeys, runningKeys, sayWait, shOut, spawnRefusal, textModel, fixStarted } = ctx;
   const usage = t.resume === 'usage';
   const maint = t.resume === 'maintenance';
   const budget = t.resume === 'budget';
@@ -218,14 +226,32 @@ function clearedBrief(t, wt) {
   return `## What cleared your last park\n\n${parked}A pass found it settled: ${t.cleared.what}. Carry on from that result, and do not ask for it again.\n`;
 }
 
+// The worktree's own per-ticket database (setup-worktree.sh's `database=` line, every app's joined by
+// commas), named with §4 Database migrate, so a worker that needs database-backed tests runs them there
+// rather than parking for a database it already has. '' with none.
+export function databaseBrief(E, database) {
+  const names = ticketDbs(database);
+  if (!names.length) return '';
+  let items = [];
+  try { items = [].concat(E?.configValues('db-migrate-cmd') ?? []).filter((v) => !E.isNone(v)); } catch { /* unread: said as not set */ }
+  const migrate = items.length ? items.map((i) => `\`${i}\``).join(', ') : 'none set in config §4 Database migrate';
+  return `## Your database\n\nYour worktree has its own per-ticket database: ${names.join(', ')}, in the local Postgres container. Its §4 Database URL variables point at it. ` +
+    `Before database-backed tests, run §4 Database migrate (${migrate}) against it. Do not park asking for a database.\n`;
+}
+
 // The briefing carries what a fresh `claude -p` cannot infer: who to ask, what sibling tickets have
 // learnt, and — critically — the answers the user has already given. Compose it, never overwrite the
 // answers: answer.mjs writes into this file, and clobbering it silently sends the worker in without the
 // answer it was blocked on. A session started from a handoff gets the handoff briefing in place of the
 // sibling notes: what it needs is what the session before it did, and paying for the notes again is
 // what the handoff saves. A round resumed after a park keeps the notes: it may still be building.
-export function writeBrief(ctx, t, wt, handoff = '', { notes = !handoff, migrateFailed = null } = {}) {
-  const { state: STATE, baselineBrief, ownedBrief, reviewRun, triageBrief } = ctx;
+// `setup` is setup-worktree.sh's output this round, which says whether migrate failed.
+export function writeBrief(ctx, t, wt, handoff = '', { notes = !handoff, setup = '', database = t?.database ?? null } = {}) {
+  // With several apps, `database=` lists every app's database and `migrate-failed=` the ones that failed.
+  const migrateFailed = /\[setup-worktree\] migrate=failed/.test(setup)
+    ? ([...setup.matchAll(/\[setup-worktree\] migrate-failed=(\S+)/g)].pop()?.[1] ?? database).replaceAll(',', ', ')
+    : null;
+  const { state: STATE, E, baselineBrief, ownedBrief, reviewRun, triageBrief } = ctx;
   const notesFile = join(STATE, 'batch-notes.md');
   const notesHead = `${SIBLING_HEAD} in this batch have found\n\n`;
   const answerFile = join(STATE, 'answers', `${t.key}.txt`);
@@ -255,6 +281,7 @@ export function writeBrief(ctx, t, wt, handoff = '', { notes = !handoff, migrate
     triageBrief(t),
     migrateFailed && `## Your database did not migrate\n\nSetup could not apply migrations to ${migrateFailed} (with an app per database, a failed seed counts too), so it is empty or partial. The output is in ${join(wt, '.desk-migrate.log')}. ` +
       'Read it and run §4 Database migrate (and §4 Seed, where a seed failed) yourself, for the database that failed only, before trusting anything that needs data; if it still fails, say so rather than reporting a data-dependent check as passed.\n',
+    !migrateFailed && databaseBrief(E, database),
     fixturesBrief(ctx, t.key, wt),
     t.cleared?.tail ? tailBrief(t) : clearedBrief(t, wt),
     leaseRefusedBrief(t),
@@ -385,7 +412,7 @@ export function decisionsRestart(ctx, t, { resumable = true } = {}) {
 // on the same branch, starting at the stage it named with the handoff briefing in its first message.
 // Its log starts as a round of its own, so the batch report adds every session's tokens and cost.
 export async function spawnHandoff(ctx, t, pick) {
-  const { state: STATE, dry: DRY, bin: BIN, main: MAIN, DEFAULT_BRANCH, E, actedOn, fixStarted, freePort, handoffMemHeld, handoffPctEnv, handoffPr, handoffStart, leaseToWorker, logPreflight, markFailed, memHeld, models, preflightStart, q, recordRunning, report, reviewKeys, runningKeys, sayWait, shOut, spawnRefusal, startModel, textModel, tierFor } = ctx;
+  const { state: STATE, dry: DRY, bin: BIN, main: MAIN, DEFAULT_BRANCH, E, actedOn, fixStarted, freePort, handoffMemHeld, handoffPr, handoffStart, leaseToWorker, logPreflight, markFailed, memHeld, models, preflightStart, q, recordRunning, report, reviewKeys, runningKeys, sayWait, shOut, spawnRefusal, startModel, textModel, tierFor } = ctx;
   const parkIt = (why) => { q('set', t.key, 'handoff=null'); q('park', t.key, why); report.parked.push(`${t.key}: ${why}`); };
   const { stage: handedTo, refused } = handoffStart(t);
   if (refused) return parkIt(refused);

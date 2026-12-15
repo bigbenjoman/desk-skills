@@ -334,8 +334,12 @@ function verdictCard(s) {
     const parts = [];
     if (l.cheaper_pct != null && Math.round(Math.abs(l.cheaper_pct)) >= 1) parts.push(`cost ${Math.round(Math.abs(l.cheaper_pct))}% ${l.cheaper_pct >= 0 ? 'less' : 'more'}`);
     if ((l.time === 'faster' || l.time === 'slower') && l.faster_pct != null) parts.push(`finish ${Math.round(Math.abs(l.faster_pct))}% ${l.time}`);
-    const good = parts.length ? `Tickets ${parts.join(' and ')} than before levers` : null;
-    const bad = v.problem ? problemWords(v.problem) : null;
+    // The headline uses last week's comparison and the cost tile the to-date one, so each sentence names
+    // its own period: a metric over its limit says which figure broke it, and a breached check is a
+    // status with no period, never joined to last week's sentence.
+    const good = parts.length ? `Last week, tickets ${parts.join(' and ')} than before levers` : null;
+    const p = v.problem;
+    const bad = !p ? null : p.kind === 'metric' ? `${p.over === 'to_date' ? 'to date' : 'last week'}, ${problemWords(p)}` : problemWords(p);
     // With nothing to name, the headline says why: no merge yet, merges with no cost to read, a trial
     // too early to tell, or costs within 1% of before levers. Merges are read from the cost tile, never
     // from the missing figures: a null cost whose reason says tickets merged is still a merge.
@@ -344,8 +348,8 @@ function verdictCard(s) {
     const merged = cost?.callouts?.to_date != null || /^tickets merged/.test(costWhy);
     const none = !merged ? 'No ticket has merged since desk started recording, so there is nothing to compare yet.'
       : cost?.callouts?.to_date == null ? `Tickets have merged, but ${/every one left out/.test(costWhy) ? 'every one was left out of the cost figures' : 'none has its cost recorded'}, so there is nothing to compare yet.`
-      : l.state !== 'early' && l.cheaper_pct != null ? 'Tickets cost about what they did before levers.' : 'Too early to tell.';
-    head = good && bad ? `${good}, but ${bad}.` : good ? `${good}.` : bad ? `${cap(bad)}.` : none;
+      : l.state !== 'early' && l.cheaper_pct != null ? 'Last week, tickets cost about what they did before levers.' : 'Too early to tell.';
+    head = good && bad ? `${good}. ${cap(bad)}.` : good ? `${good}.` : bad ? `${cap(bad)}.` : none;
     const lead = v.lead;
     const leadText = !lead ? '' : lead.ready
       ? `${lead.lever} is ready to decide: ${plural(lead.on, 'ticket')} with it on, ${lead.off} with it off. desk decides at the next check.`

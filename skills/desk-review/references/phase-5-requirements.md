@@ -242,7 +242,9 @@ In an autopilot batch the pass reads the PR for one each pass while it waits on 
 comment or review from §1 GitHub handle, posted after that verdict, names the criterion and accepts
 it (a line opening "I accept", "Accepted" or "Accepting", as desk's ready comment does, and no words
 refusing or limiting it, which leave it to the person), the ticket goes back to a worker on the PR with the comment as the person's call (`desk/bin/fix-tries.mjs`
-`acceptedFix`), with no message to the batch's session. Where config §3 `accept-review-gaps` is `yes`,
+`acceptedFix`), with no message to the batch's session. Any gap the verdict lists counts, tagged the
+person's call or not, and an accepted gap gets no fix try: a try may push nothing and post no review,
+so only that worker's second verdict records it. Where config §3 `accept-review-gaps` is `yes`,
 the pass posts that comment itself as the handle, once per gap and never for one the handle's own
 comment already names, before it reads (`grantedPost`): the
 ready comment, with what the review found and the PR body's lines naming the criterion quoted under
