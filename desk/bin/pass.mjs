@@ -368,6 +368,7 @@ import {
   runStep as findingsStep,
 } from './desk-findings.mjs';
 import {
+  auditLine,
   auditOutcome,
   logBreaks,
   passWorkers,
@@ -941,6 +942,7 @@ import {
   unlinkArgs,
   worktreeRead,
 } from './pass/settle.mjs';
+import { shareHandoffStep } from './pass/share-handoff-run.mjs';
 import {
   FRESH_LOG_MS,
   FROM_ZERO,
@@ -2015,7 +2017,6 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   get markFailed() { return markFailed; },
   get sayWait() { return sayWait; },
   get loginDirOf() { return loginDirOf; },
-  get handoffPctEnv() { return handoffPctEnv; },
   get rebootReady() { return rebootReady; },
   get resumeRefusal() { return resumeRefusal; },
   get tierFor() { return tierFor; },
@@ -2091,7 +2092,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
 // this pass's outage step sets, and `readCheckout` the live reads' checkout, brought up once a pass.
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   CONFLICT_TREES, PASS_BY, PR_FINGERPRINTS, frozen, hostFullNow, baseSnapshot,
-  takenRerun, waivedAt, settledOf, recordVerdict, enrollShadow, replyThread, resolveThread, addWaiverLabel, settleAcceptance,
+  takenRerun, waivedAt, settledOf, recordVerdict, enrollShadow, replyThread, resolveThread, addWaiverLabel, settleAcceptance, readAccepting,
   outageHeld: null, outageRerun: [],
   get acceptAgent() { return acceptAgent; },
   get readCheckout() { return readCheckout; },
@@ -2586,9 +2587,6 @@ function thenStage(t, { log, h, pr, stage, line }) {
   report.advanced.push(`${t.key}: ${line}: its review try on PR #${pr} is finished, and a fresh session from Stage ${stage} is queued ${stage === '8' ? 'for the tracker step' : 'to carry on from its verdict'}`);
   return undefined;
 }
-// The ticket's raised handoff threshold (handedOff's handoff_pct) for a worker's env, on every session
-// it runs after the raise: one spawned from its handoff and one resumed after it was stopped.
-const handoffPctEnv = (t) => (t.handoff_pct != null ? { DESK_HANDOFF_PCT: String(t.handoff_pct) } : {});
 
 // The PR a Stage 7 or 4b handoff works on: the one the ticket recorded, else the one open PR whose head
 // is its branch, since a PR the session opened itself is not recorded on the ticket yet. Null with none,
@@ -3062,6 +3060,9 @@ runSteps({
   },
   report,
 });
+
+// ---- the switch share: each worker still on the default past it hands off (pass/share-handoff-run.mjs)
+runSteps(shareHandoffStep({ queue, logins: { def: DEFAULT_LOGIN, fallback: FALLBACK_LOGIN, on: ON_FALLBACK, full: FALLBACK.full, pct: SWITCH_AT.pct }, onDefault: (t) => !runsInCloud(t) && sameLogin(DEFAULT_LOGIN, loginOf(loginDirOf(t))), stateDir: STATE, dry: DRY, handlers: PHASE_HANDLERS, report }));
 
 // ---- batch notes ---------------------------------------------------------
 if (notes.length) appendNotes(notes, STATE);
@@ -3902,10 +3903,10 @@ function logAgentAccept(t, n, post) {
   if (!r || !rulingPlaced(r)) report.recovered.push(`${t.key}: settled ${named} on PR #${n}, but its Decisions entry is not everywhere it belongs (${!r ? 'its text names no criterion' : r.file === 'failed' ? r.fileWhy : r.tracker?.why ?? r.file}): the decision log has it`);
 }
 const ACCEPT_FIELDS = 'state,isDraft,headRefOid,body,comments,reviews';
-const readAccepting = (n) => JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', ACCEPT_FIELDS], { fresh: true }));
+function readAccepting(n) { return JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', ACCEPT_FIELDS], { fresh: true })); }
 // One ticket's PR, as the loop below reads it: true once it requeued the ticket for a worker on the PR.
-// The fix-tries step calls it too, for a PR it has just found stuck on gaps desk settles itself
-// (DS-1460), so the gap is settled in that pass and never waits on the person.
+// The fix-tries step calls it for gaps desk settles itself (DS-1460) or the person accepted (DS-1674),
+// so the gap is settled in that pass, never waits on the person, and gets no fix try.
 function settleAcceptance(t) {
   const n = t.result.pr;
   // The tick's view first, and a live read only where that would act: the tick may predate a comment.
@@ -9449,7 +9450,7 @@ const repoGql = (query, vars = {}) => {
   try { const v = E.declaredValue('infra-owner'); owner = v && !/^(you|none|todo)$/i.test(v.trim()) ? v.trim() : null; } catch { /* unread: none named */ }
   // A reviewer new to the record, or a PR new to its waits, is read from GitHub (gate-reviewer.mjs seeded).
   const seed = (login, prs, cold) => GR.seedRead(repoGql, GH_REPO, login, prs, cold);
-  out.push(...GR.reviewerStep(E.repoStateOf(STATE), { seen: externalSeen, waits: externalWaits, owner, repo: GH_REPO, dry: DRY, batch: E.batchName() ?? null, live: liveNamed(), seed, urgent: BASE_RED ? (k) => E.isBaseRedKey(k, DEFAULT_BRANCH) : null }));
+  out.push(...GR.reviewerStep(E.repoStateOf(STATE), { seen: externalSeen, waits: externalWaits, owner, repo: GH_REPO, dry: DRY, batch: E.batchName() ?? null, live: liveNamed(), seed, urgent: BASE_RED ? (k) => E.isBaseRedKey(k, DEFAULT_BRANCH) : null, hours: checkinTimesNow() }));
 }
 // Each merged ticket's PR time by stage (merge-stages.mjs stagesStep), read from its GitHub timeline
 // once it has merged, a few a pass, into the repo's merge-stages.jsonl and, with the ledger lever on,
@@ -10816,18 +10817,7 @@ if (!DRY) {
   try { batch = E.batchName(); } catch { /* the standing batch */ }
   const id = batch ? `${SLUG}:${batch}` : SLUG;
   const a = spawnSync('node', [join(BIN, 'desk-q.mjs'), 'audit', id, '--own-batch'], { encoding: 'utf8', timeout: AUDIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
-  const { why, breaks = [] } = auditOutcome(a, AUDIT_TIMEOUT_MS);
-  if (why) {
-    lines.push(`desk-q audit: did not run for ${id} (${why})`);
-  } else if (breaks.length) {
-    try {
-      const fresh = logBreaks(E.repoStateOf(STATE), breaks, { repo: id, day: localDay(), findingsDir: STATE });
-      lines.push(`desk-q audit: ${breaks.length} break${breaks.length === 1 ? '' : 's'} in ${id}${fresh.length ? `, ${fresh.join(', ')} logged as a desk finding` : ', each logged as a desk finding already today'}`);
-    } catch (e) { lines.push(`desk-q audit: ${breaks.length} break(s) in ${id} not logged as a desk finding (${String(e?.message ?? e).split('\n')[0]})`); }
-  } else {
-    // A clean audit says so too: it is the evidence desk-env promises reads that the audit still runs.
-    lines.push(`desk-q audit: ${id} clean`);
-  }
+  lines.push(auditLine(id, auditOutcome(a, AUDIT_TIMEOUT_MS), (breaks) => logBreaks(E.repoStateOf(STATE), breaks, { repo: id, day: localDay(), findingsDir: STATE })));
 }
 lines[tableAt] = sh('node', [join(BIN, 'queue.mjs'), 'render'], { tolerant: true });
 // The last write's refusals, and fields another writer had changed, are the person's too.

@@ -96,6 +96,27 @@ const H = 'tokens in=10 out=20 notional=$1.25';
   t('AC3 its own commits since the last handoff were counted', j(rec.git[1]?.slice(0, 5)), j(['rev-list', '--count', '--no-merges', '--cherry-pick', '--right-only']));
 }
 
+// DS-1646: the same handoff, asked for by the pass as the default login passed its switch share, is a
+// login switch: it neither parks nor counts toward the run of context handoffs, nor raises the threshold.
+{
+  const state = stateDir();
+  brief(state, { left: ['finish the review round'], context: 12, threshold: 45 });
+  const git = (args) => (args[0] === 'rev-parse' ? 'abc123' : '0');
+  const { ctx, rec } = liveCtx(state, { git });
+  const tk = { key: 'K-1', worktree: '/wt/K-1', branch: 'task/K-1-x', session_id: 's-9', share_handoff: 's-9', handoff_mid: '4b', handoff_repeats: 1, handoff_mid_runs: 2, handoff_stuck: 1, handoff_head: 'abc123', handoff_stage: '4b', handoffs: 3 };
+  handedOff(ctx, tk, 'Stage 4b', { log: LOG, h: H, imgs: null, stopped: '' });
+  t('DS-1646 a switch-share handoff keeps the run of context handoffs as it was', j(rec.q), j([['set', 'K-1', 'state=triaged', 'handoff=pending', 'handoff_stage=4b', 'handoff_mid=4b', 'handoff_repeats=1',
+    'handoff_mid_runs=2', 'handoffs=4', 'handoff_head=abc123', 'handoff_stuck=1', 'handoff_cost=1.25']]));
+  t('DS-1646 and is reported as the switch share, not context', j(ctx.report.advanced), j(['K-1 handed off partway through Stage 4b as its login passed the switch share: queued for a fresh session from Stage 4b']));
+  t('DS-1646 nothing parked', ctx.report.parked.length, 0);
+  // Another session's share handoff record is not this one's: the repeat parks as before.
+  const s2 = stateDir();
+  brief(s2, { left: ['finish the review round'], context: 52, threshold: 45 });
+  const two = liveCtx(s2, { git: (args) => (args[0] === 'rev-parse' ? 'def456' : '0') });
+  handedOff(two.ctx, { ...tk, share_handoff: 's-8', handoff_head: 'abc123', handoff_pct: 60 }, 'Stage 4b', { log: LOG, h: H, imgs: null, stopped: '' });
+  t('DS-1646 a share record naming another session counts as context', two.rec.q.at(-1)?.[0], 'park');
+}
+
 // AC3: a handoff to a stage no session starts at parks, naming it.
 {
   const state = stateDir();
