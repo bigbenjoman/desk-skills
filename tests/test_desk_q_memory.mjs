@@ -100,7 +100,7 @@ for (let i = 0; i < HELD_MAX + 200; i++) ask(i);
 await M.readsLanded();
 M.newBuild(() => ask(0));
 M.staleReads();
-t(`AC3 past ${HELD_MAX} keys a reread keeps ${HELD_MAX}`, M.heldCount(), HELD_MAX);
+t(`AC3 past ${HELD_MAX} keys a reread keeps ${HELD_MAX}`, M.askedKeys().length, HELD_MAX);
 t('AC3 the answer asked again is kept, the oldest others dropped', [M.newBuild(() => M.heldRead(['k', 0], () => 'x', async () => 'x')), M.newBuild(() => M.heldRead(['k', 1], () => 'x', async () => 'x')).pending], [0, true]);
 M.releaseReads();
 

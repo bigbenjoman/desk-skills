@@ -47,7 +47,7 @@ async function tick(i, step) {
 const mark = (name, i) => {
   gc(); gc();
   const m = process.memoryUsage();
-  console.log(JSON.stringify({ mark: name, tick: i, rss: m.rss, heap: m.heapUsed, held: M.heldCount() }));
+  console.log(JSON.stringify({ mark: name, tick: i, rss: m.rss, heap: m.heapUsed, held: M.askedKeys().length }));
 };
 await sleep(500);
 let i = 0;

@@ -73,8 +73,6 @@ export const staleReads = () => {
     held.answers.delete(k);
   }
 };
-// How many answers are held: for a check that they stay within HELD_MAX.
-export const heldCount = () => held?.answers.size ?? 0;
 // Every held file is read afresh by the next build that asks it: after a change desk-q made itself.
 export const freshFiles = () => { if (held) forgetAll(held); };
 // fn() with every file read it makes going to the disk, never the index: for a check of whether
