@@ -41,6 +41,7 @@ export const ACTIONS = Object.freeze([
   { id: 'model', group: 'computer', key: 'm', does: 'on Usage, choose the model an OpenCode Go subscription codes with', runs: ['desk-env-cli.mjs subscription model'] },
   { id: 'add', group: 'computer', key: 'a', does: 'on Usage, add a Claude, Codex or OpenCode Go subscription', runs: ['desk-env-cli.mjs subscription add', 'desk-env-cli.mjs logins set', 'desk-env-cli.mjs logins pin', 'desk-env-cli.mjs logins remove'] },
   { id: 'remove', group: 'computer', key: 'x', does: "on Usage, remove the selected subscription from this computer's list, after you confirm", runs: ['desk-env-cli.mjs logins remove', 'desk-env-cli.mjs subscription remove'] },
+  { id: 'use-fully', group: 'computer', key: 'f', does: "on Usage, use the Claude coding default fully until its 7-day window resets, past the switch to the fallback, keeping the previous machine profile; f again ends it now", runs: ['desk-env-cli.mjs machine set'] },
   { id: 'sign-in', group: 'computer', key: 'y', does: 'on Usage, copy the command that signs the selected login in', runs: [] },
   { id: 'machine-set', group: 'computer', key: ':machine set <key>=<value>', does: "set a value in this computer's machine profile, such as release-channel or memory-ceiling, keeping the previous copy", runs: ['desk-env-cli.mjs machine set'] },
   { id: 'rollback', group: 'computer', key: 'desk-q rollback <commit>', does: 'in a shell, roll desk back to an earlier release (--unpin follows the channel again)', runs: ['desk-q.mjs rollback'] },
