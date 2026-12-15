@@ -3,8 +3,9 @@
 //   decider        <state>/decider/<id>.json (claude's JSON result) and the session rows of decider.jsonl
 //   follow-steps   <state>/follow/<KEY>-<ms>.json
 //   investigator   <state>/investigators/<issue id>.json, which a later look at the same issue overwrites
-//   triage         <state>/triage/<KEY>.log (every pass's stream) and <KEY>.calls (how many it made), which
-//                  the ticket's next triage overwrites; counts only
+//   triage         <state>/triage/runs.jsonl, a row per run (triage-runs.mjs); for a ticket with none, from
+//                  before runs were recorded, <KEY>.log (every pass's stream) and <KEY>.calls (how many it
+//                  made), which the ticket's next triage overwrites; counts only
 //   usage probe    <usage dir>/probe[.<login>].log, the login's latest probe alone; counts only
 // A batch's records move with its state folder when it is archived, and are still found there. No other
 // caller records its calls' cost. Nothing here reads a transcript, so the two stay independent.
@@ -16,6 +17,7 @@ import { loginOf } from './claude-logins.mjs';
 import { readDeciderLog, runTime } from './decider.mjs';
 import { BATCHES_DIR } from './desk-env.mjs';
 import { DECIDER_STATE, FOLLOW_STATE } from './prompt-openings.mjs';
+import { readTriageRuns, sessionsIn } from './triage-runs.mjs';
 import { loginProbeLog } from './usage-probe.mjs';
 import { lastResult } from './worker-cost.mjs';
 
@@ -69,13 +71,8 @@ function resultIn(text) {
 // file was written.
 function streamIn(path) {
   const text = read(path);
-  const ids = new Set();
-  for (const l of text.split('\n')) {
-    if (!l.includes('"init"')) continue;
-    try { const d = JSON.parse(l); if (d.type === 'system' && d.subtype === 'init' && d.session_id) ids.add(d.session_id); } catch { /* a torn line */ }
-  }
   const at = Date.parse(/"timestamp":"([^"]+)"/.exec(text)?.[1] ?? '');
-  return { ids, at: Number.isFinite(at) ? at : mtime(path) };
+  return { ids: new Set(sessionsIn(text)), at: Number.isFinite(at) ? at : mtime(path) };
 }
 
 const followAt = (id) => Number(/-(\d{12,})$/.exec(id)?.[1] ?? NaN);
@@ -86,11 +83,14 @@ const resultIds = (state, kind, at) => names(join(state, kind)).filter((n) => n.
   .filter((id) => Number.isFinite(at(id)));
 
 // Every decider call `state` recorded: [{ id, at, kept (its result file is there), row (its session row in
-// decider.jsonl, or null) }]. A session row stands in for a result file since removed.
+// decider.jsonl, or null), start (its started row, or null) }]. Either row stands in for a result file since
+// removed.
 function deciderRuns(state) {
   const kept = new Set(resultIds(state, 'decider', runTime));
-  const rows = new Map(readDeciderLog(state).filter((r) => r.kind === 'session' && Number.isFinite(runTime(r.id))).map((r) => [r.id, r]));
-  return [...new Set([...kept, ...rows.keys()])].map((id) => ({ id, at: runTime(id), kept: kept.has(id), row: rows.get(id) ?? null }));
+  const log = readDeciderLog(state);
+  const rowsOf = (kind) => new Map(log.filter((r) => r.kind === kind && Number.isFinite(runTime(r.id))).map((r) => [r.id, r]));
+  const rows = rowsOf('session'), starts = rowsOf('started');
+  return [...new Set([...kept, ...rows.keys(), ...starts.keys()])].map((id) => ({ id, at: runTime(id), kept: kept.has(id), row: rows.get(id) ?? null, start: starts.get(id) ?? null }));
 }
 
 // Every caller's records from `from` (ms) on, across the state folders `states`, and each login's probe
@@ -112,17 +112,20 @@ export function readRecords({ states, projects, usage, from }) {
     out[caller].calls.push(c);
     if (c.session) out[caller].ids.add(c.session);
   };
+  // A call that died before its session began is in the count alone.
+  const counted = (caller, at, sessions, calls) => {
+    const ids = [...sessions];
+    while (ids.length < (calls ?? 0)) ids.push(null);
+    for (const session of ids) keep(caller, at, () => ({ session, usd: null }));
+  };
   const stream = (caller, key, path, calls = null) => {
     const s = streamIn(path);
     out[caller].latest.set(key, s);
-    const ids = [...s.ids];
-    // A call that died before its session began is in the count alone.
-    while (ids.length < (calls ?? 0)) ids.push(null);
-    for (const session of ids) keep(caller, s.at, () => ({ session, usd: null }));
+    counted(caller, s.at, s.ids, calls);
   };
   for (const state of states) {
     for (const { id, at, kept, row } of deciderRuns(state)) {
-      keep('decider', at, () => (kept ? resultIn(read(join(state, 'decider', `${id}.json`))) : { session: null, usd: Number.isFinite(row.cost) ? row.cost : null }));
+      keep('decider', at, () => (kept ? resultIn(read(join(state, 'decider', `${id}.json`))) : { session: null, usd: Number.isFinite(row?.cost) ? row.cost : null }));
     }
     for (const id of resultIds(state, 'follow', followAt)) keep('follow-steps', followAt(id), () => resultIn(read(join(state, 'follow', `${id}.json`))));
 
@@ -136,13 +139,29 @@ export function readRecords({ states, projects, usage, from }) {
     }
 
     const triage = join(state, 'triage');
+    // Each run of a ticket since runs were recorded (triage-runs.mjs), none overwritten. Its log is then the
+    // latest run's: counted only for sessions no row names (a run still going, or one whose row was not
+    // written), and kept to tell which older calls a later one overwrote.
+    const runs = readTriageRuns(state);
+    const rowed = new Map();
+    for (const r of runs) {
+      const sessions = Array.isArray(r.sessions) ? r.sessions : [];
+      counted('triage', Date.parse(r.at), sessions, r.calls);
+      if (!rowed.has(r.ticket)) rowed.set(r.ticket, new Set());
+      for (const id of sessions) rowed.get(r.ticket).add(id);
+    }
     for (const n of names(triage)) {
       if (!n.endsWith('.log')) continue;
       const path = join(triage, n);
       const ticket = basename(n, '.log');
       const key = join(canon(triage), ticket);
+      if (rowed.has(ticket)) {
+        const s = streamIn(path);
+        out.triage.latest.set(key, s);
+        counted('triage', s.at, [...s.ids].filter((id) => !rowed.get(ticket).has(id)), 0);
+      }
       // A log last written before the window is not read: it holds no call in it, and overwrote none.
-      if (mtime(path) >= since) stream('triage', key, path, callsLeft(state, ticket));
+      else if (mtime(path) >= since) stream('triage', key, path, callsLeft(state, ticket));
       else out.triage.latest.set(key, { ids: new Set(), at: mtime(path) });
     }
   }
@@ -153,11 +172,13 @@ export function readRecords({ states, projects, usage, from }) {
   return out;
 }
 
-// Every decider call the state folders `states` hold, whenever it was made, with what its session row says
-// of its inputs and verdict: [{ caller, at, fingerprint, version, verdict }], each of the last three null
-// where its row is from before rows held them, or its result file has no row.
-export const deciderCalls = (states) => states.flatMap(deciderRuns).map(({ at, row }) => (
-  { caller: row?.caller ?? 'decider', at, fingerprint: row?.fingerprint ?? null, version: row?.fingerprint_version ?? null, verdict: row?.verdict ?? null }));
+// Every decider call the state folders `states` hold, whenever it was made, with what its rows say of its
+// inputs (its session row, else its started row) and verdict (its session row): [{ caller, at, fingerprint,
+// version, verdict }], each of the last three null where its rows are from before they held them, or it has none.
+export const deciderCalls = (states) => states.flatMap(deciderRuns).map(({ at, row, start }) => {
+  const told = row?.fingerprint != null ? row : start;
+  return { caller: row?.caller ?? start?.caller ?? 'decider', at, fingerprint: told?.fingerprint ?? null, version: told?.fingerprint_version ?? null, verdict: row?.verdict ?? null };
+});
 
 // How long after its session's last line a call's own record may still be written.
 const WRITE_LAG_MS = 60 * 1000;

@@ -20,6 +20,9 @@ check "lane A: one claude call, no challenge"                           '[ -f "$
 check "first pass receives every flag"                                  'flags_ok 0 3'
 check "DS-505 AC1: first pass output is kept in the triage log, not printed" '[ -f "$STUB_LOG.0" ] && [[ "$out" != *STUB-* ]] && grep -q STUB-STDOUT "$TLOG" && grep -q STUB-STDERR "$TLOG"'
 check "DS-505 AC1: a triage that succeeds keeps its record as written"   '[ "$(jq -r .lane "$T/state/triage/fix-thing.json")" = A ] && [ "$(jq -r .branch "$T/state/triage/fix-thing.json")" = fix/fix-thing ]'
+RUNS="$T/state/triage/runs.jsonl"
+check "DS-1657: a run that called the model is a row of runs.jsonl, with its calls and lane" \
+  '[ "$(tail -n1 "$RUNS" | jq -r "[.ticket, .calls, .verdict.lane] | @tsv")" = "$(printf "fix-thing\t1\tA")" ]'
 check "first pass: every git command it names runs under triage settings" 'prompt_git_ok 0'
 check "first pass: names no git -C or fetch"                            '! node "$T/match.js" prompt "$STUB_LOG.0" | grep -qE "^git (-C|fetch)"'
 check "AC1: the prompt asks for one of the four change kinds"           'tr "\0" "\n" < "$STUB_LOG.0" | grep -qF "\"change_kind\": \"relocate|schema|shared|surface\""'
@@ -101,6 +104,8 @@ rm -f "$STUB_LOG".* "$TLOG"; stale
 out=$(STUB_LANE=A STUB_NOREC=0 bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-505 AC3: any other run that writes no record fails as before, though an earlier record was on disk" \
   '[ $rc -eq 1 ] && [ ! -f "$T/state/triage/fix-thing.json" ] && grep -qF "FAIL: fix-thing produced no triage record at $T/state/triage/fix-thing.json" <<< "$out" && [[ "$out" != *"USAGE LIMIT"* ]]'
+check "DS-1657: a run that wrote no record is a row of runs.jsonl too, with no verdict" \
+  '[ "$(tail -n1 "$RUNS" | jq -c "[.calls, .verdict]")" = "[1,null]" ]'
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$TLOG"
 out=$(STUB_LANE=A STUB_TIMEOUT=0 bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-814 AC2: a first pass cut off at its timeout says it timed out" \
