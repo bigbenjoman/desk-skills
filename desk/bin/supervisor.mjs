@@ -113,7 +113,7 @@
 // early-channel computer it records which new behaviour settings read on and opens the flip PR of each
 // one due; each PR it opens goes in the standing batch's decision log, so the check-in digest lists it.
 // On macOS each tick, at its start, before each batch's pass and after its round, keeps idle system sleep
-// off while a pass runs or any batch has a running worker, a handed-over batch not yet idle, or the merge
+// off while a pass runs or any batch has a running worker, a handed-over batch not yet at rest, or the merge
 // driver with something to merge (keepAwake, a timed
 // `caffeinate -i` recorded in <repo state>/keep-awake.json), and lets it go once none has.
 // Each tick records, for every batch it finishes its step in, when it did and what kept it from running
@@ -969,7 +969,8 @@ function graduationDaily(standing) {
 // ---- keep-awake (macOS) ----------------------------------------------------------------------
 // Idle system sleep freezes passes and workers on a Mac, so while any batch has work the repo holds
 // an idle-sleep assertion (`caffeinate -i`: the display may still sleep). Work is a pass about to run or
-// running in another tick, a running worker, a handed-over batch not yet idle, a batch's own merge
+// running in another tick, a running worker, a handed-over batch not yet at rest (idle, or skipped as
+// unchanged), a batch's own merge
 // driver, or the repo's merge driver merging or watching a PR: the repo's one waiting with nothing to
 // merge (its lock's `idle` holds its pid) is not work. The caffeinate is bounded by
 // time (-t), long enough to outlast two missed ticks and a pass at its limit, and each tick that finds
@@ -986,6 +987,11 @@ const startOf = (pid) => { try { return startTimes([pid], psRows).get(pid) ?? ''
 const commOf = (pid) => { try { return basename(psRows('pid=,comm=', { LC_ALL: 'C' }).find((r) => r.pid === pid)?.comm ?? ''); } catch { return ''; } };
 const ourCaffeinate = (k) => Boolean(k.pid && k.started && alive(k.pid)
   && commOf(k.pid) === 'caffeinate' && startOf(k.pid) === k.started);
+// A handed-over batch at rest: idle, or left unchanged by a pass that had nothing to start, as its
+// tick reads it before skipping the pass (batchInterval). Its recheck pass, when due, holds sleep off
+// as a pass about to run.
+const resting = (q, s) => (Boolean(s.idle) && s.idle === fingerprint(q))
+  || (Boolean(s.unchanged?.sig) && s.unchanged.sig === unchangedSig(q, outsideSig(q)));
 const driverIdle = (state, pid) => { try { return readFileSync(join(state, E.REPO_DRIVER_LOCK, 'idle'), 'utf8').trim() === String(pid); } catch { return false; } };
 function hasWork(batches) {
   if (!batches.length) return false;
@@ -999,7 +1005,7 @@ function hasWork(batches) {
     let q;
     try { q = readQueue(b.queue); } catch { continue; }
     if (Object.values(q.tickets ?? {}).some((t) => t.state === 'running')) return true;
-    if (q.supervised === true && readState(b.state).idle !== fingerprint(q)) return true;
+    if (q.supervised === true && !resting(q, readState(b.state))) return true;
   }
   return Boolean(repo) && !driverIdle(batches[0].state, repo);
 }
