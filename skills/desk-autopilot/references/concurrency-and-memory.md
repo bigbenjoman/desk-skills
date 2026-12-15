@@ -125,10 +125,13 @@ available memory (Linux `MemAvailable`; on WSL never the Windows host's free mem
 raises the `autopilot-concurrency` cap by one once every repo's local workers have filled it for
 `worker-cap-raise-min` minutes (120) while a ready local ticket waits, available memory stayed at or
 over `worker-cap-raise-gb` (3), lock waits stayed under `worker-cap-lock-share` (0.5) of the hold
-point, 7-day usage stayed at or under the even pace, and open PRs stayed at or under
+point, 7-day usage stayed at or under the even pace (for a default login whose fallback takes over
+only once it is full, a switch share of 100, under its limit, even while pacing holds spawns on it), and open PRs stayed at or under
 `worker-cap-open-prs` (2 x the cap). It lowers the cap by one after `worker-cap-lower-readings` (2)
-readings in a row under `worker-cap-lower-gb` (2), or at once as swap use passes `worker-cap-swap-gb`
-(10% of memory) or keeps growing over it; swap left in use and not growing lowers it no further. It never goes under `worker-cap-floor` (the profile's default) or over
+readings in a row under `worker-cap-lower-gb` (2), or at once as swap use grows over
+`worker-cap-swap-gb` (10% of memory); swap left in use and not growing lowers it no further and holds
+no raise, as on WSL it stays swapped after the pressure has gone. While the cap's workers are busy and
+a ready ticket waits, the pass's footer and desk-q name what holds a raise (`worker cap: raise held: …`). It never goes under `worker-cap-floor` (the profile's default) or over
 `worker-cap-ceiling` (memory less `person-baseline-gb`, over 3 GB a worker), and never raises while the
 person uses the computer. Running workers are never stopped. Each change is rewritten into the
 profile's row as an override, appended to `worker-cap.log` beside the profile, said in the report and
