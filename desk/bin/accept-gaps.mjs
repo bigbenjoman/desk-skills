@@ -167,18 +167,24 @@ const REFUSES = /\b(?:not|never|no longer|cannot)\s+(?:\w+\s+){0,2}accept|n['’
 // refuse (REFUSES), and a gap's criterion named, by its label or its quoted text. `items`: the PR's comments and reviews as `gh pr view --json comments,reviews`
 // gives them. -> { by, at, url, body, gaps } (the gaps it names), or null.
 export function acceptanceOn(gaps, items, { handle, since = null }) {
-  const me = String(handle ?? '').toLowerCase();
-  if (!me || !gaps.length) return null;
-  const after = Date.parse(since ?? '');
   let found = null;
+  for (const a of acceptancesOn(gaps, items, { handle, since })) if (!found || !(Date.parse(found.at) >= Date.parse(a.at))) found = a;
+  return found;
+}
+// Every such acceptance, in the order `items` holds them: acceptanceOn's newest is one of them. The gaps
+// any of them names are accepted, so none of those goes to a fix try (fix-tries.mjs acceptedGaps).
+export function acceptancesOn(gaps, items, { handle, since = null }) {
+  const me = String(handle ?? '').toLowerCase();
+  if (!me || !gaps.length) return [];
+  const after = Date.parse(since ?? '');
+  const found = [];
   for (const x of items ?? []) {
     const at = x?.createdAt ?? x?.submittedAt ?? null;
     const body = String(x?.body ?? '');
     if (!by(x, me) || !ACCEPT_LINE.test(body) || REFUSES.test(unquoted(body)) || deskReview(body)) continue;
     if (!Number.isNaN(after) && !(Date.parse(at ?? '') > after)) continue;
     const these = gaps.filter((g) => names(g, body));
-    if (!these.length || (found && Date.parse(found.at) >= Date.parse(at))) continue;
-    found = { by: x.author.login, at, url: x.url ?? null, body, gaps: these };
+    if (these.length) found.push({ by: x.author.login, at, url: x.url ?? null, body, gaps: these });
   }
   return found;
 }
