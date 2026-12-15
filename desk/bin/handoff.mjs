@@ -6,14 +6,32 @@
 // session starts that same stage again from the briefing. The worker writes $DESK_STATE/handoffs/<TICKET>.json
 // with `handoff.mjs write` (below) and prints `AUTOPILOT_HANDOFF: <stage>`; pass.mjs reads the file, adds the branch and its commits
 // from git, and spawns the next session with the rendered briefing in its first message.
-import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, realpathSync } from 'node:fs';
+import {
+  ANSWER_HEAD,
+  collectAnswers,
+} from './briefing.mjs';
+import {
+  RESUME_STAGES,
+  SAFE_ID,
+  leverValue,
+  stateDir,
+} from './desk-env.mjs';
+import { prsNaming } from './recoveries.mjs';
+import {
+  REMOTE_GIT_MS,
+  execGit,
+} from './remote-git.mjs';
 import { execFileSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ANSWER_HEAD, collectAnswers } from './briefing.mjs';
-import { RESUME_STAGES, SAFE_ID, stateDir, leverValue } from './desk-env.mjs';
-import { prsNaming } from './recoveries.mjs';
-import { execGit, REMOTE_GIT_MS } from './remote-git.mjs';
 
 // The stages a session may start at after a handoff (those a resume starts at), and the stage each
 // one follows.
