@@ -3654,7 +3654,16 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   const moving = [...scope.filter((x) => !x.error && x.q).flatMap((r) => batchMerging(r).map((m) => ({ r, ...m }))), ...adoptedTicketless(inScope)];
   // Tickets the orchestrator holds back for capacity (queue.mjs hold --for): shown, never the person's items.
   const held = inScope.flatMap((r) => r.rows.filter((x) => x.k === 'held').map((x) => ({ r, key: x.t.key, text: capacityText(x.t) })));
-  return { repos, scope, items, named, putOff, off, moving, checking, waiting, held, usage };
+  // Parked tickets a session has claimed: never the person's items, but listed with the resume their
+  // item would offer, so the session that finishes one hands it back rather than leaving it parked.
+  const claimed = inScope.flatMap((r) => r.rows.filter((x) => x.k === 'waiting').flatMap((x) => {
+    const h = parkHolder(r, x.t, now);
+    if (!h) return [];
+    let resume = null;
+    try { resume = itemOf(r, x).actions.find(([a]) => a === 'resume') ?? null; } catch { /* no item: no resume offered */ }
+    return [{ r, t: x.t, session: h.session, need: one(String(x.t.park?.question ?? '')), resume }];
+  }));
+  return { repos, scope, items, named, putOff, off, moving, checking, waiting, held, usage, claimed };
 }
 
 // An item's actions with not-now last and never recommended: a reason an item gives it is kept as its
@@ -3677,6 +3686,8 @@ const putOffLine = (c) => (c.putOff ? ` ${c.putOff} put off with not-now, left o
 const movingLine = (c, now = Date.now()) => (c.moving ?? []).map((m) => ` Moves without you: PR #${m.pr} (${m.key}${c.named ? '' : `, ${m.r.name}`}), ${m.text}.`).join('')
   + (c.checking ?? []).map((i) => ` Checking (${i.claim.session ?? i.claim.person}): ${i.t.key}${c.named ? '' : `, ${i.r.name}`}, a check after merge ${i.claim.person ? 'claimed for them' : 'that session took on'}${i.holding ? `, ${holdingText(i.holding, now)}` : ''}.`).join('')
   + (c.waiting ?? []).map((i) => ` Waiting on ${andList(i.waitingOn)}: PR #${i.pr}${c.named ? '' : ` (${i.r.name})`}, a review requested from ${i.waitingOn.length === 1 ? 'them' : 'each'}; yours again once it is answered.`).join('')
+  + (c.claimed ?? []).map((i) => ` Claimed by session ${i.session}: ${i.t.key}${c.named ? '' : ` (${i.r.name})`}, parked on "${i.need}"${i.resume
+    ? `; once its step is done, record ${i.r.word} ${i.t.key} resume "<what was done>" hands it back to a worker and drops the claim` : ''}.`).join('')
   + (c.held ?? []).map((h) => ` Held by the orchestrator: ${h.key}${c.named ? '' : ` (${h.r.name})`}, ${h.text}.`).join('')
   + (c.usage ?? []).map((u) => ` Lifts by itself${c.named ? '' : ` (${u.r.name})`}: ${u.text}.`).join('');
 
@@ -3802,6 +3813,8 @@ export function listItems({ word = null, settle = false, now = Date.now(), repos
     moving: c.moving.map(({ r, key, pr, text }) => ({ batch: r.word, key, pr, text })),
     waiting: c.waiting.map((i) => ({ batch: i.r.word, key: i.t.key, pr: i.pr, waiting_on: i.waitingOn, question: i.need })),
     held: c.held.map(({ r, key, text }) => ({ batch: r.word, key, text })),
+    claimed: (c.claimed ?? []).map((i) => ({ batch: i.r.word, key: i.t.key, session: i.session, question: i.need,
+      actions: i.resume ? [{ action: 'resume', recommended: false, why: null, note: i.resume[2] ?? null }] : [] })),
     usage: (c.usage ?? []).map(({ r, text }) => ({ batch: r.word, key: USAGE_ITEM, text })), github_facts: NM.facts() };
 }
 
@@ -3828,6 +3841,33 @@ function movedOn(r, ticket, verb, text, now) {
   try { saveAnswer(r.stateDir, ticket, text.trim(), new Date(now).toISOString()); }
   catch (e) { return { ok: false, line: `${r.name} ${ticket}: no longer waiting on you, and your answer was not saved: ${one(e.message)}` }; }
   return { ok: true, line: `${r.name} ${ticket}: no longer waiting on you; your answer is saved in its briefing for its next worker.${namedFixturesText(r, ticket, text)}` };
+}
+
+// The session holding parked ticket `t` of batch `r`, or null: { session, queue, register }, `queue` its
+// claim in the queue (queue.mjs park --claimed-by) and `register` its live needs-you claim (claim --by),
+// either null. A held park or a spine has neither, as no claim is taken on one.
+function parkHolder(r, t, now = Date.now()) {
+  if (t?.state !== 'parked' || isHeld(t) || spinePark(t)) return null;
+  const queue = t.park?.claim?.session ? t.park.claim : null;
+  let register = null;
+  try { register = r.stateDir ? parkClaim(r, t, readRegister(r.stateDir), now) : null; } catch { /* an unreadable register holds no claim */ }
+  return queue || register ? { session: queue?.session ?? register.session, queue, register } : null;
+}
+
+// What became of claim `h`, dropped from ticket `ticket` for a resume, as a sentence led by a space. A
+// resume taken leaves it dropped, its needs-you claim cleared too; one refused puts the queue's claim
+// back on a ticket still parked, so its session keeps it.
+function claimAfter(r, ticket, h, ok, now) {
+  const who = h.session === process.env.CLAUDE_CODE_SESSION_ID ? 'this session' : `session ${h.session}`;
+  if (ok) {
+    if (h.register) { try { clearClaim(ticket, r.stateDir, new Date(now).toISOString()); } catch { /* the claim lapses once the ticket is no longer parked (parkClaim) */ } }
+    return ` Its claim by ${who} was dropped.`;
+  }
+  if (!h.queue) return '';
+  const t = readQueue(r.queuePath).tickets?.[ticket];
+  if (t?.state !== 'parked' || t.park?.claim) return '';
+  const c = queueCmd(r, ['set', ticket, `park.claim=${JSON.stringify(h.queue)}`]);
+  return c.ok ? ` It stays claimed by ${who}.` : ` Its claim by ${who} was dropped and could not be put back (${c.out}).`;
 }
 
 // An answer or resume on a park a pass settles by its clears-when (settlesByScript), which desk-q lists
@@ -3918,10 +3958,13 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
   const shut = verb === 'resume' && status ? prShut(status.pr, queued.merged_at ? 'MERGED' : status.state) : null;
   if (shut) return { ok: false, line: `${r.name} ${ticket}: ${shut}` };
   const row = !r.q ? null : [...batchRows(r), ...needsRows(r)].find((y) => y.t.key === ticket);
+  // A park a session claimed has no row here (desk-q shows it waiting on that session), but a resume on
+  // it is the same as on one unclaimed: its own row is taken, and its claim dropped before the resume acts.
+  const holder = verb === 'resume' && r.q ? parkHolder(r, queued, now) : null;
   // A copy queued in another repo too is its duplicate item, which a drop answers whatever its own row
   // offers, and a not-now puts off beside its own row's item.
   const dup = r.q ? duplicateRow(r, ticket) : null;
-  const x = !row || verb === 'drop' ? dup ?? row : row;
+  const x = (!row || verb === 'drop' ? dup ?? row : row) ?? (holder ? r.rows.find((y) => y.t.key === ticket) ?? null : null);
   // A drop or done the ticket's own row does not take may name a put-off item by the ticket key desk-q shows.
   const offDrop = () => (verb === 'drop' ? dropPutOff(collect({ word, now, repos, reads: null }), ticket, now)
     : verb === 'done' ? donePutOff(collect({ word, now, repos, reads: null }), ticket, { word, now, repos, reads }) : null);
@@ -3949,12 +3992,15 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
   const w = runner(r);
   const tail = w.by === 'stopped' ? ` Passes are stopped in ${r.name}: nothing acts on it until they resume.` : '';
   let copiedNote = '';
+  // A claim dropped for this resume: kept dropped, and said, once it is taken; put back once refused.
+  let dropped = null;
+  const claimEnd = (ok) => (dropped ? claimAfter(r, ticket, dropped, ok, now) : '');
   // An action recorded on a park answers its ask (ask-ledger.mjs), by the person, in this session where
   // one is named: answer.mjs records it too where the action goes through it, and the ledger keeps the first.
   const asked = (ok) => (ok && ASK_ANSWERS.includes(verb) && x.t.state === 'parked' && x.t.park?.since && !isHeld(x.t)
     ? askAnswered(r.queuePath, { key: ticket, since: x.t.park.since, by: by === 'decider' ? 'decider' : 'person', session: process.env.CLAUDE_CODE_SESSION_ID ?? null, at: now }, { on: ledgerOnIn(r.slug), by: 'needs-you' }).map((l) => ` ${l}`).join('')
     : '');
-  const say = (ok, line, message = null) => ({ ok, line: `${r.name} ${ticket}: ${line}${ok ? tail : ''}${copiedNote}${asked(ok)}`, message });
+  const say = (ok, line, message = null) => ({ ok, line: `${r.name} ${ticket}: ${line}${ok ? tail : ''}${copiedNote}${claimEnd(ok)}${asked(ok)}`, message });
   if (TEXT_ACTIONS[verb] === 'needs' && !text.trim()) return say(false, verb === 'move' ? 'move needs the batch to move it to.' : `${verb} needs the text to record.`);
   const ans =(decision = false) => answer({ slug: r.slug, ticket, text, decision, by, list: digestList(r), via: 'needs-you', now: new Date(now) });
   // A not-now or waiting on an item tickets wait behind names who owns it, as its text. An answer or
@@ -4118,6 +4164,14 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     queued: () => { try { return JSON.parse(readFileSync(r.queuePath, 'utf8'))?.tickets?.[ticket]; } catch { return null; } },
     waitOn: (login) => { addPutOff(putOffEntry({ ticket, ...putOffKey(r, x.t, item), by: `@${login}`, at: new Date(now).toISOString(), actions: verbsOf(item) }), r.stateDir); return notNowPath(r.stateDir); },
     dropCache: () => dropThreads(join(repoStateOf(r.stateDir), 'cache'), ghRepoOf(r), x.t.result.pr) });
+  // answer.mjs and the handback leave a park claimed in the queue to its session, so that claim goes first.
+  if (holder) {
+    if (holder.queue) {
+      const c = queueCmd(r, ['set', ticket, 'park.claim=null']);
+      if (!c.ok) return say(false, `claimed by session ${holder.session}, and dropping its claim was refused (${c.out}), so nothing was recorded.`);
+    }
+    dropped = holder;
+  }
   switch (verb) {
     case 'answer': {
       if (item.kind === 'pr') return gapsAnswer();

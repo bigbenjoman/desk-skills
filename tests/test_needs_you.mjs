@@ -2806,6 +2806,59 @@ if (PART === 1) {
   t('DS-1198 AC1 the answer is in its briefing', readFileSync(join(env.HOME, '.desk-autopilot', 'acme__ds1198', 'briefings', 'U-1.md'), 'utf8').includes('split agreed: three PRs'), true);
 }
 
+// ---- DS-1687: a resume on a parked ticket a session claimed hands it back as on an unclaimed park,
+// drops the claim and says so; needs-you list shows the claim with that resume.
+if (PART === 1) {
+  const kWt = join(T, 'ds1687-wt');
+  spawnSync('git', ['init', '-q', '-b', 'fix/K-1', kWt]);
+  spawnSync('git', ['-C', kWt, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'x']);
+  const kTr = (s) => { const p = join(env.HOME, '.claude', 'projects', '-x', `${s}.jsonl`); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, '{}\n'); };
+  ['sess-k1', 'sess-k2', 'sess-k4'].forEach(kTr);
+  const claimedPark = (session, extra = {}) => ({ ...parked('C', 30, 'lane C: the plan needs agreeing'), branch: 'fix/K-1', worktree: kWt, ...extra,
+    park: { question: 'lane C: the plan needs agreeing', since: minsAgo(30), claim: { session, at: minsAgo(10) } } });
+  put('ds1687', { port: 5420, beat: 1, supervised: true, tickets: {
+    'K-1': claimedPark('sess-k1'),
+    'K-2': claimedPark('sess-k2'),
+    'K-3': { ...claimedPark('sess-k2'), branch: null, worktree: null },
+    'K-4': { ...parked('C', 30, 'lane C: the plan needs agreeing'), branch: 'fix/K-1', worktree: kWt },
+  } });
+  const kq = () => queueOf('ds1687').tickets;
+  const kState = join(env.HOME, '.desk-autopilot', 'acme__ds1687');
+  t('DS-1687 AC4 a claimed park is no item of the person\'s', N.collect({ word: 'ds1687' }).items.some((i) => ['K-1', 'K-2', 'K-3'].includes(i.t.key)), false);
+  const kClaim = N.claim({ word: 'ds1687', item: 'K-4', session: 'sess-k4' });
+  t('DS-1687 a needs-you claim on a park is taken', `${kClaim.ok} ${N.collect({ word: 'ds1687' }).items.some((i) => i.t.key === 'K-4')}`, 'true false');
+  // AC3: list shows each claim, with the resume its item offers.
+  const kJson = N.listItems({ word: 'ds1687', reads: null }).claimed;
+  t('DS-1687 AC3 list --json names each claimed park, its session and its resume',
+    kJson.map((c) => `${c.key}:${c.session}:${c.actions.map((a) => a.action).join('')}`).join(), 'K-1:sess-k1:resume,K-2:sess-k2:resume,K-3:sess-k2:,K-4:sess-k4:resume');
+  const kList = here('list', 'ds1687').out;
+  t('DS-1687 AC3 list prints the claim with the resume that hands it back',
+    `${/Claimed by session sess-k1: K-1, parked on "lane C: the plan needs agreeing"; once its step is done, record ds1687 K-1 resume "<what was done>" hands it back to a worker and drops the claim\./.test(kList)} ${/Claimed by session sess-k2: K-3, parked on "[^"]*"\./.test(kList)}`, 'true true');
+  // AC1: the claiming session's own resume hands it back and clears its claim.
+  const was = process.env.CLAUDE_CODE_SESSION_ID;
+  process.env.CLAUDE_CODE_SESSION_ID = 'sess-k1';
+  const k1 = N.record({ word: 'ds1687', ticket: 'K-1', action: 'resume', text: 'PR #12 built and reviewed' });
+  if (was == null) delete process.env.CLAUDE_CODE_SESSION_ID; else process.env.CLAUDE_CODE_SESSION_ID = was;
+  t('DS-1687 AC1 the claiming session\'s resume hands it back to a worker at self-review, its claim gone',
+    `${k1.ok} ${kq()['K-1'].state} ${kq()['K-1'].handoff_stage} ${kq()['K-1'].park} ${kq()['K-1'].lane}`, 'true triaged 4b null B');
+  t('DS-1687 AC1 the line says it was handed back and its claim dropped',
+    `${/handed back to a worker that starts at self-review/.test(k1.line)} ${/Its claim by this session was dropped\./.test(k1.line)}`, 'true true');
+  t('DS-1687 AC1 the note is in its briefing', readFileSync(join(kState, 'briefings', 'K-1.md'), 'utf8').includes('PR #12 built and reviewed'), true);
+  // AC2: the person, or another session, resumes it: the same, naming the session whose claim was dropped.
+  delete process.env.CLAUDE_CODE_SESSION_ID;
+  const k2 = N.record({ word: 'ds1687', ticket: 'K-2', action: 'resume', text: 'plan agreed with Ben' });
+  t('DS-1687 AC2 the person\'s resume hands it back and says whose claim it dropped',
+    `${k2.ok} ${kq()['K-2'].state} ${kq()['K-2'].park} ${/Its claim by session sess-k2 was dropped\./.test(k2.line)}`, 'true triaged null true');
+  const k4 = N.record({ word: 'ds1687', ticket: 'K-4', action: 'resume', text: 'plan agreed' });
+  t('DS-1687 AC2 a needs-you claim is cleared too',
+    `${k4.ok} ${kq()['K-4'].state} ${/Its claim by session sess-k4 was dropped\./.test(k4.line)} ${NN.claimOf(NN.readRegister(kState), 'K-4')}`, 'true triaged true null');
+  // A claimed park its item offers no resume (no worktree to start in) is refused, and keeps its claim.
+  const k3 = N.record({ word: 'ds1687', ticket: 'K-3', action: 'resume', text: 'done' });
+  if (was != null) process.env.CLAUDE_CODE_SESSION_ID = was;
+  t('DS-1687 a claimed park with no resume to offer is refused and stays claimed',
+    `${k3.ok} ${/resume is not an action/.test(k3.line)} ${kq()['K-3'].state} ${kq()['K-3'].park?.claim?.session}`, 'false true parked sess-k2');
+}
+
 // ---- DS-566: approving a step a park says no worker can run makes a session item naming it, never a
 // requeue; done on it sends the ticket back to a worker with the step recorded done. VPL-759's shape.
 const VPL = 'Ben approved building the Grader image, but `ensure-grader-image.sh` is refused to this worker, and so are the staging deletes. Can you run it?';
