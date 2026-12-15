@@ -35,6 +35,25 @@ t('DS-1178 a dry run drops nothing and moves nothing, and says what it would dro
 t('DS-1149 once lock-exit-resume no longer acts, every away request of this repo is dropped, so a resume already requeued queues afresh',
   whenOff([req('DS-3'), req('DS-6', { offered: '2026-12-01T10:10:00Z' }), req('DS-4', { away: null }), req('DS-7', { repo: 'other__repo' })], 'acme__web').map((d) => [d.repo, d.ticket]), [['acme__web', 'DS-3'], ['acme__web', 'DS-6']]);
 
+// DS-1700 AC2: a slot offered before the pass began, to this batch's ticket the pass did not resume, is handed on.
+{
+  const began = Date.parse('2026-12-01T10:15:00Z');
+  const OFFERED = { offered: '2026-12-01T10:10:00Z' };
+  const mine = new Set(['DS-3', 'DS-4', 'DS-6']);
+  const declines = (o) => decideLockRequests(snap({ own: mine, began, ...o })).find((a) => a.type === 'decline-offers')?.declines ?? [];
+  t('DS-1700 AC2 an offer to a ticket still parked or pending after the pass is handed on, naming why',
+    declines({ requests: [req('DS-3', OFFERED), req('DS-6', OFFERED)] }).map((d) => [d.ticket, d.offered, d.why]),
+    [['DS-3', '2026-12-01T10:10:00Z', 'DS-3 is parked and this pass did not resume it, so the slot offered at 2026-12-01T10:10:00Z goes to the next request'],
+      ['DS-6', '2026-12-01T10:10:00Z', 'DS-6 is pending and this pass did not resume it, so the slot offered at 2026-12-01T10:10:00Z goes to the next request']]);
+  t('DS-1700 AC1 an offer to a ticket the pass resumed (now running) is kept for its resume', declines({ requests: [req('DS-4', OFFERED)] }), []);
+  t('DS-1700 an offer made after the pass began is left for the pass it woke', declines({ requests: [req('DS-3', { offered: '2026-12-01T10:16:00Z' })] }), []);
+  t('DS-1700 another batch\'s ticket, another repo\'s request, or one not offered is not this pass\'s to hand on',
+    declines({ own: new Set(['DS-4']), requests: [req('DS-3', OFFERED), req('DS-6', { ...OFFERED, repo: 'other__repo' }), req('DS-6')] }), []);
+  t('DS-1700 an ended ticket\'s request is dropped, not handed on', [declines({ requests: [req('DS-1', OFFERED)] }), drops(decideLockRequests(snap({ own: mine, began, requests: [req('DS-1', OFFERED)] })))], [[], ['DS-1']]);
+  const dryRun = decideLockRequests(snap({ own: mine, began, dry: true, requests: [req('DS-3', OFFERED)] }));
+  t('DS-1700 a dry run hands nothing on and says what it would', [dryRun.map((a) => a.type), /would hand on\)$/.test(dryRun[0].line)], [['out'], true]);
+}
+
 // DS-1149: a `lock <class> free` park holds once the ticket's request is offered its slot, idle or gone.
 const at = { repo: 'acme__web', ticket: 'DS-3', pool: 'test' };
 const holds = (rows, o = at) => lockFree(rows, o).holds;

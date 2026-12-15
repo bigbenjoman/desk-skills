@@ -1693,6 +1693,23 @@ export const queueFile = () => expandHome(process.env.DESK_QUEUE ?? batchPaths(r
 // The repo's exits folder, whichever batch this is: a worker's exit file renamed in here wakes the
 // supervisor's next tick (spawn-worker.sh writes it, supervisor.mjs watches and empties it).
 export const exitsDir = () => join(repoStateOf(stateDir()), 'exits');
+// Wakes repo `slug`'s supervisor for `ticket` as a worker's exit does: a <ticket>.<ts>.json file in that
+// repo's exits folder, written to a dot-named file first so the rename is the one change a tick reads.
+// The woken round passes the batch holding the ticket (supervisor.mjs exitBatches). A repo with no state
+// folder here has no supervisor to wake, and throws. -> the file.
+export function wakeBatch(slug, ticket) {
+  if (!SAFE_ID.test(String(slug)) || !SAFE_ID.test(String(ticket)) || `${slug}${ticket}`.includes('..')) throw new Error(`not a repo and ticket to wake: ${slug} ${ticket}`);
+  const { state } = batchPaths(slug);
+  if (!existsSync(state)) throw new Error(`${slug} has no autopilot state on this computer (${state})`);
+  const dir = join(state, 'exits');
+  mkdirSync(dir, { recursive: true });
+  const at = new Date();
+  const file = join(dir, `${ticket}.${Math.floor(at.getTime() / 1000)}.json`);
+  const tmp = join(dir, `.${ticket}.${process.pid}.tmp`);
+  writeFileSync(tmp, `${JSON.stringify({ wake: 'lock-offer', ticket, at: at.toISOString() })}\n`);
+  renameSync(tmp, file);
+  return file;
+}
 // The repo's cache folder on disk, whichever batch this is: a worker's Node compile cache, Jest cache
 // and test runs' temporary output go here rather than to a tmpfs /tmp (spawn-worker.sh, with-lock.sh).
 export const cacheDir = () => join(repoStateOf(stateDir()), 'cache');
