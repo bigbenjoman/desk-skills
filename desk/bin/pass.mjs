@@ -8299,8 +8299,8 @@ runSteps({
   report,
 });
 
-// One ticket through intake.mjs admit (/desk-admit's checks) with its --json result read: whether it
-// was admitted to any batch, whether a usage limit cut its triage off (`limited`), whether the admit
+// One ticket through intake.mjs admit (/desk-admit's checks) with its --json result read: whether it was admitted to any batch,
+// whether a usage limit cut its triage off (`limited`), a service failed it (`failed`: intake's list, or no result) or its triage failed (`untriaged`), whether the admit
 // assigned it to the person (`assigned`), and `why`, intake's last line naming it (else its last line,
 // else the exit code). No one is here to answer §3 jira-assign-self `ask`, so the admit is told no
 // (--assign no): an unassigned ticket is admitted unassigned there, and assigned only at `yes`.
@@ -8310,7 +8310,7 @@ const intakeAdmit = (key, extra = []) => {
   let res = null;
   try { res = JSON.parse(r.out.split('\n').filter((line) => line.startsWith('{')).pop() ?? ''); } catch { /* said below as its output */ }
   const said = (Array.isArray(res?.lines) ? res.lines : r.out.split('\n')).filter((line) => line && !isProgress(line));
-  return { admitted: !!res?.admitted?.includes(key), limited: !!res?.limited?.includes(key), assigned: !!res?.assigned?.includes(key),
+  return { admitted: !!res?.admitted?.includes(key), limited: !!res?.limited?.includes(key), assigned: !!res?.assigned?.includes(key), failed: !res || res.ran === false || !!res.failed?.includes(key), untriaged: !!res?.untriaged?.includes(key),
     why: said.filter((line) => line.includes(key)).pop() ?? said.pop() ?? `exit ${r.code}` };
 };
 
@@ -8374,13 +8374,13 @@ const PASS_NOW = Date.parse(process.env.DESK_PASS_AT ?? '') || Date.now();
 // A standing batch the supervisor runs, with a slot free and nothing ready to take it, names the
 // person's own unstarted assigned tickets as ready to admit, and with config §3b "Propose candidates
 // for a free slot" on, the unassigned ones too (candidates.mjs slotLines). With §3b "Admit candidates for
-// a free slot" on as well, it admits the first that passes the checks, one a run, through intake.mjs
+// a free slot" on as well, it admits the first that passes the checks and its admit, one a run, through intake.mjs
 // admit, which assigns an unassigned one to the person under §3 jira-assign-self (candidates.mjs admitRun).
 // With it off, the person's own listed for a day put one needs-you item (candidates.mjs ownWaitLines).
-// The intake admit's own refusal, as its line naming the ticket.
+// The intake admit's refusal is its line naming the ticket; `retry` (a usage limit or a service failed) or `stop` (its triage failed) stops the run.
 const admitCandidate = (key) => {
-  const { admitted, limited, assigned, why } = intakeAdmit(key);
-  return admitted ? { admitted: true, assigned } : { admitted: false, retry: limited, why };
+  const { admitted, limited, failed, untriaged, assigned, why } = intakeAdmit(key);
+  return admitted ? { admitted: true, assigned } : { admitted: false, retry: limited || failed, stop: untriaged, why };
 };
 const FREE_SLOT = onJira && !E.batchName() && queue().supervised === true && running.length < concurrency && !spawnable.length && !lowMemory && !MAINT.hold && !TIMED.hold;
 if (FREE_SLOT) {
