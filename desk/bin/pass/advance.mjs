@@ -238,6 +238,33 @@ function* wedgedPark(t, why) {
   yield say(t.key, 'stalled', `${t.key}: ${why} — stopped and parked, slot freed`);
 }
 
+// The liveness-lock-aware hold's lines, one when it starts and one when it ends, none on a pass where
+// neither happens. `held` is suite_wait_since once this pass's sets apply. It ends when that clears, when
+// the worker exits (cleared here, so a ticket the exit handling leaves running says it once), or on the
+// first pass past suiteHoldMs, when the progress clock runs again (deadlines.mjs) and suite_hold_over
+// marks it said, so its later clear adds no line.
+function* holdLines(t, { held, what, why, exits, now, stage }) {
+  const was = t.suite_wait_since ?? null;
+  // Said past its hold: only of the hold still open (one left from a hold the lever was off for is not).
+  const over = was != null && !!t.suite_hold_over;
+  const clears = [...(t.suite_hold_over ? ['suite_hold_over=null'] : [])];
+  if (was == null && held != null) yield say(t.key, 'advanced', `${t.key}: liveness-lock-aware holds its progress wait at Stage ${stage}: ${what}`);
+  if (held == null || exits) {
+    if (held != null) clears.unshift('suite_wait_since=null');
+    if (clears.length) yield set(t.key, ...clears);
+    const mins = Math.floor(Math.max(0, now - (was ?? held ?? now)) / 60000);
+    if ((was != null || held != null) && !over) yield say(t.key, 'advanced', `${t.key}: liveness-lock-aware hold on its progress wait ended at Stage ${stage} after ${mins} minutes: ${why}`);
+    return;
+  }
+  if (was == null && clears.length) yield set(t.key, ...clears);
+  const hold = suiteHoldMs(stage);
+  const mins = Math.floor(Math.max(0, now - held) / 60000);
+  if (was != null && !over && now - held > hold) {
+    yield set(t.key, 'suite_hold_over=true');
+    yield say(t.key, 'advanced', `${t.key}: liveness-lock-aware hold on its progress wait ended at Stage ${stage} after ${mins} minutes: past its ${hold / 60000}-minute hold, so its progress clock runs again`);
+  }
+}
+
 export function* decideAdvance(s) {
   const { t, log, registry } = s;
   if (runsInCloud(t) && t.cloud) { yield { type: 'cloud', key: t.key }; return; }
@@ -333,14 +360,24 @@ export function* decideAdvance(s) {
   // as progressOf does, any output counts, so a working worker never reads as hung for want of a read.
   const output = wrote && (live || !registry.read) && !hungOver && !waiting && !done && !handoff && !reboot && !park ? [`output_at=${new Date(s.now).toISOString()}`] : [];
   const lockHeld = lockWait === 'suite' || lockWait === 'lock';
+  // suite_wait_since once this pass's sets apply, what holds it, and why a hold this pass clears ended (holdLines).
+  let held = t.suite_wait_since ?? null;
+  let holdWhat = '';
+  let endWhy = '';
   if (hungOver) {
+    held = null;
+    endWhy = `its worker was stopped, one ${hung.tool} call having run past the ${TOOL_CALL_CEILING_MS / 60000}-minute ceiling`;
     yield set(t.key, `log_bytes=${log.size}`, ...(t.suite_wait_since != null ? ['suite_wait_since=null'] : []));
     yield { type: 'kill', key: t.key, sid: t.session_id, pid: pidOf() };
     wedged = true;
     yield* wedgedPark(t, `one ${hung.tool} call${hung.id ? ` (${hung.id})` : ''} running for ${Math.floor(hung.secs / 60)} minutes, past the ${TOOL_CALL_CEILING_MS / 60000}-minute ceiling, with only its tool_progress heartbeat in the log`);
   } else if (lockHeld && s.lockAware) {
+    held = t.suite_wait_since ?? s.now;
+    holdWhat = `its only output since the last pass is waiting, ${SUITE_WAIT_TEXT[lockWait]}`;
     yield set(t.key, `log_bytes=${log.size}`, ...(t.suite_wait_since == null ? [`suite_wait_since=${s.now}`] : []));
   } else if (wrote) {
+    held = null;
+    endWhy = waiting ? 'its suite and test-lock waits are over' : 'it wrote output other than waiting';
     // Only where the lever, on, would still hold it: up to its hold past the deadline.
     if (lockHeld && sinceProgress >= progressMs(t.stage) && sinceProgress < progressMs(t.stage) + suiteHoldMs(t.stage)) {
       yield waitOn(t.key, 'test-lock', `${t.key}: liveness-lock-aware (shadow) would not flag it NOT PROGRESSING: its only output since the last pass is waiting, ${SUITE_WAIT_TEXT[lockWait]}`);
@@ -361,6 +398,9 @@ export function* decideAdvance(s) {
     const overCeiling = since != null && s.now - since > SUITE_WAIT_CEILING_MS;
     if (s.lockAware && since == null && t.suite_wait_since != null) suitePaused = Math.min(Math.max(0, s.now - t.suite_wait_since), pauseCap);
     yield set(t.key, `idle_passes=${idle}`, ...(since !== (t.suite_wait_since ?? null) ? [`suite_wait_since=${since}`] : []));
+    held = since;
+    holdWhat = waitOn ? `quiet for ${idle} passes, ${SUITE_WAIT_TEXT[waitOn]}` : '';
+    endWhy = stall && registry.read && !(waitOn && !overCeiling) ? 'its worker was stopped as wedged' : 'its log went quiet, with no suite or test-lock wait read';
     if (waitOn && !overCeiling) {
       yield say(t.key, 'quiet', `${t.key}: quiet for ${idle} passes, ${SUITE_WAIT_TEXT[waitOn]}`);
     } else if (stall && registry.read) {
@@ -375,6 +415,9 @@ export function* decideAdvance(s) {
         : `no output for ${idle} passes`);
     } else if (idle >= QUIET_PASSES) yield say(t.key, 'quiet', `${t.key}: quiet for ${idle} passes`);
   }
+  // The exit handling below takes a worker that exited, or finished while live and is stopped.
+  const exits = registry.read && (!live || !!(done || handoff || reboot));
+  if (s.lockAware) yield* holdLines(t, { held, what: holdWhat, why: exits ? 'its worker exited' : endWhy, exits, now: s.now, stage: stage ?? t.stage });
 
   // Screenshots the worker captured but cannot upload: one shared browser profile, so the
   // orchestrator does it, one PR at a time, and only once per ticket — and only where config §3
