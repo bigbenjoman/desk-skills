@@ -1039,6 +1039,17 @@ t('DS-436 AC4 a P2 the review fix tries left gives the person one more try at it
 t('DS-406 findings listed at the same depth are each their own', reviewFindings('### P1\n  - src/a.ts:1 one\n  - src/b.ts:2 two').length, 2);
 t('DS-406 a deeper bullet under the next severity heading is not joined to the finding above it', reviewFindings('P0 (1)\n- src/a.ts:1 one\nP1 (1)\n  - src/b.ts:2 two').map((x) => x.sev).join(','), 'P0,P1');
 
+// DS-1671: a paragraph the review refuted and did not count is no finding.
+const refuted1671 = (rest) => reviewFindings(`## P0 (1)\n- ${BT}src/a.ts:4${BT} off by one\n\n${rest}`).map((x) => `${x.sev} ${x.text}`).join('|');
+const only1671 = `P0 - ${BT}src/a.ts:4${BT} off by one`;
+t('DS-1671 AC1 a Rejected by refutation paragraph under a severity heading is no second finding', refuted1671(`Rejected by refutation (not counted): ${BT}src/b.ts:9${BT} drops the row; the caller filters it first.`), only1671);
+t('DS-1671 AC1 nor are the lines continuing it, a file:line or a bullet', refuted1671(`**Rejected by refutation (not counted):** P0 ${BT}src/b.ts:9${BT} drops the row.\nThe caller at ${BT}src/c.ts:3${BT} filters it first.\n- see ${BT}src/d.ts:1${BT}`), only1671);
+t('DS-1671 a finding after the paragraph, past a blank line, is still read', refuted1671(`Rejected by refutation (not counted): ${BT}src/b.ts:9${BT} drops the row.\n\n- ${BT}src/e.ts:2${BT} leaks the handle`), `${only1671}|P0 - ${BT}src/e.ts:2${BT} leaks the handle`);
+t('DS-1671 a severity heading ends the paragraph', refuted1671(`Rejected by refutation (not counted): ${BT}src/b.ts:9${BT} drops the row.\n## P1 (1)\n- ${BT}src/f.ts:5${BT} stale`), `${only1671}|P1 - ${BT}src/f.ts:5${BT} stale`);
+t('DS-1671 a bare finding takes no claim from the paragraph', reviewFindings(`P0 (1)\n- ${BT}src/a.ts:4${BT}\nRejected by refutation (not counted): ${BT}src/b.ts:9${BT} wrong.`)[0]?.claim, undefined);
+t('DS-1671 a bold heading of that name still ends the run, as any heading does', refuted1671(`**Rejected by refutation (not counted)**\n\n- ${BT}src/b.ts:9${BT} drops the row`), only1671);
+t('DS-1671 the fix try sent for that review quotes the one counted finding', JSON.stringify(reviewFix(tk(), { pr: 1671, head: HEAD, verdict: { p0: '1', p1: '0', p2: '0' }, body: `## P0 (1)\n- ${BT}src/a.ts:4${BT} off by one\n\nRejected by refutation (not counted): ${BT}src/b.ts:9${BT} drops the row.` })?.fix.findings.map((x) => x.text)), JSON.stringify([`- ${BT}src/a.ts:4${BT} off by one`]));
+
 // DS-419: a ready PR held for review feedback goes to a fix worker, under the same tries.
 const th = [{ id: 'PRRT_1', text: 'src/rail.ts:40 "**P0** a class that goes live early is missing from the rail"', path: 'src/rail.ts' }];
 const fb1 = feedbackFix(tk(), { pr: 2402, head: HEAD, decision: 'NONE', threads: th });

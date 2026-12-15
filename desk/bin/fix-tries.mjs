@@ -1392,6 +1392,10 @@ function besideStuck(c, built) {
 // terminal report writes it (`REQUIREMENT GAPS (2)`), or a bold-only line that cites no file:line.
 const isHeading = (text) => /^#{1,6}\s/.test(text) || /^[A-Z][A-Z ]{3,}(\(|$)/.test(text) ||
   (/^\*\*[^*]+\*\*$/.test(text) && !/[\w./-]+:\d+/.test(text));
+// A severity's own heading line, `P0 (1)` or `## P1`, as against a finding that opens with its severity.
+const SEV_HEADING = /^#*\s*[*_]*P[0-3]\s*(?:\(\d+\))?[*_:\s]*$/;
+// The line opening a paragraph a review refuted and did not count (`Rejected by refutation (not counted): …`).
+const REFUTED = /^[#>*_\s-]*rejected by refutation\b/i;
 
 // A verdict's P0 and P1 counts, as `1 P0, 2 P1`; '' when it has neither.
 export function reviewCounts(v) {
@@ -1405,22 +1409,29 @@ export function reviewCounts(v) {
 // finding above it, and a line saying `None` (`None.`, `P1: None`) is no finding. A heading citing a
 // file:line, deeper than its severity's own heading, is itself a finding, and the lines under it are its
 // explanation, whatever they cite. A finding whose own line holds no claim, only its label and
-// file:line, takes the next line of prose as its `claim`.
+// file:line, takes the next line of prose as its `claim`. A paragraph opening with `Rejected by
+// refutation` (`Rejected by refutation (not counted): …`), and every line continuing it up to a blank
+// line or a heading, is a finding the review refuted and did not count, so it is none here.
 export function reviewFindings(body, sevs = ['P0', 'P1']) {
   const found = [];
   // open: the indent of the finding a deeper bullet continues, null when none is open.
   // depth: the `#` count of the severity heading the run sits under, null when no such heading opened it.
   // explaining: the lines are the explanation under a finding that is a heading.
   // bare: the finding still waiting for its claim.
-  let sev = null, open = null, depth = null, explaining = false, bare = null;
+  // refuted: the lines are a `Rejected by refutation` paragraph.
+  let sev = null, open = null, depth = null, explaining = false, bare = null, refuted = false;
   const add = (text) => { const f = { sev, text }; found.push(f); bare = plain(text) ? null : f; };
   for (const line of String(body ?? '').split(/\r?\n/)) {
     const text = line.trim();
+    if (refuted && text && !isHeading(text) && !SEV_HEADING.test(text)) continue;
+    refuted = false;
+    // One that is a heading of its own (`**Rejected by refutation**`) ends the run as any heading does.
+    if (REFUTED.test(text) && !isHeading(text)) { refuted = true; open = null; bare = null; continue; }
     const own = /^[#>*_\s-]*(?:F\d+\s*·\s*)?(P[0-3])\b/.exec(line);
     const hashes = /^(#{1,6})\s/.exec(text)?.[1].length ?? 0;
     const headed = !own && depth != null && hashes > depth && /[\w./-]+:\d+/.test(text);
     if (bare && text) { if (!own && !headed && !isHeading(text)) bare.claim = text; bare = null; }
-    if (own) { sev = own[1]; open = null; explaining = false; depth = /^#*\s*[*_]*P[0-3]\s*(?:\(\d+\))?[*_:\s]*$/.test(text) ? hashes : null; }
+    if (own) { sev = own[1]; open = null; explaining = false; depth = SEV_HEADING.test(text) ? hashes : null; }
     else if (headed) { open = null; explaining = false; }
     else if (isHeading(text)) { sev = null; open = null; depth = null; explaining = false; }
     if (!sevs.includes(sev) || explaining) continue;
