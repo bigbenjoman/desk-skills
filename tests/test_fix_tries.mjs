@@ -2298,6 +2298,20 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('DS-1537 blank lines before the suite line are not a cause', Boolean(sSaid(`\n\nFailing suite: test_tz.sh\n${TZ}`).text), true);
   t('DS-1537 the next try\'s brief does not pass a dropped one on', ((b) => !b.includes('pulled into the timezone job') && b.includes('gave none (its diagnosis named tests/test_new_spec.mjs'))(fixBrief(tk({ fix: { ...sCheck.fix, diagnosis: ownSpec } }))), true);
   t('DS-1537 a review try carries no suites, so its diagnosis is not held to one', namedSuite(fReview.fix, 'anything').ok, true);
+  // DS-1669: a try carrying failing lines holds the diagnosis's quote to those of the suite it names.
+  // Its names and values say no FAIL either, as above.
+  const IMP = 'error: import order in desk/bin/pass.mjs';
+  const impRed = pr([{ ...red('tests', '901'), jobId: '91', errors: [], log_errors: [IMP, TZ], log_suites: ['test_tz.sh'], log_fail_lines: [TZ, 'failed suites: test_tz.sh'] },
+    { ...red('e2e', '902'), jobId: '92', errors: [], log_errors: [], log_suites: ['test_cart.sh'], log_fail_lines: ['failed suites: test_cart.sh'] }]);
+  const iCheck = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'e2e'])] }), impRed, cx());
+  const iSaid = (out) => diagnose(iCheck.fix, '/wt', { run: () => ({ status: 0, stdout: out }) });
+  t('DS-1669 AC2 the diagnose prompt asks for the failing line of the suite named, quoted', diagnosisPrompt(iCheck.fix).includes('quote that FAIL line verbatim'), true);
+  const imp = iSaid(`Failing suite: test_tz.sh\nImports are out of order: ${IMP}`);
+  t('DS-1669 AC1 AC2 a diagnosis quoting an error line no failing line shows is dropped', `${imp.text} ${imp.why === 'its diagnosis quoted none of the FAIL lines the failed log gives for test_tz.sh, so it was set aside'}`, 'undefined true');
+  t('DS-1669 AC2 and so is one quoting only the failed suites list where a test line is given', Boolean(iSaid('Failing suite: test_tz.sh\nfailed suites: test_tz.sh').why), true);
+  t('DS-1669 AC2 and one quoting the failing line of another check than the suite it names', Boolean(iSaid(`Failing suite: test_cart.sh\n${TZ}`).why), true);
+  t('DS-1669 AC2 one quoting the failing line it explains is kept', Boolean(iSaid(`Failing suite: test_tz.sh\nThe log says \`${TZ}\`: src/clock.ts:8 reads local time.`).text), true);
+  t('DS-1669 AC1 where the log gives only the failed suites list, quoting it is kept', Boolean(iSaid('Failing suite: test_cart.sh\nfailed suites: test_cart.sh, from src/cart.ts:4').text), true);
   // AC3: the Fable try with no progress is followed by a clean rebuild from the ticket; then none.
   const fabled = [chk(B, ['tests', 'lint']), chk(C, ['tests', 'lint'], { escalate: 'fable' })];
   const clean = fixCall(tk({ ...ON, fix_tries: fabled }), stillRed, cx());
