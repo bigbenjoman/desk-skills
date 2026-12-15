@@ -87,7 +87,7 @@ const listIs = (a) => (a.list === 'waiting' || a.list === 'waits' ? listOf(a.cau
 const lines = (as, list) => as.filter((a) => a.type === 'report' && (!list || listIs(a) === list)).map((a) => a.line);
 const sets = (as) => as.filter((a) => a.type === 'set').flatMap((a) => a.fields);
 // What moves a ticket on: anything but a read, or the liveness count (log_bytes, idle_passes, output_at).
-const LIVENESS = /^(log_bytes|idle_passes|suite_wait_since|suite_hold_over|output_at)=/;
+const LIVENESS = /^(log_bytes|idle_passes|suite_wait_since|suite_hold_ended|output_at)=/;
 const moves = (as) => as.filter((a) => !Object.hasOwn(READS, a.type) && !(a.type === 'set' && a.fields.every((f) => LIVENESS.test(f))));
 // What marks a ticket finished, or starts it again.
 const FINISHES = new Set(['done', 'fail', 'park', 'handoff', 'kill', 'worker-head', 'park-links']);
@@ -473,7 +473,7 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
   t('DS-1091 AC5 nor past its deadline and hold, when the lever on would flag it too', lines(advance(waiting('L-6b', [beat(30)], { lockAware: false, mins: 91 }), { 'suite-wait': 'suite' }), 'waits').length, 0);
   t('DS-1091 a hung call past its ceiling is still stopped first', types(advance(waiting('L-7', [beat(1830)]), { 'suite-wait': 'suite' })).includes('kill'), true);
 
-  // DS-1695: the supervisor log says when the lever holds a progress wait, and when that hold ends, once each.
+  // The supervisor log says when the lever holds a progress wait, and when that hold ends, once each.
   const holdSaid = (as) => lines(as, 'advanced').filter((l) => /liveness-lock-aware hold/.test(l));
   t('DS-1695 AC1 the pass that first holds a wait says so, naming the ticket and its stage', j(holdSaid(on)),
     j(['L-1: liveness-lock-aware holds its progress wait at Stage 4/9: its only output since the last pass is waiting, running its suite']));
@@ -487,16 +487,34 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
   const over = waiting('L-1f', [beat(30)], { mins: 91, fields: { suite_wait_since: NOW - 46 * 60000 } });
   const overOn = advance(over, { 'suite-wait': 'suite' });
   t('DS-1695 AC2 the first pass past its hold says the hold ended and marks it said', j([holdSaid(overOn), sets(overOn).filter((f) => /^suite_/.test(f))]),
-    j([['L-1f: liveness-lock-aware hold on its progress wait ended at Stage 4/9 after 46 minutes: past its 45-minute hold, so its progress clock runs again'], ['suite_hold_over=true']]));
-  const marked = waiting('L-1g', [beat(30)], { mins: 91, fields: { suite_wait_since: NOW - 50 * 60000, suite_hold_over: true } });
+    j([['L-1f: liveness-lock-aware hold on its progress wait ended at Stage 4/9 after 46 minutes: past its 45-minute hold, so its progress clock runs again'], ['suite_hold_ended=true']]));
+  const early = { ...over, t: { ...over.t, key: 'L-1n' }, passAt: NOW - 2 * 60000 };
+  t('DS-1695 AC2 past its hold is read by the deadline sweep\'s clock, the pass\'s start', holdSaid(advance(early, { 'suite-wait': 'suite' })).length, 0);
+  const marked = waiting('L-1g', [beat(30)], { mins: 91, fields: { suite_wait_since: NOW - 50 * 60000, suite_hold_ended: true } });
   t('DS-1695 AC3 a later pass past its hold says nothing', holdSaid(advance(marked, { 'suite-wait': 'suite' })).length, 0);
-  const markedEnd = advance(waiting('L-1h', [beat(30), call('x6', 'git status')], { mins: 91, fields: { suite_wait_since: NOW - 50 * 60000, suite_hold_over: true } }));
-  t('DS-1695 AC2 nor does its clear, which drops the mark', j([holdSaid(markedEnd), sets(markedEnd).filter((f) => /^suite_/.test(f))]), j([[], ['suite_wait_since=null', 'suite_hold_over=null']]));
-  // A worker that exits while held: said once, and cleared, even on a pass that would keep it (one another exit woke).
+  const markedEnd = advance(waiting('L-1h', [beat(30), call('x6', 'git status')], { mins: 91, fields: { suite_wait_since: NOW - 50 * 60000, suite_hold_ended: true } }));
+  t('DS-1695 AC2 nor does its clear, which drops the mark', j([holdSaid(markedEnd), sets(markedEnd).filter((f) => /^suite_/.test(f))]), j([[], ['suite_wait_since=null', 'suite_hold_ended=null']]));
+  // A worker that exits while held: said once, even on a pass that would keep it (one another exit woke), and
+  // marked so, its hold left for the exit handling as before.
   const gone = { ...waiting('L-1i', [], { fields: { suite_wait_since: NOW - 10 * 60000 } }), registry: registryView({ live: [] }), woken: true };
   const goneOn = advance(gone);
-  t('DS-1695 AC2 a hold ended by its worker exiting says why and clears it', j([holdSaid(goneOn), sets(goneOn).filter((f) => /^suite_/.test(f))]),
-    j([['L-1i: liveness-lock-aware hold on its progress wait ended at Stage 4/9 after 10 minutes: its worker exited'], ['suite_wait_since=null']]));
+  t('DS-1695 AC2 a hold ended by its worker exiting says why and marks it said', j([holdSaid(goneOn), sets(goneOn).filter((f) => /^suite_/.test(f))]),
+    j([['L-1i: liveness-lock-aware hold on its progress wait ended at Stage 4/9 after 10 minutes: its worker exited'], ['suite_hold_ended=true']]));
+  const fresh = { ...waiting('L-1k', [], { fields: { idle_passes: 5 } }), registry: registryView({ live: [] }) };
+  const freshOn = advance(fresh, { 'suite-wait': 'suite' });
+  t('DS-1695 AC1 a hold first read once its worker has exited is never said, and marked so its clear says nothing',
+    j([holdSaid(freshOn), sets(freshOn).filter((f) => /^suite_/.test(f))]), j([[], [`suite_wait_since=${NOW}`, 'suite_hold_ended=true']]));
+  const wedgedHold = waiting('L-1j', [], { fields: { idle_passes: 5, suite_wait_since: NOW - 35 * 60000 } });
+  const wedgedOn = advance(wedgedHold, { 'suite-wait': 'suite' });
+  t('DS-1695 AC2 a held worker stopped as wedged past the suite-wait ceiling says why, under its hold',
+    j([types(wedgedOn).includes('kill'), holdSaid(wedgedOn), sets(wedgedOn).filter((f) => /^suite_/.test(f))]),
+    j([true, ['L-1j: liveness-lock-aware hold on its progress wait ended at Stage 4/9 after 35 minutes: its worker was stopped as wedged'], ['suite_hold_ended=true']]));
+  // An unread ps or registry still ends the hold, as before, and the line says it was not read.
+  const heldFor = (key) => waiting(key, [beat(30)], { fields: { suite_wait_since: NOW - 10 * 60000 } });
+  t('DS-1695 AC2 a hold ended with its worktree\'s processes unread says so', j(holdSaid(advance(heldFor('L-1l'), { 'suite-wait': 'unknown' }))),
+    j(['L-1l: liveness-lock-aware hold on its progress wait ended at Stage 4/9 after 10 minutes: it wrote only waiting, read as progress with its worktree\'s processes unread']));
+  t('DS-1695 AC2 a hold ended with the session registry unread says so', j(holdSaid(advance({ ...heldFor('L-1m'), registry: registryView({ why: 'claude agents failed' }) }))),
+    j(['L-1m: liveness-lock-aware hold on its progress wait ended at Stage 4/9 after 10 minutes: it wrote output, read as progress with the session registry unread']));
   t('DS-1695 with the lever off no hold line is said', j([holdSaid(shadow), holdSaid(advance({ ...ended, lockAware: false }, { 'suite-wait': null }))]), '[[],[]]');
 }
 
