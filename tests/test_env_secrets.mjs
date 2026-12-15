@@ -72,6 +72,18 @@ t('DS-1144 AC2 a cloud profile or credentials path is a key; a region and a DESK
 t('DS-1144 AC2 on Bedrock the worker keeps the AWS profile it may sign in with, and nothing else of the cloud',
   [secretEnvNames({ ...cloudEnv, CLAUDE_CODE_USE_BEDROCK: '1' }, { keepWorker: true }), secretEnvNames(cloudEnv, { keepWorker: true }).length], [['CLOUDSDK_CONFIG', 'AZURE_CONFIG_DIR', 'KUBECONFIG'], 6]);
 t('DS-1144 AC1 a cloud profile in an env file is left out of a worktree copy', stripEnvText('AWS_PROFILE=prod\nAWS_REGION=eu-west-2\n').removed, ['AWS_PROFILE']);
+// A development Clerk secret key is the one key a worktree keeps, for desk's signed-in screenshots;
+// a live one, one with more on its line, and every other sk_test_ (Stripe's) still go.
+const clerk = stripEnvText('CLERK_SECRET_KEY=sk_test_1abc\nexport CLERK_SECRET_KEY="sk_test_2abc"\nNEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_1\n');
+t('clerk dev key: a development CLERK_SECRET_KEY is kept, bare or quoted', [clerk.removed, clerk.text],
+  [[], 'CLERK_SECRET_KEY=sk_test_1abc\nexport CLERK_SECRET_KEY="sk_test_2abc"\nNEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_1\n']);
+t('clerk dev key: a live CLERK_SECRET_KEY is left out', stripEnvText('CLERK_SECRET_KEY=sk_live_1abc\n').removed, ['CLERK_SECRET_KEY']);
+t('clerk dev key: a CLERK_SECRET_KEY with more on its line is left out',
+  stripEnvText('CLERK_SECRET_KEY=sk_test_1abc sk_live_2abc\nCLERK_SECRET_KEY=sk_test_1abc # note\nCLERK_SECRET_KEY=\n').removed,
+  ['CLERK_SECRET_KEY', 'CLERK_SECRET_KEY', 'CLERK_SECRET_KEY']);
+t('clerk dev key: every other sk_test_ key is still left out',
+  stripEnvText('STRIPE_SECRET_KEY=sk_test_1abc\nOTHER=sk_test_1abc\nCLERK_API_KEY=sk_test_1abc\n').removed, ['STRIPE_SECRET_KEY', 'OTHER', 'CLERK_API_KEY']);
+t('clerk dev key: isSecret still names it a key (scans and env clearing are unchanged)', isSecret('CLERK_SECRET_KEY', 'sk_test_1abc'), true);
 // DS-1144 AC6: the prefixes free text holds, never more of the key.
 {
   const { keyPrefixesIn } = await import('../desk/bin/env-secrets.mjs');
