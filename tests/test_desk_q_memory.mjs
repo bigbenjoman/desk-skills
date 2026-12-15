@@ -9,9 +9,10 @@
 // (tests/lib/desk_q_memory_child.mjs) whose queue changes on every refresh, its clock run through a day
 // (the first five minutes at two seconds a refresh, the rest compressed), grows its RSS at most GROWTH
 // over its value after the first five minutes, holds no more read answers than build-memo.mjs's cap, and
-// leaves no timer behind once it finishes.
+// leaves no timer behind once it finishes. Each per-tick cache's cap is also checked on its own: build-memo's
+// held answers, usage-pace's parsed logs and codex-usage's log readings.
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BIN, qPath, world } from './desk_q_setup.mjs';
@@ -103,6 +104,31 @@ M.staleReads();
 t(`AC3 past ${HELD_MAX} keys a reread keeps ${HELD_MAX}`, M.askedKeys().length, HELD_MAX);
 t('AC3 the answer asked again is kept, the oldest others dropped', [M.newBuild(() => M.heldRead(['k', 0], () => 'x', async () => 'x')), M.newBuild(() => M.heldRead(['k', 1], () => 'x', async () => 'x')).pending], [0, true]);
 M.releaseReads();
+
+// ---- AC3: the usage caches drop a log, so a log changed in place without a new size or time is read again --
+const DAY = 24 * 3600 * 1000, t0 = Math.floor(Date.now() / 1000) * 1000;
+// Writes `text` at `path`, its modified time set to `at` (ms) to the whole second.
+const writeAt = (path, text, at) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); utimesSync(path, at / 1000, at / 1000); };
+// usage-pace: a log last written five days ago, read in a ten-day window, then six days later past every window read so far.
+const P = await import(join(ROOT, 'desk', 'bin', 'usage-pace.mjs'));
+const paceLog = join(W3.T, 'pace', 'logs', 'a.log');
+const paceEvent = (u) => `${JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { unifiedWindows: { seven_day: { utilization: u, resetsAt: 4102444800 } } } })}\n`;
+writeAt(paceLog, paceEvent(0.1), t0 - 5 * DAY);
+const pace = (now, recent) => P.newestReading({ dirs: [join(W3.T, 'pace')], files: [], now, recent }).seven_day?.utilization;
+const paceFirst = pace(t0, 10 * DAY);
+pace(t0 + 6 * DAY, 10 * DAY);
+writeAt(paceLog, paceEvent(0.2), t0 - 5 * DAY);
+t('AC3 usage-pace drops a log past every window read, and reads it afresh in a wider one', [paceFirst, pace(t0 + 6 * DAY, 12 * DAY)], [0.1, 0.2]);
+// codex-usage: the newest reading's log, read first, then more than 512 others after it.
+const C = await import(join(ROOT, 'desk', 'bin', 'codex-usage.mjs'));
+const codexDir = join(W3.T, 'codex-a');
+const rollout = (i) => join(codexDir, 'sessions', '2026', '01', '01', `rollout-${i}.jsonl`);
+const tokenCount = (used, day) => `${JSON.stringify({ timestamp: `2001-01-0${day}T00:00:00.000Z`, payload: { type: 'token_count', rate_limits: { primary: { used_percent: used, window_minutes: 10080, resets_at: 4102444800 } } } })}\n`;
+writeAt(rollout(0), tokenCount(10, 2), t0);
+for (let i = 1; i <= 512; i++) writeAt(rollout(i), tokenCount(50, 1), t0 - i * 1000);
+const codexFirst = C.readCodexUsage({ login: { dir: codexDir }, now: t0 }).seven_day?.used;
+writeAt(rollout(0), tokenCount(20, 2), t0);
+t('AC3 codex-usage keeps 512 logs\' readings, so the 513th read drops the first', [codexFirst, C.readCodexUsage({ login: { dir: codexDir }, now: t0 }).seven_day?.used], [10, 20]);
 
 console.log(fails ? `${fails} FAILED` : 'all desk-q memory checks passed');
 process.exit(fails ? 1 : 0);
