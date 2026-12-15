@@ -6,7 +6,7 @@
 //
 //   ~/.desk-autopilot/machine/mirror-shadow/<YYYY-MM-DD>.jsonl   (DESK_MIRROR_SHADOW_DIR overrides it)
 //   { at, repo, pr, reader, result: 'compared', fetched_at, age_s, fields, mismatches: [{ field, live,
-//     mirror, changed_at, explained }] }
+//     mirror, changed_at, explained }], unjudged?: [field] }
 //   { at, repo, pr, reader, result: 'skipped', skip: 'missing'|'old'|'stale', why, age_s }
 //
 // A copy fetched at most FRESH_S ago is compared; an older one, one the mirror marks stale (its repo not
@@ -24,6 +24,10 @@
 // and merge commit always;
 // a read that asked for no checks, commits or reviews) `explained` is null, and the report counts it
 // apart, as one it cannot judge.
+//
+// A field the read carries no data for is not compared: the head commit's time where the read's commits
+// do not hold its head. Nor is a live mergeability or merge state of UNKNOWN, which GitHub answers while
+// it computes them: the record lists those fields as `unjudged`, and the report counts them apart.
 //
 // The day files are the GitHub call log's (gh-calls.mjs appendRecord and readCalls), in their own folder.
 //
@@ -56,8 +60,12 @@ const threadLine = (t) => [`${t.id ?? '-'} ${t.resolved ? 'resolved' : 'open'} $
   `first ${t.first?.author ?? '-'} body ${digest(t.first?.body)} review ${t.first?.review?.id ?? '-'} on ${t.first?.review?.commit ?? '-'}`,
   `latest ${t.latest?.author ?? '-'} at ${t.latest?.at ?? '-'} body ${digest(t.latest?.body)}`].join(', ');
 const LIST_FIELDS = new Set(['check_workflows', 'reviews', 'threads']);
+// GitHub answers UNKNOWN while it computes these, so a live UNKNOWN says nothing about the mirror.
+const UNKNOWN_FIELDS = new Set(['mergeable', 'merge_state']);
 // gh pr view gives a list; a GraphQL payload (review-threads.mjs THREADS_QUERY) a connection's nodes.
 const nodesOf = (x) => (Array.isArray(x) ? x : x?.nodes ?? []);
+// A commit as gh pr view gives it ({ oid, committedDate }), or a GraphQL commits node ({ commit: { … } }).
+const commitOf = (c) => c?.commit ?? c;
 
 // The gate fields a live read carries, each { value, changed_at }, in the mirror's names: a
 // `gh pr view --json …` read, or a THREADS_QUERY pullRequest. Only the fields that read asked for: the
@@ -67,7 +75,7 @@ export function liveFields(v, normalise) {
   const has = (k) => Object.prototype.hasOwnProperty.call(v, k);
   const checks = has('statusCheckRollup') ? normalise(v.statusCheckRollup) : [];
   const checkTimes = checks.map((c) => time(c.completedAt) ?? time(c.startedAt));
-  const headAt = time(nodesOf(v.commits).find((c) => c?.oid && c.oid === v.headRefOid)?.committedDate);
+  const headAt = time(nodesOf(v.commits).map(commitOf).find((c) => c?.oid && c.oid === v.headRefOid)?.committedDate);
   const reviews = nodesOf(has('reviews') ? v.reviews : v.latestReviews);
   const reviewAt = latest(reviews.map((r) => time(r?.submittedAt)));
   const anyAt = latest(checkTimes, headAt, reviewAt);
@@ -84,7 +92,8 @@ export function liveFields(v, normalise) {
   if (has('statusCheckRollup')) f.check_workflows = { value: checks.map(workflowLine), changed_at: latest(checkTimes) };
   if (has('baseRefOid')) f.base_sha = { value: v.baseRefOid || null, changed_at: null };
   if (has('mergeCommit')) f.merge_commit = { value: v.mergeCommit?.oid ?? null, changed_at: null };
-  if (has('commits') && has('headRefOid')) f.head_at = { value: headAt, changed_at: headAt };
+  // Only where the read's commits hold its head: otherwise it carries no head time to compare.
+  if (has('commits') && has('headRefOid') && headAt != null) f.head_at = { value: headAt, changed_at: headAt };
   if (has('reviews')) f.reviews = { value: reviews.map((r) => reviewLine(S.reviewOf(r))), changed_at: reviewAt };
   if (has('reviewThreads')) {
     const threads = nodesOf(v.reviewThreads).map(S.threadOf);
@@ -133,14 +142,16 @@ function linesDiff(left, right) {
 const checksDiff = (live, mirror) => linesDiff(live.map(entry), mirror.map(entry));
 
 // Compares a live read's fields with the mirror's stored PR value `p`, fetched at `fetchedAt`.
-// -> { fields, mismatches }. The checks and the review threads are compared only where the mirror holds
-// every one of them.
+// -> { fields, mismatches, unjudged }. The checks and the review threads are compared only where the
+// mirror holds every one of them. A live UNKNOWN mergeability or merge state is not compared: its field
+// goes in `unjudged`.
 export function compareFields(live, p, fetchedAt, normalise) {
-  const fields = [], mismatches = [];
+  const fields = [], mismatches = [], unjudged = [];
   // null where the read carries no time for the change: the report cannot say either way.
   const after = (t) => (t == null ? null : Date.parse(t) > Date.parse(fetchedAt));
   for (const [field, { value, changed_at: changedAt }] of Object.entries(live)) {
     if (!mirrorWhole(p, field)) continue;
+    if (UNKNOWN_FIELDS.has(field) && value === 'UNKNOWN') { unjudged.push(field); continue; }
     if (LIST_FIELDS.has(field)) {
       fields.push(field);
       const d = linesDiff(value, mirrorValue(p, field, normalise));
@@ -161,7 +172,7 @@ export function compareFields(live, p, fetchedAt, normalise) {
     if (JSON.stringify(m) === JSON.stringify(value)) continue;
     mismatches.push({ field, live: value, mirror: m, changed_at: changedAt, explained: after(changedAt) });
   }
-  return { fields, mismatches };
+  return { fields, mismatches, unjudged };
 }
 
 // Whether reads are compared now: a mirror daemon running, and not off in the machine profile. The
@@ -188,8 +199,8 @@ export function shadowRecord({ slug, n, reader, view, normalise, root = S.mirror
   if (!(now - Date.parse(r.fetched_at) <= FRESH_S * 1000)) return { ...base, result: 'skipped', skip: 'old', why: `fetched ${r.age_s}s ago, over ${FRESH_S}s`, age_s: r.age_s };
   // A fresh copy the mirror still marks stale: a write has asked for a newer one, so no reader would use it.
   if (r.stale) return { ...base, result: 'skipped', skip: 'stale', why: r.why, age_s: r.age_s };
-  const { fields, mismatches } = compareFields(liveFields(view, normalise), r.value ?? {}, r.fetched_at, normalise);
-  return { ...base, result: 'compared', fetched_at: r.fetched_at, age_s: r.age_s, fields, mismatches };
+  const { fields, mismatches, unjudged } = compareFields(liveFields(view, normalise), r.value ?? {}, r.fetched_at, normalise);
+  return { ...base, result: 'compared', fetched_at: r.fetched_at, age_s: r.age_s, fields, mismatches, ...(unjudged.length ? { unjudged } : {}) };
 }
 
 // The gate's and the pass's call, `repo` a slug or owner/name: compares and logs, and returns the
@@ -204,29 +215,37 @@ export function shadowRead({ repo, n, reader, view, normalise, root, now, dir, l
 
 // ---- the report --------------------------------------------------------------------------------------
 
-// -> { fields: { <field>: { compared, mismatched, explained, untimed } }, compared, skipped: { <kind>: n } }
+// -> { fields: { <field>: { compared, mismatched, explained, untimed, unjudged } }, compared, skipped: { <kind>: n },
+//      checkAges: [<age_s>] }
 // `untimed`: the mismatches whose read carried no change time, so the age neither explains them nor not.
+// `unjudged`: the reads whose live value was UNKNOWN, so the field was not compared. `checkAges`: the
+// mirror's age on each read with a checks or check_workflows mismatch.
 export function summarise(records) {
-  const fields = {}, skipped = {};
-  const row = (f) => (fields[f] ??= { compared: 0, mismatched: 0, explained: 0, untimed: 0 });
+  const fields = {}, skipped = {}, checkAges = [];
+  const row = (f) => (fields[f] ??= { compared: 0, mismatched: 0, explained: 0, untimed: 0, unjudged: 0 });
   let compared = 0;
   for (const r of records) {
     if (r?.result === 'skipped') { skipped[r.skip ?? 'unknown'] = (skipped[r.skip ?? 'unknown'] ?? 0) + 1; continue; }
     if (r?.result !== 'compared') continue;
     compared++;
     for (const f of r.fields ?? []) row(f).compared++;
+    for (const f of r.unjudged ?? []) row(f).unjudged++;
     for (const x of r.mismatches ?? []) {
       row(x.field).mismatched++;
       if (x.explained) fields[x.field].explained++;
       else if (x.explained === null) fields[x.field].untimed++;
     }
+    if (Number.isFinite(r.age_s) && (r.mismatches ?? []).some((x) => x.field === 'checks' || x.field === 'check_workflows')) checkAges.push(r.age_s);
   }
-  return { fields, compared, skipped };
+  return { fields, compared, skipped, checkAges };
 }
 
 const pct = (a, b) => (b ? `${((100 * a) / b).toFixed(2)}%` : '-');
+// The nearest-rank percentile `p` (0..1) of a list of numbers.
+const rank = (xs, p) => [...xs].sort((a, b) => a - b)[Math.max(0, Math.ceil(p * xs.length) - 1)];
 // The report's lines: per field the comparisons, mismatches, mismatch rate, how many of them the
-// mirror's age explains and how many carried no time to judge by; then the reads skipped, by why.
+// mirror's age explains, how many carried no time to judge by, and how many reads were not compared
+// for a live UNKNOWN; then the reads skipped, by why, and the mirror's lag on mismatched check reads.
 export function reportLines(records, { from, to, dir = '' } = {}) {
   const s = summarise(records);
   const skips = Object.values(s.skipped).reduce((a, b) => a + b, 0);
@@ -234,8 +253,11 @@ export function reportLines(records, { from, to, dir = '' } = {}) {
     `${s.compared} read${s.compared === 1 ? '' : 's'} compared, ${skips} skipped${skips ? ` (${Object.entries(s.skipped).map(([k, n]) => `${n} ${k}`).join(', ')})` : ''}`];
   const names = Object.keys(s.fields).sort();
   if (!names.length) return [...lines, '', 'No comparisons in this window.'];
-  const rows = [['field', 'compared', 'mismatched', 'rate', 'explained by age', 'no change time'],
-    ...names.map((f) => { const x = s.fields[f]; return [f, String(x.compared), String(x.mismatched), pct(x.mismatched, x.compared), String(x.explained), String(x.untimed)]; })];
+  const rows = [['field', 'compared', 'mismatched', 'rate', 'explained by age', 'no change time', 'live unknown'],
+    ...names.map((f) => { const x = s.fields[f]; return [f, String(x.compared), String(x.mismatched), pct(x.mismatched, x.compared), String(x.explained), String(x.untimed), String(x.unjudged)]; })];
   const w = rows[0].map((_, i) => Math.max(...rows.map((r) => r[i].length)));
-  return [...lines, '', ...rows.map((r) => r.map((c, i) => (i ? c.padStart(w[i]) : c.padEnd(w[i]))).join('  ').trimEnd())];
+  const n = s.checkAges.length;
+  const lag = n ? `Check-run lag: the mirror's age on the ${n} read${n === 1 ? '' : 's'} with a checks mismatch, median ${rank(s.checkAges, 0.5)}s, p90 ${rank(s.checkAges, 0.9)}s`
+    : 'Check-run lag: no read with a checks mismatch';
+  return [...lines, '', ...rows.map((r) => r.map((c, i) => (i ? c.padStart(w[i]) : c.padEnd(w[i]))).join('  ').trimEnd()), '', lag];
 }

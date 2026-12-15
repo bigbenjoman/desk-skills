@@ -153,15 +153,16 @@ const pick = (r) => r && { result: r.result, skip: r.skip, age_s: r.age_s, misma
   t('AC3 a day of lines is read, an older day left out', got.length, 6);
   const out = SH.reportLines(got, { from, to }).join('\n');
   t('AC3 the report prints each field with its rate and the age-explained count',
-    out.split('\n').slice(3), ['field   compared  mismatched    rate  explained by age  no change time',
-      'checks         4           2  50.00%                 1               0', 'draft          4           1  25.00%                 0               1']);
+    out.split('\n').slice(3), ['field   compared  mismatched    rate  explained by age  no change time  live unknown',
+      'checks         4           2  50.00%                 1               0             0', 'draft          4           1  25.00%                 0               1             0',
+      '', 'Check-run lag: the mirror\'s age on the 2 reads with a checks mismatch, median 30s, p90 30s']);
   t('AC3 and the reads compared and skipped', out.split('\n')[1], '4 reads compared, 2 skipped (1 old, 1 missing)');
   t('AC3 a window with no comparisons says so', SH.reportLines([], { from, to }).slice(-1), ['No comparisons in this window.']);
   // The CLI, over the last 24 hours of the folder DESK_MIRROR_SHADOW_DIR names.
   const cliDir = join(T, 'log-cli');
   appendRecord({ ...L(1, [{ field: 'draft', explained: false }]), at: iso(Date.now() - 60000) }, cliDir, new Date());
   const cli = spawnSync(process.execPath, [join(BIN, 'mirror', 'mirror.mjs'), 'shadow'], { encoding: 'utf8', env: { ...process.env, DESK_MIRROR_SHADOW_DIR: cliDir } });
-  t('AC3 mirror.mjs shadow prints the report', [cli.status, /^draft\s+1\s+1\s+100\.00%\s+0\s+0$/m.test(cli.stdout)], [0, true]);
+  t('AC3 mirror.mjs shadow prints the report', [cli.status, /^draft\s+1\s+1\s+100\.00%\s+0\s+0\s+0$/m.test(cli.stdout)], [0, true]);
   // A day of 23 hours: in London the clocks go forward on Sunday 2027-03-28, so stepping 24 hours from
   // 23:30 the Saturday before lands on Monday. Every day file the window touches is still read.
   const tz = process.env.TZ;
@@ -183,6 +184,38 @@ const pick = (r) => r && { result: r.result, skip: r.skip, age_s: r.age_s, misma
   const dir = join(T, 'log-ac4');
   t('AC4 shadowRead writes no file then', [SH.shadowRead({ repo: SLUG, n: 1, reader: 'gate', view: gateView(1), root: join(T, 'ac4-none'), now: NOW, dir }), existsSync(dir)], [null, false]);
   t('AC4 a mirror folder that cannot be read never throws', SH.shadowRead({ repo: SLUG, n: 1, reader: 'gate', view: gateView(1), root: '/nonexistent/\0bad', dir }), null);
+}
+
+// ---- DS-1694: reads the shadow cannot judge are not counted as mismatches ---------------------------------
+{
+  const root = mirror('unjudged', { 1: { node: node(1), fetchedAgo: 30000 } });
+  // A read whose commits do not hold its head carries no head time.
+  const noHead = rec(root, 1, { ...gateView(1), commits: [{ oid: 'h0', committedDate: iso(NOW - 7200000) }] });
+  t('DS-1694 AC1 a read whose commits do not hold its head: head_at not compared, no mismatch', [noHead.fields.includes('head_at'), pick(noHead).mismatches], [false, []]);
+  const unknown = rec(root, 1, { ...passView(1, { mergeable: 'UNKNOWN' }), mergeStateStatus: 'UNKNOWN' }, 'pass');
+  t('DS-1694 AC2 a live UNKNOWN mergeable and merge state: not compared, listed as unjudged, no mismatch',
+    [unknown.fields.includes('mergeable'), unknown.fields.includes('merge_state'), unknown.unjudged, pick(unknown).mismatches], [false, false, ['merge_state', 'mergeable'], []]);
+  t('DS-1694 AC2 a known mergeable is still compared', pick(rec(root, 1, passView(1, { mergeable: 'CONFLICTING' }), 'pass')).mismatches, [['mergeable', 'CONFLICTING', 'MERGEABLE', false]]);
+  // The threads read's GraphQL payload carries its head commit's time.
+  const { THREADS_QUERY } = await import('../desk/bin/review-threads.mjs');
+  t('DS-1694 AC3 THREADS_QUERY asks for the head commit and its time', THREADS_QUERY.includes('commits(last:1){nodes{commit{oid committedDate}}}'), true);
+  const threads = (head, at) => ({ headRefOid: head, reviewDecision: null, commits: { nodes: [{ commit: { oid: head, committedDate: iso(at) } }] } });
+  const pushed = rec(root, 1, threads('h2', NOW - 10000), 'threads');
+  t('DS-1694 AC3 a threads head pushed after the mirror fetched: the mismatch carries the commit time, explained',
+    pushed.mismatches.map((m) => [m.field, m.live, m.mirror, m.changed_at, m.explained]),
+    [['head_sha', 'h2', 'h1', iso(NOW - 10000), true], ['head_at', iso(NOW - 10000), iso(NOW - 3600000), true]]);
+  t('DS-1694 AC3 one committed before the fetch: not explained', pick(rec(root, 1, threads('h2', NOW - 600000), 'threads')).mismatches.map(([f, , , e]) => [f, e]),
+    [['head_sha', false], ['head_at', false]]);
+  // The report: unjudged reads counted apart, and the mirror's age on reads with a checks mismatch.
+  const L = (age_s, mismatches, unjudged) => ({ result: 'compared', age_s, fields: ['checks', 'mergeable'], mismatches, ...(unjudged ? { unjudged } : {}) });
+  const recs = [L(10, [{ field: 'checks', explained: true }]), L(40, [{ field: 'check_workflows', explained: false }]), L(90, [{ field: 'checks', explained: false }, { field: 'check_workflows', explained: false }]),
+    L(115, [{ field: 'mergeable', explained: false }]), L(20, [], ['mergeable']), L(30, [{ field: 'checks', explained: true }])];
+  const s = SH.summarise(recs);
+  t('DS-1694 AC2 the report counts a live UNKNOWN apart from the mismatches', s.fields.mergeable, { compared: 6, mismatched: 1, explained: 0, untimed: 0, unjudged: 1 });
+  t('DS-1694 AC4 the mirror\'s age on each read with a checks mismatch, once per read', s.checkAges, [10, 40, 90, 30]);
+  const out = SH.reportLines(recs, { from: new Date(NOW - 86400000), to: new Date(NOW) });
+  t('DS-1694 AC4 the report names the check-run lag, median and p90', out.slice(-1), ['Check-run lag: the mirror\'s age on the 4 reads with a checks mismatch, median 30s, p90 90s']);
+  t('DS-1694 AC4 with no checks mismatch it says so', SH.reportLines([L(10, [])], { from: new Date(NOW - 86400000), to: new Date(NOW) }).slice(-1), ['Check-run lag: no read with a checks mismatch']);
 }
 
 // A running daemon reads as running by its pid and its last cycle, so this mirror is stamped now: it
