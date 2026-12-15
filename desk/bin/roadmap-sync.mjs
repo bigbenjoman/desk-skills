@@ -92,7 +92,8 @@ export function rewriteTable(body, cells, heading = TABLE_HEADING) {
     out = out.slice(0, rowAt) + inner + out.slice(rowAt + row[1].length);
   }
   const missing = KEYS.filter((k) => !found.has(k));
-  return { body: body.slice(0, start) + out + body.slice(end), changed: changed.reverse(), ...(missing.length ? { error: `no row for ${missing.map((k) => MET[k].title).join(', ')}` } : {}) };
+  const spliced = body.slice(0, start) + out + body.slice(end); // cut-ok: puts the table back at its tag offsets, never shortens text
+  return { body: spliced, changed: changed.reverse(), ...(missing.length ? { error: `no row for ${missing.map((k) => MET[k].title).join(', ')}` } : {}) };
 }
 
 // ---- Confluence ----------------------------------------------------------------------------------
