@@ -5521,7 +5521,7 @@ function fixSegs(f, running, wait = null, { done = false, next = 'at the next pa
 
 const prOf = (r, key) => (landing(r.q.tickets?.[key]) ? `#${r.q.tickets[key].result.pr}` : null);
 export const prUrl = (r, t) => { const ps = prStatusOf(t); return ps.url ?? `https://github.com/${r.slug.replace('__', '/')}/pull/${ps.pr}`; };
-// A finished check's run time: "7m 35s".
+// A run time, a finished check's or a pass's: "7m 35s".
 const took = (ms) => { const s = Math.round(ms / 1000); return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : since(ms); };
 
 // A landing PR's checks, one line each, then when they were read and how to open the PR: `g` on the
@@ -5816,12 +5816,11 @@ function stagesHead(r) {
 }
 // How long the last pass took and its three slowest phases (pass-metrics.mjs slowestPhases), one line
 // once a pass recorded its phases. A line of runs, so a narrow screen shortens it rather than wrapping it.
-const secs = (ms) => { const s = Math.round(ms / 1000); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`; };
 export function phasesHead(r) {
   const top = slowestPhases(r.passLine);
   if (!top.length) return [];
-  const took = Number.isFinite(r.passLine.duration_ms) ? [['last pass took ', GREY], [secs(r.passLine.duration_ms), null], ['; slowest: ', GREY]] : [['last pass slowest: ', GREY]];
-  return [segLine([...took, ...top.flatMap(([name, ms], i) => [...(i ? [[' · ', GREY]] : []), [`${name} ${secs(ms)}`, null]])])];
+  const lead = Number.isFinite(r.passLine.duration_ms) ? [['last pass took ', GREY], [took(r.passLine.duration_ms), null], ['; slowest: ', GREY]] : [['last pass slowest: ', GREY]];
+  return [segLine([...lead, ...top.flatMap(([name, ms], i) => [...(i ? [[' · ', GREY]] : []), [`${name} ${took(ms)}`, null]])])];
 }
 // The children holding each epic batch's epic PR, and why (batch-state.mjs epicHolders): one line per
 // batch whose epic PR waits on any.

@@ -152,6 +152,15 @@ CP.spawnSync('sleep', ['0.2']);
 const calls = watch.calls();
 t('DS-1703 AC2 each subprocess past the threshold is named with the phase that ran it, slowest first', JSON.stringify(calls.map((c) => [c.cmd, c.phase])), '[["sleep 0.3","spawn"],["sleep 0.2","reconcile"]]');
 t('DS-1703 AC2 and with its milliseconds', calls.every((c) => c.ms >= 150), true);
+// One started without waiting is timed to its close, under the phase it started in.
+phase = 'health';
+const child = CP.spawn('sleep', ['0.4']);
+phase = 'spawn loop';
+await new Promise((res) => child.on('close', res));
+t('DS-1703 AC2 a subprocess the pass starts and awaits is named too, with the phase it started in', JSON.stringify(watch.calls()[0] && [watch.calls()[0].cmd, watch.calls()[0].phase]), '["sleep 0.4","health"]');
+const { promisify: toPromise } = await import('node:util');
+t('DS-1703 AC2 execFile still promisifies to stdout and stderr', (await toPromise(CP.execFile)('echo', ['hi'])).stdout, 'hi\n');
+t('DS-1703 AC2 total counts every slow call', watch.total(), 3);
 
 rmSync(root, { recursive: true, force: true });
 console.log(fails ? `${fails} failed` : 'all passed');

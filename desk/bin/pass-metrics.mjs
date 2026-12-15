@@ -32,13 +32,14 @@
 // one's standing batch and named batches together, else each named state dir on its own.
 //
 // A line also carries where the pass's time went: `phases` { name: ms } for each phase it ran, which add
-// up to duration_ms (phaseClock), `load_ms` from the process starting to the pass's start, and
-// `slow_calls` [{ cmd, ms, phase }] for each subprocess that ran past SLOW_CALL_MS (watchSlowCalls).
+// up to duration_ms (phaseClock), and `slow_calls` [{ cmd, ms, phase }] for each subprocess that ran past
+// SLOW_CALL_MS (watchSlowCalls), with `slow_calls_total` where there were more than it keeps.
 import cp from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import * as E from './desk-env.mjs';
 import { archivedStates, namedBatches } from './batches.mjs';
 import { clipText } from './cut-text.mjs';
@@ -289,27 +290,41 @@ export function callName(cmd, args = []) {
   return named.map((w) => clipText(w, 41)).join(' ');
 }
 
-// Times every synchronous subprocess this process runs from now on (spawnSync, execFileSync, execSync,
-// whichever module calls them), and keeps each that took `over` ms or more with the phase running then
-// (`phase()`). -> { calls(): [{ cmd, ms, phase }] slowest first, at most `keep` }. Installed once a process.
+// Times every subprocess this process runs from now on, whichever module calls it: spawnSync,
+// execFileSync and execSync as they return, spawn, execFile and exec once the child closes. Each that took
+// `over` ms or more is kept with the phase running as it started (`phase()`).
+// -> { calls(): [{ cmd, ms, phase }] slowest first, at most `keep`; total(): how many in all }. Installed once a process.
 export function watchSlowCalls({ phase = () => null, over = SLOW_CALL_MS, keep = SLOW_CALLS_KEPT, now = Date.now } = {}) {
   const slow = [];
   let depth = 0;
-  const wrap = (fn, name) => function timed(cmd, args, ...rest) {
+  const done = (name, cmd, args, t0, at) => {
+    const ms = now() - t0;
+    // exec and execSync take one shell command line, the rest a file and its arguments.
+    if (ms >= over) slow.push({ cmd: name === 'exec' || name === 'execSync' ? clipText(String(cmd), 80) : callName(cmd, args), ms, phase: at });
+  };
+  const sync = (fn, name) => function timed(cmd, args, ...rest) {
     if (depth > 0) return fn.call(this, cmd, args, ...rest);
     depth++;
-    const t0 = now();
+    const t0 = now(), at = phase();
     try { return fn.call(this, cmd, args, ...rest); }
-    finally {
-      depth--;
-      const ms = now() - t0;
-      if (ms >= over) slow.push({ cmd: name === 'execSync' ? clipText(String(cmd), 80) : callName(cmd, args), ms, phase: phase() });
-    }
+    finally { depth--; done(name, cmd, args, t0, at); }
   };
-  for (const name of ['spawnSync', 'execFileSync', 'execSync']) cp[name] = wrap(cp[name], name);
+  const async = (fn, name) => {
+    const timed = function timed(cmd, args, ...rest) {
+      const t0 = now(), at = phase();
+      const child = fn.call(this, cmd, args, ...rest);
+      child?.once?.('close', () => done(name, cmd, args, t0, at));
+      return child;
+    };
+    // exec and execFile promisify to { stdout, stderr } through this symbol, which the wrapper would lose.
+    if (fn[promisify.custom]) Object.defineProperty(timed, promisify.custom, { value: fn[promisify.custom] });
+    return timed;
+  };
+  for (const name of ['spawnSync', 'execFileSync', 'execSync']) cp[name] = sync(cp[name], name);
+  for (const name of ['spawn', 'execFile', 'exec']) cp[name] = async(cp[name], name);
   // Modules that imported these by name read the wrapped ones from here on.
   syncBuiltinESMExports();
-  return { calls: () => [...slow].sort((a, b) => b.ms - a.ms).slice(0, keep) }; // cut-ok: a list
+  return { calls: () => [...slow].sort((a, b) => b.ms - a.ms).slice(0, keep), total: () => slow.length }; // cut-ok: a list
 }
 
 const isMain = (() => {

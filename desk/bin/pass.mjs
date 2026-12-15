@@ -2981,6 +2981,7 @@ function recordStopRow(t, log, actions) {
     report.recovered.push(`${t.key}: its stop row was not written (${String(e?.message ?? e).split('\n')[0]})`);
   }
 }
+PASS_CLOCK.mark('advance running tickets');
 for (const t of rows.filter((r) => r.state === 'running')) {
   let log = null;
   const actions = runSteps({
@@ -10793,11 +10794,10 @@ if (!DRY) {
     // The merges this pass first found, read as the pass record's progress is below.
     merged: Math.max(merges.length, Array.isArray(prevPass.merged_tickets) ? mergedEnd.filter((k) => !prevPass.merged_tickets.includes(k)).length : 0),
     duration_ms: endedAt - Date.parse(PASS_AT),
-    // Where that time went: each phase's milliseconds, which add up to it, the process's start before it,
-    // and each subprocess past SLOW_CALL_MS (pass-metrics.mjs).
+    // Where that time went: each phase's milliseconds, which add up to it, and each subprocess past
+    // SLOW_CALL_MS, with how many there were where more than were kept (pass-metrics.mjs).
     phases: PASS_CLOCK.end(endedAt),
-    load_ms: Math.max(0, Math.round(Date.parse(PASS_AT) - performance.timeOrigin)),
-    ...((c) => (c.length ? { slow_calls: c } : {}))(SLOW_CALLS.calls()),
+    ...((c, n) => (c.length ? { slow_calls: c, ...(n > c.length ? { slow_calls_total: n } : {}) } : {}))(SLOW_CALLS.calls(), SLOW_CALLS.total()),
     // The lines this pass listed under WAITING ON YOU, each a person cause's (pass/causes.mjs).
     waiting_on_you: report.waiting.length,
     queue_write_failures: report.failed.filter((x) => x.includes('queue write refused')).length,
