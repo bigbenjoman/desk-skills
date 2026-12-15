@@ -87,8 +87,8 @@ Never narrow a `full`, and say the scope and reason in the PR's Testing.
 
 **Where your briefing has a `Baseline checks` section**, the batch base already has typecheck or
 lint errors, recorded by the orchestrator. Run `desk-env baseline typecheck` and `desk-env baseline
-lint` from your worktree in place of §4 Typecheck and Lint (`desk-env cmds typecheck-cmd`, `desk-env cmds lint-cmd`): each runs the same items under the same
-locks and fails only on errors your branch adds, in any file, naming each (`FAIL`, then
+lint` (`--push` before a push) in place of §4 Typecheck and Lint: each runs §4 Typecheck, or
+what `desk-env lint-scope` (`--push`) prints, under the same locks and fails only on errors your branch adds, in any file, naming each (`FAIL`, then
 `file:line  rule  message`). A `FULL` line means the output could not be read and that check ran in full:
 say so in the PR's Testing. Never fix a recorded error your ticket does not need, and never edit a
 file outside your ticket to clear one. With no such section, check as above.

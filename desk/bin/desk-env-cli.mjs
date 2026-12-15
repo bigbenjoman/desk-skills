@@ -100,7 +100,7 @@
 //                                             §4 Full lint before push is ci
 //   node desk-env.mjs workspace-test <dir>    run workspace package <dir>'s package.json test script there,
 //                                             capped for Vitest or Jest; PASS|FAIL line
-//   node desk-env.mjs baseline typecheck|lint  run §4 Typecheck or Lint here (lint as lint-scope picks it); with §4 Baseline checks on and a
+//   node desk-env.mjs baseline typecheck|lint [--push]  run §4 Typecheck or Lint here (lint as lint-scope [--push] picks it); with §4 Baseline checks on and a
 //                                             recorded batch base, fail only on errors the base does not have
 //   node desk-env.mjs mem watch [--interval s] [--window s]   runs until killed; prints SUSTAINED-HIGH
 //                                             when avail stays under the band for the window (default 300s)
@@ -498,6 +498,11 @@ function branchChanges(name) {
   const changes = TS.parseNameStatus([git(top, 'diff', '--name-status', '-M', mergeBase),
     ...git(top, 'ls-files', '--others', '--exclude-standard').split('\n').filter(Boolean).map((p) => `?? ${p}`)].join('\n'));
   return { top, ref, changes };
+}
+// What this branch lints (lint-scope.mjs lintRuns), in its pre-push form (forPush) with --push.
+function branchLint(name, fullItems) {
+  const d = LS.lintRuns(branchChanges(name).changes, { relatedItems: commandItems('related-lint-cmd'), fullItems });
+  return args.includes('--push') ? LS.forPush(d, { fullLint: configValue('full-lint'), fullItems }) : d;
 }
 
 const [cmd, ...args] = process.argv.slice(2);
@@ -956,11 +961,7 @@ try {
       // What a worker lints (lint-scope.mjs lintRuns): §4 Related lint on its changed files, or §4 Lint in
       // full. --push is the pre-push check, which keeps §4 Lint in full unless §4 Full lint before push
       // is `ci`, so CI's lint is the full one.
-      const { changes } = branchChanges('lint-scope');
-      const fullItems = commandItems('lint-cmd');
-      const ci = String(configValue('full-lint') ?? '').trim().toLowerCase() === 'ci';
-      let d = LS.lintRuns(changes, { relatedItems: commandItems('related-lint-cmd'), fullItems });
-      if (args.includes('--push') && !ci && d.scope === 'related') d = { ...d, scope: 'full', reason: '--push and §4 Full lint before push is local', skipped: [], runs: fullItems.map((i) => ({ ...i, files: [] })) };
+      const d = branchLint('lint-scope', commandItems('lint-cmd'));
       console.log(`scope=${d.scope}`);
       console.log(`reason=${d.reason}`);
       console.log(`changed=${d.files.length}`);
@@ -995,7 +996,7 @@ try {
       // §4 Baseline checks is on (baseline.mjs); otherwise its own exit decides, saying why.
       const B = await import('./baseline.mjs');
       const name = args[0];
-      if (!B.CHECKS[name]) { console.error('usage: desk-env.mjs baseline typecheck|lint'); process.exit(2); }
+      if (!B.CHECKS[name]) { console.error('usage: desk-env.mjs baseline typecheck|lint [--push]'); process.exit(2); }
       const top = git(process.cwd(), 'rev-parse', '--show-toplevel');
       if (!top) throw new Error('desk-env baseline: not inside a git work tree');
       const row = B.CHECKS[name];
@@ -1013,7 +1014,7 @@ try {
       // Lint runs what `desk-env lint-scope` picks: §4 Related lint on the changed files where it can.
       let plan = list.map(({ dir, cmd }) => ({ dir, cmd, run: cmd, label: cmd, of: null }));
       if (name === 'lint') {
-        const d = LS.lintRuns(branchChanges('baseline').changes, { relatedItems: commandItems('related-lint-cmd'), fullItems: list });
+        const d = branchLint('baseline', list);
         console.log(`lint scope=${d.scope}: ${d.reason}`);
         plan = B.lintPlan(d, list);
       }

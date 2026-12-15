@@ -54,6 +54,13 @@ export function lintRuns(changes, { relatedItems = [], fullItems = [] } = {}) {
   return { scope: 'related', reason: `${files.length} changed file(s): no lockfile or lint, test or build config`, files, skipped, runs };
 }
 
+// A plan's pre-push form (`desk-env lint-scope --push`, `desk-env baseline lint --push`): §4 Lint in
+// full, unless §4 Full lint before push (`fullLint`) is `ci`, which leaves the full lint to CI.
+export function forPush(d, { fullLint, fullItems = [] } = {}) {
+  if (d.scope !== 'related' || String(fullLint ?? '').trim().toLowerCase() === 'ci') return d;
+  return { ...d, scope: 'full', reason: '--push and §4 Full lint before push is local', skipped: [], runs: fullItems.map((i) => ({ dir: i.dir, cmd: i.cmd, files: [] })) };
+}
+
 // ESLint's flags that take their value as the next word, which is then not a path to lint.
 const ESLINT_VALUE = new Set(['-c', '--config', '--ext', '-f', '--format', '-o', '--output-file', '--max-warnings', '--cache-location',
   '--cache-strategy', '--rulesdir', '--parser', '--parser-options', '--plugin', '--rule', '--env', '--global', '--ignore-path',

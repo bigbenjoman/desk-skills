@@ -4,10 +4,10 @@
 // What a worker lints (§4 Related lint on its changed files, or §4 Lint in full), `desk-env lint-scope`
 // in a scratch repo, and drift's FULLLINT proposal for a Lint item that runs ESLint over a whole package.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { compareRun, counts, entryFor, lintPlan } from '../desk/bin/baseline.mjs';
-import { isFlatConfig, lintRuns, lintable, wholeLint } from '../desk/bin/lint-scope.mjs';
+import { forPush, isFlatConfig, lintRuns, lintable, wholeLint } from '../desk/bin/lint-scope.mjs';
 import { parseNameStatus } from '../desk/bin/test-scope.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -134,6 +134,20 @@ t('AC1 cli: Full lint before push ci leaves the full lint to CI', cli(cfg(`${LIN
   `${WEB}\tbunx eslint --max-warnings=0\tsrc/a.ts src/new.ts`);
 t('AC1 cli: Related lint none lints in full', cli(cfg(`${LINT}| Related lint | \`none\` |\n`), 'lint-scope'),
   `scope=full | reason=§4 Related lint is none or unset | changed=3 | skipped=0 | ${WEB}\tbun run lint\t`);
+
+// `desk-env baseline lint` runs that plan under the real with-lock.sh: echo stands in for each linter.
+mkdirSync(join(T, '.claude', 'desk'), { recursive: true }); mkdirSync(join(T, 'lock'));
+symlinkSync(join(import.meta.dirname, '..', 'desk', 'bin'), join(T, '.claude', 'desk', 'bin'));
+const echoes = `| Lint | \`${WEB}: echo whole-lint\` |\n| Related lint | \`${WEB}: echo related-lint\` |\n`;
+const baselineLint = (rows, ...args) => spawnSync('node', [BIN, 'baseline', 'lint', ...args], { cwd: repo, encoding: 'utf8', env: { ...env(cfg(rows)), DESK_LOCK_DIR: join(T, 'lock') } }).stdout
+  .split('\n').filter((l) => /^(lint scope|whole-lint|related-lint|PASS)/.test(l)).join(' | ');
+t('AC1 cli: baseline lint is the self-check: Related lint on the changed files', baselineLint(echoes),
+  `lint scope=related: 3 changed file(s): no lockfile or lint, test or build config | related-lint src/a.ts src/new.ts | PASS ${WEB}: echo related-lint (on 2 changed file(s)) (exit 0)`);
+t('AC1 cli: baseline lint --push keeps Lint in full by default', baselineLint(echoes, '--push'),
+  `lint scope=full: --push and §4 Full lint before push is local | whole-lint | PASS ${WEB}: echo whole-lint (exit 0)`);
+t('AC1 cli: baseline lint --push with Full lint before push ci runs Related lint', baselineLint(`${echoes}| Full lint before push | \`ci\` |\n`, '--push').split(' | ')[1],
+  'related-lint src/a.ts src/new.ts');
+t('forPush leaves a full or empty plan alone', [forPush({ scope: 'none', runs: [] }, { fullItems }).scope, forPush({ scope: 'full', runs: [] }, { fullItems }).runs.length].join(' '), 'none 0');
 
 const FULLLINT = `FULLLINT §4 Lint item "${WEB}: bun run lint" runs the lint script, which runs ESLint over the whole package and 1 other command and §4 Related lint is unset, so every worker's self-check lints the whole package: set §4 Related lint to \`${WEB}: bunx eslint --max-warnings=0 --no-warn-ignored\`, or \`none\``;
 const drift = (config) => cli(config, 'drift').split(' | ').filter((l) => l.startsWith('FULLLINT')).join(' | ');
