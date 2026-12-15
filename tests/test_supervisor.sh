@@ -129,6 +129,8 @@ case "\$(cat "$T/driver.mode" 2>/dev/null)" in
         echo "00:00:01Z merge driver exited 1"; echo "\$@" >> "$T/driver.calls"; exit 1 ;;
   hang) mkdir -p "$T/state/merge-driver/repo.lock.d"; echo \$\$ > "$T/state/merge-driver/repo.lock.d/pid"
         echo "\$@" >> "$T/driver.calls"; exec sleep 30 ;;
+  # setup: still in the setup the real one runs before it takes the repo's lock.
+  setup) echo "\$@" >> "$T/driver.calls"; exec sleep 30 ;;
   # loop: as the real one at rest, it records the version of the release it runs from in its lock,
   # sleeps between loops (or, with $T/busy, is mid-loop: its child is not sleep), and on TERM drops the lock.
   loop) D="\${DESK_AUTOPILOT_STATE:-$HOME/.desk-autopilot/acme__widgets}/merge-driver.lock.d"
@@ -1449,6 +1451,32 @@ queue true '{}' '{"A":{"key":"A","state":"failed"}}'; verdict "$IDLE"; out=$(tic
 : > "$T/pass.awake"; backdate 600; out=$(DESK_IDLE_RECHECK_MS=300000 tick)
 check "DS-1202 AC4: an idle batch's recheck pass starts with the keep-awake held, and the idle round's end lets it go" '[ "$(cat "$T/pass.awake")" = held ] && [ ! -e "$KA" ]'
 rm -f "$KA" "$T/pass.awake"
+# ---- DS-1680: a batch resting as unchanged is not work, so its ticks let the hold go ---------------
+# A pass with nothing to start leaves the batch unchanged: the pass holds sleep off, and its round's
+# end lets it go.
+HELD1='{"H1":{"key":"H1","state":"parked","held_by":"H0","park":{"question":"held by orchestrator: blocked by H0"}}}'
+queue true '{}' "$HELD1"; verdict "$NOTHING"; : > "$T/pass.awake"; r=$(grep -c "keep-awake: released" "$LOG"); out=$(tick)
+check "DS-1680 AC3: a pass that runs starts with the keep-awake held" '[ "$(cat "$T/pass.awake")" = held ]'
+check "DS-1680 AC2: once its pass leaves the batch unchanged, the round's end releases the hold" '[ ! -e "$KA" ] && [ "$(grep -c "keep-awake: released" "$LOG")" = $((r + 1)) ]'
+# A hold left from earlier work, and the next tick skips the batch as unchanged.
+"$T/fakes/held/caffeinate" 60 & HELDCAF=$!
+sleep 0.3; karec "$HELDCAF" "$(kastart "$HELDCAF")"
+: > "$T/pass.awake"; n=$(count "$T/caffeinate.calls"); out=$(tick)
+i=0; while kill -0 "$HELDCAF" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+check "DS-1680 AC2: a tick that skips an unchanged batch stops the held caffeinate, removes its record and says so" 'tail -5 "$LOG" | grep -q "skipped as unchanged" && ! kill -0 "$HELDCAF" 2>/dev/null && [ ! -e "$KA" ] && grep -q "keep-awake: released (caffeinate pid $HELDCAF)" "$LOG"'
+out=$(tick)
+check "DS-1680 AC1: and the next tick that skips it starts no caffeinate" '[ ! -s "$T/pass.awake" ] && [ ! -e "$KA" ] && [ "$(count "$T/caffeinate.calls")" = "$n" ]'
+kill "$HELDCAF" 2>/dev/null; wait "$HELDCAF" 2>/dev/null
+rm -f "$KA" "$T/pass.awake"
+# A skipping tick still starts the merge driver for the held ticket, and the driver takes the repo's
+# lock only after its setup: until then it is work, so the tick ends holding sleep off. (Its first
+# keep-awake, before the round, rightly finds nothing running: the last tick's driver has exited.)
+echo setup > "$T/driver.mode"
+n=$(started); out=$(tick); kawait; SETUPCAF=$(ka pid)
+check "DS-1680: a skipping tick that starts the merge driver holds sleep off while the driver has not taken its lock" 'tail -8 "$LOG" | grep -q "skipped as unchanged" && [ "$(started)" = $((n + 1)) ] && [ ! -e "$RL/pid" ] && [ -n "$SETUPCAF" ] && kill -0 "$SETUPCAF" 2>/dev/null && tail -1 "$LOG" | grep -q "keep-awake: holding"'
+SETUPDRV=$(drv pid); kill "$SETUPDRV" "$SETUPCAF" 2>/dev/null
+i=0; while kill -0 "$SETUPDRV" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+rm -f "$KA" "$T/driver.mode"
 rm -f "$T/verdict.json"; verdict "$NOTHING"
 
 # ---- AC10: uninstall ----------------------------------------------------------------------------
