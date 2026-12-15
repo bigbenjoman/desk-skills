@@ -2510,10 +2510,15 @@ export const oomKills = (dmesg) => String(dmesg).split('\n').filter((l) => /out 
 
 // What harmStep reads on this computer: swap from /proc/meminfo, OOM-killer lines from dmesg, /tmp
 // when it is a tmpfs, and on WSL the VM's footprint against MemTotal, which is its .wslconfig grant.
-// Each is null where it cannot be read; off Linux none is read (oom undefined).
-export function harmSample() {
-  // Off Linux there is no swap figure, kernel log or tmpfs to read: nothing is watched, and nothing said.
-  if (platform() !== 'linux') return { swapGiB: null, oom: undefined, tmpGiB: null, tmpInodes: null, vmmem: null };
+// Each is null where it cannot be read. On macOS only swap is read, `sysctl vm.swapusage`'s used
+// figure through `load`, leases.mjs sampleLoad, which the caller passes: leases.mjs run as a CLI
+// imports this module, so importing it here would never settle. Elsewhere off Linux none is read
+// (oom undefined). `plat` is tests'.
+export function harmSample({ plat = platform(), load = null } = {}) {
+  // macOS has no kernel OOM log or tmpfs to read here; its pressure level stays with admission.mjs.
+  if (plat === 'darwin') return { swapGiB: load?.({ platform: 'darwin' }).swap_used_gb ?? null, oom: undefined, tmpGiB: null, tmpInodes: null, vmmem: null };
+  // Elsewhere off Linux there is nothing to read: nothing is watched, and nothing said.
+  if (plat !== 'linux') return { swapGiB: null, oom: undefined, tmpGiB: null, tmpInodes: null, vmmem: null };
   const m = linuxMeminfo();
   const swapGiB = m?.SwapTotal != null && m?.SwapFree != null ? (m.SwapTotal - m.SwapFree) / GiB : null;
   const vmmem = m && wslOrNot() ? vmmemOf(m) : null;
