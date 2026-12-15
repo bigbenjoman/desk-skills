@@ -139,6 +139,8 @@ export function newestReading({ dirs = stateDirs(), files = [], login = null, no
       }
     }
   }
+  keptFor = Math.max(keptFor, recent);
+  for (const [p, r] of parsed) if (now - r.mtimeMs > keptFor) parsed.delete(p);
   saveDiskCache(now);
   const none = newest ? WINDOWS.filter((k) => !newest.named.includes(k)) : [];
   for (const k of none) { best[k] = null; delete from[k]; }
@@ -151,7 +153,9 @@ export function newestReading({ dirs = stateDirs(), files = [], login = null, no
 // seconds, and every pass is a new process that reads every repo's recent logs, gzipped rounds whole.
 // So a gzipped round's are kept on disk too (eventsCachePath), and a pass gunzips only a round no
 // earlier read has: gunzipping the rounds again is most of a pass's own CPU.
+// A log not written within the longest `recent` any read asked for is dropped (newestReading).
 const parsed = new Map();
+let keptFor = 0;
 export const eventsCachePath = (dir = usageDir()) => join(dir, 'log-events.json');
 let disk = null, diskPath = null, diskDirty = false;
 function diskCache() {
@@ -187,6 +191,7 @@ function saveDiskCache(now) {
   if (!diskDirty) return;
   diskDirty = false;
   const keep = Object.fromEntries(Object.entries(disk).filter(([p, r]) => now - r?.mtimeMs <= WEEK_MS && existsSync(p)));
+  disk = keep;
   if (!existsSync(dirname(diskPath))) return;
   try { writeJsonAtomic(diskPath, keep); } catch { /* read again next time */ }
 }

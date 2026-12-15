@@ -4,4 +4,5 @@
 #   desk-q [--plain] [--all]  ·  desk-q [--plain] <repo>  ·  desk-q [--plain] <repo> show <KEY>
 #   desk-q <repo> up|down|top|bottom <KEY>  ·  desk-q <repo> move <KEY> <n>  ·  desk-q <repo> workers <n>
 #   desk-q rollback <commit>  ·  desk-q rollback --unpin  ·  desk-q --profile <view>
-exec node "$HOME/.claude/desk/bin/desk-q-launch.mjs" "$@"
+# A 1 MB young generation: V8's default commits tens of MB that an open screen never hands back.
+exec node --max-semi-space-size=1 "$HOME/.claude/desk/bin/desk-q-launch.mjs" "$@"

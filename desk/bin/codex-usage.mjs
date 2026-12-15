@@ -84,13 +84,16 @@ export function logText(path, size, whole = false) {
   } catch { return ''; } finally { if (fd !== undefined) closeSync(fd); }
 }
 
-// A log's reading, kept while its size and modified time hold.
+// A log's reading, kept while its size and modified time hold, for the PARSED_MAX logs read last.
 const parsed = new Map();
+const PARSED_MAX = 512;
 function readingIn(path, st) {
   const had = parsed.get(path);
   if (had && had.size === st.size && had.mtimeMs === st.mtimeMs) return had.reading;
   let reading = lastReading(logText(path, st.size), st.mtimeMs);
   if (!reading && !path.endsWith('.zst') && st.size > TAIL_BYTES) reading = lastReading(logText(path, st.size, true), st.mtimeMs);
+  parsed.delete(path);
+  if (parsed.size >= PARSED_MAX) parsed.delete(parsed.keys().next().value);
   parsed.set(path, { size: st.size, mtimeMs: st.mtimeMs, reading });
   return reading;
 }

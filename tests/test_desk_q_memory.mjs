@@ -1,0 +1,108 @@
+// suite: desk-q's memory: a fresh screen's RSS at its first frame, and its growth over a compressed day of refreshes
+// layer: L2
+// covers: bin/desk-q desk/bin/desk-q.mjs desk/bin/desk-q-launch.mjs desk/bin/build-memo.mjs desk/bin/usage-pace.mjs desk/bin/codex-usage.mjs tests/lib/desk_q_memory_child.mjs
+// budget: 90 DS-1638 (a desk-q start in a pseudo-terminal, and a day of refreshes compressed into one open screen)
+// desk-q is started with the node flags bin/desk-q starts it with, against fixture worlds of
+// tests/desk_q_setup.mjs under a throwaway HOME. AC2: started as bin/desk-q starts it, in a pseudo-terminal
+// (tests/lib/pty_run.py) over three repos of 120 tickets each, every one with a worker log, its RSS once
+// its first frame holding the queues is drawn is at most FIRST_MB. AC3: an open screen
+// (tests/lib/desk_q_memory_child.mjs) whose queue changes on every refresh, its clock run through a day
+// (the first five minutes at two seconds a refresh, the rest compressed), grows its RSS at most GROWTH
+// over its value after the first five minutes, holds no more read answers than build-memo.mjs's cap, and
+// leaves no timer behind once it finishes.
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { BIN, qPath, world } from './desk_q_setup.mjs';
+
+let fails = 0;
+const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); return ok; };
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const ROOT = join(HERE, '..');
+const LAUNCH = join(ROOT, 'desk', 'bin', 'desk-q-launch.mjs');
+const FIRST_MB = 150, GROWTH = 0.2;
+const MB = 1024 * 1024;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// The node flags bin/desk-q starts desk-q-launch.mjs with.
+const launcher = readFileSync(join(ROOT, 'bin', 'desk-q'), 'utf8');
+const FLAGS = /^exec node (.*?)\s*"\$HOME\/\.claude\/desk\/bin\/desk-q-launch\.mjs" "\$@"$/m.exec(launcher)?.[1].split(/\s+/).filter(Boolean) ?? null;
+t('bin/desk-q starts node with flags this suite can read', Array.isArray(FLAGS), true);
+
+// A repo of `n` tickets in every state, each with a triage record and a worker log.
+const STATES = [{ state: 'running', stage: '4/9' }, { state: 'parked', park: { question: 'which copy?' } }, { state: 'triaged', open_questions: 0 },
+  { state: 'done', result: { pr: 7 } }, { state: 'failed' }];
+function repos(names, n) {
+  return Object.fromEntries(names.map((name, r) => {
+    const keys = Array.from({ length: n }, (_, i) => `M${r}-${i}`);
+    return [name, { port: 4000 + r * 10, conc: '3 / 5', beat: 1,
+      queue: { batch: name, concurrency: 3, tickets: Object.fromEntries(keys.map((k, i) => [k, { session_id: `S-${k}`, ...STATES[i % STATES.length] }])) },
+      triage: Object.fromEntries(keys.map((k) => [k, { summary: `${k} title`, size: 'M', lane: 'A' }])) }];
+  }));
+}
+function withLogs(W, rs) {
+  for (const [name, r] of Object.entries(rs)) {
+    const logs = join(W.env.HOME, '.desk-autopilot', `acme__${name}`, 'logs');
+    mkdirSync(logs, { recursive: true });
+    for (const k of Object.keys(r.queue.tickets)) writeFileSync(join(logs, `${k}.log`), `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'AUTOPILOT_STAGE: 4/9 verify' }] } })}\n`.repeat(400));
+  }
+  return W;
+}
+// A process's resident memory in bytes, as ps reports it (Linux and macOS alike).
+const rssOf = (pid) => Number(spawnSync('ps', ['-o', 'rss=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim()) * 1024;
+
+// ---- AC2: a fresh desk-q's first frame --------------------------------------------------------------
+const bigRepos = repos(['mem-a', 'mem-b', 'mem-c'], 120);
+const W2 = withLogs(world(bigRepos), bigRepos);
+const env2 = { ...process.env, ...W2.env, TERM: 'xterm-256color' };
+delete env2.NO_COLOR;
+const p = spawn('python3', ['-B', join(HERE, 'lib', 'pty_run.py'), '160', '45', process.execPath, ...(FLAGS ?? []), LAUNCH, '--all'], { env: env2, cwd: W2.T, stdio: ['pipe', 'pipe', 'pipe'] });
+let text = '';
+p.stdout.setEncoding('utf8').on('data', (d) => { text += d; });
+for (let i = 0; i < 300 && !/mem-c/.test(text); i++) await sleep(50);
+const drawn = /mem-c/.test(text);
+await sleep(300);
+const kid = spawnSync('pgrep', ['-P', String(p.pid)], { encoding: 'utf8' }).stdout.trim().split('\n')[0];
+const first = kid ? rssOf(kid) : NaN;
+console.log(`first frame: ${(first / MB).toFixed(0)} MB RSS`);
+t('AC2 the first frame drew the queues', drawn, true);
+t(`AC2 its RSS once drawn is at most ${FIRST_MB} MB`, first <= FIRST_MB * MB, true);
+p.stdin.write('q');
+const code = await Promise.race([new Promise((res) => p.on('close', res)), sleep(5000).then(() => 'still running')]);
+if (code === 'still running') p.kill('SIGKILL');
+t('it left on q', code, 0);
+
+// ---- AC3: a day of refreshes on one open screen ------------------------------------------------------
+const dayRepos = repos(['day-a'], 40);
+const W3 = withLogs(world(dayRepos), dayRepos);
+const args = { BIN, QUEUE: qPath(W3, 'day-a'), LOGS: join(W3.env.HOME, '.desk-autopilot', 'acme__day-a', 'logs'), WARM_TICKS: 150, DAY_TICKS: 150, NEW_EVERY: 25 };
+const r = spawnSync(process.execPath, [...(FLAGS ?? []), join(HERE, 'lib', 'desk_q_memory_child.mjs'), JSON.stringify(args)],
+  { env: { ...process.env, ...W3.env }, cwd: W3.T, encoding: 'utf8', timeout: 600000 });
+const out = r.stdout.split('\n').filter((l) => l.startsWith('{')).map((l) => JSON.parse(l));
+const at5 = out.find((o) => o.mark === '5min'), at24 = out.find((o) => o.mark === '24h'), end = out.find((o) => o.done);
+if (!at5 || !at24 || !end) console.log(r.stdout, r.stderr);
+const mb = (b) => `${(b / MB).toFixed(1)} MB`;
+if (at5 && at24) console.log(`after 5 minutes: RSS ${mb(at5.rss)}, heap ${mb(at5.heap)}, ${at5.held} held reads; after 24 hours: RSS ${mb(at24.rss)}, heap ${mb(at24.heap)}, ${at24.held} held reads`);
+t('AC3 the screen ran the day through, every reread read', [!!at5, !!at24, end?.rereadFailed, r.status], [true, true, false, 0]);
+t(`AC3 its RSS after 24 hours is within ${GROWTH * 100}% of its RSS after the first 5 minutes`, !!at5 && !!at24 && at24.rss <= at5.rss * (1 + GROWTH), true);
+t(`AC3 its live heap after 24 hours is within ${GROWTH * 100}% of its heap after the first 5 minutes`, !!at5 && !!at24 && at24.heap <= at5.heap * (1 + GROWTH), true);
+const { HELD_MAX } = await import(join(ROOT, 'desk', 'bin', 'build-memo.mjs'));
+t(`AC3 it holds no more than ${HELD_MAX} read answers`, !!at24 && at24.held <= HELD_MAX, true);
+t('AC3 once finished it leaves no timer running', end?.timers, 0);
+
+// ---- AC3: the held answers are capped, the ones asked longest ago dropped first ------------------------
+const M = await import(join(ROOT, 'desk', 'bin', 'build-memo.mjs'));
+M.holdReads();
+const ask = (i) => M.newBuild(() => M.heldRead(['k', i], () => i, async () => i));
+for (let i = 0; i < HELD_MAX + 200; i++) ask(i);
+await M.readsLanded();
+M.newBuild(() => ask(0));
+M.staleReads();
+t(`AC3 past ${HELD_MAX} keys a reread keeps ${HELD_MAX}`, M.heldCount(), HELD_MAX);
+t('AC3 the answer asked again is kept, the oldest others dropped', [M.newBuild(() => M.heldRead(['k', 0], () => 'x', async () => 'x')), M.newBuild(() => M.heldRead(['k', 1], () => 'x', async () => 'x')).pending], [0, true]);
+M.releaseReads();
+
+console.log(fails ? `${fails} FAILED` : 'all desk-q memory checks passed');
+process.exit(fails ? 1 : 0);
