@@ -1,20 +1,138 @@
 // suite: fix tries (a red or conflicted ready PR goes back to a worker, twice)
 // layer: L1
-import { readFileSync } from 'node:fs';
-import { deniedRoute, triesMade, fixCall as fixCallRaw, stuckLessHeld, outageChecks, outageLine, outageSource, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, pullbotFindings, openFindings, reviewFix as reviewFixRaw, reviewGaps, reviewTry, verdictTry, absentReviewGates, draftChecksFix as draftChecksFixRaw, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, acceptedGaps, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING, PROGRESS_CEILING, budgetOn, budgetTries, sameFinding, matchFindings, progressOf, budgetSpent, escalationStep, rebuildPush, landingRefusal, landingRetries, ESCALATE_MODEL, ESCALATE_EFFORT, ESCALATIONS, stuckFindings, resumeConflict, conflictTriesMade, conflictSpent, resumesAtSeven, notesConflict, stageSevenConflictPark, STAGE7_CONFLICT, fixItems, emptySevenTry, confirmMergeable, prInConflict, treeConflicting, stuckAtHead, gapsOnOpenPr, verdictAt, withVerdictHead, reviewOnlyRefusal, VERDICT_HEADS_KEPT } from '../desk/bin/fix-tries.mjs';
-import { AGENT_SETTLED, GRANTED, agentRuling, agentSettles, gapName } from '../desk/bin/accept-gaps.mjs';
-import { answerEntry } from '../desk/bin/decisions-change.mjs';
-import { externalPassed } from '../desk/bin/gate.mjs';
-import { askCategoryIn } from '../desk/bin/decisions.mjs';
-import { undraftCall, undraftComment, movedByBase, buildCall } from '../desk/bin/undraft.mjs';
-import { readVerdict, readThreads, localReviewSet, externalReview } from '../desk/bin/review-threads.mjs';
-import { verdictHandle, fixTryQuote } from '../desk/bin/pass/shared.mjs';
-import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
-import { diagnose, diagnosisPrompt, grounded, namedSuite } from '../desk/bin/diagnose.mjs';
-import { parseVerdict as readVerdictOf } from '../desk/templates/scripts/desk/review-gate.mjs';
-import { pullbotRound, PULLBOT_SHA, PULLBOT_CLEAN_COUNTS } from './fixtures/pullbot-review.mjs';
-import { errorLinesIn, readError, pathsIn } from '../desk/bin/evidence.mjs';
+import {
+  AGENT_SETTLED,
+  GRANTED,
+  agentRuling,
+  agentSettles,
+  gapName,
+} from '../desk/bin/accept-gaps.mjs';
 import { cloudFixMsg } from '../desk/bin/cloud-worker.mjs';
+import { answerEntry } from '../desk/bin/decisions-change.mjs';
+import { askCategoryIn } from '../desk/bin/decisions.mjs';
+import {
+  diagnose,
+  diagnosisPrompt,
+  grounded,
+  namedSuite,
+} from '../desk/bin/diagnose.mjs';
+import {
+  errorLinesIn,
+  pathsIn,
+  readError,
+} from '../desk/bin/evidence.mjs';
+import {
+  ESCALATE_EFFORT,
+  ESCALATE_MODEL,
+  ESCALATIONS,
+  FIX_TRIES_MAX,
+  OUTAGE_PRS,
+  PROGRESS_CEILING,
+  PUSH_NOTHING,
+  PUSH_NOTHING_ACCEPTED,
+  REVIEW_TRIES_CEILING,
+  STAGE7_CONFLICT,
+  VERDICT_HEADS_KEPT,
+  absentReviewGates,
+  acceptedFix,
+  acceptedGaps,
+  awaitsAcceptance,
+  bodyFeedback,
+  budgetOn,
+  budgetSpent,
+  budgetTries,
+  captureTry,
+  confirmMergeable,
+  conflictFix,
+  conflictSpent,
+  conflictTriesMade,
+  deniedRoute,
+  draftChecksFix as draftChecksFixRaw,
+  draftGateTry,
+  driverReviewTry,
+  emptySevenTry,
+  escalationStep,
+  externalTry,
+  failedSteps,
+  feedbackFix,
+  feedbackReply,
+  fixBrief,
+  fixCall as fixCallRaw,
+  fixItems,
+  fixStartStage,
+  fixTask,
+  gapsFix,
+  gapsOnOpenPr,
+  gateTry,
+  grantedPost,
+  landingRefusal,
+  landingRetries,
+  matchFindings,
+  notesConflict,
+  openFindings,
+  outageChecks,
+  outageLine,
+  outageSource,
+  outageText,
+  parseOperatorChecks,
+  personGapsCall,
+  personGapsIn,
+  personReviewFix,
+  prInConflict,
+  progressOf,
+  pullbotFindings,
+  pushNothing,
+  rebuildPush,
+  recommendedOf,
+  resolvable,
+  resumeConflict,
+  resumesAtSeven,
+  reviewFindings,
+  reviewFix as reviewFixRaw,
+  reviewGaps,
+  reviewGates,
+  reviewOnlyRefusal,
+  reviewTry,
+  sameFinding,
+  settleable,
+  stageSevenConflictPark,
+  stuckAtHead,
+  stuckFindings,
+  stuckLessHeld,
+  stuckWhy,
+  syncFix,
+  syncSaid,
+  treeConflicting,
+  triesMade,
+  verdictAt,
+  verdictTry,
+  withVerdictHead,
+} from '../desk/bin/fix-tries.mjs';
+import { externalPassed } from '../desk/bin/gate.mjs';
+import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
+import {
+  fixTryQuote,
+  verdictHandle,
+} from '../desk/bin/pass/shared.mjs';
+import {
+  externalReview,
+  localReviewSet,
+  readThreads,
+  readVerdict,
+} from '../desk/bin/review-threads.mjs';
+import {
+  buildCall,
+  movedByBase,
+  undraftCall,
+  undraftComment,
+} from '../desk/bin/undraft.mjs';
+import { parseVerdict as readVerdictOf } from '../desk/templates/scripts/desk/review-gate.mjs';
+import {
+  PULLBOT_CLEAN_COUNTS,
+  PULLBOT_SHA,
+  pullbotRound,
+} from './fixtures/pullbot-review.mjs';
+import { readFileSync } from 'node:fs';
 
 // Since DS-1133 a PR whose review fix tries are spent gets one diagnosis try before the person, and its
 // `stuck_why` is the reason the person is then given. These suites test that reason, so they read it
@@ -1038,6 +1156,19 @@ t('DS-406 a reason that quotes no finding gives no try', personReviewFix(tk(), {
 t('DS-436 AC4 a P2 the review fix tries left gives the person one more try at it', JSON.stringify(personReviewFix(tk(), { why: p2Spent.why })?.findings.map((x) => x.sev)), '["P2"]');
 t('DS-406 findings listed at the same depth are each their own', reviewFindings('### P1\n  - src/a.ts:1 one\n  - src/b.ts:2 two').length, 2);
 t('DS-406 a deeper bullet under the next severity heading is not joined to the finding above it', reviewFindings('P0 (1)\n- src/a.ts:1 one\nP1 (1)\n  - src/b.ts:2 two').map((x) => x.sev).join(','), 'P0,P1');
+
+// DS-1671: a paragraph the review refuted and did not count is no finding.
+const refuted1671 = (rest) => reviewFindings(`## P0 (1)\n- ${BT}src/a.ts:4${BT} off by one\n\n${rest}`).map((x) => `${x.sev} ${x.text}`).join('|');
+const only1671 = `P0 - ${BT}src/a.ts:4${BT} off by one`;
+t('DS-1671 AC1 a Rejected by refutation paragraph under a severity heading is no second finding', refuted1671(`Rejected by refutation (not counted): ${BT}src/b.ts:9${BT} drops the row; the caller filters it first.`), only1671);
+t('DS-1671 AC1 nor are the lines continuing it, a file:line or a bullet', refuted1671(`**Rejected by refutation (not counted):** P0 ${BT}src/b.ts:9${BT} drops the row.\nThe caller at ${BT}src/c.ts:3${BT} filters it first.\n- see ${BT}src/d.ts:1${BT}`), only1671);
+t('DS-1671 a finding after the paragraph, past a blank line, is still read', refuted1671(`Rejected by refutation (not counted): ${BT}src/b.ts:9${BT} drops the row.\n\n- ${BT}src/e.ts:2${BT} leaks the handle`), `${only1671}|P0 - ${BT}src/e.ts:2${BT} leaks the handle`);
+t('DS-1671 a severity heading ends the paragraph, the bare one the report writes too', refuted1671(`Rejected by refutation (not counted): ${BT}src/b.ts:9${BT} drops the row.\nP1 (1)\n- ${BT}src/f.ts:5${BT} stale`), `${only1671}|P1 - ${BT}src/f.ts:5${BT} stale`);
+t('DS-1671 a finding opening with its own severity ends the paragraph', refuted1671(`Rejected by refutation (not counted): ${BT}src/b.ts:9${BT} drops the row.\n**P1** ${BT}src/c.ts:3${BT} stale\nF2 · P0 ${BT}src/g.ts:7${BT} races`), `${only1671}|P1 **P1** ${BT}src/c.ts:3${BT} stale|P0 F2 · P0 ${BT}src/g.ts:7${BT} races`);
+t('DS-1671 a sibling bullet ends a refuted bullet, a deeper one continues it', reviewFindings(`## P0 (2)\n- ${BT}a.ts:1${BT} x\n- Rejected by refutation (not counted): ${BT}b.ts:2${BT} y\n  - see ${BT}d.ts:4${BT}\n- ${BT}c.ts:3${BT} real`).map((x) => x.text).join('|'), `- ${BT}a.ts:1${BT} x|- ${BT}c.ts:3${BT} real`);
+t('DS-1671 a bare finding takes no claim from the paragraph', reviewFindings(`P0 (1)\n- ${BT}src/a.ts:4${BT}\nRejected by refutation (not counted): ${BT}src/b.ts:9${BT} wrong.`)[0]?.claim, undefined);
+t('DS-1671 a bold heading of that name still ends the run, as any heading does', refuted1671(`**Rejected by refutation (not counted)**\n\n- ${BT}src/b.ts:9${BT} drops the row`), only1671);
+t('DS-1671 the fix try sent for that review quotes the one counted finding', JSON.stringify(reviewFix(tk(), { pr: 1671, head: HEAD, verdict: { p0: '1', p1: '0', p2: '0' }, body: `## P0 (1)\n- ${BT}src/a.ts:4${BT} off by one\n\nRejected by refutation (not counted): ${BT}src/b.ts:9${BT} drops the row.` })?.fix.findings.map((x) => x.text)), JSON.stringify([`- ${BT}src/a.ts:4${BT} off by one`]));
 
 // DS-419: a ready PR held for review feedback goes to a fix worker, under the same tries.
 const th = [{ id: 'PRRT_1', text: 'src/rail.ts:40 "**P0** a class that goes live early is missing from the rail"', path: 'src/rail.ts' }];
