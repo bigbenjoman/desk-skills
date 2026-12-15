@@ -250,6 +250,21 @@ check "--end-paused ends a paused worker's live process, then requeues it with i
 check "and records the stop for the memory watch"                                       'grep -q "\"U-5\"" "$T/state/worker-stops.json"'
 check "DS-1099 and leaves a reaped killed stop row for the session it ended" \
   'jq -e ".session == \"s-U-5\" and .stop.class == \"killed\" and .stop.reaped == true and .stop.host_action == \"requeue\"" "$T/state/workers/U-5.exit.json" >/dev/null'
+# DS-1646: --end-paused builds the fresh session's handoff from the stopped session's transcript, read
+# from its login's projects folder, so it starts again at the stage it stopped in.
+LOGIN="$T/login"; mkdir -p "$LOGIN/projects/-wt-U-10"
+running U-10; q set U-10 "$PAUSED"; worker U-10
+echo "x" > "$T/wt/U-10/x.txt"
+says "Running the spec next." > "$LOGIN/projects/-wt-U-10/s-U-10.jsonl"
+out=$(CLAUDE_CONFIG_DIR="$LOGIN" node "$B/queue.mjs" requeue U-10 --end-paused 2>&1); rc=$?; wait "$WPID" 2>/dev/null
+sha=$(git -C "$T/wt/U-10" rev-parse HEAD)
+check "DS-1646 AC1 a move starts again at the stage it stopped in, from a handoff built from its transcript" \
+  '[ $rc -eq 0 ] && [ "$(f U-10 handoff)" = "\"pending\"" ] && [ "$(f U-10 handoff_stage)" = "\"6\"" ] && [ "$(f U-10 login_moved.handoff)" = true ] && jq -e ".moved.wip.sha == \"$sha\" and .stage == \"6\"" "$T/state/handoffs/U-10.json" >/dev/null'
+check "DS-1646 AC3 its line names the stage, the WIP commit and the handoff carried" '[[ "$out" == *"U-10 requeued: at Stage 6, WIP ${sha:0:12}, handoff carried from its transcript; "* ]]'
+running U-11; q set U-11 "$PAUSED"; worker U-11; echo "x" > "$T/wt/U-11/x.txt"
+out=$(CLAUDE_CONFIG_DIR="$LOGIN" node "$B/queue.mjs" requeue U-11 --end-paused 2>&1); rc=$?; wait "$WPID" 2>/dev/null
+check "DS-1646 AC4 with no transcript to read it falls back to the WIP-only requeue and says so" \
+  '[ $rc -eq 0 ] && [ "$(f U-11 handoff)" = null ] && [ "$(f U-11 login_moved.handoff)" = false ] && [ ! -e "$T/state/handoffs/U-11.json" ] && [[ "$out" == *"no handoff carried (no transcript of its session s-U-11 under $LOGIN/projects)"* ]]'
 # A worker that exited at a limit and waits to resume its own session (resume=usage) is sent to a
 # fresh one the same way, its worktree committed first.
 q add U-6; q set U-6 state=triaged lane=A branch=fix/U-6 "worktree=$T/wt/U-6" session_id=s-u6 resume=usage 'resume_why=exited at a limit'
