@@ -42,7 +42,7 @@ const off = run({ rows: OFF, dry: false });
 t('DS-1149 with the lever off, this repo\'s away requests are dropped before any resume starts, another repo\'s kept, and the park clears',
   [left(), off.parkFree('DS-3', 'test').holds], [['DS-5'], true]);
 
-// DS-1701: the snapshot reads whether each triaged ticket's worker printed AUTOPILOT_DONE from its log.
+// The snapshot reads whether each triaged ticket's worker printed AUTOPILOT_DONE from its log.
 {
   const logs = join(T, 'state', 'logs');
   mkdirSync(logs, { recursive: true });

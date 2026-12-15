@@ -35,7 +35,7 @@ t('DS-1178 a dry run drops nothing and moves nothing, and says what it would dro
 t('DS-1149 once lock-exit-resume no longer acts, every away request of this repo is dropped, so a resume already requeued queues afresh',
   whenOff([req('DS-3'), req('DS-6', { offered: '2026-12-01T10:10:00Z' }), req('DS-4', { away: null }), req('DS-7', { repo: 'other__repo' })], 'acme__web').map((d) => [d.repo, d.ticket]), [['acme__web', 'DS-3'], ['acme__web', 'DS-6']]);
 
-// DS-1701: a triaged ticket whose worker already printed AUTOPILOT_DONE is never respawned, so its request goes.
+// A triaged ticket whose worker already printed AUTOPILOT_DONE is never respawned, so its request goes.
 {
   const fin = new Map(Object.entries({
     'DS-10': { key: 'DS-10', state: 'triaged' }, 'DS-11': { key: 'DS-11', state: 'triaged' }, 'DS-12': { key: 'DS-12', state: 'triaged' },

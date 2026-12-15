@@ -2,8 +2,8 @@
 // left in the machine's lease queue (leases.mjs, lock-durable-requests) whose ticket has ended. A request
 // keeps its place for its ticket's resume, so one whose ticket is done, failed, dropped from every batch,
 // parked on something other than the lock, or triaged with a worker that already printed AUTOPILOT_DONE
-// (which eligibility never respawns) would hold that place for a resume that never comes. Pure:
-// it reads only the snapshot it is given.
+// (which eligibility respawns only under AUTOPILOT_RERUN) would hold that place for a resume that never
+// comes. Pure: it reads only the snapshot it is given.
 //
 // The snapshot:
 //   requests  leases.mjs resumableRequests' rows ({ want, pool, repo, ticket, away, ... }), or null when
@@ -55,7 +55,8 @@ export function endedWhy(key, t, finished = false) {
   // A handoff or fix try moved to a cloud session (pass.mjs spawnCloud, pushed-cloud) never resumes here.
   // runsInCloud, not location alone: a local try on a cloud-opened PR keeps location=cloud and resumes here.
   if (runsInCloud(t)) return `${key} runs in a cloud session`;
-  // The eligibility step never respawns a triaged ticket whose worker already finished.
+  // The eligibility step respawns a triaged ticket whose worker already finished only under
+  // AUTOPILOT_RERUN, which the snapshot reads as not finished.
   if (t.state === 'triaged' && finished === true) return `${key}'s worker already finished (it printed AUTOPILOT_DONE)`;
   return null;
 }
