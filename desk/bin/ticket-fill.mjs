@@ -4,14 +4,26 @@
 // missing Out of scope and the repo's test command under a missing Verification. intake.mjs admit
 // writes them (a GitHub issue under config §3 gh-issue-edit, a ticket file always), lints the ticket
 // again and admits it on that. A Jira ticket (fillJira) gets "No UI." and its companions the same way,
-// and the size triage judged where §4 Size field is set, under §3 jira-edit; never criteria.
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+// and the size triage judged where §4 Size field is set, under §3 jira-edit; never criteria. The free-slot
+// admit (candidates.mjs) writes a design link borrowed from a sibling ticket the same way (borrowDesign).
 import { sections } from './desk-design.mjs';
-import { SIZES } from './desk-q-eta.mjs';
 import * as E from './desk-env.mjs';
-import { CRITERIA, designRoot, lintTicket, unlabelledCriteria, withoutLines } from './ticket-lint.mjs';
+import { SIZES } from './desk-q-eta.mjs';
+import {
+  CRITERIA,
+  designRoot,
+  lintTicket,
+  unlabelledCriteria,
+  withoutLines,
+} from './ticket-lint.mjs';
+import { spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
 
 export const DRAFTED_NOTE = 'Drafted by desk from the proposal: reviewed like any other criteria.';
 const NO_DESIGN = /^no design link and no "No UI\." line/;
@@ -189,14 +201,38 @@ export function fillJira(key, rec, { state, perm = (id) => E.permission(id), siz
   let text = '';
   let secs = [];
   if (design) {
-    const g = deskJira(['get', key, '--json'], state);
-    let issue = null;
-    try { issue = g.status === 0 ? JSON.parse(g.stdout) : null; } catch { /* said below */ }
-    if (!issue?.fields || typeof issue.fields !== 'object') return { rec, lines: [`fill: ${key}'s description could not be read (${g.status === 0 ? 'not an issue' : lastLine(g)}), so nothing was written`] };
-    text = String(issue.fields?.description ?? '');
+    const d = jiraDescription(key, state);
+    if (d.line) return { rec, lines: [d.line] };
+    text = d.text;
     secs = fillSections(rec, text, { criteria: false }).map((s) => ({ ...s, body: wikiBody(s.body) }));
   }
   if (!secs.length && !size) return { rec, lines: [] };
+  return writeJira(key, rec, { text, secs, size, sizeField, state, perm });
+}
+
+// A Design section holding `link.url` for Jira ticket `key`, borrowed from a recent ticket in the same
+// area (candidates.mjs siblingDesign), written as fillJira writes: under §3 jira-edit `yes` with its
+// read-back and a fresh lint, otherwise the JIRA EDIT block awaiting approval. -> as fillJira.
+export function borrowDesign(key, link, { state, perm = (id) => E.permission(id), rec = {} } = {}) {
+  const d = jiraDescription(key, state);
+  if (d.line) return { rec, lines: [d.line] };
+  const body = `${link.url}\n${wikiBody(`Taken from ${link.from}, a recent ticket in the same area (${link.why}).`)}`;
+  return writeJira(key, rec, { text: d.text, secs: [{ name: 'Design', body }], state, perm });
+}
+
+// Jira ticket `key`'s description read with `desk-jira get` -> {text}, or {line} saying it could not be.
+function jiraDescription(key, state) {
+  const g = deskJira(['get', key, '--json'], state);
+  let issue = null;
+  try { issue = g.status === 0 ? JSON.parse(g.stdout) : null; } catch { /* said below */ }
+  if (!issue?.fields || typeof issue.fields !== 'object') return { line: `fill: ${key}'s description could not be read (${g.status === 0 ? 'not an issue' : lastLine(g)}), so nothing was written` };
+  return { text: String(issue.fields?.description ?? '') };
+}
+
+// One `desk-jira edit` of `key`: `secs` written into its description `text` and its Size set to
+// `size` in `sizeField`, under §3 jira-edit `yes`, its read-back printed and the ticket linted again;
+// otherwise the JIRA EDIT block awaits approval and `fill` names the edit to run. -> {rec, lines}.
+function writeJira(key, rec, { text = '', secs = [], size = null, sizeField = null, state, perm }) {
   const args = ['edit', key];
   let draft = null;
   if (secs.length) {
