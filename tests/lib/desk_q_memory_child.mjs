@@ -1,8 +1,8 @@
 // The open screen of tests/test_desk_q_memory.mjs, run in a process of its own under bin/desk-q's node
 // flags: desk-q.mjs's interactive() on an injected terminal over the fixture world the suite's env names,
 // its refresh compressed. Every tick the clock moves and one queue changes, so each tick rereads; a new
-// ticket joins every NEW_EVERY ticks. Prints one JSON line per mark: { mark, tick, rss, heap, held }, heap
-// after a full collection, then { done, timers, rereadFailed } once the screen has finished.
+// ticket joins every NEW_EVERY ticks. Prints one JSON line per mark: { mark, tick, rss, heap, held, listeners },
+// heap after a full collection, then { done, timers, listeners, handles, rereadFailed } once the screen has finished.
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -15,7 +15,13 @@ const { BIN, QUEUE, LOGS, WARM_TICKS, DAY_TICKS, NEW_EVERY } = JSON.parse(proces
 const STEP_MS = 2000, DAY_MS = 24 * 3600 * 1000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const timers = () => process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
-const timers0 = timers();
+// Every other handle (a child process, a pipe, a socket, a watcher), file requests in flight aside.
+const handles = () => process.getActiveResourcesInfo().filter((r) => r !== 'Timeout' && !r.startsWith('FSReq'));
+// This process's own stdout and stderr are opened on first use: open them before counting.
+void [process.stdout, process.stderr];
+const timers0 = timers(), handles0 = handles();
+// The handles open now that were not before desk-q was imported, by kind.
+const newHandles = () => { const was = [...handles0]; return handles().filter((h) => { const i = was.indexOf(h); if (i < 0) return true; was.splice(i, 1); return false; }); };
 const Q = await import(BIN);
 const M = await import(join(BIN, '..', 'build-memo.mjs'));
 // `reads`: the screen's reads of its clock, which every refresh makes.
@@ -23,7 +29,10 @@ let now = Date.now(), reads = 0;
 const input = new PassThrough();
 Object.assign(input, { isTTY: true, setRawMode: () => {} });
 let rereadFailed = false;
-const output = { columns: 160, rows: 45, write(s) { if (s.includes('Could not reread')) rereadFailed = true; }, on() {}, removeListener() {} };
+const outputHeard = new Set();
+const output = { columns: 160, rows: 45, write(s) { if (s.includes('Could not reread')) rereadFailed = true; },
+  on(_, f) { outputHeard.add(f); }, removeListener(_, f) { outputHeard.delete(f); } };
+const listeners = () => input.listenerCount('data') + outputHeard.size;
 M.holdReads();
 const ui = Q.interactive({ input, output, start: { kind: 'overview', all: true }, exit: () => {}, opener: () => {}, refreshMs: 5, clock: () => { reads += 1; return now; },
   probeMs: 1e9, probeWith: async () => ({ ran: false }), holdsReads: true,
@@ -47,7 +56,7 @@ async function tick(i, step) {
 const mark = (name, i) => {
   gc(); gc();
   const m = process.memoryUsage();
-  console.log(JSON.stringify({ mark: name, tick: i, rss: m.rss, heap: m.heapUsed, held: M.askedKeys().length }));
+  console.log(JSON.stringify({ mark: name, tick: i, rss: m.rss, heap: m.heapUsed, held: M.askedKeys().length, listeners: listeners() }));
 };
 await sleep(500);
 let i = 0;
@@ -60,5 +69,5 @@ for (let j = 0; j < DAY_TICKS; j++, i++) await tick(i, step);
 mark('24h', i);
 ui.finish(0);
 await sleep(50);
-console.log(JSON.stringify({ done: true, timers: timers() - timers0, rereadFailed }));
+console.log(JSON.stringify({ done: true, timers: timers() - timers0, listeners: listeners(), handles: newHandles(), rereadFailed }));
 process.exit(0);

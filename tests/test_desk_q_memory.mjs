@@ -8,9 +8,10 @@
 // its first frame holding the queues is drawn is at most FIRST_MB. AC3: an open screen
 // (tests/lib/desk_q_memory_child.mjs) whose queue changes on every refresh, its clock run through a day
 // (the first five minutes at two seconds a refresh, the rest compressed), grows its RSS at most GROWTH
-// over its value after the first five minutes, holds no more read answers than build-memo.mjs's cap, and
-// leaves no timer behind once it finishes. Each per-tick cache's cap is also checked on its own: build-memo's
-// held answers, usage-pace's parsed logs and codex-usage's log readings.
+// over its value after the first five minutes, holds no more read answers than build-memo.mjs's cap, keeps
+// its listeners constant, and leaves no timer, listener or other handle behind once it finishes. Each
+// per-tick cache's cap is also checked on its own: build-memo's held answers, usage-pace's parsed logs and
+// codex-usage's log readings.
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -91,7 +92,8 @@ t(`AC3 its RSS after 24 hours is within ${GROWTH * 100}% of its RSS after the fi
 t(`AC3 its live heap after 24 hours is within ${GROWTH * 100}% of its heap after the first 5 minutes`, !!at5 && !!at24 && at24.heap <= at5.heap * (1 + GROWTH), true);
 const { HELD_MAX } = await import(join(ROOT, 'desk', 'bin', 'build-memo.mjs'));
 t(`AC3 it holds no more than ${HELD_MAX} read answers`, !!at24 && at24.held <= HELD_MAX, true);
-t('AC3 once finished it leaves no timer running', end?.timers, 0);
+t('AC3 its input and output listeners are the same after 24 hours as after 5 minutes', [at5?.listeners > 0, at24?.listeners === at5?.listeners], [true, true]);
+t('AC3 once finished it leaves no timer, listener or other handle behind', [end?.timers, end?.listeners, end?.handles], [0, 0, []]);
 
 // ---- AC3: the held answers are capped, the ones asked longest ago dropped first ------------------------
 const M = await import(join(ROOT, 'desk', 'bin', 'build-memo.mjs'));
