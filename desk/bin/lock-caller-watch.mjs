@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Ends a locked run once its caller exits, so a run whose worker died cannot keep the test lock.
-// with-lock.sh starts it in the background as it grants a slot, then runs the command:
+// Ends a locked run once its caller exits, so a run whose worker died neither waits on in the queue
+// nor keeps the test lock. with-lock.sh starts it in the background as the run starts to wait for its
+// slot (a queued run it ends leaves the queue, with-lock.sh left_wait), then runs the command:
 //
 //   lock-caller-watch.mjs <run pid> [<parent pid>]
 //
