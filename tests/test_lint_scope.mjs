@@ -6,6 +6,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { compareRun, counts, entryFor, lintPlan } from '../desk/bin/baseline.mjs';
 import { isFlatConfig, lintRuns, lintable, wholeLint } from '../desk/bin/lint-scope.mjs';
 import { parseNameStatus } from '../desk/bin/test-scope.mjs';
 import { scratch } from './scratch.mjs';
@@ -47,6 +48,29 @@ t('a directory with a Lint item and no Related lint item runs its Lint in full',
 t('lintable: ESLint reads scripts, stylelint styles, ruff Python, an unknown linter everything',
   [lintable('bunx eslint', 'a.mts'), lintable('bunx eslint', 'a.scss'), lintable('pnpm stylelint', 'a.scss'), lintable('uv run ruff check', 'a.py'), lintable('make lint-files', 'a.go')].join(' '),
   'true false true true true');
+
+// ---- `desk-env baseline lint` runs the same plan, compared against its directory's Lint record ---
+const planOf = (text, items = { relatedItems, fullItems }) => lintPlan(lintRuns(parseNameStatus(text), items), items.fullItems);
+const related = planOf('M\tpackages/web/src/a.ts\nA\tpackages/web/src/it\'s b.tsx\n');
+t('AC1 baseline lint runs Related lint on the changed files, quoted for the shell',
+  related.map((p) => `${p.dir}: ${p.run} <- ${p.of.join(' + ')}`).join(' ; '), `${WEB}: bunx eslint --max-warnings=0 src/a.ts 'src/it'\\''s b.tsx' <- bun run lint`);
+t('AC1 baseline lint keeps a full run as the Lint item itself', planOf('M\tbun.lock\n').map((p) => `${p.run} ${p.of}`).join(' ; '), 'bun run lint null');
+const err = (file, rule) => ({ file, rule, message: `bad ${rule}` });
+const rec = (cmd, problems) => ({ dir: WEB, cmd, ok: true, tool: 'eslint', count: problems.length, errors: counts(problems) });
+const entries = [rec('bun run lint', [err(`${WEB}/src/a.ts`, 'no-x'), err(`${WEB}/src/z.ts`, 'no-y')]), rec('bun run lint:css', [err(`${WEB}/src/a.ts`, 'no-z')])];
+const two = planOf('M\tpackages/web/src/a.ts\n', { relatedItems, fullItems: [...fullItems, { dir: WEB, cmd: 'bun run lint:css' }] });
+t('AC1 a related run compares against every Lint record of its directory, summed', JSON.stringify(entryFor(entries, two[0])?.errors),
+  JSON.stringify({ [`${WEB}/src/a.ts\tno-x\tbad no-x`]: 1, [`${WEB}/src/z.ts\tno-y\tbad no-y`]: 1, [`${WEB}/src/a.ts\tno-z\tbad no-z`]: 1 }));
+t('AC1 a full run compares against its own record', entryFor(entries, planOf('M\tbun.lock\n')[0])?.count, 2);
+t('AC1 a related run with a Lint record missing is the full check', entryFor(entries.slice(0, 1), two[0]), undefined);
+t('AC1 a related run with an unreadable Lint record is the full check', entryFor([{ dir: WEB, cmd: 'bun run lint', ok: false, why: 'x' }], related[0])?.ok, false);
+const eslintOut = (rules) => `/w/${WEB}/src/a.ts\n${rules.map((r, i) => `  ${i + 1}:1  error  bad ${r}  ${r}`).join('\n')}\n\n✖ ${rules.length} problem${rules.length > 1 ? 's' : ''} (${rules.length} error${rules.length > 1 ? 's' : ''}, 0 warnings)\n`;
+// The verdict word is left out of what is printed: tests/run.sh reads any FAIL in a suite's output as a failure.
+const cmp = (rules) => { const r = compareRun({ entry: entryFor(entries, related[0]), run: { out: eslintOut(rules), code: 1 }, root: '/w', dir: WEB, cmd: related[0].label }); return `pass=${r.pass} ${r.lines.join(' | ').replace(/^[A-Z]+ /, '')}`; };
+t('AC1 a related run passes on the errors the base already has in its files', cmp(['no-x']),
+  `pass=true ${WEB}: bunx eslint --max-warnings=0 (on 2 changed file(s)): only the 1 error(s) the base already has`);
+t('AC1 a related run fails on a new error, naming it', cmp(['no-x', 'no-new']),
+  `pass=false ${WEB}: bunx eslint --max-warnings=0 (on 2 changed file(s)): 1 new error(s) beyond the base's 2 | ${'  '}${WEB}/src/a.ts:2  no-new  bad no-new`);
 
 // ---- the drift proposal -------------------------------------------------------------------------
 const prop = (cmd, scripts = {}, pm = 'npm', flat = false) => { const w = wholeLint(cmd, { scripts, pm, flat }); return w ? `${w.why} => ${w.proposal}` : 'null'; };

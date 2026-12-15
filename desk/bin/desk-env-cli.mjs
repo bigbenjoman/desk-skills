@@ -100,7 +100,7 @@
 //                                             §4 Full lint before push is ci
 //   node desk-env.mjs workspace-test <dir>    run workspace package <dir>'s package.json test script there,
 //                                             capped for Vitest or Jest; PASS|FAIL line
-//   node desk-env.mjs baseline typecheck|lint  run §4 Typecheck or Lint here; with §4 Baseline checks on and a
+//   node desk-env.mjs baseline typecheck|lint  run §4 Typecheck or Lint here (lint as lint-scope picks it); with §4 Baseline checks on and a
 //                                             recorded batch base, fail only on errors the base does not have
 //   node desk-env.mjs mem watch [--interval s] [--window s]   runs until killed; prints SUSTAINED-HIGH
 //                                             when avail stays under the band for the window (default 300s)
@@ -1010,17 +1010,25 @@ try {
         if (at && at !== a.b.sha) console.log(`note: this branch is on ${at.slice(0, 12)}, not the recorded ${a.b.sha.slice(0, 12)}: an error the base fixed or added since reads differently until you rebase`);
       } else console.log(`baseline: off (${a.why}): the full check`);
       const prefix = commandPrefix();
+      // Lint runs what `desk-env lint-scope` picks: §4 Related lint on the changed files where it can.
+      let plan = list.map(({ dir, cmd }) => ({ dir, cmd, run: cmd, label: cmd, of: null }));
+      if (name === 'lint') {
+        const d = LS.lintRuns(branchChanges('baseline').changes, { relatedItems: commandItems('related-lint-cmd'), fullItems: list });
+        console.log(`lint scope=${d.scope}: ${d.reason}`);
+        plan = B.lintPlan(d, list);
+      }
       let pass = true;
-      for (const { dir, cmd } of list) {
-        const run = B.runItem({ bin: runBin(), root: top, dir, cmd, lock: lockFor(row), prefix });
+      for (const item of plan) {
+        const { dir } = item;
+        const run = B.runItem({ bin: runBin(), root: top, dir, cmd: item.run, lock: lockFor(item.of ? 'related-lint-cmd' : row), prefix });
         if (!a.on) {
           if (run.out.trim()) console.log(run.out.trimEnd());
-          console.log(`${run.code === 0 ? 'PASS' : 'FAIL'} ${dir === '.' ? '' : `${dir}: `}${cmd} (exit ${run.code})`);
+          console.log(`${run.code === 0 ? 'PASS' : 'FAIL'} ${dir === '.' ? '' : `${dir}: `}${item.label} (exit ${run.code})`);
           pass &&= run.code === 0;
           continue;
         }
-        const entry = a.b.checks?.[name]?.find((e) => e.dir === dir && e.cmd === cmd);
-        const r = B.compareRun({ entry, run, root: top, dir, cmd });
+        const entry = B.entryFor(a.b.checks?.[name], item);
+        const r = B.compareRun({ entry, run, root: top, dir, cmd: item.label });
         for (const l of r.lines) console.log(l);
         pass &&= r.pass;
       }
