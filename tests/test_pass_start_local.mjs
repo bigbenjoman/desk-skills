@@ -107,6 +107,19 @@ const seed = (state, key) => {
     j([true, true, false]));
 }
 
+// DS-1615 AC1: a ticket admitted with a person's step holding only its merge is told to build through to its PR.
+{
+  const { state, wt } = dirs();
+  const path = writeBrief(briefCtx(state), { key: 'DS-5', state: 'triaged', merge_after: 'SV-9' }, wt);
+  const gate = '## Your merge is held, not your build\n\nSV-9 holds only this ticket\'s merge: the merge driver holds your PR until it is Done. ' +
+    'Build, verify and open your PR now, as for any ticket. Never park because SV-9 is not done yet: that leaves the change unbuilt until it closes.\n';
+  t('DS-1615 AC1 the briefing says the gate holds the merge, not the build', readFileSync(path, 'utf8'),
+    [...head(state, 'DS-5'), '## Owned\n', '## Triage\n', gate].join('\n'));
+  const two = readFileSync(writeBrief(briefCtx(state), { key: 'DS-6', merge_after: 'SV-9|SV-10' }, wt), 'utf8');
+  t('DS-1615 AC1 two gates are named together', two.includes('SV-9, SV-10 hold only this ticket\'s merge: the merge driver holds your PR until they are Done.'), true);
+  t('DS-1615 AC1 a ticket with no merge gate gets no such section', readFileSync(writeBrief(briefCtx(state), { key: 'DS-7' }, wt), 'utf8').includes('Your merge is held'), false);
+}
+
 // The context a spawn reads, with every process and queue write stubbed and recorded.
 const spawnCtx = (state, extra = {}) => {
   const rec = { q: [], running: [], spawns: [], leases: [], logged: [], failed: [], waits: [] };
