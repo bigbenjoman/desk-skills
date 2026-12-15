@@ -652,9 +652,7 @@ import {
 import {
   PAUSED_LOGIN_MOVE_KEY,
   SPEND_CEILING_KEY,
-  overrideWhy,
   pausedLoginMoveOn,
-  setSizingRows,
 } from './machine.mjs';
 import { mainFirstMode } from './main-first.mjs';
 import {
@@ -1078,6 +1076,7 @@ import {
   uploadPush,
 } from './pass/undraft.mjs';
 import * as LEFT from './pass/unfinished.mjs';
+import { applyCap } from './pass/worker-cap-run.mjs';
 import {
   baselineFormulaLine,
   modeHolds,
@@ -1406,16 +1405,13 @@ import {
   reportCycles,
 } from './wait-graph.mjs';
 import {
-  capValue,
-  changeLine,
+  fullUseOf,
   lockShareOf,
-  logChange as logCapChange,
   nextCap,
   readMeminfo,
   readState as readCapState,
   usageOf,
   workerCapRows,
-  writeState as writeCapState,
 } from './worker-cap.mjs';
 import {
   batchCost,
@@ -6531,7 +6527,9 @@ const noBaseFixRoom = () => baseWorkerHeld ?? (harmWhy ? harmWhy
 // this pass takes a reading of the computer and may raise or lower the cap in the profile's
 // autopilot-concurrency by one; the new cap binds from the next pass, as this one has counted its slots.
 // Running workers are never stopped. Off (unset), nothing is read or written. AUTOPILOT_WORKER_CAP=off
-// skips it, as every test suite but the one that tests it sets.
+// skips it, as every test suite but the one that tests it sets. CAP_HELD is the footer's line naming
+// what held a raise at this reading (nextCap's state.held), or null.
+let CAP_HELD = null;
 if (process.env.AUTOPILOT_WORKER_CAP !== 'off' && MACHINE_CAP != null && !DRY) (() => {
   const lim = E.concurrencyLimits(E.machineValue('autopilot-concurrency'));
   const rows = workerCapRows((k) => E.machineValue(k), { cap: lim.cap, def: lim.def });
@@ -6544,24 +6542,16 @@ if (process.env.AUTOPILOT_WORKER_CAP !== 'off' && MACHINE_CAP != null && !DRY) (
   // The cap is the machine's, so busy counts every repo's local workers this pass can read, not only
   // this batch's.
   const localElsewhere = otherRepos.filter((o) => o.q).reduce((n, o) => n + runningIn(o.q, o.unstarted), 0);
+  // A default login used fully before its reset holds a raise only by its limit (worker-cap.mjs fullUseOf).
+  const fullUse = fullUseOf({ fallback: FALLBACK_LOGIN, switchAt: SWITCH_AT, paceOnDefault: sameLogin(PACE_LOGIN, DEFAULT_LOGIN) });
   const reading = {
     busy: running.length + localElsewhere + SLOTS_SNAP.ownBaseFix + SLOTS_SNAP.auditWorkers,
     ready: spawnableLocal.length, availGb: mem.availGb, swapGb: mem.swapGb, lockShare: lockShareOf(LOCK_QUEUE),
-    usage: usageOf(READING.seven_day, Date.parse(PASS_AT)), openPrs, personUse: PERSON.inUse === true,
+    usage: usageOf(READING.seven_day, Date.parse(PASS_AT), { fullUse }), openPrs, personUse: PERSON.inUse === true,
   };
   const prev = readCapState(profilePath);
   const { state, change } = nextCap(prev, reading, rows, lim.cap, PASS_AT, lim.def);
-  try {
-    // Another pass that changed the cap since this one read the state wins: its change stands.
-    if (change && JSON.stringify(readCapState(profilePath)?.last ?? null) !== JSON.stringify(prev?.last ?? null)) return;
-    if (change) {
-      const why = overrideWhy(`worker-cap-adjust ${change.to > change.from ? 'raised' : 'lowered'} it ${change.from} → ${change.to} at ${PASS_AT.slice(0, 16)}Z: ${change.why}`);
-      writeTextAtomic(profilePath, setSizingRows(readFileSync(profilePath, 'utf8'), [{ key: 'autopilot-concurrency', value: capValue(state.def, change.to), why }]));
-      logCapChange(profilePath, change, { repo: REPO_SLUG ?? null });
-      report.recovered.push(changeLine(change));
-    }
-    writeCapState(profilePath, state);
-  } catch (e) { report.recovered.push(`worker cap: not adjusted this pass (${String(e?.message ?? e).split('\n')[0]})`); }
+  CAP_HELD = applyCap({ profilePath, prev, state, change, passAt: PASS_AT, repo: REPO_SLUG, report });
 })();
 if (BASE && SOURCE && BASE !== SOURCE) {
   const quiet = { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] };
@@ -10582,7 +10572,7 @@ runPhase({
   name: 'verdict lines',
   snapshot: () => {
     const footer = [HEALTH.line, ...(paceBlindLine ? [paceBlindLine] : []), PACE.line, `memory: vmmem=${E.usedGiB().toFixed(1)}G avail=${availGB.toFixed(1)}G`, CEILING.line, CONC.line, machineSpawnedLine(machineLine, { all: machineAll, spawned: localSpawned() })];
-    if (memLine) footer.push(memLine);
+    footer.push(...[memLine, CAP_HELD].filter(Boolean));
     if (repoLine) footer.push(repoLine);
     if (BORROW.bad) footer.push(`borrowing: ${BORROW.bad}`);
     if (BATCH_PRIORITY.bad) footer.push(`batch priority: ${BATCH_PRIORITY.bad}`);
