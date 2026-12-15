@@ -41,6 +41,7 @@ import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { archivedStates, namedBatches } from './batches.mjs';
+import { clipText } from './cut-text.mjs';
 import { tailText } from './harvest.mjs';
 import { quantile } from './quantile.mjs';
 
@@ -265,7 +266,7 @@ export function phaseClock(start, { first = 'setup', now = Date.now } = {}) {
 export function slowestPhases(line, n = 3) {
   const p = line?.phases;
   if (!p || typeof p !== 'object') return [];
-  return Object.entries(p).filter(([, ms]) => Number.isFinite(ms)).sort((a, b) => b[1] - a[1]).slice(0, n);
+  return Object.entries(p).filter(([, ms]) => Number.isFinite(ms)).sort((a, b) => b[1] - a[1]).slice(0, n); // cut-ok: a list
 }
 
 // A subprocess run past this is named on the pass's line, its slowest SLOW_CALLS_KEPT kept.
@@ -275,7 +276,7 @@ export const SLOW_CALLS_KEPT = 20;
 // flag's value after -C, -R or --repo skipped), or for node the script's file name and its first word.
 const VALUED = new Set(['-C', '-R', '--repo', '-c']);
 export function callName(cmd, args = []) {
-  if (!Array.isArray(args)) return String(cmd).slice(0, 80);
+  if (!Array.isArray(args)) return clipText(String(cmd), 80);
   const words = [];
   for (let i = 0; i < args.length && words.length < 2; i++) {
     const a = String(args[i]);
@@ -285,7 +286,7 @@ export function callName(cmd, args = []) {
   const base = basename(String(cmd));
   const node = base === 'node' || String(cmd) === process.execPath;
   const named = node && words[0] ? [basename(words[0]), ...words.slice(1)] : [base, ...words];
-  return named.map((w) => (w.length > 40 ? `${w.slice(0, 40)}…` : w)).join(' ');
+  return named.map((w) => clipText(w, 41)).join(' ');
 }
 
 // Times every synchronous subprocess this process runs from now on (spawnSync, execFileSync, execSync,
@@ -302,13 +303,13 @@ export function watchSlowCalls({ phase = () => null, over = SLOW_CALL_MS, keep =
     finally {
       depth--;
       const ms = now() - t0;
-      if (ms >= over) slow.push({ cmd: name === 'execSync' ? String(cmd).slice(0, 80) : callName(cmd, args), ms, phase: phase() });
+      if (ms >= over) slow.push({ cmd: name === 'execSync' ? clipText(String(cmd), 80) : callName(cmd, args), ms, phase: phase() });
     }
   };
   for (const name of ['spawnSync', 'execFileSync', 'execSync']) cp[name] = wrap(cp[name], name);
   // Modules that imported these by name read the wrapped ones from here on.
   syncBuiltinESMExports();
-  return { calls: () => [...slow].sort((a, b) => b.ms - a.ms).slice(0, keep) };
+  return { calls: () => [...slow].sort((a, b) => b.ms - a.ms).slice(0, keep) }; // cut-ok: a list
 }
 
 const isMain = (() => {

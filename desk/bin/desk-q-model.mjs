@@ -390,7 +390,10 @@ import {
   HUMAN_CAPABILITY,
   PARK_CAUSES,
 } from './park-cause.mjs';
-import { latestLine, slowestPhases } from './pass-metrics.mjs';
+import {
+  latestLine,
+  slowestPhases,
+} from './pass-metrics.mjs';
 import {
   heldHoldOf,
   heldText,
