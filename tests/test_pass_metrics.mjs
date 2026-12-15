@@ -38,7 +38,7 @@ t('a ticket left unspawned by full slots counts under no reason', JSON.stringify
 // DS-1181 AC4: a ticket the spawn loop held behind a higher priority is recorded as priority, never slots.
 t('DS-1181 AC4 held counts a priority hold under priority', JSON.stringify(heldCounts({ collision: 0, unspawned: 1, why: 'memory', priority: 2 })),
   '{"collision":0,"memory":1,"lock":0,"usage":0,"priority":2,"worktree":0,"preview-build":0}');
-// DS-1705: an eligible ticket its worktree held is recorded with that cause, never as slots.
+// An eligible ticket its worktree held is recorded with that cause, never as slots.
 t('DS-1705 AC1 a worktree in use is its cause', busyReason('step'), 'worktree');
 t('DS-1705 AC2 a push waiting on the preview-build slots is preview-build', busyReason('slot'), 'preview-build');
 t('DS-1705 AC1/AC2 held_by records each busy ticket under its cause and the rest under slots',
