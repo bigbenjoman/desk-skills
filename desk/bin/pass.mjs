@@ -8666,9 +8666,8 @@ function withHistory(s, was) {
 // grounded in them (fix-tries.mjs withFailLines). Every failed job also keeps each path its failed log
 // names (`log_paths`) and those on its error lines (`log_fail_paths`), for the rerun a failure naming none
 // of the PR's files gets: the error lines are only the first few, and a runner's headings can fill them.
-// And the suites its log names failing with their FAIL lines and each line's suite (`log_suites`,
-// `log_fail_lines`, `log_fail_suites`, failure-class.mjs failingSuites), which a Fable try's diagnosis
-// must name one of.
+// And its failing suites, their FAIL lines and each line's suite (`log_suites`, `log_fail_lines`,
+// `log_fail_suites`, failure-class.mjs failingSuites), which a Fable try's diagnosis must name one of.
 function withErrors(s, was) {
   if (s.state !== 'OPEN') return s;
   const logReads = (c, old, needErrors) => {
