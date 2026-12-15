@@ -1,14 +1,38 @@
 // suite: bench (frozen tasks in throwaway checkouts, scored by hidden tests)
 // layer: L2
 // budget: 95 DS-1418 (whole bench runs: a checkout, a stub session and the hidden tests per task and arm; 76 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
-import { mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, rmSync, readdirSync, realpathSync, utimesSync } from 'node:fs';
-import { spawnSync, execFileSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { parseArgs, loadBenchTasks, armOrder, armSettings, reachAttempts, runKey, testRuns } from '../desk/bin/bench.mjs';
+import {
+  armOrder,
+  armSettings,
+  loadBenchTasks,
+  parseArgs,
+  reachAttempts,
+  runKey,
+  testRuns,
+} from '../desk/bin/bench.mjs';
 import { logTokens } from '../desk/bin/worker-cost.mjs';
 import { scratch } from './scratch.mjs';
+import {
+  execFileSync,
+  spawnSync,
+} from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import {
+  dirname,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
