@@ -613,12 +613,12 @@
         "path": "skills/ai-seo/"
       },
       "pin": {
-        "commit": "d9fcfab83",
-        "date": "2026-12-11"
+        "commit": "8ea2d17c9",
+        "date": "2026-12-13"
       },
       "license": "MIT",
       "notes": "Installed via `npx skills` 2026-09-27 (lock). All files incl. references/ and evals/ byte-identical; folder tree == lock skillFolderHash; current with upstream HEAD 5b2c000. Commit is the one that introduced this blob; it is also upstream HEAD.",
-      "tree_sha256": "4f4a21c9786cba4d05dc8aba8fb600f7fa0934ccfe9caad0d444b75fbf8f04b8"
+      "tree_sha256": "0dd4e500d6b29fec6e488ec0529e63b8bb9f6a4863f9dff1064933410b3fb38e"
     },
     "async-python-patterns": {
       "source": {
