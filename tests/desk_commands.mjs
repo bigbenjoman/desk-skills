@@ -71,7 +71,7 @@ export const COMMANDS = Object.freeze({
     'levers freeze': W, 'levers thaw': W, lines: R, 'batch-base': R, 'ticket-kind': R, 'ticketless-label': R, 'tracker-change': R,
     'branch-check': R, 'perm-or-unset': R, perm: R, config: R, 'merge-grant': R, key: R, model: R, effort: R, budget: R, ids: R,
     paths: R, 'take-batch': R, identity: R, 'git-author': R, sentry: R, 'sentry api': R, 'mem avail': R, 'mem used': R, 'mem rss': R,
-    'mem status': R, 'mem watch': W, heavy: R, 'test-scope': R, 'workspace-test': R, baseline: R, uuid: R, 'default-mode': R, unset: R,
+    'mem status': R, 'mem watch': W, heavy: R, 'test-scope': R, 'lint-scope': R, 'workspace-test': R, baseline: R, uuid: R, 'default-mode': R, unset: R,
     drift: R, forced: R, 'add-row': W, 'row set': W, 'port-in-use': R, ports: R, diff: R, 'machine get': R, 'machine why': R, 'machine wslconfig': R,
     'machine wslconfig set': W, 'machine calibrate': W, 'machine detect': R, 'machine propose': R, 'machine write': W, 'machine set': W, 'repo set': W,
     'costs detect': R, 'costs propose': R, 'costs write': W, 'costs show': R, 'logins list': R, 'logins check': R, 'logins set': W,

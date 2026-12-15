@@ -94,6 +94,10 @@
 //                                             DIR<TAB>CMD<TAB>FILES per suite to run (a workspace-test line per
 //                                             uncovered one), then UNCOVERED<TAB>DIR<TAB>WHY per touched workspace
 //                                             nothing runs
+//   node desk-env.mjs lint-scope [--push] [--base <ref>]   what a worker lints: scope=related|full|none, reason=,
+//                                             changed=, skipped=, then DIR<TAB>CMD<TAB>FILES per lint to run under
+//                                             the tsc lock; --push, the pre-push check, runs §4 Lint in full unless
+//                                             §4 Full lint before push is ci
 //   node desk-env.mjs workspace-test <dir>    run workspace package <dir>'s package.json test script there,
 //                                             capped for Vitest or Jest; PASS|FAIL line
 //   node desk-env.mjs baseline typecheck|lint  run §4 Typecheck or Lint here; with §4 Baseline checks on and a
@@ -132,7 +136,9 @@
 //                                             --concurrency, with its bounded form (UNBOUND), a §4 Unit tests item
 //                                             whose JEST_WORKER_CAP fallback turbo's strict env mode or a Jest
 //                                             config that does not read it keeps from Jest, with the file and
-//                                             what to add to it (NOCAP), a §4 Pre-merge steps item
+//                                             what to add to it (NOCAP), a §4 Lint item running ESLint over a
+//                                             whole package while §4 Related lint is unset, with the Related
+//                                             lint item to set (FULLLINT), a §4 Pre-merge steps item
 //                                             keyed to a job of several steps (JOBKEY), a command a required
 //                                             check runs that needs no secret or service and that no §4 Lint,
 //                                             Typecheck, Unit tests or Pre-push checks item runs (CICHECK), a
@@ -439,6 +445,7 @@ import {
 } from './desk-env.mjs';
 import * as M from './machine.mjs';
 import * as TS from './test-scope.mjs';
+import * as LS from './lint-scope.mjs';
 import { treeStatus } from './untracked.mjs';
 import { benchedModels } from './usage-files.mjs';
 import * as RC from './vmmem-reclaim.mjs';
@@ -476,6 +483,22 @@ const printRead = (cmd, id) => {
 };
 
 const deskEnvUsage = () => `usage: desk-env.mjs ${DESK_ENV_COMMANDS.join('|')}`;
+
+// A §4 command row's items as { dir, cmd }, none where the row is `none` or unset.
+const commandItems = (id) => { const v = configValues(id); return v && !isNone(v) ? v.map(parseCommandItem) : []; };
+// The branch's changes against its merge base with --base <ref> (origin/<default> by default):
+// committed, staged, unstaged and untracked, as test-scope.mjs parseNameStatus reads them.
+function branchChanges(name) {
+  const top = git(process.cwd(), 'rev-parse', '--show-toplevel');
+  if (!top) throw new Error(`desk-env ${name}: not inside a git work tree`);
+  const i = args.indexOf('--base');
+  const ref = i >= 0 && args[i + 1] ? args[i + 1] : `origin/${defaultBranch()}`;
+  const mergeBase = git(top, 'merge-base', 'HEAD', ref);
+  if (!mergeBase) throw new Error(`desk-env ${name}: no merge base between HEAD and ${ref}`);
+  const changes = TS.parseNameStatus([git(top, 'diff', '--name-status', '-M', mergeBase),
+    ...git(top, 'ls-files', '--others', '--exclude-standard').split('\n').filter(Boolean).map((p) => `?? ${p}`)].join('\n'));
+  return { top, ref, changes };
+}
 
 const [cmd, ...args] = process.argv.slice(2);
 if (process.env.DESK_AUTOPILOT_WORKER === '1' && WORKER_DENIED_WRITES.includes(`${cmd} ${args[0]}`)) {
@@ -901,18 +924,10 @@ try {
     case 'test-scope': {
       // What a worker tests before it pushes: the branch's changes against the merge base with
       // origin/<default> (committed, staged, unstaged and untracked), decided by test-scope.mjs.
-      const top = git(process.cwd(), 'rev-parse', '--show-toplevel');
-      if (!top) throw new Error('desk-env test-scope: not inside a git work tree');
-      const i = args.indexOf('--base');
-      const ref = i >= 0 && args[i + 1] ? args[i + 1] : `origin/${defaultBranch()}`;
-      const mergeBase = git(top, 'merge-base', 'HEAD', ref);
-      if (!mergeBase) throw new Error(`desk-env test-scope: no merge base between HEAD and ${ref}`);
-      const changes = TS.parseNameStatus([git(top, 'diff', '--name-status', '-M', mergeBase),
-        ...git(top, 'ls-files', '--others', '--exclude-standard').split('\n').filter(Boolean).map((p) => `?? ${p}`)].join('\n'));
-      const items = (id) => { const v = configValues(id); return v && !isNone(v) ? v.map(parseCommandItem) : []; };
-      const relatedItems = items('related-test-cmd');
+      const { top, ref, changes } = branchChanges('test-scope');
+      const relatedItems = commandItems('related-test-cmd');
       const pkgs = TS.workspacePackages(top);
-      const suites = { relatedItems, fullItems: items('test-cmd') };
+      const suites = { relatedItems, fullItems: commandItems('test-cmd') };
       let d = TS.decide(changes, { shared: TS.sharedPackages(pkgs), related: relatedItems.length > 0 });
       // With §4 Large related runs `ci`, the one Related tests command, where it plans its own runs, says
       // whether the change reaches most suites. A plan that fails leaves the decision as it was. The plan
@@ -935,6 +950,22 @@ try {
       for (const r of TS.runs(d, suites)) console.log(`${r.dir}\t${r.cmd}\t${r.files.join(' ')}`);
       for (const w of loose.filter((x) => x.test)) console.log(`.\tdesk-env workspace-test ${w.dir}\t`);
       for (const w of loose.filter((x) => !x.test)) console.log(`UNCOVERED\t${label(w)}\thas a changed file no §4 Related or Unit tests item covers and no package.json test script: nothing ran for it, so the PR's Testing names it untested and never says its tests passed`);
+      break;
+    }
+    case 'lint-scope': {
+      // What a worker lints (lint-scope.mjs lintRuns): §4 Related lint on its changed files, or §4 Lint in
+      // full. --push is the pre-push check, which keeps §4 Lint in full unless §4 Full lint before push
+      // is `ci`, so CI's lint is the full one.
+      const { changes } = branchChanges('lint-scope');
+      const fullItems = commandItems('lint-cmd');
+      const ci = String(configValue('full-lint') ?? '').trim().toLowerCase() === 'ci';
+      let d = LS.lintRuns(changes, { relatedItems: commandItems('related-lint-cmd'), fullItems });
+      if (args.includes('--push') && !ci && d.scope === 'related') d = { ...d, scope: 'full', reason: '--push and §4 Full lint before push is local', skipped: [], runs: fullItems.map((i) => ({ ...i, files: [] })) };
+      console.log(`scope=${d.scope}`);
+      console.log(`reason=${d.reason}`);
+      console.log(`changed=${d.files.length}`);
+      console.log(`skipped=${d.skipped.length}${d.skipped.length ? ` (under no Lint item, or a kind its linter does not read: ${d.skipped.join(' ')})` : ''}`);
+      for (const r of d.runs) console.log(`${r.dir}\t${r.cmd}\t${r.files.join(' ')}`);
       break;
     }
     case 'workspace-test': {

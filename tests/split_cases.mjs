@@ -359,6 +359,7 @@ export const SPLITS = [
       ['DS-1531', 'that gate belongs to a session with a human in it', 1],
       ['DS-1531', 'The code reviewer (config §4 People) reads findings on the PR.', 1],
       ['DS-1588', '```bash desk-env test-scope # scope=related|full|none', 1], // test-scope also says full-ci
+      ['DS-1644', 'The typecheck takes the same lock, so typecheck and tests never overlap.', 1], // shortened for lint-scope's pre-push line
     ],
   },
 ];

@@ -43,9 +43,8 @@ work, record each suite in your verification and the PR's Testing as `not run lo
 busy (<holder>); CI's required tests cover it`, print one `engineering` `AUTOPILOT_DECISION` naming
 them and the holder, and carry on. A typecheck or lint does the same. A started run is yours: fix what fails.
 
-The typecheck takes the same lock, so typecheck and tests never overlap. Screenshot capture uses
-`with-lock.sh browser`: a dev server plus Chromium is hundreds of MB, not ten GB, and should not
-queue behind a suite. **Never end your turn with a suite running in the background**: `claude -p`
+The typecheck takes the same lock: it never overlaps a suite. Screenshot capture uses
+`with-lock.sh browser` (a dev server plus Chromium, hundreds of MB), never queueing behind a suite. **Never end your turn with a suite running in the background**: `claude -p`
 kills it when the turn ends. A Stop hook blocks your first attempt to, naming the task; a second
 attempt ends the turn and your log records the rule as broken. A suite your tool timeout moved to the
 background is still yours: wait for it with `desk-wait.mjs`, above; stop a server with `TaskStop`. Only a
@@ -68,8 +67,8 @@ suites.** CI runs the full suites on every push regardless. Pre-push checks are 
 "Before every push": `~/.claude/desk/bin/with-lock.sh tsc -- bash scripts/desk/pre-push.sh --head`
 where `desk-env cmds pre-push-checks` prints items, or if absent each `desk-env cmds pre-push-checks` item, locked, all passed.
 **Where it prints nothing**, run `~/.claude/desk/bin/with-lock.sh tsc --cwd <DIR> -- <typecheck CMD>` per
-`desk-env cmds typecheck-cmd` item, then `~/.claude/desk/bin/with-lock.sh tsc --cwd <DIR> -- <lint CMD>`
-per `lint-cmd` item. `desk-env test-scope` picks the tests from your branch's changes since the merge base with
+`desk-env cmds typecheck-cmd` item, then `~/.claude/desk/bin/with-lock.sh tsc --cwd <DIR> -- <CMD> <FILES>`
+per line `desk-env lint-scope --push` prints. `desk-env test-scope` picks the tests from your branch's changes since the merge base with
 `origin/<default>`, untracked files included:
 
 ```bash

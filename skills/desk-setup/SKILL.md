@@ -205,15 +205,15 @@ location: a path only, never the token.
   `STALLS`, `GRANT` or `DONTASK` line is offered as a change, never made without an answer;
   nothing else is asked unless the user names it.
 - A `MISSING` §4 Sentry row: follow step 1's *Sentry*, re-run paragraph too.
-- Each `desk-env drift` line below is offered whether or not the user asked to change the row.
-- An `UNBOUND` line names a §4 Unit tests or Typecheck item with no worker cap (Jest) or no
-  `--concurrency` (`turbo run`). Offer the bounded form it prints.
+- Each drift line below is offered whether or not the user asked to change the row.
+- An `UNBOUND` line names a Unit tests or Typecheck item with no Jest worker cap or turbo
+  `--concurrency`, a `FULLLINT` a whole-package ESLint Lint item: offer the item it prints.
 - A `NODEV` line is offered as a §4 Dev server item for that directory, as
-  step 1's *Dev server* proposes it. Each app a
+  step 1's *Dev server* says. Each app a
   §4 Dev server item names with no §4 Test sign-in item (`desk-env drift --app <dir>` prints
   `NOSIGNIN`) is asked for one, as step 1's *Test sign-in* proposes it.
-- An `INVALID` line names a row whose value does not fit the form desk reads it
-  in, with the item and the form expected. Offer a value in that form.
+- An `INVALID` line names a row whose value does not fit the form desk reads,
+  with the item and the form expected. Offer a value in that form.
 - A `CONFLICT` line names a row set against the value another row settles it
   to (a Jira permission at `yes` with §4 Tracker `none`, say); `desk-env forced` lists every such
   rule this config triggers. Offer the settled value.
