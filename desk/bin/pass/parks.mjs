@@ -204,6 +204,13 @@ function* settleClear(t, s) {
     yield* requeueCleared(t, null, `${t.key}: answered since its park, so "${cond}", which ${why}, no longer holds it`, s);
     return;
   }
+  // A park on a blocker that holds only the merge (merge_after) never holds the build: built now, once.
+  const again = t.prev_park?.clears_when?.kind === 'ticket-done' && t.prev_park.clears_when.ticket === c.ticket;
+  if (!r.holds && c.kind === 'ticket-done' && keysOf(t.merge_after).includes(c.ticket) && !needsSession(t) && !again) {
+    const what = `${c.ticket} holds only this ticket's merge, not its build: build now through to the PR; the merge driver holds the merge until ${c.ticket} is Done`;
+    yield* requeueCleared(t, what, `${t.key}: parked on "${cond}", which holds only its merge`, s);
+    return;
+  }
   if (r.error) { yield say(t.key, 'clears', `${t.key}: could not check "${cond}" (${r.error}): left parked`); return; }
   // A condition that can never hold no longer moves by itself: recorded none, so needs-you puts the park
   // to the person with why (park.stale).
