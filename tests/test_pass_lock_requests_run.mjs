@@ -2,7 +2,7 @@
 // layer: L1
 import { lockRequestsRun } from '../desk/bin/pass/lock-requests-run.mjs';
 import { scratch } from './scratch.mjs';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 let fails = 0;
 const j = (x) => JSON.stringify(x);
@@ -15,9 +15,9 @@ const want = (ticket, o = {}) => ({ want: `W-${ticket}`, pool: 'slot:heavy', uni
 const store = (...wants) => writeFileSync(STORE, JSON.stringify({ leases: [], wants }));
 const left = () => JSON.parse(readFileSync(STORE, 'utf8')).wants.map((w) => w.resumable.ticket);
 const ON = { 'lease-kinds': 'slot=on', 'lock-durable-requests': 'on', 'lock-exit-resume': 'on' };
-const run = ({ rows = ON, dry = true, report = { failed: [] } } = {}) => lockRequestsRun({
-  env: { machineValue: (k) => rows[k] ?? null, repoSlug: () => 'acme__web', lockDir: () => join(T, 'locks'), psRows: () => [] },
-  dry, queueFile: join(T, 'queue.json'), tickets: () => ({}), report,
+const run = ({ rows = ON, dry = true, report = { failed: [] }, tickets = {}, rerun, stateDir = () => join(T, 'state') } = {}) => lockRequestsRun({
+  env: { machineValue: (k) => rows[k] ?? null, repoSlug: () => 'acme__web', lockDir: () => join(T, 'locks'), psRows: () => [], stateDir },
+  dry, queueFile: join(T, 'queue.json'), tickets: () => tickets, rerun, report,
 });
 const OFFER = { offered: '2026-12-01T10:10:00Z' };
 const OFF = { ...ON, 'lock-exit-resume': 'off' };
@@ -41,6 +41,27 @@ t('DS-1149 with the lever off, a dry run drops nothing and the park clears, sayi
 const off = run({ rows: OFF, dry: false });
 t('DS-1149 with the lever off, this repo\'s away requests are dropped before any resume starts, another repo\'s kept, and the park clears',
   [left(), off.parkFree('DS-3', 'test').holds], [['DS-5'], true]);
+
+// DS-1701: the snapshot reads whether each triaged ticket's worker printed AUTOPILOT_DONE from its log.
+{
+  const logs = join(T, 'state', 'logs');
+  mkdirSync(logs, { recursive: true });
+  const said = (text) => `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text }] } })}\n`;
+  writeFileSync(join(logs, 'DS-20.log'), said('AUTOPILOT_DONE: PR #7'));
+  writeFileSync(join(logs, 'DS-21.log'), said('AUTOPILOT_STAGE: 3/9 implement'));
+  mkdirSync(join(logs, 'DS-22.log'));
+  writeFileSync(join(logs, 'DS-24.log'), said('AUTOPILOT_DONE: PR #8'));
+  store(...['DS-20', 'DS-21', 'DS-22', 'DS-23', 'DS-24', 'DS-25'].map((k) => want(k)));
+  const tk = Object.fromEntries(['DS-20', 'DS-21', 'DS-22', 'DS-23'].map((k) => [k, { key: k, state: 'triaged' }]));
+  tk['DS-24'] = { key: 'DS-24', state: 'running' };
+  const snap = run({ tickets: tk }).snapshot();
+  t('DS-1701 AC1 AC2 AC3 a printed AUTOPILOT_DONE reads true, another log or none false, a log that cannot be read null; only triaged tickets are read',
+    Object.fromEntries(snap.finished), { 'DS-20': true, 'DS-21': false, 'DS-22': null, 'DS-23': false });
+  t('DS-1701 a ticket AUTOPILOT_RERUN lets run again is not read as finished',
+    run({ tickets: tk, rerun: (k) => k === 'DS-20' }).snapshot().finished.get('DS-20'), false);
+  t('DS-1701 AC3 a state folder that cannot be found reads nothing, so nothing is dropped',
+    [run({ tickets: tk, stateDir: () => { throw new Error('no state'); } }).snapshot()].map((x) => [x.tickets, x.finished]), [[null, null]]);
+}
 
 writeFileSync(STORE, 'not json');
 const why = (f) => { try { f(); return null; } catch (e) { return e.message.split(':')[0]; } };

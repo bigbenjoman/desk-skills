@@ -35,6 +35,23 @@ t('DS-1178 a dry run drops nothing and moves nothing, and says what it would dro
 t('DS-1149 once lock-exit-resume no longer acts, every away request of this repo is dropped, so a resume already requeued queues afresh',
   whenOff([req('DS-3'), req('DS-6', { offered: '2026-12-01T10:10:00Z' }), req('DS-4', { away: null }), req('DS-7', { repo: 'other__repo' })], 'acme__web').map((d) => [d.repo, d.ticket]), [['acme__web', 'DS-3'], ['acme__web', 'DS-6']]);
 
+// DS-1701: a triaged ticket whose worker already printed AUTOPILOT_DONE is never respawned, so its request goes.
+{
+  const fin = new Map(Object.entries({
+    'DS-10': { key: 'DS-10', state: 'triaged' }, 'DS-11': { key: 'DS-11', state: 'triaged' }, 'DS-12': { key: 'DS-12', state: 'triaged' },
+  }));
+  const s = (finished) => ({ requests: ['DS-10', 'DS-11', 'DS-12'].map((k) => req(k)), tickets: fin, finished, repo: 'acme__web', dry: false });
+  const got = decideLockRequests(s(new Map([['DS-10', true], ['DS-11', false], ['DS-12', null]])));
+  t('DS-1701 AC1 a triaged ticket whose worker printed AUTOPILOT_DONE has its away request dropped, and the line names it',
+    [drops(got), got.filter((a) => a.type === 'out').map((a) => a.line)],
+    [['DS-10'], ["DS-10 lock request: DS-10's worker already finished (it printed AUTOPILOT_DONE), so its lock request is dropped"]]);
+  t('DS-1701 AC2 one whose worker has not finished is kept', endedWhy('DS-11', fin.get('DS-11'), false), null);
+  t('DS-1701 AC3 one whose finished marker could not be read is kept, and with none read at all nothing is dropped',
+    [endedWhy('DS-12', fin.get('DS-12'), null), drops(decideLockRequests(s(null)))], [null, []]);
+  t('DS-1701 a running or lock-parked ticket is not judged by an earlier run\'s marker',
+    [endedWhy('DS-4', tickets.get('DS-4'), true), endedWhy('DS-3', tickets.get('DS-3'), true)], [null, null]);
+}
+
 // DS-1149: a `lock <class> free` park holds once the ticket's request is offered its slot, idle or gone.
 const at = { repo: 'acme__web', ticket: 'DS-3', pool: 'test' };
 const holds = (rows, o = at) => lockFree(rows, o).holds;
