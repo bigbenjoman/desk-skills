@@ -1,7 +1,7 @@
 // suite: roadmap sync (the roadmap page's per-ticket measures kept to the levers view once a day)
 // layer: L1
 // covers: desk/bin/roadmap-sync.mjs
-// A fixture levers view and a fixture page in Confluence storage format. Confluence and Secrets Manager
+// A fixture levers view and a fixture page in Confluence storage format. Confluence and desk's Atlassian sign-in
 // are stubbed: no call leaves the suite.
 import { join } from 'node:path';
 import { scratch } from './scratch.mjs';
@@ -46,11 +46,19 @@ const PAGE = `${BEFORE}<h3>Per-ticket measures and the plan</h3><p>Built daily.<
   t('a missing column: refused', R.rewriteTable(PAGE.replace('<p>Last week</p>', '<p>Week</p>'), cells).error, 'the table has no Last week column');
 }
 
-// ---- links and the secret ----
+// ---- links and the sign-in ----
 t('a page link', R.pageOf('https://desk-skills.atlassian.net/wiki/spaces/~5570/pages/65870/Desk+roadmap'), { site: 'https://desk-skills.atlassian.net', id: '65870' });
 t('not a page link', R.pageOf('https://example.com/roadmap'), null);
-t('a secret that is not the JSON object never names its value', R.authOf('s3cret-value-xyz'), { error: 'it is not a JSON object with "email" and "token"' });
-t('Basic auth from the secret', R.authOf('{"email":"a@b.c","token":"tok"}').auth, Buffer.from('a@b.c:tok').toString('base64'));
+t('a page off Atlassian Cloud gets no token', R.pageOf('https://evil.example.com/wiki/spaces/X/pages/65870/Desk'), null);
+{
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  const dir = join(T, 'creds');
+  mkdirSync(dir, { recursive: true });
+  t('no sign-in files: an error naming the folder, not a token', R.atlassianAuth(dir), { error: `desk's Atlassian sign-in (jira-email and atlassian-token in ${dir}) is missing or empty` });
+  writeFileSync(join(dir, 'jira-email'), 'a@b.c\n');
+  writeFileSync(join(dir, 'atlassian-token'), ' tok \n');
+  t('Basic auth from the files desk-jira reads, whitespace dropped', R.atlassianAuth(dir).auth, Buffer.from('a@b.c:tok').toString('base64'));
+}
 
 // ---- the daily run ----
 const DAY = Date.parse('2026-12-15T09:00:00Z');
@@ -69,7 +77,8 @@ const stubConfluence = (body = PAGE) => {
 };
 const cfgOf = (rows) => (id) => rows[id] ?? null;
 const URL = 'https://desk-skills.atlassian.net/wiki/spaces/~5570/pages/65870/Desk+roadmap';
-const SECRET = () => ({ value: '{"email":"a@b.c","token":"tok"}' });
+const CREDS = () => ({ auth: Buffer.from('a@b.c:tok').toString('base64') });
+const NO_CREDS = () => ({ error: 'desk\'s Atlassian sign-in (jira-email and atlassian-token in /x) is missing or empty' });
 {
   const state = join(T, 'unset');
   t('row unset: nothing runs', await R.run({ now: DAY, state, cfg: cfgOf({}), readView: () => viewOf(24.42) }), []);
@@ -78,36 +87,34 @@ const SECRET = () => ({ value: '{"email":"a@b.c","token":"tok"}' });
 {
   const state = join(T, 'dry');
   const c = stubConfluence();
-  const lines = await R.run({ now: DAY, state, cfg: cfgOf({ 'roadmap-page': URL }), readView: () => viewOf(24.42), fetch: c.fetch });
-  t('no token secret: writes nothing and says what it would', lines, ['roadmap sync: §4 Roadmap token secret is unset, so nothing was written; it would write Cost per ticket: $24.42 to date, $17.52 before levers, $29.05 last week; Tokens per ticket: 43.8M to date, 38.9M before levers, 47.4M last week; Time per ticket: 8.5h to date, — before levers, 8.6h last week; Fix tries per ticket: 1.07 to date, 0.13 before levers, 1.34 last week']);
-  t('no token secret: Confluence is never called', c.calls, []);
-  t('a second run the same day does nothing', await R.run({ now: DAY + 3600e3, state, cfg: cfgOf({ 'roadmap-page': URL }), readView: () => viewOf(24.42), fetch: c.fetch }), []);
-  const bad = await R.run({ now: NEXT, state, cfg: cfgOf({ 'roadmap-page': URL, 'roadmap-secret': 'desk/x' }), readView: () => viewOf(24.42), fetch: c.fetch, secret: () => ({ error: 'AccessDenied' }) });
-  t('an unreadable secret writes nothing', bad[0].startsWith('roadmap sync: secret desk/x could not be read (AccessDenied), so nothing was written'), true);
+  const lines = await R.run({ now: DAY, state, cfg: cfgOf({ 'roadmap-page': URL }), readView: () => viewOf(24.42), fetch: c.fetch, creds: NO_CREDS });
+  t('no sign-in: writes nothing and says what it would', lines, ['roadmap sync: desk\'s Atlassian sign-in (jira-email and atlassian-token in /x) is missing or empty, so nothing was written; it would write Cost per ticket: $24.42 to date, $17.52 before levers, $29.05 last week; Tokens per ticket: 43.8M to date, 38.9M before levers, 47.4M last week; Time per ticket: 8.5h to date, — before levers, 8.6h last week; Fix tries per ticket: 1.07 to date, 0.13 before levers, 1.34 last week']);
+  t('no sign-in: Confluence is never called', c.calls, []);
+  t('a second run the same day does nothing', await R.run({ now: DAY + 3600e3, state, cfg: cfgOf({ 'roadmap-page': URL }), readView: () => viewOf(24.42), fetch: c.fetch, creds: NO_CREDS }), []);
 }
 {
   const state = join(T, 'live');
   const c = stubConfluence();
-  const cfg = cfgOf({ 'roadmap-page': URL, 'roadmap-secret': 'desk/confluence-roadmap' });
-  const first = await R.run({ now: DAY, state, cfg, readView: () => viewOf(24.42), fetch: c.fetch, secret: SECRET });
+  const cfg = cfgOf({ 'roadmap-page': URL });
+  const first = await R.run({ now: DAY, state, cfg, readView: () => viewOf(24.42), fetch: c.fetch, creds: CREDS });
   t('with the token: one new page version', first, ['roadmap sync: published version 8, changing cost Now, tokens Now']);
   t('with the token: read then written once', c.calls, ['GET', 'PUT']);
-  const second = await R.run({ now: NEXT, state, cfg, readView: () => viewOf(24.42), fetch: c.fetch, secret: SECRET });
+  const second = await R.run({ now: NEXT, state, cfg, readView: () => viewOf(24.42), fetch: c.fetch, creds: CREDS });
   t('unchanged figures the next day publish nothing', second, ['roadmap sync: the page already shows Cost per ticket: $24.42 to date, $17.52 before levers, $29.05 last week; Tokens per ticket: 43.8M to date, 38.9M before levers, 47.4M last week; Time per ticket: 8.5h to date, — before levers, 8.6h last week; Fix tries per ticket: 1.07 to date, 0.13 before levers, 1.34 last week']);
   t('unchanged figures: read, not written', c.calls, ['GET', 'PUT', 'GET']);
   t('no crossing raises no item', readAsks(state).length, 0);
   // Cost falls under its before-levers figure: one item, and no second one while it stays there.
-  const third = await R.run({ now: NEXT + 24 * 3600e3, state, cfg, readView: () => viewOf(16.9), fetch: c.fetch, secret: SECRET });
+  const third = await R.run({ now: NEXT + 24 * 3600e3, state, cfg, readView: () => viewOf(16.9), fetch: c.fetch, creds: CREDS });
   t('a crossing is logged', third[0], 'roadmap sync: raised a needs-you item: Cost per ticket is now under the $17.52 before levers ($16.90 to date)');
   t('a crossing raises one needs-you item', readAsks(state).map((a) => a.text), ['Roadmap: Cost per ticket is now under the $17.52 before levers ($16.90 to date), so its status may need to change (it was over)']);
-  await R.run({ now: NEXT + 48 * 3600e3, state, cfg, readView: () => viewOf(16.8), fetch: c.fetch, secret: SECRET });
+  await R.run({ now: NEXT + 48 * 3600e3, state, cfg, readView: () => viewOf(16.8), fetch: c.fetch, creds: CREDS });
   t('staying under raises no second item', readAsks(state).length, 1);
   // Within 1% of before levers is level, as the Overview tile reads it: one item, not one per wobble.
-  await R.run({ now: NEXT + 72 * 3600e3, state, cfg, readView: () => viewOf(17.6), fetch: c.fetch, secret: SECRET });
-  await R.run({ now: NEXT + 96 * 3600e3, state, cfg, readView: () => viewOf(17.45), fetch: c.fetch, secret: SECRET });
+  await R.run({ now: NEXT + 72 * 3600e3, state, cfg, readView: () => viewOf(17.6), fetch: c.fetch, creds: CREDS });
+  await R.run({ now: NEXT + 96 * 3600e3, state, cfg, readView: () => viewOf(17.45), fetch: c.fetch, creds: CREDS });
   t('hovering at before levers raises one item, not one per side', readAsks(state).map((a) => a.text.split(',')[0]), ['Roadmap: Cost per ticket is now under the $17.52 before levers ($16.90 to date)', 'Roadmap: Cost per ticket is now about level with the $17.52 before levers ($17.60 to date)']);
   const failing = { fetch: async () => ({ ok: false, status: 403 }) };
-  const err = await R.run({ now: NEXT + 120 * 3600e3, state, cfg, readView: () => viewOf(16.8), ...failing, secret: SECRET });
+  const err = await R.run({ now: NEXT + 120 * 3600e3, state, cfg, readView: () => viewOf(16.8), ...failing, creds: CREDS });
   t('an HTTP failure writes nothing and names the status, not the token', err.slice(-1), ['roadmap sync: GET https://desk-skills.atlassian.net/wiki/api/v2/pages/65870 returned HTTP 403, so nothing was written; the next day\'s run tries again']);
 }
 
@@ -115,7 +122,7 @@ const SECRET = () => ({ value: '{"email":"a@b.c","token":"tok"}' });
   // The table gone from the page: nothing written, and one needs-you item says so.
   const state = join(T, 'broken');
   const c = stubConfluence('<h2>Desk roadmap</h2><p>No measures here.</p>');
-  const lines = await R.run({ now: DAY, state, cfg: cfgOf({ 'roadmap-page': URL, 'roadmap-secret': 'desk/confluence-roadmap' }), readView: () => viewOf(24.42), fetch: c.fetch, secret: SECRET });
+  const lines = await R.run({ now: DAY, state, cfg: cfgOf({ 'roadmap-page': URL }), readView: () => viewOf(24.42), fetch: c.fetch, creds: CREDS });
   t('a missing table writes nothing', c.calls, ['GET']);
   t('a missing table is logged', lines[0].startsWith('roadmap sync: no "Per-ticket measures and the plan" heading on the page, so nothing was written and a needs-you item says so'), true);
   t('a missing table raises one needs-you item', readAsks(state).map((a) => a.text), ['Roadmap: the page\'s measures table was not updated: no "Per-ticket measures and the plan" heading on the page']);

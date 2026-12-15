@@ -7,18 +7,18 @@
 //   roadmap-sync.mjs run    today's update, once: a later run the same day does nothing
 //   roadmap-sync.mjs show   the figures it would write, sending and recording nothing
 //
-// The page is written through the Confluence REST API with the token held in the Secrets Manager secret
-// §4 Roadmap token secret names, a JSON object { "email", "token" }. Without it nothing is written, and
+// The page is written through the Confluence REST API with desk's own Atlassian credentials, the
+// jira-email and atlassian-token files desk-jira signs in with (beside this repo's config). Without them
+// nothing is written, and
 // the run says what it would have written.
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { addAsk } from './asks.mjs';
 import { isNone } from './config-schema.mjs';
-import { configValue, repoStateOf, stateDir } from './desk-env.mjs';
+import { configValue, credsDir, repoStateOf, stateDir } from './desk-env.mjs';
 import { utcDay } from './desk-spend.mjs';
 import { tryLock, unlock } from './dir-lock.mjs';
-import { awsSecret } from './host-actions.mjs';
 import { MET, TILES, figure, sideOf } from './levers-page.mjs';
 import { leversDir } from './levers-view.mjs';
 import { checkItem } from './needs-you-contract.mjs';
@@ -90,9 +90,9 @@ export function rewriteTable(body, cells, heading = TABLE_HEADING) {
 }
 
 // ---- Confluence ----------------------------------------------------------------------------------
-// The site and page id of a Confluence page link, or null.
+// The site and page id of a Confluence Cloud page link, or null: desk's token goes to no other host.
 export function pageOf(url) {
-  const m = /^(https:\/\/[^/]+)\/wiki\/.*?\/pages\/(\d+)(?:[/?#]|$)/.exec(String(url ?? '').trim());
+  const m = /^(https:\/\/[a-z0-9-]+\.atlassian\.net)\/wiki\/.*?\/pages\/(\d+)(?:[/?#]|$)/i.exec(String(url ?? '').trim());
   return m ? { site: m[1], id: m[2] } : null;
 }
 async function call(fetch, url, auth, init = {}) {
@@ -111,12 +111,14 @@ export async function putPage(fetch, { site, id }, auth, page, body) {
     version: { number: page.version + 1, message: 'desk: per-ticket measures from the levers view' } }) });
   return j.version?.number ?? page.version + 1;
 }
-// Basic auth from the secret's JSON, never naming the value in an error.
-export function authOf(value) {
-  let o = null;
-  try { o = JSON.parse(value); } catch { /* not JSON */ }
-  if (!o?.email || !o?.token) return { error: 'it is not a JSON object with "email" and "token"' };
-  return { auth: Buffer.from(`${o.email}:${o.token}`).toString('base64') };
+// Basic auth from desk's Atlassian email and token files, as desk-jira reads them (whitespace dropped),
+// never naming the token in an error.
+export function atlassianAuth(dir = credsDir()) {
+  const read = (name) => { try { return readFileSync(join(dir, name), 'utf8').replace(/\s+/g, ''); } catch { return ''; } };
+  const email = read('jira-email');
+  const token = read('atlassian-token');
+  if (!email || !token) return { error: `desk's Atlassian sign-in (jira-email and atlassian-token in ${dir}) is missing or empty` };
+  return { auth: Buffer.from(`${email}:${token}`).toString('base64') };
 }
 
 // ---- the daily run -------------------------------------------------------------------------------
@@ -140,7 +142,7 @@ function raiseCrossing(state, k, f, was, now) {
 
 // -> the lines to log; none where the row is unset or today's run is done.
 export async function run({ now = Date.now(), cfg = configValue, state = repoStateOf(stateDir()),
-  readView = () => JSON.parse(readFileSync(join(leversDir(), 'view.json'), 'utf8')), secret = awsSecret, fetch = globalThis.fetch } = {}) {
+  readView = () => JSON.parse(readFileSync(join(leversDir(), 'view.json'), 'utf8')), creds = atlassianAuth, fetch = globalThis.fetch } = {}) {
   const url = cfg('roadmap-page');
   if (!url || isNone(url)) return [];
   const page = pageOf(url);
@@ -171,21 +173,17 @@ export async function run({ now = Date.now(), cfg = configValue, state = repoSta
       });
       addAsk(state, `Roadmap: the page's measures table was not updated: ${why}`, now, { contract: checked.contract });
     };
-    lines.push(await publish({ cfg, page, cells, secret, fetch, broken }));
+    lines.push(await publish({ page, cells, creds, fetch, broken }));
     mkdirSync(state, { recursive: true });
     writeFileSync(file, `${JSON.stringify({ day, at: new Date(now).toISOString(), statuses: { ...rec.statuses, ...Object.fromEntries(Object.entries(statuses).filter(([, s]) => s)) } })}\n`);
     return lines;
   } finally { unlock(lock); }
 }
 
-async function publish({ cfg, page, cells, secret, fetch, broken }) {
+async function publish({ page, cells, creds, fetch, broken }) {
   const would = `it would write ${summary(cells)}`;
-  const id = cfg('roadmap-secret');
-  if (!id || isNone(id)) return `roadmap sync: §4 Roadmap token secret is unset, so nothing was written; ${would}`;
-  const got = secret(id);
-  if (got.error) return `roadmap sync: secret ${id} could not be read (${got.error}), so nothing was written; ${would}`;
-  const a = authOf(got.value);
-  if (a.error) return `roadmap sync: secret ${id} could not be used (${a.error}), so nothing was written; ${would}`;
+  const a = creds();
+  if (a.error) return `roadmap sync: ${a.error}, so nothing was written; ${would}`;
   try {
     const current = await getPage(fetch, page, a.auth);
     const r = rewriteTable(current.body, cells);
