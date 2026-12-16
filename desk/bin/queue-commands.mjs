@@ -34,7 +34,7 @@ export const QUEUE_COMMANDS = Object.freeze({
   running: [],
   drop: ['--if-unclaimed'],
   'drop-worktree': [],
-  merged: ['--pr', '--head', '--head-sha', '--base', '--by'],
+  merged: ['--pr', '--head', '--head-sha', '--base', '--by', '--elsewhere'],
   'next-pass': [],
   get: [],
   'merge-after': [],

@@ -2509,10 +2509,11 @@ switch (cmd) {
     const pr = got['--pr']?.v ?? null;
     const head = got['--head']?.v ?? null;
     const sha = got['--head-sha']?.v ?? null;
+    const elsewhere = got['--elsewhere']?.v ?? null;
     const [key, time] = args.filter((_, i) => !Object.values(got).some((f) => f != null && (i === f.i || i === f.i + 1)));
-    if (!key || (pr != null && !/^\d+$/.test(pr)) || [head, got['--base']?.v, got['--by']?.v].some((v) => v === '' || v?.startsWith('--'))
+    if (!key || (pr != null && !/^\d+$/.test(pr)) || [head, got['--base']?.v, got['--by']?.v, elsewhere].some((v) => v === '' || v?.startsWith('--'))
       || (sha != null && !isSha(sha))) {
-      throw new Error('usage: queue.mjs merged <TICKET> [<ISO time>] [--pr <n> [--head <branch>] [--head-sha <sha>] [--base <branch>]] [--by <who>]');
+      throw new Error('usage: queue.mjs merged <TICKET> [<ISO time>] [--pr <n> [--head <branch>] [--head-sha <sha>] [--base <branch>] [--elsewhere <owner/repo>]] [--by <who>]');
     }
     const t = ticket(q, key);
     const when = time ?? new Date().toISOString();
@@ -2547,11 +2548,11 @@ switch (cmd) {
     // One PR can finish several tickets: a ticket done by this PR (done_by, pass/parks.mjs doneByFields) takes
     // its merge time, as blockerThrough reads it, so what is held behind that ticket is released. It gets
     // merged_at alone, as doneByFields writes it: the PR's merge record stays its own ticket's. Only a merge in
-    // this repo counts: needs-you records another repo's PR here by number (elsewhereDone), which a local
-    // done_by of the same number must not read as merged.
-    const here = hereRepo(), { url } = recordedPr(t, pr);
-    const local = pr != null && (!url || (!!here && repoOfPr(url) === repoOfPr(`https://github.com/${here}/pull/`)));
-    const doneBy = local ? Object.values(q.tickets).filter((o) => o !== t && o.done_by?.pr != null && Number(o.done_by.pr) === Number(pr)) : [];
+    // this repo counts: needs-you records another repo's PR here by number (elsewhereDone), saying so with
+    // --elsewhere, and a local done_by of the same number must not read that as merged. The caller says it,
+    // rather than a url compared with the remote's spelling, which a rename leaves behind (pass.mjs hereRepo).
+    const doneBy = pr != null && elsewhere == null
+      ? Object.values(q.tickets).filter((o) => o !== t && o.done_by?.pr != null && Number(o.done_by.pr) === Number(pr)) : [];
     for (const o of doneBy) {
       if (o.merged_at != null) continue;
       o.merged_at = new Date(when).toISOString();

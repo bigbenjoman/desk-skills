@@ -213,7 +213,8 @@ for (const state of ['MERGED', 'CLOSED']) {
   const f = fixture({ version: 1, batch: 'b', base: 'feat/batch', tickets: {
     A: tk('A', { state: 'done', done_by: { pr: 880 } }),
     A2: tk('A2', { state: 'done', done_by: { pr: '880' } }),
-    B: tk('B', { state: 'done', result: { pr: 880 }, pr_status: { pr: 880, state } }),
+    // B's status names its PR under a spelling no remote here has (a renamed repo): still this repo's merge.
+    B: tk('B', { state: 'done', result: { pr: 880 }, pr_status: { pr: 880, state, url: 'https://github.com/renamed/repo/pull/880' } }),
     C: tk('C', { state: 'parked', held_by: 'A|B', park: { question: 'held by orchestrator: blocked by A, B' } }),
     D: tk('D', { state: 'done', done_by: { pr: 881 } }),
     E: tk('E', { state: 'done' }),
@@ -235,13 +236,12 @@ for (const state of ['MERGED', 'CLOSED']) {
     t('DS-1715 other PRs and done tickets with no PR get no merge', `${q.tickets.D.merged_at} ${q.tickets.E.merged_at}`, 'undefined undefined');
     qm('merged', 'B', '2026-12-16T10:00:00Z', '--pr', '880');
     t('DS-1715 a repeated record keeps the first merge time', read(f).tickets.A.merged_at, at);
+    t('DS-1715 --elsewhere with no value is refused', qm('merged', 'B', '--pr', '880', '--elsewhere').status === 0, false);
   } else {
     // PR 880 closed unmerged: nothing records its merge. Another PR's merge, and another repo's PR of the
-    // same number (needs-you's elsewhereDone records one by number), must not finish A.
+    // same number (needs-you's elsewhereDone records one by number, with --elsewhere), must not finish A.
     t('DS-1715 AC2 another PR\'s merge record succeeds', qm('merged', 'E', at, '--pr', '999').status, 0);
-    const foreign = JSON.stringify({ pr: 880, state: 'MERGED', merged_at: at, url: 'https://github.com/other/repo/pull/880' });
-    qm('set', 'B', `pr_status=${foreign}`);
-    t('DS-1715 AC2 another repo\'s PR #880 merge record succeeds', qm('merged', 'B', at, '--pr', '880', '--by', 'needs-you').status, 0);
+    t('DS-1715 AC2 another repo\'s PR #880 merge record succeeds', qm('merged', 'B', at, '--pr', '880', '--elsewhere', 'other/repo', '--by', 'needs-you').status, 0);
     const q = read(f);
     t('DS-1715 AC2 a PR closed unmerged gives A no merge time', `${q.tickets.A.merged_at} ${q.tickets.A2.merged_at} ${q.tickets.E.merged_at}`, `undefined undefined ${at}`);
     t('DS-1715 AC2 C stays held behind A', `${q.tickets.C.held_by} ${blockerThrough(q.tickets.A, () => state)}`, 'A|B false');

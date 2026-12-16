@@ -4051,8 +4051,9 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     const status = { pr, state: 'MERGED', merged_at: at, url: `https://github.com/${repo}/pull/${pr}` };
     const m = queueCmd(r, [...shippedSet(x.t, how, pr, at), `pr_status=${JSON.stringify(status)}`]);
     if (!m.ok) return say(false, `recording it done was refused: ${m.out}`);
-    // Recorded as needs-you's, on that PR: its head and base are the other repo's, so they are left out.
-    const g = queueCmd(r, ['merged', ticket, at, '--pr', String(pr), '--by', 'needs-you']);
+    // Recorded as needs-you's, on that PR: its head and base are the other repo's, so they are left out, and
+    // --elsewhere keeps a ticket here done by this repo's PR of the same number from reading it as merged.
+    const g = queueCmd(r, ['merged', ticket, at, '--pr', String(pr), '--elsewhere', repo || 'unknown', '--by', 'needs-you']);
     if (!g.ok) return say(true, `recorded done (${how}), so it is off your list; its merge time was not recorded (${g.out}), which the next pass records.`);
     return say(true, `recorded done (${how}), so it is off your list and the tickets held behind it can start.`);
   };
