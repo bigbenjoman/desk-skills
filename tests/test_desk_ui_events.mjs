@@ -307,6 +307,16 @@ t('a log, a rotated log, anything under logs/ or ref/, and the server\'s ui/ do 
   under('acme__widgets', 'batches', 'B-1', 'logs', 'x.json'), under('acme__widgets', 'batches', 'logs', 'logs', 'x.json'), under('acme__widgets', 'ref', 'repo', 'README.md'),
   under('acme__widgets', 'supervisor.log'), under('ui', 'state.json'),
 ].map(writeCounts), [false, false, false, false, false, false, false]);
+t('locks, temporary copies, captured stderr, the merge driver\'s said notes, the gh-call log and test scratch do not', [
+  under('machine', 'leases.json.lock'), under('machine', 'leases.json.lock', 'pid'), under('levers', 'evaluate.lock.d', 'pid'),
+  under('acme__widgets', 'batches', 'B-1', 'merge-driver', 'pr-files.json.tmp.40316'), under('usage', 'probe.login-7.log.98481.part'),
+  under('acme__widgets', 'batches', 'B-1', 'merge-driver', 'gh-pr-list.err'), under('acme__widgets', 'batches', 'B-1', 'merge-driver', 'said.29684', 'loop'),
+  under('machine', 'gh-calls', '2026-12-16.jsonl'), under('acme__widgets', 'cache', 'runs', '70407', 'pr.json'), under('acme__widgets', 'cache', 'jest', 'df', 'x.map'),
+].map(writeCounts), [false, false, false, false, false, false, false, false, false, false]);
+t('the state beside them still counts: the leases, a merge driver\'s PR files, a cached PR list, and a merge driver\'s own locks', [
+  under('machine', 'leases.json'), under('acme__widgets', 'batches', 'B-1', 'merge-driver', 'pr-files.json'), under('acme__widgets', 'cache', 'pr-lists', 'main.json'),
+  under('acme__widgets', 'batches', 'B-1', 'merge-driver.lock.d'), under('acme__widgets', 'merge-driver.lock.d', 'version'), under('acme__widgets', 'merge-driver', 'repo.lock.d', 'pid'),
+].map(writeCounts), [true, true, true, true, true, true]);
 
 // ---- a feed on its own: a failed read on the tick, and a window that leaves while the model is read
 const empty = { at: 0, body: { repos: [] }, tickets: {}, batches: [] };
