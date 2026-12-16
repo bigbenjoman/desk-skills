@@ -9,6 +9,9 @@
 //              of when it last confirmed the set whole; else read live
 //   a run      the run's checks on its PR's mirror copy, found by the run id in their links; a run none
 //              of them names is read live
+//   red main   the ci-main-red issues assigned to the person, as the mirror last listed them for the
+//              §1 GitHub handle (reads.mjs issuesRead); a list it does not hold, or holds too old, is
+//              read live
 //
 // Every read is live, as before, with the row off; with `live` set (the person asking for live facts,
 // `needs-you.mjs list --live`); and for a field the mirror's copy does not hold. With the mirror down
@@ -18,7 +21,7 @@ import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as S from './mirror/store.mjs';
-import { DEGRADED_ENV, FRESH_MS, VIEW_FIELDS, listRead, readMode, viewOf } from './mirror/reads.mjs';
+import { DEGRADED_ENV, FRESH_MS, VIEW_FIELDS, issuesRead, listRead, readMode, viewOf } from './mirror/reads.mjs';
 import { settledCopy } from './mirror/client.mjs';
 
 const MIRROR_JS = join(dirname(fileURLToPath(import.meta.url)), 'mirror', 'mirror.mjs');
@@ -107,6 +110,21 @@ export function openPrs(repo, fields, readLive, { head = null, base = null, limi
   }
   note(what, 'mirror', got.synced);
   return got.list.slice(0, limit).map((p) => pick(p, list));
+}
+// The repo's open ci-main-red issues assigned to `login` (the §1 GitHub handle), newest first, at most
+// `limit`: the mirror's list where it holds a current one (reads.mjs issuesRead), else `readLive()`,
+// under DESK_GH_MIRROR=degraded with the mirror down.
+export function ciRedIssues(repo, login, readLive, { limit = 5, root = S.mirrorRoot(), now = Date.now() } = {}) {
+  const r = route({ root, now });
+  const what = `ci-main-red issues in ${repo}`;
+  const got = r.how === 'mirror' ? issuesRead(repo, login, { root, now, mode: { mode: 'on' } }) : null;
+  if (got?.source === 'mirror') {
+    note(what, 'mirror', got.at);
+    return got.list.slice(0, limit);
+  }
+  const out = r.env ? withEnv(r.env, readLive) : readLive();
+  if (r.source || r.how === 'mirror') note(what, r.source ?? 'live', new Date(now).toISOString());
+  return out;
 }
 function withEnv(env, fn) {
   const was = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));

@@ -19,26 +19,42 @@ process.env.DESK_MACHINE = join(T, 'machine.md');
 const M = await import('../desk/bin/mirror/mirror.mjs');
 const S = await import('../desk/bin/mirror/store.mjs');
 const V = await import('../desk/bin/mirror/events.mjs');
+const RD = await import('../desk/bin/mirror/reads.mjs');
 const H = await import('../desk/bin/health.mjs');
 const { benchSettingError, RELAY_QUEUE_KEY } = await import('../desk/bin/machine.mjs');
 
 // ---- the stub GitHub: open PRs as GraphQL nodes, every call counted by what it asked for ----------------
-const node = (n, { head = `sha${n}`, check = 'SUCCESS', decision = null, reviews = [] } = {}) => ({
+const node = (n, { head = `sha${n}`, check = 'SUCCESS', decision = null, reviews = [], comments = null } = {}) => ({
   number: n, title: `PR ${n}`, state: 'OPEN', isDraft: false, author: { login: 'octo' }, headRefName: `b${n}`, headRefOid: head, baseRefName: 'main',
   updatedAt: '2026-12-16T00:00:00Z', mergeStateStatus: 'CLEAN', mergeable: 'MERGEABLE', reviewDecision: decision, autoMergeRequest: null,
   reviews: { nodes: reviews },
+  ...(comments ? { comments: { totalCount: comments.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes: comments } } : {}),
   reviewThreads: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
   commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { state: check,
     contexts: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{ __typename: 'CheckRun', name: 'tests', status: 'COMPLETED', conclusion: check }] } } } }] },
 });
 // The fields a part read asks for, as GitHub answers them: the rest of the PR is left out.
-const PART = { reviews: ['number', 'headRefOid', 'updatedAt', 'reviewDecision', 'reviews', 'reviewThreads'], checks: ['number', 'headRefOid', 'updatedAt', 'commits'] };
+const PART = { reviews: ['number', 'headRefOid', 'updatedAt', 'reviewDecision', 'reviews', 'reviewThreads'], checks: ['number', 'headRefOid', 'updatedAt', 'commits'],
+  comments: ['number', 'headRefOid', 'updatedAt', 'comments'] };
 const only = (p, kind) => (p && PART[kind] ? Object.fromEntries(PART[kind].map((k) => [k, p[k]])) : p);
+const comment = (id, login, body) => ({ id: `IC_${id}`, author: { login }, authorAssociation: 'OWNER', body, createdAt: '2026-12-16T09:00:00Z',
+  includesCreatedEdit: false, isMinimized: false, minimizedReason: null, url: `https://github.com/acme/widgets/pull/1#issuecomment-${id}` });
+// A REST issue as GitHub lists it; `pr` marks one that is a pull request, which the issues list includes.
+const restIssue = (n, { pr = false } = {}) => ({ number: n, title: `main is red ${n}`, html_url: `https://github.com/acme/widgets/issues/${n}`, created_at: '2026-12-16T08:00:00Z',
+  body: 'which lane failed', ...(pr ? { pull_request: { url: 'x' } } : {}) });
 function github(prs) {
   // `fail` fails every PR read, `failKinds` the PR reads of those kinds; `list304` answers the list unchanged.
-  const w = { prs, calls: [], fail: false, failKinds: new Set(), list304: false };
+  // `issues` is the ci-main-red issues list REST answers, with an etag that moves when it changes.
+  const w = { prs, calls: [], fail: false, failKinds: new Set(), list304: false, issues: [] };
   const answer = (body) => ({ status: 0, stdout: `HTTP/2.0 200 OK\r\nX-Ratelimit-Limit: 5000\r\nX-Ratelimit-Remaining: 4000\r\nX-Ratelimit-Reset: 2000000000\r\nX-Ratelimit-Resource: graphql\r\n\r\n${JSON.stringify(body)}`, stderr: '' });
-  w.run = (args) => {
+  w.run = (args, env) => {
+    if (args[0] === 'api' && args[1] === '-i' && /\/issues\?/.test(args[2])) {
+      const etag = `"i${[...JSON.stringify(w.issues)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7)}"`;
+      const same = args.includes(`If-None-Match: ${etag}`);
+      w.calls.push({ kind: 'issues', path: args[2], token: env?.GH_TOKEN ?? null, status: same ? 304 : 200 });
+      if (same) return { status: 1, stdout: 'HTTP/2.0 304 Not Modified\r\nX-Ratelimit-Limit: 5000\r\nX-Ratelimit-Remaining: 4000\r\nX-Ratelimit-Reset: 2000000000\r\nX-Ratelimit-Resource: core\r\n\r\n', stderr: '' };
+      return { status: 0, stdout: `HTTP/2.0 200 OK\r\nEtag: ${etag}\r\nX-Ratelimit-Limit: 5000\r\nX-Ratelimit-Remaining: 4000\r\nX-Ratelimit-Reset: 2000000000\r\nX-Ratelimit-Resource: core\r\n\r\n${JSON.stringify(w.issues)}`, stderr: '' };
+    }
     if (args[0] === 'api' && args[1] === '-i' && /\/pulls\?/.test(args[2])) {
       w.calls.push({ kind: 'list' });
       if (w.list304) return { status: 1, stdout: 'HTTP/2.0 304 Not Modified\r\nX-Ratelimit-Limit: 5000\r\nX-Ratelimit-Remaining: 4000\r\nX-Ratelimit-Reset: 2000000000\r\nX-Ratelimit-Resource: core\r\n\r\n', stderr: '' };
@@ -47,7 +63,7 @@ function github(prs) {
     const query = args.find((a) => a.startsWith('query='))?.slice(6) ?? '';
     const named = [...query.matchAll(/pr\d+: pullRequest\(number: (\d+)\)/g)].map((m) => Number(m[1]));
     if (named.length) {
-      const kind = !query.includes('statusCheckRollup') ? 'reviews' : !query.includes('reviewThreads') ? 'checks' : 'whole';
+      const kind = query.includes('statusCheckRollup') ? (query.includes('reviewThreads') ? 'whole' : 'checks') : query.includes('reviewThreads') ? 'reviews' : 'comments';
       w.calls.push({ kind, numbers: named });
       if (w.fail || w.failKinds.has(kind)) return { status: 1, stdout: 'HTTP/2.0 502 Bad Gateway\r\n\r\n', stderr: 'HTTP 502' };
       const repository = Object.fromEntries(named.map((n) => [`pr${n}`, only(w.prs.find((p) => p.number === n), kind) ?? null]));
@@ -55,7 +71,7 @@ function github(prs) {
     }
     const light = !query.includes('reviewThreads');
     w.calls.push({ kind: 'snapshot', light });
-    const page = w.prs.map((p) => (light ? { ...p, reviews: undefined, reviewThreads: undefined,
+    const page = w.prs.map((p) => (light ? { ...p, reviews: undefined, reviewThreads: undefined, comments: undefined,
       commits: { nodes: [{ commit: { oid: p.headRefOid, statusCheckRollup: { state: p.commits.nodes[0].commit.statusCheckRollup.state } } }] } } : p));
     return answer({ data: { rateLimit: { cost: light ? 1 : 3 }, repository: { pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: page } } } });
   };
@@ -72,15 +88,16 @@ const log = (l) => logs.push(l);
 const REPO = { slug: 'acme__widgets', ghRepo: 'acme/widgets' };
 const beat = (ms) => ({ event: 'heartbeat', at: iso(ms) });
 const hint = (event, action, more = {}) => ({ delivery: `d-${Math.random()}`, event, action, repo: 'acme/widgets', installation: 1, ...more });
-// A store reconciled at T0, with the relay state fresh, the relay beating at `beatAt`.
-function setup(name, prs = [node(1), node(2, { head: 'shaB' }), node(3, { head: 'shaB' })]) {
+// A store reconciled at T0, with the relay state fresh, the relay beating at `beatAt`. `assignee` names
+// the login whose ci-main-red issues each repo lists (none by default), `auth` who reads it.
+function setup(name, prs = [node(1), node(2, { head: 'shaB' }), node(3, { head: 'shaB' })], { assignee = () => null, auth = null } = {}) {
   const root = join(T, name);
   const w = github(prs);
-  M.cycle({ repos: [REPO], root, now: T0, run: w.run, log, rand: () => 0.5, startedAt: iso(T0) });
+  M.cycle({ repos: [REPO], root, now: T0, run: w.run, log, rand: () => 0.5, startedAt: iso(T0), assignee, auth });
   w.calls.length = 0;
   logs = [];
   const ev = V.newState();
-  const turn = (now, read = null, tick = false) => M.relayTurn({ ev, read, tick, repos: [REPO], root, now, run: w.run, log, rand: () => 0.5, startedAt: iso(T0), defaultBranch: () => 'main' });
+  const turn = (now, read = null, tick = false) => M.relayTurn({ ev, read, tick, repos: [REPO], root, now, run: w.run, log, rand: () => 0.5, startedAt: iso(T0), defaultBranch: () => 'main', assignee, auth });
   return { root, w, ev, turn };
 }
 const ok = (...hints) => ({ ok: true, hints, unread: 0 });
@@ -151,6 +168,60 @@ const ok = (...hints) => ({ ok: true, hints, unread: 0 });
   turn(sec(7), ok(hint('push', null, { ref: 'refs/heads/trunk', after: 'tip2', default_branch: 'trunk' })));
   t('AC4 the hint\'s default branch wins over the config\'s', S.readRepo(REPO.slug, root).base_tip.sha, 'tip2');
   t('AC4 status shows it', S.status({ root, now: sec(8) }).repos[0].base_tip.sha, 'tip2');
+}
+
+// ---- DS-1273 AC1: a comment hint marks that PR's comments dirty, and they are read again ------------------
+{
+  const c1 = comment(1, 'ben', 'first'), c2 = comment(2, 'rev', 'second'), c3 = comment(3, 'rev', 'third');
+  const { root, w, turn } = setup('comments', [node(1, { comments: [c1] }), node(2, { head: 'shaB' })]);
+  const stored = () => S.readPrs(REPO.slug, root).prs[1].value.comments;
+  t('DS-1273 a whole read keeps the PR\'s conversation comments', stored(), { total: 1, complete: true, list: [{ id: 'IC_1', author: 'ben', association: 'OWNER', body: 'first',
+    created_at: '2026-12-16T09:00:00Z', edited: false, minimized: false, minimized_reason: null, url: 'https://github.com/acme/widgets/pull/1#issuecomment-1' }] });
+  w.prs[0] = node(1, { comments: [c1, c2] });
+  turn(sec(1), ok(beat(sec(1)), hint('issue_comment', 'created', { prs: [1] })));
+  t('DS-1273 AC1 a comment hint makes one GitHub read, of that PR\'s comments alone', w.calls, [{ kind: 'comments', numbers: [1] }]);
+  t('DS-1273 AC1 the comments read replace the stored ones, not dirty, and the rest is kept', [stored().list.map((c) => c.body), stored().dirty ?? null, S.readPrs(REPO.slug, root).prs[1].value.checks.state],
+    [['first', 'second'], null, 'SUCCESS']);
+  w.failKinds.add('comments');
+  w.prs[0] = node(1, { comments: [c1, c2, c3] });
+  turn(sec(2), ok(hint('issue_comment', 'created', { prs: [1] })));
+  t('DS-1273 AC1 a comment hint whose read fails leaves the stored comments marked dirty', [stored().dirty, stored().list.length], [iso(sec(2)), 2]);
+  w.failKinds.delete('comments');
+  w.calls.length = 0;
+  turn(sec(3), ok(hint('issue_comment', 'edited', { prs: [1] })));
+  t('DS-1273 AC1 the next comment hint reads that PR whole, as an earlier read did not happen', w.calls, [{ kind: 'whole', numbers: [1] }]);
+  t('DS-1273 AC1 and its comments are current again, not dirty', [stored().list.length, stored().dirty ?? null], [3, null]);
+  w.calls.length = 0;
+  turn(sec(4), ok(hint('issue_comment', 'created', { prs: [] })));
+  t('DS-1273 a comment hint on an issue, naming no PR, reads nothing', w.calls, []);
+  M.cycle({ repos: [REPO], root, now: at(6), run: w.run, log, rand: () => 0.5, startedAt: iso(T0) });
+  t('DS-1273 a light snapshot keeps the stored comments', [w.calls.filter((c) => c.kind === 'snapshot').map((c) => c.light), stored().list.length], [[true], 3]);
+  t('DS-1273 a repo with no login configured lists no issues', w.kinds().includes('issues'), false);
+}
+
+// ---- DS-1273 AC3 AC4: the ci-main-red issues assigned to the configured login, as the App reads them ----
+{
+  const auth = { as: (owner) => ({ app: true, owner, token: 'ghs_app', identity: 'app installation', installation: 9 }), status: () => ({ available: true }), renew: () => null, refuse: () => {} };
+  const { root, w, turn } = setup('issues', undefined, { assignee: () => '@Ben', auth });
+  const PATH = 'repos/acme/widgets/issues?labels=ci-main-red&state=open&assignee=Ben&per_page=100';
+  t('DS-1273 AC4 a cycle lists the issues assigned to the configured login, though it reads as the App', [S.readIssues(REPO.slug, root)?.login, S.readIssues(REPO.slug, root)?.list], ['Ben', []]);
+  w.issues = [restIssue(5), restIssue(6, { pr: true })];
+  turn(sec(1), ok(beat(sec(1)), hint('issues', 'opened')));
+  t('DS-1273 AC4 an issues hint lists them again, filtered on the login and not on the token\'s identity', w.calls, [{ kind: 'issues', path: PATH, token: 'ghs_app', status: 200 }]);
+  t('DS-1273 AC3 the mirror keeps the issues, not the pull requests the list includes', S.readIssues(REPO.slug, root).list,
+    [{ number: 5, title: 'main is red 5', url: 'https://github.com/acme/widgets/issues/5', createdAt: '2026-12-16T08:00:00Z' }]);
+  w.calls.length = 0;
+  turn(at(1), null, true);
+  t('DS-1273 an events-mode reconcile lists them again, conditionally, and an unchanged list costs a 304', w.calls.filter((c) => c.kind === 'issues').map((c) => c.status), [304]);
+  t('DS-1273 a 304 confirms the list as of then', S.readIssues(REPO.slug, root).at, iso(at(1)));
+  w.calls.length = 0;
+  turn(at(2), null, true);
+  t('DS-1273 an events-mode cycle with no reconcile due lists nothing', w.calls, []);
+  w.calls.length = 0;
+  turn(at(2.5), ok(beat(at(2.5)), hint('issues', 'closed')));
+  t('DS-1273 issuesRead answers from the mirror for that login', RD.issuesRead('acme/widgets', 'ben', { root, now: at(3), mode: { mode: 'on' } }).list.map((i) => i.number), [5]);
+  t('DS-1273 and reads live for another login, or a list over two reconciles old', [RD.issuesRead('acme/widgets', 'other', { root, now: at(3), mode: { mode: 'on' } }).source,
+    RD.issuesRead('acme/widgets', 'ben', { root, now: at(23), mode: { mode: 'on' } }).source], ['live', 'live']);
 }
 
 // ---- AC5: no heartbeat for 12 minutes switches to polling, and health shows it -----------------------------

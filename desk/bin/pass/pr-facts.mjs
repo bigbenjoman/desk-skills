@@ -1,14 +1,18 @@
 // What a pass reads of a PR, and confirms before writing to it, with the machine's mirror reads on
 // (mirror/reads.mjs). Draft and parked PR facts come from the GitHub mirror's copy: one too old is
 // unread for this pass, a refresh asked and nothing read from GitHub; only a mirror that is down reads
-// live, marked degraded in the call log. A body or comments are always read live. Before a PR is marked
+// live, marked degraded in the call log. A read of a body or comments that decides no write (memo) is
+// answered from the mirror where the relay is in events mode and the copy is fresh, its comments whole
+// and not dirty (reads.mjs textRead); else, in polling mode too, it is read live. Before a PR is marked
 // ready, closed, reopened or has its branch updated, one live read says whether it still should be, and
 // after any write the mirror is told, so the next read by any process waits for a copy that shows it.
 // With mirror reads off every read is as the pass made it before, and no confirming read is added.
 import { beforeWrite, confirmPr } from '../gh-confirm.mjs';
+import { githubHandle } from '../desk-env.mjs';
 import { touch } from '../mirror/client.mjs';
-import { degradedRun, listRead, prRead, readMode, readsOn } from '../mirror/reads.mjs';
+import { degradedRun, listRead, prRead, readMode, readsOn, textRead } from '../mirror/reads.mjs';
 import { readPrs, slugOf } from '../mirror/store.mjs';
+import { FRESH_PR_FIELDS, prViewOf } from '../pr-reads.mjs';
 import { prCopy, tickView, UNDRAFT_FIELDS } from './pr-read.mjs';
 
 const parse = (raw) => { try { return JSON.parse(raw); } catch { return null; } };
@@ -25,6 +29,21 @@ export function writtenPrs(slug, cmd, args) {
   if (cmd !== 'git' || !args.includes('push')) return [];
   return openOn(slug, String(args.at(-1)).replace(/^.*:/, '').replace(/^refs\/heads\//, ''));
 }
+
+// What `gh args` prints where it is a `gh pr view` of `repo` asking for a body or comments that the
+// mirror answers (reads.mjs textRead), as gh prints it; else undefined, and it is run. `viewer()` is the
+// login gh is signed in as (§1 GitHub handle), which a comment's viewerDidAuthor is read against.
+export function textAnswer(repo, args, { viewer = handle, ...opts } = {}) {
+  const p = prViewOf(args);
+  if (!p || !p.fields.some((f) => FRESH_PR_FIELDS.has(f))) return undefined;
+  const [r, n] = p.key.split('#');
+  if (r.toLowerCase() !== String(repo).toLowerCase()) return undefined;
+  const v = textRead(r, Number(n), p.fields, { viewer: p.fields.includes('comments') ? viewer() : null, ...opts });
+  if (!v) return undefined;
+  if (p.jq) return typeof v[p.jq] === 'string' ? v[p.jq] : undefined;
+  return JSON.stringify(v);
+}
+function handle() { try { return githubHandle() || null; } catch { return null; } }
 
 // `run(args, opts)` runs `gh args` as the pass does, giving { ok, out }. `repo` is read at each call.
 export function prFacts({ repo, run }) {
@@ -47,12 +66,12 @@ export function prFacts({ repo, run }) {
   };
   return {
     wrote,
-    // The pass's kept PR reads (pr-reads.mjs), or, with mirror reads on, none: every command that
-    // succeeds then tells the mirror what it wrote.
+    // The pass's kept PR reads (pr-reads.mjs), or, with mirror reads on, none but a body or comments
+    // the mirror answers (textAnswer): every command that succeeds then tells the mirror what it wrote.
     memo(kept) {
       if (!readsOn()) return kept;
       return {
-        before: () => undefined,
+        before: (cmd, args) => (cmd === 'gh' ? textAnswer(repo(), args) : undefined),
         after: (cmd, args) => {
           try { writtenPrs(slugOf(repo()), cmd, args).forEach(wrote); } catch { /* the mirror's next cycle reads it anyway */ }
         },
@@ -60,7 +79,7 @@ export function prFacts({ repo, run }) {
       };
     },
     // A draft as pass/undraft.mjs reads it, or null unread. From the mirror, its body and comments are
-    // live, and `mirrored` tells stuckCall (../undraft.mjs) to read no run for a check still inside its
+    // read through `run` (the pass's, which answers them as memo does), and `mirrored` tells stuckCall (../undraft.mjs) to read no run for a check still inside its
     // pending limit. With mirror reads off it is the supervisor tick's read (`tick`) where that holds it.
     // A down mirror reads live: the tick's read would add a head check to the confirming read.
     draft(n, tick) {

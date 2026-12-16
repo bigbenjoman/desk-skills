@@ -63,6 +63,11 @@
 // from this computer's queue (events.mjs, which says what each hint reads): while the relay beats, a
 // cycle reads nothing and every repo is reconciled every 10 minutes; while it is quiet, the cycle polls
 // as above. status's `events` and the health line say which.
+//
+// A PR read whole carries its conversation comments too, which a light snapshot keeps as stored; only
+// relay comment hints keep them current, so readers take them from the mirror in events mode alone
+// (reads.mjs textRead). Each repo cycled, and each issues hint, also lists its open ci-main-red issues
+// assigned to the person's configured login (listIssues), which needs-you reads (reads.mjs issuesRead).
 import { spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -80,7 +85,7 @@ import { appAuth } from './app-token.mjs';
 export const JITTER_MS = 120 * 1000;
 // Below the reserve, a repo is read at most this often.
 export const RESERVE_EVERY_MS = 5 * 60 * 1000;
-const PAGE = 100, CONTEXTS = 50, MORE_CONTEXTS = 100, THREADS = 20, MORE_THREADS = 100;
+const PAGE = 100, CONTEXTS = 50, MORE_CONTEXTS = 100, THREADS = 20, MORE_THREADS = 100, COMMENTS = 100;
 // A snapshot page GitHub fails with a 5xx or a timeout (the query took too long) is asked again at half
 // as many PRs, down to MIN_PAGE. After PAGE_GROW_AFTER snapshots in a row succeed at a reduced size with
 // no step-down, the next one asks for twice as many, up to PAGE.
@@ -111,9 +116,11 @@ const PR_LIGHT = `${PR_SCALARS}
   commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { state } } } }`;
 const CONTEXT_NODE = `__typename ... on CheckRun { name status conclusion startedAt completedAt detailsUrl checkSuite { workflowRun { workflow { name } } } }
       ... on StatusContext { context state description targetUrl createdAt }`;
+const COMMENTS_FIELD = `comments(first: ${COMMENTS}) { totalCount pageInfo { hasNextPage endCursor } nodes { ${S.COMMENT_NODE} } }`;
 const PR_FIELDS = `${PR_SCALARS}
   reviews(last: ${S.REVIEWS_LAST}) { nodes { ${S.REVIEW_NODE} } }
   reviewThreads(first: ${THREADS}) { totalCount pageInfo { hasNextPage endCursor } nodes { ${S.THREAD_NODE} } }
+  ${COMMENTS_FIELD}
   commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { state contexts(first: ${CONTEXTS}) { totalCount pageInfo { hasNextPage endCursor }
     nodes { ${CONTEXT_NODE} } } } } } }`;
 // The snapshot: a page of a repo's open PRs (`page` of them), oldest first, with what the gate and the
@@ -127,6 +134,10 @@ export const snapshotQuery = (owner, name, page = PAGE, light = false) => `query
 export const threadsQuery = (owner, name, number) => `query($after: String) { rateLimit { cost remaining resetAt }
   repository(owner: ${lit(owner)}, name: ${lit(name)}) { pullRequest(number: ${Number(number)}) {
     reviewThreads(first: ${MORE_THREADS}, after: $after) { pageInfo { hasNextPage endCursor } nodes { ${S.THREAD_NODE} } } } } }`;
+// A PR's conversation comments past those the snapshot carried.
+export const commentsQuery = (owner, name, number) => `query($after: String) { rateLimit { cost remaining resetAt }
+  repository(owner: ${lit(owner)}, name: ${lit(name)}) { pullRequest(number: ${Number(number)}) {
+    comments(first: ${COMMENTS}, after: $after) { pageInfo { hasNextPage endCursor } nodes { ${S.COMMENT_NODE} } } } } }`;
 // A PR's head check contexts past those the snapshot carried, with the head's oid so a head that moved
 // between the two reads is not stitched onto the first page.
 export const contextsQuery = (owner, name, number) => `query($after: String) { rateLimit { cost remaining resetAt }
@@ -134,10 +145,13 @@ export const contextsQuery = (owner, name, number) => `query($after: String) { r
     commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: ${MORE_CONTEXTS}, after: $after) { pageInfo { hasNextPage endCursor }
       nodes { ${CONTEXT_NODE} } } } } } } } } }`;
 // What a relay hint reads again of a PR (events.mjs): its reviews and review threads with its review
-// decision, or its head's check rollup, each with its head so a head that moved is read whole instead.
+// decision, its conversation comments, or its head's check rollup, each with its head so a head that
+// moved is read whole instead.
 const PR_REVIEWS = `number headRefOid updatedAt reviewDecision
   reviews(last: ${S.REVIEWS_LAST}) { nodes { ${S.REVIEW_NODE} } }
   reviewThreads(first: ${THREADS}) { totalCount pageInfo { hasNextPage endCursor } nodes { ${S.THREAD_NODE} } }`;
+const PR_COMMENTS = `number headRefOid updatedAt
+  ${COMMENTS_FIELD}`;
 const PR_CHECKS = `number headRefOid updatedAt
   commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { state contexts(first: ${CONTEXTS}) { totalCount pageInfo { hasNextPage endCursor }
     nodes { ${CONTEXT_NODE} } } } } } }`;
@@ -149,8 +163,9 @@ export const prsQuery = (owner, name, numbers, fields = PR_FIELDS) => `query { r
 const PENDING = new Set(['PENDING', 'EXPECTED']);
 // One snapshot node as the store keeps it. `more` is the rest of its review threads, where it had more
 // than the snapshot carried: { nodes, complete }; `moreChecks` the rest of its head's check contexts,
-// where it had more than the snapshot carried: { nodes, complete }.
-export function prOf(n, more = null, moreChecks = null) {
+// and `moreComments` the rest of its conversation comments, alike. A node read without its comments (a
+// light snapshot, a part read) gives none.
+export function prOf(n, more = null, moreChecks = null, moreComments = null) {
   const commit = n.commits?.nodes?.[0]?.commit;
   const roll = commit?.statusCheckRollup, ctx = roll?.contexts, th = n.reviewThreads;
   const contexts = [...(ctx?.nodes ?? []), ...(moreChecks?.nodes ?? [])].map((c) => (c.__typename === 'StatusContext'
@@ -175,6 +190,11 @@ export function prOf(n, more = null, moreChecks = null) {
       complete: firstPage || !!more?.complete,
       list,
     },
+    ...(n.comments ? { comments: {
+      total: n.comments.totalCount ?? 0,
+      complete: !n.comments.pageInfo?.hasNextPage || !!moreComments?.complete,
+      list: [...(n.comments.nodes ?? []), ...(moreComments?.nodes ?? [])].map(S.commentOf),
+    } } : {}),
   };
 }
 // Whether any of a PR's checks is still queued or running.
@@ -192,9 +212,10 @@ export function unchanged(p, n) {
   return v.head_sha === n.headRefOid && v.updated_at === n.updatedAt && (v.checks?.state ?? null) === state
     && !running(v) && v.checks?.complete !== false && v.threads?.complete !== false;
 }
-// An unchanged PR as the light snapshot read it: its own fields from `n`, its checks, reviews and threads
-// as stored in `p`.
-const keptPr = (p, n) => ({ ...prOf(n), checks: p.value.checks, reviews: p.value.reviews, threads: p.value.threads });
+// An unchanged PR as the light snapshot read it: its own fields from `n`, its checks, reviews, threads
+// and comments as stored in `p`.
+const keptPr = (p, n) => ({ ...prOf(n), checks: p.value.checks, reviews: p.value.reviews, threads: p.value.threads,
+  ...(p.value.comments ? { comments: p.value.comments } : {}) });
 
 // The bucket a resource's reads spend for the repo being read: the gh login's is the resource's own
 // name, an App installation's `<resource>@<owner>`, as each installation has its own.
@@ -302,6 +323,11 @@ const moreThreads = (owner, name, number, cursor, ctx) => restOf(owner, name, nu
   query: threadsQuery(owner, name, number), what: 'review threads', connOf: (d) => d?.repository?.pullRequest?.reviewThreads,
 });
 
+// The rest of one PR's conversation comments, after `cursor`. -> restOf's answer
+const moreComments = (owner, name, number, cursor, ctx) => restOf(owner, name, number, cursor, ctx, {
+  query: commentsQuery(owner, name, number), what: 'comments', connOf: (d) => d?.repository?.pullRequest?.comments,
+});
+
 // The rest of one PR's head check contexts, after `cursor`, for the head `oid` the first page was read
 // at. A head that moved since leaves them incomplete, for the next snapshot to read whole. -> restOf's answer
 const headOf = (d) => d?.repository?.pullRequest?.commits?.nodes?.[0]?.commit;
@@ -387,22 +413,26 @@ function readChanged(owner, name, numbers, ctx, page) {
   return { prs: done.prs, calls: calls + done.calls, cost: cost + done.cost, page };
 }
 
-// PR nodes as the store keeps them, each with the rest of its review threads and of its head's check
-// contexts read. -> { prs, calls, cost }
+// PR nodes as the store keeps them, each with the rest of its review threads, of its conversation
+// comments and of its head's check contexts read. -> { prs, calls, cost }
 function withThreads(owner, name, nodes, ctx) {
   let calls = 0, cost = 0;
   const prs = nodes.map((n) => {
-    let more = null, moreChecks = null;
+    let more = null, moreChecks = null, moreText = null;
     if (n.reviewThreads?.pageInfo?.hasNextPage) {
       more = moreThreads(owner, name, n.number, n.reviewThreads.pageInfo.endCursor, ctx);
       calls += more.calls; cost += more.cost;
+    }
+    if (n.comments?.pageInfo?.hasNextPage) {
+      moreText = n.comments.pageInfo.endCursor ? moreComments(owner, name, n.number, n.comments.pageInfo.endCursor, ctx) : { nodes: [], complete: false, calls: 0, cost: 0 };
+      calls += moreText.calls; cost += moreText.cost;
     }
     const commit = n.commits?.nodes?.[0]?.commit, page = commit?.statusCheckRollup?.contexts?.pageInfo;
     if (page?.hasNextPage) {
       moreChecks = page.endCursor ? moreContexts(owner, name, n.number, commit.oid ?? null, page.endCursor, ctx) : { nodes: [], complete: false, calls: 0, cost: 0 };
       calls += moreChecks.calls; cost += moreChecks.cost;
     }
-    return prOf(n, more, moreChecks);
+    return prOf(n, more, moreChecks, moreText);
   });
   return { prs, calls, cost };
 }
@@ -517,6 +547,26 @@ export function repoBudget(ctx) {
 // one by the rule `desk-env machine set` checks it with (machine.mjs benchSettingError).
 export function repoPointsRow(value = E.machineValue(REPO_POINTS_KEY)) {
   return value == null || benchSettingError(REPO_POINTS_KEY, value) ? null : Number(String(value).trim());
+}
+
+// The red-main alarm's issues (needs-you.mjs ci-red items): the repo's open issues with ISSUE_LABEL
+// assigned to the person, by their configured login (`ctx.assignee(slug)`), never by whoever the token
+// reading them is, so a read as the App lists the person's. One conditional REST read, which GitHub
+// answers 304 at no cost while nothing changed. A repo with no login configured lists none.
+export const ISSUE_LABEL = 'ci-main-red';
+export const issuesPath = (ghRepo, login) => `repos/${ghRepo}/issues?labels=${ISSUE_LABEL}&state=open&assignee=${encodeURIComponent(login)}&per_page=${PAGE}`;
+function listIssues({ slug, ghRepo }, ctx) {
+  const login = String(ctx.assignee(slug) ?? '').trim().replace(/^@/, '');
+  if (!login || !bucketOpen(ctx, 'core')) return;
+  const had = S.readIssues(slug, ctx.root);
+  const same = !!had && String(had.login ?? '').toLowerCase() === login.toLowerCase();
+  const a = gh(ctx, ['api', '-i', issuesPath(ghRepo, login), ...(same && had.etag ? ['-H', `If-None-Match: ${had.etag}`] : [])]);
+  noteRate(ctx, a, 'core');
+  const at = new Date(ctx.now).toISOString();
+  if (a.status === 304 && same) { store(ctx, () => S.writeIssues(slug, { ...had, at }, ctx.root)); return; }
+  if (a.status !== 200 || !Array.isArray(a.json)) { ctx.log(`${ghRepo}: its ${ISSUE_LABEL} issues could not be listed: ${failure(a)}`); return; }
+  const list = a.json.filter((i) => i && !i.pull_request).map((i) => ({ number: i.number, title: i.title ?? '', url: i.html_url ?? null, createdAt: i.created_at ?? null }));
+  store(ctx, () => S.writeIssues(slug, { at, login, etag: a.etag ?? null, list }, ctx.root));
 }
 
 function cycleRepo({ slug, ghRepo }, ctx) {
@@ -654,6 +704,7 @@ function cycleRepo({ slug, ghRepo }, ctx) {
     repo.synced_at = at;
   }
   store(ctx, () => S.writeRepo(slug, repo, root));
+  listIssues({ slug, ghRepo }, ctx);
   // The reads above may have taken the bucket below the reserve: read again for the requests.
   const lowNow = reserveLow(ctx);
   if (lowNow) ctx.reserved[ghRepo] = lowNow;
@@ -669,10 +720,11 @@ function cycleRepo({ slug, ghRepo }, ctx) {
 // where unset. `reconcile` makes every repo's snapshot due, whatever its cadence (true), or those of the
 // slugs in a Set; `reconciled` collects the slugs it made due whose snapshot was read and kept.
 // `unread(slug, n, copy)` says whether a stored PR's hinted read did not happen (events.mjs unreadFor).
-const context = ({ root, now, run, auth = null, log, rand, startedAt, cycleAt = null, identity, reserve = 0, repoPoints = null, reconcile = false, unread = () => false }) => {
+// `assignee(slug)` is the login whose ci-main-red issues the repo lists (listIssues), null for none.
+const context = ({ root, now, run, auth = null, log, rand, startedAt, cycleAt = null, identity, reserve = 0, repoPoints = null, reconcile = false, unread = () => false, assignee = () => null }) => {
   const began = Date.now();
   return { root, now, clock: () => now + (Date.now() - began), run, auth, as: null, log, rand, identity, startedAt: startedAt ?? new Date(now).toISOString(),
-    cycleAt, reserve, repoPoints, reconcile, unread, reconciled: [], reserved: {}, buckets: S.readBuckets(root), bucketsDirty: false, failed: [], snapshots: [], fetches: [], requests: S.readRequests(root) };
+    cycleAt, reserve, repoPoints, reconcile, unread, assignee, reconciled: [], reserved: {}, buckets: S.readBuckets(root), bucketsDirty: false, failed: [], snapshots: [], fetches: [], requests: S.readRequests(root) };
 };
 // `reserved` is each repo whose bucket was below the reserve: { <owner/name>: reserveLow's answer }.
 function finish(ctx) {
@@ -703,10 +755,12 @@ export function serve({ repos, root = S.mirrorRoot(), now = Date.now(), run = gh
 }
 
 // Applies one repo's due relay work `w` (events.mjs dueWork's, for the repo): a closed PR is moved to
-// closed.json and the base tip recorded, both from the hint alone; then one query reads the review part
-// of every PR a review hint named, one the check part of every PR a check hint's head names (the PRs it
-// named, else the open PRs at that head), and one reads whole every PR a hint asked for whole, or whose
-// head moved from the stored one. Below the reserve, only the reads are left to the next reconcile.
+// closed.json and the base tip recorded, both from the hint alone; an issues hint lists the repo's
+// ci-main-red issues again (listIssues); then one query reads the review part of every PR a review hint
+// named, one the comments of every PR a comment hint named (marked dirty until it answers), one the
+// check part of every PR a check hint's head names (the PRs it named, else the open PRs at that head),
+// and one reads whole every PR a hint asked for whole, or whose head moved from the stored one. Below
+// the reserve, only the reads are left to the next reconcile.
 // -> { read: [n], unread: [n] }: the PRs read, and those a hint asked to read that were not
 function hintRepo({ slug, ghRepo }, w, ctx) {
   const { root, now } = ctx;
@@ -724,15 +778,22 @@ function hintRepo({ slug, ghRepo }, w, ctx) {
     moved.push(c.number);
   }
   if (w.push) store(ctx, () => S.writeRepo(slug, { ...(S.readRepo(slug, root) ?? { repo: ghRepo }), base_tip: { ...w.push, source: 'hint' } }, root));
-  const reviewNums = w.reviews;
+  const reviewNums = w.reviews, commentNums = w.comments ?? [];
   const checkNums = w.checks.flatMap((c) => (c.numbers.length ? c.numbers : Object.values(open.prs).filter((p) => p.value?.head_sha === c.sha).map((p) => p.value.number)));
+  // A comment hint marks the PR's stored comments dirty first: no reader takes them until a read
+  // replaces them, so one that does not happen leaves them dirty.
+  for (const n of commentNums) {
+    const p = open.prs[n];
+    if (p?.value) open.prs[n] = { ...p, value: { ...p.value, comments: { ...(p.value.comments ?? { total: 0, complete: false, list: [] }), dirty: at } } };
+  }
   // A PR an earlier hinted read left unread is read whole, never in part: a part read would stamp the
   // part it did not read current with it.
   const whole = new Set(w.pr);
-  for (const n of [...reviewNums, ...checkNums]) if (open.prs[n]?.value && ctx.unread(slug, n, open.prs[n])) whole.add(n);
+  for (const n of [...reviewNums, ...commentNums, ...checkNums]) if (open.prs[n]?.value && ctx.unread(slug, n, open.prs[n])) whole.add(n);
   ctx.as = ctx.auth ? ctx.auth.as(owner, now) : null;
   const low = reserveLow(ctx);
-  if (low && (w.pr.length || w.reviews.length || w.checks.length)) ctx.log(`${ghRepo}: the ${low.resource} budget is below the reserve, so its relay hints' reads wait for the next reconcile`);
+  if (low && (w.pr.length || w.reviews.length || commentNums.length || w.checks.length || w.issues)) ctx.log(`${ghRepo}: the ${low.resource} budget is below the reserve, so its relay hints' reads wait for the next reconcile`);
+  if (w.issues && !low) listIssues({ slug, ghRepo }, ctx);
   let cost = 0;
   // `parted`: PRs a part read answered; `wholeRead`: PRs read whole; `unread`: PRs a read asked for did
   // not answer. `stamp` keeps each part-read PR's stored freshness, put back where another part failed.
@@ -759,6 +820,7 @@ function hintRepo({ slug, ghRepo }, w, ctx) {
     for (const n of nums) if (!ok.has(n) && !whole.has(n)) unread.add(n);
   };
   part(reviewNums, PR_REVIEWS, 'review hint', (pr) => ({ review_decision: pr.review_decision, reviews: pr.reviews, threads: pr.threads }));
+  part(commentNums, PR_COMMENTS, 'comment hint', (pr) => ({ comments: pr.comments }));
   part(checkNums, PR_CHECKS, 'check hint', (pr) => ({ checks: pr.checks, head_at: pr.head_at }));
   if (whole.size && !low && bucketOpen(ctx, 'graphql')) {
     const got = fetchPrs(owner, name, [...whole], ctx);
@@ -782,8 +844,8 @@ function hintRepo({ slug, ghRepo }, w, ctx) {
 // read as its owner's identity from `auth`, a PR `unread(slug, n, copy)` names read whole. -> as serve,
 // with { read, unread: { <slug>: [n] } }, the PRs read and those whose hinted read did not happen (null
 // for every PR of a repo whose work failed)
-export function applyHints({ work, repos, root = S.mirrorRoot(), now = Date.now(), run = ghRun, auth = null, log = say, rand = Math.random, identity = identityOf(), reserve = 0, unread: marked = () => false }) {
-  const ctx = context({ root, now, run, auth, log, rand, identity, reserve, unread: marked });
+export function applyHints({ work, repos, root = S.mirrorRoot(), now = Date.now(), run = ghRun, auth = null, log = say, rand = Math.random, identity = identityOf(), reserve = 0, unread: marked = () => false, assignee = () => null }) {
+  const ctx = context({ root, now, run, auth, log, rand, identity, reserve, unread: marked, assignee });
   const read = {}, unread = {};
   for (const r of repos) {
     if (!work[r.slug]) continue;
@@ -880,13 +942,14 @@ const readAs = (as) => (as?.app ? { via: 'app', installation: as.installation } 
 // `repoPoints` is each repo's hourly GraphQL budget (null, the default, takes repoBudget's share).
 // `reconcile` snapshots every repo (true), or each repo whose slug is in a Set, whatever its cadence, and
 // reads each of its PRs whole (a back-off or the reserve still holds it). `only`, a Set of slugs, cycles
-// just those repos (the rest keep their requests and app.json record).
+// just those repos (the rest keep their requests and app.json record). `assignee(slug)` is the login
+// whose ci-main-red issues each repo cycled lists (listIssues); null, the default, lists none.
 //   -> { snapshots: [{ repo, calls, cost, error, reused, changed }], fetches: [{ repo, numbers, calls, cost }], failed,
 //        reads: { <owner/name>: readAs }, reserved: { <owner/name>: reserveLow }, reconciled: [slug] }; `changed`
 //        counts the stored PRs a snapshot found changed, added or gone; `reconciled`, the repos `reconcile`
 //        made due whose snapshot was read and kept
-export function cycle({ repos, root = S.mirrorRoot(), now = Date.now(), run = ghRun, auth = null, log = say, rand = Math.random, startedAt, identity = identityOf(), reserve = 0, repoPoints = null, reconcile = false, only = null, unread = () => false }) {
-  const ctx = context({ root, now, run, auth, log, rand, startedAt, identity, reserve, repoPoints, reconcile, unread });
+export function cycle({ repos, root = S.mirrorRoot(), now = Date.now(), run = ghRun, auth = null, log = say, rand = Math.random, startedAt, identity = identityOf(), reserve = 0, repoPoints = null, reconcile = false, only = null, unread = () => false, assignee = () => null }) {
+  const ctx = context({ root, now, run, auth, log, rand, startedAt, identity, reserve, repoPoints, reconcile, unread, assignee });
   const reads = {};
   for (const r of repos) {
     if (only && !only.has(r.slug)) continue;
@@ -925,7 +988,7 @@ export function logReserve(was, reserved, share, log) {
 export async function daemon({ root = S.mirrorRoot(), log = say, run = ghRun, auth = null, rand = Math.random, clock = Date.now, sleep = (ms, since, also) => S.napUntilAsked(ms, root, since, also),
   on = () => { E.forgetMachineProfile(); return S.mirrorOn(); },
   reserve = () => reserveShare(E.machineBehaviour), repoPoints = () => repoPointsRow(),
-  relay = () => V.relayOf(), queue = (r) => V.readQueue(r), defaultBranch = defaultBranchOf,
+  relay = () => V.relayOf(), queue = (r) => V.readQueue(r), defaultBranch = defaultBranchOf, assignee = handleOf,
   repos = () => E.configuredRepos(), commit = () => readInstalled()?.commit ?? null, once = false } = {}) {
   const was = S.readMirror(root);
   if (S.daemonRunning(was, { now: clock() }) && was.pid !== process.pid) { log(`another mirror daemon is running (pid ${was.pid}), so this one exits`); return 1; }
@@ -951,7 +1014,7 @@ export async function daemon({ root = S.mirrorRoot(), log = say, run = ghRun, au
       try { mark(); } catch (e) { if (!live) log(`the mirror's store under ${root} could not be written: ${e.message}`); }
       if (live) process.env.PATH = ghCallPath(process.env.PATH);
     }
-    const args = { repos: live ? kept() : [], root, now, run, auth, log, rand, startedAt, reserve: share, repoPoints: points };
+    const args = { repos: live ? kept() : [], root, now, run, auth, log, rand, startedAt, reserve: share, repoPoints: points, assignee };
     if (live && rel) {
       const turn = relayTurn({ ev, read, tick, defaultBranch, ...args });
       if (turn.reserved) wasLow = logReserve(wasLow, turn.reserved, share, log);
@@ -979,6 +1042,10 @@ export async function daemon({ root = S.mirrorRoot(), log = say, run = ghRun, au
 // A configured repo's default branch (§0 Default branch), or null where its config does not read.
 function defaultBranchOf(slug) {
   try { return E.repoConfigValue(slug, 'default-branch'); } catch { return null; }
+}
+// A configured repo's §1 GitHub handle, whose ci-main-red issues the mirror lists, or null.
+function handleOf(slug) {
+  try { return E.repoConfigValue(slug, 'github-handle'); } catch { return null; }
 }
 
 const isMain = (() => {
