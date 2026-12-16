@@ -50,7 +50,7 @@ function stale(dir, pidOf = lockPid, unwrittenMs = 60_000, maxAgeMs = 0, sinceOf
 // slower one removes the fresh lock a faster one has just taken. So clearing takes its own lock and
 // looks again under it: only a clearer can remove the lock while it exists, so a lock still stale
 // under the clearing lock is the one that was seen. A clearing lock older than 5 seconds is a clearer
-// that died mid-clear (clearing takes microseconds), and is removed for the next attempt.
+// that died mid-clear (clearing takes at most the 2s ps bound), and is removed for the next attempt.
 function clearStale(dir, isStale = () => stale(dir)) {
   const clearing = `${dir}.clearing`;
   try { mkdirSync(clearing); } catch (e) {
