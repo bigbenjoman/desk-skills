@@ -449,7 +449,7 @@ git init -q -b main "$T/repo"; cp -R "$T/base/." "$T/repo/"
 git -C "$T/repo" add -A; git -C "$T/repo" -c user.name=t -c user.email=t@example.com commit -qm base
 cp "$T/field/desk/bin/pass.mjs" "$T/repo/desk/bin/pass.mjs"
 git -C "$T/repo" -c user.name=t -c user.email=t@example.com commit -qam head
-mkdir -p "$T/repo/tests/lib"; cp "$S/lib/automount_path.sh" "$T/repo/tests/lib/"; cp "$S/compare_pass.sh" "$S/compare_pass.mjs" "$S/suite_env.sh" "$T/repo/tests/"; cp "$SRC/desk/bin/dir-lock.mjs" "$SRC/desk/bin/queue-fields.mjs" "$T/repo/desk/bin/"
+mkdir -p "$T/repo/tests/lib"; cp "$S/lib/automount_path.sh" "$T/repo/tests/lib/"; cp "$S/compare_pass.sh" "$S/compare_pass.mjs" "$S/suite_env.sh" "$T/repo/tests/"; cp "$SRC/desk/bin/dir-lock.mjs" "$SRC/desk/bin/ps-rows.mjs" "$SRC/desk/bin/queue-fields.mjs" "$T/repo/desk/bin/"
 out=$(bash "$T/repo/tests/compare_pass.sh" HEAD~1 HEAD 2>/dev/null); rc=$?
 check "DS-763 base and head given as commits compare those commits" '[ $rc = 1 ] && echo "$out" | grep -qxF "  queue A-1 state: base \"running\", head \"parked\""'
 cmp --suite test_nope.sh "$T/base" "$T/same"
@@ -461,7 +461,7 @@ CD="$T/cache/desk-skills/compare-pass"; rm -rf "$CD"
 git init -q -b main "$T/crepo"; cp -R "$T/base/." "$T/crepo/"; cp "$T/crepo/tests/test_pass.sh" "$T/crepo/tests/test_pass_b.sh"
 commit(){ git -C "$T/crepo" add -A; git -C "$T/crepo" -c user.name=t -c user.email=t@example.com commit -qm "$1"; }
 commit base; cp "$T/line/desk/bin/pass.mjs" "$T/crepo/desk/bin/pass.mjs"; commit head
-mkdir "$T/crepo/tests/lib"; cp "$S/lib/automount_path.sh" "$T/crepo/tests/lib/"; cp "$S/compare_pass.sh" "$S/compare_pass.mjs" "$S/suite_env.sh" "$T/crepo/tests/"; cp "$SRC/desk/bin/dir-lock.mjs" "$SRC/desk/bin/queue-fields.mjs" "$T/crepo/desk/bin/"
+mkdir "$T/crepo/tests/lib"; cp "$S/lib/automount_path.sh" "$T/crepo/tests/lib/"; cp "$S/compare_pass.sh" "$S/compare_pass.mjs" "$S/suite_env.sh" "$T/crepo/tests/"; cp "$SRC/desk/bin/dir-lock.mjs" "$SRC/desk/bin/ps-rows.mjs" "$SRC/desk/bin/queue-fields.mjs" "$T/crepo/desk/bin/"
 ccmp(){ out=$(bash "$T/crepo/tests/compare_pass.sh" "$@" 2>"$T/err"); rc=$?; }
 replayed(){ grep -q " on the base$" "$T/err"; }
 entries(){ find "$CD" -name '*.tar' 2>/dev/null | wc -l | tr -d ' '; }
@@ -599,7 +599,7 @@ PASS_CMP_RETRY=0 wcmp "$T/base" "$T/winguard"
 check "DS-1566 AC1 a suite that reaches one on the head alone fails the comparison too" '[ $rc = 2 ] && echo "$out" | grep -qF "FAIL test_pass.sh on the head reached" && ! echo "$out" | grep -qF "FAIL test_pass.sh on the base reached"'
 # A base commit whose suite reached one is never cached, so a later comparison still fails.
 git init -q -b main "$T/wrepo"; cp -R "$T/winguard/." "$T/wrepo/"; cp -R "$T/crepo/tests/lib" "$S/compare_pass.sh" "$S/compare_pass.mjs" "$S/suite_env.sh" "$T/wrepo/tests/"
-cp "$SRC/desk/bin/dir-lock.mjs" "$SRC/desk/bin/queue-fields.mjs" "$SRC/desk/bin/wsl-tools.mjs" "$SRC/desk/bin/usage-files.mjs" "$T/wrepo/desk/bin/"
+cp "$SRC/desk/bin/dir-lock.mjs" "$SRC/desk/bin/ps-rows.mjs" "$SRC/desk/bin/queue-fields.mjs" "$SRC/desk/bin/wsl-tools.mjs" "$SRC/desk/bin/usage-files.mjs" "$T/wrepo/desk/bin/"
 git -C "$T/wrepo" add -A; git -C "$T/wrepo" -c user.name=t -c user.email=t@example.com commit -qm base
 rm -rf "$CD"
 out=$(TEST_REAL_WSL_CONF="$T/real-wsl.conf" bash "$T/wrepo/tests/compare_pass.sh" HEAD HEAD 2>"$T/err"); rc=$?
