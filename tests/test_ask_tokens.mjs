@@ -252,12 +252,13 @@ const fig = (x) => (x ? [x.input, x.output, x.cache_read, x.cache_write, x.usd, 
   const u1 = [spawnLine(at('12:00')), msg('u1', { text: 'starting', input: 1, output: 1 })];
   write(join(b.state, 'logs', 'U-1.log'), jsonl(u1));
   write(join(b.state, 'logs', 'U-2.log'), jsonl([spawnLine(at('12:00')), msg('v1', { text: 'starting', input: 2, output: 2 })]));
-  // U-4's raise reads one log for every one of its steps, once.
+  // U-4's raise and act both read its one log, which is read once; its act has no start near it yet.
   write(join(b.state, 'logs', 'U-4.log.round1'), jsonl([spawnLine(at('09:00')), msg('p1', { tool: parkWrite('U-4'), input: 3, output: 3 }), result]));
   setTime(join(b.state, 'logs', 'U-4.log.round1'), at('10:00'));
   for (const key of ['U-1', 'U-2']) rec(b.queue, [{ step: 'acted', key, since: at('08:00'), round: 1 }], { now: new Date(at('12:01')) });
   rec(b.queue, [{ step: 'acted', key: 'U-3', since: at('08:00'), round: 1 }], { now: new Date(at('12:00')) });
   rec(b.queue, [{ step: 'raised', key: 'U-4', since: at('10:05'), kind: 'question' }]);
+  rec(b.queue, [{ step: 'acted', key: 'U-4', since: at('10:05'), round: 1 }], { now: new Date(at('12:00')) });
   let reads = [];
   const pass = (now = new Date(at('12:02'))) => measure(b.state, { queue: b.queue, on: true, dirs: [], now, readLog: (f) => { reads.push(f.split('/').at(-1)); return readFileSync(f, 'utf8'); } });
   pass();
@@ -278,6 +279,19 @@ const fig = (x) => (x ? [x.input, x.output, x.cache_read, x.cache_write, x.usd, 
   reads = [];
   pass(new Date(at('12:30')));
   t('DS-1707 AC4: a store that cannot be read reads every log it needs, and the measures are unchanged', j([reads, j(asks(b)) === now]), j([['U-2.log'], true]));
+}
+
+// ---- a log that could not be read is read again next call, not taken as having no start ---------------
+{
+  const b = batch({ 'V-1': parked('V-1', at('08:00')) });
+  write(join(b.state, 'logs', 'V-1.log'), jsonl([spawnLine(at('12:00')), msg('w1', { text: 'starting', input: 1, output: 1 })]));
+  rec(b.queue, [{ step: 'acted', key: 'V-1', since: at('08:00'), round: 1 }], { now: new Date(at('12:01')) });
+  let reads = [];
+  const pass = (readLog) => measure(b.state, { queue: b.queue, on: true, dirs: [], now: new Date(at('12:02')), readLog: (f) => { reads.push(f.split('/').at(-1)); return readLog(f); } });
+  pass(() => { throw new Error('EIO'); });
+  reads = [];
+  pass((f) => readFileSync(f, 'utf8'));
+  t('DS-1707: a log whose read failed is read again on the next call', j(reads), j(['V-1.log']));
 }
 
 // ---- measure never throws: a queue it cannot place is a line ---------------------------------------

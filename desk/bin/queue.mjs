@@ -211,6 +211,7 @@ import {
   parseUntil,
 } from './hold-until.mjs';
 import { leverOnFor } from './lever-pin.mjs';
+import { fingerprintOf } from './log-fingerprints.mjs';
 import { assignPin } from './levers-auto.mjs';
 import { markRearmed } from './loop-tick.mjs';
 import {
@@ -640,7 +641,7 @@ function exitedOnPark(t) {
     if (!reg.ok || reg.live.some((a) => a.sessionId === t.session_id)) return null;
   }
   const log = join(stateDir(), 'logs', `${t.key}.log`);
-  const stamp = logStamp(log);
+  const stamp = fingerprintOf(log);
   let text;
   try { text = readFileSync(log, 'utf8'); } catch { return null; }
   const lines = text.split('\n');
@@ -660,7 +661,6 @@ function exitedOnPark(t) {
 const neverCameUp = (t) => startNeverCame(t, { stateDir: stateDir(), locked: true,
   liveSids: () => { const reg = readRegistry(); return reg.ok ? new Set(reg.live.map((a) => a.sessionId)) : null; } });
 
-const logStamp = (log) => { try { const s = statSync(log); return `${s.size}:${s.mtimeMs}`; } catch { return null; } };
 function passRunning() {
   const passLock = join(stateDir(), 'orchestrator.lock');
   if (!existsSync(passLock)) return false;
@@ -851,7 +851,7 @@ function requeue(q, key, { handedBack = false, fresh = false, movedOff = false }
     // Read again under the lock: a resume of the same session since appends to the log, and a pass
     // started since would harvest it too.
     p = exitedPark?.key === key && exitedPark.session === (t.session_id ?? null) ? exitedPark.park : null;
-    if (p && (logStamp(p.log) !== p.logStamp || passRunning())) p = null;
+    if (p && (fingerprintOf(p.log) !== p.logStamp || passRunning())) p = null;
     if (!p && t.location === 'cloud' && t.cloud && !t.session_id) throw new Error(`${key} is running in a cloud session: queue.mjs stop ${key} first, which records the session abandoned, or it gets a second one`);
     // A worker paused at a usage limit whose process is gone: no pass records how it ended, as it waits to
     // resume on its own login, and stop finds nothing to end. The person sends it to a fresh worker on

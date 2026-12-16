@@ -84,12 +84,7 @@ import { withDirLock } from './dir-lock.mjs';
 import { SAME_WINDOW_S } from './bench-quota.mjs';
 import { jsonEvents } from './jsonl-rows.mjs';
 import { modelStep } from './launched-model.mjs';
-import {
-  fingerprintOf,
-  fingerprintPath,
-  readSection,
-  writeSection,
-} from './log-fingerprints.mjs';
+import { fingerprintOf, fingerprintPath, logMemo } from './log-fingerprints.mjs';
 import { codexReviews, codexSeat, resultsIn } from './log-tool-calls.mjs';
 import { GO } from './logins.mjs';
 import { spawnRecords } from './phase0-report.mjs';
@@ -349,9 +344,9 @@ const sessionOf = (l) => [l.tokens, l.usd, l.stage, l.stopped_mid, l.windows?.en
 const readOf = (l) => JSON.stringify([...sessionOf(l), l.preflight_usd ?? 0]);
 const lineId = (key, run, l) => `usage:${key}:${run}:${createHash('sha256').update(readOf(l)).digest('hex').slice(0, 12)}`;
 const lineIdOf = (l, key, run) => (l ? lineId(key, run, l) : null);
-// This writer's section of the batch's log fingerprints (log-fingerprints.mjs): by log file name,
-// { print, key, run (null for a log with nothing but preflights), id (the line its read gives, lineId),
-// started, seats (shadowSeats') }.
+// This writer's section of the batch's log fingerprints (log-fingerprints.mjs): by log file name, under
+// its fingerprint and the review experts, { key, run (null for a log with nothing but preflights), id (the
+// line its read gives, lineId), started, seats (shadowSeats') }.
 const PRINTS = 'sessions';
 
 // The ledger file, beside the use cache.
@@ -400,11 +395,12 @@ const callLine = (l) => ({ id: `${l.call}:${createHash('sha256').update(JSON.str
 // since its line (a session resumed in the same log), from batch state folder `stateDir`, appended to
 // the ledger file `path` under its lock, and one for each seat such a run had in shadow. -> the report
 // lines: what could not be written, never a figure. Never throws.
-// A log whose size and mtime are as the last call read them (the store `prints`, log-fingerprints.mjs),
-// and whose run's line the ledger still holds as read then, is not read again: its seats still waiting
-// for a transcript are looked for from what that call kept. `readLog` reads a log (a test counts them).
+// A log whose size and mtime are as the last call read them (the batch's log fingerprints,
+// log-fingerprints.mjs), read with the same review experts, and whose run's line the ledger still holds
+// as read then, is not read again: its seats still waiting for a transcript are looked for from what that
+// call kept. `readLog` reads a log (a test counts them).
 export async function recordSessions(stateDir, { queue, path = usageLogPath(), now = new Date(), loginFor = null, readers = null, projectsFor = null, experts = reviewExperts(), waitMs = LOCK_WAIT_MS,
-  readLog = readLogFile, prints = fingerprintPath(stateDir) } = {}) {
+  readLog = readLogFile } = {}) {
   try {
     const { repoDir, batch } = ledgerTarget(queue);
     const repo = basename(repoDir);
@@ -417,8 +413,9 @@ export async function recordSessions(stateDir, { queue, path = usageLogPath(), n
     let rd = readers;
     const lazy = { codex: () => [], go: () => [] };
     const out = [];
-    const seen = readSection(prints, PRINTS);
-    const kept = {};
+    const memo = logMemo(fingerprintPath(stateDir), PRINTS);
+    // The experts decide which seats a log shows, so a log read with others is read again.
+    const sigOf = (print) => (print ? `${print}|${JSON.stringify(experts)}` : null);
     // The line of each seat run `run` (of ticket `key`, its log `file`, started `started`) had in shadow
     // that has none, or none with dollars where its transcript now gives them.
     const seatLines = async (seats, { key, run, started, file }) => {
@@ -441,24 +438,23 @@ export async function recordSessions(stateDir, { queue, path = usageLogPath(), n
       for (const file of logs) {
         if (!ended(file, t)) continue;
         // Taken before the read, so a log written to between the two is read again next time.
-        const print = fingerprintOf(file);
-        const was = seen[basename(file)];
-        if (print && was?.print === print && was.key === t.key && (was.run == null || lineIdOf(held.get(`${t.key}\0${was.run}`), t.key, was.run) === was.id)) {
-          kept[basename(file)] = was;
+        const sig = sigOf(fingerprintOf(file));
+        const was = sig && memo.get(basename(file), sig, (m) => m.key === t.key && (m.run == null || lineIdOf(held.get(`${t.key}\0${m.run}`), t.key, m.run) === m.id));
+        if (was) {
           if (was.run != null) await seatLines(was.seats ?? [], { key: t.key, run: was.run, started: was.started, file });
           continue;
         }
         let logText = '';
         try { logText = readLog(file); } catch { continue; }
         if (!logText.split('\n').some((l) => l.trim() && !l.startsWith('{"type":"desk_preflight"'))) {
-          if (print) kept[basename(file)] = { print, key: t.key, run: null };
+          if (sig) memo.put(basename(file), sig, { key: t.key, run: null });
           continue;
         }
         const f = runFacts(logText, { experts });
         const run = runId(f, file);
         const seats = shadowSeats(logText, { experts });
         await seatLines(seats, { key: t.key, run, started: f.started, file });
-        if (print) kept[basename(file)] = { print, key: t.key, run, id: lineId(t.key, run, f), started: f.started, seats };
+        if (sig) memo.put(basename(file), sig, { key: t.key, run, id: lineId(t.key, run, f), started: f.started, seats });
         const had = held.get(`${t.key}\0${run}`);
         if (had && readOf(had) === readOf(f)) continue;
         // Only a later preflight was added: the session itself ended when its line says, on what it says.
@@ -480,7 +476,7 @@ export async function recordSessions(stateDir, { queue, path = usageLogPath(), n
     }
     appendOnce(path, out, waitMs);
     // Only once the lines are in: a store kept for lines that were not would skip their logs.
-    writeSection(prints, PRINTS, kept);
+    memo.save();
     return [];
   } catch (e) {
     return [`usage ledger: this batch's session lines could not be written (${String(e?.message ?? e).split('\n')[0]})`];

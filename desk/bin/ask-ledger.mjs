@@ -28,7 +28,7 @@ import { parseLevers, repoConfigValues } from './desk-env.mjs';
 import { markersIn, marksStage, readLogFile, saidIn } from './harvest.mjs';
 import { logRound, resultTokens, workerLogs } from './worker-cost.mjs';
 import { requestUsd, round6, sumRequests, transcripts } from './cache-report.mjs';
-import { fingerprintPath, logsPrint, readSection, writeSection } from './log-fingerprints.mjs';
+import { fingerprintPath, logMemo, logsPrint } from './log-fingerprints.mjs';
 import { projectsDirs } from './claude-logins.mjs';
 import { DECIDER_TIMEOUT_MS } from './decider.mjs';
 
@@ -151,17 +151,18 @@ const SLACK_MS = 10 * 60 * 1000;
 const parsed = (text) => text.split('\n').flatMap((l) => { if (!l.trim()) return []; try { return [JSON.parse(l)]; } catch { return []; } });
 const noFigures = { input: null, output: null, cache_read: null, cache_write: null, usd: null };
 // measure's section of the batch's log fingerprints (log-fingerprints.mjs): by `<ask>:raise` and
-// `<ask>:act:<acted at>`, { print (the ticket's logs', logsPrint), read (what the step read from them) }.
+// `<ask>:act:<acted at>`, under the ticket's logs' print (logsPrint), { read (what the step read from them) }.
 const PRINTS = 'asks';
 
 const main = (d) => d?.type === 'assistant' && !d.parent_tool_use_id;
 const writesPark = (d, key) => main(d) && (d.message?.content ?? []).some((c) => (c?.type === 'tool_use' && JSON.stringify(c.input ?? {}).includes(`parks/${key}.json`))
   || markersIn([saidIn(c) ?? '']).some(([k]) => k === 'AUTOPILOT_PARK'));
-// A ticket's logs, oldest round first, each with its events and when it was last written.
+// A ticket's logs, oldest round first, each with its events and when it was last written (`unread` where
+// it could not be read).
 const roundsOf = (files, readLog) => [...files].sort((a, b) => logRound(a) - logRound(b)).map((f) => {
-  let events = [], mtime = NaN;
-  try { events = parsed(readLog(f)); mtime = statSync(f).mtimeMs; } catch { /* unread: no events */ }
-  return { f, events, mtime, current: logRound(f) === Infinity };
+  let events = [], mtime = NaN, unread = false;
+  try { events = parsed(readLog(f)); mtime = statSync(f).mtimeMs; } catch { unread = true; }
+  return { f, events, mtime, unread, current: logRound(f) === Infinity };
 });
 
 function raiseTokens(rounds, key, since) {
@@ -241,13 +242,12 @@ function sessionTokens(dirs, session, from, to) {
 // `stateDir`, and writes it. `dirs` are the login projects folders (claude-logins.mjs projectsDirs).
 // -> the report lines: what could not be measured or written. Never throws.
 // A ticket's logs are read once a call, and not at all where every log of the ticket has the size and
-// mtime the last call read (the store `prints`, log-fingerprints.mjs): what each step read from them then
-// stands. `readLog` reads a log (a test counts them).
-export function measure(stateDir, { queue, on = ledgerOn(), dirs = null, now = new Date(), by = 'pass', readLog = readLogFile, prints = fingerprintPath(stateDir) } = {}) {
+// mtime the last call read (the batch's log fingerprints, log-fingerprints.mjs): what each step read from
+// them then stands. `readLog` reads a log (a test counts them).
+export function measure(stateDir, { queue, on = ledgerOn(), dirs = null, now = new Date(), by = 'pass', readLog = readLogFile } = {}) {
   if (!on) return [];
   const lines = [];
-  const seen = readSection(prints, PRINTS);
-  const kept = {};
+  const memo = logMemo(fingerprintPath(stateDir), PRINTS);
   const tickets = new Map();
   const logsOf = (key) => {
     if (!tickets.has(key)) {
@@ -258,12 +258,13 @@ export function measure(stateDir, { queue, on = ledgerOn(), dirs = null, now = n
     return tickets.get(key);
   };
   // What step `id` reads from ticket `key`'s logs (`read` of their rounds): as the last call read it where
-  // they are unchanged.
+  // they are unchanged. A read with a log it could not read is not kept, so the next call reads it again.
   const fromLogs = (key, id, read) => {
     const l = logsOf(key);
-    const was = seen[id];
-    const got = was?.print === l.print && 'read' in was ? was.read : read(l.rounds);
-    kept[id] = { print: l.print, read: got };
+    const was = memo.get(id, l.print, (m) => 'read' in m);
+    if (was) return was.read;
+    const got = read(l.rounds);
+    if (!l.rounds().some((r) => r.unread)) memo.put(id, l.print, { read: got });
     return got;
   };
   try {
@@ -297,7 +298,7 @@ export function measure(stateDir, { queue, on = ledgerOn(), dirs = null, now = n
     }
     lines.push(...recordAsks({ repoDir, batch }, steps, { on, by, now }));
     // Kept whether or not the steps were written: what the logs give stands either way.
-    writeSection(prints, PRINTS, kept);
+    memo.save();
   } catch (e) { lines.push(`ask ledger: tokens not measured (${String(e?.message ?? e).split('\n')[0]})`); }
   return lines;
 }

@@ -1,7 +1,7 @@
-// What the pass last read from a batch's finished worker logs, by each log's size and mtime, so a later
-// pass skips a log that has not changed since (usage-ledger.mjs recordSessions, ask-ledger.mjs measure).
-// One JSON file in the batch state folder, written whole through a rename: { v, <section>: { <id>: entry } },
-// a section per reader, each entry what that reader needs to stand on the log without reading it again.
+// What was last read from worker logs, kept under each log's size and mtime, so a later run reads a log
+// again only once it changes: the pass's ledger readers (usage-ledger.mjs recordSessions, ask-ledger.mjs
+// measure, one section each of the batch's log-fingerprints.json) and the levers build (levers-view.mjs).
+// A store is one JSON file written whole through a rename: { v, <section>: { <id>: { sig, ...read } } }.
 // A store that cannot be read is empty, so every log is read as though none had been, and nothing is lost.
 import { readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
@@ -25,18 +25,35 @@ function readStore(path) {
   } catch { return { v: V }; }
 }
 
-// The entries of store `path`'s `section`, {} where it cannot be read.
-export function readSection(path, section) {
+// Store `path`'s `section`: `get(id, sig, valid)` gives what was read under `sig` (and passing `valid`,
+// given its entry) and keeps it, else null; `put(id, sig, read)` keeps a new read; `save()` writes back
+// only what was kept, the other sections as they are. With `saveEveryMs`, a long run saves what it has
+// read as it goes, so a run cut short keeps it. A store that cannot be written is read again next time.
+export function logMemo(path, section, { saveEveryMs = Infinity } = {}) {
   const s = readStore(path)[section];
-  return s && typeof s === 'object' && !Array.isArray(s) ? s : {};
-}
-
-// Replaces store `path`'s `section` with `entries`, the other sections as they are. -> whether it was
-// written; a store that cannot be written only means the next pass reads the logs again.
-export function writeSection(path, section, entries) {
-  try {
-    const store = readStore(path);
-    if (JSON.stringify(store[section]) !== JSON.stringify(entries)) writeJsonAtomic(path, { ...store, v: V, [section]: entries });
-    return true;
-  } catch { return false; }
+  const was = s && typeof s === 'object' && !Array.isArray(s) ? s : {};
+  const now = {};
+  let saved = Date.now();
+  const write = (entries) => {
+    try {
+      const store = readStore(path);
+      if (JSON.stringify(store[section]) !== JSON.stringify(entries)) writeJsonAtomic(path, { ...store, v: V, [section]: entries });
+    } catch { /* read again next time */ }
+    saved = Date.now();
+  };
+  return {
+    get(id, sig, valid = () => true) {
+      const m = was[id];
+      if (m?.sig !== sig || !valid(m)) return null;
+      now[id] = m;
+      const { sig: _sig, ...read } = m;
+      return read;
+    },
+    put(id, sig, read) {
+      now[id] = { sig, ...read };
+      if (Date.now() - saved > saveEveryMs) write({ ...was, ...now });
+      return read;
+    },
+    save: () => write(now),
+  };
 }

@@ -503,6 +503,10 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   reads = [];
   await rec();
   t('DS-1707 AC4: a store that cannot be read reads every log, and the ledger is unchanged', j([reads.sort(), readFileSync(b.usage, 'utf8') === whole]), j([['DS-20.log', 'DS-20.log.round1.gz', 'DS-20.log.round2'], true]));
+  // The experts decide which seats a log shows (an unreadable config gives none): other experts, read again.
+  reads = [];
+  await recordAll(b, { experts: [], readLog: (f) => { reads.push(basename(f)); return readLogFile(f); } });
+  t('DS-1707: logs read with other review experts are read again, and the ledger is unchanged', j([reads.sort(), readFileSync(b.usage, 'utf8') === whole]), j([['DS-20.log', 'DS-20.log.round1.gz', 'DS-20.log.round2'], true]));
 }
 
 // ---- the PR a ticket opened after some of its sessions ended -------------------------------------
