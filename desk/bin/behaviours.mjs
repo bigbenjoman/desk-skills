@@ -30,7 +30,7 @@ export const BEHAVIOURS = Object.freeze([
     what: 'workers fail only on typecheck and lint errors the base does not already have, for a repo whose base is not clean' },
   { name: 'borrow-idle', where: 'repo', shipped: '2026-10-21', default: 'off', isNew: true,
     what: 'a batch borrows worker slots other live batches are not using, so one busy batch finishes sooner' },
-  { name: 'slot-candidates', where: 'repo', shipped: '2026-11-25', default: 'off', isNew: true,
+  { name: 'slot-candidates', where: 'repo', shipped: '2026-11-25', default: 'on', isNew: false,
     what: 'a pass lists what could be admitted while the standing batch has a slot free and nothing ready, so the slot is not left idle unnoticed' },
   // opt-in: 2026-12-09 desk (DS-1463): it admits tickets into the batch without the person, which is each repo's own call on who decides what runs, so no channel turns it on
   { name: 'admit-candidates', where: 'repo', shipped: '2026-11-28', default: 'off', isNew: false,
