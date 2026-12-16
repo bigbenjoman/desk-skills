@@ -1295,7 +1295,9 @@ out=$(DESK_ROUND_SLOW_MS=1000 mtick); rm -f "$T/intake.slow"
 check "DS-1708 AC1: a round's record gives its start, each step's milliseconds before the passes, the first pass and its total" '[ "$(count "$ROUNDS")" = 1 ] && lastround "!isNaN(Date.parse(r.at)) && r.steps.intake >= 1500 && [\"gates\",\"readmit\",\"sentry\",\"template\",\"spend\",\"reclaim\",\"graduation\",\"pr_status\"].every((k) => Number.isInteger(r.steps[k])) && r.first_pass_ms >= r.steps.intake && r.total_ms >= r.first_pass_ms && !r.woken && r.exits.length === 0"'
 check "DS-1708 AC2: a step over the slow limit gets one line naming it and its seconds" '[ "$(grep -c "round: intake took [0-9]*\.[0-9]s before the batch passes$" "$SS/supervisor.log")" = 1 ]'
 : > "$T/pass.batches"; exit_at X1.6; out=$(DESK_WAKE_GAP_MS=0 mtick)
-check "DS-1708 AC3: a round woken by an exit says so and names the exiting ticket" '[ "$(count "$ROUNDS")" = 2 ] && lastround "r.woken && r.exits.join() === \"X1\""'
+check "DS-1708 AC3: a round woken by an exit says so and names the exiting ticket" '[ "$(count "$ROUNDS")" = 2 ] && lastround "r.woken && r.exits.join() === \"X1\" && r.offers.length === 0"'
+: > "$T/pass.batches"; exit_at X1.7w; out=$(DESK_WAKE_GAP_MS=0 mtick)
+check "DS-1708 AC3: a round a lock offer woke names no worker exit, and names the offer" '[ "$(count "$ROUNDS")" = 3 ] && lastround "!r.woken && r.exits.length === 0 && r.offers.join() === \"X1\""'
 : > "$T/pass.batches"; exit_at X1.8; touch "$T/exit.renamed"; out=$(DESK_WAKE_GAP_MS=0 mtick)
 check "DS-1678 AC1: an exit renamed in during a round, with an older mtime, is not consumed unread: the next round passes its batch" '[ "$(order)" = "- X-1 - Y-1 " ] && [ -z "$(ls -A "$SS/exits")" ]'
 printf '{"full":"2020-01-01T00:00:00.000Z","consumed":"%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$SS/supervisor.wake"

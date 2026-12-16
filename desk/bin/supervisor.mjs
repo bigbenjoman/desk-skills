@@ -705,6 +705,8 @@ function exitFiles(dir) {
 }
 // The tickets whose workers left `files`, each named <KEY>.<ts>.json.
 const exitKeys = (files) => new Set(files.map((f) => basename(f.file).replace(/\.[^.]*\.json$/, '')));
+// A lock offer's wake (desk-env.mjs wakeBatch, <KEY>.<ts>w.json): it wakes a round as an exit does, but no worker exited.
+const isOffer = (f) => /\.\d+w\.json$/.test(f.file);
 // The state folders of the batches a round woken by exits `keys` passes, or null for every batch: a
 // batch holding one of those tickets, or whose worker left that ticket's exit record in its state, and
 // every batch where a key is in none, since nothing then says which batch it came from. The rest wait
@@ -843,8 +845,10 @@ function interval() {
       const seen = exitFiles(exits);
       const keys = (woken || round > 1) && !named && !fullDue(start) ? exitKeys(seen) : null;
       if (!keys && !named) noteWake('full', start);
-      const exited = (woken || round > 1) && seen.length ? [...exitKeys(seen)].sort() : null;
-      if (!intervalRound(named, keys, exited)) return;
+      const workerExits = (woken || round > 1) ? seen.filter((f) => !isOffer(f)) : [];
+      const exited = workerExits.length ? [...exitKeys(workerExits)].sort() : null;
+      const offered = (woken || round > 1) ? [...exitKeys(seen.filter(isOffer))].sort() : [];
+      if (!intervalRound(named, keys, exited, offered)) return;
       const read = new Set(seen.map((f) => f.file));
       const left = exitFiles(exits);
       consumeExits(left.filter((f) => read.has(f.file)));
@@ -902,8 +906,9 @@ function startDriver(batches) {
   }
 }
 
-// <repo state>/supervisor.rounds.jsonl: one line per round, { at, pinned, woken, exits, steps, first_pass_ms,
-// total_ms }, `pinned` the one batch a pinned tick runs, `steps` the wall milliseconds of each step run before the batch passes, in the order run,
+// <repo state>/supervisor.rounds.jsonl: one line per round, { at, pinned, woken, exits, offers, steps, first_pass_ms,
+// total_ms }, `pinned` the one batch a pinned tick runs, `woken` and `exits` the worker exits that woke it, `offers`
+// the tickets whose lock offer woke it (no worker exited for those), `steps` the wall milliseconds of each step run before the batch passes, in the order run,
 // and first_pass_ms null when no batch was passed. The newest ROUNDS_KEEP are kept. A step over
 // ROUND_SLOW_MS also gets a line in the standing batch's log.
 const ROUNDS_KEEP = 500;
@@ -921,9 +926,9 @@ function noteRound(standing, round) {
 }
 
 // -> false when a batch's pass was skipped because another run held its lock. `keys`: the tickets whose
-// exits started the round, or null for a round the timer started. `exited`: the tickets whose exits woke
-// the round, for its record, whether or not it passes every batch.
-function intervalRound(named, keys = null, exited = null) {
+// exits started the round, or null for a round the timer started. `exited`: the tickets whose workers' exits
+// woke the round, and `offered` those whose lock offer did, for its record, whether or not it passes every batch.
+function intervalRound(named, keys = null, exited = null, offered = []) {
   let ran = true;
   const start = Date.now();
   const steps = {};
@@ -985,7 +990,7 @@ function intervalRound(named, keys = null, exited = null) {
   }
   try { keepAwake(batches); } catch { /* the next tick tries again */ }
   noteRound(batches[0].state, {
-    at: new Date(start).toISOString(), pinned: named ? (batches[0].name ?? 'standing') : null, woken: Boolean(exited), exits: exited ?? [],
+    at: new Date(start).toISOString(), pinned: named ? (batches[0].name ?? 'standing') : null, woken: Boolean(exited), exits: exited ?? [], offers: offered,
     steps, first_pass_ms: firstPass, total_ms: Date.now() - start,
   });
   return ran;
