@@ -5,7 +5,8 @@
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { heavyFromPs as heavyFromRows, parsePs, sustainedBandGiB, sustainedStep, harmStep, oomKills, workerMemSignals, workerLogTail,
-  harmThresholds, harmRecord, writeHarmRecord, harmHold, readStops, recordStop } from '../desk/bin/desk-env.mjs';
+  harmThresholds, harmRecord, writeHarmRecord, harmHold, readStops, recordStop, harmSample } from '../desk/bin/desk-env.mjs';
+import { sampleLoad } from '../desk/bin/leases.mjs';
 import { scratch } from './scratch.mjs';
 const heavyFromPs = (text, self) => heavyFromRows(parsePs(text, 'pid=,args='), self);
 let fails = 0;
@@ -69,6 +70,22 @@ t('a tmpfs /tmp past 80% of its inodes fires once, naming the count and what to 
 t('below it, silent', harm([ino(0, 500_000), ino(1, 700_000)]).length, 0);
 t('it fires again only after the use falls back below 60%', harm([ino(0, 900_000), ino(1, 700_000), ino(2, 900_000), ino(3, 500_000), ino(4, 900_000)]).length, 2);
 t('#758 off Linux nothing is watched and nothing said', harm([{ now: 0, swapGiB: null, oom: undefined, tmpGiB: null }, { now: 60_000, swapGiB: null, oom: undefined, tmpGiB: null }]).length, 0);
+
+// ---- macOS: harmSample reads swap from `sysctl vm.swapusage` (faked here), and nothing else
+const macHarm = (sysctl) => harmSample({ plat: 'darwin', load: (o) => sampleLoad({ ...o, run: () => { if (sysctl instanceof Error) throw sysctl; return sysctl; } }) });
+const swapLine = (usedM) => `vm.swapusage: total = 27648.00M  used = ${usedM}  free = 716.75M  (encrypted)`;
+const macAt = (min, sysctl) => ({ now: min * 60_000, ...macHarm(sysctl) });
+t('macOS swap used is read in GiB, the Linux-only signals left empty', JSON.stringify(macHarm(swapLine('26931.25M'))),
+  JSON.stringify({ swapGiB: 26.3, tmpGiB: null, tmpInodes: null, vmmem: null }));
+t('macOS swap growing past the threshold in the window holds spawns, naming the figures', JSON.stringify(harm([macAt(0, swapLine('1024.00M')), macAt(4, swapLine('2.00G')), macAt(8, swapLine('3584.00M'))])),
+  JSON.stringify(['SWAP-GROWING: swap used went from 1.0G to 3.5G, up 2.5G in 10m: hold new spawns']));
+t('macOS steady swap holds nothing', harm([0, 3, 6, 9].map((m) => macAt(m, swapLine('26931.25M')))).length, 0);
+t('macOS sysctl failing leaves swap null and holds nothing', JSON.stringify([macHarm(new Error('ETIMEDOUT')).swapGiB, harm([macAt(0, new Error('x')), macAt(5, new Error('x'))]).length]), '[null,0]');
+t('macOS an unreadable vm.swapusage line leaves swap null and holds nothing', JSON.stringify([macHarm('vm.swapusage: garbled').swapGiB, macHarm('').swapGiB, harm([macAt(0, 'vm.swapusage: ?'), macAt(5, 'vm.swapusage: ?')]).length]), '[null,null,0]');
+t('macOS with no sampler passed reads nothing', harmSample({ plat: 'darwin' }).swapGiB, null);
+let loaded = 0;
+t('off Linux and macOS nothing is read', JSON.stringify(harmSample({ plat: 'win32', load: () => { loaded++; return {}; } })), JSON.stringify({ swapGiB: null, tmpGiB: null, tmpInodes: null, vmmem: null }));
+t('and the macOS sampler is not consulted there', loaded, 0);
 const kernel = [
   '[ 812.1] oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),cpuset=/,mems_allowed=0,global_oom,task=node,pid=4100,uid=1000',
   '[ 812.1] Out of memory: Killed process 4100 (node) total-vm:9000000kB, anon-rss:7000000kB',

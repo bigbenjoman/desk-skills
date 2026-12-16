@@ -10,7 +10,7 @@ export const QUEUE_COMMANDS = Object.freeze({
   hold: ['--until', '--reason', '--for', '--by'],
   release: [],
   'backfill-holds': ['--dry-run'],
-  set: ['--unless', '--merged'],
+  set: ['--unless', '--if', '--merged'],
   local: ['--reason'],
   'set-batch': ['--if-promotion-pr'],
   'tap-merge': [],
