@@ -383,12 +383,13 @@ out=$(restart)
 check "DS-1353 AC3: where two repos share its name, the line names it as desk-q does, owner/name" \
   '[[ "$out" == *"Turn it back on: desk-q acme/widgets supervisor on"* ]]'
 rm -rf "$T/cfg/repos/other__widgets"
-# Another repo's config that cannot be read leaves the line naming it by its full slug.
+# Another repo's config that cannot be read still gives the line: configuredRepos reads that repo by
+# its slug (ghRepoOfSlug), so the name desk-q shows for this one is unchanged.
 mkdir -p "$T/cfg/repos/broken__repo/config.md"
 touch "$T/loaded"; echo 9 > "$T/bsfail"
 out=$(restart); rc=$?
-check "DS-1353 AC3: an unreadable config elsewhere still gives the line, naming the repo owner/name" \
-  '[ $rc -eq 0 ] && [[ "$out" == *"Turn it back on: desk-q acme/widgets supervisor on"* ]]'
+check "DS-1353 AC3: an unreadable config elsewhere still gives the line, naming the repo as desk-q does" \
+  '[ $rc -eq 0 ] && [[ "$out" == *"Turn it back on: desk-q widgets supervisor on"* ]]'
 rm -rf "$T/bsfail" "$T/cfg/repos/broken__repo"
 
 # ---- #735: a loaded systemd supervisor is rewritten with this node and restarted, as on Linux -----

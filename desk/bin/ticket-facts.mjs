@@ -51,7 +51,7 @@ import { priorityProposal } from './priority-proposal.mjs';
 import { priorityOf } from './candidates.mjs';
 import { lintTicket, designRoot, SIZE_LINE } from './ticket-lint.mjs';
 import { issueBody } from './ticket-fill.mjs';
-import { baseRef, designFact } from './desk-design.mjs';
+import { baseRef, designFact, refsFor } from './desk-design.mjs';
 import { SIZES, sizeFieldOf, asText, repositoryOf, epicFact, blockersFact, splitOwnEpic, queueEpic } from './desk-q-eta.mjs';
 import { jiraSearch, keySearch } from './jira-search.mjs';
 
@@ -196,7 +196,7 @@ for (const f of ['blockers', 'own_epic_blockers', 'other_links', 'size', 'reposi
 function design(text) {
   try {
     const { root = process.cwd(), dir = null, ref = baseRef(root) } = designRoot();
-    rec.design = designFact(text, { root, dir, ref, state: stateDir(), key });
+    rec.design = designFact(text, { root, dir, ref, state: stateDir(), key, refs: refsFor(text, root, dir) });
   } catch (e) { rec.design_error = lastLine(e) || 'design not read'; }
 }
 

@@ -106,6 +106,7 @@ import {
 import {
   LOCAL_SHARE,
   cliNamesEnvironment,
+  designFetchSetting,
   featureRole,
   handOver,
   placement,
@@ -169,6 +170,7 @@ import {
 } from './desk-q-eta.mjs';
 import {
   alive,
+  fileHolder,
   lock as takeDirLock,
   sleepSync,
   tryLockFile,
@@ -425,7 +427,7 @@ function placeOpts(q, key, location) {
   const cloud = location === 'cloud';
   const env = cloud ? cloudEnvironment() : null;
   return { feature: featureRole(q.feature === true ? { spine: q.spine, owners: q.owners } : null, key),
-    env, cli: env?.id ? cliNamesEnvironment() : null, share: cloud ? workerLocalShare() : 0, key };
+    env, cli: env?.id ? cliNamesEnvironment() : null, designFetch: designFetchSetting(location), share: cloud ? workerLocalShare() : 0, key };
 }
 // Where a ticket runs as its lever draw reads it, from its triage record `r` and placeOpts `opts`, at a
 // `cloud local=<n>%` Worker location: 'local' where placement keeps it here, its own reasons or the
@@ -515,10 +517,8 @@ function liveOf(t) {
 // The pass lock only covers the seconds a pass runs, so also read the heartbeats pass.mjs writes per
 // queue file: one for a different queue, fresher than 15 minutes (LIVE_MS), is a live batch between passes.
 function liveOrchestrator() {
-  try {
-    const { pid } = JSON.parse(readFileSync(join(stateDir(), 'orchestrator.lock'), 'utf8'));
-    if (pid !== process.pid) { process.kill(pid, 0); return `pid ${pid}`; }
-  } catch { /* no live pass right now */ }
+  const pid = fileHolder(join(stateDir(), 'orchestrator.lock'));
+  if (pid && pid !== process.pid) return `pid ${pid}`;
   try {
     const dir = join(stateDir(), 'orchestrators');
     for (const f of existsSync(dir) ? readdirSync(dir) : []) {
@@ -664,10 +664,9 @@ const logStamp = (log) => { try { const s = statSync(log); return `${s.size}:${s
 function passRunning() {
   const passLock = join(stateDir(), 'orchestrator.lock');
   if (!existsSync(passLock)) return false;
-  try {
-    const { pid } = JSON.parse(readFileSync(passLock, 'utf8'));
-    return pid !== process.ppid && alive(pid);
-  } catch { return true; }
+  try { JSON.parse(readFileSync(passLock, 'utf8')); } catch { return true; }
+  const pid = fileHolder(passLock);
+  return pid !== null && pid !== process.ppid;
 }
 
 // Read before the queue lock (the registry read can outlast another writer's wait for it), for the

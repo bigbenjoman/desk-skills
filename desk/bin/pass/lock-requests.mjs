@@ -13,6 +13,8 @@
 //   finished  Map key -> whether the ticket's worker printed AUTOPILOT_DONE (harvest.mjs workerSaidDone,
 //             null where its log could not be read), for each triaged ticket with an away request
 //   repo      this repo's slug
+//   own       the keys of this batch's own tickets
+//   began     when this pass began (ms): an offer made before it stood through the pass's spawns
 //   dry       a dry run
 
 import { LOCK_KIND } from '../clears-when.mjs';
@@ -63,6 +65,8 @@ export function endedWhy(key, t, finished = false) {
 
 // -> actions:
 //   { type: 'drop-requests', drops }  remove the away requests of each ended ticket ([{ repo, ticket, why }])
+//   { type: 'decline-offers', declines }  hand on the slot offered to each of this batch's tickets this pass
+//                                     did not resume ([{ repo, ticket, offered, why }])
 //   { type: 'out', line }             a report line for each
 //   { type: 'advance-requests' }      move the queue's handoffs on (leases.mjs advanceRequests), while any request waits away
 // Nothing is dropped when the store or any batch is unread, nor in a dry run.
@@ -78,6 +82,18 @@ export function decideLockRequests(s) {
     }
     if (drops.length && !s.dry) out.push({ type: 'drop-requests', drops });
     for (const d of drops) out.push({ type: 'out', line: `${d.ticket} lock request: ${d.why}${s.dry ? ' (dry run: would drop)' : ''}` });
+    // A slot offered before this pass began stood through its spawns: where this batch's ticket is not
+    // running now, the pass did not resume it, so the slot goes to the next request.
+    const declines = [];
+    for (const r of s.requests) {
+      if (r.repo !== s.repo || r.away == null || r.offered == null || !s.own?.has(r.ticket) || drops.some((d) => d.ticket === r.ticket)) continue;
+      if (!(Date.parse(r.offered) < s.began)) continue;
+      const t = s.tickets.get(r.ticket);
+      if (t?.state === 'running') continue;
+      declines.push({ repo: r.repo, ticket: r.ticket, offered: r.offered, why: `${r.ticket} is ${t?.state ?? 'not in a batch'} and this pass did not resume it, so the slot offered at ${r.offered} goes to the next request` });
+    }
+    if (declines.length && !s.dry) out.push({ type: 'decline-offers', declines });
+    for (const d of declines) out.push({ type: 'out', line: `${d.ticket} lock request: ${d.why}${s.dry ? ' (dry run: would hand on)' : ''}` });
   }
   if (!s.dry && s.requests.some((r) => r.away != null)) out.push({ type: 'advance-requests' });
   return out;

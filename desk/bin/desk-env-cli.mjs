@@ -228,7 +228,8 @@
 //                                             folders under ~/.claude-logins and ~/.codex-logins it does not list,
 //                                             and the usable ones (logins.mjs); then, per Claude login not off,
 //                                             the configured repos' checkouts it has not trusted, each with
-//                                             its one-time command (`untrusted` in --json). list and check
+//                                             its one-time command (`untrusted` in --json); --folder <name>
+//                                             lists that unlisted folder whatever its check found. list and check
 //                                             each end with a line per folder there left out as no login
 //                                             (`skipped` in --json): no sign-in, or a .lock, .tmp or .bak name
 //   node desk-env.mjs logins set <claude|codex> <name> <unused|fallback|off>
@@ -611,13 +612,14 @@ try {
         // A lever with more than two arms prints the value this ticket's pin gave it, else off, as
         // desk's own reads take it (lever-pin.mjs leverValueFor): the row names no value. One with a
         // row_value that is on with no value (the row names it, or a pin from when it had two arms
-        // has it on) prints that. The registry imports desk-env.mjs, so it is loaded without await.
+        // has it on) prints that, and one with row_set on with no value prints on. The registry imports
+        // desk-env.mjs, so it is loaded without await.
         const value = leverValue(args[0]);
         if (value) { console.log(value); break; }
         import('./lever-registry.mjs').then(({ REGISTRY, isValued }) => {
           const reg = REGISTRY[args[0]];
           const on = leverOn(args[0], l);
-          console.log(!isValued(reg) ? (on ? 'on' : 'off') : on && reg.row_value ? reg.row_value : 'off');
+          console.log(!isValued(reg) || (on && reg.row_set) ? (on ? 'on' : 'off') : on && reg.row_value ? reg.row_value : 'off');
           if (!LEVERS.includes(args[0])) console.error(`desk-env: "${args[0]}" is not a lever desk knows (${known}); read as off`);
         }, (e) => { console.error(`desk-env levers: the lever registry: ${e.message}`); process.exitCode = 1; });
         break;
@@ -1377,9 +1379,10 @@ try {
       const path = subscriptionsPath();
       let subs = L.readSubscriptions(path);
       const json = rest.includes('--json');
-      // The folders under ~/.claude-logins and ~/.codex-logins left out as not logins, each named with why.
-      const skipped = () => L.TOOLS.flatMap((t) => L.skippedFolders(t, subs.logins, subs.removed));
-      const sayNotLogins = () => { const s = skipped(); if (s.length) console.log(['', ...s.map(L.skippedLine)].join('\n')); };
+      // The folders under ~/.claude-logins and ~/.codex-logins left out as not logins, each named with why;
+      // never `folder`, the one check --folder lists.
+      const skipped = (folder = null) => L.TOOLS.flatMap((t) => L.skippedFolders(t, subs.logins, subs.removed)).filter((s) => s.name !== folder);
+      const sayNotLogins = (folder = null) => { const s = skipped(folder); if (s.length) console.log(['', ...s.map(L.skippedLine)].join('\n')); };
       if (sub === 'list') {
         // A file still in the older rules is written once as one default per tool and the rest unused.
         const was = subs;
@@ -1398,7 +1401,13 @@ try {
         break;
       }
       if (sub === 'check') {
-        const r = L.checkLogins(subs);
+        const flag = rest.indexOf('--folder');
+        const folder = flag >= 0 ? rest[flag + 1] : null;
+        if (flag >= 0 && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(folder ?? '')) {
+          console.error('desk-env logins check: --folder takes the name of a folder under a logins folder, e.g. login-3');
+          process.exit(2);
+        }
+        const r = L.checkLogins(subs, { keep: folder ? L.TOOLS.map((t) => join(L.loginsFolder(t), folder)) : [] });
         // Each Claude login desk may start work on, and the configured repos' checkouts it has a
         // first-run prompt still to answer for.
         const checkouts = repoCheckouts();
@@ -1406,14 +1415,14 @@ try {
         if (json) {
           console.log(JSON.stringify({ file: path, exists: r.exists, errors: r.errors, logins: r.logins.map(L.loginJson), usable: r.usable.map((l) => `${l.tool}:${l.name}`),
             interactive: { account: r.interactive.email, unknown: r.interactive.unknown }, shared: r.shared,
-            untrusted: Object.fromEntries(trust.map((x) => [x.login.name, x.repos.map((u) => u.slug)])), skipped: skipped() }, null, 2));
+            untrusted: Object.fromEntries(trust.map((x) => [x.login.name, x.repos.map((u) => u.slug)])), skipped: skipped(folder) }, null, 2));
           break;
         }
         // Outside a configured repo the row cannot be read, and the machine profile's figure stands.
         let at;
         try { at = fallbackAt(); } catch { at = fallbackAt(machineValue('fallback-login-pct')); }
         for (const l of L.checkLines(r, path, { fallbackAt: at.pct })) console.log(l);
-        sayNotLogins();
+        sayNotLogins(folder);
         if (checkouts.length) {
           console.log('');
           for (const { login, repos: u } of trust) {

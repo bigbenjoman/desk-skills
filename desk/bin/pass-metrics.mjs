@@ -12,9 +12,10 @@
 //            `running` counts the tickets holding a slot, one whose worker has just finished included
 //   held_by  { KEY: reason } for each ticket the pass held: `collision` for one behind a running
 //            ticket's files, `priority` for one held behind a higher priority, else the hold that kept
-//            an eligible ticket unspawned (memory, lock, usage), `other` for any other spawn hold,
-//            `slots` where the worker slots were full, `archive` for a fix try waiting for the person
-//            to archive its cloud PR's session
+//            an eligible ticket unspawned (memory, lock, usage), `worktree` for one whose worktree is in
+//            use and `preview-build` for one whose push waits on the preview-build slots (pass.mjs
+//            busyWorktree), `other` for any other spawn hold, `slots` where the worker slots were full,
+//            `archive` for a fix try waiting for the person to archive its cloud PR's session
 //   priority { KEY: the higher key } for each ticket held behind a higher priority, which desk-q names
 //   cap      { config, effective, why }: the repo's worker cap from config §3b, and the cap this pass ran
 //            under, lowered only by the machine's worker cap or its memory reservations (`why`, null
@@ -39,33 +40,41 @@ import { quantile } from './quantile.mjs';
 
 export const STREAK_PASSES = 10;
 export const IDLE_SHARE = 0.25;
-export const HOLD_REASONS = ['collision', 'memory', 'lock', 'usage', 'priority'];
+export const HOLD_REASONS = ['collision', 'memory', 'lock', 'usage', 'priority', 'worktree', 'preview-build'];
+// The holds the pass places on every eligible ticket it left unspawned (`why`).
+const PASS_WIDE = ['memory', 'lock', 'usage'];
+// The hold reason of a ticket its worktree held (pass.mjs busyWorktree's cause): `slot` is the push of
+// its last worker's commits waiting on the preview-build slots, any other cause the worktree itself.
+export const busyReason = (cause) => (cause === 'slot' ? 'preview-build' : 'worktree');
 
 export const metricsPath = (state) => join(state, 'passes.jsonl');
 
 // Tickets held this pass, by reason: `collision` the triaged tickets a running one collides with,
-// `priority` those the spawn loop held behind a higher priority (spawn-order.mjs priorityHold), and the
-// other eligible tickets left unspawned counted under the one hold that kept them (`why`, one of memory,
-// lock or usage, or null when slots or another hold did).
-export function heldCounts({ collision = 0, unspawned = 0, why = null, priority = 0 }) {
+// `priority` those the spawn loop held behind a higher priority (spawn-order.mjs priorityHold), `busy`
+// the causes of those their worktree held, each counted under its busyReason, and the other eligible
+// tickets left unspawned counted under the one hold that kept them (`why`, one of memory, lock or usage,
+// or null when slots or another hold did).
+export function heldCounts({ collision = 0, unspawned = 0, why = null, priority = 0, busy = [] }) {
   const held = Object.fromEntries(HOLD_REASONS.map((r) => [r, 0]));
   held.collision = collision;
   held.priority = priority;
-  if (why && !['collision', 'priority'].includes(why) && HOLD_REASONS.includes(why)) held[why] += unspawned;
+  for (const c of busy) held[busyReason(c)] += 1;
+  if (PASS_WIDE.includes(why)) held[why] += unspawned;
   return held;
 }
 
 // Each held ticket's reason, { KEY: reason }: `collisions` the keys held on a file's budget, `unspawned`
 // the eligible keys left unspawned, `priority` among them under that reason (the keys the spawn loop
-// held behind a higher priority), the rest under `why` (memory, lock or usage), else `other` where
-// another spawn hold (`held`) kept them, else `slots`. A key held on a collision keeps that reason, and
+// held behind a higher priority), those in `busy` ({ KEY: cause }) under their worktree's hold (busyReason),
+// the rest under `why` (memory, lock or usage), else `other` where another spawn hold (`held`) kept
+// them, else `slots`. A key held on a collision keeps that reason, and
 // one in `archive`, a fix try waiting for the person to archive its cloud PR's session (pass/shared.mjs
 // cloudArchiveWait), is `archive` whatever else held it, as desk-q names that wait first. The keys come
 // in `order`, the queue's (a key it lacks last), so the first held is the highest ranked.
-export function heldBy({ collisions = [], unspawned = [], why = null, held = false, archive = [], priority = [], order = [] }) {
-  const rest = why && !['collision', 'priority'].includes(why) && HOLD_REASONS.includes(why) ? why : held ? 'other' : 'slots';
+export function heldBy({ collisions = [], unspawned = [], why = null, held = false, archive = [], priority = [], busy = {}, order = [] }) {
+  const rest = PASS_WIDE.includes(why) ? why : held ? 'other' : 'slots';
   const byPriority = new Set(priority);
-  const by = { ...Object.fromEntries(unspawned.map((k) => [k, byPriority.has(k) ? 'priority' : rest])), ...Object.fromEntries(collisions.map((k) => [k, 'collision'])),
+  const by = { ...Object.fromEntries(unspawned.map((k) => [k, byPriority.has(k) ? 'priority' : busy[k] ? busyReason(busy[k]) : rest])), ...Object.fromEntries(collisions.map((k) => [k, 'collision'])),
     ...Object.fromEntries(archive.map((k) => [k, 'archive'])) };
   const rank = new Map(order.map((k, i) => [k, i]));
   const at = (k) => rank.get(k) ?? order.length;
