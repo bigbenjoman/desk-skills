@@ -145,24 +145,23 @@ pass, loop or driver for them. A child of an epic whose feature batch is running
 that batch (`into feature batch <E>`), held behind its spine, its blockers there and the children it
 shares files with: the user naming it is the approval.
 
-## 1a. Put each new design in the repo
+## 1a. Publish each new design to its design ref
 
-A design snapshotted in step 0, from the Artifact tool or an export, goes into the repo now, before
-any worker builds from it, once per artifact. For each ticket admitted that uses one, from the main
-checkout (prefix `DESK_BATCH=<B>` when it went into feature batch `<B>`, so the branch comes off
-that batch's base):
+A design snapshotted in step 0 is published now, once per artifact, before any worker builds from
+it, from the main checkout (prefix `DESK_BATCH=<B>` for a ticket in feature batch `<B>`):
 
 ```bash
-node ~/.claude/desk/bin/desk-design.mjs propose $DESK_STATE/designs/<FOLDER>
+node ~/.claude/desk/bin/desk-design.mjs publish $DESK_STATE/designs/<FOLDER>
 ```
 
-- `saved: … no PR needed`: the base already holds it.
-- `committed: <path> on <branch> in <worktree> (…, base <base>)`: render it there (desk-ticket
-  `design-canvas.md`: `with-lock.sh browser … render <worktree>/<path>`), commit the screens in that
-  worktree, then open its PR with `desk-pr` against `<base>`, title `docs(design): <FOLDER> design
-  canvas`. It is reviewed as normal and never merged on its own; until it merges, the tickets run
-  from the snapshot, and after, every later ticket on the canvas reads the committed copy.
-- `unchanged: …`: its branch already holds this version, so its PR needs nothing more.
+It pushes it to `refs/desk/designs/<FOLDER>` on origin: no branch, no PR. Each worker's worktree
+unpacks it, git-ignored, and renders its boards before the worker starts.
+
+- `published:` or `unchanged:`: the ref holds this version.
+- `kept local:`: the repo is public, so workers on this machine read the snapshot.
+- `refused:` (exit 3): the ref holds a newer version. Tell the user; snapshot it again (step 0).
+- Any other exit 3 (the push failed, or origin or the repo's visibility could not be read): tell the
+  user the error. The tickets run from the snapshot.
 
 ## 1b. An epic to plan
 

@@ -358,6 +358,20 @@ git -C "$T/desk-src" checkout -q -- install.sh
 pushof(){ node -e 'console.log((JSON.parse(process.argv[1]).push[0] ?? {})[process.argv[2]] ?? "")' "$out" "$1"; }
 upstream r1; r1=$(originhead); echo failure > "$T/check.$r1"; refetch; step 2026-10-27T10:58:10Z
 check "DS-1126 AC4 main's first failed head is pushed under its own key" '[ "$(pushes)" = 1 ] && grep -q "release-failed-$r1" <<< "$out"'
+# ---- DS-732: the notified head's check re-run to green ends the notice (releaseState's failure, which the
+# Health screen's desk row shows), though a Stage 7 wait holds the install.
+# notified: the sha release.json's failure notice names, or nothing.
+notified(){ node -e 'try { console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).notified?.sha ?? "") } catch { console.log("") }' "$T/maint/release.json"; }
+check "DS-732 the failed head is the notice" '[ "$(notified)" = "$r1" ]'
+inst=$(calls install); echo success > "$T/check.$r1"
+printf '{"version":1,"batch":"r","tickets":{"R-17":{"key":"R-17","state":"running","stage":"7/9","session_id":"s-live"}}}\n' > "$T/queue.json"
+refetch; step 2026-10-27T10:58:12Z
+check "DS-732 a green re-run on the notified head clears the notice and its push while the Stage 7 wait holds the install" \
+  '[ "$(calls install)" = "$inst" ] && grep -q "waiting to install it for [^ ]* R-17 at Stage 7" <<< "$out" && [ -z "$(notified)" ] && [ "$(pushes)" = 0 ]'
+# Back as it was: r1 failed and notified, nothing waiting, for the spell checks below.
+printf '{"version":1,"batch":"r","tickets":{}}\n' > "$T/queue.json"; unwait
+echo failure > "$T/check.$r1"; refetch; step 2026-10-27T10:58:14Z
+check "DS-732 r1 failing again is the notice again" '[ "$(notified)" = "$r1" ] && [ "$(pushof key)" = "release-failed-$r1" ]'
 upstream r2; r2=$(originhead); echo pending > "$T/check.$r2"; refetch; step 2026-10-27T10:58:20Z
 check "DS-1126 AC4 while main's newest head is pending the push drops out" '[ "$(pushes)" = 0 ]'
 upstream r3; r3=$(originhead); echo failure > "$T/check.$r3"; refetch; step 2026-10-27T10:58:30Z

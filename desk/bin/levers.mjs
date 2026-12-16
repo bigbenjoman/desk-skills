@@ -34,14 +34,13 @@ import { fileURLToPath } from 'node:url';
 import { batchPaths, configuredRepos, deskConfigRoot, leverRow, repoConfigValues, rowArms, rowStates } from './desk-env.mjs';
 import { auditP0Replay } from './levers-audit.mjs';
 import { KEPT_STATES, PAIR_CHOICES, REGISTRY, decideChoices, isValued, stopsArms, trialArms } from './lever-registry.mjs';
-import { appendChecked, isStateChange, read, spendsNeedsYou, stampAfter as stamp } from './lever-log.mjs';
+import { appendChecked, BY_HAND, byHand, isStateChange, keptByDesk, read, spendsNeedsYou, stampAfter as stamp } from './lever-log.mjs';
 import { armStops, exposureOf, isPairKey, leverStatesIn, pairKey, pairTrial, trialId } from './levers-auto.mjs';
 import { CATEGORY, VALUES, choicesOf, recordLeverDecision } from './lever-changes.mjs';
 import { appendDecisions } from './decisions.mjs';
 import { readDecisions } from './digest.mjs';
 import { resolveRepo as resolveShown, shortName, shownNames, Usage } from './desk-q-model.mjs';
 
-const BY_HAND = 'ben';
 
 export class LeversRefusal extends Error {}
 const refuse = (why) => { throw new LeversRefusal(why); };
@@ -95,7 +94,7 @@ function loggedIds(state) {
 const latestChange = (events, lever) => events.filter((e) => isStateChange(e, lever)).at(-1);
 
 // An override of Ben's whose decision line was never written: the run that wrote it stopped short.
-const unfinished = (e, logged) => e?.kind === 'override' && e.actor === BY_HAND && !!e.decision_id && !logged.has(e.decision_id);
+const unfinished = (e, logged) => byHand(e) && !!e.decision_id && !logged.has(e.decision_id);
 
 // Ben's latest call on the lever in `events`, an override by hand with a decision id, while nothing but
 // trips changed the lever after it: a trip its undo's own replay wrote, or one a pass wrote since, would
@@ -103,7 +102,7 @@ const unfinished = (e, logged) => e?.kind === 'override' && e.actor === BY_HAND 
 // other change since (desk's adopt) is the latest change, and this run undoes that instead.
 function latestCall(events, lever) {
   const changes = events.filter((e) => isStateChange(e, lever));
-  const k = changes.findLastIndex((e) => e.kind === 'override' && e.actor === BY_HAND && !!e.decision_id);
+  const k = changes.findLastIndex((e) => byHand(e) && !!e.decision_id);
   return k >= 0 && changes.slice(k + 1).every((e) => e.kind === 'trip') ? changes[k] : undefined;
 }
 
@@ -306,18 +305,21 @@ export function undo({ repo, lever, configRoot = deskConfigRoot(), now = new Dat
     const at = stamp(events, now);
     const id = decisionId('undo', r.slug, lever, at);
     const cur = leverStatesIn(events, registry)[lever];
-    if (last?.kind === 'override' && last.actor === BY_HAND) {
+    if (byHand(last)) {
       const i = events.indexOf(last);
       const restored = leverStatesIn(events.slice(0, i), registry)[lever];
       undone = last;
       // Back to an earlier call by hand, pinned to its value again; back to a plain state (a lever that
       // was simply off, or paused) with no value, so it reads as that state and is not pinned. A lever
       // with more than two arms takes back the value it was kept on or set to.
+      // A lever set by hand `on` or `off` while it had two arms, with no value of its own now (`legacy`,
+      // leverStatesIn), is pinned to that arm again in the shape levers decide wrote it then.
       const valued = valuedLever && restored.value != null && ['overridden', ...KEPT_STATES].includes(restored.state);
-      const to = restored.state === 'overridden' && !valued ? restored.value : restored.state;
+      const legacyArm = restored.state === 'overridden' && restored.value == null && restored.legacy ? restored.legacy : null;
+      const to = legacyArm ?? (restored.state === 'overridden' && !valued ? restored.value : restored.state);
       const override = {
         kind: 'override', lever, actor: BY_HAND, reason_code: 'ben_override', at, from: cur.state, to,
-        ...(restored.state === 'overridden' || valued ? { value: restored.value } : {}), restores: { id: restored.id, at: restored.at },
+        ...(legacyArm ? { value: legacyArm } : restored.state === 'overridden' || valued ? { value: restored.value } : {}), restores: { id: restored.id, at: restored.at },
         decision_id: id, undoes_event: last.id, ...(last.decision_id ? { undoes: last.decision_id } : {}),
         reason: `undid ${last.decision_id ? `decision ${last.decision_id}` : 'the last change by hand'} with levers undo: back to ${to}${valued ? ` on ${restored.value}` : ''}`,
       };
@@ -330,7 +332,7 @@ export function undo({ repo, lever, configRoot = deskConfigRoot(), now = new Dat
       replays = replay.length;
       return [override, ...relist, ...replay];
     }
-    if (last && last.kind === 'transition' && KEPT_STATES.includes(last.to)) {
+    if (keptByDesk(last)) {
       undone = last;
       adopt = adoptOf(events, last);
       // A lever with more than two arms goes back to its baseline, set by hand.

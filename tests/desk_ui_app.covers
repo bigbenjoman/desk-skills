@@ -1,0 +1,16 @@
+desk/bin/desk-ui-frames.mjs
+desk/ui/**
+desk/ui/public/sw.js
+desk/ui/src/build.test.js
+desk/ui/src/color-scheme.js
+desk/ui/src/frame.jsx
+desk/ui/src/frame.test.jsx
+desk/ui/src/icons.jsx
+desk/ui/src/kept.js
+desk/ui/src/routes.js
+desk/ui/src/settings.jsx
+desk/ui/src/settings.test.jsx
+desk/ui/src/snapshot.js
+desk/ui/src/words.js
+desk/ui/vite.config.js
+docs/design/DS-691/project/index.html

@@ -319,6 +319,19 @@ t('AC10 nothing anywhere', N.listText(N.collect({ repos: quiet })), 'Nothing nee
 const b1 = cli('record', 'beta', 'B-1', 'resume', 'the v2 one');
 t('AC15 answered, not requeued', `${b1.code} ${queueOf('beta').tickets['B-1'].state} ${answers().at(-1).args.join(' ')}`, '0 parked B-1 --all the v2 one');
 t('AC15 the session to message is named, with the requeue', /^MESSAGE beta-batch: B-1 was answered .*queue\.mjs requeue B-1/m.test(b1.out), true);
+// DS-737: a record that succeeds from the command line goes to the machine's records log, readable
+// only by this user; one refused is not logged.
+const recordsLog = join(env.HOME, '.desk-autopilot', 'needs-you-records.jsonl');
+const logged737 = () => (existsSync(recordsLog) ? readFileSync(recordsLog, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+const b1Log = logged737().at(-1);
+t('DS-737 the record is logged with its batch, key, action and first line', JSON.stringify([b1Log?.batch, b1Log?.key, b1Log?.action, b1Log?.line, !Number.isNaN(Date.parse(b1Log?.at))]),
+  JSON.stringify(['beta', 'B-1', 'resume', b1.out.split('\n')[0], true]));
+t('DS-737 the records log is chmod 600', (statSync(recordsLog).mode & 0o777).toString(8), '600');
+t('DS-737 readRecords reads it back', N.readRecords({ path: recordsLog }).at(-1)?.key, 'B-1');
+t('DS-737 readRecords leaves out entries before `since`', N.readRecords({ path: recordsLog, since: Date.now() + 60_000 }).length, 0);
+const nLogged = logged737().length;
+cli('record', 'nosuchrepo', 'Z-1', 'done');
+t('DS-737 a refused record is not logged', logged737().length, nLogged);
 // DS-297 AC1: marked answered, so desk-q shows it waiting on the session, and it is not asked again.
 const betaRow = () => loadRepos().find((r) => r.name === 'beta').rows.find((x) => x.t.key === 'B-1');
 t('DS-297 AC1 the park is marked answered', typeof queueOf('beta').tickets['B-1'].park?.answered, 'string');
@@ -406,6 +419,12 @@ t('DS-310 AC3 the answer went through answer.mjs for the named batch', JSON.stri
 t('DS-310 AC3 the ticket is requeued in the named batch', `${x2.code} ${xQueue().tickets['X-2'].state}`, '0 triaged');
 const x3 = N.record({ word: 'alpha', ticket: 'X-3', action: 'resume', text: 'the plain one' });
 t('DS-310 AC3 a repo\'s name finds the batch that holds the ticket', `${x3.ok} ${answers().at(-1).queue === xq} ${xQueue().tickets['X-3'].state} ${queueOf('alpha').tickets['X-3']}`, 'true true triaged undefined');
+// DS-737: the records log names the batch the answer went to as list --json does, however the repo was typed.
+writeFileSync(xq, JSON.stringify({ ...xQueue(), tickets: { ...xQueue().tickets, 'X-4': { key: 'X-4', added_at: minsAgo(600), ...parked('A', 5, 'Which header?') } } }));
+const x4 = cli('record', 'ALPHA', 'X-4', 'resume', 'the tall one');
+const x4Log = existsSync(join(env.HOME, '.desk-autopilot', 'needs-you-records.jsonl'))
+  ? JSON.parse(readFileSync(join(env.HOME, '.desk-autopilot', 'needs-you-records.jsonl'), 'utf8').trim().split('\n').at(-1)) : null;
+t('DS-737 a record typed with the repo\'s name logs the named batch that holds the ticket', `${x4.code} ${x4Log?.key} ${x4Log?.batch}`, '0 X-4 alpha:X-1');
 
 // ---- DS-279: every row desk-q puts in Needs you is asked about: a worker that gave up, and a PR only you move.
 put('eta', { port: 3700, beat: 1, supervised: true, tickets: {
@@ -976,6 +995,9 @@ t('DS-344 AC5 its note names the limit and how many workers wait', /^held on the
 const lambdaText = N.listText(lambdaC);
 t(`DS-1300 AC1 the list says nothing needs you, and when the hold lifts (${lambdaText})`, /^Nothing needs you in lambda\. Lifts by itself: held on the weekly usage limit until .+\.$/.test(lambdaText), true);
 t('DS-1300 AC3 desk-q\'s count agrees with needs-you\'s over the same state', `${N.needsCount(loadRepos().find((r) => r.name === 'lambda')).shown} ${lambda.filter((i) => !N.forSession(i)).length}`, '0 0');
+// DS-737, carried onto DS-1300's note: the hold's JSON carries its reset as an ISO time.
+t('DS-737 a usage hold\'s JSON carries its reset as an ISO time', N.listItems({ word: 'lambda' }).usage.find((u) => u.key === 'usage-limit')?.resets_at, new Date(wreset * 1000).toISOString());
+t('DS-737 an item carries no resets_at', N.listItems({ word: 'beta' }).items.some((i) => 'resets_at' in i), false);
 t('DS-1300 AC2 done on the hold is recorded', N.record({ word: 'lambda', ticket: 'usage-limit', action: 'done' }).ok, true);
 t('DS-1300 AC2 once done, the same hold is not shown again', N.collect({ word: 'lambda' }).usage.length, 0);
 put('lambda', { port: 4100, beat: 1, supervised: true, batch: { usage_hold: { since: minsAgo(1), type: 'seven_day', resets_at: wreset + 7 * 86400, paused: [] } }, tickets: {
@@ -1106,6 +1128,8 @@ t('DS-1521 AC1 a review body the try quoted is said in its own words, never by i
   `PR #98 still has review feedback open desk's own repairs did not fix: agent-pullbot's review: "${waitBody}". It waits on @carol: hand it to them, or fix, reply or accept it yourself; desk then merges it once its checks are green.`);
 t('DS-1521 AC1 a stuck reason from before that names the body by its label reads the body from GitHub', fb['F-2']?.need.includes(`agent-pullbot's review: "${waitBody}"`), true);
 t('DS-1521 AC2 a body that waits on another person recommends handing it to them, then fix, reply and accept', names(fb['F-1']), 'hand carol*,fix,reply,accept,resume,done,not-now');
+t('a feedback item says reply needs text, as record refuses it without, and the other options do not',
+  N.listItems({ word: 'fb1521', reads: null }).items.find((i) => i.key === 'F-3')?.actions.filter((a) => ['fix', 'reply', 'accept'].includes(a.action)).map((a) => `${a.action}=${a.needs_text}`).join(), 'fix=false,reply=true,accept=false');
 t('DS-1521 AC4 the recommended hand says why, and what happens next', fb['F-1']?.actions[0][1],
   'the review waits on @carol, which no code change settles: hand posts a PR comment asking @carol for what is needed and requests their review on GitHub, and the PR stays here until their review clears it');
 t('DS-1521 AC2 threads in the code recommend fix, and number each finding', `${names(fb['F-3'])} | ${fb['F-3']?.need}`,
@@ -1744,8 +1768,7 @@ t('DS-701 the "waiting behind" count is in the item', ['W-1', 'W-3', 'W-2'].map(
 t('DS-701 its question is the listed need, word for word', ji701['W-1']?.question, need657('W-1'));
 t('DS-701 a PRODUCTION BROKEN park is marked so', `${ji701['W-3']?.production_broken} ${ji701['W-1']?.production_broken}`, 'true false');
 t('DS-701 the item names its batch, key, kind and ticket, and its actions with the recommendation', JSON.stringify((({ id, batch, key, kind, ticket, actions }) => ({ id, batch, key, kind, ticket, first: actions[0] }))(ji701['W-1'])),
-  JSON.stringify({ id: 'wait657:W-1:parked', batch: 'wait657', key: 'W-1', kind: 'parked', ticket: 'W-1', first: { action: 'resume', recommended: true, why: 'a worker finishes it once it has your answer', note: null } }));
-t('DS-701 an item waiting on its own has no cause', ji701['W-1']?.cause, null);
+  JSON.stringify({ id: 'wait657:W-1:parked', batch: 'wait657', key: 'W-1', kind: 'parked', ticket: 'W-1', first: { action: 'resume', recommended: true, why: 'a worker finishes it once it has your answer', note: null, needs_text: true } }));t('DS-701 an item waiting on its own has no cause', ji701['W-1']?.cause, null);
 t('DS-701 without settling, it says so and settles nothing', `${j701.settled} ${j701.settled_lines.length} ${j701.v}`, 'false 0 1');
 t('DS-701 its queue carries its age', j701.inputs.queues.map((x) => `${x.batch} ${typeof x.age_s}`).join(), 'wait657 number');
 // A repo-level item counts and ranks the same: an unset row's group by the tickets held behind its
@@ -2337,16 +2360,36 @@ t('DS-389 AC7 done checks the copies again, and clears once none is behind', `${
 const ART1 = 'https://claude.ai/design/p/art-one';
 const ART2 = 'https://claude.ai/public/artifacts/spec-two';
 const artPark = (urls) => BS.designPark({ design: { canvases: urls.map((url) => ({ url, saved: null, snapshot: null })) } });
+// DS-1291: R-4's design is published on a design ref only, in na's origin: a local repository, so
+// reading the design refs reaches no network.
+const ART3 = 'https://claude.ai/design/p/art-three';
+const naOrigin = join(T, 'na-origin.git');
+spawnSync('git', ['init', '-q', '--bare', naOrigin]);
+const naPub = join(T, 'na-pub');
+mkdirSync(naPub, { recursive: true });
+spawnSync('git', ['init', '-q', naPub]);
+writeFileSync(join(naPub, 'source.json'), JSON.stringify({ url: ART3, version: '1', kind: 'canvas' }));
+spawnSync('git', ['-C', naPub, 'add', '-A']);
+spawnSync('git', ['-C', naPub, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'design']);
+spawnSync('git', ['-C', naPub, 'push', '-q', naOrigin, 'HEAD:refs/desk/designs/R-4']);
 put('na', { port: 5400, beat: 1, supervised: true, tickets: {
   'R-1': parked('A', 40, artPark([ART1])),
   'R-2': parked('A', 30, artPark([ART1, ART2])),
   'R-3': parked('A', 20, 'Which copy?'),
+  'R-4': parked('A', 10, artPark([ART3])),
 } });
-const na = () => N.collect({ word: 'na' }).items;
+spawnSync('git', ['-C', join(T, 'repos', 'na'), 'remote', 'set-url', 'origin', naOrigin]);
+// The copies are read through needs-you's own read (READS.copies), which runs git on na's clone: these
+// collects are not on the stubs alone, so DS-929 AC1 does not count them.
+const na = (copies = NY.READS.copies) => N.collect({ word: 'na', reads: { ...STUB, copies } }).items;
+t('DS-1291 AC1 a collect given no copies read takes every artifact as unread',
+  na(null).find((i) => i.kind === 'artifacts')?.need.includes(ART3), true);
 t('issue-1381 AC3 the tickets parked on unread artifacts are one item; another park stays its own', na().map((i) => `${i.t.key} ${i.kind}`).sort().join(), 'R-3 parked,artifacts artifacts');
 const naRow = na().find((i) => i.kind === 'artifacts');
 t('issue-1381 AC3 its need lists every artifact with the tickets it holds, and the one admit that reads them all',
   [naRow?.need.startsWith('2 tickets (R-1 and R-2) link 2 claude.ai artifacts no session has read'), naRow?.need.includes(`${ART1} (R-1 and R-2); ${ART2} (R-2)`), naRow?.need.includes('/desk-admit R-1 R-2'), naRow?.actions.map((x) => x[0]).join()].join(), 'true,true,true,done,not-now');
+t('DS-1291 AC1 a design published only on a ref is not listed as unsaved; done sends its ticket back',
+  `${naRow?.need.includes(ART3)} ${naRow?.need.includes('R-4 has a copy of each artifact now, and done sends it back too')}`, 'false true');
 t('issue-1381 AC3 the list shows it as one line', here('list', 'na').out.split('\n').filter((l) => l.startsWith('na artifacts artifacts')).length, 1);
 const naState = join(env.HOME, '.desk-autopilot', 'acme__na');
 mkdirSync(join(naState, 'designs', 'R-1'), { recursive: true });
@@ -2354,6 +2397,7 @@ writeFileSync(join(naState, 'designs', 'R-1', 'source.json'), JSON.stringify({ u
 const naDone = N.record({ word: 'na', ticket: 'artifacts', action: 'done' });
 t('issue-1381 AC3 done requeues each ticket whose artifacts all have a snapshot, and names what is still unread',
   `${naDone.ok} ${['R-1', 'R-2', 'R-3'].map((k) => queueOf('na').tickets[k].state).join()} ${naDone.line.includes(`still no copy of R-2 (${ART2})`)}`, 'false triaged,parked,parked true');
+t('DS-1291 AC1 done requeues a ticket whose design is published on a ref', queueOf('na').tickets['R-4'].state, 'triaged');
 // A copy saved on the base (desk-design save or propose, merged) counts as a snapshot does.
 const naRoot = join(T, 'repos', 'na');
 mkdirSync(join(naRoot, 'docs', 'design', 'R-2'), { recursive: true });
@@ -2368,6 +2412,24 @@ t('issue-1381 AC3 done requeues a ticket whose artifact is saved on the base, wi
 const laneD = { lane: 'D', design: { ref: 'origin/main', canvases: [{ url: ART1, saved: 'docs/design/R-1/', snapshot: null }], artifacts: [{ url: ART2, saved: null, snapshot: null }] } };
 t('issue-1381 AC3 lane D with its canvas saved needs no person; its unread spec page is a design park',
   `${BS.needsPersonLane(laneD)} ${JSON.stringify(BS.designParkUrls(BS.designPark(laneD)))}`, `false ${JSON.stringify([ART2])}`);
+// A not-now on the artifacts item is keyed on the need the listing words, copies included: with one
+// ticket's design published, the next listing and the queued list still have it put off, and a copy
+// landing for the other brings it back.
+put('nc', { port: 5410, beat: 1, supervised: true, tickets: { 'R-4': parked('A', 10, artPark([ART3])), 'R-5': parked('A', 20, artPark([ART1])) } });
+spawnSync('git', ['-C', join(T, 'repos', 'nc'), 'remote', 'set-url', 'origin', naOrigin]);
+const nc = () => N.collect({ word: 'nc', reads: { ...STUB, copies: NY.READS.copies } });
+const ncQueued = () => N.queuedText({ word: 'nc', repos: loadRepos(Date.now(), 'nc') });
+t('DS-1291 AC1 the artifacts item is on the session-end queued list before it is put off, its published design not worded as unread',
+  `${ncQueued().includes(ART1)} ${ncQueued().includes(ART3)} ${ncQueued().includes('R-4 has a copy of each artifact now')}`, 'true false true');
+const ncOff = N.record({ word: 'nc', ticket: 'artifacts', action: 'not-now' });
+t('DS-1291 a not-now on the artifacts item with a published copy holds on the next listing and the queued list',
+  `${ncOff.ok} ${nc().items.some((i) => i.kind === 'artifacts')} ${nc().putOff} ${ncQueued().includes(ART1)}`, 'true false 1 false');
+writeFileSync(join(naPub, 'source.json'), JSON.stringify({ url: ART1, version: '1', kind: 'canvas' }));
+spawnSync('git', ['-C', naPub, 'add', '-A']);
+spawnSync('git', ['-C', naPub, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'design R-5']);
+spawnSync('git', ['-C', naPub, 'push', '-q', naOrigin, 'HEAD:refs/desk/designs/R-5']);
+t('DS-1291 a copy landing since the not-now brings the artifacts item back, saying done sends both',
+  /^2 tickets \(R-[45] and R-[45]\) parked on a claude\.ai artifact that now has a copy/.test(nc().items.find((i) => i.kind === 'artifacts')?.need ?? ''), true);
 
 // ---- DS-1170: a browser read or design snapshot is queued for the next interactive session, never pushed;
 // a browser write is asked per action, as today
@@ -3720,6 +3782,7 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
     /^promotion PR #1001 \(feat\/VPL-842 into the default branch\) is red, failing flows-image and portal \(1\/3\); it is still failing flows-image, portal \(1\/3\) after 2 check tries; the last try parked: the Flows image is missing, so no more workers go to it\. /.test(pi?.need ?? ''), true);
   t('DS-786 AC3 it names the follow items waiting on it', (pi?.need ?? '').endsWith('The follow steps of P-1 and P-2 wait on it reaching the default branch'), true);
   t('DS-786 AC3 the follow items waiting on it stay held, so nothing waiting on it is listed above it', ci.map((i) => i.t.key).join(), 'promotion:1001');
+  t('DS-727 list --json gives a promotion item its promotion PR', N.listItems({ word: 'chi786', reads: null }).items.find((i) => i.key === 'promotion:1001')?.pr, 1001);
   t('DS-786 AC2 desk-q counts it', N.needsCount(loadRepos().find((r) => r.slug === 'acme__chi786')).shown, 1);
   const done786 = N.record({ word: 'chi786', ticket: 'promotion:1001', action: 'done' });
   t('DS-786 done records nothing: the next pass reads its checks again', `${done786.ok} ${queueOf('chi786').promotion.red.pr} ${items().length}`, 'true 1001 1');
@@ -5123,7 +5186,11 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   const money = cli('ask', 'ask811', 'Upgrade the CI plan to the paid tier?', '--options', 'upgrade|stay', '--recommend', 'upgrade', ...CONTRACT);
   t('#1366 a recommendation that spends money never applies by itself, and says so', money.out.includes('it never applies by itself: it is a money call'), true);
   t('#1366 a choice needs two one-word options, and a recommendation among them', `${cli('ask', 'ask811', 'x', '--options', 'merge', ...CONTRACT).code} ${cli('ask', 'ask811', 'x', '--options', 'merge|two words', ...CONTRACT).code} ${cli('ask', 'ask811', 'x', '--options', 'merge|hold', '--recommend', 'ship', ...CONTRACT).code}`, '11 11 11');
+  cli('ask', 'ask811', 'Reject the vendor build, or keep it?', '--options', 'reject|keep', ...CONTRACT);
+  const rk = N.listItems({ word: 'ask811', reads: null }).items.find((i) => i.question?.startsWith('Reject the vendor build'));
+  t('DS-727 an ask whose options are named like ticket actions needs no text with any of them', rk?.actions.map((a) => `${a.action}=${a.needs_text}`).join(), 'reject=false,keep=false,done=false,not-now=false');
   const a3 = cli('ask', 'ask811', 'Say whether to admit F-8', '--until', 'F-8, G-9', ...CONTRACT);
+  t('a plain ask\'s answer needs text', N.listItems({ word: 'ask811', reads: null }).items.find((i) => i.question?.startsWith('Say whether to admit F-8'))?.actions.map((a) => `${a.action}=${a.needs_text}`).join(), 'answer=true,done=false,not-now=false');
   t('#1341 ask --until records the tickets it waits on, and says a pass drops it once they finish',
     `${a3.code} ${a3.out.includes('or a pass finds F-8, G-9 merged or done')} ${JSON.stringify(JSON.parse(readFileSync(join(standing.stateDir, 'asks.json'), 'utf8')).asks.find((a) => a.text === 'Say whether to admit F-8')?.until)}`,
     '0 true ["F-8","G-9"]');
@@ -5870,6 +5937,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-1121 with §3 merging only by a batch approval, its item says desk does not merge it', need1121('ask1121', 7123, { merge: 'ask', deploysProd: 'no' }).join(' | '),
     'PR #79 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main was opened by a desk session, and no ticket owns it, but config §3 autopilot-merge and pr-merge-green are not both yes, so desk does not merge it: review it, then merge or close it yourself');
   t('DS-836 AC1 it is aged from when the PR was opened, and offers done and not-now', `${s[0]?.since === Date.parse(rec.since)} ${s[0]?.actions.map((a) => a[0]).join()}`, 'true done,not-now');
+  t('DS-727 list --json gives a ticketless item its PR', N.listItems({ word: 'stray836', reads: null }).items.find((i) => i.key === 'ticketless:77')?.pr, 77);
   t('DS-836 AC1 desk-q\'s count lists it once', N.needsCount(loadRepos(Date.now(), 'stray836').find((r) => r.slug === 'acme__stray836' && r.batch == null)).items.filter((i) => i.item.kind === 'ticketless').length, 1);
   const done = N.record({ word: 'stray836', ticket: 'ticketless:77', action: 'done' });
   t('DS-836 done records nothing and says what clears it', `${done.ok} ${done.line} ${strays().length}`, 'true stray836 ticketless:77: noted: the next pass that finds PR #77 merged or closed drops this item; done records nothing. 1');
@@ -6033,6 +6101,11 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-1430 AC2 and stays visible as an FYI line', `${lines1430.slice(0, 2).join('\n')}\n${/^cloud1430 cloud-archive:[0-9a-f]{8} cloud-archive .*\| 1 cloud session has finished/.test(lines1430[2])}`,
     'Nothing needs you in cloud1430.\nFor your information: 1 item desk counts as nothing for you to do; done or gone clears one.\ntrue');
   t('DS-1430 AC2 desk-q shows it under For your information, not Needs you', `${/For your information · 1\b/.test(strip(repoScreen(standing())))} ${/Needs you · /.test(strip(repoScreen(standing())))}`, 'true false');
+  {
+    const { queuePageJson } = await import('../desk/bin/desk-q-model.mjs');
+    const rows = queuePageJson(standing()).rows.filter((x) => x.kind === 'cloud-archive');
+    t('DS-1430 the desk app lists it under For your information too, not Needs you', rows.map((x) => `${x.group} ${x.state}`).join(), 'fyi fyi');
+  }
   t('DS-1430 AC2 the idle unblock push never chooses it', pickUnblock(c().items, 'acme__cloud1430', Date.now()), null);
   // A session recorded abandoned, its ticket not done, is housekeeping too.
   putArchived((f) => ({ ...f, pending: [{ key: 'G-2', session: 'session_g2', name: 'cloud1430-ticket-G-2', url: 'https://claude.ai/code/session_g2', login: { name: 'c', email: null, config_dir: '/logins/c' }, at: minsAgo(26 * 60) }] }));

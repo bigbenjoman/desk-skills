@@ -5,27 +5,45 @@
 //
 //   import { tryLock, lock, unlock, withDirLock, lockPid, alive } from './dir-lock.mjs'
 //   tryLock(dir)                                         -> true once taken, else the holder's pid (or null)
+//   isHeld(dir, { maxAgeMs })                            -> whether tryLock would find it held, taking nothing
 //   lock(dir, { waitMs, pollMs, maxAgeMs, timeout })     -> returns once held, or throws timeout(pid)
 //   unlock(dir?)                                         -> lets go of dir, or of every lock this process holds
 //   withDirLock(dir, fn, opts)                           -> fn()'s result, the lock held around it (lock()'s opts)
 //   tryLockFile(file, fields) / unlockFile(file?)        -> the same, for a lock that is a {pid} JSON file
-import { closeSync, fchmodSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, fchmodSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { runPs } from './ps-rows.mjs';
 
 const held = new Set();
 export const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 export const lockPid = (dir) => { try { return Number(readFileSync(join(dir, 'pid'), 'utf8').trim()) || null; } catch { return null; } };
 export const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+// When `pid`'s process started, in ms, or null when ps cannot say. lstart is read in UTC and the C
+// locale, on darwin and linux alike; it is whole seconds, rounded down. Bounded well inside
+// clearStale's 5 seconds, since it runs under the clearing lock.
+export const pidStartMs = (pid) => {
+  const r = runPs('lstart=', { LC_ALL: 'C', TZ: 'UTC0' }, { pids: [pid], timeout: 2_000 });
+  const ms = r.status === 0 ? Date.parse(`${r.stdout.trim()} GMT`) : NaN;
+  return Number.isFinite(ms) ? ms : null;
+};
+// A live pid is still not the holder when its process started after the lock was taken: after a
+// reboot the dead holder's pid can belong to another process. `sinceMs` is when the lock was taken.
+const reused = (pid, sinceMs) => { const s = sinceMs ? pidStartMs(pid) : null; return s != null && s > sinceMs + 1_000; };
+// `pid` still holds a lock taken at `sinceMs` (null when unknown): it runs, and is the process that took it.
+export const holds = (pid, sinceMs) => alive(pid) && !reused(pid, sinceMs);
+export const pidFileMs = (dir) => { try { return statSync(join(dir, 'pid')).mtimeMs; } catch { return null; } };
+const fileSinceMs = (file) => { try { return Date.parse(JSON.parse(readFileSync(file, 'utf8')).since) || null; } catch { return null; } };
 
 // One with no pid yet is between its mkdir and its write, unless it has sat that way for a minute
 // (with-lock.sh's rule). With maxAgeMs, one older than that is stale whatever its pid, for a lock no
-// holder keeps that long, whose dead holder's pid may since belong to another process.
-function stale(dir, pidOf = lockPid, unwrittenMs = 60_000, maxAgeMs = 0) {
+// holder keeps that long, whose dead holder's pid may since belong to another process. A holder pid
+// whose process started after the lock's time (sinceOf) is another process that reuses it (reused).
+function stale(dir, pidOf = lockPid, unwrittenMs = 60_000, maxAgeMs = 0, sinceOf = pidFileMs) {
   const pid = pidOf(dir);
   try {
     const age = Date.now() - statSync(dir).mtimeMs;
     if (maxAgeMs && age > maxAgeMs) return true;
-    return pid ? !alive(pid) : age > unwrittenMs;
+    return pid ? !holds(pid, sinceOf(dir)) : age > unwrittenMs;
   } catch { return false; } // already gone
 }
 
@@ -33,7 +51,7 @@ function stale(dir, pidOf = lockPid, unwrittenMs = 60_000, maxAgeMs = 0) {
 // slower one removes the fresh lock a faster one has just taken. So clearing takes its own lock and
 // looks again under it: only a clearer can remove the lock while it exists, so a lock still stale
 // under the clearing lock is the one that was seen. A clearing lock older than 5 seconds is a clearer
-// that died mid-clear (clearing takes microseconds), and is removed for the next attempt.
+// that died mid-clear (clearing takes at most the 2s ps bound), and is removed for the next attempt.
 function clearStale(dir, isStale = () => stale(dir)) {
   const clearing = `${dir}.clearing`;
   try { mkdirSync(clearing); } catch (e) {
@@ -45,6 +63,9 @@ function clearStale(dir, isStale = () => stale(dir)) {
   finally { rmSync(clearing, { recursive: true, force: true }); }
   return true;
 }
+
+// Whether `dir` is held now, read without taking it: by tryLock's rule, a stale lock is free.
+export const isHeld = (dir, { maxAgeMs = 0 } = {}) => existsSync(dir) && !stale(dir, lockPid, 60_000, maxAgeMs);
 
 // Takes `dir` without waiting: true once taken, else the holder's pid (null when it has written none
 // yet). A stale lock is cleared and taken; one another taker is clearing counts as held. maxAgeMs as
@@ -95,10 +116,13 @@ export function withDirLock(dir, fn, opts = {}) {
 
 // A lock that is a file of JSON { pid, since, ... }: pass.mjs's orchestrator.lock, which queue.mjs stop
 // takes too. Created exclusively, so of two takers only one holds it, and a stale one (a dead holder,
-// or unreadable for longer than its write takes) is cleared as a stale directory lock is. -> true once
-// taken, else the holder's pid (null while unreadable). Let go on exit while it still names this process.
+// a live pid whose process started after `since`, or unreadable for longer than its write takes) is
+// cleared as a stale directory lock is. -> true once taken, else the holder's pid (null while
+// unreadable). Let go on exit while it still names this process.
 const heldFiles = new Set();
 export const filePid = (file) => { try { return Number(JSON.parse(readFileSync(file, 'utf8')).pid) || null; } catch { return null; } };
+// The pid that still holds file lock `file` (holds), or null: for a caller that only looks.
+export const fileHolder = (file) => { const pid = filePid(file); return pid && holds(pid, fileSinceMs(file)) ? pid : null; };
 export function tryLockFile(file, fields = {}) {
   mkdirSync(dirname(file), { recursive: true });
   for (;;) {
@@ -107,7 +131,7 @@ export function tryLockFile(file, fields = {}) {
       heldFiles.add(file);
       return true;
     } catch (e) { if (e.code !== 'EEXIST') throw e; }
-    const isStale = () => stale(file, filePid, 5_000);
+    const isStale = () => stale(file, filePid, 5_000, 0, fileSinceMs);
     if (!(isStale() && clearStale(file, isStale))) return filePid(file);
   }
 }
