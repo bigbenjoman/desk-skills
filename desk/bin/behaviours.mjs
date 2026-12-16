@@ -58,7 +58,7 @@ export const BEHAVIOURS = Object.freeze([
     what: 'a worker whose suite finds the lock busy leaves a resumable request and ends parked until a slot is free, so it holds no worker slot while it waits; shadow only logs where it would' },
   { name: 'person-use', where: 'machine', shipped: '2026-11-27', default: 'off', isNew: true,
     what: 'while the person uses this computer the local worker cap loses the workers their measured use leaves no room for, never under its floor, so desk keeps out of their way' },
-  { name: 'vmmem-reclaim', where: 'machine', shipped: '2026-11-28', default: 'off', isNew: true,
+  { name: 'vmmem-reclaim', where: 'machine', shipped: '2026-11-28', default: 'on', isNew: false,
     what: 'on WSL the Linux page cache is dropped when vmmem runs well over RSS, so cache does not hold spawns' },
   { name: 'worker-cap-adjust', where: 'machine', shipped: '2026-11-28', default: 'off', isNew: true,
     what: 'the local worker cap rises or falls by one from measured memory, swap, lock waits and usage' },
