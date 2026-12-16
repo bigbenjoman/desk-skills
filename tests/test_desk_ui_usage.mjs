@@ -7,7 +7,7 @@
 // and making them itself with the heartbeat stale or gone.
 import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, statSync, utimesSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -322,6 +322,11 @@ release(); await first; slow.stop();
 // are pinned to and whose reading is 30 minutes old.
 const due = Q.probesDue(Q.loadRepos(FIXED), { now: FIXED }).map((p) => p.login.name);
 t('AC13 the probes due are the ones desk-q would make', due, ['work']);
+// The server reads them in a worker thread, so its loadRepos holds no request: the same probes come back.
+const { offThread } = await import(join(BIN, 'desk-ui-offthread.mjs'));
+const dueOff = offThread(pathToFileURL(join(BIN, 'desk-ui-probes.mjs')).href, 'probesDueNow');
+t('the server\'s probes due, read off the event loop, are the same', (await dueOff(FIXED)).map((p) => p.login.name), ['work']);
+dueOff.stop();
 
 // ---- AC11, AC12: desk-q's screen with the server's heartbeat fresh, then stale
 const { PassThrough } = await import('node:stream');

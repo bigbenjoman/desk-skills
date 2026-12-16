@@ -1,6 +1,6 @@
 // suite: desk-ui change stream (the watcher, the diff by repo and ticket, resume and the clock tick)
 // layer: L2
-// covers: desk/bin/desk-ui-events.mjs desk/bin/desk-ui.mjs
+// covers: desk/bin/desk-ui-events.mjs desk/bin/desk-ui.mjs desk/bin/desk-ui-offthread.mjs
 // The desk-ui server in this process on a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT and a
 // test-only port, with fixture queue files it rewrites while a window's stream is open. Its clock,
 // ping interval and event ring are the test's, so nothing waits fifteen minutes or fifteen seconds.
@@ -10,7 +10,7 @@ import { request } from 'node:http';
 import { connect } from 'node:net';
 import { dirname, join, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { scratch } from './scratch.mjs';
 import { call as callPort, freePort } from './local-http.mjs';
 
@@ -344,5 +344,37 @@ await busy.current();
 const rested = spans.length === 2 ? Math.round(spans[1][0] - spans[0][1]) : null;
 t('a rebuild that took 200ms is followed by at least 200ms idle before the next', [spans.length, rested >= 195], [2, true]);
 busy.stop();
+
+// ---- a slow build runs off the event loop: a page asked for while /api/snapshot is being built is answered at once
+{
+  const { offThread } = await import(join(BINDIR, 'desk-ui-offthread.mjs'));
+  // The real build after a 1.5 s synchronous stall, as loadRepos's child processes and walks make one.
+  const fixture = join(T, 'slow-build.mjs');
+  writeFileSync(fixture, `import { buildModel } from ${JSON.stringify(pathToFileURL(join(BINDIR, 'desk-ui-events.mjs')).href)};
+export const build = (now) => { const end = Date.now() + 1500; while (Date.now() < end); return buildModel(now); };\n`);
+  const slowBuild = offThread(pathToFileURL(fixture).href, 'build');
+  const { readModel } = await import(join(BINDIR, 'desk-ui-events.mjs'));
+  const SLOW_PORT = await freePort();
+  const slowServer = makeServer({ p: SLOW_PORT, log: () => {}, events: { tickMs: 60_000, build: async (now) => ({ ...(await slowBuild(now)), checkin: null }) } });
+  await new Promise((r) => slowServer.listen(SLOW_PORT, '127.0.0.1', r));
+  const slowOrigin = `http://127.0.0.1:${SLOW_PORT}`;
+  const signed = await callPort(SLOW_PORT, 'POST', '/api/auth/exchange', { headers: { Origin: slowOrigin, 'Content-Type': 'application/json' }, body: JSON.stringify({ token: TOKEN }) });
+  const heads = { Cookie: String(signed.headers['set-cookie'] ?? '').split(';')[0], 'X-Desk-Load': JSON.parse(signed.text).loadToken };
+  const started = performance.now();
+  let snapAt = null;
+  const snapping = callPort(SLOW_PORT, 'GET', '/api/snapshot', { headers: heads }).then((r) => { snapAt = performance.now() - started; return r; });
+  await sleep(200);
+  const asked = performance.now();
+  const page = await callPort(SLOW_PORT, 'GET', '/', { headers: heads });
+  const pageMs = performance.now() - asked;
+  t('AC1 a page asked for while a slow snapshot is built is answered within 200 ms, before the snapshot', [page.status, pageMs < 200, snapAt === null], [200, true, true]);
+  const snapped = await snapping;
+  t('AC2 the snapshot is answered once its off-thread build lands, with every repo', [snapped.status, JSON.parse(snapped.text).repos?.map((r) => r.slug).sort(), snapAt >= 1500],
+    [200, ['acme__gadgets', 'acme__widgets'], true]);
+  slowBuild.stop();
+  slowServer.close();
+  const m = await readModel(Date.now());
+  t('the read model built off the thread carries its check-in reader, made back on this one', [typeof m.checkin?.of, 'slugs' in m, 'checkinId' in m], ['function', false, false]);
+}
 console.log(fails ? `\n${fails} failed` : '\nall passed');
 process.exit(fails ? 1 : 0);

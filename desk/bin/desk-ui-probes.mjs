@@ -10,6 +10,7 @@ import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import * as E from './desk-env.mjs';
 import { alive as pidAlive, writeJsonAtomic } from './dir-lock.mjs';
+import { offThread } from './desk-ui-offthread.mjs';
 
 export const TICK_MS = 30_000;
 // A heartbeat is fresh while it is younger than two ticks and this much more.
@@ -73,11 +74,19 @@ export function makeScheduler({ now = Date.now, tickMs = TICK_MS, path = beatPat
   return { start, stop, tick, get running() { return !!round; } };
 }
 
-// The loop desk-ui serve runs: the probes desk-q's screen would make, over every repo read now.
+// The probes desk-q's screen would make, over every repo read now: run in a worker thread
+// (desk-ui-offthread.mjs), as loadRepos would hold the server's requests while it reads.
+export async function probesDueNow(now) {
+  const Q = await import('./desk-q-model.mjs');
+  E.forgetReads();
+  return Q.probesDue(Q.loadRepos(now), { now });
+}
+
+// The loop desk-ui serve runs: the probes due (probesDueNow), each made from here.
 export async function serverScheduler({ changed }) {
-  const [Q, P] = await Promise.all([import('./desk-q-model.mjs'), import('./usage-probe.mjs')]);
+  const P = await import('./usage-probe.mjs');
   return makeScheduler({
-    due: (now) => Q.probesDue(Q.loadRepos(now), { now }),
+    due: offThread(import.meta.url, 'probesDueNow'),
     probe: (p) => P.probe(p),
     changed,
   });

@@ -22,6 +22,7 @@ import { join, sep } from 'node:path';
 import * as E from './desk-env.mjs';
 import { lastBeat, liveBeat } from './borrow.mjs';
 import { newBuild } from './build-memo.mjs';
+import { offThread } from './desk-ui-offthread.mjs';
 
 const DEBOUNCE_MS = 250;
 const TICK_MS = 5000;
@@ -50,16 +51,24 @@ export function counts(file) {
 // The read model: desk-q's home view for every repo with a batch, each repo's ticket rows as its
 // repo view lists them (their figures and stage, not the screen's line, which carries ages that move
 // with the clock), and each batch's heartbeat liveness, which the clock tick checks.
-// It is read as one build (build-memo.mjs newBuild), as desk-q reads a view: each git, ps or claude
-// question is asked once however many repos, tickets and steps ask it, where unmemoised every follow
-// step's gate asked git for the same refs again (hundreds of blocking spawns a rebuild, the server's
-// event loop held for seconds each time a worker wrote).
+// It is built in a worker thread (buildModel), since loadRepos reads synchronously throughout and would
+// otherwise hold every request behind it; `checkin.of` is made here, as no function crosses back.
+let modelThread = null;
 export async function readModel(now) {
+  const { slugs, checkinId, ...m } = await (modelThread ??= offThread(import.meta.url, 'buildModel'))(now);
+  const H = await import('./desk-ui-health.mjs');
+  return { ...m, checkin: { id: checkinId, of: (at) => H.latestCheckin(slugs, at)?.id ?? null } };
+}
+// readModel's build, run in its worker: the model with the repos' slugs and the check-in id in place of
+// `checkin`. It is read as one build (build-memo.mjs newBuild), as desk-q reads a view: each git, ps or
+// claude question is asked once however many repos, tickets and steps ask it, where unmemoised every
+// follow step's gate asked git for the same refs again (hundreds of blocking spawns a rebuild).
+export async function buildModel(now) {
   const Q = await import('./desk-q-model.mjs');
   const H = await import('./desk-ui-health.mjs');
-  return newBuild(() => buildModel(Q, H, now));
+  return newBuild(() => readAll(Q, H, now));
 }
-function buildModel(Q, H, now) {
+function readAll(Q, H, now) {
   E.forgetReads(); // the server outlives edits to the machine profile and configs
   const repos = Q.loadRepos(now);
   const { lines, generated_at, ...body } = Q.homeJson(repos, { all: true, now });
@@ -77,9 +86,8 @@ function buildModel(Q, H, now) {
   // never the model.
   try { Object.assign(body, H.badges(repos, { now })); } catch (e) { console.error(`desk-ui: events: badges: ${e.message}`); }
   const slugs = repos.map((r) => r.slug).filter(Boolean);
-  const checkin = (at) => H.latestCheckin(slugs, at)?.id ?? null;
   // `wire` is the listing itself, which desk-q reads (GET /api/model); no event or snapshot carries it.
-  return { at: now, body, tickets, batches, checkin: { id: checkin(now), of: checkin }, wire: Q.modelWire(repos, now) };
+  return { at: now, body, tickets, batches, slugs, checkinId: H.latestCheckin(slugs, now)?.id ?? null, wire: Q.modelWire(repos, now) };
 }
 // Whether the clock alone has moved the model since it was read, with nothing written: a batch's
 // liveness, or a check-in passing, which starts the Decisions badge's count again.
