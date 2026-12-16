@@ -14,7 +14,9 @@
 // twice, reads on the gh login alone. Either way the App is tried again RETRY_MS later. Writes (merges,
 // review posts) never come here: they keep the identity they use today. The one write the App makes is
 // the desk/local-gate commit status, with a token of its own scoped to one repo and statuses write
-// (local-gate.mjs statusToken), so the App needs "Commit statuses: write" as well as its reads.
+// (local-gate.mjs statusToken), so the App needs "Commit statuses: write" as well as its reads. The
+// mirror's tokens ask for the installation's permissions at read level only, and one that comes back
+// able to write is revoked unused, so the kept tokens can never post that status.
 import { spawnSync } from 'node:child_process';
 import { createPrivateKey, createSign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -83,14 +85,17 @@ export function httpSync({ method, url, bearer, body = null }) {
   return { status: o.status ?? null, json, error: o.error ?? null };
 }
 
-// GET /app/installations, read: a Map of owner login (lower case) to installation id, or null when the
-// answer is not that list.
+// An installation's permissions with every level lowered to read: the mirror's tokens ask for these, so
+// a write the App holds (the local-gate status) never reaches a token the mirror keeps.
+export const readOnly = (permissions) => Object.fromEntries(Object.keys(permissions).map((k) => [k, 'read']));
+// GET /app/installations, read: a Map of owner login (lower case) to { id, read } (read: readOnly of its
+// permissions), or null when the answer is not that list.
 export function installationsOf(json) {
   if (!Array.isArray(json)) return null;
   const map = new Map();
   for (const i of json) {
-    if (!Number.isInteger(i?.id) || typeof i?.account?.login !== 'string') return null;
-    map.set(i.account.login.toLowerCase(), i.id);
+    if (!Number.isInteger(i?.id) || typeof i?.account?.login !== 'string' || !i.permissions || typeof i.permissions !== 'object') return null;
+    map.set(i.account.login.toLowerCase(), { id: i.id, read: readOnly(i.permissions) });
   }
   return map;
 }
@@ -104,7 +109,8 @@ const readTokens = (root) => { try { return JSON.parse(readFileSync(tokensFile(r
 // The tokens file, written whole and 0600, so it is never readable by another user.
 export const writeTokens = (root, tokens) => writeJsonAtomic(tokensFile(root), tokens, { mode: 0o600 });
 
-const failed = (a) => `HTTP ${a.status ?? '?'}${a.json?.message ? ` ${a.json.message}` : a.error ? `: ${a.error}` : ''}`;
+// An httpSync answer that failed, for a why: its status and GitHub's message, never a bearer.
+export const failed = (a) => `HTTP ${a.status ?? '?'}${a.json?.message ? ` ${a.json.message}` : a.error ? `: ${a.error}` : ''}`;
 
 // The mirror's App identities, for the life of a daemon. `read` reads a Keychain item, `http` makes
 // one request (httpSync's shape), `log` takes a line. Each method takes the clock's `now`:
@@ -130,7 +136,7 @@ export function appAuth({ root, read = keychain, http = httpSync, log = () => {}
     key = k; keyWhy = null;
     return true;
   }
-  const call = (method, path, now) => http({ method, url: `${API}${path}`, bearer: appJwt(key.appId, key.key, now) });
+  const call = (method, path, now, body = null) => http({ method, url: `${API}${path}`, bearer: appJwt(key.appId, key.key, now), body });
 
   function mint(owner, now) {
     if (!haveKey(now)) return login(owner, keyWhy);
@@ -141,14 +147,21 @@ export function appAuth({ root, read = keychain, http = httpSync, log = () => {}
       if (!map) { down[lc(owner)] = { until: now + RETRY_MS, why: `the App's installations could not be read (${failed(a)})` }; return login(owner, down[lc(owner)].why); }
       installs = { at: now, map };
     }
-    const installation = installs.map.get(lc(owner));
-    if (!installation) { down[lc(owner)] = { until: now + RETRY_MS, why: `the App is not installed for ${owner}` }; return login(owner, down[lc(owner)].why); }
-    const a = call('POST', `/app/installations/${installation}/access_tokens`, now);
+    const inst = installs.map.get(lc(owner));
+    if (!inst) { down[lc(owner)] = { until: now + RETRY_MS, why: `the App is not installed for ${owner}` }; return login(owner, down[lc(owner)].why); }
+    const installation = inst.id;
+    const a = call('POST', `/app/installations/${installation}/access_tokens`, now, { permissions: inst.read });
     if (a.status === 401) { refused(now, `GitHub refused the App's key (${failed(a)})`); log(`the GitHub App token is unavailable: ${keyWhy}`); return login(owner, keyWhy); }
     const t = a.status === 201 ? tokenOf(a.json) : null;
     if (!t) {
-      if (a.status === 404) installs = null;
+      if (a.status === 404 || a.status === 422) installs = null;
       down[lc(owner)] = { until: now + RETRY_MS, why: `no installation token could be minted for ${owner} (${failed(a)})` };
+      return login(owner, down[lc(owner)].why);
+    }
+    // A token that came back able to write is never kept: it is revoked unused.
+    if (!Object.values(a.json?.permissions ?? {}).every((v) => v === 'read')) {
+      http({ method: 'DELETE', url: `${API}/installation/token`, bearer: t.token });
+      down[lc(owner)] = { until: now + RETRY_MS, why: `the token minted for ${owner} could write, so it was revoked unused` };
       return login(owner, down[lc(owner)].why);
     }
     tokens[lc(owner)] = { installation, token: t.token, minted_at: new Date(now).toISOString(), expires_at: t.expires_at };

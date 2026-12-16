@@ -45,7 +45,7 @@ import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isNone, parseGateItem } from './config-schema.mjs';
-import { API, appJwt, appKey, httpSync, keychain, tokenOf } from './mirror/app-token.mjs';
+import { API, appJwt, appKey, failed, httpSync, keychain, tokenOf } from './mirror/app-token.mjs';
 
 export const CONTEXT = 'desk/local-gate';
 export const DESCRIPTION_MAX = 140;
@@ -175,7 +175,6 @@ const relDir = (top, cwd) => { const r = relative(top, realpathSync(cwd)); retur
 // The one permission the status token asks for, and the only one it may come back with but GitHub's
 // implicit metadata read.
 export const STATUS_PERMISSIONS = Object.freeze({ statuses: 'write' });
-const failed = (a) => `HTTP ${a.status ?? '?'}${a.json?.message ? ` ${a.json.message}` : a.error ? `: ${a.error}` : ''}`;
 // A minted token's answer covers `name` alone with statuses write alone.
 function scopedTo(json, name) {
   const perms = Object.entries(json?.permissions ?? {});
