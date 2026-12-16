@@ -825,7 +825,6 @@ import {
 } from './pass/liveness.mjs';
 import { lockRequestsRun } from './pass/lock-requests-run.mjs';
 import { decideLockRequests } from './pass/lock-requests.mjs';
-import { dueRelease } from './pass/release-due.mjs';
 import {
   mergeStalls,
   stallFinding,
@@ -879,6 +878,7 @@ import {
   raisedItem,
   ruleModes,
 } from './pass/reconcile.mjs';
+import { dueRelease } from './pass/release-due.mjs';
 import {
   decideSupersededRepairs,
   greenRead,
