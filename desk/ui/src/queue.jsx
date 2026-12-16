@@ -3,7 +3,7 @@
 // Waiting, Put off and Done, as a list or (v) a board. The rows come from the server's queue
 // read (desk-ui.mjs GET /api/repos/<id>, desk-q-model.mjs queuePageJson), so what each needs, starts and
 // ships is desk-q's, and a row that is not a ticket (a step, an ask, a check after merge) has a `kind`.
-// It reads again whenever the snapshot changes. A ready or waiting row is moved by dragging it or with
+// It reads again when its own repo's summary or ticket rows change. A ready or waiting row is moved by dragging it or with
 // ⌥↑ ⌥↓ ⌥⇧↑ ⌥⇧↓, the workers set with the header's stepper, and the supervisor turned off or on
 // (queue-writes.jsx).
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
