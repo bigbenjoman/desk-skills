@@ -79,13 +79,15 @@ const livenessMoved = (model, now) => model.batches.some((b) => liveBeat(lastBea
   || (!!model.checkin && model.checkin.of(now) !== model.checkin.id);
 
 // A rebuild whose listing says what the held one says keeps the held one, `at` included, so a reader
-// asking with that `at` (GET /api/model?at=) is told it is unchanged. The model's own `at` still moves.
+// asking with that `at` (GET /api/model?at=) is told it is unchanged. Only while that `at` is under
+// `keepMs` old: desk-q rereads what the listing does not carry (hold context, free memory) only when
+// sent a whole one. The model's own `at` still moves.
 const wireKey = (w) => { const { at, ...rest } = w; return JSON.stringify(rest); };
-function keepWire(prev, next) {
+function keepWire(prev, next, keepMs) {
   if (!prev?.wire || !next?.wire) return;
   prev.wireKey ??= wireKey(prev.wire);
   const key = wireKey(next.wire);
-  if (key === prev.wireKey) next.wire = prev.wire;
+  if (key === prev.wireKey && next.wire.at - prev.wire.at < keepMs) next.wire = prev.wire;
   next.wireKey = key;
 }
 
@@ -166,7 +168,7 @@ export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.
     onBuild(Date.now());
     try {
       const next = await build(now());
-      keepWire(model, next);
+      keepWire(model, next, (await import('./desk-q-model.mjs')).REREAD_MS);
       if (!model) rev += 1; // the first model is a revision of its own, which only a snapshot carries
       else for (const c of diff(model, next)) publish(c.event, c.data);
       model = next;

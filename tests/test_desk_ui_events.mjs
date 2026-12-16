@@ -334,7 +334,7 @@ t('a stream still opening at the stop is answered 503 and ended, and never added
 const afterStop = await Promise.race([stopping.current().then(() => 'answered'), sleep(1000).then(() => 'waiting')]);
 t('a read after the stop is answered, not left waiting on a rebuild that will never run', afterStop, 'answered');
 // A rebuild that reads the same listing keeps the held one and its `at`, which GET /api/model?at= answers
-// against; one that reads a changed listing carries its own.
+// against, until that `at` is REREAD_MS old; one that reads a changed listing carries its own.
 let listed = ['WID-1'], clockAt = 1000;
 const rereads = makeFeed({ build: async (at) => ({ ...empty, at, wire: { v: 1, at, repos: [...listed] } }), now: () => clockAt, roots: () => [], tickMs: 60_000, debounceMs: 0 });
 const held = await rereads.current();
@@ -344,6 +344,12 @@ clockAt = 3000;
 listed = ['WID-1', 'WID-2'];
 const moved = await rereads.current({ fresh: true });
 t('an unchanged rebuild keeps the listing\'s at while the model\'s own moves, and a changed one dates its own', [held.wire.at, unchanged.at, unchanged.wire.at, moved.wire.at, moved.wire.repos], [1000, 2000, 1000, 3000, ['WID-1', 'WID-2']]);
+const { REREAD_MS } = await import(join(BINDIR, 'desk-q-model.mjs'));
+clockAt = 3000 + REREAD_MS - 1;
+const youngWire = await rereads.current({ fresh: true });
+clockAt = 3000 + REREAD_MS;
+const agedWire = await rereads.current({ fresh: true });
+t('an unchanged listing keeps its at only while it is under REREAD_MS old, so a reader is sent it whole again', [youngWire.wire.at, agedWire.wire.at], [3000, 3000 + REREAD_MS]);
 rereads.stop();
 console.log(fails ? `\n${fails} failed` : '\nall passed');
 process.exit(fails ? 1 : 0);

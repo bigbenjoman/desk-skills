@@ -757,8 +757,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
 
   // desk-q's listing (desk-q-model.mjs modelWire), read again once it is REREAD_MS old. With ?at=
   // naming the one the reader holds, an unchanged listing is only { v, at, same: true }: a rebuild that
-  // changed nothing in it keeps its `at` (keepWire), while m.at, when it was read, moves. A reread that
-  // fails leaves the feed holding the old one, which is refused, so desk-q reads the files instead.
+  // changed nothing in it keeps its `at` for up to REREAD_MS (keepWire), while m.at, when it was read,
+  // moves. A reread that fails leaves the feed holding the old one, which is refused, so desk-q reads
+  // the files instead.
   async function model(res, query) {
     try {
       const { REREAD_MS } = await import('./desk-q-model.mjs');
