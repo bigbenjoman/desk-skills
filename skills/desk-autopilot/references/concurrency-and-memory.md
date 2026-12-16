@@ -198,7 +198,7 @@ runaway process is a call to make from the monitor, not a park.
 until it clears. The thresholds are §3b rows (`desk-env get harm-swap-growth`, `desk-env get
 harm-tmpfs`, `desk-env get harm-vmmem`); unset, they are the figures below:
 
-- `SWAP-GROWING` (Linux): swap used up 2 GiB or more within 10 minutes. Hold new spawns until it
+- `SWAP-GROWING` (Linux and macOS): swap used up 2 GiB or more within 10 minutes. Hold new spawns until it
   settles.
 - `OOM-KILL` (Linux): the kernel killed a process for memory since the watch started; the line names
   it. Drop to the ladder's lowest count (§3b "Spawn gate (available memory)" `drop to`) before
@@ -230,7 +230,7 @@ with the mem lease kind `shadow` or `on` (`desk-env lease mode mem`) every pass 
 while a signal there was said, or still stood, within the last 10 minutes, naming it in its report;
 running workers carry on. So the hold does not wait on you, but it needs the watch running. With the
 kind `off` the pass reads no harm signal and judges memory by the ladder alone. Say which line moved
-the count when you lower it. On macOS only `WORKER-OOM` is read.
+the count when you lower it. On macOS only `SWAP-GROWING` and `WORKER-OOM` are read.
 
 **Memory is reserved from the machine's ceiling as leases**, where the machine profile sets
 `memory-ceiling-gb`. Each worker a pass starts reserves its repo's weight, §3b "Worker memory weight
