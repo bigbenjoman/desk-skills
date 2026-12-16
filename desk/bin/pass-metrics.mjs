@@ -30,7 +30,13 @@
 // seconds each step took. `node pass-metrics.mjs setup-medians [<state dir> ...]` reports each repo's
 // median per step over its new worktrees: every repo under ~/.desk-autopilot when none is named, each
 // one's standing batch and named batches together, else each named state dir on its own.
+//
+// A line also carries where the pass's time went: `phases` { name: ms } for each phase it ran, which add
+// up to duration_ms (phaseClock), `load_ms` from the process starting to the pass's start, and
+// `slow_calls` [{ cmd, ms, phase }] for each subprocess that ran past SLOW_CALL_MS (watchSlowCalls).
+import cp from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
@@ -238,6 +244,71 @@ export function setupMediansText(slug, m) {
   if (!m.new) return `${slug}: no new worktree setups recorded${m.kept ? ` (${m.kept} kept)` : ''}`;
   const rows = Object.entries(m.steps).map(([k, s]) => `  ${k.padEnd(10)} median ${String(s.median).padStart(5)}s  max ${String(s.max).padStart(5)}s  n=${s.n}`);
   return [`${slug}: ${m.new} new worktree setups, ${m.from.slice(0, 10)} to ${m.to.slice(0, 10)}, median total ${m.total}s${m.kept ? ` (${m.kept} kept, not counted)` : ''}`, ...rows].join('\n'); // cut-ok: a date
+}
+
+// The pass's phases, timed back to back from `start` (epoch ms): `mark(name)` ends the phase running and
+// starts `name`, and `end(at)` ends the last at `at` and gives { name: ms } in the order run, a phase
+// run twice summed. With no gap between phases they add up to `at - start`. The first is `first`.
+export function phaseClock(start, { first = 'setup', now = Date.now } = {}) {
+  const ms = {};
+  let current = first, from = start;
+  const close = (at) => { ms[current] = (ms[current] ?? 0) + Math.max(0, at - from); from = Math.max(from, at); };
+  return {
+    get current() { return current; },
+    mark(name) { close(now()); current = name; },
+    end(at = now()) { close(at); return { ...ms }; },
+  };
+}
+
+// The `n` slowest phases of metrics line `line`: [[name, ms]], slowest first; none for a line from
+// before phases were recorded.
+export function slowestPhases(line, n = 3) {
+  const p = line?.phases;
+  if (!p || typeof p !== 'object') return [];
+  return Object.entries(p).filter(([, ms]) => Number.isFinite(ms)).sort((a, b) => b[1] - a[1]).slice(0, n);
+}
+
+// A subprocess run past this is named on the pass's line, its slowest SLOW_CALLS_KEPT kept.
+export const SLOW_CALL_MS = 5000;
+export const SLOW_CALLS_KEPT = 20;
+// A subprocess as a slow call names it: the command and its first two words that are not flags (a
+// flag's value after -C, -R or --repo skipped), or for node the script's file name and its first word.
+const VALUED = new Set(['-C', '-R', '--repo', '-c']);
+export function callName(cmd, args = []) {
+  if (!Array.isArray(args)) return String(cmd).slice(0, 80);
+  const words = [];
+  for (let i = 0; i < args.length && words.length < 2; i++) {
+    const a = String(args[i]);
+    if (VALUED.has(a)) { i++; continue; }
+    if (!a.startsWith('-')) words.push(a);
+  }
+  const base = basename(String(cmd));
+  const node = base === 'node' || String(cmd) === process.execPath;
+  const named = node && words[0] ? [basename(words[0]), ...words.slice(1)] : [base, ...words];
+  return named.map((w) => (w.length > 40 ? `${w.slice(0, 40)}…` : w)).join(' ');
+}
+
+// Times every synchronous subprocess this process runs from now on (spawnSync, execFileSync, execSync,
+// whichever module calls them), and keeps each that took `over` ms or more with the phase running then
+// (`phase()`). -> { calls(): [{ cmd, ms, phase }] slowest first, at most `keep` }. Installed once a process.
+export function watchSlowCalls({ phase = () => null, over = SLOW_CALL_MS, keep = SLOW_CALLS_KEPT, now = Date.now } = {}) {
+  const slow = [];
+  let depth = 0;
+  const wrap = (fn, name) => function timed(cmd, args, ...rest) {
+    if (depth > 0) return fn.call(this, cmd, args, ...rest);
+    depth++;
+    const t0 = now();
+    try { return fn.call(this, cmd, args, ...rest); }
+    finally {
+      depth--;
+      const ms = now() - t0;
+      if (ms >= over) slow.push({ cmd: name === 'execSync' ? String(cmd).slice(0, 80) : callName(cmd, args), ms, phase: phase() });
+    }
+  };
+  for (const name of ['spawnSync', 'execFileSync', 'execSync']) cp[name] = wrap(cp[name], name);
+  // Modules that imported these by name read the wrapped ones from here on.
+  syncBuiltinESMExports();
+  return { calls: () => [...slow].sort((a, b) => b.ms - a.ms).slice(0, keep) };
 }
 
 const isMain = (() => {

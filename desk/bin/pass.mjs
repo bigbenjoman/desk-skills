@@ -706,7 +706,9 @@ import {
   heldBy,
   heldCounts,
   metricsPath,
+  phaseClock,
   warningText,
+  watchSlowCalls,
 } from './pass-metrics.mjs';
 import {
   decideAdvance,
@@ -1458,6 +1460,11 @@ import {
   resolve,
 } from 'node:path';
 
+// Every subprocess past pass-metrics.mjs SLOW_CALL_MS is named on the pass's metrics line, with the phase
+// that ran it (PASS_CLOCK, set once the pass starts).
+let PASS_CLOCK = null;
+const SLOW_CALLS = watchSlowCalls({ phase: () => PASS_CLOCK?.current ?? 'load' });
+
 // The verdict is the exit code (EXIT): 0 something spawned, 10 nothing can spawn yet and nothing needs
 // the person, 11 the person is needed (a parked or failed ticket, anything under WAITING ON YOU, a
 // finished batch, or an error). With --json, stdout is one object carrying the same verdict.
@@ -1556,6 +1563,9 @@ const BY_AT = process.argv.indexOf('--by');
 const PASS_BY = BY_AT < 0 ? 'session' : process.argv[BY_AT + 1];
 if (!['supervisor', 'session'].includes(PASS_BY)) refuse(`--by wants supervisor or session, not "${PASS_BY ?? ''}"`);
 const PASS_AT = new Date().toISOString();
+// The time each phase below takes, from PASS_AT (pass-metrics.mjs phaseClock): each `// ---- <name>`
+// section marks its phase as it starts.
+PASS_CLOCK = phaseClock(Date.parse(PASS_AT));
 // The disk or /tmp full (HOST_FULL, read once the health check has run): a fix try decided before then,
 // in place of a Stage 7 resume, reads the spell the last pass kept as still open (fix-tries.mjs heldSpell).
 // `prs` and `why` are the tries applyFix held for it, said in one line after the fix tries step.
@@ -1733,6 +1743,7 @@ const markFailed = (key, why, { sets = [], tail = '', subtype = null } = {}) => 
 };
 
 // ---- liveness ------------------------------------------------------------
+PASS_CLOCK.mark('liveness');
 // The session registry, read once a pass for every phase's snapshot (pass/shared.mjs registryView): a
 // failed read is unread, never empty, and leaves `live` null. It covers every Claude
 // login (claude-logins.mjs), and one login's failed read fails it.
@@ -2824,6 +2835,7 @@ function hostActionOf(t, question) {
 }
 
 // ---- advance running tickets --------------------------------------------
+PASS_CLOCK.mark('advance running tickets');
 const onJira = /^jira\b/i.test(String(E.configValue('tracker') ?? '').trim());
 // The decision is pass/advance.mjs decideAdvance, run for each running ticket in turn: its snapshot is read
 // then, and its reads and writes are the handlers below, made as the decision yields them (runSteps).
@@ -2922,6 +2934,7 @@ const ADVANCE_HANDLERS = {
   outage: (a) => envOutage(a.key, { said: a.said, stage: a.stage }),
 };
 // ---- environment outage (pass/env-outage.mjs) ------------------------------
+PASS_CLOCK.mark('environment outage');
 // The queue's env_hold: claude could not start on this computer at all. While it stands no
 // start is made, and each pass probes one start, spawning again once it succeeds. `envStop` is set when
 // it holds this pass.
@@ -2988,6 +3001,7 @@ for (const t of rows.filter((r) => r.state === 'running')) {
 }
 
 // ---- crashed uploads -----------------------------------------------------
+PASS_CLOCK.mark('crashed uploads');
 // The decision is pass/crashed-uploads.mjs. First the machine's upload queue is pumped every pass,
 // whatever this repo's §3 pr-images says (each job carries its own repo's grant), and the results it
 // holds for this batch are recorded. An upload action pumps the queue again, which can record another
@@ -3003,6 +3017,7 @@ runPhase({
 });
 
 // ---- the usage limit -----------------------------------------------------
+PASS_CLOCK.mark('the usage limit');
 // The decision is pass/advance.mjs decideUsageLimit, after every running ticket has had its turn: the
 // workers it found paused hold the batch while they are still running, and so does a preflight the
 // limit refused (the queue's usage_hold), until the limit lifts.
@@ -3061,13 +3076,16 @@ runSteps({
 });
 
 // ---- the switch share: each worker still on the default past it hands off (pass/share-handoff-run.mjs)
+PASS_CLOCK.mark('the switch share');
 runSteps(shareHandoffStep({ queue, logins: { def: DEFAULT_LOGIN, fallback: FALLBACK_LOGIN, on: ON_FALLBACK, full: FALLBACK.full, pct: SWITCH_AT.pct }, onDefault: (t) => !runsInCloud(t) && sameLogin(DEFAULT_LOGIN, loginOf(loginDirOf(t))), stateDir: STATE, dry: DRY, handlers: PHASE_HANDLERS, report }));
 
 // ---- batch notes ---------------------------------------------------------
+PASS_CLOCK.mark('batch notes');
 if (notes.length) appendNotes(notes, STATE);
 if (deskFindings.length && !DRY) addFindings(deskFindings, STATE);
 
 // ---- interactive close-outs --------------------------------------------------
+PASS_CLOCK.mark('interactive close-outs');
 // A ticket an interactive session merged or moved to Done (closeout.mjs) is done here too, rather than
 // left parked. A running one is its worker's until it ends. With its PR recorded, the merge is read
 // below as any other. The note goes once the queue has the change; a note written for another queue
@@ -3114,6 +3132,7 @@ function recordCloseouts(only = null) {
 recordCloseouts();
 
 // ---- live reads ---------------------------------------------------------------------
+PASS_CLOCK.mark('live reads');
 // A park waiting on the §4 Live reads it named (liveReadOf, at harvest). Not started yet (no `base`):
 // the pass's checkout is brought to origin's default branch, once a pass and only while no read runs
 // in it, and each entry's command from config, with nothing from the park, is started there; a
@@ -3222,6 +3241,7 @@ function requeueWithFixtures(t, outputs, { ran, note, toPerson, head = null }) {
 }
 
 // ---- host actions -------------------------------------------------------------------
+PASS_CLOCK.mark('host actions');
 // A park waiting on the §4 Host actions request it made (hostActionOf, at harvest). The request is
 // checked again against the row, then desk's installed handler runs once (host-actions.mjs
 // handleRequest): no shell, a fresh folder under HOST_DIR, only the binaries the handler names. What it
@@ -3269,6 +3289,7 @@ for (const t of Object.values(queue().tickets)) {
 }
 
 // ---- parks whose condition cleared ---------------------------------------------
+PASS_CLOCK.mark('parks whose condition cleared');
 // A park that recorded what clears it (clears-when.mjs) is checked each pass and settled once that
 // holds (pass/parks.mjs decideClears). The reads its checks make, cached for the pass:
 const clearsCache = new Map();
@@ -3573,6 +3594,7 @@ runClears(false);
 runSteps(dbParksStep({ queue, putOff, dry: DRY, passAt: PASS_AT, shOut, handlers: CLEARS_HANDLERS, report }));
 
 // ---- steps routed to another person -----------------------------------------------------
+PASS_CLOCK.mark('steps routed to another person');
 // The answer `by` gave on ticket `key` to a routed step: in its briefing, for the worker that resumes
 // it, and as an entry in its Decisions (the ticket file desk keeps, and the tracker's under §3 jira-edit).
 function recordAnswer(key, text, at, by) {
@@ -3648,6 +3670,7 @@ if (onJira) {
 }
 
 // ---- reconcile --------------------------------------------------------------------
+PASS_CLOCK.mark('reconcile');
 // The decision is pass/reconcile.mjs decideReconcile: the typed waits code settles each pass, under
 // config §3b "Reconcile typed waits" and a row per rule. Its reads and verbs are the handlers below.
 // What it remembers is <state>/reconcile.json, and every line it says is logged in reconcile.jsonl.
@@ -3875,6 +3898,7 @@ if (anyRule(RECONCILE_MODES)) {
 }
 
 // ---- review gaps the person accepted on the PR ------------------------------------
+PASS_CLOCK.mark('review gaps the person accepted on the PR');
 // A PR left for the person on gaps only their own comment accepts (accept-gaps.mjs) is read each pass;
 // once a comment or review from the §1 GitHub handle accepts one, the ticket goes back to a worker on
 // the PR, whoever runs the batch, to post the review's verdict again with it accepted (fix-tries.mjs
@@ -3947,6 +3971,7 @@ for (const t of Object.values(queue().tickets)) {
 }
 
 // ---- routine recoveries (recoveries.mjs) ------------------------------------------
+PASS_CLOCK.mark('routine recoveries');
 // A park the pass settles by script, before any decider or person is asked: a branch whose change a
 // merged PR already holds is dropped and the ticket recorded done; a refused push or draft PR is
 // finished from the worker's payload; a take call parked with a recommended option is answered with it
@@ -4575,6 +4600,7 @@ for (const t of DRY ? [] : Object.values(queue().tickets)) {
 }
 
 // ---- claims by idle sessions ---------------------------------------------------
+PASS_CLOCK.mark('claims by idle sessions');
 // A ticket an interactive session claimed (queue.mjs park --claimed-by) goes back to the workers once
 // that session's transcript has been still past config §3b "Release idle claims after (hours)", counted
 // from the claim at the latest, and its worktree holds no uncommitted change: one push names it. With
@@ -4651,6 +4677,7 @@ for (const c of CLAIMS.hours > 0 ? claimsIn(REGISTER) : []) {
 }
 
 // ---- maintenance window ------------------------------------------------------
+PASS_CLOCK.mark('maintenance window');
 // The weekly window (maintenance.mjs), one per computer, holds every spawn, resumes included, while it
 // drains, updates and restarts. A worker still running at its drain limit, a base conflict fix's
 // included, is stopped with its session kept, and queued to resume once the window is done.
@@ -4692,6 +4719,7 @@ if (TIMED.line) report.recovered.push(TIMED.line);
 const dateLines = [];
 
 // ---- person-step holds ---------------------------------------------------
+PASS_CLOCK.mark('person-step holds');
 // The decisions are pass/parks.mjs decidePersonSteps, then decidePersonInputs, whose snapshot is read
 // after the first one's writes.
 // The snapshot the holds steps start from: the queue's tickets and epic as the step starts, and each
@@ -4711,10 +4739,12 @@ runPhase({ name: 'person-step holds', snapshot: () => holdsSnapshot(personLabels
 runPhase({ name: 'person-input holds', snapshot: () => holdsSnapshot(personLabels()), decide: decidePersonInputs, handlers: HOLD_HANDLERS, report });
 
 // ---- date holds ----------------------------------------------------------
+PASS_CLOCK.mark('date holds');
 // The decision is pass/parks.mjs decideDateHolds, against this machine's local date.
 runPhase({ name: 'date holds', snapshot: () => holdsSnapshot({ today: localDay() }), decide: decideDateHolds, handlers: HOLD_HANDLERS, report });
 
 // ---- deferred children ---------------------------------------------------
+PASS_CLOCK.mark('deferred children');
 // The decision is pass/parks.mjs decideDeferred: an epic batch's deferred children hold no epic PR and
 // go to the standing batch.
 runSteps({ name: 'deferred children', snapshot: () => holdsSnapshot({ epicOn: epicBatch(queue()) }), decide: decideDeferred,
@@ -4725,6 +4755,7 @@ runSteps({ name: 'promotion waits', snapshot: () => ({ tickets: queue().tickets,
   decide: decidePromotionWaits, handlers: { ...HOLD_HANDLERS, 'on-base': (a) => { try { return clearsRead.commitOn(a.sha, queue().base).holds; } catch { return null; } } }, report });
 
 // ---- condition holds -----------------------------------------------------
+PASS_CLOCK.mark('condition holds');
 // The decision is pass/parks.mjs decideUntilHolds (queue.mjs hold --until). Every batch's queue is read
 // at most once, and only once a held ticket asks how many another repo has running.
 let untilQueues = null;
@@ -4732,6 +4763,7 @@ const untilRunning = (slug) => liveRunning(slug, { queues: (untilQueues ??= othe
 runPhase({ name: 'condition holds', snapshot: () => ({ tickets: queue().tickets, now: Date.now(), runningOf: untilRunning, dry: DRY }), decide: decideUntilHolds, handlers: HOLD_HANDLERS, report });
 
 // ---- blocker links -------------------------------------------------------
+PASS_CLOCK.mark('blocker links');
 // Reads `keys`' blockers into their triage records again, in one Jira search for them all
 // (ticket-facts.mjs --blockers), and stamps each
 // outside_blockers_read, so no read in a pass asks Jira for one again within INTAKE_EVERY_MS.
@@ -4871,6 +4903,7 @@ const linkLines = [];
 }
 
 // ---- red base --------------------------------------------------------------
+PASS_CLOCK.mark('red base');
 // The base the merge driver holds on (base-red.mjs): reported once for the batch, below, and repaired by
 // one ticket of its own, admitted here so this pass can spawn it, where the base worker's push grant
 // allows. Its key is the spell's own (desk-env baseRedKey). While an earlier spell's repair is still open
@@ -5292,6 +5325,7 @@ const baseRedHeld = [];
 const stuckWaits = [];
 
 // ---- red-base repairs another PR made needless (pass/repair-superseded.mjs) --------------------
+PASS_CLOCK.mark('red-base repairs another PR made needless');
 // Before any spawn: a repair whose base has gone green since it began (the driver's last green read of
 // the tip, base-red.mjs readGreen, later than its admission, with no red record now), or whose changes
 // are all on the base already (each file it changed reads the same there), is closed and recorded done
@@ -5357,6 +5391,7 @@ runSteps({
 });
 
 // ---- a conflict try saved without where its head stood --------------------------
+PASS_CLOCK.mark('a conflict try saved without where its head stood');
 // Its base reads are filled before any step judges the PR's conflict tries (pass/fix-tries.mjs
 // decideConflictReads): the merge base by the try's own head, the base's tip from origin as fetched now.
 // A done ticket is read too, as its open PR is the one the fix-try steps judge; one whose PR has
@@ -5379,6 +5414,7 @@ runSteps({
 });
 
 // ---- a Stage 7 resume whose PR is in conflict (issue-1669) -----------------------
+PASS_CLOCK.mark('a Stage 7 resume whose PR is in conflict');
 // A requeued ticket about to resume at Stage 7, or one its Stage 7 session finished with its PR in
 // conflict (pass/advance.mjs), goes to a conflict fix try, or is parked naming the conflict
 // (pass/fix-tries.mjs decideResumeConflicts). A ticket whose PR does not read is left as it is.
@@ -5420,6 +5456,7 @@ runSteps({
 }
 
 // ---- trust pins ----------------------------------------------------------
+PASS_CLOCK.mark('trust pins');
 // A pin to this computer made because the login cloud sessions start on had not trusted this checkout
 // carries `pinned: login-trust:<login>` (queue.mjs local <KEY> --reason login-trust:<login>). Once that
 // login trusts it (logins.mjs untrustedRepos, the check `desk-env logins check` runs), every such pin
@@ -5457,6 +5494,7 @@ runSteps({
 }
 
 // ---- spawn ---------------------------------------------------------------
+PASS_CLOCK.mark('spawn');
 const fresh = CTX.fresh;
 const all = Object.values(fresh.tickets);
 // Every running ticket, and of them those on this computer and those in a cloud session: a cloud
@@ -5996,6 +6034,7 @@ const holdsOnBudget = (r) => (!stallReleased(r.key) || sweepWaits(r)) && collide
 
 // The candidates, in the order they start, and what holds every spawn (pass/eligibility.mjs). The
 // tickets are this section's own, so a candidate is the same object the rest of the pass reads.
+PASS_CLOCK.mark('eligibility');
 let ELIGIBILITY = null;
 runSteps({
   name: 'eligibility',
@@ -6024,6 +6063,7 @@ const { eligible, spawnable, held, spawnHeld, cloudHeld: ELIG_CLOUD_HELD, paced:
 for (const line of frontWins()) sayWait('priority', line);
 
 // ---- slots, and borrowing ----------------------------------------------------
+PASS_CLOCK.mark('slots, and borrowing');
 // The batch's own number, borrowing, and the machine and repo budgets (pass/eligibility.mjs
 // decideSlots). The workers are started under one lock every repo's pass shares, so two passes cannot
 // both take the last slot; the budgets are counted under it when it can be taken.
@@ -6382,6 +6422,7 @@ const CEILING = E.memoryCeiling();
 const localSpawned = () => report.spawned.length - CTX.cloudSpawned;
 
 // ---- batch base ------------------------------------------------------------
+PASS_CLOCK.mark('batch base');
 // The decision is pass/batch-base.mjs decideBaseSync: whether the base is synced from the default
 // branch, what a sync that cannot run holds, and what a base fix try's worker has done. Its reads and
 // writes are the handlers below, made as the decision yields them (runSteps).
@@ -6642,6 +6683,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
 }
 
 // ---- parks waiting on the base -------------------------------------------------
+PASS_CLOCK.mark('parks waiting on the base');
 // A park on "base contains <branch>" is checked here, after the sync above, so the
 // pass that merges the default branch into the base also requeues what waited on it.
 runClears(true);
@@ -6713,6 +6755,7 @@ function promotionMerge(pr) {
 }
 
 // ---- promotion PR ----------------------------------------------------------
+PASS_CLOCK.mark('promotion PR');
 // A feature-mode batch opens its promotion PR (base → default branch) as a draft on its first pass, so
 // the feature has one PR to be reviewed by as it is built. It is tried once and recorded on the queue
 // as `promotion` ({pr, url} or {pr: null, why}): a refusal is reported and the batch carries on
@@ -6789,6 +6832,7 @@ function openPromotion(path, carry, title) {
 }
 
 // ---- baseline checks -------------------------------------------------------
+PASS_CLOCK.mark('baseline checks');
 // The decision is pass/batch-base.mjs decideBaseline, run from the base sync once it may record: whether
 // the base's Typecheck and Lint errors are recorded again, and the record dropped where they cannot be.
 // Its reads and writes are the handlers below.
@@ -7722,6 +7766,7 @@ const priorityHeldBy = (t, ahead) => {
   return hold;
 };
 // Set where the soft deadline stopped the loop below, which the why-idle line names as its reason.
+PASS_CLOCK.mark('spawn loop');
 let softStop = false;
 // What held each red base's repair the loop read and did not start (REPAIR_WAIT, below).
 const REPAIR_HELD = new Map();
@@ -8070,6 +8115,7 @@ if (ENV_HOLD && tellDue(ENV_HOLD, Date.now())) {
 const borrowLine = borrowedLine(ticketPlan, { share: concurrency, running: ticketWorkers, spawned: localSpawned(), lockHeld: lockQueueHeld.length });
 
 // ---- epics ---------------------------------------------------------------
+PASS_CLOCK.mark('epics');
 // The epic read for triage records written before epics were recorded: pass/promotion-pr.mjs
 // decideEpicReads. Only an unfinished ticket's tracker key and readable triage record are read.
 const epicLines = [];
@@ -8110,6 +8156,7 @@ function postOnce(key, mark, body) {
 }
 
 // ---- follow-on comments --------------------------------------------------
+PASS_CLOCK.mark('follow-on comments');
 // A park recorded done because it waited only on who merges its PR (mergeParkOf) never reached its
 // worker's Stage 8 comment, so its follow-on is posted on the ticket here, as that comment would have
 // listed it, under §3 jira-comment: follow_on_comment is `due` until then. Posted once (its marker is
@@ -8158,6 +8205,7 @@ const TRACKER_HANDLERS = {
 const onTracker = () => new Set(Object.keys(queue().tickets).filter((k) => { const kind = E.ticketKind(k); return onJira && kind.ok && kind.kind === 'tracker'; }));
 
 // ---- a cloud ticket's tracker steps ---------------------------------------
+PASS_CLOCK.mark('a cloud ticket\'s tracker steps');
 // The decision is pass/tracker-steps.mjs decideTrackerSteps: the steps a cloud session could not make.
 runSteps({
   name: 'tracker steps',
@@ -8175,6 +8223,7 @@ runSteps({
 });
 
 // ---- finished cloud sessions, ended -----------------------------------------
+PASS_CLOCK.mark('finished cloud sessions, ended');
 // A done ticket's cloud session (cloud-worker.mjs finishedCloud) is ended once, with the CLI's archive
 // command where `claude --help` lists one and otherwise the closing follow-up, and recorded with its
 // branch's head on origin then. An ended one is watched for a push past that head for CLOUD_END_WATCH_MS.
@@ -8267,6 +8316,7 @@ runSteps({
 }
 
 // ---- outside blockers ----------------------------------------------------
+PASS_CLOCK.mark('outside blockers');
 // The decision is pass/parks.mjs decideOutsideBlockers. Of the tickets the blocker links read above
 // leaves out, it reads Jira again (readBlockers) for those it finds due.
 const EPIC_HANDLERS = {
@@ -8305,6 +8355,7 @@ const intakeAdmit = (key, extra = []) => {
 };
 
 // ---- outside blockers admitted --------------------------------------------
+PASS_CLOCK.mark('outside blockers admitted');
 // A held ticket's open blocker in no batch is worked by nobody, so in a batch the supervisor runs the
 // pass admits it (intake.mjs admit, /desk-admit's checks) into this batch: a named one by --into, the
 // standing one where intake places it. Once here it is an ordinary hold (outside holds, below). Left
@@ -8358,6 +8409,7 @@ const triedAt = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : Ob
 }
 
 // ---- candidates for a free slot ---------------------------------------------
+PASS_CLOCK.mark('candidates for a free slot');
 // The time the supervisor started this pass (DESK_PASS_AT), else now. The candidate reads below are
 // stamped with it, so the supervisor's timer on an idle batch, from the same start, finds them due.
 const PASS_NOW = Date.parse(process.env.DESK_PASS_AT ?? '') || Date.now();
@@ -8387,6 +8439,7 @@ if (FREE_SLOT) {
 }
 
 // ---- outside holds -------------------------------------------------------
+PASS_CLOCK.mark('outside holds');
 // The decision is pass/parks.mjs decideOutsideHolds; whether a blocker landed (blockerTruth), is an epic
 // whose PR merged, or is in another repo, are the handlers below.
 // Whether an epic's batch, this one or the repo's batch named for it, recorded its epic PR merged:
@@ -8409,6 +8462,7 @@ runSteps({
 });
 
 // ---- blockers on another batch's base ------------------------------------
+PASS_CLOCK.mark('blockers on another batch\'s base');
 // The decision is pass/unblock.mjs decideBaseMoves, under config §3b "Auto-unblock"; a move is
 // queue.mjs transfer, and the batches it may move into are those running as their queues record them.
 const UNBLOCK_MODES = unblockModes((id) => E.configValue(id));
@@ -8431,6 +8485,7 @@ if (anyRule(UNBLOCK_MODES) && REPO_SLUG != null) {
 }
 
 // ---- merge holds on the person's steps -----------------------------------
+PASS_CLOCK.mark('merge holds on the person\'s steps');
 // The decision is pass/parks.mjs decideMergeHolds; whether a blocker landed is the handler below.
 runSteps({
   name: 'merge holds',
@@ -8441,6 +8496,7 @@ runSteps({
 });
 
 // ---- base drift ----------------------------------------------------------
+PASS_CLOCK.mark('base drift');
 // The decision is pass/report.mjs decideDrift: each candidate's worktree that still exists is counted here.
 const drift = [];
 runPhase({
@@ -8457,6 +8513,7 @@ runPhase({
 });
 
 // ---- preview databases ---------------------------------------------------
+PASS_CLOCK.mark('preview databases');
 // The decision is preview-db.mjs teardownCalls: each database branch a worker made for its PR (§4
 // Preview database) is deleted, with that branch's preview override, by the recipe's delete steps
 // once the PR merges or closes, run from the main checkout. What it removed goes to the report and to
@@ -8487,6 +8544,7 @@ runPhase({
 const previewDbPending = readPreviewRecords(STATE).length > 0;
 
 // ---- report --------------------------------------------------------------
+PASS_CLOCK.mark('report');
 // The decisions are pass/report.mjs: the report's opening here, its lines after the promotion ledger
 // below, then the groups and the verdict.
 const out = [];
@@ -8505,6 +8563,7 @@ runPhase({
   report,
 });
 // ---- a parked ticket's file claims -----------------------------------------
+PASS_CLOCK.mark('a parked ticket\'s file claims');
 // The decision is pass/parks.mjs decideClaimRelease. Before the held tickets are read, so a hold it
 // leaves with no blocker is released this pass. `containers` is expand-parent.mjs's map of this batch's
 // epic, whose container stories hand their Jira blockers to their subtasks (plan-batch.mjs).
@@ -8537,6 +8596,7 @@ if (claimLines.size) {
 }
 // Held tickets. Each finished blocker's PR is looked up once per pass, so a hold behind a PR that was
 // closed unmerged, or a blocker that finished with no PR, surfaces instead of waiting for ever.
+PASS_CLOCK.mark('PR reads');
 const qNow = queue();
 const heldNow = Object.values(qNow.tickets).filter(isHeld);
 const prStates = {};
@@ -8853,6 +8913,7 @@ const DONE_HANDLERS = {
 };
 
 // ---- a merged tracker ticket's Done step ----------------------------------
+PASS_CLOCK.mark('a merged tracker ticket\'s Done step');
 // The decision is pass/tracker-done.mjs decideTrackerDone: after PR status, which records a merge made
 // outside the merge driver, so the pass that first reads the PR merged moves its ticket to Done.
 runSteps({
@@ -8881,11 +8942,13 @@ runSteps({
 });
 
 // ---- merge-order holds ---------------------------------------------------
+PASS_CLOCK.mark('merge-order holds');
 // The decision is pass/parks.mjs decideMergeOrder. After PR status, which records a merge made by hand,
 // so the pass that first reads the earlier PR merged frees the later one.
 runPhase({ name: 'merge-order holds', snapshot: () => holdsSnapshot(), decide: decideMergeOrder, handlers: OUT_HANDLERS, report });
 
 // ---- new merge holds -------------------------------------------------------
+PASS_CLOCK.mark('new merge holds');
 // An open PR's files are read against §4 Merge holds once per head (new-holds.mjs). A file held at a
 // later head that the PR did not touch before means a change pushed since (a fix try, a later round)
 // made its merge the person's: it is kept on the ticket as new_holds for desk-q and the check-in
@@ -8911,6 +8974,7 @@ runPhase({ name: 'merge-order holds', snapshot: () => holdsSnapshot(), decide: d
 }
 
 // ---- follow steps ----------------------------------------------------------
+PASS_CLOCK.mark('follow steps');
 // The decision is pass/follow-steps.mjs decideFollowSteps: a merged ticket's steps that only read CI,
 // desk's logs or desk's state go to a follow-step checker (follow-steps.mjs), and what it found is
 // recorded on the ticket (follow_checks), for its PR. A step it passed is settled as needs-you's done
@@ -9025,6 +9089,7 @@ const followPending = followActs.some((a) => a.type === 'start')
   || followAwaits({ tickets: queue().tickets, labels: E.personStepLabels(), out: followOut(queue()), now: Date.now() });
 
 // ---- reopen --------------------------------------------------------------
+PASS_CLOCK.mark('reopen');
 // The decision is pass/undraft.mjs decideReopen: a PR whose required checks never reported, though its
 // base's copy of the workflow now runs them, is closed and reopened once per base head.
 const REOPEN_HANDLERS = {
@@ -9042,6 +9107,7 @@ runSteps({
 });
 
 // ---- undraft -------------------------------------------------------------
+PASS_CLOCK.mark('undraft');
 // The decisions are pass/undraft.mjs: the migration renames, then each done ticket's draft PR under
 // Stage 7's own rules (undraft.mjs), then a person's own undraft releasing their hold. The reads and
 // writes they yield are the handlers below, their effects in pass/undraft-run.mjs; the readers undraftCall and the fix tries call as they need
@@ -9310,6 +9376,7 @@ runSteps({
 });
 
 // ---- fix tries -----------------------------------------------------------
+PASS_CLOCK.mark('fix tries');
 // Which ready PRs the merge driver cannot merge go back to a fix or review worker, and which are
 // recorded as stuck and put to the person: pass/fix-tries.mjs decides, and the handlers below read
 // git, gh and the driver's per-head rerun record, and write the queue. A §4 Check builds check gets its
@@ -9517,6 +9584,7 @@ function addWaiverLabel(t, n, head, checks) {
 }
 
 // ---- what a session handed the person, rechecked -----------------------------
+PASS_CLOCK.mark('what a session handed the person, rechecked');
 // An ask recorded for the person (needs-you.mjs ask, on the standing batch) that names tickets, every one
 // of them merged or done with no PR, waits on nothing any more: it is dropped, and the report says so.
 if (!DRY && E.batchName() == null) {
@@ -9554,6 +9622,7 @@ if (!DRY && E.batchName() == null) {
 }
 
 // ---- held tickets and releases -------------------------------------------
+PASS_CLOCK.mark('held tickets and releases');
 // A repo with no history yet gets it built once, the same as desk-q-eta.mjs build; later merges append.
 if (!DRY && readHistory(STATE) === null) {
   const built = buildHistory({ state: STATE, queue: queue(), mergedPrs: () => ghMergedPrs(GH_REPO) });
@@ -10009,6 +10078,7 @@ for (const t of Object.values(qNow.tickets).filter((r) => r.state === 'failed' &
 }
 
 // ---- base gate -------------------------------------------------------------
+PASS_CLOCK.mark('base gate');
 // The decision is pass/base-gate.mjs decideBaseGate: when a feature-mode batch's base gate
 // (base-gate.mjs, started here in the background) runs, and what a failed or pending gate holds. Its
 // reads and writes are the handlers below, made as the decision yields them (runSteps).
@@ -10054,6 +10124,7 @@ if (featureBase) {
 }
 
 // ---- promotion PR checks ---------------------------------------------------
+PASS_CLOCK.mark('promotion PR checks');
 // A feature batch's promotion PR whose checks fail (promotionRed) gets check tries in the base worktree
 // (promotionChecksCall), as a child PR's red checks get fix tries. Once they are spent, or a try left
 // the head where it was, it is the person's: recorded as `promotion.red` ({ pr, head, checks, why,
@@ -10119,6 +10190,7 @@ async function startBaseTry(fix) {
 const promotionPending = featureOn ? await promotionChecksStep(queue()) : false;
 
 // ---- epic PR ---------------------------------------------------------------
+PASS_CLOCK.mark('epic PR');
 // The epic PR's step is pass/promotion-pr.mjs decideEpicPr; what it waits on, in a line, is epicState.
 // `own` false: another batch's epic, read from its queue alone.
 function epicStateOf(qx, own = true) { return epicState(qx, { own, base: BASE, defaultBranch: REPO_DEFAULT, epicPr }); }
@@ -10163,6 +10235,7 @@ const epicPending = epicPendingOf(epicNow);
 borrowLock?.release();
 
 // ---- promotion ledger ------------------------------------------------------
+PASS_CLOCK.mark('promotion ledger');
 // The ledger comment on the promotion PR: pass/promotion-pr.mjs decideLedger. The snapshot reads each
 // done child's PR first, so the ledger shows its state.
 runSteps({
@@ -10187,6 +10260,7 @@ runSteps({
 });
 
 // ---- ticketless PRs --------------------------------------------------------
+PASS_CLOCK.mark('ticketless PRs');
 // The open PRs into the base under §1's handle that no ticket in any of the repo's batches owns:
 // pass/ticketless-prs.mjs decideTicketless, recorded as `ticketless_prs` for needs-you and the merge driver.
 runPhase({
@@ -10215,6 +10289,7 @@ runPhase({
 });
 
 // ---- lock requests ---------------------------------------------------------
+PASS_CLOCK.mark('lock requests');
 // The resumable lock requests this repo's tickets left in the machine's lease queue: those whose ticket
 // ended are dropped, and the queue's handoffs to resumes are moved on (pass/lock-requests.mjs).
 runPhase({
@@ -10226,6 +10301,7 @@ runPhase({
 });
 
 // ---- deadlines -----------------------------------------------------------
+PASS_CLOCK.mark('deadlines');
 // Each wait a ticket is in, read once this pass's PR reads, undrafts and spawns are made, with its
 // deadline; one past it is escalated once (pass/deadlines.mjs). A pending handoff a running ticket's
 // files hold back waits on that collision, by name, with no deadline while it lasts. With config §3b
@@ -10431,6 +10507,7 @@ if (!DRY && report.unknownCauses.length) {
 }
 
 // ---- groups --------------------------------------------------------------
+PASS_CLOCK.mark('groups');
 // The decision is pass/report.mjs decideGroups, from the groups desk-q finds, read after this pass's
 // own writes.
 if (!DRY) {
@@ -10450,6 +10527,7 @@ if (!DRY) {
 }
 
 // ---- verdict -------------------------------------------------------------
+PASS_CLOCK.mark('verdict');
 // The decisions are pass/report.mjs verdictOf, decideVerdict and decideVerdictLines.
 const qEnd = queue();
 const verdictSnap = {
@@ -10639,6 +10717,7 @@ if (!DRY) {
 }
 
 // ---- ledger difference ---------------------------------------------------------
+PASS_CLOCK.mark('ledger difference');
 // With the ledger lever on, the pass's changes so far are written and its done tickets archived, then
 // queue.json is compared with the queue rebuilt from the log (queue-ledger.mjs queueDifference, seeding
 // a batch the log has never named), and the count goes in the report (pass/report.mjs ledgerLine) and
@@ -10669,6 +10748,7 @@ if (!DRY) lines.push(...recordCloudUsage(STATE, { queue: QUEUE_FILE, cwd: MAIN }
 }
 
 // ---- pass metrics ------------------------------------------------------------
+PASS_CLOCK.mark('pass metrics');
 // One line per pass (pass-metrics.mjs). An eligible ticket left unspawned counts under the hold that
 // kept it: the usage limit or pacing, then the memory gate, then the repo's shared cap with no lock.
 // Any other hold, or full slots, counts it under none. A line not written is said, and the pass goes on.
@@ -10691,6 +10771,7 @@ if (!DRY) {
   });
   let batch = null;
   try { batch = E.batchName(); } catch { /* the standing batch */ }
+  const endedAt = Date.now();
   const line = {
     at: PASS_AT, repo: SLUG, batch, by: PASS_BY,
     running: runningEnd.length, workers: passWorkers(qEnd, STATE, () => registryView(readWorkers()).liveSids), concurrency, eligible: eligible.length, free_slot: FREE_SLOT,
@@ -10711,7 +10792,12 @@ if (!DRY) {
     spawned: report.spawned.length,
     // The merges this pass first found, read as the pass record's progress is below.
     merged: Math.max(merges.length, Array.isArray(prevPass.merged_tickets) ? mergedEnd.filter((k) => !prevPass.merged_tickets.includes(k)).length : 0),
-    duration_ms: Date.now() - Date.parse(PASS_AT),
+    duration_ms: endedAt - Date.parse(PASS_AT),
+    // Where that time went: each phase's milliseconds, which add up to it, the process's start before it,
+    // and each subprocess past SLOW_CALL_MS (pass-metrics.mjs).
+    phases: PASS_CLOCK.end(endedAt),
+    load_ms: Math.max(0, Math.round(Date.parse(PASS_AT) - performance.timeOrigin)),
+    ...((c) => (c.length ? { slow_calls: c } : {}))(SLOW_CALLS.calls()),
     // The lines this pass listed under WAITING ON YOU, each a person cause's (pass/causes.mjs).
     waiting_on_you: report.waiting.length,
     queue_write_failures: report.failed.filter((x) => x.includes('queue write refused')).length,

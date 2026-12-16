@@ -390,7 +390,7 @@ import {
   HUMAN_CAPABILITY,
   PARK_CAUSES,
 } from './park-cause.mjs';
-import { latestLine } from './pass-metrics.mjs';
+import { latestLine, slowestPhases } from './pass-metrics.mjs';
 import {
   heldHoldOf,
   heldText,
@@ -5811,6 +5811,15 @@ function stagesHead(r) {
   const line = MS.stagesLine(MS.summary(MS.readStages(repoStateOf(r.stateDir))));
   return line ? [segLine([[line, null]])] : [];
 }
+// How long the last pass took and its three slowest phases (pass-metrics.mjs slowestPhases), one line
+// once a pass recorded its phases. A line of runs, so a narrow screen shortens it rather than wrapping it.
+const secs = (ms) => { const s = Math.round(ms / 1000); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`; };
+export function phasesHead(r) {
+  const top = slowestPhases(r.passLine);
+  if (!top.length) return [];
+  const took = Number.isFinite(r.passLine.duration_ms) ? [['last pass took ', GREY], [secs(r.passLine.duration_ms), null], ['; slowest: ', GREY]] : [['last pass slowest: ', GREY]];
+  return [segLine([...took, ...top.flatMap(([name, ms], i) => [...(i ? [[' · ', GREY]] : []), [`${name} ${secs(ms)}`, null]])])];
+}
 // The children holding each epic batch's epic PR, and why (batch-state.mjs epicHolders): one line per
 // batch whose epic PR waits on any.
 export function epicHoldHead(r) {
@@ -5909,6 +5918,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
     ...capHead(),
     ...cloudCapHead(r),
     ...passHead(r, now),
+    ...phasesHead(r),
     ...stagesHead(r),
     ...epicHoldHead(r),
     ...stuckHead(r, now),
