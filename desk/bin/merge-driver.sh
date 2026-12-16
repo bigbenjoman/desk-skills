@@ -923,8 +923,11 @@ const freed = (s) => new Set(String(q[s]?.freed_from ?? '').split('|').filter(Bo
 for (const pair of pairs) { const i = pair.indexOf(':'); const s = pair.slice(0, i); const f = freed(s); add(s, pair.slice(i + 1).split(',').filter((p) => !f.has(p))); }
 for (const [k, t] of Object.entries(q)) if (held(t)) add(k, blockersOf(t));
 // Only an approval from the person releases what a feature spine holds: a spine PR merged without it does not.
+// The driver never merges a spine before approve undrafts it, so one the queue records done with its merge
+// (merged_at) was merged by the person themselves: that is theirs to call, and it releases as approved.
+// pass.mjs reads the same spine as through (blockerThrough), so the two never disagree on its release.
 // No apostrophes in this heredoc: bash 3.2 matches quotes inside a heredoc within a command substitution.
-const unapproved = (p) => p === spine && q[p]?.approved !== true;
+const unapproved = (p) => p === spine && q[p]?.approved !== true && !(q[p]?.state === 'done' && q[p]?.merged_at);
 // A blocker in no batch (held_outside) waits on Jira as well as a merge: pass.mjs lifts it, not this.
 // So does a ticket held on its blocked-until label (held_label with no held_by, batch-state.mjs dateHeld),
 // or on a condition (held_until, queue.mjs hold --until).
