@@ -53,7 +53,10 @@ export function counts(file) {
 // Files desk writes many times a second that no view reads: a lock (file or folder, and anything in
 // it), a write's temporary copy, a command's captured stderr, and the merge driver's said.<pid> notes.
 // Counted, they kept the model dirty with every worker running, so the feed rebuilt back to back.
-const scratch = (n) => /\.lock(\.d)?$/.test(n) || /\.part$/.test(n) || /\.tmp(\.|$)/.test(n) || /\.err$/.test(n) || /^said\.\d+$/.test(n);
+// The merge driver's own locks are the exception: whether a driver holds one decides a held ticket's
+// state and the Health row (desk-env.mjs mergeDriverHolder, installed.mjs lockVersion).
+const DRIVER_LOCKS = new Set(['merge-driver.lock.d', 'repo.lock.d']);
+const scratch = (n) => (/\.lock(\.d)?$/.test(n) && !DRIVER_LOCKS.has(n)) || /\.part$/.test(n) || /\.tmp(\.|$)/.test(n) || /\.err$/.test(n) || /^said\.\d+$/.test(n);
 
 // The read model: desk-q's home view for every repo with a batch, each repo's ticket rows as its
 // repo view lists them (their figures and stage, not the screen's line, which carries ages that move
