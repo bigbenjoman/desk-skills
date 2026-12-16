@@ -3,6 +3,7 @@
 // requests" step's snapshot and handlers. What they decide is lock-requests.mjs's.
 import { listBatches } from '../batches.mjs';
 import { readQueue } from '../batch-state.mjs';
+import { workerSaidDone } from '../harvest.mjs';
 import {
   advanceRequests,
   dropRequests,
@@ -20,13 +21,14 @@ import { resolve } from 'node:path';
 const firstLine = (e) => String(e?.message ?? e).split('\n')[0];
 
 // One pass's lock requests. `env` is desk-env.mjs, `dry` a dry run, `queueFile` this batch's queue,
-// `tickets()` its tickets as they stand, and `report` the pass's report.
+// `tickets()` its tickets as they stand, `rerun(key)` whether AUTOPILOT_RERUN lets the ticket run again
+// after its worker finished, and `report` the pass's report.
 //
 // Made before any resume starts, as making it drops this repo's away requests once lock-exit-resume
 // does not act (leases.mjs lockExitActs, which the worker's exitMode reads too): a resume would not take
 // its request back then, and would queue behind the slot held for it. A parked ticket's and one already
 // requeued's are dropped alike, and a lock park clears. A dry run drops none.
-export function lockRequestsRun({ env, dry, queueFile, tickets, report }) {
+export function lockRequestsRun({ env, dry, queueFile, tickets, rerun = () => false, report }) {
   const advance = () => advanceRequests({ env, outside: lockFileRuns(env.lockDir()) });
   const acts = (() => { try { return lockExitActs(env); } catch { return false; } })();
   // Why the requests could not be dropped, which leaves the lock parks as they are.
@@ -66,18 +68,27 @@ export function lockRequestsRun({ env, dry, queueFile, tickets, report }) {
       let repo = null;
       try { repo = env.repoSlug(); } catch { /* outside a repo there are no batches */ }
       let all = null;
+      let finished = null;
       if (requests?.length && repo != null) {
         try {
           // A transfer writes a ticket into its new batch before taking it out of its old one, so reading
           // the other batches on both sides of this batch's queue never misses a ticket moving between two.
           const others = () => listBatches(repo).filter((b) => resolve(b.queue) !== resolve(queueFile) && existsSync(b.queue))
-            .flatMap((b) => Object.entries(readQueue(b.queue).tickets ?? {}));
+            .flatMap((b) => Object.entries(readQueue(b.queue).tickets ?? {}).map(([k, t]) => [k, t, b.state]));
           const before = others();
           all = new Map(Object.entries(tickets()));
-          for (const [k, t] of [...before, ...others()]) if (!all.has(k)) all.set(k, t);
-        } catch { all = null; /* a batch that does not read may hold the ticket */ }
+          // Each ticket's worker log is in the state folder of the batch that holds it.
+          const own = env.stateDir();
+          const stateOf = new Map([...all.keys()].map((k) => [k, own]));
+          for (const [k, t, state] of [...before, ...others()]) if (!all.has(k)) { all.set(k, t); stateOf.set(k, state); }
+          finished = new Map();
+          for (const r of requests) {
+            if (r.repo !== repo || r.away == null || all.get(r.ticket)?.state !== 'triaged' || finished.has(r.ticket)) continue;
+            finished.set(r.ticket, rerun(r.ticket) ? false : workerSaidDone(stateOf.get(r.ticket), r.ticket));
+          }
+        } catch { all = null; finished = null; /* a batch that does not read may hold the ticket */ }
       }
-      return { requests, tickets: all, repo, dry };
+      return { requests, tickets: all, finished, repo, dry };
     },
     handlers: {
       'drop-requests': (a) => { try { dropRequests(a.drops); } catch (e) { report.failed.push(`lock requests: could not drop ${a.drops.map((d) => d.ticket).join(', ')}: ${firstLine(e)}`); } },

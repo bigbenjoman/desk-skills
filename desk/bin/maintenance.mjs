@@ -24,7 +24,7 @@
 // (each run with sh -c).
 import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { uptime } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,7 +35,7 @@ import { logFresh, workerLive } from './desk-q-audit.mjs';
 import { alive } from './dir-lock.mjs';
 import { ghMerged } from './merge-log.mjs';
 import { takeBorrowLock, tryBorrowLock, otherQueues } from './borrow.mjs';
-import { readInstalled } from './installed.mjs';
+import { gitIn, mainCommitsBetween, readInstalled } from './installed.mjs';
 import { addAsk } from './asks.mjs';
 import { addFindings, findingEntry } from './findings-log.mjs';
 import { bootTime, runsInCloud, runningHere } from './pass/shared.mjs';
@@ -54,6 +54,8 @@ const UPDATE_TIMEOUT_MS = 10 * 60 * 1000;
 const DAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 // Phases that hold every new spawn, resumes included.
 const HOLDING = ['draining', 'updating', 'checking', 'reboot', 'rebooting'];
+// Whether the window is open now, which holds the auto-release (Settings · Desk install says so).
+export const windowOpen = (dir = maintDir()) => HOLDING.includes(readState(dir)?.phase);
 
 export const maintDir = () => E.expandHome(process.env.DESK_MAINT_DIR ?? join(E.HOME, '.desk-autopilot', 'maintenance'));
 const now = () => (process.env.DESK_MAINT_NOW ? new Date(process.env.DESK_MAINT_NOW) : new Date());
@@ -193,8 +195,9 @@ function incomingBlock(git, dir, to) {
 // commit where the new head is past it and else the old head (first parent only), so a PR merged with a
 // merge commit is one however many commits its branch held.
 // -> {ok, old, from, new, merges, restarted} | {ok: false, why, old}
-// main's own commits after `from`, up to `to` (first parent only).
-const pendingMerges = (git, from, to) => Number(git('rev-list', '--first-parent', '--count', `${from}..${to}`).out) || 0;
+// main's own commits after `from`, up to `to` in checkout `dir`, as installed.mjs counts them; 0 when git
+// could not count them.
+const pendingMerges = (dir, from, to, timeout) => mainCommitsBetween(gitIn(dir, timeout), from, to) ?? 0;
 export function updateDesk(dir = releaseSource(), { to = null } = {}) {
   if (!dir || !existsSync(dir)) return { ok: false, why: `no desk-skills checkout (${dir ?? `${join(E.deskHome(), 'source-checkout')} names none`})` };
   const git = (...a) => run('git', ['-C', dir, ...a]);
@@ -210,7 +213,7 @@ export function updateDesk(dir = releaseSource(), { to = null } = {}) {
   // the release watch's row (installed.mjs), so the log and the row give the same figure.
   const inst = readInstalled()?.commit;
   const from = inst && inst !== head && git('merge-base', '--is-ancestor', inst, head).ok ? inst : old;
-  const merges = from === head ? 0 : pendingMerges(git, from, head);
+  const merges = from === head ? 0 : pendingMerges(dir, from, head);
   // Main and ancestry are checked above; `to` may be a tested commit behind an origin that moved since.
   const done = run(join(dir, 'install.sh'), ['--any-branch'], { cwd: dir, timeout: UPDATE_TIMEOUT_MS });
   if (!done.ok) return { ok: false, old, new: head, why: `install.sh failed in ${dir}: ${said(done)}` };
@@ -276,7 +279,7 @@ export const RELEASE_CHECK = 'tests';
 export const FETCH_EVERY_MS = 5 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 60 * 1000;
 export const releaseFile = (dir) => join(dir, 'release.json');
-const readRelease = (dir) => { try { return JSON.parse(readFileSync(releaseFile(dir), 'utf8')) ?? {}; } catch { return {}; } };
+export const readRelease = (dir) => { try { return JSON.parse(readFileSync(releaseFile(dir), 'utf8')) ?? {}; } catch { return {}; } };
 const writeRelease = (dir, s) => { mkdirSync(dir, { recursive: true }); writeFileSync(releaseFile(dir), `${JSON.stringify(s, null, 2)}\n`); };
 
 // main's `tests` check on `sha`: {state: 'success' | 'pending' | 'failure', word} | {error}. A check
@@ -284,11 +287,25 @@ const writeRelease = (dir, s) => { mkdirSync(dir, { recursive: true }); writeFil
 // other conclusion but success is a failure. Only gh's stdout is read, and a line that is not a check's
 // state or conclusion is unread, never a verdict.
 const CHECK_WORD = /^[a-z_]+$/;
-export function releaseCheck(dir, sha) {
+const checkCall = (dir, sha) => {
   const jq = `[.check_runs[] | select(.name == "${RELEASE_CHECK}")] | sort_by(.started_at) | last | if . == null then "pending" elif .status != "completed" then "pending" else .conclusion end`;
-  const r = process.env.DESK_RELEASE_CHECK_CMD
-    ? shell(`${process.env.DESK_RELEASE_CHECK_CMD} ${sha}`, { cwd: dir })
-    : run('gh', ['api', `repos/{owner}/{repo}/commits/${sha}/check-runs?check_name=${RELEASE_CHECK}`, '--jq', jq], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
+  return process.env.DESK_RELEASE_CHECK_CMD
+    ? ['sh', ['-c', `${process.env.DESK_RELEASE_CHECK_CMD} ${sha}`], { cwd: dir }]
+    : ['gh', ['api', `repos/{owner}/{repo}/commits/${sha}/check-runs?check_name=${RELEASE_CHECK}`, '--jq', jq], { cwd: dir, timeout: FETCH_TIMEOUT_MS }];
+};
+export const releaseCheck = (dir, sha) => checkAnswer(run(...checkCall(dir, sha)));
+// The same read without blocking: Desk's server (desk-ui-settings.mjs installView) answers other
+// requests while gh runs.
+export function releaseCheckAsync(dir, sha) {
+  const [cmd, args, opts] = checkCall(dir, sha);
+  return new Promise((resolve) => {
+    execFile(cmd, args, { encoding: 'utf8', ...opts }, (err, stdout, stderr) => resolve(checkAnswer({
+      ok: !err, status: err ? (Number.isInteger(err.code) ? err.code : null) : 0,
+      out: `${stdout ?? ''}${stderr ?? ''}`.trim(), stdout: String(stdout ?? '').trim(), error: err && !Number.isInteger(err.code) ? err.message : undefined,
+    })));
+  });
+}
+function checkAnswer(r) {
   const word = lastLine(r.stdout).trim().toLowerCase();
   if (!r.ok || !word) return { error: said(r) };
   if (!CHECK_WORD.test(word)) return { error: `not a check conclusion: ${cutText(word, 120)}` };
@@ -679,9 +696,19 @@ const waitedText = (w, at) =>
 // key names the spell's first failed head (`spell`): a later head that fails with no pass between keeps it.
 export function releasePush({ dir = maintDir(), src = releaseSource() } = {}) {
   const n = readRelease(dir).notified;
-  if (!n?.sha || !n.text || n.by !== selfSlug() || !src || !existsSync(src)) return [];
-  const head = run('git', ['-C', src, 'rev-parse', '--verify', '-q', 'refs/remotes/origin/main']).out;
-  return head === n.sha ? [{ key: `release-failed-${n.spell ?? n.sha}`, text: n.text }] : [];
+  if (!n?.text || n.by !== selfSlug()) return [];
+  const { failed } = releaseState({ dir, src });
+  return failed ? [{ key: `release-failed-${failed.spell ?? failed.sha}`, text: failed.text }] : [];
+}
+
+// origin/main's head in the checkout the release fetches (releaseSource), and release.json's notice of
+// main's failed check while origin/main is still at the commit it names: { head, failed }, each null
+// where there is none. The Health screen's desk row reads it as releasePush does.
+export function releaseState({ dir = maintDir(), src = releaseSource() } = {}) {
+  const r = src && existsSync(src) ? run('git', ['-C', src, 'rev-parse', '--verify', '-q', 'refs/remotes/origin/main']) : null;
+  const head = r?.ok && r.out ? r.out : null;
+  const n = readRelease(dir).notified;
+  return { head, failed: n?.sha && head === n.sha ? n : null };
 }
 
 // One step of the auto-release. -> {lines}
@@ -733,6 +760,13 @@ export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = nu
     // A head that has not passed leaves the newest commit before it that has, if any, to install.
     let to = head;
     let why = '';
+    // A check re-run to green on the head it notified a failure for ends that notice, before any wait
+    // or pin below can keep the head uninstalled: releaseState, and the Health screen's desk row, read
+    // it as main's check having failed.
+    if (c.state === 'success' && s.notified?.sha === head) {
+      delete s.notified;
+      save();
+    }
     if (c.state !== 'success') {
       const failed = c.state === 'failure';
       const p = newestPassed(git, src, base, head, memo);
@@ -825,7 +859,7 @@ export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = nu
     const notWaited = ignored.length ? `; not waited on, as nothing of theirs can still push: ${ignored.join(', ')}` : '';
     let past = notWaited;
     if (pushing.length) {
-      const w = stage7Wait(s.waiting, { base, merges: pendingMerges(git, base, to), at });
+      const w = stage7Wait(s.waiting, { base, merges: pendingMerges(src, base, to, FETCH_TIMEOUT_MS), at });
       if (!w.over) {
         s.waiting = w.next;
         save();

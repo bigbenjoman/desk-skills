@@ -20,7 +20,8 @@
 # and whether it repeats earlier work (triage-checker.mjs); the answers are the record's `semantic`, and
 # never settle a ticket. Off, the default, triage logs that it skipped them.
 # The record's model_calls says how many model calls its last run made (0 when it kept the record), and $DESK_STATE/triage/<TICKET>.calls
-# says it however the triage exits, a failed one included.
+# says it however the triage exits, a failed one included. A run that made one is a row of $DESK_STATE/triage/runs.jsonl
+# (triage-runs.mjs), which no later triage overwrites.
 #
 # Which ids are accepted, and where each one's text comes from (desk-env ticket-kind):
 #   a key matching §4 Ticket key pattern          read from the tracker with desk-jira
@@ -95,10 +96,17 @@ mkdir -p "$STATE/triage" "$STATE/workers"
 CALLS=0
 CALLS_FILE="$STATE/triage/$TICKET.calls"
 rm -f "$CALLS_FILE"
-# Each of those calls gets its line in the usage ledger then too, a failed write said in $LOG.
+# Each of those calls gets its line in the usage ledger then too, a failed write said in $LOG. A run that made
+# a model call is also appended to $STATE/triage/runs.jsonl (triage-runs.mjs), which no later triage
+# overwrites, with the sessions its log started and its inputs hash, so every run is counted and one on
+# unchanged inputs is seen as a repeat (control-plane-report.mjs).
 calls_made() {
+  local rc=$?
   printf "%s\n" "$CALLS" > "$CALLS_FILE" 2>/dev/null || true
-  [ "$CALLS" = 0 ] || node "$DESK_RUN_BIN/usage-ledger.mjs" triage "$TICKET" "$LOG" "$TRIAGE_START" "$ADMITTED" >> "$LOG" 2>&1 || true
+  [ "$CALLS" -gt 0 ] || return 0
+  node "$DESK_RUN_BIN/usage-ledger.mjs" triage "$TICKET" "$LOG" "$TRIAGE_START" "$ADMITTED" >> "$LOG" 2>&1 || true
+  node "$DESK_RUN_BIN/triage-runs.mjs" append "$STATE" "$TICKET" --started "${TRIAGE_START:-}" --calls "$CALLS" --log "$LOG" \
+    --rc "$rc" --hash "${INPUTS_HASH:-}" --out "$OUT" >/dev/null 2>&1 || true
 }
 trap calls_made EXIT
 # The words both prompts put before the path to write, by which control-plane-records.mjs finds this record.

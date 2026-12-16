@@ -16,7 +16,7 @@ process.env.DESK_HOME = join(T, 'home', '.claude', 'desk');
 process.env.DESK_CONFIG_ROOT = join(T, 'config');
 process.env.DESK_MACHINE = join(T, 'no-machine.md');
 process.env.DESK_MIRROR_DIR = join(T, 'no-mirror');
-const { prView, finishedAt } = await import('../desk/bin/pass/pr-read.mjs');
+const { prView, finishedAt, dropWritten, afterSync, rereadWhere } = await import('../desk/bin/pass/pr-read.mjs');
 
 const args = ['pr', 'view', '7'];
 const ticked = { state: 'OPEN', headRefOid: 'tick' };
@@ -84,6 +84,31 @@ t('a ticket with no log has an unknown finish, 0', finishedAt(join(T, 'state'), 
   t('a branch with no open PR in the tick, or a field it lacks, gives none: read live',
     [tickOnBranch(branches, 'other', 'number,headRefOid'), tickOnBranch(branches, 'b9', 'number,title'), tickOnBranch(new Map(), 'b9', 'number'), tickOnBranch(branches, '', 'number')],
     [null, null, null, null]);
+}
+
+// The tick's reads outlive the pass's own writes that cannot change them.
+{
+  const tick = () => new Map([[12, { state: 'OPEN' }], [13, { state: 'OPEN' }]]);
+  const a = tick(); dropWritten(a, 'gh', ['pr', 'edit', '12', '--repo', 'acme/w', '--body', 'x']);
+  t('a write to one PR drops only that PR from the tick', [...a.keys()], [13]);
+  const b = tick(); dropWritten(b, 'git', ['-C', '/r', 'push', 'origin', 'b']);
+  t('a push drops every PR', b.size, 0);
+  const c = tick(); dropWritten(c, 'gh', ['pr', 'merge', '12', '--repo', 'acme/w']);
+  t('a merge drops every PR', c.size, 0);
+  let cleared = 0;
+  const clear = () => { cleared += 1; };
+  const r = afterSync({ ok: true, merged: 0, pushed: false, retried: false }, clear);
+  t('a base sync that pushed nothing keeps the reads, and its result is given back', [cleared, r.ok], [0, true]);
+  afterSync({ ok: true, merged: 2, pushed: true }, clear);
+  afterSync({ ok: false, reason: 'conflict', files: ['a'] }, clear);
+  afterSync({ ok: true, pushed: false, recreated: true }, clear);
+  t('a sync that pushed, failed part-way or recreated the base drops them', cleared, 3);
+  let reread = 0;
+  const fresh = () => { reread += 1; return { pr: 5, state: 'OPEN', fresh: true }; };
+  const red = (v) => v.unreadable || v.red;
+  t('a read that decides no write stands', [rereadWhere({ pr: 5, red: false }, red, fresh), reread], [{ pr: 5, red: false }, 0]);
+  t('a read that may decide a write is made fresh', [rereadWhere({ pr: 5, red: true }, red, fresh).fresh, rereadWhere({ pr: 5, unreadable: true }, red, fresh).fresh, reread], [true, true, 2]);
+  t('no read, no reread', [rereadWhere(null, red, fresh), reread], [null, 2]);
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

@@ -18,7 +18,25 @@ import { logWrittenAt } from '../desk-q-audit.mjs';
 import { latestPerCheck, normaliseRollup } from '../gate.mjs';
 import { DEGRADED_MS, degradedRun, prRead, viewOf } from '../mirror/reads.mjs';
 import { asksPast, readRequest, slugOf, storedPr } from '../mirror/store.mjs';
-import { FRESH_PR_FIELDS, prViewOf } from '../pr-reads.mjs';
+import { FRESH_PR_FIELDS, prViewOf, prWritten } from '../pr-reads.mjs';
+
+// Drops from the supervisor tick's reads `tick` (pass.mjs PR_TICK) what a write `cmd args` may change:
+// only the PR a gh write names (prWritten), else every PR.
+export function dropWritten(tick, cmd, args) {
+  const one = cmd === 'gh' ? prWritten(args) : null;
+  if (one == null) tick.clear(); else tick.delete(one);
+}
+
+// base-sync.mjs syncBase's result `r`, after `clear()` drops the reads a push may have changed: a sync that
+// pushed nothing (`pushed: false`, the base already holding the default branch) leaves every PR as it was.
+export function afterSync(r, clear) {
+  if (r?.pushed !== false || r?.recreated) clear();
+  return r;
+}
+
+// `v`, or what `reread()` gives where `acts(v)` says a write may follow from it: a read that decides a
+// write is made fresh, and one that decides none stands as read.
+export const rereadWhere = (v, acts, reread) => (v && acts(v) ? reread() : v);
 
 // The tick holds only a PR's last commit, where gh lists them all.
 const NOT_FROM_TICK = new Set([...FRESH_PR_FIELDS, 'commits']);

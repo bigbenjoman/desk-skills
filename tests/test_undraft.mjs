@@ -574,7 +574,7 @@ for (const rerun of ['ask', 'no']) t(`DS-402 AC3 ci-rerun ${rerun}, so the pass 
     JSON.stringify([proper.steps, proper.error, proper.repaired]), JSON.stringify([[{ step: 'run x', row: null }], null, null]));
   // AC4: the worker's check before it prints its DONE line rejects a bare word and passes the array.
   const HARVEST = fileURLToPath(new URL('../desk/bin/harvest.mjs', import.meta.url));
-  const check = (line) => { const r = spawnSync(process.execPath, [HARVEST, '--check-done', line], { encoding: 'utf8' }); return `${r.status} ${(r.stdout + r.stderr).trim()}`; };
+  const check = (line) => { const r = spawnSync(process.execPath, [HARVEST, '--check-done', line], { encoding: 'utf8', timeout: 30_000 }); return `${r.status} ${(r.stdout + r.stderr).trim()}`; };
   t('issue-1549 AC4 the self-check rejects a bare word, naming the array form',
     check('AUTOPILOT_DONE: pr=1 jira=none follow_on=peak-check').startsWith('1 follow_on= is not a JSON array, read as [{"step":"peak-check","row":null}]; write it as the JSON array: follow_on=[{"step"'), true);
   t('issue-1549 AC4 and an object', check('AUTOPILOT_DONE: pr=1 follow_on={} said=x').startsWith('1 not a JSON array: follow_on=['), true);
