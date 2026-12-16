@@ -24,8 +24,8 @@ import { dirname, join } from 'node:path';
 import * as E from './desk-env.mjs';
 import { readQueue, crashShowsPerson, describeCrash, Refusal } from './batch-state.mjs';
 import { readCloseouts } from './closeout.mjs';
-import { slotFor, onlyKeptTriage } from './batches.mjs';
-import { lockPid, unlock, alive, tryLockFile, fileHolder } from './dir-lock.mjs';
+import { slotFor, onlyKeptTriage, supervisorHolder } from './batches.mjs';
+import { lockPid, unlock, alive, tryLockFile } from './dir-lock.mjs';
 import { writeQueueFile, archivePath, readQueueAt, reportMissed } from './queue-store.mjs';
 import { auditsIn } from './levers-audit.mjs';
 import { ledgerOn, ledgerTarget, recordWrite } from './queue-ledger.mjs';
@@ -55,8 +55,6 @@ const DRIVER_WAIT_MS = Number(process.env.DESK_MOVE_DRIVER_WAIT_MS) > 0 ? Number
 
 const refuse = (msg) => { throw new Refusal(msg); };
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-// The live process other than this one holding a `{pid}` lock file (dir-lock fileHolder), or null.
-const holder = (file) => { const pid = fileHolder(file); return pid !== process.pid ? pid : null; };
 
 const slug = E.repoSlug();
 const from = E.batchPaths(slug);
@@ -86,7 +84,7 @@ const queueLock = `${from.queue}.lock`;
 // this never writes over one they hold; it goes when this process exits. A supervisor tick is looked
 // for once it is held.
 const passHolder = tryLockFile(passLock, { by: 'move-batch.mjs' });
-const busy = passHolder === true ? holder(join(from.state, 'supervisor.lock')) : (passHolder ?? '?');
+const busy = passHolder === true ? supervisorHolder(from.state) : (passHolder ?? '?');
 if (busy) refuse(`a pass is running in the standing batch (pid ${busy}): run this again once it finishes. Nothing was moved`);
 process.on('exit', () => unlock(queueLock));
 
