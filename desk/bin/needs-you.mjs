@@ -239,6 +239,7 @@ import {
   promotionPr,
   promotionState,
   readQueue,
+  readQueueSeen,
   routedOpen,
   sessionPark,
   settlesByScript,
@@ -780,7 +781,7 @@ function mergedElsewhere(r, t, reads) {
     try { batches = listBatches(slug); } catch { continue; }
     for (const b of batches) {
       let o;
-      try { o = existsSync(b.queue) ? readQueue(b.queue).tickets?.[key] : null; } catch { continue; }
+      try { o = existsSync(b.queue) ? readQueueSeen(b.queue).tickets?.[key] : null; } catch { continue; }
       const s = prStatusOf(o);
       const hit = o?.result?.pr != null && (o.merged_at || s?.state === 'MERGED') && later({ slug, repo: ghRepoOf({ slug }), pr: Number(o.result.pr), mergedAt: o.merged_at ?? s?.merged_at ?? null });
       if (hit) return hit;
@@ -1498,7 +1499,7 @@ const stepHeld = (b, x) => !heldAsks(x.t) && holdShown(b.q, x.t, b.ctx)?.step !=
 const waitingOn = (slug, key, at) => listBatches(slug)
   .flatMap((b) => {
     let q;
-    try { q = readQueue(b.queue); } catch { return []; /* no queue there */ }
+    try { q = readQueueSeen(b.queue); } catch { return []; /* no queue there */ }
     const stepOf = personStepOf(at(b.state), slug);
     return Object.values(q.tickets ?? {}).filter((t) => keysOf(t.merge_after).includes(key) || startSteps(q, t, stepOf).includes(key));
   })
@@ -2857,7 +2858,7 @@ const liftedSince = (q) => (q?.person_use?.on && q.person_use.lifted && q.person
 function episodeOf(slug, live) {
   const onDisk = (() => {
     try {
-      return listBatches(slug).map((b) => { try { return liftedSince(readQueue(b.queue)); } catch { return null; /* no queue there */ } });
+      return listBatches(slug).map((b) => { try { return liftedSince(readQueueSeen(b.queue)); } catch { return null; /* no queue there */ } });
     } catch { return []; /* no batches to list */ }
   })();
   return [...onDisk, ...live.map((b) => liftedSince(b.q))].filter(Boolean)
