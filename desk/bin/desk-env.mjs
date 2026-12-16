@@ -50,6 +50,7 @@ import {
   ROWS,
   SERVICE_PORT_FORM,
   TZ_ITEM_REFUSED,
+  WORKER_STARTS,
   checkRow,
   fileBudget as fileBudgetOf,
   forcedRows,
@@ -1452,11 +1453,19 @@ export function leversFrozen(file = freezeFile()) {
 }
 
 // lever-part: effort start
-// §3b Worker effort is read by parseWorkerEffort (config-schema.mjs), only with the effort lever on.
+// §3b Worker effort is read by parseWorkerEffort (config-schema.mjs), only with the effort lever on and
+// no arm of its own drawn.
 export const DEFAULT_EFFORT = 'medium';
 export const NO_EFFORT = 'default';
-// The effort a session starting at `start` is launched at: NO_EFFORT (no --effort) with the lever off.
-export const workerEffort = (start) => (leverOn('effort') ? parseWorkerEffort(configValues('worker-effort'))[start] ?? DEFAULT_EFFORT : NO_EFFORT);
+// The effort a session starting at `start` is launched at. The arm the ticket drew (DESK_LEVER_VALUES,
+// `medium` or `low`) sets a worker start (WORKER_STARTS) alone, and any other start launches with no
+// --effort, as with the lever off. With no arm, a pin or row naming the lever (from when it was on or
+// off) launches at §3b Worker effort, and the lever off at NO_EFFORT (no --effort).
+export function workerEffort(start, env = process.env) {
+  const arm = leverValue('effort', env);
+  if (EFFORTS.includes(arm)) return WORKER_STARTS.includes(start) ? arm : NO_EFFORT;
+  return leverOn('effort', levers(env)) ? parseWorkerEffort(configValues('worker-effort'))[start] ?? DEFAULT_EFFORT : NO_EFFORT;
+}
 // lever-part: effort end
 
 // §3b Codex review, read by parseCodexReview (config-schema.mjs): every role with the codex lever on,
