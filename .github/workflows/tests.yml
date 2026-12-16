@@ -157,9 +157,9 @@ jobs:
         with:
           on-path: 'false'
 
-  # tsc checks the files desk/tsconfig.json names that start with `// @ts-check` against their JSDoc
-  # types. TypeScript is pinned here and installed outside the checkout, so desk itself still has no
-  # package.json and no node_modules.
+  # The JSDoc types desk-ui reads desk's data through: tsc checks the files desk/tsconfig.json names
+  # (the read model and desk-env), then writes them out as .d.mts files. TypeScript is pinned here and
+  # installed outside the checkout, so desk itself still has no package.json and no node_modules.
   # It needs nothing, so it starts with the plan; a draft PR skips it as it skips the plan.
   types:
     name: types
@@ -180,6 +180,23 @@ jobs:
         run: npm install --prefix "$RUNNER_TEMP/ts" --no-audit --no-fund "$TS" "$NODE_TYPES"
       - name: Type check
         run: '"$RUNNER_TEMP/ts/node_modules/.bin/tsc" -p desk/tsconfig.json --typeRoots "$RUNNER_TEMP/ts/node_modules/@types" --pretty false'
+      - name: Emit the declarations
+        run: |
+          "$RUNNER_TEMP/ts/node_modules/.bin/tsc" -p desk/tsconfig.decl.json --typeRoots "$RUNNER_TEMP/ts/node_modules/@types" --pretty false
+          ls desk/types/bin
+          bad=0
+          for t in HomeView RepoView TicketView UsageView CostsView; do
+            grep -q "type $t = " desk/types/bin/desk-q-model.d.mts || { echo "desk-q-model.d.mts does not declare $t"; bad=1; }
+          done
+          grep -q "type GetJson = " desk/types/bin/desk-env.d.mts || { echo "desk-env.d.mts does not declare GetJson"; bad=1; }
+          [ "$bad" = 1 ] || grep -E "^export type (HomeView|RepoView|TicketView|UsageView|CostsView|GetJson) = " desk/types/bin/desk-q-model.d.mts desk/types/bin/desk-env.d.mts
+          exit "$bad"
+      - name: Save the declarations
+        uses: actions/upload-artifact@v4
+        with:
+          name: desk-types
+          path: desk/types/
+          retention-days: 7
 
   shard:
     name: shard ${{ matrix.shard }}/${{ matrix.of }}

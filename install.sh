@@ -7,6 +7,8 @@
 #   ./install.sh --check   reports dependencies and any skill ~/.claude/skills cannot reach, changes nothing
 #   ./install.sh --any-branch   installs a checkout that is off the default branch or behind origin
 #   ./install.sh --rollback     makes the release before the current one current, installs nothing
+#   ./install.sh --uninstall    stops the desk app's server and its pty daemon, removes their launchd
+#                               jobs and Desk.app, nothing else (--uninstall-ui is the same)
 #   ./install.sh --accept=<id,...> --decline=<id,...>   answers the prompts named, with or without a
 #                               terminal; each prompt's id is shown in the Skipped list (and below)
 #
@@ -53,15 +55,17 @@ PROMPT_IDS="codex-call retire-skills desk-jira hook-script hook-attribution hook
 CHECK_ONLY=0
 ANY_BRANCH=0
 ROLLBACK=0
+UNINSTALL_UI=0
 for arg in "$@"; do
   case "$arg" in
     -y|--yes) YES=1 ;;
     --check) CHECK_ONLY=1 ;;
     --any-branch) ANY_BRANCH=1 ;;
     --rollback) ROLLBACK=1 ;;
+    --uninstall|--uninstall-ui) UNINSTALL_UI=1 ;;
     --accept=*) ACCEPT="$ACCEPT,${arg#--accept=}," ;;
     --decline=*) DECLINE="$DECLINE,${arg#--decline=}," ;;
-    -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; printf '\nPrompt ids: %s\n' "$PROMPT_IDS skill-<name>"; exit 0 ;;
+    -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; printf '\nPrompt ids: %s\n' "$PROMPT_IDS skill-<name>"; exit 0 ;;
     *) echo "unknown option: $arg (try --help)" >&2; exit 2 ;;
   esac
 done
@@ -77,6 +81,23 @@ refresh_pristine() {
   done
 }
 
+# After a rollback to a release older than the desk-ui server (or its pty daemon), its launchd job
+# would restart a script that is no longer there every few seconds: unload it and remove its plist, as
+# --uninstall-ui does.
+ui_after_rollback() {
+  local pair label script what plist
+  for pair in "ui desk-ui.mjs desk-ui server" "ptyd desk-ptyd.mjs pty daemon"; do
+    label="${pair%% *}"; script="${pair#* }"; what="${script#* }"; script="${script%% *}"
+    plist="$HOME/Library/LaunchAgents/com.desk-skills.$label.plist"
+    [ -f "$DESKDIR/bin/$script" ] && continue
+    [ -f "$plist" ] || continue
+    # Not loaded (a failed bootstrap, a port clash, an ssh session) fails the bootout; the plist still goes.
+    launchctl bootout "gui/$(id -u)/com.desk-skills.$label" >/dev/null 2>&1 || true
+    rm -f "$plist"
+    echo "  ${script%.mjs}: removed com.desk-skills.$label: the release now current has no $what"
+  done
+}
+
 # --rollback touches only ~/.claude/desk/current, installed.json and the pristine copies, which then
 # hold the release now current. Then it moves what runs onto it.
 if [ "$ROLLBACK" = 1 ]; then
@@ -84,7 +105,19 @@ if [ "$ROLLBACK" = 1 ]; then
   DESK_HOME="$DESKDIR" node "$DESKDIR/bin/installed.mjs" rollback || exit 1
   if [ -f "$DESKDIR/current/release-files" ]; then refresh_pristine "$DESKDIR/current" < "$DESKDIR/current/release-files"; fi
   DESK_HOME="$DESKDIR" node "$DESKDIR/bin/installed.mjs" restart | sed 's/^/  /'
+  ui_after_rollback
   exit 0
+fi
+
+# --uninstall-ui unloads the desk-ui server's and the pty daemon's launchd jobs, removes their plists,
+# node-pty (~/.claude/desk/ptyd), ~/Applications/Desk.app and the app build (~/.claude/desk/ui).
+# No queue or state file changes.
+if [ "$UNINSTALL_UI" = 1 ]; then
+  rc=0
+  DESK_HOME="$DESKDIR" node "$SRC/desk/bin/desk-ui.mjs" uninstall || rc=$?
+  DESK_HOME="$DESKDIR" node "$SRC/desk/bin/desk-ptyd.mjs" uninstall || rc=$?
+  DESK_HOME="$DESKDIR" node "$SRC/desk/bin/desk-app.mjs" uninstall || rc=$?
+  exit $rc
 fi
 
 case "$(uname -s)" in
@@ -1535,6 +1568,85 @@ if [ -f "$SRC/vendor/sources.json" ]; then
 fi
 
 # ---------------------------------------------------------------------------------------------
+section "desk-ui server  -> 127.0.0.1:4823 (launchd com.desk-skills.ui)"
+
+# Writes ~/.config/desk/ui-token if missing and (re)loads the job on the release just installed. It
+# never moves to another port: when another process holds 4823 the server is not started, and the
+# rest of the install carries on.
+install_desk_ui() {
+  local out
+  if [ "$OS" != mac ]; then
+    note "skipped: the desk app's server runs under macOS launchd only"
+  elif out="$(DESK_HOME="$DESKDIR" node "$DESKDIR/bin/desk-ui.mjs" install 2>&1)"; then
+    ok "$out"
+    wrote "desk-ui  ~/Library/LaunchAgents/com.desk-skills.ui.plist, ~/.config/desk/ui-token (./install.sh --uninstall-ui removes the job)"
+  else
+    warn "the desk-ui server was not started"; show_err "$out"
+  fi
+}
+install_desk_ui
+
+# ---------------------------------------------------------------------------------------------
+section "Desk's terminals  -> pty daemon (launchd com.desk-skills.ptyd, node-pty in ~/.claude/desk/ptyd)"
+
+# node-pty is installed with npm ci from desk/ptyd's committed lockfile, and only when that changed.
+# A native module that does not build leaves terminals unavailable (the app says so) and is a warning,
+# never a failed install. A daemon already running keeps running, and with it every open terminal.
+install_desk_ptyd() {
+  local out
+  if [ "$OS" != mac ]; then
+    note "skipped: Desk's terminals run under macOS launchd only"
+  elif ! has npm; then
+    warn "Desk's terminals are unavailable: npm is not on PATH to install node-pty"
+  elif out="$(DESK_HOME="$DESKDIR" node "$DESKDIR/bin/desk-ptyd.mjs" install --src "$SRC/desk/ptyd" 2>&1)"; then
+    ok "$out"
+    case "$out" in *"already running"*) ;; *) wrote "desk-ptyd ~/Library/LaunchAgents/com.desk-skills.ptyd.plist, ~/.claude/desk/ptyd (./install.sh --uninstall removes them)" ;; esac
+  else
+    warn "Desk's terminals are unavailable; the rest of Desk works"; show_err "$out"
+  fi
+}
+install_desk_ptyd
+
+# ---------------------------------------------------------------------------------------------
+section "Desk app  -> ~/.claude/desk/ui/dist (built from desk/ui, served by desk-ui)"
+
+# Rebuilt only when desk/ui changed since the last build; an open window shows the new build once it
+# reloads. A failed build keeps the previous one in service and is a warning, never a failed install.
+install_desk_ui_app() {
+  local out
+  if [ "$OS" != mac ]; then
+    note "skipped: the desk app's server runs under macOS launchd only"
+  elif ! has npm; then
+    warn "the desk app was not built: npm is not on PATH"
+  elif out="$(DESK_HOME="$DESKDIR" node "$DESKDIR/bin/desk-app.mjs" install-ui --src "$SRC/desk/ui" 2>&1)"; then
+    ok "$out"
+    case "$out" in *unchanged*) ;; *) wrote "desk app ~/.claude/desk/ui/dist (./install.sh --uninstall-ui removes it)" ;; esac
+  else
+    warn "the desk app was not rebuilt"; show_err "$out"
+  fi
+}
+install_desk_ui_app
+
+# ---------------------------------------------------------------------------------------------
+section "Desk.app  -> ~/Applications/Desk.app (built from desk/shell)"
+
+# Rebuilt only when desk/shell changed since the last build. A failed build keeps the previous
+# Desk.app and is a warning, never a failed install. The first build opens Desk.app, which signs
+# itself in to the server; nothing prints the token.
+install_desk_app() {
+  local out
+  if [ "$OS" != mac ]; then
+    note "skipped: Desk.app is built on macOS only"
+  elif ! has npm; then
+    warn "Desk.app was not built: npm is not on PATH"
+  elif out="$(DESK_HOME="$DESKDIR" node "$DESKDIR/bin/desk-app.mjs" install --src "$SRC/desk/shell" 2>&1)"; then
+    ok "$out"
+    case "$out" in *unchanged*) ;; *) wrote "Desk.app ~/Applications/Desk.app (./install.sh --uninstall-ui removes it)" ;; esac
+  else
+    warn "Desk.app was not rebuilt"; show_err "$out"
+  fi
+}
+install_desk_app
 section "Config drift  -> each repo's needs-you list"
 
 # A release can add config rows a repo's config lacks. Each such repo gets one needs-you ask naming them,

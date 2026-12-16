@@ -1,0 +1,265 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Queue, WAITING_SHOWN, passAgo } from './queue.jsx';
+import { json } from './test-server.js';
+
+const NOW = Date.now();
+const ago = (min) => new Date(NOW - min * 60000).toISOString();
+
+// One of queuePageJson's rows.
+const row = (key, group, more = {}) => ({ key, group, state: group, pos: null, need: '', holders: [], behind: [],
+  starts: '—', ships: '—', title: `${key} title`, lane: 'A', size: 'M', ...more });
+// One of its rows for a counted item that is not a ticket row.
+const item = (key, kind, group, more = {}) => ({ ...row(key, group, { state: group === 'follow' ? 'follow' : 'needs', title: null, lane: null, size: null }), kind, ...more });
+const ROWS = [
+  row('DS-700', 'needs', { pos: 12, need: 'answer the park' }),
+  row('DS-606', 'running', { pos: 7, need: 'stage 4/9 Verify since 09:53', starts: 'running', ships: 'today 11:51' }),
+  row('DS-672', 'running', { pos: 2, need: 'stage 0/9 Triage', starts: 'running', ships: 'today 15:20' }),
+  row('DS-563', 'merging', { pos: 13, need: '#651 · approved · green', starts: 'started', pr: 651 }),
+  row('DS-615', 'ready', { pos: 6, need: 'waits for DS-606 (shared files)', holders: ['DS-606'], starts: 'today 11:55', ships: 'today 17:34',
+    title: 'autopilot: a park waiting on a PR re-reads it before asking again' }),
+  row('DS-660', 'ready', { pos: 9, need: 'waits for a free worker', starts: 'today 12:40', ships: 'today 19:02' }),
+  row('DS-673', 'waiting', { pos: 3, need: 'behind DS-672 (running, stage 0/9)', behind: ['DS-672'], starts: 'Tue 00:33', ships: 'Tue 08:32' }),
+  row('DS-591', 'done'),
+  row('DS-590', 'done'),
+];
+const figures = (rows) => {
+  const n = (g) => rows.filter((x) => x.group === g).length;
+  return { needs_you: n('needs'), running: n('running'), ready: n('ready'), merging: n('merging'), waiting: n('waiting'), done: n('done'),
+    last_pass: '● supervisor · just now', workers: { running: n('running'), allowed: 4, cap: 30, ready_no_place: 1 } };
+};
+const queue = ({ rows = ROWS, passes = {} } = {}) => ({
+  v: 1, id: 'acme__desk-skills', slug: 'acme__desk-skills', name: 'desk-skills', repo: 'desk-skills', jira_browse: null, error: null, figures: figures(rows),
+  passes: { live: true, last: ago(0), next: ago(-3), run_by: 'supervisor', supervisor_off: false, ...passes }, rows,
+});
+
+async function open(q = queue()) {
+  const get = vi.fn(async (url) => (url === '/api/repos/acme__desk-skills' ? json(q) : json({ error: { code: 'repo', message: 'That is not a configured repo or batch.' } }, 404)));
+  const go = vi.fn();
+  render(<Queue path="/repos/acme__desk-skills" go={go} snapshot={{ at: ago(0), repos: [] }} get={get} />);
+  await screen.findByRole('heading', { name: 'desk-skills', level: 1 });
+  return { get, go };
+}
+const groups = () => [...document.querySelectorAll('[data-group]')].map((g) => g.dataset.group);
+const rowsIn = (g) => [...document.querySelectorAll(`[data-group="${g}"] [data-row]`)].map((r) => r.dataset.row);
+const header = (g) => document.querySelector(`[data-group="${g}"] th`);
+const press = (key, more = {}) => act(() => { fireEvent.keyDown(window, { key, ...more }); });
+
+afterEach(cleanup);
+
+describe('the Queue list', () => {
+  it('AC9 groups the tickets Needs you, Running, Merging, Ready, Waiting and Done, Done collapsed, each row with its position, state, need, starts and ships', async () => {
+    await open();
+    expect(groups()).toEqual(['needs', 'running', 'merging', 'ready', 'waiting', 'done']);
+    expect(rowsIn('running')).toEqual(['DS-606', 'DS-672']);
+    expect(rowsIn('ready')).toEqual(['DS-615', 'DS-660']);
+    expect(rowsIn('done')).toEqual([]);
+    expect(within(header('done')).getByRole('button').getAttribute('aria-expanded')).toBe('false');
+    expect(header('done').textContent).toBe('✓Done· 2');
+    expect([...document.querySelector('[data-row="DS-660"]').children].map((td) => td.textContent))
+      .toEqual(['9', 'DS-660', '○ ready', 'waits for a free worker', 'today 12:40', 'today 19:02', 'DS-660 title']);
+    expect([...document.querySelectorAll('thead th')].map((th) => th.textContent)).toEqual(['#', 'Ticket', 'State', 'What it needs', 'Starts', 'Ships', 'Title']);
+    fireEvent.click(within(header('done')).getByRole('button'));
+    expect(rowsIn('done')).toEqual(['DS-591', 'DS-590']);
+  });
+
+  it('a needs-you row put off with not now has its own Put off group, which shows only when it has rows', async () => {
+    await open(queue({ rows: [...ROWS, row('DS-701', 'putoff', { state: 'putoff' })] }));
+    expect(groups()).toEqual(['needs', 'running', 'merging', 'ready', 'waiting', 'putoff', 'done']);
+    expect(rowsIn('needs')).toEqual(['DS-700']);
+    expect(rowsIn('putoff')).toEqual(['DS-701']);
+    // It reads as put off, as desk-q labels it, not as needing you.
+    expect(document.querySelector('[data-row="DS-701"] [data-state]').textContent).toBe('◇ put off');
+    expect(header('putoff').textContent).toBe('◇Put off· 1');
+  });
+
+  it("AC10 desk-q's longer hold names the files: the row still reads (collides), the files in its hover", async () => {
+    const rows = ROWS.map((x) => (x.key === 'DS-615' ? { ...x, need: 'waits for DS-606 (collides on src/f.ts, 1 of 1 place taken)' } : x));
+    await open(queue({ rows }));
+    const need = document.querySelector('[data-row="DS-615"]').children[3];
+    expect(need.textContent).toBe('waits for DS-606 (collides)');
+    expect(within(need).getByText('(collides)').title).toBe("DS-615 and DS-606 change the same files (src/f.ts, 1 of 1 place taken), so they don't run at the same time.");
+  });
+
+  it('names a batch whose queue cannot be read', async () => {
+    await open({ ...queue(), unreadable: ["Batch bad's queue is unreadable, so its tickets are not counted: Unexpected end of JSON input"] });
+    expect(screen.getAllByRole('alert').map((a) => a.textContent)).toContain("▲ Batch bad's queue is unreadable, so its tickets are not counted: Unexpected end of JSON input");
+  });
+
+  it("lists desk-q's counted items that are not ticket rows: Needs you's under it, checks for a session in their own group just below", async () => {
+    const rows = [...ROWS, item('DS-700', 'step', 'needs', { need: 'add the secret' }), item('sign-in', 'auth', 'needs', { need: 'sign in to GitHub' }),
+      item('DS-590', 'follow', 'follow', { need: 'check the prod page' })];
+    await open(queue({ rows }));
+    expect(groups()).toEqual(['needs', 'follow', 'running', 'merging', 'ready', 'waiting', 'done']);
+    // A ticket row and an item about the same ticket are both drawn.
+    expect(rowsIn('needs')).toEqual(['DS-700', 'DS-700', 'sign-in']);
+    expect(header('follow').textContent).toBe('▹For a session· 1');
+    const follow = document.querySelector('[data-group="follow"] [data-row]');
+    expect([...follow.children].map((td) => td.textContent)).toEqual(['–', 'DS-590', '▹ check', 'check the prod page', '—', '—', '']);
+    // An item about no ticket is plain text, not a link.
+    const signIn = document.querySelector('[data-row="sign-in"]');
+    expect(signIn.dataset.kind).toBe('auth');
+    expect(within(signIn).queryByRole('link')).toBeNull();
+    expect(signIn.children[2].textContent).toBe('◆ needs you');
+  });
+
+  it('AC10 DS-615, ready and held by DS-606, reads "waits for DS-606 (collides)", and DS-606 opens its page', async () => {
+    const { go } = await open();
+    const need = document.querySelector('[data-row="DS-615"] [data-need]');
+    expect(need.textContent).toBe('waits for DS-606 (collides)');
+    fireEvent.click(within(need).getByRole('link', { name: 'DS-606' }));
+    expect(go.mock.calls).toEqual([['/t/desk-skills/DS-606']]);
+    // A row and its own key open nothing here (the ticket page from the Queue is DS-1044's).
+    go.mockClear();
+    fireEvent.click(document.querySelector('[data-row="DS-673"]'));
+    fireEvent.click(within(document.querySelector('[data-row="DS-673"]').children[1]).getByText('DS-673'));
+    expect(go).not.toHaveBeenCalled();
+    // Its blocker is a link too.
+    expect(within(document.querySelector('[data-row="DS-673"] [data-need]')).getByRole('link', { name: 'DS-672' })).toBeTruthy();
+  });
+
+  it('AC11 with 59 waiting, the Waiting group is collapsed behind "Show all 59 waiting"', async () => {
+    const waiting = Array.from({ length: 59 }, (_, i) => row(`DS-${800 + i}`, 'waiting', { pos: 20 + i }));
+    await open(queue({ rows: [...ROWS.filter((x) => x.group !== 'waiting'), ...waiting] }));
+    expect(WAITING_SHOWN).toBe(20);
+    expect(rowsIn('waiting')).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: 'Show all 59 waiting' }));
+    expect(rowsIn('waiting').length).toBe(59);
+  });
+
+  it('AC12 an empty Running group says no worker is on the repo', async () => {
+    await open(queue({ rows: ROWS.filter((x) => x.group !== 'running') }));
+    expect(header('running').textContent).toBe('●Running· 0No worker on desk-skills right now.');
+    expect(header('needs').textContent).toMatch(/· 1$/);
+  });
+
+  it('empty Needs you and Ready groups say why', async () => {
+    await open(queue({ rows: ROWS.filter((x) => x.group !== 'needs' && x.group !== 'ready') }));
+    expect(header('needs').textContent).toBe('◆Needs you· 0Nothing needs you here.');
+    expect(header('ready').textContent).toBe('○Ready· 0Nothing ready. Waiting tickets start as their blockers finish.');
+  });
+
+  it("AC13 with desk-skills' supervisor off, the body banner says nothing moves", async () => {
+    await open(queue({ passes: { live: false, supervisor_off: true, last: ago(120) } }));
+    const banner = document.querySelector('[data-banner="supervisor-off"]');
+    expect(banner.children[1].textContent).toBe('The supervisor is off for desk-skills, so nothing moves.');
+    expect(banner.textContent).toMatch(/Or run \/desk-autopilot in a session\.$/);
+    expect(document.querySelector('[data-passes]').textContent).toBe('○ supervisor off · last pass 2h ago');
+  });
+
+  it('the header names the repo, counts each group and says who runs the passes', async () => {
+    const { go } = await open();
+    expect(document.querySelector('[data-counts]').textContent).toBe('◆ 1 needs you● 2 running○ 2 ready▸ 1 merging· 1 waiting✓ 2 done');
+    expect(document.querySelector('[data-passes]').textContent).toMatch(/^● supervisor · last pass just now · next pass \d\d:\d\d$/);
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Breadcrumb' })).getByRole('button', { name: 'Repos' }));
+    expect(go).toHaveBeenCalledWith('/repos');
+  });
+});
+
+describe('the Queue board', () => {
+  it('AC14 v switches to the board of five columns, each with its count, and back', async () => {
+    await open();
+    press('v');
+    const cols = [...document.querySelectorAll('[data-column]')];
+    expect(cols.map((c) => c.querySelector('h2').textContent)).toEqual(['◆Needs you1', '●Running2', '○Ready2', '▸Merging1', '·Waiting1']);
+    expect(document.querySelector('[data-done]').textContent).toBe('✓ 2 done');
+    expect(screen.getByRole('button', { name: 'Board' }).getAttribute('aria-pressed')).toBe('true');
+    press('v');
+    expect(document.querySelector('[data-board]')).toBeNull();
+    expect(groups().length).toBe(6);
+    // With a modifier it is not the shortcut.
+    press('v', { metaKey: true });
+    expect(document.querySelector('[data-board]')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Board' }));
+    expect(document.querySelector('[data-board]')).toBeTruthy();
+  });
+
+  it('v typed in a text field does not switch the view', async () => {
+    await open();
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    act(() => { fireEvent.keyDown(input, { key: 'v' }); });
+    expect(document.querySelector('[data-board]')).toBeNull();
+    input.remove();
+  });
+});
+
+describe('reading the queue', () => {
+  it("says so when the server doesn't know the repo", async () => {
+    const get = vi.fn(async () => json({ error: { code: 'repo', message: 'That is not a configured repo or batch.' } }, 404));
+    render(<Queue path="/repos/acme__nope" go={vi.fn()} snapshot={{ at: ago(0) }} get={get} />);
+    expect((await screen.findByRole('alert')).textContent).toBe('That is not a configured repo or batch.');
+    expect(get).toHaveBeenCalledWith('/api/repos/acme__nope');
+  });
+
+  it('asks for a named batch by its id', async () => {
+    const get = vi.fn(async () => json(queue()));
+    render(<Queue path="/repos/acme__desk-skills:DS-631" go={vi.fn()} snapshot={{ at: ago(0) }} get={get} />);
+    await screen.findByRole('heading', { name: 'desk-skills', level: 1 });
+    expect(get).toHaveBeenCalledWith('/api/repos/acme__desk-skills%3ADS-631');
+  });
+
+  it('reads the queue again whenever the snapshot changes, though its time does not', async () => {
+    let q = queue();
+    const get = vi.fn(async () => json(q));
+    const snap = { at: ago(0), repos: [] };
+    const { rerender } = render(<Queue path="/repos/acme__desk-skills" go={vi.fn()} snapshot={snap} get={get} />);
+    await screen.findByRole('heading', { name: 'desk-skills', level: 1 });
+    expect(rowsIn('ready')).toEqual(['DS-615', 'DS-660']);
+    q = queue({ rows: ROWS.filter((x) => x.key !== 'DS-660') });
+    // A tickets or repo event lands on the snapshot held without moving its `at`.
+    rerender(<Queue path="/repos/acme__desk-skills" go={vi.fn()} snapshot={{ ...snap, tickets: {} }} get={get} />);
+    await waitFor(() => expect(rowsIn('ready')).toEqual(['DS-615']));
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it('says a pass time the way the headers do', () => {
+    expect([0, 5, 59, 60, 125, 1440 * 3].map((m) => passAgo(ago(m), NOW))).toEqual(['just now', '5m ago', '59m ago', '1h ago', '2h ago', '3d ago']);
+  });
+});
+
+describe('a ticket row opens its ticket page (DS-1044)', () => {
+  const mount = async (routes, q = queue()) => {
+    const get = vi.fn(async () => json(q));
+    const go = vi.fn();
+    render(<Queue path="/repos/acme__desk-skills" go={go} snapshot={{ at: ago(0), repos: [] }} routes={routes} get={get} />);
+    await screen.findByRole('heading', { name: 'desk-skills', level: 1 });
+    return go;
+  };
+  const rowOf = (key) => document.querySelector(`[data-row="${key}"]`);
+
+  it('AC4 clicking a ticket row opens its ticket page', async () => {
+    const go = await mount({ ticket: () => null });
+    fireEvent.click(rowOf('DS-660').querySelector('[data-need]'));
+    expect(go.mock.calls).toEqual([['/t/desk-skills/DS-660']]);
+    go.mockClear();
+    fireEvent.click(within(rowOf('DS-660')).getByRole('link', { name: 'DS-660' }));
+    expect(go.mock.calls).toEqual([['/t/desk-skills/DS-660']]);
+  });
+
+  it('a row that is not a ticket, or a window with no ticket page yet, opens nothing', async () => {
+    const go = await mount({ ticket: () => null }, queue({ rows: [...ROWS, item('desk-skills:deploy', 'step', 'needs')] }));
+    fireEvent.click(rowOf('desk-skills:deploy'));
+    expect(go).not.toHaveBeenCalled();
+    cleanup();
+    const without = await mount({});
+    fireEvent.click(rowOf('DS-660'));
+    expect(without).not.toHaveBeenCalled();
+  });
+
+  it('a GitHub issue ticket\'s row and key open its ticket page too', async () => {
+    const go = await mount({ ticket: () => null }, queue({ rows: [...ROWS, row('issue-212', 'ready')] }));
+    fireEvent.click(rowOf('issue-212').querySelector('[data-need]'));
+    expect(go.mock.calls).toEqual([['/t/desk-skills/issue-212']]);
+    go.mockClear();
+    fireEvent.click(within(rowOf('issue-212')).getByRole('link', { name: 'issue-212' }));
+    expect(go.mock.calls).toEqual([['/t/desk-skills/issue-212']]);
+  });
+
+  it('the board\'s ticket keys open the ticket page too', async () => {
+    const go = await mount({ ticket: () => null });
+    press('v');
+    fireEvent.click(within(document.querySelector('[data-column="ready"]')).getByRole('link', { name: 'DS-660' }));
+    expect(go).toHaveBeenCalledWith('/t/desk-skills/DS-660');
+  });
+});

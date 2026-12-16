@@ -204,6 +204,7 @@ export const queueLive = (o, { now = Date.now(), stateRoot = join(E.HOME, '.desk
 // batch, then its named batches (this repo's own included), in slug order. Each is
 // { slug, batch, path, q } or { slug, batch, path, error } for one that cannot be read or is not a
 // queue, `batch` null for a standing batch.
+/** @param {{ self?: string, home?: string }} [opts] */
 export function otherQueues({ self, home = E.deskHome() } = {}) {
   const dir = join(home, 'repos');
   const out = [];
@@ -388,6 +389,7 @@ export function repoBudget({ batch = null, running, wanted = 0, last = null, urg
 // this computer last started (DESK_BOOT_TIME stands in for it, as in pass.mjs).
 // `urgentOf(stateDir, ticket)` (pass/budget.mjs deskTierIn) says whether a ready ticket unblocks desk's own
 // health: their count is `urgent`, which repoBudget deals to first.
+/** @param {{ self?: string, now?: number, home?: string, stateRoot?: string, queues?: any[], bootMs?: number, sideOf?: (slug: string) => number, urgentOf?: (stateDir: string, ticket: any) => boolean }} [opts] */
 export function otherBatches({ self, now = Date.now(), home = E.deskHome(), stateRoot = join(E.HOME, '.desk-autopilot'), queues = otherQueues({ self, home }),
   bootMs = bootTime(process.env.DESK_BOOT_TIME, Date.now(), uptime()), sideOf = () => 0, urgentOf = () => false } = {}) {
   return queues.map(({ slug, batch = null, path, q, error, unstarted }) => {
