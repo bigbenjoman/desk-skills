@@ -789,7 +789,7 @@ export const isUsable = (l) => l.state === 'signed in' && (l.rule === 'in rotati
 export const SET_WORDS = Object.freeze({ unused: STORED_RULES.unused, off: 'off' });
 // Why `fallback` is refused: desk moves new work to another vendor (desk-env subscription fallback), never
 // to a second Claude login.
-export const FALLBACK_REFUSED = 'logins: desk no longer falls back to a second Claude login, as using another account to get past a usage limit is against each vendor\'s terms: desk-env subscription fallback go,codex sets OpenCode Go or Codex as the fallback instead';
+export const FALLBACK_REFUSED = 'logins: desk no longer makes a second Claude login the fallback, as using another account to get past a usage limit is against each vendor\'s terms: desk-env subscription fallback go,codex sets OpenCode Go or Codex as the fallback instead';
 export const setWordError = (tool, v) => {
   const words = Object.keys(SET_WORDS).map((w) => `\`${w}\``);
   const how = `choose the default with desk-env logins default ${TOOLS.includes(tool) ? tool : '<claude|codex>'} <name>, and set any other login ${words.slice(0, -1).join(', ')} or ${words.at(-1)}`;

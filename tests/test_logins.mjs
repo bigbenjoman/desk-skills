@@ -686,9 +686,9 @@ t('default AC12 and no file is written', existsSync(join(empty, 'subscriptions.m
 writeFileSync(SUBS, ROWS(['| `claude` | `login-2` | `~/.claude-logins/login-2` | `default` |', '| `claude` | `login-3` | `~/.claude-logins/login-3` | `unused` |', '| `claude` | `login-4` | `~/.claude-logins/login-4` | `unused` |']));
 held = readFileSync(SUBS, 'utf8');
 c = await cli('set', 'claude', 'login-3', 'fallback');
-t('fallback a second Claude login is refused, the file unchanged', `${c.rc} ${/no longer falls back to a second Claude login/.test(c.out)} ${/desk-env subscription fallback go,codex/.test(c.out)} ${readFileSync(SUBS, 'utf8') === held}`, '1 true true true');
+t('fallback a second Claude login is refused, the file unchanged', `${c.rc} ${/no longer makes a second Claude login the fallback/.test(c.out)} ${/desk-env subscription fallback go,codex/.test(c.out)} ${readFileSync(SUBS, 'utf8') === held}`, '1 true true true');
 c = await cli('set', 'codex', 'default', 'fallback');
-t('fallback refused for Codex too', `${c.rc} ${/no longer falls back/.test(c.out)}`, '1 true');
+t('fallback refused for Codex too', `${c.rc} ${/no longer makes a second Claude login the fallback/.test(c.out)}`, '1 true');
 // A `fallback` row written before the refusal is still read, until the pass stops reading it.
 writeFileSync(SUBS, ROWS(['| `claude` | `login-2` | `~/.claude-logins/login-2` | `default` |', '| `claude` | `login-3` | `~/.claude-logins/login-3` | `unused` |', '| `claude` | `login-4` | `~/.claude-logins/login-4` | `fallback` |']));
 t('fallback an older row reads as standby, so it is usable', readSubscriptions(SUBS).logins.find((l) => l.name === 'login-4').rule, 'standby');
