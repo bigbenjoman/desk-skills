@@ -8,8 +8,9 @@
 // "Per-file collision budget") and `slots` while fewer workers run than the effective cap (the batch's
 // local slot reservation, or a slot count that disagrees with the workers running). Every other hold is
 // hard and is never relaxed: full worker slots, memory, the machine's shared cap, the usage limit, the
-// test-lock queue (the line's `test_lock`, which held_by counts under slots), a person's archive, and
-// `other` (a red base, maintenance, a harm signal). An unmerged blocker and a park keep a ticket out of
+// test-lock queue (the line's `test_lock`, which held_by counts under slots), a person's archive, its
+// worktree in use or its push waiting on the preview-build slots, and `other` (a red base, maintenance,
+// a harm signal). An unmerged blocker and a park keep a ticket out of
 // the pass's held tickets altogether. A new sweep's wait for its files is recorded as `collision` but has
 // its own limit (§3b "Sweep: wait limit (hours)"), so a release picked for it does not start it.
 //
@@ -58,6 +59,8 @@ const REASONS = {
   usage: { id: 'usage-pacing', soft: false },
   'test-lock': { id: null, soft: false, what: 'the test-lock queue (a suite-bound ticket waits while the box-wide test lock is full)' },
   archive: { id: null, soft: false, what: "the person archiving a cloud PR's session" },
+  worktree: { id: null, soft: false, what: 'its worktree in use (uncommitted changes, unpushed commits or another process in it)' },
+  'preview-build': { id: null, soft: false, what: "the preview-build slots (the machine's preview-build-slots)" },
   other: { id: null, soft: false, what: 'a hold on every spawn (a red base, maintenance, a harm signal)' },
 };
 export const rowOf = (reason) => {
