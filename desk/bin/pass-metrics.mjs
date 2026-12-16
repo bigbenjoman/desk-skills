@@ -51,21 +51,21 @@ export const metricsPath = (state) => join(state, 'passes.jsonl');
 
 // Tickets held this pass, by reason: `collision` the triaged tickets a running one collides with,
 // `priority` those the spawn loop held behind a higher priority (spawn-order.mjs priorityHold), `busy`
-// the reasons (busyReason) of those their worktree held, one each, and the other eligible tickets left
-// unspawned counted under the one hold that kept them (`why`, one of memory, lock or usage, or null when
-// slots or another hold did).
+// the causes of those their worktree held, each counted under its busyReason, and the other eligible
+// tickets left unspawned counted under the one hold that kept them (`why`, one of memory, lock or usage,
+// or null when slots or another hold did).
 export function heldCounts({ collision = 0, unspawned = 0, why = null, priority = 0, busy = [] }) {
   const held = Object.fromEntries(HOLD_REASONS.map((r) => [r, 0]));
   held.collision = collision;
   held.priority = priority;
-  for (const r of busy) held[r] += 1;
+  for (const c of busy) held[busyReason(c)] += 1;
   if (PASS_WIDE.includes(why)) held[why] += unspawned;
   return held;
 }
 
 // Each held ticket's reason, { KEY: reason }: `collisions` the keys held on a file's budget, `unspawned`
 // the eligible keys left unspawned, `priority` among them under that reason (the keys the spawn loop
-// held behind a higher priority), those in `busy` ({ KEY: busyReason }) under their worktree's hold,
+// held behind a higher priority), those in `busy` ({ KEY: cause }) under their worktree's hold (busyReason),
 // the rest under `why` (memory, lock or usage), else `other` where another spawn hold (`held`) kept
 // them, else `slots`. A key held on a collision keeps that reason, and
 // one in `archive`, a fix try waiting for the person to archive its cloud PR's session (pass/shared.mjs
@@ -74,7 +74,7 @@ export function heldCounts({ collision = 0, unspawned = 0, why = null, priority 
 export function heldBy({ collisions = [], unspawned = [], why = null, held = false, archive = [], priority = [], busy = {}, order = [] }) {
   const rest = PASS_WIDE.includes(why) ? why : held ? 'other' : 'slots';
   const byPriority = new Set(priority);
-  const by = { ...Object.fromEntries(unspawned.map((k) => [k, byPriority.has(k) ? 'priority' : busy[k] ?? rest])), ...Object.fromEntries(collisions.map((k) => [k, 'collision'])),
+  const by = { ...Object.fromEntries(unspawned.map((k) => [k, byPriority.has(k) ? 'priority' : busy[k] ? busyReason(busy[k]) : rest])), ...Object.fromEntries(collisions.map((k) => [k, 'collision'])),
     ...Object.fromEntries(archive.map((k) => [k, 'archive'])) };
   const rank = new Map(order.map((k, i) => [k, i]));
   const at = (k) => rank.get(k) ?? order.length;

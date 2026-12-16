@@ -42,10 +42,10 @@ t('DS-1181 AC4 held counts a priority hold under priority', JSON.stringify(heldC
 t('DS-1705 AC1 a worktree in use is its cause', busyReason('step'), 'worktree');
 t('DS-1705 AC2 a push waiting on the preview-build slots is preview-build', busyReason('slot'), 'preview-build');
 t('DS-1705 AC1/AC2 held_by records each busy ticket under its cause and the rest under slots',
-  JSON.stringify(heldBy({ unspawned: ['W-1', 'P-1', 'S-1'], busy: { 'W-1': 'worktree', 'P-1': 'preview-build' } })), '{"W-1":"worktree","P-1":"preview-build","S-1":"slots"}');
+  JSON.stringify(heldBy({ unspawned: ['W-1', 'P-1', 'S-1'], busy: { 'W-1': 'step', 'P-1': 'slot' } })), '{"W-1":"worktree","P-1":"preview-build","S-1":"slots"}');
 t('DS-1705 AC3 with no busy ticket, one left by the spent budget is still slots', JSON.stringify(heldBy({ unspawned: ['S-1'] })), '{"S-1":"slots"}');
 t('DS-1705 held counts each busy ticket under its cause',
-  JSON.stringify(heldCounts({ unspawned: 1, why: 'memory', busy: ['worktree', 'preview-build', 'worktree'] })), '{"collision":0,"memory":1,"lock":0,"usage":0,"priority":0,"worktree":2,"preview-build":1}');
+  JSON.stringify(heldCounts({ unspawned: 1, why: 'memory', busy: ['step', 'slot', 'grant'] })), '{"collision":0,"memory":1,"lock":0,"usage":0,"priority":0,"worktree":2,"preview-build":1}');
 t('DS-1181 AC4 held_by records priority for a priority-held ticket and slots for the rest',
   JSON.stringify(heldBy({ unspawned: ['LO', 'S-1'], priority: ['LO'] })), '{"LO":"priority","S-1":"slots"}');
 t('DS-1181 AC4 a priority hold outranks the pass\'s memory hold, and a collision or archive wait outranks it',

@@ -701,7 +701,6 @@ import { assignedToPerson } from './own-ticket.mjs';
 import { parkCauseOf } from './park-cause.mjs';
 import {
   appendMetrics,
-  busyReason,
   collisionStep,
   effectiveCap,
   heldBy,
@@ -7539,7 +7538,6 @@ function rowsNeeded(key, rec) {
 
 // A worktree held is kept on the ticket (`worktree_busy`), so desk-q and desk-needs-you show it as
 // needing the person (desk-q worktreeBusy) and not as ready; it is dropped once a pass finds it clean.
-// Keyed to its hold's cause, which the pass metrics record (pass-metrics.mjs busyReason).
 const busyNow = new Map();
 for (const { name, why } of pruneReadRepos()) report.failed.push(`read-only clone ${name}: no longer listed in §4 Worker read-only repos, and could not be deleted — ${why}`);
 // Refreshed once a pass, and only by a pass about to start a local worker: a cloud session cannot read a clone.
@@ -10678,13 +10676,9 @@ let collisionRec = {};
 const AUDIT_TIMEOUT_MS = 60_000;
 if (!DRY) {
   const prevPass = (() => { try { return readQueue(QUEUE_FILE).pass ?? {}; } catch { return {}; } })();
-  const unspawned = unspawnedKeys.length;
-  // Those the spawn loop held behind a higher priority, still unspawned as the pass ends.
+  // Those the spawn loop held behind a higher priority, or on their worktree (by its cause) unless they now collide, still unspawned as the pass ends.
+  const busyKeys = Object.fromEntries(unspawnedKeys.filter((k) => busyNow.has(k) && !priorityHeld[k] && !heldBack.some((r) => r.key === k)).map((k) => [k, busyNow.get(k)]));
   const priorityKeys = unspawnedKeys.filter((k) => priorityHeld[k]);
-  // Those their worktree held, by its hold's cause: in use, or its push waiting on the preview-build slots.
-  // One a worker started after it now collides with stays a collision, which the shared slots and the
-  // collision warning read, and is counted once.
-  const busyKeys = Object.fromEntries(unspawnedKeys.filter((k) => busyNow.has(k) && !priorityHeld[k] && !heldBack.some((r) => r.key === k)).map((k) => [k, busyReason(busyNow.get(k))]));
   // usageStop and USAGE_HOLD also cover a limit met mid-pass, after `held` was fixed.
   // A harm signal holds through `held` and is a memory hold all the same.
   const holdWhy = !MAINT.hold && (held === PACE_HELD || USAGE_HOLD || usageStop) ? 'usage' : held && held !== harmWhy ? null : lowMemory ? 'memory' : repoUnlocked ? 'lock' : null;
@@ -10700,7 +10694,7 @@ if (!DRY) {
   const line = {
     at: PASS_AT, repo: SLUG, batch, by: PASS_BY,
     running: runningEnd.length, workers: passWorkers(qEnd, STATE, () => registryView(readWorkers()).liveSids), concurrency, eligible: eligible.length, free_slot: FREE_SLOT,
-    held: heldCounts({ collision: heldBack.length, unspawned: unspawned - priorityKeys.length - Object.keys(busyKeys).length, why: holdWhy, priority: priorityKeys.length, busy: Object.values(busyKeys) }),
+    held: heldCounts({ collision: heldBack.length, unspawned: unspawnedKeys.length - priorityKeys.length - Object.keys(busyKeys).length, why: holdWhy, priority: priorityKeys.length, busy: Object.values(busyKeys) }),
     // Per ticket, and the cap the pass ran under, which desk-q audit checks the screens against.
     held_by: heldBy({ collisions: heldBack.map((r) => r.key), unspawned: unspawnedKeys, why: holdWhy, held: !!held, priority: priorityKeys, busy: busyKeys,
       // Read from the queue as the pass ends: the fix tries step queues a try after `eligible` is chosen.
