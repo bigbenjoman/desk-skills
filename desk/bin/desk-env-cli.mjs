@@ -887,6 +887,8 @@ try {
         // A restarted watch keeps what the last one recorded, so its recent signals still hold.
         let record = stateFolder ? readHarmRecord(stateFolder) : null;
         let recordUnwritten = null;
+        // macOS swap is read through leases.mjs's sampler, imported here since it imports desk-env.
+        const { sampleLoad } = await import('./leases.mjs');
         for (;;) {
           // A sample whose processes cannot be read is skipped, said once until ps reads again.
           let heavy = null;
@@ -906,7 +908,7 @@ try {
           const stops = stateFolder ? readStops(stateFolder) : null;
           const reclaimed = RC.reclaimTick({ now, settings: reclaim, read: vmmemNow, file: reclaimLogFile(), by: 'watch', everyMs: intervalMs });
           if (reclaimed) console.log(reclaimed);
-          const h = harmStep(harm, { now, ...harmSample(), workers: tail.chunks, availGiB: avail, stops }, { ...thresholds, lowAvailGiB: cfg.band });
+          const h = harmStep(harm, { now, ...harmSample({ load: sampleLoad }), workers: tail.chunks, availGiB: avail, stops }, { ...thresholds, lowAvailGiB: cfg.band });
           harm = h.state;
           for (const l of h.lines) console.log(l);
           if (stateFolder && (h.lines.length || h.standing.length)) {
