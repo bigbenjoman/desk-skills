@@ -95,6 +95,7 @@ import {
   PENDING_LIMIT_MS,
   SKIPPED_ON_DRAFT,
   evaluateGate,
+  ghTime,
   isHuman,
   latestPerCheck,
   loginIn,
@@ -519,7 +520,7 @@ function rerunCall(gate, cfg, n) {
 // head or §3 ci-rerun is not yes. Null while every pending check may yet finish. With cfg.mirrored (the
 // PR was read from the GitHub mirror, which holds no runs) no run is read for a check whose own start is
 // inside PENDING_LIMIT_MS, so an orphaned one is found once that passes.
-const isoMs = (s) => (s && !String(s).startsWith('0001-') ? Date.parse(s) || null : null);
+const isoMs = (s) => (ghTime(s) ? Date.parse(s) || null : null);
 function stuckCall(gate, checks, cfg, n) {
   if (!cfg.runOf || !gate.pending.length) return null;
   const now = cfg.now ?? Date.now();
