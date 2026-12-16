@@ -1699,10 +1699,9 @@ export const exitsDir = () => join(repoStateOf(stateDir()), 'exits');
 // folder here has no supervisor to wake, and throws. -> the file.
 export function wakeBatch(slug, ticket) {
   if (!SAFE_ID.test(String(slug)) || !SAFE_ID.test(String(ticket)) || `${slug}${ticket}`.includes('..')) throw new Error(`not a repo and ticket to wake: ${slug} ${ticket}`);
-  const { state } = batchPaths(slug);
-  if (!existsSync(state)) throw new Error(`${slug} has no autopilot state on this computer (${state})`);
+  if (!existsSync(batchPaths(slug).state)) throw new Error(`${slug} has no autopilot state on this computer (${batchPaths(slug).state})`);
   const at = new Date();
-  const file = join(state, 'exits', `${ticket}.${Math.floor(at.getTime() / 1000)}w.json`);
+  const file = join(batchPaths(slug).state, 'exits', `${ticket}.${Math.floor(at.getTime() / 1000)}w.json`);
   writeJsonAtomic(file, { wake: 'lock-offer', ticket, at: at.toISOString() });
   return file;
 }
