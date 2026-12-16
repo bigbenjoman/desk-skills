@@ -21,6 +21,7 @@ import {
   platform as osPlatform,
 } from 'node:os';
 import { join } from 'node:path';
+import { withDirLock } from './dir-lock.mjs';
 
 export const HARDWARE_KEYS = Object.freeze([
   'model', 'chip', 'cpu-cores', 'performance-cores', 'efficiency-cores', 'gpu-cores',
@@ -707,6 +708,11 @@ export function parseProfile(text) {
 }
 
 export const readProfile = (path) => (path && existsSync(path) ? parseProfile(readFileSync(path, 'utf8')) : null);
+
+// fn()'s result, with the profile at `path` locked around it. Every writer of the profile reads,
+// changes and writes it inside this, so of two writes at once each keeps the other's rows.
+export const profileLockPath = (path) => `${path}.lock`;
+export const withProfileLock = (path, fn) => withDirLock(profileLockPath(path), fn, { waitMs: 30_000 });
 
 export function renderProfile(hw, sizing, date) {
   const lines = [
