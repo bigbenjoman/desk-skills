@@ -65,6 +65,7 @@ import { ranInCloud } from './cloud-worker.mjs';
 import { readQueue } from './batch-state.mjs';
 import { everyTicket } from './queue-store.mjs';
 import { workerLogs } from './worker-cost.mjs';
+import { logMemo, logsPrint } from './log-fingerprints.mjs';
 import { CLOUD_USAGE_MISSING, EVIDENCE_KEEP_DAYS, cloudUsageMissing, excludedWhy, priorRevertsOf, revertTarget } from './levers-evaluate.mjs';
 import { readEnded } from './cloud-worker.mjs';
 import { inputsOf, leverTally, writeSlices } from './levers-slices.mjs';
@@ -346,8 +347,7 @@ export function measuredRows(slug, batches, now, memo) {
 // A ticket's queue entry and the names, sizes and times of its worker logs, hashed: what its spend and
 // row are read from.
 function ticketSig(state, t) {
-  const logs = workerLogs(state, t.key, t.added_at).map((f) => { try { const s = statSync(f); return `${f}\t${s.size}\t${s.mtimeMs}`; } catch { return `${f}\t-`; } });
-  return createHash('sha256').update(JSON.stringify(t)).update(logs.sort().join('\n')).digest('hex').slice(0, 16);
+  return createHash('sha256').update(JSON.stringify(t)).update(logsPrint(workerLogs(state, t.key, t.added_at))).digest('hex').slice(0, 16);
 }
 
 // ---- the four trend metrics -------------------------------------------------------------------------------
@@ -1040,28 +1040,7 @@ export function mergedSpend(slug, batches, now, memo) {
 const SPEND_SAVE_MS = 5000;
 const SPEND_FILE = 'change-spend.json';
 const MEASURED_FILE = 'measured-rows.json';
-export function spendMemo(file) {
-  let was = {};
-  try { was = JSON.parse(readFileSync(file, 'utf8')).tickets ?? {}; } catch { /* none yet */ }
-  const now = {};
-  let saved = Date.now();
-  const write = (tickets) => { try { writeJsonAtomic(file, { v: 1, tickets }); } catch { /* read again next build */ } saved = Date.now(); };
-  return {
-    get(k, sig) {
-      const m = was[k];
-      if (m?.sig !== sig) return null;
-      now[k] = m;
-      const { sig: _sig, ...read } = m;
-      return read;
-    },
-    put(k, sig, spend) {
-      now[k] = { sig, ...spend };
-      if (Date.now() - saved > SPEND_SAVE_MS) write({ ...was, ...now });
-      return spend;
-    },
-    save: () => write(now),
-  };
-}
+export const spendMemo = (file) => logMemo(file, 'tickets', { saveEveryMs: SPEND_SAVE_MS });
 
 // Every repo's change log entries as one list, oldest first, each numbered from 1 in that order (the
 // number its line on the trend charts carries) and dated by its day in `tz` and how far through that day
