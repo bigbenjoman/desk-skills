@@ -1,0 +1,125 @@
+// suite: parse cache (a state file parsed once until it changes, the lease log read by its appended lines and rotated)
+// layer: L1
+// covers: desk/bin/parse-cache.mjs
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { FULL_PARSE_MS, cacheRound, fileStamp, forgetParsed, parsedFile } from '../desk/bin/parse-cache.mjs';
+import { logFile, logStartFile, readLog, rotateLog, rotatedLogFile, trialOf } from '../desk/bin/leases.mjs';
+import { readQueueSeen } from '../desk/bin/batch-state.mjs';
+import { recentLines } from '../desk/bin/stall-sentinel.mjs';
+import { metricsPath } from '../desk/bin/pass-metrics.mjs';
+import { scratch } from './scratch.mjs';
+
+let fails = 0;
+const t = (name, got, want) => {
+  const g = JSON.stringify(got), w = JSON.stringify(want);
+  const ok = g === w; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${g}${ok ? '' : ` (want ${w})`}`);
+};
+const S = scratch('parse-cache-');
+
+// A parse that counts its runs.
+let parses = 0;
+const counted = (file) => () => { parses += 1; return JSON.parse(readFileSync(file, 'utf8')); };
+
+{
+  const f = join(S, 'a.json');
+  writeFileSync(f, '{"n":1}');
+  parses = 0;
+  const a = parsedFile('test', f, counted(f)), b = parsedFile('test', f, counted(f));
+  t('an unchanged file is parsed once', [a.n, b.n, parses, a === b], [1, 1, 1, true]);
+
+  writeFileSync(f, '{"n":22}');
+  t('a file written in place is parsed again', [parsedFile('test', f, counted(f)).n, parses], [22, 2]);
+
+  // The same size, its mtime set back to the old one: the inode alone tells a rename apart.
+  const before = statSync(f);
+  const tmp = join(S, 'a.json.tmp');
+  writeFileSync(tmp, '{"n":33}');
+  utimesSync(tmp, before.atime, before.mtime);
+  renameSync(tmp, f);
+  t('a file replaced by an atomic rename is parsed again, at the same size and mtime', [parsedFile('test', f, counted(f)).n, parses], [33, 3]);
+
+  t('another name over the same file is a parse of its own', [parsedFile('other', f, () => 'x'), parsedFile('test', f, counted(f)).n, parses], ['x', 33, 3]);
+  t('a missing file has a stamp of its own', [fileStamp(join(S, 'none.json')), parsedFile('test', join(S, 'none.json'), () => 'gone')], ['-', 'gone']);
+
+  let threw = 0;
+  const bad = () => { threw += 1; throw new Error('torn'); };
+  for (let i = 0; i < 2; i++) try { parsedFile('bad', f, bad); } catch { /* thrown to the caller */ }
+  t('a parse that throws is not kept', threw, 2);
+
+  const round = cacheRound();
+  t('the whole cache is dropped once FULL_PARSE_MS has passed', [cacheRound(Date.now() + FULL_PARSE_MS) === round + 1, parsedFile('test', f, counted(f)).n, parses], [true, 33, 4]);
+}
+
+{
+  // A queue and its archive: a change to either reads the queue again.
+  forgetParsed();
+  const q = join(S, 'queue.json');
+  writeFileSync(q, JSON.stringify({ tickets: { 'A-1': { state: 'done' } } }));
+  const a = readQueueSeen(q);
+  t('readQueueSeen answers the same object while the queue is unchanged', [a === readQueueSeen(q), Object.keys(a.tickets)], [true, ['A-1']]);
+  writeFileSync(join(S, 'queue.archive.json'), JSON.stringify({ tickets: { 'A-0': { state: 'done' } } }));
+  const b = readQueueSeen(q);
+  t('a new archive reads the queue again, its archived tickets found by key', [a === b, !!b.tickets['A-0']], [false, true]);
+}
+
+{
+  // The metrics tail.
+  const state = join(S, 'state');
+  const p = metricsPath(state);
+  mkdirSync(dirname(p), { recursive: true });
+  writeFileSync(p, `${JSON.stringify({ at: 'x', n: 1 })}\n`);
+  const a = recentLines(state);
+  t('the metrics tail is parsed once while the file is unchanged', a === recentLines(state), true);
+  appendFileSync(p, `${JSON.stringify({ at: 'y', n: 2 })}\n`);
+  t('the metrics tail is parsed again once the file grows', [a === recentLines(state), recentLines(state).map((e) => e.n)], [false, [1, 2]]);
+}
+
+{
+  // The lease log: only the lines appended since the last read are parsed.
+  const dir = join(S, 'leases');
+  mkdirSync(dir, { recursive: true });
+  const line = (e) => `${JSON.stringify(e)}\n`;
+  const at = (d) => `2026-12-${String(d).padStart(2, '0')}T10:00:00.000Z`;
+  writeFileSync(logFile(dir), line({ at: at(1), event: 'grant', kind: 'port', id: 'L1' }) + line({ at: at(2), event: 'would-refuse', kind: 'port', id: 'L2' }));
+  const one = readLog({ dir });
+  t('the first read takes every line', [one.first, one.clashes.length], [Date.parse(at(1)), 1]);
+
+  // A line spliced into the part already read is never seen: the read starts where the last one ended.
+  const text = readFileSync(logFile(dir), 'utf8');
+  writeFileSync(logFile(dir), text.replace('"L2"', '"LX"'));
+  appendFileSync(logFile(dir), line({ at: at(3), event: 'would-refuse', kind: 'port', id: 'L3' }));
+  const two = readLog({ dir });
+  t('a later read parses only the lines appended since', two.clashes.map((e) => e.id), ['L2', 'L3']);
+
+  appendFileSync(logFile(dir), '{"at":"2026-12-04T10:00:00.000Z","event":"would-refuse","kind":"port","id":"L4"');
+  t('a line still being written is not read until it ends', readLog({ dir }).clashes.map((e) => e.id), ['L2', 'L3']);
+  appendFileSync(logFile(dir), `}\n${line({ at: at(5), event: 'trial' })}`);
+  const three = readLog({ dir });
+  t('once it ends it is read once', [three.clashes.map((e) => e.id), three.restarted], [['L2', 'L3', 'L4'], Date.parse(at(5))]);
+
+  truncateSync(logFile(dir), 0);
+  writeFileSync(logFile(dir), line({ at: at(6), event: 'grant', kind: 'port', id: 'L6' }));
+  t('a log that shrank is read again from its start', [readLog({ dir }).first, readLog({ dir }).clashes.length], [Date.parse(at(6)), 0]);
+
+}
+
+{
+  // Rotation: the trial's start and restart outlive the lines they came from.
+  const dir = join(S, 'rotated');
+  mkdirSync(dir, { recursive: true });
+  const line = (e) => `${JSON.stringify(e)}\n`;
+  const at = (d) => `2026-12-${String(d).padStart(2, '0')}T10:00:00.000Z`;
+  writeFileSync(logFile(dir),line({ at: at(1), event: 'grant', kind: 'port', id: 'L1' }) + line({ at: at(2), event: 'trial' }) + line({ at: at(3), event: 'would-refuse', kind: 'port', id: 'C1' }));
+  t('a log under its cap is not rotated', [rotateLog(dir, 1 << 20), existsSync(rotatedLogFile(dir))], [false, false]);
+  t('a log at its cap is rotated', [rotateLog(dir, 10), existsSync(logFile(dir)), existsSync(rotatedLogFile(dir)), JSON.parse(readFileSync(logStartFile(dir), 'utf8'))], [true, false, true, { first: Date.parse(at(1)), restarted: Date.parse(at(2)) }]);
+  writeFileSync(logFile(dir), line({ at: at(9), event: 'would-refuse', kind: 'port', id: 'C2' }));
+  t('after a rotation the rotated log is read before the live one', readLog({ dir }).clashes.map((e) => e.id), ['C1', 'C2']);
+  rotateLog(dir, 10);
+  writeFileSync(logFile(dir), line({ at: at(10), event: 'grant', kind: 'port', id: 'L10' }));
+  const after = readLog({ dir });
+  t('after a second rotation the first lines are gone, and the trial still starts where it began', [after.clashes.map((e) => e.id), after.first, trialOf(after).start], [['C2'], Date.parse(at(1)), Date.parse(at(2))]);
+}
+
+console.log(fails ? `FAIL: ${fails} failed` : 'parse cache: all passed');
+process.exit(fails ? 1 : 0);

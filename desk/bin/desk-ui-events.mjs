@@ -64,10 +64,13 @@ const scratch = (n) => (/\.lock(\.d)?$/.test(n) && !DRIVER_LOCKS.has(n)) || /\.p
 // It is read as one build (build-memo.mjs newBuild), as desk-q reads a view: each git, ps or claude
 // question is asked once however many repos, tickets and steps ask it, where unmemoised every follow
 // step's gate asked git for the same refs again (hundreds of blocking spawns a rebuild, the server's
-// event loop held for seconds each time a worker wrote).
+// event loop held for seconds each time a worker wrote). The session registry is read first, every
+// login at once and without blocking, so the build answers it from that read (codex-worker.mjs
+// readWorkersFresh).
 export async function readModel(now) {
   const Q = await import('./desk-q-model.mjs');
   const H = await import('./desk-ui-health.mjs');
+  await (await import('./codex-worker.mjs')).readWorkersFresh();
   return newBuild(() => buildModel(Q, H, now));
 }
 function buildModel(Q, H, now) {

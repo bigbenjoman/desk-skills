@@ -42,7 +42,7 @@
 // through desk-env's top-level await never settles (node exits 13). What it needs from desk-env
 // (machineValue, testLockSlots, lightLockSlots, psRows) is passed in as `env`: desk-env passes its own, and this
 // file's CLI imports desk-env itself.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, unlinkSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, statSync, unlinkSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -51,6 +51,7 @@ import { fileURLToPath } from 'node:url';
 import { alive, lock, sleepSync, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { DEFAULT_LEASE_MODE, LEASE_KINDS, LOCK_DURABLE_KEY, LOCK_EXIT_KEY, LOCK_HANDOFF_KEY, LOCK_HANDOFF_MIN, LOCK_ORDER_KEY, LOCK_PASS_LIMIT, LOCK_PASS_LIMIT_KEY, LOCK_REPAIR_LANE_KEY, LOCK_STANDING_CAP_KEY, LOCK_STANDING_CAP_MIN, admissionRows, leaseKindsLine, leaseKindsProblem, lockDurableOn, lockExitMode, lockOrderMode, lockRepairLaneMode, olderWaitersProblem, parseLeaseKinds, parseMeminfo, profileValue, slotNamed } from './machine.mjs';
 import { LOCK_OF, liveAdmits, liveWaiters, lockWaitingDir, poolRows, readLedger, startStamp } from './admit-ledger.mjs';
+import { cacheRound, parsedFile } from './parse-cache.mjs';
 
 const HOME = process.env.HOME || homedir();
 const expandHome = (p) => p.replace(/^~(?=\/|$)/, HOME);
@@ -79,6 +80,12 @@ const usage = (m) => new LeaseUsageError(m);
 export const leaseDir = () => expandHome(process.env.DESK_LEASE_DIR || join(HOME, '.desk-autopilot', 'machine'));
 export const storeFile = (dir = leaseDir()) => join(dir, 'leases.json');
 export const logFile = (dir = leaseDir()) => join(dir, 'leases.log.jsonl');
+// The log is rotated once it reaches LOG_ROTATE_BYTES: it becomes rotatedLogFile, replacing the one
+// before, and when its trial began and last restarted (readLog's first and restarted) are kept in
+// logStartFile, so the trial outlives the lines it was read from.
+export const LOG_ROTATE_BYTES = 8 * 1024 * 1024;
+export const rotatedLogFile = (dir = leaseDir()) => `${logFile(dir)}.1`;
+export const logStartFile = (dir = leaseDir()) => join(dir, 'leases.log.start.json');
 
 export const whole = (v) => (/^\d+$/.test(String(v ?? '').trim()) && Number(v) > 0 ? Number(v) : null);
 // The heavy and light slot pools, each { floor, ceiling, current }, as admit-ledger.mjs poolRows gives
@@ -309,8 +316,21 @@ const lockStore = (dir) => {
   return lockDir;
 };
 const appendLog = (dir, entries, hold) => {
-  if (entries.length) appendFileSync(logFile(dir), entries.map((e) => `${JSON.stringify({ at: new Date().toISOString(), ...e, hold_ms: hold })}\n`).join(''));
+  if (!entries.length) return;
+  try { rotateLog(dir); } catch { /* left to grow: rotated at the next append */ }
+  appendFileSync(logFile(dir), entries.map((e) => `${JSON.stringify({ at: new Date().toISOString(), ...e, hold_ms: hold })}\n`).join(''));
 };
+// Rotates the log once it has reached `cap` bytes, under the store lock: its trial start is written to
+// logStartFile first, so a rotation cut short loses nothing readLog reads. -> whether it rotated.
+export function rotateLog(dir = leaseDir(), cap = LOG_ROTATE_BYTES) {
+  let size;
+  try { size = statSync(logFile(dir)).size; } catch { return false; }
+  if (size < cap) return false;
+  const { first, restarted } = readLog({ dir });
+  writeJsonAtomic(logStartFile(dir), { first, restarted });
+  renameSync(logFile(dir), rotatedLogFile(dir));
+  return true;
+}
 
 // ---- the machine's load and memory, and a lock run's wait --------------------------------------
 // The longest one reading may take: a reading that does not answer in time is left empty, so the
@@ -1069,29 +1089,66 @@ export const RESET_COMMAND = 'desk-env lease reset --reason <why>';
 // lock run's wait line, which with-lock.sh logs with every kind off, so it never starts the trial),
 // the latest trial restart, each would-refuse entry and each locked run's memory peak (locked-run.mjs's
 // release line with peak_rss_gb), oldest first, as logged. A line that is not JSON is skipped; a
-// missing log is an empty one; a log that cannot be read throws LeaseStoreError.
+// missing log is an empty one; a log that cannot be read throws LeaseStoreError. The rotated log comes
+// before the live one, and the trial start kept at the last rotation (logStartFile) counts as well.
 export function readLog({ dir = leaseDir() } = {}) {
-  let raw;
-  try { raw = readFileSync(logFile(dir), 'utf8'); } catch (e) {
-    if (e.code === 'ENOENT') return { first: null, restarted: null, clashes: [], peaks: [] };
-    throw new LeaseStoreError(`the lease log ${logFile(dir)} is unreadable: ${e.message}`);
-  }
-  let first = null, restarted = null;
-  const clashes = [], peaks = [];
-  for (const line of raw.split('\n')) {
+  const kept = parsedFile('lease log start', logStartFile(dir), () => {
+    try { return JSON.parse(readFileSync(logStartFile(dir), 'utf8')) ?? {}; } catch { return {}; }
+  });
+  const old = readLogLines(rotatedLogFile(dir)), now = readLogLines(logFile(dir));
+  const times = (k) => [kept[k], old[k], now[k]].filter(Number.isFinite);
+  const first = times('first'), restarted = times('restarted');
+  return { first: first.length ? Math.min(...first) : null, restarted: restarted.length ? Math.max(...restarted) : null,
+    clashes: [...old.clashes, ...now.clashes], peaks: [...old.peaks, ...now.peaks] };
+}
+const emptyLog = () => ({ first: null, restarted: null, clashes: [], peaks: [] });
+// Adds the log lines in `text` to `log` (readLog's shape).
+function foldLog(log, text) {
+  for (const line of text.split('\n')) {
     if (!line.trim()) continue;
-    const at = first == null || line.includes('"would-refuse"') || line.includes(`"${TRIAL_EVENT}"`) || line.includes('"peak_rss_gb"');
+    const at = log.first == null || line.includes('"would-refuse"') || line.includes(`"${TRIAL_EVENT}"`) || line.includes('"peak_rss_gb"');
     if (!at) continue;
     let e;
     try { e = JSON.parse(line); } catch { continue; }
     const t = Date.parse(e?.at);
     if (!Number.isFinite(t)) continue;
-    if (!(e.kind === 'slot' && e.id === undefined)) first ??= t;
-    if (e.event === TRIAL_EVENT) restarted = Math.max(restarted ?? t, t);
-    else if (e.event === 'would-refuse' && KINDS.includes(e.kind)) clashes.push(e);
-    else if (e.event === 'release' && typeof e.peak_rss_gb === 'number') peaks.push(e);
+    if (!(e.kind === 'slot' && e.id === undefined)) log.first ??= t;
+    if (e.event === TRIAL_EVENT) log.restarted = Math.max(log.restarted ?? t, t);
+    else if (e.event === 'would-refuse' && KINDS.includes(e.kind)) log.clashes.push(e);
+    else if (e.event === 'release' && typeof e.peak_rss_gb === 'number') log.peaks.push(e);
   }
-  return { first, restarted, clashes, peaks };
+  return log;
+}
+// What each log file's whole lines held when last read, by path: { round, ino, offset, log }. A read
+// adds only the lines appended since, and starts the file again when it is a new file (a rotation), has
+// shrunk, or the parse cache has started a new round (parse-cache.mjs cacheRound).
+const logTails = new Map();
+function readLogLines(file) {
+  let fd;
+  try { fd = openSync(file, 'r'); } catch (e) {
+    if (e.code === 'ENOENT') { logTails.delete(file); return emptyLog(); }
+    throw new LeaseStoreError(`the lease log ${file} is unreadable: ${e.message}`);
+  }
+  try {
+    const st = fstatSync(fd), round = cacheRound();
+    let tail = logTails.get(file);
+    if (!tail || tail.round !== round || tail.ino !== st.ino || st.size < tail.offset) tail = { round, ino: st.ino, offset: 0, log: emptyLog() };
+    let rest = '';
+    if (st.size > tail.offset) {
+      const buf = Buffer.alloc(st.size - tail.offset);
+      const got = readSync(fd, buf, 0, buf.length, tail.offset);
+      // Only whole lines are kept: a line still being written is read, but read again once it ends.
+      const whole = buf.subarray(0, got).lastIndexOf(0x0a) + 1;
+      foldLog(tail.log, buf.subarray(0, whole).toString('utf8'));
+      tail.offset += whole;
+      rest = buf.subarray(whole, got).toString('utf8');
+    }
+    logTails.set(file, tail);
+    const { first, restarted, clashes, peaks } = tail.log;
+    return foldLog({ first, restarted, clashes: clashes.slice(), peaks: peaks.slice() }, rest);
+  } catch (e) {
+    throw e instanceof LeaseStoreError ? e : new LeaseStoreError(`the lease log ${file} is unreadable: ${e.message}`);
+  } finally { closeSync(fd); }
 }
 
 // The trial: kinds in shadow grant what on would refuse and log each as a would-refuse, for TRIAL_DAYS

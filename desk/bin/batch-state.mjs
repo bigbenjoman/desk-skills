@@ -23,11 +23,13 @@ import {
   listTail,
   parkClauses,
 } from './park-words.mjs';
+import { parsedFile } from './parse-cache.mjs';
 import {
   PARK_KINDS,
   blockersOf,
 } from './queue-states.mjs';
 import {
+  archivePath,
   attachArchive,
   mergedPrs,
 } from './queue-store.mjs';
@@ -97,6 +99,9 @@ export function statePath(stateDir, name, key) {
 // are found by key behind its live ones (queue-store.mjs attachArchive).
 export const readQueue = (path) => attachArchive(readJsonOrRefuse(path,
   `restore it, or re-create ${path} (queue.mjs init <batch-name>, then re-seed it with plan-batch.mjs) — refusing to read it as an empty batch`), path);
+// readQueue's answer, parsed again only once the queue or its archive changes (parse-cache.mjs), for a
+// caller that only reads it: every caller shares the one object, so it must never be changed or written.
+export const readQueueSeen = (path) => parsedFile('queue', [path, archivePath(path)], () => readQueue(path));
 export const readTriage = (stateDir, t) => readJsonOrRefuse(statePath(stateDir, 'triage', t), `re-run triage.sh ${t}`);
 // A triage record's unknowns as text, each once, in its order.
 export const unknownsOf = (unknowns) => [...new Set((Array.isArray(unknowns) ? unknowns : []).map((u) => String(u?.question ?? u ?? '').trim()).filter(Boolean))];

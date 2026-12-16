@@ -8,6 +8,8 @@ import { gunzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { clipText, cutText } from './cut-text.mjs';
 import { resultsIn, toolResults } from './log-tool-calls.mjs';
+import { parsedFile } from './parse-cache.mjs';
+import { usageLimit } from './usage-limit.mjs';
 
 // A desk-review round's results file, as a worker leaves it at its worktree root (desk-review's core,
 // *The verdict*): kept past the worker's session under <state>/reviews/<KEY>/, by the pass once the
@@ -235,6 +237,17 @@ export const errorSubtype = (logText) => {
 };
 
 export const endedNormally = (logText) => lastResult(logText) != null;
+
+// How the triage log `file` ended, read from its last 64 KB (the result line and the usage-limit event
+// before it): null while it runs, else { limit, resetsAt } (usage-limit.mjs), limit true where Claude
+// refused it at a limit it never resumed from. A log is read again only once it changes (parse-cache.mjs).
+const TRIAGE_TAIL = 64 * 1024;
+export const triageEnd = (file) => parsedFile('triage end', file, () => {
+  let text = '';
+  try { text = tailText(file, TRIAGE_TAIL); } catch { /* unread: taken as running */ }
+  const l = /** @type {{ kind: string, resumed?: boolean, resetsAt?: number | null } | null} */ (usageLimit(text).last);
+  return l?.kind === 'limit' && !l.resumed ? { limit: true, resetsAt: l.resetsAt } : endedNormally(text) ? { limit: false } : null;
+});
 
 // How a worker that printed no marker ended, in a phrase: that its session wrote nothing after desk's
 // own lines (`desk_*` events, before and around the launch), else its session's error, else the last

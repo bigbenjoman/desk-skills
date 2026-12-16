@@ -51,7 +51,7 @@ import { rangeWindow } from './cache-report.mjs';
 import { roundStage } from './handoff.mjs';
 import * as C from './gate-conditions.mjs';
 import { DEFAULT_PASS_INTERVAL_S, installedInterval } from './installed.mjs';
-import { leaseDir, logFile } from './leases.mjs';
+import { leaseDir, logFile, rotatedLogFile } from './leases.mjs';
 import { read as readLeverLog } from './lever-log.mjs';
 import { REPAIR_KEY } from './lock-priority.mjs';
 import { quantile } from './quantile.mjs';
@@ -352,8 +352,9 @@ export function repoActivity(slug) {
 // time in ms, `pauses` and `spawns` its usage pauses and worker starts and `levers` its lever log's
 // events, by repo. `readLevers(slug)` reads a lever log.
 export function gather({ repos = configuredRepoRecords(), dir = leaseDir(), readLevers = (slug) => readLeverLog(slug).events } = {}) {
+  // The rotated log (leases.mjs rotateLog) holds the lines before the live one's.
   let text = '';
-  try { text = readFileSync(logFile(dir), 'utf8'); } catch { /* no log: no waits */ }
+  for (const f of [rotatedLogFile(dir), logFile(dir)]) try { text += readFileSync(f, 'utf8'); } catch { /* no log: no waits */ }
   const waits = waitsIn(text, repos);
   const { holds, seen } = leaseRecords(text, repos);
   const flags = [], spells = [], unread = [], ledgerFrom = {}, pauses = {}, spawns = {}, levers = {};

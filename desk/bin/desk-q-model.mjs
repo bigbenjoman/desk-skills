@@ -137,8 +137,8 @@ import {
 import { codexReading } from './codex-login.mjs';
 import { codexLogins } from './codex-usage.mjs';
 import {
-  readWorkers,
-  readWorkersAsync,
+  readWorkersFresh,
+  readWorkersKept,
 } from './codex-worker.mjs';
 import {
   actionsCharged,
@@ -296,9 +296,9 @@ import {
 import { requeueStage } from './handoff.mjs';
 import {
   STAGE_TAIL,
-  endedNormally,
   logStage,
   tailText,
+  triageEnd,
   workerSaidDone,
 } from './harvest.mjs';
 import {
@@ -472,7 +472,6 @@ import { benchedModels } from './usage-files.mjs';
 import {
   limitName,
   limitWord,
-  usageLimit,
 } from './usage-limit.mjs';
 import {
   WINDOW_LABELS,
@@ -1306,10 +1305,7 @@ export const throughOnRecord = (q, p) => blockerThrough(q.tickets?.[p], () => pr
 // writes <state>/triage/<KEY>.log as it runs, and a ticket in no live queue row is not admitted yet. A log
 // untouched for TRIAGE_LIVE_MS, or whose last session ended (endedNormally), is a triage that ended. Sorted keys, [] with none.
 export const TRIAGE_LIVE_MS = 5 * 60 * 1000;
-// Its last 64 KB holds the result line and the usage-limit event before it.
-const TRIAGE_TAIL = 64 * 1024;
-// Every triage log in `dir`: [{ key, at, end }], `at` its mtime, `end` null while it runs, else
-// { limit, resetsAt } (usage-limit.mjs), limit true where Claude refused it at a limit it never resumed from.
+// Every triage log in `dir`: [{ key, at, end }], `at` its mtime, `end` harvest.mjs triageEnd's.
 function readTriageLogs(dir) {
   let names;
   try { names = readdirSync(dir); } catch { return []; }
@@ -1317,11 +1313,7 @@ function readTriageLogs(dir) {
     const file = join(dir, `${k}.log`);
     let st;
     try { st = statSync(file); } catch { return []; }
-    let text = '';
-    try { text = tailText(file, TRIAGE_TAIL, st.size); } catch { /* unread: taken as running */ }
-    const l = /** @type {{ kind: string, resumed?: boolean, resetsAt?: number | null } | null} */ (usageLimit(text).last);
-    const end = l?.kind === 'limit' && !l.resumed ? { limit: true, resetsAt: l.resetsAt } : endedNormally(text) ? { limit: false } : null;
-    return [{ key: k, at: st.mtimeMs, end }];
+    return [{ key: k, at: st.mtimeMs, end: triageEnd(file) }];
   });
 }
 // Each triage log of a ticket not in the queue: { key, fresh, end }. The folder is read once a refresh
@@ -1381,10 +1373,10 @@ export function rowStage(stateDir, t, last) {
   return s ? { ...s, log: true } : { stage: t.stage ?? null, label: t.stage ?? null, at: last, log: false };
 }
 
-// The live worker sessions as the pass reads them (codex-worker.mjs readWorkers), read once a build, as
-// desk-q audit reads it, and their ids, null when the registry cannot be read. While reads are held, the
-// last one landed, unread until the first lands (build-memo.mjs heldRead).
-export const registryRead = namedRead('desk-q registry', readWorkers, () => readWorkersAsync(), Object.freeze({ ok: false, live: null, why: 'not read yet' }));
+// The live worker sessions as the pass reads them (codex-worker.mjs readWorkers), read once a build and
+// kept about 10s across builds (readWorkersKept), as desk-q audit reads it, and their ids, null when the
+// registry cannot be read. While reads are held, the last one landed, unread until the first lands.
+export const registryRead = namedRead('desk-q registry', readWorkersKept, () => readWorkersFresh(), Object.freeze({ ok: false, live: null, why: 'not read yet' }));
 const sidSets = new WeakMap();
 export const liveSessions = () => {
   const g = registryRead();

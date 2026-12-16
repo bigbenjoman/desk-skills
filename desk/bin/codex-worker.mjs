@@ -208,6 +208,18 @@ export async function readWorkersAsync() {
   const [registry, ps] = await Promise.all([readRegistryAsync(), spawnAsync('ps', psArgs(columns))]);
   return withCodexSessions(registry, () => psRows(columns, {}, () => ps));
 }
+// The last answer either read below took, kept for REGISTRY_KEEP_MS, so the builds of a busy view start
+// no process between reads: readWorkersFresh reads it without blocking, and readWorkersKept answers
+// from it, reading synchronously (readWorkers) only once it has aged out.
+export const REGISTRY_KEEP_MS = 10_000;
+let keptWorkers = null;
+const keptNow = () => (keptWorkers && Date.now() - keptWorkers.at < REGISTRY_KEEP_MS ? keptWorkers.value : null);
+const keep = (value, at) => { keptWorkers = { at, value }; return value; };
+export const readWorkersKept = () => keptNow() ?? keep(readWorkers(), Date.now());
+export async function readWorkersFresh() {
+  const at = Date.now();
+  return keptNow() ?? keep(await readWorkersAsync(), at);
+}
 
 export function workerPrompt({ key, wt, branch, base, ticket, brief, fixPr = null }) {
   const task = fixPr
