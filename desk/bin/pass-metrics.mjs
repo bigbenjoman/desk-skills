@@ -270,6 +270,22 @@ export function slowestPhases(line, n = 3) {
   return Object.entries(p).filter(([, ms]) => Number.isFinite(ms)).sort((a, b) => b[1] - a[1]).slice(0, n); // cut-ok: a list
 }
 
+// A run time: "7m 35s", or "1h 2m" past an hour.
+const runTime = (ms) => {
+  const s = Math.round(ms / 1000);
+  return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+};
+
+// desk-q's line for metrics line `line`: how long the pass took and its three slowest phases, as
+// ["last pass took 3m 49s; slowest: spawn 2m 1s · reconcile 40s · live reads 20s"]; none for a line
+// from before phases were recorded.
+export function phasesLines(line) {
+  const top = slowestPhases(line);
+  if (!top.length) return [];
+  const lead = Number.isFinite(line.duration_ms) ? `last pass took ${runTime(line.duration_ms)}; slowest: ` : 'last pass slowest: ';
+  return [lead + top.map(([name, ms]) => `${name} ${runTime(ms)}`).join(' · ')];
+}
+
 // A subprocess run past this is named on the pass's line, its slowest SLOW_CALLS_KEPT kept.
 export const SLOW_CALL_MS = 5000;
 export const SLOW_CALLS_KEPT = 20;
@@ -325,6 +341,24 @@ export function watchSlowCalls({ phase = () => null, over = SLOW_CALL_MS, now = 
   // Modules that imported these by name read the wrapped ones from here on.
   syncBuiltinESMExports();
   return { calls: () => [...slow].sort((a, b) => b.ms - a.ms).slice(0, SLOW_CALLS_KEPT), total: () => slow.length }; // cut-ok: a list
+}
+
+// A pass's clock. Made, it watches every subprocess (watchSlowCalls), one run before `start()` under the
+// phase `load`; `start()` starts the phases (phaseClock, its first `setup`) and gives that moment as an
+// ISO string; `mark(name)` starts phase `name`. `fields(at)` ends the last phase at `at` and gives the
+// metrics line's duration_ms, its phases, which add up to it, and its slow_calls, with slow_calls_total
+// where more were slow than were kept.
+export function passClock({ now = Date.now, over = SLOW_CALL_MS } = {}) {
+  let clock = null, from = null;
+  const calls = watchSlowCalls({ phase: () => clock?.current ?? 'load', over, now });
+  return {
+    start() { from = now(); clock = phaseClock(from, { now }); return new Date(from).toISOString(); },
+    mark(name) { clock.mark(name); },
+    fields(at = now()) {
+      const c = calls.calls(), n = calls.total();
+      return { duration_ms: at - from, phases: clock.end(at), ...(c.length ? { slow_calls: c, ...(n > c.length ? { slow_calls_total: n } : {}) } : {}) };
+    },
+  };
 }
 
 const isMain = (() => {

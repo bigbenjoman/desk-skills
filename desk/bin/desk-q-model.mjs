@@ -390,10 +390,7 @@ import {
   HUMAN_CAPABILITY,
   PARK_CAUSES,
 } from './park-cause.mjs';
-import {
-  latestLine,
-  slowestPhases,
-} from './pass-metrics.mjs';
+import * as PM from './pass-metrics.mjs';
 import {
   heldHoldOf,
   heldText,
@@ -1597,7 +1594,7 @@ function loadBatch(c, repoName, batch, limits, now) {
   r.sids = sessionsOnce();
   // The last pass's line (pass-metrics.mjs): its collisions, per-ticket holds, priority holds and the
   // cap it ran under. Read before the rows' states, which its priority holds move to waiting.
-  r.passLine = latestLine(stateDir);
+  r.passLine = PM.latestLine(stateDir);
   r.passHolds = passHolds(r.passLine);
   r.ctx = r.q ? holdContext(r) : NOBODY;
   r.baseFixLive = baseFixRunning(r.q, r.sids);
@@ -5214,8 +5211,8 @@ const capText = (r, short = false) => `cap ${segText(capSegs(r, short))}`;
 
 // A repo screen's second header line: who runs the batch (or that passes stopped, or the supervisor is
 // off), the last pass, the workers against the batch's count and cap, and the batch, which a repo of
-// several batches leaves out. With passes stopped or the supervisor off, what that means and how to
-// resume follow, and a loaded supervisor's last log line says why it is not passing.
+// several batches leaves out; then the last pass's time and slowest phases (pass-metrics.mjs phasesLines).
+// Passes stopped or the supervisor off, what that means, how to resume and a loaded supervisor's last log line follow.
 function passHead(r, now) {
   const [cell, sgr] = lastPass(r, now);
   const on = r.live && !supervisorOff(r);
@@ -5226,9 +5223,9 @@ function passHead(r, now) {
     ...(r.machine?.cap == null ? [] : [[' · machine ', GREY], [`${r.machine.running} of ${r.machine.cap}`, r.machine.running >= r.machine.cap ? WARN : BOLD]]),
     ...(triagingText(r) ? [[' · ', GREY], [triagingText(r), null]] : []),
     ...(r.batches?.length > 1 ? [] : [[BAR[0], GREY, DROP], [`batch ${r.q.batch ?? '-'}`, GREY, DROP]])]);
-  if (on) return [line];
+  if (on) return [line, ...PM.phasesLines(r.passLine)];
   const log = r.run?.agent === 'loaded' ? supervisorLogLine(r) : null;
-  return [line, ...(supervisorOff(r) ? ['The supervisor is off, so no passes run.'] : []), ...stoppedLines(r, now), ...(log ? [`Supervisor's last log line: ${log}`] : [])];
+  return [line, ...PM.phasesLines(r.passLine), ...(supervisorOff(r) ? ['The supervisor is off, so no passes run.'] : []), ...stoppedLines(r, now), ...(log ? [`Supervisor's last log line: ${log}`] : [])];
 }
 
 // A header line of segments kept to one line of `width`: wider, the runs marked DROP go first, then its
@@ -5521,7 +5518,7 @@ function fixSegs(f, running, wait = null, { done = false, next = 'at the next pa
 
 const prOf = (r, key) => (landing(r.q.tickets?.[key]) ? `#${r.q.tickets[key].result.pr}` : null);
 export const prUrl = (r, t) => { const ps = prStatusOf(t); return ps.url ?? `https://github.com/${r.slug.replace('__', '/')}/pull/${ps.pr}`; };
-// A run time, a finished check's or a pass's: "7m 35s".
+// A finished check's run time: "7m 35s".
 const took = (ms) => { const s = Math.round(ms / 1000); return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : since(ms); };
 
 // A landing PR's checks, one line each, then when they were read and how to open the PR: `g` on the
@@ -5648,7 +5645,7 @@ export const AGE_RED_MS = 3 * 24 * 60 * 60 * 1000;
 // `priority` is the running pass's own priority holds ({ KEY: higher key }), whose metrics line is not
 // written yet; without it, the last pass's line gives them. Either moves a row to waiting (holdContext priorityFor).
 export function groupsNow({ slug, stateDir, queuePath, q, now = Date.now(), priority = null }) {
-  const r = { slug, stateDir, queuePath, q, live: true, last: now, passLine: priority ? { priority } : latestLine(stateDir) };
+  const r = { slug, stateDir, queuePath, q, live: true, last: now, passLine: priority ? { priority } : PM.latestLine(stateDir) };
   const ctx = holdContext(r);
   return Object.fromEntries(Object.entries(q?.tickets ?? {}).filter(([, t]) => t.state !== 'done' || prRow(t)).map(([key, t]) => [key, groupOf(shownState(q, t, ctx))]));
 }
@@ -5814,14 +5811,6 @@ function stagesHead(r) {
   const line = MS.stagesLine(MS.summary(MS.readStages(repoStateOf(r.stateDir))));
   return line ? [segLine([[line, null]])] : [];
 }
-// How long the last pass took and its three slowest phases (pass-metrics.mjs slowestPhases), one line
-// once a pass recorded its phases. A line of runs, so a narrow screen shortens it rather than wrapping it.
-export function phasesHead(r) {
-  const top = slowestPhases(r.passLine);
-  if (!top.length) return [];
-  const lead = Number.isFinite(r.passLine.duration_ms) ? [['last pass took ', GREY], [took(r.passLine.duration_ms), null], ['; slowest: ', GREY]] : [['last pass slowest: ', GREY]];
-  return [segLine([...lead, ...top.flatMap(([name, ms], i) => [...(i ? [[' · ', GREY]] : []), [`${name} ${took(ms)}`, null]])])];
-}
 // The children holding each epic batch's epic PR, and why (batch-state.mjs epicHolders): one line per
 // batch whose epic PR waits on any.
 export function epicHoldHead(r) {
@@ -5920,7 +5909,6 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
     ...capHead(),
     ...cloudCapHead(r),
     ...passHead(r, now),
-    ...phasesHead(r),
     ...stagesHead(r),
     ...epicHoldHead(r),
     ...stuckHead(r, now),

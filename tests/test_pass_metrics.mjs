@@ -2,9 +2,8 @@
 // layer: L1
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { busyReason, heldBy, heldCounts, collisionStep, warningText, appendMetrics, readWarnings, readQueueMoves, metricsPath, STREAK_PASSES, parseSetupSteps, setupMedians, setupMediansText, repoStates, phaseClock, slowestPhases, callName, watchSlowCalls } from '../desk/bin/pass-metrics.mjs';
+import { busyReason, heldBy, heldCounts, collisionStep, warningText, appendMetrics, readWarnings, readQueueMoves, metricsPath, STREAK_PASSES, parseSetupSteps, setupMedians, setupMediansText, repoStates, phaseClock, slowestPhases, phasesLines, callName, watchSlowCalls, passClock } from '../desk/bin/pass-metrics.mjs';
 import { checkin } from '../desk/bin/digest.mjs';
-import { phasesHead } from '../desk/bin/desk-q-model.mjs';
 import { archivePath } from '../desk/bin/queue-store.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -135,10 +134,11 @@ const total = Object.values(phases).reduce((a, b) => a + b, 0);
 t('DS-1703 AC1 the phases add up to within 5% of the duration', Math.abs(total - 9000) <= 0.05 * 9000, true);
 t('DS-1703 AC3 the three slowest phases, slowest first', JSON.stringify(slowestPhases({ phases: { a: 5, b: 50, c: 20, d: 30 } })), '[["b",50],["d",30],["c",20]]');
 t('DS-1703 AC3 a line from before phases were recorded has none', slowestPhases({ duration_ms: 5 }).length, 0);
-t('DS-1703 AC3 desk-q\'s repo screen shows the last pass\'s time and its three slowest phases',
-  phasesHead({ passLine: { duration_ms: 229000, phases: { setup: 1000, spawn: 121000, reconcile: 40000, 'live reads': 20400, verdict: 300 } } })[0]?.line,
+t('DS-1703 AC3 desk-q\'s line names the last pass\'s time and its three slowest phases',
+  phasesLines({ duration_ms: 229000, phases: { setup: 1000, spawn: 121000, reconcile: 40000, 'live reads': 20400, verdict: 300 } })[0],
   'last pass took 3m 49s; slowest: spawn 2m 1s · reconcile 40s · live reads 20s');
-t('DS-1703 AC3 and no line for a pass that recorded none', phasesHead({ passLine: { duration_ms: 5 } }).length, 0);
+t('DS-1703 AC3 a pass past an hour reads in hours and minutes', phasesLines({ duration_ms: 3_725_000, phases: { spawn: 3_725_000 } })[0], 'last pass took 1h 2m; slowest: spawn 1h 2m');
+t('DS-1703 AC3 and no line for a pass that recorded none', phasesLines({ duration_ms: 5 }).length + phasesLines(null).length, 0);
 t('DS-1703 AC2 a git call is named by its subcommand, its -C value skipped', callName('git', ['-C', '/x/y', 'fetch', 'origin', 'main']), 'git fetch origin');
 t('DS-1703 AC2 a node script is named by its file', callName(process.execPath, ['/a/b/queue.mjs', 'set', 'K-1']), 'queue.mjs set');
 // Read through the module's namespace, as a module that imported them by name reads them: live.
@@ -163,6 +163,18 @@ t('DS-1703 AC2 a subprocess the pass starts and awaits is named too, with the ph
 const { promisify: toPromise } = await import('node:util');
 t('DS-1703 AC2 execFile still promisifies to stdout and stderr', (await toPromise(CP.execFile)('echo', ['hi'])).stdout, 'hi\n');
 t('DS-1703 AC2 total counts every slow call', watch.total() === watch.calls().length && watch.total() >= 3, true);
+
+// The pass's own clock: a slow call before start() is the load's, the fields its line carries add up.
+const pc = passClock({ over: 400 });
+CP.execFileSync('sleep', ['0.5']);
+const before = Date.now();
+const startedAt = pc.start();
+pc.mark('reconcile');
+CP.execFileSync('sleep', ['0.1']);
+const fields = pc.fields();
+t('DS-1703 AC1 start() gives the pass\'s start as an ISO string', Date.parse(startedAt) >= before && startedAt === new Date(Date.parse(startedAt)).toISOString(), true);
+t('DS-1703 AC1 the clock\'s fields carry duration_ms and the phases, which add up to it', [Object.keys(fields.phases).join(), Object.values(fields.phases).reduce((a, b) => a + b, 0) === fields.duration_ms, fields.duration_ms >= 100].join(), 'setup,reconcile,true,true');
+t('DS-1703 AC2 a subprocess run before the pass starts is named under load', fields.slow_calls?.find((c) => c.cmd === 'sleep 0.5')?.phase, 'load');
 
 rmSync(root, { recursive: true, force: true });
 console.log(fails ? `${fails} failed` : 'all passed');
