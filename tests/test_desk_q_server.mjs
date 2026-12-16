@@ -258,6 +258,12 @@ const server3 = makeServer({ p: PORT, log: () => {}, events: { tickMs: 60_000, n
 await new Promise((r) => server3.listen(PORT, '127.0.0.1', r));
 const held = await call(bearer);
 t('a current listing is answered', held.status, 200);
+// An unchanged rebuild just under REREAD_MS keeps the listing's at, so the reread follows that at, not the rebuild.
+clockNow += REREAD_MS - 1000;
+await server3.feed.current({ fresh: true });
+clockNow += 2000;
+const aged = JSON.parse((await call(bearer, 'GET', `/api/model?at=${JSON.parse(held.text).at}`)).text);
+t('a listing REREAD_MS old is read again and sent whole, though a rebuild under that kept its at', [aged.same ?? false, aged.at], [false, clockNow]);
 clockNow += REREAD_MS + 1000;
 failing = true;
 t('once it is too old and the reread fails, it is refused', [(await call(bearer, 'GET', `/api/model?at=${JSON.parse(held.text).at}`)).status, (await call(bearer)).status], [500, 500]);
