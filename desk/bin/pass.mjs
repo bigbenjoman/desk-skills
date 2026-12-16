@@ -883,6 +883,7 @@ import {
   greenRead,
   unpushedRepair,
 } from './pass/repair-superseded.mjs';
+import { repoWatches } from './pass/repo-watches.mjs';
 import {
   blockedOf,
   crashVerdict,
@@ -1020,6 +1021,7 @@ import {
 import {
   decisionsRestart,
   refreshDelivered,
+  refreshDesignPark,
   refreshTicketFile,
   resumeKilled,
   resumeRound,
@@ -1096,8 +1098,6 @@ import {
   workerLabel,
 } from './port-lease.mjs';
 import {
-  postMergeDue,
-  postMergeWatch,
   prMergedAt,
   readPostMerge,
 } from './post-merge.mjs';
@@ -7617,7 +7617,10 @@ const SPAWN_HANDLERS = {
     q('park', a.key, '--kind', 'failure', a.line);
     report.parked.push(`${a.key}: ${a.line}`);
   },
-  'park-ask': (a) => {
+  'park-ask': (a, s) => {
+    // A design park whose issue changed the ticket file is not parked (pass/start-local.mjs refreshDesignPark).
+    const refreshed = a.design && !DRY ? refreshDesignPark(CTX, s.t) : null;
+    if (refreshed) return sayWait('rerun', `${a.key}: not parked on its design${refreshed.line}; its worktree setup reads the refreshed ticket on the next pass`);
     // A question for the person before any worker runs: no slot is taken.
     if (!DRY) q('park', a.key, '--kind', 'question', a.line);
     report.parked.push(`${a.key}: ${a.line}`);
@@ -9559,13 +9562,8 @@ if (!DRY && readHistory(STATE) === null) {
   const built = buildHistory({ state: STATE, queue: queue(), mergedPrs: () => ghMergedPrs(GH_REPO) });
   out.push(`eta history built: ${describeHistory(built).split('\n').join('; ')}`);
 }
-// Merged PRs are watched for reverts and a red default branch, once a day (post-merge.mjs). The repo's
-// default branch, not a named batch's base: a child is read there once its promotion has merged. The scan
-// stops at the soft deadline, and one due past it waits for the next pass.
-if (!DRY && !(postMergeDue({ state: STATE, queue: queue() }) && SOFT.defer('the post-merge watch: its scan stays due'))) {
-  const pm = postMergeWatch({ state: STATE, queue: queue(), repo: GH_REPO, branch: REPO_DEFAULT, cwd: MAIN, deadline: SOFT.deadline });
-  if (pm) out.push(pm);
-}
+// The post-merge watch and the design ref sweep, each once a day (pass/repo-watches.mjs).
+if (!DRY) out.push(...repoWatches({ state: STATE, repoState: E.repoStateOf(STATE), queue, repo: GH_REPO, branch: REPO_DEFAULT, cwd: MAIN, soft: SOFT }));
 // The Done move the merge driver held, once the merge reached the default branch or production
 // (pass/done-when.mjs decideDoneWhen).
 runSteps({
