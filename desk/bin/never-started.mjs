@@ -4,7 +4,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { batchPaths } from './desk-env.mjs';
-import { alive, filePid } from './dir-lock.mjs';
+import { fileHolder, filePid } from './dir-lock.mjs';
 import { processRows, workerProcs } from './worker-stop.mjs';
 import { workerWrote } from './worker-cost.mjs';
 import { neverStarted } from './pass/shared.mjs';
@@ -31,7 +31,7 @@ export function startNeverCame(t, { stateDir, liveSids, locked, now = Date.now()
 export function unstartedIn(q, { stateDir, ...how }) {
   const lock = join(stateDir, 'orchestrator.lock');
   const pid = existsSync(lock) ? filePid(lock) : undefined;
-  const locked = pid === undefined || (pid !== null && !alive(pid));
+  const locked = pid === undefined || (pid !== null && fileHolder(lock) === null);
   return new Set(Object.values(q?.tickets ?? {}).filter((t) => startNeverCame(t, { stateDir, locked, ...how })).map((t) => t.key));
 }
 

@@ -39,6 +39,7 @@ import {
   neverStep,
   openQuestion,
   ownPr,
+  parkKind,
   passRuns,
   personInputPark,
   personStepPark,
@@ -106,6 +107,7 @@ import {
 import {
   LOCAL_SHARE,
   cliNamesEnvironment,
+  designFetchSetting,
   featureRole,
   handOver,
   placement,
@@ -169,6 +171,7 @@ import {
 } from './desk-q-eta.mjs';
 import {
   alive,
+  fileHolder,
   lock as takeDirLock,
   sleepSync,
   tryLockFile,
@@ -426,7 +429,7 @@ function placeOpts(q, key, location) {
   const cloud = location === 'cloud';
   const env = cloud ? cloudEnvironment() : null;
   return { feature: featureRole(q.feature === true ? { spine: q.spine, owners: q.owners } : null, key),
-    env, cli: env?.id ? cliNamesEnvironment() : null, share: cloud ? workerLocalShare() : 0, key };
+    env, cli: env?.id ? cliNamesEnvironment() : null, designFetch: designFetchSetting(location), share: cloud ? workerLocalShare() : 0, key };
 }
 // Where a ticket runs as its lever draw reads it, from its triage record `r` and placeOpts `opts`, at a
 // `cloud local=<n>%` Worker location: 'local' where placement keeps it here, its own reasons or the
@@ -516,10 +519,8 @@ function liveOf(t) {
 // The pass lock only covers the seconds a pass runs, so also read the heartbeats pass.mjs writes per
 // queue file: one for a different queue, fresher than 15 minutes (LIVE_MS), is a live batch between passes.
 function liveOrchestrator() {
-  try {
-    const { pid } = JSON.parse(readFileSync(join(stateDir(), 'orchestrator.lock'), 'utf8'));
-    if (pid !== process.pid) { process.kill(pid, 0); return `pid ${pid}`; }
-  } catch { /* no live pass right now */ }
+  const pid = fileHolder(join(stateDir(), 'orchestrator.lock'));
+  if (pid && pid !== process.pid) return `pid ${pid}`;
   try {
     const dir = join(stateDir(), 'orchestrators');
     for (const f of existsSync(dir) ? readdirSync(dir) : []) {
@@ -664,10 +665,9 @@ const neverCameUp = (t) => startNeverCame(t, { stateDir: stateDir(), locked: tru
 function passRunning() {
   const passLock = join(stateDir(), 'orchestrator.lock');
   if (!existsSync(passLock)) return false;
-  try {
-    const { pid } = JSON.parse(readFileSync(passLock, 'utf8'));
-    return pid !== process.ppid && alive(pid);
-  } catch { return true; }
+  try { JSON.parse(readFileSync(passLock, 'utf8')); } catch { return true; }
+  const pid = fileHolder(passLock);
+  return pid !== null && pid !== process.ppid;
 }
 
 // Read before the queue lock (the registry read can outlast another writer's wait for it), for the
@@ -773,6 +773,26 @@ const unmergedBlockers = (q, t, keys) => {
   const outside = String(t.held_outside ?? '').split('|');
   return keys.filter((p) => (q.tickets[p] ? !mergedCurrent(q.tickets, p) : outside.includes(p)));
 };
+
+// `release <KEY>` on ticket t held behind blockers (a dependency hold, park kind hold): released once every
+// blocker has merged its current work, as merge-driver.sh release_chain releases it, back to triaged at
+// the front of the spawn order. A requeue refuses a held ticket and names release, so this is the one
+// command that ends such a hold by hand. One still behind an unmerged blocker, or a blocker in no batch
+// (held_outside, which pass.mjs lifts once it is Done on the base), is refused naming them; so is any
+// other park, which release has no business ending. -> the words saying so.
+function releaseMergedHold(q, t, now = new Date().toISOString()) {
+  const blockers = blockersOf(t);
+  if (!isHeld(t) || parkKind(t) !== 'hold' || !blockers.length) {
+    throw new Error(`${t.key} is not held for capacity, nor held behind blockers (state ${t.state}${t.park?.kind ? `, park kind ${t.park.kind}` : ''}), so there is nothing to release. Nothing written`);
+  }
+  const outside = String(t.held_outside ?? '').split('|').filter((p) => p && !blockers.includes(p));
+  const pending = [...unmergedBlockers(q, t, blockers), ...outside];
+  if (pending.length) {
+    throw new Error(`${t.key} is held behind ${pending.join(', ')}, which ${pending.length === 1 ? 'has' : 'have'} not merged${outside.length ? ` (${outside.join(', ')} in no batch: pass.mjs lifts ${outside.length === 1 ? 'it' : 'them'} once Done on the base)` : ''}: it is released once ${pending.length === 1 ? 'it merges' : 'they merge'}. Nothing written`);
+  }
+  Object.assign(t, { state: 'triaged', park: null, held_by: null, freed_from: null, ...(t.held_outside ? { held_outside: null } : {}), updated_at: now });
+  return `${t.key} released: every blocker merged (${blockers.join(', ')}), so it is triaged again and ${toFront(q, t.key)}`;
+}
 
 // A done ticket's PR that is still open, as the pass last read it (pr_status.state is GitHub's OPEN,
 // CLOSED or MERGED; a PR never read counts as open): its number, else null. Its PR is result.pr, else
@@ -2034,8 +2054,9 @@ switch (cmd) {
   // Ends a capacity hold (hold --for), back to the state it was held from.
   case 'release': {
     const [key, ...extra] = args;
-    if (!key || extra.length) throw new Error('usage: queue.mjs release <TICKET>   (ends a hold --for)');
-    const said = releaseCapacity(ticket(q, key));
+    if (!key || extra.length) throw new Error('usage: queue.mjs release <TICKET>   (ends a hold --for, or a hold behind blockers that have all merged)');
+    const t = ticket(q, key);
+    const said = capacityHold(t) ? releaseCapacity(t) : releaseMergedHold(q, t);
     save(q);
     console.log(said);
     break;
@@ -2531,6 +2552,21 @@ switch (cmd) {
       applySet(t, [...shippedSet(foreign ? { ...t, pr_status: null } : t, `PR #${pr} merged by the merge driver`, Number(pr), new Date(when).toISOString()).slice(2),
         ...(foreign ? ['pr_status=null'] : []), `shipped_pr=${pr}`]);
     }
+    // Its own PR merged while the queue has it waiting for a worker again (a plan re-seeded over its done
+    // record, say): it is done, or the merge driver reads it as gone round again since (batch-state.mjs
+    // reworked) and holds what waits on it for ever, and the pass leaves it ready but never respawns it.
+    // A PR a requeue kept as merged (merged_pr) is a rework sent on, and a fix try not finished is one
+    // being sent: either keeps its state. A parked one is left as its worker left it, for the pass to send
+    // back for its after-merge steps (DS-796).
+    const revived = pr != null && ['queued', 'triaged'].includes(t.state) && !(t.fix && !t.fix.finished)
+      && [t.result?.pr, t.draft_pr].some((n) => n != null && Number(n) === Number(pr))
+      && !mergedPrs(t).some((x) => x.pr === Number(pr));
+    if (revived) {
+      const was = t.state;
+      Object.assign(t, { state: 'done', park: null, handoff: null, handoff_stage: null, resume: null });
+      if (Number(t.pr_status?.pr) === Number(pr)) Object.assign(t.pr_status, { state: 'MERGED', merged_at: t.pr_status.merged_at ?? new Date(when).toISOString() });
+      console.log(`${key} was ${was} with its PR #${pr} merged: recorded done`);
+    }
     const first = t.merged_at == null;
     t.merged_at ??= new Date(when).toISOString();
     // A merged PR no longer waits on anyone: its held-green record (merge-driver.sh held_green) goes.
@@ -2547,6 +2583,15 @@ switch (cmd) {
     t.updated_at = new Date().toISOString();
     save(q);
     console.log(`${key} merged at ${t.merged_at}`);
+    if (revived) {
+      // What waits on it now: the merge driver releases each on its next loop (woken here), the pass where none runs.
+      const freed = Object.values(q.tickets).filter((x) => isHeld(x) && parkKind(x) === 'hold' && blockersOf(x).includes(key));
+      const ready = freed.filter((x) => !unmergedBlockers(q, x, blockersOf(x)).length && !x.held_outside).map((x) => x.key);
+      if (freed.length) {
+        wakeMergeDriver(stateDir());
+        console.log(`held behind it: ${freed.map((x) => x.key).join(', ')}${ready.length ? `; every blocker of ${ready.join(', ')} has merged, so the merge driver releases ${ready.length === 1 ? 'it' : 'them'} on its next loop (or queue.mjs release <TICKET>)` : ''}`);
+      }
+    }
     if (pr == null && t.merge.pr == null) console.log(`${key}'s merge is recorded with its PR missing: no --pr was given`);
     console.log(describeHistory(recordMerge({ state: stateDir(), queue: q, key, mergedPrs: () => ghMergedPrs(ghRepo()) })));
     const est = recordEstimateMerge(stateDir(), key, t.merged_at);

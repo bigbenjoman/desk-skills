@@ -1,0 +1,13 @@
+{
+  "_source": "recorded 2026-12-09 from `desk-jira get DS-1227 --json` (the fields design-backfill.mjs reads; the description's longer sections trimmed)",
+  "key": "DS-1227",
+  "fields": {
+    "status": { "name": "Done", "statusCategory": { "key": "done" } },
+    "resolutiondate": "2026-12-02T08:07:25.390+0000",
+    "assignee": { "accountId": "557058:d299d951-0e4d-484b-9861-af76056929dd", "displayName": "Ben Lavender" },
+    "attachment": [
+      { "id": "10037", "filename": "usage-7d-month.png", "mimeType": "image/png", "size": 186905 }
+    ],
+    "description": "h2. Problem\nIn desk-q's Usage tab (view 6), the subscriptions table's long-window column mixes two window names of different widths.\n\nh2. Acceptance criteria\n# AC1: Given a seven-day login and a monthly Kimi login, when the Usage tab is drawn, then each row's window label sits in its own column before the bar.\n\nh2. Verification\n* Manual: open desk-q, press 6, and compare with the attached screenshot.\n\nh2. Design\nTerminal output only. The target layout, from Ben on 2026-12-01:\n{noformat}\n    Limit\n7d  ███····· 25% Tue 06:00\n{noformat}\n\nh2. Out of scope\n* The 5H column's layout.\n\nh2. Decisions\n* 2026-12-01 Ben: the window label goes first in its own column with a blank header, then \"Limit\".\n"
+  }
+}

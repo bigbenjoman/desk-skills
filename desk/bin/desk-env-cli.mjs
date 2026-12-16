@@ -612,13 +612,14 @@ try {
         // A lever with more than two arms prints the value this ticket's pin gave it, else off, as
         // desk's own reads take it (lever-pin.mjs leverValueFor): the row names no value. One with a
         // row_value that is on with no value (the row names it, or a pin from when it had two arms
-        // has it on) prints that. The registry imports desk-env.mjs, so it is loaded without await.
+        // has it on) prints that, and one with row_set on with no value prints on. The registry imports
+        // desk-env.mjs, so it is loaded without await.
         const value = leverValue(args[0]);
         if (value) { console.log(value); break; }
         import('./lever-registry.mjs').then(({ REGISTRY, isValued }) => {
           const reg = REGISTRY[args[0]];
           const on = leverOn(args[0], l);
-          console.log(!isValued(reg) ? (on ? 'on' : 'off') : on && reg.row_value ? reg.row_value : 'off');
+          console.log(!isValued(reg) || (on && reg.row_set) ? (on ? 'on' : 'off') : on && reg.row_value ? reg.row_value : 'off');
           if (!LEVERS.includes(args[0])) console.error(`desk-env: "${args[0]}" is not a lever desk knows (${known}); read as off`);
         }, (e) => { console.error(`desk-env levers: the lever registry: ${e.message}`); process.exitCode = 1; });
         break;
@@ -886,6 +887,8 @@ try {
         // A restarted watch keeps what the last one recorded, so its recent signals still hold.
         let record = stateFolder ? readHarmRecord(stateFolder) : null;
         let recordUnwritten = null;
+        // macOS swap is read through leases.mjs's sampler, imported here since it imports desk-env.
+        const { sampleLoad } = await import('./leases.mjs');
         for (;;) {
           // A sample whose processes cannot be read is skipped, said once until ps reads again.
           let heavy = null;
@@ -905,7 +908,7 @@ try {
           const stops = stateFolder ? readStops(stateFolder) : null;
           const reclaimed = RC.reclaimTick({ now, settings: reclaim, read: vmmemNow, file: reclaimLogFile(), by: 'watch', everyMs: intervalMs });
           if (reclaimed) console.log(reclaimed);
-          const h = harmStep(harm, { now, ...harmSample(), workers: tail.chunks, availGiB: avail, stops }, { ...thresholds, lowAvailGiB: cfg.band });
+          const h = harmStep(harm, { now, ...harmSample({ load: sampleLoad }), workers: tail.chunks, availGiB: avail, stops }, { ...thresholds, lowAvailGiB: cfg.band });
           harm = h.state;
           for (const l of h.lines) console.log(l);
           if (stateFolder && (h.lines.length || h.standing.length)) {

@@ -312,11 +312,14 @@ export function undo({ repo, lever, configRoot = deskConfigRoot(), now = new Dat
       // Back to an earlier call by hand, pinned to its value again; back to a plain state (a lever that
       // was simply off, or paused) with no value, so it reads as that state and is not pinned. A lever
       // with more than two arms takes back the value it was kept on or set to.
+      // A lever set by hand `on` or `off` while it had two arms, with no value of its own now (`legacy`,
+      // leverStatesIn), is pinned to that arm again in the shape levers decide wrote it then.
       const valued = valuedLever && restored.value != null && ['overridden', ...KEPT_STATES].includes(restored.state);
-      const to = restored.state === 'overridden' && !valued ? restored.value : restored.state;
+      const legacyArm = restored.state === 'overridden' && restored.value == null && restored.legacy ? restored.legacy : null;
+      const to = legacyArm ?? (restored.state === 'overridden' && !valued ? restored.value : restored.state);
       const override = {
         kind: 'override', lever, actor: BY_HAND, reason_code: 'ben_override', at, from: cur.state, to,
-        ...(restored.state === 'overridden' || valued ? { value: restored.value } : {}), restores: { id: restored.id, at: restored.at },
+        ...(legacyArm ? { value: legacyArm } : restored.state === 'overridden' || valued ? { value: restored.value } : {}), restores: { id: restored.id, at: restored.at },
         decision_id: id, undoes_event: last.id, ...(last.decision_id ? { undoes: last.decision_id } : {}),
         reason: `undid ${last.decision_id ? `decision ${last.decision_id}` : 'the last change by hand'} with levers undo: back to ${to}${valued ? ` on ${restored.value}` : ''}`,
       };
