@@ -1,6 +1,6 @@
 // suite: dir-lock pid reuse (a lock whose holder pid now belongs to a process started after it is stale)
 // layer: L2
-// covers: desk/bin/dir-lock.mjs desk/bin/batches.mjs desk/bin/borrow.mjs
+// covers: desk/bin/dir-lock.mjs desk/bin/ps-rows.mjs desk/bin/batches.mjs desk/bin/borrow.mjs
 // After a reboot the dead holder's pid can belong to another live process. A lock must then read as
 // stale, not held, or every taker stalls behind it.
 import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';

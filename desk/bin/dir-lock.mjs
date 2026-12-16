@@ -10,9 +10,9 @@
 //   unlock(dir?)                                         -> lets go of dir, or of every lock this process holds
 //   withDirLock(dir, fn, opts)                           -> fn()'s result, the lock held around it (lock()'s opts)
 //   tryLockFile(file, fields) / unlockFile(file?)        -> the same, for a lock that is a {pid} JSON file
-import { spawnSync } from 'node:child_process';
 import { closeSync, existsSync, fchmodSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { runPs } from './ps-rows.mjs';
 
 const held = new Set();
 export const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -22,7 +22,7 @@ export const alive = (pid) => { try { process.kill(pid, 0); return true; } catch
 // locale, on darwin and linux alike; it is whole seconds, rounded down. Bounded well inside
 // clearStale's 5 seconds, since it runs under the clearing lock.
 export const pidStartMs = (pid) => {
-  const r = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: 2_000, env: { ...process.env, LC_ALL: 'C', TZ: 'UTC0' } });
+  const r = runPs('lstart=', { LC_ALL: 'C', TZ: 'UTC0' }, { pids: [pid], timeout: 2_000 });
   const ms = r.status === 0 ? Date.parse(`${r.stdout.trim()} GMT`) : NaN;
   return Number.isFinite(ms) ? ms : null;
 };
