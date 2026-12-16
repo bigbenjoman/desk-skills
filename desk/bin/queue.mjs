@@ -46,6 +46,7 @@ import {
   prStatusOf,
   readQueue,
   readTriage,
+  shippedElsewhereOf,
   shippedSet,
   sizePark,
   spineHolds,
@@ -2551,7 +2552,11 @@ switch (cmd) {
     // this repo counts: needs-you records another repo's PR here by number (elsewhereDone), saying so with
     // --elsewhere, and a local done_by of the same number must not read that as merged. The caller says it,
     // rather than a url compared with the remote's spelling, which a rename leaves behind (pass.mjs hereRepo).
-    const doneBy = pr != null && elsewhere == null
+    // The ticket's own record says it too: where elsewhereDone's second write failed, the pass retries it
+    // from the kept status with no --elsewhere, and the summary (batch-state.mjs shippedElsewhere) still
+    // names that PR as another repo's.
+    const foreignHere = pr != null && shippedElsewhereOf(t.result?.summary)?.pr === Number(pr);
+    const doneBy = pr != null && elsewhere == null && !foreignHere
       ? Object.values(q.tickets).filter((o) => o !== t && o.done_by?.pr != null && Number(o.done_by.pr) === Number(pr)) : [];
     for (const o of doneBy) {
       if (o.merged_at != null) continue;

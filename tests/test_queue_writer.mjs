@@ -248,6 +248,30 @@ for (const state of ['MERGED', 'CLOSED']) {
   }
 }
 
+// DS-1715: needs-you's elsewhereDone recorded F done on another repo's PR #880 (its summary says so), and its
+// --elsewhere merge record failed. The pass retries from the kept MERGED status with no --elsewhere: a local
+// ticket done by this repo's PR #880, which never merged, must not get a merge time from it.
+{
+  const at = '2026-12-15T22:26:00.000Z';
+  const f = fixture({ version: 1, batch: 'b', base: 'feat/batch', tickets: {
+    A: tk('A', { state: 'done', done_by: { pr: 880 } }),
+    F: tk('F', { state: 'done', result: { pr: 880, summary: 'shipped outside its worker: you said done; PR #880 merged in other/repo' },
+      pr_status: { pr: 880, state: 'MERGED', merged_at: at, url: 'https://github.com/other/repo/pull/880' } }),
+    G: tk('G', { state: 'done', result: { pr: 881, summary: 'shipped outside its worker: you said done; PR #880 merged in other/repo' } }),
+    H: tk('H', { state: 'done', done_by: { pr: 881 } }),
+  } });
+  const qm = (...args) => spawnSync(process.execPath, [join(B, 'queue.mjs'), ...args], {
+    encoding: 'utf8', env: { ...process.env, DESK_QUEUE: f, DESK_AUTOPILOT_STATE: join(dirname(f), 'state') },
+  });
+  t('DS-1715 the pass\'s retry of a foreign merge record succeeds', qm('merged', 'F', at, '--pr', '880').status, 0);
+  let q = read(f);
+  t('DS-1715 the retry records F\'s merge, and no local done_by ticket\'s', `${q.tickets.F.merged_at} ${q.tickets.A.merged_at}`, `${at} undefined`);
+  // A summary naming another PR number does not stop this repo's own PR #881 finishing its done_by ticket.
+  qm('merged', 'G', at, '--pr', '881');
+  q = read(f);
+  t('DS-1715 a summary naming another PR leaves this PR\'s done_by fan-out', q.tickets.H.merged_at, at);
+}
+
 // AC6, AC7: done tickets whose PR merged or closed move to the archive; one still open stays.
 {
   const f = fixture({ version: 2, batch: 'b', tickets: {
