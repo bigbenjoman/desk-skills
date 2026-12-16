@@ -1,12 +1,14 @@
 // suite: dir-lock pid reuse (a lock whose holder pid now belongs to a process started after it is stale)
 // layer: L1
-// covers: desk/bin/dir-lock.mjs
+// covers: desk/bin/dir-lock.mjs desk/bin/batches.mjs desk/bin/borrow.mjs
 // After a reboot the dead holder's pid can belong to another live process. A lock must then read as
-// stale, not held, or every taker stalls behind it (supervisor.lock held by fontworker for 15 hours).
+// stale, not held, or every taker stalls behind it.
 import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { pidStartMs, tryLock, tryLockFile, unlock, unlockFile } from '../desk/bin/dir-lock.mjs';
+import { orchestratorHolder, supervisorHolder } from '../desk/bin/batches.mjs';
+import { tryBorrowLock } from '../desk/bin/borrow.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -32,6 +34,28 @@ try {
 
   writeFileSync(file, JSON.stringify({ pid }));
   t('a file lock with no since and a live pid is held', tryLockFile(file), pid);
+
+  // A caller that only looks (the supervisor's check before it takes its own lock) reads the same way.
+  const orch = join(S, 'orchestrator.lock');
+  writeFileSync(orch, JSON.stringify({ pid, since: new Date(hourAgo).toISOString() }));
+  writeFileSync(file, JSON.stringify({ pid, since: new Date(hourAgo).toISOString() }));
+  t('a pass lock whose live pid started after its since has no holder', orchestratorHolder(S), null);
+  t('nor has such a supervisor lock', supervisorHolder(S), null);
+  writeFileSync(orch, JSON.stringify({ pid, since: new Date(Date.now() + 2_000).toISOString() }));
+  writeFileSync(file, JSON.stringify({ pid, since: new Date(Date.now() + 2_000).toISOString() }));
+  t('a pass lock whose live pid started before its since is held by it', orchestratorHolder(S), pid);
+  t('and so is such a supervisor lock', supervisorHolder(S), pid);
+
+  const borrow = join(S, 'desk-borrow.lock.d');
+  mkdirSync(borrow);
+  writeFileSync(join(borrow, 'pid'), String(pid));
+  utimesSync(join(borrow, 'pid'), hourAgo / 1000, hourAgo / 1000);
+  const got = tryBorrowLock({ dir: S });
+  t('a borrow lock whose live pid started after its pid file was written is taken', got.ok, true);
+  got.release?.();
+  mkdirSync(borrow);
+  writeFileSync(join(borrow, 'pid'), String(pid));
+  t('a borrow lock whose live pid started before its pid file was written is held', tryBorrowLock({ dir: S }).holder, pid);
 
   const dir = join(S, 'queue.lock');
   mkdirSync(dir);

@@ -18,16 +18,19 @@ export const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuff
 export const lockPid = (dir) => { try { return Number(readFileSync(join(dir, 'pid'), 'utf8').trim()) || null; } catch { return null; } };
 export const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 // When `pid`'s process started, in ms, or null when ps cannot say. lstart is read in UTC and the C
-// locale, on darwin and linux alike; it is whole seconds, rounded down.
+// locale, on darwin and linux alike; it is whole seconds, rounded down. Bounded well inside
+// clearStale's 5 seconds, since it runs under the clearing lock.
 export const pidStartMs = (pid) => {
-  const r = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C', TZ: 'UTC0' } });
+  const r = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: 2_000, env: { ...process.env, LC_ALL: 'C', TZ: 'UTC0' } });
   const ms = r.status === 0 ? Date.parse(`${r.stdout.trim()} GMT`) : NaN;
   return Number.isFinite(ms) ? ms : null;
 };
 // A live pid is still not the holder when its process started after the lock was taken: after a
 // reboot the dead holder's pid can belong to another process. `sinceMs` is when the lock was taken.
 const reused = (pid, sinceMs) => { const s = sinceMs ? pidStartMs(pid) : null; return s != null && s > sinceMs + 1_000; };
-const pidFileMs = (dir) => { try { return statSync(join(dir, 'pid')).mtimeMs; } catch { return null; } };
+// `pid` still holds a lock taken at `sinceMs` (null when unknown): it runs, and is the process that took it.
+export const holds = (pid, sinceMs) => alive(pid) && !reused(pid, sinceMs);
+export const pidFileMs = (dir) => { try { return statSync(join(dir, 'pid')).mtimeMs; } catch { return null; } };
 const fileSinceMs = (file) => { try { return Date.parse(JSON.parse(readFileSync(file, 'utf8')).since) || null; } catch { return null; } };
 
 // One with no pid yet is between its mkdir and its write, unless it has sat that way for a minute
@@ -39,7 +42,7 @@ function stale(dir, pidOf = lockPid, unwrittenMs = 60_000, maxAgeMs = 0, sinceOf
   try {
     const age = Date.now() - statSync(dir).mtimeMs;
     if (maxAgeMs && age > maxAgeMs) return true;
-    return pid ? !alive(pid) || reused(pid, sinceOf(dir)) : age > unwrittenMs;
+    return pid ? !holds(pid, sinceOf(dir)) : age > unwrittenMs;
   } catch { return false; } // already gone
 }
 
@@ -113,6 +116,8 @@ export function withDirLock(dir, fn, opts = {}) {
 // taken, else the holder's pid (null while unreadable). Let go on exit while it still names this process.
 const heldFiles = new Set();
 export const filePid = (file) => { try { return Number(JSON.parse(readFileSync(file, 'utf8')).pid) || null; } catch { return null; } };
+// The pid that still holds file lock `file` (holds), or null: for a caller that only looks.
+export const fileHolder = (file) => { const pid = filePid(file); return pid && holds(pid, fileSinceMs(file)) ? pid : null; };
 export function tryLockFile(file, fields = {}) {
   mkdirSync(dirname(file), { recursive: true });
   for (;;) {
