@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Repos } from './repos.jsx';
 import { LIVE_SESSION } from './queue.jsx';
@@ -119,6 +119,26 @@ describe('the Repos table', () => {
     render(<Repos path="/repos" go={vi.fn()} snapshot={{ at: ago(0), repos: HOME.repos }} get={get} />);
     expect(rowOf('acme__desk-skills')).toBeTruthy();
     expect((await screen.findByRole('alert')).textContent).toBe("The server didn't answer. The table shows the last snapshot.");
+  });
+
+  it('reads the table again once per repo event, not for a tickets or machine-wide event', async () => {
+    const get = vi.fn(async () => json(HOME));
+    const snap = { at: ago(0), repos: HOME.repos, no_batch: [], tickets: {}, needs_you: { count: 25 } };
+    const { rerender } = render(<Repos path="/repos" go={vi.fn()} snapshot={snap} get={get} />);
+    const show = (s) => rerender(<Repos path="/repos" go={vi.fn()} snapshot={s} get={get} />);
+    const reads = () => get.mock.calls.filter(([u]) => u === '/api/repos').length;
+    await waitFor(() => expect(reads()).toBe(1));
+    // A `tickets` event, then a `home` event whose no_batch list is a new array with the same names.
+    const ticketsMoved = { ...snap, tickets: { acme__x: [{ key: 'X-1' }] } };
+    show(ticketsMoved);
+    show({ ...ticketsMoved, no_batch: [], needs_you: { count: 26 } });
+    await act(async () => {});
+    expect(reads()).toBe(1);
+    // A `repo` event.
+    show({ ...ticketsMoved, no_batch: [], repos: HOME.repos.map((r, i) => (i === 0 ? { ...r, ready: 18 } : r)) });
+    await waitFor(() => expect(reads()).toBe(2));
+    await act(async () => {});
+    expect(reads()).toBe(2);
   });
 });
 

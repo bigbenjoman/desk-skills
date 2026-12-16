@@ -199,18 +199,63 @@ describe('reading the queue', () => {
     expect(get).toHaveBeenCalledWith('/api/repos/acme__desk-skills%3ADS-631');
   });
 
-  it('reads the queue again whenever the snapshot changes, though its time does not', async () => {
+  // The snapshot as connection.jsx leaves it after each event: only the slices the event names are new.
+  const A = 'acme__desk-skills', B = 'acme__other';
+  const SNAP = { at: ago(0), repos: [{ slug: A, ready: 2 }, { slug: B, ready: 1 }], tickets: { [A]: [], [B]: [] }, needs_you: { count: 1 } };
+  const repoEvent = (s, slug) => ({ ...s, repos: s.repos.map((r) => (r.slug === slug ? { ...r, ready: r.ready + 1 } : r)) });
+  const ticketsEvent = (s, slug) => ({ ...s, tickets: { ...s.tickets, [slug]: [{ key: 'X-1' }] } });
+  const homeEvent = (s) => ({ ...s, needs_you: { count: s.needs_you.count + 1 } });
+  const mountQueue = async (path = `/repos/${A}`) => {
     let q = queue();
     const get = vi.fn(async () => json(q));
-    const snap = { at: ago(0), repos: [] };
-    const { rerender } = render(<Queue path="/repos/acme__desk-skills" go={vi.fn()} snapshot={snap} get={get} />);
+    const view = render(<Queue path={path} go={vi.fn()} snapshot={SNAP} get={get} />);
     await screen.findByRole('heading', { name: 'desk-skills', level: 1 });
+    const show = (snapshot) => view.rerender(<Queue path={path} go={vi.fn()} snapshot={snapshot} get={get} />);
+    return { get, show, change: (next) => { q = next; } };
+  };
+
+  it("makes no request for an event that changes only another repo, or the machine's figures", async () => {
+    const { get, show } = await mountQueue();
+    let s = SNAP;
+    for (const step of [(x) => repoEvent(x, B), (x) => ticketsEvent(x, B), homeEvent]) { s = step(s); show(s); }
+    await act(async () => {});
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads the queue again, once, when its own repo's summary or tickets change", async () => {
+    const { get, show, change } = await mountQueue();
     expect(rowsIn('ready')).toEqual(['DS-615', 'DS-660']);
-    q = queue({ rows: ROWS.filter((x) => x.key !== 'DS-660') });
-    // A tickets or repo event lands on the snapshot held without moving its `at`.
-    rerender(<Queue path="/repos/acme__desk-skills" go={vi.fn()} snapshot={{ ...snap, tickets: {} }} get={get} />);
+    change(queue({ rows: ROWS.filter((x) => x.key !== 'DS-660') }));
+    const s = repoEvent(SNAP, A);
+    show(s);
     await waitFor(() => expect(rowsIn('ready')).toEqual(['DS-615']));
     expect(get).toHaveBeenCalledTimes(2);
+    show(ticketsEvent(s, A));
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(3));
+  });
+
+  it('reads a repo with no batch again once home stops listing it, not for other repos leaving the list', async () => {
+    const idle = 'acme__idle';
+    const get = vi.fn(async () => json({ ...queue({ rows: [] }), id: idle, slug: idle, name: 'idle', repo: 'idle' }));
+    const at = { at: ago(0), repos: [{ slug: A, ready: 2 }], tickets: { [A]: [] }, no_batch: ['idle', 'spare'] };
+    const view = render(<Queue path={`/repos/${idle}`} go={vi.fn()} snapshot={at} get={get} />);
+    await screen.findByRole('heading', { name: 'idle', level: 1 });
+    const show = (snapshot) => view.rerender(<Queue path={`/repos/${idle}`} go={vi.fn()} snapshot={snapshot} get={get} />);
+    show({ ...at, no_batch: ['idle'] });
+    show({ ...at, no_batch: ['idle'], needs_you: { count: 2 } });
+    await act(async () => {});
+    expect(get).toHaveBeenCalledTimes(1);
+    show({ ...at, no_batch: [] });
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+  });
+
+  it("reads a named batch's queue again for its repo's events only", async () => {
+    const { get, show } = await mountQueue(`/repos/${A}:DS-631`);
+    show(repoEvent(SNAP, B));
+    await act(async () => {});
+    expect(get).toHaveBeenCalledTimes(1);
+    show(ticketsEvent(SNAP, A));
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
   });
 
   it('says a pass time the way the headers do', () => {
