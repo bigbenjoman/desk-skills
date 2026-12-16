@@ -250,10 +250,10 @@ export function setupMediansText(slug, m) {
 
 // The pass's phases, timed back to back from `start` (epoch ms): `mark(name)` ends the phase running and
 // starts `name`, and `end(at)` ends the last at `at` and gives { name: ms } in the order run, a phase
-// run twice summed. With no gap between phases they add up to `at - start`. The first is `first`.
-export function phaseClock(start, { first = 'setup', now = Date.now } = {}) {
+// run twice summed. With no gap between phases they add up to `at - start`. The first is `setup`.
+export function phaseClock(start, { now = Date.now } = {}) {
   const ms = {};
-  let current = first, from = start;
+  let current = 'setup', from = start;
   const close = (at) => { ms[current] = (ms[current] ?? 0) + Math.max(0, at - from); from = Math.max(from, at); };
   return {
     get current() { return current; },
@@ -293,8 +293,8 @@ export function callName(cmd, args = []) {
 // Times every subprocess this process runs from now on, whichever module calls it: spawnSync,
 // execFileSync and execSync as they return, spawn, execFile and exec once the child closes. Each that took
 // `over` ms or more is kept with the phase running as it started (`phase()`).
-// -> { calls(): [{ cmd, ms, phase }] slowest first, at most `keep`; total(): how many in all }. Installed once a process.
-export function watchSlowCalls({ phase = () => null, over = SLOW_CALL_MS, keep = SLOW_CALLS_KEPT, now = Date.now } = {}) {
+// -> { calls(): [{ cmd, ms, phase }] slowest first, at most SLOW_CALLS_KEPT; total(): how many in all }. Installed once a process.
+export function watchSlowCalls({ phase = () => null, over = SLOW_CALL_MS, now = Date.now } = {}) {
   const slow = [];
   let depth = 0;
   const done = (name, cmd, args, t0, at) => {
@@ -324,7 +324,7 @@ export function watchSlowCalls({ phase = () => null, over = SLOW_CALL_MS, keep =
   for (const name of ['spawn', 'execFile', 'exec']) cp[name] = async(cp[name], name);
   // Modules that imported these by name read the wrapped ones from here on.
   syncBuiltinESMExports();
-  return { calls: () => [...slow].sort((a, b) => b.ms - a.ms).slice(0, keep), total: () => slow.length }; // cut-ok: a list
+  return { calls: () => [...slow].sort((a, b) => b.ms - a.ms).slice(0, SLOW_CALLS_KEPT), total: () => slow.length }; // cut-ok: a list
 }
 
 const isMain = (() => {
