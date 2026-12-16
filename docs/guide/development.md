@@ -155,6 +155,9 @@ its file with `_` and `.` as `-` (`test-ci-mjs` for `test_ci.mjs`), since §4 Lo
 names take only lowercase letters, digits and `-`. Only the newest such status
 counts, only a success, and only one posted by desk's GitHub App: its bot user's id and the App's id
 are the `DESK_APP_BOT_ID` and `DESK_APP_ID` repo variables, and with either unset nothing counts.
+`local-gate.mjs` posts it as that App: the mirror's, from the Keychain items `desk-github-app-id` and
+`desk-github-app-key`, which needs Commit statuses write, with a token minted for the one repo and
+statuses write alone. With no token it posts nothing and the push goes ahead.
 `test_lint.sh` and the browser suites always run. A push reads no status.
 The one check named `tests` passes only when every shard and the bash 3.2 check did, and names each
 failed shard's suites. To refresh the committed durations from a green run on main:
