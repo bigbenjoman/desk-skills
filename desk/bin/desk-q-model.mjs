@@ -39,6 +39,7 @@ import {
   prStatusOf,
   promotionWords,
   readJsonOrRefuse,
+  readQueueSeen,
   routedOpen,
   sessionClaim,
   slotHeldBy,
@@ -390,6 +391,7 @@ import {
   HUMAN_CAPABILITY,
   PARK_CAUSES,
 } from './park-cause.mjs';
+import { parsedFile } from './parse-cache.mjs';
 import * as PM from './pass-metrics.mjs';
 import {
   heldHoldOf,
@@ -1348,7 +1350,7 @@ const triagingText = (r) => {
 function readTriageRecord(stateDir, key) {
   const p = join(stateDir, 'triage', `${key}.json`);
   if (!existsSync(p)) return null;
-  try { return readJsonOrRefuse(p, `re-run triage.sh ${key}`); } catch { return { summary: '(triage record unreadable)' }; }
+  try { return parsedFile('triage record', p, () => readJsonOrRefuse(p, `re-run triage.sh ${key}`)); } catch { return { summary: '(triage record unreadable)' }; }
 }
 // Ticket `key`'s triage record in the state folder of `at`, a listing's repo object (`stateDir`), which
 // reads each record once and drops them with the listing.
@@ -1535,12 +1537,23 @@ function batchNames(c, repoName, batch, q) {
   return { name: `${repoName} · ${batch}${base}`, repo: repoName, word: `${repoName}:${batch}`, id: `${c.slug}:${batch}` };
 }
 
+// A batch's queue as loadBatch and lightBatch read it, parsed again only once it or its archive changes
+// (batch-state.mjs readQueueSeen): read it, never change it.
+const readBatchQueue = (queuePath) => readQueueSeen(queuePath, (p) => attachArchive(readJsonOrRefuse(p, 'restore it, or start a new batch there'), p));
+// lastBeat's answer, read again only once a heartbeat in the batch's state folder changes, comes or goes.
+function beatSeen(stateDir, queuePath) {
+  const dir = join(stateDir, 'orchestrators');
+  let names = [];
+  try { names = readdirSync(dir).sort(); } catch { /* no heartbeats */ }
+  return parsedFile(`heartbeat ${queuePath}`, [dir, ...names.map((n) => join(dir, n))], () => lastBeat(stateDir, queuePath));
+}
+
 // A batch read only for its names, its running workers and its usage hold, shaped as machineRunning,
 // runningOn and holdOut read a loaded one. An unreadable queue keeps its error, so it counts at its cap.
 function lightBatch(c, repoName, batch, limits) {
   const { state: stateDir, queue: queuePath } = batchPaths(c.slug, batch);
   let q = null, error = null;
-  if (existsSync(queuePath)) { try { q = readJsonOrRefuse(queuePath, 'restore it, or start a new batch there'); } catch (e) { error = describeCrash(e); } }
+  if (existsSync(queuePath)) { try { q = readBatchQueue(queuePath); } catch (e) { error = describeCrash(e); } }
   // A worker that said it finished, or has gone, holds no slot (`finishing`), as a loaded batch counts it.
   const sids = sessionsOnce();
   const rows = Object.values(q?.tickets ?? {}).filter((t) => t?.state === 'running' && rowStage(stateDir, t, null).done !== true && !workerGone(t, sids, stateDir)).map((t) => ({ t, k: 'running' }));
@@ -1568,10 +1581,10 @@ function loadBatch(c, repoName, batch, limits, now) {
   const r = { name: repoName, repo: repoName, word: repoName, id: c.slug, slug: c.slug, batch, claim: c, stateDir, queuePath, cap: limits.cap, q: null, error: null, asks: batch == null ? readAsks(stateDir) : [] };
   if (existsSync(queuePath)) {
     // Archived tickets are found by key behind the live ones (queue-store.mjs attachArchive).
-    try { r.q = attachArchive(readJsonOrRefuse(queuePath, 'restore it, or start a new batch there'), queuePath); } catch (e) { r.error = describeCrash(e); }
+    try { r.q = readBatchQueue(queuePath); } catch (e) { r.error = describeCrash(e); }
   }
   Object.assign(r, batchNames(c, repoName, batch, r.q));
-  const beat = lastBeat(stateDir, queuePath);
+  const beat = beatSeen(stateDir, queuePath);
   // The last pass, not the last beat: a supervisor's idle tick refreshes the beat and runs no pass.
   r.last = beat?.pass ?? null;
   r.next = beat?.next ?? null;
@@ -1586,7 +1599,7 @@ function loadBatch(c, repoName, batch, limits, now) {
   r.sids = sessionsOnce();
   // The last pass's line (pass-metrics.mjs): its collisions, per-ticket holds, priority holds and the
   // cap it ran under. Read before the rows' states, which its priority holds move to waiting.
-  r.passLine = PM.latestLine(stateDir);
+  r.passLine = parsedFile('pass line', PM.metricsPath(stateDir), () => PM.latestLine(stateDir));
   r.passHolds = passHolds(r.passLine);
   r.ctx = r.q ? holdContext(r) : NOBODY;
   r.baseFixLive = baseFixRunning(r.q, r.sids);
@@ -1666,12 +1679,14 @@ function whoRuns(r) {
 const NO_PROGRESS_MS = HOUR;
 const ERROR_STREAK = 2;
 export const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
+// readJson's answer, parsed again only once the file changes (parse-cache.mjs): read it, never change it.
+const readJsonSeen = (p) => parsedFile('json', p, () => readJson(p));
 // A file's last 4 KB as its non-blank lines, or none with no file.
 const tailLines = (p) => { try { return tailText(p, 4096).split('\n').map((l) => l.trim()).filter(Boolean); } catch { return []; } };
 export const timeOf = (s) => { const t = Date.parse(s ?? ''); return Number.isFinite(t) ? t : null; };
 function stallOf(r, now) {
   const rec = r.q.pass && typeof r.q.pass === 'object' ? r.q.pass : {};
-  const sup = r.run?.by === 'supervisor' ? readJson(join(r.stateDir, 'supervisor.json')) : null;
+  const sup = r.run?.by === 'supervisor' ? readJsonSeen(join(r.stateDir, 'supervisor.json')) : null;
   const loaded = r.run?.agent === 'loaded';
   // The clock runs only while a ticket is ready, running or waiting: from the later of the last progress
   // and the earliest such ticket's admission or requeue, so time the queue sat empty, or a ticket sat
@@ -5856,7 +5871,7 @@ const findingsHead = (dir, now) => (dir ? findingsStatus(dir, now) : []);
 // The pass's last admission for a free slot (candidates.mjs admitRun), one line once it has run.
 export function admitHead(r, now) {
   if (!r.stateDir) return [];
-  const run = readJson(join(repoStateOf(r.stateDir), ADMIT_FILE));
+  const run = readJsonSeen(join(repoStateOf(r.stateDir), ADMIT_FILE));
   const at = Date.parse(run?.at);
   return Number.isFinite(at) ? [`free-slot admit ${ago(now - at)}: ${admitText(run).join(' · ')}`] : [];
 }

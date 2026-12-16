@@ -1,10 +1,10 @@
 // suite: parse cache (a state file parsed once until it changes, the lease log read by its appended lines and rotated)
 // layer: L1
 // covers: desk/bin/parse-cache.mjs
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { FULL_PARSE_MS, cacheRound, fileStamp, parsedFile } from '../desk/bin/parse-cache.mjs';
-import { logFile, logStartFile, readLog, rotateLog, rotatedLogFile, trialOf } from '../desk/bin/leases.mjs';
+import { logFile, logStartFile, logText, readLog, rotateLog, rotatedLogFile, trialOf } from '../desk/bin/leases.mjs';
 import { readQueueSeen } from '../desk/bin/batch-state.mjs';
 import { recentLines } from '../desk/bin/stall-sentinel.mjs';
 import { metricsPath } from '../desk/bin/pass-metrics.mjs';
@@ -31,15 +31,19 @@ const counted = (file) => () => { parses += 1; return JSON.parse(readFileSync(fi
   writeFileSync(f, '{"n":22}');
   t('a file written in place is parsed again', [parsedFile('test', f, counted(f)).n, parses], [22, 2]);
 
-  // The same size, its mtime set back to the old one: the inode alone tells a rename apart.
-  const before = statSync(f);
+  // The same size and the same whole-second mtime, to the nanosecond: the inode alone tells a rename apart.
+  const T = new Date('2026-12-01T00:00:00.000Z');
+  utimesSync(f, T, T);
+  t('the file at a pinned mtime is parsed again', [parsedFile('test', f, counted(f)).n, parses], [22, 3]);
   const tmp = join(S, 'a.json.tmp');
   writeFileSync(tmp, '{"n":33}');
-  utimesSync(tmp, before.atime, before.mtime);
+  utimesSync(tmp, T, T);
+  const [inoA, ...restA] = fileStamp(f).split(':'), [inoB, ...restB] = fileStamp(tmp).split(':');
+  t('the replacement differs from the file in its inode alone', [inoA !== inoB, restA.join(':') === restB.join(':')], [true, true]);
   renameSync(tmp, f);
-  t('a file replaced by an atomic rename is parsed again, at the same size and mtime', [parsedFile('test', f, counted(f)).n, parses], [33, 3]);
+  t('a file replaced by an atomic rename is parsed again, at the same size and mtime', [parsedFile('test', f, counted(f)).n, parses], [33, 4]);
 
-  t('another name over the same file is a parse of its own', [parsedFile('other', f, () => 'x'), parsedFile('test', f, counted(f)).n, parses], ['x', 33, 3]);
+  t('another name over the same file is a parse of its own', [parsedFile('other', f, () => 'x'), parsedFile('test', f, counted(f)).n, parses], ['x', 33, 4]);
   t('a missing file has a stamp of its own', [fileStamp(join(S, 'none.json')), parsedFile('test', join(S, 'none.json'), () => 'gone')], ['-', 'gone']);
 
   let threw = 0;
@@ -48,7 +52,7 @@ const counted = (file) => () => { parses += 1; return JSON.parse(readFileSync(fi
   t('a parse that throws is not kept', threw, 2);
 
   const round = cacheRound();
-  t('the whole cache is dropped once FULL_PARSE_MS has passed', [cacheRound(Date.now() + FULL_PARSE_MS) === round + 1, parsedFile('test', f, counted(f)).n, parses], [true, 33, 4]);
+  t('the whole cache is dropped once FULL_PARSE_MS has passed', [cacheRound(Date.now() + FULL_PARSE_MS) === round + 1, parsedFile('test', f, counted(f)).n, parses], [true, 33, 5]);
 }
 
 {
@@ -118,13 +122,20 @@ const counted = (file) => () => { parses += 1; return JSON.parse(readFileSync(fi
   const at = (d) => `2026-12-${String(d).padStart(2, '0')}T10:00:00.000Z`;
   writeFileSync(logFile(dir),line({ at: at(1), event: 'grant', kind: 'port', id: 'L1' }) + line({ at: at(2), event: 'trial' }) + line({ at: at(3), event: 'would-refuse', kind: 'port', id: 'C1' }));
   t('a log under its cap is not rotated', [rotateLog(dir, 1 << 20), existsSync(rotatedLogFile(dir))], [false, false]);
-  t('a log at its cap is rotated', [rotateLog(dir, 10), existsSync(logFile(dir)), existsSync(rotatedLogFile(dir)), JSON.parse(readFileSync(logStartFile(dir), 'utf8'))], [true, false, true, { first: Date.parse(at(1)), restarted: Date.parse(at(2)) }]);
+  t('a log at its cap is rotated', [rotateLog(dir, 10), existsSync(logFile(dir)), existsSync(rotatedLogFile(dir)), JSON.parse(readFileSync(logStartFile(dir), 'utf8'))], [true, false, true, { first: Date.parse(at(1)), restarted: Date.parse(at(2)), clashes: [] }]);
   writeFileSync(logFile(dir), line({ at: at(9), event: 'would-refuse', kind: 'port', id: 'C2' }));
   t('after a rotation the rotated log is read before the live one', readLog({ dir }).clashes.map((e) => e.id), ['C1', 'C2']);
   rotateLog(dir, 10);
   writeFileSync(logFile(dir), line({ at: at(10), event: 'grant', kind: 'port', id: 'L10' }));
   const after = readLog({ dir });
-  t('after a second rotation the first lines are gone, and the trial still starts where it began', [after.clashes.map((e) => e.id), after.first, trialOf(after).start], [['C2'], Date.parse(at(1)), Date.parse(at(2))]);
+  t('after a second rotation the trial still starts where it began, and its clashes are kept', [after.clashes.map((e) => e.id), after.first, trialOf(after).start], [['C1', 'C2'], Date.parse(at(1)), Date.parse(at(2))]);
+  // A restarted trial: clashes from before both its start and the last CLASH_DAYS are let go.
+  appendFileSync(logFile(dir), line({ at: at(20), event: 'trial' }) + line({ at: at(21), event: 'would-refuse', kind: 'port', id: 'C3' }));
+  rotateLog(dir, 10, Date.parse(at(25)));
+  const later = readLog({ dir });
+  t('a rotation after the trial restarts lets go of clashes from before it and the last week', [later.clashes.map((e) => e.id), later.first, trialOf(later).start], [['C3'], Date.parse(at(1)), Date.parse(at(20))]);
+  writeFileSync(logFile(dir), line({ at: at(26), event: 'grant', kind: 'port', id: 'L26' }));
+  t('logText, which test-runs and gate-report read, holds the rotated log before the live one', [logText(dir).indexOf('"C3"') >= 0, logText(dir).indexOf('"C3"') < logText(dir).indexOf('"L26"')], [true, true]);
 }
 
 console.log(fails ? `FAIL: ${fails} failed` : 'parse cache: all passed');

@@ -82,10 +82,17 @@ export const storeFile = (dir = leaseDir()) => join(dir, 'leases.json');
 export const logFile = (dir = leaseDir()) => join(dir, 'leases.log.jsonl');
 // The log is rotated once it reaches LOG_ROTATE_BYTES: it becomes rotatedLogFile, replacing the one
 // before, and when its trial began and last restarted (readLog's first and restarted) are kept in
-// logStartFile, so the trial outlives the lines it was read from.
+// logStartFile, with the clashes of the file it replaced since the trial began or within CLASH_DAYS,
+// so the trial outlives the lines it was read from.
 export const LOG_ROTATE_BYTES = 8 * 1024 * 1024;
 export const rotatedLogFile = (dir = leaseDir()) => `${logFile(dir)}.1`;
 export const logStartFile = (dir = leaseDir()) => join(dir, 'leases.log.start.json');
+// The log's text, the rotated file's lines before the live one's, '' with neither: for a reader of its waits.
+export function logText(dir = leaseDir()) {
+  let text = '';
+  for (const f of [rotatedLogFile(dir), logFile(dir)]) try { text += readFileSync(f, 'utf8'); } catch { /* none */ }
+  return text;
+}
 
 export const whole = (v) => (/^\d+$/.test(String(v ?? '').trim()) && Number(v) > 0 ? Number(v) : null);
 // The heavy and light slot pools, each { floor, ceiling, current }, as admit-ledger.mjs poolRows gives
@@ -320,14 +327,18 @@ const appendLog = (dir, entries, hold) => {
   try { rotateLog(dir); } catch { /* left to grow: rotated at the next append */ }
   appendFileSync(logFile(dir), entries.map((e) => `${JSON.stringify({ at: new Date().toISOString(), ...e, hold_ms: hold })}\n`).join(''));
 };
-// Rotates the log once it has reached `cap` bytes, under the store lock: its trial start is written to
-// logStartFile first, so a rotation cut short loses nothing readLog reads. -> whether it rotated.
-export function rotateLog(dir = leaseDir(), cap = LOG_ROTATE_BYTES) {
+// Rotates the log once it has reached `cap` bytes, under the store lock: its trial start, and the
+// clashes of the rotated file it replaces that a reader still counts (since the trial began, or within
+// CLASH_DAYS), are written to logStartFile first, so a rotation cut short loses nothing readLog reads.
+// -> whether it rotated.
+export function rotateLog(dir = leaseDir(), cap = LOG_ROTATE_BYTES, now = Date.now()) {
   let size;
   try { size = statSync(logFile(dir)).size; } catch { return false; }
   if (size < cap) return false;
-  const { first, restarted } = readLog({ dir });
-  writeJsonAtomic(logStartFile(dir), { first, restarted });
+  const log = readLog({ dir });
+  const since = Math.min(trialOf(log)?.start ?? Infinity, now - CLASH_DAYS * 86_400_000);
+  const clashes = [...keptLog(dir).clashes, ...readLogLines(rotatedLogFile(dir)).clashes].filter((e) => Date.parse(e.at) >= since);
+  writeJsonAtomic(logStartFile(dir), { first: log.first, restarted: log.restarted, clashes });
   renameSync(logFile(dir), rotatedLogFile(dir));
   return true;
 }
@@ -1092,15 +1103,19 @@ export const RESET_COMMAND = 'desk-env lease reset --reason <why>';
 // missing log is an empty one; a log that cannot be read throws LeaseStoreError. The rotated log comes
 // before the live one, and the trial start kept at the last rotation (logStartFile) counts as well.
 export function readLog({ dir = leaseDir() } = {}) {
-  const kept = parsedFile('lease log start', logStartFile(dir), () => {
-    try { return JSON.parse(readFileSync(logStartFile(dir), 'utf8')) ?? {}; } catch { return {}; }
-  });
+  const kept = keptLog(dir);
   const old = readLogLines(rotatedLogFile(dir)), now = readLogLines(logFile(dir));
   const times = (k) => [kept[k], old[k], now[k]].filter(Number.isFinite);
   const first = times('first'), restarted = times('restarted');
   return { first: first.length ? Math.min(...first) : null, restarted: restarted.length ? Math.max(...restarted) : null,
-    clashes: [...old.clashes, ...now.clashes], peaks: [...old.peaks, ...now.peaks] };
+    clashes: [...kept.clashes, ...old.clashes, ...now.clashes], peaks: [...old.peaks, ...now.peaks] };
 }
+// What the last rotation kept (logStartFile): { first, restarted, clashes }, clashes [] with none.
+const keptLog = (dir) => parsedFile('lease log start', logStartFile(dir), () => {
+  let k;
+  try { k = JSON.parse(readFileSync(logStartFile(dir), 'utf8')) ?? {}; } catch { k = {}; }
+  return { ...k, clashes: Array.isArray(k.clashes) ? k.clashes : [] };
+});
 const emptyLog = () => ({ first: null, restarted: null, clashes: [], peaks: [] });
 // Adds the log lines in `text` to `log` (readLog's shape).
 function foldLog(log, text) {
