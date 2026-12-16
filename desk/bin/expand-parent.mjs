@@ -15,7 +15,7 @@ import { writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { stateDir, ticketKind } from './desk-env.mjs';
-import { sections } from './desk-design.mjs';
+import { plainText, sections } from './desk-design.mjs';
 import { blockersFact, splitOwnEpic } from './desk-q-eta.mjs';
 
 const [key, ...flags] = process.argv.slice(2);
@@ -42,7 +42,7 @@ const blockersOf = (i) => blockersFact(i).map(({ key, category }) => ({ key, cat
 // The numbered criteria of a description: the Definition of done's DoD<n> items, else the Acceptance
 // criteria's AC<n> items, the ids the epic close-out checks. An id named twice keeps its first text.
 function criteriaOf(description) {
-  const text = String(description ?? '').replace(/\\([-_*+^~?#{}[\]|!])/g, '$1');
+  const text = plainText(description);
   const secs = sections(text);
   for (const [heading, prefix] of [[/^definition of done\b/i, 'DoD'], [/^acceptance criteria\b/i, 'AC']]) {
     const item = new RegExp(`^(?:\\d+[.)]|[^A-Za-z0-9])*(${prefix}\\d+)\\s*[:.)\\-]\\s*(.+)$`, 'i');
