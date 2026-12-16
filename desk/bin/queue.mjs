@@ -2530,26 +2530,34 @@ switch (cmd) {
       applySet(t, [...shippedSet(foreign ? { ...t, pr_status: null } : t, `PR #${pr} merged by the merge driver`, Number(pr), new Date(when).toISOString()).slice(2),
         ...(foreign ? ['pr_status=null'] : []), `shipped_pr=${pr}`]);
     }
-    const first = t.merged_at == null;
-    t.merged_at ??= new Date(when).toISOString();
-    // A merged PR no longer waits on anyone: its held-green record (merge-driver.sh held_green) goes.
-    if (t.hold_green) t.hold_green = null;
-    // A call naming no PR (the pass's own, finding the PR merged) never replaces a merge already recorded:
-    // it would wipe who merged which PR at which head, as merged_at keeps the first merge time.
-    if (pr != null || t.merge == null) {
-      t.merge = { by: got['--by']?.v ?? null, pr: pr == null ? null : Number(pr), head_sha: sha, base: got['--base']?.v ?? null, at: new Date(when).toISOString() };
+    // One PR can finish several tickets: its merge releases dependants of every done_by ticket too.
+    const merged = [t, ...Object.values(q.tickets).filter((other) => other !== t && pr != null
+      && other.done_by?.pr != null && Number(other.done_by.pr) === Number(pr))];
+    for (const t of merged) {
+      const first = t.merged_at == null;
+      t.merged_at ??= new Date(when).toISOString();
+      // A merged PR no longer waits on anyone: its held-green record (merge-driver.sh held_green) goes.
+      if (t.hold_green) t.hold_green = null;
+      // A call naming no PR (the pass's own, finding the PR merged) never replaces a merge already recorded:
+      // it would wipe who merged which PR at which head, as merged_at keeps the first merge time.
+      if (pr != null || t.merge == null) {
+        t.merge = { by: got['--by']?.v ?? null, pr: pr == null ? null : Number(pr), head_sha: sha, base: got['--base']?.v ?? null, at: new Date(when).toISOString() };
+      }
+      // A merge owes the ticket its tracker Done step (pass/tracker-done.mjs): its first, and any later one
+      // naming a PR (the last PR on the key, merged after an earlier one), whoever made it. Where the merge
+      // driver already moved the ticket (merge-driver.sh close_merged), the step reads it Done and does nothing.
+      if (first || pr != null) t.tracker_done = 'due';
+      t.updated_at = new Date().toISOString();
     }
-    // A merge owes the ticket its tracker Done step (pass/tracker-done.mjs): its first, and any later one
-    // naming a PR (the last PR on the key, merged after an earlier one), whoever made it. Where the merge
-    // driver already moved the ticket (merge-driver.sh close_merged), the step reads it Done and does nothing.
-    if (first || pr != null) t.tracker_done = 'due';
-    t.updated_at = new Date().toISOString();
     save(q);
-    console.log(`${key} merged at ${t.merged_at}`);
-    if (pr == null && t.merge.pr == null) console.log(`${key}'s merge is recorded with its PR missing: no --pr was given`);
-    console.log(describeHistory(recordMerge({ state: stateDir(), queue: q, key, mergedPrs: () => ghMergedPrs(ghRepo()) })));
-    const est = recordEstimateMerge(stateDir(), key, t.merged_at);
-    if (est) console.log(`first estimate kept with its merge: could run to ${est.could_run_to}, merged ${Date.parse(est.merged_at) < Date.parse(est.could_run_to) ? 'before' : 'after'} it`);
+    for (const t of merged) {
+      const key = t.key;
+      console.log(`${key} merged at ${t.merged_at}`);
+      if (pr == null && t.merge.pr == null) console.log(`${key}'s merge is recorded with its PR missing: no --pr was given`);
+      console.log(describeHistory(recordMerge({ state: stateDir(), queue: q, key, mergedPrs: () => ghMergedPrs(ghRepo()) })));
+      const est = recordEstimateMerge(stateDir(), key, t.merged_at);
+      if (est) console.log(`first estimate kept with its merge: could run to ${est.could_run_to}, merged ${Date.parse(est.merged_at) < Date.parse(est.could_run_to) ? 'before' : 'after'} it`);
+    }
     break;
   }
 

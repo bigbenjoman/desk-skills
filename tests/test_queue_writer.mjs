@@ -16,7 +16,7 @@ Object.assign(process.env, { HOME: join(T, 'home'), DESK_CONFIG: join(T, 'config
 
 const { queueWriter } = await import('../desk/bin/queue-writer.mjs');
 const { versionOf, archivePath, mergeQueue, archivedOf, archivable } = await import('../desk/bin/queue-store.mjs');
-const { readQueue, waitingOnMerge, batchIdle, holdsAmong } = await import('../desk/bin/batch-state.mjs');
+const { readQueue, waitingOnMerge, batchIdle, holdsAmong, blockerThrough } = await import('../desk/bin/batch-state.mjs');
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -205,6 +205,40 @@ const other = (f, change) => { const q = read(f); change(q); q.version = version
   t('AC5 and every change not recorded', JSON.stringify(r.lost), '[["set","A","stage=2/9"],["park","B","q"]]');
   t('AC5 the pass no longer reads them as made', w.view().tickets.B.state, 'triaged');
   rmSync(`${f}.lock`, { recursive: true });
+}
+
+// DS-1715: the driver's merge record also finishes tickets done by that PR, so their blockers lift.
+for (const state of ['MERGED', 'CLOSED']) {
+  const at = '2026-12-15T22:26:00.000Z';
+  const f = fixture({ version: 1, batch: 'b', base: 'feat/batch', tickets: {
+    A: tk('A', { state: 'done', done_by: { pr: 880 } }),
+    A2: tk('A2', { state: 'done', done_by: { pr: '880' } }),
+    B: tk('B', { state: 'done', result: { pr: 880 }, pr_status: { pr: 880, state } }),
+    C: tk('C', { state: 'parked', held_by: 'A|B', park: { question: 'held by orchestrator: blocked by A, B' } }),
+    D: tk('D', { state: 'done', done_by: { pr: 881 } }),
+    E: tk('E', { state: 'done' }),
+  } });
+  const qm = (...args) => spawnSync(process.execPath, [join(B, 'queue.mjs'), ...args], {
+    encoding: 'utf8', env: { ...process.env, DESK_QUEUE: f, DESK_AUTOPILOT_STATE: join(dirname(f), 'state') },
+  });
+  const through = (q) => q.tickets.C.held_by.split('|').every((k) => blockerThrough(q.tickets[k], () => state));
+  t(`DS-1715 ${state}: without a merge record, the done_by blocker holds C`, through(read(f)), false);
+  if (state === 'MERGED') {
+    const r = qm('merged', 'B', at, '--pr', '880', '--base', 'feat/batch', '--by', 'merge-driver');
+    t('DS-1715 AC1 the merge record succeeds', r.status, 0);
+    const q = read(f);
+    t('DS-1715 AC1 every ticket done by that PR gets its exact merge time', [q.tickets.A.merged_at, q.tickets.A2.merged_at, q.tickets.B.merged_at].join(' '), `${at} ${at} ${at}`);
+    t('DS-1715 AC1 the done_by ticket records the PR, base and merger', JSON.stringify(q.tickets.A.merge), JSON.stringify({ by: 'merge-driver', pr: 880, head_sha: null, base: 'feat/batch', at }));
+    t('DS-1715 AC1 every blocker is through on the next pass', through(q), true);
+    if (through(q)) qm('set', 'C', '--merged', 'state=triaged', 'park=null', 'held_by=null', 'freed_from=null');
+    t('DS-1715 AC1 the merge driver can release C on its next loop', `${read(f).tickets.C.state} ${read(f).tickets.C.held_by}`, 'triaged null');
+    t('DS-1715 other PRs and done tickets with no PR get no merge', `${q.tickets.D.merged_at} ${q.tickets.E.merged_at}`, 'undefined undefined');
+    qm('merged', 'B', '2026-12-16T10:00:00Z', '--pr', '880');
+    t('DS-1715 a repeated record keeps the first merge time', read(f).tickets.A.merged_at, at);
+  } else {
+    t('DS-1715 AC2 a PR closed unmerged gives A no merge time', read(f).tickets.A.merged_at, undefined);
+    t('DS-1715 AC2 C stays held behind A and B', read(f).tickets.C.held_by, 'A|B');
+  }
 }
 
 // AC6, AC7: done tickets whose PR merged or closed move to the archive; one still open stays.
