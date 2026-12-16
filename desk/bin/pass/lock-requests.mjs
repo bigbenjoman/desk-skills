@@ -1,14 +1,17 @@
 // The "lock requests" step of a pass, as a decision: the resumable lock requests this repo's tickets
 // left in the machine's lease queue (leases.mjs, lock-durable-requests) whose ticket has ended. A request
 // keeps its place for its ticket's resume, so one whose ticket is done, failed, dropped from every batch,
-// or parked on something other than the lock would hold that place for a resume that never comes. Pure:
-// it reads only the snapshot it is given.
+// parked on something other than the lock, or triaged with a worker that already printed AUTOPILOT_DONE
+// (which eligibility respawns only under AUTOPILOT_RERUN) would hold that place for a resume that never
+// comes. Pure: it reads only the snapshot it is given.
 //
 // The snapshot:
 //   requests  leases.mjs resumableRequests' rows ({ want, pool, repo, ticket, away, ... }), or null when
 //             the lease store could not be read
 //   tickets   Map key -> ticket of every ticket in every one of the repo's batches, or null when any
 //             batch could not be read
+//   finished  Map key -> whether the ticket's worker printed AUTOPILOT_DONE (harvest.mjs workerSaidDone,
+//             null where its log could not be read), for each triaged ticket with an away request
 //   repo      this repo's slug
 //   own       the keys of this batch's own tickets
 //   began     when this pass began (ms): an offer made before it stood through the pass's spawns
@@ -45,14 +48,18 @@ export function lockFree(rows, { repo, ticket, pool }) {
 export const whenOff = (rows, repo) => rows.filter((r) => r.repo === repo && r.away != null)
   .map((r) => ({ repo, ticket: r.ticket, why: 'lock-exit-resume no longer acts, so its resume queues afresh' }));
 
-// Why ticket `t` will not resume its lock request, or null while it may.
-export function endedWhy(key, t) {
+// Why ticket `t` will not resume its lock request, or null while it may. `finished` is whether its
+// worker printed AUTOPILOT_DONE: true, false, or null where that could not be read, which keeps it.
+export function endedWhy(key, t, finished = false) {
   if (!t) return `${key} is in none of this repo's batches`;
   if (t.state === 'done' || t.state === 'failed') return `${key} is ${t.state}`;
   if (t.state === 'parked' && t.park?.clears_when?.kind !== LOCK_PARK_KIND) return `${key} is parked on something other than the lock`;
   // A handoff or fix try moved to a cloud session (pass.mjs spawnCloud, pushed-cloud) never resumes here.
   // runsInCloud, not location alone: a local try on a cloud-opened PR keeps location=cloud and resumes here.
   if (runsInCloud(t)) return `${key} runs in a cloud session`;
+  // The eligibility step respawns a triaged ticket whose worker already finished only under
+  // AUTOPILOT_RERUN, which the snapshot reads as not finished.
+  if (t.state === 'triaged' && finished === true) return `${key}'s worker already finished (it printed AUTOPILOT_DONE)`;
   return null;
 }
 
@@ -70,7 +77,7 @@ export function decideLockRequests(s) {
     const drops = [];
     for (const r of s.requests) {
       if (r.repo !== s.repo || r.away == null || drops.some((d) => d.ticket === r.ticket)) continue;
-      const why = endedWhy(r.ticket, s.tickets.get(r.ticket));
+      const why = endedWhy(r.ticket, s.tickets.get(r.ticket), s.finished?.get(r.ticket) ?? null);
       if (why) drops.push({ repo: r.repo, ticket: r.ticket, why: `${why}, so its lock request is dropped` });
     }
     if (drops.length && !s.dry) out.push({ type: 'drop-requests', drops });
