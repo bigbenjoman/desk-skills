@@ -9403,7 +9403,8 @@ const cleanNow = new Set();
       'external-seen': (a) => { externalSeen.push(a); },
       'external-wait': (a) => { externalWaits.push(a); },
       judge: judgeDispute,
-      'pr-body': (a) => prBody(a.pr).body,
+      // The sweep marker it holds decides a rebuild and its push, so it is read live.
+      'pr-body': (a) => prBody(a.pr, { fresh: true }).body,
       // A rebuild runs its command and check, so none starts past the soft deadline, and none runs so
       // late that it and its push could pass 90% of the pass's hard limit (supervisor.mjs stops the pass
       // there, mid-rebuild otherwise).
