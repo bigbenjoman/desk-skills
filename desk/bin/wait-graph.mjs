@@ -16,7 +16,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import * as E from './desk-env.mjs';
-import { blockerThrough, holdsKept, ownPr, parkKind, readQueue, settlesByScript } from './batch-state.mjs';
+import { blockerThrough, holdsKept, ownPr, parkKind, readQueueSeen, settlesByScript } from './batch-state.mjs';
 import { listBatches } from './batches.mjs';
 import { describeCond, restating } from './clears-when.mjs';
 import { blockersOf } from './queue-states.mjs';
@@ -386,7 +386,7 @@ export function loadBatches({ slugs = E.configuredRepos().map((r) => r.slug), ow
       if (ownDir && resolve(b.state) === ownDir) continue;
       if (!existsSync(b.queue)) continue;
       let q;
-      try { q = readQueue(b.queue); } catch (e) { unread.push(`${b.queue}: ${String(e?.message ?? e).split('\n')[0]}`); continue; }
+      try { q = readQueueSeen(b.queue); } catch (e) { unread.push(`${b.queue}: ${String(e?.message ?? e).split('\n')[0]}`); continue; }
       out.push(onDisk(slug, b.name, b.state, q));
     }
   }

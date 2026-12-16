@@ -150,7 +150,7 @@ export const repoBatchKeys = (slug, queues = []) => batchKeys(slug, queues);
 // batches is a broken invariant, and refused naming both rather than picking one.
 // A batch holding it live wins over one holding it archived (queue-store.mjs), done there before.
 export function batchHolding(key, slug = E.repoSlug()) {
-  const holding = holdersOf(listBatches(slug).filter((b) => existsSync(b.queue)).map((b) => ({ b, q: readQueue(b.queue) })), key);
+  const holding = holdersOf(listBatches(slug).filter((b) => existsSync(b.queue)).map((b) => ({ b, q: readQueueSeen(b.queue) })), key);
   if (holding.length > 1) {
     throw new E.DeskConfigError(`desk: ${key} is in more than one batch (${holding.map(label).join(', ')}). A ticket belongs to one batch; remove it from the others.`);
   }
@@ -333,7 +333,7 @@ export function otherRunningBatches(slug, own, defaultBase, isFinished = finishe
     try { const q = readQueueSeen(b.queue); return isFinished(q) ? [] : [{ ...b, base: q.base ?? defaultBase() }]; } catch { return []; }
   });
 }
-const peek = (b) => { try { return { q: readQueue(b.queue) }; } catch (e) { return { unreadable: e.message }; } };
+const peek = (b) => { try { return { q: readQueueSeen(b.queue) }; } catch (e) { return { unreadable: e.message }; } };
 const where = (b) => (b.name ? `batch ${b.name}` : 'the standing batch');
 
 // The tracker a repo's keys name tickets in: its §4 Jira site, where §4 Tracker is jira, else null. A
