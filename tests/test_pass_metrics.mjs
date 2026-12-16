@@ -2,7 +2,7 @@
 // layer: L1
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { busyReason, heldBy, heldCounts, collisionStep, warningText, appendMetrics, readWarnings, readQueueMoves, metricsPath, STREAK_PASSES, parseSetupSteps, setupMedians, setupMediansText, repoStates, phaseClock, slowestPhases, phasesLines, callName, watchSlowCalls, passClock } from '../desk/bin/pass-metrics.mjs';
+import { busyReason, heldBy, heldCounts, collisionStep, warningText, appendMetrics, readWarnings, readQueueMoves, metricsPath, STREAK_PASSES, parseSetupSteps, setupMedians, setupMediansText, repoStates, phaseClock, slowestPhases, phasesLines, callName } from '../desk/bin/pass-metrics.mjs';
 import { checkin } from '../desk/bin/digest.mjs';
 import { archivePath } from '../desk/bin/queue-store.mjs';
 import { scratch } from './scratch.mjs';
@@ -141,40 +141,7 @@ t('DS-1703 AC3 a pass past an hour reads in hours and minutes', phasesLines({ du
 t('DS-1703 AC3 and no line for a pass that recorded none', phasesLines({ duration_ms: 5 }).length + phasesLines(null).length, 0);
 t('DS-1703 AC2 a git call is named by its subcommand, its -C value skipped', callName('git', ['-C', '/x/y', 'fetch', 'origin', 'main']), 'git fetch origin');
 t('DS-1703 AC2 a node script is named by its file', callName(process.execPath, ['/a/b/queue.mjs', 'set', 'K-1']), 'queue.mjs set');
-// Read through the module's namespace, as a module that imported them by name reads them: live.
-const CP = await import('node:child_process');
-let phase = 'spawn';
-// Margins wide enough for a loaded machine: the threshold sits well above `true` and the sleeps well apart.
-const watch = watchSlowCalls({ phase: () => phase, over: 400 });
-CP.execFileSync('sleep', ['1']);
-phase = 'reconcile';
-CP.spawnSync('true');
-CP.spawnSync('sleep', ['0.5']);
-const calls = watch.calls();
-t('DS-1703 AC2 each subprocess past the threshold is named with the phase that ran it, slowest first', JSON.stringify(calls.map((c) => [c.cmd, c.phase])), '[["sleep 1","spawn"],["sleep 0.5","reconcile"]]');
-t('DS-1703 AC2 and with its milliseconds', calls.every((c) => c.ms >= 400), true);
-// One started without waiting is timed to its close, under the phase it started in.
-phase = 'health';
-const child = CP.spawn('sleep', ['0.6']);
-phase = 'spawn loop';
-await new Promise((res) => child.on('close', res));
-const awaited = watch.calls().find((c) => c.cmd === 'sleep 0.6');
-t('DS-1703 AC2 a subprocess the pass starts and awaits is named too, with the phase it started in', awaited?.phase, 'health');
-const { promisify: toPromise } = await import('node:util');
-t('DS-1703 AC2 execFile still promisifies to stdout and stderr', (await toPromise(CP.execFile)('echo', ['hi'])).stdout, 'hi\n');
-t('DS-1703 AC2 total counts every slow call', watch.total() === watch.calls().length && watch.total() >= 3, true);
-
-// The pass's own clock: a slow call before start() is the load's, the fields its line carries add up.
-const pc = passClock({ over: 400 });
-CP.execFileSync('sleep', ['0.5']);
-const before = Date.now();
-const startedAt = pc.start();
-pc.mark('reconcile');
-CP.execFileSync('sleep', ['0.1']);
-const fields = pc.fields();
-t('DS-1703 AC1 start() gives the pass\'s start as an ISO string', Date.parse(startedAt) >= before && startedAt === new Date(Date.parse(startedAt)).toISOString(), true);
-t('DS-1703 AC1 the clock\'s fields carry duration_ms and the phases, which add up to it', [Object.keys(fields.phases).join(), Object.values(fields.phases).reduce((a, b) => a + b, 0) === fields.duration_ms, fields.duration_ms >= 100].join(), 'setup,reconcile,true,true');
-t('DS-1703 AC2 a subprocess run before the pass starts is named under load', fields.slow_calls?.find((c) => c.cmd === 'sleep 0.5')?.phase, 'load');
+// The subprocess timing cases start real processes, so they sit in test_pass_slow_calls.mjs (L2).
 
 rmSync(root, { recursive: true, force: true });
 console.log(fails ? `${fails} failed` : 'all passed');
