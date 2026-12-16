@@ -391,6 +391,20 @@ export function refreshTicketFile(ctx, t) {
   return told(what, `; ticket file ${r.text === old ? 'checked against' : 'refreshed from'} issue #${n}, updated ${issue.updatedAt ?? stamp.out.trim()}${what ? `: ${what}` : ''}`);
 }
 
+// A design park read the ticket file, which is refreshed from its GitHub issue only when a worker
+// starts: it is refreshed now (refreshTicketFile, which leaves an unfinished fix try's alone). -> the
+// refresh where the issue changed the file, so setup reads the new text on the next pass rather than
+// park on the old; null where it did not, or where the refresh threw (an unwritable ticket file), so
+// the ticket parks as before rather than stop the pass.
+export function refreshDesignPark(ctx, t) {
+  const file = join(ctx.state, 'tickets', `${t.key}.md`);
+  const read = () => { try { return existsSync(file) ? readFileSync(file, 'utf8') : null; } catch { return null; } };
+  const before = read();
+  let refreshed = null;
+  try { refreshed = refreshTicketFile(ctx, t); } catch { refreshed = null; }
+  return refreshed && read() !== before ? refreshed : null;
+}
+
 // A spawn that started has told its session what the refresh changed: clear what was kept for it.
 export function refreshDelivered(ctx, t, refreshed) {
   const { dry: DRY, q } = ctx;

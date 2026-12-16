@@ -84,7 +84,7 @@ check "AC3 backend/.venv exists before the worker spawns"       '[ -f "$W/backen
 st=$(git -C "$W" status --porcelain 2>&1)
 check "AC3 the worktree is clean after the install"               '[ -z "$st" ]'
 check "DS-698 AC1 a new worktree names one duration per step, in the order run" \
-  'echo "$out" | grep -Eqx "\[setup-worktree\] steps=config:[0-9]+,checkout:[0-9]+,lfs:[0-9]+,env:[0-9]+,settings:[0-9]+,databases:[0-9]+,install:[0-9]+,agents:[0-9]+"'
+  'echo "$out" | grep -Eqx "\[setup-worktree\] steps=config:[0-9]+,checkout:[0-9]+,lfs:[0-9]+,env:[0-9]+,settings:[0-9]+,databases:[0-9]+,install:[0-9]+,agents:[0-9]+,design:[0-9]+"'
 
 # DS-346: a new worktree is refused on a name no worker can push; a finished one already on such a
 # branch is handed back, so a kept round resumes.
@@ -96,7 +96,7 @@ git -C "$T/repo" worktree add -q -b 'fix/T-3-<slug>' "$T/wt/T-3" main
 out=$(bash "$B/setup-worktree.sh" --for-worker T-3 'fix/T-3-<slug>' 2>&1); rc=$?
 check "DS-346 a finished worktree on a placeholder branch is handed back" '[ $rc -eq 0 ] && [[ "$out" == *"worktree=$T/wt/T-3"* ]]'
 check "DS-698 AC1 a kept worktree names the steps it ran, with no install" \
-  'echo "$out" | grep -Eqx "\[setup-worktree\] steps=config:[0-9]+,checkout:[0-9]+,lfs:[0-9]+,settings:[0-9]+,agents:[0-9]+,env:[0-9]+,databases:[0-9]+,migrate:[0-9]+"'
+  'echo "$out" | grep -Eqx "\[setup-worktree\] steps=config:[0-9]+,checkout:[0-9]+,lfs:[0-9]+,settings:[0-9]+,agents:[0-9]+,env:[0-9]+,databases:[0-9]+,migrate:[0-9]+,design:[0-9]+"'
 
 # A §4 Install that fails once runs again and setup goes on; failing twice fails setup.
 echo 1 > "$T/pnpm.fails"; : > "$T/tools.log"
@@ -109,5 +109,20 @@ echo 2 > "$T/pnpm.fails"
 out=$(DESK_INSTALL_RETRY_DELAY_S=0 bash "$B/setup-worktree.sh" --for-worker T-5 fix/T-5 2>&1); rc=$?
 check "AC4 Install failing twice: setup fails quoting both runs"  '[ $rc -ne 0 ] && [[ "$out" == *"FAIL: config §4 Install failed twice"*"first run: ERR_PNPM_FETCH failed, 2 left; second run: ERR_PNPM_FETCH failed, 1 left"* ]]'
 check "AC4 Install failing twice: the half-made worktree is gone" '[ ! -d "$T/wt/T-5" ] && ! git -C "$T/repo" show-ref --verify --quiet refs/heads/fix/T-5'
+
+# DS-1291 AC8: a ticket linking a design found on no ref, in no tracked copy and in no snapshot is
+# readied by the real desk-design prepare, which parks it, and setup prints the question for pass.mjs.
+awk '{ print } /^\| Worktrees directory \|/ { print "| Design canvases directory | `docs/design/` |" }' "$T/config.md" > "$T/config-design.md"
+cat > "$T/stub/desk-jira" <<'EOF'
+#!/bin/sh
+printf '%s\n' '{"key":"T-6","fields":{"summary":"x","description":"## Design\nhttps://claude.ai/design/p/nowhere\n"}}'
+EOF
+chmod +x "$T/stub/desk-jira"
+out=$(DESK_CONFIG="$T/config-design.md" bash "$B/setup-worktree.sh" --for-worker T-6 fix/T-6 2>&1); rc=$?
+check "DS-1291 AC8 a design found nowhere: setup prints design-park= naming the ref looked for and the link" \
+  '[ $rc -eq 0 ] && echo "$out" | grep -q "^\[setup-worktree\] design-park=design not found, so no worker was spawned to build T-6 from a guess: it links https://claude.ai/design/p/nowhere, .*looked for refs/desk/designs/T-6"'
+awk '{ print } /^\| Worktrees directory \|/ { print "| Design canvases directory | `none` |" }' "$T/config.md" > "$T/config-no-design.md"
+out=$(DESK_CONFIG="$T/config-no-design.md" bash "$B/setup-worktree.sh" --for-worker T-7 fix/T-7 2>&1); rc=$?
+check "DS-1291 a repo that saves no designs prints no design-park" '[ $rc -eq 0 ] && ! echo "$out" | grep -q "design-park="'
 
 echo "setup-worktree install: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]
