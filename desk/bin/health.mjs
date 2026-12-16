@@ -730,7 +730,7 @@ async function runnerCheck(repo, now, timeoutMs, held, { state, ttlMs }) {
   const jobs = read.jobs.filter(waited);
   const cut = eligible.length > readOf;
   const checked = read.at;
-  const fine = { ok: true, checked, ...(skipped.length ? { why: `skipped runs queued over 7 days: ${skipped.map((r) => r.id).join(', ')}` } : {}) };
+  const fine = { ok: true, checked, ...(skipped.length ? { why: `skipped runs queued over ${RUNNER_MAX_WAIT_MS / 86400000} days: ${skipped.map((r) => r.id).join(', ')}` } : {}) };
   if (!jobs.length && !(cut && held)) return cut ? { ...unreadCut(readOf, eligible.length), checked } : fine;
   const runners = read.runners ?? [];
   const fits = (r, job) => job.labels.every((l) => r.labels.includes(l));
