@@ -21,6 +21,7 @@ import { watch } from 'node:fs';
 import { join, sep } from 'node:path';
 import * as E from './desk-env.mjs';
 import { lastBeat, liveBeat } from './borrow.mjs';
+import { newBuild } from './build-memo.mjs';
 
 const DEBOUNCE_MS = 250;
 const TICK_MS = 5000;
@@ -49,8 +50,16 @@ export function counts(file) {
 // The read model: desk-q's home view for every repo with a batch, each repo's ticket rows as its
 // repo view lists them (their figures and stage, not the screen's line, which carries ages that move
 // with the clock), and each batch's heartbeat liveness, which the clock tick checks.
+// It is read as one build (build-memo.mjs newBuild), as desk-q reads a view: each git, ps or claude
+// question is asked once however many repos, tickets and steps ask it, where unmemoised every follow
+// step's gate asked git for the same refs again (hundreds of blocking spawns a rebuild, the server's
+// event loop held for seconds each time a worker wrote).
 export async function readModel(now) {
   const Q = await import('./desk-q-model.mjs');
+  const H = await import('./desk-ui-health.mjs');
+  return newBuild(() => buildModel(Q, H, now));
+}
+function buildModel(Q, H, now) {
   E.forgetReads(); // the server outlives edits to the machine profile and configs
   const repos = Q.loadRepos(now);
   const { lines, generated_at, ...body } = Q.homeJson(repos, { all: true, now });
@@ -66,7 +75,6 @@ export async function readModel(now) {
   const batches = repos.filter((r) => r.queuePath).map((r) => ({ stateDir: r.stateDir, queuePath: r.queuePath, live: !!r.live }));
   // The sidebar's Health and Decisions badges (desk-ui-health.mjs). A read that fails leaves them out,
   // never the model.
-  const H = await import('./desk-ui-health.mjs');
   try { Object.assign(body, H.badges(repos, { now })); } catch (e) { console.error(`desk-ui: events: badges: ${e.message}`); }
   const slugs = repos.map((r) => r.slug).filter(Boolean);
   const checkin = (at) => H.latestCheckin(slugs, at)?.id ?? null;
@@ -121,7 +129,7 @@ export function openStream(res, headers = {}) {
 export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.now, roots = stateRoots, debounceMs = DEBOUNCE_MS,
   tickMs = TICK_MS, pingMs = PING_MS, ring = RING, onBuild = () => {}, onError = (e) => console.error(`desk-ui: events: ${e.message}`) } = {}) {
   // `lastBuild` is on the monotonic clock, so a wall-clock jump never stretches the debounce.
-  let model = null, rev = 0, dirty = false, timer = null, building = null, lastBuild = -Infinity, rebuilds = 0, ticker = null, started = false, stopped = false;
+  let model = null, rev = 0, dirty = false, timer = null, building = null, lastBuild = -Infinity, lastEnd = -Infinity, rebuilds = 0, ticker = null, started = false, stopped = false;
   const held = []; // the last `ring` events: { id, event, data }
   const clients = new Set();
   const watchers = new Map(); // root -> FSWatcher
@@ -159,6 +167,7 @@ export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.
       else for (const c of diff(model, next)) publish(c.event, c.data);
       model = next;
     } catch (e) { onError(e); }
+    lastEnd = mono();
   }
   function run() {
     building = rebuild().finally(() => {
@@ -168,8 +177,14 @@ export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.
     });
     return building;
   }
-  // How long until DEBOUNCE_MS has passed since the last rebuild started, rounded up.
-  const untilDebounced = () => Math.max(0, Math.ceil(lastBuild + debounceMs - mono()));
+  // How long until DEBOUNCE_MS has passed since the last rebuild started, and the server has been as long
+  // idle since it ended as it took, rounded up. A rebuild blocks the event loop while it reads; without the
+  // idle stretch, one that takes longer than DEBOUNCE_MS while workers keep writing starts the next as it
+  // ends, and every request waits behind rebuild after rebuild.
+  const untilDebounced = () => {
+    const took = lastEnd > lastBuild ? lastEnd - lastBuild : 0;
+    return Math.max(0, Math.ceil(Math.max(lastBuild + debounceMs, lastEnd + took) - mono()));
+  };
   // Resolves once DEBOUNCE_MS has passed since the last rebuild started. A timer may fire a
   // millisecond early, so the wait is checked again on waking.
   const debounced = async () => { for (let ms = untilDebounced(); ms > 0; ms = untilDebounced()) await new Promise((r) => setTimeout(r, ms)); };
