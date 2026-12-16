@@ -1086,6 +1086,14 @@ if (process.env.AUTOPILOT_WRITE_QUEUE) {
       if (queued[t]) { execFileSync('node', [QUEUE, 'drop', t], { stdio: 'ignore' }); takenOut.push(t); }
       continue;
     }
+    // One already in the queue that is done or running (an epic's child that finished, merged or started
+    // before its plan was seeded) keeps its record: set triaged again, it would read as gone round again
+    // since its merge, so its worker's AUTOPILOT_DONE kept it from respawning and the merge driver held
+    // everything behind it for ever.
+    if (['done', 'running'].includes(queued[t]?.state)) {
+      say(`  ${t} is ${queued[t].state} in the queue already: kept as it is`);
+      continue;
+    }
     execFileSync('node', [QUEUE, 'add', t, r.type ?? 'Bug', r.lane], { stdio: 'ignore' });
     const runnable = admitted.includes(r) && !held(t) && !designParked(r) && !coveredParked(r);
     const sets = [
