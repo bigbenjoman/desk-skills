@@ -333,5 +333,16 @@ await lateOpening;
 t('a stream still opening at the stop is answered 503 and ended, and never added', [late.status, !!late.ended, stopping.clients], [503, true, 0]);
 const afterStop = await Promise.race([stopping.current().then(() => 'answered'), sleep(1000).then(() => 'waiting')]);
 t('a read after the stop is answered, not left waiting on a rebuild that will never run', afterStop, 'answered');
+// A rebuild that blocks longer than the debounce leaves the server as long idle after it as it took, so a
+// change written while it ran waits for that, and requests are answered between rebuilds, not behind them.
+const spans = [];
+const block = (ms) => { const end = performance.now() + ms; while (performance.now() < end); };
+const busy = makeFeed({ build: async () => { const a = performance.now(); block(200); spans.push([a, performance.now()]); return empty; }, roots: () => [], tickMs: 60_000, debounceMs: 20 });
+await busy.current();
+busy.changed();
+await busy.current();
+const rested = spans.length === 2 ? Math.round(spans[1][0] - spans[0][1]) : null;
+t('a rebuild that took 200ms is followed by at least 200ms idle before the next', [spans.length, rested >= 195], [2, true]);
+busy.stop();
 console.log(fails ? `\n${fails} failed` : '\nall passed');
 process.exit(fails ? 1 : 0);
