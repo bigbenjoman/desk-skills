@@ -579,7 +579,7 @@ function cycleRepo({ slug, ghRepo }, ctx) {
     // Past the first snapshot since the daemon started, a stored PR read in full in the last FULL_EVERY_MS,
     // and not asked for again since (a write the PR's updatedAt need not show), may be kept as it is.
     const reusable = reconciling ? {} : Object.fromEntries(Object.entries(had.prs ?? {}).filter(([n, p]) => p.full_at && !running(p.value)
-      && now - Date.parse(p.full_at) < FULL_EVERY_MS && !S.asksPast(asked.find((q) => String(q.number) === n), p)));
+      && now - Date.parse(p.full_at) < FULL_EVERY_MS && !S.asksPast(asked.find((q) => String(q.number) === n), p) && !ctx.unread(slug, n, p)));
     const snap = snapshot(owner, name, ctx, size, Object.keys(reusable).length ? reusable : null);
     repo.spent = spentAfter(repo, snap.cost ?? 0, now);
     ctx.snapshots.push({ repo: ghRepo, calls: snap.calls ?? 0, cost: snap.cost ?? null, error: snap.error ?? null, reused: snap.reused?.length ?? 0 });
@@ -661,10 +661,10 @@ function cycleRepo({ slug, ghRepo }, ctx) {
 // `reserve` is the share of each bucket kept in reserve (gh-budget.mjs RESERVE_SHARE), 0 with the
 // machine profile's github-reserve row off. `repoPoints` is the REPO_POINTS_KEY row (repoPointsRow), null
 // where unset. `reconcile` makes every repo's snapshot due, whatever its cadence.
-const context = ({ root, now, run, auth = null, log, rand, startedAt, cycleAt = null, identity, reserve = 0, repoPoints = null, reconcile = false }) => {
+const context = ({ root, now, run, auth = null, log, rand, startedAt, cycleAt = null, identity, reserve = 0, repoPoints = null, reconcile = false, unread = () => false }) => {
   const began = Date.now();
   return { root, now, clock: () => now + (Date.now() - began), run, auth, as: null, log, rand, identity, startedAt: startedAt ?? new Date(now).toISOString(),
-    cycleAt, reserve, repoPoints, reconcile, reserved: {}, buckets: S.readBuckets(root), bucketsDirty: false, failed: [], snapshots: [], fetches: [], requests: S.readRequests(root) };
+    cycleAt, reserve, repoPoints, reconcile, unread, reserved: {}, buckets: S.readBuckets(root), bucketsDirty: false, failed: [], snapshots: [], fetches: [], requests: S.readRequests(root) };
 };
 // `reserved` is each repo whose bucket was below the reserve: { <owner/name>: reserveLow's answer }.
 function finish(ctx) {
@@ -750,8 +750,9 @@ function hintRepo({ slug, ghRepo }, w, ctx) {
   }
   for (const n of whole) if (!read.has(n)) unread.add(n);
   if (cost) store(ctx, () => { const r = S.readRepo(slug, root); if (r) S.writeRepo(slug, { ...r, spent: spentAfter(r, cost, now) }, root); });
-  keep(slug, open, closed, was, ctx);
-  return { read: [...read], unread: [...unread].filter((n) => !read.has(n)) };
+  const missed = [...unread].filter((n) => !read.has(n));
+  // A read the store did not keep is no read.
+  return keep(slug, open, closed, was, ctx) ? { read: [...read], unread: missed } : { read: [], unread: [...read, ...missed] };
 }
 
 // Applies the relay work due (events.mjs dueWork's: { <slug>: work }) for `repos` at `now`, each repo
@@ -773,7 +774,7 @@ export function applyHints({ work, repos, root = S.mirrorRoot(), now = Date.now(
 
 // An events-mode cycle with no reconcile due: no GitHub read. Every stored PR of a repo reconciled since
 // `startedAt` counts as fetched at `at` (ms; events.mjs currentAt), as with an unchanged list in polling
-// mode, except one with relay work pending or a hinted read not made (`pending(slug, number)`), one
+// mode, except one with relay work pending or a hinted read not made (`pending(slug, number, copy)`), one
 // fetched since, or one with a request for a newer copy.
 export function markCurrent({ repos, root = S.mirrorRoot(), now = Date.now(), at: asOf = now, startedAt, pending = () => false }) {
   const at = new Date(asOf).toISOString(), asked = S.readRequests(root);
@@ -781,7 +782,7 @@ export function markCurrent({ repos, root = S.mirrorRoot(), now = Date.now(), at
     const repo = S.readRepo(slug, root), had = S.readPrs(slug, root);
     if (!had || !repo?.snapshot_at || Date.parse(repo.snapshot_at) < Date.parse(startedAt)) continue;
     for (const [n, p] of Object.entries(had.prs ?? {})) {
-      if (pending(slug, n) || !(Date.parse(p.fetched_at) < asOf) || S.asksPast(asked.find((q) => q.slug === slug && String(q.number) === n), p)) continue;
+      if (pending(slug, n, p) || !(Date.parse(p.fetched_at) < asOf) || S.asksPast(asked.find((q) => q.slug === slug && String(q.number) === n), p)) continue;
       p.fetched_at = at; p.source = 'events';
     }
     try { S.writePrs(slug, { ...had, at }, root); S.writeRepo(slug, { ...repo, synced_at: at, cadence: 'relay events', cadence_ms: V.RECONCILE_MS }, root); } catch { /* the next cycle writes it */ }
@@ -800,19 +801,10 @@ export function relayTurn({ ev, read = null, tick = false, defaultBranch = () =>
   if (read) V.take(ev, read, { now, repos, defaultBranch, log });
   const mode = tick ? V.tickMode(ev, now, log).mode : ev.mode;
   let reconciled = null, cycled = false, reserved;
-  // A snapshot reads whole every PR it does not keep as stored (one read in full at it has full_at = fetched_at).
-  const snapped = (r) => {
-    const kept = {};
-    for (const x of r.snapshots) {
-      const slug = repos.find((p) => p.ghRepo === x.repo)?.slug;
-      if (x.error || !slug || !ev.unread.has(slug)) continue;
-      kept[slug] = Object.entries(S.readPrs(slug, args.root)?.prs ?? {}).filter(([, p]) => p.full_at !== p.fetched_at).map(([n]) => Number(n));
-    }
-    V.noteReads(ev, { kept });
-  };
+  // A snapshot keeps no PR left unread as stored: it reads it whole.
+  const unread = (slug, n, p) => V.unreadFor(ev, slug, n, p);
   if (ev.reconcile_due || (tick && mode === 'events' && (ev.reconcile_at == null || now - ev.reconcile_at >= V.RECONCILE_MS))) {
-    const r = cycle({ ...args, reconcile: true });
-    snapped(r);
+    const r = cycle({ ...args, reconcile: true, unread });
     reserved = r.reserved;
     const changed = r.snapshots.reduce((s, x) => s + (x.changed ?? 0), 0);
     V.noteReconcile(ev, now, changed);
@@ -820,18 +812,17 @@ export function relayTurn({ ev, read = null, tick = false, defaultBranch = () =>
     reconciled = { repos: r.snapshots.length, changed };
     cycled = true;
   } else if (tick && mode === 'events') {
-    markCurrent({ repos, root: args.root, now, at: V.currentAt(ev, now), startedAt: args.startedAt, pending: (slug, n) => V.pendingFor(ev, slug, n) });
+    markCurrent({ repos, root: args.root, now, at: V.currentAt(ev, now), startedAt: args.startedAt, pending: (slug, n, p) => V.pendingFor(ev, slug, n) || unread(slug, n, p) });
     serve({ ...args, cycleAt: now });
     cycled = true;
   } else if (tick) {
-    const r = cycle(args);
-    snapped(r);
-    reserved = r.reserved;
+    reserved = cycle({ ...args, unread }).reserved;
     ev.reconcile_at = now;
     cycled = true;
   }
+  if (tick) for (const slug of [...ev.unread.keys()]) V.pruneUnread(ev, slug, S.readPrs(slug, args.root)?.prs ?? {});
   const work = V.dueWork(ev, now);
-  if (work) V.noteReads(ev, applyHints({ ...args, work }));
+  if (work) V.noteReads(ev, applyHints({ ...args, work }), now);
   return { mode, reconciled, cycled, hinted: !!work, reserved };
 }
 
@@ -852,8 +843,8 @@ const readAs = (as) => (as?.app ? { via: 'app', installation: as.installation } 
 //   -> { snapshots: [{ repo, calls, cost, error, reused, changed }], fetches: [{ repo, numbers, calls, cost }], failed,
 //        reads: { <owner/name>: readAs }, reserved: { <owner/name>: reserveLow } }; `changed` counts the
 //        stored PRs a snapshot found changed, added or gone
-export function cycle({ repos, root = S.mirrorRoot(), now = Date.now(), run = ghRun, auth = null, log = say, rand = Math.random, startedAt, identity = identityOf(), reserve = 0, repoPoints = null, reconcile = false }) {
-  const ctx = context({ root, now, run, auth, log, rand, startedAt, identity, reserve, repoPoints, reconcile });
+export function cycle({ repos, root = S.mirrorRoot(), now = Date.now(), run = ghRun, auth = null, log = say, rand = Math.random, startedAt, identity = identityOf(), reserve = 0, repoPoints = null, reconcile = false, unread = () => false }) {
+  const ctx = context({ root, now, run, auth, log, rand, startedAt, identity, reserve, repoPoints, reconcile, unread });
   const reads = {};
   for (const r of repos) {
     ctx.as = null;

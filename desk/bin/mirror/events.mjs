@@ -21,8 +21,8 @@
 // nothing from GitHub: every repo is reconciled (a snapshot) each RECONCILE_MS, counting the stored PRs
 // it found changed, which are the changes the events missed. A queue read that answers after one that
 // failed has every repo reconciled before its hints are handled. A PR whose hinted read did not happen
-// (below the reserve, a closed bucket, a failed read) is not counted current until a read or a snapshot
-// reads it, and an events cycle counts the rest current only as of HINT_LAG_MS before the last queue
+// (below the reserve, a closed bucket, a failed read or write) is not counted current, nor kept as stored
+// by a snapshot, until a snapshot, a request or a hint reads it whole, and an events cycle counts the rest current only as of HINT_LAG_MS before the last queue
 // read began, so a change whose hint is still on its way is never read as already seen.
 import { execFile } from 'node:child_process';
 import * as E from '../desk-env.mjs';
@@ -100,7 +100,8 @@ export function kindOf(h) {
 }
 
 // The relay state the daemon keeps between turns.
-// `unread` holds, by repo, the PRs whose hinted read did not happen (null for all of a repo's PRs).
+// `unread` holds, by repo, when each PR's hinted read did not happen: { all: <ms> | null, prs: Map(<n> -> <ms>) },
+// `all` for every PR of a repo whose hint work failed.
 export const newState = () => ({ heartbeat_at: null, mode: 'polling', since: null, why: 'no relay heartbeat yet',
   queue: { ok: null, down_since: null, error: null, retry_at: 0, read_at: null }, reconcile_at: null, reconcile_due: false,
   pending: new Map(), unread: new Map(), reconciles: [], hints: 0 });
@@ -169,28 +170,34 @@ export function dueWork(st, now) {
 }
 // When the next pending work falls due (ms), or Infinity with none.
 export const nextDue = (st) => Math.min(...[...st.pending.values()].map((w) => w.due));
-// Whether PR `number` of `slug` has work pending (a check hint naming it, or any other hint for it), or
-// a hinted read of it that did not happen.
-export const pendingFor = (st, slug, number) => (st.unread.has(slug) && (st.unread.get(slug) === null || st.unread.get(slug).has(Number(number))))
-  || [...st.pending.values()].some((w) => w.slug === slug && (w.number === Number(number) || w.numbers?.has(Number(number))));
+// Whether PR `number` of `slug` has work pending: a check hint naming it, or any other hint for it.
+export const pendingFor = (st, slug, number) => [...st.pending.values()].some((w) => w.slug === slug
+  && (w.number === Number(number) || w.numbers?.has(Number(number))));
 
-// Takes what was read into `st`, each by repo: `kept`, a snapshot's PRs kept as stored rather than read
-// (every other PR of that repo it read whole); `read`, the PRs read; `unread`, those whose hinted read
-// did not happen (null for all of a repo's PRs), which stay unread until one of the others reads them.
-export function noteReads(st, { unread = {}, read = {}, kept = {} } = {}) {
-  for (const [slug, ns] of Object.entries(kept)) {
-    if (!st.unread.has(slug)) continue;
-    const u = st.unread.get(slug), left = ns.map(Number).filter((n) => u === null || u.has(n));
-    if (left.length) st.unread.set(slug, new Set(left)); else st.unread.delete(slug);
-  }
-  for (const [slug, ns] of Object.entries(read)) {
-    const u = st.unread.get(slug);
-    if (u) { for (const n of ns) u.delete(n); if (!u.size) st.unread.delete(slug); }
-  }
+// Takes applyHints' `unread` into `st` at `now`: each PR whose hinted read did not happen (null: every PR
+// of the repo) is marked unread as of `now`. A part read clears no mark: only a whole read does (unreadFor).
+export function noteReads(st, { unread = {} } = {}, now = Date.now()) {
   for (const [slug, ns] of Object.entries(unread)) {
-    if (ns === null || st.unread.get(slug) === null) st.unread.set(slug, null);
-    else st.unread.set(slug, new Set([...(st.unread.get(slug) ?? []), ...ns]));
+    const u = st.unread.get(slug) ?? { all: null, prs: new Map() };
+    if (ns === null) u.all = now; else for (const n of ns) u.prs.set(Number(n), now);
+    st.unread.set(slug, u);
   }
+}
+// Whether the stored copy `p` of PR `number` of `slug` is still unread: marked, and read whole (full_at)
+// by nothing since, whether a snapshot, a request or a hint read it.
+export function unreadFor(st, slug, number, p) {
+  const u = st.unread.get(slug);
+  const mark = Math.max(u?.prs.get(Number(number)) ?? -Infinity, u?.all ?? -Infinity);
+  return mark > -Infinity && !(Date.parse(p?.full_at ?? '') > mark);
+}
+// Drops the marks of `slug` its stored PRs `prs` ({ <n>: copy }) no longer need: a PR gone from the open
+// set, or read whole since its mark.
+export function pruneUnread(st, slug, prs = {}) {
+  const u = st.unread.get(slug);
+  if (!u) return;
+  for (const n of [...u.prs.keys()]) if (!prs[n] || Date.parse(prs[n].full_at ?? '') > u.prs.get(n)) u.prs.delete(n);
+  if (u.all != null && Object.values(prs).every((p) => Date.parse(p.full_at ?? '') > u.all)) u.all = null;
+  if (u.all == null && !u.prs.size) st.unread.delete(slug);
 }
 // The time an events cycle counts the stored PRs current as of, at `now`: HINT_LAG_MS before the last
 // queue read that answered began.

@@ -208,24 +208,33 @@ const ok = (...hints) => ({ ok: true, hints, unread: 0 });
 // ---- a hinted read that did not happen leaves the PR unread until a read or a snapshot reads it -----------
 {
   const { root, w, ev, turn } = setup('unread');
+  const unread = (n) => V.unreadFor(ev, REPO.slug, n, S.readPrs(REPO.slug, root).prs[n]);
   turn(at(0.5), ok(beat(at(0.5))));
   turn(at(1), null, true);
   w.fail = true;
-  turn(at(1.2), ok(hint('pull_request_review', 'submitted', { prs: [1] })));
-  t('a failed hint read leaves the PR unread', V.pendingFor(ev, REPO.slug, 1), true);
+  turn(at(1.2), ok(hint('pull_request_review_thread', 'resolved', { prs: [1] }), hint('pull_request_review', 'submitted', { prs: [2] })));
+  t('a failed hint read leaves the PR unread', [unread(1), unread(2), unread(3)], [true, true, false]);
   w.fail = false;
+  turn(at(1.25), ok(hint('check_run', 'completed', { head_sha: 'shaB', prs: [2] })));
+  turn(at(1.4));
+  t('a part read that answers leaves a mark another part left', unread(2), true);
   turn(at(1.9), { ...ok(), began: at(1.8) });
   turn(at(2), null, true);
   const prs = S.readPrs(REPO.slug, root).prs;
-  t('an events cycle does not count it current, and counts the others current', [prs[1].fetched_at, prs[2].fetched_at], [iso(at(1)), iso(at(1.3))]);
-  w.prs[0] = { ...node(1), updatedAt: '2026-12-16T10:05:00Z' };
+  t('an events cycle does not count it current, and counts the others current', [prs[1].fetched_at, prs[3].fetched_at], [iso(at(1)), iso(at(1.3))]);
+  S.writeRequest(REPO.slug, 2, { at: iso(at(2.6)), why: 'test' }, root);
+  M.serve({ repos: [REPO], root, now: at(2.7), run: w.run, log, rand: () => 0.5, cycleAt: at(2) });
+  turn(at(3), null, true);
+  t('a whole read on request counts it read, and its mark goes', [unread(2), ev.unread.get(REPO.slug)?.prs.has(2)], [false, false]);
+  w.calls.length = 0;
   turn(at(11), null, true);
-  t('a reconcile that reads it whole counts it read', [V.pendingFor(ev, REPO.slug, 1), ev.unread.size], [false, 0]);
+  t('a reconcile does not keep an unread PR as stored: it reads it whole', [w.calls.some((c) => c.kind === 'whole' && c.numbers.includes(1)), unread(1), ev.unread.size], [true, false, 0]);
   w.fail = true;
-  turn(at(11.2), ok(hint('pull_request', 'synchronize', { prs: [2] })));
+  turn(at(11.2), ok(hint('pull_request', 'synchronize', { prs: [3] })));
+  t('a whole hint read that fails marks it', unread(3), true);
   w.fail = false;
-  turn(at(11.3), ok(hint('pull_request', 'synchronize', { prs: [2] })));
-  t('a hint read of it that answers counts it read', V.pendingFor(ev, REPO.slug, 2), false);
+  turn(at(11.3), ok(hint('pull_request', 'synchronize', { prs: [3] })));
+  t('a whole hint read that answers counts it read', unread(3), false);
 }
 
 // ---- the queue read through the aws CLI -------------------------------------------------------------------
