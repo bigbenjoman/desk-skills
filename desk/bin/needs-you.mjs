@@ -240,7 +240,6 @@ import {
   promotionState,
   readQueue,
   routedOpen,
-  sessionClaim,
   sessionPark,
   settlesByScript,
   shippedElsewhere,
@@ -266,7 +265,6 @@ import { saveAnswer } from './briefing.mjs';
 import {
   SESSION_ID,
   claimHoursOf,
-  claimLive,
   transcriptOf,
 } from './claims.mjs';
 import { describeCond } from './clears-when.mjs';
@@ -498,6 +496,16 @@ import {
   savedOnBase,
   uncopied,
 } from './needs-you-copies.mjs';
+import {
+  claimAfter,
+  dropHold,
+  heldPast,
+  holdingOf,
+  liveClaim,
+  parkClaim,
+  parkHolder,
+  pushClaim,
+} from './needs-you-holds.mjs';
 import * as NM from './needs-you-mirror.mjs';
 import {
   READS,
@@ -522,7 +530,6 @@ import {
   addPutOff,
   changedLine,
   changes,
-  claimOf,
   clearClaim,
   inputsHash,
   lookup,
@@ -1770,53 +1777,10 @@ function followItems(r, reads = null) {
   });
 }
 const GATE_WORDS = { main: 'the default branch has', production: 'production runs' };
-// A session's claim on follow item `key` (needs-you.mjs claim), { item, session, at }, while it is live:
-// the session's transcript has changed within the repo's §3b "Release idle claims after (hours)", counted
-// from the claim at the latest (claimLive, as pass.mjs releases a ticket's claim). 0 never lapses while a
-// transcript is there; with none the claim has lapsed, and the item needs the person again. Null where
-// none is live. A claim for a person (claim --for) has no transcript, so it lapses that many hours after
-// it was made, and with 0 never. A claim on a check something waits on (holdingOf) lapses once it has
-// held that wait past those hours, however active its session is (heldPast).
-export function liveClaim(r, key, register = readRegister(r.stateDir), now = Date.now()) {
-  const c = claimOf(register, key);
-  if (!c) return null;
-  const { hours } = claimHoursOf(r.slug);
-  if (heldPast(c, holdingOf(r.q, key), hours, now)) return null;
-  if (c.person) return !(hours > 0) || now - (Date.parse(c.at) || 0) <= hours * 3600e3 ? c : null;
-  return claimLive(transcriptOf(c.session), c.at, hours, now) ? c : null;
-}
-// What waits on follow item `key` of queue `q`, { flow, since } (ms), or null: the batch's archive, once
-// the archive check has stamped the item's ticket promoted_at as it logs that the batch waits on its
-// follow-on steps (batch.mjs archiveCheck). The archive can run from that time, so it has waited since.
-export function holdingOf(q, key) {
-  if (!String(key ?? '').startsWith(FOLLOW)) return null;
-  const t = q?.tickets?.[String(key).slice(FOLLOW.length).split(':')[0]];
-  const at = Date.parse(t?.promoted_at ?? '');
-  return followOnPending(t) && Number.isFinite(at) ? { flow: `batch ${q.batch ?? 'standing'}'s archive`, since: at } : null;
-}
-// Whether claim `c` has held what waits on its item (`holding`, holdingOf) past `hours`, counted from the
-// claim or the start of the wait, whichever is later. 0 never releases it.
-export const heldPast = (c, holding, hours, now = Date.now()) => !!c && !!holding && hours > 0
-  && now - Math.max(Date.parse(c.at) || 0, holding.since) > hours * 3600e3;
+// The session-claim helpers live in needs-you-holds.mjs, and are still exported from here for their callers.
+export { heldPast, holdingOf, liveClaim, parkClaim, pushClaim };
 // The words for claim `c` holding `holding` at `now`: "holding batch X's archive for 2d".
 export const holdingText = (holding, now = Date.now()) => `holding ${holding.flow} for ${since(now - holding.since)}`;
-// A session's live claim on parked ticket `t` (claim <KEY> --by <session>), made since it last parked:
-// desk-q's Waiting row "being handled by <session>". A park after the claim needs the person again.
-export function parkClaim(r, t, register = readRegister(r.stateDir), now = Date.now()) {
-  if (t?.state !== 'parked' || !t.key) return null;
-  const c = liveClaim(r, t.key, register, now);
-  return c && !(Date.parse(c.at) < Date.parse(t.park?.since ?? '')) ? c : null;
-}
-// The interactive session holding ticket `key` of the batch `r` (its slug and stateDir) whose queue is
-// `q`, or null: its claim on the parked ticket (queue.mjs park --claimed-by), or its live claim made
-// since the ticket last parked (parkClaim). A push for a ticket so held is left out (needs-you-contract.mjs
-// pushList), the session being already on it. `register` is the not-now register to read claims from: a
-// caller that must not write (a dry-run pass) hands its own read-only read, since parkClaim's default reads
-// with writes on and so would append a pending migration.
-export const pushClaim = (r, q, register = undefined) => (key) => {
-  const t = q?.tickets?.[key];
-  return sessionClaim(t)?.session ?? parkClaim(r, t, register)?.session ?? null;
-};
 // A follow item's need from its first "Check: " on (followItem's wording), whitespace folded: what
 // desk-q's and the digest's Checks after merge show. Any other item's need is kept whole.
 export function followCheckText(item) {
@@ -3789,37 +3753,6 @@ function movedOn(r, ticket, verb, text, now) {
   return { ok: true, line: `${r.name} ${ticket}: no longer waiting on you; your answer is saved in its briefing for its next worker.${namedFixturesText(r, ticket, text)}` };
 }
 
-// The session holding parked ticket `t` of batch `r`, or null: { session, queue, register }, `queue` its
-// claim in the queue (queue.mjs park --claimed-by) and `register` its live needs-you claim (claim --by),
-// either null. A held park or a spine has neither, as no claim is taken on one. A claim marked dirty
-// (its idle session left uncommitted work) is no queue claim here, as in desk-q: that park is the
-// person's again, and its claim keeps the note a pass restores if the session comes back.
-function parkHolder(r, t, now = Date.now()) {
-  if (t?.state !== 'parked' || isHeld(t) || spinePark(t)) return null;
-  const queue = sessionClaim(t);
-  let register = null;
-  try { register = r.stateDir ? parkClaim(r, t, readRegister(r.stateDir), now) : null; } catch { /* an unreadable register holds no claim */ }
-  // `since` is the park's own, which tells it from a park that replaced it since.
-  return queue || register ? { session: queue?.session ?? register.session, queue, register, since: t.park?.since ?? '' } : null;
-}
-
-// What became of claim `h`, dropped from ticket `ticket` for a resume, as a sentence led by a space. A
-// resume taken leaves it dropped, its needs-you claim cleared too; one refused puts the queue's claim
-// back on a ticket still parked, so its session keeps it.
-function claimAfter(r, ticket, h, ok, now) {
-  const who = h.session === process.env.CLAUDE_CODE_SESSION_ID ? 'this session' : `session ${h.session}`;
-  if (ok) {
-    if (h.register) { try { clearClaim(ticket, r.stateDir, new Date(now).toISOString()); } catch { /* the claim lapses once the ticket is no longer parked (parkClaim) */ } }
-    return ` Its claim by ${who} was dropped.`;
-  }
-  if (!h.queue) return '';
-  // Put back only on the same park, still unclaimed, checked under the queue lock: one no longer parked,
-  // parked again since on another question, or claimed since by another session, is left as it now is.
-  const c = queueCmd(r, ['set', ticket, `park.claim=${JSON.stringify(h.queue)}`, '--if', 'state=parked', '--if', `park.since=${h.since}`, '--if', 'park.claim=']);
-  if (c.ok) return ` It stays claimed by ${who}.`;
-  return /so it is not written \(--if /.test(c.out) ? '' : ` Its claim by ${who} was dropped and could not be put back (${c.out}).`;
-}
-
 // An answer or resume on a park a pass settles by its clears-when (settlesByScript), which desk-q lists
 // as moving without the person, so it has no row here. Its check often measures what the answered
 // worker is about to do (a sign-off it writes, a check its push turns green), so leaving it parked
@@ -3945,7 +3878,7 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
   let copiedNote = '';
   // A claim dropped for this resume: kept dropped, and said, once it is taken; put back once refused.
   let dropped = null;
-  const claimEnd = (ok) => (dropped ? claimAfter(r, ticket, dropped, ok, now) : '');
+  const claimEnd = (ok) => (dropped ? claimAfter(r, ticket, dropped, ok, now, queueCmd) : '');
   // An action recorded on a park answers its ask (ask-ledger.mjs), by the person, in this session where
   // one is named: answer.mjs records it too where the action goes through it, and the ledger keeps the first.
   const asked = (ok) => (ok && ASK_ANSWERS.includes(verb) && x.t.state === 'parked' && x.t.park?.since && !isHeld(x.t)
@@ -4117,15 +4050,10 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     waitOn: (login) => { addPutOff(putOffEntry({ ticket, ...putOffKey(r, x.t, item), by: `@${login}`, at: new Date(now).toISOString(), actions: verbsOf(item) }), r.stateDir); return notNowPath(r.stateDir); },
     dropCache: () => dropThreads(join(repoStateOf(r.stateDir), 'cache'), ghRepoOf(r), x.t.result.pr) });
   // answer.mjs and the handback leave a park claimed in the queue to its session, so that claim goes first:
-  // only the claim read above, checked under the queue lock, so one taken since is never cleared.
-  if (holder) {
-    if (holder.queue) {
-      const c = queueCmd(r, ['set', ticket, 'park.claim=null', '--if', 'state=parked', '--if', `park.since=${holder.since}`, '--if', `park.claim.session=${holder.queue.session}`,
-        '--if', `park.claim.at=${holder.queue.at ?? ''}`, '--if', 'park.claim.dirty_at=']);
-      if (!c.ok) return say(false, `claimed by session ${holder.session}, and dropping its claim was refused (${c.out}), so nothing was recorded.`);
-    }
-    dropped = holder;
-  }
+  // only the claim read above, checked under the queue lock, so one taken since is never cleared (dropHold).
+  const refused = holder ? dropHold(r, ticket, holder, queueCmd) : null;
+  if (refused) return say(false, `claimed by session ${holder.session}, and dropping its claim was refused (${refused}), so nothing was recorded.`);
+  dropped = holder;
   switch (verb) {
     case 'answer': {
       if (item.kind === 'pr') return gapsAnswer();
