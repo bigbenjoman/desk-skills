@@ -485,12 +485,14 @@ for (const f of ['index.html', 'trends.html']) {
 }
 
 // A lever waiting on Ben: its page has the decision, each choice with its command and a Copy button.
+// An on/off lever, so its choices are Keep it off and Test it again (effort has arms, not off).
 const NOW3 = Date.parse('2026-11-26T15:18:00.000Z');
-const TL = 'effort';
+const TL = 'review-reuse';
+const TL_STEP = 'undraft.mjs';
 const tripState = ({ evalAt = '2026-11-26T03:00:00.000Z', evalState = 'trial', reverts = [] } = {}) => {
   const m = machine({ repos: [{ slug: DS, gh: 'bigbenjoman/desk-skills', levers: '`auto`' }, { slug: 'acme__ai-agents', gh: 'acme/ai-agents', levers: null }], now: NOW3 });
   const file = join(m.root, DS, 'logs', 'DS-1012.log');
-  const error = 'desk-env effort exited 3: desk-env tree-status: fatal: not a git repository (or any of the parent directories): .git';
+  const error = `${TL_STEP} exited 3: desk-env tree-status: fatal: not a git repository (or any of the parent directories): .git`;
   const at = '2026-11-26T05:30:07.208Z';
   const base = { v: 1, repo: DS, lever: TL };
   w(join(m.root, DS, 'lever-evals.jsonl'), jsonl([{ ...ev(TL, { state: evalState, on: 0, off: 0, min: 40 }), at: evalAt }, { ...ev('codex', { state: 'trial', on: 2, off: 2, min: 40 }), at: evalAt }]));
@@ -508,7 +510,7 @@ const tripState = ({ evalAt = '2026-11-26T03:00:00.000Z', evalState = 'trial', r
   const h = P.renderPages(tripState())[`lever-${TL}.html`];
   const p = h.split(`<section class="decide" id="decide-${TL}-desk-skills"`)[1]?.split('</section>')[0] ?? '';
   t('decision: on the lever’s page, headed with the question', p.includes(`<h3 id="decide-${TL}-desk-skills-h">desk turned ${TL} off in desk-skills. Keep it off, or test it again?</h3>`), true);
-  t('decision: names the ticket, the step and the exit code', p.includes('On DS-1012 a worker ran a command that included <span class="key">desk-env effort</span>, and the command exited 3.'), true);
+  t('decision: names the ticket, the step and the exit code', p.includes(`On DS-1012 a worker ran a command that included <span class="key">${TL_STEP}</span>, and the command exited 3.`), true);
   const cards = [...p.matchAll(/<div class="choice" data-choice="([^"]+)"><div class="stack4"><span class="choice-h">([^<]+)<\/span>.*?<code class="mono cmd">([^<]+)<\/code><button type="button" class="btn out xs copy" data-copy="([^"]+)"/g)].map((m) => `${m[1]}|${m[2]}|${m[3]}|${m[4]}`);
   t('decision: Keep it off and Test it again, each with its command and a Copy button', j(cards), j([`off|Keep it off|levers decide desk-skills ${TL} off|levers decide desk-skills ${TL} off`, `trial|Test it again|levers decide desk-skills ${TL} trial|levers decide desk-skills ${TL} trial`]));
   t('decision: testing again says one more revert keeps it off', p.includes('Starts a new test at 0 of 40 tickets. This is the first time desk turned it off. If desk turns it off again, it stays off until you turn it back on.'), true);
