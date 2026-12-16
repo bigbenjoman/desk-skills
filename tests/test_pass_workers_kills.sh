@@ -35,6 +35,9 @@ echo "\$1 \$3 port=\${AUTOPILOT_PORT:-} resume=\${AUTOPILOT_RESUME:+yes}\${AUTOP
 [ -z "\${DESK_HANDOFF_PCT:-}" ] || echo "\$1 \$DESK_HANDOFF_PCT" >> "$T/pcts"
 EOF
 stub_claude '[{"sessionId": "live-1"}]'
+# The probe answers until a case sets its own. With no answer the stub prints nothing, so a pass a
+# minute after the last waits out the 120 s it gives a shared probe (usage-probe.mjs probeShared).
+probe_says ok
 killed(){ mkdir -p "$T/wt/$1"; q add "$1"; q set "$1" state=running lane=A "branch=fix/$1" "worktree=$T/wt/$1" "session_id=$2" port=47750 stage=4/9
   say "AUTOPILOT_STAGE: 4/9 verify" > "$T/state-k/logs/$1.log"; touch -t 202601010000 "$T/state-k/logs/$1.log"; }
 q init k
