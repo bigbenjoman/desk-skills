@@ -209,6 +209,8 @@ const { threw, calls } = withNoIo(() => {
     t('DS-1192 a hold only the person clears is said as theirs, under WAITING ON YOU', j([said('step').cause, listOf(said('step').cause)]), j(['step', 'waiting']));
     t('DS-1192 so is one a §3 row that is not yes makes', listOf(said('grant').cause), 'waiting');
     t('DS-1192 a push waiting on the preview slot waits on nobody', listOf(said('slot').cause), 'waits');
+    const heldCause = (cause) => step(snap(ticket('A')), { busy: { why: 'x', cause } }).actions.find((a) => a.type === 'busy-held').cause;
+    t('DS-1705 the busy hold passes its cause on, so pass metrics can record it', j(['step', 'slot'].map(heldCause)), j(['step', 'slot']));
     const same = step(snap(ticket('A', { worktree_busy: { why: 'x', at: 'then' } })), { busy: { why: 'x', cause: 'step' } });
     t('one held for the same reason is not recorded again', sets(same.actions).length, 0);
     t('a dry run records nothing', sets(step(snap(ticket('A'), { dry: true }), { busy: { why: 'x', cause: 'step' } }).actions).length, 0);
