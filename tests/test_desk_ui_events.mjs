@@ -333,5 +333,17 @@ await lateOpening;
 t('a stream still opening at the stop is answered 503 and ended, and never added', [late.status, !!late.ended, stopping.clients], [503, true, 0]);
 const afterStop = await Promise.race([stopping.current().then(() => 'answered'), sleep(1000).then(() => 'waiting')]);
 t('a read after the stop is answered, not left waiting on a rebuild that will never run', afterStop, 'answered');
+// A rebuild that reads the same listing keeps the held one and its `at`, which GET /api/model?at= answers
+// against; one that reads a changed listing carries its own.
+let listed = ['WID-1'], clockAt = 1000;
+const rereads = makeFeed({ build: async (at) => ({ ...empty, at, wire: { v: 1, at, repos: [...listed] } }), now: () => clockAt, roots: () => [], tickMs: 60_000, debounceMs: 0 });
+const held = await rereads.current();
+clockAt = 2000;
+const unchanged = await rereads.current({ fresh: true });
+clockAt = 3000;
+listed = ['WID-1', 'WID-2'];
+const moved = await rereads.current({ fresh: true });
+t('an unchanged rebuild keeps the listing\'s at while the model\'s own moves, and a changed one dates its own', [held.wire.at, unchanged.at, unchanged.wire.at, moved.wire.at, moved.wire.repos], [1000, 2000, 1000, 3000, ['WID-1', 'WID-2']]);
+rereads.stop();
 console.log(fails ? `\n${fails} failed` : '\nall passed');
 process.exit(fails ? 1 : 0);

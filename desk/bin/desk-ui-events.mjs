@@ -78,6 +78,17 @@ export async function readModel(now) {
 const livenessMoved = (model, now) => model.batches.some((b) => liveBeat(lastBeat(b.stateDir, b.queuePath), now) !== b.live)
   || (!!model.checkin && model.checkin.of(now) !== model.checkin.id);
 
+// A rebuild whose listing says what the held one says keeps the held one, `at` included, so a reader
+// asking with that `at` (GET /api/model?at=) is told it is unchanged. The model's own `at` still moves.
+const wireKey = (w) => { const { at, ...rest } = w; return JSON.stringify(rest); };
+function keepWire(prev, next) {
+  if (!prev?.wire || !next?.wire) return;
+  prev.wireKey ??= wireKey(prev.wire);
+  const key = wireKey(next.wire);
+  if (key === prev.wireKey) next.wire = prev.wire;
+  next.wireKey = key;
+}
+
 // What a change compares: each figure, without the ones that move with the clock alone (a repo's ages,
 // the Levers page's text and age) or with free memory (the machine's room). A new Levers build is a
 // change (its time), so an open Levers page reads its new slices.
@@ -155,6 +166,7 @@ export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.
     onBuild(Date.now());
     try {
       const next = await build(now());
+      keepWire(model, next);
       if (!model) rev += 1; // the first model is a revision of its own, which only a snapshot carries
       else for (const c of diff(model, next)) publish(c.event, c.data);
       model = next;
