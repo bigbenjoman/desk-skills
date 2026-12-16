@@ -303,11 +303,6 @@ import {
 } from './dependabot.mjs';
 import { workflowCallers } from './desk-ci.mjs';
 import {
-  canonicalUrl,
-  savedAt,
-  snapshotOf,
-} from './desk-design.mjs';
-import {
   PERMISSION_KEYS,
   SAFE_ID,
   createLabelled,
@@ -498,6 +493,11 @@ import {
   contractOf,
   missingText,
 } from './needs-you-contract.mjs';
+import {
+  rootOf,
+  savedOnBase,
+  uncopied,
+} from './needs-you-copies.mjs';
 import * as NM from './needs-you-mirror.mjs';
 import {
   READS,
@@ -1348,7 +1348,6 @@ const countedBatchRows = (r) => (r.batches ?? [r]).flatMap((b) => [baseSyncRow(b
 // on it. The row is answered once (/desk-update asks each row the config lacks), so the tickets parked
 // naming it are one item, `unset:<key>`, and its done requeues them all.
 const UNSET = 'unset:';
-const rootOf = (r) => repoConfigValue(r.slug, 'repo-root') ?? r.repo;
 function unsetRowOf(r, t, unsetIn) {
   const q = String(t.park?.question ?? '');
   return ROW_KEYS.find((k) => namesRow(q, k) && unsetIn(r.slug, k)) ?? null;
@@ -1404,23 +1403,27 @@ function gapAnswer(i, verb, now, say) {
 // item, `artifacts`, naming each artifact and its tickets; its done requeues each ticket whose
 // artifacts all have a copy now.
 const ARTIFACTS = 'artifacts';
+// Its put-off is keyed on this wording, copies included, so a copy landing brings it back: every
+// collect that keys or shows it reads the copies (list, record's not-now, the session-end queued list).
 function artifactsItem(g) {
-  const keys = g.parked.map((p) => p.t.key);
+  // A ticket whose artifacts all have a copy now (saved, published or snapshotted since it parked) is
+  // not listed as unread: done sends it back to a worker.
+  const unread = g.parked.filter((p) => (p.unread ?? p.urls).length);
+  const copied = g.parked.filter((p) => !(p.unread ?? p.urls).length).map((p) => p.t.key);
+  const keys = unread.map((p) => p.t.key);
   const n = keys.length;
-  const urls = [...new Set(g.parked.flatMap((p) => p.urls))];
-  const each = urls.map((u) => `${u} (${andList(g.parked.filter((p) => p.urls.includes(u)).map((p) => p.t.key))})`);
+  if (!n) {
+    const m = copied.length;
+    return { kind: ARTIFACTS, repoLevel: true, parked: g.parked, queued: QUEUED_READ,
+      need: `${m === 1 ? 'A ticket' : `${m} tickets`} (${andList(copied)}) parked on a claude.ai artifact that now has a copy (saved, published or snapshotted): say done and ${m === 1 ? 'it goes' : 'each goes'} back to a worker`,
+      actions: [['done', 'done checks each ticket\'s artifacts again and sends each one whose artifacts all have a copy back to a worker; one still lacking a copy stays parked'], ['not-now']] };
+  }
+  const urls = [...new Set(unread.flatMap((p) => p.unread ?? p.urls))];
+  const each = urls.map((u) => `${u} (${andList(unread.filter((p) => (p.unread ?? p.urls).includes(u)).map((p) => p.t.key))})`);
+  const also = copied.length ? `. ${andList(copied)} ${copied.length === 1 ? 'has' : 'have'} a copy of each artifact now, and done sends ${copied.length === 1 ? 'it' : 'them'} back too` : '';
   return { kind: ARTIFACTS, repoLevel: true, parked: g.parked, queued: QUEUED_READ,
-    need: `${n === 1 ? 'A ticket' : `${n} tickets`} (${andList(keys)}) ${n === 1 ? 'links' : 'link'} ${urls.length === 1 ? 'a claude.ai artifact' : `${urls.length} claude.ai artifacts`} no session has read, so no worker can: ${each.join('; ')}. Read ${urls.length === 1 ? 'it' : 'them all'} in one interactive session in ${rootOf(g.r)} with /desk-admit ${keys.join(' ')}, which saves each (you answer once whether Claude may read one made outside your organisation), then say done and ${n === 1 ? 'it goes' : 'each goes'} back to a worker`,
+    need: `${n === 1 ? 'A ticket' : `${n} tickets`} (${andList(keys)}) ${n === 1 ? 'links' : 'link'} ${urls.length === 1 ? 'a claude.ai artifact' : `${urls.length} claude.ai artifacts`} no session has read, so no worker can: ${each.join('; ')}. Read ${urls.length === 1 ? 'it' : 'them all'} in one interactive session in ${rootOf(g.r)} with /desk-admit ${keys.join(' ')}, which saves each (you answer once whether Claude may read one made outside your organisation), then say done and ${n === 1 ? 'it goes' : 'each goes'} back to a worker${also}`,
     actions: [['done', `once ${urls.length === 1 ? 'it is' : 'they are'} saved, done sends each ticket whose artifacts all have a copy back to a worker`], ['not-now']] };
-}
-// The copies saved under the repo's Design canvases directory on its batch's base, as desk-design's
-// savedAt reads them (origin/<base> where fetched), or none.
-function savedOnBase(r) {
-  const dir = String(repoConfigValue(r.slug, 'design-dir') ?? 'docs/design/').trim().replace(/\/+$/, '');
-  if (!dir || /^none$/i.test(dir)) return [];
-  const base = r.q?.base ?? defaultOf(r);
-  for (const ref of [`origin/${base}`, base]) { try { return savedAt(rootOf(r), dir, ref); } catch { /* no such ref */ } }
-  return [];
 }
 // Done on the artifacts item: each ticket whose every artifact has a copy, a snapshot or one saved on
 // its base, is requeued in its own batch (or named for the live session that runs it); the rest stay,
@@ -1428,8 +1431,7 @@ function savedOnBase(r) {
 function artifactsDone(i, say) {
   const ready = [], unread = [];
   for (const p of i.parked) {
-    const saved = savedOnBase(p.r);
-    const missing = p.urls.filter((u) => !snapshotOf(p.r.stateDir, u) && !saved.some((c) => canonicalUrl(c.url) === canonicalUrl(u)));
+    const missing = uncopied(p.r, p.urls, savedOnBase(p.r));
     if (missing.length) unread.push(`${p.t.key} (${missing.join(', ')})`); else ready.push(p);
   }
   const { refused, parts, first } = requeueParked(ready);
@@ -3410,7 +3412,8 @@ const scopeOf = (repos, word) => (word ? batchesNamed(repos, word) : { named: nu
 // `ciRed` (READS.ciRed) reads the red-main issues assigned to the person; null reads none.
 // `baseState` (READS.baseState) reads a base red item's checks on the base; null goes by the record.
 // `othersPrs` (READS.othersPrs) reads the open PRs for the other-authors item; null reads none.
-export function collect({ word = null, now = Date.now(), repos = loadRepos(now, word), reads = READS, ciRed = reads?.ciRed ?? null, baseState = reads?.baseState ?? null, othersPrs = reads?.othersPrs ?? null } = {}) {
+// `copies` (READS.copies) reads the design copies on a batch's base; null takes every artifact as unread.
+export function collect({ word = null, now = Date.now(), repos = loadRepos(now, word), reads = READS, ciRed = reads?.ciRed ?? null, baseState = reads?.baseState ?? null, othersPrs = reads?.othersPrs ?? null, copies = reads?.copies ?? null } = {}) {
   const { named, scope } = scopeOf(repos, word);
   // A batch held on a usage limit lifts by itself: shown as a note, never an item (USAGE_ITEM).
   const items = [], off = [], usage = [];
@@ -3428,6 +3431,8 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   };
   // Tickets parked on a claude.ai artifact no session has read, by repo: one item each (artifactsItem).
   const unread = new Map();
+  // Each batch's readable copies (savedOnBase), by repo slug and base.
+  const copiesIn = new Map();
   // The repo-level and step items, put off under their own key as any other item is.
   // `dir` is where it is put off, its batch's state folder unless the item names another.
   // `behind` held tickets wait behind it: it says so and ranks by that, as a ticket's item does (judged).
@@ -3468,7 +3473,13 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
       const urls = item.kind === 'parked' && !item.personOnly ? designParkUrls(x.t.park?.question) : null;
       if (urls?.length) {
         if (!unread.has(r.slug)) unread.set(r.slug, { r: standingOf(repos, r), parked: [] });
-        unread.get(r.slug).parked.push({ r, t: x.t, since, urls });
+        // Read once per repo in a listing: a design published since the park is a copy.
+        // Keyed by base too: each batch reads what is saved on its own base. Through the read it is
+        // given (`copies`), so a collect without it starts no git and takes every URL as unread.
+        const at = `${r.slug}\0${r.q?.base ?? defaultOf(r)}`;
+        if (!copiesIn.has(at)) copiesIn.set(at, copies ? copies(r) : null);
+        const saved = copiesIn.get(at);
+        unread.get(r.slug).parked.push({ r, t: x.t, since, urls, unread: saved ? uncopied(r, urls, saved) : urls });
         continue;
       }
       const gap = item.kind === 'parked' ? gapOf(x.t.park?.question, (k) => settingIn(r.slug, k)) : null;
@@ -4338,6 +4349,8 @@ function recordRepoItem({ word, ticket, action, text = '', now, repos, reads = R
   // base itself (baseRedDone), so it is found by the record.
   const c = collect({ word, now, repos, reads: null, ciRed: ticket.startsWith(CI_RED) ? (reads ?? READS).ciRed : null,
     othersPrs: ticket === OTHERS_PRS ? (reads ?? READS).othersPrs ?? null : null,
+    // The artifacts item is found as list words it, so a not-now is keyed on the same need.
+    copies: ticket === ARTIFACTS ? (reads ?? READS).copies ?? null : null,
     baseState: ticket.startsWith(BASE_RED) && !action.startsWith('done') ? (reads ?? READS).baseState ?? null : null });
   let i = c.items.find((y) => (y.repoLevel || y.proposal || y.kind === 'step' || y.kind === 'follow' || y.blocker || y.unpromoted || y.finished || y.planFirst || y.promotion != null || y.promotionOwner != null || y.promotionApprove != null) && y.t.key === ticket)
     ?? c.checking.find((y) => y.t.key === ticket);
@@ -4528,7 +4541,8 @@ export function leftText({ word = null, now = Date.now(), repos = loadRepos(now,
 // '' with none. A park a session claimed is that session's, so collect lists it nowhere, and one put off
 // with not-now waits for its inputs to change.
 export function queuedText({ word = null, now = Date.now(), repos = loadRepos(now, word) } = {}) {
-  const left = collect({ word, now, repos, reads: null, ciRed: null }).items.filter((i) => i.queued);
+  // The copies are read, so a design published or saved since its park is worded as copied, as list words it.
+  const left = collect({ word, now, repos, reads: null, ciRed: null, copies: READS.copies }).items.filter((i) => i.queued);
   if (!left.length) return '';
   const n = left.length;
   return [`desk: ${n === 1 ? '1 item' : `${n} items`} queued for an interactive session ${n === 1 ? 'was' : 'were'} not taken in this one, so ${n === 1 ? 'it waits' : 'they wait'} for the next; /desk-needs-you lists ${n === 1 ? 'it' : 'them'}:`,
