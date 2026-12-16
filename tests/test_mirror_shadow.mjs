@@ -214,7 +214,7 @@ const pick = (r) => r && { result: r.result, skip: r.skip, age_s: r.age_s, misma
   t('DS-1694 AC2 the report counts a live UNKNOWN apart from the mismatches', s.fields.mergeable, { compared: 6, mismatched: 1, explained: 0, untimed: 0, unjudged: 1 });
   t('DS-1694 AC4 the mirror\'s age on each read with a checks mismatch, once per read', s.checkAges, [10, 40, 90, 30]);
   const out = SH.reportLines(recs, { from: new Date(NOW - 86400000), to: new Date(NOW) });
-  t('DS-1694 AC4 the report names the check-run lag, median and p90', out.slice(-1), ['Check-run lag: the mirror\'s age on the 4 reads with a checks mismatch, median 30s, p90 90s']);
+  t('DS-1694 AC4 the report names the check-run lag, median and p90', out.slice(-1), ['Check-run lag: the mirror\'s age on the 4 reads with a checks mismatch, median 35s, p90 75s']);
   t('DS-1694 AC4 with no checks mismatch it says so', SH.reportLines([L(10, [])], { from: new Date(NOW - 86400000), to: new Date(NOW) }).slice(-1), ['Check-run lag: no read with a checks mismatch']);
 }
 

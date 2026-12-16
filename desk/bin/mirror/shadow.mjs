@@ -39,6 +39,7 @@ import { join } from 'node:path';
 // loads this module from inside its own top-level await, and an import of gate.mjs back would wait on it.
 import { appendRecord } from '../gh-calls.mjs';
 import { ghTime as time } from '../gh-time.mjs';
+import { quantile } from '../quantile.mjs';
 import * as S from './store.mjs';
 
 export const FRESH_S = 120;
@@ -241,8 +242,6 @@ export function summarise(records) {
 }
 
 const pct = (a, b) => (b ? `${((100 * a) / b).toFixed(2)}%` : '-');
-// The nearest-rank percentile `p` (0..1) of a list of numbers.
-const rank = (xs, p) => [...xs].sort((a, b) => a - b)[Math.max(0, Math.ceil(p * xs.length) - 1)];
 // The report's lines: per field the comparisons, mismatches, mismatch rate, how many of them the
 // mirror's age explains, how many carried no time to judge by, and how many reads were not compared
 // for a live UNKNOWN; then the reads skipped, by why, and the mirror's lag on mismatched check reads.
@@ -257,7 +256,7 @@ export function reportLines(records, { from, to, dir = '' } = {}) {
     ...names.map((f) => { const x = s.fields[f]; return [f, String(x.compared), String(x.mismatched), pct(x.mismatched, x.compared), String(x.explained), String(x.untimed), String(x.unjudged)]; })];
   const w = rows[0].map((_, i) => Math.max(...rows.map((r) => r[i].length)));
   const n = s.checkAges.length;
-  const lag = n ? `Check-run lag: the mirror's age on the ${n} read${n === 1 ? '' : 's'} with a checks mismatch, median ${rank(s.checkAges, 0.5)}s, p90 ${rank(s.checkAges, 0.9)}s`
+  const lag = n ? `Check-run lag: the mirror's age on the ${n} read${n === 1 ? '' : 's'} with a checks mismatch, median ${Math.round(quantile(s.checkAges, 0.5))}s, p90 ${Math.round(quantile(s.checkAges, 0.9))}s`
     : 'Check-run lag: no read with a checks mismatch';
   return [...lines, '', ...rows.map((r) => r.map((c, i) => (i ? c.padStart(w[i]) : c.padEnd(w[i]))).join('  ').trimEnd()), '', lag];
 }
