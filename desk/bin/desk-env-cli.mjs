@@ -1594,17 +1594,21 @@ try {
         // Where new coding work goes while the Claude coding default is at its usage limit: the vendors
         // of the order in turn, one subscription each, or nowhere (off). Two machine rows, so turning it
         // off keeps the order.
-        const name = (v) => (v === 'go' ? 'OpenCode Go' : 'Codex');
+        const name = (v) => L.KIND_LABEL[v === 'go' ? L.GO : v];
+        const read = readSubs(L, path);
         const said = (f) => {
-          const where = f.order.map((v) => { const s = L.fallbackSubscription(subs, v); return s ? `#${s.n} ${name(v)}` : `${name(v)} (none on this computer, so skipped)`; });
+          const where = f.order.map((v) => { const s = L.fallbackSubscription(read, v); return s ? `#${s.n} ${name(v)}` : `${name(v)} (none on this computer, so skipped)`; });
           if (!f.on) return `fallback: off; when Claude is full, its repos wait for the reset${f.order.length ? ` (order kept: ${f.order.join(',')})` : ''}`;
           if (!where.length) return 'fallback: on, but no vendor is listed, so when Claude is full its repos wait for the reset';
           return `fallback: when Claude is full, new coding work goes to ${where.join(', then ')}, then waits`;
         };
+        // The pass does not act on the setting yet; a Claude login an older desk marked fallback still is.
+        const pending = 'saved; the pass starts acting on it in a later desk release, and until then a Claude login marked fallback in subscriptions.md is still used';
         if (!rest.length) {
           const f = vendorFallback();
           if (f.problem) console.log(`${f.problem}; it reads as ${f.order.join(',')}`);
           console.log(said(f));
+          console.log(pending);
           break;
         }
         const v = rest[0].trim().toLowerCase();
@@ -1615,11 +1619,12 @@ try {
           if (o.problem) throw new DeskConfigError(`desk-env subscription fallback: refused: ${o.problem.replace(/^`[^`]+` is "[^"]*": /, '')}; nothing changed`);
           rows.push({ key: M.VENDOR_ORDER_KEY, value: o.order.length ? o.order.join(',') : 'none' }, { key: M.VENDOR_FALLBACK_KEY, value: 'on' });
         }
-        const path = machineProfilePath();
-        const text = existsSync(path) ? readFileSync(path, 'utf8') : M.BENCH_ONLY_PROFILE;
-        writeWithBackup(path, M.setSizingRows(text, rows.map((r) => ({ ...r, why: M.benchWhy(r.key) }))));
+        const profile = machineProfilePath();
+        const text = existsSync(profile) ? readFileSync(profile, 'utf8') : M.BENCH_ONLY_PROFILE;
+        writeWithBackup(profile, M.setSizingRows(text, rows.map((r) => ({ ...r, why: M.benchWhy(r.key) }))));
         rereadChangedMachineProfile();
         console.log(said(vendorFallback()));
+        console.log(pending);
         break;
       }
       if (sub === undefined || (sub === '--json' && !rest.length)) {

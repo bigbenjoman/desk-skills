@@ -392,16 +392,18 @@ t('a hand-edited order row is a profile problem', profileProblems({ sizing: { 'v
   const fbMachine = join(T, 'fallback-machine.md');
   const subsRoot = join(T, 'no-subscriptions');
   const fb = (...a) => { try { return { code: 0, out: execFileSync('node', [BIN, 'subscription', 'fallback', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, DESK_CONFIG: join(T, 'absent.md'), DESK_CONFIG_ROOT: subsRoot, DESK_MACHINE: fbMachine, HOME: T } }).trim() }; } catch (e) { return { code: e.status, out: String(e.stderr).trim() }; } };
-  t('fallback is off when unset, keeping the default order', fb().out, 'fallback: off; when Claude is full, its repos wait for the reset (order kept: go,codex)');
-  t('fallback codex,go turns it on in that order, naming each one used or skipped', /^fallback: when Claude is full, new coding work goes to (#\d+ )?Codex.*, then OpenCode Go \(none on this computer, so skipped\), then waits$/.test(fb('codex,go').out), true);
-  t('fallback off keeps the order', fb('off').out, 'fallback: off; when Claude is full, its repos wait for the reset (order kept: codex,go)');
+  t('fallback says the pass does not act on it yet', /^saved; the pass starts acting on it in a later desk release/m.test(fb().out), true);
+  const first = (r) => r.out.split('\n')[0];
+  t('fallback is off when unset, keeping the default order', first(fb()), 'fallback: off; when Claude is full, its repos wait for the reset (order kept: go,codex)');
+  t('fallback codex,go turns it on in that order, naming each one used or skipped', /^fallback: when Claude is full, new coding work goes to (#\d+ )?Codex.*, then OpenCode Go \(none on this computer, so skipped\), then waits$/.test(first(fb('codex,go'))), true);
+  t('fallback off keeps the order', first(fb('off')), 'fallback: off; when Claude is full, its repos wait for the reset (order kept: codex,go)');
   t('fallback on brings the order back', /goes to (#\d+ )?Codex.*, then OpenCode Go/.test(fb('on').out), true);
   const held = readFileSync(fbMachine, 'utf8');
   for (const [v, why] of [['go,go', 'go is named twice'], ['claude,go', 'Claude is always first'], ['kimi', '"kimi" is not a vendor']]) {
     const r = fb(v);
     t(`fallback ${v} is refused, nothing written`, `${r.code} ${r.out.includes(why)} ${/nothing changed/.test(r.out)} ${readFileSync(fbMachine, 'utf8') === held}`, '4 true true true');
   }
-  t('fallback none leaves no vendor', fb('none').out, 'fallback: on, but no vendor is listed, so when Claude is full its repos wait for the reset');
+  t('fallback none leaves no vendor', first(fb('none')), 'fallback: on, but no vendor is listed, so when Claude is full its repos wait for the reset');
 }
 rmSync(T, { recursive: true, force: true });
 

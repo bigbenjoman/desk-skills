@@ -102,12 +102,11 @@ To add a login, say how, and run none of it: `CLAUDE_CONFIG_DIR=~/.claude-logins
 `/login` with the other account; `desk-env logins check` then lists it with its account and plan; and
 `desk-env logins default claude <name>` makes it the default here, or *This repo's subscription*,
 below, pins this repo to it. desk-q view 6 does the same: `a` adds a login, and the default is chosen
-there. `desk-env logins set claude <name> fallback` makes one Claude login the fallback: new workers of
-the repos following the default start there while the default's 5-hour or 7-day window is at §3b
-"Switch to the fallback login at %" (asked in the §3b rounds) or past the usage pacing headroom, and
-on the default again once it has room. Workers already running stay on
-the login they started on, and a repo pinned to an email never falls back. Without a fallback, a full
-default holds new workers until it has room.
+there. desk never falls back to a second Claude login: using another account to get past a usage
+limit is against each vendor's terms, and `desk-env logins set claude <name> fallback` is refused.
+`desk-env subscription fallback <go,codex|codex,go|go|codex|none|on|off>` instead names the other
+vendors new coding work moves to while the Claude default is at its limit, one subscription each; it
+is off unless set. Without it, a full default holds new workers until it has room.
 
 ### This repo's subscription
 

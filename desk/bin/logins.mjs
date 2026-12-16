@@ -789,7 +789,7 @@ export const isUsable = (l) => l.state === 'signed in' && (l.rule === 'in rotati
 export const SET_WORDS = Object.freeze({ unused: STORED_RULES.unused, off: 'off' });
 // Why `fallback` is refused: desk moves new work to another vendor (desk-env subscription fallback), never
 // to a second Claude login.
-export const FALLBACK_REFUSED = 'logins: desk no longer falls back to a second Claude login, as using another account to get past a usage limit is against each vendor\'s terms: desk-env subscription fallback go,codex moves new work to OpenCode Go or Codex instead';
+export const FALLBACK_REFUSED = 'logins: desk no longer falls back to a second Claude login, as using another account to get past a usage limit is against each vendor\'s terms: desk-env subscription fallback go,codex sets OpenCode Go or Codex as the fallback instead';
 export const setWordError = (tool, v) => {
   const words = Object.keys(SET_WORDS).map((w) => `\`${w}\``);
   const how = `choose the default with desk-env logins default ${TOOLS.includes(tool) ? tool : '<claude|codex>'} <name>, and set any other login ${words.slice(0, -1).join(', ')} or ${words.at(-1)}`;
@@ -811,9 +811,8 @@ export function setRule(subs, { tool, name, rule: word, check, repos = () => [] 
   if (!rule) throw new Error(setWordError(tool, word));
   return writeRule(subs, { tool, name, rule, check, repos });
 }
-// setRule's write, given the rule a reader gets (in rotation for the tool's default, standby for unused
-// or fallback). `fallback` makes the login Claude's one fallback and its old fallback unused.
-function writeRule(subs, { tool, name, rule, fallback = false, check, repos = () => [] }) {
+// setRule's write, given the rule a reader gets (in rotation for the tool's default, standby for unused).
+function writeRule(subs, { tool, name, rule, check, repos = () => [] }) {
   if (subs.errors.length) throw new Error(`logins: the subscriptions file has rows desk cannot read; fix them first:\n  ${subs.errors.join('\n  ')}`);
   // Listed, then removed (its own folder), then a folder of that name, then the tool's own default.
   let target = subs.logins.find((l) => l.tool === tool && l.name === name);
@@ -836,11 +835,10 @@ function writeRule(subs, { tool, name, rule, fallback = false, check, repos = ()
   // leaves the Removed table. Where the tool's rows say default and unused, the rule is written in
   // those words: in rotation makes this login the tool's one default and its old default unused.
   const words = subs.logins.some((l) => l.tool === tool && l.stored);
-  const stored = fallback ? 'fallback' : words ? Object.keys(STORED_RULES).find((k) => STORED_RULES[k] === rule) : undefined;
+  const stored = words ? Object.keys(STORED_RULES).find((k) => STORED_RULES[k] === rule) : undefined;
   const { stored: _was, ...rest } = target;
   const changed = { ...rest, rule, source: 'file', ...(stored ? { stored } : {}) };
-  const down = fallback ? subs.logins.filter((l) => l.tool === tool && l.name !== target.name && l.stored === 'fallback')
-    : demotedBy(subs.logins, { tool, name: target.name, rule });
+  const down = demotedBy(subs.logins, { tool, name: target.name, rule });
   const demoted = (l) => (down.includes(l) ? { ...l, rule: STORED_RULES.unused, stored: 'unused' } : l);
   const listed = subs.logins.some((l) => l.tool === tool && l.name === target.name);
   const logins = listed
