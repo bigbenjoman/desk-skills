@@ -878,10 +878,7 @@ import {
   raisedItem,
   ruleModes,
 } from './pass/reconcile.mjs';
-import {
-  dueBlockers,
-  dueRelease,
-} from './pass/release-due.mjs';
+import { DUE_CLEARS, dueNote, dueRelease, dueStamp, dueWhy, staleDues } from './pass/release-due.mjs';
 import {
   decideSupersededRepairs,
   greenRead,
@@ -9925,35 +9922,25 @@ if (!merger.driver && undrafted.length) {
     sayWait('step', `${t.key}: READY TO MERGE — PR #${s.pr} is out of draft and green, and no merge driver merges it (${merger.rows}): merge it yourself${feedbackFirst ? ' once no review thread is left unresolved' : ''}, pinned to its head (gh pr merge ${s.pr} --repo ${GH_REPO} --match-head-commit <sha>)`);
   }
 }
-// Give a live driver one pass to release its planned holds. Holds it excludes are ours at once;
-// a release still due on the next pass is ours too, even if its plan disagrees on the predecessors.
+// A live driver gets one pass to release its planned holds; ones it excludes or misses are ours.
 const driverLive = E.mergeDriverHolder(STATE) != null;
 const releasedNow = [];
 // Releases `t` as releaseCommand does and moves it to the front, saying `why` it was released.
 // -> null once released, or the queue's refusal of the release.
 const releaseNow = (t, why) => {
-  const { set, front } = releaseSteps(t.key, ['release_due=null', 'held_outside=null', 'outside_read=null']);
+  const { set, front } = releaseSteps(t.key, DUE_CLEARS);
   if (!set.ok) return set.out.split('\n').pop();
   releasedNow.push(t);
   out.push(`released: ${t.key}, ${why}${front.ok ? `; ${front.out.split('\n').pop()}` : `, but it was not moved to the front (${front.out.split('\n').pop()})`}`);
   return null;
 };
-// Forget an earlier due read once the hold is gone or a blocker is no longer through.
-if (!DRY) for (const t of Object.values(qNow.tickets)) {
-  if (t.release_due && !releaseDue.includes(t)) q('set', t.key, 'release_due=null');
-}
+if (!DRY) for (const key of staleDues(qNow.tickets, releaseDue)) q('set', key, 'release_due=null');
 for (const t of releaseDue) {
-  const blockers = dueBlockers(t);
-  const mode = dueRelease(t, driverLive, mergedHere);
-  if (mode === 'driver') {
-    if (!DRY) q('set', t.key, `release_due=${JSON.stringify({ at: new Date().toISOString(), blockers })}`);
-    out.push(`release due: ${t.key} (every blocker merged; the merge driver releases it on its next loop; the next pass releases it if still held)`);
-  } else if (DRY) out.push(`release due (dry run): ${t.key} would be released, every blocker merged (${predsOf(t).join(', ')})`);
-  else {
-    const why = `every blocker merged (${predsOf(t).join(', ')}) and ${mode === 'pass' ? 'no merge driver is running' : mode === 'excluded' ? 'the merge driver excludes this hold' : 'the merge driver left it held since the previous pass'}`;
-    const refused = releaseNow(t, why);
-    if (refused != null) sayWait('step', `${t.key}: RELEASE DUE — ${why}, but the release was refused (${refused}): release it (${E.releaseCommand(t.key)})`);
-  }
+  const mode = dueRelease(t, driverLive, mergedHere), why = dueWhy(mode, predsOf(t));
+  if (mode === 'driver' && !DRY) q('set', t.key, dueStamp(t));
+  if (mode === 'driver' || DRY) { out.push(dueNote(t.key, mode, predsOf(t))); continue; }
+  const refused = releaseNow(t, why);
+  if (refused != null) sayWait('step', `${t.key}: RELEASE DUE — ${why}, but the release was refused (${refused}): release it (${E.releaseCommand(t.key)})`);
 }
 // A bare hold names no blocker for the merge driver to wait on, so the pass releases it, driver or not.
 for (const t of bareNow) {
