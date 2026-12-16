@@ -196,6 +196,17 @@ export function useConnection({ get = (u, o) => fetch(u, o), Events = globalThis
 let started = 0;
 export const readsStarted = () => started;
 
+// A count that moves only when one of `parts` is no longer the same value it was, for useRead's
+// `again`: the events replace only the slices they change, so a pane keyed on its own slices is not
+// read again for another repo's event.
+export function useMoved(...parts) {
+  const was = useRef({ parts, n: 0 });
+  if (parts.length !== was.current.parts.length || parts.some((p, i) => !Object.is(p, was.current.parts[i]))) {
+    was.current = { parts, n: was.current.n + 1 };
+  }
+  return was.current.n;
+}
+
 // What the server says at `url`, read again whenever `again` moves (the snapshot, or its time): { url,
 // body, at } once it answers, { url, error, code } when it refuses (its message, else `refused`, and its
 // error code) or { url, error } when it does not answer, null before the first answer and while `url`

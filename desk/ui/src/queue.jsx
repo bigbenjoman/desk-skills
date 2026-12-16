@@ -9,7 +9,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Icon } from './icons.jsx';
 import { fullName, TicketLink, typing } from './frame.jsx';
-import { useRead } from './connection.jsx';
+import { useMoved, useRead } from './connection.jsx';
 import { queueName, ticketPath } from './routes.js';
 import { STATE, stateOf, TEXT } from './ticket.jsx';
 import { clock, WriteButton } from './system.jsx';
@@ -303,7 +303,10 @@ export function Queue(props) {
 }
 
 function QueueOf({ id, raw, go, snapshot, routes = {}, get =(u, o) => fetch(u, o), now = Date.now() }) {
-  const read = useRead(get, `/api/repos/${encodeURIComponent(id)}`, snapshot);
+  // Read again only when this repo's summary or ticket rows change; a named batch's id is `<slug>:<batch>`.
+  const slug = id.split(':')[0];
+  const again = useMoved(snapshot?.repos?.find((r) => r.slug === slug), snapshot?.tickets?.[slug]);
+  const read = useRead(get, `/api/repos/${encodeURIComponent(id)}`, again);
   const [view, setView] = useState('list');
   useEffect(() => {
     const key = (e) => {
