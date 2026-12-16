@@ -135,6 +135,7 @@ import { localDay, parseDfAvailableGB } from './machine.mjs';
 import { isDir, loginEnv, readSubscriptions, repoSubscription, signInCommand } from './logins.mjs';
 import { inUse, loginKey, loginOf, workLoginDirs } from './claude-logins.mjs';
 import { cutText } from './cut-text.mjs';
+import { parsedFile } from './parse-cache.mjs';
 import { probeNow } from './usage-probe.mjs';
 import { accountEnv } from './review-post.mjs';
 import { signedIn, SIGNIN_CMD } from './upload-queue.mjs';
@@ -399,14 +400,16 @@ const signinDir = () => join(E.HOME, '.desk-autopilot', 'health-browser-signin')
 export const signinId = (file) => createHash('sha1').update(String(file ?? '')).digest('hex').slice(0, 12);
 const signinFile = (file) => join(signinDir(), `${signinId(file)}.json`);
 const parse = (text) => { try { return JSON.parse(text); } catch { return null; } };
+// Parsed once while no record changes, comes or goes (parse-cache.mjs); each read takes its own copies.
 export function browserSignins() {
+  const dir = signinDir();
   let names = [];
-  try { names = readdirSync(signinDir()).filter((n) => n.endsWith('.json')).sort(); } catch { return []; }
-  return names.flatMap((n) => {
+  try { names = readdirSync(dir).filter((n) => n.endsWith('.json')).sort(); } catch { return []; }
+  return parsedFile('browser signins', [dir, ...names.map((n) => join(dir, n))], () => names.flatMap((n) => {
     let rec = null;
-    try { rec = parse(readFileSync(join(signinDir(), n), 'utf8')); } catch { /* another slot took it */ }
+    try { rec = parse(readFileSync(join(dir, n), 'utf8')); } catch { /* another slot took it */ }
     return rec ? [{ ...rec, id: n.slice(0, -'.json'.length) }] : [];
-  });
+  })).map((r) => ({ ...r }));
 }
 // Whether the slot at `state` tells the sign-in item of the login in `file` (claimsMarker).
 const tellsSignin = (state, slug, why, now, file) => claimsMarker(signinFile(file), state, {
@@ -784,8 +787,11 @@ function deployDraft(branch, d) {
 export function readRecord(state) {
   try { return JSON.parse(readFileSync(healthFile(state), 'utf8')); } catch { return null; }
 }
+// readRecord's answer for a reader that changes nothing, parsed again only once health.json changes
+// (parse-cache.mjs). Shared by every caller: read it, never change it.
+export const seenRecord = (state) => parsedFile('health record', healthFile(state), () => readRecord(state));
 // The checks a batch's last health run recorded as failing, by id: none recorded is none failing.
-export const failingChecks = (state) => (readRecord(state)?.failing ?? []).filter((id) => typeof id === 'string');
+export const failingChecks = (state) => (seenRecord(state)?.failing ?? []).filter((id) => typeof id === 'string');
 
 // The real call of a login whose sign-in passed: the one made under HEALTH_TTL_MS ago, kept in
 // health.json's `calls` under `key`, or a new one. -> { refused: { status, why } | null, kept: { at } | null }
@@ -1346,7 +1352,7 @@ export function refusedIn(rec, login, own) {
   return r && !r.ok && r.refused ? r.why : null;
 }
 // The same, read from the last health run at `state`.
-export const refusedLogin = (state, login, own) => refusedIn(readRecord(state), login, own);
+export const refusedLogin = (state, login, own) => refusedIn(seenRecord(state), login, own);
 
 const HELD_WORDS = 'no PR red only on a §4 State check of kind verdict gets a review or fix try until it passes, except a fix for a review at its head with findings, and build workers still start';
 // A mismatch still lets through the review the merge driver needs (pass/fix-tries.mjs heldReview): it
@@ -1362,7 +1368,7 @@ export function reviewerItem(slug, r) {
 // the slug's §4 Gate reviewers no longer names logins. { at, item }: `item` is the told failure's
 // repo item, else null.
 export function reviewerRecord(state, slug) {
-  const rec = readRecord(state);
+  const rec = seenRecord(state);
   const r = rec?.reviewer;
   if (!r) return null;
   try { if (E.repoGateReviewers(slug) == null) return null; } catch { /* a row that does not read is still told */ }

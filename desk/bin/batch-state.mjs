@@ -240,10 +240,11 @@ export const targetsText = (ts) => (ts.length ? ts.map((b) => `${b.word} (on ${b
 export const moveOffer = (ts) => `move <batch> takes it out of this batch and queues it in another, its next worker on that base: ${targetsText(ts)}`;
 
 // Ticket `key`'s park record, parsed, or null where it has none or it is half-written.
-// Held while desk-q holds its reads (build-memo.mjs heldFile): read it, never change it.
+// Held while desk-q holds its reads (build-memo.mjs heldFile), and otherwise parsed once while the file
+// is unchanged (parse-cache.mjs): read it, never change it.
 function readPark(stateDir, key) {
   const p = statePath(stateDir, 'parks', key);
-  return heldFile(['json', p], () => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } });
+  return heldFile(['json', p], () => parsedFile('park', p, () => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } }));
 }
 // Ticket `key`'s park file as `file`, and as `rec` only where it is on `question`: a file on another
 // question than the one parked on is an earlier round's, read as no file.

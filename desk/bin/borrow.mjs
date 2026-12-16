@@ -23,6 +23,7 @@ import { namedBatches } from './batches.mjs';
 import { whole } from './leases.mjs';
 import { drainLimit, DRAIN_ROW } from './maintenance.mjs';
 import { latestLine } from './pass-metrics.mjs';
+import { parsedFile } from './parse-cache.mjs';
 import { bootTime, readyToStart, rebootReady, runningHere, startsInCloud } from './pass/shared.mjs';
 // The variable the supervisor names a pass's hard limit in, which the heartbeat's `until` comes from. From
 // here, not pass/soft-deadline.mjs, for supervisor.mjs: suites run a copy of it beside linked modules.
@@ -180,6 +181,14 @@ export function lastBeat(stateDir, queuePath) {
     } catch { /* a torn heartbeat is no heartbeat */ }
   }
   return last;
+}
+// lastBeat's answer, parsed again only once a heartbeat in the state folder changes, comes or goes
+// (parse-cache.mjs). Shared by every caller: read it, never change it.
+export function beatSeen(stateDir, queuePath) {
+  const dir = join(stateDir, 'orchestrators');
+  let names = [];
+  try { names = readdirSync(dir).sort(); } catch { /* no heartbeats */ }
+  return parsedFile(`heartbeat ${queuePath}`, [dir, ...names.map((n) => join(dir, n))], () => lastBeat(stateDir, queuePath));
 }
 
 // A batch is live while its last pass is fresher than LIVE_MS, or while the next pass it recorded (or

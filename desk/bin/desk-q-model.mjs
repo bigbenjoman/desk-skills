@@ -59,11 +59,11 @@ import {
 import {
   CAP_HOLDS,
   LIVE_MS,
+  beatSeen,
   borrowPlan,
   borrowSetting,
   flatShare,
   idlePass,
-  lastBeat,
   liveBeat,
   loopFrom,
   machineCap,
@@ -1540,13 +1540,6 @@ function batchNames(c, repoName, batch, q) {
 // A batch's queue as loadBatch and lightBatch read it, parsed again only once it or its archive changes
 // (batch-state.mjs readQueueSeen): read it, never change it.
 const readBatchQueue = (queuePath) => readQueueSeen(queuePath, (p) => attachArchive(readJsonOrRefuse(p, 'restore it, or start a new batch there'), p));
-// lastBeat's answer, read again only once a heartbeat in the batch's state folder changes, comes or goes.
-function beatSeen(stateDir, queuePath) {
-  const dir = join(stateDir, 'orchestrators');
-  let names = [];
-  try { names = readdirSync(dir).sort(); } catch { /* no heartbeats */ }
-  return parsedFile(`heartbeat ${queuePath}`, [dir, ...names.map((n) => join(dir, n))], () => lastBeat(stateDir, queuePath));
-}
 
 // A batch read only for its names, its running workers and its usage hold, shaped as machineRunning,
 // runningOn and holdOut read a loaded one. An unreadable queue keeps its error, so it counts at its cap.

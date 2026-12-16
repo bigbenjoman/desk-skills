@@ -14,6 +14,16 @@ import { estimatesPath, historyPath, readEstimates, readHistory } from '../desk/
 import { readStages } from '../desk/bin/merge-stages.mjs';
 import { findingsPath, readRuns, runsPath, waiting } from '../desk/bin/findings-log.mjs';
 import { readAsks } from '../desk/bin/asks.mjs';
+import { failingChecks, healthFile, seenRecord } from '../desk/bin/health.mjs';
+import { decisionsPath, readDecisions } from '../desk/bin/decisions.mjs';
+import { beatSeen } from '../desk/bin/borrow.mjs';
+import { lastTick, readTickLock, tickFile, tickLockFile } from '../desk/bin/repo-stall.mjs';
+import { holdFile, readHold } from '../desk/bin/spawn-hold.mjs';
+import { readArchived } from '../desk/bin/cloud-worker.mjs';
+import { installedFile, lockVersion, readInstalled } from '../desk/bin/installed.mjs';
+import { readSubscriptions } from '../desk/bin/logins.mjs';
+import { workerSaidDone } from '../desk/bin/harvest.mjs';
+import { homedir } from 'node:os';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -203,6 +213,71 @@ const counted = (file) => () => { parses += 1; return JSON.parse(readFileSync(fi
   writeFileSync(asks, JSON.stringify({ next: 3, asks: [{ id: 1, text: 'do it' }, { id: 2, text: 'and this' }] }));
   t('the asks are parsed again once they change', readAsks(state).map((a) => a.id), [1, 2]);
   t('no asks file is no asks', readAsks(join(S, 'no-asks')), []);
+}
+
+{
+  // The rest of a desk-ui build's per-batch reads, outside held reads: the health record, the decision
+  // log, stallOf's heartbeats, tick, tick lock and spawn hold, the cloud-archived file, the installed
+  // record and a driver's lock version, the subscriptions file, a worker's log and a park record. Each is
+  // parsed once while unchanged, and each read a caller may change gets its own copy.
+  const state = join(S, 'build-state');
+  mkdirSync(join(state, 'orchestrators'), { recursive: true });
+  const again = (name, file) => parsedFile(name, file, () => 'parsed again') !== 'parsed again';
+  const line = (o) => `${JSON.stringify(o)}\n`;
+
+  writeFileSync(healthFile(state), JSON.stringify({ at: '2026-12-01T00:00:00.000Z', failing: ['gh'] }));
+  t('the health record is parsed once while unchanged', [failingChecks(state), again('health record', healthFile(state)), seenRecord(state) === seenRecord(state)], [['gh'], true, true]);
+  writeFileSync(healthFile(state), JSON.stringify({ at: '2026-12-01T00:10:00.000Z', failing: ['gh', 'claude'] }));
+  t('the health record is parsed again once it changes', failingChecks(state), ['gh', 'claude']);
+
+  writeFileSync(decisionsPath(state), line({ id: 'd1', ticket: 'A-1', question: 'q', chose: 'a' }));
+  readDecisions(state).taken.push({ id: 'pushed' });
+  t('the decision log is parsed once, and a reader adding to it leaves the next read alone', [again('decisions', decisionsPath(state)), readDecisions(state).taken.map((d) => d.id)], [true, ['d1']]);
+  appendFileSync(decisionsPath(state), line({ id: 'd2', ticket: 'A-1', question: 'q2', chose: 'b' }));
+  t('the decision log is parsed again once it grows', readDecisions(state).taken.map((d) => d.id), ['d1', 'd2']);
+
+  const queue = join(state, 'queue.json');
+  const beatFile = join(state, 'orchestrators', 'one.json');
+  writeFileSync(beatFile, JSON.stringify({ at: '2026-12-01T00:00:00.000Z', queue }));
+  const beatKey = [join(state, 'orchestrators'), beatFile];
+  t('the heartbeats are parsed once while none changes', [beatSeen(state, queue).at, parsedFile(`heartbeat ${queue}`, beatKey, () => 'parsed again') !== 'parsed again'], [Date.parse('2026-12-01T00:00:00.000Z'), true]);
+  writeFileSync(join(state, 'orchestrators', 'two.json'), JSON.stringify({ at: '2026-12-01T00:05:00.000Z', queue }));
+  t('a new heartbeat is read', beatSeen(state, queue).at, Date.parse('2026-12-01T00:05:00.000Z'));
+
+  writeFileSync(tickFile(state), JSON.stringify({ at: '2026-12-01T00:00:00.000Z', held: { by: 'lock', pid: 1 } }));
+  lastTick(state).at = 0;
+  t('the tick record is parsed once, and a reader changing it leaves the next read alone', [again('last tick', tickFile(state)), lastTick(state).at], [true, Date.parse('2026-12-01T00:00:00.000Z')]);
+  writeFileSync(tickLockFile(state), JSON.stringify({ pid: 999999999, since: '2026-12-01T00:00:00.000Z' }));
+  const lock = readTickLock(state);
+  t('the tick lock is parsed once, its holder asked afresh', [lock.since, again('tick lock', tickLockFile(state)), readTickLock(state).pid], [Date.parse('2026-12-01T00:00:00.000Z'), true, null]);
+  const holdDir = join(state, 'maint');
+  mkdirSync(holdDir, { recursive: true });
+  writeFileSync(holdFile(holdDir), JSON.stringify({ until: '2026-12-01T01:00:00.000Z', set_at: 'x' }));
+  readHold(holdDir).until.setTime(0);
+  t('the spawn hold is parsed once, and a reader changing it leaves the next read alone', [again('spawn hold', holdFile(holdDir)), readHold(holdDir).until.toISOString()], [true, '2026-12-01T01:00:00.000Z']);
+
+  const archived = join(state, 'cloud-archived.json');
+  writeFileSync(archived, JSON.stringify({ sessions: ['s1'] }));
+  t('the cloud-archived file is parsed once while unchanged', [[...readArchived(state)], again('cloud archived', archived)], [['s1'], true]);
+
+  writeFileSync(installedFile(state), JSON.stringify({ commit: 'c1', at: 'x' }));
+  readInstalled(state).commit = 'changed';
+  t('the installed record is parsed once, and a reader changing it leaves the next read alone', [again('installed', installedFile(state)), readInstalled(state).commit], [true, 'c1']);
+  mkdirSync(join(state, 'merge-driver.lock.d'), { recursive: true });
+  writeFileSync(join(state, 'merge-driver.lock.d', 'version'), 'v1\n');
+  t('a driver lock version is read once while unchanged', [lockVersion(state), again('lock version', join(state, 'merge-driver.lock.d', 'version'))], ['v1', true]);
+
+  const subs = join(state, 'subscriptions.md');
+  writeFileSync(subs, '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| claude | work | ~/.claude-work | in rotation |\n');
+  const s = readSubscriptions(subs);
+  s.logins[0].name = 'changed';
+  t('the subscriptions file is parsed once, and a reader changing it leaves the next read alone', [again(`subscriptions ${process.env.HOME || homedir()}`, subs), readSubscriptions(subs).logins.find((l) => l.tool === 'claude').name], [true, 'work']);
+
+  mkdirSync(join(state, 'logs'), { recursive: true });
+  const log = join(state, 'logs', 'A-1.log');
+  writeFileSync(log, line({ type: 'text', text: 'working' }));
+  t('a worker log is scanned once while unchanged', [workerSaidDone(state, 'A-1'), again('said done', log)], [false, true]);
+  t('a ticket with no log has not said it is done', workerSaidDone(state, 'A-9'), false);
 }
 
 console.log(fails ? `FAIL: ${fails} failed` : 'parse cache: all passed');
