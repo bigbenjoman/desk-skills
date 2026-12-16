@@ -295,7 +295,6 @@ import {
   queuedPath,
   queuedRows,
 } from './config-gaps.mjs';
-import { designDirOf } from './config-schema.mjs';
 import { clipText as cut } from './cut-text.mjs';
 import { settledCriteria } from './decisions-change.mjs';
 import {
@@ -303,12 +302,6 @@ import {
   bumpLevel as dependabotLevel,
 } from './dependabot.mjs';
 import { workflowCallers } from './desk-ci.mjs';
-import {
-  canonicalUrl,
-  publishedDesigns,
-  savedAt,
-  snapshotOf,
-} from './desk-design.mjs';
 import {
   PERMISSION_KEYS,
   SAFE_ID,
@@ -500,6 +493,11 @@ import {
   contractOf,
   missingText,
 } from './needs-you-contract.mjs';
+import {
+  rootOf,
+  savedOnBase,
+  uncopied,
+} from './needs-you-copies.mjs';
 import * as NM from './needs-you-mirror.mjs';
 import {
   READS,
@@ -1350,7 +1348,6 @@ const countedBatchRows = (r) => (r.batches ?? [r]).flatMap((b) => [baseSyncRow(b
 // on it. The row is answered once (/desk-update asks each row the config lacks), so the tickets parked
 // naming it are one item, `unset:<key>`, and its done requeues them all.
 const UNSET = 'unset:';
-const rootOf = (r) => repoConfigValue(r.slug, 'repo-root') ?? r.repo;
 function unsetRowOf(r, t, unsetIn) {
   const q = String(t.park?.question ?? '');
   return ROW_KEYS.find((k) => namesRow(q, k) && unsetIn(r.slug, k)) ?? null;
@@ -1428,21 +1425,6 @@ function artifactsItem(g) {
     need: `${n === 1 ? 'A ticket' : `${n} tickets`} (${andList(keys)}) ${n === 1 ? 'links' : 'link'} ${urls.length === 1 ? 'a claude.ai artifact' : `${urls.length} claude.ai artifacts`} no session has read, so no worker can: ${each.join('; ')}. Read ${urls.length === 1 ? 'it' : 'them all'} in one interactive session in ${rootOf(g.r)} with /desk-admit ${keys.join(' ')}, which saves each (you answer once whether Claude may read one made outside your organisation), then say done and ${n === 1 ? 'it goes' : 'each goes'} back to a worker${also}`,
     actions: [['done', `once ${urls.length === 1 ? 'it is' : 'they are'} saved, done sends each ticket whose artifacts all have a copy back to a worker`], ['not-now']] };
 }
-// The copies a worker can read on the repo's batch's base: those published on its design refs
-// (desk-design publishedDesigns, fetched from origin first) and those saved under its Design canvases
-// directory, as desk-design's savedAt reads them (origin/<base> where fetched), or none.
-export function savedOnBase(r) {
-  let dir = null; try { dir = designDirOf(repoConfigValue(r.slug, 'design-dir')); } catch { /* a folder outside the repo */ }
-  if (!dir) return [];
-  let published = [];
-  try { published = publishedDesigns(rootOf(r), dir).designs; } catch { /* no clone to read */ }
-  const base = r.q?.base ?? defaultOf(r);
-  for (const ref of [`origin/${base}`, base]) { try { return [...published, ...savedAt(rootOf(r), dir, ref)]; } catch { /* no such ref */ } }
-  return published;
-}
-// The artifact URLs of <urls> with no copy a worker can read: no snapshot in <r>'s state and none of
-// <saved> (savedOnBase).
-const uncopied = (r, urls, saved) => urls.filter((u) => !snapshotOf(r.stateDir, u) && !saved.some((c) => canonicalUrl(c.url) === canonicalUrl(u)));
 // Done on the artifacts item: each ticket whose every artifact has a copy, a snapshot or one saved on
 // its base, is requeued in its own batch (or named for the live session that runs it); the rest stay,
 // naming what is still unread.

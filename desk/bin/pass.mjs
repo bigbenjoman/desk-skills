@@ -357,10 +357,6 @@ import {
   parseDecision,
   workerCalls,
 } from './decisions.mjs';
-import {
-  passSweep as designRefSweep,
-  sweepDue as designRefSweepDue,
-} from './design-refs.mjs';
 import * as E from './desk-env.mjs';
 import {
   ghIssueCreate,
@@ -887,6 +883,7 @@ import {
   greenRead,
   unpushedRepair,
 } from './pass/repair-superseded.mjs';
+import { repoWatches } from './pass/repo-watches.mjs';
 import {
   blockedOf,
   crashVerdict,
@@ -1024,6 +1021,7 @@ import {
 import {
   decisionsRestart,
   refreshDelivered,
+  refreshDesignPark,
   refreshTicketFile,
   resumeKilled,
   resumeRound,
@@ -1100,8 +1098,6 @@ import {
   workerLabel,
 } from './port-lease.mjs';
 import {
-  postMergeDue,
-  postMergeWatch,
   prMergedAt,
   readPostMerge,
 } from './post-merge.mjs';
@@ -7622,18 +7618,9 @@ const SPAWN_HANDLERS = {
     report.parked.push(`${a.key}: ${a.line}`);
   },
   'park-ask': (a, s) => {
-    // A design park read the ticket file, which is refreshed from its GitHub issue only when a worker
-    // starts: refresh it now (refreshTicketFile, which leaves an unfinished fix try's alone), and where
-    // the issue changed it, setup reads the new text on the next pass rather than park on the old.
-    if (a.design && !DRY) {
-      const file = join(STATE, 'tickets', `${a.key}.md`);
-      const read = () => { try { return existsSync(file) ? readFileSync(file, 'utf8') : null; } catch { return null; } };
-      const before = read();
-      // A refresh that throws (an unwritable ticket file) parks as before rather than stop the pass.
-      let refreshed = null;
-      try { refreshed = refreshTicketFile(CTX, s.t); } catch { refreshed = null; }
-      if (refreshed && read() !== before) return sayWait('rerun', `${a.key}: not parked on its design${refreshed.line}; its worktree setup reads the refreshed ticket on the next pass`);
-    }
+    // A design park whose issue changed the ticket file is not parked (pass/start-local.mjs refreshDesignPark).
+    const refreshed = a.design && !DRY ? refreshDesignPark(CTX, s.t) : null;
+    if (refreshed) return sayWait('rerun', `${a.key}: not parked on its design${refreshed.line}; its worktree setup reads the refreshed ticket on the next pass`);
     // A question for the person before any worker runs: no slot is taken.
     if (!DRY) q('park', a.key, '--kind', 'question', a.line);
     report.parked.push(`${a.key}: ${a.line}`);
@@ -9575,19 +9562,8 @@ if (!DRY && readHistory(STATE) === null) {
   const built = buildHistory({ state: STATE, queue: queue(), mergedPrs: () => ghMergedPrs(GH_REPO) });
   out.push(`eta history built: ${describeHistory(built).split('\n').join('; ')}`);
 }
-// Merged PRs are watched for reverts and a red default branch, once a day (post-merge.mjs). The repo's
-// default branch, not a named batch's base: a child is read there once its promotion has merged. The scan
-// stops at the soft deadline, and one due past it waits for the next pass.
-if (!DRY && !(postMergeDue({ state: STATE, queue: queue() }) && SOFT.defer('the post-merge watch: its scan stays due'))) {
-  const pm = postMergeWatch({ state: STATE, queue: queue(), repo: GH_REPO, branch: REPO_DEFAULT, cwd: MAIN, deadline: SOFT.deadline });
-  if (pm) out.push(pm);
-}
-// Design refs whose tickets all finished past their revert window are deleted on origin, once a day for
-// the repo (design-refs.mjs), where config §3 branch-delete is yes. Reverts are read on the repo's default
-// branch. Due past the soft deadline, it waits; one the deadline cuts short is finished by the next pass.
-if (!DRY && !(designRefSweepDue(E.repoStateOf(STATE)) && SOFT.defer('the design ref sweep: it stays due'))) {
-  out.push(...designRefSweep({ root: MAIN, state: E.repoStateOf(STATE), branch: REPO_DEFAULT, deadline: SOFT.deadline }));
-}
+// The post-merge watch and the design ref sweep, each once a day (pass/repo-watches.mjs).
+if (!DRY) out.push(...repoWatches({ state: STATE, repoState: E.repoStateOf(STATE), queue, repo: GH_REPO, branch: REPO_DEFAULT, cwd: MAIN, soft: SOFT }));
 // The Done move the merge driver held, once the merge reached the default branch or production
 // (pass/done-when.mjs decideDoneWhen).
 runSteps({
