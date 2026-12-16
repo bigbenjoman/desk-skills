@@ -5,12 +5,13 @@
 //
 //   import { tryLock, lock, unlock, withDirLock, lockPid, alive } from './dir-lock.mjs'
 //   tryLock(dir)                                         -> true once taken, else the holder's pid (or null)
+//   isHeld(dir, { maxAgeMs })                            -> whether tryLock would find it held, taking nothing
 //   lock(dir, { waitMs, pollMs, maxAgeMs, timeout })     -> returns once held, or throws timeout(pid)
 //   unlock(dir?)                                         -> lets go of dir, or of every lock this process holds
 //   withDirLock(dir, fn, opts)                           -> fn()'s result, the lock held around it (lock()'s opts)
 //   tryLockFile(file, fields) / unlockFile(file?)        -> the same, for a lock that is a {pid} JSON file
 import { spawnSync } from 'node:child_process';
-import { closeSync, fchmodSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, fchmodSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 const held = new Set();
@@ -63,6 +64,9 @@ function clearStale(dir, isStale = () => stale(dir)) {
   return true;
 }
 
+// Whether `dir` is held now, read without taking it: by tryLock's rule, a stale lock is free.
+export const isHeld = (dir, { maxAgeMs = 0 } = {}) => existsSync(dir) && !stale(dir, lockPid, 60_000, maxAgeMs);
+
 // Takes `dir` without waiting: true once taken, else the holder's pid (null when it has written none
 // yet). A stale lock is cleared and taken; one another taker is clearing counts as held. maxAgeMs as
 // for stale.
@@ -112,8 +116,9 @@ export function withDirLock(dir, fn, opts = {}) {
 
 // A lock that is a file of JSON { pid, since, ... }: pass.mjs's orchestrator.lock, which queue.mjs stop
 // takes too. Created exclusively, so of two takers only one holds it, and a stale one (a dead holder,
-// a live pid whose process started after `since`, or unreadable for longer than its write takes) is cleared as a stale directory lock is. -> true once
-// taken, else the holder's pid (null while unreadable). Let go on exit while it still names this process.
+// a live pid whose process started after `since`, or unreadable for longer than its write takes) is
+// cleared as a stale directory lock is. -> true once taken, else the holder's pid (null while
+// unreadable). Let go on exit while it still names this process.
 const heldFiles = new Set();
 export const filePid = (file) => { try { return Number(JSON.parse(readFileSync(file, 'utf8')).pid) || null; } catch { return null; } };
 // The pid that still holds file lock `file` (holds), or null: for a caller that only looks.
