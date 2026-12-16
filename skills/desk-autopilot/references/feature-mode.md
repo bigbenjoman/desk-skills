@@ -92,7 +92,9 @@ spine is never left done: it parks, and its PR stays draft.
     Stage 3, else each pass says
     `SPINE APPROVED — merge PR #<n>` until the person merges it. Once it merges, the children are
     released as any hold is, and spawn on a later pass. The driver releases nothing behind a spine
-    that was never approved, even if its PR merged.
+    that was never approved, even if its PR merged, while the spine is still parked for approval. A
+    spine the person merged themselves, which the queue records done with its merge, releases what it
+    holds as an approved one does: the driver never merges an unapproved spine, so that merge was theirs.
   - Rejected: `queue.mjs reject <SPINE> "<their note>" --batch <EPIC>`. The note goes into the spine's briefing as
     a binding answer, and the spine is requeued for a new worker on the same branch and PR. Nothing
     is released.
