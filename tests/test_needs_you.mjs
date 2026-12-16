@@ -2854,6 +2854,8 @@ if (PART === 1) {
   const kJson = N.listItems({ word: 'ds1687', reads: null }).claimed;
   t('DS-1687 AC3 list --json names each claimed park, its session and its resume',
     kJson.map((c) => `${c.key}:${c.session}:${c.actions.map((a) => a.action).join('')}`).join(), 'K-1:sess-k1:resume,K-2:sess-k2:resume,K-3:sess-k2:,K-4:sess-k4:resume');
+  t('a claimed park\'s resume says it needs text and is not recommended, as an item\'s would',
+    kJson[0].actions.map((a) => `${a.needs_text} ${a.recommended}`).join(), 'true false');
   const kList = here('list', 'ds1687').out;
   t('DS-1687 AC3 list prints the claim with the resume that hands it back',
     `${/Claimed by session sess-k1: K-1, parked on "lane C: the plan needs agreeing"; once its step is done, record ds1687 K-1 resume "<what was done>" hands it back to a worker and drops the claim\./.test(kList)} ${/Claimed by session sess-k2: K-3, parked on "[^"]*"\./.test(kList)}`, 'true true');
@@ -2890,6 +2892,15 @@ if (PART === 1) {
   const k5 = N.record({ word: 'ds1687d', ticket: 'K-5', action: 'resume', text: 'plan agreed' });
   t('a resume on it hands it back and drops the claim, its duplicate notwithstanding',
     `${k5.ok} ${queueOf('ds1687d').tickets['K-5'].state} ${/Its claim by session sess-k5 was dropped\./.test(k5.line)}`, 'true triaged true');
+  // A claim marked dirty (its idle session left uncommitted work) is the person's park again: a resume
+  // does not drop that claim, so its note and the uncommitted work stay with it, and no worker takes it.
+  const k6park = claimedPark('sess-k1');
+  put('ds1687f', { port: 5450, beat: 1, supervised: true, tickets: { 'K-6': { ...k6park,
+    park: { ...k6park.park, claim: { session: 'sess-k1', at: minsAgo(10), dirty_at: minsAgo(5), was: 'lane C: the plan needs agreeing' } } } } });
+  const k6 = N.record({ word: 'ds1687f', ticket: 'K-6', action: 'resume', text: 'plan agreed' });
+  const k6t = queueOf('ds1687f').tickets['K-6'];
+  t('a resume on a dirty-claimed park keeps its claim and its note',
+    `${k6t.state} ${k6t.park?.claim?.session} ${!!k6t.park?.claim?.dirty_at} ${/claim by .* was dropped/.test(k6.line)}`, 'parked sess-k1 true false');
 }
 
 // ---- DS-566: approving a step a park says no worker can run makes a session item naming it, never a

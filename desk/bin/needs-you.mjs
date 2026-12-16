@@ -3719,9 +3719,11 @@ function itemJson(i, now) {
     pr: Number.isInteger(pr) && pr > 0 ? pr : null,
     approve: approveOf(i.t),
     ...(i.kind === 'follow' ? { who: i.who } : {}), ...(forInfo(i) ? { fyi: true } : {}),
-    actions: i.actions.map(([action, why, note]) => ({ action, recommended: why != null, why: why ?? null, note: note ?? null, needs_text: needsText(i, action) })),
+    actions: i.actions.map((a) => actionJson(i, a)),
     contract: i.contract ?? null };
 }
+// One action `[action, why, note]` of item `i`, as `list --json` gives it.
+const actionJson = (i, [action, why, note]) => ({ action, recommended: why != null, why: why ?? null, note: note ?? null, needs_text: needsText(i, action) });
 
 // The list as data, what `list --json` prints. With `settle` it first settles what has shipped, as list
 // does (refresh), and `settled` holds the lines that says; without it, it writes nothing. `count` is
@@ -3747,7 +3749,7 @@ export function listItems({ word = null, settle = false, now = Date.now(), repos
     waiting: c.waiting.map((i) => ({ batch: i.r.word, key: i.t.key, pr: i.pr, waiting_on: i.waitingOn, question: i.need })),
     held: c.held.map(({ r, key, text }) => ({ batch: r.word, key, text })),
     claimed: (c.claimed ?? []).map((i) => ({ batch: i.r.word, key: i.t.key, session: i.session, question: i.need,
-      actions: i.resume ? [{ action: 'resume', recommended: false, why: null, note: i.resume[2] ?? null }] : [] })),
+      actions: i.resume ? [actionJson(i, [i.resume[0], null, i.resume[2]])] : [] })),
     usage: (c.usage ?? []).map(({ r, text }) => ({ batch: r.word, key: USAGE_ITEM, text, resets_at: usageResetIso(r) })), github_facts: NM.facts() };
 }
 
@@ -3778,10 +3780,12 @@ function movedOn(r, ticket, verb, text, now) {
 
 // The session holding parked ticket `t` of batch `r`, or null: { session, queue, register }, `queue` its
 // claim in the queue (queue.mjs park --claimed-by) and `register` its live needs-you claim (claim --by),
-// either null. A held park or a spine has neither, as no claim is taken on one.
+// either null. A held park or a spine has neither, as no claim is taken on one. A claim marked dirty
+// (its idle session left uncommitted work) is no queue claim here, as in desk-q: that park is the
+// person's again, and its claim keeps the note a pass restores if the session comes back.
 function parkHolder(r, t, now = Date.now()) {
   if (t?.state !== 'parked' || isHeld(t) || spinePark(t)) return null;
-  const queue = t.park?.claim?.session ? t.park.claim : null;
+  const queue = sessionClaim(t);
   let register = null;
   try { register = r.stateDir ? parkClaim(r, t, readRegister(r.stateDir), now) : null; } catch { /* an unreadable register holds no claim */ }
   return queue || register ? { session: queue?.session ?? register.session, queue, register } : null;
