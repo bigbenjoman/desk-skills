@@ -28,7 +28,7 @@ export const EARLY_VALUE = 'on';
 export const BEHAVIOURS = Object.freeze([
   { name: 'baseline-checks', where: 'repo', shipped: '2026-10-20', default: 'off', isNew: true,
     what: 'workers fail only on typecheck and lint errors the base does not already have, for a repo whose base is not clean' },
-  { name: 'borrow-idle', where: 'repo', shipped: '2026-10-21', default: 'off', isNew: true,
+  { name: 'borrow-idle', where: 'repo', shipped: '2026-10-21', default: 'on', isNew: false,
     what: 'a batch borrows worker slots other live batches are not using, so one busy batch finishes sooner' },
   { name: 'slot-candidates', where: 'repo', shipped: '2026-11-25', default: 'off', isNew: true,
     what: 'a pass lists what could be admitted while the standing batch has a slot free and nothing ready, so the slot is not left idle unnoticed' },
