@@ -226,7 +226,11 @@ with `status` `idle`: keep the loop going. Two states come to you as an exit 11,
 `stuck` and under `waiting`:
 
 - **RELEASE DUE**: every blocker's PR has merged. The merge driver releases it on its next loop (it
-  reads both `--deps` and the queue's `held_by`, so a blocker added mid-batch counts). **Where the
+  reads both `--deps` and the queue's `held_by`, so a blocker added mid-batch counts). Even with the
+  driver live, the pass releases at once a hold the driver's plan excludes (`held_outside`, a
+  capacity hold), and releases any other still held on the next pass (its `release_due` stamp
+  records when it fell due), so a driver whose plan names a predecessor it cannot see merged
+  never leaves a ticket held. **Where the
   driver is not running** (no merge grants), the pass releases it itself, as the driver would, and
   says so under `released:`; it comes to you only when the queue refuses that release, and then you
   run `queue.mjs release <TICKET>`, which releases a hold once the queue records every blocker merged
