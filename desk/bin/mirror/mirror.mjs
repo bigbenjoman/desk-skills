@@ -11,7 +11,7 @@
 //                                           fetch the PR again and wait for it (60s): the read plus
 //                                           { refreshed }; exit 1 when no new copy came in time.
 //                                           --display: only to show it, so it waits below the reserve
-//   node mirror.mjs status                  { running, mode, heartbeat_at, repos: [{ synced_at, seq, … }] }
+//   node mirror.mjs status                  { running, mode, heartbeat_at, repos: [{ synced_at, seq, … }], events }
 //                                           from disk; exit 1 when no daemon is running
 //   node mirror.mjs wait <repo> --since <n> [--timeout <s>]
 //                                           wait for the repo's sequence number to pass <n>: { seq, changed };
@@ -58,6 +58,11 @@
 // installation token mints a new one and is tried once more; a second 401 reads it on the gh login and
 // leaves that owner there for app-token.mjs RETRY_MS. Each cycle records who read each repo, and why
 // any read on the gh login, in the store's app.json, which health.mjs names.
+//
+// With the machine profile's github-relay-queue row set, the daemon also reads the GitHub relay's hints
+// from this computer's queue (events.mjs, which says what each hint reads): while the relay beats, a
+// cycle reads nothing and every repo is reconciled every 10 minutes; while it is quiet, the cycle polls
+// as above. status's `events` and the health line say which.
 import { spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -68,6 +73,7 @@ import { readInstalled } from '../installed.mjs';
 import { benchSettingError } from '../machine.mjs';
 import * as S from './store.mjs';
 import * as C from './client.mjs';
+import * as V from './events.mjs';
 import { install } from './service.mjs';
 import { appAuth } from './app-token.mjs';
 
@@ -127,6 +133,14 @@ export const contextsQuery = (owner, name, number) => `query($after: String) { r
   repository(owner: ${lit(owner)}, name: ${lit(name)}) { pullRequest(number: ${Number(number)}) {
     commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: ${MORE_CONTEXTS}, after: $after) { pageInfo { hasNextPage endCursor }
       nodes { ${CONTEXT_NODE} } } } } } } } } }`;
+// What a relay hint reads again of a PR (events.mjs): its reviews and review threads with its review
+// decision, or its head's check rollup, each with its head so a head that moved is read whole instead.
+const PR_REVIEWS = `number headRefOid updatedAt reviewDecision
+  reviews(last: ${S.REVIEWS_LAST}) { nodes { ${S.REVIEW_NODE} } }
+  reviewThreads(first: ${THREADS}) { totalCount pageInfo { hasNextPage endCursor } nodes { ${S.THREAD_NODE} } }`;
+const PR_CHECKS = `number headRefOid updatedAt
+  commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { state contexts(first: ${CONTEXTS}) { totalCount pageInfo { hasNextPage endCursor }
+    nodes { ${CONTEXT_NODE} } } } } } }`;
 // Named PRs, open or not, in one query: each under the alias `pr<n>`, with `fields` of each (the
 // mirror's own by default; the supervisor tick's status read gives its own, pr-status-batch.mjs).
 export const prsQuery = (owner, name, numbers, fields = PR_FIELDS) => `query { rateLimit { cost remaining resetAt }
@@ -393,15 +407,16 @@ function withThreads(owner, name, nodes, ctx) {
   return { prs, calls, cost };
 }
 
-// Named PRs of a repo, open or not, PAGE to a query, held to the graphql bucket.
+// Named PRs of a repo, open or not, PAGE to a query, held to the graphql bucket, each with `fields`
+// (PR_FIELDS, the whole PR, by default; a part's fields leave the rest of prOf's answer empty).
 //   -> { prs, gone: [numbers GitHub has no PR for], calls, cost }; a PR in neither could not be read now.
-export function fetchPrs(owner, name, numbers, ctx) {
+export function fetchPrs(owner, name, numbers, ctx, fields = PR_FIELDS) {
   const nodes = [], gone = [];
   let calls = 0, cost = 0;
   for (let i = 0; i < numbers.length; i += PAGE) {
     const chunk = numbers.slice(i, i + PAGE);
     if (!bucketOpen(ctx, 'graphql')) break;
-    const a = gh(ctx, ['api', 'graphql', '-i', '-f', `query=${prsQuery(owner, name, chunk)}`]);
+    const a = gh(ctx, ['api', 'graphql', '-i', '-f', `query=${prsQuery(owner, name, chunk, fields)}`]);
     calls++;
     noteRate(ctx, a, 'graphql');
     cost += a.json?.data?.rateLimit?.cost ?? 0;
@@ -447,15 +462,26 @@ function serveRequests({ slug, ghRepo }, asked, ctx, low = null) {
   const servedAt = Math.max(now, ...asked.filter((q) => due.includes(q.number)).map((q) => Date.parse(q.at)));
   const fetched = new Date(servedAt).toISOString();
   const was = contents(open) + contents(closed);
+  place(open, closed, got, fetched, 'request', now);
+  if (!keep(slug, open, closed, was, ctx)) return;
+  for (const n of [...got.prs.map((p) => p.number), ...got.gone]) S.dropRequest(slug, n, servedAt, root);
+}
+
+// Puts whole PRs fetched at `fetched` (fetchPrs's `got`) into the open set or closed.json by their
+// state, from `source`, and drops closed copies kept past CLOSED_KEEP_MS at `now`.
+function place(open, closed, got, fetched, source, now) {
   for (const pr of got.prs) {
-    const entry = { value: pr, fetched_at: fetched, source: 'request', fingerprint: S.fingerprint(pr), full_at: fetched };
+    const entry = { value: pr, fetched_at: fetched, source, fingerprint: S.fingerprint(pr), full_at: fetched };
     if (SHUT.has(pr.state)) { closed.prs[pr.number] = entry; delete open.prs[pr.number]; } else { open.prs[pr.number] = entry; delete closed.prs[pr.number]; }
   }
-  for (const n of got.gone) { closed.prs[n] = { value: null, fetched_at: fetched, source: 'request', fingerprint: null }; delete open.prs[n]; }
+  for (const n of got.gone) { closed.prs[n] = { value: null, fetched_at: fetched, source, fingerprint: null }; delete open.prs[n]; }
   for (const [n, p] of Object.entries(closed.prs)) if (now - Date.parse(p.fetched_at) > CLOSED_KEEP_MS) delete closed.prs[n];
-  if (was !== contents(open) + contents(closed) && !store(ctx, () => S.bumpSeq(slug, root))) return;
-  if (!store(ctx, () => S.writePrs(slug, open, root)) || !store(ctx, () => S.writeClosed(slug, closed, root))) return;
-  for (const n of [...got.prs.map((p) => p.number), ...got.gone]) S.dropRequest(slug, n, servedAt, root);
+}
+// Writes a repo's open set and closed.json, first bumping its sequence number where either's contents
+// moved from `was`. -> whether every write went
+function keep(slug, open, closed, was, ctx) {
+  if (was !== contents(open) + contents(closed) && !store(ctx, () => S.bumpSeq(slug, ctx.root))) return false;
+  return store(ctx, () => S.writePrs(slug, open, ctx.root)) && store(ctx, () => S.writeClosed(slug, closed, ctx.root));
 }
 
 // Runs `write`, collecting a failure for the cycle's one line rather than throwing. -> whether it wrote.
@@ -543,7 +569,7 @@ function cycleRepo({ slug, ghRepo }, ctx) {
   const empty = !!had && !Object.keys(had.prs ?? {}).length && !repo.list_pending;
   repo.cadence = over ? 'over budget' : repo.running ? 'checks running' : empty ? 'no open PRs' : 'idle';
   repo.cadence_ms = over ? OVER_BUDGET_EVERY_MS : repo.running ? S.CYCLE_MS : empty ? S.SNAPSHOT_EMPTY_MS : S.SNAPSHOT_IDLE_MS;
-  const due = reconciling || (over ? now - last >= OVER_BUDGET_EVERY_MS
+  const due = reconciling || ctx.reconcile || (over ? now - last >= OVER_BUDGET_EVERY_MS
     : repo.running || !!repo.list_pending || now - last >= (empty ? S.SNAPSHOT_EMPTY_MS : S.SNAPSHOT_IDLE_MS));
   // A repo whose snapshot failed waits out its back-off whatever makes the snapshot due.
   const backingOff = !!repo.backoff_until && now < Date.parse(repo.backoff_until);
@@ -589,6 +615,8 @@ function cycleRepo({ slug, ghRepo }, ctx) {
         prs[pr.number] = { value: pr, fetched_at: at, source: 'snapshot', fingerprint: S.fingerprint(pr), full_at };
       }
       const next = { at, prs };
+      const ids = new Set([...Object.keys(had?.prs ?? {}), ...Object.keys(prs)]);
+      ctx.snapshots.at(-1).changed = had ? [...ids].filter((n) => (had.prs?.[n]?.fingerprint ?? null) !== (prs[n]?.fingerprint ?? null)).length : 0;
       // The sequence moves before the PRs are written: a write lost between the two wakes a waiter
       // early, and the next snapshot moves it again, so no change goes unannounced.
       if (contents(had) !== contents(next) && !store(ctx, () => S.bumpSeq(slug, root))) return;
@@ -632,11 +660,11 @@ function cycleRepo({ slug, ghRepo }, ctx) {
 // read as the App answering as its installation's identity instead.
 // `reserve` is the share of each bucket kept in reserve (gh-budget.mjs RESERVE_SHARE), 0 with the
 // machine profile's github-reserve row off. `repoPoints` is the REPO_POINTS_KEY row (repoPointsRow), null
-// where unset.
-const context = ({ root, now, run, auth = null, log, rand, startedAt, cycleAt = null, identity, reserve = 0, repoPoints = null }) => {
+// where unset. `reconcile` makes every repo's snapshot due, whatever its cadence.
+const context = ({ root, now, run, auth = null, log, rand, startedAt, cycleAt = null, identity, reserve = 0, repoPoints = null, reconcile = false }) => {
   const began = Date.now();
   return { root, now, clock: () => now + (Date.now() - began), run, auth, as: null, log, rand, identity, startedAt: startedAt ?? new Date(now).toISOString(),
-    cycleAt, reserve, repoPoints, reserved: {}, buckets: S.readBuckets(root), bucketsDirty: false, failed: [], snapshots: [], fetches: [], requests: S.readRequests(root) };
+    cycleAt, reserve, repoPoints, reconcile, reserved: {}, buckets: S.readBuckets(root), bucketsDirty: false, failed: [], snapshots: [], fetches: [], requests: S.readRequests(root) };
 };
 // `reserved` is each repo whose bucket was below the reserve: { <owner/name>: reserveLow's answer }.
 function finish(ctx) {
@@ -666,6 +694,119 @@ export function serve({ repos, root = S.mirrorRoot(), now = Date.now(), run = gh
   return finish(ctx);
 }
 
+// Applies one repo's due relay work `w` (events.mjs dueWork's, for the repo): a closed PR is moved to
+// closed.json and the base tip recorded, both from the hint alone; then one query reads the review part
+// of every PR a review hint named, one the check part of every PR a check hint's head names (the PRs it
+// named, else the open PRs at that head), and one reads whole every PR a hint asked for whole, or whose
+// head moved from the stored one. Below the reserve, only the reads are left to the next reconcile.
+function hintRepo({ slug, ghRepo }, w, ctx) {
+  const { root, now } = ctx;
+  const at = new Date(now).toISOString();
+  const [owner, name] = ghRepo.split('/');
+  const open = S.readPrs(slug, root) ?? { at, prs: {} }, closed = S.readClosed(slug, root) ?? { prs: {} };
+  const was = contents(open) + contents(closed);
+  for (const c of w.closed) {
+    const p = open.prs[c.number];
+    if (!p?.value) continue;
+    const value = { ...p.value, state: c.merged ? 'MERGED' : 'CLOSED', closed_at: c.at, merged_at: c.merged ? c.at : null, merge_commit: c.merged ? c.merge_commit : null, auto_merge: null };
+    closed.prs[c.number] = { value, fetched_at: at, source: 'hint', fingerprint: S.fingerprint(value) };
+    delete open.prs[c.number];
+  }
+  if (w.push) store(ctx, () => S.writeRepo(slug, { ...(S.readRepo(slug, root) ?? { repo: ghRepo }), base_tip: { ...w.push, source: 'hint' } }, root));
+  const whole = new Set(w.pr);
+  ctx.as = ctx.auth ? ctx.auth.as(owner, now) : null;
+  const low = reserveLow(ctx);
+  if (low && (w.pr.length || w.reviews.length || w.checks.length)) ctx.log(`${ghRepo}: the ${low.resource} budget is below the reserve, so its relay hints' reads wait for the next reconcile`);
+  let cost = 0;
+  // Reads `fields` of the open PRs `numbers` and folds `partOf(pr)` into each stored copy at the same head.
+  const part = (numbers, fields, why, partOf) => {
+    const nums = [...new Set(numbers)].filter((n) => open.prs[n]?.value && !whole.has(n));
+    if (!nums.length || low || !bucketOpen(ctx, 'graphql')) return;
+    const got = fetchPrs(owner, name, nums, ctx, fields);
+    ctx.fetches.push({ repo: ghRepo, numbers: nums, calls: got.calls, cost: got.cost, why });
+    cost += got.cost;
+    for (const n of got.gone) whole.add(n);
+    for (const pr of got.prs) {
+      const p = open.prs[pr.number];
+      if (pr.head_sha !== p.value.head_sha) { whole.add(pr.number); continue; }
+      const value = { ...p.value, ...partOf(pr), updated_at: pr.updated_at ?? p.value.updated_at };
+      open.prs[pr.number] = { ...p, value, fetched_at: at, source: 'hint', fingerprint: S.fingerprint(value) };
+    }
+  };
+  part(w.reviews, PR_REVIEWS, 'review hint', (pr) => ({ review_decision: pr.review_decision, reviews: pr.reviews, threads: pr.threads }));
+  part(w.checks.flatMap((c) => (c.numbers.length ? c.numbers : Object.values(open.prs).filter((p) => p.value?.head_sha === c.sha).map((p) => p.value.number))),
+    PR_CHECKS, 'check hint', (pr) => ({ checks: pr.checks, head_at: pr.head_at }));
+  if (whole.size && !low && bucketOpen(ctx, 'graphql')) {
+    const got = fetchPrs(owner, name, [...whole], ctx);
+    ctx.fetches.push({ repo: ghRepo, numbers: [...whole], calls: got.calls, cost: got.cost, why: 'pull request hint' });
+    cost += got.cost;
+    place(open, closed, got, at, 'hint', now);
+  }
+  if (cost) store(ctx, () => { const r = S.readRepo(slug, root); if (r) S.writeRepo(slug, { ...r, spent: spentAfter(r, cost, now) }, root); });
+  keep(slug, open, closed, was, ctx);
+}
+
+// Applies the relay work due (events.mjs dueWork's: { <slug>: work }) for `repos` at `now`, each repo
+// read as its owner's identity from `auth`. -> as serve
+export function applyHints({ work, repos, root = S.mirrorRoot(), now = Date.now(), run = ghRun, auth = null, log = say, rand = Math.random, identity = identityOf(), reserve = 0 }) {
+  const ctx = context({ root, now, run, auth, log, rand, identity, reserve });
+  for (const r of repos) {
+    if (!work[r.slug]) continue;
+    try { hintRepo(r, work[r.slug], ctx); } catch (e) { log(`${r.ghRepo}: ${e.message}`); }
+  }
+  return finish(ctx);
+}
+
+// An events-mode cycle with no reconcile due: no GitHub read. Every stored PR of a repo reconciled since
+// `startedAt` counts as fetched now, as with an unchanged list in polling mode, except one with relay
+// work pending (`pending(slug, number)`) or a request for a newer copy.
+export function markCurrent({ repos, root = S.mirrorRoot(), now = Date.now(), startedAt, pending = () => false }) {
+  const at = new Date(now).toISOString(), asked = S.readRequests(root);
+  for (const { slug } of repos) {
+    const repo = S.readRepo(slug, root), had = S.readPrs(slug, root);
+    if (!had || !repo?.snapshot_at || Date.parse(repo.snapshot_at) < Date.parse(startedAt)) continue;
+    for (const [n, p] of Object.entries(had.prs ?? {})) {
+      if (pending(slug, n) || S.asksPast(asked.find((q) => q.slug === slug && String(q.number) === n), p)) continue;
+      p.fetched_at = at; p.source = 'events';
+    }
+    try { S.writePrs(slug, { ...had, at }, root); S.writeRepo(slug, { ...repo, synced_at: at, cadence: 'relay events', cadence_ms: V.RECONCILE_MS }, root); } catch { /* the next cycle writes it */ }
+  }
+}
+
+// One daemon turn with the relay queue read (events.mjs): `read`, the queue read that answered since the
+// last turn (or null), is taken into `ev`; on a cycle (`tick`), the mode is checked. Every repo is
+// reconciled first where a read answered after a failed one, and on an events-mode cycle every
+// RECONCILE_MS, its count of changes the events missed logged; another events-mode cycle marks the
+// stored PRs current; a polling-mode cycle is the usual one. Then the relay work due is applied.
+// `args` are cycle's. -> { mode, reconciled: { repos, changed } | null, cycled, hinted, reserved }, `reserved`
+// the cycle's where one read GitHub
+export function relayTurn({ ev, read = null, tick = false, defaultBranch = () => null, ...args }) {
+  const { repos, now, log = say } = args;
+  if (read) V.take(ev, read, { now, repos, defaultBranch, log });
+  const mode = tick ? V.tickMode(ev, now, log).mode : ev.mode;
+  let reconciled = null, cycled = false, reserved;
+  if (ev.reconcile_due || (tick && mode === 'events' && (ev.reconcile_at == null || now - ev.reconcile_at >= V.RECONCILE_MS))) {
+    const r = cycle({ ...args, reconcile: true });
+    reserved = r.reserved;
+    const changed = r.snapshots.reduce((s, x) => s + (x.changed ?? 0), 0);
+    V.noteReconcile(ev, now, changed);
+    log(`reconciled ${r.snapshots.length} repo${r.snapshots.length === 1 ? '' : 's'}: ${changed} change${changed === 1 ? '' : 's'} the relay events missed`);
+    reconciled = { repos: r.snapshots.length, changed };
+    cycled = true;
+  } else if (tick && mode === 'events') {
+    markCurrent({ repos, root: args.root, now, startedAt: args.startedAt, pending: (slug, n) => V.pendingFor(ev, slug, n) });
+    serve({ ...args, cycleAt: now });
+    cycled = true;
+  } else if (tick) {
+    reserved = cycle(args).reserved;
+    ev.reconcile_at = now;
+    cycled = true;
+  }
+  const work = V.dueWork(ev, now);
+  if (work) applyHints({ ...args, work });
+  return { mode, reconciled, cycled, hinted: !!work, reserved };
+}
+
 // Who read the repo this cycle, for app.json: { via: 'app', installation } or { via: 'login', why }.
 const readAs = (as) => (as?.app ? { via: 'app', installation: as.installation } : { via: 'login', why: as?.why ?? null });
 
@@ -679,10 +820,12 @@ const readAs = (as) => (as?.app ? { via: 'app', installation: as.installation } 
 // or the App installation's (gh-budget.mjs). `reserve` is the share of each bucket kept in reserve
 // (0, the default, keeps none): a repo whose bucket is below it is read at most every RESERVE_EVERY_MS.
 // `repoPoints` is each repo's hourly GraphQL budget (null, the default, takes repoBudget's share).
-//   -> { snapshots: [{ repo, calls, cost, error, reused }], fetches: [{ repo, numbers, calls, cost }], failed,
-//        reads: { <owner/name>: readAs }, reserved: { <owner/name>: reserveLow } }
-export function cycle({ repos, root = S.mirrorRoot(), now = Date.now(), run = ghRun, auth = null, log = say, rand = Math.random, startedAt, identity = identityOf(), reserve = 0, repoPoints = null }) {
-  const ctx = context({ root, now, run, auth, log, rand, startedAt, identity, reserve, repoPoints });
+// `reconcile` snapshots every repo whatever its cadence (a back-off or the reserve still holds it).
+//   -> { snapshots: [{ repo, calls, cost, error, reused, changed }], fetches: [{ repo, numbers, calls, cost }], failed,
+//        reads: { <owner/name>: readAs }, reserved: { <owner/name>: reserveLow } }; `changed` counts the
+//        stored PRs a snapshot found changed, added or gone
+export function cycle({ repos, root = S.mirrorRoot(), now = Date.now(), run = ghRun, auth = null, log = say, rand = Math.random, startedAt, identity = identityOf(), reserve = 0, repoPoints = null, reconcile = false }) {
+  const ctx = context({ root, now, run, auth, log, rand, startedAt, identity, reserve, repoPoints, reconcile });
   const reads = {};
   for (const r of repos) {
     ctx.as = null;
@@ -714,10 +857,13 @@ export function logReserve(was, reserved, share, log) {
 // (app-token.mjs appAuth), which `mirror.mjs run` gives it; null reads on the gh login. `reserve` gives
 // the share kept in reserve, read with the profile each cycle (RESERVE_SHARE with github-reserve on,
 // else 0); a repo going below it, or back above, is logged once. `repoPoints` gives each repo's hourly
-// GraphQL budget, read with the profile each cycle (repoPointsRow).
-export async function daemon({ root = S.mirrorRoot(), log = say, run = ghRun, auth = null, rand = Math.random, clock = Date.now, sleep = (ms, since) => S.napUntilAsked(ms, root, since),
+// GraphQL budget, read with the profile each cycle (repoPointsRow). `relay` gives the relay queue
+// (events.mjs relayOf), read with the profile each cycle; while it is set, `queue` reads it (events.mjs
+// readQueue) in the background, the nap also ending when that read answers, and each turn is relayTurn's.
+export async function daemon({ root = S.mirrorRoot(), log = say, run = ghRun, auth = null, rand = Math.random, clock = Date.now, sleep = (ms, since, also) => S.napUntilAsked(ms, root, since, also),
   on = () => { E.forgetMachineProfile(); return S.mirrorOn(); },
   reserve = () => reserveShare(E.machineBehaviour), repoPoints = () => repoPointsRow(),
+  relay = () => V.relayOf(), queue = (r) => V.readQueue(r), defaultBranch = defaultBranchOf,
   repos = () => E.configuredRepos(), commit = () => readInstalled()?.commit ?? null, once = false } = {}) {
   const was = S.readMirror(root);
   if (S.daemonRunning(was, { now: clock() }) && was.pid !== process.pid) { log(`another mirror daemon is running (pid ${was.pid}), so this one exits`); return 1; }
@@ -725,29 +871,51 @@ export async function daemon({ root = S.mirrorRoot(), log = say, run = ghRun, au
   const kept = () => repos().map((r) => ({ slug: r.slug, ghRepo: r.ghRepo }));
   process.env.DESK_GH_ROLE = 'mirror';
   log(`the mirror daemon started (pid ${process.pid})`);
-  let next = clock(), live = false, share = 0, points = null, wasLow = {};
+  let next = clock(), live = false, share = 0, points = null, wasLow = {}, rel = null, ev = V.newState(), reading = null, read = null;
   for (;;) {
     if (commit() !== version) { log('desk was updated, so the mirror daemon exits for the service to start the new code'); return 0; }
-    const now = clock();
-    if (now >= next) {
+    const now = clock(), tick = now >= next;
+    if (tick) {
       live = on();
       try { share = reserve(); } catch { share = 0; }
       try { points = repoPoints(); } catch { points = null; }
+      let r = null;
+      try { r = live ? relay() : null; } catch { r = null; }
+      if (r?.url !== rel?.url) { ev = V.newState(); if (r) log(`the mirror reads the relay queue ${r.url}`); else if (rel) log('the relay queue row is off, so the mirror polls'); }
+      rel = r;
+      if (rel) V.tickMode(ev, now, log);
       next = now + S.CYCLE_MS;
-      const mark = () => S.writeMirror({ pid: process.pid, started_at: startedAt, cycle_at: new Date(now).toISOString(), on: live, commit: version }, root);
+      const mark = () => S.writeMirror({ pid: process.pid, started_at: startedAt, cycle_at: new Date(now).toISOString(), on: live, commit: version, ...(rel ? { events: V.summary(ev, now) } : {}) }, root);
       try { mark(); } catch (e) { if (!live) log(`the mirror's store under ${root} could not be written: ${e.message}`); }
-      if (live) {
-        process.env.PATH = ghCallPath(process.env.PATH);
-        wasLow = logReserve(wasLow, cycle({ repos: kept(), root, now, run, auth, log, rand, startedAt, reserve: share, repoPoints: points }).reserved, share, log);
-      }
-    } else if (live) serve({ repos: kept(), root, now, run, auth, log, rand, cycleAt: next - S.CYCLE_MS, reserve: share });
+      if (live) process.env.PATH = ghCallPath(process.env.PATH);
+    }
+    const args = { repos: live ? kept() : [], root, now, run, auth, log, rand, startedAt, reserve: share, repoPoints: points };
+    if (live && rel) {
+      const turn = relayTurn({ ev, read, tick, defaultBranch, ...args });
+      read = null;
+      if (turn.reserved) wasLow = logReserve(wasLow, turn.reserved, share, log);
+      if (!turn.cycled) serve({ ...args, cycleAt: next - S.CYCLE_MS });
+    } else if (live && tick) wasLow = logReserve(wasLow, cycle(args).reserved, share, log);
+    else if (live) serve({ ...args, cycleAt: next - S.CYCLE_MS });
     if (once) return 0;
+    // A read of a queue the row has since moved off is dropped.
+    if (live && rel && !reading && clock() >= ev.queue.retry_at) {
+      const url = rel.url;
+      reading = queue(rel).catch((e) => ({ ok: false, error: e.message })).then((r) => { reading = null; if (url === rel?.url) read = r; });
+    }
     // A bucket that reopens after this pass began (during it, too) serves the waiting requests then: the
     // first to reopen of the buckets the waiting requests' repos read on (an installation's or the login's).
+    // Relay work falling due, or a queue read answering, ends the nap too.
     const buckets = S.readBuckets(root);
     const reopens = Math.min(...S.readRequests(root).map((q) => S.bucketResume(buckets[S.repoBucket(q.slug, 'graphql', root)])).filter((t) => t > now));
-    await sleep(Math.max(1000, (reopens > now && reopens < next ? reopens : next) - clock()), now);
+    const wake = Math.min(next, reopens > now ? reopens : Infinity, rel ? V.nextDue(ev) : Infinity, rel && !reading ? ev.queue.retry_at : Infinity);
+    if (!read) await sleep(Math.max(1000, wake - clock()), now, reading);
   }
+}
+
+// A configured repo's default branch (§0 Default branch), or null where its config does not read.
+function defaultBranchOf(slug) {
+  try { return E.repoConfigValue(slug, 'default-branch'); } catch { return null; }
 }
 
 const isMain = (() => {

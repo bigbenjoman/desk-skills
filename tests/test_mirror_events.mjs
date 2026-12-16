@@ -1,0 +1,241 @@
+// suite: mirror-events (the GitHub mirror on the relay's hints: what each hint reads, the coalesced check
+// reads, the mode and its fallback to polling, the reconciles and the queue read through the aws CLI)
+// layer: L2
+// covers: desk/bin/mirror/events.mjs, desk/bin/mirror/mirror.mjs
+// Scripted hint sequences on a fake clock against a counting stub GitHub (a function standing in for gh)
+// and a stub aws CLI. Scratch directory only: nothing touches GitHub, AWS or your real ~/.claude.
+import { join } from 'node:path';
+import { scratch } from './scratch.mjs';
+
+let fails = 0;
+const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+
+const T = scratch('mirror-events-');
+process.env.HOME = join(T, 'home');
+process.env.DESK_HOME = join(T, 'home', '.claude', 'desk');
+process.env.DESK_CONFIG_ROOT = join(T, 'config');
+process.env.DESK_MACHINE = join(T, 'machine.md');
+const M = await import('../desk/bin/mirror/mirror.mjs');
+const S = await import('../desk/bin/mirror/store.mjs');
+const V = await import('../desk/bin/mirror/events.mjs');
+const H = await import('../desk/bin/health.mjs');
+const { benchSettingError } = await import('../desk/bin/machine.mjs');
+
+// ---- the stub GitHub: open PRs as GraphQL nodes, every call counted by what it asked for ----------------
+const node = (n, { head = `sha${n}`, check = 'SUCCESS', decision = null, reviews = [] } = {}) => ({
+  number: n, title: `PR ${n}`, state: 'OPEN', isDraft: false, author: { login: 'octo' }, headRefName: `b${n}`, headRefOid: head, baseRefName: 'main',
+  updatedAt: '2026-12-16T00:00:00Z', mergeStateStatus: 'CLEAN', mergeable: 'MERGEABLE', reviewDecision: decision, autoMergeRequest: null,
+  reviews: { nodes: reviews },
+  reviewThreads: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+  commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { state: check,
+    contexts: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{ __typename: 'CheckRun', name: 'tests', status: 'COMPLETED', conclusion: check }] } } } }] },
+});
+function github(prs) {
+  const w = { prs, calls: [] };
+  const answer = (body) => ({ status: 0, stdout: `HTTP/2.0 200 OK\r\nX-Ratelimit-Limit: 5000\r\nX-Ratelimit-Remaining: 4000\r\nX-Ratelimit-Reset: 2000000000\r\nX-Ratelimit-Resource: graphql\r\n\r\n${JSON.stringify(body)}`, stderr: '' });
+  w.run = (args) => {
+    if (args[0] === 'api' && args[1] === '-i' && /\/pulls\?/.test(args[2])) {
+      w.calls.push({ kind: 'list' });
+      return { status: 0, stdout: `HTTP/2.0 200 OK\r\nEtag: "v${Math.random()}"\r\nX-Ratelimit-Limit: 5000\r\nX-Ratelimit-Remaining: 4000\r\nX-Ratelimit-Reset: 2000000000\r\nX-Ratelimit-Resource: core\r\n\r\n${w.prs.length}`, stderr: '' };
+    }
+    const query = args.find((a) => a.startsWith('query='))?.slice(6) ?? '';
+    const named = [...query.matchAll(/pr\d+: pullRequest\(number: (\d+)\)/g)].map((m) => Number(m[1]));
+    if (named.length) {
+      const kind = !query.includes('statusCheckRollup') ? 'reviews' : !query.includes('reviewThreads') ? 'checks' : 'whole';
+      w.calls.push({ kind, numbers: named });
+      const repository = Object.fromEntries(named.map((n) => [`pr${n}`, w.prs.find((p) => p.number === n) ?? null]));
+      return answer({ data: { rateLimit: { cost: 1 }, repository } });
+    }
+    const light = !query.includes('reviewThreads');
+    w.calls.push({ kind: 'snapshot', light });
+    const page = w.prs.map((p) => (light ? { ...p, reviews: undefined, reviewThreads: undefined,
+      commits: { nodes: [{ commit: { oid: p.headRefOid, statusCheckRollup: { state: p.commits.nodes[0].commit.statusCheckRollup.state } } }] } } : p));
+    return answer({ data: { rateLimit: { cost: light ? 1 : 3 }, repository: { pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: page } } } });
+  };
+  w.kinds = () => w.calls.map((c) => c.kind);
+  return w;
+}
+
+const T0 = Date.parse('2026-12-16T10:00:00Z');
+const sec = (s) => T0 + s * 1000;
+const at = (min) => T0 + min * 60 * 1000;
+const iso = (ms) => new Date(ms).toISOString();
+let logs = [];
+const log = (l) => logs.push(l);
+const REPO = { slug: 'acme__widgets', ghRepo: 'acme/widgets' };
+const beat = (ms) => ({ event: 'heartbeat', at: iso(ms) });
+const hint = (event, action, more = {}) => ({ delivery: `d-${Math.random()}`, event, action, repo: 'acme/widgets', installation: 1, ...more });
+// A store reconciled at T0, with the relay state fresh, the relay beating at `beatAt`.
+function setup(name, prs = [node(1), node(2, { head: 'shaB' }), node(3, { head: 'shaB' })]) {
+  const root = join(T, name);
+  const w = github(prs);
+  M.cycle({ repos: [REPO], root, now: T0, run: w.run, log, rand: () => 0.5, startedAt: iso(T0) });
+  w.calls.length = 0;
+  logs = [];
+  const ev = V.newState();
+  const turn = (now, read = null, tick = false) => M.relayTurn({ ev, read, tick, repos: [REPO], root, now, run: w.run, log, rand: () => 0.5, startedAt: iso(T0), defaultBranch: () => 'main' });
+  return { root, w, ev, turn };
+}
+const ok = (...hints) => ({ ok: true, hints, unread: 0 });
+
+// ---- AC1: a review hint reads only that PR's review decision, latest reviews and threads -----------------
+{
+  const { root, w, turn } = setup('ac1');
+  const before = S.readPrs(REPO.slug, root).prs[1];
+  w.prs[0] = node(1, { decision: 'APPROVED', reviews: [{ id: 'R1', author: { login: 'rev' }, body: 'ok', state: 'APPROVED', submittedAt: '2026-12-16T10:00:01Z', commit: { oid: 'sha1' } }] });
+  turn(sec(1), ok(beat(sec(1)), hint('pull_request_review', 'submitted', { prs: [1] })));
+  t('AC1 a review hint makes one GitHub read, of that PR\'s reviews alone', w.calls, [{ kind: 'reviews', numbers: [1] }]);
+  const after = S.readPrs(REPO.slug, root).prs[1];
+  t('AC1 the PR\'s review decision and reviews are the ones read', [after.value.review_decision, after.value.reviews.map((r) => r.id)], ['APPROVED', ['R1']]);
+  t('AC1 its checks are kept as they were', after.value.checks, before.value.checks);
+  t('AC1 the copy is marked fetched from the hint', [after.source, after.fetched_at], ['hint', iso(sec(1))]);
+  t('AC1 the review threads hint reads the same part', (() => { w.calls.length = 0; turn(sec(2), ok(hint('pull_request_review_thread', 'resolved', { prs: [2] }))); return w.calls; })(), [{ kind: 'reviews', numbers: [2] }]);
+}
+
+// ---- AC2: 40 check hints for one head in 10 seconds make at most 2 rollup reads for it -------------------
+{
+  const { root, w, turn } = setup('ac2');
+  for (let i = 0; i < 40; i++) turn(sec(i * 0.25), ok(hint('check_run', 'completed', { head_sha: 'shaB', prs: [2], check: `c${i}`, conclusion: 'SUCCESS' })));
+  for (let s = 10; s <= 30; s++) turn(sec(s));
+  const reads = w.calls.filter((c) => c.kind === 'checks');
+  t('AC2 40 check hints for one head in 10 seconds: at most 2 rollup reads for it', reads.length <= 2 && reads.length >= 1, true);
+  t('AC2 and no other GitHub read', w.calls.every((c) => c.kind === 'checks'), true);
+  w.prs[1] = node(2, { head: 'shaB', check: 'ERROR' });
+  turn(sec(40), ok(hint('check_suite', 'completed', { head_sha: 'shaB' })));
+  t('AC2 nothing is read before the burst settles', w.calls.length, reads.length);
+  turn(sec(46));
+  t('AC2 a hint naming no PR reads every open PR at that head, in one query', w.calls.at(-1), { kind: 'checks', numbers: [2, 3] });
+  t('AC2 the stored checks are the ones read', S.readPrs(REPO.slug, root).prs[2].value.checks.state, 'ERROR');
+  w.calls.length = 0;
+  turn(sec(50), ok(hint('check_run', 'completed', { head_sha: 'shaNEW', prs: [1] })));
+  w.prs[0] = node(1, { head: 'shaNEW' });
+  turn(sec(56));
+  t('AC2 a PR whose head moved from the stored one is read whole', w.kinds(), ['checks', 'whole']);
+  t('AC2 its stored head is the new one', S.readPrs(REPO.slug, root).prs[1].value.head_sha, 'shaNEW');
+}
+
+// ---- AC3: a closed hint marks the PR closed with no GitHub read -------------------------------------------
+{
+  const { root, w, turn } = setup('ac3');
+  const seq = S.readSeq(REPO.slug, root);
+  turn(sec(5), ok(hint('pull_request', 'closed', { prs: [3], merged: false, at: iso(sec(4)) }), hint('pull_request', 'closed', { prs: [1], merged: true, merge_commit: 'mc1' })));
+  t('AC3 a closed hint reads nothing from GitHub', w.calls.length, 0);
+  t('AC3 the PR leaves the open set', Object.keys(S.readPrs(REPO.slug, root).prs), ['2']);
+  const closed = S.readClosed(REPO.slug, root).prs;
+  t('AC3 it is kept closed, closed when the hint says', [closed[3].value.state, closed[3].value.closed_at, closed[3].source], ['CLOSED', iso(sec(4)), 'hint']);
+  t('AC3 a merged one is kept merged, with its merge commit', [closed[1].value.state, closed[1].value.merge_commit], ['MERGED', 'mc1']);
+  t('AC3 a waiter is woken', S.readSeq(REPO.slug, root) > seq, true);
+  t('AC3 a read of it answers closed', S.readPr(REPO.slug, 3, { root, now: sec(6) }).value.state, 'CLOSED');
+  w.calls.length = 0;
+  turn(sec(7), ok(hint('pull_request', 'reopened', { prs: [3] })));
+  t('AC3 any other pull request hint reads that PR whole', w.calls, [{ kind: 'whole', numbers: [3] }]);
+  t('AC3 a reopened PR is back in the open set', Object.keys(S.readPrs(REPO.slug, root).prs).sort(), ['2', '3']);
+}
+
+// ---- AC4: a push hint to the default branch records the base tip with no GitHub read ---------------------
+{
+  const { root, w, turn } = setup('ac4');
+  turn(sec(5), ok(hint('push', null, { ref: 'refs/heads/main', after: 'tip1', at: iso(sec(4)) })));
+  t('AC4 a push hint reads nothing from GitHub', w.calls.length, 0);
+  t('AC4 the base tip is recorded from the hint', S.readRepo(REPO.slug, root).base_tip, { ref: 'refs/heads/main', sha: 'tip1', at: iso(sec(4)), source: 'hint' });
+  turn(sec(6), ok(hint('push', null, { ref: 'refs/heads/feature', after: 'other' })));
+  t('AC4 a push to another branch records nothing', S.readRepo(REPO.slug, root).base_tip.sha, 'tip1');
+  turn(sec(7), ok(hint('push', null, { ref: 'refs/heads/trunk', after: 'tip2', default_branch: 'trunk' })));
+  t('AC4 the hint\'s default branch wins over the config\'s', S.readRepo(REPO.slug, root).base_tip.sha, 'tip2');
+  t('AC4 status shows it', S.status({ root, now: sec(8) }).repos[0].base_tip.sha, 'tip2');
+}
+
+// ---- AC5: no heartbeat for 12 minutes switches to polling, and health shows it -----------------------------
+{
+  const { root, w, ev, turn } = setup('ac5');
+  turn(at(0.5), ok(beat(at(0.5))));
+  t('AC5 a heartbeat puts the mirror on events', turn(at(1), null, true).mode, 'events');
+  w.calls.length = 0;
+  turn(at(2), null, true);
+  t('AC5 an events cycle with no reconcile due reads nothing from GitHub', w.calls.length, 0);
+  t('AC5 and the stored PRs count as fetched then',S.readPr(REPO.slug, 1, { root, now: at(2), live: () => true }).fetched_at, iso(at(2)));
+  t('AC5 at 11 minutes quiet it is still on events', turn(at(11.5), null, true).mode, 'events');
+  t('AC5 at 12 minutes quiet it switches to polling', turn(at(12.6), null, true).mode, 'polling');
+  t('AC5 the switch is logged once', logs.filter((l) => /no relay heartbeat for 12 minutes/.test(l)).length, 1);
+  w.calls.length = 0;
+  turn(at(13.6), null, true);
+  t('AC5 a polling cycle reads GitHub as with no relay', w.kinds()[0], 'list');
+  S.writeMirror({ pid: process.pid, started_at: iso(T0), cycle_at: iso(at(13.6)), on: true, events: V.summary(ev, at(13.6)) }, root);
+  t('AC5 health shows the mirror polling, and why', H.mirrorEventsNotes({ root, now: at(13.6) }),
+    [`GitHub mirror: polling, not on relay events, since ${iso(at(12.6))} (no relay heartbeat for 13 minutes (the last at ${iso(at(0.5))}))`]);
+  t('AC5 status shows the mode', S.status({ root, now: at(13.6) }).events.mode, 'polling');
+  turn(at(14), ok(beat(at(14))));
+  t('AC5 a heartbeat again puts it back on events', turn(at(14.6), null, true).mode, 'events');
+  S.writeMirror({ pid: process.pid, started_at: iso(T0), cycle_at: iso(at(14.6)), on: true, events: V.summary(ev, at(14.6)) }, root);
+  t('AC5 health has no relay note on events', H.mirrorEventsNotes({ root, now: at(14.6) }), []);
+}
+
+// ---- AC6: the queue back after a gap reconciles every repo before its hints are handled ---------------------
+{
+  const { w, ev, turn } = setup('ac6');
+  turn(at(1), { ok: false, error: 'Unable to locate credentials' });
+  t('AC6 a failed queue read puts the mirror on polling', turn(at(1.1), null, true).mode, 'polling');
+  t('AC6 and is read again a minute later', ev.queue.retry_at, at(1) + V.RETRY_MS);
+  w.calls.length = 0;
+  const r = turn(at(5), ok(beat(at(5)), hint('pull_request', 'synchronize', { prs: [1] })));
+  t('AC6 the read that answers after the gap reconciles every repo first', r.reconciled, { repos: 1, changed: 0 });
+  t('AC6 the snapshot comes before the hint\'s read', w.kinds(), ['list', 'snapshot', 'whole']);
+  t('AC6 the reconcile is logged', logs.some((l) => /the relay queue answers again \(unread since .*\), so every repo is reconciled/.test(l)), true);
+}
+
+// ---- AC7: an hour on events reconciles every 10 minutes and counts what the events missed ----------------
+{
+  const { w, ev, turn } = setup('ac7');
+  const reconciledAt = [];
+  for (let m = 1; m <= 60; m++) {
+    if (m % 5 === 0 || m === 1) turn(at(m - 0.5), ok(beat(at(m - 0.5))));
+    if (m === 15) w.prs[1] = node(2, { head: 'shaB', check: 'ERROR' });
+    const r = turn(at(m), null, true);
+    if (r.reconciled) reconciledAt.push(m);
+  }
+  t('AC7 an hour on events reconciles every 10 minutes', reconciledAt, [1, 11, 21, 31, 41, 51]);
+  t('AC7 the reconciles count the change the events missed', V.summary(ev, at(60)).missed_last_hour, 1);
+  t('AC7 each reconcile logs its count', logs.filter((l) => /^reconciled 1 repo: \d+ changes? the relay events missed$/.test(l)).length, 6);
+  t('AC7 the reconciles are the only GitHub reads: no hint read anything', w.kinds().filter((k) => k === 'reviews' || k === 'checks').length, 0);
+}
+
+// ---- the queue read through the aws CLI -------------------------------------------------------------------
+{
+  const relay = V.relayOf('https://sqs.eu-west-2.amazonaws.com/123456789012/desk-relay-mini', 'desk-relay');
+  t('relayOf reads the region from the URL', relay, { url: 'https://sqs.eu-west-2.amazonaws.com/123456789012/desk-relay-mini', region: 'eu-west-2', profile: 'desk-relay' });
+  t('relayOf: off, or unset, reads no queue', [V.relayOf('off'), V.relayOf(null)], [null, null]);
+  const calls = [];
+  const sns = (h) => JSON.stringify({ Type: 'Notification', Message: JSON.stringify(h) });
+  const exec = async (args) => {
+    calls.push(args);
+    if (args[1] === 'receive-message') return { status: 0, stdout: JSON.stringify({ Messages: [{ Body: sns(beat(T0)), ReceiptHandle: 'h1' }, { Body: JSON.stringify(hint('pull_request', 'closed', { prs: [1] })), ReceiptHandle: 'h2' }, { Body: 'not json', ReceiptHandle: 'h3' }] }), stderr: '' };
+    return { status: 0, stdout: '{}', stderr: '' };
+  };
+  const r = await V.readQueue(relay, { exec });
+  t('readQueue takes a hint from an SNS envelope or a raw message', r.hints.map((h) => h.event), ['heartbeat', 'pull_request']);
+  t('readQueue counts a message that is no hint', r.unread, 1);
+  t('readQueue long-polls as the profile, in the queue\'s region', calls[0], ['sqs', 'receive-message', '--queue-url', relay.url, '--max-number-of-messages', '10', '--wait-time-seconds', '20', '--region', 'eu-west-2', '--profile', 'desk-relay', '--output', 'json']);
+  t('readQueue deletes every message it read', JSON.parse(calls[1][calls[1].indexOf('--entries') + 1]).map((e) => e.ReceiptHandle), ['h1', 'h2', 'h3']);
+  t('readQueue: a failed read is no hints', await V.readQueue(relay, { exec: async () => ({ status: 255, stdout: '', stderr: 'Error when retrieving credentials from custom-process' }) }),
+    { ok: false, error: 'Error when retrieving credentials from custom-process' });
+  t('readQueue: an empty long poll is no hints', await V.readQueue(relay, { exec: async () => ({ status: 0, stdout: '', stderr: '' }) }), { ok: true, hints: [], unread: 0 });
+  t('the queue row takes an SQS URL or off', [benchSettingError(V.RELAY_QUEUE_KEY, relay.url), benchSettingError(V.RELAY_QUEUE_KEY, 'off'), /want this computer's SQS queue URL/.test(benchSettingError(V.RELAY_QUEUE_KEY, 'https://example.com/q') ?? '')], [null, null, true]);
+}
+
+// ---- the daemon reads the queue between cycles and applies its hints ---------------------------------------
+{
+  const root = join(T, 'daemon');
+  const w = github([node(1), node(2, { head: 'shaB' })]);
+  let now = T0, turns = 0, reads = 0;
+  const queue = async () => (reads++ === 0 ? ok(beat(now), hint('pull_request_review', 'submitted', { prs: [1] })) : ok());
+  const code = await M.daemon({ root, log, run: w.run, rand: () => 0.5, clock: () => now, sleep: async (ms) => { now += ms; },
+    on: () => true, reserve: () => 0, repoPoints: () => null, relay: () => V.relayOf('https://sqs.eu-west-2.amazonaws.com/123456789012/q'), queue,
+    defaultBranch: () => 'main', repos: () => [REPO], commit: () => (turns++ < 6 ? 'c1' : 'c2') });
+  t('daemon: exits 0 once desk moves', code, 0);
+  t('daemon: the queue was read', reads > 0, true);
+  t('daemon: the review hint read that PR\'s reviews', w.calls.some((c) => c.kind === 'reviews' && c.numbers.join() === '1'), true);
+  t('daemon: mirror.json names the relay mode', S.readMirror(root).events?.mode, 'events');
+}
+
+if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }
+console.log('all passed');
