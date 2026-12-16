@@ -237,7 +237,10 @@ t('DS-161 AC4: a ready ticket a free worker takes starts "now"', /A-2\s+○ read
 const alphaPass = alpha.passLine;
 alpha.passLine = { ...alphaPass, duration_ms: 229000, phases: { setup: 1000, spawn: 121000, reconcile: 40000, 'live reads': 20400, verdict: 300 } };
 const phasedRows = Q.repoScreen(alpha, { now: FIXED, width: 200 }).split('\n');
+alpha.passLine = { ...alphaPass, duration_ms: 90_000_000, phases: { spawn: 3_725_000 } };
+const longRows = Q.repoScreen(alpha, { now: FIXED, width: 200 }).split('\n');
 alpha.passLine = alphaPass;
+t('DS-1703 AC3: a pass past an hour reads in desk-q\'s one duration format', longRows.find((l) => l.includes('last pass took'))?.trim(), 'last pass took 1d 1h; slowest: spawn 1h 2m');
 const phasedAt = phasedRows.findIndex((l) => l.includes('last pass took'));
 t('DS-1703 AC3: the repo screen shows the last pass\'s time and its three slowest phases', phasedRows[phasedAt]?.trim(), 'last pass took 3m 49s; slowest: spawn 2m 1s · reconcile 40s · live reads 20s');
 t('DS-1703 AC3: and none for a last pass that recorded no phases', alphaRows.some((l) => l.includes('slowest:')), false);

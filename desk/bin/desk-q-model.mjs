@@ -5223,9 +5223,9 @@ function passHead(r, now) {
     ...(r.machine?.cap == null ? [] : [[' · machine ', GREY], [`${r.machine.running} of ${r.machine.cap}`, r.machine.running >= r.machine.cap ? WARN : BOLD]]),
     ...(triagingText(r) ? [[' · ', GREY], [triagingText(r), null]] : []),
     ...(r.batches?.length > 1 ? [] : [[BAR[0], GREY, DROP], [`batch ${r.q.batch ?? '-'}`, GREY, DROP]])]);
-  if (on) return [line, ...PM.phasesLines(r.passLine)];
+  if (on) return [line, ...PM.phasesLines(r.passLine, took)];
   const log = r.run?.agent === 'loaded' ? supervisorLogLine(r) : null;
-  return [line, ...PM.phasesLines(r.passLine), ...(supervisorOff(r) ? ['The supervisor is off, so no passes run.'] : []), ...stoppedLines(r, now), ...(log ? [`Supervisor's last log line: ${log}`] : [])];
+  return [line, ...PM.phasesLines(r.passLine, took), ...(supervisorOff(r) ? ['The supervisor is off, so no passes run.'] : []), ...stoppedLines(r, now), ...(log ? [`Supervisor's last log line: ${log}`] : [])];
 }
 
 // A header line of segments kept to one line of `width`: wider, the runs marked DROP go first, then its

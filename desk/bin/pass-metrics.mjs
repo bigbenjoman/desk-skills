@@ -270,20 +270,15 @@ export function slowestPhases(line, n = 3) {
   return Object.entries(p).filter(([, ms]) => Number.isFinite(ms)).sort((a, b) => b[1] - a[1]).slice(0, n); // cut-ok: a list
 }
 
-// A run time: "7m 35s", or "1h 2m" past an hour.
-const runTime = (ms) => {
-  const s = Math.round(ms / 1000);
-  return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
-};
-
 // desk-q's line for metrics line `line`: how long the pass took and its three slowest phases, as
-// ["last pass took 3m 49s; slowest: spawn 2m 1s · reconcile 40s · live reads 20s"]; none for a line
-// from before phases were recorded.
-export function phasesLines(line) {
+// ["last pass took 3m 49s; slowest: spawn 2m 1s · reconcile 40s · live reads 20s"], each time
+// formatted by `took` (desk-q-model's, so desk-q has one duration format); none for a line from
+// before phases were recorded.
+export function phasesLines(line, took) {
   const top = slowestPhases(line);
   if (!top.length) return [];
-  const lead = Number.isFinite(line.duration_ms) ? `last pass took ${runTime(line.duration_ms)}; slowest: ` : 'last pass slowest: ';
-  return [lead + top.map(([name, ms]) => `${name} ${runTime(ms)}`).join(' · ')];
+  const lead = Number.isFinite(line.duration_ms) ? `last pass took ${took(line.duration_ms)}; slowest: ` : 'last pass slowest: ';
+  return [lead + top.map(([name, ms]) => `${name} ${took(ms)}`).join(' · ')];
 }
 
 // A subprocess run past this is named on the pass's line, its slowest SLOW_CALLS_KEPT kept.

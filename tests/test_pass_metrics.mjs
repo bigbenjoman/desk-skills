@@ -135,10 +135,10 @@ t('DS-1703 AC1 the phases add up to within 5% of the duration', Math.abs(total -
 t('DS-1703 AC3 the three slowest phases, slowest first', JSON.stringify(slowestPhases({ phases: { a: 5, b: 50, c: 20, d: 30 } })), '[["b",50],["d",30],["c",20]]');
 t('DS-1703 AC3 a line from before phases were recorded has none', slowestPhases({ duration_ms: 5 }).length, 0);
 t('DS-1703 AC3 desk-q\'s line names the last pass\'s time and its three slowest phases',
-  phasesLines({ duration_ms: 229000, phases: { setup: 1000, spawn: 121000, reconcile: 40000, 'live reads': 20400, verdict: 300 } })[0],
-  'last pass took 3m 49s; slowest: spawn 2m 1s · reconcile 40s · live reads 20s');
-t('DS-1703 AC3 a pass past an hour reads in hours and minutes', phasesLines({ duration_ms: 3_725_000, phases: { spawn: 3_725_000 } })[0], 'last pass took 1h 2m; slowest: spawn 1h 2m');
-t('DS-1703 AC3 and no line for a pass that recorded none', phasesLines({ duration_ms: 5 }).length + phasesLines(null).length, 0);
+  phasesLines({ duration_ms: 229000, phases: { setup: 1000, spawn: 121000, reconcile: 40000, 'live reads': 20400, verdict: 300 } }, (ms) => `${ms / 1000}s`)[0],
+  'last pass took 229s; slowest: spawn 121s · reconcile 40s · live reads 20.4s');
+// The format is desk-q's own `took`, read through the repo screen in test_desk_q_eta.mjs.
+t('DS-1703 AC3 and no line for a pass that recorded none', phasesLines({ duration_ms: 5 }, String).length + phasesLines(null, String).length, 0);
 t('DS-1703 AC2 a git call is named by its subcommand, its -C value skipped', callName('git', ['-C', '/x/y', 'fetch', 'origin', 'main']), 'git fetch origin');
 t('DS-1703 AC2 a node script is named by its file', callName(process.execPath, ['/a/b/queue.mjs', 'set', 'K-1']), 'queue.mjs set');
 // The subprocess timing cases start real processes, so they sit in test_pass_slow_calls.mjs (L2).
