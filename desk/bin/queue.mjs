@@ -169,6 +169,7 @@ import {
 } from './desk-q-eta.mjs';
 import {
   alive,
+  fileHolder,
   lock as takeDirLock,
   sleepSync,
   tryLockFile,
@@ -515,10 +516,8 @@ function liveOf(t) {
 // The pass lock only covers the seconds a pass runs, so also read the heartbeats pass.mjs writes per
 // queue file: one for a different queue, fresher than 15 minutes (LIVE_MS), is a live batch between passes.
 function liveOrchestrator() {
-  try {
-    const { pid } = JSON.parse(readFileSync(join(stateDir(), 'orchestrator.lock'), 'utf8'));
-    if (pid !== process.pid) { process.kill(pid, 0); return `pid ${pid}`; }
-  } catch { /* no live pass right now */ }
+  const pid = fileHolder(join(stateDir(), 'orchestrator.lock'));
+  if (pid && pid !== process.pid) return `pid ${pid}`;
   try {
     const dir = join(stateDir(), 'orchestrators');
     for (const f of existsSync(dir) ? readdirSync(dir) : []) {
@@ -664,10 +663,9 @@ const logStamp = (log) => { try { const s = statSync(log); return `${s.size}:${s
 function passRunning() {
   const passLock = join(stateDir(), 'orchestrator.lock');
   if (!existsSync(passLock)) return false;
-  try {
-    const { pid } = JSON.parse(readFileSync(passLock, 'utf8'));
-    return pid !== process.ppid && alive(pid);
-  } catch { return true; }
+  try { JSON.parse(readFileSync(passLock, 'utf8')); } catch { return true; }
+  const pid = fileHolder(passLock);
+  return pid !== null && pid !== process.ppid;
 }
 
 // Read before the queue lock (the registry read can outlast another writer's wait for it), for the
