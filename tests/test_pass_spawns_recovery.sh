@@ -939,7 +939,7 @@ while [ \$# -gt 0 ] && [ "\$1" != -- ]; do shift; done; shift
 [ "\$4" = desk-sandbox-probe ] && { : > "\$5"; echo wrote; exit 0; }
 exec "\$@"
 EOF
-chmod +x "$T/stub/codex"
+chmod +x "$T/stub/codex"; cp "$T/stub/codex" "$T/stub/codex.ok"
 codex_park C-1 src/c.txt
 codex_park C-2 src/c.txt .env
 codex_park C-3
@@ -1070,7 +1070,14 @@ EOF
 node "$B/pass.mjs" >/dev/null 2>&1
 check "DS-1718 AC4 a sandbox that lets a write outside the run folders through parks, running no check and pushing nothing" \
   '[ "$(field C-18 state)" = "\"parked\"" ] && field C-18 park.question | grep -qF "but codex-cli 0.177.4 cannot run the repo" && field C-18 park.question | grep -qF "pre-push checks in its sandbox: its sandbox let a write outside the worktree" &&[ ! -e "$T/rc-sandbox-open.log" ] && [ ! -s "$T/rc-prepush-env" ] && [ ! -e "$T/state-rc/codex-checks/C-18.probe-escaped" ] && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-18 >/dev/null'
-q set C-18 state=done; mv "$T/stub/gh.rc" "$T/stub/gh"; rm -f "$T/stub/codex"
+q set C-18 state=done
+# A pass with under eleven minutes left gives its checks a fractional time left, which Node refuses as a
+# timeout: they run for whole milliseconds, and the patch is pushed.
+codex_park C-19 src/c.txt; cp "$T/stub/codex.ok" "$T/stub/codex"
+DESK_PASS_LIMIT_MS=540000 node "$B/pass.mjs" >/dev/null 2>&1
+check "DS-1718 a pass with under eleven minutes left runs the checks and pushes" \
+  'grep -F "/C-19.pre-push.sh" "$T/rc-sandbox.log" | grep -q "sandbox -P desk-checks" && git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-19 >/dev/null && [ "$(field C-19 state)" != "\"parked\"" ]'
+q set C-19 state=done; mv "$T/stub/gh.rc" "$T/stub/gh"; rm -f "$T/stub/codex" "$T/stub/codex.ok"
 # #1532 AC4: the live red spell's repair, its worker failed with the fix committed and not pushed while main
 # is still red, has its branch pushed and its draft opened by the pass (pushRepairFix), not asked about.
 RK="base-red-main-20261126175511"; MS=$(git -C "$T/repo" rev-parse main)

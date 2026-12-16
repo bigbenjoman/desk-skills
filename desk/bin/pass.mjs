@@ -4187,7 +4187,8 @@ function publishCodexPatch(t) {
       return parkAgain(sandboxQuestion(t.key, v.ok ? lastLine(v.out) : null, fault, committed), `its Codex patch is committed, but its codex cannot sandbox its pre-push checks (${fault}): parked, nothing pushed`);
     }
     // The probe's time comes off the checks', so the minute kept for the pass's end stays kept.
-    const checkRoom = Math.min(room, limit ? limit - performance.now() - 60 * 1000 : Infinity);
+    // Whole milliseconds: Node refuses a fractional timeout before it starts the command.
+    const checkRoom = Math.floor(Math.min(room, limit ? limit - performance.now() - 60 * 1000 : Infinity));
     if (checkRoom < 60 * 1000) { report.recovered.push(later); return true; }
     const checks = box(['bash', script, '--head']);
     const pre = shOut(checks.bin, checks.args, { cwd: wt, timeout: checkRoom, env, maxBuffer: 256 * 1024 * 1024 });
