@@ -2892,15 +2892,27 @@ if (PART === 1) {
   const k5 = N.record({ word: 'ds1687d', ticket: 'K-5', action: 'resume', text: 'plan agreed' });
   t('a resume on it hands it back and drops the claim, its duplicate notwithstanding',
     `${k5.ok} ${queueOf('ds1687d').tickets['K-5'].state} ${/Its claim by session sess-k5 was dropped\./.test(k5.line)}`, 'true triaged true');
-  // A claim marked dirty (its idle session left uncommitted work) is the person's park again: a resume
-  // does not drop that claim, so its note and the uncommitted work stay with it, and no worker takes it.
+  // A claim marked dirty (its idle session left uncommitted work) is the person's park again, as desk-q
+  // reads it (batch-state.mjs sessionClaim): no claimed line, and a resume is taken as on any park of
+  // theirs, with no session's claim said to be dropped.
   const k6park = claimedPark('sess-k1');
   put('ds1687f', { port: 5450, beat: 1, supervised: true, tickets: { 'K-6': { ...k6park,
     park: { ...k6park.park, claim: { session: 'sess-k1', at: minsAgo(10), dirty_at: minsAgo(5), was: 'lane C: the plan needs agreeing' } } } } });
+  t('a dirty-claimed park is not listed as claimed', N.listItems({ word: 'ds1687f', reads: null }).claimed.length, 0);
   const k6 = N.record({ word: 'ds1687f', ticket: 'K-6', action: 'resume', text: 'plan agreed' });
-  const k6t = queueOf('ds1687f').tickets['K-6'];
-  t('a resume on a dirty-claimed park keeps its claim and its note',
-    `${k6t.state} ${k6t.park?.claim?.session} ${!!k6t.park?.claim?.dirty_at} ${/claim by .* was dropped/.test(k6.line)}`, 'parked sess-k1 true false');
+  t('a resume on a dirty-claimed park is taken as the person\'s, naming no claim dropped',
+    `${k6.ok} ${queueOf('ds1687f').tickets['K-6'].state} ${/claim by .* was dropped/.test(k6.line)}`, 'true triaged false');
+  // A session that claims the park after the resume read it keeps its claim: only the claim read is
+  // cleared, checked under the queue lock (queue.mjs set --if), so the resume is refused and nothing moves.
+  put('ds1687g', { port: 5460, beat: 1, supervised: true, tickets: { 'K-7': claimedPark('sess-k1') } });
+  const kStale = loadRepos(Date.now(), 'ds1687g');
+  const k7now = queueOf('ds1687g');
+  k7now.tickets['K-7'].park.claim = { session: 'sess-k2', at: minsAgo(1) };
+  writeFileSync(join(env.DESK_HOME, 'repos', 'acme__ds1687g', 'queue.json'), JSON.stringify(k7now));
+  const k7 = N.record({ word: 'ds1687g', ticket: 'K-7', action: 'resume', text: 'plan agreed', repos: kStale });
+  const k7t = queueOf('ds1687g').tickets['K-7'];
+  t('a resume racing a newer claim is refused, and the newer claim stays',
+    `${k7.ok} ${/dropping its claim was refused/.test(k7.line)} ${k7t.state} ${k7t.park?.claim?.session}`, 'false true parked sess-k2');
 }
 
 // ---- DS-566: approving a step a park says no worker can run makes a session item naming it, never a

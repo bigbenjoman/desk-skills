@@ -3801,10 +3801,11 @@ function claimAfter(r, ticket, h, ok, now) {
     return ` Its claim by ${who} was dropped.`;
   }
   if (!h.queue) return '';
-  const t = readQueue(r.queuePath).tickets?.[ticket];
-  if (t?.state !== 'parked' || t.park?.claim) return '';
-  const c = queueCmd(r, ['set', ticket, `park.claim=${JSON.stringify(h.queue)}`]);
-  return c.ok ? ` It stays claimed by ${who}.` : ` Its claim by ${who} was dropped and could not be put back (${c.out}).`;
+  // Put back only on the park still unclaimed, checked under the queue lock: one no longer parked, or
+  // claimed since by another session, is left as it now is.
+  const c = queueCmd(r, ['set', ticket, `park.claim=${JSON.stringify(h.queue)}`, '--if', 'state=parked', '--if', 'park.claim=']);
+  if (c.ok) return ` It stays claimed by ${who}.`;
+  return /so it is not written \(--if /.test(c.out) ? '' : ` Its claim by ${who} was dropped and could not be put back (${c.out}).`;
 }
 
 // An answer or resume on a park a pass settles by its clears-when (settlesByScript), which desk-q lists
@@ -4103,10 +4104,12 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     queued: () => { try { return JSON.parse(readFileSync(r.queuePath, 'utf8'))?.tickets?.[ticket]; } catch { return null; } },
     waitOn: (login) => { addPutOff(putOffEntry({ ticket, ...putOffKey(r, x.t, item), by: `@${login}`, at: new Date(now).toISOString(), actions: verbsOf(item) }), r.stateDir); return notNowPath(r.stateDir); },
     dropCache: () => dropThreads(join(repoStateOf(r.stateDir), 'cache'), ghRepoOf(r), x.t.result.pr) });
-  // answer.mjs and the handback leave a park claimed in the queue to its session, so that claim goes first.
+  // answer.mjs and the handback leave a park claimed in the queue to its session, so that claim goes first:
+  // only the claim read above, checked under the queue lock, so one taken since is never cleared.
   if (holder) {
     if (holder.queue) {
-      const c = queueCmd(r, ['set', ticket, 'park.claim=null']);
+      const c = queueCmd(r, ['set', ticket, 'park.claim=null', '--if', 'state=parked', '--if', `park.claim.session=${holder.queue.session}`,
+        '--if', `park.claim.at=${holder.queue.at ?? ''}`, '--if', 'park.claim.dirty_at=']);
       if (!c.ok) return say(false, `claimed by session ${holder.session}, and dropping its claim was refused (${c.out}), so nothing was recorded.`);
     }
     dropped = holder;
