@@ -2,7 +2,7 @@
 // layer: L1
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { busyReason, heldBy, heldCounts, collisionStep, warningText, appendMetrics, readWarnings, readQueueMoves, metricsPath, STREAK_PASSES, parseSetupSteps, setupMedians, setupMediansText, repoStates } from '../desk/bin/pass-metrics.mjs';
+import { busyReason, heldBy, heldCounts, collisionStep, warningText, appendMetrics, readWarnings, readQueueMoves, metricsPath, STREAK_PASSES, parseSetupSteps, setupMedians, setupMediansText, repoStates, phaseClock, slowestPhases, phasesLines, callName } from '../desk/bin/pass-metrics.mjs';
 import { checkin } from '../desk/bin/digest.mjs';
 import { archivePath } from '../desk/bin/queue-store.mjs';
 import { scratch } from './scratch.mjs';
@@ -121,6 +121,27 @@ t('DS-698 a repo with no setups says so', setupMediansText('x', setupMedians(joi
 const bad = join(root, 'bad');
 mkdirSync(metricsPath(bad), { recursive: true });
 t('AC3 a metrics file that cannot be written says why, and throws nothing', appendMetrics(bad, idle).ok, false);
+
+// DS-1703: where a pass's time went.
+let clockNow = 1000;
+const clock = phaseClock(1000, { now: () => clockNow });
+clockNow = 1400; clock.mark('liveness');
+clockNow = 1450; clock.mark('reconcile');
+clockNow = 9450; clock.mark('liveness');
+const phases = clock.end(10000);
+t('DS-1703 AC1 each phase run gets its milliseconds, in the order run, a phase run twice summed', JSON.stringify(phases), '{"setup":400,"liveness":600,"reconcile":8000}');
+const total = Object.values(phases).reduce((a, b) => a + b, 0);
+t('DS-1703 AC1 the phases add up to within 5% of the duration', Math.abs(total - 9000) <= 0.05 * 9000, true);
+t('DS-1703 AC3 the three slowest phases, slowest first', JSON.stringify(slowestPhases({ phases: { a: 5, b: 50, c: 20, d: 30 } })), '[["b",50],["d",30],["c",20]]');
+t('DS-1703 AC3 a line from before phases were recorded has none', slowestPhases({ duration_ms: 5 }).length, 0);
+t('DS-1703 AC3 desk-q\'s line names the last pass\'s time and its three slowest phases',
+  phasesLines({ duration_ms: 229000, phases: { setup: 1000, spawn: 121000, reconcile: 40000, 'live reads': 20400, verdict: 300 } }, (ms) => `${ms / 1000}s`)[0],
+  'last pass took 229s; slowest: spawn 121s · reconcile 40s · live reads 20.4s');
+// The format is desk-q's own `took`, read through the repo screen in test_desk_q_eta.mjs.
+t('DS-1703 AC3 and no line for a pass that recorded none', phasesLines({ duration_ms: 5 }, String).length + phasesLines(null, String).length, 0);
+t('DS-1703 AC2 a git call is named by its subcommand, its -C value skipped', callName('git', ['-C', '/x/y', 'fetch', 'origin', 'main']), 'git fetch origin');
+t('DS-1703 AC2 a node script is named by its file', callName(process.execPath, ['/a/b/queue.mjs', 'set', 'K-1']), 'queue.mjs set');
+// The subprocess timing cases start real processes, so they sit in test_pass_slow_calls.mjs (L2).
 
 rmSync(root, { recursive: true, force: true });
 console.log(fails ? `${fails} failed` : 'all passed');
