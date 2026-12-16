@@ -1271,6 +1271,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
   const ADDED_ROWS = [
     'test-signin|4|Test sign-in', // DS-804
     'tz-test-cmd|4|Timezone tests', // DS-1605
+    'roadmap-page|4|Roadmap page', // DS-1698
     'other-names|0|Other names', // DS-805
     'harm-swap-growth|3b|Swap growth that holds spawns (GB)', // DS-848
     'harm-tmpfs|3b|tmpfs /tmp size that holds spawns (GB)', // DS-848
