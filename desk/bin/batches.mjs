@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { heldFile } from './build-memo.mjs';
 import { cutText } from './cut-text.mjs';
+import { fileHolder } from './dir-lock.mjs';
 import * as E from './desk-env.mjs';
 import { IDLE_RECHECK_MS, epicBatch, personStep, personStepPark, prStatusOf, readQueue, ticketFinished, triageGate } from './batch-state.mjs';
 import { archivedOf, everyTicket, owesReopen } from './queue-store.mjs';
@@ -300,16 +301,12 @@ export const batchEnv = (b) => {
 };
 
 // The pid holding a batch's pass lock, or its supervisor lock other than this process's own, or null.
-// A holder that has exited holds nothing.
+// A holder that has exited, or whose pid another process has since taken, holds nothing (fileHolder).
 export const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
-const lockPid = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')).pid ?? null; } catch { return null; } };
-export function orchestratorHolder(state) {
-  const pid = lockPid(join(state, 'orchestrator.lock'));
-  return pid && alive(pid) ? pid : null;
-}
+export const orchestratorHolder = (state) => fileHolder(join(state, 'orchestrator.lock'));
 export function supervisorHolder(state) {
-  const pid = lockPid(join(state, 'supervisor.lock'));
-  return pid && pid !== process.pid && alive(pid) ? pid : null;
+  const pid = fileHolder(join(state, 'supervisor.lock'));
+  return pid !== process.pid ? pid : null;
 }
 // Finished: every ticket done with no PR still open. A failed ticket waits on the person, a queue with no
 // tickets is a session's between `queue.mjs init` and its plan, and a batch on a base still has its gate
