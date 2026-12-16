@@ -4,8 +4,8 @@
 // for the machine (pushStalls): one stalled repo is never silent while another runs.
 //
 // Its cause, the first that holds:
-//   tick-lock the repo's supervisor.tick.lock (supervisor.mjs takeTickLock) held by one live pid for more
-//             than TICK_LOCK_TICKS intervals while the standing batch's tick record has not moved in that
+//   tick-lock the repo's supervisor.tick.lock (supervisor.mjs takeTickLock) still held by its holder for
+//             more than TICK_LOCK_TICKS intervals while the standing batch's tick record has not moved in that
 //             time (tickLockStuck): each tick woken by an exit waits on it and runs no round. Named only on
 //             the standing batch, whose state is the repo's, so a repo has one such item
 //   health    a health check holding every new spawn (health.mjs `holding`) has failed for HEALTH_HOLD_MS
@@ -42,7 +42,7 @@ import {
 } from './borrow.mjs';
 import { heldFile } from './build-memo.mjs';
 import * as E from './desk-env.mjs';
-import { alive, writeTextAtomic } from './dir-lock.mjs';
+import { fileHolder, writeTextAtomic } from './dir-lock.mjs';
 import {
   HEALTH_TTL_MS,
   checkName,
@@ -121,23 +121,24 @@ export const tickLive = (tick, now = Date.now()) => tick != null
   && now < Math.max(tick.at + SILENT_MS, Number.isFinite(tick.next) ? tick.next + PASS_GRACE_MS : -Infinity);
 
 // The repo's tick lock, in the standing batch's state (the repo's): -> { file, pid, since: epoch ms }, or
-// null with none that reads. `since` is the time its holder wrote, else the file's mtime.
+// null with none that reads. `pid` is the process that still holds it (dir-lock fileHolder: alive, and
+// not a later process reusing a dead holder's pid), else null. `since` is the time its holder wrote, else
+// the file's mtime.
 export const tickLockFile = (state) => join(state, 'supervisor.tick.lock');
 export function readTickLock(state) {
   const file = tickLockFile(state);
   try {
-    const l = JSON.parse(readFileSync(file, 'utf8'));
-    const since = Date.parse(l?.since ?? '');
-    return { file, pid: Number(l?.pid) || null, since: Number.isFinite(since) ? since : statSync(file).mtimeMs };
+    const since = Date.parse(JSON.parse(readFileSync(file, 'utf8'))?.since ?? '');
+    return { file, pid: fileHolder(file), since: Number.isFinite(since) ? since : statSync(file).mtimeMs };
   } catch { return null; }
 }
-// Whether `lock` (readTickLock) is held by a live pid for more than TICK_LOCK_TICKS intervals while the
-// standing batch's tick record `tick` has not moved in that time. The interval is `everyMs`, else the one
-// the tick record was written with (its next tick on from its at), else the default install's.
+// Whether `lock` (readTickLock) has a holder for more than TICK_LOCK_TICKS intervals while the standing
+// batch's tick record `tick` has not moved in that time. The interval is `everyMs`, else the one the tick
+// record was written with (its next tick on from its at), else the default install's.
 // -> { file, pid, since, heldMs, why, fix }, or null.
-export const TICK_LOCK_TICKS = 3;
-export function tickLockStuck({ lock, tick = null, now = Date.now(), everyMs = null, isAlive = alive }) {
-  if (!lock?.pid || !Number.isFinite(lock.since) || !isAlive(lock.pid)) return null;
+const TICK_LOCK_TICKS = 3;
+export function tickLockStuck({ lock, tick = null, now = Date.now(), everyMs = null }) {
+  if (!lock?.pid || !Number.isFinite(lock.since)) return null;
   const every = everyMs ?? (Number.isFinite(tick?.next) && tick.next > tick.at ? tick.next - tick.at : DEFAULT_PASS_INTERVAL_S * 1000);
   const over = TICK_LOCK_TICKS * every;
   const heldMs = now - lock.since;
@@ -200,7 +201,7 @@ export function stallOf({ slug, batch = null, state, queue, q = null, loaded = f
   hold = readHold(), lock = batch ? null : heldFile(['tick lock', state], () => readTickLock(state)) } = {}) {
   const where = `${slug}${batch ? ` (batch ${batch})` : ''}`;
   const tag = `${slug}${batch ? `:${batch}` : ''}`;
-  // tick-lock: the lock every woken tick waits on, held by a live process while the standing batch goes
+  // tick-lock: the lock every woken tick waits on, still held by its holder while the standing batch goes
   // unticked. Read on the standing batch alone, whose tick record and state are the repo's.
   const stuck = !batch && loaded && tickLockStuck({ lock, tick, now });
   if (stuck) {

@@ -1339,9 +1339,11 @@ check "one waiting tick at a time passes overdue batches" '[ ! -s "$T/pass.batch
 kill "$SIDE" 2>/dev/null; wait "$SIDE" 2>/dev/null; rm -f "$SS/supervisor.tick.wait" "$SS/supervisor.tick.lock"
 # A tick lock a live process has held for hours while the standing batch went unticked: a tick says so in
 # the standing batch's log, naming the lock file, its holder and how long. Held seconds, it says nothing.
+# The lock carries no `since`, so its age is its mtime: a `since` that old would read as a pid the holder
+# reused, since it started after it (dir-lock fileHolder).
 check "DS-1713 AC3: a tick lock held for seconds puts no such line in the log" '! grep -q "tick lock stuck" "$SS/supervisor.log"'
 sleep 30 & HOLDER=$!
-printf '{"pid":%s,"since":"2020-01-01T00:00:00.000Z"}\n' "$HOLDER" > "$SS/supervisor.tick.lock"; late "$SS"
+printf '{"pid":%s}\n' "$HOLDER" > "$SS/supervisor.tick.lock"; touch -t 202001010000 "$SS/supervisor.tick.lock"; late "$SS"
 out=$(mtick)
 check "DS-1713 AC1: a tick lock held for hours names the lock file, its holder pid and how long in the standing batch's log" 'grep "tick lock stuck: " "$SS/supervisor.log" | grep -qF "tick lock $SS/supervisor.tick.lock has been held by pid $HOLDER for "'
 kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null; rm -f "$SS/supervisor.tick.lock"
