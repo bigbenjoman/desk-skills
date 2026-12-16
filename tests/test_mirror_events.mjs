@@ -19,7 +19,7 @@ const M = await import('../desk/bin/mirror/mirror.mjs');
 const S = await import('../desk/bin/mirror/store.mjs');
 const V = await import('../desk/bin/mirror/events.mjs');
 const H = await import('../desk/bin/health.mjs');
-const { benchSettingError } = await import('../desk/bin/machine.mjs');
+const { benchSettingError, RELAY_QUEUE_KEY } = await import('../desk/bin/machine.mjs');
 
 // ---- the stub GitHub: open PRs as GraphQL nodes, every call counted by what it asked for ----------------
 const node = (n, { head = `sha${n}`, check = 'SUCCESS', decision = null, reviews = [] } = {}) => ({
@@ -30,8 +30,11 @@ const node = (n, { head = `sha${n}`, check = 'SUCCESS', decision = null, reviews
   commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { state: check,
     contexts: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{ __typename: 'CheckRun', name: 'tests', status: 'COMPLETED', conclusion: check }] } } } }] },
 });
+// The fields a part read asks for, as GitHub answers them: the rest of the PR is left out.
+const PART = { reviews: ['number', 'headRefOid', 'updatedAt', 'reviewDecision', 'reviews', 'reviewThreads'], checks: ['number', 'headRefOid', 'updatedAt', 'commits'] };
+const only = (p, kind) => (p && PART[kind] ? Object.fromEntries(PART[kind].map((k) => [k, p[k]])) : p);
 function github(prs) {
-  const w = { prs, calls: [] };
+  const w = { prs, calls: [], fail: false };
   const answer = (body) => ({ status: 0, stdout: `HTTP/2.0 200 OK\r\nX-Ratelimit-Limit: 5000\r\nX-Ratelimit-Remaining: 4000\r\nX-Ratelimit-Reset: 2000000000\r\nX-Ratelimit-Resource: graphql\r\n\r\n${JSON.stringify(body)}`, stderr: '' });
   w.run = (args) => {
     if (args[0] === 'api' && args[1] === '-i' && /\/pulls\?/.test(args[2])) {
@@ -43,7 +46,8 @@ function github(prs) {
     if (named.length) {
       const kind = !query.includes('statusCheckRollup') ? 'reviews' : !query.includes('reviewThreads') ? 'checks' : 'whole';
       w.calls.push({ kind, numbers: named });
-      const repository = Object.fromEntries(named.map((n) => [`pr${n}`, w.prs.find((p) => p.number === n) ?? null]));
+      if (w.fail) return { status: 1, stdout: 'HTTP/2.0 502 Bad Gateway\r\n\r\n', stderr: 'HTTP 502' };
+      const repository = Object.fromEntries(named.map((n) => [`pr${n}`, only(w.prs.find((p) => p.number === n), kind) ?? null]));
       return answer({ data: { rateLimit: { cost: 1 }, repository } });
     }
     const light = !query.includes('reviewThreads');
@@ -94,7 +98,7 @@ const ok = (...hints) => ({ ok: true, hints, unread: 0 });
 
 // ---- AC2: 40 check hints for one head in 10 seconds make at most 2 rollup reads for it -------------------
 {
-  const { root, w, turn } = setup('ac2');
+  const { root, w, turn } = setup('ac2', [node(1), node(2, { head: 'shaB', decision: 'APPROVED' }), node(3, { head: 'shaB' })]);
   for (let i = 0; i < 40; i++) turn(sec(i * 0.25), ok(hint('check_run', 'completed', { head_sha: 'shaB', prs: [2], check: `c${i}`, conclusion: 'SUCCESS' })));
   for (let s = 10; s <= 30; s++) turn(sec(s));
   const reads = w.calls.filter((c) => c.kind === 'checks');
@@ -106,6 +110,7 @@ const ok = (...hints) => ({ ok: true, hints, unread: 0 });
   turn(sec(46));
   t('AC2 a hint naming no PR reads every open PR at that head, in one query', w.calls.at(-1), { kind: 'checks', numbers: [2, 3] });
   t('AC2 the stored checks are the ones read', S.readPrs(REPO.slug, root).prs[2].value.checks.state, 'ERROR');
+  t('AC2 a check read keeps the PR\'s review decision', S.readPrs(REPO.slug, root).prs[2].value.review_decision, 'APPROVED');
   w.calls.length = 0;
   turn(sec(50), ok(hint('check_run', 'completed', { head_sha: 'shaNEW', prs: [1] })));
   w.prs[0] = node(1, { head: 'shaNEW' });
@@ -151,9 +156,10 @@ const ok = (...hints) => ({ ok: true, hints, unread: 0 });
   turn(at(0.5), ok(beat(at(0.5))));
   t('AC5 a heartbeat puts the mirror on events', turn(at(1), null, true).mode, 'events');
   w.calls.length = 0;
+  turn(at(1.9), { ...ok(), began: at(1.8) });
   turn(at(2), null, true);
   t('AC5 an events cycle with no reconcile due reads nothing from GitHub', w.calls.length, 0);
-  t('AC5 and the stored PRs count as fetched then',S.readPr(REPO.slug, 1, { root, now: at(2), live: () => true }).fetched_at, iso(at(2)));
+  t('AC5 and the stored PRs count as fetched 30s before the last queue read began', S.readPr(REPO.slug, 1, { root, now: at(2), live: () => true }).fetched_at, iso(at(1.3)));
   t('AC5 at 11 minutes quiet it is still on events', turn(at(11.5), null, true).mode, 'events');
   t('AC5 at 12 minutes quiet it switches to polling', turn(at(12.6), null, true).mode, 'polling');
   t('AC5 the switch is logged once', logs.filter((l) => /no relay heartbeat for 12 minutes/.test(l)).length, 1);
@@ -199,6 +205,29 @@ const ok = (...hints) => ({ ok: true, hints, unread: 0 });
   t('AC7 the reconciles are the only GitHub reads: no hint read anything', w.kinds().filter((k) => k === 'reviews' || k === 'checks').length, 0);
 }
 
+// ---- a hinted read that did not happen leaves the PR unread until a read or a snapshot reads it -----------
+{
+  const { root, w, ev, turn } = setup('unread');
+  turn(at(0.5), ok(beat(at(0.5))));
+  turn(at(1), null, true);
+  w.fail = true;
+  turn(at(1.2), ok(hint('pull_request_review', 'submitted', { prs: [1] })));
+  t('a failed hint read leaves the PR unread', V.pendingFor(ev, REPO.slug, 1), true);
+  w.fail = false;
+  turn(at(1.9), { ...ok(), began: at(1.8) });
+  turn(at(2), null, true);
+  const prs = S.readPrs(REPO.slug, root).prs;
+  t('an events cycle does not count it current, and counts the others current', [prs[1].fetched_at, prs[2].fetched_at], [iso(at(1)), iso(at(1.3))]);
+  w.prs[0] = { ...node(1), updatedAt: '2026-12-16T10:05:00Z' };
+  turn(at(11), null, true);
+  t('a reconcile that reads it whole counts it read', [V.pendingFor(ev, REPO.slug, 1), ev.unread.size], [false, 0]);
+  w.fail = true;
+  turn(at(11.2), ok(hint('pull_request', 'synchronize', { prs: [2] })));
+  w.fail = false;
+  turn(at(11.3), ok(hint('pull_request', 'synchronize', { prs: [2] })));
+  t('a hint read of it that answers counts it read', V.pendingFor(ev, REPO.slug, 2), false);
+}
+
 // ---- the queue read through the aws CLI -------------------------------------------------------------------
 {
   const relay = V.relayOf('https://sqs.eu-west-2.amazonaws.com/123456789012/desk-relay-mini', 'desk-relay');
@@ -219,7 +248,7 @@ const ok = (...hints) => ({ ok: true, hints, unread: 0 });
   t('readQueue: a failed read is no hints', await V.readQueue(relay, { exec: async () => ({ status: 255, stdout: '', stderr: 'Error when retrieving credentials from custom-process' }) }),
     { ok: false, error: 'Error when retrieving credentials from custom-process' });
   t('readQueue: an empty long poll is no hints', await V.readQueue(relay, { exec: async () => ({ status: 0, stdout: '', stderr: '' }) }), { ok: true, hints: [], unread: 0 });
-  t('the queue row takes an SQS URL or off', [benchSettingError(V.RELAY_QUEUE_KEY, relay.url), benchSettingError(V.RELAY_QUEUE_KEY, 'off'), /want this computer's SQS queue URL/.test(benchSettingError(V.RELAY_QUEUE_KEY, 'https://example.com/q') ?? '')], [null, null, true]);
+  t('the queue row takes an SQS URL or off', [benchSettingError(RELAY_QUEUE_KEY, relay.url), benchSettingError(RELAY_QUEUE_KEY, 'off'), /want this computer's SQS queue URL/.test(benchSettingError(RELAY_QUEUE_KEY, 'https://example.com/q') ?? '')], [null, null, true]);
 }
 
 // ---- the daemon reads the queue between cycles and applies its hints ---------------------------------------
@@ -235,6 +264,18 @@ const ok = (...hints) => ({ ok: true, hints, unread: 0 });
   t('daemon: the queue was read', reads > 0, true);
   t('daemon: the review hint read that PR\'s reviews', w.calls.some((c) => c.kind === 'reviews' && c.numbers.join() === '1'), true);
   t('daemon: mirror.json names the relay mode', S.readMirror(root).events?.mode, 'events');
+}
+{
+  // A queue read that answers during a nap, as the queue row turns off at the next cycle, is dropped and
+  // the daemon naps on: every pass but the last sleeps.
+  const root = join(T, 'daemon-off');
+  const w = github([node(1)]);
+  let now = T0, passes = 0, sleeps = 0, relays = 0;
+  const code = await M.daemon({ root, log, run: w.run, rand: () => 0.5, clock: () => now,
+    sleep: async (ms, since, also) => { sleeps++; now += Math.max(ms, S.CYCLE_MS); if (also) await also; },
+    on: () => true, reserve: () => 0, repoPoints: () => null, relay: () => (relays++ === 0 ? V.relayOf('https://sqs.eu-west-2.amazonaws.com/123456789012/q') : null),
+    queue: async () => ok(beat(now)), defaultBranch: () => 'main', repos: () => [REPO], commit: () => (passes++ < 6 ? 'c1' : 'c2') });
+  t('daemon: a read left as the queue row turns off is dropped, and every pass naps', [code, sleeps], [0, passes - 2]);
 }
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }

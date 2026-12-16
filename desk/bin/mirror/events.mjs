@@ -20,13 +20,17 @@
 // answered, else `polling`, the mirror's minute cycle as with no relay. In events mode a cycle reads
 // nothing from GitHub: every repo is reconciled (a snapshot) each RECONCILE_MS, counting the stored PRs
 // it found changed, which are the changes the events missed. A queue read that answers after one that
-// failed has every repo reconciled before its hints are handled.
+// failed has every repo reconciled before its hints are handled. A PR whose hinted read did not happen
+// (below the reserve, a closed bucket, a failed read) is not counted current until a read or a snapshot
+// reads it, and an events cycle counts the rest current only as of HINT_LAG_MS before the last queue
+// read began, so a change whose hint is still on its way is never read as already seen.
 import { execFile } from 'node:child_process';
 import * as E from '../desk-env.mjs';
 import { RELAY_PROFILE_KEY, RELAY_QUEUE_KEY } from '../machine.mjs';
 
-export { RELAY_PROFILE_KEY, RELAY_QUEUE_KEY };
 export const HEARTBEAT_QUIET_MS = 12 * 60 * 1000;
+// How long a hint may take from GitHub to the queue.
+export const HINT_LAG_MS = 30 * 1000;
 export const RECONCILE_MS = 10 * 60 * 1000;
 export const CHECK_SETTLE_MS = 5 * 1000;
 // A queue read waits this long for a message (SQS's longest long poll).
@@ -96,17 +100,18 @@ export function kindOf(h) {
 }
 
 // The relay state the daemon keeps between turns.
+// `unread` holds, by repo, the PRs whose hinted read did not happen (null for all of a repo's PRs).
 export const newState = () => ({ heartbeat_at: null, mode: 'polling', since: null, why: 'no relay heartbeat yet',
-  queue: { ok: null, down_since: null, error: null, retry_at: 0 }, reconcile_at: null, reconcile_due: false,
-  pending: new Map(), reconciles: [], hints: 0 });
+  queue: { ok: null, down_since: null, error: null, retry_at: 0, read_at: null }, reconcile_at: null, reconcile_due: false,
+  pending: new Map(), unread: new Map(), reconciles: [], hints: 0 });
 
 const prsOf = (h) => (Array.isArray(h.prs) ? h.prs : []).map(Number).filter((n) => Number.isInteger(n) && n > 0);
 const timeOf = (h, now) => { const t = Date.parse(h.at ?? ''); return Number.isFinite(t) && t <= now ? t : now; };
 
-// Takes a queue read (readQueue's) into `st` at `now`: the queue's state, each heartbeat, and each
-// hint for a repo in `repos` ([{ slug, ghRepo }]) as pending work. `defaultBranch(slug)` names a
-// repo's default branch where its push hint does not. A read that answers after one that failed has
-// every repo reconciled first (reconcile_due).
+// Takes a queue read (readQueue's, with `began`, when it was started, where known) into `st` at `now`:
+// the queue's state, each heartbeat, and each hint for a repo in `repos` ([{ slug, ghRepo }]) as
+// pending work. `defaultBranch(slug)` names a repo's default branch where its push hint does not. A read
+// that answers after one that failed has every repo reconciled first (reconcile_due).
 export function take(st, read, { now, repos, defaultBranch = () => null, log = () => {} }) {
   if (!read.ok) {
     if (st.queue.ok !== false) log(`the relay queue could not be read: ${read.error}; it is read again in ${RETRY_MS / 1000}s`);
@@ -117,7 +122,7 @@ export function take(st, read, { now, repos, defaultBranch = () => null, log = (
     log(`the relay queue answers again (unread since ${st.queue.down_since}), so every repo is reconciled before its hints are handled`);
     st.reconcile_due = true;
   }
-  st.queue = { ok: true, down_since: null, error: null, retry_at: 0 };
+  st.queue = { ok: true, down_since: null, error: null, retry_at: 0, read_at: Math.min(read.began ?? now, now) };
   if (read.unread) log(`${read.unread} relay message${read.unread === 1 ? ' was' : 's were'} no hint, and dropped`);
   if (read.deleteError) log(`the relay messages read could not be deleted (${read.deleteError}), so they may come again`);
   const bySlug = new Map(repos.map((r) => [r.ghRepo.toLowerCase(), r.slug]));
@@ -164,9 +169,32 @@ export function dueWork(st, now) {
 }
 // When the next pending work falls due (ms), or Infinity with none.
 export const nextDue = (st) => Math.min(...[...st.pending.values()].map((w) => w.due));
-// Whether PR `number` of `slug` has work pending: a check hint naming it, or any other hint for it.
-export const pendingFor = (st, slug, number) => [...st.pending.values()].some((w) => w.slug === slug
-  && (w.number === Number(number) || w.numbers?.has(Number(number))));
+// Whether PR `number` of `slug` has work pending (a check hint naming it, or any other hint for it), or
+// a hinted read of it that did not happen.
+export const pendingFor = (st, slug, number) => (st.unread.has(slug) && (st.unread.get(slug) === null || st.unread.get(slug).has(Number(number))))
+  || [...st.pending.values()].some((w) => w.slug === slug && (w.number === Number(number) || w.numbers?.has(Number(number))));
+
+// Takes what was read into `st`, each by repo: `kept`, a snapshot's PRs kept as stored rather than read
+// (every other PR of that repo it read whole); `read`, the PRs read; `unread`, those whose hinted read
+// did not happen (null for all of a repo's PRs), which stay unread until one of the others reads them.
+export function noteReads(st, { unread = {}, read = {}, kept = {} } = {}) {
+  for (const [slug, ns] of Object.entries(kept)) {
+    if (!st.unread.has(slug)) continue;
+    const u = st.unread.get(slug), left = ns.map(Number).filter((n) => u === null || u.has(n));
+    if (left.length) st.unread.set(slug, new Set(left)); else st.unread.delete(slug);
+  }
+  for (const [slug, ns] of Object.entries(read)) {
+    const u = st.unread.get(slug);
+    if (u) { for (const n of ns) u.delete(n); if (!u.size) st.unread.delete(slug); }
+  }
+  for (const [slug, ns] of Object.entries(unread)) {
+    if (ns === null || st.unread.get(slug) === null) st.unread.set(slug, null);
+    else st.unread.set(slug, new Set([...(st.unread.get(slug) ?? []), ...ns]));
+  }
+}
+// The time an events cycle counts the stored PRs current as of, at `now`: HINT_LAG_MS before the last
+// queue read that answered began.
+export const currentAt = (st, now) => Math.min(now, (st.queue.read_at ?? now) - HINT_LAG_MS);
 
 // The mode at `now` and why, logging a change: { mode, why }.
 export function tickMode(st, now, log = () => {}) {

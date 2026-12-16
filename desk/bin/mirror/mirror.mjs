@@ -699,6 +699,7 @@ export function serve({ repos, root = S.mirrorRoot(), now = Date.now(), run = gh
 // of every PR a review hint named, one the check part of every PR a check hint's head names (the PRs it
 // named, else the open PRs at that head), and one reads whole every PR a hint asked for whole, or whose
 // head moved from the stored one. Below the reserve, only the reads are left to the next reconcile.
+// -> { read: [n], unread: [n] }: the PRs read, and those a hint asked to read that were not
 function hintRepo({ slug, ghRepo }, w, ctx) {
   const { root, now } = ctx;
   const at = new Date(now).toISOString();
@@ -718,10 +719,12 @@ function hintRepo({ slug, ghRepo }, w, ctx) {
   const low = reserveLow(ctx);
   if (low && (w.pr.length || w.reviews.length || w.checks.length)) ctx.log(`${ghRepo}: the ${low.resource} budget is below the reserve, so its relay hints' reads wait for the next reconcile`);
   let cost = 0;
+  const read = new Set(), unread = new Set();
   // Reads `fields` of the open PRs `numbers` and folds `partOf(pr)` into each stored copy at the same head.
   const part = (numbers, fields, why, partOf) => {
     const nums = [...new Set(numbers)].filter((n) => open.prs[n]?.value && !whole.has(n));
-    if (!nums.length || low || !bucketOpen(ctx, 'graphql')) return;
+    if (!nums.length) return;
+    if (low || !bucketOpen(ctx, 'graphql')) { for (const n of nums) unread.add(n); return; }
     const got = fetchPrs(owner, name, nums, ctx, fields);
     ctx.fetches.push({ repo: ghRepo, numbers: nums, calls: got.calls, cost: got.cost, why });
     cost += got.cost;
@@ -731,7 +734,9 @@ function hintRepo({ slug, ghRepo }, w, ctx) {
       if (pr.head_sha !== p.value.head_sha) { whole.add(pr.number); continue; }
       const value = { ...p.value, ...partOf(pr), updated_at: pr.updated_at ?? p.value.updated_at };
       open.prs[pr.number] = { ...p, value, fetched_at: at, source: 'hint', fingerprint: S.fingerprint(value) };
+      read.add(pr.number);
     }
+    for (const n of nums) if (!read.has(n) && !whole.has(n)) unread.add(n);
   };
   part(w.reviews, PR_REVIEWS, 'review hint', (pr) => ({ review_decision: pr.review_decision, reviews: pr.reviews, threads: pr.threads }));
   part(w.checks.flatMap((c) => (c.numbers.length ? c.numbers : Object.values(open.prs).filter((p) => p.value?.head_sha === c.sha).map((p) => p.value.number))),
@@ -741,32 +746,42 @@ function hintRepo({ slug, ghRepo }, w, ctx) {
     ctx.fetches.push({ repo: ghRepo, numbers: [...whole], calls: got.calls, cost: got.cost, why: 'pull request hint' });
     cost += got.cost;
     place(open, closed, got, at, 'hint', now);
+    for (const n of [...got.prs.map((p) => p.number), ...got.gone]) read.add(n);
   }
+  for (const n of whole) if (!read.has(n)) unread.add(n);
   if (cost) store(ctx, () => { const r = S.readRepo(slug, root); if (r) S.writeRepo(slug, { ...r, spent: spentAfter(r, cost, now) }, root); });
   keep(slug, open, closed, was, ctx);
+  return { read: [...read], unread: [...unread].filter((n) => !read.has(n)) };
 }
 
 // Applies the relay work due (events.mjs dueWork's: { <slug>: work }) for `repos` at `now`, each repo
-// read as its owner's identity from `auth`. -> as serve
+// read as its owner's identity from `auth`. -> as serve, with { read, unread: { <slug>: [n] } }, the
+// PRs read and those whose hinted read did not happen (null for every PR of a repo whose work failed)
 export function applyHints({ work, repos, root = S.mirrorRoot(), now = Date.now(), run = ghRun, auth = null, log = say, rand = Math.random, identity = identityOf(), reserve = 0 }) {
   const ctx = context({ root, now, run, auth, log, rand, identity, reserve });
+  const read = {}, unread = {};
   for (const r of repos) {
     if (!work[r.slug]) continue;
-    try { hintRepo(r, work[r.slug], ctx); } catch (e) { log(`${r.ghRepo}: ${e.message}`); }
+    try {
+      const got = hintRepo(r, work[r.slug], ctx);
+      if (got.read.length) read[r.slug] = got.read;
+      if (got.unread.length) unread[r.slug] = got.unread;
+    } catch (e) { log(`${r.ghRepo}: ${e.message}`); unread[r.slug] = null; }
   }
-  return finish(ctx);
+  return { ...finish(ctx), read, unread };
 }
 
 // An events-mode cycle with no reconcile due: no GitHub read. Every stored PR of a repo reconciled since
-// `startedAt` counts as fetched now, as with an unchanged list in polling mode, except one with relay
-// work pending (`pending(slug, number)`) or a request for a newer copy.
-export function markCurrent({ repos, root = S.mirrorRoot(), now = Date.now(), startedAt, pending = () => false }) {
-  const at = new Date(now).toISOString(), asked = S.readRequests(root);
+// `startedAt` counts as fetched at `at` (ms; events.mjs currentAt), as with an unchanged list in polling
+// mode, except one with relay work pending or a hinted read not made (`pending(slug, number)`), one
+// fetched since, or one with a request for a newer copy.
+export function markCurrent({ repos, root = S.mirrorRoot(), now = Date.now(), at: asOf = now, startedAt, pending = () => false }) {
+  const at = new Date(asOf).toISOString(), asked = S.readRequests(root);
   for (const { slug } of repos) {
     const repo = S.readRepo(slug, root), had = S.readPrs(slug, root);
     if (!had || !repo?.snapshot_at || Date.parse(repo.snapshot_at) < Date.parse(startedAt)) continue;
     for (const [n, p] of Object.entries(had.prs ?? {})) {
-      if (pending(slug, n) || S.asksPast(asked.find((q) => q.slug === slug && String(q.number) === n), p)) continue;
+      if (pending(slug, n) || !(Date.parse(p.fetched_at) < asOf) || S.asksPast(asked.find((q) => q.slug === slug && String(q.number) === n), p)) continue;
       p.fetched_at = at; p.source = 'events';
     }
     try { S.writePrs(slug, { ...had, at }, root); S.writeRepo(slug, { ...repo, synced_at: at, cadence: 'relay events', cadence_ms: V.RECONCILE_MS }, root); } catch { /* the next cycle writes it */ }
@@ -785,8 +800,19 @@ export function relayTurn({ ev, read = null, tick = false, defaultBranch = () =>
   if (read) V.take(ev, read, { now, repos, defaultBranch, log });
   const mode = tick ? V.tickMode(ev, now, log).mode : ev.mode;
   let reconciled = null, cycled = false, reserved;
+  // A snapshot reads whole every PR it does not keep as stored (one read in full at it has full_at = fetched_at).
+  const snapped = (r) => {
+    const kept = {};
+    for (const x of r.snapshots) {
+      const slug = repos.find((p) => p.ghRepo === x.repo)?.slug;
+      if (x.error || !slug || !ev.unread.has(slug)) continue;
+      kept[slug] = Object.entries(S.readPrs(slug, args.root)?.prs ?? {}).filter(([, p]) => p.full_at !== p.fetched_at).map(([n]) => Number(n));
+    }
+    V.noteReads(ev, { kept });
+  };
   if (ev.reconcile_due || (tick && mode === 'events' && (ev.reconcile_at == null || now - ev.reconcile_at >= V.RECONCILE_MS))) {
     const r = cycle({ ...args, reconcile: true });
+    snapped(r);
     reserved = r.reserved;
     const changed = r.snapshots.reduce((s, x) => s + (x.changed ?? 0), 0);
     V.noteReconcile(ev, now, changed);
@@ -794,16 +820,18 @@ export function relayTurn({ ev, read = null, tick = false, defaultBranch = () =>
     reconciled = { repos: r.snapshots.length, changed };
     cycled = true;
   } else if (tick && mode === 'events') {
-    markCurrent({ repos, root: args.root, now, startedAt: args.startedAt, pending: (slug, n) => V.pendingFor(ev, slug, n) });
+    markCurrent({ repos, root: args.root, now, at: V.currentAt(ev, now), startedAt: args.startedAt, pending: (slug, n) => V.pendingFor(ev, slug, n) });
     serve({ ...args, cycleAt: now });
     cycled = true;
   } else if (tick) {
-    reserved = cycle(args).reserved;
+    const r = cycle(args);
+    snapped(r);
+    reserved = r.reserved;
     ev.reconcile_at = now;
     cycled = true;
   }
   const work = V.dueWork(ev, now);
-  if (work) applyHints({ ...args, work });
+  if (work) V.noteReads(ev, applyHints({ ...args, work }));
   return { mode, reconciled, cycled, hinted: !!work, reserved };
 }
 
@@ -892,16 +920,17 @@ export async function daemon({ root = S.mirrorRoot(), log = say, run = ghRun, au
     const args = { repos: live ? kept() : [], root, now, run, auth, log, rand, startedAt, reserve: share, repoPoints: points };
     if (live && rel) {
       const turn = relayTurn({ ev, read, tick, defaultBranch, ...args });
-      read = null;
       if (turn.reserved) wasLow = logReserve(wasLow, turn.reserved, share, log);
       if (!turn.cycled) serve({ ...args, cycleAt: next - S.CYCLE_MS });
     } else if (live && tick) wasLow = logReserve(wasLow, cycle(args).reserved, share, log);
     else if (live) serve({ ...args, cycleAt: next - S.CYCLE_MS });
+    // A read this pass did not take (the mirror or the queue row turned off meanwhile) is dropped.
+    read = null;
     if (once) return 0;
     // A read of a queue the row has since moved off is dropped.
     if (live && rel && !reading && clock() >= ev.queue.retry_at) {
-      const url = rel.url;
-      reading = queue(rel).catch((e) => ({ ok: false, error: e.message })).then((r) => { reading = null; if (url === rel?.url) read = r; });
+      const url = rel.url, began = clock();
+      reading = queue(rel).catch((e) => ({ ok: false, error: e.message })).then((r) => { reading = null; if (url === rel?.url) read = { ...r, began }; });
     }
     // A bucket that reopens after this pass began (during it, too) serves the waiting requests then: the
     // first to reopen of the buckets the waiting requests' repos read on (an installation's or the login's).
