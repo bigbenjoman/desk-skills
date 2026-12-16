@@ -10,6 +10,10 @@ import { recentLines } from '../desk/bin/stall-sentinel.mjs';
 import { metricsPath } from '../desk/bin/pass-metrics.mjs';
 import { notNowPath, readRegister } from '../desk/bin/not-now.mjs';
 import { onDisk } from '../desk/bin/wait-graph.mjs';
+import { estimatesPath, historyPath, readEstimates, readHistory } from '../desk/bin/desk-q-eta.mjs';
+import { readStages } from '../desk/bin/merge-stages.mjs';
+import { findingsPath, readRuns, runsPath, waiting } from '../desk/bin/findings-log.mjs';
+import { readAsks } from '../desk/bin/asks.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -157,6 +161,48 @@ const counted = (file) => () => { parses += 1; return JSON.parse(readFileSync(fi
   writeFileSync(rec, JSON.stringify({ summary: 'one' }));
   t('the wait graph reads a triage record through the cache', [onDisk('r', null, state, { tickets: {} }).triage('A-1').summary, parsedFile('triage record', rec, () => 'parsed again').summary], ['one', 'one']);
   t('a missing triage record is none', onDisk('r', null, state, { tickets: {} }).triage('A-9'), null);
+}
+
+{
+  // forecastOf's ETA history, estimates and merge stages, findingsHead's findings logs and loadBatch's
+  // asks are parsed once while unchanged, and each read gets its own copies.
+  const state = join(S, 'eta-state');
+  mkdirSync(state, { recursive: true });
+  const again = (name, file) => parsedFile(name, file, () => 'parsed again') !== 'parsed again';
+  const line = (o) => `${JSON.stringify(o)}\n`;
+
+  writeFileSync(historyPath(state), line({ key: 'H-1', hours: 2 }));
+  const h = readHistory(state);
+  h[0].hours = 99;
+  t('the eta history is parsed once, and a reader changing it leaves the next read alone', [again('eta history', historyPath(state)), readHistory(state)[0].hours], [true, 2]);
+  appendFileSync(historyPath(state), line({ key: 'H-2', hours: 3 }));
+  t('the eta history is parsed again once it grows', readHistory(state).map((l) => l.key), ['H-1', 'H-2']);
+
+  writeFileSync(estimatesPath(state), line({ key: 'E-1', at: 'a', ships: 's1', could_run_to: 'c' }));
+  readEstimates(state).get('E-1').steps[''] = 'changed';
+  t('the estimates are parsed once, and a reader changing one leaves the next read alone', [again('eta estimates', estimatesPath(state)), readEstimates(state).get('E-1').steps['']], [true, 's1']);
+  appendFileSync(estimatesPath(state), line({ key: 'E-1', merged_at: 'm' }));
+  t('the estimates are parsed again once they grow', readEstimates(state).get('E-1').merged_at, 'm');
+
+  const stages = join(state, 'merge-stages.jsonl');
+  writeFileSync(stages, line({ key: 'S-1', pr: 1, merged: 'x' }));
+  readStages(state)[0].key = 'changed';
+  t('the merge stages are parsed once, and a reader changing one leaves the next read alone', [again('latest per PR', stages), readStages(state)[0].key], [true, 'S-1']);
+
+  writeFileSync(findingsPath(state), line({ id: 'f1', at: '2026-12-01T00:00:00.000Z' }));
+  writeFileSync(runsPath(state), line({ kind: 'run', run: 'r1' }));
+  const left = waiting(state);
+  left[0].id = 'changed';
+  readRuns(state)[0].kind = 'changed';
+  t('the findings logs are parsed once, and a reader changing one leaves the next read alone', [again('findings log', findingsPath(state)), again('findings log', runsPath(state)), readRuns(state)[0].kind, waiting(state).map((f) => f.id)], [true, true, 'run', ['f1']]);
+
+  const asks = join(state, 'asks.json');
+  writeFileSync(asks, JSON.stringify({ next: 2, asks: [{ id: 1, text: 'do it' }] }));
+  readAsks(state)[0].text = 'changed';
+  t('the asks are parsed once, and a reader changing one leaves the next read alone', [again('asks', asks), readAsks(state)[0].text], [true, 'do it']);
+  writeFileSync(asks, JSON.stringify({ next: 3, asks: [{ id: 1, text: 'do it' }, { id: 2, text: 'and this' }] }));
+  t('the asks are parsed again once they change', readAsks(state).map((a) => a.id), [1, 2]);
+  t('no asks file is no asks', readAsks(join(S, 'no-asks')), []);
 }
 
 console.log(fails ? `FAIL: ${fails} failed` : 'parse cache: all passed');
