@@ -102,6 +102,9 @@
 // Before the round's passes, each tick reads every open ticket, epic and promotion PR of the round's batches in batched
 // GraphQL queries (pr-status-batch.mjs) and names the file it keeps to the passes in DESK_PR_TICK, so a
 // pass reads those PRs' status from it rather than one `gh pr view` each.
+// Each round records how long each step before its passes took, when its first pass started, its
+// total, and the exits that woke it (<repo state>/supervisor.rounds.jsonl, noteRound); a step over 30s
+// gets a line in the standing batch's log too.
 // After intake, each tick runs repo-templates.mjs check, which at most hourly records in the standing
 // batch's templates.json which of the repo's committed copies of desk's templates are behind them.
 // After every batch, each tick refreshes the machine-wide Levers page (levers-refresh.mjs), and the first
@@ -703,6 +706,8 @@ function exitFiles(dir) {
 }
 // The tickets whose workers left `files`, each named <KEY>.<ts>.json.
 const exitKeys = (files) => new Set(files.map((f) => basename(f.file).replace(/\.[^.]*\.json$/, '')));
+// A lock offer's wake (desk-env.mjs wakeBatch, <KEY>.<ts>w.json): it wakes a round as an exit does, but no worker exited.
+const isOffer = (f) => /\.\d+w\.json$/.test(f.file);
 // The state folders of the batches a round woken by exits `keys` passes, or null for every batch: a
 // batch holding one of those tickets, or whose worker left that ticket's exit record in its state, and
 // every batch where a key is in none, since nothing then says which batch it came from. The rest wait
@@ -852,7 +857,10 @@ function interval() {
       const seen = exitFiles(exits);
       const keys = (woken || round > 1) && !named && !fullDue(start) ? exitKeys(seen) : null;
       if (!keys && !named) noteWake('full', start);
-      if (!intervalRound(named, keys)) return;
+      const workerExits = (woken || round > 1) ? seen.filter((f) => !isOffer(f)) : [];
+      const exited = workerExits.length ? [...exitKeys(workerExits)].sort() : null;
+      const offered = (woken || round > 1) ? [...exitKeys(seen.filter(isOffer))].sort() : [];
+      if (!intervalRound(named, keys, exited, offered)) return;
       const read = new Set(seen.map((f) => f.file));
       const left = exitFiles(exits);
       consumeExits(left.filter((f) => read.has(f.file)));
@@ -910,13 +918,36 @@ function startDriver(batches) {
   }
 }
 
+// <repo state>/supervisor.rounds.jsonl: one line per round, { at, pinned, woken, exits, offers, steps, first_pass_ms,
+// total_ms }, `pinned` the one batch a pinned tick runs, `woken` and `exits` the worker exits that woke it, `offers`
+// the tickets whose lock offer woke it (no worker exited for those), `steps` the wall milliseconds of each step run before the batch passes, in the order run,
+// and first_pass_ms null when no batch was passed. The newest ROUNDS_KEEP are kept. A step over
+// ROUND_SLOW_MS also gets a line in the standing batch's log.
+const ROUNDS_KEEP = 500;
+const ROUND_SLOW_MS = Number(process.env.DESK_ROUND_SLOW_MS) || 30 * 1000;
+function noteRound(standing, round) {
+  const file = repoFile('supervisor.rounds.jsonl');
+  try {
+    appendFileSync(file, `${JSON.stringify(round)}\n`);
+    const lines = readFileSync(file, 'utf8').split('\n').filter(Boolean);
+    if (lines.length > ROUNDS_KEEP * 1.2) writeTextAtomic(file, `${lines.slice(-ROUNDS_KEEP).join('\n')}\n`);
+  } catch { /* the round's lines below still say what was slow */ }
+  const slow = Object.entries(round.steps).filter(([, ms]) => ms > ROUND_SLOW_MS);
+  if (!slow.length) return;
+  try { mkdirSync(standing, { recursive: true }); logTo(standing)(slow.map(([step, ms]) => `== ${stamp()} round: ${step} took ${(ms / 1000).toFixed(1)}s before the batch passes`)); } catch { /* nowhere to say it */ }
+}
+
 // -> false when a batch's pass was skipped because another run held its lock. `keys`: the tickets whose
-// exits started the round, or null for a round the timer started.
-function intervalRound(named, keys = null) {
+// exits started the round, or null for a round the timer started. `exited`: the tickets whose workers' exits
+// woke the round, and `offered` those whose lock offer did, for its record, whether or not it passes every batch.
+function intervalRound(named, keys = null, exited = null, offered = []) {
   let ran = true;
   const start = Date.now();
+  const steps = {};
+  const timed = (step, fn) => { const t = Date.now(); try { return fn(); } finally { steps[step] = Date.now() - t; } };
+  let firstPass = null;
   driverWanted = false;
-  const batches = tickBatches(named);
+  const batches = timed('batches', () => tickBatches(named));
   tickStates = batches.map((b) => b.state);
   roundBatches = batches;
   // Standing intake first, in the standing batch's environment: it may start the batch this tick passes.
@@ -925,27 +956,31 @@ function intervalRound(named, keys = null) {
   // leaves them in the state folder it ran in, which a tick pinned to a batch shares with it.
   // Phase gates before intake, so a ticket a gate labels this tick is admitted in the same tick.
   // The expedited push goes before the Sentry poll, which a slow Sentry can hold for a minute.
-  const intake = [...takePushed(E.stateDir()), ...(named ? [] : runGates()), ...runIntake(), ...(named ? [] : runReadmit())];
-  intake.push(...expeditedHanded(E.stateDir()), ...runSentryWatch());
-  templateCheck(batches[0].state);
-  try {
-    const f = flushUnread({ show });
-    if (f) logTo(batches[0].state)([`== ${stamp()} notification: ${f.error ? `failed (${f.error}) for ${f.count} Desk had not shown before it went; the next tick tries again` : `${f.said} for ${f.count} Desk had not shown before it went`}`]);
-  } catch (e) {
-    try { logTo(batches[0].state)([`== ${stamp()} notification: could not read Desk's outbox, and the next tick tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
-  }
-  spendCheck(batches[0].state);
-  reclaimCheck(batches[0].state);
-  graduationDaily(batches[0].state);
-  prStatusTick(batches);
-  const own = keys ? exitBatches(batches, keys) : null;
-  passOrder(batches).forEach((b) => {
+  const intake = [...timed('pushed', () => takePushed(E.stateDir())), ...(named ? [] : timed('gates', runGates)),
+    ...timed('intake', runIntake), ...(named ? [] : timed('readmit', runReadmit))];
+  intake.push(...timed('expedited', () => expeditedHanded(E.stateDir())), ...timed('sentry', runSentryWatch));
+  timed('template', () => templateCheck(batches[0].state));
+  timed('notify', () => {
+    try {
+      const f = flushUnread({ show });
+      if (f) logTo(batches[0].state)([`== ${stamp()} notification: ${f.error ? `failed (${f.error}) for ${f.count} Desk had not shown before it went; the next tick tries again` : `${f.said} for ${f.count} Desk had not shown before it went`}`]);
+    } catch (e) {
+      try { logTo(batches[0].state)([`== ${stamp()} notification: could not read Desk's outbox, and the next tick tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
+    }
+  });
+  timed('spend', () => spendCheck(batches[0].state));
+  timed('reclaim', () => reclaimCheck(batches[0].state));
+  timed('graduation', () => graduationDaily(batches[0].state));
+  timed('pr_status', () => prStatusTick(batches));
+  const own = keys ? timed('exit_batches', () => exitBatches(batches, keys)) : null;
+  timed('pass_order', () => passOrder(batches)).forEach((b) => {
     // A waiting tick's pass that began after this round did (sideRound) saw every exit this round answers,
     // so the batch is not passed again. The standing batch always is: its pass reports the intake lines.
     // A woken round leaves a feature batch no exit is in to its timer (wokenSkips).
     const standing = b === batches[0], t = standing ? null : lastTick(b.state);
     if (t && !t.held && t.began > start) return;
     if (!standing && wokenSkips(b, own)) return;
+    firstPass ??= Date.now() - start;
     if (passBatch(b, batches[0].state, { named, intake: standing ? intake : [] }) === 'skipped') ran = false;
   });
   if (!named) enterBatch(null);
@@ -966,6 +1001,10 @@ function intervalRound(named, keys = null) {
     try { logTo(batches[0].state)([`== ${stamp()} stalled repos: the check failed and the next tick tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
   }
   try { keepAwake(batches); } catch { /* the next tick tries again */ }
+  noteRound(batches[0].state, {
+    at: new Date(start).toISOString(), pinned: named ? (batches[0].name ?? 'standing') : null, woken: Boolean(exited), exits: exited ?? [], offers: offered,
+    steps, first_pass_ms: firstPass, total_ms: Date.now() - start,
+  });
   return ran;
 }
 

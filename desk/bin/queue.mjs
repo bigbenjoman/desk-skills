@@ -2169,14 +2169,19 @@ switch (cmd) {
   // --unless <field>=<value>: written only while the ticket's field, read under the lock, is not that
   // value. The pass's state=running write passes --unless state=done, so a try withdrawn (withdraw) after
   // the pass read it as waiting is never marked running, and no worker starts.
+  // --if <path>=<value>: written only while the ticket's value at that dotted path, read under the lock,
+  // is that value (an empty value: absent or null). needs-you's resume on a claimed park clears only the
+  // claim it read (--if park.claim.session=<id> --if park.claim.at=<at>), so a session that claimed the
+  // park since keeps its claim, and puts one back only on a park still unclaimed (--if park.claim=).
   // --merged: the caller has confirmed every blocker it clears merged (the merge driver's release reads
   // GitHub's merged PRs, which the queue can trail), so the warning about unmerged ones is not printed.
   case 'set': {
     const [key, ...rest] = args;
-    const unless = [], pairs = [];
+    const unless = [], only = [], pairs = [];
     let confirmed = false;
     for (let i = 0; i < rest.length; i++) {
       if (rest[i] === '--unless') { unless.push(String(rest[++i] ?? '')); continue; }
+      if (rest[i] === '--if') { only.push(String(rest[++i] ?? '')); continue; }
       if (rest[i] === '--merged') { confirmed = true; continue; }
       pairs.push(rest[i]);
     }
@@ -2186,6 +2191,14 @@ switch (cmd) {
       if (eq < 1) throw new Error(`set --unless wants <field>=<value>, not "${u}"`);
       const field = u.slice(0, eq), value = u.slice(eq + 1); // cut-ok: to an '=''s position
       if (String(t[field] ?? '') === value) throw new Error(`${key}'s ${field} is ${value} now, so it is not written (--unless ${u}): ${pairs.join(' ')}`);
+    }
+    for (const u of only) {
+      const eq = u.indexOf('=');
+      if (eq < 1) throw new Error(`set --if wants <path>=<value>, not "${u}"`);
+      const path = u.slice(0, eq), value = u.slice(eq + 1); // cut-ok: to an '=''s position
+      const now = path.split('.').reduce((o, k) => (o == null ? undefined : o[k]), t);
+      const shown = now != null && typeof now === 'object' ? JSON.stringify(now) : String(now ?? '');
+      if (shown !== value) throw new Error(`${key}'s ${path} is ${shown || 'unset'} now, so it is not written (--if ${u}): ${pairs.join(' ')}`);
     }
     const held = unmergedBlockers(q, t, blockersOf(t));
     const freed = applySet(t, pairs);
