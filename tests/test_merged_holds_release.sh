@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # suite: merged tickets and the holds behind them (plan-batch keeps a done record, merged records done, release ends a merged hold, a person-merged spine releases)
-# layer: L2
+# layer: L3
 # covers: desk/bin/queue.mjs desk/bin/plan-batch.mjs desk/bin/merge-driver.sh
 # A ticket whose PR merged into the batch base is done, and what waits on it is released: a plan seeded
 # over a done ticket keeps it done, `queue.mjs merged --pr` records done a ticket left waiting for a
