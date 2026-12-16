@@ -25,7 +25,7 @@ import * as E from './desk-env.mjs';
 import { readQueue, crashShowsPerson, describeCrash, Refusal } from './batch-state.mjs';
 import { readCloseouts } from './closeout.mjs';
 import { slotFor, onlyKeptTriage } from './batches.mjs';
-import { lockPid, unlock, alive, tryLockFile } from './dir-lock.mjs';
+import { lockPid, unlock, alive, tryLockFile, fileHolder } from './dir-lock.mjs';
 import { writeQueueFile, archivePath, readQueueAt, reportMissed } from './queue-store.mjs';
 import { auditsIn } from './levers-audit.mjs';
 import { ledgerOn, ledgerTarget, recordWrite } from './queue-ledger.mjs';
@@ -55,10 +55,8 @@ const DRIVER_WAIT_MS = Number(process.env.DESK_MOVE_DRIVER_WAIT_MS) > 0 ? Number
 
 const refuse = (msg) => { throw new Refusal(msg); };
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-// The live process other than this one holding a `{pid}` lock file, or null.
-const holder = (file) => {
-  try { const { pid } = JSON.parse(readFileSync(file, 'utf8')); return pid && pid !== process.pid && alive(pid) ? pid : null; } catch { return null; }
-};
+// The live process other than this one holding a `{pid}` lock file (dir-lock fileHolder), or null.
+const holder = (file) => { const pid = fileHolder(file); return pid !== process.pid ? pid : null; };
 
 const slug = E.repoSlug();
 const from = E.batchPaths(slug);
