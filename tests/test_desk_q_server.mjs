@@ -207,8 +207,18 @@ t('the bearer token gets the listing', [good.status, wire.v, wire.repos.map((r) 
 t('the listing names each row\'s ticket by key', wire.repos.find((r) => r.slug === 'acme__widgets').rows.map((x) => x.key).sort(), ['WID-1', 'WID-2', 'WID-4']);
 t('and carries no hold context and no token', [wire.repos.some((r) => 'ctx' in r), good.text.includes(TOKEN)], [false, false]);
 t('it signs nobody in', good.headers['set-cookie'] ?? null, null);
-const same = await call(bearer, 'GET', `/api/model?at=${wire.at}`);
-t('with ?at= naming the listing held, an unchanged one is only { v, at, same }', JSON.parse(same.text), { v: 1, at: wire.at, same: true });
+// The queue written just before this server started can still reach its watcher (macOS's FSEvents
+// reports writes made shortly before a watch began), rebuilding the listing once with a newer `at`.
+// So the listing held is the one a ?at= read stops replacing, within a bound.
+let kept = wire, same = null;
+for (let i = 0; i < 5; i += 1) {
+  same = await call(bearer, 'GET', `/api/model?at=${kept.at}`);
+  const read = JSON.parse(same.text);
+  if (same.status !== 200 || read.same || !Number.isFinite(read.at) || read.at === kept.at) break;
+  kept = read;
+  await sleep(300);
+}
+t('with ?at= naming the listing held, an unchanged one is only { v, at, same }', [same.status, JSON.parse(same.text)], [200, { v: 1, at: kept.at, same: true }]);
 t('a wrong token is refused', (await call({ Authorization: `Bearer ${'x'.repeat(TOKEN.length)}` })).status, 401);
 t('a token that is not a bearer is refused', (await call({ Authorization: TOKEN })).status, 401);
 t('an overlong one is refused', (await call({ Authorization: `Bearer ${'y'.repeat(300)}` })).status, 401);
