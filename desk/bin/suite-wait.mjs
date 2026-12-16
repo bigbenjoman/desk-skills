@@ -228,8 +228,11 @@ export function inSlot(pid, { procs, holders, ages, stamps, now = Date.now() }) 
 // else null. A holder file's pid counts only for a process still working in the worktree, so a stale
 // file whose pid has been reused elsewhere names nothing here. 'unknown' when ps cannot be read: no
 // list is not an empty one, so the pass holds the worker as it would a suite, up to the same ceiling.
+// 'cwds-unread' when the process-cwd list cannot be read: the pass holds nothing for it, as for null,
+// but can say the read failed rather than that no wait was found.
 export function suiteWait(worktree, { procs, cwds, holders }) {
-  if (!worktree || !cwds) return null;
+  if (!worktree) return null;
+  if (!cwds) return 'cwds-unread';
   if (!procs) return 'unknown';
   const here = new Set(dirUsers(worktree, [], cwds).map((c) => c.pid));
   let waiting = false;
