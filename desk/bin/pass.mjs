@@ -2599,9 +2599,10 @@ function handoffPr(t) {
   try { return prListsNow().openConfirmed((l) => ownOpenNaming(l.prs, t.key, t.branch)); } catch { return null; }
 }
 
-// PR #prNo's body, null where it could not be read, and `why`, the read's last line of output.
-function prBody(prNo) {
-  const view = shOut('gh', ['pr', 'view', String(prNo), '--repo', GH_REPO, '--json', 'body']);
+// PR #prNo's body, null where it could not be read, and `why`, the read's last line of output. `fresh`
+// for a body the caller writes back, which the mirror's copy must not answer.
+function prBody(prNo, { fresh = false } = {}) {
+  const view = shOut('gh', ['pr', 'view', String(prNo), '--repo', GH_REPO, '--json', 'body'], { fresh });
   const why = view.out.split('\n').pop();
   try { return { body: view.ok ? String(JSON.parse(view.out).body ?? '') : null, why }; } catch { return { body: null, why }; }
 }
@@ -9141,7 +9142,7 @@ const UNDRAFT_HANDLERS = {
   comment: (a) => shOut('gh', ['pr', 'comment', String(a.pr), '--repo', GH_REPO, '--body', a.body]),
   'body-note': (a) => {
     if (E.permission('pr-edit') !== 'yes') return { ok: false, denied: true, out: `config §3 ${E.permissionKey('pr-edit')} is "${E.permission('pr-edit')}"` };
-    const { body, why } = prBody(a.pr);
+    const { body, why } = prBody(a.pr, { fresh: true });
     if (body == null) return { ok: false, out: why };
     const next = withQueuedNote(body, a.queued);
     if (next === body) return { ok: true, already: true };
@@ -10178,7 +10179,8 @@ runSteps({
     ...OUT_HANDLERS,
     'set-batch': (a) => q('set-batch', ...a.fields),
     'write-ledger': (a) => {
-      const gh = (args, input) => shOut('gh', args, input == null ? {} : { input, stdio: ['pipe', 'pipe', 'pipe'] });
+      // The comments read decides whether to edit or create the ledger comment, so it is live.
+      const gh = (args, input) => shOut('gh', args, input == null ? { fresh: true } : { input, stdio: ['pipe', 'pipe', 'pipe'] });
       return syncLedger({ n: a.pr, repo: GH_REPO, ledger: a.ledger, gh });
     },
   },

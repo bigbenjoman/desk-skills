@@ -237,7 +237,7 @@ export function issuesRead(repo, who, { root = S.mirrorRoot(), now = Date.now(),
 }
 
 // A stored PR as review-threads.mjs THREADS_QUERY answers it, but for the PR's conversation comments,
-// which the mirror does not hold: readThreads' `late` names none of them here. Only the pass reads `late`
+// which this payload leaves out: readThreads' `late` names none of them here. Only the pass reads `late`
 // (pass/fix-tries.mjs), from its own live read; the merge driver, which reads this, does not.
 export const threadsPayload = (p) => ({ data: { repository: { pullRequest: {
   headRefOid: p.head_sha ?? '', reviewDecision: p.review_decision ?? null, author: login(p.author),
