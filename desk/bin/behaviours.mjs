@@ -35,7 +35,7 @@ export const BEHAVIOURS = Object.freeze([
   // opt-in: 2026-12-09 desk (DS-1463): it admits tickets into the batch without the person, which is each repo's own call on who decides what runs, so no channel turns it on
   { name: 'admit-candidates', where: 'repo', shipped: '2026-11-28', default: 'off', isNew: false,
     what: 'with slot-candidates on, a pass admits one checked candidate itself, so a free slot fills without a person' },
-  { name: 'handoff-requeue', where: 'repo', shipped: '2026-11-29', default: 'off', isNew: true,
+  { name: 'handoff-requeue', where: 'repo', shipped: '2026-11-29', default: 'on', isNew: false,
     what: 'a handoff whose next session has not started 15 minutes after it is requeued once, so a lost session does not strand its ticket' },
   // opt-in: 2026-12-09 desk (DS-1463): it starts cloud sessions, which spend the person's cloud usage, so each repo turns it on itself
   { name: 'pushed-cloud', where: 'repo', shipped: '2026-12-01', default: 'off', isNew: false,
