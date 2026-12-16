@@ -191,7 +191,7 @@ import { reclaimTick } from './vmmem-reclaim.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
 import { lastBeat, writeBeat, dueTick, loopFrom, liveRunning, runningIn, PASS_LIMIT_ENV } from './borrow.mjs';
 import { untilMet } from './hold-until.mjs';
-import { findStalls, lastTick, noteTick, pushStalls } from './repo-stall.mjs';
+import { findStalls, lastTick, noteTick, pushStalls, readTickLock, tickLockStuck } from './repo-stall.mjs';
 import { recordAsks } from './ask-ledger.mjs';
 import { raised, duePushes, markPushed } from './question-arms.mjs';
 import { due as filingDue, retryDue } from './findings-log.mjs';
@@ -776,6 +776,16 @@ function takeTickLock(wait) {
     return false;
   } finally { unlockFile(tickWait()); }
 }
+// Says in the standing batch's log, on every tick that finds it so, that the tick lock has been held past
+// TICK_LOCK_TICKS intervals while the standing batch went unticked (repo-stall.mjs tickLockStuck): feature
+// batches still pass through sideRound, so nothing else in the log names it.
+function noteTickLock() {
+  try {
+    const state = E.repoStateOf(E.stateDir());
+    const stuck = tickLockStuck({ lock: readTickLock(state), tick: lastTick(state), everyMs: tickEveryMs() });
+    if (stuck) logTo(state)([`== ${stamp()} tick lock stuck: ${stuck.why}. Fix: ${stuck.fix}`]);
+  } catch { /* the next tick says it */ }
+}
 // What a woken tick does while it waits for the round in progress: passes each batch no tick has finished
 // for OVERDUE_TICKS intervals, those that can start a ticket first (passOrder), then the longest waiting,
 // so one slow batch never keeps the rest from theirs. Only one tick waits, so one does this at a time, and
@@ -816,6 +826,7 @@ function interval() {
   // Pinned once: a round enters each batch in turn, which would read as a pin to the next round.
   const named = batchPinned();
   try { keepAwake(tickBatches(named)); } catch { /* the round's own renewal tries again */ }
+  noteTickLock();
   const exits = exitsDir();
   const woken = exitFiles(exits).length > 0;
   // A round that passes every batch, once due, runs though a woken round has just consumed exits: that

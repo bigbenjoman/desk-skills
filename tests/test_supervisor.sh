@@ -1337,6 +1337,14 @@ check "and the batch it passed reads as ticked, its lock and the waiting tick's 
 late "$XS"; sleep 30 & SIDE=$!; printf '{"pid":%s,"since":"x"}\n' "$SIDE" > "$SS/supervisor.tick.wait"; waiting
 check "one waiting tick at a time passes overdue batches" '[ ! -s "$T/pass.batches" ]'
 kill "$SIDE" 2>/dev/null; wait "$SIDE" 2>/dev/null; rm -f "$SS/supervisor.tick.wait" "$SS/supervisor.tick.lock"
+# A tick lock a live process has held for hours while the standing batch went unticked: a tick says so in
+# the standing batch's log, naming the lock file, its holder and how long. Held seconds, it says nothing.
+check "DS-1713 AC3: a tick lock held for seconds puts no such line in the log" '! grep -q "tick lock stuck" "$SS/supervisor.log"'
+sleep 30 & HOLDER=$!
+printf '{"pid":%s,"since":"2020-01-01T00:00:00.000Z"}\n' "$HOLDER" > "$SS/supervisor.tick.lock"; late "$SS"
+out=$(mtick)
+check "DS-1713 AC1: a tick lock held for hours names the lock file, its holder pid and how long in the standing batch's log" 'grep "tick lock stuck: " "$SS/supervisor.log" | grep -qF "tick lock $SS/supervisor.tick.lock has been held by pid $HOLDER for "'
+kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null; rm -f "$SS/supervisor.tick.lock"
 # A batch a waiting tick began passing after the round started is not passed again in it. One whose pass
 # began before is, though it ended after: a worker may have exited behind that pass's read of it.
 printf '{"at":"2099-01-01T00:00:00.000Z","began":"2099-01-01T00:00:00.000Z","held":null}\n' > "$XS/supervisor.ticked"; : > "$T/pass.batches"
