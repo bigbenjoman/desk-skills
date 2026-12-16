@@ -70,7 +70,8 @@ const scratch = (n) => (/\.lock(\.d)?$/.test(n) && !DRIVER_LOCKS.has(n)) || /\.p
 export async function readModel(now) {
   const Q = await import('./desk-q-model.mjs');
   const H = await import('./desk-ui-health.mjs');
-  await (await import('./codex-worker.mjs')).readWorkersFresh();
+  // One that fails leaves the build to read it, and to say why it could not where it reads it.
+  try { await (await import('./codex-worker.mjs')).readWorkersFresh(); } catch { /* read in the build */ }
   return newBuild(() => buildModel(Q, H, now));
 }
 function buildModel(Q, H, now) {

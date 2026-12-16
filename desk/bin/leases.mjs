@@ -1119,10 +1119,17 @@ function foldLog(log, text) {
   }
   return log;
 }
-// What each log file's whole lines held when last read, by path: { round, ino, offset, log }. A read
-// adds only the lines appended since, and starts the file again when it is a new file (a rotation), has
-// shrunk, or the parse cache has started a new round (parse-cache.mjs cacheRound).
+// What each log file's whole lines held when last read, by path: { round, ino, offset, edge, log }, `edge`
+// the bytes just before `offset`. A read adds only the lines appended since, and starts the file again
+// when it is a new file (a rotation), has shrunk, no longer holds `edge` where it was (rewritten in
+// place), or the parse cache has started a new round (parse-cache.mjs cacheRound).
 const logTails = new Map();
+const EDGE_BYTES = 256;
+const sameEdge = (fd, tail) => {
+  if (!tail.offset) return true;
+  const buf = Buffer.alloc(tail.edge.length);
+  return readSync(fd, buf, 0, buf.length, tail.offset - buf.length) === buf.length && buf.equals(tail.edge);
+};
 function readLogLines(file) {
   let fd;
   try { fd = openSync(file, 'r'); } catch (e) {
@@ -1132,7 +1139,7 @@ function readLogLines(file) {
   try {
     const st = fstatSync(fd), round = cacheRound();
     let tail = logTails.get(file);
-    if (!tail || tail.round !== round || tail.ino !== st.ino || st.size < tail.offset) tail = { round, ino: st.ino, offset: 0, log: emptyLog() };
+    if (!tail || tail.round !== round || tail.ino !== st.ino || st.size < tail.offset || !sameEdge(fd, tail)) tail = { round, ino: st.ino, offset: 0, edge: Buffer.alloc(0), log: emptyLog() };
     let rest = '';
     if (st.size > tail.offset) {
       const buf = Buffer.alloc(st.size - tail.offset);
@@ -1140,6 +1147,7 @@ function readLogLines(file) {
       // Only whole lines are kept: a line still being written is read, but read again once it ends.
       const whole = buf.subarray(0, got).lastIndexOf(0x0a) + 1;
       foldLog(tail.log, buf.subarray(0, whole).toString('utf8'));
+      if (whole) tail.edge = Buffer.concat([tail.edge, buf.subarray(Math.max(0, whole - EDGE_BYTES), whole)]).subarray(-EDGE_BYTES);
       tail.offset += whole;
       rest = buf.subarray(whole, got).toString('utf8');
     }

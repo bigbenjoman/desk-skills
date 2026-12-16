@@ -85,12 +85,19 @@ const counted = (file) => () => { parses += 1; return JSON.parse(readFileSync(fi
   const one = readLog({ dir });
   t('the first read takes every line', [one.first, one.clashes.length], [Date.parse(at(1)), 1]);
 
-  // A line spliced into the part already read is never seen: the read starts where the last one ended.
-  const text = readFileSync(logFile(dir), 'utf8');
-  writeFileSync(logFile(dir), text.replace('"L2"', '"LX"'));
+  // A line changed well before the end of what was read is never seen: the read starts where the last
+  // one ended, past the bytes it checks the file still holds.
+  const pad = Array.from({ length: 6 }, (_, i) => line({ at: at(2), event: 'grant', kind: 'port', id: `P${i}` })).join('');
+  appendFileSync(logFile(dir), pad);
+  readLog({ dir });
+  writeFileSync(logFile(dir), readFileSync(logFile(dir), 'utf8').replace('"L2"', '"LX"'));
   appendFileSync(logFile(dir), line({ at: at(3), event: 'would-refuse', kind: 'port', id: 'L3' }));
   const two = readLog({ dir });
   t('a later read parses only the lines appended since', two.clashes.map((e) => e.id), ['L2', 'L3']);
+  // A rewrite reaching the last lines read is a new log: read from its start.
+  writeFileSync(logFile(dir), readFileSync(logFile(dir), 'utf8').replace('"L3"', '"L9"'));
+  t('a log rewritten in place over its last lines is read again from its start', readLog({ dir }).clashes.map((e) => e.id), ['LX', 'L9']);
+  writeFileSync(logFile(dir), readFileSync(logFile(dir), 'utf8').replace('"L9"', '"L3"').replace('"LX"', '"L2"'));
 
   appendFileSync(logFile(dir), '{"at":"2026-12-04T10:00:00.000Z","event":"would-refuse","kind":"port","id":"L4"');
   t('a line still being written is not read until it ends', readLog({ dir }).clashes.map((e) => e.id), ['L2', 'L3']);
