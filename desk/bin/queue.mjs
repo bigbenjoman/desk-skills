@@ -106,6 +106,7 @@ import {
 import {
   LOCAL_SHARE,
   cliNamesEnvironment,
+  designFetchSetting,
   featureRole,
   handOver,
   placement,
@@ -426,7 +427,7 @@ function placeOpts(q, key, location) {
   const cloud = location === 'cloud';
   const env = cloud ? cloudEnvironment() : null;
   return { feature: featureRole(q.feature === true ? { spine: q.spine, owners: q.owners } : null, key),
-    env, cli: env?.id ? cliNamesEnvironment() : null, share: cloud ? workerLocalShare() : 0, key };
+    env, cli: env?.id ? cliNamesEnvironment() : null, designFetch: designFetchSetting(location), share: cloud ? workerLocalShare() : 0, key };
 }
 // Where a ticket runs as its lever draw reads it, from its triage record `r` and placeOpts `opts`, at a
 // `cloud local=<n>%` Worker location: 'local' where placement keeps it here, its own reasons or the
