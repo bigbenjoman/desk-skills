@@ -715,6 +715,7 @@ rmSync(gtmp, { recursive: true, force: true });
   const runs = [{ pid: 100, ppid: 1, args: 'flock /tmp/desk-light.lock bash tests/run.sh' }, { pid: 101, ppid: 100, args: 'bash tests/run.sh' }];
   t('a light suite running in the worktree is its suite', at(runs, [{ pid: 100, cwd: wt }]), 'suite');
   t('one waiting for the light lock is waiting on its lock', at([{ pid: 110, ppid: 1, args: 'bash /h/.claude/desk/bin/with-lock.sh light -- bash tests/run.sh' }], [{ pid: 110, cwd: wt }]), 'lock');
+  t('DS-1695 an unread process-cwd list is said as unread, not as no wait', at(runs, null), 'cwds-unread');
   t('and a light holder its holder file names is its suite', suiteWait(wt, { procs: [{ pid: 120, ppid: 1, args: 'bash tests/run.sh' }], cwds: [{ pid: 120, cwd: wt }], holders: new Set([120]) }), 'suite');
   t('DS-662 AC1 a queue at slots x factor is deep, naming its depth', JSON.stringify(lockQueue({ waiting: 4, slots: 2, factor: 2, counts: new Map([['a', 4]]), self: 'a' })),
     JSON.stringify({ lock: 'test', deep: true, holds: true, room: 0, share: 4, own: 4, unread: false, waiting: 4, at: 4, slots: 2, factor: 2, active: 1, runsByRepo: [['a', 4]], holders: [], line:"test lock queue: 4 run(s) waiting on its 2 slot(s), at or over the hold at 2 x 2 = 4; runs by repo: a 4; this repo's share ceil(4 / 1) = 4, 4 its own" }));
