@@ -305,8 +305,13 @@ export function Queue(props) {
 function QueueOf({ id, raw, go, snapshot, routes = {}, get =(u, o) => fetch(u, o), now = Date.now() }) {
   // Read again only when this repo's summary or ticket rows change; a named batch's id is `<slug>:<batch>`.
   const slug = id.split(':')[0];
-  const again = useMoved(snapshot?.repos?.find((r) => r.slug === slug), snapshot?.tickets?.[slug]);
+  const summary = snapshot?.repos?.find((r) => r.slug === slug), tickets = snapshot?.tickets?.[slug];
+  // A repo with no batch has neither, so it reads again once home's no_batch stops naming it.
+  const named = useRef(null);
+  const gone = !summary && !tickets && named.current != null && Array.isArray(snapshot?.no_batch) && !snapshot.no_batch.includes(named.current);
+  const again = useMoved(summary, tickets, gone);
   const read = useRead(get, `/api/repos/${encodeURIComponent(id)}`, again);
+  named.current = read?.body?.name ?? named.current;
   const [view, setView] = useState('list');
   useEffect(() => {
     const key = (e) => {

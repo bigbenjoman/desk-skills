@@ -234,6 +234,21 @@ describe('reading the queue', () => {
     await waitFor(() => expect(get).toHaveBeenCalledTimes(3));
   });
 
+  it('reads a repo with no batch again once home stops listing it, not for other repos leaving the list', async () => {
+    const idle = 'acme__idle';
+    const get = vi.fn(async () => json({ ...queue({ rows: [] }), id: idle, slug: idle, name: 'idle', repo: 'idle' }));
+    const at = { at: ago(0), repos: [{ slug: A, ready: 2 }], tickets: { [A]: [] }, no_batch: ['idle', 'spare'] };
+    const view = render(<Queue path={`/repos/${idle}`} go={vi.fn()} snapshot={at} get={get} />);
+    await screen.findByRole('heading', { name: 'idle', level: 1 });
+    const show = (snapshot) => view.rerender(<Queue path={`/repos/${idle}`} go={vi.fn()} snapshot={snapshot} get={get} />);
+    show({ ...at, no_batch: ['idle'] });
+    show({ ...at, no_batch: ['idle'], needs_you: { count: 2 } });
+    await act(async () => {});
+    expect(get).toHaveBeenCalledTimes(1);
+    show({ ...at, no_batch: [] });
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+  });
+
   it("reads a named batch's queue again for its repo's events only", async () => {
     const { get, show } = await mountQueue(`/repos/${A}:DS-631`);
     show(repoEvent(SNAP, B));
