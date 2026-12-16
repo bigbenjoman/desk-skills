@@ -8,6 +8,8 @@ import { logFile, logStartFile, logText, readLog, rotateLog, rotatedLogFile, tri
 import { readQueueSeen } from '../desk/bin/batch-state.mjs';
 import { recentLines } from '../desk/bin/stall-sentinel.mjs';
 import { metricsPath } from '../desk/bin/pass-metrics.mjs';
+import { notNowPath, readRegister } from '../desk/bin/not-now.mjs';
+import { onDisk } from '../desk/bin/wait-graph.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -136,6 +138,25 @@ const counted = (file) => () => { parses += 1; return JSON.parse(readFileSync(fi
   t('a rotation after the trial restarts lets go of clashes from before it and the last week', [later.clashes.map((e) => e.id), later.first, trialOf(later).start], [['C3'], Date.parse(at(1)), Date.parse(at(20))]);
   writeFileSync(logFile(dir), line({ at: at(26), event: 'grant', kind: 'port', id: 'L26' }));
   t('logText, which test-runs and gate-report read, holds the rotated log before the live one', [logText(dir).indexOf('"C3"') >= 0, logText(dir).indexOf('"C3"') < logText(dir).indexOf('"L26"')], [true, true]);
+}
+
+{
+  // The not-now register and a batch's triage records, read on every build, are parsed once while unchanged.
+  const state = join(S, 'reg-state');
+  mkdirSync(join(state, 'triage'), { recursive: true });
+  writeFileSync(notNowPath(state), `${JSON.stringify({ key: 'A-1|q', ticket: 'A-1', at: '2026-12-01T10:00:00.000Z' })}\n`);
+  const a = readRegister(state, { write: false });
+  const kept = parsedFile('not-now register', notNowPath(state), () => 'parsed again');
+  t('the not-now register is parsed once while unchanged', [a.ok, kept !== 'parsed again'], [true, true]);
+  for (const e of a.entries.values()) e.ticket = 'changed';
+  t('a reader changing its entries leaves the next read alone', [...readRegister(state, { write: false }).entries.values()].map((e) => e.ticket), ['A-1']);
+  appendFileSync(notNowPath(state), `${JSON.stringify({ key: 'A-2|q', ticket: 'A-2', at: '2026-12-02T10:00:00.000Z' })}\n`);
+  t('the register is parsed again once it grows', [...readRegister(state, { write: false }).entries.values()].map((e) => e.ticket), ['A-1', 'A-2']);
+
+  const rec = join(state, 'triage', 'A-1.json');
+  writeFileSync(rec, JSON.stringify({ summary: 'one' }));
+  t('the wait graph reads a triage record through the cache', [onDisk('r', null, state, { tickets: {} }).triage('A-1').summary, parsedFile('triage record', rec, () => 'parsed again').summary], ['one', 'one']);
+  t('a missing triage record is none', onDisk('r', null, state, { tickets: {} }).triage('A-9'), null);
 }
 
 console.log(fails ? `FAIL: ${fails} failed` : 'parse cache: all passed');
