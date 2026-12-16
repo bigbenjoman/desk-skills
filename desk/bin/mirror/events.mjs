@@ -101,9 +101,10 @@ export function kindOf(h) {
 
 // The relay state the daemon keeps between turns.
 // `unread` holds, by repo, when each PR's hinted read did not happen: { all: <ms> | null, prs: Map(<n> -> <ms>) },
-// `all` for every PR of a repo whose hint work failed.
+// `all` for every PR of a repo whose hint work failed. `reconcile_due` holds the slugs a reconnect left to
+// reconcile: their pending work waits (dueWork, nextDue) until each is.
 export const newState = () => ({ heartbeat_at: null, mode: 'polling', since: null, why: 'no relay heartbeat yet',
-  queue: { ok: null, down_since: null, error: null, retry_at: 0, read_at: null }, reconcile_at: null, reconcile_due: false,
+  queue: { ok: null, down_since: null, error: null, retry_at: 0, read_at: null }, reconcile_at: null, reconcile_due: new Set(),
   pending: new Map(), unread: new Map(), reconciles: [], hints: 0 });
 
 const prsOf = (h) => (Array.isArray(h.prs) ? h.prs : []).map(Number).filter((n) => Number.isInteger(n) && n > 0);
@@ -112,7 +113,7 @@ const timeOf = (h, now) => { const t = Date.parse(h.at ?? ''); return Number.isF
 // Takes a queue read (readQueue's, with `began`, when it was started, where known) into `st` at `now`:
 // the queue's state, each heartbeat, and each hint for a repo in `repos` ([{ slug, ghRepo }]) as
 // pending work. `defaultBranch(slug)` names a repo's default branch where its push hint does not. A read
-// that answers after one that failed has every repo reconciled first (reconcile_due).
+// that answers after one that failed has every repo reconciled first (reconcile_due), its hints held.
 export function take(st, read, { now, repos, defaultBranch = () => null, log = () => {} }) {
   if (!read.ok) {
     if (st.queue.ok !== false) log(`the relay queue could not be read: ${read.error}; it is read again in ${RETRY_MS / 1000}s`);
@@ -121,7 +122,7 @@ export function take(st, read, { now, repos, defaultBranch = () => null, log = (
   }
   if (st.queue.ok === false) {
     log(`the relay queue answers again (unread since ${st.queue.down_since}), so every repo is reconciled before its hints are handled`);
-    st.reconcile_due = true;
+    st.reconcile_due = new Set(repos.map((r) => r.slug));
   }
   st.queue = { ok: true, down_since: null, error: null, retry_at: 0, read_at: Math.min(read.began ?? now, now) };
   if (read.unread) log(`${read.unread} relay message${read.unread === 1 ? ' was' : 's were'} no hint, and dropped`);
@@ -152,13 +153,13 @@ export function take(st, read, { now, repos, defaultBranch = () => null, log = (
   }
 }
 
-// The pending work due at `now`, taken out of `st`, by repo: { <slug>: { closed: [{ number, merged,
+// The pending work due at `now` for a repo no reconcile is owed, taken out of `st`, by repo: { <slug>: { closed: [{ number, merged,
 // merge_commit, at }], push: { ref, sha, at } | null, pr: [n], reviews: [n], checks: [{ sha, numbers }] } },
 // or null when nothing is due.
 export function dueWork(st, now) {
   const out = {};
   for (const [key, w] of st.pending) {
-    if (w.due > now) continue;
+    if (w.due > now || st.reconcile_due.has(w.slug)) continue;
     st.pending.delete(key);
     const r = (out[w.slug] ??= { closed: [], push: null, pr: [], reviews: [], checks: [] });
     if (w.kind === 'closed') r.closed.push({ number: w.number, merged: w.merged, merge_commit: w.merge_commit, at: iso(w.at) });
@@ -168,8 +169,8 @@ export function dueWork(st, now) {
   }
   return Object.keys(out).length ? out : null;
 }
-// When the next pending work falls due (ms), or Infinity with none.
-export const nextDue = (st) => Math.min(...[...st.pending.values()].map((w) => w.due));
+// When the next pending work falls due (ms), or Infinity with none; work held for a reconcile waits for a cycle.
+export const nextDue = (st) => Math.min(...[...st.pending.values()].filter((w) => !st.reconcile_due.has(w.slug)).map((w) => w.due));
 // Whether PR `number` of `slug` has work pending: a check hint naming it, or any other hint for it.
 export const pendingFor = (st, slug, number) => [...st.pending.values()].some((w) => w.slug === slug
   && (w.number === Number(number) || w.numbers?.has(Number(number))));
@@ -221,10 +222,11 @@ export function tickMode(st, now, log = () => {}) {
   return { mode, why };
 }
 
-// Records a reconcile at `now` that found `changed` stored PRs changed.
-export function noteReconcile(st, now, changed) {
-  st.reconcile_at = now;
-  st.reconcile_due = false;
+// Records a reconcile at `now` that found `changed` stored PRs changed: the repos `done` (slugs; every
+// repo where null) were reconciled, and where `whole`, every repo was read, so the RECONCILE_MS clock restarts.
+export function noteReconcile(st, now, changed, done = null, whole = true) {
+  if (whole) st.reconcile_at = now;
+  if (done) for (const slug of done) st.reconcile_due.delete(slug); else st.reconcile_due.clear();
   st.reconciles = [...st.reconciles.filter(([t]) => now - t < HOUR_MS), [now, changed]];
 }
 

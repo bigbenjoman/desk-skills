@@ -569,7 +569,12 @@ function cycleRepo({ slug, ghRepo }, ctx) {
   const empty = !!had && !Object.keys(had.prs ?? {}).length && !repo.list_pending;
   repo.cadence = over ? 'over budget' : repo.running ? 'checks running' : empty ? 'no open PRs' : 'idle';
   repo.cadence_ms = over ? OVER_BUDGET_EVERY_MS : repo.running ? S.CYCLE_MS : empty ? S.SNAPSHOT_EMPTY_MS : S.SNAPSHOT_IDLE_MS;
-  const due = reconciling || ctx.reconcile || (over ? now - last >= OVER_BUDGET_EVERY_MS
+  // A reconcile (every repo's, or this one's) reads every PR whole, so a change the events missed that
+  // does not move a PR's updatedAt (a thread resolved) is still read and counted.
+  const forced = ctx.reconcile === true || (ctx.reconcile instanceof Set && ctx.reconcile.has(slug));
+  // A stored PR whose hinted read did not happen makes the snapshot due, so it is read whole soon.
+  const owes = !!had && Object.entries(had.prs ?? {}).some(([n, p]) => ctx.unread(slug, n, p));
+  const due = reconciling || forced || owes || (over ? now - last >= OVER_BUDGET_EVERY_MS
     : repo.running || !!repo.list_pending || now - last >= (empty ? S.SNAPSHOT_EMPTY_MS : S.SNAPSHOT_IDLE_MS));
   // A repo whose snapshot failed waits out its back-off whatever makes the snapshot due.
   const backingOff = !!repo.backoff_until && now < Date.parse(repo.backoff_until);
@@ -578,7 +583,7 @@ function cycleRepo({ slug, ghRepo }, ctx) {
     const size = repo.page ?? PAGE;
     // Past the first snapshot since the daemon started, a stored PR read in full in the last FULL_EVERY_MS,
     // and not asked for again since (a write the PR's updatedAt need not show), may be kept as it is.
-    const reusable = reconciling ? {} : Object.fromEntries(Object.entries(had.prs ?? {}).filter(([n, p]) => p.full_at && !running(p.value)
+    const reusable = reconciling || forced ? {} : Object.fromEntries(Object.entries(had.prs ?? {}).filter(([n, p]) => p.full_at && !running(p.value)
       && now - Date.parse(p.full_at) < FULL_EVERY_MS && !S.asksPast(asked.find((q) => String(q.number) === n), p) && !ctx.unread(slug, n, p)));
     const snap = snapshot(owner, name, ctx, size, Object.keys(reusable).length ? reusable : null);
     repo.spent = spentAfter(repo, snap.cost ?? 0, now);
@@ -628,6 +633,7 @@ function cycleRepo({ slug, ghRepo }, ctx) {
         store(ctx, () => S.writeClosed(slug, closed, root));
       }
       snapped = true;
+      if (forced) ctx.reconciled.push(slug);
       repo.snapshot_at = at;
       repo.synced_at = at;
       repo.snapshot_cost = snap.cost;
@@ -638,10 +644,10 @@ function cycleRepo({ slug, ghRepo }, ctx) {
   }
   // An unchanged list with no check running, and none changed since the last snapshot: every stored PR
   // is as it was, so it counts as fetched now, except one a process has asked to fetch again (a write
-  // the list does not show, such as a review).
+  // the list does not show, such as a review), or one whose hinted read did not happen (ctx.unread).
   if (!snapped && list?.status === 304 && !repo.running && !repo.list_pending && had) {
     for (const [n, p] of Object.entries(had.prs ?? {})) {
-      if (S.asksPast(asked.find((q) => String(q.number) === n), p)) continue;
+      if (S.asksPast(asked.find((q) => String(q.number) === n), p) || ctx.unread(slug, n, p)) continue;
       p.fetched_at = at; p.source = 'list 304';
     }
     if (!store(ctx, () => S.writePrs(slug, { ...had, at }, root))) return;
@@ -660,11 +666,13 @@ function cycleRepo({ slug, ghRepo }, ctx) {
 // read as the App answering as its installation's identity instead.
 // `reserve` is the share of each bucket kept in reserve (gh-budget.mjs RESERVE_SHARE), 0 with the
 // machine profile's github-reserve row off. `repoPoints` is the REPO_POINTS_KEY row (repoPointsRow), null
-// where unset. `reconcile` makes every repo's snapshot due, whatever its cadence.
+// where unset. `reconcile` makes every repo's snapshot due, whatever its cadence (true), or those of the
+// slugs in a Set; `reconciled` collects the slugs it made due whose snapshot was read and kept.
+// `unread(slug, n, copy)` says whether a stored PR's hinted read did not happen (events.mjs unreadFor).
 const context = ({ root, now, run, auth = null, log, rand, startedAt, cycleAt = null, identity, reserve = 0, repoPoints = null, reconcile = false, unread = () => false }) => {
   const began = Date.now();
   return { root, now, clock: () => now + (Date.now() - began), run, auth, as: null, log, rand, identity, startedAt: startedAt ?? new Date(now).toISOString(),
-    cycleAt, reserve, repoPoints, reconcile, unread, reserved: {}, buckets: S.readBuckets(root), bucketsDirty: false, failed: [], snapshots: [], fetches: [], requests: S.readRequests(root) };
+    cycleAt, reserve, repoPoints, reconcile, unread, reconciled: [], reserved: {}, buckets: S.readBuckets(root), bucketsDirty: false, failed: [], snapshots: [], fetches: [], requests: S.readRequests(root) };
 };
 // `reserved` is each repo whose bucket was below the reserve: { <owner/name>: reserveLow's answer }.
 function finish(ctx) {
@@ -706,20 +714,29 @@ function hintRepo({ slug, ghRepo }, w, ctx) {
   const [owner, name] = ghRepo.split('/');
   const open = S.readPrs(slug, root) ?? { at, prs: {} }, closed = S.readClosed(slug, root) ?? { prs: {} };
   const was = contents(open) + contents(closed);
+  const moved = [];
   for (const c of w.closed) {
     const p = open.prs[c.number];
     if (!p?.value) continue;
     const value = { ...p.value, state: c.merged ? 'MERGED' : 'CLOSED', closed_at: c.at, merged_at: c.merged ? c.at : null, merge_commit: c.merged ? c.merge_commit : null, auto_merge: null };
     closed.prs[c.number] = { value, fetched_at: at, source: 'hint', fingerprint: S.fingerprint(value) };
     delete open.prs[c.number];
+    moved.push(c.number);
   }
   if (w.push) store(ctx, () => S.writeRepo(slug, { ...(S.readRepo(slug, root) ?? { repo: ghRepo }), base_tip: { ...w.push, source: 'hint' } }, root));
+  const reviewNums = w.reviews;
+  const checkNums = w.checks.flatMap((c) => (c.numbers.length ? c.numbers : Object.values(open.prs).filter((p) => p.value?.head_sha === c.sha).map((p) => p.value.number)));
+  // A PR an earlier hinted read left unread is read whole, never in part: a part read would stamp the
+  // part it did not read current with it.
   const whole = new Set(w.pr);
+  for (const n of [...reviewNums, ...checkNums]) if (open.prs[n]?.value && ctx.unread(slug, n, open.prs[n])) whole.add(n);
   ctx.as = ctx.auth ? ctx.auth.as(owner, now) : null;
   const low = reserveLow(ctx);
   if (low && (w.pr.length || w.reviews.length || w.checks.length)) ctx.log(`${ghRepo}: the ${low.resource} budget is below the reserve, so its relay hints' reads wait for the next reconcile`);
   let cost = 0;
-  const read = new Set(), unread = new Set();
+  // `parted`: PRs a part read answered; `wholeRead`: PRs read whole; `unread`: PRs a read asked for did
+  // not answer. `stamp` keeps each part-read PR's stored freshness, put back where another part failed.
+  const parted = new Set(), wholeRead = new Set(), unread = new Set(), stamp = {};
   // Reads `fields` of the open PRs `numbers` and folds `partOf(pr)` into each stored copy at the same head.
   const part = (numbers, fields, why, partOf) => {
     const nums = [...new Set(numbers)].filter((n) => open.prs[n]?.value && !whole.has(n));
@@ -729,37 +746,44 @@ function hintRepo({ slug, ghRepo }, w, ctx) {
     ctx.fetches.push({ repo: ghRepo, numbers: nums, calls: got.calls, cost: got.cost, why });
     cost += got.cost;
     for (const n of got.gone) whole.add(n);
+    const ok = new Set();
     for (const pr of got.prs) {
       const p = open.prs[pr.number];
       if (pr.head_sha !== p.value.head_sha) { whole.add(pr.number); continue; }
       const value = { ...p.value, ...partOf(pr), updated_at: pr.updated_at ?? p.value.updated_at };
+      stamp[pr.number] ??= { fetched_at: p.fetched_at, source: p.source };
       open.prs[pr.number] = { ...p, value, fetched_at: at, source: 'hint', fingerprint: S.fingerprint(value) };
-      read.add(pr.number);
+      ok.add(pr.number);
+      parted.add(pr.number);
     }
-    for (const n of nums) if (!read.has(n) && !whole.has(n)) unread.add(n);
+    for (const n of nums) if (!ok.has(n) && !whole.has(n)) unread.add(n);
   };
-  part(w.reviews, PR_REVIEWS, 'review hint', (pr) => ({ review_decision: pr.review_decision, reviews: pr.reviews, threads: pr.threads }));
-  part(w.checks.flatMap((c) => (c.numbers.length ? c.numbers : Object.values(open.prs).filter((p) => p.value?.head_sha === c.sha).map((p) => p.value.number))),
-    PR_CHECKS, 'check hint', (pr) => ({ checks: pr.checks, head_at: pr.head_at }));
+  part(reviewNums, PR_REVIEWS, 'review hint', (pr) => ({ review_decision: pr.review_decision, reviews: pr.reviews, threads: pr.threads }));
+  part(checkNums, PR_CHECKS, 'check hint', (pr) => ({ checks: pr.checks, head_at: pr.head_at }));
   if (whole.size && !low && bucketOpen(ctx, 'graphql')) {
     const got = fetchPrs(owner, name, [...whole], ctx);
     ctx.fetches.push({ repo: ghRepo, numbers: [...whole], calls: got.calls, cost: got.cost, why: 'pull request hint' });
     cost += got.cost;
     place(open, closed, got, at, 'hint', now);
-    for (const n of [...got.prs.map((p) => p.number), ...got.gone]) read.add(n);
+    for (const n of [...got.prs.map((p) => p.number), ...got.gone]) wholeRead.add(n);
   }
-  for (const n of whole) if (!read.has(n)) unread.add(n);
+  for (const n of whole) if (!wholeRead.has(n)) unread.add(n);
   if (cost) store(ctx, () => { const r = S.readRepo(slug, root); if (r) S.writeRepo(slug, { ...r, spent: spentAfter(r, cost, now) }, root); });
-  const missed = [...unread].filter((n) => !read.has(n));
-  // A read the store did not keep is no read.
-  return keep(slug, open, closed, was, ctx) ? { read: [...read], unread: missed } : { read: [], unread: [...read, ...missed] };
+  // Only a whole read clears a failed read: a part that answered does not cancel another that did not,
+  // and the PR keeps the freshness it had before this turn.
+  const missed = [...unread].filter((n) => !wholeRead.has(n));
+  for (const n of missed) if (stamp[n] && open.prs[n]) open.prs[n] = { ...open.prs[n], ...stamp[n] };
+  const read = [...new Set([...parted, ...wholeRead])].filter((n) => !missed.includes(n));
+  // A read the store did not keep is no read, and a PR a close hint moved is still open on disk.
+  return keep(slug, open, closed, was, ctx) ? { read, unread: missed } : { read: [], unread: [...new Set([...read, ...missed, ...moved])] };
 }
 
 // Applies the relay work due (events.mjs dueWork's: { <slug>: work }) for `repos` at `now`, each repo
-// read as its owner's identity from `auth`. -> as serve, with { read, unread: { <slug>: [n] } }, the
-// PRs read and those whose hinted read did not happen (null for every PR of a repo whose work failed)
-export function applyHints({ work, repos, root = S.mirrorRoot(), now = Date.now(), run = ghRun, auth = null, log = say, rand = Math.random, identity = identityOf(), reserve = 0 }) {
-  const ctx = context({ root, now, run, auth, log, rand, identity, reserve });
+// read as its owner's identity from `auth`, a PR `unread(slug, n, copy)` names read whole. -> as serve,
+// with { read, unread: { <slug>: [n] } }, the PRs read and those whose hinted read did not happen (null
+// for every PR of a repo whose work failed)
+export function applyHints({ work, repos, root = S.mirrorRoot(), now = Date.now(), run = ghRun, auth = null, log = say, rand = Math.random, identity = identityOf(), reserve = 0, unread: marked = () => false }) {
+  const ctx = context({ root, now, run, auth, log, rand, identity, reserve, unread: marked });
   const read = {}, unread = {};
   for (const r of repos) {
     if (!work[r.slug]) continue;
@@ -791,38 +815,53 @@ export function markCurrent({ repos, root = S.mirrorRoot(), now = Date.now(), at
 
 // One daemon turn with the relay queue read (events.mjs): `read`, the queue read that answered since the
 // last turn (or null), is taken into `ev`; on a cycle (`tick`), the mode is checked. Every repo is
-// reconciled first where a read answered after a failed one, and on an events-mode cycle every
-// RECONCILE_MS, its count of changes the events missed logged; another events-mode cycle marks the
+// reconciled first where a read answered after a failed one (each repo's hints held until it is), and on
+// an events-mode cycle every RECONCILE_MS, its count of changes the events missed logged; another events-mode cycle marks the
 // stored PRs current; a polling-mode cycle is the usual one. Then the relay work due is applied.
 // `args` are cycle's. -> { mode, reconciled: { repos, changed } | null, cycled, hinted, reserved }, `reserved`
 // the cycle's where one read GitHub
 export function relayTurn({ ev, read = null, tick = false, defaultBranch = () => null, ...args }) {
   const { repos, now, log = say } = args;
+  const wasDown = ev.queue.ok === false;
   if (read) V.take(ev, read, { now, repos, defaultBranch, log });
+  const fresh = !!read?.ok && wasDown;
   const mode = tick ? V.tickMode(ev, now, log).mode : ev.mode;
   let reconciled = null, cycled = false, reserved;
   // A snapshot keeps no PR left unread as stored: it reads it whole.
   const unread = (slug, n, p) => V.unreadFor(ev, slug, n, p);
-  if (ev.reconcile_due || (tick && mode === 'events' && (ev.reconcile_at == null || now - ev.reconcile_at >= V.RECONCILE_MS))) {
-    const r = cycle({ ...args, reconcile: true, unread });
+  // The repos a reconnect left to reconcile (events.mjs take): each one's hints wait until a snapshot of
+  // it is read and kept, tried on the reconnect's turn and each cycle after it.
+  for (const slug of [...ev.reconcile_due]) if (!repos.some((r) => r.slug === slug)) ev.reconcile_due.delete(slug);
+  const owed = new Set(ev.reconcile_due);
+  const periodic = tick && mode === 'events' && (ev.reconcile_at == null || now - ev.reconcile_at >= V.RECONCILE_MS);
+  const pollTick = tick && mode !== 'events';
+  if (periodic || (owed.size && (tick || fresh))) {
+    // A polling cycle reads every repo, the owed ones forced; any other reads only the repos reconciled.
+    const only = periodic || pollTick ? null : owed;
+    const r = cycle({ ...args, reconcile: periodic ? true : owed, only, unread });
     reserved = r.reserved;
-    const changed = r.snapshots.reduce((s, x) => s + (x.changed ?? 0), 0);
-    V.noteReconcile(ev, now, changed);
-    log(`reconciled ${r.snapshots.length} repo${r.snapshots.length === 1 ? '' : 's'}: ${changed} change${changed === 1 ? '' : 's'} the relay events missed`);
-    reconciled = { repos: r.snapshots.length, changed };
-    cycled = true;
-  } else if (tick && mode === 'events') {
-    markCurrent({ repos, root: args.root, now, at: V.currentAt(ev, now), startedAt: args.startedAt, pending: (slug, n, p) => V.pendingFor(ev, slug, n) || unread(slug, n, p) });
+    const done = new Set(r.reconciled.map((slug) => repos.find((x) => x.slug === slug)?.ghRepo));
+    const changed = r.snapshots.filter((x) => done.has(x.repo)).reduce((s, x) => s + (x.changed ?? 0), 0);
+    V.noteReconcile(ev, now, changed, r.reconciled, !only);
+    const left = [...ev.reconcile_due];
+    log(`reconciled ${r.reconciled.length} repo${r.reconciled.length === 1 ? '' : 's'}: ${changed} change${changed === 1 ? '' : 's'} the relay events missed`
+      + (left.length ? `; ${left.join(', ')} could not be reconciled yet, so ${left.length === 1 ? 'its' : 'their'} hints wait` : ''));
+    reconciled = { repos: r.reconciled.length, changed };
+    cycled = !only;
+  }
+  if (tick && !cycled && mode === 'events') {
+    markCurrent({ repos, root: args.root, now, at: V.currentAt(ev, now), startedAt: args.startedAt,
+      pending: (slug, n, p) => ev.reconcile_due.has(slug) || V.pendingFor(ev, slug, n) || unread(slug, n, p) });
     serve({ ...args, cycleAt: now });
     cycled = true;
-  } else if (tick) {
+  } else if (tick && !cycled) {
     reserved = cycle({ ...args, unread }).reserved;
     ev.reconcile_at = now;
     cycled = true;
   }
   if (tick) for (const slug of [...ev.unread.keys()]) V.pruneUnread(ev, slug, S.readPrs(slug, args.root)?.prs ?? {});
   const work = V.dueWork(ev, now);
-  if (work) V.noteReads(ev, applyHints({ ...args, work }), now);
+  if (work) V.noteReads(ev, applyHints({ ...args, work, unread }), now);
   return { mode, reconciled, cycled, hinted: !!work, reserved };
 }
 
@@ -839,21 +878,25 @@ const readAs = (as) => (as?.app ? { via: 'app', installation: as.installation } 
 // or the App installation's (gh-budget.mjs). `reserve` is the share of each bucket kept in reserve
 // (0, the default, keeps none): a repo whose bucket is below it is read at most every RESERVE_EVERY_MS.
 // `repoPoints` is each repo's hourly GraphQL budget (null, the default, takes repoBudget's share).
-// `reconcile` snapshots every repo whatever its cadence (a back-off or the reserve still holds it).
+// `reconcile` snapshots every repo (true), or each repo whose slug is in a Set, whatever its cadence, and
+// reads each of its PRs whole (a back-off or the reserve still holds it). `only`, a Set of slugs, cycles
+// just those repos (the rest keep their requests and app.json record).
 //   -> { snapshots: [{ repo, calls, cost, error, reused, changed }], fetches: [{ repo, numbers, calls, cost }], failed,
-//        reads: { <owner/name>: readAs }, reserved: { <owner/name>: reserveLow } }; `changed` counts the
-//        stored PRs a snapshot found changed, added or gone
-export function cycle({ repos, root = S.mirrorRoot(), now = Date.now(), run = ghRun, auth = null, log = say, rand = Math.random, startedAt, identity = identityOf(), reserve = 0, repoPoints = null, reconcile = false, unread = () => false }) {
+//        reads: { <owner/name>: readAs }, reserved: { <owner/name>: reserveLow }, reconciled: [slug] }; `changed`
+//        counts the stored PRs a snapshot found changed, added or gone; `reconciled`, the repos `reconcile`
+//        made due whose snapshot was read and kept
+export function cycle({ repos, root = S.mirrorRoot(), now = Date.now(), run = ghRun, auth = null, log = say, rand = Math.random, startedAt, identity = identityOf(), reserve = 0, repoPoints = null, reconcile = false, only = null, unread = () => false }) {
   const ctx = context({ root, now, run, auth, log, rand, startedAt, identity, reserve, repoPoints, reconcile, unread });
   const reads = {};
   for (const r of repos) {
+    if (only && !only.has(r.slug)) continue;
     ctx.as = null;
     try { cycleRepo(r, ctx); } catch (e) { log(`${r.ghRepo}: ${e.message}`); }
     reads[r.ghRepo] = readAs(ctx.as);
   }
   dropStray(repos, ctx);
-  if (auth) store(ctx, () => S.writeApp({ at: new Date(now).toISOString(), ...auth.status(), repos: reads }, root));
-  return { ...finish(ctx), reads };
+  if (auth) store(ctx, () => S.writeApp({ at: new Date(now).toISOString(), ...auth.status(), repos: only ? { ...(S.readApp(root)?.repos ?? {}), ...reads } : reads }, root));
+  return { ...finish(ctx), reads, reconciled: ctx.reconciled };
 }
 
 // Logs each repo that went below the reserve since the last cycle (`was`) and each back above it, given

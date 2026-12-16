@@ -4,6 +4,7 @@
 // covers: desk/bin/mirror/events.mjs, desk/bin/mirror/mirror.mjs
 // Scripted hint sequences on a fake clock against a counting stub GitHub (a function standing in for gh)
 // and a stub aws CLI. Scratch directory only: nothing touches GitHub, AWS or your real ~/.claude.
+import { chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { scratch } from './scratch.mjs';
 
@@ -34,11 +35,13 @@ const node = (n, { head = `sha${n}`, check = 'SUCCESS', decision = null, reviews
 const PART = { reviews: ['number', 'headRefOid', 'updatedAt', 'reviewDecision', 'reviews', 'reviewThreads'], checks: ['number', 'headRefOid', 'updatedAt', 'commits'] };
 const only = (p, kind) => (p && PART[kind] ? Object.fromEntries(PART[kind].map((k) => [k, p[k]])) : p);
 function github(prs) {
-  const w = { prs, calls: [], fail: false };
+  // `fail` fails every PR read, `failKinds` the PR reads of those kinds; `list304` answers the list unchanged.
+  const w = { prs, calls: [], fail: false, failKinds: new Set(), list304: false };
   const answer = (body) => ({ status: 0, stdout: `HTTP/2.0 200 OK\r\nX-Ratelimit-Limit: 5000\r\nX-Ratelimit-Remaining: 4000\r\nX-Ratelimit-Reset: 2000000000\r\nX-Ratelimit-Resource: graphql\r\n\r\n${JSON.stringify(body)}`, stderr: '' });
   w.run = (args) => {
     if (args[0] === 'api' && args[1] === '-i' && /\/pulls\?/.test(args[2])) {
       w.calls.push({ kind: 'list' });
+      if (w.list304) return { status: 1, stdout: 'HTTP/2.0 304 Not Modified\r\nX-Ratelimit-Limit: 5000\r\nX-Ratelimit-Remaining: 4000\r\nX-Ratelimit-Reset: 2000000000\r\nX-Ratelimit-Resource: core\r\n\r\n', stderr: '' };
       return { status: 0, stdout: `HTTP/2.0 200 OK\r\nEtag: "v${Math.random()}"\r\nX-Ratelimit-Limit: 5000\r\nX-Ratelimit-Remaining: 4000\r\nX-Ratelimit-Reset: 2000000000\r\nX-Ratelimit-Resource: core\r\n\r\n${w.prs.length}`, stderr: '' };
     }
     const query = args.find((a) => a.startsWith('query='))?.slice(6) ?? '';
@@ -46,7 +49,7 @@ function github(prs) {
     if (named.length) {
       const kind = !query.includes('statusCheckRollup') ? 'reviews' : !query.includes('reviewThreads') ? 'checks' : 'whole';
       w.calls.push({ kind, numbers: named });
-      if (w.fail) return { status: 1, stdout: 'HTTP/2.0 502 Bad Gateway\r\n\r\n', stderr: 'HTTP 502' };
+      if (w.fail || w.failKinds.has(kind)) return { status: 1, stdout: 'HTTP/2.0 502 Bad Gateway\r\n\r\n', stderr: 'HTTP 502' };
       const repository = Object.fromEntries(named.map((n) => [`pr${n}`, only(w.prs.find((p) => p.number === n), kind) ?? null]));
       return answer({ data: { rateLimit: { cost: 1 }, repository } });
     }
@@ -188,19 +191,42 @@ const ok = (...hints) => ({ ok: true, hints, unread: 0 });
   t('AC6 the snapshot comes before the hint\'s read', w.kinds(), ['list', 'snapshot', 'whole']);
   t('AC6 the reconcile is logged', logs.some((l) => /the relay queue answers again \(unread since .*\), so every repo is reconciled/.test(l)), true);
 }
+// A repo the reconnect's reconcile cannot read yet (here, backing off) keeps its reconcile due, and its
+// hints wait for it.
+{
+  const { root, w, ev, turn } = setup('ac6-held');
+  turn(at(1), { ok: false, error: 'Unable to locate credentials' });
+  turn(at(1.1), null, true);
+  S.writeRepo(REPO.slug, { ...S.readRepo(REPO.slug, root), backoff_until: iso(at(7)) }, root);
+  w.calls.length = 0;
+  const r = turn(at(5), ok(beat(at(5)), hint('pull_request', 'synchronize', { prs: [1] })));
+  t('AC6 a repo backing off is not reconciled, and its hint is not read', [r.reconciled, w.kinds()], [{ repos: 0, changed: 0 }, ['list']]);
+  t('AC6 its reconcile stays due, and the hint waits', [[...ev.reconcile_due], ev.pending.size, V.nextDue(ev)], [[REPO.slug], 1, Infinity]);
+  t('AC6 the wait is logged', logs.some((l) => /acme__widgets could not be reconciled yet, so its hints wait/.test(l)), true);
+  turn(at(6), null, true);
+  t('AC6 a cycle still in the back-off reads no PR, and the hint still waits', [w.kinds().includes('whole'), ev.pending.size], [false, 1]);
+  w.calls.length = 0;
+  turn(at(8), null, true);
+  t('AC6 once the repo is reconciled its hint is read, after the snapshot', [w.kinds(), ev.reconcile_due.size, ev.pending.size], [['list', 'snapshot', 'whole'], 0, 0]);
+}
 
 // ---- AC7: an hour on events reconciles every 10 minutes and counts what the events missed ----------------
 {
   const { w, ev, turn } = setup('ac7');
   const reconciledAt = [];
+  let missedBy21 = null;
   for (let m = 1; m <= 60; m++) {
     if (m % 5 === 0 || m === 1) turn(at(m - 0.5), ok(beat(at(m - 0.5))));
     if (m === 15) w.prs[1] = node(2, { head: 'shaB', check: 'ERROR' });
+    // A review the events missed that leaves the PR's updatedAt as it was.
+    if (m === 12) w.prs[2] = node(3, { head: 'shaB', reviews: [{ id: 'R9', author: { login: 'rev' }, body: 'hm', state: 'COMMENTED', submittedAt: '2026-12-16T10:12:00Z', commit: { oid: 'shaB' } }] });
     const r = turn(at(m), null, true);
     if (r.reconciled) reconciledAt.push(m);
+    if (m === 21) missedBy21 = V.summary(ev, at(21)).missed_last_hour;
   }
   t('AC7 an hour on events reconciles every 10 minutes', reconciledAt, [1, 11, 21, 31, 41, 51]);
-  t('AC7 the reconciles count the change the events missed', V.summary(ev, at(60)).missed_last_hour, 1);
+  t('AC7 a reconcile reads every PR whole, so a missed change that leaves updatedAt is counted at the next one', missedBy21, 2);
+  t('AC7 the reconciles count the changes the events missed', V.summary(ev, at(60)).missed_last_hour, 2);
   t('AC7 each reconcile logs its count', logs.filter((l) => /^reconciled 1 repo: \d+ changes? the relay events missed$/.test(l)).length, 6);
   t('AC7 the reconciles are the only GitHub reads: no hint read anything', w.kinds().filter((k) => k === 'reviews' || k === 'checks').length, 0);
 }
@@ -215,26 +241,69 @@ const ok = (...hints) => ({ ok: true, hints, unread: 0 });
   turn(at(1.2), ok(hint('pull_request_review_thread', 'resolved', { prs: [1] }), hint('pull_request_review', 'submitted', { prs: [2] })));
   t('a failed hint read leaves the PR unread', [unread(1), unread(2), unread(3)], [true, true, false]);
   w.fail = false;
-  turn(at(1.25), ok(hint('check_run', 'completed', { head_sha: 'shaB', prs: [2] })));
+  w.calls.length = 0;
+  turn(at(1.25), ok(hint('check_run', 'completed', { head_sha: 'shaB', prs: [3] })));
   turn(at(1.4));
-  t('a part read that answers leaves a mark another part left', unread(2), true);
+  t('a part read of another PR leaves the marks', [unread(1), unread(2), unread(3)], [true, true, false]);
+  t('a part hint for a PR left unread reads it whole, not in part', (() => { w.calls.length = 0; turn(at(1.45), ok(hint('pull_request_review', 'submitted', { prs: [1] }))); return [w.calls, unread(1)]; })(),
+    [[{ kind: 'whole', numbers: [1] }], false]);
+  w.fail = true;
+  turn(at(1.5), ok(hint('pull_request_review', 'submitted', { prs: [1] })));
+  w.fail = false;
   turn(at(1.9), { ...ok(), began: at(1.8) });
   turn(at(2), null, true);
   const prs = S.readPrs(REPO.slug, root).prs;
-  t('an events cycle does not count it current, and counts the others current', [prs[1].fetched_at, prs[3].fetched_at], [iso(at(1)), iso(at(1.3))]);
+  t('an events cycle does not count it current, and keeps a hint\'s newer read', [prs[1].fetched_at, prs[3].fetched_at], [iso(at(1.45)), iso(at(1.4))]);
   S.writeRequest(REPO.slug, 2, { at: iso(at(2.6)), why: 'test' }, root);
   M.serve({ repos: [REPO], root, now: at(2.7), run: w.run, log, rand: () => 0.5, cycleAt: at(2) });
   turn(at(3), null, true);
   t('a whole read on request counts it read, and its mark goes', [unread(2), ev.unread.get(REPO.slug)?.prs.has(2)], [false, false]);
   w.calls.length = 0;
   turn(at(11), null, true);
-  t('a reconcile does not keep an unread PR as stored: it reads it whole', [w.calls.some((c) => c.kind === 'whole' && c.numbers.includes(1)), unread(1), ev.unread.size], [true, false, 0]);
+  t('a reconcile does not keep an unread PR as stored: it reads every PR whole', [w.calls.filter((c) => c.kind === 'snapshot').map((c) => c.light), unread(1), ev.unread.size], [[false], false, 0]);
   w.fail = true;
   turn(at(11.2), ok(hint('pull_request', 'synchronize', { prs: [3] })));
   t('a whole hint read that fails marks it', unread(3), true);
   w.fail = false;
   turn(at(11.3), ok(hint('pull_request', 'synchronize', { prs: [3] })));
   t('a whole hint read that answers counts it read', unread(3), false);
+}
+// Two part reads of one PR in one turn: the check part answering does not cancel the review part failing,
+// and the PR keeps the freshness it had.
+{
+  const { root, w, ev, turn } = setup('unread-parts');
+  turn(at(0.5), ok(beat(at(0.5))));
+  turn(at(1), null, true);
+  w.failKinds.add('reviews');
+  turn(at(1.1), ok(hint('check_run', 'completed', { head_sha: 'shaB', prs: [2] })));
+  turn(at(1.2), ok(hint('pull_request_review', 'submitted', { prs: [2] })));
+  t('both parts are read in one turn', w.kinds().filter((k) => k !== 'list' && k !== 'snapshot'), ['reviews', 'checks']);
+  const p = S.readPrs(REPO.slug, root).prs[2];
+  t('a failed part read keeps its mark though another part answered', V.unreadFor(ev, REPO.slug, 2, p), true);
+  t('and the PR is not stamped fresh by the part that answered', [p.fetched_at, p.source], [iso(at(1)), 'snapshot']);
+}
+// A PR left unread is not stamped current by a polling cycle's unchanged list.
+{
+  const { root, w } = setup('unread-304');
+  S.writeRepo(REPO.slug, { ...S.readRepo(REPO.slug, root), backoff_until: iso(at(30)) }, root);
+  w.list304 = true;
+  M.cycle({ repos: [REPO], root, now: at(2), run: w.run, log, rand: () => 0.5, startedAt: iso(T0), unread: (slug, n) => String(n) === '1' });
+  const prs = S.readPrs(REPO.slug, root).prs;
+  t('an unchanged list stamps the stored PRs current, but not one left unread', [prs[1].fetched_at, prs[2].fetched_at, prs[2].source], [iso(T0), iso(at(2)), 'list 304']);
+}
+// A close hint whose store write fails leaves the PR open on disk, so it is marked unread.
+{
+  const { root, ev, turn } = setup('unread-close');
+  turn(at(0.5), ok(beat(at(0.5))));
+  turn(at(1), null, true);
+  chmodSync(join(root, REPO.slug), 0o500);
+  turn(at(1.1), ok(hint('pull_request', 'closed', { prs: [3], merged: false })));
+  chmodSync(join(root, REPO.slug), 0o700);
+  const p = S.readPrs(REPO.slug, root).prs[3];
+  t('a close the store did not keep marks the PR unread', [!!p, V.unreadFor(ev, REPO.slug, 3, p)], [true, true]);
+  turn(at(1.9), { ...ok(), began: at(1.8) });
+  turn(at(2), null, true);
+  t('so an events cycle does not stamp it current', S.readPrs(REPO.slug, root).prs[3].fetched_at, iso(at(1)));
 }
 
 // ---- the queue read through the aws CLI -------------------------------------------------------------------
