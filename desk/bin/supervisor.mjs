@@ -948,6 +948,7 @@ function intervalRound(named, keys = null) {
   // still to come.
   if (!named && ran) promiseCheck(batches[0].state, start);
   leversRefresh(batches[0].state);
+  roadmapSync(batches[0].state);
   // After the passes: an idle login's probe can take seconds, and no pass of this round waits on the snapshot.
   quotaSnapshot(batches[0].state);
   try { stalledRepos(batches[0].state); } catch (e) {
@@ -1174,6 +1175,8 @@ function dailyRun(standing, name, file, timeout) {
 const spendCheck = (standing) => dailyRun(standing, 'spend check', 'spend-check.mjs', 3 * 60 * 1000);
 // Each subscription's quota row for the day. A run cut off at its limit leaves the rest to the next tick.
 const quotaSnapshot = (standing) => dailyRun(standing, 'quota snapshot', 'quota-snapshot.mjs', 5 * 60 * 1000);
+// The roadmap page's per-ticket measures (§4 Roadmap page), after the levers view they are read from.
+const roadmapSync = (standing) => dailyRun(standing, 'roadmap sync', 'roadmap-sync.mjs', 2 * 60 * 1000);
 
 // The WSL page-cache reclaim on the gap (vmmem-reclaim.mjs reclaimTick), every tick, idle batches
 // included, so it never depends on a session's `desk-env mem watch`. Off the machine profile's

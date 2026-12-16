@@ -1145,6 +1145,7 @@ export const ROWS = Object.freeze([
   l('vercel', '4', 'Vercel', 'text', ['acme-team', 'web: prj_0a1b2c3d']),
   l('slack-channels', '4', 'Slack channels', 'text', ['#widgets-dev']),
   v('checkout-destination', '4', 'Check-out destination', 'text', '#standup'),
+  v('roadmap-page', '4', 'Roadmap page', 'text', 'https://acme.atlassian.net/wiki/spaces/ENG/pages/65870/Roadmap', dflt('none')),
   // §4 Sentry
   v('sentry-org', '4', 'Sentry org', 'text', 'acme'),
   l('sentry-projects', '4', 'Sentry projects', 'text', ['voicepa-web', 'voicepa-api']),
