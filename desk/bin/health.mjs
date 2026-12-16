@@ -538,6 +538,7 @@ async function reviewerCheck(env, timeoutMs, retryMs, { kept = null, today = nul
 
 // ---- the repo's self-hosted runners and deploy workflows, read through the Actions API ------------
 const RUNNER_WAIT_MS = 15 * 60 * 1000;
+const RUNNER_MAX_WAIT_MS = 7 * 24 * 60 * 60 * 1000;
 // How long a missing runner, last read at `checked`, still pauses merges while no later read succeeds
 // (the checks off, or the Actions API refusing): past it the pause lapses rather than holding for good.
 export const RUNNER_HOLD_MS = 2 * HEALTH_TTL_MS;
@@ -571,6 +572,7 @@ const lowered = (labels) => [].concat(labels ?? []).map((l) => String(l?.name ??
 const unreadCut = (read, eligible) => ({ ok: null, why: `read the jobs of only the oldest ${read} of ${eligible} runs waiting ${RUNNER_WAIT_MS / 60000} minutes or more` });
 const selfHosted = (labels) => labels.length > 0 && !labels.every((l) => HOSTED_LABEL.test(l));
 const queuedAt = (x) => Date.parse(x?.created_at ?? x?.started_at ?? '');
+const staleRun = (run, now) => now - queuedAt(run) > RUNNER_MAX_WAIT_MS;
 // The label sets a held missing-runner record waits on: its `blocked`, or for an older record with one
 // stuck job its `labels`; null otherwise, which keeps a cut read unread.
 const heldSets = (rec) => {
@@ -579,8 +581,8 @@ const heldSets = (rec) => {
 };
 
 // The runs whose jobs a read at `now` reads: the oldest QUEUED_RUNS_READ of those that have waited
-// RUNNER_WAIT_MS, queued before in-progress.
-const choose = (runs, now) => runs.filter((r) => now - queuedAt(r) >= RUNNER_WAIT_MS)
+// RUNNER_WAIT_MS and at most RUNNER_MAX_WAIT_MS, queued before in-progress.
+const choose = (runs, now) => runs.filter((r) => !staleRun(r, now) && now - queuedAt(r) >= RUNNER_WAIT_MS)
   .sort((a, b) => (b.queued === true) - (a.queued === true) || queuedAt(a) - queuedAt(b)).slice(0, QUEUED_RUNS_READ); // cut-ok: a list
 
 // The self-hosted jobs of `runs` queued and kept by `keep`, JOB_READS_AT_ONCE runs at a time.
@@ -619,15 +621,16 @@ async function readActions(repo, state, now, timeoutMs, ttlMs) {
   const soon = (x) => now + ttlMs - queuedAt(x) >= RUNNER_WAIT_MS;
   // A run is in progress once any of its jobs started, while a later job still waits for its runner.
   // A queued run has a job waiting by definition, so queued runs are read before in-progress ones.
-  const eligible = [];
+  const candidates = [];
   let at = now;
   for (const status of ['queued', 'in_progress']) {
     const runs = await runList(repo, status, state, now, timeoutMs, ttlMs);
     if (runs.why) return { why: runs.why };
     at = Math.min(at, runs.at);
-    eligible.push(...runs.runs.filter(soon).map((r) => ({ ...r, queued: status === 'queued' }))
+    candidates.push(...runs.runs.filter(soon).map((r) => ({ ...r, queued: status === 'queued' }))
       .sort((a, b) => queuedAt(a) - queuedAt(b)));
   }
+  const eligible = candidates.filter((r) => !staleRun(r, now));
   const old = choose(eligible, now);
   for (const r of eligible.filter((x) => !old.includes(x))) if (old.length < QUEUED_RUNS_READ) old.push(r);
   const { jobs, why } = await readJobs(repo, old, soon, timeoutMs);
@@ -638,7 +641,8 @@ async function readActions(repo, state, now, timeoutMs, ttlMs) {
     if (rr.why) return { why: rr.why };
     ({ runners } = rr);
   }
-  const runs = eligible.map((r) => ({ id: r.id, name: r.name ?? null, created_at: new Date(queuedAt(r)).toISOString(), queued: r.queued }));
+  // Keep skipped runs so each batch can name them when it uses this read.
+  const runs = candidates.map((r) => ({ id: r.id, name: r.name ?? null, created_at: new Date(queuedAt(r)).toISOString(), queued: r.queued }));
   return { at: new Date(at).toISOString(), runs, jobsOf: old.map((r) => r.id), jobs, runners };
 }
 
@@ -720,19 +724,21 @@ async function runnerCheck(repo, now, timeoutMs, held, { state, ttlMs }) {
   if (read.why) return { ok: null, why: read.why };
   // The wait is this pass's: the runs and jobs that have waited RUNNER_WAIT_MS by now.
   const waited = (x) => now - queuedAt(x) >= RUNNER_WAIT_MS;
-  const eligible = read.runs.filter(waited);
+  const skipped = read.runs.filter((r) => staleRun(r, now));
+  const eligible = read.runs.filter((r) => !staleRun(r, now) && waited(r));
   const readOf = eligible.filter((r) => read.jobsOf.includes(r.id)).length;
   const jobs = read.jobs.filter(waited);
   const cut = eligible.length > readOf;
   const checked = read.at;
-  if (!jobs.length && !(cut && held)) return cut ? { ...unreadCut(readOf, eligible.length), checked } : { ok: true, checked };
+  const fine = { ok: true, checked, ...(skipped.length ? { why: `skipped runs queued over 7 days: ${skipped.map((r) => r.id).join(', ')}` } : {}) };
+  if (!jobs.length && !(cut && held)) return cut ? { ...unreadCut(readOf, eligible.length), checked } : fine;
   const runners = read.runners ?? [];
   const fits = (r, job) => job.labels.every((l) => r.labels.includes(l));
   const stuck = jobs.filter((job) => !runners.some((r) => r.status === 'online' && fits(r, job))).sort((a, b) => queuedAt(a) - queuedAt(b));
   // Runs past the cut may hold the stuck job, so a cut read that found none is unread, never ok (an ok
   // would lift a merge pause those jobs still need), unless every held outage's runner is back online.
   const online = (labels) => runners.some((r) => r.status === 'online' && fits(r, { labels }));
-  if (!stuck.length) return !cut || (held && held.every(online)) ? { ok: true, checked } : { ...unreadCut(readOf, eligible.length), checked };
+  if (!stuck.length) return !cut || (held && held.every(online)) ? fine : { ...unreadCut(readOf, eligible.length), checked };
   const job = stuck[0];
   const named = runners.filter((r) => fits(r, job));
   const runner = named.length ? named.map((r) => `${r.name} (${r.status})`).join(', ') : `no runner registered on ${repo} with those labels`;
