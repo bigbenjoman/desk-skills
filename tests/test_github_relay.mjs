@@ -1,5 +1,5 @@
 // suite: github relay (the CloudFormation template's handler verifies webhooks and publishes trimmed hints; the template's schedule, alarms, concurrency and queue roles; cfn-lint)
-// layer: L1
+// layer: L2
 // covers: infra/github-relay/relay.yaml tests/fixtures/github_relay/payloads.json
 // The template's inline handler runs in-process against stub AWS SDK clients, fed GitHub's recorded
 // deliveries (tests/fixtures/github_relay/payloads.json), signed, unsigned and wrongly signed. The
