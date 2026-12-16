@@ -156,7 +156,10 @@ const min = (name) => `${lever(name).mechanism.metric} ${lever(name).mechanism.d
 t('AC5 preflight', min('preflight'), 'preflight dollars per start down 0.3');
 t('AC5 wrappers', min('wrappers'), 'permission denials per start down 0.25');
 t('AC5 memory', min('memory'), 'start bytes down 0.2');
-t('AC5 the other three name a metric with the minimum not yet set', ['failure-class', 'review-reuse', 'effort'].every((n) => lever(n).mechanism.metric && lever(n).mechanism.minimum === null && lever(n).mechanism.minimum_set === false), true);
+const ef = lever('effort');
+t('DS-1633 AC2 effort: worker-stage dollars per start, down at least 10%, set', `${min('effort')} ${ef.mechanism.minimum_set}`, 'worker-stage dollars per start down 0.1 true');
+t('DS-1633 AC2 weighed on the worker starts alone: not a review round\'s (4b) or Stage 7\'s', ef.mechanism.starts.join(' '), '0 3 4 5 6 8 9 task resume');
+t('DS-1633 AC1 effort: arms medium (baseline) and low, XS and S only, one model', `${ef.values.join(',')} ${ef.baseline} ${ef.bands.join(',')} ${ef.same_model}`, 'medium,low medium XS,S true');t('AC5 the other two name a metric with the minimum not yet set', ['failure-class', 'review-reuse'].every((n) => lever(n).mechanism.metric && lever(n).mechanism.minimum === null && lever(n).mechanism.minimum_set === false), true);
 t('DS-1451 AC1 codex: seats died per review, down at least 20%', min('codex'), 'codex seats died per review down 0.2');
 t('AC5 the set minimums are marked set', ['preflight', 'wrappers', 'memory', 'codex'].every((n) => lever(n).mechanism.minimum_set === true), true);
 t('AC5 every lever carries the guardrails', Object.values(REGISTRY).every((l) => Object.keys(GUARDRAILS).every((k) => l.guardrails[k] === GUARDRAILS[k])), true);
@@ -284,7 +287,9 @@ t('DS-1454 AC6 one half itself loads', loadError(withEntry('codex', { share: 0.5
 t('DS-1454 a share of nothing is refused', loadError(withEntry('codex', { share: 0 })), 'lever-registry: lever "codex" has share "0"; want a share above 0 and at most 0.5');
 t('DS-1454 a band desk does not size is refused, naming the lever', loadError(withEntry('codex', { bands: ['XXL'] })), 'lever-registry: lever "codex" has "bands" that are not distinct bands from XS, S, M, L, XL, unsized');
 t('DS-1454 a low-risk lever takes no band scope or share', loadError(withEntry('memory', { share: 0.25 })), 'lever-registry: lever "memory" is low-risk and declares a band scope or share; only a quality-risk or factorial lever takes one');
-t('DS-1454 no shipped lever but worker-model (DS-1635) declares a band scope, a share or the factorial layer', Object.entries(REGISTRY).filter(([, l]) => l.bands || l.share != null || l.layer === 'factorial').map(([n]) => n).join(' '), 'worker-model');
+t('DS-1454 no shipped lever but effort (DS-1633) and worker-model (DS-1635) declares a band scope, a share or the factorial layer', Object.entries(REGISTRY).filter(([, l]) => l.bands || l.share != null || l.layer === 'factorial').map(([n]) => n).join(' '), 'effort worker-model');
+t('DS-1633 same_model is refused on an on/off lever, naming it', loadError(withEntry('memory', { same_model: true })), 'lever-registry: lever "memory" has same_model "true"; want true on a valued lever that is no model lever, or no same_model key');
+t('DS-1633 and on a model lever', /lever "worker-model" has same_model/.test(loadError(withEntry('worker-model', { same_model: true }))), true);
 t('DS-1635 worker-model declares a band scope but no share and is not factorial', `${REGISTRY['worker-model'].share ?? 'none'} ${REGISTRY['worker-model'].layer}`, 'none quality-risk');
 
 if (fails) { console.log(`${fails} FAILED`); process.exit(1); }

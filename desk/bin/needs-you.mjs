@@ -240,7 +240,6 @@ import {
   promotionState,
   readQueue,
   routedOpen,
-  sessionClaim,
   sessionPark,
   settlesByScript,
   shippedElsewhere,
@@ -266,7 +265,6 @@ import { saveAnswer } from './briefing.mjs';
 import {
   SESSION_ID,
   claimHoursOf,
-  claimLive,
   transcriptOf,
 } from './claims.mjs';
 import { describeCond } from './clears-when.mjs';
@@ -302,11 +300,6 @@ import {
   bumpLevel as dependabotLevel,
 } from './dependabot.mjs';
 import { workflowCallers } from './desk-ci.mjs';
-import {
-  canonicalUrl,
-  savedAt,
-  snapshotOf,
-} from './desk-design.mjs';
 import {
   PERMISSION_KEYS,
   SAFE_ID,
@@ -498,6 +491,21 @@ import {
   contractOf,
   missingText,
 } from './needs-you-contract.mjs';
+import {
+  rootOf,
+  savedOnBase,
+  uncopied,
+} from './needs-you-copies.mjs';
+import {
+  claimAfter,
+  dropHold,
+  heldPast,
+  holdingOf,
+  liveClaim,
+  parkClaim,
+  parkHolder,
+  pushClaim,
+} from './needs-you-holds.mjs';
 import * as NM from './needs-you-mirror.mjs';
 import {
   READS,
@@ -522,7 +530,6 @@ import {
   addPutOff,
   changedLine,
   changes,
-  claimOf,
   clearClaim,
   inputsHash,
   lookup,
@@ -1348,7 +1355,6 @@ const countedBatchRows = (r) => (r.batches ?? [r]).flatMap((b) => [baseSyncRow(b
 // on it. The row is answered once (/desk-update asks each row the config lacks), so the tickets parked
 // naming it are one item, `unset:<key>`, and its done requeues them all.
 const UNSET = 'unset:';
-const rootOf = (r) => repoConfigValue(r.slug, 'repo-root') ?? r.repo;
 function unsetRowOf(r, t, unsetIn) {
   const q = String(t.park?.question ?? '');
   return ROW_KEYS.find((k) => namesRow(q, k) && unsetIn(r.slug, k)) ?? null;
@@ -1404,23 +1410,27 @@ function gapAnswer(i, verb, now, say) {
 // item, `artifacts`, naming each artifact and its tickets; its done requeues each ticket whose
 // artifacts all have a copy now.
 const ARTIFACTS = 'artifacts';
+// Its put-off is keyed on this wording, copies included, so a copy landing brings it back: every
+// collect that keys or shows it reads the copies (list, record's not-now, the session-end queued list).
 function artifactsItem(g) {
-  const keys = g.parked.map((p) => p.t.key);
+  // A ticket whose artifacts all have a copy now (saved, published or snapshotted since it parked) is
+  // not listed as unread: done sends it back to a worker.
+  const unread = g.parked.filter((p) => (p.unread ?? p.urls).length);
+  const copied = g.parked.filter((p) => !(p.unread ?? p.urls).length).map((p) => p.t.key);
+  const keys = unread.map((p) => p.t.key);
   const n = keys.length;
-  const urls = [...new Set(g.parked.flatMap((p) => p.urls))];
-  const each = urls.map((u) => `${u} (${andList(g.parked.filter((p) => p.urls.includes(u)).map((p) => p.t.key))})`);
+  if (!n) {
+    const m = copied.length;
+    return { kind: ARTIFACTS, repoLevel: true, parked: g.parked, queued: QUEUED_READ,
+      need: `${m === 1 ? 'A ticket' : `${m} tickets`} (${andList(copied)}) parked on a claude.ai artifact that now has a copy (saved, published or snapshotted): say done and ${m === 1 ? 'it goes' : 'each goes'} back to a worker`,
+      actions: [['done', 'done checks each ticket\'s artifacts again and sends each one whose artifacts all have a copy back to a worker; one still lacking a copy stays parked'], ['not-now']] };
+  }
+  const urls = [...new Set(unread.flatMap((p) => p.unread ?? p.urls))];
+  const each = urls.map((u) => `${u} (${andList(unread.filter((p) => (p.unread ?? p.urls).includes(u)).map((p) => p.t.key))})`);
+  const also = copied.length ? `. ${andList(copied)} ${copied.length === 1 ? 'has' : 'have'} a copy of each artifact now, and done sends ${copied.length === 1 ? 'it' : 'them'} back too` : '';
   return { kind: ARTIFACTS, repoLevel: true, parked: g.parked, queued: QUEUED_READ,
-    need: `${n === 1 ? 'A ticket' : `${n} tickets`} (${andList(keys)}) ${n === 1 ? 'links' : 'link'} ${urls.length === 1 ? 'a claude.ai artifact' : `${urls.length} claude.ai artifacts`} no session has read, so no worker can: ${each.join('; ')}. Read ${urls.length === 1 ? 'it' : 'them all'} in one interactive session in ${rootOf(g.r)} with /desk-admit ${keys.join(' ')}, which saves each (you answer once whether Claude may read one made outside your organisation), then say done and ${n === 1 ? 'it goes' : 'each goes'} back to a worker`,
+    need: `${n === 1 ? 'A ticket' : `${n} tickets`} (${andList(keys)}) ${n === 1 ? 'links' : 'link'} ${urls.length === 1 ? 'a claude.ai artifact' : `${urls.length} claude.ai artifacts`} no session has read, so no worker can: ${each.join('; ')}. Read ${urls.length === 1 ? 'it' : 'them all'} in one interactive session in ${rootOf(g.r)} with /desk-admit ${keys.join(' ')}, which saves each (you answer once whether Claude may read one made outside your organisation), then say done and ${n === 1 ? 'it goes' : 'each goes'} back to a worker${also}`,
     actions: [['done', `once ${urls.length === 1 ? 'it is' : 'they are'} saved, done sends each ticket whose artifacts all have a copy back to a worker`], ['not-now']] };
-}
-// The copies saved under the repo's Design canvases directory on its batch's base, as desk-design's
-// savedAt reads them (origin/<base> where fetched), or none.
-function savedOnBase(r) {
-  const dir = String(repoConfigValue(r.slug, 'design-dir') ?? 'docs/design/').trim().replace(/\/+$/, '');
-  if (!dir || /^none$/i.test(dir)) return [];
-  const base = r.q?.base ?? defaultOf(r);
-  for (const ref of [`origin/${base}`, base]) { try { return savedAt(rootOf(r), dir, ref); } catch { /* no such ref */ } }
-  return [];
 }
 // Done on the artifacts item: each ticket whose every artifact has a copy, a snapshot or one saved on
 // its base, is requeued in its own batch (or named for the live session that runs it); the rest stay,
@@ -1428,8 +1438,7 @@ function savedOnBase(r) {
 function artifactsDone(i, say) {
   const ready = [], unread = [];
   for (const p of i.parked) {
-    const saved = savedOnBase(p.r);
-    const missing = p.urls.filter((u) => !snapshotOf(p.r.stateDir, u) && !saved.some((c) => canonicalUrl(c.url) === canonicalUrl(u)));
+    const missing = uncopied(p.r, p.urls, savedOnBase(p.r));
     if (missing.length) unread.push(`${p.t.key} (${missing.join(', ')})`); else ready.push(p);
   }
   const { refused, parts, first } = requeueParked(ready);
@@ -1768,53 +1777,10 @@ function followItems(r, reads = null) {
   });
 }
 const GATE_WORDS = { main: 'the default branch has', production: 'production runs' };
-// A session's claim on follow item `key` (needs-you.mjs claim), { item, session, at }, while it is live:
-// the session's transcript has changed within the repo's §3b "Release idle claims after (hours)", counted
-// from the claim at the latest (claimLive, as pass.mjs releases a ticket's claim). 0 never lapses while a
-// transcript is there; with none the claim has lapsed, and the item needs the person again. Null where
-// none is live. A claim for a person (claim --for) has no transcript, so it lapses that many hours after
-// it was made, and with 0 never. A claim on a check something waits on (holdingOf) lapses once it has
-// held that wait past those hours, however active its session is (heldPast).
-export function liveClaim(r, key, register = readRegister(r.stateDir), now = Date.now()) {
-  const c = claimOf(register, key);
-  if (!c) return null;
-  const { hours } = claimHoursOf(r.slug);
-  if (heldPast(c, holdingOf(r.q, key), hours, now)) return null;
-  if (c.person) return !(hours > 0) || now - (Date.parse(c.at) || 0) <= hours * 3600e3 ? c : null;
-  return claimLive(transcriptOf(c.session), c.at, hours, now) ? c : null;
-}
-// What waits on follow item `key` of queue `q`, { flow, since } (ms), or null: the batch's archive, once
-// the archive check has stamped the item's ticket promoted_at as it logs that the batch waits on its
-// follow-on steps (batch.mjs archiveCheck). The archive can run from that time, so it has waited since.
-export function holdingOf(q, key) {
-  if (!String(key ?? '').startsWith(FOLLOW)) return null;
-  const t = q?.tickets?.[String(key).slice(FOLLOW.length).split(':')[0]];
-  const at = Date.parse(t?.promoted_at ?? '');
-  return followOnPending(t) && Number.isFinite(at) ? { flow: `batch ${q.batch ?? 'standing'}'s archive`, since: at } : null;
-}
-// Whether claim `c` has held what waits on its item (`holding`, holdingOf) past `hours`, counted from the
-// claim or the start of the wait, whichever is later. 0 never releases it.
-export const heldPast = (c, holding, hours, now = Date.now()) => !!c && !!holding && hours > 0
-  && now - Math.max(Date.parse(c.at) || 0, holding.since) > hours * 3600e3;
+// The session-claim helpers live in needs-you-holds.mjs, and are still exported from here for their callers.
+export { heldPast, holdingOf, liveClaim, parkClaim, pushClaim };
 // The words for claim `c` holding `holding` at `now`: "holding batch X's archive for 2d".
 export const holdingText = (holding, now = Date.now()) => `holding ${holding.flow} for ${since(now - holding.since)}`;
-// A session's live claim on parked ticket `t` (claim <KEY> --by <session>), made since it last parked:
-// desk-q's Waiting row "being handled by <session>". A park after the claim needs the person again.
-export function parkClaim(r, t, register = readRegister(r.stateDir), now = Date.now()) {
-  if (t?.state !== 'parked' || !t.key) return null;
-  const c = liveClaim(r, t.key, register, now);
-  return c && !(Date.parse(c.at) < Date.parse(t.park?.since ?? '')) ? c : null;
-}
-// The interactive session holding ticket `key` of the batch `r` (its slug and stateDir) whose queue is
-// `q`, or null: its claim on the parked ticket (queue.mjs park --claimed-by), or its live claim made
-// since the ticket last parked (parkClaim). A push for a ticket so held is left out (needs-you-contract.mjs
-// pushList), the session being already on it. `register` is the not-now register to read claims from: a
-// caller that must not write (a dry-run pass) hands its own read-only read, since parkClaim's default reads
-// with writes on and so would append a pending migration.
-export const pushClaim = (r, q, register = undefined) => (key) => {
-  const t = q?.tickets?.[key];
-  return sessionClaim(t)?.session ?? parkClaim(r, t, register)?.session ?? null;
-};
 // A follow item's need from its first "Check: " on (followItem's wording), whitespace folded: what
 // desk-q's and the digest's Checks after merge show. Any other item's need is kept whole.
 export function followCheckText(item) {
@@ -3410,7 +3376,8 @@ const scopeOf = (repos, word) => (word ? batchesNamed(repos, word) : { named: nu
 // `ciRed` (READS.ciRed) reads the red-main issues assigned to the person; null reads none.
 // `baseState` (READS.baseState) reads a base red item's checks on the base; null goes by the record.
 // `othersPrs` (READS.othersPrs) reads the open PRs for the other-authors item; null reads none.
-export function collect({ word = null, now = Date.now(), repos = loadRepos(now, word), reads = READS, ciRed = reads?.ciRed ?? null, baseState = reads?.baseState ?? null, othersPrs = reads?.othersPrs ?? null } = {}) {
+// `copies` (READS.copies) reads the design copies on a batch's base; null takes every artifact as unread.
+export function collect({ word = null, now = Date.now(), repos = loadRepos(now, word), reads = READS, ciRed = reads?.ciRed ?? null, baseState = reads?.baseState ?? null, othersPrs = reads?.othersPrs ?? null, copies = reads?.copies ?? null } = {}) {
   const { named, scope } = scopeOf(repos, word);
   // A batch held on a usage limit lifts by itself: shown as a note, never an item (USAGE_ITEM).
   const items = [], off = [], usage = [];
@@ -3428,6 +3395,8 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   };
   // Tickets parked on a claude.ai artifact no session has read, by repo: one item each (artifactsItem).
   const unread = new Map();
+  // Each batch's readable copies (savedOnBase), by repo slug and base.
+  const copiesIn = new Map();
   // The repo-level and step items, put off under their own key as any other item is.
   // `dir` is where it is put off, its batch's state folder unless the item names another.
   // `behind` held tickets wait behind it: it says so and ranks by that, as a ticket's item does (judged).
@@ -3468,7 +3437,13 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
       const urls = item.kind === 'parked' && !item.personOnly ? designParkUrls(x.t.park?.question) : null;
       if (urls?.length) {
         if (!unread.has(r.slug)) unread.set(r.slug, { r: standingOf(repos, r), parked: [] });
-        unread.get(r.slug).parked.push({ r, t: x.t, since, urls });
+        // Read once per repo in a listing: a design published since the park is a copy.
+        // Keyed by base too: each batch reads what is saved on its own base. Through the read it is
+        // given (`copies`), so a collect without it starts no git and takes every URL as unread.
+        const at = `${r.slug}\0${r.q?.base ?? defaultOf(r)}`;
+        if (!copiesIn.has(at)) copiesIn.set(at, copies ? copies(r) : null);
+        const saved = copiesIn.get(at);
+        unread.get(r.slug).parked.push({ r, t: x.t, since, urls, unread: saved ? uncopied(r, urls, saved) : urls });
         continue;
       }
       const gap = item.kind === 'parked' ? gapOf(x.t.park?.question, (k) => settingIn(r.slug, k)) : null;
@@ -3563,7 +3538,16 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   const moving = [...scope.filter((x) => !x.error && x.q).flatMap((r) => batchMerging(r).map((m) => ({ r, ...m }))), ...adoptedTicketless(inScope)];
   // Tickets the orchestrator holds back for capacity (queue.mjs hold --for): shown, never the person's items.
   const held = inScope.flatMap((r) => r.rows.filter((x) => x.k === 'held').map((x) => ({ r, key: x.t.key, text: capacityText(x.t) })));
-  return { repos, scope, items, named, putOff, off, moving, checking, waiting, held, usage };
+  // Parked tickets a session has claimed: never the person's items, but listed with the resume their
+  // item would offer, so the session that finishes one hands it back rather than leaving it parked.
+  const claimed = inScope.flatMap((r) => r.rows.filter((x) => x.k === 'waiting').flatMap((x) => {
+    const h = parkHolder(r, x.t, now);
+    if (!h) return [];
+    let resume = null;
+    try { resume = itemOf(r, x).actions.find(([a]) => a === 'resume') ?? null; } catch { /* no item: no resume offered */ }
+    return [{ r, t: x.t, session: h.session, need: one(String(x.t.park?.question ?? '')), resume }];
+  }));
+  return { repos, scope, items, named, putOff, off, moving, checking, waiting, held, usage, claimed };
 }
 
 // An item's actions with not-now last and never recommended: a reason an item gives it is kept as its
@@ -3586,6 +3570,8 @@ const putOffLine = (c) => (c.putOff ? ` ${c.putOff} put off with not-now, left o
 const movingLine = (c, now = Date.now()) => (c.moving ?? []).map((m) => ` Moves without you: PR #${m.pr} (${m.key}${c.named ? '' : `, ${m.r.name}`}), ${m.text}.`).join('')
   + (c.checking ?? []).map((i) => ` Checking (${i.claim.session ?? i.claim.person}): ${i.t.key}${c.named ? '' : `, ${i.r.name}`}, a check after merge ${i.claim.person ? 'claimed for them' : 'that session took on'}${i.holding ? `, ${holdingText(i.holding, now)}` : ''}.`).join('')
   + (c.waiting ?? []).map((i) => ` Waiting on ${andList(i.waitingOn)}: PR #${i.pr}${c.named ? '' : ` (${i.r.name})`}, a review requested from ${i.waitingOn.length === 1 ? 'them' : 'each'}; yours again once it is answered.`).join('')
+  + (c.claimed ?? []).map((i) => ` Claimed by session ${i.session}: ${i.t.key}${c.named ? '' : ` (${i.r.name})`}, parked on "${i.need}"${i.resume
+    ? `; once its step is done, record ${i.r.word} ${i.t.key} resume "<what was done>" hands it back to a worker and drops the claim` : ''}.`).join('')
   + (c.held ?? []).map((h) => ` Held by the orchestrator: ${h.key}${c.named ? '' : ` (${h.r.name})`}, ${h.text}.`).join('')
   + (c.usage ?? []).map((u) => ` Lifts by itself${c.named ? '' : ` (${u.r.name})`}: ${u.text}.`).join('');
 
@@ -3708,9 +3694,11 @@ function itemJson(i, now) {
     pr: Number.isInteger(pr) && pr > 0 ? pr : null,
     approve: approveOf(i.t),
     ...(i.kind === 'follow' ? { who: i.who } : {}), ...(forInfo(i) ? { fyi: true } : {}),
-    actions: i.actions.map(([action, why, note]) => ({ action, recommended: why != null, why: why ?? null, note: note ?? null, needs_text: needsText(i, action) })),
+    actions: i.actions.map((a) => actionJson(i, a)),
     contract: i.contract ?? null };
 }
+// One action `[action, why, note]` of item `i`, as `list --json` gives it.
+const actionJson = (i, [action, why, note]) => ({ action, recommended: why != null, why: why ?? null, note: note ?? null, needs_text: needsText(i, action) });
 
 // The list as data, what `list --json` prints. With `settle` it first settles what has shipped, as list
 // does (refresh), and `settled` holds the lines that says; without it, it writes nothing. `count` is
@@ -3735,6 +3723,8 @@ export function listItems({ word = null, settle = false, now = Date.now(), repos
     moving: c.moving.map(({ r, key, pr, text }) => ({ batch: r.word, key, pr, text })),
     waiting: c.waiting.map((i) => ({ batch: i.r.word, key: i.t.key, pr: i.pr, waiting_on: i.waitingOn, question: i.need })),
     held: c.held.map(({ r, key, text }) => ({ batch: r.word, key, text })),
+    claimed: (c.claimed ?? []).map((i) => ({ batch: i.r.word, key: i.t.key, session: i.session, question: i.need,
+      actions: i.resume ? [actionJson(i, [i.resume[0], null, i.resume[2]])] : [] })),
     usage: (c.usage ?? []).map(({ r, text }) => ({ batch: r.word, key: USAGE_ITEM, text, resets_at: usageResetIso(r) })), github_facts: NM.facts() };
 }
 
@@ -3851,10 +3841,14 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
   const shut = verb === 'resume' && status ? prShut(status.pr, queued.merged_at ? 'MERGED' : status.state) : null;
   if (shut) return { ok: false, line: `${r.name} ${ticket}: ${shut}` };
   const row = !r.q ? null : [...batchRows(r), ...needsRows(r)].find((y) => y.t.key === ticket);
+  // A park a session claimed has no row here (desk-q shows it waiting on that session), but a resume on
+  // it is the same as on one unclaimed: its own row is taken, and its claim dropped before the resume acts.
+  const holder = verb === 'resume' && r.q ? parkHolder(r, queued, now) : null;
+  const own = row ?? (holder ? r.rows.find((y) => y.t.key === ticket) ?? null : null);
   // A copy queued in another repo too is its duplicate item, which a drop answers whatever its own row
   // offers, and a not-now puts off beside its own row's item.
   const dup = r.q ? duplicateRow(r, ticket) : null;
-  const x = !row || verb === 'drop' ? dup ?? row : row;
+  const x = !own || verb === 'drop' ? dup ?? own : own;
   // A drop or done the ticket's own row does not take may name a put-off item by the ticket key desk-q shows.
   const offDrop = () => (verb === 'drop' ? dropPutOff(collect({ word, now, repos, reads: null }), ticket, now)
     : verb === 'done' ? donePutOff(collect({ word, now, repos, reads: null }), ticket, { word, now, repos, reads }) : null);
@@ -3882,12 +3876,15 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
   const w = runner(r);
   const tail = w.by === 'stopped' ? ` Passes are stopped in ${r.name}: nothing acts on it until they resume.` : '';
   let copiedNote = '';
+  // A claim dropped for this resume: kept dropped, and said, once it is taken; put back once refused.
+  let dropped = null;
+  const claimEnd = (ok) => (dropped ? claimAfter(r, ticket, dropped, ok, now, queueCmd) : '');
   // An action recorded on a park answers its ask (ask-ledger.mjs), by the person, in this session where
   // one is named: answer.mjs records it too where the action goes through it, and the ledger keeps the first.
   const asked = (ok) => (ok && ASK_ANSWERS.includes(verb) && x.t.state === 'parked' && x.t.park?.since && !isHeld(x.t)
     ? askAnswered(r.queuePath, { key: ticket, since: x.t.park.since, by: by === 'decider' ? 'decider' : 'person', session: process.env.CLAUDE_CODE_SESSION_ID ?? null, at: now }, { on: ledgerOnIn(r.slug), by: 'needs-you' }).map((l) => ` ${l}`).join('')
     : '');
-  const say = (ok, line, message = null) => ({ ok, line: `${r.name} ${ticket}: ${line}${ok ? tail : ''}${copiedNote}${asked(ok)}`, message });
+  const say = (ok, line, message = null) => ({ ok, line: `${r.name} ${ticket}: ${line}${ok ? tail : ''}${copiedNote}${claimEnd(ok)}${asked(ok)}`, message });
   if (TEXT_ACTIONS[verb] === 'needs' && !text.trim()) return say(false, verb === 'move' ? 'move needs the batch to move it to.' : `${verb} needs the text to record.`);
   const ans =(decision = false) => answer({ slug: r.slug, ticket, text, decision, by, list: digestList(r), via: 'needs-you', now: new Date(now) });
   // A not-now or waiting on an item tickets wait behind names who owns it, as its text. An answer or
@@ -4052,6 +4049,11 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     queued: () => { try { return JSON.parse(readFileSync(r.queuePath, 'utf8'))?.tickets?.[ticket]; } catch { return null; } },
     waitOn: (login) => { addPutOff(putOffEntry({ ticket, ...putOffKey(r, x.t, item), by: `@${login}`, at: new Date(now).toISOString(), actions: verbsOf(item) }), r.stateDir); return notNowPath(r.stateDir); },
     dropCache: () => dropThreads(join(repoStateOf(r.stateDir), 'cache'), ghRepoOf(r), x.t.result.pr) });
+  // answer.mjs and the handback leave a park claimed in the queue to its session, so that claim goes first:
+  // only the claim read above, checked under the queue lock, so one taken since is never cleared (dropHold).
+  const refused = holder ? dropHold(r, ticket, holder, queueCmd) : null;
+  if (refused) return say(false, `claimed by session ${holder.session}, and dropping its claim was refused (${refused}), so nothing was recorded.`);
+  dropped = holder;
   switch (verb) {
     case 'answer': {
       if (item.kind === 'pr') return gapsAnswer();
@@ -4275,6 +4277,8 @@ function recordRepoItem({ word, ticket, action, text = '', now, repos, reads = R
   // base itself (baseRedDone), so it is found by the record.
   const c = collect({ word, now, repos, reads: null, ciRed: ticket.startsWith(CI_RED) ? (reads ?? READS).ciRed : null,
     othersPrs: ticket === OTHERS_PRS ? (reads ?? READS).othersPrs ?? null : null,
+    // The artifacts item is found as list words it, so a not-now is keyed on the same need.
+    copies: ticket === ARTIFACTS ? (reads ?? READS).copies ?? null : null,
     baseState: ticket.startsWith(BASE_RED) && !action.startsWith('done') ? (reads ?? READS).baseState ?? null : null });
   let i = c.items.find((y) => (y.repoLevel || y.proposal || y.kind === 'step' || y.kind === 'follow' || y.blocker || y.unpromoted || y.finished || y.planFirst || y.promotion != null || y.promotionOwner != null || y.promotionApprove != null) && y.t.key === ticket)
     ?? c.checking.find((y) => y.t.key === ticket);
@@ -4465,7 +4469,8 @@ export function leftText({ word = null, now = Date.now(), repos = loadRepos(now,
 // '' with none. A park a session claimed is that session's, so collect lists it nowhere, and one put off
 // with not-now waits for its inputs to change.
 export function queuedText({ word = null, now = Date.now(), repos = loadRepos(now, word) } = {}) {
-  const left = collect({ word, now, repos, reads: null, ciRed: null }).items.filter((i) => i.queued);
+  // The copies are read, so a design published or saved since its park is worded as copied, as list words it.
+  const left = collect({ word, now, repos, reads: null, ciRed: null, copies: READS.copies }).items.filter((i) => i.queued);
   if (!left.length) return '';
   const n = left.length;
   return [`desk: ${n === 1 ? '1 item' : `${n} items`} queued for an interactive session ${n === 1 ? 'was' : 'were'} not taken in this one, so ${n === 1 ? 'it waits' : 'they wait'} for the next; /desk-needs-you lists ${n === 1 ? 'it' : 'them'}:`,

@@ -50,6 +50,7 @@ import {
   ROWS,
   SERVICE_PORT_FORM,
   TZ_ITEM_REFUSED,
+  WORKER_STARTS,
   checkRow,
   fileBudget as fileBudgetOf,
   forcedRows,
@@ -612,15 +613,25 @@ export const costsPath = () => expandHome(process.env.DESK_COSTS ?? join(deskCon
 // it with logins.mjs, which only the `logins` and `subscription` commands import. A missing file is the
 // default logins.
 export const subscriptionsPath = () => expandHome(process.env.DESK_SUBSCRIPTIONS ?? join(deskConfigRoot(), 'subscriptions.md'));
-// Every configured repo: its config file and §0 GitHub repo (the slug's, where the row is unset).
+// Every configured repo: its config file and §0 GitHub repo (the slug's, where the row is unset or
+// its config cannot be read). With `tolerant`, a config that cannot be read also carries `unreadable`.
 // Held as parseConfigFile is; each call gets a list of its own.
-export function configuredRepos(root = deskConfigRoot()) { return heldFile(['configured repos', root], () => configuredNow(root)).slice(); }
-function configuredNow(root) {
+export function configuredRepos(root = deskConfigRoot(), { tolerant = false } = {}) {
+  return heldFile(['configured repos', root, tolerant], () => configuredNow(root, tolerant)).slice();
+}
+function configuredNow(root, tolerant) {
   let slugs = [];
   try { slugs = readdirSync(join(root, 'repos')).sort(); } catch { return []; }
   return slugs.map((slug) => ({ slug, config: join(root, 'repos', slug, 'config.md') }))
     .filter((r) => existsSync(r.config))
-    .map((r) => ({ ...r, ghRepo: ghRepoOfSlug(r.slug, root) }));
+    .map((r) => {
+      if (tolerant) {
+        try { repoConfigValue(r.slug, 'gh-repo', root); } catch (e) {
+          return { ...r, ghRepo: r.slug.replace('__', '/'), unreadable: String(e?.message ?? e).split('\n')[0] };
+        }
+      }
+      return { ...r, ghRepo: ghRepoOfSlug(r.slug, root) };
+    });
 }
 // Repo `slug`'s GitHub repo: its §0 GitHub repo, else its slug's (a `none` or unreadable row reads as unset).
 export function ghRepoOfSlug(slug, root = deskConfigRoot()) {
@@ -727,9 +738,8 @@ export function admitInRepo(p, key, { by }) {
   const from = currentRepo().slug ?? '';
   const cmd = `cd ${p.root ?? `<${p.ghRepo}'s checkout>`} && DESK_ADMIT_FROM=${from} node ${join(binDir(), 'intake.mjs')} admit ${key} --by ${by}`;
   if (!p.root || !existsSync(p.root)) return { ok: false, why: `${p.ghRepo}'s checkout (its config §2 Primary repo root) is ${p.root ? `not at ${p.root}` : 'unset'}`, cmd };
-  const env = otherRepoEnv();
-  for (const k of [...PER_REPO_ENV, 'DESK_AUTOPILOT_STATE', 'AUTOPILOT_WRITE_QUEUE']) delete env[k];
-  Object.assign(env, { DESK_SLUG: p.slug ?? slugOf(p.ghRepo), DESK_REPO_DIR: p.root, DESK_REPO_ROOT: p.root, DESK_ADMIT_FROM: from });
+  const env = childRepoEnv(p.root, { drop: ['DESK_AUTOPILOT_STATE', 'AUTOPILOT_WRITE_QUEUE'] });
+  Object.assign(env, { DESK_SLUG: p.slug ?? slugOf(p.ghRepo), DESK_REPO_ROOT: p.root, DESK_ADMIT_FROM: from });
   const x = spawnSync(process.execPath, [intake, 'admit', key, '--by', by, '--json', '--assign', 'no'], { cwd: p.root, env, encoding: 'utf8', maxBuffer: 64 << 20 });
   const r = admitResult(x, key, `${p.ghRepo}'s intake is busy`);
   return r.ok ? r : { ...r, cmd };
@@ -1443,11 +1453,19 @@ export function leversFrozen(file = freezeFile()) {
 }
 
 // lever-part: effort start
-// §3b Worker effort is read by parseWorkerEffort (config-schema.mjs), only with the effort lever on.
+// §3b Worker effort is read by parseWorkerEffort (config-schema.mjs), only with the effort lever on and
+// no arm of its own drawn.
 export const DEFAULT_EFFORT = 'medium';
 export const NO_EFFORT = 'default';
-// The effort a session starting at `start` is launched at: NO_EFFORT (no --effort) with the lever off.
-export const workerEffort = (start) => (leverOn('effort') ? parseWorkerEffort(configValues('worker-effort'))[start] ?? DEFAULT_EFFORT : NO_EFFORT);
+// The effort a session starting at `start` is launched at. The arm the ticket drew (DESK_LEVER_VALUES,
+// `medium` or `low`) sets a worker start (WORKER_STARTS) alone, and any other start launches with no
+// --effort, as with the lever off. With no arm, a pin or row naming the lever (from when it was on or
+// off) launches at §3b Worker effort, and the lever off at NO_EFFORT (no --effort).
+export function workerEffort(start, env = process.env) {
+  const arm = leverValue('effort', env);
+  if (EFFORTS.includes(arm)) return WORKER_STARTS.includes(start) ? arm : NO_EFFORT;
+  return leverOn('effort', levers(env)) ? parseWorkerEffort(configValues('worker-effort'))[start] ?? DEFAULT_EFFORT : NO_EFFORT;
+}
 // lever-part: effort end
 
 // §3b Codex review, read by parseCodexReview (config-schema.mjs): every role with the codex lever on,
@@ -1641,6 +1659,14 @@ function defaultBranchFrom() {
   if (own.value != null) return { ...own, value: expandHome(own.value) };
   return { value: resolve({ id: 'default-branch', fallback: rowDefault('default-branch') }), source: 'default', fromRow: false };
 }
+// §3b Cloud sessions fetch design refs: `yes` or `no` as set, else the schema's `unknown`,
+// so an unset or unreadable row keeps design tickets out of the cloud. `get cloud-design-fetch` reads it.
+function cloudDesignFetchFrom() {
+  const own = configValueFrom(parseConfig(), 'cloud-design-fetch');
+  const v = String(own.value ?? '').trim().toLowerCase();
+  if (v === 'yes' || v === 'no') return { ...own, value: v };
+  return { value: rowDefault('cloud-design-fetch'), source: own.value == null ? 'default' : own.source, fromRow: own.fromRow };
+}
 export { deskHome };
 // desk's own source checkout, as install.sh records it, or null.
 export function sourceCheckout() {
@@ -1714,6 +1740,18 @@ export const queueFile = () => expandHome(process.env.DESK_QUEUE ?? batchPaths(r
 // The repo's exits folder, whichever batch this is: a worker's exit file renamed in here wakes the
 // supervisor's next tick (spawn-worker.sh writes it, supervisor.mjs watches and empties it).
 export const exitsDir = () => join(repoStateOf(stateDir()), 'exits');
+// Wakes repo `slug`'s supervisor for `ticket` as a worker's exit does: a <ticket>.<ts>w.json file in that
+// repo's exits folder (the `w` keeps it from sharing a name with a worker exit's in the same second).
+// The woken round passes the batch holding the ticket (supervisor.mjs exitBatches). A repo with no state
+// folder here has no supervisor to wake, and throws. -> the file.
+export function wakeBatch(slug, ticket) {
+  if (!SAFE_ID.test(String(slug)) || !SAFE_ID.test(String(ticket)) || `${slug}${ticket}`.includes('..')) throw new Error(`not a repo and ticket to wake: ${slug} ${ticket}`);
+  if (!existsSync(batchPaths(slug).state)) throw new Error(`${slug} has no autopilot state on this computer (${batchPaths(slug).state})`);
+  const at = new Date();
+  const file = join(batchPaths(slug).state, 'exits', `${ticket}.${Math.floor(at.getTime() / 1000)}w.json`);
+  writeJsonAtomic(file, { wake: 'lock-offer', ticket, at: at.toISOString() });
+  return file;
+}
 // The repo's cache folder on disk, whichever batch this is: a worker's Node compile cache, Jest cache
 // and test runs' temporary output go here rather than to a tmpfs /tmp (spawn-worker.sh, with-lock.sh).
 export const cacheDir = () => join(repoStateOf(stateDir()), 'cache');
@@ -2533,10 +2571,15 @@ export const oomKills = (dmesg) => String(dmesg).split('\n').filter((l) => /out 
 
 // What harmStep reads on this computer: swap from /proc/meminfo, OOM-killer lines from dmesg, /tmp
 // when it is a tmpfs, and on WSL the VM's footprint against MemTotal, which is its .wslconfig grant.
-// Each is null where it cannot be read; off Linux none is read (oom undefined).
-export function harmSample() {
-  // Off Linux there is no swap figure, kernel log or tmpfs to read: nothing is watched, and nothing said.
-  if (platform() !== 'linux') return { swapGiB: null, oom: undefined, tmpGiB: null, tmpInodes: null, vmmem: null };
+// Each is null where it cannot be read. On macOS only swap is read, `sysctl vm.swapusage`'s used
+// figure through `load`, leases.mjs sampleLoad, which the caller passes: leases.mjs run as a CLI
+// imports this module, so importing it here would never settle. Elsewhere off Linux none is read
+// (oom undefined). `plat` is tests'.
+export function harmSample({ plat = platform(), load = null } = {}) {
+  // macOS has no kernel OOM log or tmpfs to read here; its pressure level stays with admission.mjs.
+  if (plat === 'darwin') return { swapGiB: load?.({ platform: 'darwin' }).swap_used_gb ?? null, oom: undefined, tmpGiB: null, tmpInodes: null, vmmem: null };
+  // Elsewhere off Linux there is nothing to read: nothing is watched, and nothing said.
+  if (plat !== 'linux') return { swapGiB: null, oom: undefined, tmpGiB: null, tmpInodes: null, vmmem: null };
   const m = linuxMeminfo();
   const swapGiB = m?.SwapTotal != null && m?.SwapFree != null ? (m.SwapTotal - m.SwapFree) / GiB : null;
   const vmmem = m && wslOrNot() ? vmmemOf(m) : null;
@@ -3539,6 +3582,14 @@ export const PATH_VARS = Object.keys(PATHS);
 // command's start, and `--batch <name>` may come before the subcommand, so they cannot hold alone.
 export const WORKER_DENIED_WRITES = ['machine write', 'machine set', 'machine calibrate', 'machine wslconfig', 'costs write', 'logins set', 'logins default', 'logins remove', 'subscription set', 'subscription default', 'subscription add', 'subscription remove', 'subscription model', 'levers freeze', 'levers thaw', 'repo set', 'row set'];
 export const PER_REPO_ENV = ['DESK_BATCH', ...Object.keys(PATHS).filter((k) => !MACHINE_PATHS.includes(k)), ...Object.keys(IDENTITY)];
+// The environment for a child run for another repo: otherRepoEnv without PER_REPO_ENV or the `drop`
+// keys, and pointed at that repo's checkout `root` where one is given.
+export function childRepoEnv(root, { env = process.env, drop = [] } = {}) {
+  const out = otherRepoEnv(env);
+  for (const k of [...PER_REPO_ENV, ...drop]) delete out[k];
+  if (root) out.DESK_REPO_DIR = root;
+  return out;
+}
 export const shellQuote = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
 
 // `desk-env levers freeze|thaw`: sets or clears the freeze file and says so. Returns the lever log
@@ -3635,7 +3686,7 @@ function permRow(id) {
 // default-branch honours a batch's base (inherited as DESK_DEFAULT_BRANCH), so a worker that asks for
 // <default> gets the branch its batch targets, not the config row.
 export function rowValue(id, rows = CONFIG_ROWS) {
-  const r = id === 'default-branch' ? defaultBranchFrom() : id === 'suite-weight' ? suiteWeightFrom(parseConfig()) : configValueFrom(parseConfig(), id, rows);
+  const r = id === 'default-branch' ? defaultBranchFrom() : id === 'cloud-design-fetch' ? cloudDesignFetchFrom() : id === 'suite-weight' ? suiteWeightFrom(parseConfig()) : configValueFrom(parseConfig(), id, rows);
   return { ...r, value: expandHome(r.value) ?? null };
 }
 // A declared row's value, read as `get --json` reads it, so an unread row (§4 People's) reads too; null unset.

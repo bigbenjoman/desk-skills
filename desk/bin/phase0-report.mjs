@@ -261,6 +261,8 @@ const startRecords = (x, pin = null) => {
     levers: Array.isArray(s?.levers) ? s.levers : null, claude_version: s?.claude_version ?? null,
     lever_fp: s?.lever_fp ?? null, system_bytes: s?.system_bytes ?? null, prompt_bytes: s?.prompt_bytes ?? null,
     agents_bytes: s?.agents_bytes ?? null, desk_read_bytes: read ?? null,
+    // The model and effort it was launched with, as its spawn line names them (`default`: none passed).
+    ...(s?.model != null ? { model: s.model } : {}), ...(s?.effort != null ? { effort: s.effort } : {}), ...(s?.escalate ? { escalate: s.escalate } : {}),
     ...(s?.model_fallback ? { model_fallback: s.model_fallback } : {}),
     ...(s?.finder_fallback ? { finder_fallback: s.finder_fallback } : {}),
     ...models[i],
@@ -484,6 +486,9 @@ export function ticketRow({ q, state, slug, batch = null, t, records, ciRuns = n
     // arm it drew.
     pin_mismatch: off.length > 0,
     ...(off.length && off.every((s) => s.worker_fallback && !offPin(t, { ...s, model_fallback: null })) ? { worker_fallback_only: true } : {}),
+    // `model_fallback_only` where each is off it for nothing but a model fallback of any lever, which a
+    // same_model lever's evaluation keeps in the arm it drew and counts as a launch on another model.
+    ...(off.length && off.every((s) => !offPin(t, { ...s, model_fallback: null })) ? { model_fallback_only: true } : {}),
     // What the starts after the first cost, as a share of `cost`, by cause and failure class (rework.mjs).
     rework_share: rework.share, rework_cost: rework.cost, rework_by_cause: rework.by_cause, rework_by_class: rework.by_class,
     rework_starts: rework.starts,
