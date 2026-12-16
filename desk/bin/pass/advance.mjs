@@ -357,8 +357,11 @@ export function* decideAdvance(s) {
   const pauseCap = s.lockAware ? suiteHoldMs(t.stage) : SUITE_WAIT_CEILING_MS;
   const sinceProgress = s.now - Date.parse(t.progress_at);
   const waiting = !hungOver && wrote && live && waitOnly(log.raw, from);
+  // An unread process-cwd list ('cwds-unread') holds nothing, as no wait does; it is kept only to say so.
+  let cwdsUnread = false;
+  const readWait = (w) => { if (w === 'cwds-unread') { cwdsUnread = true; return null; } return w; };
   const lockWait = waiting && !done && !handoff && !reboot
-    ? yield { type: 'suite-wait', key: t.key, worktree: t.worktree } : null;
+    ? readWait(yield { type: 'suite-wait', key: t.key, worktree: t.worktree }) : null;
   // When it last wrote anything but waiting (a heartbeat, a wait call, harness bookkeeping): the restart
   // check (pass/deadlines.mjs hungFor) reads a worker with nothing else for twice its deadline as hung.
   // Only for a worker still at work: one that has ended is the exit handling's. With the registry unread,
@@ -384,6 +387,7 @@ export function* decideAdvance(s) {
     held = null;
     endWhy = !registry.read ? 'it wrote output, read as progress with the session registry unread'
       : lockWait === 'unknown' ? 'it wrote only waiting, read as progress with its worktree\'s processes unread'
+      : cwdsUnread ? 'it wrote only waiting, read as progress with its processes\' working directories unread'
       : waiting ? 'its suite and test-lock waits are over' : 'it wrote output other than waiting';
     // Only where the lever, on, would still hold it: up to its hold past the deadline.
     if (lockHeld && sinceProgress >= progressMs(t.stage) && sinceProgress < progressMs(t.stage) + suiteHoldMs(t.stage)) {
@@ -400,14 +404,15 @@ export function* decideAdvance(s) {
     const idle = (t.idle_passes ?? 0) + 1;
     const stall = idle >= WEDGE_PASSES && !done && !handoff && !reboot;
     // Held since the first pass that found it so; the ceiling counts from then.
-    const waitOn = stall ? yield { type: 'suite-wait', key: t.key, worktree: t.worktree } : null;
+    const waitOn = stall ? readWait(yield { type: 'suite-wait', key: t.key, worktree: t.worktree }) : null;
     const since = waitOn ? (t.suite_wait_since ?? s.now) : null;
     const overCeiling = since != null && s.now - since > SUITE_WAIT_CEILING_MS;
     if (s.lockAware && since == null && t.suite_wait_since != null) suitePaused = Math.min(Math.max(0, s.now - t.suite_wait_since), pauseCap);
     yield set(t.key, `idle_passes=${idle}`, ...(since !== (t.suite_wait_since ?? null) ? [`suite_wait_since=${since}`] : []));
     held = since;
     holdWhat = waitOn ? `quiet for ${idle} passes, ${SUITE_WAIT_TEXT[waitOn]}` : '';
-    endWhy = 'its log went quiet, with no suite or test-lock wait read';
+    endWhy = cwdsUnread ? 'its log went quiet, with its processes\' working directories unread'
+      : 'its log went quiet, with no suite or test-lock wait read';
     if (waitOn && !overCeiling) {
       yield say(t.key, 'quiet', `${t.key}: quiet for ${idle} passes, ${SUITE_WAIT_TEXT[waitOn]}`);
     } else if (stall && registry.read) {

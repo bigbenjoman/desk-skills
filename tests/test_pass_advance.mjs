@@ -513,6 +513,14 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
   const heldFor = (key) => waiting(key, [beat(30)], { fields: { suite_wait_since: NOW - 10 * 60000 } });
   t('DS-1695 AC2 a hold ended with its worktree\'s processes unread says so', j(holdSaid(advance(heldFor('L-1l'), { 'suite-wait': 'unknown' }))),
     j(['L-1l: liveness-lock-aware hold on its progress wait ended at Stage 4/9 after 10 minutes: it wrote only waiting, read as progress with its worktree\'s processes unread']));
+  const cwdsOff = advance(heldFor('L-1o'), { 'suite-wait': 'cwds-unread' });
+  t('DS-1695 AC2 a hold ended with its processes\' working directories unread says so, holding nothing', j([holdSaid(cwdsOff), sets(cwdsOff).filter((f) => /^suite_/.test(f))]),
+    j([['L-1o: liveness-lock-aware hold on its progress wait ended at Stage 4/9 after 10 minutes: it wrote only waiting, read as progress with its processes\' working directories unread'], ['suite_wait_since=null']]));
+  const quietCwds = waiting('L-1p', [], { fields: { idle_passes: 5, suite_wait_since: NOW - 20 * 60000 } });
+  const quietCwdsOn = advance(quietCwds, { 'suite-wait': 'cwds-unread' });
+  t('DS-1695 AC2 a quiet hold ended with its processes\' working directories unread says so, holding nothing as no wait does',
+    j([holdSaid(quietCwdsOn), types(quietCwdsOn).includes('kill')]),
+    j([['L-1p: liveness-lock-aware hold on its progress wait ended at Stage 4/9 after 20 minutes: its worker was stopped as wedged'], types(advance({ ...quietCwds, t: { ...quietCwds.t, key: 'L-1q' } }, { 'suite-wait': null })).includes('kill')]));
   t('DS-1695 AC2 a hold ended with the session registry unread says so', j(holdSaid(advance({ ...heldFor('L-1m'), registry: registryView({ why: 'claude agents failed' }) }))),
     j(['L-1m: liveness-lock-aware hold on its progress wait ended at Stage 4/9 after 10 minutes: it wrote output, read as progress with the session registry unread']));
   t('DS-1695 with the lever off no hold line is said', j([holdSaid(shadow), holdSaid(advance({ ...ended, lockAware: false }, { 'suite-wait': null }))]), '[[],[]]');
