@@ -7226,7 +7226,7 @@ BASE_TOOK = attempts - attemptsBeforeBase;
 // A conversation that holds it is the person's step (they end it); a claim lock held only for now
 // clears by itself, so it waits on the next pass (rerun).
 function holdForTalk(key, talk, cause = 'step') {
-  busyNow.add(key);
+  busyNow.set(key, cause);
   if (!DRY) q('set', key, `worktree_busy=${JSON.stringify({ why: talk, at: PASS_AT })}`);
   sayWait(cause, `${key}: WORKTREE IN USE — ${talk}, so no worker was spawned. The next pass looks again`);
 }
