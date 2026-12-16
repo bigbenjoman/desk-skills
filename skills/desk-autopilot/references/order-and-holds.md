@@ -233,9 +233,12 @@ with `status` `idle`: keep the loop going. Two states come to you as an exit 11,
   never leaves a ticket held. **Where the
   driver is not running** (no merge grants), the pass releases it itself, as the driver would, and
   says so under `released:`; it comes to you only when the queue refuses that release, and then you
-  run `queue.mjs set <TICKET> state=triaged park=null held_by=null`, then `queue.mjs front <TICKET>`.
+  run `queue.mjs release <TICKET>`, which releases a hold once the queue records every blocker merged
+  (and refuses, naming them, while one has not), back to triaged at the front of the spawn order.
   That is the one manual release, and only once GitHub shows every blocker merged: never because "it
-  probably does not really depend on it".
+  probably does not really depend on it". A blocker left waiting for a worker on its own merged PR
+  (a plan seeded over it, say) is recorded done by `queue.mjs merged <BLOCKER> --pr <n>`, and what waits
+  on it is then released as above.
 - **STUCK**: a blocker can no longer merge on its own (it failed, is parked for its own reason,
   finished with no PR, or its PR was closed unmerged). The user decides: re-run or finish the
   blocker, release the ticket anyway, or drop it. Of those blockers, a failed or parked one is
