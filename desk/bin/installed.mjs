@@ -113,7 +113,8 @@ export const oldCode = (version, installed = readInstalled()) => Boolean(install
 // `dirty` means a tracked file differs from the commit; untracked files are not installed code.
 // With a release folder, the same record is written into it as release.json, which rollback reads.
 function record(src, release = null) {
-  const git = (...a) => spawnSync('git', ['-C', src, ...a], { encoding: 'utf8' });
+  // No timeout: an install waits for git rather than recording a slow checkout as unversioned.
+  const git = gitIn(src, 0);
   const head = git('rev-parse', 'HEAD');
   const at = new Date().toISOString();
   const v = head.status === 0
@@ -140,11 +141,26 @@ function movedFrom(git, from, v) {
   if (!SHA.test(from ?? '') || !SHA.test(v.commit) || from === v.commit) return {};
   const skip = (why) => ({ why: `the move ${from.slice(0, 12)} -> ${v.commit.slice(0, 12)} is not recorded for the release watch: ${why}` }); // cut-ok: a sha
   if (v.dirty) return skip('the checkout has uncommitted changes');
-  if (git('merge-base', '--is-ancestor', from, v.commit).status !== 0) return skip(`${from.slice(0, 12)} is not an ancestor of it`); // cut-ok: a sha
-  if (git('merge-base', '--is-ancestor', v.commit, MAIN_REF).status !== 0) return skip(`it is not on ${MAIN_REF.replace('refs/remotes/', '')}`);
-  const n = git('rev-list', '--first-parent', '--count', `${from}..${v.commit}`);
-  const merges = Number(n.stdout.trim());
-  return n.status === 0 && Number.isInteger(merges) ? { move: { at: v.at, from, to: v.commit, merges } } : skip('the merges between them could not be counted');
+  const f = forwardOnMain(git, from, v.commit);
+  return f.why ? skip(f.why) : { move: { at: v.at, from, to: v.commit, merges: f.merges } };
+}
+// A git runner on checkout `dir`, as forwardOnMain takes it; a timeout of 0 waits for git.
+export const gitIn = (dir, timeout = 10_000) => (...a) => spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8', timeout });
+// main's own commits after `from` up to `to`, first parent only, as the auto-release counts them, in the
+// checkout `git` runs on (gitIn), or null when git could not count them.
+export function mainCommitsBetween(git, from, to) {
+  const n = git('rev-list', '--first-parent', '--count', `${from}..${to}`);
+  const count = Number(String(n.stdout ?? '').trim());
+  return n.status === 0 && Number.isInteger(count) ? count : null;
+}
+// Whether `to` is a move forward from `from` along origin/main in the checkout `git` runs on (gitIn):
+// {merges}, main's own commits between them, first parent only, as the auto-release counts them; else
+// {why} it is no release. The release watch's record and the app's "Desk updated" toast both ask it.
+export function forwardOnMain(git, from, to) {
+  if (git('merge-base', '--is-ancestor', from, to).status !== 0) return { why: `${String(from).slice(0, 12)} is not an ancestor of it` }; // cut-ok: a sha
+  if (git('merge-base', '--is-ancestor', to, MAIN_REF).status !== 0) return { why: `it is not on ${MAIN_REF.replace('refs/remotes/', '')}` };
+  const merges = mainCommitsBetween(git, from, to);
+  return merges != null ? { merges } : { why: 'the merges between them could not be counted' };
 }
 // Records the move in the release watch's releases.jsonl, the one row a release gets whoever installed it.
 async function recordMove(move) {
@@ -266,13 +282,14 @@ export function driverArgs(args) {
 // The batch state directories under ~/.desk-autopilot whose merge driver is alive: each repo's standing
 // batch (`batch` null), then its named batches under `batches/<name>/`, after the repo's one driver. A
 // driver is listed once, at the first lock it holds: the repo's one driver holds the repo's lock and
-// points the lock of each batch it merges for.
-function runningDrivers(root) {
+// points the lock of each batch it merges for. Each is { slug, batch, dir, pid, lock }: `lock` names
+// the lock in `dir` it holds, which lockVersion reads.
+export function runningDrivers(root = join(E.HOME, '.desk-autopilot')) {
   const out = [];
   const seen = new Set();
-  const add = (slug, batch, dir, lock) => {
+  const add = (slug, batch, dir, lock = BATCH_LOCK) => {
     const pid = lockPid(dir, lock);
-    if (pid && alive(pid) && !seen.has(pid)) { seen.add(pid); out.push({ slug, batch, dir, pid }); }
+    if (pid && alive(pid) && !seen.has(pid)) { seen.add(pid); out.push({ slug, batch, dir, pid, lock }); }
   };
   for (const slug of existsSync(root) ? readdirSync(root).sort() : []) {
     add(slug, null, join(root, slug), E.REPO_DRIVER_LOCK);
@@ -430,11 +447,10 @@ function loadedAgents(dir, units) {
 const agentLoaded = (label) => (backend() === 'systemd'
   ? systemctl('is-active', '--quiet', `${label}.timer`).status === 0
   : spawnSync('launchctl', ['print', `${launchdDomain()}/${label}`]).status === 0);
-// The repo's name as desk-q shows it: owner/name where another configured repo shares its name. An
-// unreadable config elsewhere must not stop the other agents' reloads, so that falls back to the slug.
+// The repo's name as desk-q shows it: owner/name where another configured repo shares its name.
+// configuredRepos reads an unreadable config by its slug rather than throwing, so one cannot stop this.
 const repoWord = (slug) => {
-  let slugs;
-  try { slugs = E.configuredRepos().map((r) => r.slug); } catch { return slug.replace('__', '/'); }
+  const slugs = E.configuredRepos().map((r) => r.slug);
   return slugs.includes(slug) ? E.shownNames(slugs)[slugs.indexOf(slug)] : E.shortName(slug);
 };
 // install.sh counts each `could not be reloaded` line as a warning.
