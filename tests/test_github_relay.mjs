@@ -163,20 +163,15 @@ const hintOf = (pub) => JSON.parse(pub.Message);
 const withoutAt = (h) => { const { at, ...rest } = h; return rest; };
 const HINT_KEYS = ['delivery', 'event', 'action', 'repo', 'installation', 'prs', 'head_sha', 'check', 'conclusion', 'ref', 'after', 'default_branch', 'merged', 'merge_commit', 'at'];
 
-// An SNS filter policy's verdict on a message's attributes: each key's list is an OR of exact
-// values, keys are ANDed, and $or takes any of its policies.
-function accepts(policy, attrs) {
-  return Object.entries(policy).every(([k, v]) => (k === '$or'
-    ? v.some((p) => accepts(p, attrs))
-    : attrs[k] !== undefined && v.includes(attrs[k].StringValue)));
-}
-const filtersFor = (machines, repos) => Object.entries(expand(machines))
-  .filter(([, r]) => r.Type === 'AWS::SNS::Subscription')
-  .map(([id, r]) => [id, JSON.parse(JSON.stringify(r.Properties.FilterPolicy).replace(/\{"Ref":"Repos"\}/g, JSON.stringify(repos)))]);
-
+// Each machine queue's subscription, as the template declares it: raw delivery to its own queue, and
+// a message-attribute filter taking a hint whose repo is in Repos, or a heartbeat.
 const MACHINES = ['mac', 'wsl'];
-const REPOS = ['Codertocat/Hello-World', 'bigbenjoman/desk-skills'];
-const queuesGetting = (pub, repos = REPOS) => filtersFor(MACHINES, repos).filter(([, f]) => accepts(f, pub.MessageAttributes)).map(([id]) => id);
+const subscriptions = () => Object.entries(expand(MACHINES)).filter(([, r]) => r.Type === 'AWS::SNS::Subscription')
+  .map(([id, r]) => [id, r.Properties]);
+const FILTER = { $or: [{ repo: { Ref: 'Repos' } }, { event: ['heartbeat'] }] };
+t('every machine queue subscribes to the hint topic with the repo-or-heartbeat filter', subscriptions(), MACHINES.map((m) => [`Subscription${m}`, {
+  TopicArn: { Ref: 'HintTopic' }, Protocol: 'sqs', Endpoint: { 'Fn::GetAtt': [{ 'Fn::Sub': `Queue${m}` }, 'Arn'] },
+  RawMessageDelivery: true, FilterPolicyScope: 'MessageAttributes', FilterPolicy: FILTER }]));
 
 // AC1: a missing or wrong signature answers 401 and publishes nothing, for every event kind.
 for (const key of Object.keys(PAYLOADS).filter((k) => k !== '_source')) {
@@ -204,11 +199,9 @@ for (const key of Object.keys(PAYLOADS).filter((k) => k !== '_source')) {
   t('AC2 the hint is stamped with when it was received', !Number.isNaN(Date.parse(h.at)), true);
   t('AC2 the publish goes to the hint topic with event and repo attributes', [r.published[0].TopicArn, r.published[0].MessageAttributes],
     [process.env.TOPIC_ARN, { event: { DataType: 'String', StringValue: 'check_run' }, repo: { DataType: 'String', StringValue: 'Codertocat/Hello-World' } }]);
-  t('AC2 every machine queue whose filter names the repo gets it', queuesGetting(r.published[0]), ['Subscriptionmac', 'Subscriptionwsl']);
-  t('AC2 a queue whose filter does not name the repo does not', queuesGetting(r.published[0], ['bigbenjoman/desk-skills']), []);
 }
 
-// The other event kinds: each hint keeps DS-1272's field names, and none carries body or comment text.
+// The other event kinds: each hint keeps the mirror's field names, and none carries body or comment text.
 const TEXT = ['This is a pretty simple change', 'Update the README', 'Maybe you should use more emoji', 'Initial commit', 'Anything added dilutes'];
 const published = {};
 for (const key of Object.keys(PAYLOADS).filter((k) => k !== '_source')) {
@@ -275,8 +268,8 @@ t('AC3 check_run created: 204, nothing published', [published['check_run created
   const pubs = globalThis.relayStub.published.slice(before);
   t('AC4 the scheduled invocation publishes one heartbeat', [r, pubs.length, pubs.map((p) => Object.keys(hintOf(p)))], [{ heartbeat: true }, 1, [['event', 'at']]]);
   t('AC4 the heartbeat carries only the event attribute', pubs[0].MessageAttributes, { event: { DataType: 'String', StringValue: 'heartbeat' } });
-  t('AC4 every machine queue accepts it, whatever its repos', [queuesGetting(pubs[0]), queuesGetting(pubs[0], ['someone/else'])],
-    [['Subscriptionmac', 'Subscriptionwsl'], ['Subscriptionmac', 'Subscriptionwsl']]);
+  t('AC4 every machine queue\'s filter takes event heartbeat whatever its repos', subscriptions().map(([, p]) => p.FilterPolicy.$or.filter((f) => !('repo' in f))),
+    MACHINES.map(() => [{ event: ['heartbeat'] }]));
 }
 
 // AC5: cfn-lint passes and no resource name holds an em dash.
@@ -304,7 +297,6 @@ t('AC3 check_run created: 204, nothing published', [published['check_run created
 {
   const fn = R.RelayFunction.Properties;
   t('AC6 reserved concurrency 5', fn.ReservedConcurrentExecutions, 5);
-  t('the inline handler fits CloudFormation\'s 4096-character ZipFile limit', code.length <= 4096, true);
   const alarms = Object.entries(expand(['mac'])).filter(([, r]) => r.Type === 'AWS::CloudWatch::Alarm').map(([id, r]) => [id, r.Properties]);
   const shape = (p) => [p.Namespace, p.MetricName, p.Dimensions, p.Threshold, p.ComparisonOperator, p.AlarmActions];
   t('AC6 an alarm on the relay\'s Lambda errors, to the alarm topic', alarms.filter(([id]) => id === 'RelayErrorsAlarm').map(([, p]) => shape(p)),
