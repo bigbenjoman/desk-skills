@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync,
 import { join, dirname } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { advanceRequests, capacities, claudeAncestor, dropRequests, kindMode, leaseCli, listRow, olderWaiters, poolOf, release, releasePreviews, resumableRequests, sampleLoad, slotPools, tryAcquire, waitFields } from '../desk/bin/leases.mjs';
+import { advanceRequests, capacities, claudeAncestor, declineOffers, dropRequests, kindMode, leaseCli, listRow, olderWaiters, poolOf, release, releasePreviews, resumableRequests, sampleLoad, slotPools, tryAcquire, waitFields } from '../desk/bin/leases.mjs';
 import { decidePrStatus } from '../desk/bin/pass/pr-status.mjs';
 import { latestPerCheck, normaliseRollup } from '../desk/bin/gate.mjs';
 import { previewLabel, psRows } from '../desk/bin/desk-env.mjs';
@@ -1290,6 +1290,49 @@ try {
         const offered = (light) => advanceRequests({ env: denv(), dir: d, caps: { ...caps1, light } }).map((q) => [q.offered != null, q.misses]);
         t('DS-1149 a slot offered to an away request is withdrawn once the pool has no room for it, with no miss, and offered again when it has',
           [offered(2), offered(1), events(d, 'withdraw').length, offered(2)], [[[true, 0]], [[false, 0]], 1, [[true, 0]]]);
+      }
+      // DS-1700 AC1: an offer wakes the batch of the ticket it is held for, and the wake is logged.
+      {
+        const d = fresh(); const x = holdD(d); const r = owner(); const b = owner();
+        askD(d, r, { resume: 'DS-13' }); r.kill(); await exited(r);
+        const woke = [];
+        const wenv = { ...denv(), wakeBatch: (repo, ticket) => { woke.push([repo, ticket]); return `/exits/${ticket}.1.json`; } };
+        freeD(d, x);
+        tryAcquire({ kind: 'slot', key: 'light', units: 1, ttl: 600, label: 'run b', pid: b.pid, queue: { worktree: '/w/b', cmd: 'c1', express: false } }, { env: wenv, dir: d, caps: caps1 });
+        t('DS-1700 AC1 the slot offered to an away request wakes its ticket\'s batch once, logged as wake with the file',
+          [woke, events(d, 'wake').map((e) => [e.resumable.ticket, e.file])], [[['acme__web', 'DS-13']], [['DS-13', '/exits/DS-13.1.json']]]);
+        tryAcquire({ kind: 'slot', key: 'light', units: 1, ttl: 600, label: 'run b', pid: b.pid, queue: { worktree: '/w/b', cmd: 'c1', express: false } }, { env: wenv, dir: d, caps: caps1 });
+        t('DS-1700 a slot already offered wakes nothing again', woke.length, 1);
+        // AC2: the pass ran with the offer standing and did not resume the ticket: the slot goes on at once.
+        const [{ offered }] = resumableRequests({ dir: d });
+        t('DS-1700 AC2 an offer made since the one declined is kept', declineOffers([{ repo: 'acme__web', ticket: 'DS-13', offered: '2000-01-01T00:00:00.000Z', why: 'x' }], { dir: d }), 0);
+        const n = declineOffers([{ repo: 'acme__web', ticket: 'DS-13', offered, why: 'DS-13 is parked and this pass did not resume it' }], { dir: d });
+        t('DS-1700 AC2 a declined offer is taken back, counted as a miss and logged with why, and the next request is granted at once',
+          [n, resumableRequests({ dir: d }).map((q) => [q.offered, q.passed != null, q.misses]), events(d, 'decline').map((e) => e.why), !!askD(d, b, { wt: '/w/b' }).lease],
+          [1, [[null, true, 1]], ['DS-13 is parked and this pass did not resume it'], true]);
+      }
+      {
+        const d = fresh(); const x = holdD(d); const r = owner();
+        askD(d, r, { resume: 'DS-14' }); r.kill(); await exited(r);
+        freeD(d, x);
+        const rows = advanceRequests({ env: { ...denv(), wakeBatch: () => { throw new Error('no exits folder'); } }, dir: d });
+        t('DS-1700 AC3 a wake that cannot be made is logged and the offer stands, to miss after lock-handoff-min as before',
+          [rows.map((q) => q.offered != null), events(d, 'wake').map((e) => e.failed)], [[true], ['no exits folder']]);
+      }
+      // desk-env's wakeBatch: a worker exit's file in the owning repo's exits folder, which the supervisor watches.
+      {
+        const home = fresh(); mkdirSync(home, { recursive: true });
+        const wake = (repo, ticket) => spawnSync(process.execPath, ['--input-type=module', '-e',
+          `import { wakeBatch } from ${JSON.stringify(join(root, 'desk/bin/desk-env.mjs'))}; console.log(wakeBatch(${JSON.stringify(repo)}, ${JSON.stringify(ticket)}));`],
+        { encoding: 'utf8', cwd: home, env: { ...env(), HOME: home } });
+        const none = wake('acme__web', 'DS-15');
+        const ex = join(home, '.desk-autopilot', 'acme__web', 'exits');
+        t('DS-1700 AC3 a repo with no autopilot state here has no supervisor to wake: nothing is written', [none.status !== 0, existsSync(join(home, '.desk-autopilot'))], [true, false]);
+        mkdirSync(join(home, '.desk-autopilot', 'acme__web'), { recursive: true });
+        const w = wake('acme__web', 'DS-15');
+        t('DS-1700 AC1 wakeBatch writes <ticket>.<ts>w.json in the repo\'s exits folder, as a worker exit does, and leaves no temporary file',
+          [w.status, /^DS-15\.\d+w\.json$/.test(readdirSync(ex).join(' ')), w.stdout.trim().startsWith(ex)], [0, true, true]);
+        t('DS-1700 a repo or ticket that is not a safe name wakes nothing', [wake('../x', 'DS-1').status !== 0, wake('acme__web', '../DS-1').status !== 0, readdirSync(ex).length], [true, true, 1]);
       }
       // AC4: the pass drops the away request of an ended ticket; one whose run is live stays.
       {

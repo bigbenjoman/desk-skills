@@ -18,8 +18,8 @@
 //                               on would have tried the repair lane). A
 //                               lock run's grant line names the release that took it (`release`). With
 //                               lock-durable-requests on, a resumable place: keep (its owner left, and it
-//                               stays), resume (its resume took it back), offer, miss, requeue and idle
-//                               (the handoff of a freed slot to its resume, below)
+//                               stays), resume (its resume took it back), offer, wake, miss, decline,
+//                               requeue and idle (the handoff of a freed slot to its resume, below)
 //
 // <dir> is DESK_LEASE_DIR, else ~/.desk-autopilot/machine. A lease's owner is a pid and that process's
 // start time, read inside the store lock, so a lease whose owner has exited, or whose pid now belongs
@@ -393,20 +393,23 @@ export function logEvent(entry, { dir = leaseDir() } = {}) {
 }
 
 // fn(store, log) reads and changes the store under its lock; the store is written after if it changed,
-// and each entry fn logged is appended with how long the lock was held. -> fn's result.
-export function withStore(dir, fn) {
+// and each entry fn logged is appended with how long the lock was held, then handed to `after`, where
+// given, once the lock is let go. -> fn's result.
+export function withStore(dir, fn, after = null) {
   const file = storeFile(dir);
   const lockDir = lockStore(dir);
   const t0 = performance.now();
+  const entries = [];
+  let out;
   try {
     const store = readStore(file);
     const was = JSON.stringify(store);
-    const entries = [];
-    const out = fn(store, (e) => entries.push(e));
+    out = fn(store, (e) => entries.push(e));
     if (JSON.stringify(store) !== was) writeJsonAtomic(file, store);
     appendLog(dir, entries, Math.round(performance.now() - t0));
-    return out;
   } finally { unlock(lockDir); }
+  after?.(entries);
+  return out;
 }
 
 const brief = (l) => ({ id: l.id, kind: l.kind, key: l.key, units: l.units, owner: l.owner, label: l.label });
@@ -451,8 +454,10 @@ const ownerStarts = (store, env, more = []) => startTimes([...store.leases.flatM
 // (`requeued`, the time its place now counts from); one that misses again after that is `idle`: it keeps
 // its place for its resume but is offered no more slots, so a request whose pass has stopped cannot hold
 // slots for ever. The pass drops the away wants of tickets
-// that ended (dropRequests) and moves their handoffs on each run (advanceRequests), so its cadence plus a
-// resume's start-up must stay well under lock-handoff-min.
+// that ended (dropRequests) and moves their handoffs on each run (advanceRequests). Each offer wakes the
+// batch of the ticket it is held for (wakeOffered), so its resume starts within a tick rather than at the
+// batch's next timed pass; a pass that runs with the offer standing and does not resume the ticket hands
+// the slot on (declineOffers), and an offer whose batch was not woken waits out lock-handoff-min.
 const REJOIN_S = 120;
 const MISSES_BEFORE_BACK = 2;
 const iso = (t) => new Date(t).toISOString();
@@ -548,6 +553,17 @@ function settleOrder(store, log, p, w, order, t) {
     log({ event: 'pass-over', ...wantBrief(x), by: w.want, passed_over: x.passedOver, limit: order.passLimit });
   }
 }
+// Takes the slot offered to away want `w` back at `t` as a missed handoff, logged as `event` with why:
+// it is passed, offered the next slot a grant in its pool frees, or, past MISSES_BEFORE_BACK misses, idle.
+function missOffer(w, log, t, event, why) {
+  w.misses = (w.misses ?? 0) + 1;
+  log({ event, ...wantBrief(w), offered: w.offered, misses: w.misses, why });
+  delete w.offered;
+  if (w.misses > MISSES_BEFORE_BACK) {
+    w.idle = iso(t);
+    log({ event: 'idle', ...wantBrief(w), why: `its resume missed the handoff again after going to the back of the queue, ${w.misses} misses in all, so it keeps its place but is offered no more slots` });
+  } else w.passed = iso(t);
+}
 // Moves pool `p`'s away wants on at `t`, with `held` units of it held, and returns the wants that count
 // ahead of those behind them, in order: every live one, and each away one offered or still waiting for
 // room. An away want room has freed for is offered it; one offered past `limit` ms misses and is passed;
@@ -572,15 +588,7 @@ function advanceWants(store, log, p, held, t, limit, order, own = 0) {
           continue;
         }
         if (t - Date.parse(w.offered) <= limit) { count(); continue; }
-        w.misses = (w.misses ?? 0) + 1;
-        log({ event: 'miss', ...wantBrief(w), offered: w.offered, misses: w.misses, why: `its resume did not start within ${limit / 60_000} minutes of the slot freeing for it, so the slot goes to the next request` });
-        delete w.offered;
-        if (w.misses > MISSES_BEFORE_BACK) {
-          w.idle = iso(t);
-          log({ event: 'idle', ...wantBrief(w), why: `its resume missed the handoff again after going to the back of the queue, ${w.misses} misses in all, so it keeps its place but is offered no more slots` });
-          continue;
-        }
-        w.passed = iso(t);
+        missOffer(w, log, t, 'miss', `its resume did not start within ${limit / 60_000} minutes of the slot freeing for it, so the slot goes to the next request`);
         continue;
       }
       if (w.idle != null) continue;
@@ -605,6 +613,19 @@ function advanceWants(store, log, p, held, t, limit, order, own = 0) {
   const first = walk();
   // A want sent to the back takes its new place before the queue is counted.
   return first.moved ? walk().counted : first.counted;
+}
+// Wakes the batch whose ticket each offer in `entries` is held for (env.wakeBatch, desk-env's: a file in
+// its repo's exits folder, which starts a supervisor tick that passes that batch), so the resume starts
+// at once rather than at the batch's next timed pass. Each wake is logged; one that cannot be made
+// leaves the hold to lock-handoff-min as before. Never throws.
+function wakeOffered(entries, env, dir) {
+  for (const e of entries) {
+    if (e.event !== 'offer' || !e.resumable || typeof env?.wakeBatch !== 'function') continue;
+    const { repo, ticket } = e.resumable;
+    let woke;
+    try { woke = { file: env.wakeBatch(repo, ticket) }; } catch (err) { woke = { failed: String(err?.message ?? err).split('\n')[0] }; }
+    logEvent({ event: 'wake', want: e.want, pool: e.pool, resumable: e.resumable, ...woke }, { dir });
+  }
 }
 // After a grant in pool `p`, each passed want there waits for the slot after it.
 const refill = (store, p) => { for (const w of store.wants ?? []) if (w.pool === p.pool && w.passed != null) w.refilled = true; };
@@ -677,6 +698,21 @@ export function advanceRequests({ env, dir = leaseDir(), now = Date.now, caps = 
     sweepWants(store, log, starts, t, durableOn(env));
     advanceAway(store, log, env, t, caps, outside);
     return requestRows(store);
+  }, (entries) => wakeOffered(entries, env, dir));
+}
+// Takes back each slot still offered to the requests `declines` names ([{ repo, ticket, offered, why }])
+// under the store lock: the pass their batch ran with that offer standing did not resume the ticket, so
+// the slot goes to the next request rather than waiting out lock-handoff-min. Each counts as a missed
+// handoff (missOffer), logged as `decline` with its why; an offer made since (`offered` differs) stays.
+// -> how many were taken back.
+export function declineOffers(declines, { dir = leaseDir(), now = Date.now } = {}) {
+  return withStore(dir, (store, log) => {
+    let n = 0;
+    for (const w of store.wants ?? []) {
+      const d = w.away != null && w.offered != null && declines.find((x) => sameResume(w.resumable, x) && x.offered === w.offered);
+      if (d) { missOffer(w, log, now(), 'decline', d.why); n++; }
+    }
+    return n;
   });
 }
 // Removes the away wants of the tickets `drops` names ([{ repo, ticket, why }]) under the store lock,
@@ -861,7 +897,7 @@ export function tryAcquire(req, { env, dir = leaseDir(), caps = capacities(env),
     else if (req.final && w.resumable) goAway(w, log, t, 'gave up waiting, and the request is resumable, so it keeps its place');
     else if (req.final) w.left = new Date(t).toISOString();
     return r.lease ? r : { ...r, at };
-  });
+  }, (entries) => wakeOffered(entries, env, dir));
 }
 
 // Takes a lease, waiting up to `wait` seconds for it (Infinity: until it is granted), trying every

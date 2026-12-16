@@ -110,7 +110,6 @@ import {
   capacityHold,
   childDone,
   codexPatchOf,
-  coverageBrief,
   crashShowsPerson,
   dateHeld,
   describeCrash,
@@ -356,8 +355,6 @@ import {
   decisionEntry,
   noteLine,
   parseDecision,
-  ticketCalls,
-  triageCalls,
   workerCalls,
 } from './decisions.mjs';
 import * as E from './desk-env.mjs';
@@ -1041,11 +1038,18 @@ import {
   startPick,
 } from './pass/start-login.mjs';
 import {
+  claimCause,
+  conversationHold,
+  recordUnlessTalk,
+  userHold,
+} from './pass/talk-holds.mjs';
+import {
   decideTicketless,
   repoOwners,
 } from './pass/ticketless-prs.mjs';
 import { decideTrackerDone } from './pass/tracker-done.mjs';
 import { decideTrackerSteps } from './pass/tracker-steps.mjs';
+import { triageBrief } from './pass/triage-brief.mjs';
 import {
   decideBaseMoves,
   unblockModes,
@@ -2003,6 +2007,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   E, DEFAULT_BRANCH, GH_REPO,
   ownedBrief, reviewRun, handoffStart, handoffPr, lastLine, freePort, memHeld, leaseToWorker, startModel, textModel, preflightStart, actedOn, fixStarted,
+  recordUnlessTalk: (key, wt, record) => recordUnlessTalk(key, wt, record, holdForTalk), conversationHold, userHold, holdForTalk, claimCause,
   get RESUME() { return RESUME; },
   get conflictHandle() { return conflictHandle; },
   get WORKTREES() { return WORKTREES; },
@@ -2016,7 +2021,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   get tierFor() { return tierFor; },
   get resumedStage() { return resumedStage; },
   get baselineBrief() { return baselineBrief; },
-  get triageBrief() { return triageBrief; },
+  triageBrief: (t) => triageBrief(STATE, t),
   get spawnRefusal() { return spawnRefusal; },
   get runningKeys() { return runningKeys; },
   get reviewKeys() { return reviewKeys; },
@@ -2969,7 +2974,7 @@ for (const t of rows.filter((r) => r.state === 'running')) {
     name: 'advance',
     snapshot: () => {
       log = advanceLog(t);
-      return { t, log, registry: REGISTRY, now: Date.now(), woken: WOKEN, stateDir: STATE, resume: RESUME, bootMs, budget: WORKER_BUDGET,
+      return { t, log, registry: REGISTRY, now: Date.now(), passAt: Date.parse(PASS_AT), woken: WOKEN, stateDir: STATE, resume: RESUME, bootMs, budget: WORKER_BUDGET,
         upload: { allowed: uploadPerm === 'yes' || !!process.env.DESK_UPLOAD_APPROVED, ...UPLOAD_GRANT },
         read: { branch: READ_BRANCH, checkout: READ_CHECKOUT }, logins: conflictHandle, lockAware: leverFor('liveness-lock-aware', t), task: !!process.env.AUTOPILOT_TASK,
         // claim() above refused this pass unless it took the pass lock, so no other pass is mid-spawn.
@@ -5465,7 +5470,7 @@ const runningCloud = runningAll.filter(runsInCloud);
 // (pass/eligibility.mjs decides what it holds).
 let BUDGET;
 try {
-  BUDGET = fresh.budget_usd != null ? { raw: fresh.budget_usd, label: 'the queue\'s budget_usd' } : { raw: E.batchBudgetRaw(), label: E.BATCH_BUDGET_LABEL };
+  BUDGET = E.batchBudgetOf(fresh);
 } catch (e) { BUDGET = { error: e.message }; }
 
 // Config §3b "Worker models": each worker runs on its ticket's tier, or on the session default
@@ -6836,38 +6841,6 @@ const baselineBrief = () => {
     '',
   ].join('\n');
 };
-// What triage settled for the worker: the calls it took on their recommendation (logged as decisions
-// when the ticket was admitted, and overridden since where the person did so in the digest), and, where
-// it found every criterion already met, a verify-only task, and the code it found already covering
-// part of the ticket.
-const triageBrief = (t) => {
-  let r = null;
-  try { r = JSON.parse(readFileSync(join(STATE, 'triage', `${t.key}.json`), 'utf8')); } catch { return ''; }
-  const overridden = ticketCalls(readDecisions(STATE), t.key).taken.filter((d) => d.was !== undefined);
-  const taken = triageCalls(r).taken.map((d) => {
-    const o = overridden.find((x) => x.question === d.question && x.was === d.chose);
-    return o ? { ...d, chose: o.chose, was: o.was } : d;
-  });
-  return [
-    ...(taken.length ? [
-      '## Calls triage took',
-      '',
-      'Build these as chosen: each is logged as a decision. List them under `Decisions taken` in the PR.',
-      ...taken.map((d) => `- ${d.question}: "${d.chose}"${d.was !== undefined ? ` (the person overrode triage's "${d.was}")` : ''} (${d.category}; the other options: ${d.options.filter((o) => o !== d.chose).join(', ')})`),
-      '',
-    ] : []),
-    ...(r?.verify_only === true ? [
-      '## Verify-only',
-      '',
-      'Triage found every acceptance criterion already met on the base:',
-      ...(Array.isArray(r.already_met) ? r.already_met : []).map((m) => `- ${m}`),
-      '',
-      'Prove each criterion with a test that exercises it. Change code only where a test shows a criterion is not met, and say in the PR which criteria were already met and where.',
-      '',
-    ] : []),
-    ...coverageBrief(r),
-  ].join('\n');
-};
 
 // Every attempt takes a slot, failed or not, so a fault every ticket shares costs at most `slots`
 // tickets a pass; a slots that is not a number spawns nothing. A base conflict fix worker still at it
@@ -7249,10 +7222,18 @@ BASE_TOOK = attempts - attemptsBeforeBase;
 // Uncommitted changes at that head are its interrupted worker's:
 // the fix try spawns over them (fix.left_dirty names them) and its worker tests and commits them.
 // The branch is fetched first, so a stale origin ref never counts pushed commits as unpushed.
+// `key` waits for the next pass: a Desk conversation holds, or may hold, its worktree (`talk`, the why).
+// A conversation that holds it is the person's step (they end it); a claim lock held only for now
+// clears by itself, so it waits on the next pass (rerun).
+function holdForTalk(key, talk, cause = 'step') {
+  busyNow.set(key, cause);
+  if (!DRY) q('set', key, `worktree_busy=${JSON.stringify({ why: talk, at: PASS_AT })}`);
+  sayWait(cause, `${key}: WORKTREE IN USE — ${talk}, so no worker was spawned. The next pass looks again`);
+}
 // -> null, or { why, cause }: the hold, and its cause (pass/causes.mjs). A hold is the person's step (they
-// commit, push or discard the work, or end the process), but for a §3 row that is not yes (grant) and a
-// push waiting on the preview slot (slot), and a push that got no answer or a 5xx, which the next pass
-// tries again (rerun).
+// commit, push or discard the work, or end the process or the Desk conversation), but for a §3 row that
+// is not yes (grant) and a push waiting on the preview slot (slot), and a push that got no answer or a
+// 5xx, which the next pass tries again (rerun).
 const worktreeHold = (why, cause = 'step') => ({ why, cause });
 const pushCause = (r) => (r.unreached || transientPush(r.out) ? 'rerun' : 'step');
 function busyWorktree(t, { push = false } = {}) {
@@ -7260,8 +7241,8 @@ function busyWorktree(t, { push = false } = {}) {
   const resumed = toResume(t) || toHandoff(t);
   const wt = resumed ? t.worktree : join(WORKTREES, t.key);
   if (!wt || !existsSync(wt)) return null;
-  const users = dirUsers(wt, [process.pid, process.ppid]) ?? [];
-  if (users.length) return worktreeHold(`its worktree ${wt} is the working directory of ${usersText(users)}, which the pass did not start`);
+  const talk = conversationHold(wt) ?? userHold(wt);
+  if (talk) return worktreeHold(talk);
   if (!(t.fix && !t.fix.finished) || resumed) return null;
   const git = (args) => { const o = shOut('git', ['-C', wt, ...args]); return o.ok ? o.out : null; };
   const branch = git(['rev-parse', '--abbrev-ref', 'HEAD']);
@@ -7557,7 +7538,7 @@ function rowsNeeded(key, rec) {
 
 // A worktree held is kept on the ticket (`worktree_busy`), so desk-q and desk-needs-you show it as
 // needing the person (desk-q worktreeBusy) and not as ready; it is dropped once a pass finds it clean.
-const busyNow = new Set();
+const busyNow = new Map();
 for (const { name, why } of pruneReadRepos()) report.failed.push(`read-only clone ${name}: no longer listed in §4 Worker read-only repos, and could not be deleted — ${why}`);
 // Refreshed once a pass, and only by a pass about to start a local worker: a cloud session cannot read a clone.
 let readRepoFailures = null;
@@ -7591,7 +7572,7 @@ const SPAWN_HANDLERS = {
   placement: (a) => E.triagePlacement(triageRec(a.key)),
   'rows-needed': (a) => rowsNeeded(a.key, triageRec(a.key)),
   busy: (a, s) => busyWorktree(s.t, { push: true }),
-  'busy-held': (a) => { busyNow.add(a.key); },
+  'busy-held': (a) => { busyNow.set(a.key, a.cause); },
   'lock-queue': (a, s) => lockQueueHolds(s.t),
   'lock-queue-held': (a) => { lockQueueHeld.push(a.key); },
   'claim-upload': (a) => {
@@ -7906,30 +7887,35 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // screenshots to the last round's PR, and a stale images_uploaded=true stopped them uploading.
   // Every spawn is a fresh session, so the last round's log and park record move aside first:
   // spawn-worker.sh appends to the log, and a kept park file reads as this worker's question.
-  E.rotateRound(t.key);
-  const logBytes = logPreflight(t.key, pre.cost);
   const tryStart = fixStarted(t);
-  const recorded = recordRunning(t.key, [`session_id=${sid}`, `worktree=${wt}`, `branch=${branch}`, `stage=${resumed.stage ?? (t.fix && !t.fix.finished ? fixStartStage(t.fix) : '0/9')}`, 'last_round=null', 'cleared=null',
-    `port=${port}`, `database=${database}`, `log_bytes=${logBytes}`, 'idle_passes=0',
-    'result=null', ...keepMergedPr(t), 'draft_pr=null', 'images_uploaded=null', 'images_reported=null',
-    // No tier at `default`: nothing ran on one, so a requeue has nothing to raise.
-    `model_tier=${models.off ? 'null' : tier}`, `model=${model || 'default'}`, `model_fallback=${pre.fellBack ?? 'null'}`, `finder_fallback=${pre.finderFellBack ?? 'null'}`, `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`, pick.row, 'spawn_failed=null', 'out_of_scope=null', 'usage_unrecognised=null',
-    // A fresh session has not been resumed, and starts at Stage 0 rather than from a handoff.
-    'resume=null', 'resume_why=null', 'resumes=null', 'resume_limits=null', 'budget_resumed=null', 'usage_paused=null', 'reboot_stops=null', 'reboot_stop_at=null',
-    // A try sent in place of Stage 7 keeps the cost of the sessions before it (handedOff). A resume whose
-    // lock park cleared (lock_resume) is the same run carried on, so it keeps every handoff counter: its
-    // exit for the lock counts as no handoff.
-    ...(t.lock_resume ? ['lock_resume=null'] : ['handoff=null', 'handoff_stage=null', ...(t.fix?.replaces && !t.fix.finished ? [] : ['handoff_cost=null']), 'handoff_mid=null', 'handoff_repeats=null', 'handoff_mid_runs=null', 'handoff_head=null', 'handoff_stuck=null', 'handoff_pct=null', 'images_dir=null']),
-    // The round the upload queue's jobs belong to: the last round's job was dropped before setup
-    // (claimForSpawn), and a result of it that ends after this is not recorded (pumpUploads). A
-    // handoff's session is the same round.
-    `upload_round=${sid}`,
-    // A fix try a stopped cloud session kept (queue.mjs stopCloud) is this local worker's now, not out to
-    // that session (pass/shared.mjs fixInCloud).
-    ...(t.cloud?.fix ? [`cloud=${JSON.stringify((({ fix: _f, ...rest }) => rest)(t.cloud))}`] : []),
-    // In the write that says `running`, so no desk-q view reads the row finishing with its try queued.
-    ...tryStart]);
-  if (!recorded) { ended('not_recorded'); continue; }
+  // Recorded running only while no Desk conversation holds its worktree (recordUnlessTalk).
+  const recorded = recordUnlessTalk(t.key, wt, () => {
+    E.rotateRound(t.key);
+    const logBytes = logPreflight(t.key, pre.cost);
+    return recordRunning(t.key, [`session_id=${sid}`, `worktree=${wt}`, `branch=${branch}`, `stage=${resumed.stage ?? (t.fix && !t.fix.finished ? fixStartStage(t.fix) : '0/9')}`, 'last_round=null', 'cleared=null',
+      `port=${port}`, `database=${database}`, `log_bytes=${logBytes}`, 'idle_passes=0',
+      'result=null', ...keepMergedPr(t), 'draft_pr=null', 'images_uploaded=null', 'images_reported=null',
+      // No tier at `default`: nothing ran on one, so a requeue has nothing to raise.
+      `model_tier=${models.off ? 'null' : tier}`, `model=${model || 'default'}`, `model_fallback=${pre.fellBack ?? 'null'}`, `finder_fallback=${pre.finderFellBack ?? 'null'}`, `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`, pick.row, 'spawn_failed=null', 'out_of_scope=null', 'usage_unrecognised=null',
+      // A fresh session has not been resumed, and starts at Stage 0 rather than from a handoff.
+      'resume=null', 'resume_why=null', 'resumes=null', 'resume_limits=null', 'budget_resumed=null', 'usage_paused=null', 'reboot_stops=null', 'reboot_stop_at=null',
+      // A try sent in place of Stage 7 keeps the cost of the sessions before it (handedOff). A resume whose
+      // lock park cleared (lock_resume) is the same run carried on, so it keeps every handoff counter: its
+      // exit for the lock counts as no handoff.
+      ...(t.lock_resume ? ['lock_resume=null'] : ['handoff=null', 'handoff_stage=null', ...(t.fix?.replaces && !t.fix.finished ? [] : ['handoff_cost=null']), 'handoff_mid=null', 'handoff_repeats=null', 'handoff_mid_runs=null', 'handoff_head=null', 'handoff_stuck=null', 'handoff_pct=null', 'images_dir=null']),
+      // The round the upload queue's jobs belong to: the last round's job was dropped before setup
+      // (claimForSpawn), and a result of it that ends after this is not recorded (pumpUploads). A
+      // handoff's session is the same round.
+      `upload_round=${sid}`,
+      // A fix try a stopped cloud session kept (queue.mjs stopCloud) is this local worker's now, not out to
+      // that session (pass/shared.mjs fixInCloud).
+      ...(t.cloud?.fix ? [`cloud=${JSON.stringify((({ fix: _f, ...rest }) => rest)(t.cloud))}`] : []),
+      // In the write that says `running`, so no desk-q view reads the row finishing with its try queued.
+      ...tryStart]);
+  }, holdForTalk);
+  if (recorded === 'held') logPreflight(t.key, pre.cost);
+  // Held for a conversation or refused by the queue, the round was not recorded running: nothing starts.
+  if (recorded !== true) { ended('not_recorded'); continue; }
   // A local try that writes to a cloud PR's branch started only once that PR's session was archived
   // (decideSpawn's archiveWait hold), or once that hold lapsed, with the session put on watch for a
   // late push (lateCloudPush below).
@@ -10690,8 +10676,8 @@ let collisionRec = {};
 const AUDIT_TIMEOUT_MS = 60_000;
 if (!DRY) {
   const prevPass = (() => { try { return readQueue(QUEUE_FILE).pass ?? {}; } catch { return {}; } })();
-  const unspawned = unspawnedKeys.length;
-  // Those the spawn loop held behind a higher priority, still unspawned as the pass ends.
+  // Those the spawn loop held behind a higher priority, or on their worktree (by its cause) unless they now collide, still unspawned as the pass ends.
+  const busyKeys = Object.fromEntries(unspawnedKeys.filter((k) => busyNow.has(k) && !priorityHeld[k] && !heldBack.some((r) => r.key === k)).map((k) => [k, busyNow.get(k)]));
   const priorityKeys = unspawnedKeys.filter((k) => priorityHeld[k]);
   // usageStop and USAGE_HOLD also cover a limit met mid-pass, after `held` was fixed.
   // A harm signal holds through `held` and is a memory hold all the same.
@@ -10708,9 +10694,9 @@ if (!DRY) {
   const line = {
     at: PASS_AT, repo: SLUG, batch, by: PASS_BY,
     running: runningEnd.length, workers: passWorkers(qEnd, STATE, () => registryView(readWorkers()).liveSids), concurrency, eligible: eligible.length, free_slot: FREE_SLOT,
-    held: heldCounts({ collision: heldBack.length, unspawned: unspawned - priorityKeys.length, why: holdWhy, priority: priorityKeys.length }),
+    held: heldCounts({ collision: heldBack.length, unspawned: unspawnedKeys.length - priorityKeys.length - Object.keys(busyKeys).length, why: holdWhy, priority: priorityKeys.length, busy: Object.values(busyKeys) }),
     // Per ticket, and the cap the pass ran under, which desk-q audit checks the screens against.
-    held_by: heldBy({ collisions: heldBack.map((r) => r.key), unspawned: unspawnedKeys, why: holdWhy, held: !!held, priority: priorityKeys,
+    held_by: heldBy({ collisions: heldBack.map((r) => r.key), unspawned: unspawnedKeys, why: holdWhy, held: !!held, priority: priorityKeys, busy: busyKeys,
       // Read from the queue as the pass ends: the fix tries step queues a try after `eligible` is chosen.
       // One in a blocker cycle counts too, as desk-q shows its wait.
       archive: Object.values(qEnd.tickets).filter((t) => t.state === 'triaged' && (t.open_questions ?? 0) === 0 && !heldBack.some((r) => r.key === t.key) && archiveHeld(t)).map((t) => t.key), order: Object.keys(fresh.tickets) }),
