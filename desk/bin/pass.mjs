@@ -311,6 +311,7 @@ import {
   addSpecs,
   checkPatch,
   checksEnv,
+  checksProfile,
   checksSandbox,
   codedBy,
   commitMessage,
@@ -325,6 +326,9 @@ import {
   prBody as codexPrBody,
   prePushFailure,
   prePushQuestion,
+  probeCommand,
+  probeFault,
+  sandboxQuestion,
   secretQuestion,
   secretsIn,
   ticketShown,
@@ -4151,9 +4155,10 @@ function publishCodexPatch(t) {
   if (base.ok) {
     mkdirSync(dirname(script), { recursive: true });
     writeFileSync(script, `${base.out}\n`);
-    // The checks run code the patch can change, so they run back inside Codex's sandbox (checksSandbox:
-    // no network, writes only to the worktree, this run's own empty HOME and TMPDIR, and the test lock's
-    // folder) and in checksEnv, never with the pass's environment, HOME or git and gh sign-ins.
+    // The checks run code the patch can change, so they run back inside Codex's sandbox (checksSandbox,
+    // under checksProfile: no network, writes only to the worktree, the system temporary folders, this
+    // run's own empty HOME and TMPDIR, and the test lock's folder) and in checksEnv, never with the pass's
+    // environment, HOME or git and gh sign-ins.
     const run = join(STATE, 'codex-checks', `${t.key}.run`);
     rmSync(run, { recursive: true, force: true });
     const home = join(run, 'home');
@@ -4162,11 +4167,26 @@ function publishCodexPatch(t) {
     for (const d of [home, tmp, codexHome]) mkdirSync(d, { recursive: true });
     const lockDir = process.env.DESK_LOCK_DIR || '/tmp';
     const realOr = (p) => { try { return realpathSync(p); } catch { return p; } };
-    const box = checksSandbox({ script, writable: [realOr(run), realOr(lockDir)] });
-    if (!box) return parkAgain(prePushQuestion(t.key, `scripts/desk/pre-push.sh --head (Codex has no sandbox command on ${process.platform} to run it in)`, committed), `its Codex patch is committed, but its pre-push checks have no sandbox to run in on ${process.platform}: parked, nothing pushed`);
+    writeFileSync(join(codexHome, 'config.toml'), checksProfile([realOr(run), realOr(lockDir)]));
+    const box = (command) => checksSandbox({ command, wt });
+    if (!box([])) return parkAgain(prePushQuestion(t.key, `scripts/desk/pre-push.sh --head (Codex has no sandbox command on ${process.platform} to run it in)`, committed), `its Codex patch is committed, but its pre-push checks have no sandbox to run in on ${process.platform}: parked, nothing pushed`);
     const env = checksEnv(process.env, { home, tmp, ghDir: join(home, '.config', 'gh'),
       paths: { DESK_HOME: E.deskHome(), DESK_CONFIG_ROOT: E.deskConfigRoot(), DESK_SKILLS_DIR: E.skillsDir(), DESK_LOCK_DIR: lockDir, CODEX_HOME: codexHome } });
-    const pre = shOut(box.bin, box.args, { cwd: wt, timeout: room, env, maxBuffer: 256 * 1024 * 1024 });
+    // Before the checks, a probe proves the sandbox applies those limits: a codex whose sandbox command
+    // cannot parks naming its version, and nothing runs unsandboxed.
+    const allowed = join(tmp, 'probe-allowed');
+    const denied = join(STATE, 'codex-checks', `${t.key}.probe-escaped`);
+    rmSync(denied, { force: true });
+    const probe = box(probeCommand(allowed, denied));
+    const tried = shOut(probe.bin, probe.args, { cwd: wt, timeout: 60 * 1000, env });
+    const fault = probeFault({ ran: tried.ok, out: tried.out, wrote: existsSync(allowed), escaped: existsSync(denied) });
+    rmSync(denied, { force: true });
+    if (fault) {
+      const v = shOut('codex', ['--version'], { timeout: 30 * 1000, env });
+      return parkAgain(sandboxQuestion(t.key, v.ok ? lastLine(v.out) : null, fault, committed), `its Codex patch is committed, but its codex cannot sandbox its pre-push checks (${fault}): parked, nothing pushed`);
+    }
+    const checks = box(['bash', script, '--head']);
+    const pre = shOut(checks.bin, checks.args, { cwd: wt, timeout: room, env, maxBuffer: 256 * 1024 * 1024 });
     if (!pre.ok && pre.timedOut) {
       // A run cut off for time waits for the next pass, CHECK_CUTOFFS times at most: a check that always
       // runs past its time parks rather than deferring every pass.

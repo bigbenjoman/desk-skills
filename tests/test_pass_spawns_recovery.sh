@@ -928,12 +928,15 @@ codex_park() { # <key> [<change>...]: a worktree on fix/<key> with the changes u
   q add "$k"; q set "$k" lane=A "branch=fix/$k" "worktree=$T/wt/$k"; q park "$k" "$cq"
   jq -n --arg q "$cq" --arg wt "$T/wt/$k" --arg f "$T/state-rc/logs/$k.codex-final.md" --arg title "feat: $k make c" --arg start "$(git -C "$T/wt/$k" rev-parse HEAD)" \
     '{question: $q, codex_patch: {worktree: $wt, final_message: $f, subscription: "#4 Codex pro", n: 4, plan: "pro", title: $title, start: $start, criteria: ["AC1: makes c"]}}' > "$T/state-rc/parks/$k.json"; }
-# Codex's sandbox command, stubbed: it notes how it was called and runs the command after `--`.
+# Codex's sandbox command, stubbed: it notes how it was called and runs the command after `--`. Its
+# probe (desk-sandbox-probe <allowed> <denied>) it answers as a sandbox applying the limits would.
 cat > "$T/stub/codex" <<EOF
 #!/bin/sh
+[ "\$1" = --version ] && { echo "codex-cli 0.177.4"; exit 0; }
 [ "\$1" = sandbox ] || exit 64
-echo "HOME=\$HOME TMPDIR=\$TMPDIR \$*" >> "$T/rc-sandbox.log"
+echo "HOME=\$HOME TMPDIR=\$TMPDIR CODEX_HOME=\$CODEX_HOME \$*" >> "$T/rc-sandbox.log"
 while [ \$# -gt 0 ] && [ "\$1" != -- ]; do shift; done; shift
+[ "\$4" = desk-sandbox-probe ] && { : > "\$5"; echo wrote; exit 0; }
 exec "\$@"
 EOF
 chmod +x "$T/stub/codex"
@@ -1028,7 +1031,9 @@ check "DS-1304 a lost record of the commit, with the checks' commit and a file o
 check "DS-1304 a requeued attempt over an earlier attempt's commit has its own patch committed on top and pushed" \
   '[ "$(git -C "$T/rc-origin.git" rev-parse refs/heads/fix/C-11)" = "$(git -C "$T/wt/C-11" rev-parse HEAD)" ] && [ "$(git -C "$T/wt/C-11" log -1 --format=%s HEAD^)" = "C-11 first attempt" ] && [ "$(git -C "$T/wt/C-11" show HEAD:src/c.txt)" = corrected ] && [ "$(field C-11 state)" = "\"done\"" ]'
 check "DS-1304 the pre-push checks run inside Codex's sandbox, with no network and a throwaway HOME" \
-  'grep -F "/C-1.pre-push.sh" "$T/rc-sandbox.log" | grep -q "^HOME=[^ ]*/codex-checks/C-1.run/home TMPDIR=[^ ]*/codex-checks/C-1.run/tmp sandbox \(macos\|linux\) --full-auto .*-c sandbox_workspace_write.network_access=false .*writable_roots=\[[^]]*C-1.run" && ! grep -q "HOME=$HOME " "$T/rc-sandbox.log"'
+  'grep -F "/C-1.pre-push.sh" "$T/rc-sandbox.log" | grep -q "^HOME=[^ ]*/codex-checks/C-1.run/home TMPDIR=[^ ]*/codex-checks/C-1.run/tmp CODEX_HOME=[^ ]*/codex-checks/codex-home sandbox -P desk-checks -C $T/wt/C-1 -- bash " && ! grep -q "HOME=$HOME " "$T/rc-sandbox.log"'
+check "DS-1718 AC1 a probe runs in the same sandbox before the checks, and its profile writes the run folder, with no network" \
+  'grep -F "/C-1.run/tmp/probe-allowed" "$T/rc-sandbox.log" | grep -q "sandbox -P desk-checks -C $T/wt/C-1 -- /bin/sh -c .* desk-sandbox-probe " && grep -qF "extends = \":workspace\"" "$T/state-rc/codex-checks/codex-home/config.toml" && grep -q "^\"[^\"]*/codex-checks/[^\"]*\.run\" = \"write\"$" "$T/state-rc/codex-checks/codex-home/config.toml" && grep -qx "enabled = false" "$T/state-rc/codex-checks/codex-home/config.toml"'
 check "DS-1304 an untouched env file worktree setup copied in, unignored, is left out of the patch, which is published" \
   '[ "$(field C-12 state)" = "\"done\"" ] && [ "$(git -C "$T/wt/C-12" show --name-only --format= HEAD)" = src/c.txt ] && [ "$(git -C "$T/wt/C-12" status --porcelain)" = "?? .env.local" ]'
 check "DS-1304 a nested git repository in the patch commits and pushes nothing, parks naming it, and its fsmonitor never runs" \
@@ -1038,7 +1043,34 @@ check "DS-1304 a draft opened at this commit by a pass killed before recording i
 git -C "$T/repo" config --local --unset desk.sneak
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1304 a second pass publishes nothing again" '[ "$(grep -c "^pr create.*fix/C-" "$T/rc-gh.log")" = 4 ] && [ "$(field C-2 state)" = "\"parked\"" ] && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-7 >/dev/null'
-for k in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do q set "C-$k" state=done; done; mv "$T/stub/gh.rc" "$T/stub/gh"; rm -f "$T/stub/codex"
+# DS-1718 AC4: a codex whose sandbox command cannot apply the profile runs nothing unsandboxed: it parks
+# naming its version and what it could not apply, and pushes nothing. C-17's codex rejects -P; C-18's
+# sandbox lets the probe's write outside the run's folders through.
+for k in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do q set "C-$k" state=done; done
+codex_park C-17 src/c.txt
+cat > "$T/stub/codex" <<EOF
+#!/bin/sh
+[ "\$1" = --version ] && { echo "codex-cli 0.99.0"; exit 0; }
+echo "\$*" >> "$T/rc-sandbox-old.log"
+echo "error: unexpected argument '-P' found" >&2; exit 2
+EOF
+: > "$T/rc-prepush-env"
+node "$B/pass.mjs" >/dev/null 2>&1
+check "DS-1718 AC4 a codex that will not run the profile parks naming its version and the error, running no check and pushing nothing" \
+  '[ "$(field C-17 state)" = "\"parked\"" ] && field C-17 park.question | grep -qF "but codex-cli 0.99.0 cannot run the repo" && field C-17 park.question | grep -qF "pre-push checks in its sandbox: its sandbox command would not run with the desk-checks profile (error: unexpected argument" &&! grep -q "pre-push.sh" "$T/rc-sandbox-old.log" && [ ! -s "$T/rc-prepush-env" ] && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-17 >/dev/null'
+q set C-17 state=done
+codex_park C-18 src/c.txt
+cat > "$T/stub/codex" <<EOF
+#!/bin/sh
+[ "\$1" = --version ] && { echo "codex-cli 0.177.4"; exit 0; }
+while [ \$# -gt 0 ] && [ "\$1" != -- ]; do shift; done; shift
+[ "\$4" = desk-sandbox-probe ] || { echo "\$*" >> "$T/rc-sandbox-open.log"; exit 0; }
+exec "\$@"
+EOF
+node "$B/pass.mjs" >/dev/null 2>&1
+check "DS-1718 AC4 a sandbox that lets a write outside the run folders through parks, running no check and pushing nothing" \
+  '[ "$(field C-18 state)" = "\"parked\"" ] && field C-18 park.question | grep -qF "but codex-cli 0.177.4 cannot run the repo" && field C-18 park.question | grep -qF "pre-push checks in its sandbox: its sandbox let a write outside the worktree" &&[ ! -e "$T/rc-sandbox-open.log" ] && [ ! -s "$T/rc-prepush-env" ] && [ ! -e "$T/state-rc/codex-checks/C-18.probe-escaped" ] && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-18 >/dev/null'
+q set C-18 state=done; mv "$T/stub/gh.rc" "$T/stub/gh"; rm -f "$T/stub/codex"
 # #1532 AC4: the live red spell's repair, its worker failed with the fix committed and not pushed while main
 # is still red, has its branch pushed and its draft opened by the pass (pushRepairFix), not asked about.
 RK="base-red-main-20261126175511"; MS=$(git -C "$T/repo" rev-parse main)
