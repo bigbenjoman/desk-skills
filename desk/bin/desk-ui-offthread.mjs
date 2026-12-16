@@ -38,8 +38,6 @@ export function offThread(module, name) {
     worker.ref();
     worker.postMessage({ id, args, env: { ...process.env } });
   });
-  // Ends the worker; a call out is refused, and the next call starts a new one.
-  call.stop = () => { const w = worker; if (w) { fail(w, new Error(`${name}: stopped`)); void w.terminate(); } };
   return call;
 }
 

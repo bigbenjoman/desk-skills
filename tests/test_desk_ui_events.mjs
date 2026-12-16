@@ -9,8 +9,8 @@ import { EventEmitter } from 'node:events';
 import { request } from 'node:http';
 import { connect } from 'node:net';
 import { dirname, join, sep } from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
 import { call as callPort, freePort } from './local-http.mjs';
 
@@ -347,32 +347,36 @@ busy.stop();
 
 // ---- a slow build runs off the event loop: a page asked for while /api/snapshot is being built is answered at once
 {
-  const { offThread } = await import(join(BINDIR, 'desk-ui-offthread.mjs'));
-  // The real build after a 1.5 s synchronous stall, as loadRepos's child processes and walks make one.
-  const fixture = join(T, 'slow-build.mjs');
-  writeFileSync(fixture, `import { buildModel } from ${JSON.stringify(pathToFileURL(join(BINDIR, 'desk-ui-events.mjs')).href)};
-export const build = (now) => { const end = Date.now() + 1500; while (Date.now() < end); return buildModel(now); };\n`);
-  const slowBuild = offThread(pathToFileURL(fixture).href, 'build');
+  // The server's own read model, its build held 1.5 s by a synchronous read: one repo's queue.json is a
+  // FIFO that a child process fills only after that wait, so readFileSync blocks whichever thread reads it.
+  const gadgets = queueOf('acme__gadgets');
+  const body = JSON.stringify({ version: 1, batch: 'w', concurrency: 2, tickets: { 'GAD-1': { key: 'GAD-1', state: 'queued' } } });
+  spawnSync('mkfifo', [`${gadgets}.fifo`]);
+  renameSync(`${gadgets}.fifo`, gadgets);
+  const held = performance.now();
+  const writer = spawn(process.execPath, ['-e', `const fs = require('node:fs'); const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+pause(1500); for (;;) { fs.writeFileSync(process.argv[1], process.argv[2]); pause(50); }`, gadgets, body], { stdio: 'ignore' });
   const { readModel } = await import(join(BINDIR, 'desk-ui-events.mjs'));
   const SLOW_PORT = await freePort();
-  const slowServer = makeServer({ p: SLOW_PORT, log: () => {}, events: { tickMs: 60_000, build: async (now) => ({ ...(await slowBuild(now)), checkin: null }) } });
+  const slowServer = makeServer({ p: SLOW_PORT, log: () => {}, events: { tickMs: 60_000 } });
   await new Promise((r) => slowServer.listen(SLOW_PORT, '127.0.0.1', r));
   const slowOrigin = `http://127.0.0.1:${SLOW_PORT}`;
   const signed = await callPort(SLOW_PORT, 'POST', '/api/auth/exchange', { headers: { Origin: slowOrigin, 'Content-Type': 'application/json' }, body: JSON.stringify({ token: TOKEN }) });
   const heads = { Cookie: String(signed.headers['set-cookie'] ?? '').split(';')[0], 'X-Desk-Load': JSON.parse(signed.text).loadToken };
-  const started = performance.now();
   let snapAt = null;
-  const snapping = callPort(SLOW_PORT, 'GET', '/api/snapshot', { headers: heads }).then((r) => { snapAt = performance.now() - started; return r; });
+  const snapping = callPort(SLOW_PORT, 'GET', '/api/snapshot', { headers: heads }).then((r) => { snapAt = performance.now() - held; return r; });
   await sleep(200);
   const asked = performance.now();
   const page = await callPort(SLOW_PORT, 'GET', '/', { headers: heads });
   const pageMs = performance.now() - asked;
   t('AC1 a page asked for while a slow snapshot is built is answered within 200 ms, before the snapshot', [page.status, pageMs < 200, snapAt === null], [200, true, true]);
   const snapped = await snapping;
-  t('AC2 the snapshot is answered once its off-thread build lands, with every repo', [snapped.status, JSON.parse(snapped.text).repos?.map((r) => r.slug).sort(), snapAt >= 1500],
+  t('AC2 the snapshot is answered once its off-thread build has read the held queue, with every repo', [snapped.status, JSON.parse(snapped.text).repos?.map((r) => r.slug).sort(), snapAt >= 1500],
     [200, ['acme__gadgets', 'acme__widgets'], true]);
-  slowBuild.stop();
+  writer.kill();
+  slowServer.feed.stop();
   slowServer.close();
+  writeQueue('acme__gadgets', [{ key: 'GAD-1', state: 'queued' }]);
   const m = await readModel(Date.now());
   t('the read model built off the thread carries its check-in reader, made back on this one', [typeof m.checkin?.of, 'slugs' in m, 'checkinId' in m], ['function', false, false]);
 }
