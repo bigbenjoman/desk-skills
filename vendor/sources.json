@@ -176,12 +176,12 @@
         "path": "skills/directory-submissions"
       },
       "pin": {
-        "commit": "bc99c4cff",
-        "date": "2026-12-11"
+        "commit": "8ea2d17c9",
+        "date": "2026-12-13"
       },
       "license": "MIT",
       "notes": "Whole folder tree-identical (2b12b936); current upstream HEAD version (metadata.version 2.0.0). Installed 2026-09-27.",
-      "tree_sha256": "10019b648a45b157ac5d76b0cb35bf66e229522d5b472866b3686c96d93e0410"
+      "tree_sha256": "7775b8e88e6fba403b76785b87c11b8c98c4be49a8db13620b1a4fb2fe32fff5"
     },
     "error-handling-patterns": {
       "source": {
