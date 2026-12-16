@@ -3,7 +3,7 @@
 // covers: desk/bin/parse-cache.mjs
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { FULL_PARSE_MS, cacheRound, fileStamp, forgetParsed, parsedFile } from '../desk/bin/parse-cache.mjs';
+import { FULL_PARSE_MS, cacheRound, fileStamp, parsedFile } from '../desk/bin/parse-cache.mjs';
 import { logFile, logStartFile, readLog, rotateLog, rotatedLogFile, trialOf } from '../desk/bin/leases.mjs';
 import { readQueueSeen } from '../desk/bin/batch-state.mjs';
 import { recentLines } from '../desk/bin/stall-sentinel.mjs';
@@ -53,7 +53,6 @@ const counted = (file) => () => { parses += 1; return JSON.parse(readFileSync(fi
 
 {
   // A queue and its archive: a change to either reads the queue again.
-  forgetParsed();
   const q = join(S, 'queue.json');
   writeFileSync(q, JSON.stringify({ tickets: { 'A-1': { state: 'done' } } }));
   const a = readQueueSeen(q);

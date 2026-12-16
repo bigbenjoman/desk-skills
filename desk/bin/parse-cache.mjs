@@ -18,8 +18,6 @@ export function cacheRound(now = Date.now()) {
   if (now - since >= FULL_PARSE_MS) { kept.clear(); since = now; round += 1; }
   return round;
 }
-// Drops everything kept: for a test, or a caller that must read the disk now.
-export const forgetParsed = () => { kept.clear(); };
 
 // `path`'s identity as the cache compares it: its inode, mtime and size, or '-' where it cannot be
 // stat'd (missing included).
