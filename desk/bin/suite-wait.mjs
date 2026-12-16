@@ -3,7 +3,7 @@
 // table, each process's working directory, the slot leases with-lock.sh takes from the lease broker,
 // and the holder files it leaves in the lock dir.
 import { readFileSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { clipText } from './cut-text.mjs';
 import { psRows } from './desk-env.mjs';
@@ -14,20 +14,34 @@ import { tilde } from './logins.mjs';
 // Every process's working directory, as [{pid, cmd, cwd}], read once (again with `fresh`, for a
 // long-running process): lsof, else Linux's /proc. Null when neither can be read.
 let CWDS;
+const LSOF = ['-n', '-w', '-d', 'cwd', '-Fpcn'];
+// lsof -Fpcn's answer as [{pid, cmd, cwd}]. lsof exits 1 when it could not read some process, which
+// still leaves the rest, so its exit is not read.
+function lsofCwds(stdout) {
+  const out = [];
+  let cur = null;
+  for (const l of String(stdout ?? '').split('\n')) {
+    if (l[0] === 'p') { cur = { pid: Number(l.slice(1)), cmd: '' }; } else if (l[0] === 'c' && cur) cur.cmd = l.slice(1);
+    else if (l[0] === 'n' && cur) out.push({ ...cur, cwd: l.slice(1) });
+  }
+  return out;
+}
+// processCwds({ fresh: true }) without blocking the caller's thread while lsof reads the whole machine
+// (desk-ui's server, which polls it): lsof run as a child it waits on, else /proc as processCwds reads it.
+export function processCwdsAsync() {
+  return new Promise((resolve) => {
+    execFile('lsof', LSOF, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }, (err, stdout) => {
+      if (err && typeof err.code !== 'number') return resolve(processCwds({ fresh: true }));
+      CWDS = lsofCwds(stdout);
+      return resolve(CWDS);
+    });
+  });
+}
 export function processCwds({ fresh = false } = {}) {
   if (CWDS !== undefined && !fresh) return CWDS;
   CWDS = null;
-  const r = spawnSync('lsof', ['-n', '-w', '-d', 'cwd', '-Fpcn'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-  if (!r.error) {
-    // lsof exits 1 when it could not read some process, which still leaves the rest.
-    CWDS = [];
-    let cur = null;
-    for (const l of (r.stdout ?? '').split('\n')) {
-      if (l[0] === 'p') { cur = { pid: Number(l.slice(1)), cmd: '' }; } else if (l[0] === 'c' && cur) cur.cmd = l.slice(1);
-      else if (l[0] === 'n' && cur) CWDS.push({ ...cur, cwd: l.slice(1) });
-    }
-    return CWDS;
-  }
+  const r = spawnSync('lsof', LSOF, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  if (!r.error) return (CWDS = lsofCwds(r.stdout));
   try {
     CWDS = readdirSync('/proc').filter((d) => /^\d+$/.test(d)).flatMap((d) => {
       try {

@@ -333,8 +333,8 @@ await lateOpening;
 t('a stream still opening at the stop is answered 503 and ended, and never added', [late.status, !!late.ended, stopping.clients], [503, true, 0]);
 const afterStop = await Promise.race([stopping.current().then(() => 'answered'), sleep(1000).then(() => 'waiting')]);
 t('a read after the stop is answered, not left waiting on a rebuild that will never run', afterStop, 'answered');
-// A rebuild that blocks longer than the debounce leaves the server as long idle after it as it took, so a
-// change written while it ran waits for that, and requests are answered between rebuilds, not behind them.
+// A rebuild that takes longer than the debounce leaves the feed as long at rest after it as it took, so a
+// change written while it ran waits for that, and the rebuilds a stream of writes schedules never run back to back.
 const spans = [];
 const block = (ms) => { const end = performance.now() + ms; while (performance.now() < end); };
 const busy = makeFeed({ build: async () => { const a = performance.now(); block(200); spans.push([a, performance.now()]); return empty; }, roots: () => [], tickMs: 60_000, debounceMs: 20 });
@@ -344,6 +344,15 @@ await busy.current();
 const rested = spans.length === 2 ? Math.round(spans[1][0] - spans[0][1]) : null;
 t('a rebuild that took 200ms is followed by at least 200ms idle before the next', [spans.length, rested >= 195], [2, true]);
 busy.stop();
+// A fresh read (/api/snapshot) is somebody waiting, and the build runs off the event loop: it waits out
+// only the debounce, not the rest after a slow rebuild, so it costs one build, not two (DS-1723 AC2).
+const restless = makeFeed({ build: () => sleep(300).then(() => empty), roots: () => [], tickMs: 60_000, debounceMs: 20 });
+await restless.current();
+const askedAt = performance.now();
+await restless.current({ fresh: true });
+const freshTook = Math.round(performance.now() - askedAt);
+t('a fresh read after a 300ms rebuild is answered in one build, without the rest', [freshTook >= 290, freshTook < 500], [true, true]);
+restless.stop();
 
 // ---- a slow build runs off the event loop: a page asked for while /api/snapshot is being built is answered at once
 {
@@ -363,16 +372,23 @@ pause(1500); for (;;) { fs.writeFileSync(process.argv[1], process.argv[2]); paus
   const slowOrigin = `http://127.0.0.1:${SLOW_PORT}`;
   const signed = await callPort(SLOW_PORT, 'POST', '/api/auth/exchange', { headers: { Origin: slowOrigin, 'Content-Type': 'application/json' }, body: JSON.stringify({ token: TOKEN }) });
   const heads = { Cookie: String(signed.headers['set-cookie'] ?? '').split(';')[0], 'X-Desk-Load': JSON.parse(signed.text).loadToken };
-  let snapAt = null;
+  let snapAt = null, screensAt = null;
   const snapping = callPort(SLOW_PORT, 'GET', '/api/snapshot', { headers: heads }).then((r) => { snapAt = performance.now() - held; return r; });
+  // A screen's own load (desk-ui.mjs loadAll) and /api/health's git and ps are read off the thread too (AC3).
+  const screens = Promise.all(['/api/repos', '/api/health'].map((p) => callPort(SLOW_PORT, 'GET', p, { headers: heads })))
+    .then((r) => { screensAt = performance.now() - held; return r; });
   await sleep(200);
   const asked = performance.now();
   const page = await callPort(SLOW_PORT, 'GET', '/', { headers: heads });
   const pageMs = performance.now() - asked;
-  t('AC1 a page asked for while a slow snapshot is built is answered within 200 ms, before the snapshot', [page.status, pageMs < 200, snapAt === null], [200, true, true]);
+  t('AC1 a page asked for while a slow snapshot and slow screens are read is answered within 200 ms, before them', [page.status, pageMs < 200, snapAt === null, screensAt === null], [200, true, true, true]);
   const snapped = await snapping;
   t('AC2 the snapshot is answered once its off-thread build has read the held queue, with every repo', [snapped.status, JSON.parse(snapped.text).repos?.map((r) => r.slug).sort(), snapAt >= 1500],
     [200, ['acme__gadgets', 'acme__widgets'], true]);
+  const [reposAnswer, healthAnswer] = await screens;
+  t('AC3 the Repos screen and /api/health, loaded off the thread, are answered once the held queue is read, with every repo',
+    [reposAnswer.status, JSON.parse(reposAnswer.text).repos?.map((r) => r.slug).sort(), healthAnswer.status, Array.isArray(JSON.parse(healthAnswer.text).rows), screensAt >= 1500],
+    [200, ['acme__gadgets', 'acme__widgets'], 200, true, true]);
   writer.kill();
   slowServer.feed.stop();
   slowServer.close();

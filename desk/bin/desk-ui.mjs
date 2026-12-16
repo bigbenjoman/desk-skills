@@ -230,12 +230,13 @@ import { fileURLToPath } from 'node:url';
 import { cutText } from './cut-text.mjs';
 import { uiLogFile } from './desk-app.mjs';
 import * as E from './desk-env.mjs';
-import { frame, makeFeed, openStream } from './desk-ui-events.mjs';
+import { frame, loadOffThread, makeFeed, openStream } from './desk-ui-events.mjs';
+import { offThread } from './desk-ui-offthread.mjs';
 import { serverScheduler } from './desk-ui-probes.mjs';
 import { ID as SESSION_ID, arrivalPath, arrivedPid, claimLock, dropHold, heldBy, makeBroker, recordOfOutput, registryPath, seedOf, shellWord, shownArgs, writeHold } from './desk-ui-sessions.mjs';
 import { isHeld, tryLock, unlock } from './dir-lock.mjs';
 import { runningHere } from './pass/shared.mjs';
-import { dirUsers, processCwds, usersText } from './suite-wait.mjs';
+import { dirUsers, processCwdsAsync, usersText } from './suite-wait.mjs';
 import { execOut, makePrReader, prQuote } from './desk-ui-ticket.mjs';
 import { jiraQuote, makeJiraReader } from './desk-ui-jira.mjs';
 import * as S from './desk-ui-settings.mjs';
@@ -243,7 +244,7 @@ import { makeWorkerStreams, resultBody, roundEvents } from './desk-ui-worker.mjs
 import { priorityOf } from './candidates.mjs';
 import { makeTerminals } from './desk-ui-terminals.mjs';
 import { SIZE, repoOfDir, socketPath as ptydSocket } from './desk-ptyd.mjs';
-import { AGENTS, forwardOnMain, gitIn, oldCode, readInstalled, runningVersion } from './installed.mjs';
+import { AGENTS, oldCode, readInstalled, runningVersion } from './installed.mjs';
 import { claudeAccount, goKeysFolder, loginEnv, readSubscriptions, repoSubscription, tilde, toolLogins } from './logins.mjs';
 import { loginOf } from './claude-logins.mjs';
 import { claimWorktree } from './claims.mjs';
@@ -565,13 +566,13 @@ function ticketWorktree(slug, ticket) {
 // Who works in `ticket`'s worktree `wt` now, other than this server: its queue worker while it runs on
 // this computer or is recorded running in `wt` (a cloud ticket the pass placed here keeps its cloud
 // location until its worker has started), or any process whose working directory it is.
-// -> { kind: 'worker' | 'process', text } | null
-function worktreeUser(wt, ticket, batches) {
+// -> { kind: 'worker' | 'process', text } | null, the machine's working directories read without blocking.
+async function worktreeUser(wt, ticket, batches) {
   const worker = (t) => runningHere(t) || (t?.state === 'running' && t.worktree === wt);
   if (batches.some((b) => worker(b.q?.tickets?.[ticket]))) return { kind: 'worker', text: `${ticket}'s worker is running in its worktree` };
   const hold = heldBy(E.HOME, wt);
   if (hold) return { kind: 'process', text: hold.why };
-  const users = dirUsers(wt, [process.pid], processCwds({ fresh: true })) ?? [];
+  const users = dirUsers(wt, [process.pid], await processCwdsAsync()) ?? [];
   return users.length ? { kind: 'process', text: `its worktree is the working directory of ${usersText(users)}` } : null;
 }
 
@@ -593,7 +594,7 @@ async function worktreeClaim(wt, ticket, batchesNow) {
   try { got = tryLock(lock); } catch (e) { return { why: `its worktree's claim lock could not be taken (${e.message})` }; }
   if (got !== true) return { why: `the pass is starting ${ticket}'s worker in its worktree` };
   let why;
-  try { why = worktreeUser(wt, ticket, await batchesNow())?.text; } catch (e) { why = `desk's queue could not be read (${e.message})`; }
+  try { why = (await worktreeUser(wt, ticket, await batchesNow()))?.text; } catch (e) { why = `desk's queue could not be read (${e.message})`; }
   if (why) { unlock(lock); return { why }; }
   return { release: () => unlock(lock) };
 }
@@ -787,11 +788,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return run;
   }
 
-  async function loadAll(now = Date.now()) {
-    const Q = await import('./desk-q-model.mjs');
-    E.forgetReads();
-    return { Q, all: Q.loadRepos(now) };
-  }
+  // loadRepos's listing, read in a worker thread (desk-ui-events.mjs loadOffThread); with `health` (a
+  // time), also /api/health's answer at that time, which asks git and ps, read there from the same listing.
+  const loadAll = (now = Date.now(), health = null) => loadOffThread(now, { health });
 
   // What a write runs, from desk's state read in its turn: { args, shown, at } or { refuse }.
   // The item's actions are needs-you's own list (--no-settle writes nothing), run as a child so its
@@ -1590,9 +1589,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     if (since !== null && !ISO_TIME.test(since)) return refuse(res, 400, 'since', 'since is an ISO time, as 2026-11-28T08:00:00.000Z.');
     try {
       const H = await import('./desk-ui-health.mjs');
-      const { all } = await loadAll();
       const now = clock();
-      return send(res, 200, path === '/api/health' ? H.healthJson(all, { now }) : H.decisionsJson(all, { since: since && new Date(since).toISOString(), now }));
+      const { all, health } = await loadAll(undefined, path === '/api/health' ? now : null);
+      return send(res, 200, health ?? H.decisionsJson(all, { since: since && new Date(since).toISOString(), now }));
     } catch (e) { console.error(`desk-ui: ${path.slice(5)}: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
   }
 
@@ -1715,11 +1714,17 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // dropped only while that pid's working directory is in `dir`, so the shell then holds it by itself.
   // No other process in the worktree (a git helper, an editor) ends the hold. Stops when the record has
   // ended or been replaced. A server that stops first leaves the record to end at its `until`.
+  // The machine's working directories are read without blocking (lsof runs over every process), one read at a time.
   function watchArrival(dir, token) {
-    const timer = setInterval(() => {
+    let reading = false;
+    const timer = setInterval(async () => {
+      if (reading) return undefined;
       if (heldBy(E.HOME, dir)?.token !== token) { dropHold(E.HOME, dir, token); return clearInterval(timer); }
       const pid = arrivedPid(E.HOME, dir, token);
-      if (!pid || !(dirUsers(dir, [process.pid], processCwds({ fresh: true })) ?? []).some((p) => p.pid === pid)) return undefined;
+      if (!pid) return undefined;
+      reading = true;
+      const there = await processCwdsAsync().finally(() => { reading = false; });
+      if (heldBy(E.HOME, dir)?.token !== token || !(dirUsers(dir, [process.pid], there) ?? []).some((p) => p.pid === pid)) return undefined;
       dropHold(E.HOME, dir, token);
       return clearInterval(timer);
     }, ARRIVE_POLL_MS);
@@ -1890,7 +1895,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const plan = { folder: tilde(at.cwd), copy: false, copies: null, branch: null, busy: null, worker, parked: !!ticket && !!parkedTicket(ticket, batches), startable: startableLogins() };
     const wt = ticketWorktree(slug, ticket);
     if (!wt) return send(res, 200, plan);
-    const busy = broker.inFolder(wt) ? 'conversation' : worktreeUser(wt, ticket, batches)?.kind ?? (claimHeld(wt) ? 'worker' : null);
+    const busy = broker.inFolder(wt) ? 'conversation' : (await worktreeUser(wt, ticket, batches))?.kind ?? (claimHeld(wt) ? 'worker' : null);
     if (!busy) return send(res, 200, { ...plan, folder: tilde(wt) });
     const head = await execOut('git', ['-C', wt, 'rev-parse', '--abbrev-ref', 'HEAD'], { timeout: READ_TIMEOUT_MS });
     return send(res, 200, { ...plan, copy: true, copies: tilde(copiesDir()), busy, branch: head.exit === 0 ? head.stdout.trim() || null : null });
@@ -1978,17 +1983,18 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   const { check = null, updates = S.readUpdates, open = openFile, appEveryMs = 2000, running = version } = settings;
   const appNow = () => { const a = S.appState(); return { ...a, restartRequired: oldCode(running(), { commit: a.installed }) }; };
   let appWas = S.appState();
-  const appWatch = setInterval(() => {
+  const releasedMerges = offThread(new URL('./installed.mjs', import.meta.url), 'releasedMerges');
+  const appWatch = setInterval(async () => {
     const next = S.appState();
     if (JSON.stringify(next) === JSON.stringify(appWas)) return;
     const was = appWas;
     appWas = next;
     // A release is the installed commit moving forward along origin/main, as the release watch reads
-    // one (installed.mjs forwardOnMain): a move back (a rollback), off main or one it can't count is
-    // no release, so the window shows no toast for it.
+    // one (installed.mjs forwardOnMain, its git asked in a worker thread): a move back (a rollback), off
+    // main or one it can't count is no release, so the window shows no toast for it.
     const from = readInstalled()?.from;
     const commits = next.installed && was.installed && next.installed !== was.installed && typeof from === 'string' && from && existsSync(from)
-      ? forwardOnMain(gitIn(from), was.installed, next.installed).merges : null;
+      ? await releasedMerges(from, was.installed, next.installed).catch(() => null) : null;
     feed.announce('server', { ...appNow(), ...(commits > 0 ? { released: { from: was.installed, commits } } : {}) });
   }, appEveryMs);
   appWatch.unref?.();

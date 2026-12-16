@@ -89,6 +89,28 @@ function readAll(Q, H, now) {
   // `wire` is the listing itself, which desk-q reads (GET /api/model); no event or snapshot carries it.
   return { at: now, body, tickets, batches, slugs, checkinId: H.latestCheckin(slugs, now)?.id ?? null, wire: Q.modelWire(repos, now) };
 }
+
+// loadRepos's listing for desk-ui's screens and writes (desk-ui.mjs loadAll): { Q, all }, `all` read in a
+// worker thread (loadWire) and brought back as desk-q reads desk-ui's (modelWire, then modelRepos), so
+// no screen's load holds the server's other requests. With `health` (a time), also `health`,
+// /api/health's answer at that time, whose git and ps are asked there too.
+let loadThread = null;
+export async function loadOffThread(now = Date.now(), { health = null } = {}) {
+  const got = await (loadThread ??= offThread(import.meta.url, 'loadWire'))(now, health);
+  const Q = await import('./desk-q-model.mjs');
+  E.forgetReads(); // what the caller reads next itself (a config, the machine profile) is read again too
+  return { Q, all: Q.modelRepos(got.wire) ?? [], health: got.health };
+}
+// loadOffThread's read, run in its worker: { wire, health }, `health` null unless asked for at a time.
+export async function loadWire(now, health) {
+  const Q = await import('./desk-q-model.mjs');
+  const H = health == null ? null : await import('./desk-ui-health.mjs');
+  return newBuild(() => {
+    E.forgetReads();
+    const repos = Q.loadRepos(now);
+    return { wire: Q.modelWire(repos, now), health: H ? H.healthJson(repos, { now: health }) : null };
+  });
+}
 // Whether the clock alone has moved the model since it was read, with nothing written: a batch's
 // liveness, or a check-in passing, which starts the Decisions badge's count again.
 const livenessMoved = (model, now) => model.batches.some((b) => liveBeat(lastBeat(b.stateDir, b.queuePath), now) !== b.live)
@@ -185,17 +207,18 @@ export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.
     });
     return building;
   }
-  // How long until DEBOUNCE_MS has passed since the last rebuild started, and the server has been as long
-  // idle since it ended as it took, rounded up. A rebuild blocks the event loop while it reads; without the
-  // idle stretch, one that takes longer than DEBOUNCE_MS while workers keep writing starts the next as it
-  // ends, and every request waits behind rebuild after rebuild.
-  const untilDebounced = () => {
-    const took = lastEnd > lastBuild ? lastEnd - lastBuild : 0;
+  // How long until DEBOUNCE_MS has passed since the last rebuild started, rounded up, and with `rest`, until
+  // the feed has also rested as long since it ended as it took. The rest is for the rebuilds writes
+  // schedule: the build runs in a worker thread (readModel), so it holds no request, but without the rest
+  // one that takes longer than DEBOUNCE_MS while workers keep writing starts the next as it ends, and
+  // keeps a core busy rebuilding back to back. A fresh read is somebody waiting, so it does not rest.
+  const untilDebounced = (rest = true) => {
+    const took = rest && lastEnd > lastBuild ? lastEnd - lastBuild : 0;
     return Math.max(0, Math.ceil(Math.max(lastBuild + debounceMs, lastEnd + took) - mono()));
   };
-  // Resolves once DEBOUNCE_MS has passed since the last rebuild started. A timer may fire a
-  // millisecond early, so the wait is checked again on waking.
-  const debounced = async () => { for (let ms = untilDebounced(); ms > 0; ms = untilDebounced()) await new Promise((r) => setTimeout(r, ms)); };
+  // Resolves once DEBOUNCE_MS has passed since the last rebuild started (untilDebounced, without the
+  // rest). A timer may fire a millisecond early, so the wait is checked again on waking.
+  const debounced = async () => { for (let ms = untilDebounced(false); ms > 0; ms = untilDebounced(false)) await new Promise((r) => setTimeout(r, ms)); };
   // A rebuild once DEBOUNCE_MS has passed since the last one started, so a burst of writes costs one.
   function schedule() {
     dirty = true;

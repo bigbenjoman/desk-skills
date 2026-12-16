@@ -162,6 +162,9 @@ export function forwardOnMain(git, from, to) {
   const merges = mainCommitsBetween(git, from, to);
   return merges != null ? { merges } : { why: 'the merges between them could not be counted' };
 }
+// forwardOnMain's merges in checkout `dir`, or undefined for no release: what desk-ui's toast counts,
+// run in a worker thread there (desk-ui-offthread.mjs), as git would hold the server's requests.
+export const releasedMerges = (dir, from, to) => forwardOnMain(gitIn(dir), from, to).merges;
 // Records the move in the release watch's releases.jsonl, the one row a release gets whoever installed it.
 async function recordMove(move) {
   const [{ recordRelease }, { maintDir }] = await Promise.all([import('./release-watch.mjs'), import('./maintenance.mjs')]);
