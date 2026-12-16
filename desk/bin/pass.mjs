@@ -4173,25 +4173,29 @@ function publishCodexPatch(t) {
     const env = checksEnv(process.env, { home, tmp, ghDir: join(home, '.config', 'gh'),
       paths: { DESK_HOME: E.deskHome(), DESK_CONFIG_ROOT: E.deskConfigRoot(), DESK_SKILLS_DIR: E.skillsDir(), DESK_LOCK_DIR: lockDir, CODEX_HOME: codexHome } });
     // Before the checks, a probe proves the sandbox applies those limits: a codex whose sandbox command
-    // cannot parks naming its version, and nothing runs unsandboxed.
-    const allowed = join(tmp, 'probe-allowed');
+    // cannot parks naming its version, and nothing runs unsandboxed. Its allowed write goes to HOME, which
+    // only the profile's own entries make writable (:workspace already allows TMPDIR).
+    const allowed = join(home, 'probe-allowed');
     const denied = join(STATE, 'codex-checks', `${t.key}.probe-escaped`);
     rmSync(denied, { force: true });
     const probe = box(probeCommand(allowed, denied));
     const tried = shOut(probe.bin, probe.args, { cwd: wt, timeout: 60 * 1000, env });
     const fault = probeFault({ ran: tried.ok, out: tried.out, wrote: existsSync(allowed), escaped: existsSync(denied) });
-    rmSync(denied, { force: true });
+    for (const f of [allowed, denied]) rmSync(f, { force: true });
     if (fault) {
       const v = shOut('codex', ['--version'], { timeout: 30 * 1000, env });
       return parkAgain(sandboxQuestion(t.key, v.ok ? lastLine(v.out) : null, fault, committed), `its Codex patch is committed, but its codex cannot sandbox its pre-push checks (${fault}): parked, nothing pushed`);
     }
+    // The probe's time comes off the checks', so the minute kept for the pass's end stays kept.
+    const checkRoom = Math.min(room, limit ? limit - performance.now() - 60 * 1000 : Infinity);
+    if (checkRoom < 60 * 1000) { report.recovered.push(later); return true; }
     const checks = box(['bash', script, '--head']);
-    const pre = shOut(checks.bin, checks.args, { cwd: wt, timeout: room, env, maxBuffer: 256 * 1024 * 1024 });
+    const pre = shOut(checks.bin, checks.args, { cwd: wt, timeout: checkRoom, env, maxBuffer: 256 * 1024 * 1024 });
     if (!pre.ok && pre.timedOut) {
       // A run cut off for time waits for the next pass, CHECK_CUTOFFS times at most: a check that always
       // runs past its time parks rather than deferring every pass.
       const cutoffs = (Number(t.park?.codex_check_cutoffs) || 0) + 1;
-      if (cutoffs >= CHECK_CUTOFFS) return parkAgain(prePushQuestion(t.key, `scripts/desk/pre-push.sh --head (cut off for time on ${cutoffs} passes, the last after ${Math.round(room / 1000)}s)`, committed), `its Codex patch is committed, but its pre-push checks ran past their time on ${cutoffs} passes: parked, nothing pushed`);
+      if (cutoffs >= CHECK_CUTOFFS) return parkAgain(prePushQuestion(t.key, `scripts/desk/pre-push.sh --head (cut off for time on ${cutoffs} passes, the last after ${Math.round(checkRoom / 1000)}s)`, committed), `its Codex patch is committed, but its pre-push checks ran past their time on ${cutoffs} passes: parked, nothing pushed`);
       q('set', t.key, `park.codex_check_cutoffs=${cutoffs}`);
       report.recovered.push(`${later} (cut off for time, ${cutoffs} of ${CHECK_CUTOFFS})`);
       return true;
