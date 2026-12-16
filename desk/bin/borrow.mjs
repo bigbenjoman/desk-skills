@@ -17,6 +17,7 @@ import { uptime } from 'node:os';
 import { join, resolve } from 'node:path';
 import * as E from './desk-env.mjs';
 import { startDue } from './base-fix.mjs';
+import { holds, pidFileMs } from './dir-lock.mjs';
 import { batchConcurrency, describeCrash, readJsonOrRefuse } from './batch-state.mjs';
 import { namedBatches } from './batches.mjs';
 import { whole } from './leases.mjs';
@@ -578,8 +579,7 @@ export async function takeBorrowLock({ dir = E.lockDir(), name = 'desk-borrow.lo
 export function tryBorrowLock({ dir = E.lockDir(), name = 'desk-borrow.lock.d', pid = process.pid } = {}) {
   const path = join(dir, name);
   const holder = () => { try { return Number(readFileSync(join(path, 'pid'), 'utf8').trim()) || null; } catch { return null; } };
-  const alive = (p) => { try { process.kill(p, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
-  const stale = () => { const p = holder(); try { return p ? !alive(p) : Date.now() - statSync(path).mtimeMs > 60000; } catch { return false; } };
+  const stale = () => { const p = holder(); try { return p ? !holds(p, pidFileMs(path)) : Date.now() - statSync(path).mtimeMs > 60000; } catch { return false; } };
   // Takers that all saw the same stale lock must not each remove "the lock", or a slower one removes
   // the lock a faster one has just taken. So clearing takes its own lock and looks again under it
   // (queue.mjs's rule). A clearing lock older than 5 seconds is a clearer that died mid-clear.
