@@ -232,11 +232,10 @@
 //                                             lists that unlisted folder whatever its check found. list and check
 //                                             each end with a line per folder there left out as no login
 //                                             (`skipped` in --json): no sign-in, or a .lock, .tmp or .bak name
-//   node desk-env.mjs logins set <claude|codex> <name> <unused|fallback|off>
-//                                             set one login unused or off, or Claude's one fallback (new work
-//                                             of the repos following the default starts there while the
-//                                             default is full), keeping the previous file as .bak; the older
-//                                             rules (in rotation, standby) are refused
+//   node desk-env.mjs logins set <claude|codex> <name> <unused|off>
+//                                             set one login unused or off, keeping the previous file as .bak;
+//                                             the older rules (in rotation, standby) and fallback (a second
+//                                             Claude login) are refused
 //   node desk-env.mjs logins remove <claude|codex> <name>
 //                                             remove one login from the rules, leaving its folder and sign-in;
 //                                             a folder under the logins folder is not found again; refused
@@ -277,6 +276,12 @@
 //   node desk-env.mjs subscription default <coding|reviews> <n>
 //                                             make subscription n the coding (a Claude one) or reviews (a Codex
 //                                             one) default; the previous default loses the role
+//   node desk-env.mjs subscription fallback [<go,codex|codex,go|go|codex|none|on|off>]
+//                                             while the Claude coding default is at its usage limit, move new
+//                                             coding work to these vendors in turn, one subscription each
+//                                             (OpenCode Go's first, Codex's default), then wait; on and off
+//                                             keep the order; with no value, print it. A repeated vendor,
+//                                             claude or another word is refused
 //   node desk-env.mjs subscription add opencode-go <name>
 //                                             add an OpenCode Go subscription last, printing the key file it
 //                                             reads, ~/.config/desk/opencode-logins/<name>.key
@@ -371,6 +376,8 @@ import {
   machineProfile,
   machineProfilePath,
   machineValue,
+  rereadChangedMachineProfile,
+  vendorFallback,
   machineWhy,
   memStatusLine,
   mergeGrant,
@@ -1438,7 +1445,7 @@ try {
         const [tool, name, ...rule] = rest;
         const r = L.setRule(subs, { tool, name, rule: rule.join(' '), check: () => L.checkLogins(subs), repos });
         console.log(writeWithBackup(path, r.text));
-        console.log(`${tool} ${name}: ${r.login.rule === 'off' ? 'off' : r.login.stored === 'fallback' ? 'fallback: new work of the repos following the default starts here while the default is full' : 'unused'}`);
+        console.log(`${tool} ${name}: ${r.login.rule === 'off' ? 'off' : 'unused'}`);
         break;
       }
       if (sub === 'default' && rest.length === 2) {
@@ -1583,6 +1590,38 @@ try {
         else for (const r of rows) console.log(`${r.model}  ${r.benched ? 'benched' : 'not benched'}${r.current ? `  (${L.subLabel(target)} codes with it)` : ''}`);
         break;
       }
+      if (sub === 'fallback' && rest.length <= 1) {
+        // Where new coding work goes while the Claude coding default is at its usage limit: the vendors
+        // of the order in turn, one subscription each, or nowhere (off). Two machine rows, so turning it
+        // off keeps the order.
+        const name = (v) => (v === 'go' ? 'OpenCode Go' : 'Codex');
+        const said = (f) => {
+          const where = f.order.map((v) => { const s = L.fallbackSubscription(subs, v); return s ? `#${s.n} ${name(v)}` : `${name(v)} (none on this computer, so skipped)`; });
+          if (!f.on) return `fallback: off; when Claude is full, its repos wait for the reset${f.order.length ? ` (order kept: ${f.order.join(',')})` : ''}`;
+          if (!where.length) return 'fallback: on, but no vendor is listed, so when Claude is full its repos wait for the reset';
+          return `fallback: when Claude is full, new coding work goes to ${where.join(', then ')}, then waits`;
+        };
+        if (!rest.length) {
+          const f = vendorFallback();
+          if (f.problem) console.log(`${f.problem}; it reads as ${f.order.join(',')}`);
+          console.log(said(f));
+          break;
+        }
+        const v = rest[0].trim().toLowerCase();
+        const rows = [];
+        if (v === 'on' || v === 'off') rows.push({ key: M.VENDOR_FALLBACK_KEY, value: v });
+        else {
+          const o = M.vendorOrderOf(v);
+          if (o.problem) throw new DeskConfigError(`desk-env subscription fallback: refused: ${o.problem.replace(/^`[^`]+` is "[^"]*": /, '')}; nothing changed`);
+          rows.push({ key: M.VENDOR_ORDER_KEY, value: o.order.length ? o.order.join(',') : 'none' }, { key: M.VENDOR_FALLBACK_KEY, value: 'on' });
+        }
+        const path = machineProfilePath();
+        const text = existsSync(path) ? readFileSync(path, 'utf8') : M.BENCH_ONLY_PROFILE;
+        writeWithBackup(path, M.setSizingRows(text, rows.map((r) => ({ ...r, why: M.benchWhy(r.key) }))));
+        rereadChangedMachineProfile();
+        console.log(said(vendorFallback()));
+        break;
+      }
       if (sub === undefined || (sub === '--json' && !rest.length)) {
         const r = thisRepoSubscription(L, subs);
         if (r.go) {
@@ -1625,7 +1664,7 @@ try {
         process.exitCode = open || !r.login ? 1 : 0;
         break;
       }
-      console.error('usage: desk-env.mjs subscription [--json] | list [--json] | set <repo> <coding|reviews> <n|default> | set <slug> <default|email> | default <coding|reviews> <n> | add opencode-go <name> | remove <n> | models <n> [--json] | model <n> <model> | cloud-trust');
+      console.error('usage: desk-env.mjs subscription [--json] | list [--json] | set <repo> <coding|reviews> <n|default> | set <slug> <default|email> | default <coding|reviews> <n> | add opencode-go <name> | remove <n> | models <n> [--json] | model <n> <model> | fallback [<go,codex|none|on|off>] | cloud-trust');
       process.exit(2);
       break;
     }

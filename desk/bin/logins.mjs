@@ -433,10 +433,9 @@ export function renderSubscriptions(logins, removed = [], { go = [], repos = [],
     'config folder (CLAUDE_CONFIG_DIR for Claude, CODEX_HOME for Codex), marked `default` (the one',
     'subscription of its tool this computer runs on) or `unused`. One Claude login may be `fallback`:',
     'new work of the repos following the default starts there only while the default is full.',
-    '`desk-env logins default` changes a tool\'s default, `desk-env logins set claude <name> fallback`',
-    'sets the fallback and `desk-env logins remove` removes a login, each keeping the previous copy as',
-    'subscriptions.md.bak, and a migration keeps a dated copy; `desk-env logins check` confirms each is',
-    'signed in. No token or credential is kept here.',
+    '`desk-env logins default` changes a tool\'s default and `desk-env logins remove` removes a login,',
+    'each keeping the previous copy as subscriptions.md.bak, and a migration keeps a dated copy;',
+    '`desk-env logins check` confirms each is signed in. No token or credential is kept here.',
     ...(pinned ? ['Account is the Claude account a folder belongs to: desk uses the folder only while it is signed in to that account.'] : []),
     ...(go.length ? [`An \`${GO}\` row is an OpenCode Go subscription: its Folder is the file holding its API key, which desk never shows.`,
       'One marked `default` is the coding default in place of the Claude default (`desk-env subscription default coding <n>`).'] : []),
@@ -787,11 +786,15 @@ export const isUsable = (l) => l.state === 'signed in' && (l.rule === 'in rotati
 // What `desk-env logins set` takes, and the rule each is read as. The default is chosen by name with
 // `desk-env logins default`, never set as a rule, and the older rules are refused rather than mapped, so
 // a stale script fails loudly.
-export const SET_WORDS = Object.freeze({ unused: STORED_RULES.unused, fallback: STORED_RULES.fallback, off: 'off' });
+export const SET_WORDS = Object.freeze({ unused: STORED_RULES.unused, off: 'off' });
+// Why `fallback` is refused: desk moves new work to another vendor (desk-env subscription fallback), never
+// to a second Claude login.
+export const FALLBACK_REFUSED = 'logins: desk no longer falls back to a second Claude login, as using another account to get past a usage limit is against each vendor\'s terms: desk-env subscription fallback go,codex moves new work to OpenCode Go or Codex instead';
 export const setWordError = (tool, v) => {
   const words = Object.keys(SET_WORDS).map((w) => `\`${w}\``);
   const how = `choose the default with desk-env logins default ${TOOLS.includes(tool) ? tool : '<claude|codex>'} <name>, and set any other login ${words.slice(0, -1).join(', ')} or ${words.at(-1)}`;
   const s = ruleWords(v);
+  if (s === 'fallback') return FALLBACK_REFUSED;
   return s === 'default' || s === 'in rotation' || s === 'standby'
     ? `logins: "${v}" is not a rule desk sets any more: ${how}` : `logins: "${v}" is not a rule: ${how}`;
 };
@@ -806,8 +809,7 @@ export function setRule(subs, { tool, name, rule: word, check, repos = () => [] 
   const w = ruleWords(word);
   const rule = Object.hasOwn(SET_WORDS, w) ? SET_WORDS[w] : null;
   if (!rule) throw new Error(setWordError(tool, word));
-  if (w === 'fallback' && tool !== 'claude') throw new Error(`logins: only a Claude login can be the fallback, not ${tool} ${name}`);
-  return writeRule(subs, { tool, name, rule, fallback: w === 'fallback', check, repos });
+  return writeRule(subs, { tool, name, rule, check, repos });
 }
 // setRule's write, given the rule a reader gets (in rotation for the tool's default, standby for unused
 // or fallback). `fallback` makes the login Claude's one fallback and its old fallback unused.
@@ -1123,6 +1125,16 @@ export function migrationLines(was, text) {
 // never stored: roles and pins name a subscription by kind and name.
 export const numbered = (subs) => bySeq([...subs.logins, ...(subs.go ?? [])]).map((s, i) => ({ ...s, n: i + 1 }));
 export const subLabel = (s) => `#${s.n} ${s.tool} ${s.name}`;
+// The one subscription of a vendor (go or codex) desk-env subscription fallback moves new work to,
+// numbered, or null with none: Codex's default login, else its first one not off; the first OpenCode Go
+// row not off.
+export function fallbackSubscription(subs, vendor) {
+  const all = numbered(subs).filter((s) => s.rule !== 'off');
+  if (vendor === 'go') return all.find((s) => s.tool === GO) ?? null;
+  if (vendor !== 'codex') return null;
+  const def = toolDefault(subs, 'codex');
+  return all.find((s) => s.tool === 'codex' && def && s.dir === def.dir) ?? all.find((s) => s.tool === 'codex') ?? null;
+}
 export function subscriptionAt(subs, n) {
   const all = numbered(subs);
   const m = /^#?(\d+)$/.exec(String(n ?? '').trim());
