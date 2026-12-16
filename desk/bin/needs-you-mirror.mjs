@@ -120,7 +120,7 @@ export function ciRedIssues(repo, login, readLive, { limit = 5, root = S.mirrorR
   const got = r.how === 'mirror' ? issuesRead(repo, login, { root, now, mode: { mode: 'on' } }) : null;
   if (got?.source === 'mirror') {
     note(what, 'mirror', got.at);
-    return got.list.slice(0, limit);
+    return got.list.slice(0, limit); // cut-ok: a list of issues, as gh issue list --limit gives it
   }
   const out = r.env ? withEnv(r.env, readLive) : readLive();
   if (r.source || r.how === 'mirror') note(what, r.source ?? 'live', new Date(now).toISOString());
