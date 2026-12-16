@@ -50,6 +50,7 @@ import {
 import { tryLabel } from './fix-tries.mjs';
 import {
   cloudPrHere,
+  effortDrawn,
   reviewOnlyTry,
 } from './shared.mjs';
 import {
@@ -200,8 +201,8 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
     report.parked.push(`${t.key}: ${line}`);
   };
   // Placed before the effort lever went on for it, or with a malformed row: the plan keeps these local
-  // now. The lever is the ticket's pin's (leverFor).
-  if (leverFor('effort', t)) {
+  // now. The lever is the ticket's pin's (leverFor), or an arm of its trial the pin carries (effortDrawn).
+  if (leverFor('effort', t) || effortDrawn(t)) {
     try { E.parseWorkerEffort(E.configValues('worker-effort')); } catch (e) { park(e.message); return; }
     park(CLOUD_NO_EFFORT); return;
   }

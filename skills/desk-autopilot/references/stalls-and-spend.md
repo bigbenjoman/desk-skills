@@ -81,8 +81,9 @@ hold and the row behind it, and whether a hold on slots disagrees with the worke
 (priority, the per-file collision budget, a slot reservation while slots are free) is relaxed once,
 for the highest ranked ticket it held: at `on` the next pass starts it past those holds where a slot
 and its hard holds allow; at `shadow` (the default) the pass only logs the release it would make. A
-hard hold (full slots, memory, the usage limit, a red base, an unmerged blocker, the test lock, a
-question for the person) is never relaxed. Two passes after the release with still no spawn or merge,
+hard hold (full slots, memory, the usage limit, a red base, an unmerged blocker, the test lock, its
+worktree in use or its push waiting on the preview-build slots, a question for the person) is never
+relaxed. Two passes after the release with still no spawn or merge,
 or at once where every hold is hard, the person gets one push naming the rule and the tickets held,
 and a line in the check-in digest; the same rule is not pushed again in that stall.
 
