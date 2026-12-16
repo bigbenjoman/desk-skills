@@ -97,6 +97,9 @@ export const READING = 'Reading the queues…';
 export const readingFrame = (key) => `\x1b[H\x1b[1m${['desk-q', ...(key === 'home' ? [] : [key])].join(' › ').replace(/[^\x20-\x7e›]/g, '')}\x1b[22m\x1b[K\r\n\x1b[K\r\n${READING}\x1b[K\x1b[J`;
 export const saveFrame = (key, cols, rows, text, file = startFile()) => keep('frames', key, { cols, rows, text, at: new Date().toISOString() }, file);
 
+// The key view `key`'s commands are kept under. Built from desk-ui's listing (`served`) a view asks far
+// fewer than built from the files, so each source keeps its own and neither starts the other's.
+export const readsKey = (key, served) => (served ? `${key} from desk-ui` : key);
 // The commands view `key`'s last build asked, as build-memo.mjs's runOnce keys.
 export const savedReads = (key, file = startFile()) => ((r) => (Array.isArray(r) ? r : []))(readStart(file).reads?.[key]);
 export function saveReads(key, keys, file = startFile()) {
