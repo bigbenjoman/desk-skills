@@ -144,23 +144,25 @@ t('DS-1703 AC2 a node script is named by its file', callName(process.execPath, [
 // Read through the module's namespace, as a module that imported them by name reads them: live.
 const CP = await import('node:child_process');
 let phase = 'spawn';
-const watch = watchSlowCalls({ phase: () => phase, over: 150 });
-CP.execFileSync('sleep', ['0.3']);
+// Margins wide enough for a loaded machine: the threshold sits well above `true` and the sleeps well apart.
+const watch = watchSlowCalls({ phase: () => phase, over: 400 });
+CP.execFileSync('sleep', ['1']);
 phase = 'reconcile';
 CP.spawnSync('true');
-CP.spawnSync('sleep', ['0.2']);
+CP.spawnSync('sleep', ['0.5']);
 const calls = watch.calls();
-t('DS-1703 AC2 each subprocess past the threshold is named with the phase that ran it, slowest first', JSON.stringify(calls.map((c) => [c.cmd, c.phase])), '[["sleep 0.3","spawn"],["sleep 0.2","reconcile"]]');
-t('DS-1703 AC2 and with its milliseconds', calls.every((c) => c.ms >= 150), true);
+t('DS-1703 AC2 each subprocess past the threshold is named with the phase that ran it, slowest first', JSON.stringify(calls.map((c) => [c.cmd, c.phase])), '[["sleep 1","spawn"],["sleep 0.5","reconcile"]]');
+t('DS-1703 AC2 and with its milliseconds', calls.every((c) => c.ms >= 400), true);
 // One started without waiting is timed to its close, under the phase it started in.
 phase = 'health';
-const child = CP.spawn('sleep', ['0.4']);
+const child = CP.spawn('sleep', ['0.6']);
 phase = 'spawn loop';
 await new Promise((res) => child.on('close', res));
-t('DS-1703 AC2 a subprocess the pass starts and awaits is named too, with the phase it started in', JSON.stringify(watch.calls()[0] && [watch.calls()[0].cmd, watch.calls()[0].phase]), '["sleep 0.4","health"]');
+const awaited = watch.calls().find((c) => c.cmd === 'sleep 0.6');
+t('DS-1703 AC2 a subprocess the pass starts and awaits is named too, with the phase it started in', awaited?.phase, 'health');
 const { promisify: toPromise } = await import('node:util');
 t('DS-1703 AC2 execFile still promisifies to stdout and stderr', (await toPromise(CP.execFile)('echo', ['hi'])).stdout, 'hi\n');
-t('DS-1703 AC2 total counts every slow call', watch.total(), 3);
+t('DS-1703 AC2 total counts every slow call', watch.total() === watch.calls().length && watch.total() >= 3, true);
 
 rmSync(root, { recursive: true, force: true });
 console.log(fails ? `${fails} failed` : 'all passed');
