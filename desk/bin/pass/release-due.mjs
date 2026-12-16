@@ -4,9 +4,6 @@ import { blockersOf } from '../queue-states.mjs';
 // The blocker list a release_due stamp records and is matched against, in one order.
 const dueBlockers = (t) => blockersOf(t).slice().sort();
 
-// The fields a release by the pass clears beside the hold itself.
-export const DUE_CLEARS = ['release_due=null', 'held_outside=null', 'outside_read=null'];
-
 // Null while a blocker still holds it; otherwise who releases it on this pass.
 export function dueRelease(t, driverLive, through) {
   const blockers = dueBlockers(t);
@@ -18,23 +15,28 @@ export function dueRelease(t, driverLive, through) {
   return 'driver';
 }
 
-// The queue write that records a release first seen due and left to a live driver.
-export const dueStamp = (t, now = new Date()) =>
-  `release_due=${JSON.stringify({ at: now.toISOString(), blockers: dueBlockers(t) })}`;
+const WHO = {
+  pass: 'no merge driver is running',
+  excluded: 'the merge driver excludes this hold',
+  missed: 'the merge driver left it held since the previous pass',
+};
 
-// Keys of tickets whose earlier due read is stale: the hold is gone or a blocker is no longer through.
-export const staleDues = (tickets, due) =>
-  Object.values(tickets).filter((t) => t.release_due && !due.includes(t)).map((t) => t.key);
-
-// Why the pass releases a ticket itself, for a mode other than 'driver'.
-export function dueWhy(mode, preds) {
-  const who = mode === 'pass' ? 'no merge driver is running'
-    : mode === 'excluded' ? 'the merge driver excludes this hold'
-      : 'the merge driver left it held since the previous pass';
-  return `every blocker merged (${preds.join(', ')}) and ${who}`;
+// The pass's steps for the held tickets whose every blocker is through (`due`), in order:
+// { set: [key, value] } a queue write, { say } a line for the pass's output, or { t, why } a release
+// the pass makes now. A live driver gets one pass to release its planned holds (stamped release_due);
+// holds it excludes, and ones still due on the next pass, are the pass's own.
+export function dueSteps(tickets, due, { driverLive, dry, through, preds, now = new Date() }) {
+  const steps = [];
+  // Forget an earlier due read once the hold is gone or a blocker is no longer through.
+  if (!dry) for (const t of Object.values(tickets)) if (t.release_due && !due.includes(t)) steps.push({ set: [t.key, 'release_due=null'] });
+  for (const t of due) {
+    const mode = dueRelease(t, driverLive, through);
+    if (!mode) continue;
+    if (mode === 'driver') {
+      if (!dry) steps.push({ set: [t.key, `release_due=${JSON.stringify({ at: now.toISOString(), blockers: dueBlockers(t) })}`] });
+      steps.push({ say: `release due: ${t.key} (every blocker merged; the merge driver releases it on its next loop; the next pass releases it if still held)` });
+    } else if (dry) steps.push({ say: `release due (dry run): ${t.key} would be released, every blocker merged (${preds(t).join(', ')})` });
+    else steps.push({ t, why: `every blocker merged (${preds(t).join(', ')}) and ${WHO[mode]}` });
+  }
+  return steps;
 }
-
-// The pass's line for a release it does not make now: left to the driver, or a dry run.
-export const dueNote = (key, mode, preds) => (mode === 'driver'
-  ? `release due: ${key} (every blocker merged; the merge driver releases it on its next loop; the next pass releases it if still held)`
-  : `release due (dry run): ${key} would be released, every blocker merged (${preds.join(', ')})`);
