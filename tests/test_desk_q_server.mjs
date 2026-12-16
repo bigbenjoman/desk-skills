@@ -214,11 +214,11 @@ let kept = wire, same = null;
 for (let i = 0; i < 5; i += 1) {
   same = await call(bearer, 'GET', `/api/model?at=${kept.at}`);
   const read = JSON.parse(same.text);
-  if (read.same || read.at === kept.at) break;
+  if (same.status !== 200 || read.same || !Number.isFinite(read.at) || read.at === kept.at) break;
   kept = read;
   await sleep(300);
 }
-t('with ?at= naming the listing held, an unchanged one is only { v, at, same }', JSON.parse(same.text), { v: 1, at: kept.at, same: true });
+t('with ?at= naming the listing held, an unchanged one is only { v, at, same }', [same.status, JSON.parse(same.text)], [200, { v: 1, at: kept.at, same: true }]);
 t('a wrong token is refused', (await call({ Authorization: `Bearer ${'x'.repeat(TOKEN.length)}` })).status, 401);
 t('a token that is not a bearer is refused', (await call({ Authorization: TOKEN })).status, 401);
 t('an overlong one is refused', (await call({ Authorization: `Bearer ${'y'.repeat(300)}` })).status, 401);
