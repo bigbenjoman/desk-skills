@@ -16,6 +16,7 @@ import {
   checkoutOf,
   ghRepoOf,
 } from './desk-q-model.mjs';
+import { savedOnBase } from './needs-you-copies.mjs';
 import * as NM from './needs-you-mirror.mjs';
 import { one } from './needs-you-shared.mjs';
 import {
@@ -68,6 +69,9 @@ export const READS = {
     return execFileSync('desk-jira', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], cwd: at.cwd, env: at.env, maxBuffer: 64 << 20 });
   },
   git: (dir, args) => outOrNull(runOnce('git', ['-C', dir, ...args])),
+  // The design copies a worker can read on batch `r`'s base (savedOnBase): published on a design ref or
+  // saved under its Design canvases directory.
+  copies: (r) => savedOnBase(r),
   // A job's latest state on `branch` as the pass reads it for a PR held there (base-reads.mjs), one reader
   // a listing: (head, name) -> 'pass' | 'fail' | null (unread, or no completed run). It reads through the
   // repo's disk of base reads (base-reads.mjs openBaseDisk), which the pass shares, saved after each answer
