@@ -39,7 +39,8 @@ crashShowsPerson((e) => console.error(`move-batch: ${describeCrash(e)}`));
 // the supervisor watches with its tick lock and wake record (every batch's workers write there), and the
 // levers' repo-level records with their locks: the lever log (lever-log.mjs), the blind audits and their
 // queue (levers-audit.mjs), the evaluations with their evidence (levers-evaluate.mjs) and the time stuck by
-// cause (stuck-time.mjs: its intervals, passes and links). Each is kept once per repo, not per batch, and
+// cause (stuck-time.mjs: its intervals, passes and links), and the supervisor's record of each round (supervisor.mjs
+// noteRound). Each is kept once per repo, not per batch, and
 // read from this folder. The standing slot's batch identity (stuck-time.mjs stuck-batch.json) is the moved
 // batch's, so it neither moves (the moved batch's first pass in its slot writes its own) nor stays: it is
 // removed once the move is made, and the next standing batch's first pass writes a new one. The ticket ledger is not here: it sits beside
@@ -47,7 +48,8 @@ crashShowsPerson((e) => console.error(`move-batch: ${describeCrash(e)}`));
 const STAYS = [E.BATCHES_DIR, 'ref', 'orchestrator.lock', 'supervisor.lock', 'supervisor.agent.log', 'intake.json', 'asks.json',
   'config-pushed.json', 'expedite-pushed.json', 'exits', 'supervisor.tick.lock', 'supervisor.tick.wait', 'supervisor.wake'];
 const REPO_LEVEL = ['cloud-archived.json', 'levers.jsonl', 'audit.jsonl', 'audit-queue.json', 'lever-evals.jsonl', 'levers-evidence',
-  'stuck-intervals.jsonl', 'stuck-passes.json', 'stuck-links.json', 'stuck-batch.json', 'stuck-batch.retired.json'];
+  'stuck-intervals.jsonl', 'stuck-passes.json', 'stuck-links.json', 'stuck-batch.json', 'stuck-batch.retired.json',
+  'supervisor.rounds.jsonl'];
 // A repo-level file's lock and its write in progress (dir-lock.mjs writeTextAtomic's .tmp.<pid>) stay too.
 const stays = (f) => STAYS.includes(f) || REPO_LEVEL.some((n) => f === n || f.startsWith(`${n}.lock`) || f.startsWith(`${n}.tmp.`));
 // How long a stopped merge driver has to let go of its lock.
