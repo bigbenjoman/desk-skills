@@ -589,6 +589,7 @@ such thing.
 | Vercel | `TODO` (team slug, then one span per project, `` `<app>: <project id>` ``; or `none`) |
 | Slack channels | `TODO` (channels relevant to this repo, or `none`) |
 | Check-out destination | `TODO` (where `/desk-checkout` drafts go: a Slack channel, a file path, or `none`) |
+| Roadmap page | `none` (a Confluence page link whose table under the "Per-ticket measures and the plan" heading the supervisor keeps to the levers view's figures once a day: the Now, Before levers and Last week cells of its Cost, Tokens, Time and Fix tries per ticket rows, nothing else. A measure that crosses its limit, or its before-levers figure, raises one needs-you item rather than changing a status. It writes with desk's own Atlassian sign-in, the `jira-email` and `atlassian-token` files beside this config that desk-jira uses, so that account must be able to edit the page; without them it writes nothing and logs what it would have written. Only an `https://<site>.atlassian.net` link is used. Unset is `none`) |
 
 ### Sentry
 
