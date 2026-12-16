@@ -2556,8 +2556,9 @@ switch (cmd) {
     // record, say): it is done, or the merge driver reads it as gone round again since (batch-state.mjs
     // reworked) and holds what waits on it for ever, and the pass leaves it ready but never respawns it.
     // A PR a requeue kept as merged (merged_pr) is a rework sent on, and a fix try not finished is one
-    // being sent: either keeps its state.
-    const revived = pr != null && ['queued', 'triaged', 'parked'].includes(t.state) && !(t.fix && !t.fix.finished)
+    // being sent: either keeps its state. A parked one is left as its worker left it, for the pass to send
+    // back for its after-merge steps (DS-796).
+    const revived = pr != null && ['queued', 'triaged'].includes(t.state) && !(t.fix && !t.fix.finished)
       && [t.result?.pr, t.draft_pr].some((n) => n != null && Number(n) === Number(pr))
       && !mergedPrs(t).some((x) => x.pr === Number(pr));
     if (revived) {
