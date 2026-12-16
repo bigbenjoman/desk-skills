@@ -2913,6 +2913,17 @@ if (PART === 1) {
   const k7t = queueOf('ds1687g').tickets['K-7'];
   t('a resume racing a newer claim is refused, and the newer claim stays',
     `${k7.ok} ${/dropping its claim was refused/.test(k7.line)} ${k7t.state} ${k7t.park?.claim?.session}`, 'false true parked sess-k2');
+  // A park that replaced the one read (parked again on another question) is not the claim's: the resume
+  // read the old one, so it is refused and the new park keeps no claim it never had.
+  put('ds1687h', { port: 5470, beat: 1, supervised: true, tickets: { 'K-8': claimedPark('sess-k1') } });
+  const kStale8 = loadRepos(Date.now(), 'ds1687h');
+  const k8now = queueOf('ds1687h');
+  k8now.tickets['K-8'].park = { question: 'size XL: split it first', since: minsAgo(1) };
+  writeFileSync(join(env.DESK_HOME, 'repos', 'acme__ds1687h', 'queue.json'), JSON.stringify(k8now));
+  const k8 = N.record({ word: 'ds1687h', ticket: 'K-8', action: 'resume', text: 'plan agreed', repos: kStale8 });
+  const k8t = queueOf('ds1687h').tickets['K-8'];
+  t('a resume read from a park since replaced is refused, and the new park stays unclaimed',
+    `${k8.ok} ${k8t.state} ${k8t.park?.question} ${k8t.park?.claim ?? null}`, 'false parked size XL: split it first null');
 }
 
 // ---- DS-566: approving a step a park says no worker can run makes a session item naming it, never a

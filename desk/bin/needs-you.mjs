@@ -3788,7 +3788,8 @@ function parkHolder(r, t, now = Date.now()) {
   const queue = sessionClaim(t);
   let register = null;
   try { register = r.stateDir ? parkClaim(r, t, readRegister(r.stateDir), now) : null; } catch { /* an unreadable register holds no claim */ }
-  return queue || register ? { session: queue?.session ?? register.session, queue, register } : null;
+  // `since` is the park's own, which tells it from a park that replaced it since.
+  return queue || register ? { session: queue?.session ?? register.session, queue, register, since: t.park?.since ?? '' } : null;
 }
 
 // What became of claim `h`, dropped from ticket `ticket` for a resume, as a sentence led by a space. A
@@ -3801,9 +3802,9 @@ function claimAfter(r, ticket, h, ok, now) {
     return ` Its claim by ${who} was dropped.`;
   }
   if (!h.queue) return '';
-  // Put back only on the park still unclaimed, checked under the queue lock: one no longer parked, or
-  // claimed since by another session, is left as it now is.
-  const c = queueCmd(r, ['set', ticket, `park.claim=${JSON.stringify(h.queue)}`, '--if', 'state=parked', '--if', 'park.claim=']);
+  // Put back only on the same park, still unclaimed, checked under the queue lock: one no longer parked,
+  // parked again since on another question, or claimed since by another session, is left as it now is.
+  const c = queueCmd(r, ['set', ticket, `park.claim=${JSON.stringify(h.queue)}`, '--if', 'state=parked', '--if', `park.since=${h.since}`, '--if', 'park.claim=']);
   if (c.ok) return ` It stays claimed by ${who}.`;
   return /so it is not written \(--if /.test(c.out) ? '' : ` Its claim by ${who} was dropped and could not be put back (${c.out}).`;
 }
@@ -4108,7 +4109,7 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
   // only the claim read above, checked under the queue lock, so one taken since is never cleared.
   if (holder) {
     if (holder.queue) {
-      const c = queueCmd(r, ['set', ticket, 'park.claim=null', '--if', 'state=parked', '--if', `park.claim.session=${holder.queue.session}`,
+      const c = queueCmd(r, ['set', ticket, 'park.claim=null', '--if', 'state=parked', '--if', `park.since=${holder.since}`, '--if', `park.claim.session=${holder.queue.session}`,
         '--if', `park.claim.at=${holder.queue.at ?? ''}`, '--if', 'park.claim.dirty_at=']);
       if (!c.ok) return say(false, `claimed by session ${holder.session}, and dropping its claim was refused (${c.out}), so nothing was recorded.`);
     }
