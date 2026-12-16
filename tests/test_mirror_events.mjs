@@ -1,9 +1,9 @@
 // suite: mirror-events (the GitHub mirror on the relay's hints: what each hint reads, the coalesced check
 // reads, the mode and its fallback to polling, the reconciles and the queue read through the aws CLI)
-// layer: L2
+// layer: L1
 // covers: desk/bin/mirror/events.mjs, desk/bin/mirror/mirror.mjs
 // Scripted hint sequences on a fake clock against a counting stub GitHub (a function standing in for gh)
-// and a stub aws CLI. Scratch directory only: nothing touches GitHub, AWS or your real ~/.claude.
+// and a stub aws CLI (an exec function, so no process starts). Scratch directory only: nothing touches GitHub, AWS or your real ~/.claude.
 import { chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { scratch } from './scratch.mjs';
