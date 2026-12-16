@@ -878,7 +878,10 @@ import {
   raisedItem,
   ruleModes,
 } from './pass/reconcile.mjs';
-import { dueRelease } from './pass/release-due.mjs';
+import {
+  dueBlockers,
+  dueRelease,
+} from './pass/release-due.mjs';
 import {
   decideSupersededRepairs,
   greenRead,
@@ -9940,7 +9943,7 @@ if (!DRY) for (const t of Object.values(qNow.tickets)) {
   if (t.release_due && !releaseDue.includes(t)) q('set', t.key, 'release_due=null');
 }
 for (const t of releaseDue) {
-  const blockers = predsOf(t).slice().sort();
+  const blockers = dueBlockers(t);
   const mode = dueRelease(t, driverLive, mergedHere);
   if (mode === 'driver') {
     if (!DRY) q('set', t.key, `release_due=${JSON.stringify({ at: new Date().toISOString(), blockers })}`);

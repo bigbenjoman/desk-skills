@@ -197,7 +197,7 @@ Run every pass as `pass.mjs --json`. Its stdout is one object:
 | `notify` | true exactly when the exit is 11 |
 | `push` | `{key, text}` for each thing to push now: the check-in digest (`digest:<slot>`) on the one pass that built it, each `PRODUCTION BROKEN` park, or the person's park on an expedited ticket (`urgent:<slug>:<TICKET>`), the promotion question for a newly merged production-broken fix (`promotion:<slug>:<sha>:urgent`), each failing health check (`health:<slug>:<check>`, below), main's failed `tests` check that blocks the desk-skills auto-release (`release-failed-<sha>`, *The weekly maintenance window*), and a held PR green at the head the driver recorded (`hold:…`, *The check-in digest*). Else empty, on any exit |
 | `push_keep` | `hold:` keys of held PRs red or rerunning at the recorded head: never sent (Stage 6b) |
-| `release_due` | held tickets whose every blocker's PR has merged and that are still held: the merge driver's to release, or, with none running, one whose release the queue refused (under `waiting` too) |
+| `release_due` | held tickets whose every blocker's PR has merged and that are still held: a live merge driver's to release on its next loop (the pass releases a hold the driver's plan excludes at once, and any other still held on the next pass), or, with none running, one whose release the queue refused (under `waiting` too) |
 | `stuck` | held tickets whose blocker can no longer merge on its own (under `waiting` too) |
 | `on_park` | held tickets behind a failed or parked ticket: they wait on that answer, and are not under `waiting` |
 
