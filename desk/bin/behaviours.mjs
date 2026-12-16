@@ -60,7 +60,7 @@ export const BEHAVIOURS = Object.freeze([
     what: 'while the person uses this computer the local worker cap loses the workers their measured use leaves no room for, never under its floor, so desk keeps out of their way' },
   { name: 'vmmem-reclaim', where: 'machine', shipped: '2026-11-28', default: 'off', isNew: true,
     what: 'on WSL the Linux page cache is dropped when vmmem runs well over RSS, so cache does not hold spawns' },
-  { name: 'worker-cap-adjust', where: 'machine', shipped: '2026-11-28', default: 'off', isNew: true,
+  { name: 'worker-cap-adjust', where: 'machine', shipped: '2026-11-28', default: 'on', isNew: false,
     what: 'the local worker cap rises or falls by one from measured memory, swap, lock waits and usage' },
   { name: 'paused-login-move', where: 'machine', shipped: '2026-11-29', default: 'off', isNew: true,
     what: 'a worker paused at a usage limit on a login other than its repo\'s is ended and started again on the repo\'s login, so it need not wait for that login\'s reset' },
