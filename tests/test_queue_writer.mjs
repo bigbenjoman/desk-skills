@@ -228,7 +228,7 @@ for (const state of ['MERGED', 'CLOSED']) {
     t('DS-1715 AC1 the merge record succeeds', r.status, 0);
     const q = read(f);
     t('DS-1715 AC1 every ticket done by that PR gets its exact merge time', [q.tickets.A.merged_at, q.tickets.A2.merged_at, q.tickets.B.merged_at].join(' '), `${at} ${at} ${at}`);
-    t('DS-1715 AC1 the done_by ticket records the PR, base and merger', JSON.stringify(q.tickets.A.merge), JSON.stringify({ by: 'merge-driver', pr: 880, head_sha: null, base: 'feat/batch', at }));
+    t('DS-1715 AC1 the PR\'s merge record stays its own ticket\'s', `${JSON.stringify(q.tickets.A.merge)} ${q.tickets.A.tracker_done} ${q.tickets.B.merge.pr}`, 'undefined undefined 880');
     t('DS-1715 AC1 every blocker is through on the next pass', through(q), true);
     if (through(q)) qm('set', 'C', '--merged', 'state=triaged', 'park=null', 'held_by=null', 'freed_from=null');
     t('DS-1715 AC1 the merge driver can release C on its next loop', `${read(f).tickets.C.state} ${read(f).tickets.C.held_by}`, 'triaged null');
@@ -236,8 +236,15 @@ for (const state of ['MERGED', 'CLOSED']) {
     qm('merged', 'B', '2026-12-16T10:00:00Z', '--pr', '880');
     t('DS-1715 a repeated record keeps the first merge time', read(f).tickets.A.merged_at, at);
   } else {
-    t('DS-1715 AC2 a PR closed unmerged gives A no merge time', read(f).tickets.A.merged_at, undefined);
-    t('DS-1715 AC2 C stays held behind A and B', read(f).tickets.C.held_by, 'A|B');
+    // PR 880 closed unmerged: nothing records its merge. Another PR's merge, and another repo's PR of the
+    // same number (needs-you's elsewhereDone records one by number), must not finish A.
+    t('DS-1715 AC2 another PR\'s merge record succeeds', qm('merged', 'E', at, '--pr', '999').status, 0);
+    const foreign = JSON.stringify({ pr: 880, state: 'MERGED', merged_at: at, url: 'https://github.com/other/repo/pull/880' });
+    qm('set', 'B', `pr_status=${foreign}`);
+    t('DS-1715 AC2 another repo\'s PR #880 merge record succeeds', qm('merged', 'B', at, '--pr', '880', '--by', 'needs-you').status, 0);
+    const q = read(f);
+    t('DS-1715 AC2 a PR closed unmerged gives A no merge time', `${q.tickets.A.merged_at} ${q.tickets.A2.merged_at} ${q.tickets.E.merged_at}`, `undefined undefined ${at}`);
+    t('DS-1715 AC2 C stays held behind A', `${q.tickets.C.held_by} ${blockerThrough(q.tickets.A, () => state)}`, 'A|B false');
   }
 }
 
