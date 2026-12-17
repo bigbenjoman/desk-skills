@@ -49,9 +49,10 @@ export function claimSlots(lock, { queue, slug = null, batch = null, local = 0, 
 // starts here when the cloud refuses it) up to its ticket slots, plus a due blind audit and a base worker
 // (`audit`, `base`), which take a slot of the same room: never more than the machine's room and the
 // repo's (`machine`, `repo`), or for a base worker the repo's room for one (`baseRepo`, decideSlots).
-// `started` is the starts it has made since it claimed, as it narrows the claim.
+// `started` is the starts it has made since it claimed, as it narrows the claim; a start beyond the
+// ticket slots (a base worker) never takes the audit's slot from it.
 export const claimLocal = ({ slots, machine, repo, baseRepo = repo, tickets, audit = false, base = false, started = 0 }) =>
-  Math.max(0, Math.min(Math.min(slots - started, tickets) + Number(!!audit) + Number(!!base), Math.min(machine, base ? Math.max(repo, baseRepo) : repo) - started));
+  Math.max(0, Math.min(Math.max(0, Math.min(slots - started, tickets)) +Number(!!audit) + Number(!!base), Math.min(machine, base ? Math.max(repo, baseRepo) : repo) - started));
 
 // Every claim whose pass still runs. One whose pid has exited, or now belongs to a process started
 // after the claim was made, is left out.
