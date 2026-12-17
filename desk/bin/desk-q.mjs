@@ -522,15 +522,13 @@ export function interactive({
   // `entered`: desk-q-launch.mjs entered the screen already. `frameKey`: the view the screen opened on,
   // whose last frame is kept for the next start (desk-q-start.mjs), with the commands it asked.
   if (holdsReads) holdReads({ landed: () => landedSoon() });
-  // What a process this screen starts writes (subscriptions.md, a config row, the machine profile, a
-  // usage reading, the Levers page) reaches nothing a build holds: build-memo.mjs drops a file from its
-  // index only on a write this process makes, and a reread made while the process ran read the file from
-  // before its write. So the callback of every such process is wrapped, here and nowhere else, to read
-  // everything again as the process ends (`ended`, rereadAll), before it says what the process did and
-  // draws: that draw, and every key after it, builds from the disk as the process left it. desk-env's
-  // logins and subscription commands, its machine and repo settings (deskEnvWith), the Levers refresh
-  // and the usage probe go through it. needs-you's list writes nothing, and its record rereads for
-  // itself (recordAnswer).
+  // What a process this screen starts writes (subscriptions.md, a config row, the machine profile, a usage reading, the
+  // Levers page) reaches nothing a build holds: build-memo.mjs drops a file from its index only on a write this process
+  // makes, and a reread made while the process ran read the file from before its write. So the callback of every such
+  // process is wrapped, here and nowhere else, to read everything again as the process ends (`ended`, rereadAll, and the
+  // fallback chain, fb.stale), before it says what the process did and draws: that draw, and every key after it, builds
+  // from the disk as the process left it. desk-env's logins and subscription commands, its machine and repo settings
+  // (deskEnvWith), the Levers refresh and the usage probe go through it. needs-you's list writes nothing, and its record rereads for itself (recordAnswer).
   const ended = (cb) => (...a) => { fb.stale(); rereadAll(); return cb(...a); };
   const endsReread = (run) => (args, cb) => run(args, ended(cb));
   loginsWith = endsReread(loginsWith);
@@ -645,9 +643,9 @@ export function interactive({
   let drop = null;
   // What a role menu says until the account check has answered: it offers no login it has not seen signed in.
   const CHECKING = 'Checking which subscriptions are signed in…';
-  // A Go subscription's model menu, open: { id, n, name, model, sub, at, models, error }, `models` null
-  // while OpenCode's list is read (desk-q-model.mjs modelMenu).
+  // A Go subscription's model menu, open: { id, n, name, model, sub, at, models, error }, `models` null while OpenCode's list is read (desk-q-model.mjs modelMenu).
   let menu = null, menuId = 0;
+  // The vendor fallback's chain and the order editor o opens on Usage (desk-q-fallback.mjs; fb.order while it is open).
   const fb = fallbackControl({ repos: () => repos, clock, say: (m) => { msg = m; }, busy: () => saving, save: saveLogin, ends: endsReread, newer: () => !!newer });
   // A needs-you item being resolved: { word, key, phase, item, action, text, question }. `phase` is
   // loading (its options being read), pick (the options strip), text (a line to type `action`'s text

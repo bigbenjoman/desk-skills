@@ -1,6 +1,6 @@
 // suite: desk-q view 6's vendor fallback (DS-1724 PR c): the chain line, the headline while work is on Go or Codex, the o order editor and the all-full note
 // layer: L2
-// covers: desk/bin/desk-q-model.mjs desk/bin/desk-q.mjs
+// covers: desk/bin/desk-q-fallback.mjs desk/bin/desk-q-model.mjs desk/bin/desk-q.mjs
 // The model's parts against chains given by hand, then desk-q open on Usage under a throwaway HOME,
 // DESK_HOME, DESK_CONFIG_ROOT, machine profile and subscriptions file, on a fixed clock, NO_COLOR, where
 // o edits the order and enter writes the same two machine rows `desk-env subscription fallback` writes.
@@ -51,6 +51,7 @@ const FIXED = new Date(2026, 11, 17, 11, 0).getTime();
 const iso = (d, h, m) => new Date(2026, 11, d, h, m).toISOString();
 
 const M = await import(join(BIN, 'desk-q-model.mjs'));
+const F = await import(join(BIN, 'desk-q-fallback.mjs'));
 const text = (ls) => ls.map(M.textOf);
 const usable = (v, label) => ({ vendor: v, label, usable: true, why: null });
 const chainOf = (state = {}, extra = {}) => ({ on: true, order: ['go', 'codex'], problem: null,
@@ -59,52 +60,52 @@ const def = { tool: 'claude', n: 1, plan: 'Max', login: { tool: 'claude', accoun
 
 // ---- the chain line under the subscriptions
 t('AC8 the chain reads Claude, then the order, then wait, and o changes it',
-  text(M.fallbackRows(chainOf(), FIXED)), ['  When Claude is full   1 Claude → 2 Go → 3 Codex → wait  Press o to change it.']);
+  text(F.fallbackRows(chainOf(), FIXED)), ['  When Claude is full   1 Claude → 2 Go → 3 Codex → wait  Press o to change it.']);
 t('AC8 the order as set: codex first',
-  text(M.fallbackRows(chainOf({}, { order: ['codex', 'go'] }), FIXED))[0], '  When Claude is full   1 Claude → 2 Codex → 3 Go → wait  Press o to change it.');
+  text(F.fallbackRows(chainOf({}, { order: ['codex', 'go'] }), FIXED))[0], '  When Claude is full   1 Claude → 2 Codex → 3 Go → wait  Press o to change it.');
 t('AC8 while Go has the work, the line under says since when',
-  text(M.fallbackRows(chainOf({ active: 'go', since: iso(17, 9, 42) }), FIXED)), ['  When Claude is full   1 Claude → 2 Go → 3 Codex → wait  Press o to change it.', '                        Go in use since 09:42']);
+  text(F.fallbackRows(chainOf({ active: 'go', since: iso(17, 9, 42) }), FIXED)), ['  When Claude is full   1 Claude → 2 Go → 3 Codex → wait  Press o to change it.', '                        Go in use since 09:42']);
 t('AC8 a vendor passed over says why',
-  text(M.fallbackRows({ ...chainOf(), vendors: [usable('go', 'OpenCode Go'), { vendor: 'codex', label: 'Codex', usable: false, why: 'codexmain is not signed in' }] }, FIXED)).at(-1),
+  text(F.fallbackRows({ ...chainOf(), vendors: [usable('go', 'OpenCode Go'), { vendor: 'codex', label: 'Codex', usable: false, why: 'codexmain is not signed in' }] }, FIXED)).at(-1),
   '                        Codex is skipped: codexmain is not signed in.');
 t('AC8 off: the repos wait for Claude',
-  text(M.fallbackRows(chainOf({}, { on: false }), FIXED)), ["  When Claude is full   off: its repos wait for Claude's reset.  Press o to change it."]);
+  text(F.fallbackRows(chainOf({}, { on: false }), FIXED)), ["  When Claude is full   off: its repos wait for Claude's reset.  Press o to change it."]);
 t('AC8 on with nothing listed: the repos wait too',
-  text(M.fallbackRows(chainOf({}, { order: [], vendors: [] }), FIXED))[0], "  When Claude is full   no vendor is listed, so its repos wait for Claude's reset.  Press o to change it.");
-t('no chain read: no line', M.fallbackRows(null, FIXED), []);
+  text(F.fallbackRows(chainOf({}, { order: [], vendors: [] }), FIXED))[0], "  When Claude is full   no vendor is listed, so its repos wait for Claude's reset.  Press o to change it.");
+t('no chain read: no line', F.fallbackRows(null, FIXED), []);
 
 // ---- the headline
 t('AC8 while Go has the work, the headline says Claude is full, where new coding work is and until when, and what waits for Claude',
-  text(M.fallbackHeadline(chainOf({ active: 'go', since: iso(17, 9, 42), claude_back_at: iso(18, 9, 0) }), def, FIXED)),
+  text(F.fallbackHeadline(chainOf({ active: 'go', since: iso(17, 9, 42), claude_back_at: iso(18, 9, 0) }), def, FIXED)),
   ['▲ #1 Claude Max (me@example.test) has used its weekly allowance.', '  New coding work is on OpenCode Go until Fri 09:00.', '  Commits, reviews and resumes wait for Claude.']);
 t('AC8 on Codex, with no reset known',
-  text(M.fallbackHeadline(chainOf({ active: 'codex' }), null, FIXED)).slice(0, 2),
+  text(F.fallbackHeadline(chainOf({ active: 'codex' }), null, FIXED)).slice(0, 2),
   ['▲ Claude is at its usage limit.', '  New coding work is on Codex until Claude has room again.']);
 t('all full: the headline names which comes back first',
-  text(M.fallbackHeadline(chainOf({ hold: { first_back: { vendor: 'codex', at: iso(17, 14, 0) } } }), def, FIXED)),
+  text(F.fallbackHeadline(chainOf({ hold: { first_back: { vendor: 'codex', at: iso(17, 14, 0) } } }), def, FIXED)),
   ['▲ Claude, OpenCode Go and Codex are all full. Nothing new starts.', '  Codex is back first, at 14:00.']);
 t('all full: the chain line under says it too',
-  text(M.fallbackRows(chainOf({ hold: { first_back: { vendor: 'claude', at: iso(18, 9, 0) } } }), FIXED))[1], '                        All full. Claude is back first, at Fri 09:00.');
-t('work on Claude: no fallback headline', M.fallbackHeadline(chainOf(), def, FIXED), null);
-t('turned off since the pass last ran: no fallback headline', M.fallbackHeadline(chainOf({ active: 'go' }, { on: false }), def, FIXED), null);
-t('its vendor taken out of the order since: no fallback headline', M.fallbackHeadline(chainOf({ active: 'go' }, { order: ['codex'] }), def, FIXED), null);
+  text(F.fallbackRows(chainOf({ hold: { first_back: { vendor: 'claude', at: iso(18, 9, 0) } } }), FIXED))[1], '                        All full. Claude is back first, at Fri 09:00.');
+t('work on Claude: no fallback headline', F.fallbackHeadline(chainOf(), def, FIXED), null);
+t('turned off since the pass last ran: no fallback headline', F.fallbackHeadline(chainOf({ active: 'go' }, { on: false }), def, FIXED), null);
+t('its vendor taken out of the order since: no fallback headline', F.fallbackHeadline(chainOf({ active: 'go' }, { order: ['codex'] }), def, FIXED), null);
 
 // ---- the order editor
-let ed = M.orderEditor(chainOf({}, { order: ['codex'] }));
+let ed = F.orderEditor(chainOf({}, { order: ['codex'] }));
 t('o opens on the order, a vendor out of it last and off, the first vendor chosen', [ed.on, ed.items, ed.at], [true, [{ vendor: 'codex', use: true }, { vendor: 'go', use: false }], 1]);
 t('board 4: the editor lists Claude first, then each vendor on or off',
-  text(M.orderLines(ed, chainOf({}, { order: ['codex'] }), def)).slice(0, 6),
+  text(F.orderLines(ed, chainOf({}, { order: ['codex'] }), def)).slice(0, 6),
   ['  Order when Claude is full', '', '  Fall back  on', '  1  Claude Max          always first', '› 2  Codex               on    edits only', '  -  OpenCode Go         off']);
-M.orderKey(ed, undefined, { name: 'down', shift: true });
+F.orderKey(ed, undefined, { name: 'down', shift: true });
 t('shift+↓ moves the chosen vendor down', [ed.items.map((x) => x.vendor), ed.at], [['go', 'codex'], 2]);
-M.orderKey(ed, undefined, { name: 'up' });
-M.orderKey(ed, ' ', { name: 'space' });
-t('space puts a vendor in use', M.orderSaved(ed), { on: true, order: ['go', 'codex'] });
-M.orderKey(ed, undefined, { name: 'up' });
-M.orderKey(ed, ' ', { name: 'space' });
-t('space on the switch turns fallback off, the order kept', M.orderSaved(ed), { on: false, order: ['go', 'codex'] });
-t('enter saves, esc closes', [M.orderKey(ed, '\r', { name: 'return' }), M.orderKey(ed, undefined, { name: 'escape' })], ['save', 'close']);
-M.orderKey(ed, undefined, { name: 'up' });
+F.orderKey(ed, undefined, { name: 'up' });
+F.orderKey(ed, ' ', { name: 'space' });
+t('space puts a vendor in use', F.orderSaved(ed), { on: true, order: ['go', 'codex'] });
+F.orderKey(ed, undefined, { name: 'up' });
+F.orderKey(ed, ' ', { name: 'space' });
+t('space on the switch turns fallback off, the order kept', F.orderSaved(ed), { on: false, order: ['go', 'codex'] });
+t('enter saves, esc closes', [F.orderKey(ed, '\r', { name: 'return' }), F.orderKey(ed, undefined, { name: 'escape' })], ['save', 'close']);
+F.orderKey(ed, undefined, { name: 'up' });
 t('↑ stops at the switch', ed.at, 0);
 
 // ---- desk-q: o on Usage writes the machine profile as desk-env subscription fallback does
