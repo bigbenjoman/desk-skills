@@ -39,7 +39,7 @@ budget and whether its worktree holds uncommitted work.
 **Every park, hold and stall is timed by its cause** (`stuck-time.mjs`). Each pass records in the
 repo's `stuck-intervals.jsonl`, and in the ticket ledger where that lever is on, when a ticket was
 parked (its park kind and failure class) or kept waiting by a hold (usage, by which: the login's own
-limit, a limit on one model, pacing, both logins past the switch share, or an escalation waiting on
+limit, a limit on one model, pacing, or an escalation waiting on
 it; memory harm by signal or low memory, the lock or the test lock queue, a collision, a red base, a
 gate reviewer down), and when that ended. desk-q's repo screen and the levers report show the week's
 hours per cause, the tickets affected and the top causes, each with the tracking issue
