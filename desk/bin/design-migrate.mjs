@@ -249,6 +249,8 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
     let failed = null;
     // What the keep rule leaves of each copy, by its tree: every branch holding that tree shares it.
     const keptOf = new Map();
+    // Why a copy lacking files only its artifact serves could not be completed, by its tree.
+    const unfilledOf = new Map();
     // The newest recorded version on the ref (its source.json) and its tree: a copy with no source.json
     // is kept in the history but never left as the tip, which readers find a design by.
     let held = start ? sourceIn(root, start) : null;
@@ -263,7 +265,7 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
           // restored from the repo state's snapshot, or the copy is not read and the folder is kept.
           restoreBinaries(at, { state });
           // A copy lacking files only its artifact serves is published completed, or not at all: an
-          // incomplete one could land on top of a copy an earlier run completed.
+          // incomplete one could land on top of a copy an earlier run completed. Its branch keeps it.
           const unfilled = artifact ? completeCopy(at, c, artifact) : null;
           if (unfilled) return { unfilled };
           for (const d of keptFiles(at).dropped) {
@@ -276,7 +278,7 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
           return treeOf(root, at).tree;
         });
       } catch (e) { failed = `could not read ${c.branch}'s copy (${String(e?.message ?? e).split('\n')[0]})`; break; }
-      if (kept?.unfilled) { failed = kept.unfilled; break; }
+      if (kept?.unfilled) { unfilledOf.set(c.tree, kept.unfilled); continue; }
       if (!kept) { failed = `the keep rule leaves no file of ${c.branch}'s copy to publish`; break; }
       keptOf.set(c.tree, kept);
       const history = tip ? git(root, ['log', '--format=%T', tip]).split('\n') : [];
@@ -289,8 +291,9 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
       tip = git(root, ['commit-tree', kept, ...(tip ? ['-p', tip] : []), '-m', `design: ${name}, migrated from ${c.branch}${c.source?.url ? `\n\n${c.source.url}` : `\n\n${UNRECORDED_TRAILER}`}`]);
       if (c.source) { held = c.source; heldTree = kept; }
     }
-    for (const c of f.copies) c.kept = keptOf.get(c.tree) ?? null;
+    for (const c of f.copies) { c.kept = keptOf.get(c.tree) ?? null; c.unfilled = unfilledOf.get(c.tree) ?? null; }
     if (failed) { keep(failed); continue; }
+    if (!tip) { keep([...new Set(unfilledOf.values())].join('; ')); continue; }
     // A copy with no source.json landed last: the tip is that copy with the recorded source.json added,
     // so the branch's copy is still the newest while readers can find the design by its URL.
     if (tip !== start && heldTree && !sourceIn(root, tip)) {
@@ -342,7 +345,7 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
   // holds that very copy: a copy passed over for a newer version on the ref is not on it.
   const copyOf = (f, branch) => f.copies.find((c) => c.branch === branch);
   const onRef = (f, c) => f.action === 'retire' || !!(f.ok && f.history && c.kept && f.history.includes(c.kept));
-  const notOn = (f, c) => (f.ok ? `${c.branch}'s copy is not on ${DESIGN_REFS}${f.name}, which holds a newer version saved since, so deleting it would lose that copy` : f.kept);
+  const notOn = (f, c) => c.unfilled ?? (f.ok ? `${c.branch}'s copy is not on ${DESIGN_REFS}${f.name}, which holds a newer version saved since, so deleting it would lose that copy` : f.kept);
 
   // One delete PR per branch the code merges into.
   let open = null;
