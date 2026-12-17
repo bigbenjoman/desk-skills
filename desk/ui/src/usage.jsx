@@ -13,7 +13,8 @@ import { Icon } from './icons.jsx';
 import { ticketPath } from './routes.js';
 import { Badge, Button, dayTime } from './system.jsx';
 import { CardActions, PickResult, postJson, RepoMenu, useRepoPicks } from './subscription-writes.jsx';
-import { activeFallback, atShare, defaultSub, level, paceOf, paced, probeStamp, useNow, weekLimit, windowWord } from './usage-figures.js';
+import { defaultSub, level, paceOf, probeStamp, useNow, weekLimit, windowWord } from './usage-figures.js';
+import { chainOf, fallbackLine } from './fallback-order.jsx';
 import { listed } from './words.js';
 
 const FILL = { done: 'bg-done', needs: 'bg-needs-solid', fail: 'bg-fail' };
@@ -60,7 +61,7 @@ function Meter({ label, w, off = false, tight = false, now }) {
 // A reset today reads as its time, a later one with its weekday.
 const resetText = (ms, now) => (new Date(ms).toDateString() === new Date(now).toDateString() ? dayTime(ms).split(' ')[1] : dayTime(ms));
 
-function Hero({ subs, now }) {
+function Hero({ subs, chain, now }) {
   const def = defaultSub(subs);
   if (!def) {
     const off = (subs.claude ?? []).find((s) => s.is_default && s.off) ?? null;
@@ -74,8 +75,7 @@ function Hero({ subs, now }) {
   const week = def.reading?.seven_day ?? null;
   const limit = weekLimit(def);
   const codex = (subs.codex ?? []).find((s) => s.is_default && !s.off) ?? null;
-  const others = (subs.claude ?? []).filter((s) => s !== def && !s.off && (s.is_fallback || s.pinned.length));
-  const fb = activeFallback(subs);
+  const others = (subs.claude ?? []).filter((s) => s !== def && !s.off && s.pinned.length);
   const email = def.email ?? def.label;
   const pct = limit ? 100 : week?.pct ?? null;
   const l = level(pct ?? 0, !!limit);
@@ -101,27 +101,18 @@ function Hero({ subs, now }) {
           <Bar label={`7-day window ${pct}%`} pct={pct} tone={l.tone} full={!!limit} projection={projected} className="h-3" />
           {limit && (
             <p className="text-[13.5px]" data-limit="">
-              {fb ? `Limit reached. Until ${limit.at != null ? dayTime(limit.at) : 'its limit lifts'}, new local work of repos that follow the default starts on ${fb.email ?? fb.label}, the fallback.`
+              {chain?.on ? `Limit reached. It resets ${limit.at != null ? dayTime(limit.at) : 'once its limit lifts'}.`
                 : `Limit reached. Repos on ${email} wait until ${limit.at != null ? dayTime(limit.at) : 'its limit lifts'}. desk doesn't move them.`}
             </p>
           )}
         </>
-      )}
-      {fb && !limit && (
-        <p className="text-[13.5px]" data-fallback="">
-          {paced(subs)
-            ? `The default is past its usage pacing headroom, so new local work of repos that follow it starts on ${fb.email ?? fb.label}, the fallback, until the default is back under it.`
-            : atShare(subs)
-              ? `The default is past the share where desk switches to the fallback, so new local work of repos that follow it starts on ${fb.email ?? fb.label}, the fallback, until the default is back under it.`
-              : `The default is full, so new local work of repos that follow it starts on ${fb.email ?? fb.label}, the fallback, until the default has room.`}
-        </p>
       )}
       <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-border pt-3 text-[13px] whitespace-nowrap">
         <Secondary label="5h window" w={def.reading?.five_hour} tight={def.limit?.type === 'five_hour'} now={now} />
         {codex && <Secondary label="Codex 7d" w={codex.reading?.seven_day} tight={false} now={now} />}
         {others.map((s) => (
           <span key={s.name} className="text-muted-fg">
-            {`${s.email ?? s.label} · ${s.badge} · 7d ${s.reading?.seven_day ? `${s.reading.seven_day.pct}%` : '—'}`}
+            {`${s.email ?? s.label} · ${badgeText(s)} · 7d ${s.reading?.seven_day ? `${s.reading.seven_day.pct}%` : '—'}`}
           </span>
         ))}
       </div>
@@ -143,11 +134,12 @@ function Secondary({ label, w, tight, now }) {
 }
 
 // A subscription's badge: the server's, by the one rule Settings uses too (desk-ui-settings badgeOf,
-// screen-spec §9.5). Only its tone and icon are the screen's.
+// screen-spec §9.5). Only its tone and icon are the screen's. A server that still says Fallback reads
+// as Unused.
+const badgeText = (s) => (s.badge === 'Fallback' ? 'Unused' : s.badge);
 function RuleBadge({ s }) {
-  const b = s.badge;
+  const b = badgeText(s);
   if (b === 'Default') return <Badge tone="primary">{b}</Badge>;
-  if (b === 'Fallback') return <Badge tone="outline">{b}</Badge>;
   if (b.startsWith('Pinned')) return <Badge tone="outline"><Icon name="pin" size={11} />{b}</Badge>;
   return <Badge tone="muted">{b}</Badge>;
 }
@@ -156,23 +148,6 @@ function RuleBadge({ s }) {
 function cardNote(s, codex, subs) {
   if (codex) return s.is_default && !s.off ? "Every Codex review in every repo runs on this computer's default Codex subscription." : 'Codex reviews run on the default, not here.';
   if (s.off) return "Off: desk won't pick it for new work.";
-  const fb = activeFallback(subs);
-  const pace = paced(subs);
-  const share = atShare(subs);
-  if (s.is_default && fb) {
-    return pace ? `Past its usage pacing headroom: new local work of repos that aren't pinned starts on ${fb.email ?? fb.label}, the fallback, until it's back under it.`
-      : share ? `Past the switch to the fallback: new local work of repos that aren't pinned starts on ${fb.email ?? fb.label}, the fallback, until it's back under it.`
-        : `Full: new local work of repos that aren't pinned starts on ${fb.email ?? fb.label}, the fallback, until it has room.`;
-  }
-  if (s.is_fallback) {
-    const pins = s.pinned.length ? ` Pinned by ${listed(s.pinned)}.` : '';
-    // Nothing moved here says only that: no pass recorded a switch, which a held pass, no pass yet or
-    // every repo pinned all leave alike, so the line states the rule and no reason.
-    return `${fb !== s ? "New local work of repos that aren't pinned starts here while the default is full, when desk can use it."
-      : pace ? "The default is past its usage pacing headroom, so new local work of repos that aren't pinned starts here until it's back under it."
-        : share ? "The default is past the share where desk switches to the fallback, so new local work of repos that aren't pinned starts here until it's back under it."
-        : "The default is full, so new local work of repos that aren't pinned starts here until it has room."}${pins}`;
-  }
   if (s.pinned.length) return `Pinned by ${listed(s.pinned)}`;
   return s.is_default ? "Repos that aren't pinned run here." : 'No repo runs on it.';
 }
@@ -201,12 +176,9 @@ function SubCard({ s, codex = false, subs, now, write }) {
 }
 
 // A repo's "Runs on" cell: the default, the account it is pinned to, or an account no subscription here
-// has; a dash when its Subscription row could not be read, so nothing is known about it. A repo following
-// the default whose last pass started new local work on the fallback (`on_fallback`; its cloud sessions
-// stay on the default) runs that work on the fallback, `fb`.
-function RunsOn({ r, fb }) {
+// has; a dash when its Subscription row could not be read, so nothing is known about it.
+function RunsOn({ r }) {
   if (r.unread) return <span className="text-muted-fg" data-unread="">—</span>;
-  if (r.on_fallback && fb) return <span>{`Fallback (${fb.email ?? fb.label}) for new local work`}</span>;
   if (r.source === 'default') return <span className={r.known ? '' : 'text-fail'}>{`Default (${r.email ?? 'not set'})`}</span>;
   if (!r.known) return <span className="inline-flex items-center gap-1.5 text-fail"><Icon name="pin" size={13} />{r.email}</span>;
   return <span className="inline-flex items-center gap-1.5"><Icon name="pin" size={13} />{r.email}</span>;
@@ -216,17 +188,15 @@ function RunsOn({ r, fb }) {
 // shows under its row; `onAdd` opens the Add subscription dialog.
 function ReposTable({ subs, picks, onAdd }) {
   const def = defaultSub(subs);
-  const fb = activeFallback(subs);
   const defaultOff = (subs.claude ?? []).some((s) => s.is_default && s.off);
   const byName =new Map((subs.claude ?? []).map((s) => [s.name, s]));
   const waitOf = new Map((subs.waiting ?? []).flatMap((w) => w.repos.map((r) => [r.name, w])));
   const rows = [];
   for (const r of subs.repos ?? []) {
-    const s = r.on_fallback && fb ? fb : r.source === 'default' ? def : r.on ? byName.get(r.on) : null;
+    const s = r.source === 'default' ? def : r.on ? byName.get(r.on) : null;
     const w = waitOf.get(r.name) ?? null;
     const week = s?.reading?.seven_day ?? null;
-    // The 7-day % is the subscription the row names; a `back` wait is the default's, not that one's.
-    const pct = (w?.type === 'seven_day' && !w.back) || weekLimit(s) ? 100 : week?.pct ?? null;
+    const pct = w?.type === 'seven_day' || weekLimit(s) ? 100 : week?.pct ?? null;
     const tone = pct == null ? null : level(pct, false).tone;
     const cannot = !r.known && !r.unread;
     const now_ = cannot ? <span className="font-medium text-fail">✕ can't start work</span>
@@ -236,7 +206,7 @@ function ReposTable({ subs, picks, onAdd }) {
     rows.push(
       <tr key={r.slug} className="h-10 border-t border-border" data-repo={r.name}>
         <td className="px-3 font-medium">{r.name}</td>
-        <td className="px-3"><RepoMenu r={r} subs={subs} pick={(to) => picks.pick(r, to)} onAdd={onAdd}><RunsOn r={r} fb={fb} /></RepoMenu></td>
+        <td className="px-3"><RepoMenu r={r} subs={subs} pick={(to) => picks.pick(r, to)} onAdd={onAdd}><RunsOn r={r} /></RepoMenu></td>
         <td className={`px-3 text-right tabular-nums ${tone && tone !== 'done' ? TEXT[tone] : pct == null ? 'text-muted-fg' : ''}`}>{pct == null ? '—' : `${pct}%`}</td>
         <td className="px-3">{now_}</td>
       </tr>,
@@ -257,9 +227,7 @@ function ReposTable({ subs, picks, onAdd }) {
           <td colSpan={4} className="px-3 py-2 text-[13px]">
             <span className="inline-flex items-center gap-2" data-wait={r.name}>
               <span className="text-needs"><Icon name="hourglass" size={14} /></span>
-              {w.back
-                ? `${r.name} waits for ${w.email}'s ${windowWord(w.type) ? `${windowWord(w.type)} reset` : 'usage limit to lift'}, as ${w.via}, the fallback, is full too · ${r.ready} ready · starts back on the default ${w.at != null ? dayTime(w.at) : 'once its limit lifts'}`
-                : `${r.name} waits for ${w.email}'s ${windowWord(w.type) ? `${windowWord(w.type)} reset` : 'usage limit to lift'} · ${r.ready} ready · starts ${w.at != null ? dayTime(w.at) : 'once its limit lifts'}`}
+              {`${r.name} waits for ${w.email}'s ${windowWord(w.type) ? `${windowWord(w.type)} reset` : 'usage limit to lift'} · ${r.ready} ready · starts ${w.at != null ? dayTime(w.at) : 'once its limit lifts'}`}
             </span>
           </td>
         </tr>,
@@ -314,6 +282,7 @@ const TABS = [['subscriptions', 'Subscriptions', '/usage/subscriptions'], ['usag
 export function Usage({ snapshot, path = '/usage', go = () => {}, get = plainFetch }) {
   const now = useNow();
   const subs = snapshot?.subscriptions ?? null;
+  const chain = chainOf(snapshot);
   const tab = path === '/usage/bills' ? 'bills' : path === '/usage/subscriptions' ? 'subscriptions' : 'usage';
   const [days, setDays] = useState(14);
   const [repo, setRepo] = useState(null);
@@ -362,14 +331,13 @@ export function Usage({ snapshot, path = '/usage', go = () => {}, get = plainFet
         </div>
       ) : (
         <div className="flex max-w-[1180px] flex-col gap-6 p-5">
-          <Hero subs={subs} now={now} />
+          <Hero subs={subs} chain={chain} now={now} />
           {spend}
           <section aria-labelledby="subscriptions" className="flex flex-col gap-3">
             <div className="flex items-start gap-3">
               <SectionHead id="subscriptions" title="Subscriptions">
-                {subs.fallback
-                  ? `Each repo runs on this computer's default, or on the one it's pinned to. While the default is full, new local work of the repos that follow it starts on ${subs.fallback.email}, the fallback, when desk can use it.`
-                  : "Each repo runs on this computer's default, or on the one it's pinned to. desk never switches subscriptions on its own."}
+                {"Each repo runs on this computer's default, or on the one it's pinned to. "}
+                {fallbackLine(chain, now) ?? 'desk never switches subscriptions on its own.'}
               </SectionHead>
               <Button variant="primary" className="ml-auto" onClick={onAdd}>Add subscription</Button>
             </div>
@@ -385,7 +353,7 @@ export function Usage({ snapshot, path = '/usage', go = () => {}, get = plainFet
           <section aria-labelledby="repos-on-subs" className="flex flex-col gap-3">
             <SectionHead id="repos-on-subs" title="Repos on subscriptions">Each repo and the subscription its new workers start on.</SectionHead>
             <ReposTable subs={subs} picks={picks} onAdd={onAdd} />
-            <p className="text-[12.5px] text-muted-fg" data-footer="">desk doesn't move a waiting repo to another subscription. Pinning it elsewhere is your choice, from its menu.</p>
+            <p className="text-[12.5px] text-muted-fg" data-footer="">{chain?.on ? 'Pinning a waiting repo elsewhere is your choice, from its menu.' : "desk doesn't move a waiting repo to another subscription. Pinning it elsewhere is your choice, from its menu."}</p>
           </section>
         </div>
       )}

@@ -1,9 +1,23 @@
 // What the Usage & costs screen, its banners and its sidebar badge read from the snapshot's
 // `subscriptions` (desk-q-model subscriptionsJson): every figure, and every time said the screen's way.
 import { useEffect, useState } from 'react';
-import { clock } from './system.jsx';
+import { clock, dayTime } from './system.jsx';
 
 const WEEK_MS = 7 * 24 * 3600 * 1000;
+
+// "#6 Go Plus": what the Subscriptions tab's messages call a subscription row (GET /api/subscriptions).
+export const tagOf = (s) => `#${s.n} ${s.plan_label ?? s.kind}`;
+// A row's running workers, local and cloud.
+export const running = (w) => (w ? (w.local ?? 0) + (w.cloud ?? 0) : 0);
+
+const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+// A window's reset as a limit cell shows it: a time today, a weekday within the week, else the date.
+export function resetOf(at, now) {
+  const d = new Date(at);
+  const days = Math.floor((new Date(at).setHours(0, 0, 0, 0) - new Date(now).setHours(0, 0, 0, 0)) / 86400000);
+  if (days <= 0) return dayTime(at).split(' ')[1];
+  return days < 7 ? dayTime(at) : `${String(d.getDate()).padStart(2, '0')} ${MON[d.getMonth()]}`;
+}
 
 // The clock the screen and the banners draw with, moved on every 30 s.
 export function useNow(ms = 30_000) {
@@ -22,14 +36,6 @@ export const windowWord = (type) => WINDOW_WORD[type] ?? null;
 
 // The Claude subscription repos run on when nothing pins them, or null (an off default is none).
 export const defaultSub = (subs) => subs?.claude?.find((s) => s.is_default && !s.off) ?? null;
-// Claude's fallback while new work of the repos following the default starts on it, or null.
-export const activeFallback = (subs) => (subs?.fallback?.active ? subs.claude?.find((s) => s.name === subs.fallback.name) ?? null : null);
-// Whether new work moved to the fallback only because the default passed its usage pacing headroom,
-// with room left and no limit holding (the server's fallback.why), rather than at a limit.
-export const paced = (subs) => !!activeFallback(subs) && subs.fallback.why === 'pace';
-// Whether it moved because a window of the default passed the switch share (config §3b "Switch to the
-// fallback login at %") short of its limit, so the default still has room and no limit holds.
-export const atShare = (subs) => !!activeFallback(subs) && subs.fallback.why === 'share';
 
 // A 7-day window's projection at its use so far, linear from the window's start:
 //   -> { at, hours } when it fills before it resets (`hours` before the reset), else null.
@@ -67,8 +73,7 @@ export function probeStamp(subs, now) {
 // The sidebar's Usage & costs figure: the fullest window of any Claude subscription a repo runs on and
 // of the Codex default every review runs on, amber from 85%. -> { pct, hot } | null
 export function usageBadge(subs) {
-  const fb = activeFallback(subs);
-  const inUse = [...(subs?.claude ?? []).filter((s) => !s.off && (s.is_default || s.pinned?.length || s === fb)), ...(subs?.codex ?? []).filter((s) => s.is_default && !s.off)];
+  const inUse = [...(subs?.claude ?? []).filter((s) => !s.off && (s.is_default || s.pinned?.length)), ...(subs?.codex ?? []).filter((s) => s.is_default && !s.off)];
   const pcts = inUse.flatMap((s) => [s.reading?.seven_day?.pct, s.reading?.five_hour?.pct]).filter((p) => Number.isFinite(p));
   if (!pcts.length) return null;
   const pct = Math.max(...pcts);
