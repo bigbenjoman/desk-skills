@@ -499,8 +499,8 @@ ben_steps is [] when the ticket needs no step only the user can take.
 blocker_needs has one entry per open "is blocked by" link, and is {} when the ticket has none.
 PROMPT_END
 
-# Both passes run on the login a new worker would start on (call-login.mjs): the repo's subscription, or
-# its fallback login while the fallback rule has moved new work there, at its limit too.
+# Both passes run on the login a new worker would start on (call-login.mjs): the repo's subscription,
+# at its limit too, never a second Claude login.
 # With one login and no subscriptions file they run on this shell's own, as they always have. A
 # subscription no login here is signed in to runs neither: triage never falls back to another login.
 CALL_LOGIN="$(node "$DESK_RUN_BIN/call-login.mjs" dir 2>/dev/null)" || CALL_LOGIN=keep
@@ -549,9 +549,9 @@ let text = '';
 try { text = readFileSync(log, 'utf8'); } catch { /* no log: not a limit */ }
 const l = usageLimit(text).last;
 if (l?.kind !== 'limit' || l.resumed) process.exit(1);
-// The login it ran on, and the one the fallback rule picks now this limit holds it (call-login.mjs).
+// The login it ran on (call-login.mjs), which it waits for.
 let on = '';
-try { on = ` ${(await import(pathToFileURL(join(bin, 'call-login.mjs')).href)).limitNote({ type: l.type, resetsAt: l.resetsAt })}`; } catch { /* unread: no login named */ }
+try { on = ` ${(await import(pathToFileURL(join(bin, 'call-login.mjs')).href)).limitNote()}`; } catch { /* unread: no login named */ }
 console.error(`USAGE LIMIT: ${ticket} triage stopped at ${limitName(l.type)}${on}${l.resetsAt != null ? `, which resets at ${resetText(l.resetsAt)}` : ''} (log: ${log})`);
 LIMIT_END
 }

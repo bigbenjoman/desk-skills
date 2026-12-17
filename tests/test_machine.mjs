@@ -393,7 +393,7 @@ t('a hand-edited order row is a profile problem', profileProblems({ sizing: { 'v
   const fbMachine = join(T, 'fallback-machine.md');
   const subsRoot = join(T, 'no-subscriptions');
   const fb = (...a) => { try { return { code: 0, out: execFileSync('node', [BIN, 'subscription', 'fallback', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, DESK_CONFIG: join(T, 'absent.md'), DESK_CONFIG_ROOT: subsRoot, DESK_MACHINE: fbMachine, HOME: T } }).trim() }; } catch (e) { return { code: e.status, out: String(e.stderr).trim() }; } };
-  t('fallback says the pass does not act on it yet', /^saved; the pass starts acting on it in a later desk release/m.test(fb().out), true);
+  t('fallback says the pass does not act on it yet, naming no Claude fallback row', /^saved; the pass starts acting on it in a later desk release$/m.test(fb().out), true);
   const first = (r) => r.out.split('\n')[0];
   t('fallback is off when unset, keeping the default order', first(fb()), 'fallback: off; when Claude is full, its repos wait for the reset (order kept: go,codex)');
   t('fallback codex,go turns it on in that order, naming each one used or skipped', /^fallback: when Claude is full, new coding work goes to (#\d+ )?Codex.*, then OpenCode Go \(none on this computer, so skipped\), then waits$/.test(first(fb('codex,go'))), true);
