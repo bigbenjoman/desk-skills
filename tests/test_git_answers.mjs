@@ -1,6 +1,6 @@
 // suite: git-answers (git's answers about fixed commits, kept on disk for every desk process)
 // layer: L2
-// covers: desk/bin/git-answers.mjs desk/bin/build-memo.mjs desk/bin/installed.mjs
+// covers: desk/bin/git-answers.mjs desk/bin/build-memo.mjs desk/bin/installed.mjs desk/bin/ship-times.mjs
 // runOnce asks real git in fixture repos under a scratch HOME and counts every git it starts: a
 // merge-base or rev-parse about full SHAs is asked once, then answered from the saved file, by a new
 // process too; a failure, a ref question and a shallow clone are asked every time. Scratch directory only.
@@ -118,6 +118,14 @@ const viaGitIn = (...a) => { const n = gits; const r = I.gitIn(REPO)(...a); retu
 t('gitIn answers a kept question without git', viaGitIn('merge-base', '--is-ancestor', A, C), { status: 0, gits: 0 });
 t('and keeps a new yes for the next ask', [viaGitIn('merge-base', '--is-ancestor', B, C).gits, viaGitIn('merge-base', '--is-ancestor', B, C)], [1, { status: 0, gits: 0 }]);
 t('a no is asked of git each time', [viaGitIn('merge-base', '--is-ancestor', C, B), viaGitIn('merge-base', '--is-ancestor', C, B)], [{ status: 1, gits: 1 }, { status: 1, gits: 1 }]);
+
+// The post-merge watch's `contains` (ship-times ghDeploys) shares the same answers: a merge already in a
+// deploy head is asked of git once, a merge not in it each time.
+const ST = await import('../desk/bin/ship-times.mjs');
+const contains = (shas, head) => { const n = gits; const r = ST.ghDeploys('o/r', REPO, () => '[]').contains(shas, head); return { r, gits: gits - n }; };
+t('contains asks git for the head and the ancestry the first time', contains([A], B), { r: true, gits: 2 });
+t('and only for the head after, the ancestry kept', contains([A], B), { r: true, gits: 1 });
+t('a merge not in the head is asked of git each time', [contains([C], A), contains([C], A)], [{ r: false, gits: 2 }, { r: false, gits: 2 }]);
 
 // An unreadable file is no answer, never an error.
 writeFileSync(FILE, '{not json');
