@@ -197,16 +197,20 @@ export function fallbackControl({ repos, clock, say, busy, save, ends, newer }) 
     if (k !== 'save') return true;
     const next = orderSaved(c.order), from = c.order.from;
     c.order = null;
-    // Compared with, and undone to, the setting as it stands now, read afresh: another terminal or the
-    // Desk app may have changed it while the editor was open. Untouched, it writes nothing, so such a
-    // change stands; a value desk could not read is written again as read, so enter clears the warning.
+    // Only what was changed in the editor is written, over the setting as it stands now, read afresh:
+    // another terminal or the Desk app may have changed the rest while the editor was open, and that
+    // change stands. Undo puts back what was written. An order desk could not read is written again as
+    // read, so enter clears the warning.
     read = null;
     const now = c.chain(clock());
     if (!now) { say(`Not saved: ${SAY_UNREAD}`); return true; }
     const was = orderSaved(orderEditor(now));
-    const same = (a, b) => a.on === b.on && a.order.join() === b.order.join();
-    if (!now.problem && (same(next, from) || same(next, was))) { say('Nothing changed.'); return true; }
-    save([next], `✓ ${fallbackSaid(next)} u undoes.`, { args: [was], said: `✓ Back as it was. ${fallbackSaid(was)}`, run: write }, write);
+    const onSet = next.on !== from.on && next.on !== was.on;
+    const orderSet = (next.order.join() !== from.order.join() || !!now.problem) && (next.order.join() !== was.order.join() || !!now.problem);
+    if (!onSet && !orderSet) { say('Nothing changed.'); return true; }
+    const pick = (x) => ({ ...(onSet ? { on: x.on } : {}), ...(orderSet ? { order: x.order } : {}) });
+    const after = { on: onSet ? next.on : was.on, order: orderSet ? next.order : was.order };
+    save([pick(next)], `✓ ${fallbackSaid(after)} u undoes.`, { args: [pick(was)], said: `✓ Back as it was. ${fallbackSaid(was)}`, run: write }, write);
     return true;
   };
   return c;

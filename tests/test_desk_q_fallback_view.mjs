@@ -176,6 +176,18 @@ writeFileSync(env.DESK_MACHINE, readFileSync(env.DESK_MACHINE, 'utf8').replace(/
 await S.press('\r');
 t('enter on an untouched editor keeps a change made elsewhere while it was open', [S.frame().join(' ').includes('Nothing changed.'), rowsOf()], [true, ['on', 'go,codex']]);
 writeFileSync(env.DESK_MACHINE, readFileSync(env.DESK_MACHINE, 'utf8').replace(/^\| `vendor-fallback` \| `on`/m, '| `vendor-fallback` | `off`'));
+// Opened while on, turned off elsewhere, then reordered here: only the order is written, so it stays off.
+const flip = (a, b) => writeFileSync(env.DESK_MACHINE, readFileSync(env.DESK_MACHINE, 'utf8').replace(new RegExp(`^\\| \`vendor-fallback\` \\| \`${a}\``, 'm'), `| \`vendor-fallback\` | \`${b}\``));
+flip('off', 'on');
+await S.press('o');
+flip('on', 'off');
+await S.press('\x1b[1;2B');
+await S.press('\r');
+await S.until((x) => x.join(' ').includes('u undoes'));
+t('a save writes only what the editor changed: a fallback turned off elsewhere stays off', rowsOf(), ['off', 'codex,go']);
+await S.press('u');
+await S.until((x) => x.join(' ').includes('Back as it was'));
+t('u puts back only what the save wrote', rowsOf(), ['off', 'go,codex']);
 
 // The pass's fallback state in the batch's state folder (~/.desk-autopilot/<slug>): the headline says where new work is.
 mkdirSync(join(H, '.desk-autopilot', SLUG), { recursive: true });
