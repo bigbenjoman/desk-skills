@@ -3,13 +3,13 @@
 // Waiting, Put off and Done, as a list or (v) a board. The rows come from the server's queue
 // read (desk-ui.mjs GET /api/repos/<id>, desk-q-model.mjs queuePageJson), so what each needs, starts and
 // ships is desk-q's, and a row that is not a ticket (a step, an ask, a check after merge) has a `kind`.
-// It reads again whenever the snapshot changes. A ready or waiting row is moved by dragging it or with
+// It reads again when its own repo's summary or ticket rows change. A ready or waiting row is moved by dragging it or with
 // ⌥↑ ⌥↓ ⌥⇧↑ ⌥⇧↓, the workers set with the header's stepper, and the supervisor turned off or on
 // (queue-writes.jsx).
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Icon } from './icons.jsx';
 import { fullName, TicketLink, typing } from './frame.jsx';
-import { useRead } from './connection.jsx';
+import { useMoved, useRead } from './connection.jsx';
 import { queueName, ticketPath } from './routes.js';
 import { STATE, stateOf, TEXT } from './ticket.jsx';
 import { clock, WriteButton } from './system.jsx';
@@ -303,7 +303,15 @@ export function Queue(props) {
 }
 
 function QueueOf({ id, raw, go, snapshot, routes = {}, get =(u, o) => fetch(u, o), now = Date.now() }) {
-  const read = useRead(get, `/api/repos/${encodeURIComponent(id)}`, snapshot);
+  // Read again only when this repo's summary or ticket rows change; a named batch's id is `<slug>:<batch>`.
+  const slug = id.split(':')[0];
+  const summary = snapshot?.repos?.find((r) => r.slug === slug), tickets = snapshot?.tickets?.[slug];
+  // A repo with no batch has neither, so it reads again once home's no_batch stops naming it.
+  const named = useRef(null);
+  const gone = !summary && !tickets && named.current != null && Array.isArray(snapshot?.no_batch) && !snapshot.no_batch.includes(named.current);
+  const again = useMoved(summary, tickets, gone);
+  const read = useRead(get, `/api/repos/${encodeURIComponent(id)}`, again);
+  named.current = read?.body?.name ?? named.current;
   const [view, setView] = useState('list');
   useEffect(() => {
     const key = (e) => {

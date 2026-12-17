@@ -1,0 +1,97 @@
+// Who holds a parked ticket or a check after merge, for needs-you.mjs: a session's live claim on an item
+// (liveClaim, parkClaim), its claim in the queue (queue.mjs park --claimed-by), what a check's claim holds
+// up (holdingOf, heldPast), and the claim a resume drops and, once refused, puts back (parkHolder,
+// claimAfter). needs-you.mjs exports each of these as its own.
+import { isHeld, sessionClaim, spinePark } from './batch-state.mjs';
+import { claimHoursOf, claimLive, transcriptOf } from './claims.mjs';
+import { followOnPending } from './harvest.mjs';
+import { claimOf, clearClaim, readRegister } from './not-now.mjs';
+
+const FOLLOW = 'follow:';
+
+// A session's claim on follow item `key` (needs-you.mjs claim), { item, session, at }, while it is live:
+// the session's transcript has changed within the repo's §3b "Release idle claims after (hours)", counted
+// from the claim at the latest (claimLive, as pass.mjs releases a ticket's claim). 0 never lapses while a
+// transcript is there; with none the claim has lapsed, and the item needs the person again. Null where
+// none is live. A claim for a person (claim --for) has no transcript, so it lapses that many hours after
+// it was made, and with 0 never. A claim on a check something waits on (holdingOf) lapses once it has
+// held that wait past those hours, however active its session is (heldPast).
+export function liveClaim(r, key, register = readRegister(r.stateDir), now = Date.now()) {
+  const c = claimOf(register, key);
+  if (!c) return null;
+  const { hours } = claimHoursOf(r.slug);
+  if (heldPast(c, holdingOf(r.q, key), hours, now)) return null;
+  if (c.person) return !(hours > 0) || now - (Date.parse(c.at) || 0) <= hours * 3600e3 ? c : null;
+  return claimLive(transcriptOf(c.session), c.at, hours, now) ? c : null;
+}
+// What waits on follow item `key` of queue `q`, { flow, since } (ms), or null: the batch's archive, once
+// the archive check has stamped the item's ticket promoted_at as it logs that the batch waits on its
+// follow-on steps (batch.mjs archiveCheck). The archive can run from that time, so it has waited since.
+export function holdingOf(q, key) {
+  if (!String(key ?? '').startsWith(FOLLOW)) return null;
+  const t = q?.tickets?.[String(key).slice(FOLLOW.length).split(':')[0]];
+  const at = Date.parse(t?.promoted_at ?? '');
+  return followOnPending(t) && Number.isFinite(at) ? { flow: `batch ${q.batch ?? 'standing'}'s archive`, since: at } : null;
+}
+// Whether claim `c` has held what waits on its item (`holding`, holdingOf) past `hours`, counted from the
+// claim or the start of the wait, whichever is later. 0 never releases it.
+export const heldPast = (c, holding, hours, now = Date.now()) => !!c && !!holding && hours > 0
+  && now - Math.max(Date.parse(c.at) || 0, holding.since) > hours * 3600e3;
+// A session's live claim on parked ticket `t` (claim <KEY> --by <session>), made since it last parked:
+// desk-q's Waiting row "being handled by <session>". A park after the claim needs the person again.
+export function parkClaim(r, t, register = readRegister(r.stateDir), now = Date.now()) {
+  if (t?.state !== 'parked' || !t.key) return null;
+  const c = liveClaim(r, t.key, register, now);
+  return c && !(Date.parse(c.at) < Date.parse(t.park?.since ?? '')) ? c : null;
+}
+// The interactive session holding ticket `key` of the batch `r` (its slug and stateDir) whose queue is
+// `q`, or null: its claim on the parked ticket (queue.mjs park --claimed-by), or its live claim made
+// since the ticket last parked (parkClaim). A push for a ticket so held is left out (needs-you-contract.mjs
+// pushList), the session being already on it. `register` is the not-now register to read claims from: a
+// caller that must not write (a dry-run pass) hands its own read-only read, since parkClaim's default reads
+// with writes on and so would append a pending migration.
+export const pushClaim = (r, q, register = undefined) => (key) => {
+  const t = q?.tickets?.[key];
+  return sessionClaim(t)?.session ?? parkClaim(r, t, register)?.session ?? null;
+};
+
+// The session holding parked ticket `t` of batch `r`, or null: { session, queue, register, since },
+// `queue` its claim in the queue (queue.mjs park --claimed-by) and `register` its live needs-you claim
+// (claim --by), either null, and `since` the park's own, which tells it from a park that replaced it.
+// A held park or a spine has neither, as no claim is taken on one. A claim marked dirty (its idle
+// session left uncommitted work) is no queue claim here, as in desk-q: that park is the person's
+// again, and its claim keeps the note a pass restores if the session comes back.
+export function parkHolder(r, t, now = Date.now()) {
+  if (t?.state !== 'parked' || isHeld(t) || spinePark(t)) return null;
+  const queue = sessionClaim(t);
+  let register = null;
+  try { register = r.stateDir ? parkClaim(r, t, readRegister(r.stateDir), now) : null; } catch { /* an unreadable register holds no claim */ }
+  return queue || register ? { session: queue?.session ?? register.session, queue, register, since: t.park?.since ?? '' } : null;
+}
+
+// Drops the queue claim of holder `h` (parkHolder) from ticket `ticket` of batch `r` before a resume
+// acts, through `queueCmd` (needs-you.mjs's, as (r, args) -> { ok, out }): only the claim read, checked
+// under the queue lock, so one taken since is never cleared. The refusal's text, or null once dropped.
+export function dropHold(r, ticket, h, queueCmd) {
+  if (!h.queue) return null;
+  const c = queueCmd(r, ['set', ticket, 'park.claim=null', '--if', 'state=parked', '--if', `park.since=${h.since}`,
+    '--if', `park.claim.session=${h.queue.session}`, '--if', `park.claim.at=${h.queue.at ?? ''}`, '--if', 'park.claim.dirty_at=']);
+  return c.ok ? null : c.out || 'queue.mjs gave no reason';
+}
+
+// What became of claim `h`, dropped from ticket `ticket` for a resume, as a sentence led by a space. A
+// resume taken leaves it dropped, its needs-you claim cleared too; one refused puts the queue's claim
+// back on a ticket still parked, so its session keeps it, through `queueCmd` as in dropHold.
+export function claimAfter(r, ticket, h, ok, now, queueCmd) {
+  const who = h.session === process.env.CLAUDE_CODE_SESSION_ID ? 'this session' : `session ${h.session}`;
+  if (ok) {
+    if (h.register) { try { clearClaim(ticket, r.stateDir, new Date(now).toISOString()); } catch { /* the claim lapses once the ticket is no longer parked (parkClaim) */ } }
+    return ` Its claim by ${who} was dropped.`;
+  }
+  if (!h.queue) return '';
+  // Put back only on the same park, still unclaimed, checked under the queue lock: one no longer parked,
+  // parked again since on another question, or claimed since by another session, is left as it now is.
+  const c = queueCmd(r, ['set', ticket, `park.claim=${JSON.stringify(h.queue)}`, '--if', 'state=parked', '--if', `park.since=${h.since}`, '--if', 'park.claim=']);
+  if (c.ok) return ` It stays claimed by ${who}.`;
+  return /so it is not written \(--if /.test(c.out) ? '' : ` Its claim by ${who} was dropped and could not be put back (${c.out}).`;
+}

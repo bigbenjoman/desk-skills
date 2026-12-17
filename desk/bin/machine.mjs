@@ -21,6 +21,7 @@ import {
   platform as osPlatform,
 } from 'node:os';
 import { join } from 'node:path';
+import { withDirLock } from './dir-lock.mjs';
 
 export const HARDWARE_KEYS = Object.freeze([
   'model', 'chip', 'cpu-cores', 'performance-cores', 'efficiency-cores', 'gpu-cores',
@@ -191,6 +192,10 @@ export function cloudAdjustProblem(raw) {
 }
 // The bench's quota settings: Sizing rows no proposal makes, set by `desk-env machine set` from the
 // user's answers and read by bench-quota.mjs.
+// The GitHub mirror's relay queue and the AWS profile it reads it as (mirror/events.mjs).
+export const RELAY_QUEUE_KEY = 'github-relay-queue';
+export const RELAY_PROFILE_KEY = 'github-relay-profile';
+const RELAY_QUEUE_FORM = /^https:\/\/sqs\.[a-z0-9-]+\.amazonaws\.com\/\d+\/[A-Za-z0-9_-]+$/;
 export const BENCH_CAP_KEY = 'bench-cap-points';
 export const BENCH_RESERVE_KEY = 'bench-reserve-percent';
 // This computer's monthly ceiling on paid test calls (desk-spend.mjs), in dollars, set by its user:
@@ -241,6 +246,10 @@ const BENCH_RULES = Object.freeze({
     'on has the gate, the pass and the merge driver read PRs from the GitHub mirror (mirror/reads.mjs), and live only while the mirror is down; off when unset, so every PR read is live'),
   'github-mirror-repo-points': { ok: (n) => Number.isInteger(n) && n >= 1, want: 'a whole number of GraphQL points an hour, 1 or more',
     why: 'GraphQL points an hour the GitHub mirror may spend on one repo before it snapshots that repo at most every 10 minutes; a quarter of the hourly limit of the bucket the repo reads from (1,350 of an App installation\'s 5,400) when unset' },
+  [RELAY_QUEUE_KEY]: { text: true, problem: (v) => (v === 'off' || RELAY_QUEUE_FORM.test(v) ? null : `\`${RELAY_QUEUE_KEY}\` is "${v}": want this computer's SQS queue URL (https://sqs.<region>.amazonaws.com/<account>/<name>), or off`),
+    why: 'this computer\'s GitHub relay queue: the mirror reads its hints and fetches only what changed, polling only while the relay is quiet (mirror/events.mjs); off when unset, so the mirror polls' },
+  [RELAY_PROFILE_KEY]: { text: true, problem: (v) => (/^[A-Za-z0-9_.+-]+$/.test(v) ? null : `\`${RELAY_PROFILE_KEY}\` is "${v}": want an AWS profile name`),
+    why: 'the AWS profile the mirror reads the relay queue as, whose credential_process is aws_signing_helper; the aws CLI\'s default chain when unset' },
   'github-budget-hold': onOffRule('github-budget-hold',
     'on holds new worker spawns while the GitHub core or GraphQL budget is below github-reserve\'s reserve (used up, with that row off) and resets over 10 minutes from now; off when unset, so spawns go as usual'),
   [DIRECT_READS_KEY]: { text: true, problem: (v) => (DIRECT_READS_MODES.includes(v) ? null : `\`${DIRECT_READS_KEY}\` is "${v}": want log or deny`),
@@ -707,6 +716,11 @@ export function parseProfile(text) {
 }
 
 export const readProfile = (path) => (path && existsSync(path) ? parseProfile(readFileSync(path, 'utf8')) : null);
+
+// fn()'s result, with the profile at `path` locked around it. Every writer of the profile reads,
+// changes and writes it inside this, so of two writes at once each keeps the other's rows.
+export const profileLockPath = (path) => `${path}.lock`;
+export const withProfileLock = (path, fn) => withDirLock(profileLockPath(path), fn, { waitMs: 30_000 });
 
 export function renderProfile(hw, sizing, date) {
   const lines = [
