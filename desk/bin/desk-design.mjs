@@ -684,13 +684,21 @@ export function fillCopy(dir, { runtime = null, assets = {} } = {}) {
       wrote.push(rel);
     }
   }
-  const { files, blobs } = collect(dir);
+  // As save does, every file the boards load under another name than the copy holds it by (an asset
+  // already in the copy, support.js from a dc-runtime.js) is put where the boards are pointed.
+  const { files, blobs, copyFrom } = collect(dir);
+  for (const [rel, from] of Object.entries(copyFrom)) {
+    if (existsSync(join(dir, rel))) continue;
+    mkdirSync(dirname(join(dir, rel)), { recursive: true });
+    copyFileSync(join(dir, from), join(dir, rel));
+    wrote.push(rel);
+  }
   for (const f of files.filter((x) => TEXT.has(extname(x).toLowerCase()))) {
     const text = readFileSync(join(dir, f), 'utf8');
     const local = localiseBlobs(text, f, blobs);
     if (local !== text) writeFileSync(join(dir, f), local);
   }
-  return wrote.sort();
+  return [...new Set(wrote)].sort();
 }
 
 // The artifact reader migrate uses: desk never reads claude.ai, so what a session read of the artifact
