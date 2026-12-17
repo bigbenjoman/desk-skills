@@ -2509,13 +2509,13 @@ async function install() {
   }
   let taken = await portTaken(p);
   for (let i = 0; taken && i < 10; i++) { await sleep(300); taken = await portTaken(p); }
-  // Checked before a held port too: serve() refuses a claimed port, so a job loaded on one never starts.
   const claim = claimOn(p);
-  if (claim) { console.error(claimMessage(p, claim)); return 3; }
+  if (claim && !taken) { console.error(claimMessage(p, claim)); return 3; }
   const r = loadAgent(LABEL, plistFile(), { script: 'desk-ui.mjs', log: join(logDir(), 'server.log') });
   if (!r.ok) { console.error(`desk-ui: ${r.error}`); return 1; }
-  // Loaded all the same, so launchd starts the server once the port frees.
-  if (taken) { console.error(takenMessage(p)); return 3; }
+  // Loaded all the same, so launchd starts the server once the port frees. serve() also refuses a
+  // claimed port, so a claim is named too: the server starts only once that repo moves off it.
+  if (taken) { console.error(takenMessage(p)); if (claim) console.error(claimMessage(p, claim)); return 3; }
   for (let i = 0; i < 50; i++) {
     if (await portTaken(p)) { console.log(`desk-ui: ${LABEL} loaded and answering on http://${HOST}:${p} (token ${made}: ${tokenFile().replace(E.HOME, '~')})`); return 0; }
     await sleep(200);

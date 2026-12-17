@@ -77,14 +77,15 @@ t('AC8 the message names the port', clash.out.includes(`port ${PORT}`) && /never
 t('AC8 the job is loaded on its plist, though it was not before', [calls().filter((c) => c.startsWith('bootstrap')).length, existsSync(PLIST), existsSync(join(T, 'loaded'))], [1, true, true]);
 t('AC8 the server it starts exits while the port is held', await exitedPid(serverPid()), true);
 
-// A repo whose dev-server ports reach this one: the held port does not hide the claim, and the job
-// is not loaded, since the server refuses a claimed port and would never start.
+// A repo whose dev-server ports reach this one, on a held port: the port is reported taken and the
+// job left loaded (AC2), and the claim is named too, since the server refuses a claimed port.
 const CLAIM = join(env.DESK_CONFIG_ROOT, 'repos', 'acme__claims');
 mkdirSync(CLAIM, { recursive: true });
 writeFileSync(join(CLAIM, 'config.md'), `## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Preferred dev-server port | \`3000\` | \`${PORT}\` |\n| Autopilot worker concurrency | \`2 / 3\` | \`2 / 3\` |\n`);
 clearCalls();
 const claimed = install();
-t('a claimed port that is also held reports the claim and loads no job', [claimed.code, /acme__claims's dev-server ports/.test(claimed.out), calls().filter((c) => c.startsWith('bootstrap')).length, existsSync(join(T, 'loaded'))], [3, true, 0, false]);
+t('AC2 a held port that is also claimed is reported taken, naming the claim, and the job left loaded', [claimed.code, /in use by another process/.test(claimed.out), /acme__claims's dev-server ports/.test(claimed.out), calls().filter((c) => c.startsWith('bootstrap')).length, existsSync(join(T, 'loaded'))], [3, true, true, 1, true]);
+await exitedPid(serverPid());
 rmSync(CLAIM, { recursive: true, force: true });
 await new Promise((r) => holder.close(r));
 clearCalls();
