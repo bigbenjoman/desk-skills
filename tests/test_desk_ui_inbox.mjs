@@ -1,8 +1,9 @@
 // suite: desk-ui Inbox read (GET /api/inbox: needs-you's list as data, settled at most once a minute)
-// layer: L1
+// layer: L2
 // covers: desk/bin/desk-ui.mjs desk/bin/needs-you.mjs desk/bin/needs-you-only.mjs desk/bin/needs-you-mirror.mjs
 // The server on a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT and a free port, over fixture parks in
 // two repos, with a stub in place of the GitHub check, so nothing reads your real queues or GitHub.
+// L2: the server reads the list again in a needs-you child, and a gh stub on PATH shows that child ran no gh.
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { scratch } from './scratch.mjs';
