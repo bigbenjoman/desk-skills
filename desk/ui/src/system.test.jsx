@@ -3,8 +3,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.jsx';
 import { blockedIn, useConnection, Writes } from './connection.jsx';
+import { client, restoreSaved, SNAPSHOT_KEY } from './resources.js';
 import { WriteButton } from './system.jsx';
-import { json } from './test-server.js';
+import { json, memoryStore } from './test-server.js';
 
 // A fixture token, which the stub server puts in the text and fields of its sign-in refusal: none of it
 // may reach the page.
@@ -35,12 +36,10 @@ function stubServer() {
     addEventListener(name, f) { this.on[name] = f; }
     close() { this.closed = true; }
   };
-  const kept = new Map();
-  s.store = { open: async () => ({ match: async (k) => kept.get(k)?.clone(), put: async (k, r) => { kept.set(k, r); } }) };
   // The server stops: the open stream errors, as EventSource does when its connection drops.
   s.drop = () => act(() => { for (const es of s.streams) if (!es.closed) es.onerror?.(); });
   s.stop = () => { s.mode = 'down'; s.drop(); };
-  s.deps = { get: s.get, Events: s.Events, store: s.store, tickMs: 20 };
+  s.deps = { get: s.get, Events: s.Events, tickMs: 20 };
   return s;
 }
 
@@ -83,11 +82,20 @@ describe('the server stops answering', () => {
   });
 
   it('AC1 a reload with the server stopped shows the copy kept from before', async () => {
+    // A reload as the page has one: the first window saves its snapshot on its own timer, nothing runs as
+    // it goes, and the next window starts with nothing held but what it restores from the saved copy.
+    const store = memoryStore();
+    const first = await restoreSaved({ c: client, store, writeMs: 0 });
     const s = stubServer();
     render(<App deps={s.deps} />);
     await screen.findByText('As of 10:06');
+    await waitFor(() => expect(store.s.has(JSON.stringify([SNAPSHOT_KEY]))).toBe(true), { timeout: 3000 });
+    first.stop();
     cleanup();
+    client.clear();
     s.mode = 'down';
+    const next = await restoreSaved({ c: client, store, writeMs: 0, waitMs: 1000 });
+    next.stop();
     render(<App deps={s.deps} />);
     expect(await screen.findByText("Desk can't reach its local server")).toBeTruthy();
     expect(body()).toContain("You're looking at the copy from 10:06.");
