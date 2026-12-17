@@ -501,6 +501,27 @@ t('the lock is released', existsSync(join(env.DESK_LOCK_DIR, 'desk-borrow.lock.d
   mkdirSync(join(env.DESK_LOCK_DIR, CLAIMS_DIR), { recursive: true });
   writeFileSync(join(env.DESK_LOCK_DIR, CLAIMS_DIR, `${dead}.json`), JSON.stringify({ pid: Number(dead), queue: qa, local: 2, cloud: 0, at: new Date().toISOString() }));
   t('DS-1748 AC3 slots claimed by a pass that died before spawning are free again', a().claimed, undefined);
+  // A pass killed outright between its claim and its spawns runs no exit handler, so its file stays.
+  const killed = spawnSync(process.execPath, ['--input-type=module', '-e',
+    `const B = await import(${JSON.stringify(join(BIN, 'borrow.mjs'))}); const l = await B.takeBorrowLock({ waitMs: 0 }); B.claimSlots(l, { queue: ${JSON.stringify(qa)}, local: 2, keys: ['Y-2'] }); process.kill(process.pid, 'SIGKILL');`], { env: process.env });
+  t('DS-1748 AC3 a pass killed after its claim leaves its claim file', killed.signal === 'SIGKILL' && existsSync(join(env.DESK_LOCK_DIR, CLAIMS_DIR, `${killed.pid}.json`)), true);
+  t('DS-1748 AC3 and the next pass counts none of its slots or tickets', JSON.stringify([a().claimed ?? null, a().claimedKeys ?? null]), '[null,null]');
+  // The claim names the tickets it may start and the ports it hands out, and narrows as the pass learns
+  // it will start fewer; it never grows.
+  const lock2 = await B.takeBorrowLock({ waitMs: 0 });
+  const c2 = B.claimSlots(lock2, { queue: qa, local: 3, keys: ['Y-2'] });
+  c2.update({ port: 4321 });
+  t('DS-1748 AC2 another pass sees the claimed tickets, for their files', JSON.stringify(a().claimedKeys), '["Y-2"]');
+  t('DS-1748 AC2 and the ports handed out on the claim', JSON.stringify(a().claimedPorts), '[4321]');
+  c2.update({ local: 1 });
+  t('DS-1748 a claim narrows to what may still start', a().claimed, 1);
+  c2.update({ local: 5 });
+  t('DS-1748 and never grows', a().claimed, 1);
+  c2.release();
+  t('DS-1748 a claim takes the tickets, then an audit and a base worker, up to the slots and the room', [
+    B.claimLocal({ slots: 3, room: 3, tickets: 5 }), B.claimLocal({ slots: 3, room: 5, tickets: 1, audit: true, base: true }),
+    B.claimLocal({ slots: 3, room: 3, tickets: 5, audit: true, base: true }), B.claimLocal({ slots: 3, room: 4, tickets: 3, base: true, started: 2 }),
+  ].join(), '3,3,3,2');
 }
 
 // ---- the real pass.mjs ----------------------------------------------------------------------

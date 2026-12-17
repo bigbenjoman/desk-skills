@@ -179,6 +179,7 @@ import {
   batchPriority,
   borrowSetting,
   borrowedLine,
+  claimLocal,
   claimSlots,
   lastBeat,
   liveRunning,
@@ -6273,10 +6274,9 @@ const SLOTS_SNAP = {
 let SLOTS = null;
 runPhase({ name: 'slots', snapshot: () => SLOTS_SNAP, decide: decideSlots, handlers: { slots: (a) => { SLOTS = a; } }, report });
 const { machine: MACHINE, repo: REPO, baseRepo: BASE_REPO, repoUnlocked, slots, plainSlots, machineLine, machineAll, repoLine, memLine, expedite: EXPEDITE_SLOT } = SLOTS;
-// The slots counted are claimed for the other passes to count, and the lock let go before the slow spawns: from here borrowLock is that claim, which its release drops.
-borrowLock = claimSlots(borrowLock, { queue: QUEUE_FILE, slug: REPO_SLUG, batch: E.batchName(), local: Math.min(slots, spawnableLocal.length) + Number(baseWorkerMay && BASE != null) + Number(auditDue), cloud: Math.min(cloudSlots, spawnableCloud.length) });
-// What a higher Batch priority claim leaves of the free machine slots for any worker this batch starts
-// (Infinity with none), and why none is left: a base worker or an audit is held by it as a ticket is.
+// The slots counted are claimed for the other passes to count, with every ticket that may start (a pushed handoff's cloud session too), and the lock let go before the slow spawns: from here borrowLock is that claim, which its release drops.
+borrowLock = claimSlots(borrowLock, { queue: QUEUE_FILE, slug: REPO_SLUG, batch: E.batchName(), local: claimLocal({ slots, room: Math.min(MACHINE.room, REPO.room), tickets: SLOTS_SNAP.spawnable, audit: auditDue, base: baseWorkerMay && BASE != null }), cloud: Math.min(cloudSlots, spawnableCloud.length + spawnableLocal.filter((t) => pushedOf(t)).length), keys: spawnable.map((t) => t.key) });
+// What a higher Batch priority claim leaves of the free machine slots for any worker this batch starts (Infinity with none), and why none is left: a base worker or an audit is held by it as a ticket is.
 const { priorityRoom: PRIORITY_ROOM, priorityLine: PRIORITY_LINE } = SLOTS;
 const CEILING = E.memoryCeiling();
 // The cloud sessions this pass started (CTX.cloudSpawned): in report.spawned, but holding none of the
@@ -6800,16 +6800,14 @@ const slotsFor = (t, ahead) => FRONT_SLOTS.slots(t, ahead, { ticketSlots: resume
 // pass freed an own slot instead).
 const EXPEDITE_SAID = EXPEDITE_SLOT?.extra && !EXTRA_SLOT ? null : EXPEDITE_SLOT;
 let attempts = 0;
-// Ports held by running workers in every other batch's queue, this repo's other batches included. Two
-// batches' worker blocks can meet, and a worker's port is unbound until it starts a server, so probing
-// cannot see one another batch's pass has just handed out. Only running tickets and a running base
-// conflict fix hold one. A queue that will not parse is named in the report and skipped, never a hold.
+// Ports held by running workers in every other batch's queue, this repo's other batches included. Two batches' worker blocks can meet, and a worker's port is unbound until it starts a server,
+// so probing cannot see one another batch's pass has just handed out. Running tickets, a running base conflict fix and another pass's claim (borrow-claims.mjs) hold one. A queue that will not parse is named in the report and skipped, never a hold.
 const unreadableQueues = new Set();
 function otherQueuePorts() {
   const ports = new Set();
-  for (const { q: other, error } of otherQueues({ self: QUEUE_FILE })) {
+  for (const { q: other, error, claimedPorts = [] } of otherQueues({ self: QUEUE_FILE })) {
     if (error) { unreadableQueues.add(error); continue; }
-    for (const r of Object.values(other.tickets ?? {})) if (r?.state === 'running' && Number(r.port) > 0) ports.add(Number(r.port));
+    for (const r of [...Object.values(other.tickets ?? {}).filter((t) => t?.state === 'running'), ...claimedPorts.map((port) => ({ port }))]) if (Number(r.port) > 0) ports.add(Number(r.port));
     if (other.base_fix?.running && Number(other.base_fix.port) > 0) ports.add(Number(other.base_fix.port));
   }
   return ports;
@@ -6836,6 +6834,7 @@ async function freePort(own = null, key = own?.key ?? BASE_FIX_KEY) {
   const p = await pickPort({ env: E, taken, inUse: (n) => E.portInUse(n), own: own?.port, floor: E.workerPortFloor(), repo: GH_REPO, batch: leaseBatch, key, take: !DRY });
   for (const l of p.notes) portLeaseLines.add(l);
   portLeases.set(key, p.lease ? { port: p.port, id: p.lease } : null);
+  if (!DRY && p.port) borrowLock?.update?.({ port: p.port });
   return p.port;
 }
 // Reserves `key`'s memory share under this pass's pid, before its port is picked and its worker
@@ -7094,9 +7093,10 @@ if (ENV_HOLD) {
     report.stalled.push(h.line);
   }
 }
-// A base conflict fix try this pass starts (pass/start-basefix.mjs).
+// A base conflict fix try this pass starts (pass/start-basefix.mjs). The claim then keeps only what may still start: a base fix started counts as base_fix.running.
 const attemptsBeforeBase = attempts;
 if (baseFix && !envStop) await spawnBaseFix(CTX, baseFix);
+borrowLock?.update?.({ local: claimLocal({ slots, room: Math.min(MACHINE.room, REPO.room), tickets: SLOTS_SNAP.spawnable, audit: auditDue, base: (epicReviewDue || promotionChecksDue) && !baseFix, started: attempts }) });
 
 // A try's worker that exited at a usage limit since lifted, or was stopped for the maintenance window,
 // resumed in its own session, worktree and log: the same try, not a new one.
@@ -7938,9 +7938,8 @@ if (!DRY && localSpawned() > spawnedBefore) q('set-batch', `last_start=${new Dat
 // cloud-able ticket a local slot once the cloud is full (LOCAL_SPARE). Written only when it changes.
 const localFree = !memStop && !usageStop && !baseHold && attempts < localSlots;
 if (!DRY && (fresh.local_free_at != null) !== localFree) q('set-batch', `local_free_at=${localFree ? PASS_AT : 'null'}`);
-// An epic review or promotion check try starts in decideEpicPr or promotionChecksStep, after which the
-// claim is dropped once the slot it counted is taken.
-// So does a due blind audit, which starts after the levers trips, until runAudits has started it.
+// An epic review or promotion check try starts in decideEpicPr or promotionChecksStep, and a due blind
+// audit after the levers trips: the claim is dropped once each has taken the slot it counted.
 const baseKeepsLock = (epicReviewDue || promotionChecksDue) && baseTryRoom() && !baseFix;
 if (!baseKeepsLock && !auditDue) borrowLock?.release();
 // The batch's hold on the usage limit, for desk-q, needs-you and the next pass: one record, kept from

@@ -21,7 +21,7 @@ import { startDue } from './base-fix.mjs';
 import { holds, pidFileMs } from './dir-lock.mjs';
 import { batchConcurrency, describeCrash, readJsonOrRefuse } from './batch-state.mjs';
 import { claimedIn, liveClaims, passDoing } from './borrow-claims.mjs';
-export { claimSlots } from './borrow-claims.mjs';
+export { claimLocal, claimSlots } from './borrow-claims.mjs';
 import { namedBatches } from './batches.mjs';
 import { whole } from './leases.mjs';
 import { drainLimit, DRAIN_ROW } from './maintenance.mjs';
@@ -208,7 +208,8 @@ export const queueLive = (o, { now = Date.now(), stateRoot = join(E.HOME, '.desk
 // batch, then its named batches (this repo's own included), in slug order. Each is
 // { slug, batch, path, q } or { slug, batch, path, error } for one that cannot be read or is not a
 // queue, `batch` null for a standing batch. A queue another pass has live claims on (borrow-claims.mjs)
-// also carries the local slots and cloud sessions they still hold, as `claimed` and `cloudClaimed`.
+// also carries the local slots and cloud sessions they still hold, as `claimed` and `cloudClaimed`, and
+// the tickets and ports they claimed, as `claimedKeys` and `claimedPorts`.
 /** @param {{ self?: string, home?: string, lockDir?: string }} [opts] */
 export function otherQueues({ self, home = E.deskHome(), lockDir = E.lockDir() } = {}) {
   const dir = join(home, 'repos');
@@ -216,7 +217,11 @@ export function otherQueues({ self, home = E.deskHome(), lockDir = E.lockDir() }
   const claims = liveClaims(lockDir);
   const claimsOn = (path, q) => {
     const c = claimedIn(claims, path, q);
-    return c.local || c.cloud ? { claimed: c.local, cloudClaimed: c.cloud } : {};
+    return {
+      ...(c.local || c.cloud ? { claimed: c.local, cloudClaimed: c.cloud } : {}),
+      ...(c.keys.length ? { claimedKeys: c.keys } : {}),
+      ...(c.ports.length ? { claimedPorts: c.ports } : {}),
+    };
   };
   for (const slug of existsSync(dir) ? readdirSync(dir).sort() : []) {
     const batches = [[null, join(dir, slug, 'queue.json')], ...namedBatches(join(dir, slug)).map((b) => [b, join(dir, slug, E.BATCHES_DIR, b, 'queue.json')])];

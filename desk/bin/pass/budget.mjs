@@ -96,9 +96,10 @@ export const firstsOf = (ctx, rankOf) => Object.fromEntries(Object.keys(ctx.fres
   .map((k) => [k, firstTierOf(ctx, k)]).filter(([, tier]) => tier > FIRST_TIERS.none)
   .map(([k, tier]) => [k, { tier, rank: rankOf(k) }]));
 
-// The tickets running in this repo's other batches, and those handed off there while they could start
-// (handoffCanStart, under that batch's own usage hold), into ctx.elsewhereRunning; a queue that does not
-// read into ctx.budgetUnread.
+// The tickets running in this repo's other batches, those handed off there while they could start
+// (handoffCanStart, under that batch's own usage hold), and those a pass there has claimed and may be
+// starting now (borrow-claims.mjs, as otherQueues gives them), into ctx.elsewhereRunning; a queue that
+// does not read into ctx.budgetUnread.
 export const countElsewhere = (ctx, queues) => {
   const { E, elsewhereRunning, budgetUnread, budgetSlug, SWEEP, REPO_LOGIN, ownLogin } = ctx;
   elsewhereRunning.length = 0;
@@ -112,8 +113,9 @@ export const countElsewhere = (ctx, queues) => {
     const usageHeld = (!!REPO_LOGIN && !!holdOn([o.q], REPO_LOGIN, ownLogin, Date.now())) || o.q?.pass?.hold?.cause === 'usage';
     for (const t of Object.values(o.q.tickets ?? {})) {
       const handoff = t?.state === 'triaged' && toHandoff(t);
-      if ((t?.state !== 'running' && !handoff) || !t.key || reviewOnlyTry(t)) continue;
-      if (handoff && !handoffCanStart(t, usageHeld)) continue;
+      const claimed = t?.state !== 'running' && !!o.claimedKeys?.includes(t?.key);
+      if ((t?.state !== 'running' && !handoff && !claimed) || !t.key || reviewOnlyTry(t)) continue;
+      if (handoff && !claimed && !handoffCanStart(t, usageHeld)) continue;
       let rec = null;
       try { rec = JSON.parse(readFileSync(join(triageDir, `${t.key}.json`), 'utf8')); } catch { /* no record: names no file */ }
       elsewhereRunning.push({ key: t.key, batch: o.batch, files: scopeFiles(ctx, rec), size: sizeIn(rec), ...(handoff ? { handoff: true } : {}), ...(isSweep(rec, SWEEP.files) ? { sweep: true } : {}) });
