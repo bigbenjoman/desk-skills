@@ -15,7 +15,11 @@
 // all on refs is closed naming them, and each docs/design-* or desk-shots/* branch with no open PR is
 // listed for deletion, or as holding an unpublished design. A folder that is not confirmed stays
 // tracked, with the reason printed, and so does one a branch's code reads (its path named outside the
-// design directory, not in a comment or a prose file), on that branch, naming the file and line. Nothing at all happens when the repo's visibility cannot be read.
+// design directory, not in a comment or a prose file), on that branch, naming the file and line. A copy
+// saved before save copied its support.js and /_blob/ assets is first completed with them from its
+// artifact's snapshot under the state folder, which a session reads with the Artifact tool; one whose
+// source.json names no Claude Design artifact, or whose snapshot lacks them, stays tracked saying so.
+// Nothing at all happens when the repo's visibility cannot be read.
 // Every rendered screenshot the keep rule leaves off a ref is printed, then their total size.
 // With a Jira tracker, each folder confirmed on its ref, and each design ref origin already held for a
 // design no branch tracks, then has its hand-off put on every unfinished ticket its source.json lists
@@ -41,7 +45,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { addAsk } from './asks.mjs';
 import { backfill } from './design-backfill.mjs';
-import { DESIGN_REFS, NET_TIMEOUT, UNRECORDED_TRAILER, canonicalUrl, checkCopy, compareVersions, designDir, gitErr, gitJson, gitOut as git, gitRaw, keptFiles, render, restoreBinaries, safeId, treeOf, unpackTree, withTempIndex } from './desk-design.mjs';
+import { DESIGN_REFS, NET_TIMEOUT, UNRECORDED_TRAILER, canonicalUrl, checkCopy, collect, compareVersions, designDir, fillCopy, gitErr, gitJson, gitOut as git, gitRaw, isArtifactUrl, keptFiles, render, restoreBinaries, safeId, snapshotReader, treeOf, unpackTree, withTempIndex } from './desk-design.mjs';
 import { clipText } from './cut-text.mjs';
 import { childRepoEnv, configFileRoot, configuredRepos } from './desk-env.mjs';
 import { checkItem } from './needs-you-contract.mjs';
@@ -179,6 +183,24 @@ function prBody({ target, dir, deleted, kept, release }) {
   return `${lines.join('\n')}\n`;
 }
 
+// Completes a copy (`c` its branch and source.json) unpacked at `at` whose only missing files are a
+// support.js or /_blob/ assets, reading them through `artifact`. Returns why it could not, or null when
+// it was completed or lacks nothing of that kind.
+function completeCopy(at, c, artifact) {
+  let shape;
+  try { shape = collect(at); } catch { return null; }
+  if (!shape.lacks.length || shape.alsoMissing) return null;
+  const what = shape.lacks.map((l) => l.runtime ?? `asset ${l.asset}`).join(', ');
+  const url = c.source?.url;
+  if (!url || !isArtifactUrl(url)) return `${c.branch}'s copy lacks ${what}, which only its artifact serves, and its source.json names no Claude Design artifact to read them from`;
+  let got;
+  try { got = artifact(url, { runtime: shape.lacks.some((l) => l.runtime), assets: shape.lacks.filter((l) => l.asset).map((l) => l.asset) }); }
+  catch (e) { got = { ok: false, why: String(e?.message ?? e).split('\n')[0] }; }
+  if (!got?.ok) return `${c.branch}'s copy lacks ${what}, and reading them from ${url} failed: ${got?.why ?? 'no answer'}`;
+  fillCopy(at, got);
+  return null;
+}
+
 // Migrates <root>'s design folders. `ticket(key)` gives a ticket's state (classify), `check(dir)` renders
 // a published copy (checkCopy's {ok, why}), `gh` is {openPrs(), create({base, head, title, body}),
 // edit(n, {title, body}), close(n, comment)}, `release` names the first desk release that reads design
@@ -188,8 +210,11 @@ function prBody({ target, dir, deleted, kept, release }) {
 // (design-refs.mjs linkingSearch's {ok, issues} | {ok: false, why}), where given, is asked before a
 // folder retires; null with no Jira tracker, when no search runs. `state` is the repo's state folder,
 // whose snapshots restore the binaries a copy committed before design refs left out (restoreBinaries).
+// `artifact(url, {runtime, assets})` (desk-design.mjs snapshotReader's {ok, runtime, assets} | {ok: false,
+// why}), where given, supplies what a copy saved before save copied them lacks: its support.js and its
+// /_blob/ assets, which only the artifact serves. The copy is published completed (fillCopy).
 // -> {state: 'done' | 'visibility' | 'offline', lines, ...}
-export async function migrate({ root, dir, remote = 'origin', defaultBranch, bases = [], visibility, ticket, check, gh, release = null, backfill = null, linking = null, state = null, now = Date.now() }) {
+export async function migrate({ root, dir, remote = 'origin', defaultBranch, bases = [], visibility, ticket, check, gh, release = null, backfill = null, linking = null, artifact = null, state = null, now = Date.now() }) {
   const lines = [];
   const say = (l) => lines.push(l);
   // `held`: a folder published or retired that a branch keeps tracked all the same, {name, branch, why}.
@@ -270,6 +295,8 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
     let failed = null;
     // What the keep rule leaves of each copy, by its tree: every branch holding that tree shares it.
     const keptOf = new Map();
+    // Why a copy lacking files only its artifact serves could not be completed, by its tree.
+    const unfilledOf = new Map();
     // The newest recorded version on the ref (its source.json) and its tree: a copy with no source.json
     // is kept in the history but never left as the tip, which readers find a design by.
     let held = start ? sourceIn(root, start) : null;
@@ -283,6 +310,10 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
           // A copy committed with the .gitignore an earlier save wrote lacks the binaries it lists:
           // restored from the repo state's snapshot, or the copy is not read and the folder is kept.
           restoreBinaries(at, { state });
+          // A copy lacking files only its artifact serves is published completed, or not at all: an
+          // incomplete one could land on top of a copy an earlier run completed. Its branch keeps it.
+          const unfilled = artifact ? completeCopy(at, c, artifact) : null;
+          if (unfilled) return { unfilled };
           for (const d of keptFiles(at).dropped) {
             const p = `${dir}/${name}/${d}`;
             if (dropped.has(p)) continue;
@@ -293,6 +324,7 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
           return treeOf(root, at).tree;
         });
       } catch (e) { failed = `could not read ${c.branch}'s copy (${String(e?.message ?? e).split('\n')[0]})`; break; }
+      if (kept?.unfilled) { unfilledOf.set(c.tree, kept.unfilled); continue; }
       if (!kept) { failed = `the keep rule leaves no file of ${c.branch}'s copy to publish`; break; }
       keptOf.set(c.tree, kept);
       const history = tip ? git(root, ['log', '--format=%T', tip]).split('\n') : [];
@@ -305,8 +337,13 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
       tip = git(root, ['commit-tree', kept, ...(tip ? ['-p', tip] : []), '-m', `design: ${name}, migrated from ${c.branch}${c.source?.url ? `\n\n${c.source.url}` : `\n\n${UNRECORDED_TRAILER}`}`]);
       if (c.source) { held = c.source; heldTree = kept; }
     }
-    for (const c of f.copies) c.kept = keptOf.get(c.tree) ?? null;
+    for (const c of f.copies) { c.kept = keptOf.get(c.tree) ?? null; c.unfilled = unfilledOf.get(c.tree) ?? null; }
+    // A copy skipped for want of its files still belongs to its own design: one of another keeps the
+    // folder, as publishing it would have, so its tickets never take this design's hand-off.
+    const other = held?.url && f.copies.find((c) => c.unfilled && c.source?.url && canonicalUrl(c.source.url) !== canonicalUrl(held.url));
+    if (!failed && other) failed = `${refName} would hold ${held.url}, but ${other.branch}'s copy is ${other.source.url}, another design`;
     if (failed) { keep(failed); continue; }
+    if (!tip) { keep([...new Set(unfilledOf.values())].join('; ')); continue; }
     // A copy with no source.json landed last: the tip is that copy with the recorded source.json added,
     // so the branch's copy is still the newest while readers can find the design by its URL.
     if (tip !== start && heldTree && !sourceIn(root, tip)) {
@@ -347,9 +384,10 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
     let r;
     try { r = await withTempAsync('desk-design-check-', async (tmp) => { const at = join(tmp, name); unpackTree(root, tip, at); return check(at); }); }
     catch (e) { r = { ok: false, why: e?.code === 6 ? `no browser to render the published copy with (${String(e.message).split('\n')[0]})` : String(e?.message ?? e).split('\n')[0] }; }
+    // An earlier run may have published the copy that could not be completed now: say why it was not.
     if (!r?.ok) {
       const at = `the published copy at ${short(tip)} does not render`;
-      keep(`${at}: ${r?.why ?? 'unknown failure'}`, r?.missing?.length ? `${at}: ${r.missing.length} file(s) missing` : undefined);
+      keep([`${at}: ${r?.why ?? 'unknown failure'}`, ...new Set(unfilledOf.values())].join('; '), r?.missing?.length ? `${at}: ${r.missing.length} file(s) missing` : undefined);
       continue;
     }
     f.ok = true; f.tip = tip; f.history = git(root, ['log', '--format=%T', tip]).split('\n');
@@ -362,7 +400,7 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
   // holds that very copy: a copy passed over for a newer version on the ref is not on it.
   const copyOf = (f, branch) => f.copies.find((c) => c.branch === branch);
   const onRef = (f, c) => f.action === 'retire' || !!(f.ok && f.history && c.kept && f.history.includes(c.kept));
-  const notOn = (f, c) => (f.ok ? `${c.branch}'s copy is not on ${DESIGN_REFS}${f.name}, which holds a newer version saved since, so deleting it would lose that copy` : f.kept);
+  const notOn = (f, c) => c.unfilled ?? (f.ok ? `${c.branch}'s copy is not on ${DESIGN_REFS}${f.name}, which holds a newer version saved since, so deleting it would lose that copy` : f.kept);
   const briefOf = (f, c) => (f.ok ? notOn(f, c) : f.brief ?? f.kept);
 
   // One delete PR per branch the code merges into.
@@ -794,7 +832,7 @@ if (isMain) {
     } };
     const ticket = ticketState({ root, repo, defaultBranch, jira, prs, promoted });
     const r = await migrate({
-      root, dir, defaultBranch, bases, visibility, ticket, state: E.batchPaths(slug).state,
+      root, dir, defaultBranch, bases, visibility, ticket, state: E.batchPaths(slug).state, artifact: snapshotReader(E.batchPaths(slug).state),
       check: (at) => checkCopy(at, { chromium }), gh, release: firstRefsRelease(installed?.from),
       backfill: handoffWriter({ E, root, repo, slug, ticket, chromium }),
       linking: String(E.configValue('tracker') ?? '').trim().split(/\s+/)[0].toLowerCase() === 'jira'

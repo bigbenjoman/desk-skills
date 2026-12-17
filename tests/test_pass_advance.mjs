@@ -1055,5 +1055,39 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   t('DS-1427 nor one with no exit recorded', asked, null);
 }
 
+// DS-1724 the fallback order at a real Claude limit: a worker paused on the repo's Claude login moves to
+// OpenCode Go (`chainGo`), never to Codex (chainGo null), and only while the limit holds the batch.
+{
+  const repo = { dir: '/home/.claude', name: 'own' };
+  const limit = { kind: 'limit', type: 'five_hour', resetsAt: null, resumed: false };
+  const us = (s, answers) => drive(decideUsageLimit, { tickets: {}, holds: [], stored: null, preLogin: null, repoLogin: repo, now: NOW, ...s }, answers).actions;
+  const tickets = { A: { key: 'A', state: 'running' }, W: { key: 'W', state: 'triaged', session_id: 's-w' } };
+  const holds = [{ key: 'A', limit, was: null, login: repo }];
+  const waiting = [{ key: 'W', login: repo }];
+  const moved = [];
+  const go = us({ tickets, holds, waiting, chainGo: '#3 OpenCode Go' }, { 'move-login': (a) => { moved.push([a.key, a.to ?? null]); return 'at Stage 4'; } });
+  t('DS-1724 AC5 a worker paused on Claude moves to OpenCode Go, as does one waiting to resume there', j(moved), j([['A', 'go'], ['W', 'go']]));
+  t('DS-1724 AC5 its line names Go as the fallback', lines(go, 'advanced').some((l) => /A: paused on .* moved to a fresh session on #3 OpenCode Go, the fallback while Claude is at its limit \(at Stage 4\)/.test(l)), true);
+  t('DS-1724 AC5 the batch still holds on Claude for everything else', go.some((a) => a.type === 'usage-hold'), true);
+  t('DS-1724 AC5 each move is marked as the order\'s, for Go alone', sets(go).filter((f) => f === 'login_moved.to=go').length, 2);
+  const codexMoved = [];
+  const codex = us({ tickets, holds, waiting, chainGo: null }, { 'move-login': (a) => { codexMoved.push(a.key); return 'x'; } });
+  t('DS-1724 AC5 with the order on Codex (chainGo null) no paused worker moves', j(codexMoved), '[]');
+  t('DS-1724 AC5 and it waits on Claude, paused', lines(codex, 'paused').some((l) => /^A on /.test(l)), true);
+  const lifted = [];
+  us({ tickets, holds, waiting, chainGo: '#3 OpenCode Go' }, { lifted: true, 'move-login': (a) => { lifted.push(a.key); return 'x'; } });
+  t('DS-1724 AC6 once Claude has lifted nothing moves to Go', j(lifted), '[]');
+  const fixMoved = [];
+  us({ tickets: { F: { key: 'F', state: 'running', fix: { pr: 9 } } }, holds: [{ key: 'F', limit, was: null, login: repo }], chainGo: '#3 OpenCode Go' }, { 'move-login': (a) => { fixMoved.push(a.key); return 'x'; } });
+  t('DS-1724 an unfinished fix try is not moved to Go: it waits to resume its own session', j(fixMoved), '[]');
+  const goMoved = [];
+  us({ tickets: { G: { key: 'G', state: 'running', login: { name: 'own', config_dir: repo.dir, go: { name: 'go1' } } } }, holds: [{ key: 'G', limit, was: null, login: repo }], chainGo: '#3 OpenCode Go' }, { 'move-login': (a) => { goMoved.push(a.key); return 'x'; } });
+  t('DS-1724 a Go worker paused at its own limit keeps its session', j(goMoved), '[]');
+  const other = { dir: '/home/.claude-work', name: 'work' };
+  const ontoStill = [];
+  us({ tickets: { O: { key: 'O', state: 'running' } }, holds: [{ key: 'O', limit, was: null, login: other }], claudeStill: true }, { 'move-login': (a) => { ontoStill.push(a.key); return 'x'; } });
+  t('DS-1724 nothing moves onto the repo login while the record says Claude\'s limit stands', j(ontoStill), '[]');
+}
+
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
 console.log('all passed');
