@@ -72,8 +72,7 @@ const signedOutState = { state: 'signed out' };
   t('AC3 with its cost read', j(pre.cost), j({ usd: 0.02, turns: 1, skipped: false }));
   t('AC3 it ran spawn-worker.sh in preflight mode only', j(calls.map((c) => [c.cmd, ...c.args])), j([['bash', '/bin-dir/spawn-worker.sh', 'ABC-1', '/wt', 'preflight']]));
   t('AC3 from the main checkout, with the preflight flag and the finder model set', `${calls[0].opts.cwd} ${calls[0].opts.env.AUTOPILOT_PREFLIGHT} ${calls[0].opts.env.AUTOPILOT_FINDER_MODEL}`, '/main 1 opus');
-  const moved = preflightHitLimit(ctx, { key: 'ABC-1' }, pre.cost, repo);
-  t('AC3 nothing moves to another login', moved, false);
+  preflightHitLimit(ctx, { key: 'ABC-1' }, pre.cost, repo);
   t('AC3 the batch holds for the limit', j(ctx.usageHold), j({ type: 'seven_day', resetsAt: 1900000000, preflight: 'ABC-1', login: repo }));
   t('AC3 and nothing else spawns this pass', ctx.usageStop, true);
   t('AC3 the report says it was not a failure', ctx.report.stalled[0], `ABC-1: its preflight was refused at ${limitName('seven_day')} — not failed, and nothing else spawns until the limit lifts`);
@@ -90,7 +89,7 @@ const signedOutState = { state: 'signed out' };
     logPreflight: () => {}, onRepoLogin: () => false, probeOnce: () => { throw new Error('no probe'); },
     usageHold: null, usageStop: false,
   });
-  t('AC3 on its own login it holds nothing', preflightHitLimit(ctx, { key: 'ABC-3' }, {}, other), false);
+  preflightHitLimit(ctx, { key: 'ABC-3' }, {}, other);
   t('AC3 and the batch goes on', `${ctx.usageHold} ${ctx.usageStop} ${ctx.report.paused.length}`, 'null false 1');
 }
 

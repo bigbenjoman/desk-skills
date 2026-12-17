@@ -156,7 +156,7 @@ export async function resumeKilled(ctx, t) {
     ...(t.finder_fallback ? { AUTOPILOT_FINDER_FALLBACK: t.finder_fallback } : {}), ...loginVars(ctx, loginDir), ...handoffPctEnv(t) };
   const pre = preflight(ctx,t.key, t.worktree, workerEnv);
   if (pre.limit) {
-    if (preflightHitLimit(ctx,t, pre.cost, login)) report.paused.push(`${t.key}: its preflight was refused at the usage limit on its own login ${login.name}, so it waits for that login`);
+    preflightHitLimit(ctx, t, pre.cost, login);
     return undefined;
   }
   if (pre.failure) {

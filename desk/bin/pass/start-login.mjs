@@ -219,13 +219,13 @@ export function preflight(ctx, key, wt, workerEnv, drawnFinder = null) {
 // A preflight the usage limit refused on the repo's login holds the batch: the ticket keeps its place
 // and state, and nothing else spawns or preflights this pass. The probe names the limit where it can.
 // A resume refused on another login, the one its session started on, waits for that login alone.
-// Nothing moves to another Claude login.   -> false
+// Nothing moves to another Claude login.
 export function preflightHitLimit(ctx, t, cost, login) {
   const { report } = ctx;
   ctx.logPreflight(t.key, cost);
   if (!ctx.onRepoLogin(login)) {
     report.paused.push(`${t.key}: its preflight was refused at the usage limit on its own login ${login.name}, so it waits for that login; this repo's subscription is another, and the batch goes on`);
-    return false;
+    return;
   }
   const l = ctx.probeOnce(login).limit ?? { type: 'unknown', resetsAt: null };
   ctx.usageHold ??= { type: l.type, resetsAt: l.resetsAt, preflight: t.key };
@@ -233,7 +233,6 @@ export function preflightHitLimit(ctx, t, cost, login) {
   ctx.usageHold.login ??= login;
   ctx.usageStop = true;
   report.stalled.push(`${t.key}: its preflight was refused at ${limitName(ctx.usageHold.type)} — not failed, and nothing else spawns until the limit lifts`);
-  return false;
 }
 // A new session's preflight on the login new work starts on, for a ticket's start, a handoff and a
 // review worker (a blind audit, a shadow review) alike: refused at the usage limit, it holds the batch
