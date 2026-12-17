@@ -38,7 +38,7 @@ import {
   handoffPath,
   workerResumePath,
 } from '../handoff.mjs';
-import { offRetiredFallback, retiredFallbacks } from '../logins.mjs';
+import { offRetiredFallback, retiredLogins } from '../logins.mjs';
 import { limitName } from '../usage-limit.mjs';
 import { endpointStartWhy } from '../worker-endpoint.mjs';
 import { decideSlots } from './eligibility.mjs';
@@ -258,7 +258,7 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
     recordBaseStopRow(key, sid, { outcome, extra });
     report.advanced.push(`${key}: ${outcome}; it spends no try, and the next starts on the login new work starts on`);
   };
-  if (ctx.REPO_LOGIN && offRetiredFallback(retiredFallbacks(ctx.subs ?? {}), { login: ctx.bf.login }, login, ctx.REPO_LOGIN)) {
+  if (ctx.REPO_LOGIN && offRetiredFallback(retiredLogins(ctx.subs ?? {}), { login: ctx.bf.login }, login, ctx.REPO_LOGIN)) {
     endUnspent(`${ended}, but its session lives on login ${login.name ?? login.dir}, which desk used as a Claude fallback and no longer uses, so it ends`);
     return undefined;
   }

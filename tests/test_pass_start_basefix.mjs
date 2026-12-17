@@ -7,6 +7,12 @@ import {
 } from '../desk/bin/base-fix.mjs';
 import { handoffPath } from '../desk/bin/handoff.mjs';
 import {
+  migrateSubscriptions,
+  parseSubscriptions,
+  renderSubscriptions,
+  restOf,
+} from '../desk/bin/logins.mjs';
+import {
   baseFixer,
   noteConflict,
   resumeBaseFix,
@@ -276,6 +282,33 @@ const limitCtx = (state, bf, repo, extra = {}) => {
   ({ ctx, rec } = limitCtx(state, bf, LOGIN5, { subs }));
   await resumeBaseFix(ctx, { wt, why: null, ended, clear: {} });
   t('DS-1724 on the repo\'s own subscription it is not ended', `${rec.ended.length} ${rec.calls.length > 0}`, '0 true');
+}
+// DS-1724: the same try after a write of subscriptions.md (logins migrate, desk-q's Usage, logins
+// default, set, remove or fee) stored that row as `unused`: the file keeps the folder in its Retired
+// fallbacks table, so the try still never resumes there. A base fix's record names no login, so the
+// row's word was all the gate had.
+{
+  const file = ['| Tool | Name | Folder | Rule |', '|---|---|---|---|',
+    `| \`claude\` | \`login-3\` | \`${LOGIN3.dir}\` | \`default\` |`,
+    `| \`claude\` | \`login-5\` | \`${LOGIN5.dir}\` | \`fallback\` |`].join('\n');
+  const before = parseSubscriptions(file);
+  const migrated = migrateSubscriptions(before);
+  const text = renderSubscriptions(migrated.logins.filter((l) => l.source === 'file'), before.removed, restOf(before));
+  const subs = parseSubscriptions(text);
+  t('DS-1724 rewritten: the row is stored unused now', subs.logins.find((l) => l.name === 'login-5')?.stored, 'unused');
+  // A second write, with no `fallback` row left to carry it, keeps the mark.
+  const again = parseSubscriptions(renderSubscriptions(subs.logins.filter((l) => l.source === 'file'), subs.removed, restOf(subs)));
+  t('DS-1724 rewritten twice: the folder is still marked retired', j((again.retired ?? []).map((r) => r.dir)), j([LOGIN5.dir]));
+  const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null };
+  const ended = 'exited at the 5-hour usage limit, which lifted';
+  const { state, wt } = dirs();
+  const { ctx, rec } = limitCtx(state, bf, LOGIN3, { subs: again });
+  await resumeBaseFix(ctx, { wt, why: null, ended, clear: {} });
+  const outcome = `${ended}, but its session lives on login login-5, which desk used as a Claude fallback and no longer uses, so it ends`;
+  t('DS-1724 rewritten: the try still ends, spending none, with no preflight', j([rec.ended, rec.calls.length]), j([[[outcome, wt, { usage_moved: true }]], 0]));
+  // Made the Claude default since, it is this computer's own subscription again: its mark goes.
+  const made = parseSubscriptions(renderSubscriptions(again.logins.map((l) => ({ ...l, stored: l.name === 'login-5' ? 'default' : 'unused' })), again.removed, restOf(again)));
+  t('DS-1724 made the default: the retired mark goes', (made.retired ?? []).length, 0);
 }
 // A merge try whose push landed on origin's base before it paused ends with `landed`, as the base sync's
 // end of a try records it, so the next conflict starts its tries afresh.

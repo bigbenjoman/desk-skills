@@ -39,7 +39,7 @@ import {
   cloudStartPark,
   loginEnv,
   offRetiredFallback,
-  retiredFallbacks,
+  retiredLogins,
 } from '../logins.mjs';
 import { canonicalUrl, claudeDesignLinks, copiesOf, designDir as deskDesignDir, designSection, plainText, refsFor, trackedIn, tracksOn, usesNoBoard } from '../desk-design.mjs';
 import { lfsInUse } from '../lfs.mjs';
@@ -472,7 +472,7 @@ export function sendCloudFix(ctx, t) {
   // A session on a login at its limit, or on a retired Claude fallback, while new work runs on another, is
   // sent nothing (issue-1965): it is recorded abandoned, so the try goes to a new writer on the login new
   // work starts on, once the person archives it, as with any session given up on before a send.
-  const retired = !!REPO_LOGIN && !!c.login && offRetiredFallback(retiredFallbacks(ctx.subs ?? {}), { login: c.login }, loginOf(c.login.config_dir ?? null), REPO_LOGIN);
+  const retired = !!REPO_LOGIN && !!c.login && offRetiredFallback(retiredLogins(ctx.subs ?? {}), { login: c.login }, loginOf(c.login.config_dir ?? null), REPO_LOGIN);
   const past = retired ? `login ${c.login.name} was a Claude fallback desk no longer uses` : cloudLoginPast(c);
   if (past) {
     const done = abandonCloud(ctx, t, null);

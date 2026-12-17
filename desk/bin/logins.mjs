@@ -246,6 +246,7 @@ export function parseSubscriptions(text, { exists = true } = {}) {
   let repos = null;
   let reviewer = null;
   let coder = null;
+  const retired = [];
   let seq = 0;
   let header = null;
   let accounts = false;
@@ -291,6 +292,11 @@ export function parseSubscriptions(text, { exists = true } = {}) {
       if (c.length !== 1 || !pin || pin.email) errors.push(`${at}: the reviews default is <kind> <name> (${KINDS.join(', ')})`);
       else if (reviewer) errors.push(`${at}: a second reviews default: only one subscription reviews by default`);
       else reviewer = pin;
+      return;
+    }
+    if (header.join('|') === RETIRED_HEADER) {
+      if (c.length !== 1 || !c[0]) errors.push(`${at}: a retired fallback row wants the folder of a Claude login an older desk used as a fallback`);
+      else { const dir = resolve(expand(c[0])); if (!retired.some((r) => r.dir === dir)) retired.push({ tool: 'claude', folder: tilde(dir), dir }); }
       return;
     }
     if (header.join('|') === CODER_HEADER) {
@@ -357,7 +363,7 @@ export function parseSubscriptions(text, { exists = true } = {}) {
   }
   const listed = (r) => logins.some((l) => l.tool === r.tool && l.dir === r.dir) || go.some((o) => o.tool === r.tool && o.dir === r.dir);
   return { exists, accounts, logins: sortLogins(logins), removed: removed.filter((r) => !listed(r)), errors,
-    go, repos: repos ?? [], pinsMigrated: repos !== null, reviewer, coder, nextSeq: seq };
+    go, repos: repos ?? [], pinsMigrated: repos !== null, reviewer, coder, retired, nextSeq: seq };
 }
 const sortLogins = (ls) => [...ls].sort((a, b) => KINDS.indexOf(a.tool) - KINDS.indexOf(b.tool));
 // Subscriptions in their numbered order: by `seq`, one without (added since the file was read) last.
@@ -366,6 +372,7 @@ const GO_HEADER = 'name|account|plan|model';
 const REPOS_HEADER = 'repo|coding|reviews';
 const REVIEWER_HEADER = 'reviews default';
 const CODER_HEADER = 'coding default';
+const RETIRED_HEADER = 'retired fallback';
 // A Repos cell: null for `-`, { email } for a Claude account, { kind, name }, else undefined.
 function parsePin(v) {
   const s = String(v ?? '').trim();
@@ -410,6 +417,11 @@ export function migrateLogins(logins) {
 // The Claude rows the file still stores as `fallback`, which desk reads as unused: it never moves work
 // to a second Claude login.
 export const retiredFallbacks = (subs) => (subs.logins ?? []).filter((l) => l.tool === 'claude' && l.stored === 'fallback');
+// Every Claude folder an older desk used as a fallback: the rows still stored `fallback`, and those the
+// file's Retired fallbacks table keeps once a write has stored them `unused` (renderSubscriptions). The
+// table outlives the word, so a session an older desk left paused on such a login (a base fix, whose
+// record names no login) is never resumed there after any write of the file. -> [{ dir, ... }]
+export const retiredLogins = (subs) => [...retiredFallbacks(subs), ...(subs.retired ?? [])];
 // Whether ticket `t`'s session on `login` is on a retired fallback (one of `retired`, retiredFallbacks'
 // rows, or the ticket's own record) that is not `repoLogin`, this repo's own subscription.
 export const offRetiredFallback = (retired, t, login, repoLogin) => !!login && login.dir !== repoLogin?.dir
@@ -425,9 +437,15 @@ export const toolDefault = (subs, tool) => defaultOf(migrateLogins(subs.logins),
 
 const cell = (v) => `\`${String(v).replace(/\|/g, '\\|')}\``;
 // What a write keeps of the file besides its logins and Removed table.
-export const restOf = (subs) => ({ go: subs.go ?? [], repos: subs.repos ?? [], pinsMigrated: !!subs.pinsMigrated, reviewer: subs.reviewer ?? null, coder: subs.coder ?? null });
-export function renderSubscriptions(logins, removed = [], { go = [], repos = [], pinsMigrated = false, reviewer = null, coder = null } = {}) {
+export const restOf = (subs) => ({ go: subs.go ?? [], repos: subs.repos ?? [], pinsMigrated: !!subs.pinsMigrated, reviewer: subs.reviewer ?? null, coder: subs.coder ?? null, retired: subs.retired ?? [] });
+export function renderSubscriptions(logins, removed = [], { go = [], repos = [], pinsMigrated = false, reviewer = null, coder = null, retired = [] } = {}) {
   const pinned = logins.some((l) => l.account);
+  // Each Claude folder an older desk used as a fallback, kept once its row is written `unused`
+  // (retiredLogins): the ones the file kept, and each row still stored `fallback`. One now the Claude
+  // default is this computer's own subscription again, so its mark goes.
+  const isDefault = (dir) => logins.some((l) => l.tool === 'claude' && l.dir === dir && l.stored === 'default');
+  const retiredDirs = [...new Map([...retired, ...logins.filter((l) => l.tool === 'claude' && l.stored === 'fallback')]
+    .map((r) => [r.dir, tilde(r.dir)])).entries()].filter(([dir]) => !isDefault(dir)).map(([, folder]) => folder);
   const rows = bySeq([...logins, ...go]);
   const word = (l) => (l.stored === 'fallback' ? 'unused' : l.stored ?? l.rule);
   const row = (l) => `| ${cell(l.tool)} | ${cell(l.name)} | ${cell(l.folder)} | ${pinned ? `${cell(l.tool === GO ? '-' : l.account ?? '-')} | ` : ''}${cell(word(l))} |`;
@@ -490,6 +508,17 @@ export function renderSubscriptions(logins, removed = [], { go = [], repos = [],
       '| Coding default |',
       '|---|',
       `| ${cell(pinWord(coder))} |`,
+      '',
+    ] : []),
+    ...(retiredDirs.length ? [
+      '## Retired fallbacks',
+      '',
+      'Claude logins an older desk ran work on as a fallback past a usage limit. desk never does: work it',
+      'left paused on one ends rather than resume there, unless that login is the repo\'s own subscription.',
+      '',
+      '| Retired fallback |',
+      '|---|',
+      ...retiredDirs.map((f) => `| ${cell(f)} |`),
       '',
     ] : []),
     ...(logins.some((l) => l.fee) ? [
