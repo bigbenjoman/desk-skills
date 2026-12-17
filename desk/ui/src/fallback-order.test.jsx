@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fallbackChain } from './test-server.js';
 import { Usage } from './usage.jsx';
 
 // DS-1724 boards 1 to 3 on the Subscriptions tab, from fixtures shaped as the contract gives them:
@@ -20,9 +21,7 @@ const repos = () => [
   { slug: 'studia__desk-skills', coding: 1, coding_pinned: false, reviews: 4, reviews_pinned: false, same_reviewer: false },
   { slug: 'studia__studia-web', coding: 4, coding_pinned: true, reviews: 4, reviews_pinned: false, same_reviewer: true },
 ];
-const CHAIN = ({ state = {}, ...more } = {}) => ({ on: true, order: ['go', 'codex'], problem: null,
-  vendors: [{ vendor: 'go', label: 'OpenCode Go', usable: true, why: null }, { vendor: 'codex', label: 'Codex', usable: true, why: null }],
-  state: { active: null, since: null, claude_back_at: null, hold: null, skipped: [], updated_at: null, ...state }, ...more });
+const CHAIN = fallbackChain;
 const snapshot = (chain) => ({ at: new Date(NOW).toISOString(), rev: 1, repos: [{ slug: 'studia__desk-skills', name: 'desk-skills', codes_on: 'claude' }, { slug: 'studia__studia-web', name: 'studia-web', codes_on: 'codex' }],
   subscriptions: { claude: [], codex: [], repos: [], waiting: [] }, fallback_chain: chain });
 const jsonOf = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -153,6 +152,7 @@ describe('Claude at its limit (boards 2 and 3)', () => {
     await vi.waitFor(() => expect(document.querySelector('[data-repo-row="desk-skills"] [data-codes-on]')).toBeTruthy());
     expect(text(document.querySelector('[data-repo-row="desk-skills"] [data-codes-on]'))).toBe('Fallback: #6 OpenCode Go until Fri 09:00, then #1 Claude Max');
     expect(text(document.querySelector('[data-repo-row="studia-web"] [data-codes-on]'))).toBe("Pinned repos don't fall back");
+    expect(screen.getByText(/When Claude resets, new work goes back to it. A worker already on OpenCode Go finishes its stage there./)).toBeTruthy();
   });
 
   it('with every subscription full, the card lists each with when it is back and which is first', async () => {
@@ -160,6 +160,6 @@ describe('Claude at its limit (boards 2 and 3)', () => {
     await tab(serve({ apiRows: full }), CHAIN({ state: { claude_back_at: new Date(FRI).toISOString(), hold: { first_back: { vendor: 'codex', at: new Date(AT2).toISOString() } } } }));
     const card = document.querySelector('[data-verdict="hold"]');
     expect([...card.querySelectorAll('[data-hold-row]')].map(text)).toEqual([
-      '1 #1 Claude Max Full · back Fri 09:00', '2 #6 OpenCode Go · kimi-k3.1-pro Full · back 16:30', '3 #4 Codex Plus Full · back 14:00 · first back']);
+      '1 #1 Claude Max Full · back Fri 09:00', '2 #6 OpenCode Go · kimi-k3.1-pro Full · 5-hour window, back 16:30', '3 #4 Codex Plus Full · 5-hour window, back 14:00 · first back']);
   });
 });

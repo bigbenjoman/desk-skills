@@ -1,9 +1,23 @@
 // What the Usage & costs screen, its banners and its sidebar badge read from the snapshot's
 // `subscriptions` (desk-q-model subscriptionsJson): every figure, and every time said the screen's way.
 import { useEffect, useState } from 'react';
-import { clock } from './system.jsx';
+import { clock, dayTime } from './system.jsx';
 
 const WEEK_MS = 7 * 24 * 3600 * 1000;
+
+// "#6 Go Plus": what the Subscriptions tab's messages call a subscription row (GET /api/subscriptions).
+export const tagOf = (s) => `#${s.n} ${s.plan_label ?? s.kind}`;
+// A row's running workers, local and cloud.
+export const running = (w) => (w ? (w.local ?? 0) + (w.cloud ?? 0) : 0);
+
+const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+// A window's reset as a limit cell shows it: a time today, a weekday within the week, else the date.
+export function resetOf(at, now) {
+  const d = new Date(at);
+  const days = Math.floor((new Date(at).setHours(0, 0, 0, 0) - new Date(now).setHours(0, 0, 0, 0)) / 86400000);
+  if (days <= 0) return dayTime(at).split(' ')[1];
+  return days < 7 ? dayTime(at) : `${String(d.getDate()).padStart(2, '0')} ${MON[d.getMonth()]}`;
+}
 
 // The clock the screen and the banners draw with, moved on every 30 s.
 export function useNow(ms = 30_000) {

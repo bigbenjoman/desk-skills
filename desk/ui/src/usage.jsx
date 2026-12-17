@@ -133,8 +133,8 @@ function Secondary({ label, w, tight, now }) {
 }
 
 // A subscription's badge: the server's, by the one rule Settings uses too (desk-ui-settings badgeOf,
-// screen-spec §9.5). Only its tone and icon are the screen's. A Claude fallback login is no more
-// (DS-1724): a server still naming one reads it as unused.
+// screen-spec §9.5). Only its tone and icon are the screen's. A server that still says Fallback reads
+// as Unused.
 const badgeText = (s) => (s.badge === 'Fallback' ? 'Unused' : s.badge);
 function RuleBadge({ s }) {
   const b = badgeText(s);

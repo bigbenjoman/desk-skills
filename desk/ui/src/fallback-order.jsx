@@ -1,4 +1,4 @@
-// Where new coding work goes when Claude is full (DS-1724, boards 1 to 3): the When Claude is full
+// Where new coding work goes when Claude is full: the When Claude is full
 // section of the Subscriptions tab (a Fall back switch, Claude fixed first, then each vendor with a Use
 // checkbox and up and down buttons, each change in a toast with Undo), the verdict card while Claude is
 // full, the blue and amber app banners and the Usage tab's line. It reads the snapshot's `fallback_chain`
@@ -7,14 +7,16 @@
 import { useEffect, useState } from 'react';
 import { useWritesBlocked } from './connection.jsx';
 import { Icon } from './icons.jsx';
-import { Button, dayTime, Switch } from './system.jsx';
-import { windowWord } from './usage-figures.js';
+import { Button, Switch } from './system.jsx';
+import { resetOf, running, tagOf, windowWord } from './usage-figures.js';
 import { listed, plural } from './words.js';
 
-export const VENDORS = ['go', 'codex'];
-export const VENDOR_NAME = { claude: 'Claude', go: 'OpenCode Go', codex: 'Codex' };
+const VENDORS = ['go', 'codex'];
+const VENDOR_NAME = { claude: 'Claude', go: 'OpenCode Go', codex: 'Codex' };
 const NOTE = { go: 'Codes, commits and pushes as Claude does.', codex: 'Edits only: desk commits and opens the PR.' };
-const KIND = { go: 'opencode-go', codex: 'codex' };
+// The subscription kind each vendor's rows have, and back.
+const KIND = { claude: 'claude', go: 'opencode-go', codex: 'codex' };
+export const vendorOfKind = (kind) => Object.keys(KIND).find((v) => KIND[v] === kind) ?? null;
 
 // The snapshot's chain, or null on a server that sends none.
 export const chainOf = (snapshot) => {
@@ -22,25 +24,28 @@ export const chainOf = (snapshot) => {
   return c && typeof c === 'object' && Array.isArray(c.order) ? c : null;
 };
 const stateOf = (chain) => chain?.state ?? {};
+// The vendors in use, in order.
+const orderOf = (chain) => chain.order.filter((v) => VENDORS.includes(v));
 // The vendor new coding work goes to now, or null while it goes to Claude.
 export const activeVendor = (chain) => (chain?.on && VENDORS.includes(stateOf(chain).active) ? stateOf(chain).active : null);
 // Every vendor in the order is full, as well as Claude: { vendor, at } of the first back, or null.
 export const holdOf = (chain) => (chain?.on && stateOf(chain).hold ? stateOf(chain).hold.first_back ?? { vendor: null, at: null } : null);
 const ms = (at) => (at == null ? null : typeof at === 'number' ? at : Date.parse(at) || null);
 
-// The subscription row (GET /api/subscriptions) a vendor's work runs on: Claude's coding default, Go's
-// first row not set off, Codex's default.
-export function rowOf(rows, vendor) {
+// The subscription row (GET /api/subscriptions) a vendor's work runs on, as logins.mjs
+// fallbackSubscription picks it: Claude's coding default, Go's first row not set off, Codex's default
+// login, else its first row not set off.
+function rowOf(rows, vendor) {
   if (vendor === 'claude') return rows.find((r) => r.kind === 'claude' && r.coding === 'default') ?? rows.find((r) => r.kind === 'claude') ?? null;
   const of = rows.filter((r) => r.kind === KIND[vendor] && r.rule !== 'off');
-  return of.find((r) => r.coding === 'default' || r.reviews === 'default') ?? of[0] ?? null;
+  return (vendor === 'codex' ? of.find((r) => r.rule === 'default') : null) ?? of[0] ?? null;
 }
 // "#6 OpenCode Go · kimi-k3.1-pro", "#4 Codex Plus", "#1 Claude Max": what this section calls a vendor's subscription.
-export function nameOf(rows, vendor) {
+function nameOf(rows, vendor) {
   const r = rowOf(rows, vendor);
   if (!r) return VENDOR_NAME[vendor];
   if (vendor === 'go') return `#${r.n} OpenCode Go${r.model_label && r.model_label !== 'not set' ? ` · ${r.model_label}` : ''}`;
-  return `#${r.n} ${r.plan_label ?? VENDOR_NAME[vendor]}`;
+  return tagOf(r);
 }
 const pct = (w) => (w ? `${w.pct}%` : null);
 function usageOf(r) {
@@ -52,10 +57,10 @@ function backAt(chain, rows, vendor) {
   if (vendor === 'claude') return ms(stateOf(chain).claude_back_at) ?? ms(rowOf(rows, 'claude')?.limit?.at);
   return ms(rowOf(rows, vendor)?.limit?.at);
 }
-const at = (t, now) => (t == null ? null : new Date(t).toDateString() === new Date(now).toDateString() ? dayTime(t).split(' ')[1] : dayTime(t));
+const at = (t, now) => (t == null ? null : resetOf(t, now));
 
 // PUT /api/fallback: { ok, chain } or { ok: false, message } with desk's own refusal text.
-export async function putFallback(get, body) {
+async function putFallback(get, body) {
   try {
     const r = await get('/api/fallback', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     let b = null;
@@ -68,7 +73,8 @@ export async function putFallback(get, body) {
   }
 }
 
-const orderText = (order) => (order.length ? `Claude, then ${order.map((v) => VENDOR_NAME[v]).join(', then ')}` : 'Claude only');
+const thenList = (order) => order.map((v) => VENDOR_NAME[v]).join(', then ');
+const orderText = (order) => (order.length ? `Claude, then ${thenList(order)}` : 'Claude only');
 
 // The chain the section draws: the snapshot's, or the one the last write answered until the snapshot moves.
 export function useChain(snapshot) {
@@ -80,9 +86,12 @@ export function useChain(snapshot) {
 
 // Board 1: the When Claude is full section. `say` shows a toast ({ text, failed?, onUndo? }).
 export function FallbackOrder({ chain, rows, now, get, say, onChain }) {
-  const blocked = useWritesBlocked();
+  const writesBlocked = useWritesBlocked();
+  // One write at a time: each next order is made from the one the last write answered.
+  const [busy, setBusy] = useState(false);
+  const blocked = writesBlocked ?? (busy ? 'Saving the last change…' : null);
   if (!chain) return null;
-  const order = chain.order.filter((v) => VENDORS.includes(v));
+  const order = orderOf(chain);
   const shown = [...order, ...VENDORS.filter((v) => !order.includes(v))];
   const vendor = (v) => (chain.vendors ?? []).find((x) => x.vendor === v) ?? null;
   const claude = rowOf(rows, 'claude');
@@ -90,14 +99,18 @@ export function FallbackOrder({ chain, rows, now, get, say, onChain }) {
   const claudeBack = backAt(chain, rows, 'claude') ?? claudeWeek?.resets_at ?? null;
 
   // Write `body`; the toast says `text`, and Undo writes `undo` back.
+  const put = async (body) => {
+    setBusy(true);
+    try { return await putFallback(get, body); } finally { setBusy(false); }
+  };
   const write = async (body, text, undo) => {
-    const r = await putFallback(get, body);
+    const r = await put(body);
     if (!r.ok) { say({ failed: true, text: `Couldn't change the fallback order: ${r.message}` }); return; }
     onChain(r.chain);
     say({
       text,
       onUndo: async () => {
-        const u = await putFallback(get, undo);
+        const u = await put(undo);
         if (!u.ok) { say({ failed: true, text: `Couldn't undo: ${u.message}` }); return; }
         onChain(u.chain);
         say({ text: 'Put back as it was.' });
@@ -194,7 +207,7 @@ export function FallbackVerdict({ chain, rows, now, onOrder }) {
   const active = activeVendor(chain);
   const hold = holdOf(chain);
   if (!active && !hold) return null;
-  const order = chain.order.filter((v) => VENDORS.includes(v));
+  const order = orderOf(chain);
   const claude = rowOf(rows, 'claude');
   const claudeBack = backAt(chain, rows, 'claude');
   const kind = windowWord(claude?.limit?.type);
@@ -206,11 +219,12 @@ export function FallbackVerdict({ chain, rows, now, onOrder }) {
           {['claude', ...order].map((v, i) => {
             const t = backAt(chain, rows, v);
             const first = hold.vendor === v;
+            const kind = v === 'claude' ? null : windowWord(rowOf(rows, v)?.limit?.type);
             return (
               <li key={v} className={`grid grid-cols-[32px_minmax(0,1fr)_240px] items-center gap-3 px-4 py-3 ${i ? 'border-t border-border' : ''}`} data-hold-row={v}>
                 <span className="font-mono font-semibold">{i + 1}</span>
                 <span className="font-medium">{nameOf(rows, v)}</span>
-                <span className="text-needs"><b className="font-semibold">Full</b>{` · back ${at(first && hold.at != null ? ms(hold.at) : t, now) ?? 'when its limit lifts'}${first ? ' · first back' : ''}`}</span>
+                <span className="text-needs"><b className="font-semibold">Full</b>{` · ${kind ? `${kind} window, ` : ''}back ${at(first && hold.at != null ? ms(hold.at) : t, now) ?? 'when its limit lifts'}${first ? ' · first back' : ''}`}</span>
               </li>
             );
           })}
@@ -222,7 +236,7 @@ export function FallbackVerdict({ chain, rows, now, onOrder }) {
   }
   const row = rowOf(rows, active);
   const name = nameOf(rows, active);
-  const workers = row?.workers ? (row.workers.local ?? 0) + (row.workers.cloud ?? 0) : 0;
+  const workers = running(row?.workers);
   const skipped = (stateOf(chain).skipped ?? []).filter((s) => VENDORS.includes(s.vendor));
   const next = order.slice(order.indexOf(active) + 1)[0] ?? null;
   const week = row?.reading?.seven_day;
@@ -263,11 +277,14 @@ export function fallbackBanner({ chain, waiting = [], now, action }) {
   const active = activeVendor(chain);
   const hold = holdOf(chain);
   if (hold) {
-    const order = chain.order.filter((v) => VENDORS.includes(v));
+    const order = orderOf(chain);
     const names = ['claude', ...order].map((v) => VENDOR_NAME[v]);
     const repos = [...new Set(waiting.flatMap((w) => w.repos ?? []).map((r) => r.name))];
     const ready = waiting.flatMap((w) => w.repos ?? []).reduce((n, r) => n + (r.ready ?? 0), 0);
-    const first = hold.vendor ? `${VENDOR_NAME[hold.vendor]} is back first${hold.at != null ? `, at ${at(ms(hold.at), now)}` : ''}.` : '';
+    // "at 14:00 today" or "on Fri 09:00".
+    const when = (t) => (new Date(t).toDateString() === new Date(now).toDateString() ? `at ${at(t, now)} today` : `on ${at(t, now)}`);
+    const claudeBack = ms(stateOf(chain).claude_back_at);
+    const first = hold.vendor ? `${VENDOR_NAME[hold.vendor]} is back first${hold.at != null ? `, ${when(ms(hold.at))}` : ''}${hold.vendor !== 'claude' && claudeBack != null ? `, then Claude ${when(claudeBack)}` : ''}.` : '';
     return {
       id: 'fallback hold', tone: 'warn', glyph: <Icon name="clock" />,
       body: <><b className="font-semibold">{`${names.length > 2 ? `${listed(names)} are all` : names.length === 2 ? `${listed(names)} are both` : 'Claude is'} full.`}</b>
@@ -290,7 +307,7 @@ export function fallbackBanner({ chain, waiting = [], now, action }) {
 // The Usage tab's one line on where new coding work goes when Claude is full.
 export function fallbackLine(chain, now) {
   if (!chain) return null;
-  const order = chain.order.filter((v) => VENDORS.includes(v));
+  const order = orderOf(chain);
   const active = activeVendor(chain);
   if (holdOf(chain)) return `Claude${order.length ? ' and every subscription in the fallback order are' : ' is'} full, so new coding work waits for the first reset.`;
   if (active) {
@@ -298,11 +315,14 @@ export function fallbackLine(chain, now) {
     return `Claude is full, so new coding work runs on ${VENDOR_NAME[active]} until ${back != null ? at(back, now) : 'Claude resets'}.`;
   }
   if (!chain.on || !order.length) return 'When Claude is full, its repos wait for the reset.';
-  return `When Claude is full, new coding work moves to ${order.map((v) => VENDOR_NAME[v]).join(', then ')}.`;
+  return `When Claude is full, new coding work moves to ${thenList(order)}.`;
 }
 
 // A repo's line under its Codes on cell while new coding work runs on a fallback vendor: where it codes
 // now and until when, or that pinned repos stay put. Null when the chain does not touch it.
+// The repos table's note while new coding work runs on a fallback vendor, or null.
+export const codesOnNote = (chain) => (activeVendor(chain) ? `When Claude resets, new work goes back to it. A worker already on ${VENDOR_NAME[activeVendor(chain)]} finishes its stage there.` : null);
+
 export function codesOnLine({ chain, rows, repo, codesOn, now }) {
   const active = activeVendor(chain);
   if (!active) return null;

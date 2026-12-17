@@ -92,20 +92,23 @@ const writeDismissed = (v) => { try { window.localStorage.setItem(PACE_KEY, JSON
 
 // The usage banners (screen-spec §2.5): while Claude is full with the fallback order on, the blue
 // banner of where new coding work went, or the amber one while every subscription in the order is full
-// too (fallback-order.jsx, DS-1724); one per other subscription at its limit with repos waiting for it,
+// too (fallback-order.jsx); one per other subscription at its limit with repos waiting for it,
 // which cannot be dismissed; then the Claude default's 7-day window from 85%, until dismissed.
 function usageBanners({ subs, chain, routes, go, now, dismissed, dismiss }) {
   const out = [];
   const usage = (to) => (routes.usage ? () => go(to) : null);
   const run = usage('/usage/subscriptions');
   const action = run ? { label: 'See subscriptions', run } : null;
-  // A Claude subscription's wait is the fallback banner's while the order moved work or holds it.
-  const claude = new Set((subs?.claude ?? []).map((s) => s.name));
+  // While the order moved work or holds it, the repos following the Claude default wait in the fallback
+  // banner; a repo pinned to a subscription keeps its own limit banner.
+  const claudeDef = defaultSub(subs);
+  const follows = new Set((subs?.repos ?? []).filter((r) => r.source === 'default').map((r) => r.name));
   const chained = !!(activeVendor(chain) || holdOf(chain));
-  const fb = fallbackBanner({ chain, waiting: (subs?.waiting ?? []).filter((w) => claude.has(w.name)), now, action });
+  const chainWaits = (w) => chained && claudeDef && w.name === claudeDef.name;
+  const waiting = (subs?.waiting ?? []).map((w) => (chainWaits(w) ? { ...w, repos: w.repos.filter((r) => !follows.has(r.name)) } : w)).filter((w) => w.repos.length);
+  const fb = fallbackBanner({ chain, waiting: (subs?.waiting ?? []).filter(chainWaits).map((w) => ({ ...w, repos: w.repos.filter((r) => follows.has(r.name)) })), now, action });
   if (fb) out.push(fb);
-  for (const w of subs?.waiting ?? []) {
-    if (chained && claude.has(w.name)) continue;
+  for (const w of waiting) {
     const names = w.repos.map((r) => r.name);
     const one = names.length === 1;
     const until = w.at != null ? `until ${dayTime(w.at)}` : 'until its limit lifts';

@@ -8,30 +8,19 @@
 // repos wait on a limit comes from the snapshot's `subscriptions` (desk-q-model subscriptionsJson).
 import { useEffect, useRef, useState } from 'react';
 import { AddSubscription } from './add-subscription.jsx';
-import { activeVendor, codesOnLine, FallbackOrder, FallbackVerdict, holdOf, useChain } from './fallback-order.jsx';
+import { activeVendor, codesOnLine, codesOnNote, FallbackOrder, FallbackVerdict, holdOf, useChain, vendorOfKind } from './fallback-order.jsx';
 import { useRead } from './fetch-json.js';
 import { Icon } from './icons.jsx';
 import { postJson } from './subscription-writes.jsx';
-import { Badge, Button, dayTime, Toast, WriteButton } from './system.jsx';
-import { windowWord } from './usage-figures.js';
+import { Badge, Button, Toast, WriteButton } from './system.jsx';
+import { resetOf, running, tagOf, windowWord } from './usage-figures.js';
 import { plural, listed } from './words.js';
 
 const UNDO_MS = 10_000;
 
-// "#6 Go Plus": what messages call a subscription.
-const tagOf = (s) => `#${s.n} ${s.plan_label ?? s.kind}`;
 const nameOf = (s) => s.account ?? s.name;
 const who = (s) => ({ kind: s.kind, name: s.name });
-const running = (w) => (w ? (w.local ?? 0) + (w.cloud ?? 0) : 0);
 
-const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-// A window's reset as a limit cell shows it: a time today, a weekday within the week, else the date.
-function resetOf(at, now) {
-  const d = new Date(at);
-  const days = Math.floor((new Date(at).setHours(0, 0, 0, 0) - new Date(now).setHours(0, 0, 0, 0)) / 86400000);
-  if (days <= 0) return dayTime(at).split(' ')[1];
-  return days < 7 ? dayTime(at) : `${String(d.getDate()).padStart(2, '0')} ${MON[d.getMonth()]}`;
-}
 const WINDOWS = [['5 hour', 'five_hour'], ['7 day', 'seven_day'], ['Month', 'monthly']];
 
 // The role a row holds, as a badge: all repos where it is the default, "n repos" where repos pin it, else a dash.
@@ -260,11 +249,10 @@ function LimitBanner({ rows, subs, chain, now, use, onPin }) {
 
 // The vendor a repo codes on by default: the snapshot's `codes_on` (desk-q-json), else the kind of the
 // subscription its coding row names.
-const VENDOR_OF_KIND = { claude: 'claude', 'opencode-go': 'go', codex: 'codex' };
 function codesOnOf(snapshot, repo, rows) {
   const said = (snapshot?.repos ?? []).find((x) => x.slug === repo.slug)?.codes_on ?? (snapshot?.subscriptions?.repos ?? []).find((x) => x.slug === repo.slug)?.codes_on;
   if (said) return said;
-  return VENDOR_OF_KIND[rows.find((x) => x.n === repo.coding)?.kind] ?? null;
+  return vendorOfKind(rows.find((x) => x.n === repo.coding)?.kind);
 }
 
 // A refused read keeps desk's text; no answer at all is the server down.
@@ -432,7 +420,7 @@ export function SubscriptionsTab({ get, snapshot, now }) {
             </table>
           </div>
           {!repos.length && <p className="text-[13px] text-muted-fg">No repo is set up on this computer yet.</p>}
-          <p className="text-[12.5px] text-muted-fg">New workers start on a pin from the next pass; running ones finish where they are.</p>
+          <p className="text-[12.5px] text-muted-fg">New workers start on a pin from the next pass; running ones finish where they are.{codesOnNote(chain) ? ` ${codesOnNote(chain)}` : ''}</p>
         </section>
       </div>
       {adding && <AddSubscription get={get} onClose={closeAdd} onAdded={added} />}

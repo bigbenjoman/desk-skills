@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.jsx';
 import { Usage } from './usage.jsx';
 import { level, paceOf, step, usageBadge } from './usage-figures.js';
-import { stubServer } from './test-server.js';
+import { fallbackChain, stubServer } from './test-server.js';
 
 // Sunday 29 November 2026, 20:00 local: 132 h into a 7-day window that resets Tuesday 1 December at
 // 08:00, so 88% used fills it at Monday 14:00, 18 h before the reset.
@@ -44,10 +44,7 @@ function subscriptions({ d7 = 88, limited = false, at = NOW - MIN, fallback = fa
   };
 }
 
-// The snapshot's fallback_chain (DS-1724 contract): the order on, Go then Codex, Claude in use.
-const CHAIN = ({ state = {}, ...more } = {}) => ({ on: true, order: ['go', 'codex'], problem: null,
-  vendors: [{ vendor: 'go', label: 'OpenCode Go', usable: true, why: null }, { vendor: 'codex', label: 'Codex', usable: true, why: null }],
-  state: { active: null, since: null, claude_back_at: null, hold: null, skipped: [], updated_at: null, ...state }, ...more });
+const CHAIN = fallbackChain;
 const snapshotOf = (subs) => ({ at: new Date(NOW).toISOString(), rev: 1, needs_you: { count: 0, put_off: 0, oldest_at: null }, machine: { running: 7, cap: 30, room: 7, avail_gib: 27.5 },
   repos: [], no_batch: [], tickets: {}, subscriptions: subs });
 
@@ -274,7 +271,7 @@ describe('the usage banners and the sidebar', () => {
     render(<App deps={{ get: st.get, Events: st.Events, store: undefined, routes: ROUTES }} />);
     await screen.findByText(/^As of /);
     const b = banner('fallback hold');
-    expect(b.textContent).toContain('Claude, OpenCode Go and Codex are all full. 2 repos wait, with 12 tickets ready. Codex is back first, at 23:10.');
+    expect(b.textContent).toContain('Claude, OpenCode Go and Codex are all full. 2 repos wait, with 12 tickets ready. Codex is back first, at 23:10 today.');
     expect(banner('limit default')).toBe(null);
   });
 
