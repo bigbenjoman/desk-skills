@@ -707,6 +707,13 @@ t('DS-1724 logins migrate stores it as unused too', `${c.rc} ${shown('claude').i
 writeFileSync(SUBS, ROWS(['| `claude` | `login-2` | `~/.claude-logins/login-2` | `in rotation` |', '| `claude` | `login-3` | `~/.claude-logins/login-3` | `fallback` |', '| `claude` | `login-4` | `~/.claude-logins/login-4` | `standby` |']));
 await cli('list');
 t('DS-1724 migrating the older rules makes the fallback unused', shown('claude'), 'login-2:default,login-3:unused,login-4:unused');
+const FB_OFF = ROWS(['| `claude` | `login-2` | `~/.claude-logins/login-2` | `default` |', '| `claude` | `login-3` | `~/.claude-logins/login-3` | `fallback` |', '| `claude` | `login-4` | `~/.claude-logins/login-4` | `off` |']);
+writeFileSync(SUBS, FB_OFF);
+await cli('list');
+t('DS-1724 logins list keeps an off login off beside a fallback row', shown('claude'), 'login-2:default,login-3:unused,login-4:off');
+writeFileSync(SUBS, FB_OFF);
+c = await cli('migrate');
+t('DS-1724 logins migrate keeps an off login off beside a fallback row', `${c.rc} ${shown('claude').split(',').slice(0, 3).join()}`, '0 login-2:default,login-3:unused,login-4:off');
 
 // ---- DS-1275: OpenCode Go rows, the Repos table and the numbers
 const GO_FILE = ['| Tool | Name | Folder | Rule |', '|---|---|---|---|', '| `claude` | `default` | `~/.claude` | `default` |',

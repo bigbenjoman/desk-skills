@@ -397,10 +397,10 @@ export const defaultOf = (logins, tool) => {
   return own.find((l) => l.stored === 'default') ?? own.find((l) => l.rule === 'in rotation')
     ?? own.find((l) => l.rule !== 'off') ?? own[0] ?? null;
 };
-// A tool's rows want migrating while they hold other than one default, a rule of in rotation or
-// standby, or a `fallback` row: an `off` set beside a default is kept, and rows that are all off stay off.
+// A tool's rows want migrating while they hold other than one default, or a rule of in rotation or
+// standby: an `off` set beside a default is kept, and rows that are all off stay off.
 const wantsWords = (rows) => rows.length > 0 && rows.some((l) => l.rule !== 'off')
-  && (rows.filter((l) => l.stored === 'default').length !== 1 || rows.some((l) => (!l.stored || l.stored === 'fallback') && l.rule !== 'off'));
+  && (rows.filter((l) => l.stored === 'default').length !== 1 || rows.some((l) => !l.stored && l.rule !== 'off'));
 // The logins with each such tool's default marked default and every other login of the tool unused.
 export function migrateLogins(logins) {
   const moved = TOOLS.filter((tool) => wantsWords(logins.filter((l) => l.tool === tool)));
@@ -410,9 +410,11 @@ export function migrateLogins(logins) {
 // The Claude rows the file still stores as `fallback`, which desk reads as unused: it never moves work
 // to a second Claude login.
 export const retiredFallbacks = (subs) => (subs.logins ?? []).filter((l) => l.tool === 'claude' && l.stored === 'fallback');
-// Whether the file's own rows want migrating, so the file wants writing.
+// Whether the file's own rows want migrating, so the file wants writing: a stored `fallback` row is
+// written as unused (renderSubscriptions), every other row keeping its word.
 export const needsMigration = (subs) => subs.exists
-  && TOOLS.some((tool) => wantsWords(subs.logins.filter((l) => l.tool === tool && l.source === 'file')));
+  && (TOOLS.some((tool) => wantsWords(subs.logins.filter((l) => l.tool === tool && l.source === 'file')))
+    || retiredFallbacks(subs).some((l) => l.source === 'file'));
 export const migrateSubscriptions = (subs) => ({ ...subs, logins: migrateLogins(subs.logins) });
 // The login `logins list` shows as a tool's default, whether or not the file says default yet.
 export const toolDefault = (subs, tool) => defaultOf(migrateLogins(subs.logins), tool);
