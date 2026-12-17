@@ -102,6 +102,7 @@ import {
   unreadableFollowOn,
   workerEnd,
 } from '../harvest.mjs';
+import { offRetiredFallback } from '../logins.mjs';
 import { repeatedFailure } from '../no-progress.mjs';
 import {
   reviewWaitOf,
@@ -875,8 +876,8 @@ function* linksOnDone(t, pr) {
 // transcript (move-handoff.mjs; where none can be built, from its handoff stage as before), as queue.mjs
 // requeue sends a paused worker whose process is gone (requeue --end-paused ends a live one first). One already on that login
 // waits for its limit, and the batch with it, as before; and while a limit there holds the batch
-// nothing moves onto it, unless it is the default and a fallback login takes new sessions over: then
-// they move to fresh sessions on the fallback. An unfinished fix try (a red-main repair's too) moves as
+// nothing moves onto it. A worker paused on a Claude login an older desk used as the fallback moves
+// whatever paused-login-move says, as desk never resumes work on a second Claude login. An unfinished fix try (a red-main repair's too) moves as
 // any worker does: requeue leaves its worktree uncommitted at the head its worker left (queue.mjs
 // keepPaused), and its fresh worker takes the same try over from there (pass.mjs busyWorktree). A moved
 // worker's limit is noted for the login it left (usage-probe.mjs noteLimit), so no probe of that login
@@ -886,26 +887,17 @@ function* linksOnDone(t, pr) {
 //   tickets    the queue's tickets, by key
 //   holds      the workers the advance step found paused: { key, limit, was, login }
 //   waiting    the tickets that exited at a limit and wait to resume their own session: { key, login }
-//   moves      in a repo with no fallback login, false unless the machine profile's paused-login-move is
-//              on; in a repo with one, false while new sessions start on the default: there a
-//              worker moves only onto the fallback, once new sessions start there (canFallBack), since
-//              the login new sessions start on may still change mid-pass (a limit, a pacing reading or
-//              a refused preflight on the default, pass.mjs fallBackMidPass) and a fresh session moved
-//              onto the default could start back on the login it was moved off
-//   canFallBack  true in a repo with a fallback login new sessions do not start on yet: a limit holding
-//              the default moves new sessions to it (fall-back), and the workers paused on the default
-//              to fresh sessions there
-//   fallbackLogin  the fallback login while canFallBack, else null: a paused worker on it whose limit
-//              has not lifted keeps work off it
+//   moves      false unless the machine profile's paused-login-move is on
+//   retired    the Claude logins the subscriptions file still stores as `fallback`: a worker paused on
+//              one, or one whose ticket row says it started on the fallback (login.fallback), moves
+//              whatever `moves` says
 //   stored     the queue's usage_hold, or null
 //   preLogin   the login a stored preflight hold ran on
 //   repoLogin  the login new sessions start on: only a limit there holds the batch, and a paused
 //              worker on another login moves to it
-//   fallback   that login's name while it is the fallback (fallback-login.mjs), else null
 //   now        the time, in ms
 //
 // Actions, beside `set` and `report`:
-//   fall-back {limit}          -> the fallback login, once new sessions start there, else null
 //   move-login {key, from, limit}  -> requeue's line when the worker went to a fresh session, else null;
 //              once it went, `limit` (the one it was paused at, null when not known) is noted for `from`
 //   keep-holds {keys}          the paused workers' holds still running, which hold the pass's spawns
@@ -921,9 +913,10 @@ export function* decideUsageLimit(s) {
     yield set(t.key, 'login_move=null', ...(waiting ? ['resume=usage', `resume_why=was waiting to move off login ${from}, which desk no longer does`] : []));
     if (waiting) yield say(t.key, 'advanced', `${t.key}: no longer moved off login ${from}: it resumes its own session there`);
   }
-  let { repoLogin, fallback, moves } = s;
-  const off = (login) => moves !== false && !!repoLogin && !!login && !sameLogin(repoLogin, login);
-  const onto = () => (fallback ? `fallback login ${fallback}` : `this repo's subscription ${repoLogin?.name ?? repoLogin?.dir}`);
+  const { repoLogin, moves } = s;
+  const retired = (key, login) => offRetiredFallback(s.retired ?? [], s.tickets[key], login, repoLogin);
+  const off = (key, login) => (moves !== false || retired(key, login)) && !!repoLogin && !!login && !sameLogin(repoLogin, login);
+  const onto = () => `this repo's subscription ${repoLogin?.name ?? repoLogin?.dir}`;
   // -> true when the ticket went to a fresh session there; a requeue refused leaves it as it was.
   function* move(key, from, was, paused = null, limit = null) {
     // Recorded paused first, as queue.mjs requeue reads it to take the worker as paused at a limit.
@@ -943,31 +936,18 @@ export function* decideUsageLimit(s) {
   }
   // The batch's hold, read before any move: only a limit on the login new sessions start on holds it,
   // and a worker there never moves. While that login is held nothing moves onto it, as a fresh session
-  // there could not run (and the hold may yet move new work to the fallback, pass.mjs fallBackMidPass):
-  // each worker waits on its own login, as before.
+  // there could not run: each worker waits on its own login, as before.
   const stored = s.stored;
   const pre = stored?.preflight ? { key: stored.preflight, limit: { type: stored.type ?? 'unknown', resetsAt: stored.resets_at ?? null }, login: s.preLogin } : null;
   let holding = null;
   for (const h of [...(pre ? [pre] : []), ...running]) {
     if (sameLogin(repoLogin, h.login) && !(yield { type: 'lifted', limit: h.limit, login: h.login })) { holding = h; break; }
   }
-  // A limit holding the default, in a repo with a fallback login that can take new work, moves new
-  // sessions there (pass.mjs fallBackMidPass), and then the workers paused on the default move to fresh
-  // sessions on it rather than wait for its reset. With no fallback that can take them, they wait, as
-  // they do while a worker paused on the fallback shows it at a limit of its own.
-  let fallbackHeld = false;
-  for (const h of holding && s.canFallBack ? running : []) {
-    if (sameLogin(s.fallbackLogin, h.login) && !(yield { type: 'lifted', limit: h.limit, login: h.login })) { fallbackHeld = true; break; }
-  }
-  if (holding && s.canFallBack && !fallbackHeld) {
-    const to = yield { type: 'fall-back', limit: holding.limit };
-    if (to) { repoLogin = to; fallback = to.name; moves = true; holding = null; }
-  }
   const holds = [];
   for (const h of running) {
     const mark = h.was?.type !== h.limit.type || h.was?.resets_at !== h.limit.resetsAt
       ? set(h.key, `usage_paused=${JSON.stringify({ type: h.limit.type, resets_at: h.limit.resetsAt })}`) : null;
-    const moving = !holding && off(h.login);
+    const moving = !holding && off(h.key, h.login);
     if (moving && (yield* move(h.key, h.login, `paused on ${limitName(h.limit.type)}${untilText(h.limit)}`, mark, h.limit))) continue;
     // Marked already when the move was tried; desk-q reads the mark to show the ticket paused.
     holds.push(moving && mark ? { ...h, marked: true } : h);
@@ -976,7 +956,7 @@ export function* decideUsageLimit(s) {
     const t = s.tickets[w.key];
     // The limit it exited at, where its pause was marked: noted for its login once it moves.
     const limit = t?.usage_paused?.resets_at != null ? { type: t.usage_paused.type, resetsAt: t.usage_paused.resets_at } : null;
-    if (t?.state === 'triaged' && off(w.login)) yield* move(w.key, w.login, 'waiting to resume its session after a usage limit', null, limit);
+    if (t?.state === 'triaged' && off(w.key, w.login)) yield* move(w.key, w.login, 'waiting to resume its session after a usage limit', null, limit);
   }
   yield { type: 'keep-holds', keys: holds.map((h) => h.key) };
   for (const h of holds) {
@@ -987,7 +967,7 @@ export function* decideUsageLimit(s) {
     }
   }
   if (holding) yield { type: 'usage-hold', hold: { type: holding.limit.type, resetsAt: holding.limit.resetsAt, preflight: holding === pre ? pre.key : null, login: holding.login } };
-  else if (pre && !sameLogin(repoLogin, pre.login)) yield say(null, 'advanced', `${limitName(pre.limit.type)} on login ${pre.login.name} no longer holds the batch, as ${fallback ? `new workers start on fallback login ${fallback}` : 'this repo\'s subscription is another'}: spawns go ahead`);
+  else if (pre && !sameLogin(repoLogin, pre.login)) yield say(null, 'advanced', `${limitName(pre.limit.type)} on login ${pre.login.name} no longer holds the batch, as this repo's subscription is another: spawns go ahead`);
   else if (pre) yield say(null, 'advanced', `${limitName(pre.limit.type)} lifted (${liftedHow(pre.limit, s.now)}): spawns and resumes go ahead`);
 }
 
