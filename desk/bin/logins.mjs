@@ -530,15 +530,19 @@ function run(bin, args, env) {
   return { code: r.status, out: r.stdout ?? '' };
 }
 
+// A Codex login's sign-in check: the command checkLogin runs, and its answer from what that command did
+// (run's { code } or { error }). The Desk app's fallback chain runs the same command in the background.
+export const codexStatusCommand = (l, { codex = 'codex', env = process.env } = {}) => ({ bin: codex, args: ['login', 'status'], env: loginEnv(l, env), timeout: CHECK_TIMEOUT_MS });
+export const codexStatusOf = (l, r) => (r.error ? { state: 'error', email: null, plan: null, why: r.error }
+  : r.code === 0 ? { state: 'signed in', email: null, plan: null, why: null, ...codexAccount(l) } : { state: 'signed out', email: null, plan: null, why: null });
 // The sign-in state of one login, and for Claude its account and plan. Only these fields leave here.
 //   -> { state: 'signed in' | 'signed out' | 'error', email, plan, why }
 export function checkLogin(l, { claude = 'claude', codex = 'codex', env = process.env } = {}) {
   const out = { state: 'signed out', email: null, plan: null, why: null };
   if (!isDir(l.dir)) return { ...out, why: `${l.folder} does not exist` };
   if (l.tool === 'codex') {
-    const r = run(codex, ['login', 'status'], loginEnv(l, env));
-    if (r.error) return { ...out, state: 'error', why: r.error };
-    return r.code === 0 ? { ...out, state: 'signed in', ...codexAccount(l) } : out;
+    const c = codexStatusCommand(l, { codex, env });
+    return codexStatusOf(l, run(c.bin, c.args, c.env));
   }
   const r = run(claude, ['auth', 'status', '--json'], loginEnv(l, env));
   if (r.error) return { ...out, state: 'error', why: r.error };

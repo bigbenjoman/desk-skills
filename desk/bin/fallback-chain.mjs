@@ -6,52 +6,76 @@
 // fallbackChain({ profile, subs, state, now }) ->
 //   { on, order, problem, vendors: [{ vendor, label, usable, why, subscription }], state }
 // `vendors` is in the order. A vendor is unusable, with `why`, when this computer has no subscription for
-// it, its subscription cannot start work (an OpenCode Go row with no model or no key, a Codex login not
-// signed in), its own usage reading is at a limit, or the pass's last run skipped it.
+// it, the pass would skip it (pass/limit-chain.mjs vendorSkip, on what can be read without a network
+// call), or the pass's last run skipped it.
+import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import * as E from './desk-env.mjs';
 import * as L from './logins.mjs';
 import { EMPTY, fallbackStatePath, readFallbackState } from './fallback-state.mjs';
 import { goFullWindow, goStartWhy, goUsageBySubscription, subscriptionLimit } from './go-usage.mjs';
 import { codexReading } from './codex-usage.mjs';
-import { resetText } from './usage-limit.mjs';
+import { codexUnusable, vendorSkip } from './pass/limit-chain.mjs';
 
 export const VENDOR_LABEL = Object.freeze({ go: L.KIND_LABEL[L.GO], codex: L.KIND_LABEL.codex });
 
-const atLimit = (until) => `it is at its usage limit${until ? ` until ${resetText(until)}` : ''}`;
-
-// The usage readings desk already keeps, read here so a test can give its own.
+// What the snapshot reads of each vendor's subscription, with no network call: a Go row's gate as the
+// pass's start gate (go-usage.mjs goStartGate) gives it, its key read from its file rather than checked
+// with OpenCode, and a model whose allowance cannot be read held too, as the worker refuses it
+// (worker-endpoint.mjs subscriptionAccount); a Codex login asked whether it is signed in as the pass
+// asks (`codex login status`, as logins.mjs checkLogin runs it), with its own limit. Read here so a test
+// can give its own.
 const readings = {
   go: (sub, now) => goUsageBySubscription({ subs: [sub], now })[0]?.reading ?? null,
   goLimit: (sub) => subscriptionLimit(sub),
   codex: (sub, now) => codexReading(sub, now).until ?? undefined,
+  codexLogin: (sub, now) => codexLoginKept(sub, now),
 };
-
-// Why `sub`, the vendor's subscription, cannot take new coding work now, or null.
-function whyNot(vendor, sub, now, read) {
-  if (!sub) return `no ${VENDOR_LABEL[vendor]} subscription on this computer`;
-  if (vendor === 'go') {
-    // The start gate's own rules: a benched OpenCode Go model and a key (logins.mjs takeRefusal), then
-    // its windows as the start gate reads them, unreadable ones held as full (go-usage.mjs goStartWhy).
-    const no = L.takeRefusal(sub, 'coding');
-    if (no) return no;
-    // A worker starts on Go only with its model's monthly allowance read (worker-endpoint.mjs
-    // subscriptionAccount), which a reading with no spend yet never looks at.
-    let limit;
-    try { limit = (read.goLimit ?? readings.goLimit)(sub); } catch (e) { limit = { why: e.message }; }
-    if (limit?.why) return `its allowance cannot be read: ${limit.why}`;
-    let reading;
-    try { reading = read.go(sub, now); } catch (e) { return `its usage could not be read (${e.message})`; }
-    if (!reading) return null;
-    const why = goStartWhy(reading, now);
-    if (!why) return null;
-    const full = goFullWindow(reading, now);
-    return full ? atLimit(reading[full].resetsAt) : why;
+// The snapshot is built on the Desk server's event loop, so the sign-in check never runs inline: it
+// runs in the background at most every CODEX_CHECK_MS, and until its first answer the login reads as
+// signed in while its auth.json is there, which is all a one-shot reader (desk-q --json) sees; the pass
+// asks codex itself, and its skipped list then says so. The answer is kept for the next build.
+const CODEX_CHECK_MS = 5 * 60 * 1000;
+const checked = new Map();
+function codexLoginKept(sub, now) {
+  const k = checked.get(sub.dir);
+  if (!k || (!k.running && now - k.at >= CODEX_CHECK_MS)) {
+    const entry = { at: now, running: true, c: k?.c ?? null };
+    checked.set(sub.dir, entry);
+    // Unreferenced, with no pipes, so a one-shot reader (desk-q --json) exits without waiting for it.
+    const cmd = L.codexStatusCommand(sub);
+    const done = (r) => { entry.running = false; entry.c = L.codexStatusOf(sub, r); };
+    const child = spawn(cmd.bin, cmd.args, { env: cmd.env, stdio: 'ignore' });
+    // Its own timer, unreferenced too: spawn's timeout option would hold the process open.
+    const timer = setTimeout(() => child.kill(), cmd.timeout);
+    timer.unref();
+    child.on('error', (e) => { clearTimeout(timer); done({ error: `could not run ${cmd.bin}: ${e.code ?? e.message}` }); });
+    child.on('exit', (code, signal) => { clearTimeout(timer); done(signal ? { error: `${cmd.bin} did not answer within ${cmd.timeout / 1000}s` } : { code }); });
+    child.unref();
   }
-  if (!existsSync(L.codexAuthPath(sub))) return `${L.subLabel(sub)} is not signed in`;
+  return checked.get(sub.dir).c ?? { state: existsSync(L.codexAuthPath(sub)) ? 'signed in' : 'signed out' };
+}
+function goGate(sub, now, read) {
+  const k = L.readKey(sub.dir);
+  if (k.why) return { why: `no key desk can use: ${k.why}`, kind: 'key', resetsAt: null };
+  let limit;
+  try { limit = read.goLimit(sub); } catch (e) { limit = { why: e.message }; }
+  if (limit?.why) return { why: `no readable allowance (${limit.why})`, kind: 'key', resetsAt: null };
+  let reading;
+  try { reading = read.go(sub, now); } catch (e) { return { why: `no readable usage (${e.message})`, kind: 'key', resetsAt: null }; }
+  if (!reading) return { why: null, kind: null, resetsAt: null };
+  const why = goStartWhy(reading, now);
+  const full = goFullWindow(reading, now);
+  return { why, kind: why ? 'limit' : null, resetsAt: full ? reading[full].resetsAt : null };
+}
+function codexState(sub, now, read) {
+  let c;
+  try { c = read.codexLogin(sub, now); } catch (e) { c = { state: 'error', why: e.message }; }
+  const unusable = codexUnusable(c);
+  if (unusable) return { unusable, until: null };
   let until;
   try { until = read.codex(sub, now); } catch { until = undefined; }
-  return until === undefined || (until != null && until * 1000 <= now) ? null : atLimit(until);
+  return { unusable: null, until: until ?? null };
 }
 
 export function fallbackChain({ profile = E.vendorFallback(), subs = undefined, state = undefined, now = Date.now(), read = readings } = {}) {
@@ -60,20 +84,24 @@ export function fallbackChain({ profile = E.vendorFallback(), subs = undefined, 
   const vendors = profile.order.map((vendor) => {
     const sub = L.fallbackSubscription(s, vendor);
     const skipped = (st.skipped ?? []).find((x) => x?.vendor === vendor);
-    const why = whyNot(vendor, sub, now, read) ?? (skipped?.why ? String(skipped.why) : null);
+    const r = { ...readings, ...read };
+    const own = vendorSkip(vendor, sub, { now })
+      ?? vendorSkip(vendor, sub, vendor === 'go' ? { gate: goGate(sub, now, r), now } : { codex: codexState(sub, now, r), now });
+    const why = own?.why ?? (skipped?.why ? String(skipped.why) : null);
     return { vendor, label: VENDOR_LABEL[vendor], usable: !why, why, subscription: sub ? { n: sub.n, name: sub.name } : null };
   });
   return { on: profile.on, order: [...profile.order], problem: profile.problem ?? null, vendors, state: st };
 }
 
 // The pass writes its fallback state in each repo's state folder; a machine-wide reader (desk-q-json, the
-// Desk app's server, which runs in no repo) takes the newest of the repos' `stateDirs`, else EMPTY.
+// Desk app's server, which runs in no repo) takes the newest of the repos' `stateDirs` that is sending
+// work along the order or holding for it, else the newest, else EMPTY: a batch the chain does not apply
+// to records nothing active, and must not hide one that is.
 export function newestFallbackState(stateDirs) {
-  let best = null;
+  const all = [];
   for (const d of new Set(stateDirs.filter(Boolean))) {
-    let s;
-    try { s = readFallbackState(fallbackStatePath(d)); } catch { continue; }
-    if (s.updated_at && (!best || Date.parse(s.updated_at) > Date.parse(best.updated_at))) best = s;
+    try { const s = readFallbackState(fallbackStatePath(d)); if (s.updated_at) all.push(s); } catch { /* unread: skipped */ }
   }
-  return best ?? { ...EMPTY, skipped: [] };
+  const newest = (xs) => xs.reduce((a, b) => (!a || Date.parse(b.updated_at) > Date.parse(a.updated_at) ? b : a), null);
+  return newest(all.filter((s) => s.active || s.hold)) ?? newest(all) ?? { ...EMPTY, skipped: [] };
 }
