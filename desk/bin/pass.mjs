@@ -7551,6 +7551,8 @@ const SPAWN_HANDLERS = {
     // such work: on a Codex repo it starts on Claude, whatever that Codex login's state (startPick).
     // While the fallback order takes it (CHAIN), new coding work starts on that vendor's subscription.
     const pick = CHAIN && chainTakesTicket(s.t) ? chainPick(CTX, CHAIN) : startPick(CTX, { ...a, later: existsSync(join(WORKTREES, s.t.key)) && resumedStage(s.t) != null });
+    // The order's move marker is spent on the start it was for: a later handoff waits for Claude.
+    if (pick?.chain && s.t.login_moved?.to === 'go' && !DRY) q('set', a.key, 'login_moved.to=null');
     if (!pick) loginRefused.push(a.key);
     return pick;
   },

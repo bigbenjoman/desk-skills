@@ -1079,6 +1079,9 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   const fixMoved = [];
   us({ tickets: { F: { key: 'F', state: 'running', fix: { pr: 9 } } }, holds: [{ key: 'F', limit, was: null, login: repo }], chainGo: '#3 OpenCode Go' }, { 'move-login': (a) => { fixMoved.push(a.key); return 'x'; } });
   t('DS-1724 an unfinished fix try is not moved to Go: it waits to resume its own session', j(fixMoved), '[]');
+  const goMoved = [];
+  us({ tickets: { G: { key: 'G', state: 'running', login: { name: 'own', config_dir: repo.dir, go: { name: 'go1' } } } }, holds: [{ key: 'G', limit, was: null, login: repo }], chainGo: '#3 OpenCode Go' }, { 'move-login': (a) => { goMoved.push(a.key); return 'x'; } });
+  t('DS-1724 a Go worker paused at its own limit keeps its session', j(goMoved), '[]');
   const other = { dir: '/home/.claude-work', name: 'work' };
   const ontoStill = [];
   us({ tickets: { O: { key: 'O', state: 'running' } }, holds: [{ key: 'O', limit, was: null, login: other }], claudeStill: true }, { 'move-login': (a) => { ontoStill.push(a.key); return 'x'; } });

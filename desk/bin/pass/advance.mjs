@@ -955,7 +955,10 @@ export function* decideUsageLimit(s) {
   // Held on the repo's Claude login with the fallback order on OpenCode Go: the workers there move to Go.
   const blocked = !!holding || !!s.claudeStill;
   const fixing = (key) => !!(s.tickets[key]?.fix && !s.tickets[key].fix.finished);
-  const toGo = (key, login) => (blocked && s.chainGo && sameLogin(repoLogin, login) && !fixing(key) ? s.chainGo : null);
+  // A worker on Go or Codex keeps the pass's Claude folder on its row: paused there, it is at its own
+  // vendor's limit, not Claude's, and keeps its session.
+  const onVendor = (key) => !!(s.tickets[key]?.login?.go || s.tickets[key]?.login?.codex);
+  const toGo = (key, login) => (blocked && s.chainGo && sameLogin(repoLogin, login) && !fixing(key) && !onVendor(key) ? s.chainGo : null);
   for (const h of running) {
     const mark = h.was?.type !== h.limit.type || h.was?.resets_at !== h.limit.resetsAt
       ? set(h.key, `usage_paused=${JSON.stringify({ type: h.limit.type, resets_at: h.limit.resetsAt })}`) : null;
