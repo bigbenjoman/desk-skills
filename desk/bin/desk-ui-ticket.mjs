@@ -12,6 +12,7 @@
 import { execFile } from 'node:child_process';
 import { otherRepoEnv } from './desk-env.mjs';
 import { FAILED, latestPerCheck, normaliseRollup, statusChecks } from './gate.mjs';
+import { cached } from './desk-ui-timing.mjs';
 
 const PR_TTL_MS = 60 * 1000;
 export const LOG_LINES = 40;
@@ -81,7 +82,9 @@ export function makePrReader({ gh = runGh, now = Date.now } = {}) {
     const hit = cache.get(id);
     // The head the last pass recorded, read even where the ticket's PR has none (a fix try).
     const seen = recorded?.head ?? t.pr.head ?? null;
-    if (hit && now() - hit.at < PR_TTL_MS && hit.recorded === seen) return { status: 200, body: fromRead(hit) };
+    const fresh = !(hit && now() - hit.at < PR_TTL_MS && hit.recorded === seen);
+    cached(!fresh);
+    if (!fresh) return { status: 200, body: fromRead(hit) };
     const ran = await gh(['pr', 'view', String(t.pr.number), '--repo', t.gh_repo, '--json', FIELDS]);
     let read = null;
     if (ran.exit === 0) { try { read = fromGh(JSON.parse(ran.stdout)); } catch { read = null; } }
