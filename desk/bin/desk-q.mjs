@@ -112,7 +112,6 @@ import {
   unheld,
 } from './build-memo.mjs';
 import { addingFolder } from './claude-logins.mjs';
-import { forgetWorkers } from './codex-worker.mjs';
 import { startRefresh } from './cost-cache.mjs';
 import { readCosts } from './costs.mjs';
 import {
@@ -258,6 +257,7 @@ import {
   rebuildLevers,
   restartInstalled,
 } from './desk-q-run.mjs';
+import { changedHere } from './desk-q-seen.mjs';
 import { serverModel } from './desk-q-server.mjs';
 import {
   ENTER_SCREEN,
@@ -315,7 +315,6 @@ import {
   tilde,
 } from './logins.mjs';
 import { notify } from './notify.mjs';
-import { forgetParsed } from './parse-cache.mjs';
 import {
   findStalls,
   pushStalls,
@@ -1701,8 +1700,7 @@ export function interactive({
       const lines = admitting?.lines ?? [];
       admitting = null;
       if (done) return;
-      changedHere();
-      try { repos = newBuild(reload); } catch { /* the next tick rereads */ }
+      changedHere(); try { repos = newBuild(reload); } catch { /* the next tick rereads */ }
       const err = String(res.err ?? '').trim();
       msg = [`${res.code === 0 ? 'Admitted' : `intake.mjs admit exited ${res.code}`}: ${r.name}`, ...lines.slice(-ADMIT_LINES), ...(err ? [printable(err)] : [])].join('\n');
       draw();
@@ -1869,13 +1867,6 @@ export function interactive({
     }));
   }
 
-  // After a change desk-q made itself: every held read is stale, and every parsed file and the session
-  // registry are read afresh, whatever their stamps say (a rewrite can keep a file's mtime and size).
-  function changedHere() {
-    staleReads();
-    forgetParsed();
-    forgetWorkers();
-  }
   // A change, then the queues reread so the screen shows it; the message stays until the next view.
   function act(v) {
     try { widen(v.kind === 'workers'); msg = unheld(() => apply(repos, v)); } catch (e) { msg = e instanceof Usage ? e.message : describeCrash(e); }

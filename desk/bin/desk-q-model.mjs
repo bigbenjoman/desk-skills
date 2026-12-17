@@ -38,8 +38,6 @@ import {
   planFirstDue,
   prStatusOf,
   promotionWords,
-  readJsonOrRefuse,
-  readQueueSeen,
   routedOpen,
   sessionClaim,
   slotHeldBy,
@@ -250,6 +248,13 @@ import {
   systemOpener,
 } from './desk-q-open.mjs';
 import {
+  passLineSeen,
+  readBatchQueue,
+  readJsonSeen,
+  triageEnd,
+  triageRecordSeen,
+} from './desk-q-seen.mjs';
+import {
   readsKey,
   saveReads,
   savedReads,
@@ -297,7 +302,6 @@ import {
 import { requeueStage } from './handoff.mjs';
 import {
   STAGE_TAIL,
-  endedNormally,
   logStage,
   tailText,
   workerSaidDone,
@@ -391,7 +395,6 @@ import {
   HUMAN_CAPABILITY,
   PARK_CAUSES,
 } from './park-cause.mjs';
-import { parsedFile } from './parse-cache.mjs';
 import * as PM from './pass-metrics.mjs';
 import {
   heldHoldOf,
@@ -474,7 +477,6 @@ import { benchedModels } from './usage-files.mjs';
 import {
   limitName,
   limitWord,
-  usageLimit,
 } from './usage-limit.mjs';
 import {
   WINDOW_LABELS,
@@ -1308,18 +1310,7 @@ export const throughOnRecord = (q, p) => blockerThrough(q.tickets?.[p], () => pr
 // writes <state>/triage/<KEY>.log as it runs, and a ticket in no live queue row is not admitted yet. A log
 // untouched for TRIAGE_LIVE_MS, or whose last session ended (endedNormally), is a triage that ended. Sorted keys, [] with none.
 export const TRIAGE_LIVE_MS = 5 * 60 * 1000;
-// Its last 64 KB holds the result line and the usage-limit event before it.
-const TRIAGE_TAIL = 64 * 1024;
-// How the triage log `file` ended: null while it runs, else { limit, resetsAt } (usage-limit.mjs), limit
-// true where Claude refused it at a limit it never resumed from. Read again only once it changes
-// (parse-cache.mjs).
-const triageEnd = (file) => parsedFile('triage end', file, () => {
-  let text = '';
-  try { text = tailText(file, TRIAGE_TAIL); } catch { /* unread: taken as running */ }
-  const l = /** @type {{ kind: string, resumed?: boolean, resetsAt?: number | null } | null} */ (usageLimit(text).last);
-  return l?.kind === 'limit' && !l.resumed ? { limit: true, resetsAt: l.resetsAt } : endedNormally(text) ? { limit: false } : null;
-});
-// Every triage log in `dir`: [{ key, at, end }], `at` its mtime, `end` triageEnd's.
+// Every triage log in `dir`: [{ key, at, end }], `at` its mtime, `end` how it ended (desk-q-seen.mjs triageEnd).
 function readTriageLogs(dir) {
   let names;
   try { names = readdirSync(dir); } catch { return []; }
@@ -1362,7 +1353,7 @@ const triagingText = (r) => {
 function readTriageRecord(stateDir, key) {
   const p = join(stateDir, 'triage', `${key}.json`);
   if (!existsSync(p)) return null;
-  try { return parsedFile('triage record', p, () => readJsonOrRefuse(p, `re-run triage.sh ${key}`)); } catch { return { summary: '(triage record unreadable)' }; }
+  try { return triageRecordSeen(p, key); } catch { return { summary: '(triage record unreadable)' }; }
 }
 // Ticket `key`'s triage record in the state folder of `at`, a listing's repo object (`stateDir`), which
 // reads each record once and drops them with the listing.
@@ -1549,10 +1540,6 @@ function batchNames(c, repoName, batch, q) {
   return { name: `${repoName} · ${batch}${base}`, repo: repoName, word: `${repoName}:${batch}`, id: `${c.slug}:${batch}` };
 }
 
-// A batch's queue as loadBatch and lightBatch read it, parsed again only once it or its archive changes
-// (batch-state.mjs readQueueSeen): read it, never change it.
-const readBatchQueue = (queuePath) => readQueueSeen(queuePath, (p) => attachArchive(readJsonOrRefuse(p, 'restore it, or start a new batch there'), p));
-
 // A batch read only for its names, its running workers and its usage hold, shaped as machineRunning,
 // runningOn and holdOut read a loaded one. An unreadable queue keeps its error, so it counts at its cap.
 function lightBatch(c, repoName, batch, limits) {
@@ -1604,7 +1591,7 @@ function loadBatch(c, repoName, batch, limits, now) {
   r.sids = sessionsOnce();
   // The last pass's line (pass-metrics.mjs): its collisions, per-ticket holds, priority holds and the
   // cap it ran under. Read before the rows' states, which its priority holds move to waiting.
-  r.passLine = parsedFile('pass line', PM.metricsPath(stateDir), () => PM.latestLine(stateDir));
+  r.passLine = passLineSeen(stateDir);
   r.passHolds = passHolds(r.passLine);
   r.ctx = r.q ? holdContext(r) : NOBODY;
   r.baseFixLive = baseFixRunning(r.q, r.sids);
@@ -1684,8 +1671,6 @@ function whoRuns(r) {
 const NO_PROGRESS_MS = HOUR;
 const ERROR_STREAK = 2;
 export const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
-// readJson's answer, parsed again only once the file changes (parse-cache.mjs): read it, never change it.
-const readJsonSeen = (p) => parsedFile('json', p, () => readJson(p));
 // A file's last 4 KB as its non-blank lines, or none with no file.
 const tailLines = (p) => { try { return tailText(p, 4096).split('\n').map((l) => l.trim()).filter(Boolean); } catch { return []; } };
 export const timeOf = (s) => { const t = Date.parse(s ?? ''); return Number.isFinite(t) ? t : null; };
