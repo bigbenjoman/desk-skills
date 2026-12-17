@@ -33,7 +33,8 @@ const readings = {
 };
 // The snapshot is built on the Desk server's event loop, so the sign-in check never runs inline: it
 // runs in the background at most every CODEX_CHECK_MS, and until its first answer the login reads as
-// signed in while its auth.json is there. The answer is kept for the next build.
+// signed in while its auth.json is there, which is all a one-shot reader (desk-q --json) sees; the pass
+// asks codex itself, and its skipped list then says so. The answer is kept for the next build.
 const CODEX_CHECK_MS = 5 * 60 * 1000;
 const checked = new Map();
 function codexLoginKept(sub, now) {
@@ -44,9 +45,12 @@ function codexLoginKept(sub, now) {
     // Unreferenced, with no pipes, so a one-shot reader (desk-q --json) exits without waiting for it.
     const cmd = L.codexStatusCommand(sub);
     const done = (r) => { entry.running = false; entry.c = L.codexStatusOf(sub, r); };
-    const child = spawn(cmd.bin, cmd.args, { env: cmd.env, stdio: 'ignore', timeout: cmd.timeout });
-    child.on('error', (e) => done({ error: `could not run ${cmd.bin}: ${e.code ?? e.message}` }));
-    child.on('exit', (code, signal) => done(signal ? { error: `${cmd.bin} did not answer within ${cmd.timeout / 1000}s` } : { code }));
+    const child = spawn(cmd.bin, cmd.args, { env: cmd.env, stdio: 'ignore' });
+    // Its own timer, unreferenced too: spawn's timeout option would hold the process open.
+    const timer = setTimeout(() => child.kill(), cmd.timeout);
+    timer.unref();
+    child.on('error', (e) => { clearTimeout(timer); done({ error: `could not run ${cmd.bin}: ${e.code ?? e.message}` }); });
+    child.on('exit', (code, signal) => { clearTimeout(timer); done(signal ? { error: `${cmd.bin} did not answer within ${cmd.timeout / 1000}s` } : { code }); });
     child.unref();
   }
   return checked.get(sub.dir).c ?? { state: existsSync(L.codexAuthPath(sub)) ? 'signed in' : 'signed out' };
