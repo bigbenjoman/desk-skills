@@ -169,6 +169,12 @@ await S.press('o');
 await S.press('\r');
 await S.until((x) => x.join(' ').includes('u undoes'));
 t('enter rewrites an order desk could not read', rowsOf(), ['off', 'go,codex']);
+// Opened, then the setting changed elsewhere: enter on the untouched editor keeps that change.
+await S.press('o');
+writeFileSync(env.DESK_MACHINE, readFileSync(env.DESK_MACHINE, 'utf8').replace(/^\| `vendor-fallback` \| `off`/m, '| `vendor-fallback` | `on`'));
+await S.press('\r');
+t('enter on an untouched editor keeps a change made elsewhere while it was open', [S.frame().join(' ').includes('Nothing changed.'), rowsOf()], [true, ['on', 'go,codex']]);
+writeFileSync(env.DESK_MACHINE, readFileSync(env.DESK_MACHINE, 'utf8').replace(/^\| `vendor-fallback` \| `on`/m, '| `vendor-fallback` | `off`'));
 
 // The pass's fallback state in the batch's state folder (~/.desk-autopilot/<slug>): the headline says where new work is.
 mkdirSync(join(H, '.desk-autopilot', SLUG), { recursive: true });

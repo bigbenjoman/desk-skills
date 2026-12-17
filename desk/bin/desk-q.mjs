@@ -956,6 +956,8 @@ export function interactive({
         top = clamp(base + (scroll ?? 0));
         scroll = top - base;
       } else top = scroll = clamp(scroll ?? (screen.bottom ? max : 0));
+      // The open order editor is in the head: shown from the top, whichever row is selected.
+      if (order && usageTab()) top = 0;
     } else if (rows.length) scroll = 0;
     const shown = body.slice(top, top + room);
     while (shown.length < room) shown.push('');
@@ -1449,6 +1451,7 @@ export function interactive({
     const chain = chainNow(clock());
     if (!chain) { msg = 'The fallback setting could not be read, so it cannot be changed here. desk-env subscription fallback says why.'; return; }
     order = orderEditor(chain);
+    order.from = orderSaved(order);
   }
   // The fallback rows written as desk-env subscription fallback writes them (desk-env.mjs
   // setVendorFallback): `args` [{ on, order }], answered as a desk-env run is.
@@ -1468,7 +1471,7 @@ export function interactive({
     const k = orderKey(order, str, key);
     if (k === 'close') { order = null; msg = ''; return true; }
     if (k !== 'save') return true;
-    const next = orderSaved(order);
+    const next = orderSaved(order), from = order.from;
     order = null;
     // Compared with, and undone to, the setting as it stands now, read afresh: another terminal or the
     // Desk app may have changed it while the editor was open.
@@ -1477,7 +1480,9 @@ export function interactive({
     if (!now) { msg = 'Not saved: the fallback setting could not be read. desk-env subscription fallback says why.'; return true; }
     const was = orderSaved(orderEditor(now));
     // A value desk could not read is written again as read, so enter clears the warning.
-    if (!now.problem && was.on === next.on && was.order.join() === next.order.join()) { msg = 'Nothing changed.'; return true; }
+    // Untouched, it writes nothing, so a change made elsewhere while it was open stands.
+    const same = (a, b) => a.on === b.on && a.order.join() === b.order.join();
+    if (!now.problem && (same(next, from) || same(next, was))) { msg = 'Nothing changed.'; return true; }
     saveLogin([next], `✓ ${fallbackSaid(next)} u undoes.`, { args: [was], said: `✓ Back as it was. ${fallbackSaid(was)}`, run: fallbackWith }, fallbackWith);
     return true;
   }
