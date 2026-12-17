@@ -160,7 +160,6 @@ import {
 } from './costs.mjs';
 import * as CT from './cut-text.mjs';
 import { tookForPerson } from './decisions.mjs';
-import { fallbackHeadline, fallbackRows, orderLines } from './desk-q-fallback.mjs';
 import {
   availableGiB,
   baseFixKey,
@@ -235,6 +234,7 @@ import {
   when,
   wquantile,
 } from './desk-q-eta.mjs';
+import * as FB from './desk-q-fallback.mjs';
 import {
   jsonCommand,
   limitJson,
@@ -4192,11 +4192,11 @@ function usageParts(repos, { now = Date.now(), width = null, checked = null, add
   const under = waiting.length ? [{ line: '' }, ...waitingLines(waiting, now, w)] : d || busy ? [] : [repoHint()];
   const repoRows = u.repos.length
     ? [repoUseHead(), ...u.repos.flatMap((r) => (r === x ? [row(r), ...dropdownRows(d)] : [row(r)])), ...under] : [];
-  const rows = [subTable, fallbackRows(fallback, now, w), repoRows].filter((b) => b.length).flatMap((b, i) => [...(i ? [{ line: '' }] : []), ...b]);
+  const rows = [subTable, FB.fallbackRows(fallback, now, w), repoRows].filter((b) => b.length).flatMap((b, i) => [...(i ? [{ line: '' }] : []), ...b]);
   const following = u.following;
   const choosing = picking || adding?.tool === GO;
-  const head = order ? [...orderLines(order, fallback, t.all.find(codesAll), w), ''] : choosing ? ['Adding a subscription. It starts unused for both coding and reviews.', '']
-    : [...(fallbackHeadline(fallback, t.all.find(codesAll), now, w) ?? leadLines('', usageHeadline(t, now).segs, w)), ''];
+  const head = order ? [...FB.orderLines(order, fallback, t.all.find(codesAll), w), ''] : choosing ? ['Adding a subscription. It starts unused for both coding and reviews.', '']
+    : [...(FB.fallbackHeadline(fallback, t.all.find(codesAll), now, w) ?? leadLines('', usageHeadline(t, now).segs, w)), ''];
   const panel = picking ? pickPanel(picking, w) : adding?.tool === GO ? goAddPanel(adding, w) : adding?.tool === 'claude' ? addAccountPanel(adding, w) : adding ? addPanel(adding, w) : null;
   if (panel) return { head, rows, foot: ['', ...panel], following, defaults };
   const all = t.all;

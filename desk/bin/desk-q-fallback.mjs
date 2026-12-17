@@ -3,10 +3,32 @@
 // editor o opens, which writes through desk-env setVendorFallback, the same validation and locked
 // machine-profile write as `desk-env subscription fallback`. Board 4 of DS-1724's design. The chain
 // is fallback-chain.mjs fallbackChain's. Kept out of desk-q.mjs and desk-q-model.mjs, which only shrink.
-import { rereadChangedMachineProfile, setVendorFallback } from './desk-env.mjs';
-import { BOLD, GOOD, GREY, WARN, cut, leadLines, pad, planText, resetText, segLine, subRuns, withOthers } from './desk-q-model.mjs';
-import { fallbackChain, newestFallbackState } from './fallback-chain.mjs';
-import { GO, KIND_LABEL } from './logins.mjs';
+import {
+  rereadChangedMachineProfile,
+  setVendorFallback,
+} from './desk-env.mjs';
+import {
+  BOLD,
+  GOOD,
+  GREY,
+  WARN,
+  cut,
+  leadLines,
+  pad,
+  planText,
+  resetText,
+  segLine,
+  subRuns,
+  withOthers,
+} from './desk-q-model.mjs';
+import {
+  fallbackChain,
+  newestFallbackState,
+} from './fallback-chain.mjs';
+import {
+  GO,
+  KIND_LABEL,
+} from './logins.mjs';
 import { limitWord } from './usage-limit.mjs';
 
 // The vendor fallback as fallback-chain.mjs fallbackChain reads it (`chain`): the order desk moves new
@@ -127,7 +149,7 @@ const fallbackSaid = ({ on, order: o }) => (!on ? 'Fallback is off. When Claude 
 const CHAIN_EVERY_MS = 5000;
 const SAY_UNREAD = 'the fallback setting could not be read. desk-env subscription fallback says why.';
 // The editor's keys line.
-export const ORDER_KEYS = '↑↓ choose · shift+↑↓ move · space on or off · enter save · esc cancel';
+const ORDER_KEYS = '↑↓ choose · shift+↑↓ move · space on or off · enter save · esc cancel';
 
 // desk-q's side of it: `repos()` the repos read, `clock()`, `say(msg)` the footer, `busy()` while a save
 // runs, `save(args, said, undo, run)` desk-q's saveLogin, `ends(run)` its endsReread, `newer()` whether
@@ -137,7 +159,7 @@ export function fallbackControl({ repos, clock, say, busy, save, ends, newer }) 
   // The chain, read again at most every few seconds as each key draws Usage again, and at once after
   // any desk-env write (stale): it reads the subscriptions and the machine profile.
   let read = null;
-  const c = { order: null };
+  const c = { order: null, keys: ORDER_KEYS };
   c.stale = () => { read = null; };
   c.close = () => { c.order = null; };
   c.chain = (now) => {

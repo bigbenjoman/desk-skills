@@ -114,7 +114,6 @@ import {
 import { addingFolder } from './claude-logins.mjs';
 import { startRefresh } from './cost-cache.mjs';
 import { readCosts } from './costs.mjs';
-import { ORDER_KEYS, fallbackControl } from './desk-q-fallback.mjs';
 import {
   availableGiB,
   costsPath,
@@ -125,6 +124,7 @@ import {
   KEY_W,
   helpLines,
 } from './desk-q-actions.mjs';
+import { fallbackControl } from './desk-q-fallback.mjs';
 import {
   ADD_KINDS,
   BAND,
@@ -718,7 +718,7 @@ export function interactive({
       if (picking) return { badge: '', ...s, keys: picking.kind ? 'type a name · enter add · esc cancel' : '1 2 3 choose a kind · enter add · esc cancel' };
       if (adding?.tool === GO) return { badge: '', ...s, keys: '1 2 3 choose a kind · y copy the path · esc stop adding' };
       if (adding) return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · y copy command · esc stop adding · : command · q quit` };
-      if (s.menu || fb.order) return { badge: '', ...s, keys: s.menu ? '↑↓ choose · enter code with this model · esc close · q quit' : ORDER_KEYS };
+      if (s.menu || fb.order) return { badge: '', ...s, keys: s.menu ? '↑↓ choose · enter code with this model · esc close · q quit' : fb.keys };
       // The digits pick while it is open, so only ←→ change view.
       if (s.drop) return { badge: '', ...s, keys: `↑↓ choose · ←→ view · ${pickKeys(s.drop)} pick · enter save · esc close · q quit` };
       const x = s.rows.find((row) => row.id != null && row.id === selId) ?? s.rows.find((row) => row.id != null);
