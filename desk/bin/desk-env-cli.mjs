@@ -1605,8 +1605,8 @@ try {
           if (!where.length) return 'fallback: on, but no vendor is listed, so when Claude is full its repos wait for the reset';
           return `fallback: when Claude is full, new coding work goes to ${where.join(', then ')}, then waits`;
         };
-        // The pass does not act on the setting yet.
-        const pending = 'saved; the pass starts acting on it in a later desk release';
+        // When the pass acts on it: at a real Claude usage limit, for repos that code on the Claude default.
+        const pending = 'the pass acts on it at a real Claude usage limit, for repos that code on the Claude default: new coding work only, and paused workers to OpenCode Go only';
         if (!rest.length) {
           const f = vendorFallback();
           if (f.problem) console.log(`${f.problem}; it reads as ${f.order.join(',')}`);

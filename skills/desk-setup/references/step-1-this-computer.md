@@ -105,9 +105,13 @@ below, pins this repo to it. desk-q view 6 does the same: `a` adds a login, and 
 there. `desk-env logins set claude <name> fallback` is refused: using a second Claude account to get
 past a usage limit is against each vendor's terms. A `fallback` row an older desk wrote is no longer
 used: desk reads it as `unused`, and the next write of the file stores it so. `desk-env subscription
-fallback <go,codex|codex,go|go|codex|none|on|off>` saves the other vendors new coding work is to move
-to while the Claude default is at its limit, one subscription each, off unless set; the pass uses them
-from a later release. Until then a full default holds new workers until it has room.
+fallback <go,codex|codex,go|go|codex|none|on|off>` sets the other vendors new coding work moves to
+while the Claude default is at a real usage limit (pacing never moves it), one subscription each, off
+unless set. The pass walks the order and takes the first vendor signed in and not at its own limit,
+skipping one it cannot use and saying why. Only new coding work moves: reviews, Fable tries, resumes and
+the pass's own calls wait for Claude, a worker paused on Claude moves only to OpenCode Go, and a repo
+pinned to a subscription, or coding on Go or Codex by default, is unchanged. With every vendor full,
+new workers wait for the first reset; once Claude's resets, new work goes back to it.
 
 ### This repo's subscription
 

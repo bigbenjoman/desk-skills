@@ -895,10 +895,15 @@ function* linksOnDone(t, pr) {
 //   preLogin   the login a stored preflight hold ran on
 //   repoLogin  the login new sessions start on: only a limit there holds the batch, and a paused
 //              worker on another login moves to it
+//   chainGo    the OpenCode Go subscription's label where the fallback order (pass/limit-chain.mjs)
+//              would send new coding work there now, else null: while a limit on repoLogin holds the
+//              batch, a worker paused on that login, or waiting there to resume, moves to a fresh
+//              session that starts on Go. No paused worker ever moves to Codex, which only builds.
 //   now        the time, in ms
 //
 // Actions, beside `set` and `report`:
-//   move-login {key, from, limit}  -> requeue's line when the worker went to a fresh session, else null;
+//   move-login {key, from, limit, to?}  -> requeue's line (`to` 'go': a move the fallback order sends to
+//              OpenCode Go) when the worker went to a fresh session, else null;
 //              once it went, `limit` (the one it was paused at, null when not known) is noted for `from`
 //   keep-holds {keys}          the paused workers' holds still running, which hold the pass's spawns
 //   lifted {limit, login}      -> whether the limit on that login has lifted
@@ -918,12 +923,12 @@ export function* decideUsageLimit(s) {
   const off = (key, login) => (moves !== false || retired(key, login)) && !!repoLogin && !!login && !sameLogin(repoLogin, login);
   const onto = () => `this repo's subscription ${repoLogin?.name ?? repoLogin?.dir}`;
   // -> true when the ticket went to a fresh session there; a requeue refused leaves it as it was.
-  function* move(key, from, was, paused = null, limit = null) {
+  function* move(key, from, was, paused = null, limit = null, go = null) {
     // Recorded paused first, as queue.mjs requeue reads it to take the worker as paused at a limit.
     if (paused) yield paused;
-    const out = yield { type: 'move-login', key, from, limit };
+    const out = yield { type: 'move-login', key, from, limit, ...(go ? { to: 'go' } : {}) };
     if (out == null) return false;
-    yield say(key, 'advanced', `${key}: ${was} on login ${from.name ?? from.dir}: moved to a fresh session on ${onto()} (${out})`);
+    yield say(key, 'advanced', `${key}: ${was} on login ${from.name ?? from.dir}: moved to a fresh session on ${go ? `${go}, the fallback while Claude is at its limit` : onto()} (${out})`);
     return true;
   }
   const running = [];
@@ -944,19 +949,24 @@ export function* decideUsageLimit(s) {
     if (sameLogin(repoLogin, h.login) && !(yield { type: 'lifted', limit: h.limit, login: h.login })) { holding = h; break; }
   }
   const holds = [];
+  // Held on the repo's Claude login with the fallback order on OpenCode Go: the workers there move to Go.
+  const toGo = (login) => (holding && s.chainGo && sameLogin(repoLogin, login) ? s.chainGo : null);
   for (const h of running) {
     const mark = h.was?.type !== h.limit.type || h.was?.resets_at !== h.limit.resetsAt
       ? set(h.key, `usage_paused=${JSON.stringify({ type: h.limit.type, resets_at: h.limit.resetsAt })}`) : null;
-    const moving = !holding && off(h.key, h.login);
-    if (moving && (yield* move(h.key, h.login, `paused on ${limitName(h.limit.type)}${untilText(h.limit)}`, mark, h.limit))) continue;
+    const go = toGo(h.login);
+    const moving = go || (!holding && off(h.key, h.login));
+    if (moving && (yield* move(h.key, h.login, `paused on ${limitName(h.limit.type)}${untilText(h.limit)}`, mark, h.limit, go))) continue;
     // Marked already when the move was tried; desk-q reads the mark to show the ticket paused.
     holds.push(moving && mark ? { ...h, marked: true } : h);
   }
-  for (const w of holding ? [] : s.waiting ?? []) {
+  for (const w of s.waiting ?? []) {
     const t = s.tickets[w.key];
+    const go = toGo(w.login);
+    if (holding && !go) continue;
     // The limit it exited at, where its pause was marked: noted for its login once it moves.
     const limit = t?.usage_paused?.resets_at != null ? { type: t.usage_paused.type, resetsAt: t.usage_paused.resets_at } : null;
-    if (t?.state === 'triaged' && off(w.key, w.login)) yield* move(w.key, w.login, 'waiting to resume its session after a usage limit', null, limit);
+    if (t?.state === 'triaged' && (go || off(w.key, w.login))) yield* move(w.key, w.login, 'waiting to resume its session after a usage limit', null, limit, go);
   }
   yield { type: 'keep-holds', keys: holds.map((h) => h.key) };
   for (const h of holds) {

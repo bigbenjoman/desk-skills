@@ -257,8 +257,16 @@ re-running a ticket from scratch.
   (`login_fallback`). A worker paused on that login, or one a ticket row says started on the fallback,
   is requeued as a fresh session on the repo's subscription from a handoff built from its transcript
   (`move-handoff.mjs`), whatever `paused-login-move` says, once nothing holds the repo's login; a
-  worker still running there finishes its stage first. `desk-env subscription fallback` saves the
-  vendors a later release moves work to.
+  worker still running there finishes its stage first.
+- **At a real Claude limit, new coding work can move to another vendor.** With `desk-env subscription
+  fallback` on, a repo coding on the Claude default walks its order (`pass/limit-chain.mjs`) while a
+  limit holds its login: the first vendor usable (OpenCode Go's first row not off, with a model and its
+  own limit clear; Codex's default login, signed in and not at its limit) takes new coding work, each
+  vendor passed over named with why. Resumes, handoffs, fix and Fable tries, reviews and cloud sessions
+  wait for Claude; a worker paused on Claude is requeued onto OpenCode Go from its transcript
+  (`writeMoveHandoff`), never onto Codex. Every vendor full holds the batch until the first reset.
+  Usage pacing never starts it, and a pinned repo is unchanged. The pass says each switch and each
+  return under ADVANCED (`fallback: ...`) and records the state in `fallback-state.json`.
 - **A queue from before subscriptions is cleaned up on its first pass.** A record a pass from before
   left, of a login set aside at its limit or of a ticket waiting to move to another login, is
   cleared, and that ticket resumes its own session on its own login, as a paused worker does.

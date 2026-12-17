@@ -992,6 +992,7 @@ import {
   tryWhat,
   unpushedIn,
   untilText,
+  usageHeldText,
   verdictHandle,
 } from './pass/shared.mjs';
 import {
@@ -1027,6 +1028,7 @@ import {
   writeBrief,
 } from './pass/start-local.mjs';
 import {
+  chainPick,
   freshPick,
   limitPreflight,
   preflight,
@@ -1036,6 +1038,9 @@ import {
   reviewOf,
   startPick,
 } from './pass/start-login.mjs';
+import { chainApplies, chainTakes, decideChain, walkChain } from './pass/limit-chain.mjs';
+import { readFallbackState, writeFallbackState } from './fallback-state.mjs';
+import { codexReading } from './codex-usage.mjs';
 import {
   claimCause,
   conversationHold,
@@ -2945,6 +2950,20 @@ let USAGE_HOLD = null;
 let repoUnusable = null;
 // Set when a limit met this pass holds the rest of it: a refused preflight, or a base worker paused.
 let usageStop = false;
+// The fallback order (pass/limit-chain.mjs), walked only where it could act this pass: the setting on,
+// the repo coding on the Claude default, and a limit on its login stored or met by a paused worker. A
+// paused worker moves off Claude only to OpenCode Go (decideUsageLimit `chainGo`).
+const FALLBACK = E.vendorFallback();
+const CHAIN_APPLIES = chainApplies(REPO_SUB);
+// Claude's limit as the last pass's decision recorded it: once the paused workers that showed it have
+// moved to Go, nothing on its login may show it again before its reset, which was recorded.
+const CHAIN_PREV = readFallbackState();
+const CLAUDE_STILL = (CHAIN_PREV.active || CHAIN_PREV.hold) && CHAIN_PREV.claude_back_at && Date.parse(CHAIN_PREV.claude_back_at) > Date.now()
+  ? { type: 'unknown', resetsAt: Math.floor(Date.parse(CHAIN_PREV.claude_back_at) / 1000), preflight: null, login: REPO_LOGIN } : null;
+const CHAIN_WALK = FALLBACK.on && FALLBACK.order.length && CHAIN_APPLIES && (queue().usage_hold || usageHolds.some((h) => onRepoLogin(h.login)) || CLAUDE_STILL)
+  ? await walkChain({ fallback: FALLBACK, subs: SUBS, goGate: (sub) => goStartGate(sub),
+    codexState: (sub) => ({ signedOut: checkLogin(sub)?.state === 'signed out', until: codexReading(sub).until }) })
+  : null;
 
 runSteps({
   name: 'usage limit',
@@ -2953,7 +2972,8 @@ runSteps({
     const preLogin = stored?.preflight ? storedHoldLogin(stored, REPO_LOGIN) : null;
     const waiting = Object.values(tickets).filter((t) => t.state === 'triaged' && t.resume === 'usage' && t.session_id && !runsInCloud(t))
       .map((t) => ({ key: t.key, login: loginOf(loginDirOf(t)) }));
-    return { tickets, holds: [...usageHolds], waiting, moves: pausedLoginMoveOn(E.machineValue(PAUSED_LOGIN_MOVE_KEY)), retired: retiredFallbacks(SUBS), stored, preLogin, repoLogin: REPO_LOGIN, now: Date.now() };
+    return { tickets, holds: [...usageHolds], waiting, moves: pausedLoginMoveOn(E.machineValue(PAUSED_LOGIN_MOVE_KEY)), retired: retiredFallbacks(SUBS), stored, preLogin, repoLogin: REPO_LOGIN,
+      chainGo: CHAIN_WALK?.pick?.vendor === 'go' ? CHAIN_WALK.pick.label : null, now: Date.now() };
   },
   decide: decideUsageLimit,
   handlers: {
@@ -2962,6 +2982,8 @@ runSteps({
     // committed, and the ticket queued for a fresh session from its handoff stage.
     'move-login': (a) => {
       if (DRY) { report.advanced.push(`${a.key}: would move off login ${a.from.name ?? a.from.dir} to a fresh session (dry run)`); return null; }
+      // A move to OpenCode Go (the fallback order) starts no session on the repo's Claude login.
+      if (a.to === 'go') return requeueMoved(a);
       // A login new sessions cannot start on (signed out, or signed in to another account than the one
       // it is pinned to, as repoLogin() refuses it) takes no fresh session: the worker keeps its own, to
       // resume once its limit lifts.
@@ -2971,17 +2993,7 @@ runSteps({
         sayWait('usage-reset', `${a.key}: not moved off login ${a.from.name ?? a.from.dir}, as login ${REPO_LOGIN.name}, where new sessions start, ${why}; it waits on its own login`);
         return null;
       }
-      const r = qRun(['requeue', a.key, '--end-paused']);
-      // A requeue whose worktree could not be committed is still made, and exits for the person.
-      const head = `${a.key} requeued: `;
-      const line = r.out.split('\n').find((l) => l.startsWith(head));
-      if (line && !r.ok) report.failed.push(`${a.key}: moved off login ${a.from.name ?? a.from.dir} to a fresh session, but its worktree's work was not committed: look at it before its next worker starts (${line.slice(head.length)})`);
-      // The worker was what kept its login from being probed: its known reset is noted for the login it
-      // left, so desk-q's probe and a pass's wait for it (usage-probe.mjs probeHeld).
-      if (line && a.limit) noteLimit(a.from, a.limit);
-      if (line) return line.slice(head.length);
-      report.failed.push(`${a.key}: not moved off login ${a.from.name ?? a.from.dir}, where it waits at a usage limit: queue.mjs requeue refused (${r.out.split('\n').pop()})`);
-      return null;
+      return requeueMoved(a);
     },
     'keep-holds': (a) => { const keep = new Set(a.keys); usageHolds.splice(0, usageHolds.length, ...usageHolds.filter((h) => keep.has(h.key))); },
     lifted: (a) => lifted(a.limit, a.login),
@@ -2989,6 +3001,34 @@ runSteps({
   },
   report,
 });
+// queue.mjs requeue's own path for a paused worker moved off its login: its process ended if it still
+// runs, its worktree committed, and the ticket queued for a fresh session from a handoff built from its
+// transcript (move-handoff.mjs writeMoveHandoff).   -> requeue's line, or null
+function requeueMoved(a) {
+  const r = qRun(['requeue', a.key, '--end-paused']);
+  // A requeue whose worktree could not be committed is still made, and exits for the person.
+  const head = `${a.key} requeued: `;
+  const line = r.out.split('\n').find((l) => l.startsWith(head));
+  if (line && !r.ok) report.failed.push(`${a.key}: moved off login ${a.from.name ?? a.from.dir} to a fresh session, but its worktree's work was not committed: look at it before its next worker starts (${line.slice(head.length)})`);
+  // The worker was what kept its login from being probed: its known reset is noted for the login it
+  // left, so desk-q's probe and a pass's wait for it (usage-probe.mjs probeHeld).
+  if (line && a.limit) noteLimit(a.from, a.limit);
+  if (line) return line.slice(head.length);
+  report.failed.push(`${a.key}: not moved off login ${a.from.name ?? a.from.dir}, where it waits at a usage limit: queue.mjs requeue refused (${r.out.split('\n').pop()})`);
+  return null;
+}
+// The fallback order's decision for this pass (pass/limit-chain.mjs decideChain): while the repo's Claude
+// login is at a real limit (USAGE_HOLD) and a vendor in the order is usable, CHAIN is that vendor, and
+// new coding work starts there; everything else waits for Claude, as the hold says. Recorded every pass
+// for desk-q and the Desk app (fallback-state.mjs), and each switch said in one line.
+const CHAIN_DECISION = decideChain({ applies: CHAIN_APPLIES, fallback: FALLBACK, claude: USAGE_HOLD ?? CLAUDE_STILL, walk: CHAIN_WALK, prev: CHAIN_PREV });
+const CHAIN = CHAIN_DECISION.chain;
+// Every vendor full with Claude's limit known only from the record: the usage hold stands, as it would.
+if (CHAIN_DECISION.state.hold && !USAGE_HOLD && CLAUDE_STILL) USAGE_HOLD = CLAUDE_STILL;
+if (CHAIN_DECISION.line) report.advanced.push(CHAIN_DECISION.line);
+if (!DRY) {
+  try { writeFallbackState(CHAIN_DECISION.state); } catch (e) { report.stalled.push(`fallback: its state was not recorded (${String(e?.message ?? e).split('\n')[0]})`); }
+}
 
 PASS_CLOCK.mark('batch notes'); // ---------------------------------------------------------
 if (notes.length) appendNotes(notes, STATE);
@@ -5448,6 +5488,8 @@ const noReading = !READING.seven_day && !READING.none?.includes('seven_day') && 
 // A repo that codes on an OpenCode Go subscription spends no Claude login on its new sessions: that
 // subscription's own windows (goStartGate, goWaitWhy) are what hold them, so pacing reads nothing here.
 if (REPO_GO && !PACE.bad) PACE = { hold: false, bad: null, line: `usage: pacing off (this repo codes on ${subTitle(REPO_GO.sub)}, held to its own limits)` };
+// So does the fallback order's vendor while Claude is at its limit: new coding work spends no Claude.
+else if (CHAIN && !PACE.bad) PACE = { hold: false, bad: null, line: `usage: pacing off (Claude is at its limit, so new coding work goes to ${CHAIN.label}, held to its own limits)` };
 else if (noReading || (PACE.hold && !PACE.bad && probeDue({ running: running.length, reading: READING, now: Date.now() }))) {
   const p = probeOnce(PACE_LOGIN);
   if (p.ok) {
@@ -5921,7 +5963,7 @@ runSteps({
     pace: { bad: PACE.bad, hold: PACE.hold, line: PACE.line }, paceProbe,
     memory: { low: lowMemory, avail: availGB, hold: GATE.hold, start: GATE.start, dropTo: GATE.dropTo, harm: harmWhy }, lockQueue: LOCK_QUEUE,
     spawnGrant: { may: maySpawn, key: HEADLESS_KEY, perm: headlessPerm, queueBin: join(SHOWN_BIN, 'queue.mjs') },
-    maintHold: MAINT.hold, timedHold: TIMED.hold, usageHold: USAGE_HOLD, probes: [...PROBES.values()].map((p) => p.why), pacingRow: E.CONFIG_ROWS['usage-pacing'].row,
+    maintHold: MAINT.hold, timedHold: TIMED.hold, usageHold: CHAIN ? null : USAGE_HOLD, probes: [...PROBES.values()].map((p) => p.why), pacingRow: E.CONFIG_ROWS['usage-pacing'].row,
   }),
   decide: decideEligibility,
   handlers: {
@@ -5936,7 +5978,13 @@ runSteps({
 });
 // ELIG_CLOUD_HELD: what holds every cloud start, or null; memory harm, this computer's, is not among them.
 // PACED: the usage pace holds new tickets this pass (a fix try still starts, within the worker count).
-const { eligible, spawnable, held, spawnHeld, cloudHeld: ELIG_CLOUD_HELD, paced: PACED } = ELIGIBILITY;
+const { eligible, held, spawnHeld, paced: PACED } = ELIGIBILITY;
+// While the fallback order takes new coding work (CHAIN), only the tickets it takes start, and none in
+// the cloud, whose sessions are Claude: everything else waits for Claude's reset, as the hold says.
+const chainTakesTicket = (t) => chainTakes(CHAIN, t, { resume: toResume(t), handoff: toHandoff(t), fixing: !!(t.fix && !t.fix.finished),
+  later: existsSync(join(WORKTREES, t.key)) && resumedStage(t) != null });
+const spawnable = CHAIN ? ELIGIBILITY.spawnable.filter(chainTakesTicket) : ELIGIBILITY.spawnable;
+const ELIG_CLOUD_HELD = ELIGIBILITY.cloudHeld ?? (CHAIN ? usageHeldText(USAGE_HOLD ?? CLAUDE_STILL) : null);
 // A front ticket that takes a file ahead of a pending handoff is said by name, with why (#1667).
 for (const line of frontWins()) sayWait('priority', line);
 
@@ -7484,7 +7532,8 @@ const SPAWN_HANDLERS = {
   login: (a, s) => {
     // A round that resumes at a later stage (handoff.mjs resumedStage) commits and pushes, so it asks as
     // such work: on a Codex repo it starts on Claude, whatever that Codex login's state (startPick).
-    const pick = startPick(CTX, { ...a, later: existsSync(join(WORKTREES, s.t.key)) && resumedStage(s.t) != null });
+    // While the fallback order takes it (CHAIN), new coding work starts on that vendor's subscription.
+    const pick = CHAIN && chainTakesTicket(s.t) ? chainPick(CTX, CHAIN) : startPick(CTX, { ...a, later: existsSync(join(WORKTREES, s.t.key)) && resumedStage(s.t) != null });
     if (!pick) loginRefused.push(a.key);
     return pick;
   },
@@ -7647,8 +7696,9 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const [verdict] = runSteps({
     name: 'spawn loop',
     // stop: the base fix's preflight above was refused at the usage limit, or its worker is paused at it,
-    // or a start in this loop met the limit.
-    snapshot: () => ({ t, at: PASS_AT, dry: DRY, stop: baseHold || usageStop || envStop, attempts, slots: memStop ? 0 : slotsFor(t, step.ahead),
+    // or a start in this loop met the limit. A limit on Claude stops none of the fallback order's starts
+    // (CHAIN), which are all this loop has while it takes new work.
+    snapshot: () => ({ t, at: PASS_AT, dry: DRY, stop: baseHold || (usageStop && !CHAIN) || envStop, attempts, slots: memStop ? 0 : slotsFor(t, step.ahead),
       cloudAttempts: CTX.cloudAttempts, cloudSlots, cloudRunning: cloudRunning + CTX.cloudAttempts, cloudLimit: cloudCapN, cloudAdjusted: !!CLOUD_CAP, cloudHeld, cloudUntrusted: gap?.why ?? null,
       localSpare: LOCAL_SPARE, personUse: PERSON.on, reserve: stallReleased(t.key) ? 0 : localOnlyAhead(step.ahead),
       rerun: rerunAllowed.has(t.key), resume: toResume(t), handoff: toHandoff(t), cloudFix: cloudFixOf(t), archiveWait: archiveWaitOf(t), pushed: pushedOf(t),

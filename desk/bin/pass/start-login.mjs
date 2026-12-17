@@ -70,8 +70,8 @@ export function repoLogin(ctx) {
 // (spawn-worker.sh AUTOPILOT_GO_KEY), keeping the pass's own login for everything else. Its row records
 // the subscription, so a resume stays on it whatever the coding default becomes. At a limit of its own,
 // new work waits for it; with its key refused or missing, the person is told. Neither moves the work.
-function goPick(ctx) {
-  const { sub, why, kind } = ctx.repoGo;
+function goPick(ctx, gate = ctx.repoGo) {
+  const { sub, why, kind } = gate;
   const label = subTitle(sub);
   const slug = repoSlug();
   if (!isGoModel(sub.model)) {
@@ -95,8 +95,7 @@ function goPick(ctx) {
 // subscription's login (spawn-worker.sh AUTOPILOT_CODEX_HOME, codex-worker.mjs), keeping the pass's own
 // login for everything else. Set off or signed out, the person is told; at its limit, new work waits
 // for its reset. None of them moves the work to another subscription.
-function codexPick(ctx) {
-  const raw = ctx.repoSub.codex;
+function codexPick(ctx, raw = ctx.repoSub.codex) {
   const sub = (ctx.subs ? numbered(ctx.subs).find((x) => x.tool === 'codex' && x.dir === raw.dir) : null) ?? raw;
   const label = sub.n ? subTitle(sub) : `Codex ${sub.name}`;
   const slug = repoSlug();
@@ -119,6 +118,13 @@ function codexPick(ctx) {
   // subscription's stable name goes on the attempt's start record (AUTOPILOT_CODEX_SUB).
   return { login: ctx.ownLogin, email: accountOf(sub), codex, vars: { AUTOPILOT_MODEL: '', AUTOPILOT_CODEX_HOME: sub.dir, AUTOPILOT_CODEX_SUB: sub.name },
     row: `login=${JSON.stringify({ name: ctx.ownLogin.name, config_dir: ctx.ownLogin.configDir ?? null, email: accountOf(sub), codex })}`, line: ` on ${label} (codex exec)` };
+}
+// New coding work while the repo's Claude subscription is at its usage limit and the fallback order
+// (pass/limit-chain.mjs) names a vendor usable now: that vendor's one subscription, picked as a repo
+// that codes on it picks it (goPick, codexPick), so its row records it and a resume stays on it. Null,
+// with its stall or wait said, where that subscription refuses the start after all.
+export function chainPick(ctx, chain) {
+  return chain.vendor === 'go' ? goPick(ctx, chain.gate) : codexPick(ctx, chain.sub);
 }
 // New work that waits for its subscription's reset (an OpenCode Go or Codex one), said once a pass as a
 // wait, not a stall.
