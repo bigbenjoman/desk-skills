@@ -42,6 +42,7 @@ import { limitName } from '../usage-limit.mjs';
 import { endpointStartWhy } from '../worker-endpoint.mjs';
 import { decideSlots } from './eligibility.mjs';
 import {
+  sameLogin,
   tryNo,
   tryWhat,
   untilText,
@@ -54,6 +55,7 @@ import {
   preflightHitLimit,
   preflightNote,
   signedOut,
+  taskLogin,
   taskPick,
 } from './start-login.mjs';
 import {
@@ -260,13 +262,16 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
   // A try started on an OpenCode Go subscription (spawnBaseFix) resumes on that subscription's key file
   // and model, whatever the repo codes on now, and needs no Claude sign-in, as resumeKilled's ticket does.
   const go = ctx.bf.go ?? null;
-  // A Claude try resumes only on the repo's own Claude subscription. desk never moves a base fix off that
-  // login, so a try paused on another is an older desk's fallback, or was left behind by a change of the
-  // repo's subscription (to another login, to Go or Codex, or off: REPO_LOGIN null). Either way it ends
-  // before its preflight, spending none, and the next try starts on what the repo codes on now. A try's
-  // record names no login, so this reads no subscriptions.md history, which any write of the file loses.
-  if (!go && !ctx.onRepoLogin(login)) {
-    endUnspent(`${ended}, but its session lives on login ${login.name ?? login.dir}, which is not this repo's Claude subscription, so it ends`);
+  // A Claude try resumes only on the Claude login a new base try would start on now (taskLogin, the
+  // login spawnBaseFix's taskPick picks): the repo's Claude subscription, or the pass's own on a Codex
+  // repo, where a base fix commits and pushes on Claude. desk never moves a base fix off that login, so a
+  // try paused on another is an older desk's fallback, or was left behind by a change of the repo's
+  // subscription (to another login, to Go, or off). Either way it ends before its preflight, spending
+  // none, and the next try starts on what the repo codes on now. A try's record names no login, so this
+  // reads no subscriptions.md history, which any write of the file loses.
+  const onTaskLogin = sameLogin(taskLogin(ctx), login);
+  if (!go && !onTaskLogin) {
+    endUnspent(`${ended}, but its session lives on login ${login.name ?? login.dir}, which is not the login this repo's base fixes start on, so it ends`);
     return undefined;
   }
   const signedOutWhy = go ? null : signedOut(ctx, login);
@@ -277,8 +282,8 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
   if (endpointWhy) { sayWait('rerun', `${key}: its session runs on ${go ? `${go.label} (${model})` : model}, whose endpoint refuses a start now: ${endpointWhy}; it waits to resume on the next pass`); return undefined; }
   const workerEnv = { AUTOPILOT_BRANCH: BASE, AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model, ...(go ? { AUTOPILOT_GO_KEY: go.key_file } : {}), ...loginVars(ctx, loginDir) };
   const pre = preflight(ctx, key, wt, workerEnv);
-  // Refused at the usage limit on the repo's own login: the try stays running, paused, and the batch
-  // holds, as a ticket's does (preflightHitLimit).
+  // Refused at the usage limit on the login a new base try starts on: the try stays running, paused,
+  // and the batch holds, as a ticket's does (preflightHitLimit).
   //
   // Refused on a login new work no longer starts on (only a Go try gets here: a Claude one on such a
   // login ended above): the limit it was paused at lifted, but the login refuses it again, at that limit or another (a weekly limit behind a five-hour one), and
@@ -289,7 +294,7 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
   // With no Claude login for new work at all (REPO_LOGIN null) a Go try waits on its own login, as the
   // base sync's moved-off branch requires a repo login too.
   if (pre.limit) {
-    if (ctx.onRepoLogin(login) || !ctx.REPO_LOGIN) { preflightHitLimit(ctx, { key }, pre.cost, login); return undefined; }
+    if (onTaskLogin || !ctx.REPO_LOGIN) { preflightHitLimit(ctx, { key }, pre.cost, login); return undefined; }
     ctx.logPreflight(key, pre.cost);
     const limit = ctx.probeOnce(login)?.limit ?? null;
     if (limit) ctx.noteLimit(login, limit);
