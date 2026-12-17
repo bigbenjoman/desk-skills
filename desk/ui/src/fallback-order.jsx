@@ -32,17 +32,19 @@ export const activeVendor = (chain) => (chain?.on && VENDORS.includes(stateOf(ch
 export const holdOf = (chain) => (chain?.on && stateOf(chain).hold ? stateOf(chain).hold.first_back ?? { vendor: null, at: null } : null);
 const ms = (at) => (at == null ? null : typeof at === 'number' ? at : Date.parse(at) || null);
 
-// The subscription row (GET /api/subscriptions) a vendor's work runs on, as logins.mjs
-// fallbackSubscription picks it: Claude's coding default, Go's first row not set off, Codex's default
+// The subscription row (GET /api/subscriptions) a vendor's work runs on: the one the chain names
+// (fallback-chain.mjs, from logins.mjs fallbackSubscription), else as that picks it: Claude's coding default, Go's first row not set off, Codex's default
 // login, else its first row not set off.
-function rowOf(rows, vendor) {
+function rowOf(rows, vendor, chain) {
+  const said = (chain?.vendors ?? []).find((x) => x.vendor === vendor)?.subscription?.n;
+  if (said != null && rows.some((r) => r.n === said)) return rows.find((r) => r.n === said);
   if (vendor === 'claude') return rows.find((r) => r.kind === 'claude' && r.coding === 'default') ?? rows.find((r) => r.kind === 'claude') ?? null;
   const of = rows.filter((r) => r.kind === KIND[vendor] && r.rule !== 'off');
   return (vendor === 'codex' ? of.find((r) => r.rule === 'default') : null) ?? of[0] ?? null;
 }
 // "#6 OpenCode Go · kimi-k3.1-pro", "#4 Codex Plus", "#1 Claude Max": what this section calls a vendor's subscription.
-function nameOf(rows, vendor) {
-  const r = rowOf(rows, vendor);
+function nameOf(rows, vendor, chain) {
+  const r = rowOf(rows, vendor, chain);
   if (!r) return VENDOR_NAME[vendor];
   if (vendor === 'go') return `#${r.n} OpenCode Go${r.model_label && r.model_label !== 'not set' ? ` · ${r.model_label}` : ''}`;
   return tagOf(r);
@@ -54,8 +56,8 @@ function usageOf(r) {
 }
 // When a vendor's limit lifts, as epoch ms, or null.
 function backAt(chain, rows, vendor) {
-  if (vendor === 'claude') return ms(stateOf(chain).claude_back_at) ?? ms(rowOf(rows, 'claude')?.limit?.at);
-  return ms(rowOf(rows, vendor)?.limit?.at);
+  if (vendor === 'claude') return ms(stateOf(chain).claude_back_at) ?? ms(rowOf(rows, 'claude', chain)?.limit?.at);
+  return ms(rowOf(rows, vendor, chain)?.limit?.at);
 }
 const at = (t, now) => (t == null ? null : resetOf(t, now));
 
@@ -95,7 +97,7 @@ export function FallbackOrder({ chain, rows, now, get, say, onChain }) {
   const order = orderOf(chain);
   const shown = [...order, ...VENDORS.filter((v) => !order.includes(v))];
   const vendor = (v) => (chain.vendors ?? []).find((x) => x.vendor === v) ?? null;
-  const claude = rowOf(rows, 'claude');
+  const claude = rowOf(rows, 'claude', chain);
   const claudeWeek = claude?.reading?.seven_day;
   const claudeBack = backAt(chain, rows, 'claude') ?? claudeWeek?.resets_at ?? null;
 
@@ -160,7 +162,7 @@ export function FallbackOrder({ chain, rows, now, get, say, onChain }) {
         <ol className="overflow-hidden rounded-lg border border-border text-[13px]" data-fallback-list="">
           <li className={`${grid} bg-subtle`} data-fallback-row="claude">
             <span className="font-mono font-semibold text-muted-fg">1</span>
-            <span className="flex min-w-0 flex-col gap-0.5"><span className="truncate text-[14px] font-medium">{nameOf(rows, 'claude')}</span><span className="text-[12.5px] text-muted-fg">The coding default. Always first.</span></span>
+            <span className="flex min-w-0 flex-col gap-0.5"><span className="truncate text-[14px] font-medium">{nameOf(rows, 'claude', chain)}</span><span className="text-[12.5px] text-muted-fg">The coding default. Always first.</span></span>
             <span className="text-[12.5px] text-muted-fg tabular-nums">{[claudeWeek && `7 day ${pct(claudeWeek)}`, claudeBack != null && `resets ${at(claudeBack, now)}`].filter(Boolean).join(' · ')}</span>
             <span />
             <span className="justify-self-end text-xs text-muted-fg">Fixed</span>
@@ -169,7 +171,7 @@ export function FallbackOrder({ chain, rows, now, get, say, onChain }) {
             const i = order.indexOf(v);
             const inUse = i >= 0;
             const x = vendor(v);
-            const name = nameOf(rows, v);
+            const name = nameOf(rows, v, chain);
             return (
               <li key={v} className={`${grid} border-t border-border`} data-fallback-row={v}>
                 <span className="font-mono font-semibold">{inUse ? i + 2 : '–'}</span>
@@ -178,7 +180,7 @@ export function FallbackOrder({ chain, rows, now, get, say, onChain }) {
                   <span className="text-[12.5px] text-muted-fg">{NOTE[v]}</span>
                   {inUse && x && !x.usable && x.why && <span className="text-[12.5px] text-needs" data-skip="">{`Skipped for now: ${x.why}`}</span>}
                 </span>
-                <span className="text-[12.5px] text-muted-fg tabular-nums">{usageOf(rowOf(rows, v))}</span>
+                <span className="text-[12.5px] text-muted-fg tabular-nums">{usageOf(rowOf(rows, v, chain))}</span>
                 <label className="inline-flex min-h-11 cursor-pointer items-center gap-2" title={blocked ?? undefined}>
                   <input type="checkbox" checked={inUse} disabled={!!blocked} onChange={() => use(v)} aria-label={`Use ${name}`} className="size-4 accent-foreground" />
                   <span aria-hidden="true">Use</span>
@@ -219,7 +221,7 @@ export function FallbackVerdict({ chain, rows, now, onOrder }) {
   const hold = holdOf(chain);
   if (!active && !hold) return null;
   const order = orderOf(chain);
-  const claude = rowOf(rows, 'claude');
+  const claude = rowOf(rows, 'claude', chain);
   const claudeBack = backAt(chain, rows, 'claude');
   const kind = windowWord(claude?.limit?.type);
   if (hold) {
@@ -230,11 +232,11 @@ export function FallbackVerdict({ chain, rows, now, onOrder }) {
           {['claude', ...order].map((v, i) => {
             const t = backAt(chain, rows, v);
             const first = hold.vendor === v;
-            const kind = v === 'claude' ? null : windowWord(rowOf(rows, v)?.limit?.type);
+            const kind = v === 'claude' ? null : windowWord(rowOf(rows, v, chain)?.limit?.type);
             return (
               <li key={v} className={`grid grid-cols-[32px_minmax(0,1fr)_240px] items-center gap-3 px-4 py-3 ${i ? 'border-t border-border' : ''}`} data-hold-row={v}>
                 <span className="font-mono font-semibold">{i + 1}</span>
-                <span className="font-medium">{nameOf(rows, v)}</span>
+                <span className="font-medium">{nameOf(rows, v, chain)}</span>
                 <span className="text-needs"><b className="font-semibold">Full</b>{` · ${kind ? `${kind} window, ` : ''}back ${at(first && hold.at != null ? ms(hold.at) : t, now) ?? 'when its limit lifts'}${first ? ' · first back' : ''}`}</span>
               </li>
             );
@@ -245,8 +247,8 @@ export function FallbackVerdict({ chain, rows, now, onOrder }) {
       </section>
     );
   }
-  const row = rowOf(rows, active);
-  const name = nameOf(rows, active);
+  const row = rowOf(rows, active, chain);
+  const name = nameOf(rows, active, chain);
   const workers = running(row?.workers);
   const skipped = (stateOf(chain).skipped ?? []).filter((s) => VENDORS.includes(s.vendor));
   const next = order.slice(order.indexOf(active) + 1)[0] ?? null;
@@ -254,7 +256,7 @@ export function FallbackVerdict({ chain, rows, now, onOrder }) {
   return (
     <section aria-labelledby="verdict-title" className="flex flex-col gap-3 rounded-lg border border-border p-5" data-verdict="active">
       <h2 id="verdict-title" className="text-xl font-semibold tracking-tight">
-        {`${nameOf(rows, 'claude')} has used its ${kind ? `${kind} ` : ''}allowance. New coding work is on ${name} ${claudeBack != null ? `until ${at(claudeBack, now)}` : 'until Claude resets'}.`}
+        {`${nameOf(rows, 'claude', chain)} has used its ${kind ? `${kind} ` : ''}allowance. New coding work is on ${name} ${claudeBack != null ? `until ${at(claudeBack, now)}` : 'until Claude resets'}.`}
       </h2>
       <ol className="flex flex-wrap items-center gap-2 text-[13px]" aria-label="Fallback order">
         <li className="inline-flex h-7 items-center rounded-md bg-muted px-2.5 text-muted-fg line-through">1 Claude · full</li>
@@ -340,6 +342,6 @@ export function codesOnLine({ chain, rows, repo, codesOn, now }) {
   if (repo.coding_pinned) return "Pinned repos don't fall back";
   if (codesOn !== 'claude') return null;
   const back = ms(stateOf(chain).claude_back_at);
-  const r = rowOf(rows, active);
-  return `Fallback: ${r ? `#${r.n} ` : ''}${VENDOR_NAME[active]} ${back != null ? `until ${at(back, now)}` : 'until Claude resets'}, then ${nameOf(rows, 'claude')}`;
+  const r = rowOf(rows, active, chain);
+  return `Fallback: ${r ? `#${r.n} ` : ''}${VENDOR_NAME[active]} ${back != null ? `until ${at(back, now)}` : 'until Claude resets'}, then ${nameOf(rows, 'claude', chain)}`;
 }
