@@ -181,9 +181,9 @@ export function normRule(v) {
   return RULES.includes(s) ? s : null;
 }
 // What the file may say in place of a rule, and the rule every reader gets for it: a tool's one
-// `default` login reads as in rotation, and each `unused` one and Claude's one `fallback` (new work of
-// the repos following the default runs there while the default is full) as standby. A login read from
-// one keeps the word as `stored`, so writing the file back keeps it.
+// `default` login reads as in rotation, and each `unused` one as standby. A `fallback` row an older desk
+// wrote reads as unused too, and any write of the file stores it as `unused` (retiredFallbacks). A login
+// read from one keeps the word as `stored`, so writing the file back keeps it.
 export const STORED_RULES = Object.freeze({ default: 'in rotation', unused: 'standby', fallback: 'standby' });
 const storedRule = (v) => { const s = ruleWords(v); return Object.hasOwn(STORED_RULES, s) ? s : null; };
 export const ruleError = (v) => `"${v}" is not a rule: use one of ${RULES.map((r) => `\`${r}\``).join(', ')}`;
@@ -405,16 +405,20 @@ const wantsWords = (rows) => rows.length > 0 && rows.some((l) => l.rule !== 'off
 export function migrateLogins(logins) {
   const moved = TOOLS.filter((tool) => wantsWords(logins.filter((l) => l.tool === tool)));
   const defaults = moved.map((tool) => defaultOf(logins, tool));
-  return logins.map((l) => (moved.includes(l.tool) ? asWord(l, defaults.includes(l) ? 'default' : l.stored === 'fallback' ? 'fallback' : 'unused') : l));
+  return logins.map((l) => (moved.includes(l.tool) ? asWord(l, defaults.includes(l) ? 'default' : 'unused') : l));
 }
-// Claude's fallback login: the one marked fallback, not off and not the default; null with none.
-export const fallbackOf = (logins) => {
-  const def = defaultOf(logins, 'claude');
-  return logins.find((l) => l.tool === 'claude' && l.stored === 'fallback' && l.rule !== 'off' && l.dir !== def?.dir) ?? null;
-};
-// Whether the file's own rows want migrating, so the file wants writing.
+// The Claude rows the file still stores as `fallback`, which desk reads as unused: it never moves work
+// to a second Claude login.
+export const retiredFallbacks = (subs) => (subs.logins ?? []).filter((l) => l.tool === 'claude' && l.stored === 'fallback');
+// Whether ticket `t`'s session on `login` is on a retired fallback (one of `retired`, retiredFallbacks'
+// rows, or the ticket's own record) that is not `repoLogin`, this repo's own subscription.
+export const offRetiredFallback = (retired, t, login, repoLogin) => !!login && login.dir !== repoLogin?.dir
+  && (!!t?.login?.fallback || retired.some((l) => l.dir === login.dir));
+// Whether the file's own rows want migrating, so the file wants writing: a stored `fallback` row is
+// written as unused (renderSubscriptions), every other row keeping its word.
 export const needsMigration = (subs) => subs.exists
-  && TOOLS.some((tool) => wantsWords(subs.logins.filter((l) => l.tool === tool && l.source === 'file')));
+  && (TOOLS.some((tool) => wantsWords(subs.logins.filter((l) => l.tool === tool && l.source === 'file')))
+    || retiredFallbacks(subs).some((l) => l.source === 'file'));
 export const migrateSubscriptions = (subs) => ({ ...subs, logins: migrateLogins(subs.logins) });
 // The login `logins list` shows as a tool's default, whether or not the file says default yet.
 export const toolDefault = (subs, tool) => defaultOf(migrateLogins(subs.logins), tool);
@@ -425,14 +429,14 @@ export const restOf = (subs) => ({ go: subs.go ?? [], repos: subs.repos ?? [], p
 export function renderSubscriptions(logins, removed = [], { go = [], repos = [], pinsMigrated = false, reviewer = null, coder = null } = {}) {
   const pinned = logins.some((l) => l.account);
   const rows = bySeq([...logins, ...go]);
-  const row = (l) => `| ${cell(l.tool)} | ${cell(l.name)} | ${cell(l.folder)} | ${pinned ? `${cell(l.tool === GO ? '-' : l.account ?? '-')} | ` : ''}${cell(l.stored ?? l.rule)} |`;
+  const word = (l) => (l.stored === 'fallback' ? 'unused' : l.stored ?? l.rule);
+  const row = (l) => `| ${cell(l.tool)} | ${cell(l.name)} | ${cell(l.folder)} | ${pinned ? `${cell(l.tool === GO ? '-' : l.account ?? '-')} | ` : ''}${cell(word(l))} |`;
   return [
     '# Subscriptions',
     '',
     'The Claude and Codex logins desk may use on this computer, shared by every repo here. Each is a',
     'config folder (CLAUDE_CONFIG_DIR for Claude, CODEX_HOME for Codex), marked `default` (the one',
-    'subscription of its tool this computer runs on) or `unused`. One Claude login may be `fallback`:',
-    'new work of the repos following the default starts there only while the default is full.',
+    'subscription of its tool this computer runs on) or `unused`.',
     '`desk-env logins default` changes a tool\'s default and `desk-env logins remove` removes a login,',
     'each keeping the previous copy as subscriptions.md.bak, and a migration keeps a dated copy;',
     '`desk-env logins check` confirms each is signed in. No token or credential is kept here.',
@@ -918,18 +922,17 @@ export function offSubscriptionLogin(subs, email) {
 // What a repo's subscription resolves to. `value` is `default` or an account email, read from `source`
 // (DESK_SUBSCRIPTION or the repo's row); unset or `default` is this computer's Claude default, and no
 // login while that default is off. An email no login here is signed in to, or only an off one,
-// resolves to no login, never to the default; `off` is the login set off it names, else null. Only a
-// repo following the default has a `fallback`: Claude's fallback login (fallbackOf), else null.
+// resolves to no login, never to the default; `off` is the login set off it names, else null.
 // `pin`, in place of `value`, is a Repos table coding pin: a subscription by name, which resolves to a
 // listed Claude login or OpenCode Go row (an email pin resolves as `value` does); `pin` in the result
 // names it. A repo that codes on an OpenCode Go row, by its pin or as the coding default, has no login:
 // `go` is that row, and null otherwise. One pinned to a Codex login has no Claude login either: `codex`
 // is that login (`off` too where it is set off), and null otherwise.
-//   -> { email, login, go, source: source | 'default' | 'unknown email', off, fallback }
+//   -> { email, login, go, source: source | 'default' | 'unknown email', off }
 export function repoSubscription(subs, { value = undefined, source, pin = undefined }) {
   if (pin && !pin.email) {
     const s = pinTarget(subs, pin);
-    const named = { pin: pinWord(pin), fallback: null, go: null, codex: null };
+    const named = { pin: pinWord(pin), go: null, codex: null };
     if (s?.tool === GO) return { ...named, email: s.account ?? null, login: null, go: s, source, off: null };
     if (s?.tool === 'codex') return { ...named, email: accountOf(s), login: null, codex: s, source, off: s.rule === 'off' ? s : null };
     if (!s || s.tool !== 'claude') return { ...named, email: null, login: null, source: 'unknown email', off: null };
@@ -942,14 +945,13 @@ export function repoSubscription(subs, { value = undefined, source, pin = undefi
   const v = String(pin?.email ?? value ?? '').trim().toLowerCase();
   if (!v || v === 'default') {
     const c = subs.coder ? pinTarget(subs, subs.coder) : null;
-    if (c?.tool === 'codex') return { email: accountOf(c), login: null, go: null, codex: c, source: 'default', off: c.rule === 'off' ? c : null, fallback: null };
+    if (c?.tool === 'codex') return { email: accountOf(c), login: null, go: null, codex: c, source: 'default', off: c.rule === 'off' ? c : null };
     const g = goCodingDefault(subs);
-    if (g) return { email: g.account ?? null, login: null, go: g, source: 'default', off: null, fallback: null };
+    if (g) return { email: g.account ?? null, login: null, go: g, source: 'default', off: null };
     // With accounts pinned and no pinned row readable there is no default: no login, never ~/.claude.
     const l = toolDefault(subs, 'claude');
     const login = l?.rule === 'off' ? null : l;
-    return { email: l ? accountOf(l) : null, login, source: 'default', off: null,
-      fallback: login ? fallbackOf(migrateLogins(subs.logins)) : null };
+    return { email: l ? accountOf(l) : null, login, source: 'default', off: null };
   }
   const l = subscriptionLogin(subs, v);
   return { email: v, login: l, source: l ? source : 'unknown email', off: l ? null : offSubscriptionLogin(subs, v) };
@@ -1378,10 +1380,9 @@ export function sharedLines(r) {
   return r.shared.map((s) => `${s.tool} ${s.name} shares ${s.account} with the interactive login (~/.claude): work on either spends that one account's limits`);
 }
 
-// `fallbackAt`, config §3b "Switch to the fallback login at %", goes beside the fallback's rule.
-export function checkLines(r, path, { fallbackAt = null } = {}) {
+export function checkLines(r, path) {
   const head = ['TOOL', 'NAME', 'FOLDER', 'STATE', 'ACCOUNT', 'PLAN', 'RULE'];
-  const rule = (l) => (ruleWord(l) === 'fallback' && fallbackAt != null ? `fallback at ${fallbackAt}%` : ruleWord(l) ?? 'found, no rule');
+  const rule = (l) => ruleWord(l) ?? 'found, no rule';
   const body = r.logins.map((l) => [l.tool, l.name, l.folder, STATE[l.state] ?? l.state,
     l.tool === 'claude' ? l.email ?? '-' : '-', l.tool === 'claude' ? l.plan ?? '-' : '-', rule(l)]);
   const notes = [];
