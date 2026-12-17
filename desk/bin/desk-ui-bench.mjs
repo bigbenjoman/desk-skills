@@ -18,7 +18,7 @@
 //                          window's reads: timed from the restart (skipped with --no-restart, or when
 //                          launchd does not run the server)
 // The ticket is the first one in the first queue that lists any; the notification's item is the first
-// needs-you item. A journey with nothing to open is skipped, and says so.
+// needs-you item that names a ticket, and the Inbox loop opens only those. A journey with nothing to open is skipped, and says so.
 // Meanwhile the server's resident memory is sampled every SAMPLE_MS, with the most needs-you.mjs
 // children it had running at once. The end figure is read before the restart, which starts a new process.
 // The result is saved to --results (default ~/.desk-autopilot/ui/bench.json) after it is compared with
@@ -95,13 +95,15 @@ export async function signIn(port, token) {
 }
 
 // What the journeys open: { slug, key, note }, where note says why there is none.
-async function targets(client) {
+export async function targets(client) {
   const snap = await client.json('/api/snapshot');
   const repos = snap?.repos ?? [];
   const ticket = repos.map((r) => ({ slug: r.slug, key: (snap.tickets?.[r.slug] ?? [])[0]?.key })).find((t) => t.slug && t.key) ?? null;
   const inbox = await client.json('/api/inbox?settle=0');
   const slugOf = (name) => repos.find((r) => r.name === name || r.slug === name)?.slug;
-  const items = (inbox?.items ?? []).map((i) => ({ slug: slugOf(i.repo), key: i.key })).filter((i) => i.slug && i.key && E.SAFE_ID.test(i.key));
+  // Only an item with a ticket opens a ticket page: a repo-level one (`templates`, a red base) has
+  // `ticket: null`, and its key names no ticket.
+  const items = (inbox?.items ?? []).map((i) => ({ slug: slugOf(i.repo), key: i.ticket })).filter((i) => i.slug && i.key && E.SAFE_ID.test(i.key));
   return { ticket, items, notified: items[0] ?? null };
 }
 
@@ -124,7 +126,7 @@ function plans(t) {
         const r = await step('/api/inbox?settle=0');
         let items = [];
         try { items = JSON.parse(r.body).items ?? []; } catch { /* not JSON: the check below fails */ }
-        if (!items.some((i) => i.key === t.notified.key)) throw new Error(`${t.notified.key} was not in the Inbox`);
+        if (!items.some((i) => i.ticket === t.notified.key)) throw new Error(`${t.notified.key} was not in the Inbox`);
       } }
       : { skip: 'no needs-you item to be notified of' },
     'Inbox loop': { steps: ['/api/inbox?settle=0', ...t.items.slice(0, INBOX_ITEMS).flatMap((i) => [ticketPath(i), '/api/inbox?settle=0'])] },

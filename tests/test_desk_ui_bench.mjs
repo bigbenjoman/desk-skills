@@ -31,7 +31,7 @@ writeFileSync(join(process.env.DESK_HOME, 'repos', 'acme__widgets', 'queue.json'
 } }));
 
 const UI = await import('../desk/bin/desk-ui.mjs');
-const { main, report } = await import('../desk/bin/desk-ui-bench.mjs');
+const { main, report, targets } = await import('../desk/bin/desk-ui-bench.mjs');
 const PORT = await freePort();
 const gh = async () => ({ exit: 1, stdout: '', stderr: 'no gh here' });
 let server, restarts = 0;
@@ -91,6 +91,14 @@ const r = report({ at: 'now', runs: 1, journeys: { a: { first: 10, complete: 20,
 t('the change halves and doubles in ms and per cent', row(r, 'a').replace(/\s+/g, ' '), 'a 10 ms 20 ms 5 ms -10 ms (-50%) · +10 ms (+100%)');
 t('a journey with nothing to open is skipped, and one that failed names why', [row(r, 'b').replace(/\s+/g, ' '), row(r, 'c').replace(/\s+/g, ' ')], ['b skipped: no ticket in any queue', 'c failed: /x answered 500']);
 t('memory never read says so', /^server memory: start unread · peak unread · end unread/m.test(r), true);
+
+// A repo-level item (`templates`) names no ticket, so the Inbox loop and the notification never open it as one.
+const answers = { '/api/snapshot': { repos: [{ slug: 'acme__widgets', name: 'widgets' }], tickets: {} },
+  '/api/inbox?settle=0': { items: [
+    { repo: 'widgets', key: 'templates', ticket: null, kind: 'templates', repo_level: true },
+    { repo: 'widgets', key: 'WID-2', ticket: 'WID-2', kind: 'parked' }] } };
+const picked = await targets({ json: async (path) => answers[path] ?? null });
+t('a repo-level item like templates is never opened as a ticket', [picked.items, picked.notified], [[{ slug: 'acme__widgets', key: 'WID-2' }], { slug: 'acme__widgets', key: 'WID-2' }]);
 
 const down = await main([], { port: await freePort(), token: () => TOKEN, label: 'x', domain: () => 'gui/0', restart, pidOf: () => null, ps, out: () => {} });
 t('no server answering exits 1', down, 1);
