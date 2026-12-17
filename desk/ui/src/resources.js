@@ -5,7 +5,7 @@
 // Each read is stored as { ok, body, at } for an answer (ok false with `error` and `code` for a refusal),
 // with `saved` while it is still the copy restored from disk. Only answers whose path SAVED allows are
 // saved: never a log, a conversation or a terminal.
-import { keepPreviousData, QueryClient, skipToken, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, notifyManager, QueryClient, skipToken, useQuery } from '@tanstack/react-query';
 import { persistQueryClientRestore, persistQueryClientSubscribe } from '@tanstack/react-query-persist-client';
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 
@@ -37,10 +37,16 @@ const SAVED = [
 ];
 export const saves = (key) => typeof key === 'string' && SAVED.some((re) => re.test(key));
 
+// An answer reaches its screens as soon as it is read, as a screen's own setState did, not a timer tick
+// later (TanStack's default), so the screen never draws a frame from a read that has already answered.
+notifyManager.setScheduler(queueMicrotask);
+
 export const newClient = () => new QueryClient({
   defaultOptions: {
-    // An answer no screen has shown for HELD_MS leaves memory; its saved copy stays on disk.
-    queries: { retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false, gcTime: HELD_MS, staleTime: 0 },
+    // An answer no screen has shown for HELD_MS leaves memory; its saved copy stays on disk. Each read is a
+    // new answer object, unshared with the last: screens tell a read that landed by its identity (a moved
+    // row settling, a Try again ending), and an unchanged answer is still a read that landed.
+    queries: { retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false, gcTime: HELD_MS, staleTime: 0, structuralSharing: false },
   },
 });
 export const client = newClient();
@@ -73,14 +79,22 @@ export function useResource(get, url, again, { keep = false, fresh = 0, c = clie
     staleTime: fresh,
   }, c);
   const was = useRef({ get, again });
-  const { refetch } = q;
   useEffect(() => {
     if (Object.is(was.current.get, get) && Object.is(was.current.again, again)) return;
     was.current = { get, again };
     // A read already out may predate what moved, so a new one replaces it.
-    if (url) refetch();
+    if (url) readAgain(url, c);
   }, [get, again]);
   return q;
+}
+
+// Reads `url` again now, dropping a read of it already out, whose answer may predate the reason for this
+// one. TanStack's own refetch drops it only once the url has an answer; before that it hands back the read
+// already out, so the newer read would never go.
+export function readAgain(url, c = client) {
+  const query = c.getQueryCache().find({ queryKey: [url], exact: true });
+  if (query?.state.fetchStatus === 'fetching') query.cancel({ silent: true });
+  return c.refetchQueries({ queryKey: [url], exact: true, type: 'active' }, { cancelRefetch: true });
 }
 
 // What the window holds for `url` now (its body once answered), and a body the page read itself put there.

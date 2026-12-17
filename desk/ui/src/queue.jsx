@@ -319,17 +319,21 @@ export function Queue(props) {
   const [shown, setShown] = useState({ id, raw });
   const next = useResource(props.get ?? fetchAny, shown.id !== id && !savedBody(queueUrl(id)) ? queueUrl(id) : null);
   const moving = shown.id !== id && !savedBody(queueUrl(id)) && !next.data && !next.isError;
+  // The Queue whose rows were read here to move to it: it opens on that read, not a second one. Any
+  // other Queue opened, again or for the first time, reads as it opens.
+  const pre = useRef(null);
+  if (shown.id !== id && next.data) pre.current = id;
   useEffect(() => { if (shown.id !== id && !moving) setShown({ id, raw }); }, [id, raw, moving]);
   const on = moving ? shown : { id, raw };
   return (
     <div className="contents" inert={moving || undefined} aria-busy={moving || undefined}>
-      <QueueOf key={on.id} {...props} id={on.id} raw={on.raw} />
+      <QueueOf key={on.id} {...props} id={on.id} raw={on.raw} fresh={pre.current === on.id ? MOVED_FRESH_MS : 0} />
     </div>
   );
 }
 const fetchAny = (u, o) => fetch(u, o);
 
-function QueueOf({ id, raw, go, snapshot, routes = {}, get =(u, o) => fetch(u, o), now = Date.now() }) {
+function QueueOf({ id, raw, go, snapshot, routes = {}, get =(u, o) => fetch(u, o), now = Date.now(), fresh = 0 }) {
   // Read again only when this repo's summary or ticket rows change; a named batch's id is `<slug>:<batch>`.
   const slug = id.split(':')[0];
   const summary = snapshot?.repos?.find((r) => r.slug === slug), tickets = snapshot?.tickets?.[slug];
@@ -338,7 +342,7 @@ function QueueOf({ id, raw, go, snapshot, routes = {}, get =(u, o) => fetch(u, o
   const gone = !summary && !tickets && named.current != null && Array.isArray(snapshot?.no_batch) && !snapshot.no_batch.includes(named.current);
   const again = useMoved(summary, tickets, gone);
   // A Queue just read to be moved to is not read again as it opens.
-  const read = useRead(get, queueUrl(id), again, undefined, { fresh: MOVED_FRESH_MS });
+  const read = useRead(get, queueUrl(id), again, undefined, { fresh });
   named.current = read?.body?.name ?? named.current;
   const [view, setView] = useState(() => LEFT.get(id)?.view ?? 'list');
   useEffect(() => { leave(id, { view }); }, [id, view]);
