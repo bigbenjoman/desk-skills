@@ -93,6 +93,20 @@ await load();
 }
 
 {
+  // A read git has not answered yet (desk-q's held read, still out, reads as null) is no answer: kept
+  // nowhere, so once it lands the next build finds the commit on the line.
+  const state = join(S, 'repo-f');
+  mkdirSync(state, { recursive: true });
+  let landed = false;
+  const asked = [];
+  const git = (args) => { asked.push(args[0]); return landed ? args[1] : null; };
+  const g = followGit(state, git);
+  t('a read still out reads as not on the line', g.within(A, T1), false);
+  landed = true;
+  t('once it lands, the same two commits are asked again and found', [g.within(A, T1), asked.length], [true, 2]);
+}
+
+{
   // A reader a test gives is asked every time, and nothing it answers is kept.
   const state = join(S, 'repo-d');
   mkdirSync(state, { recursive: true });

@@ -2,6 +2,8 @@
 // layer: L1
 // covers: desk/bin/parse-cache.mjs
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
 import { FULL_PARSE_MS, cacheRound, fileStamp, parsedFile } from '../desk/bin/parse-cache.mjs';
 import { logFile, logStartFile, logText, readLog, rotateLog, rotatedLogFile, trialOf } from '../desk/bin/leases.mjs';
@@ -177,6 +179,33 @@ const counted = (file) => () => { parses += 1; return JSON.parse(readFileSync(fi
   const log = readLog({ dir });
   t('the log\'s start, restart, clashes and peaks are read from the marked lines alone', [log.first, log.restarted, log.clashes.map((e) => e.id), log.peaks.map((e) => e.peak_rss_gb)],
     [Date.parse(at(2)), Date.parse(at(6)), ['C1', 'C2'], [1, 2.5]]);
+}
+
+{
+  // A rotation between readLog's read of the rotated log and its read of the live one: the segment it
+  // moved is read all the same, from the read made again once the rotated log's inode moved.
+  const dir = join(S, 'race');
+  mkdirSync(dir, { recursive: true });
+  const line = (e) => `${JSON.stringify(e)}\n`;
+  const at = (d) => `2026-12-${String(d).padStart(2, '0')}T10:00:00.000Z`;
+  const now = Date.parse(at(9));
+  writeFileSync(logFile(dir), line({ at: at(1), event: 'would-refuse', kind: 'port', id: 'R0' }));
+  rotateLog(dir, 1, now);
+  writeFileSync(logFile(dir), line({ at: at(2), event: 'would-refuse', kind: 'port', id: 'L0' }));
+  const open = fs.openSync;
+  let rotate = true;
+  fs.openSync = function (p, ...rest) {
+    if (rotate && p === logFile(dir)) {
+      rotate = false;
+      rotateLog(dir, 1, now);
+      writeFileSync(logFile(dir), line({ at: at(3), event: 'would-refuse', kind: 'port', id: 'L1' }));
+    }
+    return open.call(this, p, ...rest);
+  };
+  syncBuiltinESMExports();
+  let ids;
+  try { ids = readLog({ dir }).clashes.map((e) => e.id); } finally { fs.openSync = open; syncBuiltinESMExports(); }
+  t('a rotation in the middle of a read loses no segment', [rotate, ids], [false, ['R0', 'L0', 'L1']]);
 }
 
 {

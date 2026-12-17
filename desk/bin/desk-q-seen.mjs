@@ -29,9 +29,6 @@ export const triageEnd = (file) => parsedFile('triage end', file, () => {
   return l?.kind === 'limit' && !l.resumed ? { limit: true, resetsAt: l.resetsAt } : endedNormally(text) ? { limit: false } : null;
 });
 
-// Ticket `key`'s triage record at `p`; throws as readJsonOrRefuse does.
-export const triageRecordSeen = (p, key) => parsedFile('triage record', p, () => readJsonOrRefuse(p, `re-run triage.sh ${key}`));
-
 // A batch's queue as loadBatch and lightBatch read it, archive attached (queue-store.mjs attachArchive),
 // parsed again only once it or its archive changes (batch-state.mjs readQueueSeen).
 export const readBatchQueue = (queuePath) => readQueueSeen(queuePath, (p) => attachArchive(readJsonOrRefuse(p, 'restore it, or start a new batch there'), p));

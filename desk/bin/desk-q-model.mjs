@@ -38,6 +38,7 @@ import {
   planFirstDue,
   prStatusOf,
   promotionWords,
+  readTriageSeen,
   routedOpen,
   sessionClaim,
   slotHeldBy,
@@ -247,7 +248,6 @@ import {
   readBatchQueue,
   readJsonSeen,
   triageEnd,
-  triageRecordSeen,
 } from './desk-q-seen.mjs';
 import {
   readsKey,
@@ -1344,9 +1344,8 @@ const triagingText = (r) => {
 };
 
 function readTriageRecord(stateDir, key) {
-  const p = join(stateDir, 'triage', `${key}.json`);
-  if (!existsSync(p)) return null;
-  try { return triageRecordSeen(p, key); } catch { return { summary: '(triage record unreadable)' }; }
+  if (!existsSync(join(stateDir, 'triage', `${key}.json`))) return null;
+  try { return readTriageSeen(stateDir, key); } catch { return { summary: '(triage record unreadable)' }; }
 }
 // Ticket `key`'s triage record in the state folder of `at`, a listing's repo object (`stateDir`), which
 // reads each record once and drops them with the listing.

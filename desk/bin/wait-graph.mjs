@@ -16,8 +16,15 @@ import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import * as E from './desk-env.mjs';
-import { blockerThrough, holdsKept, ownPr, parkKind, readJsonOrRefuse, readQueueSeen, settlesByScript } from './batch-state.mjs';
-import { parsedFile } from './parse-cache.mjs';
+import {
+  blockerThrough,
+  holdsKept,
+  ownPr,
+  parkKind,
+  readQueueSeen,
+  readTriageSeen,
+  settlesByScript,
+} from './batch-state.mjs';
 import { listBatches } from './batches.mjs';
 import { describeCond, restating } from './clears-when.mjs';
 import { blockersOf } from './queue-states.mjs';
@@ -401,10 +408,9 @@ export function onDisk(repo, batch, stateDir, q) {
   const recs = new Map();
   const triage = (key) => {
     if (!recs.has(key)) {
-      // Parsed once while the file is unchanged, shared with desk-q-model's reader of the same record.
-      const p = join(stateDir, 'triage', `${key}.json`);
+      // Parsed once while the file is unchanged (batch-state.mjs readTriageSeen, desk-q's reader too).
       let rec = null;
-      try { if (existsSync(p)) rec = parsedFile('triage record', p, () => readJsonOrRefuse(p, `re-run triage.sh ${key}`)); } catch { /* unreadable: none triaged here */ }
+      try { if (existsSync(join(stateDir, 'triage', `${key}.json`))) rec = readTriageSeen(stateDir, key); } catch { /* unreadable: none triaged here */ }
       recs.set(key, rec);
     }
     return recs.get(key);

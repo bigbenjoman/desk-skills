@@ -37,10 +37,15 @@ const diskOf = (stateDir) => {
 export function followGit(stateDir, git, { keep = true } = {}) {
   if (!keep) return { commit: (x) => git(['rev-parse', '--verify', '--quiet', `${x}^{commit}`]), within: (a, b) => git(['merge-base', a, b]) === a };
   const disk = stateDir ? diskOf(stateDir) : null;
+  // A read git has not answered (null: one still out while desk-q holds its reads, or one that failed) is
+  // no answer, so nothing is kept and the next build asks again.
   const ask = (a, b) => {
     const k = `${a} ${b}`;
-    if (!pairs.has(k)) pairs.set(k, git(['merge-base', a, b]) === a);
-    return pairs.get(k);
+    if (pairs.has(k)) return pairs.get(k);
+    const out = git(['merge-base', a, b]);
+    if (out == null) return false;
+    pairs.set(k, out === a);
+    return out === a;
   };
   const commit = (x) => {
     const sha = SHA40.test(String(x));

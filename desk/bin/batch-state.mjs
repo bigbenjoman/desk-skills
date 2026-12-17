@@ -104,6 +104,9 @@ export const readQueue = (path) => attachArchive(readJsonOrRefuse(path,
 // `read` is a reader giving the same answer with its own refusal (desk-q's).
 export const readQueueSeen = (path, read = readQueue) => parsedFile('queue', [path, archivePath(path)], () => read(path));
 export const readTriage = (stateDir, t) => readJsonOrRefuse(statePath(stateDir, 'triage', t), `re-run triage.sh ${t}`);
+// readTriage's answer, parsed again only once the record changes (parse-cache.mjs): desk-q's and the wait
+// graph's one reader, so both share the one answer. Throws as readTriage does; never change what it returns.
+export const readTriageSeen = (stateDir, t) => parsedFile('triage record', statePath(stateDir, 'triage', t), () => readTriage(stateDir, t));
 // A triage record's unknowns as text, each once, in its order.
 export const unknownsOf = (unknowns) => [...new Set((Array.isArray(unknowns) ? unknowns : []).map((u) => String(u?.question ?? u ?? '').trim()).filter(Boolean))];
 // Those of queue ticket `t` still open: less each one answer.mjs recorded answered (answered_questions).

@@ -1102,7 +1102,17 @@ export const RESET_COMMAND = 'desk-env lease reset --reason <why>';
 // release line with peak_rss_gb), oldest first, as logged. A line that is not JSON is skipped; a
 // missing log is an empty one; a log that cannot be read throws LeaseStoreError. The rotated log comes
 // before the live one, and the trial start kept at the last rotation (logStartFile) counts as well.
+// It reads without the store lock, so a rotation between its reads (the start file written, then the live
+// log renamed over the rotated one) would leave the moved segment out: the rotated log's inode is compared
+// before and after, and the read made again when a rotation moved it (twice more at most).
 export function readLog({ dir = leaseDir() } = {}) {
+  const ino = () => { try { return statSync(rotatedLogFile(dir)).ino; } catch { return null; } };
+  for (let i = 0; ; i += 1) {
+    const before = ino(), log = readGeneration(dir);
+    if (ino() === before || i >= 2) return log;
+  }
+}
+function readGeneration(dir) {
   const kept = keptLog(dir);
   const old = readLogLines(rotatedLogFile(dir)), now = readLogLines(logFile(dir));
   const times = (k) => [kept[k], old[k], now[k]].filter(Number.isFinite);
