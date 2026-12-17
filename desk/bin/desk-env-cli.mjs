@@ -376,6 +376,7 @@ import {
   machineProfilePath,
   machineValue,
   rereadChangedMachineProfile,
+  setVendorFallback,
   vendorFallback,
   machineWhy,
   memStatusLine,
@@ -1605,8 +1606,8 @@ try {
           if (!where.length) return 'fallback: on, but no vendor is listed, so when Claude is full its repos wait for the reset';
           return `fallback: when Claude is full, new coding work goes to ${where.join(', then ')}, then waits`;
         };
-        // The pass does not act on the setting yet.
-        const pending = 'saved; the pass starts acting on it in a later desk release';
+        // When the pass acts on it: at a real Claude usage limit, for repos that code on the Claude default.
+        const pending = 'the pass acts on it at a real Claude usage limit, for repos that code on the Claude default: new coding work only, and paused workers to OpenCode Go only';
         if (!rest.length) {
           const f = vendorFallback();
           if (f.problem) console.log(`${f.problem}; it reads as ${f.order.join(',')}`);
@@ -1615,17 +1616,8 @@ try {
           break;
         }
         const v = rest[0].trim().toLowerCase();
-        const rows = [];
-        if (v === 'on' || v === 'off') rows.push({ key: M.VENDOR_FALLBACK_KEY, value: v });
-        else {
-          const o = M.vendorOrderOf(v);
-          if (o.problem) throw new DeskConfigError(`desk-env subscription fallback: refused: ${o.problem.replace(/^`[^`]+` is "[^"]*": /, '')}; nothing changed`);
-          rows.push({ key: M.VENDOR_ORDER_KEY, value: o.order.length ? o.order.join(',') : 'none' }, { key: M.VENDOR_FALLBACK_KEY, value: 'on' });
-        }
-        const profile = machineProfilePath();
-        M.withProfileLock(profile, () => writeWithBackup(profile, M.setSizingRows(existsSync(profile) ? readFileSync(profile, 'utf8') : M.BENCH_ONLY_PROFILE,
-          rows.map((r) => ({ ...r, why: M.benchWhy(r.key) })))));
-        rereadChangedMachineProfile();
+        const { refused } = setVendorFallback(v === 'on' || v === 'off' ? { on: v === 'on' } : { order: v, on: true });
+        if (refused) throw new DeskConfigError(refused);
         console.log(said(vendorFallback()));
         console.log(pending);
         break;

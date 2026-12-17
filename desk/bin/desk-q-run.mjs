@@ -58,9 +58,9 @@ export function rebuildLevers(done) {
 }
 
 // r on an old desk-q: the installed one started in this terminal with this one's arguments (`args`),
-// this one ending with its code once it ends.
+// this one ending with its code once it ends, under the node flags this one was started with (bin/desk-q).
 export function restartInstalled(args) {
-  const p = spawn(process.execPath, [join(binDir(), 'desk-q.mjs'), ...args], { stdio: 'inherit' });
+  const p = spawn(process.execPath, [...process.execArgv, join(binDir(), 'desk-q.mjs'), ...args], { stdio: 'inherit' });
   p.on('error', (e) => { console.error(`desk-q could not start again: ${e.message}`); process.exit(1); });
   p.on('exit', (code) => process.exit(code ?? 1));
 }
