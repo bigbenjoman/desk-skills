@@ -136,10 +136,12 @@ describe('When Claude is full (board 1)', () => {
     expect(document.querySelector('[data-fallback-list]')).toBeTruthy();
   });
 
-  it('a vendor whose sign-in is not yet confirmed reads as checking, not as usable or skipped', async () => {
-    await tab(serve(), CHAIN({ vendors: [{ vendor: 'go', label: 'OpenCode Go', usable: true, why: null }, { vendor: 'codex', label: 'Codex', usable: false, why: 'not signed in', checked: false }] }));
-    expect(document.querySelector('[data-fallback-row="codex"] [data-checking]').textContent).toBe('Checking whether desk can use it…');
+  it('a vendor desk has not checked yet reads as usable, with a quiet note on when it is checked', async () => {
+    await tab(serve(), CHAIN({ vendors: [{ vendor: 'go', label: 'OpenCode Go', usable: true, why: null },
+      { vendor: 'codex', label: 'Codex', usable: true, checked: false, why: 'not checked yet: desk checks Codex sign-in when Claude is full' }] }));
+    expect(document.querySelector('[data-fallback-row="codex"] [data-unchecked]').textContent).toBe('Sign-in is checked when Claude is full.');
     expect(document.querySelector('[data-fallback-row="codex"] [data-skip]')).toBe(null);
+    expect(screen.getByRole('checkbox', { name: 'Use #4 Codex Plus' }).checked).toBe(true);
   });
 
   it('with the order off, the rows give way to the off note', async () => {

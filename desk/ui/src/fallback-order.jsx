@@ -179,8 +179,8 @@ export function FallbackOrder({ chain, rows, now, get, say, onChain }) {
                 <span className="flex min-w-0 flex-col gap-0.5">
                   <span className={`truncate text-[14px] font-medium ${inUse ? '' : 'opacity-45'}`}>{name}</span>
                   <span className="text-[12.5px] text-muted-fg">{NOTE[v]}</span>
-                  {inUse && x?.checked === false && <span className="text-[12.5px] text-muted-fg" data-checking="">Checking whether desk can use it…</span>}
-                  {inUse && x && x.checked !== false && !x.usable && x.why && <span className="text-[12.5px] text-needs" data-skip="">{`Skipped for now: ${x.why}`}</span>}
+                  {inUse && x?.usable && x.checked === false && <span className="text-[12.5px] text-muted-fg" data-unchecked="">Sign-in is checked when Claude is full.</span>}
+                  {inUse && x && !x.usable && x.why && <span className="text-[12.5px] text-needs" data-skip="">{`Skipped for now: ${x.why}`}</span>}
                 </span>
                 <span className="text-[12.5px] text-muted-fg tabular-nums">{usageOf(rowOf(rows, v, chain))}</span>
                 <label className="inline-flex min-h-11 cursor-pointer items-center gap-2" title={blocked ?? undefined}>
