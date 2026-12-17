@@ -8,7 +8,11 @@
 //                                another process holds the port, then load the launchd job and wait
 //                                for it to answer (install.sh runs this on macOS)
 //   node desk-ui.mjs uninstall   unload the launchd job and remove its plist; nothing else changes
+//   node desk-ui.mjs bench       replay Desk's journeys against the running server and print how long
+//                                each took (desk-ui-bench.mjs)
 //
+// Every GET and HEAD answer carries Server-Timing: compute;dur=<ms>, cache;desc="hit"|"miss", the time
+// the server took to start it and whether a read it already held answered it (desk-ui-timing.mjs).
 // Every request must name Host 127.0.0.1:4823 or localhost:4823; a request carrying an Origin, and
 // every request that is not GET or HEAD, must come from http://127.0.0.1:4823. No response carries a
 // CORS header. POST /api/auth/exchange {token} trades the token file's token for an HttpOnly,
@@ -142,7 +146,9 @@
 //
 // Health and Decisions (desk-ui-health.mjs), both read from what the passes recorded, running nothing:
 //   GET /api/health                 { at, rows, failing, moving, total }: each check's row from every
-//                                   repo's newest health.json, then desk's own row
+//                                   repo's newest health.json, a `memory` row once the server's resident
+//                                   memory has been over its 600 MB budget for over 5 minutes
+//                                   (desk-ui-timing.mjs memoryWatch), then desk's own row
 //   GET /api/decisions?since=<ISO>  { since, checkin, items }: the calls taken since `since`, else since
 //                                   the latest check-in, newest first; a `since` that is no ISO time is 400
 //
@@ -235,6 +241,7 @@ import { uiLogFile } from './desk-app.mjs';
 import * as E from './desk-env.mjs';
 import { frame, makeFeed, openStream } from './desk-ui-events.mjs';
 import { serverScheduler } from './desk-ui-probes.mjs';
+import { cached, memoryWatch, timeReads } from './desk-ui-timing.mjs';
 import { ID as SESSION_ID, arrivalPath, arrivedPid, claimLock, dropHold, heldBy, makeBroker, recordOfOutput, registryPath, seedOf, shellWord, shownArgs, writeHold } from './desk-ui-sessions.mjs';
 import { alive, isHeld, tryLock, unlock } from './dir-lock.mjs';
 import { parsePs, runPs } from './ps-rows.mjs';
@@ -264,6 +271,7 @@ const LOAD_HEADER = 'x-desk-load';
 const SESSION_MS = 24 * 60 * 60 * 1000;
 const MAX_SESSIONS = 32;
 const MAX_BODY = 4096;
+const MEMORY_SAMPLE_MS = 30 * 1000;
 
 const testHome = () => !!process.env.HOME && process.env.HOME !== userInfo().homedir;
 export function port() {
@@ -686,7 +694,9 @@ const openFile = (file) => new Promise((resolve) => {
 // the same to its Jira reader (makeJiraReader): a desk-jira stub and clock.
 // `workers` passes options to the worker log streams (makeWorkerStreams): the tests' rate and poll.
 // `ptyd` names the pty daemon's socket (desk-ptyd.mjs socketPath).
-export function makeServer({ p = port(), log = (line) => console.log(line), events = {}, terminal = openTerminal, signin = openSignIn, handoff = openSignIn, github = probeGitHub, chat = {}, pr = {}, jira = {}, settings = {}, workers = {}, ptyd = ptydSocket() } = {}) {
+// `memory` passes options to the server's memory watch (desk-ui-timing.mjs memoryWatch): the tests' `rss()`,
+// and `everyMs` between samples.
+export function makeServer({ p = port(), log = (line) => console.log(line), events = {}, terminal = openTerminal, signin = openSignIn, handoff = openSignIn, github = probeGitHub, chat = {}, pr = {}, jira = {}, settings = {}, workers = {}, ptyd = ptydSocket(), memory = {} } = {}) {
   const origin = `http://${HOST}:${p}`;
   const hosts = new Set([`${HOST}:${p}`, `localhost:${p}`]);
   const sessions = new Map(); // session id -> { load, expires }
@@ -694,8 +704,16 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // Names this run of the server on every response, so Desk.app can tell a restart (which signed
   // everyone out) from the same server refusing it again. It grants nothing.
   const boot = randomBytes(8).toString('hex');
-  const feed = makeFeed(events);
   const clock = events.now ?? Date.now; // the feed's, which dates each model it reads
+  // The server's own resident memory, sampled every MEMORY_SAMPLE_MS and on each Health read. The feed's
+  // Health badge counts its warning too, and rebuilds when the warning starts or clears.
+  const mem = memoryWatch({ now: clock, ...memory });
+  const feed = makeFeed({ memory: () => mem.over(), ...events });
+  // The warning starts on the clock, between samples, so each sample compares it with the last one's.
+  let memWarned = false;
+  const sampleMemory = () => { mem.sample(); const warned = !!mem.over(); if (warned !== memWarned) { memWarned = warned; feed.changed(); } };
+  const memTimer = setInterval(sampleMemory, memory.everyMs ?? MEMORY_SAMPLE_MS);
+  memTimer.unref();
   // The Levers reads (desk-ui-levers.mjs), loaded with the first one: they import the Levers build.
   let levers = null;
   const leversOf = async () => (levers ??= (await import('./desk-ui-levers.mjs')).makeLevers({ now: clock }));
@@ -1632,7 +1650,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       const H = await import('./desk-ui-health.mjs');
       const { all } = await loadAll();
       const now = clock();
-      return send(res, 200, path === '/api/health' ? H.healthJson(all, { now }) : H.decisionsJson(all, { since: since && new Date(since).toISOString(), now }));
+      if (path === '/api/health') sampleMemory();
+      return send(res, 200, path === '/api/health' ? H.healthJson(all, { now, memory: mem.over(), restart: `launchctl kickstart -k ${domain()}/${LABEL}` }) : H.decisionsJson(all, { since: since && new Date(since).toISOString(), now }));
     } catch (e) { console.error(`desk-ui: ${path.slice(5)}: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
   }
 
@@ -2146,21 +2165,26 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   }
 
   // GET /api/costs/callers?days=7|14: every caller's tokens by day and over the window, from every
-  // session transcript (cache-report.mjs --json), read in a child so the server never waits on it, at most
-  // once per CALLERS_MS for each window; a read already running is shared.
-  const callers = new Map(); // days -> { at, read: Promise<{ status, body }> }
+  // session transcript (cache-report.mjs --json, through its saved index, so only bytes written since the
+  // last read are parsed), read in a child so the server never waits on it, at most once per CALLERS_MS
+  // for each window and only when asked for; a read already running is shared.
+  const callers = new Map(); // days -> { at, read: Promise<{ status, body }>, done }
   async function callersRead(res, params) {
     const days = Number(params.get('days') ?? 14);
     if (![7, 14].includes(days)) return refuse(res, 400, 'days', 'days is 7 or 14.');
     const had = callers.get(days);
-    if (!had || clock() - had.at >= CALLERS_MS) {
+    const fresh = !had || clock() - had.at >= CALLERS_MS;
+    cached(!fresh && had.done); // a read still running is shared, but not yet held
+    if (fresh) {
       const read = run(join(binDir(), 'cache-report.mjs'), ['--json', '--days', String(days)], { env: E.otherRepoEnv() }, READ_TIMEOUT_MS).then((r) => {
         try { if (r.exit === 0) return { status: 200, body: JSON.parse(r.stdout) }; } catch { /* not JSON */ }
         console.error(`desk-ui: callers: cache-report exited ${r.exit}: ${cutText(r.stderr.trim(), 300)}`);
         callers.delete(days);
         return { status: 500, body: { error: { code: 'read', message: "Could not read the session transcripts; see the server log." } } };
       });
-      callers.set(days, { at: clock(), read });
+      const entry = { at: clock(), read, done: false };
+      read.then(() => { entry.done = true; });
+      callers.set(days, entry);
     }
     const { status, body } = await callers.get(days).read;
     return send(res, status, body);
@@ -2448,7 +2472,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // One line per request: method, path and status only, never a header, a query or a body.
   const server = createServer((req, res) => {
     res.on('finish', () => log(`${new Date().toISOString()} ${req.method} ${cutText(String(req.url ?? '').split('?')[0], 200)} ${res.statusCode}`));
-    handle(req, res).catch(() => { if (!res.headersSent) refuse(res, 500, 'internal', 'Something went wrong.'); else res.destroy(); });
+    timeReads(req, res, () => handle(req, res)).catch(() => { if (!res.headersSent) refuse(res, 500, 'internal', 'Something went wrong.'); else res.destroy(); });
   });
   // A browser always sends Origin on an upgrade, so one without the app's is refused like a POST.
   server.on('upgrade', (req, socket) => {
@@ -2457,7 +2481,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     log(`${new Date().toISOString()} UPGRADE ${cutText(String(req.url ?? '').split('?')[0], 200)} ${cutText(status, 3)}`);
     socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\nX-Desk-Boot: ${boot}\r\n\r\n`);
   });
-  server.on('close', () => { clearInterval(appWatch); feed.stop(); broker.stop(); streams.stop(); terminals.stop(); });
+  server.on('close', () => { clearInterval(appWatch); clearInterval(memTimer); feed.stop(); broker.stop(); streams.stop(); terminals.stop(); });
   server.headersTimeout = 10_000;
   server.requestTimeout = 10_000;
   server.feed = feed;
@@ -2578,5 +2602,6 @@ if (isMain) {
   if (cmd === 'serve') await serve();
   else if (cmd === 'install') process.exit(await install());
   else if (cmd === 'uninstall') process.exit(uninstall());
-  else { console.error('usage: desk-ui.mjs serve | install | uninstall'); process.exit(2); }
+  else if (cmd === 'bench') process.exit(await (await import('./desk-ui-bench.mjs')).main(process.argv.slice(3), { port: port(), token: readToken, label: LABEL, domain }));
+  else { console.error('usage: desk-ui.mjs serve | install | uninstall | bench'); process.exit(2); }
 }
