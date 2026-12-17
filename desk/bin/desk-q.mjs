@@ -311,6 +311,7 @@ import {
   needsPinMigration,
   nextLoginFolder,
   readSubscriptions,
+  retiredFallbacks,
   signInParts,
   tilde,
 } from './logins.mjs';
@@ -1060,10 +1061,9 @@ export function interactive({
       if (!done && usageTab()) draw();
     });
   }
-  // After a check, an old file is migrated to account pins, and then each signed-in folder no account is
-  // pinned to yet is pinned, unused, as desk-env logins migrate and pin do. Each is tried once a
-  // session, so one that fails is not retried on every check; the check after it shows the result. A
-  // session that has added a login migrates nothing: the folder it added is the add flow's.
+  // After a check, an old file migrates to account pins (a stored Claude `fallback` row to unused), then each
+  // signed-in folder with no account pinned is pinned, unused, as desk-env logins migrate and pin do. Each is tried
+  // once a session; the next check shows the result. A session that added a login migrates nothing: that folder is the add flow's.
   const tried = new Set();
   function settleAccounts() {
     if (saving || !checked) return;
@@ -1071,7 +1071,7 @@ export function interactive({
     try { subs = readSubscriptions(subscriptionsPath()); } catch { return; }
     if (subs.errors.length) return;
     const pin = [...checked.values()].find((l) => l.tool === 'claude' && l.pinnable && !tried.has(`pin ${l.name}`));
-    const args = needsPinMigration(subs) ? (tried.has('migrate') ? null : ['migrate']) : pin ? ['pin', 'claude', pin.name] : null;
+    const args = needsPinMigration(subs) || retiredFallbacks(subs).length ? (tried.has('migrate') ? null : ['migrate']) : pin ? ['pin', 'claude', pin.name] : null;
     if (!args) return;
     tried.add(args[0] === 'migrate' ? 'migrate' : `pin ${pin.name}`);
     saveStarted();

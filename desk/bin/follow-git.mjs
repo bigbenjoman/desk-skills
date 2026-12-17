@@ -10,9 +10,9 @@
 // A no is never kept on disk (a commit not fetched yet, or not on the ref yet, may be later), and a ref
 // moved back (a force-push) no longer has the old tip on its line, so its commits are asked again.
 // Readers sharing the file can drop each other's entries on save; that only costs git questions.
-import { join } from 'node:path';
 import { repoStateOf } from './desk-env.mjs';
 import { openCache } from './read-cache.mjs';
+import { join } from 'node:path';
 
 const SHA40 = /^[0-9a-f]{40}$/;
 // An answer kept a month: a ticket's follow-on steps are settled well within that.
