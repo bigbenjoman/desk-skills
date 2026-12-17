@@ -69,10 +69,10 @@ t('AC8 a vendor passed over says why',
   text(F.fallbackRows({ ...chainOf(), vendors: [usable('go', 'OpenCode Go'), { vendor: 'codex', label: 'Codex', usable: false, why: 'codexmain is not signed in' }] }, FIXED)).at(-1),
   '                        Codex is skipped: codexmain is not signed in.');
 t('a vendor not yet checked shows as checking, not as usable',
-  text(F.fallbackRows({ ...chainOf(), vendors: [usable('go', 'OpenCode Go'), { ...usable('codex', 'Codex'), checked: false }] }, FIXED)).at(-1),
+  text(F.fallbackRows({ ...chainOf(), vendors: [usable('go', 'OpenCode Go'), { vendor: 'codex', label: 'Codex', usable: false, why: 'checking sign-in', checked: false }] }, FIXED)).at(-1),
   '                        Codex: checking whether desk can use it.');
 t('the editor says checking on that vendor',
-  text(F.orderLines(F.orderEditor(chainOf()), { ...chainOf(), vendors: [usable('go', 'OpenCode Go'), { ...usable('codex', 'Codex'), checked: false }] }, def)).find((l) => l.includes('Codex')),
+  text(F.orderLines(F.orderEditor(chainOf()), { ...chainOf(), vendors: [usable('go', 'OpenCode Go'), { vendor: 'codex', label: 'Codex', usable: false, why: 'checking sign-in', checked: false }] }, def)).find((l) => l.includes('Codex')),
   '  3  Codex               on    edits only · checking');
 t('AC8 off: the repos wait for Claude',
   text(F.fallbackRows(chainOf({}, { on: false }), FIXED)), ["  When Claude is full   off: its repos wait for Claude's reset.  Press o to change it."]);

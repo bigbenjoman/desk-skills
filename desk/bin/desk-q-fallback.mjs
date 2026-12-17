@@ -93,8 +93,8 @@ export function fallbackRows(chain, now, w = 104) {
   const since = st.since ? fbWhen(st.since, now) : null;
   if (st.active) lines.push(segLine([[ind, null], [`${FB_SHORT[st.active] ?? st.active} in use${since ? ` since ${since}` : ''}`, BOLD]]));
   else if (st.hold) lines.push(...leadLines(ind, [[`All full. ${firstBack(chain, now)}`, WARN]], w));
-  for (const x of vendors.filter((v) => v.usable && checking(v))) lines.push(...leadLines(ind, [[`${FB_LONG[x.vendor] ?? x.vendor}: checking whether desk can use it.`, GREY]], w));
-  for (const x of vendors.filter((v) => !v.usable)) lines.push(...leadLines(ind, [[`${FB_LONG[x.vendor] ?? x.vendor} is skipped${x.why ? `: ${x.why}` : ''}.`, GREY]], w));
+  for (const x of vendors.filter(checking)) lines.push(...leadLines(ind, [[`${FB_LONG[x.vendor] ?? x.vendor}: checking whether desk can use it.`, GREY]], w));
+  for (const x of vendors.filter((v) => !v.usable && !checking(v))) lines.push(...leadLines(ind, [[`${FB_LONG[x.vendor] ?? x.vendor} is skipped${x.why ? `: ${x.why}` : ''}.`, GREY]], w));
   if (chain.problem) lines.push(...leadLines(ind, [[`${chain.problem}. desk reads it as ${chain.order.join(',') || 'none'}.`, WARN]], w));
   return lines;
 }
@@ -132,7 +132,7 @@ export function orderLines(ed, chain, def, w = 104) {
   const rows = ed.items.map((x, i) => {
     const why = chain?.vendors?.find((c) => c.vendor === x.vendor);
     const note = x.vendor === 'codex' ? 'edits only' : '';
-    const skip = !x.use || !why ? '' : !why.usable ? `skipped${why.why ? `: ${why.why}` : ''}` : checking(why) ? 'checking' : '';
+    const skip = !x.use || !why ? '' : checking(why) ? 'checking' : !why.usable ? `skipped${why.why ? `: ${why.why}` : ''}` : '';
     return segLine([cur(i + 1), [x.use ? `${++n}  ` : '-  ', x.use ? null : GREY], [pad(cut(fbLabel(chain, x.vendor), 18), 20), x.use ? null : GREY], onOff(x.use),
       ...(note || skip ? [[`   ${[note, skip].filter(Boolean).join(' · ')}`, GREY]] : [])]);
   });
