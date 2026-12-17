@@ -310,9 +310,6 @@ import {
   SUPERVISOR_MARK,
   addSpecs,
   checkPatch,
-  checksEnv,
-  checksProfile,
-  checksSandbox,
   codedBy,
   commitMessage,
   configQuestion,
@@ -326,8 +323,6 @@ import {
   prBody as codexPrBody,
   prePushFailure,
   prePushQuestion,
-  probeCommand,
-  probeFault,
   sandboxQuestion,
   secretQuestion,
   secretsIn,
@@ -756,6 +751,7 @@ import {
   advanceCloud,
   cloudEtaOf,
 } from './pass/cloud-advance.mjs';
+import { checksBox } from './pass/codex-checks.mjs';
 import {
   decideCrashedUploads,
   withCrashedBodies,
@@ -1450,7 +1446,6 @@ import {
   openSync,
   readFileSync,
   readdirSync,
-  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -4157,37 +4152,11 @@ function publishCodexPatch(t) {
   if (base.ok) {
     mkdirSync(dirname(script), { recursive: true });
     writeFileSync(script, `${base.out}\n`);
-    // The checks run code the patch can change, so they run back inside Codex's sandbox (checksSandbox,
-    // under checksProfile: no network, writes only to the worktree, the system temporary folders, this
-    // run's own empty HOME and TMPDIR, and the test lock's folder) and in checksEnv, never with the pass's
-    // environment, HOME or git and gh sign-ins.
-    const run = join(STATE, 'codex-checks', `${t.key}.run`);
-    rmSync(run, { recursive: true, force: true });
-    const home = join(run, 'home');
-    const tmp = join(run, 'tmp');
-    const codexHome = join(STATE, 'codex-checks', 'codex-home');
-    for (const d of [home, tmp, codexHome]) mkdirSync(d, { recursive: true });
-    const lockDir = process.env.DESK_LOCK_DIR || '/tmp';
-    const realOr = (p) => { try { return realpathSync(p); } catch { return p; } };
-    writeFileSync(join(codexHome, 'config.toml'), checksProfile([realOr(run), realOr(lockDir)]));
-    const box = (command) => checksSandbox({ command, wt });
-    if (!box([])) return parkAgain(prePushQuestion(t.key, `scripts/desk/pre-push.sh --head (Codex has no sandbox command on ${process.platform} to run it in)`, committed), `its Codex patch is committed, but its pre-push checks have no sandbox to run in on ${process.platform}: parked, nothing pushed`);
-    const env = checksEnv(process.env, { home, tmp, ghDir: join(home, '.config', 'gh'),
-      paths: { DESK_HOME: E.deskHome(), DESK_CONFIG_ROOT: E.deskConfigRoot(), DESK_SKILLS_DIR: E.skillsDir(), DESK_LOCK_DIR: lockDir, CODEX_HOME: codexHome } });
-    // Before the checks, a probe proves the sandbox applies those limits: a codex whose sandbox command
-    // cannot parks naming its version, and nothing runs unsandboxed. Its allowed write goes to HOME, which
-    // only the profile's own entries make writable (:workspace already allows TMPDIR).
-    const allowed = join(home, 'probe-allowed');
-    const denied = join(STATE, 'codex-checks', `${t.key}.probe-escaped`);
-    rmSync(denied, { force: true });
-    const probe = box(probeCommand(allowed, denied));
-    const tried = shOut(probe.bin, probe.args, { cwd: wt, timeout: 60 * 1000, env });
-    const fault = probeFault({ ran: tried.ok, out: tried.out, wrote: existsSync(allowed), escaped: existsSync(denied) });
-    for (const f of [allowed, denied]) rmSync(f, { force: true });
-    if (fault) {
-      const v = shOut('codex', ['--version'], { timeout: 30 * 1000, env });
-      return parkAgain(sandboxQuestion(t.key, v.ok ? lastLine(v.out) : null, fault, committed), `its Codex patch is committed, but its codex cannot sandbox its pre-push checks (${fault}): parked, nothing pushed`);
-    }
+    // The checks run code the patch can change: in Codex's sandbox, proved by a probe first (pass/codex-checks.mjs).
+    const sb = checksBox({ key: t.key, wt, state: STATE, run: shOut, paths: { DESK_HOME: E.deskHome(), DESK_CONFIG_ROOT: E.deskConfigRoot(), DESK_SKILLS_DIR: E.skillsDir() } });
+    if (sb.none) return parkAgain(prePushQuestion(t.key, `scripts/desk/pre-push.sh --head (Codex has no sandbox command on ${process.platform} to run it in)`, committed), `its Codex patch is committed, but its pre-push checks have no sandbox to run in on ${process.platform}: parked, nothing pushed`);
+    if (sb.fault) return parkAgain(sandboxQuestion(t.key, sb.version, sb.fault, committed), `its Codex patch is committed, but its codex cannot sandbox its pre-push checks (${sb.fault}): parked, nothing pushed`);
+    const { box, env } = sb;
     // The probe's time comes off the checks', so the minute kept for the pass's end stays kept.
     // Whole milliseconds: Node refuses a fractional timeout before it starts the command.
     const checkRoom = Math.floor(Math.min(room, limit ? limit - performance.now() - 60 * 1000 : Infinity));
