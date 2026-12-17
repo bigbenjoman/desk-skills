@@ -575,6 +575,7 @@ export function vendorFallback() {
 // order vendorOrderOf refuses, or a list entry that is not one word, writes nothing.
 //   -> { refused: string | null }
 export const FALLBACK_REFUSED_PREFIX = 'desk-env subscription fallback: refused: ';
+/** @param {{ on?: boolean, order?: string | string[] }} [opts] */
 export function setVendorFallback({ on, order } = {}) {
   const rows = [];
   if (order !== undefined) {
