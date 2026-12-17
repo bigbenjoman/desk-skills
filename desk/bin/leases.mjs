@@ -1117,22 +1117,30 @@ const keptLog = (dir) => parsedFile('lease log start', logStartFile(dir), () => 
   return { ...k, clashes: Array.isArray(k.clashes) ? k.clashes : [] };
 });
 const emptyLog = () => ({ first: null, restarted: null, clashes: [], peaks: [] });
-// Adds the log lines in `text` to `log` (readLog's shape).
+// Adds the log lines in `text` to `log` (readLog's shape). Only a line that can change it is parsed: every
+// line until `first` is set, then only those holding one of the marks, found by searching the text for
+// each, never by splitting every line of a log that runs to megabytes. Lines are folded in log order.
+const lineEnd = (text, at) => { const n = text.indexOf('\n', at); return n === -1 ? text.length : n; };
 function foldLog(log, text) {
-  for (const line of text.split('\n')) {
-    if (!line.trim()) continue;
-    const at = log.first == null || line.includes('"would-refuse"') || line.includes(`"${TRIAL_EVENT}"`) || line.includes('"peak_rss_gb"');
-    if (!at) continue;
-    let e;
-    try { e = JSON.parse(line); } catch { continue; }
-    const t = Date.parse(e?.at);
-    if (!Number.isFinite(t)) continue;
-    if (!(e.kind === 'slot' && e.id === undefined)) log.first ??= t;
-    if (e.event === TRIAL_EVENT) log.restarted = Math.max(log.restarted ?? t, t);
-    else if (e.event === 'would-refuse' && KINDS.includes(e.kind)) log.clashes.push(e);
-    else if (e.event === 'release' && typeof e.peak_rss_gb === 'number') log.peaks.push(e);
+  let at = 0;
+  for (; log.first == null && at < text.length; at = lineEnd(text, at) + 1) foldLine(log, text.slice(at, lineEnd(text, at)));
+  const starts = new Set();
+  for (const mark of ['"would-refuse"', `"${TRIAL_EVENT}"`, '"peak_rss_gb"']) {
+    for (let i = text.indexOf(mark, at); i !== -1; i = text.indexOf(mark, i + mark.length)) starts.add(text.lastIndexOf('\n', i) + 1);
   }
+  for (const s of [...starts].sort((a, b) => a - b)) foldLine(log, text.slice(s, lineEnd(text, s)));
   return log;
+}
+function foldLine(log, line) {
+  if (!line.trim()) return;
+  let e;
+  try { e = JSON.parse(line); } catch { return; }
+  const t = Date.parse(e?.at);
+  if (!Number.isFinite(t)) return;
+  if (!(e.kind === 'slot' && e.id === undefined)) log.first ??= t;
+  if (e.event === TRIAL_EVENT) log.restarted = Math.max(log.restarted ?? t, t);
+  else if (e.event === 'would-refuse' && KINDS.includes(e.kind)) log.clashes.push(e);
+  else if (e.event === 'release' && typeof e.peak_rss_gb === 'number') log.peaks.push(e);
 }
 // What each log file's whole lines held when last read, by path: { round, ino, offset, edge, log }, `edge`
 // the bytes just before `offset`. A read adds only the lines appended since, and starts the file again

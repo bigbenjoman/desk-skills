@@ -5401,15 +5401,15 @@ export function archiveSession(r, t, now = Date.now()) {
 // The worker slots a batch's ready tickets start in: its own number, or with §3b "Borrow idle workers"
 // on, as many more as the pass's own plan would borrow (borrow.mjs borrowPlan, after the other live
 // batches' first claims on the machine's free slots), and never above the cap the last pass ran under
-// (capNow). The other batches are read once a build, as the pass reads them (otherBatches), and while
-// reads are held once until the next reread.
+// (capNow). Every batch is read once a build, not once for each batch, as the pass reads them (otherBatches),
+// and while reads are held once until the next reread; a batch's others are every one but its own queue.
 const borrows = (r) => { try { return borrowSetting(repoConfigValue(r.slug, 'borrow-idle')).on; } catch { return false; } };
+const everyBatch = () => heldFile(['desk-q borrow batches'], () => remember(['desk-q borrow batches'], () => {
+  try { const qs = withUnstarted(otherQueues({}), liveSessions); return otherBatches({ queues: qs }).map((b, i) => ({ b, path: resolve(qs[i].path) })); } catch (e) { return { error: e.message }; }
+}));
 const othersOf = (r) => {
-  const key = ['desk-q borrow others', r.slug, r.batch ?? null];
-  return heldFile(key, () => remember(key, () => {
-    const self = r.queuePath ?? batchPaths(r.slug, r.batch ?? null).queue;
-    try { return otherBatches({ self, queues: withUnstarted(otherQueues({ self }), liveSessions) }); } catch (e) { return [{ slug: r.slug, error: e.message }]; }
-  }));
+  const all = everyBatch(), self = resolve(r.queuePath ?? batchPaths(r.slug, r.batch ?? null).queue);
+  return all.error ? [{ slug: r.slug, error: all.error }] : all.filter((o) => o.path !== self).map((o) => o.b);
 };
 // With borrowing off too, a live batch of higher Batch priority below its own number with ready tickets
 // takes the free machine slots first, as the pass's plan yields them (`yielded`).

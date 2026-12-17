@@ -155,6 +155,31 @@ const counted = (file) => () => { parses += 1; return JSON.parse(readFileSync(fi
 }
 
 {
+  // The log is searched for the lines that can change what it reads, not split line by line: each is
+  // still read once, in log order, a line with two marks included, and the start is the first line but
+  // a bare slot line, whatever marks the lines before it hold.
+  const dir = join(S, 'marks');
+  mkdirSync(dir, { recursive: true });
+  const line = (e) => `${JSON.stringify(e)}\n`;
+  const at = (d) => `2026-12-${String(d).padStart(2, '0')}T10:00:00.000Z`;
+  writeFileSync(logFile(dir), [
+    line({ at: at(1), kind: 'slot', event: 'release', peak_rss_gb: 1 }),
+    '\n',
+    line({ at: at(2), event: 'grant', kind: 'port', id: 'G1' }),
+    line({ at: at(3), event: 'grant', kind: 'port', id: 'G2' }),
+    line({ at: at(4), event: 'would-refuse', kind: 'port', id: 'C1', peak_rss_gb: 9 }),
+    '{"event":"would-refuse","not json\n',
+    line({ at: at(5), event: 'release', kind: 'test', id: 'R1', peak_rss_gb: 2.5 }),
+    line({ at: at(6), event: 'trial' }),
+    line({ at: at(7), event: 'would-refuse', kind: 'port', id: 'C2' }),
+    line({ at: at(8), event: 'would-refuse', kind: 'not-a-kind', id: 'X' }),
+  ].join(''));
+  const log = readLog({ dir });
+  t('the log\'s start, restart, clashes and peaks are read from the marked lines alone', [log.first, log.restarted, log.clashes.map((e) => e.id), log.peaks.map((e) => e.peak_rss_gb)],
+    [Date.parse(at(2)), Date.parse(at(6)), ['C1', 'C2'], [1, 2.5]]);
+}
+
+{
   // The not-now register and a batch's triage records, read on every build, are parsed once while unchanged.
   const state = join(S, 'reg-state');
   mkdirSync(join(state, 'triage'), { recursive: true });
