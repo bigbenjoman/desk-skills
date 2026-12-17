@@ -112,6 +112,16 @@ const run = (...a) => execFileSync('node', [BIN, ...a], { encoding: 'utf8', env 
 t('design-dir reads the value column', run('get', 'design-dir'), 'docs/design/');
 t('breakpoints lists every width', run('list', 'breakpoints'), '375 | 768 | 1024 | 1280 | 1920');
 t('design-system lists every file', run('list', 'design-system'), 'src/styles/tokens.css | DESIGN.md');
+t('DS-1290 AC10 a config with no cloud-design-fetch row reads unknown', run('get', 'cloud-design-fetch'), 'unknown');
+{
+  const fetchRow = (v) => {
+    const c = join(T, 'cloud-fetch.md');
+    writeFileSync(c, `## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Cloud sessions fetch design refs | \`unknown\` | \`${v}\` |\n`);
+    return execFileSync('node', [BIN, 'get', 'cloud-design-fetch'], { encoding: 'utf8', env: { ...env, DESK_CONFIG: c } }).trim();
+  };
+  t('DS-1290 a set cloud-design-fetch row reads as set', [fetchRow('yes'), fetchRow('no'), fetchRow('unknown')].join(' '), 'yes no unknown');
+  t('DS-1290 a cloud-design-fetch value other than yes or no reads unknown', [fetchRow('TODO'), fetchRow('maybe')].join(' '), 'unknown unknown');
+}
 
 // `none` stands alone: beside another item it is a note in backticks, refused rather than run.
 const tool = join(T, 'tool.md');
@@ -1271,6 +1281,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
   const ADDED_ROWS = [
     'test-signin|4|Test sign-in', // DS-804
     'tz-test-cmd|4|Timezone tests', // DS-1605
+    'roadmap-page|4|Roadmap page', // DS-1698
     'other-names|0|Other names', // DS-805
     'harm-swap-growth|3b|Swap growth that holds spawns (GB)', // DS-848
     'harm-tmpfs|3b|tmpfs /tmp size that holds spawns (GB)', // DS-848
@@ -1342,6 +1353,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'promotion-cmd|4|Promotion command', // DS-1164
     'promotion-standing-item|4|Promotion: standing item', // DS-1164
     'cloud-idle-nudge|3b|Nudge an idle cloud session after (minutes)', // issue-1974
+    'cloud-design-fetch|3b|Cloud sessions fetch design refs', // DS-1290
     'stall-restart|3b|Restart a hung worker', // DS-1105
     'progress-run-aware|3b|Progress clock pauses for test runs', // DS-1653
     'smoke-tier|4|Smoke tier', // DS-1176
@@ -1411,7 +1423,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     ['whole', '4', 'four', false], ['whole-or-none', 'none', '-1', false], ['sentry-rule', 'is:unresolved; events >= 1; users >= 1', 'is:unresolved', false], ['promotion-slice', '5', '11', false],
     ['number', '1.5', 'soon', false], ['number-or-off', 'off', 'on', false], ['gb', '16', '0', false], ['port', '3228', '70000', false],
     ['subagent-cap', 'no cap', 'lots', false], ['concurrency', '2 / 3', 'two', false], ['times', '08:00, 17:00', 'morning', false],
-    ['yes-no', 'no', 'maybe', false], ['on-off', 'on', 'yes', false], ['tracker', 'none', 'linear', false],
+    ['yes-no', 'no', 'maybe', false], ['yes-no-unknown', 'unknown', 'maybe', false],['on-off', 'on', 'yes', false], ['tracker', 'none', 'linear', false],
     ['merge-method', 'rebase', 'squash-merge', false], ['suite-weight', 'heavy', 'medium', false], ['related-large-runs', 'ci', 'remote', false], ['full-lint', 'ci', 'remote', false],['status-table', 'quiet', 'loud', false], ['queue-priority', 'strict', 'high', false],
     ['placed-order', 'move-and-say', 'move', false], ['overlap-holds', 'start', 'starts', false], ['done-when', 'production', 'deploy', false], ['off-shadow-on', 'shadow', 'dry-run', false], ['off-dry-on', 'dry', 'shadow', false], // DS-1189
     ['batches-run-by', 'session', 'cron', false], ['batch-priority', 'high', 'urgent', false], ['ai-attribution', 'allowed', 'sometimes', false], ['dependabot-merge', 'minor', 'major', false], ['regex', 'KAN-[0-9]+', 'KAN-[0-9', false],

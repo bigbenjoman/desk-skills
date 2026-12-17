@@ -17,6 +17,7 @@ import { uptime } from 'node:os';
 import { join, resolve } from 'node:path';
 import * as E from './desk-env.mjs';
 import { startDue } from './base-fix.mjs';
+import { holds, pidFileMs } from './dir-lock.mjs';
 import { batchConcurrency, describeCrash, readJsonOrRefuse } from './batch-state.mjs';
 import { namedBatches } from './batches.mjs';
 import { whole } from './leases.mjs';
@@ -204,6 +205,7 @@ export const queueLive = (o, { now = Date.now(), stateRoot = join(E.HOME, '.desk
 // batch, then its named batches (this repo's own included), in slug order. Each is
 // { slug, batch, path, q } or { slug, batch, path, error } for one that cannot be read or is not a
 // queue, `batch` null for a standing batch.
+/** @param {{ self?: string, home?: string }} [opts] */
 export function otherQueues({ self, home = E.deskHome() } = {}) {
   const dir = join(home, 'repos');
   const out = [];
@@ -388,6 +390,7 @@ export function repoBudget({ batch = null, running, wanted = 0, last = null, urg
 // this computer last started (DESK_BOOT_TIME stands in for it, as in pass.mjs).
 // `urgentOf(stateDir, ticket)` (pass/budget.mjs deskTierIn) says whether a ready ticket unblocks desk's own
 // health: their count is `urgent`, which repoBudget deals to first.
+/** @param {{ self?: string, now?: number, home?: string, stateRoot?: string, queues?: any[], bootMs?: number, sideOf?: (slug: string) => number, urgentOf?: (stateDir: string, ticket: any) => boolean }} [opts] */
 export function otherBatches({ self, now = Date.now(), home = E.deskHome(), stateRoot = join(E.HOME, '.desk-autopilot'), queues = otherQueues({ self, home }),
   bootMs = bootTime(process.env.DESK_BOOT_TIME, Date.now(), uptime()), sideOf = () => 0, urgentOf = () => false } = {}) {
   return queues.map(({ slug, batch = null, path, q, error, unstarted }) => {
@@ -576,8 +579,7 @@ export async function takeBorrowLock({ dir = E.lockDir(), name = 'desk-borrow.lo
 export function tryBorrowLock({ dir = E.lockDir(), name = 'desk-borrow.lock.d', pid = process.pid } = {}) {
   const path = join(dir, name);
   const holder = () => { try { return Number(readFileSync(join(path, 'pid'), 'utf8').trim()) || null; } catch { return null; } };
-  const alive = (p) => { try { process.kill(p, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
-  const stale = () => { const p = holder(); try { return p ? !alive(p) : Date.now() - statSync(path).mtimeMs > 60000; } catch { return false; } };
+  const stale = () => { const p = holder(); try { return p ? !holds(p, pidFileMs(path)) : Date.now() - statSync(path).mtimeMs > 60000; } catch { return false; } };
   // Takers that all saw the same stale lock must not each remove "the lock", or a slower one removes
   // the lock a faster one has just taken. So clearing takes its own lock and looks again under it
   // (queue.mjs's rule). A clearing lock older than 5 seconds is a clearer that died mid-clear.

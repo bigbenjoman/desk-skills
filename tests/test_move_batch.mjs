@@ -205,6 +205,9 @@ const staying = {
   'stuck-intervals.jsonl': '{"key":"K-1","batch":null,"cause":"usage","start":"then","end":null}\n',
   'stuck-passes.json': '{}',
   'stuck-links.json': '{}',
+  // The repo's record of each supervisor round, and a trim of it in progress (supervisor.mjs noteRound).
+  'supervisor.rounds.jsonl': '{"at":"then","steps":{}}\n',
+  'supervisor.rounds.jsonl.tmp.4242': '{"at":"then","steps":{}}\n',
   'ref/acme__web/f.txt': 'a read-only clone is the repo\'s, not a batch\'s\n',
   'batches/OTHER/parks/O-1.json': '{"question":"other batch"}',
 };

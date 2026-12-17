@@ -240,6 +240,20 @@ t('the release trip reads the watch\'s own lines', [matches('release-trip', 'rel
 t('the record job is read on main pushes that passed', [flow('ci-record').evidence.branch, flow('ci-record').evidence.event, flow('ci-record').evidence.conclusion], ['main', 'push', 'success']);
 check([row('w', { kind: 'workflow', workflow: 'tests.yml', repo: '<home-repo>', branch: 'main', event: 'push' })], ctx);
 t('a workflow row with a branch and an event asks gh for only those runs', ghCalls.at(-1).startsWith('run list --repo o/home --workflow tests.yml --branch main --event push'), true);
+// A GitHub that filters by --status as gh does, over 40 newer failed or cancelled runs and one older that passed.
+const mainRuns = [...Array.from({ length: 40 }, (_, i) => ({ createdAt: new Date(now - (i + 1) * 600_000).toISOString(), conclusion: i % 2 ? 'failure' : 'cancelled' })),
+  { createdAt: '2026-12-08T09:00:00Z', conclusion: 'success' }];
+const runsGh = (runs) => (args) => {
+  ghCalls.push(args.join(' '));
+  const want = args[args.indexOf('--status') + 1], limit = Number(args[args.indexOf('--limit') + 1]);
+  return runs.filter((r) => !args.includes('--status') || r.conclusion === want).slice(0, limit);
+};
+const record = check([flow('ci-record')], { ...ctx, gh: runsGh(mainRuns) })[0];
+t('DS-1666 AC1 the record check finds a passing main push run behind newer failed and cancelled ones',
+  [record.state, record.last, ghCalls.at(-1)], ['ok', '2026-12-08T09:00:00.000Z', 'run list --repo o/home --workflow tests.yml --branch main --event push --status success --limit 1 --json createdAt,conclusion']);
+const noRecord = check([flow('ci-record')], { ...ctx, gh: runsGh(mainRuns.slice(0, 40)) })[0];
+t('DS-1666 AC1 with no passing main push run, the check is never and names the repo it searched',
+  [noRecord.state, noRecord.why], ['never', 'no workflow evidence: a success push run of tests.yml on main in o/home']);
 
 // The loop re-arm and the install reload over scratch evidence.
 const L = join(dirs.state, 'loop-tick.json');
