@@ -142,6 +142,9 @@ function sessionTree(procs, chain) {
 }
 
 const startOf = (p, now) => now - (etimeSeconds(p.etime) ?? 0) * 1000;
+// Whether ps row p is still the process that started at `start` (ms), not a reused pid: etime is whole
+// seconds, so starts within 2 s are the same.
+const sameStart = (p, start, now) => Math.abs(startOf(p, now) - start) <= 2000;
 
 // Who holds the lock the run waits on, as with-lock.sh names them.
 function holderNow(w) {
@@ -174,7 +177,7 @@ function follow(wrappers) {
     let procs;
     try { procs = liveRows(); } catch { return; }
     const now = Date.now();
-    const same = (w) => procs.find((p) => p.pid === w.pid && Math.abs(startOf(p, now) - w.start) <= 2000);
+    const same = (w) => procs.find((p) => p.pid === w.pid && sameStart(p, w.start, now));
     // A pid exec'd into the command after all is no longer a wrapper: what runs under it is the command.
     const left = wrappers.map(same).filter((p) => p && WRAPPER.test(p.args)).map((p) => p.pid);
     if (!left.length) return;
@@ -217,7 +220,7 @@ export function main(argv = process.argv.slice(2), { out = console.log, err = co
   // The holders now: those still running as the same processes, followed through `procs`; or a fresh
   // read when none is (none found yet, or all gone) or the last is RECHECK_MS old. Null when unreadable.
   const holders = (procs, now) => {
-    const live = held.filter((h) => procs.some((p) => p.pid === h.pid && Math.abs(startOf(p, now) - h.start) <= 2000)).map((h) => h.pid);
+    const live = held.filter((h) => procs.some((p) => p.pid === h.pid && sameStart(p, h.start, now))).map((h) => h.pid);
     if (live.length && now - heldAt < recheck) return live;
     const pids = fileHolders(a.file);
     if (pids == null) return null;
@@ -235,7 +238,7 @@ export function main(argv = process.argv.slice(2), { out = console.log, err = co
     if (a.pid != null) {
       const me = procs.find((p) => p.pid === a.pid);
       if (me && started == null) started = startOf(me, now);
-      roots = me && Math.abs(startOf(me, now) - started) <= 2000 ? [a.pid] : [];
+      roots = me && sameStart(me, started, now) ? [a.pid] : [];
     } else {
       roots = holders(procs, now);
       if (roots == null) { err('desk-wait: neither lsof nor /proc can say which processes hold the output file'); return null; }
