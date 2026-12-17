@@ -26,6 +26,7 @@ import { inputOf } from './levers-refresh.mjs';
 import { KEPT_STATES, TESTING_STATES } from './lever-registry.mjs';
 import { STAGES, fmt } from './merge-stages.mjs';
 import { causeName, fmtHours } from './stuck-time.mjs';
+import { cached } from './desk-ui-timing.mjs';
 
 const PAGE = /^(?:(overview|levers|trends)|changes(?:-([1-9]\d{0,3}))?|lever-([A-Za-z0-9][A-Za-z0-9_-]{0,63}))$/;
 const LAST_CHANGES = 5;
@@ -51,6 +52,7 @@ export function makeLevers({ dir = () => leversDir(), now = Date.now } = {}) {
     const key = `${st.mtimeMs}:${st.size}`;
     const had = parsed.get(file);
     if (had?.key === key) return had.value;
+    cached(false); // a hit is the route's to claim (ops), as the Inbox and a page read more than this
     const value = JSON.parse(readFileSync(file, 'utf8'));
     parsed.set(file, { key, value });
     return value;
@@ -117,11 +119,14 @@ export function makeLevers({ dir = () => leversDir(), now = Date.now } = {}) {
     }
   }
 
+  // A hit while view.json is the copy already parsed: nothing else is read.
   function ops() {
+    cached(true);
     try {
       const view = read(join(dir(), 'view.json'));
       return { status: 200, json: { generated_at: view.generated_at, merge: mergeFold(view.panels?.merge_stages), parked: parkedFold(view.panels?.stuck_time) } };
     } catch (e) {
+      cached(false);
       return { status: 503, json: { error: { code: e.code === 'ENOENT' ? 'unbuilt' : 'unread', message: e.code === 'ENOENT' ? 'Levers hasn’t been built yet, so there are no merge times to show.' : `view.json couldn’t be read (${e.message}).` } } };
     }
   }

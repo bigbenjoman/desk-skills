@@ -23,6 +23,7 @@ import * as E from './desk-env.mjs';
 import { lastBeat, liveBeat } from './borrow.mjs';
 import { newBuild } from './build-memo.mjs';
 import { offThread } from './desk-ui-offthread.mjs';
+import { cached } from './desk-ui-timing.mjs';
 
 const DEBOUNCE_MS = 250;
 const TICK_MS = 5000;
@@ -64,9 +65,10 @@ const scratch = (n) => (/\.lock(\.d)?$/.test(n) && !DRIVER_LOCKS.has(n)) || /\.p
 // with the clock), and each batch's heartbeat liveness, which the clock tick checks.
 // It is built in a worker thread (buildModel), since loadRepos reads synchronously throughout and would
 // otherwise hold every request behind it; `checkin.of` is made here, as no function crosses back.
+// `memory` is the server's memory warning (desk-ui-timing.mjs memoryWatch over()), which the Health badge counts.
 let modelThread = null;
-export async function readModel(now) {
-  const { slugs, checkinId, ...m } = await (modelThread ??= offThread(import.meta.url, 'buildModel'))(now);
+export async function readModel(now, { memory = null } = {}) {
+  const { slugs, checkinId, ...m } = await (modelThread ??= offThread(import.meta.url, 'buildModel'))(now, memory);
   const H = await import('./desk-ui-health.mjs');
   return { ...m, checkin: { id: checkinId, of: (at) => H.latestCheckin(slugs, at)?.id ?? null } };
 }
@@ -74,12 +76,12 @@ export async function readModel(now) {
 // `checkin`. It is read as one build (build-memo.mjs newBuild), as desk-q reads a view: each git, ps or
 // claude question is asked once however many repos, tickets and steps ask it, where unmemoised every
 // follow step's gate asked git for the same refs again (hundreds of blocking spawns a rebuild).
-export async function buildModel(now) {
+export async function buildModel(now, memory = null) {
   const Q = await import('./desk-q-model.mjs');
   const H = await import('./desk-ui-health.mjs');
-  return newBuild(() => readAll(Q, H, now));
+  return newBuild(() => readAll(Q, H, now, memory));
 }
-function readAll(Q, H, now) {
+function readAll(Q, H, now, memory) {
   E.forgetReads(); // the server outlives edits to the machine profile and configs
   const repos = Q.loadRepos(now);
   const { lines, generated_at, ...body } = Q.homeJson(repos, { all: true, now });
@@ -95,7 +97,7 @@ function readAll(Q, H, now) {
   const batches = repos.filter((r) => r.queuePath).map((r) => ({ stateDir: r.stateDir, queuePath: r.queuePath, live: !!r.live }));
   // The sidebar's Health and Decisions badges (desk-ui-health.mjs). A read that fails leaves them out,
   // never the model.
-  try { Object.assign(body, H.badges(repos, { now })); } catch (e) { console.error(`desk-ui: events: badges: ${e.message}`); }
+  try { Object.assign(body, H.badges(repos, { now, memory })); } catch (e) { console.error(`desk-ui: events: badges: ${e.message}`); }
   const slugs = repos.map((r) => r.slug).filter(Boolean);
   // `wire` is the listing itself, which desk-q reads (GET /api/model); no event or snapshot carries it.
   return { at: now, body, tickets, batches, slugs, checkinId: H.latestCheckin(slugs, now)?.id ?? null, wire: Q.modelWire(repos, now) };
@@ -105,7 +107,8 @@ function readAll(Q, H, now) {
 // worker thread (loadWire) and brought back as desk-q reads desk-ui's (modelWire, then modelRepos), so
 // no screen's load holds the server's other requests. A view built from the listing is built there too,
 // as its needs count asks git (needs-you's follow gates) and its slots ask ps (never-started.mjs, the
-// pass lock's holder): with `health` (a time), `health`, /api/health's answer at that time; with `home`
+// pass lock's holder): with `health` (healthJson's options: { now, memory, restart }), `health`,
+// /api/health's answer; with `home`
 // (a time), `home`, the Repos screen's rows and the machine's room (homeView); with `queue`
 // ({ id, at }), `queue`, that Queue's page and controls (queueView); with `ticket` ({ slug, key, at }),
 // `ticket`, that ticket's page (ticketView), whose wait and forecast ask ps as a Queue's slots do; with
@@ -127,7 +130,7 @@ export async function loadWire(now, health, { home = null, queue = null, ticket 
   return newBuild(() => {
     E.forgetReads();
     const repos = Q.loadRepos(now);
-    return { wire: Q.modelWire(repos, now), health: H ? H.healthJson(repos, { now: health }) : null,
+    return { wire: Q.modelWire(repos, now), health: H ? H.healthJson(repos, health) : null,
       home: home == null ? null : homeView(Q, repos, home), queue: queue == null ? null : queueView(Q, repos, queue.id, queue.at),
       ticket: B ? ticketView(Q, B, repos, ticket) : null, usage: usage == null ? null : usageLogins(Q, repos, usage) };
   });
@@ -226,7 +229,7 @@ export function openStream(res, headers = {}) {
 // alone has changed it (livenessMoved), `now` is the clock both read, and `onBuild(at)` hears when each
 // rebuild starts (the tests count them). Timers never hold the process open.
 export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.now, roots = stateRoots, debounceMs = DEBOUNCE_MS,
-  tickMs = TICK_MS, pingMs = PING_MS, ring = RING, onBuild = () => {}, onError = (e) => console.error(`desk-ui: events: ${e.message}`) } = {}) {
+  memory = () => null, tickMs = TICK_MS, pingMs = PING_MS, ring = RING, onBuild = () => {}, onError = (e) => console.error(`desk-ui: events: ${e.message}`) } = {}) {
   // `lastBuild` is on the monotonic clock, so a wall-clock jump never stretches the debounce.
   let model = null, rev = 0, dirty = false, timer = null, building = null, lastBuild = -Infinity, lastEnd = -Infinity, rebuilds = 0, ticker = null, started = false, stopped = false;
   const held = []; // the last `ring` events: { id, event, data }
@@ -261,7 +264,7 @@ export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.
     rebuilds += 1;
     onBuild(Date.now());
     try {
-      const next = await build(now());
+      const next = await build(now(), { memory: memory() });
       keepWire(model, next, (await import('./desk-q-model.mjs')).REREAD_MS);
       if (!model) rev += 1; // the first model is a revision of its own, which only a snapshot carries
       else for (const c of diff(model, next)) publish(c.event, c.data);
@@ -331,17 +334,23 @@ export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.
   async function current({ fresh = false, within = null } = {}) {
     start();
     const asked = rebuilds; // a rebuild started after this read was asked for is fresh enough
+    // Whether the answer is the model already built, waiting on no rebuild (desk-ui-timing.mjs cached):
+    // one the cap answers while a rebuild carries on is.
+    let built = true;
     const read = (async () => {
       if (fresh && model) await debounced();
-      if (building) await building;
-      if (!model || (fresh && rebuilds === asked)) await run();
-      else if (dirty && !stopped) await new Promise((r) => waiting.push(r));
-      return model;
+      if (building) { built = false; await building; }
+      if (!model || (fresh && rebuilds === asked)) { built = false; await run(); }
+      else if (dirty && !stopped) { built = false; await new Promise((r) => waiting.push(r)); }
+      return { m: model, late: false };
     })();
-    if (within == null || !model) return read;
     let cap = null;
-    const late = new Promise((r) => { cap = setTimeout(() => r(model), within); cap.unref?.(); });
-    try { return await Promise.race([read, late]); } finally { clearTimeout(cap); }
+    const late = within == null || !model ? null : new Promise((r) => { cap = setTimeout(() => r({ m: model, late: true }), within); cap.unref?.(); });
+    try {
+      const got = await (late ? Promise.race([read, late]) : read);
+      cached(got.late || built);
+      return got.m;
+    } finally { clearTimeout(cap); }
   }
   // /api/snapshot's whole read. The stream's leaves out `inputs`, the ages of what it was read from,
   // which no event keeps current.
