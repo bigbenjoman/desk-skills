@@ -92,6 +92,15 @@ export function keepAnswer(args, r) {
   pending.set(q.key, r.stdout);
 }
 
+// spawnSync's result for `git <args>`: the kept answer, else `ask()`'s (a spawnSync of it), kept where it may be.
+export function gitAnswer(args, ask) {
+  const known = keptAnswer(args);
+  if (known) return known;
+  const r = ask();
+  keepAnswer(args, r);
+  return r;
+}
+
 let exitHooked = false;
 function queueSave() {
   setImmediate(saveAnswers);

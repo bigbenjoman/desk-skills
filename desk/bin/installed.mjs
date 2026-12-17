@@ -25,6 +25,7 @@ import { dirname, join, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { namedBatches } from './batches.mjs';
+import { gitAnswer } from './git-answers.mjs';
 import { ghCallPath } from './gh-calls.mjs';
 import { supervisorLabel, backend, systemctl, launchdDomain } from './run-by.mjs';
 
@@ -144,8 +145,12 @@ function movedFrom(git, from, v) {
   const f = forwardOnMain(git, from, v.commit);
   return f.why ? skip(f.why) : { move: { at: v.at, from, to: v.commit, merges: f.merges } };
 }
-// A git runner on checkout `dir`, as forwardOnMain takes it; a timeout of 0 waits for git.
-export const gitIn = (dir, timeout = 10_000) => (...a) => spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8', timeout });
+// A git runner on checkout `dir`, as forwardOnMain takes it; a timeout of 0 waits for git. A question about
+// fixed commits git has answered before is answered from git-answers.mjs.
+export const gitIn = (dir, timeout = 10_000) => (...a) => {
+  const args = ['-C', dir, ...a];
+  return gitAnswer(args, () => spawnSync('git', args, { encoding: 'utf8', timeout }));
+};
 // main's own commits after `from` up to `to`, first parent only, as the auto-release counts them, in the
 // checkout `git` runs on (gitIn), or null when git could not count them.
 export function mainCommitsBetween(git, from, to) {

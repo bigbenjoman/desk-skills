@@ -1,6 +1,6 @@
 // suite: git-answers (git's answers about fixed commits, kept on disk for every desk process)
 // layer: L2
-// covers: desk/bin/git-answers.mjs desk/bin/build-memo.mjs
+// covers: desk/bin/git-answers.mjs desk/bin/build-memo.mjs desk/bin/installed.mjs
 // runOnce asks real git in fixture repos under a scratch HOME and counts every git it starts: a
 // merge-base or rev-parse about full SHAs is asked once, then answered from the saved file, by a new
 // process too; a failure, a ref question and a shallow clone are asked every time. Scratch directory only.
@@ -111,6 +111,13 @@ await turn();
 const merged = JSON.parse(readFileSync(FILE, 'utf8'));
 t('a save keeps what another process saved', [merged[`merge-base ${O} ${O}`], merged[`merge-base ${B} ${B}`]], [`${O}\n`, `${B}\n`]);
 t('another process\'s answer is used', ask(REPO, 'merge-base', O, O), { out: O, gits: 0 });
+
+// A runner on gitAnswer (desk-ui's and the release step's gitIn) shares the same answers.
+const I = await import('../desk/bin/installed.mjs');
+const viaGitIn = (...a) => { const n = gits; const r = I.gitIn(REPO)(...a); return { status: r.status, gits: gits - n }; };
+t('gitIn answers a kept question without git', viaGitIn('merge-base', '--is-ancestor', A, C), { status: 0, gits: 0 });
+t('and keeps a new yes for the next ask', [viaGitIn('merge-base', '--is-ancestor', B, C).gits, viaGitIn('merge-base', '--is-ancestor', B, C)], [1, { status: 0, gits: 0 }]);
+t('a no is asked of git each time', [viaGitIn('merge-base', '--is-ancestor', C, B), viaGitIn('merge-base', '--is-ancestor', C, B)], [{ status: 1, gits: 1 }, { status: 1, gits: 1 }]);
 
 // An unreadable file is no answer, never an error.
 writeFileSync(FILE, '{not json');
