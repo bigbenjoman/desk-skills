@@ -132,6 +132,30 @@ export const pausedLoginMoveOn = (v) => String(v ?? '').trim() === 'on';
 // default's. Off unless the row is exactly `on`: the default's line counts those repos.
 export const HOME_PINNED_LINES_KEY = 'home-pinned-login-lines';
 export const homePinnedLinesOn = (v) => String(v ?? '').trim() === 'on';
+// While the Claude coding default is at its usage limit, new coding work of the repos following it moves
+// to the vendors of vendor-fallback-order in turn: one subscription per vendor, never another Claude
+// login. Off unless the row is exactly `on`: those repos wait for Claude's reset.
+export const VENDOR_FALLBACK_KEY = 'vendor-fallback';
+export const vendorFallbackOn = (v) => String(v ?? '').trim() === 'on';
+// The vendors vendor-fallback moves to, in order, each at most once, or `none`. Unset is go,codex.
+export const VENDOR_ORDER_KEY = 'vendor-fallback-order';
+export const FALLBACK_VENDORS = Object.freeze(['go', 'codex']);
+export const DEFAULT_VENDOR_ORDER = Object.freeze(['go', 'codex']);
+// `codex, go` -> { order: ['codex', 'go'], problem: null }; unset -> the default order; a value naming
+// claude, a vendor twice or another word -> { order: the default order, problem }.
+export function vendorOrderOf(raw) {
+  const v = String(raw ?? '').trim().toLowerCase();
+  if (!v) return { order: [...DEFAULT_VENDOR_ORDER], problem: null };
+  if (v === 'none') return { order: [], problem: null };
+  const words = v.split(/[\s,]+/).filter(Boolean);
+  const bad = (why) => ({ order: [...DEFAULT_VENDOR_ORDER], problem: `\`${VENDOR_ORDER_KEY}\` is "${raw}": ${why}` });
+  if (words.includes('claude')) return bad('Claude is always first; list only go and codex');
+  const other = words.find((w) => !FALLBACK_VENDORS.includes(w));
+  if (other) return bad(`"${other}" is not a vendor desk falls back to: list go and codex, or none`);
+  const twice = words.find((w, i) => words.indexOf(w) !== i);
+  if (twice) return bad(`${twice} is named twice: one subscription per vendor`);
+  return { order: words, problem: null };
+}
 // The lock-priority lever: with it `on`, a base sync's or red-main repair's run (lock-priority.mjs) is
 // never skipped after a long wait. Anything else, and an unset row, reads as off. Where a repair goes
 // in the queue is lock-order's.
@@ -234,6 +258,10 @@ const BENCH_RULES = Object.freeze({
     'on makes each suite tests/run.sh starts hold one of test-lock-slots x test-cap job tokens across the machine; off when unset'),
   [PAUSED_LOGIN_MOVE_KEY]: onOffRule(PAUSED_LOGIN_MOVE_KEY,
     'on ends a worker paused at a usage limit on a login other than its repo\'s and starts it again on the repo\'s login; off when unset, so it waits for its own login\'s reset'),
+  [VENDOR_FALLBACK_KEY]: onOffRule(VENDOR_FALLBACK_KEY,
+    'on moves new coding work to the vendors of vendor-fallback-order in turn while the Claude coding default is at its usage limit; off when unset, so its repos wait for the reset'),
+  [VENDOR_ORDER_KEY]: { text: true, problem: (v) => vendorOrderOf(v).problem,
+    why: 'the vendors vendor-fallback moves new coding work to, in order: go and codex, each at most once, or none; go,codex when unset' },
   [HOME_PINNED_LINES_KEY]: onOffRule(HOME_PINNED_LINES_KEY,
     'on gives each Claude login a repo is pinned to a usage line on desk-q\'s home; off when unset, so the default\'s line counts those repos'),
   'gh-call-log': onOffRule('gh-call-log',
@@ -309,7 +337,7 @@ const BENCH_RULES = Object.freeze({
 // fails on one that is not).
 export const ON_OFF_KEYS = Object.freeze(Object.keys(BENCH_RULES).filter((k) => BENCH_RULES[k].onOff));
 // The lever rows profileProblems checks, each with what reads as off when its row is wrong.
-const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off'], [LOCK_PRIORITY_KEY, 'lock priority stays off'], [LOCK_ORDER_KEY, 'the lock queue stays first in, first out'], [LOCK_REPAIR_LANE_KEY, 'repairs get no lane of their own'],[LOCK_DURABLE_KEY, 'lock requests stay dropped when their owner exits'], [LOCK_EXIT_KEY, 'a worker waits for a busy lock'], ['vmmem-reclaim', 'the WSL reclaim stays off'], [PAUSED_LOGIN_MOVE_KEY, 'a paused worker waits on its own login'], [HOME_PINNED_LINES_KEY, 'home shows no line per pinned login'], ['gh-call-log', 'gh calls go unlogged'], ['github-mirror', 'the GitHub mirror stays idle'], ['github-reserve', 'the mirror keeps no reserve'], ['github-budget-hold', 'a low GitHub budget holds no spawn'], ['github-mirror-reads', 'every PR read stays live'], [DIRECT_READS_KEY, 'background reads outside the mirror are sent and logged']]);
+const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off'], [LOCK_PRIORITY_KEY, 'lock priority stays off'], [LOCK_ORDER_KEY, 'the lock queue stays first in, first out'], [LOCK_REPAIR_LANE_KEY, 'repairs get no lane of their own'],[LOCK_DURABLE_KEY, 'lock requests stay dropped when their owner exits'], [LOCK_EXIT_KEY, 'a worker waits for a busy lock'], ['vmmem-reclaim', 'the WSL reclaim stays off'], [PAUSED_LOGIN_MOVE_KEY, 'a paused worker waits on its own login'], [VENDOR_FALLBACK_KEY, 'Claude\'s repos wait for its reset'], [VENDOR_ORDER_KEY, 'the order reads as go,codex'], [HOME_PINNED_LINES_KEY, 'home shows no line per pinned login'], ['gh-call-log', 'gh calls go unlogged'], ['github-mirror', 'the GitHub mirror stays idle'], ['github-reserve', 'the mirror keeps no reserve'], ['github-budget-hold', 'a low GitHub budget holds no spawn'], ['github-mirror-reads', 'every PR read stays live'], [DIRECT_READS_KEY, 'background reads outside the mirror are sent and logged']]);
 
 // ---- lease kinds ------------------------------------------------------------------------------
 // The lease broker's kinds (leases.mjs takes its list from here, as this file cannot import it) and
