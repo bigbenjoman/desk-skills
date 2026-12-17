@@ -14,6 +14,9 @@
 //             degraded): the caller reads GitHub through the gh wrapper with DESK_GH_MIRROR=degraded,
 //             which the call log records as `mirror: degraded`
 //
+// A PR's body and comments (textRead) and the ci-main-red issues (issuesRead) have their own rules,
+// beside each.
+//
 // A stale copy is never a reason to read live: only a mirror that is down is.
 //
 // CLI, for merge-driver.sh (repo: owner/name or a slug):
@@ -180,8 +183,61 @@ export function lookSeq(slug, { root = S.mirrorRoot(), now = Date.now() } = {}) 
 // The `gh pr view --json` fields a mirror copy holds.
 export const VIEW_FIELDS = Object.freeze(Object.keys(viewOf({})));
 
+// The relay's mode as the daemon last wrote it (events.mjs summary): 'events', 'polling', or null with no relay.
+export const relayMode = (root = S.mirrorRoot()) => S.readMirror(root)?.events?.mode ?? null;
+
+// A stored conversation comment (store.mjs commentOf) as `gh pr view --json comments` gives it, for the
+// login `viewer` that gh is signed in as.
+const commentView = (c, viewer) => ({
+  id: c.id, author: login(c.author), authorAssociation: c.association ?? '', body: c.body ?? '', createdAt: c.created_at ?? null,
+  includesCreatedEdit: !!c.edited, isMinimized: !!c.minimized, minimizedReason: c.minimized_reason ?? '', reactionGroups: [], url: c.url ?? '',
+  viewerDidAuthor: !!c.author && c.author.toLowerCase() === String(viewer).toLowerCase(),
+});
+
+// Open PR n's `fields` (gh's --json names: the view's, and `comments`) for a read of its body or
+// comments, from the mirror's copy as `gh pr view --json` gives them, or null to read them live. Only
+// with mirror reads on and the relay in events mode, as only its comment hints keep a copy's comments
+// current; only a copy fetched within FRESH_MS that no process has asked to fetch again (a write since);
+// and, for comments, one holding them whole and not dirty, with `viewer` (the login gh is signed in as,
+// which viewerDidAuthor is read against) known.
+export function textRead(repo, n, fields, { viewer = null, root = S.mirrorRoot(), now = Date.now() } = {}) {
+  if (!fields.length || !fields.every((f) => f === 'comments' || VIEW_FIELDS.includes(f))) return null;
+  if (readMode({ root, now }).mode !== 'on' || relayMode(root) !== 'events') return null;
+  const slug = S.slugOf(repo);
+  const r = S.readPr(slug, n, { root, now });
+  const v = r?.value;
+  // `stale` covers a copy a process has asked to fetch again, and a repo not reconciled since the daemon started.
+  if (!v || r.stale || v.state !== 'OPEN' || !(now - Date.parse(r.fetched_at) <= FRESH_MS)) return null;
+  const view = viewOf(v);
+  if (fields.includes('comments')) {
+    const c = v.comments;
+    if (!viewer || c?.complete !== true || c.dirty || !Array.isArray(c.list)) return null;
+    view.comments = c.list.map((x) => commentView(x, viewer));
+  }
+  return Object.fromEntries(fields.map((f) => [f, view[f]]));
+}
+
+// The mirror lists a repo's ci-main-red issues on each reconcile (RECONCILE_MS, events.mjs) and on each
+// issues hint, or each cycle while polling: a list older than two reconciles is no longer kept current.
+export const ISSUES_MAX_AGE_MS = 20 * 60 * 1000;
+// The repo's open ci-main-red issues assigned to `who` (a login), as the mirror last listed them
+// (mirror.mjs listIssues): { source: 'mirror', list: [{ number, title, url, createdAt }], at } |
+// { source: 'live', mode, why }: read them from GitHub, with the mirror off or down, or its list missing,
+// another login's, or too old.
+export function issuesRead(repo, who, { root = S.mirrorRoot(), now = Date.now(), mode = null } = {}) {
+  const md = mode ?? readMode({ root, now });
+  if (md.mode !== 'on') return { source: 'live', mode: md.mode, why: md.why };
+  const i = S.readIssues(S.slugOf(repo), root);
+  const me = String(who ?? '').trim().replace(/^@/, '').toLowerCase();
+  const why = !me ? 'no GitHub handle is configured'
+    : !i ? 'the mirror holds no list of its ci-main-red issues'
+      : String(i.login ?? '').toLowerCase() !== me ? `the mirror lists ${i.login}'s ci-main-red issues, not ${me}'s`
+        : !(now - Date.parse(i.at) <= ISSUES_MAX_AGE_MS) ? `the mirror last listed its ci-main-red issues at ${i.at}, over ${ISSUES_MAX_AGE_MS / 60000} minutes ago` : null;
+  return why ? { source: 'live', mode: 'on', why } : { source: 'mirror', list: Array.isArray(i.list) ? i.list : [], at: i.at };
+}
+
 // A stored PR as review-threads.mjs THREADS_QUERY answers it, but for the PR's conversation comments,
-// which the mirror does not hold: readThreads' `late` names none of them here. Only the pass reads `late`
+// which this payload leaves out: readThreads' `late` names none of them here. Only the pass reads `late`
 // (pass/fix-tries.mjs), from its own live read; the merge driver, which reads this, does not.
 export const threadsPayload = (p) => ({ data: { repository: { pullRequest: {
   headRefOid: p.head_sha ?? '', reviewDecision: p.review_decision ?? null, author: login(p.author),

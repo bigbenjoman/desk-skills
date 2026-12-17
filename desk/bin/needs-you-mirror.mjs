@@ -9,6 +9,9 @@
 //              of when it last confirmed the set whole; else read live
 //   a run      the run's checks on its PR's mirror copy, found by the run id in their links; a run none
 //              of them names is read live
+//   red main   the ci-main-red issues assigned to the person, as the mirror last listed them for the
+//              §1 GitHub handle (reads.mjs issuesRead); a list it does not hold, or holds too old, is
+//              read live
 //
 // Every read is live, as before, with the row off; with `live` set (the person asking for live facts,
 // `needs-you.mjs list --live`); and for a field the mirror's copy does not hold. With the mirror down
@@ -18,7 +21,7 @@ import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as S from './mirror/store.mjs';
-import { DEGRADED_ENV, FRESH_MS, VIEW_FIELDS, listRead, readMode, viewOf } from './mirror/reads.mjs';
+import { DEGRADED_ENV, FRESH_MS, VIEW_FIELDS, issuesRead, listRead, readMode, viewOf } from './mirror/reads.mjs';
 import { settledCopy } from './mirror/client.mjs';
 
 const MIRROR_JS = join(dirname(fileURLToPath(import.meta.url)), 'mirror', 'mirror.mjs');
@@ -100,13 +103,30 @@ export function openPrs(repo, fields, readLive, { head = null, base = null, limi
   const r = route({ root, now, fields: [...list, 'headRefName', 'baseRefName'] });
   const got = r.how === 'mirror' ? listRead(repo, { base, head, fields: list, root, now, mode: { mode: 'on' }, ...(fresh ? {} : { maxAgeMs: Infinity }) }) : null;
   const what = `open PRs in ${repo}${head ? ` from ${head}` : ''}`;
-  if (got?.source !== 'mirror') {
-    const out = r.env ? withEnv(r.env, readLive) : readLive();
-    if (r.source || r.how === 'mirror') note(what, r.source ?? 'live', new Date(now).toISOString());
-    return out;
-  }
+  if (got?.source !== 'mirror') return liveRead(what, r, readLive, now);
   note(what, 'mirror', got.synced);
   return got.list.slice(0, limit).map((p) => pick(p, list));
+}
+// The repo's open ci-main-red issues assigned to `login` (the §1 GitHub handle), newest first, at most
+// `limit`: the mirror's list where it holds a current one (reads.mjs issuesRead), else `readLive()`,
+// under DESK_GH_MIRROR=degraded with the mirror down.
+export function ciRedIssues(repo, login, readLive, { limit = 5, root = S.mirrorRoot(), now = Date.now() } = {}) {
+  const r = route({ root, now });
+  const what = `ci-main-red issues in ${repo}`;
+  const got = r.how === 'mirror' ? issuesRead(repo, login, { root, now, mode: { mode: 'on' } }) : null;
+  if (got?.source === 'mirror') {
+    note(what, 'mirror', got.at);
+    return got.list.slice(0, limit); // cut-ok: a list of issues, as gh issue list --limit gives it
+  }
+  return liveRead(what, r, readLive, now);
+}
+// `readLive()` for a read the mirror did not answer, under the route's env (DESK_GH_MIRROR=degraded with
+// the mirror down), noting `what` as read live where the mirror was asked, else as the route says.
+function liveRead(what, r, readLive, now) {
+  const out = r.env ? withEnv(r.env, readLive) : readLive();
+  const source = r.how === 'mirror' ? 'live' : r.source;
+  if (source) note(what, source, new Date(now).toISOString());
+  return out;
 }
 function withEnv(env, fn) {
   const was = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
@@ -126,15 +146,10 @@ const FAILING = ['FAILURE', 'TIMED_OUT', 'CANCELLED', 'STARTUP_FAILURE', 'ACTION
 export function runView(repo, pr, id, readLive, { root = S.mirrorRoot(), now = Date.now(), spawn } = {}) {
   const r = route({ root, now });
   const fact = `run ${id}`;
-  const fallback = (source) => {
-    const v = r.env ? withEnv(r.env, readLive) : readLive();
-    if (source) note(fact, source, new Date(now).toISOString());
-    return v;
-  };
-  if (r.how === 'live') return fallback(r.source);
+  if (r.how === 'live') return liveRead(fact, r, readLive, now);
   const m = pr == null ? null : mirrorPr(repo, Number(pr), { root, now, ...(spawn ? { spawn } : {}) });
   const ctx = (m?.value?.checks?.contexts ?? []).filter((c) => runIdOf(c.url) === String(id));
-  if (!ctx.length) return fallback('live');
+  if (!ctx.length) return liveRead(fact, r, readLive, now);
   note(fact, 'mirror', m.fetched_at);
   if (ctx.some((c) => String(c.status).toUpperCase() !== 'COMPLETED')) return { status: 'in_progress', conclusion: '' };
   const bad = FAILING.find((f) => ctx.some((c) => String(c.conclusion).toUpperCase() === f));
