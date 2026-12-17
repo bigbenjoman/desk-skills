@@ -269,6 +269,12 @@ env = world([['b', 'default', 10, 10], ['c', 'fallback', 10, 10]], { 'K-3': { ..
 writeFileSync(join(state, 'logs', 'K-3.log'), `{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":${Math.round(Date.now() / 1000) - 60}}}\n`);
 out = pass(env);
 t('DS-1724 a refused move does not resume it there either: it parks with the requeue command', `${calls('K-3').some((l) => l.includes(dirOf('c')))} ${row('K-3').state} ${/no longer uses, so it was not resumed\. Requeue it with queue\.mjs requeue K-3/.test(row('K-3').park?.question ?? '')}`, 'false parked true');
+// A repo whose own subscription is the login stored as `fallback` resumes its session there, as any other.
+for (const how of ['pending', 'usage']) {
+  env = world([['b', 'default', 10, 10], ['c', 'fallback', 10, 10]], RESUMING(how, { login: { name: 'c', config_dir: dirOf('c'), fallback: true } }), { sub: 'c@example.com' });
+  pass(env);
+  t(`DS-1724 ${how}: a repo pinned to a login stored as fallback resumes there, not parked`, `${row('K-1').state} ${calls('K-1').at(-1)}`, `running K-1|sess-1|${dirOf('c')}|resume`);
+}
 
 // Cloud tickets: a cloud session starts on the login a local worker would. `trusted` are the logins that
 // have answered the folder-trust dialog for the checkout.

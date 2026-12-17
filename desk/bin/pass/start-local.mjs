@@ -52,7 +52,7 @@ import {
   copyFixtures,
   worktreeHead,
 } from '../live-read.mjs';
-import { retiredFallbacks } from '../logins.mjs';
+import { offRetiredFallback, retiredFallbacks } from '../logins.mjs';
 import { parseSetupSteps } from '../pass-metrics.mjs';
 import { remoteHung } from '../remote-git.mjs';
 import {
@@ -122,9 +122,9 @@ export async function resumeKilled(ctx, t) {
   if (!t.worktree || !existsSync(t.worktree)) return fail(`its worktree ${t.worktree ?? '(none recorded)'} is gone. Requeue it for a fresh worker with queue.mjs requeue ${t.key}`);
   const loginDir = loginDirOf(t);
   const login = loginOf(loginDir);
-  // A session an older desk started on a Claude fallback login is never resumed there: desk uses no second
-  // Claude login. The usage-limit step requeues one paused at a limit as a fresh session; any other parks.
-  if (t.login?.fallback || retiredFallbacks(ctx.subs ?? {}).some((l) => l.dir === login.dir)) {
+  // A session an older desk started on a Claude fallback login is never resumed there, unless that login
+  // is this repo's subscription. The usage-limit step requeues one paused at a limit as a fresh session; any other parks.
+  if (offRetiredFallback(retiredFallbacks(ctx.subs ?? {}), t, login, ctx.REPO_LOGIN)) {
     const line = `${ended}: its session lives on login ${login.name}, which desk used as a Claude fallback and no longer uses, so it was not resumed. Requeue it with queue.mjs requeue ${t.key}, which starts a fresh session on this repo's subscription`;
     q('set', t.key, 'resume=null');
     q('park', t.key, line);

@@ -102,6 +102,7 @@ import {
   unreadableFollowOn,
   workerEnd,
 } from '../harvest.mjs';
+import { offRetiredFallback } from '../logins.mjs';
 import { repeatedFailure } from '../no-progress.mjs';
 import {
   reviewWaitOf,
@@ -913,7 +914,7 @@ export function* decideUsageLimit(s) {
     if (waiting) yield say(t.key, 'advanced', `${t.key}: no longer moved off login ${from}: it resumes its own session there`);
   }
   const { repoLogin, moves } = s;
-  const retired = (key, login) => !!s.tickets[key]?.login?.fallback || (s.retired ?? []).some((l) => sameLogin(l, login));
+  const retired = (key, login) => offRetiredFallback(s.retired ?? [], s.tickets[key], login, repoLogin);
   const off = (key, login) => (moves !== false || retired(key, login)) && !!repoLogin && !!login && !sameLogin(repoLogin, login);
   const onto = () => `this repo's subscription ${repoLogin?.name ?? repoLogin?.dir}`;
   // -> true when the ticket went to a fresh session there; a requeue refused leaves it as it was.

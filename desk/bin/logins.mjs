@@ -410,6 +410,10 @@ export function migrateLogins(logins) {
 // The Claude rows the file still stores as `fallback`, which desk reads as unused: it never moves work
 // to a second Claude login.
 export const retiredFallbacks = (subs) => (subs.logins ?? []).filter((l) => l.tool === 'claude' && l.stored === 'fallback');
+// Whether ticket `t`'s session on `login` is on a retired fallback (one of `retired`, retiredFallbacks'
+// rows, or the ticket's own record) that is not `repoLogin`, this repo's own subscription.
+export const offRetiredFallback = (retired, t, login, repoLogin) => !!login && login.dir !== repoLogin?.dir
+  && (!!t?.login?.fallback || retired.some((l) => l.dir === login.dir));
 // Whether the file's own rows want migrating, so the file wants writing: a stored `fallback` row is
 // written as unused (renderSubscriptions), every other row keeping its word.
 export const needsMigration = (subs) => subs.exists
