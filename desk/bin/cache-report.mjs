@@ -170,10 +170,11 @@ const emptyRow = () => ({ sessions: new Set(), requests: 0, uncached: 0, w1h: 0,
 
 // windows: [{ name, from, to }] in epoch ms, `to` exclusive. -> { windows: [{ name, from, to, rows: { <caller>: row } }],
 // skipped, other } where `skipped` counts lines that are not JSON and `other` the sessions no caller claimed.
-// With `index` (a file, indexFile's), the transcripts are read through that saved index rather than parsed whole.
-export function cacheReport({ dirs = projectsDirs(), windows, worktrees = worktreeDirs(), index = null }) {
+// With `index` (a file, indexFile's), the transcripts are read through that saved index rather than parsed
+// whole, `saveAfter` as indexedRequests'.
+export function cacheReport({ dirs = projectsDirs(), windows, worktrees = worktreeDirs(), index = null, saveAfter }) {
   const earliest = Math.min(...windows.map((w) => w.from));
-  const { requests, skipped } = index ? indexedRequests({ dirs, earliest, worktrees, index }) : parsedRequests(dirs, earliest, worktrees);
+  const { requests, skipped } = index ? indexedRequests({ dirs, earliest, worktrees, index, saveAfter }) : parsedRequests(dirs, earliest, worktrees);
   return tally(requests, windows, skipped);
 }
 
@@ -227,7 +228,7 @@ function tally(requests, windows, skipped) {
 
 // ---- The saved index ---------------------------------------------------------------------------
 // What each transcript holds for the report, kept on disk so a read parses only the bytes written since
-// the last one. Per file: its size and mtime when read, how far its whole lines were parsed (`offset`),
+// it was saved. Per file: its size and mtime when read, how far its whole lines were parsed (`offset`),
 // the bytes just before that (`edge`, to tell an append from a rewrite), what its first prompt, folder
 // and entrypoint say of its caller, its lines that are not JSON, and its requests, each once by id. A
 // file that shrank, changed at the same size, or whose bytes before `offset` changed is parsed again from
@@ -325,34 +326,99 @@ function saveIndex(index, files) {
   catch (e) { console.error(`cache-report: could not save the index ${index}: ${e.message}`); }
 }
 
-// parsedRequests' answer read through the index saved at `index`, which is brought up to date and saved.
-export function indexedRequests({ dirs = projectsDirs(), earliest, worktrees = worktreeDirs(), index = indexFile(), now = Date.now() }) {
+// The transcripts under `dir` (a projects folder) that may have been written since `earliest`, each with
+// its stat, for the index's read. Two kinds of folder are not listed, as nothing in them can be newer:
+// a project folder (one below `dir`) whose own mtime is older, no session having started in it since;
+// and a session's folder (<session>/ beside <session>.jsonl, its subagents) whose transcript was last
+// written before `earliest`, a subagent's lines being written while its session runs.
+// -> { found: [[file, stat]], pruned: Set of the folders not listed }
+function freshTranscripts(dir, earliest, out = { found: [], pruned: new Set() }, depth = 0) {
+  let entries;
+  try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return out; }
+  // Stat'd first, so a session's folder listed before its transcript can be told by it; then taken in the
+  // listing's order, the order a full parse (transcripts) reads them in.
+  const stats = new Map();
+  for (const e of entries) {
+    if (e.isDirectory() || !e.name.endsWith('.jsonl')) continue;
+    try { stats.set(e.name, statSync(join(dir, e.name))); } catch { /* gone meanwhile */ }
+  }
+  for (const e of entries) {
+    const path = join(dir, e.name);
+    if (!e.isDirectory()) {
+      if (stats.has(e.name)) out.found.push([path, stats.get(e.name)]);
+      continue;
+    }
+    let old = false;
+    const beside = stats.get(`${e.name}.jsonl`);
+    if (beside) old = beside.mtimeMs < earliest;
+    else if (depth === 0) { try { old = statSync(path).mtimeMs < earliest; } catch { continue; } }
+    if (old) out.pruned.add(path); else freshTranscripts(path, earliest, out, depth + 1);
+  }
+  return out;
+}
+
+// Whether `file` sits in one of the folders freshTranscripts did not list: a session's subagent is three
+// folders below its project's.
+function inPruned(file, pruned) {
+  for (let d = dirname(file), i = 0; i < 3; d = dirname(d), i += 1) if (pruned.has(d)) return true;
+  return false;
+}
+
+// A read saves the index only once it has parsed SAVE_BYTES since the copy on disk, as the next read
+// parsing those bytes again costs less than rewriting the whole index; or where a transcript was deleted,
+// or there was no index. Transcripts aging out of it are dropped at the next save.
+const SAVE_BYTES = 4 * 1024 * 1024;
+
+// parsedRequests' answer read through the index saved at `index`, which is brought up to date and saved
+// (once `saveAfter` bytes were parsed). A transcript in a folder freshTranscripts did not list is not
+// stat'd: it keeps its saved entry, or is read where that entry was written since `earliest` (a session
+// started before it and still running).
+export function indexedRequests({ dirs = projectsDirs(), earliest, worktrees = worktreeDirs(), index = indexFile(), now = Date.now(), saveAfter = SAVE_BYTES }) {
   const saved = loadIndex(index);
   const files = saved ?? {};
   const kept = {};
-  let changed = !saved;
+  let parsed = 0, gone = false;
   let savedAt = Date.now();
   const views = [];
-  for (const file of [...new Set(dirs)].flatMap(transcripts)) {
-    let st;
-    try { st = statSync(file); } catch { continue; }
-    const had = Object.hasOwn(files, file) ? files[file] : null;
+  const seen = new Set();
+  const take = (file, st, had) => {
     if (st.mtimeMs < earliest) {
       if (had && st.mtimeMs >= now - KEEP_MS) kept[file] = had;
-      continue;
+      return;
     }
+    const from = had ? had.offset : 0;
     let got;
-    try { got = refreshEntry(file, st, had); } catch { if (had) kept[file] = had; continue; }
+    try { got = refreshEntry(file, st, had); } catch { if (had) kept[file] = had; return; }
     kept[file] = got.entry;
-    changed ||= got.changed;
+    if (got.changed) parsed += got.entry === had ? got.entry.offset - from : got.entry.offset;
     views.push([file, got.view]);
     if (got.changed && Date.now() - savedAt >= SAVE_EVERY_MS) {
       saveIndex(index, { ...files, ...kept });
       savedAt = Date.now();
     }
+  };
+  const pruned = new Set();
+  for (const root of new Set(dirs)) {
+    const walk = freshTranscripts(root, earliest);
+    for (const p of walk.pruned) pruned.add(p);
+    for (const [file, st] of walk.found) {
+      if (seen.has(file)) continue;
+      seen.add(file);
+      take(file, st, Object.hasOwn(files, file) ? files[file] : null);
+    }
   }
-  changed ||= Object.keys(files).some((f) => !Object.hasOwn(kept, f));
-  if (changed) saveIndex(index, kept);
+  for (const [file, had] of Object.entries(files)) {
+    if (seen.has(file)) continue;
+    if (!inPruned(file, pruned)) { gone = true; continue; }
+    if (!(had.mtime >= earliest)) {
+      if (had.mtime >= now - KEEP_MS) kept[file] = had;
+      continue;
+    }
+    let st;
+    try { st = statSync(file); } catch { gone = true; continue; }
+    take(file, st, had);
+  }
+  if (!saved || gone || (parsed > 0 && parsed >= saveAfter)) saveIndex(index, kept);
   return collectRequests(views, worktrees);
 }
 
