@@ -271,7 +271,7 @@ export function SubscriptionsTab({ get, snapshot, now }) {
   const [toast, setToast] = useState(null);
   const [adding, setAdding] = useState(false);
   const said = useRef(0);
-  const say = (t) => setToast({ ...t, id: ++said.current });
+  const say = (t) => setToast(t ? { ...t, id: ++said.current } : null);
   const read = Array.isArray(answer?.subscriptions) ? answer : null;
   const rows = read?.subscriptions ?? [];
   const repos = read?.repos ?? [];

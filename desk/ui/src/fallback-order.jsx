@@ -4,7 +4,7 @@
 // full, the blue and amber app banners and the Usage tab's line. It reads the snapshot's `fallback_chain`
 // (desk-q-json, fallback-chain.mjs fallbackChain) and writes through PUT /api/fallback, which runs the
 // same machine setting as `desk-env subscription fallback`.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useWritesBlocked } from './connection.jsx';
 import { Icon } from './icons.jsx';
 import { Button, Switch } from './system.jsx';
@@ -65,7 +65,8 @@ async function putFallback(get, body) {
     const r = await get('/api/fallback', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     let b = null;
     try { b = await r.json(); } catch { /* not JSON */ }
-    if (r.ok && b?.fallback_chain) return { ok: true, chain: b.fallback_chain };
+    // A write that took answers its chain, or null where the server could not read it back.
+    if (r.ok) return { ok: true, chain: b?.fallback_chain ?? null };
     const e = b?.error;
     return { ok: false, message: (typeof e === 'string' ? e : e?.message) || `Desk's server answered ${r.status}. See the server log.` };
   } catch {
@@ -84,7 +85,7 @@ export function useChain(snapshot) {
   return [wrote ?? from, setWrote];
 }
 
-// Board 1: the When Claude is full section. `say` shows a toast ({ text, failed?, onUndo? }).
+// The When Claude is full section. `say` shows a toast ({ text, failed?, onUndo? }), or with null clears it.
 export function FallbackOrder({ chain, rows, now, get, say, onChain }) {
   const writesBlocked = useWritesBlocked();
   // One write at a time: each next order is made from the one the last write answered.
@@ -98,21 +99,31 @@ export function FallbackOrder({ chain, rows, now, get, say, onChain }) {
   const claudeWeek = claude?.reading?.seven_day;
   const claudeBack = backAt(chain, rows, 'claude') ?? claudeWeek?.resets_at ?? null;
 
-  // Write `body`; the toast says `text`, and Undo writes `undo` back.
+  // Write `body`; the toast says `text`, and Undo writes `undo` back. A write, Undo's included, starts
+  // only while none is in flight, and clears the toast whose Undo it would race.
+  const flying = useRef(false);
   const put = async (body) => {
+    if (flying.current) return null;
+    flying.current = true;
     setBusy(true);
-    try { return await putFallback(get, body); } finally { setBusy(false); }
+    say(null);
+    try {
+      const r = await putFallback(get, body);
+      // A write that took but could not read its chain back is drawn as written until the snapshot moves.
+      if (r.ok) onChain(r.chain ?? { ...chain, ...body });
+      return r;
+    } finally { flying.current = false; setBusy(false); }
   };
   const write = async (body, text, undo) => {
     const r = await put(body);
+    if (!r) return;
     if (!r.ok) { say({ failed: true, text: `Couldn't change the fallback order: ${r.message}` }); return; }
-    onChain(r.chain);
     say({
       text,
       onUndo: async () => {
         const u = await put(undo);
+        if (!u) return;
         if (!u.ok) { say({ failed: true, text: `Couldn't undo: ${u.message}` }); return; }
-        onChain(u.chain);
         say({ text: 'Put back as it was.' });
       },
     });

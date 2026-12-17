@@ -111,6 +111,19 @@ describe('When Claude is full (board 1)', () => {
     await vi.waitFor(() => expect(s.calls[1]).toEqual({ order: ['codex', 'go'] }));
   });
 
+  it('one write at a time: a change made while one is saving sends nothing', async () => {
+    const s = serve();
+    const take = s.get.getMockImplementation();
+    let release;
+    s.get.mockImplementation((url, init) => (url === '/api/fallback' ? new Promise((done) => { release = () => done(take(url, init)); }) : take(url, init)));
+    await tab(s);
+    fireEvent.click(screen.getByRole('button', { name: 'Move #6 OpenCode Go · kimi-k3.1-pro down' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Use #4 Codex Plus' }));
+    expect(s.get.mock.calls.filter(([u]) => u === '/api/fallback').length).toBe(1);
+    release();
+    await vi.waitFor(() => expect(order()).toEqual(['claude', 'codex', 'go']));
+  });
+
   it("a refusal shows desk's own text and changes nothing", async () => {
     const s = serve({ refuse: 'subscription fallback: a worker cannot change the fallback order' });
     await tab(s);
