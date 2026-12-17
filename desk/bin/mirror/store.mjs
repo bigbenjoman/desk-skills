@@ -33,7 +33,12 @@
 //                                  gone on the first success
 //   <root>/<slug>/prs.json         { at, prs: { <n>: { value, fetched_at, source, fingerprint, full_at } } }:
 //                                  full_at when the PR's checks, reviews and threads were last read
-//                                  rather than kept from the copy before (mirror.mjs FULL_EVERY_MS)
+//                                  rather than kept from the copy before (mirror.mjs FULL_EVERY_MS); a
+//                                  value read whole holds comments { total, complete, list, dirty }, its
+//                                  conversation comments (commentOf), `dirty` the time a relay hint said
+//                                  they changed until they are read again
+//   <root>/<slug>/issues.json      { at, login, etag, list: [{ number, title, url, createdAt }] }: the
+//                                  repo's open ci-main-red issues assigned to `login`, confirmed at `at`
 //   <root>/<slug>/closed.json      { prs: { <n>: { value, fetched_at, source, fingerprint } } }: PRs fetched
 //                                  on request that are closed or merged (value null: GitHub has no such PR)
 //   <root>/<slug>/seq              the repo's sequence number, bumped on every change to its PRs
@@ -84,6 +89,7 @@ export const readApp = (root = mirrorRoot()) => readJson(join(root, 'app.json'))
 export const readRepo = (slug, root = mirrorRoot()) => readJson(join(repoDir(slug, root), 'repo.json'));
 export const readPrs = (slug, root = mirrorRoot()) => readJson(join(repoDir(slug, root), 'prs.json'));
 export const readClosed = (slug, root = mirrorRoot()) => readJson(join(repoDir(slug, root), 'closed.json'));
+export const readIssues = (slug, root = mirrorRoot()) => readJson(join(repoDir(slug, root), 'issues.json'));
 export function readSeq(slug, root = mirrorRoot()) {
   try { return Number(readFileSync(join(repoDir(slug, root), 'seq'), 'utf8').trim()) || 0; } catch { return 0; }
 }
@@ -94,6 +100,7 @@ export const writeApp = (v, root = mirrorRoot()) => writeJsonAtomic(join(root, '
 export const writeRepo = (slug, v, root = mirrorRoot()) => writeJsonAtomic(join(repoDir(slug, root), 'repo.json'), v);
 export const writePrs = (slug, v, root = mirrorRoot()) => writeJsonAtomic(join(repoDir(slug, root), 'prs.json'), v);
 export const writeClosed = (slug, v, root = mirrorRoot()) => writeJsonAtomic(join(repoDir(slug, root), 'closed.json'), v);
+export const writeIssues = (slug, v, root = mirrorRoot()) => writeJsonAtomic(join(repoDir(slug, root), 'issues.json'), v);
 
 export const requestsDir = (root = mirrorRoot()) => join(root, 'requests');
 const requestFile = (slug, number, root) => join(requestsDir(root), `${slug}@${Number(number)}.json`);
@@ -176,6 +183,11 @@ export function threadOf(t) {
 // submitted_at, commit }.
 export const reviewOf = (r) => ({ id: r?.id ?? null, author: r?.author?.login ?? null, state: r?.state ?? null, body: r?.body ?? null,
   submitted_at: r?.submittedAt ?? null, commit: r?.commit?.oid ?? null });
+// A PR's conversation comment, as the mirror asks for it and keeps it (commentOf): the fields `gh pr view
+// --json comments` gives, bar the viewer's own and reactions.
+export const COMMENT_NODE = 'id author { login } authorAssociation body createdAt includesCreatedEdit isMinimized minimizedReason url';
+export const commentOf = (c) => ({ id: c?.id ?? null, author: c?.author?.login ?? null, association: c?.authorAssociation ?? null, body: c?.body ?? '',
+  created_at: c?.createdAt ?? null, edited: !!c?.includesCreatedEdit, minimized: !!c?.isMinimized, minimized_reason: c?.minimizedReason ?? null, url: c?.url ?? null });
 
 const short = (v) => createHash('sha256').update(JSON.stringify(v)).digest('hex').slice(0, 8);
 // A PR's fingerprint, `<head>.<checks>.<reviews>.<threads>`: its head commit, then a short hash of each

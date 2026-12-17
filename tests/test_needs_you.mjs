@@ -4953,6 +4953,8 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   put('ds609', { port: 3609, beat: 1, supervised: true, tickets: Object.fromEntries(['F-1', 'F-2', 'F-3', 'F-4', 'F-5'].map((k) => [k, parked('A', 30, 'I need a real capture from a test Meet')])) });
   const fx = (k) => join(env.HOME, '.desk-autopilot', 'acme__ds609', 'fixtures', k);
   const ls = (d) => (existsSync(d) ? readdirSync(d).sort().join() : '-');
+  // A copied file's text, or '-' where it was not copied, so its check fails and the suite carries on.
+  const cat = (f) => (existsSync(f) ? readFileSync(f, 'utf8') : '-');
   // In the suite's home, as the copier refuses any other path with a dot-folder above it, and a worker's temp dir has one.
   const saved = join(env.HOME, 'Downloads');
   const cap = join(saved, 'AA-48-recall-capture');
@@ -5013,15 +5015,15 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   mkdirSync(fxb('F-6'), { recursive: true });
   writeFileSync(join(fxb('F-6'), 'notes.txt'), 'old');
   const f6 = N.record({ word: 'ds609b', ticket: 'F-6', action: 'resume', text: `old is ${ca} and new is ${cb}` });
-  t('DS-609 a second file of the same name is not copied over the first, and says so', `${readFileSync(join(fxb('F-6'), 'data.csv'), 'utf8') === ca} ${f6.line.includes(`${join(cb, 'data.csv')} was not copied: a file named data.csv was already copied from ${ca}`)} ${f6.line.includes(`Copied ${cb}`)}`, 'true true false');
-  t('DS-609 a file already in the fixtures folder that a copy replaces is named', `${readFileSync(join(fxb('F-6'), 'notes.txt'), 'utf8')} ${f6.line.includes('That replaced the copies already there of notes.txt.')}`, 'new true');
+  t('DS-609 a second file of the same name is not copied over the first, and says so', `${cat(join(fxb('F-6'), 'data.csv')) === ca} ${f6.line.includes(`${join(cb, 'data.csv')} was not copied: a file named data.csv was already copied from ${ca}`)} ${f6.line.includes(`Copied ${cb}`)}`, 'true true false');
+  t('DS-609 a file already in the fixtures folder that a copy replaces is named', `${cat(join(fxb('F-6'), 'notes.txt'))} ${f6.line.includes('That replaced the copies already there of notes.txt.')}`, 'new true');
 
   const cc = join(saved, 'cap-c');
   mkdirSync(cc); writeFileSync(join(cc, 'kept'), 'incoming');
   mkdirSync(join(fxb('F-9'), 'kept'), { recursive: true });
   writeFileSync(join(fxb('F-9'), 'kept', 'mine.txt'), 'person');
   const f9 = N.record({ word: 'ds609b', ticket: 'F-9', action: 'resume', text: `see ${cc}` });
-  t('DS-609 a folder in the fixtures folder is never removed for a same-named file', `${f9.ok} ${readFileSync(join(fxb('F-9'), 'kept', 'mine.txt'), 'utf8')} ${f9.line.includes(`${join(cc, 'kept')} was not copied: ${join(fxb('F-9'), 'kept')} is a folder, which is never replaced.`)}`, 'true person true');
+  t('DS-609 a folder in the fixtures folder is never removed for a same-named file', `${f9.ok} ${cat(join(fxb('F-9'), 'kept', 'mine.txt'))} ${f9.line.includes(`${join(cc, 'kept')} was not copied: ${join(fxb('F-9'), 'kept')} is a folder, which is never replaced.`)}`, 'true person true');
 }
 
 // With the row reading failure-class, the park of a ticket pinned without it is listed as
@@ -5555,6 +5557,33 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-925 done records nothing and says what clears it', `${done.ok} ${done.line} ${reds().length}`, 'true red925 ci-red:12: noted: this item goes once the alarm closes the issue, when every CI lane on main is green and fresh; done records nothing. 1');
   const off = N.record({ word: 'red925', ticket: 'ci-red:12', action: 'not-now', reads });
   t('DS-925 not-now puts it off', `${off.ok} ${reds().length}`, 'true 0');
+}
+// ---- DS-1273 AC3 AC4: with mirror reads on, the ci-main-red issues come from the mirror's list
+{
+  const E = await import('../desk/bin/desk-env.mjs');
+  const S = await import('../desk/bin/mirror/store.mjs');
+  put('mir1273', { port: 5273, beat: 1, handle: 'Ben', tickets: { 'M-1': { state: 'triaged', lane: 'A' } } });
+  const root = join(T, 'mirror1273'), now = Date.now(), at = new Date(now).toISOString();
+  const was = readFileSync(env.DESK_MACHINE, 'utf8');
+  writeFileSync(env.DESK_MACHINE, `${was}| github-mirror-reads | \`on\` | x |\n`);
+  E.forgetMachineProfile();
+  process.env.DESK_MIRROR_DIR = root;
+  S.writeMirror({ pid: process.pid, started_at: at, cycle_at: at, on: true }, root);
+  const issue = { number: 7, title: 'main is red: a CI lane on main is failing, cancelled or stale', url: 'https://github.com/acme/mir1273/issues/7', createdAt: minsAgo(20) };
+  const reds = () => N.collect({ word: 'mir1273', reads: { ...STUB, ciRed: N.READS.ciRed } }).items.filter((i) => i.kind === 'ci-red').map((i) => i.t.key).join();
+  S.writeIssues('acme__mir1273', { at, login: 'ben', etag: '"e1"', list: [issue] }, root);
+  writeFileSync(GH_LOG, '');
+  t('DS-1273 AC3 the issues the mirror lists for the configured handle are the items, with no gh call', `${reds()} ${readFileSync(GH_LOG, 'utf8').includes('issue list')}`, 'ci-red:7 false');
+  S.writeIssues('acme__mir1273', { at, login: 'someone-else', etag: '"e2"', list: [issue] }, root);
+  writeFileSync(GH_LOG, '');
+  t('DS-1273 AC4 a list the mirror made for another login is not taken: it is read live', `${reds()}|${readFileSync(GH_LOG, 'utf8').includes('issue list --repo acme/mir1273 --label ci-main-red --state open --assignee @me')}`, '|true');
+  S.writeIssues('acme__mir1273', { at: new Date(now - 21 * 60000).toISOString(), login: 'ben', etag: '"e3"', list: [issue] }, root);
+  writeFileSync(GH_LOG, '');
+  reds();
+  t('DS-1273 a list the mirror has not confirmed in two reconciles is read live', readFileSync(GH_LOG, 'utf8').includes('issue list'), true);
+  writeFileSync(env.DESK_MACHINE, was);
+  E.forgetMachineProfile();
+  delete process.env.DESK_MIRROR_DIR;
 }
 
 // ---- DS-1156: other authors' approved-and-clean or conflicting PRs are one item a repo, with ages
