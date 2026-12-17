@@ -61,7 +61,7 @@ function Meter({ label, w, off = false, tight = false, now }) {
 // A reset today reads as its time, a later one with its weekday.
 const resetText = (ms, now) => (new Date(ms).toDateString() === new Date(now).toDateString() ? dayTime(ms).split(' ')[1] : dayTime(ms));
 
-function Hero({ subs, now }) {
+function Hero({ subs, chain, now }) {
   const def = defaultSub(subs);
   if (!def) {
     const off = (subs.claude ?? []).find((s) => s.is_default && s.off) ?? null;
@@ -101,7 +101,8 @@ function Hero({ subs, now }) {
           <Bar label={`7-day window ${pct}%`} pct={pct} tone={l.tone} full={!!limit} projection={projected} className="h-3" />
           {limit && (
             <p className="text-[13.5px]" data-limit="">
-              {`Limit reached. It resets ${limit.at != null ? dayTime(limit.at) : 'once its limit lifts'}.`}
+              {chain?.on ? `Limit reached. It resets ${limit.at != null ? dayTime(limit.at) : 'once its limit lifts'}.`
+                : `Limit reached. Repos on ${email} wait until ${limit.at != null ? dayTime(limit.at) : 'its limit lifts'}. desk doesn't move them.`}
             </p>
           )}
         </>
@@ -330,7 +331,7 @@ export function Usage({ snapshot, path = '/usage', go = () => {}, get = plainFet
         </div>
       ) : (
         <div className="flex max-w-[1180px] flex-col gap-6 p-5">
-          <Hero subs={subs} now={now} />
+          <Hero subs={subs} chain={chain} now={now} />
           {spend}
           <section aria-labelledby="subscriptions" className="flex flex-col gap-3">
             <div className="flex items-start gap-3">

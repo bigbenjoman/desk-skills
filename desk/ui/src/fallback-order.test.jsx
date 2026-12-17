@@ -50,6 +50,8 @@ const tab = async (s, chain = CHAIN()) => {
   return page;
 };
 const text = (el) => el.textContent.replace(/\s+/g, ' ').trim();
+// An element's text nodes one space apart, as the row reads.
+const words = (el) => { const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); const out = []; while (w.nextNode()) out.push(w.currentNode.textContent); return out.join(' ').replace(/\s+/g, ' ').trim(); };
 const order = () => [...document.querySelectorAll('[data-fallback-row]')].map((li) => li.getAttribute('data-fallback-row'));
 const toast = () => document.querySelector('[data-toast]');
 
@@ -65,10 +67,10 @@ describe('When Claude is full (board 1)', () => {
     await tab(serve());
     expect(order()).toEqual(['claude', 'go', 'codex']);
     const claude = document.querySelector('[data-fallback-row="claude"]');
-    expect(text(claude)).toBe('1 #1 Claude Max The coding default. Always first. 7 day 78% · resets Fri 09:00 Fixed');
+    expect(words(claude)).toBe('1 #1 Claude Max The coding default. Always first. 7 day 78% · resets Fri 09:00 Fixed');
     const go = document.querySelector('[data-fallback-row="go"]');
-    expect(text(go)).toContain('2 #6 OpenCode Go · kimi-k3.1-pro Codes, commits and pushes as Claude does. 5 hour 0% · 7 day 40%');
-    expect(text(document.querySelector('[data-fallback-row="codex"]'))).toContain('3 #4 Codex Plus Edits only: desk commits and opens the PR. 5 hour 8% · 7 day 12%');
+    expect(words(go)).toContain('2 #6 OpenCode Go · kimi-k3.1-pro Codes, commits and pushes as Claude does. 5 hour 0% · 7 day 40%');
+    expect(words(document.querySelector('[data-fallback-row="codex"]'))).toContain('3 #4 Codex Plus Edits only: desk commits and opens the PR. 5 hour 8% · 7 day 12%');
     expect(screen.getByRole('button', { name: 'Move #6 OpenCode Go · kimi-k3.1-pro up' }).disabled).toBe(true);
     expect(screen.getByRole('button', { name: 'Move #4 Codex Plus down' }).disabled).toBe(true);
     expect(screen.getByText('All full: work waits for the first one in use to reset.').previousElementSibling.textContent).toBe('4');
@@ -172,7 +174,7 @@ describe('Claude at its limit (boards 2 and 3)', () => {
     const full = rows({ claude: { limit: { type: 'seven_day', at: FRI } }, go: { limit: { type: 'five_hour', at: AT4 } }, codex: { limit: { type: 'five_hour', at: AT2 } } });
     await tab(serve({ apiRows: full }), CHAIN({ state: { claude_back_at: new Date(FRI).toISOString(), hold: { first_back: { vendor: 'codex', at: new Date(AT2).toISOString() } } } }));
     const card = document.querySelector('[data-verdict="hold"]');
-    expect([...card.querySelectorAll('[data-hold-row]')].map(text)).toEqual([
+    expect([...card.querySelectorAll('[data-hold-row]')].map(words)).toEqual([
       '1 #1 Claude Max Full · back Fri 09:00', '2 #6 OpenCode Go · kimi-k3.1-pro Full · 5-hour window, back 16:30', '3 #4 Codex Plus Full · 5-hour window, back 14:00 · first back']);
   });
 });

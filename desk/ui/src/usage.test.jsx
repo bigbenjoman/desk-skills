@@ -201,8 +201,11 @@ describe('Usage & costs', () => {
     expect(within(fbCard).queryByText('Fallback')).toBe(null);
     expect(within(fbCard).getByText('No repo runs on it.')).toBeTruthy();
     expect(runsOnText(document.querySelector('[data-repo="desk-skills"]'))).toBe('Default (ben@studia.example)');
-    expect(document.querySelector('[data-limit]').textContent).toBe('Limit reached. It resets Tue 08:00.');
+    expect(document.querySelector('[data-limit]').textContent).toBe("Limit reached. Repos on ben@studia.example wait until Tue 08:00. desk doesn't move them.");
     expect(document.body.textContent).not.toMatch(/the fallback|new local work/);
+    cleanup();
+    render(<Usage snapshot={{ ...snapshotOf(subscriptions({ d7: 100, limited: true })), fallback_chain: CHAIN() }} path="/usage" get={noWrite} />);
+    expect(document.querySelector('[data-limit]').textContent).toBe('Limit reached. It resets Tue 08:00.');
   });
 
   it('AC9 the Usage tab says in one line where new coding work goes when Claude is full', () => {
