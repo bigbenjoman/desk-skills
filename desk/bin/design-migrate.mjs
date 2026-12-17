@@ -116,8 +116,9 @@ export function readerOf(root, rev, dir, name) {
   for (const hit of out.split('\n')) {
     const [path, line, text = ''] = hit.split('\0');
     const file = path?.startsWith(`${rev}:`) ? path.slice(rev.length + 1) : path;
-    // A block comment closed on the line is blanked, keeping the path's place in the text.
-    const code = text.replace(/\/\*.*?\*\//g, (c) => ' '.repeat(c.length));
+    // A block comment opened and closed on the line is blanked, keeping the path's place in the text; a
+    // '/*' inside a word, as in a glob string, opens none.
+    const code = text.replace(/(^|\s)\/\*.*?\*\//g, (c) => ' '.repeat(c.length));
     const at = code.search(re);
     if (!file || !line || PROSE.test(file) || at < 0 || COMMENT_LINE.test(code) || COMMENT_BEFORE.test(code.slice(0, at + 1))) continue;
     return { file, line: Number(line) };

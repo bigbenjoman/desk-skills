@@ -196,8 +196,8 @@ t('C4: a re-run with nothing to delete closes the earlier delete PR, saying why'
   const K = join(T, 'k');
   execFileSync('git', ['clone', '-q', kOrigin, K], { stdio: 'ignore' });
   for (const n of ['READ', 'CONST', 'NOTED', 'LATE']) folder(K, n, { keys: ['DS-1'] });
-  put(join(K, 'src/__tests__/cards.test.ts'), "import { readFileSync } from 'node:fs';\n\nconst html = readFileSync('docs/design/READ/board.html', 'utf8');\n");
-  put(join(K, 'scripts/boards.mjs'), "/* boards */ export const BOARDS_DIR = /* drawn */ 'docs/design/CONST/project';\n");
+  put(join(K, 'src/__tests__/cards.test.ts'), "import { readFileSync } from 'node:fs';\n\nconst html = readFileSync( /* fixture */ 'docs/design/READ/board.html', 'utf8');\n");
+  put(join(K, 'scripts/boards.mjs'), "/* boards */ export const BOARDS = ['assets/*', 'docs/design/CONST/project', 'src/**/*.png'];\n");
   put(join(K, 'scripts/check.mjs'), "import { BOARDS_DIR } from './boards.mjs';\n");
   put(join(K, 'scripts/notes.mjs'), "// drawn from docs/design/NOTED/board.html\nconst x = 1; // see docs/design/NOTED/\nconst y = /* docs/design/NOTED/ */ 2;\n");
   put(join(K, '.github/workflows/ci.yml'), "jobs:\n  # docs/design/NOTED/ is a design\n  a: { runs-on: x }\n");
