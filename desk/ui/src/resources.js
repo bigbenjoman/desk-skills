@@ -136,10 +136,14 @@ export const useSavedShown = (c = client, now = Date.now()) =>
   useSyncExternalStore((fn) => c.getQueryCache().subscribe(fn), () => oldestShown(c, now));
 
 // Where each screen was left in this window (a scroll position, a Queue's view), one Map per `name`, so
-// one opened again is drawn as it was left. Not saved: a new window starts each screen at its top.
+// one opened again is drawn as it was left. History saves these small values across a window reload.
 const places = new Map();
 export const place = (name) => { if (!places.has(name)) places.set(name, new Map()); return places.get(name); };
 export const forgetPlaces = () => { for (const m of places.values()) m.clear(); };
+export const savedPlaces = () => Object.fromEntries([...places].map(([name, m]) => [name, [...m]]));
+export function restorePlaces(saved = {}) {
+  for (const [name, rows] of Object.entries(saved)) for (const [key, value] of rows) place(name).set(key, value);
+}
 
 // ---- the saved copy -----------------------------------------------------------------------------
 

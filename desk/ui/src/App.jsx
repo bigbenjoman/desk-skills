@@ -8,6 +8,7 @@ import { blockedIn, useConnection, Writes } from './connection.jsx';
 import { clock, copyFrom, FirstRun, NotInstalled, retryText, SignedOut, Toast, Unreachable } from './system.jsx';
 import { OFFLINE_SINCE } from './tray.jsx';
 import { client, FRESH_MS, KEPT_HEADER, useSavedShown } from './resources.js';
+import { HistoryScreen, useHistory } from './history.jsx';
 
 // Desk.app's shell features, from the window: the Dock badge follows the needs-you count on every change
 // (the shell shows it only while Show dock badge is on); and the time the Mac went offline is kept for
@@ -82,7 +83,10 @@ function useAppBanners(c, get, reload) {
 
 function Body({ c, get, routes, reload, desk, Events }) {
   // Kept across a reload for a new app, so the window comes back on the same screen (§2.5).
-  const [path, go] = useKept('path', '/');
+  const [lastPath, setLastPath] = useKept('path', '/');
+  const { entry, go, restoreKey } = useHistory(lastPath);
+  const path = entry.path;
+  useEffect(() => { setLastPath(path); }, [path]);
   useShell(desk, c.snapshot?.needs_you?.count);
   const banners = useAppBanners(c, get, reload);
   // A desk:// link, a clicked notification, or the popover's row or button opens its screen (Desk.app's
@@ -117,7 +121,7 @@ function Body({ c, get, routes, reload, desk, Events }) {
     <>
       <Frame snapshot={c.snapshot} live={c.view === 'app'} path={screen ? path : '/'} go={open} routes={routes} title={screen ? screen.title?.(path) ?? screen.label : null}
         banners={banners} search={() => setPalette(true)} reach={reach} server={server} asOf={asOf}>
-        {down && !browsing ? card : Screen ? <Screen path={path} go={open} snapshot={c.snapshot} get={read} routes={routes} Events={Events} /> : (
+        {down && !browsing ? card : Screen ? <HistoryScreen key={`${screen.id}:${restoreKey}`} entry={entry}><Screen path={path} go={open} snapshot={c.snapshot} get={read} routes={routes} Events={Events} /></HistoryScreen> : (
           <main className="flex h-full flex-col items-center justify-center gap-1">
             <h1 className="text-base font-semibold">Desk</h1>
             {c.snapshot?.at && <p className="text-xs text-muted-fg">As of {clock(c.snapshot.at)}</p>}
