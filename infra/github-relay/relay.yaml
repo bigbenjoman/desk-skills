@@ -8,7 +8,9 @@ Description: GitHub relay. Verifies GitHub App webhooks and publishes trimmed hi
 #      subject CN is that machine's name in Machines.
 #   3. aws cloudformation deploy --template-file infra/github-relay/relay.yaml --stack-name github-relay
 #        --capabilities CAPABILITY_IAM CAPABILITY_AUTO_EXPAND --parameter-overrides ...
-#   4. Point the App's webhook at the WebhookUrl output, with the same secret, and subscribe to AlarmTopicArn.
+#   4. Point the App's webhook at the WebhookUrl output, with the same secret, subscribed to the events
+#      below (issues, and the mirror's list of ci-main-red issues, need the App's Issues read
+#      permission), and subscribe to AlarmTopicArn.
 #   5. On each machine, aws_signing_helper with its Profile and Role outputs, and its QueueUrl output as the
 #      machine profile's github-relay-queue row.
 #
@@ -16,7 +18,8 @@ Description: GitHub relay. Verifies GitHub App webhooks and publishes trimmed hi
 #   { delivery, event, action, repo, installation, prs, head_sha, check, conclusion, ref, after,
 #     default_branch, merged, merge_commit, at }
 # published for check_run and check_suite completed, status, pull_request, pull_request_review,
-# pull_request_review_comment, pull_request_review_thread, and a push to the default branch; and
+# pull_request_review_comment, pull_request_review_thread, issue_comment on a pull request (its number
+# in prs), issues (the repo alone), and a push to the default branch; and
 # { event: heartbeat, at } every 5 minutes. Each carries the message attributes event and, but for the
 # heartbeat, repo, which each machine queue's filter matches.
 
@@ -152,6 +155,11 @@ Resources:
                 }
                 return out;
               }
+              case 'issue_comment':
+                if (!p.issue || !p.issue.pull_request) return null;
+                return { ...h, prs: nums([p.issue]) };
+              case 'issues':
+                return p.issue ? h : null;
               case 'push': {
                 const def = str(p.repository.default_branch);
                 if (!def || p.ref !== 'refs/heads/' + def) return null;
