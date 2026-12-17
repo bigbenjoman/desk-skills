@@ -4,8 +4,8 @@
 // DESK_CONFIG_ROOT, with a fixture machine profile and the available memory injected; then the real
 // pass.mjs, with stub claude, gh, setup-worktree and spawn-worker, for the report, the spawn and two
 // passes racing for one slot. Nothing touches your real ~/.claude, ~/.config/desk or state.
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, symlinkSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
@@ -476,6 +476,33 @@ t('a live holder is given up on after the wait, naming it', second.ok === false 
 taken.release();
 t('the lock is released', existsSync(join(env.DESK_LOCK_DIR, 'desk-borrow.lock.d')), false);
 
+// DS-1748: the slots a pass counted are claimed, so it lets the lock go before it spawns; every other
+// pass counts the claim as running until its workers run, and a claim whose pass has died counts nothing.
+{
+  fresh();
+  const qa = repo('acme__a', { share: 2, running: 1, ready: 2 });
+  const { CLAIMS_DIR } = await import(join(BIN, 'borrow-claims.mjs'));
+  const doing = "acme/a's pass, counting its free slots since 18:30:26Z";
+  const held = await B.takeBorrowLock({ waitMs: 0, what: doing });
+  const waiter = await B.takeBorrowLock({ waitMs: 40, pollMs: 10, pid: process.pid + 1 });
+  t('DS-1748 AC4 a pass that gives up on the lock names the holder\'s repo and what it was doing', waiter.why, `the borrow lock is held by ${doing} (pid ${process.pid}; waited 0s)`);
+  const claim = B.claimSlots(held, { queue: qa, slug: 'acme__a', local: 2, cloud: 1, now: Date.now() - 1000 });
+  t('DS-1748 AC1 claiming the slots lets the lock go', existsSync(join(env.DESK_LOCK_DIR, 'desk-borrow.lock.d')), false);
+  const a = () => B.otherQueues({}).find((o) => o.slug === 'acme__a');
+  t('DS-1748 AC2 another pass counts the claimed slots as running', B.runningIn(a().q, null, a().claimed), 3);
+  t('DS-1748 AC2 and the claimed cloud session', a().cloudClaimed, 1);
+  t('DS-1748 AC2 the machine budget counts them', B.machineBudget({ running: 0, machine: 4, queues: B.otherQueues({}) }).room, 1);
+  const raw = JSON.parse(readFileSync(qa, 'utf8'));
+  raw.tickets['Y-1'] = { ...raw.tickets['Y-1'], state: 'running', running_at: new Date().toISOString() };
+  writeFileSync(qa, JSON.stringify(raw));
+  t('DS-1748 AC2 a claimed slot whose worker is recorded running is counted once', B.runningIn(a().q, null, a().claimed), 3);
+  claim.release();
+  t('DS-1748 a dropped claim counts nothing', a().claimed, undefined);
+  mkdirSync(join(env.DESK_LOCK_DIR, CLAIMS_DIR), { recursive: true });
+  writeFileSync(join(env.DESK_LOCK_DIR, CLAIMS_DIR, `${dead}.json`), JSON.stringify({ pid: Number(dead), queue: qa, local: 2, cloud: 0, at: new Date().toISOString() }));
+  t('DS-1748 AC3 slots claimed by a pass that died before spawning are free again', a().claimed, undefined);
+}
+
 // ---- the real pass.mjs ----------------------------------------------------------------------
 // A world for passes: a fresh DESK_HOME whose bin holds the real queue scripts beside stubs, and a
 // machine profile of `machine` workers. setup-worktree takes a second, so a pass that counted the
@@ -602,6 +629,28 @@ const outs = await Promise.all([passA(), passB()]);
 t('AC4 exactly one worker starts', runningIn('acme__a') + runningIn('acme__b'), 3);
 t('AC4 the other pass says there is no free machine slot', outs.filter((o) => /starting nothing above it: no free machine slot \(machine 3: 3 running/.test(o)).length, 1);
 t('AC4 the lock is released afterwards', existsSync(join(env.DESK_LOCK_DIR, 'desk-borrow.lock.d')), false);
+
+// DS-1748 AC1 and AC2: repo S's pass starts 3 tickets whose worktree setups take 4 seconds each; repo Q's
+// pass runs once S has counted its slots, with 2 ready on a machine of 4. Q does not wait out S's spawn
+// loop: it starts the one slot S's claim leaves, and finishes while S is still spawning.
+{
+  W = passWorld(4);
+  writeFileSync(join(env.DESK_HOME, 'bin', 'setup-worktree.sh'), 'case "$2" in S*) sleep 4;; *) sleep 1;; esac; mkdir -p "$WT_DIR/$2"; echo "[setup-worktree] worktree=$WT_DIR/$2"; echo "[setup-worktree] branch=$3"\n');
+  const { CLAIMS_DIR } = await import(join(BIN, 'borrow-claims.mjs'));
+  const claims = join(env.DESK_LOCK_DIR, CLAIMS_DIR);
+  const ended = {};
+  const slow = passRepo(W, 'acme__s', { conc: '3 / 3', running: 0, ready: 3, prefix: 'S', floor: 45610 })().then((o) => { ended.s = Date.now(); return o; });
+  const claimed = () => { try { return readdirSync(claims).some((f) => f.endsWith('.json') && JSON.parse(readFileSync(join(claims, f), 'utf8')).queue === resolve(queuePath('acme__s'))); } catch { return false; } };
+  for (let i = 0; i < 200 && !claimed(); i++) await new Promise((r) => { setTimeout(r, 50); });
+  const quick = await passRepo(W, 'acme__q', { conc: '2 / 2', running: 0, ready: 2, prefix: 'Q', floor: 45620 })();
+  ended.q = Date.now();
+  await slow;
+  t('DS-1748 AC1 the other repo\'s pass finishes while the slow pass is still spawning', ended.q < ended.s, true);
+  t('DS-1748 AC1 and logs no held borrow lock', /borrow lock is held/.test(quick), false);
+  t('DS-1748 AC2 together they start no more than the machine cap of 4', runningIn('acme__s') + runningIn('acme__q'), 4);
+  t('DS-1748 AC2 the slow pass starts the 3 it claimed', runningIn('acme__s'), 3);
+  t('DS-1748 the claim is dropped once the pass ends', claimed(), false);
+}
 
 // A repo's batches share its §3b cap, with no machine profile and borrowing off. AC1 and AC5: the
 // standing batch runs 2 of a cap of 3, and X-1 has 2 ready and nothing running.

@@ -27,10 +27,11 @@ import {
 } from '../base-sync.mjs';
 import { isEndpointModel } from '../bench-gate.mjs';
 import {
+  claimSlots,
   otherBatches,
   otherQueues,
   repoCap,
-  takeBorrowLock,
+  takePassLock,
 } from '../borrow.mjs';
 import { loginOf } from '../claude-logins.mjs';
 import { recordConflicts } from '../conflict-record.mjs';
@@ -104,13 +105,17 @@ export function noteConflict(ctx, what, { files, ...entry }, branch = null) {
 // and the next pass tries again until START_TRIES_MAX spawns have failed or been refused.
 //
 // sharedRoom takes the lock the slots were counted without and counts them again under it, with the
-// other queues read afresh, for one base worker: why none may start, or null where one may.
+// other queues read afresh, for one base worker: why none may start, or null where one may. The slot it
+// counts is claimed before the lock is let go (borrow-claims.mjs), and ctx.borrowLock is that claim.
 export async function sharedRoom(ctx) {
-  const { QUEUE_FILE, SLOTS_SNAP, MACHINE_CAP, REPO_SLUG, repoSideOf, repoSidesOf } = ctx;
-  const l = await takeBorrowLock();
+  const l = await takePassLock();
   if (!l.ok) return `the repo's batches share its §3b cap, and ${l.why}`;
-  ctx.borrowLock = l;
-  process.on('exit', l.release);
+  const none = roomUnder(ctx);
+  ctx.borrowLock = claimSlots(l, { queue: ctx.QUEUE_FILE, slug: ctx.REPO_SLUG, local: none ? 0 : 1 });
+  return none;
+}
+function roomUnder(ctx) {
+  const { QUEUE_FILE, SLOTS_SNAP, MACHINE_CAP, REPO_SLUG, repoSideOf, repoSidesOf } = ctx;
   const queues = ctx.withUnstarted(otherQueues({ self: QUEUE_FILE }));
   // The other batches' claims are read afresh too: SLOTS_SNAP's `others` is empty when the slots were
   // counted without the lock, and a higher Batch priority's claim must still hold this worker back.

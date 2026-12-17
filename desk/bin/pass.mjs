@@ -179,6 +179,7 @@ import {
   batchPriority,
   borrowSetting,
   borrowedLine,
+  claimSlots,
   lastBeat,
   liveRunning,
   loopCarried,
@@ -194,7 +195,7 @@ import {
   repoWeightRaw,
   repoWeights,
   runningIn,
-  takeBorrowLock,
+  takePassLock,
   workerWeight,
   writeBeat,
 } from './borrow.mjs';
@@ -6131,11 +6132,8 @@ const lockWanted = ((spawnableLocal.length || cloudOverflowGuess) && !spawnHeld)
 // passes could each read the count unlocked and together start past the limit.
 const cloudLockWanted = SIBLINGS && !ELIG_CLOUD_HELD && spawnableCloud.length > 0;
 if (((BORROW.on || MACHINE_CAP != null || SIBLINGS) && concurrency > 0 && lockWanted && !lowMemory) || cloudLockWanted) {
-  const l = await takeBorrowLock();
-  if (l.ok) {
-    borrowLock = l;
-    process.on('exit', l.release);
-  } else lockWhy = l.why;
+  const l = await takePassLock();
+  if (l.ok) borrowLock = l; else lockWhy = l.why;
 }
 // Read under the lock when it was taken; without it the count may race another pass, and says so.
 const otherRepos = MACHINE_CAP != null || borrowLock || SIBLINGS ? withUnstarted(otherQueues({ self: QUEUE_FILE })) : [];
@@ -6172,7 +6170,7 @@ const MEM_POOL = memPool({ env: LEASE_ENV, cap: MACHINE_CAP ?? LIMITS.cap, weigh
 if (CLOUD.bad && spawnableCloud.length > 0) report.stalled.push(CLOUD.bad);
 const siblingQueues = otherRepos.filter((o) => o.slug === REPO_SLUG);
 const cloudRunning = runningCloud.length + siblingQueues.filter((o) => o.q)
-  .reduce((n, o) => n + Object.values(o.q.tickets ?? {}).filter((r) => r?.state === 'running' && runsInCloud(r)).length, 0);
+  .reduce((n, o) => n + Object.values(o.q.tickets ?? {}).filter((r) => r?.state === 'running' && runsInCloud(r)).length + (o.cloudClaimed ?? 0), 0);
 // The lock a cloud start wanted and could not take holds it this pass, as an unlocked repo cap holds a
 // local one: counted unlocked, two batches' passes could start past the limit together.
 const cloudUnlocked = cloudLockWanted && !borrowLock;
@@ -6275,6 +6273,8 @@ const SLOTS_SNAP = {
 let SLOTS = null;
 runPhase({ name: 'slots', snapshot: () => SLOTS_SNAP, decide: decideSlots, handlers: { slots: (a) => { SLOTS = a; } }, report });
 const { machine: MACHINE, repo: REPO, baseRepo: BASE_REPO, repoUnlocked, slots, plainSlots, machineLine, machineAll, repoLine, memLine, expedite: EXPEDITE_SLOT } = SLOTS;
+// The slots counted are claimed for the other passes to count, and the lock let go before the slow spawns: from here borrowLock is that claim, which its release drops.
+borrowLock = claimSlots(borrowLock, { queue: QUEUE_FILE, slug: REPO_SLUG, batch: E.batchName(), local: Math.min(slots, spawnableLocal.length) + Number(baseWorkerMay && BASE != null) + Number(auditDue), cloud: Math.min(cloudSlots, spawnableCloud.length) });
 // What a higher Batch priority claim leaves of the free machine slots for any worker this batch starts
 // (Infinity with none), and why none is left: a base worker or an audit is held by it as a ticket is.
 const { priorityRoom: PRIORITY_ROOM, priorityLine: PRIORITY_LINE } = SLOTS;
@@ -6444,7 +6444,7 @@ if (process.env.AUTOPILOT_WORKER_CAP !== 'off' && MACHINE_CAP != null && !DRY) (
     .reduce((n, qq) => n + Object.values(qq.tickets ?? {}).filter((t) => prStatusOf(t)?.state === 'OPEN').length, 0);
   // The cap is the machine's, so busy counts every repo's local workers this pass can read, not only
   // this batch's.
-  const localElsewhere = otherRepos.filter((o) => o.q).reduce((n, o) => n + runningIn(o.q, o.unstarted), 0);
+  const localElsewhere = otherRepos.filter((o) => o.q).reduce((n, o) => n + runningIn(o.q, o.unstarted, o.claimed), 0);
   const reading = {
     busy: running.length + localElsewhere + SLOTS_SNAP.ownBaseFix + SLOTS_SNAP.auditWorkers,
     ready: spawnableLocal.length, availGb: mem.availGb, swapGb: mem.swapGb, lockShare: lockShareOf(LOCK_QUEUE),
@@ -7930,7 +7930,7 @@ if (!DRY) {
   }
 }
 if (!DRY) LC.spendGoMarks(startedNow, queue().tickets, (k, f) => q('set', k, f));
-// Every worker started under the lock is recorded running in this queue, so other passes count it,
+// Every worker started on the claim is recorded running in this queue, so other passes count it,
 // and so is when, so the repo's batches take the shared cap's free slots in turn (repoBudget): a cloud
 // session took none of them, so it moves no turn.
 if (!DRY && localSpawned() > spawnedBefore) q('set-batch', `last_start=${new Date().toISOString()}`);
@@ -7938,8 +7938,8 @@ if (!DRY && localSpawned() > spawnedBefore) q('set-batch', `last_start=${new Dat
 // cloud-able ticket a local slot once the cloud is full (LOCAL_SPARE). Written only when it changes.
 const localFree = !memStop && !usageStop && !baseHold && attempts < localSlots;
 if (!DRY && (fresh.local_free_at != null) !== localFree) q('set-batch', `local_free_at=${localFree ? PASS_AT : 'null'}`);
-// An epic review or promotion check try starts in decideEpicPr or promotionChecksStep, after which the lock
-// is released once the slot it counted is taken.
+// An epic review or promotion check try starts in decideEpicPr or promotionChecksStep, after which the
+// claim is dropped once the slot it counted is taken.
 // So does a due blind audit, which starts after the levers trips, until runAudits has started it.
 const baseKeepsLock = (epicReviewDue || promotionChecksDue) && baseTryRoom() && !baseFix;
 if (!baseKeepsLock && !auditDue) borrowLock?.release();
