@@ -385,6 +385,14 @@ for (const [was, behind] of [[DESK, false], [OLD, true]]) {
   t('AC3 and sends nothing', `${rec.running.length} ${calls().length}`, '0 0');
   t('AC3 said as a step', rec.waits[0]?.[0], 'step');
 }
+// DS-1724: a session an older desk started on a Claude fallback login is sent nothing and given up on.
+{
+  const { ctx, rec } = cloudCtx(stateDir());
+  const c = { ...cloudOf('K-5'), login: { ...cloudOf('K-5').login, name: 'spare', config_dir: join(T, 'spare'), fallback: true } };
+  sendCloudFix(ctx, { key: 'K-5', branch: 'task/K-5-x', cloud: c, fix });
+  t('DS-1724 a session on a retired fallback is recorded abandoned', at(rec.q), at([['set', 'K-5', `cloud=${j({ ...c, abandoned_at: 'x' }).replace('"x"', '"2000-01-01T00:00:00.000Z"')}`]]));
+  t('DS-1724 and sends nothing, naming why', `${rec.running.length} ${calls().length} ${rec.waits[0]?.[1].includes('login spare was a Claude fallback desk no longer uses')}`, '0 0 true');
+}
 
 // AC4: a cloud ticket given up on is marked abandoned and listed for the person to archive.
 {
