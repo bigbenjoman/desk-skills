@@ -35,12 +35,10 @@ function stubServer() {
     addEventListener(name, f) { this.on[name] = f; }
     close() { this.closed = true; }
   };
-  const kept = new Map();
-  s.store = { open: async () => ({ match: async (k) => kept.get(k)?.clone(), put: async (k, r) => { kept.set(k, r); } }) };
   // The server stops: the open stream errors, as EventSource does when its connection drops.
   s.drop = () => act(() => { for (const es of s.streams) if (!es.closed) es.onerror?.(); });
   s.stop = () => { s.mode = 'down'; s.drop(); };
-  s.deps = { get: s.get, Events: s.Events, store: s.store, tickMs: 20 };
+  s.deps = { get: s.get, Events: s.Events, tickMs: 20 };
   return s;
 }
 

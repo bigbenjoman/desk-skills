@@ -38,8 +38,8 @@ export const releasedText = (sha, commits) =>
 //   attempt   how many tries in a row the server did not answer
 //   left      seconds until the next try while unreachable
 //   toast     the one toast showing, or null
-// `get` is fetch, `Events` EventSource and `store` Cache Storage; `tickMs` is one second of the countdown.
-export function useConnection({ get = (u, o) => fetch(u, o), Events = globalThis.EventSource, store = globalThis.caches, tickMs = 1000 } = {}) {
+// `get` is fetch and `Events` EventSource; `tickMs` is one second of the countdown.
+export function useConnection({ get = (u, o) => fetch(u, o), Events = globalThis.EventSource, tickMs = 1000 } = {}) {
   // The first frame draws the snapshot the window saved last (resources.js), before /api/setup answers.
   const cur = useRef(null);
   cur.current ??= { view: 'loading', snapshot: savedBody(SNAPSHOT_KEY), saved: savedAt(SNAPSHOT_KEY), setup: null, checkout: kept('localStorage', CHECKOUT),
@@ -57,11 +57,13 @@ export function useConnection({ get = (u, o) => fetch(u, o), Events = globalThis
     if (cur.current.snapshot !== was && !cur.current.saved) keepSnapshot();
   };
   // A snapshot the server gave is saved for the next window, at most once a second.
+  const saveSnapshot = () => {
+    clearTimeout(t.current.save);
+    t.current.save = null;
+    if (cur.current.snapshot && !cur.current.saved) remember(SNAPSHOT_KEY, cur.current.snapshot);
+  };
   function keepSnapshot() {
-    t.current.save ??= setTimeout(() => {
-      t.current.save = null;
-      if (cur.current.snapshot && !cur.current.saved) remember(SNAPSHOT_KEY, cur.current.snapshot);
-    }, SAVE_MS);
+    t.current.save ??= setTimeout(saveSnapshot, SAVE_MS);
   }
 
   const closeStream = () => { t.current.stream?.close(); t.current.stream = null; };
@@ -72,14 +74,11 @@ export function useConnection({ get = (u, o) => fetch(u, o), Events = globalThis
     t.current.toast = setTimeout(() => set({ toast: null }), 5 * tickMs);
   };
 
-  // The server did not answer: show the copy kept last, and try again every RETRY_S seconds.
-  async function down() {
+  // The server did not answer: show the snapshot held (the copy saved last, until the server gave one),
+  // and try again every RETRY_S seconds.
+  function down() {
     closeStream();
     keep('sessionStorage', DOWN, '1');
-    let copy = null;
-    if (!cur.current.snapshot) {
-      try { copy = await loadSnapshot({ get: () => Promise.reject(new Error('unreachable')), store }); } catch { copy = null; }
-    }
     const view = kept('sessionStorage', RESTARTING) != null ? 'restarting' : 'unreachable';
     // The unreachable card unmounts the screens: what they keep is written first, so the page Desk.app
     // reloads once the server is back, or the screen mounted again, takes it.
@@ -88,7 +87,7 @@ export function useConnection({ get = (u, o) => fetch(u, o), Events = globalThis
     // The countdown starts once this attempt is drawn (the effect below), so its first second is never
     // spent rendering the card that shows it.
     t.current.due = true;
-    set((s) => ({ view, attempt: s.attempt + 1, left: RETRY_S, snapshot: s.snapshot ?? copy, toast: null }));
+    set((s) => ({ view, attempt: s.attempt + 1, left: RETRY_S, toast: null }));
   }
   useEffect(() => {
     if (!t.current.due || !live.current) return;
@@ -115,7 +114,7 @@ export function useConnection({ get = (u, o) => fetch(u, o), Events = globalThis
     if (setup?.installed === false) view = 'not-installed';
     else if (setup?.repos === 0) view = 'first-run';
     else {
-      try { snapshot = await loadSnapshot({ get, store }); } catch { return down(); }
+      try { snapshot = await loadSnapshot({ get }); } catch { return down(); }
     }
     // Desk with no snapshot read is the server answering without its data: not yet reconnected.
     const reconnected = view !== 'app' || snapshot != null;
@@ -197,7 +196,8 @@ export function useConnection({ get = (u, o) => fetch(u, o), Events = globalThis
   useEffect(() => {
     live.current = true;
     check();
-    return () => { live.current = false; stopTicking(); closeStream(); clearTimeout(t.current.toast); clearTimeout(t.current.save); t.current.save = null; };
+    // A snapshot still waiting to be saved is saved now, so the window's next page draws it.
+    return () => { live.current = false; stopTicking(); closeStream(); clearTimeout(t.current.toast); if (t.current.save) saveSnapshot(); };
   }, []);
 
   const retry = useCallback(() => { check(); }, []);
@@ -223,17 +223,14 @@ export function useMoved(...parts) {
 // error code) or { url, error } when it does not answer, null before the first answer and while `url`
 // is null. A read that fails after one answered keeps the answer. The answer the window already holds
 // (resources.js), the copy saved from an earlier window included, is drawn until the server's replaces
-// it. With `keep`, the answer for the url before stays, marked `kept`, while the new url is read; an
-// answer younger than `fresh` ms is not read again as the screen opens.
-export function useRead(get, url, again, refused = "desk can't read this.", { keep = false, fresh = 0 } = {}) {
-  const q = useResource(get, url, again, { keep, fresh });
-  const { data, isError, isPlaceholderData } = q;
+// it. An answer younger than `fresh` ms is not read again as the screen opens.
+export function useRead(get, url, again, refused = "desk can't read this.", { fresh = 0 } = {}) {
+  const { data, isError } = useResource(get, url, again, { fresh });
   return useMemo(() => {
     if (!url) return null;
     if (!data) return isError ? { url, error: "The server didn't answer." } : null;
-    const read = data.ok ? { url, body: data.body, at: data.at } : { url, error: data.error ?? refused, code: data.code ?? null };
-    return isPlaceholderData ? { ...read, kept: true } : read;
-  }, [url, data, isError, isPlaceholderData, refused]);
+    return data.ok ? { url, body: data.body, at: data.at } : { url, error: data.error ?? refused, code: data.code ?? null };
+  }, [url, data, isError, refused]);
 }
 
 // Why writes are off right now, or null when they are allowed (blockedIn's text).

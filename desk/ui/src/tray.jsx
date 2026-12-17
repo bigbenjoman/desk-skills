@@ -11,7 +11,6 @@ import { Icon } from './icons.jsx';
 import { ageTone, brokenFirst, hoursOf, waitedText } from './inbox.jsx';
 import { kept } from './kept.js';
 import { FRESH_MS, INBOX_KEY, remember, savedAt, savedBody, SNAPSHOT_KEY } from './resources.js';
-import { CACHE, SNAPSHOT } from './snapshot.js';
 import { Button, clock, dayTime } from './system.jsx';
 import { plural } from './words.js';
 
@@ -25,15 +24,13 @@ export const itemRoute = (item) => `/inbox/${encodeURIComponent(item.id)}`;
 // The first TOP items as the Inbox orders them.
 export const topItems = (items = []) => brokenFirst(items).slice(0, TOP);
 
-// One read: { state, snapshot, inbox }, state ok | down | signed-out | error. `get` is the page's fetch
-// and `store` Cache Storage, for the copy the window kept last while the server is down. A server that
-// answers but cannot give its snapshot is `error`: running, so Start it would do nothing.
-export async function readGlance({ get = (u) => fetch(u), store = globalThis.caches } = {}) {
+// One read: { state, snapshot, inbox }, state ok | down | signed-out | error. `get` is the page's fetch.
+// While the server is down the snapshot is the one held, the copy saved last until a read replaced it. A
+// server that answers but cannot give its snapshot is `error`: running, so Start it would do nothing.
+export async function readGlance({ get = (u) => fetch(u) } = {}) {
   let r;
-  try { r = await get(SNAPSHOT); } catch {
-    let snapshot = null;
-    try { snapshot = store ? await (await (await store.open(CACHE)).match(SNAPSHOT))?.json() ?? null : null; } catch { snapshot = null; }
-    return { state: 'down', snapshot, inbox: null };
+  try { r = await get(SNAPSHOT_KEY); } catch {
+    return { state: 'down', snapshot: savedBody(SNAPSHOT_KEY), inbox: null };
   }
   if (r.status === 401) return { state: 'signed-out', snapshot: null, inbox: null };
   let snapshot = null;
@@ -101,12 +98,12 @@ function Row({ item, open }) {
   );
 }
 
-// `desk` is Desk.app's bridge (window.desk), `get` the page's fetch, `store` Cache Storage and `online`
-// whether the Mac is online; the tests pass stubs.
-export function Tray({ desk = globalThis.window?.desk, get, store, online = () => navigator.onLine !== false, now = () => Date.now() }) {
+// `desk` is Desk.app's bridge (window.desk), `get` the page's fetch and `online` whether the Mac is
+// online; the tests pass stubs.
+export function Tray({ desk = globalThis.window?.desk, get, online = () => navigator.onLine !== false, now = () => Date.now() }) {
   const [g, setG] = useState(savedGlance);
   const [starting, setStarting] = useState(false);
-  const load = useCallback(async () => setG(await readGlance({ get, store })), [get, store]);
+  const load = useCallback(async () => setG(await readGlance({ get })), [get]);
   useEffect(() => { load(); }, [load]);
   // Shown again, the popover reads again; what it shows stays until the read answers.
   useEffect(() => {

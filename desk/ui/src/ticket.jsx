@@ -389,7 +389,7 @@ export function TicketPage({ path, go, snapshot, routes = {}, get = (u, o) => fe
   const [read, , kept] = useRead(get, api, (m, was) => (m === null ? was ?? { error: "The server didn't answer." } : { error: m || `desk can't read ${key}.` }), [key, snapshot?.at], { keep: true });
   // Moved to another ticket, the page last drawn stays, inert, until the new ticket's read answers.
   const last = useRef(null);
-  const here = read?.key === key && repo ? { t: read, name, key, api, slug: repo.slug } : null;
+  const here = !kept && read?.key === key && repo ? { t: read, name, key, api, slug: repo.slug } : null;
   if (here) last.current = here;
   const p = here ?? (kept ? last.current : null);
   const t = p?.t ?? read;

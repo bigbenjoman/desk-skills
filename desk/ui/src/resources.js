@@ -8,6 +8,7 @@
 import { keepPreviousData, notifyManager, QueryClient, skipToken, useQuery } from '@tanstack/react-query';
 import { persistQueryClientRestore, persistQueryClientSubscribe } from '@tanstack/react-query-persist-client';
 import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { SNAPSHOT } from './snapshot.js';
 
 // The saved copy's data format. Bump it when a saved answer's shape changes; an install that keeps the
 // format keeps the copy, and one that changes it starts empty.
@@ -20,7 +21,7 @@ const HELD_MS = 30 * 60 * 1000;
 const WRITE_MS = 1000;
 const RESTORE_WAIT_MS = 300;
 
-export const SNAPSHOT_KEY = '/api/snapshot';
+export const SNAPSHOT_KEY = SNAPSHOT;
 export const INBOX_KEY = '/api/inbox';
 const SAVED = [
   /^\/api\/snapshot$/,
@@ -132,12 +133,13 @@ export const forgetPlaces = () => { for (const m of places.values()) m.clear(); 
 
 // ---- the saved copy -----------------------------------------------------------------------------
 
-// Which saved answers to drop so the rest fit in `cap` bytes, newest kept: [{ hash, at, size }] -> hashes.
+// Which saved answers to drop so the rest fit in `cap` bytes, the newest kept and the oldest dropped: the
+// first that does not fit and every one older. [{ hash, at, size }] -> hashes.
 export function overCap(records, cap = CAP_BYTES) {
   const out = [];
   let total = 0;
   for (const r of [...records].sort((a, b) => b.at - a.at)) {
-    if (total + r.size > cap) out.push(r.hash);
+    if (out.length || total + r.size > cap) out.push(r.hash);
     else total += r.size;
   }
   return out;

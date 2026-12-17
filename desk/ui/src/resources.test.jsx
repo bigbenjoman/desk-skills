@@ -64,6 +64,8 @@ describe('the saved copy', () => {
   it('drops the oldest saved reads once the copy passes its cap, so the total stays at or under it', async () => {
     expect(CAP_BYTES).toBe(10 * 1024 * 1024);
     expect(overCap([{ hash: 'a', at: 1, size: 6 }, { hash: 'b', at: 3, size: 5 }, { hash: 'c', at: 2, size: 4 }], 10)).toEqual(['a']);
+    // An older read that would still fit goes too: a newer one is never dropped while an older one stays.
+    expect(overCap([{ hash: 'a', at: 3, size: 2 }, { hash: 'b', at: 2, size: 9 }, { hash: 'c', at: 1, size: 1 }], 10)).toEqual(['b', 'c']);
     // Each saved read is its 1000-byte body and a few hundred bytes of TanStack's state: two fit, three do not.
     const pad = 'x'.repeat(1000);
     const store = await savedBy([['/api/repos/one', { pad }, 30], ['/api/repos/two', { pad }, 20], ['/api/repos/three', { pad }, 10]], { cap: 3200 });
@@ -213,7 +215,7 @@ describe('the tray', () => {
     const inbox = { count: 2, items: [{ id: 'a', key: 'DS-1', ticket: 'DS-1', question: 'Merge it?', repo: 'desk-skills' }, { id: 'b', key: 'DS-2', ticket: 'DS-2', question: 'Pick one', repo: 'desk-skills' }] };
     const store = await savedBy([['/api/snapshot', snapshot, 10], ['/api/inbox', inbox, 10]]);
     await startOn(store);
-    render(<Tray desk={{}} get={never} store={null} online={() => true} />);
+    render(<Tray desk={{}} get={never} online={() => true} />);
     expect(document.querySelector('[data-head]').textContent).toContain('2 need you');
     expect(document.querySelector('[data-head]').textContent).toContain('oldest');
     expect(document.querySelectorAll('[data-item]')).toHaveLength(2);
