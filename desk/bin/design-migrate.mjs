@@ -143,7 +143,7 @@ function prBody({ target, dir, deleted, kept, release }) {
 function completeCopy(at, c, artifact) {
   let shape;
   try { shape = collect(at); } catch { return null; }
-  if (!shape.lacks.length || shape.lacks.length !== shape.missing.length) return null;
+  if (!shape.lacks.length || shape.alsoMissing) return null;
   const what = shape.lacks.map((l) => l.runtime ?? `asset ${l.asset}`).join(', ');
   const url = c.source?.url;
   if (!url || !isArtifactUrl(url)) return `${c.branch}'s copy lacks ${what}, which only its artifact serves, and its source.json names no Claude Design artifact to read them from`;
@@ -249,8 +249,6 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
     let failed = null;
     // What the keep rule leaves of each copy, by its tree: every branch holding that tree shares it.
     const keptOf = new Map();
-    // Why a copy lacking files only its artifact serves could not be completed, said if it then does not render.
-    const unfilled = new Set();
     // The newest recorded version on the ref (its source.json) and its tree: a copy with no source.json
     // is kept in the history but never left as the tip, which readers find a design by.
     let held = start ? sourceIn(root, start) : null;
@@ -264,7 +262,10 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
           // A copy committed with the .gitignore an earlier save wrote lacks the binaries it lists:
           // restored from the repo state's snapshot, or the copy is not read and the folder is kept.
           restoreBinaries(at, { state });
-          if (artifact) { const why = completeCopy(at, c, artifact); if (why) unfilled.add(why); }
+          // A copy lacking files only its artifact serves is published completed, or not at all: an
+          // incomplete one could land on top of a copy an earlier run completed.
+          const unfilled = artifact ? completeCopy(at, c, artifact) : null;
+          if (unfilled) return { unfilled };
           for (const d of keptFiles(at).dropped) {
             const p = `${dir}/${name}/${d}`;
             if (dropped.has(p)) continue;
@@ -275,6 +276,7 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
           return treeOf(root, at).tree;
         });
       } catch (e) { failed = `could not read ${c.branch}'s copy (${String(e?.message ?? e).split('\n')[0]})`; break; }
+      if (kept?.unfilled) { failed = kept.unfilled; break; }
       if (!kept) { failed = `the keep rule leaves no file of ${c.branch}'s copy to publish`; break; }
       keptOf.set(c.tree, kept);
       const history = tip ? git(root, ['log', '--format=%T', tip]).split('\n') : [];
@@ -329,7 +331,7 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
     let r;
     try { r = await withTempAsync('desk-design-check-', async (tmp) => { const at = join(tmp, name); unpackTree(root, tip, at); return check(at); }); }
     catch (e) { r = { ok: false, why: e?.code === 6 ? `no browser to render the published copy with (${String(e.message).split('\n')[0]})` : String(e?.message ?? e).split('\n')[0] }; }
-    if (!r?.ok) { keep(`the published copy at ${short(tip)} does not render: ${r?.why ?? 'unknown failure'}${[...unfilled].map((w) => `; ${w}`).join('')}`); continue; }
+    if (!r?.ok) { keep(`the published copy at ${short(tip)} does not render: ${r?.why ?? 'unknown failure'}`); continue; }
     f.ok = true; f.tip = tip; f.history = git(root, ['log', '--format=%T', tip]).split('\n');
     f.done = `on \`${refName}\` at ${short(tip)}, which renders offline with nothing missing`;
   }

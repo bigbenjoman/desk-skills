@@ -261,8 +261,10 @@ const FILLED = join(T, 'filled');
   const PNG = Buffer.concat([Buffer.from([0x89]), Buffer.from('PNG\r\n\x1a\n'), Buffer.alloc(8)]);
   const lacking = (name, url) => {
     put(join(F, DIR, name, 'source.json'), JSON.stringify({ url, version: '1', dir: name, tickets: [{ key: 'DS-1', boards: [] }] }));
-    put(join(F, DIR, name, 'project/canvas.json'), JSON.stringify({ boards: { 'Board.dc.html': { w: 800, title: 'Board' } } }));
+    // Two boards load the one support.js, as a canvas's boards do.
+    put(join(F, DIR, name, 'project/canvas.json'), JSON.stringify({ boards: { 'Board.dc.html': { w: 800, title: 'Board' }, 'Other.dc.html': { w: 800, title: 'Other' } } }));
     put(join(F, DIR, name, 'project/Board.dc.html'), `<script src="./support.js"></script><img src="/_blob/${ID}"><p>${name}</p>`);
+    put(join(F, DIR, name, 'project/Other.dc.html'), `<script src="./support.js"></script><p>${name} other</p>`);
   };
   lacking('FILL', 'https://claude.ai/design/p/FILL');
   lacking('NOLINK', 'https://example.com/boards/NOLINK');
@@ -274,25 +276,28 @@ const FILLED = join(T, 'filled');
     return url.endsWith('READFAIL') ? { ok: false, why: 'signed out of claude.ai' } : { ok: true, runtime: 'window.DC = 1;', assets: { [ID]: PNG } };
   };
   const shapeCheck = (at) => { const s = collect(at); return s.missing.length ? { ok: false, why: `missing ${s.missing.join(', ')}` } : { ok: true }; };
+  // A desk with no reader published FILL incomplete first, as an earlier migrate did.
+  await migrate({ root: F, dir: DIR, defaultBranch: 'main', visibility: 'private', ticket, check: shapeCheck, gh: fakeGh([]), now: NOW });
+  const incomplete = git(F, 'ls-remote', 'origin', 'refs/desk/designs/FILL').split('\t')[0];
+  git(F, 'push', '-q', 'origin', ':refs/desk/designs/NOLINK', ':refs/desk/designs/READFAIL');
+  git(F, 'update-ref', '-d', 'refs/desk/designs/NOLINK'); git(F, 'update-ref', '-d', 'refs/desk/designs/READFAIL');
   const ghF = fakeGh([]);
   const rf = await migrate({ root: F, dir: DIR, defaultBranch: 'main', visibility: 'private', ticket, check: shapeCheck, gh: ghF, artifact, now: NOW });
   git(F, 'fetch', '-q', 'origin', '+refs/desk/designs/*:refs/desk/designs/*');
   const ls = (ref) => git(F, 'ls-tree', '-r', '--name-only', ref).split('\n').join(' ');
   t('fill: the reader is asked only for an artifact link, for the runtime and each asset', asked.sort().join(' '), `FILL:true:${ID} READFAIL:true:${ID}`);
-  t('fill AC1: the ref holds the runtime as support.js and the asset under assets/', ls('refs/desk/designs/FILL'), `project/Board.dc.html project/assets/${ID}.png project/canvas.json project/support.js source.json`);
+  t('fill AC1: the ref holds the runtime as support.js and the asset under assets/', ls('refs/desk/designs/FILL'), `project/Board.dc.html project/Other.dc.html project/assets/${ID}.png project/canvas.json project/support.js source.json`);
   t('fill AC1: the board is pointed at the saved asset', git(F, 'show', 'refs/desk/designs/FILL:project/Board.dc.html').includes(`src="assets/${ID}.png"`), true);
   t('fill AC1: the completed copy is in the delete PR', rf.prs.find((p) => p.base === 'main')?.deleted.join(' '), 'FILL');
   t('fill AC2: no artifact link keeps the folder, saying the files cannot be read without one', rf.kept.find((k) => k.name === 'NOLINK')?.why.includes('names no Claude Design artifact to read them from'), true);
   const failWhy = rf.kept.find((k) => k.name === 'READFAIL')?.why ?? '';
   t('fill AC3: a failed read keeps the folder, naming the link and the failure', `${failWhy.includes('https://claude.ai/design/p/READFAIL')} ${failWhy.includes('signed out of claude.ai')}`, 'true true');
-  // AC4: a folder an earlier migrate published incomplete gets the completed copy as the ref's newest commit.
-  const before = git(F, 'rev-parse', 'refs/desk/designs/READFAIL');
-  asked.length = 0;
-  const rf2 = await migrate({ root: F, dir: DIR, defaultBranch: 'main', visibility: 'private', ticket, check: shapeCheck, gh: fakeGh([]), artifact: (u, n) => (asked.push(u), { ok: true, runtime: 'window.DC = 1;', assets: { [ID]: PNG } }), now: NOW });
-  git(F, 'fetch', '-q', 'origin', '+refs/desk/designs/*:refs/desk/designs/*');
-  const after = git(F, 'rev-parse', 'refs/desk/designs/READFAIL');
-  t('fill AC4: the completed copy is the ref\'s newest commit, after the incomplete one', `${git(F, 'rev-parse', `${after}^`) === before} ${ls(after).includes('project/support.js')}`, 'true true');
-  t('fill: a re-run publishes only the copy it completed now', rf2.published.join(' '), 'READFAIL');
+  t('fill AC2/AC3: a copy that could not be completed is not published', refs(F).split(' ').filter((n) => n !== 'FILL').join(' '), '');
+  t('fill AC4: the completed copy is the ref\'s newest commit, after the incomplete one', `${git(F, 'rev-parse', 'refs/desk/designs/FILL^') === incomplete} ${ls('refs/desk/designs/FILL').includes('project/support.js')}`, 'true true');
+  // A later run that cannot read the artifact leaves the completed copy as the ref's newest commit.
+  const completed = git(F, 'rev-parse', 'refs/desk/designs/FILL');
+  const rf2 = await migrate({ root: F, dir: DIR, defaultBranch: 'main', visibility: 'private', ticket, check: shapeCheck, gh: fakeGh([]), artifact: () => ({ ok: false, why: 'no snapshot' }), now: NOW });
+  t('fill: a failed read never publishes over a completed copy', `${rf2.published.length} ${git(F, 'ls-remote', 'origin', 'refs/desk/designs/FILL').split('\t')[0] === completed}`, '0 true');
   mkdirSync(FILLED, { recursive: true });
   execFileSync('sh', ['-c', `git -C '${F}' archive refs/desk/designs/FILL | tar -x -C '${FILLED}'`]);
   // snapshotReader: the snapshot a session read supplies them; none, or one lacking them, says so.
@@ -304,7 +309,11 @@ const FILLED = join(T, 'filled');
   const got = read('https://claude.ai/design/p/FILL', { runtime: true, assets: [ID] });
   t('snapshotReader: the snapshot\'s runtime and asset', `${got.ok} ${String(got.runtime)} ${got.assets[ID]?.length}`, `true rt ${PNG.length}`);
   t('snapshotReader: no snapshot of the artifact says where to read it', read('https://claude.ai/design/p/OTHER', { runtime: true, assets: [] }).why.startsWith(`no snapshot of it under ${join(S, 'designs')}`), true);
-  t('snapshotReader: a snapshot lacking an asset names it', read('https://claude.ai/design/p/FILL', { runtime: false, assets: ['cd'.repeat(16)] }).why.includes(`lacks asset ${'cd'.repeat(16)}`), true);
+  put(join(S, 'designs/FILL/source.json'), JSON.stringify({ url: 'https://claude.ai/design/p/FILL', version: '2' }));
+  put(join(S, 'designs/FILL/assets/' + 'cd'.repeat(16) + '.png'), PNG);
+  t('snapshotReader: two snapshots each lacking a file fail, never mixed', read('https://claude.ai/design/p/FILL', { runtime: true, assets: [ID, 'cd'.repeat(16)] }).ok, false);
+  t('snapshotReader: a later snapshot holding them all is taken over an earlier one lacking one', read('https://claude.ai/design/p/FILL', { runtime: false, assets: ['cd'.repeat(16)] }).ok, true);
+  t('snapshotReader: a snapshot lacking an asset names it', read('https://claude.ai/design/p/FILL', { runtime: false, assets: ['ef'.repeat(16)] }).why.includes(`lacks asset ${'ef'.repeat(16)}`), true);
 }
 
 // checkCopy in a browser: a missing local file fails it naming the file; a remote load is refused,
