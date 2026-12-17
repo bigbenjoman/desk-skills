@@ -18,13 +18,14 @@ import { join, resolve } from 'node:path';
 import * as E from './desk-env.mjs';
 import { startDue } from './base-fix.mjs';
 import { holds, pidFileMs } from './dir-lock.mjs';
-import { batchConcurrency, describeCrash, readJsonOrRefuse } from './batch-state.mjs';
+import { batchConcurrency, describeCrash, readJsonOrRefuse, readQueueSeen } from './batch-state.mjs';
 import { namedBatches } from './batches.mjs';
 import { whole } from './leases.mjs';
 import { drainLimit, DRAIN_ROW } from './maintenance.mjs';
 import { latestLine } from './pass-metrics.mjs';
 import { parsedFile } from './parse-cache.mjs';
 import { bootTime, readyToStart, rebootReady, runningHere, startsInCloud } from './pass/shared.mjs';
+import { attachArchive } from './queue-store.mjs';
 // The variable the supervisor names a pass's hard limit in, which the heartbeat's `until` comes from. From
 // here, not pass/soft-deadline.mjs, for supervisor.mjs: suites run a copy of it beside linked modules.
 export { PASS_LIMIT_ENV } from './pass/soft-deadline.mjs';
@@ -213,9 +214,12 @@ export const queueLive = (o, { now = Date.now(), stateRoot = join(E.HOME, '.desk
 // Every batch's queue under $DESK_HOME/repos but `self`, read and never written: each repo's standing
 // batch, then its named batches (this repo's own included), in slug order. Each is
 // { slug, batch, path, q } or { slug, batch, path, error } for one that cannot be read or is not a
-// queue, `batch` null for a standing batch.
-/** @param {{ self?: string, home?: string }} [opts] */
-export function otherQueues({ self, home = E.deskHome() } = {}) {
+// queue, `batch` null for a standing batch. `seen`: each queue is the one readQueueSeen keeps, parsed
+// again only once it changes, for a caller that only reads them; its `q` is then shared, never changed.
+/** @param {{ self?: string, home?: string, seen?: boolean }} [opts] */
+export function otherQueues({ self, home = E.deskHome(), seen = false } = {}) {
+  const raw = (path) => readJsonOrRefuse(path, 'restore it, or start a new batch there');
+  const read = (path) => (seen ? readQueueSeen(path, (p) => attachArchive(raw(p), p)) : raw(path));
   const dir = join(home, 'repos');
   const out = [];
   for (const slug of existsSync(dir) ? readdirSync(dir).sort() : []) {
@@ -223,7 +227,7 @@ export function otherQueues({ self, home = E.deskHome() } = {}) {
     for (const [batch, path] of batches) {
       if ((self && resolve(path) === resolve(self)) || !existsSync(path)) continue;
       try {
-        const q = readJsonOrRefuse(path, 'restore it, or start a new batch there');
+        const q = read(path);
         if (q == null || typeof q !== 'object' || Array.isArray(q)) throw new Error(`${path} is not a queue (it holds ${Array.isArray(q) ? 'a list' : String(q)}): restore it, or start a new batch there`);
         out.push({ slug, batch, path, q });
       } catch (e) { out.push({ slug, batch, path, error: describeCrash(e) }); }

@@ -5329,7 +5329,7 @@ export function archiveSession(r, t, now = Date.now()) {
 // and while reads are held once until the next reread; a batch's others are every one but its own queue.
 const borrows = (r) => { try { return borrowSetting(repoConfigValue(r.slug, 'borrow-idle')).on; } catch { return false; } };
 const everyBatch = () => heldFile(['desk-q borrow batches'], () => remember(['desk-q borrow batches'], () => {
-  try { const qs = withUnstarted(otherQueues({}), liveSessions); return otherBatches({ queues: qs }).map((b, i) => ({ b, path: resolve(qs[i].path) })); } catch (e) { return { error: e.message }; }
+  try { const qs = withUnstarted(otherQueues({ seen: true }), liveSessions); return otherBatches({ queues: qs }).map((b, i) => ({ b, path: resolve(qs[i].path) })); } catch (e) { return { error: e.message }; }
 }));
 const othersOf = (r) => {
   const all = everyBatch(), self = resolve(r.queuePath ?? batchPaths(r.slug, r.batch ?? null).queue);
