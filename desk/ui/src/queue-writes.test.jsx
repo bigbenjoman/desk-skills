@@ -33,10 +33,11 @@ async function open(q = queue(), answer = () => json({ exit: 0, stdout: '', stde
     }
     return read();
   });
-  const draw = (at) => <Queue path={`/repos/${q.slug}`} go={vi.fn()} snapshot={{ at: new Date(at).toISOString(), repos: [] }} get={get} />;
+  // Each draw carries a new ticket list for this repo, as a `tickets` event leaves the snapshot.
+  const draw = (at) => <Queue path={`/repos/${q.slug}`} go={vi.fn()} snapshot={{ at: new Date(at).toISOString(), repos: [], tickets: { [q.slug]: [] } }} get={get} />;
   const { rerender } = render(draw(NOW));
   await screen.findByRole('heading', { name: q.name, level: 1 });
-  // The queue read again, as a change on the stream makes it.
+  // The queue read again, as a change to its repo on the stream makes it.
   let reads = 0;
   const reread = () => act(async () => { rerender(draw(NOW + ++reads)); });
   return { posts, get, reread };
