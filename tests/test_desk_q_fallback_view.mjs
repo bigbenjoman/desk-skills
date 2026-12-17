@@ -68,12 +68,12 @@ t('AC8 while Go has the work, the line under says since when',
 t('AC8 a vendor passed over says why',
   text(F.fallbackRows({ ...chainOf(), vendors: [usable('go', 'OpenCode Go'), { vendor: 'codex', label: 'Codex', usable: false, why: 'codexmain is not signed in' }] }, FIXED)).at(-1),
   '                        Codex is skipped: codexmain is not signed in.');
-t('a vendor not yet checked shows as checking, not as usable',
-  text(F.fallbackRows({ ...chainOf(), vendors: [usable('go', 'OpenCode Go'), { vendor: 'codex', label: 'Codex', usable: false, why: 'checking sign-in', checked: false }] }, FIXED)).at(-1),
-  '                        Codex: checking whether desk can use it.');
-t('the editor says checking on that vendor',
-  text(F.orderLines(F.orderEditor(chainOf()), { ...chainOf(), vendors: [usable('go', 'OpenCode Go'), { vendor: 'codex', label: 'Codex', usable: false, why: 'checking sign-in', checked: false }] }, def)).find((l) => l.includes('Codex')),
-  '  3  Codex               on    edits only · checking');
+t('a Codex no pass has reached reads as usable, with the chain\'s quiet note',
+  text(F.fallbackRows({ ...chainOf(), vendors: [usable('go', 'OpenCode Go'), { vendor: 'codex', label: 'Codex', usable: true, why: 'not checked yet: desk checks Codex sign-in when Claude is full', checked: false }] }, FIXED)).at(-1),
+  '                        Codex: not checked yet: desk checks Codex sign-in when Claude is full.');
+t('the editor notes it is not checked yet',
+  text(F.orderLines(F.orderEditor(chainOf()), { ...chainOf(), vendors: [usable('go', 'OpenCode Go'), { vendor: 'codex', label: 'Codex', usable: true, why: 'not checked yet: desk checks Codex sign-in when Claude is full', checked: false }] }, def)).find((l) => l.includes('Codex')),
+  '  3  Codex               on    edits only · not checked yet');
 t('AC8 off: the repos wait for Claude',
   text(F.fallbackRows(chainOf({}, { on: false }), FIXED)), ["  When Claude is full   off: its repos wait for Claude's reset.  Press o to change it."]);
 t('AC8 on with nothing listed: the repos wait too',

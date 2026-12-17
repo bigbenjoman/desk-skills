@@ -73,9 +73,9 @@ export function fallbackHeadline(chain, def, now, w = 104) {
 // in use bold, one passed over grey with why, then what is happening now. Off, or with nothing listed,
 // it says the repos wait for Claude's reset.
 const FB_LEAD = '  When Claude is full   ';
-// A vendor whose usability the chain has not confirmed yet (`checked: false`, a Codex sign-in still being
-// checked) shows as checking, not as usable.
-const checking = (x) => x?.checked === false;
+// A usable vendor no recent pass reached (`checked: false`, a Codex sign-in read from its files only):
+// shown as usable, with the chain's quiet note.
+const unchecked = (x) => x?.checked === false && x.usable;
 export function fallbackRows(chain, now, w = 104) {
   if (!chain) return [];
   const st = chain.state ?? {};
@@ -87,14 +87,14 @@ export function fallbackRows(chain, now, w = 104) {
   }
   const vendors = chain.order.map((v) => chain.vendors?.find((x) => x.vendor === v) ?? { vendor: v, usable: true, why: null });
   const steps = [['1 Claude', st.active == null && !st.hold ? null : GREY],
-    ...vendors.flatMap((x, i) => [[' → ', GREY], [`${i + 2} ${FB_SHORT[x.vendor] ?? x.vendor}`, st.active === x.vendor ? BOLD : x.usable && !checking(x) ? null : GREY]]),
+    ...vendors.flatMap((x, i) => [[' → ', GREY], [`${i + 2} ${FB_SHORT[x.vendor] ?? x.vendor}`, st.active === x.vendor ? BOLD : x.usable ? null : GREY]]),
     [' → wait', GREY]];
   const lines = [segLine([[FB_LEAD, BOLD], ...steps, ...press])];
   const since = st.since ? fbWhen(st.since, now) : null;
   if (st.active) lines.push(segLine([[ind, null], [`${FB_SHORT[st.active] ?? st.active} in use${since ? ` since ${since}` : ''}`, BOLD]]));
   else if (st.hold) lines.push(...leadLines(ind, [[`All full. ${firstBack(chain, now)}`, WARN]], w));
-  for (const x of vendors.filter(checking)) lines.push(...leadLines(ind, [[`${FB_LONG[x.vendor] ?? x.vendor}: checking whether desk can use it.`, GREY]], w));
-  for (const x of vendors.filter((v) => !v.usable && !checking(v))) lines.push(...leadLines(ind, [[`${FB_LONG[x.vendor] ?? x.vendor} is skipped${x.why ? `: ${x.why}` : ''}.`, GREY]], w));
+  for (const x of vendors.filter(unchecked)) lines.push(...leadLines(ind, [[`${FB_LONG[x.vendor] ?? x.vendor}: ${x.why ?? 'not checked yet'}.`, GREY]], w));
+  for (const x of vendors.filter((v) => !v.usable)) lines.push(...leadLines(ind, [[`${FB_LONG[x.vendor] ?? x.vendor} is skipped${x.why ? `: ${x.why}` : ''}.`, GREY]], w));
   if (chain.problem) lines.push(...leadLines(ind, [[`${chain.problem}. desk reads it as ${chain.order.join(',') || 'none'}.`, WARN]], w));
   return lines;
 }
@@ -132,7 +132,7 @@ export function orderLines(ed, chain, def, w = 104) {
   const rows = ed.items.map((x, i) => {
     const why = chain?.vendors?.find((c) => c.vendor === x.vendor);
     const note = x.vendor === 'codex' ? 'edits only' : '';
-    const skip = !x.use || !why ? '' : checking(why) ? 'checking' : !why.usable ? `skipped${why.why ? `: ${why.why}` : ''}` : '';
+    const skip = !x.use || !why ? '' : unchecked(why) ? 'not checked yet' : !why.usable ? `skipped${why.why ? `: ${why.why}` : ''}` : '';
     return segLine([cur(i + 1), [x.use ? `${++n}  ` : '-  ', x.use ? null : GREY], [pad(cut(fbLabel(chain, x.vendor), 18), 20), x.use ? null : GREY], onOff(x.use),
       ...(note || skip ? [[`   ${[note, skip].filter(Boolean).join(' · ')}`, GREY]] : [])]);
   });
