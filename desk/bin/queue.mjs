@@ -47,6 +47,7 @@ import {
   prStatusOf,
   readQueue,
   readTriage,
+  shippedElsewhereOf,
   shippedSet,
   sizePark,
   spineHolds,
@@ -2544,10 +2545,11 @@ switch (cmd) {
     const pr = got['--pr']?.v ?? null;
     const head = got['--head']?.v ?? null;
     const sha = got['--head-sha']?.v ?? null;
+    const elsewhere = got['--elsewhere']?.v ?? null;
     const [key, time] = args.filter((_, i) => !Object.values(got).some((f) => f != null && (i === f.i || i === f.i + 1)));
-    if (!key || (pr != null && !/^\d+$/.test(pr)) || [head, got['--base']?.v, got['--by']?.v].some((v) => v === '' || v?.startsWith('--'))
+    if (!key || (pr != null && !/^\d+$/.test(pr)) || [head, got['--base']?.v, got['--by']?.v, elsewhere].some((v) => v === '' || v?.startsWith('--'))
       || (sha != null && !isSha(sha))) {
-      throw new Error('usage: queue.mjs merged <TICKET> [<ISO time>] [--pr <n> [--head <branch>] [--head-sha <sha>] [--base <branch>]] [--by <who>]');
+      throw new Error('usage: queue.mjs merged <TICKET> [<ISO time>] [--pr <n> [--head <branch>] [--head-sha <sha>] [--base <branch>] [--elsewhere <owner/repo>]] [--by <who>]');
     }
     const t = ticket(q, key);
     const when = time ?? new Date().toISOString();
@@ -2594,8 +2596,27 @@ switch (cmd) {
     // driver already moved the ticket (merge-driver.sh close_merged), the step reads it Done and does nothing.
     if (first || pr != null) t.tracker_done = 'due';
     t.updated_at = new Date().toISOString();
+    // One PR can finish several tickets: a ticket done by this PR (done_by, pass/parks.mjs doneByFields) takes
+    // its merge time, as blockerThrough reads it, so what is held behind that ticket is released. It gets
+    // merged_at alone, as doneByFields writes it: the PR's merge record stays its own ticket's. Only a merge in
+    // this repo counts: needs-you records another repo's PR here by number (elsewhereDone), saying so with
+    // --elsewhere, and a local done_by of the same number must not read that as merged. The caller says it,
+    // rather than a url compared with the remote's spelling, which a rename leaves behind (pass.mjs hereRepo).
+    // The ticket's own record says it too: where elsewhereDone's second write failed, the pass retries it
+    // from the kept status with no --elsewhere, and the summary (batch-state.mjs shippedElsewhere) still
+    // names that PR as another repo's.
+    const foreignHere = pr != null && shippedElsewhereOf(t.result?.summary)?.pr === Number(pr);
+    const doneBy = pr != null && elsewhere == null && !foreignHere
+      ? Object.values(q.tickets).filter((o) => o !== t && o.done_by?.pr != null && Number(o.done_by.pr) === Number(pr)) : [];
+    for (const o of doneBy) {
+      if (o.merged_at != null) continue;
+      o.merged_at = new Date(when).toISOString();
+      if (o.hold_green) o.hold_green = null;
+      o.updated_at = new Date().toISOString();
+    }
     save(q);
     console.log(`${key} merged at ${t.merged_at}`);
+    for (const o of doneBy) console.log(`${o.key} merged at ${o.merged_at}: done by PR #${pr}`);
     if (revived) {
       // What waits on it now: the merge driver releases each on its next loop (woken here), the pass where none runs.
       const freed = Object.values(q.tickets).filter((x) => isHeld(x) && parkKind(x) === 'hold' && blockersOf(x).includes(key));
