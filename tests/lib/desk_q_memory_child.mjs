@@ -124,6 +124,10 @@ for (let j = 1; j <= DAY_TICKS; j++, i++) {
   if (j % MARK_EVERY === 0 && j < DAY_TICKS) mark('day', i + 1);
 }
 mark('24h', i);
+// The reads the last tick made stale run as children of their own, and finish drops held reads without
+// waiting for them: let them land first, so a read still running is not counted as left behind. The
+// clock no longer moves, so no refresh starts another.
+await M.readsLanded();
 ui.finish(0);
 // A child started before finish runs to its end; only what outlives it is left behind.
 for (let n = 0; kids > 0 && n < 500; n++) await sleep(10);
