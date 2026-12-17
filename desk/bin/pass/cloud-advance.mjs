@@ -46,7 +46,10 @@ import {
 import { commentMarkers } from '../dispute-judge.mjs';
 import { ticketShotDir } from '../evidence.mjs';
 import { findingEntry, hasFinding } from '../findings-log.mjs';
-import { keepAnswer, keptAnswer } from '../git-answers.mjs';
+import {
+  keepAnswer,
+  keptAnswer,
+} from '../git-answers.mjs';
 import {
   isBot,
   latestPerCheck,

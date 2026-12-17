@@ -519,7 +519,10 @@ import {
   identityOf,
   workerPostsMarkedSince,
 } from './gh-calls.mjs';
-import { keepAnswer, keptAnswer } from './git-answers.mjs';
+import {
+  keepAnswer,
+  keptAnswer,
+} from './git-answers.mjs';
 import { goStartGate } from './go-usage.mjs';
 import {
   HANDOFF_STAGES,
