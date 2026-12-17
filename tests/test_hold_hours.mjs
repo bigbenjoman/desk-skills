@@ -19,8 +19,7 @@ t('a 5-hour limit on the login', usageHoldCause({ type: 'five_hour' }), U.login)
 t('a weekly limit on the login', usageHoldCause({ type: 'seven_day', paced: true }), U.login);
 t('a limit scoped to one model', usageHoldCause({ type: 'seven_day_opus' }), U.model);
 t('pacing with no limit met', usageHoldCause({ paced: true }), U.pacing);
-t('new work already on the fallback, held there too', usageHoldCause({ paced: true, bothLogins: true }), U.both);
-t('an escalation try waiting to start', usageHoldCause({ type: 'five_hour', bothLogins: true, escalation: true }), U.escalation);
+t('an escalation try waiting to start', usageHoldCause({ type: 'five_hour', escalation: true }), U.escalation);
 
 // AC1: five tickets each held by one cause, one by two, one by a cause recorded before the split.
 const intervals = [

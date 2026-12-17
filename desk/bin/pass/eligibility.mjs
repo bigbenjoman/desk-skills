@@ -164,7 +164,7 @@ export function* decideEligibility(s) {
   if (s.usageHold) yield say(null, 'stalled', `${usageHeldText(s.usageHold)} (probe: ${s.probes.filter(Boolean).join('; ') || 'not run'})`);
   // What holds every spawn, the first that applies. `harm` false leaves out a timed spawn hold, memory
   // harm and the GitHub budget, which are this computer's and so hold no cloud session: what is left holds those too (cloudHeld).
-  const holdOf = (harm) => s.maintHold ? 'the maintenance window holds every spawn' : s.usageHold ? usageHeldText(s.usageHold) : overBudget ? 'the batch budget holds every spawn' : s.modelsBad ? 'config §3b "Worker models" holds every spawn'
+  const holdOf = (harm, usage = true) => s.maintHold ? 'the maintenance window holds every spawn' : usage && s.usageHold ? usageHeldText(s.usageHold) : overBudget ? 'the batch budget holds every spawn' : s.modelsBad ? 'config §3b "Worker models" holds every spawn'
     : !s.checkin.ok ? 'config §3b "Check-in times" holds every spawn'
     : s.health.holding.length ? `a failing health check (${s.health.holding.join(', ')}) holds every spawn`
     : !g.may ? `config §3 ${g.key} is "${g.perm}"`
@@ -180,7 +180,9 @@ export function* decideEligibility(s) {
   // never from a cloud start, so pacing filters the candidates whichever of the two names it.
   const paced = held === PACE_HELD || cloudHold === PACE_HELD;
   const spawnable = paced ? eligible.filter((r) => r.fix && !r.fix.finished) : eligible;
-  const spawnHeld = held === PACE_HELD && spawnable.length ? null : held;
+  // While the fallback order takes new coding work (`chain`, pass/limit-chain.mjs), Claude's usage hold
+  // still holds everything else (`held`), but not the slots the chain's starts take.
+  const spawnHeld = s.chain ? holdOf(true, false) : held === PACE_HELD && spawnable.length ? null : held;
   const cloudHeld = cloudHold === PACE_HELD && spawnable.length ? null : cloudHold;
   yield { type: 'eligibility', eligible, spawnable, held, spawnHeld, cloudHeld, paced };
 }

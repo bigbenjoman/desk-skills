@@ -97,6 +97,9 @@
 //                                 adds `was`, the role's default before and the workers finishing on it
 //   PUT  /api/subscriptions/<n>/model {model}     desk-env subscription model <n> <model>
 //   PUT  /api/repos/<slug>/coding|reviews {subscription}   desk-env subscription set <slug> <role> <n|default>
+//   PUT  /api/fallback {on?, order?}           the vendor fallback (desk-env subscription fallback's rows,
+//                                 written in this process): 200 { fallback_chain }, 400 { error: { code:
+//                                 'refused', message } } as the command words a refusal; refused (403) in a worker
 //   POST /api/subscriptions {kind: 'opencode-go', name}    desk-env subscription add opencode-go <name>; the
 //                                 body adds its number `n` and `key_file`, where its key goes
 // <slug> is the snapshot's repos[].slug; <repo> is that repo's name, as needs-you names it. For record
@@ -364,6 +367,7 @@ const SUB_EMAIL = /^[^\s@-][^\s@]{0,99}@[^\s@]{1,100}$/;
 // Every subscription write runs in this one lane: a pin and a turn off of the same subscription must not
 // pass each other, as desk refuses one against the other.
 const SUBS_LANE = ':subscriptions';
+const FALLBACK_FIELDS = new Set(['on', 'order']);
 // The numbered subscriptions' routes. A number, a name and a model only ever reach desk-env as one
 // argument each, and none may read as a flag; desk-env decides whether each is one it takes.
 const SUB_N = /^[1-9]\d{0,3}$/;
@@ -1204,6 +1208,39 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const done = await runByNumber(res, path, to, who, ['subscription', 'set', repo, role, to]);
     if (!done) return;
     return send(res, SUB_STATUS[done.ran.exit] ?? 500, done.ran);
+  }
+
+  // PUT /api/fallback {on?, order?}: the vendor fallback's two machine rows, written as desk-env
+  // subscription fallback writes them (desk-env.mjs setVendorFallback), `on` a boolean and `order` the
+  // vendors in turn ([] for none). Only the fields sent change: an order alone keeps on/off. 200 is
+  // { fallback_chain } as written; a refusal is 400 { error: { code: 'refused', message } } in the
+  // command's own words, and nothing is written.
+  // Refused in an autopilot worker, as the command is.
+  async function setFallback(req, res, path, query) {
+    if (process.env.DESK_AUTOPILOT_WORKER === '1' && E.WORKER_DENIED_WRITES.includes('subscription fallback')) {
+      return refuse(res, 403, 'worker', "Refused in an autopilot worker: this change is the user's to confirm.");
+    }
+    const body = await jsonOnly(req, res, query, FALLBACK_FIELDS);
+    if (!body) return;
+    const { on, order } = body;
+    if (on === undefined && order === undefined) return refuse(res, 400, 'fields', 'Send on, order, or both: nothing changed.');
+    if (on !== undefined && typeof on !== 'boolean') return refuse(res, 400, 'on', 'on is true or false: nothing changed.');
+    if (order !== undefined && (!Array.isArray(order) || order.length > 8 || order.some((v) => typeof v !== 'string' || v.length > 40))) {
+      return refuse(res, 400, 'order', 'order is a list of vendors, go and codex, in turn: nothing changed.');
+    }
+    let done;
+    try {
+      done = await inLane(SUBS_LANE, () => {
+        const r = E.setVendorFallback({ on, order: order?.map((v) => v.trim().toLowerCase()) });
+        audit(path, ['setVendorFallback', JSON.stringify({ on, order })], r.refused ? 4 : 0);
+        return r;
+      });
+    } catch (e) { console.error(`desk-ui: fallback: ${e.message}`); return refuse(res, 500, 'write', "Could not write this computer's settings; see the server log."); }
+    if (done.refused) return refuse(res, 400, 'refused', done.refused.replace(E.FALLBACK_REFUSED_PREFIX, ''));
+    feed.changed();
+    let chain = null;
+    try { const { Q, all } = await loadAll(); chain = Q.fallbackChainJson(all); } catch (e) { console.error(`desk-ui: fallback: ${e.message}`); }
+    return send(res, 200, { fallback_chain: chain });
   }
 
   // POST /api/logins {op, tool, name, rule?}: desk-env logins set|default|remove claude <name> [rule];
@@ -2321,6 +2358,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         if (what === 'role') return method === 'POST' ? setRole(req, res, path, n, query) : refuse(res, 405, 'method', 'POST only.');
         return method === 'PUT' ? setModel(req, res, path, n, query) : refuse(res, 405, 'method', 'PUT only.');
       }
+      if (path === '/api/fallback') return method === 'PUT' ? setFallback(req, res, path, query) : refuse(res, 405, 'method', 'PUT only.');
       if (path === '/api/logins') return method === 'POST' ? loginWrite(req, res, path, query) : refuse(res, 405, 'method', 'POST only.');
       if (path === '/api/terminal') return method === 'POST' ? openFolder(req, res, query) : refuse(res, 405, 'method', 'POST only.');
       if (path === '/api/costs/refresh') return method === 'POST' ? refreshCosts(req, res, path, query) : refuse(res, 405, 'method', 'POST only.');
