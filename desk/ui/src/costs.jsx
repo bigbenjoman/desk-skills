@@ -86,13 +86,14 @@ export function CostTab({ ticket, get, base }) {
 // What a card says when the costs answer came back without its part (and with no error to show).
 const UNREADABLE = "Costs can't be read.";
 
-// The costs read Usage & costs draws from: [read, refresh] for `days` and one repo's slug or all.
+// The costs read Usage & costs draws from: [read, refresh, kept] for `days` and one repo's slug or all;
+// another range or repo keeps the last figures (kept) until its own answer.
 export const useCosts = (get, days, repo) => useRead(get, `/api/costs?days=${days}${repo ? `&repo=${encodeURIComponent(repo)}` : ''}`,
-  (m, was) => ({ ...(was ?? {}), error: m === null ? "The server didn't answer, so costs can't be read." : m || UNREADABLE }), []);
+  (m, was) => ({ ...(was ?? {}), error: m === null ? "The server didn't answer, so costs can't be read." : m || UNREADABLE }), [], { keep: true });
 
 // Every caller's tokens for `days` (desk-ui.mjs GET /api/costs/callers), none while `on` is false.
 export const useCallers = (get, days, on) => useRead(get, on ? `/api/costs/callers?days=${days}` : null,
-  (m) => ({ error: m === null ? "The server didn't answer, so the callers can't be read." : m || "The callers can't be read." }), []);
+  (m) => ({ error: m === null ? "The server didn't answer, so the callers can't be read." : m || "The callers can't be read." }), [], { keep: true });
 
 // The tokens chart's stacks for each split: [key, label, fill], and a day's tokens for one key.
 const CALLER_SERIES = [['worker', 'worker', 'var(--c4)'], ['triage', 'triage', 'var(--c1)'], ['decider', 'decider', 'var(--muted-fg)'],

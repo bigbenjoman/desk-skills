@@ -7,6 +7,7 @@ import { linkTarget, ROUTES, screenAt } from './routes.js';
 import { blockedIn, useConnection, Writes } from './connection.jsx';
 import { clock, copyFrom, FirstRun, NotInstalled, retryText, SignedOut, Toast, Unreachable } from './system.jsx';
 import { OFFLINE_SINCE } from './tray.jsx';
+import { client, FRESH_MS, useSavedShown } from './resources.js';
 
 // Desk.app's shell features, from the window: the Dock badge follows the needs-you count on every change
 // (the shell shows it only while Show dock badge is on); and the time the Mac went offline is kept for
@@ -106,6 +107,7 @@ function Body({ c, get, routes, reload, desk, Events }) {
   const read = useKeptReads(get, outages);
   const { browsing, open, reach, server } = useServerDown(c, down, routes, path, go);
   opener.current = open;
+  const asOf = useAsOf(c);
   const card = systemView(c, get);
   // The window has no native title bar, so a card keeps the top 40 px to drag it by.
   if (card && !down) return <>{card}<div aria-hidden="true" data-drag="" style={WINDOW_DRAG} className="fixed inset-x-0 top-0 h-10" /></>;
@@ -114,7 +116,7 @@ function Body({ c, get, routes, reload, desk, Events }) {
   return (
     <>
       <Frame snapshot={c.snapshot} live={c.view === 'app'} path={screen ? path : '/'} go={open} routes={routes} title={screen ? screen.title?.(path) ?? screen.label : null}
-        banners={banners} search={() => setPalette(true)} reach={reach} server={server}>
+        banners={banners} search={() => setPalette(true)} reach={reach} server={server} asOf={asOf}>
         {down && !browsing ? card : Screen ? <Screen path={path} go={open} snapshot={c.snapshot} get={read} routes={routes} Events={Events} /> : (
           <main className="flex h-full flex-col items-center justify-center gap-1">
             <h1 className="text-base font-semibold">Desk</h1>
@@ -125,6 +127,15 @@ function Body({ c, get, routes, reload, desk, Events }) {
       <Palette open={palette} setOpen={setPalette} snapshot={c.snapshot} routes={routes} go={open} recent={recent} />
     </>
   );
+}
+
+// When the oldest saved copy on screen was read, the snapshot's included, once past its freshness window:
+// the frame's "As of". Null once the server's answers have replaced them.
+function useAsOf(c) {
+  const now = Date.now();
+  const reads = useSavedShown(client, now);
+  const snap = c.saved != null && now - c.saved > FRESH_MS ? c.saved : null;
+  return reads == null ? snap : snap == null ? reads : Math.min(reads, snap);
 }
 
 // §2.8: while the server is down the frame stays around the server-down card, and the window can still

@@ -12,6 +12,7 @@ import { COMPACT_BELOW, ExternalLink, fullName, Kbd, TicketLink, typing, useWidt
 import { Button, clock, Command, resultOf, TypedConfirm, useCopy, WriteButton } from './system.jsx';
 import { GateBlock, writeWords } from './gate.jsx';
 import { useKept } from './kept.js';
+import { INBOX_KEY, remember, useSaved } from './resources.js';
 import { AnswerHelp, MAX_ANSWER, messageOf, SessionMessage, StartPanel, startsOn } from './conversations.jsx';
 import { decideCommand, LeverDetail, runLever, undoCommand } from './lever-decision.jsx';
 
@@ -920,7 +921,9 @@ function PutOff({ toast, undo }) {
 // (Desk.app's popover) opens that item, /inbox/repo/<name> (a Repos needs-you cell) the list filtered
 // to that repo. `routes` holds the screens that exist: a link to one is drawn only once it does.
 export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
-  const [data, setData] = useState(null);
+  // The list is held with the window's other reads (resources.js): the screen opened again, a new window
+  // or the popover draws the last one until the server's next.
+  const data = useSaved(INBOX_KEY);
   const [results, setResults] = useState({});
   const [toast, setToast] = useState(null);
   const [gone, setGone] = useState(null);
@@ -954,7 +957,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
       if (r.status !== 200) throw new Error(String(r.status));
       const body = await r.json();
       if (settling && body.github?.ok) lastSettle.current = started;
-      setData(body);
+      remember(INBOX_KEY, body);
       setFailed(false);
     } catch { setFailed(true); }
     finally { if (settling) { busy.current = false; setChecking(false); } }

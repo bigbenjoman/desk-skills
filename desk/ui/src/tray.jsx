@@ -1,6 +1,7 @@
 // The glance (screen-spec §12): the 320 x 360 popover Desk.app opens from the menu-bar icon or ⌃⌥D, the
-// app's own page at /?view=tray. It reads the snapshot and the needs-you list once each time it is shown
-// (Desk.app loads it afresh), and answers "does anything need me, and is anything broken?": the count and
+// app's own page at /?view=tray. Desk.app keeps the page loaded between openings: its first frame is the
+// snapshot and needs-you list the window or the popover saved last (resources.js), and it reads both again
+// as it loads and each time it is shown. It answers "does anything need me, and is anything broken?": the count and
 // the oldest, health, workers, usage, and the top 3 items, production broken first. A row, Answer next and
 // Open Desk bring Desk's window to the front (window.desk.trayOpen); Start it starts the server's job.
 import { useCallback, useEffect, useState } from 'react';
@@ -9,6 +10,7 @@ import { failingCount, machineLine, waited } from './frame.jsx';
 import { Icon } from './icons.jsx';
 import { ageTone, brokenFirst, hoursOf, waitedText } from './inbox.jsx';
 import { kept } from './kept.js';
+import { FRESH_MS, INBOX_KEY, remember, savedAt, savedBody, SNAPSHOT_KEY } from './resources.js';
 import { CACHE, SNAPSHOT } from './snapshot.js';
 import { Button, clock, dayTime } from './system.jsx';
 import { plural } from './words.js';
@@ -37,9 +39,17 @@ export async function readGlance({ get = (u) => fetch(u), store = globalThis.cac
   let snapshot = null;
   try { if (r.status === 200) snapshot = await r.json(); } catch { snapshot = null; }
   if (!snapshot) return { state: 'error', snapshot: null, inbox: null };
+  remember(SNAPSHOT_KEY, snapshot);
   let inbox = null;
-  try { const i = await get('/api/inbox'); if (i.status === 200) inbox = await i.json(); } catch { inbox = null; }
+  try { const i = await get(INBOX_KEY); if (i.status === 200) inbox = await i.json(); } catch { inbox = null; }
+  if (inbox) remember(INBOX_KEY, inbox);
   return { state: 'ok', snapshot, inbox };
+}
+
+// The glance from what was saved last, with `saved` the time it was read; null with no snapshot saved.
+export function savedGlance() {
+  const snapshot = savedBody(SNAPSHOT_KEY);
+  return snapshot ? { state: 'ok', snapshot, inbox: savedBody(INBOX_KEY), saved: savedAt(SNAPSHOT_KEY) } : null;
 }
 
 function Health({ health }) {
@@ -94,10 +104,17 @@ function Row({ item, open }) {
 // `desk` is Desk.app's bridge (window.desk), `get` the page's fetch, `store` Cache Storage and `online`
 // whether the Mac is online; the tests pass stubs.
 export function Tray({ desk = globalThis.window?.desk, get, store, online = () => navigator.onLine !== false, now = () => Date.now() }) {
-  const [g, setG] = useState(null);
+  const [g, setG] = useState(savedGlance);
   const [starting, setStarting] = useState(false);
   const load = useCallback(async () => setG(await readGlance({ get, store })), [get, store]);
   useEffect(() => { load(); }, [load]);
+  // Shown again, the popover reads again; what it shows stays until the read answers.
+  useEffect(() => {
+    const again = () => { if (document.visibilityState !== 'hidden') load(); };
+    window.addEventListener('focus', again);
+    document.addEventListener('visibilitychange', again);
+    return () => { window.removeEventListener('focus', again); document.removeEventListener('visibilitychange', again); };
+  }, [load]);
   useEffect(() => {
     const key = (e) => { if (e.key === 'Escape') desk?.trayClose?.(); };
     window.addEventListener('keydown', key);
@@ -120,9 +137,11 @@ export function Tray({ desk = globalThis.window?.desk, get, store, online = () =
   const n = Number.isInteger(g?.inbox?.count) ? g.inbox.count : (s?.needs_you?.count ?? 0);
   const offline = g?.state === 'ok' && !online();
   const items = topItems(g?.inbox?.items);
-  // Offline, the figures are the copy from when the Mac went offline: the stamp says when.
-  const stamp = offline
-    ? <span data-stamp="" className="ml-auto shrink-0 font-mono text-xs font-normal text-muted-fg">◌ As of {clock(Number(kept('localStorage', OFFLINE_SINCE)) || s?.at || t)}</span>
+  // Offline, the figures are the copy from when the Mac went offline; drawn from the copy saved last, they
+  // are as of its read once that is past its freshness window: the stamp says when.
+  const savedOld = g?.saved != null && t - g.saved > FRESH_MS;
+  const stamp = offline || savedOld
+    ? <span data-stamp="" className="ml-auto shrink-0 font-mono text-xs font-normal text-muted-fg">◌ As of {clock(offline ? Number(kept('localStorage', OFFLINE_SINCE)) || s?.at || t : g.saved)}</span>
     : <Health health={s?.health} />;
   let head, body = null, actions;
   if (!g) {

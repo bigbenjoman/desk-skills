@@ -10,6 +10,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Icon } from './icons.jsx';
 import { fullName, TicketLink, typing } from './frame.jsx';
 import { useMoved, useRead } from './connection.jsx';
+import { place, savedBody, useResource } from './resources.js';
 import { queueName, ticketPath } from './routes.js';
 import { STATE, stateOf, TEXT } from './ticket.jsx';
 import { clock, WriteButton } from './system.jsx';
@@ -131,8 +132,16 @@ const movable = (x) => !x.kind && (x.group === 'ready' || x.group === 'waiting')
 // one included, so a drop on the row at 1 puts the ticket first.
 const dropsOn = (x, from) => from && from.key !== x.key && !x.kind && x.pos != null && (x.batch ?? null) === from.batch;
 
-function List({ q, name, open, known, page, mover }) {
-  const [toggled, setToggled] = useState({});
+function List({ id, q, name, open, known, page, mover }) {
+  const [toggled, setToggled] = useState(() => LEFT.get(id)?.toggled ?? {});
+  useEffect(() => { leave(id, { toggled }); }, [id, toggled]);
+  // The row focused when this Queue was left is focused again as it opens, where it is still listed.
+  const table = useRef(null);
+  useLayoutEffect(() => {
+    const k = LEFT.get(id)?.focus;
+    if (k) [...(table.current?.querySelectorAll('[data-row]') ?? [])].find((el) => el.dataset.row === k && el.tabIndex >= 0)?.focus({ preventScroll: true });
+  }, [id]);
+  const focused = (e) => { const k = e.target.closest?.('[data-row]')?.dataset.row; if (k) leave(id, { focus: k }); };
   // The row being dragged, { key, batch }: read by the drop in the same event turn as the drag's start, so not state.
   const dragging = useRef(null);
   const by = (g) => q.rows.filter((x) => x.group === g);
@@ -194,7 +203,7 @@ function List({ q, name, open, known, page, mover }) {
     );
   };
   return (
-    <table className="w-full border-collapse text-[13px]">
+    <table ref={table} onFocus={focused} className="w-full border-collapse text-[13px]">
       <thead className="sticky top-0 z-10 bg-background">
         <tr className="border-b border-border text-left text-xs text-muted-fg">
           {COLS.map((c) => <th key={c} scope="col" className={`px-3 py-2 font-medium ${c === '#' ? 'w-10 px-2 text-right' : ''} ${c === 'Title' ? 'w-[34%]' : ''}`}>{c}</th>)}
@@ -293,14 +302,32 @@ function Header({ q, readAt, name, view, setView, go, now, get, id, sup, off }) 
   );
 }
 
+const queueUrl = (id) => `/api/repos/${encodeURIComponent(id)}`;
+const MOVED_FRESH_MS = 2000;
+// How each Queue was left in this window, by id: { view, toggled, focus }, so one opened again is drawn
+// as it was left.
+const LEFT = place('queue');
+const leave = (id, part) => LEFT.set(id, { ...LEFT.get(id), ...part });
+
 // /repos/<id>: <id> is the snapshot's repos[].id, or a named batch's <slug>:<batch>. Each Queue is drawn
-// afresh, so a write still running on the one left can't change the next one's state.
+// afresh, so a write still running on the one left can't change the next one's state. Moving to a Queue
+// the window holds no rows for keeps the one left on screen, inert, until the new one's read answers.
 export function Queue(props) {
   const raw = props.path.slice('/repos/'.length);
   let id = raw;
   try { id = decodeURIComponent(raw); } catch { /* keep it as it came */ }
-  return <QueueOf key={id} {...props} id={id} raw={raw} />;
+  const [shown, setShown] = useState({ id, raw });
+  const next = useResource(props.get ?? fetchAny, shown.id !== id && !savedBody(queueUrl(id)) ? queueUrl(id) : null);
+  const moving = shown.id !== id && !savedBody(queueUrl(id)) && !next.data && !next.isError;
+  useEffect(() => { if (shown.id !== id && !moving) setShown({ id, raw }); }, [id, raw, moving]);
+  const on = moving ? shown : { id, raw };
+  return (
+    <div className="contents" inert={moving || undefined} aria-busy={moving || undefined}>
+      <QueueOf key={on.id} {...props} id={on.id} raw={on.raw} />
+    </div>
+  );
 }
+const fetchAny = (u, o) => fetch(u, o);
 
 function QueueOf({ id, raw, go, snapshot, routes = {}, get =(u, o) => fetch(u, o), now = Date.now() }) {
   // Read again only when this repo's summary or ticket rows change; a named batch's id is `<slug>:<batch>`.
@@ -310,9 +337,11 @@ function QueueOf({ id, raw, go, snapshot, routes = {}, get =(u, o) => fetch(u, o
   const named = useRef(null);
   const gone = !summary && !tickets && named.current != null && Array.isArray(snapshot?.no_batch) && !snapshot.no_batch.includes(named.current);
   const again = useMoved(summary, tickets, gone);
-  const read = useRead(get, `/api/repos/${encodeURIComponent(id)}`, again);
+  // A Queue just read to be moved to is not read again as it opens.
+  const read = useRead(get, queueUrl(id), again, undefined, { fresh: MOVED_FRESH_MS });
   named.current = read?.body?.name ?? named.current;
-  const [view, setView] = useState('list');
+  const [view, setView] = useState(() => LEFT.get(id)?.view ?? 'list');
+  useEffect(() => { leave(id, { view }); }, [id, view]);
   useEffect(() => {
     const key = (e) => {
       if (e.key !== 'v' || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || typing(e)) return;
@@ -362,7 +391,7 @@ function QueueOf({ id, raw, go, snapshot, routes = {}, get =(u, o) => fetch(u, o
           <span className="text-fail" aria-hidden="true">▲</span> {text}
         </p>
       ))}
-      {view === 'board' ? <Board q={q} open={open} known={known} page={page} /> : <List q={shown} name={name} open={open} known={known} page={page} mover={mover} />}
+      {view === 'board' ? <Board q={q} open={open} known={known} page={page} /> : <List id={id} q={shown} name={name} open={open} known={known} page={page} mover={mover} />}
     </div>
   );
 }

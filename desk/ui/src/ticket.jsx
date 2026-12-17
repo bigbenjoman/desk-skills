@@ -2,7 +2,7 @@
 // state line, then the Overview, Live, PR & CI, Jira or Cost tab. Read only. The ticket comes from the server's
 // queue reader, the PR from its GitHub read and the Jira ticket from its desk-jira read (desk-ui.mjs), so
 // no GitHub or Jira credential reaches the window.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { StartPanel, startsOn } from './conversations.jsx';
 import { CostTab } from './costs.jsx';
 import { useRead } from './fetch-json.js';
@@ -386,11 +386,17 @@ export function TicketPage({ path, go, snapshot, routes = {}, get = (u, o) => fe
   const { repo: name = '', key = '', tab = 'overview' } = ticketAt(path) ?? {};
   const repo = (snapshot?.repos ?? []).find((r) => r.name === name);
   const api = repo ? `/api/repos/${encodeURIComponent(repo.slug)}/tickets/${encodeURIComponent(key)}` : null;
-  const [t] = useRead(get, api, (m, was) => (m === null ? was ?? { error: "The server didn't answer." } : { error: m || `desk can't read ${key}.` }), [key, snapshot?.at]);
+  const [read, , kept] = useRead(get, api, (m, was) => (m === null ? was ?? { error: "The server didn't answer." } : { error: m || `desk can't read ${key}.` }), [key, snapshot?.at], { keep: true });
+  // Moved to another ticket, the page last drawn stays, inert, until the new ticket's read answers.
+  const last = useRef(null);
+  const here = read?.key === key && repo ? { t: read, name, key, api, slug: repo.slug } : null;
+  if (here) last.current = here;
+  const p = here ?? (kept ? last.current : null);
+  const t = p?.t ?? read;
   // Open conversation (the header's button, or o) opens the Start sheet on this ticket beside the page,
   // once the Conversations route exists; Keep reading or Esc closes it, and another ticket starts shut.
   const [starting, setStarting] = useState(false);
-  const can = !!(routes.conversations && repo && t?.key === key && startsOn(key));
+  const can = !!(routes.conversations && repo && here && startsOn(key));
   useEffect(() => { setStarting(false); }, [name, key]);
   useEffect(() => {
     if (!can) return undefined;
@@ -403,18 +409,18 @@ export function TicketPage({ path, go, snapshot, routes = {}, get = (u, o) => fe
     return () => window.removeEventListener('keydown', press);
   }, [can, starting]);
   if (!repo) return <p className="p-5 text-sm text-muted-fg">No repo named {name} is set up in desk.</p>;
-  if (!t || t.key !== key) return t?.error ? <p role="alert" className="p-5 text-sm">{t.error}</p> : <p className="p-5 text-sm text-muted-fg">Reading {key}…</p>;
-  const base = ticketPath(name, key);
+  if (!p) return t?.error ? <p role="alert" className="p-5 text-sm">{t.error}</p> : <p className="p-5 text-sm text-muted-fg">Reading {key}…</p>;
+  const base = ticketPath(p.name, p.key);
   // Opens this ticket's item in the Inbox, drawn only once the Inbox route exists.
-  const answer = routes.inbox ? () => go(inboxItemPath(repo.slug, key)) : null;
+  const answer = routes.inbox && here ? () => go(inboxItemPath(repo.slug, key)) : null;
   return (
-    <div className="flex min-h-full">
+    <div className="flex min-h-full" inert={!here || undefined} aria-busy={!here || undefined}>
       <div className="flex min-w-0 grow flex-col">
         <Header t={t} tab={TABS.includes(tab) ? tab : 'overview'} go={go} base={base} answer={answer} converse={can ? () => setStarting(true) : null} />
-        {tab === 'pr' ? <PrTab t={t} get={get} base={api} />
-          : tab === 'jira' ? <JiraTab t={t} get={get} base={api} answer={answer} />
-            : tab === 'cost' ? <CostTab ticket={key} get={get} base={api} />
-            : tab === 'live' ? <WorkerLive key={`${repo.slug}/${key}`} embedded slug={repo.slug} repo={name} ticket={key} title={t.title} get={get} go={go} Events={Events} />
+        {tab === 'pr' ? <PrTab t={t} get={get} base={p.api} />
+          : tab === 'jira' ? <JiraTab t={t} get={get} base={p.api} answer={answer} />
+            : tab === 'cost' ? <CostTab ticket={p.key} get={get} base={p.api} />
+            : tab === 'live' ? <WorkerLive key={`${p.slug}/${p.key}`} embedded slug={p.slug} repo={p.name} ticket={p.key} title={t.title} get={get} go={go} Events={Events} />
               : <Overview t={t} go={go} />}
       </div>
       {can && starting && <StartPanel slug={repo.slug} ticket={key} snapshot={snapshot} get={get} go={go} onClose={() => setStarting(false)} />}
