@@ -57,20 +57,26 @@ export const client = newClient();
 let started = 0;
 export const readsStarted = () => started;
 
+// The header on an answer the window's fetch gave from its own kept copy because the server could not be
+// reached (App.jsx useKeptReads): drawn like any answer, but never saved, so the saved copy keeps the time
+// it was really read.
+export const KEPT_HEADER = 'X-Desk-Kept';
+
 // One read of `url`: the answer, or the server's refusal. With no answer it throws, so the read before it,
 // and when that was read, stay as they were (the query's error says the last try went unanswered).
 export async function readUrl(get, url) {
   const at = ++started;
   const r = await get(url);
   const body = await r.json();
-  return r.ok ? { ok: true, body, at } : { ok: false, at, error: body?.error?.message ?? null, code: body?.error?.code ?? null };
+  if (!r.ok) return { ok: false, at, error: body?.error?.message ?? null, code: body?.error?.code ?? null };
+  return r.headers?.get?.(KEPT_HEADER) ? { ok: true, body, at, kept: true } : { ok: true, body, at };
 }
 
 // The query for `url` (none while it is null): read when a screen shows it, an answer already held drawn
 // meanwhile, and read again whenever `again` or `get` moves. Two screens reading one url share the read.
 // With `keep`, the answer for the url before stays while the new url is read (isPlaceholderData); an
 // answer younger than `fresh` ms is not read again as a screen opens.
-export function useResource(get, url, again, { keep = false, fresh = 0, c = client } = {}) {
+export function useResource(get, url, again, { keep = false, fresh = 0 } = {}) {
   const now = useRef(get);
   now.current = get;
   const q = useQuery({
@@ -78,13 +84,13 @@ export function useResource(get, url, again, { keep = false, fresh = 0, c = clie
     queryFn: url ? () => readUrl(now.current, url) : skipToken,
     placeholderData: keep ? keepPreviousData : undefined,
     staleTime: fresh,
-  }, c);
+  }, client);
   const was = useRef({ get, again });
   useEffect(() => {
     if (Object.is(was.current.get, get) && Object.is(was.current.again, again)) return;
     was.current = { get, again };
     // A read already out may predate what moved, so a new one replaces it.
-    if (url) readAgain(url, c);
+    if (url) readAgain(url);
   }, [get, again]);
   return q;
 }
@@ -92,22 +98,22 @@ export function useResource(get, url, again, { keep = false, fresh = 0, c = clie
 // Reads `url` again now, dropping a read of it already out, whose answer may predate the reason for this
 // one. TanStack's own refetch drops it only once the url has an answer; before that it hands back the read
 // already out, so the newer read would never go.
-export function readAgain(url, c = client) {
-  const query = c.getQueryCache().find({ queryKey: [url], exact: true });
+export function readAgain(url) {
+  const query = client.getQueryCache().find({ queryKey: [url], exact: true });
   if (query?.state.fetchStatus === 'fetching') query.cancel({ silent: true });
-  return c.refetchQueries({ queryKey: [url], exact: true, type: 'active' }, { cancelRefetch: true });
+  return client.refetchQueries({ queryKey: [url], exact: true, type: 'active' }, { cancelRefetch: true });
 }
 
 // What the window holds for `url` now (its body once answered), and a body the page read itself put there.
 export const savedBody = (url, c = client) => { const d = c.getQueryData([url]); return d?.ok ? d.body : null; };
 export const remember = (url, body, c = client) => c.setQueryData([url], { ok: true, body, at: started });
 // When the copy held for `url` was read, while it is still the one restored from disk; else null.
-export const savedAt = (url, c = client) => { const q = c.getQueryCache().find({ queryKey: [url], exact: true }); return q?.state.data?.saved ? q.state.dataUpdatedAt : null; };
+export const savedAt = (url) => { const q = client.getQueryCache().find({ queryKey: [url], exact: true }); return q?.state.data?.saved ? q.state.dataUpdatedAt : null; };
 
 // The body held for `url`, followed as other reads replace it, with no read of its own: for a screen that
 // reads `url` in its own way and puts the answer here (remember). It counts as shown, for useSavedShown.
-export function useSaved(url, c = client) {
-  const { data } = useQuery({ queryKey: [url], queryFn: skipToken }, c);
+export function useSaved(url) {
+  const { data } = useQuery({ queryKey: [url], queryFn: skipToken }, client);
   return data?.ok ? data.body : null;
 }
 
@@ -237,7 +243,7 @@ export function savedCopy(store, { cap = CAP_BYTES, writeMs = WRITE_MS } = {}) {
   };
 }
 
-const dehydrateOptions = { shouldDehydrateQuery: (q) => q.state.status === 'success' && q.state.data?.ok === true && saves(q.queryKey[0]) };
+const dehydrateOptions = { shouldDehydrateQuery: (q) => q.state.status === 'success' && q.state.data?.ok === true && !q.state.data.kept && saves(q.queryKey[0]) };
 
 // Restores the saved copy into `c`, waiting at most `waitMs`, then saves every change from then on: the
 // persister, whose stop() ends the saving, or null with nowhere to save.

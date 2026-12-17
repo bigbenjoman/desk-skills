@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NO_HISTORY, UNKNOWN_TIP, mtok, wall } from './costs.jsx';
 import { json } from './test-server.js';
@@ -134,6 +134,21 @@ describe('Usage: tokens by day and top tickets', () => {
     expect(await screen.findByText('· last 7 days · desk-skills')).toBeTruthy();
     expect(document.querySelector('[data-tokens-total]').textContent).toBe('Tokens 10.3M · Notional $27.60 · 4 rounds · 1 unknown, not counted');
     expect(document.querySelectorAll('[data-chart] [data-day]').length).toBe(8);
+  });
+
+  it('DS-1729: while another window is read, the figures kept on screen keep the label of the window they were read for', async () => {
+    let answer = null;
+    const held = (u) => u.pathname === '/api/costs' && u.searchParams.get('days') === '7';
+    const { get } = openUsage();
+    await screen.findByText('· last 14 days · all repos');
+    const base = get.getMockImplementation();
+    get.mockImplementation((url, opts) => (held(new URL(url, 'http://desk')) ? new Promise((ok) => { answer = () => ok(base(url, opts)); }) : base(url, opts)));
+    fireEvent.click(screen.getByRole('radio', { name: '7 days' }));
+    await waitFor(() => expect(answer).not.toBeNull());
+    expect(screen.getByRole('radio', { name: '7 days' }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByText('· last 14 days · all repos')).toBeTruthy();
+    await act(async () => { answer(); });
+    expect(await screen.findByText('· last 7 days · all repos')).toBeTruthy();
   });
 
   it('AC5: top tickets by tokens, highest first, with notional and rounds; an unrecorded run reads unknown', async () => {

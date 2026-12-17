@@ -44,7 +44,7 @@ export async function readGlance({ get = (u) => fetch(u) } = {}) {
 }
 
 // The glance from what was saved last, with `saved` the time it was read; null with no snapshot saved.
-export function savedGlance() {
+function savedGlance() {
   const snapshot = savedBody(SNAPSHOT_KEY);
   return snapshot ? { state: 'ok', snapshot, inbox: savedBody(INBOX_KEY), saved: savedAt(SNAPSHOT_KEY) } : null;
 }

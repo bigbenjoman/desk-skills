@@ -5,7 +5,7 @@
 // Subscriptions are read from the snapshot's `subscriptions` (desk-q-model subscriptionsJson), which the
 // server's probe loop keeps fresh, drawn again every 30 s so the stamp and the pace move with the clock;
 // tokens and charges from GET /api/costs (costs.jsx).
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { AddSubscription } from './add-subscription.jsx';
 import { SubscriptionsTab } from './subscriptions-tab.jsx';
 import { BillsTab, Budgets, ByCaller, TokensCard, TopTickets, useCallers, useCosts } from './costs.jsx';
@@ -287,9 +287,15 @@ export function Usage({ snapshot, path = '/usage', go = () => {}, get = plainFet
   const [days, setDays] = useState(14);
   const [repo, setRepo] = useState(null);
   const [view, setView] = useState('repo');
-  const [costs, refreshCosts] = useCosts(get, days, repo);
+  const [costs, refreshCosts, costsKept] = useCosts(get, days, repo);
   // The transcripts are read only while the Usage tab shows: Usage stays mounted on Bills.
-  const [callers] = useCallers(get, days, tab === 'usage');
+  const [callers, , callersKept] = useCallers(get, days, tab === 'usage');
+  // While another range or repo is read, the figures kept on screen are labelled with the range and repo
+  // they were read for, not the ones just chosen.
+  const costsFor = useRef({ days, repo });
+  if (!costsKept) costsFor.current = { days, repo };
+  const callersFor = useRef(days);
+  if (!callersKept) callersFor.current = days;
   const repos = snapshot?.repos ?? [];
   const picks = useRepoPicks(get, tab === 'usage');
   const [adding, setAdding] = useState(false);
@@ -299,10 +305,11 @@ export function Usage({ snapshot, path = '/usage', go = () => {}, get = plainFet
   // What workers spent, from the token log: drawn whether or not the subscriptions have been read.
   const spend = (
     <div className="grid items-start gap-4 min-[1100px]:grid-cols-[1fr_360px]">
-      <TokensCard read={costs} callers={callers} days={days} setDays={setDays} repo={repo} setRepo={setRepo} repos={repos} view={view} setView={setView} />
+      <TokensCard read={costs} callers={callers} days={days} setDays={setDays} repo={repo} setRepo={setRepo} repos={repos} view={view} setView={setView}
+        drawn={costsFor.current} callersDays={callersFor.current} />
       <div className="flex min-w-0 flex-col gap-4">
         <TopTickets read={costs} repos={repos} open={(name, key) => go(ticketPath(name, key))} />
-        <ByCaller read={callers} days={days} />
+        <ByCaller read={callers} days={callersFor.current} />
         <Budgets read={costs} />
       </div>
     </div>

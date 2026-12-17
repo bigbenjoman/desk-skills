@@ -4,23 +4,11 @@ import { useRead } from './connection.jsx';
 import { Frame } from './frame.jsx';
 import { Queue } from './queue.jsx';
 import { Repos } from './repos.jsx';
-import { CAP_BYTES, client, FORMAT, FRESH_MS, idbStore, newClient, oldestShown, overCap, remember, restoreSaved, savedBody, saves, SNAPSHOT_KEY } from './resources.js';
-import { json } from './test-server.js';
+import { CAP_BYTES, client, FORMAT, FRESH_MS, idbStore, KEPT_HEADER, newClient, oldestShown, overCap, readUrl, remember, restoreSaved, savedBody, saves, SNAPSHOT_KEY } from './resources.js';
+import { json, memoryStore } from './test-server.js';
 import { TicketPage } from './ticket.jsx';
 import { Tray } from './tray.jsx';
 
-// idbStore's methods over two Maps, as the tests' IndexedDB.
-function memoryStore() {
-  const s = new Map(), m = new Map();
-  return {
-    s,
-    all: async () => [...s].map(([hash, json]) => ({ hash, json })),
-    meta: async () => [...m].map(([hash, x]) => ({ hash, ...x })),
-    put: async (rows) => { for (const r of rows) { s.set(r.hash, r.json); m.set(r.hash, { at: r.at, size: r.size }); } },
-    del: async (hashes) => { for (const h of hashes) { s.delete(h); m.delete(h); } },
-    clear: async () => { s.clear(); m.clear(); },
-  };
-}
 const MIN = 60_000;
 const answer = (body, at = 1) => ({ ok: true, body, at });
 const keyOf = (url) => JSON.stringify([url]);
@@ -97,6 +85,22 @@ describe('the saved copy', () => {
     const q = await restoreSaved({ c: next, store, writeMs: 0, waitMs: 1000 });
     q.stop();
     expect(savedBody(SNAPSHOT_KEY, next)).toEqual({ at: '2026-11-22T10:07:00.000Z', rev: 7 });
+  });
+
+  it('an answer the window gave from its own kept copy, the server unreachable, is never saved as a read made now', async () => {
+    const store = memoryStore();
+    const c = newClient();
+    const p = await restoreSaved({ c, store, writeMs: 0 });
+    const kept = async () => new Response(JSON.stringify({ checks: [] }), { status: 200, headers: { 'Content-Type': 'application/json', [KEPT_HEADER]: '1' } });
+    await c.fetchQuery({ queryKey: ['/api/health'], queryFn: () => readUrl(kept, '/api/health') });
+    expect(c.getQueryData(['/api/health'])).toMatchObject({ ok: true, body: { checks: [] }, kept: true });
+    await p.flush();
+    expect(store.s.has(keyOf('/api/health'))).toBe(false);
+    // The server's own answer is saved as before.
+    await c.fetchQuery({ queryKey: ['/api/decisions'], queryFn: () => readUrl(async () => json({ items: [] }), '/api/decisions') });
+    await p.flush();
+    p.stop();
+    expect(store.s.has(keyOf('/api/decisions'))).toBe(true);
   });
 
   it('a saved read shown past its freshness window is labelled with when it was read, until the server answers', async () => {

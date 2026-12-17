@@ -7,7 +7,7 @@ import { linkTarget, ROUTES, screenAt } from './routes.js';
 import { blockedIn, useConnection, Writes } from './connection.jsx';
 import { clock, copyFrom, FirstRun, NotInstalled, retryText, SignedOut, Toast, Unreachable } from './system.jsx';
 import { OFFLINE_SINCE } from './tray.jsx';
-import { client, FRESH_MS, useSavedShown } from './resources.js';
+import { client, FRESH_MS, KEPT_HEADER, useSavedShown } from './resources.js';
 
 // Desk.app's shell features, from the window: the Dock badge follows the needs-you count on every change
 // (the shell shows it only while Show dock badge is on); and the time the Mac went offline is kept for
@@ -183,7 +183,8 @@ function useKeptReads(get, outages) {
       r = await get(url, opts);
     } catch (e) {
       const copy = isRead ? kept.current.get(url) : null;
-      if (copy) return new Response(copy.body, { status: 200, headers: { 'Content-Type': copy.type } });
+      // Marked as kept, so the store does not save it as a read made now (resources.js KEPT_HEADER).
+      if (copy) return new Response(copy.body, { status: 200, headers: { 'Content-Type': copy.type, [KEPT_HEADER]: '1' } });
       throw e;
     }
     if (isRead && r.status === 200) kept.current.set(url, { body: await r.clone().text(), type: r.headers.get('Content-Type') ?? 'application/json' });
