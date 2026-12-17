@@ -207,8 +207,12 @@ t('the bearer token gets the listing', [good.status, wire.v, wire.repos.map((r) 
 t('the listing names each row\'s ticket by key', wire.repos.find((r) => r.slug === 'acme__widgets').rows.map((x) => x.key).sort(), ['WID-1', 'WID-2', 'WID-4']);
 t('and carries no hold context and no token', [wire.repos.some((r) => 'ctx' in r), good.text.includes(TOKEN)], [false, false]);
 t('it signs nobody in', good.headers['set-cookie'] ?? null, null);
+// The queue written just before this server started can still reach its watcher (macOS's FSEvents
+// reports writes made shortly before a watch began) and rebuild the listing once. That rebuild reads
+// the same listing, so it keeps the held `at` (DS-1717): the first ?at= read is answered `same`, and
+// a refused read (a 500) fails here rather than being read past.
 const same = await call(bearer, 'GET', `/api/model?at=${wire.at}`);
-t('with ?at= naming the listing held, an unchanged one is only { v, at, same }', JSON.parse(same.text), { v: 1, at: wire.at, same: true });
+t('with ?at= naming the listing held, an unchanged one is only { v, at, same }', [same.status, JSON.parse(same.text)], [200, { v: 1, at: wire.at, same: true }]);
 t('a wrong token is refused', (await call({ Authorization: `Bearer ${'x'.repeat(TOKEN.length)}` })).status, 401);
 t('a token that is not a bearer is refused', (await call({ Authorization: TOKEN })).status, 401);
 t('an overlong one is refused', (await call({ Authorization: `Bearer ${'y'.repeat(300)}` })).status, 401);

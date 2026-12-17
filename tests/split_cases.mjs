@@ -48,6 +48,7 @@ export const SPLITS = [
       ['DS-361', 'the handoff briefing in its system prompt in place of the sibling notes', 1], // the briefing moved to the first message
       ['DS-397', '(under `waiting` too when no merge driver is running)', 1], // the pass releases a due hold itself
       ['DS-397', '(no merge grants), you release it:', 1],
+      ['DS-1719', 'driver where §3 `autopilot-merge` and `pr-merge-green` are `yes` or the batch approved merging at', 1], // a spine the person merged by hand releases what it holds
       ['DS-385', 'and ask the user to share it with this subscription or give its files', 1], // an export is imported
       ['DS-419', 'naming the first), which `queue.mjs render` shows', 1], // held threads go to a fix worker first
       ['DS-419', 'marks the done row `merged`, so both wake you.', 1], // a done row with an open PR reads PR OPEN

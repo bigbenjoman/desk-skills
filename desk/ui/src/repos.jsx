@@ -5,7 +5,7 @@
 // fold closed on its headline (GET /api/levers/ops).
 import { useId } from 'react';
 import { fullName, TicketLink } from './frame.jsx';
-import { useRead } from './connection.jsx';
+import { useMoved, useRead } from './connection.jsx';
 import { inboxRepoPath, ticketPath } from './routes.js';
 import { Queue, passLine } from './queue.jsx';
 import { TEXT } from './ticket.jsx';
@@ -193,7 +193,10 @@ export function MergeAndParking({ snapshot, get }) {
 }
 
 export function Repos({ go, snapshot, routes = {}, get = (u, o) => fetch(u, o) }) {
-  const read = useRead(get, '/api/repos', snapshot);
+  // Read again when a repo's summary changes (one `repo` event) or the repos with no batch do, never for
+  // a `tickets` event or the machine-wide figures.
+  const again = useMoved(snapshot?.repos, JSON.stringify(snapshot?.no_batch ?? null));
+  const read = useRead(get, '/api/repos', again);
   const home = read?.body ?? null;
   const repos = sortRepos(home?.repos ?? snapshot?.repos ?? []);
   const notSetUp = home?.not_set_up ?? [];
