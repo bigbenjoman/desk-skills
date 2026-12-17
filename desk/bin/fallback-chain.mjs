@@ -1,4 +1,4 @@
-// Where new coding work goes while the Claude coding default is at its usage limit (DS-1724): the
+// Where new coding work goes while the Claude coding default is at its usage limit: the
 // vendor fallback's setting (desk-env vendorFallback), each vendor of its order with the one
 // subscription it would use (logins.mjs fallbackSubscription) and whether that one can take work now,
 // and what the pass last did (fallback-state.mjs). desk-q view 6, desk-q-json and the Desk app read it.
@@ -12,25 +12,18 @@ import { existsSync } from 'node:fs';
 import * as E from './desk-env.mjs';
 import * as L from './logins.mjs';
 import { EMPTY, fallbackStatePath, readFallbackState } from './fallback-state.mjs';
-import { goUsageBySubscription } from './go-usage.mjs';
+import { goFullWindow, goStartWhy, goUsageBySubscription, subscriptionLimit } from './go-usage.mjs';
 import { codexReading } from './codex-usage.mjs';
 import { resetText } from './usage-limit.mjs';
 
 export const VENDOR_LABEL = Object.freeze({ go: L.KIND_LABEL[L.GO], codex: L.KIND_LABEL.codex });
 
-// When a reading's windows at their limit lift, in epoch seconds: the latest such reset, or undefined
-// with none at its limit (null where one is at its limit with no reset known).
-function limitedUntil(reading) {
-  const full = Object.values(reading ?? {}).filter((w) => w && typeof w === 'object' && w.limited);
-  if (!full.length) return undefined;
-  const at = full.map((w) => w.resetsAt).filter((s) => Number.isFinite(s));
-  return at.length ? Math.max(...at) : null;
-}
 const atLimit = (until) => `it is at its usage limit${until ? ` until ${resetText(until)}` : ''}`;
 
 // The usage readings desk already keeps, read here so a test can give its own.
 const readings = {
   go: (sub, now) => goUsageBySubscription({ subs: [sub], now })[0]?.reading ?? null,
+  goLimit: (sub) => subscriptionLimit(sub),
   codex: (sub, now) => codexReading(sub, now).until ?? undefined,
 };
 
@@ -38,12 +31,22 @@ const readings = {
 function whyNot(vendor, sub, now, read) {
   if (!sub) return `no ${VENDOR_LABEL[vendor]} subscription on this computer`;
   if (vendor === 'go') {
-    if (!sub.model) return `${L.subLabel(sub)} has no model chosen`;
-    const k = L.readKey(sub.dir);
-    if (k.why) return k.why;
-    let until;
-    try { until = limitedUntil(read.go(sub, now)); } catch { until = undefined; }
-    return until === undefined ? null : atLimit(until);
+    // The start gate's own rules: a benched OpenCode Go model and a key (logins.mjs takeRefusal), then
+    // its windows as the start gate reads them, unreadable ones held as full (go-usage.mjs goStartWhy).
+    const no = L.takeRefusal(sub, 'coding');
+    if (no) return no;
+    // A worker starts on Go only with its model's monthly allowance read (worker-endpoint.mjs
+    // subscriptionAccount), which a reading with no spend yet never looks at.
+    let limit;
+    try { limit = (read.goLimit ?? readings.goLimit)(sub); } catch (e) { limit = { why: e.message }; }
+    if (limit?.why) return `its allowance cannot be read: ${limit.why}`;
+    let reading;
+    try { reading = read.go(sub, now); } catch (e) { return `its usage could not be read (${e.message})`; }
+    if (!reading) return null;
+    const why = goStartWhy(reading, now);
+    if (!why) return null;
+    const full = goFullWindow(reading, now);
+    return full ? atLimit(reading[full].resetsAt) : why;
   }
   if (!existsSync(L.codexAuthPath(sub))) return `${L.subLabel(sub)} is not signed in`;
   let until;

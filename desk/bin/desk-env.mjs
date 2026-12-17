@@ -570,14 +570,19 @@ export function vendorFallback() {
   return { on: M.vendorFallbackOn(machineValue(M.VENDOR_FALLBACK_KEY)), order: o.order, problem: o.problem };
 }
 // The vendor fallback's write, shared by desk-env subscription fallback and the Desk app's PUT
-// /api/fallback: `on` (a boolean) sets its on/off row, `order` (vendor words, [] for none) its order row,
-// each only when given. An order vendorOrderOf refuses writes nothing.   -> { refused: string | null }
+// /api/fallback: `on` (a boolean) sets its on/off row, `order` its order row, each only when given.
+// `order` is the command's text as typed, or a list with one vendor word per entry ([] for none). An
+// order vendorOrderOf refuses, or a list entry that is not one word, writes nothing.
+//   -> { refused: string | null }
 export const FALLBACK_REFUSED_PREFIX = 'desk-env subscription fallback: refused: ';
 export function setVendorFallback({ on, order } = {}) {
   const rows = [];
   if (order !== undefined) {
-    const o = M.vendorOrderOf(order.length ? order.join(',') : 'none');
-    if (o.problem) return { refused: `${FALLBACK_REFUSED_PREFIX}${o.problem.replace(/^`[^`]+` is "[^"]*": /, '')}; nothing changed` };
+    const refused = (why) => ({ refused: `${FALLBACK_REFUSED_PREFIX}${why}; nothing changed` });
+    const odd = Array.isArray(order) ? order.find((w) => !/^[a-z]+$/.test(w) || w === 'none') : undefined;
+    if (odd !== undefined) return refused(`"${odd}" is not a vendor desk falls back to: list go and codex, or none`);
+    const o = M.vendorOrderOf(Array.isArray(order) ? (order.length ? order.join(',') : 'none') : order);
+    if (o.problem) return refused(o.problem.replace(/^`[^`]+` is "[^"]*": /, ''));
     rows.push({ key: M.VENDOR_ORDER_KEY, value: o.order.length ? o.order.join(',') : 'none' });
   }
   if (on !== undefined) rows.push({ key: M.VENDOR_FALLBACK_KEY, value: on ? 'on' : 'off' });
@@ -3481,7 +3486,7 @@ export function setRepoBehaviour(repo, name, value, root = deskConfigRoot()) {
 // A repo the Repos table does not list yet (one set up since the table was made) is still read from its
 // row, until the next subscription list or set moves that row's pin into the table.
 const tableRow = (subs, slug) => (subs.pinsMigrated ? (subs.repos ?? []).find((r) => r.slug === slug) ?? null : null);
-const codingPinOf = (L, subs, slug, root) => {
+export const codingPinOf = (L, subs, slug, root = deskConfigRoot()) => {
   const r = tableRow(subs, slug);
   return r ? { pin: r.coding, source: 'row' } : { value: repoConfigValue(slug, 'subscription', root), source: 'row' };
 };
