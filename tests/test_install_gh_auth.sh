@@ -88,7 +88,8 @@ mkdir -p "$T/gh-only"; cp "$T/bin/gh" "$T/gh-only/gh"
 NOCLAUDE="$T/gh-only"
 IFS=: read -ra dirs <<< "$PATH"
 for d in "${dirs[@]}"; do [ -x "$d/claude" ] || NOCLAUDE="$NOCLAUDE:$d"; done
-out="$(GH_MODE=ok PATH="$NOCLAUDE" "$SH" "$S/../install.sh" --check </dev/null 2>&1)"; rc=$?
+# shellcheck disable=SC2034  # rc is read inside check's eval string
+{ out="$(GH_MODE=ok PATH="$NOCLAUDE" "$SH" "$S/../install.sh" --check </dev/null 2>&1)"; rc=$?; }
 check "DS-1746 AC2 with claude hidden from PATH, --check names it and exits 1" \
   '[ $rc -eq 1 ] && [[ "$out" == *"MISS  claude not found"* ]]'
 
