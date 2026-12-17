@@ -529,6 +529,11 @@ t('the lock is released', existsSync(join(env.DESK_LOCK_DIR, 'desk-borrow.lock.d
     B.claimLocal({ slots: 0, machine: 2, repo: 2, tickets: 0, audit: true, started: 1 }),
     B.claimLocal({ slots: 1, machine: 2, repo: 2, tickets: 0, audit: true, started: 1 }),
   ].join(), '1,1');
+  t('DS-1748 a queued shadow review is claimed beside a due audit, within the room', [
+    B.claimLocal({ slots: 0, machine: 2, repo: 2, tickets: 0, audit: true, shadow: true }),
+    B.claimLocal({ slots: 0, machine: 2, repo: 2, tickets: 0, shadow: true }),
+    B.claimLocal({ slots: 0, machine: 1, repo: 1, tickets: 0, audit: true, shadow: true }),
+  ].join(), '2,1,1');
 }
 
 // ---- the real pass.mjs ----------------------------------------------------------------------
