@@ -24,7 +24,7 @@ const subs = { logins: [claudeRow, codexRow], go: [goOff, goRow], repos: [], cod
 const on = (order) => ({ on: true, order, problem: null });
 const gate = (g) => async () => g;
 const free = { why: null, kind: null, resetsAt: null };
-const codexOk = () => ({ signedOut: false, until: null });
+const codexOk = () => ({ unusable: null, until: null });
 const walk = (order, { go = free, codex = codexOk, s = subs } = {}) => walkChain({ fallback: on(order), subs: s, goGate: gate(go), codexState: codex, now: NOW });
 const claude = { type: 'five_hour', resetsAt: secs(2) };
 const EMPTY_PREV = { active: null, since: null, claude_back_at: null, hold: null, skipped: [] };
@@ -48,7 +48,9 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   const c = await walk(['go', 'codex'], { go: { why: 'at its 5-hour limit until x', kind: 'limit', resetsAt: secs(1) } });
   t('AC2 a capped Go is skipped and Codex taken', c.pick?.vendor, 'codex');
   t('AC2 the skipped one says why, and when it is back', j([c.skipped[0].vendor, /is at its 5-hour limit/.test(c.skipped[0].why), c.skipped[0].at]), j(['go', true, new Date(secs(1) * 1000).toISOString()]));
-  const d = await walk(['codex', 'go'], { codex: () => ({ signedOut: true, until: null }) });
+  const d = await walk(['codex', 'go'], { codex: () => ({ unusable: 'is signed out', until: null }) });
+  const d2 = await walk(['codex', 'go'], { codex: () => ({ unusable: 'could not be checked (could not run codex: ENOENT)', until: null }) });
+  t('a Codex login that could not be checked is skipped, and Go taken', j([d2.pick?.vendor, /could not be checked/.test(d2.skipped[0].why)]), j(['go', true]));
   t('a signed-out Codex is skipped with why', j([d.pick?.vendor, /is signed out/.test(d.skipped[0].why)]), j(['go', true]));
   const e = await walk(['go'], { s: { ...subs, go: [goOff] } });
   t('no Go row usable is skipped as none here', j([e.pick, /no OpenCode Go subscription/.test(e.skipped[0].why)]), j([null, true]));
@@ -96,14 +98,16 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
 {
   const goChain = { vendor: 'go' };
   const cxChain = { vendor: 'codex' };
-  const fresh = { resume: false, handoff: false, fixing: false, later: false };
+  const fresh = { resume: false, handoff: false, fixing: false, pr: false, later: false };
   t('a fresh ticket goes to the chain', chainTakes(goChain, {}, fresh), true);
   t('AC4 a resume waits for Claude', chainTakes(goChain, {}, { ...fresh, resume: true }), false);
   t('AC4 a fix try (Fable included) waits for Claude', chainTakes(goChain, {}, { ...fresh, fixing: true }), false);
   t('AC4 a handoff waits for Claude', chainTakes(goChain, {}, { ...fresh, handoff: true }), false);
   t('AC4 a round resumed at a later stage waits for Claude', chainTakes(goChain, {}, { ...fresh, later: true }), false);
-  t('AC5 a paused worker moved off Claude goes to Go, whatever stage', chainTakes(goChain, { login_moved: { stage: '4' } }, { ...fresh, handoff: true, later: true }), true);
-  t('AC5 Codex never for a paused move', chainTakes(cxChain, { login_moved: { stage: '4' } }, { ...fresh, handoff: true }), false);
+  t('AC4 work on an open PR waits for Claude', chainTakes(goChain, {}, { ...fresh, pr: true }), false);
+  t('AC5 a paused worker the order moved off Claude goes to Go, whatever stage', chainTakes(goChain, { login_moved: { stage: '4', to: 'go' } }, { ...fresh, handoff: true, later: true, pr: true }), true);
+  t('AC5 Codex never for a paused move, even one with nothing handed on', chainTakes(cxChain, { login_moved: { stage: '4', to: 'go' } }, fresh), false);
+  t('an older move between Claude logins gives Go no handoff', chainTakes(goChain, { login_moved: { stage: '4' } }, { ...fresh, handoff: true }), false);
   t('nothing is taken with no chain', chainTakes(null, {}, fresh), false);
 }
 
@@ -123,6 +127,7 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   t('AC4 a review on this repo stays on its Claude login', reviewPick(ctx)?.login.name, 'work');
   t('AC4 a task (commit, push) stays on its Claude login', taskPick(ctx)?.login.name, 'work');
   t('AC4 a Fable start stays on Claude', startPick(ctx, { fixing: true, fable: true })?.login.name, 'work');
+  t('a chain pick is marked as the order\'s', j([p?.chain, c?.chain]), j([true, true]));
 }
 
 // The state file: written each pass, read back with its defaults.

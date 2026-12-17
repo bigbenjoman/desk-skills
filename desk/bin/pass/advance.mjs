@@ -898,7 +898,10 @@ function* linksOnDone(t, pr) {
 //   chainGo    the OpenCode Go subscription's label where the fallback order (pass/limit-chain.mjs)
 //              would send new coding work there now, else null: while a limit on repoLogin holds the
 //              batch, a worker paused on that login, or waiting there to resume, moves to a fresh
-//              session that starts on Go. No paused worker ever moves to Codex, which only builds.
+//              session that starts on Go. No paused worker ever moves to Codex, which only builds,
+//              nor an unfinished fix try, which the order never takes: it waits to resume its session.
+//   claudeStill  the fallback order's record says Claude's limit on repoLogin still stands (pass.mjs
+//              CLAUDE_STILL): nothing moves onto that login, as while a limit there holds the batch
 //   now        the time, in ms
 //
 // Actions, beside `set` and `report`:
@@ -950,20 +953,22 @@ export function* decideUsageLimit(s) {
   }
   const holds = [];
   // Held on the repo's Claude login with the fallback order on OpenCode Go: the workers there move to Go.
-  const toGo = (login) => (holding && s.chainGo && sameLogin(repoLogin, login) ? s.chainGo : null);
+  const blocked = !!holding || !!s.claudeStill;
+  const fixing = (key) => !!(s.tickets[key]?.fix && !s.tickets[key].fix.finished);
+  const toGo = (key, login) => (blocked && s.chainGo && sameLogin(repoLogin, login) && !fixing(key) ? s.chainGo : null);
   for (const h of running) {
     const mark = h.was?.type !== h.limit.type || h.was?.resets_at !== h.limit.resetsAt
       ? set(h.key, `usage_paused=${JSON.stringify({ type: h.limit.type, resets_at: h.limit.resetsAt })}`) : null;
-    const go = toGo(h.login);
-    const moving = go || (!holding && off(h.key, h.login));
+    const go = toGo(h.key, h.login);
+    const moving = go || (!blocked && off(h.key, h.login));
     if (moving && (yield* move(h.key, h.login, `paused on ${limitName(h.limit.type)}${untilText(h.limit)}`, mark, h.limit, go))) continue;
     // Marked already when the move was tried; desk-q reads the mark to show the ticket paused.
     holds.push(moving && mark ? { ...h, marked: true } : h);
   }
   for (const w of s.waiting ?? []) {
     const t = s.tickets[w.key];
-    const go = toGo(w.login);
-    if (holding && !go) continue;
+    const go = toGo(w.key, w.login);
+    if (blocked && !go) continue;
     // The limit it exited at, where its pause was marked: noted for its login once it moves.
     const limit = t?.usage_paused?.resets_at != null ? { type: t.usage_paused.type, resetsAt: t.usage_paused.resets_at } : null;
     if (t?.state === 'triaged' && (go || off(w.key, w.login))) yield* move(w.key, w.login, 'waiting to resume its session after a usage limit', null, limit, go);

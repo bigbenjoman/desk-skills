@@ -1076,6 +1076,13 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   const lifted = [];
   us({ tickets, holds, waiting, chainGo: '#3 OpenCode Go' }, { lifted: true, 'move-login': (a) => { lifted.push(a.key); return 'x'; } });
   t('DS-1724 AC6 once Claude has lifted nothing moves to Go', j(lifted), '[]');
+  const fixMoved = [];
+  us({ tickets: { F: { key: 'F', state: 'running', fix: { pr: 9 } } }, holds: [{ key: 'F', limit, was: null, login: repo }], chainGo: '#3 OpenCode Go' }, { 'move-login': (a) => { fixMoved.push(a.key); return 'x'; } });
+  t('DS-1724 an unfinished fix try is not moved to Go: it waits to resume its own session', j(fixMoved), '[]');
+  const other = { dir: '/home/.claude-work', name: 'work' };
+  const ontoStill = [];
+  us({ tickets: { O: { key: 'O', state: 'running' } }, holds: [{ key: 'O', limit, was: null, login: other }], claudeStill: true }, { 'move-login': (a) => { ontoStill.push(a.key); return 'x'; } });
+  t('DS-1724 nothing moves onto the repo login while the record says Claude\'s limit stands', j(ontoStill), '[]');
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

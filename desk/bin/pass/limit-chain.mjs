@@ -17,7 +17,7 @@ const iso = (secs) => (secs == null ? null : new Date(secs * 1000).toISOString()
 //   fallback   desk-env vendorFallback(): { on, order, problem }
 //   subs       the subscriptions file as read
 //   goGate(sub)     -> go-usage.mjs goStartGate's { why, kind, resetsAt } for that Go row
-//   codexState(sub) -> { signedOut: bool, until: epoch seconds | null } for that Codex login
+//   codexState(sub) -> { unusable: why it cannot start | null, until: epoch seconds | null } for that Codex login
 // -> { pick: { vendor, sub, label, gate? } | null, skipped: [{ vendor, why, at }] } where `at` (ISO or
 // null) is when a vendor at its own limit is back.
 export async function walkChain({ fallback, subs, goGate, codexState, now = Date.now() }) {
@@ -34,7 +34,7 @@ export async function walkChain({ fallback, subs, goGate, codexState, now = Date
       return { pick: { vendor, sub, label, gate: { ...gate, sub, why: null, kind: null } }, skipped };
     }
     const c = codexState(sub) ?? {};
-    if (c.signedOut) { skipped.push({ vendor, why: `${label} is signed out`, at: null }); continue; }
+    if (c.unusable) { skipped.push({ vendor, why: `${label} ${c.unusable}`, at: null }); continue; }
     if (c.until && c.until * 1000 > now) { skipped.push({ vendor, why: `${label} is at its usage limit until ${resetText(c.until)}`, at: iso(c.until) }); continue; }
     return { pick: { vendor, sub, label }, skipped };
   }
@@ -79,11 +79,12 @@ export function decideChain({ applies, fallback, claude, walk, prev, now = Date.
 
 // A ticket whose next start the chain takes, while it is active: new coding work only. A resume, a fix
 // try (a Fable escalation's and a cloud one included), a handoff and a round that resumes at a
-// later stage wait for Claude, except a worker the chain moved off Claude while paused (`login_moved`),
-// which only OpenCode Go takes: a Codex worker only builds from scratch.
-//   is   { resume, handoff, fixing, later }: what pass.mjs read of the ticket
+// later stage, or work on a PR already open, wait for Claude, except a worker the chain moved off
+// Claude while paused (`login_moved.to` 'go'), which only OpenCode Go takes: a Codex worker only builds
+// from scratch.
+//   is   { resume, handoff, fixing, pr, later }: what pass.mjs read of the ticket
 export function chainTakes(chain, t, is) {
   if (!chain || is.resume || is.fixing) return false;
-  if (chain.vendor === 'go' && t?.login_moved) return true;
-  return !is.handoff && !is.later;
+  if (t?.login_moved?.to === 'go') return chain.vendor === 'go';
+  return !is.handoff && !is.later && !is.pr;
 }
