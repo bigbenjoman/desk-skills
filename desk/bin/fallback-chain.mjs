@@ -4,7 +4,9 @@
 // and what the pass last did (fallback-state.mjs). desk-q view 6, desk-q-json and the Desk app read it.
 //
 // fallbackChain({ profile, subs, state, now }) ->
-//   { on, order, problem, vendors: [{ vendor, label, usable, why, checked, subscription }], state }
+//   { on, order, problem, vendors: [{ vendor, label, usable, why, checked, subscription }], unused, state }
+// `unused` is each vendor not in the order, [{ vendor, label, subscription }], its subscription picked as
+// the order's are, so the Desk app names the row an unticked vendor would use.
 // `checked` is false only for a Codex login no recent pass's walk reached: its `usable` is what the
 // files show, and `why` its reason, or NOT_CHECKED where the files show none.
 // `vendors` is in the order. A vendor is unusable, with `why`, when this computer has no subscription for
@@ -79,7 +81,11 @@ export function fallbackChain({ profile = E.vendorFallback(), subs = undefined, 
     const why = own?.why ?? (skipped?.why ? String(skipped.why) : null);
     return { vendor, label: VENDOR_LABEL[vendor], usable: !why, why, checked: true, subscription };
   });
-  return { on: profile.on, order: [...profile.order], problem: profile.problem ?? null, vendors, state: st };
+  const unused = Object.keys(VENDOR_LABEL).filter((v) => !profile.order.includes(v)).map((vendor) => {
+    const sub = L.fallbackSubscription(s, vendor);
+    return { vendor, label: VENDOR_LABEL[vendor], subscription: sub ? { n: sub.n, name: sub.name } : null };
+  });
+  return { on: profile.on, order: [...profile.order], problem: profile.problem ?? null, vendors, unused, state: st };
 }
 
 // The pass writes its fallback state in each repo's state folder; a machine-wide reader (desk-q-json, the

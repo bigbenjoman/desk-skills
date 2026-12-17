@@ -56,6 +56,9 @@ t('both vendors usable, in the order (Codex not checked yet)', brief(c), [['go',
 t('each names the subscription it would use', c.vendors.map((v) => v.subscription?.name), ['go7', 'cx']);
 c = fallbackChain({ profile: { on: false, order: ['codex'], problem: null }, subs: subs(), state: fresh, now: NOW, read: quiet });
 t('off keeps the order, only its vendors listed', [c.on, c.vendors.map((v) => v.vendor)], [false, ['codex']]);
+t('a vendor not in the order still names the subscription it would use', c.unused, [{ vendor: 'go', label: 'OpenCode Go', subscription: { n: c.unused[0]?.subscription?.n ?? null, name: 'go7' } }]);
+t('its subscription is the one fallbackSubscription picks', c.unused[0]?.subscription?.n, L.fallbackSubscription(subs(), 'go')?.n);
+t('with both in the order, none is unused', fallbackChain({ profile: on, subs: subs(), state: fresh, now: NOW, read: quiet }).unused, []);
 
 const until = Math.floor(NOW / 1000) + 3600;
 c = fallbackChain({ profile: on, subs: subs(), state: fresh, now: NOW,
