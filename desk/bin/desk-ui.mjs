@@ -139,7 +139,8 @@
 // ?settle=1 first checks GitHub, then, while it answers, runs the settling list, live: at most once a
 // minute, and a request while one runs gets that one's answer.
 // A record (POST …/record) reads the one item it answers again first (needs-you.mjs list --item); one the
-// held list shows that no batch lists any more is answered exit 0 with `already: 'settled'`, recording nothing.
+// held list (or the one before it) shows that no batch lists any more is answered exit 0 with `already: 'settled'`,
+// recording nothing (a conversation's record, exit 10); a config gap's done goes on to the record, which arms its parks.
 //
 // Health and Decisions (desk-ui-health.mjs), both read from what the passes recorded, running nothing:
 //   GET /api/health                 { at, rows, failing, moving, total }: each check's row from every
@@ -227,7 +228,7 @@
 import { createServer } from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { dirname, extname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -237,7 +238,7 @@ import * as E from './desk-env.mjs';
 import { frame, makeFeed, openStream } from './desk-ui-events.mjs';
 import { serverScheduler } from './desk-ui-probes.mjs';
 import { ID as SESSION_ID, arrivalPath, arrivedPid, claimLock, dropHold, heldBy, makeBroker, recordOfOutput, registryPath, seedOf, shellWord, shownArgs, writeHold } from './desk-ui-sessions.mjs';
-import { alive, isHeld, tryLock, unlock } from './dir-lock.mjs';
+import { alive, isHeld, tryLock, unlock, writeTextAtomic } from './dir-lock.mjs';
 import { parsePs, runPs } from './ps-rows.mjs';
 import { runningHere } from './pass/shared.mjs';
 import { dirUsers, processCwds, usersText } from './suite-wait.mjs';
@@ -824,11 +825,16 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     let all;
     try { all = JSON.parse(listed.stdout).items.filter((i) => i.key === key); } catch { all = null; }
     if (listed.exit !== 0 || !all) throw new Error(`needs-you list ${repo} exited ${listed.exit}: ${cutText(listed.stderr.trim(), 300)}`);
-    const shown = (heldInbox()?.list.items ?? []).some((i) => i.key === key && i.repo === repo && (batch === undefined || i.batch === batch));
-    if (!all.length && shown) return { already: 'settled', say: `${repo} ${key} was already settled elsewhere, so nothing was recorded.` };
-    const items = all.filter((i) => batch === undefined || i.batch === batch);
-    const offered = [...new Set(items.flatMap((i) => i.actions.map((a) => a.action)))];
     const actions = [wanted].flat();
+    // The held list, or the one before it, which a window may still show.
+    const held = [heldInbox()?.list, inboxState.before].flatMap((l) => l?.items ?? [])
+      .find((i) => i.key === key && i.repo === repo && (batch === undefined || i.batch === batch));
+    // A config row set since the list was read no longer groups its parks into the item, and needs-you's
+    // record still finds them and arms them on done (recordRepoItem), so done goes on to the record.
+    const lateDone = held && /^(?:gap|unset):/.test(key) && actions.includes('done') && held.actions.some((a) => a.action === 'done');
+    if (!all.length && held && !lateDone) return { already: 'settled', say: `${repo} ${key} was already settled elsewhere, so nothing was recorded.` };
+    const items = all.length ? all.filter((i) => batch === undefined || i.batch === batch) : lateDone ? [{ ...held, actions: [{ action: 'done' }] }] : [];
+    const offered = [...new Set(items.flatMap((i) => i.actions.map((a) => a.action)))];
     const action = actions.find((a) => offered.includes(a));
     const item = action && items.find((i) => i.actions.some((a) => a.action === action));
     if (!item) return { refuse: [400, 'action', `${repo} ${key} does not offer ${actions.join(' or ')}${offered.length ? ` (it offers ${offered.join(', ')})` : ': nothing there needs you'}.`] };
@@ -924,7 +930,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         const repo = (batches.find((r) => r.batch == null) ?? batches[0]).repo;
         const p = await plan({ Q, all, batches, repo });
         if (p.refuse) return p;
-        if (p.already) return { ran: { exit: 0, stdout: p.say ? `${p.say}\n` : '', stderr: '', already: p.already } };
+        if (p.already) return { ran: { exit: p.exit ?? 0, stdout: p.say ? `${p.say}\n` : '', stderr: '', already: p.already } };
         const ran = await run(join(binDir(), file), p.args, p.at);
         audit(path, [file, ...p.shown], ran.exit, p.extra);
         if (p.changed && ran.exit === 0) feed.changed();
@@ -1573,7 +1579,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // the feed's moves from it, one refresh reads it again (sawNeedsYou), as a read does once it is
   // INBOX_STALE_MS old. A refresh asked for while one runs is that one; a count that moved while it ran
   // reads once more after it. Each list held is told to the change stream as `inbox` (inboxFigures).
-  const inboxState = { settling: null, settledAt: null, lastSettle: -Infinity, github: null, held: undefined, refreshing: null, again: false, count: null, failedAt: -Infinity };
+  // `before` is the list held before this one: a window may still show it until it reads the new one.
+  const inboxState = { settling: null, settledAt: null, lastSettle: -Infinity, github: null, held: undefined, before: null, refreshing: null, again: false, count: null, failedAt: -Infinity, retry: null };
   function heldInbox() {
     if (inboxState.held === undefined) {
       inboxState.held = null;
@@ -1585,13 +1592,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return inboxState.held;
   }
   function holdInbox(list, count) {
+    inboxState.before = heldInbox()?.list ?? null;
     inboxState.held = { list, count };
-    try {
-      mkdirSync(logDir(), { recursive: true });
-      const tmp = `${inboxFile()}.${process.pid}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ v: 1, count, list }), { mode: 0o600 });
-      renameSync(tmp, inboxFile());
-    } catch (e) { console.error(`desk-ui: inbox: the list was not saved: ${e.message}`); }
+    try { writeTextAtomic(inboxFile(), JSON.stringify({ v: 1, count, list }), { mode: 0o600 }); }
+    catch (e) { console.error(`desk-ui: inbox: the list was not saved: ${e.message}`); }
     inboxFigures().then((f) => { if (f) feed.announce('inbox', f); }, () => {});
   }
   // What the title bar's badge counts once the list is held: the items the Inbox shows (levers included),
@@ -1603,24 +1607,41 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     try { levers = (await leversOf()).inboxItems().length; } catch { /* the badge counts needs-you's items */ }
     return { at: h.list.generated_at, count: (h.list.count ?? 0) + levers, needs_you: h.count };
   }
+  // A --mirror list reads no red-main alarm (an open ci-main-red issue, which only gh answers), so those
+  // the held list has, read by the last settling list, stay until a settling list reads them again.
+  function withRed(list) {
+    const red = (heldInbox()?.list.items ?? []).filter((i) => i.kind === 'ci-red' && !list.items.some((x) => x.id === i.id));
+    return red.length ? { ...list, items: [...list.items, ...red], count: (list.count ?? 0) + red.length } : list;
+  }
   function refreshInbox() {
     inboxState.refreshing ??= (async () => {
       try {
         do {
           inboxState.again = false;
           const count = inboxState.count;
-          holdInbox(await needsYouList(false), count);
+          holdInbox(withRed(await needsYouList(false)), count);
         } while (inboxState.again);
         return inboxState.held.list;
       } catch (e) { inboxState.failedAt = clock(); throw e; }
     })().finally(() => { inboxState.refreshing = null; });
     return inboxState.refreshing;
   }
-  // A refresh that runs behind the read asking for it, or none while one runs: its failure is logged,
-  // and it is not tried again by itself for INBOX_RETRY_MS.
+  // A refresh that runs behind the read asking for it, or none while one runs: its failure is logged.
+  // Within INBOX_RETRY_MS of a failed one it waits that out on one timer, then reads again only if the
+  // held list is still behind the feed's count (or none is held).
   function refreshBehind() {
-    if (inboxState.refreshing || clock() - inboxState.failedAt < INBOX_RETRY_MS) return;
-    refreshInbox().catch((e) => console.error(`desk-ui: inbox: ${e.message}`));
+    if (inboxState.refreshing) return;
+    const wait = inboxState.failedAt + INBOX_RETRY_MS - clock();
+    if (wait > 0) {
+      inboxState.retry ??= setTimeout(() => {
+        inboxState.retry = null;
+        const h = heldInbox();
+        if (!h || (inboxState.count != null && h.count !== inboxState.count)) refreshBehind();
+      }, wait);
+      inboxState.retry.unref?.();
+      return;
+    }
+    refreshInbox().catch((e) => { console.error(`desk-ui: inbox: ${e.message}`); refreshBehind(); });
   }
   // The feed's needs-you count, as each model is read.
   function sawNeedsYou(count) {
@@ -2013,7 +2034,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         }
         const p = await planRecord(repo, e.ticket, { action: ['answer', 'resume'], text });
         if (p.refuse) return p;
-        if (p.already) return { refuse: [400, 'action', `${repo} ${e.ticket} does not offer answer or resume: nothing there needs you.`] };
+        // Settled elsewhere since the list was read: said as a record that changed nothing (exit 10).
+        if (p.already) return { ...p, exit: 10 };
         return { ...p, changed: true, extra: { id },
           readBack: async (ran) => {
             if (ran.exit !== 0) return {};

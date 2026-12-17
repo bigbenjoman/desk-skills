@@ -3713,11 +3713,8 @@ function itemJson(i, now) {
 // found by name).
 export const mirrorReads = (reads) => (reads ? { ...reads, threads: () => ({ threads: null, err: 'not read: the GitHub mirror holds no review threads' }),
   ciRed: null, baseState: null, merged: null, open: null } : reads);
-// collect's arguments for the items keyed `only`: the ticket rows of that key alone, and each repo-level
-// read only where that key is its item's, as record reads them (recordRepoItem).
-const onlyReads = (only, reads) => ({ only, rows: repoItem(only) ? null : only, ciRed: only.startsWith(CI_RED) ? reads?.ciRed ?? null : null,
-  othersPrs: only === OTHERS_PRS ? reads?.othersPrs ?? null : null, copies: only === ARTIFACTS ? reads?.copies ?? null : null,
-  baseState: only.startsWith(BASE_RED) ? reads?.baseState ?? null : null });
+// collect's arguments for the items keyed `only`: the ticket rows of that key alone, and its repo-level read.
+const onlyReads = (only, reads) => ({ only, rows: repoItem(only) ? null : only, ...repoItemReads(only, reads) });
 
 // One action `[action, why, note]` of item `i`, as `list --json` gives it.
 const actionJson = (i, [action, why, note]) => ({ action, recommended: why != null, why: why ?? null, note: note ?? null, needs_text: needsText(i, action) });
@@ -4293,17 +4290,20 @@ function donePutOff(c, ticket, { word, now, repos, reads }) {
   return recordRepoItem({ word, ticket: hits[0].t.key, action: 'done', now, repos, reads });
 }
 
+// collect's repo-level reads for the item keyed `key`: each read only where that key is its item's, so
+// list --item and record find the item as list does, reading nothing else.
+const repoItemReads = (key, reads) => ({ ciRed: key.startsWith(CI_RED) ? reads?.ciRed ?? null : null,
+  othersPrs: key === OTHERS_PRS ? reads?.othersPrs ?? null : null, copies: key === ARTIFACTS ? reads?.copies ?? null : null,
+  baseState: key.startsWith(BASE_RED) ? reads?.baseState ?? null : null });
+
 // A repo-level or step item's answer. Done on an unset row requeues every ticket parked on it once the
 // row is set, each in its own batch (or names the live session to message); done on behind templates
 // checks the copies again now; done on a step records nothing, since the pass reads the step from Jira.
 function recordRepoItem({ word, ticket, action, text = '', now, repos, reads = READS }) {
-  // A base red item is found as list shows it, so a not-now is keyed on the same checks; done reads the
-  // base itself (baseRedDone), so it is found by the record.
-  const c = collect({ word, now, repos, reads: null, ciRed: ticket.startsWith(CI_RED) ? (reads ?? READS).ciRed : null,
-    othersPrs: ticket === OTHERS_PRS ? (reads ?? READS).othersPrs ?? null : null,
-    // The artifacts item is found as list words it, so a not-now is keyed on the same need.
-    copies: ticket === ARTIFACTS ? (reads ?? READS).copies ?? null : null,
-    baseState: ticket.startsWith(BASE_RED) && !action.startsWith('done') ? (reads ?? READS).baseState ?? null : null });
+  // Each item is found as list words it, so a not-now is keyed on the same need; a base red item's done
+  // reads the base itself (baseRedDone), so it is found by the record.
+  const c = collect({ word, now, repos, reads: null, ...repoItemReads(ticket, reads ?? READS),
+    ...(action.startsWith('done') ? { baseState: null } : {}) });
   let i = c.items.find((y) => (y.repoLevel || y.proposal || y.kind === 'step' || y.kind === 'follow' || y.blocker || y.unpromoted || y.finished || y.planFirst || y.promotion != null || y.promotionOwner != null || y.promotionApprove != null) && y.t.key === ticket)
     ?? c.checking.find((y) => y.t.key === ticket);
   // A row set since the list was shown no longer groups its parks there; done still finds them. One

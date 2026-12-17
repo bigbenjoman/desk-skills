@@ -124,6 +124,26 @@ t('DS-1727 AC8 the refreshed list is held at the snapshot\'s count', JSON.parse(
 t('DS-1727 AC5 the refresh ran no gh either', ghRuns(), []);
 fresh.close();
 
+// A --mirror refresh reads no red-main alarm (only gh answers it): the one the held list has stays.
+const held3 = JSON.parse(readFileSync(saved, 'utf8'));
+const RED = { id: 'desk-skills:ci-red:7:ci-red', kind: 'ci-red', key: 'ci-red:7', repo: 'desk-skills', batch: 'desk-skills', repo_level: true, question: 'main is red in acme/desk-skills: issue #7', actions: [{ action: 'done' }, { action: 'not-now' }] };
+writeFileSync(saved, JSON.stringify({ v: 1, count: null, list: { ...held3.list, generated_at: first.generated_at, count: held3.list.count + 1, items: [...held3.list.items, RED] } }));
+const PORT3 = await freePort();
+const third = makeServer({ p: PORT3, log: () => {}, events: { now: () => now }, github: async () => { probes++; return gh; } });
+await new Promise((r) => third.listen(PORT3, '127.0.0.1', r));
+const ex3 = await callPort(PORT3, 'POST', '/api/auth/exchange', { headers: { Origin: `http://127.0.0.1:${PORT3}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ token: TOKEN }) });
+const signed3 = { Cookie: String(ex3.headers['set-cookie']).split(';')[0], 'X-Desk-Load': JSON.parse(ex3.text).loadToken };
+await callPort(PORT3, 'GET', '/api/snapshot', { headers: signed3 });
+let red = null;
+for (let i = 0; i < 300 && !red; i++) {
+  await new Promise((r) => setTimeout(r, 50));
+  const x = JSON.parse(readFileSync(saved, 'utf8')).list;
+  if (x.generated_at !== first.generated_at) red = x;
+}
+t('DS-1727 a refresh keeps the red-main alarm the held list had, counted', [red?.items.some((i) => i.id === RED.id), red?.count], [true, held3.list.count + 1]);
+t('DS-1727 AC5 and reads it from no gh', ghRuns(), []);
+third.close();
+
 // ---- DS-1727 AC6: a record re-reads only its own item; one settled since is a confirmation
 const { listItems: listAll } = await import('../desk/bin/needs-you.mjs');
 t('DS-1727 AC6 --item lists that item as the whole list does', listAll({ settle: false, reads: null, only: 'SV-3846' }).items.map((i) => [i.id, i.question]),

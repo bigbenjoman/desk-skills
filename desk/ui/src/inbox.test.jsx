@@ -1312,6 +1312,16 @@ describe('the Inbox served from a held list (DS-1727)', () => {
     expect(row('SV-3844')).toBeUndefined();
   });
 
+  it('AC6 e on an item settled elsewhere says so, with nothing to take back', async () => {
+    const s = await open();
+    s.answer = { exit: 0, stdout: 'studia-web SV-3844 was already settled elsewhere, so nothing was recorded.\n', stderr: '', already: 'settled' };
+    fireEvent.click(row('SV-3844'));
+    key('e');
+    const toast = await waitFor(() => { const x = document.querySelector('[data-toast]'); expect(x).toBeTruthy(); return x; });
+    expect(toast.textContent).toContain('SV-3844 was already settled elsewhere, so there was nothing to put off.');
+    expect(within(toast).queryByRole('button', { name: 'Undo (⌘Z)' })).toBeNull();
+  });
+
   it('AC7 an answer that fails once Ben has moved on is a notice with Review, and the item is not put back under the cursor', async () => {
     const s = await open();
     let exit;

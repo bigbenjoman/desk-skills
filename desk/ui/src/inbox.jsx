@@ -917,8 +917,8 @@ function PutOff({ toast, undo }) {
   return (
     <div role="status" data-toast="" className="fixed right-4 bottom-4 flex flex-col overflow-hidden rounded-lg border border-border bg-popover text-[13.5px] shadow-lg">
       <div className="flex items-center gap-3 px-4 py-3">
-        <span>{toast.error ?? `${toast.key} put off until the next check-in.`}</span>
-        {!toast.error && <Button variant="outline" onClick={undo} disabled={toast.undoing}>Undo (⌘Z)</Button>}
+        <span>{toast.error ?? toast.note ?? `${toast.key} put off until the next check-in.`}</span>
+        {!toast.error && !toast.note && <Button variant="outline" onClick={undo} disabled={toast.undoing}>Undo (⌘Z)</Button>}
       </div>
       <span aria-hidden="true" className="h-0.5 bg-muted-fg transition-[width] ease-linear motion-reduce:transition-none"
         style={{ width: full ? '100%' : '0%', transitionDuration: `${UNDO_MS}ms` }} />
@@ -1231,11 +1231,14 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     const o = item.actions.find((a) => a.action === 'not-now');
     if (!o || results[item.id]?.phase === 'busy' || results[item.id]?.phase === 'done') return;
     const res = await record(item, { ...o, id: o.action }, undefined);
-    if (res.phase === 'done' || res.phase === 'kept') setToast({ id: item.id, key: item.ticket ?? item.key, item, until: Date.now() + UNDO_MS });
+    const key = item.ticket ?? item.key;
+    // Settled elsewhere: nothing was put off, so there is nothing to take back.
+    if (res.already === 'settled') setToast({ id: item.id, key, item, until: Date.now() + UNDO_MS, note: `${key} was already settled elsewhere, so there was nothing to put off.` });
+    else if (res.phase === 'done' || res.phase === 'kept') setToast({ id: item.id, key, item, until: Date.now() + UNDO_MS });
   };
   const undo = async () => {
     const t = toast;
-    if (!t || t.undoing || t.error) return;
+    if (!t || t.undoing || t.error || t.note) return;
     setToast({ ...t, undoing: true });
     const slug = repoOf(snapshot, t.item.repo)?.slug;
     let failed = null;
