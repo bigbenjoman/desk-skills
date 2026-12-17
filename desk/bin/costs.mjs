@@ -60,12 +60,12 @@ export function vercelJsonSync(path, token) {
     { input: `header = "Authorization: Bearer ${token}"\n`, encoding: 'utf8', timeout: VERCEL_TIMEOUT_MS + 5000 });
   if (r.error) throw new Error(`could not run curl: ${r.error.code ?? r.error.message}`);
   if (r.status !== 0) throw new Error(`could not reach Vercel: ${String(r.stderr).trim().split('\n')[0] || `curl exit ${r.status}`}`);
-  const out = String(r.stdout);
-  const cut = out.lastIndexOf('\n');
-  const status = Number(out.slice(cut + 1));
+  // curl's -w puts the HTTP status on a line after the body.
+  const lines = String(r.stdout).split('\n');
+  const status = Number(lines.pop());
   if (status === 401 || status === 403) throw Object.assign(new Error(`HTTP ${status}: the Vercel login has expired or has no access: run vercel login`), { status });
   if (status < 200 || status > 299) throw Object.assign(new Error(`HTTP ${status}`), { status });
-  try { return JSON.parse(out.slice(0, cut)); } catch { throw new Error('Vercel\'s answer was not JSON'); }
+  try { return JSON.parse(lines.join('\n')); } catch { throw new Error('Vercel\'s answer was not JSON'); }
 }
 
 // ---- parsing ---------------------------------------------------------------------------------
