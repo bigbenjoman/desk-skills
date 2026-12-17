@@ -118,7 +118,7 @@ export const countElsewhere = (ctx, queues) => {
       if (handoff && !claimed && !handoffCanStart(t, usageHeld)) continue;
       let rec = null;
       try { rec = JSON.parse(readFileSync(join(triageDir, `${t.key}.json`), 'utf8')); } catch { /* no record: names no file */ }
-      elsewhereRunning.push({ key: t.key, batch: o.batch, files: scopeFiles(ctx, rec), size: sizeIn(rec), ...(handoff ? { handoff: true } : {}), ...(isSweep(rec, SWEEP.files) ? { sweep: true } : {}) });
+      elsewhereRunning.push({ key: t.key, batch: o.batch, files: scopeFiles(ctx, rec), size: sizeIn(rec), ...(handoff && !claimed ? { handoff: true } : {}), ...(isSweep(rec, SWEEP.files) ? { sweep: true } : {}) });
     }
   }
 };

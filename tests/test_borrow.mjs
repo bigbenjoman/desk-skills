@@ -519,9 +519,12 @@ t('the lock is released', existsSync(join(env.DESK_LOCK_DIR, 'desk-borrow.lock.d
   t('DS-1748 and never grows', a().claimed, 1);
   c2.release();
   t('DS-1748 a claim takes the tickets, then an audit and a base worker, up to the slots and the room', [
-    B.claimLocal({ slots: 3, room: 3, tickets: 5 }), B.claimLocal({ slots: 3, room: 5, tickets: 1, audit: true, base: true }),
-    B.claimLocal({ slots: 3, room: 3, tickets: 5, audit: true, base: true }), B.claimLocal({ slots: 3, room: 4, tickets: 3, base: true, started: 2 }),
+    B.claimLocal({ slots: 3, machine: 3, repo: 3, tickets: 5 }), B.claimLocal({ slots: 3, machine: 5, repo: 5, tickets: 1, audit: true, base: true }),
+    B.claimLocal({ slots: 3, machine: 3, repo: 3, tickets: 5, audit: true, base: true }), B.claimLocal({ slots: 3, machine: 4, repo: 4, tickets: 3, base: true, started: 2 }),
   ].join(), '3,3,3,2');
+  t('DS-1748 AC2 a base worker the repo has room for is claimed where no ticket may take a slot', [
+    B.claimLocal({ slots: 0, machine: 2, repo: 0, baseRepo: 1, tickets: 0, base: true }), B.claimLocal({ slots: 0, machine: 2, repo: 0, baseRepo: 1, tickets: 2 }),
+  ].join(), '1,0');
 }
 
 // ---- the real pass.mjs ----------------------------------------------------------------------
