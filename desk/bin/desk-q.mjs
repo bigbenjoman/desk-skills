@@ -114,10 +114,12 @@ import {
 import { addingFolder } from './claude-logins.mjs';
 import { startRefresh } from './cost-cache.mjs';
 import { readCosts } from './costs.mjs';
+import { fallbackChain, newestFallbackState } from './fallback-chain.mjs';
 import {
   availableGiB,
   costsPath,
   releaseDirOf,
+  setVendorFallback,
   subscriptionsPath,
 } from './desk-env.mjs';
 import {
@@ -235,10 +237,14 @@ import {
   timelineParts,
   usageLines,
   usageOf,
+  orderEditor,
+  orderKey,
+  orderSaved,
   usageParts,
   verbOf,
   whatsNewCommand,
   whatsNewParts,
+  withOthers,
   wrap,
   writeHidden,
 } from './desk-q-model.mjs';
@@ -646,6 +652,9 @@ export function interactive({
   // A Go subscription's model menu, open: { id, n, name, model, sub, at, models, error }, `models` null
   // while OpenCode's list is read (desk-q-model.mjs modelMenu).
   let menu = null, menuId = 0;
+  // The fallback order editor o opens on Usage (DS-1724): desk-q-model.mjs orderEditor's { on, items, at }.
+  let order = null;
+  const CHAIN_EVERY_MS = 5000;
   // A needs-you item being resolved: { word, key, phase, item, action, text, question }. `phase` is
   // loading (its options being read), pick (the options strip), text (a line to type `action`'s text
   // in) or recording; `question` an open question, whose answer line opens first.
@@ -712,19 +721,20 @@ export function interactive({
     keepTab();
     if (tab === 'usage' && hasTabs()) {
       if (!checking && (checkedAt == null || now - checkedAt >= CHECK_EVERY_MS)) checkSoon();
-      const s = usageParts(repos, { now, width: w, checked, adding, picking, drop, menu, refused, selected: selId });
+      const s = usageParts(repos, { now, width: w, checked, adding, picking, drop, menu, refused, selected: selId, fallback: chainNow(now), order: adding || picking ? null : order });
       // While a name is typed every printable key is the name's.
       if (picking) return { badge: '', ...s, keys: picking.kind ? 'type a name · enter add · esc cancel' : '1 2 3 choose a kind · enter add · esc cancel' };
       if (adding?.tool === GO) return { badge: '', ...s, keys: '1 2 3 choose a kind · y copy the path · esc stop adding' };
       if (adding) return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · y copy command · esc stop adding · : command · q quit` };
       if (s.menu) return { badge: '', ...s, keys: '↑↓ choose · enter code with this model · esc close · q quit' };
+      if (order) return { badge: '', ...s, keys: '↑↓ choose · shift+↑↓ move · space on or off · enter save · esc cancel' };
       // The digits pick while it is open, so only ←→ change view.
       if (s.drop) return { badge: '', ...s, keys: `↑↓ choose · ←→ view · ${pickKeys(s.drop)} pick · enter save · esc close · q quit` };
       const x = s.rows.find((row) => row.id != null && row.id === selId) ?? s.rows.find((row) => row.id != null);
-      if (x?.repo) return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · enter or c change coding · r change reviewer · a add${undo ? ' · u undo' : ''} · ${cmdKeys}` };
+      if (x?.repo) return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · enter or c change coding · r change reviewer · o order · a add${undo ? ' · u undo' : ''} · ${cmdKeys}` };
       const copy = x?.fix ? ' · y copy command' : '';
       const model = x?.sub?.tool === GO ? 'm model · ' : Full.keyHint(x?.sub);
-      return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · ${s.rows.length ? `c use for coding · r use for reviews · ${model}` : ''}a add${s.rows.length ? ` · x remove${copy}` : ''}${undo ? ' · u undo' : ''} · ${cmdKeys}` };
+      return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · ${s.rows.length ? `c use for coding · r use for reviews · ${model}` : ''}o order · a add${s.rows.length ? ` · x remove${copy}` : ''}${undo ? ' · u undo' : ''} · ${cmdKeys}` };
     }
     if (tab === 'whatsnew' && hasTabs()) {
       if (!news) {
@@ -997,7 +1007,7 @@ export function interactive({
     stack.push({ view, sel, selId, tab });
     view = p.place; if (p.tab) tab = p.tab;
     keepTab();
-    sel = 0; selId = null; scroll = null; msg = ''; zoom = 'auto'; unfold = new Set(); drop = null; menu = null;
+    sel = 0; selId = null; scroll = null; msg = ''; zoom = 'auto'; unfold = new Set(); drop = null; menu = null; order = null;
   }
   // The selection comes back only to the view it was made on: another view's rows are other rows.
   // Up from a repo's Costs, home's Costs select that repo's row.
@@ -1006,7 +1016,7 @@ export function interactive({
     const name = bySupplier() ? costName() : null;
     if (p) { view = p.view; keepTab(); if (p.tab === tab) ({ sel, selId } = p); else { sel = 0; selId = null; } }
     if (name && view.kind === 'overview' && tab === 'costs') { sel = 0; selId = `cost ${name}`; }
-    scroll = null; msg = ''; zoom = 'auto'; unfold = new Set(); drop = null; menu = null;
+    scroll = null; msg = ''; zoom = 'auto'; unfold = new Set(); drop = null; menu = null; order = null;
   }
   // A place reached directly (the command line, :, the breadcrumb) gets the places above it to Esc to.
   function goPlace(v) {
@@ -1019,7 +1029,7 @@ export function interactive({
     if (['epic', 'ticket', 'log'].includes(kind)) up({ kind: 'repo', slug });
     if (epic && kind !== 'epic') up({ kind: 'epic', slug, epic });
     if (kind === 'log') up({ kind: 'ticket', slug, key, ...(epic ? { epic } : {}) });
-    view = p.place; sel = 0; selId = null; scroll = null; msg = ''; zoom = 'auto'; unfold = new Set(); drop = null; menu = null;
+    view = p.place; sel = 0; selId = null; scroll = null; msg = ''; zoom = 'auto'; unfold = new Set(); drop = null; menu = null; order = null;
     keepTab();
   }
   // A view this place lacks leaves the view as it is and says why. A supplier's screen is Costs: another
@@ -1027,7 +1037,7 @@ export function interactive({
   function setTab(id) {
     if (!tabOk(id)) { msg = ['cost', 'supplier'].includes(view.kind) ? onlyCosts(view.name) : id === 'costs' ? NO_COSTS_HERE : id === 'usage' ? NO_USAGE_HERE : id === 'whatsnew' ? NO_WHATS_NEW_HERE : NO_EPICS_HERE; return; }
     if (view.kind === 'supplier') { if (id !== 'costs') { back(); setTab(id); } return; }
-    tab = id; sel = 0; selId = null; scroll = null; msg = ''; undo = null; refused = null; drop = null; menu = null;
+    tab = id; sel = 0; selId = null; scroll = null; msg = ''; undo = null; refused = null; drop = null; menu = null; order = null;
   }
 
   // ---- Usage's keys ----
@@ -1417,6 +1427,44 @@ export function interactive({
   }
   // The keys while the model menu is open: ↑↓ move, enter chooses, esc closes, q quits, and a change of
   // view closes it. -> true when the key was the menu's.
+  // The vendor fallback as the pass reads it (fallback-chain.mjs), with the pass's newest fallback state
+  // over every batch's state folder, or null where it cannot be read. Read again at most every few
+  // seconds, as each key draws Usage again, and at once after o saves.
+  let chainRead = null;
+  function chainNow(now) {
+    if (chainRead && now - chainRead.at < CHAIN_EVERY_MS && now >= chainRead.at) return chainRead.chain;
+    let chain = null;
+    try { chain = fallbackChain({ state: newestFallbackState(withOthers(repos).flatMap((x) => (x.batches ?? [x]).map((b) => b.stateDir))), now }); } catch { /* unreadable: no chain line */ }
+    chainRead = { at: now, chain };
+    return chain;
+  }
+  // o on Usage: the order editor opens on the chain as it stands.
+  function openOrder() {
+    if (saving) { msg = 'Still saving the last change.'; return; }
+    drop = null; menu = null; msg = '';
+    order = orderEditor(chainNow(clock()));
+  }
+  // The fallback rows written as desk-env subscription fallback writes them (desk-env.mjs
+  // setVendorFallback): `args` [{ on, order }], answered as a desk-env run is.
+  const fallbackWith = endsReread((args, cb) => {
+    let r;
+    chainRead = null;
+    try { r = setVendorFallback(args[0]); } catch (e) { r = { refused: describeCrash(e) }; }
+    cb(r.refused ? { code: 1, err: r.refused.replace(/^desk-env subscription fallback: /, '') } : { code: 0 });
+  });
+  const fallbackSaid = ({ on, order: o }) => (!on ? 'Fallback is off. When Claude is full, its repos wait for the reset.'
+    : !o.length ? 'Fallback is on, but no vendor is in use. When Claude is full, its repos wait for the reset.'
+      : `When Claude is full, new coding work now goes to ${o.map((v) => ({ go: 'OpenCode Go', codex: 'Codex' })[v]).join(', then ')}, then waits.`);
+  function orderInput(str, key) {
+    const was = orderSaved(orderEditor(chainNow(clock())));
+    const k = orderKey(order, str, key);
+    if (k === 'close') { order = null; msg = ''; return; }
+    if (k !== 'save') return;
+    const next = orderSaved(order);
+    order = null;
+    if (was.on === next.on && was.order.join() === next.order.join()) { msg = 'Nothing changed.'; return; }
+    saveLogin([next], `✓ ${fallbackSaid(next)} u undoes.`, { args: [was], said: `✓ Back as it was. ${fallbackSaid(was)}`, run: fallbackWith }, fallbackWith);
+  }
   function menuKey(str, key) {
     const m = screen?.menu;
     if (!m) { menu = null; return false; }
@@ -1771,7 +1819,7 @@ export function interactive({
       if (!p) return;
       setTab(p.id);
     } else if (line === layout.levers) {
-      drop = null; menu = null;
+      drop = null; menu = null; order = null;
       openLevers();
     } else {
       const i = line - layout.pinned + layout.top - layout.first;
@@ -1928,6 +1976,7 @@ export function interactive({
     }
     if (drop && usageTab() && dropKey(str, key)) return draw();
     if (menu && usageTab() && menuKey(str, key)) return draw();
+    if (order && usageTab()) { orderInput(str, key); return draw(); }
     // On a repo's Queue the selected ticket moves within its own batch; on a ticket's screen, that
     // ticket. On a Timeline or By day nothing moves: the order is set on the Queue, and the dates follow.
     const queueView = (view.kind === 'repo' && tab === 'queue') || view.kind === 'ticket';
@@ -1971,6 +2020,7 @@ export function interactive({
     } else if (usageTab() && (['x', 'u', 'y'].includes(str) || ((['c', 'r'].includes(str) || (str === 'f' && !adding)) && rows[sel]?.sub))) usageKey(str, rows[sel]);
     else if (usageTab() && str === 'm' && rows[sel]?.sub && !adding) openModels(rows[sel]);
     else if (usageTab() && str === 'a') addKey(rows[sel]);
+    else if (usageTab() && str === 'o' && !adding && !picking) openOrder();
     else if (usageTab() && (key.name === 'return' || key.name === 'enter' || str === 'c' || str === 'r') && rows[sel]?.repo && !adding) openDrop(rows[sel], str === 'r' ? 'reviews' : 'coding');
     else if (newsTab() && str === 'o') switchKey(rows[sel]);
     else if (newsTab() && str === 'e') { const c = editLine(rows[sel]); if (c) return startCmd(c); }
