@@ -290,14 +290,23 @@ export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.
   // The model as it stands, built first when there is none or a change is waiting. `fresh` also
   // rebuilds an unchanged one, for a read of what the watcher does not see (the machine profile): once
   // DEBOUNCE_MS has passed since the last rebuild started, unless one started since it was asked for.
-  async function current({ fresh = false } = {}) {
+  // With `within` (ms) and a model already read, the wait is capped: past it the model as it stands is
+  // answered, and the rebuild carries on, its changes reaching open windows as events. Read the answer
+  // through snapshot() with no model, so the model and revision it carries are read together.
+  async function current({ fresh = false, within = null } = {}) {
     start();
     const asked = rebuilds; // a rebuild started after this read was asked for is fresh enough
-    if (fresh && model) await debounced();
-    if (building) await building;
-    if (!model || (fresh && rebuilds === asked)) await run();
-    else if (dirty && !stopped) await new Promise((r) => waiting.push(r));
-    return model;
+    const read = (async () => {
+      if (fresh && model) await debounced();
+      if (building) await building;
+      if (!model || (fresh && rebuilds === asked)) await run();
+      else if (dirty && !stopped) await new Promise((r) => waiting.push(r));
+      return model;
+    })();
+    if (within == null || !model) return read;
+    let cap = null;
+    const late = new Promise((r) => { cap = setTimeout(() => r(model), within); cap.unref?.(); });
+    try { return await Promise.race([read, late]); } finally { clearTimeout(cap); }
   }
   // /api/snapshot's whole read. The stream's leaves out `inputs`, the ages of what it was read from,
   // which no event keeps current.

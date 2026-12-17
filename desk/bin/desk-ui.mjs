@@ -261,6 +261,8 @@ const LOAD_HEADER = 'x-desk-load';
 const SESSION_MS = 24 * 60 * 60 * 1000;
 const MAX_SESSIONS = 32;
 const MAX_BODY = 4096;
+// The longest /api/snapshot waits on a rebuild of a model it already holds, leaving room under 2 s to answer.
+const SNAPSHOT_WAIT_MS = 1500;
 
 const testHome = () => !!process.env.HOME && process.env.HOME !== userInfo().homedir;
 export function port() {
@@ -749,11 +751,13 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   }
 
   // Read afresh, as the machine profile is not watched. The revision moves with desk's state, not with
-  // the clock or free memory, and is the change stream's.
+  // the clock or free memory, and is the change stream's. A rebuild still running after SNAPSHOT_WAIT_MS
+  // is not waited out (DS-1723 AC2: answered within 2 s): the model already read is answered, with its
+  // time in `at`, and the rebuild's changes reach the window as events after that revision.
   async function snapshot() {
-    const m = await feed.current({ fresh: true });
+    const m = await feed.current({ fresh: true, within: SNAPSHOT_WAIT_MS });
     if (!m) throw new Error('no read model');
-    return feed.snapshot(m);
+    return feed.snapshot();
   }
 
   // desk-q's listing (desk-q-model.mjs modelWire), read again once it is REREAD_MS old. With ?at=
@@ -2450,6 +2454,9 @@ async function serve() {
   const server = makeServer({ p });
   server.on('error', (e) => { console.error(e.code === 'EADDRINUSE' ? `desk-ui: port ${p} on ${HOST} is in use by another process; not serving.` : `desk-ui: ${e.message}`); process.exit(3); });
   server.listen(p, HOST, () => console.log(`${new Date().toISOString()} desk-ui ${version()} listening on http://${HOST}:${p}`));
+  // The first model is read now, off the thread, so the first window's snapshot has one to answer from
+  // rather than waiting out a whole build.
+  server.feed.current().catch((e) => console.error(`desk-ui: events: ${e.message}`));
   // Open change streams never end by themselves, so they are ended (each closes its connection), while
   // a write in flight is let finish, so its command's result is answered and audited.
   // The usage probe loop runs for as long as the server does, a window open or not (desk-ui-probes.mjs).

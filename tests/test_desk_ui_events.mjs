@@ -364,6 +364,27 @@ await restless.current({ fresh: true });
 const freshTook = Math.round(performance.now() - askedAt);
 t('a fresh read after a 300ms rebuild is answered in one build, without the rest', [freshTook >= 290, freshTook < 500], [true, true]);
 restless.stop();
+// /api/snapshot's read caps its wait (DS-1723 AC2): a rebuild slower than `within` is not waited out,
+// the model already read is answered with its revision, and the rebuild's change follows as an event.
+{
+  let n = 0;
+  const one = (slug) => ({ at: n, body: { repos: [{ slug, n }] }, tickets: {}, batches: [] });
+  const capped = makeFeed({ build: () => (n += 1) === 1 ? Promise.resolve(one('a')) : sleep(800).then(() => one('a')), roots: () => [], tickMs: 60_000, debounceMs: 20 });
+  await capped.current();
+  const before = capped.rev;
+  const at = performance.now();
+  const m = await capped.current({ fresh: true, within: 200 });
+  const took = Math.round(performance.now() - at);
+  t('a capped fresh read is answered from the model it holds once the cap passes, not after the slow rebuild', [took >= 190, took < 600, m.body.repos[0].n, capped.snapshot().rev], [true, true, 1, before]);
+  await capped.current();
+  t('the rebuild it started carries on and its change moves the revision', [capped.snapshot().repos[0].n, capped.rev > before], [2, true]);
+  const none = makeFeed({ build: () => sleep(300).then(() => empty), roots: () => [], tickMs: 60_000 });
+  const coldAt = performance.now();
+  await none.current({ fresh: true, within: 50 });
+  t('with no model yet the cap does not apply: the first build is waited out', Math.round(performance.now() - coldAt) >= 290, true);
+  capped.stop();
+  none.stop();
+}
 
 // ---- a slow build runs off the event loop: a page asked for while /api/snapshot is being built is answered at once
 {
