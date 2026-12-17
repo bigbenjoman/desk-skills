@@ -1,6 +1,6 @@
 // suite: desk-ui server (the request guard, sign-in, the snapshot, the app build and the bind address)
 // layer: L2
-// covers: desk/bin/desk-ui.mjs
+// covers: desk/bin/desk-ui.mjs desk/bin/desk-ui-timing.mjs
 // desk-ui.mjs serve on a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT and a test-only port, so it
 // never meets a server running on 4823. Nothing touches your real ~/.claude, ~/.config/desk or state.
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -78,6 +78,31 @@ t('AC2 the snapshot answers 200', snap.status, 200);
 t('AC2 it gives the needs-you count', typeof s.needs_you?.count, 'number');
 t('AC2 it gives each configured repo\'s summary', s.repos?.map((r) => [r.slug, r.running, r.workers?.cap]), [['acme__widgets', 1, 3]]);
 t('AC2 it gives the machine\'s running workers and cap', [s.machine?.running, s.machine?.cap], [1, 10]);
+
+// ---- DS-1733 AC1: every read's answer names its compute time and whether a cache answered it
+const TIMING = /^compute;dur=\d+\.\d, cache;desc="(hit|miss)"$/;
+t('DS-1733 AC1 the snapshot, read afresh, carries Server-Timing with a miss', [TIMING.test(snap.headers['server-timing']), TIMING.exec(snap.headers['server-timing'])?.[1]], [true, 'miss']);
+const metaRead = await call('GET', '/api/meta', { headers: { Cookie: cookie, 'X-Desk-Load': load } });
+t('DS-1733 AC1 so does every other read route', [metaRead.status, TIMING.test(metaRead.headers['server-timing'])], [200, true]);
+const modelRead = await call('GET', '/api/model', { headers: { Authorization: `Bearer ${TOKEN}` } });
+t('DS-1733 AC1 a read the model already built answers is a hit', [modelRead.status, TIMING.exec(modelRead.headers['server-timing'])?.[1]], [200, 'hit']);
+t('DS-1733 AC1 and a refused read', [wrongLoad.status, TIMING.test(wrongLoad.headers['server-timing'])], [401, true]);
+t('DS-1733 AC1 a write carries none', ok.headers['server-timing'], undefined);
+{
+  const { cached, timeReads } = await import('../desk/bin/desk-ui-timing.mjs');
+  const { createServer: httpServer } = await import('node:http');
+  const marks = { '/none': [], '/hit': [true], '/both': [true, false], '/hits': [true, true] };
+  const probe = httpServer((req, res) => timeReads(req, res, async () => {
+    for (const m of marks[req.url]) { await new Promise((r) => setTimeout(r, 1)); cached(m); }
+    res.end('x');
+  }));
+  const PP = await freePort();
+  await new Promise((r) => probe.listen(PP, '127.0.0.1', r));
+  const got = {};
+  for (const path of Object.keys(marks)) got[path] = TIMING.exec((await callPort(PP, 'GET', path)).headers['server-timing'])?.[1];
+  t('DS-1733 AC1 a hit only where some cache answered and nothing was read afresh', got, { '/none': 'miss', '/hit': 'hit', '/both': 'miss', '/hits': 'hit' });
+  await new Promise((r) => probe.close(r));
+}
 t('AC2 it gives the time and revision it was built at', [!Number.isNaN(Date.parse(s.at)), Number.isInteger(s.rev) && s.rev >= 1], [true, true]);
 const again = JSON.parse((await call('GET', '/api/snapshot', { headers: { Cookie: cookie, 'X-Desk-Load': load } })).text);
 t('AC2 an unchanged state keeps its revision', again.rev, s.rev);
