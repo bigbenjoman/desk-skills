@@ -204,12 +204,12 @@
         "path": "skills/find-skills"
       },
       "pin": {
-        "commit": "773fb2c7b",
-        "date": "2026-07-06"
+        "commit": "48f4d097f",
+        "date": "2026-12-15"
       },
       "license": "MIT",
       "notes": "Whole folder tree-identical (c2f31172). 3 newer commits on the path, latest 773fb2c7b 2026-07-10.",
-      "tree_sha256": "b146008599c31057cef1c145774cea5d5afb30e8f43fa802e47a4b461419aaaf"
+      "tree_sha256": "77e21e469fd375eea9f4b57ba14fc8820c5eb7f908ca3e08805be7cec375e139"
     },
     "gdpr-data-handling": {
       "source": {
