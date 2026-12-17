@@ -14,7 +14,8 @@
 // design directory to .gitignore; a re-run updates that PR. An open docs/design-* PR whose folders are
 // all on refs is closed naming them, and each docs/design-* or desk-shots/* branch with no open PR is
 // listed for deletion, or as holding an unpublished design. A folder that is not confirmed stays
-// tracked, with the reason printed. Nothing at all happens when the repo's visibility cannot be read.
+// tracked, with the reason printed, and so does one a branch's code reads (its path named outside the
+// design directory, not in a comment or a prose file), on that branch, naming the file and line. Nothing at all happens when the repo's visibility cannot be read.
 // Every rendered screenshot the keep rule leaves off a ref is printed, then their total size.
 // With a Jira tracker, each folder confirmed on its ref, and each design ref origin already held for a
 // design no branch tracks, then has its hand-off put on every unfinished ticket its source.json lists
@@ -98,6 +99,33 @@ export function classify(sources, ticket, now) {
   const recent = states.filter((s) => !(Date.parse(s.at) <= now - RETIRE_DAYS * DAY));
   if (recent.length) return { action: 'publish', why: `${recent.map((s) => s.key).join(', ')} finished within ${RETIRE_DAYS} days` };
   return { action: 'retire', why: `every ticket it served (${keys.join(', ')}) finished more than ${RETIRE_DAYS} days ago` };
+}
+
+// Prose and ignore files name paths without reading them.
+const PROSE = /(\.(md|mdx|markdown|rst|adoc|txt)|(^|\/)\.git(ignore|attributes))$/i;
+const COMMENT_LINE = /^\s*(\/\/|#|\*|\/\*|<!--)/;
+const COMMENT_BEFORE = /(^|\s)(\/\/|#|\/\*|<!--)/;
+// The first line on <rev> outside <dir>/ that names <dir>/<name> as a path, in a code, test, script or
+// workflow file and not in a comment: deleting the folder would break what reads it. A search that fails
+// counts as a reader, so the folder stays. -> {file, line} | {error} | null
+export function readerOf(root, rev, dir, name) {
+  const esc = (s) => s.replace(/[.[\]()*+?^${}|\\]/g, '\\$&');
+  const pattern = `(^|[^A-Za-z0-9_.-])${esc(dir)}/${esc(name)}([^A-Za-z0-9_.-]|$)`;
+  let out;
+  try { out = gitRaw(root, ['-c', 'color.grep=never', 'grep', '-I', '-n', '-z', '-E', '-e', pattern, rev, '--', '.', `:(exclude)${dir}/`]); }
+  catch (e) { if (e?.status === 1) return null; return { error: gitErr(e) }; }
+  const re = new RegExp(pattern);
+  for (const hit of out.split('\n')) {
+    const [path, line, text = ''] = hit.split('\0');
+    const file = path?.startsWith(`${rev}:`) ? path.slice(rev.length + 1) : path;
+    // A block comment opened and closed on the line is blanked, keeping the path's place in the text; a
+    // '/*' inside a word, as in a glob string, opens none.
+    const code = text.replace(/(^|\s)\/\*.*?\*\//g, (c) => ' '.repeat(c.length));
+    const at = code.search(re);
+    if (!file || !line || PROSE.test(file) || at < 0 || COMMENT_LINE.test(code) || COMMENT_BEFORE.test(code.slice(0, at + 1))) continue;
+    return { file, line: Number(line) };
+  }
+  return null;
 }
 
 // A commit on <base> that deletes each <dir>/<name>/ and has .gitignore ignore <dir>/, built in a
@@ -342,8 +370,18 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
   const openPrs = () => (open ??= gh.openPrs() ?? []);
   for (const target of sources.filter((s) => s.kind === 'default' || s.kind === 'base')) {
     const here = names.map((n) => folders.get(n)).filter((f) => copyOf(f, target.branch));
-    const deleted = here.filter((f) => onRef(f, copyOf(f, target.branch))).map((f) => ({ name: f.name, why: f.done }));
-    const kept = here.filter((f) => !onRef(f, copyOf(f, target.branch))).map((f) => ({ name: f.name, why: notOn(f, copyOf(f, target.branch)), brief: briefOf(f, copyOf(f, target.branch)) }));
+    // A folder code on the branch reads stays, or deleting it would break that code once merged.
+    const readers = new Map(here.filter((f) => onRef(f, copyOf(f, target.branch)))
+      .map((f) => [f.name, readerOf(root, tracking(target.branch), dir, f.name)]));
+    const read = (f) => readers.get(f.name);
+    const deleted = here.filter((f) => onRef(f, copyOf(f, target.branch)) && !read(f)).map((f) => ({ name: f.name, why: f.done }));
+    const kept = here.filter((f) => !onRef(f, copyOf(f, target.branch)) || read(f)).map((f) => ({
+      name: f.name,
+      why: !read(f) ? notOn(f, copyOf(f, target.branch))
+        : read(f).error ? `could not search ${target.branch} for code reading it (${read(f).error}), so it stays until a run can`
+          : `\`${read(f).file}:${read(f).line}\` on ${target.branch} reads it, so deleting it would break that file`,
+      brief: !read(f) ? briefOf(f, copyOf(f, target.branch)) : read(f).error ? `could not search ${target.branch} for code reading it` : undefined,
+    }));
     for (const k of kept) {
       if (!folders.get(k.name).ok) continue;
       say(`kept: ${dir}/${k.name}/ stays tracked on ${target.branch}: ${k.why}`);
