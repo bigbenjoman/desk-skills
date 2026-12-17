@@ -104,8 +104,13 @@ function parseYaml(text) {
 const text = readFileSync(TEMPLATE, 'utf8');
 const tpl = parseYaml(text);
 const R = tpl.Resources;
-const loop = R['Fn::ForEach::Machines'];
+const loop = R['Fn::ForEach::MachineQueues'];
 const perMachine = loop[2];
+
+// AWS::LanguageExtensions refuses a ForEach loop named like a parameter ("UniqueLoopName 'Machines'
+// conflicts with a parameter with the same name"), which made the first deploy roll back.
+const loopNames = Object.keys(R).concat(Object.keys(tpl.Outputs || {})).filter((k) => k.startsWith('Fn::ForEach::')).map((k) => k.slice('Fn::ForEach::'.length));
+t('no ForEach loop shares a parameter name', loopNames.filter((n) => n in (tpl.Parameters || {})), []);
 
 // The template's resources for machines, ForEach expanded: ${Machine} in keys and strings, and
 // Ref Machine, replaced, as AWS::LanguageExtensions does.

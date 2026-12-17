@@ -3,7 +3,7 @@ Transform: AWS::LanguageExtensions
 Description: GitHub relay. Verifies GitHub App webhooks and publishes trimmed hints, fanned out to one SQS queue per machine.
 
 # Deployed by hand, in the account and region of the CI runners:
-#   1. Store the GitHub App's webhook secret in Secrets Manager as a plain string; its ARN is WebhookSecretArn.
+#   1. Store the GitHub App's webhook secret in Secrets Manager as a plain string with no trailing newline; its ARN is WebhookSecretArn.
 #   2. Set up IAM Roles Anywhere: a trust anchor (TrustAnchorArn), and one certificate per machine whose
 #      subject CN is that machine's name in Machines.
 #   3. aws cloudformation deploy --template-file infra/github-relay/relay.yaml --stack-name github-relay
@@ -242,7 +242,7 @@ Resources:
       AlarmActions:
         - !Ref AlarmTopic
 
-  Fn::ForEach::Machines:
+  Fn::ForEach::MachineQueues:
     - Machine
     - !Ref Machines
     - DeadLetter${Machine}:
