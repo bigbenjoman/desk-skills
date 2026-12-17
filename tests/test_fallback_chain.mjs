@@ -58,8 +58,8 @@ t('off keeps the order, only its vendors listed', [c.on, c.vendors.map((v) => v.
 const until = Math.floor(NOW / 1000) + 3600;
 c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [] }, now: NOW,
   read: { ...quiet, go: () => ({ five_hour: { used: 100, resetsAt: until, limited: true } }), codex: () => until } });
-t('a vendor at its own limit is unusable, saying until when', brief(c).map(([v, , u, w]) => [v, u, w]),
-  [['go', false, 'it is at its usage limit until 2026-12-17 13:00 UTC'], ['codex', false, 'it is at its usage limit until 2026-12-17 13:00 UTC']]);
+t('a vendor at its own limit is unusable, saying until when, in the pass\'s words', brief(c).map(([v, , u, w]) => [v, u, / until 2026-12-17 13:00 UTC$/.test(w)]),
+  [['go', false, true], ['codex', false, true]]);
 c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [] }, now: NOW, read: { ...quiet, codex: () => Math.floor(NOW / 1000) - 10 } });
 t('a Codex limit already lifted holds nothing', c.vendors[1].usable, true);
 c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [{ vendor: 'go', why: 'OpenCode refused its key' }] }, now: NOW, read: quiet });
@@ -70,13 +70,13 @@ c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [] },
 t('with no Go row, Go is unusable: none here', brief(c)[0], ['go', 'OpenCode Go', false, 'no OpenCode Go subscription on this computer']);
 SUBS('unused', '-');
 c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [] }, now: NOW, read: quiet });
-t('a Go row with no model is unusable, in the start gate\'s words', [c.vendors[0].usable, /codes with no model yet/.test(c.vendors[0].why)], [false, true]);
+t('a Go row with no model is unusable, in the pass\'s words', [c.vendors[0].usable, /has no model chosen/.test(c.vendors[0].why)], [false, true]);
 SUBS('unused', 'anthropic/claude-x');
 c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [] }, now: NOW, read: quiet });
-t('a Go row whose model is not an OpenCode Go one is unusable', [c.vendors[0].usable, /is not an OpenCode Go model/.test(c.vendors[0].why)], [false, true]);
+t('a Go row whose model is not an OpenCode Go one is unusable', [c.vendors[0].usable, /not an OpenCode Go model/.test(c.vendors[0].why)], [false, true]);
 SUBS('unused');
 c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [] }, now: NOW, read: { ...quiet, goLimit: () => ({ why: 'no bench report ran the model' }) } });
-t('a Go model whose allowance cannot be read is unusable, as the worker refuses it', c.vendors[0].why, 'its allowance cannot be read: no bench report ran the model');
+t('a Go model whose allowance cannot be read is unusable, as the worker refuses it', /has no readable allowance \(no bench report ran the model\)$/.test(c.vendors[0].why), true);
 c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [] }, now: NOW, read: { ...quiet, go: () => ({ why: 'its allowance cannot be read: no plan' }) } });
 t('a Go reading that cannot be read is held, as the start gate holds it', [c.vendors[0].usable, /unreadable, so held as at its limit/.test(c.vendors[0].why)], [false, true]);
 SUBS('unused');
@@ -84,7 +84,7 @@ writeFileSync(join(codexDir, 'auth.json.gone'), '');
 const { renameSync } = await import('node:fs');
 renameSync(join(codexDir, 'auth.json'), join(codexDir, 'auth.json.off'));
 c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [] }, now: NOW, read: quiet });
-t('a Codex login not signed in is unusable', [c.vendors[1].usable, /is not signed in/.test(c.vendors[1].why)], [false, true]);
+t('a Codex login not signed in is unusable', [c.vendors[1].usable, /is signed out/.test(c.vendors[1].why)], [false, true]);
 renameSync(join(codexDir, 'auth.json.off'), join(codexDir, 'auth.json'));
 
 // ---- newestFallbackState: the newest of the repos' state folders
