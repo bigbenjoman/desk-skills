@@ -355,10 +355,9 @@ const gAsked = newBuild(() => {
 });
 t('one build answers a batch again in its minute as first, its history unread', gAsked, [undefined, true]);
 t('a new build over the same listing, or a call outside a build, works it out again', [newBuild(() => Q.forecastOf(gOnce, { now: gNow }).none), Q.forecastOf(gOnce, { now: gNow }).none], [true, true]);
-t('in one build another check-in or minute works it out again', newBuild(() => {
-  const first = Q.forecastOf(gOnce, { now: gNow });
-  return [Q.forecastOf(gOnce, { now: gNow, checkin: true }) === first, Q.forecastOf(gOnce, { now: gNow + MIN }) === first];
-}), [false, false]);
+// Each in a build of its own, so neither call is checked against an entry the other replaced.
+const againIn = (opts) => newBuild(() => { const first = Q.forecastOf(gOnce, { now: gNow }); return Q.forecastOf(gOnce, opts) === first; });
+t('in one build another check-in, or another minute, works it out again', [againIn({ now: gNow, checkin: true }), againIn({ now: gNow + MIN })], [false, false]);
 writeFileSync(gHist, gHistText);
 
 // ---- AC2: the merge time goes beside the saved estimate

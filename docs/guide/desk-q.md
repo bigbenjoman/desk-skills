@@ -74,7 +74,7 @@ saved. To make that possible it keeps one file,
 `~/.desk-autopilot/machine/desk-q-start.json`, holding that last screen and the commands each view
 asked. git's answers about fixed commits (the merge-base of two commits, whether a commit is fetched)
 never change, so every desk process shares them in `~/.desk-autopilot/machine/git-answers.json` and
-asks git each one once. If a screen is slow, `desk-q --profile <view>` (`home`, a repo, `<repo> show <KEY>`, or
+asks git each one once while it is among the newest 5000 kept. If a screen is slow, `desk-q --profile <view>` (`home`, a repo, `<repo> show <KEY>`, or
 `--json home`) builds the view and lists the functions it spent the most time in.
 
 ## More screens

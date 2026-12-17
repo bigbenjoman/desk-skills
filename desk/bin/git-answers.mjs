@@ -1,6 +1,7 @@
-// What git answers about fixed commits, kept on disk for good and shared by every desk process (desk-ui,
-// desk-q, the pass, needs-you): a merge-base of two full SHAs, whether one is an ancestor of another, and
-// a rev-parse of a full SHA. Those answers cannot change, so each is asked of git once per machine.
+// What git answers about fixed commits, kept on disk and shared by every desk process (desk-ui, desk-q,
+// the pass, needs-you): a merge-base of two full SHAs, whether one is an ancestor of another, and a
+// rev-parse of a full SHA. Those answers cannot change, so each is asked of git once per machine while it
+// is among the newest MAX_ANSWERS kept; one dropped is asked again.
 // Only a successful answer is kept, so a failure or a commit not fetched yet is asked again; a question
 // naming a branch, HEAD or any other ref is never answered here, as its answer moves; and nothing is kept
 // for, or answered in, a shallow clone, whose missing history can make an answer wrong.
