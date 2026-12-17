@@ -28,6 +28,8 @@
 //
 //   not run locally: test lock busy (<holder>); CI's required tests cover it
 //
+// The stop is a SIGTERM, on which with-lock.sh leaves the queue (left_wait); what is still there
+// STOP_FOLLOW_MS later is killed, as lock-caller-watch.mjs ends a run, so a stopped run never lingers.
 // A run queued on the browser lock is never stopped: CI does not cover a screenshot. Nor is a base
 // sync's or red-main repair's, with the lock-priority-repair lever on (lock-priority.mjs): it waits.
 // It never detaches or re-parents anything: the run stays a child of the worker's session, so the
@@ -170,20 +172,42 @@ const liveRows = () => psRows('pid=,ppid=,stat=,etime=,args=').filter((p) => !/^
 // may be long after. So while a wrapper is still there, what it blocks on (a flock started after the
 // stop's read, or spared by it) is stopped too, which ends the wait and lets the wrapper's trap leave
 // the queue. The wrappers themselves are signalled once only: a second TERM inside that trap would end
-// it before it had left the queue.
-function follow(wrappers) {
-  for (const until = Date.now() + STOP_FOLLOW_MS; Date.now() < until;) {
+// it before it had left the queue. -> the wrappers still there after `ms`.
+function follow(wrappers, ms = STOP_FOLLOW_MS) {
+  let left = wrappers;
+  for (const until = Date.now() + ms; Date.now() < until;) {
     sleep(STOP_POLL_MS);
     let procs;
-    try { procs = liveRows(); } catch { return; }
+    try { procs = liveRows(); } catch { return left; }
     const now = Date.now();
     const same = (w) => procs.find((p) => p.pid === w.pid && sameStart(p, w.start, now));
     // A pid exec'd into the command after all is no longer a wrapper: what runs under it is the command.
-    const left = wrappers.map(same).filter((p) => p && WRAPPER.test(p.args)).map((p) => p.pid);
-    if (!left.length) return;
-    const tree = treeOf(left, procs);
-    for (const p of procs) if (tree.has(p.pid) && !left.includes(p.pid) && BLOCKING.test(p.args)) { try { process.kill(p.pid, 'SIGTERM'); } catch { /* gone */ } }
+    left = wrappers.filter((w) => { const p = same(w); return p && WRAPPER.test(p.args); });
+    if (!left.length) return left;
+    const pids = left.map((w) => w.pid);
+    const tree = treeOf(pids, procs);
+    for (const p of procs) if (tree.has(p.pid) && !pids.includes(p.pid) && BLOCKING.test(p.args)) { try { process.kill(p.pid, 'SIGTERM'); } catch { /* gone */ } }
   }
+  return left;
+}
+
+// Stops a queued run: SIGTERM to `wrappers` and every descendant in `procs`, followed for up to `ms`;
+// a wrapper still there then is killed with all below it, as lock-caller-watch.mjs ends a run.
+// -> { stopped: the pids signalled first, killed: the pids killed }
+export function stopRun(wrappers, procs, ms = STOP_FOLLOW_MS) {
+  const stopped = treeOf(wrappers, procs);
+  for (const pid of stopped) { try { process.kill(pid, 'SIGTERM'); } catch { /* gone */ } }
+  const at = Date.now();
+  const left = follow(procs.filter((p) => wrappers.includes(p.pid)).map((p) => ({ pid: p.pid, start: startOf(p, at) })), ms);
+  let killed = [];
+  if (left.length) {
+    try {
+      const rows = liveRows(), now = Date.now();
+      killed = [...treeOf(left.filter((w) => rows.some((p) => p.pid === w.pid && sameStart(p, w.start, now) && WRAPPER.test(p.args))).map((w) => w.pid), rows)];
+    } catch { /* unreadable: nothing is killed blind */ }
+  }
+  for (const pid of killed) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
+  return { stopped: [...stopped], killed };
 }
 
 export function parseArgs(argv) {
@@ -271,13 +295,11 @@ export function main(argv = process.argv.slice(2), { out = console.log, err = co
       if (!again) return 2;
       const s = again.state;
       if (s.state === 'waiting' && s.wrappers.join() === last.wrappers.join()) {
-        const stop = treeOf(s.wrappers, again.procs);
-        for (const pid of stop) { try { process.kill(pid, 'SIGTERM'); } catch { /* gone */ } }
-        const at = Date.now();
-        follow(again.procs.filter((p) => s.wrappers.includes(p.pid)).map((p) => ({ pid: p.pid, start: startOf(p, at) })));
+        const { stopped, killed } = stopRun(s.wrappers, again.procs, Number(process.env.DESK_WAIT_STOP_FOLLOW_MS) || STOP_FOLLOW_MS);
         out(`waiting (${holder}) ${Math.floor(s.seconds / 60)}`);
         out(recordLine(holder));
-        out(`stopped the queued run (pid ${[...stop].join(', ')}): it never started, so nothing it ran is lost`);
+        out(`stopped the queued run (pid ${stopped.join(', ')}): it never started, so nothing it ran is lost`);
+        if (killed.length) err(`desk-wait: the queued run had not left the queue on SIGTERM, so it was killed (pid ${killed.join(', ')})`);
         return 0;
       }
       continue;
