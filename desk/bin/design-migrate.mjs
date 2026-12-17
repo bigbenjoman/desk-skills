@@ -20,7 +20,8 @@
 // design no branch tracks, then has its hand-off put on every unfinished ticket its source.json lists
 // (design-backfill.mjs), through this checkout's desk-jira and under its config §3 jira-edit and
 // jira-others; each ticket it could not write is printed with its reason, and filed as one needs-you item.
-// Exit 0 once migrated, 3 when the visibility could not be read or origin could not be reached.
+// Exit 0 once migrated, 3 when the visibility could not be read, origin could not be reached or a
+// delete PR was not opened, which the summary line names with its reason.
 //   node design-migrate.mjs --all
 // Migrates every repo desk is configured for on this machine (each config under
 // ~/.config/desk/repos/), each in a child process in its config's §2 Primary repo root with nothing of
@@ -118,19 +119,34 @@ export function deleteCommit(root, base, dir, names, message) {
   });
 }
 
-function prBody({ target, dir, deleted, kept, release }) {
-  const lines = [
-    `Deletes the design folders \`${target}\` tracks that are now on origin's design refs (\`${DESIGN_REFS}<FOLDER>\`), or whose tickets all finished long ago, and adds \`${dir}/\` to \`.gitignore\`. desk reads a design from its ref, and \`desk-design fetch\` unpacks it into \`${dir}/\`, which git now ignores.`,
-    '',
-    '## Deleted',
-    ...deleted.map((d) => `- \`${dir}/${d.name}/\`: ${d.why}`),
-  ];
-  if (kept.length) lines.push('', '## Left tracked', ...kept.map((k) => `- \`${dir}/${k.name}/\`: ${k.why}`));
-  lines.push('', '## Before this merges',
+// GitHub refuses a PR description longer than this many characters.
+export const BODY_LIMIT = 65_536;
+const LINE_MAX = 300;
+const oneLine = (s) => { const l = String(s ?? '').split('\n')[0]; return l.length > LINE_MAX ? `${l.slice(0, LINE_MAX - 1)}…` : l; };
+
+// The delete PR's description: one line per folder, each kept folder's brief reason, and folders past
+// what fits under BODY_LIMIT counted rather than listed (migrate's output lists every one in full).
+export function prBody({ target, dir, deleted, kept, release }) {
+  const head = `Deletes the design folders \`${target}\` tracks that are now on origin's design refs (\`${DESIGN_REFS}<FOLDER>\`), or whose tickets all finished long ago, and adds \`${dir}/\` to \`.gitignore\`. desk reads a design from its ref, and \`desk-design fetch\` unpacks it into \`${dir}/\`, which git now ignores.`;
+  const tail = ['', '## Before this merges',
     release
       ? `The first desk release that reads design refs is \`${release}\`.`
       : 'No desk release reads design refs yet, so this cannot merge until one does.',
-    'Everyone who runs desk on this repo runs `/desk-update` before this merges: a desk older than that release reads designs only from the branch, and finds none once they are deleted.');
+    'Everyone who runs desk on this repo runs `/desk-update` before this merges: a desk older than that release reads designs only from the branch, and finds none once they are deleted.'];
+  const sections = [
+    ['## Deleted', deleted.map((d) => `- \`${dir}/${d.name}/\`: ${oneLine(d.why)}`)],
+    ...(kept.length ? [['## Left tracked', kept.map((k) => `- \`${dir}/${k.name}/\`: ${oneLine(k.brief ?? k.why)}`)]] : []),
+  ];
+  const more = (n) => `- and ${n} more folder(s), listed in desk-design migrate's output`;
+  let room = BODY_LIMIT - 1 - [head, ...tail].join('\n').length - sections.reduce((n, [h, items]) => n + 2 + h.length + 1 + more(items.length).length, 0);
+  const lines = [head];
+  for (const [h, items] of sections) {
+    lines.push('', h);
+    let i = 0;
+    for (; i < items.length && items[i].length + 1 <= room; i++) { lines.push(items[i]); room -= items[i].length + 1; }
+    if (i < items.length) lines.push(more(items.length - i));
+  }
+  lines.push(...tail);
   return `${lines.join('\n')}\n`;
 }
 
@@ -215,7 +231,7 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
     const refName = `${DESIGN_REFS}${name}`;
     const start = onRemote.get(name) ?? null;
     let tip = start;
-    const keep = (why) => { f.ok = false; f.kept = why; out.kept.push({ name, why }); say(`kept: ${dir}/${name}/ stays tracked: ${why}`); };
+    const keep = (why, brief = why) => { f.ok = false; f.kept = why; f.brief = brief; out.kept.push({ name, why }); say(`kept: ${dir}/${name}/ stays tracked: ${why}`); };
     // desk fetches a design only by a name it accepts, so a folder named otherwise would be published
     // where nothing could fetch it back.
     if (!safeId(name)) { keep(`desk cannot fetch a design named ${name} (a name is letters, digits, '.', '_' and '-', starting with a letter or digit)`); continue; }
@@ -302,7 +318,11 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
     let r;
     try { r = await withTempAsync('desk-design-check-', async (tmp) => { const at = join(tmp, name); unpackTree(root, tip, at); return check(at); }); }
     catch (e) { r = { ok: false, why: e?.code === 6 ? `no browser to render the published copy with (${String(e.message).split('\n')[0]})` : String(e?.message ?? e).split('\n')[0] }; }
-    if (!r?.ok) { keep(`the published copy at ${short(tip)} does not render: ${r?.why ?? 'unknown failure'}`); continue; }
+    if (!r?.ok) {
+      const at = `the published copy at ${short(tip)} does not render`;
+      keep(`${at}: ${r?.why ?? 'unknown failure'}`, r?.missing?.length ? `${at}: ${r.missing.length} file(s) missing` : undefined);
+      continue;
+    }
     f.ok = true; f.tip = tip; f.history = git(root, ['log', '--format=%T', tip]).split('\n');
     f.done = `on \`${refName}\` at ${short(tip)}, which renders offline with nothing missing`;
   }
@@ -314,6 +334,7 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
   const copyOf = (f, branch) => f.copies.find((c) => c.branch === branch);
   const onRef = (f, c) => f.action === 'retire' || !!(f.ok && f.history && c.kept && f.history.includes(c.kept));
   const notOn = (f, c) => (f.ok ? `${c.branch}'s copy is not on ${DESIGN_REFS}${f.name}, which holds a newer version saved since, so deleting it would lose that copy` : f.kept);
+  const briefOf = (f, c) => (f.ok ? notOn(f, c) : f.brief ?? f.kept);
 
   // One delete PR per branch the code merges into.
   let open = null;
@@ -321,7 +342,7 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
   for (const target of sources.filter((s) => s.kind === 'default' || s.kind === 'base')) {
     const here = names.map((n) => folders.get(n)).filter((f) => copyOf(f, target.branch));
     const deleted = here.filter((f) => onRef(f, copyOf(f, target.branch))).map((f) => ({ name: f.name, why: f.done }));
-    const kept = here.filter((f) => !onRef(f, copyOf(f, target.branch))).map((f) => ({ name: f.name, why: notOn(f, copyOf(f, target.branch)) }));
+    const kept = here.filter((f) => !onRef(f, copyOf(f, target.branch))).map((f) => ({ name: f.name, why: notOn(f, copyOf(f, target.branch)), brief: briefOf(f, copyOf(f, target.branch)) }));
     for (const k of kept) {
       if (!folders.get(k.name).ok) continue;
       say(`kept: ${dir}/${k.name}/ stays tracked on ${target.branch}: ${k.why}`);
@@ -417,10 +438,14 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
     catch (e) { say(`hand-off: not written (${String(e?.message ?? e).split('\n')[0]})`); out.backfill = { written: [], skipped: [], failed: [], error: String(e?.message ?? e) }; }
   }
 
-  say(`migrated: ${out.published.length} published, ${out.retired.length} retired, ${out.kept.length} left tracked, ${out.prs.length} delete PR(s)${out.backfill ? `, ${handoffs(out.backfill)}` : ''}`);
+  const unopened = out.unopened.map((u) => `${MIGRATE_BRANCH}${u.base} into ${u.base} (${u.why})`);
+  say(`migrated: ${out.published.length} published, ${out.retired.length} retired, ${out.kept.length} left tracked, ${out.prs.length} delete PR(s)${unopened.length ? `, ${unopened.length} not opened: ${unopened.join('; ')}` : ''}${out.backfill ? `, ${handoffs(out.backfill)}` : ''}`);
   say('clone: with the designs off the branches, new clones and CI can skip old file versions: git clone --filter=blob:none <repo> downloads a file\'s content only when it is checked out');
   return { ...out, state: 'done' };
 }
+
+// A single-repo run's exit: 0 once migrated with every delete PR opened, else 3.
+export const exitOf = (r) => (r.state === 'done' && !r.unopened?.length ? 0 : 3);
 
 // ---- --all: every repo desk is configured for on this machine --------------------------------------
 
@@ -737,7 +762,7 @@ if (isMain) {
         ? linkingSearch({ cwd: root, env: process.env }, jiraProjects(E.configValues('jira-project'))) : null,
     });
     await writeOut(json ? `${JSON.stringify(r)}\n` : r.lines.map((l) => `${l}\n`).join(''));
-    process.exit(r.state === 'done' ? 0 : 3);
+    process.exit(exitOf(r));
   } catch (e) {
     console.error(`desk-design: ${e.message}`);
     process.exit(typeof e.code === 'number' ? e.code : 2);
