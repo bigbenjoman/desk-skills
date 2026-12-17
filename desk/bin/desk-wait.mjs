@@ -66,6 +66,11 @@ const NODE_HELPER = /^(?:\S*\/)?node\s+(?:\S*\/)?(?:slot-lease|desk-env(?:-cli)?
 // admission watcher, and the Jest and turbo bound it reads before taking the lock (locked-run.mjs bound,
 // whose command line names the command; locked-run.mjs run is the command, measured).
 const WAIT_CLIENT = /^(?:\S*\/)?node\s+(?:\S*\/)?(?:slot-lease\.mjs|admission\.mjs|desk-env(?:-cli)?\.mjs\s+(?:get|machine)|locked-run\.mjs\s+bound)(?:\s|$)/;
+// What a waiting with-lock.sh blocks on: the lock, the pause between rounds, the lease broker's take.
+const BLOCKING = /^(?:\S*\/)?(?:flock|sleep)(?:\s|$)|^(?:\S*\/)?node\s+(?:\S*\/)?slot-lease\.mjs\s+take(?:\s|$)/;
+// How long a stopped queued run is followed until its wrappers have exited, and how often it is read.
+export const STOP_FOLLOW_MS = 10_000;
+const STOP_POLL_MS = 250;
 // A Bash tool background task's output file.
 const TASK_OUTPUT = /\/tasks\/[^/]+\.output$/;
 
@@ -153,6 +158,31 @@ function tail(file, n = TAIL_LINES) {
 
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
+// The live processes, a zombie (state Z) left out: it has exited and only waits to be reaped.
+const liveRows = () => psRows('pid=,ppid=,stat=,etime=,args=').filter((p) => !/^Z/.test(p.stat));
+
+// Follows the queued run just stopped until its wrappers ([{pid, start}]) have exited, for up to
+// STOP_FOLLOW_MS. with-lock.sh waits on its lock as a child it `wait`s on, and a TERM that reaches it as
+// that child starts, before bash's `wait` does, is held until the wait ends: when the lock frees, which
+// may be long after. So while a wrapper is still there, what it blocks on (a flock started after the
+// stop's read, or spared by it) is stopped too, which ends the wait and lets the wrapper's trap leave
+// the queue. The wrappers themselves are signalled once only: a second TERM inside that trap would end
+// it before it had left the queue.
+function follow(wrappers) {
+  for (const until = Date.now() + STOP_FOLLOW_MS; Date.now() < until;) {
+    sleep(STOP_POLL_MS);
+    let procs;
+    try { procs = liveRows(); } catch { return; }
+    const now = Date.now();
+    const same = (w) => procs.find((p) => p.pid === w.pid && Math.abs(startOf(p, now) - w.start) <= 2000);
+    // A pid exec'd into the command after all is no longer a wrapper: what runs under it is the command.
+    const left = wrappers.map(same).filter((p) => p && WRAPPER.test(p.args)).map((p) => p.pid);
+    if (!left.length) return;
+    const tree = treeOf(left, procs);
+    for (const p of procs) if (tree.has(p.pid) && !left.includes(p.pid) && BLOCKING.test(p.args)) { try { process.kill(p.pid, 'SIGTERM'); } catch { /* gone */ } }
+  }
+}
+
 export function parseArgs(argv) {
   let target = null, max = MAX_DEFAULT;
   for (let i = 0; i < argv.length; i++) {
@@ -199,7 +229,7 @@ export function main(argv = process.argv.slice(2), { out = console.log, err = co
   const read = () => {
     let procs;
     // A zombie (state Z) has exited and only waits for its parent to reap it: it is not the run.
-    try { procs = psRows('pid=,ppid=,stat=,etime=,args=').filter((p) => !/^Z/.test(p.stat)); } catch (e) { err(`desk-wait: ${e.message}`); return null; }
+    try { procs = liveRows(); } catch (e) { err(`desk-wait: ${e.message}`); return null; }
     const now = Date.now();
     let roots;
     if (a.pid != null) {
@@ -240,6 +270,8 @@ export function main(argv = process.argv.slice(2), { out = console.log, err = co
       if (s.state === 'waiting' && s.wrappers.join() === last.wrappers.join()) {
         const stop = treeOf(s.wrappers, again.procs);
         for (const pid of stop) { try { process.kill(pid, 'SIGTERM'); } catch { /* gone */ } }
+        const at = Date.now();
+        follow(again.procs.filter((p) => s.wrappers.includes(p.pid)).map((p) => ({ pid: p.pid, start: startOf(p, at) })));
         out(`waiting (${holder}) ${Math.floor(s.seconds / 60)}`);
         out(recordLine(holder));
         out(`stopped the queued run (pid ${[...stop].join(', ')}): it never started, so nothing it ran is lost`);
