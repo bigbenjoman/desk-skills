@@ -1036,12 +1036,13 @@ export async function render(dir, { chromium, state, widths = [], now = new Date
 // single page's pages, or every HTML file of a folder with no canvas, deck or page) loaded with every
 // request to another host refused. A file the folder lacks, a board that fails to load, or one that
 // paints nothing although nothing it asked for was refused, fails it. Writes nothing.
-// -> {ok: true, pages} | {ok: false, why}. Exit 6 as render when there is no browser.
+// -> {ok: true, pages} | {ok: false, why, missing?}, missing the files it lacks where that is the
+// failure. Exit 6 as render when there is no browser.
 export async function checkCopy(dir, { chromium, height = 900 }) {
   const source = readJson(join(dir, 'source.json'));
   let shape = null;
   try { shape = collect(dir); } catch { /* no canvas, deck or page: its HTML files are its pages */ }
-  if (shape?.missing.length) return { ok: false, why: `missing ${shape.missing.join(', ')}` };
+  if (shape?.missing.length) return { ok: false, why: `missing ${shape.missing.join(', ')}`, missing: shape.missing };
   let pages;
   if (shape?.canvas) {
     const boards = parseBoards(readJson(join(dir, shape.canvas)) ?? {});

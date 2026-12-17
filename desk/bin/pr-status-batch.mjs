@@ -17,6 +17,7 @@ import { writeTextAtomic } from './dir-lock.mjs';
 import { ownPr } from './batch-state.mjs';
 import { prsQuery } from './mirror/mirror.mjs';
 import {
+  COMMENT_NODE,
   REVIEW_NODE,
   REVIEWS_LAST,
   readPr,
@@ -45,7 +46,7 @@ const ZERO_TIME = '0001-01-01T00:00:00Z';
 const FIELDS = `state url updatedAt createdAt mergedAt isDraft reviewDecision mergeable mergeStateStatus headRefOid headRefName baseRefName baseRefOid
   body author { __typename login } mergeCommit { oid }
   reviews(last: ${REVIEWS_LAST}) { totalCount nodes { ${REVIEW_NODE} } }
-  comments(last: ${COMMENTS_LAST}) { totalCount nodes { id author { login } authorAssociation body createdAt url } }
+  comments(last: ${COMMENTS_LAST}) { totalCount nodes { ${COMMENT_NODE} } }
   commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { contexts(first: ${CONTEXTS}) { pageInfo { hasNextPage }
     nodes { __typename ... on CheckRun { name status conclusion startedAt completedAt detailsUrl checkSuite { workflowRun { workflow { name } } } }
       ... on StatusContext { context state targetUrl createdAt } } } } } } }`;

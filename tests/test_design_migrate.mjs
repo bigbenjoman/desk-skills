@@ -7,7 +7,7 @@
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { migrate, classify, ticketState, foldersOn, mergedReader, MERGED_LIMIT, RETIRE_DAYS } from '../desk/bin/design-migrate.mjs';
+import { migrate, classify, ticketState, foldersOn, mergedReader, readerOf, MERGED_LIMIT, RETIRE_DAYS, BODY_LIMIT, exitOf } from '../desk/bin/design-migrate.mjs';
 import { checkCopy, collect, designsOnRefs, snapshotReader } from '../desk/bin/desk-design.mjs';
 import { findPlaywright, importPlaywright } from '../desk/bin/find-playwright.mjs';
 import { scratch } from './scratch.mjs';
@@ -188,6 +188,49 @@ const ghW2 = fakeGh([{ number: 31, headRefName: 'desk-design-migrate/main', base
 await migrate({ root: W, dir: DIR, defaultBranch: 'main', visibility: 'private', ticket, check: () => ({ ok: true }), gh: ghW2, now: NOW });
 t('C4: a re-run with nothing to delete closes the earlier delete PR, saying why', `${ghW2.calls.map((c) => `${c[0]}:${c[1]}`).join(' ')} ${ghW2.calls[0]?.[2]?.includes('nothing main tracks that is safe to delete')}`, 'close:31 true');
 
+// A folder code on the branch reads stays tracked there, naming the file and line; one named only in a
+// comment or a prose file is deleted.
+{
+  const kOrigin = join(T, 'k.git');
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', kOrigin]);
+  const K = join(T, 'k');
+  execFileSync('git', ['clone', '-q', kOrigin, K], { stdio: 'ignore' });
+  for (const n of ['READ', 'CONST', 'NOTED', 'LATE']) folder(K, n, { keys: ['DS-1'] });
+  put(join(K, 'src/__tests__/cards.test.ts'), "import { readFileSync } from 'node:fs';\n\nconst html = readFileSync( /* fixture */ 'docs/design/READ/board.html', 'utf8');\n");
+  put(join(K, 'scripts/boards.mjs'), "/* boards */ export const BOARDS = ['assets/*', 'docs/design/CONST/project', 'src/**/*.png'];\n");
+  put(join(K, 'scripts/check.mjs'), "import { BOARDS_DIR } from './boards.mjs';\n");
+  put(join(K, 'scripts/notes.mjs'), "// drawn from docs/design/NOTED/board.html\nconst x = 1; // see docs/design/NOTED/\nconst y = /* docs/design/NOTED/ */ 2;\n");
+  put(join(K, '.github/workflows/ci.yml'), "jobs:\n  # docs/design/NOTED/ is a design\n  a: { runs-on: x }\n");
+  put(join(K, 'README.md'), 'See `docs/design/NOTED/` and docs/design/READ/.\n');
+  put(join(K, 'scripts/similar.mjs'), "const a = 'docs/design/LATE2/x'; const b = 'mydocs/design/LATE/x';\n");
+  git(K, 'add', '-A'); git(K, 'commit', '-q', '-m', 'd'); git(K, 'push', '-q', 'origin', 'main');
+  const krun = (gh) => migrate({ root: K, dir: DIR, defaultBranch: 'main', visibility: 'private', ticket, check: () => ({ ok: true }), gh, now: NOW });
+  t('readerOf: a test reading a design file names its file and line', JSON.stringify(readerOf(K, 'origin/main', DIR, 'READ')), '{"file":"src/__tests__/cards.test.ts","line":3}');
+  t('readerOf: a comment, a workflow comment and a README naming a folder do not read it', readerOf(K, 'origin/main', DIR, 'NOTED'), null);
+  t('readerOf: a longer folder name or another directory ending the same does not count', readerOf(K, 'origin/main', DIR, 'LATE'), null);
+  const withConfig = (key, value, fn) => {
+    Object.assign(process.env, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: key, GIT_CONFIG_VALUE_0: value });
+    try { return fn(); } finally { for (const k of ['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0']) delete process.env[k]; }
+  };
+  t('readerOf: color.grep=always in the user\'s config does not garble the file and line', JSON.stringify(withConfig('color.grep', 'always', () => readerOf(K, 'origin/main', DIR, 'READ'))), '{"file":"src/__tests__/cards.test.ts","line":3}');
+  t('readerOf: a search git cannot run counts as a reader, naming the error', typeof withConfig('grep.patternType', 'bogus', () => readerOf(K, 'origin/main', DIR, 'READ'))?.error, 'string');
+  const ghK = fakeGh([]);
+  const rk = await krun(ghK);
+  const kPr = ghK.calls.find((c) => c[0] === 'create')?.[1];
+  t('AC1/AC2/AC3: the delete PR keeps the folders code reads and deletes the one only comments and prose name', rk.prs[0]?.deleted.join(' '), 'LATE NOTED');
+  t('AC1: the PR lists a read folder under Left tracked, naming the file and line', kPr?.body.includes('## Left tracked\n- `docs/design/CONST/`: `scripts/boards.mjs:1` on main reads it') && kPr?.body.includes('- `docs/design/READ/`: `src/__tests__/cards.test.ts:3` on main reads it'), true);
+  t('AC2: a folder a script constant names stays tracked on that branch, with the reason', `${rk.held.map((h) => `${h.name}@${h.branch}`).join(' ')} ${has(rk, 'kept: docs/design/CONST/ stays tracked on main: `scripts/boards.mjs:1` on main reads it')}`, 'CONST@main READ@main true');
+  git(K, 'fetch', '-q', 'origin');
+  t('AC1: the delete branch still tracks the read folders', git(K, 'ls-tree', '--name-only', `origin/${kPr.head}:${DIR}`).split('\n').join(' '), 'CONST READ');
+  // AC4: code that reads a folder an open delete PR deletes lands; the re-run takes it out of that PR.
+  put(join(K, 'scripts/late.mjs'), "const late = new URL('../docs/design/LATE/board.html', import.meta.url);\n");
+  git(K, 'add', '-A'); git(K, 'commit', '-q', '-m', 'reads LATE'); git(K, 'push', '-q', 'origin', 'main');
+  const ghK2 = fakeGh([{ number: 41, headRefName: kPr.head, baseRefName: 'main' }]);
+  const rk2 = await krun(ghK2);
+  git(K, 'fetch', '-q', 'origin');
+  t('AC4: a re-run updates the open delete PR so a folder code now reads is no longer deleted', `${ghK2.calls.map((c) => `${c[0]}:${c[1]}`).join(' ')} ${rk2.prs[0]?.deleted.join(' ')} ${git(K, 'ls-tree', '--name-only', `origin/${kPr.head}:${DIR}`).split('\n').join(' ')} ${ghK2.calls[0]?.[2]?.body.includes('`docs/design/LATE/`: `scripts/late.mjs:1` on main reads it')}`, 'edit:41 NOTED CONST LATE READ true');
+}
+
 // A folder named so desk cannot fetch it back is left tracked, unpublished.
 const uOrigin = join(T, 'u.git');
 execFileSync('git', ['init', '-q', '--bare', '-b', 'main', uOrigin]);
@@ -198,6 +241,34 @@ folder(U, 'FINE', { keys: ['DS-1'] });
 git(U, 'add', '-A'); git(U, 'commit', '-q', '-m', 'd'); git(U, 'push', '-q', 'origin', 'main');
 const ru = await migrate({ root: U, dir: DIR, defaultBranch: 'main', visibility: 'private', ticket, check: () => ({ ok: true }), gh: fakeGh([]), now: NOW });
 t('a folder whose name desk cannot fetch by is not published and stays tracked, saying why', `${refs(U)} ${ru.prs.map((p) => p.deleted.join(',')).join(' ')} ${has(ru, 'kept: docs/design/legacy+design/ stays tracked: desk cannot fetch a design named legacy+design')}`, 'FINE FINE true');
+
+// Forty folders whose published copies lack over forty assets each: the delete PR's description stays
+// under GitHub's limit, and an unopened delete PR is named in the summary and fails the run.
+const lOrigin = join(T, 'l.git');
+execFileSync('git', ['init', '-q', '--bare', '-b', 'main', lOrigin]);
+const L = join(T, 'l');
+execFileSync('git', ['clone', '-q', lOrigin, L], { stdio: 'ignore' });
+folder(L, 'GOOD', { keys: ['DS-1'] });
+for (let i = 0; i < 40; i++) folder(L, `BAD${i}`, { keys: ['DS-1'] });
+git(L, 'add', '-A'); git(L, 'commit', '-q', '-m', 'd'); git(L, 'push', '-q', 'origin', 'main');
+const lost = Array.from({ length: 45 }, (_, i) => `asset ${'f'.repeat(32)}${i} (from project/board.html as /_blob/${'f'.repeat(32)}${i}: read it from the artifact by its id)`);
+const checkL = (at) => (at.endsWith('GOOD') ? { ok: true } : { ok: false, why: `missing ${lost.join(', ')}`, missing: lost });
+const ghL = fakeGh([]);
+const rl = await migrate({ root: L, dir: DIR, defaultBranch: 'main', visibility: 'private', ticket, check: checkL, gh: ghL, now: NOW });
+const bodyL = ghL.calls.find((c) => c[0] === 'create')?.[1].body ?? '';
+t('a delete PR opens for 40 folders left tracked, its description under the limit', `${rl.prs.length} ${bodyL.length < BODY_LIMIT} ${exitOf(rl)}`, '1 true 0');
+t('a Left tracked line names the folder and the count of missing files in one line', bodyL.split('\n').includes(`- \`docs/design/BAD7/\`: the published copy at ${git(L, 'ls-remote', 'origin', 'refs/desk/designs/BAD7').slice(0, 7)} does not render: 45 file(s) missing`), true);
+t('migrate\'s output still lists every missing file', has(rl, `kept: docs/design/BAD7/ stays tracked: the published copy at`) && rl.lines.find((l) => l.startsWith('kept: docs/design/BAD7/')).includes(lost[44]), true);
+const ghL2 = fakeGh([{ number: 41, headRefName: 'desk-design-migrate/main', baseRefName: 'main' }]);
+await migrate({ root: L, dir: DIR, defaultBranch: 'main', visibility: 'private', ticket, check: checkL, gh: ghL2, now: NOW });
+const editL = ghL2.calls.find((c) => c[0] === 'edit');
+t('a re-run updates the open delete PR under the same cap', `${editL?.[1]} ${editL?.[2].body === bodyL}`, '41 true');
+const ghF = { ...fakeGh([]), create: () => { throw new Error('gh pr create failed: Body is too long (maximum is 65536 characters)'); } };
+const rf = await migrate({ root: L, dir: DIR, defaultBranch: 'main', visibility: 'private', ticket, check: checkL, gh: ghF, now: NOW });
+t('an unopened delete PR is named in the summary with why, and the run exits 3', `${has(rf, '0 delete PR(s), 1 not opened or updated: desk-design-migrate/main into main not opened (gh pr create failed: Body is too long')} ${exitOf(rf)}`, 'true 3');
+const ghE = { ...fakeGh([{ number: 41, headRefName: 'desk-design-migrate/main', baseRefName: 'main' }]), edit: () => { throw new Error('gh pr edit 41 failed: HTTP 502'); } };
+const re = await migrate({ root: L, dir: DIR, defaultBranch: 'main', visibility: 'private', ticket, check: checkL, gh: ghE, now: NOW });
+t('a delete PR whose description could not be updated is named by number as not updated, and the run exits 3', `${has(re, '1 not opened or updated: #41 desk-design-migrate/main into main not updated (gh pr edit 41 failed: HTTP 502)')} ${exitOf(re)}`, 'true 3');
 
 // C7: a deck with no index.html beside it fails the check before any browser.
 const D = join(T, 'deck');
