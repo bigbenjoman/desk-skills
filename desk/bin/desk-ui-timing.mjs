@@ -2,8 +2,10 @@
 // whether that answer came from a read it already held.
 //   compute;dur=<ms>, cache;desc="hit"|"miss"
 // A request runs inside `timeReads`, so a reader anywhere below it says where its answer came from with
-// `cached(hit)`: the change feed's model, the PR tab's 60 s read, the Jira tab's 30 s read. It is a hit
-// only when some cache answered and nothing was read afresh; a route no cache answers is a miss.
+// `cached(hit)`: the change feed's model, the PR tab's 60 s read, the Jira tab's 30 s read, the Costs
+// callers' 5-minute read, Levers' Merge time fold. It is a hit only when some cache answered and nothing
+// was read afresh; a route no cache answers is a miss. A cache that answers only part of a route (the
+// Levers files the Inbox adds its lever items from) marks only its misses, never a hit for the route.
 // Also the server's watch on its own resident memory, which Health reads.
 import { AsyncLocalStorage } from 'node:async_hooks';
 

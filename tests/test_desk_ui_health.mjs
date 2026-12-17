@@ -68,7 +68,8 @@ const MB = 1024 * 1024;
 let rss = 200 * MB; // the server's resident memory, as its memory watch reads it
 const { makeServer } = await import('../desk/bin/desk-ui.mjs');
 const PORT = await freePort();
-const server = makeServer({ p: PORT, log: () => {}, events: { now: () => now }, memory: { rss: () => rss, everyMs: 60 * 60 * 1000 } });
+let builds = 0; // the feed's rebuilds, which carry the badges
+const server = makeServer({ p: PORT, log: () => {}, events: { now: () => now, onBuild: () => { builds += 1; } }, memory: { rss: () => rss, everyMs: 60 * 60 * 1000 } });
 await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 const call = (method, path, opts) => callPort(PORT, method, path, opts);
@@ -253,9 +254,16 @@ rss = 712 * MB;
 t('AC4 memory just over the budget shows none yet', await memRow(), null);
 now = local(11, 5).getTime();
 t('AC4 nor at exactly 5 minutes over', await memRow(), null);
+const settle = () => new Promise((r) => setTimeout(r, 1500)); // past the feed's debounce, so a changed() has rebuilt
+await settle();
+const quiet = builds;
+await settle();
+t('AC4 with nothing written, the feed does not rebuild by itself', builds, quiet);
 now = local(11, 5).getTime() + 1000;
 rss = 650 * MB;
 h = await read('/api/health');
+await settle();
+t('AC4 the warning starting on the clock alone rebuilds the feed, so the badge and an open Health screen move', builds > quiet, true);
 t('AC4 over the budget for over 5 minutes is a failing row naming the size', [row(h, 'memory')?.state, row(h, 'memory')?.why, row(h, 'memory')?.since],
   ['failed', 'desk-ui holds 650 MB, over its 600 MB budget', iso(11, 0)]);
 t('AC4 the row comes before desk\'s own and offers the restart', [h.rows.at(-2).id, /^launchctl kickstart -k gui\/\d+\/com\.desk-skills\.ui$/.test(row(h, 'memory').run)], ['memory', true]);

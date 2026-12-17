@@ -51,8 +51,8 @@ export function makeLevers({ dir = () => leversDir(), now = Date.now } = {}) {
     const st = statSync(file);
     const key = `${st.mtimeMs}:${st.size}`;
     const had = parsed.get(file);
-    cached(had?.key === key);
     if (had?.key === key) return had.value;
+    cached(false); // a hit is the route's to claim (ops), as the Inbox and a page read more than this
     const value = JSON.parse(readFileSync(file, 'utf8'));
     parsed.set(file, { key, value });
     return value;
@@ -109,7 +109,6 @@ export function makeLevers({ dir = () => leversDir(), now = Date.now } = {}) {
       }
       const what = e.code === 'ENOENT' ? `${view ? file : 'view.json'} isn’t there` : `${view ? file : 'view.json'} couldn’t be read (${e.message})`;
       const kept = good.get(name);
-      cached(!!kept);
       if (kept) return { status: 200, json: { ...kept.body, ...withFailed(kept.view, failed), kept: { reason: `${what}, so this is the last copy desk read.` } } };
       // Only a build never written is a first build to wait for; one that failed says why.
       if (!view && e.code === 'ENOENT' && failed) {
@@ -120,11 +119,14 @@ export function makeLevers({ dir = () => leversDir(), now = Date.now } = {}) {
     }
   }
 
+  // A hit while view.json is the copy already parsed: nothing else is read.
   function ops() {
+    cached(true);
     try {
       const view = read(join(dir(), 'view.json'));
       return { status: 200, json: { generated_at: view.generated_at, merge: mergeFold(view.panels?.merge_stages), parked: parkedFold(view.panels?.stuck_time) } };
     } catch (e) {
+      cached(false);
       return { status: 503, json: { error: { code: e.code === 'ENOENT' ? 'unbuilt' : 'unread', message: e.code === 'ENOENT' ? 'Levers hasn’t been built yet, so there are no merge times to show.' : `view.json couldn’t be read (${e.message}).` } } };
     }
   }

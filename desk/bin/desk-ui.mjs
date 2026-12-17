@@ -705,7 +705,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // Health badge counts its warning too, and rebuilds when the warning starts or clears.
   const mem = memoryWatch({ now: clock, ...memory });
   const feed = makeFeed({ memory: () => mem.over(), ...events });
-  const sampleMemory = () => { const was = !!mem.over(); mem.sample(); if (!!mem.over() !== was) feed.changed(); };
+  // The warning starts on the clock, between samples, so each sample compares it with the last one's.
+  let memWarned = false;
+  const sampleMemory = () => { mem.sample(); const warned = !!mem.over(); if (warned !== memWarned) { memWarned = warned; feed.changed(); } };
   const memTimer = setInterval(sampleMemory, memory.everyMs ?? MEMORY_SAMPLE_MS);
   memTimer.unref();
   // The Levers reads (desk-ui-levers.mjs), loaded with the first one: they import the Levers build.
@@ -2020,7 +2022,6 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       upd.running = Promise.resolve().then(updates).then((v) => { if (v) upd.value = v; }, (e) => console.error(`desk-ui: updates: ${e.message}`))
         .finally(() => { upd.running = null; });
     }
-    cached(upd.value != null);
     return upd.value;
   };
   // main's tests check on one commit, read again at most once a minute and never on the request's own
@@ -2040,7 +2041,6 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         });
       checked.running = p;
     }
-    cached(checked.value != null);
     return checked.value ?? checked.running;
   };
   async function settingsRoute(req, res, path, method, query) {
