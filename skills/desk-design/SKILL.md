@@ -224,7 +224,9 @@ configured for on this machine, whichever checkout you are in:
 Each repo runs in its own §2 Primary repo root with its own config, so its design directory and Jira
 site are its own. Each folder a repo's branches track is published to its design ref (the keep rule
 leaves off rendered screenshots, each printed as `dropped:` with their total) or retired, rendered
-offline from the ref, and a draft PR per branch deletes the confirmed ones. Each unfinished Jira
+offline from the ref, and a draft PR per branch deletes the confirmed ones, leaving tracked any
+folder that branch's code reads (its path in a code, test, script or workflow file, outside comments
+and prose), named with the reading file and line under `Left tracked`. Each unfinished Jira
 ticket a published design serves, and each one a design ref already on origin serves, gets its
 hand-off: the Claude Design link in its Design section, and one screen per board it names at the width
 the board was drawn for (a ticket naming no boards gets a line naming the design ref instead). A
