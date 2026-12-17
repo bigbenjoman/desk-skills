@@ -92,10 +92,7 @@ import {
   runOnce,
   settle,
 } from './build-memo.mjs';
-import {
-  holdOn,
-  switchOn,
-} from './call-login.mjs';
+import { holdOn } from './call-login.mjs';
 import {
   ADMIT_FILE,
   admitText,
@@ -165,7 +162,6 @@ import * as CT from './cut-text.mjs';
 import { tookForPerson } from './decisions.mjs';
 import { fallbackHeadline, fallbackRows, orderLines } from './desk-q-fallback.mjs';
 import {
-  FALLBACK_AT_DEFAULT,
   availableGiB,
   baseFixKey,
   batchPaths,
@@ -188,7 +184,6 @@ import {
   quietStateName,
   readSubs,
   releaseCommand,
-  repoCheckouts,
   repoClassPerm,
   repoConfigValue,
   repoConfigValues,
@@ -342,7 +337,6 @@ import {
   codexAuthPath,
   defaultLogin,
   defaultOf,
-  fallbackOf,
   goModelCommand,
   groupByAccount,
   loginAccount,
@@ -355,7 +349,6 @@ import {
   signInParts,
   subscriptionRoles,
   toolDefault,
-  untrustedRepos,
 } from './logins.mjs';
 import * as Logins from './logins.mjs';
 import {
@@ -3386,34 +3379,29 @@ export function loginsNow(repos, now) {
   return v;
 }
 // A row naming the default's own email runs on the default, so it is not pinned elsewhere.
-// `fallbackAt` is switchShares' figures while Claude has a fallback login, carried on the default's line,
-// and `fullUntil` when it stops being used to full (full-use.mjs untilOf); `others` is othersOn's.
+// `fullUntil` is when it stops being used to full (full-use.mjs untilOf); `others` is othersOn's.
 function claudeSide(repos, now, subs) {
   const uses = loginUses(subs);
-  const { defaults: { claude: login }, fallback, bySlug } = uses;
+  const { defaults: { claude: login }, bySlug } = uses;
   if (!login) return null;
   const reading = readUsage({ dirs: stateDirs({ self: usageDir() }), login, now });
   const on = (s) => onDefault(s, login);
   const follows = followsDefault(uses);
   return { login, name: loginLabel(login), reading, n: claudeLogins().length, pinned: [...bySlug.values()].filter((s) => !on(s)).length, bySlug,
-    follows, fallbackAt: fallback ? Full.switchShares(repos, follows) : [], fullUntil: Full.untilOf(login, now),
+    follows, fullUntil: Full.untilOf(login, now),
     limit: limitOf({ out: accountHoldOut(repos, login, now), reading }, now), others: othersOn(repos, now, login, uses) };
 }
 // The repo rows of loginUses' `uses` pinned to Claude login `l`.
 const pinnedTo = (uses, l) => uses.pinned.filter((s) => s.login.dir === l.dir);
-// The Claude logins other than the default `def` that home shows a line for: the configured fallback,
-// only while a pass here has switched new work to it (its queue's login_fallback names it, the call
-// fallback-login.mjs made, and the switch still stands: call-login.mjs switchOn), and, with the machine
-// profile's home-pinned-login-lines on, each login a repo is pinned to. Off, a pinned login gets no
-// line: the default's line counts those repos, and the Usage tab lists every login. Each is a side
-// { login, name, reading, pinned, fallback }, `pinned` how many repos are pinned to it; the most first.
+// The Claude logins other than the default `def` that home shows a line for: with the machine profile's
+// home-pinned-login-lines on, each login a repo is pinned to. Off, a pinned login gets no line: the
+// default's line counts those repos, and the Usage tab lists every login. Each is a side
+// { login, name, reading, pinned }, `pinned` how many repos are pinned to it; the most first.
 function othersOn(repos, now, def, uses) {
-  const fb = uses.fallback;
-  const switched = !!fb && fb.dir !== def.dir && withOthers(repos).some((r) => switchOn((r.batches ?? [r]).map((b) => b.q), fb, now));
   const pinned = homePinnedLinesOn(machineValue(HOME_PINNED_LINES_KEY)) ? uses.pinned.map((s) => s.login) : [];
-  const logins = new Map([...pinned, ...(switched ? [fb] : [])].filter((l) => l.dir !== def.dir).map((l) => [l.dir, l]));
+  const logins = new Map(pinned.filter((l) => l.dir !== def.dir).map((l) => [l.dir, l]));
   const dirs = stateDirs({ self: usageDir() });
-  return [...logins.values()].map((l) => ({ login: l, name: loginLabel(l), reading: readUsage({ dirs, login: l, now }), pinned: pinnedTo(uses, l).length, fallback: switched && l.dir === fb.dir }))
+  return [...logins.values()].map((l) => ({ login: l, name: loginLabel(l), reading: readUsage({ dirs, login: l, now }), pinned: pinnedTo(uses, l).length }))
     .sort((a, b) => b.pinned - a.pinned || a.name.localeCompare(b.name));
 }
 function codexSide(now, subs) {
@@ -3471,9 +3459,9 @@ export function usageLine({ reading, running, held, heldBy }, { now, solid = fal
 // many repos are pinned elsewhere. The Codex line has no "as of" or pace note: its reading changes only
 // when Codex is used, which logs anew. The names take the longest one's width, so the two lines' bars
 // line up. Weekly pace is judged on desk-q's own login (usageOf), which need not be the one named, so a
-// hold is the note alone. Of the other Claude logins, only the fallback while it takes the default's new
-// work, and with home-pinned-login-lines on a login a repo is pinned to (claudeSide's `others`), has a
-// line, under the default's, saying why it is shown; the Usage tab (view 6) lists every login.
+// hold is the note alone. Of the other Claude logins, only with home-pinned-login-lines on does a login a
+// repo is pinned to (claudeSide's `others`) have a line, under the default's, saying why it is shown; the
+// Usage tab (view 6) lists every login.
 const repoCount = (n) => `${n} repo${n === 1 ? '' : 's'} pinned`;
 function loginLine(tool, s, { now, solid = false, nameW = 0 }, { held = false, heldBy = [], running = null } = {}, why = null) {
   const r = s.reading;
@@ -3484,8 +3472,8 @@ function loginLine(tool, s, { now, solid = false, nameW = 0 }, { held = false, h
   segs.push(...tailSegs(r, { running, held, heldBy }, now));
   return segLine(segs.filter(([x]) => x));
 }
-// Why another Claude login has a line: the fallback, that new work runs on it, and how many repos are pinned to it.
-const otherWhy = (s) => [...(s.fallback ? ['fallback'] : []), 'new work runs here', ...(s.pinned ? [repoCount(s.pinned)] : [])].join(' · ');
+// Why another Claude login has a line: that new work runs on it, and how many repos are pinned to it.
+const otherWhy = (s) => ['new work runs here', ...(s.pinned ? [repoCount(s.pinned)] : [])].join(' · ');
 export function usageLines(u, opts) {
   const l = u.logins;
   const others = l?.claude?.others ?? [];
@@ -3553,14 +3541,14 @@ const checkKey =(tool, configDir) => `${tool} ${configDir ?? defaultLogin(tool).
 
 // What each login is used for: each tool's default, as `logins list` shows it, and every configured
 // repo's subscription (desk-env repoSubscriptions), a repo whose row names an email being pinned to the
-// login signed in to it. -> { defaults: { claude, codex }: login, fallback: Claude's fallback login or null, pinned: [{ slug, login }],
+// login signed in to it. -> { defaults: { claude, codex }: login, pinned: [{ slug, login }],
 // following: [slug], bySlug: Map(slug -> its repoSubscription) }, `following` the repos on the Claude
 // default; no pins and an empty `bySlug` when the rows cannot be read.
 function loginUses(subs = readSubscriptions(subscriptionsPath())) {
   const moved = migrateLogins(subs.logins);
   let subsOf = [];
   try { subsOf = repoSubscriptions({ repoSubscription }, subs); } catch { /* no repo rows: nothing pinned */ }
-  return { defaults: { claude: defaultOf(moved, 'claude'), codex: defaultOf(moved, 'codex') }, fallback: fallbackOf(moved),
+  return { defaults: { claude: defaultOf(moved, 'claude'), codex: defaultOf(moved, 'codex') },
     pinned: subsOf.filter((s) => s.source === 'row' && s.login), following: subsOf.filter((s) => s.source === 'default').map((s) => s.slug),
     bySlug: new Map(subsOf.map((s) => [s.slug, s])) };
 }
@@ -3614,9 +3602,9 @@ export function usageTable(repos, now, checked = null, keep = []) {
   const multi = pinnedFile();
   const missing = (l) => (l.source !== 'found' ? null : multi && l.tool === 'claude' ? { state: 'not set up', why: 'signed out' } : { state: 'signed out' });
   const checkOf = (l) => (!checked ? null : checked.get(checkKey(l.tool, l.configDir)) ?? missing(l));
-  let uses = { defaults: { claude: null, codex: null }, fallback: null, pinned: [], following: [], bySlug: new Map() };
+  let uses = { defaults: { claude: null, codex: null }, pinned: [], following: [], bySlug: new Map() };
   try { uses = loginUses(); } catch { /* an unreadable file: every login unused */ }
-  const useOf = (l) => ({ def: uses.defaults[l.tool] ?? null, isDefault: uses.defaults[l.tool]?.dir === l.dir, isFallback: l.tool === 'claude' && uses.fallback?.dir === l.dir,
+  const useOf = (l) => ({ def: uses.defaults[l.tool] ?? null, isDefault: uses.defaults[l.tool]?.dir === l.dir,
     pinned: l.tool === 'claude' ? pinnedTo(uses, l).map((s) => repoName(repos, s.slug)) : [] });
   // With accounts pinned every account has a row, its folder there or not: a pinned account whose folder
   // is gone shows as not signed in, whatever the account check says or before it answers, with the command
@@ -3631,17 +3619,11 @@ export function usageTable(repos, now, checked = null, keep = []) {
   // One login of a tool is its default, whatever the file says.
   for (const list of [claude, codex]) if (list.length === 1) list[0].use = { ...list[0].use, def: list[0].login, isDefault: true };
   holdsByAccount(claude, unlistedDefault(repos, claude.map((x) => x.login), now));
-  for (const x of claude) Object.assign(x, { limit: limitOf(x, now), ...Full.rowFull(x, uses.fallback, now) });
-  const follows = followsDefault(uses);
-  const fallbackAt = Full.tableShares(repos, follows, uses.fallback, claude);
-  // A switch at the share skips a fallback with a first-run prompt still to answer in a following repo's
-  // checkout, as the pass does (pass.mjs fallbackUsable).
-  let fallbackUntrusted = false;
-  if (fallbackAt[0] < 100) try { fallbackUntrusted = untrustedRepos(uses.fallback, repoCheckouts().filter((r) => follows(r.slug))).length > 0; } catch { /* unreadable: as trusted */ }
+  for (const x of claude) Object.assign(x, { limit: limitOf(x, now), fullUntil: Full.untilOf(x.login, now) });
   const all = numberRows(repos, claude, codex, now);
   let roles = [];
   try { const s = listedSubs(); if (s) roles = subscriptionRoles(s, [...new Set(repos.map((r) => r.slug).filter(Boolean))]).repos; } catch { /* unreadable pins: none */ }
-  return { claude, codex, all, fallbackAt, fallbackUntrusted, following: uses.following.map((slug) => repoName(repos, slug)), repos: repoUses(repos, uses.bySlug, roles, all) };
+  return { claude, codex, all, following: uses.following.map((slug) => repoName(repos, slug)), repos: repoUses(repos, uses.bySlug, roles, all) };
 }
 
 // The subscriptions as `desk-env subscription list` reads them, the bench's OpenCode Go key included, or
@@ -3704,7 +3686,7 @@ function numberRows(repos, claude, codex, now) {
   const readingOf = (s) => readings.find((g) => g.login.dir === s.dir)?.reading ?? null;
   // Its plan is its row's, else the plan table's that its reading names (go-usage.mjs goReading).
   const go = goSubs.map((s) => ({ tool: GO, login: s, plan: s.plan ?? readingOf(s)?.plan ?? null, model: s.model ?? null, reading: readingOf(s),
-    out: null, workers: runningOn(repos, s, { split: true, sub: { tool: GO, dir: s.dir } }), check: null, use: { def: null, isDefault: false, isFallback: false, pinned: [] } }));
+    out: null, workers: runningOn(repos, s, { split: true, sub: { tool: GO, dir: s.dir } }), check: null, use: { def: null, isDefault: false, pinned: [] } }));
   for (const x of go) x.limit = goLimit(x, now);
   const nOf = (x) => list.find((s) => s.tool === x.tool && s.dir === x.login.dir)?.n ?? null;
   const toolOf = { coding: 'claude', reviews: 'codex' };
@@ -3727,47 +3709,9 @@ function limitOf(x, now) {
   const f = fullWindow(x.reading, now);
   return f ? { type: f.type, at: f.resetsAt } : null;
 }
-// While a repo's new work runs on the fallback (fallback-login.mjs), the pass keeps the default's limit in
-// the queue's login_fallback rather than usage_hold. One still holding, a limit and not pacing, its reset
-// not passed, is the default login's limit as { at, type }, as the pass reads it until a probe finds it
-// lifted; null for any other login, or with none. Only a switch made at a limit counts (fallback-login.mjs
-// limitSwitch, as the pass reads it): one at the share, its window past the switch but short of its
-// limit, or one written before records said which, is no limit. Only a record naming the current fallback counts: one
-// left for a login that is no longer the fallback (an idle batch's, which no pass has rewritten) holds
-// nothing.
-export function fallbackOut(repos, l, now) {
-  let uses = null;
-  try { uses = loginUses(); } catch { return null; }
-  const def = uses.defaults.claude;
-  const fb = uses.fallback;
-  if (!def || !fb || def.dir !== l.dir) return null;
-  for (const q of withOthers(repos).flatMap((r) => (r.batches ?? [r]).map((b) => b.q))) {
-    const f = liveSwitch(q?.login_fallback, fb.name, now);
-    if (f?.type && f.type !== 'pace' && Full.limitSwitch(f)) return { at: f.resets_at ?? null, type: f.type };
-  }
-  return null;
-}
-// A queue's login_fallback while it is a switch to fallback login `name` whose limit has not lifted, or null.
-const liveSwitch = (f, name, now) => (f?.login && f.login === name && (f.resets_at == null || now < f.resets_at * 1000) ? f : null);
-// The switch to fallback login `name` that new local work of a repo's batches starts on, as a batch's
-// last pass recorded it (pass.mjs FALLBACK, the queue's login_fallback: set only once it moved there,
-// cleared once the default has room or the fallback cannot take the work), while the limit it was for has
-// not lifted: that record ({ login, type, resets_at, … }), or null. Each batch's record is matched to
-// `name` before one is taken, so a sibling batch's record for a retired fallback hides no current switch.
-// Cloud sessions never move (pass.mjs repoLogin).
-export function onFallback(repos, slug, now, name) {
-  for (const r of withOthers(repos).filter((x) => x.slug === slug)) {
-    for (const b of r.batches ?? [r]) {
-      const f = liveSwitch(b.q?.login_fallback, name, now);
-      if (f) return f;
-    }
-  }
-  return null;
-}
-// One Claude login's limit as the Usage screen reads it (limitOf), with the default's limit a fallback
-// switch keeps (fallbackOut): -> { type, at } | null.
+// One Claude login's limit as the Usage screen reads it (limitOf): -> { type, at } | null.
 export const loginLimit = (repos, login, now = Date.now()) =>
-  limitOf({ out: holdOut(repos, login, now) ?? fallbackOut(repos, login, now), reading: readUsage({ dirs: stateDirs({ self: usageDir() }), login, now }) }, now);
+  limitOf({ out: holdOut(repos, login, now), reading: readUsage({ dirs: stateDirs({ self: usageDir() }), login, now }) }, now);
 // An OpenCode Go subscription's limit, the window the start gate holds it on (go-usage.mjs goFullWindow).
 //   -> { type, at } (`at` epoch seconds) | null
 function goLimit(x, now) {
@@ -3778,11 +3722,8 @@ function goLimit(x, now) {
 // Each subscription at its limit that repos run on, earliest reset first (the default first on a tie):
 //   -> [{ x, limit, repos }], `repos` the repo-table rows whose subscription is that login, the most
 //   tickets ready first.
-// `fb`: the fallback repos following the default start on instead; null when `repos` leaves them out.
-export function waitingFor(t, repos, fb = fallbackFree(t)) {
-  // A repo following the Claude default runs on the fallback while the default is full, unless that is
-  // full too. A repo on an OpenCode Go subscription has no fallback.
-  const on = (x) => repos.filter((r) => (r.sub?.login ?? r.sub?.go)?.dir === x.login.dir && !(fb && x.tool === 'claude' && r.sub.source === 'default'))
+export function waitingFor(t, repos) {
+  const on = (x) => repos.filter((r) => (r.sub?.login ?? r.sub?.go)?.dir === x.login.dir)
     .sort((a, b) => b.ready - a.ready || a.name.localeCompare(b.name));
   return [...t.claude, ...t.all.filter((x) => x.tool === GO)].filter((x) => x.limit).map((x) => ({ x, limit: x.limit, repos: on(x) }))
     .filter((w) => w.repos.length)
@@ -3884,8 +3825,7 @@ function otherLines(x, now) {
 // subscription list` gives it: each window it has as { pct, resets_at (epoch ms or null), status }, null
 // with no reading of it, and the windows it lacks in `none`; `why` where its reading cannot be read; the
 // workers running on it ({ local, cloud }, null where desk does not count them, as for a Codex login); and
-// its limit while one holds ({ type, at }, epoch ms), the default's that a fallback switch keeps too
-// (fallbackOut). `plan_label` and `model_label` are the PLAN and MODEL cells' words. `checked` is the
+// its limit while one holds ({ type, at }, epoch ms). `plan_label` and `model_label` are the PLAN and MODEL cells' words. `checked` is the
 // account check's Map by checkKey: `unusable` is then { label, why } for a login desk won't use, else null.
 //   -> [{ n, plan_label, model_label, unusable, reading, workers, limit }]
 export function subscriptionUsageJson(repos, { now = Date.now(), checked = null } = {}) {
@@ -3896,7 +3836,7 @@ export function subscriptionUsageJson(repos, { now = Date.now(), checked = null 
       const u = windowRead(x, k, now);
       reading[k] = u ? { pct: u.pct, resets_at: u.at, status: u.status ?? null } : null;
     }
-    const kept = x.tool === 'codex' ? x.out : x.tool === 'claude' ? fallbackOut(repos, x.login, now) : null;
+    const kept = x.tool === 'codex' ? x.out : null;
     // With accounts pinned, a row desk won't use names no tier: its folder's may be another account's.
     const plan = planText(unusable(x) && x.multi ? { ...x, plan: null } : x);
     return { n: x.n, plan_label: plan, model_label: modelRun(x)[0], unusable: unusableJson(x), reading, workers: x.workers ?? null, limit: limitJson(x.limit ?? kept) };
@@ -3911,7 +3851,7 @@ function unusableJson(x) {
 }
 // The line under a Claude login used to full (full-use.mjs note): until when, and that f ends it.
 const fullLines = (x, now) => ((n) => (n ? [segLine([[' '.repeat(2 + U_NO), null], [n[0], WARN], [n[1], GREY]])] : []))(Full.note(x, now));
-// Whether a row is a role's default, as numberRows set it. Claude's fallback is neither.
+// Whether a row is a role's default, as numberRows set it.
 const codesAll = (x) => !!x.codes;
 const reviewsAll = (x) => !!x.reviews;
 // A CODING or REVIEWS cell: ◉ all on the role's default, ● n repos where repos pin the role to it, else ○.
@@ -3970,7 +3910,7 @@ export function loginRow(x, now, cols = usageCols(null)) {
     ...fitCell([[cut(plan ?? '—', U_PLAN - 1), plan ? null : GREY]], U_PLAN), ...fitCell([[cut(m, cols.model - 1), mk]], cols.model),
     ...fitCell([roleCell(codesAll(x), x.pins?.coding ?? x.use?.pinned ?? [])], U_ROLE), ...fitCell([roleCell(reviewsAll(x), x.pins?.reviews ?? [])], U_ROLE), ...windows];
   const sub = { n: x.n ?? null, tool: x.tool, login: x.login, name: subName(x), codes: codesAll(x), reviews: reviewsAll(x),
-    running: x.workers ? x.workers.local + (x.workers.cloud ?? 0) : null, no, model: x.model ?? null, fullUntil: x.fullUntil ?? null, weekEnds: Full.weekEnds(x, now), switches: !!x.switches };
+    running: x.workers ? x.workers.local + (x.workers.cloud ?? 0) : null, no, model: x.model ?? null, fullUntil: x.fullUntil ?? null, weekEnds: Full.weekEnds(x, now) };
   return { id: rowId(x), segs: segs.filter(([s]) => s), line: segText(segs), login: x.login, check: x.check, use: x.use, fix: x.tool === GO ? null : fixCommand(x), sub };
 }
 const usageHead = (cols) => bold(`  ${pad('#', U_NO)}${pad('SUBSCRIPTION', cols.name)}${pad('PLAN', U_PLAN)}${pad('MODEL', cols.model)}${pad('CODING', U_ROLE)}${pad('REVIEWS', U_ROLE)}`
@@ -4098,22 +4038,13 @@ const repoHint = () => segLine([['  Select a repo and press ', GREY], ['c', BOLD
 
 // The line under the tabs: the coding default at its limit, the repos that wait for it, their ready
 // tickets and when they start (board 6); else an account whose sign-in was switched to another, which
-// desk can't use; else which subscription codes and which reviews. Short of its limit, a default past the
-// switch to the fallback (t.fallbackAt, the lowest figure) says which login new work starts on.
-// Claude's fallback login's row while it has room and desk can use it, else null: past the switch share
-// itself, it takes no new work, as the pass decides (fallback-login.mjs fallbackPast).
-const switchAt = (t) => t.fallbackAt?.[0] ?? FALLBACK_AT_DEFAULT;
-const pastSwitch = (t, x, now) => (switchAt(t) < 100 ? fullWindow(x.reading, now, switchAt(t)) : null);
-const fallbackFree = (t, now = Date.now()) => t.claude.find((x) => x.use?.isFallback && !x.limit && !unusable(x) && !pastSwitch(t, x, now)) ?? null;
+// desk can't use; else which subscription codes and which reviews.
 // A subscription named as the headline names it: its number and plan bold, then its account.
 const subRuns = (x) => { const [a, b] = subParts(x); return [[a, BOLD], [` (${b})`, null]]; };
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 function usageHeadline(t, now) {
   const def = t.all.find(codesAll);
   const l = def?.limit;
-  // Only the Claude default falls back.
-  const fb = def?.tool === 'claude' ? fallbackFree(t, now) : null;
-  if (l && fb) return segLine([...subRuns(def), [` has used its ${limitWord(l.type)} allowance. New work of the repos following it starts on `, null], ...subRuns(fb), [', the fallback, until it has room.', null]]);
   if (l) {
     const w = waitingFor(t, t.repos).find((x) => x.x === def);
     const ready = w ? w.repos.reduce((a, r) => a + r.ready, 0) : 0;
@@ -4121,12 +4052,6 @@ function usageHeadline(t, now) {
     const tail = w ? `${plural(w.repos.length, 'repo')} wait${w.repos.length === 1 ? 's' : ''} ${at ? `until ${at}` : 'until its limit lifts'}, with ${plural(ready, 'ticket')} ready.`
       : `No repo waits for it. It resets ${at ? `at ${at}` : 'once its limit lifts'}.`;
     return segLine([['▲ ', WARN], ...subRuns(def), [` has used its ${limitWord(l.type)} allowance. ${tail}`, null]]);
-  }
-  const past = def?.tool === 'claude' && t.claude.some((x) => x.use?.isFallback) ? pastSwitch(t, def, now) : null;
-  if (past) {
-    const at = [...subRuns(def), [`, the coding default, is at ${past.pct}% of its ${limitWord(past.type)} limit, past the switch to the fallback at ${switchAt(t)}%. `, null]];
-    return segLine(fb && !t.fallbackUntrusted ? [...at, ['New work of the repos following it starts on ', null], ...subRuns(fb), [', the fallback, until it resets.', null]]
-      : [...at, ['New work stays on it, as the fallback has no room to take it.', null]]);
   }
   const wrong = t.claude.find((x) => x.check?.state === 'wrong account');
   if (wrong) return segLine([[loginLabel(wrong.login), BOLD], ["'s sign-in was switched to another account, so desk has stopped using it.", GREY]]);

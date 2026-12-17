@@ -224,8 +224,8 @@ re-running a ticket from scratch.
   reports `paused on the usage limit: <TICKET> on <limit> until <reset>`, and never stops it as
   wedged or marks it failed. While a limit holds, the batch holds every spawn and resume. A limit
   with a known reset time lifts at that time, and no probe is made of its login before then, by a
-  pass or by desk-q: when new work moves to the fallback login, the pass notes the default's limit
-  beside its probe stamp (`probe.<login>.until`), since no worker paused there holds its probe. For one
+  pass or by desk-q: when a paused worker moves to another login, the pass notes the limit it left
+  beside that login's probe stamp (`probe.<login>.until`), since no worker paused there holds its probe. For one
   that names no reset, each pass makes one probe call (`usage-probe.mjs`), or, when another pass or
   desk-q started one on that login under a minute ago, waits for that one's answer instead. A login
   marked signed out (a probe refused with HTTP 401 or 403, or a sign-in check finding it signed out)
@@ -250,45 +250,24 @@ re-running a ticket from scratch.
   subscription changed waits only for that login's own limit, without holding the batch. To move a
   repo's new work elsewhere, the person changes its subscription or the default (`desk-env
   subscription set`, desk-q view 6's `d`), and the next worker starts there.
-- **A repo following the default starts new work on the fallback while the default is full.** Where
-  one Claude login is `fallback` (a row an older desk wrote: `logins set … fallback` is now refused, and
-  `desk-env subscription fallback` names other vendors instead), a pass that finds the
-  default at its 5-hour or 7-day limit, held by a refused preflight or a paused worker, or past the
-  usage pacing headroom starts new sessions on the fallback (`fallback-login.mjs`). A pass that meets
-  the limit itself, at a preflight refused on the default or a worker it finds paused there, moves to
-  the fallback there and then, and starts a refused new session on it in the same pass. The pass logs the
-  switch and its reason under ADVANCED, records it on the queue (`login_fallback`) until that limit
-  lifts, and logs the switch back once the default has room. A spawn line names the login
-  (`login=<name> (fallback)`), and desk-q's row says `on fallback <account>`. A worker paused at the
-  default's limit then has its work committed and is requeued as a fresh session on the fallback,
-  at the stage it stopped in, from a handoff desk builds from its transcript in the default's
-  projects folder (its stage, WIP commit and files, last messages, task list and last command, with
-  no call on the default; `move-handoff.mjs`). Where the transcript cannot be read it starts from its
-  handoff stage and WIP commit alone, as before, and the pass's line says why. Each move's line names
-  the ticket, the stage, the WIP commit and whether a handoff was carried, and desk-q's row says
-  `moved off login <name>` until the worker passes that stage. A red-main repair paused there starts a
-  new repair session on the fallback. An unfinished fix try moves too, its worktree left as its
-  worker left it for the same try's fresh worker, and so does a feature base's conflict, epic PR
-  review or promotion check try, ended spending no try and started again on the fallback. The
-  default's reset each moved worker was paused until is noted, so no probe of the default runs before
-  it. A running session is never switched to another login mid-session: it is moved only once it has
-  ended at the limit. Where config §3b "Switch to the fallback login at %" is under `100` and the
-  default passes it short of its limit, each worker still running on the default is sent the
-  mid-stage handoff signal once (`desk/bin/pass/share-handoff-run.mjs`, read by `hooks/desk-handoff.py` as the
-  context threshold crossed), so it writes its own handoff while the default has usage left, and its
-  next session starts on the fallback from that briefing. A repo pinned to an email never falls back, and with no fallback, or a fallback that is
-  signed out, signed in to the default's own account, or at its own limit too, the workers wait for
-  the reset as above.
+- **Desk never moves work to a second Claude login.** A Claude row an older desk stored as `fallback`
+  reads as unused, and the next write of subscriptions.md (`desk-env logins list` or `migrate`, or
+  desk-q view 6 opening) stores it as `unused`. The pass says once a batch, under ADVANCED, `login:
+  <name> is no longer a fallback`, and clears a switch an older pass recorded on the queue
+  (`login_fallback`). A worker paused on that login, or one a ticket row says started on the fallback,
+  is requeued as a fresh session on the repo's subscription from a handoff built from its transcript
+  (`move-handoff.mjs`), whatever `paused-login-move` says, once nothing holds the repo's login; a
+  worker still running there finishes its stage first. `desk-env subscription fallback` saves the
+  vendors a later release moves work to.
 - **A queue from before subscriptions is cleaned up on its first pass.** A record a pass from before
   left, of a login set aside at its limit or of a ticket waiting to move to another login, is
   cleared, and that ticket resumes its own session on its own login, as a paused worker does.
 - **The pass's own model calls run on the repo's subscription too.** The decider, triage and its
   lane challenge, epic planning's headless calls, and the finders' and follow-steps' calls start on the
-  login the repo's new workers start on (`call-login.mjs`): its subscription, or its fallback login
-  while the fallback rule has moved new work there, never on another login with more room. At that
-  login's limit no decider starts and its items wait for the next one, while triage and epic planning
-  still run on it; a triage stopped at a limit names the login it ran on and the one the fallback rule
-  picks. A subscription no
+  login the repo's new workers start on (`call-login.mjs`): its subscription, never on another login
+  with more room. At that login's limit no decider starts and its items wait for the next one, while
+  triage and epic planning still run on it; a triage stopped at a limit names the login it ran on. A
+  subscription no
   login here is signed in to runs none of them: triage fails naming it, and none falls back to
   another login.
 - **A worker never reaches the orchestrator.** It runs with no setting sources, often on another

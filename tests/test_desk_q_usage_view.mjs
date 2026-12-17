@@ -578,8 +578,9 @@ L.done();
 for (const slug of ['acme__pr-ninja', 'acme__forewatt', 'acme__desk-skills']) { config(slug, false); rmSync(join(env.DESK_HOME, 'repos', slug), { recursive: true, force: true }); }
 config('acme__web', 'work@example.test');
 
-// ---- issue-1818 AC4: the default past a switch share below 100, short of its limit, with work the fallback.
-// solo and api follow the default and switch at 95%; the headline says which login new work starts on.
+// ---- DS-1724: a row an older desk stored as `fallback`, and an old switch share row, with the default
+// at 96% of its week: desk never moves work to a second Claude login, so the headline is the usual one
+// and no fallback is named anywhere.
 const subsBefore = subsText();
 subscriptions([ROWS[0], ['claude', 'work', '~/.claude-logins/work', 'fallback'], ...ROWS.slice(2)]);
 const switchAt95 = (slug) => { const p = join(env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md'); writeFileSync(p, `${readFileSync(p, 'utf8')}| Switch to the fallback login at % | \`95\` | \`95\` |\n`); };
@@ -591,15 +592,12 @@ claudeReading('work', [0.20, at(24, 13, 20)], [0.30, at(26, 9, 0)], 2 * MIN);
 // The headline, from the line under the tabs to the blank line after it, its wrapped lines joined.
 const headline = (fr) => fr.slice(3, fr.indexOf('', 3)).join(' ');
 L = await usage();
-t('issue-1818 AC4 the default past the switch: the headline says new work starts on the fallback', headline(L.frame()),
-  '#1 Claude Ultra (me@example.test), the coding default, is at 96% of its weekly limit, past the switch to the fallback at 95%. New work of the repos following it starts on #2 Claude Max 5x (work@example.test), the fallback, until it resets.');
-// web is pinned to work, so its CODING reads as any pinned row's: no ◎ fallback.
-t('DS-1280 the fallback reads as any other row, with no ◎ fallback', `${useOf(L.frame(), 'work@example.test')} | ${reviewsOf(L.frame(), 'work@example.test')} | ${L.frame().some((l) => l.includes('◎'))}`, '● 1 repo | ○ | false');
-L.done();
-claudeReading('work', [0.20, at(24, 13, 20)], [0.97, at(26, 9, 0)], 3 * MIN);
-L = await usage();
-t('issue-1818 AC4 the fallback past the switch too: the headline says new work stays on the default', headline(L.frame()),
-  '#1 Claude Ultra (me@example.test), the coding default, is at 96% of its weekly limit, past the switch to the fallback at 95%. New work stays on it, as the fallback has no room to take it.');
+t('DS-1724 the default past an old switch share: the usual headline, no fallback', headline(L.frame()),
+  'Coding uses #1 Claude Ultra (me@example.test). Reviews use #3 Codex (codexmain). Press c or r on a row to change either.');
+// The one line that may say the word is view 6's own migration of the row: `fallback -> unused`.
+t('DS-1724 no line names a fallback, beyond migrating the row to unused', L.frame().filter((l) => /fallback/i.test(l) && !/fallback -> unused/.test(l)).join(' / '), '');
+// web is pinned to work, so its CODING reads as any pinned row's.
+t('DS-1280 the retired fallback reads as any other row, with no ◎ fallback', `${useOf(L.frame(), 'work@example.test')} | ${reviewsOf(L.frame(), 'work@example.test')} | ${L.frame().some((l) => l.includes('◎'))}`, '● 1 repo | ○ | false');
 L.done();
 writeFileSync(env.DESK_SUBSCRIPTIONS, subsBefore);
 repo();
