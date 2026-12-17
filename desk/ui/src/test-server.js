@@ -21,3 +21,8 @@ export function stubServer(snapshot) {
   s.send = (event, data) => act(() => { for (const es of s.streams) es.on[event]?.({ data: JSON.stringify(data) }); });
   return s;
 }
+
+// The snapshot's fallback_chain as fallback-chain.mjs gives it: the order on, OpenCode Go then Codex, Claude in use.
+export const fallbackChain = ({ state = {}, ...more } = {}) => ({ on: true, order: ['go', 'codex'], problem: null,
+  vendors: [{ vendor: 'go', label: 'OpenCode Go', usable: true, why: null }, { vendor: 'codex', label: 'Codex', usable: true, why: null }],
+  state: { active: null, since: null, claude_back_at: null, hold: null, skipped: [], updated_at: null, ...state }, ...more });

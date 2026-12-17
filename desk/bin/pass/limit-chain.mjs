@@ -24,21 +24,32 @@ export async function walkChain({ fallback, subs, goGate, codexState, now = Date
   const skipped = [];
   for (const vendor of fallback?.order ?? []) {
     const sub = fallbackSubscription(subs, vendor);
-    if (!sub) { skipped.push({ vendor, why: `no ${vendor === 'go' ? 'OpenCode Go' : 'Codex'} subscription on this computer`, at: null }); continue; }
+    const before = vendorSkip(vendor, sub, { now });
+    if (before) { skipped.push({ vendor, ...before }); continue; }
+    // eslint-disable-next-line no-await-in-loop
+    const gate = vendor === 'go' ? await goGate(sub) : null;
+    const s = vendorSkip(vendor, sub, { gate, codex: vendor === 'codex' ? codexState(sub) ?? {} : null, now });
+    if (s) { skipped.push({ vendor, ...s }); continue; }
     const label = subTitle(sub);
-    if (vendor === 'go') {
-      if (!isGoModel(sub.model)) { skipped.push({ vendor, why: `${label} has ${sub.model ? `${sub.model}, not an OpenCode Go model` : 'no model chosen'}`, at: null }); continue; }
-      // eslint-disable-next-line no-await-in-loop
-      const gate = await goGate(sub);
-      if (gate?.why) { skipped.push({ vendor, why: `${label} ${gate.kind === 'limit' ? 'is ' : 'has '}${gate.why}`, at: gate.kind === 'limit' ? iso(gate.resetsAt ?? null) : null }); continue; }
-      return { pick: { vendor, sub, label, gate: { ...gate, sub, why: null, kind: null } }, skipped };
-    }
-    const c = codexState(sub) ?? {};
-    if (c.unusable) { skipped.push({ vendor, why: `${label} ${c.unusable}`, at: null }); continue; }
-    if (c.until && c.until * 1000 > now) { skipped.push({ vendor, why: `${label} is at its usage limit until ${resetText(c.until)}`, at: iso(c.until) }); continue; }
-    return { pick: { vendor, sub, label }, skipped };
+    return { pick: vendor === 'go' ? { vendor, sub, label, gate: { ...gate, sub, why: null, kind: null } } : { vendor, sub, label }, skipped };
   }
   return { pick: null, skipped };
+}
+// Why `vendor`'s subscription `sub` (fallbackSubscription's) cannot take new coding work, from what was
+// read of it, or null: the walk's one rule, which desk-q and the Desk app's chain (fallback-chain.mjs)
+// read too. With neither `gate` (goStartGate's { why, kind, resetsAt }) nor `codex` (codexState's
+// { unusable, until }) it judges only what needs no reading.   -> { why, at } | null
+export function vendorSkip(vendor, sub, { gate = null, codex = null, now = Date.now() } = {}) {
+  if (!sub) return { why: `no ${vendor === 'go' ? 'OpenCode Go' : 'Codex'} subscription on this computer`, at: null };
+  const label = subTitle(sub);
+  if (vendor === 'go') {
+    if (!isGoModel(sub.model)) return { why: `${label} has ${sub.model ? `${sub.model}, not an OpenCode Go model` : 'no model chosen'}`, at: null };
+    if (gate?.why) return { why: `${label} ${gate.kind === 'limit' ? 'is ' : 'has '}${gate.why}`, at: gate.kind === 'limit' ? iso(gate.resetsAt ?? null) : null };
+    return null;
+  }
+  if (codex?.unusable) return { why: `${label} ${codex.unusable}`, at: null };
+  if (codex?.until && codex.until * 1000 > now) return { why: `${label} is at its usage limit until ${resetText(codex.until)}`, at: iso(codex.until) };
+  return null;
 }
 
 // This pass's decision, as fallback-state.mjs records it, and the line a switch says (null when

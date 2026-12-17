@@ -86,7 +86,7 @@ t('AC2 ops@studia.example is pinned by studia-web and ai-agents', [byEmail(s.cla
 const S = await import(join(BIN, 'desk-ui-settings.mjs'));
 t('each badge is badgeOf\'s, the rule Settings draws with', s.claude.map((x) => x.badge),
   s.claude.map((x) => S.badgeOf({ default: x.is_default, off: x.off, pinned: x.pinned })));
-t('with no fallback login there is none', s.fallback, null);
+t('DS-1724 (f) the snapshot names no fallback login', 'fallback' in s, false);
 t('AC2 each repo names the account it runs on', s.repos.map((r) => [r.name, r.email, r.source, r.known]), [
   ['ai-agents', 'ops@studia.example', 'row', true], ['desk-skills', 'ben@studia.example', 'default', true],
   ['studia-reports', 'old@studia.example', 'unknown email', false], ['studia-web', 'ops@studia.example', 'row', true]]);
@@ -108,23 +108,22 @@ t('AC3 desk-skills waits for ben@studia.example with its ready tickets, until th
   s.waiting, [{ email: 'ben@studia.example', name: 'personal', type: 'seven_day', at: at(31, 8, 0) * 1000, repos: [{ name: 'desk-skills', ready: 3 }], back: false, via: null }]);
 
 // ---- DS-1724: the same limit with spare stored as Claude's fallback by an older desk. Desk never moves
-// work to a second Claude login, so spare is unused, desk-skills waits for the default, and the keys the
-// Desk app reads stay: `fallback` null, `is_fallback` and `on_fallback` false, even with a switch an
-// older pass recorded on the queue.
+// work to a second Claude login, so spare is unused and desk-skills waits for the default, even with a
+// switch an older pass recorded on the queue. The old keys `fallback`, `is_fallback` and `on_fallback` are gone.
 subscriptions([['claude', 'personal', '~/.claude-logins/personal', 'ben@studia.example', 'default'],
   ['claude', 'work', '~/.claude-logins/work', 'ops@studia.example', 'unused'],
   ['claude', 'spare', '~/.claude-logins/spare', 'ben@personal.example', 'fallback']]);
 const switched = { since: new Date(FIXED - 60 * MIN).toISOString(), login: 'spare', why: 'at the 7-day limit', type: 'seven_day', resets_at: at(31, 8, 0), share: false };
 queue('studia__desk-skills', 3, { login_fallback: switched });
 s = Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED });
-t('DS-1724 a retired fallback reads Unused, never Fallback', [byEmail(s.claude, 'ben@personal.example').badge, byEmail(s.claude, 'ben@personal.example').is_fallback], ['Unused', false]);
-t('DS-1724 the snapshot keeps fallback (null) and on_fallback (false) for the app', [s.fallback, s.repos.map((r) => r.on_fallback)], [null, [false, false, false, false]]);
+t('DS-1724 a retired fallback reads Unused, never Fallback', byEmail(s.claude, 'ben@personal.example').badge, 'Unused');
+t('DS-1724 (f) the snapshot carries no fallback, is_fallback or on_fallback key', [s, ...s.claude, ...s.repos].some((o) => ['fallback', 'is_fallback', 'on_fallback'].some((k) => k in o)), false);
 t('DS-1724 desk-skills waits for the default, whatever an older switch record says', s.waiting,
   [{ email: 'ben@studia.example', name: 'personal', type: 'seven_day', at: at(31, 8, 0) * 1000, repos: [{ name: 'desk-skills', ready: 3 }], back: false, via: null }]);
 queue('studia__desk-skills', 3);
 const settingsRows = S.subscriptionsView(Q.usageViewJson(Q.loadRepos(FIXED), { now: FIXED }).logins).rows;
 t('DS-1724 Settings badges it Unused too', settingsRows.find((r) => r.email === 'ben@personal.example')?.badge, 'Unused');
-t('DS-1724 the usage view keeps fallback false on every login', Q.usageViewJson(Q.loadRepos(FIXED), { now: FIXED }).logins.every((l) => l.fallback === false), true);
+t('DS-1724 (f) the usage view carries no fallback key on any login', Q.usageViewJson(Q.loadRepos(FIXED), { now: FIXED }).logins.some((l) => 'fallback' in l), false);
 claudeReading('personal', [0.32, at(26, 13, 10)], [0.88, at(1 + 30, 8, 0)]);
 
 // ---- every Claude login set off: the default is off, and the repos on it cannot start work
