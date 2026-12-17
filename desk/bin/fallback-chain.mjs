@@ -8,6 +8,8 @@
 // `vendors` is in the order. A vendor is unusable, with `why`, when this computer has no subscription for
 // it, the pass would skip it (pass/limit-chain.mjs vendorSkip, on what can be read without a network
 // call), or the pass's last run skipped it.
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import * as E from './desk-env.mjs';
 import * as L from './logins.mjs';
 import { EMPTY, fallbackStatePath, readFallbackState } from './fallback-state.mjs';
@@ -21,22 +23,33 @@ export const VENDOR_LABEL = Object.freeze({ go: L.KIND_LABEL[L.GO], codex: L.KIN
 // pass's start gate (go-usage.mjs goStartGate) gives it, its key read from its file rather than checked
 // with OpenCode, and a model whose allowance cannot be read held too, as the worker refuses it
 // (worker-endpoint.mjs subscriptionAccount); a Codex login asked whether it is signed in as the pass
-// asks (logins.mjs checkLogin, which runs codex, so its answer is kept CODEX_CHECK_MS), with its own
-// limit. Read here so a test can give its own.
+// asks (`codex login status`, as logins.mjs checkLogin runs it), with its own limit. Read here so a test
+// can give its own.
 const readings = {
   go: (sub, now) => goUsageBySubscription({ subs: [sub], now })[0]?.reading ?? null,
   goLimit: (sub) => subscriptionLimit(sub),
   codex: (sub, now) => codexReading(sub, now).until ?? undefined,
-  codexLogin: (sub, now) => {
-    const k = checked.get(sub.dir);
-    if (k && now - k.at < CODEX_CHECK_MS) return k.c;
-    const c = L.checkLogin(sub);
-    checked.set(sub.dir, { at: now, c });
-    return c;
-  },
+  codexLogin: (sub, now) => codexLoginKept(sub, now),
 };
+// The snapshot is built on the Desk server's event loop, so the sign-in check never runs inline: it
+// runs in the background at most every CODEX_CHECK_MS, and until its first answer the login reads as
+// signed in while its auth.json is there. The answer is kept for the next build.
 const CODEX_CHECK_MS = 5 * 60 * 1000;
 const checked = new Map();
+function codexLoginKept(sub, now) {
+  const k = checked.get(sub.dir);
+  if (!k || (!k.running && now - k.at >= CODEX_CHECK_MS)) {
+    const entry = { at: now, running: true, c: k?.c ?? null };
+    checked.set(sub.dir, entry);
+    // Unreferenced, with no pipes, so a one-shot reader (desk-q --json) exits without waiting for it.
+    const done = (c) => { entry.running = false; entry.c = c; };
+    const child = spawn('codex', ['login', 'status'], { env: L.loginEnv(sub, process.env), stdio: 'ignore', timeout: 20_000 });
+    child.on('error', () => done({ state: 'error', why: 'could not run codex' }));
+    child.on('exit', (code, signal) => done(signal ? { state: 'error', why: 'codex did not answer within 20s' } : code === 0 ? { state: 'signed in' } : { state: 'signed out' }));
+    child.unref();
+  }
+  return checked.get(sub.dir).c ?? { state: existsSync(L.codexAuthPath(sub)) ? 'signed in' : 'signed out' };
+}
 function goGate(sub, now, read) {
   const k = L.readKey(sub.dir);
   if (k.why) return { why: `no key desk can use: ${k.why}`, kind: 'key', resetsAt: null };
