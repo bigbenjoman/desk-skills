@@ -204,16 +204,23 @@ try {
       q2.c.kill('SIGTERM'); await q2.done;
     }
     // A stopped run that does not leave on SIGTERM (here a wrapper and its pause that ignore it) is
-    // killed once the grace has passed, so it never lingers in the queue.
+    // killed once the follow has passed, so it never lingers in the queue.
     {
       const fake = join(fresh('fake'), 'with-lock.sh');
       writeFileSync(fake, "trap '' TERM\nsleep 60\n");
       const q3 = background(['bash', fake, 'test', '--', 'true']); held.push(q3);
+      // Its pause's pid is taken now: once the wrapper is gone, a pause it left is no longer in its tree.
+      let pause = [];
+      for (let i = 0; i < 150 && !pause.length; i++) { await sleep(100); pause = runProcs(q3).filter((p) => /^sleep 60/.test(p.args)).map((p) => p.pid); }
       const w5 = wait(q3.out, ['--max', '10'], { DESK_WAIT_SKIP_AFTER: '1', DESK_WAIT_STOP_FOLLOW_MS: '1000' });
       const code3 = await Promise.race([q3.done, sleep(STOP_MS).then(() => 'still running')]);
-      t('a stopped run still there after the grace is killed, and desk-wait says so',
-        [/^stopped the queued run \(pid \d+/m.test(w5.out), /it was killed \(pid \d+/.test(w5.err), code3 !== 'still running', runProcs(q3).length], [true, true, true, 0])
-        || console.log(JSON.stringify({ waitSaid: { out: w5.out, err: w5.err, seconds: w5.seconds }, left: runRows(q3) }, null, 1));
+      // A killed pause is reaped by whoever adopted it, so give that a moment before reading it.
+      for (let i = 0; i < 50 && pause.some(alive); i++) await sleep(100);
+      const left = pause.filter(alive);
+      t('a stopped run still there after the follow is killed, its pause too, and desk-wait says so',
+        [/^stopped the queued run \(pid \d+/m.test(w5.out), /it was killed \(pid \d+/.test(w5.err), code3 !== 'still running', pause.length, left], [true, true, true, 1, []])
+        || console.log(JSON.stringify({ waitSaid: { out: w5.out, err: w5.err, seconds: w5.seconds }, left: runRows(q3), pauseLeft: left }, null, 1));
+      for (const pid of left) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
     }
     r.c.kill('SIGTERM'); await r.done;
   }
