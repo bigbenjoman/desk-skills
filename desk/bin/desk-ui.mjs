@@ -2157,8 +2157,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   }
 
   // GET /api/costs/callers?days=7|14: every caller's tokens by day and over the window, from every
-  // session transcript (cache-report.mjs --json), read in a child so the server never waits on it, at most
-  // once per CALLERS_MS for each window; a read already running is shared.
+  // session transcript (cache-report.mjs --json, through its saved index, so only bytes written since the
+  // last read are parsed), read in a child so the server never waits on it, at most once per CALLERS_MS
+  // for each window and only when asked for; a read already running is shared.
   const callers = new Map(); // days -> { at, read: Promise<{ status, body }> }
   async function callersRead(res, params) {
     const days = Number(params.get('days') ?? 14);
