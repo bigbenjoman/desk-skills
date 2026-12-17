@@ -84,7 +84,7 @@ export async function probesDueNow(now) {
 
 // Whether a probe is held now (usage-probe.mjs probeHeld), read in a worker thread too: for a login
 // marked signed out it runs `claude auth status` synchronously, which would hold the server's requests
-// for as long as the Claude CLI takes to start (DS-1723 AC3). `p` is a due probe ({ login, now }).
+// for as long as the Claude CLI takes to start. `p` is a due probe ({ login, now }).
 export async function probeHeldNow(p) {
   const P = await import('./usage-probe.mjs');
   return P.probeHeld({ login: p?.login ?? null, now: p?.now ?? Date.now() });

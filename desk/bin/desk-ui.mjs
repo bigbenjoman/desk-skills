@@ -757,7 +757,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
 
   // Read afresh, as the machine profile is not watched. The revision moves with desk's state, not with
   // the clock or free memory, and is the change stream's. A rebuild still running after SNAPSHOT_WAIT_MS
-  // is not waited out (DS-1723 AC2: answered within 2 s): the model already read is answered, with its
+  // is not waited out (so it answers within 2 s): the model already read is answered, with its
   // time in `at`, and the rebuild's changes reach the window as events after that revision.
   async function snapshot() {
     const m = await feed.current({ fresh: true, within: SNAPSHOT_WAIT_MS });
@@ -770,7 +770,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // changed nothing in it keeps its `at` for up to REREAD_MS (keepWire), while m.at, when it was read,
   // moves. A reread that fails leaves the feed holding the old read, which is refused once m.at is
   // REREAD_MS old, so desk-q reads the files instead. A held listing under REREAD_MS old is answered at
-  // once, never behind a rebuild in flight (DS-1723 AC2: no request waits behind the snapshot's); an
+  // once, never behind a rebuild in flight (no request waits behind the snapshot's); an
   // older one waits on its reread for SNAPSHOT_WAIT_MS at most, as /api/snapshot does.
   async function model(res, query) {
     try {

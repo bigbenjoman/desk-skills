@@ -8,9 +8,9 @@
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { spawnAsync } from './build-memo.mjs';
 import { uiFailedFile, uiStampFile } from './desk-app.mjs';
 import * as E from './desk-env.mjs';
-import { execOut } from './desk-ui-ticket.mjs';
 import { mainCommitsBetween, readInstalled } from './installed.mjs';
 import { readSubscriptions, tilde } from './logins.mjs';
 import { answerOf as standingAnswerOf } from './standing.mjs';
@@ -146,21 +146,13 @@ export async function readSubscriptionsView(now = Date.now()) {
 // ---- the install (§9.6) -------------------------------------------------------------------------
 
 // git in checkout `dir` as installed.mjs gitIn runs it, { status, stdout }, but as a child the server
-// does not wait on (desk-ui-ticket.mjs execOut): the install view is read on desk-ui's main thread,
+// does not wait on (build-memo.mjs spawnAsync): the install view is read on desk-ui's main thread,
 // where a spawnSync holds every other request for as long as git takes.
-const gitAsync = async (dir, ...a) => {
-  const r = await execOut('git', ['-C', dir, ...a], { timeout: 10_000 });
-  return { status: r.exit, stdout: r.stdout };
-};
+const gitAsync = (dir) => (...a) => spawnAsync('git', ['-C', dir, ...a], { timeout: 10_000 });
 const git = async (dir, ...a) => {
-  const r = await gitAsync(dir, ...a);
+  const r = await gitAsync(dir)(...a);
   return r.status === 0 ? r.stdout.trim() : null;
 };
-// installed.mjs mainCommitsBetween, through gitAsync.
-async function mainCommitsBetweenAsync(dir, from, to) {
-  const n = await gitAsync(dir, 'rev-list', '--first-parent', '--count', `${from}..${to}`);
-  return mainCommitsBetween(() => n, from, to);
-}
 
 // The state line (§9.6): { glyph, text } from what the last pass recorded and main's check on its head.
 // `check` is maintenance.mjs releaseCheck's answer for `head`; `windowOpen`, the maintenance window open,
@@ -194,7 +186,7 @@ export async function installView({ check = null, release = null, updates = null
   const rel = release ?? M.readRelease(M.maintDir());
   const head = src && existsSync(src) ? await git(src, 'rev-parse', '--verify', '-q', 'refs/remotes/origin/main') : null;
   const installed = inst?.commit ?? null;
-  const ahead = head && installed && head !== installed ? await mainCommitsBetweenAsync(src, installed, head) : 0;
+  const ahead = head && installed && head !== installed ? await mainCommitsBetween(gitAsync(src), installed, head) : 0;
   const c = head && installed && head !== installed ? await (check ?? M.releaseCheckAsync)(src, head, M.releaseCheckAsync) : null;
   return {
     checkout: src ? tilde(src) : null,
