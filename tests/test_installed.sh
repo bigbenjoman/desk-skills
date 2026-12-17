@@ -550,12 +550,16 @@ cp "$SRCSH" "$E2/install.sh"; echo v2 > "$E2/desk/bin/x.txt"
 # The Dependencies section runs before the clone, so its required tools are here: claude, and gh signed in.
 mkdir -p "$T/deps-bin" "$T/gh-out"
 printf '#!/bin/sh\nexit 0\n' > "$T/deps-bin/claude"
+printf '#!/bin/sh\nexit 0\n' > "$T/deps-bin/codex"
 printf '#!/bin/sh\necho "  - Token scopes: '"'"'repo'"'"', '"'"'workflow'"'"'"\n' > "$T/deps-bin/gh"
 printf '#!/bin/sh\necho "You are not logged into any GitHub hosts." >&2\nexit 1\n' > "$T/gh-out/gh"
-chmod +x "$T/deps-bin/claude" "$T/deps-bin/gh" "$T/gh-out/gh"
+chmod +x "$T/deps-bin/claude" "$T/deps-bin/codex" "$T/deps-bin/gh" "$T/gh-out/gh"
 out=$(HOME="$T/e2e-home" PATH="$T/deps-bin:$PATH" "${BASH:-bash}" "$E2/install.sh" </dev/null 2>&1); rc=$?
 check "DS-1167 AC2: install.sh itself, with uncommitted changes, installs the clean clone's commit before any install section runs" \
   '[ $rc -eq 0 ] && [ "$(tail -n 1 <<< "$out")" = "RAN $T/e2e-home/.claude/desk/src checkout=$E2 args= x=v1" ] && grep -q "$E2 has uncommitted changes; they are not installed" <<< "$out" && [ "$(grep "^== " <<< "$out")" = "== Dependencies" ]'
+# A prompt skipped before the clone would be lost from the clone run's "Skipped (no terminal)" summary.
+check "DS-1746 the codex-call prompt is left to the clone's run, not asked before the clone" \
+  '! grep -q "Make one real codex call" <<< "$out"'
 out=$(HOME="$T/deps-home" PATH="$T/gh-out:$T/deps-bin:$PATH" "${BASH:-bash}" "$E2/install.sh" </dev/null 2>&1); rc=$?
 check "DS-1746 AC3: a failed dependency check exits 1 before the clean clone, so nothing is copied" \
   '[ $rc -eq 1 ] && grep -q "MISS  gh is not signed in" <<< "$out" && grep -q "required tool(s) missing.*nothing was changed\.$" <<< "$out" && [ ! -e "$T/deps-home/.claude/desk/src" ] && ! grep -q "^RAN" <<< "$out"'

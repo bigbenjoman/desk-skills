@@ -83,7 +83,7 @@ for m in out revoked bad401 limited401; do
     '[ "$missing" = "$((base + 1))" ] && [ $rc -eq 1 ] && [[ "$out" == *"MISS  gh is not signed in. Run: gh auth login"* ]] && [[ "$out" != *"rate-limited"* ]]'
 done
 
-# DS-1746: a required tool hidden from PATH (claude: every folder holding one is left out) exits 1 too.
+# A required tool hidden from PATH (claude: every folder holding one is left out) exits 1 too.
 mkdir -p "$T/gh-only"; cp "$T/bin/gh" "$T/gh-only/gh"
 NOCLAUDE="$T/gh-only"
 IFS=: read -ra dirs <<< "$PATH"

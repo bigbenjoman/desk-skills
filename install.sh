@@ -601,15 +601,6 @@ else
     note "codex --version and codex login status pass even on a seat with no usage left; only a real call proves it."
     if [ "$CHECK_ONLY" = 1 ]; then
       note "no real codex call under --check; run ./install.sh without it, or /desk-setup, to make one"
-    elif PROMPT_ID=codex-call confirm "Make one real codex call to prove it can answer?" 0 \
-        "codex exec --sandbox read-only \"Reply with exactly: CODEX_OK\" </dev/null"; then
-      if out="$(cd "$SRC" && codex exec --sandbox read-only "Reply with exactly: CODEX_OK" </dev/null 2>&1)" \
-          && grep -q CODEX_OK <<< "$out"; then
-        ok "codex answered"
-      else
-        warn "codex did not answer: $(printf '%s' "$out" | tail -n 2 | tr '\n' ' ')"
-        note "run 'codex login' and pick the seat you use for this work; 'start a free trial of Plus' means that seat has no plan"
-      fi
     fi
   fi
 
@@ -673,6 +664,18 @@ if [ "$CHECK_ONLY" = 0 ] && [ -z "${DESK_INSTALL_CHECKOUT:-}" ] && [ "$(resolved
   warn "installing this checkout as it stands (--any-branch): $why"
 fi
 # end clean clone
+
+# After the clean clone, so the run that prints the "Skipped (no terminal)" summary is the one that asks.
+if [ "$CHECK_ONLY" = 0 ] && has codex && PROMPT_ID=codex-call confirm "Make one real codex call to prove it can answer?" 0 \
+    "codex exec --sandbox read-only \"Reply with exactly: CODEX_OK\" </dev/null"; then
+  if out="$(cd "$SRC" && codex exec --sandbox read-only "Reply with exactly: CODEX_OK" </dev/null 2>&1)" \
+      && grep -q CODEX_OK <<< "$out"; then
+    ok "codex answered"
+  else
+    warn "codex did not answer: $(printf '%s' "$out" | tail -n 2 | tr '\n' ' ')"
+    note "run 'codex login' and pick the seat you use for this work; 'start a free trial of Plus' means that seat has no plan"
+  fi
+fi
 
 # ---------------------------------------------------------------------------------------------
 section "Skills  -> ~/.agents/skills, linked into ~/.claude/skills"
