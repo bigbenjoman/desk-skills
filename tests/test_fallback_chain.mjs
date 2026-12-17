@@ -1,9 +1,9 @@
 // suite: the vendor fallback chain (DS-1724 PR d): fallbackChain, desk-q-json's fallback_chain and codes_on, and PUT /api/fallback
-// layer: L2
+// layer: L1
 // covers: desk/bin/fallback-chain.mjs desk/bin/fallback-state.mjs
 // Throwaway HOME, DESK_HOME, DESK_CONFIG_ROOT, machine profile and subscriptions file; nothing reads
 // this computer's own settings. The route runs on a free port of 127.0.0.1.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { scratch } from './scratch.mjs';
 import { call as callPort, freePort } from './local-http.mjs';
@@ -43,54 +43,57 @@ const { writeFallbackState, fallbackStatePath, EMPTY } = await import('../desk/b
 
 const subs = () => E.readSubs(L);
 const NOW = Date.parse('2026-12-17T12:00:00Z');
-const quiet = { go: () => null, codex: () => undefined, goLimit: () => ({ limit: 1 }), codexLogin: () => ({ state: 'signed in' }) };
+const quiet = { go: () => null, codex: () => undefined, goLimit: () => ({ limit: 1 }) };
+// A pass's state written a minute before NOW, skipping nothing.
+const fresh = { ...EMPTY, skipped: [], updated_at: new Date(NOW - 60_000).toISOString() };
 const on = { on: true, order: ['go', 'codex'], problem: null };
 const brief = (c) => c.vendors.map((v) => [v.vendor, v.label, v.usable, v.why]);
 
 // ---- fallbackChain: each vendor of the order with its subscription and whether it can take work
-let c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [] }, now: NOW, read: quiet });
+let c = fallbackChain({ profile: on, subs: subs(), state: fresh, now: NOW, read: quiet });
 t('the chain carries the setting', [c.on, c.order, c.problem], [true, ['go', 'codex'], null]);
 t('both vendors usable, in the order', brief(c), [['go', 'OpenCode Go', true, null], ['codex', 'Codex', true, null]]);
 t('each names the subscription it would use', c.vendors.map((v) => v.subscription?.name), ['go7', 'cx']);
-c = fallbackChain({ profile: { on: false, order: ['codex'], problem: null }, subs: subs(), state: { ...EMPTY, skipped: [] }, now: NOW, read: quiet });
+c = fallbackChain({ profile: { on: false, order: ['codex'], problem: null }, subs: subs(), state: fresh, now: NOW, read: quiet });
 t('off keeps the order, only its vendors listed', [c.on, c.vendors.map((v) => v.vendor)], [false, ['codex']]);
 
 const until = Math.floor(NOW / 1000) + 3600;
-c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [] }, now: NOW,
+c = fallbackChain({ profile: on, subs: subs(), state: fresh, now: NOW,
   read: { ...quiet, go: () => ({ five_hour: { used: 100, resetsAt: until, limited: true } }), codex: () => until } });
 t('a vendor at its own limit is unusable, saying until when, in the pass\'s words', brief(c).map(([v, , u, w]) => [v, u, / until 2026-12-17 13:00 UTC$/.test(w)]),
   [['go', false, true], ['codex', false, true]]);
-c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [] }, now: NOW, read: { ...quiet, codex: () => Math.floor(NOW / 1000) - 10 } });
+c = fallbackChain({ profile: on, subs: subs(), state: fresh, now: NOW, read: { ...quiet, codex: () => Math.floor(NOW / 1000) - 10 } });
 t('a Codex limit already lifted holds nothing', c.vendors[1].usable, true);
 c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [{ vendor: 'go', why: 'OpenCode refused its key' }] }, now: NOW, read: quiet });
 t('a vendor the pass skipped carries the pass\'s why', brief(c)[0], ['go', 'OpenCode Go', false, 'OpenCode refused its key']);
 
 SUBS(null);
-c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [] }, now: NOW, read: quiet });
+c = fallbackChain({ profile: on, subs: subs(), state: fresh, now: NOW, read: quiet });
 t('with no Go row, Go is unusable: none here', brief(c)[0], ['go', 'OpenCode Go', false, 'no OpenCode Go subscription on this computer']);
 SUBS('unused', '-');
-c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [] }, now: NOW, read: quiet });
+c = fallbackChain({ profile: on, subs: subs(), state: fresh, now: NOW, read: quiet });
 t('a Go row with no model is unusable, in the pass\'s words', [c.vendors[0].usable, /has no model chosen/.test(c.vendors[0].why)], [false, true]);
 SUBS('unused', 'anthropic/claude-x');
-c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [] }, now: NOW, read: quiet });
+c = fallbackChain({ profile: on, subs: subs(), state: fresh, now: NOW, read: quiet });
 t('a Go row whose model is not an OpenCode Go one is unusable', [c.vendors[0].usable, /not an OpenCode Go model/.test(c.vendors[0].why)], [false, true]);
 SUBS('unused');
-c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [] }, now: NOW, read: { ...quiet, goLimit: () => ({ why: 'no bench report ran the model' }) } });
+c = fallbackChain({ profile: on, subs: subs(), state: fresh, now: NOW, read: { ...quiet, goLimit: () => ({ why: 'no bench report ran the model' }) } });
 t('a Go model whose allowance cannot be read is unusable, as the worker refuses it', /has no readable allowance \(no bench report ran the model\)$/.test(c.vendors[0].why), true);
-c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [] }, now: NOW, read: { ...quiet, go: () => ({ why: 'its allowance cannot be read: no plan' }) } });
+c = fallbackChain({ profile: on, subs: subs(), state: fresh, now: NOW, read: { ...quiet, go: () => ({ why: 'its allowance cannot be read: no plan' }) } });
 t('a Go reading that cannot be read is held, as the start gate holds it', [c.vendors[0].usable, /unreadable, so held as at its limit/.test(c.vendors[0].why)], [false, true]);
 SUBS('unused');
-c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [] }, now: NOW, read: { ...quiet, codexLogin: () => ({ state: 'signed out' }) } });
-t('a Codex login not signed in is unusable', [c.vendors[1].usable, /is signed out/.test(c.vendors[1].why)], [false, true]);
-c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [] }, now: NOW, read: { ...quiet, codexLogin: () => ({ state: 'error', why: 'codex not found' }) } });
-c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [] }, now: NOW, read: { ...quiet, codexLogin: () => ({ state: 'pending' }) } });
-t('a Codex login whose sign-in check has not answered is not checked, never usable', [c.vendors[1].usable, c.vendors[1].checked, c.vendors[1].why], [false, false, 'checking sign-in']);
-t('every answered vendor is checked', c.vendors[0].checked, true);
-const { codexLogin: _asked, ...unasked } = quiet;
-c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [] }, now: NOW, read: unasked });
-t('a one-shot read, before the background check answers, shows Codex as not checked', [c.vendors[1].usable, c.vendors[1].checked], [false, false]);
-c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [] }, now: NOW, read: { ...quiet, codexLogin: () => ({ state: 'error', why: 'codex not found' }) } });
-t('a Codex login that could not be checked is unusable, as the pass skips it', c.vendors[1].why?.endsWith('could not be checked (codex not found)'), true);
+c = fallbackChain({ profile: on, subs: subs(), state: fresh, now: NOW, read: quiet });
+t('every vendor a recent pass has looked at is checked', c.vendors.map((v) => [v.usable, v.checked]), [[true, true], [true, true]]);
+renameSync(join(codexDir, 'auth.json'), join(codexDir, 'auth.json.off'));
+c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [] }, now: NOW, read: quiet });
+t('a Codex login with no auth.json is signed out, whatever the pass state', [c.vendors[1].usable, c.vendors[1].checked, /is signed out$/.test(c.vendors[1].why)], [false, true, true]);
+renameSync(join(codexDir, 'auth.json.off'), join(codexDir, 'auth.json'));
+c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [] }, now: NOW, read: quiet });
+t('a Codex login no pass has looked at is not checked, never usable', [c.vendors[1].usable, c.vendors[1].checked, c.vendors[1].why], [false, false, 'checking sign-in']);
+c = fallbackChain({ profile: on, subs: subs(), state: { ...fresh, updated_at: new Date(NOW - 60 * 60_000).toISOString() }, now: NOW, read: quiet });
+t('nor one whose pass state is an hour old', [c.vendors[1].usable, c.vendors[1].checked], [false, false]);
+c = fallbackChain({ profile: on, subs: subs(), state: { ...fresh, skipped: [{ vendor: 'codex', why: '#1 codex cx is signed out' }] }, now: NOW, read: quiet });
+t('a Codex login the pass skipped is unusable with the pass\'s why, and checked', [c.vendors[1].usable, c.vendors[1].checked, c.vendors[1].why], [false, true, '#1 codex cx is signed out']);
 
 // ---- newestFallbackState: the newest of the repos' state folders
 const sa = join(T, 'state-a'), sb = join(T, 'state-b');

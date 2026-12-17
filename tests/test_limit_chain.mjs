@@ -22,12 +22,8 @@ import {
   startPick,
   taskPick,
 } from '../desk/bin/pass/start-login.mjs';
-import {
-  mkdtempSync,
-  rmSync,
-} from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { scratch } from './scratch.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -170,13 +166,12 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
 
 // The state file: written each pass, read back with its defaults.
 {
-  const dir = mkdtempSync(join(tmpdir(), 'chain-'));
+  const dir = scratch('chain-');
   const path = join(dir, 'fallback-state.json');
   t('no file reads as nothing active', j(readFallbackState(path).active), 'null');
   writeFallbackState({ active: 'go', since: 'a', claude_back_at: 'b', hold: null, skipped: [{ vendor: 'codex', why: 'x' }] }, path, new Date(NOW));
   const r = readFallbackState(path);
   t('a written state reads back', j([r.active, r.since, r.skipped.length, r.updated_at]), j(['go', 'a', 1, new Date(NOW).toISOString()]));
-  rmSync(dir, { recursive: true, force: true });
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

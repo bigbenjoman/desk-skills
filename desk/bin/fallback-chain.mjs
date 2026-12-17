@@ -5,58 +5,37 @@
 //
 // fallbackChain({ profile, subs, state, now }) ->
 //   { on, order, problem, vendors: [{ vendor, label, usable, why, checked, subscription }], state }
-// `checked` is false only while a Codex login's sign-in check has not answered: usable false, why
+// `checked` is false only for a Codex login no recent pass has looked at: usable false, why
 // 'checking sign-in'.
 // `vendors` is in the order. A vendor is unusable, with `why`, when this computer has no subscription for
 // it, the pass would skip it (pass/limit-chain.mjs vendorSkip, on what can be read without a network
 // call), or the pass's last run skipped it.
-import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import * as E from './desk-env.mjs';
 import * as L from './logins.mjs';
 import { EMPTY, fallbackStatePath, readFallbackState } from './fallback-state.mjs';
 import { goFullWindow, goStartWhy, goUsageBySubscription, subscriptionLimit } from './go-usage.mjs';
 import { codexReading } from './codex-usage.mjs';
-import { codexUnusable, vendorSkip } from './pass/limit-chain.mjs';
+import { vendorSkip } from './pass/limit-chain.mjs';
+import { DEFAULT_PASS_INTERVAL_S } from './installed.mjs';
 
 export const VENDOR_LABEL = Object.freeze({ go: L.KIND_LABEL[L.GO], codex: L.KIND_LABEL.codex });
 
-// What the snapshot reads of each vendor's subscription, with no network call: a Go row's gate as the
-// pass's start gate (go-usage.mjs goStartGate) gives it, its key read from its file rather than checked
-// with OpenCode, and a model whose allowance cannot be read held too, as the worker refuses it
-// (worker-endpoint.mjs subscriptionAccount); a Codex login asked whether it is signed in as the pass
-// asks (`codex login status`, as logins.mjs checkLogin runs it), with its own limit. Read here so a test
+// What the snapshot reads of each vendor's subscription, from files alone: it starts no process. A Go
+// row's gate as the pass's start gate (go-usage.mjs goStartGate) gives it, its key read from its file
+// rather than checked with OpenCode, and a model whose allowance cannot be read held too, as the worker
+// refuses it (worker-endpoint.mjs subscriptionAccount); a Codex login's own limit. Read here so a test
 // can give its own.
 const readings = {
   go: (sub, now) => goUsageBySubscription({ subs: [sub], now })[0]?.reading ?? null,
   goLimit: (sub) => subscriptionLimit(sub),
   codex: (sub, now) => codexReading(sub, now).until ?? undefined,
-  codexLogin: (sub, now) => codexLoginKept(sub, now),
 };
-// The snapshot is built on the Desk server's event loop, so the sign-in check never runs inline: it
-// runs in the background at most every CODEX_CHECK_MS, and until its first answer a login whose
-// auth.json is there is `pending`: its vendor reads as not checked yet, never as usable. A one-shot
-// reader (desk-q --json) may see only that. The answer is kept for the next build.
-const CODEX_CHECK_MS = 5 * 60 * 1000;
-const checked = new Map();
-function codexLoginKept(sub, now) {
-  const k = checked.get(sub.dir);
-  if (!k || (!k.running && now - k.at >= CODEX_CHECK_MS)) {
-    const entry = { at: now, running: true, c: k?.c ?? null };
-    checked.set(sub.dir, entry);
-    // Unreferenced, with no pipes, so a one-shot reader (desk-q --json) exits without waiting for it.
-    const cmd = L.codexStatusCommand(sub);
-    const done = (r) => { entry.running = false; entry.c = L.codexStatusOf(sub, r); };
-    const child = spawn(cmd.bin, cmd.args, { env: cmd.env, stdio: 'ignore' });
-    // Its own timer, unreferenced too: spawn's timeout option would hold the process open.
-    const timer = setTimeout(() => child.kill(), cmd.timeout);
-    timer.unref();
-    child.on('error', (e) => { clearTimeout(timer); done({ error: `could not run ${cmd.bin}: ${e.code ?? e.message}` }); });
-    child.on('exit', (code, signal) => { clearTimeout(timer); done(signal ? { error: `${cmd.bin} did not answer within ${cmd.timeout / 1000}s` } : { code }); });
-    child.unref();
-  }
-  return checked.get(sub.dir).c ?? (existsSync(L.codexAuthPath(sub)) ? { state: 'pending' } : { state: 'signed out', why: null });
-}
+// A Codex login's sign-in is the pass's to check (`codex login status`, pass/limit-chain-run.mjs), and
+// it records a login it skipped in the fallback state. So with no auth.json the login is signed out;
+// with one, it counts as checked while the pass's state is recent (within RECENT_PASSES passes) and does
+// not skip it, and is not checked yet otherwise.
+const RECENT_PASSES = 2;
 function goGate(sub, now, read) {
   const k = L.readKey(sub.dir);
   if (k.why) return { why: `no key desk can use: ${k.why}`, kind: 'key', resetsAt: null };
@@ -70,14 +49,13 @@ function goGate(sub, now, read) {
   const full = goFullWindow(reading, now);
   return { why, kind: why ? 'limit' : null, resetsAt: full ? reading[full].resetsAt : null };
 }
-function codexState(sub, now, read) {
-  let c;
-  try { c = read.codexLogin(sub, now); } catch (e) { c = { state: 'error', why: e.message }; }
-  if (c?.state === 'pending') return { pending: true, unusable: null, until: null };
-  const unusable = codexUnusable(c);
-  if (unusable) return { unusable, until: null };
+function codexState(sub, now, read, st) {
+  if (!existsSync(L.codexAuthPath(sub))) return { unusable: 'is signed out', until: null };
   let until;
   try { until = read.codex(sub, now); } catch { until = undefined; }
+  if (until && until * 1000 > now) return { unusable: null, until };
+  const at = Date.parse(st.updated_at ?? '');
+  if (!Number.isFinite(at) || now - at > RECENT_PASSES * DEFAULT_PASS_INTERVAL_S * 1000) return { pending: true };
   return { unusable: null, until: until ?? null };
 }
 
@@ -90,8 +68,8 @@ export function fallbackChain({ profile = E.vendorFallback(), subs = undefined, 
     const r = { ...readings, ...read };
     const subscription = sub ? { n: sub.n, name: sub.name } : null;
     const before = vendorSkip(vendor, sub, { now });
-    const codex = !before && vendor === 'codex' ? codexState(sub, now, r) : null;
-    // A Codex login whose sign-in check has not answered yet is neither usable nor skipped: not checked.
+    const codex = !before && vendor === 'codex' && !skipped ? codexState(sub, now, r, st) : null;
+    // A Codex login no recent pass has looked at is neither usable nor skipped: not checked.
     if (codex?.pending) return { vendor, label: VENDOR_LABEL[vendor], usable: false, why: 'checking sign-in', checked: false, subscription };
     const own = before ?? vendorSkip(vendor, sub, vendor === 'go' ? { gate: goGate(sub, now, r), now } : { codex, now });
     const why = own?.why ?? (skipped?.why ? String(skipped.why) : null);

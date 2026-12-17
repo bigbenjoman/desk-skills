@@ -12,7 +12,6 @@ import { resumedStage } from '../handoff.mjs';
 import {
   chainApplies,
   chainTakes,
-  codexUnusable,
   decideChain,
   walkChain,
 } from './limit-chain.mjs';
@@ -47,7 +46,9 @@ export async function chainBefore({ subs, repoSub, repoLogin, lifted, checkLogin
 }
 // A Codex login's state for the walk: usable only signed in, and not at its own limit.
 function codexState(sub, checkLogin) {
-  return { unusable: codexUnusable(checkLogin(sub)), until: codexReading(sub).until };
+  const c = checkLogin(sub);
+  const unusable = c?.state === 'signed in' ? null : c?.state === 'signed out' ? 'is signed out' : `could not be checked (${c?.why ?? 'no answer'})`;
+  return { unusable, until: codexReading(sub).until };
 }
 
 // After the usage-limit step: the decision (decideChain), recorded every pass for desk-q and the Desk
