@@ -9,11 +9,10 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, wr
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  readSubscriptions, parseSubscriptions, renderSubscriptions, checkLogins, checkLines, loginJson, setRule, removeLogin, loginEnv, normRule, multiAccount, toolLogins, needsPinMigration, codexAccount, repoSubscription, fallbackOf,
+  readSubscriptions, parseSubscriptions, renderSubscriptions, checkLogins, checkLines, loginJson, setRule, removeLogin, loginEnv, normRule, multiAccount, toolLogins, needsPinMigration, codexAccount, repoSubscription,
 } from '../desk/bin/logins.mjs';
 import * as L from '../desk/bin/logins.mjs';
 import { localDay } from '../desk/bin/machine.mjs';
-import { defaultFull, fallbackCall } from '../desk/bin/fallback-login.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -689,48 +688,32 @@ c = await cli('set', 'claude', 'login-3', 'fallback');
 t('fallback a second Claude login is refused, the file unchanged', `${c.rc} ${/no longer makes a second Claude login the fallback/.test(c.out)} ${/desk-env subscription fallback go,codex/.test(c.out)} ${readFileSync(SUBS, 'utf8') === held}`, '1 true true true');
 c = await cli('set', 'codex', 'default', 'fallback');
 t('fallback refused for Codex too', `${c.rc} ${/no longer makes a second Claude login the fallback/.test(c.out)}`, '1 true');
-// A `fallback` row written before the refusal is still read, until the pass stops reading it.
-writeFileSync(SUBS, ROWS(['| `claude` | `login-2` | `~/.claude-logins/login-2` | `default` |', '| `claude` | `login-3` | `~/.claude-logins/login-3` | `unused` |', '| `claude` | `login-4` | `~/.claude-logins/login-4` | `fallback` |']));
-t('fallback an older row reads as standby, so it is usable', readSubscriptions(SUBS).logins.find((l) => l.name === 'login-4').rule, 'standby');
-c = await cli('list');
-t('fallback list shows the word', /^claude\s+login-4\s.*fallback$/m.test(c.out), true);
+// DS-1724: a `fallback` row an older desk wrote reads as unused, and any write of the file stores it so.
+const OLD_FB = ROWS(['| `claude` | `login-2` | `~/.claude-logins/login-2` | `default` |', '| `claude` | `login-3` | `~/.claude-logins/login-3` | `unused` |', '| `claude` | `login-4` | `~/.claude-logins/login-4` | `fallback` |']);
+writeFileSync(SUBS, OLD_FB);
 const fbSubs = readSubscriptions(SUBS);
-t('fallback a repo following the default has it', repoSubscription(fbSubs, { value: 'default', source: 'row' }).fallback?.name, 'login-4');
-t('fallback a repo pinned to an email has none', repoSubscription(fbSubs, { value: 'ben@studia.io', source: 'row' }).fallback ?? null, null);
-t('fallback render and parse keep it', renderSubscriptions(parseSubscriptions(renderSubscriptions(fbSubs.logins)).logins), renderSubscriptions(fbSubs.logins));
-c = await cli('default', 'claude', 'login-4');
-t('fallback made the default is no longer a fallback', `${c.rc} ${shown('claude')} ${fallbackOf(readSubscriptions(SUBS).logins)}`, '0 login-2:unused,login-3:unused,login-4:default null');
+t('DS-1724 an older fallback row reads as unused (standby)', fbSubs.logins.find((l) => l.name === 'login-4').rule, 'standby');
+t('DS-1724 retiredFallbacks names it, for the pass to say once', L.retiredFallbacks(fbSubs).map((l) => l.name).join(), 'login-4');
+t('DS-1724 a repo following the default has no fallback', 'fallback' in repoSubscription(fbSubs, { value: 'default', source: 'row' }), false);
+t('DS-1724 render stores it as unused', /`login-4` \| `~\/\.claude-logins\/login-4` \| `unused`/.test(renderSubscriptions(fbSubs.logins)), true);
+t('DS-1724 the words want migrating', L.needsMigration(fbSubs), true);
+c = await cli('list');
+t('DS-1724 logins list migrates the stored fallback row to unused', shown('claude'), 'login-2:default,login-3:unused,login-4:unused');
+t('DS-1724 and says what changed', /claude login-4 \(~\/\.claude-logins\/login-4\): fallback -> unused/.test(c.out), true);
+t('DS-1724 nothing is left to say once a batch', L.retiredFallbacks(readSubscriptions(SUBS)).length, 0);
+writeFileSync(SUBS, OLD_FB);
+c = await cli('migrate');
+t('DS-1724 logins migrate stores it as unused too', `${c.rc} ${shown('claude').includes('login-4:unused')} ${/`fallback`/.test(readFileSync(SUBS, 'utf8'))}`, '0 true false');
 writeFileSync(SUBS, ROWS(['| `claude` | `login-2` | `~/.claude-logins/login-2` | `in rotation` |', '| `claude` | `login-3` | `~/.claude-logins/login-3` | `fallback` |', '| `claude` | `login-4` | `~/.claude-logins/login-4` | `standby` |']));
 await cli('list');
-t('fallback migrating the older rules keeps it', shown('claude'), 'login-2:default,login-3:fallback,login-4:unused');
-writeFileSync(SUBS, ROWS(['| `claude` | `login-2` | `~/.claude-logins/login-2` | `default` |', '| `claude` | `login-3` | `~/.claude-logins/login-3` | `fallback` |']));
-c = await cli('set', 'claude', 'login-3', 'off');
-t('fallback set off is no fallback', `${c.rc} ${fallbackOf(readSubscriptions(SUBS).logins)}`, '0 null');
-
-// ---- whether new work starts on the fallback (fallback-login.mjs)
-const NOW = Date.parse('2026-11-26T12:00:00Z');
-const inH = (h) => NOW / 1000 + h * 3600;
-const DEF = { name: 'default', configDir: null }, FBL = { name: 'login-4', configDir: '/x/login-4' };
-t('full: a limit still holding the default', defaultFull({ hold: { type: 'five_hour', resetsAt: inH(2) }, now: NOW }).limit.type, 'five_hour');
-t('full: a 5-hour window at 100%', defaultFull({ reading: { five_hour: { utilization: 1, resetsAt: inH(1) }, seven_day: { utilization: 0.3, resetsAt: inH(90) }, none: [] }, now: NOW }).limit.type, 'five_hour');
-t('full: a 7-day window at 100%', defaultFull({ reading: { five_hour: null, seven_day: { utilization: 1, resetsAt: inH(9) }, none: [] }, now: NOW }).limit.type, 'seven_day');
-t('full: a window at 100% that has reset is not', defaultFull({ reading: { five_hour: { utilization: 1, resetsAt: inH(-1) }, seven_day: null, none: [] }, now: NOW }).full, false);
-t('full: past the pacing headroom', defaultFull({ pace: { hold: true, bad: null, line: 'usage: 7-day 80%, pace 50% + 5: holding spawns' }, now: NOW }).why, 'past the usage pacing headroom (7-day 80%, pace 50% + 5: holding spawns)');
-t('full: a malformed pacing row is not the default being full', defaultFull({ pace: { hold: true, bad: 'bad row', line: 'x' }, now: NOW }).full, false);
-t('full: room', defaultFull({ reading: { five_hour: { utilization: 0.4, resetsAt: inH(1) }, seven_day: null, none: [] }, pace: { hold: false }, now: NOW }).full, false);
-const FULL = defaultFull({ hold: { type: 'seven_day', resetsAt: inH(5) }, now: NOW });
-const ROOM = { full: false, why: null, limit: null };
-let fc = fallbackCall({ def: DEF, fallback: FBL, full: FULL, now: NOW });
-t('AC1 the default full: new work starts on the fallback, the switch logged and recorded', `${fc.on} ${fc.record.login} ${fc.record.type} ${/fallback login login-4, as default login default is at the weekly usage limit/.test(fc.line)}`, 'fallback login-4 seven_day true');
-const stay = fallbackCall({ def: DEF, fallback: FBL, full: FULL, record: fc.record, now: NOW + 60000 });
-t('AC1 still full: stays on the fallback, logged once', `${stay.on} ${stay.line} ${stay.record.since === fc.record.since}`, 'fallback null true');
-fc = fallbackCall({ def: DEF, fallback: FBL, full: ROOM, record: stay.record, now: NOW });
-t('AC2 room again: back on the default, logged, the record cleared', `${fc.on} ${fc.record} ${/default login default again, as it has room; workers on fallback login login-4 finish there/.test(fc.line)}`, 'default null true');
-fc = fallbackCall({ def: DEF, fallback: FBL, full: FULL, usable: 'is signed out', now: NOW });
-t('a fallback that cannot take work holds as before', `${fc.on} ${fc.held} ${fc.record} ${/fallback login login-4 is signed out, so new workers wait/.test(fc.line)}`, 'default true undefined true');
-fc = fallbackCall({ def: DEF, fallback: null, full: FULL, now: NOW });
-t('AC4 no fallback: the default, nothing said', `${fc.on} ${fc.line} ${fc.record}`, 'default null undefined');
-t('AC4 no fallback any more: a stale record is cleared', fallbackCall({ def: DEF, fallback: null, full: FULL, record: { login: 'login-4' } }).record, null);
+t('DS-1724 migrating the older rules makes the fallback unused', shown('claude'), 'login-2:default,login-3:unused,login-4:unused');
+const FB_OFF = ROWS(['| `claude` | `login-2` | `~/.claude-logins/login-2` | `default` |', '| `claude` | `login-3` | `~/.claude-logins/login-3` | `fallback` |', '| `claude` | `login-4` | `~/.claude-logins/login-4` | `off` |']);
+writeFileSync(SUBS, FB_OFF);
+await cli('list');
+t('DS-1724 logins list keeps an off login off beside a fallback row', shown('claude'), 'login-2:default,login-3:unused,login-4:off');
+writeFileSync(SUBS, FB_OFF);
+c = await cli('migrate');
+t('DS-1724 logins migrate keeps an off login off beside a fallback row', `${c.rc} ${shown('claude').split(',').slice(0, 3).join()}`, '0 login-2:default,login-3:unused,login-4:off');
 
 // ---- DS-1275: OpenCode Go rows, the Repos table and the numbers
 const GO_FILE = ['| Tool | Name | Folder | Rule |', '|---|---|---|---|', '| `claude` | `default` | `~/.claude` | `default` |',

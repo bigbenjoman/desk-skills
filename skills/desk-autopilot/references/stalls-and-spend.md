@@ -437,10 +437,7 @@ repo's login has not trusted the checkout says so: `queue.mjs local <KEY> --reas
 pin on a ticket that has not started and says so in one line. A pin with no reason or any other is
 left for you to clear. `location=null` is refused, and so
 is a pin on a ticket still running in a cloud session (`queue.mjs stop` it first, then pin and requeue). The session starts on the login a local worker for the repo would get, its §3b
-Subscription row or, while new work runs there, its fallback, and the spawn line and the desk-q row
-name its account (the spawn line says `fallback login`). Where the fallback has not trusted the
-checkout, or its cloud start fails, the ticket runs on this computer on the fallback instead, never in
-the cloud on the default, and the pass says why in one line.
+Subscription row, and the spawn line and the desk-q row name its account.
 A start the CLI refuses `--permission-mode auto` on (an older Claude Code, or Auto not available to
 the account) is never retried without it: the ticket runs on this computer, as do the pass's other
 cloud-eligible tickets, and the pass's line names the refused flag. A fix try on a cloud PR refused
@@ -507,8 +504,7 @@ ticket) the pass ends it: it runs `claude archive <id>` where `claude --help` li
 sends it no message, since a session with nothing left to do needs no stop and a message would run on
 the login it started on, which new work may have moved off at its limit. Either way it records it as
 ended in the repo's `cloud-archived.json` with its branch's head on origin then. A fix try for a live
-session whose login is not the one new work starts on, and is at or past the switch to the fallback
-(its limit with no fallback), is not sent to it: the session is recorded abandoned, and the try goes to
+session whose login is not the one new work starts on, and is at its limit, is not sent to it: the session is recorded abandoned, and the try goes to
 a new writer once it is archived. A try held only on that archive for more than 30 minutes (from the
 later of the session's abandon and the try's queueing) runs on this computer once a local slot is free,
 and the pass says so in one line; the session stays on needs-you's archive list, no longer as the

@@ -176,8 +176,7 @@ const SUBS_FB = join(T, 'subscriptions-fallback.md');
 writeFileSync(SUBS_FB, SUBS_TEXT.replace('| `login-3` | `~/.claude-logins/login-3` | `unused` |', '| `login-3` | `~/.claude-logins/login-3` | `fallback` |'));
 trustOf(H, { [CK]: { hasTrustDialogAccepted: true } });
 const ct3 = run(['subscription', 'cloud-trust'], { DESK_CONFIG: here, DESK_REPO_ROOT: CK, DESK_SUBSCRIPTIONS: SUBS_FB });
-t('issue-1642 AC3 a repo on the default is checked under the default and its fallback', ct3.out.split('\n').map((l) => l.split(':')[0]).join(','), 'default,login-3');
-t('issue-1642 AC3 the fallback not yet trusted is named with its command', ct3.out.split('\n')[1].endsWith(`cd ${CK} && CLAUDE_CONFIG_DIR=~/.claude-logins/login-3 claude, then choose "Yes, I trust this folder", and exit`) && ct3.code === 1, true);
+t('DS-1724 a repo on the default is checked under the default alone, never a retired fallback', `${ct3.out.split('\n').map((l) => l.split(':')[0]).join(',')} ${ct3.code}`, 'default 0');
 
 // ---- issue-1780: a switch checks the new login's first-run answers for the repo's checkout
 // A repo config with §2 Primary repo root `checkout`, §3b Subscription `value` and Worker location `where`.

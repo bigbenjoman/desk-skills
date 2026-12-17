@@ -408,48 +408,25 @@ t('AC3 a full window in the reading refuses it with 429', [full.status, full.jso
 await until(() => false, 200);
 t('AC3 nothing started', starts().length, n3);
 
-// ---- a fallback switch: the pass keeps the default's limit in login_fallback and clears usage_hold, so
-// the default is still at its limit with no full window in its reading (a preflight's refusal)
+// ---- DS-1724: a switch an older pass recorded (the queue's login_fallback) is no limit on the default:
+// desk never moves work to a second Claude login, so only the default's own hold or reading refuses a start.
 writeFileSync(join(H, '.desk-autopilot', 'usage', 'probe.log'), `${JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { unifiedWindows: {
   five_hour: { utilization: 0.2, resetsAt: Math.floor(NOW / 1000) + 3600 }, seven_day: { utilization: 0.4, resetsAt: Math.floor(NOW / 1000) + 86400 } } } })}\n`);
 const vpQueue = join(DH, 'repos', 'acme__voicepa', 'queue.json');
 const vpBefore = readFileSync(vpQueue, 'utf8');
-const withFallback = (rec) => writeFileSync(vpQueue, JSON.stringify({ ...JSON.parse(vpBefore), login_fallback: rec }));
 // A limit's reset is read on the real clock (desk-ui's events clock), not the conversations' NOW.
 const REAL = Math.floor(Date.now() / 1000);
-// `share: false` marks a switch made at a limit (fallback-login.mjs limitSwitch); one with no `share` is judged afresh, no limit.
-const fbRec = { since: new Date().toISOString(), login: 'login-2', why: 'at the usage limit', type: 'five_hour', resets_at: REAL + 2 * 3600, share: false };
-// Only a record naming the current fallback holds: login-2 is Claude's fallback for this section.
 const subsBefore = readFileSync(process.env.DESK_SUBSCRIPTIONS, 'utf8');
 writeFileSync(process.env.DESK_SUBSCRIPTIONS, subsBefore.replace('| `login-2` | `~/.claude-logins/login-2` | `unused` |', '| `login-2` | `~/.claude-logins/login-2` | `fallback` |'));
+writeFileSync(vpQueue, JSON.stringify({ ...JSON.parse(vpBefore), login_fallback: { since: new Date().toISOString(), login: 'login-2', why: 'at the usage limit', type: 'five_hour', resets_at: REAL + 2 * 3600, share: false } }));
 const nfb = starts().length;
-withFallback({ ...fbRec, login: 'login-3' });
-const fbRetired = await start({ purpose: 'blank', repo: 'acme__voicepa' });
-t('a record for a login that is no longer the fallback is no limit on the default', fbRetired.status === 429, false);
-if (fbRetired.status === 201) await call('DELETE', `/api/sessions/${fbRetired.json.id}`, { headers: auth });
-withFallback(fbRec);
 const fb = await start({ purpose: 'blank', repo: 'acme__voicepa' });
-t('a fallback switch\'s limit on the default refuses it with 429', [fb.status, fb.json?.error?.code, /^voicepa's subscription, ben@example\.com, is at the [a-z0-9 -]*limit until /.test(fb.json?.error?.message ?? '')], [429, 'usage_limit', true]);
-const fbOther = await start({ purpose: 'blank', repo: 'acme__voicepa', login: 'ops@studia.example' });
-t('and naming another subscription is no longer refused as the default having room', fbOther.json?.error?.code === 'subscription', false);
-if (fbOther.status === 201) await call('DELETE', `/api/sessions/${fbOther.json.id}`, { headers: auth });
-withFallback({ ...fbRec, type: 'pace', resets_at: null });
-const fbPace = await start({ purpose: 'blank', repo: 'acme__voicepa' });
-t('a switch made for pacing is not a limit, so the default still starts it', fbPace.status === 429, false);
-if (fbPace.status === 201) await call('DELETE', `/api/sessions/${fbPace.json.id}`, { headers: auth });
-withFallback({ ...fbRec, resets_at: REAL - 60 });
-const fbPast = await start({ purpose: 'blank', repo: 'acme__voicepa' });
-t('nor is one whose reset has passed', [fbPast.status, fbPast.json?.error?.code ?? null, fbPast.json?.error?.message ?? null], [201, null, null]);
-if (fbPast.status === 201) await call('DELETE', `/api/sessions/${fbPast.json.id}`, { headers: auth });
-// The fallback since made the default (the login named `default` here): the record was for the one before it.
-withFallback({ ...fbRec, login: 'default' });
-const fbSwap = await start({ purpose: 'blank', repo: 'acme__voicepa' });
-t('nor one made for the default before it, once its fallback is the default', fbSwap.status === 429, false);
-if (fbSwap.status === 201) await call('DELETE', `/api/sessions/${fbSwap.json.id}`, { headers: auth });
+t('DS-1724 an older switch record is no limit on the default: the start goes ahead', [fb.status, fb.json?.error?.code ?? null], [201, null]);
+if (fb.status === 201) await call('DELETE', `/api/sessions/${fb.json.id}`, { headers: auth });
 writeFileSync(vpQueue, vpBefore);
 writeFileSync(process.env.DESK_SUBSCRIPTIONS, subsBefore);
-await until(() => starts().length - nfb === 5);
-t('the refused one started nothing: the other five each started one', [fbRetired.status, fbOther.status, fbPace.status, fbPast.status, fbSwap.status, starts().length - nfb], [201, 201, 201, 201, 201, 5]);
+await until(() => starts().length - nfb === 1);
+t('DS-1724 it started one', starts().length - nfb, 1);
 
 // ---- a conversation about a ticket runs in its worktree and holds it while its child lives; with a
 // worker running there it runs in a fresh copy instead and holds nothing (DS-744)
