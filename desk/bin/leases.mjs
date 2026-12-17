@@ -52,6 +52,7 @@ import { alive, lock, sleepSync, unlock, writeJsonAtomic } from './dir-lock.mjs'
 import { DEFAULT_LEASE_MODE, LEASE_KINDS, LOCK_DURABLE_KEY, LOCK_EXIT_KEY, LOCK_HANDOFF_KEY, LOCK_HANDOFF_MIN, LOCK_ORDER_KEY, LOCK_PASS_LIMIT, LOCK_PASS_LIMIT_KEY, LOCK_REPAIR_LANE_KEY, LOCK_STANDING_CAP_KEY, LOCK_STANDING_CAP_MIN, admissionRows, leaseKindsLine, leaseKindsProblem, lockDurableOn, lockExitMode, lockOrderMode, lockRepairLaneMode, olderWaitersProblem, parseLeaseKinds, parseMeminfo, profileValue, slotNamed } from './machine.mjs';
 import { LOCK_OF, liveAdmits, liveWaiters, lockWaitingDir, poolRows, readLedger, startStamp } from './admit-ledger.mjs';
 import { cacheRound, parsedFile } from './parse-cache.mjs';
+import { freshRead } from './build-memo.mjs';
 
 const HOME = process.env.HOME || homedir();
 const expandHome = (p) => p.replace(/^~(?=\/|$)/, HOME);
@@ -338,7 +339,9 @@ export function rotateLog(dir = leaseDir(), cap = LOG_ROTATE_BYTES, now = Date.n
   const log = readLog({ dir });
   const since = Math.min(trialOf(log)?.start ?? Infinity, now - CLASH_DAYS * 86_400_000);
   const clashes = [...keptLog(dir).clashes, ...readLogLines(rotatedLogFile(dir)).clashes].filter((e) => Date.parse(e.at) >= since);
-  writeJsonAtomic(logStartFile(dir), { first: log.first, restarted: log.restarted, clashes });
+  // `merged`: the rotated log whose clashes these are, so a reader before the rename counts them once.
+  const merged = rotatedIno(dir);
+  writeJsonAtomic(logStartFile(dir), { first: log.first, restarted: log.restarted, clashes, ...(merged != null ? { merged } : {}) });
   renameSync(logFile(dir), rotatedLogFile(dir));
   return true;
 }
@@ -1104,21 +1107,29 @@ export const RESET_COMMAND = 'desk-env lease reset --reason <why>';
 // before the live one, and the trial start kept at the last rotation (logStartFile) counts as well.
 // It reads without the store lock, so a rotation between its reads (the start file written, then the live
 // log renamed over the rotated one) would leave the moved segment out: the rotated log's inode is compared
-// before and after, and the read made again when a rotation moved it (twice more at most).
+// before and after, and the read made again when a rotation moved it (twice more at most). The inode is
+// read from the disk even while desk-q holds its reads (build-memo.mjs freshRead), whose index would
+// answer both with the first.
 export function readLog({ dir = leaseDir() } = {}) {
-  const ino = () => { try { return statSync(rotatedLogFile(dir)).ino; } catch { return null; } };
-  for (let i = 0; ; i += 1) {
-    const before = ino(), log = readGeneration(dir);
-    if (ino() === before || i >= 2) return log;
-  }
+  return freshRead(() => {
+    for (let i = 0; ; i += 1) {
+      const before = rotatedIno(dir), log = readGeneration(dir, before);
+      if (rotatedIno(dir) === before || i >= 2) return log;
+    }
+  });
 }
-function readGeneration(dir) {
+const rotatedIno = (dir) => { try { return statSync(rotatedLogFile(dir)).ino; } catch { return null; } };
+// One generation of the log, `ino` the rotated log's inode. A start file whose `merged` is that inode was
+// written by a rotation not yet past its rename: it already holds that rotated log's clashes, so they
+// are taken from it alone, never twice.
+function readGeneration(dir, ino) {
   const kept = keptLog(dir);
   const old = readLogLines(rotatedLogFile(dir)), now = readLogLines(logFile(dir));
+  const oldClashes = kept.merged != null && kept.merged === ino ? [] : old.clashes;
   const times = (k) => [kept[k], old[k], now[k]].filter(Number.isFinite);
   const first = times('first'), restarted = times('restarted');
   return { first: first.length ? Math.min(...first) : null, restarted: restarted.length ? Math.max(...restarted) : null,
-    clashes: [...kept.clashes, ...old.clashes, ...now.clashes], peaks: [...old.peaks, ...now.peaks] };
+    clashes: [...kept.clashes, ...oldClashes, ...now.clashes], peaks: [...old.peaks, ...now.peaks] };
 }
 // What the last rotation kept (logStartFile): { first, restarted, clashes }, clashes [] with none.
 const keptLog = (dir) => parsedFile('lease log start', logStartFile(dir), () => {

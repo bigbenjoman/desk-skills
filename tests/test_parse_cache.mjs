@@ -206,6 +206,19 @@ const counted = (file) => () => { parses += 1; return JSON.parse(readFileSync(fi
   let ids;
   try { ids = readLog({ dir }).clashes.map((e) => e.id); } finally { fs.openSync = open; syncBuiltinESMExports(); }
   t('a rotation in the middle of a read loses no segment', [rotate, ids], [false, ['R0', 'L0', 'L1']]);
+
+  // A read between a rotation's start file and its rename: the start file already holds the rotated log's
+  // clashes, and the rotated log is still there, so each is counted once.
+  const rename = fs.renameSync;
+  let between;
+  fs.renameSync = function (from, ...rest) {
+    if (between === undefined && from === logFile(dir)) between = readLog({ dir }).clashes.map((e) => e.id);
+    return rename.call(this, from, ...rest);
+  };
+  syncBuiltinESMExports();
+  try { rotateLog(dir, 1, now); } finally { fs.renameSync = rename; syncBuiltinESMExports(); }
+  t('a read between a rotation\'s start file and its rename counts each clash once', between, ['R0', 'L0', 'L1']);
+  t('after the rename the clashes are each counted once too', readLog({ dir }).clashes.map((e) => e.id), ['R0', 'L0', 'L1']);
 }
 
 {
