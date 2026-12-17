@@ -2599,8 +2599,7 @@ function handoffPr(t) {
   try { return prListsNow().openConfirmed((l) => ownOpenNaming(l.prs, t.key, t.branch)); } catch { return null; }
 }
 
-// PR #prNo's body, null where it could not be read, and `why`, the read's last line of output. `fresh`
-// for a body the caller writes back, which the mirror's copy must not answer.
+// PR #prNo's body, null where it could not be read, and `why`, the read's last line of output; `fresh` (not the mirror) for one written back.
 function prBody(prNo, { fresh = false } = {}) {
   const view = shOut('gh', ['pr', 'view', String(prNo), '--repo', GH_REPO, '--json', 'body'], { fresh });
   const why = view.out.split('\n').pop();
@@ -9403,8 +9402,7 @@ const cleanNow = new Set();
       'external-seen': (a) => { externalSeen.push(a); },
       'external-wait': (a) => { externalWaits.push(a); },
       judge: judgeDispute,
-      // The sweep marker it holds decides a rebuild and its push, so it is read live.
-      'pr-body': (a) => prBody(a.pr, { fresh: true }).body,
+      'pr-body': (a) => prBody(a.pr, { fresh: true }).body, // live: its sweep marker decides a rebuild and its push
       // A rebuild runs its command and check, so none starts past the soft deadline, and none runs so
       // late that it and its push could pass 90% of the pass's hard limit (supervisor.mjs stops the pass
       // there, mid-rebuild otherwise).
@@ -10180,8 +10178,7 @@ runSteps({
     ...OUT_HANDLERS,
     'set-batch': (a) => q('set-batch', ...a.fields),
     'write-ledger': (a) => {
-      // The comments read decides whether to edit or create the ledger comment, so it is live.
-      const gh = (args, input) => shOut('gh', args, input == null ? { fresh: true } : { input, stdio: ['pipe', 'pipe', 'pipe'] });
+      const gh = (args, input) => shOut('gh', args, input == null ? { fresh: true } : { input, stdio: ['pipe', 'pipe', 'pipe'] }); // live: decides edit or create
       return syncLedger({ n: a.pr, repo: GH_REPO, ledger: a.ledger, gh });
     },
   },
