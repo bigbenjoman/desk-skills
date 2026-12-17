@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FallbackOrder } from './fallback-order.jsx';
 import { fallbackChain } from './test-server.js';
 import { Usage } from './usage.jsx';
 
@@ -155,6 +156,35 @@ describe('When Claude is full (board 1)', () => {
     render(<Usage snapshot={snapshot(undefined)} path="/usage/subscriptions" get={serve().get} />);
     await screen.findByRole('heading', { name: 'Subscriptions' });
     expect(screen.queryByRole('heading', { name: 'When Claude is full' })).toBe(null);
+  });
+});
+
+describe('the chain coming and going (DS-1724 hotfix)', () => {
+  it('re-renders through chain null, set and null again without breaking the hook order', () => {
+    const props = { rows: rows(), now: NOW, get: serve().get, say: () => {}, onChain: () => {} };
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { rerender } = render(<FallbackOrder {...props} chain={null} />);
+      expect(document.querySelector('[data-fallback-order]')).toBe(null);
+      rerender(<FallbackOrder {...props} chain={CHAIN()} />);
+      expect(order()).toEqual(['claude', 'go', 'codex']);
+      rerender(<FallbackOrder {...props} chain={null} />);
+      expect(document.querySelector('[data-fallback-order]')).toBe(null);
+      rerender(<FallbackOrder {...props} chain={CHAIN()} />);
+      expect(order()).toEqual(['claude', 'go', 'codex']);
+      expect(errors.mock.calls.filter((c) => /hook/i.test(String(c[0])))).toEqual([]);
+    } finally { errors.mockRestore(); }
+  });
+
+  it('an unticked Codex names the login the chain picked, not the first one listed', async () => {
+    const two = [...rows().filter((r) => r.kind !== 'codex'),
+      row(4, 'codex', 'login-3', { plan_label: 'Codex Plus', rule: 'standby' }),
+      row(5, 'codex', 'login-5', { plan_label: 'Codex Pro', rule: 'in rotation' })];
+    const chain = CHAIN({ order: ['go'], vendors: [{ vendor: 'go', label: 'OpenCode Go', usable: true, why: null, subscription: { n: 6, name: 'opencode-go' } }],
+      unused: [{ vendor: 'codex', label: 'Codex', subscription: { n: 5, name: 'login-5' } }] });
+    await tab(serve({ apiRows: two, chain }), chain);
+    expect(screen.getByRole('checkbox', { name: 'Use #5 Codex Pro' }).checked).toBe(false);
+    expect(screen.queryByRole('checkbox', { name: 'Use #4 Codex Plus' })).toBe(null);
   });
 });
 
