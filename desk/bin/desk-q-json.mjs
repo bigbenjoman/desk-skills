@@ -371,6 +371,7 @@ export function homeJson(repos, { all = false, now = Date.now(), avail = availab
 // (its coding pin, else its config's Subscription row, else the coding default). Unread subscriptions
 // read as claude.
 const subsOrNull = () => { try { return readSubs(L); } catch { return null; } };
+/** @returns {CodesOn} */
 function codesOn(subs, slug) {
   if (!subs) return 'claude';
   try {

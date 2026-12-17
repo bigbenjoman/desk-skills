@@ -83,6 +83,13 @@ SUBS('unused');
 c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [] }, now: NOW, read: { ...quiet, codexLogin: () => ({ state: 'signed out' }) } });
 t('a Codex login not signed in is unusable', [c.vendors[1].usable, /is signed out/.test(c.vendors[1].why)], [false, true]);
 c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [] }, now: NOW, read: { ...quiet, codexLogin: () => ({ state: 'error', why: 'codex not found' }) } });
+c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [] }, now: NOW, read: { ...quiet, codexLogin: () => ({ state: 'pending' }) } });
+t('a Codex login whose sign-in check has not answered is not checked, never usable', [c.vendors[1].usable, c.vendors[1].checked, c.vendors[1].why], [false, false, 'checking sign-in']);
+t('every answered vendor is checked', c.vendors[0].checked, true);
+const { codexLogin: _asked, ...unasked } = quiet;
+c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [] }, now: NOW, read: unasked });
+t('a one-shot read, before the background check answers, shows Codex as not checked', [c.vendors[1].usable, c.vendors[1].checked], [false, false]);
+c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [] }, now: NOW, read: { ...quiet, codexLogin: () => ({ state: 'error', why: 'codex not found' }) } });
 t('a Codex login that could not be checked is unusable, as the pass skips it', c.vendors[1].why?.endsWith('could not be checked (codex not found)'), true);
 
 // ---- newestFallbackState: the newest of the repos' state folders
@@ -150,26 +157,26 @@ t('both at once: off, with no vendor', [r.status, rowOf('vendor-fallback'), rowO
 await put({ on: true, order: ['go', 'codex'] });
 const held = profile();
 for (const [name, body, why] of [
-  ['claude in the order', { order: ['claude', 'go'] }, 'desk-env subscription fallback: refused: Claude is always first; list only go and codex; nothing changed'],
-  ['a vendor twice', { order: ['go', 'go'] }, 'desk-env subscription fallback: refused: go is named twice: one subscription per vendor; nothing changed'],
-  ['an unknown vendor', { order: ['kimi'] }, 'desk-env subscription fallback: refused: "kimi" is not a vendor desk falls back to: list go and codex, or none; nothing changed'],
+  ['claude in the order', { order: ['claude', 'go'] }, 'Claude is always first; list only go and codex; nothing changed'],
+  ['a vendor twice', { order: ['go', 'go'] }, 'go is named twice: one subscription per vendor; nothing changed'],
+  ['an unknown vendor', { order: ['kimi'] }, '"kimi" is not a vendor desk falls back to: list go and codex, or none; nothing changed'],
 ]) {
   r = await put(body);
-  t(`${name}: 400 in the command's words, nothing written`, [r.status, r.json?.error, profile() === held], [400, why, true]);
+  t(`${name}: 400 in the command's words, nothing written`, [r.status, r.json?.error, profile() === held], [400, { code: 'refused', message: why }, true]);
 }
 for (const [name, body] of [['on not a boolean', { on: 'yes' }], ['order not a list', { order: 'go' }], ['neither field', {}], ['another field', { on: true, fallback: 'x' }], ['not JSON', '{']]) {
   r = await put(body);
-  t(`${name}: 400, nothing written`, [r.status, typeof r.json?.error, profile() === held], [400, 'string', true]);
+  t(`${name}: 400, nothing written`, [r.status, typeof r.json?.error?.message, profile() === held], [400, 'string', true]);
 }
 for (const [name, body] of [['two vendors in one entry', { order: ['go,codex'] }], ['a blank entry', { order: [' '] }], ['none as an entry', { order: ['none'] }]]) {
   r = await put(body);
-  t(`${name}: 400, nothing written`, [r.status, /is not a vendor desk falls back to/.test(r.json?.error ?? ''), profile() === held], [400, true, true]);
+  t(`${name}: 400, nothing written`, [r.status, r.json?.error?.code === 'refused' && /is not a vendor desk falls back to/.test(r.json?.error?.message ?? ''), profile() === held], [400, true, true]);
 }
 t('the command\'s own text is read whole: ,none is refused', /refused/.test(E.setVendorFallback({ order: ',none' }).refused ?? ''), true);
 t('another method is 405', (await put({ on: true }, '/api/fallback', 'POST')).status, 405);
 process.env.DESK_AUTOPILOT_WORKER = '1';
 r = await put({ on: false });
-t('refused in an autopilot worker, nothing written', [r.status, /refused in an autopilot worker/.test(r.json?.error ?? ''), profile() === held], [403, true, true]);
+t('refused in an autopilot worker, nothing written', [r.status, /Refused in an autopilot worker/.test(r.json?.error?.message ?? ''), profile() === held], [403, true, true]);
 delete process.env.DESK_AUTOPILOT_WORKER;
 await new Promise((res) => setTimeout(res, 300));
 t('a write tells the change stream', builds > 0, true);
