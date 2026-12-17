@@ -341,6 +341,16 @@ const gLater = Q.forecastOf(repoAt('gamma', FIXED + 10 * MIN), { now: FIXED + 10
 Q.forecastOf(repoAt('gamma', FIXED + 10 * MIN), { now: FIXED + 10 * MIN, checkin: true });
 t('DS-162 AC1: a later forecast with other dates does not overwrite it', [gLater.T['G-1'].likely !== gF.T['G-1'].likely, gFile() === gBefore], [true, true]);
 t('DS-162 AC1: a ticket dated only at the next check-in (c) saves no estimate', readEstimates(stateOf('gamma')).has('G-3'), false);
+// ---- DS-1731: a listing's batch is forecast once a minute (home asks each repo's queueDone three
+// times a build), so its inputs are not read again: a history emptied since is not seen until the next
+// minute or the next listing.
+const gNow = FIXED + 20 * MIN, gOnce = repoAt('gamma', gNow), gOnceF = Q.forecastOf(gOnce, { now: gNow });
+const gHist = join(stateOf('gamma'), 'eta-history.jsonl'), gHistText = readFileSync(gHist, 'utf8');
+writeFileSync(gHist, '');
+t('DS-1731: the same listing asked again in its minute is answered as first; the next minute, or a new listing, works it out again',
+  [Q.forecastOf(gOnce, { now: gNow }) === gOnceF, Q.forecastOf(gOnce, { now: gNow, checkin: true }) === gOnceF, Q.forecastOf(gOnce, { now: gNow + MIN }) === gOnceF,
+    Q.forecastOf(repoAt('gamma', gNow), { now: gNow }) === gOnceF, Q.forecastOf(gOnce, { now: gNow + MIN }).none], [true, false, false, false, true]);
+writeFileSync(gHist, gHistText);
 
 // ---- AC2: the merge time goes beside the saved estimate
 const gQueue = join(zenv.DESK_HOME, 'repos', 'acme__gamma', 'queue.json');
