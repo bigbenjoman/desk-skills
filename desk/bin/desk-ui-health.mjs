@@ -23,6 +23,7 @@ import { lockVersion, oldCode, readInstalled, runningDrivers } from './installed
 import { releaseSource, releaseState } from './maintenance.mjs';
 import { latestSlot, readDecisions, repoCheckinTimes } from './digest.mjs';
 import { ticketCalls } from './decisions.mjs';
+import { mb } from './desk-ui-timing.mjs';
 
 const short = (sha) => String(sha ?? '').slice(0, 8);
 const NAMES = { ...Object.fromEntries(CHECKS.map((c) => [c.id, c.id])), reviewer: 'reviewer' };
@@ -183,10 +184,20 @@ export function deskRow({ installed, failed, head, remote, src = null, drivers =
   return row('ok', `Desk ${short(installed.commit)} · ${main} · every supervisor and merge driver runs the installed code`);
 }
 
-// GET /api/health: { at, rows, failing, moving, total }. `loaded` is desk-q-model.mjs loadRepos's batches.
-export function healthJson(loaded, { now = Date.now() } = {}) {
+// The warning row for desk-ui's memory held over its budget (desk-ui-timing.mjs memoryWatch), shaped as
+// a failing check's.
+export function memoryRow({ rss, since, budget }, { restart = null } = {}) {
+  return { id: 'memory', name: 'memory', state: 'failed', why: `desk-ui holds ${mb(rss)} MB, over its ${mb(budget)} MB budget`, runs: 1,
+    since: new Date(since).toISOString(), holds: 'holds nothing; desk-ui keeps answering',
+    fix: 'Restart desk-ui, which reads everything again from disk; Desk signs in again by itself.', run: restart, repos: [] };
+}
+
+// GET /api/health: { at, rows, failing, moving, total }. `loaded` is desk-q-model.mjs loadRepos's batches;
+// `memory` is memoryWatch's over(), and `restart` the command that restarts desk-ui.
+export function healthJson(loaded, { now = Date.now(), memory = null, restart = null } = {}) {
   const repos = reposOf(loaded);
   const { rows, at } = checkRows(repos);
+  if (memory) rows.push(memoryRow(memory, { restart }));
   rows.push(deskRow(deskInputs(loaded), { names: new Map(repos.map((p) => [p.slug, p.name])), now }));
   return { at, rows, failing: rows.filter((r) => r.state === 'failed').length, moving: rows.filter((r) => r.state === 'moving').length, total: rows.length };
 }

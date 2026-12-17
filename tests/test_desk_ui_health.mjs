@@ -1,6 +1,6 @@
 // suite: desk-ui Health and Decisions reads (GET /api/health, GET /api/decisions, and their sidebar badges)
 // layer: L2
-// covers: desk/bin/desk-ui-health.mjs desk/bin/desk-ui.mjs desk/bin/desk-ui-events.mjs desk/bin/health.mjs desk/bin/installed.mjs
+// covers: desk/bin/desk-ui-health.mjs desk/bin/desk-ui-timing.mjs desk/bin/desk-ui.mjs desk/bin/desk-ui-events.mjs desk/bin/health.mjs desk/bin/installed.mjs
 // The server on a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT and a free port, over fixture health
 // records, decision logs, an install record, release.json and a merge driver lock, with a source
 // checkout made here, so nothing reads your real state, git checkout or GitHub.
@@ -64,9 +64,11 @@ const driver = (slug, version) => {
 };
 
 let now = local(10, 8).getTime();
+const MB = 1024 * 1024;
+let rss = 200 * MB; // the server's resident memory, as its memory watch reads it
 const { makeServer } = await import('../desk/bin/desk-ui.mjs');
 const PORT = await freePort();
-const server = makeServer({ p: PORT, log: () => {}, events: { now: () => now } });
+const server = makeServer({ p: PORT, log: () => {}, events: { now: () => now }, memory: { rss: () => rss, everyMs: 60 * 60 * 1000 } });
 await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 const call = (method, path, opts) => callPort(PORT, method, path, opts);
@@ -240,6 +242,36 @@ health(WEB, { at: iso(10, 7), failing: [], results: ALL(), failing_runs: { revie
 markFailed('disk', 'no room', { state: STATE(WEB), slug: WEB, now: local(10, 9).getTime() });
 t('DS-732 markFailed keeps a failing reviewer\'s runs', JSON.parse(readFileSync(join(STATE(WEB), 'health.json'), 'utf8')).failing_runs,
   { reviewer: { n: 2, since: iso(10, 0) }, disk: { n: 1, since: iso(10, 9) } });
+
+// ---- AC4: desk-ui's resident memory over its 600 MB budget for over 5 minutes is a warning on Health
+health(WEB, { at: iso(10, 7), failing: [], results: ALL() });
+health(SKILLS, { at: iso(10, 7), failing: [], results: ALL() });
+const memRow = async () => row(await read('/api/health'), 'memory') ?? null;
+now = local(11, 0).getTime();
+t('AC4 memory under the budget shows no warning', await memRow(), null);
+rss = 712 * MB;
+t('AC4 memory just over the budget shows none yet', await memRow(), null);
+now = local(11, 5).getTime();
+t('AC4 nor at exactly 5 minutes over', await memRow(), null);
+now = local(11, 5).getTime() + 1000;
+rss = 650 * MB;
+h = await read('/api/health');
+t('AC4 over the budget for over 5 minutes is a failing row naming the size', [row(h, 'memory')?.state, row(h, 'memory')?.why, row(h, 'memory')?.since],
+  ['failed', 'desk-ui holds 650 MB, over its 600 MB budget', iso(11, 0)]);
+t('AC4 the row comes before desk\'s own and offers the restart', [h.rows.at(-2).id, /^launchctl kickstart -k gui\/\d+\/com\.desk-skills\.ui$/.test(row(h, 'memory').run)], ['memory', true]);
+rss = 590 * MB;
+t('AC4 the warning clears once memory is back under the budget', await memRow(), null);
+rss = 700 * MB;
+now += 60 * 1000;
+t('AC4 and going over again starts the 5 minutes again', await memRow(), null);
+const { memoryWatch } = await import('../desk/bin/desk-ui-timing.mjs');
+let wNow = 0, wRss = 601 * MB;
+const w = memoryWatch({ rss: () => wRss, now: () => wNow });
+w.sample();
+wNow = 4 * 60 * 1000; wRss = 300 * MB; w.sample();
+wNow = 4 * 60 * 1000 + 1; wRss = 900 * MB; w.sample();
+wNow = 6 * 60 * 1000; w.sample();
+t('AC4 a sample under the budget between two over it restarts the hold', w.over(), null);
 
 server.close();
 console.log(fails ? `${fails} failed` : 'all passed');

@@ -22,6 +22,7 @@ import { join, sep } from 'node:path';
 import * as E from './desk-env.mjs';
 import { lastBeat, liveBeat } from './borrow.mjs';
 import { newBuild } from './build-memo.mjs';
+import { cached } from './desk-ui-timing.mjs';
 
 const DEBOUNCE_MS = 250;
 const TICK_MS = 5000;
@@ -252,10 +253,12 @@ export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.
   async function current({ fresh = false } = {}) {
     start();
     const asked = rebuilds; // a rebuild started after this read was asked for is fresh enough
+    let built = true; // answered with the model already built, waiting on no rebuild
     if (fresh && model) await debounced();
-    if (building) await building;
-    if (!model || (fresh && rebuilds === asked)) await run();
-    else if (dirty && !stopped) await new Promise((r) => waiting.push(r));
+    if (building) { built = false; await building; }
+    if (!model || (fresh && rebuilds === asked)) { built = false; await run(); }
+    else if (dirty && !stopped) { built = false; await new Promise((r) => waiting.push(r)); }
+    cached(built);
     return model;
   }
   // /api/snapshot's whole read. The stream's leaves out `inputs`, the ages of what it was read from,
