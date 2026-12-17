@@ -1571,8 +1571,8 @@ fi
 section "desk-ui server  -> 127.0.0.1:4823 (launchd com.desk-skills.ui)"
 
 # Writes ~/.config/desk/ui-token if missing and (re)loads the job on the release just installed. It
-# never moves to another port: when another process holds 4823 the server is not started, and the
-# rest of the install carries on.
+# never moves to another port: when another process holds 4823 the job is loaded but the server
+# does not start until the port frees, and the rest of the install carries on.
 install_desk_ui() {
   local out
   if [ "$OS" != mac ]; then
