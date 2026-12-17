@@ -42,7 +42,15 @@ export const cellsOf = (figs) => Object.fromEntries(KEYS.map((k) => [k, Object.f
 const lineWords = (k, f) => (f.limit != null ? `the ${figure(k, f.limit)} limit` : `the ${figure(k, f.before)} before levers`);
 
 // ---- the table -----------------------------------------------------------------------------------
-const textOf = (html) => html.replace(/<[^>]+>/g, '').replace(/&nbsp;|&#160;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+// Entities Confluence writes for the characters a figure or heading can hold; an unknown one is kept as written.
+const NAMED = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", mdash: '—', ndash: '–', minus: '−', hellip: '…',
+  lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”', pound: '£', euro: '€', times: '×', middot: '·' };
+const decodeEntities = (s) => s.replace(/&(#[xX][0-9a-fA-F]+|#[0-9]+|[a-zA-Z][a-zA-Z0-9]*);/g, (m, e) => {
+  if (e[0] !== '#') return NAMED[e] ?? m;
+  const n = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+  return n > 0 && n < 0x110000 ? String.fromCodePoint(n) : m;
+});
+const textOf = (html) => decodeEntities(html.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
 const escHtml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 // `body` (Confluence storage format) with the measures table's figure cells set to `cells`. Everything
