@@ -42,10 +42,11 @@ function codexLoginKept(sub, now) {
     const entry = { at: now, running: true, c: k?.c ?? null };
     checked.set(sub.dir, entry);
     // Unreferenced, with no pipes, so a one-shot reader (desk-q --json) exits without waiting for it.
-    const done = (c) => { entry.running = false; entry.c = c; };
-    const child = spawn('codex', ['login', 'status'], { env: L.loginEnv(sub, process.env), stdio: 'ignore', timeout: 20_000 });
-    child.on('error', () => done({ state: 'error', why: 'could not run codex' }));
-    child.on('exit', (code, signal) => done(signal ? { state: 'error', why: 'codex did not answer within 20s' } : code === 0 ? { state: 'signed in' } : { state: 'signed out' }));
+    const cmd = L.codexStatusCommand(sub);
+    const done = (r) => { entry.running = false; entry.c = L.codexStatusOf(sub, r); };
+    const child = spawn(cmd.bin, cmd.args, { env: cmd.env, stdio: 'ignore', timeout: cmd.timeout });
+    child.on('error', (e) => done({ error: `could not run ${cmd.bin}: ${e.code ?? e.message}` }));
+    child.on('exit', (code, signal) => done(signal ? { error: `${cmd.bin} did not answer within ${cmd.timeout / 1000}s` } : { code }));
     child.unref();
   }
   return checked.get(sub.dir).c ?? { state: existsSync(L.codexAuthPath(sub)) ? 'signed in' : 'signed out' };
