@@ -73,7 +73,7 @@ const at = (min) => new Date(Date.UTC(2026, 10, 28, 8, 0) + min * 60_000).toISOS
   t('issue-1593 AC2 the deepest lock queue share, unread queues left out', lockShareOf({ queues: [{ waiting: 1, at: 4 }, { waiting: 3, at: 4 }, { unread: true, waiting: null, at: 2 }] }), 0.75);
   t('issue-1593 AC2 no lock queue read is no reading', lockShareOf(null), null);
   const now = Date.UTC(2026, 10, 28);
-  t('issue-1593 AC2 usage against the pace for the time left (half the week gone)', usageOf({ utilization: 0.4, resetsAt: (now + 3.5 * 86_400_000) / 1000 }, now), { used: 40, pace: 50, fullUse: false });
+  t('issue-1593 AC2 usage against the pace for the time left (half the week gone)', usageOf({ utilization: 0.4, resetsAt: (now + 3.5 * 86_400_000) / 1000 }, now), { used: 40, pace: 50 });
   t('issue-1593 AC2 a reading whose window reset is no reading', usageOf({ utilization: 0.4, resetsAt: (now - 1000) / 1000 }, now), null);
 }
 
@@ -163,16 +163,9 @@ const roomy = { busy: 4, ready: 3, availGb: 8, swapGb: 0, lockShare: 0.1, usage:
   const after = nextCap(unread.state, { ...roomy, swapGb: 3.5 }, rows, 5, at(135));
   t('DS-1645 AC1 swap unread for a pass, then at the same level: kept, not lowered', [unread.state.swap_gb, after.change], [3.5, null]);
 
-  // A login used fully before its reset: its pace holds no raise, only its limit.
+  // A login ahead of its even pace holds the raise, and names the pace it is over.
   const ahead = { used: 95, pace: 52 };
   t('DS-1645 AC3 a held raise names the pace it is over', raiseBlockers({ ...roomy, usage: ahead }, rows, 4), ['7-day usage 95% over even pace 52%']);
-  t('DS-1645 AC2 ahead of pace on a login used fully: nothing holds the raise', raiseBlockers({ ...roomy, usage: { ...ahead, fullUse: true } }, rows, 4), []);
-  t('DS-1645 AC2 a login used fully at its limit holds the raise', raiseBlockers({ ...roomy, usage: { used: 100, pace: 52, fullUse: true } }, rows, 4), ['7-day usage 100%, at its limit']);
-  let f = null;
-  for (const m of [0, 30, 60, 90, 120]) ({ state: f, change: c } = nextCap(f, { ...roomy, usage: { ...ahead, fullUse: true } }, rows, 4, at(m)));
-  t('DS-1645 AC4 ahead of pace on a login used fully: raised after raise-min', c?.to, 5);
-  const now = Date.parse(at(0));
-  t('DS-1645 AC2 usageOf carries the choice', usageOf({ utilization: 0.95, resetsAt: (now + 3.5 * 86_400_000) / 1000 }, now, { fullUse: true }), { used: 95, pace: 50, fullUse: true });
 
   // AC3: the state names what holds a raise while the cap's workers are busy and a ticket waits.
   const held = nextCap(null, { ...roomy, usage: ahead }, rows, 4, at(0));

@@ -592,7 +592,7 @@ export function usageViewJson(repos, { now = Date.now() } = {}) {
 // is, where only one set off is); each subscription at its limit with the repos waiting for it. Every
 // time is epoch ms. A window is { pct, resets_at } (pct 0 once it has reset), null with no reading of it.
 // Nothing here names a standby, a rotation or the most room: desk never moves work to a second Claude
-// login. `fallback`, `is_fallback` and `on_fallback` stay for the Desk app, always null or false.
+// login.
 const secMs = (s) => (s == null ? null : s * 1000);
 export const limitJson = (l) => (l ? { type: l.type ?? null, at: secMs(l.at) } : null);
 const windowJson = (w, now) => (w ? ((u) => ({ pct: u.pct, resets_at: w.resetsAt * 1000 }))(windowUse(w, now)) : null);
@@ -608,7 +608,7 @@ export function subscriptionsJson(repos, { now = Date.now() } = {}) {
   const email = (x) => accountOf(x.login).email ?? x.login.account ?? null;
   const use = (x) => ({ default: !!x.use?.isDefault, off: x.login.rule === 'off', pinned: x.use?.pinned ?? [] });
   const sub = (x) => ({ name: x.login.name, email: email(x), label: loginLabel(x.login), plan: x.plan ?? null, folder: x.login.folder ?? null, badge: badgeOf(use(x)),
-    is_default: use(x).default, is_fallback: false, off: use(x).off, pinned: use(x).pinned, workers: x.workers ?? null, reading: readingJson(x.reading, now),
+    is_default: use(x).default, off: use(x).off, pinned: use(x).pinned, workers: x.workers ?? null, reading: readingJson(x.reading, now),
     limit: limitJson(x.limit ?? (x.tool === 'codex' ? x.out : null)) });
   const def = u.claude.find((x) => x.use?.isDefault && x.login.rule !== 'off') ?? null;
   const entry = (w) => ({ email: email(w.x) ?? loginLabel(w.x.login), name: w.x.login.name, type: w.limit.type, at: secMs(w.limit.at),
@@ -617,8 +617,7 @@ export function subscriptionsJson(repos, { now = Date.now() } = {}) {
     claude: u.claude.map(sub),
     codex: u.codex.map(sub),
     default_email: def ? email(def) ?? loginLabel(def.login) : null,
-    fallback: null,
-    repos: u.repos.map((r) => ({ ...repoSubJson(r), on_fallback: false })),
+    repos: u.repos.map(repoSubJson),
     waiting: waitingFor(u, u.repos).map(entry),
     probe_every_ms: PROBE_EVERY_MS,
   };
