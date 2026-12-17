@@ -43,7 +43,7 @@ export function counts(file) {
   const at = segs[1] === 'batches' ? 3 : 1; // where the entry sits
   const last = segs.length - 1;
   if (segs[0] === 'ui') return false;
-  if (segs[0] === 'machine' && segs[1] === 'gh-calls') return false;
+  if (segs[0] === 'machine' && (segs[1] === 'gh-calls' || /^git-answers\.json(\.|$)/.test(segs[1] ?? ''))) return false;
   // A repo's test scratch: a test run's own folder, jest's transform cache and node's compile cache.
   if (segs[1] === 'cache' && ['runs', 'jest', 'node-compile-cache'].includes(segs[2])) return false;
   if (last > at && (segs[at] === 'logs' || segs[at] === 'ref')) return false;
