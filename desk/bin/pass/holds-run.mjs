@@ -41,9 +41,8 @@ export async function spawnAudit(ctx, { key, item, sha, model, task, brief, what
   mkdirSync(join(STATE, 'briefings'), { recursive: true });
   const briefPath = join(STATE, 'briefings', `${key}.md`);
   writeFileSync(briefPath, brief);
-  // On the login new work starts on: refused on the default with new work moved to the fallback, it
-  // runs there instead, as a ticket's start does (limitPreflight). Refused on every login it tried, it
-  // holds the batch as a ticket's would, and the audit waits untried, naming the logins that hold it.
+  // On the login new work starts on: refused at the usage limit, it holds the batch as a ticket's start
+  // does (limitPreflight), and the audit waits untried, naming the login that holds it.
   const limited = limitPreflight(ctx, key, first, (vars) => preflight(ctx, key, wt, { ...baseEnv, ...reviewVars(vars) }));
   const { pre, wait } = limited;
   const pick = reviewOf(ctx, limited.pick);

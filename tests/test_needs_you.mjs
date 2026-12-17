@@ -5558,6 +5558,33 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   const off = N.record({ word: 'red925', ticket: 'ci-red:12', action: 'not-now', reads });
   t('DS-925 not-now puts it off', `${off.ok} ${reds().length}`, 'true 0');
 }
+// ---- DS-1273 AC3 AC4: with mirror reads on, the ci-main-red issues come from the mirror's list
+{
+  const E = await import('../desk/bin/desk-env.mjs');
+  const S = await import('../desk/bin/mirror/store.mjs');
+  put('mir1273', { port: 5273, beat: 1, handle: 'Ben', tickets: { 'M-1': { state: 'triaged', lane: 'A' } } });
+  const root = join(T, 'mirror1273'), now = Date.now(), at = new Date(now).toISOString();
+  const was = readFileSync(env.DESK_MACHINE, 'utf8');
+  writeFileSync(env.DESK_MACHINE, `${was}| github-mirror-reads | \`on\` | x |\n`);
+  E.forgetMachineProfile();
+  process.env.DESK_MIRROR_DIR = root;
+  S.writeMirror({ pid: process.pid, started_at: at, cycle_at: at, on: true }, root);
+  const issue = { number: 7, title: 'main is red: a CI lane on main is failing, cancelled or stale', url: 'https://github.com/acme/mir1273/issues/7', createdAt: minsAgo(20) };
+  const reds = () => N.collect({ word: 'mir1273', reads: { ...STUB, ciRed: N.READS.ciRed } }).items.filter((i) => i.kind === 'ci-red').map((i) => i.t.key).join();
+  S.writeIssues('acme__mir1273', { at, login: 'ben', etag: '"e1"', list: [issue] }, root);
+  writeFileSync(GH_LOG, '');
+  t('DS-1273 AC3 the issues the mirror lists for the configured handle are the items, with no gh call', `${reds()} ${readFileSync(GH_LOG, 'utf8').includes('issue list')}`, 'ci-red:7 false');
+  S.writeIssues('acme__mir1273', { at, login: 'someone-else', etag: '"e2"', list: [issue] }, root);
+  writeFileSync(GH_LOG, '');
+  t('DS-1273 AC4 a list the mirror made for another login is not taken: it is read live', `${reds()}|${readFileSync(GH_LOG, 'utf8').includes('issue list --repo acme/mir1273 --label ci-main-red --state open --assignee @me')}`, '|true');
+  S.writeIssues('acme__mir1273', { at: new Date(now - 21 * 60000).toISOString(), login: 'ben', etag: '"e3"', list: [issue] }, root);
+  writeFileSync(GH_LOG, '');
+  reds();
+  t('DS-1273 a list the mirror has not confirmed in two reconciles is read live', readFileSync(GH_LOG, 'utf8').includes('issue list'), true);
+  writeFileSync(env.DESK_MACHINE, was);
+  E.forgetMachineProfile();
+  delete process.env.DESK_MIRROR_DIR;
+}
 
 // ---- DS-1156: other authors' approved-and-clean or conflicting PRs are one item a repo, with ages
 {

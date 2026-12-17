@@ -52,6 +52,7 @@ import {
   copyFixtures,
   worktreeHead,
 } from '../live-read.mjs';
+import { offRetiredFallback, retiredFallbacks } from '../logins.mjs';
 import { parseSetupSteps } from '../pass-metrics.mjs';
 import { remoteHung } from '../remote-git.mjs';
 import {
@@ -121,6 +122,15 @@ export async function resumeKilled(ctx, t) {
   if (!t.worktree || !existsSync(t.worktree)) return fail(`its worktree ${t.worktree ?? '(none recorded)'} is gone. Requeue it for a fresh worker with queue.mjs requeue ${t.key}`);
   const loginDir = loginDirOf(t);
   const login = loginOf(loginDir);
+  // A session an older desk started on a Claude fallback login is never resumed there, unless that login
+  // is this repo's subscription. The usage-limit step requeues one paused at a limit as a fresh session; any other parks.
+  if (offRetiredFallback(retiredFallbacks(ctx.subs ?? {}), t, login, ctx.REPO_LOGIN)) {
+    const line = `${ended}: its session lives on login ${login.name}, which desk used as a Claude fallback and no longer uses, so it was not resumed. Requeue it with queue.mjs requeue ${t.key}, which starts a fresh session on this repo's subscription`;
+    q('set', t.key, 'resume=null');
+    q('park', t.key, line);
+    report.parked.push(`${t.key}: ${line}`);
+    return undefined;
+  }
   // A session started on an OpenCode Go subscription (start-login.mjs goPick) resumes on that
   // subscription's key file and model, whatever the repo codes on now, and needs no Claude sign-in.
   const go = t.login?.go ?? null;
@@ -146,7 +156,7 @@ export async function resumeKilled(ctx, t) {
     ...(t.finder_fallback ? { AUTOPILOT_FINDER_FALLBACK: t.finder_fallback } : {}), ...loginVars(ctx, loginDir), ...handoffPctEnv(t) };
   const pre = preflight(ctx,t.key, t.worktree, workerEnv);
   if (pre.limit) {
-    if (preflightHitLimit(ctx,t, pre.cost, login)) report.paused.push(`${t.key}: its preflight was refused at the usage limit on its own login ${login.name}, so it waits for that login`);
+    preflightHitLimit(ctx, t, pre.cost, login);
     return undefined;
   }
   if (pre.failure) {
@@ -479,8 +489,7 @@ export async function spawnHandoff(ctx, t, pick) {
   const fail = (why) => {
     markFailed(t.key, `handed off to Stage ${stage}, and the new session could not be spawned: ${why}`, { sets: ['handoff=null', 'session_id=null', 'port=null', 'spawn_failed=true'] });
   };
-  // Refused on the default, with new work moved to the fallback: the handoff starts there instead
-  // (limitPreflight); refused on every login it tried, it waits.
+  // Refused at the usage limit, it waits (limitPreflight).
   const started = limitPreflight(ctx, t.key, pick, (vars) => preflightStart(t, t.worktree, workerEnv = { ...baseEnv, ...vars, ...handoffPctEnv(t) }, base, drawn?.text));
   if (started.wait) return undefined;
   ({ pick } = started);

@@ -42,9 +42,6 @@ export const HANDOFF_STAGES = Object.freeze(Object.fromEntries(RESUME_STAGES.map
 export const handoffStage = (v) => roundStage(String(v ?? '').replace(/^\s*stage\s+/i, ''));
 
 export const handoffPath = (stateDir, key) => join(stateDir, 'handoffs', `${key}.json`);
-// The pass's signal to a running worker to hand off now (pass/share-handoff-run.mjs), which
-// hooks/desk-handoff.py reads beside the worker's handoff briefing path.
-export const handoffSignalPath = (stateDir, key) => join(stateDir, 'handoff-signals', `${key}.json`);
 
 const list = (v) => (Array.isArray(v) ? v : v == null || v === '' ? [] : [v]).map((x) => String(x).trim()).filter(Boolean);
 

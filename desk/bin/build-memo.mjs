@@ -12,15 +12,24 @@
 // statSync, lstatSync, readdirSync of a path) is also answered from the refresh's index of what it read:
 // the first build after a refresh reads each path once, and every build after it reads none until the
 // next staleReads or freshFiles. A write to a path through fs drops that path and its folder from the index.
-import { spawn, spawnSync } from 'node:child_process';
+import {
+  spawn,
+  spawnSync,
+} from 'node:child_process';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { dirname, resolve } from 'node:path';
-import { keepAnswer, keptAnswer } from './git-answers.mjs';
+import {
+  dirname,
+  resolve,
+} from 'node:path';
+import {
+  keepAnswer,
+  keptAnswer,
+} from './git-answers.mjs';
 
 let memo = null;
 // While reads are held: `answers` by key ({ value, gen }), `out` the reads running by key, `gen`
-// bumped by staleReads, `asked` every runOnce key a build asked for (askedKeys), `files` heldFile's,
+// bumped by staleReads, `asked` every runOnce key a build asked for, last asked last (askedKeys), `files` heldFile's,
 // `disk` the index of sync file reads by call ({ value } or { error }), `paths` its calls by path.
 let held = null;
 // While above 0, file reads go to the disk whatever is held (freshRead).
@@ -71,8 +80,19 @@ export function holdReads({ landed = () => {} } = {}) {
 export const releaseReads = () => { held = null; };
 const forgetAll = (h) => { h.files.clear(); h.disk.clear(); h.paths.clear(); };
 // Every held answer is stale: the next build that asks one gets it while it is read again, and reads
-// each held file afresh.
-export const staleReads = () => { if (held) { held.gen += 1; forgetAll(held); } };
+// each held file afresh. Past HELD_MAX, the answers asked longest ago are dropped.
+export const HELD_MAX = 1000;
+export const staleReads = () => {
+  if (!held) return;
+  held.gen += 1;
+  forgetAll(held);
+  for (const k of held.asked) {
+    if (held.asked.size <= HELD_MAX) break;
+    if (held.out.has(k)) continue;
+    held.asked.delete(k);
+    held.answers.delete(k);
+  }
+};
 // Every held file is read afresh by the next build that asks it: after a change desk-q made itself.
 export const freshFiles = () => { if (held) forgetAll(held); };
 // fn() with every file read it makes going to the disk, never the index: for a check of whether
@@ -162,6 +182,7 @@ export const askedKeys = () => (held ? [...held.asked].map((k) => JSON.parse(k))
 export function heldRead(key, run, start, pending = PENDING) {
   if (!held) return remember(key, run);
   const k = JSON.stringify(key);
+  held.asked.delete(k);
   held.asked.add(k);
   asking?.add(k);
   return remember(key, () => {
