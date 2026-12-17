@@ -63,9 +63,12 @@ const WEBHOOK = prefixes(WEBHOOKS);
 // that provider generates (webhooks: WEBHOOK_BODY). A prefix not listed needs a key's shape after it (keyShaped).
 const GITHUB_BODY = /^[A-Za-z0-9]{36}/;
 const STRIPE_BODY = /^[A-Za-z0-9]{24}/;
+// A Google API key is exactly 35 URL-safe characters after its prefix, and is no key where more of a base64
+// run follows them (a thinking block's signature, which holds `+` and `/`).
+const GOOGLE_BODY = /^[0-9A-Za-z_-]{35}(?![0-9A-Za-z_+/=-])/;
 const KEY_BODY = new Map([
   ['ghp_', GITHUB_BODY], ['gho_', GITHUB_BODY], ['ghu_', GITHUB_BODY], ['ghs_', GITHUB_BODY], ['ghr_', GITHUB_BODY],
-  ['sk_live_', STRIPE_BODY], ['sk_test_', STRIPE_BODY], ['rk_live_', STRIPE_BODY], ['rk_test_', STRIPE_BODY],
+  ['sk_live_', STRIPE_BODY], ['sk_test_', STRIPE_BODY], ['rk_live_', STRIPE_BODY], ['rk_test_', STRIPE_BODY], ['AIza', GOOGLE_BODY],
   ...WEBHOOK_BODY,
 ]);
 // Never a key by name: desk's own (DESK_EXIT_KEY is a ticket id). Its value is still checked.
@@ -158,6 +161,10 @@ const placeholder = (b) => WORDS.test(b) || new Set(cutFiller(b).match(/[A-Za-z0
 const secretPart = (b) => b.split(/[./]/).reduce((a, p) => (p.length > a.length ? p : a), '');
 // `|` separates words too, so a regex alternation of prefixes (`sk-x|xoxb-`) is not one long word.
 function words(text) { return text.split(/[\s,;"'`()<>[\]{}|]+/).flatMap(tails); }
+// Free text's words as a transcript is read (strict keyWord): a run of base64 holding a `+` or `/` is one
+// word, never cut there, so `…+AIza…` inside an opaque blob is not read as a key with a label before it.
+const BASE64_BLOB = /^(?=.*[+/])[A-Za-z0-9+/]+={0,2}$/;
+function strictWords(text) { return text.split(/[\s,;"'`()<>[\]{}|]+/).flatMap((w) => (BASE64_BLOB.test(w) ? [w] : tails(w))); }
 // A word that starts with a key prefix and is shaped like a generated key up to the first `.`, `:`, `/`
 // or `@` past its prefix, where a host or URL goes on (`sk-learn-inference.default.svc`, `SG.…@smtp…`):
 // no listed key holds one past its prefix but SendGrid's, whose first part alone is a key's length.
@@ -404,7 +411,7 @@ export function keyPrefixesIn(text) {
   const keys = privateKeysIn(raw);
   if (keys.length) out.add('private key');
   if (accountKey(raw, keys)) out.add('service account');
-  for (const w of words(raw)) {
+  for (const w of strictWords(raw)) {
     const p = keyWord(w, true);
     if (p) out.add(p);
   }
@@ -413,7 +420,7 @@ export function keyPrefixesIn(text) {
 // The words of free text that keyPrefixesIn names a key by, whole: key material.
 // Never shown, logged or kept.
 function keyWordsIn(text) {
-  return [...new Set(words(String(text ?? '')).filter((w) => keyWord(w, true)))];
+  return [...new Set(strictWords(String(text ?? '')).filter((w) => keyWord(w, true)))];
 }
 // The key material alone in free text of any shape (a grep's, a diff's, a pipeline's output), for looking
 // for it in a repo: { material, vague }. Each key word less what the text joined to its end (an escaped

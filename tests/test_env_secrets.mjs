@@ -92,6 +92,17 @@ t('clerk dev key: isSecret still names it a key (scans and env clearing are unch
     // A service account whose private_key is a whole key (DS-1528: base64 characters alone are none).
     keyPrefixesIn(`Bearer sk-${body} then ghp_${body}${body}, sk-${body}x\n${JSON.stringify({ type: 'service_account', private_key: pemOf(edKey(), 'pkcs8') })}`), ['private key', 'service account', 'sk-', 'ghp_']);
   t('DS-1144 AC6 prose naming a prefix, a short setting or sk-learn holds none', keyPrefixesIn('use sk- keys, sk_test_1, hf_transfer, sk-learn-inference'), []);
+  // DS-1739 AC2: an AIza key is exactly 35 URL-safe characters after its prefix, never part of a longer base64 run.
+  const a35 = `${body}${body}`.slice(0, 35);
+  const b35 = `${a35.slice(0, 33)}-_`;
+  t('DS-1739 AC2 AIza and 35 URL-safe characters is a key, alone, labelled or ending a sentence',
+    [`AIza${b35}`, `key=AIza${b35}`, `GOOGLE_API_KEY: AIza${b35}.`].map(keyPrefixesIn), [['AIza'], ['AIza'], ['AIza']]);
+  t('DS-1739 AC2 AIza followed by more than 35, or by a base64 + / or =, is none',
+    [`AIza${b35}x`, `AIza${b35}-`, `AIza${b35}+${body}`, `AIza${b35}/${body}`, `AIza${b35}==`].map(keyPrefixesIn), [[], [], [], [], []]);
+  t('DS-1739 AC2 AIza inside a longer base64 run holding + or / is none, however much follows it',
+    [`CAQS${body}+AIza${body.slice(0, 8)}+${body}`, `CAQS${body}+AIza${a35}`, `${body}+AIza${a35}==`, `${body}/AIza${a35}`].map(keyPrefixesIn),
+    [[], [], [], []]);
+  t('DS-1739 AC2 a 35-character body of base64 letters and digits alone is still a key', keyPrefixesIn(`AIza${a35}`), ['AIza']);
 }
 const open = stripEnvText('SITE_NAME="My site\nOPENAI_API_KEY=sk-1\nLOG_LEVEL=debug\n');
 t('AC1 a quote never closed swallows no later line: each is judged on its own',
