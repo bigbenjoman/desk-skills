@@ -7,7 +7,7 @@
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { migrate, classify, ticketState, foldersOn, mergedReader, MERGED_LIMIT, RETIRE_DAYS, BODY_LIMIT, exitOf } from '../desk/bin/design-migrate.mjs';
+import { migrate, classify, ticketState, foldersOn, mergedReader, readerOf, MERGED_LIMIT, RETIRE_DAYS, BODY_LIMIT, exitOf } from '../desk/bin/design-migrate.mjs';
 import { checkCopy, designsOnRefs } from '../desk/bin/desk-design.mjs';
 import { findPlaywright, importPlaywright } from '../desk/bin/find-playwright.mjs';
 import { scratch } from './scratch.mjs';
@@ -187,6 +187,49 @@ t('C1: a default-branch copy older than the ref\'s newest is left tracked, with 
 const ghW2 = fakeGh([{ number: 31, headRefName: 'desk-design-migrate/main', baseRefName: 'main' }]);
 await migrate({ root: W, dir: DIR, defaultBranch: 'main', visibility: 'private', ticket, check: () => ({ ok: true }), gh: ghW2, now: NOW });
 t('C4: a re-run with nothing to delete closes the earlier delete PR, saying why', `${ghW2.calls.map((c) => `${c[0]}:${c[1]}`).join(' ')} ${ghW2.calls[0]?.[2]?.includes('nothing main tracks that is safe to delete')}`, 'close:31 true');
+
+// A folder code on the branch reads stays tracked there, naming the file and line; one named only in a
+// comment or a prose file is deleted.
+{
+  const kOrigin = join(T, 'k.git');
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', kOrigin]);
+  const K = join(T, 'k');
+  execFileSync('git', ['clone', '-q', kOrigin, K], { stdio: 'ignore' });
+  for (const n of ['READ', 'CONST', 'NOTED', 'LATE']) folder(K, n, { keys: ['DS-1'] });
+  put(join(K, 'src/__tests__/cards.test.ts'), "import { readFileSync } from 'node:fs';\n\nconst html = readFileSync( /* fixture */ 'docs/design/READ/board.html', 'utf8');\n");
+  put(join(K, 'scripts/boards.mjs'), "/* boards */ export const BOARDS = ['assets/*', 'docs/design/CONST/project', 'src/**/*.png'];\n");
+  put(join(K, 'scripts/check.mjs'), "import { BOARDS_DIR } from './boards.mjs';\n");
+  put(join(K, 'scripts/notes.mjs'), "// drawn from docs/design/NOTED/board.html\nconst x = 1; // see docs/design/NOTED/\nconst y = /* docs/design/NOTED/ */ 2;\n");
+  put(join(K, '.github/workflows/ci.yml'), "jobs:\n  # docs/design/NOTED/ is a design\n  a: { runs-on: x }\n");
+  put(join(K, 'README.md'), 'See `docs/design/NOTED/` and docs/design/READ/.\n');
+  put(join(K, 'scripts/similar.mjs'), "const a = 'docs/design/LATE2/x'; const b = 'mydocs/design/LATE/x';\n");
+  git(K, 'add', '-A'); git(K, 'commit', '-q', '-m', 'd'); git(K, 'push', '-q', 'origin', 'main');
+  const krun = (gh) => migrate({ root: K, dir: DIR, defaultBranch: 'main', visibility: 'private', ticket, check: () => ({ ok: true }), gh, now: NOW });
+  t('readerOf: a test reading a design file names its file and line', JSON.stringify(readerOf(K, 'origin/main', DIR, 'READ')), '{"file":"src/__tests__/cards.test.ts","line":3}');
+  t('readerOf: a comment, a workflow comment and a README naming a folder do not read it', readerOf(K, 'origin/main', DIR, 'NOTED'), null);
+  t('readerOf: a longer folder name or another directory ending the same does not count', readerOf(K, 'origin/main', DIR, 'LATE'), null);
+  const withConfig = (key, value, fn) => {
+    Object.assign(process.env, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: key, GIT_CONFIG_VALUE_0: value });
+    try { return fn(); } finally { for (const k of ['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0']) delete process.env[k]; }
+  };
+  t('readerOf: color.grep=always in the user\'s config does not garble the file and line', JSON.stringify(withConfig('color.grep', 'always', () => readerOf(K, 'origin/main', DIR, 'READ'))), '{"file":"src/__tests__/cards.test.ts","line":3}');
+  t('readerOf: a search git cannot run counts as a reader, naming the error', typeof withConfig('grep.patternType', 'bogus', () => readerOf(K, 'origin/main', DIR, 'READ'))?.error, 'string');
+  const ghK = fakeGh([]);
+  const rk = await krun(ghK);
+  const kPr = ghK.calls.find((c) => c[0] === 'create')?.[1];
+  t('AC1/AC2/AC3: the delete PR keeps the folders code reads and deletes the one only comments and prose name', rk.prs[0]?.deleted.join(' '), 'LATE NOTED');
+  t('AC1: the PR lists a read folder under Left tracked, naming the file and line', kPr?.body.includes('## Left tracked\n- `docs/design/CONST/`: `scripts/boards.mjs:1` on main reads it') && kPr?.body.includes('- `docs/design/READ/`: `src/__tests__/cards.test.ts:3` on main reads it'), true);
+  t('AC2: a folder a script constant names stays tracked on that branch, with the reason', `${rk.held.map((h) => `${h.name}@${h.branch}`).join(' ')} ${has(rk, 'kept: docs/design/CONST/ stays tracked on main: `scripts/boards.mjs:1` on main reads it')}`, 'CONST@main READ@main true');
+  git(K, 'fetch', '-q', 'origin');
+  t('AC1: the delete branch still tracks the read folders', git(K, 'ls-tree', '--name-only', `origin/${kPr.head}:${DIR}`).split('\n').join(' '), 'CONST READ');
+  // AC4: code that reads a folder an open delete PR deletes lands; the re-run takes it out of that PR.
+  put(join(K, 'scripts/late.mjs'), "const late = new URL('../docs/design/LATE/board.html', import.meta.url);\n");
+  git(K, 'add', '-A'); git(K, 'commit', '-q', '-m', 'reads LATE'); git(K, 'push', '-q', 'origin', 'main');
+  const ghK2 = fakeGh([{ number: 41, headRefName: kPr.head, baseRefName: 'main' }]);
+  const rk2 = await krun(ghK2);
+  git(K, 'fetch', '-q', 'origin');
+  t('AC4: a re-run updates the open delete PR so a folder code now reads is no longer deleted', `${ghK2.calls.map((c) => `${c[0]}:${c[1]}`).join(' ')} ${rk2.prs[0]?.deleted.join(' ')} ${git(K, 'ls-tree', '--name-only', `origin/${kPr.head}:${DIR}`).split('\n').join(' ')} ${ghK2.calls[0]?.[2]?.body.includes('`docs/design/LATE/`: `scripts/late.mjs:1` on main reads it')}`, 'edit:41 NOTED CONST LATE READ true');
+}
 
 // A folder named so desk cannot fetch it back is left tracked, unpublished.
 const uOrigin = join(T, 'u.git');
