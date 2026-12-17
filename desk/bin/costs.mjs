@@ -10,7 +10,7 @@
 // Vercel parsers take what the AWS config and the Vercel API return, propose() matches it to names
 // and merges a saved file, and renderCosts()/parseCosts() are the file. Only `costs write` writes,
 // and /desk-setup costs runs it only after the user confirms the proposal.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir, platform as osPlatform } from 'node:os';
 import { join } from 'node:path';
@@ -51,6 +51,21 @@ export async function vercelText(path, token) {
   if (r.status === 401 || r.status === 403) throw new Error(`HTTP ${r.status}: the Vercel login has expired or has no access: run vercel login`);
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   try { return await r.text(); } catch (e) { throw new Error(e?.name === 'TimeoutError' ? `timed out after ${VERCEL_TIMEOUT_MS / 1000}s` : `could not read Vercel's answer: ${e?.message ?? e}`); }
+}
+
+// One GET with the token, for a caller that cannot wait on a promise. curl reads the token from stdin,
+// so it is never on a command line.  -> the parsed body; throws with the reason, `status` set on an HTTP error
+export function vercelJsonSync(path, token) {
+  const r = spawnSync('curl', ['-sS', '--max-time', String(VERCEL_TIMEOUT_MS / 1000), '-K', '-', '-w', '\n%{http_code}', `${vercelApi()}${path}`],
+    { input: `header = "Authorization: Bearer ${token}"\n`, encoding: 'utf8', timeout: VERCEL_TIMEOUT_MS + 5000 });
+  if (r.error) throw new Error(`could not run curl: ${r.error.code ?? r.error.message}`);
+  if (r.status !== 0) throw new Error(`could not reach Vercel: ${String(r.stderr).trim().split('\n')[0] || `curl exit ${r.status}`}`);
+  const out = String(r.stdout);
+  const cut = out.lastIndexOf('\n');
+  const status = Number(out.slice(cut + 1));
+  if (status === 401 || status === 403) throw Object.assign(new Error(`HTTP ${status}: the Vercel login has expired or has no access: run vercel login`), { status });
+  if (status < 200 || status > 299) throw Object.assign(new Error(`HTTP ${status}`), { status });
+  try { return JSON.parse(out.slice(0, cut)); } catch { throw new Error('Vercel\'s answer was not JSON'); }
 }
 
 // ---- parsing ---------------------------------------------------------------------------------
