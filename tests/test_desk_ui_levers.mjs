@@ -126,6 +126,10 @@ t('merge time: each cell is the median and p75', ops.body.merge.rows[0].cells, [
 t('merge time: the note says the outside review stage is left out', ops.body.merge.note, 'Each cell is the median, then (in grey) the time 3 in 4 PRs beat. No PR waited on an outside reviewer, so that stage is left out.');
 t('parking: the headline, with the share held on purpose', ops.body.parked.line, 'desk-skills this week: 20h parked over 5 tickets, 80% of it held on purpose');
 t('parking: stalls apart from holds', ops.body.parked.weeks[0].groups.map((g) => g.label), ['Stalled · 4.0h over 2 tickets', 'Waiting on purpose · 16h over 3 tickets']);
+// DS-1733 AC1: Server-Timing names a hit only where the held parse answered the whole route
+const cacheOf = async (path) => /cache;desc="(\w+)"/.exec((await call('GET', path, { headers: signed })).headers['server-timing'] ?? '')?.[1];
+t('DS-1733 the Merge time fold, from the view.json already parsed, is a hit', await cacheOf('/api/levers/ops'), 'hit');
+t('DS-1733 a Levers page, which reads build.json afresh, is a miss', await cacheOf('/api/levers/overview'), 'miss');
 
 // ---- AC11: a new build is a change on the stream, so an open page reads again
 const E = await import('../desk/bin/desk-ui-events.mjs');

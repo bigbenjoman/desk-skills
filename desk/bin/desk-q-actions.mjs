@@ -40,6 +40,7 @@ export const ACTIONS = Object.freeze([
   { id: 'use-for', group: 'computer', key: 'c r', does: 'on a subscription row on Usage, make it the coding or the reviews default; u undoes', runs: ['desk-env-cli.mjs subscription default', 'desk-env-cli.mjs logins default', 'desk-env-cli.mjs logins set'] },
   { id: 'model', group: 'computer', key: 'm', does: 'on Usage, choose the model an OpenCode Go subscription codes with', runs: ['desk-env-cli.mjs subscription model'] },
   { id: 'add', group: 'computer', key: 'a', does: 'on Usage, add a Claude, Codex or OpenCode Go subscription', runs: ['desk-env-cli.mjs subscription add', 'desk-env-cli.mjs logins set', 'desk-env-cli.mjs logins pin', 'desk-env-cli.mjs logins remove'] },
+  { id: 'fallback-order', group: 'computer', key: 'o', does: 'on Usage, choose where new coding work goes when Claude is full: turn the fallback on or off, and order OpenCode Go and Codex or leave one out; u undoes', runs: [] },
   { id: 'remove', group: 'computer', key: 'x', does: "on Usage, remove the selected subscription from this computer's list, after you confirm", runs: ['desk-env-cli.mjs logins remove', 'desk-env-cli.mjs subscription remove'] },
   { id: 'use-fully', group: 'computer', key: 'f', does: "on Usage, use the Claude coding default fully until its 7-day window resets, past its usage pacing, keeping the previous machine profile; f again ends it now", runs: ['desk-env-cli.mjs machine set'] },
   { id: 'sign-in', group: 'computer', key: 'y', does: 'on Usage, copy the command that signs the selected login in', runs: [] },
