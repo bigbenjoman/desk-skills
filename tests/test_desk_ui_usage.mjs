@@ -123,7 +123,7 @@ t('DS-1724 desk-skills waits for the default, whatever an older switch record sa
 queue('studia__desk-skills', 3);
 const settingsRows = S.subscriptionsView(Q.usageViewJson(Q.loadRepos(FIXED), { now: FIXED }).logins).rows;
 t('DS-1724 Settings badges it Unused too', settingsRows.find((r) => r.email === 'ben@personal.example')?.badge, 'Unused');
-t('DS-1724 the usage view keeps fallback false on every login', Q.usageViewJson(Q.loadRepos(FIXED), { now: FIXED }).logins.every((l) => l.fallback === false), true);
+t('DS-1724 (f) the usage view carries no fallback key on any login', Q.usageViewJson(Q.loadRepos(FIXED), { now: FIXED }).logins.some((l) => 'fallback' in l), false);
 claudeReading('personal', [0.32, at(26, 13, 10)], [0.88, at(1 + 30, 8, 0)]);
 
 // ---- every Claude login set off: the default is off, and the repos on it cannot start work
