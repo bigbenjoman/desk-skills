@@ -23,6 +23,7 @@ import {
 } from './costs.mjs';
 import {
   availableGiB,
+  codingPinOf,
   costsPath,
   ghRepoOfSlug,
   isNone,
@@ -376,13 +377,16 @@ export function homeJson(repos, { all = false, now = Date.now(), avail = availab
   }, parts);
 }
 
-// What a repo codes on by default (DS-1724): its coding pin, else the coding default, as a vendor word.
-// Unread subscriptions, or a role that resolves to nothing, read as claude.
+// What a repo's new coding work starts on, as a vendor word: its subscription as the pass resolves it
+// (its coding pin, else its config's Subscription row, else the coding default). Unread subscriptions
+// read as claude.
 const subsOrNull = () => { try { return readSubs(L); } catch { return null; } };
-const CODES_ON_WORD = Object.freeze({ claude: 'claude', codex: 'codex', [L.GO]: 'go' });
 function codesOn(subs, slug) {
   if (!subs) return 'claude';
-  try { return CODES_ON_WORD[L.repoRole(subs, slug, 'coding').sub?.tool] ?? 'claude'; } catch { return 'claude'; }
+  try {
+    const r = repoSubscription(subs, codingPinOf(L, subs, slug));
+    return r.go ? 'go' : r.codex ? 'codex' : 'claude';
+  } catch { return 'claude'; }
 }
 // The vendor fallback chain (fallback-chain.mjs) the Desk app's snapshot and PUT /api/fallback send, with the pass's newest fallback state over every
 // batch's state folder; null where it cannot be read.

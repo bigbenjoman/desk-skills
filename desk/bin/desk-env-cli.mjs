@@ -1612,8 +1612,7 @@ try {
           break;
         }
         const v = rest[0].trim().toLowerCase();
-        const words = v === 'none' ? [] : v ? v.split(/[\s,]+/).filter(Boolean) : [...M.DEFAULT_VENDOR_ORDER];
-        const { refused } = setVendorFallback(v === 'on' || v === 'off' ? { on: v === 'on' } : { order: words, on: true });
+        const { refused } = setVendorFallback(v === 'on' || v === 'off' ? { on: v === 'on' } : { order: v, on: true });
         if (refused) throw new DeskConfigError(refused);
         console.log(said(vendorFallback()));
         console.log(pending);

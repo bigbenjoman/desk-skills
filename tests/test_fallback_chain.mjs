@@ -70,7 +70,13 @@ c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [] },
 t('with no Go row, Go is unusable: none here', brief(c)[0], ['go', 'OpenCode Go', false, 'no OpenCode Go subscription on this computer']);
 SUBS('unused', '-');
 c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [] }, now: NOW, read: quiet });
-t('a Go row with no model is unusable', [c.vendors[0].usable, /has no model chosen/.test(c.vendors[0].why)], [false, true]);
+t('a Go row with no model is unusable, in the start gate\'s words', [c.vendors[0].usable, /codes with no model yet/.test(c.vendors[0].why)], [false, true]);
+SUBS('unused', 'anthropic/claude-x');
+c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [] }, now: NOW, read: quiet });
+t('a Go row whose model is not an OpenCode Go one is unusable', [c.vendors[0].usable, /is not an OpenCode Go model/.test(c.vendors[0].why)], [false, true]);
+SUBS('unused');
+c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [] }, now: NOW, read: { go: () => ({ why: 'its allowance cannot be read: no plan' }), codex: () => undefined } });
+t('a Go reading that cannot be read is held, as the start gate holds it', [c.vendors[0].usable, /unreadable, so held as at its limit/.test(c.vendors[0].why)], [false, true]);
 SUBS('unused');
 writeFileSync(join(codexDir, 'auth.json.gone'), '');
 const { renameSync } = await import('node:fs');
@@ -104,6 +110,10 @@ t('the chain\'s state is the pass\'s, read from the repo\'s state folder', h.fal
 SUBS('default');
 ({ h } = home());
 t('a repo whose coding default is an OpenCode Go row codes on go', h.repos[0].codes_on, 'go');
+const cfg = join(CONFIG, 'repos', slug, 'config.md');
+writeFileSync(cfg, `${readFileSync(cfg, 'utf8')}| Subscription | \`default\` | \`ben@studia.example\` |\n`);
+({ h } = home());
+t('a repo whose config pins a Claude account codes on claude, whatever the default', h.repos[0].codes_on, 'claude');
 SUBS('unused');
 const sj = Q.subscriptionsJson(home().rs, { now: Date.now() });
 t('the old keys stay, null and false', [sj.fallback, sj.repos.map((r) => r.on_fallback), sj.claude.every((x) => x.is_fallback === false)], [null, [false], true]);
@@ -147,6 +157,11 @@ for (const [name, body] of [['on not a boolean', { on: 'yes' }], ['order not a l
   r = await put(body);
   t(`${name}: 400, nothing written`, [r.status, typeof r.json?.error, profile() === held], [400, 'string', true]);
 }
+for (const [name, body] of [['two vendors in one entry', { order: ['go,codex'] }], ['a blank entry', { order: [' '] }]]) {
+  r = await put(body);
+  t(`${name}: 400, nothing written`, [r.status, /is not a vendor desk falls back to/.test(r.json?.error ?? ''), profile() === held], [400, true, true]);
+}
+t('the command\'s own text is read whole: ,none is refused', /refused/.test(E.setVendorFallback({ order: ',none' }).refused ?? ''), true);
 t('another method is 405', (await put({ on: true }, '/api/fallback', 'POST')).status, 405);
 process.env.DESK_AUTOPILOT_WORKER = '1';
 r = await put({ on: false });
