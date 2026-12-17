@@ -173,14 +173,13 @@ const roomy = { busy: 4, ready: 3, availGb: 8, swapGb: 0, lockShare: 0.1, usage:
   for (const m of [0, 30, 60, 90, 120]) ({ state: f, change: c } = nextCap(f, { ...roomy, usage: { ...ahead, fullUse: true } }, rows, 4, at(m)));
   t('DS-1645 AC4 ahead of pace on a login used fully: raised after raise-min', c?.to, 5);
   const now = Date.parse(at(0));
-  // Which login counts as used fully: the default, with a fallback only once it is full.
-  const fu = { fallback: { name: 'login-2' }, switchAt: { pct: 100, bad: null }, paceOnDefault: true };
-  t('DS-1645 AC2 the default with a fallback at a switch share of 100 is used fully', fullUseOf(fu), true);
-  t('DS-1645 AC2 not used fully: no fallback, a lower share, a bad share, or pace read on the fallback',
-    [fullUseOf({ ...fu, fallback: null }), fullUseOf({ ...fu, switchAt: { pct: 90, bad: null } }), fullUseOf({ ...fu, switchAt: { pct: 100, bad: 'not a number' } }), fullUseOf({ ...fu, paceOnDefault: false })],
-    [false, false, false, false]);
+  // Which login counts as used fully: the default, while desk-q's f has it used to full.
+  const fu = { fullUntil: now + 86_400_000, paceOnDefault: true };
+  t('DS-1645 AC2 the default used to full is used fully', fullUseOf(fu), true);
+  t('DS-1645 AC2 not used fully: not used to full, or pace read on another login',
+    [fullUseOf({ ...fu, fullUntil: null }), fullUseOf({ ...fu, paceOnDefault: false })], [false, false]);
   t('DS-1645 AC2 still used fully while the pass\'s pacing holds spawns on it: its pace does not hold the raise',
-    raiseBlockers({ ...roomy, usage: { ...ahead, fullUse: fullUseOf({ ...fu, paceHold: true }) } }, rows, 4), []);
+    raiseBlockers({ ...roomy, usage: { ...ahead, fullUse: fullUseOf(fu) } }, rows, 4), []);
   t('DS-1645 AC2 usageOf carries the choice', usageOf({ utilization: 0.95, resetsAt: (now + 3.5 * 86_400_000) / 1000 }, now, { fullUse: true }), { used: 95, pace: 50, fullUse: true });
 
   // AC3: the state names what holds a raise while the cap's workers are busy and a ticket waits.

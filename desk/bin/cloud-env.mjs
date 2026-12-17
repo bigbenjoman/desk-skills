@@ -13,7 +13,7 @@
 //   cloud-env.mjs names <file>...    the variable names (never values) the env files assign, sorted, one
 //                                    a line; a multi-line quoted value's lines are its own, not names
 //   cloud-env.mjs default-env        whether each login desk starts cloud sessions on (the Subscription
-//                                    login, and the fallback login for a default one) saved a default environment with
+//                                    login) saved a default environment with
 //                                    /remote-env, and its id, which config §3b "Cloud environment" records; exit 1
 //                                    naming any that did not
 //   cloud-env.mjs first-start        the first `claude --cloud` start, under the repo's Subscription login, in the
@@ -645,15 +645,13 @@ async function loginEnv(E) {
 }
 
 // The Claude logins desk starts this repo's cloud sessions on, from its resolved Subscription `r`: its
-// login, and the fallback login only where the repo follows the default (`r.fallback`, as the pass reads
-// it). -> [{ role, who, settings, shell }]
+// login alone. -> [{ role, who, settings, shell }]
 export function cloudLoginsOf(r, L) {
   const of = (l, role) => {
     const email = l.account ?? L.claudeAccount(l).email;
     return { role, who: `claude ${l.name}${email ? ` (${email})` : ''}`, settings: join(l.dir, 'settings.json'), shell: L.signInParts(l).shell };
   };
-  const fb = r.fallback && r.fallback.dir !== r.login.dir ? [of(r.fallback, 'fallback login')] : [];
-  return [of(r.login, 'Subscription login'), ...fb];
+  return [of(r.login, 'Subscription login')];
 }
 
 const rowValues = (E, id) => { try { return E.configValues(id) ?? []; } catch { return []; } };

@@ -70,11 +70,10 @@ import { join, posix } from 'node:path';
 
 // A ticket plan-batch placed in the cloud starts as one `claude --cloud` session, with no worktree,
 // preflight or local worker. The session reads nothing from this computer, the tracker included, so
-// its prompt carries the ticket's text. It starts on the login a local worker would (repoLogin, the
-// fallback too while new work runs there), named in the spawn line and kept in `cloud.login`. A start
-// that fails parks with the CLI's error, and one that does not answer with the one-time command to run
-// on that login: it is never run locally instead without asking, but for a first session the fallback
-// failed to start, which runs here on the fallback (fallbackCloudLocal) rather than on the default.
+// its prompt carries the ticket's text. It starts on the login a local worker would (repoLogin), named
+// in the spawn line and kept in `cloud.login`. A start that fails parks with the CLI's error, and one
+// that does not answer with the one-time command to run on that login: it is never run locally instead
+// without asking.
 export function cloudTicketText(ctx, key) {
   const { state: STATE, shOut } = ctx;
   return ticketText(STATE, key, (args) => shOut('desk-jira', args));
@@ -182,17 +181,6 @@ function cloudReview(ctx) {
   try { post = E.permission('pr-self-review-comment') === 'yes'; } catch { /* unread: no */ }
   return { config: cloudReviewRows(ctx), post };
 }
-// A first cloud session the fallback login failed to start: the ticket is not parked, and
-// not started in the cloud on the default, which is past its switch share. It goes back to waiting,
-// placed on this computer (start_place local, so placement never sends it to the cloud again), where a
-// local worker on the fallback takes it, and every cloud-eligible ticket after it this pass runs here
-// too (cloudGap).
-function fallbackCloudLocal(ctx, t, login, why) {
-  const { report } = ctx;
-  ctx.fallbackCloudFailed = { why: `a cloud start on claude ${login.name} failed (${why})`, fix: null };
-  placedLocal(ctx, t, `the fallback login ${login.name} could not start a cloud session`);
-  report.advanced.push(`${t.key}: cloud worker did not start on fallback login ${login.name}, where new work runs: ${why}. It runs on this computer on ${login.name} instead, not in the cloud on the default`);
-}
 // Ticket `t` back to waiting, placed on this computer for `why` (start_place local, so placement never
 // sends it to the cloud again), where a local worker takes it.
 function placedLocal(ctx, t, why) {
@@ -289,7 +277,7 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   try { needs = cloudEnvRow ? ticketNeeds(readTriage(STATE, t.key)) : null; } catch { needs = ticketNeeds(null); }
   if (DRY) { report.spawned.push(`${t.key} (dry run: no cloud session started)`); ctx.cloudSpawned += 1; return; }
   const { login, email } = pick;
-  const as = `${pick.fallback ? 'fallback ' : ''}login ${login.name}`;
+  const as = `login ${login.name}`;
   const who = `${email ? `${email} (${as})` : as}${onSubscription(ctx, login)}`;
   const tests = E.configValues('test-cmd') ?? [];
   const started = new Date().toISOString();
@@ -361,9 +349,6 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
     // An environment outage (pass/env-outage.mjs): not parked as a question, but put back as it was, so
     // it starts again, a handoff from its stage, once a probe start succeeds.
     if (ctx.envOutage(t.key, { said: s.error, stage: handoff ? String(t.handoff_stage ?? '') || null : null })) { q('set', t.key, ...runningBack(t, running)); return; }
-    // A handoff parks too: its handoff_stage is kept, so a requeue starts the handoff again, where the
-    // fallback's local start would begin the ticket afresh from Stage 0.
-    if (pick.fallback && !f && !handoff) { fallbackCloudLocal(ctx, t, login, why); return; }
     park(why);
     return;
   }
@@ -376,7 +361,7 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   // desk-commit line are compared with. `shots` is the ref a first session's prompt told it to push its
   // screenshots to, which advanceCloud fetches (a fix try's prompt names none), and `env` the environment
   // it was told to check it runs in, which a stall report names.
-  q('set', t.key, `cloud=${JSON.stringify({ session: s.session, url: s.url, name, started, desk: desk.commit, ...onPr, login: { name: login.name, email, config_dir: login.configDir ?? null, ...(pick.fallback ? { fallback: true } : {}) },
+  q('set', t.key, `cloud=${JSON.stringify({ session: s.session, url: s.url, name, started, desk: desk.commit, ...onPr, login: { name: login.name, email, config_dir: login.configDir ?? null },
     ...(cloudEnvRow ? { env: cloudEnvRow.name } : {}), ...(!f && cloudEnvRow && needs?.browser ? { shots } : {}) })}`, ...fixStarted(t));
   if (!t.spawned_at) q('set', t.key, `spawned_at=${started}`);
   refreshDelivered(ctx, t, refreshed);
@@ -481,7 +466,7 @@ export function sendCloudFix(ctx, t) {
   const f = t.fix;
   const where = c.url ?? c.session;
   if (DRY) { report.spawned.push(`${t.key} (dry run: its ${tryLabel(f)} on PR #${f.pr} not sent to cloud session ${where})`); return; }
-  // A session on a login past its switch share, while new work runs on another, is sent nothing
+  // A session on a login at its limit, while new work runs on another, is sent nothing
   // (issue-1965): it is recorded abandoned, so the try goes to a new writer on the login new work starts
   // on, once the person archives it, as with any session given up on before a send.
   const past = cloudLoginPast(c);

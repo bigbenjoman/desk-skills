@@ -128,7 +128,6 @@ const cloudCtx = (state, extra = {}) => {
     cloudOn: (c) => ` on login ${c.login.name}`,
     cloudEtaOf: () => null,
     cloudSpawned: 0,
-    fallbackCloudFailed: null,
     envOutage: () => false,
     ...extra,
   };
@@ -180,23 +179,6 @@ calls();
   spawnCloud(ctx, { key: 'K-1', branch: 'task/K-1-x' }, pick);
   t('AC2 an effort-pinned ticket parks with the merge-base\'s line', rec.q.length === 1 && rec.q[0][0] === 'park' && rec.q[0][2].startsWith('cloud worker did not start — '), true);
   t('AC2 and starts nothing', `${rec.running.length} ${calls().length}`, '0 0');
-}
-
-// AC2: a first session the fallback login could not start goes back to wait for a local worker, and every
-// cloud-able ticket after it this pass runs here (the context's fallbackCloudFailed).
-{
-  const { ctx, rec } = cloudCtx(stateDir());
-  writeFileSync(join(ctx.state, 'tickets', 'K-3.md'), '# K-3\n');
-  process.env.FAKE_CLAUDE = 'refuse';
-  spawnCloud(ctx, { key: 'K-3', branch: 'task/K-3-x' }, { login: { name: 'spare' }, email: null, vars: {}, fallback: true });
-  delete process.env.FAKE_CLAUDE;
-  t('AC2 a failed fallback start puts cloud back and requeues it here, as at the merge-base', at(rec.q), j([
-    ['set', 'K-3', 'cloud=null'],
-    ['set', 'K-3', 'state=triaged', 'stage=null', 'location=auto', 'requeued_at=<at>', 'start_place={"where":"local","why":"the fallback login spare could not start a cloud session","at":"<at>"}'],
-  ]));
-  t('AC2 and the context records why for the rest of the pass', ctx.fallbackCloudFailed?.why.startsWith('a cloud start on claude spare failed ('), true);
-  t('AC2 it is not parked or counted', `${ctx.report.parked.length} ${ctx.cloudSpawned}`, '0 0');
-  calls();
 }
 
 // DS-1480: a session starts only in the repo's own environment. Without one, a first session goes back to
@@ -394,9 +376,9 @@ for (const [was, behind] of [[DESK, false], [OLD, true]]) {
   t('AC3 one send was tried', calls().length, 1);
 }
 
-// AC3: a session on a login past its switch share is sent nothing and given up on.
+// AC3: a session on a login at its limit is sent nothing and given up on.
 {
-  const { ctx, rec } = cloudCtx(stateDir(), { cloudLoginPast: () => 'login main is past its switch share' });
+  const { ctx, rec } = cloudCtx(stateDir(), { cloudLoginPast: () => 'login main is at the weekly usage limit' });
   sendCloudFix(ctx, { key: 'K-5', branch: 'task/K-5-x', cloud: cloudOf('K-5'), fix });
   t('AC3 a session past its share is recorded abandoned with no send error, as at the merge-base', at(rec.q),
     at([['set', 'K-5', `cloud=${j({ ...cloudOf('K-5'), abandoned_at: 'x' }).replace('"x"', '"2000-01-01T00:00:00.000Z"')}`]]));

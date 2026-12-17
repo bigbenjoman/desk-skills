@@ -257,10 +257,10 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
   const workerEnv = { AUTOPILOT_BRANCH: BASE, AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model, ...(go ? { AUTOPILOT_GO_KEY: go.key_file } : {}), ...loginVars(ctx, loginDir) };
   const pre = preflight(ctx, key, wt, workerEnv);
   // Refused at the usage limit on the repo's own login: the try stays running, paused, and the batch
-  // holds, as a ticket's does, unless new work moves to the fallback login (preflightHitLimit).
+  // holds, as a ticket's does (preflightHitLimit).
   //
-  // Refused on a login new work no longer starts on (the repo's subscription changed, or new work moved
-  // to the fallback, since the try started, or just now): the limit it was paused at lifted, but the
+  // Refused on a login new work no longer starts on (the repo's subscription changed since the try
+  // started): the limit it was paused at lifted, but the
   // login refuses it again, at that limit or another (a weekly limit behind a five-hour one), and
   // nothing in its log records the new one. Waiting would read the old limit as lifted on every pass and
   // try again, holding the base worktree, and every spawn the base sync holds, until that login's next
@@ -270,10 +270,8 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
   // nothing could start in its place, so it waits on its own login, as the base sync's moved-off branch
   // requires a repo login too.
   if (pre.limit) {
-    const moved = ctx.onRepoLogin(login) && preflightHitLimit(ctx, { key }, pre.cost, login);
-    if (ctx.onRepoLogin(login)) return undefined;
-    if (!ctx.REPO_LOGIN) { preflightHitLimit(ctx, { key }, pre.cost, login); return undefined; }
-    if (!moved) ctx.logPreflight(key, pre.cost);
+    if (ctx.onRepoLogin(login) || !ctx.REPO_LOGIN) { preflightHitLimit(ctx, { key }, pre.cost, login); return undefined; }
+    ctx.logPreflight(key, pre.cost);
     const limit = ctx.probeOnce(login)?.limit ?? null;
     if (limit) ctx.noteLimit(login, limit);
     // A merge try whose push put the default branch it merged on origin's base settled that conflict, so

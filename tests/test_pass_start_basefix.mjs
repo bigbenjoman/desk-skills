@@ -207,7 +207,7 @@ const limitCtx = (state, bf, repo, extra = {}) => {
   const { ctx, rec } = baseCtx(state, { bf, inherits: false, ...extra });
   rec.notes = [];
   rec.probes = [];
-  let repoLogin = repo;
+  const repoLogin = repo;
   rec.landedAsked = [];
   Object.defineProperty(ctx, 'REPO_LOGIN', { get: () => repoLogin, configurable: true });
   Object.assign(ctx, {
@@ -220,11 +220,10 @@ const limitCtx = (state, bf, repo, extra = {}) => {
     probeOnce: (l) => { rec.probes.push(l.dir); return { ok: false, limit: WEEKLY }; },
     noteLimit: (l, lim) => rec.notes.push([l.dir, lim]),
     endTry: (outcome, wt, x) => rec.ended.push([outcome, wt, x]),
-    fallBackMidPass: () => false,
     usageHold: null, usageStop: false,
     ...extra,
   });
-  return { ctx, rec, toFallback: (l) => { repoLogin = l; } };
+  return { ctx, rec };
 };
 {
   const { state, wt } = dirs();
@@ -251,19 +250,6 @@ const limitCtx = (state, bf, repo, extra = {}) => {
   t('own login: the batch holds on the limit its probe names', j([ctx.usageStop, ctx.usageHold?.type, ctx.usageHold?.preflight]), j([true, 'seven_day', KEY]));
   t('own login: nothing is resumed', ctx.report.spawned.length, 0);
 }
-// Refused on the repo's login while a fallback takes new work over mid-pass: that login is no longer
-// the one new work starts on, so the try moves off at once, rather than wait a pass for the base sync.
-{
-  const { state, wt } = dirs();
-  const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null };
-  const FB = { name: 'login-4', dir: '/logins/login-4' };
-  const { ctx, rec, toFallback } = limitCtx(state, bf, LOGIN5);
-  ctx.fallBackMidPass = () => { toFallback(FB); return true; };
-  await resumeBaseFix(ctx, { wt, why: null, ended: 'exited at the 5-hour usage limit, which lifted', clear: {} });
-  t('fallback: a resume refused as new work moves to the fallback ends its try, spending none', j(rec.ended.map((e) => e[2])), j([{ usage_moved: true }]));
-  t('fallback: its preflight is logged once, and nothing holds the batch', `${rec.logged.length} ${ctx.usageStop}`, '1 false');
-}
-
 // With no login for new work at all (REPO_LOGIN null) nothing could start in the try's place, so it
 // waits on its own login rather than end.
 {
@@ -288,7 +274,7 @@ const limitCtx = (state, bf, repo, extra = {}) => {
 {
   const { state, wt } = dirs();
   const { ctx, rec } = baseCtx(state, {
-    inherits: false, ownLogin: { dir: '/own', configDir: '/own' }, repoSub: { login: LOGIN3 }, onFallback: false,
+    inherits: false, ownLogin: { dir: '/own', configDir: '/own' }, repoSub: { login: LOGIN3 },
     checkLogin: () => ({ state: 'signed in', email: null }), health: {},
     bf: { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old', outcome: 'moved', usage_moved: true }], running: null, port: null },
   });

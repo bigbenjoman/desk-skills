@@ -12,7 +12,7 @@
 //     which its page cache keeps low by design), at or over `worker-cap-raise-gb`;
 //   - the lock queues' waiting runs under `worker-cap-lock-share` of their hold points;
 //   - the login's 7-day usage at or under the even pace for the time left before its reset, or, for a
-//     login the person has chosen to use fully before its reset (a fallback switch share of 100), under its
+//     login the person has chosen to use fully before its reset (desk-q's f on Usage), under its
 //     limit, even while the pass's pacing holds spawns on it;
 //   - the open PRs of every queue on this computer at or under `worker-cap-open-prs`;
 //   - the person not using this computer (person-use.mjs), which caps it regardless.
@@ -124,11 +124,9 @@ export function usageOf(seven, now, { fullUse = false } = {}) {
   return { used: round1(seven.utilization * 100), pace: round1(paceAt(seven.resetsAt, now)), fullUse };
 }
 // Whether the login the pace is read on is one the person has chosen to use fully before its reset: the
-// default login, with a fallback that takes over only once it is full (a valid switch share of 100).
-// Its pace never holds a raise, only its limit, even while the pass's own pacing holds spawns on it:
-// that pacing narrows what spawns, and so the ready count the raise reads, on its own.
-export const fullUseOf = ({ fallback, switchAt, paceOnDefault }) =>
-  !!fallback && !switchAt?.bad && switchAt?.pct >= 100 && !!paceOnDefault;
+// default login while desk-q's f has it used to full (`fullUntil`, full-use.mjs untilOf). Its pace never
+// holds a raise, only its limit.
+export const fullUseOf = ({ fullUntil, paceOnDefault }) => !!fullUntil && !!paceOnDefault;
 
 // What keeps this reading from counting toward a raise, one line each ([] when nothing does).
 // `r` is the reading: { busy, ready, availGb, lockShare, usage, openPrs, personUse }, `cap` the cap.
