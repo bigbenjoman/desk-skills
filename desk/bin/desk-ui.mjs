@@ -234,7 +234,8 @@ import { frame, loadOffThread, makeFeed, openStream } from './desk-ui-events.mjs
 import { offThread } from './desk-ui-offthread.mjs';
 import { serverScheduler } from './desk-ui-probes.mjs';
 import { ID as SESSION_ID, arrivalPath, arrivedPid, claimLock, dropHold, heldBy, makeBroker, recordOfOutput, registryPath, seedOf, shellWord, shownArgs, writeHold } from './desk-ui-sessions.mjs';
-import { isHeld, tryLock, unlock } from './dir-lock.mjs';
+import { alive, isHeld, tryLock, unlock } from './dir-lock.mjs';
+import { parsePs, runPs } from './ps-rows.mjs';
 import { runningHere } from './pass/shared.mjs';
 import { dirUsers, processCwdsAsync, usersText } from './suite-wait.mjs';
 import { execOut, makePrReader, prQuote } from './desk-ui-ticket.mjs';
@@ -2449,7 +2450,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
 // The server binds 127.0.0.1 only, so that is the address a clash is probed on.
 const portTaken = (p = port()) => E.probePort(p, HOST, 1000);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const takenMessage = (p) => `desk-ui: port ${p} on ${HOST} is in use by another process, so the server was not started. It never moves to another port: free port ${p}, then run install.sh again.`;
+const takenMessage = (p) => `desk-ui: port ${p} on ${HOST} is in use by another process, so the server is not running. Its launchd job is loaded and starts it once port ${p} frees; it never moves to another port.`;
 // A configured repo whose dev-server and worker ports reach this one.
 const claimOn = (p) => { try { return E.portClashes({ port: p, last: p }, E.repoPortClaims())[0] ?? null; } catch { return null; } };
 const claimMessage = (p, c) => `desk-ui: port ${p} is inside ${c.slug}'s dev-server ports (${c.port}-${c.last}), so the server was not started. It never moves to another port: move that repo's §3b Preferred dev-server port with /desk-setup, then run install.sh again.`;
@@ -2481,6 +2482,25 @@ async function serve() {
 // ---- launchd ---------------------------------------------------------------------------------
 
 const loaded = () => agentLoaded(LABEL);
+// The pid launchd runs the job's server as; null when the job is not loaded or not running.
+const jobPid = () => { const m = /^\s*pid = (\d+)\s*$/m.exec(launchctl('print', `${domain()}/${LABEL}`).stdout ?? ''); return m ? Number(m[1]) : null; };
+// Whether `pid` runs a desk-ui server, read from its command line, since a pid can be reused.
+const isDeskUi = (pid) => { const r = runPs('args=', {}, { pids: [pid], timeout: 5000 }); return r.status === 0 && parsePs(r.stdout, 'args=').some((row) => /desk-ui\.mjs serve\b/.test(row.args)); };
+// How long a stopped server may take to exit: its stop handler waits for requests in flight, and a
+// model build can hold its event loop for seconds. DESK_UI_TEST_STOP_MS shortens it under a test HOME.
+const stopMs = () => { const n = Number(process.env.DESK_UI_TEST_STOP_MS); return testHome() && n > 0 ? n : 20_000; };
+async function exited(pid, ms) {
+  for (const end = Date.now() + ms; alive(pid) && Date.now() < end;) await sleep(200);
+  return !alive(pid);
+}
+// Waits for the server `pid` to exit, and past stopMs kills it if, and only if, it is desk-ui's.
+async function stopOld(pid) {
+  if (!pid || await exited(pid, stopMs())) return;
+  if (!isDeskUi(pid)) return;
+  console.log(`desk-ui: the old server (pid ${pid}) had not stopped after ${stopMs() / 1000} s; killing it`);
+  try { process.kill(pid, 'SIGKILL'); } catch { /* exited meanwhile */ }
+  await exited(pid, 5000);
+}
 
 // The token file: 32 random bytes, readable only by this user. An existing one is kept.
 function ensureToken() {
@@ -2495,15 +2515,21 @@ async function install() {
   if (platform() !== 'darwin') { console.log('desk-ui: skipped: the server runs under macOS launchd only'); return 0; }
   const made = ensureToken();
   const p = port();
-  // Ours is stopped first, so whatever still answers on the port is another process.
-  if (loaded()) launchctl('bootout', `${domain()}/${LABEL}`);
+  // Ours is stopped first, and waited for, so whatever still answers on the port is another process.
+  if (loaded()) {
+    const old = jobPid();
+    launchctl('bootout', `${domain()}/${LABEL}`);
+    await stopOld(old);
+  }
   let taken = await portTaken(p);
   for (let i = 0; taken && i < 10; i++) { await sleep(300); taken = await portTaken(p); }
-  if (taken) { console.error(takenMessage(p)); return 3; }
   const claim = claimOn(p);
-  if (claim) { console.error(claimMessage(p, claim)); return 3; }
+  if (claim && !taken) { console.error(claimMessage(p, claim)); return 3; }
   const r = loadAgent(LABEL, plistFile(), { script: 'desk-ui.mjs', log: join(logDir(), 'server.log') });
   if (!r.ok) { console.error(`desk-ui: ${r.error}`); return 1; }
+  // Loaded all the same, so launchd starts the server once the port frees. serve() also refuses a
+  // claimed port, so a claim is named too: the server starts only once that repo moves off it.
+  if (taken) { console.error(takenMessage(p)); if (claim) console.error(claimMessage(p, claim)); return 3; }
   for (let i = 0; i < 50; i++) {
     if (await portTaken(p)) { console.log(`desk-ui: ${LABEL} loaded and answering on http://${HOST}:${p} (token ${made}: ${tokenFile().replace(E.HOME, '~')})`); return 0; }
     await sleep(200);
