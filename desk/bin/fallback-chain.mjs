@@ -8,26 +8,35 @@
 // `vendors` is in the order. A vendor is unusable, with `why`, when this computer has no subscription for
 // it, the pass would skip it (pass/limit-chain.mjs vendorSkip, on what can be read without a network
 // call), or the pass's last run skipped it.
-import { existsSync } from 'node:fs';
 import * as E from './desk-env.mjs';
 import * as L from './logins.mjs';
 import { EMPTY, fallbackStatePath, readFallbackState } from './fallback-state.mjs';
 import { goFullWindow, goStartWhy, goUsageBySubscription, subscriptionLimit } from './go-usage.mjs';
 import { codexReading } from './codex-usage.mjs';
-import { vendorSkip } from './pass/limit-chain.mjs';
+import { codexUnusable, vendorSkip } from './pass/limit-chain.mjs';
 
 export const VENDOR_LABEL = Object.freeze({ go: L.KIND_LABEL[L.GO], codex: L.KIND_LABEL.codex });
 
 // What the snapshot reads of each vendor's subscription, with no network call: a Go row's gate as the
 // pass's start gate (go-usage.mjs goStartGate) gives it, its key read from its file rather than checked
 // with OpenCode, and a model whose allowance cannot be read held too, as the worker refuses it
-// (worker-endpoint.mjs subscriptionAccount); a Codex login signed in when its auth.json is there (the
-// pass asks codex itself), with its own limit. Read here so a test can give its own.
+// (worker-endpoint.mjs subscriptionAccount); a Codex login asked whether it is signed in as the pass
+// asks (logins.mjs checkLogin, which runs codex, so its answer is kept CODEX_CHECK_MS), with its own
+// limit. Read here so a test can give its own.
 const readings = {
   go: (sub, now) => goUsageBySubscription({ subs: [sub], now })[0]?.reading ?? null,
   goLimit: (sub) => subscriptionLimit(sub),
   codex: (sub, now) => codexReading(sub, now).until ?? undefined,
+  codexLogin: (sub, now) => {
+    const k = checked.get(sub.dir);
+    if (k && now - k.at < CODEX_CHECK_MS) return k.c;
+    const c = L.checkLogin(sub);
+    checked.set(sub.dir, { at: now, c });
+    return c;
+  },
 };
+const CODEX_CHECK_MS = 5 * 60 * 1000;
+const checked = new Map();
 function goGate(sub, now, read) {
   const k = L.readKey(sub.dir);
   if (k.why) return { why: `no key desk can use: ${k.why}`, kind: 'key', resetsAt: null };
@@ -42,7 +51,10 @@ function goGate(sub, now, read) {
   return { why, kind: why ? 'limit' : null, resetsAt: full ? reading[full].resetsAt : null };
 }
 function codexState(sub, now, read) {
-  if (!existsSync(L.codexAuthPath(sub))) return { unusable: 'is signed out', until: null };
+  let c;
+  try { c = read.codexLogin(sub, now); } catch (e) { c = { state: 'error', why: e.message }; }
+  const unusable = codexUnusable(c);
+  if (unusable) return { unusable, until: null };
   let until;
   try { until = read.codex(sub, now); } catch { until = undefined; }
   return { unusable: null, until: until ?? null };
@@ -64,13 +76,14 @@ export function fallbackChain({ profile = E.vendorFallback(), subs = undefined, 
 }
 
 // The pass writes its fallback state in each repo's state folder; a machine-wide reader (desk-q-json, the
-// Desk app's server, which runs in no repo) takes the newest of the repos' `stateDirs`, else EMPTY.
+// Desk app's server, which runs in no repo) takes the newest of the repos' `stateDirs` that is sending
+// work along the order or holding for it, else the newest, else EMPTY: a batch the chain does not apply
+// to records nothing active, and must not hide one that is.
 export function newestFallbackState(stateDirs) {
-  let best = null;
+  const all = [];
   for (const d of new Set(stateDirs.filter(Boolean))) {
-    let s;
-    try { s = readFallbackState(fallbackStatePath(d)); } catch { continue; }
-    if (s.updated_at && (!best || Date.parse(s.updated_at) > Date.parse(best.updated_at))) best = s;
+    try { const s = readFallbackState(fallbackStatePath(d)); if (s.updated_at) all.push(s); } catch { /* unread: skipped */ }
   }
-  return best ?? { ...EMPTY, skipped: [] };
+  const newest = (xs) => xs.reduce((a, b) => (!a || Date.parse(b.updated_at) > Date.parse(a.updated_at) ? b : a), null);
+  return newest(all.filter((s) => s.active || s.hold)) ?? newest(all) ?? { ...EMPTY, skipped: [] };
 }
