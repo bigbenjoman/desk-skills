@@ -7551,8 +7551,6 @@ const SPAWN_HANDLERS = {
     // such work: on a Codex repo it starts on Claude, whatever that Codex login's state (startPick).
     // While the fallback order takes it (CHAIN), new coding work starts on that vendor's subscription.
     const pick = CHAIN && chainTakesTicket(s.t) ? chainPick(CTX, CHAIN) : startPick(CTX, { ...a, later: existsSync(join(WORKTREES, s.t.key)) && resumedStage(s.t) != null });
-    // The order's move marker is spent on the start it was for: a later handoff waits for Claude.
-    if (pick?.chain && s.t.login_moved?.to === 'go' && !DRY) q('set', a.key, 'login_moved.to=null');
     if (!pick) loginRefused.push(a.key);
     return pick;
   },
@@ -8004,6 +8002,14 @@ if (!DRY) {
   for (const t of Object.values(queue().tickets)) {
     if (!t.worktree_busy || busyNow.has(t.key)) continue;
     if (t.state !== 'triaged' || !busyWorktree(t)) q('set', t.key, 'worktree_busy=null');
+  }
+}
+// The fallback order's move marker (login_moved.to) is spent once the Go start it was for is running:
+// a later handoff of that ticket waits for Claude. A start deferred or refused keeps it for the next pass.
+if (!DRY) {
+  for (const k of startedNow) {
+    const x = queue().tickets[k];
+    if (x?.state === 'running' && x.login_moved?.to === 'go') q('set', k, 'login_moved.to=null');
   }
 }
 // Every worker started under the lock is recorded running in this queue, so other passes count it,
