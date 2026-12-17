@@ -4398,8 +4398,8 @@ function holdCopy(h, g, now = Date.now()) {
     }
     case 'harm': return { what: 'the computer is under strain.', grey: true, then: 'Nothing to do: workers start once it eases.' };
     case 'maintenance': return { what: 'the maintenance window is on.', grey: true, then: 'Nothing to do: workers start when it ends.' };
-    case 'spawn-hold': case 'github-budget': { // the GitHub budget's ends at its reset, which its words give as `until its reset at <ISO>`
-      const end = h.cause === 'github-budget' ? ((m) => (m ? new Date(m[1]) : null))(/ until its reset at (\S+?):? /.exec(String(h.detail ?? ''))) : holdEnd(h.detail), until = end && Number.isFinite(+end) ? ` until ${todayOrDay(+end, now)}` : '';
+    case 'spawn-hold': case 'github-budget': {
+      const end = holdEnd(h.detail), until = end && Number.isFinite(+end) ? ` until ${todayOrDay(+end, now)}` : '';
       return h.cause === 'github-budget' ? { what: `the GitHub budget holds new workers on this computer${until}; a red base's repair still starts.`, grey: true, then: 'Nothing to do: workers start once it resets.' } : { what: `new workers on this computer are on hold${until}.`, grey: true, then: `Workers start when it ends. To start them now, run: ${HOLD_OFF}` };
     }
     case 'collision': return { what: 'the ready tickets change the same files as running ones.', grey: true, then: 'Nothing to do: they start as those merge.' };

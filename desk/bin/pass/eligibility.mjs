@@ -165,13 +165,13 @@ export function* decideEligibility(s) {
   if (s.usageHold) yield say(null, 'stalled', `${usageHeldText(s.usageHold)} (probe: ${s.probes.filter(Boolean).join('; ') || 'not run'})`);
   // What holds every spawn, the first that applies. `harm` false leaves out a timed spawn hold, memory
   // harm and the GitHub budget, which are this computer's and so hold no cloud session: what is left holds those too (cloudHeld).
-  const holdOf = (harm, usage = true) => s.maintHold ? 'the maintenance window holds every spawn' : usage && s.usageHold ? usageHeldText(s.usageHold) : overBudget ? 'the batch budget holds every spawn' : s.modelsBad ? 'config §3b "Worker models" holds every spawn'
+  const holdOf = (harm, usage = true, budget = true) => s.maintHold ? 'the maintenance window holds every spawn' : usage && s.usageHold ? usageHeldText(s.usageHold) : overBudget ? 'the batch budget holds every spawn' : s.modelsBad ? 'config §3b "Worker models" holds every spawn'
     : !s.checkin.ok ? 'config §3b "Check-in times" holds every spawn'
     : s.health.holding.length ? `a failing health check (${s.health.holding.join(', ')}) holds every spawn`
     : !g.may ? `config §3 ${g.key} is "${g.perm}"`
     : harm && s.timedHold ? s.timedHold
     : harm && s.memory.harm ? s.memory.harm
-    : harm && s.health.budgetHold ? s.health.budgetHold.text
+    : harm && budget && s.health.budgetHold ? s.health.budgetHold.text
     : s.pace.bad ? `config §3b "${s.pacingRow}" holds every spawn`
     : s.pace.hold ? PACE_HELD : null;
   const held = holdOf(true);
@@ -187,8 +187,8 @@ export function* decideEligibility(s) {
   const cloudHeld = cloudHold === PACE_HELD && spawnable.length ? null : cloudHold;
   // The GitHub budget, where it alone holds every spawn, still lets a red base's repair take its own slot
   // (decideSlots repairSlotDue): the merge driver merges nothing until the repair lands. Every other
-  // ticket stays held.
-  const repairThrough = spawnHeld != null && spawnHeld === s.health.budgetHold?.text && spawnable.some(isBaseRedRepair);
+  // ticket stays held. Any hold behind it (a bad pacing row, the pace) still holds the repair.
+  const repairThrough = spawnHeld != null && spawnHeld === s.health.budgetHold?.text && holdOf(true, !s.chain, false) == null && spawnable.some(isBaseRedRepair);
   yield { type: 'eligibility', eligible, spawnable, held, spawnHeld, cloudHeld, paced, repairThrough };
 }
 

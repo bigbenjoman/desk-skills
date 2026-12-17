@@ -152,11 +152,13 @@ t('AC4 a snapshot with no budget hold read spawns as today', e.spawnHeld, null);
   const two = H.budgetHold(ENV, { now: NOW, state });
   t('DS-1749 AC2 the hold names the later reading that disagrees', two?.conflict, { remaining: 4989, limit: 5000, reset: RESET + 900, at: at(S - 60), source: 'mirror' });
   t('DS-1749 AC2 and says so in its line', two?.text.includes(`; a later reading of another record has 4989 of 5000 left for the reset at ${at(RESET + 900)}, seen at ${at(S - 60)} (mirror)`), true);
-  H.budgetHold(ENV, { now: NOW + 60_000, state });
+  // Both records read again before the next pass: still the same two records, so not logged again.
+  write([seenAt(731, RESET, S - 30), seenAt(4990, RESET + 900, S - 10)]);
+  t('DS-1749 AC2 the records read again still disagree', H.budgetHold(ENV, { now: NOW + 60_000, state })?.conflict?.remaining, 4990);
   const logged = readFileSync(B.budgetLog(), 'utf8').split('\n').filter((l) => l.includes('conflict login t core'));
-  t('DS-1749 AC2 the conflict is logged once, over two passes', logged.length, 1);
+  t('DS-1749 AC2 the conflict is logged once, over two passes that read the records again', logged.length, 1);
   t('DS-1749 AC2 naming both readings', [logged[0]?.includes(`731 of 5000 left for the reset at ${at(RESET)}, seen at ${at(S - 300)}`), logged[0]?.includes(`4989 of 5000 left for the reset at ${at(RESET + 900)}, seen at ${at(S - 60)}`)], [true, true]);
-  t('DS-1749 AC2 kept in the repo\'s record too', kept()?.conflict?.remaining, 4989);
+  t('DS-1749 AC2 kept in the repo\'s record too', kept()?.conflict?.remaining, 4990);
   write([seenAt(731, RESET, S - 300), seenAt(700, RESET + 900, S - 60)]);
   t('DS-1749 AC2 a later reading still under the reserve is no conflict', H.budgetHold(ENV, { now: NOW, state })?.conflict, undefined);
   write([seenAt(731, RESET, S - 60), seenAt(4989, RESET + 900, S - 300)]);
@@ -183,6 +185,8 @@ t('AC4 a snapshot with no budget hold read spawns as today', e.spawnHeld, null);
   t('DS-1749 AC3 any other hold on every spawn still holds the repair', slotsOf(slotSnap({ spawnHeld: 'the maintenance window holds every spawn', repairThrough: false })).slots, 0);
   const maint = eligibility(snap(withRepair, { maintHold: true, health: { stalls: [], holding: [], budgetHold: budgetHeld } }));
   t('DS-1749 AC3 with the maintenance window held too, nothing goes through', [maint.spawnHeld, maint.repairThrough], ['the maintenance window holds every spawn', false]);
+  const badPace = eligibility(snap(withRepair, { pace: { bad: 'unreadable', hold: false, line: '' }, health: { stalls: [], holding: [], budgetHold: budgetHeld } }));
+  t('DS-1749 AC3 with a bad pacing row behind the budget hold, nothing goes through', [badPace.spawnHeld, badPace.repairThrough], [budgetHeld.text, false]);
 
   // AC4: a ticket the budget hold kept: desk-q names the GitHub budget hold and its reset.
   const why = frontHeldWhy({ type: 'skip', key: 'R', full: true, why: 'waits for a local slot' }, budgetHeld.text);
@@ -191,6 +195,8 @@ t('AC4 a snapshot with no budget hold read spawns as today', e.spawnHeld, null);
   const red = { branch: 'main', since: at(S - 1800), repair_wait: { key: 'R', since: at(S - 600), why, every_ms: 180000 } };
   t('DS-1749 AC4 desk-q\'s line for the repair names the GitHub budget hold and its reset', /Why: the GitHub budget holds new spawns until its reset at \S+Z:/.test(repairWaitLine(red, NOW) ?? ''), true);
   t('DS-1749 AC4 the pass records the hold as the GitHub budget\'s, on the machine', [HOLD.cause, HOLD.scope, heldHoldOf(budgetHeld.text)?.cause], ['github-budget', 'machine', 'github-budget']);
+  const { holdEnd } = await import('../desk/bin/spawn-hold.mjs');
+  t('DS-1749 AC4 desk-q reads the hold\'s end from its words: its reset', holdEnd(budgetHeld.text)?.toISOString(), at(budgetHeld.reset));
 }
 
 // ---- AC3: a park on GitHub's limit waits its reset plus up to 2 minutes -----------------------------

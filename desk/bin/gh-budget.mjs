@@ -273,24 +273,25 @@ export function spawnHold(figs, { share = 0, now = Date.now() } = {}) {
 }
 
 // A hold's two disagreeing readings (spawnHold's `reading` and `conflict`) for `identity`, logged to
-// budget.log once machine-wide: budget-conflicts.json keeps each pair logged until both resets pass.
+// budget.log once machine-wide: budget-conflicts.json keeps each pair of records (by their resets, so a
+// record read again is the same pair) logged until both resets pass.
 // -> the line logged, or null (no conflict, already logged, or not written).
 const conflictsFile = (root) => join(root, 'budget-conflicts.json');
 export function logConflict(identity, hold, { root = mirrorRoot(), now = Date.now() } = {}) {
   const a = hold?.reading, b = hold?.conflict;
   if (!a || !b) return null;
-  const id = `${identity} ${hold.resource} ${a.reset}@${a.at} ${b.reset}@${b.at}`;
+  const id = `${identity} ${hold.resource} ${a.reset} ${b.reset}`;
   const line = `conflict ${identity} ${hold.resource}: the spawn hold's reading says ${readingText(a)}; a later reading says ${readingText(b)}`;
   try {
     let fresh = false;
     withDirLock(lockDir(root, 'conflict'), () => {
       const all = Object.fromEntries(Object.entries(readJson(conflictsFile(root)) ?? {}).filter(([, v]) => Number(v?.until) * 1000 > now));
-      if (all[id]) return;
+      if (all[id] || !logLine(line, { root, now })) return; // marked only once logged, so a failed append is tried again
       all[id] = { at: new Date(now).toISOString(), until: Math.max(a.reset, b.reset) };
       writeJsonAtomic(conflictsFile(root), all);
       fresh = true;
     }, { waitMs: 2000, maxAgeMs: 30 * 1000 });
-    return fresh && logLine(line, { root, now }) ? line : null;
+    return fresh ? line : null;
   } catch { return null; }
 }
 
