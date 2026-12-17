@@ -8,7 +8,7 @@ import { appendFileSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, 
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { cacheReport, callerOf, callerView, liveFile, requestOf, requestUsd, rangeWindow, shares, windowsFromArgs, windowText, compareText, worktreeDirs } from '../desk/bin/cache-report.mjs';
+import { cacheReport, callerOf, callerView, liveFile, listingsFile, requestOf, requestUsd, rangeWindow, shares, windowsFromArgs, windowText, compareText, worktreeDirs } from '../desk/bin/cache-report.mjs';
 import { DECIDER_OPENING } from '../desk/bin/decider.mjs';
 import * as O from '../desk/bin/prompt-openings.mjs';
 import { scratch } from './scratch.mjs';
@@ -270,9 +270,22 @@ t('and indexed', savedFiles()[LONG]?.offset, statSync(LONG).size);
 add(LONG, line(req('l3', { read: 5 })));
 utimesSync(OP, OLD_DAY, OLD_DAY);
 t('and read again on its next append', interactiveIn(viaIndex()) - sawBefore, 3 + 4 + 5);
+// That folder, changed before the window, is read from its saved listing, not listed again while its
+// mtime holds; a new transcript changes its mtime, so it is listed again and the transcript read.
+const LISTINGS = listingsFile(IDX);
+const savedListing = () => JSON.parse(readFileSync(LISTINGS, 'utf8')).dirs[OP];
+t('a folder changed before the window has its listing saved', savedListing(), [OLD_DAY * 1000, ['long.jsonl']]);
 put(FRESH, line(req('f1', { read: 1000 })));
+const freshAt = statSync(OP).mtimeMs;
 utimesSync(OP, OLD_DAY, OLD_DAY);
+viaIndex();
+t('and is not listed again while its mtime is the one saved', Object.hasOwn(savedFiles(), FRESH), false);
+utimesSync(OP, freshAt / 1000, freshAt / 1000);
 sameAsWhole('a new transcript in that folder is read too');
+t('its listing dropped once the folder changed in the window', JSON.parse(readFileSync(LISTINGS, 'utf8')).dirs[OP], undefined);
+const listingsNow = readFileSync(LISTINGS, 'utf8');
+viaIndex();
+t('and the saved listings are not rewritten by a read that listed nothing new', readFileSync(LISTINGS, 'utf8'), listingsNow);
 // A session's own folder (its subagents) beside a transcript last written before the window is not listed.
 put(SESS, line(user('fix this', { entrypoint: 'cli' })));
 put(SESS_SUB, line(req('g1', { model: 'claude-haiku-5-5', read: 9, side: true })));

@@ -358,30 +358,74 @@ function saveIndex(index, { stamp, all, live, liveMax }) {
   return writeIndexFile(index, { stamp: next, files: all }) ? next : stamp;
 }
 
+// The listings of folders last changed before the window, saved beside the index (listingsFile's): such a
+// folder holds the entries it held when listed, so while its mtime is the one saved it is not listed
+// again. Its transcripts are still stat'd: an append (a resumed session) changes a file's mtime, not
+// its folder's. Only a folder changed before the window is saved, so a change since its listing is
+// always a later mtime, whatever the filesystem's mtime granularity.
+export const listingsFile = (index) => index.replace(/\.json$/, '') + '.dirs.json';
+const LISTINGS_VERSION = 1;
+
+// -> { had: { <folder>: [mtimeMs, names] }, now: the same for the folders this read used, changed }
+function loadListings(index) {
+  let had = {};
+  try {
+    const x = JSON.parse(readFileSync(listingsFile(index), 'utf8'));
+    if (x?.version === LISTINGS_VERSION && x.dirs && typeof x.dirs === 'object') had = x.dirs;
+  } catch { /* none yet, or unreadable: each folder is listed */ }
+  return { had, now: {}, changed: false };
+}
+
+// Saved where this read listed a folder to keep, or no longer reached one it had.
+function saveListings(index, lists) {
+  if (!lists.changed && Object.keys(lists.now).length === Object.keys(lists.had).length) return;
+  try { writeTextAtomic(listingsFile(index), JSON.stringify({ version: LISTINGS_VERSION, dirs: lists.now })); }
+  catch (e) { console.error(`cache-report: could not save the index ${listingsFile(index)}: ${e.message}`); }
+}
+
+// `dir`'s .jsonl files and folders (a folder's name ending in /), in the order it lists them, from its
+// saved listing where its mtime is before `earliest` and the one saved. -> names, or null unlistable
+function listing(dir, earliest, lists) {
+  let st;
+  try { st = statSync(dir); } catch { return null; }
+  const quiet = st.mtimeMs < earliest;
+  const had = lists.had[dir];
+  if (quiet && Array.isArray(had) && had[0] === st.mtimeMs && Array.isArray(had[1])) {
+    lists.now[dir] = had;
+    return had[1];
+  }
+  let entries;
+  try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return null; }
+  const names = entries.flatMap((e) => (e.isDirectory() ? [`${e.name}/`] : e.name.endsWith('.jsonl') ? [e.name] : []));
+  if (quiet) { lists.now[dir] = [st.mtimeMs, names]; lists.changed = true; }
+  return names;
+}
+
 // The transcripts under `dir` (a projects folder) that may have been written since `earliest`, each with
 // its stat, for the index's read. A session's folder (<session>/ beside <session>.jsonl, its subagents)
 // whose transcript was last written before `earliest` is not listed, a subagent's lines being written
-// while its session runs. Every project folder is listed whatever its own mtime: an append to a
-// transcript (a resumed session) does not change its folder's mtime.
+// while its session runs. A folder changed before `earliest` is read from its saved listing (`lists`,
+// loadListings'), but its transcripts are stat'd whatever its own mtime: an append to a transcript (a
+// resumed session) does not change its folder's mtime.
 // -> { found: [[file, stat]], pruned: Set of the folders not listed }
-function freshTranscripts(dir, earliest, out = { found: [], pruned: new Set() }) {
-  let entries;
-  try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return out; }
+function freshTranscripts(dir, earliest, lists, out = { found: [], pruned: new Set() }) {
+  const names = listing(dir, earliest, lists);
+  if (!names) return out;
   // Stat'd first, so a session's folder listed before its transcript can be told by it; then taken in the
   // listing's order, the order a full parse (transcripts) reads them in.
   const stats = new Map();
-  for (const e of entries) {
-    if (e.isDirectory() || !e.name.endsWith('.jsonl')) continue;
-    try { stats.set(e.name, statSync(join(dir, e.name))); } catch { /* gone meanwhile */ }
+  for (const name of names) {
+    if (name.endsWith('/')) continue;
+    try { stats.set(name, statSync(join(dir, name))); } catch { /* gone meanwhile */ }
   }
-  for (const e of entries) {
-    const path = join(dir, e.name);
-    if (!e.isDirectory()) {
-      if (stats.has(e.name)) out.found.push([path, stats.get(e.name)]);
+  for (const name of names) {
+    if (!name.endsWith('/')) {
+      if (stats.has(name)) out.found.push([join(dir, name), stats.get(name)]);
       continue;
     }
-    const beside = stats.get(`${e.name}.jsonl`);
-    if (beside && beside.mtimeMs < earliest) out.pruned.add(path); else freshTranscripts(path, earliest, out);
+    const path = join(dir, name.slice(0, -1));
+    const beside = stats.get(`${name.slice(0, -1)}.jsonl`);
+    if (beside && beside.mtimeMs < earliest) out.pruned.add(path); else freshTranscripts(path, earliest, lists, out);
   }
   return out;
 }
@@ -431,8 +475,9 @@ export function indexedRequests({ dirs = projectsDirs(), earliest, worktrees = w
     if (Date.now() - savedAt >= SAVE_EVERY_MS) save({ ...files, ...kept });
   };
   const pruned = new Set();
+  const lists = loadListings(index);
   for (const root of new Set(dirs)) {
-    const walk = freshTranscripts(root, earliest);
+    const walk = freshTranscripts(root, earliest, lists);
     for (const p of walk.pruned) pruned.add(p);
     for (const [file, st] of walk.found) {
       if (seen.has(file)) continue;
@@ -440,6 +485,7 @@ export function indexedRequests({ dirs = projectsDirs(), earliest, worktrees = w
       take(file, st, Object.hasOwn(files, file) ? files[file] : null);
     }
   }
+  saveListings(index, lists);
   for (const [file, had] of Object.entries(files)) {
     if (seen.has(file)) continue;
     if (!inPruned(file, pruned)) { gone = true; continue; }
