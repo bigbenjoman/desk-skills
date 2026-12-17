@@ -2509,7 +2509,8 @@ async function install() {
   }
   let taken = await portTaken(p);
   for (let i = 0; taken && i < 10; i++) { await sleep(300); taken = await portTaken(p); }
-  const claim = taken ? null : claimOn(p);
+  // Checked before a held port too: serve() refuses a claimed port, so a job loaded on one never starts.
+  const claim = claimOn(p);
   if (claim) { console.error(claimMessage(p, claim)); return 3; }
   const r = loadAgent(LABEL, plistFile(), { script: 'desk-ui.mjs', log: join(logDir(), 'server.log') });
   if (!r.ok) { console.error(`desk-ui: ${r.error}`); return 1; }

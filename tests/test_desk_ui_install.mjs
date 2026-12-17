@@ -76,6 +76,16 @@ t('AC8 another listener on the port is reported', clash.code, 3);
 t('AC8 the message names the port', clash.out.includes(`port ${PORT}`) && /never moves to another port/.test(clash.out), true);
 t('AC8 the job is loaded on its plist, though it was not before', [calls().filter((c) => c.startsWith('bootstrap')).length, existsSync(PLIST), existsSync(join(T, 'loaded'))], [1, true, true]);
 t('AC8 the server it starts exits while the port is held', await exitedPid(serverPid()), true);
+
+// A repo whose dev-server ports reach this one: the held port does not hide the claim, and the job
+// is not loaded, since the server refuses a claimed port and would never start.
+const CLAIM = join(env.DESK_CONFIG_ROOT, 'repos', 'acme__claims');
+mkdirSync(CLAIM, { recursive: true });
+writeFileSync(join(CLAIM, 'config.md'), `## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Preferred dev-server port | \`3000\` | \`${PORT}\` |\n| Autopilot worker concurrency | \`2 / 3\` | \`2 / 3\` |\n`);
+clearCalls();
+const claimed = install();
+t('a claimed port that is also held reports the claim and loads no job', [claimed.code, /acme__claims's dev-server ports/.test(claimed.out), calls().filter((c) => c.startsWith('bootstrap')).length, existsSync(join(T, 'loaded'))], [3, true, 0, false]);
+rmSync(CLAIM, { recursive: true, force: true });
 await new Promise((r) => holder.close(r));
 clearCalls();
 
@@ -112,19 +122,24 @@ process.on('SIGTERM', () => { if (hold < 0) return; const end = Date.now() + hol
 `;
 writeFileSync(OLD_UI, standIn);
 writeFileSync(NOT_UI, standIn);
-// Replaces the job's server with `script`, loaded as launchd would have it.
+// Replaces the job's server with `script`, loaded as launchd would have it, and checks the stand-in
+// is the one holding the port, so a check below never passes on a server left over from before.
 const runOld = async (script, holdMs) => {
   spawnSync(LAUNCHCTL, ['bootout', `gui/${UID}/com.desk-skills.ui`]);
-  await exitedPid(serverPid());
+  const gone = await exitedPid(serverPid());
+  for (let i = 0; i < 50 && (await answers(PORT)); i++) await sleep(100);
+  const freed = !(await answers(PORT));
   spawnSync(LAUNCHCTL, ['bootstrap', `gui/${UID}`, PLIST], { env: { ...process.env, ...env, FAKE_OLD: script, FAKE_HOLD_MS: String(holdMs) } });
   const pid = serverPid();
   strays.push(pid);
   for (let i = 0; i < 50 && !(await answers(PORT)); i++) await sleep(100);
+  t(`the stand-in ${script.split('/').pop()} holds the port, the server before it gone`, [gone, freed, alive(pid), await answers(PORT)], [true, true, true, true]);
   clearCalls();
   return pid;
 };
 
-// AC1: the old server holds the port for 5 s after it is told to stop, past the old 3 s wait.
+// AC1: the old server holds the port for 5 s after it is told to stop, longer than install's ~3 s
+// port poll, so only the wait for the job's pid lets the install succeed.
 const slow = await runOld(OLD_UI, 5000);
 const slowRun = install();
 t('AC1 an install over a server slow to stop succeeds', [slowRun.code, slowRun.out.includes(`answering on http://127.0.0.1:${PORT}`)], [0, true]);
