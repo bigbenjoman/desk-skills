@@ -12,6 +12,8 @@
 //   repo      { slug, summary }      one repo's home-view row; summary null once the repo has gone
 //   tickets   { slug, upsert: [row], remove: [key] }                            the rows that moved
 //   ping      { at }                 after PING_MS with nothing else sent; carries no revision
+//   inbox     { at, count, needs_you }   announced by the server (desk-ui.mjs) each time it holds a new
+//             Inbox list: when it was read, how many items it shows, and the needs-you count it was read at
 // Worker logs (logs/, any *.log), the read-only clones (ref/) and the server's own folder (ui/) are
 // not watched: workers write them all the time and they change no count. A clock tick every TICK_MS
 // rebuilds when a batch's heartbeat has aged past LIVE_MS (or come back) with no file written.
@@ -148,10 +150,11 @@ export function openStream(res, headers = {}) {
 }
 
 // The feed one server holds. `build(now)` reads the model (readModel), `stale(model, now)` says the clock
-// alone has changed it (livenessMoved), `now` is the clock both read, and `onBuild(at)` hears when each
-// rebuild starts (the tests count them). Timers never hold the process open.
+// alone has changed it (livenessMoved), `now` is the clock both read, `onBuild(at)` hears when each
+// rebuild starts (the tests count them), and `onModel(model)` each model once it is held. Timers never
+// hold the process open.
 export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.now, roots = stateRoots, debounceMs = DEBOUNCE_MS,
-  tickMs = TICK_MS, pingMs = PING_MS, ring = RING, onBuild = () => {}, onError = (e) => console.error(`desk-ui: events: ${e.message}`) } = {}) {
+  tickMs = TICK_MS, pingMs = PING_MS, ring = RING, onBuild = () => {}, onModel = () => {}, onError = (e) => console.error(`desk-ui: events: ${e.message}`) } = {}) {
   // `lastBuild` is on the monotonic clock, so a wall-clock jump never stretches the debounce.
   let model = null, rev = 0, dirty = false, timer = null, building = null, lastBuild = -Infinity, lastEnd = -Infinity, rebuilds = 0, ticker = null, started = false, stopped = false;
   const held = []; // the last `ring` events: { id, event, data }
@@ -191,6 +194,7 @@ export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.
       if (!model) rev += 1; // the first model is a revision of its own, which only a snapshot carries
       else for (const c of diff(model, next)) publish(c.event, c.data);
       model = next;
+      onModel(next);
     } catch (e) { onError(e); }
     lastEnd = mono();
   }

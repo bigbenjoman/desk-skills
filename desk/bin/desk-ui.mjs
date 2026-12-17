@@ -16,7 +16,7 @@
 // per-load token in the X-Desk-Load header. Sessions live in memory, so a restart signs everyone out.
 // GET /api/events is the change stream (desk-ui-events.mjs), under the same guard, and refused as a
 // POST is unless it carries the app's Origin (Desk.app adds it to its window's stream request);
-// /api/snapshot reads the same model and revision. A WebSocket upgrade is refused: 403 from any Origin but the app's, 404
+// /api/snapshot reads the same model and revision, with `inbox` (the Inbox's held list figures) once one is held. A WebSocket upgrade is refused: 403 from any Origin but the app's, 404
 // from it, since no route takes one yet.
 // GET /api/model is desk-q's: the listing the model was read from (desk-q-model.mjs modelWire), signed
 // with `Authorization: Bearer <the token file's token>` and no Origin or session cookie (desk-q-server.mjs).
@@ -124,7 +124,9 @@
 // ([{ slug, name }]). GET /api/repos/<id> is one repo's Queue (desk-q-model.mjs queuePageJson), <id> the
 // snapshot's repos[].id or a named batch's <slug>:<batch>; an id no repo or batch has is a 404.
 //
-// The Inbox: GET /api/inbox is needs-you.mjs list --json --no-settle, which writes nothing, with
+// The Inbox: GET /api/inbox is the held copy of needs-you.mjs list --json --mirror, which writes nothing
+// and reads GitHub only from the mirror: answered at once from the list last read (saved to disk, so a
+// restart answers with it too), read again one child at a time behind the request (inboxState), with
 // `grants` ({ <batch as needs-you names it>: { merge: 'config' | 'batch' | 'ask' | 'off' } }: whether its
 // green PRs merge by the config, by the batch's grant, could on a grant, or never), each action the record
 // route takes only with the repo's name typed marked confirm: 'typed', and
@@ -134,8 +136,10 @@
 // recorded ({ at, batch, key, action, line }, at most MAX_RECORDED, newest last). The items end with the
 // levers waiting on a decision in the last Levers build (desk-ui-levers.mjs inboxItems), which needs-you
 // does not list.
-// ?settle=1 first checks GitHub, then, while it answers, runs the settling list: at most once a
+// ?settle=1 first checks GitHub, then, while it answers, runs the settling list, live: at most once a
 // minute, and a request while one runs gets that one's answer.
+// A record (POST …/record) reads the one item it answers again first (needs-you.mjs list --item); one the
+// held list shows that no batch lists any more is answered exit 0 with `already: 'settled'`, recording nothing.
 //
 // Health and Decisions (desk-ui-health.mjs), both read from what the passes recorded, running nothing:
 //   GET /api/health                 { at, rows, failing, moving, total }: each check's row from every
@@ -223,7 +227,7 @@
 import { createServer } from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { dirname, extname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -434,6 +438,11 @@ function audit(route, argv, exit, more = {}) {
 // ---- the Inbox -------------------------------------------------------------------------------
 
 const SETTLE_EVERY_MS = 60 * 1000;
+// A held list a read finds this old is read again behind it; a refresh that failed is not tried again
+// by itself for INBOX_RETRY_MS.
+const INBOX_STALE_MS = 10 * 60 * 1000;
+const INBOX_RETRY_MS = 60 * 1000;
+const inboxFile = () => join(logDir(), 'inbox.json');
 const PROBE_TIMEOUT_MS = 20 * 1000;
 // What a failed gh call says about GitHub: its sign-in gone, or GitHub not answering.
 export function githubState(stderr) {
@@ -690,7 +699,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // Names this run of the server on every response, so Desk.app can tell a restart (which signed
   // everyone out) from the same server refusing it again. It grants nothing.
   const boot = randomBytes(8).toString('hex');
-  const feed = makeFeed(events);
+  // Each model's needs-you count can start a refresh of the Inbox's held list.
+  const feed = makeFeed({ ...events, onModel: (m) => { events.onModel?.(m); sawNeedsYou(m?.body?.needs_you?.count); } });
   const clock = events.now ?? Date.now; // the feed's, which dates each model it reads
   // The Levers reads (desk-ui-levers.mjs), loaded with the first one: they import the Levers build.
   let levers = null;
@@ -753,7 +763,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   async function snapshot() {
     const m = await feed.current({ fresh: true });
     if (!m) throw new Error('no read model');
-    return feed.snapshot(m);
+    const inbox = await inboxFigures();
+    return inbox ? { ...feed.snapshot(m), inbox } : feed.snapshot(m);
   }
 
   // desk-q's listing (desk-q-model.mjs modelWire), read again once its `at` is REREAD_MS old. With ?at=
@@ -804,12 +815,18 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // (each held on the usage limit lists usage-limit), and the answer goes to the one shown.
   // `action` may be a list, the first the item offers taken (a conversation's answer is an answer to a
   // triage or plan question, and a resume of a park).
+  // Only that item is read (--item). One the Inbox's held list shows that no batch lists any more was
+  // settled elsewhere since the list was read: { already: 'settled', say }, answered as a record that
+  // took with nothing run.
   async function planRecord(repo, key, { action: wanted, text, batch, confirm }) {
     const at = { env: E.otherRepoEnv() };
-    const listed = await run(join(HERE, 'needs-you.mjs'), ['list', '--json', '--no-settle', repo], at, READ_TIMEOUT_MS);
-    let items;
-    try { items = JSON.parse(listed.stdout).items.filter((i) => i.key === key && (batch === undefined || i.batch === batch)); } catch { items = null; }
-    if (listed.exit !== 0 || !items) throw new Error(`needs-you list ${repo} exited ${listed.exit}: ${cutText(listed.stderr.trim(), 300)}`);
+    const listed = await run(join(HERE, 'needs-you.mjs'), ['list', '--json', '--no-settle', '--item', key, repo], at, READ_TIMEOUT_MS);
+    let all;
+    try { all = JSON.parse(listed.stdout).items.filter((i) => i.key === key); } catch { all = null; }
+    if (listed.exit !== 0 || !all) throw new Error(`needs-you list ${repo} exited ${listed.exit}: ${cutText(listed.stderr.trim(), 300)}`);
+    const shown = (heldInbox()?.list.items ?? []).some((i) => i.key === key && i.repo === repo && (batch === undefined || i.batch === batch));
+    if (!all.length && shown) return { already: 'settled', say: `${repo} ${key} was already settled elsewhere, so nothing was recorded.` };
+    const items = all.filter((i) => batch === undefined || i.batch === batch);
     const offered = [...new Set(items.flatMap((i) => i.actions.map((a) => a.action)))];
     const actions = [wanted].flat();
     const action = actions.find((a) => offered.includes(a));
@@ -907,7 +924,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         const repo = (batches.find((r) => r.batch == null) ?? batches[0]).repo;
         const p = await plan({ Q, all, batches, repo });
         if (p.refuse) return p;
-        if (p.already) return { ran: { exit: 0, stdout: '', stderr: '', already: p.already } };
+        if (p.already) return { ran: { exit: 0, stdout: p.say ? `${p.say}\n` : '', stderr: '', already: p.already } };
         const ran = await run(join(binDir(), file), p.args, p.at);
         audit(path, [file, ...p.shown], ran.exit, p.extra);
         if (p.changed && ran.exit === 0) feed.changed();
@@ -1539,23 +1556,92 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return refuse(res, 500, 'terminal', "Terminal didn't open. See the server log.");
   }
 
-  // needs-you's list as data, from a child so its reads stall no other request; `settle` runs the
-  // settling list, which records what has shipped.
+  // needs-you's list as data, from a child so its reads stall no other request, one child at a time:
+  // `settle` runs the settling list, which reads GitHub live and records what has shipped; otherwise the
+  // list reads GitHub only from the mirror (--mirror) and writes nothing.
+  let lists = Promise.resolve();
   async function needsYouList(settle) {
-    const listed = await run(join(HERE, 'needs-you.mjs'), ['list', '--json', ...(settle ? [] : ['--no-settle'])], { env: E.otherRepoEnv() }, READ_TIMEOUT_MS);
+    const args = ['list', '--json', ...(settle ? [] : ['--mirror'])];
+    const ran = lists.then(() => run(join(HERE, 'needs-you.mjs'), args, { env: E.otherRepoEnv() }, READ_TIMEOUT_MS));
+    lists = ran.then(() => {}, () => {});
+    const listed = await ran;
     if (listed.exit !== 0) throw new Error(`needs-you list exited ${listed.exit}: ${cutText(listed.stderr.trim(), 300)}`);
     return JSON.parse(listed.stdout);
   }
-  const inboxState = { settling: null, settledAt: null, lastSettle: -Infinity, github: null };
+  // The Inbox's list, held between requests and saved to inboxFile, so a read after a restart answers at
+  // once from the list saved before it. `count` is the snapshot's needs-you count when it was read: once
+  // the feed's moves from it, one refresh reads it again (sawNeedsYou), as a read does once it is
+  // INBOX_STALE_MS old. A refresh asked for while one runs is that one; a count that moved while it ran
+  // reads once more after it. Each list held is told to the change stream as `inbox` (inboxFigures).
+  const inboxState = { settling: null, settledAt: null, lastSettle: -Infinity, github: null, held: undefined, refreshing: null, again: false, count: null, failedAt: -Infinity };
+  function heldInbox() {
+    if (inboxState.held === undefined) {
+      inboxState.held = null;
+      try {
+        const saved = JSON.parse(readFileSync(inboxFile(), 'utf8'));
+        if (saved?.v === 1 && Array.isArray(saved.list?.items)) inboxState.held = { list: saved.list, count: saved.count ?? null };
+      } catch { /* none saved yet, or unreadable: read afresh */ }
+    }
+    return inboxState.held;
+  }
+  function holdInbox(list, count) {
+    inboxState.held = { list, count };
+    try {
+      mkdirSync(logDir(), { recursive: true });
+      const tmp = `${inboxFile()}.${process.pid}.tmp`;
+      writeFileSync(tmp, JSON.stringify({ v: 1, count, list }), { mode: 0o600 });
+      renameSync(tmp, inboxFile());
+    } catch (e) { console.error(`desk-ui: inbox: the list was not saved: ${e.message}`); }
+    inboxFigures().then((f) => { if (f) feed.announce('inbox', f); }, () => {});
+  }
+  // What the title bar's badge counts once the list is held: the items the Inbox shows (levers included),
+  // the time the list was read, and the snapshot's needs-you count it was read at.
+  async function inboxFigures() {
+    const h = heldInbox();
+    if (!h) return null;
+    let levers = 0;
+    try { levers = (await leversOf()).inboxItems().length; } catch { /* the badge counts needs-you's items */ }
+    return { at: h.list.generated_at, count: (h.list.count ?? 0) + levers, needs_you: h.count };
+  }
+  function refreshInbox() {
+    inboxState.refreshing ??= (async () => {
+      try {
+        do {
+          inboxState.again = false;
+          const count = inboxState.count;
+          holdInbox(await needsYouList(false), count);
+        } while (inboxState.again);
+        return inboxState.held.list;
+      } catch (e) { inboxState.failedAt = clock(); throw e; }
+    })().finally(() => { inboxState.refreshing = null; });
+    return inboxState.refreshing;
+  }
+  // A refresh that runs behind the read asking for it, or none while one runs: its failure is logged,
+  // and it is not tried again by itself for INBOX_RETRY_MS.
+  function refreshBehind() {
+    if (inboxState.refreshing || clock() - inboxState.failedAt < INBOX_RETRY_MS) return;
+    refreshInbox().catch((e) => console.error(`desk-ui: inbox: ${e.message}`));
+  }
+  // The feed's needs-you count, as each model is read.
+  function sawNeedsYou(count) {
+    if (count == null || count === inboxState.count) return;
+    inboxState.count = count;
+    const h = heldInbox();
+    if (!h || h.count === count) return;
+    if (inboxState.refreshing) inboxState.again = true;
+    else refreshBehind();
+  }
   // The settling list only once GitHub answers, as its reads of GitHub fail silently.
   function settleInbox() {
     inboxState.settling ??= (async () => {
       const gh = await github();
       inboxState.github = gh;
-      if (!gh.ok) return needsYouList(false);
+      if (!gh.ok) return { ...(heldInbox()?.list ?? await refreshInbox()), settled: false, settled_lines: [] };
       inboxState.lastSettle = clock();
+      const count = inboxState.count;
       const list = await needsYouList(true);
       inboxState.settledAt = list.generated_at;
+      holdInbox(list, count);
       return list;
     })().finally(() => { inboxState.settling = null; });
     return inboxState.settling;
@@ -1563,8 +1649,17 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   async function inbox(res, query) {
     try {
       const want = query.get('settle') === '1';
-      const list = inboxState.settling ? await inboxState.settling
-        : want && clock() - inboxState.lastSettle >= SETTLE_EVERY_MS ? await settleInbox() : await needsYouList(false);
+      let list;
+      if (want && (inboxState.settling || clock() - inboxState.lastSettle >= SETTLE_EVERY_MS)) list = await settleInbox();
+      else {
+        const h = heldInbox();
+        if (!h) list = await refreshInbox();
+        else {
+          list = { ...h.list, settled: false, settled_lines: [] };
+          const old = !(clock() - Date.parse(h.list.generated_at) < INBOX_STALE_MS);
+          if (old || (inboxState.count != null && h.count !== inboxState.count)) refreshBehind();
+        }
+      }
       const { all } = await loadAll();
       const now = clock();
       const iso = (ms) => (ms == null ? null : new Date(ms).toISOString());
@@ -1918,6 +2013,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         }
         const p = await planRecord(repo, e.ticket, { action: ['answer', 'resume'], text });
         if (p.refuse) return p;
+        if (p.already) return { refuse: [400, 'action', `${repo} ${e.ticket} does not offer answer or resume: nothing there needs you.`] };
         return { ...p, changed: true, extra: { id },
           readBack: async (ran) => {
             if (ran.exit !== 0) return {};

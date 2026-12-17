@@ -145,7 +145,9 @@ export function useConnection({ get = (u, o) => fetch(u, o), Events = globalThis
     t.current.stream = es;
     let opened = false;
     es.onopen = () => { opened = true; };
-    es.addEventListener('snapshot', (e) => { opened = true; try { set({ snapshot: JSON.parse(e.data) }); } catch { /* not JSON */ } });
+    // The Inbox's held list figures (`inbox`) come with /api/snapshot and their own event, not the
+    // stream's snapshot, so a snapshot keeps the ones held.
+    es.addEventListener('snapshot', (e) => { opened = true; try { const s = JSON.parse(e.data); set((c) => ({ snapshot: c.snapshot?.inbox && !s.inbox ? { ...s, inbox: c.snapshot.inbox } : s })); } catch { /* not JSON */ } });
     // A repo set up from the first-run list ends the list: with no batch yet it shows in `home`'s
     // no_batch, and once it has one, as a `repo`.
     const firstRunEnds = () => { if (cur.current.view === 'first-run') check(); };
@@ -157,6 +159,7 @@ export function useConnection({ get = (u, o) => fetch(u, o), Events = globalThis
     };
     es.addEventListener('server', (e) => { try { heard(JSON.parse(e.data)); } catch { /* not JSON */ } });
     es.addEventListener('home', (e) => onto(e, (s, d) => ({ ...s, ...d })));
+    es.addEventListener('inbox', (e) => onto(e, (s, d) => ({ ...s, inbox: d })));
     es.addEventListener('repo', (e) => onto(e, (s, { slug, summary }) => {
       const repos = s.repos ?? [];
       const at = repos.findIndex((r) => r.slug === slug);

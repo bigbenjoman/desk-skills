@@ -196,12 +196,21 @@ export function Banners({ list }) {
 
 const countText = (n) => (n > 99 ? '99+' : String(n));
 
-function Pill({ needs, broken, onClick }) {
-  const n = needs?.count ?? 0;
-  const tip = n ? `${n} need${n === 1 ? 's' : ''} you${needs?.oldest_at ? ` · oldest ${waited(needs.oldest_at)}` : ''}` : 'Nothing needs you';
+// The Inbox's count: the list the server holds (`inbox`: what the Inbox shows) once it holds one, else
+// the snapshot's needs-you count. `current` is false while the snapshot's count has moved from the one
+// the list was read at, until the list is read again.
+export function inboxCount(snapshot) {
+  const held = snapshot?.inbox, n = snapshot?.needs_you?.count;
+  if (!held || !Number.isSafeInteger(held.count)) return { n: n ?? 0, current: true };
+  return { n: held.count, current: held.needs_you == null || n == null || n === held.needs_you };
+}
+
+function Pill({ needs, count, broken, onClick }) {
+  const { n, current } = count;
+  const tip = `${n ? `${n} need${n === 1 ? 's' : ''} you${needs?.oldest_at ? ` · oldest ${waited(needs.oldest_at)}` : ''}` : 'Nothing needs you'}${current ? '' : ' · being read again'}`;
   const cls = `inline-flex h-6 items-center gap-1.5 rounded-full px-2 text-xs font-semibold tabular-nums ${broken ? 'bg-fail-bg text-fail ring-1 ring-inset ring-fail-bd'
     : n ? 'bg-needs-bg text-needs ring-1 ring-inset ring-needs-bd' : 'font-medium text-muted-fg'}`;
-  const body = <><span aria-hidden="true">◆</span><span data-count="needs">{n}</span></>;
+  const body = <><span aria-hidden="true">◆</span><span data-count="needs">{n}</span>{!current && <span aria-hidden="true" data-not-current="">◌</span>}</>;
   return onClick
     ? <button type="button" onClick={onClick} title={tip} aria-label={tip} style={noDrag} className={cls}>{body}</button>
     : <span title={tip} aria-label={tip} className={cls}>{body}</span>;
@@ -246,7 +255,7 @@ function TitleBar({ title, snapshot, compact, routes, go, search }) {
       {search ? <Search compact={compact} open={search} /> : <div />}
       <div className="flex min-w-0 items-center justify-end gap-2.5">
         {compact && m && <span title={machineLine(m)} className="inline-flex h-6 items-center gap-1.5 px-2 text-xs font-medium text-muted-fg tabular-nums"><span className="size-[7px] rounded-full bg-run" />{m.running}</span>}
-        <Pill needs={snapshot?.needs_you} broken={broken} onClick={routes.inbox ? () => go('/inbox') : null} />
+        <Pill needs={snapshot?.needs_you} count={inboxCount(snapshot)} broken={broken} onClick={routes.inbox ? () => go('/inbox') : null} />
       </div>
     </header>
   );
@@ -285,7 +294,7 @@ export const failingCount = (health) => (Array.isArray(health?.failing) ? health
 const navOf = (snapshot, routes) => ({
   screens: shownScreens(routes),
   settings: routes.settings ? SCREENS.find((s) => s.id === 'settings') : null,
-  badge: { inbox: snapshot?.needs_you?.count, workers: snapshot?.machine?.running, levers: snapshot?.levers?.figures?.needs_you,
+  badge: { inbox: snapshot?.inbox ? inboxCount(snapshot).n : snapshot?.needs_you?.count, workers: snapshot?.machine?.running, levers: snapshot?.levers?.figures?.needs_you,
     health: snapshot?.health && failingCount(snapshot.health), decisions: snapshot?.decisions?.count },
   usage: usageBadge(snapshot?.subscriptions),
 });

@@ -1272,3 +1272,70 @@ describe('the Inbox\'s ways to other screens (DS-1044)', () => {
     expect(within(detail()).queryByRole('button', { name: /^Open conversation/ })).toBeNull();
   });
 });
+
+describe('the Inbox served from a held list (DS-1727)', () => {
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(at(10, 14)); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('AC1 opened again, it draws the list it last read at once, with the time it was made, and reads it again behind it', async () => {
+    const s = await open();
+    cleanup();
+    s.hold = new Promise(() => {}); // the read again has not answered
+    render(<Inbox get={s.get} snapshot={snapshot()} />);
+    expect(document.querySelector('[data-skeleton]')).toBeNull();
+    expect(rows().length).toBe(25);
+    expect(screen.getByText(/^As of 10:07/)).toBeTruthy();
+    expect(s.calls.length).toBe(2);
+  });
+
+  it('AC3 a refresh never moves a row under the pointer, and the new order shows once the pointer leaves', async () => {
+    const s = server();
+    const { rerender } = render(<Inbox get={s.get} snapshot={snapshot()} />);
+    await waitFor(() => expect(rows().length).toBe(25));
+    const drawn = rows().map((r) => r.dataset.item);
+    fireEvent.mouseEnter(screen.getByRole('listbox'));
+    s.list = listOf([...ITEMS].reverse(), { generated_at: at(10, 9).toISOString() });
+    rerender(<Inbox get={s.get} snapshot={snapshot({ inbox: { at: at(10, 9).toISOString(), count: 25, needs_you: 25 } })} />);
+    await waitFor(() => expect(screen.getByText(/^As of 10:09/)).toBeTruthy());
+    expect(rows().map((r) => r.dataset.item)).toEqual(drawn);
+    fireEvent.mouseLeave(screen.getByRole('listbox'));
+    expect(rows().map((r) => r.dataset.item)).toEqual([...drawn].reverse());
+  });
+
+  it('AC6 an answer to an item settled elsewhere reads as a confirmation, not an error, and the row leaves', async () => {
+    const s = await open();
+    s.answer = { exit: 0, stdout: 'studia-web SV-3844 was already settled elsewhere, so nothing was recorded.\n', stderr: '', already: 'settled' };
+    await sendResume(s);
+    const done = await waitFor(() => { const d = detail().querySelector('[data-settled]'); expect(d).toBeTruthy(); return d; });
+    expect(within(done).getByRole('status').textContent).toBe('✓SV-3844 was already settled elsewhere, so there was nothing to record.');
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    expect(row('SV-3844')).toBeUndefined();
+  });
+
+  it('AC7 an answer that fails once Ben has moved on is a notice with Review, and the item is not put back under the cursor', async () => {
+    const s = await open();
+    let exit;
+    s.write = new Promise((r) => { exit = r; });
+    await sendResume(s);
+    fireEvent.click(row('DS-651'));
+    await act(async () => { exit(json({ exit: 1, stdout: '', stderr: 'needs-you: the queue is locked' }, 500)); });
+    expect(row('DS-651').getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('article', { name: 'DS-651 detail' })).toBeTruthy();
+    const notice = document.querySelector('[data-late-failure]');
+    expect([notice.getAttribute('role'), notice.textContent]).toEqual(['status', "×1 answer didn't go through ·Review"]);
+    fireEvent.click(within(notice).getByRole('button', { name: 'Review' }));
+    expect(row('SV-3844').getAttribute('aria-selected')).toBe('true');
+    expect(detail().querySelector('[data-outcome="failed"]')).toBeTruthy();
+    expect(document.querySelector('[data-late-failure]')).toBeNull();
+  });
+
+  it('AC7 a failure that comes back while its item is still open shows only in the detail', async () => {
+    const s = await open();
+    s.answer = { exit: 1, stdout: '', stderr: 'boom' };
+    s.status = 500;
+    await sendResume(s);
+    await waitFor(() => expect(detail().querySelector('[data-outcome="failed"]')).toBeTruthy());
+    fireEvent.click(row('DS-651'));
+    expect(document.querySelector('[data-late-failure]')).toBeNull();
+  });
+});

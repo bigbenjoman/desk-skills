@@ -15,6 +15,11 @@
 //       its PR, the exact text its park waits for approval of, and its `contract` (needs-you-contract.mjs
 //       contractOf). Items of one batch sharing a cause are listed as one line naming each (`dependants`,
 //       in the JSON on the first; the rest name it as `root`)
+//       --mirror reads GitHub only from the GitHub mirror (needs-you-mirror.mjs), whatever the machine
+//       profile's github-mirror-reads row says, and runs no gh: a fact the mirror does not hold is
+//       left unread. It settles nothing. The desk app's Inbox lists with it.
+//       --item <KEY> lists only the items keyed KEY, reading GitHub for no other ticket: the desk app's
+//       check of one item before it records an answer to it
 //   needs-you.mjs record <repo> <TICKET> <action> ["<text>"] [--by decider]
 //       Each record run from the command line that succeeds appends {at, batch, key, action, line} to
 //       ~/.desk-autopilot/needs-you-records.jsonl (chmod 600, one older copy kept past 512 KB), so the
@@ -3378,7 +3383,9 @@ const scopeOf = (repos, word) => (word ? batchesNamed(repos, word) : { named: nu
 // `baseState` (READS.baseState) reads a base red item's checks on the base; null goes by the record.
 // `othersPrs` (READS.othersPrs) reads the open PRs for the other-authors item; null reads none.
 // `copies` (READS.copies) reads the design copies on a batch's base; null takes every artifact as unread.
-export function collect({ word = null, now = Date.now(), repos = loadRepos(now, word), reads = READS, ciRed = reads?.ciRed ?? null, baseState = reads?.baseState ?? null, othersPrs = reads?.othersPrs ?? null, copies = reads?.copies ?? null } = {}) {
+// `only`, an item key, keeps only the items keyed so; `rows`, a ticket key, judges that ticket's row
+// alone, so no other ticket's PR is read; a follow item's steps are read only for a follow key.
+export function collect({ word = null, now = Date.now(), repos = loadRepos(now, word), reads = READS, ciRed = reads?.ciRed ?? null, baseState = reads?.baseState ?? null, othersPrs = reads?.othersPrs ?? null, copies = reads?.copies ?? null, only = null, rows = null } = {}) {
   const { named, scope } = scopeOf(repos, word);
   // A batch held on a usage limit lifts by itself: shown as a note, never an item (USAGE_ITEM).
   const items = [], off = [], usage = [];
@@ -3417,6 +3424,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   for (const r of scope.filter((x) => !x.error && x.q)) {
     const register = readRegister(r.stateDir);
     for (const x of [...batchRows(r), ...needsRows(r)]) {
+      if (rows && x.t.key !== rows) continue;
       if (stepHeld(r, x) || noPrHeld(r, x) || planFirstHeld(x)) continue;
       if (x.usage) {
         const l = lookupItem(register, putOffKey(r, x.t, itemOf(r, x)));
@@ -3468,7 +3476,8 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   // A follow item a session has a live claim on (claim) is that session's to check: in `checking`, not
   // listed, until it is done or the claim lapses. Put off or dropped, it stays so.
   const checking = [];
-  for (const f of inScope.flatMap((b) => [...followItems(b, reads), ...linkItems(b), ...unpromotedItems(b), ...duplicateItems(b)])) {
+  const followReads = only && !only.startsWith(FOLLOW) ? null : reads;
+  for (const f of inScope.flatMap((b) => [...followItems(b, followReads), ...linkItems(b), ...unpromotedItems(b), ...duplicateItems(b)])) {
     const claim = f.item.kind === 'follow' ? liveClaim(f.r, f.t.key, readRegister(f.r.stateDir), now) : null;
     const key = claim && putOffKey(f.r, f.t, f.item);
     if (claim && !['put_off', 'dismissed'].includes(lookupItem(readRegister(f.r.stateDir), key).status)) checking.push({ r: f.r, t: f.t, ...f.item, claim, holding: holdingOf(f.r.q, f.t.key), putOffKey: key, putOffDir: f.r.stateDir, since: f.item.since, broken: false });
@@ -3523,6 +3532,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
     const item = r && !r.error ? templatesItem(r, templatesRecord(slug)) : null;
     if (item) repoItem(r, { key: TEMPLATES }, item, item.since);
   }
+  if (only) items.splice(0, items.length, ...items.filter((i) => i.t.key === only));
   // An ask is recorded, so its contract is what it said, and `missing` names each field it left out
   // (one recorded before the four were asked for, or by desk's own callers); any other item's is derived.
   for (const i of items) {
@@ -3698,6 +3708,17 @@ function itemJson(i, now) {
     actions: i.actions.map((a) => actionJson(i, a)),
     contract: i.contract ?? null };
 }
+// What a --mirror list reads: GitHub only through needs-you-mirror.mjs, which then reads only the
+// mirror, and none of what only gh answers (review threads, red-main issues, a base's checks, PRs
+// found by name).
+export const mirrorReads = (reads) => (reads ? { ...reads, threads: () => ({ threads: null, err: 'not read: the GitHub mirror holds no review threads' }),
+  ciRed: null, baseState: null, merged: null, open: null } : reads);
+// collect's arguments for the items keyed `only`: the ticket rows of that key alone, and each repo-level
+// read only where that key is its item's, as record reads them (recordRepoItem).
+const onlyReads = (only, reads) => ({ only, rows: repoItem(only) ? null : only, ciRed: only.startsWith(CI_RED) ? reads?.ciRed ?? null : null,
+  othersPrs: only === OTHERS_PRS ? reads?.othersPrs ?? null : null, copies: only === ARTIFACTS ? reads?.copies ?? null : null,
+  baseState: only.startsWith(BASE_RED) ? reads?.baseState ?? null : null });
+
 // One action `[action, why, note]` of item `i`, as `list --json` gives it.
 const actionJson = (i, [action, why, note]) => ({ action, recommended: why != null, why: why ?? null, note: note ?? null, needs_text: needsText(i, action) });
 
@@ -3705,10 +3726,11 @@ const actionJson = (i, [action, why, note]) => ({ action, recommended: why != nu
 // does (refresh), and `settled` holds the lines that says; without it, it writes nothing. `count` is
 // the items that need the person; `for_session` the follow items a session can do (forSession), which
 // `items` lists too, each with its `who`; `fyi` those listed for information only (forInfo), each `fyi`.
-export function listItems({ word = null, settle = false, now = Date.now(), repos = null, reads = READS } = {}) {
+// `only`, an item key, lists only the items keyed so (collect's `only`).
+export function listItems({ word = null, settle = false, now = Date.now(), repos = null, reads = READS, only = null } = {}) {
   NM.forgetFacts();
   const settled = settle ? refresh({ word, now, ...(repos ? { repos } : {}), reads }) : [];
-  const c = collect({ word, now, repos: settle || !repos ? loadRepos(now, word) : repos, reads });
+  const c = collect({ word, now, repos: settle || !repos ? loadRepos(now, word) : repos, reads, ...(only ? onlyReads(only, reads) : {}) });
   const batches = [...new Set(c.scope.filter((x) => !x.error && x.q))];
   // Every item stays, so each keeps its id and actions; a root's first names its dependants, the rest it.
   const roots = new Map();
@@ -4595,11 +4617,19 @@ export function run(argv, { reads } = {}) {
   const at = reads === undefined ? {} : { reads };
   try {
     NM.setLive(rest.includes('--live')); // the person asking for live facts: every read goes to GitHub
-    const words = rest.filter((a) => !['--json', '--no-settle', '--live'].includes(a));
+    const mirror = cmd === 'list' && rest.includes('--mirror');
+    NM.setMirror(mirror);
+    const itemAt = cmd === 'list' ? rest.indexOf('--item') : -1;
+    const only = itemAt >= 0 ? rest[itemAt + 1] ?? '' : null;
+    const words = rest.filter((a, i) => !['--json', '--no-settle', '--live', '--mirror', '--item'].includes(a) && !(itemAt >= 0 && i === itemAt + 1));
+    if (cmd === 'list' && mirror && rest.includes('--live')) return end(EXIT.SHOW_PERSON, '--mirror and --live read GitHub two ways: give one\n');
+    if (cmd === 'list' && only !== null && (!only || only.startsWith('--'))) return end(EXIT.SHOW_PERSON, '--item takes an item key\n');
     if (cmd === 'list' && words.length <= 1 && !words.some((a) => a.startsWith('--'))) {
-      const word = words[0] ?? null, settle = !rest.includes('--no-settle');
-      if (rest.includes('--json')) lines.push(JSON.stringify(listItems({ word, settle, ...at }), null, 2));
-      else lines.push([...(settle ? refresh({ word, ...at }) : []), listText(collect({ word, ...at })), NM.factsLine()].filter(Boolean).join('\n'));
+      const word = words[0] ?? null, settle = !mirror && !rest.includes('--no-settle');
+      const reads = mirror ? mirrorReads(at.reads ?? READS) : at.reads;
+      const how = { word, settle, ...(reads === undefined ? {} : { reads }), ...(only ? { only } : {}) };
+      if (rest.includes('--json')) lines.push(JSON.stringify(listItems(how), null, 2));
+      else lines.push([...(settle ? refresh({ word, ...at }) : []), listText(collect({ ...how, ...(only ? onlyReads(only, how.reads ?? READS) : {}) })), NM.factsLine()].filter(Boolean).join('\n'));
     }
     else if (cmd === 'left' && rest.length <= 1) lines.push(leftText({ word: rest[0] ?? null }));
     else if (cmd === 'queued' && rest.length <= 1) { const q = queuedText({ word: rest[0] ?? null }); if (q) lines.push(q); }
@@ -4633,7 +4663,7 @@ export function run(argv, { reads } = {}) {
       const res = claim({ word, item, ...(rest.at(-2) === '--for' ? { person: who } : { session: who }) });
       lines.push(res.line);
       if (!res.ok) return end(EXIT.SHOW_PERSON);
-    } else return end(EXIT.SHOW_PERSON, `usage: needs-you.mjs list [--json] [--no-settle] [--live] [<repo>] | record <repo> <TICKET> <action> ["<text>"] [--by decider] | move <repo> <TICKET> <batch> | left [<repo>] | queued [<repo>] | ${ASK_USAGE.replace('needs-you.mjs ', '')} | ask-status <repo> <id> | claim [<repo>] <item> --by <session> | --for <person>\n`);
+    } else return end(EXIT.SHOW_PERSON, `usage: needs-you.mjs list [--json] [--no-settle] [--live | --mirror] [--item <KEY>] [<repo>] | record <repo> <TICKET> <action> ["<text>"] [--by decider] | move <repo> <TICKET> <batch> | left [<repo>] | queued [<repo>] | ${ASK_USAGE.replace('needs-you.mjs ', '')} | ask-status <repo> <id> | claim [<repo>] <item> --by <session> | --for <person>\n`);
   } catch (e) { return end(EXIT.SHOW_PERSON, `${e.message}\n`); }
   return end(0);
 }
