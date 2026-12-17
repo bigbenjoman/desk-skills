@@ -1,0 +1,265 @@
+// The window's and the popover's one store of what the server said, keyed by API path (TanStack Query),
+// and the copy of it saved to IndexedDB, so a pane opened again, or a window opened cold, draws its last
+// answer on its first frame and the server's next answer replaces it in place.
+//
+// Each read is stored as { ok, body, at } for an answer (ok false with `error` and `code` for a refusal),
+// with `saved` while it is still the copy restored from disk. Only answers whose path SAVED allows are
+// saved: never a log, a conversation or a terminal.
+import { keepPreviousData, notifyManager, QueryClient, skipToken, useQuery } from '@tanstack/react-query';
+import { persistQueryClientRestore, persistQueryClientSubscribe } from '@tanstack/react-query-persist-client';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { SNAPSHOT } from './snapshot.js';
+
+// The saved copy's data format. Bump it when a saved answer's shape changes; an install that keeps the
+// format keeps the copy, and one that changes it starts empty.
+export const FORMAT = '1';
+export const CAP_BYTES = 10 * 1024 * 1024;
+// A saved answer shown past this age is labelled with the time it was read.
+export const FRESH_MS = 60_000;
+const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+const HELD_MS = 30 * 60 * 1000;
+const WRITE_MS = 1000;
+const RESTORE_WAIT_MS = 300;
+
+export const SNAPSHOT_KEY = SNAPSHOT;
+export const INBOX_KEY = '/api/inbox';
+const SAVED = [
+  /^\/api\/snapshot$/,
+  /^\/api\/repos$/,
+  /^\/api\/repos\/[^/]+$/,
+  /^\/api\/repos\/[^/]+\/tickets\/[^/]+(\/(pr|jira|cost))?$/,
+  /^\/api\/inbox$/,
+  /^\/api\/workers$/,
+  /^\/api\/health$/,
+  /^\/api\/decisions$/,
+  /^\/api\/levers\/[^/]+$/,
+  /^\/api\/costs\?[^/]*$/,
+  /^\/api\/subscriptions$/,
+];
+export const saves = (key) => typeof key === 'string' && SAVED.some((re) => re.test(key));
+
+// An answer reaches its screens as soon as it is read, as a screen's own setState did, not a timer tick
+// later (TanStack's default), so the screen never draws a frame from a read that has already answered.
+notifyManager.setScheduler(queueMicrotask);
+
+export const newClient = () => new QueryClient({
+  defaultOptions: {
+    // An answer no screen has shown for HELD_MS leaves memory; its saved copy stays on disk. Each read is a
+    // new answer object, unshared with the last: screens tell a read that landed by its identity (a moved
+    // row settling, a Try again ending), and an unchanged answer is still a read that landed.
+    queries: { retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false, gcTime: HELD_MS, staleTime: 0, structuralSharing: false },
+  },
+});
+export const client = newClient();
+
+// How many reads have gone out. A read's `at` above this number went out after it was taken, so a write's
+// caller can tell a read that may predate the write from one that cannot. A saved read's `at` is 0.
+let started = 0;
+export const readsStarted = () => started;
+
+// The header on an answer the window's fetch gave from its own kept copy because the server could not be
+// reached (App.jsx useKeptReads): drawn like any answer, but never saved, so the saved copy keeps the time
+// it was really read.
+export const KEPT_HEADER = 'X-Desk-Kept';
+
+// One read of `url`: the answer, or the server's refusal. With no answer it throws, so the read before it,
+// and when that was read, stay as they were (the query's error says the last try went unanswered).
+export async function readUrl(get, url) {
+  const at = ++started;
+  const r = await get(url);
+  const body = await r.json();
+  if (!r.ok) return { ok: false, at, error: body?.error?.message ?? null, code: body?.error?.code ?? null };
+  return r.headers?.get?.(KEPT_HEADER) ? { ok: true, body, at, kept: true } : { ok: true, body, at };
+}
+
+// The query for `url` (none while it is null): read when a screen shows it, an answer already held drawn
+// meanwhile, and read again whenever `again` or `get` moves. Two screens reading one url share the read.
+// With `keep`, the answer for the url before stays while the new url is read (isPlaceholderData); an
+// answer younger than `fresh` ms is not read again as a screen opens.
+export function useResource(get, url, again, { keep = false, fresh = 0 } = {}) {
+  const now = useRef(get);
+  now.current = get;
+  const q = useQuery({
+    queryKey: [url],
+    queryFn: url ? () => readUrl(now.current, url) : skipToken,
+    placeholderData: keep ? keepPreviousData : undefined,
+    staleTime: fresh,
+  }, client);
+  const was = useRef({ get, again });
+  useEffect(() => {
+    if (Object.is(was.current.get, get) && Object.is(was.current.again, again)) return;
+    was.current = { get, again };
+    // A read already out may predate what moved, so a new one replaces it.
+    if (url) readAgain(url);
+  }, [get, again]);
+  return q;
+}
+
+// Reads `url` again now, dropping a read of it already out, whose answer may predate the reason for this
+// one. TanStack's own refetch drops it only once the url has an answer; before that it hands back the read
+// already out, so the newer read would never go.
+export function readAgain(url) {
+  const query = client.getQueryCache().find({ queryKey: [url], exact: true });
+  if (query?.state.fetchStatus === 'fetching') query.cancel({ silent: true });
+  return client.refetchQueries({ queryKey: [url], exact: true, type: 'active' }, { cancelRefetch: true });
+}
+
+// What the window holds for `url` now (its body once answered), and a body the page read itself put there.
+export const savedBody = (url, c = client) => { const d = c.getQueryData([url]); return d?.ok ? d.body : null; };
+export const remember = (url, body, c = client) => c.setQueryData([url], { ok: true, body, at: started });
+// remember for a screen that read `url` itself: the body of its answer `r`, never saved when the window's
+// fetch gave it from its kept copy (KEPT_HEADER), as readUrl's answers are not.
+export const rememberAnswer = (url, r, body) =>
+  (r.headers?.get?.(KEPT_HEADER) ? client.setQueryData([url], { ok: true, body, at: started, kept: true }) : remember(url, body));
+// When the copy held for `url` was read, while it is still the one restored from disk; else null.
+export const savedAt = (url) => { const q = client.getQueryCache().find({ queryKey: [url], exact: true }); return q?.state.data?.saved ? q.state.dataUpdatedAt : null; };
+
+// The body held for `url`, followed as other reads replace it, with no read of its own: for a screen that
+// reads `url` in its own way and puts the answer here (remember). It counts as shown, for useSavedShown.
+export function useSaved(url) {
+  const { data } = useQuery({ queryKey: [url], queryFn: skipToken }, client);
+  return data?.ok ? data.body : null;
+}
+
+// The oldest time a saved copy now on screen was read, once it is past FRESH_MS, else null: the frame's
+// "As of". A copy stops counting once the server's answer replaces it.
+export function oldestShown(c = client, now = Date.now()) {
+  let oldest = null;
+  for (const q of c.getQueryCache().getAll()) {
+    if (!q.getObserversCount() || !q.state.data?.saved) continue;
+    const at = q.state.dataUpdatedAt;
+    if (now - at > FRESH_MS && (oldest == null || at < oldest)) oldest = at;
+  }
+  return oldest;
+}
+export const useSavedShown = (c = client, now = Date.now()) =>
+  useSyncExternalStore((fn) => c.getQueryCache().subscribe(fn), () => oldestShown(c, now));
+
+// Where each screen was left in this window (a scroll position, a Queue's view), one Map per `name`, so
+// one opened again is drawn as it was left. Not saved: a new window starts each screen at its top.
+const places = new Map();
+export const place = (name) => { if (!places.has(name)) places.set(name, new Map()); return places.get(name); };
+export const forgetPlaces = () => { for (const m of places.values()) m.clear(); };
+
+// ---- the saved copy -----------------------------------------------------------------------------
+
+// Which saved answers to drop so the rest fit in `cap` bytes, the newest kept and the oldest dropped: the
+// first that does not fit and every one older. [{ hash, at, size }] -> hashes.
+export function overCap(records, cap = CAP_BYTES) {
+  const out = [];
+  let total = 0;
+  for (const r of [...records].sort((a, b) => b.at - a.at)) {
+    if (out.length || total + r.size > cap) out.push(r.hash);
+    else total += r.size;
+  }
+  return out;
+}
+
+const bytes = (s) => new TextEncoder().encode(s).length;
+
+// The saved copy in IndexedDB: one record per answer in `saved` (its JSON) and `meta` ({ at, size }), so
+// the window and the popover, which share the database, each write only their own answers, and the cap is
+// read from every page's. Null where IndexedDB cannot be opened.
+export function idbStore(name = `desk-resources-v${FORMAT}`, idb = globalThis.indexedDB) {
+  if (!idb) return null;
+  let db = null;
+  const open = () => (db ??= new Promise((ok, fail) => {
+    const req = idb.open(name, 1);
+    req.onupgradeneeded = () => { req.result.createObjectStore('saved'); req.result.createObjectStore('meta'); };
+    req.onsuccess = () => ok(req.result);
+    req.onerror = () => fail(req.error);
+  }));
+  const tx = async (mode, fn) => {
+    const d = await open();
+    return new Promise((ok, fail) => {
+      const t = d.transaction(['saved', 'meta'], mode);
+      const out = fn(t.objectStore('saved'), t.objectStore('meta'));
+      t.oncomplete = () => ok(out?.result ?? out);
+      t.onerror = () => fail(t.error);
+      t.onabort = () => fail(t.error);
+    });
+  };
+  const keyed = (req) => new Promise((ok, fail) => { req.onsuccess = () => ok(req.result); req.onerror = () => fail(req.error); });
+  return {
+    async all() {
+      const d = await open();
+      const t = d.transaction(['saved'], 'readonly').objectStore('saved');
+      const [keys, values] = await Promise.all([keyed(t.getAllKeys()), keyed(t.getAll())]);
+      return keys.map((hash, i) => ({ hash, json: values[i] }));
+    },
+    async meta() {
+      const d = await open();
+      const t = d.transaction(['meta'], 'readonly').objectStore('meta');
+      const [keys, values] = await Promise.all([keyed(t.getAllKeys()), keyed(t.getAll())]);
+      return keys.map((hash, i) => ({ hash, ...values[i] }));
+    },
+    put: (rows) => tx('readwrite', (s, m) => { for (const r of rows) { s.put(r.json, r.hash); m.put({ at: r.at, size: r.size }, r.hash); } }),
+    del: (hashes) => tx('readwrite', (s, m) => { for (const h of hashes) { s.delete(h); m.delete(h); } }),
+    clear: () => tx('readwrite', (s, m) => { s.clear(); m.clear(); }),
+  };
+}
+
+// TanStack's persister over `store` (idbStore's methods): writes each saved answer that changed, at most
+// once a `writeMs`, then drops the oldest past `cap`. A restored answer's `at` is 0 and it is `saved`.
+export function savedCopy(store, { cap = CAP_BYTES, writeMs = WRITE_MS } = {}) {
+  const written = new Map(); // hash -> the dataUpdatedAt last written
+  let next = null, timer = null, busy = Promise.resolve();
+  const flush = async () => {
+    timer = null;
+    const held = next;
+    next = null;
+    if (!held) return;
+    const rows = [];
+    for (const q of held.clientState.queries) {
+      if (written.get(q.queryHash) === q.state.dataUpdatedAt) continue;
+      const json = JSON.stringify({ ...q, state: { ...q.state, data: { ...q.state.data, at: 0 } } });
+      rows.push({ hash: q.queryHash, at: q.state.dataUpdatedAt, size: bytes(json), json });
+    }
+    if (!rows.length) return;
+    try {
+      await store.put(rows);
+      for (const r of rows) written.set(r.hash, r.at);
+      const drop = overCap(await store.meta(), cap);
+      if (drop.length) { await store.del(drop); for (const h of drop) written.delete(h); }
+    } catch { /* a full or refused database only loses the copy */ }
+  };
+  return {
+    persistClient(c) {
+      next = { ...c };
+      if (!timer) timer = setTimeout(() => { busy = busy.then(flush); }, writeMs);
+    },
+    async restoreClient() {
+      const queries = [];
+      for (const { hash, json } of await store.all()) {
+        try {
+          const q = JSON.parse(json);
+          if (!q.state?.data || Date.now() - q.state.dataUpdatedAt > MAX_AGE_MS) continue;
+          q.state.data = { ...q.state.data, at: 0, saved: true };
+          written.set(hash, q.state.dataUpdatedAt);
+          queries.push(q);
+        } catch { /* unreadable: left out */ }
+      }
+      if (!queries.length) return undefined;
+      return { timestamp: Date.now(), buster: FORMAT, clientState: { mutations: [], queries } };
+    },
+    async removeClient() { written.clear(); try { await store.clear(); } catch { /* nothing to clear */ } },
+    flush: () => { if (timer) { clearTimeout(timer); timer = null; busy = busy.then(flush); } return busy; },
+  };
+}
+
+const dehydrateOptions = { shouldDehydrateQuery: (q) => q.state.status === 'success' && q.state.data?.ok === true && !q.state.data.kept && saves(q.queryKey[0]) };
+
+// Restores the saved copy into `c`, waiting at most `waitMs`, then saves every change from then on: the
+// persister, whose stop() ends the saving, or null with nowhere to save.
+export async function restoreSaved({ c = client, store = idbStore(), waitMs = RESTORE_WAIT_MS, cap, writeMs } = {}) {
+  if (!store) return null;
+  const persister = savedCopy(store, { cap, writeMs });
+  const options = { queryClient: c, persister, buster: FORMAT, maxAge: MAX_AGE_MS, dehydrateOptions };
+  let timer;
+  try {
+    await Promise.race([persistQueryClientRestore(options), new Promise((ok) => { timer = setTimeout(ok, waitMs); })]);
+  } catch { /* nothing restored */ }
+  clearTimeout(timer);
+  persister.stop = persistQueryClientSubscribe(options);
+  return persister;
+}
