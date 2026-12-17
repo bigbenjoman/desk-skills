@@ -385,6 +385,34 @@ restless.stop();
   capped.stop();
   none.stop();
 }
+// The change stream opens at once on the model it holds, never behind a rebuild in flight (DS-1723 AC2:
+// /api/events is the request a window makes right after /api/snapshot, whose fresh read starts one). The
+// rebuild's change follows on the open stream as an event.
+{
+  let n = 0;
+  const one = () => ({ at: n, body: { repos: [{ slug: 'a', n }] }, tickets: {}, batches: [] });
+  const streamed = makeFeed({ build: () => (n += 1) === 1 ? Promise.resolve(one()) : sleep(800).then(one), roots: () => [], tickMs: 60_000, debounceMs: 20 });
+  await streamed.current();
+  const rebuilding = streamed.current({ fresh: true });
+  await sleep(50);
+  const frames = [];
+  const sink = Object.assign(new EventEmitter(), { writableLength: 0, writeHead(s) { this.status = s; }, flushHeaders() {}, write(x) { frames.push(x); }, end() {} });
+  const at = performance.now();
+  await streamed.subscribe({ headers: {} }, sink);
+  const took = Math.round(performance.now() - at);
+  t('a stream opened while a rebuild runs opens at once on the held model', [sink.status, took < 200, /event: snapshot/.test(frames[0] ?? ''), /"n":1/.test(frames[0] ?? '')], [200, true, true, true]);
+  await rebuilding;
+  t('and the rebuild\'s change reaches it as an event', frames.some((f) => /event: repo/.test(f) && /"n":2/.test(f)), true);
+  streamed.stop();
+}
+{
+  const cold = makeFeed({ build: () => sleep(200).then(() => empty), roots: () => [], tickMs: 60_000 });
+  const sink = Object.assign(new EventEmitter(), { writableLength: 0, writeHead(s) { this.status = s; }, flushHeaders() {}, write() {}, end() {} });
+  const at = performance.now();
+  await cold.subscribe({ headers: {} }, sink);
+  t('with no model yet the first stream waits for the first build', [sink.status, Math.round(performance.now() - at) >= 190], [200, true]);
+  cold.stop();
+}
 
 // ---- a slow build runs off the event loop: a page asked for while /api/snapshot is being built is answered at once
 {
@@ -451,14 +479,18 @@ pause(1500); for (;;) { fs.writeFileSync(process.argv[1], process.argv[2]); paus
   const signed = await callPort(VIEW_PORT, 'POST', '/api/auth/exchange', { headers: { Origin: viewOrigin, 'Content-Type': 'application/json' }, body: JSON.stringify({ token: TOKEN }) });
   const heads = { Cookie: String(signed.headers['set-cookie'] ?? '').split(';')[0], 'X-Desk-Load': JSON.parse(signed.text).loadToken };
   spawned.length = 0;
-  const [repos, queue, none] = await Promise.all(['/api/repos', '/api/repos/acme__widgets', '/api/repos/acme__nobody'].map((p) => callPort(VIEW_PORT, 'GET', p, { headers: heads })));
+  const [repos, queue, none, ticket, queued, noTicket, install] = await Promise.all(['/api/repos', '/api/repos/acme__widgets', '/api/repos/acme__nobody',
+    '/api/repos/acme__widgets/tickets/WID-1', '/api/repos/acme__widgets/tickets/WID-3', '/api/repos/acme__widgets/tickets/WID-99', '/api/settings/install']
+    .map((p) => callPort(VIEW_PORT, 'GET', p, { headers: heads })));
   const mine = [...spawned];
   for (const [name, fn] of Object.entries(real)) cp[name] = fn;
   syncBuiltinESMExports();
   viewServer.feed.stop();
   viewServer.close();
   t('control: home built on this thread spawns synchronously here', control > 0, true);
-  t('AC3 the Repos screen, a Queue and an unknown Queue are served with no synchronous spawn on the server\'s thread', mine, []);
+  t('AC3 the Repos screen, a Queue, an unknown Queue, ticket pages and the install view are served with no synchronous spawn on the server\'s thread', mine, []);
+  t('AC3 a ticket\'s page comes back from the worker thread whole, and a ticket no batch holds is a 404',
+    [ticket.status, JSON.parse(ticket.text).key, queued.status, JSON.parse(queued.text).key, noTicket.status, install.status], [200, 'WID-1', 200, 'WID-3', 404, 200]);
   const page = JSON.parse(queue.text);
   t('AC3 the Repos screen\'s home and the Queue\'s page and controls come back from the worker thread whole',
     [repos.status, JSON.parse(repos.text).repos?.map((r) => r.slug).sort(), queue.status, Array.isArray(page.rows), page.controls && Object.keys(page.controls).sort(), none.status],

@@ -1443,12 +1443,14 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
 
   // The ticket page's reads: the ticket, its PR, one of its PR's job logs, or its Jira ticket (`sub`, `job`).
   // What the ticket page's tabs read ticket `key` of `slug` with: { t, recorded, verdict, repo }, or
-  // { refuse }. The conversation seed (ticketSeed) reads through the same.
-  async function ticketContext(Q, all, slug, key) {
+  // { refuse }. The conversation seed (ticketSeed) reads through the same. `page` is the ticket's page
+  // (desk-q-model.mjs ticketPageJson), built with the listing in loadAll's worker thread
+  // (desk-ui-events.mjs ticketView), as its wait, forecast and port lease ask ps.
+  async function ticketContext(Q, all, slug, key, page) {
     const h = await holding(all, slug, key);
     if (h.refuse) return h;
     const r = h.r;
-    const t = Q.ticketPageJson(r, key, { now: Date.now() });
+    const t = page;
     if (!t) return { refuse: [404, 'ticket', `${key} is in no batch of ${nameOf(all, slug)}.`] };
     const { prStatusOf } = await import('./batch-state.mjs');
     const q = r.q.tickets[key];
@@ -1463,10 +1465,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // The quotes a conversation on a ticket is seeded with: its park question as written, where desk
   // parked it, then the ticket as the Jira tab and its PR as the PR & CI tab read them now, through
   // the same readers and caches. A tab that cannot read gives no quote. -> [{ source, text }]
-  async function ticketSeed({ slug, ticket, batches, Q, all }) {
+  async function ticketSeed({ slug, ticket, batches, Q, all, page = null }) {
     const quotes = parkSeed({ ticket, batches });
     if (!ticket) return quotes;
-    const c = await ticketContext(Q, all, slug, ticket);
+    const c = await ticketContext(Q, all, slug, ticket, page);
     if (c.refuse) return quotes;
     const [jira, pr] = await Promise.all([jiras.read(c.t, c.repo), c.t.pr ? prs.pr(c.t, await checkKinds(slug), c.recorded, c.verdict) : null]);
     if (jira.body?.state === 'ok') quotes.push({ source: `jira ${jira.body.issue.key}`, text: jiraQuote(jira.body.issue) });
@@ -1481,8 +1483,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     if (!E.SAFE_ID.test(key) || key.includes('..')) return refuse(res, 400, 'ticket', 'That is not a ticket key.');
     let c;
     try {
-      const { Q, all } = await loadAll();
-      c = await ticketContext(Q, all, slug, key);
+      const now = Date.now();
+      const { Q, all, ticket } = await loadOffThread(now, { ticket: { slug, key, at: now } });
+      c = await ticketContext(Q, all, slug, key, ticket?.page ?? null);
       if (c.refuse) return refuse(res, ...c.refuse);
     } catch (e) { console.error(`desk-ui: ticket: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
     const { t, recorded, verdict, repo } = c;
@@ -1816,14 +1819,17 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   }
 
   // The repo `slug` as a conversation about it reads it: its queue batches, its checkout and its name.
-  // -> { Q, all, batches, at, name } | { refuse }
-  async function repoState(slug) {
+  // With `ticket`, `page` is also that ticket's page (ticketView), for the seed. -> { Q, all, batches, at,
+  // name, page } | { refuse }
+  async function repoState(slug, ticket = null) {
     try {
-      const { Q, all } = await loadAll();
+      const now = Date.now();
+      const { Q, all, ticket: tv } = await loadOffThread(now, { ticket: ticket && typeof slug === 'string' ? { slug, key: ticket, at: now } : null });
+      const page = tv?.page ?? null;
       const batches = typeof slug === 'string' ? all.filter((r) => r.slug === slug) : [];
       if (!batches.length) return { refuse: [400, 'repo', 'That is not a configured repo.'] };
       const main = batches.find((r) => r.batch == null) ?? batches[0];
-      try { return { Q, all, batches, at: Q.checkoutOf(main, 'talk about it'), name: main.repo }; } catch (e) { return { refuse: [409, 'checkout', e.message] }; }
+      try { return { Q, all, batches, at: Q.checkoutOf(main, 'talk about it'), name: main.repo, page }; } catch (e) { return { refuse: [409, 'checkout', e.message] }; }
     } catch (e) { console.error(`desk-ui: sessions: ${e.message}`); return { refuse: [500, 'read', "Could not read desk's state; see the server log."] }; }
   }
 
@@ -1838,9 +1844,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       return refuse(res, 400, 'ticket', purpose === 'blank' ? 'A blank conversation names no ticket.' : 'ticket is a ticket key.');
     }
     if (other !== undefined && (typeof other !== 'string' || !EMAIL.test(other))) return refuse(res, 400, 'login', 'login is the email of one of this computer\'s subscriptions.');
-    const loaded = await repoState(slug);
+    const loaded = await repoState(slug, ticket ?? null);
     if (loaded.refuse) return refuse(res, ...loaded.refuse);
-    const { Q, all, at, batches, name } = loaded;
+    const { Q, all, at, batches, name, page } = loaded;
     // A conversation about a park is one whose ticket is parked now: the Start sheet chose the purpose from
     // a plan it read when it opened, and the park may have been answered since. Its question is kept as
     // `park`, which recording its answer requires (recordFromChat).
@@ -1853,7 +1859,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const { login, email } = chosen;
 
     let quotes;
-    try { quotes = await seed({ slug, repo: name, ticket, purpose, batches, Q, all }); } catch (e) { console.error(`desk-ui: sessions: seed: ${e.message}`); quotes = []; }
+    try { quotes = await seed({ slug, repo: name, ticket, purpose, batches, Q, all, page }); } catch (e) { console.error(`desk-ui: sessions: seed: ${e.message}`); quotes = []; }
     const no = broker.room();
     if (no) return refuse(res, ...no);
     const folder = await conversationFolder({ slug, ticket, checkout: at.cwd, inFolder: broker.inFolder,

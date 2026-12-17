@@ -107,24 +107,35 @@ function readAll(Q, H, now) {
 // as its needs count asks git (needs-you's follow gates) and its slots ask ps (never-started.mjs, the
 // pass lock's holder): with `health` (a time), `health`, /api/health's answer at that time; with `home`
 // (a time), `home`, the Repos screen's rows and the machine's room (homeView); with `queue`
-// ({ id, at }), `queue`, that Queue's page and controls (queueView).
+// ({ id, at }), `queue`, that Queue's page and controls (queueView); with `ticket` ({ slug, key, at }),
+// `ticket`, that ticket's page (ticketView), whose wait and forecast ask ps as a Queue's slots do.
 let loadThread = null;
-export async function loadOffThread(now = Date.now(), { health = null, home = null, queue = null } = {}) {
-  const got = await (loadThread ??= offThread(import.meta.url, 'loadWire'))(now, health, { home, queue });
+export async function loadOffThread(now = Date.now(), { health = null, home = null, queue = null, ticket = null } = {}) {
+  const got = await (loadThread ??= offThread(import.meta.url, 'loadWire'))(now, health, { home, queue, ticket });
   const Q = await import('./desk-q-model.mjs');
   E.forgetReads(); // what the caller reads next itself (a config, the machine profile) is read again too
-  return { Q, all: Q.modelRepos(got.wire) ?? [], health: got.health, home: got.home ?? null, queue: got.queue ?? null };
+  return { Q, all: Q.modelRepos(got.wire) ?? [], health: got.health, home: got.home ?? null, queue: got.queue ?? null, ticket: got.ticket ?? null };
 }
-// loadOffThread's read, run in its worker: { wire, health, home, queue }, each view null unless asked for.
-export async function loadWire(now, health, { home = null, queue = null } = {}) {
+// loadOffThread's read, run in its worker: { wire, health, home, queue, ticket }, each view null unless asked for.
+export async function loadWire(now, health, { home = null, queue = null, ticket = null } = {}) {
   const Q = await import('./desk-q-model.mjs');
   const H = health == null ? null : await import('./desk-ui-health.mjs');
+  const B = ticket == null ? null : await import('./batches.mjs');
   return newBuild(() => {
     E.forgetReads();
     const repos = Q.loadRepos(now);
     return { wire: Q.modelWire(repos, now), health: H ? H.healthJson(repos, { now: health }) : null,
-      home: home == null ? null : homeView(Q, repos, home), queue: queue == null ? null : queueView(Q, repos, queue.id, queue.at) };
+      home: home == null ? null : homeView(Q, repos, home), queue: queue == null ? null : queueView(Q, repos, queue.id, queue.at),
+      ticket: B ? ticketView(Q, B, repos, ticket) : null };
   });
+}
+// Ticket `key`'s page (desk-q-json.mjs ticketPageJson) in the one batch of repo `slug` holding it, as
+// plain data: { page }, page null where no batch or more than one holds it (desk-ui.mjs holding says
+// which, from the listing).
+export function ticketView(Q, B, repos, { slug, key, at }) {
+  const held = B.holdersOf(repos.filter((r) => r.slug === slug).map((b) => ({ b, q: b.q ?? {} })), key);
+  const page = held.length === 1 ? Q.ticketPageJson(held[0], key, { now: at }) : null;
+  return { page: page == null ? null : JSON.parse(JSON.stringify(page)) };
 }
 // The Repos screen's part of home with --all at `now`: { repos, no_batch, room }, as plain data.
 export function homeView(Q, repos, now) {
@@ -322,7 +333,11 @@ export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.
   async function subscribe(req, res, { headers = {}, query = new URLSearchParams() } = {}) {
     let gone = false;
     res.once('close', () => { gone = true; });
-    const m = await current();
+    // With a model held, the stream opens on it at once, never behind a rebuild in flight: that
+    // rebuild's changes reach this window as events after the revision its snapshot carries. Only the
+    // first window, before any model, waits for one to be read.
+    start();
+    const m = model ?? await current();
     if (gone) return true; // the window left while the model was read: nothing to open
     // The server stopped while the model was read: no stream opens after the stop, or it would hold the exit.
     if (stopped) { res.writeHead(503, { ...headers, 'Content-Type': 'text/plain; charset=utf-8', Connection: 'close' }); res.end('desk-ui is stopping.\n'); return true; }
