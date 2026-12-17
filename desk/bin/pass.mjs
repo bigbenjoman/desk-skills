@@ -632,7 +632,6 @@ import {
   readSubscriptions,
   repoSubscription,
   retiredFallbacks,
-  retiredLogins,
   sameAccount,
   signInCommand,
   subTitle,
@@ -2954,7 +2953,7 @@ runSteps({
     const preLogin = stored?.preflight ? storedHoldLogin(stored, REPO_LOGIN) : null;
     const waiting = Object.values(tickets).filter((t) => t.state === 'triaged' && t.resume === 'usage' && t.session_id && !runsInCloud(t))
       .map((t) => ({ key: t.key, login: loginOf(loginDirOf(t)) }));
-    return { tickets, holds: [...usageHolds], waiting, moves: pausedLoginMoveOn(E.machineValue(PAUSED_LOGIN_MOVE_KEY)), retired: retiredLogins(SUBS), stored, preLogin, repoLogin: REPO_LOGIN, now: Date.now() };
+    return { tickets, holds: [...usageHolds], waiting, moves: pausedLoginMoveOn(E.machineValue(PAUSED_LOGIN_MOVE_KEY)), retired: retiredFallbacks(SUBS), stored, preLogin, repoLogin: REPO_LOGIN, now: Date.now() };
   },
   decide: decideUsageLimit,
   handlers: {

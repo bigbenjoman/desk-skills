@@ -38,7 +38,6 @@ import {
   handoffPath,
   workerResumePath,
 } from '../handoff.mjs';
-import { offRetiredFallback, retiredLogins } from '../logins.mjs';
 import { limitName } from '../usage-limit.mjs';
 import { endpointStartWhy } from '../worker-endpoint.mjs';
 import { decideSlots } from './eligibility.mjs';
@@ -258,13 +257,18 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
     recordBaseStopRow(key, sid, { outcome, extra });
     report.advanced.push(`${key}: ${outcome}; it spends no try, and the next starts on the login new work starts on`);
   };
-  if (ctx.REPO_LOGIN && offRetiredFallback(retiredLogins(ctx.subs ?? {}), { login: ctx.bf.login }, login, ctx.REPO_LOGIN)) {
-    endUnspent(`${ended}, but its session lives on login ${login.name ?? login.dir}, which desk used as a Claude fallback and no longer uses, so it ends`);
-    return undefined;
-  }
   // A try started on an OpenCode Go subscription (spawnBaseFix) resumes on that subscription's key file
   // and model, whatever the repo codes on now, and needs no Claude sign-in, as resumeKilled's ticket does.
   const go = ctx.bf.go ?? null;
+  // A Claude try resumes only on the repo's own Claude subscription. desk never moves a base fix off that
+  // login, so a try paused on another is an older desk's fallback, or was left behind by a change of the
+  // repo's subscription (to another login, to Go or Codex, or off: REPO_LOGIN null). Either way it ends
+  // before its preflight, spending none, and the next try starts on what the repo codes on now. A try's
+  // record names no login, so this reads no subscriptions.md history, which any write of the file loses.
+  if (!go && !ctx.onRepoLogin(login)) {
+    endUnspent(`${ended}, but its session lives on login ${login.name ?? login.dir}, which is not this repo's Claude subscription, so it ends`);
+    return undefined;
+  }
   const signedOutWhy = go ? null : signedOut(ctx, login);
   if (signedOutWhy) return fail(signedOutWhy);
   const model = go ? ctx.bf.model ?? go.model : models.off ? '' : models[tierFor({ key })];
@@ -276,16 +280,14 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
   // Refused at the usage limit on the repo's own login: the try stays running, paused, and the batch
   // holds, as a ticket's does (preflightHitLimit).
   //
-  // Refused on a login new work no longer starts on (the repo's subscription changed since the try
-  // started): the limit it was paused at lifted, but the
-  // login refuses it again, at that limit or another (a weekly limit behind a five-hour one), and
+  // Refused on a login new work no longer starts on (only a Go try gets here: a Claude one on such a
+  // login ended above): the limit it was paused at lifted, but the login refuses it again, at that limit or another (a weekly limit behind a five-hour one), and
   // nothing in its log records the new one. Waiting would read the old limit as lifted on every pass and
   // try again, holding the base worktree, and every spawn the base sync holds, until that login's next
   // reset. The try ends now instead, spending none (usage_moved), as the base sync ends one paused on
   // such a login (pass/batch-base.mjs), and the next conflict starts a try on the login new work starts on.
-  // With no login for new work at all (REPO_LOGIN null: the subscription names none, or one set off)
-  // nothing could start in its place, so it waits on its own login, as the base sync's moved-off branch
-  // requires a repo login too.
+  // With no Claude login for new work at all (REPO_LOGIN null) a Go try waits on its own login, as the
+  // base sync's moved-off branch requires a repo login too.
   if (pre.limit) {
     if (ctx.onRepoLogin(login) || !ctx.REPO_LOGIN) { preflightHitLimit(ctx, { key }, pre.cost, login); return undefined; }
     ctx.logPreflight(key, pre.cost);

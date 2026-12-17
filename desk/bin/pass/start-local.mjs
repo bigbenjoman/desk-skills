@@ -52,7 +52,7 @@ import {
   copyFixtures,
   worktreeHead,
 } from '../live-read.mjs';
-import { offRetiredFallback, retiredLogins } from '../logins.mjs';
+import { offRetiredFallback, retiredFallbacks } from '../logins.mjs';
 import { parseSetupSteps } from '../pass-metrics.mjs';
 import { remoteHung } from '../remote-git.mjs';
 import {
@@ -124,7 +124,7 @@ export async function resumeKilled(ctx, t) {
   const login = loginOf(loginDir);
   // A session an older desk started on a Claude fallback login is never resumed there, unless that login
   // is this repo's subscription. The usage-limit step requeues one paused at a limit as a fresh session; any other parks.
-  if (offRetiredFallback(retiredLogins(ctx.subs ?? {}), t, login, ctx.REPO_LOGIN)) {
+  if (offRetiredFallback(retiredFallbacks(ctx.subs ?? {}), t, login, ctx.REPO_LOGIN)) {
     const line = `${ended}: its session lives on login ${login.name}, which desk used as a Claude fallback and no longer uses, so it was not resumed. Requeue it with queue.mjs requeue ${t.key}, which starts a fresh session on this repo's subscription`;
     q('set', t.key, 'resume=null');
     q('park', t.key, line);

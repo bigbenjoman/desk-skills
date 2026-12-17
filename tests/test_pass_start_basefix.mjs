@@ -7,12 +7,6 @@ import {
 } from '../desk/bin/base-fix.mjs';
 import { handoffPath } from '../desk/bin/handoff.mjs';
 import {
-  migrateSubscriptions,
-  parseSubscriptions,
-  renderSubscriptions,
-  restOf,
-} from '../desk/bin/logins.mjs';
-import {
   baseFixer,
   noteConflict,
   resumeBaseFix,
@@ -73,6 +67,9 @@ const baseCtx = (state, extra = {}) => {
     spawnRefusal: (out) => (/\[spawn\] ticket=/.test(out) ? null : `spawn refused — ${out}`),
     leaseToWorker: (key, port) => rec.leases.push([key, port]),
     loginDirOf: () => join(state, 'login'),
+    // The repo codes on the login its tries ran on, as INHERITS makes it the pass's own.
+    REPO_LOGIN: { name: 'own', dir: join(state, 'login'), configDir: join(state, 'login') },
+    onRepoLogin: (l) => l?.dir === join(state, 'login'),
     endTry: (outcome, wt) => rec.ended.push([outcome, wt]),
     recordBaseStopRow: (key, sid, o) => rec.stops.push([key, sid, o]),
     ownedBrief: () => '', reviewRun: () => null, baselineBrief: () => '', triageBrief: () => '',
@@ -197,11 +194,10 @@ const mergeFix = { try: 1, of: 3, head: 'abc123', source: 'def456', files: ['a.m
   t('AC3 a dry run says it and writes nothing', `${j(ctx.baseOut)} ${rec.q.length}`, `${j(['base conflict fix (dry run): would resume session sid-old on feature/x, which stopped'])} 0`);
 }
 
-// A try paused at a 5-hour limit on a login new work has moved off (the repo's subscription is now
-// another): that limit lifted, so the pass resumes it, and the resume's preflight is refused again, at
-// the login's weekly limit. Nothing in its log names that limit, so waiting would read the 5-hour one as
-// lifted on every pass and hold the base, and every spawn, until the weekly reset. The try ends in the
-// same pass instead, spending none, and the next starts on the repo's login.
+// DS-1724: a Claude try resumes only on the repo's own Claude subscription. One paused on another
+// login (an older desk's fallback, or left behind by a change of the repo's subscription) ends before
+// its preflight, spending none, and the next starts on what the repo codes on now. A try's record names
+// no login, so subscriptions.md is not read: this holds with no `fallback` row in it at all.
 const LOGIN5 = { name: 'login-5', dir: '/logins/login-5', configDir: '/logins/login-5' };
 const LOGIN3 = { name: 'login-3', dir: '/logins/login-3', configDir: '/logins/login-3' };
 const WEEKLY = { type: 'seven_day', resetsAt: Date.parse('2026-12-08T08:00:00Z') / 1000 };
@@ -231,22 +227,35 @@ const limitCtx = (state, bf, repo, extra = {}) => {
   });
   return { ctx, rec };
 };
-{
+const offRepo = (ended) => `${ended}, but its session lives on login login-5, which is not this repo's Claude subscription, so it ends`;
+// (a) The repo codes on login-3; the try is paused on login-5, which subscriptions.md stores `unused`
+// (as any write of the file leaves an older desk's fallback), or does not list at all.
+for (const subs of [{ logins: [{ tool: 'claude', name: 'login-5', dir: LOGIN5.dir, stored: 'unused' }] }, { logins: [] }]) {
   const { state, wt } = dirs();
   const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null, idle_passes: 100 };
-  const { ctx, rec } = limitCtx(state, bf, LOGIN3);
+  const { ctx, rec } = limitCtx(state, bf, LOGIN3, { subs });
   const ended = 'exited at the 5-hour usage limit, which lifted (its reset at 2026-12-05 06:40 UTC passed)';
   await resumeBaseFix(ctx, { wt, why: null, ended, clear: { resume_limits: 1 } });
-  const outcome = `${ended}, but its resume was refused at the weekly usage limit until 2026-12-08 08:00 UTC on login login-5, which new work has moved off, so it ends`;
-  t('moved off: a resume refused on a login new work moved off ends its try, spending none', j(rec.ended), j([[outcome, wt, { usage_moved: true }]]));
-  t('moved off: its stop row says so, owned by desk', j(rec.stops), j([[KEY, 'sid-old', { outcome, extra: { usage_moved: true } }]]));
-  t('moved off: the weekly limit is noted for login-5, from its probe', j([rec.probes, rec.notes]), j([[LOGIN5.dir], [[LOGIN5.dir, WEEKLY]]]));
-  t('moved off: its preflight is logged once', rec.logged.length, 1);
-  t('moved off: no session is resumed, and nothing holds the batch', `${rec.calls.length} ${ctx.report.spawned.length} ${ctx.usageStop} ${ctx.usageHold}`, '1 0 false null');
-  t('moved off: the report says the next try starts on the login new work starts on', j(ctx.report.advanced), j([`${KEY}: ${outcome}; it spends no try, and the next starts on the login new work starts on`]));
-  t('moved off: nothing is reported paused or failed', `${ctx.report.paused.length} ${ctx.report.failed.length}`, '0 0');
+  const on = subs.logins.length ? 'stored unused' : 'not in the file';
+  t(`off the repo's login (${on}): the try ends, spending none, with no preflight`, j([rec.ended, rec.calls.length]), j([[[offRepo(ended), wt, { usage_moved: true }]], 0]));
+  t(`off the repo's login (${on}): its stop row says so, owned by desk`, j(rec.stops), j([[KEY, 'sid-old', { outcome: offRepo(ended), extra: { usage_moved: true } }]]));
+  t(`off the repo's login (${on}): no probe, no session, nothing holds the batch`, `${rec.probes.length} ${ctx.report.spawned.length} ${ctx.usageStop} ${ctx.usageHold}`, '0 0 false null');
+  t(`off the repo's login (${on}): the report says the next try starts on the login new work starts on`, j(ctx.report.advanced), j([`${KEY}: ${offRepo(ended)}; it spends no try, and the next starts on the login new work starts on`]));
+  t(`off the repo's login (${on}): nothing is reported paused or failed`, `${ctx.report.paused.length} ${ctx.report.failed.length}`, '0 0');
 }
-// The same refusal on the repo's own login holds the batch, as before: the try is not ended.
+// (b) With no repo Claude login at all (REPO_LOGIN null: the repo codes on Go or Codex, or its Claude
+// default is off) every Claude folder is off it, so the try ends the same way.
+{
+  const { state, wt } = dirs();
+  const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null };
+  const { ctx, rec } = limitCtx(state, bf, null, { subs: { logins: [] } });
+  const ended = 'exited at the 5-hour usage limit, which lifted';
+  await resumeBaseFix(ctx, { wt, why: null, ended, clear: {} });
+  t('no repo login: the try ends, spending none, with no preflight', j([rec.ended, rec.calls.length]), j([[[offRepo(ended), wt, { usage_moved: true }]], 0]));
+  t('no repo login: nothing waits or holds the batch', `${ctx.report.paused.length} ${ctx.usageStop} ${rec.logged.length}`, '0 false 0');
+}
+// (c) On the repo's own login the try resumes there: a refusal at the limit holds the batch, as before,
+// and ends no try.
 {
   const { state, wt } = dirs();
   const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null };
@@ -256,59 +265,13 @@ const limitCtx = (state, bf, repo, extra = {}) => {
   t('own login: the batch holds on the limit its probe names', j([ctx.usageStop, ctx.usageHold?.type, ctx.usageHold?.preflight]), j([true, 'seven_day', KEY]));
   t('own login: nothing is resumed', ctx.report.spawned.length, 0);
 }
-// With no login for new work at all (REPO_LOGIN null) nothing could start in the try's place, so it
-// waits on its own login rather than end.
 {
   const { state, wt } = dirs();
   const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null };
-  const { ctx, rec } = limitCtx(state, bf, null);
+  const { ctx, rec } = limitCtx(state, bf, LOGIN5);
+  ctx.shOut = (cmd, args, opts) => { rec.calls.push({ cmd, args, env: opts?.env ?? {} }); return args.includes('preflight') ? { ok: true, out: '[preflight] pass\n[preflight] cost=0.01 turns=1' } : { ok: true, out: '[spawn] ticket=ok' }; };
   await resumeBaseFix(ctx, { wt, why: null, ended: 'exited at the 5-hour usage limit, which lifted', clear: {} });
-  t('no repo login: the try is not ended', `${rec.ended.length} ${rec.stops.length}`, '0 0');
-  t('no repo login: it waits on its own login, holding nothing', `${ctx.report.paused.length} ${ctx.usageStop} ${rec.logged.length}`, '1 false 1');
-}
-// DS-1724: a try paused on a login an older desk stored as `fallback` is never resumed there: it ends
-// before its preflight, spending none, unless that login is the repo's own subscription.
-{
-  const subs = { logins: [{ tool: 'claude', name: 'login-5', dir: LOGIN5.dir, stored: 'fallback' }] };
-  const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null };
-  const ended = 'exited at the 5-hour usage limit, which lifted';
-  let { state, wt } = dirs();
-  let { ctx, rec } = limitCtx(state, bf, LOGIN3, { subs });
-  await resumeBaseFix(ctx, { wt, why: null, ended, clear: {} });
-  const outcome = `${ended}, but its session lives on login login-5, which desk used as a Claude fallback and no longer uses, so it ends`;
-  t('DS-1724 a try on a retired fallback ends, spending none, with no preflight', j([rec.ended, rec.calls.length]), j([[[outcome, wt, { usage_moved: true }]], 0]));
-  t('DS-1724 and the report says the next starts on the login new work starts on', j(ctx.report.advanced), j([`${KEY}: ${outcome}; it spends no try, and the next starts on the login new work starts on`]));
-  ({ state, wt } = dirs());
-  ({ ctx, rec } = limitCtx(state, bf, LOGIN5, { subs }));
-  await resumeBaseFix(ctx, { wt, why: null, ended, clear: {} });
-  t('DS-1724 on the repo\'s own subscription it is not ended', `${rec.ended.length} ${rec.calls.length > 0}`, '0 true');
-}
-// DS-1724: the same try after a write of subscriptions.md (logins migrate, desk-q's Usage, logins
-// default, set, remove or fee) stored that row as `unused`: the file keeps the folder in its Retired
-// fallbacks table, so the try still never resumes there. A base fix's record names no login, so the
-// row's word was all the gate had.
-{
-  const file = ['| Tool | Name | Folder | Rule |', '|---|---|---|---|',
-    `| \`claude\` | \`login-3\` | \`${LOGIN3.dir}\` | \`default\` |`,
-    `| \`claude\` | \`login-5\` | \`${LOGIN5.dir}\` | \`fallback\` |`].join('\n');
-  const before = parseSubscriptions(file);
-  const migrated = migrateSubscriptions(before);
-  const text = renderSubscriptions(migrated.logins.filter((l) => l.source === 'file'), before.removed, restOf(before));
-  const subs = parseSubscriptions(text);
-  t('DS-1724 rewritten: the row is stored unused now', subs.logins.find((l) => l.name === 'login-5')?.stored, 'unused');
-  // A second write, with no `fallback` row left to carry it, keeps the mark.
-  const again = parseSubscriptions(renderSubscriptions(subs.logins.filter((l) => l.source === 'file'), subs.removed, restOf(subs)));
-  t('DS-1724 rewritten twice: the folder is still marked retired', j((again.retired ?? []).map((r) => r.dir)), j([LOGIN5.dir]));
-  const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null };
-  const ended = 'exited at the 5-hour usage limit, which lifted';
-  const { state, wt } = dirs();
-  const { ctx, rec } = limitCtx(state, bf, LOGIN3, { subs: again });
-  await resumeBaseFix(ctx, { wt, why: null, ended, clear: {} });
-  const outcome = `${ended}, but its session lives on login login-5, which desk used as a Claude fallback and no longer uses, so it ends`;
-  t('DS-1724 rewritten: the try still ends, spending none, with no preflight', j([rec.ended, rec.calls.length]), j([[[outcome, wt, { usage_moved: true }]], 0]));
-  // Made the Claude default since, it is this computer's own subscription again: its mark goes.
-  const made = parseSubscriptions(renderSubscriptions(again.logins.map((l) => ({ ...l, stored: l.name === 'login-5' ? 'default' : 'unused' })), again.removed, restOf(again)));
-  t('DS-1724 made the default: the retired mark goes', (made.retired ?? []).length, 0);
+  t('own login: its session resumes there, ending no try', j([rec.ended.length, ctx.report.spawned.length, rec.calls.at(-1)?.args.includes('sid-old')]), j([0, 1, true]));
 }
 // A merge try whose push landed on origin's base before it paused ends with `landed`, as the base sync's
 // end of a try records it, so the next conflict starts its tries afresh.
