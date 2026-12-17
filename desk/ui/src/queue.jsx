@@ -7,10 +7,11 @@
 // ⌥↑ ⌥↓ ⌥⇧↑ ⌥⇧↓, the workers set with the header's stepper, and the supervisor turned off or on
 // (queue-writes.jsx).
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Field, Hold, ResourceStamp, FieldError } from './loading.jsx';
 import { Icon } from './icons.jsx';
 import { fullName, TicketLink, typing } from './frame.jsx';
 import { useMoved, useRead } from './connection.jsx';
-import { place, savedBody, useResource } from './resources.js';
+import { place, readAgain, savedBody, useResource } from './resources.js';
 import { queueName, ticketPath } from './routes.js';
 import { STATE, stateOf, TEXT } from './ticket.jsx';
 import { clock, WriteButton } from './system.jsx';
@@ -280,7 +281,7 @@ function Header({ q, readAt, name, view, setView, go, now, get, id, sup, off }) 
             <span className="text-[13px] text-muted-fg">{q.slug ? fullName(q.slug) : null}</span>
           </div>
           <p className="m-0 flex flex-wrap gap-x-3.5 gap-y-1 text-[13px] tabular-nums" data-counts="">
-            {counts.map(([s, text]) => <span key={s} className={TEXT[STATE[s][2]]}><span aria-hidden="true">{STATE[s][0]}</span> <span className="text-foreground">{text}</span></span>)}
+            {counts.map(([s, text]) => <span key={s} className={TEXT[STATE[s][2]]}><span aria-hidden="true">{STATE[s][0]}</span> <span className="text-foreground"><Field value={q.unread ? null : text} pending={q.pending} width={s === 'needs' ? '18ch' : '12ch'} /></span></span>)}
           </p>
         </div>
         <div className="ml-auto flex items-start gap-4">
@@ -289,7 +290,7 @@ function Header({ q, readAt, name, view, setView, go, now, get, id, sup, off }) 
         </div>
       </div>
       <p className="m-0 flex items-center gap-2 text-[12.5px] text-muted-fg">
-        <span data-passes="" title={line.title ?? undefined}><span className={TEXT[line.tone]}>{line.text.slice(0, 1)}</span>{line.text.slice(1)}</span>
+        <ResourceStamp url={queueUrl(id)} /><span data-passes="" title={line.title ?? undefined}><span className={TEXT[line.tone]}>{q.unread ? '' : line.text.slice(0, 1)}</span>{q.unread ? <Hold pending={q.pending} className="w-48 h-4">—</Hold> : line.text.slice(1)}</span>
         {q.passes?.run_by === 'supervisor' && !off && sup.phase?.kind !== 'running' && (
           <button type="button" onClick={sup.ask} className="rounded-sm text-muted-fg underline-offset-3 hover:text-foreground hover:underline">Turn off…</button>
         )}
@@ -362,8 +363,10 @@ function QueueOf({ id, raw, go, snapshot, routes = {}, get =(u, o) => fetch(u, o
   const readOff = q?.passes?.supervisor_off;
   useEffect(() => { setTurned(null); }, [readOff]);
   const sup = useSupervisor(get, q?.slug, q?.repo ?? name, q?.figures?.needs_you ?? 0, (on) => setTurned({ off: !on }));
-  if (!read) return <p className="p-5 text-sm text-muted-fg">Reading {name}'s queue…</p>;
-  if (read.error) return <p role="alert" className="p-5 text-sm">{read.error}</p>;
+  if (!q) return <div className="flex min-h-full flex-col">
+    <Header q={{ figures: {}, passes: {}, unread: true, pending: !read }} name={name} view={view} setView={setView} go={go} now={now} get={get} id={id} sup={sup} />
+    <div className="p-5">{read?.error ? <><span>—</span><FieldError error={read.error} retry={() => readAgain(queueUrl(id))} /></> : <Hold className="h-9 w-full" />}</div>
+  </div>;
   if (q.error) return <p role="alert" className="p-5 text-sm">desk can't read {name}'s queue: {q.error}</p>;
   const open = (key) => go(ticketPath(q.repo, key));
   // A row's own ticket page, drawn only once the ticket route exists (§1.9).

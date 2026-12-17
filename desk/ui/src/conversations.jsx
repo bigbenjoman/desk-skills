@@ -4,6 +4,7 @@
 // worker slot; only while that subscription is at its limit does the sheet offer another, for that one
 // conversation (POST /api/sessions login), and the repo's own Subscription row never changes here.
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Hold } from './loading.jsx';
 import { usePrefsContext } from './color-scheme.js';
 import { Kbd, waited } from './frame.jsx';
 import { conversationPath, ticketPath } from './routes.js';
@@ -175,7 +176,7 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted, sk
         <span data-where="">
           {plan ? (where ?? <span className="font-mono text-[12px]">{plan.folder}</span>)
             : planFailed ? <span className="text-muted-fg">Couldn't read where it runs from Desk's server.</span>
-              : <span aria-busy="true" className="block h-4 w-48 animate-pulse rounded bg-muted" />}
+              : <Hold className="block h-4 w-48" />}
         </span>
         {plan?.copy && plan.copies && !bySkill && (
           <span className="block text-[12.5px] text-muted-fg" data-copies="">{`The copy is made in ${plan.copies} and removed when the conversation ends.`}</span>
@@ -525,8 +526,8 @@ function Starting({ title, name, subscription, onCancel }) {
       <h2 className="text-base font-semibold tracking-tight">{title}</h2>
       <p role="status">{`Starting Claude in ${name}…${subscription ? ` (${subscription})` : ''}`}</p>
       <div aria-hidden="true" className="flex flex-col gap-2">
-        <span className="h-4 w-2/3 animate-pulse rounded bg-muted" />
-        <span className="h-4 w-1/2 animate-pulse rounded bg-muted" />
+        <Hold className="h-4 w-2/3" />
+        <Hold className="h-4 w-1/2" />
       </div>
       {onCancel && <span><Button onClick={onCancel}>Cancel start</Button></span>}
     </section>
@@ -728,7 +729,7 @@ export function Conversation({ c, name, get, go, Events = globalThis.EventSource
   return (
     <section aria-label={title} className="flex h-full min-h-0 w-full flex-col text-[13px]" data-conversation-panel="">
       <header className="flex items-center gap-2 border-b border-border px-5 py-3">
-        <span aria-hidden="true" className={open ? `text-run${running ? ' animate-pulse' : ''}` : 'text-muted-fg'}>●</span>
+        <span aria-hidden="true" className={open ? 'text-run' : 'text-muted-fg'}>●</span>
         <h2 className="truncate text-base font-semibold tracking-tight">{title}</h2>
         <span className="text-muted-fg">{[status, c.subscription].filter(Boolean).join(' · ')}</span>
         <span className="ml-auto">{open && <WriteButton variant="outline" onClick={handoff} title="⌘⇧T">Hand off ↗</WriteButton>}</span>
@@ -744,7 +745,7 @@ export function Conversation({ c, name, get, go, Events = globalThis.EventSource
               : i.kind === 'permission' ? <Permission key={i.requestId} p={i} onAnswer={answer} />
                 : <ToolCard key={n} item={i} name={name} onHandoff={handoff} />
         ))}
-        {typing && <span role="status" aria-label="Claude is typing" className="flex gap-1 text-muted-fg" data-typing=""><span className="animate-pulse">●</span><span className="animate-pulse">●</span><span className="animate-pulse">●</span></span>}
+        {typing && <span role="status" aria-label="Claude is typing" className="flex gap-1 text-muted-fg" data-typing=""><span>●</span><span>●</span><span>●</span></span>}
         {recorded && <RecordedNote recorded={recorded} ticket={c.ticket} />}
         <span ref={end} />
       </div>
@@ -831,7 +832,7 @@ export function StartPanel({ slug, ticket, kind, snapshot, get, go, onClose, Eve
       <PanelEdge width={width} setWidth={setWidth} />
       <div className="flex min-w-0 flex-1 flex-col overflow-auto">
         {shown ? <TerminalPanel key={shown.id} t={shown} get={get} onClose={onClose} onAgain={again} Events={Events} open={openTerminal} reload={reload} />
-          : terms.available === null && !fresh ? <div aria-busy="true" aria-label="Loading" className="m-5 h-9 animate-pulse rounded-md bg-muted" />
+          : terms.available === null && !fresh ? <Hold className="m-5 h-9 w-96" />
             : <StartSheet key={`${slug}/${ticket ?? ''}`} slug={slug} ticket={ticket} skill={skillFor(kind)} snapshot={snapshot} get={get} onClose={onClose}
               onStarted={(c) => go(conversationPath(c.id))} onTerminal={setStarted} terms={terms} />}
       </div>
@@ -918,7 +919,7 @@ export function Conversations({ path, go, snapshot, get, routes, Events = global
   return (
     <div className="flex h-full min-h-0">
       <nav aria-label="Conversations" className="flex w-80 shrink-0 flex-col overflow-auto border-r border-border">
-        {items == null && !failed && <div aria-busy="true" aria-label="Loading" className="m-3 h-9 animate-pulse rounded-md bg-muted" />}
+        {items == null && !failed && <Hold className="m-3 h-9 w-96" />}
         {failed && <p role="alert" className="m-3 text-[13px] text-muted-fg">Couldn't read conversations from Desk's server. It tries again every few seconds.</p>}
         {items?.length === 0 && <p className="m-3 text-[13px] text-muted-fg">No conversations yet.</p>}
         {section('Live', g.live)}

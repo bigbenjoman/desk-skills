@@ -1,0 +1,138 @@
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AsOf, Field, FieldError, Hold, PaneHead, ReadStamp, ResourceStamp } from './loading.jsx';
+import { Frame } from './frame.jsx';
+import { Queue } from './queue.jsx';
+import { TicketPage } from './ticket.jsx';
+import { CostTab } from './costs.jsx';
+import { client, KEPT_HEADER, readAgain, remember, useResource } from './resources.js';
+import { json } from './test-server.js';
+
+afterEach(() => { cleanup(); vi.useRealTimers(); });
+
+describe('shared loading states', () => {
+  it('Hold keeps its space but paints no placeholder for a read under 300 ms', () => {
+    vi.useFakeTimers();
+    const { rerender } = render(<Hold className="h-4 w-20" />);
+    const ink = document.querySelector('[data-placeholder]');
+    expect(ink.style.visibility).toBe('hidden');
+    act(() => vi.advanceTimersByTime(299));
+    expect(ink.style.visibility).toBe('hidden');
+    rerender(<Hold pending={false}>42</Hold>);
+    act(() => vi.advanceTimersByTime(1));
+    expect(document.querySelector('[data-placeholder]')).toBeNull();
+    expect(screen.getByText('42')).toBeTruthy();
+  });
+
+  it.each([false, true])('Hold never animates and Field keeps its width (reduced motion: %s)', (reduced) => {
+    window.matchMedia = vi.fn(() => ({ matches: reduced, addEventListener() {}, removeEventListener() {} }));
+    vi.useFakeTimers();
+    const { rerender } = render(<Field pending width="10ch" />);
+    act(() => vi.advanceTimersByTime(300));
+    expect(document.querySelector('[data-placeholder]').style.visibility).toBe('visible');
+    const slot = document.querySelector('.desk-field');
+    expect(slot.style.width).toBe('10ch');
+    rerender(<Field value={1234} width="10ch" />);
+    expect(document.querySelector('.desk-field')).toBe(slot);
+    expect(slot.style.width).toBe('10ch');
+    expect(document.body.innerHTML).not.toMatch(/animate-|transition/);
+  });
+
+  it('keeps zero as a known figure, and an unanswered field has a dash, inline error and retry', () => {
+    const retry = vi.fn();
+    const { rerender } = render(<Field value={0} />);
+    expect(screen.getByText('0')).toBeTruthy();
+    rerender(<Field error="GitHub did not answer." retry={retry} />);
+    expect(screen.getByText('—')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('GitHub did not answer.');
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(retry).toHaveBeenCalledOnce();
+  });
+
+  it('AsOf and FieldError name the source and wire Try again', () => {
+    const retry = vi.fn();
+    render(<><AsOf at={new Date(2026, 11, 17, 10, 7)} source="Jira" failed retry={retry} /><FieldError source="GitHub" /></>);
+    expect(screen.getByText(/◌ As of 10:07/).textContent).toContain('Jira did not answer');
+    expect(screen.getByRole('alert').textContent).toBe('GitHub did not answer.');
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(retry).toHaveBeenCalledOnce();
+  });
+
+  it.each(['GitHub', 'Jira'])('PaneHead shows the title immediately, naming %s only after 3 seconds without data', (source) => {
+    vi.useFakeTimers();
+    const { rerender } = render(<PaneHead title="PR & CI" source={source} pending />);
+    expect(screen.getByRole('heading').textContent).toBe('PR & CI');
+    act(() => vi.advanceTimersByTime(2999));
+    expect(screen.queryByText(`Asking ${source}…`)).toBeNull();
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.getByText(`Asking ${source}…`)).toBeTruthy();
+    rerender(<PaneHead title="PR & CI" source={source} pending has at={Date.now()} />);
+    expect(screen.queryByText(`Asking ${source}…`)).toBeNull();
+  });
+
+  it('stamps data as it crosses its freshness window, and stamps a failed kept value immediately', () => {
+    vi.useFakeTimers();
+    const at = Date.now();
+    const { rerender } = render(<ReadStamp has at={at} fresh={1000} />);
+    expect(document.querySelector('[data-as-of]')).toBeNull();
+    act(() => vi.advanceTimersByTime(2000));
+    expect(document.querySelector('[data-as-of]')).toBeTruthy();
+    rerender(<ReadStamp has at={at} fresh={60000} error="unanswered" source="Jira" retry={() => {}} />);
+    expect(screen.getByText(/Jira did not answer/)).toBeTruthy();
+  });
+
+  it('the title badge never invents an all-clear while its count is unknown', () => {
+    window.matchMedia = vi.fn(() => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    const { rerender } = render(<Frame path="/" routes={{}} go={() => {}} />);
+    expect(screen.getByLabelText('Needs-you count pending')).toBeTruthy();
+    expect(document.querySelector('[data-count="needs"]').textContent).toBe('');
+    expect(screen.queryByLabelText('Nothing needs you')).toBeNull();
+    rerender(<Frame snapshot={{ needs_you: { count: 0 } }} path="/" routes={{}} go={() => {}} />);
+    expect(screen.getByLabelText('Nothing needs you')).toBeTruthy();
+    expect(document.querySelector('[data-count="needs"]').textContent).toBe('0');
+  });
+
+  it('cold Queue, Ticket and Cost show their headings and tabs with no full-pane Reading', () => {
+    const get = () => new Promise(() => {});
+    const { unmount } = render(<Queue path="/repos/acme__desk" go={() => {}} get={get} />);
+    expect(screen.getByRole('heading', { name: 'desk' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Board' })).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/Reading|nothing needs you|0 running/);
+    unmount();
+    const ticket = render(<TicketPage path="/t/desk/DS-1" go={() => {}} get={get} snapshot={{ repos: [{ name: 'desk', slug: 'acme__desk' }] }} />);
+    expect(screen.getByRole('navigation', { name: 'Ticket' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Cost' })).toBeTruthy();
+    expect(document.body.textContent).not.toContain('Reading');
+    ticket.unmount();
+    render(<CostTab ticket="DS-1" base="/api/ticket" get={get} />);
+    expect(screen.getByRole('heading', { name: 'Cost' })).toBeTruthy();
+    expect(screen.getByText('Tokens')).toBeTruthy();
+  });
+
+  it.each(['network', 'http', 'source', 'kept', 'pass'])('keeps a value and its timestamp after a %s failure', async (kind) => {
+    const url = '/api/health';
+    const at = Date.now() - 120000;
+    remember(url, { count: 7 });
+    client.setQueryData([url], client.getQueryData([url]), { updatedAt: at });
+    let fail = false;
+    const get = async () => {
+      if (fail) {
+        if (kind === 'kept') return new Response(JSON.stringify({ count: 7 }), { status: 200, headers: { [KEPT_HEADER]: '1' } });
+        if (kind === 'pass') return json({ count: 0, source: 'pass', note: 'GitHub is not answering.' });
+        if (kind === 'http') return json({ error: { message: 'Unavailable' } }, 503); if (kind === 'source') return json({ state: 'error', text: 'Jira did not answer' }); throw new Error('down'); }
+      return json({ count: 7 });
+    };
+    function Value() {
+      const q = useResource(get, url, 0, { fresh: Infinity });
+      return <><Field value={q.data?.body?.count} /><ResourceStamp url={url} source="GitHub" /></>;
+    }
+    render(<Value />);
+    expect(screen.getByText('7')).toBeTruthy();
+    fail = true;
+    await act(async () => { await readAgain(url); });
+    expect(screen.getByText('7')).toBeTruthy();
+    expect(screen.getByText(/GitHub did not answer/).textContent).toContain('◌ As of');
+    expect(document.querySelector('[data-as-of]').textContent).toContain(new Date(at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }));
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+  });
+});

@@ -10,6 +10,7 @@
 // through desk-ui's rebuild route, and a failed rebuild with Try again. A change levers undo reverses (the
 // page marks it data-undo-repo) gets an Undo, which runs levers undo through the levers route.
 import { useEffect, useRef, useState } from 'react';
+import { Hold, ResourceStamp } from './loading.jsx';
 import { useRead } from './connection.jsx';
 import { keep, kept } from './kept.js';
 import { resultOf, WriteButton } from './system.jsx';
@@ -47,10 +48,10 @@ export function linkTo(href) {
 function Skeleton({ why }) {
   return (
     <div className="pb" aria-busy="true" data-skeleton="">
-      <p className="note" role="status">{why}</p>
-      <div className="verdict"><div className="sk h-5 w-36" /><div className="sk h-4 w-4/5" /><div className="sk h-4 w-3/5" /></div>
-      <div className="tiles">{[0, 1, 2, 3].map((i) => <div key={i} className="card tile"><div className="sk h-3.5 w-28" /><div className="sk mt-2 h-7 w-24" /><div className="sk mt-2 h-3 w-36" /></div>)}</div>
-      <div className="card chart"><div className="sk h-3.5 w-44" /><div className="sk h-52" /></div>
+      {why && !why.startsWith('Reading') && <p className="note" role="status">{why}</p>}
+      <div className="verdict"><Hold className="h-5 w-36" /><Hold className="h-4 w-4/5" /><Hold className="h-4 w-3/5" /></div>
+      <div className="tiles">{[0, 1, 2, 3].map((i) => <div key={i} className="card tile"><Hold className="h-3.5 w-28" /><Hold className="mt-2 h-7 w-24" /><Hold className="mt-2 h-3 w-36" /></div>)}</div>
+      <div className="card chart"><Hold className="h-3.5 w-44" /><Hold className="h-52" /></div>
     </div>
   );
 }
@@ -257,7 +258,7 @@ export function Levers({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
             <span className="flex gap-1.5" dangerouslySetInnerHTML={{ __html: p.crumb.badges }} />
           </div>
         ) : <><h1>Levers</h1>{p?.sub && <span className="sub">{p.sub}</span>}</>}
-        <div className="end">
+        <div className="end"><ResourceStamp url={`/api/levers/${page}`} />
           {p ? <span className={`stamp${p.stamp_class}`} data-stamp="">Built {p.built} · {p.age.words}</span> : unbuilt && <span className="stamp">Building for the first time…</span>}
         </div>
       </header>

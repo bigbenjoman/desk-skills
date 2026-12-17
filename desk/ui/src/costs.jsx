@@ -2,6 +2,7 @@
 // (screen-spec §6.7), the Usage tab's tokens by day and top tickets (§11.1) and the Bills tab (§11.2).
 // The figures are token-log.mjs's and desk-q-model.mjs billsJson's; this file only words and draws them.
 import { useRef, useState } from 'react';
+import { Field, Hold, PaneHead, ResourceStamp } from './loading.jsx';
 import { useRead } from './fetch-json.js';
 import { TicketLink } from './frame.jsx';
 import { Icon } from './icons.jsx';
@@ -36,15 +37,23 @@ const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const Unknown = ({ muted = false }) => (
   <span title={UNKNOWN_TIP} data-unknown="" className={`cursor-help underline decoration-dotted underline-offset-3 ${muted ? 'text-muted-fg' : ''}`}>unknown</span>
 );
-const Stat = ({ label, children }) => (
-  <div className="flex flex-col"><span className="text-xs text-muted-fg">{label}</span><span className="text-2xl font-semibold tracking-tight tabular-nums">{children}</span></div>
+const Stat = ({ label, children, pending = false, error, retry }) => (
+  <div className="flex w-32 shrink-0 flex-col"><span className="text-xs text-muted-fg">{label}</span><span className="text-2xl font-semibold tracking-tight tabular-nums"><Field value={pending || error ? null : children} pending={pending} error={error} retry={retry} width="100%" /></span></div>
 );
 
 // The ticket's Cost tab: its rounds' totals, then one row per round, an unrecorded one unknown.
-export function CostTab({ ticket, get, base }) {
-  const [read] = useRead(get, `${base}/cost`, (m) => ({ error: m === null ? `The server didn't answer, so ${ticket}'s cost can't be read.` : m || `${ticket}'s cost can't be read.` }), [ticket]);
-  if (!read) return <p role="status" className="m-0 p-5 text-[13px] text-muted-fg">Reading {ticket}'s cost…</p>;
-  if (read.error) return <div className="p-5"><p role="alert" className="m-0 rounded-md border border-fail-bd bg-fail-bg px-3 py-2 text-[13px]">{read.error}</p></div>;
+export function CostTab(props) {
+  return <div className="flex min-h-full flex-col">
+    <PaneHead title="Cost"><ResourceStamp url={`${props.base}/cost`} /></PaneHead>
+    <CostBody {...props} />
+  </div>;
+}
+
+function CostBody({ ticket, get, base }) {
+  const [read, refresh] = useRead(get, `${base}/cost`, (m) => ({ error: m === null ? `The server didn't answer, so ${ticket}'s cost can't be read.` : m || `${ticket}'s cost can't be read.` }), [ticket]);
+  if (!read || read.error) return <div className="flex max-w-[860px] flex-col gap-3.5 p-5">
+    <div className="flex gap-7">{['Tokens', 'Notional', 'Wall'].map((label) => <Stat key={label} label={label} pending={!read} error={read?.error} retry={refresh} />)}</div>
+  </div>;
   if (!read.rounds.length) {
     return <div className="p-5"><p data-cost-state="none" className="m-0 text-sm text-muted-fg">No rounds recorded yet. A round's cost is recorded when its worker finishes.</p></div>;
   }
@@ -161,7 +170,7 @@ function Seg({ value, options, onChange, label }) {
   );
 }
 
-const Skeleton = ({ h = 'h-[230px]' }) => <div aria-busy="true" aria-label="Loading" className={`${h} animate-pulse rounded-md bg-muted`} />;
+const Skeleton = ({ h = 'h-[230px]' }) => <Hold className={`block w-full ${h}`} />;
 const Failed = ({ children }) => <p role="alert" className="m-0 rounded-md border border-fail-bd bg-fail-bg px-3 py-2 text-[13px]">{children}</p>;
 function Legend({ series }) {
   return (
@@ -373,7 +382,7 @@ function triedLine(tried, label) {
 export function BillsTab({ read, get = null, refresh = () => {} }) {
   const [tries, tryAgain] = useTryAgain(get, refresh, read);
   const [zeros, setZeros] = useState(false);
-  if (!read) return <div aria-busy="true" aria-label="Loading" className="m-5 h-40 animate-pulse rounded-md bg-muted" />;
+  if (!read) return <div className="m-5"><Hold className="h-40 w-full" /></div>;
   const b = read.infra;
   if (!b) return <p role="alert" className="m-5 rounded-md border border-fail-bd bg-fail-bg px-3 py-2.5 text-[13px]">{read.error ?? UNREADABLE}</p>;
   if (b.state !== 'ok') return <p className="p-5 text-[13px] text-muted-fg" data-bills-state={b.state}>{b.text}</p>;
@@ -408,7 +417,7 @@ export function BillsTab({ read, get = null, refresh = () => {} }) {
             </span>
             {get && (
               <WriteButton variant="outline" disabled={busy} aria-busy={busy || undefined} onClick={() => tryAgain(s.supplier)} className="gap-1.5">
-                {busy && <Icon name="loader-circle" size={12} className="animate-spin motion-reduce:animate-none" />}Try again
+                {busy && <Hold className="size-3" />}Try again
               </WriteButton>
             )}
           </div>

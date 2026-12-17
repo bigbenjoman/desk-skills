@@ -1,6 +1,7 @@
 // The frame every Desk screen sits in (screen-spec §2.1-2.5): the 40 px title bar, the sidebar (232 px,
 // or the 56 px rail in Compact), the banner slot and the 28 px status bar, all read from the live snapshot.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Field } from './loading.jsx';
 import { activeVendor, chainOf, fallbackBanner, holdOf } from './fallback-order.jsx';
 import { Icon } from './icons.jsx';
 import { inboxItemPath, SCREENS, shownScreens, ticketPath } from './routes.js';
@@ -209,11 +210,11 @@ export function Banners({ list }) {
 const countText = (n) => (n > 99 ? '99+' : String(n));
 
 function Pill({ needs, broken, onClick }) {
-  const n = needs?.count ?? 0;
-  const tip = n ? `${n} need${n === 1 ? 's' : ''} you${needs?.oldest_at ? ` · oldest ${waited(needs.oldest_at)}` : ''}` : 'Nothing needs you';
+  const n = needs?.count;
+  const tip = n == null ? 'Needs-you count pending' : n ? `${n} need${n === 1 ? 's' : ''} you${needs?.oldest_at ? ` · oldest ${waited(needs.oldest_at)}` : ''}` : 'Nothing needs you';
   const cls = `inline-flex h-6 items-center gap-1.5 rounded-full px-2 text-xs font-semibold tabular-nums ${broken ? 'bg-fail-bg text-fail ring-1 ring-inset ring-fail-bd'
     : n ? 'bg-needs-bg text-needs ring-1 ring-inset ring-needs-bd' : 'font-medium text-muted-fg'}`;
-  const body = <><span aria-hidden="true">◆</span><span data-count="needs">{n}</span></>;
+  const body = <><span aria-hidden="true">◆</span><span data-count="needs"><Field value={n} pending={n == null} width="3ch" /></span></>;
   return onClick
     ? <button type="button" onClick={onClick} title={tip} aria-label={tip} style={noDrag} className={cls}>{body}</button>
     : <span title={tip} aria-label={tip} className={cls}>{body}</span>;

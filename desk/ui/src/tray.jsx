@@ -5,6 +5,7 @@
 // the oldest, health, workers, usage, and the top 3 items, production broken first. A row, Answer next and
 // Open Desk bring Desk's window to the front (window.desk.trayOpen); Start it starts the server's job.
 import { useCallback, useEffect, useState } from 'react';
+import { Hold } from './loading.jsx';
 import { useColorScheme, usePrefs } from './color-scheme.js';
 import { failingCount, machineLine, waited } from './frame.jsx';
 import { Icon } from './icons.jsx';
@@ -131,7 +132,7 @@ export function Tray({ desk = globalThis.window?.desk, get, online = () => navig
   // The count the rows come from: the Inbox's own, which also lists what desk-q's count leaves out (a red
   // main, needs-you.mjs `collect`), so the glance never reads Nothing needs you over an item. The snapshot's
   // count stands in only where the Inbox could not be read.
-  const n = Number.isInteger(g?.inbox?.count) ? g.inbox.count : (s?.needs_you?.count ?? 0);
+  const n = Number.isInteger(g?.inbox?.count) ? g.inbox.count : (s?.needs_you?.count ?? null);
   const offline = g?.state === 'ok' && !online();
   const items = topItems(g?.inbox?.items);
   // Offline, the figures are the copy from when the Mac went offline; drawn from the copy saved last, they
@@ -142,13 +143,13 @@ export function Tray({ desk = globalThis.window?.desk, get, online = () => navig
     : <Health health={s?.health} />;
   let head, body = null, actions;
   if (!g) {
-    head = <span className="text-[13px] text-muted-fg">Reading Desk…</span>;
+    head = <><span>Desk</span><Hold className="h-4 w-16" /></>;
     actions = null;
   } else if (g.state === 'down') {
     head = <><span className="text-fail"><Icon name="server-off" size={16} /></span>Desk's server isn't running.</>;
     body = <p className="py-2.5 text-[13px] text-muted-fg">Workers and the supervisor keep running.{s?.at ? ` The window shows the copy from ${clock(s.at)}.` : ''}</p>;
     actions = <Button variant="primary" onClick={start} disabled={starting}>{starting ? 'Starting…' : 'Start it'}</Button>;
-  } else if (g.state === 'signed-out' || g.state === 'error' || (!g.inbox && n === 0)) {
+  } else if (g.state === 'signed-out' || g.state === 'error' || n == null || (!g.inbox && n === 0)) {
     // An unread Inbox with the snapshot's 0 is not an all-clear: that count leaves out what only the
     // Inbox lists, so it reads as the state it is, unknown.
     head = g.state === 'signed-out' ? <>Desk isn't signed in</> : <>Desk can't read its state</>;

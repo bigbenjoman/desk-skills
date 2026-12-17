@@ -6,6 +6,7 @@
 // server's probe loop keeps fresh, drawn again every 30 s so the stamp and the pace move with the clock;
 // tokens and charges from GET /api/costs (costs.jsx).
 import { useRef, useState } from 'react';
+import { ResourceStamp } from './loading.jsx';
 import { AddSubscription } from './add-subscription.jsx';
 import { SubscriptionsTab } from './subscriptions-tab.jsx';
 import { BillsTab, Budgets, ByCaller, TokensCard, TopTickets, useCallers, useCosts } from './costs.jsx';
@@ -317,7 +318,7 @@ export function Usage({ snapshot, path = '/usage', go = () => {}, get = plainFet
   return (
     <main className="flex flex-col">
       <div className="flex h-14 shrink-0 items-center gap-3 border-b border-border px-5">
-        <h1 className="text-lg font-semibold tracking-tight">Usage &amp; costs</h1>
+        <h1 className="text-lg font-semibold tracking-tight">Usage &amp; costs</h1><ResourceStamp url={`/api/costs?days=${days}${repo ? `&repo=${encodeURIComponent(repo)}` : ''}`} />
         {stamp && tab === 'usage' && <span className={`text-[13px] tabular-nums ${stamp.stale ? 'text-needs' : 'text-muted-fg'}`} data-stamp="">{stamp.text}</span>}
         <nav aria-label="Usage & costs" className="ml-auto flex gap-1 rounded-md bg-muted p-0.5 text-[13px]">
           {TABS.map(([id, label, to]) => (

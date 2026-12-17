@@ -2,6 +2,7 @@
 // check-in, grouped by ticket, the ticket with the newest call first and the newest call first within
 // it. Each shows its question as it was asked, what was chosen and the other options. Read from
 // GET /api/decisions, again on each snapshot and whenever the stream's decisions badge carries a new `rev`.
+import { Hold } from './loading.jsx';
 import { useRead } from './connection.jsx';
 import { PageHead } from './health.jsx';
 import { clock } from './system.jsx';
@@ -51,7 +52,7 @@ export function Decisions({ snapshot, get = (u, o) => fetch(u, o) }) {
     <main className="flex h-full min-h-0 flex-col" aria-label="Decisions">
       <PageHead title="Decisions" sub={d && `${d.items.length} since ${sinceText(d)}`} />
       <div className="flex max-w-[980px] flex-col gap-3.5 overflow-auto p-5">
-        {!d && !error && <p className="m-0 text-sm text-muted-fg">Reading the decisions…</p>}
+        {!d && !error && <Hold className="h-9 w-full" />}
         {error && <p role="alert" className="m-0 rounded-md border border-fail-bd bg-fail-bg px-3 py-2 text-[13px]">{error}</p>}
         {d && !d.items.length && <p className="m-0 text-sm text-muted-fg" data-empty="">No decisions taken since {sinceText(d)}.</p>}
         {groups.map((g) => (

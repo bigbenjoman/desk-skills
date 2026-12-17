@@ -14,7 +14,7 @@ export function useRead(get, url, failed, deps, { keep = false } = {}) {
   const read = useMemo(() => {
     if (!url) return null;
     const answer = (d) => (d.ok ? d.body : failed(String(d.error ?? '')));
-    if (isError) return failed(null, data ? answer(data) : null);
+    if (isError) return data?.ok ? data.body : failed(null, null);
     return data ? answer(data) : null;
   }, [url, data, isError]);
   const refresh = useCallback(() => { if (url) readAgain(url); }, [url]);

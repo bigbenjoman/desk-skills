@@ -166,7 +166,7 @@ describe('the Jira tab', () => {
     expect(document.querySelector('[data-jira-description]').textContent).toBe('Totals are off by a penny. See SV-3801.');
     expect([...document.querySelectorAll('[data-jira-comment]')].map((c) => c.textContent.split(' ')[1])).toEqual(['9', '8', '7', '6', '5']);
     expect(screen.getByText('The last 5 of 8 comments. Open in Jira for the rest.')).toBeTruthy();
-    expect(screen.getByText(/^As of 10:07/)).toBeTruthy();
+    expect(screen.getByText(/◌ As of 10:07/)).toBeTruthy();
     fireEvent.click(within(tab()).getByRole('button', { name: 'Open in Jira' }));
     expect(window.desk.openExternal).toHaveBeenCalledWith(READ.issue.url);
     fireEvent.click(screen.getByText('SV-3801'));

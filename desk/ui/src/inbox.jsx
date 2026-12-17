@@ -8,6 +8,7 @@
 // repo's name is typed. A lever item (from the last Levers build) is answered with levers decide and
 // undone with levers undo, through desk-ui's levers route (lever-decision.jsx).
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Hold, ResourceStamp } from './loading.jsx';
 import { COMPACT_BELOW, ExternalLink, fullName, Kbd, TicketLink, typing, useWidth, waited } from './frame.jsx';
 import { Button, clock, Command, resultOf, TypedConfirm, useCopy, WriteButton } from './system.jsx';
 import { GateBlock, writeWords } from './gate.jsx';
@@ -175,9 +176,9 @@ function Kind({ kind }) {
   );
 }
 function Ring() {
-  return <span aria-hidden="true" className="inline-block size-3 animate-spin rounded-full border-2 border-border border-t-muted-fg" />;
+  return <Hold className="size-3" />;
 }
-const Bar = ({ w = '100%', h = 12 }) => <span className="block rounded bg-muted" style={{ width: w, height: h }} />;
+const Bar = ({ w = '100%', h = 12 }) => <Hold className="block" style={{ width: w, height: h }} />;
 
 // One row: ◆ · key · PR · kind · need · repo · held behind · waited.
 function Row({ item, on, compact, showRepo, select, rowRef, indent = false }) {
@@ -1316,7 +1317,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   return (
     <main className="flex h-full min-h-0 flex-col" aria-label="Inbox">
       <div className="flex min-h-14 shrink-0 items-center gap-3 border-b border-border px-5">
-        <h1 className="text-lg leading-6 font-semibold tracking-tight whitespace-nowrap">Inbox</h1>
+        <h1 className="text-lg leading-6 font-semibold tracking-tight whitespace-nowrap">Inbox</h1><ResourceStamp url="/api/inbox" />
         {items.length > 0 && <span className="text-[13px] whitespace-nowrap text-muted-fg tabular-nums">{items.length} need{items.length === 1 ? 's' : ''} you · oldest {waitedText(oldest)}</span>}
         <span className="flex-1" />
         {data && items.length > 0 && (compact

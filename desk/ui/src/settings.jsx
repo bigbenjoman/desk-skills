@@ -3,6 +3,7 @@
 // Desk install, all read only. A repo's setup changes through /desk-setup and a subscription in Usage
 // & costs; nothing here runs a desk command.
 import { useEffect, useRef, useState } from 'react';
+import { Hold, ResourceStamp } from './loading.jsx';
 import { DENSITIES, PLACES, SWITCH, THEMES, usePrefsContext } from './color-scheme.js';
 import { useRead as useServerRead } from './connection.jsx';
 import { fullName } from './frame.jsx';
@@ -22,14 +23,14 @@ const COULD_NOT = "Couldn't read this from Desk's server. It tries again when yo
 function Skeleton({ rows = 3 }) {
   return (
     <div aria-busy="true" aria-label="Loading" className="flex flex-col gap-2">
-      {Array.from({ length: rows }, (_, i) => <div key={i} className="h-9 animate-pulse rounded-md bg-muted" />)}
+      {Array.from({ length: rows }, (_, i) => <Hold key={i} className="h-9 w-full" />)}
     </div>
   );
 }
-function Header({ title, sub }) {
+function Header({ title, sub, url }) {
   return (
     <header className="flex flex-col gap-0.5 pb-4">
-      <h1 className="text-base font-semibold tracking-tight">{title}</h1>
+      <h1 className="text-base font-semibold tracking-tight">{title}</h1>{url && <ResourceStamp url={url} />}
       {sub && <p className="text-[13px] text-muted-fg">{sub}</p>}
     </header>
   );
@@ -213,7 +214,7 @@ function SubscriptionsSection({ get, go, routes }) {
   const open = routes?.usage ? () => go('/usage/subscriptions') : null;
   return (
     <>
-      <Header title="Subscriptions" sub={`This computer · ${file} · read only here`} />
+      <Header url="/api/settings/subscriptions" title="Subscriptions" sub={`This computer · ${file} · read only here`} />
       <div className="flex items-center gap-3 pb-4">
         <p className="text-[13px]">Make a default, pin a repo or add a subscription in Usage & costs, next to each subscription's limits.</p>
         <Button onClick={open ?? undefined} disabled={!open} title={open ? undefined : "Usage & costs isn't in this version of Desk yet."}>Open Subscriptions</Button>
@@ -251,7 +252,7 @@ function RepoSection({ get, slug, name }) {
   const groups = data?.rows ? [...new Set(data.rows.map((r) => r.group))] : [];
   return (
     <>
-      <Header title={name} sub={`${fullName(slug)} · read only here`} />
+      <Header url={`/api/settings/repos/${encodeURIComponent(slug)}`} title={name} sub={`${fullName(slug)} · read only here`} />
       {failed ? <Note tone="fail">{COULD_NOT}</Note> : !data ? <Skeleton rows={5} /> : data.error ? <Note tone="fail">{data.error}</Note> : (
         <>
           <div className="pb-4"><Note>{`These come from ${name}'s desk setup. To change them, run /desk-setup: it checks each change with you before saving.`}</Note></div>
@@ -282,7 +283,7 @@ function InstallSection({ get }) {
   const u = data?.updates;
   return (
     <>
-      <Header title="Desk install" sub={sub} />
+      <Header url="/api/settings/install" title="Desk install" sub={sub} />
       {failed ? <Note tone="fail">{COULD_NOT}</Note> : !data ? <Skeleton rows={4} /> : (
         <>
           <Group title="Desk">

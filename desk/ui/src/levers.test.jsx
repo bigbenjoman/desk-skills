@@ -281,13 +281,14 @@ describe('Levers', () => {
     await waitFor(() => expect(get.mock.calls.filter(([u]) => u === '/api/levers/overview').length).toBe(reads + 1));
   });
 
-  it('every rule of the static page’s styles is in the screen’s', () => {
+  it('the static page’s styles are present, with old data at full contrast', () => {
     const src = readFileSync(`${ROOT}/desk/bin/levers-page.mjs`, 'utf8');
     const css = src.split('const CSS = `')[1].split('`;')[0];
     const mine = readFileSync(`${process.cwd()}/src/levers.css`, 'utf8');
     const own = /^(:root|@media \(prefers-color-scheme|\*|body|a\{|h1,|\[hidden\]|\[id\]|\.page\{|#age-banner|body\[)/;
     const missing = css.split('\n').filter((l) => l && !own.test(l) && l !== '}' && !l.startsWith('@media (max-width')).filter((l) => !mine.includes(l));
     expect(missing).toEqual([]);
+    expect(mine).not.toMatch(/data-age=old[^\n]*opacity/);
   });
 });
 

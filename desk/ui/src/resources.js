@@ -92,7 +92,20 @@ export function useResource(get, url, again, { keep = false, fresh = 0 } = {}) {
     // A read already out may predate what moved, so a new one replaces it.
     if (url) readAgain(url);
   }, [get, again]);
-  return q;
+  return usePresented(q, url);
+}
+
+// Keep the last value on a refused refresh as well as a lost connection.
+export function usePresented(q, url) {
+  const held = useRef(null);
+  const was = useRef(url);
+  if (was.current !== url) { held.current = null; was.current = url; }
+  const refused = q.data?.ok === false || q.data?.body?.error || ['error', 'auth'].includes(q.data?.body?.state);
+  const fallback = q.data?.body?.source === 'pass' && q.data.body.note;
+  if (q.data?.ok && !refused && !q.data.kept && !q.isPlaceholderData && (!fallback || !held.current)) held.current = { data: q.data, at: q.dataUpdatedAt };
+  const failed = q.isError || refused || q.data?.kept || fallback;
+  return failed && held.current ? { ...q, data: held.current.data, dataUpdatedAt: held.current.at, isError: true }
+    : q;
 }
 
 // Reads `url` again now, dropping a read of it already out, whose answer may predate the reason for this
