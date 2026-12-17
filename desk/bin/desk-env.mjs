@@ -579,7 +579,7 @@ export function setVendorFallback({ on, order } = {}) {
   const rows = [];
   if (order !== undefined) {
     const refused = (why) => ({ refused: `${FALLBACK_REFUSED_PREFIX}${why}; nothing changed` });
-    const odd = Array.isArray(order) ? order.find((w) => !/^[a-z]+$/.test(w)) : undefined;
+    const odd = Array.isArray(order) ? order.find((w) => !/^[a-z]+$/.test(w) || w === 'none') : undefined;
     if (odd !== undefined) return refused(`"${odd}" is not a vendor desk falls back to: list go and codex, or none`);
     const o = M.vendorOrderOf(Array.isArray(order) ? (order.length ? order.join(',') : 'none') : order);
     if (o.problem) return refused(o.problem.replace(/^`[^`]+` is "[^"]*": /, ''));

@@ -12,7 +12,7 @@ import { existsSync } from 'node:fs';
 import * as E from './desk-env.mjs';
 import * as L from './logins.mjs';
 import { EMPTY, fallbackStatePath, readFallbackState } from './fallback-state.mjs';
-import { goFullWindow, goStartWhy, goUsageBySubscription } from './go-usage.mjs';
+import { goFullWindow, goStartWhy, goUsageBySubscription, subscriptionLimit } from './go-usage.mjs';
 import { codexReading } from './codex-usage.mjs';
 import { resetText } from './usage-limit.mjs';
 
@@ -23,6 +23,7 @@ const atLimit = (until) => `it is at its usage limit${until ? ` until ${resetTex
 // The usage readings desk already keeps, read here so a test can give its own.
 const readings = {
   go: (sub, now) => goUsageBySubscription({ subs: [sub], now })[0]?.reading ?? null,
+  goLimit: (sub) => subscriptionLimit(sub),
   codex: (sub, now) => codexReading(sub, now).until ?? undefined,
 };
 
@@ -34,6 +35,11 @@ function whyNot(vendor, sub, now, read) {
     // its windows as the start gate reads them, unreadable ones held as full (go-usage.mjs goStartWhy).
     const no = L.takeRefusal(sub, 'coding');
     if (no) return no;
+    // A worker starts on Go only with its model's monthly allowance read (worker-endpoint.mjs
+    // subscriptionAccount), which a reading with no spend yet never looks at.
+    let limit;
+    try { limit = (read.goLimit ?? readings.goLimit)(sub); } catch (e) { limit = { why: e.message }; }
+    if (limit?.why) return `its allowance cannot be read: ${limit.why}`;
     let reading;
     try { reading = read.go(sub, now); } catch (e) { return `its usage could not be read (${e.message})`; }
     if (!reading) return null;
