@@ -170,6 +170,19 @@ const ok = (...hints) => ({ ok: true, hints, unread: 0 });
   t('AC4 status shows it', S.status({ root, now: sec(8) }).repos[0].base_tip.sha, 'tip2');
 }
 
+// ---- a hint naming a PR a request waits on (a pass wrote to it) reads it whole --------------------------
+{
+  const { root, w, turn } = setup('hint-asked', [node(1, { comments: [comment(1, 'ben', 'first')] }), node(2, { head: 'shaB' })]);
+  S.writeRequest(REPO.slug, 1, { at: iso(sec(1)), why: 'a pass wrote to it' }, root);
+  turn(sec(2), ok(beat(sec(2)), hint('issue_comment', 'created', { prs: [1] })));
+  t('a comment hint on a PR a request waits on reads it whole, not its comments alone', w.calls, [{ kind: 'whole', numbers: [1] }]);
+  t('so the copy that answers the request was read whole after it', [S.asksPast(S.readRequest(REPO.slug, 1, root), S.readPrs(REPO.slug, root).prs[1]),
+    S.readPrs(REPO.slug, root).prs[1].full_at], [false, iso(sec(2))]);
+  w.calls.length = 0;
+  turn(sec(3), ok(hint('issue_comment', 'created', { prs: [2] })));
+  t('a comment hint on a PR no request waits on still reads its comments alone', w.calls, [{ kind: 'comments', numbers: [2] }]);
+}
+
 // ---- DS-1273 AC1: a comment hint marks that PR's comments dirty, and they are read again ------------------
 {
   const c1 = comment(1, 'ben', 'first'), c2 = comment(2, 'rev', 'second'), c3 = comment(3, 'rev', 'third');

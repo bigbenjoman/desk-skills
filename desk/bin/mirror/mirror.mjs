@@ -786,10 +786,13 @@ function hintRepo({ slug, ghRepo }, w, ctx) {
     const p = open.prs[n];
     if (p?.value) open.prs[n] = { ...p, value: { ...p.value, comments: { ...(p.value.comments ?? { total: 0, complete: false, list: [] }), dirty: at } } };
   }
-  // A PR an earlier hinted read left unread is read whole, never in part: a part read would stamp the
-  // part it did not read current with it.
+  // A PR an earlier hinted read left unread, or a request waits on (a pass wrote to it), is read whole,
+  // never in part: a part read would stamp the part it did not read current with it, answering the request.
   const whole = new Set(w.pr);
-  for (const n of [...reviewNums, ...commentNums, ...checkNums]) if (open.prs[n]?.value && ctx.unread(slug, n, open.prs[n])) whole.add(n);
+  for (const n of [...reviewNums, ...commentNums, ...checkNums]) {
+    const p = open.prs[n];
+    if (p?.value && (ctx.unread(slug, n, p) || S.asksPast(S.readRequest(slug, n, root), p))) whole.add(n);
+  }
   ctx.as = ctx.auth ? ctx.auth.as(owner, now) : null;
   const low = reserveLow(ctx);
   if (low && (w.pr.length || w.reviews.length || commentNums.length || w.checks.length || w.issues)) ctx.log(`${ghRepo}: the ${low.resource} budget is below the reserve, so its relay hints' reads wait for the next reconcile`);

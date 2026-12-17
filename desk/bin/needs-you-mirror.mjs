@@ -103,11 +103,7 @@ export function openPrs(repo, fields, readLive, { head = null, base = null, limi
   const r = route({ root, now, fields: [...list, 'headRefName', 'baseRefName'] });
   const got = r.how === 'mirror' ? listRead(repo, { base, head, fields: list, root, now, mode: { mode: 'on' }, ...(fresh ? {} : { maxAgeMs: Infinity }) }) : null;
   const what = `open PRs in ${repo}${head ? ` from ${head}` : ''}`;
-  if (got?.source !== 'mirror') {
-    const out = r.env ? withEnv(r.env, readLive) : readLive();
-    if (r.source || r.how === 'mirror') note(what, r.source ?? 'live', new Date(now).toISOString());
-    return out;
-  }
+  if (got?.source !== 'mirror') return liveRead(what, r, readLive, now);
   note(what, 'mirror', got.synced);
   return got.list.slice(0, limit).map((p) => pick(p, list));
 }
@@ -122,8 +118,14 @@ export function ciRedIssues(repo, login, readLive, { limit = 5, root = S.mirrorR
     note(what, 'mirror', got.at);
     return got.list.slice(0, limit); // cut-ok: a list of issues, as gh issue list --limit gives it
   }
+  return liveRead(what, r, readLive, now);
+}
+// `readLive()` for a read the mirror did not answer, under the route's env (DESK_GH_MIRROR=degraded with
+// the mirror down), noting `what` as read live where the mirror was asked, else as the route says.
+function liveRead(what, r, readLive, now) {
   const out = r.env ? withEnv(r.env, readLive) : readLive();
-  if (r.source || r.how === 'mirror') note(what, r.source ?? 'live', new Date(now).toISOString());
+  const source = r.how === 'mirror' ? 'live' : r.source;
+  if (source) note(what, source, new Date(now).toISOString());
   return out;
 }
 function withEnv(env, fn) {
@@ -144,15 +146,10 @@ const FAILING = ['FAILURE', 'TIMED_OUT', 'CANCELLED', 'STARTUP_FAILURE', 'ACTION
 export function runView(repo, pr, id, readLive, { root = S.mirrorRoot(), now = Date.now(), spawn } = {}) {
   const r = route({ root, now });
   const fact = `run ${id}`;
-  const fallback = (source) => {
-    const v = r.env ? withEnv(r.env, readLive) : readLive();
-    if (source) note(fact, source, new Date(now).toISOString());
-    return v;
-  };
-  if (r.how === 'live') return fallback(r.source);
+  if (r.how === 'live') return liveRead(fact, r, readLive, now);
   const m = pr == null ? null : mirrorPr(repo, Number(pr), { root, now, ...(spawn ? { spawn } : {}) });
   const ctx = (m?.value?.checks?.contexts ?? []).filter((c) => runIdOf(c.url) === String(id));
-  if (!ctx.length) return fallback('live');
+  if (!ctx.length) return liveRead(fact, r, readLive, now);
   note(fact, 'mirror', m.fetched_at);
   if (ctx.some((c) => String(c.status).toUpperCase() !== 'COMPLETED')) return { status: 'in_progress', conclusion: '' };
   const bad = FAILING.find((f) => ctx.some((c) => String(c.conclusion).toUpperCase() === f));
