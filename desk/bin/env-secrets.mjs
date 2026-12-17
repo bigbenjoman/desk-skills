@@ -164,10 +164,11 @@ const WORD_SEP = /[\s,;"'`()<>[\]{}|]+/;
 function words(text) { return text.split(WORD_SEP).flatMap(tails); }
 // Free text's words as a transcript is read (strict keyWord): as words, less an `AIza` cut from inside a run
 // of base64 at its `+` or `/` (`…+AIza…` in an opaque blob), whose body base64 matches by chance. A `+` or `/`
-// that starts the run (a diff's added line, a path's root) is no blob, and every other prefix is cut as before.
+// that starts the run (a diff's added line, a path's root) is no blob, nor is a body holding `-` or `_`, which
+// base64 never does; every other prefix is cut as before.
 const inBlob = (w, t) => {
   const k = w.length - t.length - 1;
-  return t.startsWith('AIza') && k > 0 && /[+/]/.test(w[k]) && /[A-Za-z0-9+/]/.test(w[k - 1]);
+  return t.startsWith('AIza') && k > 0 && /[+/]/.test(w[k]) && /[A-Za-z0-9+/]/.test(w[k - 1]) && !/[-_]/.test(t.slice(4, 39));
 };
 function strictWords(text) { return text.split(WORD_SEP).flatMap((w) => tails(w).filter((t) => !inBlob(w, t))); }
 // A word that starts with a key prefix and is shaped like a generated key up to the first `.`, `:`, `/`

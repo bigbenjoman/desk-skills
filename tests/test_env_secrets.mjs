@@ -107,6 +107,8 @@ t('clerk dev key: isSecret still names it a key (scans and env clearing are unch
   // A diff's added line and a path are no base64 run: the key after their `+` or `/` is still seen.
   t('DS-1739 a key on a diff\'s added line, in a path or after a path\'s root is still a key',
     [`+AKIA${body}`, `keys/AKIA${body}`, `+AIza${a35}`, `/AIza${a35}`].map(keyPrefixesIn), [['AKIA'], ['AKIA'], ['AIza'], ['AIza']]);
+  t('DS-1739 an AIza body holding - or _ is no base64, so after a path\'s / or a + it is still a key',
+    [`config/AIza${b35}`, `${body}+AIza${b35}`].map(keyPrefixesIn), [['AIza'], ['AIza']]);
 }
 const open = stripEnvText('SITE_NAME="My site\nOPENAI_API_KEY=sk-1\nLOG_LEVEL=debug\n');
 t('AC1 a quote never closed swallows no later line: each is judged on its own',
