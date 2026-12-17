@@ -1,5 +1,5 @@
 // suite: desk-ui bench (desk-ui.mjs bench: Desk's journeys replayed over HTTP, the server's memory and needs-you children, the change against a saved run)
-// layer: L2
+// layer: L1
 // covers: desk/bin/desk-ui-bench.mjs desk/bin/desk-ui-timing.mjs
 // desk-ui's server, made in this process on a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT and a free
 // port, benched with a stand-in for ps (the server's size and its needs-you children) and for the
