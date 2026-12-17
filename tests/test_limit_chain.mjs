@@ -1,0 +1,183 @@
+// suite: pass limit chain: where new coding work goes while Claude is at its usage limit (DS-1724)
+// layer: L1
+// covers: desk/bin/pass/limit-chain.mjs desk/bin/pass/limit-chain-run.mjs desk/bin/fallback-state.mjs
+import {
+  readFallbackState,
+  writeFallbackState,
+} from '../desk/bin/fallback-state.mjs';
+import { GO } from '../desk/bin/logins.mjs';
+import {
+  chainAfter,
+  spendGoMarks,
+} from '../desk/bin/pass/limit-chain-run.mjs';
+import {
+  chainApplies,
+  chainTakes,
+  decideChain,
+  walkChain,
+} from '../desk/bin/pass/limit-chain.mjs';
+import {
+  chainPick,
+  reviewPick,
+  startPick,
+  taskPick,
+} from '../desk/bin/pass/start-login.mjs';
+import {
+  mkdtempSync,
+  rmSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+let fails = 0;
+const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+const j = (x) => JSON.stringify(x);
+
+const NOW = Date.parse('2026-12-17T12:00:00.000Z');
+const HOUR = 3600;
+const secs = (h) => Math.floor(NOW / 1000) + h * HOUR;
+const claudeRow = { tool: 'claude', name: 'work', dir: '/work', configDir: '/work', folder: '~/.claude-work', rule: 'default', seq: 1 };
+const goRow = { tool: GO, name: 'go1', dir: '/keys/go1', folder: '~/keys/go1', model: `${GO}/kimi-k2`, seq: 2, account: 'me@example.com' };
+const goOff = { ...goRow, name: 'go0', dir: '/keys/go0', rule: 'off', seq: 0 };
+const codexRow = { tool: 'codex', name: 'cx', dir: '/cx', configDir: '/cx', folder: '~/.codex', rule: 'default', seq: 3 };
+const subs = { logins: [claudeRow, codexRow], go: [goOff, goRow], repos: [], coder: null };
+const on = (order) => ({ on: true, order, problem: null });
+const gate = (g) => async () => g;
+const free = { why: null, kind: null, resetsAt: null };
+const codexOk = () => ({ unusable: null, until: null });
+const walk = (order, { go = free, codex = codexOk, s = subs } = {}) => walkChain({ fallback: on(order), subs: s, goGate: gate(go), codexState: codex, now: NOW });
+const claude = { type: 'five_hour', resetsAt: secs(2) };
+const EMPTY_PREV = { active: null, since: null, claude_back_at: null, hold: null, skipped: [] };
+
+// Which repos take part: only one coding on the Claude default.
+const claudeRepo = { source: 'default', login: claudeRow, go: null, codex: null };
+t('a repo on the Claude default takes part', chainApplies(claudeRepo), true);
+t('AC pinned: a repo pinned to a Claude subscription is unchanged', chainApplies({ ...claudeRepo, source: 'row' }), false);
+t('a repo pinned by DESK_SUBSCRIPTION is unchanged', chainApplies({ ...claudeRepo, source: 'DESK_SUBSCRIPTION' }), false);
+t('a repo whose coding default is Go is unaffected', chainApplies({ source: 'default', login: null, go: goRow, codex: null }), false);
+t('a repo whose coding default is Codex is unaffected', chainApplies({ source: 'default', login: null, go: null, codex: codexRow }), false);
+
+// The walk: the order respected, first usable wins, each one skipped with why.
+{
+  const a = await walk(['go', 'codex']);
+  t('AC1 go,codex takes Go first', a.pick?.vendor, 'go');
+  t('AC1 on the first Go row not off', a.pick?.sub.name, 'go1');
+  t('AC1 the Go pick carries a gate goPick reads', j([a.pick?.gate.why, a.pick?.gate.sub.name]), j([null, 'go1']));
+  const b = await walk(['codex', 'go']);
+  t('AC1 codex,go takes Codex first, on its default login', j([b.pick?.vendor, b.pick?.sub.name]), j(['codex', 'cx']));
+  const c = await walk(['go', 'codex'], { go: { why: 'at its 5-hour limit until x', kind: 'limit', resetsAt: secs(1) } });
+  t('AC2 a capped Go is skipped and Codex taken', c.pick?.vendor, 'codex');
+  t('AC2 the skipped one says why, and when it is back', j([c.skipped[0].vendor, /is at its 5-hour limit/.test(c.skipped[0].why), c.skipped[0].at]), j(['go', true, new Date(secs(1) * 1000).toISOString()]));
+  const d = await walk(['codex', 'go'], { codex: () => ({ unusable: 'is signed out', until: null }) });
+  const d2 = await walk(['codex', 'go'], { codex: () => ({ unusable: 'could not be checked (could not run codex: ENOENT)', until: null }) });
+  t('a Codex login that could not be checked is skipped, and Go taken', j([d2.pick?.vendor, /could not be checked/.test(d2.skipped[0].why)]), j(['go', true]));
+  t('a signed-out Codex is skipped with why', j([d.pick?.vendor, /is signed out/.test(d.skipped[0].why)]), j(['go', true]));
+  const e = await walk(['go'], { s: { ...subs, go: [goOff] } });
+  t('no Go row usable is skipped as none here', j([e.pick, /no OpenCode Go subscription/.test(e.skipped[0].why)]), j([null, true]));
+  const f = await walk(['go'], { s: { ...subs, go: [{ ...goRow, model: 'anthropic/claude' }] } });
+  t('a Go row without a Go model is skipped', /not an OpenCode Go model/.test(f.skipped[0].why), true);
+  const g = await walk(['go'], { go: { why: 'key refused (401)', kind: 'key', resetsAt: null } });
+  t('a refused Go key is skipped with no time back', j([g.pick, g.skipped[0].at, /has key refused/.test(g.skipped[0].why)]), j([null, null, true]));
+}
+
+// The decision.
+{
+  const w = await walk(['go', 'codex']);
+  const off = decideChain({ applies: true, fallback: { on: false, order: ['go', 'codex'], problem: null }, claude, walk: w, prev: EMPTY_PREV, now: NOW });
+  t('AC7 off means no change: nothing active, no line', j([off.chain, off.state.active, off.state.hold, off.line]), j([null, null, null, null]));
+  const pinned = decideChain({ applies: false, fallback: on(['go']), claude, walk: w, prev: EMPTY_PREV, now: NOW });
+  t('a pinned repo never engages', pinned.chain, null);
+  const paced = decideChain({ applies: true, fallback: on(['go']), claude: null, walk: w, prev: EMPTY_PREV, now: NOW });
+  t('pacing is not a limit: with no Claude hold nothing moves', j([paced.chain, paced.line]), j([null, null]));
+  const go = decideChain({ applies: true, fallback: on(['go', 'codex']), claude, walk: w, prev: EMPTY_PREV, now: NOW });
+  t('AC1 at a Claude limit new coding work goes to Go', j([go.chain?.vendor, go.state.active, go.state.since, go.state.claude_back_at]), j(['go', 'go', new Date(NOW).toISOString(), new Date(claude.resetsAt * 1000).toISOString()]));
+  t('AC8 the switch is said in one line naming the vendor', /^fallback: Claude is at its usage limit until .*: new coding work goes to #\d+ Go/.test(go.line), true);
+  const again = decideChain({ applies: true, fallback: on(['go']), claude, walk: w, prev: { ...go.state }, now: NOW + 60_000 });
+  t('AC8 no line while it stays, and since is kept', j([again.line, again.state.since]), j([null, go.state.since]));
+  const back = decideChain({ applies: true, fallback: on(['go']), claude: null, walk: null, prev: go.state, now: NOW });
+  t('AC6 back to Claude at its reset', j([back.chain, back.state.active, back.state.hold]), j([null, null, null]));
+  t('AC6/AC8 the return is said, running workers finishing their stage', /^fallback: Claude's limit lifted: new coding work goes back to Claude; workers already running on OpenCode Go finish their stage there$/.test(back.line), true);
+  const turnedOff = decideChain({ applies: true, fallback: { on: false, order: ['go'], problem: null }, claude, walk: null, prev: go.state, now: NOW });
+  t('turning it off mid-limit returns to Claude, said so', /^fallback: the fallback is off: new coding work goes back to Claude/.test(turnedOff.line), true);
+
+  const full = { pick: null, skipped: [{ vendor: 'go', why: 'go full', at: new Date(secs(1) * 1000).toISOString() }, { vendor: 'codex', why: 'cx full', at: new Date(secs(3) * 1000).toISOString() }] };
+  const hold = decideChain({ applies: true, fallback: on(['go', 'codex']), claude, walk: full, prev: go.state, now: NOW });
+  t('AC2 every vendor full: a hold, nothing active', j([hold.chain, hold.state.active]), j([null, null]));
+  t('AC2 the hold lifts at the first reset among Claude and the chain', j(hold.state.hold), j({ first_back: { vendor: 'go', at: new Date(secs(1) * 1000).toISOString() } }));
+  t('AC2 its skipped vendors are recorded without times', j(hold.state.skipped), j([{ vendor: 'go', why: 'go full' }, { vendor: 'codex', why: 'cx full' }]));
+  t('AC8 the hold is said', /every vendor in the order is full .*first back go/.test(hold.line), true);
+  const claudeFirst = decideChain({ applies: true, fallback: on(['go']), claude: { type: 'five_hour', resetsAt: secs(0.5) }, walk: full, prev: EMPTY_PREV, now: NOW });
+  t('AC2 Claude back first is named first back', claudeFirst.state.hold.first_back.vendor, 'claude');
+  const lifted = decideChain({ applies: true, fallback: on(['go', 'codex']), claude, walk: w, prev: hold.state, now: NOW + HOUR * 1000 });
+  t('AC2 the hold lifts once a vendor is back', j([lifted.state.hold, lifted.chain?.vendor]), j([null, 'go']));
+  const holdLifted = decideChain({ applies: true, fallback: on(['go']), claude: null, walk: null, prev: hold.state, now: NOW });
+  t('AC2 a hold Claude lifts says new work is back on Claude', /goes back to Claude/.test(holdLifted.line), true);
+}
+
+// What the chain takes: new coding work only. Codex never takes a paused worker's move.
+{
+  const goChain = { vendor: 'go' };
+  const cxChain = { vendor: 'codex' };
+  const fresh = { resume: false, handoff: false, fixing: false, pr: false, later: false };
+  t('a fresh ticket goes to the chain', chainTakes(goChain, {}, fresh), true);
+  t('AC4 a resume waits for Claude', chainTakes(goChain, {}, { ...fresh, resume: true }), false);
+  t('AC4 a fix try (Fable included) waits for Claude', chainTakes(goChain, {}, { ...fresh, fixing: true }), false);
+  t('AC4 a handoff waits for Claude', chainTakes(goChain, {}, { ...fresh, handoff: true }), false);
+  t('AC4 a round resumed at a later stage waits for Claude', chainTakes(goChain, {}, { ...fresh, later: true }), false);
+  t('AC4 work on an open PR waits for Claude', chainTakes(goChain, {}, { ...fresh, pr: true }), false);
+  t('AC5 a paused worker the order moved off Claude goes to Go, whatever stage', chainTakes(goChain, { login_moved: { stage: '4', to: 'go' } }, { ...fresh, handoff: true, later: true, pr: true }), true);
+  t('AC5 Codex never for a paused move, even one with nothing handed on', chainTakes(cxChain, { login_moved: { stage: '4', to: 'go' } }, fresh), false);
+  t('an older move between Claude logins gives Go no handoff', chainTakes(goChain, { login_moved: { stage: '4' } }, { ...fresh, handoff: true }), false);
+  t('nothing is taken with no chain', chainTakes(null, {}, fresh), false);
+}
+
+// The pick: the vendor's own subscription, with its model and key; reviews and supervisor-side work
+// stay on Claude.
+{
+  const own = { tool: 'claude', name: 'own', dir: '/own', configDir: '/own' };
+  const stalls = [];
+  const ctx = { inherits: false, ownLogin: own, repoSub: { login: claudeRow, email: null, source: 'default', from: 'x', fix: 'the row' }, subs, health: {},
+    checkLogin: () => ({ state: 'signed in' }), personStall: (l) => stalls.push(l), sayWait: () => {}, codexUntil: () => null, repoCheck: null, noLoginWhy: null };
+  const w = await walk(['go']);
+  const p = chainPick(ctx, w.pick);
+  t('the Go pick runs on its model and key', j([p?.vars.AUTOPILOT_MODEL, p?.vars.AUTOPILOT_GO_KEY, p?.go?.name]), j([goRow.model, goRow.dir, 'go1']));
+  t('and keeps the pass\'s own login for everything else', p?.login.name, 'own');
+  const c = chainPick(ctx, (await walk(['codex'])).pick);
+  t('the Codex pick is codex exec on its login', j([c?.vars.AUTOPILOT_CODEX_HOME, c?.codex?.name]), j(['/cx', 'cx']));
+  t('AC4 a review on this repo stays on its Claude login', reviewPick(ctx)?.login.name, 'work');
+  t('AC4 a task (commit, push) stays on its Claude login', taskPick(ctx)?.login.name, 'work');
+  t('AC4 a Fable start stays on Claude', startPick(ctx, { fixing: true, fable: true })?.login.name, 'work');
+  t('a chain pick is marked as the order\'s', j([p?.chain, c?.chain]), j([true, true]));
+}
+
+// pass.mjs's side: the decision after the usage-limit step, and the marker spent on a real start.
+{
+  const w = await walk(['go']);
+  const still = { type: 'unknown', resetsAt: secs(1), preflight: null, login: claudeRow };
+  const before = { applies: true, fallback: on(['go']), prev: EMPTY_PREV, still, walk: w };
+  const report = { advanced: [], stalled: [] };
+  const a = chainAfter(before, { usageHold: null, dry: true, report });
+  t('Claude held only by the record: the chain takes work and the hold is set from it', j([a.chain?.vendor, a.hold === still]), j(['go', true]));
+  t('and the switch is said', report.advanced.length, 1);
+  const b = chainAfter(before, { usageHold: claude, dry: true, report: { advanced: [], stalled: [] } });
+  t('a hold already set is kept as it is', b.hold, null);
+  const c = chainAfter({ ...before, still: null }, { usageHold: null, dry: true, report: { advanced: [], stalled: [] } });
+  t('AC6 no Claude limit at all: back on Claude, nothing held', j([c.chain, c.hold]), j([null, null]));
+  const sets = [];
+  spendGoMarks(['A', 'B', 'C'], { A: { state: 'running', login_moved: { to: 'go' } }, B: { state: 'triaged', login_moved: { to: 'go' } }, C: { state: 'running' } }, (k, f) => sets.push(`${k} ${f}`));
+  t('the Go move marker is spent only on a start that is running', j(sets), j(['A login_moved.to=null']));
+}
+
+// The state file: written each pass, read back with its defaults.
+{
+  const dir = mkdtempSync(join(tmpdir(), 'chain-'));
+  const path = join(dir, 'fallback-state.json');
+  t('no file reads as nothing active', j(readFallbackState(path).active), 'null');
+  writeFallbackState({ active: 'go', since: 'a', claude_back_at: 'b', hold: null, skipped: [{ vendor: 'codex', why: 'x' }] }, path, new Date(NOW));
+  const r = readFallbackState(path);
+  t('a written state reads back', j([r.active, r.since, r.skipped.length, r.updated_at]), j(['go', 'a', 1, new Date(NOW).toISOString()]));
+  rmSync(dir, { recursive: true, force: true });
+}
+
+if (fails) { console.log(`${fails} failed`); process.exit(1); }
+console.log('all passed');
