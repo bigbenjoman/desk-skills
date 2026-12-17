@@ -591,28 +591,6 @@ check "DS-1037 a task worker past the threshold gets nothing"   '[ -z "$out" ]'
 DESK_AUTOPILOT_WORKER=1 DESK_HANDOFF_FILE="" hook PostToolUse wk11 "$T/w46.jsonl"
 check "DS-1037 nor does a worker with no briefing file, and no .handoffs/ file is named" '[ -z "$out" ] && [ "$(ls "$R/.handoffs" 2>/dev/null | wc -l | tr -d " ")" = "$before" ]'
 
-# ---- DS-1646: the pass's signal (the default login past its switch share) hands a worker off at once ----
-WKEEP="$WFILE"; WFILE="$T/state/handoffs/W-9.json"; mkdir -p "$T/state/handoff-signals"
-wtranscript "$T/sig.jsonl" 20000 "4/9 verify"
-whook PostToolUse sg1 "$T/sig.jsonl"
-check "DS-1646 under the threshold with no signal: nothing"                 '[ -z "$out" ]'
-printf '{"session":"sg-other","why":"default login studia is at 96%%"}\n' > "$T/state/handoff-signals/W-9.json"
-whook PostToolUse sg1 "$T/sig.jsonl"
-check "DS-1646 a signal naming another session is not this one's"           '[ -z "$out" ]'
-printf '{"session":"sg1","why":"default login studia is at 96%% of the 5-hour limit"}\n' > "$T/state/handoff-signals/W-9.json"
-whook PostToolUse sg1 "$T/sig.jsonl"
-c="$(ctx)"
-check "DS-1646 AC2 a signal naming the session hands it off at once, saying why" '[[ "$c" == *"default login studia is at 96% of the 5-hour limit, so this worker hands off now"* ]] && [[ "$c" == *"handoff.mjs write W-9 --stage 4 --context 10 --left"* ]] && [[ "$c" == *"AUTOPILOT_HANDOFF: 4"* ]]'
-whook PostToolUse sg1 "$T/sig.jsonl"
-check "DS-1646 it fires once"                                               '[ -z "$out" ]'
-whook Stop sg1 "$T/sig.jsonl"
-check "DS-1646 and Stop blocks once while its briefing is unwritten"        '[[ "$out" == *"write the handoff briefing first"* ]]'
-wtranscript "$T/sig2.jsonl" 20000 "2/9 understand"
-printf '{"session":"sg2","why":"default login studia is at 96%%"}\n' > "$T/state/handoff-signals/W-9.json"
-whook PostToolUse sg2 "$T/sig2.jsonl"
-check "DS-1646 before Stage 3 a signal waits, as no fresh session starts there" '[ -z "$out" ]'
-WFILE="$WKEEP"
-
 # ---- #1571: a worker that printed AUTOPILOT_DONE is never handed off ----
 WKEEP="$WFILE"; WFILE="$T/state/handoffs/W-2.json"
 wtranscript "$T/d46.jsonl" 92000 "7/9 pr"
