@@ -1,6 +1,7 @@
 // The frame every Desk screen sits in (screen-spec §2.1-2.5): the 40 px title bar, the sidebar (232 px,
 // or the 56 px rail in Compact), the banner slot and the 28 px status bar, all read from the live snapshot.
 import { useEffect, useState } from 'react';
+import { activeVendor, chainOf, fallbackBanner, holdOf } from './fallback-order.jsx';
 import { Icon } from './icons.jsx';
 import { inboxItemPath, SCREENS, shownScreens, ticketPath } from './routes.js';
 import { dayTime } from './system.jsx';
@@ -89,25 +90,29 @@ const PACE_KEY = 'desk.usage-pace-dismissed';
 const readDismissed = () => { try { return JSON.parse(window.localStorage.getItem(PACE_KEY) ?? 'null'); } catch { return null; } };
 const writeDismissed = (v) => { try { window.localStorage.setItem(PACE_KEY, JSON.stringify(v)); } catch { /* private mode: for this load only */ } };
 
-// The usage banners (screen-spec §2.5): one per subscription at its limit with repos waiting
-// for it, which cannot be dismissed, then the Claude default's 7-day window from 85%, until dismissed.
-function usageBanners({ subs, routes, go, now, dismissed, dismiss }) {
+// The usage banners (screen-spec §2.5): while Claude is full with the fallback order on, the blue
+// banner of where new coding work went, or the amber one while every subscription in the order is full
+// too (fallback-order.jsx, DS-1724); one per other subscription at its limit with repos waiting for it,
+// which cannot be dismissed; then the Claude default's 7-day window from 85%, until dismissed.
+function usageBanners({ subs, chain, routes, go, now, dismissed, dismiss }) {
   const out = [];
   const usage = (to) => (routes.usage ? () => go(to) : null);
+  const run = usage('/usage/subscriptions');
+  const action = run ? { label: 'See subscriptions', run } : null;
+  // A Claude subscription's wait is the fallback banner's while the order moved work or holds it.
+  const claude = new Set((subs?.claude ?? []).map((s) => s.name));
+  const chained = !!(activeVendor(chain) || holdOf(chain));
+  const fb = fallbackBanner({ chain, waiting: (subs?.waiting ?? []).filter((w) => claude.has(w.name)), now, action });
+  if (fb) out.push(fb);
   for (const w of subs?.waiting ?? []) {
+    if (chained && claude.has(w.name)) continue;
     const names = w.repos.map((r) => r.name);
     const one = names.length === 1;
     const until = w.at != null ? `until ${dayTime(w.at)}` : 'until its limit lifts';
-    const run = usage('/usage/subscriptions');
-    // `back`: repos whose new work moved to the fallback, which is full too, start back on the default
-    // when its limit lifts first. Repos going back at different lifts are one entry each, so the lift
-    // keeps each banner's id its own.
     out.push({
-      id: `limit ${w.name}${w.back ? ` back ${w.type} ${w.at ?? 'open'}` : ''}`, tone: 'warn', glyph: <Icon name="gauge" />,
-      body: w.back
-        ? `${w.email} has reached its ${windowWord(w.type) ? `${windowWord(w.type)} ` : 'usage '}limit, and ${w.via}, the fallback, is full too. ${listed(names)} wait${one ? 's' : ''} ${until}, then new work starts back on ${w.email}.`
-        : `${w.email} has reached its ${windowWord(w.type) ? `${windowWord(w.type)} ` : 'usage '}limit. ${listed(names)} wait${one ? 's' : ''} ${until}. desk doesn't move ${one ? 'it' : 'them'} to another subscription.`,
-      action: run ? { label: 'See subscriptions', run } : null,
+      id: `limit ${w.name}`, tone: 'warn', glyph: <Icon name="gauge" />,
+      body: `${w.email} has reached its ${windowWord(w.type) ? `${windowWord(w.type)} ` : 'usage '}limit. ${listed(names)} wait${one ? 's' : ''} ${until}.${chain?.on ? '' : ` desk doesn't move ${one ? 'it' : 'them'} to another subscription.`}`,
+      action,
     });
   }
   const def = defaultSub(subs);
@@ -146,14 +151,14 @@ export function bannersFor({ snapshot, online, routes, go, now = Date.now(), dis
     }
   }
   if (server) out.push(server);
-  out.push(...usageBanners({ subs: snapshot?.subscriptions, routes, go, now, dismissed, dismiss }));
+  out.push(...usageBanners({ subs: snapshot?.subscriptions, chain: chainOf(snapshot), routes, go, now, dismissed, dismiss }));
   out.push(...system);
   if (!online) out.push({ id: 'offline', tone: 'info', glyph: null, body: OFFLINE, action: null });
   return out;
 }
 
-const TONE = { crit: 'bg-fail-bg border-b-fail-bd', warn: 'bg-needs-bg border-b-needs-bd', info: 'bg-subtle border-b-border' };
-const GLYPH = { crit: 'text-fail', warn: 'text-needs', info: 'text-muted-fg' };
+const TONE = { crit: 'bg-fail-bg border-b-fail-bd', warn: 'bg-needs-bg border-b-needs-bd', run: 'bg-run-bg border-b-run-bd', info: 'bg-subtle border-b-border' };
+const GLYPH = { crit: 'text-fail', warn: 'text-needs', run: 'text-run', info: 'text-muted-fg' };
 
 function Banner({ b, more = null }) {
   const actions = b.actions ?? (b.action ? [b.action] : []);

@@ -1,12 +1,14 @@
 // Usage & costs' Subscriptions tab (/usage/subscriptions): every subscription in one table numbered as
 // desk-q numbers it, with a row menu that makes one the coding or reviews default (a toast says what
 // moved, with Undo for 10 s), a repo table whose menus pin either role, and a banner while the coding
-// default is at a limit; a Go row's Model select, and the Add subscription dialog (add-subscription.jsx).
+// default is at a limit; a Go row's Model select, the Add subscription dialog (add-subscription.jsx), and
+// where new coding work goes when Claude is full (fallback-order.jsx).
 // It reads GET /api/subscriptions and writes through POST /api/subscriptions/<n>/role,
 // PUT /api/subscriptions/<n>/model and PUT /api/repos/<slug>/coding|reviews, which run desk-env. Which
 // repos wait on a limit comes from the snapshot's `subscriptions` (desk-q-model subscriptionsJson).
 import { useEffect, useRef, useState } from 'react';
 import { AddSubscription } from './add-subscription.jsx';
+import { activeVendor, codesOnLine, FallbackOrder, FallbackVerdict, holdOf, useChain } from './fallback-order.jsx';
 import { useRead } from './fetch-json.js';
 import { Icon } from './icons.jsx';
 import { postJson } from './subscription-writes.jsx';
@@ -222,30 +224,26 @@ function PinMenu({ repo, role, rows, pin }) {
   );
 }
 
-// Who waits on the coding default `cs`, as the server groups them, each with its own restart time: the
-// repos its limit holds, and those moved to Claude's fallback that wait because that is full too.
-function waitingOn(cs, subs) {
-  const moved = new Set((subs?.repos ?? []).filter((r) => r.on_fallback).map((r) => r.name));
-  return (subs?.waiting ?? []).map((w) => ({ at: w.at, repos: w.name === cs.name ? w.repos : w.name === subs.fallback?.name && cs.kind === 'claude' ? w.repos.filter((r) => moved.has(r.name)) : [] }))
-    .filter((w) => w.repos.length);
-}
+// Who waits on the coding default `cs`, as the server groups them, each with its own restart time.
+const waitingOn = (cs, subs) => (subs?.waiting ?? []).filter((w) => w.name === cs.name && w.repos.length).map((w) => ({ at: w.at, repos: w.repos }));
 
-// The coding default's limit: the amber banner names it, the repos waiting on it and when it lifts.
-function LimitBanner({ rows, subs, now, use, onPin }) {
+// The coding default's limit: the amber banner names it, the repos waiting on it and when it lifts. While
+// Claude's limit has new coding work on a fallback vendor, or held with every one full, the verdict card
+// says so instead.
+function LimitBanner({ rows, subs, chain, now, use, onPin }) {
   const cs = rows.find((x) => x.coding === 'default' && x.limit);
   if (!cs) return null;
+  if (cs.kind === 'claude' && (activeVendor(chain) || holdOf(chain))) return null;
   const groups = waitingOn(cs, subs);
   const waiting = groups.flatMap((g) => g.repos);
   const ready = waiting.reduce((n, r) => n + (r.ready ?? 0), 0);
   const kind = windowWord(cs.limit.type);
   const till = (at) => (at != null ? ` until ${resetOf(at, now)}` : '');
   const until = till(cs.limit.at);
-  const fallback = cs.kind === 'claude' && subs?.fallback?.active ? subs.fallback.email : null;
   const waits = groups.map((g) => `${listed(g.repos.map((r) => r.name))} wait${g.repos.length === 1 ? 's' : ''}${till(g.at)}`).join('; ');
   const said = waiting.length
     ? `${waits}${ready ? `, with ${plural(ready, 'ticket')} ready` : ''}. desk won't move ${waiting.length === 1 ? 'it' : 'them'} to another subscription.`
-    : fallback ? `New work starts on ${fallback}, the fallback,${until || ' until the limit lifts'}.`
-      : `No repo is waiting on it${until ? `; it lifts ${resetOf(cs.limit.at, now)}` : ''}.`;
+    : `No repo is waiting on it${until ? `; it lifts ${resetOf(cs.limit.at, now)}` : ''}.`;
   const other = rows.find((x) => x.kind === 'opencode-go' && x.n !== cs.n && !x.limit && !x.unusable);
   return (
     <div role="alert" data-limit-banner={cs.n} className="flex items-center gap-3 border-b border-needs-bd bg-needs-bg px-5 py-3 text-[13px]">
@@ -260,6 +258,15 @@ function LimitBanner({ rows, subs, now, use, onPin }) {
   );
 }
 
+// The vendor a repo codes on by default: the snapshot's `codes_on` (desk-q-json), else the kind of the
+// subscription its coding row names.
+const VENDOR_OF_KIND = { claude: 'claude', 'opencode-go': 'go', codex: 'codex' };
+function codesOnOf(snapshot, repo, rows) {
+  const said = (snapshot?.repos ?? []).find((x) => x.slug === repo.slug)?.codes_on ?? (snapshot?.subscriptions?.repos ?? []).find((x) => x.slug === repo.slug)?.codes_on;
+  if (said) return said;
+  return VENDOR_OF_KIND[rows.find((x) => x.n === repo.coding)?.kind] ?? null;
+}
+
 // A refused read keeps desk's text; no answer at all is the server down.
 const failed = (message) => (message === null ? { down: true } : { why: message || 'See the server log.' });
 
@@ -272,6 +279,7 @@ export function SubscriptionsTab({ get, snapshot, now }) {
   useEffect(() => {
     if (answer !== asked.over && (asked.subs !== subs || asked.now !== now)) setAsked({ subs, now, over: answer });
   }, [answer, asked, subs, now]);
+  const [chain, setChain] = useChain(snapshot);
   const [toast, setToast] = useState(null);
   const [adding, setAdding] = useState(false);
   const said = useRef(0);
@@ -347,12 +355,13 @@ export function SubscriptionsTab({ get, snapshot, now }) {
   const workers = rows.reduce((n, s) => n + running(s.workers), 0);
   return (
     <>
-      <LimitBanner rows={rows} subs={subs} now={now} use={use}
+      <LimitBanner rows={rows} subs={subs} chain={chain} now={now} use={use}
         onPin={() => document.getElementById('repos-pins')?.scrollIntoView?.({ block: 'start' })} />
       <div className="flex max-w-[1180px] flex-col gap-6 p-5">
         {read.errors?.length > 0 && (
           <p role="alert" className="rounded-md border border-fail-bd bg-fail-bg px-3 py-2.5 text-[13px]" data-subs-error="">{`desk couldn't read all of the subscriptions file: ${read.errors.join('; ')}`}</p>
         )}
+        <FallbackVerdict chain={chain} rows={rows} now={now} onOrder={() => document.getElementById('fallback-title')?.scrollIntoView?.({ block: 'start' })} />
         <section aria-labelledby="subs-title" className="flex flex-col gap-3">
           <div className="flex items-baseline gap-3">
             <h2 id="subs-title" className="text-[15px] font-semibold tracking-tight">Subscriptions</h2>
@@ -377,6 +386,7 @@ export function SubscriptionsTab({ get, snapshot, now }) {
             <p className="text-[12.5px] text-muted-fg">Go and Go Plus can run any model OpenCode Go offers; the list comes from OpenCode for this account. desk runs a model on tickets only once it has passed the bench, so the others are listed but can't be chosen. Running workers finish on the model they started with.</p>
           )}
         </section>
+        <FallbackOrder chain={chain} rows={rows} now={now} get={get} say={say} onChain={setChain} />
         <section aria-labelledby="repos-pins" className="flex flex-col gap-3">
           <div className="flex items-baseline gap-3">
             <h2 id="repos-pins" className="text-[15px] font-semibold tracking-tight">Repos</h2>
@@ -393,13 +403,18 @@ export function SubscriptionsTab({ get, snapshot, now }) {
                   const name = nameOfRepo(r);
                   const sr = (subs?.repos ?? []).find((x) => x.slug === r.slug);
                   const waits = (subs?.waiting ?? []).find((w) => w.repos.some((x) => x.name === name));
+                  const codesOn = codesOnOf(snapshot, r, rows);
+                  const line = codesOnLine({ chain, rows, repo: r, codesOn, now });
                   return (
                     <tr key={r.slug} className="h-11 border-t border-border" data-repo-row={name}>
                       <td className="px-3 font-medium">{name}</td>
                       <td className="px-3">
-                        <span className="inline-flex items-center gap-2">
-                          <PinMenu repo={{ ...r, name }} role="coding" rows={rows} pin={pin} />
-                          {waits?.at != null && <Badge tone="needs">{`Waits until ${resetOf(waits.at, now)}`}</Badge>}
+                        <span className="flex flex-col gap-0.5 py-1.5">
+                          <span className="inline-flex items-center gap-2">
+                            <PinMenu repo={{ ...r, name }} role="coding" rows={rows} pin={pin} />
+                            {waits?.at != null && <Badge tone="needs">{`Waits until ${resetOf(waits.at, now)}`}</Badge>}
+                          </span>
+                          {line && <span className="text-xs text-muted-fg" data-codes-on={codesOn ?? ''}>{line}</span>}
                         </span>
                       </td>
                       <td className="px-3">
