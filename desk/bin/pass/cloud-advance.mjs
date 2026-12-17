@@ -46,6 +46,7 @@ import {
 import { commentMarkers } from '../dispute-judge.mjs';
 import { ticketShotDir } from '../evidence.mjs';
 import { findingEntry, hasFinding } from '../findings-log.mjs';
+import { keepAnswer, keptAnswer } from '../git-answers.mjs';
 import {
   isBot,
   latestPerCheck,
@@ -302,7 +303,9 @@ function cloudDesk(ctx, t, pr, body) {
   const installed = readInstalled();
   const older = (a, b) => {
     if (!installed?.from) return null;
-    const r = spawnSync('git', ['-C', installed.from, 'merge-base', '--is-ancestor', a, b], { stdio: 'ignore' });
+    const args = ['-C', installed.from, 'merge-base', '--is-ancestor', a, b];
+    const r = keptAnswer(args) ?? spawnSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    keepAnswer(args, r);
     return r.status === 0 ? true : r.status === 1 ? false : null;
   };
   const finding = staleDesk({ key: t.key, pr, reported, installed: t.cloud?.desk ?? installed?.commit, older });

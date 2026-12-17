@@ -4,11 +4,12 @@
 // Only a successful answer is kept, so a failure or a commit not fetched yet is asked again; a question
 // naming a branch, HEAD or any other ref is never answered here, as its answer moves; and nothing is kept
 // for, or answered in, a shallow clone, whose missing history can make an answer wrong.
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { writeTextAtomic } from './dir-lock.mjs';
 
-export const answersFile = (env = process.env) => env.DESK_GIT_ANSWERS_FILE || join(env.HOME || homedir(), '.desk-autopilot', 'machine', 'git-answers.json');
+export const answersFile = () => join(process.env.HOME || homedir(), '.desk-autopilot', 'machine', 'git-answers.json');
 // The newest this many answers are kept; the oldest go first.
 export const MAX_ANSWERS = 5000;
 
@@ -73,41 +74,39 @@ function read(file) {
 
 // spawnSync's result shape for a kept answer to `git <args>`, or null where none is kept or the question
 // is not one this cache answers.
-export function keptAnswer(args, { file = answersFile() } = {}) {
+export function keptAnswer(args) {
   const q = questionOf(args);
   if (!q) return null;
-  const out = pending.get(q.key) ?? read(file).get(q.key);
+  const out = pending.get(q.key) ?? read(answersFile()).get(q.key);
   if (out == null || shallowAt(q.dir)) return null;
   return { status: 0, signal: null, stdout: out, stderr: '', error: null };
 }
 
 // Keeps git's answer `r` (spawnSync's shape) to `git <args>` where it succeeded and the question is one this
 // cache answers, saving it once the current turn ends (and before the process exits).
-export function keepAnswer(args, r, { file = answersFile() } = {}) {
+export function keepAnswer(args, r) {
   const q = questionOf(args);
   if (!q || !r || r.error || r.status !== 0 || typeof r.stdout !== 'string' || shallowAt(q.dir)) return;
-  if (pending.get(q.key) === r.stdout || read(file).get(q.key) === r.stdout) return;
-  if (!pending.size) queueSave(file);
+  if (pending.get(q.key) === r.stdout || read(answersFile()).get(q.key) === r.stdout) return;
+  if (!pending.size) queueSave();
   pending.set(q.key, r.stdout);
 }
 
 let exitHooked = false;
-function queueSave(file) {
-  setImmediate(() => saveAnswers(file));
-  if (!exitHooked) { exitHooked = true; process.on('exit', () => saveAnswers(file)); }
+function queueSave() {
+  setImmediate(saveAnswers);
+  if (!exitHooked) { exitHooked = true; process.on('exit', saveAnswers); }
 }
 // Writes what is pending into the file, merged with what other processes saved there since it was read.
-export function saveAnswers(file = answersFile()) {
+function saveAnswers() {
   if (!pending.size) return;
+  const file = answersFile();
   const all = new Map(read(file));
   for (const [k, v] of pending) { all.delete(k); all.set(k, v); }
   pending.clear();
   const entries = [...all].slice(-MAX_ANSWERS);
   try {
-    mkdirSync(dirname(file), { recursive: true });
-    const tmp = `${file}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(Object.fromEntries(entries)));
-    renameSync(tmp, file);
+    writeTextAtomic(file, JSON.stringify(Object.fromEntries(entries)));
     kept = new Map(entries);
     keptAt = statSync(file).mtimeMs;
     keptFile = file;

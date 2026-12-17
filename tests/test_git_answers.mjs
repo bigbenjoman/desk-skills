@@ -25,9 +25,7 @@ syncBuiltinESMExports();
 
 const T = scratch('git-answers-');
 const env = { ...process.env, HOME: join(T, 'home'), GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
-delete env.DESK_GIT_ANSWERS_FILE;
 Object.assign(process.env, env);
-delete process.env.DESK_GIT_ANSWERS_FILE;
 const real = (dir, ...args) => cp.execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
 // main: A - B - C; orphan: O, sharing no history with it.
