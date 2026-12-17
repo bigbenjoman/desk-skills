@@ -107,6 +107,10 @@ export function readAgain(url) {
 // What the window holds for `url` now (its body once answered), and a body the page read itself put there.
 export const savedBody = (url, c = client) => { const d = c.getQueryData([url]); return d?.ok ? d.body : null; };
 export const remember = (url, body, c = client) => c.setQueryData([url], { ok: true, body, at: started });
+// remember for a screen that read `url` itself: the body of its answer `r`, never saved when the window's
+// fetch gave it from its kept copy (KEPT_HEADER), as readUrl's answers are not.
+export const rememberAnswer = (url, r, body) =>
+  (r.headers?.get?.(KEPT_HEADER) ? client.setQueryData([url], { ok: true, body, at: started, kept: true }) : remember(url, body));
 // When the copy held for `url` was read, while it is still the one restored from disk; else null.
 export const savedAt = (url) => { const q = client.getQueryCache().find({ queryKey: [url], exact: true }); return q?.state.data?.saved ? q.state.dataUpdatedAt : null; };
 

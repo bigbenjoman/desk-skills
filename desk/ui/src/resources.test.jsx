@@ -4,7 +4,7 @@ import { useRead } from './connection.jsx';
 import { Frame } from './frame.jsx';
 import { Queue } from './queue.jsx';
 import { Repos } from './repos.jsx';
-import { CAP_BYTES, client, FORMAT, FRESH_MS, idbStore, KEPT_HEADER, newClient, oldestShown, overCap, readUrl, remember, restoreSaved, savedBody, saves, SNAPSHOT_KEY } from './resources.js';
+import { CAP_BYTES, client, FORMAT, FRESH_MS, idbStore, KEPT_HEADER, newClient, oldestShown, overCap, readUrl, remember, rememberAnswer, restoreSaved, savedBody, saves, SNAPSHOT_KEY } from './resources.js';
 import { json, memoryStore } from './test-server.js';
 import { TicketPage } from './ticket.jsx';
 import { Tray } from './tray.jsx';
@@ -101,6 +101,17 @@ describe('the saved copy', () => {
     await p.flush();
     p.stop();
     expect(store.s.has(keyOf('/api/decisions'))).toBe(true);
+  });
+
+  it('a screen that reads for itself (Inbox, Workers) never saves a kept answer either', async () => {
+    const store = memoryStore();
+    const p = await startOn(store);
+    rememberAnswer('/api/inbox', new Response('{}', { headers: { [KEPT_HEADER]: '1' } }), { items: [] });
+    await p.flush();
+    expect(store.s.has(keyOf('/api/inbox'))).toBe(false);
+    rememberAnswer('/api/workers', json({}), { rows: [] });
+    await p.flush();
+    expect(store.s.has(keyOf('/api/workers'))).toBe(true);
   });
 
   it('a saved read shown past its freshness window is labelled with when it was read, until the server answers', async () => {

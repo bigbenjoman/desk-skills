@@ -12,7 +12,7 @@ import { COMPACT_BELOW, ExternalLink, fullName, Kbd, TicketLink, typing, useWidt
 import { Button, clock, Command, resultOf, TypedConfirm, useCopy, WriteButton } from './system.jsx';
 import { GateBlock, writeWords } from './gate.jsx';
 import { useKept } from './kept.js';
-import { INBOX_KEY, remember, useSaved } from './resources.js';
+import { INBOX_KEY, rememberAnswer, useSaved } from './resources.js';
 import { AnswerHelp, MAX_ANSWER, messageOf, SessionMessage, StartPanel, startsOn } from './conversations.jsx';
 import { decideCommand, LeverDetail, runLever, undoCommand } from './lever-decision.jsx';
 
@@ -959,7 +959,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
       if (r.status !== 200) throw new Error(String(r.status));
       const body = await r.json();
       if (settling && body.github?.ok) lastSettle.current = started;
-      remember(INBOX_KEY, body);
+      rememberAnswer(INBOX_KEY, r, body);
       setFailed(false);
     } catch { setFailed(true); }
     finally { setReadHere(true); if (settling) { busy.current = false; setChecking(false); } }

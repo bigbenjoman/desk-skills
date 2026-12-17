@@ -9,7 +9,7 @@ import { StartPanel, startsOn } from './conversations.jsx';
 import { Icon } from './icons.jsx';
 import { Button, WriteButton, clock } from './system.jsx';
 import { listed, plural, stageName } from './words.js';
-import { remember, savedBody, useSaved } from './resources.js';
+import { rememberAnswer, savedBody, useSaved } from './resources.js';
 
 export const NO_LOG_YET = 'Preflight: getting the worktree and subscription ready. The log starts when the worker does.';
 const STAGE_NOTE = "desk-ticket's stages. The PR opens at 7/9. Merging comes after, from the merge driver, not the worker.";
@@ -121,7 +121,7 @@ function useWorkers(get, running, given = null) {
         const r = await get(WORKERS);
         const body = await r.json();
         if (!live) return;
-        if (r.ok) { remember(WORKERS, body); setRead(null); } else setRead({ error: body?.error?.message ?? "desk can't read its workers." });
+        if (r.ok) { rememberAnswer(WORKERS, r, body); setRead(null); } else setRead({ error: body?.error?.message ?? "desk can't read its workers." });
       } catch { if (live) setRead((was) => was ?? (savedBody(WORKERS) ? null : { error: "The server didn't answer, so the workers can't be read." })); }
     };
     load();
