@@ -118,7 +118,7 @@ t('AC4 a snapshot with no budget hold read spawns as today', e.spawnHeld, null);
 {
   const { decideSlots, ticketSlotsOf } = await import('../desk/bin/pass/eligibility.mjs');
   const { holdOf, heldText, heldHoldOf } = await import('../desk/bin/pass/report.mjs');
-  const { repairHeldWhy } = await import('../desk/bin/pass/shared.mjs');
+  const { frontHeldWhy } = await import('../desk/bin/pass/shared.mjs');
   const { repairWaitLine } = await import('../desk/bin/queue-states.mjs');
   const { readFileSync, existsSync } = await import('node:fs');
   profile({ 'github-mirror': 'on', 'github-budget-hold': 'on', 'github-reserve': 'on' });
@@ -185,9 +185,9 @@ t('AC4 a snapshot with no budget hold read spawns as today', e.spawnHeld, null);
   t('DS-1749 AC3 with the maintenance window held too, nothing goes through', [maint.spawnHeld, maint.repairThrough], ['the maintenance window holds every spawn', false]);
 
   // AC4: a ticket the budget hold kept: desk-q names the GitHub budget hold and its reset.
-  const why = repairHeldWhy({ type: 'skip', key: 'R', full: true, why: 'waits for a local slot' }, budgetHeld.text);
+  const why = frontHeldWhy({ type: 'skip', key: 'R', full: true, why: 'waits for a local slot' }, budgetHeld.text);
   t('DS-1749 AC4 a repair held for a slot under the hold is held by the hold, not "waits for a local slot"', why, budgetHeld.text);
-  t('DS-1749 AC4 with no hold on every spawn it waits for a slot as before', repairHeldWhy({ type: 'skip', key: 'R', full: true, why: 'waits for a local slot' }, null), 'waits for a local slot');
+  t('DS-1749 AC4 with no hold on every spawn it waits for a slot as before', frontHeldWhy({ type: 'skip', key: 'R', full: true, why: 'waits for a local slot' }), 'waits for a local slot');
   const red = { branch: 'main', since: at(S - 1800), repair_wait: { key: 'R', since: at(S - 600), why, every_ms: 180000 } };
   t('DS-1749 AC4 desk-q\'s line for the repair names the GitHub budget hold and its reset', /Why: the GitHub budget holds new spawns until its reset at \S+Z:/.test(repairWaitLine(red, NOW) ?? ''), true);
   t('DS-1749 AC4 the pass records the hold as the GitHub budget\'s, on the machine', [HOLD.cause, HOLD.scope, heldHoldOf(budgetHeld.text)?.cause], ['github-budget', 'machine', 'github-budget']);

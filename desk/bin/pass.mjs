@@ -959,7 +959,7 @@ import {
   failedField,
   fixStartSets,
   fromCloudPr,
-  frontHeldWhy, repairHeldWhy,
+  frontHeldWhy,
   frontSlotLedger,
   frontWaitsPass,
   gateListsOf,
@@ -7660,7 +7660,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     if (attempts > attemptsBefore) EXPEDITE_TOOK = true;
     else EXPEDITE_WHY = frontHeldWhy(verdict);
   }
-  if (isBaseRedRepair(t) && verdict?.type !== 'start') REPAIR_HELD.set(t.key, repairHeldWhy(verdict, spawnHeld));
+  if (isBaseRedRepair(t) && verdict?.type !== 'start') REPAIR_HELD.set(t.key, frontHeldWhy(verdict, spawnHeld));
   if (verdict?.type === 'skip' && verdict.stop) break;
   FRONT_SLOTS.verdict(t, verdict);
   // Its slots full: a later ticket that starts in a cloud session may still start, on its own limit.
