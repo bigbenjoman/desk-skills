@@ -2,7 +2,7 @@
 // layer: L1
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { heldBy, heldCounts, collisionStep, warningText, appendMetrics, readWarnings, readQueueMoves, metricsPath, STREAK_PASSES, parseSetupSteps, setupMedians, setupMediansText, repoStates } from '../desk/bin/pass-metrics.mjs';
+import { busyReason, heldBy, heldCounts, collisionStep, warningText, appendMetrics, readWarnings, readQueueMoves, metricsPath, STREAK_PASSES, parseSetupSteps, setupMedians, setupMediansText, repoStates, phaseClock, slowestPhases, phasesLines, callName } from '../desk/bin/pass-metrics.mjs';
 import { checkin } from '../desk/bin/digest.mjs';
 import { archivePath } from '../desk/bin/queue-store.mjs';
 import { scratch } from './scratch.mjs';
@@ -33,11 +33,19 @@ t('2 of 8 running is 25%, not fewer: the condition does not hold', run(Array(10)
 t('no collision hold: the condition does not hold', run(Array(10).fill(line(0, 0))).warned.length, 0);
 t('a batch at concurrency 0 is paused, never warned', run(Array(10).fill({ ...idle, concurrency: 0 })).warned.length, 0);
 t('a warning whose line was not written is given on the next pass', collisionStep({ streak: 10, warned: false }, idle).warn, true);
-t('AC2 tickets held for memory count under memory, not collision', JSON.stringify(heldCounts({ collision: 0, unspawned: 3, why: 'memory' })), '{"collision":0,"memory":3,"lock":0,"usage":0,"priority":0}');
-t('a ticket left unspawned by full slots counts under no reason', JSON.stringify(heldCounts({ collision: 1, unspawned: 2, why: null })), '{"collision":1,"memory":0,"lock":0,"usage":0,"priority":0}');
+t('AC2 tickets held for memory count under memory, not collision', JSON.stringify(heldCounts({ collision: 0, unspawned: 3, why: 'memory' })), '{"collision":0,"memory":3,"lock":0,"usage":0,"priority":0,"worktree":0,"preview-build":0}');
+t('a ticket left unspawned by full slots counts under no reason', JSON.stringify(heldCounts({ collision: 1, unspawned: 2, why: null })), '{"collision":1,"memory":0,"lock":0,"usage":0,"priority":0,"worktree":0,"preview-build":0}');
 // DS-1181 AC4: a ticket the spawn loop held behind a higher priority is recorded as priority, never slots.
 t('DS-1181 AC4 held counts a priority hold under priority', JSON.stringify(heldCounts({ collision: 0, unspawned: 1, why: 'memory', priority: 2 })),
-  '{"collision":0,"memory":1,"lock":0,"usage":0,"priority":2}');
+  '{"collision":0,"memory":1,"lock":0,"usage":0,"priority":2,"worktree":0,"preview-build":0}');
+// An eligible ticket its worktree held is recorded with that cause, never as slots.
+t('DS-1705 AC1 a worktree in use is its cause', busyReason('step'), 'worktree');
+t('DS-1705 AC2 a push waiting on the preview-build slots is preview-build', busyReason('slot'), 'preview-build');
+t('DS-1705 AC1/AC2 held_by records each busy ticket under its cause and the rest under slots',
+  JSON.stringify(heldBy({ unspawned: ['W-1', 'P-1', 'S-1'], busy: { 'W-1': 'step', 'P-1': 'slot' } })), '{"W-1":"worktree","P-1":"preview-build","S-1":"slots"}');
+t('DS-1705 AC3 with no busy ticket, one left by the spent budget is still slots', JSON.stringify(heldBy({ unspawned: ['S-1'] })), '{"S-1":"slots"}');
+t('DS-1705 held counts each busy ticket under its cause',
+  JSON.stringify(heldCounts({ unspawned: 1, why: 'memory', busy: ['step', 'slot', 'grant'] })), '{"collision":0,"memory":1,"lock":0,"usage":0,"priority":0,"worktree":2,"preview-build":1}');
 t('DS-1181 AC4 held_by records priority for a priority-held ticket and slots for the rest',
   JSON.stringify(heldBy({ unspawned: ['LO', 'S-1'], priority: ['LO'] })), '{"LO":"priority","S-1":"slots"}');
 t('DS-1181 AC4 a priority hold outranks the pass\'s memory hold, and a collision or archive wait outranks it',
@@ -113,6 +121,27 @@ t('DS-698 a repo with no setups says so', setupMediansText('x', setupMedians(joi
 const bad = join(root, 'bad');
 mkdirSync(metricsPath(bad), { recursive: true });
 t('AC3 a metrics file that cannot be written says why, and throws nothing', appendMetrics(bad, idle).ok, false);
+
+// DS-1703: where a pass's time went.
+let clockNow = 1000;
+const clock = phaseClock(1000, { now: () => clockNow });
+clockNow = 1400; clock.mark('liveness');
+clockNow = 1450; clock.mark('reconcile');
+clockNow = 9450; clock.mark('liveness');
+const phases = clock.end(10000);
+t('DS-1703 AC1 each phase run gets its milliseconds, in the order run, a phase run twice summed', JSON.stringify(phases), '{"setup":400,"liveness":600,"reconcile":8000}');
+const total = Object.values(phases).reduce((a, b) => a + b, 0);
+t('DS-1703 AC1 the phases add up to within 5% of the duration', Math.abs(total - 9000) <= 0.05 * 9000, true);
+t('DS-1703 AC3 the three slowest phases, slowest first', JSON.stringify(slowestPhases({ phases: { a: 5, b: 50, c: 20, d: 30 } })), '[["b",50],["d",30],["c",20]]');
+t('DS-1703 AC3 a line from before phases were recorded has none', slowestPhases({ duration_ms: 5 }).length, 0);
+t('DS-1703 AC3 desk-q\'s line names the last pass\'s time and its three slowest phases',
+  phasesLines({ duration_ms: 229000, phases: { setup: 1000, spawn: 121000, reconcile: 40000, 'live reads': 20400, verdict: 300 } }, (ms) => `${ms / 1000}s`)[0],
+  'last pass took 229s; slowest: spawn 121s · reconcile 40s · live reads 20.4s');
+// The format is desk-q's own `took`, read through the repo screen in test_desk_q_eta.mjs.
+t('DS-1703 AC3 and no line for a pass that recorded none', phasesLines({ duration_ms: 5 }, String).length + phasesLines(null, String).length, 0);
+t('DS-1703 AC2 a git call is named by its subcommand, its -C value skipped', callName('git', ['-C', '/x/y', 'fetch', 'origin', 'main']), 'git fetch origin');
+t('DS-1703 AC2 a node script is named by its file', callName(process.execPath, ['/a/b/queue.mjs', 'set', 'K-1']), 'queue.mjs set');
+// The subprocess timing cases start real processes, so they sit in test_pass_slow_calls.mjs (L2).
 
 rmSync(root, { recursive: true, force: true });
 console.log(fails ? `${fails} failed` : 'all passed');

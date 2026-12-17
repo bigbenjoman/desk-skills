@@ -1,7 +1,7 @@
 // A ticket file's Decisions entries added since its PR's last review. A requeued ticket whose ticket
 // file gained one restarts at Stage 3 for it, not at the PR stage, where the worker would see the open
 // PR and its review and take the ticket as done. Pure: pass.mjs reads the file and the PR.
-import { sections } from './desk-design.mjs';
+import { sections, withSectionLines } from './desk-design.mjs';
 import { verdictModule } from './review-verdict.mjs';
 
 // desk-review's own reading of a Decisions entry, so the pass and the review apply one rule. Without it,
@@ -23,21 +23,8 @@ export function ticketDecisions(text) {
 // (desk-design.mjs `sections`), so the entries land where the restart and the review look for them. A
 // text in Jira wiki headings is read in that form alone, so a new heading matches it.
 export function withDecisions(text, extra) {
-  const body = String(text ?? '').split('\n');
-  if (!extra.length) return body.join('\n');
-  const secs = sections(text);
-  const at = secs.findIndex((s) => /^decisions$/i.test(s.name));
-  if (at < 0) {
-    while (body.length && !body.at(-1).trim()) body.pop();
-    body.push('', body.some((l) => /^\s*h[1-6]\.\s+/i.test(l)) ? 'h2. Decisions' : '## Decisions', ...extra);
-    return body.join('\n');
-  }
-  // Each section after the first opens with its heading line, so the Decisions heading's index is
-  // the lines of every section before it plus their headings.
-  const heading = secs.slice(0, at).reduce((sum, s) => sum + s.lines.length, 0) + at - 1;
-  const filled = secs[at].lines.filter((l) => l.text.trim()).pop();
-  body.splice(filled ? filled.n : heading + 1, 0, ...extra);
-  return body.join('\n');
+  const wiki = String(text ?? '').split('\n').some((l) => /^\s*h[1-6]\.\s+/i.test(l));
+  return withSectionLines(text, extra, { named: /^decisions$/i, heading: wiki ? 'h2. Decisions' : '## Decisions' });
 }
 
 // Who an answer.mjs entry names after its decider (`<yyyy-mm-dd> <who> (answer.mjs): <answer>`), which

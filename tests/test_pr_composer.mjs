@@ -285,6 +285,16 @@ if (!pw.entry) {
   c = null;
   try { c = await findComposer(page, opts); } catch (e) { thrown = e; }
   t('DS-1603: one that never settles throws its replacement, not a page change', thrown ? `${/Element is not attached to the DOM/.test(thrown.message)} ${thrown.code ?? 'no code'}` : `gave route ${c?.route}`, 'true no code');
+  // Taken off the page while a covered click waits on it, with none in its place: no replacement to
+  // blame, so the click's timeout stays one and reads as a page change.
+  await open('react');
+  await page.waitForSelector('#_r_24_');
+  await cover();
+  await page.evaluate(() => { setTimeout(() => document.querySelector('#composer-root textarea').remove(), 600); });
+  thrown = null;
+  c = null;
+  try { c = await findComposer(page, opts); } catch (e) { thrown = e; }
+  t('one removed mid-click with none in its place gives no route, not a replacement', thrown ? `threw ${String(thrown.message).split('\n')[0]}` : `gave route ${c?.route}`, 'gave route null');
   await open('no-composer');
   const t0 = Date.now();
   c = await findComposer(page, opts);

@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { heldFile } from './build-memo.mjs';
 import { cutText } from './cut-text.mjs';
+import { fileHolder } from './dir-lock.mjs';
 import * as E from './desk-env.mjs';
 import { IDLE_RECHECK_MS, epicBatch, personStep, personStepPark, prStatusOf, readQueue, ticketFinished, triageGate } from './batch-state.mjs';
 import { archivedOf, everyTicket, owesReopen } from './queue-store.mjs';
@@ -96,6 +97,13 @@ export function repoTickets(slug, batches = allBatches(slug)) {
   });
 }
 
+// Each `b` of `read` ([{ b, q }], a batch and its queue) whose queue holds `key`: those holding it live,
+// else those holding it archived.
+export function holdersOf(read, key) {
+  const live = read.filter(({ q }) => q.tickets && Object.hasOwn(q.tickets, key));
+  return (live.length ? live : read.filter(({ q }) => q.tickets?.[key])).map(({ b }) => b);
+}
+
 // The keys of the tickets in repo `slug`'s live batches (read from disk, each unreadable queue skipped)
 // and in `queues` (ones the caller holds in memory) that a worker builds: every ticket but one parked as
 // the person's step (personStepPark: a Person-step or Person-input label), which no worker builds. A
@@ -142,9 +150,7 @@ export const repoBatchKeys = (slug, queues = []) => batchKeys(slug, queues);
 // batches is a broken invariant, and refused naming both rather than picking one.
 // A batch holding it live wins over one holding it archived (queue-store.mjs), done there before.
 export function batchHolding(key, slug = E.repoSlug()) {
-  const read = listBatches(slug).filter((b) => existsSync(b.queue)).map((b) => ({ b, q: readQueue(b.queue) }));
-  const live = read.filter(({ q }) => q.tickets && Object.hasOwn(q.tickets, key));
-  const holding = (live.length ? live : read.filter(({ q }) => q.tickets?.[key])).map(({ b }) => b);
+  const holding = holdersOf(listBatches(slug).filter((b) => existsSync(b.queue)).map((b) => ({ b, q: readQueue(b.queue) })), key);
   if (holding.length > 1) {
     throw new E.DeskConfigError(`desk: ${key} is in more than one batch (${holding.map(label).join(', ')}). A ticket belongs to one batch; remove it from the others.`);
   }
@@ -295,16 +301,12 @@ export const batchEnv = (b) => {
 };
 
 // The pid holding a batch's pass lock, or its supervisor lock other than this process's own, or null.
-// A holder that has exited holds nothing.
+// A holder that has exited, or whose pid another process has since taken, holds nothing (fileHolder).
 export const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
-const lockPid = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')).pid ?? null; } catch { return null; } };
-export function orchestratorHolder(state) {
-  const pid = lockPid(join(state, 'orchestrator.lock'));
-  return pid && alive(pid) ? pid : null;
-}
+export const orchestratorHolder = (state) => fileHolder(join(state, 'orchestrator.lock'));
 export function supervisorHolder(state) {
-  const pid = lockPid(join(state, 'supervisor.lock'));
-  return pid && pid !== process.pid && alive(pid) ? pid : null;
+  const pid = fileHolder(join(state, 'supervisor.lock'));
+  return pid !== process.pid ? pid : null;
 }
 // Finished: every ticket done with no PR still open. A failed ticket waits on the person, a queue with no
 // tickets is a session's between `queue.mjs init` and its plan, and a batch on a base still has its gate
