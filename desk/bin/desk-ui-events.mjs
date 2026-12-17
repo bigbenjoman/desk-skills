@@ -370,7 +370,9 @@ export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.
     // rebuild's changes reach this window as events after the revision its snapshot carries. Only the
     // first window, before any model, waits for one to be read.
     start();
-    const m = model ?? await current();
+    let m = model;
+    if (m) cached(true); // the held model answers, with no read (desk-ui-timing.mjs)
+    else m = await current();
     if (gone) return true; // the window left while the model was read: nothing to open
     // The server stopped while the model was read: no stream opens after the stop, or it would hold the exit.
     if (stopped) { res.writeHead(503, { ...headers, 'Content-Type': 'text/plain; charset=utf-8', Connection: 'close' }); res.end('desk-ui is stopping.\n'); return true; }

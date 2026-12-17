@@ -2046,21 +2046,27 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
 
   // ---- Settings ----
   const { check = null, updates = S.readUpdates, open = openFile, appEveryMs = 2000, running = version } = settings;
-  const appNow = () => { const a = S.appState(); return { ...a, restartRequired: oldCode(running(), { commit: a.installed }) }; };
+  const appNow = (a = S.appState()) => ({ ...a, restartRequired: oldCode(running(), { commit: a.installed }) });
   let appWas = S.appState();
+  let appCounting = false; // one move is counted and announced at a time, in the order they happened
   const releasedMerges = offThread(new URL('./installed.mjs', import.meta.url), 'releasedMerges');
   const appWatch = setInterval(async () => {
+    if (appCounting) return; // a move made meanwhile is seen on the next tick, from the one counted
     const next = S.appState();
     if (JSON.stringify(next) === JSON.stringify(appWas)) return;
     const was = appWas;
     appWas = next;
-    // A release is the installed commit moving forward along origin/main, as the release watch reads
-    // one (installed.mjs forwardOnMain, its git asked in a worker thread): a move back (a rollback), off
-    // main or one it can't count is no release, so the window shows no toast for it.
-    const from = readInstalled()?.from;
-    const commits = next.installed && was.installed && next.installed !== was.installed && typeof from === 'string' && from && existsSync(from)
-      ? await releasedMerges(from, was.installed, next.installed).catch(() => null) : null;
-    feed.announce('server', { ...appNow(), ...(commits > 0 ? { released: { from: was.installed, commits } } : {}) });
+    appCounting = true;
+    try {
+      // A release is the installed commit moving forward along origin/main, as the release watch reads
+      // one (installed.mjs forwardOnMain, its git asked in a worker thread): a move back (a rollback), off
+      // main or one it can't count is no release, so the window shows no toast for it. The event names
+      // the state counted (`next`), not one read after the count, which a later install may have moved.
+      const from = readInstalled()?.from;
+      const commits = next.installed && was.installed && next.installed !== was.installed && typeof from === 'string' && from && existsSync(from)
+        ? await releasedMerges(from, was.installed, next.installed).catch(() => null) : null;
+      feed.announce('server', { ...appNow(next), ...(commits > 0 ? { released: { from: was.installed, commits } } : {}) });
+    } finally { appCounting = false; }
   }, appEveryMs);
   appWatch.unref?.();
   // The skill and plugin updates, counted in the background at most every UPDATES_EVERY_MS.
