@@ -85,7 +85,8 @@
 //                                                 priority (filingPriority), workflow and run. Holds nothing
 //   mirror   the GitHub mirror's last cycle        while its daemon runs and is on: a note naming the App token
 //            (mirror/store.mjs app.json)          as unavailable, or each repo read on the gh login and why
-//                                                 (mirrorAppNotes); and this repo's snapshot failing
+//                                                 (mirrorAppNotes); while it reads a relay queue but
+//                                                 polls, a note saying why (mirrorEventsNotes); and this repo's snapshot failing
 //            (mirror/store.mjs <slug>/repo.json)  30 minutes or more in a row: one item
 //                                                 (`health:<slug>:mirror-snapshot`, mirrorSnapshotItem)
 //                                                 naming the repo, its last error, failure count and next
@@ -982,6 +983,15 @@ export function mirrorAppNotes({ root = mirrorRoot(), now = Date.now() } = {}) {
   return login.length ? [`GitHub mirror: ${login.map(([repo, r]) => `${repo} reads on the gh login (${r.why ?? 'no App token'})`).join('; ')}`] : [];
 }
 
+// The GitHub mirror's relay note for the health line (mirror/events.mjs): while it reads a relay queue
+// but polls, why. None while no mirror daemon runs, it is off, it reads no relay queue, or it is on
+// the relay's events. It holds nothing.
+export function mirrorEventsNotes({ root = mirrorRoot(), now = Date.now() } = {}) {
+  const m = readMirror(root);
+  if (!daemonRunning(m, { now }) || m.on === false || m.events?.mode !== 'polling') return [];
+  return [`GitHub mirror: polling, not on relay events, since ${m.events.since ?? m.started_at} (${m.events.why ?? 'no reason recorded'})`];
+}
+
 // The GitHub mirror's item for this repo while its snapshot has failed for 30 minutes or
 // more in a row (mirror/store.mjs snapshotFailing): { stall, push }, or null. None while no mirror
 // daemon runs, or it is off; it clears on the first snapshot that answers. It holds nothing.
@@ -1275,7 +1285,7 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     const why = r?.ok === null ? r.why : r?.unread;
     if (why) notes.push(`${what} check could not read the repo's Actions (${why})${r.unread ? '; keeping its last result' : ''}`);
   }
-  notes.push(...mirrorAppNotes({ now }));
+  notes.push(...mirrorAppNotes({ now }), ...mirrorEventsNotes({ now }));
   const line = !failing.length ? `health: all checks pass (${notes.join('; ')})`
     : `health: ${failing.length} check(s) failing — ${failing.join(', ')}${network ? ', every remote check: the network' : ''} — ${holding.length ? 'holding new spawns' : 'not holding spawns'} (${notes.join('; ')})`;
   const shown = units.filter(told);
