@@ -197,9 +197,9 @@ t('C4: a re-run with nothing to delete closes the earlier delete PR, saying why'
   execFileSync('git', ['clone', '-q', kOrigin, K], { stdio: 'ignore' });
   for (const n of ['READ', 'CONST', 'NOTED', 'LATE']) folder(K, n, { keys: ['DS-1'] });
   put(join(K, 'src/__tests__/cards.test.ts'), "import { readFileSync } from 'node:fs';\n\nconst html = readFileSync('docs/design/READ/board.html', 'utf8');\n");
-  put(join(K, 'scripts/boards.mjs'), "export const BOARDS_DIR = 'docs/design/CONST/project';\n");
+  put(join(K, 'scripts/boards.mjs'), "/* boards */ export const BOARDS_DIR = /* drawn */ 'docs/design/CONST/project';\n");
   put(join(K, 'scripts/check.mjs'), "import { BOARDS_DIR } from './boards.mjs';\n");
-  put(join(K, 'scripts/notes.mjs'), "// drawn from docs/design/NOTED/board.html\nconst x = 1; // see docs/design/NOTED/\n");
+  put(join(K, 'scripts/notes.mjs'), "// drawn from docs/design/NOTED/board.html\nconst x = 1; // see docs/design/NOTED/\nconst y = /* docs/design/NOTED/ */ 2;\n");
   put(join(K, '.github/workflows/ci.yml'), "jobs:\n  # docs/design/NOTED/ is a design\n  a: { runs-on: x }\n");
   put(join(K, 'README.md'), 'See `docs/design/NOTED/` and docs/design/READ/.\n');
   put(join(K, 'scripts/similar.mjs'), "const a = 'docs/design/LATE2/x'; const b = 'mydocs/design/LATE/x';\n");
@@ -208,6 +208,12 @@ t('C4: a re-run with nothing to delete closes the earlier delete PR, saying why'
   t('readerOf: a test reading a design file names its file and line', JSON.stringify(readerOf(K, 'origin/main', DIR, 'READ')), '{"file":"src/__tests__/cards.test.ts","line":3}');
   t('readerOf: a comment, a workflow comment and a README naming a folder do not read it', readerOf(K, 'origin/main', DIR, 'NOTED'), null);
   t('readerOf: a longer folder name or another directory ending the same does not count', readerOf(K, 'origin/main', DIR, 'LATE'), null);
+  const withConfig = (key, value, fn) => {
+    Object.assign(process.env, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: key, GIT_CONFIG_VALUE_0: value });
+    try { return fn(); } finally { for (const k of ['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0']) delete process.env[k]; }
+  };
+  t('readerOf: color.grep=always in the user\'s config does not garble the file and line', JSON.stringify(withConfig('color.grep', 'always', () => readerOf(K, 'origin/main', DIR, 'READ'))), '{"file":"src/__tests__/cards.test.ts","line":3}');
+  t('readerOf: a search git cannot run counts as a reader, naming the error', typeof withConfig('grep.patternType', 'bogus', () => readerOf(K, 'origin/main', DIR, 'READ'))?.error, 'string');
   const ghK = fakeGh([]);
   const rk = await krun(ghK);
   const kPr = ghK.calls.find((c) => c[0] === 'create')?.[1];

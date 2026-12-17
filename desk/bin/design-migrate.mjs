@@ -104,18 +104,22 @@ const PROSE = /(\.(md|mdx|markdown|rst|adoc|txt)|(^|\/)\.git(ignore|attributes))
 const COMMENT_LINE = /^\s*(\/\/|#|\*|\/\*|<!--)/;
 const COMMENT_BEFORE = /(^|\s)(\/\/|#|\/\*|<!--)/;
 // The first line on <rev> outside <dir>/ that names <dir>/<name> as a path, in a code, test, script or
-// workflow file and not in a comment: deleting the folder would break what reads it. -> {file, line} | null
+// workflow file and not in a comment: deleting the folder would break what reads it. A search that fails
+// counts as a reader, so the folder stays. -> {file, line} | {error} | null
 export function readerOf(root, rev, dir, name) {
   const esc = (s) => s.replace(/[.[\]()*+?^${}|\\]/g, '\\$&');
   const pattern = `(^|[^A-Za-z0-9_.-])${esc(dir)}/${esc(name)}([^A-Za-z0-9_.-]|$)`;
-  const out = tryGit(root, ['grep', '-I', '-n', '-z', '-E', '-e', pattern, rev, '--', '.', `:(exclude)${dir}/`]);
-  if (!out) return null;
+  let out;
+  try { out = gitRaw(root, ['-c', 'color.grep=never', 'grep', '-I', '-n', '-z', '-E', '-e', pattern, rev, '--', '.', `:(exclude)${dir}/`]); }
+  catch (e) { if (e?.status === 1) return null; return { error: gitErr(e) }; }
   const re = new RegExp(pattern);
   for (const hit of out.split('\n')) {
     const [path, line, text = ''] = hit.split('\0');
     const file = path?.startsWith(`${rev}:`) ? path.slice(rev.length + 1) : path;
-    if (!file || !line || PROSE.test(file) || COMMENT_LINE.test(text)) continue;
-    if (COMMENT_BEFORE.test(text.slice(0, text.search(re) + 1))) continue;
+    // A block comment closed on the line is blanked, keeping the path's place in the text.
+    const code = text.replace(/\/\*.*?\*\//g, (c) => ' '.repeat(c.length));
+    const at = code.search(re);
+    if (!file || !line || PROSE.test(file) || at < 0 || COMMENT_LINE.test(code) || COMMENT_BEFORE.test(code.slice(0, at + 1))) continue;
     return { file, line: Number(line) };
   }
   return null;
@@ -350,7 +354,9 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
     const deleted = here.filter((f) => onRef(f, copyOf(f, target.branch)) && !read(f)).map((f) => ({ name: f.name, why: f.done }));
     const kept = here.filter((f) => !onRef(f, copyOf(f, target.branch)) || read(f)).map((f) => ({
       name: f.name,
-      why: read(f) ? `\`${read(f).file}:${read(f).line}\` on ${target.branch} reads it, so deleting it would break that file` : notOn(f, copyOf(f, target.branch)),
+      why: !read(f) ? notOn(f, copyOf(f, target.branch))
+        : read(f).error ? `could not search ${target.branch} for code reading it (${read(f).error}), so it stays until a run can`
+          : `\`${read(f).file}:${read(f).line}\` on ${target.branch} reads it, so deleting it would break that file`,
     }));
     for (const k of kept) {
       if (!folders.get(k.name).ok) continue;
