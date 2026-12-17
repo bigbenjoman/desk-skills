@@ -39,6 +39,11 @@ export const setLive = (on) => { live = !!on; noted.clear(); };
 let mirrorOnly = false;
 // Set by `--mirror`: every read is the mirror's, and none goes to GitHub.
 export const setMirror = (on) => { mirrorOnly = !!on; };
+// What a --mirror list reads: GitHub only through this module, which then reads only the mirror
+// (red-main issues included, as it last listed them), and none of what only gh answers (review threads,
+// a base's checks, PRs found by name).
+export const mirrorReads = (reads) => (reads ? { ...reads, threads: () => ({ threads: null, err: 'not read: the GitHub mirror holds no review threads' }),
+  baseState: null, merged: null, open: null } : reads);
 
 // The facts read this run: [{ fact, source: 'mirror' | 'live' | 'degraded', as_of }], one per fact.
 const noted = new Map();
