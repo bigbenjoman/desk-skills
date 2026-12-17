@@ -35,7 +35,7 @@ function serve({ chain = CHAIN(), apiRows = rows(), refuse = null } = {}) {
     if (url === '/api/fallback' && init?.method === 'PUT') {
       const body = JSON.parse(init.body);
       calls.push(body);
-      if (refuse) return jsonOf({ error: refuse }, 400);
+      if (refuse) return jsonOf({ error: { code: 'refused', message: refuse } }, 400);
       now = { ...now, ...body, vendors: (body.order ?? now.order).map((v) => ({ vendor: v, label: v, usable: true, why: null })) };
       return jsonOf({ fallback_chain: now });
     }
@@ -127,13 +127,19 @@ describe('When Claude is full (board 1)', () => {
   });
 
   it("a refusal shows desk's own text and changes nothing", async () => {
-    const s = serve({ refuse: 'subscription fallback: a worker cannot change the fallback order' });
+    const s = serve({ refuse: 'a worker cannot change the fallback order' });
     await tab(s);
     fireEvent.click(screen.getByRole('switch', { name: 'Fall back when Claude is full' }));
     await vi.waitFor(() => expect(toast()).toBeTruthy());
-    expect(text(toast())).toContain("Couldn't change the fallback order: subscription fallback: a worker cannot change the fallback order");
+    expect(text(toast())).toContain("Couldn't change the fallback order: a worker cannot change the fallback order");
     expect(within(toast()).queryByRole('button', { name: 'Undo' })).toBe(null);
     expect(document.querySelector('[data-fallback-list]')).toBeTruthy();
+  });
+
+  it('a vendor whose sign-in is not yet confirmed reads as checking, not as usable or skipped', async () => {
+    await tab(serve(), CHAIN({ vendors: [{ vendor: 'go', label: 'OpenCode Go', usable: true, why: null }, { vendor: 'codex', label: 'Codex', usable: false, why: 'not signed in', checked: false }] }));
+    expect(document.querySelector('[data-fallback-row="codex"] [data-checking]').textContent).toBe('Checking whether desk can use it…');
+    expect(document.querySelector('[data-fallback-row="codex"] [data-skip]')).toBe(null);
   });
 
   it('with the order off, the rows give way to the off note', async () => {
