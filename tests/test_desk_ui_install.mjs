@@ -28,18 +28,25 @@ const env = { HOME: join(T, 'home'), DESK_HOME: join(T, 'home', '.claude', 'desk
   DESK_PLATFORM: 'darwin', DESK_UI_TEST_PORT: String(PORT), PATH: `${join(T, 'bin')}:${process.env.PATH}` };
 mkdirSync(join(T, 'bin'), { recursive: true });
 mkdirSync(env.HOME, { recursive: true });
-// launchd: `print` answers while loaded, `bootstrap` starts the server, `bootout` stops it, and fails
-// (as launchctl does, "No such process") when the job is not loaded.
-writeFileSync(join(T, 'bin', 'launchctl'), `#!/bin/sh
+// launchd: `print` answers while loaded, with the server's pid, `bootstrap` starts the server
+// (FAKE_OLD's script in its place, to stand in for an old one), `bootout` sends it SIGTERM without
+// waiting for it to exit, and fails (as launchctl does, "No such process") when the job is not loaded.
+const LAUNCHCTL = join(T, 'bin', 'launchctl');
+writeFileSync(LAUNCHCTL, `#!/bin/sh
 echo "$@" >> "${T}/launchctl.calls"
 case "$1" in
-  print) [ -f "${T}/loaded" ] ;;
-  bootstrap) : > "${T}/loaded"; node "${BIN}" serve >> "${T}/server.out" 2>&1 & echo $! > "${T}/server.pid" ;;
+  print) [ -f "${T}/loaded" ] || exit 113; [ -f "${T}/server.pid" ] && printf '\\tpid = %s\\n' "$(cat "${T}/server.pid")"; exit 0 ;;
+  bootstrap) : > "${T}/loaded"; node "\${FAKE_OLD:-${BIN}}" serve >> "${T}/server.out" 2>&1 & echo $! > "${T}/server.pid" ;;
   bootout) [ -f "${T}/loaded" ] || exit 3
     [ -f "${T}/server.pid" ] && kill "$(cat "${T}/server.pid")" 2>/dev/null; rm -f "${T}/loaded" "${T}/server.pid"; sleep 0.3 ;;
 esac
 `, { mode: 0o755 });
-process.on('exit', () => { try { process.kill(Number(readFileSync(join(T, 'server.pid'), 'utf8')), 'SIGTERM'); } catch { /* not running */ } });
+const strays = [];
+process.on('exit', () => { for (const pid of [...strays, serverPid()]) { try { process.kill(pid, 'SIGKILL'); } catch { /* not running */ } } });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const serverPid = () => { try { return Number(readFileSync(join(T, 'server.pid'), 'utf8')); } catch { return null; } };
+const exitedPid = async (pid) => { for (let i = 0; pid && alive(pid) && i < 50; i++) await sleep(100); return !alive(pid); };
 
 const calls = () => { try { return readFileSync(join(T, 'launchctl.calls'), 'utf8').trim().split('\n').filter(Boolean); } catch { return []; } };
 const clearCalls = () => writeFileSync(join(T, 'launchctl.calls'), '');
@@ -60,13 +67,15 @@ const state = () => [join(env.DESK_HOME, 'repos'), join(env.HOME, '.desk-autopil
 const linux = install({ DESK_PLATFORM: 'linux' });
 t('off macOS the install is skipped and touches nothing', [linux.code, /skipped/.test(linux.out), calls().length, existsSync(TOKEN)], [0, true, 0, false]);
 
-// ---- AC8: another process on the port stops the install, naming it
+// ---- AC8: another process on the port is reported, naming it, and the job is loaded all the same,
+// so launchd starts the server once the port frees
 const holder = createServer().listen(PORT, '127.0.0.1');
 await new Promise((r) => holder.once('listening', r));
 const clash = install();
-t('AC8 another listener on the port stops the install', clash.code, 3);
+t('AC8 another listener on the port is reported', clash.code, 3);
 t('AC8 the message names the port', clash.out.includes(`port ${PORT}`) && /never moves to another port/.test(clash.out), true);
-t('AC8 the server is never started, here or on another port', [calls().filter((c) => c.startsWith('bootstrap')).length, existsSync(PLIST)], [0, false]);
+t('AC8 the job is loaded on its plist, though it was not before', [calls().filter((c) => c.startsWith('bootstrap')).length, existsSync(PLIST), existsSync(join(T, 'loaded'))], [1, true, true]);
+t('AC8 the server it starts exits while the port is held', await exitedPid(serverPid()), true);
 await new Promise((r) => holder.close(r));
 clearCalls();
 
@@ -90,6 +99,54 @@ const again = install();
 t('a second install reloads its own server', [again.code, calls().filter((c) => /^(bootout|bootstrap) /.test(c)).map((c) => c.split(' ')[0])], [0, ['bootout', 'bootstrap']]);
 t('a second install keeps the token', readFileSync(TOKEN, 'utf8'), token);
 t('AC9 the install changes no queue or state file', state(), before);
+
+// ---- an old server that is slow to stop. Each stand-in holds the port, and on SIGTERM blocks its
+// event loop for FAKE_HOLD_MS before exiting, as a model build does, or with -1 never exits.
+mkdirSync(join(T, 'old'), { recursive: true });
+const OLD_UI = join(T, 'old', 'desk-ui.mjs');
+const NOT_UI = join(T, 'old', 'other.mjs');
+const standIn = `import { createServer } from 'node:net';
+const hold = Number(process.env.FAKE_HOLD_MS);
+createServer().listen(Number(process.env.DESK_UI_TEST_PORT), '127.0.0.1');
+process.on('SIGTERM', () => { if (hold < 0) return; const end = Date.now() + hold; while (Date.now() < end); process.exit(0); });
+`;
+writeFileSync(OLD_UI, standIn);
+writeFileSync(NOT_UI, standIn);
+// Replaces the job's server with `script`, loaded as launchd would have it.
+const runOld = async (script, holdMs) => {
+  spawnSync(LAUNCHCTL, ['bootout', `gui/${UID}/com.desk-skills.ui`]);
+  await exitedPid(serverPid());
+  spawnSync(LAUNCHCTL, ['bootstrap', `gui/${UID}`, PLIST], { env: { ...process.env, ...env, FAKE_OLD: script, FAKE_HOLD_MS: String(holdMs) } });
+  const pid = serverPid();
+  strays.push(pid);
+  for (let i = 0; i < 50 && !(await answers(PORT)); i++) await sleep(100);
+  clearCalls();
+  return pid;
+};
+
+// AC1: the old server holds the port for 5 s after it is told to stop, past the old 3 s wait.
+const slow = await runOld(OLD_UI, 5000);
+const slowRun = install();
+t('AC1 an install over a server slow to stop succeeds', [slowRun.code, slowRun.out.includes(`answering on http://127.0.0.1:${PORT}`)], [0, true]);
+t('AC1 the old server exited by itself, and the new one answers', [alive(slow), /killing/.test(slowRun.out), serverPid() !== slow, await answers(PORT)], [false, false, true, true]);
+
+// AC3: an old desk-ui server that never exits is killed once the limit passes, and the install goes on.
+const stuck = await runOld(OLD_UI, -1);
+const stuckRun = install({ DESK_UI_TEST_STOP_MS: '1500' });
+t('AC3 an install over a desk-ui server that never stops kills it and succeeds', [stuckRun.code, stuckRun.out.includes(`pid ${stuck}`) && /killing it/.test(stuckRun.out)], [0, true]);
+t('AC3 the stuck server is gone, and the new one answers', [alive(stuck), serverPid() !== stuck, await answers(PORT)], [false, true, true]);
+
+// AC3: the job's pid now running something that is not desk-ui is never killed. It holds the port,
+// so the install reports the port taken and leaves the job loaded (AC2).
+const other = await runOld(NOT_UI, -1);
+const otherRun = install({ DESK_UI_TEST_STOP_MS: '1500' });
+t('AC3 a process that is not desk-ui is never killed', [otherRun.code, alive(other), /killing/.test(otherRun.out)], [3, true, false]);
+t('AC2 the port is reported taken and the job left loaded', [otherRun.out.includes(`port ${PORT}`), calls().filter((c) => c.startsWith('bootstrap')).length, existsSync(join(T, 'loaded'))], [true, 1, true]);
+await exitedPid(serverPid());
+process.kill(other, 'SIGKILL');
+await exitedPid(other);
+clearCalls();
+t('after them, an install starts the server again', [install().code, await answers(PORT)], [0, true]);
 
 // ---- AC10: install.sh --uninstall-ui unloads the job and removes its plist, and nothing else
 clearCalls();
@@ -124,8 +181,10 @@ await new Promise((r) => holder2.once('listening', r));
 clearCalls();
 const shClash = shFn('install_desk_ui');
 t('AC8 install.sh warns naming the port and carries on with the rest of the install', [shClash.code, /^warn: the desk-ui server was not started/m.test(shClash.out), shClash.out.includes(`port ${PORT}`)], [0, true, true]);
-t('AC8 and never starts the server', calls().filter((c) => c.startsWith('bootstrap')).length, 0);
+t('AC8 and loads the job, which starts the server once the port frees', [calls().filter((c) => c.startsWith('bootstrap')).length, existsSync(join(T, 'loaded'))], [1, true]);
+await exitedPid(serverPid());
 await new Promise((r) => holder2.close(r));
+spawnSync(LAUNCHCTL, ['bootout', `gui/${UID}/com.desk-skills.ui`]);
 
 // --rollback: onto a release with the server the job stays; onto one without it, the job goes.
 clearCalls();
@@ -133,7 +192,7 @@ const keep = shFn('ui_after_rollback');
 t('a rollback onto a release with desk-ui leaves the job', [keep.code, existsSync(PLIST), calls().length], [0, true, 0]);
 const OLD = join(T, 'olddesk');
 mkdirSync(join(OLD, 'bin'), { recursive: true });
-// The job is not loaded here (stopped above, and the refused install left its plist), so the bootout
+// The job is not loaded here (booted out above, and its plist left), so the bootout
 // fails, as launchctl's does: the plist must still go and the rollback must not fail.
 const gone = shFn('ui_after_rollback', { DESKDIR: OLD });
 t('a rollback onto a release without desk-ui removes its plist, even with the job not loaded', [gone.code, calls().includes(`bootout gui/${UID}/com.desk-skills.ui`), existsSync(PLIST), /removed com\.desk-skills\.ui/.test(gone.out)], [0, true, false, true]);
