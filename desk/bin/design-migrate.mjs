@@ -41,6 +41,7 @@ import { fileURLToPath } from 'node:url';
 import { addAsk } from './asks.mjs';
 import { backfill } from './design-backfill.mjs';
 import { DESIGN_REFS, NET_TIMEOUT, UNRECORDED_TRAILER, canonicalUrl, checkCopy, compareVersions, designDir, gitErr, gitJson, gitOut as git, gitRaw, keptFiles, render, restoreBinaries, safeId, treeOf, unpackTree, withTempIndex } from './desk-design.mjs';
+import { clipText } from './cut-text.mjs';
 import { childRepoEnv, configFileRoot, configuredRepos } from './desk-env.mjs';
 import { checkItem } from './needs-you-contract.mjs';
 import { revertedPr, WATCH_DAYS } from './post-merge.mjs';
@@ -122,11 +123,11 @@ export function deleteCommit(root, base, dir, names, message) {
 // GitHub refuses a PR description longer than this many characters.
 export const BODY_LIMIT = 65_536;
 const LINE_MAX = 300;
-const oneLine = (s) => { const l = String(s ?? '').split('\n')[0]; return l.length > LINE_MAX ? `${l.slice(0, LINE_MAX - 1)}…` : l; };
+const oneLine = (s) => clipText(String(s ?? '').split('\n')[0], LINE_MAX);
 
 // The delete PR's description: one line per folder, each kept folder's brief reason, and folders past
 // what fits under BODY_LIMIT counted rather than listed (migrate's output lists every one in full).
-export function prBody({ target, dir, deleted, kept, release }) {
+function prBody({ target, dir, deleted, kept, release }) {
   const head = `Deletes the design folders \`${target}\` tracks that are now on origin's design refs (\`${DESIGN_REFS}<FOLDER>\`), or whose tickets all finished long ago, and adds \`${dir}/\` to \`.gitignore\`. desk reads a design from its ref, and \`desk-design fetch\` unpacks it into \`${dir}/\`, which git now ignores.`;
   const tail = ['', '## Before this merges',
     release
@@ -381,7 +382,7 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
     } catch (e) {
       const why = String(e?.message ?? e).split('\n')[0];
       say(`no PR: ${why}; ${head} is pushed, so a re-run opens or updates it`);
-      out.unopened.push({ base: target.branch, deleted: deleted.map((d) => d.name), why });
+      out.unopened.push({ base: target.branch, deleted: deleted.map((d) => d.name), why, ...(pr ? { pr: pr.number } : {}) });
       continue;
     }
     for (const d of deleted) say(`  delete: ${dir}/${d.name}/`);
@@ -438,8 +439,8 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
     catch (e) { say(`hand-off: not written (${String(e?.message ?? e).split('\n')[0]})`); out.backfill = { written: [], skipped: [], failed: [], error: String(e?.message ?? e) }; }
   }
 
-  const unopened = out.unopened.map((u) => `${MIGRATE_BRANCH}${u.base} into ${u.base} (${u.why})`);
-  say(`migrated: ${out.published.length} published, ${out.retired.length} retired, ${out.kept.length} left tracked, ${out.prs.length} delete PR(s)${unopened.length ? `, ${unopened.length} not opened: ${unopened.join('; ')}` : ''}${out.backfill ? `, ${handoffs(out.backfill)}` : ''}`);
+  const unopened = out.unopened.map((u) => `${u.pr ? `#${u.pr} ` : ''}${MIGRATE_BRANCH}${u.base} into ${u.base} ${u.pr ? 'not updated' : 'not opened'} (${u.why})`);
+  say(`migrated: ${out.published.length} published, ${out.retired.length} retired, ${out.kept.length} left tracked, ${out.prs.length} delete PR(s)${unopened.length ? `, ${unopened.length} not opened or updated: ${unopened.join('; ')}` : ''}${out.backfill ? `, ${handoffs(out.backfill)}` : ''}`);
   say('clone: with the designs off the branches, new clones and CI can skip old file versions: git clone --filter=blob:none <repo> downloads a file\'s content only when it is checked out');
   return { ...out, state: 'done' };
 }
@@ -488,7 +489,7 @@ export function summaryOf(name, r) {
   if (!r.folders) return { ok: true, line: `${name}: nothing to migrate: no branch on origin tracks a design folder under ${r.dir}/, so nothing was pushed or opened${hand}` };
   const unopened = r.unopened ?? [];
   const tracked = [...r.kept.map((k) => `${k.name} (${k.why})`), ...r.held.map((k) => `${k.name} on ${k.branch} (${k.why})`),
-    ...unopened.map((u) => `${u.deleted.join(', ')} on ${u.base} (its delete PR was not opened: ${u.why})`)];
+    ...unopened.map((u) => `${u.deleted.join(', ')} on ${u.base} (its delete PR ${u.pr ? `#${u.pr} was not updated` : 'was not opened'}: ${u.why})`)];
   const deleted = r.prs.map((p) => `${p.deleted.join(', ')} in ${p.number ? `#${p.number}` : 'a PR'} into ${p.base}`);
   // A folder pushed but not confirmed (its copy does not render, or origin shows another commit) is
   // left tracked, its reason saying so, and not counted as published.

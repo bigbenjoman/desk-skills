@@ -222,7 +222,10 @@ const editL = ghL2.calls.find((c) => c[0] === 'edit');
 t('a re-run updates the open delete PR under the same cap', `${editL?.[1]} ${editL?.[2].body === bodyL}`, '41 true');
 const ghF = { ...fakeGh([]), create: () => { throw new Error('gh pr create failed: Body is too long (maximum is 65536 characters)'); } };
 const rf = await migrate({ root: L, dir: DIR, defaultBranch: 'main', visibility: 'private', ticket, check: checkL, gh: ghF, now: NOW });
-t('an unopened delete PR is named in the summary with why, and the run exits 3', `${has(rf, '0 delete PR(s), 1 not opened: desk-design-migrate/main into main (gh pr create failed: Body is too long')} ${exitOf(rf)}`, 'true 3');
+t('an unopened delete PR is named in the summary with why, and the run exits 3', `${has(rf, '0 delete PR(s), 1 not opened or updated: desk-design-migrate/main into main not opened (gh pr create failed: Body is too long')} ${exitOf(rf)}`, 'true 3');
+const ghE = { ...fakeGh([{ number: 41, headRefName: 'desk-design-migrate/main', baseRefName: 'main' }]), edit: () => { throw new Error('gh pr edit 41 failed: HTTP 502'); } };
+const re = await migrate({ root: L, dir: DIR, defaultBranch: 'main', visibility: 'private', ticket, check: checkL, gh: ghE, now: NOW });
+t('a delete PR whose description could not be updated is named by number as not updated, and the run exits 3', `${has(re, '1 not opened or updated: #41 desk-design-migrate/main into main not updated (gh pr edit 41 failed: HTTP 502)')} ${exitOf(re)}`, 'true 3');
 
 // C7: a deck with no index.html beside it fails the check before any browser.
 const D = join(T, 'deck');

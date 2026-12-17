@@ -1004,7 +1004,7 @@ export async function checkCopy(dir, { chromium, height = 900 }) {
       try { opened = await openAt(browser, servedAt(origin, p.rel), p.width, { height, origin, artifact: source?.url, offline: true }); }
       catch (e) { return { ok: false, why: `${p.rel} did not load (${String(e?.message ?? e).split('\n')[0]})` }; }
       const { page, bad, blocked } = opened;
-      if (bad.length) return { ok: false, why: `${p.rel} could not load ${[...new Set(bad)].join(', ')}`, missing: [...new Set(bad)] };
+      if (bad.length) return { ok: false, why: `${p.rel} could not load ${[...new Set(bad)].join(', ')}` };
       const shows = await painted(page);
       await page.close();
       if (!shows && !blocked.length) return { ok: false, why: `${p.rel} painted nothing` };
