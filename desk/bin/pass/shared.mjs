@@ -650,6 +650,10 @@ export const frontHeldWhy = (v) => (v?.type === 'skip' ? v.why
   : v?.type === 'park' ? 'it was parked' : v?.type === 'park-ask' ? 'it was parked with a question for you'
   : v?.type === 'hand-away' ? 'it was handed to the repo its code is in'
   : v?.type === 'record-done' ? 'it was recorded done, shipped outside its worker' : null);
+// What held a red base's repair the spawn loop did not start (pass.mjs REPAIR_HELD): a slot it found full
+// while a hold on every spawn stood (`spawnHeld`, pass/eligibility.mjs's words) was that hold's doing,
+// so the hold is named, with its own end where it gives one, not "waits for a local slot".
+export const repairHeldWhy = (v, spawnHeld = null) => (v?.type === 'skip' && v.full && spawnHeld ? spawnHeld : frontHeldWhy(v));
 // What a pass writes of a fronted start's waits, once its spawn loop is done: `started` its worker runs,
 // `tried` the loop picked it to start, `slotHeld` it was held for a free local slot, `everyHeld` a hold
 // on every spawn held the pass. A start, or a ticket running or finished, clears the mark and the count;

@@ -501,7 +501,7 @@ export function lockHeldLine({ gate, held, running, concurrency }) {
 // A config row first: the pacing row's name has "usage" in it.
 const ELIGIBILITY_CAUSES = [
   [/^config §/, 'config', 'repo'], [/^the maintenance window/, 'maintenance', 'machine'], [/^a timed spawn hold/, 'spawn-hold', 'machine'], [/^the batch budget/, 'budget', 'batch'],
-  [/^a failing health check/, 'health', 'repo'], [/usage|limit/i, 'usage', 'machine'],
+  [/^the GitHub budget holds/, 'github-budget', 'machine'], [/^a failing health check/, 'health', 'repo'], [/usage|limit/i, 'usage', 'machine'],
 ];
 // An eligibility hold's words (pass/eligibility.mjs's `held`, memory harm's included) as the
 // structured hold's { cause, scope, detail }, or null for words that are no such hold: a base fix's
@@ -509,7 +509,7 @@ const ELIGIBILITY_CAUSES = [
 export function heldHoldOf(text) {
   const said = String(text ?? '');
   if (/^memory harm:/.test(said)) return { cause: 'harm', scope: 'machine', detail: said };
-  if (!/holds every spawn/.test(said) && !/^config §3 \S+ is "[^"]*"$/.test(said)) return null;
+  if (!/holds every spawn|^the GitHub budget holds new spawns/.test(said) && !/^config §3 \S+ is "[^"]*"$/.test(said)) return null;
   const [, cause, scope] = ELIGIBILITY_CAUSES.find(([re]) => re.test(said)) ?? [null, 'config', 'repo'];
   return { cause, scope, detail: said };
 }
@@ -526,7 +526,7 @@ function eligibilityAction(text, bins) {
 // The hold that kept anything from spawning while something could have, as the pass record's `hold`,
 // or null: the first that applied this pass. Its fields:
 //   cause    test-lock, person, machine, repo-cap, base, memory, harm, collision, concurrency, or for
-//            an eligibility hold maintenance, spawn-hold, usage, budget, health or config
+//            an eligibility hold maintenance, spawn-hold, usage, budget, github-budget, health or config
 //   scope    machine, repo or batch: what the cause holds
 //   numbers  the figures it was read from, or null
 //   holders  the test lock's holders (test-lock only, else [])

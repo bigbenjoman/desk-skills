@@ -4398,9 +4398,9 @@ function holdCopy(h, g, now = Date.now()) {
     }
     case 'harm': return { what: 'the computer is under strain.', grey: true, then: 'Nothing to do: workers start once it eases.' };
     case 'maintenance': return { what: 'the maintenance window is on.', grey: true, then: 'Nothing to do: workers start when it ends.' };
-    case 'spawn-hold': {
-      const end = holdEnd(h.detail);
-      return { what: `new workers on this computer are on hold${end ? ` until ${todayOrDay(+end, now)}` : ''}.`, grey: true, then: `Workers start when it ends. To start them now, run: ${HOLD_OFF}` };
+    case 'spawn-hold': case 'github-budget': { // the GitHub budget's ends at its reset, which its words give as `until its reset at <ISO>`
+      const end = h.cause === 'github-budget' ? ((m) => (m ? new Date(m[1]) : null))(/ until its reset at (\S+?):? /.exec(String(h.detail ?? ''))) : holdEnd(h.detail), until = end && Number.isFinite(+end) ? ` until ${todayOrDay(+end, now)}` : '';
+      return h.cause === 'github-budget' ? { what: `the GitHub budget holds new workers on this computer${until}; a red base's repair still starts.`, grey: true, then: 'Nothing to do: workers start once it resets.' } : { what: `new workers on this computer are on hold${until}.`, grey: true, then: `Workers start when it ends. To start them now, run: ${HOLD_OFF}` };
     }
     case 'collision': return { what: 'the ready tickets change the same files as running ones.', grey: true, then: 'Nothing to do: they start as those merge.' };
     // Named by batch, since the base is one batch's: which one stalled, and why.
@@ -4595,7 +4595,7 @@ function oldCodeNotes(shown) {
 // grey for DRIVER_WAIT_MS, while the supervisor's next round can start it again, then amber with its log.
 const BASE_FIX_WAIT_PASSES = 3;
 // The structured holds that stop every start in a batch, a base fix's included, as holdCopy words them.
-const SPAWN_HOLDS = new Set(['memory', 'harm', 'maintenance', 'spawn-hold', 'concurrency', 'usage', 'budget', 'health', 'config']);
+const SPAWN_HOLDS = new Set(['memory', 'harm', 'maintenance', 'spawn-hold', 'github-budget', 'concurrency', 'usage', 'budget', 'health', 'config']);
 const DRIVER_WAIT_MS = 5 * 60e3;
 const RESTARTS = 'Nothing to do: the supervisor starts it again once a PR is ready to merge.';
 const logCmd = (r, file) => `tail -n 40 ${tildeOf(join(r.stateDir, file))}`;

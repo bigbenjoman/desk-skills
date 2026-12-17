@@ -123,6 +123,8 @@
 // spawns too (`budgetHold`, read afresh on every run): while the machine's core or GraphQL figure is
 // below the reserve github-reserve keeps (with that row off, used up) and resets over 10 minutes from
 // now, until that reset. No figure read (the mirror off, or no answer since the reset) holds nothing.
+// The hold names the reading that set its figure, and is kept in <repo state>/github-budget-hold.json
+// (budgetHoldFile) after that reading has gone. A red base's repair still starts (pass/eligibility.mjs).
 //
 // AUTOPILOT_HEALTH_CHECKS=off skips them (the report says so); DESK_FREE_DISK_GB stands in for the
 // free-disk figure, DESK_HEALTH_TIMEOUT_MS for the 20 seconds and DESK_HEALTH_RETRY_MS for the 5,
@@ -146,7 +148,7 @@ import { FAILED } from './post-merge.mjs';
 import { highestFilable, priorityOf } from './candidates.mjs';
 import { tryLock, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { daemonRunning, HELD_MS, mirrorOn, mirrorRoot, readApp, readMirror, readRepo, snapshotFailing } from './mirror/store.mjs';
-import { figure, readBudget, reserveShare, SHOWN, SPAWN_HOLD_BEHAVIOUR, spawnHold } from './gh-budget.mjs';
+import { figure, logConflict, readBudget, readingText, reserveShare, SHOWN, SPAWN_HOLD_BEHAVIOUR, spawnHold } from './gh-budget.mjs';
 import { identityOf } from './gh-calls.mjs';
 import { SERVER_ERROR } from './clears-when.mjs';
 import { BUDGET_EXIT } from './gh-budget.mjs';
@@ -242,8 +244,12 @@ export const budgetHoldOn = () => { try { return E.machineBehaviour(SPAWN_HOLD_B
 // figures for `cmdEnv`'s token, against the reserve the github-reserve row keeps (none while it is off,
 // when only an empty bucket holds): { resource, remaining, limit, kept, reset (s), until (ISO), text },
 // `text` the line saying so, or null where the row is off, nothing is low, or no figure reads
-// (budgetFigure: the mirror off, or no answer read), when spawns go as without the row.
-export function budgetHold(cmdEnv = process.env, { root = mirrorRoot(), now = Date.now() } = {}) {
+// (budgetFigure: the mirror off, or no answer read), when spawns go as without the row. `text` names
+// the reading that set the figure, and a later reading of another record that disagrees (gh-budget.mjs
+// holdReadings). With `state` (a batch's), the hold is kept in its repo's state (budgetHoldFile), where
+// it stays after its readings leave budget.json, and a disagreement is logged to budget.log once.
+export const budgetHoldFile = (state) => join(E.repoStateOf(state), 'github-budget-hold.json');
+export function budgetHold(cmdEnv = process.env, { root = mirrorRoot(), now = Date.now(), state = null } = {}) {
   if (!budgetHoldOn()) return null;
   const figs = Object.fromEntries(SHOWN.map((resource) => [resource, budgetFigure(cmdEnv, { resource, root, now })]));
   const share = (() => { try { return reserveShare(E.machineBehaviour); } catch { return 0; } })();
@@ -251,7 +257,15 @@ export function budgetHold(cmdEnv = process.env, { root = mirrorRoot(), now = Da
   if (!h) return null;
   const until = new Date(h.reset * 1000).toISOString();
   const name = h.resource === 'graphql' ? 'GraphQL' : h.resource;
-  return { ...h, until, text: `the GitHub budget holds new spawns until its reset at ${until}: ${name} has ${h.remaining} of ${h.limit} left, ${h.kept ? `under the ${h.kept} kept in reserve` : 'used up'} (machine profile row ${SPAWN_HOLD_BEHAVIOUR})` };
+  const from = h.reading ? `, from the reading of ${readingText(h.reading)}` : '';
+  const against = h.conflict ? `; a later reading of another record has ${readingText(h.conflict)}` : '';
+  const held = { ...h, until, text: `the GitHub budget holds new spawns until its reset at ${until}: ${name} has ${h.remaining} of ${h.limit} left, ${h.kept ? `under the ${h.kept} kept in reserve` : 'used up'}${from}${against} (machine profile row ${SPAWN_HOLD_BEHAVIOUR})` };
+  if (state) {
+    const identity = (() => { try { return identityOf(cmdEnv); } catch { return null; } })();
+    try { mkdirSync(dirname(budgetHoldFile(state)), { recursive: true }); writeJsonAtomic(budgetHoldFile(state),{ at: new Date(now).toISOString(), identity, ...held }); } catch { /* kept at the next pass */ }
+    if (identity) logConflict(identity, h, { root, now });
+  }
+  return held;
 }
 async function ghLimitReset(timeoutMs, cmdEnv, now = Date.now()) {
   const f = budgetFigure(cmdEnv ?? process.env, { now });
@@ -1048,7 +1062,7 @@ export function mirrorHeartbeatItem(slug, { root = mirrorRoot(), now = Date.now(
 export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = Date.now(), env = process.env } = {}) {
   if (/^off$/i.test(env.AUTOPILOT_HEALTH_CHECKS ?? '')) {
     // The budget hold is the machine row's, not a check, so the switch leaves it standing.
-    return { off: true, failing: [], holding: [], budgetHold: budgetHold(env, { now }), recovered: [], unconfirmed: [], stalls: [], push: [], reviewer: null, line: 'health: checks off (AUTOPILOT_HEALTH_CHECKS=off)' };
+    return { off: true, failing: [], holding: [], budgetHold: budgetHold(env, { now, state }), recovered: [], unconfirmed: [], stalls: [], push: [], reviewer: null, line: 'health: checks off (AUTOPILOT_HEALTH_CHECKS=off)' };
   }
   const reviewerWanted = (() => { try { return E.gateReviewers() != null; } catch { return true; } })();
   const skip = Object.fromEntries(CHECKS.map((c) => [c.id, notRequired(c.id)]).filter(([, why]) => why));
@@ -1242,7 +1256,7 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
   const budget = budgetFigure(env, { now });
   if (budget) notes.push(`GitHub budget: core ${budget.remaining} of ${budget.limit} left, resets at ${new Date(budget.reset * 1000).toISOString()} (from the mirror, ${budget.age_s}s old)`);
   // Read on every run, never reused: it is a disk read, and a hold lifts at its reset.
-  const budgetHeld = budgetHold(env, { now });
+  const budgetHeld = budgetHold(env, { now, state });
   if (budgetHeld) notes.push(budgetHeld.text);
   const heartbeat = mirrorHeartbeatItem(slug, { now });
   if (heartbeat) notes.push(heartbeat.note);

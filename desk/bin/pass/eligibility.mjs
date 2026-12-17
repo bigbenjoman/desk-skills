@@ -14,8 +14,9 @@
 //   collides {key}     -> whether a file the ticket names is at its per-file budget
 //   finished {key}     -> whether the ticket's worker already printed AUTOPILOT_DONE
 //   reboot-wait {key}  -> why a worker stopped for a planned reboot still waits, or null once it may resume
-//   eligibility {eligible, spawnable, held, spawnHeld, cloudHeld}   what decideEligibility decided;
-//                      cloudHeld what holds every cloud start: spawnHeld but for memory harm
+//   eligibility {eligible, spawnable, held, spawnHeld, cloudHeld, repairThrough}   what decideEligibility
+//                      decided; cloudHeld what holds every cloud start: spawnHeld but for memory harm;
+//                      repairThrough a red base's repair takes its own slot past the GitHub budget hold
 //   slots {plan, machine, repo, repoUnlocked, slots, machineLine, repoLine, memLine}
 //                      what decideSlots decided; machine is the stricter of the worker count
 //                      (machineLine) and the memory reservations (memLine, null where none are read)
@@ -127,7 +128,7 @@ export function* decideEligibility(s) {
       : `memory: ${m.avail.toFixed(1)}G available, in the §3b hold band (${m.hold}–${m.start}G) — holding spawns this pass ` +
         `(${running} running; a worker mid-suite will drain)`);
   }
-  if (s.health.budgetHold) yield say(null, 'stalled', `${s.health.budgetHold.text} (${running} running carry on)`);
+  if (s.health.budgetHold) yield say(null, 'stalled', `${s.health.budgetHold.text} (${running} running carry on; a red base's repair still starts)`);
   if (s.timedHold) yield say(null, 'stalled', `${s.timedHold} (${running} running carry on)`);
   for (const q of s.lockQueue?.queues ?? []) if (q.unread) yield say(null, 'stalled', q.line);
 
@@ -184,7 +185,11 @@ export function* decideEligibility(s) {
   // still holds everything else (`held`), but not the slots the chain's starts take.
   const spawnHeld = s.chain ? holdOf(true, false) : held === PACE_HELD && spawnable.length ? null : held;
   const cloudHeld = cloudHold === PACE_HELD && spawnable.length ? null : cloudHold;
-  yield { type: 'eligibility', eligible, spawnable, held, spawnHeld, cloudHeld, paced };
+  // The GitHub budget, where it alone holds every spawn, still lets a red base's repair take its own slot
+  // (decideSlots repairSlotDue): the merge driver merges nothing until the repair lands. Every other
+  // ticket stays held.
+  const repairThrough = spawnHeld != null && spawnHeld === s.health.budgetHold?.text && spawnable.some(isBaseRedRepair);
+  yield { type: 'eligibility', eligible, spawnable, held, spawnHeld, cloudHeld, paced, repairThrough };
 }
 
 // Config §3b Expedite label: with an expedited ticket ready to start on this computer (`s.expedite`,
@@ -304,12 +309,13 @@ export function decideSlots(s) {
 // A red base's repair ready to start on this computer (`s.expedite.repair`) never waits for a slot: with
 // none left by the counts above (the batch's own number, the §3b cap, the machine's and the repo's
 // budgets, a higher Batch priority's claim), it takes one slot above them all, its own alone. What holds
-// every spawn still holds it: the maintenance window, the memory gate, the usage pace, any spawn hold,
-// and a repo count made without its lock. A worker count of 0 is a pause, which this does not undo.
+// every spawn still holds it: the maintenance window, the memory gate, the usage pace, any spawn hold
+// but the GitHub budget's (`repairThrough`, decideEligibility), and a repo count made without its lock.
+// A worker count of 0 is a pause, which this does not undo.
 function repairSlotDue(s, slots, unlocked) {
   const lowMemory = !!s.memory && s.memory.start > 0 && s.memory.avail < s.memory.start;
   return !!s.expedite?.repair && slots <= 0 && !s.expedite.paced && s.concurrency > 0
-    && !s.maintHold && !s.spawnHeld && !lowMemory && !unlocked;
+    && !s.maintHold && (!s.spawnHeld || !!s.repairThrough) && !lowMemory && !unlocked;
 }
 
 // The slots a ticket worker may take: a base conflict fix worker still at it holds one of the batch's
