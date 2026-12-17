@@ -427,13 +427,6 @@ import {
   releasedHold,
 } from './failure-class.mjs';
 import {
-  defaultFull,
-  fallbackCall,
-  fallbackUnusable,
-  liveEmail,
-  loginUnusable,
-} from './fallback-login.mjs';
-import {
   addFindings,
   findingEntry,
   unreadableNote,
@@ -634,8 +627,10 @@ import { reclaimOrphans } from './lock-orphans.mjs';
 import {
   checkLogin as checkLoginNow,
   loginEnv,
+  loginUnusable,
   readSubscriptions,
   repoSubscription,
+  retiredFallbacks,
   sameAccount,
   signInCommand,
   subTitle,
@@ -941,7 +936,6 @@ import {
   unlinkArgs,
   worktreeRead,
 } from './pass/settle.mjs';
-import { shareHandoffStep } from './pass/share-handoff-run.mjs';
 import {
   FRESH_LOG_MS,
   FROM_ZERO,
@@ -997,6 +991,7 @@ import {
   trustPinned,
   tryWhat,
   unpushedIn,
+  untilText,
   verdictHandle,
 } from './pass/shared.mjs';
 import {
@@ -1377,8 +1372,12 @@ import {
   recordCloudUsage,
   recordSessions,
 } from './usage-ledger.mjs';
-import { limitModel } from './usage-limit.mjs';
 import {
+  limitModel,
+  limitName,
+} from './usage-limit.mjs';
+import {
+  fullWindow,
   newestReading,
   paceAt,
   usagePace,
@@ -1407,7 +1406,6 @@ import {
   reportCycles,
 } from './wait-graph.mjs';
 import {
-  fullUseOf,
   lockShareOf,
   nextCap,
   readMeminfo,
@@ -1884,86 +1882,24 @@ const loginReading = (login, recent) => newestReading({ files: [loginProbeLog(us
 // the two are signed in to one account, as they share its limits.
 const storedHoldLogin = (h, on) => ((l) => (sameAccount(on, l) ? on : l))(h.login_dir === undefined ? OWN_LOGIN : loginOf(h.login_dir));
 
-// A repo following the default whose computer names a Claude fallback login starts new sessions there
-// while the default is full (fallback-login.mjs), and on the default once it has room. The switch is kept in the queue's
-// login_fallback, with the limit it was for, so it holds until that limit lifts; one made at the switch share is judged afresh.
-const FALLBACK_LOGIN = !INHERITS && DEFAULT_LOGIN ? REPO_SUB.fallback ?? null : null;
-// The share of a window at which the switch happens (config §3b "Switch to the fallback login at %"), 100 while used to full.
-const SWITCH_AT = FALLBACK_LOGIN ? Full.switchAt(E.fallbackAt(), DEFAULT_LOGIN) : { pct: 100, bad: null, fullUntil: null };
-if (SWITCH_AT.bad) sayWait('rerun', `fallback login: ${SWITCH_AT.bad}`);
-let FALLBACK_CHECK = null;
 // `login`'s first-run prompts still to answer for this checkout, from its .claude.json, as
 // { why, fix }, or null with none (or no login).
 const cloudUntrusted = (login) => (login ? untrustedRepos(login, [{ checkout: MAIN }])[0] : null) ?? null;
-const FALLBACK = (() => {
-  const record = queue().login_fallback ?? null;
-  if (!FALLBACK_LOGIN) return fallbackCall({ fallback: null, record });
-  const stored = queue().usage_hold ?? null;
-  const storedLogin = stored ? storedHoldLogin(stored, DEFAULT_LOGIN) : null;
-  const limits = [
-    ...(stored && sameLogin(DEFAULT_LOGIN, storedLogin) ? [{ type: stored.type ?? 'unknown', resetsAt: stored.resets_at ?? null }] : []),
-    ...(record?.type && record.type !== 'pace' && Full.limitSwitch(record) ? [{ type: record.type, resetsAt: record.resets_at ?? null }] : []),
-  ];
-  const hold = limits.find((l) => !lifted(l, DEFAULT_LOGIN)) ?? null;
-  let reading = loginReading(DEFAULT_LOGIN);
-  // While new work runs on the fallback no worker starts on the default, so only a probe reads it again.
-  if (record && !hold && probeDue({ running: 0, reading, now: Date.now() }) && probeOnce(DEFAULT_LOGIN).ok) reading = loginReading(DEFAULT_LOGIN);
-  const full = defaultFull({ hold, reading, pace: Full.pacedFor(usagePace({ usage: reading.seven_day }), SWITCH_AT), at: SWITCH_AT.pct });
-  const usable = full.full ? fallbackUsable(full) : null;
-  return { ...fallbackCall({ def: DEFAULT_LOGIN, fallback: FALLBACK_LOGIN, full, usable, record, at: SWITCH_AT }), full, usable };
-})();
-// Why the fallback login cannot take new work, or null (fallbackCall's `usable`). A fallback signed in to
-// the default's own account shares its limits, so it has no room to give, and one at or past the switch
-// share itself would only be switched away from. `full` is defaultFull's answer: where the default only
-// reached the switch share (`full.share`) and so still has room, a fallback with first-run prompts
-// unanswered for this checkout takes no work either, as its workers would stall on them.
-function fallbackUsable(full = null) {
-  FALLBACK_CHECK = checkLogin(FALLBACK_LOGIN);
-  return fallbackUnusable({ fallback: FALLBACK_LOGIN, check: FALLBACK_CHECK, full, at: SWITCH_AT.pct, signIn: signInCommand(FALLBACK_LOGIN),
-    defEmail: () => DEFAULT_LOGIN.account ?? liveEmail(checkLogin(DEFAULT_LOGIN)),
-    untrusted: () => cloudUntrusted(FALLBACK_LOGIN), reading: () => loginReading(FALLBACK_LOGIN) });
+// New sessions start on the repo's subscription, never on a second Claude login: a Claude row an older
+// desk stored as `fallback` reads as unused, and is said once a batch. A switch record an older pass kept
+// (the queue's login_fallback) is cleared.
+{
+  const retired = retiredFallbacks(SUBS);
+  if (retired.length && !queue().fallback_retired_said) {
+    for (const l of retired) report.advanced.push(`login: ${l.name} is no longer a fallback: desk never moves work to a second Claude login; desk-env subscription fallback names other vendors`);
+    if (!DRY) q('set-batch', 'fallback_retired_said=true');
+  }
+  if (!DRY && queue().login_fallback != null) q('set-batch', 'login_fallback=null');
 }
-// What fallbackCall decided, said and kept in the queue's login_fallback. A move to the fallback says
-// what that login has still to answer for this checkout. Work moved there because the default is at its
-// limit (`full`, defaultFull's answer, not only past the switch share) notes that limit for the default's
-// probe (usage-probe.mjs noteLimit), as the workers it moves were what kept the default from being probed.
-function recordFallback(call, full) {
-  if (call.line) (call.held ? report.stalled : report.advanced).push(call.line);
-  const gap = call.line && call.on === 'fallback' ? cloudUntrusted(FALLBACK_LOGIN) : null;
-  if (gap) sayWait('step', `fallback login: ${gap.why}. Run this once in a terminal: ${gap.fix}`);
-  if (!DRY && call.record !== undefined) q('set-batch', `login_fallback=${JSON.stringify(call.record)}`);
-  if (!DRY && call.on === 'fallback' && full?.full && !full.share) noteLimit(DEFAULT_LOGIN, full.limit);
-}
-recordFallback(FALLBACK, FALLBACK.full);
-let ON_FALLBACK = FALLBACK.on === 'fallback';
 // Only a limit on the login new sessions start on holds the batch. One on another login, where a worker
-// started before the subscription changed or on the default before the fallback took over, holds that
-// worker alone.
-let REPO_LOGIN = ON_FALLBACK ? FALLBACK_LOGIN : DEFAULT_LOGIN;
+// started before the subscription changed, holds that worker alone.
+const REPO_LOGIN = DEFAULT_LOGIN;
 const onRepoLogin = (login) => sameLogin(REPO_LOGIN, login);
-// A limit this pass meets on the default after choosing it, at a refused preflight, a ticket's or the
-// base fix's worker found paused there, or a pacing probe's new reading, moves new work to the fallback
-// for the rest of the pass, as the next pass would; tried once a pass. `full` is defaultFull's answer,
-// read from the limit unless given. -> true when new work moved there.
-// Once pacing has been read (PACE_READ), it judged the default, and spawns after a switch would spend
-// the fallback, so a fallback past its own pacing headroom takes no new work: the pass holds as before.
-let midPassTried = false;
-let PACE_READ = false;
-const fallbackPaced = () => Full.pastPacing(usagePace({ usage: loginReading(FALLBACK_LOGIN).seven_day }));
-// Whether this pass may still try the fallback: there is one, new work is not on it yet, and no try
-// was made this pass.
-const mayFallBack = () => !!FALLBACK_LOGIN && !ON_FALLBACK && !FALLBACK.held && !midPassTried;
-function fallBackMidPass(limit, full = defaultFull({ hold: limit })) {
-  if (!mayFallBack()) return false;
-  midPassTried = true;
-  const usable = fallbackUsable() ?? (PACE_READ ? fallbackPaced() : null);
-  const call = fallbackCall({ def: DEFAULT_LOGIN, fallback: FALLBACK_LOGIN, full, usable, record: queue().login_fallback ?? null, at: SWITCH_AT });
-  recordFallback(call, full);
-  if (call.on !== 'fallback') return false;
-  ON_FALLBACK = true;
-  REPO_LOGIN = FALLBACK_LOGIN;
-  return true;
-}
 
 // Report only: the files a finished worker changed outside its triaged scope, kept on the ticket for
 // the batch total. The ticket proceeds as it would anyway. A malformed §4 Incidental paths row is said
@@ -1988,11 +1924,9 @@ const personStall = (line) => { report.stalled.push(line); report.personStalls.p
 // The logins and preflight state pass/start-login.mjs reads off the context, each read at the call, as
 // this pass sets some later or changes them as it runs.
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
-  inherits: INHERITS, ownLogin: OWN_LOGIN, repoSub: REPO_SUB, repoGo: REPO_GO, subs: SUBS, fallbackLogin: FALLBACK_LOGIN, bin: BIN,
+  inherits: INHERITS, ownLogin: OWN_LOGIN, repoSub: REPO_SUB, repoGo: REPO_GO, subs: SUBS, bin: BIN,
   goFullWhy: (go) => { const a = subscriptionAccount(go.model, go.key_file); return a.why ? null : subscriptionFullWhy(a.sub, a.limit); },
-  checkLogin, personStall, shOut, probeOnce, onRepoLogin, fallBackMidPass,
-  get onFallback() { return ON_FALLBACK; },
-  get fallbackCheck() { return FALLBACK_CHECK; },
+  checkLogin, personStall, shOut, probeOnce, onRepoLogin,
   get health() { return HEALTH; },
   get main() { return MAIN; },
   get models() { return models; },
@@ -2635,17 +2569,14 @@ const cloudLoginOf = (c) => (c.login && 'config_dir' in c.login ? loginOf(c.logi
 // " on login <name> (<email>)": the account a message to cloud session `c` went on, for its report line.
 const cloudOn = (c) => ` on login ${c.login?.name ?? cloudLoginOf(c).name}${c.login?.email ? ` (${c.login.email})` : ''}`;
 // Why a fix try is not sent to cloud session `c`, or null (issue-1965): its login is not the one new work
-// starts on (REPO_LOGIN), and is past the switch share (config §3b "Switch to the fallback login at %";
-// with no fallback login, its limit): the default while new work runs on the fallback, which this pass
-// moved there for that, or any other login whose newest reading puts it there. A message there would run
-// on a login new work has moved off, at its limit. Another login with no reading is not held, and with no
-// login for new work (REPO_LOGIN null) nothing is: no new writer could take the try.
+// starts on (REPO_LOGIN), and its newest reading has it at a limit. A message there would run on a login
+// new work has moved off, at its limit. Another login with no reading is not held, and with no login for
+// new work (REPO_LOGIN null) nothing is: no new writer could take the try.
 function cloudLoginPast(c) {
   const login = cloudLoginOf(c);
   if (!login || !REPO_LOGIN || sameLogin(REPO_LOGIN, login)) return null;
-  if (ON_FALLBACK && sameLogin(DEFAULT_LOGIN, login)) return `login ${login.name} is ${FALLBACK.full?.full ? FALLBACK.full.why : 'past the switch to the fallback'}`;
-  const full = defaultFull({ reading: loginReading(login), at: SWITCH_AT.pct });
-  return full.full ? `login ${login.name} is ${full.why}` : null;
+  const w = fullWindow(loginReading(login), Date.now());
+  return w ? `login ${login.name} is at ${limitName(w.type)}${untilText(w)}` : null;
 }
 
 // Deletes `branch` on origin, pinned to `sha`, where config §3 branch-delete is `yes`.
@@ -3021,7 +2952,7 @@ runSteps({
     const preLogin = stored?.preflight ? storedHoldLogin(stored, REPO_LOGIN) : null;
     const waiting = Object.values(tickets).filter((t) => t.state === 'triaged' && t.resume === 'usage' && t.session_id && !runsInCloud(t))
       .map((t) => ({ key: t.key, login: loginOf(loginDirOf(t)) }));
-    return { tickets, holds: [...usageHolds], waiting, moves: FALLBACK_LOGIN ? ON_FALLBACK : pausedLoginMoveOn(E.machineValue(PAUSED_LOGIN_MOVE_KEY)), canFallBack: mayFallBack(), fallbackLogin: mayFallBack() ? FALLBACK_LOGIN : null, stored, preLogin, repoLogin: REPO_LOGIN, fallback: ON_FALLBACK ? FALLBACK_LOGIN.name : null, now: Date.now() };
+    return { tickets, holds: [...usageHolds], waiting, moves: pausedLoginMoveOn(E.machineValue(PAUSED_LOGIN_MOVE_KEY)), retired: retiredFallbacks(SUBS), stored, preLogin, repoLogin: REPO_LOGIN, now: Date.now() };
   },
   decide: decideUsageLimit,
   handlers: {
@@ -3053,16 +2984,10 @@ runSteps({
     },
     'keep-holds': (a) => { const keep = new Set(a.keys); usageHolds.splice(0, usageHolds.length, ...usageHolds.filter((h) => keep.has(h.key))); },
     lifted: (a) => lifted(a.limit, a.login),
-    // A limit holding the default moves new work to the fallback, where the fallback can take it; the
-    // workers paused on the default then move to fresh sessions there.
-    'fall-back': (a) => (fallBackMidPass(a.limit) ? REPO_LOGIN : null),
     'usage-hold': (a) => { USAGE_HOLD = a.hold; },
   },
   report,
 });
-
-PASS_CLOCK.mark('the switch share'); // ---- each worker still on the default past it hands off (pass/share-handoff-run.mjs)
-runSteps(shareHandoffStep({ queue, logins: { def: DEFAULT_LOGIN, fallback: FALLBACK_LOGIN, on: ON_FALLBACK, full: FALLBACK.full, pct: SWITCH_AT.pct }, onDefault: (t) => !runsInCloud(t) && sameLogin(DEFAULT_LOGIN, loginOf(loginDirOf(t))), stateDir: STATE, dry: DRY, handlers: PHASE_HANDLERS, report }));
 
 PASS_CLOCK.mark('batch notes'); // ---------------------------------------------------------
 if (notes.length) appendNotes(notes, STATE);
@@ -5500,11 +5425,13 @@ if (!HEALTH.reviewer && !DRY) for (const t of all.filter((x) => x.gate_hold)) { 
 // blind: at most once per PROBE_EVERY_MS on that login, so a probe whose output carries no reading
 // is not repeated every pass, but joining one started under a minute ago that is still running
 // (noReadingProbeDue). A probe that succeeds leaves a reading that lasts the recent window.
-let PACE_LOGIN = REPO_LOGIN ?? OWN_LOGIN;
-let PACE_NAME = PACE_LOGIN.configDir ? PACE_LOGIN.name : 'default';
+const PACE_LOGIN = REPO_LOGIN ?? OWN_LOGIN;
+const PACE_NAME = PACE_LOGIN.configDir ? PACE_LOGIN.name : 'default';
 const paceReading = () => loginReading(PACE_LOGIN);
+// When the default is used to full (desk-q's f on Usage), or null.
+const FULL_UNTIL = DEFAULT_LOGIN ? Full.untilOf(DEFAULT_LOGIN) : null;
 // Pacing on READING, lifted while it is the default's and the default is used to full (pacedFor).
-const paceOf = () => Full.pacedFor(usagePace({ usage: READING.seven_day }), sameLogin(PACE_LOGIN, DEFAULT_LOGIN) && SWITCH_AT);
+const paceOf = () => Full.pacedFor(usagePace({ usage: READING.seven_day }), sameLogin(PACE_LOGIN, DEFAULT_LOGIN) ? FULL_UNTIL : null);
 let READING = paceReading();
 let PACE = paceOf();
 let paceProbe = '';
@@ -5526,18 +5453,6 @@ else if (noReading || (PACE.hold && !PACE.bad && probeDue({ running: running.len
     paceProbe = `; the probe call for a new reading failed (${p.why}), so the last reading stands`;
   }
 }
-// A reading past the pacing headroom on the default, found here rather than at the start of the pass,
-// moves new work to the fallback as the start-of-pass check would have (fallBackMidPass); pacing then
-// reads the fallback, the login those spawns would spend.
-if (PACE.hold && !PACE.bad && !ON_FALLBACK && fallBackMidPass(null, defaultFull({ pace: PACE }))) {
-  PACE_LOGIN = REPO_LOGIN;
-  PACE_NAME = PACE_LOGIN.configDir ? PACE_LOGIN.name : 'default';
-  READING = paceReading();
-  PACE = paceOf();
-  paceProbe = '';
-  paceProbeFailed = null;
-}
-PACE_READ = true;
 // "No recent data" names the login it read, so a reading kept under another login is not mistaken for
 // none, and why a probe for one failed: with no reading nothing holds, so no stall line would say it.
 const PACE_BLIND_NOW = /^usage: no recent data/.test(PACE.line);
@@ -6162,35 +6077,23 @@ function worktreeUnpushed(t) {
 // LOCAL_SPARE lets them. A fix try sent to its session takes neither.
 // While the login cloud sessions start on has a first-run prompt to answer for this checkout, a start
 // there would wait on it: none is cloud-able, so they run here. That login is the one new work starts on
-// (REPO_LOGIN), the fallback too while new work runs there, so it is read as each ticket's
-// turn comes, and a switch mid-pass moves it. A cloud start the fallback failed this pass
-// (CTX.fallbackCloudFailed) reads the same: the rest run here, on the fallback, never in the cloud on the
-// default. Nor does one start on a default past its switch share whose fallback could take no new work
-// (fallbackCall's `held`), since a cloud session cannot pause at the limit and resume as a local worker
-// does: those run here as well. -> { why, fix } (fix null with nothing to run), or null.
+// (REPO_LOGIN). -> { why, fix } (fix null with nothing to run), or null.
 const CLOUD_GAPS = new Map();
-const DEFAULT_PAST = !INHERITS && FALLBACK.held && FALLBACK.usable
-  ? { why: `default login ${DEFAULT_LOGIN.name} is ${FALLBACK.full.why}, and fallback login ${FALLBACK_LOGIN.name} ${FALLBACK.usable}`, fix: null } : null;
 // The repo's subscription, the installed release or a start refused Auto this pass (CTX.cloudModeRefused, DS-1220) keeps every session here (pass/start-cloud.mjs).
 const REPO_CLOUD_GAP = repoCloudGap(REPO_SUB, REPO_GO);
 function cloudGap() {
   if (REPO_CLOUD_GAP || CTX.cloudModeRefused) return REPO_CLOUD_GAP ?? CTX.cloudModeRefused;
-  if (!INHERITS && ON_FALLBACK && CTX.fallbackCloudFailed) return CTX.fallbackCloudFailed;
-  if (DEFAULT_PAST && !ON_FALLBACK) return DEFAULT_PAST;
   const k = loginKey(REPO_LOGIN);
   if (!CLOUD_GAPS.has(k)) CLOUD_GAPS.set(k, cloudUntrusted(REPO_LOGIN));
   return CLOUD_GAPS.get(k);
 }
 // Said once a pass for each gap, where a cloud-eligible ticket meets it. A gap with a command to run is
-// the person's step; the default past its share waits on a usage reset; the rest (a failed fallback start,
-// a first-run prompt with nothing to run) the next pass reads again.
+// the person's step; the rest (a first-run prompt with nothing to run) the next pass reads again.
 const cloudGapSaid = new Set();
 function sayCloudGap(gap) {
   if (!gap || cloudGapSaid.has(gap.why)) return;
   cloudGapSaid.add(gap.why);
-  const fb = !INHERITS && ON_FALLBACK ? ` on fallback login ${FALLBACK_LOGIN.name}, where new work runs, and none on the default instead` : '';
-  const cause = gap.fix ? 'step' : gap === DEFAULT_PAST ? 'usage-reset' : 'rerun';
-  sayWait(cause, `cloud sessions: none starts this pass${fb}, ${gap.why}, so its cloud-eligible tickets run on this computer${fb ? ` on ${FALLBACK_LOGIN.name}` : ''}${gap.fix ? `. Run this once in a terminal: ${gap.fix}` : ''}`);
+  sayWait(gap.fix ? 'step' : 'rerun', `cloud sessions: none starts this pass, ${gap.why}, so its cloud-eligible tickets run on this computer${gap.fix ? `. Run this once in a terminal: ${gap.fix}` : ''}`);
 }
 const cloudStartable = (t) => !cloudGap() && (startsInCloud(t) || cloudFixOf(t) === 'new');
 if (spawnable.some((t) => startsInCloud(t) || cloudFixOf(t) === 'new')) sayCloudGap(cloudGap());
@@ -6539,12 +6442,10 @@ if (process.env.AUTOPILOT_WORKER_CAP !== 'off' && MACHINE_CAP != null && !DRY) (
   // The cap is the machine's, so busy counts every repo's local workers this pass can read, not only
   // this batch's.
   const localElsewhere = otherRepos.filter((o) => o.q).reduce((n, o) => n + runningIn(o.q, o.unstarted), 0);
-  // A default login used fully before its reset holds a raise only by its limit (worker-cap.mjs fullUseOf).
-  const fullUse = fullUseOf({ fallback: FALLBACK_LOGIN, switchAt: SWITCH_AT, paceOnDefault: sameLogin(PACE_LOGIN, DEFAULT_LOGIN) });
   const reading = {
     busy: running.length + localElsewhere + SLOTS_SNAP.ownBaseFix + SLOTS_SNAP.auditWorkers,
     ready: spawnableLocal.length, availGb: mem.availGb, swapGb: mem.swapGb, lockShare: lockShareOf(LOCK_QUEUE),
-    usage: usageOf(READING.seven_day, Date.parse(PASS_AT), { fullUse }), openPrs, personUse: PERSON.inUse === true,
+    usage: usageOf(READING.seven_day, Date.parse(PASS_AT)), openPrs, personUse: PERSON.inUse === true,
   };
   const prev = readCapState(profilePath);
   const { state, change } = nextCap(prev, reading, rows, lim.cap, PASS_AT, lim.def);
@@ -6599,8 +6500,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
       'stop-row': (a) => { recordBaseStopRow(BASE_FIX_KEY, bf?.running, { resume: a.resume }); },
       'fix-login': (a) => loginOf(loginDirOf({ key: BASE_FIX_KEY, login: a.login })),
       lifted: (a) => lifted(a.limit, a.login),
-      // A fix worker paused on the default, with a fallback that takes new work over: nothing holds.
-      'usage-hold': (a) => { if (fallBackMidPass(a.hold)) return true; USAGE_HOLD = a.hold; return false; },
+      'usage-hold': (a) => { USAGE_HOLD = a.hold; },
       'usage-stop': () => { usageStop = true; },
       'origin-sha': (a) => sh('git', ['-C', MAIN, 'rev-parse', '--verify', '-q', `origin/${a.branch}`], { tolerant: true }) || null,
       // A base push moves its PRs' merge state and the base's refs (a sync that pushed nothing keeps the PR reads), and syncBase runs git without sh or shOut.
@@ -7843,9 +7743,8 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // Codex repo (freshPick): its login is that subscription's again, or it waits for it.
   pick = freshPick(CTX, pick, { stage: resumed.stage, fixing: !!(t.fix && !t.fix.finished) });
   if (!pick) { loginRefused.push(t.key); launch.end('no_login', { preflight: null, pre: null }); continue; }
-  // Refused at the usage limit: preflightHitLimit runs once per refused preflight. Refused on the
-  // default, with new work moved to the fallback, this ticket starts there instead (limitPreflight);
-  // otherwise the batch holds.
+  // Refused at the usage limit: preflightHitLimit runs once per refused preflight, and the batch holds
+  // (limitPreflight).
   const started = limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, rowModel, text?.text));
   const refusedAt = { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre };
   if (started.noLogin) { launch.end('no_login', refusedAt); continue; }
@@ -10741,7 +10640,7 @@ if (!DRY) {
   try { down = new Set((GR.readRecord(E.repoStateOf(STATE)).outages ?? []).filter((o) => o?.to == null).map((o) => o.login)); } catch { /* none read as down */ }
   // A usage hold names which usage holds each ticket (stuck-time.mjs usageHoldCause).
   const causeFor = (t) => (spawnCause !== 'usage' ? spawnCause : ST.usageHoldCause({ type: USAGE_HOLD?.type ?? null, paced: held === PACE_HELD,
-    bothLogins: ON_FALLBACK, escalation: !!(t.fix && !t.fix.finished && t.fix.escalate) }));
+    escalation: !!(t.fix && !t.fix.finished && t.fix.escalate) }));
   const waits = [
     ...(spawnCause ? eligible.filter((r) => qEnd.tickets[r.key]?.state === 'triaged').map((r) => ({ key: r.key, cause: causeFor(qEnd.tickets[r.key]) })) : []),
     ...collisions.map((c) => ({ key: c.key, cause: 'collision' })),
