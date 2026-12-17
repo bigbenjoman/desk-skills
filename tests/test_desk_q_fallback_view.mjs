@@ -86,6 +86,8 @@ t('all full: the headline names which comes back first',
 t('all full: the chain line under says it too',
   text(M.fallbackRows(chainOf({ hold: { first_back: { vendor: 'claude', at: iso(18, 9, 0) } } }), FIXED))[1], '                        All full. Claude is back first, at Fri 09:00.');
 t('work on Claude: no fallback headline', M.fallbackHeadline(chainOf(), def, FIXED), null);
+t('turned off since the pass last ran: no fallback headline', M.fallbackHeadline(chainOf({ active: 'go' }, { on: false }), def, FIXED), null);
+t('its vendor taken out of the order since: no fallback headline', M.fallbackHeadline(chainOf({ active: 'go' }, { order: ['codex'] }), def, FIXED), null);
 
 // ---- the order editor
 let ed = M.orderEditor(chainOf({}, { order: ['codex'] }));
@@ -133,7 +135,7 @@ t('AC9 Usage shows the chain, off while the setting is unset', f.find((l) => l.s
 t('AC9 the keys offer o', f.slice(-3).join(' ').includes('o order'), true);
 await S.press('o');
 f = S.frame();
-t('AC9 o opens the editor in place of the notes', f.includes('  Order when Claude is full') && f.includes('› 2  OpenCode Go         on'), true);
+t('AC9 o opens the editor in place of the headline', f.includes('  Order when Claude is full') && f.includes('› 2  OpenCode Go         on'), true);
 t('AC9 its keys', f.at(-1).trimEnd() === '↑↓ choose · shift+↑↓ move · space on or off · enter save · esc cancel' || f.at(-2).includes('shift+↑↓ move'), true);
 await S.press('\x1b[A');
 await S.press(' ');
@@ -155,6 +157,18 @@ t('enter with nothing changed writes nothing', [f.join(' ').includes('Nothing ch
 await S.press('o');
 await S.press('\x1b');
 t('esc closes the editor', S.frame().includes('  Order when Claude is full'), false);
+await S.press('o');
+await S.press('\t');
+f = S.frame();
+t('tab closes the editor and goes on to the next view', [f.includes('  Order when Claude is full'), f[1].includes('7 What\'s new')], [false, true]);
+await S.press('6');
+await S.until((x) => x.some((l) => l.startsWith('  When Claude is full')));
+// A value desk cannot read: the chain warns, and enter in the editor writes it again as read.
+writeFileSync(env.DESK_MACHINE, readFileSync(env.DESK_MACHINE, 'utf8').replace(/^\| `vendor-fallback-order` \| `[^`]*`/m, '| `vendor-fallback-order` | `claude,go`'));
+await S.press('o');
+await S.press('\r');
+await S.until((x) => x.join(' ').includes('u undoes'));
+t('enter rewrites an order desk could not read', rowsOf(), ['off', 'go,codex']);
 
 // The pass's fallback state in the batch's state folder (~/.desk-autopilot/<slug>): the headline says where new work is.
 mkdirSync(join(H, '.desk-autopilot', SLUG), { recursive: true });

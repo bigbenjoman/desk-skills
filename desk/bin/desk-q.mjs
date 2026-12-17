@@ -119,6 +119,7 @@ import {
   availableGiB,
   costsPath,
   releaseDirOf,
+  rereadChangedMachineProfile,
   setVendorFallback,
   subscriptionsPath,
 } from './desk-env.mjs';
@@ -535,7 +536,8 @@ export function interactive({
   // logins and subscription commands, its machine and repo settings (deskEnvWith), the Levers refresh
   // and the usage probe go through it. needs-you's list writes nothing, and its record rereads for
   // itself (recordAnswer).
-  const ended = (cb) => (...a) => { rereadAll(); return cb(...a); };
+  // The fallback chain (chainNow) is read again after any of them too: it reads the subscriptions.
+  const ended = (cb) => (...a) => { chainRead = null; rereadAll(); return cb(...a); };
   const endsReread = (run) => (args, cb) => run(args, ended(cb));
   loginsWith = endsReread(loginsWith);
   subscriptionWith = endsReread(subscriptionWith);
@@ -1434,6 +1436,7 @@ export function interactive({
   function chainNow(now) {
     if (chainRead && now - chainRead.at < CHAIN_EVERY_MS && now >= chainRead.at) return chainRead.chain;
     let chain = null;
+    try { rereadChangedMachineProfile(); } catch { /* read as last read */ }
     try { chain = fallbackChain({ state: newestFallbackState(withOthers(repos).flatMap((x) => (x.batches ?? [x]).map((b) => b.stateDir))), now }); } catch { /* unreadable: no chain line */ }
     chainRead = { at: now, chain };
     return chain;
@@ -1442,7 +1445,10 @@ export function interactive({
   function openOrder() {
     if (saving) { msg = 'Still saving the last change.'; return; }
     drop = null; menu = null; msg = '';
-    order = orderEditor(chainNow(clock()));
+    chainRead = null;
+    const chain = chainNow(clock());
+    if (!chain) { msg = 'The fallback setting could not be read, so it cannot be changed here. desk-env subscription fallback says why.'; return; }
+    order = orderEditor(chain);
   }
   // The fallback rows written as desk-env subscription fallback writes them (desk-env.mjs
   // setVendorFallback): `args` [{ on, order }], answered as a desk-env run is.
@@ -1455,15 +1461,25 @@ export function interactive({
   const fallbackSaid = ({ on, order: o }) => (!on ? 'Fallback is off. When Claude is full, its repos wait for the reset.'
     : !o.length ? 'Fallback is on, but no vendor is in use. When Claude is full, its repos wait for the reset.'
       : `When Claude is full, new coding work now goes to ${o.map((v) => ({ go: 'OpenCode Go', codex: 'Codex' })[v]).join(', then ')}, then waits.`);
+  // A key while the editor is open: true where it was the editor's. ←→, tab and q close it and go on to
+  // do what they do anywhere, as the other Usage menus' do (listKey).
   function orderInput(str, key) {
-    const was = orderSaved(orderEditor(chainNow(clock())));
+    if (['left', 'right', 'tab'].includes(key.name) || str === 'q' || (str === 'R' && newer)) { order = null; msg = ''; return false; }
     const k = orderKey(order, str, key);
-    if (k === 'close') { order = null; msg = ''; return; }
-    if (k !== 'save') return;
+    if (k === 'close') { order = null; msg = ''; return true; }
+    if (k !== 'save') return true;
     const next = orderSaved(order);
     order = null;
-    if (was.on === next.on && was.order.join() === next.order.join()) { msg = 'Nothing changed.'; return; }
+    // Compared with, and undone to, the setting as it stands now, read afresh: another terminal or the
+    // Desk app may have changed it while the editor was open.
+    chainRead = null;
+    const now = chainNow(clock());
+    if (!now) { msg = 'Not saved: the fallback setting could not be read. desk-env subscription fallback says why.'; return true; }
+    const was = orderSaved(orderEditor(now));
+    // A value desk could not read is written again as read, so enter clears the warning.
+    if (!now.problem && was.on === next.on && was.order.join() === next.order.join()) { msg = 'Nothing changed.'; return true; }
     saveLogin([next], `✓ ${fallbackSaid(next)} u undoes.`, { args: [was], said: `✓ Back as it was. ${fallbackSaid(was)}`, run: fallbackWith }, fallbackWith);
+    return true;
   }
   function menuKey(str, key) {
     const m = screen?.menu;
@@ -1806,7 +1822,8 @@ export function interactive({
   function onMouse(b, x, y) {
     if (done || !layout || cmd != null || picking || ask || resolveOpen() || actOpen()) return;
     if (b === 64 || b === 65) return onKey(undefined, { name: b === 64 ? 'up' : 'down' });
-    if (help) return;
+    // A click leaves the open order editor alone; the wheel moves its choice, as ↑↓ do.
+    if (help || order) return;
     if ((b & ~(4 | 8 | 16)) !== 0) return;
     const col = x - 1, line = y - 1;
     const hit = (parts) => parts.find((p) => col >= p.from && col < p.end);
@@ -1976,7 +1993,7 @@ export function interactive({
     }
     if (drop && usageTab() && dropKey(str, key)) return draw();
     if (menu && usageTab() && menuKey(str, key)) return draw();
-    if (order && usageTab()) { orderInput(str, key); return draw(); }
+    if (order && usageTab() && orderInput(str, key)) return draw();
     // On a repo's Queue the selected ticket moves within its own batch; on a ticket's screen, that
     // ticket. On a Timeline or By day nothing moves: the order is set on the Queue, and the dates follow.
     const queueView = (view.kind === 'repo' && tab === 'queue') || view.kind === 'ticket';

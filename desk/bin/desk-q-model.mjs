@@ -4271,9 +4271,11 @@ function usageParts(repos, { now = Date.now(), width = null, checked = null, add
   const rows = [subTable, fallbackRows(fallback, now, w), repoRows].filter((b) => b.length).flatMap((b, i) => [...(i ? [{ line: '' }] : []), ...b]);
   const following = u.following;
   const choosing = picking || adding?.tool === GO;
-  const head = choosing ? ['Adding a subscription. It starts unused for both coding and reviews.', '']
+  // The order editor takes the headline's place, so it is on screen however far the rows scroll.
+  const head = order ? [...orderLines(order, fallback, t.all.find(codesAll), w), '']
+    : choosing ? ['Adding a subscription. It starts unused for both coding and reviews.', '']
     : [...(fallbackHeadline(fallback, t.all.find(codesAll), now, w) ?? leadLines('', usageHeadline(t, now).segs, w)), ''];
-  const panel = order ? orderLines(order, fallback, t.all.find(codesAll), w) : picking ? pickPanel(picking, w) : adding?.tool === GO ? goAddPanel(adding, w) : adding?.tool === 'claude' ? addAccountPanel(adding, w) : adding ? addPanel(adding, w) : null;
+  const panel = picking ? pickPanel(picking, w) : adding?.tool === GO ? goAddPanel(adding, w) : adding?.tool === 'claude' ? addAccountPanel(adding, w) : adding ? addPanel(adding, w) : null;
   if (panel) return { head, rows, foot: ['', ...panel], following, defaults };
   const all = t.all;
   const key = t.claude.length <= 1 && t.codex.length <= 1
@@ -4315,10 +4317,12 @@ function firstBack(chain, now) {
 // otherwise, when the usual headline says what codes. `def` is the coding default's row.
 export function fallbackHeadline(chain, def, now, w = 104) {
   const st = chain?.state;
-  if (!chain || !st) return null;
+  // The pass's last state, as far as the setting still stands: turned off, or its vendor taken out of
+  // the order since, it says nothing (the chain line says what happens now).
+  if (!chain?.on || !st) return null;
   const claude = def?.tool === 'claude' ? subRuns(def) : [['Claude', BOLD]];
   const used = def?.tool === 'claude' && def.limit ? ` has used its ${limitWord(def.limit.type) ?? 'usage'} allowance.` : ' is at its usage limit.';
-  if (st.active === 'go' || st.active === 'codex') {
+  if ((st.active === 'go' || st.active === 'codex') && chain.order.includes(st.active)) {
     const back = fbWhen(st.claude_back_at, now);
     return [...leadLines('', [['▲ ', WARN], ...claude, [used, null]], w),
       ...leadLines('  ', [['New coding work is on ', null], [fbLabel(chain, st.active), BOLD], [back ? ` until ${back}.` : ' until Claude has room again.', null]], w),
