@@ -237,6 +237,17 @@ export function TypedConfirm({ title, body, word, keep, confirm, runs, onConfirm
   );
 }
 
+// An on/off switch: `locked` shows it but takes no flip.
+export function Switch({ on, locked = false, label, onFlip }) {
+  return (
+    <button type="button" role="switch" aria-checked={on} aria-label={label} aria-disabled={locked || undefined}
+      onClick={locked ? undefined : onFlip}
+      className={`relative mt-px inline-flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors motion-reduce:transition-none ${on ? 'bg-foreground' : 'bg-muted ring-1 ring-inset ring-border'} ${locked ? 'cursor-not-allowed opacity-60' : ''}`}>
+      <span aria-hidden="true" className={`size-4 rounded-full bg-background shadow-sm transition-transform motion-reduce:transition-none ${on ? 'translate-x-4' : ''}`} />
+    </button>
+  );
+}
+
 // With `ms` it dismisses itself after that long; with `onUndo` it offers Undo.
 export function Toast({ text, onDismiss, onUndo = null, failed = false, ms = 0 }) {
   useEffect(() => {
