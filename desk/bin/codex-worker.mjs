@@ -216,6 +216,8 @@ let keptWorkers = null;
 const keptNow = () => (keptWorkers && Date.now() - keptWorkers.at < REGISTRY_KEEP_MS ? keptWorkers.value : null);
 const keep = (value, at) => { keptWorkers = { at, value }; return value; };
 export const readWorkersKept = () => keptNow() ?? keep(readWorkers(), Date.now());
+// Drops the kept answer, so the next read asks the registry: after a session is known to have started or ended.
+export const forgetWorkers = () => { keptWorkers = null; };
 export async function readWorkersFresh() {
   const at = Date.now();
   return keptNow() ?? keep(await readWorkersAsync(), at);

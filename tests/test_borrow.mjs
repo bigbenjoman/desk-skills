@@ -139,7 +139,10 @@ t('issue-1938 AC3 borrowing off with nothing to start, a high claim filling the 
   const path = process.env.PATH;
   mkdirSync(join(T, 'registry'), { recursive: true });
   process.env.PATH = `${join(T, 'registry')}:${path}`;
-  const registry = (list) => writeFileSync(join(T, 'registry', 'claude'), `#!/bin/sh\necho '${JSON.stringify(list)}'\n`, { mode: 0o755 });
+  // A new registry drops the answer kept from the last read (codex-worker.mjs REGISTRY_KEEP_MS), as
+  // that time passing would.
+  const { forgetWorkers } = await import(join(BIN, 'codex-worker.mjs'));
+  const registry = (list) => { writeFileSync(join(T, 'registry', 'claude'), `#!/bin/sh\necho '${JSON.stringify(list)}'\n`, { mode: 0o755 }); forgetWorkers(); };
   repo('acme__hi', { conc: '1 / 4', share: 1, ready: 1, priority: 'high' });
   repo('acme__c', { conc: '8 / 8', share: 8, running: 8 });
   registry([{ sessionId: 'live-1' }]);

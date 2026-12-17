@@ -297,9 +297,9 @@ import {
 import { requeueStage } from './handoff.mjs';
 import {
   STAGE_TAIL,
+  endedNormally,
   logStage,
   tailText,
-  triageEnd,
   workerSaidDone,
 } from './harvest.mjs';
 import {
@@ -474,6 +474,7 @@ import { benchedModels } from './usage-files.mjs';
 import {
   limitName,
   limitWord,
+  usageLimit,
 } from './usage-limit.mjs';
 import {
   WINDOW_LABELS,
@@ -1307,7 +1308,18 @@ export const throughOnRecord = (q, p) => blockerThrough(q.tickets?.[p], () => pr
 // writes <state>/triage/<KEY>.log as it runs, and a ticket in no live queue row is not admitted yet. A log
 // untouched for TRIAGE_LIVE_MS, or whose last session ended (endedNormally), is a triage that ended. Sorted keys, [] with none.
 export const TRIAGE_LIVE_MS = 5 * 60 * 1000;
-// Every triage log in `dir`: [{ key, at, end }], `at` its mtime, `end` harvest.mjs triageEnd's.
+// Its last 64 KB holds the result line and the usage-limit event before it.
+const TRIAGE_TAIL = 64 * 1024;
+// How the triage log `file` ended: null while it runs, else { limit, resetsAt } (usage-limit.mjs), limit
+// true where Claude refused it at a limit it never resumed from. Read again only once it changes
+// (parse-cache.mjs).
+const triageEnd = (file) => parsedFile('triage end', file, () => {
+  let text = '';
+  try { text = tailText(file, TRIAGE_TAIL); } catch { /* unread: taken as running */ }
+  const l = /** @type {{ kind: string, resumed?: boolean, resetsAt?: number | null } | null} */ (usageLimit(text).last);
+  return l?.kind === 'limit' && !l.resumed ? { limit: true, resetsAt: l.resetsAt } : endedNormally(text) ? { limit: false } : null;
+});
+// Every triage log in `dir`: [{ key, at, end }], `at` its mtime, `end` triageEnd's.
 function readTriageLogs(dir) {
   let names;
   try { names = readdirSync(dir); } catch { return []; }

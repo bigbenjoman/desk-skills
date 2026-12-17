@@ -19,6 +19,10 @@ export function cacheRound(now = Date.now()) {
   return round;
 }
 
+// Drops the whole cache at the next read, as FULL_PARSE_MS passing does: after a change this process made
+// itself, so the next build parses every file afresh whatever its stamp says.
+export const forgetParsed = () => { since = -Infinity; };
+
 // `path`'s identity as the cache compares it: its inode, mtime and size, or '-' where it cannot be
 // stat'd (missing included).
 export function fileStamp(path) {

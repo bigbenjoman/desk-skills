@@ -1044,8 +1044,10 @@ t('DS-187 AC6 (DS-218) the lane rationale, the files in scope and never-runs-wit
 t('DS-187 AC7 a ticket nothing waits on has no Holding up line', fieldsOf(lines(Q.ticketScreen(mixed(), 'M-5', { width: 120, now: FIXED }))).includes('Holding up'), false);
 
 // DS-1165: a merged ticket's page shows when it shipped, each time with its deployment link whole.
+// A loaded queue is shared by every build until its file changes (parse-cache.mjs), so the merged M-5 is
+// set on a copy of it, never on the queue the later screens read.
 const shippedRepo = mixed();
-shippedRepo.q.tickets['M-5'] = { ...shippedRepo.q.tickets['M-5'], state: 'done', merged_at: new Date(FIXED - 7_200_000).toISOString(), result: { pr: 9 } };
+shippedRepo.q = { ...shippedRepo.q, tickets: { ...shippedRepo.q.tickets, 'M-5': { ...shippedRepo.q.tickets['M-5'], state: 'done', merged_at: new Date(FIXED - 7_200_000).toISOString(), result: { pr: 9 } } } };
 const shipLink = (where) => `https://github.com/acme/mixed/actions/runs/1234567890/job/9876543210?deployment=${where}`;
 writeFileSync(join(shippedRepo.stateDir, 'post-merge.jsonl'), ['staging', 'prod'].map((target) => JSON.stringify({ kind: 'shipped', target, ticket: 'M-5', pr: 9,
   [`${target}_at`]: new Date(FIXED - 3_600_000).toISOString(), url: shipLink(target) })).join('\n'));

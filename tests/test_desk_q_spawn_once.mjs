@@ -158,6 +158,9 @@ const Q = await import('../desk/bin/desk-q.mjs');
 const { profileOf, profileLines } = await import('../desk/bin/desk-q-profile.mjs');
 const { READING, savedFrame, savedReads, startFile, viewKey } = await import('../desk/bin/desk-q-start.mjs');
 const { askedKeys, readsOut } = await import('../desk/bin/build-memo.mjs');
+// The registry's answer is kept about 10 s across builds (codex-worker.mjs REGISTRY_KEEP_MS): each build
+// here counts its own registry read, so the kept answer is dropped before it, as if that time had passed.
+const { forgetWorkers } = await import('../desk/bin/codex-worker.mjs');
 // Nothing is held: askedKeys lists every read asked while reads are held, and is empty otherwise.
 const holding = () => askedKeys().length > 0;
 // AC2's budget for one view built from a shell; the stubbed commands here cost far less than real ones.
@@ -175,6 +178,7 @@ for (const argv of [['--plain', '--all'], ['--json', 'home', '--all'], ['--plain
   rmSync(startFile(), { force: true });
   for (const pass of ['first', 'second']) {
     rmSync(CALLS, { force: true });
+    forgetWorkers();
     syncStarts.length = 0;
     guarding = true;
     const p = await profileOf(() => Q.settledRun(argv, { now: NOW }));
@@ -206,6 +210,7 @@ const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;
 const shown = () => output.buf.split('\x1b[H').at(-1).replace(ANSI, '');
 const until = async (ok, ms = 3000) => { const end = Date.now() + ms; while (!ok() && Date.now() < end) await new Promise((r) => setTimeout(r, 5)); return ok(); };
 rmSync(CALLS, { force: true });
+forgetWorkers();
 syncStarts.length = 0;
 guarding = true;
 const ui = Q.interactive({ input, output, start: { kind: 'overview', all: true }, exit() {}, opener() {}, refreshMs: 600000, probeMs: 600000,
