@@ -441,6 +441,8 @@ t('DS-1696 AC3 the row\'s plan sets the limit, from the newest report\'s plan ta
 t('DS-1696 AC3 a plan\'s own entry for the model stands over its windows', G.subscriptionLimit({ ...subA, plan: 'Go Plus' }, { rows: benchRows, plansOf: tables }).limit, 45);
 t('DS-1696 AC3 and the reading measures the windows against it', G.goReading({ sub: subB, entries: goLines, limit: G.subscriptionLimit(subB, { rows: benchRows, plansOf: tables }), benchKey: keyA, now }).monthly.size, 12);
 t('DS-1696 a row with no plan still reads the table of the report that ran its model', G.subscriptionLimit({ ...subA, plan: null }, { rows: benchRows, plansOf: tables }).limit, 5);
+t('DS-1696 AC3 a row with a plan and no model yet still takes that plan\'s limit', JSON.stringify(G.subscriptionLimit({ ...subB, model: null, plan: 'go' }, { rows: benchRows, plansOf: tables })), JSON.stringify({ limit: 12, plan: 'Go' }));
+t('DS-1696 a row with neither a plan nor a model says it has no model', G.subscriptionLimit({ ...subB, model: null, plan: null }, { rows: benchRows, plansOf: tables }).why, 'it codes with no model yet');
 t('DS-1696 a plan the table no longer names falls back to that too', G.subscriptionLimit({ ...subA, plan: 'Go Ultra' }, { rows: benchRows, plansOf: tables }).limit, 5);
 t('DS-1696 AC4 the Go plans a table names, an OpenCode provider\'s or one serving a Go model', Q.goPlans(goTable).map((p) => p.plan).join(', '), 'Go, Go Plus');
 t('DS-1696 the newest report naming a plan table is read', G.newestPlans([...benchRows, { report: 'r3', arms: [] }], tables).path, 'new.json');

@@ -55,12 +55,13 @@ export function newestPlans(rows = readResults(), plansOf = loadPlans) {
 
 // The monthly limit of subscription `sub`'s model: its row's plan's, where the newest bench report's
 // plan table names that plan, else as the bench gate reads it, from the plan table of the newest bench
-// report that ran the model.  -> { limit, plan } | { why }
+// report that ran the model. A row with a plan and no model yet still takes its plan's limit (the plan
+// row's own windows, as no entry serves a model it has not named).  -> { limit, plan } | { why }
 export function subscriptionLimit(sub, { rows = null, plansOf = loadPlans } = {}) {
-  if (!sub.model) return { why: 'it codes with no model yet' };
   const read = rows ?? readResults();
   const own = sub.plan ? goPlanLimit(newestPlans(read, plansOf), sub.plan, sub.model) : null;
   if (own) return own;
+  if (!sub.model) return { why: 'it codes with no model yet' };
   const st = benchStanding(sub.model, read);
   if (!st.report) return { why: st.why };
   const { arm, ...limit } = standingLimit(sub.model, st, plansOf);
