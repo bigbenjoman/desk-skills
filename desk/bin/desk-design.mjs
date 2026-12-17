@@ -101,7 +101,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -219,6 +219,8 @@ function walkFiles(dir, base = dir) {
 // `remote` (it needs the network to render).
 // `blobs` maps each asset id the boards use to its saved path, and `copyFrom` maps a saved path to
 // the snapshot file it comes from where the two differ: an asset, or support.js from dc-runtime.js.
+// `lacks` is the part of `missing` only the artifact serves, never among its published files: each
+// support.js path with no dc-runtime.js beside it ({runtime}) and each asset id ({asset}).
 export function collect(src) {
   const all = walkFiles(src);
   const shallowest = (name) => all.filter(name).sort((a, b) => a.split(sep).length - b.split(sep).length || a.length - b.length)[0];
@@ -230,7 +232,7 @@ export function collect(src) {
   const home = dirname(canvasRel ?? deckRel ?? page);
   const files = new Set([canvasRel, deckRel].filter(Boolean));
   const queue = all.filter((f) => /\.html?$/i.test(f) && (home === '.' || f.startsWith(home + sep)));
-  const missing = []; const remote = [];
+  const missing = []; const remote = []; const lacks = [];
   const deck = deckRel ? readJson(join(src, deckRel)) : null;
   const slides = deckSlides(deck);
   for (const id of slides) {
@@ -255,7 +257,7 @@ export function collect(src) {
       if (blobs[id]) continue;
       const at = assetAt.get(id);
       if (!at) {
-        if (!noAsset.has(id)) { noAsset.add(id); missing.push(`asset ${id} (from ${from} as /_blob/${id}: read it from the artifact by its id)`); }
+        if (!noAsset.has(id)) { noAsset.add(id); lacks.push({ asset: id }); missing.push(`asset ${id} (from ${from} as /_blob/${id}: read it from the artifact by its id)`); }
         continue;
       }
       const rel = join(home, 'assets', `${id}${assetExt(join(src, at))}`);
@@ -272,6 +274,7 @@ export function collect(src) {
       if (rel.startsWith('..') || isAbsolute(rel)) { missing.push(`${ref} (from ${from}: outside the snapshot)`); continue; }
       if (!existsSync(join(src, rel)) || !statSync(join(src, rel)).isFile()) {
         if (basename(rel) === 'support.js' && runtime) { files.add(rel); copyFrom[rel] = runtime; continue; }
+        if (basename(rel) === 'support.js' && !lacks.some((l) => l.runtime === rel)) lacks.push({ runtime: rel });
         missing.push(`${rel} (from ${from})`); continue;
       }
       if (files.has(rel)) continue;
@@ -285,7 +288,7 @@ export function collect(src) {
     for (const u of scriptLoads(readFileSync(join(src, copyFrom[f] ?? f), 'utf8'))) if (!remote.includes(u)) remote.push(u);
   }
   const dropped = keepRest(src, all, files, copyFrom);
-  return { canvas: canvasRel, deck: deckRel, kind, slides, home, files: [...files].sort(), missing, remote, blobs, copyFrom, dropped };
+  return { canvas: canvasRel, deck: deckRel, kind, slides, home, files: [...files].sort(), missing, lacks, remote, blobs, copyFrom, dropped };
 }
 
 // The keep rule. Every other file in the snapshot is kept too (scripts, styles, fonts, canvas and
@@ -648,6 +651,58 @@ export function restoreBinaries(dir, { state } = {}) {
   for (const f of lacking) { mkdirSync(dirname(join(dir, f)), { recursive: true }); copyFileSync(from(f), join(dir, f)); }
   return lacking;
 }
+
+// Whether a link names a claude.ai artifact (a Claude Design project or a published page), which
+// serves the runtime and assets a copy may lack.
+export function isArtifactUrl(u) {
+  try { const x = new URL(String(u)); return /(^|\.)claude\.ai$/i.test(x.hostname) && ARTIFACT_PATH.test(x.pathname); } catch { return false; }
+}
+
+// Completes a copy whose only missing files are those `collect` lists as `lacks`, laid out as save
+// lays them: `runtime` (the artifact's dc-runtime.js) at each support.js path the boards load, and
+// each of `assets` (id -> bytes) as <home>/assets/<id><ext> with the boards pointed at it.
+// Returns the files written.
+export function fillCopy(dir, { runtime = null, assets = {} } = {}) {
+  const { home, lacks } = collect(dir);
+  const wrote = [];
+  for (const l of lacks) {
+    if (l.runtime && runtime) { mkdirSync(dirname(join(dir, l.runtime)), { recursive: true }); writeFileSync(join(dir, l.runtime), runtime); wrote.push(l.runtime); }
+    if (l.asset && assets[l.asset]) {
+      const bare = join(dir, home, 'assets', l.asset);
+      mkdirSync(dirname(bare), { recursive: true });
+      writeFileSync(bare, assets[l.asset]);
+      const rel = join(home, 'assets', `${l.asset}${assetExt(bare)}`);
+      if (join(dir, rel) !== bare) renameSync(bare, join(dir, rel));
+      wrote.push(rel);
+    }
+  }
+  const { files, blobs } = collect(dir);
+  for (const f of files.filter((x) => TEXT.has(extname(x).toLowerCase()))) {
+    const text = readFileSync(join(dir, f), 'utf8');
+    const local = localiseBlobs(text, f, blobs);
+    if (local !== text) writeFileSync(join(dir, f), local);
+  }
+  return wrote.sort();
+}
+
+// The artifact reader migrate uses: desk never reads claude.ai, so what a session read of the artifact
+// with the Artifact tool, its snapshot under <state>/designs/, supplies the runtime and assets a copy
+// lacks. -> {ok: true, runtime, assets} | {ok: false, why}
+export const snapshotReader = (state) => (url, { runtime = false, assets = [] }) => {
+  const snap = state ? snapshotOf(state, url) : null;
+  if (!snap) return { ok: false, why: `no snapshot of it under ${state ? join(state, 'designs') : 'the state folder'}: read the artifact there in an interactive session (/desk-design), then migrate again` };
+  const all = walkFiles(snap);
+  const find = (match) => all.filter(match).sort((a, b) => a.length - b.length)[0];
+  const rt = runtime ? find((f) => basename(f) === RUNTIME) ?? find((f) => basename(f) === 'support.js') : null;
+  const got = {}; const absent = [];
+  for (const id of assets) {
+    const at = find((f) => basename(f).replace(/\.[^.]*$/, '').toLowerCase() === id);
+    if (at) got[id] = readFileSync(join(snap, at)); else absent.push(`asset ${id}`);
+  }
+  if (runtime && !rt) absent.unshift(RUNTIME);
+  if (absent.length) return { ok: false, why: `its snapshot at ${snap} lacks ${absent.join(', ')}: read them from the artifact into it in an interactive session (/desk-design), then migrate again` };
+  return { ok: true, runtime: rt ? readFileSync(join(snap, rt)) : null, assets: got };
+};
 
 // ---- import (a design's HTML export) -----------------------------------------------------------
 

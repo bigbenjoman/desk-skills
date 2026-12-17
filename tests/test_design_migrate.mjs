@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { migrate, classify, ticketState, foldersOn, mergedReader, MERGED_LIMIT, RETIRE_DAYS } from '../desk/bin/design-migrate.mjs';
-import { checkCopy, designsOnRefs } from '../desk/bin/desk-design.mjs';
+import { checkCopy, collect, designsOnRefs, snapshotReader } from '../desk/bin/desk-design.mjs';
 import { findPlaywright, importPlaywright } from '../desk/bin/find-playwright.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -249,6 +249,64 @@ t('ticketState: a ticket Jira cannot return is unknown', st('DS-404'), 'unknown'
   t('mergedReader: the default limit reads the whole history, not the background window', MERGED_LIMIT > 1000, true);
 }
 
+// A copy saved before save copied support.js and /_blob/ assets: completed from its artifact through the
+// reader, or kept saying why it could not be.
+const FILLED = join(T, 'filled');
+{
+  const fOrigin = join(T, 'fill.git');
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', fOrigin]);
+  const F = join(T, 'f');
+  execFileSync('git', ['clone', '-q', fOrigin, F], { stdio: 'ignore' });
+  const ID = 'ab'.repeat(16);
+  const PNG = Buffer.concat([Buffer.from([0x89]), Buffer.from('PNG\r\n\x1a\n'), Buffer.alloc(8)]);
+  const lacking = (name, url) => {
+    put(join(F, DIR, name, 'source.json'), JSON.stringify({ url, version: '1', dir: name, tickets: [{ key: 'DS-1', boards: [] }] }));
+    put(join(F, DIR, name, 'project/canvas.json'), JSON.stringify({ boards: { 'Board.dc.html': { w: 800, title: 'Board' } } }));
+    put(join(F, DIR, name, 'project/Board.dc.html'), `<script src="./support.js"></script><img src="/_blob/${ID}"><p>${name}</p>`);
+  };
+  lacking('FILL', 'https://claude.ai/design/p/FILL');
+  lacking('NOLINK', 'https://example.com/boards/NOLINK');
+  lacking('READFAIL', 'https://claude.ai/design/p/READFAIL');
+  git(F, 'add', '-A'); git(F, 'commit', '-q', '-m', 'd'); git(F, 'push', '-q', 'origin', 'main');
+  const asked = [];
+  const artifact = (url, need) => {
+    asked.push(`${url.split('/').pop()}:${need.runtime}:${need.assets.join(',')}`);
+    return url.endsWith('READFAIL') ? { ok: false, why: 'signed out of claude.ai' } : { ok: true, runtime: 'window.DC = 1;', assets: { [ID]: PNG } };
+  };
+  const shapeCheck = (at) => { const s = collect(at); return s.missing.length ? { ok: false, why: `missing ${s.missing.join(', ')}` } : { ok: true }; };
+  const ghF = fakeGh([]);
+  const rf = await migrate({ root: F, dir: DIR, defaultBranch: 'main', visibility: 'private', ticket, check: shapeCheck, gh: ghF, artifact, now: NOW });
+  git(F, 'fetch', '-q', 'origin', '+refs/desk/designs/*:refs/desk/designs/*');
+  const ls = (ref) => git(F, 'ls-tree', '-r', '--name-only', ref).split('\n').join(' ');
+  t('fill: the reader is asked only for an artifact link, for the runtime and each asset', asked.sort().join(' '), `FILL:true:${ID} READFAIL:true:${ID}`);
+  t('fill AC1: the ref holds the runtime as support.js and the asset under assets/', ls('refs/desk/designs/FILL'), `project/Board.dc.html project/assets/${ID}.png project/canvas.json project/support.js source.json`);
+  t('fill AC1: the board is pointed at the saved asset', git(F, 'show', 'refs/desk/designs/FILL:project/Board.dc.html').includes(`src="assets/${ID}.png"`), true);
+  t('fill AC1: the completed copy is in the delete PR', rf.prs.find((p) => p.base === 'main')?.deleted.join(' '), 'FILL');
+  t('fill AC2: no artifact link keeps the folder, saying the files cannot be read without one', rf.kept.find((k) => k.name === 'NOLINK')?.why.includes('names no Claude Design artifact to read them from'), true);
+  const failWhy = rf.kept.find((k) => k.name === 'READFAIL')?.why ?? '';
+  t('fill AC3: a failed read keeps the folder, naming the link and the failure', `${failWhy.includes('https://claude.ai/design/p/READFAIL')} ${failWhy.includes('signed out of claude.ai')}`, 'true true');
+  // AC4: a folder an earlier migrate published incomplete gets the completed copy as the ref's newest commit.
+  const before = git(F, 'rev-parse', 'refs/desk/designs/READFAIL');
+  asked.length = 0;
+  const rf2 = await migrate({ root: F, dir: DIR, defaultBranch: 'main', visibility: 'private', ticket, check: shapeCheck, gh: fakeGh([]), artifact: (u, n) => (asked.push(u), { ok: true, runtime: 'window.DC = 1;', assets: { [ID]: PNG } }), now: NOW });
+  git(F, 'fetch', '-q', 'origin', '+refs/desk/designs/*:refs/desk/designs/*');
+  const after = git(F, 'rev-parse', 'refs/desk/designs/READFAIL');
+  t('fill AC4: the completed copy is the ref\'s newest commit, after the incomplete one', `${git(F, 'rev-parse', `${after}^`) === before} ${ls(after).includes('project/support.js')}`, 'true true');
+  t('fill: a re-run publishes only the copy it completed now', rf2.published.join(' '), 'READFAIL');
+  mkdirSync(FILLED, { recursive: true });
+  execFileSync('sh', ['-c', `git -C '${F}' archive refs/desk/designs/FILL | tar -x -C '${FILLED}'`]);
+  // snapshotReader: the snapshot a session read supplies them; none, or one lacking them, says so.
+  const S = join(T, 'state');
+  put(join(S, 'designs/DS-1/source.json'), JSON.stringify({ url: 'https://claude.ai/design/p/FILL', version: '2' }));
+  put(join(S, 'designs/DS-1/artifact-type/dc-runtime.js'), 'rt');
+  put(join(S, 'designs/DS-1/_blob/' + ID), PNG);
+  const read = snapshotReader(S);
+  const got = read('https://claude.ai/design/p/FILL', { runtime: true, assets: [ID] });
+  t('snapshotReader: the snapshot\'s runtime and asset', `${got.ok} ${String(got.runtime)} ${got.assets[ID]?.length}`, `true rt ${PNG.length}`);
+  t('snapshotReader: no snapshot of the artifact says where to read it', read('https://claude.ai/design/p/OTHER', { runtime: true, assets: [] }).why.startsWith(`no snapshot of it under ${join(S, 'designs')}`), true);
+  t('snapshotReader: a snapshot lacking an asset names it', read('https://claude.ai/design/p/FILL', { runtime: false, assets: ['cd'.repeat(16)] }).why.includes(`lacks asset ${'cd'.repeat(16)}`), true);
+}
+
 // checkCopy in a browser: a missing local file fails it naming the file; a remote load is refused,
 // not counted.
 const pw = findPlaywright();
@@ -271,6 +329,8 @@ else {
   t('checkCopy: a local file only a script loads, missing, fails in the browser naming it', `${bad.ok} ${bad.why.includes('could not load')} ${bad.why.includes('img/late.png')}`, 'false true true');
   t('checkCopy: a page that paints nothing fails', `${blank.ok} ${blank.why}`, 'false index.html painted nothing');
   t('checkCopy writes nothing into the folder', existsSync(join(C, 'good/screens')), false);
+  const filled = await checkCopy(FILLED, { chromium });
+  t('fill AC1: the completed copy renders offline', `${filled.ok} ${filled.why ?? ''}`, 'true ');
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
