@@ -4,7 +4,7 @@ import { useRead } from './connection.jsx';
 import { Frame } from './frame.jsx';
 import { Queue } from './queue.jsx';
 import { Repos } from './repos.jsx';
-import { CAP_BYTES, client, FORMAT, FRESH_MS, idbStore, newClient, oldestShown, overCap, restoreSaved, saves } from './resources.js';
+import { CAP_BYTES, client, FORMAT, FRESH_MS, idbStore, newClient, oldestShown, overCap, remember, restoreSaved, savedBody, saves, SNAPSHOT_KEY } from './resources.js';
 import { json } from './test-server.js';
 import { TicketPage } from './ticket.jsx';
 import { Tray } from './tray.jsx';
@@ -84,6 +84,19 @@ describe('the saved copy', () => {
     const idb = { open: (name) => { opened.push(name); const req = {}; queueMicrotask(() => req.onerror?.()); return req; } };
     await idbStore(undefined, idb).all().catch(() => {});
     expect(opened).toEqual([`desk-resources-v${FORMAT}`]);
+  });
+
+  it('the last snapshot a window remembered is there in the next window, before the server answers or with it stopped', async () => {
+    const store = memoryStore();
+    const c = newClient();
+    const p = await restoreSaved({ c, store, writeMs: 0 });
+    remember(SNAPSHOT_KEY, { at: '2026-11-22T10:07:00.000Z', rev: 7 }, c);
+    await p.flush();
+    p.stop();
+    const next = newClient();
+    const q = await restoreSaved({ c: next, store, writeMs: 0, waitMs: 1000 });
+    q.stop();
+    expect(savedBody(SNAPSHOT_KEY, next)).toEqual({ at: '2026-11-22T10:07:00.000Z', rev: 7 });
   });
 
   it('a saved read shown past its freshness window is labelled with when it was read, until the server answers', async () => {
