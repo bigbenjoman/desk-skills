@@ -6,7 +6,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseMac, parseLinux, propose, renderProfile, parseProfile, hardwareChanges, sizingChanges, countCpuList, rewrittenSizing, sizesProposed, sizingOverrides, isOverride, sizingSettingError, sizingWarnings, profileProblems, localDay, readProfile, benchSettingError } from '../desk/bin/machine.mjs';
+import { parseMac, parseLinux, propose, renderProfile, parseProfile, hardwareChanges, sizingChanges, countCpuList, rewrittenSizing, sizesProposed, sizingOverrides, isOverride, sizingSettingError, sizingWarnings, profileProblems, localDay, readProfile, benchSettingError, vendorOrderOf } from '../desk/bin/machine.mjs';
 import { applyCap } from '../desk/bin/pass/worker-cap-run.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -378,6 +378,33 @@ t('DS-987 AC14 and machine detect names no admission row', /lock-admission|light
     JSON.stringify([ok.code, sizing['person-baseline-gb']?.value, sizing['person-baseline-cpu']?.value, sizing['person-baseline-gb']?.why.startsWith(`calibrated ${localDay()}: median 3 GB of `), sizing['person-use']?.value]),
     JSON.stringify([0, '3.5', '1.3', true, 'on']));
   t('DS-1062 a bad flag is refused before sampling', cal('--margin', '100').code, 2);
+}
+// ---- the vendor fallback: its order row, and desk-env subscription fallback
+t('vendor order unset is go,codex', vendorOrderOf(undefined).order.join(), 'go,codex');
+t('vendor order keeps the order given', vendorOrderOf(' Codex, go ').order.join(), 'codex,go');
+t('vendor order none is empty', vendorOrderOf('none').order.length, 0);
+t('vendor order refuses claude', /Claude is always first/.test(vendorOrderOf('claude,go').problem), true);
+t('vendor order refuses a vendor twice', /go is named twice: one subscription per vendor/.test(vendorOrderOf('go,go').problem), true);
+t('vendor order refuses another word, reading as go,codex', `${/"kimi" is not a vendor/.test(vendorOrderOf('kimi').problem)} ${vendorOrderOf('kimi').order.join()}`, 'true go,codex');
+t('vendor-fallback is an on/off lever', benchSettingError('vendor-fallback', 'yes') != null && benchSettingError('vendor-fallback', 'on') == null, true);
+t('vendor-fallback-order is checked as the order', benchSettingError('vendor-fallback-order', 'go,go') != null && benchSettingError('vendor-fallback-order', 'codex') == null, true);
+t('a hand-edited order row is a profile problem', profileProblems({ sizing: { 'vendor-fallback-order': { value: 'claude' } } }).some((p) => /the order reads as go,codex/.test(p)), true);
+{
+  const fbMachine = join(T, 'fallback-machine.md');
+  const subsRoot = join(T, 'no-subscriptions');
+  const fb = (...a) => { try { return { code: 0, out: execFileSync('node', [BIN, 'subscription', 'fallback', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, DESK_CONFIG: join(T, 'absent.md'), DESK_CONFIG_ROOT: subsRoot, DESK_MACHINE: fbMachine, HOME: T } }).trim() }; } catch (e) { return { code: e.status, out: String(e.stderr).trim() }; } };
+  t('fallback says the pass does not act on it yet', /^saved; the pass starts acting on it in a later desk release/m.test(fb().out), true);
+  const first = (r) => r.out.split('\n')[0];
+  t('fallback is off when unset, keeping the default order', first(fb()), 'fallback: off; when Claude is full, its repos wait for the reset (order kept: go,codex)');
+  t('fallback codex,go turns it on in that order, naming each one used or skipped', /^fallback: when Claude is full, new coding work goes to (#\d+ )?Codex.*, then OpenCode Go \(none on this computer, so skipped\), then waits$/.test(first(fb('codex,go'))), true);
+  t('fallback off keeps the order', first(fb('off')), 'fallback: off; when Claude is full, its repos wait for the reset (order kept: codex,go)');
+  t('fallback on brings the order back', /goes to (#\d+ )?Codex.*, then OpenCode Go/.test(fb('on').out), true);
+  const held = readFileSync(fbMachine, 'utf8');
+  for (const [v, why] of [['go,go', 'go is named twice'], ['claude,go', 'Claude is always first'], ['kimi', '"kimi" is not a vendor']]) {
+    const r = fb(v);
+    t(`fallback ${v} is refused, nothing written`, `${r.code} ${r.out.includes(why)} ${/nothing changed/.test(r.out)} ${readFileSync(fbMachine, 'utf8') === held}`, '4 true true true');
+  }
+  t('fallback none leaves no vendor', first(fb('none')), 'fallback: on, but no vendor is listed, so when Claude is full its repos wait for the reset');
 }
 
 // DS-1725 every writer of the profile holds one lock from its read to its write. Another process plays
