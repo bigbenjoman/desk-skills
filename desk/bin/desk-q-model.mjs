@@ -234,6 +234,7 @@ import {
   when,
   wquantile,
 } from './desk-q-eta.mjs';
+import * as FB from './desk-q-fallback.mjs';
 import {
   jsonCommand,
   limitJson,
@@ -4156,14 +4157,13 @@ function addPanel(a, w) {
   ];
 }
 
-// -> { head, rows, foot, following, defaults }: the line under the tabs; the subscriptions' table, a
-// heading row and a row per subscription; then with one login per tool an offer to add one, with accounts
-// pinned the account lines, a note per login desk won't use and for logins with no reading, and when they
-// were read. While a login is being added (`adding`), its row waits, unused, and the foot says how to sign
-// it in. `following` names the repos on the Claude default; `defaults` is each role's default row's `sub`
-// (loginRow), null with none. `selected` is the selected row's id. `refused` ({ id, text }) is why c or
-// r could not use a row, which that row shows.
-function usageParts(repos, { now = Date.now(), width = null, checked = null, adding = null, picking = null, drop = null, menu = null, refused = null, selected = null } = {}) {
+// -> { head, rows, foot, following, defaults }: the line under the tabs; the subscriptions' table, the vendor fallback's
+// line (`fallback`, fallbackChain's; desk-q-fallback.mjs) and the repos; then with one login per tool an offer to add one,
+// with accounts pinned the account lines, a note per login desk won't use and for logins with no reading, and when they were
+// read. While a login is being added (`adding`), its row waits, unused, and the foot says how to sign it in; while the order
+// editor is open (`order`) it is the head. `following` names the repos on the Claude default; `defaults` is each role's
+// default row's `sub` (loginRow), null with none. `selected` is the selected row's id. `refused` ({ id, text }) is why c or r could not use a row.
+function usageParts(repos, { now = Date.now(), width = null, checked = null, adding = null, picking = null, drop = null, menu = null, refused = null, selected = null, fallback = null, order = null } = {}) {
   const u = usageTable(repos, now, checked, adding ? [adding.login.dir, adding.first?.next.dir].filter(Boolean) : []);
   const t = { ...u, claude: u.claude.filter((x) => !isAdding(adding, x)), codex: u.codex.filter((x) => !isAdding(adding, x)), all: u.all.filter((x) => !isAdding(adding, x)) };
   const w = width ?? 104;
@@ -4188,11 +4188,11 @@ function usageParts(repos, { now = Date.now(), width = null, checked = null, add
   const under = waiting.length ? [{ line: '' }, ...waitingLines(waiting, now, w)] : d || busy ? [] : [repoHint()];
   const repoRows = u.repos.length
     ? [repoUseHead(), ...u.repos.flatMap((r) => (r === x ? [row(r), ...dropdownRows(d)] : [row(r)])), ...under] : [];
-  const rows = [subTable, repoRows].filter((b) => b.length).flatMap((b, i) => [...(i ? [{ line: '' }] : []), ...b]);
+  const rows = [subTable, FB.fallbackRows(fallback, now, w), repoRows].filter((b) => b.length).flatMap((b, i) => [...(i ? [{ line: '' }] : []), ...b]);
   const following = u.following;
   const choosing = picking || adding?.tool === GO;
-  const head = choosing ? ['Adding a subscription. It starts unused for both coding and reviews.', '']
-    : [...leadLines('', usageHeadline(t, now).segs, w), ''];
+  const head = order ? [...FB.orderLines(order, fallback, t.all.find(codesAll), w), ''] : choosing ? ['Adding a subscription. It starts unused for both coding and reviews.', '']
+    : [...(FB.fallbackHeadline(fallback, t.all.find(codesAll), now, w) ?? leadLines('', usageHeadline(t, now).segs, w)), ''];
   const panel = picking ? pickPanel(picking, w) : adding?.tool === GO ? goAddPanel(adding, w) : adding?.tool === 'claude' ? addAccountPanel(adding, w) : adding ? addPanel(adding, w) : null;
   if (panel) return { head, rows, foot: ['', ...panel], following, defaults };
   const all = t.all;
@@ -6867,4 +6867,4 @@ export { LABEL, cut, cutSegs, wrap, stateStamp, stateStampAsync, countOf, epicSh
   timelineParts, daysParts, epicsParts, SUPPLIER_LABEL, SUPPLIER_BILL, costsParts, costNameOf, supplierParts, parkedBadge,
   openLeversPage, leversDue, U_NAME, accountOf, holdsByAccount, loginLabel, checkKey, sameAccountAs, unusable, pickKeys, DROP_IN, DROP_W, R_ROLE, addingName,
   usageParts, otherLines, overviewParts, hhmm, repoParts, logPath, ticketParts, isWrite, isCommand, LOCAL_KINDS, target, apply, supervisorState,
-  checkFlags, loadOrRefuse, scopeWord };
+  checkFlags, loadOrRefuse, scopeWord, leadLines, pad, planText, resetText, subRuns };
