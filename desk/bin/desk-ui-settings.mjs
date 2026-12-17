@@ -137,9 +137,10 @@ export async function readSubscriptionsView(now = Date.now()) {
     // desk's own reasons for rows it can't read: the page says the first, verbatim.
     const bad = readSubscriptions(E.subscriptionsPath()).errors ?? [];
     if (bad.length) return { file, error: `desk can't read ${file}: ${bad[0]}${bad.length > 1 ? ` (and ${bad.length - 1} more)` : ''}. Fix those rows first.` };
-    // The listing is read in a worker thread (desk-ui-events.mjs loadOffThread), off the server's requests.
-    const { Q, all } = await (await import('./desk-ui-events.mjs')).loadOffThread(now);
-    return subscriptionsView(Q.usageViewJson(all, { now }).logins, file);
+    // The logins are read in a worker thread (desk-ui-events.mjs loadOffThread): their readings walk every
+    // Codex rollout log and each batch's logs, which on the server's thread held its other requests.
+    const { usage } = await (await import('./desk-ui-events.mjs')).loadOffThread(now, { usage: now });
+    return subscriptionsView(usage.logins, file);
   } catch (e) {
     return { file, error: `desk can't read ${file}: ${String(e.message ?? e).split('\n')[0]}. Fix those rows first.` };
   }

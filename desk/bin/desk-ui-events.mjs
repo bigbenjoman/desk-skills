@@ -108,16 +108,19 @@ function readAll(Q, H, now) {
 // pass lock's holder): with `health` (a time), `health`, /api/health's answer at that time; with `home`
 // (a time), `home`, the Repos screen's rows and the machine's room (homeView); with `queue`
 // ({ id, at }), `queue`, that Queue's page and controls (queueView); with `ticket` ({ slug, key, at }),
-// `ticket`, that ticket's page (ticketView), whose wait and forecast ask ps as a Queue's slots do.
+// `ticket`, that ticket's page (ticketView), whose wait and forecast ask ps as a Queue's slots do; with
+// `usage` (a time), `usage`, every Claude and Codex login as the Usage view lists them (usageLogins),
+// whose readings walk every Codex rollout log and each batch's logs.
 let loadThread = null;
-export async function loadOffThread(now = Date.now(), { health = null, home = null, queue = null, ticket = null } = {}) {
-  const got = await (loadThread ??= offThread(import.meta.url, 'loadWire'))(now, health, { home, queue, ticket });
+export async function loadOffThread(now = Date.now(), { health = null, home = null, queue = null, ticket = null, usage = null } = {}) {
+  const got = await (loadThread ??= offThread(import.meta.url, 'loadWire'))(now, health, { home, queue, ticket, usage });
   const Q = await import('./desk-q-model.mjs');
   E.forgetReads(); // what the caller reads next itself (a config, the machine profile) is read again too
-  return { Q, all: Q.modelRepos(got.wire) ?? [], health: got.health, home: got.home ?? null, queue: got.queue ?? null, ticket: got.ticket ?? null };
+  return { Q, all: Q.modelRepos(got.wire) ?? [], health: got.health, home: got.home ?? null, queue: got.queue ?? null, ticket: got.ticket ?? null,
+    usage: got.usage ?? null };
 }
-// loadOffThread's read, run in its worker: { wire, health, home, queue, ticket }, each view null unless asked for.
-export async function loadWire(now, health, { home = null, queue = null, ticket = null } = {}) {
+// loadOffThread's read, run in its worker: { wire, health, home, queue, ticket, usage }, each view null unless asked for.
+export async function loadWire(now, health, { home = null, queue = null, ticket = null, usage = null } = {}) {
   const Q = await import('./desk-q-model.mjs');
   const H = health == null ? null : await import('./desk-ui-health.mjs');
   const B = ticket == null ? null : await import('./batches.mjs');
@@ -126,8 +129,13 @@ export async function loadWire(now, health, { home = null, queue = null, ticket 
     const repos = Q.loadRepos(now);
     return { wire: Q.modelWire(repos, now), health: H ? H.healthJson(repos, { now: health }) : null,
       home: home == null ? null : homeView(Q, repos, home), queue: queue == null ? null : queueView(Q, repos, queue.id, queue.at),
-      ticket: B ? ticketView(Q, B, repos, ticket) : null };
+      ticket: B ? ticketView(Q, B, repos, ticket) : null, usage: usage == null ? null : usageLogins(Q, repos, usage) };
   });
+}
+// Every Claude and Codex login at `now` as desk-q's Usage view lists them (desk-q-json.mjs usageViewJson's
+// `logins`), as plain data: { logins }.
+export function usageLogins(Q, repos, now) {
+  return JSON.parse(JSON.stringify({ logins: Q.usageViewJson(repos, { now }).logins }));
 }
 // Ticket `key`'s page (desk-q-json.mjs ticketPageJson) in the one batch of repo `slug` holding it, as
 // plain data: { page }, page null where no batch or more than one holds it (desk-ui.mjs holding says

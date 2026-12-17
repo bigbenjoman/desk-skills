@@ -507,12 +507,22 @@ pause(1500); for (;;) { fs.writeFileSync(process.argv[1], process.argv[2]); paus
   const real = { spawnSync: cp.spawnSync, execFileSync: cp.execFileSync, execSync: cp.execSync };
   const spawned = [];
   for (const [name, fn] of Object.entries(real)) cp[name] = function (bin, ...rest) { spawned.push(String(bin).split(sep).pop()); return fn.call(this, bin, ...rest); };
+  // And every folder this thread lists: the usage view's readings walk each Codex login's sessions folder
+  // (codex-usage.mjs rolloutLogs), which held the event loop for half a second a Subscriptions read.
+  const fs = createRequire(import.meta.url)('node:fs');
+  const realReaddir = fs.readdirSync;
+  const listed = [];
+  fs.readdirSync = function (dir, ...rest) { listed.push(String(dir)); return realReaddir.call(this, dir, ...rest); };
   syncBuiltinESMExports();
   const Q = await import(join(BINDIR, 'desk-q-model.mjs'));
   const { newBuild } = await import(join(BINDIR, 'build-memo.mjs'));
   newBuild(() => Q.homeJson(Q.loadRepos(Date.now()), { all: true, now: Date.now() }));
   const control = spawned.length;
-  // The install view's checkout: the clean clone (<DESK_HOME>/src), its origin/main one commit past the
+  // A Codex login's sessions folder (codex-usage.mjs rolloutLogs) or a batch's logs (usage-pace.mjs newestReading).
+  const sessionsOf = (dirs) => dirs.filter((d) => ['sessions', 'logs'].includes(d.split(sep).pop()));
+  listed.length = 0;
+  Q.usageViewJson(Q.loadRepos(Date.now()), { now: Date.now() });
+  const usageControl = sessionsOf(listed).length;  // The install view's checkout: the clean clone (<DESK_HOME>/src), its origin/main one commit past the
   // installed one, so the view asks git for both origin/main's head and the commits between them. The
   // release check is the test's own command, so no gh runs.
   const clone = join(env.DESK_HOME, 'src');
@@ -537,8 +547,12 @@ pause(1500); for (;;) { fs.writeFileSync(process.argv[1], process.argv[2]); paus
   const [repos, queue, none, ticket, queued, noTicket, install] = await Promise.all(['/api/repos', '/api/repos/acme__widgets', '/api/repos/acme__nobody',
     '/api/repos/acme__widgets/tickets/WID-1', '/api/repos/acme__widgets/tickets/WID-3', '/api/repos/acme__widgets/tickets/WID-99', '/api/settings/install']
     .map((p) => callPort(VIEW_PORT, 'GET', p, { headers: heads })));
+  listed.length = 0;
+  const subscriptions = await callPort(VIEW_PORT, 'GET', '/api/settings/subscriptions', { headers: heads });
+  const walked = sessionsOf(listed);
   const mine = [...spawned];
   for (const [name, fn] of Object.entries(real)) cp[name] = fn;
+  fs.readdirSync = realReaddir;
   syncBuiltinESMExports();
   viewServer.feed.stop();
   viewServer.close();
@@ -553,6 +567,10 @@ pause(1500); for (;;) { fs.writeFileSync(process.argv[1], process.argv[2]); paus
   t('AC3 the Repos screen\'s home and the Queue\'s page and controls come back from the worker thread whole',
     [repos.status, JSON.parse(repos.text).repos?.map((r) => r.slug).sort(), queue.status, Array.isArray(page.rows), page.controls && Object.keys(page.controls).sort(), none.status],
     [200, ['acme__gadgets', 'acme__widgets'], 200, true, ['cap', 'running', 'workers'], 404]);
+  t('control: the usage view built on this thread lists a Codex login\'s sessions or a batch\'s logs here', usageControl > 0, true);
+  const subs = JSON.parse(subscriptions.text);
+  t('AC3 Settings\' subscriptions are read from the worker thread whole, listing no sessions or logs folder on the server\'s thread',
+    [subscriptions.status, subs.error, Array.isArray(subs.rows) && subs.rows.length > 0, walked], [200, undefined, true, []]);
 }
 console.log(fails ? `\n${fails} failed` : '\nall passed');
 process.exit(fails ? 1 : 0);

@@ -4241,9 +4241,11 @@ function addPanel(a, w) {
 // were read. While a login is being added (`adding`), its row waits, unused, and the foot says how to sign
 // it in. `following` names the repos on the Claude default; `defaults` is each role's default row's `sub`
 // (loginRow), null with none. `selected` is the selected row's id. `refused` ({ id, text }) is why c or
-// r could not use a row, which that row shows.
-function usageParts(repos, { now = Date.now(), width = null, checked = null, adding = null, picking = null, drop = null, menu = null, refused = null, selected = null } = {}) {
-  const u = usageTable(repos, now, checked, adding ? [adding.login.dir, adding.first?.next.dir].filter(Boolean) : []);
+// r could not use a row, which that row shows. `table` is usageTable(repos, now)'s answer where the caller
+// already has it (desk-q-json.mjs usageViewJson), only with no `checked` and no `adding`: each build walks
+// every Codex rollout log and each batch's logs.
+function usageParts(repos, { now = Date.now(), width = null, checked = null, adding = null, picking = null, drop = null, menu = null, refused = null, selected = null, table = null } = {}) {
+  const u = table && !checked && !adding ? table : usageTable(repos, now, checked, adding ? [adding.login.dir, adding.first?.next.dir].filter(Boolean) : []);
   const t = { ...u, claude: u.claude.filter((x) => !isAdding(adding, x)), codex: u.codex.filter((x) => !isAdding(adding, x)), all: u.all.filter((x) => !isAdding(adding, x)) };
   const w = width ?? 104;
   const cols = usageCols(width);
