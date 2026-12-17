@@ -1,13 +1,29 @@
 // suite: pass limit chain: where new coding work goes while Claude is at its usage limit (DS-1724)
 // layer: L1
 // covers: desk/bin/pass/limit-chain.mjs desk/bin/fallback-state.mjs
-import { mkdtempSync, rmSync } from 'node:fs';
+import {
+  readFallbackState,
+  writeFallbackState,
+} from '../desk/bin/fallback-state.mjs';
+import { GO } from '../desk/bin/logins.mjs';
+import {
+  chainApplies,
+  chainTakes,
+  decideChain,
+  walkChain,
+} from '../desk/bin/pass/limit-chain.mjs';
+import {
+  chainPick,
+  reviewPick,
+  startPick,
+  taskPick,
+} from '../desk/bin/pass/start-login.mjs';
+import {
+  mkdtempSync,
+  rmSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { chainApplies, chainTakes, decideChain, walkChain } from '../desk/bin/pass/limit-chain.mjs';
-import { chainPick, reviewPick, startPick, taskPick } from '../desk/bin/pass/start-login.mjs';
-import { readFallbackState, writeFallbackState } from '../desk/bin/fallback-state.mjs';
-import { GO } from '../desk/bin/logins.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };

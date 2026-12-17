@@ -259,7 +259,7 @@ re-running a ticket from scratch.
   (`move-handoff.mjs`), whatever `paused-login-move` says, once nothing holds the repo's login; a
   worker still running there finishes its stage first.
 - **At a real Claude limit, new coding work can move to another vendor.** With `desk-env subscription
-  fallback` on, a repo coding on the Claude default walks its order (`pass/limit-chain.mjs`) while a
+  fallback` on, a repo coding on the Claude default walks its order (`desk/bin/pass/limit-chain.mjs`) while a
   limit holds its login: the first vendor usable (OpenCode Go's first row not off, with a model and its
   own limit clear; Codex's default login, signed in and not at its limit) takes new coding work, each
   vendor passed over named with why. Resumes, handoffs, fix and Fable tries, reviews and cloud sessions
