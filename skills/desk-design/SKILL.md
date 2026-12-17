@@ -239,7 +239,7 @@ not migrated. Then:
 - **Exit 3**: a repo was not migrated (an unreadable config, no repo root, a missing one, a root
   holding another repo's checkout, or its migrate failed), or left a delete PR unopened: name each
   with its reason. The others were migrated.
-- **A folder kept because its copy `lacks` a `support.js` or `/_blob/` assets** was saved before save
+- **A folder kept because its copy `lacks` a `support.js` or `/_blob/` assets** was saved before save <!-- prose-ok: a design artifact's files, not desk's -->
   copied them, and migrate reads them only from the artifact's snapshot under `$DESK_STATE/designs/`.
   Where the reason names the artifact link, read the files step 2 lists into
   `$DESK_STATE/designs/<FOLDER>/` of the repo that tracks the folder (`desk-env paths`, run in its
