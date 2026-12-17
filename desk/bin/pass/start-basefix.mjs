@@ -38,6 +38,7 @@ import {
   handoffPath,
   workerResumePath,
 } from '../handoff.mjs';
+import { offRetiredFallback, retiredFallbacks } from '../logins.mjs';
 import { limitName } from '../usage-limit.mjs';
 import { endpointStartWhy } from '../worker-endpoint.mjs';
 import { decideSlots } from './eligibility.mjs';
@@ -245,6 +246,22 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
   if (!wt) return fail(why ?? 'the base worktree is gone');
   const loginDir = loginDirOf({ key, login: ctx.bf.login });
   const login = loginOf(loginDir);
+  // Ends the try spending none (usage_moved), as the base sync ends one paused on a login new work has
+  // moved off (pass/batch-base.mjs), so the next conflict starts a try on the login new work starts on.
+  // A merge try whose push put the default branch it merged on origin's base settled that conflict, so
+  // the next one starts its tries afresh (base-fix.mjs liveTries), as the base sync's end of a try says.
+  const endUnspent = (outcome) => {
+    const trying = ctx.bf.tries?.[ctx.bf.tries.length - 1];
+    const landed = mergeTry(trying) && !!trying?.source && ctx.landed(trying.source);
+    const extra = { usage_moved: true, ...(landed ? { landed: true } : {}) };
+    endTry(outcome, wt, extra);
+    recordBaseStopRow(key, sid, { outcome, extra });
+    report.advanced.push(`${key}: ${outcome}; it spends no try, and the next starts on the login new work starts on`);
+  };
+  if (ctx.REPO_LOGIN && offRetiredFallback(retiredFallbacks(ctx.subs ?? {}), { login: ctx.bf.login }, login, ctx.REPO_LOGIN)) {
+    endUnspent(`${ended}, but its session lives on login ${login.name ?? login.dir}, which desk used as a Claude fallback and no longer uses, so it ends`);
+    return undefined;
+  }
   // A try started on an OpenCode Go subscription (spawnBaseFix) resumes on that subscription's key file
   // and model, whatever the repo codes on now, and needs no Claude sign-in, as resumeKilled's ticket does.
   const go = ctx.bf.go ?? null;
@@ -274,15 +291,7 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
     ctx.logPreflight(key, pre.cost);
     const limit = ctx.probeOnce(login)?.limit ?? null;
     if (limit) ctx.noteLimit(login, limit);
-    // A merge try whose push put the default branch it merged on origin's base settled that conflict, so
-    // the next one starts its tries afresh (base-fix.mjs liveTries), as the base sync's end of a try says.
-    const trying = ctx.bf.tries?.[ctx.bf.tries.length - 1];
-    const landed = mergeTry(trying) && !!trying?.source && ctx.landed(trying.source);
-    const outcome = `${ended}, but its resume was refused at ${limitName(limit?.type ?? 'unknown')}${limit ? untilText(limit) : ''} on login ${login.name ?? login.dir}, which new work has moved off, so it ends`;
-    const extra = { usage_moved: true, ...(landed ? { landed: true } : {}) };
-    endTry(outcome, wt, extra);
-    recordBaseStopRow(key, sid, { outcome, extra });
-    report.advanced.push(`${key}: ${outcome}; it spends no try, and the next starts on the login new work starts on`);
+    endUnspent(`${ended}, but its resume was refused at ${limitName(limit?.type ?? 'unknown')}${limit ? untilText(limit) : ''} on login ${login.name ?? login.dir}, which new work has moved off, so it ends`);
     return undefined;
   }
   if (pre.failure && ctx.envOutage(key, { pre })) { logPreflight(key, pre.cost); sayWait('slot', `${key}: claude cannot start on this computer (an environment outage); it waits to resume once a probe start succeeds`); return undefined; }

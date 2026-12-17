@@ -260,6 +260,23 @@ const limitCtx = (state, bf, repo, extra = {}) => {
   t('no repo login: the try is not ended', `${rec.ended.length} ${rec.stops.length}`, '0 0');
   t('no repo login: it waits on its own login, holding nothing', `${ctx.report.paused.length} ${ctx.usageStop} ${rec.logged.length}`, '1 false 1');
 }
+// DS-1724: a try paused on a login an older desk stored as `fallback` is never resumed there: it ends
+// before its preflight, spending none, unless that login is the repo's own subscription.
+{
+  const subs = { logins: [{ tool: 'claude', name: 'login-5', dir: LOGIN5.dir, stored: 'fallback' }] };
+  const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null };
+  const ended = 'exited at the 5-hour usage limit, which lifted';
+  let { state, wt } = dirs();
+  let { ctx, rec } = limitCtx(state, bf, LOGIN3, { subs });
+  await resumeBaseFix(ctx, { wt, why: null, ended, clear: {} });
+  const outcome = `${ended}, but its session lives on login login-5, which desk used as a Claude fallback and no longer uses, so it ends`;
+  t('DS-1724 a try on a retired fallback ends, spending none, with no preflight', j([rec.ended, rec.calls.length]), j([[[outcome, wt, { usage_moved: true }]], 0]));
+  t('DS-1724 and the report says the next starts on the login new work starts on', j(ctx.report.advanced), j([`${KEY}: ${outcome}; it spends no try, and the next starts on the login new work starts on`]));
+  ({ state, wt } = dirs());
+  ({ ctx, rec } = limitCtx(state, bf, LOGIN5, { subs }));
+  await resumeBaseFix(ctx, { wt, why: null, ended, clear: {} });
+  t('DS-1724 on the repo\'s own subscription it is not ended', `${rec.ended.length} ${rec.calls.length > 0}`, '0 true');
+}
 // A merge try whose push landed on origin's base before it paused ends with `landed`, as the base sync's
 // end of a try records it, so the next conflict starts its tries afresh.
 {
