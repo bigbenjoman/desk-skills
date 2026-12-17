@@ -135,7 +135,7 @@ t('AC9 Usage shows the chain, off while the setting is unset', f.find((l) => l.s
 t('AC9 the keys offer o', f.slice(-3).join(' ').includes('o order'), true);
 await S.press('o');
 f = S.frame();
-t('AC9 o opens the editor in place of the headline', f.includes('  Order when Claude is full') && f.includes('› 2  OpenCode Go         on'), true);
+t('AC9 o opens the editor in place of the headline', f.includes('  Order when Claude is full') && f.some((l) => l.startsWith('› 2  OpenCode Go         on')), true);
 t('AC9 its keys', f.at(-1).trimEnd() === '↑↓ choose · shift+↑↓ move · space on or off · enter save · esc cancel' || f.at(-2).includes('shift+↑↓ move'), true);
 await S.press('\x1b[A');
 await S.press(' ');
