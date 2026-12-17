@@ -156,6 +156,36 @@ t('AC3 a read GitHub does not answer skips the write', why('ready', null), 'GitH
   t('AC5 a write no gh pr command names, a thread reply or resolve, is told to the mirror too', [!!S.readRequest(SLUG, 2, root), F.draft(2)], [true, null]);
 }
 
+// ---- DS-1273: a body or comments from the mirror, with the relay in events mode ----
+{
+  const relay = (mode) => S.writeMirror({ ...S.readMirror(), events: { mode } });
+  const c = (id, author, body) => ({ id: `IC_${id}`, author, association: 'OWNER', body, created_at: '2026-12-16T09:00:00Z', edited: false, minimized: false, minimized_reason: null, url: `https://github.com/o/r/pull/1#issuecomment-${id}` });
+  const root = mirror('text', [[value(1, { comments: { total: 2, complete: true, list: [c(11, 'Ben', 'ledger'), c(12, 'rev', 'hi')] } })],
+    [value(2, { comments: { total: 1, complete: true, list: [c(21, 'rev', 'old')], dirty: iso(Date.now() - 1000) } })],
+    [value(3, { comments: { total: 101, complete: false, list: [] } })], [value(4), 130000]]);
+  relay('events');
+  process.env.DESK_GITHUB_HANDLE = 'ben';
+  const { F, calls } = facts();
+  const memo = F.memo('kept');
+  const view = (n, fields, ...more) => memo.before('gh', ['pr', 'view', String(n), '--repo', 'o/r', '--json', fields, ...more]);
+  const got = JSON.parse(view(1, 'body,comments'));
+  t('DS-1273 AC2 a body and comments not dirty come from the mirror, as gh gives them, with no GitHub call', [got.body, got.comments.map((x) => [x.author.login, x.body, x.viewerDidAuthor, x.url]), calls.length],
+    ['mirrored', [['Ben', 'ledger', true, 'https://github.com/o/r/pull/1#issuecomment-11'], ['rev', 'hi', false, 'https://github.com/o/r/pull/1#issuecomment-12']], 0]);
+  t('DS-1273 AC2 a body alone, and through --jq', [view(1, 'body'), view(1, 'body', '--jq', '.body')], ['{"body":"mirrored"}', 'mirrored']);
+  t('DS-1273 AC1 comments a hint marked dirty are not taken from the mirror: they are read again', [view(2, 'comments'), view(2, 'body')], [undefined, '{"body":"mirrored"}']);
+  t('DS-1273 comments the mirror does not hold whole, and a copy over 2 minutes old, are read live', [view(3, 'comments'), view(4, 'body')], [undefined, undefined]);
+  t('DS-1273 another repo\'s PR, a field the mirror does not hold, and a read of no text are read as before', [memo.before('gh', ['pr', 'view', '1', '--repo', 'x/y', '--json', 'body']), view(1, 'body,files'), view(1, 'state')], [undefined, undefined, undefined]);
+  process.env.DESK_GITHUB_HANDLE = '';
+  t('DS-1273 with no GitHub handle to read viewerDidAuthor against, comments are read live', [view(1, 'comments'), view(1, 'body')], [undefined, '{"body":"mirrored"}']);
+  delete process.env.DESK_GITHUB_HANDLE;
+  relay('polling');
+  t('DS-1273 AC5 with the relay polling, a body or comments are read live as before', [view(1, 'body'), view(1, 'comments')], [undefined, undefined]);
+  relay('events');
+  await new Promise((r) => setTimeout(r, 20));
+  memo.after('gh', ['pr', 'comment', '1', '--repo', 'o/r']);
+  t('DS-1273 after a write to the PR, its text is read live until the mirror fetches it again', [view(1, 'body'), !!S.readRequest(SLUG, 1, root)], [undefined, true]);
+}
+
 // ---- mirror reads off ----------------------------------------------------
 // The machine profile is kept once read, so it is forgotten after the row is rewritten.
 profile('off');
