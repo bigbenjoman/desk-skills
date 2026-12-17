@@ -57,11 +57,11 @@ const BROWSER = wrapperOf('browser');
 const LIGHT = wrapperOf('light');
 // What with-lock.sh runs while it waits for a slot, besides itself: the lock, the pause between rounds,
 // the lease broker and config reads, the file and git steps it takes on the way, the process reads that
-// name the lock's holders, the load and memory reading its wait's log lines carry, and headroom
-// admission's watcher and the judges it runs.
+// name the lock's holders, the load and memory reading its wait's log lines carry, headroom
+// admission's watcher and the judges it runs, and the caller watch, which starts as the run starts to wait.
 const HELPER = /^(?:\S*\/)?(?:flock|sleep|cat|mkdir|find|mv|rm|git|dirname|pwd|lsof|ps|sysctl)(?:\s|$)/;
 // Matched by the script's whole file name, so a suite such as tests/test_admission.mjs is not one.
-const NODE_HELPER = /^(?:\S*\/)?node\s+(?:\S*\/)?(?:slot-lease|desk-env(?:-cli)?|admission)\.mjs(?:\s|$)/;
+const NODE_HELPER = /^(?:\S*\/)?node\s+(?:\S*\/)?(?:slot-lease|desk-env(?:-cli)?|admission|lock-caller-watch)\.mjs(?:\s|$)/;
 // The node calls with-lock.sh makes on the way to its slot: the lease client, its config reads, the
 // admission watcher, and the Jest and turbo bound it reads before taking the lock (locked-run.mjs bound,
 // whose command line names the command; locked-run.mjs run is the command, measured).

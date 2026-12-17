@@ -1,0 +1,59 @@
+{
+  "_about": "DS-1633: one ticket per kind on the effort lever's trial, as phase0-report.mjs startRecords and withLedgerCost give it: its arm, its start records (stage, effort and model from the spawn line, launched_model from the session's own log) and its cost by stage. Only the worker starts (not 4b or 7) are weighed and checked.",
+  "medium": {
+    "arm": "medium",
+    "starts": [
+      { "stage": "0", "effort": "medium", "model": "opus", "launched_model": "claude-opus-5-5" },
+      { "stage": "4b", "effort": "default", "model": "opus", "launched_model": "claude-opus-5-5" },
+      { "stage": "7", "effort": "default", "model": "opus", "launched_model": "claude-opus-5-5" }
+    ],
+    "cost_by_stage": [{ "stage": "0", "runs": 1, "usd": 6 }, { "stage": "4b", "runs": 1, "usd": 2 }, { "stage": "7", "runs": 1, "usd": 1 }]
+  },
+  "low": {
+    "arm": "low",
+    "starts": [
+      { "stage": "0", "effort": "low", "model": "opus", "launched_model": "claude-opus-5-5" },
+      { "stage": "4b", "effort": "default", "model": "opus", "launched_model": "claude-opus-5-5" },
+      { "stage": "7", "effort": "default", "model": "opus", "launched_model": "claude-opus-5-5" }
+    ],
+    "cost_by_stage": [{ "stage": "0", "runs": 1, "usd": 4 }, { "stage": "4b", "runs": 1, "usd": 2 }, { "stage": "7", "runs": 1, "usd": 1 }]
+  },
+  "low-resumed": {
+    "arm": "low",
+    "starts": [
+      { "stage": "0", "effort": "low", "model": "opus", "launched_model": "claude-opus-5-5" },
+      { "stage": "resume", "effort": "low", "model": "opus", "launched_model": "claude-opus-5-5" },
+      { "stage": "task", "effort": "high", "model": "fable", "launched_model": "claude-fable-5-2", "escalate": "fable" }
+    ],
+    "cost_by_stage": [{ "stage": "0", "runs": 1, "usd": 3 }, { "stage": "resume", "runs": 1, "usd": 2 }, { "stage": "escalation", "runs": 1, "usd": 9 }]
+  },
+  "low-at-medium": {
+    "arm": "low",
+    "starts": [
+      { "stage": "0", "effort": "medium", "model": "opus", "launched_model": "claude-opus-5-5" }
+    ],
+    "cost_by_stage": [{ "stage": "0", "runs": 1, "usd": 6 }]
+  },
+  "low-other-model": {
+    "arm": "low",
+    "starts": [
+      { "stage": "0", "effort": "low", "model": "opus", "launched_model": "claude-sonnet-5-5" }
+    ],
+    "cost_by_stage": [{ "stage": "0", "runs": 1, "usd": 3 }]
+  },
+  "low-fell-back": {
+    "arm": "low",
+    "row": { "pin_mismatch": true, "model_fallback_only": true },
+    "starts": [
+      { "stage": "0", "effort": "low", "model": "opus", "launched_model": "claude-opus-5-5", "model_fallback": "sonnet" }
+    ],
+    "cost_by_stage": [{ "stage": "0", "runs": 1, "usd": 3 }]
+  },
+  "low-unrecorded": {
+    "arm": "low",
+    "starts": [
+      { "stage": null }
+    ],
+    "cost_by_stage": [{ "stage": "0", "runs": 1, "usd": 4 }]
+  }
+}

@@ -189,6 +189,8 @@ c = await cli('check');
 t('DS-1459 AC3 and so does check, with no note asking to sign in to one', `${c.out.includes('skipped claude folder ~/.claude-logins/gmail.lock: ')} ${/gmail\.lock (is|has)|signed\.bak (is|has)|\bempty is/.test(c.out)}`, 'true false');
 c = await cli('check', '--json');
 t('DS-1459 AC3 check --json names them under skipped', JSON.parse(c.out).skipped.map((s) => `${s.tool}:${s.name}`).join(), 'claude:empty,claude:gmail.lock,claude:signed.bak,codex:labelled');
+c = await cli('check', '--json', '--folder', 'empty');
+t('check --folder lists a folder still waiting on its sign-in, and does not name it skipped', `${JSON.parse(c.out).logins.filter((l) => l.name === 'empty').length} ${JSON.parse(c.out).skipped.map((s) => s.name).join()}`, '1 gmail.lock,signed.bak,labelled');
 for (const d of [join(CL, 'gmail.lock'), join(CL, 'signed.bak'), join(CL, 'keyed'), join(XL, 'labelled'), join(XL, 'authed')]) rmSync(d, { recursive: true });
 for (const n of readdirSync(dirname(SUBS)).filter((x) => x.startsWith('subscriptions.md.bak-'))) rmSync(join(dirname(SUBS), n));
 writeFileSync(SUBS, subsBefore);
@@ -213,7 +215,7 @@ t('DS-532 codexAccount: an auth.json that is not JSON gives nothing', authIs('{n
 rmSync(join(H, '.codex', 'auth.json'));
 t('DS-532 codexAccount: no auth.json gives nothing', JSON.stringify(codexAccount(cxDefault)), NONE);
 c = await cli('set', 'claude', 'login-2', 'sometimes');
-t('AC9 an unknown rule is refused, naming the three and the default', `${c.rc} ${c.out.trim()}`, '1 logins: "sometimes" is not a rule: choose the default with desk-env logins default claude <name>, and set any other login `unused`, `fallback` or `off`');
+t('AC9 an unknown rule is refused, naming the two and the default', `${c.rc} ${c.out.trim()}`, '1 logins: "sometimes" is not a rule: choose the default with desk-env logins default claude <name>, and set any other login `unused` or `off`');
 // DS-630 AC3, AC4: the older rules are refused, naming desk-env logins default, and nothing is written.
 const kept = readFileSync(SUBS, 'utf8');
 for (const [ac, rule] of [['AC3', ['in', 'rotation']], ['AC3', ['in rotation']], ['AC4', ['standby']], ['AC4', ['Standby']]]) {
@@ -378,6 +380,10 @@ claudeIn(L4, 'b@x.io', 'Pro');
 t('an unlisted folder on a pinned account is not pinnable', `${stOf(pinCheck(), 'login-4').state} ${stOf(pinCheck(), 'login-4').pinnable}`, 'not set up false');
 t('and names the login that account is pinned to', stOf(pinCheck(), 'login-4').why, 'the same account as login-3');
 t('checkLines gives that reason, not "not signed in"', checkLines(pinCheck(), join(T, 'subscriptions.md')).includes('claude login-4 is not set up: the same account as login-3; desk won\'t use it'), true);
+claudeIn(L4, 'c@x.io', 'Pro');
+writeFileSync(join(L4, 'status.json'), 'not json');
+t('an unlisted folder whose check errors is left out', stOf(pinCheck(), 'login-4'), undefined);
+t('unless kept, as a sign-in being added is: then its error shows', stOf(pinCheck({ keep: [L4] }), 'login-4')?.state, 'error');
 claudeIn(L4, 'c@x.io', 'Pro');
 writeFileSync(join(L2, 'status.json'), 'not json');
 pc = pinCheck();
@@ -678,18 +684,16 @@ t('default AC12 and no file is written', existsSync(join(empty, 'subscriptions.m
 
 // ---- the fallback login
 writeFileSync(SUBS, ROWS(['| `claude` | `login-2` | `~/.claude-logins/login-2` | `default` |', '| `claude` | `login-3` | `~/.claude-logins/login-3` | `unused` |', '| `claude` | `login-4` | `~/.claude-logins/login-4` | `unused` |']));
-c = await cli('set', 'claude', 'login-3', 'fallback');
-t('fallback set names it', `${c.rc} ${shown('claude')} ${/^claude login-3: fallback/m.test(c.out)}`, '0 login-2:default,login-3:fallback,login-4:unused true');
-t('fallback reads as standby, so it is usable', readSubscriptions(SUBS).logins.find((l) => l.name === 'login-3').rule, 'standby');
-c = await cli('list');
-t('fallback list shows the word', /^claude\s+login-3\s.*fallback$/m.test(c.out), true);
-c = await cli('set', 'claude', 'login-4', 'fallback');
-t('fallback there is one: the old one goes unused', `${c.rc} ${shown('claude')}`, '0 login-2:default,login-3:unused,login-4:fallback');
 held = readFileSync(SUBS, 'utf8');
-c = await cli('set', 'claude', 'login-2', 'fallback');
-t('fallback the default cannot be the fallback, the file unchanged', `${c.rc} ${/make another subscription the default first/.test(c.out)} ${readFileSync(SUBS, 'utf8') === held}`, '1 true true');
+c = await cli('set', 'claude', 'login-3', 'fallback');
+t('fallback a second Claude login is refused, the file unchanged', `${c.rc} ${/no longer makes a second Claude login the fallback/.test(c.out)} ${/desk-env subscription fallback go,codex/.test(c.out)} ${readFileSync(SUBS, 'utf8') === held}`, '1 true true true');
 c = await cli('set', 'codex', 'default', 'fallback');
-t('fallback only a Claude login takes it', `${c.rc} ${/only a Claude login can be the fallback/.test(c.out)}`, '1 true');
+t('fallback refused for Codex too', `${c.rc} ${/no longer makes a second Claude login the fallback/.test(c.out)}`, '1 true');
+// A `fallback` row written before the refusal is still read, until the pass stops reading it.
+writeFileSync(SUBS, ROWS(['| `claude` | `login-2` | `~/.claude-logins/login-2` | `default` |', '| `claude` | `login-3` | `~/.claude-logins/login-3` | `unused` |', '| `claude` | `login-4` | `~/.claude-logins/login-4` | `fallback` |']));
+t('fallback an older row reads as standby, so it is usable', readSubscriptions(SUBS).logins.find((l) => l.name === 'login-4').rule, 'standby');
+c = await cli('list');
+t('fallback list shows the word', /^claude\s+login-4\s.*fallback$/m.test(c.out), true);
 const fbSubs = readSubscriptions(SUBS);
 t('fallback a repo following the default has it', repoSubscription(fbSubs, { value: 'default', source: 'row' }).fallback?.name, 'login-4');
 t('fallback a repo pinned to an email has none', repoSubscription(fbSubs, { value: 'ben@studia.io', source: 'row' }).fallback ?? null, null);

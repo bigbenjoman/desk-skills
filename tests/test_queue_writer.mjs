@@ -16,7 +16,7 @@ Object.assign(process.env, { HOME: join(T, 'home'), DESK_CONFIG: join(T, 'config
 
 const { queueWriter } = await import('../desk/bin/queue-writer.mjs');
 const { versionOf, archivePath, mergeQueue, archivedOf, archivable } = await import('../desk/bin/queue-store.mjs');
-const { readQueue, waitingOnMerge, batchIdle, holdsAmong } = await import('../desk/bin/batch-state.mjs');
+const { readQueue, waitingOnMerge, batchIdle, holdsAmong, blockerThrough } = await import('../desk/bin/batch-state.mjs');
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -205,6 +205,71 @@ const other = (f, change) => { const q = read(f); change(q); q.version = version
   t('AC5 and every change not recorded', JSON.stringify(r.lost), '[["set","A","stage=2/9"],["park","B","q"]]');
   t('AC5 the pass no longer reads them as made', w.view().tickets.B.state, 'triaged');
   rmSync(`${f}.lock`, { recursive: true });
+}
+
+// DS-1715: the driver's merge record also finishes tickets done by that PR, so their blockers lift.
+for (const state of ['MERGED', 'CLOSED']) {
+  const at = '2026-12-15T22:26:00.000Z';
+  const f = fixture({ version: 1, batch: 'b', base: 'feat/batch', tickets: {
+    A: tk('A', { state: 'done', done_by: { pr: 880 } }),
+    A2: tk('A2', { state: 'done', done_by: { pr: '880' } }),
+    // B's status names its PR under a spelling no remote here has (a renamed repo): still this repo's merge.
+    B: tk('B', { state: 'done', result: { pr: 880 }, pr_status: { pr: 880, state, url: 'https://github.com/renamed/repo/pull/880' } }),
+    C: tk('C', { state: 'parked', held_by: 'A|B', park: { question: 'held by orchestrator: blocked by A, B' } }),
+    D: tk('D', { state: 'done', done_by: { pr: 881 } }),
+    E: tk('E', { state: 'done' }),
+  } });
+  const qm = (...args) => spawnSync(process.execPath, [join(B, 'queue.mjs'), ...args], {
+    encoding: 'utf8', env: { ...process.env, DESK_QUEUE: f, DESK_AUTOPILOT_STATE: join(dirname(f), 'state') },
+  });
+  const through = (q) => q.tickets.C.held_by.split('|').every((k) => blockerThrough(q.tickets[k], () => state));
+  t(`DS-1715 ${state}: without a merge record, the done_by blocker holds C`, through(read(f)), false);
+  if (state === 'MERGED') {
+    const r = qm('merged', 'B', at, '--pr', '880', '--base', 'feat/batch', '--by', 'merge-driver');
+    t('DS-1715 AC1 the merge record succeeds', r.status, 0);
+    const q = read(f);
+    t('DS-1715 AC1 every ticket done by that PR gets its exact merge time', [q.tickets.A.merged_at, q.tickets.A2.merged_at, q.tickets.B.merged_at].join(' '), `${at} ${at} ${at}`);
+    t('DS-1715 AC1 the PR\'s merge record stays its own ticket\'s', `${JSON.stringify(q.tickets.A.merge)} ${q.tickets.A.tracker_done} ${q.tickets.B.merge.pr}`, 'undefined undefined 880');
+    t('DS-1715 AC1 every blocker is through on the next pass', through(q), true);
+    if (through(q)) qm('set', 'C', '--merged', 'state=triaged', 'park=null', 'held_by=null', 'freed_from=null');
+    t('DS-1715 AC1 the merge driver can release C on its next loop', `${read(f).tickets.C.state} ${read(f).tickets.C.held_by}`, 'triaged null');
+    t('DS-1715 other PRs and done tickets with no PR get no merge', `${q.tickets.D.merged_at} ${q.tickets.E.merged_at}`, 'undefined undefined');
+    qm('merged', 'B', '2026-12-16T10:00:00Z', '--pr', '880');
+    t('DS-1715 a repeated record keeps the first merge time', read(f).tickets.A.merged_at, at);
+    t('DS-1715 --elsewhere with no value is refused', qm('merged', 'B', '--pr', '880', '--elsewhere').status === 0, false);
+  } else {
+    // PR 880 closed unmerged: nothing records its merge. Another PR's merge, and another repo's PR of the
+    // same number (needs-you's elsewhereDone records one by number, with --elsewhere), must not finish A.
+    t('DS-1715 AC2 another PR\'s merge record succeeds', qm('merged', 'E', at, '--pr', '999').status, 0);
+    t('DS-1715 AC2 another repo\'s PR #880 merge record succeeds', qm('merged', 'B', at, '--pr', '880', '--elsewhere', 'other/repo', '--by', 'needs-you').status, 0);
+    const q = read(f);
+    t('DS-1715 AC2 a PR closed unmerged gives A no merge time', `${q.tickets.A.merged_at} ${q.tickets.A2.merged_at} ${q.tickets.E.merged_at}`, `undefined undefined ${at}`);
+    t('DS-1715 AC2 C stays held behind A', `${q.tickets.C.held_by} ${blockerThrough(q.tickets.A, () => state)}`, 'A|B false');
+  }
+}
+
+// DS-1715: needs-you's elsewhereDone recorded F done on another repo's PR #880 (its summary says so), and its
+// --elsewhere merge record failed. The pass retries from the kept MERGED status with no --elsewhere: a local
+// ticket done by this repo's PR #880, which never merged, must not get a merge time from it.
+{
+  const at = '2026-12-15T22:26:00.000Z';
+  const f = fixture({ version: 1, batch: 'b', base: 'feat/batch', tickets: {
+    A: tk('A', { state: 'done', done_by: { pr: 880 } }),
+    F: tk('F', { state: 'done', result: { pr: 880, summary: 'shipped outside its worker: you said done; PR #880 merged in other/repo' },
+      pr_status: { pr: 880, state: 'MERGED', merged_at: at, url: 'https://github.com/other/repo/pull/880' } }),
+    G: tk('G', { state: 'done', result: { pr: 881, summary: 'shipped outside its worker: you said done; PR #880 merged in other/repo' } }),
+    H: tk('H', { state: 'done', done_by: { pr: 881 } }),
+  } });
+  const qm = (...args) => spawnSync(process.execPath, [join(B, 'queue.mjs'), ...args], {
+    encoding: 'utf8', env: { ...process.env, DESK_QUEUE: f, DESK_AUTOPILOT_STATE: join(dirname(f), 'state') },
+  });
+  t('DS-1715 the pass\'s retry of a foreign merge record succeeds', qm('merged', 'F', at, '--pr', '880').status, 0);
+  let q = read(f);
+  t('DS-1715 the retry records F\'s merge, and no local done_by ticket\'s', `${q.tickets.F.merged_at} ${q.tickets.A.merged_at}`, `${at} undefined`);
+  // A summary naming another PR number does not stop this repo's own PR #881 finishing its done_by ticket.
+  qm('merged', 'G', at, '--pr', '881');
+  q = read(f);
+  t('DS-1715 a summary naming another PR leaves this PR\'s done_by fan-out', q.tickets.H.merged_at, at);
 }
 
 // AC6, AC7: done tickets whose PR merged or closed move to the archive; one still open stays.

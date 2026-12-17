@@ -43,7 +43,7 @@ How to resume, by what was parked:
 | Parked on | Resume by |
 |---|---|
 | a Stage 3 unknown (state still `triaged`, open questions above 0) | answer every question; the count reaching 0 makes it eligible at the next pass. One a linked design frame answers, read through this session's design connector and write into the ticket's Design section first (`desk-admit` §2) |
-| triage lane C, or lane D parked on its design (only in Figma, or a canvas not on the base) | **never requeued for a headless worker** (a lane D whose canvas is then saved on the base is triaged and planned again, and runs): it goes to an interactive `desk-ticket` session. Only if the user rules the lane itself wrong: `queue.mjs set <TICKET> lane=<A, B or E>`, answer its triage unknowns with `answer.mjs`, then `queue.mjs requeue <TICKET>` |
+| triage lane C, or lane D parked on its design (only in Figma, or a canvas with no copy) | **never requeued for a headless worker** (a lane D whose canvas is then published or snapshotted is triaged and planned again, and runs): it goes to an interactive `desk-ticket` session. Only if the user rules the lane itself wrong: `queue.mjs set <TICKET> lane=<A, B or E>`, answer its triage unknowns with `answer.mjs`, then `queue.mjs requeue <TICKET>` |
 | a fix try the pass queued (the ticket `triaged`, its `fix` set) for something you then settled outside a worker (a gap you closed by dispatching the workflow, say) | take the try back before it spawns: `queue.mjs withdraw <TICKET> "<why>"`, naming what settled it. The ticket goes back to done on its PR, and the try counts against none of its tries. A withdrawn review try also holds its head: no review try is drafted there again until you push, post a clean review of it, or send it back with `/desk-needs-you` fix. Refused once its worker is running: `queue.mjs stop <TICKET>` instead |
 | a worker's `AUTOPILOT_PARK` on a single remaining step (a Jira comment, the PR, the review post) | finish that step yourself from the exact text the park holds (its `approve`, in `queue.mjs get <TICKET>`; else the worker's printed payload), then record it done on its PR: `queue.mjs finish <TICKET> --pr <n>`, never a hand-written `queue.mjs set` (refused unless the PR is open or merged, on the ticket's branch, into the batch's base, and for a running, held or claimed ticket, a spine or plan park, and a feature spine or a child owning criteria, changing nothing) |
 | a worker's `AUTOPILOT_PARK` whose only blocker is a red check §4 Check builds names (`desk-env list check-builds`): someone to run its build | not the person's. The pass records one done at harvest when its draft PR is red on such checks alone, and its undraft step runs the build. One still parked on lane A, B, D or E: requeue it, as its worker finishes DONE on that check (worker contract Stage 5 file) |
@@ -251,7 +251,8 @@ re-running a ticket from scratch.
   repo's new work elsewhere, the person changes its subscription or the default (`desk-env
   subscription set`, desk-q view 6's `d`), and the next worker starts there.
 - **A repo following the default starts new work on the fallback while the default is full.** Where
-  one Claude login is `fallback` (`desk-env logins set claude <name> fallback`), a pass that finds the
+  one Claude login is `fallback` (a row an older desk wrote: `logins set … fallback` is now refused, and
+  `desk-env subscription fallback` names other vendors instead), a pass that finds the
   default at its 5-hour or 7-day limit, held by a refused preflight or a paused worker, or past the
   usage pacing headroom starts new sessions on the fallback (`fallback-login.mjs`). A pass that meets
   the limit itself, at a preflight refused on the default or a worker it finds paused there, moves to
