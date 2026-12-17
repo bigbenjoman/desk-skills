@@ -4,7 +4,7 @@
 // cache-report.mjs on fixture transcripts in a scratch HOME with two Claude logins: one session per
 // caller, a sidechain request, a request logged on two lines, a line that is not JSON, a session no
 // caller claims, a caller with both TTLs, and a before and an after window.
-import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -145,7 +145,8 @@ t('largest remainders make 100: three equal parts', shares([1, 1, 1]), [34, 33, 
 t('nothing to share is no share', shares([0, 0]), [null, null]);
 
 // ---- the CLI reads every login, and refuses a malformed window
-const cli = (args) => spawnSync('node', [join(BIN, 'cache-report.mjs'), ...args], { env: { ...process.env, HOME, DESK_SUBSCRIPTIONS: SUBS, CLAUDE_CONFIG_DIR: '', DESK_CONFIG_ROOT: CONFIG }, encoding: 'utf8' });
+const DESK_HOME = join(T, 'desk-home');
+const cli = (args) => spawnSync('node', [join(BIN, 'cache-report.mjs'), ...args], { env: { ...process.env, HOME, DESK_HOME, DESK_SUBSCRIPTIONS: SUBS, CLAUDE_CONFIG_DIR: '', DESK_CONFIG_ROOT: CONFIG }, encoding: 'utf8' });
 const out = cli(['--since', '2026-11-01', '--until', '2026-11-14']);
 t('AC5 the CLI prints the window\'s rows, the second login\'s decider included', [out.status, /^ {2}decider\s+1\s+1 /m.test(out.stdout)], [0, true]);
 t('AC5 and finds the worker by the repo configs\' worktrees folders', /^ {2}worker\s+1\s+1 /m.test(out.stdout), true);
@@ -154,6 +155,84 @@ t('neither --since nor --before is a usage error', cli([]).status, 2);
 const json = cli(['--json', '--days', '7']);
 t('--json prints the caller split for the days asked', [json.status, JSON.parse(json.stdout || '{}').days, Array.isArray(JSON.parse(json.stdout || '{}').callers)], [0, 7, true]);
 t('--json takes 1 to 31 days', cli(['--json', '--days', '90']).status, 2);
+
+// ---- the saved index: a read parses only what was written since the last, and answers what a full parse does
+const IDX = join(T, 'index', 'callers-index.json');
+const CP = join(T, 'c', 'projects');
+const C = join(CP, '-repo');
+mkdirSync(join(C, 's1', 'subagents'), { recursive: true });
+const line = (l) => `${JSON.stringify(l)}\n`;
+const plain = (r) => JSON.stringify(r, (k, v) => (v instanceof Set ? [...v].sort() : v));
+const viaIndex = () => cacheReport({ dirs: [CP], worktrees: WORKTREES, windows: [WINDOW], index: IDX });
+const parsedWhole = () => cacheReport({ dirs: [CP], worktrees: WORKTREES, windows: [WINDOW] });
+const sameAsWhole = (name) => t(name, plain(viaIndex()), plain(parsedWhole()));
+const savedFiles = () => JSON.parse(readFileSync(IDX, 'utf8')).files;
+// Each write's mtime set apart, so a rewrite at the same size is seen whatever the filesystem's mtime granularity.
+let clock = Math.floor(Date.now() / 1000) - 3600;
+const touch = (f) => { clock += 10; utimesSync(f, clock, clock); return clock; };
+const put = (f, text) => { writeFileSync(f, text); touch(f); };
+const add = (f, text) => { appendFileSync(f, text); touch(f); };
+const S1 = join(C, 's1.jsonl'), SUB = join(C, 's1', 'subagents', 'agent-x.jsonl'), S2 = join(C, 's2.jsonl'), S3 = join(C, 's3.jsonl');
+const a1 = req('a1', { model: 'claude-sonnet-5-5', w1h: 500, read: 4000, output: 9 });
+put(S1, [user('You are desk-ticket', { cwd: '/x/repo-worktrees/DS-9' }), req('a0', { uncached: 11 }), { ...a1, message: { ...a1.message, usage: { ...a1.message.usage, output_tokens: 2 } } }, a1].map(line).join('') + '{not json\n');
+put(SUB, line(req('x1', { model: 'claude-haiku-5-5', w5m: 70, side: true })));
+// A request before the session's first prompt: the prompt still decides its caller.
+put(S2, [req('d9', { ttl: '5m', w5m: 300 }), user(`${DECIDER_OPENING}acme__widgets.`)].map(line).join(''));
+// A resumed session repeats a1: counted once, under the session it was first seen in.
+put(S3, [user('fix this', { entrypoint: 'cli' }), a1, req('i9', { read: 50 })].map(line).join(''));
+sameAsWhole('built from nothing, the index answers what a full parse does');
+t('and is saved, one entry per transcript', Object.keys(savedFiles()).sort(), [S1, SUB, S2, S3].sort());
+t('the decider named after its first request', viaIndex().windows[0].rows.decider.requests, 1);
+const unchanged = readFileSync(IDX, 'utf8');
+sameAsWhole('read again with nothing new, the same answer');
+t('and the index is not rewritten', readFileSync(IDX, 'utf8'), unchanged);
+
+// AC2: a line changed in place before the end is not read again, so the index still counts its old
+// figure; the line appended is counted.
+const workerIn = (r) => r.windows[0].rows.worker.uncached;
+const before = workerIn(viaIndex());
+writeFileSync(S1, readFileSync(S1, 'utf8').replace('"input_tokens":11', '"input_tokens":91'));
+add(S1, line(req('a2', { uncached: 5 })));
+const after = workerIn(viaIndex());
+t('AC2 only the new bytes are parsed: the appended request counts, the line changed before it is not re-read',
+  [after - before, workerIn(parsedWhole()) - after], [5, 80]);
+t('AC2 the entry has read up to the end', savedFiles()[S1].offset, statSync(S1).size);
+put(S1, readFileSync(S1, 'utf8').replace('"input_tokens":91', '"input_tokens":11'));
+sameAsWhole('AC4 rewritten at the same size, the transcript is parsed again from its start');
+
+// A line still being written is counted for the read that sees it, and not saved half-read.
+add(S2, JSON.stringify(req('d10', { ttl: '5m', w5m: 40 })));
+sameAsWhole('a line with no newline yet is counted as a full parse counts it');
+t('but the saved entry stops at the last whole line', savedFiles()[S2].offset < statSync(S2).size, true);
+add(S2, `\n${line(req('d11', { ttl: '5m', w5m: 2 }))}`);
+sameAsWhole('once finished, it is counted once with the line after it');
+t('the decider\'s three requests', viaIndex().windows[0].rows.decider.requests, 3);
+
+// AC4: a transcript rewritten shorter, or deleted.
+put(S3, [user('fix this', { entrypoint: 'cli' }), req('i9', { read: 50 })].map(line).join(''));
+sameAsWhole('AC4 a transcript rewritten shorter is rebuilt from that file');
+t('AC4 so a1 is no longer counted twice over: the interactive row is i9 alone', viaIndex().windows[0].rows.interactive.read, 50);
+rmSync(SUB);
+sameAsWhole('AC4 a deleted transcript drops out of the totals');
+t('AC4 and out of the index', Object.hasOwn(savedFiles(), SUB), false);
+// An index from another version, or unreadable, is rebuilt.
+writeFileSync(IDX, '{"version":0,"files":{}}');
+sameAsWhole('an index of another version is rebuilt');
+writeFileSync(IDX, 'not json');
+sameAsWhole('so is one that does not parse');
+
+// AC3: a new process (the server restarted) answers from the index saved on disk. A request an hour
+// ago, so the 1-day window holds it whatever the day; then the line is changed in place with its mtime
+// kept, which only a parse would see.
+const RECENT = join(A, 'recent.jsonl');
+put(RECENT, [user('Triage ticket DS-3 in acme/widgets.'), { ...req('n1', { uncached: 10 }), timestamp: new Date(Date.now() - 3600e3).toISOString() }].map(line).join(''));
+const kept = clock;
+const triageOf = (r) => JSON.parse(r.stdout || '{}').callers?.find((c) => c.caller === 'triage')?.tokens.input;
+const first = cli(['--json', '--days', '1']);
+t('AC3 the CLI saves its index under the desk home', [first.status, triageOf(first), Object.hasOwn(JSON.parse(readFileSync(join(DESK_HOME, 'cache', 'callers-index.json'), 'utf8')).files, RECENT)], [0, 10, true]);
+writeFileSync(RECENT, readFileSync(RECENT, 'utf8').replace('"input_tokens":10', '"input_tokens":70'));
+utimesSync(RECENT, kept, kept);
+t('AC3 the next process answers from the saved index, not a parse', [triageOf(cli(['--json', '--days', '1'])), callerView({ dirs: DIRS, worktrees: WORKTREES, days: 1 }).callers.find((c) => c.caller === 'triage').tokens.input], [10, 70]);
 
 rmSync(T, { recursive: true, force: true });
 console.log(fails ? `${fails} failed` : 'all passed');

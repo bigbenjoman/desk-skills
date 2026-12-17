@@ -9,13 +9,13 @@
 // the decider, a triage pass or another control-plane caller (OPENINGS); an interactive session is
 // entrypoint `cli`; any other headless one in a configured repo's worktrees folder is a worker, in a
 // /desk-bench workspace a bench run; anything else is `other`. Sidechain requests are `subagent`, whoever called them.
-import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { localDay } from './batch-state.mjs';
 import { projectsDirs } from './claude-logins.mjs';
 import { DECIDER_OPENING } from './decider.mjs';
-import { configuredRepos, repoDirs } from './desk-env.mjs';
+import { configuredRepos, deskHome, repoDirs } from './desk-env.mjs';
 import { EPIC_DRAFT_OPENING, EPIC_EDIT_OPENING, FOLLOW_OPENING, INVESTIGATOR_OPENING, JUDGE_OPENING, MISSES_OPENING } from './prompt-openings.mjs';
 import { PROBE_ARGS } from './usage-probe.mjs';
 import { MODEL_PRICES, modelFamily } from './worker-cost.mjs';
@@ -39,11 +39,19 @@ export function worktreeDirs(root) {
 // The caller of a session from its first prompt, working folder and entrypoint, `worktrees` the folders
 // workers run in.
 export function callerOf({ prompt = '', cwd = '', entrypoint = null }, worktrees = []) {
+  return openingCaller(prompt) ?? placeCaller(cwd, entrypoint, worktrees);
+}
+
+// The caller a session's first prompt names, or null where it names none.
+export function openingCaller(prompt = '') {
   if (prompt.trim() === PROBE_PROMPT) return 'usage probe';
   if (prompt.startsWith(DECIDER_OPENING)) return 'decider';
   if (TRIAGE_OPENINGS.some((o) => prompt.startsWith(o))) return 'triage';
-  const named = OPENINGS.find(([o]) => prompt.startsWith(o));
-  if (named) return named[1];
+  return OPENINGS.find(([o]) => prompt.startsWith(o))?.[1] ?? null;
+}
+
+// The caller of a session no opening names, from its working folder and entrypoint.
+function placeCaller(cwd, entrypoint, worktrees) {
   if (entrypoint === 'cli') return 'interactive';
   if (entrypoint && worktrees.some((d) => `${cwd}/`.startsWith(`${d}/`))) return 'worker';
   // /desk-bench runs its arms in a throwaway `desk-bench-*` folder (bench.mjs runInWorkspace), outside any worktrees one.
@@ -147,9 +155,16 @@ const emptyRow = () => ({ sessions: new Set(), requests: 0, uncached: 0, w1h: 0,
 
 // windows: [{ name, from, to }] in epoch ms, `to` exclusive. -> { windows: [{ name, from, to, rows: { <caller>: row } }],
 // skipped, other } where `skipped` counts lines that are not JSON and `other` the sessions no caller claimed.
-export function cacheReport({ dirs = projectsDirs(), windows, worktrees = worktreeDirs() }) {
-  const out = windows.map((w) => ({ ...w, rows: Object.fromEntries(CALLERS.map((c) => [c, emptyRow()])) }));
+// With `index` (a file, indexFile's), the transcripts are read through that saved index rather than parsed whole.
+export function cacheReport({ dirs = projectsDirs(), windows, worktrees = worktreeDirs(), index = null }) {
   const earliest = Math.min(...windows.map((w) => w.from));
+  const { requests, skipped } = index ? indexedRequests({ dirs, earliest, worktrees, index }) : parsedRequests(dirs, earliest, worktrees);
+  return tally(requests, windows, skipped);
+}
+
+// Every request in the transcripts under `dirs` changed since `earliest`, each once by id with the
+// caller and file it was first seen in, each file parsed whole.
+function parsedRequests(dirs, earliest, worktrees) {
   const requests = new Map();
   let skipped = 0;
   for (const file of [...new Set(dirs)].flatMap(transcripts)) {
@@ -167,6 +182,12 @@ export function cacheReport({ dirs = projectsDirs(), windows, worktrees = worktr
       if (r && Number.isFinite(r.at)) keepRequest(requests, r, { who: r.sidechain ? 'subagent' : caller, file });
     }
   }
+  return { requests, skipped };
+}
+
+// The requests (parsedRequests') summed into each window's caller rows.
+function tally(requests, windows, skipped) {
+  const out = windows.map((w) => ({ ...w, rows: Object.fromEntries(CALLERS.map((c) => [c, emptyRow()])) }));
   const otherSessions = new Set();
   for (const { r, who, file } of requests.values()) {
     const usd = requestUsd(r);
@@ -182,6 +203,151 @@ export function cacheReport({ dirs = projectsDirs(), windows, worktrees = worktr
     }
   }
   return { windows: out, skipped, other: otherSessions.size };
+}
+
+// ---- The saved index ---------------------------------------------------------------------------
+// What each transcript holds for the report, kept on disk so a read parses only the bytes written since
+// the last one. Per file: its size and mtime when read, how far its whole lines were parsed (`offset`),
+// the bytes just before that (`edge`, to tell an append from a rewrite), what its first prompt, folder
+// and entrypoint say of its caller, its lines that are not JSON, and its requests, each once by id. A
+// file that shrank, changed at the same size, or whose bytes before `offset` changed is parsed again from
+// its start; one no longer listed, or untouched for longer than --json reads back, is dropped. A line still
+// being written is parsed for the read it is seen in, not kept.
+export const INDEX_VERSION = 1;
+export const indexFile = (home = deskHome()) => join(home, 'cache', 'callers-index.json');
+const EDGE_BYTES = 64;
+const KEEP_MS = 31 * 24 * 60 * 60 * 1000;
+// An index saved under other openings attributes sessions by them, so it is rebuilt.
+const OPENINGS_KEY = JSON.stringify([PROBE_PROMPT, DECIDER_OPENING, TRIAGE_OPENINGS, OPENINGS]);
+// A request as the index keeps it: [id, at, flags, model, uncached, w1h, w5m, read, output], flags 1 a
+// sidechain, 2 the 5-minute TTL, 4 the 1-hour one.
+const OUTPUT = 8;
+const packRequest = (r) => [r.id, r.at, (r.sidechain ? 1 : 0) | (r.ttls.has('5m') ? 2 : 0) | (r.ttls.has('1h') ? 4 : 0), r.model, r.uncached, r.w1h, r.w5m, r.read, r.output];
+const unpackRequest = ([id, at, f, model, uncached, w1h, w5m, read, output]) => ({
+  id, at, sidechain: !!(f & 1), model, uncached, w1h, w5m, read, output, ttls: new Set([...(f & 2 ? ['5m'] : []), ...(f & 4 ? ['1h'] : [])]),
+});
+
+const emptyEntry = () => ({ size: 0, mtime: 0, offset: 0, edge: '', prompted: false, said: null, cwd: null, entrypoint: null, skipped: 0, reqs: [] });
+
+// Adds one transcript line to entry `e`, as parsedRequests and transcriptCaller would read it; `ids`
+// maps each request id in `e.reqs` to its place.
+function foldLine(e, ids, l) {
+  if (!l.trim()) return;
+  let d;
+  try { d = JSON.parse(l); } catch { e.skipped += 1; return; }
+  if (d && !d.isSidechain) {
+    if (!e.prompted && d.type === 'user') {
+      const p = textOf(d.message?.content);
+      if (p) { e.prompted = true; e.said = openingCaller(p); }
+    }
+    if (e.cwd == null && d.cwd) e.cwd = d.cwd;
+    if (e.entrypoint == null && d.entrypoint) e.entrypoint = d.entrypoint;
+  }
+  const r = requestOf(d);
+  if (!r || !Number.isFinite(r.at)) return;
+  const at = r.id == null ? undefined : ids.get(r.id);
+  if (at !== undefined) { e.reqs[at][OUTPUT] = Math.max(e.reqs[at][OUTPUT], r.output); return; }
+  if (r.id != null) ids.set(r.id, e.reqs.length);
+  e.reqs.push(packRequest(r));
+}
+const idsOf = (e) => { const m = new Map(); e.reqs.forEach((t, i) => { if (t[0] != null && !m.has(t[0])) m.set(t[0], i); }); return m; };
+
+// The bytes of `fd` from `from` to `to`.
+function readRange(fd, from, to) {
+  const buf = Buffer.alloc(Math.max(0, to - from));
+  let got = 0;
+  while (got < buf.length) {
+    const n = readSync(fd, buf, got, buf.length - got, from + got);
+    if (!n) break;
+    got += n;
+  }
+  return buf.subarray(0, got);
+}
+
+// Brings `had`, file's saved entry (or none), up to the file as stat `st` finds it.
+// -> { entry: what to save, view: what this read counts, changed }.
+function refreshEntry(file, st, had) {
+  const size = st.size, mtime = st.mtimeMs;
+  const same = had && had.size === size && had.mtime === mtime;
+  if (same && had.offset === size) return { entry: had, view: had, changed: false };
+  const fd = openSync(file, 'r');
+  try {
+    let e = had && (same || size > had.size) ? had : null;
+    let edge = e ? Buffer.from(e.edge, 'hex') : Buffer.alloc(0);
+    let buf = e ? readRange(fd, e.offset - edge.length, size) : null;
+    if (e && !buf.subarray(0, edge.length).equals(edge)) e = null;
+    if (!e) { e = emptyEntry(); edge = Buffer.alloc(0); buf = readRange(fd, 0, size); }
+    const start = e.offset - edge.length;
+    const nl = buf.lastIndexOf(0x0a);
+    const whole = nl >= edge.length ? nl + 1 : edge.length;
+    if (whole > edge.length) {
+      const ids = idsOf(e);
+      for (const l of buf.subarray(edge.length, whole).toString('utf8').split('\n')) foldLine(e, ids, l);
+      e.offset = start + whole;
+      e.edge = buf.subarray(Math.max(0, whole - EDGE_BYTES), whole).toString('hex');
+    }
+    const changed = !(same && e === had);
+    e.size = size;
+    e.mtime = mtime;
+    const rest = buf.subarray(whole).toString('utf8');
+    if (!rest.trim()) return { entry: e, view: e, changed };
+    const view = structuredClone(e);
+    foldLine(view, idsOf(view), rest);
+    return { entry: e, view, changed };
+  } finally { closeSync(fd); }
+}
+
+function loadIndex(index) {
+  try {
+    const x = JSON.parse(readFileSync(index, 'utf8'));
+    if (x?.version === INDEX_VERSION && x.openings === OPENINGS_KEY && x.files && typeof x.files === 'object') return x.files;
+  } catch { /* none yet, or unreadable: rebuilt */ }
+  return null;
+}
+
+function saveIndex(index, files) {
+  try {
+    mkdirSync(dirname(index), { recursive: true });
+    const tmp = `${index}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ version: INDEX_VERSION, openings: OPENINGS_KEY, files }));
+    renameSync(tmp, index);
+  } catch (e) { console.error(`cache-report: could not save the index ${index}: ${e.message}`); }
+}
+
+// parsedRequests' answer read through the index saved at `index`, which is brought up to date and saved.
+export function indexedRequests({ dirs = projectsDirs(), earliest, worktrees = worktreeDirs(), index = indexFile(), now = Date.now() }) {
+  const saved = loadIndex(index);
+  const files = saved ?? {};
+  const kept = {};
+  let changed = !saved;
+  const views = [];
+  for (const file of [...new Set(dirs)].flatMap(transcripts)) {
+    let st;
+    try { st = statSync(file); } catch { continue; }
+    const had = Object.hasOwn(files, file) ? files[file] : null;
+    if (st.mtimeMs < earliest) {
+      if (had && st.mtimeMs >= now - KEEP_MS) kept[file] = had;
+      continue;
+    }
+    let got;
+    try { got = refreshEntry(file, st, had); } catch { if (had) kept[file] = had; continue; }
+    kept[file] = got.entry;
+    changed ||= got.changed;
+    views.push([file, got.view]);
+  }
+  changed ||= Object.keys(files).some((f) => !Object.hasOwn(kept, f));
+  if (changed) saveIndex(index, kept);
+  const requests = new Map();
+  let skipped = 0;
+  for (const [file, v] of views) {
+    skipped += v.skipped;
+    const caller = v.said ?? placeCaller(v.cwd ?? '', v.entrypoint ?? null, worktrees);
+    for (const t of v.reqs) {
+      const r = unpackRequest(t);
+      keepRequest(requests, r, { who: r.sidechain ? 'subagent' : caller, file });
+    }
+  }
+  return { requests, skipped };
 }
 
 // ---- Usage & costs' caller split ---------------------------------------------------------------
@@ -220,9 +386,9 @@ export function dayWindows(days, now) {
 
 // Every caller's tokens by local day and over the window, as the By caller table and the Caller view of
 // the tokens chart draw them: -> { days, by_day: [{ day, callers: { <caller>: tokens }, total, hit }],
-// callers: [{ caller, tokens, total, hit, share }], total }. The shares add up to 100.
-export function callerView({ dirs = projectsDirs(), worktrees = worktreeDirs(), days = 14, now = Date.now() } = {}) {
-  const rep = cacheReport({ dirs, worktrees, windows: dayWindows(days, now) });
+// callers: [{ caller, tokens, total, hit, share }], total }. The shares add up to 100. `index` as cacheReport's.
+export function callerView({ dirs = projectsDirs(), worktrees = worktreeDirs(), days = 14, now = Date.now(), index = null } = {}) {
+  const rep = cacheReport({ dirs, worktrees, windows: dayWindows(days, now), index });
   const by_day = rep.windows.map((w) => {
     const t = { cache_read: 0, cache_write: 0, input: 0, output: 0 };
     const callers = {};
@@ -344,7 +510,7 @@ if (isMain && process.argv.includes('--json')) {
   const i = process.argv.indexOf('--days');
   const days = i < 0 ? 14 : Number(process.argv[i + 1]);
   if (!Number.isInteger(days) || days < 1 || days > 31) { console.error(USAGE); process.exit(2); }
-  console.log(JSON.stringify(callerView({ days })));
+  console.log(JSON.stringify(callerView({ days, index: indexFile() })));
 } else if (isMain) {
   const windows = windowsFromArgs(process.argv.slice(2));
   if (!windows) { console.error(USAGE); process.exit(2); }
