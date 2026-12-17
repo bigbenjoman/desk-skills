@@ -219,6 +219,17 @@ const counted = (file) => () => { parses += 1; return JSON.parse(readFileSync(fi
   try { rotateLog(dir, 1, now); } finally { fs.renameSync = rename; syncBuiltinESMExports(); }
   t('a read between a rotation\'s start file and its rename counts each clash once', between, ['R0', 'L0', 'L1']);
   t('after the rename the clashes are each counted once too', readLog({ dir }).clashes.map((e) => e.id), ['R0', 'L0', 'L1']);
+
+  // A rotation whose rename fails after its start file is written is tried again at the next append: the
+  // retry finds the rotated log's clashes already kept, and keeps them once.
+  writeFileSync(logFile(dir), line({ at: at(4), event: 'would-refuse', kind: 'port', id: 'L2' }));
+  fs.renameSync = function () { throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' }); };
+  syncBuiltinESMExports();
+  let failed;
+  try { rotateLog(dir, 1, now); } catch (e) { failed = e.code; } finally { fs.renameSync = rename; syncBuiltinESMExports(); }
+  const retried = rotateLog(dir, 1, now);
+  t('DS-1728: a rotation retried after its rename failed counts each clash once', [failed, retried, readLog({ dir }).clashes.map((e) => e.id)],
+    ['EBUSY', true, ['R0', 'L0', 'L1', 'L2']]);
 }
 
 {

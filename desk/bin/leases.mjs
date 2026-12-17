@@ -338,9 +338,10 @@ export function rotateLog(dir = leaseDir(), cap = LOG_ROTATE_BYTES, now = Date.n
   if (size < cap) return false;
   const log = readLog({ dir });
   const since = Math.min(trialOf(log)?.start ?? Infinity, now - CLASH_DAYS * 86_400_000);
-  const clashes = [...keptLog(dir).clashes, ...readLogLines(rotatedLogFile(dir)).clashes].filter((e) => Date.parse(e.at) >= since);
   // `merged`: the rotated log whose clashes these are, so a reader before the rename counts them once.
-  const merged = rotatedIno(dir);
+  // A retry after a rotation stopped before its rename finds them already kept, and takes them once.
+  const merged = rotatedIno(dir), kept = keptLog(dir);
+  const clashes = [...kept.clashes, ...rotatedClashes(kept, merged, readLogLines(rotatedLogFile(dir)))].filter((e) => Date.parse(e.at) >= since);
   writeJsonAtomic(logStartFile(dir), { first: log.first, restarted: log.restarted, clashes, ...(merged != null ? { merged } : {}) });
   renameSync(logFile(dir), rotatedLogFile(dir));
   return true;
@@ -1119,13 +1120,16 @@ export function readLog({ dir = leaseDir() } = {}) {
   });
 }
 const rotatedIno = (dir) => { try { return statSync(rotatedLogFile(dir)).ino; } catch { return null; } };
+// The rotated log's clashes that the start file `kept` does not already hold: none where its `merged` is
+// that log's inode `ino`, as a rotation not yet past its rename wrote it.
+const rotatedClashes = (kept, ino, old) => (kept.merged != null && kept.merged === ino ? [] : old.clashes);
 // One generation of the log, `ino` the rotated log's inode. A start file whose `merged` is that inode was
 // written by a rotation not yet past its rename: it already holds that rotated log's clashes, so they
 // are taken from it alone, never twice.
 function readGeneration(dir, ino) {
   const kept = keptLog(dir);
   const old = readLogLines(rotatedLogFile(dir)), now = readLogLines(logFile(dir));
-  const oldClashes = kept.merged != null && kept.merged === ino ? [] : old.clashes;
+  const oldClashes = rotatedClashes(kept, ino, old);
   const times = (k) => [kept[k], old[k], now[k]].filter(Number.isFinite);
   const first = times('first'), restarted = times('restarted');
   return { first: first.length ? Math.min(...first) : null, restarted: restarted.length ? Math.max(...restarted) : null,
