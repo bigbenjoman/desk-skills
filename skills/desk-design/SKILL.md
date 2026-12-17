@@ -241,6 +241,13 @@ not migrated. Then:
 - **Exit 3**: a repo was not migrated (an unreadable config, no repo root, a missing one, a root
   holding another repo's checkout, or its migrate failed), or left a delete PR unopened: name each
   with its reason. The others were migrated.
+- **A folder kept because its copy `lacks` a `support.js` or `/_blob/` assets** was saved before save <!-- prose-ok: a design artifact's files, not desk's -->
+  copied them, and migrate reads them only from the artifact's snapshot under `$DESK_STATE/designs/`.
+  Where the reason names the artifact link, read the files step 2 lists into
+  `$DESK_STATE/designs/<FOLDER>/` of the repo that tracks the folder (`desk-env paths`, run in its
+  repo root, prints its `DESK_STATE`) and `desk-design write` its source.json there (no save), then
+  migrate again; it completes and publishes the copy. A reason saying no Claude Design artifact is
+  named means the folder stays tracked until someone saves it again from its design.
 - **Never merge a delete PR yourself.** Each says which desk release must be on every machine whose
   desk runs on the repo, through `/desk-update`, before it merges.
 
