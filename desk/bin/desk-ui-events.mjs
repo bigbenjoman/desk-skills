@@ -92,24 +92,48 @@ function readAll(Q, H, now) {
 
 // loadRepos's listing for desk-ui's screens and writes (desk-ui.mjs loadAll): { Q, all }, `all` read in a
 // worker thread (loadWire) and brought back as desk-q reads desk-ui's (modelWire, then modelRepos), so
-// no screen's load holds the server's other requests. With `health` (a time), also `health`,
-// /api/health's answer at that time, whose git and ps are asked there too.
+// no screen's load holds the server's other requests. A view built from the listing is built there too,
+// as its needs count asks git (needs-you's follow gates) and its slots ask ps (never-started.mjs, the
+// pass lock's holder): with `health` (a time), `health`, /api/health's answer at that time; with `home`
+// (a time), `home`, the Repos screen's rows and the machine's room (homeView); with `queue`
+// ({ id, at }), `queue`, that Queue's page and controls (queueView).
 let loadThread = null;
-export async function loadOffThread(now = Date.now(), { health = null } = {}) {
-  const got = await (loadThread ??= offThread(import.meta.url, 'loadWire'))(now, health);
+export async function loadOffThread(now = Date.now(), { health = null, home = null, queue = null } = {}) {
+  const got = await (loadThread ??= offThread(import.meta.url, 'loadWire'))(now, health, { home, queue });
   const Q = await import('./desk-q-model.mjs');
   E.forgetReads(); // what the caller reads next itself (a config, the machine profile) is read again too
-  return { Q, all: Q.modelRepos(got.wire) ?? [], health: got.health };
+  return { Q, all: Q.modelRepos(got.wire) ?? [], health: got.health, home: got.home ?? null, queue: got.queue ?? null };
 }
-// loadOffThread's read, run in its worker: { wire, health }, `health` null unless asked for at a time.
-export async function loadWire(now, health) {
+// loadOffThread's read, run in its worker: { wire, health, home, queue }, each view null unless asked for.
+export async function loadWire(now, health, { home = null, queue = null } = {}) {
   const Q = await import('./desk-q-model.mjs');
   const H = health == null ? null : await import('./desk-ui-health.mjs');
   return newBuild(() => {
     E.forgetReads();
     const repos = Q.loadRepos(now);
-    return { wire: Q.modelWire(repos, now), health: H ? H.healthJson(repos, { now: health }) : null };
+    return { wire: Q.modelWire(repos, now), health: H ? H.healthJson(repos, { now: health }) : null,
+      home: home == null ? null : homeView(Q, repos, home), queue: queue == null ? null : queueView(Q, repos, queue.id, queue.at) };
   });
+}
+// The Repos screen's part of home with --all at `now`: { repos, no_batch, room }, as plain data.
+export function homeView(Q, repos, now) {
+  const h = Q.homeJson(repos, { all: true, now });
+  return JSON.parse(JSON.stringify({ repos: h.repos, no_batch: h.no_batch, room: h.machine?.room ?? null }));
+}
+// A batch's worker controls on its Queue: { workers, cap, running }, or null for a repo with no batch.
+// `page` is `place`'s Queue page where already built, so `own`'s is not built twice.
+export function queueControls(Q, own, place, page, now) {
+  if (!own?.q) return null;
+  const w = (own === place ? page : Q.queuePageJson(own, { now })).figures?.workers;
+  return w ? { workers: own.workers ?? 0, cap: own.cap, running: w.running } : null;
+}
+// The Queue of repo or batch `id` (the snapshot's repos[].id or a batches[].id) at `now`: { page,
+// controls }, the controls the batch's own whose id it is, or { page: null } for an id no repo has.
+export function queueView(Q, repos, id, now) {
+  const r = Q.repoPlace(repos, id);
+  if (!r) return { page: null, controls: null };
+  const page = Q.queuePageJson(r, { now });
+  return JSON.parse(JSON.stringify({ page, controls: queueControls(Q, repos.find((b) => b.id === id), r, page, now) }));
 }
 // Whether the clock alone has moved the model since it was read, with nothing written: a batch's
 // liveness, or a check-in passing, which starts the Decisions badge's count again.

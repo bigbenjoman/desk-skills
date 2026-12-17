@@ -1325,18 +1325,14 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     try { id = decodeURIComponent(idPart); } catch { return null; }
     return id && id.length <= 300 ? { id, slug: id.split(':')[0] } : null;
   };
-  // One Queue as the page shows it, read again after a write: what it says about the change.
-  const queueNow = async (id, now = clock()) => {
-    const { Q, all } = await loadAll(now);
-    const place = Q.repoPlace(all, id);
-    return { Q, all, page: place ? Q.queuePageJson(place, { now }) : null };
-  };
-  // What the Queue's workers control sets: its own batch's worker count, cap and workers running, which
-  // on a repo's merged row (its standing batch beside an epic's) are not the row's totals. null with no batch.
-  const controlsOf = (Q, own, place, page, now) => {
-    if (!own?.q) return null;
-    const w = (own === place ? page : Q.queuePageJson(own, { now })).figures?.workers;
-    return w ? { workers: own.workers ?? 0, cap: own.cap, running: w.running } : null;
+  // One Queue as the page shows it, read again after a write: what it says about the change, with what
+  // the Queue's workers control sets (its own batch's worker count, cap and workers running, which on a
+  // repo's merged row are not the row's totals; null with no batch). Both are built in loadAll's worker
+  // thread (desk-ui-events.mjs queueView), as their needs count asks git and their slots ask ps.
+  // `home` also gives the Repos screen's part of home at the same time (homeView). -> { all, page, controls, home }
+  const queueNow = async (id, now = clock(), { home = false } = {}) => {
+    const got = await loadOffThread(now, { queue: { id, at: now }, home: home ? now : null });
+    return { all: got.all, page: got.queue?.page ?? null, controls: got.queue?.controls ?? null, home: got.home };
   };
 
   // POST /api/repos/<id>/move {key, to, batch?}: queue.mjs move on the batch holding <KEY>. A position
@@ -1388,12 +1384,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         readBack: async (ran) => {
           if (ran.exit !== 0) return {};
           const now = clock();
-          const { Q, all: after } = await loadAll(now);
+          const { all: after, controls: c, home } = await queueNow(q.id, now, { home: true });
           // The batch whose count was set: its workers, and its own next pass, not a sibling batch's.
           const own = after.filter((b) => b.id === q.id);
-          const c = controlsOf(Q, own[0], null, null, now);
-          return { n, running: c?.running ?? 0, room: Q.homeJson(after, { all: true, now }).machine.room,
-            next_pass_at: nextPassAt(own, now) };
+          return { n, running: c?.running ?? 0, room: home.room, next_pass_at: nextPassAt(own, now) };
         } };
     });
   }
@@ -1496,10 +1490,11 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
 
   // The Repos screen: every repo as home lists it with --all, the repos set up with no batch yet, and the
   // folders under the config root's repos/ that hold no config.md, whose setup was never finished.
+  // Home is built in loadAll's worker thread (desk-ui-events.mjs homeView): its needs count asks git and
+  // its slots ask ps.
   async function reposRead(res) {
     try {
-      const { Q, all } = await loadAll();
-      const home = Q.homeJson(all, { all: true, now: clock() });
+      const { home } = await loadOffThread(Date.now(), { home: clock() });
       return send(res, 200, { repos: home.repos, no_batch: home.no_batch, not_set_up: notSetUp() });
     } catch (e) { console.error(`desk-ui: repos: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
   }
@@ -1513,12 +1508,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     try {
       // One time for the load and the page, so the header's done figure (loadRepos) and the Done rows
       // (queuePageJson) judge "today" at the same instant.
-      const now = clock();
-      const { Q, all } = await loadAll(now);
-      const r = Q.repoPlace(all, id);
-      if (!r) return refuse(res, 404, 'repo', 'That is not a configured repo or batch.');
-      const page = Q.queuePageJson(r, { now });
-      return send(res, 200, { ...page, controls: controlsOf(Q, all.find((b) => b.id === id), r, page, now) });
+      const { page, controls } = await queueNow(id, clock());
+      if (!page) return refuse(res, 404, 'repo', 'That is not a configured repo or batch.');
+      return send(res, 200, { ...page, controls });
     } catch (e) { console.error(`desk-ui: queue: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
   }
 

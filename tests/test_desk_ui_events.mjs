@@ -11,6 +11,7 @@ import { connect } from 'node:net';
 import { dirname, join, sep } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { scratch } from './scratch.mjs';
 import { call as callPort, freePort } from './local-http.mjs';
 
@@ -395,6 +396,42 @@ pause(1500); for (;;) { fs.writeFileSync(process.argv[1], process.argv[2]); paus
   writeQueue('acme__gadgets', [{ key: 'GAD-1', state: 'queued' }]);
   const m = await readModel(Date.now());
   t('the read model built off the thread carries its check-in reader, made back on this one', [typeof m.checkin?.of, 'slugs' in m, 'checkinId' in m], ['function', false, false]);
+}
+
+// ---- the Repos screen's home and a Queue's page are built off the thread: this thread spawns nothing for them
+{
+  // Every synchronous spawn this thread makes is counted (a worker thread has child_process of its own).
+  // Home's needs count asks git (needs-you's follow gates) and its slots ask ps (never-started.mjs), which
+  // held the event loop for seconds a load on the main thread (DS-1723 AC3).
+  const cp = createRequire(import.meta.url)('node:child_process');
+  const real = { spawnSync: cp.spawnSync, execFileSync: cp.execFileSync, execSync: cp.execSync };
+  const spawned = [];
+  for (const [name, fn] of Object.entries(real)) cp[name] = function (bin, ...rest) { spawned.push(String(bin).split(sep).pop()); return fn.call(this, bin, ...rest); };
+  syncBuiltinESMExports();
+  const Q = await import(join(BINDIR, 'desk-q-model.mjs'));
+  const { newBuild } = await import(join(BINDIR, 'build-memo.mjs'));
+  newBuild(() => Q.homeJson(Q.loadRepos(Date.now()), { all: true, now: Date.now() }));
+  const control = spawned.length;
+  spawned.length = 0;
+  const VIEW_PORT = await freePort();
+  const viewServer = makeServer({ p: VIEW_PORT, log: () => {}, events: { tickMs: 60_000 } });
+  await new Promise((r) => viewServer.listen(VIEW_PORT, '127.0.0.1', r));
+  const viewOrigin = `http://127.0.0.1:${VIEW_PORT}`;
+  const signed = await callPort(VIEW_PORT, 'POST', '/api/auth/exchange', { headers: { Origin: viewOrigin, 'Content-Type': 'application/json' }, body: JSON.stringify({ token: TOKEN }) });
+  const heads = { Cookie: String(signed.headers['set-cookie'] ?? '').split(';')[0], 'X-Desk-Load': JSON.parse(signed.text).loadToken };
+  spawned.length = 0;
+  const [repos, queue, none] = await Promise.all(['/api/repos', '/api/repos/acme__widgets', '/api/repos/acme__nobody'].map((p) => callPort(VIEW_PORT, 'GET', p, { headers: heads })));
+  const mine = [...spawned];
+  for (const [name, fn] of Object.entries(real)) cp[name] = fn;
+  syncBuiltinESMExports();
+  viewServer.feed.stop();
+  viewServer.close();
+  t('control: home built on this thread spawns synchronously here', control > 0, true);
+  t('AC3 the Repos screen, a Queue and an unknown Queue are served with no synchronous spawn on the server\'s thread', mine, []);
+  const page = JSON.parse(queue.text);
+  t('AC3 the Repos screen\'s home and the Queue\'s page and controls come back from the worker thread whole',
+    [repos.status, JSON.parse(repos.text).repos?.map((r) => r.slug).sort(), queue.status, Array.isArray(page.rows), page.controls && Object.keys(page.controls).sort(), none.status],
+    [200, ['acme__gadgets', 'acme__widgets'], 200, true, ['cap', 'running', 'workers'], 404]);
 }
 console.log(fails ? `\n${fails} failed` : '\nall passed');
 process.exit(fails ? 1 : 0);
