@@ -7,13 +7,34 @@
 // name no account, so a reading is the login's whose folder it was read from. Nothing here reads
 // auth.json; logins.mjs codexAccount reads only the id_token's payload (email and plan), never the
 // access or refresh token.
-import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, realpathSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { basename, join } from 'node:path';
-import * as zlib from 'node:zlib';
+import {
+  repoSlug,
+  stateDir,
+  subscriptionsPath,
+} from './desk-env.mjs';
+import {
+  isDir,
+  readSubscriptions,
+  toolLogins,
+} from './logins.mjs';
 import { spawnSync } from 'node:child_process';
-import { repoSlug, stateDir, subscriptionsPath } from './desk-env.mjs';
-import { isDir, readSubscriptions, toolLogins } from './logins.mjs';
+import {
+  appendFileSync,
+  closeSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import {
+  basename,
+  join,
+} from 'node:path';
+import * as zlib from 'node:zlib';
 
 const CODEX_WINDOWS = { five_hour: 300, seven_day: 10080 };
 const KEYS = Object.keys(CODEX_WINDOWS);

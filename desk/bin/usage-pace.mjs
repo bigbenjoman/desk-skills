@@ -8,15 +8,30 @@
 // `utilization` (0–1) and `resetsAt` (epoch seconds). The window resets at `resetsAt`, read rather
 // than assumed. A session writes one at its start and seldom another, so a reading is about as old
 // as the newest worker start; the probe call (usage-probe.mjs) fills the gaps.
-import { readdirSync, readFileSync, statSync, existsSync, openSync, readSync, closeSync } from 'node:fs';
-import { writeJsonAtomic } from './dir-lock.mjs';
-import { dirname, join, resolve } from 'node:path';
+import {
+  archivedStates,
+  namedBatches,
+} from './batches.mjs';
+import { logLoginDir } from './claude-logins.mjs';
 import * as E from './desk-env.mjs';
+import { writeJsonAtomic } from './dir-lock.mjs';
+import { readLogFile } from './harvest.mjs';
 import { usageDir } from './usage-files.mjs';
 import { resetText } from './usage-limit.mjs';
-import { readLogFile } from './harvest.mjs';
-import { archivedStates, namedBatches } from './batches.mjs';
-import { logLoginDir } from './claude-logins.mjs';
+import {
+  closeSync,
+  existsSync,
+  openSync,
+  readFileSync,
+  readSync,
+  readdirSync,
+  statSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+  resolve,
+} from 'node:path';
 
 export const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 // Only a log written to in this long counts: an older event says little about usage now.

@@ -5,7 +5,11 @@
 // every MARK_EVERY ticks of the day run, 24h): { mark, tick, rss, heap, held, listeners, entries }, heap
 // after a full collection, entries each loaded Map and Set's count by the line that made it, then { done, timers, listeners, handles, rereadFailed, started } once the screen has finished.
 import { spawn } from 'node:child_process';
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import v8 from 'node:v8';

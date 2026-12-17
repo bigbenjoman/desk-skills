@@ -15,11 +15,26 @@
 // leaves no timer, listener or other handle behind once it finishes. Each
 // per-tick cache's cap is also checked on its own: build-memo's held answers, usage-pace's parsed logs and
 // codex-usage's log readings.
-import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import {
+  BIN,
+  qPath,
+  world,
+} from './desk_q_setup.mjs';
+import {
+  spawn,
+  spawnSync,
+} from 'node:child_process';
+import {
+  mkdirSync,
+  readFileSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BIN, qPath, world } from './desk_q_setup.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); return ok; };

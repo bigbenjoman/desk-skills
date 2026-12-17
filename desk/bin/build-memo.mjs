@@ -12,10 +12,16 @@
 // statSync, lstatSync, readdirSync of a path) is also answered from the refresh's index of what it read:
 // the first build after a refresh reads each path once, and every build after it reads none until the
 // next staleReads or freshFiles. A write to a path through fs drops that path and its folder from the index.
-import { spawn, spawnSync } from 'node:child_process';
+import {
+  spawn,
+  spawnSync,
+} from 'node:child_process';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { dirname, resolve } from 'node:path';
+import {
+  dirname,
+  resolve,
+} from 'node:path';
 
 let memo = null;
 // While reads are held: `answers` by key ({ value, gen }), `out` the reads running by key, `gen`
