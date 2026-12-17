@@ -285,15 +285,23 @@ const FILLED = join(T, 'filled');
   git(F, 'checkout', '-q', '-b', 'docs/design-MIXED');
   lacking('MIXED', 'https://claude.ai/design/p/MIXED-READFAIL');
   git(F, 'add', '-A'); git(F, 'commit', '-q', '-m', 'old'); git(F, 'push', '-q', 'origin', 'docs/design-MIXED');
+  git(F, 'push', '-q', 'origin', 'docs/design-MIXED');
+  // OTHERD: main's copy is complete; a docs branch holds another design under the name, not completed.
+  git(F, 'checkout', '-q', '-b', 'docs/design-OTHERD', 'main');
+  lacking('OTHERD', 'https://claude.ai/design/p/OTHER-READFAIL');
+  put(join(F, DIR, 'OTHERD', 'source.json'), JSON.stringify({ url: 'https://claude.ai/design/p/OTHER-READFAIL', version: '1', dir: 'OTHERD', tickets: [{ key: 'DS-7', boards: [] }] }));
+  git(F, 'add', '-A'); git(F, 'commit', '-q', '-m', 'other'); git(F, 'push', '-q', 'origin', 'docs/design-OTHERD');
   git(F, 'checkout', '-q', 'main');
+  folder(F, 'OTHERD', { url: 'https://claude.ai/design/p/OTHERD', version: '2', keys: ['DS-1'] });
   folder(F, 'MIXED', { url: 'https://claude.ai/design/p/MIXED-READFAIL', version: '2', keys: ['DS-1'] });
   git(F, 'add', '-A'); git(F, 'commit', '-q', '-m', 'new'); git(F, 'push', '-q', 'origin', 'main');
   const ghF = fakeGh([]);
   const rf = await migrate({ root: F, dir: DIR, defaultBranch: 'main', visibility: 'private', ticket, check: shapeCheck, gh: ghF, artifact, now: NOW });
   git(F, 'fetch', '-q', 'origin', '+refs/desk/designs/*:refs/desk/designs/*');
   const ls = (ref) => git(F, 'ls-tree', '-r', '--name-only', ref).split('\n').join(' ');
-  t('fill: the reader is asked only for an artifact link, for the runtime and each asset', asked.sort().join(' '), `FILL:true:${ID} MIXED-READFAIL:true:${ID} READFAIL:true:${ID}`);
+  t('fill: the reader is asked only for an artifact link, for the runtime and each asset', asked.sort().join(' '), `FILL:true:${ID} MIXED-READFAIL:true:${ID} OTHER-READFAIL:true:${ID} READFAIL:true:${ID}`);
   t('fill: an older copy that could not be completed does not hold back the complete one', `${rf.published.includes('MIXED')} ${rf.prs.find((p) => p.base === 'main')?.deleted.includes('MIXED')}`, 'true true');
+  t('fill: an uncompleted copy of another design keeps the folder, publishing nothing', `${rf.published.includes('OTHERD')} ${rf.kept.find((k) => k.name === 'OTHERD')?.why.includes('another design')}`, 'false true');
   t('fill: the uncompleted copy is not on the ref, and its branch keeps it saying why', `${ls('refs/desk/designs/MIXED')} ${rf.branches.hold.includes('docs/design-MIXED')}`, 'board.html source.json true');
   t('fill AC1: the ref holds the runtime as support.js and the asset under assets/', ls('refs/desk/designs/FILL'), `project/Board.dc.html project/Other.dc.html project/assets/${ID}.png project/canvas.json project/support.js source.json`);
   t('fill AC1: the board is pointed at the saved asset', git(F, 'show', 'refs/desk/designs/FILL:project/Board.dc.html').includes(`src="assets/${ID}.png"`), true);
@@ -303,6 +311,11 @@ const FILLED = join(T, 'filled');
   t('fill AC3: a failed read keeps the folder, naming the link and the failure', `${failWhy.includes('https://claude.ai/design/p/READFAIL')} ${failWhy.includes('signed out of claude.ai')}`, 'true true');
   t('fill AC2/AC3: a copy that could not be completed is not published', refs(F).split(' ').filter((n) => !['FILL', 'MIXED'].includes(n)).join(' '), '');
   t('fill AC4: the completed copy is the ref\'s newest commit, after the incomplete one', `${git(F, 'rev-parse', 'refs/desk/designs/FILL^') === incomplete} ${ls('refs/desk/designs/FILL').includes('project/support.js')}`, 'true true');
+  // A ref an earlier desk published incomplete stays as it is, and the reason says why it was not completed.
+  const rf1 = await migrate({ root: F, dir: DIR, defaultBranch: 'main', visibility: 'private', ticket, check: shapeCheck, gh: fakeGh([]), now: NOW });
+  const rf3 = await migrate({ root: F, dir: DIR, defaultBranch: 'main', visibility: 'private', ticket, check: shapeCheck, gh: fakeGh([]), artifact, now: NOW });
+  const why = (n) => rf3.kept.find((k) => k.name === n)?.why ?? '';
+  t('fill AC2/AC3: over an incomplete ref already published, the reason still says why', `${rf1.published.includes('READFAIL')} ${why('NOLINK').includes('names no Claude Design artifact')} ${why('READFAIL').includes('signed out of claude.ai')} ${why('READFAIL').includes('does not render')}`, 'true true true true');
   // A later run that cannot read the artifact leaves the completed copy as the ref's newest commit.
   const completed = git(F, 'rev-parse', 'refs/desk/designs/FILL');
   const rf2 = await migrate({ root: F, dir: DIR, defaultBranch: 'main', visibility: 'private', ticket, check: shapeCheck, gh: fakeGh([]), artifact: () => ({ ok: false, why: 'no snapshot' }), now: NOW });

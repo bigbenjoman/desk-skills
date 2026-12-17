@@ -292,6 +292,10 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
       if (c.source) { held = c.source; heldTree = kept; }
     }
     for (const c of f.copies) { c.kept = keptOf.get(c.tree) ?? null; c.unfilled = unfilledOf.get(c.tree) ?? null; }
+    // A copy skipped for want of its files still belongs to its own design: one of another keeps the
+    // folder, as publishing it would have, so its tickets never take this design's hand-off.
+    const other = held?.url && f.copies.find((c) => c.unfilled && c.source?.url && canonicalUrl(c.source.url) !== canonicalUrl(held.url));
+    if (!failed && other) failed = `${refName} would hold ${held.url}, but ${other.branch}'s copy is ${other.source.url}, another design`;
     if (failed) { keep(failed); continue; }
     if (!tip) { keep([...new Set(unfilledOf.values())].join('; ')); continue; }
     // A copy with no source.json landed last: the tip is that copy with the recorded source.json added,
@@ -334,7 +338,8 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
     let r;
     try { r = await withTempAsync('desk-design-check-', async (tmp) => { const at = join(tmp, name); unpackTree(root, tip, at); return check(at); }); }
     catch (e) { r = { ok: false, why: e?.code === 6 ? `no browser to render the published copy with (${String(e.message).split('\n')[0]})` : String(e?.message ?? e).split('\n')[0] }; }
-    if (!r?.ok) { keep(`the published copy at ${short(tip)} does not render: ${r?.why ?? 'unknown failure'}`); continue; }
+    // An earlier run may have published the copy that could not be completed now: say why it was not.
+    if (!r?.ok) { keep([`the published copy at ${short(tip)} does not render: ${r?.why ?? 'unknown failure'}`, ...new Set(unfilledOf.values())].join('; ')); continue; }
     f.ok = true; f.tip = tip; f.history = git(root, ['log', '--format=%T', tip]).split('\n');
     f.done = `on \`${refName}\` at ${short(tip)}, which renders offline with nothing missing`;
   }
