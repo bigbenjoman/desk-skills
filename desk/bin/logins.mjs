@@ -433,10 +433,9 @@ export function renderSubscriptions(logins, removed = [], { go = [], repos = [],
     'config folder (CLAUDE_CONFIG_DIR for Claude, CODEX_HOME for Codex), marked `default` (the one',
     'subscription of its tool this computer runs on) or `unused`. One Claude login may be `fallback`:',
     'new work of the repos following the default starts there only while the default is full.',
-    '`desk-env logins default` changes a tool\'s default, `desk-env logins set claude <name> fallback`',
-    'sets the fallback and `desk-env logins remove` removes a login, each keeping the previous copy as',
-    'subscriptions.md.bak, and a migration keeps a dated copy; `desk-env logins check` confirms each is',
-    'signed in. No token or credential is kept here.',
+    '`desk-env logins default` changes a tool\'s default and `desk-env logins remove` removes a login,',
+    'each keeping the previous copy as subscriptions.md.bak, and a migration keeps a dated copy;',
+    '`desk-env logins check` confirms each is signed in. No token or credential is kept here.',
     ...(pinned ? ['Account is the Claude account a folder belongs to: desk uses the folder only while it is signed in to that account.'] : []),
     ...(go.length ? [`An \`${GO}\` row is an OpenCode Go subscription: its Folder is the file holding its API key, which desk never shows.`,
       'One marked `default` is the coding default in place of the Claude default (`desk-env subscription default coding <n>`).'] : []),
@@ -678,6 +677,11 @@ export function makeLabelledFolder(dir, label) {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, LABEL_FILE), `${label}\n`);
 }
+// The desk-env logins command that lists a login being added, once its folder signs in: `set <tool>
+// <name> unused` while the file does not list it (the check's source `found`, whose rule reads standby
+// whenever the file exists), or null when the file already does. desk-q's add and desk-ui's both use it.
+//   -> [args] or null
+export const addWrite = (tool, name, check) => (check?.source === 'found' ? ['set', tool, name, 'unused'] : null);
 // A new login's folder taken away again, only while it holds nothing but its label: true when it is gone.
 export function dropNewFolder(dir) {
   try { if (readdirSync(dir).every((n) => n === LABEL_FILE)) rmSync(dir, { recursive: true }); } catch { /* left as it is */ }
@@ -720,15 +724,16 @@ export function toolLogins(tool, subs, extra = [], { keep = [] } = {}) {
 // (multi-account mode) ~/.claude is never checked: a pinned folder is signed in only on its own account,
 // wrong account on another, and a check that fails leaves its state as the check reported it, never
 // re-pinning; an unpinned folder is not set up; two rows pinned to one email leave it to the first.
-export function checkLogins(subs, { tools = TOOLS, ...opts } = {}) {
+// `keep` names unlisted folders to list whatever their check found, as a sign-in being added waits on.
+export function checkLogins(subs, { tools = TOOLS, keep = [], ...opts } = {}) {
   const multi = multiAccount(subs);
   const skip = (l) => multi && l.tool === 'claude' && !l.configDir;
   const checked = subs.logins.filter((l) => tools.includes(l.tool) && !skip(l)).map((l) => ({ ...l, ...checkLogin(l, opts) }));
   for (const tool of tools) {
-    for (const dir of unlistedFolders(tool, subs.logins, subs.removed)) {
+    for (const dir of unlistedFolders(tool, subs.logins, subs.removed, { keep })) {
       const l = foundLogin(tool, dir, subs);
       const c = checkLogin(l, opts);
-      if (c.state === 'signed in') checked.push({ ...l, ...c });
+      if (c.state === 'signed in' || keep.includes(dir)) checked.push({ ...l, ...c });
     }
   }
   const claude = checked.filter((l) => l.tool === 'claude');
@@ -781,11 +786,15 @@ export const isUsable = (l) => l.state === 'signed in' && (l.rule === 'in rotati
 // What `desk-env logins set` takes, and the rule each is read as. The default is chosen by name with
 // `desk-env logins default`, never set as a rule, and the older rules are refused rather than mapped, so
 // a stale script fails loudly.
-export const SET_WORDS = Object.freeze({ unused: STORED_RULES.unused, fallback: STORED_RULES.fallback, off: 'off' });
+export const SET_WORDS = Object.freeze({ unused: STORED_RULES.unused, off: 'off' });
+// Why `fallback` is refused: desk moves new work to another vendor (desk-env subscription fallback), never
+// to a second Claude login.
+export const FALLBACK_REFUSED = 'logins: desk no longer makes a second Claude login the fallback, as using another account to get past a usage limit is against each vendor\'s terms: desk-env subscription fallback go,codex sets OpenCode Go or Codex as the fallback instead';
 export const setWordError = (tool, v) => {
   const words = Object.keys(SET_WORDS).map((w) => `\`${w}\``);
   const how = `choose the default with desk-env logins default ${TOOLS.includes(tool) ? tool : '<claude|codex>'} <name>, and set any other login ${words.slice(0, -1).join(', ')} or ${words.at(-1)}`;
   const s = ruleWords(v);
+  if (s === 'fallback') return FALLBACK_REFUSED;
   return s === 'default' || s === 'in rotation' || s === 'standby'
     ? `logins: "${v}" is not a rule desk sets any more: ${how}` : `logins: "${v}" is not a rule: ${how}`;
 };
@@ -800,12 +809,10 @@ export function setRule(subs, { tool, name, rule: word, check, repos = () => [] 
   const w = ruleWords(word);
   const rule = Object.hasOwn(SET_WORDS, w) ? SET_WORDS[w] : null;
   if (!rule) throw new Error(setWordError(tool, word));
-  if (w === 'fallback' && tool !== 'claude') throw new Error(`logins: only a Claude login can be the fallback, not ${tool} ${name}`);
-  return writeRule(subs, { tool, name, rule, fallback: w === 'fallback', check, repos });
+  return writeRule(subs, { tool, name, rule, check, repos });
 }
-// setRule's write, given the rule a reader gets (in rotation for the tool's default, standby for unused
-// or fallback). `fallback` makes the login Claude's one fallback and its old fallback unused.
-function writeRule(subs, { tool, name, rule, fallback = false, check, repos = () => [] }) {
+// setRule's write, given the rule a reader gets (in rotation for the tool's default, standby for unused).
+function writeRule(subs, { tool, name, rule, check, repos = () => [] }) {
   if (subs.errors.length) throw new Error(`logins: the subscriptions file has rows desk cannot read; fix them first:\n  ${subs.errors.join('\n  ')}`);
   // Listed, then removed (its own folder), then a folder of that name, then the tool's own default.
   let target = subs.logins.find((l) => l.tool === tool && l.name === name);
@@ -828,11 +835,10 @@ function writeRule(subs, { tool, name, rule, fallback = false, check, repos = ()
   // leaves the Removed table. Where the tool's rows say default and unused, the rule is written in
   // those words: in rotation makes this login the tool's one default and its old default unused.
   const words = subs.logins.some((l) => l.tool === tool && l.stored);
-  const stored = fallback ? 'fallback' : words ? Object.keys(STORED_RULES).find((k) => STORED_RULES[k] === rule) : undefined;
+  const stored = words ? Object.keys(STORED_RULES).find((k) => STORED_RULES[k] === rule) : undefined;
   const { stored: _was, ...rest } = target;
   const changed = { ...rest, rule, source: 'file', ...(stored ? { stored } : {}) };
-  const down = fallback ? subs.logins.filter((l) => l.tool === tool && l.name !== target.name && l.stored === 'fallback')
-    : demotedBy(subs.logins, { tool, name: target.name, rule });
+  const down = demotedBy(subs.logins, { tool, name: target.name, rule });
   const demoted = (l) => (down.includes(l) ? { ...l, rule: STORED_RULES.unused, stored: 'unused' } : l);
   const listed = subs.logins.some((l) => l.tool === tool && l.name === target.name);
   const logins = listed
@@ -1117,6 +1123,16 @@ export function migrationLines(was, text) {
 // never stored: roles and pins name a subscription by kind and name.
 export const numbered = (subs) => bySeq([...subs.logins, ...(subs.go ?? [])]).map((s, i) => ({ ...s, n: i + 1 }));
 export const subLabel = (s) => `#${s.n} ${s.tool} ${s.name}`;
+// The one subscription of a vendor (go or codex) desk-env subscription fallback moves new work to,
+// numbered, or null with none: Codex's default login, else its first one not off; the first OpenCode Go
+// row not off.
+export function fallbackSubscription(subs, vendor) {
+  const all = numbered(subs).filter((s) => s.rule !== 'off');
+  if (vendor === 'go') return all.find((s) => s.tool === GO) ?? null;
+  if (vendor !== 'codex') return null;
+  const def = toolDefault(subs, 'codex');
+  return all.find((s) => s.tool === 'codex' && def && s.dir === def.dir) ?? all.find((s) => s.tool === 'codex') ?? null;
+}
 export function subscriptionAt(subs, n) {
   const all = numbered(subs);
   const m = /^#?(\d+)$/.exec(String(n ?? '').trim());
@@ -1237,6 +1253,11 @@ export const goModelCommand = (n) => `desk-env subscription model ${n ?? '<n>'} 
 // Why subscription `s` (numbered) may not take `role`, as a default or a pin, or null: its kind cannot
 // do that work yet, it is off, or it is not signed in (`check`, checkLogin's form). An OpenCode Go row
 // codes only once it has an OpenCode Go model, and only with a key file readKey reads.
+/**
+ * @param {any} s
+ * @param {string} role
+ * @param {{ check?: (s: any) => { state: string, email?: string | null, plan?: string | null, why?: string | null } }} [opts]
+ */
 export function takeRefusal(s, role, { check = checkLogin } = {}) {
   const can = role === 'coding' ? CODES_ON : REVIEWS_ON;
   if (!can.includes(s.tool)) return `${subLabel(s)} is ${s.tool === GO ? 'an' : 'a'} ${KIND_LABEL[s.tool]} subscription, and desk cannot ${role === 'coding' ? 'code' : 'review'} on ${KIND_LABEL[s.tool]} yet`;
@@ -1250,7 +1271,8 @@ export function takeRefusal(s, role, { check = checkLogin } = {}) {
   const c = check(s);
   if (c.state === 'error') return `${subLabel(s)} could not be checked: ${c.why}`;
   if (c.state !== 'signed in') return `${subLabel(s)} is signed out${c.why ? ` (${c.why})` : ''}: sign it in, in another terminal: ${signInCommand(s)}`;
-  return null;
+  const no = loginUnusable(s, c);
+  return no ? `${subLabel(s)} is signed in to ${no.live} instead of ${s.account}: sign it back in to ${s.account}, in another terminal: ${signInCommand(s)}` : null;
 }
 
 const noErrors = (subs) => { if (subs.errors.length) throw new Error(`the subscriptions file has rows desk cannot read; fix them first:\n  ${subs.errors.join('\n  ')}`); };

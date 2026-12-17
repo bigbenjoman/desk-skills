@@ -123,7 +123,7 @@ check "pre-push none: no pre-push rule"                   '[ $rc -eq 0 ] && ! al
 STAGE4="$SRC/skills/desk-autopilot/references/worker-contract-stage-4.md"
 contract_cmds(){ awk '/^\*\*Before you push, run the pre-push checks/,/^$/' "$STAGE4" | tr '\n' ' ' \
   | grep -oE '`~/\.claude/desk/bin/with-lock\.sh [^`]*`' | tr -d '`' \
-  | sed -e "s#^~/\.claude/desk/bin#$B#" -e 's#<DIR>#.#' -e 's#<typecheck CMD>#pnpm typecheck#' -e 's#<lint CMD>#pnpm lint#'; }
+  | sed -e "s#^~/\.claude/desk/bin#$B#" -e 's#<DIR>#.#' -e 's#<typecheck CMD>#pnpm typecheck#' -e 's#<CMD> <FILES>#pnpm lint src/a.ts#'; }
 all_run(){ local n=0 c; while IFS= read -r c; do [ -n "$c" ] || continue; runs "$c" || { out="refused: $c"; return 1; }; n=$((n+1)); done; [ "$n" -ge "$1" ]; }
 PMROW='`pnpm`' settings '`bash tests/run.sh`' '| Pre-push checks | `pnpm format:check` |
 | Typecheck | `pnpm typecheck` |' '| Lint | `pnpm lint` |'

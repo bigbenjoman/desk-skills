@@ -226,12 +226,19 @@ with `status` `idle`: keep the loop going. Two states come to you as an exit 11,
 `stuck` and under `waiting`:
 
 - **RELEASE DUE**: every blocker's PR has merged. The merge driver releases it on its next loop (it
-  reads both `--deps` and the queue's `held_by`, so a blocker added mid-batch counts). **Where the
+  reads both `--deps` and the queue's `held_by`, so a blocker added mid-batch counts). Even with the
+  driver live, the pass releases at once a hold the driver's plan excludes (`held_outside`, a
+  capacity hold), and releases any other still held on the next pass (its `release_due` stamp
+  records when it fell due), so a driver whose plan names a predecessor it cannot see merged
+  never leaves a ticket held. **Where the
   driver is not running** (no merge grants), the pass releases it itself, as the driver would, and
   says so under `released:`; it comes to you only when the queue refuses that release, and then you
-  run `queue.mjs set <TICKET> state=triaged park=null held_by=null`, then `queue.mjs front <TICKET>`.
+  run `queue.mjs release <TICKET>`, which releases a hold once the queue records every blocker merged
+  (and refuses, naming them, while one has not), back to triaged at the front of the spawn order.
   That is the one manual release, and only once GitHub shows every blocker merged: never because "it
-  probably does not really depend on it".
+  probably does not really depend on it". A blocker left waiting for a worker on its own merged PR
+  (a plan seeded over it, say) is recorded done by `queue.mjs merged <BLOCKER> --pr <n>`, and what waits
+  on it is then released as above.
 - **STUCK**: a blocker can no longer merge on its own (it failed, is parked for its own reason,
   finished with no PR, or its PR was closed unmerged). The user decides: re-run or finish the
   blocker, release the ticket anyway, or drop it. Of those blockers, a failed or parked one is
@@ -296,7 +303,10 @@ Task whose summary says apply, confirm or sign off, or a blocker one of the tick
 `ben_steps` names by key or quotes its whole summary, is recorded on the ticket at admission as `merge_after`, not as a hold:
 the ticket is built and reviewed as any other, and the merge driver holds its PR until Jira has the
 step Done, when the pass lifts it and the PRs merge in the batch's own order. Needs you lists the
-step once, as `step:<KEY>`, naming every PR and ticket waiting on it.
+step once, as `step:<KEY>`, naming every PR and ticket waiting on it. The worker's briefing says the
+step holds only the merge, and a worker that parks on `ticket <KEY> done` for such a step anyway is
+requeued by the next pass to build through to its PR, once: a second park on the same step stays
+parked for the person (lane C and D parks excepted).
 
 **A ticket carrying one of config §4 Person-step labels is the person's step itself.** It is admitted
 parked on it (`the person's step: labelled …`) whatever its lane, so no worker spawns, and requeue

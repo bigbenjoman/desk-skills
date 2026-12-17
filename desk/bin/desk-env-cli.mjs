@@ -94,9 +94,13 @@
 //                                             DIR<TAB>CMD<TAB>FILES per suite to run (a workspace-test line per
 //                                             uncovered one), then UNCOVERED<TAB>DIR<TAB>WHY per touched workspace
 //                                             nothing runs
+//   node desk-env.mjs lint-scope [--push] [--base <ref>]   what a worker lints: scope=related|full|none, reason=,
+//                                             changed=, skipped=, then DIR<TAB>CMD<TAB>FILES per lint to run under
+//                                             the tsc lock; --push, the pre-push check, runs §4 Lint in full unless
+//                                             §4 Full lint before push is ci
 //   node desk-env.mjs workspace-test <dir>    run workspace package <dir>'s package.json test script there,
 //                                             capped for Vitest or Jest; PASS|FAIL line
-//   node desk-env.mjs baseline typecheck|lint  run §4 Typecheck or Lint here; with §4 Baseline checks on and a
+//   node desk-env.mjs baseline typecheck|lint [--push]  run §4 Typecheck or Lint here (lint as lint-scope [--push] picks it); with §4 Baseline checks on and a
 //                                             recorded batch base, fail only on errors the base does not have
 //   node desk-env.mjs mem watch [--interval s] [--window s]   runs until killed; prints SUSTAINED-HIGH
 //                                             when avail stays under the band for the window (default 300s)
@@ -132,7 +136,9 @@
 //                                             --concurrency, with its bounded form (UNBOUND), a §4 Unit tests item
 //                                             whose JEST_WORKER_CAP fallback turbo's strict env mode or a Jest
 //                                             config that does not read it keeps from Jest, with the file and
-//                                             what to add to it (NOCAP), a §4 Pre-merge steps item
+//                                             what to add to it (NOCAP), a §4 Lint item running ESLint over a
+//                                             whole package while §4 Related lint is unset, with the Related
+//                                             lint item to set (FULLLINT), a §4 Pre-merge steps item
 //                                             keyed to a job of several steps (JOBKEY), a command a required
 //                                             check runs that needs no secret or service and that no §4 Lint,
 //                                             Typecheck, Unit tests or Pre-push checks item runs (CICHECK), a
@@ -222,14 +228,14 @@
 //                                             folders under ~/.claude-logins and ~/.codex-logins it does not list,
 //                                             and the usable ones (logins.mjs); then, per Claude login not off,
 //                                             the configured repos' checkouts it has not trusted, each with
-//                                             its one-time command (`untrusted` in --json). list and check
+//                                             its one-time command (`untrusted` in --json); --folder <name>
+//                                             lists that unlisted folder whatever its check found. list and check
 //                                             each end with a line per folder there left out as no login
 //                                             (`skipped` in --json): no sign-in, or a .lock, .tmp or .bak name
-//   node desk-env.mjs logins set <claude|codex> <name> <unused|fallback|off>
-//                                             set one login unused or off, or Claude's one fallback (new work
-//                                             of the repos following the default starts there while the
-//                                             default is full), keeping the previous file as .bak; the older
-//                                             rules (in rotation, standby) are refused
+//   node desk-env.mjs logins set <claude|codex> <name> <unused|off>
+//                                             set one login unused or off, keeping the previous file as .bak;
+//                                             the older rules (in rotation, standby) and fallback (a second
+//                                             Claude login) are refused
 //   node desk-env.mjs logins remove <claude|codex> <name>
 //                                             remove one login from the rules, leaving its folder and sign-in;
 //                                             a folder under the logins folder is not found again; refused
@@ -270,6 +276,12 @@
 //   node desk-env.mjs subscription default <coding|reviews> <n>
 //                                             make subscription n the coding (a Claude one) or reviews (a Codex
 //                                             one) default; the previous default loses the role
+//   node desk-env.mjs subscription fallback [<go,codex|codex,go|go|codex|none|on|off>]
+//                                             while the Claude coding default is at its usage limit, move new
+//                                             coding work to these vendors in turn, one subscription each
+//                                             (OpenCode Go's first, Codex's default), then wait; on and off
+//                                             keep the order; with no value, print it. A repeated vendor,
+//                                             claude or another word is refused
 //   node desk-env.mjs subscription add opencode-go <name>
 //                                             add an OpenCode Go subscription last, printing the key file it
 //                                             reads, ~/.config/desk/opencode-logins/<name>.key
@@ -364,6 +376,8 @@ import {
   machineProfile,
   machineProfilePath,
   machineValue,
+  rereadChangedMachineProfile,
+  vendorFallback,
   machineWhy,
   memStatusLine,
   mergeGrant,
@@ -437,6 +451,7 @@ import {
   wslOrNot,
   wslconfigPath,
 } from './desk-env.mjs';
+import * as LS from './lint-scope.mjs';
 import * as M from './machine.mjs';
 import * as TS from './test-scope.mjs';
 import { treeStatus } from './untracked.mjs';
@@ -476,6 +491,27 @@ const printRead = (cmd, id) => {
 };
 
 const deskEnvUsage = () => `usage: desk-env.mjs ${DESK_ENV_COMMANDS.join('|')}`;
+
+// A §4 command row's items as { dir, cmd }, none where the row is `none` or unset.
+const commandItems = (id) => { const v = configValues(id); return v && !isNone(v) ? v.map(parseCommandItem) : []; };
+// The branch's changes against its merge base with --base <ref> (origin/<default> by default):
+// committed, staged, unstaged and untracked, as test-scope.mjs parseNameStatus reads them.
+function branchChanges(name) {
+  const top = git(process.cwd(), 'rev-parse', '--show-toplevel');
+  if (!top) throw new Error(`desk-env ${name}: not inside a git work tree`);
+  const i = args.indexOf('--base');
+  const ref = i >= 0 && args[i + 1] ? args[i + 1] : `origin/${defaultBranch()}`;
+  const mergeBase = git(top, 'merge-base', 'HEAD', ref);
+  if (!mergeBase) throw new Error(`desk-env ${name}: no merge base between HEAD and ${ref}`);
+  const changes = TS.parseNameStatus([git(top, 'diff', '--name-status', '-M', mergeBase),
+    ...git(top, 'ls-files', '--others', '--exclude-standard').split('\n').filter(Boolean).map((p) => `?? ${p}`)].join('\n'));
+  return { top, ref, changes };
+}
+// What this branch lints (lint-scope.mjs lintRuns), in its pre-push form (forPush) with --push.
+function branchLint(name, fullItems) {
+  const d = LS.lintRuns(branchChanges(name).changes, { relatedItems: commandItems('related-lint-cmd'), fullItems });
+  return args.includes('--push') ? LS.forPush(d, { fullLint: configValue('full-lint'), fullItems }) : d;
+}
 
 const [cmd, ...args] = process.argv.slice(2);
 if (process.env.DESK_AUTOPILOT_WORKER === '1' && WORKER_DENIED_WRITES.includes(`${cmd} ${args[0]}`)) {
@@ -583,13 +619,14 @@ try {
         // A lever with more than two arms prints the value this ticket's pin gave it, else off, as
         // desk's own reads take it (lever-pin.mjs leverValueFor): the row names no value. One with a
         // row_value that is on with no value (the row names it, or a pin from when it had two arms
-        // has it on) prints that. The registry imports desk-env.mjs, so it is loaded without await.
+        // has it on) prints that, and one with row_set on with no value prints on. The registry imports
+        // desk-env.mjs, so it is loaded without await.
         const value = leverValue(args[0]);
         if (value) { console.log(value); break; }
         import('./lever-registry.mjs').then(({ REGISTRY, isValued }) => {
           const reg = REGISTRY[args[0]];
           const on = leverOn(args[0], l);
-          console.log(!isValued(reg) ? (on ? 'on' : 'off') : on && reg.row_value ? reg.row_value : 'off');
+          console.log(!isValued(reg) || (on && reg.row_set) ? (on ? 'on' : 'off') : on && reg.row_value ? reg.row_value : 'off');
           if (!LEVERS.includes(args[0])) console.error(`desk-env: "${args[0]}" is not a lever desk knows (${known}); read as off`);
         }, (e) => { console.error(`desk-env levers: the lever registry: ${e.message}`); process.exitCode = 1; });
         break;
@@ -857,6 +894,8 @@ try {
         // A restarted watch keeps what the last one recorded, so its recent signals still hold.
         let record = stateFolder ? readHarmRecord(stateFolder) : null;
         let recordUnwritten = null;
+        // macOS swap is read through leases.mjs's sampler, imported here since it imports desk-env.
+        const { sampleLoad } = await import('./leases.mjs');
         for (;;) {
           // A sample whose processes cannot be read is skipped, said once until ps reads again.
           let heavy = null;
@@ -876,7 +915,7 @@ try {
           const stops = stateFolder ? readStops(stateFolder) : null;
           const reclaimed = RC.reclaimTick({ now, settings: reclaim, read: vmmemNow, file: reclaimLogFile(), by: 'watch', everyMs: intervalMs });
           if (reclaimed) console.log(reclaimed);
-          const h = harmStep(harm, { now, ...harmSample(), workers: tail.chunks, availGiB: avail, stops }, { ...thresholds, lowAvailGiB: cfg.band });
+          const h = harmStep(harm, { now, ...harmSample({ load: sampleLoad }), workers: tail.chunks, availGiB: avail, stops }, { ...thresholds, lowAvailGiB: cfg.band });
           harm = h.state;
           for (const l of h.lines) console.log(l);
           if (stateFolder && (h.lines.length || h.standing.length)) {
@@ -901,18 +940,10 @@ try {
     case 'test-scope': {
       // What a worker tests before it pushes: the branch's changes against the merge base with
       // origin/<default> (committed, staged, unstaged and untracked), decided by test-scope.mjs.
-      const top = git(process.cwd(), 'rev-parse', '--show-toplevel');
-      if (!top) throw new Error('desk-env test-scope: not inside a git work tree');
-      const i = args.indexOf('--base');
-      const ref = i >= 0 && args[i + 1] ? args[i + 1] : `origin/${defaultBranch()}`;
-      const mergeBase = git(top, 'merge-base', 'HEAD', ref);
-      if (!mergeBase) throw new Error(`desk-env test-scope: no merge base between HEAD and ${ref}`);
-      const changes = TS.parseNameStatus([git(top, 'diff', '--name-status', '-M', mergeBase),
-        ...git(top, 'ls-files', '--others', '--exclude-standard').split('\n').filter(Boolean).map((p) => `?? ${p}`)].join('\n'));
-      const items = (id) => { const v = configValues(id); return v && !isNone(v) ? v.map(parseCommandItem) : []; };
-      const relatedItems = items('related-test-cmd');
+      const { top, ref, changes } = branchChanges('test-scope');
+      const relatedItems = commandItems('related-test-cmd');
       const pkgs = TS.workspacePackages(top);
-      const suites = { relatedItems, fullItems: items('test-cmd') };
+      const suites = { relatedItems, fullItems: commandItems('test-cmd') };
       let d = TS.decide(changes, { shared: TS.sharedPackages(pkgs), related: relatedItems.length > 0 });
       // With §4 Large related runs `ci`, the one Related tests command, where it plans its own runs, says
       // whether the change reaches most suites. A plan that fails leaves the decision as it was. The plan
@@ -935,6 +966,18 @@ try {
       for (const r of TS.runs(d, suites)) console.log(`${r.dir}\t${r.cmd}\t${r.files.join(' ')}`);
       for (const w of loose.filter((x) => x.test)) console.log(`.\tdesk-env workspace-test ${w.dir}\t`);
       for (const w of loose.filter((x) => !x.test)) console.log(`UNCOVERED\t${label(w)}\thas a changed file no §4 Related or Unit tests item covers and no package.json test script: nothing ran for it, so the PR's Testing names it untested and never says its tests passed`);
+      break;
+    }
+    case 'lint-scope': {
+      // What a worker lints (lint-scope.mjs lintRuns): §4 Related lint on its changed files, or §4 Lint in
+      // full. --push is the pre-push check, which keeps §4 Lint in full unless §4 Full lint before push
+      // is `ci`, so CI's lint is the full one.
+      const d = branchLint('lint-scope', commandItems('lint-cmd'));
+      console.log(`scope=${d.scope}`);
+      console.log(`reason=${d.reason}`);
+      console.log(`changed=${d.files.length}`);
+      console.log(`skipped=${d.skipped.length}${d.skipped.length ? ` (under no Lint item, or a kind its linter does not read: ${d.skipped.join(' ')})` : ''}`);
+      for (const r of d.runs) console.log(`${r.dir}\t${r.cmd}\t${r.files.join(' ')}`);
       break;
     }
     case 'workspace-test': {
@@ -961,15 +1004,15 @@ try {
     }
     case 'baseline': {
       // A worker's §4 Typecheck or Lint, compared with the batch base's recorded errors where config
-      // §4 Baseline checks is on (baseline.mjs); otherwise the full check, saying why.
+      // §4 Baseline checks is on (baseline.mjs); otherwise its own exit decides, saying why.
       const B = await import('./baseline.mjs');
       const name = args[0];
-      if (!B.CHECKS[name]) { console.error('usage: desk-env.mjs baseline typecheck|lint'); process.exit(2); }
+      if (!B.CHECKS[name]) { console.error('usage: desk-env.mjs baseline typecheck|lint [--push]'); process.exit(2); }
       const top = git(process.cwd(), 'rev-parse', '--show-toplevel');
       if (!top) throw new Error('desk-env baseline: not inside a git work tree');
       const row = B.CHECKS[name];
       const v = configValues(row);
-      const list = v && !isNone(v) ? v.map(parseCommandItem) : [];
+      const list = commandItems(row);
       if (!list.length) { console.log(`config §4 ${CONFIG_ROWS[row].row} is ${v ? 'none' : 'unset'}: nothing to run`); break; }
       const branch = defaultBranch();
       const a = B.activeBaseline({ setting: configValue('baseline-checks'), base: branch !== configValue('default-branch') ? branch : null, stateDir: stateDir() });
@@ -977,19 +1020,27 @@ try {
         console.log(`baseline: ${a.b.base} at ${a.b.sha.slice(0, 12)}, recorded ${a.b.at}`);
         const at = git(top, 'merge-base', 'HEAD', `origin/${a.b.base}`);
         if (at && at !== a.b.sha) console.log(`note: this branch is on ${at.slice(0, 12)}, not the recorded ${a.b.sha.slice(0, 12)}: an error the base fixed or added since reads differently until you rebase`);
-      } else console.log(`baseline: off (${a.why}): the full check`);
+      } else console.log(`baseline: off (${a.why}): no comparison, so every error fails`);
       const prefix = commandPrefix();
+      // Lint runs what `desk-env lint-scope` picks: §4 Related lint on the changed files where it can.
+      let plan = list.map(({ dir, cmd }) => ({ dir, cmd, run: cmd, label: cmd, of: null }));
+      if (name === 'lint') {
+        const d = branchLint('baseline', list);
+        console.log(`lint scope=${d.scope}: ${d.reason}`);
+        plan = B.lintPlan(d, list);
+      }
       let pass = true;
-      for (const { dir, cmd } of list) {
-        const run = B.runItem({ bin: runBin(), root: top, dir, cmd, lock: lockFor(row), prefix });
+      for (const item of plan) {
+        const { dir } = item;
+        const run = B.runItem({ bin: runBin(), root: top, dir, cmd: item.run, lock: lockFor(item.of ? 'related-lint-cmd' : row), prefix });
         if (!a.on) {
           if (run.out.trim()) console.log(run.out.trimEnd());
-          console.log(`${run.code === 0 ? 'PASS' : 'FAIL'} ${dir === '.' ? '' : `${dir}: `}${cmd} (exit ${run.code})`);
+          console.log(`${run.code === 0 ? 'PASS' : 'FAIL'} ${dir === '.' ? '' : `${dir}: `}${item.label} (exit ${run.code})`);
           pass &&= run.code === 0;
           continue;
         }
-        const entry = a.b.checks?.[name]?.find((e) => e.dir === dir && e.cmd === cmd);
-        const r = B.compareRun({ entry, run, root: top, dir, cmd });
+        const entry = B.entryFor(a.b.checks?.[name], item);
+        const r = B.compareRun({ entry, run, root: top, dir, cmd: item.label });
         for (const l of r.lines) console.log(l);
         pass &&= r.pass;
       }
@@ -1169,8 +1220,7 @@ try {
           const bad = M.benchSettingError(row.key, row.value);
           if (bad) { console.error(`nothing written: ${bad}`); process.exit(1); }
         }
-        const text = existsSync(path) ? readFileSync(path, 'utf8') : M.BENCH_ONLY_PROFILE;
-        console.log(writeWithBackup(path, M.setSizingRows(text, rows)));
+        console.log(M.withProfileLock(path, () => writeWithBackup(path, M.setSizingRows(existsSync(path) ? readFileSync(path, 'utf8') : M.BENCH_ONLY_PROFILE, rows))));
         const stored = M.readProfile(path)?.sizing ?? {};
         for (const row of rows) console.log(`  ${row.key}: ${stored[row.key]?.value} (${stored[row.key]?.why})`);
         if (!P.personUseRows((k) => machineValue(k)).on) console.log('person-use is off, so nothing reads these rows until it is on: desk-env machine set person-use=on');
@@ -1226,8 +1276,7 @@ try {
         if (!rows.length) { console.error('usage: desk-env.mjs machine set <key>=<value>...'); process.exit(2); }
         // Without a profile, one is started holding only these rows: no hardware, so the next detect
         // still offers the whole proposal.
-        const text = existsSync(path) ? readFileSync(path, 'utf8') : M.BENCH_ONLY_PROFILE;
-        console.log(writeWithBackup(path, M.setSizingRows(text, rows)));
+        console.log(M.withProfileLock(path, () => writeWithBackup(path, M.setSizingRows(existsSync(path) ? readFileSync(path, 'utf8') : M.BENCH_ONLY_PROFILE, rows))));
         // Read back from the written file, so what prints is what the readers will get.
         const stored = M.readProfile(path)?.sizing ?? {};
         for (const r of rows) console.log(stored[r.key] ? `  ${r.key}: ${stored[r.key].value} (${stored[r.key].why})` : `  ${r.key}: removed`);
@@ -1278,7 +1327,8 @@ try {
         if (!M.isOverride(profile?.sizing?.[k]) || !M.isSizingKey(k)) { console.error(`nothing written: \`${k}\` is not an override in ${path}`); process.exit(1); }
         drop.push(k);
       }
-      console.log(writeWithBackup(path, M.renderProfile(hw, M.rewrittenSizing(profile, proposal, drop), new Date().toISOString().slice(0, 10))));
+      // Re-read under the lock, so a row another writer set since this run read the profile is kept.
+      console.log(M.withProfileLock(path, () => writeWithBackup(path, M.renderProfile(hw, M.rewrittenSizing(M.readProfile(path), proposal, drop), new Date().toISOString().slice(0, 10)))));
       for (const k of drop) console.log(`dropped override ${k}: now ${proposal.find((s) => s.key === k).value}, as proposed`);
       for (const o of M.sizingOverrides(profile, proposal).filter((x) => !drop.includes(x.key))) {
         console.log(`kept override ${o.key}: ${o.value} (the rules propose ${o.proposed}); desk-env machine write --drop-override ${o.key} drops it`);
@@ -1335,9 +1385,10 @@ try {
       const path = subscriptionsPath();
       let subs = L.readSubscriptions(path);
       const json = rest.includes('--json');
-      // The folders under ~/.claude-logins and ~/.codex-logins left out as not logins, each named with why.
-      const skipped = () => L.TOOLS.flatMap((t) => L.skippedFolders(t, subs.logins, subs.removed));
-      const sayNotLogins = () => { const s = skipped(); if (s.length) console.log(['', ...s.map(L.skippedLine)].join('\n')); };
+      // The folders under ~/.claude-logins and ~/.codex-logins left out as not logins, each named with why;
+      // never `folder`, the one check --folder lists.
+      const skipped = (folder = null) => L.TOOLS.flatMap((t) => L.skippedFolders(t, subs.logins, subs.removed)).filter((s) => s.name !== folder);
+      const sayNotLogins = (folder = null) => { const s = skipped(folder); if (s.length) console.log(['', ...s.map(L.skippedLine)].join('\n')); };
       if (sub === 'list') {
         // A file still in the older rules is written once as one default per tool and the rest unused.
         const was = subs;
@@ -1356,7 +1407,13 @@ try {
         break;
       }
       if (sub === 'check') {
-        const r = L.checkLogins(subs);
+        const flag = rest.indexOf('--folder');
+        const folder = flag >= 0 ? rest[flag + 1] : null;
+        if (flag >= 0 && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(folder ?? '')) {
+          console.error('desk-env logins check: --folder takes the name of a folder under a logins folder, e.g. login-3');
+          process.exit(2);
+        }
+        const r = L.checkLogins(subs, { keep: folder ? L.TOOLS.map((t) => join(L.loginsFolder(t), folder)) : [] });
         // Each Claude login desk may start work on, and the configured repos' checkouts it has a
         // first-run prompt still to answer for.
         const checkouts = repoCheckouts();
@@ -1364,14 +1421,14 @@ try {
         if (json) {
           console.log(JSON.stringify({ file: path, exists: r.exists, errors: r.errors, logins: r.logins.map(L.loginJson), usable: r.usable.map((l) => `${l.tool}:${l.name}`),
             interactive: { account: r.interactive.email, unknown: r.interactive.unknown }, shared: r.shared,
-            untrusted: Object.fromEntries(trust.map((x) => [x.login.name, x.repos.map((u) => u.slug)])), skipped: skipped() }, null, 2));
+            untrusted: Object.fromEntries(trust.map((x) => [x.login.name, x.repos.map((u) => u.slug)])), skipped: skipped(folder) }, null, 2));
           break;
         }
         // Outside a configured repo the row cannot be read, and the machine profile's figure stands.
         let at;
         try { at = fallbackAt(); } catch { at = fallbackAt(machineValue('fallback-login-pct')); }
         for (const l of L.checkLines(r, path, { fallbackAt: at.pct })) console.log(l);
-        sayNotLogins();
+        sayNotLogins(folder);
         if (checkouts.length) {
           console.log('');
           for (const { login, repos: u } of trust) {
@@ -1387,7 +1444,7 @@ try {
         const [tool, name, ...rule] = rest;
         const r = L.setRule(subs, { tool, name, rule: rule.join(' '), check: () => L.checkLogins(subs), repos });
         console.log(writeWithBackup(path, r.text));
-        console.log(`${tool} ${name}: ${r.login.rule === 'off' ? 'off' : r.login.stored === 'fallback' ? 'fallback: new work of the repos following the default starts here while the default is full' : 'unused'}`);
+        console.log(`${tool} ${name}: ${r.login.rule === 'off' ? 'off' : 'unused'}`);
         break;
       }
       if (sub === 'default' && rest.length === 2) {
@@ -1532,6 +1589,43 @@ try {
         else for (const r of rows) console.log(`${r.model}  ${r.benched ? 'benched' : 'not benched'}${r.current ? `  (${L.subLabel(target)} codes with it)` : ''}`);
         break;
       }
+      if (sub === 'fallback' && rest.length <= 1) {
+        // Where new coding work goes while the Claude coding default is at its usage limit: the vendors
+        // of the order in turn, one subscription each, or nowhere (off). Two machine rows, so turning it
+        // off keeps the order.
+        const name = (v) => L.KIND_LABEL[v === 'go' ? L.GO : v];
+        const read = readSubs(L, path);
+        const said = (f) => {
+          const where = f.order.map((v) => { const s = L.fallbackSubscription(read, v); return s ? `#${s.n} ${name(v)}` : `${name(v)} (none on this computer, so skipped)`; });
+          if (!f.on) return `fallback: off; when Claude is full, its repos wait for the reset${f.order.length ? ` (order kept: ${f.order.join(',')})` : ''}`;
+          if (!where.length) return 'fallback: on, but no vendor is listed, so when Claude is full its repos wait for the reset';
+          return `fallback: when Claude is full, new coding work goes to ${where.join(', then ')}, then waits`;
+        };
+        // The pass does not act on the setting yet; a Claude login an older desk marked fallback still is.
+        const pending = 'saved; the pass starts acting on it in a later desk release, and until then a Claude login marked fallback in subscriptions.md is still used';
+        if (!rest.length) {
+          const f = vendorFallback();
+          if (f.problem) console.log(`${f.problem}; it reads as ${f.order.join(',')}`);
+          console.log(said(f));
+          console.log(pending);
+          break;
+        }
+        const v = rest[0].trim().toLowerCase();
+        const rows = [];
+        if (v === 'on' || v === 'off') rows.push({ key: M.VENDOR_FALLBACK_KEY, value: v });
+        else {
+          const o = M.vendorOrderOf(v);
+          if (o.problem) throw new DeskConfigError(`desk-env subscription fallback: refused: ${o.problem.replace(/^`[^`]+` is "[^"]*": /, '')}; nothing changed`);
+          rows.push({ key: M.VENDOR_ORDER_KEY, value: o.order.length ? o.order.join(',') : 'none' }, { key: M.VENDOR_FALLBACK_KEY, value: 'on' });
+        }
+        const profile = machineProfilePath();
+        M.withProfileLock(profile, () => writeWithBackup(profile, M.setSizingRows(existsSync(profile) ? readFileSync(profile, 'utf8') : M.BENCH_ONLY_PROFILE,
+          rows.map((r) => ({ ...r, why: M.benchWhy(r.key) })))));
+        rereadChangedMachineProfile();
+        console.log(said(vendorFallback()));
+        console.log(pending);
+        break;
+      }
       if (sub === undefined || (sub === '--json' && !rest.length)) {
         const r = thisRepoSubscription(L, subs);
         if (r.go) {
@@ -1574,7 +1668,7 @@ try {
         process.exitCode = open || !r.login ? 1 : 0;
         break;
       }
-      console.error('usage: desk-env.mjs subscription [--json] | list [--json] | set <repo> <coding|reviews> <n|default> | set <slug> <default|email> | default <coding|reviews> <n> | add opencode-go <name> | remove <n> | models <n> [--json] | model <n> <model> | cloud-trust');
+      console.error('usage: desk-env.mjs subscription [--json] | list [--json] | set <repo> <coding|reviews> <n|default> | set <slug> <default|email> | default <coding|reviews> <n> | add opencode-go <name> | remove <n> | models <n> [--json] | model <n> <model> | fallback [<go,codex|none|on|off>] | cloud-trust');
       process.exit(2);
       break;
     }

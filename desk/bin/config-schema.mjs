@@ -21,6 +21,7 @@
 // The §3c rule ledger and the rows inside a 'table' entry's table are the person's own, so they have
 // no entries.
 
+import { posix } from 'node:path';
 import { behaviourOf } from './behaviours.mjs';
 import {
   REGISTRY,
@@ -38,6 +39,20 @@ export class DeskConfigError extends Error {}
 export const isNone = (v) => (Array.isArray(v) ? v.length === 1 && isNone(v[0]) : /^none$/i.test(String(v ?? '').trim()));
 // `none` beside other items is a note written in backticks, which configValues refuses.
 export const mixesNone = (items) => items.length > 1 && items.some((x) => isNone(x));
+
+// §2 Design canvases directory as every reader takes it: repo-relative, `/`-separated, no trailing
+// slash; `docs/design` where unset or TODO, null where `none`. `override` (DESK_DESIGN_DIR, where the
+// caller honours it) wins over the row. Throws on a folder outside the repo.
+export function designDirOf(raw, override) {
+  const given = String(override || [].concat(raw ?? [])[0] || '').trim().replace(/^`|`$/g, '');
+  const v = given && !/^todo\b/i.test(given) ? given : 'docs/design/';
+  if (isNone(v)) return null;
+  const rel = posix.normalize(v.replace(/\\/g, '/')).replace(/\/+$/, '');
+  if (rel === '.' || rel === '..' || rel.startsWith('/') || rel.startsWith('../')) {
+    throw new DeskConfigError(`config §2 "Design canvases directory" must be a folder inside the repo, not ${v}`);
+  }
+  return rel;
+}
 
 // ---- the row grammars ------------------------------------------------------------------------
 // desk-env re-exports each under the same name.
@@ -350,6 +365,9 @@ export function parseLevers(items) {
 export const EFFORTS = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']);
 export const RESUME_STAGES = Object.freeze(['3', '4', '4b', '5', '6', '7', '8', '9']);
 export const EFFORT_STARTS = Object.freeze(['0', ...RESUME_STAGES, 'task', 'resume']);
+// The worker starts: every start a worker makes but a review round's (4b) and Stage 7's. The
+// worker-model and effort levers are weighed on these, and the effort lever's arm sets these alone.
+export const WORKER_STARTS = Object.freeze(EFFORT_STARTS.filter((s) => !['4b', '7'].includes(s)));
 export function parseWorkerEffort(items) {
   const row = (items ?? []).join(' ').trim();
   const bad = (why) => new DeskConfigError(`desk: config §3b "Worker effort" is "${row}" — ${why}want \`none\`, or \`<start>=<effort>\` pairs: a start of ${EFFORT_STARTS.join(', ')}, and an effort of ${EFFORTS.join(', ')}. Refusing to guess.`);
@@ -735,11 +753,13 @@ export const TYPES = Object.freeze({
   concurrency: matching('`<default> / <cap>`', (s) => /^\d+(\s*\/\s*\d+)?$/.test(s), (s) => s.match(/\d+/g).map(Number)),
   times: cell(matching('local HH:MM times', (items) => checkinTimesOf(items).length > 0 && checkinTimesOf(items).every((t) => CHECKIN_TIME.test(t)), checkinTimesOf)),
   'yes-no': oneOf('yes', 'no'),
+  'yes-no-unknown': oneOf('yes', 'no', 'unknown'),
   'on-off': oneOf('on', 'off'),
   tracker: oneOf('jira', 'none'),
   'merge-method': oneOf('squash', 'merge', 'rebase'),
   'suite-weight': oneOf('heavy', 'light'),
   'related-large-runs': oneOf('local', 'ci'),
+  'full-lint': oneOf('local', 'ci'),
   'status-table': oneOf('full', 'quiet'),
   'queue-priority': oneOf('strict', 'soft', 'off'),
   'placed-order': oneOf('keep', 'move-and-say'),
@@ -936,6 +956,7 @@ export const ROWS = Object.freeze([
   v('pushed-cloud', '3b', 'Cloud for pushed handoffs and fix tries', 'on-off', 'off', behaviour('pushed-cloud')),
   v('cloud-env', '3b', 'Cloud environment', 'cloud-env', 'widgets (env_01Widgets): db browser services:redis', dflt('none')),
   v('cloud-auto-mode', '3b', 'Cloud sessions start in Auto', 'on-off', 'on', behaviour('cloud-auto-mode')),
+  v('cloud-design-fetch', '3b', 'Cloud sessions fetch design refs', 'yes-no-unknown', 'unknown', dflt('unknown')),
   v('cloud-idle-nudge', '3b', 'Nudge an idle cloud session after (minutes)', 'whole', '20', dflt('20')),
   v('batches-run-by', '3b', 'Batches run by', 'batches-run-by', 'supervisor', dflt('session')),
   v('borrow-idle', '3b', 'Borrow idle workers', 'on-off', 'off', behaviour('borrow-idle')),
@@ -1030,6 +1051,7 @@ export const ROWS = Object.freeze([
   l('jira-required-fields', '4', 'Required fields', 'required-fields', ['Epic, Story, Task, Bug: customfield_10208, customfield_10207']),
   l('jira-field-defaults', '4', 'Field defaults', 'field-defaults', ['customfield_10209 = Tech Debt', 'customfield_10211 = from parent']),
   v('jira-size-field', '4', 'Size field', 'text', 'customfield_10208'),
+  v('jira-domain-field', '4', 'Domain field', 'text', 'customfield_10212', dflt('none')),
   l('jira-priority-user-only', '4', 'Priorities only you set', 'text', ['P0', 'P1']),
   l('labels', '4', 'Labels', 'text', ['any']),
   v('ticketless-label', '4', 'Ticketless PR label', 'text', 'no-jira', dflt('none')),
@@ -1081,6 +1103,8 @@ export const ROWS = Object.freeze([
   l('dev-cmd', '4', 'Dev server', 'command', ['pnpm --filter frontend dev', 'portal: pnpm dev']),
   l('typecheck-cmd', '4', 'Typecheck', 'command', ['pnpm typecheck']),
   l('lint-cmd', '4', 'Lint', 'command', ['pnpm lint']),
+  l('related-lint-cmd', '4', 'Related lint', 'command', ['apps/web: pnpm exec eslint --max-warnings=0']),
+  v('full-lint', '4', 'Full lint before push', 'full-lint', 'ci', dflt('local')),
   v('baseline-checks', '4', 'Baseline checks', 'on-off', 'on', behaviour('baseline-checks')),
   l('test-cmd', '4', 'Unit tests', 'command', ['pnpm turbo run test', 'apps/api: uv run pytest']),
   l('related-test-cmd', '4', 'Related tests', 'command', ['pnpm vitest related --run --passWithNoTests', 'apps/api: uv run pytest --testmon']),
@@ -1124,6 +1148,7 @@ export const ROWS = Object.freeze([
   l('vercel', '4', 'Vercel', 'text', ['acme-team', 'web: prj_0a1b2c3d']),
   l('slack-channels', '4', 'Slack channels', 'text', ['#widgets-dev']),
   v('checkout-destination', '4', 'Check-out destination', 'text', '#standup'),
+  v('roadmap-page', '4', 'Roadmap page', 'text', 'https://acme.atlassian.net/wiki/spaces/ENG/pages/65870/Roadmap', dflt('none')),
   // §4 Sentry
   v('sentry-org', '4', 'Sentry org', 'text', 'acme'),
   l('sentry-projects', '4', 'Sentry projects', 'text', ['voicepa-web', 'voicepa-api']),

@@ -21,6 +21,7 @@ printf 'sleep 2; echo "ok slow"\n' > "$R/test_a_slow.sh"
 printf 'echo "ok quick"\n' > "$R/test_b_quick.sh"
 printf 'echo "ok quicker"\n' > "$R/test_c_quicker.sh"
 printf ': > "$STARTED"; exec sleep 30\n' > "$R/test_d_hang.sh"
+printf 'sleep 5; echo "ok slower"\n' > "$R/test_e_slower.sh"
 
 for J in 1 2; do
   out=$(bash "$R/run.sh" --no-hook-test -j "$J" test_a_slow.sh test_b_quick.sh test_c_quicker.sh 2>&1); rc=$?
@@ -44,5 +45,13 @@ kill -TERM "$bg" 2>/dev/null; wait "$bg" 2>/dev/null
 out=$(cat "$T/killed.out")
 check "AC2 a run killed part way: every suite that finished has a done line, the hung one has none" \
   '[ -e "$STARTED" ] && printf "%s\n" "$out" | grep -qE "^done test_b_quick.sh [0-9]+s$" && printf "%s\n" "$out" | grep -qE "^done test_c_quicker.sh [0-9]+s$" && ! printf "%s\n" "$out" | grep -q "^done test_d_hang.sh"'
+
+# AC5: a suite still going after DESK_STILL_RUNNING_AFTER quiet seconds is named by a
+# `still running` line before the run ends, and a suite is not once its done line is out.
+out=$(DESK_STILL_RUNNING_AFTER=1 bash "$R/run.sh" --no-hook-test -j 2 test_b_quick.sh test_e_slower.sh 2>&1); rc=$?
+check "AC5 a suite running past the quiet limit gets 'still running <suite> <secs>s' before its done line" \
+  '[ $rc -eq 0 ] && case "$(printf "%s\n" "$out" | grep -E "^(still running|done) " | tr "\n" "|")" in *"still running test_e_slower.sh "[0-9]*"s|"*"done test_e_slower.sh "*) true ;; *) false ;; esac'
+check "AC5 a suite is never named as still running after its done line" \
+  '! printf "%s\n" "$out" | sed -n "/^done test_b_quick.sh /,\$p" | grep -q "^still running test_b_quick.sh"'
 
 echo "run done: $PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]

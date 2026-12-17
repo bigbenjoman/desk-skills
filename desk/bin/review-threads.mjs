@@ -50,6 +50,7 @@ import { REVIEWS_LAST, REVIEW_NODE, THREAD_NODE } from './mirror/store.mjs';
 export const COMMENTS_LAST = 100;
 export const THREADS_QUERY = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){
   headRefOid reviewDecision author{login}
+  commits(last:1){nodes{commit{oid committedDate}}}
   reviews(last:${REVIEWS_LAST}){nodes{${REVIEW_NODE}}}
   comments(last:${COMMENTS_LAST}){nodes{id author{login} body createdAt}}
   reviewThreads(first:100){nodes{${THREAD_NODE}}}}}}`;

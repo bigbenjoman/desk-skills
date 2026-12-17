@@ -10,8 +10,10 @@
 // once the supervisor's own push was shown. A running worker hides no started-nothing stall while a
 // slot is free; a pass whose every slot was taken had nothing to start. Then findStalls and pushStalls
 // over a temporary HOME: a health key the repo's own supervisor sent is not pushed again, and a key goes
-// out once for the machine, again only once its stall has cleared and come back.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+// out once for the machine, again only once its stall has cleared and come back. The repo's tick lock still
+// held by its holder past three intervals while the standing batch goes unticked is one item naming it; a
+// lock whose pid is dead, or reused by a later process, is none.
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
@@ -100,6 +102,25 @@ t('AC5 no worker running under a cap of 0 is still a stall', stallOf({ ...base, 
 t('AC5 a line with no cap recorded counts as a slot free', stallOf({ ...base, lines: [line(61, { running: 3, cap: undefined }), line(1, { running: 3, cap: undefined })] })?.cause, 'no-start');
 t('AC2 a health hold is named before the rest', stallOf({ ...base, health: held(12), q, loaded: true, beat: { at: NOW - 60 * 60000 }, lines: [line(61), line(1)] })?.cause, 'health');
 
+// The repo's tick lock, held by its holder past three intervals (3 minutes each, from the tick record) while
+// the standing batch's tick record has not moved: one item naming the lock, its holder and the step.
+const LOCK = '/nowhere/supervisor.tick.lock';
+const lockFor = (m, pid = process.pid) => ({ file: LOCK, pid, since: NOW - m * 60000 });
+const rootTick = (m) => ({ at: NOW - m * 60000, next: NOW - m * 60000 + 3 * 60000, held: null });
+const stuck = { ...base, q, loaded: true, beat: old, tick: rootTick(900), lock: lockFor(900) };
+s = stallOf(stuck);
+t('DS-1713 AC2 a tick lock held 15 hours with the standing batch unticked: one item', `${s?.cause} ${s?.key} ${s?.since === NOW - 900 * 60000}`, 'tick-lock stalled:acme__web:tick-lock true');
+t('DS-1713 AC2 it names the lock file, its holder pid, how long and the step that clears it', s?.need,
+  `acme__web: its supervisor's tick lock ${LOCK} has been held by pid ${process.pid} for 900 min and the standing batch has not been ticked in that time, so each tick an exit wakes waits on that lock and runs no round, so nothing new starts or merges in its standing batch. Desk tried nothing: it never clears a lock a live process holds. Fix: see what pid ${process.pid} is (ps -p ${process.pid} -o command=): if it is not a supervisor tick, delete ${LOCK}; if it is a tick stuck mid-round, stop it (kill ${process.pid}). The next tick then runs a round`);
+t('DS-1713 AC2 it is named before a health hold', stallOf({ ...stuck, health: held(12) })?.cause, 'tick-lock');
+t('DS-1713 AC2 with no tick record, a lock held past three intervals is still named', stallOf({ ...stuck, tick: null })?.cause, 'tick-lock');
+t('DS-1713 AC3 a lock held under three intervals: no such item', stallOf({ ...stuck, lock: lockFor(8) })?.cause, 'silent');
+t('DS-1713 AC3 three intervals are read from the tick record: 20-minute ones need an hour', stallOf({ ...stuck, tick: { at: NOW - 61 * 60000, next: NOW - 41 * 60000, held: null }, lock: lockFor(59) })?.cause === 'tick-lock', false);
+t('DS-1713 AC4 a lock held for hours while the standing batch still ticks: no such item', stallOf({ ...stuck, tick: rootTick(2) })?.cause === 'tick-lock', false);
+t('DS-1713 a lock no process still holds (readTickLock reads no holder) is no stuck lock', stallOf({ ...stuck, lock: lockFor(900, null) })?.cause === 'tick-lock', false);
+t('DS-1713 a feature batch names no tick lock: the standing batch has the repo\'s one item', stallOf({ ...stuck, batch: 'b1' })?.cause === 'tick-lock', false);
+t('DS-1713 nor a repo whose timer is not loaded', stallOf({ ...stuck, loaded: false })?.cause === 'tick-lock', false);
+
 // findStalls and pushStalls over files: two repos, one held by its database check past 10 minutes.
 const st = (slug) => join(TMP, '.desk-autopilot', slug);
 const health = { at: new Date().toISOString(), holding: ['database'], since: { database: new Date(Date.now() - 20 * 60000).toISOString() }, results: { database: { ok: false, why: 'docker not found' } }, fixes: { database: 'start Docker' } };
@@ -145,6 +166,26 @@ t('AC5 the next tick time is written and read back', lastTick(st('acme__api'))?.
 t('AC5 a long interval\'s tick 18 minutes old with its next still to come reads as ticking', findStalls({ queues: ticking, loadedOf: () => true })[0]?.cause, 'no-pass');
 writeFileSync(tickFile(st('acme__api')), '{torn');
 t('AC5 a torn tick record reads as none', lastTick(st('acme__api')), null);
+
+// Over files: the tick lock file and the root tick record. This process holds the lock; with no `since`
+// written, its age is the file's mtime, 15 hours back (this process started after any written `since`
+// that old, so dir-lock would read it as a reused pid, as the last checks show).
+mkdirSync(st('acme__lock'), { recursive: true });
+const lockPath = join(st('acme__lock'), 'supervisor.tick.lock');
+const ageLock = (fields) => { writeFileSync(lockPath, JSON.stringify(fields)); const old = (Date.now() - 15 * 3600000) / 1000; utimesSync(lockPath, old, old); };
+ageLock({ pid: process.pid });
+noteTick(st('acme__lock'), null, Date.now() - 15 * 3600000, Date.now() - 15 * 3600000 + 180000);
+const lockQueues = [{ slug: 'acme__lock', batch: null, q: { supervised: true } }];
+const lockStalled = () => findStalls({ queues: lockQueues, loadedOf: () => true }).filter((f) => f.cause === 'tick-lock');
+found = lockStalled();
+t('DS-1713 AC2 a held tick lock file is found for its repo, once, naming the file and its holder', `${found.length} ${found[0]?.key} ${found[0]?.need.includes(`${lockPath} has been held by pid ${process.pid} for 900 min`)}`, '1 stalled:acme__lock:tick-lock true');
+ageLock({ pid: 2 ** 22 + 12345 });
+t('DS-1713 a lock whose holder has exited is none (the next tick clears it)', lockStalled().length, 0);
+ageLock({ pid: process.pid, since: new Date(Date.now() - 15 * 3600000).toISOString() });
+t('DS-1713 nor one whose pid a process started after it now has', lockStalled().length, 0);
+ageLock({ pid: process.pid });
+noteTick(st('acme__lock'), null, Date.now() - 60000, Date.now() + 120000);
+t('DS-1713 AC4 once the standing batch ticks again, the item goes', lockStalled().length, 0);
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }
 console.log('all passed');

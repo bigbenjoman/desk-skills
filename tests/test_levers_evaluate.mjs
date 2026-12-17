@@ -1260,6 +1260,73 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
     [true, false, true, false, true]);
 }
 
+// ---- DS-1633: the effort lever trials low against medium on one model, weighed per worker start --------------
+{
+  const { leverLine, workerUsd, effortStarts, excludedWhy, MECHANISMS } = await import('../desk/bin/levers-evaluate.mjs');
+  const { effortProof, mismatchedArms } = await import('../desk/bin/launched-model.mjs');
+  const EF = 'effort';
+  const CASES = JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'effort-starts.json'), 'utf8'));
+  const r2 = (v) => (v == null ? v : Math.round(v * 100) / 100);
+  // A merged ticket of repo `slug` of the fixture's `kind`, sized XS or S in turn, its cost scaled by `f`.
+  let k = 0;
+  const ticket = (slug, kind, f = 1, o = {}) => {
+    const { arm, starts, cost_by_stage, row: rowFacts = {} } = CASES[kind];
+    const pin = { set: arm === 'low' ? [EF] : [], arms: { [EF]: arm }, trial_ids: { [EF]: `${slug}/${EF}/initial` }, values: { [EF]: arm }, fp: null };
+    const byStage = cost_by_stage.map((s) => ({ ...s, usd: s.usd * f }));
+    return row(slug, 'off', null, { size: k++ % 2 ? 'XS' : 'S', pin, cost: byStage.reduce((a, s) => a + s.usd, 0), cost_by_stage: byStage,
+      start_records: starts.map((s) => ({ at: at(-19), lever_fp: null, ...s })), ...rowFacts, ...o });
+  };
+  const weigh = (slug, counts, o = () => ({})) => {
+    const rows = Object.entries(counts).flatMap(([kind, n]) => Array.from({ length: n }, (_, i) => ticket(slug, kind, 1 + (i % 5) * 0.01, o(kind, i))));
+    evaluate({ repos: [repo(slug, rows)], now: NOW, tz: 'UTC', root: join(T, `pooled-1633-${++seq}`), frozen: false, fingerprints: FP });
+    return evalsOf(slug).filter((e) => e.lever === EF).at(-1);
+  };
+  const one = (kind) => ticket('acme__ef-unit', kind);
+
+  // AC2: the mechanism, from start records through to the decision line.
+  t('DS-1633 AC2 the mechanism is worker-stage dollars over worker starts: a review round, Stage 7 and a Fable try are in neither',
+    ['medium', 'low', 'low-resumed'].map((x) => [r2(workerUsd(one(x))), effortStarts(one(x))]), [[6, 1], [4, 1], [5, 2]]);
+  t('DS-1633 AC2 it is the effort lever\'s mechanism', [MECHANISMS.effort.num === workerUsd, MECHANISMS.effort.den === effortStarts], [true, true]);
+  const ok = weigh('acme__ef-ok', { medium: 150, low: 150 });
+  t('DS-1633 AC2 the evaluation weighs low per worker start, a third under medium', [ok.values?.low?.mechanism?.metric, r2(ok.values?.low?.mechanism?.est)], ['worker-stage dollars per start', -0.33]);
+  t('DS-1633 AC2 the registered minimum is that figure down 10%, and the line names it', [ok.values?.low?.mechanism?.min_benefit, leverLine(ok, 'ef-ok').includes(', weighed on worker-stage dollars per start, minimum down 10%')], [-0.1, true]);
+  t('DS-1633 AC3 AC4 every worker start launched on its arm\'s effort and model: no mismatch, no hold for it', [ok.launch_proof, ok.reason_code === 'arm_launch_mismatch', /launched off their arm/.test(ok.reason)],
+    [{ medium: { starts: 150, matched: 150, mismatched: 0, unrecorded: 0, effort: 0, model: 0 }, low: { starts: 150, matched: 150, mismatched: 0, unrecorded: 0, effort: 0, model: 0 } }, false, false]);
+
+  // AC6: a mismatched start keeps its cost in its assigned arm and is counted on the decision line.
+  const bar = weigh('acme__ef-bar', { medium: 150, low: 135, 'low-at-medium': 10, 'low-other-model': 3, 'low-fell-back': 2 });
+  t('DS-1633 AC6 mismatched starts stay in their assigned arm, cost and all', [bar.n?.on, bar.n?.off, bar.n?.excluded?.pin_mismatch, bar.cost_complete.low], [150, 150, 0, { tickets: 150, complete: 150 }]);
+  t('DS-1633 AC6 and are counted by why', bar.launch_proof.low, { starts: 150, matched: 135, mismatched: 15, unrecorded: 0, effort: 10, model: 5 });
+  t('DS-1633 AC7 at 10% the lever is still judged', bar.reason_code === 'arm_launch_mismatch', false);
+  t('DS-1633 AC6 the decision line counts them', [bar.reason.endsWith('; starts launched off their arm: medium 0 of 150, low 15 of 150 (10 on another effort, 5 on another model)'),
+    leverLine(bar, 'ef-bar').endsWith('; worker starts launched off their arm: medium 0 of 150, low 15 of 150 (10 on another effort, 5 on another model)')], [true, true]);
+
+  // AC7: over 10% of an arm's starts mismatched holds the lever, naming the arm and its share.
+  const over = weigh('acme__ef-over', { medium: 150, low: 134, 'low-at-medium': 10, 'low-other-model': 4, 'low-unrecorded': 2 });
+  t('DS-1633 AC7 over 10% the lever holds, changing nothing', [over.decision, over.state, over.reason_code, transitionOf('acme__ef-over', EF).length], ['hold', 'trial', 'arm_launch_mismatch', 0]);
+  t('DS-1633 AC7 naming the arm and its share', over.reason.startsWith('starts launched off their arm\'s effort or model are over 10%: low 11% (16 of 150), so its arms cannot be judged'), true);
+  t('DS-1633 AC7 the reason code has its wording', reasonWording('arm_launch_mismatch') != null, true);
+  t('DS-1633 a start with no record is a mismatch, never a match', over.launch_proof.low.unrecorded, 2);
+  t('DS-1633 no other lever\'s line carries the launch proof', evalsOf('acme__ef-over').filter((e) => e.launch_proof).map((e) => e.lever), [EF]);
+
+  // Units the evaluation leans on.
+  const pinOf = (arm, extra = {}) => ({ arms: { [EF]: arm }, ...extra });
+  t('DS-1633 a ticket that carries a tried worker model is on another model, whatever its session says',
+    effortProof([{ pin: pinOf('low', { set: [EF, 'worker-model'], values: { [EF]: 'low', 'worker-model': 'sonnet' } }), start_records: CASES.low.starts }], ['medium', 'low']).low, { starts: 1, matched: 0, mismatched: 1, unrecorded: 0, effort: 0, model: 1 });
+  t('DS-1633 a rolled-back ticket is checked on the rollback\'s effort from the rollback on',
+    effortProof([{ pin: pinOf('low', { rollbacks: { [EF]: { at: at(-30), to: 'medium' } } }), start_records: CASES.medium.starts.map((s) => ({ ...s, at: at(-19) })) }], ['medium', 'low']).low.matched, 1);
+  const fell = ticket('acme__ef-unit', 'low-fell-back');
+  t('DS-1633 AC6 a ticket off its pin only for a model fallback stays in the effort lever\'s evidence, and in no other non-model lever\'s',
+    [excludedWhy(fell, EF, null), excludedWhy(fell, 'wrappers', null), excludedWhy({ ...fell, model_fallback_only: false }, EF, null)], [null, 'pin_mismatch', 'pin_mismatch']);
+  t('DS-1633 one start in ten is at the bar, not over it', mismatchedArms({ low: { starts: 10, mismatched: 1 } }), null);
+  t('DS-1633 one just over reads its share rounded up', mismatchedArms({ low: { starts: 99, mismatched: 10 } }), 'starts launched off their arm\'s effort or model are over 10%: low 11% (10 of 99)');
+
+  // AC8: the low arm's fix tries crossing the guardrail's sequential boundary holds the lever for harm.
+  const harm = weigh('acme__ef-harm', { medium: 12, low: 12 }, (kind, i) => (kind === 'low' ? { fix_tries: 6 + (i % 3) } : { fix_tries: i % 3 }));
+  t('DS-1633 AC8 the low arm\'s fix tries breach the guardrail', harm.values?.low?.guardrails?.find((g) => g.name === 'fix-tries-parks')?.status, 'breached');
+  t('DS-1633 AC8 and the lever holds for harm', [harm.decision, harm.state, harm.reason_code, transitionOf('acme__ef-harm', EF).length], ['hold', 'trial', 'held_for_harm', 0]);
+}
+
 // ---- DS-1635: worker-model is weighed on the worker starts it governs, and its cost gate on the whole ticket ---
 {
   const { leverLine, workerUsd, workerPoints } = await import('../desk/bin/levers-evaluate.mjs');

@@ -112,6 +112,12 @@ const { threw, calls } = withNoIo(() => {
     t('a setup that worked clears the ticket\'s database wait and starts it', j([sets(cleared.actions), cleared.verdict.how, cleared.verdict.setup.wt]), j([['db_wait=null'], 'local', '/wt/A']));
     t('whyOf keeps the last three failing lines', whyOf('ok\nFAIL: a\nWARNING: b\nfailed c\ncannot lock ref d\n'), 'WARNING: b failed c cannot lock ref d');
     t('whyOf falls back to the tail', whyOf('nothing matched here'), 'nothing matched here');
+    // DS-1291 AC7, AC8: a design setup could not ready parks the ticket with its question, and no worker starts.
+    const designSetup = { ...SET_UP, out: '[setup-worktree] worktree=/wt/A\n[setup-worktree] design-park=design not rendered, so no worker was spawned to build A from a guess: no browser\n' };
+    const parkedOnDesign = step(snap(ticket('A')), { setup: designSetup });
+    // Marked as a design park, so the pass refreshes a GitHub issue's ticket file before parking on it.
+    t('DS-1291 AC7 a design setup could not ready parks with its question, and no worker starts', j([parkedOnDesign.verdict, types(parkedOnDesign.actions).includes('start')]),
+      j([{ type: 'park-ask', key: 'A', line: 'design not rendered, so no worker was spawned to build A from a guess: no browser', design: true }, false]));
   }
 
   // AC4: a file at its per-file budget once tickets started earlier this pass are counted.
@@ -203,6 +209,8 @@ const { threw, calls } = withNoIo(() => {
     t('DS-1192 a hold only the person clears is said as theirs, under WAITING ON YOU', j([said('step').cause, listOf(said('step').cause)]), j(['step', 'waiting']));
     t('DS-1192 so is one a §3 row that is not yes makes', listOf(said('grant').cause), 'waiting');
     t('DS-1192 a push waiting on the preview slot waits on nobody', listOf(said('slot').cause), 'waits');
+    const heldCause = (cause) => step(snap(ticket('A')), { busy: { why: 'x', cause } }).actions.find((a) => a.type === 'busy-held').cause;
+    t('DS-1705 the busy hold passes its cause on, so pass metrics can record it', j(['step', 'slot'].map(heldCause)), j(['step', 'slot']));
     const same = step(snap(ticket('A', { worktree_busy: { why: 'x', at: 'then' } })), { busy: { why: 'x', cause: 'step' } });
     t('one held for the same reason is not recorded again', sets(same.actions).length, 0);
     t('a dry run records nothing', sets(step(snap(ticket('A'), { dry: true }), { busy: { why: 'x', cause: 'step' } }).actions).length, 0);

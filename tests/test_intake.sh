@@ -630,6 +630,8 @@ node -e 'const a = []; for (let n = 1; n <= 1000; n++) a.push({ number: 5000 + n
 rec O-7 A; out=$(DESK_GITHUB_HANDLE=me admit O-7); rc=$?
 check "DS-1332 AC2: an open PR list that reaches its limit is unread, so the admit is refused, never taken as no PR" \
   '[ $rc -eq 11 ] && grep -q "^not admitted O-7: whether another person already has a PR for it could not be read" <<< "$out" && [ "$(qget tickets.O-7)" = undefined ]'
+out=$(DESK_GITHUB_HANDLE=me admit O-7 --json)
+check "DS-1704 AC3: --json names a ticket refused because GitHub could not be read as failed, a service error" '[ "$(jq -c "[.refused, .failed]" <<< "$out")" = "[[\"O-7\"],[\"O-7\"]]" ]'
 cp "$T/prs.few.json" "$T/prs.json"
 config yes; search O-9; rec O-9 A; n=$(count "$T/triage.calls")
 out=$(DESK_GITHUB_HANDLE=me intake)
@@ -650,6 +652,9 @@ check "DS-505 AC4: a limit with no reset time names the limit alone" \
 out=$(admit U-2 --json); out2=$(admit H-2 --json)
 check "DS-569: --json names a ticket the usage limit stopped as limited, and one refused for its own reason as not" \
   '[ "$(jq -c "[.refused, .limited]" <<< "$out")" = "[[\"U-2\"],[\"U-2\"]]" ] && [ "$(jq -c "[.refused, .limited]" <<< "$out2")" = "[[\"H-2\"],[]]" ]'
+check "DS-1704 AC3: neither a usage limit nor a refusal for the ticket's own reason is named failed" '[ "$(jq -c .failed <<< "$out")" = "[]" ] && [ "$(jq -c .failed <<< "$out2")" = "[]" ]'
+rec F-9 A; touch "$T/recs/F-9.fails"; out=$(admit F-9 --json); rm -f "$T/recs/F-9.fails"
+check "DS-1704 AC3: --json names a ticket whose triage failed short of a usage limit as untriaged, not failed" '[ "$(jq -c "[.refused, .untriaged, .failed]" <<< "$out")" = "[[\"F-9\"],[\"F-9\"],[]]" ]'
 rec H-5 A '"blockers":[{"key":"H-4","category":"new"}]'; rec H-4 A
 out=$(admit H-5 H-4 --front)
 check "admit: a blocker named in the same call goes first, and the other is held behind it" '[ "$(qget tickets.H-4.state)" = triaged ] && [ "$(qget tickets.H-5.held_by)" = H-4 ]'
