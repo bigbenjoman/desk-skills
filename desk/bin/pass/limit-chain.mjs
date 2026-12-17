@@ -35,8 +35,6 @@ export async function walkChain({ fallback, subs, goGate, codexState, now = Date
   }
   return { pick: null, skipped };
 }
-// Why a Codex login cannot take work, from its logins.mjs checkLogin answer, or null when signed in.
-export const codexUnusable = (c) => (c?.state === 'signed in' ? null : c?.state === 'signed out' ? 'is signed out' : `could not be checked (${c?.why ?? 'no answer'})`);
 // Why `vendor`'s subscription `sub` (fallbackSubscription's) cannot take new coding work, from what was
 // read of it, or null: the walk's one rule, which desk-q and the Desk app's chain (fallback-chain.mjs)
 // read too. With neither `gate` (goStartGate's { why, kind, resetsAt }) nor `codex` (codexState's
