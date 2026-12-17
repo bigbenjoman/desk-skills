@@ -831,8 +831,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       .find((i) => i.key === key && i.repo === repo && (batch === undefined || i.batch === batch));
     // A config row set since the list was read no longer groups its parks into the item, and needs-you's
     // record still finds them and arms them on done (recordRepoItem), so done goes on to the record.
-    const lateDone = held && /^(?:gap|unset):/.test(key) && actions.includes('done') && held.actions.some((a) => a.action === 'done');
-    if (!all.length && held && !lateDone) return { already: 'settled', say: `${repo} ${key} was already settled elsewhere, so nothing was recorded.` };
+    const lateDone = !all.length && held && /^(?:gap|unset):/.test(key) && actions.includes('done') && held.actions.some((a) => a.action === 'done');
+    const settled = `${repo} ${key} was already settled elsewhere, so nothing was recorded.`;
+    if (!all.length && held && !lateDone) return { already: 'settled', say: settled };
     const items = all.length ? all.filter((i) => batch === undefined || i.batch === batch) : lateDone ? [{ ...held, actions: [{ action: 'done' }] }] : [];
     const offered = [...new Set(items.flatMap((i) => i.actions.map((a) => a.action)))];
     const action = actions.find((a) => offered.includes(a));
@@ -843,7 +844,14 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     if (grants) { const no = typedRefusal(confirm, repo, 'Approving the base push lets every later sync run without asking'); if (no) return no; }
     if (!grants && confirm !== undefined) return { refuse: [400, 'confirm', 'Only an answer that grants a whole batch is confirmed by typing. Nothing ran.'] };
     const free = text === undefined ? [] : [text];
-    return { args: ['record', item.batch, key, action, ...free], shown: ['record', item.batch, key, action, ...free.map(() => '<redacted>')], at };
+    // A late done that finds no parks left to arm was settled outright; a red-main alarm answered leaves
+    // the held list, which a refresh would otherwise carry it on in (withRed).
+    const readBack = async (ran) => {
+      if (lateDone && ran.exit === 11 && /does not count it as needing you/.test(ran.stdout)) return { exit: 0, stdout: `${settled}\n`, already: 'settled' };
+      if (ran.exit === 0 && key.startsWith('ci-red:')) dropHeld(repo, key);
+      return {};
+    };
+    return { args: ['record', item.batch, key, action, ...free], shown: ['record', item.batch, key, action, ...free.map(() => '<redacted>')], at, readBack };
   }
   // The batch holding the ticket is batches.mjs's batchHolding, which prefers a live copy to an archived one.
   async function planAnswer(Q, batches, slug, repo, key, { text, approve, digest: seen }) {
@@ -1612,6 +1620,13 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   function withRed(list) {
     const red = (heldInbox()?.list.items ?? []).filter((i) => i.kind === 'ci-red' && !list.items.some((x) => x.id === i.id));
     return red.length ? { ...list, items: [...list.items, ...red], count: (list.count ?? 0) + red.length } : list;
+  }
+  // The held list without `repo`'s items keyed `key`, once one is answered.
+  function dropHeld(repo, key) {
+    const h = heldInbox();
+    const items = h?.list.items.filter((i) => !(i.key === key && i.repo === repo));
+    if (!h || items.length === h.list.items.length) return;
+    holdInbox({ ...h.list, items, count: Math.max(0, (h.list.count ?? 0) - (h.list.items.length - items.length)) }, h.count);
   }
   function refreshInbox() {
     inboxState.refreshing ??= (async () => {
