@@ -243,8 +243,9 @@ const revOf = (v) => createHash('sha1').update(JSON.stringify(v)).digest('hex').
 
 // The sidebar's two badges: { health: { failing, total, rev }, decisions: { count, since, rev } }. `rev`
 // is what the open screen re-reads on; the desk row's `at` is left out of it, as it is only the clock.
-export function badges(loaded, { now = Date.now() } = {}) {
-  const h = healthJson(loaded, { now });
+// `memory` is healthJson's, so the badge counts the memory row as GET /api/health does.
+export function badges(loaded, { now = Date.now(), memory = null } = {}) {
+  const h = healthJson(loaded, { now, memory });
   const d = decisionsJson(loaded, { now });
   return { health: { failing: h.failing, total: h.total, rev: revOf([h.at, h.rows.map(({ at, ...r }) => r)]) },
     decisions: { count: d.items.length, since: d.since, rev: revOf(d.items) } };

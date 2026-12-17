@@ -65,8 +65,9 @@ t('and printed under its journey', /^Repos to Queue to Ticket and its tabs .*\n\
 t('AC2 the bench exits 0 with every journey answered', [first.code, Object.entries(saved.journeys).filter(([, j]) => j.error).map(([n, j]) => `${n}: ${j.error}`)], [0, []]);
 t('AC2 it replays every journey the ticket names, in order', Object.keys(saved.journeys),
   ['cold launch', 'return', 'tray', 'notification to item', 'Inbox loop', 'Repos to Queue to Ticket and its tabs', 'Costs', 'back and forward', 'server restart']);
-t('AC2 each has a first content no later than its complete content', Object.values(saved.journeys).every((j) => j.first >= 0 && j.complete >= j.first), true);
+t('AC2 each has a first content no later than its complete content', Object.values(saved.journeys).filter((j) => !j.skip).every((j) => j.first >= 0 && j.complete >= j.first), true);
 t('AC2 the server restart is timed through a real restart', restarts, 1);
+t('with no needs-you item, notification to item is skipped rather than timing a queue ticket', saved.journeys['notification to item'], { skip: 'no needs-you item to be notified of' });
 const row = (text, name) => text.split('\n').find((l) => l.startsWith(`${name} `)) ?? '';
 t('AC2 it prints each journey\'s two times and the server\'s share', /^cold launch\s+\d+ ms\s+\d+ ms\s+\d+ ms$/.test(row(first.text, 'cold launch')), true);
 

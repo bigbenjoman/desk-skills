@@ -259,8 +259,12 @@ h = await read('/api/health');
 t('AC4 over the budget for over 5 minutes is a failing row naming the size', [row(h, 'memory')?.state, row(h, 'memory')?.why, row(h, 'memory')?.since],
   ['failed', 'desk-ui holds 650 MB, over its 600 MB budget', iso(11, 0)]);
 t('AC4 the row comes before desk\'s own and offers the restart', [h.rows.at(-2).id, /^launchctl kickstart -k gui\/\d+\/com\.desk-skills\.ui$/.test(row(h, 'memory').run)], ['memory', true]);
+const memBadge = (await read('/api/snapshot')).health;
+t('AC4 the sidebar and tray badge counts the memory row as Health does', [memBadge.failing, memBadge.total], [h.failing, h.total]);
 rss = 590 * MB;
 t('AC4 the warning clears once memory is back under the budget', await memRow(), null);
+const clearedBadge = (await read('/api/snapshot')).health;
+t('AC4 and the badge stops counting it, its rev moving', [clearedBadge.failing, clearedBadge.total, clearedBadge.rev !== memBadge.rev], [h.failing - 1, h.total - 1, true]);
 rss = 700 * MB;
 now += 60 * 1000;
 t('AC4 and going over again starts the 5 minutes again', await memRow(), null);

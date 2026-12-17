@@ -26,6 +26,7 @@ import { inputOf } from './levers-refresh.mjs';
 import { KEPT_STATES, TESTING_STATES } from './lever-registry.mjs';
 import { STAGES, fmt } from './merge-stages.mjs';
 import { causeName, fmtHours } from './stuck-time.mjs';
+import { cached } from './desk-ui-timing.mjs';
 
 const PAGE = /^(?:(overview|levers|trends)|changes(?:-([1-9]\d{0,3}))?|lever-([A-Za-z0-9][A-Za-z0-9_-]{0,63}))$/;
 const LAST_CHANGES = 5;
@@ -50,6 +51,7 @@ export function makeLevers({ dir = () => leversDir(), now = Date.now } = {}) {
     const st = statSync(file);
     const key = `${st.mtimeMs}:${st.size}`;
     const had = parsed.get(file);
+    cached(had?.key === key);
     if (had?.key === key) return had.value;
     const value = JSON.parse(readFileSync(file, 'utf8'));
     parsed.set(file, { key, value });
@@ -107,6 +109,7 @@ export function makeLevers({ dir = () => leversDir(), now = Date.now } = {}) {
       }
       const what = e.code === 'ENOENT' ? `${view ? file : 'view.json'} isn’t there` : `${view ? file : 'view.json'} couldn’t be read (${e.message})`;
       const kept = good.get(name);
+      cached(!!kept);
       if (kept) return { status: 200, json: { ...kept.body, ...withFailed(kept.view, failed), kept: { reason: `${what}, so this is the last copy desk read.` } } };
       // Only a build never written is a first build to wait for; one that failed says why.
       if (!view && e.code === 'ENOENT' && failed) {

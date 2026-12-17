@@ -7,7 +7,8 @@
 //                          /api/meta, and /api/events up to its first snapshot frame
 //   return                 the window back in front: /api/setup, /api/snapshot, /api/meta, the stream's snapshot
 //   tray                   /?view=tray, /api/snapshot, /api/inbox
-//   notification to item   one needs-you item's ticket page
+//   notification to item   the Inbox read a notification's click opens on its item (notify-sender.mjs
+//                          routeOf), with that item in it
 //   Inbox loop             /api/inbox?settle=0, then each of up to three items' ticket page and the Inbox again
 //   Repos to Queue to Ticket and its tabs
 //                          /api/repos, /api/levers/ops, the Queue, the ticket, its pr, jira and cost tabs
@@ -16,19 +17,21 @@
 //   server restart         launchctl kickstart -k of the launchd job, then signing in again and the
 //                          window's reads: timed from the restart (skipped with --no-restart, or when
 //                          launchd does not run the server)
-// The ticket is the first one in the first queue that lists any; the notification's is the first
-// needs-you item's, else that one. A journey with no ticket to open is skipped, and says so.
+// The ticket is the first one in the first queue that lists any; the notification's item is the first
+// needs-you item. A journey with nothing to open is skipped, and says so.
 // Meanwhile the server's resident memory is sampled every SAMPLE_MS, with the most needs-you.mjs
 // children it had running at once. The end figure is read before the restart, which starts a new process.
 // The result is saved to --results (default ~/.desk-autopilot/ui/bench.json) after it is compared with
 // the one saved there before, so each run prints its change per journey.
-import { execFile } from 'node:child_process';
 import { request, Agent } from 'node:http';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import * as E from './desk-env.mjs';
 import { agentLoaded, launchctl } from './run-by.mjs';
 import { MEMORY_BUDGET, mb, parseServerTiming } from './desk-ui-timing.mjs';
+import { execOut } from './desk-ui-ticket.mjs';
+import { parsePs, psArgs } from './ps-rows.mjs';
+import { quantile } from './quantile.mjs';
 
 const HOST = '127.0.0.1';
 const SAMPLE_MS = 250;
@@ -39,7 +42,7 @@ const INBOX_ITEMS = 3;
 export const JOURNEYS = ['cold launch', 'return', 'tray', 'notification to item', 'Inbox loop', 'Repos to Queue to Ticket and its tabs', 'Costs', 'back and forward', 'server restart'];
 
 const now = () => Number(process.hrtime.bigint()) / 1e6;
-const median = (xs) => { const s = [...xs].sort((a, b) => a - b); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+const median = (xs) => quantile(xs, 0.5);
 const enc = encodeURIComponent;
 
 // One request: { status, headers, body, first, end } with `first` and `end` on the monotonic clock in ms.
@@ -99,7 +102,7 @@ async function targets(client) {
   const inbox = await client.json('/api/inbox?settle=0');
   const slugOf = (name) => repos.find((r) => r.name === name || r.slug === name)?.slug;
   const items = (inbox?.items ?? []).map((i) => ({ slug: slugOf(i.repo), key: i.key })).filter((i) => i.slug && i.key && E.SAFE_ID.test(i.key));
-  return { ticket, items, notified: items[0] ?? ticket };
+  return { ticket, items, notified: items[0] ?? null };
 }
 
 const ticketPath = (t, tab = '') => `/api/repos/${enc(t.slug)}/tickets/${enc(t.key)}${tab}`;
@@ -116,7 +119,14 @@ function plans(t) {
     'cold launch': { fresh: true, steps: async (step) => { const page = await step('/'); for (const a of assetsOf(page.body)) await step(a); for (const s of WINDOW) await step(s); } },
     return: { steps: WINDOW },
     tray: { steps: ['/?view=tray', '/api/snapshot', '/api/inbox'] },
-    'notification to item': t.notified ? { steps: [ticketPath(t.notified)] } : { skip: 'no ticket in any queue' },
+    'notification to item': t.notified
+      ? { steps: async (step) => {
+        const r = await step('/api/inbox?settle=0');
+        let items = [];
+        try { items = JSON.parse(r.body).items ?? []; } catch { /* not JSON: the check below fails */ }
+        if (!items.some((i) => i.key === t.notified.key)) throw new Error(`${t.notified.key} was not in the Inbox`);
+      } }
+      : { skip: 'no needs-you item to be notified of' },
     'Inbox loop': { steps: ['/api/inbox?settle=0', ...t.items.slice(0, INBOX_ITEMS).flatMap((i) => [ticketPath(i), '/api/inbox?settle=0'])] },
     'Repos to Queue to Ticket and its tabs': t.ticket
       ? { steps: ['/api/repos', '/api/levers/ops', `/api/repos/${enc(t.ticket.slug)}`, ticketPath(t.ticket), ticketPath(t.ticket, '/pr'), ticketPath(t.ticket, '/jira'), ticketPath(t.ticket, '/cost')] }
@@ -178,14 +188,14 @@ export function memorySampler(pidOf, { ps = psList, every = SAMPLE_MS } = {}) {
   };
 }
 
-const exec = (file, args) => new Promise((resolve) => execFile(file, args, { encoding: 'utf8', maxBuffer: 16 << 20 }, (err, stdout) => resolve(err && !stdout ? '' : String(stdout))));
+// ps-rows.mjs's columns and parser, run asynchronously: a blocking ps would stall the requests being timed.
+const PS_COLUMNS = 'pid=,ppid=,rss=,command=';
 async function psList() {
-  const out = await exec('ps', ['-A', '-o', 'pid=,ppid=,rss=,command=']);
-  return out.split('\n').map((l) => /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/.exec(l)).filter(Boolean)
-    .map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), rss: Number(m[3]), command: m[4] }));
+  const r = await execOut('ps', psArgs(PS_COLUMNS), { maxBuffer: 64 << 20 });
+  return parsePs(r.stdout, PS_COLUMNS);
 }
 // The pid listening on `port`, or null.
-const listener = async (port) => Number((await exec('lsof', ['-nP', '-t', `-iTCP:${port}`, '-sTCP:LISTEN'])).trim().split('\n')[0]) || null;
+const listener = async (port) => Number((await execOut('lsof', ['-nP', '-t', `-iTCP:${port}`, '-sTCP:LISTEN'], {})).stdout.trim().split('\n')[0]) || null;
 
 // The server restart: restart it, sign in again once a new run of it answers (the old one may still
 // answer while it stops), and run the window's reads, timed from the restart. -> { result, client }.

@@ -238,7 +238,7 @@ import { uiLogFile } from './desk-app.mjs';
 import * as E from './desk-env.mjs';
 import { frame, makeFeed, openStream } from './desk-ui-events.mjs';
 import { serverScheduler } from './desk-ui-probes.mjs';
-import { memoryWatch, timeReads } from './desk-ui-timing.mjs';
+import { cached, memoryWatch, timeReads } from './desk-ui-timing.mjs';
 import { ID as SESSION_ID, arrivalPath, arrivedPid, claimLock, dropHold, heldBy, makeBroker, recordOfOutput, registryPath, seedOf, shellWord, shownArgs, writeHold } from './desk-ui-sessions.mjs';
 import { alive, isHeld, tryLock, unlock } from './dir-lock.mjs';
 import { parsePs, runPs } from './ps-rows.mjs';
@@ -700,11 +700,13 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // Names this run of the server on every response, so Desk.app can tell a restart (which signed
   // everyone out) from the same server refusing it again. It grants nothing.
   const boot = randomBytes(8).toString('hex');
-  const feed = makeFeed(events);
   const clock = events.now ?? Date.now; // the feed's, which dates each model it reads
-  // The server's own resident memory, sampled every MEMORY_SAMPLE_MS and on each Health read.
+  // The server's own resident memory, sampled every MEMORY_SAMPLE_MS and on each Health read. The feed's
+  // Health badge counts its warning too, and rebuilds when the warning starts or clears.
   const mem = memoryWatch({ now: clock, ...memory });
-  const memTimer = setInterval(() => mem.sample(), memory.everyMs ?? MEMORY_SAMPLE_MS);
+  const feed = makeFeed({ memory: () => mem.over(), ...events });
+  const sampleMemory = () => { const was = !!mem.over(); mem.sample(); if (!!mem.over() !== was) feed.changed(); };
+  const memTimer = setInterval(sampleMemory, memory.everyMs ?? MEMORY_SAMPLE_MS);
   memTimer.unref();
   // The Levers reads (desk-ui-levers.mjs), loaded with the first one: they import the Levers build.
   let levers = null;
@@ -1609,7 +1611,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       const H = await import('./desk-ui-health.mjs');
       const { all } = await loadAll();
       const now = clock();
-      if (path === '/api/health') mem.sample();
+      if (path === '/api/health') sampleMemory();
       return send(res, 200, path === '/api/health' ? H.healthJson(all, { now, memory: mem.over(), restart: `launchctl kickstart -k ${domain()}/${LABEL}` }) : H.decisionsJson(all, { since: since && new Date(since).toISOString(), now }));
     } catch (e) { console.error(`desk-ui: ${path.slice(5)}: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
   }
@@ -2018,6 +2020,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       upd.running = Promise.resolve().then(updates).then((v) => { if (v) upd.value = v; }, (e) => console.error(`desk-ui: updates: ${e.message}`))
         .finally(() => { upd.running = null; });
     }
+    cached(upd.value != null);
     return upd.value;
   };
   // main's tests check on one commit, read again at most once a minute and never on the request's own
@@ -2037,6 +2040,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         });
       checked.running = p;
     }
+    cached(checked.value != null);
     return checked.value ?? checked.running;
   };
   async function settingsRoute(req, res, path, method, query) {
@@ -2126,19 +2130,23 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // GET /api/costs/callers?days=7|14: every caller's tokens by day and over the window, from every
   // session transcript (cache-report.mjs --json), read in a child so the server never waits on it, at most
   // once per CALLERS_MS for each window; a read already running is shared.
-  const callers = new Map(); // days -> { at, read: Promise<{ status, body }> }
+  const callers = new Map(); // days -> { at, read: Promise<{ status, body }>, done }
   async function callersRead(res, params) {
     const days = Number(params.get('days') ?? 14);
     if (![7, 14].includes(days)) return refuse(res, 400, 'days', 'days is 7 or 14.');
     const had = callers.get(days);
-    if (!had || clock() - had.at >= CALLERS_MS) {
+    const fresh = !had || clock() - had.at >= CALLERS_MS;
+    cached(!fresh && had.done); // a read still running is shared, but not yet held
+    if (fresh) {
       const read = run(join(binDir(), 'cache-report.mjs'), ['--json', '--days', String(days)], { env: E.otherRepoEnv() }, READ_TIMEOUT_MS).then((r) => {
         try { if (r.exit === 0) return { status: 200, body: JSON.parse(r.stdout) }; } catch { /* not JSON */ }
         console.error(`desk-ui: callers: cache-report exited ${r.exit}: ${cutText(r.stderr.trim(), 300)}`);
         callers.delete(days);
         return { status: 500, body: { error: { code: 'read', message: "Could not read the session transcripts; see the server log." } } };
       });
-      callers.set(days, { at: clock(), read });
+      const entry = { at: clock(), read, done: false };
+      read.then(() => { entry.done = true; });
+      callers.set(days, entry);
     }
     const { status, body } = await callers.get(days).read;
     return send(res, status, body);
