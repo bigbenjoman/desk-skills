@@ -1,11 +1,15 @@
 // suite: pass limit chain: where new coding work goes while Claude is at its usage limit (DS-1724)
 // layer: L1
-// covers: desk/bin/pass/limit-chain.mjs desk/bin/fallback-state.mjs
+// covers: desk/bin/pass/limit-chain.mjs desk/bin/pass/limit-chain-run.mjs desk/bin/fallback-state.mjs
 import {
   readFallbackState,
   writeFallbackState,
 } from '../desk/bin/fallback-state.mjs';
 import { GO } from '../desk/bin/logins.mjs';
+import {
+  chainAfter,
+  spendGoMarks,
+} from '../desk/bin/pass/limit-chain-run.mjs';
 import {
   chainApplies,
   chainTakes,
@@ -144,6 +148,24 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   t('AC4 a task (commit, push) stays on its Claude login', taskPick(ctx)?.login.name, 'work');
   t('AC4 a Fable start stays on Claude', startPick(ctx, { fixing: true, fable: true })?.login.name, 'work');
   t('a chain pick is marked as the order\'s', j([p?.chain, c?.chain]), j([true, true]));
+}
+
+// pass.mjs's side: the decision after the usage-limit step, and the marker spent on a real start.
+{
+  const w = await walk(['go']);
+  const still = { type: 'unknown', resetsAt: secs(1), preflight: null, login: claudeRow };
+  const before = { applies: true, fallback: on(['go']), prev: EMPTY_PREV, still, walk: w };
+  const report = { advanced: [], stalled: [] };
+  const a = chainAfter(before, { usageHold: null, dry: true, report });
+  t('Claude held only by the record: the chain takes work and the hold is set from it', j([a.chain?.vendor, a.hold === still]), j(['go', true]));
+  t('and the switch is said', report.advanced.length, 1);
+  const b = chainAfter(before, { usageHold: claude, dry: true, report: { advanced: [], stalled: [] } });
+  t('a hold already set is kept as it is', b.hold, null);
+  const c = chainAfter({ ...before, still: null }, { usageHold: null, dry: true, report: { advanced: [], stalled: [] } });
+  t('AC6 no Claude limit at all: back on Claude, nothing held', j([c.chain, c.hold]), j([null, null]));
+  const sets = [];
+  spendGoMarks(['A', 'B', 'C'], { A: { state: 'running', login_moved: { to: 'go' } }, B: { state: 'triaged', login_moved: { to: 'go' } }, C: { state: 'running' } }, (k, f) => sets.push(`${k} ${f}`));
+  t('the Go move marker is spent only on a start that is running', j(sets), j(['A login_moved.to=null']));
 }
 
 // The state file: written each pass, read back with its defaults.

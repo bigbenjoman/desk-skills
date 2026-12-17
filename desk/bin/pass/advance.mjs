@@ -931,6 +931,8 @@ export function* decideUsageLimit(s) {
     if (paused) yield paused;
     const out = yield { type: 'move-login', key, from, limit, ...(go ? { to: 'go' } : {}) };
     if (out == null) return false;
+    // Marked as the order's move, so only OpenCode Go takes its next start (pass/limit-chain.mjs chainTakes).
+    if (go) yield set(key, 'login_moved.to=go');
     yield say(key, 'advanced', `${key}: ${was} on login ${from.name ?? from.dir}: moved to a fresh session on ${go ? `${go}, the fallback while Claude is at its limit` : onto()} (${out})`);
     return true;
   }
