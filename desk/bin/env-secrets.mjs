@@ -160,11 +160,16 @@ const placeholder = (b) => WORDS.test(b) || new Set(cutFiller(b).match(/[A-Za-z0
 // token's config.
 const secretPart = (b) => b.split(/[./]/).reduce((a, p) => (p.length > a.length ? p : a), '');
 // `|` separates words too, so a regex alternation of prefixes (`sk-x|xoxb-`) is not one long word.
-function words(text) { return text.split(/[\s,;"'`()<>[\]{}|]+/).flatMap(tails); }
-// Free text's words as a transcript is read (strict keyWord): a run of base64 holding a `+` or `/` is one
-// word, never cut there, so `…+AIza…` inside an opaque blob is not read as a key with a label before it.
-const BASE64_BLOB = /^(?=.*[+/])[A-Za-z0-9+/]+={0,2}$/;
-function strictWords(text) { return text.split(/[\s,;"'`()<>[\]{}|]+/).flatMap((w) => (BASE64_BLOB.test(w) ? [w] : tails(w))); }
+const WORD_SEP = /[\s,;"'`()<>[\]{}|]+/;
+function words(text) { return text.split(WORD_SEP).flatMap(tails); }
+// Free text's words as a transcript is read (strict keyWord): as words, less an `AIza` cut from inside a run
+// of base64 at its `+` or `/` (`…+AIza…` in an opaque blob), whose body base64 matches by chance. A `+` or `/`
+// that starts the run (a diff's added line, a path's root) is no blob, and every other prefix is cut as before.
+const inBlob = (w, t) => {
+  const k = w.length - t.length - 1;
+  return t.startsWith('AIza') && k > 0 && /[+/]/.test(w[k]) && /[A-Za-z0-9+/]/.test(w[k - 1]);
+};
+function strictWords(text) { return text.split(WORD_SEP).flatMap((w) => tails(w).filter((t) => !inBlob(w, t))); }
 // A word that starts with a key prefix and is shaped like a generated key up to the first `.`, `:`, `/`
 // or `@` past its prefix, where a host or URL goes on (`sk-learn-inference.default.svc`, `SG.…@smtp…`):
 // no listed key holds one past its prefix but SendGrid's, whose first part alone is a key's length.
