@@ -133,7 +133,7 @@ writeFileSync(cfg, `${readFileSync(cfg, 'utf8')}| Subscription | \`default\` | \
 t('a repo whose config pins a Claude account codes on claude, whatever the default', h.repos[0].codes_on, 'claude');
 SUBS('unused');
 const sj = Q.subscriptionsJson(home().rs, { now: Date.now() });
-t('the old keys stay, null and false', [sj.fallback, sj.repos.map((r) => r.on_fallback), sj.claude.every((x) => x.is_fallback === false)], [null, [false], true]);
+t('DS-1724 (f) the old keys are gone', [sj, ...sj.repos, ...sj.claude].some((o) => ['fallback', 'on_fallback', 'is_fallback'].some((k) => k in o)), false);
 
 // ---- PUT /api/fallback: 200 with the chain, 400 in the command's words, nothing written on a refusal
 const TOKEN = ['tok', 'f1'.repeat(30)].join('');
