@@ -171,10 +171,10 @@ const emptyRow = () => ({ sessions: new Set(), requests: 0, uncached: 0, w1h: 0,
 // windows: [{ name, from, to }] in epoch ms, `to` exclusive. -> { windows: [{ name, from, to, rows: { <caller>: row } }],
 // skipped, other } where `skipped` counts lines that are not JSON and `other` the sessions no caller claimed.
 // With `index` (a file, indexFile's), the transcripts are read through that saved index rather than parsed
-// whole, `saveAfter` as indexedRequests'.
-export function cacheReport({ dirs = projectsDirs(), windows, worktrees = worktreeDirs(), index = null, saveAfter }) {
+// whole, `liveMax` as indexedRequests'.
+export function cacheReport({ dirs = projectsDirs(), windows, worktrees = worktreeDirs(), index = null, liveMax }) {
   const earliest = Math.min(...windows.map((w) => w.from));
-  const { requests, skipped } = index ? indexedRequests({ dirs, earliest, worktrees, index, saveAfter }) : parsedRequests(dirs, earliest, worktrees);
+  const { requests, skipped } = index ? indexedRequests({ dirs, earliest, worktrees, index, liveMax }) : parsedRequests(dirs, earliest, worktrees);
   return tally(requests, windows, skipped);
 }
 
@@ -236,7 +236,7 @@ function tally(requests, windows, skipped) {
 // being written is parsed for the read it is seen in, not kept.
 // A long read saves what it has every SAVE_EVERY_MS, so a read desk-ui stops at its timeout still leaves
 // the next one less to parse.
-export const INDEX_VERSION = 1;
+export const INDEX_VERSION = 2;
 export const indexFile = (home = deskHome()) => join(home, 'cache', 'callers-index.json');
 const EDGE_BYTES = 64;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -313,26 +313,58 @@ function refreshEntry(file, st, had) {
   } finally { closeSync(fd); }
 }
 
-function loadIndex(index) {
+// The index is two files: the base at `index`, every entry as of its last rewrite, and beside it the live
+// part (liveFile's), the entries changed since, which is all a read that parsed something writes. The
+// live part names the base it was written over (`base`, the base's `stamp`), so one left over from an
+// older base is ignored. Once the live part passes LIVE_MAX bytes, or a transcript was deleted, the base is
+// rewritten with every entry and the live part emptied.
+export const liveFile = (index) => index.replace(/\.json$/, '') + '.live.json';
+const LIVE_MAX = 2 * 1024 * 1024;
+
+const readIndexFile = (file) => {
   try {
-    const x = JSON.parse(readFileSync(index, 'utf8'));
-    if (x?.version === INDEX_VERSION && x.openings === OPENINGS_KEY && x.files && typeof x.files === 'object') return x.files;
+    const x = JSON.parse(readFileSync(file, 'utf8'));
+    if (x?.version === INDEX_VERSION && x.openings === OPENINGS_KEY && x.files && typeof x.files === 'object') return x;
   } catch { /* none yet, or unreadable: rebuilt */ }
   return null;
+};
+
+// -> null where there is no usable base, else { stamp, base: its files, live: the live part's files }
+function loadIndex(index) {
+  const base = readIndexFile(index);
+  if (!base || typeof base.stamp !== 'string') return null;
+  const live = readIndexFile(liveFile(index));
+  return { stamp: base.stamp, base: base.files, live: live?.base === base.stamp ? live.files : {} };
 }
 
-function saveIndex(index, files) {
-  try { writeTextAtomic(index, JSON.stringify({ version: INDEX_VERSION, openings: OPENINGS_KEY, files })); }
-  catch (e) { console.error(`cache-report: could not save the index ${index}: ${e.message}`); }
+const writeIndexFile = (file, body) => {
+  try { writeTextAtomic(file, JSON.stringify({ version: INDEX_VERSION, openings: OPENINGS_KEY, ...body })); return true; }
+  catch (e) { console.error(`cache-report: could not save the index ${file}: ${e.message}`); return false; }
+};
+
+// Writes the live part `live` over the base stamped `stamp`, or, where `stamp` is null or the live part is
+// over `liveMax` bytes, the base `all` with a new stamp and an empty live part. -> the base's stamp now
+function saveIndex(index, { stamp, all, live, liveMax }) {
+  if (stamp) {
+    const text = JSON.stringify({ version: INDEX_VERSION, openings: OPENINGS_KEY, base: stamp, files: live });
+    if (text.length <= liveMax) {
+      try { writeTextAtomic(liveFile(index), text); return stamp; }
+      catch (e) { console.error(`cache-report: could not save the index ${liveFile(index)}: ${e.message}`); return stamp; }
+    }
+  }
+  const next = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  // The live part is emptied first, so a base written over it never meets entries older than its own.
+  writeIndexFile(liveFile(index), { base: next, files: {} });
+  return writeIndexFile(index, { stamp: next, files: all }) ? next : stamp;
 }
 
 // The transcripts under `dir` (a projects folder) that may have been written since `earliest`, each with
-// its stat, for the index's read. Two kinds of folder are not listed, as nothing in them can be newer:
-// a project folder (one below `dir`) whose own mtime is older, no session having started in it since;
-// and a session's folder (<session>/ beside <session>.jsonl, its subagents) whose transcript was last
-// written before `earliest`, a subagent's lines being written while its session runs.
+// its stat, for the index's read. A session's folder (<session>/ beside <session>.jsonl, its subagents)
+// whose transcript was last written before `earliest` is not listed, a subagent's lines being written
+// while its session runs. Every project folder is listed whatever its own mtime: an append to a
+// transcript (a resumed session) does not change its folder's mtime.
 // -> { found: [[file, stat]], pruned: Set of the folders not listed }
-function freshTranscripts(dir, earliest, out = { found: [], pruned: new Set() }, depth = 0) {
+function freshTranscripts(dir, earliest, out = { found: [], pruned: new Set() }) {
   let entries;
   try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return out; }
   // Stat'd first, so a session's folder listed before its transcript can be told by it; then taken in the
@@ -348,11 +380,8 @@ function freshTranscripts(dir, earliest, out = { found: [], pruned: new Set() },
       if (stats.has(e.name)) out.found.push([path, stats.get(e.name)]);
       continue;
     }
-    let old = false;
     const beside = stats.get(`${e.name}.jsonl`);
-    if (beside) old = beside.mtimeMs < earliest;
-    else if (depth === 0) { try { old = statSync(path).mtimeMs < earliest; } catch { continue; } }
-    if (old) out.pruned.add(path); else freshTranscripts(path, earliest, out, depth + 1);
+    if (beside && beside.mtimeMs < earliest) out.pruned.add(path); else freshTranscripts(path, earliest, out);
   }
   return out;
 }
@@ -364,21 +393,27 @@ function inPruned(file, pruned) {
   return false;
 }
 
-// A read saves the index only once it has parsed SAVE_BYTES since the copy on disk, as the next read
-// parsing those bytes again costs less than rewriting the whole index; or where a transcript was deleted,
-// or there was no index. Transcripts aging out of it are dropped at the next save.
-const SAVE_BYTES = 4 * 1024 * 1024;
-
 // parsedRequests' answer read through the index saved at `index`, which is brought up to date and saved
-// (once `saveAfter` bytes were parsed). A transcript in a folder freshTranscripts did not list is not
-// stat'd: it keeps its saved entry, or is read where that entry was written since `earliest` (a session
-// started before it and still running).
-export function indexedRequests({ dirs = projectsDirs(), earliest, worktrees = worktreeDirs(), index = indexFile(), now = Date.now(), saveAfter = SAVE_BYTES }) {
+// wherever this read parsed anything: the changed entries to the live part, the base rewritten only as
+// saveIndex says (`liveMax` its limit). Transcripts aging out of it are dropped at the base's next
+// rewrite. A transcript in a session's folder freshTranscripts did not list is not stat'd: it keeps its
+// saved entry, or is read where that entry was written since `earliest`.
+export function indexedRequests({ dirs = projectsDirs(), earliest, worktrees = worktreeDirs(), index = indexFile(), now = Date.now(), liveMax = LIVE_MAX }) {
   const saved = loadIndex(index);
-  const files = saved ?? {};
+  let stamp = saved?.stamp ?? null;
+  const files = saved ? { ...saved.base, ...saved.live } : {};
+  // The entries the live part must hold: those it held, and those this read changed.
+  const live = new Set(saved ? Object.keys(saved.live) : []);
   const kept = {};
-  let parsed = 0, gone = false;
+  let dirty = false, gone = false;
   let savedAt = Date.now();
+  // A null `over` rewrites the base.
+  const save = (all, over = stamp) => {
+    const next = saveIndex(index, { stamp: over, all, live: Object.fromEntries([...live].filter((f) => Object.hasOwn(all, f)).map((f) => [f, all[f]])), liveMax });
+    if (next !== over) live.clear();
+    stamp = next;
+    savedAt = Date.now();
+  };
   const views = [];
   const seen = new Set();
   const take = (file, st, had) => {
@@ -386,16 +421,14 @@ export function indexedRequests({ dirs = projectsDirs(), earliest, worktrees = w
       if (had && st.mtimeMs >= now - KEEP_MS) kept[file] = had;
       return;
     }
-    const from = had ? had.offset : 0;
     let got;
     try { got = refreshEntry(file, st, had); } catch { if (had) kept[file] = had; return; }
     kept[file] = got.entry;
-    if (got.changed) parsed += got.entry === had ? got.entry.offset - from : got.entry.offset;
     views.push([file, got.view]);
-    if (got.changed && Date.now() - savedAt >= SAVE_EVERY_MS) {
-      saveIndex(index, { ...files, ...kept });
-      savedAt = Date.now();
-    }
+    if (!got.changed) return;
+    dirty = true;
+    live.add(file);
+    if (Date.now() - savedAt >= SAVE_EVERY_MS) save({ ...files, ...kept });
   };
   const pruned = new Set();
   for (const root of new Set(dirs)) {
@@ -418,7 +451,8 @@ export function indexedRequests({ dirs = projectsDirs(), earliest, worktrees = w
     try { st = statSync(file); } catch { gone = true; continue; }
     take(file, st, had);
   }
-  if (!saved || gone || (parsed > 0 && parsed >= saveAfter)) saveIndex(index, kept);
+  if (!saved || gone) save(kept, null);
+  else if (dirty) save(kept);
   return collectRequests(views, worktrees);
 }
 

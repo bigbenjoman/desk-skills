@@ -8,7 +8,7 @@ import { appendFileSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, 
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { cacheReport, callerOf, callerView, requestOf, requestUsd, rangeWindow, shares, windowsFromArgs, windowText, compareText, worktreeDirs } from '../desk/bin/cache-report.mjs';
+import { cacheReport, callerOf, callerView, liveFile, requestOf, requestUsd, rangeWindow, shares, windowsFromArgs, windowText, compareText, worktreeDirs } from '../desk/bin/cache-report.mjs';
 import { DECIDER_OPENING } from '../desk/bin/decider.mjs';
 import * as O from '../desk/bin/prompt-openings.mjs';
 import { scratch } from './scratch.mjs';
@@ -163,11 +163,18 @@ const C = join(CP, '-repo');
 mkdirSync(join(C, 's1', 'subagents'), { recursive: true });
 const line = (l) => `${JSON.stringify(l)}\n`;
 const plain = (r) => JSON.stringify(r, (k, v) => (v instanceof Set ? [...v].sort() : v));
-// Saved after any bytes parsed, so each check below reads what the read before it saved.
-const viaIndex = (saveAfter = 1) => cacheReport({ dirs: [CP], worktrees: WORKTREES, windows: [WINDOW], index: IDX, saveAfter });
+const LIVE = liveFile(IDX);
+const viaIndex = (liveMax) => cacheReport({ dirs: [CP], worktrees: WORKTREES, windows: [WINDOW], index: IDX, liveMax });
 const parsedWhole = () => cacheReport({ dirs: [CP], worktrees: WORKTREES, windows: [WINDOW] });
 const sameAsWhole = (name) => t(name, plain(viaIndex()), plain(parsedWhole()));
-const savedFiles = () => JSON.parse(readFileSync(IDX, 'utf8')).files;
+// The entries saved: the base's, with the live part's over them where it was written over that base.
+const savedFiles = () => {
+  const base = JSON.parse(readFileSync(IDX, 'utf8'));
+  let live = {};
+  try { live = JSON.parse(readFileSync(LIVE, 'utf8')); } catch { /* none */ }
+  return { ...base.files, ...(live.base === base.stamp ? live.files : {}) };
+};
+const bothFiles = () => [IDX, LIVE].map((f) => { try { return readFileSync(f, 'utf8'); } catch { return null; } });
 // Each write's mtime set apart, so a rewrite at the same size is seen whatever the filesystem's mtime granularity.
 let clock = Math.floor(Date.now() / 1000) - 3600;
 const touch = (f) => { clock += 10; utimesSync(f, clock, clock); return clock; };
@@ -184,9 +191,9 @@ put(S3, [user('fix this', { entrypoint: 'cli' }), a1, req('i9', { read: 50 })].m
 sameAsWhole('built from nothing, the index answers what a full parse does');
 t('and is saved, one entry per transcript', Object.keys(savedFiles()).sort(), [S1, SUB, S2, S3].sort());
 t('the decider named after its first request', viaIndex().windows[0].rows.decider.requests, 1);
-const unchanged = readFileSync(IDX, 'utf8');
+const unchanged = bothFiles();
 sameAsWhole('read again with nothing new, the same answer');
-t('and the index is not rewritten', readFileSync(IDX, 'utf8'), unchanged);
+t('and neither part of the index is rewritten', bothFiles(), unchanged);
 
 // AC2: a line changed in place before the end is not read again, so the index still counts its old
 // figure; the line appended is counted.
@@ -222,34 +229,50 @@ sameAsWhole('an index of another version is rebuilt');
 writeFileSync(IDX, 'not json');
 sameAsWhole('so is one that does not parse');
 
-// A few bytes appended are counted, but the index is not rewritten for them: the next read parses them again.
-const quiet = readFileSync(IDX, 'utf8');
+// AC2: a few bytes appended are counted and saved at once, to the live part alone: the base is not
+// rewritten, and the next read parses nothing of them again.
+const quietBase = readFileSync(IDX, 'utf8');
 add(S2, line(req('d12', { ttl: '5m', w5m: 6 })));
-t('a small append is counted as a full parse counts it', plain(viaIndex(4096)), plain(parsedWhole()));
-t('without the index being rewritten', readFileSync(IDX, 'utf8'), quiet);
-t('and is counted again by the next read', viaIndex(4096).windows[0].rows.decider.w5m, parsedWhole().windows[0].rows.decider.w5m);
-add(S2, line(req('d13', { ttl: '5m', w5m: 7, uncached: 1, read: 1 })).padEnd(4200, ' ') + '\n');
-viaIndex(4096);
-t('once the bytes parsed since the save pass the limit, it is saved', savedFiles()[S2].offset, statSync(S2).size);
+t('a small append is counted as a full parse counts it', plain(viaIndex()), plain(parsedWhole()));
+t('AC2 and saved by that read, read up to the end', savedFiles()[S2].offset, statSync(S2).size);
+t('to the live part alone, the base not rewritten', [readFileSync(IDX, 'utf8'), Object.keys(JSON.parse(readFileSync(LIVE, 'utf8')).files)], [quietBase, [S2]]);
+const liveNow = bothFiles();
+sameAsWhole('the next read answers the same');
+t('AC2 having parsed nothing again, so writing nothing', bothFiles(), liveNow);
+add(S3, line(req('i10', { read: 2 })));
+viaIndex();
+t('a second transcript changed joins the live part', Object.keys(JSON.parse(readFileSync(LIVE, 'utf8')).files).sort(), [S2, S3].sort());
+add(S2, line(req('d13', { ttl: '5m', w5m: 7, uncached: 1, read: 1 })));
+t('once the live part passes its limit the answer is the same', plain(viaIndex(10)), plain(parsedWhole()));
+t('and the base is rewritten with every entry, the live part emptied', [Object.keys(JSON.parse(readFileSync(LIVE, 'utf8')).files), savedFiles()[S2].offset, readFileSync(IDX, 'utf8') !== quietBase],
+  [[], statSync(S2).size, true]);
 
-// Folders that cannot hold anything written since the window's start are not listed. Within the window
-// is now, before it a day ahead of WINDOW's start; every file is given its mtime after its folder's.
+// A project folder is listed whatever its own mtime, as an append does not change it; only a session's
+// folder beside a transcript last written before the window's start is not. Within the window is now,
+// before it a day ahead of WINDOW's start.
 const OLD_DAY = (WINDOW.from - 864e5) / 1000;
 const OP = join(CP, '-old'), LONG = join(OP, 'long.jsonl'), FRESH = join(OP, 'fresh.jsonl');
 const SESS = join(C, 'gone.jsonl'), SESS_SUB = join(C, 'gone', 'subagents', 'agent-g.jsonl');
 mkdirSync(OP, { recursive: true });
 mkdirSync(dirname(SESS_SUB), { recursive: true });
+// A session last written before the window, in a project folder no session has started in since.
 put(LONG, [user('fix this', { entrypoint: 'cli' }), req('l1', { read: 3 })].map(line).join(''));
-viaIndex();
-t('a session started in a project folder is indexed', Object.hasOwn(savedFiles(), LONG), true);
-// No session has started in -old since the window began, but `long` still runs, and a file written there
-// with the folder's mtime kept back is one no read has seen.
+utimesSync(LONG, OLD_DAY, OLD_DAY);
+utimesSync(OP, OLD_DAY, OLD_DAY);
+const interactiveIn = (r) => r.windows[0].rows.interactive.read;
+const sawBefore = interactiveIn(viaIndex());
+// Resumed: appended inside the window, its folder's mtime unchanged. Its whole file now counts, l1 and l2.
+add(LONG, line(req('l2', { read: 4 })));
+utimesSync(OP, OLD_DAY, OLD_DAY);
+const resumed = viaIndex();
+t('a resumed session in a project folder untouched since the window began is read', [interactiveIn(resumed) - sawBefore, plain(resumed)], [3 + 4, plain(parsedWhole())]);
+t('and indexed', savedFiles()[LONG]?.offset, statSync(LONG).size);
+add(LONG, line(req('l3', { read: 5 })));
+utimesSync(OP, OLD_DAY, OLD_DAY);
+t('and read again on its next append', interactiveIn(viaIndex()) - sawBefore, 3 + 4 + 5);
 put(FRESH, line(req('f1', { read: 1000 })));
 utimesSync(OP, OLD_DAY, OLD_DAY);
-add(LONG, line(req('l2', { read: 4 })));
-const pruned = viaIndex();
-t('a session the index saw in the window is still read in a project folder untouched since', pruned.windows[0].rows.interactive.read, 50 + 3 + 4);
-t('a transcript in that folder the index never saw is not listed', [Object.hasOwn(savedFiles(), FRESH), parsedWhole().windows[0].rows.other.read - pruned.windows[0].rows.other.read], [false, 1000]);
+sameAsWhole('a new transcript in that folder is read too');
 // A session's own folder (its subagents) beside a transcript last written before the window is not listed.
 put(SESS, line(user('fix this', { entrypoint: 'cli' })));
 put(SESS_SUB, line(req('g1', { model: 'claude-haiku-5-5', read: 9, side: true })));
@@ -272,7 +295,7 @@ const RECENT = join(A, 'recent.jsonl');
 put(RECENT, [user('Triage ticket DS-3 in acme/widgets.'), { ...req('n1', { uncached: 10 }), timestamp: new Date(Date.now() - 3600e3).toISOString() }].map(line).join(''));
 const kept = clock;
 const triageOf = (r) => JSON.parse(r.stdout || '{}').callers?.find((c) => c.caller === 'triage')?.tokens.input;
-// From no index (the --json read above saved one), as a few new bytes alone would not rewrite it.
+// From no index (the --json read above saved one), so the base itself is written and holds it.
 rmSync(join(DESK_HOME, 'cache', 'callers-index.json'), { force: true });
 const first = cli(['--json', '--days', '1']);
 t('AC3 the CLI saves its index under the desk home', [first.status, triageOf(first), Object.hasOwn(JSON.parse(readFileSync(join(DESK_HOME, 'cache', 'callers-index.json'), 'utf8')).files, RECENT)], [0, 10, true]);
