@@ -421,7 +421,10 @@ import {
   treeConflicting,
   verdictReviewAt,
 } from './fix-tries.mjs';
-import { followGit, saveFollowGit } from './follow-git.mjs';
+import {
+  followGit,
+  saveFollowGit,
+} from './follow-git.mjs';
 import {
   FOLLOW_BROKEN_RETRY_MS,
   FOLLOW_TIMEOUT_MS,

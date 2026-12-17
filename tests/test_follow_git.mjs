@@ -3,7 +3,6 @@
 // covers: desk/bin/follow-git.mjs desk/bin/needs-you.mjs
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { followGit, forgetFollowGit, saveFollowGit } from '../desk/bin/follow-git.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -28,8 +27,13 @@ function fakeGit({ has, on }) {
   return { git, asked };
 }
 const count = (asked, kind) => asked.filter((k) => k === kind).length;
-// A process starting again: what it kept in memory is gone, what it saved is read from disk.
-const again = () => { saveFollowGit(); forgetFollowGit(); };
+// A process starting again: this one saves what it kept, and a fresh copy of the module (a new URL is a
+// new instance), knowing nothing in memory, reads it from disk.
+let M, n = 0;
+const load = async () => { M = await import(`../desk/bin/follow-git.mjs?process=${++n}`); };
+const followGit = (...a) => M.followGit(...a), saveFollowGit = () => M.saveFollowGit();
+const again = async () => { saveFollowGit(); await load(); };
+await load();
 
 {
   const state = join(S, 'repo-a');
@@ -41,7 +45,7 @@ const again = () => { saveFollowGit(); forgetFollowGit(); };
   t('a commit on the line is asked of git the first time', [g.within(A, T1), g.within(B, T1), count(f.asked, 'merge-base')], [true, true, 2]);
   t('the same two commits are not asked again in the process', [g.within(A, T1), count(f.asked, 'merge-base')], [true, 2]);
 
-  again();
+  await again();
   t('what was found is saved in the state folder', existsSync(join(state, 'follow-git.json')), true);
   f = fakeGit({ has: [A, B, C, T1, T2], on: lines });
   g = followGit(state, f.git);
@@ -52,7 +56,7 @@ const again = () => { saveFollowGit(); forgetFollowGit(); };
   // The ref moves forward to T2: one question about the tips answers every commit found on T1.
   t('after the ref moves forward, the commits found on the old tip cost one question', [g.within(A, T2), g.within(B, T2), count(f.asked, 'merge-base')], [true, true, 1]);
   t('a commit not found before is asked of git', [g.within(C, T2), count(f.asked, 'merge-base')], [true, 2]);
-  again();
+  await again();
   f = fakeGit({ has: [A, B, C, T1, T2], on: lines });
   g = followGit(state, f.git);
   t('each commit is kept on the newest tip it was found on', [g.within(A, T2), g.within(B, T2), g.within(C, T2), count(f.asked, 'merge-base')], [true, true, true, 0]);
@@ -65,7 +69,7 @@ const again = () => { saveFollowGit(); forgetFollowGit(); };
   const lines = { main: T1, [T1]: [A, T1], [OLD]: [OLD] };
   let f = fakeGit({ has: [A, T1, OLD], on: lines });
   followGit(state, f.git).within(A, T1);
-  again();
+  await again();
   f = fakeGit({ has: [A, T1, OLD], on: lines });
   const g = followGit(state, f.git);
   t('a commit on a tip no longer on the ref\'s line is not taken as on it', [g.within(A, OLD), count(f.asked, 'merge-base')], [false, 2]);
@@ -78,12 +82,12 @@ const again = () => { saveFollowGit(); forgetFollowGit(); };
   let f = fakeGit({ has: [T1], on: { main: T1, [T1]: [T1] } });
   let g = followGit(state, f.git);
   t('a commit git does not have reads as null', [g.commit(A), g.within(A, T1)], [null, false]);
-  again();
+  await again();
   t('the no was not saved', existsSync(join(state, 'follow-git.json')), false);
   f = fakeGit({ has: [A, T1], on: { main: T1, [T1]: [A, T1] } });
   g = followGit(state, f.git);
   t('once fetched and on the ref, it is found', [g.commit(A), g.within(A, T1), count(f.asked, 'rev-parse'), count(f.asked, 'merge-base')], [A, true, 1, 1]);
-  again();
+  await again();
   const kept = JSON.parse(readFileSync(join(state, 'follow-git.json'), 'utf8'));
   t('the yes is saved', Object.keys(kept).sort(), [`c:${A}`, `on:${A}`]);
 }

@@ -60,6 +60,4 @@ export function followGit(stateDir, git, { keep = true } = {}) {
 }
 
 // Writes every kept answer gained since the last save: after a listing's gates are read.
-export const saveFollowGit = () => { for (const d of disks.values()) d.save(); };
-// Forgets everything kept in this process, for a test: the next followGit reads the disk afresh.
-export const forgetFollowGit = () => { disks.clear(); pairs.clear(); opened = Date.now(); };
+export function saveFollowGit() { for (const d of disks.values()) d.save(); }
