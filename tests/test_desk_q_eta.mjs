@@ -346,13 +346,19 @@ t('DS-162 AC1: a ticket dated only at the next check-in (c) saves no estimate', 
 // next minute, the next build (one after held reads land, over the same listing) or outside a build.
 const { newBuild } = await import(pathToFileURL(join(BIN, 'build-memo.mjs')).href);
 const gNow = FIXED + 20 * MIN, gOnce = repoAt('gamma', gNow), gHist = join(stateOf('gamma'), 'eta-history.jsonl'), gHistText = readFileSync(gHist, 'utf8');
+// The first build's last answer for the listing is the full history's, so a memo that outlived the build
+// would answer the next build with it.
 const gAsked = newBuild(() => {
   const first = Q.forecastOf(gOnce, { now: gNow });
   writeFileSync(gHist, '');
-  return [Q.forecastOf(gOnce, { now: gNow }) === first, Q.forecastOf(gOnce, { now: gNow, checkin: true }) === first, Q.forecastOf(gOnce, { now: gNow + MIN }).none];
+  return [first.none, Q.forecastOf(gOnce, { now: gNow }) === first];
 });
-t('one build answers a batch again in its minute as first; another check-in or minute works it out again', gAsked, [true, false, true]);
+t('one build answers a batch again in its minute as first, its history unread', gAsked, [undefined, true]);
 t('a new build over the same listing, or a call outside a build, works it out again', [newBuild(() => Q.forecastOf(gOnce, { now: gNow }).none), Q.forecastOf(gOnce, { now: gNow }).none], [true, true]);
+t('in one build another check-in or minute works it out again', newBuild(() => {
+  const first = Q.forecastOf(gOnce, { now: gNow });
+  return [Q.forecastOf(gOnce, { now: gNow, checkin: true }) === first, Q.forecastOf(gOnce, { now: gNow + MIN }) === first];
+}), [false, false]);
 writeFileSync(gHist, gHistText);
 
 // ---- AC2: the merge time goes beside the saved estimate
