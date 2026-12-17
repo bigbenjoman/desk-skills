@@ -110,10 +110,14 @@ export const READS = {
       return { pr: p ? Number(p.number) : null, err: '' };
     } catch (e) { return { pr: null, err: one(e.stderr || e.message) }; }
   },
-  // The repo's open ci-main-red issues assigned to the person gh is signed in as: [{ number, title,
-  // url, createdAt }], none when unread.
+  // The repo's open ci-main-red issues assigned to the person: [{ number, title, url, createdAt }], none
+  // when unread. With mirror reads on, the mirror's list for the §1 GitHub handle (needs-you-mirror.mjs);
+  // else, as GitHub lists them for the login gh is signed in as.
   ciRed: (r) => {
-    try { return JSON.parse(execFileSync('gh', ['issue', 'list', '--repo', ghRepoOf(r), '--label', 'ci-main-red', '--state', 'open', '--assignee', '@me', '--limit', '5', '--json', 'number,title,url,createdAt'], quiet)); }
+    let handle = null;
+    try { handle = repoConfigValue(r.slug, 'github-handle'); } catch { /* none: read live */ }
+    const live = () => JSON.parse(execFileSync('gh', ['issue', 'list', '--repo', ghRepoOf(r), '--label', 'ci-main-red', '--state', 'open', '--assignee', '@me', '--limit', '5', '--json', 'number,title,url,createdAt'], quiet));
+    try { return NM.ciRedIssues(ghRepoOf(r), handle, live); }
     catch { return []; }
   },
   // The repo's open PRs, on every base, with what GitHub says of each one's review and merge state:
