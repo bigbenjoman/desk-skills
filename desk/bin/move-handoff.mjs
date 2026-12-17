@@ -177,8 +177,8 @@ export function movedNote(t) {
   return at >= 0 && at <= was ? ` · moved off login ${m.from} ${moveText(m)}` : '';
 }
 
-// The login part of desk-q's running row for ticket `t`, or '': a worker started on the fallback login
-// (fallback-login.mjs) says which, a cloud session the account it started under, then movedNote.
+// The login part of desk-q's running row for ticket `t`, or '': a worker an older desk started on a Claude
+// fallback login says which, a cloud session the account it started under, then movedNote.
 export function loginNote(t) {
   const cl = t?.stage === 'cloud' ? t.cloud?.login : null;
   return `${t?.login?.fallback ? ` · on fallback ${t.login.email ?? t.login.name}` : cl ? ` · on ${cl.email ?? `login ${cl.name}`}` : ''}${movedNote(t)}`;

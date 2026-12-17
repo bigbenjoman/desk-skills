@@ -224,7 +224,9 @@ configured for on this machine, whichever checkout you are in:
 Each repo runs in its own §2 Primary repo root with its own config, so its design directory and Jira
 site are its own. Each folder a repo's branches track is published to its design ref (the keep rule
 leaves off rendered screenshots, each printed as `dropped:` with their total) or retired, rendered
-offline from the ref, and a draft PR per branch deletes the confirmed ones. Each unfinished Jira
+offline from the ref, and a draft PR per branch deletes the confirmed ones, leaving tracked any
+folder that branch's code reads (its path in a code, test, script or workflow file, outside comments
+and prose), named with the reading file and line under `Left tracked`. Each unfinished Jira
 ticket a published design serves, and each one a design ref already on origin serves, gets its
 hand-off: the Claude Design link in its Design section, and one screen per board it names at the width
 the board was drawn for (a ticket naming no boards gets a line naming the design ref instead). A
@@ -239,6 +241,13 @@ not migrated. Then:
 - **Exit 3**: a repo was not migrated (an unreadable config, no repo root, a missing one, a root
   holding another repo's checkout, or its migrate failed), or left a delete PR unopened: name each
   with its reason. The others were migrated.
+- **A folder kept because its copy `lacks` a `support.js` or `/_blob/` assets** was saved before save <!-- prose-ok: a design artifact's files, not desk's -->
+  copied them, and migrate reads them only from the artifact's snapshot under `$DESK_STATE/designs/`.
+  Where the reason names the artifact link, read the files step 2 lists into
+  `$DESK_STATE/designs/<FOLDER>/` of the repo that tracks the folder (`desk-env paths`, run in its
+  repo root, prints its `DESK_STATE`) and `desk-design write` its source.json there (no save), then
+  migrate again; it completes and publishes the copy. A reason saying no Claude Design artifact is
+  named means the folder stays tracked until someone saves it again from its design.
 - **Never merge a delete PR yourself.** Each says which desk release must be on every machine whose
   desk runs on the repo, through `/desk-update`, before it merges.
 
