@@ -251,7 +251,8 @@ re-running a ticket from scratch.
   repo's new work elsewhere, the person changes its subscription or the default (`desk-env
   subscription set`, desk-q view 6's `d`), and the next worker starts there.
 - **A repo following the default starts new work on the fallback while the default is full.** Where
-  one Claude login is `fallback` (`desk-env logins set claude <name> fallback`), a pass that finds the
+  one Claude login is `fallback` (a row an older desk wrote: `logins set … fallback` is now refused, and
+  `desk-env subscription fallback` names other vendors instead), a pass that finds the
   default at its 5-hour or 7-day limit, held by a refused preflight or a paused worker, or past the
   usage pacing headroom starts new sessions on the fallback (`fallback-login.mjs`). A pass that meets
   the limit itself, at a preflight refused on the default or a worker it finds paused there, moves to

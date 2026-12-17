@@ -208,17 +208,11 @@ t('the listing names each row\'s ticket by key', wire.repos.find((r) => r.slug =
 t('and carries no hold context and no token', [wire.repos.some((r) => 'ctx' in r), good.text.includes(TOKEN)], [false, false]);
 t('it signs nobody in', good.headers['set-cookie'] ?? null, null);
 // The queue written just before this server started can still reach its watcher (macOS's FSEvents
-// reports writes made shortly before a watch began), rebuilding the listing once with a newer `at`.
-// So the listing held is the one a ?at= read stops replacing, within a bound.
-let kept = wire, same = null;
-for (let i = 0; i < 5; i += 1) {
-  same = await call(bearer, 'GET', `/api/model?at=${kept.at}`);
-  const read = JSON.parse(same.text);
-  if (same.status !== 200 || read.same || !Number.isFinite(read.at) || read.at === kept.at) break;
-  kept = read;
-  await sleep(300);
-}
-t('with ?at= naming the listing held, an unchanged one is only { v, at, same }', [same.status, JSON.parse(same.text)], [200, { v: 1, at: kept.at, same: true }]);
+// reports writes made shortly before a watch began) and rebuild the listing once. That rebuild reads
+// the same listing, so it keeps the held `at` (DS-1717): the first ?at= read is answered `same`, and
+// a refused read (a 500) fails here rather than being read past.
+const same = await call(bearer, 'GET', `/api/model?at=${wire.at}`);
+t('with ?at= naming the listing held, an unchanged one is only { v, at, same }', [same.status, JSON.parse(same.text)], [200, { v: 1, at: wire.at, same: true }]);
 t('a wrong token is refused', (await call({ Authorization: `Bearer ${'x'.repeat(TOKEN.length)}` })).status, 401);
 t('a token that is not a bearer is refused', (await call({ Authorization: TOKEN })).status, 401);
 t('an overlong one is refused', (await call({ Authorization: `Bearer ${'y'.repeat(300)}` })).status, 401);
@@ -268,6 +262,12 @@ const server3 = makeServer({ p: PORT, log: () => {}, events: { tickMs: 60_000, n
 await new Promise((r) => server3.listen(PORT, '127.0.0.1', r));
 const held = await call(bearer);
 t('a current listing is answered', held.status, 200);
+// An unchanged rebuild just under REREAD_MS keeps the listing's at, so the reread follows that at, not the rebuild.
+clockNow += REREAD_MS - 1000;
+await server3.feed.current({ fresh: true });
+clockNow += 2000;
+const aged = JSON.parse((await call(bearer, 'GET', `/api/model?at=${JSON.parse(held.text).at}`)).text);
+t('a listing REREAD_MS old is read again and sent whole, though a rebuild under that kept its at', [aged.same ?? false, aged.at], [false, clockNow]);
 clockNow += REREAD_MS + 1000;
 failing = true;
 t('once it is too old and the reread fails, it is refused', [(await call(bearer, 'GET', `/api/model?at=${JSON.parse(held.text).at}`)).status, (await call(bearer)).status], [500, 500]);
