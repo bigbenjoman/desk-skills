@@ -138,7 +138,7 @@ export function noteSignIn(login, check, dir = usageDir()) {
 
 // The limit the pass holds a login at, kept beside its probe stamp (probe.until, or probe.<login>.until):
 // the reset it names is otherwise only in the logs of the workers paused there, which no probe reads, so
-// once the pass moves the last of them to the fallback login nothing else would keep a probe of the login
+// once the pass moves the last of them to another login nothing else would keep a probe of the login
 // from running before that reset. A limit with no reset time, or one already past, is not kept, nor one
 // resetting before a note already kept for the login: several workers paused there at different resets
 // leave the latest.

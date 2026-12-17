@@ -11,6 +11,8 @@
 //   pull_request closed                 mark the PR closed, or merged, from the hint: no GitHub read
 //   pull_request, any other action      read that PR again in full
 //   pull_request_review[_comment|_thread]  read that PR's review decision, latest reviews and threads
+//   issue_comment on a PR               mark that PR's conversation comments dirty, then read them again
+//   issues                              list the repo's open ci-main-red issues again
 //   check_run, check_suite, status      read the head's check rollup for its PRs, CHECK_SETTLE_MS after
 //                                       the first hint for that head, so a burst is one or two reads
 //   push to the default branch          record the repo's base tip from the hint: no GitHub read
@@ -89,11 +91,13 @@ export async function readQueue(relay, { exec = execAws } = {}) {
 
 const REVIEW_EVENTS = new Set(['pull_request_review', 'pull_request_review_comment', 'pull_request_review_thread']);
 const CHECK_EVENTS = new Set(['check_run', 'check_suite', 'status']);
-// What a hint asks for: 'heartbeat', 'closed', 'pr', 'reviews', 'checks' or 'push', or null for nothing.
+// What a hint asks for: 'heartbeat', 'closed', 'pr', 'reviews', 'comments', 'issues', 'checks' or 'push', or null for nothing.
 export function kindOf(h) {
   if (h.event === 'heartbeat') return 'heartbeat';
   if (h.event === 'pull_request') return h.action === 'closed' ? 'closed' : 'pr';
   if (REVIEW_EVENTS.has(h.event)) return 'reviews';
+  if (h.event === 'issue_comment') return 'comments';
+  if (h.event === 'issues') return 'issues';
   if (CHECK_EVENTS.has(h.event)) return h.head_sha ? 'checks' : null;
   if (h.event === 'push') return h.ref && h.after ? 'push' : null;
   return null;
@@ -140,6 +144,8 @@ export function take(st, read, { now, repos, defaultBranch = () => null, log = (
       if (!branch || h.ref !== `refs/heads/${branch}`) continue;
       const was = st.pending.get(`push:${slug}`);
       if (!was || was.at <= at) st.pending.set(`push:${slug}`, { kind, slug, due: now, ref: h.ref, sha: h.after, at });
+    } else if (kind === 'issues') {
+      st.pending.set(`issues:${slug}`, { kind, slug, due: now, at });
     } else if (kind === 'checks') {
       const key = `checks:${slug}@${h.head_sha}`, was = st.pending.get(key);
       if (was) for (const n of prsOf(h)) was.numbers.add(n);
@@ -154,16 +160,17 @@ export function take(st, read, { now, repos, defaultBranch = () => null, log = (
 }
 
 // The pending work due at `now` for a repo no reconcile is owed, taken out of `st`, by repo: { <slug>: { closed: [{ number, merged,
-// merge_commit, at }], push: { ref, sha, at } | null, pr: [n], reviews: [n], checks: [{ sha, numbers }] } },
-// or null when nothing is due.
+// merge_commit, at }], push: { ref, sha, at } | null, pr: [n], reviews: [n], comments: [n], issues: bool,
+// checks: [{ sha, numbers }] } }, or null when nothing is due.
 export function dueWork(st, now) {
   const out = {};
   for (const [key, w] of st.pending) {
     if (w.due > now || st.reconcile_due.has(w.slug)) continue;
     st.pending.delete(key);
-    const r = (out[w.slug] ??= { closed: [], push: null, pr: [], reviews: [], checks: [] });
+    const r = (out[w.slug] ??= { closed: [], push: null, pr: [], reviews: [], comments: [], issues: false, checks: [] });
     if (w.kind === 'closed') r.closed.push({ number: w.number, merged: w.merged, merge_commit: w.merge_commit, at: iso(w.at) });
     else if (w.kind === 'push') r.push = { ref: w.ref, sha: w.sha, at: iso(w.at) };
+    else if (w.kind === 'issues') r.issues = true;
     else if (w.kind === 'checks') r.checks.push({ sha: w.sha, numbers: [...w.numbers] });
     else r[w.kind].push(w.number);
   }

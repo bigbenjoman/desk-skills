@@ -43,6 +43,11 @@ const PAGE = `${BEFORE}<h3>Per-ticket measures and the plan</h3><p>Built daily.<
   t('the same figures again change nothing', R.rewriteTable(r.body, cells), { body: r.body, changed: [] });
   t('no heading: refused, body unchanged', R.rewriteTable('<p>x</p>', cells).error, 'no "Per-ticket measures and the plan" heading on the page');
   t('a table under a later heading is not taken', R.rewriteTable('<h3>Per-ticket measures and the plan</h3><h3>Other</h3>' + TABLE, cells).error, 'no table under "Per-ticket measures and the plan"');
+  for (const dash of ['&mdash;', '&#8212;', '&#x2014;']) {
+    const stored = r.body.replace('<td><p>—</p></td><td><p>8.6h</p>', `<td><p>${dash}</p></td><td><p>8.6h</p>`);
+    t(`a dash stored as ${dash} matches its figure: no change, body unchanged`, stored.includes(dash) && R.rewriteTable(stored, cells), { body: stored, changed: [] });
+  }
+  t('an escaped entity is read as its text, not decoded twice', R.rewriteTable(r.body.replace('<td><p>—</p></td><td><p>8.6h</p>', '<td><p>&amp;mdash;</p></td><td><p>8.6h</p>'), cells).changed, ['time Before levers']);
   t('a missing column: refused', R.rewriteTable(PAGE.replace('<p>Last week</p>', '<p>Week</p>'), cells).error, 'the table has no Last week column');
 }
 
