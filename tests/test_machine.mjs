@@ -2,11 +2,12 @@
 // layer: L2
 // The machine profile: hardware parsing from fixture output, the sizing rules, the profile file, and
 // the §3b fallback through desk-env. Scratch directories only; nothing reads this computer.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseMac, parseLinux, propose, renderProfile, parseProfile, hardwareChanges, sizingChanges, countCpuList, rewrittenSizing, sizesProposed, sizingOverrides, isOverride, sizingSettingError, sizingWarnings, profileProblems, localDay, readProfile, benchSettingError, vendorOrderOf } from '../desk/bin/machine.mjs';
+import { applyCap } from '../desk/bin/pass/worker-cap-run.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -404,6 +405,48 @@ t('a hand-edited order row is a profile problem', profileProblems({ sizing: { 'v
     t(`fallback ${v} is refused, nothing written`, `${r.code} ${r.out.includes(why)} ${/nothing changed/.test(r.out)} ${readFileSync(fbMachine, 'utf8') === held}`, '4 true true true');
   }
   t('fallback none leaves no vendor', first(fb('none')), 'fallback: on, but no vendor is listed, so when Claude is full its repos wait for the reset');
+}
+
+// DS-1725 every writer of the profile holds one lock from its read to its write. Another process plays
+// the first writer: it takes the lock, reads the profile, waits 2s and writes its row from what it
+// read. A second writer started meanwhile keeps that row, and the first writer keeps its own.
+{
+  const B = dirname(BIN);
+  const holder = (file, row) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', `
+      const { tryLock, unlock, sleepSync } = await import(${JSON.stringify(join(B, 'dir-lock.mjs'))});
+      const M = await import(${JSON.stringify(join(B, 'machine.mjs'))});
+      const { readFileSync, writeFileSync } = await import('node:fs');
+      const f = ${JSON.stringify(file)};
+      if (tryLock(M.profileLockPath(f)) !== true) process.exit(4);
+      const text = readFileSync(f, 'utf8');
+      console.log('held');
+      sleepSync(2000);
+      writeFileSync(f, M.setSizingRows(text, [${JSON.stringify(row)}]));
+      unlock(M.profileLockPath(f));`], { stdio: ['ignore', 'pipe', 'inherit'] });
+    return { held: new Promise((res) => child.stdout.once('data', res)), exited: new Promise((res) => child.on('exit', res)) };
+  };
+  const start = '# Machine profile\n\n## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `autopilot-concurrency` | `2 / 4` | test |\n';
+  const values = (file, keys) => { const s = readProfile(file)?.sizing ?? {}; return keys.map((k) => s[k]?.value ?? null); };
+
+  const one = join(T, 'machine-lock-set.md');
+  writeFileSync(one, start);
+  const a = holder(one, { key: 'bench-reserve-percent', value: '20', why: 'test' });
+  await a.held;
+  const wrote = setErr(['bench-cap-points=10'], one);
+  t('DS-1725 AC1 AC3 machine set during another write keeps both rows',
+    JSON.stringify([wrote,await a.exited, ...values(one, ['bench-reserve-percent', 'bench-cap-points', 'autopilot-concurrency'])]),
+    JSON.stringify(['exit 0', 0, '20', '10', '2 / 4']));
+
+  const two = join(T, 'machine-lock-cap.md');
+  writeFileSync(two, start);
+  const b = holder(two, { key: 'bench-cap-points', value: '12', why: 'test' });
+  await b.held;
+  const report = { recovered: [] };
+  applyCap({ profilePath: two, prev: null, state: { def: 2, last: { to: 3 } }, change: { from: 4, to: 3, why: 'test', figures: 'test' }, passAt: '2026-12-16T10:00:00Z', repo: null, report });
+  t('DS-1725 AC2 AC3 the pass\'s worker-cap write during another write keeps both rows',
+    JSON.stringify([report.recovered, await b.exited, ...values(two, ['bench-cap-points', 'autopilot-concurrency'])]),
+    JSON.stringify([['worker cap: lowered 4 → 3, test (test)'], 0, '12', '2 / 3']));
 }
 rmSync(T, { recursive: true, force: true });
 

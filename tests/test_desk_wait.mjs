@@ -105,6 +105,8 @@ const env = { ...process.env, HOME: S, DESK_LOCK_DIR: locks, DESK_LEASE_DIR: fre
 delete env.DESK_TEST_LOCK_SLOTS;
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// How long a queued run desk-wait stopped may take to exit: a ceiling, not a delay.
+const STOP_MS = 30_000;
 // A background run whose output goes to its own file, as the Bash tool's does: the file is held open
 // by the run alone.
 const tasks = join(S, 'tasks');
@@ -179,7 +181,9 @@ try {
     const holder = /^waiting \((.+)\) \d+$/.exec(first ?? '')?.[1];
     t('AC2 at the threshold it prints the holder, then the record line naming it', [!!holder, second === recordLine(holder)], [true, true]);
     t('AC2 and says it stopped the queued run', /^stopped the queued run \(pid \d+/.test(third ?? ''), true);
-    const code = await Promise.race([q.done, sleep(5000).then(() => 'still running')]);
+    // The stopped wrapper runs its leave-the-queue steps (left_wait: node calls) before it exits, which
+    // under a loaded CI shard can take several seconds: allow it STOP_MS, returned as soon as it exits.
+    const code = await Promise.race([q.done, sleep(STOP_MS).then(() => 'still running')]);
     t('AC2 the queued run has ended, and its command never ran', [code !== 'still running', existsSync(join(S, 'queued-ran'))], [true, false]);
     t('AC2 the run holding the lock is left alone', alive(r.c.pid), true);
     // A base sync's or red-main repair's run (its ticket key, which the worker's
@@ -192,7 +196,7 @@ try {
       t(`DS-1090 ${key}: past the threshold the queued run is ${stopped ? 'stopped' : 'left waiting, with no skipped-tests line'}`,
         [/^waiting \(/.test(w4.out), w4.out.includes('not run locally'), w4.out.includes('stopped the queued run')], [true, stopped, stopped]);
       // The stop is a signal: give the run time to exit, as the check above does, before reading it.
-      const code2 = await Promise.race([q2.done, sleep(stopped ? 5000 : 300).then(() => 'still running')]);
+      const code2 = await Promise.race([q2.done, sleep(stopped ? STOP_MS : 300).then(() => 'still running')]);
       t(`DS-1090 ${key}: and the queued run is ${stopped ? 'ended' : 'still queued'}`, code2 === 'still running', !stopped);
       q2.c.kill('SIGTERM'); await q2.done;
     }

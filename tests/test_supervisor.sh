@@ -1074,6 +1074,8 @@ export const coveredAnswers = () => [];
 export const coveredDrops = () => [];
 if (process.argv[2] === 'run') {
   appendFileSync('$T/intake.calls', 'run\n');
+  // intake.slow: this run takes 1.5s.
+  if (existsSync('$T/intake.slow')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
   if (existsSync('$T/intake.admits') && process.env.DESK_QUEUE) renameSync('$T/intake.admits', process.env.DESK_QUEUE);
   console.log(JSON.stringify({ lines: ['intake: nothing new'] }));
 }
@@ -1315,6 +1317,18 @@ check "DS-1678 AC2: a woken round passes a feature batch whose last tick began a
 printf '{"full":"2020-01-01T00:00:00.000Z"}\n' > "$SS/supervisor.wake"
 : > "$T/pass.batches"; exit_at X1.5; out=$(DESK_WAKE_GAP_MS=0 mtick)
 check "DS-1678 AC2: the first woken round an interval after the last full one passes every batch, and records it" '[ "$(order)" = "- X-1 Y-1 " ] && ! grep -q "2020-01-01" "$SS/supervisor.wake"'
+# ---- Each round records how long its steps before the passes took ----------------------------------
+ROUNDS="$SS/supervisor.rounds.jsonl"
+# lastround <js expression of r>: evaluated on the newest round record.
+lastround(){ node -e 'const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8").trim().split("\n").at(-1)); process.exit(eval(process.argv[2]) ? 0 : 1)' "$ROUNDS" "$1"; }
+rm -f "$ROUNDS" "$SS/supervisor.wake"; touch "$T/intake.slow"; : > "$T/pass.batches"
+out=$(DESK_ROUND_SLOW_MS=1000 mtick); rm -f "$T/intake.slow"
+check "DS-1708 AC1: a round's record gives its start, each step's milliseconds before the passes, the first pass and its total" '[ "$(count "$ROUNDS")" = 1 ] && lastround "!isNaN(Date.parse(r.at)) && r.steps.intake >= 1500 && [\"gates\",\"readmit\",\"sentry\",\"template\",\"spend\",\"reclaim\",\"graduation\",\"pr_status\"].every((k) => Number.isInteger(r.steps[k])) && r.first_pass_ms >= r.steps.intake && r.total_ms >= r.first_pass_ms && !r.woken && r.exits.length === 0"'
+check "DS-1708 AC2: a step over the slow limit gets one line naming it and its seconds" '[ "$(grep -c "round: intake took [0-9]*\.[0-9]s before the batch passes$" "$SS/supervisor.log")" = 1 ]'
+: > "$T/pass.batches"; exit_at X1.6; out=$(DESK_WAKE_GAP_MS=0 mtick)
+check "DS-1708 AC3: a round woken by an exit says so and names the exiting ticket" '[ "$(count "$ROUNDS")" = 2 ] && lastround "r.woken && r.exits.join() === \"X1\" && r.offers.length === 0"'
+: > "$T/pass.batches"; exit_at X1.7w; out=$(DESK_WAKE_GAP_MS=0 mtick)
+check "DS-1708 AC3: a round a lock offer woke names no worker exit, and names the offer" '[ "$(count "$ROUNDS")" = 3 ] && lastround "!r.woken && r.exits.length === 0 && r.offers.join() === \"X1\""'
 : > "$T/pass.batches"; exit_at X1.8; touch "$T/exit.renamed"; out=$(DESK_WAKE_GAP_MS=0 mtick)
 check "DS-1678 AC1: an exit renamed in during a round, with an older mtime, is not consumed unread: the next round passes its batch" '[ "$(order)" = "- X-1 - Y-1 " ] && [ -z "$(ls -A "$SS/exits")" ]'
 printf '{"full":"2020-01-01T00:00:00.000Z","consumed":"%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$SS/supervisor.wake"
@@ -1337,6 +1351,16 @@ check "and the batch it passed reads as ticked, its lock and the waiting tick's 
 late "$XS"; sleep 30 & SIDE=$!; printf '{"pid":%s,"since":"x"}\n' "$SIDE" > "$SS/supervisor.tick.wait"; waiting
 check "one waiting tick at a time passes overdue batches" '[ ! -s "$T/pass.batches" ]'
 kill "$SIDE" 2>/dev/null; wait "$SIDE" 2>/dev/null; rm -f "$SS/supervisor.tick.wait" "$SS/supervisor.tick.lock"
+# A tick lock a live process has held for hours while the standing batch went unticked: a tick says so in
+# the standing batch's log, naming the lock file, its holder and how long. Held seconds, it says nothing.
+# The lock carries no `since`, so its age is its mtime: a `since` that old would read as a pid the holder
+# reused, since it started after it (dir-lock fileHolder).
+check "DS-1713 AC3: a tick lock held for seconds puts no such line in the log" '! grep -q "tick lock stuck" "$SS/supervisor.log"'
+sleep 30 & HOLDER=$!
+printf '{"pid":%s}\n' "$HOLDER" > "$SS/supervisor.tick.lock"; touch -t 202001010000 "$SS/supervisor.tick.lock"; late "$SS"
+out=$(mtick)
+check "DS-1713 AC1: a tick lock held for hours names the lock file, its holder pid and how long in the standing batch's log" 'grep "tick lock stuck: " "$SS/supervisor.log" | grep -qF "tick lock $SS/supervisor.tick.lock has been held by pid $HOLDER for "'
+kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null; rm -f "$SS/supervisor.tick.lock"
 # A batch a waiting tick began passing after the round started is not passed again in it. One whose pass
 # began before is, though it ended after: a worker may have exited behind that pass's read of it.
 printf '{"at":"2099-01-01T00:00:00.000Z","began":"2099-01-01T00:00:00.000Z","held":null}\n' > "$XS/supervisor.ticked"; : > "$T/pass.batches"

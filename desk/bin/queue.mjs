@@ -47,6 +47,7 @@ import {
   prStatusOf,
   readQueue,
   readTriage,
+  shippedElsewhereOf,
   shippedSet,
   sizePark,
   spineHolds,
@@ -2169,14 +2170,19 @@ switch (cmd) {
   // --unless <field>=<value>: written only while the ticket's field, read under the lock, is not that
   // value. The pass's state=running write passes --unless state=done, so a try withdrawn (withdraw) after
   // the pass read it as waiting is never marked running, and no worker starts.
+  // --if <path>=<value>: written only while the ticket's value at that dotted path, read under the lock,
+  // is that value (an empty value: absent or null). needs-you's resume on a claimed park clears only the
+  // claim it read (--if park.claim.session=<id> --if park.claim.at=<at>), so a session that claimed the
+  // park since keeps its claim, and puts one back only on a park still unclaimed (--if park.claim=).
   // --merged: the caller has confirmed every blocker it clears merged (the merge driver's release reads
   // GitHub's merged PRs, which the queue can trail), so the warning about unmerged ones is not printed.
   case 'set': {
     const [key, ...rest] = args;
-    const unless = [], pairs = [];
+    const unless = [], only = [], pairs = [];
     let confirmed = false;
     for (let i = 0; i < rest.length; i++) {
       if (rest[i] === '--unless') { unless.push(String(rest[++i] ?? '')); continue; }
+      if (rest[i] === '--if') { only.push(String(rest[++i] ?? '')); continue; }
       if (rest[i] === '--merged') { confirmed = true; continue; }
       pairs.push(rest[i]);
     }
@@ -2186,6 +2192,14 @@ switch (cmd) {
       if (eq < 1) throw new Error(`set --unless wants <field>=<value>, not "${u}"`);
       const field = u.slice(0, eq), value = u.slice(eq + 1); // cut-ok: to an '=''s position
       if (String(t[field] ?? '') === value) throw new Error(`${key}'s ${field} is ${value} now, so it is not written (--unless ${u}): ${pairs.join(' ')}`);
+    }
+    for (const u of only) {
+      const eq = u.indexOf('=');
+      if (eq < 1) throw new Error(`set --if wants <path>=<value>, not "${u}"`);
+      const path = u.slice(0, eq), value = u.slice(eq + 1); // cut-ok: to an '=''s position
+      const now = path.split('.').reduce((o, k) => (o == null ? undefined : o[k]), t);
+      const shown = now != null && typeof now === 'object' ? JSON.stringify(now) : String(now ?? '');
+      if (shown !== value) throw new Error(`${key}'s ${path} is ${shown || 'unset'} now, so it is not written (--if ${u}): ${pairs.join(' ')}`);
     }
     const held = unmergedBlockers(q, t, blockersOf(t));
     const freed = applySet(t, pairs);
@@ -2531,10 +2545,11 @@ switch (cmd) {
     const pr = got['--pr']?.v ?? null;
     const head = got['--head']?.v ?? null;
     const sha = got['--head-sha']?.v ?? null;
+    const elsewhere = got['--elsewhere']?.v ?? null;
     const [key, time] = args.filter((_, i) => !Object.values(got).some((f) => f != null && (i === f.i || i === f.i + 1)));
-    if (!key || (pr != null && !/^\d+$/.test(pr)) || [head, got['--base']?.v, got['--by']?.v].some((v) => v === '' || v?.startsWith('--'))
+    if (!key || (pr != null && !/^\d+$/.test(pr)) || [head, got['--base']?.v, got['--by']?.v, elsewhere].some((v) => v === '' || v?.startsWith('--'))
       || (sha != null && !isSha(sha))) {
-      throw new Error('usage: queue.mjs merged <TICKET> [<ISO time>] [--pr <n> [--head <branch>] [--head-sha <sha>] [--base <branch>]] [--by <who>]');
+      throw new Error('usage: queue.mjs merged <TICKET> [<ISO time>] [--pr <n> [--head <branch>] [--head-sha <sha>] [--base <branch>] [--elsewhere <owner/repo>]] [--by <who>]');
     }
     const t = ticket(q, key);
     const when = time ?? new Date().toISOString();
@@ -2581,8 +2596,27 @@ switch (cmd) {
     // driver already moved the ticket (merge-driver.sh close_merged), the step reads it Done and does nothing.
     if (first || pr != null) t.tracker_done = 'due';
     t.updated_at = new Date().toISOString();
+    // One PR can finish several tickets: a ticket done by this PR (done_by, pass/parks.mjs doneByFields) takes
+    // its merge time, as blockerThrough reads it, so what is held behind that ticket is released. It gets
+    // merged_at alone, as doneByFields writes it: the PR's merge record stays its own ticket's. Only a merge in
+    // this repo counts: needs-you records another repo's PR here by number (elsewhereDone), saying so with
+    // --elsewhere, and a local done_by of the same number must not read that as merged. The caller says it,
+    // rather than a url compared with the remote's spelling, which a rename leaves behind (pass.mjs hereRepo).
+    // The ticket's own record says it too: where elsewhereDone's second write failed, the pass retries it
+    // from the kept status with no --elsewhere, and the summary (batch-state.mjs shippedElsewhere) still
+    // names that PR as another repo's.
+    const foreignHere = pr != null && shippedElsewhereOf(t.result?.summary)?.pr === Number(pr);
+    const doneBy = pr != null && elsewhere == null && !foreignHere
+      ? Object.values(q.tickets).filter((o) => o !== t && o.done_by?.pr != null && Number(o.done_by.pr) === Number(pr)) : [];
+    for (const o of doneBy) {
+      if (o.merged_at != null) continue;
+      o.merged_at = new Date(when).toISOString();
+      if (o.hold_green) o.hold_green = null;
+      o.updated_at = new Date().toISOString();
+    }
     save(q);
     console.log(`${key} merged at ${t.merged_at}`);
+    for (const o of doneBy) console.log(`${o.key} merged at ${o.merged_at}: done by PR #${pr}`);
     if (revived) {
       // What waits on it now: the merge driver releases each on its next loop (woken here), the pass where none runs.
       const freed = Object.values(q.tickets).filter((x) => isHeld(x) && parkKind(x) === 'hold' && blockersOf(x).includes(key));

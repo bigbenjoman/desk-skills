@@ -1220,8 +1220,7 @@ try {
           const bad = M.benchSettingError(row.key, row.value);
           if (bad) { console.error(`nothing written: ${bad}`); process.exit(1); }
         }
-        const text = existsSync(path) ? readFileSync(path, 'utf8') : M.BENCH_ONLY_PROFILE;
-        console.log(writeWithBackup(path, M.setSizingRows(text, rows)));
+        console.log(M.withProfileLock(path, () => writeWithBackup(path, M.setSizingRows(existsSync(path) ? readFileSync(path, 'utf8') : M.BENCH_ONLY_PROFILE, rows))));
         const stored = M.readProfile(path)?.sizing ?? {};
         for (const row of rows) console.log(`  ${row.key}: ${stored[row.key]?.value} (${stored[row.key]?.why})`);
         if (!P.personUseRows((k) => machineValue(k)).on) console.log('person-use is off, so nothing reads these rows until it is on: desk-env machine set person-use=on');
@@ -1277,8 +1276,7 @@ try {
         if (!rows.length) { console.error('usage: desk-env.mjs machine set <key>=<value>...'); process.exit(2); }
         // Without a profile, one is started holding only these rows: no hardware, so the next detect
         // still offers the whole proposal.
-        const text = existsSync(path) ? readFileSync(path, 'utf8') : M.BENCH_ONLY_PROFILE;
-        console.log(writeWithBackup(path, M.setSizingRows(text, rows)));
+        console.log(M.withProfileLock(path, () => writeWithBackup(path, M.setSizingRows(existsSync(path) ? readFileSync(path, 'utf8') : M.BENCH_ONLY_PROFILE, rows))));
         // Read back from the written file, so what prints is what the readers will get.
         const stored = M.readProfile(path)?.sizing ?? {};
         for (const r of rows) console.log(stored[r.key] ? `  ${r.key}: ${stored[r.key].value} (${stored[r.key].why})` : `  ${r.key}: removed`);
@@ -1329,7 +1327,8 @@ try {
         if (!M.isOverride(profile?.sizing?.[k]) || !M.isSizingKey(k)) { console.error(`nothing written: \`${k}\` is not an override in ${path}`); process.exit(1); }
         drop.push(k);
       }
-      console.log(writeWithBackup(path, M.renderProfile(hw, M.rewrittenSizing(profile, proposal, drop), new Date().toISOString().slice(0, 10))));
+      // Re-read under the lock, so a row another writer set since this run read the profile is kept.
+      console.log(M.withProfileLock(path, () => writeWithBackup(path, M.renderProfile(hw, M.rewrittenSizing(M.readProfile(path), proposal, drop), new Date().toISOString().slice(0, 10)))));
       for (const k of drop) console.log(`dropped override ${k}: now ${proposal.find((s) => s.key === k).value}, as proposed`);
       for (const o of M.sizingOverrides(profile, proposal).filter((x) => !drop.includes(x.key))) {
         console.log(`kept override ${o.key}: ${o.value} (the rules propose ${o.proposed}); desk-env machine write --drop-override ${o.key} drops it`);
@@ -1620,8 +1619,8 @@ try {
           rows.push({ key: M.VENDOR_ORDER_KEY, value: o.order.length ? o.order.join(',') : 'none' }, { key: M.VENDOR_FALLBACK_KEY, value: 'on' });
         }
         const profile = machineProfilePath();
-        const text = existsSync(profile) ? readFileSync(profile, 'utf8') : M.BENCH_ONLY_PROFILE;
-        writeWithBackup(profile, M.setSizingRows(text, rows.map((r) => ({ ...r, why: M.benchWhy(r.key) }))));
+        M.withProfileLock(profile, () => writeWithBackup(profile, M.setSizingRows(existsSync(profile) ? readFileSync(profile, 'utf8') : M.BENCH_ONLY_PROFILE,
+          rows.map((r) => ({ ...r, why: M.benchWhy(r.key) })))));
         rereadChangedMachineProfile();
         console.log(said(vendorFallback()));
         console.log(pending);
