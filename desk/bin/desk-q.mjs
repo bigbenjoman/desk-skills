@@ -114,13 +114,11 @@ import {
 import { addingFolder } from './claude-logins.mjs';
 import { startRefresh } from './cost-cache.mjs';
 import { readCosts } from './costs.mjs';
-import { fallbackChain, newestFallbackState } from './fallback-chain.mjs';
+import { ORDER_KEYS, fallbackControl } from './desk-q-fallback.mjs';
 import {
   availableGiB,
   costsPath,
   releaseDirOf,
-  rereadChangedMachineProfile,
-  setVendorFallback,
   subscriptionsPath,
 } from './desk-env.mjs';
 import {
@@ -238,14 +236,10 @@ import {
   timelineParts,
   usageLines,
   usageOf,
-  orderEditor,
-  orderKey,
-  orderSaved,
   usageParts,
   verbOf,
   whatsNewCommand,
   whatsNewParts,
-  withOthers,
   wrap,
   writeHidden,
 } from './desk-q-model.mjs';
@@ -317,6 +311,7 @@ import {
   needsPinMigration,
   nextLoginFolder,
   readSubscriptions,
+  retiredFallbacks,
   signInParts,
   tilde,
 } from './logins.mjs';
@@ -536,8 +531,7 @@ export function interactive({
   // logins and subscription commands, its machine and repo settings (deskEnvWith), the Levers refresh
   // and the usage probe go through it. needs-you's list writes nothing, and its record rereads for
   // itself (recordAnswer).
-  // The fallback chain (chainNow) is read again after any of them too: it reads the subscriptions.
-  const ended = (cb) => (...a) => { chainRead = null; rereadAll(); return cb(...a); };
+  const ended = (cb) => (...a) => { fb.stale(); rereadAll(); return cb(...a); };
   const endsReread = (run) => (args, cb) => run(args, ended(cb));
   loginsWith = endsReread(loginsWith);
   subscriptionWith = endsReread(subscriptionWith);
@@ -654,9 +648,7 @@ export function interactive({
   // A Go subscription's model menu, open: { id, n, name, model, sub, at, models, error }, `models` null
   // while OpenCode's list is read (desk-q-model.mjs modelMenu).
   let menu = null, menuId = 0;
-  // The fallback order editor o opens on Usage (DS-1724): desk-q-model.mjs orderEditor's { on, items, at }.
-  let order = null;
-  const CHAIN_EVERY_MS = 5000;
+  const fb = fallbackControl({ repos: () => repos, clock, say: (m) => { msg = m; }, busy: () => saving, save: saveLogin, ends: endsReread, newer: () => !!newer });
   // A needs-you item being resolved: { word, key, phase, item, action, text, question }. `phase` is
   // loading (its options being read), pick (the options strip), text (a line to type `action`'s text
   // in) or recording; `question` an open question, whose answer line opens first.
@@ -723,13 +715,12 @@ export function interactive({
     keepTab();
     if (tab === 'usage' && hasTabs()) {
       if (!checking && (checkedAt == null || now - checkedAt >= CHECK_EVERY_MS)) checkSoon();
-      const s = usageParts(repos, { now, width: w, checked, adding, picking, drop, menu, refused, selected: selId, fallback: chainNow(now), order: adding || picking ? null : order });
+      const s = usageParts(repos, { now, width: w, checked, adding, picking, drop, menu, refused, selected: selId, fallback: fb.chain(now), order: adding || picking ? null : fb.order });
       // While a name is typed every printable key is the name's.
       if (picking) return { badge: '', ...s, keys: picking.kind ? 'type a name · enter add · esc cancel' : '1 2 3 choose a kind · enter add · esc cancel' };
       if (adding?.tool === GO) return { badge: '', ...s, keys: '1 2 3 choose a kind · y copy the path · esc stop adding' };
       if (adding) return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · y copy command · esc stop adding · : command · q quit` };
-      if (s.menu) return { badge: '', ...s, keys: '↑↓ choose · enter code with this model · esc close · q quit' };
-      if (order) return { badge: '', ...s, keys: '↑↓ choose · shift+↑↓ move · space on or off · enter save · esc cancel' };
+      if (s.menu || fb.order) return { badge: '', ...s, keys: s.menu ? '↑↓ choose · enter code with this model · esc close · q quit' : ORDER_KEYS };
       // The digits pick while it is open, so only ←→ change view.
       if (s.drop) return { badge: '', ...s, keys: `↑↓ choose · ←→ view · ${pickKeys(s.drop)} pick · enter save · esc close · q quit` };
       const x = s.rows.find((row) => row.id != null && row.id === selId) ?? s.rows.find((row) => row.id != null);
@@ -953,11 +944,9 @@ export function interactive({
       if (rows.length) {
         // Centred on the selection; `scroll` is how far ↓ on the last row has read on past it.
         const base = clamp(first + sel - Math.floor(room / 2));
-        top = clamp(base + (scroll ?? 0));
+        top = fb.order && usageTab() ? 0 : clamp(base + (scroll ?? 0));
         scroll = top - base;
       } else top = scroll = clamp(scroll ?? (screen.bottom ? max : 0));
-      // The open order editor is in the head: shown from the top, whichever row is selected.
-      if (order && usageTab()) top = 0;
     } else if (rows.length) scroll = 0;
     const shown = body.slice(top, top + room);
     while (shown.length < room) shown.push('');
@@ -1011,7 +1000,7 @@ export function interactive({
     stack.push({ view, sel, selId, tab });
     view = p.place; if (p.tab) tab = p.tab;
     keepTab();
-    sel = 0; selId = null; scroll = null; msg = ''; zoom = 'auto'; unfold = new Set(); drop = null; menu = null; order = null;
+    sel = 0; selId = null; scroll = null; msg = ''; zoom = 'auto'; unfold = new Set(); drop = null; menu = null; fb.close();
   }
   // The selection comes back only to the view it was made on: another view's rows are other rows.
   // Up from a repo's Costs, home's Costs select that repo's row.
@@ -1020,7 +1009,7 @@ export function interactive({
     const name = bySupplier() ? costName() : null;
     if (p) { view = p.view; keepTab(); if (p.tab === tab) ({ sel, selId } = p); else { sel = 0; selId = null; } }
     if (name && view.kind === 'overview' && tab === 'costs') { sel = 0; selId = `cost ${name}`; }
-    scroll = null; msg = ''; zoom = 'auto'; unfold = new Set(); drop = null; menu = null; order = null;
+    scroll = null; msg = ''; zoom = 'auto'; unfold = new Set(); drop = null; menu = null; fb.close();
   }
   // A place reached directly (the command line, :, the breadcrumb) gets the places above it to Esc to.
   function goPlace(v) {
@@ -1033,7 +1022,7 @@ export function interactive({
     if (['epic', 'ticket', 'log'].includes(kind)) up({ kind: 'repo', slug });
     if (epic && kind !== 'epic') up({ kind: 'epic', slug, epic });
     if (kind === 'log') up({ kind: 'ticket', slug, key, ...(epic ? { epic } : {}) });
-    view = p.place; sel = 0; selId = null; scroll = null; msg = ''; zoom = 'auto'; unfold = new Set(); drop = null; menu = null; order = null;
+    view = p.place; sel = 0; selId = null; scroll = null; msg = ''; zoom = 'auto'; unfold = new Set(); drop = null; menu = null; fb.close();
     keepTab();
   }
   // A view this place lacks leaves the view as it is and says why. A supplier's screen is Costs: another
@@ -1041,7 +1030,7 @@ export function interactive({
   function setTab(id) {
     if (!tabOk(id)) { msg = ['cost', 'supplier'].includes(view.kind) ? onlyCosts(view.name) : id === 'costs' ? NO_COSTS_HERE : id === 'usage' ? NO_USAGE_HERE : id === 'whatsnew' ? NO_WHATS_NEW_HERE : NO_EPICS_HERE; return; }
     if (view.kind === 'supplier') { if (id !== 'costs') { back(); setTab(id); } return; }
-    tab = id; sel = 0; selId = null; scroll = null; msg = ''; undo = null; refused = null; drop = null; menu = null; order = null;
+    tab = id; sel = 0; selId = null; scroll = null; msg = ''; undo = null; refused = null; drop = null; menu = null; fb.close();
   }
 
   // ---- Usage's keys ----
@@ -1073,10 +1062,9 @@ export function interactive({
       if (!done && usageTab()) draw();
     });
   }
-  // After a check, an old file is migrated to account pins, and then each signed-in folder no account is
-  // pinned to yet is pinned, unused, as desk-env logins migrate and pin do. Each is tried once a
-  // session, so one that fails is not retried on every check; the check after it shows the result. A
-  // session that has added a login migrates nothing: the folder it added is the add flow's.
+  // After a check, an old file migrates to account pins (a stored Claude `fallback` row to unused), then each
+  // signed-in folder with no account pinned is pinned, unused, as desk-env logins migrate and pin do. Each is tried
+  // once a session; the next check shows the result. A session that added a login migrates nothing: that folder is the add flow's.
   const tried = new Set();
   function settleAccounts() {
     if (saving || !checked) return;
@@ -1084,7 +1072,7 @@ export function interactive({
     try { subs = readSubscriptions(subscriptionsPath()); } catch { return; }
     if (subs.errors.length) return;
     const pin = [...checked.values()].find((l) => l.tool === 'claude' && l.pinnable && !tried.has(`pin ${l.name}`));
-    const args = needsPinMigration(subs) ? (tried.has('migrate') ? null : ['migrate']) : pin ? ['pin', 'claude', pin.name] : null;
+    const args = needsPinMigration(subs) || retiredFallbacks(subs).length ? (tried.has('migrate') ? null : ['migrate']) : pin ? ['pin', 'claude', pin.name] : null;
     if (!args) return;
     tried.add(args[0] === 'migrate' ? 'migrate' : `pin ${pin.name}`);
     saveStarted();
@@ -1431,61 +1419,6 @@ export function interactive({
   }
   // The keys while the model menu is open: ↑↓ move, enter chooses, esc closes, q quits, and a change of
   // view closes it. -> true when the key was the menu's.
-  // The vendor fallback as the pass reads it (fallback-chain.mjs), with the pass's newest fallback state
-  // over every batch's state folder, or null where it cannot be read. Read again at most every few
-  // seconds, as each key draws Usage again, and at once after o saves.
-  let chainRead = null;
-  function chainNow(now) {
-    if (chainRead && now - chainRead.at < CHAIN_EVERY_MS && now >= chainRead.at) return chainRead.chain;
-    let chain = null;
-    try { rereadChangedMachineProfile(); } catch { /* read as last read */ }
-    try { chain = fallbackChain({ state: newestFallbackState(withOthers(repos).flatMap((x) => (x.batches ?? [x]).map((b) => b.stateDir))), now }); } catch { /* unreadable: no chain line */ }
-    chainRead = { at: now, chain };
-    return chain;
-  }
-  // o on Usage: the order editor opens on the chain as it stands.
-  function openOrder() {
-    if (saving) { msg = 'Still saving the last change.'; return; }
-    drop = null; menu = null; msg = '';
-    chainRead = null;
-    const chain = chainNow(clock());
-    if (!chain) { msg = 'The fallback setting could not be read, so it cannot be changed here. desk-env subscription fallback says why.'; return; }
-    order = orderEditor(chain);
-    order.from = orderSaved(order);
-  }
-  // The fallback rows written as desk-env subscription fallback writes them (desk-env.mjs
-  // setVendorFallback): `args` [{ on, order }], answered as a desk-env run is.
-  const fallbackWith = endsReread((args, cb) => {
-    let r;
-    chainRead = null;
-    try { r = setVendorFallback(args[0]); } catch (e) { r = { refused: describeCrash(e) }; }
-    cb(r.refused ? { code: 1, err: r.refused.replace(/^desk-env subscription fallback: /, '') } : { code: 0 });
-  });
-  const fallbackSaid = ({ on, order: o }) => (!on ? 'Fallback is off. When Claude is full, its repos wait for the reset.'
-    : !o.length ? 'Fallback is on, but no vendor is in use. When Claude is full, its repos wait for the reset.'
-      : `When Claude is full, new coding work now goes to ${o.map((v) => ({ go: 'OpenCode Go', codex: 'Codex' })[v]).join(', then ')}, then waits.`);
-  // A key while the editor is open: true where it was the editor's. ←→, tab and q close it and go on to
-  // do what they do anywhere, as the other Usage menus' do (listKey).
-  function orderInput(str, key) {
-    if (['left', 'right', 'tab'].includes(key.name) || str === 'q' || (str === 'R' && newer)) { order = null; msg = ''; return false; }
-    const k = orderKey(order, str, key);
-    if (k === 'close') { order = null; msg = ''; return true; }
-    if (k !== 'save') return true;
-    const next = orderSaved(order), from = order.from;
-    order = null;
-    // Compared with, and undone to, the setting as it stands now, read afresh: another terminal or the
-    // Desk app may have changed it while the editor was open.
-    chainRead = null;
-    const now = chainNow(clock());
-    if (!now) { msg = 'Not saved: the fallback setting could not be read. desk-env subscription fallback says why.'; return true; }
-    const was = orderSaved(orderEditor(now));
-    // A value desk could not read is written again as read, so enter clears the warning.
-    // Untouched, it writes nothing, so a change made elsewhere while it was open stands.
-    const same = (a, b) => a.on === b.on && a.order.join() === b.order.join();
-    if (!now.problem && (same(next, from) || same(next, was))) { msg = 'Nothing changed.'; return true; }
-    saveLogin([next], `✓ ${fallbackSaid(next)} u undoes.`, { args: [was], said: `✓ Back as it was. ${fallbackSaid(was)}`, run: fallbackWith }, fallbackWith);
-    return true;
-  }
   function menuKey(str, key) {
     const m = screen?.menu;
     if (!m) { menu = null; return false; }
@@ -1827,8 +1760,7 @@ export function interactive({
   function onMouse(b, x, y) {
     if (done || !layout || cmd != null || picking || ask || resolveOpen() || actOpen()) return;
     if (b === 64 || b === 65) return onKey(undefined, { name: b === 64 ? 'up' : 'down' });
-    // A click leaves the open order editor alone; the wheel moves its choice, as ↑↓ do.
-    if (help || order) return;
+    if (help || fb.order) return;
     if ((b & ~(4 | 8 | 16)) !== 0) return;
     const col = x - 1, line = y - 1;
     const hit = (parts) => parts.find((p) => col >= p.from && col < p.end);
@@ -1841,7 +1773,7 @@ export function interactive({
       if (!p) return;
       setTab(p.id);
     } else if (line === layout.levers) {
-      drop = null; menu = null; order = null;
+      drop = null; menu = null; fb.close();
       openLevers();
     } else {
       const i = line - layout.pinned + layout.top - layout.first;
@@ -1997,8 +1929,7 @@ export function interactive({
       return draw();
     }
     if (drop && usageTab() && dropKey(str, key)) return draw();
-    if (menu && usageTab() && menuKey(str, key)) return draw();
-    if (order && usageTab() && orderInput(str, key)) return draw();
+    if (usageTab() && ((menu && menuKey(str, key)) || (fb.order && fb.input(str, key)))) return draw();
     // On a repo's Queue the selected ticket moves within its own batch; on a ticket's screen, that
     // ticket. On a Timeline or By day nothing moves: the order is set on the Queue, and the dates follow.
     const queueView = (view.kind === 'repo' && tab === 'queue') || view.kind === 'ticket';
@@ -2041,8 +1972,7 @@ export function interactive({
       return (view.kind === 'ticket' || usageTab()) && selId !== was ? draw(false, view.kind === 'ticket') : frame();
     } else if (usageTab() && (['x', 'u', 'y'].includes(str) || ((['c', 'r'].includes(str) || (str === 'f' && !adding)) && rows[sel]?.sub))) usageKey(str, rows[sel]);
     else if (usageTab() && str === 'm' && rows[sel]?.sub && !adding) openModels(rows[sel]);
-    else if (usageTab() && str === 'a') addKey(rows[sel]);
-    else if (usageTab() && str === 'o' && !adding && !picking) openOrder();
+    else if (usageTab() && (str === 'a' || (str === 'o' && !adding && !picking))) { if (str === 'a') addKey(rows[sel]); else fb.open(); }
     else if (usageTab() && (key.name === 'return' || key.name === 'enter' || str === 'c' || str === 'r') && rows[sel]?.repo && !adding) openDrop(rows[sel], str === 'r' ? 'reviews' : 'coding');
     else if (newsTab() && str === 'o') switchKey(rows[sel]);
     else if (newsTab() && str === 'e') { const c = editLine(rows[sel]); if (c) return startCmd(c); }

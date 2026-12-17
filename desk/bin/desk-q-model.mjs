@@ -163,6 +163,7 @@ import {
 } from './costs.mjs';
 import * as CT from './cut-text.mjs';
 import { tookForPerson } from './decisions.mjs';
+import { fallbackHeadline, fallbackRows, orderLines } from './desk-q-fallback.mjs';
 import {
   FALLBACK_AT_DEFAULT,
   availableGiB,
@@ -4235,13 +4236,12 @@ function addPanel(a, w) {
   ];
 }
 
-// -> { head, rows, foot, following, defaults }: the line under the tabs; the subscriptions' table, a
-// heading row and a row per subscription; then with one login per tool an offer to add one, with accounts
-// pinned the account lines, a note per login desk won't use and for logins with no reading, and when they
-// were read. While a login is being added (`adding`), its row waits, unused, and the foot says how to sign
-// it in. `following` names the repos on the Claude default; `defaults` is each role's default row's `sub`
-// (loginRow), null with none. `selected` is the selected row's id. `refused` ({ id, text }) is why c or
-// r could not use a row, which that row shows.
+// -> { head, rows, foot, following, defaults }: the line under the tabs; the subscriptions' table, the vendor fallback's
+// line (`fallback`, fallbackChain's; desk-q-fallback.mjs) and the repos; then with one login per tool an offer to add one,
+// with accounts pinned the account lines, a note per login desk won't use and for logins with no reading, and when they were
+// read. While a login is being added (`adding`), its row waits, unused, and the foot says how to sign it in; while the order
+// editor is open (`order`) it is the head. `following` names the repos on the Claude default; `defaults` is each role's
+// default row's `sub` (loginRow), null with none. `selected` is the selected row's id. `refused` ({ id, text }) is why c or r could not use a row.
 function usageParts(repos, { now = Date.now(), width = null, checked = null, adding = null, picking = null, drop = null, menu = null, refused = null, selected = null, fallback = null, order = null } = {}) {
   const u = usageTable(repos, now, checked, adding ? [adding.login.dir, adding.first?.next.dir].filter(Boolean) : []);
   const t = { ...u, claude: u.claude.filter((x) => !isAdding(adding, x)), codex: u.codex.filter((x) => !isAdding(adding, x)), all: u.all.filter((x) => !isAdding(adding, x)) };
@@ -4267,13 +4267,10 @@ function usageParts(repos, { now = Date.now(), width = null, checked = null, add
   const under = waiting.length ? [{ line: '' }, ...waitingLines(waiting, now, w)] : d || busy ? [] : [repoHint()];
   const repoRows = u.repos.length
     ? [repoUseHead(), ...u.repos.flatMap((r) => (r === x ? [row(r), ...dropdownRows(d)] : [row(r)])), ...under] : [];
-  // `fallback`, fallback-chain.mjs's chain, adds its line under the subscriptions (DS-1724).
   const rows = [subTable, fallbackRows(fallback, now, w), repoRows].filter((b) => b.length).flatMap((b, i) => [...(i ? [{ line: '' }] : []), ...b]);
   const following = u.following;
   const choosing = picking || adding?.tool === GO;
-  // The order editor takes the headline's place, so it is on screen however far the rows scroll.
-  const head = order ? [...orderLines(order, fallback, t.all.find(codesAll), w), '']
-    : choosing ? ['Adding a subscription. It starts unused for both coding and reviews.', '']
+  const head = order ? [...orderLines(order, fallback, t.all.find(codesAll), w), ''] : choosing ? ['Adding a subscription. It starts unused for both coding and reviews.', '']
     : [...(fallbackHeadline(fallback, t.all.find(codesAll), now, w) ?? leadLines('', usageHeadline(t, now).segs, w)), ''];
   const panel = picking ? pickPanel(picking, w) : adding?.tool === GO ? goAddPanel(adding, w) : adding?.tool === 'claude' ? addAccountPanel(adding, w) : adding ? addPanel(adding, w) : null;
   if (panel) return { head, rows, foot: ['', ...panel], following, defaults };
@@ -4294,118 +4291,6 @@ function usageParts(repos, { now = Date.now(), width = null, checked = null, add
   const tagW = Math.max(14, ...notes.map((n) => n.tag.length + 1));
   const blocks = [key, accountLines(t, rows, selected, w), notes.length ? noteLines(notes, tagW, w) : [], [readLine]].filter((b) => b.length);
   return { head, rows, foot: blocks.flatMap((b) => ['', ...b]), following, drop: d, menu: m, defaults };
-}
-
-// ---- When Claude is full (DS-1724) ---------------------------------------------------------------
-// The vendor fallback as fallback-chain.mjs fallbackChain reads it (`chain`): the order desk moves new
-// coding work along while the Claude coding default is at its limit, which vendor has it now, and, with
-// every vendor full, which comes back first. Board 4 of DS-1724's design.
-export const FB_SHORT = Object.freeze({ claude: 'Claude', go: 'Go', codex: 'Codex' });
-const FB_LONG = Object.freeze({ claude: 'Claude', go: KIND_LABEL[GO], codex: KIND_LABEL.codex });
-// A vendor as the chain names it: its label there, else its kind.
-const fbLabel = (chain, v) => chain?.vendors?.find((x) => x.vendor === v)?.label || FB_LONG[v] || v;
-const fbWhen = (iso, now) => { const t = iso ? Date.parse(iso) : NaN; return Number.isFinite(t) ? resetText(t, now) : null; };
-// Who comes back first while every vendor in the order is full: "Codex is back first, at 14:00." The
-// chain's state names it (fallback-state.mjs hold.first_back).
-function firstBack(chain, now) {
-  const f = chain?.state?.hold?.first_back;
-  if (!f?.vendor) return 'desk starts again when the first of them has room.';
-  const at = fbWhen(f.at, now);
-  return `${FB_LONG[f.vendor] ?? f.vendor} is back first${at ? `, at ${at}` : ''}.`;
-}
-// The line under the tabs while new coding work is on Go or Codex, or while every vendor is full; null
-// otherwise, when the usual headline says what codes. `def` is the coding default's row.
-export function fallbackHeadline(chain, def, now, w = 104) {
-  const st = chain?.state;
-  // The pass's last state, as far as the setting still stands: turned off, or its vendor taken out of
-  // the order since, it says nothing (the chain line says what happens now).
-  if (!chain?.on || !st) return null;
-  const claude = def?.tool === 'claude' ? subRuns(def) : [['Claude', BOLD]];
-  const used = def?.tool === 'claude' && def.limit ? ` has used its ${limitWord(def.limit.type) ?? 'usage'} allowance.` : ' is at its usage limit.';
-  if ((st.active === 'go' || st.active === 'codex') && chain.order.includes(st.active)) {
-    const back = fbWhen(st.claude_back_at, now);
-    return [...leadLines('', [['▲ ', WARN], ...claude, [used, null]], w),
-      ...leadLines('  ', [['New coding work is on ', null], [fbLabel(chain, st.active), BOLD], [back ? ` until ${back}.` : ' until Claude has room again.', null]], w),
-      ...leadLines('  ', [['Commits, reviews and resumes wait for Claude.', null]], w)];
-  }
-  if (st.hold) {
-    const names = ['claude', ...chain.order].map((v) => FB_LONG[v] ?? v);
-    const all = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)} are all full.` : `${names[0]} is full.`;
-    return [...leadLines('', [['▲ ', WARN], [all, BOLD], [' Nothing new starts.', null]], w), ...leadLines('  ', [[firstBack(chain, now), null]], w)];
-  }
-  return null;
-}
-// The chain under the subscriptions: "When Claude is full   1 Claude → 2 Go → 3 Codex → wait", the vendor
-// in use bold, one passed over grey with why, then what is happening now. Off, or with nothing listed,
-// it says the repos wait for Claude's reset.
-const FB_LEAD = '  When Claude is full   ';
-export function fallbackRows(chain, now, w = 104) {
-  if (!chain) return [];
-  const st = chain.state ?? {};
-  const ind = ' '.repeat(FB_LEAD.length);
-  const press = [['  Press ', GREY], ['o', BOLD], [' to change it.', GREY]];
-  if (!chain.on || !chain.order.length) {
-    const why = !chain.on ? 'off: its repos wait for Claude\'s reset.' : 'no vendor is listed, so its repos wait for Claude\'s reset.';
-    return [segLine([[FB_LEAD, BOLD], [why, null], ...press])];
-  }
-  const vendors = chain.order.map((v) => chain.vendors?.find((x) => x.vendor === v) ?? { vendor: v, usable: true, why: null });
-  const steps = [['1 Claude', st.active == null && !st.hold ? null : GREY],
-    ...vendors.flatMap((x, i) => [[' → ', GREY], [`${i + 2} ${FB_SHORT[x.vendor] ?? x.vendor}`, st.active === x.vendor ? BOLD : x.usable ? null : GREY]]),
-    [' → wait', GREY]];
-  const lines = [segLine([[FB_LEAD, BOLD], ...steps, ...press])];
-  const since = st.since ? fbWhen(st.since, now) : null;
-  if (st.active) lines.push(segLine([[ind, null], [`${FB_SHORT[st.active] ?? st.active} in use${since ? ` since ${since}` : ''}`, BOLD]]));
-  else if (st.hold) lines.push(...leadLines(ind, [[`All full. ${firstBack(chain, now)}`, WARN]], w));
-  for (const x of vendors.filter((v) => !v.usable)) lines.push(...leadLines(ind, [[`${FB_LONG[x.vendor] ?? x.vendor} is skipped${x.why ? `: ${x.why}` : ''}.`, GREY]], w));
-  if (chain.problem) lines.push(...leadLines(ind, [[`${chain.problem}. desk reads it as ${chain.order.join(',') || 'none'}.`, WARN]], w));
-  return lines;
-}
-// The order editor o opens: { on, items: [{ vendor, use }], at }, `at` 0 the switch and 1.. the
-// vendors. Claude is fixed first; a vendor not in use keeps its place in the list, not in the order.
-export function orderEditor(chain) {
-  const order = chain?.order ?? [];
-  const rest = ['go', 'codex'].filter((v) => !order.includes(v));
-  return { on: !!chain?.on, items: [...order.map((vendor) => ({ vendor, use: true })), ...rest.map((vendor) => ({ vendor, use: false }))], at: 1 };
-}
-// What enter saves: { on, order }.
-export const orderSaved = (ed) => ({ on: ed.on, order: ed.items.filter((x) => x.use).map((x) => x.vendor) });
-// A key in the editor: -> 'save' | 'close' | null, moving `ed` in place. ↑↓ choose a row, shift+↑↓ move a
-// vendor, space switches the chosen row on or off.
-export function orderKey(ed, str, key) {
-  const n = ed.items.length;
-  if (key?.name === 'return' || key?.name === 'enter') return 'save';
-  if (key?.name === 'escape') return 'close';
-  if ((key?.name === 'up' || key?.name === 'down') && key.shift) {
-    const i = ed.at - 1, j = i + (key.name === 'up' ? -1 : 1);
-    if (i >= 0 && j >= 0 && j < n) { [ed.items[i], ed.items[j]] = [ed.items[j], ed.items[i]]; ed.at = j + 1; }
-    return null;
-  }
-  if (key?.name === 'up' || key?.name === 'down') { ed.at = Math.max(0, Math.min(n, ed.at + (key.name === 'up' ? -1 : 1))); return null; }
-  if (str === ' ') { if (ed.at === 0) ed.on = !ed.on; else ed.items[ed.at - 1].use = !ed.items[ed.at - 1].use; }
-  return null;
-}
-// The editor's lines, as board 4 draws it: the switch, Claude always first, then each vendor with its
-// place, on or off, and what it can do; a last line saying what happens when all are full.
-export function orderLines(ed, chain, def, w = 104) {
-  const cur = (i) => [ed.at === i ? '› ' : '  ', ed.at === i ? BOLD : null];
-  const onOff = (v) => [v ? 'on ' : 'off', v ? GOOD : GREY];
-  const claude = def?.tool === 'claude' ? planText(def) : 'Claude';
-  let n = 1;
-  const rows = ed.items.map((x, i) => {
-    const why = chain?.vendors?.find((c) => c.vendor === x.vendor);
-    const note = x.vendor === 'codex' ? 'edits only' : '';
-    const skip = x.use && why && !why.usable ? `skipped${why.why ? `: ${why.why}` : ''}` : '';
-    return segLine([cur(i + 1), [x.use ? `${++n}  ` : '-  ', x.use ? null : GREY], [pad(cut(fbLabel(chain, x.vendor), 18), 20), x.use ? null : GREY], onOff(x.use),
-      ...(note || skip ? [[`   ${[note, skip].filter(Boolean).join(' · ')}`, GREY]] : [])]);
-  });
-  return [
-    segLine([['  Order when Claude is full', BOLD]]),
-    '',
-    segLine([cur(0), ['Fall back  ', null], onOff(ed.on), [ed.on ? '' : '   when Claude is full, its repos wait for the reset', GREY]]),
-    segLine([['  1  ', null], [pad(cut(claude, 18), 20), null], ['always first', GREY]]),
-    ...rows,
-    ...leadLines('  ', [['When every one in use is full, work waits for the first to come back. desk never uses a second account of the same vendor.', GREY]], w),
-  ];
 }
 
 // ---- What's new ------------------------------------------------------------------------------
@@ -7061,4 +6946,4 @@ export { LABEL, cut, cutSegs, wrap, stateStamp, stateStampAsync, countOf, epicSh
   timelineParts, daysParts, epicsParts, SUPPLIER_LABEL, SUPPLIER_BILL, costsParts, costNameOf, supplierParts, parkedBadge,
   openLeversPage, leversDue, U_NAME, accountOf, holdsByAccount, loginLabel, checkKey, sameAccountAs, unusable, pickKeys, DROP_IN, DROP_W, R_ROLE, addingName,
   usageParts, otherLines, overviewParts, hhmm, repoParts, logPath, ticketParts, isWrite, isCommand, LOCAL_KINDS, target, apply, supervisorState,
-  checkFlags, loadOrRefuse, scopeWord };
+  checkFlags, loadOrRefuse, scopeWord, leadLines, pad, planText, resetText, subRuns };
