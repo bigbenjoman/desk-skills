@@ -82,12 +82,22 @@ export async function probesDueNow(now) {
   return Q.probesDue(Q.loadRepos(now), { now });
 }
 
-// The loop desk-ui serve runs: the probes due (probesDueNow), each made from here.
+// Whether a probe is held now (usage-probe.mjs probeHeld), read in a worker thread too: for a login
+// marked signed out it runs `claude auth status` synchronously, which would hold the server's requests
+// for as long as the Claude CLI takes to start (DS-1723 AC3). `p` is a due probe ({ login, now }).
+export async function probeHeldNow(p) {
+  const P = await import('./usage-probe.mjs');
+  return P.probeHeld({ login: p?.login ?? null, now: p?.now ?? Date.now() });
+}
+
+// The loop desk-ui serve runs: the probes due (probesDueNow) and whether each is held (probeHeldNow),
+// both read off the main thread; each probe is then started from here, as an async child.
 export async function serverScheduler({ changed }) {
   const P = await import('./usage-probe.mjs');
+  const heldOff = offThread(import.meta.url, 'probeHeldNow');
   return makeScheduler({
     due: offThread(import.meta.url, 'probesDueNow'),
-    probe: (p) => P.probe(p),
+    probe: async ({ done, ...p }) => P.probe({ ...p, done, held: await heldOff({ login: p.login ?? null, now: p.now }) }),
     changed,
   });
 }

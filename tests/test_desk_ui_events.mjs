@@ -28,7 +28,7 @@ const T = scratch('desk-ui-events-');
 const PORT = await freePort();
 const TOKEN = `tok${'c3'.repeat(30)}`;
 Object.assign(process.env, { HOME: join(T, 'home'), DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md') });
-delete process.env.DESK_AUTOPILOT_STATE; delete process.env.DESK_QUEUE;
+delete process.env.DESK_AUTOPILOT_STATE; delete process.env.DESK_QUEUE; delete process.env.DESK_SOURCE_CHECKOUT;
 const env = { ...process.env };
 writeFileSync(env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 10` | x |\n');
 mkdirSync(env.DESK_CONFIG_ROOT, { recursive: true });
@@ -431,6 +431,29 @@ restless.stop();
   t('with no model yet the first stream waits for the first build', [sink.status, Math.round(performance.now() - at) >= 190], [200, true]);
   cold.stop();
 }
+// desk-q's GET /api/model is answered from the listing the server holds while it is under REREAD_MS old,
+// never behind a rebuild in flight (DS-1723 AC2: desk-q gives up after 200 ms and reads every repo
+// itself); an older one waits on its reread for the snapshot's cap at most.
+{
+  const { REREAD_MS } = await import(join(BINDIR, 'desk-q-model.mjs'));
+  let n = 0, clockAt = 10_000;
+  const one = () => { const at = clockAt; return { ...empty, at, body: { repos: [{ slug: 'a', n }] }, wire: { v: 1, at, repos: [n] } }; };
+  const MODEL_PORT = await freePort();
+  const modelServer = makeServer({ p: MODEL_PORT, log: () => {}, events: { build: () => (n += 1) === 1 ? Promise.resolve(one()) : sleep(3000).then(one), now: () => clockAt, roots: () => [], tickMs: 60_000, debounceMs: 0 } });
+  await new Promise((r) => modelServer.listen(MODEL_PORT, '127.0.0.1', r));
+  const ask = async () => { const a = performance.now(); const r = await callPort(MODEL_PORT, 'GET', '/api/model', { headers: { Authorization: `Bearer ${TOKEN}` } }); return { status: r.status, ms: performance.now() - a, body: r.text }; };
+  await modelServer.feed.current();
+  const rebuilding = modelServer.feed.current({ fresh: true });
+  await sleep(50);
+  const young = await ask();
+  t('a held listing under REREAD_MS old is answered at once while a rebuild runs', [young.status, young.ms < 200, JSON.parse(young.body).repos], [200, true, [1]]);
+  await rebuilding;
+  clockAt += REREAD_MS + 1;
+  const aged = await ask();
+  t('an older one waits on its reread for the snapshot\'s cap at most, then is refused so desk-q reads the files', [aged.status, aged.ms >= 1400, aged.ms < 2500], [500, true, true]);
+  modelServer.feed.stop();
+  modelServer.close();
+}
 
 // ---- a slow build runs off the event loop: a page asked for while /api/snapshot is being built is answered at once
 {
@@ -489,6 +512,20 @@ pause(1500); for (;;) { fs.writeFileSync(process.argv[1], process.argv[2]); paus
   const { newBuild } = await import(join(BINDIR, 'build-memo.mjs'));
   newBuild(() => Q.homeJson(Q.loadRepos(Date.now()), { all: true, now: Date.now() }));
   const control = spawned.length;
+  // The install view's checkout: the clean clone (<DESK_HOME>/src), its origin/main one commit past the
+  // installed one, so the view asks git for both origin/main's head and the commits between them. The
+  // release check is the test's own command, so no gh runs.
+  const clone = join(env.DESK_HOME, 'src');
+  mkdirSync(clone, { recursive: true });
+  const g = (...a) => real.spawnSync('git', ['-C', clone, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' }).stdout.trim();
+  g('init', '-q');
+  g('commit', '-q', '--allow-empty', '-m', 'one');
+  const installedSha = g('rev-parse', 'HEAD');
+  g('commit', '-q', '--allow-empty', '-m', 'two');
+  const mainSha = g('rev-parse', 'HEAD');
+  g('update-ref', 'refs/remotes/origin/main', mainSha);
+  writeFileSync(join(env.DESK_HOME, 'installed.json'), JSON.stringify({ commit: installedSha, dirty: false, at: new Date().toISOString() }));
+  process.env.DESK_RELEASE_CHECK_CMD = 'echo success #';
   spawned.length = 0;
   const VIEW_PORT = await freePort();
   const viewServer = makeServer({ p: VIEW_PORT, log: () => {}, events: { tickMs: 60_000 } });
@@ -505,7 +542,10 @@ pause(1500); for (;;) { fs.writeFileSync(process.argv[1], process.argv[2]); paus
   syncBuiltinESMExports();
   viewServer.feed.stop();
   viewServer.close();
+  delete process.env.DESK_RELEASE_CHECK_CMD;
   t('control: home built on this thread spawns synchronously here', control > 0, true);
+  const inst = JSON.parse(install.text);
+  t('the install view read origin/main\'s head and the commits since the installed one from git', [inst.main?.commit === mainSha, inst.main?.ahead], [true, 1]);
   t('AC3 the Repos screen, a Queue, an unknown Queue, ticket pages and the install view are served with no synchronous spawn on the server\'s thread', mine, []);
   t('AC3 a ticket\'s page comes back from the worker thread whole, and a ticket no batch holds is a 404',
     [ticket.status, JSON.parse(ticket.text).key, queued.status, JSON.parse(queued.text).key, noTicket.status, install.status], [200, 'WID-1', 200, 'WID-3', 404, 200]);

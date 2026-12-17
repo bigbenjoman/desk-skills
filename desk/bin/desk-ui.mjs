@@ -764,12 +764,15 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // naming the one the reader holds, an unchanged listing is only { v, at, same: true }: a rebuild that
   // changed nothing in it keeps its `at` for up to REREAD_MS (keepWire), while m.at, when it was read,
   // moves. A reread that fails leaves the feed holding the old read, which is refused once m.at is
-  // REREAD_MS old, so desk-q reads the files instead.
+  // REREAD_MS old, so desk-q reads the files instead. A held listing under REREAD_MS old is answered at
+  // once, never behind a rebuild in flight (DS-1723 AC2: no request waits behind the snapshot's); an
+  // older one waits on its reread for SNAPSHOT_WAIT_MS at most, as /api/snapshot does.
   async function model(res, query) {
     try {
       const { REREAD_MS } = await import('./desk-q-model.mjs');
-      let m = await feed.current();
-      if (m && clock() - (m.wire?.at ?? m.at) > REREAD_MS) m = await feed.current({ fresh: true });
+      let m = feed.held;
+      if (!m) m = await feed.current();
+      else if (clock() - (m.wire?.at ?? m.at) > REREAD_MS) m = await feed.current({ fresh: true, within: SNAPSHOT_WAIT_MS });
       if (!m?.wire) throw new Error('no read model');
       if (clock() - m.at > REREAD_MS) throw new Error('the read model could not be read again');
       return send(res, 200, query.has('at') && Number(query.get('at')) === m.wire.at ? { v: m.wire.v, at: m.wire.at, same: true } : m.wire);

@@ -386,5 +386,6 @@ export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.
   // held in the ring like any other.
   const announce = (event, data) => { if (!stopped) publish(event, data); };
 
-  return { current, snapshot, subscribe, stop, tick, changed, announce, get rev() { return rev; }, get clients() { return clients.size; } };
+  // `held` is the model as it stands, never waiting on a rebuild: null before the first read.
+  return { current, snapshot, subscribe, stop, tick, changed, announce, get held() { return model; }, get rev() { return rev; }, get clients() { return clients.size; } };
 }
