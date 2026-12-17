@@ -260,7 +260,7 @@ describe('the usage banners and the sidebar', () => {
     render(<App deps={{ get: st.get, Events: st.Events, store: undefined, routes: ROUTES }} />);
     await screen.findByText(/^As of /);
     const b = banner('fallback go');
-    expect(b.textContent).toContain('Claude is full until Tue 08:00. New coding work runs on OpenCode Go meanwhile. Commits, reviews and resumes wait for Claude.');
+    expect(b.textContent).toContain('Claude is full until Tue 08:00. Repos that code on Claude start new work on OpenCode Go meanwhile. Pinned repos stay put. Commits, reviews and resumes wait for Claude.');
     expect(b.className).toContain('bg-run-bg');
     expect(banner('limit default')).toBe(null);
     fireEvent.click(within(b).getByRole('button', { name: 'See subscriptions' }));
