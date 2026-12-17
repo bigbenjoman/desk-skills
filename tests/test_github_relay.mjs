@@ -202,7 +202,8 @@ for (const key of Object.keys(PAYLOADS).filter((k) => k !== '_source')) {
 }
 
 // The other event kinds: each hint keeps the mirror's field names, and none carries body or comment text.
-const TEXT = ['This is a pretty simple change', 'Update the README', 'Maybe you should use more emoji', 'Initial commit', 'Anything added dilutes'];
+const TEXT = ['This is a pretty simple change', 'Update the README', 'Maybe you should use more emoji', 'Initial commit', 'Anything added dilutes',
+  'You are totally right', 'Spelling error in the README', 'accidently spelled'];
 const published = {};
 for (const key of Object.keys(PAYLOADS).filter((k) => k !== '_source')) {
   const r = await send(key);
@@ -240,6 +241,22 @@ t('push to the default branch: published with ref, after and default branch', ((
   { ref: 'refs/heads/master', after: '6113728f27ae82c7b1a177c8d03f9e96e0adf246', default_branch: 'master' });
 t('push of a tag: 204, nothing published', [published['push with-installation.payload.json'].status, published['push with-installation.payload.json'].published.length], [204, 0]);
 t('ping: 204, nothing published', [published['ping with-app_id.payload.json'].status, published['ping with-app_id.payload.json'].published.length], [204, 0]);
+t('DS-1273 issue_comment on an issue: 204, nothing published', [published['issue_comment created.with-installation.payload.json'].status, published['issue_comment created.with-installation.payload.json'].published.length], [204, 0]);
+{
+  // The recorded comment, on a pull request: GitHub sets the issue's pull_request to the PR's links.
+  const onPr = structuredClone(PAYLOADS['issue_comment created.with-installation.payload.json']);
+  onPr.issue.pull_request = { url: 'https://api.github.com/repos/Codertocat/Hello-World/pulls/1', html_url: 'https://github.com/Codertocat/Hello-World/pull/1', merged_at: null };
+  const body = JSON.stringify(onPr);
+  const before = globalThis.relayStub.published.length;
+  const r = await handler(delivery('issue_comment', body, sign(body)));
+  const pubs = globalThis.relayStub.published.slice(before);
+  t('DS-1273 AC1 issue_comment on a pull request: published for its PR, with the mirror\'s fields and no comment text', [r.statusCode, pubs.length, pubs.map((p) => withoutAt(hintOf(p))), pubs.map((p) => Object.keys(hintOf(p))), TEXT.filter((s) => pubs.some((p) => p.Message.includes(s)))], [202, 1, [{
+    delivery: 'd-issue_comment', event: 'issue_comment', action: 'created', repo: 'Codertocat/Hello-World', installation: 1, prs: [1],
+    head_sha: null, check: null, conclusion: null, ref: null, after: null, default_branch: null, merged: null, merge_commit: null }], [HINT_KEYS], []]);
+}
+t('DS-1273 issues labeled: published for the repo alone', [published['issues labeled.payload.json'].status, one('issues labeled.payload.json')], [202, {
+  delivery: 'd-issues', event: 'issues', action: 'labeled', repo: 'Codertocat/Hello-World', installation: null, prs: [],
+  head_sha: null, check: null, conclusion: null, ref: null, after: null, default_branch: null, merged: null, merge_commit: null }]);
 
 // AC3: a signed check_run created publishes nothing.
 t('AC3 check_run created: 204, nothing published', [published['check_run created.payload.json'].status, published['check_run created.payload.json'].published.length], [204, 0]);
