@@ -47,6 +47,16 @@ export function remember(key, run) {
   return memo.get(k);
 }
 
+// A WeakMap that lasts as long as the open build, for a value worked out from an object a build asks
+// of more than once (desk-q-model.mjs forecastOf's, by batch); null outside a build, so nothing is kept.
+// A build after held reads land, over the same objects, starts with an empty one.
+const builtFor = new WeakMap();
+export function buildObjects() {
+  if (!memo) return null;
+  if (!builtFor.has(memo)) builtFor.set(memo, new WeakMap());
+  return builtFor.get(memo);
+}
+
 // What a held read answers before its first answer lands: a run that did not start, so outOrNull
 // reads it as null and a status check as failed.
 export const PENDING = Object.freeze({ pending: true, status: null, signal: null, stdout: '', stderr: '', error: new Error('not read yet') });
