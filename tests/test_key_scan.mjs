@@ -133,8 +133,10 @@ const real = [
   ['sk.', `sk.${body}.${body}`],
   ['pat', `pat${body.slice(0, 14)}.${'0123456789abcdef'.repeat(4)}`],
   ['dp.', `dp.st.prd.${body}`],
+  // DS-1739: a Google API key's body is exactly 35 characters.
+  ['AIza', `AIza${`${body}${body}`.slice(0, 33)}-_`],
   // Every other prefix the scanner knows, with a generated key's body after it.
-  ...['whsec_', 'xoxb-', 'xoxp-', 'xoxa-', 'xoxe-', 'xapp-', 'ASIA', 'AIza', 'github_pat_', 'glpat-', 'npm_', 'hf_', 'shpat_',
+  ...['whsec_', 'xoxb-', 'xoxp-', 'xoxa-', 'xoxe-', 'xapp-', 'ASIA', 'github_pat_', 'glpat-', 'npm_', 'hf_', 'shpat_',
     'shpss_', 'shpca_', 'shppa_', 'gsk_', 'lin_api_', 'sntrys_', 'sntryu_', 'sq0csp-', 'sq0atp-', 'xoxs-', 'xoxr-', 'secret_',
     'ntn_', 'r8_', 'figd_', 'glc_', 'glsa_', 'pypi-'].map((p) => [p, `${p}${body}`]),
 ];
@@ -155,6 +157,24 @@ t('an sk- body holding a lower-case UUID (sk-lf-<uuid>) still gives sk-',
   keyPrefixesIn(`sk-lf-${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12)}-${hex.slice(0, 4)}-${hex.slice(4)}`), ['sk-']);
 t('a ghs_ key of 35 characters after the prefix gives nothing; one of 36 gives ghs_',
   [keyPrefixesIn(`ghs_${b36.slice(0, 35)}`), keyPrefixesIn(`ghs_${b36}`)], [[], ['ghs_']]);
+
+// DS-1739 AC1: a thinking block's signature (and a redacted one's data) is opaque base64 the API wrote, not
+// text anyone printed, so an AIza in it is no key. The same string as the worker's text still is.
+{
+  const google = `AIza${b36.slice(0, 35)}`;
+  const thinking = (block, extra = {}) => line({ type: 'assistant', ...extra, message: { content: [block] } });
+  const signed = [
+    thinking({ type: 'thinking', thinking: '', signature: `CAQS${body}+AIza${body.slice(0, 8)}+${body}==` }),
+    thinking({ type: 'thinking', thinking: '', signature: google }, { parent_tool_use_id: 'toolu_7' }),
+    thinking({ type: 'redacted_thinking', data: google }),
+  ].join('');
+  t('DS-1739 AC1 an AIza only inside thinking signatures and redacted data gives no key', [transcriptKeys(signed), transcriptSources(signed)], [[], []]);
+  t('DS-1739 AC1 the thinking itself is still read', transcriptKeys(thinking({ type: 'thinking', thinking: `found ${google}`, signature: body })), ['AIza']);
+  t('DS-1739 AC1 the same key as the worker\'s text is still a key', transcriptKeys(assistant(google)), ['AIza']);
+  t('DS-1739 a sub-agent\'s text is named as a sub-agent\'s, not the worker\'s',
+    transcriptSources(thinking({ type: 'text', text: google }, { parent_tool_use_id: 'toolu_7' })).map(({ prefixes, source }) => ({ prefixes, source })),
+    [{ prefixes: ['AIza'], source: 'a sub-agent\'s own text' }]);
+}
 
 // DS-1375 AC3: the ask names the command that printed a key, not only the session, and holds no more
 // of any key than its prefix, the command's own text included.

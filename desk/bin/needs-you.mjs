@@ -2575,7 +2575,8 @@ function proposalAnswer(i, verb, text, reads, now, say) {
 
 // ---- a red main assigned to the person (tests/ci_main_red.mjs): one item an issue -------------------
 // CI's alarm keeps one issue labelled ci-main-red open, assigned to the repo's owner, while a lane on
-// main is red, cancelled or stale. It is read through gh only when items are listed (`read`, READS.ciRed),
+// main is red, cancelled or stale. It is read (from the GitHub mirror with its reads on, else through gh)
+// only when items are listed (`read`, READS.ciRed),
 // never for desk-q's count, and listed on the repo's standing batch. done records nothing: the alarm
 // closes the issue once every lane is green and fresh, and the item goes with it.
 const CI_RED = 'ci-red:';
@@ -3709,10 +3710,10 @@ function itemJson(i, now) {
     contract: i.contract ?? null };
 }
 // What a --mirror list reads: GitHub only through needs-you-mirror.mjs, which then reads only the
-// mirror, and none of what only gh answers (review threads, red-main issues, a base's checks, PRs
-// found by name).
+// mirror (red-main issues included, as it last listed them), and none of what only gh answers (review
+// threads, a base's checks, PRs found by name).
 export const mirrorReads = (reads) => (reads ? { ...reads, threads: () => ({ threads: null, err: 'not read: the GitHub mirror holds no review threads' }),
-  ciRed: null, baseState: null, merged: null, open: null } : reads);
+  baseState: null, merged: null, open: null } : reads);
 // collect's arguments for the items keyed `only`: the ticket rows of that key alone, and its repo-level read.
 const onlyReads = (only, reads) => ({ only, rows: repoItem(only) ? null : only, ...repoItemReads(only, reads) });
 

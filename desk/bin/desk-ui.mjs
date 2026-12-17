@@ -844,14 +844,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     if (grants) { const no = typedRefusal(confirm, repo, 'Approving the base push lets every later sync run without asking'); if (no) return no; }
     if (!grants && confirm !== undefined) return { refuse: [400, 'confirm', 'Only an answer that grants a whole batch is confirmed by typing. Nothing ran.'] };
     const free = text === undefined ? [] : [text];
-    // A late done that finds no parks left to arm was settled outright; a red-main alarm answered leaves
-    // the held list, which a refresh would otherwise carry it on in (withRed).
-    const readBack = async (ran) => {
-      if (lateDone && ran.exit === 11 && /does not count it as needing you/.test(ran.stdout)) return { exit: 0, stdout: `${settled}\n`, already: 'settled' };
-      if (ran.exit === 0 && key.startsWith('ci-red:')) dropHeld(repo, key);
-      return {};
-    };
-    return { args: ['record', item.batch, key, action, ...free], shown: ['record', item.batch, key, action, ...free.map(() => '<redacted>')], at, readBack };
+    // A late done that finds no parks left to arm was settled outright.
+    const readBack = lateDone ? async (ran) => (ran.exit === 11 && /does not count it as needing you/.test(ran.stdout) ? { exit: 0, stdout: `${settled}\n`, already: 'settled' } : {}) : undefined;
+    return { args: ['record', item.batch, key, action, ...free], shown: ['record', item.batch, key, action, ...free.map(() => '<redacted>')], at, ...(readBack ? { readBack } : {}) };
   }
   // The batch holding the ticket is batches.mjs's batchHolding, which prefers a live copy to an archived one.
   async function planAnswer(Q, batches, slug, repo, key, { text, approve, digest: seen }) {
@@ -1615,26 +1610,13 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     try { levers = (await leversOf()).inboxItems().length; } catch { /* the badge counts needs-you's items */ }
     return { at: h.list.generated_at, count: (h.list.count ?? 0) + levers, needs_you: h.count };
   }
-  // A --mirror list reads no red-main alarm (an open ci-main-red issue, which only gh answers), so those
-  // the held list has, read by the last settling list, stay until a settling list reads them again.
-  function withRed(list) {
-    const red = (heldInbox()?.list.items ?? []).filter((i) => i.kind === 'ci-red' && !list.items.some((x) => x.id === i.id));
-    return red.length ? { ...list, items: [...list.items, ...red], count: (list.count ?? 0) + red.length } : list;
-  }
-  // The held list without `repo`'s items keyed `key`, once one is answered.
-  function dropHeld(repo, key) {
-    const h = heldInbox();
-    const items = h?.list.items.filter((i) => !(i.key === key && i.repo === repo));
-    if (!h || items.length === h.list.items.length) return;
-    holdInbox({ ...h.list, items, count: Math.max(0, (h.list.count ?? 0) - (h.list.items.length - items.length)) }, h.count);
-  }
   function refreshInbox() {
     inboxState.refreshing ??= (async () => {
       try {
         do {
           inboxState.again = false;
           const count = inboxState.count;
-          holdInbox(withRed(await needsYouList(false)), count);
+          holdInbox(await needsYouList(false), count);
         } while (inboxState.again);
         return inboxState.held.list;
       } catch (e) { inboxState.failedAt = clock(); throw e; }
