@@ -81,9 +81,12 @@ export function checksSandbox({ command, wt, platform = process.platform }) {
 }
 
 // A probe run in the sandbox before the checks: it writes `allowed` (in the run's own folder, which must
-// succeed) and `denied` (in the home folder outside every writable root, which must not).
+// succeed) and `denied` (in the home folder outside every writable root, which must not). Each write is in
+// a subshell: a POSIX shell (dash, Linux's /bin/sh) exits outright when a redirection on the special
+// builtin `:` fails, so a refused write would end the probe before `exit 0` and read as a sandbox that
+// would not run.
 export const PROBE_MARK = 'desk-sandbox-probe';
-export const probeCommand = (allowed, denied) => ['/bin/sh', '-c', ': > "$1" && echo wrote; : > "$2" 2>/dev/null && echo escaped; exit 0', PROBE_MARK, allowed, denied];
+export const probeCommand = (allowed, denied) => ['/bin/sh', '-c', '(: > "$1") && echo wrote; (: > "$2") 2>/dev/null && echo escaped; exit 0', PROBE_MARK, allowed, denied];
 
 // What the sandbox could not apply, from the probe's run (`ran`: it exited 0, `out` its output) and the
 // two files it left (`wrote`, `escaped`), or null when its limits hold.
