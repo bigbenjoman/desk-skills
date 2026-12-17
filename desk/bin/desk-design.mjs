@@ -101,7 +101,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -219,6 +219,21 @@ function walkFiles(dir, base = dir) {
 // `remote` (it needs the network to render).
 // `blobs` maps each asset id the boards use to its saved path, and `copyFrom` maps a saved path to
 // the snapshot file it comes from where the two differ: an asset, or support.js from dc-runtime.js.
+// `lacks` is the part of `missing` only the artifact serves, never among its published files: each
+// support.js path with no dc-runtime.js beside it ({runtime}) and each asset id ({asset}), once
+// apiece; `alsoMissing` is whether anything else is missing.
+// Where a snapshot's files hold what the artifact serves rather than publishes: each asset, a file named
+// by its id with or without an extension anywhere in it, and the runtime; the shortest path wins.
+function artifactFiles(all) {
+  const assetAt = new Map();
+  for (const f of all) {
+    const id = basename(f).replace(/\.[^.]*$/, '').toLowerCase();
+    if (isAssetId(id) && (!assetAt.has(id) || f.length < assetAt.get(id).length)) assetAt.set(id, f);
+  }
+  const runtime = all.filter((f) => basename(f) === RUNTIME).sort((a, b) => a.length - b.length)[0];
+  return { assetAt, runtime };
+}
+
 export function collect(src) {
   const all = walkFiles(src);
   const shallowest = (name) => all.filter(name).sort((a, b) => a.split(sep).length - b.split(sep).length || a.length - b.length)[0];
@@ -230,23 +245,17 @@ export function collect(src) {
   const home = dirname(canvasRel ?? deckRel ?? page);
   const files = new Set([canvasRel, deckRel].filter(Boolean));
   const queue = all.filter((f) => /\.html?$/i.test(f) && (home === '.' || f.startsWith(home + sep)));
-  const missing = []; const remote = [];
+  const missing = []; const remote = []; const lacks = []; let alsoMissing = false;
   const deck = deckRel ? readJson(join(src, deckRel)) : null;
   const slides = deckSlides(deck);
   for (const id of slides) {
     const rel = join(home, 'slides', `${id}.html`);
-    if (!safeId(id) || !queue.includes(rel)) missing.push(`slide ${id} (deck.json orders it: read ${rel} from the artifact)`);
+    if (!safeId(id) || !queue.includes(rel)) alsoMissing = missing.push(`slide ${id} (deck.json orders it: read ${rel} from the artifact)`);
   }
   // The deck's font faces load from the network.
   for (const f of Object.values(deck?.faces ?? {})) if (typeof f?.href === 'string' && f.href && !remote.includes(f.href)) remote.push(f.href);
   const blobs = {}; const copyFrom = {}; const noAsset = new Set();
-  // An asset file is named by its id, with or without an extension, anywhere in the snapshot.
-  const assetAt = new Map();
-  for (const f of all) {
-    const id = basename(f).replace(/\.[^.]*$/, '').toLowerCase();
-    if (isAssetId(id) &&(!assetAt.has(id) || f.length < assetAt.get(id).length)) assetAt.set(id, f);
-  }
-  const runtime = all.filter((f) => basename(f) === RUNTIME).sort((a, b) => a.length - b.length)[0];
+  const { assetAt, runtime } = artifactFiles(all);
   queue.forEach((f) => files.add(f));
   for (let i = 0; i < queue.length; i++) {
     const from = queue[i];
@@ -255,7 +264,7 @@ export function collect(src) {
       if (blobs[id]) continue;
       const at = assetAt.get(id);
       if (!at) {
-        if (!noAsset.has(id)) { noAsset.add(id); missing.push(`asset ${id} (from ${from} as /_blob/${id}: read it from the artifact by its id)`); }
+        if (!noAsset.has(id)) { noAsset.add(id); lacks.push({ asset: id }); missing.push(`asset ${id} (from ${from} as /_blob/${id}: read it from the artifact by its id)`); }
         continue;
       }
       const rel = join(home, 'assets', `${id}${assetExt(join(src, at))}`);
@@ -269,9 +278,11 @@ export function collect(src) {
       try { path = decodeURIComponent(path); } catch { /* keep it as written */ }
       if (!path) continue;
       const rel = normalize(path.startsWith('/') ? path.slice(1) : join(dirname(from), path));
-      if (rel.startsWith('..') || isAbsolute(rel)) { missing.push(`${ref} (from ${from}: outside the snapshot)`); continue; }
+      if (rel.startsWith('..') || isAbsolute(rel)) { alsoMissing = missing.push(`${ref} (from ${from}: outside the snapshot)`); continue; }
       if (!existsSync(join(src, rel)) || !statSync(join(src, rel)).isFile()) {
         if (basename(rel) === 'support.js' && runtime) { files.add(rel); copyFrom[rel] = runtime; continue; }
+        if (basename(rel) !== 'support.js') alsoMissing = true;
+        else if (!lacks.some((l) => l.runtime === rel)) lacks.push({ runtime: rel });
         missing.push(`${rel} (from ${from})`); continue;
       }
       if (files.has(rel)) continue;
@@ -285,7 +296,7 @@ export function collect(src) {
     for (const u of scriptLoads(readFileSync(join(src, copyFrom[f] ?? f), 'utf8'))) if (!remote.includes(u)) remote.push(u);
   }
   const dropped = keepRest(src, all, files, copyFrom);
-  return { canvas: canvasRel, deck: deckRel, kind, slides, home, files: [...files].sort(), missing, remote, blobs, copyFrom, dropped };
+  return { canvas: canvasRel, deck: deckRel, kind, slides, home, files: [...files].sort(), missing, lacks, alsoMissing, remote, blobs, copyFrom, dropped };
 }
 
 // The keep rule. Every other file in the snapshot is kept too (scripts, styles, fonts, canvas and
@@ -648,6 +659,66 @@ export function restoreBinaries(dir, { state } = {}) {
   for (const f of lacking) { mkdirSync(dirname(join(dir, f)), { recursive: true }); copyFileSync(from(f), join(dir, f)); }
   return lacking;
 }
+
+// Whether a link names a claude.ai artifact (a Claude Design project or a published page), which
+// serves the runtime and assets a copy may lack.
+export function isArtifactUrl(u) {
+  try { const x = new URL(String(u)); return /(^|\.)claude\.ai$/i.test(x.hostname) && ARTIFACT_PATH.test(x.pathname); } catch { return false; }
+}
+
+// Completes a copy whose only missing files are those `collect` lists as `lacks`, laid out as save
+// lays them: `runtime` (the artifact's dc-runtime.js) at each support.js path the boards load, and
+// each of `assets` (id -> bytes) as <home>/assets/<id><ext> with the boards pointed at it.
+// Returns the files written.
+export function fillCopy(dir, { runtime = null, assets = {} } = {}) {
+  const { home, lacks } = collect(dir);
+  const wrote = [];
+  for (const l of lacks) {
+    if (l.runtime && runtime) { mkdirSync(dirname(join(dir, l.runtime)), { recursive: true }); writeFileSync(join(dir, l.runtime), runtime); wrote.push(l.runtime); }
+    if (l.asset && assets[l.asset]) {
+      const bare = join(dir, home, 'assets', l.asset);
+      mkdirSync(dirname(bare), { recursive: true });
+      writeFileSync(bare, assets[l.asset]);
+      const rel = join(home, 'assets', `${l.asset}${assetExt(bare)}`);
+      if (join(dir, rel) !== bare) renameSync(bare, join(dir, rel));
+      wrote.push(rel);
+    }
+  }
+  // As save does, every file the boards load under another name than the copy holds it by (an asset
+  // already in the copy, support.js from a dc-runtime.js) is put where the boards are pointed.
+  const { files, blobs, copyFrom } = collect(dir);
+  for (const [rel, from] of Object.entries(copyFrom)) {
+    if (existsSync(join(dir, rel))) continue;
+    mkdirSync(dirname(join(dir, rel)), { recursive: true });
+    copyFileSync(join(dir, from), join(dir, rel));
+    wrote.push(rel);
+  }
+  for (const f of files.filter((x) => TEXT.has(extname(x).toLowerCase()))) {
+    const text = readFileSync(join(dir, f), 'utf8');
+    const local = localiseBlobs(text, f, blobs);
+    if (local !== text) writeFileSync(join(dir, f), local);
+  }
+  return [...new Set(wrote)].sort();
+}
+
+// The artifact reader migrate uses: desk never reads claude.ai, so what a session read of the artifact
+// with the Artifact tool, its snapshot under <state>/designs/, supplies the runtime and assets a copy
+// lacks. -> {ok: true, runtime, assets} | {ok: false, why}
+export const snapshotReader = (state) => (url, { runtime = false, assets = [] }) => {
+  const snaps = state ? snapshotsOf(state, url) : [];
+  if (!snaps.length) return { ok: false, why: `no snapshot of it under ${state ? join(state, 'designs') : 'the state folder'}: read the artifact there in an interactive session (/desk-design), then migrate again` };
+  // The first snapshot holding everything asked for: another of the same artifact may lack some.
+  let short = null;
+  for (const snap of snaps) {
+    const all = walkFiles(snap);
+    const { assetAt, runtime: rtAt } = artifactFiles(all);
+    const rt = runtime ? rtAt ?? all.filter((f) => basename(f) === 'support.js').sort((a, b) => a.length - b.length)[0] : null;
+    const absent = [...(runtime && !rt ? [RUNTIME] : []), ...assets.filter((id) => !assetAt.has(id)).map((id) => `asset ${id}`)];
+    if (!absent.length) return { ok: true, runtime: rt ? readFileSync(join(snap, rt)) : null, assets: Object.fromEntries(assets.map((id) => [id, readFileSync(join(snap, assetAt.get(id)))])) };
+    short ??= `its snapshot at ${snap} lacks ${absent.join(', ')}`;
+  }
+  return { ok: false, why: `${short}${snaps.length > 1 ? `, and no other of its ${snaps.length} snapshots holds them all` : ''}: read them from the artifact into it in an interactive session (/desk-design), then migrate again` };
+};
 
 // ---- import (a design's HTML export) -----------------------------------------------------------
 
@@ -1207,13 +1278,12 @@ export function linkedArtifacts(text) {
 // an artifact when it admits the ticket, and autopilot before triage; the worker saves it on its
 // branch. A named batch's state (<repo state>/batches/<name>) also reads the repo's own, where
 // /desk-admit saves.
-export function snapshotOf(state, url) {
-  for (const base of [...new Set([state, E.repoStateOf(state)])].map((s) => join(s, 'designs'))) {
-    if (!existsSync(base)) continue;
-    const d = readdirSync(base).find((x) => canonicalUrl(readJson(join(base, x, 'source.json'))?.url) === canonicalUrl(url));
-    if (d) return join(base, d);
-  }
-  return null;
+export const snapshotOf = (state, url) => snapshotsOf(state, url)[0] ?? null;
+
+// Every snapshot of the artifact at `url`, in the order snapshotOf takes the first.
+export function snapshotsOf(state, url) {
+  return [...new Set([state, E.repoStateOf(state)])].map((s) => join(s, 'designs')).filter((base) => existsSync(base))
+    .flatMap((base) => readdirSync(base).filter((x) => canonicalUrl(readJson(join(base, x, 'source.json'))?.url) === canonicalUrl(url)).map((x) => join(base, x)));
 }
 
 // What a design's files say it is: a canvas (canvas.json), a deck (deck.json), else a page (HTML

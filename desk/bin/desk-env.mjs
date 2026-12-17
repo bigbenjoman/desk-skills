@@ -575,19 +575,6 @@ function profileSet(key) {
   return unset(v) ? null : v;
 }
 export const machineWhy = (key) => machineProfile()?.sizing[key]?.why || null;
-// Config §3b "Switch to the fallback login at %", falling back to the machine profile's
-// fallback-login-pct: the share of the default's 5-hour or 7-day window at which new work of a repo
-// following the default starts on the fallback login. Unset is 100, the window full; anything but a
-// whole number from 1 to 100 reads as 100 and is named.
-//   -> { pct, bad: <why> | null }
-export const FALLBACK_AT_DEFAULT = 100;
-export function fallbackAt(raw = configValue('fallback-at')) {
-  const v = String(raw ?? '').trim().replace(/%$/, '');
-  if (v === '') return { pct: FALLBACK_AT_DEFAULT, bad: null };
-  const n = Number(v);
-  if (/^\d+$/.test(v) && n >= 1 && n <= 100) return { pct: n, bad: null };
-  return { pct: FALLBACK_AT_DEFAULT, bad: `config §3b "${CONFIG_ROWS['fallback-at'].row}" is "${raw}": want a whole percentage from 1 to 100, so it reads as 100` };
-}
 // How many runs may hold the test lock at once: DESK_TEST_LOCK_SLOTS when set, else the profile's
 // test-lock-slots; anything but a whole number from 1 is 1. with-lock.sh is this rule's shell twin.
 export function testLockSlots() {
@@ -3550,8 +3537,7 @@ export async function setRepoSubscription(slug, value, root = deskConfigRoot()) 
 export const repoCheckouts = (root = deskConfigRoot()) => configuredRepos(root)
   .flatMap(({ slug }) => { const checkout = repoDirs(slug, root).root; return checkout ? [{ slug, checkout }] : []; });
 // The checkouts each Claude login has a first-run prompt still to answer for, among the repos whose
-// cloud sessions start on it (by its Subscription row or the default; not the fallback, where an
-// untrusted checkout only runs the cloud-eligible tickets on this computer, pass.mjs cloudGap). Only a repo whose §3b Worker location is `cloud`, with a checkout, starts any;
+// cloud sessions start on it (by its Subscription row or the default). Only a repo whose §3b Worker location is `cloud`, with a checkout, starts any;
 // one whose row does not parse is left out. Read from each login's .claude.json, never by starting a
 // session. `only` keeps one repo.
 //   -> [{ login, repos: [{ slug, checkout, gaps, names, fix, why }] }], one entry a login with any
