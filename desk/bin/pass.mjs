@@ -1406,7 +1406,6 @@ import {
   reportCycles,
 } from './wait-graph.mjs';
 import {
-  fullUseOf,
   lockShareOf,
   nextCap,
   readMeminfo,
@@ -6449,12 +6448,10 @@ if (process.env.AUTOPILOT_WORKER_CAP !== 'off' && MACHINE_CAP != null && !DRY) (
   // The cap is the machine's, so busy counts every repo's local workers this pass can read, not only
   // this batch's.
   const localElsewhere = otherRepos.filter((o) => o.q).reduce((n, o) => n + runningIn(o.q, o.unstarted), 0);
-  // A default login used fully before its reset holds a raise only by its limit (worker-cap.mjs fullUseOf).
-  const fullUse = fullUseOf({ fullUntil: FULL_UNTIL, paceOnDefault: sameLogin(PACE_LOGIN, DEFAULT_LOGIN) });
   const reading = {
     busy: running.length + localElsewhere + SLOTS_SNAP.ownBaseFix + SLOTS_SNAP.auditWorkers,
     ready: spawnableLocal.length, availGb: mem.availGb, swapGb: mem.swapGb, lockShare: lockShareOf(LOCK_QUEUE),
-    usage: usageOf(READING.seven_day, Date.parse(PASS_AT), { fullUse }), openPrs, personUse: PERSON.inUse === true,
+    usage: usageOf(READING.seven_day, Date.parse(PASS_AT)), openPrs, personUse: PERSON.inUse === true,
   };
   const prev = readCapState(profilePath);
   const { state, change } = nextCap(prev, reading, rows, lim.cap, PASS_AT, lim.def);

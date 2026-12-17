@@ -12,8 +12,9 @@
 //     which its page cache keeps low by design), at or over `worker-cap-raise-gb`;
 //   - the lock queues' waiting runs under `worker-cap-lock-share` of their hold points;
 //   - the login's 7-day usage at or under the even pace for the time left before its reset, or, for a
-//     login the person has chosen to use fully before its reset (desk-q's f on Usage), under its
-//     limit, even while the pass's pacing holds spawns on it;
+//     login used fully before its reset (`fullUse`), under its limit, even while the pass's pacing
+//     holds spawns on it. The pass marks none so since desk dropped the Claude fallback: desk-q's f lifts
+//     pacing, not the cap;
 //   - the open PRs of every queue on this computer at or under `worker-cap-open-prs`;
 //   - the person not using this computer (person-use.mjs), which caps it regardless.
 // A reading that cannot be taken counts against a raise. Swap use is not one of them: on WSL swapped-out
@@ -123,10 +124,6 @@ export function usageOf(seven, now, { fullUse = false } = {}) {
   if (!seven || !(seven.resetsAt * 1000 > now)) return null;
   return { used: round1(seven.utilization * 100), pace: round1(paceAt(seven.resetsAt, now)), fullUse };
 }
-// Whether the login the pace is read on is one the person has chosen to use fully before its reset: the
-// default login while desk-q's f has it used to full (`fullUntil`, full-use.mjs untilOf). Its pace never
-// holds a raise, only its limit.
-export const fullUseOf = ({ fullUntil, paceOnDefault }) => !!fullUntil && !!paceOnDefault;
 
 // What keeps this reading from counting toward a raise, one line each ([] when nothing does).
 // `r` is the reading: { busy, ready, availGb, lockShare, usage, openPrs, personUse }, `cap` the cap.
