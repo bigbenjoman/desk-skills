@@ -796,6 +796,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       let m = feed.held;
       if (!m) m = await feed.current();
       else if (clock() - (m.wire?.at ?? m.at) > REREAD_MS) m = await feed.current({ fresh: true, within: SNAPSHOT_WAIT_MS });
+      else cached(true); // the held listing, answered with no reread (desk-ui-timing.mjs)
       if (!m?.wire) throw new Error('no read model');
       if (clock() - m.at > REREAD_MS) throw new Error('the read model could not be read again');
       return send(res, 200, query.has('at') && Number(query.get('at')) === m.wire.at ? { v: m.wire.v, at: m.wire.at, same: true } : m.wire);
