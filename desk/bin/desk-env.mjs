@@ -569,6 +569,25 @@ export function vendorFallback() {
   const o = M.vendorOrderOf(machineValue(M.VENDOR_ORDER_KEY));
   return { on: M.vendorFallbackOn(machineValue(M.VENDOR_FALLBACK_KEY)), order: o.order, problem: o.problem };
 }
+// The vendor fallback's write, shared by desk-env subscription fallback and the Desk app's PUT
+// /api/fallback: `on` (a boolean) sets its on/off row, `order` (vendor words, [] for none) its order row,
+// each only when given. An order vendorOrderOf refuses writes nothing.   -> { refused: string | null }
+export const FALLBACK_REFUSED_PREFIX = 'desk-env subscription fallback: refused: ';
+export function setVendorFallback({ on, order } = {}) {
+  const rows = [];
+  if (order !== undefined) {
+    const o = M.vendorOrderOf(order.length ? order.join(',') : 'none');
+    if (o.problem) return { refused: `${FALLBACK_REFUSED_PREFIX}${o.problem.replace(/^`[^`]+` is "[^"]*": /, '')}; nothing changed` };
+    rows.push({ key: M.VENDOR_ORDER_KEY, value: o.order.length ? o.order.join(',') : 'none' });
+  }
+  if (on !== undefined) rows.push({ key: M.VENDOR_FALLBACK_KEY, value: on ? 'on' : 'off' });
+  if (!rows.length) return { refused: null };
+  const profile = machineProfilePath();
+  M.withProfileLock(profile, () => writeWithBackup(profile, M.setSizingRows(existsSync(profile) ? readFileSync(profile, 'utf8') : M.BENCH_ONLY_PROFILE,
+    rows.map((r) => ({ ...r, why: M.benchWhy(r.key) })))));
+  rereadChangedMachineProfile();
+  return { refused: null };
+}
 // The profile's own value, with no release channel. Unset is null.
 function profileSet(key) {
   const v = M.profileValue(machineProfile(), key);

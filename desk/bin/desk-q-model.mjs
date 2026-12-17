@@ -6916,7 +6916,7 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
 // ---- --json, desk-q audit and opening a page: desk-q-json.mjs, desk-q-audit-input.mjs, desk-q-open.mjs
 /** @typedef {import('./desk-q-json.mjs').HomeView} HomeView @typedef {import('./desk-q-json.mjs').RepoView} RepoView @typedef {import('./desk-q-json.mjs').TicketView} TicketView */
 /** @typedef {import('./desk-q-json.mjs').UsageView} UsageView @typedef {import('./desk-q-json.mjs').CostsView} CostsView @typedef {import('./desk-q-json.mjs').RowRef} RowRef */
-export { JSON_VERSION, costsJson, ghRepoOf, homeJson, inputAge, isoOrNull, jiraBrowseOf, leversJson, mtimeOf, prVerdictJson, queuePageJson, repoJson, repoSubJson,
+export { JSON_VERSION, chain as fallbackChainJson, costsJson, ghRepoOf, homeJson, inputAge, isoOrNull, jiraBrowseOf, leversJson, mtimeOf, prVerdictJson, queuePageJson, repoJson, repoSubJson,
   subscriptionEmail, subscriptionsJson, ticketJson, ticketPageJson, usageViewJson } from './desk-q-json.mjs';
 export { AUDIT_WIDTH, auditCommand, auditInput } from './desk-q-audit-input.mjs';
 export { OpenFailed, copierBroken, copyPlan, keysBroken, openPlan, openerBroken, systemCopier } from './desk-q-open.mjs';
