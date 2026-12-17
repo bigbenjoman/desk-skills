@@ -134,12 +134,12 @@
         "path": "skills/competitors"
       },
       "pin": {
-        "commit": "6d123b4fa",
-        "date": "2026-11-09"
+        "commit": "8ea2d17c9",
+        "date": "2026-12-13"
       },
       "license": "MIT",
       "notes": "Whole folder tree-identical (6018975d); current upstream HEAD version (metadata.version 2.0.1). Installed 2026-09-27.",
-      "tree_sha256": "dea777bef9fad3e33373220af74063e7f45622aa1c05e8efcc9b445edfb96d35"
+      "tree_sha256": "635d9dd05666d065d4a1ab40a5f225bfab6447f3e0ef23b61536d7c4721c25c2"
     },
     "context7-mcp": {
       "source": {
