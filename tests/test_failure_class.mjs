@@ -1,14 +1,36 @@
 // suite: failure class (every park and fix try records one class; a red check is read against the base)
 // layer: L1
-import { CLASSES, WAITING_CLASSES, PARK_RULES, parkClass, FIX_RULES, fixClass, runsState, baseSplit, keptHold, releasedHold, failingTestNames, failingSuites } from '../desk/bin/failure-class.mjs';
+import {
+  driverHolds,
+  makeBaseReads,
+} from '../desk/bin/base-reads.mjs';
 import { setupOnly } from '../desk/bin/base-red.mjs';
-import { driverHolds, makeBaseReads } from '../desk/bin/base-reads.mjs';
 import { workflowCallers } from '../desk/bin/desk-ci.mjs';
+import {
+  CLASSES,
+  FIX_RULES,
+  PARK_RULES,
+  WAITING_CLASSES,
+  baseSplit,
+  failingSuites,
+  failingTestNames,
+  fixClass,
+  keptHold,
+  parkClass,
+  releasedHold,
+  runsState,
+} from '../desk/bin/failure-class.mjs';
+import {
+  draftChecksFix,
+  fixBrief,
+  fixCall,
+  parseOperatorChecks,
+  staleCall,
+} from '../desk/bin/fix-tries.mjs';
 import { openCache } from '../desk/bin/read-cache.mjs';
-import { join } from 'node:path';
-import { rmSync } from 'node:fs';
 import { scratch } from './scratch.mjs';
-import { fixCall, fixBrief, draftChecksFix, parseOperatorChecks, staleCall } from '../desk/bin/fix-tries.mjs';
+import { rmSync } from 'node:fs';
+import { join } from 'node:path';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
 

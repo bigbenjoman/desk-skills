@@ -12,11 +12,15 @@
 // asks Codex to name the failing suite on its first line before any cause, and a diagnosis naming none,
 // or a suite the logs do not show failing, is set aside too (namedSuite). Such a try's quote is held to
 // the FAIL lines of the suite named, not its error lines, so a cause no FAIL line shows is set aside too.
-import { spawnSync } from 'node:child_process';
-import { basename, dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { SUITE_LIST } from './failure-class.mjs';
 import { DIAGNOSIS_OPENING } from './prompt-openings.mjs';
+import { spawnSync } from 'node:child_process';
+import {
+  basename,
+  dirname,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SUITE_HEAD = 'Failing suite:';

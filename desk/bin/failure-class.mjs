@@ -4,11 +4,16 @@
 // a hold, a check build, a usage limit, a triage size, a worker's own question), or a fix try's kind
 // and what it quotes. The first rule that matches wins; a park no rule matches is unclassified, with
 // the text it was read from kept as its evidence.
-import { HELD_PREFIX, SPINE_APPROVAL_PREFIX, SPINE_SPECS_PREFIX, FEATURE_PLAN_PREFIX } from './batch-state.mjs';
+import {
+  FEATURE_PLAN_PREFIX,
+  HELD_PREFIX,
+  SPINE_APPROVAL_PREFIX,
+  SPINE_SPECS_PREFIX,
+} from './batch-state.mjs';
 import { cutText } from './cut-text.mjs';
-import { CHILD_SPECS_PREFIX } from './spine-check.mjs';
-import { blockersOf } from './queue-states.mjs';
 import { normaliseLine } from './evidence.mjs';
+import { blockersOf } from './queue-states.mjs';
+import { CHILD_SPECS_PREFIX } from './spine-check.mjs';
 
 export const CLASSES = Object.freeze(['base red', 'runner or resource', 'application defect', 'missing decision', 'agent mistake', 'dependency wait', 'quota', 'unclassified']);
 // A fix try of one of these classes waits rather than spawns: no worker can supply what it waits for.
