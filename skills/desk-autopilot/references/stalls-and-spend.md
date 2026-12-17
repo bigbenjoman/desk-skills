@@ -39,7 +39,7 @@ budget and whether its worktree holds uncommitted work.
 **Every park, hold and stall is timed by its cause** (`stuck-time.mjs`). Each pass records in the
 repo's `stuck-intervals.jsonl`, and in the ticket ledger where that lever is on, when a ticket was
 parked (its park kind and failure class) or kept waiting by a hold (usage, by which: the login's own
-limit, a limit on one model, pacing, both logins past the switch share, or an escalation waiting on
+limit, a limit on one model, pacing, or an escalation waiting on
 it; memory harm by signal or low memory, the lock or the test lock queue, a collision, a red base, a
 gate reviewer down), and when that ended. desk-q's repo screen and the levers report show the week's
 hours per cause, the tickets affected and the top causes, each with the tracking issue
@@ -577,8 +577,9 @@ it as quiet, "running its suite" or "waiting on the test lock", until it has bee
 30 minutes, and then stops and parks it as wedged, naming the ceiling. A worker at a usage limit (5-hour, weekly
 or any other) is not stalled: the pass reports it as paused, holds the repo's spawns and resumes
 until its subscription's reset (no running session moves to another subscription; other subscriptions' work
-carries on, and a repo following the default starts new work on a `fallback` login meanwhile, requeuing
-each worker paused on the default as a fresh session there), and otherwise resumes it in its own session
+carries on, and with `desk-env subscription fallback` on, a repo following the Claude default starts
+new coding work on the first usable vendor of that order meanwhile, requeuing each worker paused on the
+default as a fresh OpenCode Go session, never a Codex one), and otherwise resumes it in its own session
 on the login it started on once the limit lifts, at its reset, or, for a limit that names none, when a
 probe call succeeds; a known reset is never probed before it (orchestrator-recovery.md). Log growth
 alone can lie (a hung `codex exec` heartbeats into the log until the harness moves it to the
