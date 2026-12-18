@@ -10,12 +10,12 @@
 // A row's evidence is one of these kinds, read by evidenceTime and no per-row code:
 //   file      the newest modification time of `path` (a `*` in any part matches any name; `path` may
 //             be a list of such paths)
-//   log       the time of the last line in `path` matching `pattern`: the time its named group `at`
+//   log       the time of the last line in `path` (read whole, after its rotated `<path>.1`) matching `pattern`: the time its named group `at`
 //             captured, else its `at`/`ts`/`time` field when the line is JSON, else a timestamp it
 //             starts with (`== <time>`, `[<time>]`), else that of the nearest such line above it (a
 //             supervisor report's header), else the file's mtime
 //   workflow  the newest run of the workflow file `workflow` in `repo`, with `conclusion`, on `branch`
-//             and from `event` where each is given
+//             and from `event` where each is given, however many newer runs ended otherwise
 // `<state>` in a path is this repo's autopilot state folder, `<desk>` desk's home (~/.claude/desk),
 // `<autopilot>` the machine's autopilot folder (~/.desk-autopilot), `<checkout>` this repo's main
 // checkout, `<home>` the user's home folder, `<queue>` the folder holding this repo's standing queue.json
@@ -30,31 +30,76 @@
 // field, value]...]: a field of a JSON file, or of a JSON-lines file's last line, dotted for a nested
 // one, so a flow that runs only with work is owed only while there is some); a value `!<v>` means
 // set and not <v>, and in `last` `null` means unset. `ticket` names the open ticket already covering
-// a flow known to be broken: the report prints it instead of adding a finding.
+// a flow known to be broken: the report prints it instead of adding a finding. A ticket the tracker
+// reads done (`ctx.ticketDone`) covers nothing: the flow broke again, and its row says so (`ticket_done`).
 //
 // A flow that runs only when something calls for it (an archive once a batch is ready, an upload once
 // a worker captured screenshots) names that call as `trigger`, a `file` or `log` evidence of its own.
 // With no trigger found the flow is n/a; its evidence must then appear at or after the trigger's last
 // time, and only once the trigger is older than the window is its absence broken. A `log` trigger whose
 // named group `pr` captures a PR number is a call for a try on that PR: one whose PR has merged or
-// closed since is settled, not owed. A `log` trigger with `repeats` is logged on every pass the flow is
+// closed since is settled, not owed, and so is one its `settled` pattern (naming the same PR) logs after
+// it, a try the pass ended with no worker. A `log` trigger with `repeats` is logged on every pass the flow is
 // due (a pass with a free slot), so it is owed from its first call after the last evidence, not its
 // last, and never from a call older than the evidence log's first line read. A `file` trigger with `uploaded` is a screenshot: one whose sha256 the tags file beside its
-// folder (upload-batches.mjs) records with an uploaded URL is delivered, and calls for nothing; so is
-// any shot of a ticket a queue records images_uploaded for, which the pass has settled.
+// folder (upload-batches.mjs) records with an uploaded URL, or as skipped by a finished upload, is
+// delivered, and calls for nothing; so is any shot of a ticket a queue records images_uploaded for,
+// which the pass has settled, and any taken before its ticket's PRs all merged or closed.
+//
+// A flow with `spawns` needs a worker started for it, and its trigger's named group `key` captures the
+// ticket each call is for. Its broken row reads n/a naming the cap, not stopped, only where a machine
+// worker cap set by hand refused every call still owed a local slot: the last pass of the batch whose log
+// holds the call was held at that cap, and its hold names the call's ticket among those it refused one
+// (hand-cap.mjs handCapRefused, `ctx.capHeld`). A call for a ticket that hold does not name (one sent to
+// its live cloud session, one waiting for a cloud session, one another batch owes) leaves the row broken.
 //
 // A broken row records why the flow was due (`due`: the trigger's call, else the `when` conditions it
 // is owed under, else that it is owed on every machine); the hourly watch raises nothing without one.
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { lock, tryLock, unlock, writeJsonAtomic } from './dir-lock.mjs';
-import { addFindings, findingEntry, readRuns, refLabel } from './findings-log.mjs';
+import {
+  BATCHES_DIR,
+  SCREENSHOT_FILE,
+} from './desk-env.mjs';
+import { jiraFor } from './desk-findings.mjs';
+import {
+  lock,
+  tryLock,
+  unlock,
+  writeJsonAtomic,
+} from './dir-lock.mjs';
+import {
+  addFindings,
+  findingEntry,
+  readRuns,
+  refLabel,
+} from './findings-log.mjs';
+import { handCapRefused } from './hand-cap.mjs';
 import { tailText } from './harvest.mjs';
-import { SCREENSHOT_FILE } from './desk-env.mjs';
-import { fileSha, linkedShas, readTags, tagsPath } from './upload-batches.mjs';
-import { attachArchive, everyTicket, readQueueAt } from './queue-store.mjs';
+import {
+  attachArchive,
+  everyTicket,
+  readQueueAt,
+} from './queue-store.mjs';
+import { prNames } from './recoveries.mjs';
+import {
+  fileSha,
+  linkedShas,
+  readTags,
+  skippedShas,
+  tagsPath,
+} from './upload-batches.mjs';
+import { spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import {
+  basename,
+  dirname,
+  join,
+} from 'node:path';
 
 const MIN = 60 * 1000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 
@@ -79,6 +124,9 @@ const LOOP_TICKS = ['<state>/loop-tick.json', '<state>/batches/*/loop-tick.json'
 // The uploader's line for images it placed in a PR, bounded so a dry run or a wait (busy profile,
 // throttle, upload queue) is not read as an upload: pr-images and upload-retry both read it.
 const IMAGES_PLACED = 'images → #\\d+(?=$| \\||, \\d+ cell)';
+// A fix try's label, any escalation included (fix-tries.mjs tryLabel): the fix-try row's evidence and
+// settled patterns both read it.
+const FIX_TRY_LABEL = '(extra fix try|fix try \\d+ of \\d+( \\([^)]*\\))?)';
 
 export const FLOWS = Object.freeze([
   { id: 'supervisor-tick', what: 'the supervisor ticks every 3 minutes', source: 'docs/guide/autopilot.md "runs a pass at login and every 3 minutes"',
@@ -170,7 +218,7 @@ export const FLOWS = Object.freeze([
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^BASE GATE: passed on .*, the last\\)' }, when: SUPERVISED },
   { id: 'handoff-spawn', what: 'after a worker hands off, the next pass starts a fresh worker at the same stage', source: 'docs/guide/install.md "starts a fresh worker at the same stage"',
     window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^spawned: (.* )?\\S+ (fresh session from Stage \\S+ \\(handed off|in a cloud session on )' },
-    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^advanced: .*handed off .*: queued for a fresh session from Stage' }, when: SUPERVISED },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '(?:^advanced: | \\| )(?<key>\\S+) handed off [^|]*: queued for a fresh session from Stage' }, when: SUPERVISED, spawns: true },
   // Told: the hook asked the session to re-arm its lost loop. Then the re-arm, or the session's why it could not.
   { id: 'loop-rearm', what: 'a session told its /loop is lost re-arms it, and the re-arm is logged for needs-you', source: 'docs/guide/install.md "it tells the session\'s next turn to re-arm the loop"',
     window: '2h', evidence: { kind: 'log', path: LOOP_TICKS, pattern: '"rearmed_at":"(?<at>[^"]+)"|"why":"' },
@@ -203,11 +251,11 @@ export const FLOWS = Object.freeze([
     when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['baseline-checks', 'on']], perm: 'batch-base-push' } },
   { id: 'worker-resume', what: 'a worker a reboot or crash killed is resumed in its own session', source: 'skills/desk-autopilot/SKILL.md "how often a worker a reboot or crash killed is resumed in its own session"',
     window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^spawned: .*\\S+ resumed (after it was killed|after its stop for a planned reboot)' },
-    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '(killed before it finished \\(.*\\): queued to resume|stopped for a planned reboot .*: queued to resume)' },
-    when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['resume-killed', '!0']] } },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '(?<key>\\S+) (killed before it finished \\(.*?\\): queued to resume|stopped for a planned reboot .*?: queued to resume)' },
+    when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['resume-killed', '!0']] }, spawns: true },
   { id: 'capture-try', what: 'a _drag_ cell left in a PR body goes to a capture worker, once per PR', source: 'skills/desk-autopilot/SKILL.md "to a capture worker on the PR\'s branch (`captureTry`, once per PR"',
     window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^spawned: .*\\(capture try on PR #\\d+[),]|(^spawned: | \\| )\\S+: capture try on PR #\\d+ sent to its cloud session ' },
-    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'capture try: \\S+ (requeued|sent) for PR #(?<pr>\\d+) — ' }, when: SUPERVISED },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'capture try: (?<key>\\S+) (requeued|sent) for PR #(?<pr>\\d+) — ' }, when: SUPERVISED, spawns: true },
   // The crash line that promises a retry is not itself the retry: a later upload line for a PR is.
   { id: 'upload-retry', what: 'a crashed image upload is retried once by a later pass', source: 'skills/desk-autopilot/SKILL.md "a later pass retries it once from the same directory"',
     window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: `${IMAGES_PLACED}|image upload to PR #\\d+ (placed no image|crashed (?![^|]*the next pass tries it again))` },
@@ -234,8 +282,10 @@ export const FLOWS = Object.freeze([
   // its spawn, locally or in a new cloud session, or its send to the ticket's live session (sendCloudFix).
   { id: 'fix-try', what: 'the pass sends a red PR back to a fix worker', source: 'skills/desk-autopilot/SKILL.md "checks the pass never sends back to a fix worker"',
     window: '2h', evidence: { kind: 'log', path: BATCH_LOGS,
-      pattern: '^spawned: .*\\((extra fix try|fix try \\d+ of \\d+( \\([^)]*\\))?) on PR #\\d+[),]|(^spawned: | \\| )\\S+: (extra fix try|fix try \\d+ of \\d+( \\([^)]*\\))?) on PR #\\d+ sent to its cloud session ' },
-    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'fix try \\d+ of \\d+( \\([^)]*\\))?: \\S+ (requeued|sent) for PR #(?<pr>\\d+) — ' }, when: SUPERVISED },
+      pattern: `^spawned: .*\\(${FIX_TRY_LABEL} on PR #\\d+[),]|(^spawned: | \\| )\\S+: ${FIX_TRY_LABEL} on PR #\\d+ sent to its cloud session ` },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'fix try \\d+ of \\d+( \\([^)]*\\))?: (?<key>\\S+) (requeued|sent) for PR #(?<pr>\\d+) — ',
+      // pass.mjs fixTryStale: a queued try whose PR merged, closed or moved past its head ends with no worker.
+      settled: `its ${FIX_TRY_LABEL} on PR #(?<pr>\\d+) was not (spawned|spawned again|resumed), [^|]*: the try is finished(?![^|]*\\(dry run)` }, when: SUPERVISED, spawns: true },
 ]);
 
 // '15m', '6h', '2d' as milliseconds; null for anything else.
@@ -277,7 +327,12 @@ export function rowErrors(f) {
     else pathErrors(f.trigger, 'trigger');
     if (f.trigger.repeats && f.trigger.kind !== 'log') out.push(`${f?.id}: only a log trigger repeats`);
     if (f.trigger.uploaded && f.trigger.kind !== 'file') out.push(`${f?.id}: only a file trigger is uploaded`);
+    if (f.trigger.settled != null) {
+      if (!perPr(f.trigger) || !String(f.trigger.settled).includes('(?<pr>')) out.push(`${f?.id}: only a log trigger naming its PR is settled, by a pattern naming one`);
+      else try { new RegExp(f.trigger.settled); } catch { out.push(`${f?.id}: trigger settled pattern does not compile`); }
+    }
   }
+  if (f?.spawns && !(f.trigger?.kind === 'log' && String(f.trigger.pattern).includes('(?<key>'))) out.push(`${f?.id}: a flow that spawns needs a log trigger naming each call's ticket, (?<key>...)`);
   if (f?.when?.lever != null && !/^[a-z0-9-]+$/.test(f.when.lever)) out.push(`${f?.id}: when lever "${f.when.lever}" is not a lever name`);
   if (ev.kind === 'workflow' && !ev.workflow) out.push(`${f?.id}: workflow evidence has no workflow file`);
   if (f?.ticket != null && !/^[A-Z][A-Z0-9]*-\d+$/.test(f.ticket)) out.push(`${f?.id}: ticket "${f.ticket}" is not a key`);
@@ -313,36 +368,59 @@ const mtime = (p) => { try { return statSync(p).mtimeMs; } catch { return null; 
 const isFile = (p) => { try { return statSync(p).isFile(); } catch { return false; } };
 const newest = (xs) => xs.filter((x) => x != null).reduce((a, b) => (a == null || b > a ? b : a), null);
 
-// How much of a log's end is read: the last matching line of a flow due at least daily sits well inside it.
-const TAIL_BYTES = 2 * 1024 * 1024;
+// How much of a log is read, from its end: all of it and the copy rotation last moved aside
+// (`<log>.1`). A supervisor log rotates at 10MB, so a daily flow's line can sit megabytes from its
+// end, or in the rotated copy. The bound is for a log that never rotates.
+const LOG_READ_BYTES = 32 * 1024 * 1024;
 
 // A line's own time: a JSON line's at/ts/time field, else a timestamp the line starts with (after
 // `== ` or `[`); null with neither. A time quoted later in a line (`since <time>`) is not the line's.
 export function lineTime(line) {
-  try {
-    const o = JSON.parse(line);
-    for (const k of ['at', 'ts', 'time', 'started', 'startedAt']) {
-      const t = o?.[k] == null ? NaN : (typeof o[k] === 'number' ? o[k] : Date.parse(o[k]));
-      if (Number.isFinite(t)) return t;
-    }
-  } catch { /* not JSON */ }
+  // Only an object carries a field: anything else is not parsed, so a long log reads fast.
+  if (/^\s*\{/.test(line)) {
+    try {
+      const o = JSON.parse(line);
+      for (const k of ['at', 'ts', 'time', 'started', 'startedAt']) {
+        const t = o?.[k] == null ? NaN : (typeof o[k] === 'number' ? o[k] : Date.parse(o[k]));
+        if (Number.isFinite(t)) return t;
+      }
+    } catch { /* not JSON */ }
+  }
   const m = /^(?:== |\[)?(\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?)/.exec(line);
   const t = m ? Date.parse(m[1].replace(' ', 'T')) : NaN;
   return Number.isFinite(t) ? t : null;
 }
 
-// Each match of a log evidence's pattern, as { p, m, at }: at is the time the match's group `at` captured,
+// Log `p` as its lines, oldest first, the rotated copy's before its own, each { l, own, at }: own its
+// lineTime, at that or the nearest timed line's above it (a supervisor report's header); null when
+// unread. Read once per check: `ctx.logs` keeps each file's.
+function logLines(p, ctx) {
+  if (ctx.logs?.has(p)) return ctx.logs.get(p);
+  let lines = null;
+  try {
+    const size = statSync(p).size;
+    let text = tailText(p, LOG_READ_BYTES, size);
+    const rest = LOG_READ_BYTES - Math.min(size, LOG_READ_BYTES);
+    if (rest > 0) try { text = tailText(`${p}.1`, rest) + text; } catch { /* never rotated */ }
+    let above = null;
+    lines = text.split('\n').map((l) => { const own = lineTime(l); above = own ?? above; return { l, own, at: above }; });
+  } catch { /* unread */ }
+  ctx.logs?.set(p, lines);
+  return lines;
+}
+
+// Each match of a log evidence's pattern (or of each of `patterns`, in one walk), in log order, as
+// { p, m, at, k }: k is the index of the pattern matched, at the time the match's group `at` captured,
 // else the line's own (lineTime), else the nearest timed line's above it, else its file's mtime.
-function* logMatches(ev, ctx) {
-  const re = new RegExp(ev.pattern, 'g');
+function* logMatches(ev, ctx, patterns = [ev.pattern]) {
+  const res = patterns.map((s) => new RegExp(s, 'g'));
   for (const p of filesOf(expand(ev.path, ctx.dirs))) {
-    let text, above = null;
-    try { text = tailText(p, TAIL_BYTES); } catch { continue; }
-    for (const l of text.split('\n')) {
-      above = lineTime(l) ?? above;
-      for (const m of l.matchAll(re)) {
-        const said = m.groups?.at ? Date.parse(m.groups.at) : NaN;
-        yield { p, m, at: Number.isFinite(said) ? said : above ?? mtime(p) };
+    for (const { l, at } of logLines(p, ctx) ?? []) {
+      for (const [k, re] of res.entries()) {
+        for (const m of l.matchAll(re)) {
+          const said = m.groups?.at ? Date.parse(m.groups.at) : NaN;
+          yield { p, m, at: Number.isFinite(said) ? said : at ?? mtime(p), k };
+        }
       }
     }
   }
@@ -362,21 +440,54 @@ function firstCall(t, ctx, since) {
   return first;
 }
 
-// Where the read of log evidence `ev` starts: the first timed line of each file's tail, the latest of
+// Where the read of log evidence `ev` starts: the first timed line of each file's read, the latest of
 // them, null with none. Nothing before it can show whether a call was answered.
 function readSince(ev, ctx) {
   if (ev.kind !== 'log') return null;
-  return newest(filesOf(expand(ev.path, ctx.dirs)).map((p) => {
-    let text;
-    try { text = tailText(p, TAIL_BYTES); } catch { return null; }
-    for (const l of text.split('\n')) { const t = lineTime(l); if (t != null) return t; }
-    return null;
-  }));
+  return newest(filesOf(expand(ev.path, ctx.dirs)).map((p) => logLines(p, ctx)?.find((x) => x.own != null)?.own ?? null));
 }
 
-// Whether screenshot `p` is uploaded: the tags file beside its folder links its sha256 (false when unread).
+// Whether screenshot `p` is uploaded, or left out by a finished upload: the tags file beside its folder
+// links its sha256 or records it skipped (false when unread).
 function uploaded(p) {
-  try { return linkedShas(readTags(tagsPath(dirname(p)))).has(fileSha(p)); } catch { return false; }
+  try {
+    const tags = readTags(tagsPath(dirname(p))), h = fileSha(p);
+    return linkedShas(tags).has(h) || skippedShas(tags).has(h);
+  } catch { return false; }
+}
+
+// The screenshots `ev` (an `uploaded` file trigger) still finds owed.
+function owedShots(ev, ctx) {
+  const settled = settledShots(ctx.dirs.queue);
+  return filesOf(expand(ev.path, ctx.dirs)).filter((p) => SCREENSHOT_FILE.test(p) && isFile(p) && !settled.has(basename(dirname(p))) && !uploaded(p));
+}
+
+// The PRs most recently opened in the repo, the ones a ticket's screenshots can be left over from.
+const RECENT_PRS = 200;
+
+// When ticket `key`'s PRs among `prs` had all merged or closed (ms), null while one is open or none is
+// found. A PR is the ticket's when its branch or title names it (prNames).
+function prsEnded(key, prs) {
+  const own = prs.filter(prNames(key));
+  if (!own.length || own.some((p) => p.state === 'OPEN')) return null;
+  return Math.max(...own.map((p) => Date.parse(p.mergedAt ?? p.closedAt ?? '') || 0));
+}
+
+// The newest owed screenshot a PR can still take, as { at } (null when each was taken before its
+// ticket's PRs all merged or closed, so there is nothing left to upload it to), or { error }.
+function liveShot(ev, ctx) {
+  const byKey = new Map();
+  for (const p of owedShots(ev, ctx)) byKey.set(basename(dirname(p)), [...(byKey.get(basename(dirname(p))) ?? []), p]);
+  if (!byKey.size) return { at: null };
+  if (!ctx.ghRepo) return { error: 'no <gh-repo> to read its PRs in' };
+  const prs = (ctx.gh ?? ghJson)(['pr', 'list', '--repo', ctx.ghRepo, '--state', 'all', '--limit', String(RECENT_PRS), '--json', 'number,state,title,headRefName,closedAt,mergedAt']);
+  if (!Array.isArray(prs)) return { error: `GitHub did not answer for the PRs in ${ctx.ghRepo}` };
+  let at = null;
+  for (const [key, shots] of byKey) {
+    const ended = prsEnded(key, prs);
+    for (const t of shots.map(mtime)) if (t != null && (ended == null || t > ended)) at = Math.max(at ?? t, t);
+  }
+  return { at };
 }
 
 // The tickets whose screenshots the pass has settled: a queue in `queueDir`, standing or a batch's,
@@ -398,27 +509,65 @@ function settledShots(queueDir) {
   return settled;
 }
 
-// The newest call per PR that trigger `t` logged after `since` (ms, null for any), newest first: [{ pr, at }].
+// The newest call per PR that trigger `t` logged after `since` (ms, null for any), newest first, as
+// { calls: [{ pr, at, p, key }], ended }: `p` the log holding the call and `key` the ticket it names. A
+// call its `settled` line follows for the same PR (in the same log, else at a later time) is left out,
+// and `ended` counts those.
 function prCalls(t, ctx, since) {
   const calls = new Map();
-  for (const { m, at } of logMatches(t, ctx)) if (at != null && (since == null || at > since)) calls.set(m.groups.pr, Math.max(at, calls.get(m.groups.pr) ?? at));
-  return [...calls].map(([pr, at]) => ({ pr, at })).sort((a, b) => b.at - a.at);
+  let ended = 0;
+  for (const { p, m, at, k } of logMatches(t, ctx, [t.pattern, ...(t.settled ? [t.settled] : [])])) {
+    const pr = m.groups.pr, c = calls.get(pr);
+    if (k === 1) {
+      if (c && (c.p === p || at > c.at)) { calls.delete(pr); ended += 1; }
+    } else if (at != null && (since == null || at > since)) calls.set(pr, { p, key: m.groups.key, at: Math.max(at, c?.at ?? at) });
+  }
+  return { calls: [...calls].map(([pr, c]) => ({ pr, ...c })).sort((a, b) => b.at - a.at), ended };
 }
 
 // Whether a trigger's calls name the PR each is for, so a merge or close can settle one.
 const perPr = (t) => t.kind === 'log' && t.pattern.includes('(?<pr>');
 
-// The newest call after `since` whose PR is still open, as { at } (null when every one is settled), or
-// { error } when GitHub did not say.
-function openCall(t, ctx, since) {
-  const calls = prCalls(t, ctx, since);
+// The newest call after `since` whose PR is still open, whose try the pass did not end unrun, and which
+// `held` does not excuse (capRefused: the hand-set cap's words for a call it kept from starting), as
+// { at }. Where `held` excuses every open one, the newest of them with those words, { at, held }. With
+// none open, { at: null, ended } (`ended` the count the pass ended), or { error } when GitHub did not say.
+function openCall(t, ctx, since, held = () => null) {
+  const { calls, ended } = prCalls(t, ctx, since);
   if (calls.length && !ctx.ghRepo) return { error: 'no <gh-repo> to read its PRs in' };
+  let excused = null;
   for (const c of calls) {
     const state = (ctx.gh ?? ghJson)(['pr', 'view', c.pr, '--repo', ctx.ghRepo, '--json', 'state'])?.state;
     if (!state) return { error: `GitHub did not answer for PR #${c.pr} in ${ctx.ghRepo}` };
-    if (state === 'OPEN') return { at: c.at };
+    if (state !== 'OPEN') continue;
+    const why = held(c);
+    if (!why) return { at: c.at };
+    excused ??= { at: c.at, held: why };
   }
-  return { at: null };
+  return excused ?? { at: null, ended };
+}
+
+// A named batch's own log: its name is the first group.
+const BATCH_LOG = new RegExp(`[/\\\\]${BATCHES_DIR}[/\\\\]([^/\\\\]+)[/\\\\][^/\\\\]+$`);
+
+// The words for the machine worker cap set by hand that refused call `c` ({ p, key }) a local slot, else
+// null: the last pass of the batch whose log `p` holds the call (its name under `batches/`, null for the
+// standing batch's own log) was held at that cap, and its hold names the call's ticket (`ctx.capHeld`).
+function capRefused(ctx, c) {
+  if (!c?.p || !c.key) return null;
+  try { return ctx.capHeld?.(BATCH_LOG.exec(c.p)?.[1] ?? null, c.key) ?? null; } catch { return null; }
+}
+
+// Those words where the cap refused every call trigger `t` logged after `since` (ms, null for any), each
+// still unanswered, else null: one call it did not refuse is a flow that stopped.
+function everyCallRefused(t, ctx, since) {
+  let words = null;
+  for (const { p, m, at } of logMatches(t, ctx)) {
+    if (at == null || (since != null && at <= since)) continue;
+    words = capRefused(ctx, { p, key: m.groups?.key });
+    if (!words) return null;
+  }
+  return words;
 }
 
 // The default GitHub reader: `gh` with its JSON output, null when it fails or times out.
@@ -436,18 +585,16 @@ function evidenceTime(f, ctx) {
   if (ev.kind === 'workflow' && !repo(ev.repo)) return { error: `no ${ev.repo ?? '<gh-repo>'} to read: desk records no source checkout with an origin` };
   switch (ev.kind) {
     case 'file': {
-      const files = filesOf(expand(ev.path, ctx.dirs));
-      const settled = ev.uploaded ? settledShots(ctx.dirs.queue) : null;
-      const owed = (p) => SCREENSHOT_FILE.test(p) && isFile(p) && !settled.has(basename(dirname(p))) && !uploaded(p);
-      return { at: newest((ev.uploaded ? files.filter(owed) : files).map(mtime)) };
+      return { at: newest((ev.uploaded ? owedShots(ev, ctx) : filesOf(expand(ev.path, ctx.dirs))).map(mtime)) };
     }
     case 'log': return { at: lastMatch(ev, ctx) };
     case 'workflow': {
-      const only = [...(ev.branch ? ['--branch', ev.branch] : []), ...(ev.event ? ['--event', ev.event] : [])];
-      const runs = gh(['run', 'list', '--repo', repo(ev.repo), '--workflow', ev.workflow, ...only, '--limit', ev.conclusion ? '30' : '1', '--json', 'createdAt,conclusion']);
+      // GitHub filters by conclusion, so a stretch of failed, cancelled or queued runs cannot hide an older one that passed.
+      const only = [...(ev.branch ? ['--branch', ev.branch] : []), ...(ev.event ? ['--event', ev.event] : []), ...(ev.conclusion ? ['--status', ev.conclusion] : [])];
+      const runs = gh(['run', 'list', '--repo', repo(ev.repo), '--workflow', ev.workflow, ...only, '--limit', '1', '--json', 'createdAt,conclusion']);
       if (!Array.isArray(runs)) return { error: `GitHub did not answer for ${ev.workflow} in ${repo(ev.repo)}` };
       const run = runs.find((r) => !ev.conclusion || r.conclusion === ev.conclusion);
-      return { at: run ? Date.parse(run.createdAt) : null };
+      return run ? { at: Date.parse(run.createdAt) } : { at: null, searched: evidenceWords({ evidence: { ...ev, repo: repo(ev.repo) } }) };
     }
     default: return { error: `unknown evidence kind ${ev.kind}` };
   }
@@ -499,7 +646,14 @@ function lastField(path, field) {
 // One report row per flow: state ok (inside its window), late (evidence older than it), never (none
 // found), n/a (not owed here) or unread (the evidence could not be read, or the row is malformed, so
 // a bad pattern or window is named rather than thrown or read as a flow that stopped).
+// A broken row's ticket is looked up (`ctx.ticketDone(key)`: true when done, null when unread); one done
+// is moved to `ticket_done`, so the row is uncovered and owes a finding. An unread one stays covering.
 export function check(flows, ctx, now = ctx.now ?? Date.now()) {
+  const c = { ...ctx, logs: ctx.logs ?? new Map() };
+  return rowsOf(flows, c, now).map((r) => (broken(r) && r.ticket && c.ticketDone?.(r.ticket) === true ? { ...r, ticket: null, ticket_done: r.ticket } : r));
+}
+
+function rowsOf(flows, ctx, now) {
   return flows.map((f) => {
     const base = { id: f.id, what: f.what, window: f.window, ticket: f.ticket ?? null, last: null, age: null };
     const bad = rowErrors(f);
@@ -523,17 +677,29 @@ export function check(flows, ctx, now = ctx.now ?? Date.now()) {
       }
       const within = Math.max(0, now - called);
       if (within <= parseSpan(f.window)) return { ...base, ...seen, state: 'ok', why: `called for ${spanWords(within)} ago, due within ${f.window}` };
+      // A flow that needs a spawn, while a machine worker cap set by hand refused every call still owed a
+      // local slot, is held on purpose (`cap`, the words for it): n/a naming the cap, never a stopped flow.
+      let cap = null;
       if (perPr(f.trigger)) {
-        const open = openCall(f.trigger, ctx, e.at);
+        const open = openCall(f.trigger, ctx, e.at, f.spawns ? (c) => capRefused(ctx, c) : undefined);
         if (open.error) return { ...base, ...seen, state: 'unread', why: open.error };
-        if (open.at == null) return { ...base, ...seen, state: 'n/a', why: 'the PR of each try it was called for merged or closed before the try started' };
+        if (open.at == null) return { ...base, ...seen, state: 'n/a', why: open.ended ? 'each try it was called for ended before it started: the pass ended it with no worker, or its PR merged or closed' : 'the PR of each try it was called for merged or closed before the try started' };
         called = open.at;
+        cap = open.held ?? null;
+      } else if (f.spawns) cap = everyCallRefused(f.trigger, ctx, e.at);
+      if (f.trigger.uploaded) {
+        const live = liveShot(f.trigger, ctx);
+        if (live.error) return { ...base, ...seen, state: 'unread', why: live.error };
+        if (live.at == null) return { ...base, ...seen, state: 'n/a', why: 'each screenshot not yet uploaded was taken before its ticket\'s PRs all merged or closed, so no PR is left to take it' };
+        if (e.at != null && e.at >= live.at) return { ...base, ...seen, state: 'ok', why: null };
+        if (now - live.at <= parseSpan(f.window)) return { ...base, ...seen, state: 'ok', why: `called for ${spanWords(Math.max(0, now - live.at))} ago, due within ${f.window}` };
+        called = live.at;
       }
-      const since = Math.max(0, now - called);
-      return { ...base, ...seen, state: e.at == null ? 'never' : 'late', why: `called for ${spanWords(since)} ago (${evidenceWords({ evidence: f.trigger })}), and no ${evidenceWords(f)} since`,
-        due: `${evidenceWords({ evidence: f.trigger })} called for it at ${new Date(called).toISOString()}` };
+      const why = `called for ${spanWords(Math.max(0, now - called))} ago (${evidenceWords({ evidence: f.trigger })}), and no ${evidenceWords(f)} since`;
+      if (cap) return { ...base, ...seen, state: 'n/a', why: `${cap}, and it leaves no slot to start one: ${why}` };
+      return { ...base, ...seen, state: e.at == null ? 'never' : 'late', why, due: `${evidenceWords({ evidence: f.trigger })} called for it at ${new Date(called).toISOString()}` };
     }
-    if (e.at == null) return { ...base, state: 'never', why: `no ${f.evidence.kind} evidence: ${evidenceWords(f)}`, due: owedWords(f) };
+    if (e.at == null) return { ...base, state: 'never', why: `no ${f.evidence.kind} evidence: ${e.searched ?? evidenceWords(f)}`, due: owedWords(f) };
     const late = seen.age > parseSpan(f.window);
     return { ...base, ...seen, state: late ? 'late' : 'ok', why: late ? `last ${spanWords(seen.age)} ago, window ${f.window}` : null, ...(late ? { due: owedWords(f) } : {}) };
   });
@@ -563,7 +729,7 @@ export function reportLines(rows) {
   const out = [`${'flow'.padEnd(w)}  ${'last evidence'.padEnd(26)}  window  state`];
   for (const r of rows) {
     const last = r.last ? `${r.last.slice(0, 16).replace('T', ' ')}Z (${spanWords(r.age)} ago)` : r.state === 'n/a' || r.state === 'unread' ? '-' : 'never'; // cut-ok: a date
-    const cover = broken(r) && r.ticket ? ` (open: ${r.ticket})` : '';
+    const cover = broken(r) && r.ticket ? ` (open: ${r.ticket})` : broken(r) && r.ticket_done ? ` (${r.ticket_done} is done)` : '';
     out.push(`${r.id.padEnd(w)}  ${last.padEnd(26)}  ${String(r.window).padEnd(6)}  ${STATE_WORDS[r.state]}${cover}${r.why ? `: ${r.why}` : ''}`);
   }
   const n = (s) => rows.filter((r) => (s === 'broken' ? broken(r) : r.state === s)).length;
@@ -639,7 +805,7 @@ function missingWords(r, f) {
 
 // The needs-you item for broken row `r` of flow `f`, `finding` the id of its desk finding (null where a ticket covers it).
 export const watchAskText = (r, f, finding) => `desk's promised flow ${r.id} has stopped on this machine: "${f.what}" (${f.source}). It was due because ${r.due}, but ${missingWords(r, f)}. `
-  + `${r.ticket ? `${r.ticket} is open for it already.` : `Serious desk finding ${finding} records it for filing.`} This item clears by itself once an hourly check sees its evidence again.`;
+  + `${r.ticket ? `${r.ticket} is open for it already.` : `${r.ticket_done ? `${r.ticket_done}, which covered it, is done, so it has broken again. ` : ''}Serious desk finding ${finding} records it for filing.`} This item clears by itself once an hourly check sees its evidence again.`;
 
 // The comment on a recovered flow's filed finding: public, so the flow, the state and the times only.
 export const recoveryComment = (x) => (x.state === 'ok'
@@ -656,13 +822,17 @@ export function watchPlan(rows, flows, prev, at, self = null, asOf = Date.parse(
   for (const r of rows.filter(owing)) {
     const f = flows.find((x) => x.id === r.id);
     const was = open[r.id];
+    // Raised while a ticket covered it, and that ticket is done now: its finding is added, and its item
+    // retold, as one raised now would be.
+    const uncovered = !!was && !was.finding && !r.ticket;
     // Open already, with its item added: nothing to do. Open with none (its add failed): add it now.
-    if (was && was.ask != null) continue;
-    const entry = !was || was.unlogged ? findingsFor([r], flows, at, { raised: was?.since ?? at })[0] ?? null : null;
-    const finding = was ? was.finding : entry?.id ?? null;
+    if (was && was.ask != null && !uncovered) continue;
+    const entry = !was || was.unlogged || uncovered ? findingsFor([r], flows, at, { raised: was?.since ?? at })[0] ?? null : null;
+    const finding = was?.finding ?? entry?.id ?? null;
     if (entry && entry.id === finding) findings.push({ flow: r.id, entry, dir: was?.dir ?? self });
-    raise.push({ flow: r.id, finding, text: watchAskText(r, f, finding), again: !!was });
-    open[r.id] = { ...(was ?? { since: at, finding, ask: null, ...(entry ? { unlogged: true } : {}), ...(self ? { dir: self } : {}) }) };
+    raise.push({ flow: r.id, finding, text: watchAskText(r, f, finding), again: !!was, ...(uncovered && was.ask != null ? { retell: true } : {}) });
+    open[r.id] = { ...(was ? { ...was, ...(uncovered && entry ? { finding, unlogged: true } : {}) }
+      : { since: at, finding, ask: null, ...(entry ? { unlogged: true } : {}), ...(self ? { dir: self } : {}) }) };
   }
   // Settled: the evidence is back (ok with no why: check() gives a why to an ok that only waits inside
   // a new trigger's window, with no evidence since), or the flow is not owed here, or not registered.
@@ -771,8 +941,10 @@ function watchScope({ deps, now, asOf, at, lines, commentsOver }, { dir, prev, f
     for (const x of prev.unclear) unask(x, 'an earlier flow');
     for (const x of plan.raise) {
       const e = plan.open[x.flow];
+      // An item retold takes its new text under its id within the flow's window, else is replaced by a new one.
+      const told = x.retell ? item(e.ask, e.ask_dir ?? e.dir) : null;
       try {
-        e.ask = x.again ? deps.asked?.(x.flow, e.since, e.dir) ?? null : null;
+        e.ask = x.again && !x.retell ? deps.asked?.(x.flow, e.since, e.dir) ?? null : null;
         // A raise of the flow within its window, from a check in another state folder too, updates the
         // item already there rather than adding a second (asks.mjs addAsk `settles: 'promise'`).
         if (e.ask == null) {
@@ -781,7 +953,8 @@ function watchScope({ deps, now, asOf, at, lines, commentsOver }, { dir, prev, f
         }
       } catch (err) { lines.push(`promises: ${x.flow}: the needs-you item was not added (${err.message}); the next check adds it`); }
       save();
-      if (e.ask != null) lines.push(`promises: ${x.flow} ${x.again ? 'still stopped' : 'stopped'}: needs-you item ${e.ask}${x.finding && !x.again ? `, serious finding ${x.finding}` : ''}`);
+      if (told != null && e.ask != null && (told?.ask ?? told) !== e.ask) { unclear.push(told); unask(told, x.flow); }
+      if (e.ask != null) lines.push(`promises: ${x.flow} ${x.again ? 'still stopped' : 'stopped'}: needs-you item ${e.ask}${x.finding && (!x.again || x.retell) ? `, serious finding ${x.finding}` : ''}`);
     }
     for (const x of plan.clear) {
       const gone = x.item == null || unask(x.item, x.flow);
@@ -870,14 +1043,30 @@ export function liveContext(E) {
   // This repo's main checkout, whichever worktree desk-env runs in: the folder holding the common git dir.
   const common = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' });
   const quiet = (fn, or) => { try { return fn(); } catch { return or; } };
+  const homeRepo = origin?.status === 0 ? E.ownerRepoFromUrl(origin.stdout.trim()) : null;
+  // A flow's ticket is desk's own, read in its home repo's Jira from desk's source checkout, as findings are filed.
+  let jira;
+  const done = new Map();
+  const queueDir = quiet(() => dirname(E.batchPaths(E.repoSlug()).queue), null);
   return {
     dirs: { state: E.stateDir(), desk: E.deskHome(), autopilot: join(home, '.desk-autopilot'), checkout: common.status === 0 ? dirname(common.stdout.trim()) : null, home,
-      queue: quiet(() => dirname(E.batchPaths(E.repoSlug()).queue), null) },
+      queue: queueDir },
     platform: process.platform, wsl: E.isWSL(), ghRepo: E.ghRepo(),
-    homeRepo: origin?.status === 0 ? E.ownerRepoFromUrl(origin.stdout.trim()) : null,
+    homeRepo,
+    ticketDone: (key) => {
+      if (!done.has(key)) {
+        jira ??= quiet(() => jiraFor(E, homeRepo, { dir: src }), null) ?? false;
+        const r = jira ? quiet(() => jira.category(key), null) : null;
+        done.set(key, r?.ok && r.out ? r.out === 'done' : null);
+      }
+      return done.get(key);
+    },
     row: (id) => quiet(() => E.rowValue(id).value, null),
     machine: (k) => quiet(() => E.machineValue(k), null),
     perm: (k) => quiet(() => E.permission(k), 'no'),
     lever: (k) => quiet(() => E.leverOn(k), false),
+    // The hand-set cap's words where the last pass of batch `b` (null: the standing batch) was held at it
+    // and refused ticket `key` a local slot, else null.
+    capHeld: (b, key) => quiet(() => handCapRefused(readQueueAt(E.batchPaths(E.repoSlug(), b).queue)?.pass?.hold, key), null),
   };
 }

@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 // Which environment variables hold a key: provider, cloud, chat or payment credentials a worker must
-// never be given. Only fixed privileged handlers hold keys; a worker's worktree and test runs hold none.
+// never be given. Only fixed privileged handlers hold keys; a worker's worktree and test runs hold none,
+// with one exception (WORKER_DEV_KEY): a development Clerk secret key (`sk_test_`) stays in a worktree's
+// env file, since desk's signed-in screenshots (desk-pr screenshot-surfaces.md) read it there. It reaches
+// a development Clerk instance only; a live Clerk key and every other `sk_test_` (Stripe's) still go.
 //
 //   env-secrets.mjs strip <src> <dest>     copy a dotenv file without its key lines; prints each name left out
 //   env-secrets.mjs names [--keep-runtime|--keep-worker]
@@ -21,6 +24,7 @@
 // credentials the worker process signs in with: spawn-worker.sh clears the rest, and a worker's test
 // run or install clears those too (with-lock.sh).
 import { readFileSync, statSync, lstatSync, realpathSync } from 'node:fs';
+import { createPrivateKey } from 'node:crypto';
 import { dirname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeTextAtomic } from './dir-lock.mjs';
@@ -59,9 +63,12 @@ const WEBHOOK = prefixes(WEBHOOKS);
 // that provider generates (webhooks: WEBHOOK_BODY). A prefix not listed needs a key's shape after it (keyShaped).
 const GITHUB_BODY = /^[A-Za-z0-9]{36}/;
 const STRIPE_BODY = /^[A-Za-z0-9]{24}/;
+// A Google API key is exactly 35 URL-safe characters after its prefix, and is no key where more of a base64
+// run follows them (a thinking block's signature, which holds `+` and `/`).
+const GOOGLE_BODY = /^[0-9A-Za-z_-]{35}(?![0-9A-Za-z_+/=-])/;
 const KEY_BODY = new Map([
   ['ghp_', GITHUB_BODY], ['gho_', GITHUB_BODY], ['ghu_', GITHUB_BODY], ['ghs_', GITHUB_BODY], ['ghr_', GITHUB_BODY],
-  ['sk_live_', STRIPE_BODY], ['sk_test_', STRIPE_BODY], ['rk_live_', STRIPE_BODY], ['rk_test_', STRIPE_BODY],
+  ['sk_live_', STRIPE_BODY], ['sk_test_', STRIPE_BODY], ['rk_live_', STRIPE_BODY], ['rk_test_', STRIPE_BODY], ['AIza', GOOGLE_BODY],
   ...WEBHOOK_BODY,
 ]);
 // Never a key by name: desk's own (DESK_EXIT_KEY is a ticket id). Its value is still checked.
@@ -153,7 +160,17 @@ const placeholder = (b) => WORDS.test(b) || new Set(cutFiller(b).match(/[A-Za-z0
 // token's config.
 const secretPart = (b) => b.split(/[./]/).reduce((a, p) => (p.length > a.length ? p : a), '');
 // `|` separates words too, so a regex alternation of prefixes (`sk-x|xoxb-`) is not one long word.
-function words(text) { return text.split(/[\s,;"'`()<>[\]{}|]+/).flatMap(tails); }
+const WORD_SEP = /[\s,;"'`()<>[\]{}|]+/;
+function words(text) { return text.split(WORD_SEP).flatMap(tails); }
+// Free text's words as a transcript is read (strict keyWord): as words, less an `AIza` cut from inside a run
+// of base64 at its `+` or `/` (`…+AIza…` in an opaque blob), whose body base64 matches by chance. A `+` or `/`
+// that starts the run (a diff's added line, a path's root) is no blob, nor is a body holding `-` or `_`, which
+// base64 never does; every other prefix is cut as before.
+const inBlob = (w, t) => {
+  const k = w.length - t.length - 1;
+  return t.startsWith('AIza') && k > 0 && /[+/]/.test(w[k]) && /[A-Za-z0-9+/]/.test(w[k - 1]) && !/[-_]/.test(t.slice(4, 39));
+};
+function strictWords(text) { return text.split(WORD_SEP).flatMap((w) => tails(w).filter((t) => !inBlob(w, t))); }
 // A word that starts with a key prefix and is shaped like a generated key up to the first `.`, `:`, `/`
 // or `@` past its prefix, where a host or URL goes on (`sk-learn-inference.default.svc`, `SG.…@smtp…`):
 // no listed key holds one past its prefix but SendGrid's, whose first part alone is a key's length.
@@ -183,50 +200,224 @@ function keyWord(w, strict = false) {
 const holdsKey = (text) => SECRET_ANYWHERE.test(text)
   || words(text).some((w) => (w.length >= 16 && SECRET_VALUE.test(w)) || keyWord(w));
 
-// Whether free text holds a PEM private key with key material in it: a BEGIN line followed, up to its
-// END line (or the next PEM line, or the text's end), by 64 or more base64 characters in runs of 16 or
-// more. A committed CI placeholder (a body of `CI_PLACEHOLDER`) or a stub is no key. Runs, not whole
-// words, so a key printed with something joined to each line still counts: grep's `file:2:`, a diff's
-// `-`, Read's line numbers, a quoted source line (`"MIIE…\n" +`), an encrypted key's headers. Base64
-// holds no `:` or `-`, so only what follows a line's last one can be key material: a grep prefix's path
-// (`/home/ci/.github/workflows/ci.yml:472:`, `…-473-` for context lines) is never counted, though its
-// letters and `/` are base64's. A written `\n` or `\r`, escaped once or more, ends a line as a newline does.
-const PEM_BODY_MIN = 64;
+// The bytes the base64 lines after a BEGIN line decode to, each line less what printing it joined on: a
+// grep prefix (`ci.yml:472:`, `ci.yml-473-`) or a diff's `-`, all up to the last `:` or `-`, which base64
+// never holds; a Read or `cat -n` line number; the quotes and `+` of a quoted source line (`"MIIE…\n" +`);
+// and a diff's `+`, which is base64's too, so it goes only where the first line has one, as no key does.
+// `lastRun` keeps only each line's last base64 run, for a prefix that holds base64 characters itself: a
+// log's timestamp (`…10:00:00.1234567Z MIIE…`), a `// ` comment, a line number and a space.
+const LINE_NUMBER = /^\s*\d+(?:→|\t|\s*[|│])/;
+const unprefixed = (l) => l.slice(Math.max(l.lastIndexOf(':'), l.lastIndexOf('-')) + 1);
+function pemBytes(lines, lastRun = false) {
+  const body = lines.map((l) => {
+    const s = unprefixed(l).replace(LINE_NUMBER, '')
+      .replace(/^\s*(?:\+?\s*["'`])?/, '').replace(/["'`].*$/, '');
+    return lastRun ? (s.match(/[A-Za-z0-9+/]+=*/g) ?? ['']).at(-1) : s.replace(/[^A-Za-z0-9+/=]/g, '');
+  }).filter((l) => l && l !== '+');
+  const added = body[0]?.startsWith('+');
+  return Buffer.from(body.map((l) => (added ? l.replace(/^\+/, '') : l)).join(''), 'base64');
+}
+// The size in bytes the ASN.1 value `b` starts with (a SEQUENCE, or of type `tag`) says it is, its header
+// (derHeader) included, or 0 where `b` starts with none. What follows it is no part of it: text printed
+// after a key with no END line.
+const derHeader = (b) => 2 + (b[1] & 0x80 ? b[1] & 0x7f : 0);
+function derSize(b, tag = 0x30) {
+  const k = derHeader(b) - 2;
+  if (b.length < 8 || b[0] !== tag || k > 4 || b[1] === 0x80) return 0;
+  return 2 + k + (k ? b.readUIntBE(2, k) : b[1]);
+}
+// The size in bytes the OpenSSH private key `b` starts with says it is, a format node:crypto does not read:
+// its magic, then a cipher, a KDF, its options, a count of one key, the public key and the private one,
+// each with its length. 0 where `b` starts with none, Infinity where it ends before its last length.
+const OPENSSH_MAGIC = 'openssh-key-v1\0';
+const opensshStart = (b) => b.subarray(0, OPENSSH_MAGIC.length).toString('latin1') === OPENSSH_MAGIC;
+function opensshSize(b) {
+  if (!opensshStart(b)) return 0;
+  let at = OPENSSH_MAGIC.length;
+  const uint = () => { const n = at + 4 <= b.length ? b.readUInt32BE(at) : Infinity; at += 4; return n; };
+  const field = () => { const n = uint(); at += n; return n; };
+  for (let i = 0; i < 3; i++) field();
+  return uint() === 1 && field() > 0 && field() > 0 ? at : 0;
+}
+// Whether the whole SEQUENCE `der` is a private key: one node parses, under its `label` or as any of its own
+// formats, since a key under the wrong label is a key still; or, labelled so, a PKCS#8 one under a
+// passphrase, which no parser opens without it: its algorithm (a SEQUENCE that starts with an OBJECT
+// IDENTIFIER), then its ciphertext (an OCTET STRING) to the end.
+const LOCKED = 'ENCRYPTED PRIVATE KEY';
+function lockedKey(der) {
+  const algorithm = der.subarray(derHeader(der));
+  const size = derSize(algorithm);
+  const ciphertext = algorithm.subarray(size);
+  return size > 0 && algorithm[derHeader(algorithm)] === 0x06
+    && ciphertext.length > 0 && derSize(ciphertext, 0x04) === ciphertext.length;
+}
+function derKey(label, der) {
+  if (label === LOCKED) return lockedKey(der);
+  const b64 = der.toString('base64').replace(/.{64}(?=.)/g, '$&\n');
+  const forms = ['pkcs8', 'pkcs1', 'sec1'].map((type) => ({ key: der, format: 'der', type }));
+  return [`-----BEGIN ${label}-----\n${b64}\n-----END ${label}-----\n`, ...forms]
+    .some((form) => { try { createPrivateKey(form); return true; } catch { return false; } });
+}
+// A PKCS#1 or SEC1 key under a passphrase: its two headers, then a whole line of ciphertext, which every
+// such key has more than one of. Ciphertext states no length, so one cut short past that is still named.
+// A line of filler (cutFiller, placeholder) is no ciphertext. Each part is looked for after the last one's
+// first match, so headers over and over cost no more than one.
+const LOCKED_HEADERS = [/Proc-Type:\s*4,\s*ENCRYPTED/, /DEK-Info:\s*[A-Z0-9-]+,[0-9A-Fa-f]{16}/];
+const CIPHER_LINE = 64;
+const CIPHERTEXT = new RegExp(`[A-Za-z0-9+/]{${CIPHER_LINE},}`, 'g');
+function legacyLocked(text) {
+  let rest = text;
+  for (const header of LOCKED_HEADERS) {
+    const m = header.exec(rest);
+    if (!m) return false;
+    rest = rest.slice(m.index + m[0].length);
+  }
+  return [...rest.matchAll(CIPHERTEXT)].some(([run]) => cutFiller(run).length >= CIPHER_LINE && !placeholder(run));
+}
+// The whole key `label` names that `b` starts with, its bytes alone, or null where it starts with none.
+function keyAt(label, b) {
+  const size = derSize(b) || opensshSize(b);
+  if (!size || size > b.length) return null;
+  const key = b.subarray(0, size);
+  return opensshStart(b) || derKey(label, key) ? key : null;
+}
+// Whether a key's own lines are somewhere among `lines`, whatever else is there: a placeholder a diff swaps
+// for it, or anything a tool prints before or after a line. What a tool prints is never matched, as that list
+// has no end (a grep path, a line number, a log time, a blame). The key says which runs of base64 are
+// its own: one starts as a key does (startsKey), which gives the key's size and its lines' width, so the rest
+// are runs of that width and a last one of exactly what is left. A run may have before it what the first had
+// joined to it (`//`) or a diff's `+`s, both base64 themselves. Runs of that width that are not the key's (an
+// old body a diff removes after a first line both share) are skipped from the front. Where each line has
+// another run of that width too (a hash, a path's 64 letters), one run per line is tried: every line's first,
+// then every line's second (COLUMNS). TRIES bounds the work: no more runs of that width are read after a
+// start than its tries can use, so a long body with many starts costs each one the same.
+const COLUMNS = 4;
+const BASE64 = /[A-Za-z0-9+/]+/g;
+const KEY_START = /M(?=[A-P])|b3BlbnNzaC1rZXktdjE/g;
+const KEY_MIN = 48;
+const TRIES = 64;
+const decoded = (s) => Buffer.from(s, 'base64');
+// Whether `b`, a run's first bytes, is OpenSSH's magic or a SEQUENCE of a key's size that opens as a key
+// does: with its version, an INTEGER, or a locked PKCS#8 key's algorithm, a SEQUENCE.
+const startsKey = (label, b) => opensshStart(b)
+  || (derSize(b) >= KEY_MIN && b[derHeader(b)] === (label === LOCKED ? 0x30 : 0x02));
+// Every key among them is found, not only the first: a diff that swaps one key for another prints both
+// in one body, and where the two share a first line (every OpenSSH Ed25519 key's), both start from it, the
+// old one's lines then the new one's. -> each key's bytes, once.
+const FULL_MAX = 2 * TRIES * COLUMNS;
+function keyAmong(label, lines) {
+  const runs = lines.flatMap((l, line) => (l.match(BASE64) ?? []).map((run) => ({ run, line })));
+  const keys = new Map();
+  runs.forEach(({ run }, i) => [...run.matchAll(KEY_START)].some(({ index }) => {
+    if (!startsKey(label, decoded(run.slice(index, index + 24)))) return false; // cut-ok: base64 only
+    const first = run.slice(index);
+    const joined = run.slice(0, index);
+    const cut = (r, size) => {
+      const before = r.slice(0, Math.max(0, r.length - size)); // cut-ok: base64 only
+      return r.length >= size && (before === joined || /^\+*$/.test(before)) ? r.slice(before.length) : null;
+    };
+    // Each run of the key's width after the start, with where it is, its line and which of that line's runs
+    // of that width it is.
+    const full = [];
+    for (let at = i + 1; at < runs.length && full.length < FULL_MAX; at++) {
+      const { run: r, line } = runs[at];
+      const text = cut(r, first.length);
+      if (text) full.push({ at, text, line, column: full.at(-1)?.line === line ? full.at(-1).column + 1 : 0 });
+    }
+    // The runs that hold a last line of `left` characters among the TRIES * COLUMNS from `from` on: a key's
+    // last line is printed straight after its others, whatever is printed beside each.
+    const lastsFrom = (from, left) => {
+      const out = [];
+      for (let at = from; at < Math.min(runs.length, from + TRIES * COLUMNS); at++) {
+        const text = cut(runs[at].run, left);
+        if (text) out.push(text);
+      }
+      return out;
+    };
+    const columns = Array.from({ length: COLUMNS }, (_, n) => full.filter((f) => f.line !== runs[i].line && f.column === n));
+    return [full, ...columns.filter((c) => c.length && c.length < full.length)].some((wide) => {
+      // Past a key found, the tries start again from its last run, however many runs it took.
+      let found = false;
+      for (let skip = 0, until = TRIES; skip <= Math.min(wide.length, until); skip++) {
+        const rest = wide.slice(skip);
+        const start = decoded(first + rest.slice(0, TRIES).map((f) => f.text).join(''));
+        const need = Math.ceil(((derSize(start) || opensshSize(start)) * 4) / 3);
+        if (!need || need === Infinity) continue;
+        const count = Math.max(0, Math.floor(need / first.length) - 1);
+        const left = need - first.length * (count + 1);
+        if (rest.length < count) continue;
+        const body = first + rest.slice(0, count).map((f) => f.text).join('');
+        const lasts = left > 0 ? lastsFrom(count ? rest[count - 1].at + 1 : i + 1, left) : [''];
+        let key = null;
+        for (const last of lasts) if ((key = keyAt(label, decoded(body + last)))) break;
+        if (!key) continue;
+        keys.set(key.toString('base64'), key);
+        found = true;
+        until = Math.max(until, skip + count + TRIES);
+        skip += Math.max(0, count - 1);
+      }
+      return found;
+    });
+  }));
+  return [...keys.values()];
+}
+// The whole keys `label` names that body lines `ls` hold, each as base64: those among the lines (keyAmong),
+// else one wrapped unevenly, as they print it (pemBytes); and '' for a PKCS#1 or SEC1 key's ciphertext under
+// its two passphrase headers (legacyLocked), which states no size, beside them or alone; [] where they hold none.
+function wholeKeys(label, ls) {
+  const among = keyAmong(label, ls);
+  const keys = among.length ? among : [keyAt(label, pemBytes(ls)) ?? keyAt(label, pemBytes(ls, true))].filter(Boolean);
+  return [...keys.map((k) => k.toString('base64')), ...(legacyLocked(ls.join('\n')) ? [''] : [])];
+}
+// What colour and word-diff put inside a line, next to its base64: escape codes, and `[-old-]{+new+}`.
+const COLOUR = /(?:\x1b|\\+(?:u001b|x1b|e|033))\[[0-9;]*[A-Za-z]/gi;
+const WORD_DIFF = /\{\+|\+\}|\[-|-\]/g;
+// A PEM body's lines: a written `\n` or `\r` (`\u000a` too), escaped once or more, ends a line as a newline does.
+const pemLines = (body) => body.replace(/\\+(?:[nr]|u000[ad])/gi, '\n').split(/[\r\n]+/);
+// A character JSON may write escaped, once or more: `\/`, or `+` for a `+`.
+const WRITTEN = /\\+(?:\/|u00([2-7][0-9a-f]))/gi;
+const unwritten = (s) => s.replace(WRITTEN, (_, hex) => (hex ? String.fromCharCode(parseInt(hex, 16)) : '/'));
+// Each PEM private key free text holds whole: where its BEGIN line starts, where its body ends, the body,
+// up to its END line, the next PEM line or the text's end, less its colour and word-diff marks, and the keys
+// themselves (wholeKeys), which a body with no END line is more than. Only a body
+// that holds a key counts (wholeKeys), however each of its lines was printed: a placeholder, a stub, source
+// text after a quoted BEGIN line and a body cut short are no key.
 const PEM_BEGIN_ALL = new RegExp(PEM_PRIVATE.source, 'g');
-const BASE64_RUN = /[A-Za-z0-9+/]{16,}={0,2}/g;
-// The base64 runs after each BEGIN line of `text`, as an array per line that could hold key material.
-function pemBodies(text) {
-  return [...text.matchAll(PEM_BEGIN_ALL)].map((m) => {
-    const after = text.slice(m.index + m[0].length);
-    const end = after.search(/-----(BEGIN|END) /);
-    const lines = (end < 0 ? after : after.slice(0, end)).replace(/\\+[nr]/g, '\n').split(/[\r\n]+/);
-    return lines.map((l) => l.slice(Math.max(l.lastIndexOf(':'), l.lastIndexOf('-')) + 1).match(BASE64_RUN) ?? []);
+function privateKeysIn(text) {
+  return [...text.matchAll(PEM_BEGIN_ALL)].flatMap((m) => {
+    const from = m.index + m[0].length;
+    const size = text.slice(from).search(/-----(BEGIN|END) /);
+    const end = size < 0 ? text.length : from + size;
+    const label = m[0].slice('-----BEGIN '.length, -'-----'.length);
+    const body = text.slice(from, end).replace(COLOUR, '').replace(WORD_DIFF, ' ');
+    const lines = pemLines(unwritten(body)).filter((l) => l.trim());
+    const keys = wholeKeys(label, lines);
+    return keys.length ? [{ start: m.index, end, body, keys }] : [];
   });
 }
-// Whether one BEGIN line's runs (pemBodies) are key material: a placeholder's filler counts for nothing
-// (`AAAA…`), as in a key's body (keyWord). keyPrefixesIn and keyMaterialIn both judge a body by it.
-const keyBody = (lines) => {
-  const b = cutFiller(lines.flat().join(''));
-  return b.length >= PEM_BODY_MIN && !placeholder(b);
-};
-const pemKeyBody = (text) => pemBodies(text).some(keyBody);
+// Whether one of `keys` (privateKeysIn) is the private_key value of a service account: its type is in the
+// same JSON object, with no brace between them.
+const ACCOUNT_KEY = /private_key\\*"\s*:\s*\\*"$/;
+const accountKey = (text, keys) => keys.some(({ start, end }) => {
+  if (!ACCOUNT_KEY.test(text.slice(Math.max(0, start - 80), start))) return false;
+  const from = Math.max(text.lastIndexOf('{', start), text.lastIndexOf('}', start)) + 1;
+  const size = text.slice(end).search(/[{}]/);
+  return SERVICE_ACCOUNT.test(text.slice(from, size < 0 ? undefined : end + size));
+});
 
 // The kinds of key free text holds (a worker's transcript), each once: the known prefix of each word
 // whose body after it is shaped like that provider's generated key (strict keyWord: a transcript names
 // hosts like sk-learn-inference, test fixtures like ghs_INSTALLATION and bare webhook prefixes, which an
-// env file's stray line would not), `private key` for a PEM private key with key material (pemKeyBody) and `service account` for a
-// service account file whose private_key holds some. Never more of a key than its prefix, so the
-// answer can be shown and logged.
-// A service account's private_key (or private_key_id) field, its quotes escaped any number of times;
-// keyPrefixesIn and keyMaterialIn both read the field by it.
-const ACCOUNT_KEY = /private_key(?:_id)?\\*"\s*:\s*\\*"([^"]*)/g;
-const accountPem = (raw) => [...raw.matchAll(ACCOUNT_KEY)].some((m) => m[1].startsWith('-----BEGIN ') && pemKeyBody(raw.slice(m.index)));
+// env file's stray line would not), `private key` for a whole PEM private key (privateKeysIn) and
+// `service account` for one that is a service account's (accountKey). Never more of a key than its
+// prefix, so the answer can be shown and logged.
 export function keyPrefixesIn(text) {
   const raw = String(text ?? '');
   const out = new Set();
-  if (pemKeyBody(raw)) out.add('private key');
-  if (SERVICE_ACCOUNT.test(raw) && accountPem(raw)) out.add('service account');
-  for (const w of words(raw)) {
+  const keys = privateKeysIn(raw);
+  if (keys.length) out.add('private key');
+  if (accountKey(raw, keys)) out.add('service account');
+  for (const w of strictWords(raw)) {
     const p = keyWord(w, true);
     if (p) out.add(p);
   }
@@ -235,31 +426,67 @@ export function keyPrefixesIn(text) {
 // The words of free text that keyPrefixesIn names a key by, whole: key material.
 // Never shown, logged or kept.
 function keyWordsIn(text) {
-  return [...new Set(words(String(text ?? '')).filter((w) => keyWord(w, true)))];
+  return [...new Set(strictWords(String(text ?? '')).filter((w) => keyWord(w, true)))];
 }
 // The key material alone in free text of any shape (a grep's, a diff's, a pipeline's output), for looking
 // for it in a repo: { material, vague }. Each key word less what the text joined to its end (an escaped
-// newline, a `:12`, a full stop); each PEM body's base64 runs, less a diff's leading `+`, up to the first
-// line with none, since a body printed with no END line runs on into whatever was printed next; and a
-// service account's private_key values, or its type where it printed no key. A generated key's run holds a
-// digit and letters of both cases, so a body's other runs (a path, an identifier) are left out where it has
-// one. `vague` is those of `material` that only a body with none gave: nothing says which of them are a key.
-// Never shown, logged or kept.
+// newline, a `:12`, a full stop); and each whole private key's own text as it was printed (keyStretches), every
+// key a body holds (a diff's old one and its new one), so
+// nothing printed before, beside or after it is: a grep's path, a diff's `+`, what the next command printed
+// where there is no END line. A passphrase-locked PKCS#1 or SEC1 key states no size, so for one (alone or in a
+// diff beside another key, or two in one diff) its body's
+// base64 runs are taken instead: every line's after the first DEK-Info header but the headers' own, each after
+// its line's last `:` or `-`, less a diff's leading `+`, from the first line with one up to the next with none; a generated key's run holds a digit and letters of both cases, so the body's other
+// runs (a path, an identifier) are left out where it has one. Either is looked for in pieces, cut where JSON
+// wrote a `+` or `/` escaped (CUT), so each is in the repo's copy whether that one is escaped or not; a piece
+// under PIECE_MIN is in too much to tell a key by. `vague` is those of `material` that only a locked body
+// with no generated run gave: nothing says which of them are a key. Never shown, logged or kept.
 const GENERATED = /^(?=.*\d)(?=.*[a-z])(?=.*[A-Z])/;
+const CUT = '\x01';
+const PIECE_MIN = 8;
+const BASE64_RUN = new RegExp(`[A-Za-z0-9+/${CUT}]{16,}={0,2}`, 'g');
+const cutWritten = (s) => s.replace(WRITTEN, (w) => (/[+/]/.test(unwritten(w)) ? CUT : ' '));
+// The stretches of printed `text` that are key `key`'s own (base64): in each run of base64, each stretch of
+// PIECE_MIN characters or more that the key holds, at its longest. One starts where the run's next PIECE_MIN
+// characters are the key's (`grams`), so the work is a lookup per character but on the key's own lines. A run
+// is read less the `+` and `/` a tool joins to the start of a line (a diff's `+`, a `//` comment): base64
+// itself, they can be the key's own characters from the line before, which no copy of it holds there, and a
+// key line that starts with one is still found by the rest of it.
+function keyStretches(text, key) {
+  const grams = new Set();
+  for (let i = 0; i + PIECE_MIN <= key.length; i++) grams.add(key.slice(i, i + PIECE_MIN)); // cut-ok: base64 only
+  const out = [];
+  for (const run of text.split(/[^A-Za-z0-9+/=]+/).map((r) => r.replace(/^[+/]+/, ''))) {
+    if (run.length >= PIECE_MIN && key.includes(run)) { out.push(run); continue; }
+    for (let from = 0; from + PIECE_MIN <= run.length;) {
+      if (!grams.has(run.slice(from, from + PIECE_MIN))) { from++; continue; } // cut-ok: base64 only
+      let to = from + PIECE_MIN;
+      while (to < run.length && key.includes(run.slice(from, to + 1))) to++; // cut-ok: base64 only
+      out.push(run.slice(from, to)); // cut-ok: base64 only
+      from = to;
+    }
+  }
+  return out;
+}
 export function keyMaterialIn(text) {
   const raw = String(text ?? '').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
   const out = new Set(keyWordsIn(raw).map((w) => /^(?:https:\/\/)?[^\\:@]*/.exec(w)[0].replace(/[^A-Za-z0-9_=-]+$/, '')));
   const unsure = new Set();
-  for (const lines of pemBodies(raw).filter(keyBody)) {
-    const from = lines.findIndex((l) => l.length);
-    const to = lines.findIndex((l, i) => i > from && !l.length);
-    const runs = lines.slice(from, to < 0 ? undefined : to).flat().map((r) => r.replace(/^\+/, ''));
-    const keys = runs.filter((r) => GENERATED.test(r));
-    for (const r of keys.length ? keys : runs) (keys.length ? out : unsure).add(r);
-  }
-  if (SERVICE_ACCOUNT.test(raw)) {
-    const keys = [...raw.matchAll(ACCOUNT_KEY)].flatMap((m) => m[1].replace(/\\+[nr]/g, '\n').match(BASE64_RUN) ?? []);
-    for (const r of keys.length ? keys : ['service_account']) out.add(r);
+  for (const { body, keys } of privateKeysIn(raw)) {
+    const text = pemLines(cutWritten(body)).join('\n');
+    for (const key of keys.filter(Boolean)) for (const s of keyStretches(text, key)) out.add(s);
+    if (!keys.includes('')) continue;
+    const runs = [];
+    const printed = text.split('\n');
+    for (const l of printed.slice(Math.max(0, printed.findIndex((p) => LOCKED_HEADERS[1].test(p))))) {
+      if (LOCKED_HEADERS.some((h) => h.test(l))) continue;
+      const own = unprefixed(l).match(BASE64_RUN) ?? [];
+      if (!own.length && runs.length) break;
+      runs.push(...own.map((r) => r.replace(/^\+/, '')));
+    }
+    const generated = runs.filter((r) => GENERATED.test(r));
+    const pieces = (generated.length ? generated : runs).flatMap((r) => r.split(CUT)).filter((p) => p.length >= PIECE_MIN);
+    for (const p of pieces) (generated.length ? out : unsure).add(p);
   }
   const vague = [...unsure].filter((r) => !out.has(r));
   return { material: [...out, ...vague], vague };
@@ -300,6 +527,13 @@ const closes = (line, q) => {
   }
   return false;
 };
+
+// The one key a worktree's env file keeps (see the header): CLERK_SECRET_KEY set to a development key
+// alone, quoted or not, on its own line. The same test as desk-env.mjs isClerkDevKey. Anything more on
+// the line (a comment, a second value) and it goes as any key does.
+const WORKER_DEV_KEY = /^CLERK_SECRET_KEY$/;
+const CLERK_DEV_VALUE = /^(["']?)sk_test_[A-Za-z0-9_-]+\1$/;
+const keptDevKey = (name, value, block) => block.length === 1 && WORKER_DEV_KEY.test(name) && CLERK_DEV_VALUE.test(value.trim());
 
 // The file's text with every key variable left out, a multi-line quoted value whole, and the names
 // left out. A comment stands where each was, so a reader sees the variable exists and why it is empty.
@@ -370,7 +604,8 @@ export function stripEnvText(text) {
       return !!a && isSecret(a[1], a[2]);
     });
     // The whole value is checked, so a private key, service account or key prefix on a later line is seen.
-    const key = inner || isSecret(name, [value, ...block.slice(1)].join('\n'));
+    const key = !inner && keptDevKey(name, value, block) ? false
+      : inner || isSecret(name, [value, ...block.slice(1)].join('\n'));
     body = !key ? false : pemOpen(block.join('\n')) ? 'pem' : 'var';
     // A key with no value on its own line (`SIGNING_KEY=`) runs on to the next: its value is there.
     continued = key && block.length === 1 && !value.trim();

@@ -3,7 +3,7 @@
 // table, each process's working directory, the slot leases with-lock.sh takes from the lease broker,
 // and the holder files it leaves in the lock dir.
 import { readFileSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { clipText } from './cut-text.mjs';
 import { psRows } from './desk-env.mjs';
@@ -12,23 +12,37 @@ import { since } from './gate.mjs';
 import { leaseDir, readStore, storeFile } from './leases.mjs';
 import { tilde } from './logins.mjs';
 
-// Every process's working directory, as [{pid, cmd, cwd}], read once: lsof, else Linux's /proc.
-// Null when neither can be read.
+// Every process's working directory, as [{pid, cmd, cwd}], read once (again with `fresh`, for a
+// long-running process): lsof, else Linux's /proc. Null when neither can be read.
 let CWDS;
-export function processCwds() {
-  if (CWDS !== undefined) return CWDS;
-  CWDS = null;
-  const r = spawnSync('lsof', ['-n', '-w', '-d', 'cwd', '-Fpcn'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-  if (!r.error) {
-    // lsof exits 1 when it could not read some process, which still leaves the rest.
-    CWDS = [];
-    let cur = null;
-    for (const l of (r.stdout ?? '').split('\n')) {
-      if (l[0] === 'p') { cur = { pid: Number(l.slice(1)), cmd: '' }; } else if (l[0] === 'c' && cur) cur.cmd = l.slice(1);
-      else if (l[0] === 'n' && cur) CWDS.push({ ...cur, cwd: l.slice(1) });
-    }
-    return CWDS;
+const LSOF = ['-n', '-w', '-d', 'cwd', '-Fpcn'];
+// lsof -Fpcn's answer as [{pid, cmd, cwd}]. lsof exits 1 when it could not read some process, which
+// still leaves the rest, so its exit is not read.
+function lsofCwds(stdout) {
+  const out = [];
+  let cur = null;
+  for (const l of String(stdout ?? '').split('\n')) {
+    if (l[0] === 'p') { cur = { pid: Number(l.slice(1)), cmd: '' }; } else if (l[0] === 'c' && cur) cur.cmd = l.slice(1);
+    else if (l[0] === 'n' && cur) out.push({ ...cur, cwd: l.slice(1) });
   }
+  return out;
+}
+// processCwds({ fresh: true }) without blocking the caller's thread while lsof reads the whole machine
+// (desk-ui's server, which polls it): lsof run as a child it waits on, else /proc as processCwds reads it.
+export function processCwdsAsync() {
+  return new Promise((resolve) => {
+    execFile('lsof', LSOF, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }, (err, stdout) => {
+      if (err && typeof err.code !== 'number') return resolve(processCwds({ fresh: true }));
+      CWDS = lsofCwds(stdout);
+      return resolve(CWDS);
+    });
+  });
+}
+export function processCwds({ fresh = false } = {}) {
+  if (CWDS !== undefined && !fresh) return CWDS;
+  CWDS = null;
+  const r = spawnSync('lsof', LSOF, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  if (!r.error) return (CWDS = lsofCwds(r.stdout));
   try {
     CWDS = readdirSync('/proc').filter((d) => /^\d+$/.test(d)).flatMap((d) => {
       try {
@@ -93,7 +107,7 @@ function slotLeases(locks = 'test') {
 // The locks' holders, as [{pids, at}]: their slot leases (above), read first, then their holder files:
 // each mkdir slot's `pid` (the wrapper and its command) and each flock slot's `.pid` (the command
 // with-lock.sh exec'd into), with when each was written (ms), the light lock's express lane
-// (`desk-light.lock.express`) among them. With the slot lease kind off, only the files name anyone; in
+// (`desk-light.lock.express`) and the test lock's repair lane (`desk-test.lock.repair`) among them. With the slot lease kind off, only the files name anyone; in
 // shadow both name the same run.
 function holderFiles(dir, locks = 'test') {
   return [...slotLeases(locks), ...slotFiles(dir, LOCK_FILES[locks]).filter((f) => f.at != null)];
@@ -101,12 +115,12 @@ function holderFiles(dir, locks = 'test') {
 // The slot files of lock `lock` (a name, or an alternation of names) in `dir`, as [{ file, pids, at }]:
 // each mkdir slot (`<slot>.d`, its `pid` naming the wrapper and its command) and each flock slot's holder
 // file (`<slot>.pid`, the command with-lock.sh exec'd into), with the pids it names and when it was
-// written (ms); `at` null where it does not read. `express` keeps the light lock's express lane among
-// them. [] when the dir cannot be read.
+// written (ms); `at` null where it does not read. `express` keeps the light lock's express lane and the
+// test lock's repair lane among them. [] when the dir cannot be read.
 function slotFiles(dir, lock, { express = true } = {}) {
   let names = [];
   try { names = readdirSync(dir); } catch { return []; }
-  const slot = new RegExp(`^${lock}\\.lock(\\.\\d+${express ? '|\\.express' : ''})?\\.(d|pid)$`);
+  const slot = new RegExp(`^${lock}\\.lock(\\.\\d+${express ? '|\\.express|\\.repair' : ''})?\\.(d|pid)$`);
   return names.filter((n) => slot.test(n)).map((n) => {
     const file = join(dir, n), pidFile = n.endsWith('.d') ? join(file, 'pid') : file;
     try {
@@ -130,7 +144,7 @@ export function lockHolderStamps(dir, { locks = 'test' } = {}) {
 }
 
 // The lock files of slot pool `pool` that a live run holds, as [{ file, pids, pid }] (slotFiles, the
-// light lock's express lane left out: it sits outside the pool). A file holds while a pid it names runs,
+// light lock's express lane and the test lock's repair lane left out: each sits outside its pool). A file holds while a pid it names runs,
 // is not a zombie and started by when the file was written (`pid` is that one), so a holder that has
 // exited, or whose pid was reused since, holds nothing. A mkdir slot naming no pid, its pid file not yet
 // written or empty, holds for its first minute (`pid` null), as with-lock.sh's own take() reads it; a
@@ -229,8 +243,11 @@ export function inSlot(pid, { procs, holders, ages, stamps, now = Date.now() }) 
 // else null. A holder file's pid counts only for a process still working in the worktree, so a stale
 // file whose pid has been reused elsewhere names nothing here. 'unknown' when ps cannot be read: no
 // list is not an empty one, so the pass holds the worker as it would a suite, up to the same ceiling.
+// 'cwds-unread' when the process-cwd list cannot be read: the pass holds nothing for it, as for null,
+// but can say the read failed rather than that no wait was found.
 export function suiteWait(worktree, { procs, cwds, holders }) {
-  if (!worktree || !cwds) return null;
+  if (!worktree) return null;
+  if (!cwds) return 'cwds-unread';
   if (!procs) return 'unknown';
   const here = new Set(dirUsers(worktree, [], cwds).map((c) => c.pid));
   let waiting = false;
@@ -253,6 +270,30 @@ export function lockWaiters({ procs, holders, locks = 'test' }) {
   return waitingRuns(procs, holders, locks).length;
 }
 
+// The worker a run is, as a function of its pid and cwd: the worktree it works in, under the `worktrees`
+// directory of one of `repos`, so one worker's queued suites are one; a run anywhere else (a main
+// checkout, which several sessions share, or a cwd not read) is its own.
+function runWorker(repos) {
+  const roots = repos.flatMap((r, i) => {
+    if (!r.worktrees) return [];
+    let real = r.worktrees;
+    try { real = realpathSync(r.worktrees); } catch { /* as given */ }
+    return [...new Set([r.worktrees, real])].map((dir) => ({ i, dir }));
+  });
+  return (pid, cwd) => {
+    const at = cwd && roots.find((r) => cwd.startsWith(`${r.dir}/`));
+    return at ? `${at.i}/${cwd.slice(at.dir.length + 1).split('/')[0]}` : `pid ${pid}`;
+  };
+}
+// How many workers those waiting runs belong to (runWorker): what a pass holds new starts on, since each
+// worker's next runs wait behind its own. `repos` as lockRunsByRepo takes them. Every run counts where the
+// working directories cannot be read, and null when ps cannot.
+export function lockWaitingWorkers(repos, { procs, holders, cwds, locks = 'test' }) {
+  if (!procs) return null;
+  const workerOf = runWorker(repos);
+  return new Set(waitingRuns(procs, holders, locks).map((p) => workerOf(p.pid, cwds?.find((c) => c.pid === p.pid)?.cwd))).size;
+}
+
 // The repo a run working in `cwd` is in, as a function of cwd: `repos` [{name, dirs}] as lockRunsByRepo
 // takes them, the first that holds it, else `other` (a cwd not read included).
 export function runRepo(repos) {
@@ -261,7 +302,8 @@ export function runRepo(repos) {
 }
 
 // The runs holding or waiting on the test lock (or `locks`), counted by the repo each works in, as a Map
-// of name to count: `repos` is [{name, dirs}] (each repo's main checkout and worktrees directory), and a
+// of name to count: `repos` is [{name, dirs, worktrees}] (each repo's main checkout and worktrees
+// directory, then the latter alone, whose worktrees' runs each count once: runWorker), and a
 // run in none of them counts under `other`. `held` from lockHolderRuns. Null when ps or the processes'
 // working directories cannot be read, so whose runs they are is unknown.
 export function lockRunsByRepo(repos, { procs, holders, cwds, held = [], locks = 'test' }) {
@@ -271,8 +313,10 @@ export function lockRunsByRepo(repos, { procs, holders, cwds, held = [], locks =
   // and waits, under the same pid (runOf), and is one of its repo's runs, not two.
   const runs = new Map(held.map((r) => [r.pid, r.cwd]));
   for (const p of waitingRuns(procs, holders, locks)) if (!runs.has(p.pid)) runs.set(p.pid, cwds.find((c) => c.pid === p.pid)?.cwd ?? null);
+  const workerOf = runWorker(repos);
+  const workers = new Map([...runs].map(([pid, cwd]) => [workerOf(pid, cwd), cwd]));
   const counts = new Map();
-  for (const cwd of runs.values()) { const n = repoOf(cwd); counts.set(n, (counts.get(n) ?? 0) + 1); }
+  for (const cwd of workers.values()) { const n = repoOf(cwd); counts.set(n, (counts.get(n) ?? 0) + 1); }
   return counts;
 }
 
@@ -351,15 +395,16 @@ export const holdersText = (runs) => holdersTextOf(runs.map(holderOf));
 
 // How many suite-bound workers repo `self` may start this pass on the test lock (`room`), and whether
 // it is held (`holds`, no room). The hold point `at` is `slots` x `factor`; the queue is `deep` with
-// `waiting` runs at or over it. Deep, each active repo (one with a run holding or waiting on the lock,
-// `self` always counted) gets share = ceil(at / active) runs, and `self` may start share - own, own its
-// runs in `counts` (lockRunsByRepo). Below the hold, at - waiting may start, so a pass cannot overshoot
+// `waiting` at or over it: the workers waiting (lockWaitingWorkers), where `runs` is how many runs they
+// have queued, else the runs themselves. Deep, each active repo (one with a run holding or waiting on the lock,
+// `self` always counted) gets share = ceil(at / active), and `self` may start share - own, own its
+// count in `counts` (lockRunsByRepo). Below the hold, at - waiting may start, so a pass cannot overshoot
 // it. `counts` null (unread) gives no room while deep. `waiting` null is a queue not read, which holds
 // nothing. `held` (lockHolderRuns) names who holds the lock, so a batch held behind it shows what it
 // waits on. `lock` is the lock the reading is of, `test` or `light`, as its line names it. The reading
 // keeps what its line is made of (queueLine): slots, factor, active (repos counted in the share),
 // runsByRepo ([[name, count]], most first; null unread) and holders (holderOf each of `held`).
-export function lockQueue({ waiting, slots, factor, held = [], counts, self, lock = 'test' }) {
+export function lockQueue({ waiting, runs = null, slots, factor, held = [], counts, self, lock = 'test' }) {
   const at = slots * factor;
   const holders = held.map(holderOf);
   if (waiting == null) {
@@ -377,7 +422,7 @@ export function lockQueue({ waiting, slots, factor, held = [], counts, self, loc
     if (deep) room = Math.max(0, share - own);
     runsByRepo = [...counts].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0]));
   }
-  const r = { lock, deep, holds: room <= 0, room, share, own, unread: false, waiting, at, slots, factor, active, runsByRepo, holders };
+  const r = { lock, deep, holds: room <= 0, room, share, own, unread: false, waiting, ...(runs == null ? {} : { runs }), at, slots, factor, active, runsByRepo, holders };
   return { ...r, line: queueLine(r) };
 }
 
@@ -386,11 +431,11 @@ export function queueLine(q) {
   if (q.unread) return `${q.lock} lock queue: not read (ps could not be read), so workers start as they would without it`;
   let byRepo = '; whose runs they are is unknown (working directories could not be read)';
   if (q.runsByRepo) {
-    byRepo = `; runs by repo: ${q.runsByRepo.map(([n, c]) => `${n} ${c}`).join(', ') || 'none'}`;
+    byRepo = `; ${q.runs == null ? 'runs' : 'workers'} by repo: ${q.runsByRepo.map(([n, c]) => `${n} ${c}`).join(', ') || 'none'}`;
     if (q.deep) byRepo += `; this repo's share ceil(${q.at} / ${q.active}) = ${q.share}, ${q.own} its own`;
   }
   const by = q.holders.length ? `; held by ${holdersTextOf(q.holders)}` : '';
-  return `${q.lock} lock queue: ${q.waiting} run(s) waiting on its ${q.slots} slot(s), ${q.deep ? 'at or over' : 'under'} the hold at ${q.slots} x ${q.factor} = ${q.at}${byRepo}${by}`;
+  return `${q.lock} lock queue: ${q.runs == null ? `${q.waiting} run(s)` : `${q.waiting} worker(s)${q.runs === q.waiting ? '' : `, with ${q.runs} run(s),`}`} waiting on its ${q.slots} slot(s), ${q.deep ? 'at or over' : 'under'} the hold at ${q.slots} x ${q.factor} = ${q.at}${byRepo}${by}`;
 }
 
 // The gate over the lock queues a repo's suite-bound workers would join (lockQueue readings; a null is

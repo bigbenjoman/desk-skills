@@ -26,6 +26,20 @@ test-lock and test-worker cap, and asking the same four back. Re-send when a new
 What a peer says it holds beats anything you can measure, and a peer's heads-up ("full suite in five
 minutes") is the only warning before a 10GB spike.
 
+**When another project needs the computer for a while** (a release, a long build), hold new local
+workers with `desk-env hold <until>`: `HH:MM` (the next such local time), an ISO time, or a duration
+such as `+30m`. No repo's pass starts a local worker before then, resumes and base workers included;
+running workers carry on, and cloud sessions are not held. The first pass after the end says the hold
+ended and starts workers as before; `desk-env hold off` lifts it sooner, and `desk-env hold status`
+says whether one is in place. A hold with no end time is refused. desk-q shows it on every screen,
+and the repo-stalled check does not list the stop it makes; a failing health check or a stopped
+supervisor is still listed. A machine worker cap set by hand (`desk-env machine set
+autopilot-concurrency=<n>`) that leaves no slot is a stop on purpose too: the repo-stalled check does
+not list it, the pass's why-idle line names the cap and its override note, and a promised flow
+that needs a spawn reads `n/a` where the pass it held refused each ticket the flow was called for a
+local slot. A call for any other ticket is still listed: one sent to its live cloud session, one
+waiting for a cloud session, or one another batch owes. A cap worker-cap-adjust lowered, or the memory ceiling, is still listed.
+
 **Lease your port range at Stage 0b, before any worker spawns**, by the port lease kind's mode
 (`desk-env lease mode port`):
 

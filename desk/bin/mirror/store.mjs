@@ -2,8 +2,10 @@
 // only by the mirror daemon (mirror.mjs), read by anything; the requests folder alone is written by
 // any process (client.mjs), asking the daemon to fetch a PR again.
 //
-//   <root>/mirror.json             { pid, started_at, cycle_at, on, commit }: the daemon now running,
-//                                  rewritten every cycle (its heartbeat)
+//   <root>/mirror.json             { pid, started_at, cycle_at, on, commit, events }: the daemon now running,
+//                                  rewritten every cycle (its heartbeat); `events` while it reads a relay
+//                                  queue (events.mjs summary: { mode, since, why, heartbeat_at, queue_error,
+//                                  reconcile_at, reconciles_last_hour, missed_last_hour, hints })
 //   <root>/buckets.json            { <resource>: { limit, remaining, reset, at, resume_at } } from the
 //                                  rate-limit headers of the mirror's own answers, the gh login's under
 //                                  the resource's name and an App installation's as <resource>@<owner>:
@@ -17,7 +19,8 @@
 //                                    snapshot_cost, snapshot_calls, running, synced_at, page,
 //                                    page_successes, snapshot_failures, snapshot_failed_since,
 //                                    snapshot_error, backoff_ms, backoff_until, cadence, cadence_ms,
-//                                    spent, over_budget }: list_pending while a
+//                                    spent, over_budget, base_tip }: base_tip { ref, sha, at, source }
+//                                  the default branch's tip from the last relay push hint; list_pending while a
 //                                  changed list has not been snapshotted; `cadence` why the snapshot is
 //                                  due as often as it is, every cadence_ms ('checks running', 'idle', 'no
 //                                  open PRs' or 'over budget'); `spent` [[at, points]] the GraphQL points
@@ -30,7 +33,12 @@
 //                                  gone on the first success
 //   <root>/<slug>/prs.json         { at, prs: { <n>: { value, fetched_at, source, fingerprint, full_at } } }:
 //                                  full_at when the PR's checks, reviews and threads were last read
-//                                  rather than kept from the copy before (mirror.mjs FULL_EVERY_MS)
+//                                  rather than kept from the copy before (mirror.mjs FULL_EVERY_MS); a
+//                                  value read whole holds comments { total, complete, list, dirty }, its
+//                                  conversation comments (commentOf), `dirty` the time a relay hint said
+//                                  they changed until they are read again
+//   <root>/<slug>/issues.json      { at, login, etag, list: [{ number, title, url, createdAt }] }: the
+//                                  repo's open ci-main-red issues assigned to `login`, confirmed at `at`
 //   <root>/<slug>/closed.json      { prs: { <n>: { value, fetched_at, source, fingerprint } } }: PRs fetched
 //                                  on request that are closed or merged (value null: GitHub has no such PR)
 //   <root>/<slug>/seq              the repo's sequence number, bumped on every change to its PRs
@@ -81,6 +89,7 @@ export const readApp = (root = mirrorRoot()) => readJson(join(root, 'app.json'))
 export const readRepo = (slug, root = mirrorRoot()) => readJson(join(repoDir(slug, root), 'repo.json'));
 export const readPrs = (slug, root = mirrorRoot()) => readJson(join(repoDir(slug, root), 'prs.json'));
 export const readClosed = (slug, root = mirrorRoot()) => readJson(join(repoDir(slug, root), 'closed.json'));
+export const readIssues = (slug, root = mirrorRoot()) => readJson(join(repoDir(slug, root), 'issues.json'));
 export function readSeq(slug, root = mirrorRoot()) {
   try { return Number(readFileSync(join(repoDir(slug, root), 'seq'), 'utf8').trim()) || 0; } catch { return 0; }
 }
@@ -91,6 +100,7 @@ export const writeApp = (v, root = mirrorRoot()) => writeJsonAtomic(join(root, '
 export const writeRepo = (slug, v, root = mirrorRoot()) => writeJsonAtomic(join(repoDir(slug, root), 'repo.json'), v);
 export const writePrs = (slug, v, root = mirrorRoot()) => writeJsonAtomic(join(repoDir(slug, root), 'prs.json'), v);
 export const writeClosed = (slug, v, root = mirrorRoot()) => writeJsonAtomic(join(repoDir(slug, root), 'closed.json'), v);
+export const writeIssues = (slug, v, root = mirrorRoot()) => writeJsonAtomic(join(repoDir(slug, root), 'issues.json'), v);
 
 export const requestsDir = (root = mirrorRoot()) => join(root, 'requests');
 const requestFile = (slug, number, root) => join(requestsDir(root), `${slug}@${Number(number)}.json`);
@@ -173,17 +183,24 @@ export function threadOf(t) {
 // submitted_at, commit }.
 export const reviewOf = (r) => ({ id: r?.id ?? null, author: r?.author?.login ?? null, state: r?.state ?? null, body: r?.body ?? null,
   submitted_at: r?.submittedAt ?? null, commit: r?.commit?.oid ?? null });
+// A PR's conversation comment, as the mirror asks for it and keeps it (commentOf): the fields `gh pr view
+// --json comments` gives, bar the viewer's own and reactions.
+export const COMMENT_NODE = 'id author { login } authorAssociation body createdAt includesCreatedEdit isMinimized minimizedReason url';
+export const commentOf = (c) => ({ id: c?.id ?? null, author: c?.author?.login ?? null, association: c?.authorAssociation ?? null, body: c?.body ?? '',
+  created_at: c?.createdAt ?? null, edited: !!c?.includesCreatedEdit, minimized: !!c?.isMinimized, minimized_reason: c?.minimizedReason ?? null, url: c?.url ?? null });
 
 const short = (v) => createHash('sha256').update(JSON.stringify(v)).digest('hex').slice(0, 8);
 // A PR's fingerprint, `<head>.<checks>.<reviews>.<threads>`: its head commit, then a short hash of each
 // of its check rollup, its reviews and its review threads, so two reads of one PR differ exactly where
 // one of those four did. Each review counts by its id and submit time too, so a second review by the same
-// author in the same state changes it.
+// author in the same state changes it, and each thread by its id, whether it is resolved and its latest
+// comment's time, so a reply changes it.
 export function fingerprint(pr) {
   const checks = [pr?.checks?.state ?? null, pr?.checks?.complete ?? null,
     (pr?.checks?.contexts ?? []).map((c) => `${c.name}:${c.status}:${c.conclusion}`).sort()];
   const reviews = [pr?.review_decision ?? null, (pr?.reviews ?? []).map((r) => `${r.author}:${r.state}:${r.id ?? ''}:${r.submitted_at ?? ''}`).sort()];
-  const threads = [pr?.threads?.total ?? null, pr?.threads?.unresolved ?? null, pr?.threads?.complete ?? null];
+  const threads = [pr?.threads?.total ?? null, pr?.threads?.unresolved ?? null, pr?.threads?.complete ?? null,
+    (pr?.threads?.list ?? []).map((t) => `${t.id}:${t.resolved ? 1 : 0}:${t.latest?.at ?? ''}`).sort()];
   return `${String(pr?.head_sha ?? '').slice(0, 12)}.${short(checks)}.${short(reviews)}.${short(threads)}`;
 }
 
@@ -244,7 +261,7 @@ export function repoStale(slug, { root = mirrorRoot(), now = Date.now(), live = 
   return null;
 }
 
-// One stored PR as a process reads it: { value, fetched_at, source, age_s, stale, why, fingerprint },
+// One stored PR as a process reads it: { value, fetched_at, source, age_s, stale, why, fingerprint, gone },
 // or null when the mirror holds no PR `number` for the repo, open or fetched on request. `stale` is
 // true when the repo is (repoStale), a process has asked for a copy newer than this one (after a
 // write), or the PR was last fetched over STALE_MS ago (never, for a merged one), `why` saying which.
@@ -261,19 +278,24 @@ const oldWhy = (slug, age, root) => {
 export function prAnswer(slug, number, p, { root = mirrorRoot(), now = Date.now(), live = alive } = {}) {
   const age = Math.max(0, Math.round((now - Date.parse(p.fetched_at)) / 1000));
   const asked = readRequest(slug, number, root);
-  const why = repoStale(slug, { root, now, live })
-    ?? (asksPast(asked, p) ? `asked at ${asked.at} (${asked.why}) for a copy newer than this one` : null)
+  const before = repoStale(slug, { root, now, live })
+    ?? (asksPast(asked, p) ? `asked at ${asked.at} (${asked.why}) for a copy newer than this one` : null);
+  const why = before
     ?? (p.value === null ? `GitHub has no PR ${number} in this repo` : null)
     ?? (p.value.state !== 'MERGED' && age * 1000 > STALE_MS ? oldWhy(slug, age, root) : null);
-  return { value: p.value, fetched_at: p.fetched_at, source: p.source, age_s: age, stale: why != null, why, fingerprint: p.fingerprint };
+  // `gone`: GitHub's own answer that it has no such PR, in a copy no newer one has been asked for, so a
+  // reader takes it as an answer (a failed read) rather than asking for the same answer again.
+  return { value: p.value, fetched_at: p.fetched_at, source: p.source, age_s: age, stale: why != null, why, fingerprint: p.fingerprint, gone: before == null && p.value === null };
 }
 
 // The mirror's status from disk alone, so it answers at once whether or not a daemon runs: { running,
 // mode ('on', 'off' or 'not running'), heartbeat_at (its last cycle), pid, started_at, why, repos:
 // [{ slug, repo, synced_at, snapshot_at, list_at, seq, requests, snapshot_failing, cadence, cadence_ms,
-// over_budget }] }. `synced_at` is when the repo's copy was last confirmed whole: a snapshot, or an
-// unchanged list with no check running. `snapshot_failing` is snapshotFailing's { error, failures, since,
-// next_try_at }, or null; `cadence`, `cadence_ms` and `over_budget` repo.json's, null where it has none.
+// over_budget, base_tip }], events }. `synced_at` is when the repo's copy was last confirmed whole: a
+// snapshot, an unchanged list with no check running, or a relay events cycle. `snapshot_failing` is
+// snapshotFailing's { error, failures, since, next_try_at }, or null; `cadence`, `cadence_ms`,
+// `over_budget` and `base_tip` repo.json's, null where it has none; `events` mirror.json's, null with
+// no relay queue read.
 export function status({ root = mirrorRoot(), now = Date.now(), live = alive } = {}) {
   const m = readMirror(root), running = daemonRunning(m, { now, live });
   const asked = readRequests(root);
@@ -282,17 +304,19 @@ export function status({ root = mirrorRoot(), now = Date.now(), live = alive } =
   const repos = dirs.map((slug) => [slug, readRepo(slug, root)]).filter(([, r]) => r).map(([slug, r]) => ({
     slug, repo: r.repo ?? null, synced_at: r.synced_at ?? r.snapshot_at ?? null, snapshot_at: r.snapshot_at ?? null, list_at: r.list_at ?? null,
     seq: readSeq(slug, root), requests: asked.filter((q) => q.slug === slug).length, snapshot_failing: snapshotFailing(r, now),
-    cadence: r.cadence ?? null, cadence_ms: r.cadence_ms ?? null, over_budget: r.over_budget ?? null,
+    cadence: r.cadence ?? null, cadence_ms: r.cadence_ms ?? null, over_budget: r.over_budget ?? null, base_tip: r.base_tip ?? null,
   }));
   const why = running ? null : m ? `no mirror daemon is running; its last heartbeat was ${m.cycle_at}` : 'no mirror daemon has run on this computer';
-  return { running, mode: running ? (m.on === false ? 'off' : 'on') : 'not running', heartbeat_at: m?.cycle_at ?? null, pid: m?.pid ?? null, started_at: m?.started_at ?? null, why, repos };
+  return { running, mode: running ? (m.on === false ? 'off' : 'on') : 'not running', heartbeat_at: m?.cycle_at ?? null, pid: m?.pid ?? null, started_at: m?.started_at ?? null, why, repos,
+    events: running ? m.events ?? null : null };
 }
 
 // The daemon's sleep between cycles: resolves true REQUEST_SETTLE_MS after a request arrives, so a
 // burst of them is served at once, or false when `ms` passes first. With `since`, a request already
-// waiting that was written at or after it wakes the nap too.
+// waiting that was written at or after it wakes the nap too. With `also`, a promise, it settling ends
+// the nap at once, resolving false.
 export const REQUEST_SETTLE_MS = 1000;
-export function napUntilAsked(ms, root = mirrorRoot(), since = null) {
+export function napUntilAsked(ms, root = mirrorRoot(), since = null, also = null) {
   return new Promise((resolve) => {
     let w = null, settle = null, end = null;
     const finish = (asked) => {
@@ -301,6 +325,7 @@ export function napUntilAsked(ms, root = mirrorRoot(), since = null) {
       resolve(asked);
     };
     end = setTimeout(() => finish(false), ms);
+    also?.then(() => finish(false), () => finish(false));
     try {
       mkdirSync(requestsDir(root), { recursive: true });
       const wake = () => { settle ??= setTimeout(() => finish(true), REQUEST_SETTLE_MS); };

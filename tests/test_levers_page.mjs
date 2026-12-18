@@ -152,9 +152,13 @@ function run(html, { hash = '', now = NOW2, store = {}, clipboard = true } = {})
   const wrote = [];
   let selected = 0;
   const copies = [...html.matchAll(/data-copy="([^"]+)" data-label="([^"]+)"/g)].map((m) => node({ 'data-copy': unesc(m[1]), 'data-label': unesc(m[2]), 'aria-label': unesc(m[2]) }, { textContent: 'Copy', parentNode: { querySelector: () => ({}) } }));
-  const all = { '[data-range-view]': views, '[data-range]': buttons, '[data-copy]': copies };
+  // The Changes filters: each change's kind and repos, the kind buttons, the repo picker and the empty note.
+  const changes = [...html.matchAll(/<details class="ce" id="[^"]*" data-kind="(\w+)" data-repos="([^"]*)"( data-ba)?>/g)].map((m) => node({ 'data-kind': m[1], 'data-repos': unesc(m[2]), ...(m[3] ? { 'data-ba': '' } : {}) }));
+  const kinds = [...html.matchAll(/<button type="button" data-pick-kind="(\w*)" aria-pressed="(\w+)">/g)].map((m) => node({ 'data-pick-kind': m[1], 'aria-pressed': m[2] }));
+  const one = { '[data-pick-repo]': html.includes('data-pick-repo') ? node({}, { value: '' }) : null, '[data-only-ba]': html.includes('data-only-ba') ? node({}, { checked: false }) : null, '.ch-none': html.includes('ch-none') ? node({ hidden: '' }) : null };
+  const all = { '[data-range-view]': views, '[data-range]': buttons, '[data-copy]': copies, '.ce': changes, '[data-pick-kind]': kinds };
   const body = node({});
-  const document = { getElementById: (id) => el[id], body, querySelectorAll: (q) => all[q] ?? [], querySelector: () => null, createRange: () => ({ selectNodeContents() {} }) };
+  const document = { getElementById: (id) => el[id], body, querySelectorAll: (q) => all[q] ?? [], querySelector: (q) => one[q] ?? null, createRange: () => ({ selectNodeContents() {} }) };
   const saved = { ...store };
   let replaced = null;
   const window = {
@@ -165,7 +169,7 @@ function run(html, { hash = '', now = NOW2, store = {}, clipboard = true } = {})
   const navigator = { clipboard: { writeText: (s) => { wrote.push(s); return clipboard ? Promise.resolve() : Promise.reject(new Error('denied')); } } };
   class FixedDate extends Date { static now() { return now; } }
   vm.runInNewContext(script, { document, window, navigator, Date: FixedDate, JSON, Math, Number, Array, String, RegExp, decodeURIComponent, setInterval: () => 0 });
-  return { replaced, views, buttons, copies, saved, wrote, get selected() { return selected; }, age: body.attrs['data-age'], banner: el['age-banner'].innerHTML, words: el['age-words'].textContent, built: el['built-at'].textContent };
+  return { replaced, views, buttons, copies, changes, kinds, filters: one, saved, wrote, get selected() { return selected; }, age: body.attrs['data-age'], banner: el['age-banner'].innerHTML, words: el['age-words'].textContent, built: el['built-at'].textContent };
 }
 
 // AC1: every page is written, each under 300 KB, and none reaches the network.
@@ -248,6 +252,27 @@ function run(html, { hash = '', now = NOW2, store = {}, clipboard = true } = {})
   t('AC4 its tile shows it over', /<a class="card tile bad" href="trends.html"><span class="lb">Fix tries per ticket<\/span><span class="v s-fail">0.30<\/span><span class="st s-fail"><span class="g">✕<\/span>Over the 0.16 limit/.test(h), true);
 }
 
+// The Overview's headline, the verdict card's <h2>.
+const headlineOf = (view) => mainOf(P.renderPages(view)['index.html']).split('<h2 id="vh">')[1]?.split('</h2>')[0] ?? '';
+
+// The headline's figures are last week's, so a problem is its own sentence naming its own period.
+{
+  const headWith = (toDate, lastWeek, rows = []) => {
+    const v = structuredClone(six);
+    v.line = { ...v.line, state: 'working', cheaper_pct: 4, faster_pct: 0, time: 'same' };
+    const fx = v.panels.trends.metrics.fixes;
+    Object.assign(fx.callouts, { to_date: toDate, last_week: lastWeek });
+    fx.baseline.value = 0.15;
+    fx.limit = { ...(fx.limit ?? {}), value: 0.16 };
+    v.panels.guardrails.rows = rows;
+    return headlineOf(v);
+  };
+  t('DS-1661 a to-date breach is said to be to date', headWith(0.30, 0.10), 'Last week, tickets cost 4% less than before levers. To date, fix tries have doubled to 0.30 a ticket, over the 0.16 limit.');
+  t('DS-1661 a last-week breach says last week', headWith(0.10, 0.30), 'Last week, tickets cost 4% less than before levers. Last week, fix tries have doubled to 0.30 a ticket, over the 0.16 limit.');
+  const breached = headWith(0.10, 0.10, [{ status: 'breached', lever: 'memory', repo: 'desk-skills', name: 'acceptance' }]);
+  t('DS-1661 a breached check is its own sentence, never last week\'s', `${breached.startsWith('Last week, tickets cost 4% less than before levers. The ')} ${/went over its limit\.$/.test(breached)}`, 'true true');
+}
+
 // With nothing to name, the verdict never says no ticket merged while the cost tile shows merges.
 {
   const headOf = (line, toDate, why = 'no tickets merged') => {
@@ -256,12 +281,12 @@ function run(html, { hash = '', now = NOW2, store = {}, clipboard = true } = {})
     v.panels.trends.metrics.cost.callouts.to_date = toDate;
     v.panels.trends.metrics.cost.reasons = { ...v.panels.trends.metrics.cost.reasons, to_date: toDate == null ? why : undefined };
     for (const k of Object.keys(v.panels.trends.metrics)) if (k !== 'cost') v.panels.trends.metrics[k].limit = null;
-    const h = mainOf(P.renderPages(v)['index.html']);
-    return h.split('<h2 id="vh">')[1]?.split('</h2>')[0] ?? '';
+    return headlineOf(v);
   };
   const early = { state: 'early', cheaper_pct: undefined, faster_pct: undefined, time: undefined };
   t('verdict: an early trial with merges is too early to tell', headOf(early, 10), 'Too early to tell.');
-  t('verdict: costs within 1% of before levers say so', headOf({ state: 'working', cheaper_pct: 0.4, faster_pct: 0.5, time: 'same' }, 10), 'Tickets cost about what they did before levers.');
+  t('DS-1661 AC1 the headline names last week, the period its figure compares', headOf({ state: 'working', cheaper_pct: -46, faster_pct: 0, time: 'same' }, 10), 'Last week, tickets cost 46% more than before levers.');
+  t('verdict: costs within 1% of before levers say so', headOf({ state: 'working', cheaper_pct: 0.4, faster_pct: 0.5, time: 'same' }, 10), 'Last week, tickets cost about what they did before levers.');
   t('verdict: no merge yet says so', headOf(early, null), 'No ticket has merged since desk started recording, so there is nothing to compare yet.');
   t('verdict: merges with no cost recorded never say no ticket merged', headOf(early, null, 'tickets merged, none with this figure recorded'), 'Tickets have merged, but none has its cost recorded, so there is nothing to compare yet.');
   t('verdict: merges all left out never say no ticket merged', headOf(early, null, 'tickets merged, every one left out of the figures'), 'Tickets have merged, but every one was left out of the cost figures, so there is nothing to compare yet.');
@@ -464,12 +489,14 @@ for (const f of ['index.html', 'trends.html']) {
 }
 
 // A lever waiting on Ben: its page has the decision, each choice with its command and a Copy button.
+// An on/off lever, so its choices are Keep it off and Test it again (effort has arms, not off).
 const NOW3 = Date.parse('2026-11-26T15:18:00.000Z');
-const TL = 'effort';
+const TL = 'review-reuse';
+const TL_STEP = 'undraft.mjs';
 const tripState = ({ evalAt = '2026-11-26T03:00:00.000Z', evalState = 'trial', reverts = [] } = {}) => {
   const m = machine({ repos: [{ slug: DS, gh: 'bigbenjoman/desk-skills', levers: '`auto`' }, { slug: 'acme__ai-agents', gh: 'acme/ai-agents', levers: null }], now: NOW3 });
   const file = join(m.root, DS, 'logs', 'DS-1012.log');
-  const error = 'desk-env effort exited 3: desk-env tree-status: fatal: not a git repository (or any of the parent directories): .git';
+  const error = `${TL_STEP} exited 3: desk-env tree-status: fatal: not a git repository (or any of the parent directories): .git`;
   const at = '2026-11-26T05:30:07.208Z';
   const base = { v: 1, repo: DS, lever: TL };
   w(join(m.root, DS, 'lever-evals.jsonl'), jsonl([{ ...ev(TL, { state: evalState, on: 0, off: 0, min: 40 }), at: evalAt }, { ...ev('codex', { state: 'trial', on: 2, off: 2, min: 40 }), at: evalAt }]));
@@ -487,7 +514,7 @@ const tripState = ({ evalAt = '2026-11-26T03:00:00.000Z', evalState = 'trial', r
   const h = P.renderPages(tripState())[`lever-${TL}.html`];
   const p = h.split(`<section class="decide" id="decide-${TL}-desk-skills"`)[1]?.split('</section>')[0] ?? '';
   t('decision: on the lever’s page, headed with the question', p.includes(`<h3 id="decide-${TL}-desk-skills-h">desk turned ${TL} off in desk-skills. Keep it off, or test it again?</h3>`), true);
-  t('decision: names the ticket, the step and the exit code', p.includes('On DS-1012 a worker ran a command that included <span class="key">desk-env effort</span>, and the command exited 3.'), true);
+  t('decision: names the ticket, the step and the exit code', p.includes(`On DS-1012 a worker ran a command that included <span class="key">${TL_STEP}</span>, and the command exited 3.`), true);
   const cards = [...p.matchAll(/<div class="choice" data-choice="([^"]+)"><div class="stack4"><span class="choice-h">([^<]+)<\/span>.*?<code class="mono cmd">([^<]+)<\/code><button type="button" class="btn out xs copy" data-copy="([^"]+)"/g)].map((m) => `${m[1]}|${m[2]}|${m[3]}|${m[4]}`);
   t('decision: Keep it off and Test it again, each with its command and a Copy button', j(cards), j([`off|Keep it off|levers decide desk-skills ${TL} off|levers decide desk-skills ${TL} off`, `trial|Test it again|levers decide desk-skills ${TL} trial|levers decide desk-skills ${TL} trial`]));
   t('decision: testing again says one more revert keeps it off', p.includes('Starts a new test at 0 of 40 tickets. This is the first time desk turned it off. If desk turns it off again, it stays off until you turn it back on.'), true);
@@ -695,6 +722,28 @@ const withEval = (row) => V.buildView({ ...machine({ repos: autoRepos, now: NOW2
     [twoPage.includes('Bench report 2026-12-03 judges endpoint models against opus: it has 2 arms on Claude (opus, pack-4b) and no --baseline-arm, so the one named opus.</p>'), twoPage.includes('has no baseline arm')].join(' '), 'true false');
   t('DS-1038 a lever that picks no model has no bench section', pages['lever-codex.html'].includes('bench-h"'), false);
   t('DS-1038 with no bench report and nothing waiting, the page has no bench section', P.renderPages({ ...six, panels: { ...six.panels, bench: { reports: [], waiting: [] } } })['lever-worker-model.html'].includes('bench-h"'), false);
+}
+
+// DS-702 AC7: the Changes page's repo filter, as board 6 draws it, beside the kind and before-and-after ones.
+{
+  const page = P.renderPages({ ...withLog, panels: { ...withLog.panels, change_log: { ...withLog.panels.change_log, entries: [
+    { kind: 'pr', at: '2026-12-27T10:21:00.000Z', day: '2026-12-27', repo: 'desk-skills', pr: 1, title: 'one' },
+    { kind: 'pr', at: '2026-12-27T11:21:00.000Z', day: '2026-12-27', repo: 'ai-agents', pr: 2, title: 'two' },
+    { kind: 'claude', at: '2026-12-27T12:21:00.000Z', day: '2026-12-27', repo: 'ai-agents', from: '2.1.1', to: '2.1.2' }] } } })['changes.html'];
+  const options = [...page.matchAll(/<option value="([^"]*)">([^<]*)<\/option>/g)].map((m) => m[2]);
+  t('DS-702 AC7 the repo filter lists All repos, then each repo with a change', j(options.slice(0, 3)), j(['All repos', 'ai-agents', 'desk-skills']));
+  const r = run(page, { now: NOW2 });
+  const shown = () => r.changes.filter((c) => !c.hidden);
+  const repo = r.filters['[data-pick-repo]'];
+  repo.value = 'ai-agents';
+  repo.on.change();
+  t('DS-702 AC7 picking a repo shows only its changes and those to every repo', shown().every((c) => ['', 'ai-agents'].includes(c.getAttribute('data-repos'))) && shown().some((c) => c.getAttribute('data-repos') === 'ai-agents'), true);
+  t('DS-702 AC7 and hides the other repo’s', r.changes.some((c) => c.hidden && c.getAttribute('data-repos') === 'desk-skills'), true);
+  r.kinds.find((b) => b.getAttribute('data-pick-kind') === 'claude').on.click();
+  t('DS-702 AC7 the kind filter narrows it further', shown().length > 0 && shown().every((c) => c.getAttribute('data-kind') === 'claude'), true);
+  repo.value = '';
+  repo.on.change();
+  t('DS-702 AC7 All repos shows every change of the kind picked again', shown().length, r.changes.filter((c) => c.getAttribute('data-kind') === 'claude').length);
 }
 
 // DS-1451 AC5: the codex lever on trial shows its two own checks, each with on against off and its limit.

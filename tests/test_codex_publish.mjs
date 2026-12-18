@@ -2,13 +2,14 @@
 // layer: L2
 // covers: desk/bin/codex-publish.mjs desk/bin/pass/tracker-steps.mjs
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { SANDBOX_WRITE } from '../desk/bin/codex-exec.mjs';
 import {
+  CHECKS_PROFILE,
   addSpecs,
   checkPatch,
   checksEnv,
+  checksProfile,
   checksSandbox,
   codedBy,
   commitMessage,
@@ -23,6 +24,9 @@ import {
   prBody,
   prePushFailure,
   prePushQuestion,
+  probeCommand,
+  probeFault,
+  sandboxQuestion,
   secretQuestion,
   secretsIn,
   setupFiles,
@@ -30,6 +34,7 @@ import {
   titleFrom,
 } from '../desk/bin/codex-publish.mjs';
 import { codexMark, cloudMark, decideTrackerSteps } from '../desk/bin/pass/tracker-steps.mjs';
+import { pemOf, rsaKey } from './lib/private_keys.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -102,10 +107,11 @@ mkdirSync(other);
   t('a long title with none is cut to 200', told({ title: `feat: DS-9 ${'a'.repeat(300)}` }).title.length, 200);
   const gone = j(["(withheld: the ticket's criteria hold what looks like a key)"]);
   t('criteria holding one are all withheld', j(told({ title: 'x', criteria: ['AC1: a', `AC2: ${key}`] }).criteria), gone);
-  const pem = [`-----BEGIN ${'PRIVATE'} KEY-----`, ...Array.from({ length: 4 }, () => 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7'), `-----END ${'PRIVATE'} KEY-----`];
+  // A whole key, generated: a body that does not decode to one is not named a key (DS-1528).
+  const pem = pemOf(rsaKey(), 'pkcs8').split('\n');
   t('a private key over several criteria lines withholds them all', j(told({ title: 'x', criteria: criteriaFrom(`h2. Acceptance criteria\n# AC1: a\n${pem.join('\n')}\n`) }).criteria), gone);
   const env = readFileSync(join(wt, '.env'), 'utf8');
-  writeFileSync(join(wt, '.env'), `${env}OTHER_PRIVATE_KEY="${pem.join('\n').replaceAll('MIIEvQ', 'MIIEvA')}"\n`);
+  writeFileSync(join(wt, '.env'), `${env}OTHER_PRIVATE_KEY="${pemOf(rsaKey(), 'pkcs8')}"\n`);
   t('... and still does where an env file holds another one under the same header line', j(told({ title: 'x', criteria: pem }).criteria), gone);
   writeFileSync(join(wt, '.env'), env);
   t('a record with no criteria has none', j(told({ title: 'x' }).criteria), '[]');
@@ -194,14 +200,31 @@ mkdirSync(other);
 
 // ---- the pre-push checks' sandbox ----------------------------------------------------------------------
 {
-  const box = checksSandbox({ script: '/s/pre.sh', writable: ['/run', '/tmp'], platform: 'darwin' });
-  t('the checks run in Codex\'s sandbox on macOS, workspace-write', box.args.slice(0, 3).join(' '), 'sandbox macos --full-auto');
-  t('... with no network', box.args.includes('sandbox_workspace_write.network_access=false'), true);
-  t('... and every sandbox setting a coding run has, from the one list', SANDBOX_WRITE.every((s) => box.args.includes(s)), true);
-  t('... writing only the run\'s own folders past the worktree', box.args.includes('sandbox_workspace_write.writable_roots=["/run","/tmp"]'), true);
-  t('... running the pre-push script on HEAD', box.args.slice(-4).join(' '), '-- bash /s/pre.sh --head');
-  t('and on Linux', checksSandbox({ script: '/s', platform: 'linux' }).args[1], 'linux');
-  t('a platform with no Codex sandbox has none', checksSandbox({ script: '/s', platform: 'win32' }), null);
+  const box = checksSandbox({ command: ['bash', '/s/pre.sh', '--head'], wt: '/wt', platform: 'darwin' });
+  t('the checks run in Codex\'s sandbox under the checks profile, in the worktree', box.args.join(' '), `sandbox -P ${CHECKS_PROFILE} -C /wt -- bash /s/pre.sh --head`);
+  t('... with no legacy sandbox_workspace_write key, which -P ignores', box.args.some((a) => a.includes('sandbox_workspace_write')), false);
+  t('and on Linux the same', checksSandbox({ command: ['x'], wt: '/wt', platform: 'linux' }).args.join(' '), `sandbox -P ${CHECKS_PROFILE} -C /wt -- x`);
+  t('a platform with no Codex sandbox has none', checksSandbox({ command: ['x'], wt: '/wt', platform: 'win32' }), null);
+  const profile = checksProfile(['/run', '/l"ock']);
+  t('the profile extends the built-in workspace one', profile.includes(`[permissions.${CHECKS_PROFILE}]\nextends = ":workspace"`), true);
+  t('... writing the run\'s own folders past it, each path quoted', profile.includes(`[permissions.${CHECKS_PROFILE}.filesystem]\n"/run" = "write"\n"/l\\"ock" = "write"`), true);
+  t('... with no network', profile.includes(`[permissions.${CHECKS_PROFILE}.network]\nenabled = false`), true);
+  // The probe, run here unsandboxed: a write it should be refused gets through, so it is a fault.
+  const p = join(dir, 'probe');
+  mkdirSync(join(p, 'ro'), { recursive: true });
+  const [sh, ...rest] = probeCommand(join(p, 'allowed'), join(p, 'escaped'));
+  const out = execFileSync(sh, rest, { encoding: 'utf8' });
+  t('the probe writes both files where nothing stops it', `${existsSync(join(p, 'allowed'))} ${existsSync(join(p, 'escaped'))} ${out.trim().split('\n').join(',')}`, 'true true wrote,escaped');
+  t('... which is a fault: the limits are not applied', probeFault({ ran: true, out, wrote: true, escaped: true }), "its sandbox let a write outside the worktree and the run's own folders through");
+  chmodSync(join(p, 'ro'), 0o555);
+  const [sh2, ...rest2] = probeCommand(join(p, 'allowed2'), join(p, 'ro', 'escaped'));
+  const held = execFileSync(sh2, rest2, { encoding: 'utf8' });
+  chmodSync(join(p, 'ro'), 0o755);
+  t('a refused write elsewhere and the run\'s own write through is no fault', probeFault({ ran: true, out: held, wrote: existsSync(join(p, 'allowed2')), escaped: existsSync(join(p, 'ro', 'escaped')) }), null);
+  t('a refused write to the run\'s own folder is one', probeFault({ ran: true, out: '', wrote: false, escaped: false }), "its sandbox refused a write to the run's own folder");
+  t('a sandbox command codex will not run is one, naming what it said', probeFault({ ran: false, out: "error: unexpected argument '-P' found" }), `its sandbox command would not run with the ${CHECKS_PROFILE} profile (error: unexpected argument '-P' found)`);
+  t('the park names the codex version and what it could not apply', sandboxQuestion('K-1', 'codex-cli 0.99.0', 'its sandbox refused x', 'abcdef0123456789'),
+    "K-1: its Codex patch is committed at abcdef012345, but codex-cli 0.99.0 cannot run the repo's pre-push checks in its sandbox: its sandbox refused x. Nothing was run unsandboxed or pushed. Not reached: the push, PR, review and Jira steps");
 }
 
 // ---- the git config the push runs with -----------------------------------------------------------------

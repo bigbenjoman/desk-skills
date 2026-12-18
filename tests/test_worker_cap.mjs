@@ -3,11 +3,35 @@
 // covers: desk/bin/worker-cap.mjs desk/bin/machine.mjs
 // worker-cap.mjs on fixture readings and /proc/meminfo text with a fixed clock; the machine profile's
 // row checks; the state file, the change log and the profile row a change rewrites.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { workerCapRows, readMemory, lockShareOf, usageOf, raiseBlockers, nextCap, capValue, changeLine, readState, writeState, logChange, logPath } from '../desk/bin/worker-cap.mjs';
-import { benchSettingError, benchWhy, setSizingRows, parseProfile, overrideWhy } from '../desk/bin/machine.mjs';
+import {
+  benchSettingError,
+  benchWhy,
+  overrideWhy,
+  parseProfile,
+  setSizingRows,
+} from '../desk/bin/machine.mjs';
+import {
+  capValue,
+  changeLine,
+  heldLine,
+  lockShareOf,
+  logChange,
+  logPath,
+  nextCap,
+  raiseBlockers,
+  readMemory,
+  readState,
+  usageOf,
+  workerCapRows,
+  writeState,
+} from '../desk/bin/worker-cap.mjs';
 import { scratch } from './scratch.mjs';
+import {
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -108,6 +132,8 @@ const roomy = { busy: 4, ready: 3, availGb: 8, swapGb: 0, lockShare: 0.1, usage:
   t('issue-1593 AC3 swap left in use and not growing: not lowered again', [left.change, left.state.swap_gb], [null, 3.5]);
   const grew = nextCap(left.state, { ...roomy, swapGb: 4 }, rows, 4, at(10));
   t('issue-1593 AC3 swap still growing over its size: lowered again', grew.change?.to, 3);
+  const fell = nextCap(grew.state, { ...roomy, swapGb: 3.6 }, rows, 3, at(15));
+  t('DS-1645 AC4 swap over its size but falling: not lowered', fell.change, null);
   // A lower under the profile's default keeps the default from before it, so the raises after it give it back.
   const low1 = workerCapRows(get({ 'worker-cap-adjust': 'on', 'worker-cap-floor': '1', 'worker-cap-ceiling': '6', 'worker-cap-raise-min': '0' }), { cap: 2, def: 2 });
   const down = nextCap(null, { ...roomy, swapGb: 9 }, low1, 2, at(0), 2);
@@ -120,6 +146,34 @@ const roomy = { busy: 4, ready: 3, availGb: 8, swapGb: 0, lockShare: 0.1, usage:
   t('issue-1593 AC3 a default edited by hand since the last change is the one kept', capValue(edited.state.def, edited.change?.to), '3 / 5');
   const prior = nextCap({ at_cap_since: at(0), seen_at: at(100), low: 1, last: null }, short, rows, 4, at(110));
   t('issue-1593 AC3 a lower restarts the raise clock', [prior.change.to, prior.state.at_cap_since], [3, null]);
+}
+
+// DS-1645: a lowered cap comes back once its reason has passed.
+{
+  // Sticky swap: lowered on swap growing over its size, then swap stays over it with memory free.
+  let s = nextCap({ at_cap_since: null, seen_at: at(-5), low: 0, swap_gb: 2, last: null }, { ...roomy, swapGb: 3.5 }, rows, 5, at(0)).state;
+  t('DS-1645 AC4 swap growing over its size still lowers', s.last?.to, 4);
+  let c = null;
+  for (const m of [5, 25, 45, 65, 85, 105, 124]) ({ state: s, change: c } = nextCap(s, { ...roomy, swapGb: 3.5, availGb: 16.8 }, rows, 4, at(m)));
+  t('DS-1645 AC4 sticky swap with memory free: no raise before raise-min', [c, s.at_cap_since], [null, at(5)]);
+  ({ state: s, change: c } = nextCap(s, { ...roomy, swapGb: 3.5, availGb: 16.8 }, rows, 4, at(125)));
+  t('DS-1645 AC4 sticky swap with memory free: raised after raise-min', [c?.from, c?.to], [4, 5]);
+  // A pass that could not read swap keeps the last figure, so the same level after it is not growth.
+  const unread = nextCap(s, { ...roomy, swapGb: null }, rows, 5, at(130));
+  const after = nextCap(unread.state, { ...roomy, swapGb: 3.5 }, rows, 5, at(135));
+  t('DS-1645 AC1 swap unread for a pass, then at the same level: kept, not lowered', [unread.state.swap_gb, after.change], [3.5, null]);
+
+  // A login ahead of its even pace holds the raise, and names the pace it is over.
+  const ahead = { used: 95, pace: 52 };
+  t('DS-1645 AC3 a held raise names the pace it is over', raiseBlockers({ ...roomy, usage: ahead }, rows, 4), ['7-day usage 95% over even pace 52%']);
+
+  // AC3: the state names what holds a raise while the cap's workers are busy and a ticket waits.
+  const held = nextCap(null, { ...roomy, usage: ahead }, rows, 4, at(0));
+  t('DS-1645 AC3 the held raise is kept with its reason', [held.state.held, heldLine(held.state)],
+    ['raise held: 7-day usage 95% over even pace 52%', `worker cap: raise held: 7-day usage 95% over even pace 52% · ${at(0).slice(0, 16).replace('T', ' ')}`]);
+  t('DS-1645 AC3 no hold is named with a slot free or nothing waiting',
+    [nextCap(null, { ...roomy, busy: 3, usage: ahead }, rows, 4, at(0)).state.held, nextCap(null, { ...roomy, ready: 0, usage: ahead }, rows, 4, at(0)).state.held, heldLine(nextCap(held.state, roomy, rows, 4, at(5)).state)],
+    [null, null, null]);
 }
 
 // AC5 on WSL, the guest's MemAvailable is what is read: page cache keeping free memory low (the dip the

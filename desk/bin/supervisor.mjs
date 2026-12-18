@@ -29,7 +29,8 @@
 //     becomes AUTOPILOT_USER_APPROVED=1, `approved.base_push` AUTOPILOT_BASE_PUSH_APPROVED=1, and either
 //     one inherited from the environment is dropped, so the supervisor never grants what it was not given;
 //   - appends the report to <state>/supervisor.log;
-//   - sends one desktop notification (notify.mjs) for the pass's `push` entries the last notification did not carry
+//   - sends one desktop notification (notify-sender.mjs: Desk.app's while it runs, else notify.mjs's, and
+//     none for what Settings · Notifications holds back) for the pass's `push` entries the last notification did not carry
 //     (the check-in digest, a production-broken park, a failing health check), or for a pass that
 //     refused or failed, and for each ask handed on whose question-handling arm pushes it
 //     (question-arms.mjs), an idle tick included;
@@ -65,7 +66,8 @@
 //     or a tracker Done step still owed (tracker_done due: only a pass sees the key's last PR merged),
 //     DESK_IDLE_RECHECK_MS (30 minutes) has passed since the batch went idle, so a pass sees what
 //     cleared a park, or landed a blocker, outside the queue; DESK_RUN_RECHECK_MS (2 minutes) while a
-//     park a pass settles waits on an Actions run or a PR's checks. The standing batch also ends its
+//     park a pass settles waits on an Actions run, a PR's checks or a lock slot; or a park's timer
+//     (timersOver) or a failed ticket's retry (the verdict's next_at) falls due. The standing batch also ends its
 //     idle when either free-slot row in config §3b changes, and, with "Propose candidates for a free
 //     slot" on, once CANDIDATES_EVERY_MS (30 minutes) has passed, so a pass lists the tracker's
 //     candidates and, with "Admit candidates" on too, admits one; with either row off, on the same
@@ -73,7 +75,10 @@
 //     batch's heartbeat (so desk-q and needs-you read it as run, not stopped), and still runs the
 //     check-in (killed past 5 minutes, DESK_CHECKIN_TIMEOUT_MS) and moves the weekly maintenance
 //     window and the auto-release on (maintenance.mjs step), pushing what the step pushes, and runs the
-//     batch's findings filing (desk-findings.mjs step) once it is due.
+//     batch's findings filing (desk-findings.mjs step) once it is due;
+//   - once a pass found nothing that could start, no worker running, and changed nothing, runs no pass
+//     while the batch is unchanged (unchangedSig), saying so in the log, for at most
+//     DESK_IDLE_RECHECK_MS; whatever ends an idle batch's rest ends this one's too.
 // Each tick also keeps `code` in supervisor.json: the installed version (installed.mjs), and whether
 // this agent and the running merge driver started at an older one (`old_code`). It records what that
 // tick saw; desk-q judges old code for itself, from the loaded agent's plist and the driver's lock.
@@ -86,14 +91,24 @@
 // deletes the exit files its passes have seen, runs another round when exits landed while one ran, and
 // runs nothing when it finds none within a minute of deleting some, since that deletion woke it. One
 // tick at a time runs woken rounds (supervisor.tick.lock), each at least 20s after the last, and a
-// round's passes count a quiet pass only once an interval has passed since the last that did.
+// round's passes count a quiet pass only once an interval has passed since the last that did. One more
+// woken tick waits (supervisor.tick.wait), passing the batches that round has left overdue (sideRound);
+// any other ends at once, as the one waiting reads its exit too.
+// A woken round passes the standing batch and the feature batches its exits came from (the batch whose
+// queue holds the ticket, or whose state holds its worker's exit record; every batch for a ticket in
+// none), and leaves each other feature batch to its timer: the first round an interval after the last
+// that passed every batch passes every batch again, whatever started it (exitBatches, wokenSkips).
 //
-// Before the round's passes, each tick reads every open ticket PR of the round's batches in batched
+// Before the round's passes, each tick reads every open ticket, epic and promotion PR of the round's batches in batched
 // GraphQL queries (pr-status-batch.mjs) and names the file it keeps to the passes in DESK_PR_TICK, so a
 // pass reads those PRs' status from it rather than one `gh pr view` each.
+// Each round records how long each step before its passes took, when its first pass started, its
+// total, and the exits that woke it (<repo state>/supervisor.rounds.jsonl, noteRound); a step over 30s
+// gets a line in the standing batch's log too.
 // After intake, each tick runs repo-templates.mjs check, which at most hourly records in the standing
 // batch's templates.json which of the repo's committed copies of desk's templates are behind them.
-// After every batch, each tick refreshes the machine-wide Levers page (levers-refresh.mjs).
+// After every batch, each tick refreshes the machine-wide Levers page (levers-refresh.mjs), and the first
+// of a UTC day records each subscription's quota use (quota-snapshot.mjs).
 // After intake, a tick not pinned to one batch runs the hourly promises check (promiseCheck): a needs-you
 // item and a serious desk finding for each promised flow whose evidence stopped, cleared once it is back.
 // Before its batches, each tick checks the WSL page-cache reclaim's gap and runs one when it is due
@@ -102,7 +117,7 @@
 // early-channel computer it records which new behaviour settings read on and opens the flip PR of each
 // one due; each PR it opens goes in the standing batch's decision log, so the check-in digest lists it.
 // On macOS each tick, at its start, before each batch's pass and after its round, keeps idle system sleep
-// off while a pass runs or any batch has a running worker, a handed-over batch not yet idle, or the merge
+// off while a pass runs or any batch has a running worker, a handed-over batch not yet at rest, or the merge
 // driver with something to merge (keepAwake, a timed
 // `caffeinate -i` recorded in <repo state>/keep-awake.json), and lets it go once none has.
 // Each tick records, for every batch it finishes its step in, when it did and what kept it from running
@@ -110,7 +125,8 @@
 // row, a run holding the batch's lock, or a pass that refused or failed. Such a tick writes no heartbeat,
 // and the record is what tells a batch its supervisor still ticks from one it stopped ticking.
 // A tick runs intake once, then every batch the repo holds (batches.mjs listBatches), one after another:
-// the standing batch, then each named batch. Each runs as above in its own state folder, with
+// those with a ticket ready to start and a worker slot free first (passOrder), otherwise the standing
+// batch, then each named batch. Each runs as above in its own state folder, with
 // notifications titled with the repo and the batch, and with DESK_BATCH naming it and
 // DESK_DEFAULT_BRANCH removed, so its pass reads its own base; the one merge driver merges each onto
 // its own base too. One batch that fails leaves
@@ -133,7 +149,8 @@ import { effectiveMode } from './ask-gate.mjs';
 import { psRows } from './ps-rows.mjs';
 import { ghCallPath } from './gh-calls.mjs';
 import { startTimes } from './leases.mjs';
-import { readQueue, describeCrash, isHeld, bareHold, spinePark, IDLE_RECHECK_MS, RUN_RECHECK_MS, waitingOnRun } from './batch-state.mjs';
+import { readQueue, describeCrash, isHeld, localDay, bareHold, dateHeld, untilHeld, spinePark, batchConcurrency, IDLE_RECHECK_MS, RUN_RECHECK_MS, waitingOnRun } from './batch-state.mjs';
+import { readyToStart } from './pass/shared.mjs';
 import { batchPinned, runBatches, listBatches, alive, orchestratorHolder, supervisorHolder, sweptByTickets, ticketPrOpen } from './batches.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
@@ -148,12 +165,15 @@ import {
   mirrorFresh,
   openTicketPrs,
   readStatuses,
+  readTick,
   tickLine,
   writeTick,
 } from './pr-status-batch.mjs';
+import { checkCond } from './clears-when.mjs';
 import { readCloseouts } from './closeout.mjs';
 import { admits } from './dependabot.mjs';
 import { postMergeDue } from './post-merge.mjs';
+import { ownsDesignRef, sweepDue as designRefSweepDue } from './design-refs.mjs';
 import {
   STANDING_ROW,
   promotionRef,
@@ -167,17 +187,20 @@ import { pushList } from './needs-you-contract.mjs';
 import { baseFixLive } from './desk-q-audit.mjs';
 import { auditEnded } from './levers-audit.mjs';
 import { readInstalled, oldCode, lockVersion, plistPath, unitDir, unitPath, readUnit, restartDriver, installedInterval, DEFAULT_PASS_INTERVAL_S, loadLaunchd, unitQuote } from './installed.mjs';
-import { supervisorLabel, launchdDomain, supervisorLoaded, backend, systemctl, platform, runByValue } from './run-by.mjs';
+import { supervisorLabel, launchdDomain, supervisorLoaded, backend, systemctl, unloadAgent, platform, runByValue } from './run-by.mjs';
 import { notify as show } from './notify.mjs';
+import { flushUnread, held as heldBy, holdKeys, kindOf, readNotifyPrefs, routeOf, send, shownOnly } from './notify-sender.mjs';
 import { reclaimTick } from './vmmem-reclaim.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
-import { lastBeat, writeBeat, dueTick, loopFrom, PASS_LIMIT_ENV } from './borrow.mjs';
-import { findStalls, noteTick, pushStalls } from './repo-stall.mjs';
+import { lastBeat, writeBeat, dueTick, loopFrom, liveRunning, runningIn, PASS_LIMIT_ENV } from './borrow.mjs';
+import { untilMet } from './hold-until.mjs';
+import { findStalls, lastTick, noteTick, pushStalls, readTickLock, tickLockFile, tickLockStuck } from './repo-stall.mjs';
 import { recordAsks } from './ask-ledger.mjs';
 import { raised, duePushes, markPushed } from './question-arms.mjs';
 import { due as filingDue, retryDue } from './findings-log.mjs';
 import { DECIDER_TIMEOUT_MS, deciderItems, presort, freshItems, handItems, pruneHanded, readHanded, dropHanded, answered, liveState, startDecider, readResult, outcome, reportLine, noteOutcome, runningBatches, restateKeys, baseSyncLine, takeGaps, gapTextWanted, withGapText,
-  JUDGEMENT_ROW, judgementMode, judgementSort, logDecider, repeatRows, sessionRow } from './decider.mjs';
+  JUDGEMENT_ROW, judgementMode, judgementSort, logDecider, repeatRows, sessionRow, startRow, ticketOfItems } from './decider.mjs';
+import { recordCalls } from './usage-ledger.mjs';
 import { ruleModes } from './reconcile-modes.mjs';
 import { dailyDone as graduationDone } from './graduation.mjs';
 import { appendDecisions, decisionEntry } from './decisions.mjs';
@@ -216,7 +239,6 @@ const label = supervisorLabel;
 const domain = launchdDomain;
 
 // ---- launchd ---------------------------------------------------------------------------------
-const launchctl = (...args) => spawnSync('launchctl', args, { encoding: 'utf8' });
 const loaded = supervisorLoaded;
 
 // ---- systemd -----------------------------------------------------------------------------------
@@ -341,15 +363,9 @@ function uninstall() {
       : `supervisor: ${label(slug)} was not installed`);
     return;
   }
-  const file = plistPath(slug);
-  const was = loaded(slug);
-  if (was) {
-    const r = launchctl('bootout', `${domain()}/${label(slug)}`);
-    if (r.status !== 0) die(`launchctl bootout ${domain()}/${label(slug)} failed: ${(r.stderr || r.stdout || '').trim()}`);
-  }
-  const had = existsSync(file);
-  rmSync(file, { force: true });
-  console.log(was || had
+  const u = unloadAgent(label(slug), plistPath(slug));
+  if (!u.ok) die(u.error);
+  console.log(u.removed
     ? `supervisor: removed ${label(slug)}: no further passes run for this repo. A merge driver it started keeps running until it is stopped`
     : `supervisor: ${label(slug)} was not installed`);
 }
@@ -372,6 +388,61 @@ const trackerDoneOwed = (q) => Object.values(q.tickets ?? {}).some((t) => t?.tra
 function fingerprint(q) {
   const rows = Object.values(q.tickets ?? {}).map((t) => `${t.key}=${t.state}`).sort();
   return createHash('sha1').update(JSON.stringify([q.batch ?? null, rows])).digest('hex');
+}
+
+// What a pass of a batch with nothing to start reads, as one hash, or null where its next pass may not be
+// skipped as unchanged: a worker runs (a base conflict fix included), a ticket could start (one held only
+// on another batch's files, or on a time or condition now met, included), or its base is red or cannot
+// sync. The hash is of the queue, less what a pass that changes nothing rewrites (its own record, the
+// version, every time gone by), and `outside` (outsideSig). A time still to come stays in it until it
+// comes, so a timer falling due is a change. The default branch moving is not one: a base's sync with it
+// waits for the recheck.
+const UNREAD_FIELDS = new Set(['pass', 'version', 'person_use']);
+const ANY_TIME = /\d{4}-\d\d-\d\dT\d\d:\d\d(?::[\d.]+)?(?:Z|[+-]\d\d:\d\d)/gi;
+function unchangedSig(q, outside, now = Date.now()) {
+  const rows = Object.values(q.tickets ?? {});
+  if (outside == null || rows.some((t) => t.state === 'running' || readyToStart(t) || holdOver(t)) || baseFixLive(q, null) !== false || q.base_red || q.base_sync_failing) return null;
+  const own = JSON.stringify(q, (k, v) => (typeof v === 'string' ? v.replace(ANY_TIME, (at) => (Date.parse(at) > now ? at : 'T')) : v));
+  const { tickets, ...batch } = JSON.parse(own);
+  for (const k of UNREAD_FIELDS) delete batch[k];
+  return createHash('sha1').update(JSON.stringify([batch, tickets, outside])).digest('hex');
+}
+// Whether a held ticket's date has come or its condition is met, so the next pass releases it.
+function holdOver(t) {
+  const day = dateHeld(t)?.until, cond = untilHeld(t)?.cond;
+  return Boolean(day && day <= localDay()) || Boolean(cond && untilMet(cond, { runningOf: (slug) => liveRunning(slug) }));
+}
+// The park timers of `q` that had come by `now`, each as `<ticket> <time>`, so a timer moved is another one.
+function timersOver(q, now) {
+  const due = ({ park }) => park?.clears_when?.kind === 'after' && checkCond(park.clears_when, { now: () => now }).holds;
+  return Object.values(q.tickets ?? {}).filter((t) => t.state === 'parked' && due(t)).map((t) => `${t.key} ${t.park.clears_when.at}`);
+}
+// The PRs a pass of `q` acts on: its tickets' open ones and its unmerged epic or promotion PR.
+const passPrs = (q) => [...new Set([...openTicketPrs([q]), ...(q.promotion?.pr && !q.promotion.merged_at ? [Number(q.promotion.pr)] : [])])];
+// What such a pass reads outside its queue: those PRs as this tick read them (a waiting tick reads
+// none itself, so as the round in progress did), the state of each blocker another batch holds, a
+// named batch's base at origin, the installed desk and the repo's config. Null where a PR was not read.
+function outsideSig(q) {
+  try {
+    const prs = passPrs(q);
+    const views = prs.length ? readTick(process.env[TICK_ENV] ?? repoFile(TICK_FILE), E.ghRepo()) : new Map();
+    if (prs.some((n) => !views.has(n))) return null;
+    const keys = new Set(Object.values(q.tickets ?? {}).filter((t) => t.state !== 'done').flatMap(blockersOf).filter((k) => !q.tickets[k]));
+    const elsewhere = !keys.size ? [] : listBatches().flatMap((b) => {
+      let o;
+      try { o = readQueue(b.queue); } catch { return []; }
+      return [...keys].filter((k) => o.tickets?.[k]).map((k) => [k, o.tickets[k].state, o.tickets[k].merged_at ?? null]);
+    });
+    return [prs.map((n) => [n, views.get(n)]), elsewhere, originHead(q), readInstalled()?.commit ?? null, statSync(E.configPathOrNull()).mtimeMs];
+  } catch { return null; }
+}
+// Whether a handed-over batch is at rest: idle, or left unchanged by a pass that had nothing to start
+// (s.unchanged, unchangedSig). Its tick skips the pass on either, and keepAwake reads it as no work.
+function restOf(q, s) {
+  const idle = Boolean(s.idle) && s.idle === fingerprint(q);
+  const outside = idle ? null : outsideSig(q);
+  const unchanged = !idle && Boolean(s.unchanged) && s.unchanged.sig === unchangedSig(q, outside);
+  return { idle, unchanged, outside };
 }
 
 // Config §3b "Propose candidates for a free slot" and "Admit candidates for a free slot" as
@@ -486,6 +557,19 @@ function toPush(v) {
   }
   return (Array.isArray(v.push) ? v.push : []).filter((p) => p?.key && p.text);
 }
+// Settings · Notifications' "Something new needs me" (off by default, and then not built at all): each park and wait the verdict
+// hands the person, keyed by its question, so it is told once while it stands and again only when it
+// asks something new. -> { pushes, covered }: one another push this pass already names (an urgent park,
+// an ask) is not pushed, and its key is `covered`, recorded as told with the rest so a later pass does
+// not push it either.
+function needsPushes(v, others) {
+  const named = new Set(others.map((p) => p.ticket ?? /^urgent:[^:]+:(.+)$/.exec(p.key)?.[1]).filter(Boolean));
+  const items = [
+    ...(Array.isArray(v.parked) ? v.parked : []).filter((p) => p?.key).map((p) => ({ ticket: p.key, text: `${p.key}: ${p.question || 'parked'}` })),
+    ...(Array.isArray(v.waiting) ? v.waiting : []).filter((w) => typeof w === 'string' && w).map((w) => ({ ticket: w.split(':')[0], text: w })),
+  ].map((i) => ({ key: `needs:${cutText(i.text, 160)}`, text: cutText(i.text, 300), ticket: i.ticket }));
+  return { pushes: items.filter((i) => !named.has(i.ticket)), covered: items.filter((i) => named.has(i.ticket)).map((i) => i.key) };
+}
 
 // The interactive session holding ticket `key` of batch `state`, or null (needs-you.mjs pushClaim).
 const claimedBy = (state, q) => pushClaim({ slug: E.repoSlug(), stateDir: state }, q);
@@ -494,11 +578,26 @@ const claimedBy = (state, q) => pushClaim({ slug: E.repoSlug(), stateDir: state 
 // `said` is what the log says went out. A computer with no notifier that works shows none: that is not
 // told either (`unshown`), so its keys are not recorded as sent and the next tick tries again, a
 // notifier found since (powershell.exe under a moved WSL automount root, notify.mjs windowsTool)
-// showing it then; but it is no failure, so a batch can still be recorded idle.
-function notify(title, body) {
-  const n = show(title, body);
+// showing it then; but it is no failure, so a batch can still be recorded idle. Desk.app shows it
+// instead while it is the notifier (notify-sender.mjs), and `route` is where its click opens.
+function notify(title, body, { key = null, route = '/inbox', prefs } = {}) {
+  const n = send({ title, body, key, route }, { show, ...(prefs ? { prefs } : {}) });
+  if (n.via === 'desk') return { err: null, unshown: false, said: 'sent to Desk' };
   if (!n.via) return { err: null, unshown: true, said: `none shown, no notifier here could show one (${n.error}); the next tick tries again` };
   return { err: n.error, unshown: false, said: 'sent' };
+}
+// Settings · Notifications: of `pushes`, those to show now and those it holds back ({ p, why }). A push
+// held back counts as told, so it is not sent once quiet hours end or the kind is turned back on.
+function sortPushes(pushes) {
+  const prefs = readNotifyPrefs();
+  const slug = E.repoSlug();
+  const shown = [], held = [];
+  for (const p of pushes) {
+    const why = heldBy(prefs, { kind: kindOf(p.key), slug });
+    if (why) held.push({ p, why }); else shown.push(p);
+  }
+  const note = held.length ? `not shown for ${held.map((h) => `${h.p.key} (${h.why})`).join(', ')}` : null;
+  return { shown, held, note, prefs, route: routeOf(slug, shown.find((p) => kindOf(p.key) === 'production') ?? shown[0]) };
 }
 // A notification's title names the repo, and the batch where it is a named one.
 const title = () => `desk: ${E.repoSlug()}${E.batchName() ? ` ${E.batchName()}` : ''}`;
@@ -546,6 +645,8 @@ let tickStates = [];
 // The round's batches, which keepAwake reads before each batch's pass.
 let roundBatches = [];
 const sentThisTick = new Set();
+// The push keys Settings · Notifications held back are kept in the batch's state as `held`
+// (notify-sender.mjs holdKeys, shownOnly).
 // Whether another batch has sent `key`: the repo's own pushes reach every batch, and go out once. Any
 // key sent this tick counts. From another batch's stored list only a key that names what it is about
 // counts, since it never comes back: the check-in digest (its slot) and main's failed release (its
@@ -579,10 +680,10 @@ let tickHeld = null;
 // installed interval on, so a long --interval never reads as a supervisor gone quiet between ticks. A
 // tick that crashes in the batch records nothing. A batch an archive moved away, or with no queue, gets none.
 const tickEveryMs = () => (Number(installedInterval(E.repoSlug())) || DEFAULT_INTERVAL) * 1000;
-const ticked = (b, held = null) => {
+const ticked = (b, held = null, step = {}) => {
   if (!existsSync(b.queue) || !existsSync(b.state)) return;
   const now = Date.now();
-  noteTick(b.state, held, now, now + tickEveryMs());
+  noteTick(b.state, held, now, now + tickEveryMs(), step);
 };
 
 // Points this process, and every child it starts, at batch `name` (null for the standing batch).
@@ -603,11 +704,42 @@ function exitFiles(dir) {
     try { return [{ file: join(dir, n), at: statSync(join(dir, n)).mtimeMs }]; } catch { return []; }
   });
 }
-// <repo state>/supervisor.wake, { consumed, round }: when a tick last deleted exit files and last started
-// a round. Unreadable reads as never.
+// The tickets whose workers left `files`, each named <KEY>.<ts>.json.
+const exitKeys = (files) => new Set(files.map((f) => basename(f.file).replace(/\.[^.]*\.json$/, '')));
+// A lock offer's wake (desk-env.mjs wakeBatch, <KEY>.<ts>w.json): it wakes a round as an exit does, but no worker exited.
+const isOffer = (f) => /\.\d+w\.json$/.test(f.file);
+// The state folders of the batches a round woken by exits `keys` passes, or null for every batch: a
+// batch holding one of those tickets, or whose worker left that ticket's exit record in its state, and
+// every batch where a key is in none, since nothing then says which batch it came from. The rest wait
+// for their regular timer (wokenSkips).
+function exitBatches(batches, keys) {
+  const has = (b, k) => {
+    if (existsSync(join(b.state, 'workers', `${k}.exit.json`))) return true;
+    try { return Boolean(readQueue(b.queue).tickets?.[k]); } catch { return true; }
+  };
+  const states = new Set();
+  for (const k of keys) {
+    const own = batches.filter((b) => has(b, k));
+    if (!own.length) return null;
+    for (const b of own) states.add(b.state);
+  }
+  return states;
+}
+// Whether a woken round leaves feature batch `b` to its timer: no exit is its own (`states`, from
+// exitBatches) and its last tick began under an interval ago, so the timer still comes before a missed
+// event is left unseen. A batch with no tick recorded is passed.
+function wokenSkips(b, states) {
+  if (!states || states.has(b.state)) return false;
+  const t = lastTick(b.state);
+  return Boolean(t) && Date.now() - (t.began ?? t.at) < countDueMs();
+}
+// <repo state>/supervisor.wake, { consumed, round, full }: when a tick last deleted exit files, last started
+// a round, and last started one that passed every batch. Unreadable reads as never.
 const readWake = () => { try { return JSON.parse(readFileSync(wakeFile(), 'utf8')) ?? {}; } catch { return {}; } };
 const wakeAt = (k) => Date.parse(readWake()[k] ?? '') || 0;
 const noteWake = (k, ms) => { try { writeFileSync(wakeFile(), `${JSON.stringify({ ...readWake(), [k]: new Date(ms).toISOString() })}\n`); } catch { /* the next tick runs as if never */ } };
+// Whether a round that passes every batch is due: an interval has passed since the last one started.
+const fullDue = (ms = Date.now()) => ms - wakeAt('full') >= countDueMs();
 // <batch state>/supervisor.counted: when the batch's last pass that counted a quiet pass started. Its own
 // file, read and replaced only under the batch's supervisor.lock, so two ticks passing different batches
 // at once never write over each other's. Unreadable reads as never.
@@ -630,16 +762,63 @@ const countDueMs = () => tickEveryMs() - COUNT_SLACK_MS;
 
 // The repo's tick lock: one tick at a time runs rounds for exits. -> whether this process holds it.
 const TICK_LOCK_WAIT_MS = 30 * 60 * 1000;
-const tickLock = () => repoFile('supervisor.tick.lock');
+// With `wait` it waits for the lock, unless another tick already does: that one takes the lock before it
+// reads the exits, so it passes this one's too. It lets go of its place only once it holds the lock, so
+// an exit landing after that read finds the place free.
+const tickLock = () => tickLockFile(E.repoStateOf(E.stateDir()));
+const tickWait = () => repoFile('supervisor.tick.wait');
 function takeTickLock(wait) {
+  const take = (file) => { try { return tryLockFile(file) === true; } catch { return false; } };
+  if (take(tickLock())) return true;
+  if (!wait || !take(tickWait())) return false;
   const until = Date.now() + TICK_LOCK_WAIT_MS;
-  for (;;) {
-    let got;
-    try { got = tryLockFile(tickLock()); } catch { return false; }
-    if (got === true) return true;
-    if (!wait || Date.now() > until) return false;
-    sleep(1000);
-  }
+  try {
+    while (Date.now() <= until) {
+      sideRound();
+      if (take(tickLock())) return true;
+      sleep(1000);
+    }
+    return false;
+  } finally { unlockFile(tickWait()); }
+}
+// Says in the standing batch's log, on every tick that finds it so, that the tick lock has been held past
+// three intervals while the standing batch went unticked (repo-stall.mjs tickLockStuck): feature
+// batches still pass through sideRound, so nothing else in the log names it.
+function noteTickLock() {
+  try {
+    const state = E.repoStateOf(E.stateDir());
+    const stuck = tickLockStuck({ lock: readTickLock(state), tick: lastTick(state), everyMs: tickEveryMs() });
+    if (stuck) logTo(state)([`== ${stamp()} tick lock stuck: ${stuck.why}. Fix: ${stuck.fix}`]);
+  } catch { /* the next tick says it */ }
+}
+// What a woken tick does while it waits for the round in progress: passes each batch no tick has finished
+// for OVERDUE_TICKS intervals, those that can start a ticket first (passOrder), then the longest waiting,
+// so one slow batch never keeps the rest from theirs. Only one tick waits, so one does this at a time, and
+// each batch's own lock still keeps two passes off it. Intake, the checks and the exit files stay the round's.
+const OVERDUE_TICKS = 2;
+const overdueBy = (b) => Date.now() - (lastTick(b.state)?.at ?? 0) - OVERDUE_TICKS * tickEveryMs();
+// When this tick last tried each batch's step, so one that fails before it ticks is not tried every second.
+const sideTried = new Map();
+const overdue = (b) => existsSync(b.queue) && Date.now() - (sideTried.get(b.state) ?? 0) > tickEveryMs()
+  && overdueBy(b) > 0 && !supervisorHolder(b.state);
+function sideRound() {
+  if (batchPinned()) return;
+  const batches = tickBatches(null);
+  const late = passOrder(batches.filter(overdue).sort((a, b) => overdueBy(b) - overdueBy(a)));
+  if (!late.length) return;
+  try {
+    driverWanted = false;
+    tickStates = batches.map((b) => b.state);
+    roundBatches = batches;
+    // Read again before each: the round in progress may have reached it meanwhile.
+    for (const b of late) {
+      if (!overdue(b)) continue;
+      sideTried.set(b.state, Date.now());
+      passBatch(b, batches[0].state);
+    }
+    enterBatch(null);
+    startDriver(batches);
+  } finally { enterBatch(null); }
 }
 // One tick: a round of every batch, and another while workers exited after the last round started and
 // before it ended, so their exits are not left for the next interval. A round whose pass was skipped for
@@ -649,27 +828,43 @@ function takeTickLock(wait) {
 function interval() {
   // Every tick renews the keep-awake first, whatever it then runs or skips, so one held up behind
   // a long round never lets it lapse while work remains.
-  try { keepAwake(tickBatches(batchPinned())); } catch { /* the round's own renewal tries again */ }
+  // Pinned once: a round enters each batch in turn, which would read as a pin to the next round.
+  const named = batchPinned();
+  try { keepAwake(tickBatches(named)); } catch { /* the round's own renewal tries again */ }
+  noteTickLock();
   const exits = exitsDir();
   const woken = exitFiles(exits).length > 0;
+  // A round that passes every batch, once due, runs though a woken round has just consumed exits: that
+  // one may have left batches to this timer. A pinned tick passes its one batch whatever woke it, so it
+  // is never owed one.
+  const fullOwed = () => !named && fullDue();
   // A push's lines waiting mean intake push started this tick, which runs whenever it lands.
-  if (!woken && !pushWaiting(E.stateDir()) && Date.now() - wakeAt('consumed') < WAKE_QUIET_MS) return;
+  if (!woken && !pushWaiting(E.stateDir()) && !fullOwed() && Date.now() - wakeAt('consumed') < WAKE_QUIET_MS) return;
   // An interval's tick that finds the lock held runs as it always has; it takes the lock when free, so a
   // woken tick waits for its round.
   const held = takeTickLock(woken);
   if (woken && !held) return;
   try {
     if (woken) sleep(wakeAt('round') + WAKE_GAP_MS - Date.now());
-    if (woken && !exitFiles(exits).length && !pushWaiting(E.stateDir())) return;
-    // Pinned once: a round enters each batch in turn, which would read as a pin to the next round.
-    const named = batchPinned();
+    if (woken && !exitFiles(exits).length && !pushWaiting(E.stateDir()) && !fullOwed()) return;
     for (let round = 1; ; round += 1) {
       const start = Date.now();
       noteWake('round', start);
-      if (!intervalRound(named)) return;
+      // A round exits started passes the batches those workers were in; the timer's passes them all, and
+      // so does any round once an interval has passed since the last that did, whatever started it. It
+      // consumes only the exits it read here: one renamed in later keeps its earlier mtime, and its batch
+      // may not have been passed, so it gets the next round.
+      const seen = exitFiles(exits);
+      const keys = (woken || round > 1) && !named && !fullDue(start) ? exitKeys(seen) : null;
+      if (!keys && !named) noteWake('full', start);
+      const workerExits = (woken || round > 1) ? seen.filter((f) => !isOffer(f)) : [];
+      const exited = workerExits.length ? [...exitKeys(workerExits)].sort() : null;
+      const offered = (woken || round > 1) ? [...exitKeys(seen.filter(isOffer))].sort() : [];
+      if (!intervalRound(named, keys, exited, offered)) return;
+      const read = new Set(seen.map((f) => f.file));
       const left = exitFiles(exits);
-      consumeExits(left.filter((f) => f.at < start));
-      if (round >= WAKE_ROUNDS || !left.some((f) => f.at >= start)) return;
+      consumeExits(left.filter((f) => read.has(f.file)));
+      if (round >= WAKE_ROUNDS || left.every((f) => read.has(f.file))) return;
       sleep(start + WAKE_GAP_MS - Date.now());
     }
   } finally {
@@ -677,12 +872,82 @@ function interval() {
   }
 }
 
-// -> false when a batch's pass was skipped because another run held its lock.
-function intervalRound(named) {
+// The round's batches in the order they pass: those with a ticket ready to start and a worker slot of
+// their own free first, so it never waits out the passes of batches with nothing to start; otherwise as
+// listed. A queue that cannot be read, or no §3b limits, leaves a batch where it was.
+function passOrder(batches) {
+  if (batches.length < 2) return batches;
+  let limits;
+  try { limits = E.concurrencyLimits(); } catch { return batches; }
+  const starts = (b) => {
+    try {
+      const q = readQueue(b.queue), rows = Object.values(q.tickets ?? {});
+      return q.supervised === true && rows.some(readyToStart) && runningIn(q) < batchConcurrency(q, limits).n;
+    } catch { return false; }
+  };
+  const first = new Set(batches.filter(starts));
+  return [...batches.filter((b) => first.has(b)), ...batches.filter((b) => !first.has(b))];
+}
+
+// One batch's step in a round: its archive, its plan's answer or its pass, recorded as ticked.
+// -> 'skipped' when another run held its lock. A batch that fails never stops the round.
+function passBatch(b, standing, { named = null, intake = [] } = {}) {
+  if (!named) enterBatch(b.name);
+  const wanted = driverWanted;
+  driverWanted = false;
+  try {
+    if (!named && b.name && archived(b, standing)) { ticked(b); return null; }
+    if (b.name && planAnswered(b, standing)) return null;
+    tickHeld = null;
+    const began = Date.now();
+    const did = batchInterval(intake);
+    ticked(b, tickHeld, { began, driver: driverWanted });
+    return did;
+  } catch (e) {
+    try {
+      mkdirSync(b.state, { recursive: true });
+      logTo(b.state)([`== ${stamp()} batch ${b.name ?? 'standing'}: the tick failed and the next tries again; any other batch still runs: ${describeCrash(e)}`]);
+    } catch { /* nowhere to say it */ }
+    return null;
+  } finally { driverWanted ||= wanted; }
+}
+// Watches or starts the repo's merge driver once a round's passes are done.
+function startDriver(batches) {
+  try { mkdirSync(batches[0].state, { recursive: true }); driverRound(batches); } catch (e) {
+    try { logTo(batches[0].state)([`== ${stamp()} merge driver: the tick could not watch or start it, and the next tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
+  }
+}
+
+// <repo state>/supervisor.rounds.jsonl: one line per round, { at, pinned, woken, exits, offers, steps, first_pass_ms,
+// total_ms }, `pinned` the one batch a pinned tick runs, `woken` and `exits` the worker exits that woke it, `offers`
+// the tickets whose lock offer woke it (no worker exited for those), `steps` the wall milliseconds of each step run before the batch passes, in the order run,
+// and first_pass_ms null when no batch was passed. The newest ROUNDS_KEEP are kept. A step over
+// ROUND_SLOW_MS also gets a line in the standing batch's log.
+const ROUNDS_KEEP = 500;
+const ROUND_SLOW_MS = Number(process.env.DESK_ROUND_SLOW_MS) || 30 * 1000;
+function noteRound(standing, round) {
+  const file = repoFile('supervisor.rounds.jsonl');
+  try {
+    appendFileSync(file, `${JSON.stringify(round)}\n`);
+    const lines = readFileSync(file, 'utf8').split('\n').filter(Boolean);
+    if (lines.length > ROUNDS_KEEP * 1.2) writeTextAtomic(file, `${lines.slice(-ROUNDS_KEEP).join('\n')}\n`);
+  } catch { /* the round's lines below still say what was slow */ }
+  const slow = Object.entries(round.steps).filter(([, ms]) => ms > ROUND_SLOW_MS);
+  if (!slow.length) return;
+  try { mkdirSync(standing, { recursive: true }); logTo(standing)(slow.map(([step, ms]) => `== ${stamp()} round: ${step} took ${(ms / 1000).toFixed(1)}s before the batch passes`)); } catch { /* nowhere to say it */ }
+}
+
+// -> false when a batch's pass was skipped because another run held its lock. `keys`: the tickets whose
+// exits started the round, or null for a round the timer started. `exited`: the tickets whose workers' exits
+// woke the round, and `offered` those whose lock offer did, for its record, whether or not it passes every batch.
+function intervalRound(named, keys = null, exited = null, offered = []) {
   let ran = true;
   const start = Date.now();
+  const steps = {};
+  const timed = (step, fn) => { const t = Date.now(); try { return fn(); } finally { steps[step] = Date.now() - t; } };
+  let firstPass = null;
   driverWanted = false;
-  const batches = tickBatches(named);
+  const batches = timed('batches', () => tickBatches(named));
   tickStates = batches.map((b) => b.state);
   roundBatches = batches;
   // Standing intake first, in the standing batch's environment: it may start the batch this tick passes.
@@ -691,47 +956,59 @@ function intervalRound(named) {
   // leaves them in the state folder it ran in, which a tick pinned to a batch shares with it.
   // Phase gates before intake, so a ticket a gate labels this tick is admitted in the same tick.
   // The expedited push goes before the Sentry poll, which a slow Sentry can hold for a minute.
-  const intake = [...takePushed(E.stateDir()), ...(named ? [] : runGates()), ...runIntake(), ...(named ? [] : runReadmit())];
-  intake.push(...expeditedHanded(E.stateDir()), ...runSentryWatch());
-  templateCheck(batches[0].state);
-  spendCheck(batches[0].state);
-  reclaimCheck(batches[0].state);
-  graduationDaily(batches[0].state);
-  prStatusTick(batches);
-  batches.forEach((b, i) => {
-    if (!named) enterBatch(b.name);
+  const intake = [...timed('pushed', () => takePushed(E.stateDir())), ...(named ? [] : timed('gates', runGates)),
+    ...timed('intake', runIntake), ...(named ? [] : timed('readmit', runReadmit))];
+  intake.push(...timed('expedited', () => expeditedHanded(E.stateDir())), ...timed('sentry', runSentryWatch));
+  timed('template', () => templateCheck(batches[0].state));
+  timed('notify', () => {
     try {
-      if (!named && b.name && archived(b, batches[0].state)) { ticked(b); return; }
-      if (b.name && planAnswered(b, batches[0].state)) return;
-      tickHeld = null;
-      const did = batchInterval(i === 0 ? intake : []);
-      ticked(b, tickHeld);
-      if (did === 'skipped') ran = false;
+      const f = flushUnread({ show });
+      if (f) logTo(batches[0].state)([`== ${stamp()} notification: ${f.error ? `failed (${f.error}) for ${f.count} Desk had not shown before it went; the next tick tries again` : `${f.said} for ${f.count} Desk had not shown before it went`}`]);
     } catch (e) {
-      try {
-        mkdirSync(b.state, { recursive: true });
-        logTo(b.state)([`== ${stamp()} batch ${b.name ?? 'standing'}: the tick failed and the next tries again; any other batch still runs: ${describeCrash(e)}`]);
-      } catch { /* nowhere to say it */ }
+      try { logTo(batches[0].state)([`== ${stamp()} notification: could not read Desk's outbox, and the next tick tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
     }
   });
+  timed('spend', () => spendCheck(batches[0].state));
+  timed('reclaim', () => reclaimCheck(batches[0].state));
+  timed('graduation', () => graduationDaily(batches[0].state));
+  timed('pr_status', () => prStatusTick(batches));
+  const own = keys ? timed('exit_batches', () => exitBatches(batches, keys)) : null;
+  timed('pass_order', () => passOrder(batches)).forEach((b) => {
+    // A waiting tick's pass that began after this round did (sideRound) saw every exit this round answers,
+    // so the batch is not passed again. The standing batch always is: its pass reports the intake lines.
+    // A woken round leaves a feature batch no exit is in to its timer (wokenSkips).
+    const standing = b === batches[0], t = standing ? null : lastTick(b.state);
+    if (t && !t.held && t.began > start) return;
+    if (!standing && wokenSkips(b, own)) return;
+    firstPass ??= Date.now() - start;
+    if (passBatch(b, batches[0].state, { named, intake: standing ? intake : [] }) === 'skipped') ran = false;
+  });
   if (!named) enterBatch(null);
+  // A waiting tick's pass may leave tickets to merge while this round holds the lock the driver's start
+  // needs, so the round starts it for them.
+  if (batches.some((b) => { const t = lastTick(b.state); return t?.driver && t.began > start; })) driverWanted = true;
   if (!named && lightWaiting(batches[0].state)) driverWanted = true;
-  try { mkdirSync(batches[0].state, { recursive: true }); driverRound(batches); } catch (e) {
-    try { logTo(batches[0].state)([`== ${stamp()} merge driver: the tick could not watch or start it, and the next tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
-  }
+  startDriver(batches);
   // After the passes, which leave the evidence it reads: before them, the first round after the computer
   // slept reads every flow as stopped. Not where a run still going held a batch's lock: its evidence is
   // still to come.
   if (!named && ran) promiseCheck(batches[0].state, start);
   leversRefresh(batches[0].state);
+  roadmapSync(batches[0].state);
+  // After the passes: an idle login's probe can take seconds, and no pass of this round waits on the snapshot.
+  quotaSnapshot(batches[0].state);
   try { stalledRepos(batches[0].state); } catch (e) {
     try { logTo(batches[0].state)([`== ${stamp()} stalled repos: the check failed and the next tick tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
   }
   try { keepAwake(batches); } catch { /* the next tick tries again */ }
+  noteRound(batches[0].state, {
+    at: new Date(start).toISOString(), pinned: named ? (batches[0].name ?? 'standing') : null, woken: Boolean(exited), exits: exited ?? [], offers: offered,
+    steps, first_pass_ms: firstPass, total_ms: Date.now() - start,
+  });
   return ran;
 }
 
-// Every open ticket PR of the round's batches, read in batched queries once for the round
+// Every open ticket, epic and promotion PR of the round's batches, read in batched queries once for the round
 // (pr-status-batch.mjs) and named to its passes in DESK_PR_TICK, so each pass reads them with no GitHub
 // read of its own. A round with no such PR, or whose read could not be kept, names none: its passes
 // read live. Its line goes to the standing batch's log.
@@ -739,7 +1016,7 @@ function prStatusTick(batches) {
   delete process.env[TICK_ENV];
   try {
     const repo = E.ghRepo();
-    const numbers = openTicketPrs(batches.flatMap((b) => { try { return [readQueue(b.queue)]; } catch { return []; } }));
+    const numbers = [...new Set(batches.flatMap((b) => { try { return passPrs(readQueue(b.queue)); } catch { return []; } }))].sort((a, b) => a - b);
     if (!numbers.length) return;
     const read = readStatuses({ repo, numbers });
     const file = repoFile(TICK_FILE);
@@ -783,8 +1060,10 @@ function graduationDaily(standing) {
 // ---- keep-awake (macOS) ----------------------------------------------------------------------
 // Idle system sleep freezes passes and workers on a Mac, so while any batch has work the repo holds
 // an idle-sleep assertion (`caffeinate -i`: the display may still sleep). Work is a pass about to run or
-// running in another tick, a running worker, a handed-over batch not yet idle, a batch's own merge
-// driver, or the repo's merge driver merging or watching a PR: the repo's one waiting with nothing to
+// running in another tick, a running worker, a handed-over batch not yet at rest (idle, or skipped as
+// unchanged), a batch's own merge
+// driver, or the repo's merge driver merging, watching a PR or started by this tick and not yet holding
+// its lock: the repo's one waiting with nothing to
 // merge (its lock's `idle` holds its pid) is not work. The caffeinate is bounded by
 // time (-t), long enough to outlast two missed ticks and a pass at its limit, and each tick that finds
 // it past one interval old starts its successor before stopping it, so the hold never gaps and lapses
@@ -813,8 +1092,14 @@ function hasWork(batches) {
     let q;
     try { q = readQueue(b.queue); } catch { continue; }
     if (Object.values(q.tickets ?? {}).some((t) => t.state === 'running')) return true;
-    if (q.supervised === true && readState(b.state).idle !== fingerprint(q)) return true;
+    // At rest (restOf), its recheck pass, when due, holds sleep off as a pass about to run.
+    if (q.supervised === true) {
+      const r = restOf(q, readState(b.state));
+      if (!r.idle && !r.unchanged) return true;
+    }
   }
+  // The repo's driver this tick started takes its lock only after its setup: work until it does or exits.
+  if (!repo && driverStarted?.started && startOf(driverStarted.pid) === driverStarted.started) return true;
   return Boolean(repo) && !driverIdle(batches[0].state, repo);
 }
 // `passing`: a pass is about to run, which is work whatever the batches read.
@@ -925,18 +1210,23 @@ function promiseCheck(standing, start) {
   try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} promises check:`, ...lines]); } catch { /* nowhere to say it */ }
 }
 
-// The daily spend drift check (spend-check.mjs run): it reads each provider at most once a UTC day, so a
-// tick after the day's checks have run reads nothing. What it recorded, and a failure, are logged.
-const SPEND_CHECK_MS = 3 * 60 * 1000;
-function spendCheck(standing) {
-  const script = join(HERE, 'spend-check.mjs');
+// One of desk's once-a-UTC-day scripts (`<file> run`), which keeps its own record of the day, so a tick
+// after the day's run does nothing. What it recorded, and a failure, are logged under `name`.
+function dailyRun(standing, name, file, timeout) {
+  const script = join(HERE, file);
   if (!existsSync(script)) return;
-  const r = spawnSync(process.execPath, [script, 'run'], { encoding: 'utf8', env: process.env, timeout: SPEND_CHECK_MS, killSignal: 'SIGKILL' });
-  const lines = r.status === 0 ? String(r.stdout ?? '').trim().split('\n').filter((l) => l && !l.startsWith('spend check: another'))
+  const r = spawnSync(process.execPath, [script, 'run'], { encoding: 'utf8', env: process.env, timeout, killSignal: 'SIGKILL' });
+  const lines = r.status === 0 ? String(r.stdout ?? '').trim().split('\n').filter((l) => l && !l.startsWith(`${name}: another`))
     : [`failed: ${String(r.stderr || r.error?.message || `exit ${r.status ?? r.signal}`).trim().split('\n')[0]}`];
   if (!lines.length) return;
-  try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} spend check:`, ...lines]); } catch { /* nowhere to say it */ }
+  try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} ${name}:`, ...lines]); } catch { /* nowhere to say it */ }
 }
+// The spend drift check: it reads each provider at most once a day.
+const spendCheck = (standing) => dailyRun(standing, 'spend check', 'spend-check.mjs', 3 * 60 * 1000);
+// Each subscription's quota row for the day. A run cut off at its limit leaves the rest to the next tick.
+const quotaSnapshot = (standing) => dailyRun(standing, 'quota snapshot', 'quota-snapshot.mjs', 5 * 60 * 1000);
+// The roadmap page's per-ticket measures (§4 Roadmap page), after the levers view they are read from.
+const roadmapSync = (standing) => dailyRun(standing, 'roadmap sync', 'roadmap-sync.mjs', 2 * 60 * 1000);
 
 // The WSL page-cache reclaim on the gap (vmmem-reclaim.mjs reclaimTick), every tick, idle batches
 // included, so it never depends on a session's `desk-env mem watch`. Off the machine profile's
@@ -1019,7 +1309,8 @@ function batchInterval(intake) {
   // An answer leaves its ticket parked, so it does not change the fingerprint: an answer to an item
   // handed on, or to any park since the batch went idle, ends idle by itself, so a pass lists it and a
   // decider can act on the answer.
-  const idleAt = Date.parse(s.idle_at ?? '') || 0;
+  const { idle, unchanged, outside } = restOf(q, s);
+  const idleAt = Date.parse((unchanged ? s.unchanged.at : s.idle_at) ?? '') || 0;
   const answeredNow = Object.values(readHanded(state)).some((e) => answered(state, e))
     || Object.values(q.tickets ?? {}).some((t) => t.state === 'parked' && !isHeld(t)
       && answered(state, { ticket: t.key, at: new Date(Math.max(idleAt, Date.parse(t.park?.since ?? '') || 0)).toISOString() }));
@@ -1034,17 +1325,19 @@ function batchInterval(intake) {
     const by = blockersOf(t);
     return isHeld(t) && String(t.held_outside ?? '').split('|').some((k) => k && by.includes(k) && !q.tickets[k]);
   };
-  // A park waiting on an Actions run or a PR's checks is rechecked sooner, so it is requeued within
-  // minutes of the run finishing, and so is a hold left with no blocker (bareHold), which only a pass
+  // A park waiting on an Actions run, a PR's checks or a lock slot is rechecked sooner, so it is requeued
+  // within minutes of the run finishing or the slot freeing, and so is a hold left with no blocker (bareHold), which only a pass
   // releases and whose held_by the fingerprint does not read. A PR no ticket owns (ticketless_prs) is
   // rechecked on the same timer as a park: only a pass sees it merged or closed and drops the needs-you item.
   // So is a base sync stuck on needs-you (base_sync_stuck), with no ticket left or none to spawn: only a
   // pass's sync reads the base worktree again and clears the item once it matches origin.
   const all = Object.values(q.tickets ?? {});
   const since = Date.now() - idleAt;
-  const recheck = ((all.some(waitingOnRun) || all.some(bareHold)) && since >= RUN_RECHECK_MS)
+  const recheck = (unchanged && (since >= IDLE_RECHECK_MS || s.settled?.length > 0 || Date.now() >= (Date.parse(s.unchanged.next ?? '') || Infinity))) || ((all.some(waitingOnRun) || all.some(bareHold)) && since >= RUN_RECHECK_MS)
     || ((all.some((t) => (t.state === 'parked' && !isHeld(t)) || t.state === 'failed' || heldOutside(t)) || ticketlessHeld(q) || trackerDoneOwed(q)
-      || q.base_sync_stuck?.base) && since >= IDLE_RECHECK_MS);
+      || q.base_sync_stuck?.base) && since >= IDLE_RECHECK_MS)
+    // A failed ticket's retry falling due, or a park's timer the last pass began too early to act on.
+    || (idle && (Date.now() >= (Date.parse(s.idle_next ?? '') || Infinity) || timersOver(q, Date.now()).some((k) => !s.idle_over?.includes(k))));
   // And a post-merge scan falling due while a merged PR is still watched, or a follow step that waits a
   // set time after its merge falling due: only a pass runs either.
   // And a merge revert-first is still judging, on the run-recheck timer.
@@ -1065,9 +1358,18 @@ function batchInterval(intake) {
   // interval, so a pass times how long they wait with nothing admitting them (candidates.mjs ownWaitLines).
   const slots = slotRows();
   const ownWaiting = slots != null && slots !== 'on/on' && (() => { try { return slotOwn(state).length > 0; } catch { return false; } })();
-  const slotDue = (s.idle_slots !== undefined && s.idle_slots !== slots) || ((slots?.startsWith('on/') || ownWaiting) && since >= CANDIDATES_EVERY_MS);
-  if (s.idle && s.idle === fingerprint(q) && !answeredNow && !closedOut && !recheck && !watchDue && !auditDone && !promotionDue && !slotDue) {
+  const restSlots = unchanged ? s.unchanged.slots : s.idle_slots;
+  const slotDue = (restSlots !== undefined && restSlots !== slots) || ((slots?.startsWith('on/') || ownWaiting) && since >= CANDIDATES_EVERY_MS);
+  // And the repo's daily design ref sweep falling due while this batch holds a ticket a design ref lists:
+  // only a pass sweeps. Read last, as it reads the clone's refs.
+  const designDue = () => { try { return designRefSweepDue(E.repoStateOf(state)) && ownsDesignRef(E.repoRoot(), q); } catch { return false; } };
+  if ((idle || unchanged) && !answeredNow && !closedOut && !recheck && !watchDue && !auditDone && !promotionDue && !slotDue && !designDue()) {
     intakeAlone();
+    if (unchanged) {
+      log([`== ${stamp()} skipped as unchanged: nothing could start, no worker runs and nothing changed since the pass at ${s.unchanged.at}; a pass runs on a change, or by ${new Date(Math.min(idleAt + IDLE_RECHECK_MS, Date.parse(s.unchanged.next ?? '') || Infinity)).toISOString()}`]);
+      // Its pass would have asked for the driver where PRs wait to merge and none runs.
+      if (!driverHolder(state) && E.mergeGrant(q).by && (toMerge(q).length || ticketlessToMerge(q).length)) driverWanted = true;
+    }
     const reaped = reapDecider(state, s);
     if (reaped.length) { writeState(state, s); log([`== ${stamp()} ${reaped.join('\n')}`]); }
     idleAskPushes(state, s, log, q);
@@ -1082,7 +1384,7 @@ function batchInterval(intake) {
     if (!configRefused(state, s, log, intake)) {
       // The pass may start workers, so sleep is held off before it begins, not only after the round.
       try { keepAwake(roundBatches, true); } catch { /* the round's end tries again */ }
-      runPass(state, q, s, log, stamp, intake);
+      runPass(state, q, s, log, stamp, intake, outside);
     }
   } finally { dropLock(state); }
 }
@@ -1198,12 +1500,22 @@ function pushFresh(state, s, all, named, again) {
   const pushes = all.filter((p) => !p.keep);
   const fresh = pushes.filter((p) => !s.notified.includes(p.key) && !sentElsewhere(state, p.key));
   if (!fresh.length) return { sent: true, unshown: [], line: pushes.length ? `notification: not sent, the last one already named ${named(pushes)}` : null };
-  const { err, said, unshown } = notify(title(), fresh.map((p) => p.text).join(' · '));
-  if (err) return { sent: false, unshown: [], line: `notification: failed (${err}) for ${named(fresh)}; the next ${again} tries again` };
-  if (unshown) return { sent: true, unshown: fresh.map((p) => p.key), line: `notification: ${said} for ${named(fresh)}` };
-  fresh.forEach((p) => sentThisTick.add(p.key));
-  noteOnce(state, fresh.map((p) => p.key));
-  return { sent: true, unshown: [], line: `notification: ${said} for ${named(fresh)}` };
+  const { shown, held, note, prefs, route } = sortPushes(fresh);
+  holdKeys(s, held.map((h) => h.p.key));
+  // A push the settings hold back counts as told; one no notifier could show does not.
+  const tell = (ps) => { ps.forEach((p) => sentThisTick.add(p.key)); noteOnce(state, ps.map((p) => p.key)); };
+  if (!shown.length) {
+    tell(fresh);
+    return { sent: true, unshown: [], line: `notification: ${note}` };
+  }
+  const { err, said, unshown } = notify(title(), shown.map((p) => p.text).join(' · '), { key: shown[0].key, route, prefs });
+  if (err) return { sent: false, unshown: [], line: `notification: failed (${err}) for ${named(shown)}; the next ${again} tries again` };
+  if (unshown) {
+    tell(held.map((h) => h.p));
+    return { sent: true, unshown: shown.map((p) => p.key), line: `notification: ${said} for ${named(shown)}${note ? `; ${note}` : ''}` };
+  }
+  tell(fresh);
+  return { sent: true, unshown: [], line: `notification: ${said} for ${named(shown)}${note ? `; ${note}` : ''}` };
 }
 
 // Takes <state>/supervisor.lock for this process: -> null, or the pid of the live run that holds it
@@ -1369,7 +1681,13 @@ function idleUnshown(state, s, log) {
 function pushOnce(state, s, log, stamp, what, p) {
   if (!p?.key || !p.text || s.notified.includes(p.key)) return;
   if (sentElsewhere(state, p.key)) { s.notified.push(p.key); writeState(state, s); return; }
-  const { err, said, unshown } = notify(title(), p.text);
+  const { shown, note, prefs, route } = sortPushes([p]);
+  if (!shown.length) {
+    log([`== ${stamp()} ${what}: notification ${note}`]);
+    s.notified.push(p.key); sentThisTick.add(p.key); noteOnce(state, [p.key]); holdKeys(s, [p.key]); writeState(state, s);
+    return;
+  }
+  const { err, said, unshown } = notify(title(), p.text, { key: p.key, route, prefs });
   log([`== ${stamp()} ${what}: ${err ? `notification failed (${err}) for ${p.key}; the next tick tries again` : `notification ${said} for ${p.key}`}`]);
   if (!err && !unshown) { s.notified.push(p.key); sentThisTick.add(p.key); noteOnce(state, [p.key]); writeState(state, s); }
 }
@@ -1387,7 +1705,7 @@ function idleStep(state, s, log, stamp, { script, what, env = process.env }) {
   for (const p of Array.isArray(m.push) ? m.push : []) pushOnce(state, s, log, stamp, `idle ${what}`, p);
 }
 
-function runPass(state, q, s, log, stamp, intake = []) {
+function runPass(state, q, s, log, stamp, intake = [], outside = null) {
   const slug = E.repoSlug();
   const qf = E.queueFile();
 
@@ -1447,38 +1765,52 @@ function runPass(state, q, s, log, stamp, intake = []) {
   const due = pushList(duePushes(state, qAfter, { queue: qf, slug }), held);
   const passPush = pushList(toPush(v), held);
   const asks = due.push;
-  const pushes = [...passPush.push, ...asks];
-  for (const l of [...passPush.left, ...due.left]) out.push(`notification: ${l.key} left out, claimed by session ${l.session}`);
+  // "Something new needs me" skips a ticket a push going out names (recorded as told with it), and one a
+  // session has claimed, as the other pushes do; that one is not recorded, so it goes once the claim ends.
+  // A `keep` push is never sent, so it names nothing the person is told.
+  const told = [...passPush.push, ...asks].filter((p) => !p.keep);
+  const needsAll = v.status === 'error' || readNotifyPrefs().off.includes('needs') ? { pushes: [], covered: [] } : needsPushes(v, told);
+  const needs = { ...pushList(needsAll.pushes, held), covered: needsAll.covered };
+  const pushes = [...passPush.push, ...asks, ...needs.push];
+  for (const l of [...passPush.left, ...due.left, ...needs.left]) out.push(`notification: ${l.key} left out, claimed by session ${l.session}`);
   // A key in the verdict's `push_keep` (report.mjs verdictPushes) is never sent, and stays among the keys
   // sent only once it was sent, so green again at that head sends nothing.
   const kept = (Array.isArray(v.push_keep) ? v.push_keep : []).filter((k) => typeof k === 'string' && s.notified.includes(k));
-  const items = [...new Set([...pushes.filter((p) => !p.keep).map((p) => p.key), ...kept])];
+  const items = [...new Set([...pushes.filter((p) => !p.keep).map((p) => p.key), ...needs.covered, ...kept])];
   const { sent, line, unshown } = pushFresh(state, s, pushes, (ps) => ps.map((p) => p.key).join(', '), 'pass');
   if (line) out.push(line);
-  if (sent) out.push(...markPushed(state, asks.filter((p) => !unshown.includes(p.key)), { queue: qf }));
+  if (sent) out.push(...markPushed(state, shownOnly(s, asks).filter((p) => !unshown.includes(p.key)), { queue: qf }));
   // A failed notification records nothing new, so the next pass sends it again, as one no notifier
   // could show does. A pass that refused or failed checked nothing, so it keeps the keys already sent
   // rather than dropping them.
-  const told = items.filter((i) => !unshown.includes(i));
+  const shownKeys = items.filter((i) => !unshown.includes(i));
   // What no notifier could show is kept, so an idle tick, which runs no pass, still tries it again.
   s.unshown = pushes.filter((p) => unshown.includes(p.key)).map((p) => ({ key: p.key, text: p.text }));
-  if (v.status === 'error') s.notified = sent ? [...new Set([...s.notified, ...told])] : s.notified;
-  else s.notified = sent ? told : s.notified.filter((i) => items.includes(i));
+  if (v.status === 'error') s.notified = sent ? [...new Set([...s.notified, ...shownKeys])] : s.notified;
+  else s.notified = sent ? shownKeys : s.notified.filter((i) => items.includes(i));
   // A pass that refused or failed may have written no heartbeat (pass.mjs writes it once it holds the
   // lock), so the tick's record says why no pass ran, and whether its push has been shown.
   if (v.status === 'error') {
     tickHeld = { by: 'pass', why: cutText(String(v.message ?? '').split('\n')[0], 120), told: passPush.push.length > 0 && passPush.push.every((p) => s.notified.includes(p.key)) };
   }
+  // A pass that had nothing to start and left the batch as it found it: the next ticks skip it until
+  // something changes. Judged on what was read before the pass, so a change made while it ran still counts.
+  const sig = unchangedSig(qAfter, outside);
+  s.unchanged = sig && sent && !unshown.length && !['idle', 'error'].includes(v.status) && v.unfinished !== true && !s.decider && sig === unchangedSig(q, outside, Date.parse(startedAt))
+    ? { sig, at: startedAt, slots: slotRows(), next: v.next_at ?? null } : null;
   // Idle is recorded only once its notification is out: until then the next interval passes again.
   if (v.status === 'idle' && sent) {
     s.idle = fingerprint(qAfter);
     s.idle_at = startedAt;
     s.idle_slots = slotRows();
+    s.idle_next = v.next_at ?? null;
+    // From the queue before the pass: a timer set while it ran may have missed its checks.
+    s.idle_over = timersOver(q, passStart);
     const slotTimer = s.idle_slots?.startsWith('on/') ? `, or ${CANDIDATES_EVERY_MS / 60000} minutes pass with candidates for a free slot on (config §3b)` : '';
     // What rechecks on the shorter interval (the recheck in the idle tick).
     const after = Object.values(qAfter.tickets ?? {});
-    const soon = [...(after.some(waitingOnRun) ? ["a park waits on an Actions run or a PR's checks"] : []), ...(after.some(bareHold) ? ['a hold has no blocker left, which a pass releases'] : [])];
-    out.push(`supervisor: batch ${qAfter.batch ?? '?'} is idle: ${ticketless.length ? `a merge driver only for ${ticketless.join(', ')}, which no ticket owns` : 'no merge driver'}, and no pass until a new batch starts, a ticket is added to this one, a park is answered, or ${IDLE_RECHECK_MS / 60000} minutes pass with anything parked, failed or held behind a blocker in no batch${ticketlessHeld(qAfter) ? ', or a PR no ticket owns still recorded' : ''}${trackerDoneOwed(qAfter) ? ', or a ticket still owed its move to Done' : ''}${soon.length ? ` (${RUN_RECHECK_MS / 60000} minutes while ${soon.join(', or ')})` : ''}${slotTimer}`);
+    const soon = [...(after.some(waitingOnRun) ? ["a park waits on an Actions run, a PR's checks or a lock slot"] : []), ...(after.some(bareHold) ? ['a hold has no blocker left, which a pass releases'] : [])];
+    out.push(`supervisor: batch ${qAfter.batch ?? '?'} is idle: ${ticketless.length ? `a merge driver only for ${ticketless.join(', ')}, which no ticket owns` : 'no merge driver'}, and no pass until a new batch starts, a ticket is added to this one, a park is answered, or ${IDLE_RECHECK_MS / 60000} minutes pass with anything parked, failed or held behind a blocker in no batch${ticketlessHeld(qAfter) ? ', or a PR no ticket owns still recorded' : ''}${trackerDoneOwed(qAfter) ? ', or a ticket still owed its move to Done' : ''}${soon.length ? ` (${RUN_RECHECK_MS / 60000} minutes while ${soon.join(', or ')})` : ''}${slotTimer}${s.idle_next || timersOver(qAfter, Infinity).length ? ", or a park's timer or a failed ticket's retry falls due" : ''}`);
   }
   writeState(state, s);
   log(out);
@@ -1495,6 +1827,8 @@ const DRIVER_NOTIFY_AFTER = 2;
 const driverLog = (state) => join(state, 'merge-driver.log');
 // Whether a batch's pass this round left tickets to merge under a merge grant, with no driver running.
 let driverWanted = false;
+// The repo's driver this tick started, by pid and start time, until it takes the repo's lock (hasWork).
+let driverStarted = null;
 
 // Once every batch has had its round: the repo's driver, and any batch's own driver (one a session
 // started, or one from before the repo had one driver), on old code is moved to the installed code;
@@ -1531,6 +1865,7 @@ function watchOrStart(state, batches) {
       const child = spawn(E.installedDriver(HERE), ['--all-batches', '--log'], { cwd: process.cwd(), env, detached: true, stdio: ['ignore', fd, fd] });
       child.on('error', () => {});
       child.unref();
+      if (child.pid) driverStarted = { pid: child.pid, started: startOf(child.pid) };
       s.driver = { failures: 0, notified: false, ...s.driver, pid: child.pid, started: new Date().toISOString(), from };
       lines.push(`merge driver: started (pid ${child.pid}) for the repo's batches; its log is ${driverLog(state)}`);
     } catch (e) { lines.push(`merge driver: could not start: ${e.message}`); }
@@ -1583,9 +1918,11 @@ function watchDriver(state, s, holder) {
   }
   // Retried each tick until it is out, so a notification that failed is not lost.
   if (d.failures >= DRIVER_NOTIFY_AFTER && !d.notified) {
-    const { err, said, unshown } = notify(title(), `The merge driver failed ${d.failures} starts in a row: ${d.reason}`);
+    const { shown, note, prefs } = sortPushes([{ key: 'merge-driver' }]);
+    const { err, said, unshown } = shown.length ? notify(title(), `The merge driver failed ${d.failures} starts in a row: ${d.reason}`, { key: 'merge-driver', prefs }) : { err: null, said: null, unshown: false };
     d.notified = !err && !unshown;
-    lines.push(err ? `notification: failed (${err}) for the merge driver; the next tick tries again` : `notification: ${said} for the merge driver (${d.failures} failed starts in a row)`);
+    lines.push(err ? `notification: failed (${err}) for the merge driver; the next tick tries again`
+      : said ? `notification: ${said} for the merge driver (${d.failures} failed starts in a row)` : `notification: ${note.replace('merge-driver', 'the merge driver')}`);
   }
   return lines;
 }
@@ -1645,7 +1982,7 @@ function idleAskPushes(state, s, log, q) {
     // logs it; an idle tick comes too often to log each one again).
     const due = pushList(duePushes(state, q, { queue: E.queueFile(), slug: E.repoSlug() }), claimedBy(state, q)).push;
     for (const p of due) pushOnce(state, s, log, stamp, 'ask', p);
-    const lines = markPushed(state, due.filter((p) => s.notified.includes(p.key)), { queue: E.queueFile() });
+    const lines = markPushed(state, shownOnly(s, due.filter((p) => s.notified.includes(p.key))), { queue: E.queueFile() });
     if (lines.length) log([`== ${stamp()} ${lines.join('\n')}`]);
   } finally { dropLock(state); }
 }
@@ -1672,6 +2009,7 @@ function reapDecider(state, s, now = new Date()) {
   const repeated = handItems(state, o.handed, new Date(Math.floor((Date.parse(rec.started) || now.getTime()) / 1000) * 1000)).filter((x) => x.repeats);
   noteOutcome(state, o, now);
   logDecider(state, [sessionRow(rec, o, q, now)]);
+  const unwritten = recordCalls({ queue: E.queueFile(), caller: 'decider', ticket: ticketOfItems(rec.items), admitted_at: rec.admitted_at, id: rec.id, out: rec.out, at: rec.started });
   s.decider = null;
   s.settled = o.settled.map((x) => ({ id: x.item.id, was: liveState(x.item) }));
   // A queue that could not be read says nothing of which parks are gone.
@@ -1682,13 +2020,15 @@ function reapDecider(state, s, now = new Date()) {
   ];
   // A session the usage limit refused saw nothing: its items wait for the next one.
   const repeats = repeated.length ? [`decider: handed on again, more than 24 h after it left the digest: ${repeated.map((x) => `${x.item.ticket} (repeat ${x.repeats})`).join(', ')}`] : [];
-  return [reportLine(rec, o), ...repeats, ...(o.kept ? [] : restatedNone(rec.items)), ...asked];
+  return [reportLine(rec, o), ...unwritten, ...repeats, ...(o.kept ? [] : restatedNone(rec.items)), ...asked];
 }
 
 // origin's head of the batch base, as the pass fetched it, when the pass lists a base sync line: or null.
-function baseHead(q, v) {
+const baseHead = (q, v) => (Array.isArray(v?.waiting) && v.waiting.some(baseSyncLine) ? originHead(q) : null);
+// origin's head of a named batch's base, as this clone last fetched or pushed it, or null.
+function originHead(q) {
   const base = typeof q?.base === 'string' ? q.base.trim() : '';
-  if (!base || !(Array.isArray(v?.waiting) && v.waiting.some(baseSyncLine))) return null;
+  if (!base) return null;
   const r = spawnSync('git', ['rev-parse', '--verify', '-q', `refs/remotes/origin/${base}^{commit}`], { cwd: process.cwd(), encoding: 'utf8' });
   return r.status === 0 ? r.stdout.trim() || null : null;
 }
@@ -1698,7 +2038,7 @@ function baseHead(q, v) {
 function decide(state, s, v, q, now = new Date()) {
   if (v.status === 'error') return [];
   const items = deciderItems(v, q, state, { baseSha: baseHead(q, v), askGate: effectiveMode(state, E.configValue('ask-gate')).mode });
-  const { back } = pruneHanded(state, items, now);
+  const { back } = pruneHanded(state, items, now, { q, grace: v.status !== 'idle' });
   const lines = back.length ? [`decider: listed again within 24 h of leaving the digest, so not handed on again: ${back.map((e) => `${e.ticket} (repeat ${e.repeats})`).join(', ')}`] : [];
   // What the last session settled, checked against this pass only.
   const settled = (s.settled ?? []).map((x) => (typeof x === 'string' ? { id: x } : x));
@@ -1785,12 +2125,13 @@ function decide(state, s, v, q, now = new Date()) {
   const started = startDecider({ state, slug: E.repoSlug(), bin: HERE, report: v.message, items: fresh, rules: readFileSync(rules, 'utf8'),
     webRead: E.permission('worker-web-read') === 'yes', judgement, targets: runningBatches(HERE, { cwd: process.cwd() }), cwd: process.cwd(), now });
   if (started.wait) return [...lines, `decider: not started, ${started.wait}; ${fresh.map((i) => i.ticket).join(', ')} wait for the next decider`, ...restampRestate(fresh, now)];
-  s.decider = started;
+  s.decider = { ...started, admitted_at: q.tickets?.[ticketOfItems(fresh)]?.added_at ?? null };
   lines.push(...asksOf(fresh, q, [raised, () => ({ step: 'presented', via: 'decider', ref: started.id })]));
   const at = now.toISOString();
   const wouldSkip = mode === 'shadow' ? sorted.code.filter((x) => freshIds.has(x.item.id)) : [];
   const unclassified = sorted.unclassified.filter((i) => freshIds.has(i.id));
   logDecider(state, [
+    startRow(started, now),
     ...wouldSkip.map((x) => ({ at, kind: 'would-skip', ticket: x.item.ticket, item: x.item.id, rule: x.rule })),
     ...unclassified.map((i) => ({ at, kind: 'unclassified', ticket: i.ticket, item: i.id, text: i.text })),
   ]);

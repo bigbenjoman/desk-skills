@@ -19,7 +19,7 @@ import { dirname, join } from 'node:path';
 import { heldFile } from './build-memo.mjs';
 import { cutText } from './cut-text.mjs';
 import { lock, unlock, writeJsonAtomic } from './dir-lock.mjs';
-import { repoStateOf, configValues, deskConfigRoot, isNone } from './desk-env.mjs';
+import { repoStateOf, configValues, deskConfigRoot, isNone, rowValue, shellQuote as shq } from './desk-env.mjs';
 import { briefMark, installerOf, newKey, open, parseUsageRef, PAYLOAD_FILE, USAGE_REF_ROOT } from './cloud-usage-hook.mjs';
 import { mergeFixRows, parseCommandItem, parseServicePort, LOCAL_SHARE, LOCAL_SHARE_WHY } from './config-schema.mjs';
 import { FAILED } from './gate.mjs';
@@ -31,6 +31,13 @@ import { LFS_PULL } from './lfs.mjs';
 import { ticketNeeds } from './ticket-needs.mjs';
 
 export const CLOUD_NO_EFFORT = 'the effort lever is on, and a cloud session cannot be given an effort';
+
+// Config §3b "Cloud sessions fetch design refs", as placement takes it where workers run at <location>:
+// `unknown` for a local batch, or where the row cannot be read, so a design ticket stays local.
+export function designFetchSetting(location) {
+  if (location !== 'cloud') return 'unknown';
+  try { return rowValue('cloud-design-fetch').value ?? 'unknown'; } catch { return 'unknown'; }
+}
 
 // A ticket runs locally when what it needs is on this computer only, and says why; otherwise in the
 // cloud. The triage record decides: `renders` (Stage 5 screenshots need a browser and a dev server),
@@ -44,13 +51,15 @@ export const CLOUD_NO_EFFORT = 'the effort lever is on, and a cloud session cann
 // environment (`claude --cloud --environment <env.id>`), so with no id in the row (NO_OWN_ENV), or a CLI
 // whose `claude --help` lists no --environment (`cli` false, cliNamesEnvironment; null is unread), every
 // ticket runs locally: one environment shared by several repos lets each read the others' secrets.
+// `designFetch` is config §3b "Cloud sessions fetch design refs" (designFetchSetting): a ticket linking
+// a design (its record's `design`, or a `design_error`) runs locally unless it is `yes`.
 // `share` is the local share of a `cloud local=<n>%` Worker location (config-schema.mjs
 // parseLocalShare): a ticket with no reason of its own to stay here is drawn into it by its `key` alone
 // (inLocalShare), and runs here with `share` set.
 //   -> { where: 'local' | 'cloud', why: string | null, share?: true }
 export const NO_OWN_ENV = 'the repo has no cloud environment of its own: config §3b "Cloud environment" names no environment id';
 export const CLOUD_NO_ENV_FLAG = 'the installed Claude Code CLI cannot name an environment: `claude --help` lists no --environment';
-export function placement(rec, location, { feature = null, effort = false, env = null, cli = null, share = 0, key = null } = {}) {
+export function placement(rec, location, { feature = null, effort = false, env = null, cli = null, designFetch = 'unknown', share = 0, key = null } = {}) {
   if (location !== 'cloud') return { where: 'local', why: null };
   const why = [];
   const need = ticketNeeds(rec);
@@ -59,6 +68,9 @@ export function placement(rec, location, { feature = null, effort = false, env =
   if (cli === false) why.push(CLOUD_NO_ENV_FLAG);
   if (effort) why.push(CLOUD_NO_EFFORT);
   if (feature) why.push(feature);
+  // A design triage could not read may be linked all the same, so it counts as one.
+  const designs = [...(rec?.design?.canvases ?? []), ...(rec?.design?.artifacts ?? [])];
+  if ((designs.length || rec?.design_error) && designFetch !== 'yes') why.push(`${designs.length ? 'it links a design' : `its design could not be read (${rec.design_error})`}, and config §3b "Cloud sessions fetch design refs" is ${designFetch ?? 'unknown'}, not yes, so its design is fetched and rendered on this computer`);
   if (need.browser && !env?.browser) why.push(env ? `it renders, and ${lacks('browser')}` : 'it renders: its screenshots need the browser lock and a local dev server');
   if (need.db && !env?.db) why.push(env ? `it needs a database, and ${lacks('database')}` : 'it needs a local database');
   const missing = need.services.filter((s) => !env?.services?.includes(s));
@@ -407,6 +419,22 @@ const envCheck = (env) => (env ? [`Before anything else, check you are in the \`
 
 const lfsStep = (lfs) => (lfs ? [LFS_PULL, ''] : []);
 
+// The cloud session has no desk tools, so a design published on a ref (`designs`: [{folder, ref}], under
+// the repo's Design canvases directory `dir`) is fetched and unpacked with git alone, the directory
+// excluded from git first so nothing of it is committed. A design's `keep` lists the files its folder
+// tracks on the base (a hand-written README.md): the archive leaves each out, so none is unpacked over.
+// Every path and ref is shell-quoted, so a directory holding a space or a quote unpacks where it says.
+export const designStep = (designs, dir) => (designs?.length && dir ? [
+  `Before you read the ticket's design: it is not on any branch, so fetch it. First add the design directory to this clone's exclude file, so nothing of it is committed: \`printf '%s\\n' ${shq(`/${dir}/`)} >> .git/info/exclude\`. Then, for each design:`,
+  ...designs.flatMap((d) => [
+    `- \`git fetch --no-tags origin ${shq(`+${d.ref}:${d.ref}`)}\``,
+    `- \`mkdir -p ${shq(`${dir}/${d.folder}`)} && git archive ${shq(d.ref)}${d.keep?.length ? ` -- . ${d.keep.map((p) => shq(`:(exclude,literal)${p}`)).join(' ')}` : ''} | tar -x -C ${shq(`${dir}/${d.folder}`)}\``,
+    ...(d.keep?.length ? [`  (${d.keep.map((p) => `\`${p}\``).join(', ')} ${d.keep.length === 1 ? 'is' : 'are'} tracked in that folder, so the design's own ${d.keep.length === 1 ? 'copy is' : 'copies are'} left out: never change ${d.keep.length === 1 ? 'it' : 'them'} for the design.)`] : []),
+  ]),
+  `Read the design from \`${dir}/\` (\`canvas.json\` names each board and its width), never from the claude.ai link.`,
+  '',
+] : []);
+
 // issue-1974: a cloud session that ends its turn pauses, and nothing wakes it when a background command
 // it left running ends, so it never ends a turn waiting on one.
 export const CLOUD_FOREGROUND = 'Run long commands, the test suite among them, in the foreground with a Bash timeout long enough for them, and never end your turn while a background command is still running: nothing wakes this session when it ends. If a command will outlast that, push what you have as WIP first.';
@@ -420,16 +448,19 @@ export const CLOUD_FOREGROUND = 'Run long commands, the test suite among them, i
 // it afresh, and the briefing follows the ticket. Null leaves the brief as it was. `desk` is the installed
 // release's commit (deskTarget): the session first rebuilds its plugin from it (deskPluginStep) and
 // stamps that build's commit. `lfs` is whether the repository keeps files in Git
-// LFS (lfs.mjs lfsInUse): the session pulls them first (LFS_PULL). `usage` is the installer's id
-// (readUsageKey): the brief ends with the desk brief marker naming it, which the environment's usage
-// hook reads (cloud-usage-hook.mjs); null leaves the marker out, and the session's usage uncaptured.
-export function cloudPrompt({ key, repo, base, branch, text, tests, rules, desk, review = null, env = null, needs = null, setup = null, shots = shotsRef(branch, new Date().toISOString()), handoff = null, lfs = false, usage = null }) {
+// LFS (lfs.mjs lfsInUse): the session pulls them first (LFS_PULL). `designs` and `designDir` are
+// designStep's: the published designs the ticket links, which the session fetches before it starts.
+// `usage` is the installer's id (readUsageKey): the brief ends with the desk brief marker naming it,
+// which the environment's usage hook reads (cloud-usage-hook.mjs); null leaves the marker out, and the
+// session's usage uncaptured.
+export function cloudPrompt({ key, repo, base, branch, text, tests, rules, desk, review = null, env = null, needs = null, setup = null, shots = shotsRef(branch, new Date().toISOString()), handoff = null, lfs = false, designs = [], designDir = null, usage = null }) {
   const run = tests?.length ? `Run ${tests.map((c) => `\`${c}\``).join(' and ')} before you push, and fix what fails.` : 'Run the repo\'s tests for what you change before you push, and fix what fails.';
   return [
     `Work ticket ${key} in ${repo}, unattended: nobody reads this session, so take every call yourself and say what you chose in the PR body.`,
     '',
     ...envCheck(env),
     ...lfsStep(lfs),
+    ...designStep(designs, designDir),
     ...deskPluginStep(desk, { review: !!review }),
     `1. Do the smallest change that meets the ticket's acceptance criteria below. ${run} ${CLOUD_FOREGROUND}`,
     // A change that branches on a value it never read the source of is the P0 a local review then finds.

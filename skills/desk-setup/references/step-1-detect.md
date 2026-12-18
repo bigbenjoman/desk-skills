@@ -89,6 +89,7 @@ git log -n 40 --format='%s%n%b' | grep -ciE 'co-authored-by: *claude|generated w
 git branch -r --sort=-committerdate | head -30
 # §2 and §5 design: where canvases live, the widths the code already uses, the design system's files
 git ls-files | grep -iE '(^|/)(docs/)?design/' | head -20                          # canvases already committed?
+git check-ignore -v --no-index docs/design/.desk-check                              # .gitignore covers it? (the proposed dir)
 git grep -nE 'MOBILE_BREAKPOINT|use-?mobile|viewport[^;]*width|width.?[[:space:]]*:[[:space:]]*[0-9]{3,4}[[:space:]]*[,}]|setViewportSize|--breakpoint-|screens[[:space:]]*:|@media[^{]*(min|max)-width' \
   -- ':!*.lock' ':!*-lock.*' ':!*.min.*' | head -60                                 # use-mobile hooks, e2e viewports, Tailwind screens
 git ls-files | grep -iE '(^|/)(tokens?([.-][a-z]+)*\.(css|scss|json|ts|js)|theme\.(css|scss|json|ts|js)|tailwind\.config\.[cm]?[jt]s|design\.md)$'
@@ -454,6 +455,23 @@ How to turn what you find into rows:
   runs that suite in full. A turbo or nx script that fans out over packages has no related form:
   propose each package's runner in its directory, or `none`. `none` keeps workers on the full
   suites, and changes nothing else.
+- **Related lint.** For each Lint item that runs ESLint over a whole package (`eslint .`, or a lint
+  script that does), the linter alone with the same flags, in the same directory, through the package
+  manager's binary runner, e.g. `` `packages/web: bunx eslint --max-warnings=0 --no-warn-ignored` ``
+  for a `` `packages/web: bun run lint` `` whose script is `eslint . --max-warnings=0`. With
+  `--max-warnings` and a flat config (an `eslint.config.*` in the item's directory or above it), add
+  `--no-warn-ignored`: a changed file the config ignores warns, and the warning fails the run. An
+  `.eslintrc` run rejects that flag, so leave it out there. Workers append the
+  changed files their linter reads, and a lockfile or config change still runs Lint in full. Call
+  ESLint, not the script: a script that also runs stylelint would hand it the same files.
+  `desk-env drift` prints the item as `FULLLINT`. `none` keeps workers on the full Lint.
+- **Full lint before push.** `ci` where a §4 Required checks entry runs the lint and Related lint is
+  set, so a worker's pre-push check lints its changed files and CI the rest; otherwise `local`.
+- **Timezone tests.** Where the tests run under more than one time zone (a Jest config with a
+  project per `TZ`, a package script that sets `TZ=`, or a timezone matrix script), one item per zone
+  as `<IANA zone>: [<dir>: ]<command>`, the command one that does not set `TZ` itself (the runner,
+  not a package script that fixes the zone), e.g. `` `UTC: pnpm jest` `America/New_York: pnpm jest` ``.
+  Otherwise `none`.
 - **Suite weight.** `heavy` unless every item that runs under the test lock is light on memory:
   each Unit tests, Related tests and Integration tests item (all three move to the light lock).
   Light is shell tests, small node or Python scripts, a headless browser driven one page at a time.
@@ -624,9 +642,17 @@ How to turn what you find into rows:
   ~/.claude/desk/bin/handoff-report.mjs` measures the thresholds sessions ran under and names the
   cheapest within guardrails for either row.
 - **Design canvases directory.** Propose `docs/design/`, or the directory the repo already commits
-  canvases in when the design scan found one. It is relative to the repo root and committed, so
-  autopilot workers and the design agents read the same files; a shared artifact link alone is not
-  an answer, because only the account that made it can edit it.
+  canvases in when the design scan found one. It is relative to the repo root; a shared artifact
+  link alone is not an answer, because only the account that made it can edit it. Canvases are
+  published on `refs/desk/designs`, never committed to a branch: desk's PR gate and the merge driver
+  refuse a PR that adds or changes a file there (`gate.mjs design-files`), naming the fix, outside
+  any folder the default branch still tracks (a legacy folder stays editable). **Where the repo's
+  `.gitignore` does not cover the directory**, propose adding it: `git check-ignore -v --no-index
+  <dir>/.desk-check` prints nothing, or names a source other than a `.gitignore` in the repo (a
+  `.git/info/exclude` or a global excludes file covers only this clone). Show the line, `/<dir>/`
+  (e.g. `/docs/design/`), and write nothing until the user confirms; on a yes, commit it the way the
+  pre-push hook is committed (a new branch named per §5 Branch names, pushed and opened through
+  `desk-pr` under §3 `git-push` and `pr-open`). Skipped where the row is `none`.
 - **Breakpoints.** Start from `390` `768` `1024` `1280` `1440` and merge in every width the design
   scan found in the repo's own code (a use-mobile hook's constant, an e2e or screenshot viewport,
   Tailwind `screens` or `--breakpoint-*`, a width that recurs in `@media` queries), deduplicated and

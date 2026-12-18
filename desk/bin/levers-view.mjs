@@ -6,7 +6,9 @@
 //   node levers-view.mjs build      writes view.json, one slice per page under view/ (levers-slices.mjs),
 //                                   build.json and the Changes page's slices (view/changes-<n>.json),
 //                                   and prints where; a build
-//                                   another process is running is waited for first
+//                                   another process is running is waited for first. One whose desk-q
+//                                   line reads broken leaves an earlier build in place, records the
+//                                   failure in build.json and exits 1
 //                                   (`levers-view build` on PATH runs the same)
 //   node levers-view.mjs render     writes the Levers pages (index.html, levers.html, lever-<name>.html,
 //                                   trends.html, changes.html and changes-<n>.html) from view.json beside it
@@ -39,6 +41,7 @@ import { REGISTRY, DECISION_RULE, GUARDRAILS, KEPT_STATES as KEPT, OFF_STATES, P
 import { parseBaseline, resultsPath } from './bench-report.mjs';
 import { benchStanding, endpointGate, isEndpointModel, lineBaseline, readResults } from './bench-gate.mjs';
 import { ageWords, dayLabel, isPageFile, renderPages } from './levers-page.mjs';
+import { recordBroken } from './levers-refresh.mjs';
 import { reworkSummary } from './rework.mjs';
 import { withDirLock, writeJsonAtomic, writeTextAtomic } from './dir-lock.mjs';
 import { isStateChange, spendsNeedsYou } from './lever-log.mjs';
@@ -62,6 +65,7 @@ import { ranInCloud } from './cloud-worker.mjs';
 import { readQueue } from './batch-state.mjs';
 import { everyTicket } from './queue-store.mjs';
 import { workerLogs } from './worker-cost.mjs';
+import { logMemo, logsPrint } from './log-fingerprints.mjs';
 import { CLOUD_USAGE_MISSING, EVIDENCE_KEEP_DAYS, cloudUsageMissing, excludedWhy, priorRevertsOf, revertTarget } from './levers-evaluate.mjs';
 import { readEnded } from './cloud-worker.mjs';
 import { inputsOf, leverTally, writeSlices } from './levers-slices.mjs';
@@ -281,12 +285,16 @@ const dayKey = localDay;
 // no lever: a pin mismatch, an incomplete cost). `day` is the day it was admitted, `merged_day` the day it
 // merged, in `tz`.
 const LEVER_FIELDS = ['on', 'arm', 'excluded'];
+// An evidence row with its worker logs' spend as its cost, as every figure here reads a ticket's spend,
+// repos on auto or not. The evaluation weighs the usage ledger's in its place (levers-evaluate.mjs
+// withLedgerCost); a row written before it did carries the logs' alone.
+const logSpend = (r) => ('log_cost' in r ? { ...r, cost: r.log_cost, cost_complete: r.log_cost_complete } : r);
 function ticketRows(repos, tz) {
   const files = repos.flatMap((r) => r.evidence.map((f) => ({ ...f, repo: r }))).sort((a, b) => (a.at ?? '').localeCompare(b.at ?? '') || (a.file ?? '').localeCompare(b.file ?? ''));
   // Newest copy first, so each ticket's row is made once, from the copy that wins.
   const byTicket = new Map();
   for (const f of files.reverse()) for (let i = f.rows.length - 1; i >= 0; i--) {
-    const row = f.rows[i];
+    const row = logSpend(f.rows[i]);
     if (!row.key || !row.admitted_at || Number.isNaN(Date.parse(row.admitted_at))) continue;
     const k = `${row.slug ?? f.repo.slug}|${row.batch ?? ''}|${row.key}`;
     if (byTicket.has(k)) continue;
@@ -339,8 +347,7 @@ export function measuredRows(slug, batches, now, memo) {
 // A ticket's queue entry and the names, sizes and times of its worker logs, hashed: what its spend and
 // row are read from.
 function ticketSig(state, t) {
-  const logs = workerLogs(state, t.key, t.added_at).map((f) => { try { const s = statSync(f); return `${f}\t${s.size}\t${s.mtimeMs}`; } catch { return `${f}\t-`; } });
-  return createHash('sha256').update(JSON.stringify(t)).update(logs.sort().join('\n')).digest('hex').slice(0, 16);
+  return createHash('sha256').update(JSON.stringify(t)).update(logsPrint(workerLogs(state, t.key, t.added_at))).digest('hex').slice(0, 16);
 }
 
 // ---- the four trend metrics -------------------------------------------------------------------------------
@@ -473,12 +480,13 @@ function evalEvidence(e, layerMin) {
 // What an evidence_incomplete event's `missing` (the outcome files levers-evaluate named, as absolute
 // paths) says was not recorded, by ticket or file name: a ticket's runs file is there because one of its
 // review rounds' findings were never recorded, a findings file because the ticket has none at all, and
-// post-merge.jsonl because the watch has no scan or its latest did not finish.
+// post-merge.jsonl because the watch has no scan, or its latest did not finish or ran before the merge.
 // -> [{ what, tickets } | { what, files }], in that order, each present only when it has any.
 const MISSING = Object.freeze([
   { re: /\/workers\/([^/]+)\.runs\.jsonl$/, what: 'a review round’s findings weren’t recorded' },
   { re: /\/workers\/([^/]+)\.findings\.jsonl$/, what: 'no review findings were recorded' },
   { re: /\/post-merge\.jsonl \(its latest scan is incomplete\)$/, what: 'the post-merge watch’s latest scan didn’t finish', file: true },
+  { re: /\/post-merge\.jsonl \(its latest scan was before the merge\)$/, what: 'the post-merge watch hasn’t scanned since the merge', file: true },
   { re: /\/post-merge\.jsonl$/, what: 'the post-merge watch has no record', file: true },
 ]);
 export function missingView(paths) {
@@ -573,7 +581,10 @@ function decisionView({ e, before, all, repo, base }) {
       // A trial a recount left under half its tickets (levers-evaluate.mjs): count it on today's code, or
       // turn it off. Testing it again would leave the fingerprint map held.
       ? [{ choice: 'accept-reset', command: ACCEPT_RESET }, { choice: isValued(reg) ? reg.baseline : 'off', command: `levers decide ${repo} ${e.lever} ${isValued(reg) ? reg.baseline : 'off'}` }]
-      : decideChoices(e.lever).map((choice) => ({ choice, command: `levers decide ${repo} ${e.lever} ${choice}` })),
+      // Every arm but the baseline stopped for harm: clear one of them, or turn the lever off.
+      : e.reason_code === 'arms_all_stopped'
+        ? [...(e.arms ?? []).map((arm) => ({ choice: `clear ${arm}`, command: `levers clear ${repo} ${e.lever} ${arm}` })), { choice: reg.baseline, command: `levers decide ${repo} ${e.lever} ${reg.baseline}` }]
+        : decideChoices(e.lever).map((choice) => ({ choice, command: `levers decide ${repo} ${e.lever} ${choice}` })),
   };
 }
 const ACCEPT_RESET = 'node ~/.claude/desk/bin/levers-evaluate.mjs --recount --accept-reset';
@@ -1029,28 +1040,7 @@ export function mergedSpend(slug, batches, now, memo) {
 const SPEND_SAVE_MS = 5000;
 const SPEND_FILE = 'change-spend.json';
 const MEASURED_FILE = 'measured-rows.json';
-export function spendMemo(file) {
-  let was = {};
-  try { was = JSON.parse(readFileSync(file, 'utf8')).tickets ?? {}; } catch { /* none yet */ }
-  const now = {};
-  let saved = Date.now();
-  const write = (tickets) => { try { writeJsonAtomic(file, { v: 1, tickets }); } catch { /* read again next build */ } saved = Date.now(); };
-  return {
-    get(k, sig) {
-      const m = was[k];
-      if (m?.sig !== sig) return null;
-      now[k] = m;
-      const { sig: _sig, ...read } = m;
-      return read;
-    },
-    put(k, sig, spend) {
-      now[k] = { sig, ...spend };
-      if (Date.now() - saved > SPEND_SAVE_MS) write({ ...was, ...now });
-      return spend;
-    },
-    save: () => write(now),
-  };
-}
+export const spendMemo = (file) => logMemo(file, 'tickets', { saveEveryMs: SPEND_SAVE_MS });
 
 // Every repo's change log entries as one list, oldest first, each numbered from 1 in that order (the
 // number its line on the trend charts carries) and dated by its day in `tz` and how far through that day
@@ -1132,8 +1122,10 @@ export function writeChangesSlices(view, out, now) {
 
 // Builds the view and writes view.json, its per-page slices (levers-slices.mjs), build.json and the
 // Changes slices into `out`, under the build lock: a build already running is waited for, up to
-// `waitMs`, then this one runs. -> { view, record, files }
-export function build({ out = leversDir(), waitMs = BUILD_WAIT_MS, ...opts } = {}) {
+// `waitMs`, then this one runs. With `keep` (the command line), a build whose desk-q line reads broken
+// writes nothing over an earlier view.json: build.json records the failure, as levers-refresh.mjs
+// records one, and `kept` is where it couldn't read. -> { view, record, files, kept? }
+export function build({ out = leversDir(), waitMs = BUILD_WAIT_MS, keep = false, ...opts } = {}) {
   mkdirSync(out, { recursive: true });
   const held = buildLock(out);
   return withDirLock(held, () => {
@@ -1141,6 +1133,7 @@ export function build({ out = leversDir(), waitMs = BUILD_WAIT_MS, ...opts } = {
     const view = buildView(opts);
     const record = buildRecord(view, Date.now() - t0);
     const files = { view: join(out, 'view.json'), build: join(out, 'build.json') };
+    if (keep && view.line.state === 'broken' && existsSync(files.view)) return { view, record, files, kept: recordBroken(out, view, opts.root) };
     writeJsonAtomic(files.view, view);
     files.slices = writeSlices(out, view).files;
     writeJsonAtomic(files.build, record);
@@ -1184,7 +1177,11 @@ if (isMain()) {
       console.log(`levers-view: wrote ${file}`);
       process.exit(0);
     }
-    const { files, record, view } = build();
+    const { files, record, view, kept } = build({ keep: true });
+    if (kept) {
+      console.error(`levers-view: couldn't read ${kept}, so the last good build stays: build.json records the failure`);
+      process.exit(1);
+    }
     console.log(`levers-view: wrote ${files.view} and ${files.build} (line: ${view.line.state}${record.errors.length ? `; ${record.errors.length} input error(s), see build.json` : ''})`);
   } catch (e) {
     console.error(`levers-view: ${e.message}`);

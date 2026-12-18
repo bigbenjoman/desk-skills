@@ -144,7 +144,7 @@ live; pass
 check "DS-508 AC2 a live review try is waited on, not doubled" '[ "$(grep -c "^base-feat-x " "$T/spawns")" = 1 ] && [[ "$out" == *"epic PR #300: review try 1 of 2 is at it"* ]]'
 EH=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
 ended "AUTOPILOT_FINDINGS: {\"round\":1,\"reviewer\":\"self\",\"head\":\"$EH\",\"p0\":0,\"p1\":1,\"p2\":2,\"fixed\":3,\"carried\":false,\"refuter_vendor\":\"codex\"}
-<!-- desk-review:verdict v=1 sha=$EH p0=0 p1=0 p2=0 round=2 -->
+<!-- desk-review:verdict v=1 sha=$EH p0=0 p1=1 p2=0 round=2 -->
 AUTOPILOT_DONE: pr=300 jira=none"; rm -f "$T/agents.json"; pass
 check "DS-634 the epic PR review try's rounds are recorded in the findings file, keyed by the epic" \
   '[ "$(jq -sc "map([.ticket, .reviewer, .round, .p1, .p2, .fixed])" "$C/state/workers/E-8.findings.jsonl")" = "[[\"E-8\",\"self\",1,1,2,3]]" ]'

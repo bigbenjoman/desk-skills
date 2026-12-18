@@ -16,16 +16,34 @@
 //                                          back as the inputs now: decidePutOffRefresh)
 //   { type: 'park-inputs', key, question, inputs }  a put-off park's refreshed inputs, written only
 //                                          while the ticket is still parked on `question`
-import { isHeld, batchIdle, waitingOnRead, routedOpen, settlesByScript, agedPark, ageingText, heldBehindOf, promotionHolds } from '../batch-state.mjs';
+import {
+  agedPark,
+  ageingText,
+  batchIdle,
+  heldBehindOf,
+  isHeld,
+  promotionHolds,
+  routedOpen,
+  settlesByScript,
+  waitingOnRead,
+} from '../batch-state.mjs';
 import { DEFAULT_CLEARS_WHEN_MAX_HOURS } from '../claims.mjs';
 import { restating } from '../clears-when.mjs';
-import { mergedPrs } from '../queue-store.mjs';
-import { lookup, inputsHash } from '../not-now.mjs';
-import { PERSON_OFF } from '../person-use.mjs';
 import { urgentParks } from '../digest.mjs';
+import { handCapHold } from '../hand-cap.mjs';
+import {
+  inputsHash,
+  lookup,
+} from '../not-now.mjs';
+import { PERSON_OFF } from '../person-use.mjs';
+import { mergedPrs } from '../queue-store.mjs';
 import { batchScopeTotals } from '../scope-report.mjs';
 import { queueLine } from '../suite-wait.mjs';
-import { causeByLine, listOf, yoursText } from './causes.mjs';
+import {
+  causeByLine,
+  listOf,
+  yoursText,
+} from './causes.mjs';
 import { waitOn } from './shared.mjs';
 
 const out = (line) => ({ type: 'out', line });
@@ -240,6 +258,7 @@ export function decideGroups(s) {
 //   gatePending, epicPending, promotionPending   a base gate, epic PR or promotion still to come
 //   followPending            a follow-step checker running or still to start (pass/follow-steps.mjs)
 //   previewDbPending         a preview database still to delete (preview-db.mjs records)
+//   uploadFaultPending       this pass had an upload fault, which only a later pass can clear
 //   spawned                 how many tickets this pass spawned
 //   clearsWhenMaxMs          claims.mjs clearsWhenMaxMs, §3b's row (unset is its default)
 // -> { waiting, parked, idle, status, needsYou }
@@ -272,7 +291,7 @@ export function verdictOf(s) {
     ...s.blocked.map((b) => `${b.key}: ${b.open_questions} question(s) open — answer with answer.mjs ${b.key} "<answer>"`),
   ];
   const parked = ownParks(s).filter(personsPark).map(({ p }) => p);
-  const idle = batchIdle(s.queue, (n) => s.prStates[n] ?? null) && !s.gatePending && !s.epicPending && !s.promotionPending && !s.followPending && !s.previewDbPending;
+  const idle = batchIdle(s.queue, (n) => s.prStates[n] ?? null) && !s.gatePending && !s.epicPending && !s.promotionPending && !s.followPending && !s.previewDbPending && !s.uploadFaultPending;
   const status = idle ? 'idle' : (waiting.length || parked.length) ? 'show_person' : s.spawned ? 'go_on' : 'nothing_yet';
   const needsYou = [...parked.map((p) => p.key), ...waiting.map((x) => x.split(':')[0])];
   return { waiting, parked, idle, status, needsYou };
@@ -347,6 +366,11 @@ export function heldGreenPushes(queue, slug, isRepair = () => false) {
     };
   });
 }
+
+// Whether a pass report says another pass is to do something, whatever else changes: a read that failed, or
+// work that waits for a worker or the base worktree. The supervisor then never skips that next pass.
+const AGAIN = /\b(?:next|later) pass\b|\bonce a worker may\b|\bwaits on the base (?:gate|worktree)\b/i;
+export const promisesPass = (lines) => lines.some((l) => AGAIN.test(String(l)));
 
 // The JSON verdict's `push` and `push_keep` from everything the pass pushes: `push` holds only what may
 // be sent, and `push_keep` the keys of `keep` pushes, which a reader keeps among those it sent only if it
@@ -477,8 +501,8 @@ export function lockHeldLine({ gate, held, running, concurrency }) {
 // Who an eligibility hold (pass/eligibility.mjs's `held`) is held by, from its words: [cause, scope].
 // A config row first: the pacing row's name has "usage" in it.
 const ELIGIBILITY_CAUSES = [
-  [/^config §/, 'config', 'repo'], [/^the maintenance window/, 'maintenance', 'machine'], [/^the batch budget/, 'budget', 'batch'],
-  [/^a failing health check/, 'health', 'repo'], [/usage|limit/i, 'usage', 'machine'],
+  [/^config §/, 'config', 'repo'], [/^the maintenance window/, 'maintenance', 'machine'], [/^a timed spawn hold/, 'spawn-hold', 'machine'], [/^the batch budget/, 'budget', 'batch'],
+  [/^the GitHub budget holds/, 'github-budget', 'machine'], [/^a failing health check/, 'health', 'repo'], [/usage|limit/i, 'usage', 'machine'],
 ];
 // An eligibility hold's words (pass/eligibility.mjs's `held`, memory harm's included) as the
 // structured hold's { cause, scope, detail }, or null for words that are no such hold: a base fix's
@@ -486,12 +510,13 @@ const ELIGIBILITY_CAUSES = [
 export function heldHoldOf(text) {
   const said = String(text ?? '');
   if (/^memory harm:/.test(said)) return { cause: 'harm', scope: 'machine', detail: said };
-  if (!/holds every spawn/.test(said) && !/^config §3 \S+ is "[^"]*"$/.test(said)) return null;
+  if (!/holds every spawn|^the GitHub budget holds new spawns/.test(said) && !/^config §3 \S+ is "[^"]*"$/.test(said)) return null;
   const [, cause, scope] = ELIGIBILITY_CAUSES.find(([re]) => re.test(said)) ?? [null, 'config', 'repo'];
   return { cause, scope, detail: said };
 }
 // What the person runs for a hold they can clear, from an eligibility hold's words, or null.
 function eligibilityAction(text, bins) {
+  if (/^a timed spawn hold/.test(text)) return { text: 'lift the timed spawn hold now rather than at its end', cmd: 'desk-env hold off' };
   if (/^the batch budget/.test(text)) return { text: 'lift the batch budget (or set budget_usd to a higher figure in its place)', cmd: `node ${bins.queue} set-batch budget_usd=none` };
   const ask = /^config §3 \S+ is "ask"$/.test(text);
   if (ask) return { text: 'confirm the batch with the user, then run passes with AUTOPILOT_USER_APPROVED=1', cmd: `AUTOPILOT_USER_APPROVED=1 node ${bins.pass}` };
@@ -502,11 +527,12 @@ function eligibilityAction(text, bins) {
 // The hold that kept anything from spawning while something could have, as the pass record's `hold`,
 // or null: the first that applied this pass. Its fields:
 //   cause    test-lock, person, machine, repo-cap, base, memory, harm, collision, concurrency, or for
-//            an eligibility hold maintenance, usage, budget, health or config
+//            an eligibility hold maintenance, spawn-hold, usage, budget, github-budget, health or config
 //   scope    machine, repo or batch: what the cause holds
 //   numbers  the figures it was read from, or null
 //   holders  the test lock's holders (test-lock only, else [])
-//   tickets  the tickets it kept waiting, where the pass names them, else []
+//   tickets  the tickets it kept waiting, where the pass names them, else []: a machine hold names those
+//            the spawn loop refused a local slot (`s.slotted`), never one that waited on anything else
 //   action   { text, cmd } where the person can clear it, else null
 //   detail   the line of another module's it quotes (the machine or repo budget's, the base lag, an
 //            eligibility hold's words), where heldText says it as it is
@@ -531,7 +557,7 @@ export function holdOf(s) {
   if (s.harmWhy) return h('harm', 'machine', { detail: s.harmWhy });
   if (s.lowMemory) return h('memory', 'machine', { numbers: { availGB: s.availGB, minAvailGB: s.minAvailGB } });
   if (s.lockHold) return s.lockHold;
-  if (s.machine.room <= 0) return h('machine', 'machine', { numbers: { room: s.machine.room }, detail: s.machine.line });
+  if (s.machine.room <= 0) return h('machine', 'machine', { numbers: { room: s.machine.room }, detail: s.machine.line, tickets: [...new Set(s.slotted ?? [])] });
   if (s.repoUnlocked) return h('repo-cap', 'repo', { numbers: { unlocked: true }, detail: s.repoLine });
   if (s.repo.room <= 0) return h('repo-cap', 'repo', { numbers: { room: s.repo.room }, detail: s.repo.line });
   // Only where the person-use cap is what binds: it left the batch no room (`room`), and the slots the
@@ -590,6 +616,9 @@ export function heldText(hold) {
 //   slotsStarted  false where some of those slots went to starts that never came up
 //   said          the pass's report lines (report.waiting, report.waits, report.stalled)
 //   running, concurrency   the batch's workers running, and its cap
+//   handCap       hand-cap.mjs handCap()'s { value, why }, or null; read from the machine profile when
+//                 left out, and only for a hold at the machine's worker cap: a cap set by hand is named
+//                 with its override note after the hold (handCapHold)
 // -> { line, unexplained }: `unexplained` the keys no hold, wait or line of the pass accounts for, which
 // the line says have no reason recorded.
 const keyed = (said, key) => said.some((l) => String(l).startsWith(`${key}: `));
@@ -600,7 +629,10 @@ export function whyIdle(s) {
   const whole = (s.hold?.cause === 'test-lock' ? null : heldText(s.hold))
     ?? (s.usage ? 'the usage limit was met this pass' : s.mem ? 'a local start was refused its memory share, so no other local ticket started'
       : s.soft ? 'the pass was past its soft deadline, so it started none; the next pass does' : null);
-  if (whole) return { line: `${lead} — ${whole}`, unexplained: [] };
+  if (whole) {
+    const cap = s.hold ? handCapHold(s.hold, s.handCap) : null;
+    return { line: `${lead} — ${whole}${cap ? `; ${cap}` : ''}`, unexplained: [] };
+  }
   const groups = new Map();
   const add = (why, key) => groups.set(why, [...(groups.get(why) ?? []), key]);
   const unexplained = [];

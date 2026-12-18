@@ -20,6 +20,9 @@ check "lane A: one claude call, no challenge"                           '[ -f "$
 check "first pass receives every flag"                                  'flags_ok 0 3'
 check "DS-505 AC1: first pass output is kept in the triage log, not printed" '[ -f "$STUB_LOG.0" ] && [[ "$out" != *STUB-* ]] && grep -q STUB-STDOUT "$TLOG" && grep -q STUB-STDERR "$TLOG"'
 check "DS-505 AC1: a triage that succeeds keeps its record as written"   '[ "$(jq -r .lane "$T/state/triage/fix-thing.json")" = A ] && [ "$(jq -r .branch "$T/state/triage/fix-thing.json")" = fix/fix-thing ]'
+RUNS="$T/state/triage/runs.jsonl"
+check "DS-1657: a run that called the model is a row of runs.jsonl, with its calls and lane" \
+  '[ "$(tail -n1 "$RUNS" | jq -r "[.ticket, .calls, .verdict.lane] | @tsv")" = "$(printf "fix-thing\t1\tA")" ]'
 check "first pass: every git command it names runs under triage settings" 'prompt_git_ok 0'
 check "first pass: names no git -C or fetch"                            '! node "$T/match.js" prompt "$STUB_LOG.0" | grep -qE "^git (-C|fetch)"'
 check "AC1: the prompt asks for one of the four change kinds"           'tr "\0" "\n" < "$STUB_LOG.0" | grep -qF "\"change_kind\": \"relocate|schema|shared|surface\""'
@@ -101,6 +104,8 @@ rm -f "$STUB_LOG".* "$TLOG"; stale
 out=$(STUB_LANE=A STUB_NOREC=0 bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-505 AC3: any other run that writes no record fails as before, though an earlier record was on disk" \
   '[ $rc -eq 1 ] && [ ! -f "$T/state/triage/fix-thing.json" ] && grep -qF "FAIL: fix-thing produced no triage record at $T/state/triage/fix-thing.json" <<< "$out" && [[ "$out" != *"USAGE LIMIT"* ]]'
+check "DS-1657: a run that wrote no record is a row of runs.jsonl too, with no verdict" \
+  '[ "$(tail -n1 "$RUNS" | jq -c "[.calls, .verdict]")" = "[1,null]" ]'
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$TLOG"
 out=$(STUB_LANE=A STUB_TIMEOUT=0 bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-814 AC2: a first pass cut off at its timeout says it timed out" \
@@ -111,6 +116,15 @@ rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$TLOG"
 out=$(STUB_LANE=A STUB_REFUSED_AT=0 STUB_REFUSED="$S/fixtures/api-refused-403.jsonl" bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-812 AC4: an empty run whose log holds a 403 names the 403, not the session limit" \
   '[ $rc -eq 1 ] && grep -qF "FAIL: fix-thing produced no triage record: the Claude API refused the call with HTTP 403 (Failed to authenticate. API Error: 403 Attention Required! | Cloudflare). That is the login, not the session limit" <<< "$out" && [[ "$out" != *"can also be the account session limit"* ]] && [[ "$out" != *"USAGE LIMIT"* ]]'
+check "DS-1623 AC2: a triage call, one that failed too, has a usage line with its ticket and the caller triage" \
+  '[ "$(jq -c "select(.caller) | [.ticket, .caller, .session, .usd]" "$HOME/.desk-autopilot/costs/usage.jsonl")" = "[\"fix-thing\",\"triage\",\"f38dff11-cdad-4056-aeeb-44ae8264eef8\",0]" ]'
+# The ticket is dropped and added again while its triage runs.
+entry(){ printf '{"version":1,"tickets":{"fix-thing":{"key":"fix-thing","state":"parked","added_at":"%s"}}}' "$1"; }
+rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$TLOG" "$HOME/.desk-autopilot/costs/usage.jsonl"; entry 2026-01-01T00:00:00.000Z > "$DESK_QUEUE"
+out=$(STUB_QUEUE="$(entry 2026-01-02T00:00:00.000Z)" STUB_REFUSED_AT=0 STUB_REFUSED="$S/fixtures/api-refused-403.jsonl" bash "$B/triage.sh" --force fix-thing 2>&1); rc=$?
+check "AC4: a triage names the admission it started in, not one made while it ran" \
+  '[ "$(jq -r .tickets[].added_at "$DESK_QUEUE")" = 2026-01-02T00:00:00.000Z ] && [ "$(jq -r "select(.caller) | .admitted_at" "$HOME/.desk-autopilot/costs/usage.jsonl")" = 2026-01-01T00:00:00.000Z ]'
+rm -f "$DESK_QUEUE"
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$TLOG"
 out=$(STUB_LANE=C STUB_NOREC=1 bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-505 AC3: a challenge that writes nothing for another reason keeps the first-pass lane, as before" \

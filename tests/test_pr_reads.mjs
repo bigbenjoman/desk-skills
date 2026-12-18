@@ -1,6 +1,6 @@
 // suite: PR reads kept for one pass (DS-794: a pass's repeated gh pr view calls)
 // layer: L1
-import { prReads, prViewOf, mayChangePr } from '../desk/bin/pr-reads.mjs';
+import { prReads, prViewOf, mayChangePr, prWritten } from '../desk/bin/pr-reads.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = JSON.stringify;
@@ -41,6 +41,15 @@ t('a read never drops anything', (R.before('gh', ['pr', 'list', '--repo', 'acme/
 t('a push drops it', (R.before('git', ['-C', '/r', 'push', 'origin', 'b']), R.size), 0);
 run(view(7, 'state'), j({ state: 'OPEN' }));
 t('clear() drops it (a base sync pushes without sh)', (R.clear(), R.size), 0);
+
+// A write to one PR names it, so the tick's reads of every other PR stand (pass/pr-read.mjs dropWritten).
+t('gh pr edit, ready, comment and close name their PR', j([['pr', 'edit', '12', '--repo', 'acme/w', '--body', 'x'], ['pr', 'ready', '12', '--repo', 'acme/w'],
+  ['pr', 'comment', '12', '--repo', 'acme/w', '--body', 'y'], ['pr', 'close', '12', '--repo', 'acme/w']].map(prWritten)), j([12, 12, 12, 12]));
+t('a merge moves its base, so it names none', prWritten(['pr', 'merge', '12', '--repo', 'acme/w', '--squash']), null);
+t('a create names none', prWritten(['pr', 'create', '--repo', 'acme/w', '--head', 'b']), null);
+t('a gh api write to one PR or issue names it', j([['api', '-X', 'POST', 'repos/acme/w/issues/12/comments', '-f', 'body=x'], ['api', '--method', 'PATCH', '/repos/acme/w/pulls/12']].map(prWritten)), j([12, 12]));
+t('a gh api write to a comment id, a mutation or two PRs names none', j([['api', '-X', 'PATCH', 'repos/acme/w/issues/comments/9'],
+  ['api', 'graphql', '-f', 'query=mutation { resolveReviewThread(input: {}) { thread { id } } }'], ['api', '-X', 'POST', 'repos/acme/w/pulls/12/x', 'repos/acme/w/pulls/13/y']].map(prWritten)), j([null, null, null]));
 
 console.log(fails ? `${fails} FAILED` : 'all PR read checks passed');
 process.exit(fails ? 1 : 0);

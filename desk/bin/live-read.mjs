@@ -26,6 +26,7 @@ import { repoStateOf } from './desk-env.mjs';
 import { startDetached, detachedRecord, anyRunning, hooklessGit, gitError, dirtyPaths } from './check-build.mjs';
 import { parkOnlyNames } from './undraft.mjs';
 import { hostFixtureHead } from './host-actions.mjs';
+import { excludeFromGit } from './git-exclude.mjs';
 
 // The row's grammar is the config schema's: the items as { reads: [{ name, command, caps }], errors: [item] }.
 export { parseLiveReads } from './config-schema.mjs';
@@ -313,21 +314,4 @@ export function saveNamedFixtures({ state, key, text, home = homedir(), max = NA
     if (names.length) res.copied.push({ path, names });
   }
   return res;
-}
-
-// Adds `pattern` to the worktree's info/exclude, once, so it stays out of git status without touching
-// the repo's .gitignore (setup-worktree.sh exclude_from_git). The worker can rewrite its worktree's
-// .git file, so the path git names is used only where it is an info/exclude that is not a symlink.
-function excludeFromGit(worktree, pattern) {
-  const r = spawnSync('git', ['-C', worktree, 'rev-parse', '--git-path', 'info/exclude'], { encoding: 'utf8' });
-  if (r.status !== 0) return;
-  const excl = resolve(worktree, r.stdout.trim());
-  if (!/[/\\]info[/\\]exclude$/.test(excl)) return;
-  let st = null;
-  try { st = lstatSync(excl); } catch { st = null; }
-  if (st && !st.isFile()) return;
-  const now = st ? readFileSync(excl, 'utf8') : '';
-  if (now.split('\n').includes(pattern)) return;
-  mkdirSync(dirname(excl), { recursive: true });
-  appendFileSync(excl, `${now && !now.endsWith('\n') ? '\n' : ''}${pattern}\n`);
 }

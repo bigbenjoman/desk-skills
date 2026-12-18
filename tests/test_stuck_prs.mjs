@@ -53,6 +53,16 @@ t('DS-1515 AC1 triaged with no handoff, whatever stage its last worker reached, 
 t('DS-1515 AC1 queued, failed, or parked before Stage 7, it is', [adopts(tk('C-1', { state: 'queued' })), adopts(tk('C-2', { state: 'failed', stage: '5/9' })), adopts(tk('C-3', { state: 'parked', stage: '3/9', park: { question: 'which copy?' } }))], [true, true, true]);
 t('DS-1515 AC1 requeued for more work after an earlier PR merged, its new PR is', adopts(tk('C-4', { state: 'triaged', merged_at: PASS_AT, result: { pr: 4 } })), true);
 t('DS-1515 one a person requeued --fresh to start over, or handed back to Stage 4b, is not', [adopts(tk('B-5', { state: 'triaged', stage: '9/9', handoff: null, requeued_fresh: true })), adopts(tk('B-6', resumes('4b')))], [false, false]);
+// DS-1641: a worker that finished short of Stage 7 was parked so (pass/advance.mjs stoppedShort) or sent back to
+// resume. Recorded done on its red or DIRTY draft, the stages it skipped would never run.
+const SHORT_Q = 'STOPPED SHORT — its worker finished at Stage 4/9 with PR #900 still open, before Stage 7';
+t('DS-1641 one parked on a stop short, or sent back from one to resume, is left on its own PR', [adopts(tk('D-1', { state: 'parked', stage: '4/9', park: { question: SHORT_Q } })),
+  adopts(tk('D-2', { state: 'triaged', stage: '4/9', handoff: null, early_done: '4', prev_park: { question: SHORT_Q, round: 1 } }))], [false, false]);
+{
+  const r = run([tk('D-3', { state: 'parked', stage: '4/9', park: { question: SHORT_Q } })], { 900: red(900) }, [listed(900, 'fix/D-3-x')]);
+  t('DS-1641 its red PR is kept on it with why, and the park stands', [r.of('adopt').length, /stopped short of Stage 7/.test(r.of('stuck-pr')[0]?.status?.left), r.of('stuck-pr')[0]?.status?.held ?? null], [0, true, null]);
+}
+t('DS-1641 a later park of its own, once that worker ran, is recorded as before', adopts(tk('D-4', { state: 'parked', stage: '5/9', early_done: '4', park: { question: 'which copy?' } })), true);
 t('DS-1515 a running ticket, or one with a fix try queued, waits for it', [adopts(tk('A-7', { state: 'running', stage: '8/9' })), adopts(tk('A-8', resumes('7', { fix: { kind: 'conflict', pr: 3 } })))], [false, false]);
 t('DS-1515 done on a recorded open PR is the PR status step\'s already, and a merged one is finished', [adopts(tk('A-9', { state: 'done', result: { pr: 900 } })), adopts(tk('B-1', { state: 'done', merged_at: PASS_AT }))], [false, false]);
 t('DS-1515 a hold, a park a session claimed, or a Stage 7 conflict park in conflict, is left', [adopts(tk('B-2', { state: 'parked', stage: '8/9', park: { question: 'held behind B-9 until it merges', kind: 'hold' } })),
@@ -80,6 +90,13 @@ t('DS-1515 a hold, a park a session claimed, or a Stage 7 conflict park in confl
   t('DS-1515 AC2 read clean and green, it is cleared', green.of('stuck-pr')[0]?.status, null);
   const adopted = run([tk('H-2', { state: 'triaged', stuck_pr: { pr: 900, red_since: '2026-12-12T06:00:00.000Z' } })], { 900: dirty(900) }, [listed(900, 'fix/H-2-x')]);
   t('DS-1515 AC2 recorded once it may be, its status keeps the time it first read red, and stuck_pr goes', [adopted.of('pr-status')[0]?.status.red_since, adopted.of('adopt')[0]?.fields.at(-1)], ['2026-12-12T06:00:00.000Z', 'stuck_pr=null']);
+}
+{
+  // A park awaiting approval of an exact write keeps its text and its approve action: its PR is only kept.
+  const write = tk('H-3', { state: 'parked', stage: '8/9', park: { question: 'post the comment, awaiting approval', approve: { kind: 'jira-comment', target: 'H-3', body: 'the exact\ntext' } } });
+  const r = run([write], { 900: dirty(900) }, [listed(900, 'fix/H-3-x')]);
+  const kept = r.of('stuck-pr')[0]?.status;
+  t('DS-1515 a park awaiting approval of a write is left parked, its DIRTY PR kept for needs-you', [r.of('adopt').length, kept?.pr, kept?.held, kept?.left], [0, 900, true, 'parked on a write awaiting approval']);
 }
 {
   // DS-1429: triaged to resume at Stage 7 with no PR recorded, its PR DIRTY.

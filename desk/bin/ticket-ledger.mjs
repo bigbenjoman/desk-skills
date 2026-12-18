@@ -12,7 +12,7 @@
 //
 // Once the live file holds SNAPSHOT_EVERY events, the folded state goes to ledger/snapshot.json and
 // those events move to events.<seq>.jsonl.gz beside it; a fold is the snapshot plus the live file.
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
 import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -29,7 +29,7 @@ export const FOLD_RULES = 2;
 export const LOCK_WAIT_MS = 2000;
 export const MODES = ['shadow', 'record'];
 // Observations a pass recomputes on every run: written to queue.json, never appended, ignored by the diff.
-export const PROJECTION_ONLY = ['log_bytes', 'idle_passes', 'pr_status', 'suite_wait_since', 'progress_sha', 'progress_at', 'output_at'];
+export const PROJECTION_ONLY = ['log_bytes', 'idle_passes', 'pr_status', 'suite_wait_since', 'progress_sha', 'progress_at', 'output_at', 'run_pause', 'suite_hold_ended'];
 export { PARK_KINDS };
 // `log`: a wait past its deadline is said once in the pass report, for nobody to act on (pass/deadlines.mjs).
 export const ESCALATE_TO = ['person', 'repair', 'requeue', 'log'];
@@ -127,6 +127,9 @@ export const ASK_EVENTS = ['ask_raised', 'ask_presented', 'ask_answered', 'ask_a
 // that writer is in. They are history, so they never move a ticket into that batch, and queue.json
 // never owes the log one (queue-ledger.mjs).
 export const HISTORY_EVENTS = ['automerge_armed', 'automerge_disarmed', 'merge_stages', 'stuck', 'verdict_read', 'shadow_review', 'shadow_hold', ...ASK_EVENTS];
+// The ticket events whose `at` can be well before their append: a merge's own time, a merge-log line's, an
+// answer's, or the start of the run that appends an ask's steps. Every other event is dated as it is written.
+export const DATED_EARLIER = ['merged', 'automerge_armed', 'automerge_disarmed', ...ASK_EVENTS];
 const UNFINISHED = STATES.filter((s) => !FINISHED.includes(s));
 const ANY = [null, ...STATES];
 const KEEP = Symbol('unchanged');
@@ -164,8 +167,20 @@ export const TRANSITIONS = Object.freeze({
 
 export const ledgerPaths = (repoDir) => {
   const dir = join(repoDir, 'ledger');
-  return { dir, events: join(dir, 'events.jsonl'), lock: join(dir, '.lock'), snapshot: join(dir, 'snapshot.json') };
+  return { dir, events: join(dir, 'events.jsonl'), lock: join(dir, '.lock'), snapshot: join(dir, 'snapshot.json'), missed: join(dir, 'missed.jsonl') };
 };
+
+// Notes that a write of batch `batch`'s queue was made and its append failed for `why`: the log takes its next
+// seq as if nothing were lost, so this file, written without the ledger lock, is what shows it. Throws where it
+// cannot be written.
+export function noteMissed(repoDir, { batch, why }) {
+  const { dir, missed } = ledgerPaths(repoDir);
+  mkdirSync(dir, { recursive: true });
+  appendFileSync(missed, `${JSON.stringify({ at: new Date().toISOString(), batch, why })}\n`);
+}
+// Each append noted as failed, as { at }, null where its line does not parse.
+const readMissed = ({ missed }) => (existsSync(missed) ? readFileSync(missed, 'utf8') : '').split('\n').filter((l) => l.trim())
+  .map((l) => { try { return { at: JSON.parse(l).at ?? null }; } catch { return { at: null }; } });
 
 // Why event `ev` (as given to append: type, batch, key, data, and optionally id and at) is malformed,
 // naming its type and the field, or null when it is well formed.
@@ -381,15 +396,16 @@ export function diffQueues(before, after) {
 
 // --- the log on disk ---
 
-// A file's lines as envelopes, with any line that does not parse as one listed in `torn`.
-function parseLines(text, file, torn) {
+// A file's lines as envelopes, with any line that does not parse as one listed in `torn`, `after` the seq
+// of the event before it (`last`, the file before's, at the start).
+function parseLines(text, file, torn, last) {
   const out = [];
   text.split('\n').forEach((line, i) => {
     if (!line.trim()) return;
     let ev = null;
     try { ev = JSON.parse(line); } catch { /* listed below */ }
     if (ev && Number.isInteger(ev.seq) && EVENTS[ev.type]) out.push(ev);
-    else torn.push({ file: basename(file), line: i + 1, text: cutText(line, 200) });
+    else torn.push({ file: basename(file), line: i + 1, after: Math.max(last, out.at(-1)?.seq ?? 0), text: cutText(line, 200) });
   });
   return out;
 }
@@ -427,7 +443,7 @@ function load(paths, { since } = {}) {
   const events = [];
   const gaps = [];
   for (const { file, text } of files) {
-    for (const ev of parseLines(text, file, torn)) {
+    for (const ev of parseLines(text, file, torn, last)) {
       if (ev.seq <= last) continue; // a line a crashed rotation left in both files
       if (ev.seq !== last + 1) gaps.push({ after: last, next: ev.seq });
       events.push(ev);
@@ -437,15 +453,17 @@ function load(paths, { since } = {}) {
   return { base, events, torn, gaps };
 }
 
-// The events of the log, oldest first: { events, torn, gaps, illegal }. With `batch`, only that
+// The events of the log, oldest first: { events, torn, gaps, missed, illegal }. With `batch`, only that
 // batch's; with `since`, only those after that seq (from the snapshot on, unless since is before it).
+// missed lists every append noted as failed (noteMissed), whatever the batch or seq.
 // illegal lists each event read that was an illegal transition, as { seq, id, batch, key, type, from }.
 export function read(repoDir, { batch, since = 0 } = {}) {
-  const { base, events, torn, gaps } = load(ledgerPaths(repoDir), { since });
+  const paths = ledgerPaths(repoDir);
+  const { base, events, torn, gaps } = load(paths, { since });
   const illegal = [];
   reduce(events, base, { onIllegal: (ev, from) => illegal.push({ seq: ev.seq, id: ev.id, batch: ev.batch, key: ev.key, type: ev.type, from }) });
   const keep = (ev) => ev.seq > since && (batch === undefined || ev.batch === batch);
-  return { events: events.filter(keep), torn, gaps, illegal: illegal.filter(keep) };
+  return { events: events.filter(keep), torn, gaps, missed: readMissed(paths), illegal: illegal.filter(keep) };
 }
 
 // The state the log folds to: the snapshot plus every event after it.
@@ -522,10 +540,12 @@ const syncDir = (dir) => { const fd = openSync(dir, 'r'); try { fsyncSync(fd); }
 // file is emptied last. Its rename reaches the disk before the lock is released, so no later append
 // lands in a file a power cut could swap back for the old one.
 function snapshot(paths) {
-  const { base, events } = load(paths);
+  const { base, events, torn } = load(paths);
   if (!events.length) return;
   const state = reduce(events, base);
-  writeDurable(join(paths.dir, `events.${state.seq}.jsonl.gz`), gzipSync(events.map((ev) => `${JSON.stringify(ev)}\n`).join('')));
+  // A torn line keeps its place: the next event took its seq, so nothing else shows a record was lost.
+  const lines = [...events.map((ev) => [ev.seq, JSON.stringify(ev)]), ...torn.map((x) => [x.after + 0.5, x.text])].sort((a, b) => a[0] - b[0]);
+  writeDurable(join(paths.dir, `events.${state.seq}.jsonl.gz`), gzipSync(lines.map(([, line]) => `${line}\n`).join('')));
   writeDurable(paths.snapshot, `${JSON.stringify({ v: 1, fold: FOLD_RULES, at: new Date().toISOString(), state }, null, 2)}\n`);
   syncDir(paths.dir);
   writeDurable(paths.events, '');

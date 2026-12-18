@@ -21,9 +21,17 @@
 // The §3c rule ledger and the rows inside a 'table' entry's table are the person's own, so they have
 // no entries.
 
+import { posix } from 'node:path';
 import { behaviourOf } from './behaviours.mjs';
-import { parseHostActions, REGISTRY, holdCheckIds } from './host-actions.mjs';
-import { PROD_ROWS, PROD_REFUSED_WHY } from './standing.mjs';
+import {
+  REGISTRY,
+  holdCheckIds,
+  parseHostActions,
+} from './host-actions.mjs';
+import {
+  PROD_REFUSED_WHY,
+  PROD_ROWS,
+} from './standing.mjs';
 
 // A config value a reader refuses rather than guesses at. desk-env re-exports it.
 export class DeskConfigError extends Error {}
@@ -31,6 +39,20 @@ export class DeskConfigError extends Error {}
 export const isNone = (v) => (Array.isArray(v) ? v.length === 1 && isNone(v[0]) : /^none$/i.test(String(v ?? '').trim()));
 // `none` beside other items is a note written in backticks, which configValues refuses.
 export const mixesNone = (items) => items.length > 1 && items.some((x) => isNone(x));
+
+// §2 Design canvases directory as every reader takes it: repo-relative, `/`-separated, no trailing
+// slash; `docs/design` where unset or TODO, null where `none`. `override` (DESK_DESIGN_DIR, where the
+// caller honours it) wins over the row. Throws on a folder outside the repo.
+export function designDirOf(raw, override) {
+  const given = String(override || [].concat(raw ?? [])[0] || '').trim().replace(/^`|`$/g, '');
+  const v = given && !/^todo\b/i.test(given) ? given : 'docs/design/';
+  if (isNone(v)) return null;
+  const rel = posix.normalize(v.replace(/\\/g, '/')).replace(/\/+$/, '');
+  if (rel === '.' || rel === '..' || rel.startsWith('/') || rel.startsWith('../')) {
+    throw new DeskConfigError(`config §2 "Design canvases directory" must be a folder inside the repo, not ${v}`);
+  }
+  return rel;
+}
 
 // ---- the row grammars ------------------------------------------------------------------------
 // desk-env re-exports each under the same name.
@@ -44,6 +66,20 @@ export function parseCommandItem(item) {
     return { dir: m[1].replace(/\/+$/, '').replace(/^(\.\/+)+/, '') || '.', cmd: m[2] };
   }
   return { dir: '.', cmd: String(item).trim() };
+}
+
+// An IANA zone name this machine's Intl knows. with-lock.sh --tz runs this same check.
+export function tzZone(zone) {
+  if (!/^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+)*$/.test(String(zone ?? ''))) return false;
+  try { new Intl.DateTimeFormat('en', { timeZone: zone }); return true; } catch { return false; }
+}
+// A §4 Timezone tests item, `<IANA zone>: [<dir>: ]<command>`, which a worker runs as
+// `with-lock.sh test --tz <zone> [--cwd <dir> --] <command>`. -> { zone, dir, cmd }, or null.
+const TZ_ITEM_FORM ='`<IANA zone>: [<dir>: ]<command>`';
+export const TZ_ITEM_REFUSED = `is not ${TZ_ITEM_FORM} with a zone this machine knows`;
+export function parseTzItem(item) {
+  const m = /^(\S+):\s+(\S.*)$/.exec(String(item ?? '').trim());
+  return m && tzZone(m[1]) ? { zone: m[1], ...parseCommandItem(m[2]) } : null;
 }
 
 // A §4 Local gate attestation item, `<suite> = [<dir>: ]<command>` (local-gate.mjs): the attestation name
@@ -329,6 +365,9 @@ export function parseLevers(items) {
 export const EFFORTS = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']);
 export const RESUME_STAGES = Object.freeze(['3', '4', '4b', '5', '6', '7', '8', '9']);
 export const EFFORT_STARTS = Object.freeze(['0', ...RESUME_STAGES, 'task', 'resume']);
+// The worker starts: every start a worker makes but a review round's (4b) and Stage 7's. The
+// worker-model and effort levers are weighed on these, and the effort lever's arm sets these alone.
+export const WORKER_STARTS = Object.freeze(EFFORT_STARTS.filter((s) => !['4b', '7'].includes(s)));
 export function parseWorkerEffort(items) {
   const row = (items ?? []).join(' ').trim();
   const bad = (why) => new DeskConfigError(`desk: config §3b "Worker effort" is "${row}" — ${why}want \`none\`, or \`<start>=<effort>\` pairs: a start of ${EFFORT_STARTS.join(', ')}, and an effort of ${EFFORTS.join(', ')}. Refusing to guess.`);
@@ -714,11 +753,13 @@ export const TYPES = Object.freeze({
   concurrency: matching('`<default> / <cap>`', (s) => /^\d+(\s*\/\s*\d+)?$/.test(s), (s) => s.match(/\d+/g).map(Number)),
   times: cell(matching('local HH:MM times', (items) => checkinTimesOf(items).length > 0 && checkinTimesOf(items).every((t) => CHECKIN_TIME.test(t)), checkinTimesOf)),
   'yes-no': oneOf('yes', 'no'),
+  'yes-no-unknown': oneOf('yes', 'no', 'unknown'),
   'on-off': oneOf('on', 'off'),
   tracker: oneOf('jira', 'none'),
   'merge-method': oneOf('squash', 'merge', 'rebase'),
   'suite-weight': oneOf('heavy', 'light'),
   'related-large-runs': oneOf('local', 'ci'),
+  'full-lint': oneOf('local', 'ci'),
   'status-table': oneOf('full', 'quiet'),
   'queue-priority': oneOf('strict', 'soft', 'off'),
   'placed-order': oneOf('keep', 'move-and-say'),
@@ -760,6 +801,7 @@ export const TYPES = Object.freeze({
   'fix-check': itemsOf(parseFixChecks, 'checks', `\`<check>: ${FIX_KINDS.join('|')}\`, each check once`),
   'live-read': itemsOf(parseLiveReads, 'reads', `${LIVE_READ_FORMS}, a name of letters, digits, . _ and -`),
   'host-action': itemsOf((items) => parseHostActions(items), 'ids', 'the id of a host action handler desk ships'),
+  'tz-command': matching(`${TZ_ITEM_FORM}, e.g. \`America/New_York: pnpm jest\``, (s) => parseTzItem(s) != null, parseTzItem),
   'gate-suite': matching('`<suite> = [<dir>: ]<command>`, the suite of lowercase letters, digits and -', (s) => parseGateItem(s) != null, parseGateItem),
   'merge-hold': { parse(item) { const h = parseHolds([item])[0]; return !h ? fail(`"${item}" is not \`<glob>[#<key>]: <why>[; desk checks: <handler id>]\``) : h.refused ? fail(h.refused) : ok(h); } },
   'gate-reviewers': cell({ parse(items) { const r = gateReviewersOf(items); return r.bad.length ? fail(`"${items.join(' | ')}" is not one GitHub login per span, \`any\` or \`none\``, true) : ok(r.logins); } }),
@@ -914,6 +956,7 @@ export const ROWS = Object.freeze([
   v('pushed-cloud', '3b', 'Cloud for pushed handoffs and fix tries', 'on-off', 'off', behaviour('pushed-cloud')),
   v('cloud-env', '3b', 'Cloud environment', 'cloud-env', 'widgets (env_01Widgets): db browser services:redis', dflt('none')),
   v('cloud-auto-mode', '3b', 'Cloud sessions start in Auto', 'on-off', 'on', behaviour('cloud-auto-mode')),
+  v('cloud-design-fetch', '3b', 'Cloud sessions fetch design refs', 'yes-no-unknown', 'unknown', dflt('unknown')),
   v('cloud-idle-nudge', '3b', 'Nudge an idle cloud session after (minutes)', 'whole', '20', dflt('20')),
   v('batches-run-by', '3b', 'Batches run by', 'batches-run-by', 'supervisor', dflt('session')),
   v('borrow-idle', '3b', 'Borrow idle workers', 'on-off', 'off', behaviour('borrow-idle')),
@@ -930,7 +973,6 @@ export const ROWS = Object.freeze([
   v('clears-when-max-hours', '3b', 'Show a park a pass checks after (hours)', 'number', '24', dflt('24')),
   v('usage-pacing', '3b', 'Usage pacing headroom (points)', 'number-or-off', '5', dflt('5')),
   v('subscription', '3b', 'Subscription', 'text', 'default', dflt('default')),
-  v('fallback-at', '3b', 'Switch to the fallback login at %', 'whole', '95', dflt('100', { machine: 'fallback-login-pct' })),
   v('maintenance-window', '3b', 'Maintenance window', 'text', 'Mon 06:30 UTC', dflt('none')),
   v('maintenance-drain', '3b', 'Maintenance drain limit (minutes)', 'whole', '60', dflt('60')),
   v('stage-reports', '3b', 'Report every stage transition on long runs', 'yes-no', 'yes', unread),
@@ -962,6 +1004,7 @@ export const ROWS = Object.freeze([
   v('stall-hours', '3b', 'Stall hours', 'number', '3', dflt('3')),
   v('triage-rules-first', '3b', 'Triage rules first', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('stall-restart', '3b', 'Restart a hung worker', 'off-shadow-on', 'shadow', dflt('shadow')),
+  v('progress-run-aware', '3b', 'Progress clock pauses for test runs', 'off-shadow-on', 'shadow', dflt('off')),
   v('auto-reconcile', '3b', 'Reconcile typed waits', 'off-shadow-on', 'shadow', dflt('off')),
   v('reconcile-done-merged', '3b', 'Reconcile: Done and merged', 'off-shadow-on', 'on', dflt('on')),
   v('reconcile-person-step', '3b', 'Reconcile: your finished steps', 'off-shadow-on', 'on', dflt('on')),
@@ -1007,6 +1050,7 @@ export const ROWS = Object.freeze([
   l('jira-required-fields', '4', 'Required fields', 'required-fields', ['Epic, Story, Task, Bug: customfield_10208, customfield_10207']),
   l('jira-field-defaults', '4', 'Field defaults', 'field-defaults', ['customfield_10209 = Tech Debt', 'customfield_10211 = from parent']),
   v('jira-size-field', '4', 'Size field', 'text', 'customfield_10208'),
+  v('jira-domain-field', '4', 'Domain field', 'text', 'customfield_10212', dflt('none')),
   l('jira-priority-user-only', '4', 'Priorities only you set', 'text', ['P0', 'P1']),
   l('labels', '4', 'Labels', 'text', ['any']),
   v('ticketless-label', '4', 'Ticketless PR label', 'text', 'no-jira', dflt('none')),
@@ -1058,6 +1102,8 @@ export const ROWS = Object.freeze([
   l('dev-cmd', '4', 'Dev server', 'command', ['pnpm --filter frontend dev', 'portal: pnpm dev']),
   l('typecheck-cmd', '4', 'Typecheck', 'command', ['pnpm typecheck']),
   l('lint-cmd', '4', 'Lint', 'command', ['pnpm lint']),
+  l('related-lint-cmd', '4', 'Related lint', 'command', ['apps/web: pnpm exec eslint --max-warnings=0']),
+  v('full-lint', '4', 'Full lint before push', 'full-lint', 'ci', dflt('local')),
   v('baseline-checks', '4', 'Baseline checks', 'on-off', 'on', behaviour('baseline-checks')),
   l('test-cmd', '4', 'Unit tests', 'command', ['pnpm turbo run test', 'apps/api: uv run pytest']),
   l('related-test-cmd', '4', 'Related tests', 'command', ['pnpm vitest related --run --passWithNoTests', 'apps/api: uv run pytest --testmon']),
@@ -1067,6 +1113,7 @@ export const ROWS = Object.freeze([
   l('e2e-cmd', '4', 'E2E tests', 'command', ['pnpm e2e']),
   l('storybook-cmd', '4', 'Storybook', 'command', ['apps/web: pnpm build-storybook']),
   l('integration-cmd', '4', 'Integration tests', 'command', ['pnpm test:integration']),
+  l('tz-test-cmd', '4', 'Timezone tests', 'tz-command', ['UTC: pnpm jest', 'America/New_York: apps/web: pnpm jest']),
   l('acceptance-specs', '4', 'Acceptance specs', 'text', ['tests/acceptance/', 'pnpm vitest run tests/acceptance -t "{ids}"']),
   l('build-cmd', '4', 'Build', 'command', ['pnpm build']),
   l('format-cmd', '4', 'Format', 'command', ['pnpm prettier --write .']),
@@ -1100,6 +1147,7 @@ export const ROWS = Object.freeze([
   l('vercel', '4', 'Vercel', 'text', ['acme-team', 'web: prj_0a1b2c3d']),
   l('slack-channels', '4', 'Slack channels', 'text', ['#widgets-dev']),
   v('checkout-destination', '4', 'Check-out destination', 'text', '#standup'),
+  v('roadmap-page', '4', 'Roadmap page', 'text', 'https://acme.atlassian.net/wiki/spaces/ENG/pages/65870/Roadmap', dflt('none')),
   // §4 Sentry
   v('sentry-org', '4', 'Sentry org', 'text', 'acme'),
   l('sentry-projects', '4', 'Sentry projects', 'text', ['voicepa-web', 'voicepa-api']),

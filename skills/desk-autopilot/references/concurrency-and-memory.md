@@ -62,10 +62,11 @@ and on WSL its figure counts page cache; neither it nor `vmmem` is a reason to s
 line; a count below the user's with `avail` above it reads "memory did not lower it", and goes back
 to the user's number.
 
-**The test lock's queue holds spawns too, by each repo's share.** Each pass counts the runs waiting on
-the test lock machine-wide (`with-lock.sh test` and `tsc`, from every repo and session), and the runs
-holding or waiting by repo: a run is a repo's when it works in that repo's main checkout or worktrees
-directory, and runs in no configured repo count as one, `other`. Repos are named as desk-q names them,
+**The test lock's queue holds spawns too, by each repo's share.** Each pass counts the workers waiting on
+the test lock machine-wide (`with-lock.sh test` and `tsc`, from every repo and session), and the workers
+holding or waiting by repo. A worktree's runs are one worker however many are queued, since each waits
+behind the last; a run in a main checkout, or outside any configured repo, counts on its own. A run is a
+repo's when it works in that repo's main checkout or worktrees directory, and runs in no configured repo count as one, `other`. Repos are named as desk-q names them,
 so two of one name under different owners are two. A repo whose §4 Suite weight is light is read
 against the light lock's queue (`with-lock.sh light`) as well, each queue against its own hold point,
 and the tighter binds; a heavy repo is never held by the light queue. A pool's hold point is its
@@ -77,10 +78,10 @@ starts at triage, takes none of a queue's room, as its first suite is counted wh
 is held only while the test lock's queue already has no room for this repo, and so is the sync try of
 the PR next to merge, so no new worker starts ahead of that try. At or over the hold, each repo with a
 run on the lock, this one always counted, gets a share of ceil(hold / active repos), and the pass starts
-at most its share less its own runs; below it, at most the hold less the runs waiting. That room covers
+at most its share less its own workers; below it, at most the hold less the workers waiting. That room covers
 other fix tries, handoffs to 4b, resumes of a worker or a requeued round last at Stage 4
 or 4b, and a base try (conflict fix, epic review, promotion checks), which takes its unit first; the
-ones past it are held, and the STALLED line names the queue depth, each repo's runs and the share. A
+ones past it are held, and the STALLED line names the queue depth, each repo's workers and the share. A
 resume at any other stage goes ahead. So
 one busy repo's queue holds that repo, not every other. Where ps cannot be read, the pass starts workers
 as it would without the gate, and says the queue was not read; where the runs' working directories
@@ -124,10 +125,12 @@ available memory (Linux `MemAvailable`; on WSL never the Windows host's free mem
 raises the `autopilot-concurrency` cap by one once every repo's local workers have filled it for
 `worker-cap-raise-min` minutes (120) while a ready local ticket waits, available memory stayed at or
 over `worker-cap-raise-gb` (3), lock waits stayed under `worker-cap-lock-share` (0.5) of the hold
-point, 7-day usage stayed at or under the even pace, and open PRs stayed at or under
+point, 7-day usage stayed at or under the even pace (desk-q's `f` lifts pacing, not this), and open PRs stayed at or under
 `worker-cap-open-prs` (2 x the cap). It lowers the cap by one after `worker-cap-lower-readings` (2)
-readings in a row under `worker-cap-lower-gb` (2), or at once as swap use passes `worker-cap-swap-gb`
-(10% of memory) or keeps growing over it; swap left in use and not growing lowers it no further. It never goes under `worker-cap-floor` (the profile's default) or over
+readings in a row under `worker-cap-lower-gb` (2), or at once as swap use grows over
+`worker-cap-swap-gb` (10% of memory); swap left in use and not growing lowers it no further and holds
+no raise, as on WSL it stays swapped after the pressure has gone. While the cap's workers are busy and
+a ready ticket waits, the pass's footer and desk-q name what holds a raise (`worker cap: raise held: …`). It never goes under `worker-cap-floor` (the profile's default) or over
 `worker-cap-ceiling` (memory less `person-baseline-gb`, over 3 GB a worker), and never raises while the
 person uses the computer. Running workers are never stopped. Each change is rewritten into the
 profile's row as an override, appended to `worker-cap.log` beside the profile, said in the report and
@@ -194,7 +197,7 @@ runaway process is a call to make from the monitor, not a park.
 until it clears. The thresholds are §3b rows (`desk-env get harm-swap-growth`, `desk-env get
 harm-tmpfs`, `desk-env get harm-vmmem`); unset, they are the figures below:
 
-- `SWAP-GROWING` (Linux): swap used up 2 GiB or more within 10 minutes. Hold new spawns until it
+- `SWAP-GROWING` (Linux and macOS): swap used up 2 GiB or more within 10 minutes. Hold new spawns until it
   settles.
 - `OOM-KILL` (Linux): the kernel killed a process for memory since the watch started; the line names
   it. Drop to the ladder's lowest count (§3b "Spawn gate (available memory)" `drop to`) before
@@ -226,7 +229,7 @@ with the mem lease kind `shadow` or `on` (`desk-env lease mode mem`) every pass 
 while a signal there was said, or still stood, within the last 10 minutes, naming it in its report;
 running workers carry on. So the hold does not wait on you, but it needs the watch running. With the
 kind `off` the pass reads no harm signal and judges memory by the ladder alone. Say which line moved
-the count when you lower it. On macOS only `WORKER-OOM` is read.
+the count when you lower it. On macOS only `SWAP-GROWING` and `WORKER-OOM` are read.
 
 **Memory is reserved from the machine's ceiling as leases**, where the machine profile sets
 `memory-ceiling-gb`. Each worker a pass starts reserves its repo's weight, §3b "Worker memory weight
@@ -246,7 +249,9 @@ nothing. The avail ladder still applies beside it, and the stricter decides.
 completed, naming each failed one), `pr-watch.mjs head <n> <sha>` (one line with the new sha once
 the head moves off `<sha>`) or `pr-watch.mjs merged <n>` (one line once it merges or closes). Each
 exits after its line, so `checks` and `head` also end on a PR that merges or closes, and a PR that
-cannot be read prints its error once and exits non-zero. Like the queue's watch, each is one plain
+cannot be read prints its error once and exits non-zero. With mirror reads on, each waits on the
+GitHub mirror rather than polling GitHub, and polls every 60 seconds only while the mirror is down
+(`mirror-degraded` on stderr). Like the queue's watch, each is one plain
 command the `autopilot-workers` rules allow, so starting it never prompts. Never wrap a loop around
 `queue.mjs render`, `gh pr checks` or `gh pr view` instead: `queue.mjs watch` is the queue's wait
 and these are a PR's.

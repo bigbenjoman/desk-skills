@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { isSecret, stripEnvText, secretEnvNames } from '../desk/bin/env-secrets.mjs';
 import { readRefusal } from '../desk/bin/desk-lines.mjs';
+import { edKey, pemOf } from './lib/private_keys.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -71,14 +72,43 @@ t('DS-1144 AC2 a cloud profile or credentials path is a key; a region and a DESK
 t('DS-1144 AC2 on Bedrock the worker keeps the AWS profile it may sign in with, and nothing else of the cloud',
   [secretEnvNames({ ...cloudEnv, CLAUDE_CODE_USE_BEDROCK: '1' }, { keepWorker: true }), secretEnvNames(cloudEnv, { keepWorker: true }).length], [['CLOUDSDK_CONFIG', 'AZURE_CONFIG_DIR', 'KUBECONFIG'], 6]);
 t('DS-1144 AC1 a cloud profile in an env file is left out of a worktree copy', stripEnvText('AWS_PROFILE=prod\nAWS_REGION=eu-west-2\n').removed, ['AWS_PROFILE']);
+// A development Clerk secret key is the one key a worktree keeps, for desk's signed-in screenshots;
+// a live one, one with more on its line, and every other sk_test_ (Stripe's) still go.
+const clerk = stripEnvText('CLERK_SECRET_KEY=sk_test_1abc\nexport CLERK_SECRET_KEY="sk_test_2abc"\nNEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_1\n');
+t('clerk dev key: a development CLERK_SECRET_KEY is kept, bare or quoted', [clerk.removed, clerk.text],
+  [[], 'CLERK_SECRET_KEY=sk_test_1abc\nexport CLERK_SECRET_KEY="sk_test_2abc"\nNEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_1\n']);
+t('clerk dev key: a live CLERK_SECRET_KEY is left out', stripEnvText('CLERK_SECRET_KEY=sk_live_1abc\n').removed, ['CLERK_SECRET_KEY']);
+t('clerk dev key: a CLERK_SECRET_KEY with more on its line is left out',
+  stripEnvText('CLERK_SECRET_KEY=sk_test_1abc sk_live_2abc\nCLERK_SECRET_KEY=sk_test_1abc # note\nCLERK_SECRET_KEY=\n').removed,
+  ['CLERK_SECRET_KEY', 'CLERK_SECRET_KEY', 'CLERK_SECRET_KEY']);
+t('clerk dev key: every other sk_test_ key is still left out',
+  stripEnvText('STRIPE_SECRET_KEY=sk_test_1abc\nOTHER=sk_test_1abc\nCLERK_API_KEY=sk_test_1abc\n').removed, ['STRIPE_SECRET_KEY', 'OTHER', 'CLERK_API_KEY']);
+t('clerk dev key: isSecret still names it a key (scans and env clearing are unchanged)', isSecret('CLERK_SECRET_KEY', 'sk_test_1abc'), true);
 // DS-1144 AC6: the prefixes free text holds, never more of the key.
 {
   const { keyPrefixesIn } = await import('../desk/bin/env-secrets.mjs');
   const body = ['A', 'b3', 'C4', 'd5', 'E6', 'f7', 'G8', 'h9', 'J0', 'k1', 'L2', 'm3'].join('');
   t('DS-1144 AC6 keyPrefixesIn names each key prefix once, a private key and a service account by kind',
-    // A private key with key material in it (DS-1431: a BEGIN line alone, as a placeholder has, is none).
-    keyPrefixesIn(`Bearer sk-${body} then ghp_${body}${body}, sk-${body}x\n{"type": "service_account", "private_key": "-----BEGIN PRIVATE KEY-----\n${body.repeat(4)}\n-----END PRIVATE KEY-----"}`), ['private key', 'service account', 'sk-', 'ghp_']);
+    // A service account whose private_key is a whole key (DS-1528: base64 characters alone are none).
+    keyPrefixesIn(`Bearer sk-${body} then ghp_${body}${body}, sk-${body}x\n${JSON.stringify({ type: 'service_account', private_key: pemOf(edKey(), 'pkcs8') })}`), ['private key', 'service account', 'sk-', 'ghp_']);
   t('DS-1144 AC6 prose naming a prefix, a short setting or sk-learn holds none', keyPrefixesIn('use sk- keys, sk_test_1, hf_transfer, sk-learn-inference'), []);
+  // DS-1739 AC2: an AIza key is exactly 35 URL-safe characters after its prefix, never part of a longer base64 run.
+  const a35 = `${body}${body}`.slice(0, 35);
+  const b35 = `${a35.slice(0, 33)}-_`;
+  t('DS-1739 AC2 AIza and 35 URL-safe characters is a key, alone, labelled or ending a sentence',
+    [`AIza${b35}`, `key=AIza${b35}`, `GOOGLE_API_KEY: AIza${b35}.`].map(keyPrefixesIn), [['AIza'], ['AIza'], ['AIza']]);
+  t('DS-1739 AC2 AIza followed by more than 35, or by a base64 + / or =, is none',
+    [`AIza${b35}x`, `AIza${b35}-`, `AIza${b35}+${body}`, `AIza${b35}/${body}`, `AIza${b35}==`].map(keyPrefixesIn), [[], [], [], [], []]);
+  t('DS-1739 AC2 AIza inside a longer base64 run holding + or / is none, however much follows it',
+    [`CAQS${body}+AIza${body.slice(0, 8)}+${body}`, `CAQS${body}+AIza${a35}`, `${body}+AIza${a35}==`, `${body}/AIza${a35}`].map(keyPrefixesIn),
+    [[], [], [], []]);
+  t('DS-1739 AC2 a 35-character body of base64 letters and digits alone is still a key', keyPrefixesIn(`AIza${a35}`), ['AIza']);
+  t('DS-1739 AC2 a labelled base64 run holding +AIza is none too', keyPrefixesIn(`sig=CAQS${body}+AIza${a35}`), []);
+  // A diff's added line and a path are no base64 run: the key after their `+` or `/` is still seen.
+  t('DS-1739 a key on a diff\'s added line, in a path or after a path\'s root is still a key',
+    [`+AKIA${body}`, `keys/AKIA${body}`, `+AIza${a35}`, `/AIza${a35}`].map(keyPrefixesIn), [['AKIA'], ['AKIA'], ['AIza'], ['AIza']]);
+  t('DS-1739 an AIza body holding - or _ is no base64, so after a path\'s / or a + it is still a key',
+    [`config/AIza${b35}`, `${body}+AIza${b35}`].map(keyPrefixesIn), [['AIza'], ['AIza']]);
 }
 const open = stripEnvText('SITE_NAME="My site\nOPENAI_API_KEY=sk-1\nLOG_LEVEL=debug\n');
 t('AC1 a quote never closed swallows no later line: each is judged on its own',

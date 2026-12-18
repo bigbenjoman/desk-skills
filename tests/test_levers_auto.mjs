@@ -60,7 +60,7 @@ Object.assign(process.env, {
   DESK_MACHINE: join(T, 'none.md'), GIT_CONFIG_NOSYSTEM: '1',
 });
 
-const { assignPin, leverStatesIn } = await import('../desk/bin/levers-auto.mjs');
+const { assignPin, codingWhy, leverStatesIn } = await import('../desk/bin/levers-auto.mjs');
 const { seededRandom } = await import('../desk/bin/seeded-random.mjs');
 const { append, read, logFile } = await import('../desk/bin/lever-log.mjs');
 const { REGISTRY, ENTRIES, loadRegistry, preconditions, armOn } = await import('../desk/bin/lever-registry.mjs');
@@ -171,6 +171,37 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   t('a row pin of a valued lever is refused, with a warning', [rp.pin.set.includes('wrappers'), rp.pin.arms.wrappers ?? null, /names wrappers, which has more than two arms/.test(rp.warning ?? '')], [false, null, true]);
   const rpOff = assignPin('RP-2', { slug: 'valued-row-off', size: 'S', states: { ...rowStates('preflight'), wrappers: 'pinned' }, now: NOW, registry: reg });
   t('and in a repo with no auto', [rpOff.pin.set, /names wrappers/.test(rpOff.warning ?? '')], [['preflight'], true]);
+  // DS-1633: effort declares row_set, so a row naming it still pins it, with no value, at any size, and
+  // the worker reads §3b Worker effort as before.
+  const efRow = assignPin('EFR-1', { slug: 'effort-row', size: 'M', states: { ...rowStates('auto'), effort: 'pinned' }, random: seededRandom(1), now: NOW });
+  const efRowOff = assignPin('EFR-2', { slug: 'effort-row-off', size: 'M', states: { ...rowStates('preflight'), effort: 'pinned' }, now: NOW });
+  t('DS-1633 a row pin of effort puts it in the set with no value, an M ticket too, unwarned',
+    [efRow.pin.set.includes('effort'), efRow.pin.values?.effort ?? null, /names effort/.test(efRow.warning ?? ''), efRowOff.pin.set.includes('effort'), /names effort/.test(efRowOff.warning ?? '')], [true, null, false, true, false]);
+  // An effort decision logged while it had two arms (the log refuses one now, so written raw) is read as
+  // its on/off arm with no value: set by hand `off` it is off and `on` set; adopted, its holdback draw
+  // runs as any kept lever's, `adopted` set and `holdback` off. The draw of every other lever goes on.
+  const legacyEffort = (slug, e, n = 1) => {
+    mkdirSync(dirname(logFile(slug)), { recursive: true });
+    appendFileSync(logFile(slug), `${JSON.stringify({ lever: 'effort', actor: 'ben', reason_code: 'ben_override', reason: 'legacy', at: daysAgo(5), ...e })}\n`);
+    return Array.from({ length: n }, (_, i) => assignPin(`EFL-${i + 1}`, { slug, size: 'S', random: seededRandom(i + 1), now: NOW }));
+  };
+  const unharmed = (r) => [r.assigned, r.warning ?? null, r.pin.values?.effort ?? null, Object.keys(r.pin.arms).some((k) => k !== 'effort')];
+  for (const [slug, label, e, inSet] of [
+    ['effort-legacy-off', 'an off override', { kind: 'override', to: 'off', value: 'off' }, false],
+    ['effort-legacy-on', 'an on override', { kind: 'override', to: 'on', value: 'on' }, true],
+    // The digest's override (lever-changes.mjs overrideEvent) wrote `to: overridden` with the arm as value.
+    ['effort-legacy-digest-off', 'digest override to off', { kind: 'override', to: 'overridden', value: 'off' }, false],
+    ['effort-legacy-digest-on', 'digest override to on', { kind: 'override', to: 'overridden', value: 'on' }, true],
+  ]) {
+    const [r] = legacyEffort(slug, e);
+    t(`DS-1633 a legacy effort ${label}: assigned, unwarned, no effort value, other levers drawn; effort ${inSet ? 'set' : 'off'} with no arm`,
+      [...unharmed(r), r.pin.set.includes('effort'), r.pin.arms.effort ?? null], [true, null, null, true, inSet, null]);
+  }
+  const adopted = legacyEffort('effort-legacy-adopt', { kind: 'transition', from: 'trial', to: 'adopted', actor: 'levers-auto', reason_code: 'adopt_all_conditions' }, 20);
+  t('DS-1633 a legacy effort adopt naming no value: every ticket assigned, unwarned, no effort value, other levers drawn',
+    adopted.every((r) => JSON.stringify(unharmed(r)) === JSON.stringify([true, null, null, true])), true);
+  t('DS-1633 a legacy effort adopt naming no value: both holdback arms drawn, effort set on `adopted` alone',
+    [['adopted', 'holdback'].every((a) => adopted.some((r) => r.pin.arms.effort === a)), adopted.every((r) => r.pin.set.includes('effort') === (r.pin.arms.effort === 'adopted'))], [true, true]);
   // A valued lever declared but not on trial here leaves the repo's on/off blocks and draws as they were.
   const drawsIn = (slug, later) => {
     byHand(slug, 'wrappers', 'reverted', daysAgo(1));
@@ -204,10 +235,12 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   t('AC3 the pin holds the set, the arms, the trial ids, the values, the fingerprints, the block and the time', Object.keys(pin), ['set', 'arms', 'trial_ids', 'values', 'fp', 'block', 'at']);
   // A quality-risk lever on trial too: with nothing else in flight the cap leaves it the off arm. While
   // the codex trial runs, no worker model lever is drawn at all (DS-1454 AC3).
-  const onTrial = [...TRIAL, ...VALUED, ...QUALITY.filter((l) => l !== 'worker-model')].sort();
+  // P-1 is sized M, so the effort lever (XS and S only, DS-1633 AC5) draws no arm of it either.
+  const onTrial = [...TRIAL, ...VALUED, ...QUALITY.filter((l) => l !== 'worker-model' && l !== 'effort')].sort();
   t('AC3 an arm per lever on trial', Object.keys(pin.arms).sort(), onTrial);
   t('AC3 a trial id per lever on trial', Object.keys(pin.trial_ids).sort(), onTrial);
-  t('AC3 a quality-risk lever is drawn off while it would be the only ticket in flight, a model lever on its baseline', QUALITY.map((l) => pin.arms[l] ?? null), QUALITY.map((l) => (l === 'worker-model' ? null : REGISTRY[l].baseline ?? 'off')));
+  t('AC3 a quality-risk lever is drawn off while it would be the only ticket in flight, a model lever on its baseline', QUALITY.map((l) => pin.arms[l] ?? null), QUALITY.map((l) => (['worker-model', 'effort'].includes(l) ? null : REGISTRY[l].baseline ?? 'off')));
+  t('DS-1633 AC5 an M ticket carries no effort arm, value or set entry', [pin.arms.effort ?? null, pin.values?.effort ?? null, pin.set.includes('effort')], [null, null, false]);
   t('AC3 the trial id names the repo, the lever and the trial', pin.trial_ids.wrappers, 'ac3/wrappers/initial');
   t('AC3 a fingerprint entry per registry lever', Object.keys(pin.fp).sort(), Object.keys(REGISTRY).sort());
   t('AC3 the time it was pinned', pin.at, NOW.toISOString());
@@ -485,7 +518,8 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   const cloud = admitQ('q5', 150, { values: { 'worker-location': 'cloud' }, prefix: 'C' });
   t('AC5 Worker location cloud: no ticket on an effort trial', cloud.every((p) => !p.set.includes('effort') && p.arms.effort == null), true);
   const local = admitQ('q5', 150, { prefix: 'L' });
-  t('AC5 Worker location local: effort is drawn', local.some((p) => p.set.includes('effort')) && local.every((p) => ['on', 'off'].includes(p.arms.effort)), true);
+  t('AC5 Worker location local: effort is drawn, low against medium', local.some((p) => p.set.includes('effort')) && local.every((p) => ['medium', 'low'].includes(p.arms.effort)), true);
+  t('DS-1633 AC1 the low arm is in the set and carries its value, the medium arm carries medium and is not', local.every((p) => p.values.effort === p.arms.effort && p.set.includes('effort') === (p.arms.effort === 'low')), true);
 
   // finder-model and worker-model are drawn beside the other quality-risk trials, each a model against
   // `config`, the row's; finder-model never where §3b Worker models' finder= already names one of them.
@@ -513,6 +547,11 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   const onWm = read('ds1000-wm', { kinds: ['assign'] }).events.filter((e) => isOn('worker-model', e.arms['worker-model']));
   t('DS-1036 AC2 drawn on for worker-model, the assign event names sonnet, the model it drew, in its arms and values', onWm.length > 0 && onWm.every((e) => e.arms['worker-model'] === 'sonnet' && e.values['worker-model'] === 'sonnet' && e.set.includes('worker-model')), true);
   t('DS-1036 AC2 and carries no other quality-risk lever', wm.filter((p) => p.set.includes('worker-model')).every((p) => quality(p).join() === 'worker-model'), true);
+  // DS-1633: the effort lever's arms run on one model, so a ticket drawn onto another worker model carries
+  // no effort arm, trial id or value, not even the medium baseline; one on the worker-model baseline may.
+  const movedWm = wm.filter((p) => p.set.includes('worker-model'));
+  t('DS-1633 a ticket on a tried worker model carries no effort arm, trial id or value', movedWm.length > 0 && movedWm.every((p) => p.arms.effort == null && p.trial_ids.effort == null && p.values.effort == null && !p.set.includes('effort')), true);
+  t('DS-1633 tickets on the worker-model baseline still draw both effort arms', [...new Set(wm.filter((p) => !p.set.includes('worker-model')).map((p) => p.arms.effort).filter(Boolean))].sort(), ['low', 'medium']);
   only('ds1000-same', 'finder-model');
   const same = admitQ('ds1000-same', 150, { values: { ...LOCAL, 'worker-finder-model': 'sonnet' }, prefix: 'FS' });
   t('DS-1036 finder= already sonnet, one of its models: no ticket on a finder-model trial', same.every((p) => !p.set.includes('finder-model') && p.arms['finder-model'] == null), true);
@@ -605,7 +644,8 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   q.tickets['Q-3'] = { key: 'Q-3', state: 'queued' };
   writeFileSync(QUEUE, JSON.stringify(q));
   r = node([join(BIN, 'levers-auto.mjs'), 'assign', 'Q-3']);
-  t('assign pins a queued ticket that has none', [r.status, Object.keys(queue().tickets['Q-3']?.levers?.arms ?? {}).length], [0, DRAWN.length]);
+  // Q-3 has no triage size, so the effort lever (XS and S only) draws no arm of it.
+  t('assign pins a queued ticket that has none', [r.status, Object.keys(queue().tickets['Q-3']?.levers?.arms ?? {}).sort()], [0, DRAWN.filter((l) => l !== 'effort').sort()]);
   r = node([join(BIN, 'levers-auto.mjs'), 'assign', 'Q-9']);
   t('assign on a ticket not in the queue fails, naming it', [r.status, /no such ticket in the queue: Q-9/.test(r.stderr)], [1, true]);
   r = node([join(BIN, 'queue.mjs'), 'add', 'Q-4', 'Story', 'A'], { DESK_CONFIG: ROW });
@@ -703,7 +743,7 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   t('DS-1038 AC1 the lever\'s other model is still drawn', waitPins.some((p) => p.arms['worker-model'] === 'sonnet'), true);
   wmOnly('ds1038-only', only);
   const onlyPins = admit('ds1038-only', 100, only, gateOf([line({ pass_rate: 0.6, gbp_per_task: 9 })])).map((r) => r.pin);
-  t('DS-1038 AC1 its only other value waiting: every ticket on the baseline, none carrying the lever', onlyPins.every((p) => p.arms['worker-model'] === 'config' && !p.set.includes('worker-model')), true);
+  t('DS-1038 AC1 its only other value waiting: every ticket on the baseline with no arm, none carrying the lever', onlyPins.every((p) => p.arms['worker-model'] == null && p.values['worker-model'] === 'config' && !p.set.includes('worker-model')), true);
 
   // AC2: a passing row, and room in the allowance: it is drawn like any other value.
   wmOnly('ds1038-pass', reg);
@@ -712,14 +752,15 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   t('DS-1038 AC2 with a passing row, tickets draw it, carrying it and running on it', onEp.length > 0 && onEp.every((p) => p.set.includes('worker-model') && p.values['worker-model'] === EP), true);
   t('DS-1038 AC2 and sonnet beside it', passPins.some((p) => p.arms['worker-model'] === 'sonnet'), true);
 
-  // AC4: passed, but the allowance guard says the window is spent: the baseline instead, and the
-  // assign record says why.
+  // AC4: passed, but the allowance guard says the window is spent: the arm is held, so no ticket draws
+  // it, and each assign record says why.
   wmOnly('ds1038-spent', reg);
   const spent = admit('ds1038-spent', 200, reg, gateOf(passing, SPENT));
   t('DS-1038 AC4 the window spent: no ticket runs on the endpoint model', spent.some((r) => r.pin.values?.['worker-model'] === EP || r.pin.set.includes('worker-model') && r.pin.arms['worker-model'] === EP), false);
-  const fell = read('ds1038-spent', { kinds: ['assign'] }).events.filter((e) => e.fallbacks);
-  t('DS-1038 AC4 a ticket that would draw it draws the baseline', fell.length > 0 && fell.every((e) => e.arms['worker-model'] === 'config' && e.values['worker-model'] === 'config' && !e.set.includes('worker-model')), true);
-  t('DS-1038 AC4 its assign record names the model and why', [fell[0]?.fallbacks['worker-model'].value, /worker-model runs on config instead of opencode-go\/kimi-k3\.1-pro: the bench has used 12\.5% of OpenCode Go model opencode-go\/kimi-k3\.1-pro's 5-hour allowance/.test(fell[0]?.reason ?? '')], [EP, true]);
+  const spentEvents = read('ds1038-spent', { kinds: ['assign'] }).events;
+  t('DS-1038 AC4 the other arms are still drawn, and nothing falls back', [spentEvents.some((e) => e.arms['worker-model'] === 'sonnet'), spentEvents.some((e) => e.fallbacks)], [true, false]);
+  t('DS-1038 AC4 its assign record names the model held and why', [spentEvents.every((e) => e.held?.['worker-model']?.values?.join() === EP),
+    /worker-model draws no ticket on opencode-go\/kimi-k3\.1-pro here: the bench has used 12\.5% of OpenCode Go model opencode-go\/kimi-k3\.1-pro's 5-hour allowance/.test(spentEvents[0]?.reason ?? '')], [true, true]);
 
   // DS-1200 AC3: passed, but its key file is missing: the baseline instead, and the assign record says why.
   const KEY_WHY = 'the key file /keys/go.key does not exist: write the provider\'s key into it, then chmod 600 /keys/go.key';
@@ -727,9 +768,31 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   t('DS-1200 AC3 a passed model whose key file is missing is refused by the gate, naming why', keyGate(EP), { kind: 'endpoint', why: KEY_WHY });
   wmOnly('ds1200-key', reg);
   admit('ds1200-key', 100, reg, keyGate);
-  const keyFell = read('ds1200-key', { kinds: ['assign'] }).events.filter((e) => e.fallbacks);
-  t('DS-1200 AC3 a ticket that would draw it runs on the baseline, its assign record saying why',
-    [keyFell.length > 0 && keyFell.every((e) => e.arms['worker-model'] === 'config'), keyFell[0]?.fallbacks['worker-model']], [true, { value: EP, why: KEY_WHY }]);
+  t('DS-1200 AC3 no ticket is drawn on it, so none falls back from it', read('ds1200-key', { kinds: ['assign'] }).events.some((e) => e.arms['worker-model'] === EP || e.fallbacks), false);
+
+  // DS-1634 AC3: what cannot run here is named on every draw of the trial, whatever the ticket drew.
+  const keyEvents = read('ds1200-key', { kinds: ['assign'] }).events;
+  t('DS-1634 AC3 no ticket is on an arm whose provider has no key here, and every draw records why',
+    [keyEvents.some((e) => e.arms['worker-model'] === EP), keyEvents.every((e) => e.undrawn?.['worker-model']?.[EP] === KEY_WHY && e.reason.includes(KEY_WHY))], [false, true]);
+  wmOnly('ds1634-wait', reg);
+  admit('ds1634-wait', 1, reg, endpointGate({ rows: [], ledger: EMPTY, settings, now: NOW.getTime(), endpointWhy: () => KEY_WHY }));
+  const waits = read('ds1634-wait', { kinds: ['assign'] }).events[0];
+  t('DS-1634 AC3 a model neither benched nor with a key names both', waits.undrawn, { 'worker-model': { [EP]: `${KEY_WHY}; waiting on the bench: no bench report has run ${EP}` } });
+  t('DS-1634 AC3 and its reason says it cannot be drawn', waits.reason.endsWith(`; worker-model cannot be drawn on ${EP} here: ${KEY_WHY}; waiting on the bench: no bench report has run ${EP}`), true);
+  t('DS-1634 a spent allowance comes back, so it is no standing refusal', read('ds1038-spent', { kinds: ['assign'] }).events.some((e) => e.undrawn), false);
+  t('DS-1634 every value able to run: the draw records none', read('ds1038-pass', { kinds: ['assign'] }).events.some((e) => e.undrawn), false);
+  // A repo that codes on a subscription starts every worker on that subscription's own model.
+  const onSub = (sub) => (v) => codingWhy(v, () => sub);
+  const go = { codex: null, go: { tool: 'opencode-go', name: 'go-1', model: EP } };
+  wmOnly('ds1634-go', reg);
+  const goPins = Array.from({ length: 100 }, (_, i) => assignPin(`ds1634-go-${i + 1}`, { slug: 'ds1634-go', size: 'S', random: seededRandom(i + 1), now: NOW, inFlight: IDLE, merged: [], values: LOCAL, registry: reg, gate: gateOf(passing), coding: onSub(go) }).pin);
+  t('DS-1634 AC3 a repo coding on OpenCode Go draws that subscription\'s model and never sonnet', [goPins.some((p) => p.arms['worker-model'] === EP), goPins.some((p) => p.arms['worker-model'] === 'sonnet')], [true, false]);
+  t('DS-1634 AC3 and its draw names the subscription', /^this repo codes on its .+ subscription go-1, which starts no worker on sonnet$/.test(read('ds1634-go', { kinds: ['assign'] }).events[0].undrawn['worker-model'].sonnet), true);
+  const gone = { codex: null, go: null, login: null, email: 'ben@example.test', source: 'unknown email' };
+  t('DS-1634 AC3 a Claude account with no login here refuses sonnet, naming it, and no endpoint model', [codingWhy('sonnet', () => gone), codingWhy(EP, () => gone), codingWhy('sonnet', () => ({ ...gone, login: { name: 'own' }, source: 'row' }))],
+    ['this repo\'s Claude subscription ben@example.test has no login on this computer that may start sonnet', null, null]);
+  t('DS-1634 a Codex subscription starts neither, a Claude login or an unreadable list refuses nothing',
+    [['sonnet', EP].every((v) => codingWhy(v, () => ({ codex: { tool: 'codex', name: 'cx' }, go: null }))), codingWhy('sonnet', () => ({ codex: null, go: null })), codingWhy('sonnet', () => { throw new Error('unreadable'); })], [true, null, null]);
 
   // A bench arm spelled in capitals spends the ledger under its own spelling, and the gate reads that.
   const CAPS = 'OpenCode-Go/Kimi-K3.1-Pro';
@@ -756,6 +819,107 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   const handEvent = read('ds1038-hand', { kinds: ['assign'] }).events.at(-1);
   t('DS-1038 set by hand to it with no passing row: on the baseline, not carried', [hand.pin.values['worker-model'], hand.pin.set.includes('worker-model')], ['config', false]);
   t('DS-1038 and the assign record says it waits on the bench', handEvent.reason.endsWith(`; worker-model runs on config instead of ${EP}: waiting on the bench: no bench report has run ${EP}`), true);
+
+  // DS-1635: a ticket that enters the worker-model trial draws the arm with the fewest tickets of its size
+  // band on this machine, among those this machine can run and that are not held, config included.
+  const { balancedArm } = await import('../desk/bin/levers-auto.mjs');
+  const { hostname } = await import('node:os');
+  const WM = 'worker-model';
+  const mixed = (slug, sizes, gate, seed = 61) => { const random = seededRandom(seed); return sizes.map((size, i) => assignPin(`${slug}-${i + 1}`, { slug, size, random, now: NOW, inFlight: IDLE, merged: [], values: LOCAL, registry: reg, gate })); };
+  const countsBy = (events, size, arms) => arms.map((a) => events.filter((e) => e.size === size && e.arms[WM] === a).length);
+  const spread = (ns) => Math.max(...ns) - Math.min(...ns);
+  // Another machine's draws in the same log, all on sonnet, are not this machine's to balance.
+  const B1 = 'ds1635-balance';
+  wmOnly(B1, reg);
+  for (let i = 0; i < 5; i++) append(B1, { kind: 'assign', actor: 'levers-auto', reason_code: 'assigned_at_admission', reason: 'drawn elsewhere', at: daysAgo(1), ticket: `OTHER-${i}`, size: 'S', machine: 'other-box', block: null, arms: { [WM]: 'sonnet' }, trial_ids: { [WM]: `${B1}/${WM}/initial` }, set: [WM] });
+  mixed(B1, Array.from({ length: 400 }, (_, i) => (i % 2 ? 'XS' : 'S')), gateOf(passing));
+  const mine = read(B1, { kinds: ['assign'] }).events.filter((e) => e.machine === hostname());
+  const ARMS3 = ['config', 'sonnet', EP];
+  const [xs, s] = [countsBy(mine, 'XS', ARMS3), countsBy(mine, 'S', ARMS3)];
+  t('DS-1635 AC4 XS and S tickets enter the trial on this machine, every eligible arm drawn', [xs, s].map((ns) => ns.every((n) => n > 0)), [true, true]);
+  t('DS-1635 AC4 within each size band the arms\' counts differ by at most one', [spread(xs), spread(s)].every((d) => d <= 1), true);
+  t('DS-1635 AC4 another machine\'s draws are left out of this one\'s balance', spread(countsBy(read(B1, { kinds: ['assign'] }).events, 'S', ARMS3)) > 1, true);
+  const out = mine.filter((e) => e.arms[WM] == null);
+  t('DS-1635 a ticket that does not enter draws no arm, and runs on config, not carrying the lever', [out.length > 0, out.every((e) => e.values[WM] === 'config' && !e.set.includes(WM) && e.trial_ids[WM] == null)], [true, true]);
+  t('DS-1635 one that enters on config carries the lever no more than an off arm does', mine.filter((e) => e.arms[WM] === 'config').every((e) => e.values[WM] === 'config' && !e.set.includes(WM)), true);
+
+  // AC5: the endpoint arm held on this machine (its allowance spent): config and sonnet stay balanced.
+  const B2 = 'ds1635-held';
+  wmOnly(B2, reg);
+  mixed(B2, Array.from({ length: 300 }, () => 'S'), gateOf(passing, SPENT));
+  const held = read(B2, { kinds: ['assign'] }).events;
+  const two = countsBy(held, 'S', ['config', 'sonnet']);
+  t('DS-1635 AC5 the held arm gets no draws', held.some((e) => e.arms[WM] === EP), false);
+  t('DS-1635 AC5 the remaining arms are balanced among themselves', [two.every((n) => n > 0), spread(two) <= 1], [true, true]);
+
+  // A finder-model adopted lately, in its holdback: a ticket that enters on config keeps that arm, so config
+  // keeps drawing and the arms stay balanced, and like every other arm it carries no finder model of its own.
+  const B4 = 'ds1635-finder-holdback';
+  for (const l of QUALITY) if (!['worker-model', 'finder-model'].includes(l)) byHand(B4, l, 'off', daysAgo(2));
+  append(B4, { kind: 'override', lever: 'finder-model', to: 'adopted', value: 'haiku', actor: 'ben', reason_code: 'ben_override', reason: 'adopted by hand', at: daysAgo(1) }, { registry: reg });
+  mixed(B4, Array.from({ length: 300 }, () => 'S'), gateOf(passing));
+  const fh = read(B4, { kinds: ['assign'] }).events;
+  const fhCounts = countsBy(fh, 'S', ARMS3);
+  t('DS-1635 AC4 with a finder holdback running, config entrants keep their arm and every arm stays balanced', [fhCounts.every((n) => n > 0), spread(fhCounts) <= 1], [true, true]);
+  t('DS-1635 and no entrant, on any arm, carries finder-model: neither its arm nor its adopted value', ARMS3.map((a) => fh.filter((e) => e.arms[WM] === a).every((e) => e.arms['finder-model'] == null && !e.set.includes('finder-model'))), [true, true, true]);
+  t('DS-1635 a ticket outside the trial still draws the finder holdback', fh.some((e) => e.arms[WM] == null && ['holdback', 'adopted'].includes(e.arms['finder-model'])), true);
+
+  // AC6: a ticket sized M or larger stays on config.
+  const B3 = 'ds1635-large';
+  wmOnly(B3, reg);
+  const large = mixed(B3, Array.from({ length: 200 }, (_, i) => ['M', 'L', 'XL'][i % 3]), gateOf(passing)).map((r) => r.pin);
+  t('DS-1635 AC6 an M, L or XL ticket draws no worker-model arm and runs on config', large.every((p) => p.arms[WM] == null && p.values[WM] === 'config' && !p.set.includes(WM)), true);
+
+  // The rule itself: the least drawn arm, one of the fewest at random; another band, machine or trial is not counted.
+  const ev = (arm, o = {}) => ({ kind: 'assign', size: 'S', machine: 'm1', trial_ids: { [WM]: 'x/initial' }, arms: { [WM]: arm }, ...o });
+  const pick = (events, random = () => 0) => balancedArm(events, { lever: WM, trial: 'x/initial', size: 'S', machine: 'm1', eligible: ARMS3, random });
+  t('DS-1635 balancedArm takes the arm drawn fewest times', pick([ev('config'), ev('sonnet')]), EP);
+  t('DS-1635 balancedArm counts no other band, machine or trial, nor an event from before balancing that names no machine',
+    pick([ev('config', { size: 'XS' }), ev('config', { machine: 'm2' }), ev('config', { trial_ids: { [WM]: 'y/initial' } }), ev('config', { machine: undefined }), ev('config', { machine: undefined }), ev('sonnet'), ev(EP)]), 'config');
+  t('DS-1635 balancedArm breaks a tie at random among the fewest', pick([ev('config')], () => 0.99), EP);
+
+  // DS-1637: an arm stopped for harm alone is never drawn while the other eligible arms are, until Ben
+  // clears it; a ticket in flight on it rolls back to the baseline.
+  const { rollbackPin } = await import('../desk/bin/levers-auto.mjs');
+  const stop = (slug, arm, at = daysAgo(1)) => append(slug, { kind: 'arm_stop', lever: WM, arm, actor: 'levers-auto', reason_code: 'arm_stopped_for_harm', reason: `${arm} stopped`, state_id: null, guardrail: 'ci-reds', at }, { registry: reg });
+  const unstop = (slug, arm, at) => append(slug, { kind: 'arm_clear', lever: WM, arm, actor: 'ben', reason_code: 'arm_cleared', reason: `${arm} cleared`, state_id: null, at }, { registry: reg });
+  const S1 = 'ds1637-stopped';
+  wmOnly(S1, reg);
+  stop(S1, 'sonnet');
+  mixed(S1, Array.from({ length: 300 }, () => 'S'), gateOf(passing));
+  const st = read(S1, { kinds: ['assign'] }).events;
+  const left = countsBy(st, 'S', ['config', EP]);
+  t('DS-1637 AC2 the stopped arm is never drawn', st.some((e) => e.arms[WM] === 'sonnet' || e.values?.[WM] === 'sonnet'), false);
+  t('DS-1637 AC2 the other eligible arms are, balanced among themselves', [left.every((n) => n > 0), spread(left) <= 1], [true, true]);
+  t('DS-1637 AC2 each draw names the stopped arm as held, and why', [st.every((e) => e.held?.[WM]?.values?.join() === 'sonnet'), /worker-model draws no ticket on sonnet: it is stopped for harm until you clear it/.test(st[0]?.reason ?? '')], [true, true]);
+  const S2 = 'ds1637-all';
+  wmOnly(S2, reg);
+  stop(S2, 'sonnet');
+  stop(S2, EP);
+  const allPins = mixed(S2, Array.from({ length: 50 }, () => 'S'), gateOf(passing)).map((r) => r.pin);
+  t('DS-1637 every arm but the baseline stopped: no ticket draws an arm, each runs on config', allPins.every((p) => p.arms[WM] == null && p.values[WM] === 'config' && !p.set.includes(WM)), true);
+  const S3 = 'ds1637-cleared';
+  wmOnly(S3, reg);
+  stop(S3, 'sonnet', daysAgo(2));
+  unstop(S3, 'sonnet', daysAgo(1));
+  mixed(S3, Array.from({ length: 60 }, () => 'S'), gateOf(passing));
+  t('DS-1637 AC4 once cleared, the arm is drawn again', read(S3, { kinds: ['assign'] }).events.some((e) => e.arms[WM] === 'sonnet'), true);
+  const S4 = 'ds1637-restopped';
+  wmOnly(S4, reg);
+  stop(S4, 'sonnet', daysAgo(3));
+  unstop(S4, 'sonnet', daysAgo(2));
+  stop(S4, 'sonnet', daysAgo(1));
+  mixed(S4, Array.from({ length: 60 }, () => 'S'), gateOf(passing));
+  t('DS-1637 a stop after a clear stops the arm again', read(S4, { kinds: ['assign'] }).events.some((e) => e.arms[WM] === 'sonnet'), false);
+
+  // In flight: a ticket on the stopped arm starts on config, recorded on its pin; one on another arm, or one
+  // whose arm Ben cleared, is left as it is.
+  const flight = (arm) => ({ set: [WM], arms: { [WM]: arm }, trial_ids: { [WM]: `${S1}/${WM}/initial` }, values: { [WM]: arm }, fp: {}, block: null, at: daysAgo(3) });
+  const s1events = read(S1).events;
+  const back = rollbackPin(flight('sonnet'), { slug: S1, events: s1events, registry: reg, now: NOW });
+  t('DS-1637 a ticket in flight on the stopped arm rolls back to the baseline, its draw kept', [back?.values[WM], back?.set, back?.arms[WM], back?.rollbacks[WM].reason_code, back?.rollbacks[WM].guardrail], ['config', [], 'sonnet', 'arm_stopped_for_harm', 'ci-reds']);
+  t('DS-1637 one on an arm still drawing is left as it is', rollbackPin(flight(EP), { slug: S1, events: s1events, registry: reg, now: NOW }), null);
+  t('DS-1637 one on an arm Ben cleared is left as it is', rollbackPin({ ...flight('sonnet'), trial_ids: { [WM]: `${S3}/${WM}/initial` } }, { slug: S3, events: read(S3).events, registry: reg, now: NOW }), null);
 }
 
 // ---- DS-1441: the preflight lever's haiku value is drawn only once the lever has an evaluation on

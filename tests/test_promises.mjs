@@ -5,11 +5,36 @@
 // GitHub reader, and reports ok, late, never, n/a and unread; findingsFor() adds one finding per broken
 // flow no open ticket covers, with an id stable across runs. watchTick() (DS-1465) checks them hourly:
 // one needs-you item and one serious finding per flow that stopped, cleared and commented once it is back.
-import { mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { FLOWS, check, filedAs, findingsFor, lineTime, parseSpan, readWatch, recoveryComment, reportLines, rowErrors, sourceParts, spanWords, watchTick } from '../desk/bin/promises.mjs';
+import { handCapRefused } from '../desk/bin/hand-cap.mjs';
+import {
+  FLOWS,
+  check,
+  filedAs,
+  findingsFor,
+  lineTime,
+  parseSpan,
+  readWatch,
+  recoveryComment,
+  reportLines,
+  rowErrors,
+  sourceParts,
+  spanWords,
+  watchAskText,
+  watchTick,
+} from '../desk/bin/promises.mjs';
 import { scratch } from './scratch.mjs';
+import {
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -216,6 +241,20 @@ t('the release trip reads the watch\'s own lines', [matches('release-trip', 'rel
 t('the record job is read on main pushes that passed', [flow('ci-record').evidence.branch, flow('ci-record').evidence.event, flow('ci-record').evidence.conclusion], ['main', 'push', 'success']);
 check([row('w', { kind: 'workflow', workflow: 'tests.yml', repo: '<home-repo>', branch: 'main', event: 'push' })], ctx);
 t('a workflow row with a branch and an event asks gh for only those runs', ghCalls.at(-1).startsWith('run list --repo o/home --workflow tests.yml --branch main --event push'), true);
+// A GitHub that filters by --status as gh does, over 40 newer failed or cancelled runs and one older that passed.
+const mainRuns = [...Array.from({ length: 40 }, (_, i) => ({ createdAt: new Date(now - (i + 1) * 600_000).toISOString(), conclusion: i % 2 ? 'failure' : 'cancelled' })),
+  { createdAt: '2026-12-08T09:00:00Z', conclusion: 'success' }];
+const runsGh = (runs) => (args) => {
+  ghCalls.push(args.join(' '));
+  const want = args[args.indexOf('--status') + 1], limit = Number(args[args.indexOf('--limit') + 1]);
+  return runs.filter((r) => !args.includes('--status') || r.conclusion === want).slice(0, limit);
+};
+const record = check([flow('ci-record')], { ...ctx, gh: runsGh(mainRuns) })[0];
+t('DS-1666 AC1 the record check finds a passing main push run behind newer failed and cancelled ones',
+  [record.state, record.last, ghCalls.at(-1)], ['ok', '2026-12-08T09:00:00.000Z', 'run list --repo o/home --workflow tests.yml --branch main --event push --status success --limit 1 --json createdAt,conclusion']);
+const noRecord = check([flow('ci-record')], { ...ctx, gh: runsGh(mainRuns.slice(0, 40)) })[0];
+t('DS-1666 AC1 with no passing main push run, the check is never and names the repo it searched',
+  [noRecord.state, noRecord.why], ['never', 'no workflow evidence: a success push run of tests.yml on main in o/home']);
 
 // The loop re-arm and the install reload over scratch evidence.
 const L = join(dirs.state, 'loop-tick.json');
@@ -368,6 +407,41 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   states = { 4367: 'MERGED', 4418: 'MERGED' };
   await watchTick(W, deps, { now: T + 2 * 3600_000 });
   t(`AC3 ${id}: an ask raised while its PR was open clears once it merges`, [raised.length, cleared, Object.keys(readWatch(W).open)], [1, [1], []]);
+}
+
+// A fix try the pass ended with no worker (pass.mjs fixTryStale) while its PR stays open is settled too.
+{
+  const O = join(S, 'ended-fix-try');
+  mkdirSync(O, { recursive: true });
+  const fflows = [{ ...flow('fix-try'), when: undefined }];
+  const header = (time) => `== 2026-12-09T${time}Z pass: exit 0\n`;
+  const call = (pr) => `fix try 2 of 6 (escalated: Fable at high effort): DS-1 requeued for PR #${pr} — review not clean: 1 gap\n`;
+  const ended = (pr, tail = '') => `done: DS-1: review read from the PR: round 3 at abc; its fix try 2 of 6 (escalated: Fable at high effort) on PR #${pr} was not spawned, head moved: PR #${pr} is at def, past abc the try was made for: the try is finished and the ticket done on its PR again${tail}\n`;
+  const log = (s) => writeFileSync(join(O, 'supervisor.log'), s);
+  const asked = [];
+  const on = () => check(fflows, { ...ctx, dirs: { ...dirs, state: O }, gh: (args) => { asked.push(args[2]); return { state: 'OPEN' }; } })[0];
+
+  log(`${header('07:00:00')}${call(4367)}${header('07:03:00')}${ended(4367)}`);
+  t('a try the pass ended unspawned on an open PR is settled, its PR not asked about', [on()].map((r) => [r.state, r.why, asked.length])[0],
+    ['n/a', 'each try it was called for ended before it started: the pass ended it with no worker, or its PR merged or closed', 0]);
+  log(`${header('07:00:00')}${call(4367)}${header('07:03:00')}${ended(4367)}${call(4367)}`);
+  t('a call for the new head logged after the ending is owed', on().state, 'never');
+  log(`${header('07:00:00')}${call(4367)}${header('07:03:00')}${ended(4418)}`);
+  t('an ending for another PR settles nothing', on().state, 'never');
+  log(`${header('07:00:00')}${call(4367)}${header('07:03:00')}${ended(4367, ' (dry run: nothing recorded)')}`);
+  t('a dry run\'s ending settles nothing', on().state, 'never');
+  // The pass joins a pass's done items on one line with ' | ' (pass/report.mjs decideReportOpening).
+  const joined = (...items) => `done: ${items.map((i) => i.replace(/^done: |\n$/g, '')).join(' | ')}\n`;
+  log(`${header('07:00:00')}${call(4367)}${call(4418)}${header('07:03:00')}${joined(ended(4367), 'DS-2: PR #9 merged', ended(4418))}`);
+  t('two tries ended on one done line are each settled', on().state, 'n/a');
+  log(`${header('07:00:00')}${call(4367)}${header('07:03:00')}${joined(ended(4367), ended(4418, ' (dry run: nothing recorded)'))}`);
+  t('a dry run\'s ending joined after a real one leaves the real one settled', on().state, 'n/a');
+  log(`${header('07:00:00')}${call(4367)}${header('07:03:00')}${joined(ended(4367, ' (dry run: nothing recorded)'), ended(4418))}`);
+  t('a dry run\'s ending joined before another settles nothing for its own PR', on().state, 'never');
+  const settles = (line) => new RegExp(flow('fix-try').trigger.settled).test(line);
+  t('a resumed try ended unrun settles, a PR that could not be read does not', [
+    settles('done: DS-1: its fix try 1 of 2 on PR #12 was not resumed, PR #12 was closed unmerged: the try is finished and the ticket done on its PR again'),
+    settles('DS-1: its fix try 1 of 2 on PR #12 was not spawned: the PR could not be read to check it is still open (x). The next pass reads it again')], [true, false]);
 }
 
 // DS-1465: the hourly watch, over rows set by hand and fake needs-you, findings and comment deps.
@@ -647,7 +721,7 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   mkdirSync(join(st, 'images', 'SV-1682'), { recursive: true });
   const T0 = Date.parse('2026-12-11T17:00:00Z'), H = 3600_000;
   const cfg = { 'batches-run-by': 'supervisor', 'slot-candidates': 'on' };
-  const dctx = { dirs: { state: st }, platform: 'linux', wsl: false, ghRepo: 'o/r', row: (id) => cfg[id] ?? null, machine: () => null, perm: () => 'yes', lever: () => false };
+  const dctx = { dirs: { state: st }, platform: 'linux', wsl: false, ghRepo: 'o/r', gh: () => [], row: (id) => cfg[id] ?? null, machine: () => null, perm: () => 'yes', lever: () => false };
   const one = (id, x = T0) => check([flow(id)], dctx, x)[0];
   const raisedBy = async (id, x = T0) => {
     const W = join(D, `watch-${id}-${x}`), asks = [];
@@ -725,6 +799,210 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t('DS-1592 AC3 no due condition means no ask and no finding', [none, Object.keys(readWatch(W).open)], [[], []]);
   t('DS-1592 a repeating file trigger or an uploaded log trigger is malformed', [rowErrors(row('x', { kind: 'file', path: 'p' }, '1h', { trigger: { kind: 'file', path: 'q', repeats: true } })), rowErrors(row('x', { kind: 'file', path: 'p' }, '1h', { trigger: { kind: 'log', path: 'q', pattern: 'y', uploaded: true } }))],
     [['x: only a log trigger repeats'], ['x: only a file trigger is uploaded']]);
+}
+
+// DS-1614: the notification flow read over a supervisor.log of a busy repo's shape (report headers
+// `== <ISO>`, its lines untimed), and a flow whose covering ticket is done.
+{
+  const N = join(S, 'ds1614');
+  mkdirSync(N, { recursive: true });
+  const nflow = [flow('notification')];
+  const nctx = { ...ctx, dirs: { ...dirs, state: N }, row: (id) => (id === 'batches-run-by' ? 'supervisor' : null) };
+  const T = Date.parse('2026-12-12T15:13:00Z');
+  const pass = (ms, body) => `== ${new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z')} pass: exit 0 (ok); approvals passed on: none\n${body}\n`;
+  const sent = pass(Date.parse('2026-12-12T09:00:04Z'), 'desk-q audit: studia-web clean\nnotification: sent for digest:2026-12-12T09:00');
+  // A pass every 6 seconds after it, each about 1KB, past 3MB in all.
+  const idle = `why idle: 16 eligible ticket(s) spawned nothing — the machine budget: ${'x'.repeat(900)}\ndesk-q audit: studia-web clean`;
+  const after = Array.from({ length: 3200 }, (_, i) => pass(Date.parse('2026-12-12T09:01:00Z') + i * 6000, idle)).join('');
+  const LOG = join(N, 'supervisor.log');
+  writeFileSync(LOG, sent + after);
+  const big = check(nflow, nctx, T)[0];
+  t('DS-1614 AC1/AC3 a notification line inside its window, its log past 2MB since, is working, dated by its header', [readFileSync(LOG).length > 3 * 1024 * 1024, big.state, big.last], [true, 'ok', '2026-12-12T09:00:04.000Z']);
+  writeFileSync(`${LOG}.1`, sent);
+  writeFileSync(LOG, after);
+  const rotated = check(nflow, nctx, T)[0];
+  t('DS-1614 AC1 a notification line in the copy rotation moved aside is read too', [rotated.state, rotated.last], ['ok', '2026-12-12T09:00:04.000Z']);
+  rmSync(`${LOG}.1`);
+  t('DS-1614 a log with no notification line is still never', check(nflow, nctx, T)[0].state, 'never');
+
+  // AC2: a covering ticket read done covers nothing.
+  const cov = row('cov', { kind: 'file', path: '<state>/nope.json' }, '1h', { ticket: 'DS-1462' });
+  const fine = row('fine', { kind: 'file', path: '<state>/beat.json' }, '1h', { ticket: 'DS-1463' });
+  const looked = [];
+  const doneCtx = (v) => ({ ...ctx, ticketDone: (k) => { looked.push(k); return v; } });
+  const [gone, okRow] = check([cov, fine], doneCtx(true));
+  t('DS-1614 AC2 a broken flow whose ticket is done is uncovered, naming the ticket', [gone.state, gone.ticket, gone.ticket_done], ['never', null, 'DS-1462']);
+  t('DS-1614 AC2 only a broken flow\'s ticket is looked up', [looked, okRow.ticket], [['DS-1462'], 'DS-1463']);
+  t('DS-1614 AC2 it gets a finding', findingsFor([gone], [cov], '2026-12-12T15:13:00Z').map((f) => f.id), ['promise-cov-never']);
+  const said = watchAskText(gone, cov, 'promise-cov-x');
+  t('DS-1614 AC2 its item does not call the ticket open, and says it broke again', [said.includes('is open for it'), said.includes('DS-1462, which covered it, is done, so it has broken again. Serious desk finding promise-cov-x')], [false, true]);
+  t('DS-1614 AC2 the report says the ticket is done', reportLines([gone]).find((l) => l.startsWith('cov')).includes('BROKEN (DS-1462 is done)'), true);
+  t('DS-1614 AC2 a ticket open, or unread, still covers it', [check([cov], doneCtx(false))[0].ticket, check([cov], doneCtx(null))[0].ticket, check([cov], ctx)[0].ticket], ['DS-1462', 'DS-1462', 'DS-1462']);
+
+  // AC2: a flow raised while its ticket covered it gets its finding, and its item retold, once the ticket is done.
+  const W = join(N, 'watch');
+  mkdirSync(W);
+  const asks = new Map(), findings = [];
+  let nextAsk = 1, rows = check([cov], doneCtx(false));
+  const deps = { flows: [cov], rows: () => rows, addFindings: (es) => findings.push(...es), ask: (text) => { const id = nextAsk++; asks.set(id, text); return id; },
+    unask: (id) => asks.delete(id), filedAs: () => null, comment: async () => ({ ok: true }) };
+  const T0 = Date.parse('2026-12-12T07:20:00Z'), H = 3600_000;
+  await watchTick(W, deps, { now: T0 });
+  t('DS-1614 raised while covered: an item naming the open ticket, no finding', [[...asks.values()].map((x) => x.includes('DS-1462 is open for it already')), findings.length], [[true], 0]);
+  rows = check([cov], doneCtx(true));
+  const w = await watchTick(W, deps, { now: T0 + H });
+  const F = 'promise-cov-raised-2026-12-12T072000000Z';
+  t('DS-1614 AC2 once the ticket is done, the open flow\'s finding is queued', [findings.map((f) => f.id), readWatch(W).open.cov.finding], [[F], F]);
+  t('DS-1614 AC2 its one item is retold, the old one removed', [[...asks.keys()], [...asks.values()].map((x) => x.includes('which covered it, is done') && x.includes(F))], [[2], [true]]);
+  t('DS-1614 AC2 the check logs it', w.lines, [`promises: cov still stopped: needs-you item 2, serious finding ${F}`]);
+  await watchTick(W, deps, { now: T0 + 2 * H });
+  t('DS-1614 AC2 an hour on, nothing is added again', [asks.size, findings.length], [1, 1]);
+}
+
+// DS-1616: SV-5376's capture of 9 shots, 6 uploaded, whose PR merged after it was taken.
+{
+  const { createHash } = await import('node:crypto');
+  const D = join(S, '1616'), st = join(D, 'state'), dir = join(st, 'images', 'SV-5376');
+  mkdirSync(dir, { recursive: true });
+  const names = ['375-before-1', '375-after-1', '375-before-2', '375-after-2', '375-before-3', '375-after-3', '375-before-4', '375-after-4', '1440-after-1'];
+  const left = ['375-after-1', '375-after-4', '375-before-4'];
+  const shots = names.map((n) => { const p = join(dir, `${n}.png`); writeFileSync(p, `png ${n}`); utimesSync(p, ...at('2026-12-09T17:38:00Z')); return p; });
+  const sha = (p) => createHash('sha256').update(readFileSync(p)).digest('hex');
+  const tagged = shots.filter((p) => !left.some((n) => p.endsWith(`/${n}.png`)));
+  const tags = (skipped = {}) => writeFileSync(join(st, 'images', 'SV-5376.tags.json'), JSON.stringify({ files: {}, shas: Object.fromEntries(tagged.map((p, i) => [sha(p), `https://github.com/user-attachments/assets/${i}`])), throttle: null, skipped }));
+  tags();
+  const T = Date.parse('2026-12-12T16:13:00Z');
+  const cfg = { 'batches-run-by': 'supervisor' };
+  let prs = [], calls = 0, watches = 0;
+  const gh = (args) => { calls += 1; return args[0] === 'pr' && args[1] === 'list' && args.includes('all') ? prs : null; };
+  const dctx = { dirs: { state: st }, platform: 'linux', wsl: false, ghRepo: 'o/r', gh: (a) => gh(a), row: (id) => cfg[id] ?? null, machine: () => null, perm: () => 'yes', lever: () => false };
+  const one = () => check([flow('pr-images')], dctx, T)[0];
+  const raised = async () => {
+    const W = join(D, `watch-${watches++}`), asks = [];
+    mkdirSync(W, { recursive: true });
+    await watchTick(W, { flows: [flow('pr-images')], rows: () => [one()], addFindings: () => {}, ask: (text) => { asks.push(text); return asks.length; }, unask: () => {}, filedAs: () => null, comment: async () => ({ ok: true }) }, { now: T });
+    return asks;
+  };
+  const pr = (fields) => ({ number: 4354, title: 'fix(evidence): SV-5376 the mobile header', headRefName: 'fix/SV-5376-mobile-header', ...fields });
+  const merged = pr({ state: 'MERGED', mergedAt: '2026-12-09T20:00:00Z', closedAt: '2026-12-09T20:00:00Z' });
+
+  prs = [merged];
+  const moot = one();
+  t('DS-1616 AC1 3 shots left after the ticket\'s PR merged are not due', [moot.state, /merged or closed/.test(moot.why)], ['n/a', true]);
+  t('DS-1616 AC1 and raise no ask', await raised(), []);
+  prs = [pr({ state: 'CLOSED', mergedAt: null, closedAt: '2026-12-10T09:00:00Z' })];
+  t('DS-1616 AC1 nor after it closed unmerged', one().state, 'n/a');
+  prs = [pr({ state: 'OPEN', closedAt: null, mergedAt: null })];
+  t('DS-1616 AC1 while its PR is open they are owed (negative control)', one().state, 'never');
+  t('DS-1616 AC1 and raise the ask', (await raised()).length, 1);
+  prs = [merged, pr({ number: 4400, state: 'OPEN', closedAt: null, mergedAt: null })];
+  t('DS-1616 AC1 a merged PR beside an open one of the same ticket leaves them owed', one().state, 'never');
+  prs = [pr({ state: 'MERGED', mergedAt: '2026-12-09T12:00:00Z', closedAt: '2026-12-09T12:00:00Z' })];
+  t('DS-1616 AC1 shots taken after the PR merged (a new round) are owed', one().state, 'never');
+  prs = [{ ...merged, title: 'fix: SV-53760 another ticket', headRefName: 'fix/SV-53760-other' }];
+  t('DS-1616 AC1 a merged PR of another ticket settles nothing', one().state, 'never');
+  prs = null;
+  t('DS-1616 AC1 GitHub not answering is unread, not due', [one().state, one().why], ['unread', 'GitHub did not answer for the PRs in o/r']);
+
+  // AC2: the upload recorded the 3 it left out as skipped, so with no PR read at all they owe nothing.
+  prs = [];
+  tags(Object.fromEntries(left.map((n) => [`${n}.png`, { sha256: sha(join(dir, `${n}.png`)), reason: 'no cell in the PR body names it', at: '2026-12-09T18:00:00Z' }])));
+  calls = 0;
+  t('DS-1616 AC2 shots the upload recorded as skipped are not due', [one().state, calls], ['n/a', 0]);
+  t('DS-1616 AC2 and raise no ask', await raised(), []);
+  tags({ '375-after-1.png': { sha256: 'another file', reason: 'no cell in the PR body names it' } });
+  t('DS-1616 AC2 a skipped record of other bytes leaves the shot owed', one().state, 'never');
+
+  // AC1: an issue-<n> ticket's PR names it as #<n>.
+  const idir = join(st, 'images', 'issue-12');
+  mkdirSync(idir, { recursive: true });
+  writeFileSync(join(idir, '375-after-1.png'), 'png issue');
+  utimesSync(join(idir, '375-after-1.png'), ...at('2026-12-09T17:38:00Z'));
+  const issuePr = (title) => ({ number: 4360, title, headRefName: 'fix/flaky-header', state: 'MERGED', mergedAt: '2026-12-09T20:00:00Z', closedAt: '2026-12-09T20:00:00Z' });
+  prs = [merged, issuePr('fix(evidence): #12 the flaky header')];
+  t('DS-1616 AC1 an issue ticket\'s merged PR titled #<n> settles its leftovers', one().state, 'n/a');
+  prs = [merged, issuePr('fix(evidence): #120 another issue')];
+  t('DS-1616 AC1 a merged PR naming #<n0> does not', one().state, 'never');
+}
+
+// DS-1647: a flow that needs a spawn, while a machine worker cap set by hand leaves no slot, reads that
+// cap as its cause, not a stopped flow.
+{
+  const st = join(S, '1647', 'state');
+  mkdirSync(st, { recursive: true });
+  writeFileSync(join(st, 'supervisor.log'), '== 2026-12-12T20:50:00Z pass: exit 0\nadvanced: DS-1 handed off at Stage 4: queued for a fresh session from Stage 4b\n');
+  const words = 'the machine\'s worker cap (autopilot-concurrency) is 1 / 1, set by hand: "override: set by hand with desk-env machine set"';
+  const prStates = {};
+  const cctx = (capHeld) => ({ dirs: { state: st }, platform: 'linux', wsl: false, ghRepo: 'o/r', gh: (args) => (args[0] === 'pr' && args[1] === 'view' ? (prStates[args[2]] ? { state: prStates[args[2]] } : null) : []),
+    row: (id) => (id === 'batches-run-by' ? 'supervisor' : null), machine: () => null, perm: () => 'yes', lever: () => false, capHeld });
+  const at = Date.parse('2026-12-12T23:54:00Z');
+  const row = (capHeld, id = 'handoff-spawn') => check([flow(id)], cctx(capHeld), at)[0];
+  // The cap's hold as the pass records it for each batch ('' the standing one), read as liveContext reads it.
+  const atCap = (...tickets) => ({ cause: 'machine', scope: 'machine', detail: 'machine budget: 1 of the machine\'s 1 worker(s) running across every repo: the machine is at its cap, so nothing starts this pass', tickets });
+  const asked = [];
+  const holds = (byBatch) => (b, key) => { asked.push([b, key]); return handCapRefused(byBatch[b ?? ''], key, { value: '1 / 1', why: 'override: set by hand with desk-env machine set' }); };
+  const log = (batch, text) => { const dir = batch ? join(st, 'batches', batch) : st; mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'supervisor.log'), text); };
+  const quiet = '== 2026-12-11T20:50:00Z pass: exit 0\n';
+  t('DS-1647 a handed-off worker not spawned for 3h with no cap held is a stopped flow', row(() => null).state, 'never');
+  const held = row(holds({ '': atCap('DS-1') }));
+  t('DS-1647 while a cap set by hand refuses its ticket a slot it is n/a, naming the cap, and owes nothing', [held.state, held.why.startsWith(`${words}, and it leaves no slot to start one: called for 3h ago`), held.due], ['n/a', true, undefined]);
+  t('DS-1647 the hold read is the standing batch\'s, whose log holds the call, for the call\'s ticket', asked, [[null, 'DS-1']]);
+  t('DS-1647 every flow that needs a spawn names the ticket each call is for', FLOWS.filter((f) => f.spawns).map((f) => [f.id, f.spawns, f.trigger.pattern.includes('(?<key>')]),
+    [['handoff-spawn', true, true], ['worker-resume', true, true], ['capture-try', true, true], ['fix-try', true, true]]);
+  t('DS-1647 one that does not is malformed', rowErrors({ ...flow('handoff-spawn'), trigger: { kind: 'log', path: 'p', pattern: 'handed off' } }), ['handoff-spawn: a flow that spawns needs a log trigger naming each call\'s ticket, (?<key>...)']);
+  const keysOf = (id, line) => [...line.matchAll(new RegExp(flow(id).trigger.pattern, 'g'))].map((m) => m.groups.key);
+  t('DS-1647 each call on a joined line names its own ticket', [
+    keysOf('handoff-spawn', 'advanced: DS-1 → 7/9 | DS-1 handed off at the end of Stage 6: queued for a fresh session from Stage 7 | DS-2 handed off partway through Stage 3 on context (81% used; handoff-threshold 80): queued for a fresh session from Stage 3'),
+    keysOf('worker-resume', 'advanced: DS-1 killed before it finished (exit 137): queued to resume | DS-2 stopped for a planned reboot (asked at 10:00): queued to resume in its own session after the restart'),
+    keysOf('capture-try', 'capture try: DS-3 requeued for PR #12 — 1 screenshot(s) not taken: after.png'),
+    keysOf('fix-try', 'advanced: fix try 2 of 6 (escalated: rebuild on the base): DS-4 sent for PR #12 — the red check "tests"')], [['DS-1', 'DS-2'], ['DS-1', 'DS-2'], ['DS-3'], ['DS-4']]);
+  // The machine cap never gates a cloud start or a send to a live cloud session, so a
+  // hold that refused other tickets a slot, and not this call's, leaves the flow broken.
+  t('DS-1647 a hold at the cap that does not name the call\'s ticket leaves it broken', [row(holds({ '': atCap('DS-9') })).state, row(holds({ '': atCap() })).state, row(holds({ '': { cause: 'machine', scope: 'machine', detail: 'the machine is at its cap' } })).state], ['never', 'never', 'never']);
+  t('DS-1647 nor does a hold that is not the cap, though it names the ticket', row(holds({ '': { cause: 'test-lock', tickets: ['DS-1'] } })).state, 'never');
+  // Two calls on one line: the cap accounts for the flow only where it refused both.
+  log(null, '== 2026-12-12T20:50:00Z pass: exit 0\nadvanced: DS-1 handed off at Stage 4: queued for a fresh session from Stage 4b | DS-2 handed off at Stage 6: queued for a fresh session from Stage 7\n');
+  t('DS-1647 a call the cap did not refuse beside one it did is a flow that stopped', [row(holds({ '': atCap('DS-1') })).state, row(holds({ '': atCap('DS-1', 'DS-2') })).state], ['never', 'n/a']);
+  // ... and a cap hold in one batch does not excuse a flow another batch owes.
+  log(null, quiet);
+  log('b2', '== 2026-12-12T20:50:00Z pass: exit 0\nadvanced: DS-1 handed off at Stage 4: queued for a fresh session from Stage 4b\n');
+  t('DS-1647 a cap that held only another batch leaves the owing batch\'s flow broken', row(holds({ b1: atCap('DS-1'), '': atCap('DS-1') })).state, 'never');
+  t('DS-1647 a cap that held the owing batch reads n/a', row(holds({ b2: atCap('DS-1') })).state, 'n/a');
+  log(null, '== 2026-12-12T19:50:00Z pass: exit 0\nadvanced: DS-7 handed off at Stage 4: queued for a fresh session from Stage 4b\n');
+  t('DS-1647 an older call another batch still owes keeps it broken, whatever the cap held in the newest call\'s', row(holds({ b2: atCap('DS-1') })).state, 'never');
+  t('DS-1647 until the cap refused that one too, in its own batch', row(holds({ b2: atCap('DS-1'), '': atCap('DS-7') })).state, 'n/a');
+  log(null, quiet); log('b2', quiet);
+
+  // A per-PR flow is excused by the batch of the call that keeps it broken, never by
+  // the batch of a newer call that settled.
+  const fixCall = (key, pr) => `fix try 1 of 6: ${key} requeued for PR #${pr} — review not clean: 1 P0\n`;
+  log('a', `== 2026-12-12T21:00:00Z pass: exit 0\n${fixCall('DS-10', 10)}`);
+  log('b', `== 2026-12-12T20:00:00Z pass: exit 0\n${fixCall('DS-20', 20)}`);
+  Object.assign(prStates, { 10: 'MERGED', 20: 'OPEN' });
+  asked.length = 0;
+  const f1 = row(holds({ a: atCap('DS-10', 'DS-20') }), 'fix-try');
+  t('DS-1647 a newer call whose PR merged, in a batch the cap held, does not excuse the open call another batch owes', [f1.state, /^called for 4h ago/.test(f1.why), asked], ['never', true, [['b', 'DS-20']]]);
+  t('DS-1647 thecap that refused the open call\'s own ticket, in its own batch, does', row(holds({ b: atCap('DS-20') }), 'fix-try').state, 'n/a');
+  log('a', `== 2026-12-12T21:00:00Z pass: exit 0\n${fixCall('DS-10', 10)}== 2026-12-12T21:03:00Z pass: exit 0\ndone: DS-10: its fix try 1 of 6 on PR #10 was not spawned, head moved: the try is finished and the ticket done on its PR again\n`);
+  prStates[10] = 'OPEN';
+  t('DS-1647 nor does a newer call the pass ended with no worker', row(holds({ a: atCap('DS-10', 'DS-20') }), 'fix-try').state, 'never');
+  // Two open calls: the cap accounts for the flow only where it refused each in its own batch.
+  log('a', `== 2026-12-12T21:00:00Z pass: exit 0\n${fixCall('DS-10', 10)}`);
+  const two = row(holds({ a: atCap('DS-10') }), 'fix-try');
+  t('DS-1647 an open call the cap refused does not hide an older open one it did not, which the row is timed by', [two.state, /^called for 4h ago/.test(two.why)], ['never', true]);
+  const both = row(holds({ a: atCap('DS-10'), b: atCap('DS-20') }), 'fix-try');
+  t('DS-1647 both refused, each in its own batch, reads n/a from the newest', [both.state, both.why.startsWith(`${words}, and it leaves no slot to start one: called for 3h ago`), both.due], ['n/a', true, undefined]);
+  // A fix try sent to its ticket's live cloud session takes no local slot, so the pass's hold never
+  // names it, whatever the repo's location rows read: it stays broken beside tickets the cap did refuse.
+  log('b', quiet);
+  t('DS-1647 a try the pass refused no local slot (one sent to its live cloud session) is a stopped flow, though the cap held its batch', row(holds({ a: atCap('DS-11', 'DS-12') }), 'fix-try').state, 'never');
+  t('DS-1647 thesame for a capture try', (() => { log('a', '== 2026-12-12T21:00:00Z pass: exit 0\ncapture try: DS-10 requeued for PR #10 — 1 screenshot(s) not taken: after.png\n'); return [row(holds({ a: atCap('DS-11') }), 'capture-try').state, row(holds({ a: atCap('DS-10') }), 'capture-try').state]; })(), ['never', 'n/a']);
+  log('a', quiet);
+  // The same owed call, with and without the flow's `spawns` mark: only the mark lets the cap excuse it.
+  log(null, '== 2026-12-12T20:50:00Z pass: exit 0\nadvanced: DS-1 handed off at Stage 4: queued for a fresh session from Stage 4b\n');
+  const noSpawn = { ...flow('handoff-spawn'), spawns: false };
+  t('DS-1647 a flow that needs no spawn is broken as before, whatever the cap', [check([noSpawn], cctx(() => words), at)[0].state, row(() => words).state], ['never', 'n/a']);
+  log(null, quiet);
 }
 
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }

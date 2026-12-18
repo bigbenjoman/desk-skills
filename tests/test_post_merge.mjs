@@ -3,8 +3,9 @@
 import { rmSync, readFileSync, writeFileSync, mkdirSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { postMergeScan, postMergeDue, readPostMerge, revertedPr, landedPr, gitLog, ghRuns, ghLatest, postMergePath } from '../desk/bin/post-merge.mjs';
-import { shipTargets, shipTimes, ghDeploys, shipReader } from '../desk/bin/ship-times.mjs';
+import { mergedTickets, postMergeScan, postMergeDue, readPostMerge, revertedPr, landedPr, gitLog, ghRuns, ghLatest, postMergePath } from '../desk/bin/post-merge.mjs';
+import { shipTargets, shipTimes, ghDeploys, shipReader, vercelProduction } from '../desk/bin/ship-times.mjs';
+import { withOutcomes } from '../desk/bin/levers-evaluate.mjs';
 import { scratch } from './scratch.mjs';
 const shipRecords = (a) => { const r = shipReader(a); a.merges.forEach(r.judge); return r.done(); };
 let fails = 0;
@@ -101,6 +102,32 @@ const lost = { tickets: { ...queue.tickets, 'T-F': { merged_at: iso(NOW - 10 * H
 const r10 = postMergeScan({ state: state10, queue: lost, log, runs, now: NOW });
 t('a merge with no merge commit found leaves the scan incomplete, naming its PR', readPostMerge(state10).findLast((r) => r.kind === 'scan')?.why, 'default-branch runs not read: #6: no merge commit on the default branch');
 t('the other merges\' runs are still read', r10.written.filter((r) => r.kind === 'red_main').map((r) => r.ticket).join(), 'T-B');
+// A ticket done by another ticket's PR keeps that merge's time beside its own PR, which closed unmerged:
+// it has no merge commit to find, whether or not its status was read since the close.
+const closed = (key, pr_status) => {
+  const at = join(tmp, key);
+  postMergeScan({ state: at, queue: { tickets: { ...queue.tickets, 'T-G': { merged_at: iso(NOW - 10 * H), done_by: { pr: 1 }, pr_status } } }, log, runs, now: NOW });
+  return readPostMerge(at).findLast((r) => r.kind === 'scan')?.complete;
+};
+t('DS-1619 AC7 a ticket done by another PR, its own closed, leaves the scan complete', closed('closed', { pr: 6, state: 'CLOSED' }), true);
+t('DS-1619 AC7 and so does one whose status was last read open', closed('open', { pr: 6, state: 'OPEN' }), true);
+// A ticket whose own PR merged keeps that merge watched whatever its current PR's status last read.
+const mergeOf = (t) => mergedTickets({ tickets: { 'T-H': { merged_at: iso(mergedA), ...t } } }).map((m) => [m.pr, m.own, m.base]);
+const shut = (pr) => ({ pr, state: 'CLOSED', base: 'main' });
+t('DS-1619 a reworked ticket whose later PR closed unmerged is watched on the PR that merged', JSON.stringify([mergeOf({ merged_pr: [1], result: { pr: 9 }, pr_status: shut(9) }), mergeOf({ merged_pr: [1, 8], merge: { pr: 1, base: 'main' }, pr_status: shut(9) })]), JSON.stringify([[[1, null, null]], [[1, null, 'main']]]));
+t('DS-1619 and so is a PR read closed before its recorded merge', JSON.stringify(mergeOf({ merge: { pr: 1 }, result: { pr: 1 }, pr_status: shut(1) })), JSON.stringify([[1, null, 'main']]));
+t('DS-1619 one closed with no merge of its own recorded is still looked for, so the scan says it is not found', JSON.stringify(mergeOf({ result: { pr: 6 }, pr_status: shut(6) })), JSON.stringify([[6, null, 'main']]));
+t('DS-1619 a ticket done by another PR after an earlier merge of its own is watched on its own', JSON.stringify(mergeOf({ merged_pr: [1], done_by: { pr: 3 }, pr_status: shut(9) })), JSON.stringify([[1, null, null]]));
+const rework = join(tmp, 'rework');
+const afterRework = postMergeScan({ state: rework, queue: { tickets: { 'T-A': { merged_at: iso(mergedA), merged_pr: [1], result: { pr: 9 }, pr_status: shut(9) } } }, log, runs, now: NOW });
+t('DS-1619 a revert of its merge is still recorded after the rework PR closed', afterRework.written.filter((r) => r.kind === 'revert').map((r) => `${r.ticket}#${r.pr}`).join(), 'T-A#1');
+// The scan after one that could not read a source is complete, and the batch's rows read it so.
+const rowsAt = () => withOutcomes([{ key: 'T-A', batch: 'b', state: 'done', merged_at: iso(mergedA) }], [{ name: 'b', state: state6 }], NOW).rows[0];
+const names = (r) => (r.outcome_missing ?? []).filter((m) => m.includes('post-merge.jsonl')).length;
+t('DS-1619 AC7 a batch whose latest scan could not read a source is named missing', [names(rowsAt()), rowsAt().post_merge].join(), '1,');
+postMergeScan({ state: state6, queue, log, runs, now: NOW + 25 * H });
+t('DS-1619 AC7 the next scan reads every source and is recorded complete', readPostMerge(state6).findLast((r) => r.kind === 'scan')?.complete, true);
+t('DS-1619 AC7 and the batch\'s rows are no longer named missing for post-merge', [names(rowsAt()), rowsAt().post_merge].join(), '0,1');
 const state11 = join(tmp, 'state11');
 postMergeScan({ state: state11, queue, log, runs: (sha) => { if (sha === shaC) throw new Error('gh: HTTP 502'); return runs(sha); }, now: NOW });
 t('one merge\'s runs not read is said with its PR and commit', readPostMerge(state11).findLast((r) => r.kind === 'scan')?.why, `default-branch runs not read: #3 at ${shaC.slice(0, 12)}: gh: HTTP 502`);
@@ -329,10 +356,10 @@ const ghOf = (world) => (args) => {
   return JSON.stringify(all.filter((d) => d.environment === u.searchParams.get('environment')).map(({ statuses, ...d }) => d));
 };
 const shipped = { tickets: { 'T-B': queue.tickets['T-B'] } };
-const shipScan = (name, world, { at = NOW, gh = ghOf(world), targets = ['prod', 'staging'] } = {}) => {
+const shipScan = (name, world, { at = NOW, gh = ghOf(world), targets = ['prod', 'staging'], production = null } = {}) => {
   const state = join(tmp, name);
   const r = postMergeScan({ state, queue: shipped, log, runs: () => [{ id: 900, name: 'Deploy', url: 'u', conclusion: 'success', created_at: iso(NOW - 39 * H), event: 'push', workflow_id: 5 }],
-    targets, deploys: ghDeploys('o/r', repo, gh), now: at });
+    targets, deploys: ghDeploys('o/r', repo, gh, { production }), now: at });
   const recs = readPostMerge(state);
   return { ...r, recs, scan: recs.filter((x) => x.kind === 'scan').at(-1), times: shipTimes(recs, 'T-B', 2), ships: r.written.filter((x) => x.kind === 'shipped') };
 };
@@ -383,6 +410,60 @@ const s9 = prodOnly('ship-redeployed', redeployed, { at: NOW + 25 * H });
 // A shipped merge is not walked back again (DS-1405 AC3): a rollback no scan saw, redeployed, keeps the first evidence.
 t('DS-1405 AC3 a rollback and redeploy between two scans keeps the kept evidence', `${s9.written.length} ${s9.times.prod_url}`, '0 https://example.com/deploy/1');
 t('DS-1165 and nothing is recorded later either', prodOnly('ship-redeployed', redeployed, { at: NOW + 50 * H }).ships.length, 0);
+
+// Vercel's instant rollback and promote leave GitHub as it was: only the project's production target,
+// read from Vercel (stubbed here), says where it points.
+{
+  const bot = (d) => ({ ...d, creator: { login: 'vercel[bot]' } });
+  const onVercel = { 'Production – staging': [bot(dep(40, SHA_B, 38, ['success']))] };
+  let target = { id: 'dpl_new', sha: SHA_B };
+  const asked = [];
+  const vScan = (name, o = {}) => shipScan(name, onVercel, { targets: ['staging'], production: (env) => { asked.push(env); return target; }, ...o });
+  const v1 = vScan('ship-vercel-rollback');
+  t('DS-1745 a Vercel production target holding the merge records staging_at', v1.times.staging_at, iso(NOW - 38 * H + 60_000));
+  t('DS-1745 the target is asked for by the environment\'s name', asked.join(), 'Production – staging');
+  target = { id: 'dpl_old', sha: shaC };
+  const v2 = vScan('ship-vercel-rollback', { at: NOW + 25 * H });
+  t('DS-1745 AC1 a rollback past the merge, with no new GitHub record, withdraws staging_at', `${v2.written.map((r) => r.kind)} ${v2.times.staging_at}`, 'rolled_back undefined');
+  t('DS-1745 AC1 saying which deployment it was rolled back to', /T-B rolled back from staging \(Vercel's production target was rolled back to dpl_old/.test(v2.line), true);
+  target = { id: 'dpl_new', sha: SHA_B };
+  const v3 = vScan('ship-vercel-rollback', { at: NOW + 50 * H });
+  t('DS-1745 AC2 promoted back to a deployment holding the merge, it reads as shipped again', `${v3.written.map((r) => r.kind)} ${v3.times.staging_at}`, `shipped ${iso(NOW - 38 * H + 60_000)}`);
+  const v4 = vScan('ship-vercel-unread', { production: () => { throw new Error('not signed in to Vercel: run vercel login'); } });
+  t('DS-1745 a production target that cannot be read leaves the GitHub answer', v4.times.staging_at, iso(NOW - 38 * H + 60_000));
+  t('DS-1745 and says the read was not done', v4.scan.deploys_unread, 'Production – staging: Vercel\'s production target not read: not signed in to Vercel: run vercel login');
+  asked.length = 0;
+  vScan('ship-vercel-plain', { targets: ['staging'] });
+  shipScan('ship-not-vercel', { staging: [dep(41, SHA_B, 30, ['success'])] }, { targets: ['staging'], production: (env) => { asked.push(env); return target; } });
+  t('DS-1745 an environment Vercel did not deploy to asks Vercel nothing', asked.join(), 'Production – staging');
+  // A workflow's own `staging` environment, and Vercel's previews, beside a Vercel production environment.
+  const mixed = { 'Production – staging': [bot(dep(40, shaC, 38, ['success']))], staging: [dep(41, SHA_B, 30, ['success'])], 'Preview – staging': [bot(dep(42, shaP, 20, ['success']))] };
+  const v5 = shipScan('ship-vercel-mixed', mixed, { targets: ['staging'] });
+  t('DS-1745 AC3 where Vercel deploys a target, a workflow-made environment is not evidence for it, nor a preview', `${v5.ships.length} ${v5.times.staging_at}`, '0 undefined');
+  const v6 = shipScan('ship-workflow-only', { staging: [dep(41, SHA_B, 30, ['success'])] }, { targets: ['staging'] });
+  t('DS-1745 AC3 a repo with no Vercel environment keeps counting its workflow-made one', v6.times.staging_url, 'https://example.com/deploy/41');
+}
+{
+  const calls = [];
+  const project = (production) => ({ targets: { production } });
+  const reply = { '/v9/projects/staging': project({ id: 'dpl_a', meta: { githubCommitSha: SHA_B } }), '/v9/projects/web': project({ id: 'dpl_b', meta: {} }),
+    '/v13/deployments/dpl_b': { id: 'dpl_b', gitSource: { type: 'github', sha: shaP } }, '/v9/projects/bare': project({ id: 'dpl_c' }), '/v13/deployments/dpl_c': { id: 'dpl_c' } };
+  const get = (path, token) => {
+    calls.push(`${path} ${token}`);
+    const r = reply[path.split('?')[0]];
+    if (!r) throw Object.assign(new Error('HTTP 404'), { status: 404 });
+    return r;
+  };
+  const read = (env, o = {}) => { try { return JSON.stringify(vercelProduction('voice-pa', { token: () => 'tok', get, ...o })(env)); } catch (e) { return e.message; } };
+  t('DS-1745 Vercel\'s production target is read for the project the environment names', read('Production – staging'), JSON.stringify({ id: 'dpl_a', sha: SHA_B }));
+  t('DS-1745 under §4 Vercel\'s team', calls[0], '/v9/projects/staging?slug=voice-pa tok');
+  t('DS-1745 a target with no commit on it is looked up as a deployment', read('Production – web'), JSON.stringify({ id: 'dpl_b', sha: shaP }));
+  t('DS-1745 a deployment naming no commit is not guessed at', read('Production – bare'), 'Vercel deployment dpl_c of bare names no git commit');
+  t('DS-1745 a project not under the team says so', read('Production – gone'), 'no Vercel project gone under team voice-pa');
+  t('DS-1745 with no Vercel login, nothing is asked', `${read('Production – staging', { token: () => null })} ${calls.length}`, 'not signed in to Vercel: run vercel login 6');
+  t('DS-1745 with no §4 Vercel team, nothing is asked', (() => { try { return vercelProduction(null, { token: () => 'tok', get })('Production – staging'); } catch (e) { return e.message; } })(),
+    '§4 Vercel names no team to find project staging under');
+}
 
 const s6 = prodOnly('ship-502', [], { gh: () => { throw new Error('gh: HTTP 502'); } });
 t('DS-1165 unread deployments are said, and record nothing', `${s6.ships.length} ${s6.scan.deploys_unread}`, '0 production deployments: gh: HTTP 502');

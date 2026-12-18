@@ -6,59 +6,344 @@
 // workers never touch it — their state is derived from their own logs plus `claude agents --json`.
 // Created on first use; never shipped.
 // Exits 0, or 11 (show the person) on any refusal or error: EXIT in batch-state.mjs.
-import { readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync, copyFileSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { isHeld, STOPPED_PREFIX, stoppedHold, capacityHold, capacityText, bareHold, bareHoldText, heldBehindOf, holdsAmong, dateHeld, badLabelText, spinePark, spineHolds, planPark, childDone, leftPark, LEFT_PREFIX, waitingOnMerge, waitingOnPark, lanePark, designPark, sizePark, triagePark, labelPark, personStepPark, personInputPark, blockerHold, triageGate, needsSession, neverStep, passRuns, HOST_ACTION, EXIT, crashShowsPerson, readQueue, readTriage, openQuestion, prStatusOf, checksRerun, failedWhy, ownPr, shippedSet, keyPattern, doneOnPr, mergedCurrent, stepLabel, UNTIL_PREFIX, untilHeld, untilWords } from './batch-state.mjs';
-import { parseUntil, describeUntil, UNTIL_FORMS } from './hold-until.mjs';
-import { saveAnswer, collectAnswers } from './briefing.mjs';
-import { handoffTarget, openPrOf, fetchPrHead, repointToPr, requeueStage, writeHandback, workerHeadRecord } from './handoff.mjs';
-import { answered } from './decider.mjs';
-import { notReached } from './park-words.mjs';
-import { prNames } from './recoveries.mjs';
-import { cutText, wellFormed } from './cut-text.mjs';
-import { ownedIds, spineMerger } from './spine-check.mjs';
-import { isSpineOf, ownsSpecsOf, runsInCloud, notDeskPr } from './pass/shared.mjs';
-import { sessionProcs, startNeverCame } from './never-started.mjs';
-import { parseClearsWhen, describeCond, CLEARS_WHEN_FORMS, runCheck, ownDraftWhy, withQuestion, personClears } from './clears-when.mjs';
-import { recordMerge, recordEstimateMerge, ghMergedPrs, describe as describeHistory, sizeOf } from './desk-q-eta.mjs';
-import { LIVE_MS, beatFile, parseNext } from './borrow.mjs';
-import { markRearmed } from './loop-tick.mjs';
-import { appendOnlyFrom, sharedFiles } from './scope-report.mjs';
-import { queueFile, stateDir, wakeMergeDriver, skillsDir, concurrencyLimits, SAFE_ID, BRANCH_NAME, PRODUCTION_BRANCH, configValue, configValues, repoRoot, rotateRound, sessionDefaultMode, DONTASK_WARNING,
-  ghRepo, githubHandle, ticketKind, ticketedKind, adoptedTicketless, permission, permissionKey, memStatusLine, repoSlug, worktreesDir, personStepLabels, personInputLabels, workerLocation, workerLocalShare, cloudEnvironment, isBaseRedKey, recordStop, repoStateOf, deskHome, verdictLogins } from './desk-env.mjs';
-import { placement, featureRole, runsText, handOver, cliNamesEnvironment, LOCAL_SHARE } from './cloud-worker.mjs';
-import { lock as takeDirLock, unlock, alive, sleepSync, tryLockFile } from './dir-lock.mjs';
-import { processRows, workerProcs, endProcs, targetPids } from './worker-stop.mjs';
-import { logMarkersOf, recordSessionStop } from './stop-row.mjs';
-import { writeQueueFile, versionOf, archivePath, isArchived, archivedOf, keepPrs, recordedPr, mergedPrs } from './queue-store.mjs';
-import { gapsOnOpenPr, reviewOnlyRefusal, stuckAtHead, stuckFindings, instructionFix } from './fix-tries.mjs';
-import { fixClass } from './failure-class.mjs';
 import { gapsRoute } from './accept-gaps.mjs';
-import { repoOfPr } from './pass/pr-status.mjs';
-import { dirtyOf, unpushedOf, listed as firstFive } from './pass/settle.mjs';
-import { execGit, REMOTE_GIT_MS } from './remote-git.mjs';
-import { isNone } from './config-schema.mjs';
-import { takePreviewSlot, freePreviewSlot, keepPreviewSlot } from './preview-slot.mjs';
-import { blockersOf, isBaseRedRepair } from './queue-states.mjs';
-import { LEDGER_BY_ENV, queueDifference, ledgerOn, ledgerTarget } from './queue-ledger.mjs';
 import { addAsk } from './asks.mjs';
-import { isSha, append as ledgerAppend } from './ticket-ledger.mjs';
-import { closeTicket, stuckEvent } from './stuck-time.mjs';
-import { newPark, parkArgs, FINISHED, unfinished, toFront, layOrder, applySet, applySetBatch, holdForCapacity, releaseCapacity, CAPACITY_USAGE, LOCK_WAIT_MS, expediteLabel, toExpedited, expeditedFirst } from './queue-writer.mjs';
-import { followOnPending, postMergeUnmade, workerMarkers, lastStage, logStage, settleSteps, unreadableFollowOn } from './harvest.mjs';
-import { workerCalls, appendDecisions, noteLine, appendNotes } from './decisions.mjs';
-import { workerFindings, addFindings, unreadableNote } from './findings-log.mjs';
-import { SESSION_ID, transcriptOf, claimQuestion, claimLive, claimHours } from './claims.mjs';
-import { readRegister, claimOf } from './not-now.mjs';
-import { projectsDirs, readRegistry } from './claude-logins.mjs';
-import { belongsElsewhere, useTicketBatch, listBatches, finished, otherRunningBatches, ownRows, mergeAfterKinds, batchOnBase, settleStarted, clearStartMark } from './batches.mjs';
-import { assignPin } from './levers-auto.mjs';
-import { leverOnFor } from './lever-pin.mjs';
-import { QUEUE_COMMANDS, unknownQueueCommand } from './queue-commands.mjs';
-import { tapWaiting, shownOf } from './standing.mjs';
+import {
+  EXIT,
+  HOST_ACTION,
+  LEFT_PREFIX,
+  STOPPED_PREFIX,
+  UNTIL_PREFIX,
+  badLabelText,
+  bareHold,
+  bareHoldText,
+  blockerHold,
+  capacityHold,
+  capacityText,
+  checksRerun,
+  childDone,
+  crashShowsPerson,
+  dateHeld,
+  designPark,
+  doneOnPr,
+  failedWhy,
+  heldBehindOf,
+  holdsAmong,
+  isHeld,
+  keyPattern,
+  labelPark,
+  lanePark,
+  leftPark,
+  mergedCurrent,
+  needsSession,
+  neverStep,
+  openQuestion,
+  ownPr,
+  parkKind,
+  passRuns,
+  personInputPark,
+  personStepPark,
+  planPark,
+  prStatusOf,
+  readQueue,
+  readTriage,
+  shippedElsewhereOf,
+  shippedSet,
+  sizePark,
+  spineHolds,
+  spinePark,
+  stepLabel,
+  stoppedHold,
+  triageGate,
+  triagePark,
+  untilHeld,
+  untilWords,
+  waitingOnMerge,
+  waitingOnPark,
+} from './batch-state.mjs';
+import {
+  batchOnBase,
+  belongsElsewhere,
+  clearStartMark,
+  finished,
+  listBatches,
+  mergeAfterKinds,
+  otherRunningBatches,
+  ownRows,
+  settleStarted,
+  useTicketBatch,
+} from './batches.mjs';
+import {
+  LIVE_MS,
+  beatFile,
+  parseNext,
+} from './borrow.mjs';
+import {
+  collectAnswers,
+  saveAnswer,
+} from './briefing.mjs';
+import {
+  SESSION_ID,
+  claimHours,
+  claimLive,
+  claimQuestion,
+  transcriptOf,
+} from './claims.mjs';
+import {
+  loginOf,
+  projectsDirs,
+  readRegistry,
+  workerLoginDir,
+} from './claude-logins.mjs';
+import {
+  CLEARS_WHEN_FORMS,
+  LOCK_KIND,
+  describeCond,
+  ownDraftWhy,
+  parseClearsWhen,
+  personClears,
+  runCheck,
+  withQuestion,
+} from './clears-when.mjs';
+import {
+  LOCAL_SHARE,
+  cliNamesEnvironment,
+  designFetchSetting,
+  featureRole,
+  handOver,
+  placement,
+  runsText,
+} from './cloud-worker.mjs';
+import { isNone } from './config-schema.mjs';
 import { coveredPark } from './covered.mjs';
+import {
+  cutText,
+  wellFormed,
+} from './cut-text.mjs';
+import { answered } from './decider.mjs';
+import {
+  appendDecisions,
+  appendNotes,
+  noteLine,
+  workerCalls,
+} from './decisions.mjs';
+import {
+  BRANCH_NAME,
+  DONTASK_WARNING,
+  PRODUCTION_BRANCH,
+  SAFE_ID,
+  adoptedTicketless,
+  cloudEnvironment,
+  concurrencyLimits,
+  configValue,
+  configValues,
+  deskHome,
+  ghRepo,
+  githubHandle,
+  isBaseRedKey,
+  memStatusLine,
+  permission,
+  permissionKey,
+  personInputLabels,
+  personStepLabels,
+  queueFile,
+  recordStop,
+  repoRoot,
+  repoSlug,
+  repoStateOf,
+  rotateRound,
+  sessionDefaultMode,
+  skillsDir,
+  stateDir,
+  ticketKind,
+  ticketedKind,
+  verdictLogins,
+  wakeMergeDriver,
+  workerLocalShare,
+  workerLocation,
+  worktreesDir,
+} from './desk-env.mjs';
+import {
+  describe as describeHistory,
+  ghMergedPrs,
+  recordEstimateMerge,
+  recordMerge,
+  sizeOf,
+} from './desk-q-eta.mjs';
+import {
+  alive,
+  fileHolder,
+  lock as takeDirLock,
+  sleepSync,
+  tryLockFile,
+  unlock,
+} from './dir-lock.mjs';
+import { fixClass } from './failure-class.mjs';
+import {
+  addFindings,
+  unreadableNote,
+  workerFindings,
+} from './findings-log.mjs';
+import {
+  gapsOnOpenPr,
+  instructionFix,
+  reviewOnlyRefusal,
+  stuckAtHead,
+  stuckFindings,
+} from './fix-tries.mjs';
+import {
+  fetchPrHead,
+  handoffTarget,
+  openPrOf,
+  repointToPr,
+  requeueStage,
+  workerHeadRecord,
+  writeHandback,
+} from './handoff.mjs';
+import {
+  followOnPending,
+  lastStage,
+  logStage,
+  postMergeUnmade,
+  settleSteps,
+  unreadableFollowOn,
+  workerMarkers,
+} from './harvest.mjs';
+import {
+  UNTIL_FORMS,
+  describeUntil,
+  parseUntil,
+} from './hold-until.mjs';
+import { leverOnFor } from './lever-pin.mjs';
+import { fingerprintOf } from './log-fingerprints.mjs';
+import { assignPin } from './levers-auto.mjs';
+import { markRearmed } from './loop-tick.mjs';
+import {
+  commitFiles,
+  moveText,
+  writeMoveHandoff,
+} from './move-handoff.mjs';
+import {
+  sessionProcs,
+  startNeverCame,
+} from './never-started.mjs';
+import {
+  claimOf,
+  readRegister,
+} from './not-now.mjs';
+import { notReached } from './park-words.mjs';
+import { repoOfPr } from './pass/pr-status.mjs';
+import {
+  dirtyOf,
+  listed as firstFive,
+  unpushedOf,
+} from './pass/settle.mjs';
+import {
+  isSpineOf,
+  notDeskPr,
+  ownsSpecsOf,
+  runsInCloud,
+} from './pass/shared.mjs';
+import {
+  freePreviewSlot,
+  keepPreviewSlot,
+  takePreviewSlot,
+} from './preview-slot.mjs';
 import { readyPromotion } from './promotion-owner.mjs';
+import {
+  QUEUE_COMMANDS,
+  unknownQueueCommand,
+} from './queue-commands.mjs';
+import {
+  LEDGER_BY_ENV,
+  ledgerOn,
+  ledgerTarget,
+  queueDifference,
+} from './queue-ledger.mjs';
+import {
+  blockersOf,
+  isBaseRedRepair,
+} from './queue-states.mjs';
+import {
+  archivePath,
+  archivedOf,
+  isArchived,
+  keepPrs,
+  mergedPrs,
+  recordedPr,
+  versionOf,
+  writeQueueFile,
+} from './queue-store.mjs';
+import {
+  CAPACITY_USAGE,
+  FINISHED,
+  LOCK_WAIT_MS,
+  applySet,
+  applySetBatch,
+  expediteLabel,
+  expeditedFirst,
+  holdForCapacity,
+  layOrder,
+  newPark,
+  parkArgs,
+  releaseCapacity,
+  toExpedited,
+  toFront,
+  unfinished,
+} from './queue-writer.mjs';
+import { prNames } from './recoveries.mjs';
+import {
+  REMOTE_GIT_MS,
+  execGit,
+} from './remote-git.mjs';
+import {
+  appendOnlyFrom,
+  sharedFiles,
+} from './scope-report.mjs';
+import {
+  ownedIds,
+  spineMerger,
+} from './spine-check.mjs';
+import {
+  shownOf,
+  tapWaiting,
+} from './standing.mjs';
+import {
+  logMarkersOf,
+  recordSessionStop,
+} from './stop-row.mjs';
+import {
+  closeTicket,
+  stuckEvent,
+} from './stuck-time.mjs';
+import {
+  append as ledgerAppend,
+  isSha,
+} from './ticket-ledger.mjs';
+import {
+  endProcs,
+  processRows,
+  targetPids,
+  workerProcs,
+} from './worker-stop.mjs';
+import { execFileSync } from 'node:child_process';
+import {
+  appendFileSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+  resolve,
+} from 'node:path';
 
 crashShowsPerson((e) => console.error(`queue: ${e?.message ?? e}`));
 
@@ -145,7 +430,7 @@ function placeOpts(q, key, location) {
   const cloud = location === 'cloud';
   const env = cloud ? cloudEnvironment() : null;
   return { feature: featureRole(q.feature === true ? { spine: q.spine, owners: q.owners } : null, key),
-    env, cli: env?.id ? cliNamesEnvironment() : null, share: cloud ? workerLocalShare() : 0, key };
+    env, cli: env?.id ? cliNamesEnvironment() : null, designFetch: designFetchSetting(location), share: cloud ? workerLocalShare() : 0, key };
 }
 // Where a ticket runs as its lever draw reads it, from its triage record `r` and placeOpts `opts`, at a
 // `cloud local=<n>%` Worker location: 'local' where placement keeps it here, its own reasons or the
@@ -235,10 +520,8 @@ function liveOf(t) {
 // The pass lock only covers the seconds a pass runs, so also read the heartbeats pass.mjs writes per
 // queue file: one for a different queue, fresher than 15 minutes (LIVE_MS), is a live batch between passes.
 function liveOrchestrator() {
-  try {
-    const { pid } = JSON.parse(readFileSync(join(stateDir(), 'orchestrator.lock'), 'utf8'));
-    if (pid !== process.pid) { process.kill(pid, 0); return `pid ${pid}`; }
-  } catch { /* no live pass right now */ }
+  const pid = fileHolder(join(stateDir(), 'orchestrator.lock'));
+  if (pid && pid !== process.pid) return `pid ${pid}`;
   try {
     const dir = join(stateDir(), 'orchestrators');
     for (const f of existsSync(dir) ? readdirSync(dir) : []) {
@@ -360,7 +643,7 @@ function exitedOnPark(t) {
     if (!reg.ok || reg.live.some((a) => a.sessionId === t.session_id)) return null;
   }
   const log = join(stateDir(), 'logs', `${t.key}.log`);
-  const stamp = logStamp(log);
+  const stamp = fingerprintOf(log);
   let text;
   try { text = readFileSync(log, 'utf8'); } catch { return null; }
   const lines = text.split('\n');
@@ -380,14 +663,12 @@ function exitedOnPark(t) {
 const neverCameUp = (t) => startNeverCame(t, { stateDir: stateDir(), locked: true,
   liveSids: () => { const reg = readRegistry(); return reg.ok ? new Set(reg.live.map((a) => a.sessionId)) : null; } });
 
-const logStamp = (log) => { try { const s = statSync(log); return `${s.size}:${s.mtimeMs}`; } catch { return null; } };
 function passRunning() {
   const passLock = join(stateDir(), 'orchestrator.lock');
   if (!existsSync(passLock)) return false;
-  try {
-    const { pid } = JSON.parse(readFileSync(passLock, 'utf8'));
-    return pid !== process.ppid && alive(pid);
-  } catch { return true; }
+  try { JSON.parse(readFileSync(passLock, 'utf8')); } catch { return true; }
+  const pid = fileHolder(passLock);
+  return pid !== null && pid !== process.ppid;
 }
 
 // Read before the queue lock (the registry read can outlast another writer's wait for it), for the
@@ -494,6 +775,26 @@ const unmergedBlockers = (q, t, keys) => {
   return keys.filter((p) => (q.tickets[p] ? !mergedCurrent(q.tickets, p) : outside.includes(p)));
 };
 
+// `release <KEY>` on ticket t held behind blockers (a dependency hold, park kind hold): released once every
+// blocker has merged its current work, as merge-driver.sh release_chain releases it, back to triaged at
+// the front of the spawn order. A requeue refuses a held ticket and names release, so this is the one
+// command that ends such a hold by hand. One still behind an unmerged blocker, or a blocker in no batch
+// (held_outside, which pass.mjs lifts once it is Done on the base), is refused naming them; so is any
+// other park, which release has no business ending. -> the words saying so.
+function releaseMergedHold(q, t, now = new Date().toISOString()) {
+  const blockers = blockersOf(t);
+  if (!isHeld(t) || parkKind(t) !== 'hold' || !blockers.length) {
+    throw new Error(`${t.key} is not held for capacity, nor held behind blockers (state ${t.state}${t.park?.kind ? `, park kind ${t.park.kind}` : ''}), so there is nothing to release. Nothing written`);
+  }
+  const outside = String(t.held_outside ?? '').split('|').filter((p) => p && !blockers.includes(p));
+  const pending = [...unmergedBlockers(q, t, blockers), ...outside];
+  if (pending.length) {
+    throw new Error(`${t.key} is held behind ${pending.join(', ')}, which ${pending.length === 1 ? 'has' : 'have'} not merged${outside.length ? ` (${outside.join(', ')} in no batch: pass.mjs lifts ${outside.length === 1 ? 'it' : 'them'} once Done on the base)` : ''}: it is released once ${pending.length === 1 ? 'it merges' : 'they merge'}. Nothing written`);
+  }
+  Object.assign(t, { state: 'triaged', park: null, held_by: null, freed_from: null, ...(t.held_outside ? { held_outside: null } : {}), updated_at: now });
+  return `${t.key} released: every blocker merged (${blockers.join(', ')}), so it is triaged again and ${toFront(q, t.key)}`;
+}
+
 // A done ticket's PR that is still open, as the pass last read it (pr_status.state is GitHub's OPEN,
 // CLOSED or MERGED; a PR never read counts as open): its number, else null. Its PR is result.pr, else
 // draft_pr, even after an earlier PR of its merged (merged_at stays set through a rework, so ownPr would
@@ -536,7 +837,21 @@ function openPrRefusal(t, key, pr) {
     + `${instead}. To send PR #${pr} back for a fix try on what you found: queue.mjs handback ${key} "<what to fix>". Only to start it over from Stage 0: queue.mjs requeue ${key} --fresh`;
 }
 
-function requeue(q, key, { handedBack = false, fresh = false } = {}) {
+// A worker moved off its login at a usage limit (requeue --end-paused, pass.mjs move-login): its fresh
+// session's handoff built from the stopped session's transcript, read from the old login's projects
+// folder (move-handoff.mjs), so it starts at the stage it was in. `wip` is keepPaused's result.
+// -> the ticket's login_moved record: { at, from, stage, wip, handoff, why }.
+function movedHandoff(t, key, wip) {
+  const wt = t.worktree ?? join(worktreesDir(), key);
+  const logged = logStage(join(stateDir(), 'logs', `${key}.log`))?.stage ?? t.stage ?? null;
+  const from = loginOf(t.login ? t.login.config_dir : workerLoginDir(stateDir(), key, process.env.CLAUDE_CONFIG_DIR ?? null));
+  const rec = { at: new Date().toISOString(), from: from.name, stage: logged == null ? null : String(logged).split('/')[0], wip: wip.sha ?? null, handoff: false, why: null };
+  if (t.fix && !t.fix.finished) return { ...rec, why: 'an unfinished fix try, whose next worker takes the same try over' };
+  const r = writeMoveHandoff(stateDir(), { key, session: t.session_id, loginDir: from.dir, stage: logged, from: from.name, wip, files: commitFiles(wt, wip.sha) });
+  return { ...rec, stage: r.stage ?? rec.stage, handoff: r.ok, why: r.ok ? null : r.why };
+}
+
+function requeue(q, key, { handedBack = false, fresh = false, movedOff = false } = {}) {
   const t = ticket(q, key);
   // A done ticket on an open PR requeued restarts from Stage 0 with a new worker, paying for the whole
   // ticket again: what it wants is a fix or review try on that PR. Only --fresh restarts it.
@@ -557,7 +872,7 @@ function requeue(q, key, { handedBack = false, fresh = false } = {}) {
     // Read again under the lock: a resume of the same session since appends to the log, and a pass
     // started since would harvest it too.
     p = exitedPark?.key === key && exitedPark.session === (t.session_id ?? null) ? exitedPark.park : null;
-    if (p && (logStamp(p.log) !== p.logStamp || passRunning())) p = null;
+    if (p && (fingerprintOf(p.log) !== p.logStamp || passRunning())) p = null;
     if (!p && t.location === 'cloud' && t.cloud && !t.session_id) throw new Error(`${key} is running in a cloud session: queue.mjs stop ${key} first, which records the session abandoned, or it gets a second one`);
     // A worker paused at a usage limit whose process is gone: no pass records how it ended, as it waits to
     // resume on its own login, and stop finds nothing to end. The person sends it to a fresh worker on
@@ -586,6 +901,8 @@ function requeue(q, key, { handedBack = false, fresh = false } = {}) {
     if (!holdPassLock(key)) throw new Error(`${key} waits to resume its session after a usage limit, but a pass is running now and may resume it: requeue it again once the pass has finished`);
     pausedWip = keepPaused(t, key, 'its worker, which exited at a usage limit, was waiting to resume and queue.mjs requeue sent it to a new one');
   }
+  // Read before the round's log moves aside.
+  const loginMove = movedOff && pausedWip ? movedHandoff(t, key, pausedWip) : null;
   // The exited session's park, recorded here rather than by a pass: its stop row is written once saved.
   let parkedStop = null;
   if (t.state === 'running' && p) {
@@ -648,15 +965,20 @@ function requeue(q, key, { handedBack = false, fresh = false } = {}) {
   // worktree, rather than at Stage 0 (pass.mjs spawnHandoff). `handoff_stage=null` first starts it over.
   // One whose last round parked past that stage resumes that round instead, the handoff kept for a round
   // it cannot resume (pass.mjs spawnHandoff); a handback keeps the Stage 4b it set.
-  const fromStage = t.handoff_stage ?? null;
-  const next = handedBack || fromStage == null ? null : requeueStage(t);
+  // A move with a handoff built from its transcript starts at the stage it stopped in, from that handoff.
+  const fromStage = loginMove?.handoff ? loginMove.stage : t.handoff_stage ?? null;
+  const next = handedBack || loginMove?.handoff || fromStage == null ? null : requeueStage(t);
   const past = next?.from === 'round' ? next.stage : null;
   // The park this requeue clears, and which park in a row it was, so the decider can tell when the
   // next worker parks the same way again (decider.mjs deciderItems). A requeue that clears no park (a
   // fix try, a failed worker) ends the run: the next park is not asking again. So does one that clears
   // a stall: the pass parked it, the worker asked nothing. Its clears-when too, so a worker parking on the
   // same run again is not given that finished run as a timer (pass.mjs clearsWhenOf).
-  const prevPark = t.state === 'parked' && t.park?.question && !wedged
+  // A park on the lock (lock-exit-resume, clears-when `lock <class> free`) asked nothing: its worker only
+  // left the queue to the resume. It keeps the park before it as it was, so it is no round of its own and
+  // the next park is not read as a repeat of it.
+  const lockPark = t.state === 'parked' && t.park?.clears_when?.kind === LOCK_KIND;
+  const prevPark = lockPark ? (t.prev_park ?? null) : t.state === 'parked' && t.park?.question && !wedged
     ?{ question: String(t.park.question), since: t.park.since ?? null, requeued_at: new Date().toISOString(), round: (t.prev_park?.round ?? 0) + 1, clears_when: t.park.clears_when ?? null }
     : null;
   // A ticket admitted parked on its design kept its blockers in held_by (admit): it goes back behind the
@@ -672,6 +994,9 @@ function requeue(q, key, { handedBack = false, fresh = false } = {}) {
   // A fresh session, so a killed worker waiting to resume no longer does.
   Object.assign(t, keepRequeuedPr(t), { prev_park: prevPark, ...(byOther ? { merged_at: null } : {}), state: pending.length ? 'parked' : 'triaged', open_questions: 0, park: pending.length ? heldPark(pending) : null, held_by: pending.join('|') || null, ...(t.held_outside ? { held_outside: outside.join('|') || null } : {}), session_id: null, pid: null, running_at: null, idle_passes: 0, log_bytes: 0, resume: null, resume_why: null, usage_paused: null, login_move: null, failed: null,
     handoff: fromStage ? 'pending' : null,
+    ...(loginMove?.handoff ? { handoff_stage: loginMove.stage } : {}),
+    // The move off a login at a usage limit this requeue made, or null for any other requeue.
+    login_moved: loginMove,
     // Sent to start over (--fresh): the pass then records it on no open PR of its own (pass/stuck-prs.mjs).
     requeued_fresh: fresh || null,
     // Done by another's PR no longer, once sent back for work of its own.
@@ -705,7 +1030,7 @@ function requeue(q, key, { handedBack = false, fresh = false } = {}) {
   const pushed = pausedWip?.sha ? pushWip(t.worktree ?? join(worktreesDir(), key), pausedWip, t.branch, ownPr(t)) : '';
   const wip = !pausedWip ? '' : `; its worker, ${resumeWaited ? 'waiting to resume after a usage limit' : 'paused at a usage limit, was gone'}: its work so far is ${keptText(pausedWip)}${pushed}, and a new worker starts on whichever login the next spawn picks`;
   const restart = openPr != null ? `; it was done on open PR #${openPr}, and --fresh restarts it${fromStage ? '' : ' from Stage 0'} with a new worker` : '';
-  return `${key} requeued: ${placed}${wip}${harvested}${neverCame}${repointed}${pending.length ? `; held behind ${pending.join(', ')} until they merge` : ''}${past ? `; it resumes at Stage ${past}, where its last round parked, not at Stage ${fromStage}, where its handoff began (at Stage ${fromStage} if that round cannot be resumed)` : fromStage ? `; it starts again at Stage ${fromStage}, where its last session was handed off` : ''}${restart}${bumped}${moved.length ? `; moved aside: ${moved.join(', ')}` : ''}${undrafted}`;
+  return `${key} requeued: ${placed}${wip}${harvested}${neverCame}${repointed}${pending.length ? `; held behind ${pending.join(', ')} until they merge` : ''}${past ? `; it resumes at Stage ${past}, where its last round parked, not at Stage ${fromStage}, where its handoff began (at Stage ${fromStage} if that round cannot be resumed)` : loginMove?.handoff ? `; it starts again at Stage ${fromStage}, where its session stopped, from a handoff built from its transcript` : fromStage ? `; it starts again at Stage ${fromStage}, where its last session was handed off` : ''}${loginMove && !loginMove.handoff ? `; no handoff was built from its transcript: ${loginMove.why}` : ''}${restart}${bumped}${moved.length ? `; moved aside: ${moved.join(', ')}` : ''}${undrafted}`;
 }
 
 // A lane C or D park whose step the person has done (desk-needs-you's resume on a session item), handed
@@ -1424,7 +1749,8 @@ function transfer(q, key, to, { sibling = false, mainFirst = false, handOver = f
   if (t.location === 'local') Object.assign(tq.tickets[key], { location: 'local', ...(t.pinned ? { pinned: t.pinned } : {}) });
   // `sibling` marks a child of another epic placed here on purpose (batches.mjs belongsElsewhere).
   // `main_first` marks a child of a feature batch sent here to land on the default branch first.
-  tq.tickets[key].moved_from = { batch: from.name ?? null, base: baseOf(q), at: new Date().toISOString(), ...(sibling ? { sibling: true } : {}), ...(mainFirst ? { main_first: true } : {}) };
+  // `admitted` is when each entry it moves on from was added, which its calls' usage lines name (levers-evaluate.mjs).
+  tq.tickets[key].moved_from = { batch: from.name ?? null, base: baseOf(q), at: new Date().toISOString(), admitted: [...(t.moved_from?.admitted ?? []), t.added_at], ...(sibling ? { sibling: true } : {}), ...(mainFirst ? { main_first: true } : {}) };
   if (handOver) tq.supervised = true;
   // An epic whose plan waits on the person notes where its child went: the supervisor's next plan tick
   // discards the batch once no unfinished child is left (epic-plan.mjs actOnPlan), naming these.
@@ -1729,8 +2055,9 @@ switch (cmd) {
   // Ends a capacity hold (hold --for), back to the state it was held from.
   case 'release': {
     const [key, ...extra] = args;
-    if (!key || extra.length) throw new Error('usage: queue.mjs release <TICKET>   (ends a hold --for)');
-    const said = releaseCapacity(ticket(q, key));
+    if (!key || extra.length) throw new Error('usage: queue.mjs release <TICKET>   (ends a hold --for, or a hold behind blockers that have all merged)');
+    const t = ticket(q, key);
+    const said = capacityHold(t) ? releaseCapacity(t) : releaseMergedHold(q, t);
     save(q);
     console.log(said);
     break;
@@ -1843,14 +2170,19 @@ switch (cmd) {
   // --unless <field>=<value>: written only while the ticket's field, read under the lock, is not that
   // value. The pass's state=running write passes --unless state=done, so a try withdrawn (withdraw) after
   // the pass read it as waiting is never marked running, and no worker starts.
+  // --if <path>=<value>: written only while the ticket's value at that dotted path, read under the lock,
+  // is that value (an empty value: absent or null). needs-you's resume on a claimed park clears only the
+  // claim it read (--if park.claim.session=<id> --if park.claim.at=<at>), so a session that claimed the
+  // park since keeps its claim, and puts one back only on a park still unclaimed (--if park.claim=).
   // --merged: the caller has confirmed every blocker it clears merged (the merge driver's release reads
   // GitHub's merged PRs, which the queue can trail), so the warning about unmerged ones is not printed.
   case 'set': {
     const [key, ...rest] = args;
-    const unless = [], pairs = [];
+    const unless = [], only = [], pairs = [];
     let confirmed = false;
     for (let i = 0; i < rest.length; i++) {
       if (rest[i] === '--unless') { unless.push(String(rest[++i] ?? '')); continue; }
+      if (rest[i] === '--if') { only.push(String(rest[++i] ?? '')); continue; }
       if (rest[i] === '--merged') { confirmed = true; continue; }
       pairs.push(rest[i]);
     }
@@ -1860,6 +2192,14 @@ switch (cmd) {
       if (eq < 1) throw new Error(`set --unless wants <field>=<value>, not "${u}"`);
       const field = u.slice(0, eq), value = u.slice(eq + 1); // cut-ok: to an '=''s position
       if (String(t[field] ?? '') === value) throw new Error(`${key}'s ${field} is ${value} now, so it is not written (--unless ${u}): ${pairs.join(' ')}`);
+    }
+    for (const u of only) {
+      const eq = u.indexOf('=');
+      if (eq < 1) throw new Error(`set --if wants <path>=<value>, not "${u}"`);
+      const path = u.slice(0, eq), value = u.slice(eq + 1); // cut-ok: to an '=''s position
+      const now = path.split('.').reduce((o, k) => (o == null ? undefined : o[k]), t);
+      const shown = now != null && typeof now === 'object' ? JSON.stringify(now) : String(now ?? '');
+      if (shown !== value) throw new Error(`${key}'s ${path} is ${shown || 'unset'} now, so it is not written (--if ${u}): ${pairs.join(' ')}`);
     }
     const held = unmergedBlockers(q, t, blockersOf(t));
     const freed = applySet(t, pairs);
@@ -1962,7 +2302,11 @@ switch (cmd) {
   case 'requeue': {
     const [key] = args;
     if (!key || key.startsWith('--')) throw new Error('usage: queue.mjs requeue <TICKET> [--fresh] [--end-paused]');
-    console.log(requeue(q, key, { fresh: requeueFresh }));
+    const line = requeue(q, key, { fresh: requeueFresh, movedOff: args.includes('--end-paused') });
+    const m = q.tickets[key]?.login_moved;
+    // A move's stage, WIP commit and handoff lead its line, which pass.mjs's move-login reports.
+    const head = `${key} requeued: `;
+    console.log(m && line.startsWith(head) ? `${head}${moveText(m)}; ${line.slice(head.length)}` : line);
     break;
   }
 
@@ -2201,10 +2545,11 @@ switch (cmd) {
     const pr = got['--pr']?.v ?? null;
     const head = got['--head']?.v ?? null;
     const sha = got['--head-sha']?.v ?? null;
+    const elsewhere = got['--elsewhere']?.v ?? null;
     const [key, time] = args.filter((_, i) => !Object.values(got).some((f) => f != null && (i === f.i || i === f.i + 1)));
-    if (!key || (pr != null && !/^\d+$/.test(pr)) || [head, got['--base']?.v, got['--by']?.v].some((v) => v === '' || v?.startsWith('--'))
+    if (!key || (pr != null && !/^\d+$/.test(pr)) || [head, got['--base']?.v, got['--by']?.v, elsewhere].some((v) => v === '' || v?.startsWith('--'))
       || (sha != null && !isSha(sha))) {
-      throw new Error('usage: queue.mjs merged <TICKET> [<ISO time>] [--pr <n> [--head <branch>] [--head-sha <sha>] [--base <branch>]] [--by <who>]');
+      throw new Error('usage: queue.mjs merged <TICKET> [<ISO time>] [--pr <n> [--head <branch>] [--head-sha <sha>] [--base <branch>] [--elsewhere <owner/repo>]] [--by <who>]');
     }
     const t = ticket(q, key);
     const when = time ?? new Date().toISOString();
@@ -2222,6 +2567,21 @@ switch (cmd) {
       applySet(t, [...shippedSet(foreign ? { ...t, pr_status: null } : t, `PR #${pr} merged by the merge driver`, Number(pr), new Date(when).toISOString()).slice(2),
         ...(foreign ? ['pr_status=null'] : []), `shipped_pr=${pr}`]);
     }
+    // Its own PR merged while the queue has it waiting for a worker again (a plan re-seeded over its done
+    // record, say): it is done, or the merge driver reads it as gone round again since (batch-state.mjs
+    // reworked) and holds what waits on it for ever, and the pass leaves it ready but never respawns it.
+    // A PR a requeue kept as merged (merged_pr) is a rework sent on, and a fix try not finished is one
+    // being sent: either keeps its state. A parked one is left as its worker left it, for the pass to send
+    // back for its after-merge steps (DS-796).
+    const revived = pr != null && ['queued', 'triaged'].includes(t.state) && !(t.fix && !t.fix.finished)
+      && [t.result?.pr, t.draft_pr].some((n) => n != null && Number(n) === Number(pr))
+      && !mergedPrs(t).some((x) => x.pr === Number(pr));
+    if (revived) {
+      const was = t.state;
+      Object.assign(t, { state: 'done', park: null, handoff: null, handoff_stage: null, resume: null });
+      if (Number(t.pr_status?.pr) === Number(pr)) Object.assign(t.pr_status, { state: 'MERGED', merged_at: t.pr_status.merged_at ?? new Date(when).toISOString() });
+      console.log(`${key} was ${was} with its PR #${pr} merged: recorded done`);
+    }
     const first = t.merged_at == null;
     t.merged_at ??= new Date(when).toISOString();
     // A merged PR no longer waits on anyone: its held-green record (merge-driver.sh held_green) goes.
@@ -2236,8 +2596,36 @@ switch (cmd) {
     // driver already moved the ticket (merge-driver.sh close_merged), the step reads it Done and does nothing.
     if (first || pr != null) t.tracker_done = 'due';
     t.updated_at = new Date().toISOString();
+    // One PR can finish several tickets: a ticket done by this PR (done_by, pass/parks.mjs doneByFields) takes
+    // its merge time, as blockerThrough reads it, so what is held behind that ticket is released. It gets
+    // merged_at alone, as doneByFields writes it: the PR's merge record stays its own ticket's. Only a merge in
+    // this repo counts: needs-you records another repo's PR here by number (elsewhereDone), saying so with
+    // --elsewhere, and a local done_by of the same number must not read that as merged. The caller says it,
+    // rather than a url compared with the remote's spelling, which a rename leaves behind (pass.mjs hereRepo).
+    // The ticket's own record says it too: where elsewhereDone's second write failed, the pass retries it
+    // from the kept status with no --elsewhere, and the summary (batch-state.mjs shippedElsewhere) still
+    // names that PR as another repo's.
+    const foreignHere = pr != null && shippedElsewhereOf(t.result?.summary)?.pr === Number(pr);
+    const doneBy = pr != null && elsewhere == null && !foreignHere
+      ? Object.values(q.tickets).filter((o) => o !== t && o.done_by?.pr != null && Number(o.done_by.pr) === Number(pr)) : [];
+    for (const o of doneBy) {
+      if (o.merged_at != null) continue;
+      o.merged_at = new Date(when).toISOString();
+      if (o.hold_green) o.hold_green = null;
+      o.updated_at = new Date().toISOString();
+    }
     save(q);
     console.log(`${key} merged at ${t.merged_at}`);
+    for (const o of doneBy) console.log(`${o.key} merged at ${o.merged_at}: done by PR #${pr}`);
+    if (revived) {
+      // What waits on it now: the merge driver releases each on its next loop (woken here), the pass where none runs.
+      const freed = Object.values(q.tickets).filter((x) => isHeld(x) && parkKind(x) === 'hold' && blockersOf(x).includes(key));
+      const ready = freed.filter((x) => !unmergedBlockers(q, x, blockersOf(x)).length && !x.held_outside).map((x) => x.key);
+      if (freed.length) {
+        wakeMergeDriver(stateDir());
+        console.log(`held behind it: ${freed.map((x) => x.key).join(', ')}${ready.length ? `; every blocker of ${ready.join(', ')} has merged, so the merge driver releases ${ready.length === 1 ? 'it' : 'them'} on its next loop (or queue.mjs release <TICKET>)` : ''}`);
+      }
+    }
     if (pr == null && t.merge.pr == null) console.log(`${key}'s merge is recorded with its PR missing: no --pr was given`);
     console.log(describeHistory(recordMerge({ state: stateDir(), queue: q, key, mergedPrs: () => ghMergedPrs(ghRepo()) })));
     const est = recordEstimateMerge(stateDir(), key, t.merged_at);

@@ -22,7 +22,7 @@ import { stateDir, runBin, queueFile, jiraName, githubHandle, configValue, confi
   cloudEnvironment, cloudEnvSharers, repoPlacement, admitInRepo, personStepLabels, personInputLabels, refactorLabels, scopeEntry } from './desk-env.mjs';
 import { decisionEntry, appendDecisions } from './decisions.mjs';
 import { liveChange } from './triage-inputs.mjs';
-import { placement, featureRole, runsText, cliNamesEnvironment, LOCAL_SHARE } from './cloud-worker.mjs';
+import { placement, featureRole, runsText, cliNamesEnvironment, designFetchSetting, LOCAL_SHARE } from './cloud-worker.mjs';
 import { SIZES, queueEpic } from './desk-q-eta.mjs';
 import { belongsElsewhere, finished, siblingEpicBatch, listBatches } from './batches.mjs';
 import { MAIN_FIRST_ROW, mainFirstMode, mainFirstWhy } from './main-first.mjs';
@@ -816,7 +816,8 @@ let pinned = {};
 try { pinned = JSON.parse(readFileSync(queueFile(), 'utf8')).tickets ?? {}; } catch { /* no queue yet: every ticket reads the row */ }
 const rowLevers = levers();
 const effortFor = (k) => { try { return location === 'cloud' && leverOnFor('effort', pinned[k], rowLevers); } catch (e) { return refuse(e.message); } };
-const placed = Object.fromEntries(records.map((r) => [r.ticket, placement(r, location, { feature: featureRole(featureBatch, r.ticket), effort: effortFor(r.ticket), env: cloudEnv, cli: cliEnv, share, key: r.ticket })]));
+const designFetch = designFetchSetting(location);
+const placed = Object.fromEntries(records.map((r) => [r.ticket, placement(r, location, { feature: featureRole(featureBatch, r.ticket), effort: effortFor(r.ticket), env: cloudEnv, cli: cliEnv, designFetch, share, key: r.ticket })]));
 
 // Before it parks or asks about a ticket, the plan reads the live ticket again (triage-inputs.mjs): one
 // whose inputs changed since its triage is triaged again (triage.sh, which runs a full pass on a changed
@@ -1083,6 +1084,14 @@ if (process.env.AUTOPILOT_WRITE_QUEUE) {
     const t = r.ticket;
     if (elsewhere(r)) {
       if (queued[t]) { execFileSync('node', [QUEUE, 'drop', t], { stdio: 'ignore' }); takenOut.push(t); }
+      continue;
+    }
+    // One already in the queue that is done or running (an epic's child that finished, merged or started
+    // before its plan was seeded) keeps its record: set triaged again, it would read as gone round again
+    // since its merge, so its worker's AUTOPILOT_DONE kept it from respawning and the merge driver held
+    // everything behind it for ever.
+    if (['done', 'running'].includes(queued[t]?.state)) {
+      say(`  ${t} is ${queued[t].state} in the queue already: kept as it is`);
       continue;
     }
     execFileSync('node', [QUEUE, 'add', t, r.type ?? 'Bug', r.lane], { stdio: 'ignore' });

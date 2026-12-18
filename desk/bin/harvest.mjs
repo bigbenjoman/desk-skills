@@ -2,12 +2,12 @@
 // Read a worker's stream-json log and print what the orchestrator needs: the
 // AUTOPILOT_* markers and the final result. Never print the whole log — that is
 // how the orchestrator's context stops being O(1).
-import { readFileSync, realpathSync, readdirSync, mkdirSync, openSync, closeSync, readSync, statSync, writeFileSync, constants } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, readdirSync, mkdirSync, openSync, closeSync, readSync, statSync, writeFileSync, constants } from 'node:fs';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { clipText, cutText } from './cut-text.mjs';
-import { toolResults } from './log-tool-calls.mjs';
+import { resultsIn, toolResults } from './log-tool-calls.mjs';
 
 // A desk-review round's results file, as a worker leaves it at its worktree root (desk-review's core,
 // *The verdict*): kept past the worker's session under <state>/reviews/<KEY>/, by the pass once the
@@ -58,16 +58,23 @@ export function saidIn(c) {
 const resultSaid = (s) => s.trimEnd().replace(/([.!?])[ \t]+(?=AUTOPILOT_DONE:[^\n`]*$)/, '$1\n');
 
 // What one parsed log event said: an assistant message's blocks through saidIn, or a result's text.
-const saidBy = (d) => (d?.type === 'assistant' ? (d.message?.content ?? []).map(saidIn).filter((s) => s != null)
+const saidBy =(d) => (d?.type === 'assistant' ? (d.message?.content ?? []).map(saidIn).filter((s) => s != null)
   : d?.type === 'result' && typeof d.result === 'string' ? [resultSaid(d.result)] : []);
 
 // Only what the worker itself said: its text blocks and its final result (`texts`). Tool inputs
 // and tool results are never read, so a grep for a marker, or a file that quotes one, is not the
 // worker printing it. The one exception is a stage the worker echoed at the start of a Bash
-// command: `said` is `texts` with those stages interleaved in log order, for reading markers.
-export function readLog(logText) {
+// command: `said` is `texts` with those stages interleaved in log order, for reading markers, and `times`
+// when each of `said` was said, in epoch ms: an event with no time of its own takes the last one's.
+// `prints(command)`, where a caller gives it, names the worker's Bash calls whose output is read too: each
+// such result is in `said` at its place in the log, and `tools` holds the indexes of those.
+export function readLog(logText, prints = null) {
   const texts = [];
   const said = [];
+  const times = [];
+  const tools = new Set();
+  const calls = new Set();
+  let at = NaN;
   let result = null;
   for (const line of logText.split('\n')) {
     let d;
@@ -78,9 +85,15 @@ export function readLog(logText) {
       result = d;
       if (typeof d.result === 'string') texts.push(d.result);
     }
-    said.push(...saidBy(d));
+    at = Date.parse(d.timestamp ?? '') || at;
+    for (const s of saidBy(d)) { said.push(s); times.push(at); }
+    if (!prints) continue;
+    if (d.type === 'assistant') {
+      for (const c of d.message?.content ?? []) if (c?.type === 'tool_use' && c.name === 'Bash' && prints(c.input?.command)) calls.add(c.id);
+    }
+    for (const r of resultsIn(d)) if (calls.has(r.id)) { tools.add(said.length); said.push(r.text); times.push(at); }
   }
-  return { texts, said, result };
+  return { texts, said, times, tools, result };
 }
 
 // [name, value] for every marker the worker printed, in order. The one reading of markers:
@@ -139,6 +152,13 @@ export function saidDone(logText) {
     if (markersIn(saidBy(d)).some(([k]) => k === 'AUTOPILOT_DONE')) return true;
   }
   return false;
+}
+// Whether ticket `key`'s worker said it finished (saidDone), from its log in batch state folder `state`:
+// false where it has no log, null where the log could not be read.
+export function workerSaidDone(state, key) {
+  const log = join(state, 'logs', `${key}.log`);
+  if (!existsSync(log)) return false;
+  try { return saidDone(readFileSync(log, 'utf8')); } catch { return null; }
 }
 // A last stage that is the final one and says it is done: "9/9 done".
 const finalStageDone = (s) => /^(\d+)\/\1\s+done\b/i.test(s?.label ?? '');
@@ -375,15 +395,17 @@ if (isMain && process.argv[2] === '--check-done') {
     : `follow_on= ${f.repaired}; with no steps leave follow_on= out, else write it as the JSON array`);
   if (why) { console.error(`${why}: follow_on=[{"step": "<one line>", "row": "<§3 key or null>"}]`); process.exit(1); }
   // follow-steps.mjs imports this file, so it is loaded once this one has finished evaluating: awaited
-  // here, at the top level, the two would wait on each other.
+  // here, at the top level, the two would wait on each other. It sets exitCode rather than calling
+  // process.exit: exiting just after that import can deadlock Node's shutdown against V8's background
+  // compiling the code it loaded, leaving the process alive at no CPU (mostly on macOS pipes).
   import('./follow-steps.mjs').then(({ followKind, followFilesUnknown }) => {
     const missing = f.steps.map((x) => [x, followKind(x) === 'runnable' ? followFilesUnknown(x) : []]).filter(([, m]) => m.length);
     if (missing.length) {
       for (const [x, m] of missing) console.error(`follow_on= step ${JSON.stringify(x.step)} names ${m.join(', ')}, which no desk file is and desk does not write: a follow-step checker would find nothing to read. Reword it by the file, command or log desk writes that holds what it checks, or give it a row for the person`);
-      process.exit(1);
+      process.exitCode = 1;
+      return;
     }
     console.log(f.steps.length ? `reads as ${f.steps.length} follow-on step(s)` : 'no follow_on=');
-    process.exit(0);
   });
 }
 

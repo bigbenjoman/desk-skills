@@ -43,7 +43,7 @@ How to resume, by what was parked:
 | Parked on | Resume by |
 |---|---|
 | a Stage 3 unknown (state still `triaged`, open questions above 0) | answer every question; the count reaching 0 makes it eligible at the next pass. One a linked design frame answers, read through this session's design connector and write into the ticket's Design section first (`desk-admit` §2) |
-| triage lane C, or lane D parked on its design (only in Figma, or a canvas not on the base) | **never requeued for a headless worker** (a lane D whose canvas is then saved on the base is triaged and planned again, and runs): it goes to an interactive `desk-ticket` session. Only if the user rules the lane itself wrong: `queue.mjs set <TICKET> lane=<A, B or E>`, answer its triage unknowns with `answer.mjs`, then `queue.mjs requeue <TICKET>` |
+| triage lane C, or lane D parked on its design (only in Figma, or a canvas with no copy) | **never requeued for a headless worker** (a lane D whose canvas is then published or snapshotted is triaged and planned again, and runs): it goes to an interactive `desk-ticket` session. Only if the user rules the lane itself wrong: `queue.mjs set <TICKET> lane=<A, B or E>`, answer its triage unknowns with `answer.mjs`, then `queue.mjs requeue <TICKET>` |
 | a fix try the pass queued (the ticket `triaged`, its `fix` set) for something you then settled outside a worker (a gap you closed by dispatching the workflow, say) | take the try back before it spawns: `queue.mjs withdraw <TICKET> "<why>"`, naming what settled it. The ticket goes back to done on its PR, and the try counts against none of its tries. A withdrawn review try also holds its head: no review try is drafted there again until you push, post a clean review of it, or send it back with `/desk-needs-you` fix. Refused once its worker is running: `queue.mjs stop <TICKET>` instead |
 | a worker's `AUTOPILOT_PARK` on a single remaining step (a Jira comment, the PR, the review post) | finish that step yourself from the exact text the park holds (its `approve`, in `queue.mjs get <TICKET>`; else the worker's printed payload), then record it done on its PR: `queue.mjs finish <TICKET> --pr <n>`, never a hand-written `queue.mjs set` (refused unless the PR is open or merged, on the ticket's branch, into the batch's base, and for a running, held or claimed ticket, a spine or plan park, and a feature spine or a child owning criteria, changing nothing) |
 | a worker's `AUTOPILOT_PARK` whose only blocker is a red check §4 Check builds names (`desk-env list check-builds`): someone to run its build | not the person's. The pass records one done at harvest when its draft PR is red on such checks alone, and its undraft step runs the build. One still parked on lane A, B, D or E: requeue it, as its worker finishes DONE on that check (worker contract Stage 5 file) |
@@ -224,8 +224,8 @@ re-running a ticket from scratch.
   reports `paused on the usage limit: <TICKET> on <limit> until <reset>`, and never stops it as
   wedged or marks it failed. While a limit holds, the batch holds every spawn and resume. A limit
   with a known reset time lifts at that time, and no probe is made of its login before then, by a
-  pass or by desk-q: when new work moves to the fallback login, the pass notes the default's limit
-  beside its probe stamp (`probe.<login>.until`), since no worker paused there holds its probe. For one
+  pass or by desk-q: when a paused worker moves to another login, the pass notes the limit it left
+  beside that login's probe stamp (`probe.<login>.until`), since no worker paused there holds its probe. For one
   that names no reset, each pass makes one probe call (`usage-probe.mjs`), or, when another pass or
   desk-q started one on that login under a minute ago, waits for that one's answer instead. A login
   marked signed out (a probe refused with HTTP 401 or 403, or a sign-in check finding it signed out)
@@ -250,35 +250,32 @@ re-running a ticket from scratch.
   subscription changed waits only for that login's own limit, without holding the batch. To move a
   repo's new work elsewhere, the person changes its subscription or the default (`desk-env
   subscription set`, desk-q view 6's `d`), and the next worker starts there.
-- **A repo following the default starts new work on the fallback while the default is full.** Where
-  one Claude login is `fallback` (`desk-env logins set claude <name> fallback`), a pass that finds the
-  default at its 5-hour or 7-day limit, held by a refused preflight or a paused worker, or past the
-  usage pacing headroom starts new sessions on the fallback (`fallback-login.mjs`). A pass that meets
-  the limit itself, at a preflight refused on the default or a worker it finds paused there, moves to
-  the fallback there and then, and starts a refused new session on it in the same pass. The pass logs the
-  switch and its reason under ADVANCED, records it on the queue (`login_fallback`) until that limit
-  lifts, and logs the switch back once the default has room. A spawn line names the login
-  (`login=<name> (fallback)`), and desk-q's row says `on fallback <account>`. A worker paused at the
-  default's limit then has its work committed and is requeued as a fresh session on the fallback,
-  from its handoff stage, as `queue.mjs requeue` moves one; a red-main repair paused there starts a
-  new repair session on the fallback. An unfinished fix try moves too, its worktree left as its
-  worker left it for the same try's fresh worker, and so does a feature base's conflict, epic PR
-  review or promotion check try, ended spending no try and started again on the fallback. The
-  default's reset each moved worker was paused until is noted, so no probe of the default runs before
-  it. A running session is never switched to another login mid-session: it is moved only once it has
-  ended at the limit. A repo pinned to an email never falls back, and with no fallback, or a fallback that is
-  signed out, signed in to the default's own account, or at its own limit too, the workers wait for
-  the reset as above.
+- **Desk never moves work to a second Claude login.** A Claude row an older desk stored as `fallback`
+  reads as unused, and the next write of subscriptions.md (`desk-env logins list` or `migrate`, or
+  desk-q view 6 opening) stores it as `unused`. The pass says once a batch, under ADVANCED, `login:
+  <name> is no longer a fallback`, and clears a switch an older pass recorded on the queue
+  (`login_fallback`). A worker paused on that login, or one a ticket row says started on the fallback,
+  is requeued as a fresh session on the repo's subscription from a handoff built from its transcript
+  (`move-handoff.mjs`), whatever `paused-login-move` says, once nothing holds the repo's login; a
+  worker still running there finishes its stage first.
+- **At a real Claude limit, new coding work can move to another vendor.** With `desk-env subscription
+  fallback` on, a repo coding on the Claude default walks its order (`desk/bin/pass/limit-chain.mjs`) while a
+  limit holds its login: the first vendor usable (OpenCode Go's first row not off, with a model and its
+  own limit clear; Codex's default login, signed in and not at its limit) takes new coding work, each
+  vendor passed over named with why. Resumes, handoffs, fix and Fable tries, reviews and cloud sessions
+  wait for Claude; a worker paused on Claude is requeued onto OpenCode Go from its transcript
+  (`writeMoveHandoff`), never onto Codex. Every vendor full holds the batch until the first reset.
+  Usage pacing never starts it, and a pinned repo is unchanged. The pass says each switch and each
+  return under ADVANCED (`fallback: ...`) and records the state in `fallback-state.json`.
 - **A queue from before subscriptions is cleaned up on its first pass.** A record a pass from before
   left, of a login set aside at its limit or of a ticket waiting to move to another login, is
   cleared, and that ticket resumes its own session on its own login, as a paused worker does.
 - **The pass's own model calls run on the repo's subscription too.** The decider, triage and its
   lane challenge, epic planning's headless calls, and the finders' and follow-steps' calls start on the
-  login the repo's new workers start on (`call-login.mjs`): its subscription, or its fallback login
-  while the fallback rule has moved new work there, never on another login with more room. At that
-  login's limit no decider starts and its items wait for the next one, while triage and epic planning
-  still run on it; a triage stopped at a limit names the login it ran on and the one the fallback rule
-  picks. A subscription no
+  login the repo's new workers start on (`call-login.mjs`): its subscription, never on another login
+  with more room. At that login's limit no decider starts and its items wait for the next one, while
+  triage and epic planning still run on it; a triage stopped at a limit names the login it ran on. A
+  subscription no
   login here is signed in to runs none of them: triage fails naming it, and none falls back to
   another login.
 - **A worker never reaches the orchestrator.** It runs with no setting sources, often on another

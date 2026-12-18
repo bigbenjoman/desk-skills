@@ -217,6 +217,10 @@ t('anything else is refused', loc('remote'), 'refused: names the row');
   t('archiving it again moves it', archiveDone(af, twice).join(' '), 'T-6');
   const kept = JSON.parse(readFileSync(archivePath(af), 'utf8')).tickets['T-6'];
   t('and keeps when it was first admitted', `${kept.added_at} ${kept.first_added_at}`, `${joined} 2025-01-01T00:00:00Z`);
+  const later = '2027-01-01T00:00:00Z';
+  archiveDone(af, { version: 1, tickets: { 'T-6': { ...tk('T-6', later), state: 'done', result: { pr: 7 }, merged_at: 'm' } } });
+  const third = JSON.parse(readFileSync(archivePath(af), 'utf8')).tickets['T-6'];
+  t('a third archive keeps when each admission before it was made', `${third.added_at} ${third.first_added_at} ${third.earlier_added_at}`, `${later} 2025-01-01T00:00:00Z 2025-01-01T00:00:00Z,${joined}`);
   t('which the batch\'s tickets then count from', batchTickets(attachArchive({ version: 1, tickets: {} }, af))[0]?.added_at, '2025-01-01T00:00:00Z');
 }
 rmSync(S, { recursive: true, force: true });

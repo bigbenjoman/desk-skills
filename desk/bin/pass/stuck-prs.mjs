@@ -13,14 +13,15 @@
 // try under way (its worker takes the PR); a triaged ticket requeued --fresh, or handed back to a worker
 // starting before Stage 7 (the person sent it to that worker); a Stage 7 conflict park while its PR is in
 // conflict (fix-tries.mjs resumeConflict sends that try); and a park a person or session holds (a hold, a
-// spine or feature plan park, a claimed park, one left in a finished batch). Their PR's read is kept on
-// the ticket as `stuck_pr`, so needs-you still sees it stuck.
+// spine or feature plan park, a claimed park, one left in a finished batch, one whose exact write awaits
+// approval). Their PR's read is kept on the ticket as `stuck_pr`, so needs-you still sees it stuck.
 //
 // Each PR read keeps `red_since` on its status (withRedSince): when it was first read in conflict or red
 // since it last read clean and green. needs-you lists a P0 or P1 ticket's PR that has stayed so for
 // STUCK_MS with no fix try under way, and one a person's hold keeps from its fix try whatever its
 // priority (stuckPrItems), naming the PR, its state and its last fix try.
 import {
+  approveOf,
   doneOnPr,
   holdsKept,
   leftPark,
@@ -39,12 +40,14 @@ import { evaluateGate } from '../gate.mjs';
 import { owesReopen } from '../queue-store.mjs';
 import { prNames } from '../recoveries.mjs';
 import { priorityRank } from '../spawn-order.mjs';
-import { notOwnPr } from './shared.mjs';
+import {
+  PR_STAGE,
+  notOwnPr,
+  stoppedShortPark,
+} from './shared.mjs';
 
 const STUCK_PR = 'stuck-pr';
 const STUCK_MS = 2 * 60 * 60 * 1000;
-// The stage a ticket's PR is opened at: a handoff resuming before it reviews or builds the work its PR holds.
-const PR_STAGE = 7;
 const stageOf = (t) => Math.max(...[t?.stage, t?.handoff_stage].map((x) => parseInt(String(x ?? ''), 10)).filter(Number.isFinite), 0);
 const tryUnderWay = (t) => t?.state === 'running' || !!(t?.fix && !t.fix.finished);
 
@@ -82,6 +85,7 @@ function heldWhy(t) {
   if (spinePark(t)) return `parked on its spine's ${spinePark(t)}`;
   if (planPark(t)) return 'parked on its feature plan';
   if (holdsKept(t)) return 'held';
+  if (approveOf(t)) return 'parked on a write awaiting approval';
   return null;
 }
 
@@ -94,7 +98,11 @@ const closedRecorded = (t) => t.result?.pr != null && Number(t.pr_status?.pr) ==
 // sends it no fix try, with `held` when a person or session holds it; null reads nothing.
 // A done ticket on its recorded PR is the PR status step's already, and a merged one finished; a running
 // ticket or one with a fix try under way has a worker that takes the PR. A triaged ticket's own `stage`
-// is its last worker's, which a requeue leaves as it was, so it never counts.
+// is its last worker's, which a requeue leaves as it was, so it never counts. One whose worker finished
+// short of Stage 7 (pass/advance.mjs stoppedShort), parked so or sent back to resume, is left: recorded
+// done on its PR, the stages it skipped would never run (DS-1641).
+const SENT_BACK = 'sent back to a worker that resumes the stage its last one stopped short of Stage 7 at';
+const STOPPED_PARK = 'parked after its worker stopped short of Stage 7, for the person to resume';
 function routeOf(t) {
   if (!t || tryUnderWay(t)) return null;
   if (t.state === 'done') return !t.adopted && !t.merged_at && (t.result?.pr == null || closedRecorded(t)) ? { adopt: true } : null;
@@ -102,11 +110,13 @@ function routeOf(t) {
     if (t.requeued_fresh) return { left: 'requeued with --fresh to start over from Stage 0' };
     const at = parseInt(String(t.handoff_stage ?? ''), 10);
     if (t.handoff === 'pending' && !(at >= PR_STAGE)) return { left: `handed to a worker that starts at Stage ${t.handoff_stage ?? '0'}` };
+    if (stoppedShortPark(t.prev_park?.question)) return { left: SENT_BACK };
     return { adopt: true };
   }
   if (t.state === 'parked') {
     const held = heldWhy(t);
     if (held) return { left: held, held: true };
+    if (stoppedShortPark(t.park?.question)) return { left: STOPPED_PARK };
     return { adopt: true, conflict: stageSevenConflictPark(t) };
   }
   return t.state === 'queued' || t.state === 'failed' ? { adopt: true } : null;

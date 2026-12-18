@@ -9,8 +9,9 @@ import { writeFileSync, appendFileSync, existsSync, readFileSync, mkdirSync } fr
 import { execFileSync } from 'node:child_process';
 import { randomInt } from 'node:crypto';
 import { join } from 'node:path';
-import { keyPrefixesIn } from '../desk/bin/env-secrets.mjs';
+import { keyPrefixesIn, keyMaterialIn } from '../desk/bin/env-secrets.mjs';
 import { scanSession, scanWorker, transcriptKeys, transcriptSources, callLabel, keyScanPath, keysOf, exposureLog, fileRead } from '../desk/bin/pass/key-scan.mjs';
+import { rsaKey, ecKey, edKey, pemOf, opensshPem } from './lib/private_keys.mjs';
 import { scratch } from './scratch.mjs';
 
 // Every commit here is from before the sessions scanned (BEGAN), unless a case says otherwise.
@@ -132,8 +133,10 @@ const real = [
   ['sk.', `sk.${body}.${body}`],
   ['pat', `pat${body.slice(0, 14)}.${'0123456789abcdef'.repeat(4)}`],
   ['dp.', `dp.st.prd.${body}`],
+  // DS-1739: a Google API key's body is exactly 35 characters.
+  ['AIza', `AIza${`${body}${body}`.slice(0, 33)}-_`],
   // Every other prefix the scanner knows, with a generated key's body after it.
-  ...['whsec_', 'xoxb-', 'xoxp-', 'xoxa-', 'xoxe-', 'xapp-', 'ASIA', 'AIza', 'github_pat_', 'glpat-', 'npm_', 'hf_', 'shpat_',
+  ...['whsec_', 'xoxb-', 'xoxp-', 'xoxa-', 'xoxe-', 'xapp-', 'ASIA', 'github_pat_', 'glpat-', 'npm_', 'hf_', 'shpat_',
     'shpss_', 'shpca_', 'shppa_', 'gsk_', 'lin_api_', 'sntrys_', 'sntryu_', 'sq0csp-', 'sq0atp-', 'xoxs-', 'xoxr-', 'secret_',
     'ntn_', 'r8_', 'figd_', 'glc_', 'glsa_', 'pypi-'].map((p) => [p, `${p}${body}`]),
 ];
@@ -154,6 +157,24 @@ t('an sk- body holding a lower-case UUID (sk-lf-<uuid>) still gives sk-',
   keyPrefixesIn(`sk-lf-${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12)}-${hex.slice(0, 4)}-${hex.slice(4)}`), ['sk-']);
 t('a ghs_ key of 35 characters after the prefix gives nothing; one of 36 gives ghs_',
   [keyPrefixesIn(`ghs_${b36.slice(0, 35)}`), keyPrefixesIn(`ghs_${b36}`)], [[], ['ghs_']]);
+
+// DS-1739 AC1: a thinking block's signature (and a redacted one's data) is opaque base64 the API wrote, not
+// text anyone printed, so an AIza in it is no key. The same string as the worker's text still is.
+{
+  const google = `AIza${b36.slice(0, 35)}`;
+  const thinking = (block, extra = {}) => line({ type: 'assistant', ...extra, message: { content: [block] } });
+  const signed = [
+    thinking({ type: 'thinking', thinking: '', signature: `CAQS${body}+AIza${body.slice(0, 8)}+${body}==` }),
+    thinking({ type: 'thinking', thinking: '', signature: google }, { parent_tool_use_id: 'toolu_7' }),
+    thinking({ type: 'redacted_thinking', data: google }),
+  ].join('');
+  t('DS-1739 AC1 an AIza only inside thinking signatures and redacted data gives no key', [transcriptKeys(signed), transcriptSources(signed)], [[], []]);
+  t('DS-1739 AC1 the thinking itself is still read', transcriptKeys(thinking({ type: 'thinking', thinking: `found ${google}`, signature: body })), ['AIza']);
+  t('DS-1739 AC1 the same key as the worker\'s text is still a key', transcriptKeys(assistant(google)), ['AIza']);
+  t('DS-1739 a sub-agent\'s text is named as a sub-agent\'s, not the worker\'s',
+    transcriptSources(thinking({ type: 'text', text: google }, { parent_tool_use_id: 'toolu_7' })).map(({ prefixes, source }) => ({ prefixes, source })),
+    [{ prefixes: ['AIza'], source: 'a sub-agent\'s own text' }]);
+}
 
 // DS-1375 AC3: the ask names the command that printed a key, not only the session, and holds no more
 // of any key than its prefix, the command's own text included.
@@ -203,19 +224,43 @@ writeFileSync(leaky, toolUse('toolu_7', 'Bash', { command: `API_SECRET=${PW} nod
 scanSession({ stateDir: state, key: 'AA-67', session: 'cmd2', log: leaky, ask });
 t('the ask holds no credential from the command that printed a key', [asks.at(-1)?.includes('API_SECRET=…'), asks.at(-1)?.includes(PW)], [true, false]);
 
-// DS-1431 AC1 and AC2: a PEM private key block is a key only with 64 or more base64 characters in it.
+// DS-1431 AC1 and AC2, DS-1528 AC1: a PEM private key block is a key only where its body is a whole key
+// that parses. Every body that stands for a real key is generated here, never committed (DS-1528 AC5).
 const pem = (b) => ['-----BEGIN', 'RSA PRIVATE KEY-----'].join(' ') + `\n${b}\n` + ['-----END', 'RSA PRIVATE KEY-----'].join(' ');
-const keyBody = `MII${body}${body}${body}`.slice(0, 64);
-const bigBody = [keyBody, keyBody, `${keyBody.slice(0, 20)}==`].join('\n');
+const bodyOf = (p) => p.split('\n').slice(1, -1).join('\n');
+const RSA = rsaKey();
+const bigBody = bodyOf(pemOf(RSA, 'pkcs1'));
+const bodyLines = bigBody.split('\n');
+const shapedBody = `MII${body}${body}${body}`.slice(0, 64);
 t('DS-1431 AC1 a placeholder PEM body (CI_PLACEHOLDER) gives nothing', keyPrefixesIn(pem('CI_PLACEHOLDER')), []);
-t('DS-1431 AC1 a PEM body of under 64 base64 characters gives nothing', keyPrefixesIn(pem(keyBody.slice(0, 63))), []);
 t('DS-1431 AC1 an empty PEM block, or a long one of placeholder words, gives nothing',
   [keyPrefixesIn(pem('')), keyPrefixesIn(pem(`${'CI_PLACEHOLDER_'.repeat(10)}`))], [[], []]);
-t('DS-1431 AC2 a PEM body of 64 base64 characters gives private key', keyPrefixesIn(pem(keyBody)), ['private key']);
-t('DS-1431 AC2 a real-sized PEM body, an encrypted one with its headers, one with no END and one written with \\n each give private key',
-  [keyPrefixesIn(pem(bigBody)), keyPrefixesIn(pem(`Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,ABCDEF0123456789\n\n${bigBody}`)),
-    keyPrefixesIn(pem(bigBody).split('-----END')[0]), keyPrefixesIn(pem(bigBody).replace(/\n/g, '\\n'))],
+t('DS-1528 AC1 a body of base64 characters that decodes to no key gives nothing, whatever its length',
+  [keyPrefixesIn(pem(shapedBody)), keyPrefixesIn(pem([shapedBody, shapedBody, shapedBody].join('\n'))), keyPrefixesIn(pem('/home/ci/studia/web/desk/bin'.repeat(4)))], [[], [], []]);
+t('DS-1528 AC1 a real key cut short gives nothing, with its END line or without',
+  [keyPrefixesIn(pem(bodyLines.slice(0, 10).join('\n'))), keyPrefixesIn(pem(bodyLines.slice(0, -1).join('\n')).split('-----END')[0]),
+    keyPrefixesIn(pem([...bodyLines.slice(0, 5), '[... 15 lines ...]', ...bodyLines.slice(20)].join('\n')))], [[], [], []]);
+t('DS-1431 AC2 a real PEM body, one with no END, the same with text printed after it and one written with \\n each give private key',
+  [keyPrefixesIn(pem(bigBody)), keyPrefixesIn(pem(bigBody).split('-----END')[0]), keyPrefixesIn(`${pem(bigBody).split('-----END')[0]}exit code 0\nNext, the tests`),
+    keyPrefixesIn(pem(bigBody).replace(/\n/g, '\\n'))],
   [['private key'], ['private key'], ['private key'], ['private key']]);
+const locked = { cipher: 'aes-128-cbc', passphrase: 'x' };
+t('DS-1528 AC1 a passphrase-protected key, PKCS1 and SEC1 with their headers and PKCS8, still gives private key, printed by grep -n too',
+  [pemOf(RSA, 'pkcs1', locked), pemOf(ecKey(), 'sec1', locked), pemOf(RSA, 'pkcs8', locked), pemOf(edKey(), 'pkcs8', locked)]
+    .map((p) => [keyPrefixesIn(p), keyPrefixesIn(p.split('\n').map((l, i) => `certs/k.pem:${i + 1}:${l}`).join('\n'))]),
+  Array(4).fill([['private key'], ['private key']]));
+t('DS-1528 AC1 a passphrase-protected PKCS8 key cut short gives nothing',
+  keyPrefixesIn(pemOf(RSA, 'pkcs8', locked).split('\n').toSpliced(6, 5).join('\n')), []);
+t('DS-1528 AC1 encrypted headers over a placeholder give nothing',
+  keyPrefixesIn(pem(`Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,${'0123456789ABCDEF'.repeat(2)}\n\nCI_PLACEHOLDER`)), []);
+t('DS-1528 AC1 encrypted headers over lines of filler, or an encrypted PKCS8 body with no algorithm and ciphertext in it, give nothing',
+  [pem(`Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,${'0'.repeat(32)}\n\n${'A'.repeat(64)}\n${'A'.repeat(64)}`),
+    ...[Buffer.concat([Buffer.from([0x30, 0x40]), Buffer.alloc(64)]).toString('base64'), 'MASKED_FOR_SECURITY'].map((b) => pem(b).replaceAll('RSA PRIVATE', 'ENCRYPTED PRIVATE'))].map(keyPrefixesIn),
+  [[], [], []]);
+const ssh = opensshPem();
+t('DS-1528 AC1 an OpenSSH key, which node does not parse, gives private key whole and nothing cut short',
+  [keyPrefixesIn(ssh), keyPrefixesIn(ssh.replace(/\n/g, '\\n')), keyPrefixesIn([...ssh.split('\n').slice(0, 4), ssh.split('\n').at(-1)].join('\n'))],
+  [['private key'], ['private key'], []]);
 t('DS-1431 AC2 a placeholder block before a real one still gives private key', keyPrefixesIn(`${pem('CI_PLACEHOLDER')}\n${pem(bigBody)}`), ['private key']);
 const ciYml = join(state, 'AA-70.log');
 writeFileSync(ciYml, toolUse('toolu_ci', 'Read', { file_path: '/w/.github/workflows/ci.yml' })
@@ -227,7 +272,7 @@ const realPem = join(state, 'AA-71.log');
 writeFileSync(realPem, assistant(pem(bigBody)));
 t('DS-1431 AC2 a session holding a real PEM key still asks, as today',
   [scanSession({ stateDir: state, key: 'AA-71', session: 'pem1', log: realPem, ask })?.prefixes, asks.length,
-    asks.at(-1)?.includes('has a key in its transcript, starting "private key"'), asks.at(-1)?.includes(keyBody.slice(3, 9))],
+    asks.at(-1)?.includes('has a key in its transcript, starting "private key"'), asks.at(-1)?.includes(bodyLines[1].slice(0, 6))],
   [['private key'], before + 1, true, false]);
 
 // What is recorded of a session in worktree `root` that printed `text`: its exposure line's `committed`,
@@ -242,7 +287,6 @@ const verdict = (text, { root, repo = null, began } = {}) => {
   return row.session !== key ? 'no row' : row.unchecked ? 'unchecked' : row.committed;
 };
 const call = (name, input, text, id = 'u') => toolUse(id, name, input) + resultOf(id, text);
-const swapCase = (s) => s.replace(/[A-Za-z]/g, (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()));
 
 // DS-1431 AC3: a key read from a file tracked in git at that content is committed in the repo, not leaked.
 const repo = join(state, 'repo');
@@ -254,7 +298,8 @@ writeFileSync(join(repo, 'changed.pem'), `${pem(bigBody)}\n`);
 g('add', '.');
 g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'keys');
 // A key no commit holds, in a tracked file.
-const uncommitted = pem(swapCase(keyBody));
+const keyBody = bodyOf(pemOf(rsaKey(), 'pkcs1'));
+const uncommitted = pem(keyBody);
 writeFileSync(join(repo, 'changed.pem'), `${uncommitted}\n`);
 const tracked = join(repo, 'config', 'deploy.pem');
 const readsCommitted = join(state, 'AA-72.log');
@@ -274,15 +319,123 @@ t('DS-1431 AC3 a key no commit holds, read from a tracked file changed since its
   [true, 1]);
 
 // DS-1431 review: a real key printed with something joined to each body line is still a key.
-const bodyLines = bigBody.split('\n');
 const shapes = [
   ['grep -n', bodyLines.map((l, i) => `certs/k.pem:${i + 2}:${l}`).join('\n')],
   ['a diff removing it', bodyLines.map((l) => `-${l}`).join('\n')],
+  ['a diff adding it', bodyLines.map((l) => `+${l}`).join('\n')],
+  ['a diff adding quoted source lines', bodyLines.map((l) => `+  "${l}\\n" +`).join('\n')],
+  ['one line with spaces for newlines', bodyLines.join(' ')],
+  ['CRLF lines', bodyLines.join('\r\n')],
+  ['JSON with its slashes escaped', bodyLines.join('\\n').replace(/\//g, '\\/')],
+  ['JSON with each + written as \\u002B', bodyLines.join('\\n').replace(/\+/g, '\\u002B')],
+  ['JSON inside a JSON string, each + and / written as \\\\u002b and \\\\u002f', bodyLines.join('\\\\n').replace(/\+/g, '\\\\u002b').replace(/\//g, '\\\\u002f')],
+  ['JSON with its newlines written as \\u000a', bodyLines.join('\\u000a')],
   ['Read line numbers', bodyLines.map((l, i) => `     ${i + 2}→${l}`).join('\n')],
   ['quoted source lines', bodyLines.map((l) => `  "${l}\\n" +`).join('\n')],
   ['a double-escaped \\n', bodyLines.join('\\\\n')],
+  ['gh run view --log', bodyLines.map((l, i) => `build\tRun step\t2026-12-11T10:00:${String(i).padStart(2, '0')}.1234567Z ${l}`).join('\n')],
+  ['docker logs -t', bodyLines.map((l) => `2026-12-11T10:00:00.123456789Z ${l}`).join('\n')],
+  ['a // comment', bodyLines.map((l) => `// ${l}`).join('\n')],
+  ['a line number and a space', bodyLines.map((l, i) => `${String(i + 2).padStart(6)} ${l}`).join('\n')],
 ];
 for (const [name, b] of shapes) t(`DS-1431 AC2 a PEM body printed as ${name} gives private key`, keyPrefixesIn(pem(b)), ['private key']);
+t('DS-1528 a whole key under another format\'s label gives private key', [pemOf(RSA, 'pkcs8'), pemOf(RSA, 'pkcs1'), pemOf(ecKey(), 'sec1'), pemOf(edKey(), 'pkcs8')]
+  .flatMap((p) => ['PRIVATE KEY', 'RSA PRIVATE KEY', 'EC PRIVATE KEY'].map((label) => keyPrefixesIn(p.replace(/(BEGIN|END) [A-Z ]*PRIVATE KEY/g, `$1 ${label}`)))),
+Array(12).fill(['private key']));
+// A diff whose BEGIN and END lines are unchanged context, and whose body swaps a `-`
+// placeholder for a whole key's `+` lines (or the other way round), still names the key.
+const swapDiff = (p, from, to) => {
+  const ls = p.trim().split('\n');
+  const keyLines = ls.slice(1, -1).map((l) => `${to}${l}`);
+  const swap = from === '-' ? [`-CI_PLACEHOLDER`, ...keyLines] : [...keyLines, `+CI_PLACEHOLDER`];
+  return [`diff --git a/k.pem b/k.pem`, `@@ -1,3 +1,${ls.length} @@`, ` ${ls[0]}`, ...swap, ` ${ls.at(-1)}`].join('\n');
+};
+for (const [name, p] of [['Ed25519', pemOf(edKey(), 'pkcs8')], ['RSA', pemOf(rsaKey(), 'pkcs1')], ['OpenSSH', opensshPem()]]) {
+  t(`DS-1528 a diff adding a whole ${name} key in place of a placeholder gives private key`, keyPrefixesIn(swapDiff(p, '-', '+')), ['private key']);
+  t(`DS-1528 a diff removing a whole ${name} key for a placeholder gives private key`, keyPrefixesIn(swapDiff(p, '+', '-')), ['private key']);
+}
+// The same swap printed by a Read of the .patch, `cat -n`, `grep -n` or a log still names it.
+const printings = [
+  ['Read line numbers', (l, i) => `${String(i + 1).padStart(6)}→${l}`],
+  ['cat -n', (l, i) => `${String(i + 1).padStart(6)}\t${l}`],
+  ['grep -n', (l, i) => `x.patch:${i + 1}:${l}`],
+  ['grep -n on one file', (l, i) => `${i + 1}:${l}`],
+  ['grep -n on a path holding dash, digits, dash', (l, i) => `DS-1528-fix.patch:${i + 1}:${l}`],
+  ['grep -n on a path holding a space', (l, i) => `my dir/x.patch:${i + 1}:${l}`],
+  ['grep -n on a path holding dash, digits, dash and a space', (l, i) => `DS-1528- fix.patch:${i + 1}:${l}`],
+  ['grep -n -C on a path holding dash, digits, dash and a space', (l, i) => `DS-1528- fix.patch${l[0] === '+' || l[0] === '-' ? ':' : '-'}${i + 1}${l[0] === '+' || l[0] === '-' ? ':' : '-'}${l}`],
+  ['grep -n on a path holding colon, digits, colon and a space', (l, i) => `a:12: b.patch:${i + 1}:${l}`],
+  ['grep -n -C, context lines with dashes', (l, i) => `DS-1528-fix.patch${l[0] === '+' || l[0] === '-' ? ':' : '-'}${i + 1}${l[0] === '+' || l[0] === '-' ? ':' : '-'}${l}`],
+  ['docker logs -t', (l) => `2026-12-11T10:00:00.123456789Z ${l}`],
+  ['grep -r with no line numbers', (l) => `x.patch:${l}`],
+  ['grep -r -A with no line numbers', (l) => `x.patch-${l}`],
+  ['grep -r -C on an absolute path', (l) => `/home/ci/studia-web/x.patch${l[0] === '+' || l[0] === '-' ? ':' : '-'}${l}`],
+  ['grep -Z', (l) => `x.patch\0${l}`],
+  ['git diff --color', (l) => (/^[+-]/.test(l) ? `\x1b[3${l[0] === '+' ? 2 : 1}m${l[0]}\x1b[m\x1b[3${l[0] === '+' ? 2 : 1}m${l.slice(1)}\x1b[m` : l)],
+  ['git diff --word-diff', (l) => (l[0] === '+' ? `{+${l.slice(1)}+}` : l[0] === '-' ? `[-${l.slice(1)}-]` : l.slice(1))],
+  ['git log -p --graph', (l) => `| * ${l}`],
+  ['a merge\'s combined diff', (l) => (l[0] === ' ' ? ` ${l}` : `${l[0]}${l}`)],
+  ['git blame', (l, i) => `1a2b3c4d (Ben Lee 2026-12-11 10:00:00 +0000 ${i + 1}) ${l}`],
+  ['a // comment with no space', (l) => `//${l}`],
+  // A run as wide as the key's own lines on every line.
+  ['grep -r on a path whose first 64 characters are letters and slashes', (l) => `${'home/ci/'.repeat(8)}.patch:${l}`],
+  ['a 64-digit hash before each line', (l, i) => `${String(i).padStart(64, '0a1b2c3d')} ${l}`],
+  ['a 64-digit hash after each line', (l, i) => `${l} ${String(i).padStart(64, '0a1b2c3d')}`],
+  ['a 64-digit hash before and after each line', (l, i) => `${String(i).padStart(64, '0a1b2c3d')} ${l} ${String(i).padStart(64, '4e5f6a7b')}`],
+];
+const swapKey = pemOf(rsaKey(), 'pkcs1');
+for (const [name, f] of printings) {
+  for (const [from, to] of [['-', '+'], ['+', '-']]) {
+    t(`DS-1528 a diff swapping a whole key ${from === '-' ? 'in for' : 'out for'} a placeholder printed as ${name} gives private key`,
+      keyPrefixesIn(swapDiff(swapKey, from, to).split('\n').map(f).join('\n')), ['private key']);
+  }
+}
+// No list of printings is whole, so what is before a line must not matter. Every kind of
+// key, swapped either way, is named after 60 prefixes of any characters, each ending in one base64 has not;
+// the same body with a line missing, or with none of the key, never is. Seeded, so a failure repeats.
+{
+  let seed = 1528;
+  const rand = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor((seed / 2147483648) * n); };
+  const any = 'abcXYZ0189/+=-:._ |()#>@~,\t→', last = '-: .|)#>@~\t→';
+  const some = (chars, n) => Array.from({ length: n }, () => chars[rand(chars.length)]).join('');
+  const prefixesTried = Array.from({ length: 60 }, () => `${some(any, rand(30))}${some(last, 1)}`);
+  const named = (text) => prefixesTried.filter((p) => keyPrefixesIn(text.split('\n').map((l) => p + l).join('\n')).includes('private key')).length;
+  for (const [name, p] of [['RSA PKCS1', swapKey], ['RSA PKCS8', pemOf(RSA, 'pkcs8')], ['EC SEC1', pemOf(ecKey(), 'sec1')], ['EC PKCS8', pemOf(ecKey(), 'pkcs8')],
+    ['Ed25519', pemOf(edKey(), 'pkcs8')], ['OpenSSH', ssh], ['locked PKCS8', pemOf(RSA, 'pkcs8', locked)], ['locked PKCS1', pemOf(RSA, 'pkcs1', locked)]]) {
+    t(`DS-1528 an ${name} key swapped in or out for a placeholder is named whatever is printed before each line`,
+      [named(swapDiff(p, '-', '+')), named(swapDiff(p, '+', '-'))], [60, 60]);
+  }
+  const short = swapKey.split('\n').toSpliced(9, 1).join('\n');
+  t('DS-1528 a key with a line missing, or a placeholder swapped for another, is not named whatever is printed before each line',
+    [named(swapDiff(short, '-', '+')), named(swapDiff(pem('NEW_PLACEHOLDER'), '-', '+'))], [0, 0]);
+}
+// A first line both sides share (every Ed25519 OpenSSH key's is the same), over an old body as wide as the key.
+t('DS-1528 a diff whose first body line is unchanged names the key that replaces an old body of the same width', [ssh, swapKey].map((p) => {
+  const ls = p.split('\n');
+  const old = Array(3).fill(`-${'Ab1/'.repeat(18).slice(0, ls[1].length)}`);
+  return keyPrefixesIn([ls[0], ls[1], ...old, ...ls.slice(2, -1).map((l) => `+${l}`), ls.at(-1)].map((l) => `x.patch-${l}`).join('\n'));
+}), [['private key'], ['private key']]);
+// A passphrase-encrypted PKCS#1 or SEC1 key swapped in for a multi-line placeholder.
+const swapLocked = (p) => {
+  const ls = p.trim().split('\n');
+  return [` ${ls[0]}`, '-CI_PLACEHOLDER', '-CI_PLACEHOLDER_TWO', ...ls.slice(1, -1).map((l) => `+${l}`), ` ${ls.at(-1)}`].join('\n');
+};
+t('DS-1528 a diff swapping a passphrase-encrypted PKCS1 or SEC1 key in for a multi-line placeholder gives private key',
+  [pemOf(rsaKey(), 'pkcs1', locked), pemOf(ecKey(), 'sec1', locked)].map((p) => keyPrefixesIn(swapLocked(p))), [['private key'], ['private key']]);
+// A body that never ends (no END line, then a long log) is read in good time, a key cut short at its top.
+{
+  const long = `${swapKey.split('\n').slice(0, 5).join('\n')}\n${Array.from({ length: 20000 }, (_, i) => `${'0123456789abcdef'.repeat(4)}  src/MIIE/MAP_${i}.mjs`).join('\n')}`;
+  const began = Date.now();
+  t('DS-1528 a cut-short key over a long log is not named, in under 10 seconds', [keyPrefixesIn(long), Date.now() - began < 10000], [[], true]);
+}
+// Passphrase headers over and over after one BEGIN line, with no ciphertext, are read in good time.
+{
+  const headers = pem(`Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,${'0123456789ABCDEF'.repeat(2)}\n`.repeat(400));
+  const began = Date.now();
+  t('DS-1528 passphrase headers repeated 400 times with no ciphertext give nothing, in under 2 seconds', [keyPrefixesIn(headers), Date.now() - began < 2000], [[], true]);
+}
+t('DS-1528 a diff swapping one placeholder for another gives nothing',
+  keyPrefixesIn(pem(['-OLD_PLACEHOLDER', '+NEW_PLACEHOLDER'].join('\n'))), []);
 t('DS-1431 AC1 a placeholder body printed as grep -n or quoted still gives nothing',
   [keyPrefixesIn(pem('k.pem:2:CI_PLACEHOLDER')), keyPrefixesIn(pem('"CI_PLACEHOLDER\\n" +'))], [[], []]);
 
@@ -357,7 +510,7 @@ t('DS-1431 AC2 a real key printed by grep -n with absolute paths still gives pri
 
 // F2: a committed file whose key was swapped for another of the same kind, read, then put back is not
 // committed: the key that was read must be the one in HEAD.
-const otherBody = [`${body}${body}${body}`.slice(0, 64).split('').reverse().join(''), keyBody.split('').reverse().join('')].join('\n');
+const otherBody = bodyOf(pemOf(rsaKey(), 'pkcs1'));
 const swapped = join(repo, 'fixture.pem');
 writeFileSync(swapped, `${pem(otherBody)}\n`);
 g('add', 'fixture.pem');
@@ -370,8 +523,8 @@ writeFileSync(swapLog, init('rd4', repo) + toolUse('toolu_s', 'Read', { file_pat
 scanSession({ stateDir: state, key: 'AA-75', session: 'rd4', log: swapLog, ask });
 t('DS-1431 AC3 that read is asked as a leak, and the ask holds none of the key',
   [asks.at(-1)?.includes('Rotate it, then find how it reached the worker'), asks.at(-1)?.includes('committed in the repo'),
-    [swapCase(keyBody).slice(0, 16), otherBody.slice(0, 16)].some((b) => asks.at(-1)?.includes(b)),
-    readFileSync(keyScanPath(state), 'utf8').includes(swapCase(keyBody).slice(0, 16))], [true, false, false, false]);
+    [keyBody.split('\n')[1].slice(0, 16), otherBody.split('\n')[1].slice(0, 16)].some((b) => asks.at(-1)?.includes(b)),
+    readFileSync(keyScanPath(state), 'utf8').includes(keyBody.split('\n')[1].slice(0, 16))], [true, false, false, false]);
 
 // AC3: a Bash command that prints one file is a file read too.
 t('DS-1431 AC3 fileRead takes one plain read of one file, and nothing else',
@@ -420,6 +573,51 @@ scanSession({ stateDir: state, key: 'AA-78', session: 'rd6', log: tokLog, ask })
 t('DS-1431 AC3 that read is asked as a leak, holding none of either token',
   [asks.at(-1)?.includes('Rotate it, then find how it reached the worker'), asks.at(-1)?.includes('committed in the repo'),
     [leakedTok, fixtureTok, 'Zy8xWv6uTs'].some((x) => asks.at(-1)?.includes(x))], [true, false, false]);
+
+// DS-1528 AC4: each kind of real key, however it is printed, is still named.
+const EC = ecKey();
+const ED = edKey();
+const PK = ['private key'];
+const ACCOUNT = ['private key', 'service account'];
+const numbered = (text, prefix) => text.split('\n').map((l, i) => `${prefix(i + 1)}${l}`).join('\n');
+for (const [name, p] of [['RSA 2048 PKCS1', pemOf(RSA, 'pkcs1')], ['RSA 2048 PKCS8', pemOf(RSA, 'pkcs8')], ['EC P-256 SEC1', pemOf(EC, 'sec1')],
+  ['EC P-256 PKCS8', pemOf(EC, 'pkcs8')], ['Ed25519 PKCS8', pemOf(ED, 'pkcs8')]]) {
+  const escaped = JSON.stringify(p);
+  t(`DS-1528 AC4 an ${name} key printed raw, JSON-escaped once and twice, by grep -n and by Read gives private key`,
+    [p, escaped, JSON.stringify(escaped), numbered(p, (n) => `certs/k.pem:${n}:`), numbered(p, (n) => `     ${n}→`), numbered(p, (n) => `${n}\t`)].map(keyPrefixesIn),
+    Array(6).fill(PK));
+  const account = { type: 'service_account', project_id: 'p', private_key_id: '0a1b', private_key: `${p}\n`, client_email: 'a@p.iam.gserviceaccount.com' };
+  const pretty = JSON.stringify(account, null, 2);
+  const sorted = JSON.stringify(Object.fromEntries(Object.entries(account).sort(([a], [b]) => (a < b ? -1 : 1))));
+  t(`DS-1528 AC4 a service account holding an ${name} key, pretty, on one line, with its type last, JSON-escaped and by grep -n, gives service account too`,
+    [pretty, JSON.stringify(account), sorted, JSON.stringify(pretty), numbered(pretty, (n) => `gcp/sa.json:${n}:`)].map(keyPrefixesIn), Array(5).fill(ACCOUNT));
+}
+// DS-1528 AC2: the type alone, beside a private_key that is no key, or in another object, is no service account.
+const typeOnly = { type: 'service_account', project_id: 'p' };
+t('DS-1528 AC2 a service account type with no private_key, or one holding a placeholder, gives nothing',
+  [keyPrefixesIn(JSON.stringify(typeOnly)), keyPrefixesIn(JSON.stringify({ ...typeOnly, private_key: 'abc' })),
+    keyPrefixesIn(JSON.stringify({ ...typeOnly, private_key: pem('CI_PLACEHOLDER') }))], [[], [], []]);
+t('DS-1528 AC2 a real key outside the service account\'s private_key is a private key only',
+  [keyPrefixesIn(`${JSON.stringify(typeOnly)}\n${pem(bigBody)}`), keyPrefixesIn(JSON.stringify([typeOnly, { private_key: pem(bigBody) }]))], [PK, PK]);
+
+// DS-1528 AC3: what a worker on the scanner prints of its own files is no key: whole, numbered as Read and
+// grep do, as a diff, as an edit's input, and any part of one (sed, head, a Read with an offset).
+const ROOT = join(import.meta.dirname, '..');
+for (const file of ['tests/test_key_scan.mjs', 'desk/bin/env-secrets.mjs', 'desk/bin/pass/key-scan.mjs']) {
+  const src = readFileSync(join(ROOT, file), 'utf8');
+  const lines = src.split('\n');
+  const parts = [src];
+  for (let i = 0; i < lines.length; i += 20) parts.push(lines.slice(i, i + 40).join('\n'));
+  const printed = parts.flatMap((p) => [p, JSON.stringify(p), numbered(p, (n) => `${n}\t`), numbered(p, (n) => `${join(ROOT, file)}:${n}:`),
+    numbered(p, (n) => `${file}-${n}-`), numbered(p, () => '+'), numbered(p, () => '-')]);
+  const matches = lines.filter((l) => /PRIVATE|private|service_account|BEGIN/.test(l));
+  t(`DS-1528 AC3 ${file} read, grepped, diffed or edited gives nothing`,
+    [...new Set([...printed, matches.join('\n'), numbered(matches.join('\n'), (n) => `${file}:${n}:`)].flatMap(keyPrefixesIn))], []);
+}
+// DS-1528 AC5: no tracked file holds a PEM body that is a key.
+const trackedFiles = execFileSync('git', ['-C', ROOT, 'grep', '-lI', '-e', 'PRIVATE KEY-----'], { encoding: 'utf8' }).trim().split('\n');
+t('DS-1528 AC5 no file tracked in this repo holds a private key', [trackedFiles.length > 0,
+  trackedFiles.filter((f) => keyPrefixesIn(readFileSync(join(ROOT, f), 'utf8')).some((p) => ACCOUNT.includes(p)))], [true, []]);
 
 // DS-1589: a placeholder is no key: too short, one unit over and over, characters in order, few different
 // ones, plain words, or a service account with no key in it.
@@ -501,8 +699,16 @@ t('DS-1589 AC2 a session that read tests/test_env_secrets.mjs raises no ask',
     [bash('grep -rn KEY tests', grepped), bash('grep -rn KEY tests | head -5', grepped), bash('grep -rn --color KEY tests', grepped.replace(FIXTURE, `\x1b[31m${FIXTURE}\x1b[m`))],
     [true, true, true]);
   t('DS-1191 and its ask says so', [asks.at(-1)?.includes('It is committed in the repo, not leaked to the worker'), asks.at(-1)?.includes('`, a key committed in the repo ("')], [true, true]);
+  // The lookup reads a body as the namer does: its marks and escapes are no part of the key.
+  const printedAs = (b, f) => pem(b).split('\n').map((l) => (l.startsWith('-----') ? l : f(l))).join('\n');
+  const marks = [(l) => `{+${l}+}`, (l) => `[-${l}-]`, (l) => `\x1b[32m+\x1b[m\x1b[32m${l}\x1b[m`, (l) => `\\u001b[31m${l}\\u001b[m`,
+    (l) => l.replace(/\+/g, '\\u002B').replace(/\//g, '\\/')];
+  t('DS-1528 a committed key printed by a word diff, in colour or with its characters escaped is committed; a key in no commit printed so is a leak',
+    marks.map((f) => [bash('git diff', printedAs(bigBody, f)), bash('git diff', printedAs(otherBody, f))]), Array(marks.length).fill([true, false]));
   t('DS-1589 a placeholder PEM body printed beside a committed key leaves it committed, filler alone or after a real-looking start',
     [pem('A'.repeat(256)), pem(`MIIEvQIBADANBgkqhkiG9w0BAQEFAASC${'A'.repeat(200)}`)].map((p) => bash('grep -rn KEY tests; cat k.pem', `${grepped}\n${p}`)), [true, true]);
+  t('DS-1528 a PEM body that decodes to no key, or a service account type with no key, printed beside a committed key leaves it committed',
+    [pem([shapedBody, shapedBody].join('\n')), '{"type": "service_account", "private_key": "abc"}'].map((p) => bash('grep -rn KEY tests; cat x', `${grepped}\n${p}`)), [true, true]);
   t('DS-1191 a grep of the BEGIN line alone, with no END line after it, is judged by the key under it, not by what was printed next',
     bash('grep -A3 BEGIN k.pem; ls', `${pem(bigBody).split('\n-----END')[0]}\n--\nSomeOther1IdentifierPrintedByTheNextCommand\n`), true);
   writeFileSync(join(wt, 'tests', 'a.mjs'), `const KEY = '${FIXTURE}';\n// moved\n${source(bigBody)}`);
@@ -513,11 +719,21 @@ t('DS-1589 AC2 a session that read tests/test_env_secrets.mjs raises no ask',
     scan('Edit', edit, `1→export const KEY = '${FIXTURE}';`, { top: { oldString: edit.old_string, newString: edit.new_string, originalFile: grepped } }), true);
   t('DS-1191 a key only an earlier pushed commit holds, printed by git log -p, is committed; with no checkout at all to look in it is not',
     [bash('git log -p', `-const KEY = '${OLD}';`), bash('git log -p', `-const KEY = '${OLD}';`, { repo: null, root: null })], [true, false]);
+  const GONE_BINARY = fake('b5N6m7', 'Q8w9E1', 'r2T3y4'), KEPT_BINARY = fake('c6V7b8', 'N9m1L2', 'k3J4h5');
+  commit(main, 'gone.bin', `\0\n${GONE_BINARY}\n`);
+  commit(main, 'gone.bin', '\0\n');
+  commit(main, 'kept.bin', `\0\n${KEPT_BINARY}\n`);
+  git(main, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  git(wt, 'reset', '-q', '--soft', 'origin/main');
+  t('the history search never diffs a binary file as text, which takes git tens of GB; a key in one at the last commit is still committed',
+    [bash('strings gone.bin', GONE_BINARY), bash('strings kept.bin', KEPT_BINARY)], [false, true]);
+  git(wt, 'reset', '-q', '--soft', 'HEAD~3');
   t('DS-1191 a committed key printed once the worktree is gone is found in the pushed commits', bash('grep -rn KEY .', grepped, { root: join(state, 'gone') }), true);
   t('DS-1191 a key in no commit is an exposure, beside a committed one or not, whatever printed it',
     [bash('printenv', `KEY=${LEAK}`), bash('grep -rn KEY . | head', `${grepped}\n.env:1:KEY=${LEAK}`), bash('cat k.pem | head', pem(otherBody))], [false, false, false]);
-  t('DS-1191 one that cannot be settled is unchecked: its worktree gone and in no pushed commit, or a PEM body with nothing shaped like a key',
-    [bash('printenv', `KEY=${LEAK}`, { root: join(state, 'gone') }), bash('grep BEGIN x', pem(Array(5).fill('someIdentifierOfNoCommit').join('\n')))], ['unchecked', 'unchecked']);
+  // DS-1528: a PEM body that decodes to no key is no key at all, so nothing is recorded for it.
+  t('DS-1191 one that cannot be settled is unchecked: its worktree gone and in no pushed commit; a PEM body of identifiers is no key',
+    [bash('printenv', `KEY=${LEAK}`, { root: join(state, 'gone') }), bash('grep BEGIN x', pem(Array(5).fill('someIdentifierOfNoCommit').join('\n')))], ['unchecked', 'no row']);
   t('DS-1191 a Read of a committed file the worker then changed is committed, judged from the pushed commits',
     scan('Read', { file_path: join(wt, 'tests', 'a.mjs') }, `     1→const KEY = '${FIXTURE}';`), true);
   // Round 4 of the review: a plain read of one file is judged by the key in it too.
@@ -537,10 +753,77 @@ t('DS-1589 AC2 a session that read tests/test_env_secrets.mjs raises no ask',
     [scan('Read', { file_path: join(wt, '.env') }, `KEY=${LEAK}`, { repo: state }), bash('printenv', `KEY=${LEAK}`, { repo: state })], ['unchecked', 'unchecked']);
 
   // A private key's body replaced, and replaced again, under a BEGIN line that stayed.
-  const body2 = swapCase(keyBody), body3 = `${body2.slice(32)}${body2.slice(0, 32)}`;
+  const body2 = bodyOf(pemOf(rsaKey(), 'pkcs1')), body3 = bodyOf(pemOf(rsaKey(), 'pkcs1'));
   for (const b of [body2, body3, 'none']) commit(main, 'tests/k.pem', `${pem(b)}\n`);
   git(main, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
   t('DS-1191 each body a committed private key had is found', [bash('git log -p', pem(body2)), bash('git log -p', pem(body3))], [true, true]);
+
+  // Every Ed25519 key starts with the same 21 characters. One whose own are cut short by escapes is not judged
+  // by those: `own` is in no commit, `theirs`, which shares its first 22, is.
+  const [edBody, edOther] = [edKey(), edKey()].map((k) => bodyOf(pemOf(k, 'pkcs8')).replace(/[+/]/g, 'x'));
+  for (const [name, char, written] of [['+ as \\u002B', '+', '\\u002B'], ['/ as \\/', '/', '\\/']]) {
+    const own = [...edBody].map((c, i) => ([22, 36, 50].includes(i) ? char : c)).join('');
+    const theirs = [...`${edBody.slice(0, 22)}${edOther.slice(22)}`].map((c, i) => ([30, 44].includes(i) ? char : c)).join('');
+    commit(main, 'tests/ed.pem', `${pem(theirs)}\n`);
+    git(main, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    t(`DS-1528 an Ed25519 key in no commit, each ${name}, is a leak beside a committed key with the same start, and that one printed so is committed`,
+      [own, theirs].map((b) => bash('cat k.json', pem(b.replaceAll(char, written)))), [false, true]);
+  }
+
+  // A key printed with no END line is looked for by its own text alone, never by what was printed after it:
+  // here a path whose escaped slashes make it one long run with a digit and letters of both cases.
+  const PATH = '\\/api\\/v1\\/WorkerHealth';
+  const [edPem, sshPem, edLeak] = [pemOf(edKey(), 'pkcs8'), opensshPem(), pemOf(edKey(), 'pkcs8')];
+  commit(main, 'tests/open.pem', `${edPem}\n${sshPem}\n`);
+  git(main, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  const open = (p) => p.split('\n-----END')[0];
+  t('DS-1528 a committed key printed with no END line, an escaped path after it on its last line or the next, is committed; a key in no commit printed so is a leak',
+    [`${open(edPem)} ${PATH}`, `${open(edPem)}\n${PATH}`, `${open(sshPem)}\n\n"url":"${PATH}"`, `${open(edLeak)}\n${PATH}`].map((p) => bash('cat k.json', p)),
+    [true, true, true, false]);
+  // A diff that swaps one key for another prints both in one body, under the BEGIN and END lines they share:
+  // each is looked up, so a key in no commit swapped in or out is a leak, and two committed keys are committed.
+  const lines = (p) => p.split('\n').slice(1, -1);
+  const swapped = (from, to) => [edPem.split('\n')[0], ...lines(from).map((l) => `-${l}`), ...lines(to).map((l) => `+${l}`), edPem.split('\n').at(-1)].join('\n');
+  const edPem2 = pemOf(edKey(), 'pkcs8');
+  commit(main, 'tests/open2.pem', `${edPem2}\n`);
+  git(main, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  t('DS-1528 a diff swapping a committed key for one in no commit is a leak, either way; swapping two committed keys is committed',
+    [swapped(edPem, edLeak), swapped(edLeak, edPem), swapped(edPem, edPem2)].map((p) => bash('git diff', p)), [false, false, true]);
+  // Two OpenSSH Ed25519 keys share their first line, which the diff prints once, as context; a committed
+  // PKCS#1 key swapped for one under a passphrase prints its headers and ciphertext, which open as no key.
+  const sshLeak = opensshPem();
+  const rotated = [sshPem.split('\n')[0], ` ${lines(sshPem)[0]}`, ...lines(sshPem).slice(1).map((l) => `-${l}`), ...lines(sshLeak).slice(1).map((l) => `+${l}`), sshPem.split('\n').at(-1)].join('\n');
+  const locked = rsaKey().export({ type: 'pkcs1', format: 'pem', cipher: 'aes-128-cbc', passphrase: 'not-a-secret' }).trim();
+  const relocked = [pem(bigBody).split('\n')[0], ...bigBody.split('\n').map((l) => `-${l}`), ...lines(locked).map((l) => `+${l}`), pem(bigBody).split('\n').at(-1)].join('\n');
+  t('DS-1528 a committed OpenSSH key rotated to one in no commit, or a committed key swapped for one under a passphrase, is a leak',
+    [lines(sshPem)[0] === lines(sshLeak)[0], bash('git diff', rotated), bash('git diff', relocked)], [true, false, false]);
+  // The same rotation of keys of more than TRIES lines, as RSA keys of 8192 bits are.
+  const [longPem, longLeak] = [opensshPem(undefined, 'c'.repeat(5000)), opensshPem(undefined, 'c'.repeat(5000))];
+  commit(main, 'tests/long.pem', `${longPem}\n`);
+  git(main, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  const longRotated = [longPem.split('\n')[0], ` ${lines(longPem)[0]}`, ...lines(longPem).slice(1).map((l) => `-${l}`), ...lines(longLeak).slice(1).map((l) => `+${l}`), longPem.split('\n').at(-1)].join('\n');
+  t('DS-1528 a committed OpenSSH key of more than 64 lines rotated to one in no commit is a leak',
+    [lines(longPem).length > 64, bash('git diff', longRotated)], [true, false]);
+  // Two keys under a passphrase, one rotated for the other: the diff prints their shared Proc-Type line and the
+  // blank line after the headers as context, each key's DEK-Info and ciphertext as its own lines.
+  const lockedOf = () => rsaKey().export({ type: 'pkcs1', format: 'pem', cipher: 'aes-128-cbc', passphrase: 'not-a-secret' }).trim();
+  const [kept, gone] = [lockedOf(), lockedOf()];
+  commit(main, 'tests/locked.pem', `${kept}\n`);
+  git(main, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  const parts = (p) => { const ls = lines(p); const blank = ls.indexOf(''); return { head: ls.slice(0, blank), body: ls.slice(blank + 1) }; };
+  const relockedBoth = (from, to) => [kept.split('\n')[0], ` ${parts(from).head[0]}`, `-${parts(from).head[1]}`, `+${parts(to).head[1]}`, ' ',
+    ...parts(from).body.map((l) => `-${l}`), ...parts(to).body.map((l) => `+${l}`), kept.split('\n').at(-1)].join('\n');
+  t('DS-1528 a key under a passphrase in no commit, rotated for a committed one, either way, is a leak',
+    [bash('git diff', relockedBoth(gone, kept)), bash('git diff', relockedBoth(kept, gone)), bash('cat k.pem', kept)], [false, false, true]);
+  // A key line that ends in `+`, printed by a diff: the next line's own `+` and that line are the key's text
+  // too, but no copy of the key holds them together. Keys are drawn until one has such a line.
+  const plusBody = Array.from({ length: 200 }, () => bodyOf(pemOf(rsaKey(), 'pkcs1'))).find((b) => b.split('\n').slice(0, -1).some((l) => l.endsWith('+')));
+  commit(main, 'tests/plus.mjs', source(plusBody));
+  git(main, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  t('DS-1528 a committed key with a line ending in + is committed printed by a diff, plain or in colour',
+    [(l) => `+${l}`, (l) => `\x1b[32m+\x1b[m\x1b[32m${l}\x1b[m`].map((f) => bash('git diff', printedAs(plusBody, f))), [true, true]);
+  t('DS-1528 the lookup takes nothing printed after a key with no END line',
+    keyMaterialIn(`${open(edPem)}\n${PATH} ${'aLongerIdentifier1ThanSixteen'}`).material.some((m) => /Worker|Health|Identifier/.test(m)), false);
 
   // A key that leaked to the worker, which then committed it: no proof that it is the repo's own.
   process.env.GIT_COMMITTER_DATE = SINCE;
@@ -559,12 +842,12 @@ t('DS-1589 AC2 a session that read tests/test_env_secrets.mjs raises no ask',
   t('DS-1191 a key in no commit, beside one only the worker\'s own commit holds, is recorded as leaked at its own time, the other as unchecked, in either order',
     [leakCall + openCall, openCall + leakCall].map(rowOf).map((r) => [r.leaked, r.times, r.committed, /grep/.test(r.unchecked), /printenv/.test(r.unchecked), keysOf(r), keysOf({ ...r, committed: true })]),
     Array(2).fill([['2026-12-02T01:00:00.000Z'], ['2026-12-02T02:00:00.000Z'], false, true, false, { leaked: ['2026-12-02T01:00:00.000Z'], open: ['2026-12-02T02:00:00.000Z'] }, { leaked: ['2026-12-02T01:00:00.000Z'], open: [] }]));
-  t('DS-1191 in one output a leaked key is a leak whatever is beside it: one only a later commit holds, or a PEM body with nothing shaped like a key',
+  t('DS-1191 in one output a leaked key is a leak whatever is beside it: one only a later commit holds, or a PEM block that is no key',
     [bash('cat x y', `KEY=${REAL}\nKEY=${LEAK}`), bash('cat x y', `KEY=${REAL}\n${pem(Array(5).fill('someIdentifierOfNoCommit').join('\n'))}`)], [false, false]);
   t('DS-1191 a leaked key in a message whose content is its text alone is a leak beside a committed one',
     verdict(call('Bash', { command: 'grep -rn KEY tests' }, grepped) + line({ type: 'user', message: { role: 'user', content: `use ${REAL}` } }), { root: wt, repo: main }), false);
   t('DS-1191 a committed key in a log that does not say when its session began is unchecked', bash('grep -rn KEY tests', grepped, { began: null }), 'unchecked');
-  t('DS-1191 no exposure line holds more of a key than its prefix', [FIXTURE, OLD, LEAK, REAL, keyBody].some((k) => readFileSync(exposureLog(state), 'utf8').includes(k.slice(3, 12))), false);
+  t('DS-1191 no exposure line holds more of a key than its prefix', [FIXTURE, OLD, LEAK, REAL, keyBody.split('\n')[1]].some((k) => readFileSync(exposureLog(state), 'utf8').includes(k.slice(3, 12))), false);
 }
 
 console.log(`key-scan: ${fails ? `${fails} failed` : 'all passed'}`);

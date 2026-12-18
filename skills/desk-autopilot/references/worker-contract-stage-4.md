@@ -7,7 +7,7 @@ typecheck, lint or build you run at any stage. It binds exactly as the core does
 
 ### First: every suite is locked and capped, because you are sharing one machine
 
-This rule is in `batch-notes.md` too, which gets reset. Where the two disagree, the stricter wins.
+Where `batch-notes.md` (which resets) disagrees, the stricter wins.
 
 **Cap it and lock it every time. Never the bare §4 Unit tests command.** Each item of
 `desk-env cmds test-cmd` (and `typecheck-cmd`, `integration-cmd`) is a `DIR<TAB>CMD` pair; run it
@@ -43,12 +43,12 @@ work, record each suite in your verification and the PR's Testing as `not run lo
 busy (<holder>); CI's required tests cover it`, print one `engineering` `AUTOPILOT_DECISION` naming
 them and the holder, and carry on. A typecheck or lint does the same. A started run is yours: fix what fails.
 
-The typecheck takes the same lock, so typecheck and tests never overlap. Screenshot capture uses
-`with-lock.sh browser`: a dev server plus Chromium is hundreds of MB, not ten GB, and should not
-queue behind a suite. **Never end your turn with a suite running in the background**: `claude -p`
+The typecheck takes the same lock: it never overlaps a suite. Screenshot capture uses
+`with-lock.sh browser` (a dev server plus Chromium, hundreds of MB), never queueing behind a suite. **Never end your turn with a suite running in the background**: `claude -p`
 kills it when the turn ends. A Stop hook blocks your first attempt to, naming the task; a second
 attempt ends the turn and your log records the rule as broken. A suite your tool timeout moved to the
-background is still yours: wait for it with `desk-wait.mjs`, above; stop a server with `TaskStop`.
+background is still yours: wait for it with `desk-wait.mjs`, above; stop a server with `TaskStop`. Only a
+`with-lock.sh` exit 76 parks on the lock, as it prints.
 
 **Before any heavy stage, read the right number:**
 
@@ -67,8 +67,8 @@ suites.** CI runs the full suites on every push regardless. Pre-push checks are 
 "Before every push": `~/.claude/desk/bin/with-lock.sh tsc -- bash scripts/desk/pre-push.sh --head`
 where `desk-env cmds pre-push-checks` prints items, or if absent each `desk-env cmds pre-push-checks` item, locked, all passed.
 **Where it prints nothing**, run `~/.claude/desk/bin/with-lock.sh tsc --cwd <DIR> -- <typecheck CMD>` per
-`desk-env cmds typecheck-cmd` item, then `~/.claude/desk/bin/with-lock.sh tsc --cwd <DIR> -- <lint CMD>`
-per `lint-cmd` item. `desk-env test-scope` picks the tests from your branch's changes since the merge base with
+`desk-env cmds typecheck-cmd` item, then `~/.claude/desk/bin/with-lock.sh tsc --cwd <DIR> -- <CMD> <FILES>`
+per line `desk-env lint-scope --push` prints. `desk-env test-scope` picks the tests from your branch's changes since the merge base with
 `origin/<default>`, untracked files included:
 
 ```bash
@@ -87,8 +87,8 @@ Never narrow a `full`, and say the scope and reason in the PR's Testing.
 
 **Where your briefing has a `Baseline checks` section**, the batch base already has typecheck or
 lint errors, recorded by the orchestrator. Run `desk-env baseline typecheck` and `desk-env baseline
-lint` from your worktree in place of §4 Typecheck and Lint (`desk-env cmds typecheck-cmd`, `desk-env cmds lint-cmd`): each runs the same items under the same
-locks and fails only on errors your branch adds, in any file, naming each (`FAIL`, then
+lint` (`--push` before a push) in place of §4 Typecheck and Lint: each runs §4 Typecheck, or
+what `desk-env lint-scope` (`--push`) prints, under the same locks and fails only on errors your branch adds, in any file, naming each (`FAIL`, then
 `file:line  rule  message`). A `FULL` line means the output could not be read and that check ran in full:
 say so in the PR's Testing. Never fix a recorded error your ticket does not need, and never edit a
 file outside your ticket to clear one. With no such section, check as above.

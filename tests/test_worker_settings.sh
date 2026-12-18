@@ -80,6 +80,8 @@ check "DS-339 AC1 the worker's resume file in the state dir is writable" 'allows
 check "its review results folder in the state dir is writable, and no other ticket's" 'allows "Edit(/$T/state/reviews/fix-thing/**)" && ! allows "Edit(/$T/state/reviews/**)"'
 check "DS-1089 AC1 review-misses.mjs allowed with any arguments, bare and through node" \
   'allows "Bash(node $B/review-misses.mjs:*)" && allows "Bash($B/review-misses.mjs:*)"'
+check "review-fingerprint.mjs allowed with any arguments, bare and through node" \
+  'allows "Bash(node $B/review-fingerprint.mjs:*)" && allows "Bash($B/review-fingerprint.mjs:*)"'
 check "DS-1089 AC2 the Unit tests item runs under the test lock with its arguments, in each spelling" \
   'allows "Bash($B/with-lock.sh test bash tests/run.sh:*)" && allows "Bash($B/with-lock.sh test -- bash tests/run.sh:*)" && allows "Bash($B/with-lock.sh test --cwd . -- bash tests/run.sh:*)" && allows "Bash($B/with-lock.sh test --cwd $T/repo -- bash tests/run.sh:*)"'
 check "DS-1089 AC2 the test lock probe is allowed exactly, in each spelling" \
@@ -121,7 +123,7 @@ check "pre-push none: no pre-push rule"                   '[ $rc -eq 0 ] && ! al
 STAGE4="$SRC/skills/desk-autopilot/references/worker-contract-stage-4.md"
 contract_cmds(){ awk '/^\*\*Before you push, run the pre-push checks/,/^$/' "$STAGE4" | tr '\n' ' ' \
   | grep -oE '`~/\.claude/desk/bin/with-lock\.sh [^`]*`' | tr -d '`' \
-  | sed -e "s#^~/\.claude/desk/bin#$B#" -e 's#<DIR>#.#' -e 's#<typecheck CMD>#pnpm typecheck#' -e 's#<lint CMD>#pnpm lint#'; }
+  | sed -e "s#^~/\.claude/desk/bin#$B#" -e 's#<DIR>#.#' -e 's#<typecheck CMD>#pnpm typecheck#' -e 's#<CMD> <FILES>#pnpm lint src/a.ts#'; }
 all_run(){ local n=0 c; while IFS= read -r c; do [ -n "$c" ] || continue; runs "$c" || { out="refused: $c"; return 1; }; n=$((n+1)); done; [ "$n" -ge "$1" ]; }
 PMROW='`pnpm`' settings '`bash tests/run.sh`' '| Pre-push checks | `pnpm format:check` |
 | Typecheck | `pnpm typecheck` |' '| Lint | `pnpm lint` |'
@@ -174,6 +176,18 @@ check "DS-395 AC1 related.sh row: allowed bare and under the test lock" \
 check "DS-395 AC1 related.sh row: no CONFIG_WARN"           '[[ "$out" != *CONFIG_WARN* ]]'
 settings '`bash tests/run.sh`' "| Related tests | \`bash -c 'bash tests/run.sh \$(node tests/scope_sections.mjs --json)'\` |"
 check "DS-395 the compound row warns and is not allowed"   '[ $rc -eq 0 ] && [[ "$out" == *"CONFIG_WARN: §4 Related tests item \"bash -c"*"is a compound or env-prefixed shell command"* ]] && ! jq -e ".permissions.allow[] | select(test(\"scope_sections\"))" "$T/ws.json" >/dev/null'
+
+# A Timezone tests item runs only under the test lock with exactly its own zone, never as a TZ= prefix.
+PMROW='`pnpm`' settings '`pnpm jest`' '| Timezone tests | `UTC: pnpm jest` `America/New_York: apps/web: pnpm jest` |'
+check "DS-1605 AC2 each zone item runs under the test lock with --tz, in each spelling" \
+  '[ $rc -eq 0 ] && [[ "$out" != *CONFIG_WARN* ]] && runs "$B/with-lock.sh test --tz UTC pnpm jest src/a.test.ts" && runs "$B/with-lock.sh test --tz UTC --cwd . -- pnpm jest" \
+     && runs "$B/with-lock.sh test --tz America/New_York --cwd apps/web -- pnpm jest --maxWorkers=2" && runs "$B/with-lock.sh test --tz America/New_York --cwd $T/repo/apps/web -- pnpm jest"'
+check "DS-1605 AC2 a zone runs only its own item, and never as a prefix or bare" \
+  '! runs "$B/with-lock.sh test --tz Europe/London pnpm jest" && ! runs "$B/with-lock.sh test --tz America/New_York pnpm jest" \
+     && ! runs "TZ=America/New_York pnpm jest" && ! runs "$B/with-lock.sh test --tz UTC pnpm test" && ! jq -e ".permissions.allow[] | select(test(\"^Bash\\\\(TZ=\"))" "$T/ws.json" >/dev/null'
+PMROW='`pnpm`' settings '`pnpm jest`' '| Timezone tests | `Mars/Olympus: pnpm jest` `UTC: TZ=UTC pnpm jest` |'
+check "DS-1605 an unknown zone or an env-prefixed item warns and is not allowed" \
+  '[ $rc -eq 0 ] && [[ "$out" == *"CONFIG_WARN: §4 Timezone tests item \"Mars/Olympus: pnpm jest\""* ]] && [[ "$out" == *"item \"UTC: TZ=UTC pnpm jest\" is a compound or env-prefixed"* ]] && ! jq -e ".permissions.allow[] | select(test(\"--tz\"))" "$T/ws.json" >/dev/null'
 
 # A workspace no §4 item runs is tested through test-scope's `desk-env workspace-test <dir>` suite line,
 # which reads the workspace at run time, so one the worker adds after spawn runs too: it is allowed under
@@ -833,7 +847,7 @@ check "DS-1548 pr-body.mjs naming a §4 Worker read-only repo is refused, and th
 DESK_BIN_CALLS=()
 while IFS= read -r l; do DESK_BIN_CALLS+=("${l//<desk bin>/$B}"); done < <(grep -h '^node <desk bin>/' "$SRC"/skills/desk-review/references/*.md)
 settings '`bash tests/run.sh`' '' "$(rows3 pr-self-review-comment=yes codex-review=yes)"
-check "issue-1559 desk-review's three <desk bin> calls are read (${#DESK_BIN_CALLS[@]})" '[ "${#DESK_BIN_CALLS[@]}" -eq 3 ]'
+check "issue-1559 desk-review's four <desk bin> calls are read (${#DESK_BIN_CALLS[@]})" '[ "${#DESK_BIN_CALLS[@]}" -eq 4 ]'
 check "issue-1559 each <desk bin> call, resolved, is allowed to a worker" 'ok "${DESK_BIN_CALLS[@]}"'
 
 # Workers drop the repo's .claude/settings.local.json, so a §5 AI attribution of forbidden turns

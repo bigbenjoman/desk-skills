@@ -9,14 +9,15 @@
 // number first; it borrows only what is left after each other live batch's first claim (the part of
 // its own number it has not filled, as far as it has ready tickets to fill it with). Running work is
 // never stopped, so a lender that comes back to a full machine waits for slots to free. Counting and
-// starting happen under one lock shared by every repo (takeBorrowLock), so two passes cannot take the
-// same slot. Where the slots cannot be counted (another queue unreadable, no machine total, the lock
+// claiming happen under one lock shared by every repo (takeSlotLocks), and a claim counts until its
+// workers run, so two passes cannot take the same slot. Where the slots cannot be counted (another queue unreadable, no machine total, the lock
 // not taken), a pass starts up to its own number, as it would with borrowing off, and nothing above.
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { uptime } from 'node:os';
 import { join, resolve } from 'node:path';
 import * as E from './desk-env.mjs';
 import { startDue } from './base-fix.mjs';
+import { holds, pidFileMs } from './dir-lock.mjs';
 import { batchConcurrency, describeCrash, readJsonOrRefuse } from './batch-state.mjs';
 import { namedBatches } from './batches.mjs';
 import { whole } from './leases.mjs';
@@ -204,6 +205,7 @@ export const queueLive = (o, { now = Date.now(), stateRoot = join(E.HOME, '.desk
 // batch, then its named batches (this repo's own included), in slug order. Each is
 // { slug, batch, path, q } or { slug, batch, path, error } for one that cannot be read or is not a
 // queue, `batch` null for a standing batch.
+/** @param {{ self?: string, home?: string }} [opts] */
 export function otherQueues({ self, home = E.deskHome() } = {}) {
   const dir = join(home, 'repos');
   const out = [];
@@ -233,7 +235,25 @@ export function liveRunning(slug, { queues = otherQueues({}), now = Date.now(), 
 // nothing on this computer, and its base conflict fix while one runs. `unstarted` holds the keys of those
 // whose start never came up (never-started.mjs), which hold no worker: its withUnstarted puts it
 // on each otherQueues entry.
-export const runningIn = (q, unstarted = null) => Object.values(q.tickets ?? {}).filter((t) => runningHere(t) && !unstarted?.has(t.key)).length + (q.base_fix?.running ? 1 : 0);
+// A batch's live slot claim (claimSlots) counts as running too: the slots its pass counted under the
+// machine-wide lock and is still starting, so a pass that counts while it starts them sees them taken.
+// `claim: false` leaves it out, for the batch's own count of what it runs.
+export const runningIn = (q, unstarted = null, { claim = true } = {}) => {
+  const n = Object.values(q.tickets ?? {}).filter((t) => runningHere(t) && !unstarted?.has(t.key)).length + (q.base_fix?.running ? 1 : 0);
+  return claim && claimLive(q.slot_claim) ? Math.max(n, Math.floor(Number(q.slot_claim.floor) || 0)) : n;
+};
+
+// A pass's claim on the slots it counted, kept on its batch's queue as `slot_claim`: { pid, at, floor },
+// `floor` being the batch's running count once every slot it claimed has started. It holds while the
+// pass that wrote it runs (a pid reused since `at` is not it) and for at most SLOT_CLAIM_MAX_MS, so a
+// pass that died before clearing it holds nothing and nothing needs clearing by hand.
+export const SLOT_CLAIM_MAX_MS = 3 * 60 * 60 * 1000;
+export function claimLive(c, now = Date.now()) {
+  if (!c || typeof c !== 'object') return false;
+  const at = Date.parse(c.at);
+  const pid = Number(c.pid);
+  return Number.isFinite(at) && now - at < SLOT_CLAIM_MAX_MS && Number.isInteger(pid) && pid > 0 && holds(pid, at);
+}
 
 // The machine-wide worker budget, borrowing on or off: the machine profile's cap is a hard limit on
 // the workers running in every repo together, so a pass starts at most the cap less every queue's
@@ -388,6 +408,7 @@ export function repoBudget({ batch = null, running, wanted = 0, last = null, urg
 // this computer last started (DESK_BOOT_TIME stands in for it, as in pass.mjs).
 // `urgentOf(stateDir, ticket)` (pass/budget.mjs deskTierIn) says whether a ready ticket unblocks desk's own
 // health: their count is `urgent`, which repoBudget deals to first.
+/** @param {{ self?: string, now?: number, home?: string, stateRoot?: string, queues?: any[], bootMs?: number, sideOf?: (slug: string) => number, urgentOf?: (stateDir: string, ticket: any) => boolean }} [opts] */
 export function otherBatches({ self, now = Date.now(), home = E.deskHome(), stateRoot = join(E.HOME, '.desk-autopilot'), queues = otherQueues({ self, home }),
   bootMs = bootTime(process.env.DESK_BOOT_TIME, Date.now(), uptime()), sideOf = () => 0, urgentOf = () => false } = {}) {
   return queues.map(({ slug, batch = null, path, q, error, unstarted }) => {
@@ -554,6 +575,56 @@ export function borrowedLine(plan, { share, running, spawned, lockHeld = 0 }) {
   return `borrowing: ${workers(borrowed)} borrowed this pass, so the batch runs ${running + spawned}: its own ${share} + ${total} borrowed${unused} (${count})`;
 }
 
+// The locks a pass counts its slots under (takeSlotLocks): its repo's own, then the machine-wide one.
+// The repo's is held as long as the pass starts workers, as its batches share the repo's §3b cap, its
+// file budget and its cloud sessions, which are counted from tickets recorded running. The machine-wide
+// one is held only while the pass counts and claims: claimSlots records the slots it may still start on
+// its queue (`slot_claim`, which runningIn counts) and lets it go, so a pass whose starts are slow (a
+// worktree setup, a preflight, a loaded computer) never holds another repo's pass off for their length.
+// Taken in that order by every pass, so no two passes each wait on the other.
+//   slug     the repo's slug; null takes the machine-wide lock alone, as before
+//   -> { ok: true, machineHeld(), claimSlots(…), release(), drop() } | { ok: false, why }
+//      claimSlots({ n, running, write, dry })  records the claim of `n` more slots over the batch's
+//                         `running` (runningIn with claim: false) on its queue, by `write(args)`, a
+//                         queue.mjs command written at once -> { ok, out }, then lets the machine-wide
+//                         lock go. With none to claim, or in a dry run, it writes nothing; a write
+//                         refused, or an `n` that is not a count, keeps the lock held as before.
+//                         -> whether it let the lock go
+//      release()          clears the claim and lets both locks go, once; drop() lets them go and leaves
+//                         the claim, which its pid's exit ends (for process 'exit', which must not write)
+export const repoLockName = (slug) => `desk-borrow-${String(slug).replace(/[^A-Za-z0-9._-]/g, '_')}.lock.d`;
+export async function takeSlotLocks({ slug = null, dir = E.lockDir(), waitMs = 120000, pollMs = 250, pid = process.pid } = {}) {
+  const until = Date.now() + waitMs;
+  const repo = slug ? await takeBorrowLock({ dir, name: repoLockName(slug), waitMs, pollMs, pid }) : { ok: true, release: () => {} };
+  if (!repo.ok) return { ok: false, why: String(repo.why).replace('the borrow lock is held', "the repo's borrow lock is held") };
+  const machine = await takeBorrowLock({ dir, waitMs: Math.max(0, until - Date.now()), pollMs, pid });
+  if (!machine.ok) { repo.release(); return { ok: false, why: machine.why }; }
+  let machineHeld = true, clear = null, done = false;
+  const letGo = () => { if (machineHeld) { machineHeld = false; machine.release(); } };
+  const drop = () => { if (done) return; done = true; letGo(); repo.release(); };
+  return {
+    ok: true,
+    machineHeld: () => machineHeld,
+    claimSlots({ n, running = 0, write, dry = false }) {
+      if (!machineHeld || done || !Number.isInteger(n) || n < 0) return false;
+      if (n > 0 && !dry) {
+        const claim = { pid, at: new Date().toISOString(), floor: running + n };
+        let r;
+        try { r = write(['set-batch', `slot_claim=${JSON.stringify(claim)}`]); } catch { return false; }
+        if (!r?.ok) return false;
+        clear = () => write(['set-batch', 'slot_claim=null']);
+      }
+      letGo();
+      return true;
+    },
+    release() {
+      if (done) return;
+      try { clear?.(); } catch { /* its pid's exit ends it */ } finally { drop(); }
+    },
+    drop,
+  };
+}
+
 // One lock shared by every repo, around counting the free slots and starting workers into them: a
 // directory under DESK_LOCK_DIR, because creating one is atomic, with the holder's pid inside. A
 // holder that has exited never lets go, so its lock is cleared; one with no pid yet is between its
@@ -576,8 +647,7 @@ export async function takeBorrowLock({ dir = E.lockDir(), name = 'desk-borrow.lo
 export function tryBorrowLock({ dir = E.lockDir(), name = 'desk-borrow.lock.d', pid = process.pid } = {}) {
   const path = join(dir, name);
   const holder = () => { try { return Number(readFileSync(join(path, 'pid'), 'utf8').trim()) || null; } catch { return null; } };
-  const alive = (p) => { try { process.kill(p, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
-  const stale = () => { const p = holder(); try { return p ? !alive(p) : Date.now() - statSync(path).mtimeMs > 60000; } catch { return false; } };
+  const stale = () => { const p = holder(); try { return p ? !holds(p, pidFileMs(path)) : Date.now() - statSync(path).mtimeMs > 60000; } catch { return false; } };
   // Takers that all saw the same stale lock must not each remove "the lock", or a slower one removes
   // the lock a faster one has just taken. So clearing takes its own lock and looks again under it
   // (queue.mjs's rule). A clearing lock older than 5 seconds is a clearer that died mid-clear.

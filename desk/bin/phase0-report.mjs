@@ -10,7 +10,7 @@
 //       admitted earlier, so rows plus carried_in equal the report's total for the same --days, and
 //       `rework` is the rows' cost-weighted rework share by cause (rework.mjs)
 //   node phase0-report.mjs spawn-line --ticket <KEY> --session <id> [--attempt <id>] [--runner <claude|codex>] [--subscription <name>] [--stage <s>] [--model <m>] [--endpoint <provider> --endpoint-url <url>] [--model-fallback <m> [--model-fallback-why <why>]] [--finder-fallback <m>]
-//       [--escalate <step>] [--effort <e>] [--system-bytes <n>] [--prompt-bytes <n>] [--agents-bytes <n>] [--log <worker log>]
+//       [--escalate <step>] [--text-step <yes|no>] [--effort <e>] [--system-bytes <n>] [--prompt-bytes <n>] [--agents-bytes <n>] [--log <worker log>]
 //       one JSON line for spawn-worker.sh to append to $DESK_STATE/workers/<KEY>.runs.jsonl, and with
 //       --log the desk_spawn line worker-cost.mjs reads appended to that log
 //
@@ -36,11 +36,14 @@ import { leverFingerprints, REGISTRY } from './lever-registry.mjs';
 import { parkClass } from './failure-class.mjs';
 import { sizeOf } from './desk-q-eta.mjs';
 import { pinDisagrees } from './lever-pin.mjs';
+import { initModel, startModels } from './launched-model.mjs';
 import { ticketRework, ticketStarts, stage7Of, reworkSummary } from './rework.mjs';
-import { toolOutcomes, codexCalls, waitCalls, deskReads } from './log-tool-calls.mjs';
+import { toolOutcomes, codexCalls, waitCalls, deskReads, startOpener } from './log-tool-calls.mjs';
 import { everyTicket } from './queue-store.mjs';
+import { isBaseRedRepair } from './queue-states.mjs';
 import { quantile } from './quantile.mjs';
 import { readQueue as readQueueFile, reworked } from './batch-state.mjs';
+import { readTokenLog, tokenLogPath, tokensView } from './token-log.mjs';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 export const NR = 'not recorded';
@@ -57,7 +60,7 @@ export function claudeVersion(run = () => spawnSync('claude', ['--version'], { e
 // One worker start: when, which session and stage, its model and effort, the desk commit installed,
 // the levers on, the claude version, a hash of each lever's installed code (and any listed file that
 // was missing), and the bytes of the system prompt, first message and --agents file it was handed.
-export function spawnLine({ ticket, session, attempt = null, runner = null, subscription = null, stage = null, model = null, effort = null, endpoint = null, endpointUrl = null, modelFallback = null, modelFallbackWhy = null, finderFallback = null, escalate = null, systemBytes = null, promptBytes = null, agentsBytes = null, now = new Date(),
+export function spawnLine({ ticket, session, attempt = null, runner = null, subscription = null, stage = null, model = null, effort = null, endpoint = null, endpointUrl = null, modelFallback = null, modelFallbackWhy = null, finderFallback = null, escalate = null, textStep = null, systemBytes = null, promptBytes = null, agentsBytes = null, now = new Date(),
   installed = readInstalled(), levers = E.levers(), claude = claudeVersion(), fingerprints = leverFingerprints() }) {
   const n = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
   return JSON.stringify({
@@ -78,6 +81,8 @@ export function spawnLine({ ticket, session, attempt = null, runner = null, subs
     // The escalation step a fix try started as (fix-tries.mjs escalationStep), from pass.mjs's
     // AUTOPILOT_ESCALATE, for the usage ledger's escalated flag (usage-ledger.mjs).
     ...(escalate ? { escalate } : {}),
+    // Whether §3b's text model, or the text-model lever, chose the model (pass.mjs's AUTOPILOT_TEXT_STEP).
+    ...(textStep ? { text_step: textStep === 'yes' } : {}),
     desk_commit: installed?.commit ?? null, levers: levers.on, unknown_levers: levers.unknown,
     claude_version: claude, lever_fp: fingerprints.fp, lever_fp_missing: fingerprints.missing,
     system_bytes: n(systemBytes), prompt_bytes: n(promptBytes), agents_bytes: n(agentsBytes),
@@ -118,11 +123,12 @@ export function commandKey(tool, input) {
 }
 
 // What one worker log shows: parks it printed, Stage 4b entries, permission denials by command, its
-// usage readings and the rate_limit_event lines that could not be read as one, the session of each
-// start it holds (one init event per `claude -p` start, a resume's under the same session), and
-// whether anything but preflights ran in it at all.
+// usage readings and the rate_limit_event lines that could not be read as one, each start it holds
+// (log-tool-calls.mjs startOpener, a resume's under the same session), and whether anything but
+// preflights ran in it at all.
 export function logFacts(text) {
   const out = { parks: 0, parkClasses: {}, parkRecords: [], reviewRounds: 0, stage7Runs: 0, denials: {}, readings: windowEvents(text), badReadings: 0, starts: [], ran: false, codexCalls: 0, codexDead: 0, waitCalls: {} };
+  const opens = startOpener();
   // The calls spent waiting on its own runs, by kind (desk-wait, ps, tail, TaskStop).
   for (const c of waitCalls(text)) out.waitCalls[c.kind] = (out.waitCalls[c.kind] ?? 0) + 1;
   // The review's desk-codex calls, and those whose seat died (the codex lever's dead-seat trip's exits).
@@ -143,7 +149,8 @@ export function logFacts(text) {
     let d;
     try { d = JSON.parse(line); } catch { if (line.trim()) out.ran = true; continue; }
     if (d?.type !== 'desk_preflight') out.ran = true;
-    if (d?.type === 'system' && d.subtype === 'init') out.starts.push(d.session_id ?? null);
+    const start = opens(d);
+    if (start) out.starts.push(start);
     if (d?.type === 'assistant') {
       for (const c of d.message?.content ?? []) {
         const said = saidIn(c);
@@ -205,23 +212,27 @@ const emptyFigures = () => ({
 
 // What one queue ticket's logs from `from` show: its spend (`cost` is every run that left a result
 // event plus every preflight), parks, review rounds, denials and readings, and each start as its
-// session (empty when its log has no init event) and the record of that session, or null for none. The batch figures and the per-ticket
+// session (empty when its log names none), the record of that session, or null for none, the desk skill
+// bytes it read and the model its session named. The batch figures and the per-ticket
 // rows both read a ticket through this, so the rows and their carried-in spend add up to the batch.
 function ticketFacts(state, t, from, records) {
   const logs = workerLogs(state, t.key, from);
   const c = logs.length ? ticketCost(state, { ...t, added_at: from }) : null;
   const x = { logs, c, input: 0, output: 0, cost: c?.preflight.cost ?? 0, parks: 0, parkClasses: {}, parkRecords: [], reviewRounds: 0, stage7Runs: 0, denials: {},
     readings: [], badReadings: 0, starts: [], codexCalls: 0, codexDead: 0, waitCalls: {} };
-  const starts = {};
-  // Per session, the desk skill bytes each of its starts read before its first edit, in log order.
-  const reads = {};
+  // Each session's starts, in log order.
+  const bySession = new Map();
+  const found = (sid, start) => bySession.set(sid, [...(bySession.get(sid) ?? []), start]);
   for (const file of logs) {
     let text = '';
     try { text = readLogFile(file); } catch { continue; }
     const u = logUsage(text);
     if (u) for (const k of ['input', 'output', 'cost']) x[k] += u[k];
     const l = logFacts(text);
-    for (const r of deskReads(text)) (reads[r.session ?? ''] ??= []).push(r.bytes);
+    const reads = deskReads(text);
+    l.starts.forEach((s, i) => found(s.session ?? '', { read: reads[i].bytes, launched: initModel(s.init) }));
+    // A log that ran with no start in it (one cut off at once) is still a start, of no known session.
+    if (!l.starts.length && l.ran) found('', { read: null, launched: null });
     x.parks += l.parks;
     add(x.parkClasses, l.parkClasses);
     x.parkRecords.push(...l.parkRecords);
@@ -233,26 +244,33 @@ function ticketFacts(state, t, from, records) {
     add(x.denials, l.denials);
     x.readings.push(...l.readings);
     x.badReadings += l.badReadings;
-    // A log that ran with no init event (one cut off at once) is still a start, of no known session.
-    for (const s of l.starts.length ? l.starts : l.ran ? [null] : []) add(starts, { [s ?? '']: 1 });
   }
   // A start counts as recorded only against a record of its own session, one record per start.
-  for (const [sid, n] of Object.entries(starts)) {
-    const mine = sid ? records.filter((r) => r.ticket === t.key && r.session === sid).slice(-n) : [];
-    const own = reads[sid] ?? [];
-    x.starts.push(...[...mine, ...Array(n - mine.length).fill(null)].map((record, i) => ({ sid, record, read: own[i] ?? null })));
+  for (const [sid, own] of bySession) {
+    const mine = sid ? records.filter((r) => r.ticket === t.key && r.session === sid).slice(-own.length) : [];
+    x.starts.push(...own.map((s, i) => ({ sid, record: mine[i] ?? null, ...s })));
   }
   return x;
 }
-// A ticket's starts as its per-ticket row records them, from ticketFacts' session-matched starts.
-const startRecords = (x) => x.starts.map(({ sid, record: s, read }) => ({
-  at: s?.at ?? null, session: sid || null, stage: s?.stage ?? null, desk_commit: s?.desk_commit ?? null,
-  levers: Array.isArray(s?.levers) ? s.levers : null, claude_version: s?.claude_version ?? null,
-  lever_fp: s?.lever_fp ?? null, system_bytes: s?.system_bytes ?? null, prompt_bytes: s?.prompt_bytes ?? null,
-  agents_bytes: s?.agents_bytes ?? null, desk_read_bytes: read ?? null,
-  ...(s?.model_fallback ? { model_fallback: s.model_fallback } : {}),
-  ...(s?.finder_fallback ? { finder_fallback: s.finder_fallback } : {}),
-}));
+// A ticket's starts as its per-ticket row records them, from ticketFacts' session-matched starts, each with
+// the model its session named beside the one the worker-model arm of `pin` gave it (launched-model.mjs).
+const startRecords = (x, pin = null) => {
+  const models = startModels(x.starts, pin);
+  return x.starts.map(({ sid, record: s, read }, i) => ({
+    at: s?.at ?? null, session: sid || null, stage: s?.stage ?? null, desk_commit: s?.desk_commit ?? null,
+    levers: Array.isArray(s?.levers) ? s.levers : null, claude_version: s?.claude_version ?? null,
+    lever_fp: s?.lever_fp ?? null, system_bytes: s?.system_bytes ?? null, prompt_bytes: s?.prompt_bytes ?? null,
+    agents_bytes: s?.agents_bytes ?? null, desk_read_bytes: read ?? null,
+    // The model and effort it was launched with, as its spawn line names them (`default`: none passed).
+    ...(s?.model != null ? { model: s.model } : {}), ...(s?.effort != null ? { effort: s.effort } : {}), ...(s?.escalate ? { escalate: s.escalate } : {}),
+    ...(s?.model_fallback ? { model_fallback: s.model_fallback } : {}),
+    ...(s?.finder_fallback ? { finder_fallback: s.finder_fallback } : {}),
+    ...models[i],
+  }));
+};
+// Whether start `s` of ticket `t` is off its pin: it recorded levers other than the pin's set, or ran on
+// another model than the one its worker-model, text-model or finder-model lever drew.
+const offPin = (t, s) => pinDisagrees(t.levers?.set, s.levers, t.levers?.rollbacks) || !!s.model_fallback || !!s.finder_fallback;
 // Only a live ticket goes round again: reworked is never for an archived one (batch-state.mjs).
 const liveReworked = (q, t) => Object.hasOwn(q.tickets ?? {}, t.key) && reworked(t);
 
@@ -334,11 +352,13 @@ export function totalOf(list) {
 // ---- red CI --------------------------------------------------------------------------------------
 const runGh = (args) => spawnSync('gh', args, { encoding: 'utf8' });
 
+// The most failed runs failedRuns lists, so a list this long may have left some out.
+export const FAILED_RUNS_MAX = 500;
 // Failed workflow runs created since `since`, each with its failed jobs' names: { runs: [{ branch,
 // jobs }] } or { unreadable }. With `jobs` false, only the list is read and `jobs` is null.
 export function failedRuns({ repo, since, gh = runGh, jobs: withJobs = true }) {
   const day = new Date(since).toISOString().slice(0, 10);
-  const list = gh(['run', 'list', '--repo', repo, '--status', 'failure', '--created', `>=${day}`, '--limit', '500', '--json', 'databaseId,headBranch,workflowName']);
+  const list = gh(['run', 'list', '--repo', repo, '--status', 'failure', '--created', `>=${day}`, '--limit', String(FAILED_RUNS_MAX), '--json', 'databaseId,headBranch,workflowName']);
   if (list.status !== 0) return { unreadable: `gh run list failed: ${String(list.stderr ?? '').trim().split('\n').pop() || `exit ${list.status}`}` };
   let runs;
   try { runs = JSON.parse(list.stdout); } catch { return { unreadable: 'gh run list printed something that is not JSON' }; }
@@ -367,9 +387,10 @@ const repoOrNull = () => { try { return E.ghRepo(); } catch { return null; } };
 
 // ---- one row per admitted ticket -----------------------------------------------------------------
 // The levers pin a ticket was admitted with (its queue `levers` object), as the set, arm per trial,
-// trial ids and the lever code fingerprints at admission; null for a ticket admitted with no pin.
+// trial ids, the value it runs each valued lever on and the levers it was rolled back off (where it has any)
+// and the lever code fingerprints at admission; null for a ticket admitted with no pin.
 const pinOf = (l) => (l && typeof l === 'object' && !Array.isArray(l)
-  ? { set: l.set ?? null, arms: l.arms ?? null, trial_ids: l.trial_ids ?? null, fp: l.fp ?? null } : null);
+  ? { set: l.set ?? null, arms: l.arms ?? null, trial_ids: l.trial_ids ?? null, ...(l.values ? { values: l.values } : {}), ...(l.rollbacks ? { rollbacks: l.rollbacks } : {}), fp: l.fp ?? null } : null);
 
 // An admitted ticket's facts from its joining the queue on. A cloud worker leaves no log here, so its run
 // is read from the queue entry; a ticket moved local after its session went idle keeps that session's
@@ -424,11 +445,14 @@ export function ticketRow({ q, state, slug, batch = null, t, records, ciRuns = n
   const rework = ticketRework(ran, t, x.cost);
   const stage7 = stage7Of(ran);
   const reds = ciRuns && t.branch ? ciRuns.filter((r) => r.branch === t.branch) : [];
-  const starts = startRecords(x);
+  const starts = startRecords(x, pinOf(t.levers));
+  const off = starts.filter((s) => offPin(t, s));
   return {
     slug, batch, key: t.key, type: t.type ?? null, lane: t.lane ?? null, size: size === 'unknown' ? null : size,
     admitted_at: t.added_at, merged_at: t.merged_at ?? null, state: t.state ?? null,
     reworked: liveReworked(q, t),
+    // A red base's repair: work on the base, not a ticket, so no lever's sample counts it.
+    ...(isBaseRedRepair(t) ? { base_red_repair: true } : {}),
     cost: x.cost, cost_complete: costComplete(x), input: x.input, output: x.output,
     // Where it ran, and its tokens by kind with the model, a cloud session's unread (worker-cost.mjs tokenRecord).
     location: ranInCloud(t) ? 'cloud' : 'local', tokens: x.c?.tokens ?? noTokens(NO_RUN_WHY),
@@ -457,9 +481,14 @@ export function ticketRow({ q, state, slug, batch = null, t, records, ciRuns = n
     ci_reds: ciRuns ? reds.length : null, ci_reds_by_job: ciRuns ? ciCounts(reds) : null,
     desk_commits: [...new Set(starts.map((s) => s.desk_commit).filter(Boolean))],
     start_records: starts, login: t.login?.name ?? null, pin: pinOf(t.levers),
-    // A start that recorded levers other than the pin's set, or ran on another model than the one its
-    // worker-model, text-model or finder-model lever drew: false with no pin.
-    pin_mismatch: starts.some((s) => pinDisagrees(t.levers?.set, s.levers, t.levers?.rollbacks) || !!s.model_fallback || !!s.finder_fallback),
+    // Whether any start was off its pin: false with no pin. `worker_fallback_only` where each that was is off
+    // it for nothing but a worker model that could not start, which a worker lever's evaluation keeps in the
+    // arm it drew.
+    pin_mismatch: off.length > 0,
+    ...(off.length && off.every((s) => s.worker_fallback && !offPin(t, { ...s, model_fallback: null })) ? { worker_fallback_only: true } : {}),
+    // `model_fallback_only` where each is off it for nothing but a model fallback of any lever, which a
+    // same_model lever's evaluation keeps in the arm it drew and counts as a launch on another model.
+    ...(off.length && off.every((s) => !offPin(t, { ...s, model_fallback: null })) ? { model_fallback_only: true } : {}),
     // What the starts after the first cost, as a share of `cost`, by cause and failure class (rework.mjs).
     rework_share: rework.share, rework_cost: rework.cost, rework_by_cause: rework.by_cause, rework_by_class: rework.by_class,
     rework_starts: rework.starts,
@@ -628,6 +657,15 @@ export function figureLines(f, { ci, quotaMissing, perStart = false }) {
   return lines;
 }
 
+// The token log's rounds in the window (token-log.mjs), as Usage & costs totals them for the same
+// days: what desk recorded as each worker session ended, counted from when the log began.
+export function tokenLogLine(t) {
+  if (!t.rounds) return 'token log, rounds recorded in the window: none';
+  const kinds = `${num(t.tokens.cache_read)} cache read · ${num(t.tokens.cache_write)} cache write · ${num(t.tokens.input)} input · ${num(t.tokens.output)} output`;
+  const unknown = t.unknown ? `, ${t.unknown} with no result line not counted` : '';
+  return `token log, rounds recorded in the window: ${num(t.total)} tokens (${kinds}) · ${usd(t.usd)} notional, over ${t.rounds} round(s)${unknown}`;
+}
+
 export { archivedBatches, allBatches };
 
 // The whole report, as lines. Every input is a parameter so a test can point it at fixtures.
@@ -637,7 +675,7 @@ export function report({
   root = (() => { try { return E.repoRoot(); } catch { return null; } })(),
   defaultBranch = (() => { try { return E.defaultBranch(); } catch { return 'main'; } })(),
   installed = readInstalled(), levers = E.levers(), answered = readJson(join(digestDir(), 'answered.json')),
-  usageFiles = [], contract = join(E.skillsDir(), 'desk-autopilot', 'references', 'autopilot-worker-contract.md'),
+  usageFiles = [], tokenLog = tokenLogPath(), contract = join(E.skillsDir(), 'desk-autopilot', 'references', 'autopilot-worker-contract.md'),
   memoryIndex = (() => { try { return join(E.memoryDir(), 'MEMORY.md'); } catch { return null; } })(),
 } = {}) {
   const since = now - days * DAY_MS;
@@ -673,6 +711,7 @@ export function report({
     : `unreadable: no 7-day usage reading in any worker log or usage probe output since ${new Date(since).toISOString()}`;
   out.push('', `total${ciRuns ? ' (red CI counts every failed run in the repo, not only batch branches)' : ''}:`);
   out.push(...figureLines(total, { ci: ciNote, quotaMissing: missing }).map((l) => `  ${l}`));
+  out.push(`  ${tokenLogLine(tokensView({ rounds: readTokenLog(tokenLog), repo: slug, days, now }).total)}`);
   const admitted = batches.flatMap((b) => {
     const got = existsSync(b.queue) ? ticketRows({ queue: b.queue, state: b.state, slug, batch: b.name ?? null, since, until: now }) : { rows: [] };
     return got.rows ?? [];
@@ -696,11 +735,11 @@ if (isMain()) {
     if (args[0] === 'spawn-line') {
       const ticket = opt('--ticket');
       const session = opt('--session');
-      if (!ticket || !session) { console.error('usage: phase0-report.mjs spawn-line --ticket <KEY> --session <id> [--attempt <id>] [--runner <claude|codex>] [--subscription <name>] [--stage <s>] [--model <m>] [--endpoint <provider> --endpoint-url <url>] [--model-fallback <m> [--model-fallback-why <why>]] [--finder-fallback <m>] [--escalate <step>] [--effort <e>] [--system-bytes <n>] [--prompt-bytes <n>] [--agents-bytes <n>] [--log <worker log>]'); process.exit(2); }
+      if (!ticket || !session) { console.error('usage: phase0-report.mjs spawn-line --ticket <KEY> --session <id> [--attempt <id>] [--runner <claude|codex>] [--subscription <name>] [--stage <s>] [--model <m>] [--endpoint <provider> --endpoint-url <url>] [--model-fallback <m> [--model-fallback-why <why>]] [--finder-fallback <m>] [--escalate <step>] [--text-step <yes|no>] [--effort <e>] [--system-bytes <n>] [--prompt-bytes <n>] [--agents-bytes <n>] [--log <worker log>]'); process.exit(2); }
       const start = { session, stage: opt('--stage'), model: opt('--model'), effort: opt('--effort') };
       if (opt('--log')) { try { appendFileSync(opt('--log'), spawnEvent(start)); } catch { /* a record that cannot be written never stops a spawn */ } }
       console.log(spawnLine({ ticket, ...start, attempt: opt('--attempt'), runner: opt('--runner'), subscription: opt('--subscription'), endpoint: opt('--endpoint'), endpointUrl: opt('--endpoint-url'), modelFallback: opt('--model-fallback'), modelFallbackWhy: opt('--model-fallback-why'),
-        finderFallback: opt('--finder-fallback'), escalate: opt('--escalate'), systemBytes: opt('--system-bytes'), promptBytes: opt('--prompt-bytes'), agentsBytes: opt('--agents-bytes') }));
+        finderFallback: opt('--finder-fallback'), escalate: opt('--escalate'), textStep: opt('--text-step'), systemBytes: opt('--system-bytes'), promptBytes: opt('--prompt-bytes'), agentsBytes: opt('--agents-bytes') }));
     } else if (args.includes('--per-ticket')) {
       const usage = 'usage: phase0-report.mjs --per-ticket [--json] [--days <n> | --since <iso> [--until <iso>]] [--no-ci]';
       const until = opt('--until') == null ? Date.now() : Date.parse(opt('--until'));

@@ -27,6 +27,10 @@ t('DS-1438 AC1 rereview-seats is a quality-risk lever of three values on trial, 
 t('DS-1438 AC1 it trips on a post-merge revert, an audit P0, and its own step failing', rs.trips.map((x) => x.step ? `${x.id}:${x.step}` : x.id).join(' '), 'post-merge-revert own-step-error:desk-env seats audit-p0');
 t('DS-1438 AC1 it is judged on its shadow sample, as the finder model lever is', `${rs.shadow?.metric} | ${REGISTRY['finder-model'].shadow === rs.shadow} | ${REGISTRY.codex.shadow}`, 'confirmed findings the arm missed in its shadow sample | true | undefined');
 t('DS-1438 a shadow key that is not true fails loading', loadError(without('rereview-seats', (e) => { e.shadow = 'yes'; return e; })), 'lever-registry: lever "rereview-seats" has shadow "yes"; want true, or no shadow key');
+t('DS-1632 AC1 it is weighed on review-stage dollars per merged ticket, down 15%, and adopts only after 20 shadow rounds', `${rs.mechanism.metric} ${rs.mechanism.minimum} ${rs.mechanism.minimum_set} ${rs.shadow_rounds}`, 'review-stage dollars per merged ticket 0.15 true 20');
+t('DS-1632 shadow rounds that are not a whole number above 0 fail loading', loadError(without('rereview-seats', (e) => { e.shadow_rounds = 0; return e; })), 'lever-registry: lever "rereview-seats" has shadow_rounds "0"; want a whole number above 0 on a lever judged on its shadow sample');
+t('DS-1632 shadow rounds on a lever with no shadow sample fail loading', loadError(without('meter', (e) => { e.shadow_rounds = 20; return e; })), 'lever-registry: lever "meter" has shadow_rounds "20"; want a whole number above 0 on a lever judged on its shadow sample');
+t('DS-1632 no other lever names shadow rounds', Object.values(REGISTRY).filter((l) => l.shadow_rounds).map((l) => l.name).join(' '), 'rereview-seats');
 const dropCodex = Object.fromEntries(Object.entries(ENTRIES).filter(([n]) => n !== 'codex'));
 t('AC1 a lever desk-env knows with no entry fails loading, by name', loadError(dropCodex), 'lever-registry: no entry for "codex", which desk-env knows as a lever');
 t('AC1 an entry desk-env does not know fails loading, by name', loadError({ ...ENTRIES, turbo: ENTRIES.memory }), 'lever-registry: entry "turbo" is not a lever desk-env knows (add it to LEVERS in desk-env.mjs)');
@@ -121,7 +125,9 @@ t('DS-1550 AC7 a repo whose workers run in the cloud is ineligible: its review n
 const wm = lever('worker-model');
 t('DS-1036 AC1 worker-model is a quality-risk lever with values and a baseline, on trial', `${wm.layer} ${wm.model} ${wm.values.join(',')} ${wm.baseline} ${wm.trialled}`, 'quality-risk worker config,sonnet,opencode-go/kimi-k3.1-pro config true');
 t('DS-1036 AC1 a quality-risk lever with values loads', loadError({ ...ENTRIES, codex: { ...ENTRIES.codex, values: ['a', 'b'], baseline: 'a' } }), 'loaded');
-t('DS-1036 weighed on dollars per ticket, its code pass.mjs startModel', `${wm.mechanism.metric} ${wm.mechanism.minimum} | ${JSON.stringify(wm.code)}`, 'dollars per ticket null | [{"path":"desk/bin/pass.mjs","part":"startModel"}]');
+t('DS-1635 AC3 weighed on worker-stage dollars per merged ticket down 15%, its code pass.mjs startModel', `${wm.mechanism.metric} ${wm.mechanism.minimum} | ${JSON.stringify(wm.code)}`, 'worker-stage dollars per merged ticket 0.15 | [{"path":"desk/bin/pass.mjs","part":"startModel"}]');
+t('DS-1635 AC1 the starts it governs are every worker start but a review round\'s and Stage 7\'s', wm.mechanism.starts.join(' '), '0 3 4 5 6 8 9 task resume');
+t('DS-1635 AC6 only XS and S tickets draw it', wm.bands.join(','), 'XS,S');
 t('DS-1036 trips: post-merge revert and a blind-audit P0', wm.trips.map((x) => x.id).join(' '), 'post-merge-revert audit-p0');
 t('DS-1036 needs local workers', `${preconditions('worker-model', { 'worker-location': 'local', 'worker-model': 'default' }).eligible} ${preconditions('worker-model', { 'worker-location': 'cloud', 'worker-model': 'default' }).eligible}`, 'true false');
 t('DS-1036 a repo whose standard= is already its model is ineligible', `${preconditions('worker-model', { 'worker-location': 'local', 'worker-model': 'sonnet' }).eligible} ${preconditions('worker-model', { 'worker-location': 'local', 'worker-model': 'opus' }).eligible}`, 'false true');
@@ -150,7 +156,10 @@ const min = (name) => `${lever(name).mechanism.metric} ${lever(name).mechanism.d
 t('AC5 preflight', min('preflight'), 'preflight dollars per start down 0.3');
 t('AC5 wrappers', min('wrappers'), 'permission denials per start down 0.25');
 t('AC5 memory', min('memory'), 'start bytes down 0.2');
-t('AC5 the other three name a metric with the minimum not yet set', ['failure-class', 'review-reuse', 'effort'].every((n) => lever(n).mechanism.metric && lever(n).mechanism.minimum === null && lever(n).mechanism.minimum_set === false), true);
+const ef = lever('effort');
+t('DS-1633 AC2 effort: worker-stage dollars per start, down at least 10%, set', `${min('effort')} ${ef.mechanism.minimum_set}`, 'worker-stage dollars per start down 0.1 true');
+t('DS-1633 AC2 weighed on the worker starts alone: not a review round\'s (4b) or Stage 7\'s', ef.mechanism.starts.join(' '), '0 3 4 5 6 8 9 task resume');
+t('DS-1633 AC1 effort: arms medium (baseline) and low, XS and S only, one model', `${ef.values.join(',')} ${ef.baseline} ${ef.bands.join(',')} ${ef.same_model}`, 'medium,low medium XS,S true');t('AC5 the other two name a metric with the minimum not yet set', ['failure-class', 'review-reuse'].every((n) => lever(n).mechanism.metric && lever(n).mechanism.minimum === null && lever(n).mechanism.minimum_set === false), true);
 t('DS-1451 AC1 codex: seats died per review, down at least 20%', min('codex'), 'codex seats died per review down 0.2');
 t('AC5 the set minimums are marked set', ['preflight', 'wrappers', 'memory', 'codex'].every((n) => lever(n).mechanism.minimum_set === true), true);
 t('AC5 every lever carries the guardrails', Object.values(REGISTRY).every((l) => Object.keys(GUARDRAILS).every((k) => l.guardrails[k] === GUARDRAILS[k])), true);
@@ -165,7 +174,7 @@ t('AC5 acceptance within 5 points', GUARDRAILS.acceptance.margin.max_drop_points
 t('AC5 fix tries and parks rate ratio below 1.25', GUARDRAILS['fix-tries-parks'].margin.max_rate_ratio, 1.25);
 t('AC5 fix tries and parks exclude quota and dependency wait', GUARDRAILS['fix-tries-parks'].excludes.join(', '), 'quota, dependency wait');
 t('AC5 the other guardrails', ['ci-reds', 'review-p0-p1', 'post-merge'].every((k) => GUARDRAILS[k].margin.max_rate_ratio === 1.25), true);
-t('AC5 decision rule', `${DECISION_RULE.probability} ${DECISION_RULE.cost_ratio_max} ${DECISION_RULE.min_per_arm['low-risk']} ${DECISION_RULE.min_per_arm['quality-risk']} ${DECISION_RULE.max_per_arm}`, '0.9 1.05 30 40 150');
+t('AC5 decision rule', `${DECISION_RULE.probability} ${DECISION_RULE.cost_ratio_max} ${DECISION_RULE.min_per_arm['low-risk']} ${DECISION_RULE.min_per_arm['quality-risk']} ${DECISION_RULE.max_per_arm}`, '0.9 1 30 40 150');
 
 // The rest of each entry: trips and ramps.
 t('every lever reverts on a post-merge revert', Object.values(REGISTRY).every((l) => l.trips.some((x) => x.id === 'post-merge-revert')), true);
@@ -278,7 +287,10 @@ t('DS-1454 AC6 one half itself loads', loadError(withEntry('codex', { share: 0.5
 t('DS-1454 a share of nothing is refused', loadError(withEntry('codex', { share: 0 })), 'lever-registry: lever "codex" has share "0"; want a share above 0 and at most 0.5');
 t('DS-1454 a band desk does not size is refused, naming the lever', loadError(withEntry('codex', { bands: ['XXL'] })), 'lever-registry: lever "codex" has "bands" that are not distinct bands from XS, S, M, L, XL, unsized');
 t('DS-1454 a low-risk lever takes no band scope or share', loadError(withEntry('memory', { share: 0.25 })), 'lever-registry: lever "memory" is low-risk and declares a band scope or share; only a quality-risk or factorial lever takes one');
-t('DS-1454 no shipped lever declares a band scope, a share or the factorial layer', Object.values(REGISTRY).some((l) => l.bands || l.share != null || l.layer === 'factorial'), false);
+t('DS-1454 no shipped lever but effort (DS-1633) and worker-model (DS-1635) declares a band scope, a share or the factorial layer', Object.entries(REGISTRY).filter(([, l]) => l.bands || l.share != null || l.layer === 'factorial').map(([n]) => n).join(' '), 'effort worker-model');
+t('DS-1633 same_model is refused on an on/off lever, naming it', loadError(withEntry('memory', { same_model: true })), 'lever-registry: lever "memory" has same_model "true"; want true on a valued lever that is no model lever, or no same_model key');
+t('DS-1633 and on a model lever', /lever "worker-model" has same_model/.test(loadError(withEntry('worker-model', { same_model: true }))), true);
+t('DS-1635 worker-model declares a band scope but no share and is not factorial', `${REGISTRY['worker-model'].share ?? 'none'} ${REGISTRY['worker-model'].layer}`, 'none quality-risk');
 
 if (fails) { console.log(`${fails} FAILED`); process.exit(1); }
 console.log('all checks passed');

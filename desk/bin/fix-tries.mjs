@@ -36,22 +36,90 @@
 // check a worker can fix it is named in the brief as not theirs. Out of draft, where the pass builds a
 // §4 Check builds check (ctx.build), it goes the draft's way instead (buildStep): built once nothing a
 // worker fixes is red or no try is left, synced by a fix worker when its build failed behind the base.
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { evaluateGate, stateFailing, approvalFiles, staleVerdict, stepFailed, latestPerCheck, externalPassed, loginIn, PENDING_LIMIT_MS, FAILED } from './gate.mjs';
-import { baseSplit, heldReleased, runnerOrResource } from './failure-class.mjs';
-import { IDLE_RECHECK_MS, outsideRerunRecord } from './batch-state.mjs';
-import { normaliseLine, readError, pathsIn } from './evidence.mjs';
-import { clipText, cutText } from './cut-text.mjs';
-import { stepFits } from './workflow-yaml.mjs';
+import {
+  COUNTS,
+  parseVerdict as markerOf,
+} from '../templates/scripts/desk/review-gate.mjs';
+import {
+  AGENT_SETTLED,
+  GRANTED,
+  acceptOnly,
+  acceptanceOn,
+  acceptancesOn,
+  acceptedAnswer,
+  agentSettles,
+  deskAccepted,
+  evidenceIn,
+  gapName,
+  grantComment,
+  nameable,
+  personsCall,
+  recommendedOf,
+  spokenFor,
+} from './accept-gaps.mjs';
+import {
+  IDLE_RECHECK_MS,
+  outsideRerunRecord,
+} from './batch-state.mjs';
+import {
+  clipText,
+  cutText,
+} from './cut-text.mjs';
 import { askCategoryIn } from './decisions.mjs';
-import { AGENT_SETTLED, GRANTED, acceptOnly, acceptanceOn, acceptedAnswer, agentSettles, deskAccepted, evidenceIn, grantComment, nameable, personsCall, recommendedOf, spokenFor } from './accept-gaps.mjs';
-import { parseVerdict as markerOf, COUNTS } from '../templates/scripts/desk/review-gate.mjs';
-import { statesPhrase, leftOver } from './review-plain.mjs';
-import { pairs, levers, configValues, configPathOrNull, isNone, credsDir, repoRoot, ticketlessLabel } from './desk-env.mjs';
+import {
+  configPathOrNull,
+  configValues,
+  credsDir,
+  isNone,
+  levers,
+  pairs,
+  repoRoot,
+  ticketlessLabel,
+} from './desk-env.mjs';
+import {
+  envFileRels,
+  readRefusal,
+  workerReads,
+} from './desk-lines.mjs';
+import {
+  normaliseLine,
+  pathsIn,
+  readError,
+} from './evidence.mjs';
+import {
+  baseSplit,
+  heldReleased,
+  runnerOrResource,
+} from './failure-class.mjs';
+import {
+  FAILED,
+  PENDING_LIMIT_MS,
+  approvalFiles,
+  evaluateGate,
+  externalPassed,
+  latestPerCheck,
+  loginIn,
+  staleVerdict,
+  stateFailing,
+  stepFailed,
+} from './gate.mjs';
 import { leverOnFor } from './lever-pin.mjs';
-import { envFileRels, readRefusal, workerReads } from './desk-lines.mjs';
+import { sameHead } from './merge-log.mjs';
+import {
+  leftOver,
+  statesPhrase,
+} from './review-plain.mjs';
+import { stepFits } from './workflow-yaml.mjs';
+import {
+  existsSync,
+  readFileSync,
+  realpathSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // What a worker is told to run after it merges the base in, before it pushes (config-schema.mjs
 // mergeFixRows' rows). It lives here, not beside mergeFixRows: config-schema.mjs is shared by every
@@ -344,15 +412,16 @@ const withLines = (mine, checks) => {
 // A Fable try on red checks carries their error lines too, as the extra try does, so its diagnose-only
 // run is asked about them and must quote one (diagnose.mjs grounded): each check's failed-log lines
 // (`log_errors`, gh run view --log-failed), else, with none read, its annotated ones. It carries each
-// check's failing suites and their FAIL lines as `fails` too (`log_suites`, `log_fail_lines`), so the
-// diagnosis names one of those suites before a cause (diagnose.mjs namedSuite).
+// check's failing suites and their FAIL lines as `fails` too (`log_suites`, `log_fail_lines`, and each
+// line's suite, `log_fail_suites`), so the diagnosis names one of those suites before a cause
+// (diagnose.mjs namedSuite) and quotes that suite's line.
 const failLogLines = (c) => (c?.log_errors?.length ? c.log_errors : checkLines(c)).filter((l) => !approvalFiles(l));
 const withFailLines = (c, mine, checks) => {
   if (c?.call !== 'requeue' || c.fix.escalate !== 'fable' || c.fix.kind !== 'checks') return c;
   const latest = latestPerCheck(checks ?? []);
   const of = (f) => latest.find((x) => x.name === f.name);
   const lines = c.fix.lines?.length ? c.fix.lines : mine.flatMap((f) => failLogLines(of(f)).slice(0, LINES_PER_CHECK).map((l) => ({ name: f.name, line: cutText(l, LINE_CHARS) })));
-  const fails = c.fix.fails?.length ? c.fix.fails : mine.map((f) => ({ name: f.name, suites: of(f)?.log_suites ?? [], lines: of(f)?.log_fail_lines ?? [] })).filter((x) => x.suites.length);
+  const fails = c.fix.fails?.length ? c.fix.fails : mine.map((f) => ({ name: f.name, suites: of(f)?.log_suites ?? [], lines: of(f)?.log_fail_lines ?? [], lineSuites: of(f)?.log_fail_suites ?? [] })).filter((x) => x.suites.length);
   return lines.length || fails.length ? { ...c, fix: { ...c.fix, ...(lines.length ? { lines } : {}), ...(fails.length ? { fails } : {}) } } : c;
 };
 const isLinesTry = (x) => x.extra && !x.refunded && x.kind === 'checks';
@@ -1391,6 +1460,12 @@ function besideStuck(c, built) {
 // terminal report writes it (`REQUIREMENT GAPS (2)`), or a bold-only line that cites no file:line.
 const isHeading = (text) => /^#{1,6}\s/.test(text) || /^[A-Z][A-Z ]{3,}(\(|$)/.test(text) ||
   (/^\*\*[^*]+\*\*$/.test(text) && !/[\w./-]+:\d+/.test(text));
+// A severity's own heading line, `P0 (1)` or `## P1`, as against a finding that opens with its severity.
+const SEV_HEADING = /^#*\s*[*_]*P[0-3]\s*(?:\(\d+\))?[*_:\s]*$/;
+// The line opening a paragraph a review refuted and did not count (`Rejected by refutation (not counted): …`).
+const REFUTED = /^[#>*_\s-]*rejected by refutation\b/i;
+// A line opening with its own severity: a finding (`**P1** src/c.ts:3 …`, `F2 · P0 …`) or its heading (`P1 (1)`).
+const OWN_SEV = /^[#>*_\s-]*(?:F\d+\s*·\s*)?(P[0-3])\b/;
 
 // A verdict's P0 and P1 counts, as `1 P0, 2 P1`; '' when it has neither.
 export function reviewCounts(v) {
@@ -1404,29 +1479,41 @@ export function reviewCounts(v) {
 // finding above it, and a line saying `None` (`None.`, `P1: None`) is no finding. A heading citing a
 // file:line, deeper than its severity's own heading, is itself a finding, and the lines under it are its
 // explanation, whatever they cite. A finding whose own line holds no claim, only its label and
-// file:line, takes the next line of prose as its `claim`.
+// file:line, takes the next line of prose as its `claim`. A paragraph opening with `Rejected by
+// refutation` (`Rejected by refutation (not counted): …`), and every line continuing it up to a blank
+// line, a heading, a line opening with its own severity or (where it is a bullet) a sibling bullet, is a
+// finding the review refuted and did not count, so it is none here.
 export function reviewFindings(body, sevs = ['P0', 'P1']) {
   const found = [];
   // open: the indent of the finding a deeper bullet continues, null when none is open.
   // depth: the `#` count of the severity heading the run sits under, null when no such heading opened it.
   // explaining: the lines are the explanation under a finding that is a heading.
   // bare: the finding still waiting for its claim.
-  let sev = null, open = null, depth = null, explaining = false, bare = null;
+  // refuted: null, or the lines are a `Rejected by refutation` paragraph: the indent of its bullet,
+  // whose sibling bullets end it, or -1 when it is no bullet and every bullet under it continues it.
+  let sev = null, open = null, depth = null, explaining = false, bare = null, refuted = null;
   const add = (text) => { const f = { sev, text }; found.push(f); bare = plain(text) ? null : f; };
   for (const line of String(body ?? '').split(/\r?\n/)) {
     const text = line.trim();
-    const own = /^[#>*_\s-]*(?:F\d+\s*·\s*)?(P[0-3])\b/.exec(line);
+    const indent = /^\s*/.exec(line)[0].length;
+    const bullet = /^[-*]\s/.test(text);
+    // The run ends at a blank line, a heading, a line opening with its own severity (a finding or its
+    // severity's heading, `P1 (1)`), or a bullet no deeper than the refuted bullet's own.
+    if (refuted != null && text && !isHeading(text) && !OWN_SEV.test(line) && !(bullet && indent <= refuted)) continue;
+    refuted = null;
+    // One that is a heading of its own (`**Rejected by refutation**`) ends the run as any heading does.
+    if (REFUTED.test(text) && !isHeading(text)) { refuted = bullet ? indent : -1; open = null; bare = null; continue; }
+    const own = OWN_SEV.exec(line);
     const hashes = /^(#{1,6})\s/.exec(text)?.[1].length ?? 0;
     const headed = !own && depth != null && hashes > depth && /[\w./-]+:\d+/.test(text);
     if (bare && text) { if (!own && !headed && !isHeading(text)) bare.claim = text; bare = null; }
-    if (own) { sev = own[1]; open = null; explaining = false; depth = /^#*\s*[*_]*P[0-3]\s*(?:\(\d+\))?[*_:\s]*$/.test(text) ? hashes : null; }
+    if (own) { sev = own[1]; open = null; explaining = false; depth = SEV_HEADING.test(text) ? hashes : null; }
     else if (headed) { open = null; explaining = false; }
     else if (isHeading(text)) { sev = null; open = null; depth = null; explaining = false; }
     if (!sevs.includes(sev) || explaining) continue;
     if (headed) { add(text.replace(/^#+\s+/, '')); explaining = true; continue; }
     if (text.startsWith('—') && found.length) { found[found.length - 1].text += ` ${text}`; continue; }
-    const indent = /^\s*/.exec(line)[0].length;
-    if (open != null && indent > open && /^[-*]\s/.test(text)) { found[found.length - 1].text += ` ${text}`; continue; }
+    if (open != null && indent > open && bullet) { found[found.length - 1].text += ` ${text}`; continue; }
     if (/^[#>*_\s-]*(?:F\d+\s*·\s*)?(?:P[0-3]\b[^A-Za-z]*)?none\b(?=[\s*_]*(?:[.:;,)—-]|$))/i.test(text)) continue;
     if (/[\w./-]+:\d+/.test(text)) { add(text); open = indent; }
   }
@@ -1576,6 +1663,20 @@ const survivedLead = (n) => `still open after ${n === 1 ? 'the fix try' : `${n} 
 const SURVIVED = /^still open after (?:the fix try|\d+ fix tries) that quoted it: /;
 const STUCK_FINDINGS = new RegExp(`^review not clean\\b.*? — (?:${SURVIVED.source.slice(1)})?(.+)$`);
 
+// The requirement gaps a review leaves a try under §3 autopilot-judgement yes: `open`, the verdict's count
+// less the gaps the person accepted (opts.accepted, as reviewFix takes it); `gaps`, those its body lists
+// less the accepted; and `accepted`, those.
+function openGaps(review, opts) {
+  const count = opts.judgement === 'yes' ? Number(review.verdict?.gaps) || 0 : 0;
+  const listed = count ? reviewGaps(review.body) : [];
+  const said = listed.length && opts.accepted ? (typeof opts.accepted === 'function' ? opts.accepted() : opts.accepted) ?? [] : [];
+  const accepted = listed.filter((g) => said.includes(g));
+  return { open: Math.max(0, count - accepted.length), gaps: listed.filter((g) => !accepted.includes(g)), accepted };
+}
+// reviewFix's answer where the only gaps it would send a try are ones the person accepted: the pass sends
+// them to the worker that posts the verdict again with them accepted (pass.mjs settleAcceptance).
+const acceptedCall = (gaps) => ({ call: 'accepted', gaps, why: `review gaps the person accepted on the PR, which the verdict at its head still lists: ${gaps.map(gapName).join(', ')}` });
+
 // A draft PR whose posted review at its head is not clean goes back to a fix worker when the review
 // found a P0 or a P1: FIX_TRIES_MAX review fix tries per finding (itemTries), and never more than
 // REVIEW_TRIES_CEILING per PR (reviewTriesLeft). A finding or gap still at the head whose tries are
@@ -1597,13 +1698,17 @@ const STUCK_FINDINGS = new RegExp(`^review not clean\\b.*? — (?:${SURVIVED.sou
 // review: { pr, head, verdict, body, comments } (comments as inlineFindings reads them, or a function
 // returning them, called only once a try is left, or where the ticket has disputes or rulings to match;
 // null when they could not be read, so only the body counts).
+// `opts.accepted`: the gaps the person accepted on the PR since this review (acceptedGaps), or a function
+// returning them, called only where the review has gaps a try would count.
 export function reviewFix(t, review, opts = {}) {
   const v = review.verdict;
   const p2s = !reviewCounts(v) && Number(v?.p2) > 0 && !(Number(v?.deferred) > 0) ? Number(v.p2) : 0;
   const counts = reviewCounts(v) || (p2s ? `${p2s} P2` : '');
   const sevs = p2s ? ['P2'] : undefined;
-  const gapsOpen = opts.judgement === 'yes' ? Number(review.verdict?.gaps) || 0 : 0;
-  const allGaps = gapsOpen ? reviewGaps(review.body) : [];
+  const { open: gapsOpen, gaps: allGaps, accepted } = openGaps(review, opts);
+  // A gap the person accepted gets no try, which may post no review and so could never record it
+  // (DS-1674). Where no try goes for anything else, the pass sends it to acceptedFix's worker, which does.
+  const none = accepted.length && review.head ? acceptedCall(accepted) : null;
   // The person's: a gap tagged their call, or one whose recommendation needs a route §3 denies workers.
   const persons = (g) => (personsCall(g) || deniedRoute(g, opts.workerMay) != null) && !answeredMeasure(g, opts.settled);
   const label = personLabel(opts.workerMay);
@@ -1613,7 +1718,7 @@ export function reviewFix(t, review, opts = {}) {
   const personGaps = taken.length ? [] : tagged;
   const codeGaps = Math.max(0, gapsOpen - personGaps.length);
   const what = [counts, codeGaps ? gapCount(codeGaps) : ''].filter(Boolean).join(', ');
-  if (!what || !review.head) return null;
+  if (!what || !review.head) return none;
   const done = t.fix_tries ?? [];
   const made = reviewTriesMade(done);
   const room = reviewTriesLeft(done);
@@ -1658,7 +1763,7 @@ export function reviewFix(t, review, opts = {}) {
   }
   const findings = readFindings();
   const gaps = codeGaps ? allGaps.filter((g) => !persons(g)).map((g) => (answeredMeasure(g, opts.settled) ? `${untagged(g)}${ANSWERED_NOTE}` : g)) : [];
-  if (counts ? !findings.length : !gaps.length && !taken.length) return null;
+  if (counts ? !findings.length : !gaps.length && !taken.length) return none;
   // Before itemTries, which reads new sites of an earlier gap's criterion as new gaps.
   const wide = !findings.length && !taken.length ? widening(done, gaps, opts) : null;
   if (wide) return { call: 'stuck', why: `${PERSON_GAPS}${[scopeQuestion(wide, typeof opts.title === 'function' ? opts.title() : opts.title), ...personGaps].join('; ')}` };
@@ -1913,10 +2018,8 @@ export const gapsFix = ({ pr, head, ready, answer, by = null }) => ({ kind: 'gap
 // A draft whose review verdict at its head has requirement gaps open, as its undraft record says.
 export const draftHasGaps = (t) => t?.pr_status?.isDraft === true && /not clean \([^)]*\bgaps=[1-9]/.test(String(t.undraft?.why ?? ''));
 // The latest of desk's own reviews (posted by `logins`, loginIn) whose verdict is at `sha`, or null.
-export const verdictReviewAt = (reviews, logins, sha) => (!sha ? null : (reviews ?? []).filter((x) => loginIn(x.author?.login, logins)).filter((x) => {
-  const at = markerOf(String(x.body ?? '').trim())?.sha;
-  return !!at && (sha.startsWith(at) || at.startsWith(sha));
-}).pop() ?? null);
+export const verdictReviewAt = (reviews, logins, sha) => (!sha ? null : (reviews ?? []).filter((x) => loginIn(x.author?.login, logins))
+  .filter((x) => sameHead(markerOf(String(x.body ?? '').trim())?.sha, sha)).pop() ?? null);
 // A PR left for the person on requirement gaps: a draft whose review at its head has gaps, or one stuck
 // on gaps only its person settles, some of which only their own comment accepts (accept-gaps.mjs).
 export const awaitsAcceptance = (t) => t?.result?.pr != null && t.pr_status?.state !== 'MERGED' && t.pr_status?.state !== 'CLOSED'
@@ -1970,16 +2073,37 @@ export function routableGaps(t, reviewBody = null) {
 // handle first, whose comment alone accepts. Read against desk's latest review at the head: only a
 // comment or review posted after it counts, so the verdict that records the acceptance is not read as
 // waiting on it again. null where nothing is accepted, or this acceptance already went to a worker.
+// Any gap the review lists counts, tagged or not (DS-1674): one a person accepted is theirs to settle, and
+// a fix try, which may post no review, could never record it. Every acceptance posted since the review is
+// quoted, so the worker records each gap they accept; the newest names the fix.
 export function acceptedFix(t, v, { logins }) {
+  if (t.fix && !t.fix.finished) return null;
+  const r = acceptancesAtHead(t, v, logins);
+  if (!r) return null;
+  return { acceptance: { ...r.newest, gaps: r.accepted }, fix: { ...gapsFix({ pr: t.result.pr, head: r.head, ready: v.isDraft === false, answer: r.all.map(acceptedAnswer).join('\n\n') }), accepted: r.newest.url ?? r.newest.at } };
+}
+// The gaps acceptedFix would send to a worker on ticket t's PR (`v` as it reads it): settled by the person,
+// so reviewFix opens no fix try for them. [] where there are none, or the PR has moved off `head`. One read
+// with acceptedFix's, so a gap given no try is always one that worker is sent for: once it has been, and
+// the verdict still lists the gap, the gap is read as open again and takes the fix tries as before.
+export function acceptedGaps(t, v, { logins, head = v?.headRefOid }) {
+  return v?.headRefOid === head ? acceptancesAtHead(t, v, logins)?.accepted ?? [] : [];
+}
+// The acceptances by the §1 GitHub handle (the first of `logins`) posted since desk's latest review at the
+// open PR's head, on the gaps that review lists: { head, newest, all, accepted }, accepted being the gaps
+// any of them names. null where there are none, or the newest already went to ticket t's gaps worker.
+function acceptancesAtHead(t, v, logins) {
   const handle = String(logins ?? '').split(',')[0].trim();
-  if (!handle || v?.state !== 'OPEN' || !v.headRefOid || (t.fix && !t.fix.finished)) return null;
-  const head = v.headRefOid;
-  const review = verdictReviewAt(v.reviews, logins, head);
+  if (!handle || v?.state !== 'OPEN' || !v.headRefOid) return null;
+  const review = verdictReviewAt(v.reviews, logins, v.headRefOid);
   if (!review) return null;
-  const gaps = reviewGaps(review.body).filter(acceptOnly);
-  const a = acceptanceOn(gaps, [...(v.comments ?? []), ...(v.reviews ?? [])], { handle, since: review.submittedAt });
-  if (!a || (t.fix?.kind === 'gaps' && t.fix.accepted === (a.url ?? a.at))) return null;
-  return { acceptance: a, fix: { ...gapsFix({ pr: t.result.pr, head, ready: v.isDraft === false, answer: acceptedAnswer(a) }), accepted: a.url ?? a.at } };
+  const items = [...(v.comments ?? []), ...(v.reviews ?? [])];
+  const opts = { handle, since: review.submittedAt };
+  const gaps = reviewGaps(review.body);
+  const newest = acceptanceOn(gaps, items, opts);
+  if (!newest || (t?.fix?.kind === 'gaps' && t.fix.accepted === (newest.url ?? newest.at))) return null;
+  const all = acceptancesOn(gaps, items, opts);
+  return { head: v.headRefOid, newest, all, accepted: gaps.filter((g) => all.some((x) => x.gaps.includes(g))) };
 }
 // The acceptance the pass posts as the §1 GitHub handle where config §3 accept-review-gaps is yes
 // (accept-gaps.mjs grantComment), for the gaps only that comment accepts on desk's latest review at the

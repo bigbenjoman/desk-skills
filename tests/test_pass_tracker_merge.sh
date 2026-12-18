@@ -411,7 +411,7 @@ check "DS-578 AC1 a clean draft red only on a §4 State check is undrafted" '[ "
 # ---- DS-569: a supervised batch's pass admits a held ticket's open blocker in no batch into the batch
 # intake.mjs is a fake that records each admit and adds the ticket to this queue, or refuses one
 # $T/refuse-<key> names, or one $T/limit-<key> names as real intake does when that ticket's own triage
-# stops at a usage limit. It answers --json as intake does. Each held ticket's blockers were read just
+# stops at a usage limit, or one $T/failed-<key> names as real intake does when a service failed it. It answers --json as intake does. Each held ticket's blockers were read just
 # now, so Jira is not read again.
 { cat "$T/config-j.md"; printf '| Jira project | `J` |\n| Person-input labels | `ben-input` |\n'; } > "$T/config-a.md"
 CONFIG_WAS=$DESK_CONFIG; export DESK_CONFIG="$T/config-a.md" DESK_QUEUE="$T/queue-a.json" DESK_AUTOPILOT_STATE="$T/state-a"
@@ -425,6 +425,7 @@ const args = process.argv.slice(2).filter((a) => a !== '--json');
 appendFileSync('$T/admits-a', args.join(' ') + '\n');
 const say = (lines, r) => { console.log(process.argv.includes('--json') ? JSON.stringify({ ran: true, lines, admitted: [], refused: [], limited: [], ...r }) : lines.join('\n')); };
 if (existsSync('$T/limit-' + key)) { say(['triage: done ' + key + ' no record (1s)', 'not admitted ' + key + ': triage stopped at the usage limit, which resets at 3pm: run /desk-admit ' + key + ' again once the limit lifts', 'summary: 0 of 1 admitted, 1 not admitted (1s)'], { refused: [key], limited: [key] }); process.exit(11); }
+if (existsSync('$T/failed-' + key)) { say(['triage: done ' + key + ' no record (1s)', 'not admitted ' + key + ': triage failed: claude exited 1: fix it and run /desk-admit ' + key + ' again', 'summary: 0 of 1 admitted, 1 not admitted (1s)'], { refused: [key], failed: [key] }); process.exit(11); }
 if (existsSync('$T/refuse-' + key)) { say(['triage: done ' + key + ' lane C (1s)', 'not admitted ' + key + ': lane C: needs a plan', 'summary: 0 of 1 admitted, 1 not admitted (1s)'], { refused: [key] }); process.exit(11); }
 execFileSync('node', ['$B/queue.mjs', 'add', key], { stdio: 'ignore' });
 say(['admitted ' + key + ' by pass into batch a (lane A, S)'], { admitted: [key] });
@@ -500,6 +501,13 @@ check "#1591 the free-slot admit of an unassigned candidate answers jira-assign-
 # The supervisor's timer on an idle batch counts from the time it started the pass, so the reads are stamped with it.
 check "DS-1237 the free-slot listing and admit are stamped with the time the supervisor started the pass" \
   '[ "$(jq -r .at "$T/state-fs/candidates.json")" = "$AT" ] && [ "$(jq -r .at "$T/state-fs/candidate-admit.json")" = "$AT" ]'
+# DS-1704 AC3: an admit a service failed (intake's `failed`) stops the run and does not pass the ticket over.
+export DESK_QUEUE="$T/queue-fs2.json" DESK_AUTOPILOT_STATE="$T/state-fs2"; mkdir -p "$T/state-fs2/logs"; touch "$T/failed-J-95"
+q init fs2; q set-batch supervised=true
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1704 AC3 an admit a service failed stops the free-slot run and leaves the ticket to try again" \
+  'echo "$out" | grep -q "free slot: admitted nothing: the admit of J-95 met a usage limit or a service error" && [ "$(jq -c .passed_over "$T/state-fs2/candidate-admit.json")" = "{}" ]'
+rm -f "$T/failed-J-95"
 git -C "$T/repo" update-ref -d refs/remotes/origin/main; mv "$T/desk-jira.was" "$T/stub/desk-jira"
 export DESK_CONFIG="$CONFIG_WAS"
 
@@ -696,7 +704,8 @@ check "DS-1216 a ticket with another PR open on its key is not moved, and stays 
 check "DS-1216 a moved ticket's linked GitHub issues are closed as the driver closes them" 'echo "$out" | grep -q "^DD-1 linked-issues"'
 check "DS-1334 AC5 the tickets' Done steps and the ticketless step share one open-PR list, with no search" \
   '[ "$(wc -l < "$T/dd-open-lists" | tr -d " ")" = 1 ] && [ "$(bfield ticketless_prs.0.pr)" = 930 ] && [ "$(bfield ticketless_prs.length)" = 1 ] && ! grep -qE -- "--search|--author" "$T/dd-open-lists"'
-rm -f "$T/dd5-open"; : > "$T/dd-calls"; out=$(node "$B/pass.mjs" 2>&1)
+# The open-PR list is kept for LIST_MS (pass/pr-lists.mjs): the next pass past it reads it again.
+rm -f "$T/dd5-open"; find "$T" -type d -name pr-lists -prune -exec rm -rf {} +; : > "$T/dd-calls"; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1216 once no other PR is open on its key, the next pass moves it" 'grep -qx "transition DD-5 31" "$T/dd-calls" && [ "$(field DD-5 tracker_done)" != "\"due\"" ]'
 check "DS-1216 and makes no Done step again for those already moved" '! grep -qE "^(transition|comment|transitions) DD-[12]" "$T/dd-calls" && [ "$(field DD-2 tracker_done)" != "\"due\"" ]'
 # AC2: §3 jira-close-own-merged is not yes, so the move is the person's: one needs-you item naming it.

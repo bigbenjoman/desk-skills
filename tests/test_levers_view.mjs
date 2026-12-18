@@ -273,6 +273,8 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
   t('AC9 its repo\'s cost is unknown, not 0', zd.usd_per_admitted, null);
   t('AC9 it is still counted as admitted', zd.admitted, 1);
   t('AC9 the week\'s cost leaves it out', v.panels.cost.this_week.usd_per_admitted, 16.8);
+  const ledger = view(machine({ repos: autoRepos, files: evidence(DS, [{ ...row('DS-1', 2, { complete: false }), cost: null, log_cost: 12, log_cost_complete: true }]) })).panels;
+  t('DS-1622 a ticket whose cost the evaluation read from the usage ledger shows its worker logs\' spend', [ledger.cost.this_week.usd_per_admitted, ledger.data_quality.excluded.cost_incomplete ?? 0].join(' '), '12 0');
   const cost = (await import('../desk/bin/levers-slices.mjs')).overviewSlice(v).cost;
   const why = (w) => `${w.usd_per_admitted}:${w.reasons?.usd_per_admitted ?? ''}`;
   t('DS-1068 AC7 the overview\'s cost per admitted ticket is null with a reason, never 0', j([
@@ -805,7 +807,7 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   t('DS-1070 AC6 the verdict line names time', `${v.line.state} ${v.line.time} ${v.line.faster_pct}`, 'working faster 37.5');
   // The Overview's verdict, as DS-1069 words it: whole percentages, from the line's figures.
   const page = renderPage(v);
-  t('DS-1070 AC6 and the Overview says it', page.includes('<h2 id="vh">Tickets cost 4% less and finish 38% faster than before levers.</h2>'), true);
+  t('DS-1070 AC6 and the Overview says it', page.includes('<h2 id="vh">Last week, tickets cost 4% less and finish 38% faster than before levers.</h2>'), true);
   t('DS-1070 AC8 How desk decides says kept only if cheaper and no slower', page.includes('desk keeps the lever only if those tickets cost less and are no slower, and nothing else got worse'), true);
   const slower = view(machine({ repos: autoRepos, files: { ...evidence(DS, rows), ...evals, [`${DS}/phase0-baseline-2026-11-13.txt`]: timed.replace('median 8.00', 'median 4.00') } }));
   const slowerPage = renderPage(slower);

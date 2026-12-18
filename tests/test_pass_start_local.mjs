@@ -2,12 +2,21 @@
 // layer: L1
 import {
   resumeKilled,
+  setUpWorktree,
   spawnHandoff,
   writeBrief,
 } from '../desk/bin/pass/start-local.mjs';
 import { scratch } from './scratch.mjs';
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import {
+  chmodSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  join,
+  resolve,
+} from 'node:path';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -91,6 +100,25 @@ const seed = (state, key) => {
   writeBrief(briefCtx(state), cleared, wt);
   t('AC2 a cleared park says what cleared it', readFileSync(join(state, 'briefings', 'DS-4.md'), 'utf8'),
     [...head(state, 'DS-4'), '## Owned\n', '## Triage\n', '## What cleared your last park\n\nA pass found it settled: run 7 completed. Carry on from that result, and do not ask for it again.\n'].join('\n'));
+  const lockResume = { key: 'DS-5', prev_park: { question: 'Which colour?' }, cleared: { what: 'a test lock slot free for its request' }, lock_resume: { pool: 'test', at: '2026-11-18T12:00:00.000Z' } };
+  writeBrief(briefCtx(state), lockResume, wt);
+  const lockText = readFileSync(join(state, 'briefings', 'DS-5.md'), 'utf8');
+  t('DS-1149 AC2 a lock resume is told to run its test command again first, not pointed at its older park',
+    j([lockText.includes('Your last session ended waiting for the test lock, not on a question'), lockText.includes('Run that test command again as your next step'), lockText.includes('Which colour?')]),
+    j([true, true, false]));
+}
+
+// DS-1615 AC1: a ticket admitted with a person's step holding only its merge is told to build through to its PR.
+{
+  const { state, wt } = dirs();
+  const path = writeBrief(briefCtx(state), { key: 'DS-5', state: 'triaged', merge_after: 'SV-9' }, wt);
+  const gate = '## Your merge is held, not your build\n\nSV-9 holds only this ticket\'s merge: the merge driver holds your PR until it is Done. ' +
+    'Build, verify and open your PR now, as for any ticket. Never park because SV-9 is not done yet: that leaves the change unbuilt until it closes.\n';
+  t('DS-1615 AC1 the briefing says the gate holds the merge, not the build', readFileSync(path, 'utf8'),
+    [...head(state, 'DS-5'), '## Owned\n', '## Triage\n', gate].join('\n'));
+  const two = readFileSync(writeBrief(briefCtx(state), { key: 'DS-6', merge_after: 'SV-9|SV-10' }, wt), 'utf8');
+  t('DS-1615 AC1 two gates are named together', two.includes('SV-9, SV-10 hold only this ticket\'s merge: the merge driver holds your PR until they are Done.'), true);
+  t('DS-1615 AC1 a ticket with no merge gate gets no such section', readFileSync(writeBrief(briefCtx(state), { key: 'DS-7' }, wt), 'utf8').includes('Your merge is held'), false);
 }
 
 // The context a spawn reads, with every process and queue write stubbed and recorded.
@@ -106,6 +134,8 @@ const spawnCtx = (state, extra = {}) => {
     report: { parked: [], paused: [], spawned: [], stalled: [] },
     q: (...args) => { rec.q.push(args); return true; },
     recordRunning: (key, sets) => { rec.running.push([key, sets]); return true; },
+    // No Desk conversation holds the worktree: the record runs as it would with no hold (pass.mjs recordUnlessTalk).
+    recordUnlessTalk: (key, wt, record) => record(),
     shOut: (cmd, args, opts) => {
       rec.spawns.push({ cmd, args, env: opts?.env ?? {} });
       return args.includes('preflight') ? { ok: true, out: '[preflight] pass\n[preflight] cost=0.01 turns=1' } : { ok: true, out: '[spawn] ticket=ok' };
@@ -119,7 +149,6 @@ const spawnCtx = (state, extra = {}) => {
     spawnRefusal: () => null,
     resumeRefusal: () => null,
     rebootReady: () => ({ why: null }),
-    handoffPctEnv: () => ({}),
     fixStarted: () => [],
     runningKeys: new Set(),
     reviewKeys: new Set(),
@@ -243,6 +272,7 @@ const spawnCtx = (state, extra = {}) => {
     preflightStart: (tk, wt, env, base, text) => { asked.push([tk.handoff_stage, base, text ?? null]); return { failure: null, cost: { usd: 0.01, turns: 1, skipped: false }, limit: false, fellBack: null, finderFellBack: null }; },
     loginDirOf: () => loginDir, ownLogin: { dir: resolve(loginDir), configDir: loginDir },
   };
+  let textStep;
   const start = async (stage, arm) => {
     const { state, wt } = dirs();
     mkdirSync(join(state, 'handoffs'), { recursive: true });
@@ -250,12 +280,19 @@ const spawnCtx = (state, extra = {}) => {
     const { ctx, rec } = spawnCtx(state, extra);
     await spawnHandoff(ctx, { key: 'DS-11', worktree: wt, branch: 'task/DS-11-x', handoff_stage: stage, arm }, { vars: {}, row: 'login=null', line: '', login: { name: 'own' } });
     const { env } = rec.spawns.at(-1);
+    textStep = env.AUTOPILOT_TEXT_STEP ?? null;
     return `${env.AUTOPILOT_MODEL} ${env.AUTOPILOT_EFFORT ?? '-'}`;
   };
   t('DS-1551 AC1 its Stage 7 start runs on the drawn model at high effort', await start('7', 'sonnet'), 'sonnet high');
   t('DS-1551 AC1 its Stage 4b start is unchanged', await start('4b', 'sonnet'), 'opus -');
   t('DS-1551 AC1 a ticket with no arm starts Stage 7 on the row\'s text model', await start('7', null), 'haiku -');
   t('DS-1551 AC2 the preflight is given the row\'s model to fall back to, and the drawn one', j(asked), j([['7', 'haiku', 'sonnet'], ['4b', 'opus', null], ['7', 'haiku', null]]));
+  const steps = [];
+  for (const [stage, arm] of [['7', 'sonnet'], ['7', null], ['4b', 'sonnet']]) { await start(stage, arm); steps.push(textStep); }
+  extra.models.text = null;
+  await start('7', null);
+  t('DS-1634 only a Stage 7 start on the text model says so', j([...steps, textStep]), j(['1', '1', null, null]));
+  extra.models.text = 'haiku';
   const resume = async (o) => {
     const { state, wt } = dirs();
     const { ctx, rec } = spawnCtx(state, extra);
@@ -274,6 +311,28 @@ const spawnCtx = (state, extra = {}) => {
   t('AC4 a refused start parks with the merge-base\'s writes', j(rec.q), j([['set', 'DS-8', 'handoff=null'], ['park', 'DS-8', why]]));
   t('AC4 and its report line', j(ctx.report.parked), j([`DS-8: ${why}`]));
   t('AC4 and starts nothing', rec.spawns.length, 0);
+}
+
+// DS-749: a kept worktree a skill works in (or one opened in Terminal is on its way to) is not set up:
+// setup is held under the claim lock by userHold, as by conversationHold, and setup-worktree.sh never runs.
+{
+  const { state } = dirs();
+  const WORKTREES = join(T, 'worktrees-749');
+  mkdirSync(join(WORKTREES, 'DS-9'), { recursive: true });
+  const rec = { setup: [], holds: [], asked: [] };
+  const why = `its worktree ${join(WORKTREES, 'DS-9')} is held: /desk-ticket DS-9 was opened in Terminal, whose shell has not reached the worktree yet`;
+  const ctx = {
+    state, bin: '/release/bin', main: '/main', E: { HOME: join(T, 'home-749') }, SETUP_FETCH_S: '30', WORKTREES,
+    claimCause: () => 'step', conversationHold: () => null,
+    userHold: (wt, opts) => { rec.asked.push([wt, opts?.fresh === true]); return why; },
+    holdForTalk: (key, talk, cause) => rec.holds.push([key, talk, cause]),
+    lastLine: (s) => s, lateTips: () => {}, q: () => true, report: { recovered: [] }, setupTimes: new Map(),
+    shOut: (cmd, args) => { rec.setup.push([cmd, ...args]); return { ok: false, out: '' }; },
+  };
+  const r = setUpWorktree(ctx, { key: 'DS-9', branch: 'feat/DS-9-x' });
+  t('DS-749 setup asks userHold with the process list read afresh', j(rec.asked), j([[join(WORKTREES, 'DS-9'), true]]));
+  t('DS-749 a worktree a skill holds is not set up', j([r.held, rec.setup]), j([why, []]));
+  t('DS-749 and the ticket waits for the next pass', j(rec.holds), j([['DS-9', why, 'step']]));
 }
 
 // DS-1427 AC1/AC3: a preflight that fails on an environment outage (pass.mjs envOutage) leaves the handoff and

@@ -120,6 +120,22 @@ const rBack = levers('undo', 'ai-agents', 'codex');
 const oBack = events(AA).at(-1);
 t('undo to a plain state: the override goes back to its initial trial with no value, and the lever reads that trial as it did', [rBack.status, oBack.to, Object.hasOwn(oBack, 'value'), leverStatesIn(events(AA)).codex], [0, 'trial', false, { state: 'trial', at: null, id: null }]);
 
+// DS-1633: an effort override from when it had two arms (written raw, as the log refuses one now), by
+// levers decide (`to: off, value: off`) or by the digest (`to: overridden, value: off`), then a value set
+// with levers decide: levers undo restores the legacy override, read back as the same arm.
+for (const [label, e] of [['levers decide', { to: 'off', value: 'off' }], ['the digest', { to: 'overridden', value: 'off' }]]) {
+  reset(AA);
+  mkdirSync(state(AA), { recursive: true });
+  writeFileSync(logFile(AA), line({ id: 'ef1', at: at(5), kind: 'override', lever: 'effort', actor: 'ben', reason_code: 'ben_override', reason: 'legacy', ...e }));
+  const was = leverStatesIn(events(AA)).effort;
+  const rSet = levers('decide', 'ai-agents', 'effort', 'low');
+  const rUndo = levers('undo', 'ai-agents', 'effort');
+  const back = leverStatesIn(events(AA)).effort;
+  t(`DS-1633 a legacy effort off override by ${label}: read as legacy off, and levers undo after a value restores it`,
+    [was.legacy, rSet.status, rUndo.status, rUndo.stderr.trim(), back.state, back.legacy ?? null, back.value ?? null, back.id], ['off', 0, 0, '', 'overridden', 'off', null, 'ef1']);
+  t(`DS-1633 so, after that undo (${label}), an S ticket runs with effort off`, admit('AA-EF1').set.includes('effort'), false);
+}
+
 // Undo back to a trial keeps the trial: the next ticket draws under the trial id it had before the call.
 reset(AA);
 const tidBefore = admit('AA-20').trial_ids.wrappers;
@@ -430,6 +446,31 @@ t('usage: a missing choice exits 2', ru.status, 2);
   const ub = undoBy({ repo: 'desk-skills', lever: 'wrappers', configRoot: CONFIG, registry: VR });
   t('valued: undoing desk\'s adopt sets the baseline, never off', [ub.event.to, ub.event.value, ub.entry.chose], ['overridden', 'one-at-a-time', 'one-at-a-time']);
   reset(DS);
+}
+
+// ---- DS-1637 AC4: levers clear lets a worker-model arm stopped for harm draw again, and logs it ----------------
+{
+  const { armStops } = await import('../desk/bin/levers-auto.mjs');
+  const WM = 'worker-model';
+  const stopped = { id: 's1', at: at(2), kind: 'arm_stop', lever: WM, arm: 'sonnet', actor: 'levers-auto', reason_code: 'arm_stopped_for_harm', reason: 'sonnet stopped for harm', state_id: null, trial_id: `${AA}/${WM}/initial`, guardrail: 'ci-reds', ...ev };
+  reset(AA);
+  mkdirSync(state(AA), { recursive: true });
+  writeFileSync(logFile(AA), line(stopped));
+  const n = events(AA).length;
+  const r = levers('clear', 'ai-agents', WM, 'sonnet');
+  const added = events(AA).slice(n);
+  t('DS-1637 AC4 exits 0 and appends one arm_clear by ben, naming the stop it clears', [r.status, added.map((e) => [e.kind, e.lever, e.arm, e.actor, e.reason_code, e.clears, e.state_id, e.trial_id])],
+    [0, [['arm_clear', WM, 'sonnet', 'ben', 'arm_cleared', 's1', null, `${AA}/${WM}/initial`]]]);
+  t('DS-1637 AC4 the arm is no longer stopped', armStops(events(AA), WM, leverStatesIn(events(AA))).has('sonnet'), false);
+  t('DS-1637 AC4 its line says so', r.stdout.trim().startsWith(`levers clear: arm_clear recorded in ai-agents/levers.jsonl (${WM} sonnet draws again, actor ben)`), true);
+  const again = levers('clear', 'ai-agents', WM, 'sonnet');
+  t('DS-1637 clearing an arm not stopped is refused, writing nothing', [again.status, /sonnet arm is not stopped in ai-agents/.test(again.stderr), events(AA).length], [2, true, n + 1]);
+  const base = levers('clear', 'ai-agents', WM, 'config');
+  t('DS-1637 the baseline is not an arm to clear', [base.status, /not "config"/.test(base.stderr)], [2, true]);
+  const other = levers('clear', 'ai-agents', 'codex', 'on');
+  t('DS-1637 a lever that does not stop arms alone is refused', [other.status, /codex does not stop an arm alone; only worker-model does/.test(other.stderr)], [2, true]);
+  t('DS-1637 the usage names the clear', levers('clear', 'ai-agents', WM).stderr.includes('levers clear <repo> <lever> <arm>'), true);
+  reset(AA);
 }
 
 console.log(fails ? `\n${fails} failed` : '\nall passed');

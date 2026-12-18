@@ -85,7 +85,8 @@
 //                                                 priority (filingPriority), workflow and run. Holds nothing
 //   mirror   the GitHub mirror's last cycle        while its daemon runs and is on: a note naming the App token
 //            (mirror/store.mjs app.json)          as unavailable, or each repo read on the gh login and why
-//                                                 (mirrorAppNotes); and this repo's snapshot failing
+//                                                 (mirrorAppNotes); while it reads a relay queue but
+//                                                 polls, a note saying why (mirrorEventsNotes); and this repo's snapshot failing
 //            (mirror/store.mjs <slug>/repo.json)  30 minutes or more in a row: one item
 //                                                 (`health:<slug>:mirror-snapshot`, mirrorSnapshotItem)
 //                                                 naming the repo, its last error, failure count and next
@@ -122,6 +123,8 @@
 // spawns too (`budgetHold`, read afresh on every run): while the machine's core or GraphQL figure is
 // below the reserve github-reserve keeps (with that row off, used up) and resets over 10 minutes from
 // now, until that reset. No figure read (the mirror off, or no answer since the reset) holds nothing.
+// The hold names the reading that set its figure, and is kept in <repo state>/github-budget-hold.json
+// (budgetHoldFile) after that reading has gone. A red base's repair still starts (pass/eligibility.mjs).
 //
 // AUTOPILOT_HEALTH_CHECKS=off skips them (the report says so); DESK_FREE_DISK_GB stands in for the
 // free-disk figure, DESK_HEALTH_TIMEOUT_MS for the 20 seconds and DESK_HEALTH_RETRY_MS for the 5,
@@ -145,7 +148,7 @@ import { FAILED } from './post-merge.mjs';
 import { highestFilable, priorityOf } from './candidates.mjs';
 import { tryLock, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { daemonRunning, HELD_MS, mirrorOn, mirrorRoot, readApp, readMirror, readRepo, snapshotFailing } from './mirror/store.mjs';
-import { figure, readBudget, reserveShare, SHOWN, SPAWN_HOLD_BEHAVIOUR, spawnHold } from './gh-budget.mjs';
+import { figure, logConflict, readBudget, readingText, reserveShare, SHOWN, SPAWN_HOLD_BEHAVIOUR, spawnHold } from './gh-budget.mjs';
 import { identityOf } from './gh-calls.mjs';
 import { SERVER_ERROR } from './clears-when.mjs';
 import { BUDGET_EXIT } from './gh-budget.mjs';
@@ -162,19 +165,21 @@ export const DEFAULT_DISK_FLOOR_GB = 20;
 const FLOOR_ROW = E.CONFIG_ROWS['disk-floor'].row;
 
 export const CHECKS = Object.freeze([
-  { id: 'gh', name: 'GitHub CLI', cmd: ['gh', 'auth', 'status', '--active'], fix: 'gh auth login' },
+  { id: 'gh', name: 'GitHub CLI', cmd: ['gh', 'auth', 'status', '--active'], fix: 'gh auth login', run: 'gh auth login' },
   { id: 'jira', name: 'Jira', cmd: ['desk-jira', 'whoami'], fix: 'renew the Jira API token with /desk-setup' },
-  { id: 'claude', name: 'Claude', cmd: ['claude', 'auth', 'status'], fix: 'claude auth login' },
-  { id: 'codex', name: 'Codex', cmd: ['codex', 'login', 'status'], fix: 'codex login' },
-  { id: 'browser', name: 'browser profile', fix: `${SIGNIN_CMD}, in a terminal on this machine's screen` },
+  { id: 'claude', name: 'Claude', cmd: ['claude', 'auth', 'status'], fix: 'claude auth login', run: 'claude auth login' },
+  { id: 'codex', name: 'Codex', cmd: ['codex', 'login', 'status'], fix: 'codex login', run: 'codex login' },
+  { id: 'browser', name: 'browser profile', fix: `${SIGNIN_CMD}, in a terminal on this machine's screen`, run: SIGNIN_CMD },
   { id: 'disk', name: 'free disk' },
   { id: 'database', name: 'local database' },
 ]);
+// `run`: the one command that fixes a check's sign-in, which the Health screen offers to copy
+// (desk-ui-health.mjs). A check with none is fixed by what its `fix` says.
 const byId = Object.fromEntries(CHECKS.map((c) => [c.id, c]));
 export const checkName = (id) => byId[id]?.name ?? id;
 const isRemote = (id) => Boolean(byId[id]?.cmd);
 // Failing, these hold no spawn.
-const HOLDS_NO_SPAWN = new Set(['browser']);
+export const HOLDS_NO_SPAWN = new Set(['browser']);
 
 // What a failed command's output says when the host could not be reached, as against a refused sign-in.
 // It is read over the whole output: a CLI often prints the connection error above a closing hint.
@@ -239,8 +244,12 @@ export const budgetHoldOn = () => { try { return E.machineBehaviour(SPAWN_HOLD_B
 // figures for `cmdEnv`'s token, against the reserve the github-reserve row keeps (none while it is off,
 // when only an empty bucket holds): { resource, remaining, limit, kept, reset (s), until (ISO), text },
 // `text` the line saying so, or null where the row is off, nothing is low, or no figure reads
-// (budgetFigure: the mirror off, or no answer read), when spawns go as without the row.
-export function budgetHold(cmdEnv = process.env, { root = mirrorRoot(), now = Date.now() } = {}) {
+// (budgetFigure: the mirror off, or no answer read), when spawns go as without the row. `text` names
+// the reading that set the figure, and a later reading of another record that disagrees (gh-budget.mjs
+// holdReadings). With `state` (a batch's), the hold is kept in its repo's state (budgetHoldFile), where
+// it stays after its readings leave budget.json, and a disagreement is logged to budget.log once.
+export const budgetHoldFile = (state) => join(E.repoStateOf(state), 'github-budget-hold.json');
+export function budgetHold(cmdEnv = process.env, { root = mirrorRoot(), now = Date.now(), state = null } = {}) {
   if (!budgetHoldOn()) return null;
   const figs = Object.fromEntries(SHOWN.map((resource) => [resource, budgetFigure(cmdEnv, { resource, root, now })]));
   const share = (() => { try { return reserveShare(E.machineBehaviour); } catch { return 0; } })();
@@ -248,7 +257,15 @@ export function budgetHold(cmdEnv = process.env, { root = mirrorRoot(), now = Da
   if (!h) return null;
   const until = new Date(h.reset * 1000).toISOString();
   const name = h.resource === 'graphql' ? 'GraphQL' : h.resource;
-  return { ...h, until, text: `the GitHub budget holds new spawns until its reset at ${until}: ${name} has ${h.remaining} of ${h.limit} left, ${h.kept ? `under the ${h.kept} kept in reserve` : 'used up'} (machine profile row ${SPAWN_HOLD_BEHAVIOUR})` };
+  const from = h.reading ? `, from the reading of ${readingText(h.reading)}` : '';
+  const against = h.conflict ? `; a later reading of another record has ${readingText(h.conflict)}` : '';
+  const held = { ...h, until, text: `the GitHub budget holds new spawns until its reset at ${until}: ${name} has ${h.remaining} of ${h.limit} left, ${h.kept ? `under the ${h.kept} kept in reserve` : 'used up'}${from}${against} (machine profile row ${SPAWN_HOLD_BEHAVIOUR})` };
+  if (state) {
+    const identity = (() => { try { return identityOf(cmdEnv); } catch { return null; } })();
+    try { mkdirSync(dirname(budgetHoldFile(state)), { recursive: true }); writeJsonAtomic(budgetHoldFile(state),{ at: new Date(now).toISOString(), identity, ...held }); } catch { /* kept at the next pass */ }
+    if (identity) logConflict(identity, h, { root, now });
+  }
+  return held;
 }
 async function ghLimitReset(timeoutMs, cmdEnv, now = Date.now()) {
   const f = budgetFigure(cmdEnv ?? process.env, { now });
@@ -446,6 +463,9 @@ async function runCheck(id, env, timeoutMs, retryMs, mayRestart = false, now = D
     let r = first;
     delete r.kind;
     if (!r.ok && !engine.ok && engine.why === 'timed out') r.engine = await engineName(timeoutMs);
+    // The container this repo checked, kept so a reader with another repo's config (the Health screen)
+    // names the right one in the fix.
+    const container = perTicketDb(env).container;
     const tried = [];
     const again = async () => { const x = await runCommand(dbCmd(env), timeoutMs); delete x.kind; return x; };
     // The remedy first: an engine that is down (not hung) on WSL is Docker Desktop not running.
@@ -466,16 +486,17 @@ async function runCheck(id, env, timeoutMs, retryMs, mayRestart = false, now = D
       }
     }
     const withTried = (x) => (tried.length ? { ...x, tried } : x);
+    const named = (x) => { const y = withTried(x); return y.ok ? y : { ...y, container }; };
     // Only an engine that answers can start the container.
-    if (r.ok || !engineUp || !mayRestart) return withTried(r);
-    const started = await runCommand(['docker', 'start', perTicketDb(env).container], timeoutMs);
+    if (r.ok || !engineUp || !mayRestart) return named(r);
+    const started = await runCommand(['docker', 'start', container], timeoutMs);
     for (let i = 0; started.ok && !r.ok && i < DB_RESTART_POLLS; i++) {
       await new Promise((res) => setTimeout(res, retryMs));
       r = await again();
     }
     // A restart that brought it back is named by the health line's own note.
-    if (!r.ok) tried.push(started.ok ? `desk started the container ${perTicketDb(env).container} (docker start), and pg_isready still failed` : `docker start ${perTicketDb(env).container} failed: ${started.why}`);
-    return withTried({ ...r, restart: started.ok ? 'started' : `docker start failed: ${started.why}` });
+    if (!r.ok) tried.push(started.ok ? `desk started the container ${container} (docker start), and pg_isready still failed` : `docker start ${container} failed: ${started.why}`);
+    return named({ ...r, restart: started.ok ? 'started' : `docker start failed: ${started.why}` });
   }
   // Both tries go through this, so a limit the retry meets is still a limit, not a sign-out.
   const attempt = async () => {
@@ -532,6 +553,7 @@ async function reviewerCheck(env, timeoutMs, retryMs, { kept = null, today = nul
 
 // ---- the repo's self-hosted runners and deploy workflows, read through the Actions API ------------
 const RUNNER_WAIT_MS = 15 * 60 * 1000;
+const RUNNER_MAX_WAIT_MS = 7 * 24 * 60 * 60 * 1000;
 // How long a missing runner, last read at `checked`, still pauses merges while no later read succeeds
 // (the checks off, or the Actions API refusing): past it the pause lapses rather than holding for good.
 export const RUNNER_HOLD_MS = 2 * HEALTH_TTL_MS;
@@ -565,6 +587,7 @@ const lowered = (labels) => [].concat(labels ?? []).map((l) => String(l?.name ??
 const unreadCut = (read, eligible) => ({ ok: null, why: `read the jobs of only the oldest ${read} of ${eligible} runs waiting ${RUNNER_WAIT_MS / 60000} minutes or more` });
 const selfHosted = (labels) => labels.length > 0 && !labels.every((l) => HOSTED_LABEL.test(l));
 const queuedAt = (x) => Date.parse(x?.created_at ?? x?.started_at ?? '');
+const staleRun = (run, now) => now - queuedAt(run) > RUNNER_MAX_WAIT_MS;
 // The label sets a held missing-runner record waits on: its `blocked`, or for an older record with one
 // stuck job its `labels`; null otherwise, which keeps a cut read unread.
 const heldSets = (rec) => {
@@ -573,8 +596,8 @@ const heldSets = (rec) => {
 };
 
 // The runs whose jobs a read at `now` reads: the oldest QUEUED_RUNS_READ of those that have waited
-// RUNNER_WAIT_MS, queued before in-progress.
-const choose = (runs, now) => runs.filter((r) => now - queuedAt(r) >= RUNNER_WAIT_MS)
+// RUNNER_WAIT_MS and at most RUNNER_MAX_WAIT_MS, queued before in-progress.
+const choose = (runs, now) => runs.filter((r) => !staleRun(r, now) && now - queuedAt(r) >= RUNNER_WAIT_MS)
   .sort((a, b) => (b.queued === true) - (a.queued === true) || queuedAt(a) - queuedAt(b)).slice(0, QUEUED_RUNS_READ); // cut-ok: a list
 
 // The self-hosted jobs of `runs` queued and kept by `keep`, JOB_READS_AT_ONCE runs at a time.
@@ -613,15 +636,16 @@ async function readActions(repo, state, now, timeoutMs, ttlMs) {
   const soon = (x) => now + ttlMs - queuedAt(x) >= RUNNER_WAIT_MS;
   // A run is in progress once any of its jobs started, while a later job still waits for its runner.
   // A queued run has a job waiting by definition, so queued runs are read before in-progress ones.
-  const eligible = [];
+  const candidates = [];
   let at = now;
   for (const status of ['queued', 'in_progress']) {
     const runs = await runList(repo, status, state, now, timeoutMs, ttlMs);
     if (runs.why) return { why: runs.why };
     at = Math.min(at, runs.at);
-    eligible.push(...runs.runs.filter(soon).map((r) => ({ ...r, queued: status === 'queued' }))
+    candidates.push(...runs.runs.filter(soon).map((r) => ({ ...r, queued: status === 'queued' }))
       .sort((a, b) => queuedAt(a) - queuedAt(b)));
   }
+  const eligible = candidates.filter((r) => !staleRun(r, now));
   const old = choose(eligible, now);
   for (const r of eligible.filter((x) => !old.includes(x))) if (old.length < QUEUED_RUNS_READ) old.push(r);
   const { jobs, why } = await readJobs(repo, old, soon, timeoutMs);
@@ -632,7 +656,8 @@ async function readActions(repo, state, now, timeoutMs, ttlMs) {
     if (rr.why) return { why: rr.why };
     ({ runners } = rr);
   }
-  const runs = eligible.map((r) => ({ id: r.id, name: r.name ?? null, created_at: new Date(queuedAt(r)).toISOString(), queued: r.queued }));
+  // Keep skipped runs so each batch can name them when it uses this read.
+  const runs = candidates.map((r) => ({ id: r.id, name: r.name ?? null, created_at: new Date(queuedAt(r)).toISOString(), queued: r.queued }));
   return { at: new Date(at).toISOString(), runs, jobsOf: old.map((r) => r.id), jobs, runners };
 }
 
@@ -714,19 +739,21 @@ async function runnerCheck(repo, now, timeoutMs, held, { state, ttlMs }) {
   if (read.why) return { ok: null, why: read.why };
   // The wait is this pass's: the runs and jobs that have waited RUNNER_WAIT_MS by now.
   const waited = (x) => now - queuedAt(x) >= RUNNER_WAIT_MS;
-  const eligible = read.runs.filter(waited);
+  const skipped = read.runs.filter((r) => staleRun(r, now));
+  const eligible = read.runs.filter((r) => !staleRun(r, now) && waited(r));
   const readOf = eligible.filter((r) => read.jobsOf.includes(r.id)).length;
   const jobs = read.jobs.filter(waited);
   const cut = eligible.length > readOf;
   const checked = read.at;
-  if (!jobs.length && !(cut && held)) return cut ? { ...unreadCut(readOf, eligible.length), checked } : { ok: true, checked };
+  const fine = { ok: true, checked, ...(skipped.length ? { why: `skipped runs queued over ${RUNNER_MAX_WAIT_MS / 86400000} days: ${skipped.map((r) => r.id).join(', ')}` } : {}) };
+  if (!jobs.length && !(cut && held)) return cut ? { ...unreadCut(readOf, eligible.length), checked } : fine;
   const runners = read.runners ?? [];
   const fits = (r, job) => job.labels.every((l) => r.labels.includes(l));
   const stuck = jobs.filter((job) => !runners.some((r) => r.status === 'online' && fits(r, job))).sort((a, b) => queuedAt(a) - queuedAt(b));
   // Runs past the cut may hold the stuck job, so a cut read that found none is unread, never ok (an ok
   // would lift a merge pause those jobs still need), unless every held outage's runner is back online.
   const online = (labels) => runners.some((r) => r.status === 'online' && fits(r, { labels }));
-  if (!stuck.length) return !cut || (held && held.every(online)) ? { ok: true, checked } : { ...unreadCut(readOf, eligible.length), checked };
+  if (!stuck.length) return !cut || (held && held.every(online)) ? fine : { ...unreadCut(readOf, eligible.length), checked };
   const job = stuck[0];
   const named = runners.filter((r) => fits(r, job));
   const runner = named.length ? named.map((r) => `${r.name} (${r.status})`).join(', ') : `no runner registered on ${repo} with those labels`;
@@ -772,6 +799,8 @@ function deployDraft(branch, d) {
 export function readRecord(state) {
   try { return JSON.parse(readFileSync(healthFile(state), 'utf8')); } catch { return null; }
 }
+// The checks a batch's last health run recorded as failing, by id: none recorded is none failing.
+export const failingChecks = (state) => (readRecord(state)?.failing ?? []).filter((id) => typeof id === 'string');
 
 // The real call of a login whose sign-in passed: the one made under HEALTH_TTL_MS ago, kept in
 // health.json's `calls` under `key`, or a new one. -> { refused: { status, why } | null, kept: { at } | null }
@@ -884,12 +913,16 @@ async function engineName(timeoutMs) {
   return !ctx || ctx === 'default' ? 'Docker' : /^orbstack$/i.test(ctx) ? 'OrbStack' : ctx;
 }
 const notResponding = (r) => `Docker not responding: restart ${r.engine}`;
-const fixOf = (id, r) => {
+// `which` names the database container(s) where the caller knows better than this repo's config (the
+// Health screen, one row for several repos).
+export const fixOf = (id, r, which) => {
   if (id === 'disk') return `free space on ${r.path ?? 'the worktrees disk'}`;
   if (id === 'database' && r.engine) return `${notResponding(r)} (docker ps timed out); the queued tickets spawn on the first pass it answers`;
-  if (id === 'database' && r.capped) return `start Docker and the container ${perTicketDb().container}; desk restarted it ${DB_RESTARTS_PER_DAY} times today, its limit, and restarts it again no sooner than tomorrow; the queued tickets spawn on the first pass it answers`;
-  if (id === 'database') return `start Docker and the container ${perTicketDb().container}; the queued tickets spawn on the first pass it answers`;
+  const container = () => which ?? `the container ${r.container ?? perTicketDb().container}`;
+  if (id === 'database' && r.capped) return `start Docker and ${container()}; desk restarted it ${DB_RESTARTS_PER_DAY} times today, its limit, and restarts it again no sooner than tomorrow; the queued tickets spawn on the first pass it answers`;
+  if (id === 'database') return `start Docker and ${container()}; the queued tickets spawn on the first pass it answers`;
   if (r.kind === 'network') return `check this machine's connection to ${byId[id].name}; it is not reaching it, which is not a sign-in`;
+  if (r.kind === 'server') return `none needed: ${byId[id].name} answered with a server error, which is not a sign-in, and a later pass checks it again`;
   if (r.refused) return `${byId[id].fix}; ${REFUSED_ELSE}`;
   return byId[id].fix;
 };
@@ -915,13 +948,27 @@ export function markFailed(id, why, { state = E.stateDir(), slug = E.repoSlug(),
   const since = { ...(prev.since ?? {}), [id]: prev.since?.[id] ?? at };
   const holding = [...new Set([...(prev.holding ?? []), id])];
   const fixes = { ...(prev.fixes ?? {}), [id]: fixOf(id, r) };
+  // The others failing already keep their count: this is no run of theirs.
+  const runs = { ...Object.fromEntries(Object.entries(prev.failing_runs ?? {}).filter(([f]) => failing.includes(f) || (f === 'reviewer' && prev.reviewer?.ok === false))), ...failingRuns(prev, [id], now) };
   mkdirSync(state, { recursive: true });
-  writeFileSync(healthFile(state), `${JSON.stringify({ ...prev, at, results: { ...(prev.results ?? {}), [id]: r }, failing, holding, since, fixes, streak }, null, 2)}\n`);
+  writeFileSync(healthFile(state), `${JSON.stringify({ ...prev, at, results: { ...(prev.results ?? {}), [id]: r }, failing, holding, since, fixes, streak, failing_runs: runs }, null, 2)}\n`);
   return {
     line: `health: ${failing.length} check(s) failing — ${failing.join(', ')} — holding new spawns (${id} failed during worktree setup)`,
     stall: stallOf(id, r),
     push: pushOf(slug, id, r),
   };
+}
+
+// How many runs in a row each failing check has failed, whatever its kind, and since when, by check id:
+// { <id>: { n, since } }, kept in health.json's `failing_runs` for the Health screen. Unlike the
+// streak, it counts the checks that hold no spawn (the browser) too. A check in `skipped` (a server
+// error waiting on its backoff) did not run, so it keeps its count.
+function failingRuns(prev, failing, now, skipped = new Set()) {
+  return Object.fromEntries(failing.map((id) => {
+    const was = prev?.failing_runs?.[id];
+    if (was && skipped.has(id)) return [id, was];
+    return [id, { n: (was?.n ?? 0) + 1, since: was?.since ?? new Date(now).toISOString() }];
+  }));
 }
 
 // How many runs in a row each failure has lasted, by check id (and `network` for every remote check
@@ -942,6 +989,15 @@ export function mirrorAppNotes({ root = mirrorRoot(), now = Date.now() } = {}) {
   if (!a.available) return [`GitHub mirror: the App token is unavailable (${a.why ?? 'not yet read'}), so every mirror read uses the gh login`];
   const login = Object.entries(a.repos ?? {}).filter(([, r]) => r?.via === 'login');
   return login.length ? [`GitHub mirror: ${login.map(([repo, r]) => `${repo} reads on the gh login (${r.why ?? 'no App token'})`).join('; ')}`] : [];
+}
+
+// The GitHub mirror's relay note for the health line (mirror/events.mjs): while it reads a relay queue
+// but polls, why. None while no mirror daemon runs, it is off, it reads no relay queue, or it is on
+// the relay's events. It holds nothing.
+export function mirrorEventsNotes({ root = mirrorRoot(), now = Date.now() } = {}) {
+  const m = readMirror(root);
+  if (!daemonRunning(m, { now }) || m.on === false || m.events?.mode !== 'polling') return [];
+  return [`GitHub mirror: polling, not on relay events, since ${m.events.since ?? m.started_at} (${m.events.why ?? 'no reason recorded'})`];
 }
 
 // The GitHub mirror's item for this repo while its snapshot has failed for 30 minutes or
@@ -1006,7 +1062,7 @@ export function mirrorHeartbeatItem(slug, { root = mirrorRoot(), now = Date.now(
 export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = Date.now(), env = process.env } = {}) {
   if (/^off$/i.test(env.AUTOPILOT_HEALTH_CHECKS ?? '')) {
     // The budget hold is the machine row's, not a check, so the switch leaves it standing.
-    return { off: true, failing: [], holding: [], budgetHold: budgetHold(env, { now }), recovered: [], unconfirmed: [], stalls: [], push: [], reviewer: null, line: 'health: checks off (AUTOPILOT_HEALTH_CHECKS=off)' };
+    return { off: true, failing: [], holding: [], budgetHold: budgetHold(env, { now, state }), recovered: [], unconfirmed: [], stalls: [], push: [], reviewer: null, line: 'health: checks off (AUTOPILOT_HEALTH_CHECKS=off)' };
   }
   const reviewerWanted = (() => { try { return E.gateReviewers() != null; } catch { return true; } })();
   const skip = Object.fromEntries(CHECKS.map((c) => [c.id, notRequired(c.id)]).filter(([, why]) => why));
@@ -1168,12 +1224,14 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     const answered = Object.keys(calls).length ? { calls } : {};
     const backingOff = serverIds.length ? { backoff } : {};
     const actions = { ...(runner ? { runner } : {}), ...(deploy ? { deploy } : {}) };
+    // The reviewer holds no spawn and is in no `failing`, but the Health screen shows its runs too.
+    const runs = failingRuns(prev, reviewerOut ? [...failing, 'reviewer'] : failing, now, waiting);
     // When the GitHub login check last ran, which ghKept reads.
     const gh = !wanted.includes('gh') ? {} : waiting.has('gh') ? { gh_at: prev?.gh_at, gh_identity: prev?.gh_identity } : { gh_at: at, gh_identity: identityOf(env) };
     // Since when each check holding spawns has failed, and its fix, for needs-you's item (repo-stall.mjs).
     const since = Object.fromEntries(holding.map((id) => [id, prev?.since?.[id] && prev?.failing?.includes(id) ? prev.since[id] : at]));
     const fixes = Object.fromEntries(holding.map((id) => [id, fixOf(id, results[id])]));
-    writeJsonAtomic(healthFile(state), { at, results, failing, holding, since, fixes, streak, ...gh, ...kept, ...rev, ...answered, ...backingOff, ...actions });
+    writeJsonAtomic(healthFile(state), { at, results, failing, holding, since, fixes, streak, failing_runs: runs, ...gh, ...kept, ...rev, ...answered, ...backingOff, ...actions });
     // Only a read that answered goes to the repo-wide record, and never over a later batch's read: a
     // failed read leaves the last answer, which the merge driver stops honouring RUNNER_HOLD_MS after it.
     if (runnerAnswered) {
@@ -1198,7 +1256,7 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
   const budget = budgetFigure(env, { now });
   if (budget) notes.push(`GitHub budget: core ${budget.remaining} of ${budget.limit} left, resets at ${new Date(budget.reset * 1000).toISOString()} (from the mirror, ${budget.age_s}s old)`);
   // Read on every run, never reused: it is a disk read, and a hold lifts at its reset.
-  const budgetHeld = budgetHold(env, { now });
+  const budgetHeld = budgetHold(env, { now, state });
   if (budgetHeld) notes.push(budgetHeld.text);
   const heartbeat = mirrorHeartbeatItem(slug, { now });
   if (heartbeat) notes.push(heartbeat.note);
@@ -1235,7 +1293,7 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     const why = r?.ok === null ? r.why : r?.unread;
     if (why) notes.push(`${what} check could not read the repo's Actions (${why})${r.unread ? '; keeping its last result' : ''}`);
   }
-  notes.push(...mirrorAppNotes({ now }));
+  notes.push(...mirrorAppNotes({ now }), ...mirrorEventsNotes({ now }));
   const line = !failing.length ? `health: all checks pass (${notes.join('; ')})`
     : `health: ${failing.length} check(s) failing — ${failing.join(', ')}${network ? ', every remote check: the network' : ''} — ${holding.length ? 'holding new spawns' : 'not holding spawns'} (${notes.join('; ')})`;
   const shown = units.filter(told);

@@ -14,16 +14,31 @@ Your settings are an **allow-list**: anything not named here is refused.
 - **The §4 toolchain rows, exactly as configured.** An item at the root (`DIR` `.`) runs bare, with
   your own arguments after it, or through with-lock.sh with `--cwd .`. An item with a directory has no bare form (you cannot `cd`), so it
   runs as `~/.claude/desk/bin/with-lock.sh <lock> --cwd <DIR> -- <CMD> [args]`, where `<lock>` is
-  `test` for §4 Unit tests and Integration tests, `tsc` for §4 Typecheck and §4 Lint (never bare, even at the root), `browser` for §4 E2E
+  `test` for §4 Unit tests and Integration tests, `tsc` for §4 Typecheck, §4 Lint and §4 Related lint (never bare, even at the root), `browser` for §4 E2E
   tests and §4 Storybook (`desk-env cmds storybook-cmd`; not bare either), and `nolock` for everything else (build, codegen, dev server), which only changes
   directory. §4 Codegen (e.g. `pnpm prisma generate`) is how you regenerate code; with no such row,
   a ticket that needs a regeneration parks naming the command. Each row's items come from
   `desk-env cmds test-cmd`, `desk-env cmds integration-cmd`, `desk-env cmds typecheck-cmd`,
-  `desk-env cmds e2e-cmd`, `desk-env cmds lint-cmd`, `desk-env cmds build-cmd`,
+  `desk-env cmds e2e-cmd`, `desk-env cmds lint-cmd`, `desk-env cmds related-lint-cmd`, `desk-env cmds build-cmd`,
   `desk-env cmds codegen-cmd`, `desk-env cmds merged-tree-check-cmd` and `desk-env cmds dev-cmd`. Each §4 Pre-push checks item
   (`desk-env cmds pre-push-checks`) runs the same way, one at a time and through the pre-push script.
   An environment prefix (`PORT=3008 <§4 Dev server>`) is refused; pass the port as an argument in
   whatever form the §4 Dev server row gives (e.g. `-- --port 3008`).
+- **Lint with `desk-env lint-scope`, never §4 Lint itself.** It prints `scope=`, `reason=`,
+  `changed=`, `skipped=`, then a `DIR<TAB>CMD<TAB>FILES` line per lint: run each as
+  `~/.claude/desk/bin/with-lock.sh tsc --cwd <DIR> -- <CMD> <FILES>`. Its lines are §4 Related lint
+  on your changed files, or §4 Lint in full where that row is unset, a lockfile or config changed,
+  or a directory has no Related lint item (`reason=` says which). Before a push, run
+  `desk-env lint-scope --push`, which keeps §4 Lint in full unless §4 Full lint before push
+  (`desk-env get full-lint`) is `ci`.
+- **A criterion that names a time zone** (a second Jest timezone project, behaviour under
+  `America/New_York`): run §4 Timezone tests (`desk-env cmds tz-test-cmd`, which prints
+  `ZONE<TAB>DIR<TAB>CMD`), each item as
+  `~/.claude/desk/bin/with-lock.sh test --tz <ZONE> --cwd <DIR> -- <CMD> [args]`, the zone exactly as
+  printed (at the root `--cwd .` may be left out). With no item for that zone (the row unset, `none`,
+  or other zones only), never try a `TZ=<zone>` prefix, `env`, a one-off runner or the repo's matrix
+  script: they are refused. Leave that criterion unchecked and report it as not verifiable here, in
+  the PR's Testing ("not run: no §4 Timezone tests item for <zone>"); CI's run is its evidence.
 - **The package manager** (`desk-env get package-manager`): only `<§4 Package manager> install` with no arguments, `<bin> --version`,
   and the configured rows. Its add and sync forms (`pnpm add <pkg>`, `uv add <pkg>`, `uv sync`)
   only where §3 `worker-dependency-install` is `yes`, and never global, another directory or a `..`

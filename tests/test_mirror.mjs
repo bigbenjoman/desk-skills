@@ -10,6 +10,7 @@ import { createVerify, generateKeyPairSync } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { rsaKey, edKey, pemOf } from './lib/private_keys.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -32,14 +33,18 @@ const C = await import('../desk/bin/mirror/client.mjs');
 const threadNode = (n, i, resolved) => ({ id: `T${n}-${i}`, isResolved: resolved, path: `f${i}.js`, line: i + 1, originalLine: i + 2,
   comments: { nodes: [{ author: { login: 'rev' }, body: `finding ${i}`, pullRequestReview: { id: `R${n}`, commit: { oid: `c${n}` } } }] },
   latest: { nodes: [{ author: { login: 'octo' }, body: `fixed ${i}`, createdAt: '2026-12-03T00:00:00Z' }] } });
-const node = (n, { running = false, threads = 0, head = `sha${n}`, check = 'SUCCESS', state = 'OPEN' } = {}) => ({
+// Check context i of PR n's head: a completed check run named c<i>.
+const ctxNode = (i, check = 'SUCCESS') => ({ __typename: 'CheckRun', name: `c${i}`, status: 'COMPLETED', conclusion: check });
+const node = (n, { running = false, threads = 0, head = `sha${n}`, check = 'SUCCESS', state = 'OPEN', contexts = 0 } = {}) => ({
   number: n, title: `PR ${n}`, state, isDraft: false, author: { login: 'octo' }, headRefName: `b${n}`, headRefOid: head, baseRefName: 'main',
   updatedAt: '2026-12-03T00:00:00Z', mergeStateStatus: 'CLEAN', mergeable: 'MERGEABLE', reviewDecision: null, autoMergeRequest: null,
   reviews: { nodes: [] },
   reviewThreads: { totalCount: threads, pageInfo: { hasNextPage: threads > 20, endCursor: threads > 20 ? `t${n}` : null },
     nodes: Array.from({ length: Math.min(threads, 20) }, (_, i) => threadNode(n, i, i % 2 === 0)) },
   commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { state: running ? 'PENDING' : check,
-    contexts: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{ __typename: 'CheckRun', name: 'tests', status: running ? 'IN_PROGRESS' : 'COMPLETED', conclusion: running ? null : check }] } } } }] },
+    contexts: contexts
+      ? { totalCount: contexts, pageInfo: { hasNextPage: contexts > 50, endCursor: contexts > 50 ? `k${n}` : null }, nodes: Array.from({ length: Math.min(contexts, 50) }, (_, i) => ctxNode(i, check)) }
+      : { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{ __typename: 'CheckRun', name: 'tests', status: running ? 'IN_PROGRESS' : 'COMPLETED', conclusion: running ? null : check }] } } } }] },
 });
 // A PR node as the light snapshot asks for it: its own fields and its head's check rollup state.
 const lightNode = ({ reviews, reviewThreads, commits, ...own }) => {
@@ -85,6 +90,20 @@ function github(prs, { threadsFail = false, closed = [], refused = () => false, 
         if (!repository[`pr${n}`]) errors.push({ type: 'NOT_FOUND', path: ['repository', `pr${n}`], locations: [{ line: 1, column: 65 }], message: `Could not resolve to a PullRequest with the number of ${n}.` });
       }
       return answer(200, 'graphql', { data: { rateLimit: { cost: 1 }, repository }, ...(errors.length ? { errors } : {}) });
+    }
+    // The rest of a PR's check contexts, 100 to a page, at the head `contextsHead(n)` gives (its own by
+    // default); `contextsFail` answers it 502.
+    if (/pullRequest\(number: (\d+)\)/.test(query) && /contexts\(first: \d+, after: \$after\)/.test(query)) {
+      const n = Number(/pullRequest\(number: (\d+)\)/.exec(query)[1]);
+      w.calls.push({ kind: 'contexts', n, after });
+      if (w.contextsFail) return answer(502, 'graphql', { message: 'Bad gateway' });
+      const p = w.prs.find((x) => x.number === n);
+      const total = p.commits.nodes[0].commit.statusCheckRollup.contexts.totalCount;
+      const from = after === `k${n}` ? 50 : Number(after.split(':')[1]);
+      const to = Math.min(total, from + 100);
+      const oid = w.contextsHead?.(n) ?? p.headRefOid;
+      return answer(200, 'graphql', { data: { rateLimit: { cost: 1 }, repository: { pullRequest: { commits: { nodes: [{ commit: { oid, statusCheckRollup: { contexts: {
+        pageInfo: { hasNextPage: to < total, endCursor: to < total ? `k${n}:${to}` : null }, nodes: Array.from({ length: to - from }, (_, i) => ctxNode(from + i)) } } } }] } } } } });
     }
     if (/pullRequest\(number: (\d+)\)/.test(query)) {
       const n = Number(/pullRequest\(number: (\d+)\)/.exec(query)[1]);
@@ -168,9 +187,9 @@ const cycleAt = (root, w, min, started = T0) => M.cycle({ repos: [REPO], root, n
   daemonAt(root, T0);
   cycleAt(root, w, 0);
   const p = S.readPr('acme__widgets', 7, { root, now: at(0) + 30000 });
-  t('AC6 a read carries the value, fetched time, source, age, staleness and fingerprint',
-    [p.value.number, p.value.head_sha, p.fetched_at, p.source, p.age_s, p.stale, Object.keys(p).sort()],
-    [7, 'sha7', iso(at(0)), 'snapshot', 30, false, ['age_s', 'fetched_at', 'fingerprint', 'source', 'stale', 'value', 'why']]);
+  t('AC6 a read carries the value, fetched time, source, age, staleness, fingerprint and whether GitHub has no such PR',
+    [p.value.number, p.value.head_sha, p.fetched_at, p.source, p.age_s, p.stale, p.gone, Object.keys(p).sort()],
+    [7, 'sha7', iso(at(0)), 'snapshot', 30, false, false, ['age_s', 'fetched_at', 'fingerprint', 'gone', 'source', 'stale', 'value', 'why']]);
   t('AC6 the fingerprint is head, then check rollup, reviews and threads', /^sha7\.[0-9a-f]{8}\.[0-9a-f]{8}\.[0-9a-f]{8}$/.test(p.fingerprint), true);
   const parts = (f) => f.split('.');
   const red = S.fingerprint({ ...p.value, checks: { ...p.value.checks, state: 'FAILURE' } });
@@ -204,6 +223,37 @@ const cycleAt = (root, w, min, started = T0) => M.cycle({ repos: [REPO], root, n
   cycleAt(root2, w2, 0);
   t('AC10 a summary whose rest could not be read stays marked incomplete', summary(S.readPrs('acme__widgets', root2).prs['1'].value.threads), { total: 45, unresolved: 10, complete: false });
   t('AC10 and says so', logs.some((l) => /acme\/widgets#1: the rest of its review threads could not be read/.test(l)), true);
+}
+
+// ---- DS-1250 AC1: more than 50 check contexts ----------------------------------------------------------
+// pr-watch waits on the mirror only while a PR's checks are complete, so the mirror pages through the
+// rest of a PR's check contexts as it does its review threads.
+{
+  const root = join(T, 'ds1250-contexts');
+  const w = github([node(1, { contexts: 180 }), node(2, { contexts: 30 })]);
+  cycleAt(root, w, 0);
+  const prs = S.readPrs('acme__widgets', root).prs;
+  const checks = (n) => { const c = prs[n].value.checks; return { complete: c.complete, count: c.contexts.length, last: c.contexts.at(-1)?.name }; };
+  t('DS-1250 AC1 the rest of a PR\'s check contexts are read in the same cycle, 100 to a page', w.calls.filter((c) => c.kind === 'contexts'), [{ kind: 'contexts', n: 1, after: 'k1' }, { kind: 'contexts', n: 1, after: 'k1:150' }]);
+  t('DS-1250 AC1 so its checks are stored whole and complete', checks('1'), { complete: true, count: 180, last: 'c179' });
+  t('DS-1250 AC1 a PR within 50 check contexts needs no second read', checks('2'), { complete: true, count: 30, last: 'c29' });
+  t('DS-1250 AC1 the snapshot query asks for the cursor to page from', M.snapshotQuery('acme', 'widgets').includes('contexts(first: 50) { totalCount pageInfo { hasNextPage endCursor }'), true);
+
+  const failed = github([node(1, { contexts: 80 })]);
+  failed.contextsFail = true;
+  logs = [];
+  cycleAt(join(T, 'ds1250-contexts-fail'), failed, 0);
+  const f = S.readPrs('acme__widgets', join(T, 'ds1250-contexts-fail')).prs['1'].value.checks;
+  t('DS-1250 AC1 checks whose rest could not be read stay marked incomplete, and say so',
+    [f.complete, f.contexts.length, logs.some((l) => /acme\/widgets#1: the rest of its check contexts could not be read/.test(l))], [false, 50, true]);
+
+  const moved = github([node(1, { contexts: 80 })]);
+  moved.contextsHead = () => 'newer';
+  logs = [];
+  cycleAt(join(T, 'ds1250-contexts-moved'), moved, 0);
+  const m = S.readPrs('acme__widgets', join(T, 'ds1250-contexts-moved')).prs['1'].value.checks;
+  t('DS-1250 AC1 a head that moved between the reads is not stitched onto the first page',
+    [m.complete, m.contexts.length, logs.some((l) => /its head moved while the rest of its check contexts were read/.test(l))], [false, 50, true]);
 }
 
 // ---- DS-1391: the stored PR carries what the gate, the merge driver and the pass read ---------------------
@@ -466,22 +516,26 @@ const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 20
 const PEM = privateKey.export({ type: 'pkcs8', format: 'pem' });
 const KEYS = { [A.ID_ITEM]: '6024934', [A.KEY_ITEM]: Buffer.from(PEM).toString('base64') };
 const keyring = (items) => (item) => (items[item] ? { value: items[item] } : { value: null, why: `no ${item} item in the Keychain` });
-function appApi(installs = { acme: 11, globex: 22 }) {
+// The installations hold statuses write as well as their reads (DS-1693's local-gate status); a mint
+// answers with the permissions asked for, or all of the installation's where none were, as GitHub does.
+const INSTALL_PERMS = { pull_requests: 'read', metadata: 'read', statuses: 'write' };
+function appApi(installs = { acme: 11, globex: 22 }, { grant = null } = {}) {
   const g = { calls: [], minted: 0 };
-  g.http = ({ method, url, bearer }) => {
+  g.http = ({ method, url, bearer, body = null }) => {
     const path = url.slice(A.API.length);
     const [h, p, s] = String(bearer).split('.');
     const valid = !!s && createVerify('RSA-SHA256').update(`${h}.${p}`).verify(publicKey, Buffer.from(s, 'base64url'));
     const claims = valid ? JSON.parse(Buffer.from(p, 'base64url').toString('utf8')) : null;
-    g.calls.push({ method, path, valid, claims });
+    g.calls.push({ method, path, valid, claims, body, bearer });
+    if (method === 'DELETE' && path === '/installation/token') return { status: 204, json: null };
     if (!valid) return { status: 401, json: { message: 'A JSON web token could not be decoded' } };
     if (method === 'GET' && path.startsWith('/app/installations?')) {
-      return { status: 200, json: Object.entries(installs).map(([login, id]) => ({ id, app_id: 6024934, target_type: 'Organization', account: { login, id: id * 10, type: 'Organization' }, permissions: { pull_requests: 'read' } })) };
+      return { status: 200, json: Object.entries(installs).map(([login, id]) => ({ id, app_id: 6024934, target_type: 'Organization', account: { login, id: id * 10, type: 'Organization' }, permissions: INSTALL_PERMS })) };
     }
     const m = /^\/app\/installations\/(\d+)\/access_tokens$/.exec(path);
     if (method === 'POST' && m) {
       g.minted++;
-      return { status: 201, json: { token: `ghs_i${m[1]}_${g.minted}`, expires_at: new Date((claims.iat + 60) * 1000 + 3600 * 1000).toISOString(), permissions: { pull_requests: 'read' }, repository_selection: 'all' } };
+      return { status: 201, json: { token: `ghs_i${m[1]}_${g.minted}`, expires_at: new Date((claims.iat + 60) * 1000 + 3600 * 1000).toISOString(), permissions: grant ?? body?.permissions ?? INSTALL_PERMS, repository_selection: 'all' } };
     }
     return { status: 404, json: { message: 'Not Found' } };
   };
@@ -524,6 +578,20 @@ const appCycle = (root, w, auth, min, repos = [ACME]) => M.cycle({ repos, root, 
   t('DS-1255 AC4 at 50 minutes a new token is minted before the read', [g.minted, w.tokens.map((x) => x.token)[0]], [2, 'ghs_i11_2']);
   const reborn = A.appAuth({ root, read: keyring(KEYS), http: g.http, log });
   t('DS-1255 AC7 a restarted daemon picks the kept token up rather than minting one', [reborn.as('acme', at(51)).token, g.minted], ['ghs_i11_2', 2]);
+  t('DS-1693 the mirror\'s token asks for the installation\'s permissions at read level, statuses write included',
+    mint.body, { permissions: { pull_requests: 'read', metadata: 'read', statuses: 'read' } });
+}
+
+{
+  // DS-1693: a mirror token that comes back able to write is revoked unused, and the owner reads on gh.
+  const root = join(T, 'app-write');
+  const g = appApi(undefined, { grant: { pull_requests: 'read', statuses: 'write' } });
+  const auth = A.appAuth({ root, read: keyring(KEYS), http: g.http, log });
+  const as = auth.as('acme', at(0));
+  const del = g.calls.at(-1);
+  t('DS-1693 a mirror token that can write is revoked unused and never kept',
+    [as.app, /could write, so it was revoked unused/.test(as.why), del.method, del.path, del.bearer, existsSync(A.tokensFile(root)) && readFileSync(A.tokensFile(root), 'utf8').includes('ghs_i11_1')],
+    [false, true, 'DELETE', '/installation/token', 'ghs_i11_1', false]);
 }
 
 {
@@ -574,7 +642,7 @@ const appCycle = (root, w, auth, min, repos = [ACME]) => M.cycle({ repos, root, 
   t('DS-1255 AC2 health flags the App token as unavailable', H.mirrorAppNotes({ root, now: at(0) }),
     [`GitHub mirror: the App token is unavailable (no ${A.ID_ITEM} item in the Keychain), so every mirror read uses the gh login`]);
 
-  const other = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const other = pemOf(rsaKey(), 'pkcs8');
   const root2 = join(T, 'app2b');
   const w2 = github([node(1)]);
   const wrong = A.appAuth({ root: root2, read: keyring({ ...KEYS, [A.KEY_ITEM]: Buffer.from(other).toString('base64') }), http: g.http, log });
@@ -592,7 +660,7 @@ const appCycle = (root, w, auth, min, repos = [ACME]) => M.cycle({ repos, root, 
   t('DS-1255 health says nothing of the App while the mirror is off', H.mirrorAppNotes({ root, now: at(0) }), []);
 
   // A key that parses but is not RSA cannot sign the RS256 JWT: unavailable, and every read still made.
-  const ed = generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const ed = pemOf(edKey(), 'pkcs8');
   const root3 = join(T, 'app2c');
   const w3 = github([node(1)]);
   const edAuth = A.appAuth({ root: root3, read: keyring({ ...KEYS, [A.KEY_ITEM]: Buffer.from(ed).toString('base64') }), http: g.http, log });
@@ -803,7 +871,7 @@ const SLUG = 'acme__widgets';
   const up = S.status({ root, now: at(3) + 5000 });
   t('status up: heartbeat, mode, and each repo\'s last sync and sequence number',
     [up.running, up.mode, up.heartbeat_at, up.repos],
-    [true, 'on', iso(at(3)), [{ slug: SLUG, repo: 'acme/widgets', synced_at: iso(at(3)), snapshot_at: iso(at(0)), list_at: iso(at(3)), seq: 1, requests: 0, snapshot_failing: null, cadence: 'idle', cadence_ms: S.SNAPSHOT_IDLE_MS, over_budget: null }]]);
+    [true, 'on', iso(at(3)), [{ slug: SLUG, repo: 'acme/widgets', synced_at: iso(at(3)), snapshot_at: iso(at(0)), list_at: iso(at(3)), seq: 1, requests: 0, snapshot_failing: null, cadence: 'idle', cadence_ms: S.SNAPSHOT_IDLE_MS, over_budget: null, base_tip: null }]]);
   daemonAt(root, T0, false, at(3));
   t('status up but off on this computer', S.status({ root, now: at(3) }).mode, 'off');
   const dead = Number(spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout);
@@ -814,7 +882,7 @@ const SLUG = 'acme__widgets';
   const down = JSON.parse(cli.stdout);
   t('status down: the last heartbeat from disk and a not-running answer', [cli.status, down.running, down.mode, down.heartbeat_at, down.why], [1, false, 'not running', iso(at(3)), `no mirror daemon is running; its last heartbeat was ${iso(at(3))}`]);
   t('status down: within 1 second', took < 1000, true);
-  t('status with no store at all', S.status({ root: join(T, 'status-none') }), { running: false, mode: 'not running', heartbeat_at: null, pid: null, started_at: null, why: 'no mirror daemon has run on this computer', repos: [] });
+  t('status with no store at all', S.status({ root: join(T, 'status-none') }), { running: false, mode: 'not running', heartbeat_at: null, pid: null, started_at: null, why: 'no mirror daemon has run on this computer', repos: [], events: null });
 }
 
 // ---- a refresh or demand while the bucket is empty -------------------------------------------------------

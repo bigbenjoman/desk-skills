@@ -791,14 +791,15 @@ def on_worker_context(event, data, session, root, path):
     source = ("raised for this ticket, DESK_HANDOFF_PCT" if raised else
               f"handoff-threshold {value}" if pin else
               "config §2 Handoff at context %" + (" on a 1M window" if w >= LARGE_WINDOW else ""))
+    lead = (f"desk handoff: context is at {now:.0f}% of a {w:,}-token window, past this worker's "
+            f"threshold of {pct:g}% ({source}), partway through Stage {stage}. ")
     inject(event, (
-        f"desk handoff: context is at {now:.0f}% of a {w:,}-token window, past this worker's "
-        f"threshold of {pct:g}% ({source}), partway through Stage {stage}. Finish the tool step "
+        f"{lead}Finish the tool step "
         "you are on and start nothing new. Then hand off to a fresh session at the same stage: "
         "1. commit what you have on your branch (work in progress is fine; do not push), so "
         "git status --porcelain is clean. 2. Update your resume file ($DESK_STATE/resume/"
         f"{key}.json). 3. Write the briefing in one line, one flag per item: "
-        f"`~/.claude/desk/bin/handoff.mjs write {key} --stage {stage} --context {now:.0f} "
+        f"`~/.claude/desk/bin/handoff.mjs write {key} --stage {stage} --context {max(1, now):.0f} "
         "--left '<each piece of this stage still to do, and the next step>' --lane '<lane>' "
         "--criterion '<each acceptance criterion, verbatim>' --verification '<each check run so "
         "far: command, scope, result>'` (add --review and --evidence as the Stage 4 file's "

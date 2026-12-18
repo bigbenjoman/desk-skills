@@ -4,7 +4,7 @@
 // nobody recorded. The figures are what `claude -p` reports (total_cost_usd is notional on a
 // subscription), and input counts cache reads and writes as well as fresh input.
 import { readdirSync, realpathSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { markersIn, saidIn, readLogFile } from './harvest.mjs';
 import { cloudWall, ranInCloud, readEnded, CLOUD_COST_UNKNOWN, CLOUD_TOKENS_UNKNOWN, CLOUD_USAGE_WHY } from './cloud-worker.mjs';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +12,7 @@ import * as E from './desk-env.mjs';
 import { NO_EFFORT } from './desk-env.mjs';
 import { archivedOf } from './queue-store.mjs';
 import { readQueue } from './batch-state.mjs';
+import { jsonEvents } from './jsonl-rows.mjs';
 import { runsScript, resultsIn } from './log-tool-calls.mjs';
 
 export const START_UP = 'start-up';
@@ -73,6 +74,23 @@ export const startFields = ({ stage, model, effort }) => ({ stage: stage || '0',
 export const spawnEvent = ({ session, ...start }, at = new Date()) =>
   `${JSON.stringify({ type: SPAWN_EVENT, session, ...startFields(start), at: at.toISOString() })}\n`;
 
+// What a worker log (one run) says of its own start: its session, when it started and its first start's
+// stage, each null unsaid, beside the log's `events` and the `spawn`, `init` and last `result` ones it was read from.
+export function runStart(logText) {
+  const said = (v) => (typeof v === 'string' && v !== '' ? v : null);
+  const events = jsonEvents(logText);
+  const spawn = events.find((d) => d.type === SPAWN_EVENT) ?? null;
+  const init = events.find((d) => d.type === 'system' && d.subtype === 'init') ?? null;
+  const result = events.filter((d) => d.type === 'result').at(-1) ?? null;
+  return {
+    events, spawn, init, result, session: said(init?.session_id) ?? said(result?.session_id) ?? said(spawn?.session),
+    started: said(spawn?.at) ?? said(events.find((d) => said(d.timestamp))?.timestamp), start_stage: said(spawn?.stage),
+  };
+}
+
+// A run's id: its session and the time its log first started it (runStart's).
+export const runId = (f, file) => `${f.session ?? basename(file)}@${f.started ?? 'unknown'}`;
+
 // Whether a worker wrote anything past byte `from` of its log: the lines desk writes there itself (the
 // preflight, the start, the memory digest) are not its output, so they never read as it being live.
 // Pass the log as read from disk: `from` is a file size, and text decoded from a log holding a byte
@@ -131,7 +149,7 @@ export function waitOnly(log, from) {
 }
 
 // The starts in one log: a fresh session's, and each resume of it.
-function spawnStarts(logText) {
+export function spawnStarts(logText) {
   const starts = [];
   for (const line of logText.split('\n')) {
     if (!line.includes(SPAWN_EVENT)) continue;
@@ -220,10 +238,10 @@ export function resultTokens(d) {
     : { uncached: n(d.usage?.input_tokens), cacheWrite: n(d.usage?.cache_creation_input_tokens), cacheRead: n(d.usage?.cache_read_input_tokens), output: n(d.usage?.output_tokens) };
 }
 
-// One log's last result event, or null when it has none.
-function lastResult(logText) {
+// The last result event of a log, or of a `claude -p --output-format json` reply, or null when it has none.
+export function lastResult(logText) {
   let last = null;
-  for (const line of logText.split('\n')) {
+  for (const line of String(logText ?? '').split('\n')) {
     let d;
     try { d = JSON.parse(line); } catch { continue; }
     if (d?.type === 'result') last = d;
@@ -311,6 +329,13 @@ export function workerLogs(stateDir, key, since = null) {
     .map((n) => join(dir, n))
     .filter((f) => { try { return Number.isNaN(from) || statSync(f).mtimeMs >= from; } catch { return false; } });
 }
+
+// A log holding nothing but preflights: the spawn after them was refused, so no worker ran in it. A
+// line of stderr is a worker that ran and died, so it is a run.
+export const preflightOnly = (text) => text.split('\n').every((l) => {
+  if (!l.trim()) return true;
+  try { return JSON.parse(l)?.type === PREFLIGHT_EVENT; } catch { return false; }
+});
 
 // -> { key, runs, unknown, usage, preflight, first, stages, sessions, tokens } for a queue ticket with a
 // log, or null for one no worker ran. `tokens` is tokenRecord's, every run's added up. `unknown` counts the runs with no result event; any at all leaves `usage`

@@ -19,41 +19,168 @@
 //
 // The command line (`desk-env <command>`, used by desk-env.sh, so there is one markdown parser, not
 // two) is desk-env-cli.mjs, which imports this module; its header lists every command.
-import { readFileSync, readdirSync, existsSync, realpathSync, writeFileSync, mkdirSync, copyFileSync, renameSync, statSync, utimesSync, unlinkSync, statfsSync, openSync, readSync, closeSync } from 'node:fs';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { gzipSync } from 'node:zlib';
+import * as B from './behaviours.mjs';
+import {
+  heldFile,
+  outOrNull,
+  remember,
+  runOnce,
+} from './build-memo.mjs';
+import {
+  ticketIssue,
+  withCloses,
+} from './closing-keywords.mjs';
+import {
+  ALIAS,
+  CODEX_DEFAULTS,
+  CODEX_EFFORTS,
+  CODEX_ROLES,
+  CONFIG_ROWS,
+  DECLARED_ROWS,
+  DeskConfigError,
+  EFFORTS,
+  EFFORT_STARTS,
+  EXTRA_MODELS,
+  LEVERS,
+  LEVERS_AUTO,
+  MACHINE_FALLBACK,
+  MODEL_BASELINE,
+  PERMISSION_KEYS,
+  RESUME_STAGES,
+  ROWS,
+  SERVICE_PORT_FORM,
+  TZ_ITEM_REFUSED,
+  WORKER_STARTS,
+  checkRow,
+  fileBudget as fileBudgetOf,
+  forcedRows,
+  gateReviewersOf,
+  gitAuthorOf,
+  isNone,
+  legacyModelValue,
+  leverRow,
+  leverWords,
+  mixesNone,
+  norm,
+  notRepoGlobs,
+  ownCellPerm,
+  parseBudget,
+  parseCloudEnv,
+  parseCodexReview,
+  parseCodexRiskyPaths,
+  parseCommandItem,
+  parseLevers,
+  parseLocalShare,
+  parseOpencodeGo,
+  parseServicePort,
+  parseTzItem,
+  parseWorkerEffort,
+  parseWorkerLocation,
+  parseWorkerModels,
+  permMatch,
+  permRefused,
+  permValue,
+  permValues,
+  readsAsList,
+  requiredFieldsByType,
+  requiredFieldsIn,
+  reviewAccountOf,
+  sentryRuleOf,
+  signinPermissionsOf,
+  spawnGateOf,
+  testSigninOf,
+} from './config-schema.mjs';
+import {
+  clipText,
+  cutText,
+} from './cut-text.mjs';
+import {
+  dollars,
+  readSources,
+  repoName as spendRepoName,
+  sourcesFile,
+  spendRow,
+} from './desk-spend.mjs';
+import { writeJsonAtomic } from './dir-lock.mjs';
+import {
+  capReach,
+  reachText,
+} from './jest-cap-reach.mjs';
+import * as LS from './lint-scope.mjs';
 // Not from harvest.mjs: its CLI awaits desk-env at top level, so that import would never settle.
 import { toolResults } from './log-tool-calls.mjs';
-import { clipText, cutText } from './cut-text.mjs';
-import { writeJsonAtomic } from './dir-lock.mjs';
-import { dollars, readSources, repoName as spendRepoName, sourcesFile, spendRow } from './desk-spend.mjs';
-import { fileURLToPath } from 'node:url';
-import { randomUUID, createHash } from 'node:crypto';
-import { platform, totalmem, freemem, release } from 'node:os';
-import { basename, dirname, join } from 'node:path';
-import net from 'node:net';
 import * as M from './machine.mjs';
-import * as B from './behaviours.mjs';
-import * as RC from './vmmem-reclaim.mjs';
-import { heldFile, remember, runOnce, outOrNull } from './build-memo.mjs';
-import { parsePs, psRows as readPs, runPs } from './ps-rows.mjs';
-import * as TS from './test-scope.mjs';
-import { bound as boundRun, unbounded as unboundedRun } from './run-bounds.mjs';
-import { windowsPath, deskHome, releaseDirOf } from './wsl-tools.mjs';
-import { capReach, reachText } from './jest-cap-reach.mjs';
-import { KNOWN_UNTRACKED, treeStatus } from './untracked.mjs';
-import { quantile } from './quantile.mjs';
-import { ticketIssue, withCloses } from './closing-keywords.mjs';
-import { answerOf as standingAnswerOf, permOf as standingPermOf, CLASSES as STANDING_CLASSES } from './standing.mjs';
 import {
-  PERMISSION_KEYS, CONFIG_ROWS, MACHINE_FALLBACK, ROWS, norm, DeskConfigError, isNone, mixesNone, parseCommandItem, parseServicePort, SERVICE_PORT_FORM,
-  permValues, permValue, permMatch, permRefused, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseLocalShare, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
-  EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS, CODEX_DEFAULTS, parseCodexReview, parseCodexRiskyPaths, notRepoGlobs, parseOpencodeGo, spawnGateOf,
-  fileBudget as fileBudgetOf, gitAuthorOf, reviewAccountOf, gateReviewersOf, checkRow, DECLARED_ROWS, readsAsList, ownCellPerm, forcedRows,
-  signinPermissionsOf, testSigninOf, sentryRuleOf,
-} from './config-schema.mjs';
-
-import { HOME, benchGoKeyFile, benchedModels, expandHome } from './usage-files.mjs';
+  parsePs,
+  psRows as readPs,
+  runPs,
+} from './ps-rows.mjs';
+import { quantile } from './quantile.mjs';
+import {
+  bound as boundRun,
+  unbounded as unboundedRun,
+} from './run-bounds.mjs';
+import {
+  CLASSES as STANDING_CLASSES,
+  answerOf as standingAnswerOf,
+  permOf as standingPermOf,
+} from './standing.mjs';
+import * as TS from './test-scope.mjs';
+import {
+  KNOWN_UNTRACKED,
+  treeStatus,
+} from './untracked.mjs';
+import {
+  HOME,
+  benchGoKeyFile,
+  benchedModels,
+  expandHome,
+} from './usage-files.mjs';
+import * as RC from './vmmem-reclaim.mjs';
+import {
+  deskHome,
+  releaseDirOf,
+  windowsPath,
+} from './wsl-tools.mjs';
+import {
+  execFileSync,
+  spawnSync,
+} from 'node:child_process';
+import {
+  createHash,
+  randomUUID,
+} from 'node:crypto';
+import {
+  closeSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  statfsSync,
+  unlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
+import net from 'node:net';
+import {
+  freemem,
+  platform,
+  release,
+  totalmem,
+} from 'node:os';
+import {
+  basename,
+  dirname,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 
 export { HOME, expandHome };
 // The bench's OpenCode Go key file (usage-files.mjs), or null.
@@ -161,7 +288,7 @@ export const configPathHint = () =>
 export { PERMISSION_KEYS, CONFIG_ROWS };
 // The row grammars live in the schema as its types; each is re-exported here under its own name.
 export {
-  DeskConfigError, isNone, parseCommandItem, parseServicePort, permValues, parseBudget, EXTRA_MODELS, parseWorkerModels,
+  DeskConfigError, isNone, parseCommandItem, parseTzItem, parseServicePort, permValues, parseBudget, EXTRA_MODELS, parseWorkerModels,
   parseWorkerLocation, parseLocalShare, LEVERS, LEVERS_AUTO, MODEL_BASELINE, leverRow, parseLevers, EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS,
   CODEX_DEFAULTS, parseCodexReview, parseCodexRiskyPaths, notRepoGlobs,
 };
@@ -413,6 +540,14 @@ export function machineProfile() {
   if (machineCache === undefined) { machineStamp = profileStampNow(); machineCache = M.readProfile(machineProfilePath()); }
   return machineCache;
 }
+// A long-lived process (desk-ui's server) drops what it read so the next read sees edits since.
+// Config files are re-read by their stat stamp already; this drops the machine profile and any pin.
+export function forgetReads() { machineCache = undefined; snapshot = null; }
+// A name in desk's state that workers write all the time and that changes no count: the log and
+// read-only clone folders (logs/, ref/) and any log file, a round rotateRound moved aside included
+// (`.log.round<n>`, `.gz` once compressed). Not any name with `.log.` in it: a repo slug keeps its dots.
+// desk-q's state stamp and desk-ui's watcher both skip it.
+export const quietStateName = (n) => n === 'logs' || n === 'ref' || /\.log(\.round\d+(\.gz)?)?$/.test(n);
 // The profile is read again on its next use, as a long-running reader needs after writing it.
 export const forgetMachineProfile = () => { machineCache = undefined; };
 // The same, only where the file (or DESK_MACHINE) changed since it was read, so a long-running reader
@@ -428,25 +563,43 @@ export function machineValue(key) {
   const row = B.behaviourOf(key);
   return row?.where === 'machine' ? earlyValue(row) : null;
 }
+// The vendor fallback (machine.mjs VENDOR_FALLBACK_KEY): -> { on, order, problem }. An order row it
+// cannot read reads as go,codex, with its problem.
+export function vendorFallback() {
+  const o = M.vendorOrderOf(machineValue(M.VENDOR_ORDER_KEY));
+  return { on: M.vendorFallbackOn(machineValue(M.VENDOR_FALLBACK_KEY)), order: o.order, problem: o.problem };
+}
+// The vendor fallback's write, shared by desk-env subscription fallback and the Desk app's PUT
+// /api/fallback: `on` (a boolean) sets its on/off row, `order` its order row, each only when given.
+// `order` is the command's text as typed, or a list with one vendor word per entry ([] for none). An
+// order vendorOrderOf refuses, or a list entry that is not one word, writes nothing.
+//   -> { refused: string | null }
+export const FALLBACK_REFUSED_PREFIX = 'desk-env subscription fallback: refused: ';
+/** @param {{ on?: boolean, order?: string | string[] }} [opts] */
+export function setVendorFallback({ on, order } = {}) {
+  const rows = [];
+  if (order !== undefined) {
+    const refused = (why) => ({ refused: `${FALLBACK_REFUSED_PREFIX}${why}; nothing changed` });
+    const odd = Array.isArray(order) ? order.find((w) => !/^[a-z]+$/.test(w) || w === 'none') : undefined;
+    if (odd !== undefined) return refused(`"${odd}" is not a vendor desk falls back to: list go and codex, or none`);
+    const o = M.vendorOrderOf(Array.isArray(order) ? (order.length ? order.join(',') : 'none') : order);
+    if (o.problem) return refused(o.problem.replace(/^`[^`]+` is "[^"]*": /, ''));
+    rows.push({ key: M.VENDOR_ORDER_KEY, value: o.order.length ? o.order.join(',') : 'none' });
+  }
+  if (on !== undefined) rows.push({ key: M.VENDOR_FALLBACK_KEY, value: on ? 'on' : 'off' });
+  if (!rows.length) return { refused: null };
+  const profile = machineProfilePath();
+  M.withProfileLock(profile, () => writeWithBackup(profile, M.setSizingRows(existsSync(profile) ? readFileSync(profile, 'utf8') : M.BENCH_ONLY_PROFILE,
+    rows.map((r) => ({ ...r, why: M.benchWhy(r.key) })))));
+  rereadChangedMachineProfile();
+  return { refused: null };
+}
 // The profile's own value, with no release channel. Unset is null.
 function profileSet(key) {
   const v = M.profileValue(machineProfile(), key);
   return unset(v) ? null : v;
 }
 export const machineWhy = (key) => machineProfile()?.sizing[key]?.why || null;
-// Config §3b "Switch to the fallback login at %", falling back to the machine profile's
-// fallback-login-pct: the share of the default's 5-hour or 7-day window at which new work of a repo
-// following the default starts on the fallback login. Unset is 100, the window full; anything but a
-// whole number from 1 to 100 reads as 100 and is named.
-//   -> { pct, bad: <why> | null }
-export const FALLBACK_AT_DEFAULT = 100;
-export function fallbackAt(raw = configValue('fallback-at')) {
-  const v = String(raw ?? '').trim().replace(/%$/, '');
-  if (v === '') return { pct: FALLBACK_AT_DEFAULT, bad: null };
-  const n = Number(v);
-  if (/^\d+$/.test(v) && n >= 1 && n <= 100) return { pct: n, bad: null };
-  return { pct: FALLBACK_AT_DEFAULT, bad: `config §3b "${CONFIG_ROWS['fallback-at'].row}" is "${raw}": want a whole percentage from 1 to 100, so it reads as 100` };
-}
 // How many runs may hold the test lock at once: DESK_TEST_LOCK_SLOTS when set, else the profile's
 // test-lock-slots; anything but a whole number from 1 is 1. with-lock.sh is this rule's shell twin.
 export function testLockSlots() {
@@ -478,15 +631,31 @@ export const costsPath = () => expandHome(process.env.DESK_COSTS ?? join(deskCon
 // it with logins.mjs, which only the `logins` and `subscription` commands import. A missing file is the
 // default logins.
 export const subscriptionsPath = () => expandHome(process.env.DESK_SUBSCRIPTIONS ?? join(deskConfigRoot(), 'subscriptions.md'));
-// Every configured repo: its config file and §0 GitHub repo (the slug's, where the row is unset).
+// Every configured repo: its config file and §0 GitHub repo (the slug's, where the row is unset or
+// its config cannot be read). With `tolerant`, a config that cannot be read also carries `unreadable`.
 // Held as parseConfigFile is; each call gets a list of its own.
-export function configuredRepos(root = deskConfigRoot()) { return heldFile(['configured repos', root], () => configuredNow(root)).slice(); }
-function configuredNow(root) {
+export function configuredRepos(root = deskConfigRoot(), { tolerant = false } = {}) {
+  return heldFile(['configured repos', root, tolerant], () => configuredNow(root, tolerant)).slice();
+}
+function configuredNow(root, tolerant) {
   let slugs = [];
   try { slugs = readdirSync(join(root, 'repos')).sort(); } catch { return []; }
   return slugs.map((slug) => ({ slug, config: join(root, 'repos', slug, 'config.md') }))
     .filter((r) => existsSync(r.config))
-    .map((r) => ({ ...r, ghRepo: repoConfigValue(r.slug, 'gh-repo', root) ?? r.slug.replace('__', '/') }));
+    .map((r) => {
+      if (tolerant) {
+        try { repoConfigValue(r.slug, 'gh-repo', root); } catch (e) {
+          return { ...r, ghRepo: r.slug.replace('__', '/'), unreadable: String(e?.message ?? e).split('\n')[0] };
+        }
+      }
+      return { ...r, ghRepo: ghRepoOfSlug(r.slug, root) };
+    });
+}
+// Repo `slug`'s GitHub repo: its §0 GitHub repo, else its slug's (a `none` or unreadable row reads as unset).
+export function ghRepoOfSlug(slug, root = deskConfigRoot()) {
+  let v = null;
+  try { v = repoConfigValue(slug, 'gh-repo', root); } catch { /* unreadable: the slug's */ }
+  return v && !isNone(v) ? v : slug.replace('__', '/');
 }
 
 // Where a ticket's Jira Repository field (ticket-facts.mjs `repository`) sends it, matched against each
@@ -516,7 +685,8 @@ export function repoPlacement(repository, root = deskConfigRoot()) {
     const selfHit = [...labelsRow('other-names'), ...(self.slug ? labelsRow('other-names', self.slug, root) : [])].some(names);
     hits = repos.filter((r) => r.slug !== self.slug && labelsRow('other-names', r.slug, root).some(names));
     if (selfHit && !hits.length) return null;
-    if (selfHit) hits = [{ slug: self.slug ?? own ?? 'this repo' }, ...hits];
+    // This repo and another both answer to the name: ambiguous, so `hits` keeps only configured repos.
+    if (selfHit) return { repository, unknown: true, slugs: [self.slug ?? own ?? 'this repo', ...hits.map((r) => r.slug)] };
     otherName = true;
   }
   if (hits.length !== 1) return { repository, unknown: true, slugs: hits.map((r) => r.slug) };
@@ -586,9 +756,8 @@ export function admitInRepo(p, key, { by }) {
   const from = currentRepo().slug ?? '';
   const cmd = `cd ${p.root ?? `<${p.ghRepo}'s checkout>`} && DESK_ADMIT_FROM=${from} node ${join(binDir(), 'intake.mjs')} admit ${key} --by ${by}`;
   if (!p.root || !existsSync(p.root)) return { ok: false, why: `${p.ghRepo}'s checkout (its config §2 Primary repo root) is ${p.root ? `not at ${p.root}` : 'unset'}`, cmd };
-  const env = otherRepoEnv();
-  for (const k of [...PER_REPO_ENV, 'DESK_AUTOPILOT_STATE', 'AUTOPILOT_WRITE_QUEUE']) delete env[k];
-  Object.assign(env, { DESK_SLUG: p.slug ?? slugOf(p.ghRepo), DESK_REPO_DIR: p.root, DESK_REPO_ROOT: p.root, DESK_ADMIT_FROM: from });
+  const env = childRepoEnv(p.root, { drop: ['DESK_AUTOPILOT_STATE', 'AUTOPILOT_WRITE_QUEUE'] });
+  Object.assign(env, { DESK_SLUG: p.slug ?? slugOf(p.ghRepo), DESK_REPO_ROOT: p.root, DESK_ADMIT_FROM: from });
   const x = spawnSync(process.execPath, [intake, 'admit', key, '--by', by, '--json', '--assign', 'no'], { cwd: p.root, env, encoding: 'utf8', maxBuffer: 64 << 20 });
   const r = admitResult(x, key, `${p.ghRepo}'s intake is busy`);
   return r.ok ? r : { ...r, cmd };
@@ -997,9 +1166,9 @@ export function reviewPlan(rows, clean, root) {
 }
 
 // The lock a §4 command row's items take under with-lock.sh; every other row runs `nolock`.
-export const LOCK_OF = { 'test-cmd': 'test', 'related-test-cmd': 'test', 'integration-cmd': 'test', 'typecheck-cmd': 'tsc', 'lint-cmd': 'tsc', 'e2e-cmd': 'browser', 'storybook-cmd': 'browser' };
+export const LOCK_OF = { 'test-cmd': 'test', 'related-test-cmd': 'test', 'integration-cmd': 'test', 'typecheck-cmd': 'tsc', 'lint-cmd': 'tsc', 'related-lint-cmd': 'tsc', 'e2e-cmd': 'browser', 'storybook-cmd': 'browser' };
 // Rows a worker runs only under their lock, never bare. A type-aware lint is as heavy as a typecheck.
-export const LOCK_ONLY = new Set(['storybook-cmd', 'lint-cmd']);
+export const LOCK_ONLY = new Set(['storybook-cmd', 'lint-cmd', 'related-lint-cmd']);
 export const lockFor = (id) => LOCK_OF[id] ?? 'nolock';
 // The linters a worker runs as a node_modules binary, only under `with-lock.sh tsc`: worker-settings.mjs
 // allows them there, and slot-lease.mjs gives each run a `lint` slot.
@@ -1007,7 +1176,7 @@ export const LINT_BINS = Object.freeze(['eslint', 'biome', 'oxlint', 'stylelint'
 
 // The §4 command rows a worker may run (migrate and seed only against a per-ticket database). Its
 // settings allow each item as the exact configured command, so an item must be one plain command.
-export const WORKER_COMMAND_IDS = ['install-cmd', 'dev-cmd', 'typecheck-cmd', 'lint-cmd', 'test-cmd', 'related-test-cmd', 'integration-cmd', 'e2e-cmd', 'storybook-cmd', 'build-cmd', 'codegen-cmd', 'format-cmd', 'agents-sync',
+export const WORKER_COMMAND_IDS = ['install-cmd', 'dev-cmd', 'typecheck-cmd', 'lint-cmd', 'related-lint-cmd', 'test-cmd', 'related-test-cmd', 'integration-cmd', 'e2e-cmd', 'storybook-cmd', 'build-cmd', 'codegen-cmd', 'format-cmd', 'agents-sync',
   'merged-tree-check-cmd', 'pr-description-checks', 'db-migrate-cmd', 'seed-cmd'];
 // Never allowed even as the exact configured command: a prefix rule for `rm -rf build` also matches
 // `rm -rf build /`, and a shell, fetcher or privilege tool is an allow-everything. git, gh and docker
@@ -1023,6 +1192,11 @@ export function commandItemProblem(cmd) {
   const bin = cmd.split(/\s+/)[0];
   if (NO_EXACT.has(bin) && !SHELL_SCRIPT.test(cmd)) return `starts with ${bin}, which is never allow-listed`;
   return null;
+}
+// The same for a §4 Timezone tests item, read whole: its form and zone first, then its command.
+export function tzItemProblem(item) {
+  const tz = parseTzItem(item);
+  return tz ? commandItemProblem(tz.cmd) : TZ_ITEM_REFUSED;
 }
 
 // env -> config -> fallback. Identity-shaped values have no fallback and fail loudly.
@@ -1158,8 +1332,14 @@ const rowDefault = (id) => ROWS.find((e) => e.id === id).default;
 // The §3b spend guards, each read by parseBudget (config-schema.mjs).
 export const workerBudget = () => parseBudget(resolve({ env: 'AUTOPILOT_BUDGET_USD', id: 'worker-budget', fallback: rowDefault('worker-budget') }), 'the per-worker budget');
 export const BATCH_BUDGET_LABEL = 'the batch budget';
-export const batchBudgetRaw = () => resolve({ env: 'AUTOPILOT_BATCH_BUDGET_USD', id: 'batch-budget', fallback: rowDefault('batch-budget') });
+// $AUTOPILOT_BATCH_BUDGET_USD, else config §3b (`slug`'s repo's where given, else this repo's), else the default.
+export const batchBudgetRaw = (slug = null) => (slug == null
+  ? resolve({ env: 'AUTOPILOT_BATCH_BUDGET_USD', id: 'batch-budget', fallback: rowDefault('batch-budget') })
+  : resolve({ env: 'AUTOPILOT_BATCH_BUDGET_USD', fallback: () => repoConfigValue(slug, 'batch-budget') ?? rowDefault('batch-budget') }));
 export const batchBudget = () => parseBudget(batchBudgetRaw(), BATCH_BUDGET_LABEL);
+// The budget a batch runs under, as the pass weighs it: {raw, label}, its queue's `budget_usd`, else `raw()`.
+export const batchBudgetOf = (queue, raw = batchBudgetRaw) => (queue?.budget_usd != null
+  ? { raw: queue.budget_usd, label: "the queue's budget_usd" } : { raw: raw(), label: BATCH_BUDGET_LABEL });
 
 // §3b Worker models, Worker location and Phase 0 levers, each read by its grammar in config-schema.mjs.
 export const workerModels = () => parseWorkerModels(resolve({ id: 'worker-models', fallback: rowDefault('worker-models') }));
@@ -1291,11 +1471,19 @@ export function leversFrozen(file = freezeFile()) {
 }
 
 // lever-part: effort start
-// §3b Worker effort is read by parseWorkerEffort (config-schema.mjs), only with the effort lever on.
+// §3b Worker effort is read by parseWorkerEffort (config-schema.mjs), only with the effort lever on and
+// no arm of its own drawn.
 export const DEFAULT_EFFORT = 'medium';
 export const NO_EFFORT = 'default';
-// The effort a session starting at `start` is launched at: NO_EFFORT (no --effort) with the lever off.
-export const workerEffort = (start) => (leverOn('effort') ? parseWorkerEffort(configValues('worker-effort'))[start] ?? DEFAULT_EFFORT : NO_EFFORT);
+// The effort a session starting at `start` is launched at. The arm the ticket drew (DESK_LEVER_VALUES,
+// `medium` or `low`) sets a worker start (WORKER_STARTS) alone, and any other start launches with no
+// --effort, as with the lever off. With no arm, a pin or row naming the lever (from when it was on or
+// off) launches at §3b Worker effort, and the lever off at NO_EFFORT (no --effort).
+export function workerEffort(start, env = process.env) {
+  const arm = leverValue('effort', env);
+  if (EFFORTS.includes(arm)) return WORKER_STARTS.includes(start) ? arm : NO_EFFORT;
+  return leverOn('effort', levers(env)) ? parseWorkerEffort(configValues('worker-effort'))[start] ?? DEFAULT_EFFORT : NO_EFFORT;
+}
 // lever-part: effort end
 
 // §3b Codex review, read by parseCodexReview (config-schema.mjs): every role with the codex lever on,
@@ -1489,6 +1677,14 @@ function defaultBranchFrom() {
   if (own.value != null) return { ...own, value: expandHome(own.value) };
   return { value: resolve({ id: 'default-branch', fallback: rowDefault('default-branch') }), source: 'default', fromRow: false };
 }
+// §3b Cloud sessions fetch design refs: `yes` or `no` as set, else the schema's `unknown`,
+// so an unset or unreadable row keeps design tickets out of the cloud. `get cloud-design-fetch` reads it.
+function cloudDesignFetchFrom() {
+  const own = configValueFrom(parseConfig(), 'cloud-design-fetch');
+  const v = String(own.value ?? '').trim().toLowerCase();
+  if (v === 'yes' || v === 'no') return { ...own, value: v };
+  return { value: rowDefault('cloud-design-fetch'), source: own.value == null ? 'default' : own.source, fromRow: own.fromRow };
+}
 export { deskHome };
 // desk's own source checkout, as install.sh records it, or null.
 export function sourceCheckout() {
@@ -1562,6 +1758,18 @@ export const queueFile = () => expandHome(process.env.DESK_QUEUE ?? batchPaths(r
 // The repo's exits folder, whichever batch this is: a worker's exit file renamed in here wakes the
 // supervisor's next tick (spawn-worker.sh writes it, supervisor.mjs watches and empties it).
 export const exitsDir = () => join(repoStateOf(stateDir()), 'exits');
+// Wakes repo `slug`'s supervisor for `ticket` as a worker's exit does: a <ticket>.<ts>w.json file in that
+// repo's exits folder (the `w` keeps it from sharing a name with a worker exit's in the same second).
+// The woken round passes the batch holding the ticket (supervisor.mjs exitBatches). A repo with no state
+// folder here has no supervisor to wake, and throws. -> the file.
+export function wakeBatch(slug, ticket) {
+  if (!SAFE_ID.test(String(slug)) || !SAFE_ID.test(String(ticket)) || `${slug}${ticket}`.includes('..')) throw new Error(`not a repo and ticket to wake: ${slug} ${ticket}`);
+  if (!existsSync(batchPaths(slug).state)) throw new Error(`${slug} has no autopilot state on this computer (${batchPaths(slug).state})`);
+  const at = new Date();
+  const file = join(batchPaths(slug).state, 'exits', `${ticket}.${Math.floor(at.getTime() / 1000)}w.json`);
+  writeJsonAtomic(file, { wake: 'lock-offer', ticket, at: at.toISOString() });
+  return file;
+}
 // The repo's cache folder on disk, whichever batch this is: a worker's Node compile cache, Jest cache
 // and test runs' temporary output go here rather than to a tmpfs /tmp (spawn-worker.sh, with-lock.sh).
 export const cacheDir = () => join(repoStateOf(stateDir()), 'cache');
@@ -1678,13 +1886,19 @@ export const baseRedKey = (branch, since = null, n = 1) => {
   const h = createHash('sha1').update(String(branch)).digest('hex').slice(0, 8);
   return `base-red-${slug.slice(0, 100 - 'base-red-'.length - h.length - spell.length - rep.length - 2)}-${h}-${spell}${rep}`; // cut-ok: a branch name's slug
 };
-// Whether `k` is a repair key baseRedKey gives for `branch`, any spell's, any repeat's.
-export const isBaseRedKey = (k, branch) => {
-  if (k === baseRedKey(branch)) return true;
+// The spell and repeat a repair key ends in, { since, n }, or null where it ends in none.
+const spellOf = (k) => {
   const m = /-(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(?:-([1-9]\d{0,2}))?$/.exec(k);
   const n = Number(m?.[7] ?? 1);
-  return !!m && (m[7] == null || n > 1) && k === baseRedKey(branch, `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}Z`, n);
+  return m && (m[7] == null || n > 1) ? { since: `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}Z`, n } : null;
 };
+// Whether `k` is a repair key baseRedKey gives for `branch`, any spell's, any repeat's.
+export const isBaseRedKey = (k, branch) => {
+  const s = spellOf(k);
+  return k === baseRedKey(branch) || (!!s && k === baseRedKey(branch, s.since, s.n));
+};
+// Whether `k` is a red spell's repair key for some branch, where the caller does not know which.
+export const isSpellKey = (k) => /^base-red-./.test(k) && spellOf(k) != null;
 // Whether a sync of the batch base may push it: §3 batch-base-push, unset meaning `ask`, which is one
 // approval per batch passed to every pass (and every base conflict fix worker) as
 // AUTOPILOT_BASE_PUSH_APPROVED=1. The pass, the base gate and the worker's settings all read it here.
@@ -1696,6 +1910,9 @@ export function basePushGrant() {
   const key = permissionKey(a.by === 'row' ? 'standing-base-push' : 'batch-base-push');
   return { perm, key, ok: perm === 'yes' || (perm === 'ask' && !!process.env.AUTOPILOT_BASE_PUSH_APPROVED), standing: a };
 }
+// Where a review's bar may be in the reviewed repo, first choice first: the file its §4 Review bar (`row`)
+// names, then desk-review's own, where the repo ships it. With neither there it is the installed one.
+export const barPaths = (row) => [...(row && !/^(default|none)\b/i.test(row) ? [row] : []), 'skills/desk-review/references/review-bar.md'];
 export const skillsDir = () => expandHome(process.env.DESK_SKILLS_DIR ?? join(HOME, '.agents', 'skills'));
 export const lockDir = () => expandHome(process.env.DESK_LOCK_DIR ?? '/tmp');
 // Claude Code keys a project's memory dir by the absolute cwd with every non-alphanumeric char as `-`.
@@ -1785,6 +2002,8 @@ export function fileBudget(row = fileBudgetSpans()) { return fileBudgetOf(row); 
 // Tracker changed finishes as it started (trackerChangeLines says so when it changes).
 // -> { ok: true, kind } | { ok: false, error }
 export const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+// A whole Jira issue key, as Jira writes one.
+export const JIRA_KEY = /^[A-Z][A-Z0-9_]*-\d+$/;
 // `--batch <name>` (or `--batch=<name>`) on any desk command names its batch as DESK_BATCH does, for a
 // caller whose exports do not outlive one shell call. It leaves argv before the command reads its own
 // arguments (up to a bare `--`, past which arguments belong to another command), and is set in the
@@ -1834,6 +2053,10 @@ export function jiraSized(body, size = 'S', field = undefined) {
 // §4 Size field's custom field id, or null where it is unset or unread.
 export function jiraSizeFieldId() {
   try { return /customfield_\d+/.exec(String(configValue('jira-size-field') ?? ''))?.[0] ?? null; } catch { return null; }
+}
+// §4 Domain field's custom field id, or null where it is unset or unread.
+export function jiraDomainFieldId() {
+  try { return /customfield_\d+/.exec(String(configValue('jira-domain-field') ?? ''))?.[0] ?? null; } catch { return null; }
 }
 // The key `desk-jira create` printed (`created <KEY>`), or null.
 export const createdJiraKey = (out) => /^created ([A-Z][A-Z0-9_]*-\d+)/m.exec(String(out ?? ''))?.[1] ?? null;
@@ -2366,10 +2589,15 @@ export const oomKills = (dmesg) => String(dmesg).split('\n').filter((l) => /out 
 
 // What harmStep reads on this computer: swap from /proc/meminfo, OOM-killer lines from dmesg, /tmp
 // when it is a tmpfs, and on WSL the VM's footprint against MemTotal, which is its .wslconfig grant.
-// Each is null where it cannot be read; off Linux none is read (oom undefined).
-export function harmSample() {
-  // Off Linux there is no swap figure, kernel log or tmpfs to read: nothing is watched, and nothing said.
-  if (platform() !== 'linux') return { swapGiB: null, oom: undefined, tmpGiB: null, tmpInodes: null, vmmem: null };
+// Each is null where it cannot be read. On macOS only swap is read, `sysctl vm.swapusage`'s used
+// figure through `load`, leases.mjs sampleLoad, which the caller passes: leases.mjs run as a CLI
+// imports this module, so importing it here would never settle. Elsewhere off Linux none is read
+// (oom undefined). `plat` is tests'.
+export function harmSample({ plat = platform(), load = null } = {}) {
+  // macOS has no kernel OOM log or tmpfs to read here; its pressure level stays with admission.mjs.
+  if (plat === 'darwin') return { swapGiB: load?.({ platform: 'darwin' }).swap_used_gb ?? null, oom: undefined, tmpGiB: null, tmpInodes: null, vmmem: null };
+  // Elsewhere off Linux there is nothing to read: nothing is watched, and nothing said.
+  if (plat !== 'linux') return { swapGiB: null, oom: undefined, tmpGiB: null, tmpInodes: null, vmmem: null };
   const m = linuxMeminfo();
   const swapGiB = m?.SwapTotal != null && m?.SwapFree != null ? (m.SwapTotal - m.SwapFree) / GiB : null;
   const vmmem = m && wslOrNot() ? vmmemOf(m) : null;
@@ -2399,15 +2627,18 @@ export function tmpfsUsage() {
 export const uuid = () => randomUUID();
 
 // Probe by connecting, which works the same on Linux and macOS and needs no ss/lsof.
-export function portInUse(port, timeoutMs = 400) {
-  const probe = (host) => new Promise((res) => {
+// Whether anything accepts a connection on host:port (a listener on the wildcard address counts).
+export function probePort(port, host, timeoutMs = 400) {
+  return new Promise((res) => {
     const s = net.connect({ port, host });
     const done = (v) => { s.destroy(); res(v); };
     s.setTimeout(timeoutMs, () => done(false));
     s.once('connect', () => done(true));
     s.once('error', () => done(false));
   });
-  return Promise.all([probe('127.0.0.1'), probe('::1')]).then((r) => r.some(Boolean));
+}
+export function portInUse(port, timeoutMs = 400) {
+  return Promise.all([probePort(port, '127.0.0.1', timeoutMs), probePort(port, '::1', timeoutMs)]).then((r) => r.some(Boolean));
 }
 
 // ---- the session's permission mode ---------------------------------------------------------
@@ -2704,6 +2935,11 @@ export function configDrift({ config, template = templatePath(), root = null, ho
       if (why) unlisted.push({ row: CONFIG_ROWS[id].row, item, why });
     }
   }
+  const zones = driftValues(parsed, 'tz-test-cmd');
+  for (const item of zones && !isNone(zones) ? zones : []) {
+    const why = tzItemProblem(item);
+    if (why) unlisted.push({ row: CONFIG_ROWS['tz-test-cmd'].row, item, why });
+  }
   // With §3 worker-local-services yes, a §4 Local services item the service-port type cannot read, which
   // worker-settings therefore does not allow-list.
   const services = driftValues(parsed, 'local-services');
@@ -2716,7 +2952,24 @@ export function configDrift({ config, template = templatePath(), root = null, ho
   const w = suiteWeightIn(parsed, root);
   const weight = w.committed && w.row != null && w.row !== w.committed.value ? { row: w.row, committed: w.committed.value, file: w.committed.file } : null;
   return { missing, stalls, unlisted, invalid: invalidRows(parsed), conflicts: forcedConflicts(parsed), noDev: root ? devServerGaps(parsed, root) : [], unbound: unboundRuns(parsed, root), weight,
-    startup: startupDrift(parsed, root), dontAsk: mode === 'dontAsk' ? file : null, noCap: root ? noCapRuns(parsed, root) : [] };
+    startup: startupDrift(parsed, root), dontAsk: mode === 'dontAsk' ? file : null, noCap: root ? noCapRuns(parsed, root) : [],
+    wholeLint: root ? wholeLintRuns(parsed, root) : [] };
+}
+
+// §4 Lint items that run ESLint over a whole package while §4 Related lint is unset, each with the
+// Related lint item to propose (lint-scope.mjs wholeLint): -> [{ item, why, related }]. A Related lint
+// row that is set, `none` included, is a decision, so it names none.
+export function wholeLintRuns(parsed, root) {
+  if (driftValues(parsed, 'related-lint-cmd')) return [];
+  const values = driftValues(parsed, 'lint-cmd');
+  if (!values || isNone(values)) return [];
+  const pmItems = driftValues(parsed, 'package-manager');
+  const pm = TS.packageManager(root, pmItems && !isNone(pmItems) ? pmItems[0] : null);
+  return values.flatMap((item) => {
+    const { dir, cmd } = parseCommandItem(item);
+    const w = LS.wholeLint(cmd, { scripts: readPackage(root, dir)?.scripts ?? {}, pm, flat: flatEslint(root, dir) });
+    return w ? [{ item, why: w.why, related: `${dir === '.' ? '' : `${dir}: `}${w.proposal}` }] : [];
+  });
 }
 
 // §4 Unit tests items whose run takes the JEST_WORKER_CAP fallback (run-bounds.mjs bound's `env`)
@@ -2838,6 +3091,15 @@ function devServed(items) {
     for (const m of cmd.matchAll(/(?:--filter[=\s]|-F\s)\s*['"]?([^\s'"]+)/g)) served.add(m[1].replace(/^\.\//, '').replace(/\/+$/, ''));
   }
   return served;
+}
+// Whether ESLint run in `dir` finds a flat config: an eslint.config.* there or in a directory above it, up to `root`.
+function flatEslint(root, dir) {
+  for (let d = join(root, dir); ; d = dirname(d)) {
+    let names = [];
+    try { names = readdirSync(d); } catch { /* not a directory */ }
+    if (names.some(LS.isFlatConfig)) return true;
+    if (d === root || dirname(d) === d) return false;
+  }
 }
 const readPackage = (root, dir) => { try { return JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8')); } catch { return null; } };
 
@@ -2961,7 +3223,7 @@ const jobKeyedLine = (j) => {
 const startupLine = (s) => `STARTUP  §2 ${s.row} is ${s.pct}, but a fresh session's start-up already uses ${s.share.toFixed(0)}% of its ${s.window.toLocaleString('en-US')}-token window ` +
   `(the median of its last ${s.n} session${s.n === 1 ? '' : 's'}), so its sessions hand off as soon as they start: set it above ${Math.ceil(s.share)}`;
 
-export function driftLines({ missing, stalls, grants = [], budgets = [], unlisted = [], invalid = [], conflicts = [], noDev = [], unbound = [], noCap = [], weight = null, jobKeyed = [], ciChecks = [], startup = [], dontAsk }) {
+export function driftLines({ missing, stalls, grants = [], budgets = [], unlisted = [], invalid = [], conflicts = [], noDev = [], unbound = [], noCap = [], wholeLint = [], weight = null, jobKeyed = [], ciChecks = [], startup = [], dontAsk }) {
   const lines = [
     ...missing.map((m) => `MISSING  §${m.section} ${m.label}: the template has this row, the config does not${m.keep ? keepText(m.keep) : ''}`),
     ...invalid.map(invalidLine),
@@ -2972,6 +3234,7 @@ export function driftLines({ missing, stalls, grants = [], budgets = [], unliste
     ...unlisted.map((u) => `UNLISTED §4 ${u.row} item "${u.item}" ${u.why}: every worker is refused it`),
     ...unbound.map((u) => `UNBOUND  §4 ${u.row} item "${u.item}" ${u.why}, so one locked run can take the whole machine: set it to \`${u.bounded}\``),
     ...noCap.map((n) => `NOCAP    §4 ${n.row} item "${n.item}" sets JEST_WORKER_CAP, the test cap, as ${n.why}, but it will not reach Jest: ${reachText([n.drop])}`),
+    ...wholeLint.map((w) => `FULLLINT §4 Lint item "${w.item}" ${w.why} and §4 Related lint is unset, so every worker's self-check lints the whole package: set §4 Related lint to \`${w.related}\`, or \`none\``),
     ...noDev.map((g) => `NODEV    §4 Dev server has no item for ${g.dir}, which §4 ${g.rows.join(', ')} name${g.rows.length > 1 ? '' : 's'} and whose package.json has a dev script: a worker on a ticket there cannot run its dev server`),
     ...(weight ? [`WEIGHT   §4 Suite weight is ${weight.row} in the config but ${weight.committed} in the repo's committed settings (env.DESK_SUITE_WEIGHT in ${weight.file}), which win: set the row to ${weight.committed} or remove it`] : []),
     ...jobKeyed.map(jobKeyedLine),
@@ -3211,7 +3474,7 @@ export function setRepoBehaviour(repo, name, value, root = deskConfigRoot()) {
 // A repo the Repos table does not list yet (one set up since the table was made) is still read from its
 // row, until the next subscription list or set moves that row's pin into the table.
 const tableRow = (subs, slug) => (subs.pinsMigrated ? (subs.repos ?? []).find((r) => r.slug === slug) ?? null : null);
-const codingPinOf = (L, subs, slug, root) => {
+export const codingPinOf = (L, subs, slug, root = deskConfigRoot()) => {
   const r = tableRow(subs, slug);
   return r ? { pin: r.coding, source: 'row' } : { value: repoConfigValue(slug, 'subscription', root), source: 'row' };
 };
@@ -3299,8 +3562,7 @@ export async function setRepoSubscription(slug, value, root = deskConfigRoot()) 
 export const repoCheckouts = (root = deskConfigRoot()) => configuredRepos(root)
   .flatMap(({ slug }) => { const checkout = repoDirs(slug, root).root; return checkout ? [{ slug, checkout }] : []; });
 // The checkouts each Claude login has a first-run prompt still to answer for, among the repos whose
-// cloud sessions start on it (by its Subscription row or the default; not the fallback, where an
-// untrusted checkout only runs the cloud-eligible tickets on this computer, pass.mjs cloudGap). Only a repo whose §3b Worker location is `cloud`, with a checkout, starts any;
+// cloud sessions start on it (by its Subscription row or the default). Only a repo whose §3b Worker location is `cloud`, with a checkout, starts any;
 // one whose row does not parse is left out. Read from each login's .claude.json, never by starting a
 // session. `only` keeps one repo.
 //   -> [{ login, repos: [{ slug, checkout, gaps, names, fix, why }] }], one entry a login with any
@@ -3335,8 +3597,16 @@ export const PATH_VARS = Object.keys(PATHS);
 // the lever freeze or a repo config row: the user's to
 // confirm, so a worker is refused them here as well as by its deny rules. The deny rules match on the
 // command's start, and `--batch <name>` may come before the subcommand, so they cannot hold alone.
-export const WORKER_DENIED_WRITES = ['machine write', 'machine set', 'machine calibrate', 'machine wslconfig', 'costs write', 'logins set', 'logins default', 'logins remove', 'subscription set', 'subscription default', 'subscription add', 'subscription remove', 'subscription model', 'levers freeze', 'levers thaw', 'repo set', 'row set'];
+export const WORKER_DENIED_WRITES = ['machine write', 'machine set', 'machine calibrate', 'machine wslconfig', 'costs write', 'logins set', 'logins default', 'logins remove', 'subscription set', 'subscription default', 'subscription add', 'subscription remove', 'subscription model', 'subscription plan', 'subscription account', 'subscription fallback', 'levers freeze', 'levers thaw', 'repo set', 'row set'];
 export const PER_REPO_ENV = ['DESK_BATCH', ...Object.keys(PATHS).filter((k) => !MACHINE_PATHS.includes(k)), ...Object.keys(IDENTITY)];
+// The environment for a child run for another repo: otherRepoEnv without PER_REPO_ENV or the `drop`
+// keys, and pointed at that repo's checkout `root` where one is given.
+export function childRepoEnv(root, { env = process.env, drop = [] } = {}) {
+  const out = otherRepoEnv(env);
+  for (const k of [...PER_REPO_ENV, ...drop]) delete out[k];
+  if (root) out.DESK_REPO_DIR = root;
+  return out;
+}
 export const shellQuote = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
 
 // `desk-env levers freeze|thaw`: sets or clears the freeze file and says so. Returns the lever log
@@ -3433,7 +3703,7 @@ function permRow(id) {
 // default-branch honours a batch's base (inherited as DESK_DEFAULT_BRANCH), so a worker that asks for
 // <default> gets the branch its batch targets, not the config row.
 export function rowValue(id, rows = CONFIG_ROWS) {
-  const r = id === 'default-branch' ? defaultBranchFrom() : id === 'suite-weight' ? suiteWeightFrom(parseConfig()) : configValueFrom(parseConfig(), id, rows);
+  const r = id === 'default-branch' ? defaultBranchFrom() : id === 'cloud-design-fetch' ? cloudDesignFetchFrom() : id === 'suite-weight' ? suiteWeightFrom(parseConfig()) : configValueFrom(parseConfig(), id, rows);
   return { ...r, value: expandHome(r.value) ?? null };
 }
 // A declared row's value, read as `get --json` reads it, so an unread row (§4 People's) reads too; null unset.
@@ -3551,8 +3821,8 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // tests/test_desk_env_commands.mjs holds that file's switch equal to it.
 export const DESK_ENV_COMMANDS = Object.freeze(['where', 'list', 'cmds', 'required-fields', 'get', 'review-cmd', 'verdict-logins',
   'levers', 'lines', 'batch-base', 'ticket-kind', 'ticketless-label', 'tracker-change', 'branch-check', 'perm-or-unset', 'perm', 'config', 'merge-grant', 'key', 'model',
-  'effort', 'budget', 'ids', 'paths', 'take-batch', 'identity', 'git-author', 'sentry', 'mem', 'heavy', 'test-scope', 'workspace-test',
-  'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'row', 'port-in-use', 'ports', 'machine', 'repo', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status', 'seats', 'promises']);
+  'effort', 'budget', 'ids', 'paths', 'take-batch', 'identity', 'git-author', 'sentry', 'mem', 'heavy', 'test-scope', 'lint-scope', 'workspace-test',
+  'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'row', 'port-in-use', 'ports', 'machine', 'repo', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'hold', 'tree-status', 'seats', 'promises']);
 
 // Run as a command, this file hands on to desk-env-cli.mjs: a repo's scripts/desk/pre-push.sh committed
 // before the command line moved still runs `node desk-env.mjs cmds pre-push-checks`, and would read an

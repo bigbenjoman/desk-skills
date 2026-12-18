@@ -353,6 +353,22 @@ check "issue-1955 a round past its handoff that cannot be resumed starts at the 
   'spawned_for R-8 | grep -q "^R-8 [0-9a-f-]* stage=4b " && echo "$out" | grep -qF "R-8 fresh session from Stage 4b (handed off at Stage 4b; not resumed at Stage 5, where its last round parked: its resume file is for branch fix/R-8-old" && brief R-8 | grep -qF "## Handoff: this session starts at Stage 4b" && ! brief R-8 | grep -q "## Last round"'
 q set R-8 state=done
 
+# ---- DS-1641: a worker that says DONE short of Stage 7, its PR open, goes back the same pass ---------
+# D-1 is SV-5570's shape: its worker printed DONE at Stage 4 naming its draft PR #4489, open on GitHub.
+printf '#!/bin/sh\ncase "$*" in *"pr view 4489 "*) echo "{\\"headRefName\\":\\"fix/D-1\\",\\"state\\":\\"OPEN\\",\\"isDraft\\":true}" ;; esac\nexit 0\n' > "$T/stub/gh"
+stopshort(){ hlog D-1 "$(printf 'AUTOPILOT_STAGE: 4/9 verify\nAUTOPILOT_DONE: pr=4489 jira=In Development')"; }
+handing D-1; stopshort
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1641 AC1 AC3 a DONE at Stage 4 on its open draft PR is not recorded done: the same pass starts a worker resuming at Stage 4" \
+  'spawned_for D-1 | grep -q "^D-1 [0-9a-f-]* stage=4 branch=fix/D-1 " && [ "$(field D-1 state)" = "\"running\"" ] && [ "$(field D-1 result)" = null ] && echo "$out" | grep -qF "D-1: STOPPED SHORT — its worker finished at Stage 4/9 with PR #4489 still open, before Stage 7" && echo "$out" | grep -qF "sent back to a worker that resumes at Stage 4"'
+check "DS-1641 its briefing resumes the round at Stage 4 and says why" 'b=$(brief D-1); grep -qF "## Last round: this session resumes at Stage 4" <<< "$b" && grep -qF "STOPPED SHORT" <<< "$b" && grep -qF "finishing only once its PR'"'"'s review is posted" <<< "$b"'
+stopshort; q set D-1 session_id=old-D-1b
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1641 AC1 a worker sent back that stops short at the same stage again is parked with the reason, not sent back twice" \
+  '[ "$(field D-1 state)" = "\"parked\"" ] && field D-1 park.question | grep -qF "not sent back again, as the worker sent back to Stage 4 stopped short there too" && [ "$(spawned_for D-1 | wc -l | tr -d " ")" = 1 ]'
+printf '#!/bin/sh\nexit 0\n' > "$T/stub/gh"
+q set D-1 state=done
+
 # ---- #1465: a requeue after the ticket file's Decisions change restarts at Stage 3 ---------------
 # Each ticket has a PR, opened 2026-11-01 with no desk review, and a ticket file. Q-1 and Q-2 handed off
 # to Stage 7 and parked there; Q-3 parked at Stage 5. Q-2's only entry predates the PR.

@@ -242,6 +242,59 @@ if (!pw.entry) {
   c = await findComposer(page, opts);
   t('DS-1491 AC1: one that takes no focus by either gives no route', c ? `${await which(c.textarea)} ${c.setFiles} ${c.route}` : 'null', 'new null null');
 
+  // GitHub re-renders the composer while the page settles: the textarea being scrolled to is moving, then
+  // replaced by a fresh one. remounts(n) does that n times, every 150 ms, from the composer's first mount.
+  const remounts = (times) => page.evaluate((n) => {
+    const root = document.querySelector('#composer-root');
+    const style = document.createElement('style');
+    style.textContent = '@keyframes slide { from { margin-top: 0 } to { margin-top: 400px } } .moving { animation: slide 1s linear infinite alternate }';
+    document.head.append(style);
+    const box = root.querySelector('[data-composer]');
+    window.swaps = 0;
+    const swap = () => {
+      const old = root.querySelector('textarea');
+      const fresh = old.cloneNode();
+      old.replaceWith(fresh);
+      window.swaps += 1;
+      if (window.swaps < n) { setTimeout(swap, 150); return; }
+      box.classList.remove('moving');
+      fresh.addEventListener('focus', () => {
+        if (box.querySelector('input[type=file]')) return;
+        const input = document.createElement('input');
+        input.type = 'file'; input.multiple = true; input.hidden = true;
+        box.append(input);
+      });
+    };
+    box.classList.add('moving');
+    setTimeout(swap, 150);
+  }, times);
+  await open('react');
+  await page.waitForSelector('#_r_24_');
+  await remounts(3);
+  let thrown = null;
+  c = null;
+  try { c = await findComposer(page, opts); } catch (e) { thrown = e; }
+  t('DS-1603: a composer replaced while it is scrolled to is focused once it settles, not a crash', thrown ? `threw ${String(thrown.message).split('\n')[0]}` : `${await which(c.textarea)} ${c.route} ${await page.evaluate(() => window.swaps)}`, 'new input 3');
+  // Replaced past the focus wait, and taking no direct focus either: the upload's own failure, with
+  // Playwright's error, never the "no route" that pauses every repo's uploads as a page change.
+  await open('react');
+  await page.waitForSelector('#_r_24_');
+  await page.evaluate(() => document.querySelector('#composer-root').addEventListener('focusin', (e) => e.target.blur()));
+  await remounts(100);
+  thrown = null;
+  c = null;
+  try { c = await findComposer(page, opts); } catch (e) { thrown = e; }
+  t('DS-1603: one that never settles throws its replacement, not a page change', thrown ? `${/Element is not attached to the DOM/.test(thrown.message)} ${thrown.code ?? 'no code'}` : `gave route ${c?.route}`, 'true no code');
+  // Taken off the page while a covered click waits on it, with none in its place: no replacement to
+  // blame, so the click's timeout stays one and reads as a page change.
+  await open('react');
+  await page.waitForSelector('#_r_24_');
+  await cover();
+  await page.evaluate(() => { setTimeout(() => document.querySelector('#composer-root textarea').remove(), 600); });
+  thrown = null;
+  c = null;
+  try { c = await findComposer(page, opts); } catch (e) { thrown = e; }
+  t('one removed mid-click with none in its place gives no route, not a replacement', thrown ? `threw ${String(thrown.message).split('\n')[0]}` : `gave route ${c?.route}`, 'gave route null');
   await open('no-composer');
   const t0 = Date.now();
   c = await findComposer(page, opts);

@@ -16,6 +16,9 @@
 //                                            turned off by hand; Ben's own call puts the lever back in
 //                                            the state it had before it, with the needs-you items that
 //                                            call cleared
+//   levers clear <repo> <lever> <arm>        clears the stop on a worker model lever's arm stopped for
+//                                            harm alone: one `arm_clear` event, actor ben; the arm draws
+//                                            again, tested on its tickets admitted from then
 //
 // <repo> is the repo's name as desk-q shows it, or its slug. The override is read by admission and
 // the levers view as any other (levers-auto.mjs leverStatesIn): `off` pins the lever off, `trial` puts it
@@ -30,15 +33,14 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { batchPaths, configuredRepos, deskConfigRoot, leverRow, repoConfigValues, rowArms, rowStates } from './desk-env.mjs';
 import { auditP0Replay } from './levers-audit.mjs';
-import { KEPT_STATES, PAIR_CHOICES, REGISTRY, decideChoices, isValued, trialArms } from './lever-registry.mjs';
-import { appendChecked, isStateChange, read, spendsNeedsYou, stampAfter as stamp } from './lever-log.mjs';
-import { exposureOf, isPairKey, leverStatesIn, pairKey, pairTrial, trialId } from './levers-auto.mjs';
+import { KEPT_STATES, PAIR_CHOICES, REGISTRY, decideChoices, isValued, stopsArms, trialArms } from './lever-registry.mjs';
+import { appendChecked, BY_HAND, byHand, isStateChange, keptByDesk, read, spendsNeedsYou, stampAfter as stamp } from './lever-log.mjs';
+import { armStops, exposureOf, isPairKey, leverStatesIn, pairKey, pairTrial, trialId } from './levers-auto.mjs';
 import { CATEGORY, VALUES, choicesOf, recordLeverDecision } from './lever-changes.mjs';
 import { appendDecisions } from './decisions.mjs';
 import { readDecisions } from './digest.mjs';
 import { resolveRepo as resolveShown, shortName, shownNames, Usage } from './desk-q-model.mjs';
 
-const BY_HAND = 'ben';
 
 export class LeversRefusal extends Error {}
 const refuse = (why) => { throw new LeversRefusal(why); };
@@ -92,7 +94,7 @@ function loggedIds(state) {
 const latestChange = (events, lever) => events.filter((e) => isStateChange(e, lever)).at(-1);
 
 // An override of Ben's whose decision line was never written: the run that wrote it stopped short.
-const unfinished = (e, logged) => e?.kind === 'override' && e.actor === BY_HAND && !!e.decision_id && !logged.has(e.decision_id);
+const unfinished = (e, logged) => byHand(e) && !!e.decision_id && !logged.has(e.decision_id);
 
 // Ben's latest call on the lever in `events`, an override by hand with a decision id, while nothing but
 // trips changed the lever after it: a trip its undo's own replay wrote, or one a pass wrote since, would
@@ -100,7 +102,7 @@ const unfinished = (e, logged) => e?.kind === 'override' && e.actor === BY_HAND 
 // other change since (desk's adopt) is the latest change, and this run undoes that instead.
 function latestCall(events, lever) {
   const changes = events.filter((e) => isStateChange(e, lever));
-  const k = changes.findLastIndex((e) => e.kind === 'override' && e.actor === BY_HAND && !!e.decision_id);
+  const k = changes.findLastIndex((e) => byHand(e) && !!e.decision_id);
   return k >= 0 && changes.slice(k + 1).every((e) => e.kind === 'trip') ? changes[k] : undefined;
 }
 
@@ -303,18 +305,21 @@ export function undo({ repo, lever, configRoot = deskConfigRoot(), now = new Dat
     const at = stamp(events, now);
     const id = decisionId('undo', r.slug, lever, at);
     const cur = leverStatesIn(events, registry)[lever];
-    if (last?.kind === 'override' && last.actor === BY_HAND) {
+    if (byHand(last)) {
       const i = events.indexOf(last);
       const restored = leverStatesIn(events.slice(0, i), registry)[lever];
       undone = last;
       // Back to an earlier call by hand, pinned to its value again; back to a plain state (a lever that
       // was simply off, or paused) with no value, so it reads as that state and is not pinned. A lever
       // with more than two arms takes back the value it was kept on or set to.
+      // A lever set by hand `on` or `off` while it had two arms, with no value of its own now (`legacy`,
+      // leverStatesIn), is pinned to that arm again in the shape levers decide wrote it then.
       const valued = valuedLever && restored.value != null && ['overridden', ...KEPT_STATES].includes(restored.state);
-      const to = restored.state === 'overridden' && !valued ? restored.value : restored.state;
+      const legacyArm = restored.state === 'overridden' && restored.value == null && restored.legacy ? restored.legacy : null;
+      const to = legacyArm ?? (restored.state === 'overridden' && !valued ? restored.value : restored.state);
       const override = {
         kind: 'override', lever, actor: BY_HAND, reason_code: 'ben_override', at, from: cur.state, to,
-        ...(restored.state === 'overridden' || valued ? { value: restored.value } : {}), restores: { id: restored.id, at: restored.at },
+        ...(legacyArm ? { value: legacyArm } : restored.state === 'overridden' || valued ? { value: restored.value } : {}), restores: { id: restored.id, at: restored.at },
         decision_id: id, undoes_event: last.id, ...(last.decision_id ? { undoes: last.decision_id } : {}),
         reason: `undid ${last.decision_id ? `decision ${last.decision_id}` : 'the last change by hand'} with levers undo: back to ${to}${valued ? ` on ${restored.value}` : ''}`,
       };
@@ -327,7 +332,7 @@ export function undo({ repo, lever, configRoot = deskConfigRoot(), now = new Dat
       replays = replay.length;
       return [override, ...relist, ...replay];
     }
-    if (last && last.kind === 'transition' && KEPT_STATES.includes(last.to)) {
+    if (keptByDesk(last)) {
       undone = last;
       adopt = adoptOf(events, last);
       // A lever with more than two arms goes back to its baseline, set by hand.
@@ -370,7 +375,35 @@ export function undo({ repo, lever, configRoot = deskConfigRoot(), now = new Dat
   return { event, entry, relisted: items, replayed, repo: r, text };
 }
 
-const USAGE = 'usage: levers decide <repo> <lever> off|trial|<value> [--share <s>] · levers undo <repo> <lever>';
+// Clears the stop on `lever`'s arm `arm` in `repo` (levers-auto.mjs armStops): one `arm_clear` event, actor
+// ben, after which the arm draws again and its tests count only its tickets admitted since. Refuses a
+// lever that does not stop arms alone, and an arm not stopped now. -> { event, repo, text }
+export function clear({ repo, lever, arm, configRoot = deskConfigRoot(), now = new Date(), registry = REGISTRY }) {
+  const r = resolveRepo(repo, configRoot);
+  checkLever(lever, registry);
+  const l = registry[lever];
+  if (!stopsArms(l)) refuse(`levers clear: ${lever} does not stop an arm alone; only ${Object.keys(registry).filter((n) => stopsArms(registry[n])).join(', ')} does`);
+  const arms = l.values.filter((v) => v !== l.baseline);
+  if (!arms.includes(arm)) refuse(`levers clear: the arm is one of ${lever}'s values but its baseline ${l.baseline} (${arms.join(', ')}), not "${arm}"`);
+  checkRow(r, lever, configRoot);
+  const why = (events) => {
+    const stops = armStops(events, lever, leverStatesIn(events, registry));
+    return stops.has(arm) ? null : `levers clear: ${lever}'s ${arm} arm is not stopped in ${r.name}${stops.size ? ` (stopped: ${[...stops.keys()].join(', ')})` : ''}, so there is nothing to clear`;
+  };
+  const before = why(read(r.slug).events);
+  if (before) refuse(before);
+  const event = appendFrom(r.slug, (events) => {
+    if (why(events)) return { why: why(events) };
+    const stop = armStops(events, lever, leverStatesIn(events, registry)).get(arm);
+    return {
+      kind: 'arm_clear', lever, arm, actor: BY_HAND, reason_code: 'arm_cleared', at: stamp(events, now), state_id: stop.state_id ?? null, trial_id: stop.trial_id ?? null, clears: stop.id ?? null,
+      reason: `cleared by hand with levers clear: ${arm} draws again, its tests counting its tickets admitted from now`,
+    };
+  }, registry);
+  return { event, repo: r, text: `levers clear: arm_clear recorded in ${r.name}/levers.jsonl (${lever} ${arm} draws again, actor ${BY_HAND}); its tests count only its tickets admitted from ${event.at}` };
+}
+
+const USAGE = 'usage: levers decide <repo> <lever> off|trial|<value> [--share <s>] · levers undo <repo> <lever> · levers clear <repo> <lever> <arm>';
 
 // `--share <s>` or `--share=<s>` from the arguments after the choice. -> { share, ok }
 function shareArg(extra) {
@@ -386,10 +419,10 @@ const isMain = (() => {
 if (isMain) {
   const [cmd, repo, lever, choice, ...extra] = process.argv.slice(2);
   const { share, ok: shareOk } = cmd === 'decide' ? shareArg(extra) : { share: null, ok: !extra.length };
-  const ok = shareOk && repo && lever && ((cmd === 'decide' && choice) || (cmd === 'undo' && choice == null));
+  const ok = shareOk && repo && lever && ((['decide', 'clear'].includes(cmd) && choice) || (cmd === 'undo' && choice == null));
   if (!ok) { console.error(USAGE); process.exit(2); }
   try {
-    const r = cmd === 'decide' ? decide({ repo, lever, choice, share }) : undo({ repo, lever });
+    const r = cmd === 'decide' ? decide({ repo, lever, choice, share }) : cmd === 'clear' ? clear({ repo, lever, arm: choice }) : undo({ repo, lever });
     console.log(r.text);
   } catch (e) {
     console.error(e.message);

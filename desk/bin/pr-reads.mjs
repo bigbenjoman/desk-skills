@@ -38,6 +38,18 @@ export function mayChangePr(cmd, args = []) {
   return !NO_PR_WRITES.includes(cmd);
 }
 
+// The one PR a gh write `args` names, as a number, or null where it names none or may reach others: `gh
+// pr <verb> <n>` (edit, ready, comment, close, reopen; not merge, which moves its base and so every PR on
+// it), or `gh api` writing to `…/pulls/<n>…` or `…/issues/<n>…`. A write to one PR leaves every other
+// PR's read as it was (pass.mjs beforeRun).
+export function prWritten(args = []) {
+  if (args[0] === 'pr') return /^\d+$/.test(String(args[2] ?? '')) && !['create', 'merge'].includes(args[1]) ? Number(args[2]) : null;
+  if (args[0] !== 'api') return null;
+  const paths = args.filter((x) => /^\/?repos\/[^/\s]+\/[^/\s]+\/(pulls|issues)\/\d+(\/|$)/.test(String(x)));
+  const nums = [...new Set(paths.map((x) => Number(/\/(pulls|issues)\/(\d+)/.exec(String(x))[2])))];
+  return nums.length === 1 && !args.some((x) => /\bmutation\b/.test(String(x))) ? nums[0] : null;
+}
+
 // One pass's kept reads. `before(cmd, args)` -> what the read prints (a string) when it is a kept PR
 // view answered from them, else undefined; `after(cmd, args, out)` keeps what a PR view printed once it
 // succeeded; `clear()` drops everything.

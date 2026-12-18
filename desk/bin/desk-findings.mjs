@@ -42,6 +42,7 @@ import { fileURLToPath } from 'node:url';
 import { tryLockFile, unlockFile } from './dir-lock.mjs';
 import { cutText } from './cut-text.mjs';
 import { designPasses } from './design-line.mjs';
+import { parseStatus } from './pass/review-move.mjs';
 import { addFindings, append, clean, due, findingEntry, findingsPath, handledIds, parseFinding, readRuns, refLabel, retryDue, runsPath, statusLines, waiting } from './findings-log.mjs';
 
 // The log's own helpers, for the callers that import them from here.
@@ -302,8 +303,8 @@ export function jiraFor(E, home, { approved = false, dir = null, run = spawnRun 
   const perm = (id) => { try { return here ? E.permission(id) : E.repoPermission(slug, id); } catch { return 'no'; } };
   const tracker = cfg('tracker').toLowerCase(), project = cfg('jira-project');
   if (!/^jira\b/.test(tracker) || !/^[A-Z][A-Z0-9_]*$/.test(project)) return null;
-  // desk-jira from a client repo: nothing of this repo's or batch's in its environment, as admitInRepo does.
-  const env = here ? process.env : Object.fromEntries([...Object.entries(E.otherRepoEnv()).filter(([k]) => !(E.PER_REPO_ENV ?? []).includes(k)), ['DESK_REPO_DIR', dir], ['DESK_SLUG', slug]]);
+  // desk-jira from a client repo: nothing of this repo's or batch's in its environment (desk-env childRepoEnv).
+  const env = here ? process.env : { ...E.childRepoEnv(dir), DESK_SLUG: slug };
   const at = here ? {} : { cwd: dir };
   const jiraRun = (args) => said(run('desk-jira', args, { env, ...at, timeout: 60_000 }));
   const refusal = (id) => {
@@ -325,6 +326,11 @@ export function jiraFor(E, home, { approved = false, dir = null, run = spawnRun 
           .map((i) => ({ key: i.key, title: i.fields?.summary ?? '', state: i.fields?.status?.name ?? '' }));
         return { ok: true, out: list };
       } catch (e) { return { ok: false, out: [], err: `unreadable search result (${e.message})` }; }
+    },
+    // The status category of ticket `key` (new, indeterminate or done; null when it has none): a read.
+    category: (key) => {
+      const r = jiraRun(['get', key, '--json']);
+      return r.ok ? { ok: true, out: parseStatus(r.out).category } : r;
     },
     comment: (key, body) => refusal('jira-comment') ?? withBodyFile(body, (f) => jiraRun(['comment', key, f])),
     // An issue link (desk-jira link's arguments), under §3 jira-edit.

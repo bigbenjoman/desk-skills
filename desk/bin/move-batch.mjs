@@ -24,7 +24,7 @@ import { dirname, join } from 'node:path';
 import * as E from './desk-env.mjs';
 import { readQueue, crashShowsPerson, describeCrash, Refusal } from './batch-state.mjs';
 import { readCloseouts } from './closeout.mjs';
-import { slotFor, onlyKeptTriage } from './batches.mjs';
+import { slotFor, onlyKeptTriage, supervisorHolder } from './batches.mjs';
 import { lockPid, unlock, alive, tryLockFile } from './dir-lock.mjs';
 import { writeQueueFile, archivePath, readQueueAt, reportMissed } from './queue-store.mjs';
 import { auditsIn } from './levers-audit.mjs';
@@ -39,15 +39,17 @@ crashShowsPerson((e) => console.error(`move-batch: ${describeCrash(e)}`));
 // the supervisor watches with its tick lock and wake record (every batch's workers write there), and the
 // levers' repo-level records with their locks: the lever log (lever-log.mjs), the blind audits and their
 // queue (levers-audit.mjs), the evaluations with their evidence (levers-evaluate.mjs) and the time stuck by
-// cause (stuck-time.mjs: its intervals, passes and links). Each is kept once per repo, not per batch, and
+// cause (stuck-time.mjs: its intervals, passes and links), and the supervisor's record of each round (supervisor.mjs
+// noteRound). Each is kept once per repo, not per batch, and
 // read from this folder. The standing slot's batch identity (stuck-time.mjs stuck-batch.json) is the moved
 // batch's, so it neither moves (the moved batch's first pass in its slot writes its own) nor stays: it is
 // removed once the move is made, and the next standing batch's first pass writes a new one. The ticket ledger is not here: it sits beside
 // the queue under repos/<slug>, which a move leaves alone.
 const STAYS = [E.BATCHES_DIR, 'ref', 'orchestrator.lock', 'supervisor.lock', 'supervisor.agent.log', 'intake.json', 'asks.json',
-  'config-pushed.json', 'expedite-pushed.json', 'exits', 'supervisor.tick.lock', 'supervisor.wake'];
+  'config-pushed.json', 'expedite-pushed.json', 'exits', 'supervisor.tick.lock', 'supervisor.tick.wait', 'supervisor.wake'];
 const REPO_LEVEL = ['cloud-archived.json', 'levers.jsonl', 'audit.jsonl', 'audit-queue.json', 'lever-evals.jsonl', 'levers-evidence',
-  'stuck-intervals.jsonl', 'stuck-passes.json', 'stuck-links.json', 'stuck-batch.json', 'stuck-batch.retired.json'];
+  'stuck-intervals.jsonl', 'stuck-passes.json', 'stuck-links.json', 'stuck-batch.json', 'stuck-batch.retired.json',
+  'supervisor.rounds.jsonl'];
 // A repo-level file's lock and its write in progress (dir-lock.mjs writeTextAtomic's .tmp.<pid>) stay too.
 const stays = (f) => STAYS.includes(f) || REPO_LEVEL.some((n) => f === n || f.startsWith(`${n}.lock`) || f.startsWith(`${n}.tmp.`));
 // How long a stopped merge driver has to let go of its lock.
@@ -55,10 +57,6 @@ const DRIVER_WAIT_MS = Number(process.env.DESK_MOVE_DRIVER_WAIT_MS) > 0 ? Number
 
 const refuse = (msg) => { throw new Refusal(msg); };
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-// The live process other than this one holding a `{pid}` lock file, or null.
-const holder = (file) => {
-  try { const { pid } = JSON.parse(readFileSync(file, 'utf8')); return pid && pid !== process.pid && alive(pid) ? pid : null; } catch { return null; }
-};
 
 const slug = E.repoSlug();
 const from = E.batchPaths(slug);
@@ -88,7 +86,7 @@ const queueLock = `${from.queue}.lock`;
 // this never writes over one they hold; it goes when this process exits. A supervisor tick is looked
 // for once it is held.
 const passHolder = tryLockFile(passLock, { by: 'move-batch.mjs' });
-const busy = passHolder === true ? holder(join(from.state, 'supervisor.lock')) : (passHolder ?? '?');
+const busy = passHolder === true ? supervisorHolder(from.state) : (passHolder ?? '?');
 if (busy) refuse(`a pass is running in the standing batch (pid ${busy}): run this again once it finishes. Nothing was moved`);
 process.on('exit', () => unlock(queueLock));
 

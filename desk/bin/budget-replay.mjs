@@ -59,8 +59,8 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { budgetSpent, budgetTries, byPerson, conflictStall, escalationStep, trySnapshot, progressOf, sameFinding, sentFor, stuckFindings,
   PROGRESS_CEILING, ESCALATIONS, ESCALATE_MODEL, ESCALATE_EFFORT } from './fix-tries.mjs';
-import { resultOf } from './bench-replay.mjs';
 import { diagnose } from './diagnose.mjs';
+import { lastResult } from './worker-cost.mjs';
 import { quantile } from './quantile.mjs';
 import { holdsRead } from './gh-calls.mjs';
 import { refusalUntil, REFUSAL_JITTER_MS } from './gh-budget.mjs';
@@ -332,7 +332,7 @@ export function runEscalation(row, e, repoDir, { run = spawnSync, now = () => Da
     const worker = run('claude', ['-p', escalationBrief(row, e, { diagnosis, from, ticket }), '--setting-sources', '', '--strict-mcp-config', '--permission-mode', 'dontAsk',
       '--allowedTools', WORKER_TOOLS.join(','), '--disallowedTools', NEVER.join(','), ...model, '--output-format', 'json'],
     { cwd: wt, encoding: 'utf8', timeout: ESCALATE_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
-    const w = resultOf(worker.stdout);
+    const w = lastResult(worker.stdout);
     if (worker.error || !w || w.is_error) return { ok: false, why: worker.error ? `the worker could not run: ${worker.error.message}` : 'the worker gave no result', seconds: took() };
     const cost = (rs) => rs.reduce((s, r) => s + (typeof r?.total_cost_usd === 'number' ? r.total_cost_usd : 0), 0);
     if (e.kind === 'conflict') {
@@ -342,7 +342,7 @@ export function runEscalation(row, e, repoDir, { run = spawnSync, now = () => Da
     const judge = run('claude', ['-p', judgePrompt(e, from), '--setting-sources', '', '--strict-mcp-config', '--permission-mode', 'dontAsk',
       '--allowedTools', ['Read', 'Glob', 'Grep', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(git show:*)', 'Bash(node:*)', 'Bash(bash tests/:*)'].join(','), '--disallowedTools', NEVER.join(','),
       '--model', JUDGE_MODEL, '--output-format', 'json'], { cwd: wt, encoding: 'utf8', timeout: JUDGE_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
-    const j = resultOf(judge.stdout);
+    const j = lastResult(judge.stdout);
     const open = openIds(j?.result);
     if (!j || open == null) return { ok: false, why: 'the judge gave no OPEN line', seconds: took() };
     const before = { findings: e.kind === 'review' ? (e.findings ?? []) : null, failing: e.failing ?? null };

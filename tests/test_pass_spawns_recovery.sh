@@ -125,8 +125,8 @@ q add LQ-2; q set LQ-2 state=triaged lane=A branch=fix/LQ-2 "worktree=$T/wt/LQ-2
 q add LQ-3; q set LQ-3 state=triaged lane=A branch=fix/LQ-3 "worktree=$T/wt/LQ-3" handoff=pending handoff_stage=4b; hfile LQ-3 4b "typecheck: pass"
 lq_pass
 check "DS-662 AC1 with the queue at slots x factor, a ticket ready to start gets no worker, and the report names the depth" \
-  '[ "$(spawns_of LQ-1)" = 0 ] && [ "$(field LQ-1 state)" = "\"triaged\"" ] && echo "$out" | grep -qF "test lock queue: 2 run(s) waiting on its 1 slot(s), at or over the hold at 1 x 2 = 2; runs by repo: widgets 2, other 1; this repo'"'"'s share ceil(2 / 2) = 1, 2 its own; held by $T/repo: /bin/bash /home/u/.claude/desk/bin/with-lock.sh test --cwd . -- bash tests/run.…, held 0m: holding new workers and resumes into Stage 4 (" && echo "$out" | grep -q "Stage 4 (.*LQ-1"'
-check "DS-662 AC1 the pass record names the lock queue as what held its spawns" 'node -e "const p = JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")).pass; process.exit(/^test lock queue: 2 run.*\(LQ-2, LQ-3, LQ-1\)/.test(p?.held ?? \"\") ? 0 : 1)" "$DESK_QUEUE"'
+  '[ "$(spawns_of LQ-1)" = 0 ] && [ "$(field LQ-1 state)" = "\"triaged\"" ] && echo "$out" | grep -qF "test lock queue: 2 worker(s) waiting on its 1 slot(s), at or over the hold at 1 x 2 = 2; workers by repo: widgets 2, other 1; this repo'"'"'s share ceil(2 / 2) = 1, 2 its own; held by $T/repo: /bin/bash /home/u/.claude/desk/bin/with-lock.sh test --cwd . -- bash tests/run.…, held 0m: holding new workers and resumes into Stage 4 (" && echo "$out" | grep -q "Stage 4 (.*LQ-1"'
+check "DS-662 AC1 the pass record names the lock queue as what held its spawns" 'node -e "const p = JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")).pass; process.exit(/^test lock queue: 2 worker.*\(LQ-2, LQ-3, LQ-1\)/.test(p?.held ?? \"\") ? 0 : 1)" "$DESK_QUEUE"'
 check "DS-662 AC2 a killed worker last at Stage 4 and a handoff to 4b are held, still queued, and named" \
   '[ "$(spawns_of LQ-2)" = 0 ] && [ "$(field LQ-2 resume)" = "\"pending\"" ] && [ "$(spawns_of LQ-3)" = 0 ] && [ "$(field LQ-3 handoff)" = "\"pending\"" ] && echo "$out" | grep -q "holding new workers and resumes into Stage 4 (LQ-2, LQ-3, LQ-1)"'
 q add LQ-4; q set LQ-4 state=triaged lane=A branch=fix/LQ-4 "worktree=$T/wt/LQ-4" session_id=sess-lq4 stage=3/9 resume=pending resume_why=x
@@ -179,6 +179,24 @@ touch "$T/ps.fail"; lq_pass; rm -f "$T/ps.fail"
 check "DS-662 AC5 with ps unreadable, a ticket starts as today and the pass says the lock queue was not read" \
   '[ "$(spawns_of LQ-6)" = 1 ] && echo "$out" | grep -q "test lock queue: not read (ps could not be read), so workers start as they would without it"'
 q set LQ-6 state=done session_id=null
+# One worker's five queued suites are one waiting worker, under the hold at 2, so a ticket starts;
+# a second worker waiting too brings it to the hold, and the next ticket is held on it.
+lq_ps(){ { printf ' 9101     1 /bin/bash /home/u/.claude/desk/bin/with-lock.sh test --cwd . -- bash tests/run.sh\n 9102  9101 bash tests/run.sh\n'
+  for p in "$@"; do echo " $p     1 /bin/bash /home/u/.claude/desk/bin/with-lock.sh test --cwd . -- pnpm test"; done; } > "$T/ps.out"; }
+{ printf 'p9101\ncbash\nfcwd\nn/other/repo\n'; for p in 9401 9402 9403 9404 9405; do printf 'p%s\ncbash\nfcwd\nn%s/wt/LQ-2\n' "$p" "$T"; done
+  printf 'p9501\ncbash\nfcwd\nn%s/wt/LQ-3/apps\n' "$T"; } > "$T/lsof.out"
+lq_ps 9401 9402 9403 9404 9405
+q add LQ-20; q set LQ-20 state=triaged lane=A branch=fix/LQ-20
+lq_pass
+check "DS-1618 AC4 five runs of one worker waiting do not hold a ready ticket" '[ "$(spawns_of LQ-20)" = 1 ]'
+q set LQ-20 state=done session_id=null
+lq_ps 9401 9402 9403 9404 9405 9501
+q add LQ-21; q set LQ-21 state=triaged lane=A branch=fix/LQ-21
+lq_pass
+check "DS-1618 AC5 at the hold in waiting workers, the ticket is held and the pass names the queue" \
+  '[ "$(spawns_of LQ-21)" = 0 ] && echo "$out" | grep -qF "test lock queue: 2 worker(s), with 6 run(s), waiting on its 1 slot(s), at or over the hold at 1 x 2 = 2; workers by repo: widgets 2, other 1"'
+check "DS-1618 AC7 and its metrics line says a run was waiting on it" 'tail -1 "$T/state-rr/passes.jsonl" | grep -q "\"test_lock\":\[\"LQ-21\"\],\"test_lock_waiting\":true"'
+q set LQ-21 state=done session_id=null
 # A deep queue shared by three repos: another configured repo (api) holds the lock and has 3 waiters,
 # 3 more wait outside any configured repo, and this repo has none. A hold at 1 x 6 = 6 gives each of the
 # three a share of ceil(6 / 3) = 2, so of three ready tickets here exactly two start.
@@ -201,7 +219,7 @@ out=$(AUTOPILOT_LOCK_QUEUE=on DESK_LOCK_DIR="$T/locks-lq" DESK_CONFIG="$T/config
 check "DoD1 with the queue deep and three repos on it, this repo with no run starts its share of 2 of 3 ready tickets" \
   '[ $(( $(spawns_of LQ-10) + $(spawns_of LQ-11) + $(spawns_of LQ-12) )) = 2 ]'
 check "DoD4 the held note names the runs of each active repo, and this repo share, and the third ticket" \
-  'echo "$out" | grep -q "Stage 4 (LQ-1[012]), past the 2" && echo "$out" | grep -qF "6 run(s) waiting on its 1 slot(s), at or over the hold at 1 x 6 = 6; runs by repo: api 4, other 3; this repo'"'"'s share ceil(6 / 3) = 2, 0 its own" && echo "$out" | grep -qF "past the 2 this pass had room for"'
+  'echo "$out" | grep -q "Stage 4 (LQ-1[012]), past the 2" && echo "$out" | grep -qF "6 worker(s) waiting on its 1 slot(s), at or over the hold at 1 x 6 = 6; workers by repo: api 4, other 3; this repo'"'"'s share ceil(6 / 3) = 2, 0 its own" && echo "$out" | grep -qF "past the 2 this pass had room for"'
 check "#1544 AC2 with this repo waiting on no lock and free slots, every fresh start begins and only the suite-bound handoff past the room is held" \
   '[ "$(spawns_of LQ-16)" = 1 ] && [ "$(spawns_of LQ-17)" = 1 ] && ! echo "$out" | grep -q "Stage 4 (.*LQ-1[67]"'
 for k in LQ-10 LQ-11 LQ-12 LQ-16 LQ-17; do q set "$k" state=done session_id=null; done
@@ -212,7 +230,7 @@ printf '## 2. Paths\n\n| Field | Value |\n|---|---|\n| Primary repo root | `/els
 for k in LQ-13 LQ-14 LQ-15; do git -C "$T/repo" worktree add -q -b "fix/$k" "$T/wt/$k"; q add "$k"; q set "$k" state=triaged lane=A "branch=fix/$k" "worktree=$T/wt/$k" handoff=pending handoff_stage=4b; hfile "$k" 4b "typecheck: pass"; done
 out=$(AUTOPILOT_LOCK_QUEUE=on DESK_LOCK_DIR="$T/locks-lq" DESK_CONFIG="$T/config-lq.md" DESK_CONFIG_ROOT="$T/cfg-lq" DESK_MACHINE="$T/machine-lq.md" node "$B/pass.mjs" 2>&1)
 check "DS-958 two repos named api under different owners keep separate counts, named owner/name" \
-  'echo "$out" | grep -qF "runs by repo: acme/api 4, beta/api 3; this repo'"'"'s share ceil(6 / 3) = 2, 0 its own" && [ $(( $(spawns_of LQ-13) + $(spawns_of LQ-14) + $(spawns_of LQ-15) )) = 2 ]'
+  'echo "$out" | grep -qF "workers by repo: acme/api 4, beta/api 3; this repo'"'"'s share ceil(6 / 3) = 2, 0 its own" && [ $(( $(spawns_of LQ-13) + $(spawns_of LQ-14) + $(spawns_of LQ-15) )) = 2 ]'
 for k in LQ-13 LQ-14 LQ-15; do q set "$k" state=done session_id=null; done
 # A light repo whose light queue is deep (one run holds its 1 slot, two wait) and whose test
 # lock is idle starts a new ticket, which begins at triage, and holds a resume into Stage 4.
@@ -236,7 +254,7 @@ out=$(AUTOPILOT_LOCK_QUEUE=on DESK_LOCK_DIR="$T/locks-ll" DESK_CONFIG="$T/config
 check "DS-1555 AC1 with only the light queue full, the sync try of the PR next to merge starts as a new ticket does, and another sync try is held" \
   '[ "$(spawns_of LL-3)" = 1 ] && [ "$(spawns_of LL-4)" = 0 ]'
 check "#1458 AC2 with only the light queue full, a new ticket starts and a resume into Stage 4 is held, naming the light lock queue" \
-  '[ "$(spawns_of LL-1)" = 1 ] && [ "$(spawns_of LL-2)" = 0 ] && [ "$(field LL-2 resume)" = "\"pending\"" ] && echo "$out" | grep -qF "light lock queue: 2 run(s) waiting on its 1 slot(s), at or over the hold at 1 x 2 = 2" && echo "$out" | grep -q "Stage 4 (LL-4, LL-2)"'
+  '[ "$(spawns_of LL-1)" = 1 ] && [ "$(spawns_of LL-2)" = 0 ] && [ "$(field LL-2 resume)" = "\"pending\"" ] && echo "$out" | grep -qF "light lock queue: 2 worker(s) waiting on its 1 slot(s), at or over the hold at 1 x 2 = 2" && echo "$out" | grep -q "Stage 4 (LL-4, LL-2)"'
 for k in LL-1 LL-2 LL-3 LL-4; do q set "$k" state=done session_id=null; done
 # issue-1587: while the person uses this computer (processes not desk's over the machine profile's
 # baseline by its threshold), the local cap is person-use-floor; the cap comes back once their use has
@@ -485,6 +503,54 @@ check "DS-348 AC3 once each cause clears, the next pass spawns the worker" \
   '[ "$(grep -cxE "W-[123]" "$T/wb-spawns")" = 3 ] && [ -z "$held" ]'
 check "and the record is dropped from each ticket once its worktree is clean" \
   '[ "$(field W-1 worktree_busy)$(field W-2 worktree_busy)$(field W-3 worktree_busy)" = nullnullnull ]'
+
+# ---- DS-744: a Desk conversation whose child runs in a ticket's worktree (desk-ui's registry) holds that
+# ticket's spawn until it ends. CV-1's child is this shell, alive; CV-2's has exited.
+for w in W-1 W-2 W-3 W-4; do q set "$w" state=done session_id=null; done
+mkdir -p "$T/wt/CV-1" "$T/wt/CV-2" "$HOME/.desk-autopilot/ui"; : > "$T/wb-spawns"
+sh -c 'exit 0' & gone=$!; wait "$gone"
+talks(){ printf '{"v":1,"items":[{"id":"c1","ticket":"CV-1","state":"%s","cwd":"%s/wt/CV-1","pid":%s},{"id":"c2","ticket":"CV-2","state":"waiting","cwd":"%s/wt/CV-2","pid":%s}]}\n' "$1" "$T" "$$" "$T" "$gone" > "$HOME/.desk-autopilot/ui/sessions.json"; }
+for k in CV-1 CV-2; do q add "$k"; q set "$k" state=triaged lane=A "branch=fix/$k"; done
+talks waiting
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-744 AC1 a conversation running in a ticket's worktree holds its spawn" \
+  '[ "$(field CV-1 state)" = "\"triaged\"" ] && ! grep -qx CV-1 "$T/wb-spawns" && echo "$out" | grep -qF "CV-1: WORKTREE IN USE — a conversation in Desk holds its worktree $T/wt/CV-1 (pid $$), so no worker was spawned"'
+check "DS-744 AC3 a claim whose conversation's process is gone holds nothing" '[ "$(field CV-2 state)" = "\"running\"" ] && grep -qx CV-2 "$T/wb-spawns"'
+cat > "$T/busy-text.mjs" <<'EOF'
+const M = await import(process.argv[2]);
+const { readFileSync } = await import('node:fs');
+const q = JSON.parse(readFileSync(process.argv[3], 'utf8'));
+const t = q.tickets[process.argv[4]];
+console.log(`${M.shownState(q, t)}|${M.worktreeBusyText(M.worktreeBusy(t))}`);
+EOF
+check "DS-744 AC5 desk-q shows that a conversation in Desk holds its worktree" \
+  '[ "$(node "$T/busy-text.mjs" "$B/desk-q.mjs" "$DESK_QUEUE" CV-1)" = "needs|a conversation in Desk holds its worktree $T/wt/CV-1 (pid $$) · its worker starts once that conversation ends" ]'
+talks ended; q set CV-2 state=done session_id=null
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-744 AC2 once the conversation has ended, the next pass spawns the worker and drops the hold" \
+  '[ "$(field CV-1 state)" = "\"running\"" ] && grep -qx CV-1 "$T/wb-spawns" && [ "$(field CV-1 worktree_busy)" = null ]'
+for k in CV-1 CV-2; do q set "$k" state=done session_id=null; done
+rm -f "$HOME/.desk-autopilot/ui/sessions.json"
+# CV-3's worktree is left half set up, which setup removes if it fails again, and its claim lock is held
+# (by this shell, as desk-ui would while it puts a conversation there): setup does not run, and it waits.
+mkdir -p "$T/wt/CV-3"; : > "$T/wt/CV-3/.desk-setup-incomplete"; : > "$T/setup-ran"
+cat > "$T/desk/bin/setup-worktree.sh" <<EOF
+echo "\$2" >> "$T/setup-ran"; mkdir -p "$T/wt/\$2"; echo "[setup-worktree] worktree=$T/wt/\$2"; echo "[setup-worktree] branch=\$3"
+EOF
+CV3_LOCK=$(node --input-type=module -e "import { claimLock } from '$B/desk-ui-sessions.mjs'; console.log(claimLock(process.env.HOME, process.argv[1]))" "$T/wt/CV-3")
+mkdir -p "$CV3_LOCK"; echo "$$" > "$CV3_LOCK/pid"
+q add CV-3; q set CV-3 state=triaged lane=A branch=fix/CV-3
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-744 a half-set-up worktree whose claim lock is held is not set up again, and its ticket waits" \
+  '[ "$(field CV-3 state)" = "\"triaged\"" ] && ! grep -qx CV-3 "$T/setup-ran" && [ -f "$T/wt/CV-3/.desk-setup-incomplete" ] && echo "$out" | grep -qF "CV-3: WORKTREE IN USE — a conversation in Desk holds its worktree $T/wt/CV-3, or may: its claim lock is held"'
+rm -rf "$CV3_LOCK"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-744 once the claim lock is free, the next pass sets it up and spawns its worker" \
+  '[ "$(field CV-3 state)" = "\"running\"" ] && grep -qx CV-3 "$T/setup-ran" && grep -qx CV-3 "$T/wb-spawns"'
+q set CV-3 state=done session_id=null
+cat > "$T/desk/bin/setup-worktree.sh" <<EOF
+mkdir -p "$T/wt/\$2"; echo "[setup-worktree] worktree=$T/wt/\$2"; echo "[setup-worktree] branch=\$3"
+EOF
 
 # W-5 is a fix try on its open PR whose worker was killed mid-edit, leaving an uncommitted change: its
 # own session is resumed, not held. W-6 is a fix try requeued for a fresh worker, with an uncommitted change no worker
@@ -862,15 +928,18 @@ codex_park() { # <key> [<change>...]: a worktree on fix/<key> with the changes u
   q add "$k"; q set "$k" lane=A "branch=fix/$k" "worktree=$T/wt/$k"; q park "$k" "$cq"
   jq -n --arg q "$cq" --arg wt "$T/wt/$k" --arg f "$T/state-rc/logs/$k.codex-final.md" --arg title "feat: $k make c" --arg start "$(git -C "$T/wt/$k" rev-parse HEAD)" \
     '{question: $q, codex_patch: {worktree: $wt, final_message: $f, subscription: "#4 Codex pro", n: 4, plan: "pro", title: $title, start: $start, criteria: ["AC1: makes c"]}}' > "$T/state-rc/parks/$k.json"; }
-# Codex's sandbox command, stubbed: it notes how it was called and runs the command after `--`.
+# Codex's sandbox command, stubbed: it notes how it was called and runs the command after `--`. Its
+# probe (desk-sandbox-probe <allowed> <denied>) it answers as a sandbox applying the limits would.
 cat > "$T/stub/codex" <<EOF
 #!/bin/sh
+[ "\$1" = --version ] && { echo "codex-cli 0.177.4"; exit 0; }
 [ "\$1" = sandbox ] || exit 64
-echo "HOME=\$HOME TMPDIR=\$TMPDIR \$*" >> "$T/rc-sandbox.log"
+echo "HOME=\$HOME TMPDIR=\$TMPDIR CODEX_HOME=\$CODEX_HOME \$*" >> "$T/rc-sandbox.log"
 while [ \$# -gt 0 ] && [ "\$1" != -- ]; do shift; done; shift
+[ "\$4" = desk-sandbox-probe ] && { : > "\$5"; echo wrote; exit 0; }
 exec "\$@"
 EOF
-chmod +x "$T/stub/codex"
+chmod +x "$T/stub/codex"; cp "$T/stub/codex" "$T/stub/codex.ok"
 codex_park C-1 src/c.txt
 codex_park C-2 src/c.txt .env
 codex_park C-3
@@ -962,7 +1031,9 @@ check "DS-1304 a lost record of the commit, with the checks' commit and a file o
 check "DS-1304 a requeued attempt over an earlier attempt's commit has its own patch committed on top and pushed" \
   '[ "$(git -C "$T/rc-origin.git" rev-parse refs/heads/fix/C-11)" = "$(git -C "$T/wt/C-11" rev-parse HEAD)" ] && [ "$(git -C "$T/wt/C-11" log -1 --format=%s HEAD^)" = "C-11 first attempt" ] && [ "$(git -C "$T/wt/C-11" show HEAD:src/c.txt)" = corrected ] && [ "$(field C-11 state)" = "\"done\"" ]'
 check "DS-1304 the pre-push checks run inside Codex's sandbox, with no network and a throwaway HOME" \
-  'grep -F "/C-1.pre-push.sh" "$T/rc-sandbox.log" | grep -q "^HOME=[^ ]*/codex-checks/C-1.run/home TMPDIR=[^ ]*/codex-checks/C-1.run/tmp sandbox \(macos\|linux\) --full-auto .*-c sandbox_workspace_write.network_access=false .*writable_roots=\[[^]]*C-1.run" && ! grep -q "HOME=$HOME " "$T/rc-sandbox.log"'
+  'grep -F "/C-1.pre-push.sh" "$T/rc-sandbox.log" | grep -q "^HOME=[^ ]*/codex-checks/C-1.run/home TMPDIR=[^ ]*/codex-checks/C-1.run/tmp CODEX_HOME=[^ ]*/codex-checks/codex-home sandbox -P desk-checks -C $T/wt/C-1 -- bash " && ! grep -q "HOME=$HOME " "$T/rc-sandbox.log"'
+check "DS-1718 AC1 a probe runs in the same sandbox before the checks, and its profile writes the run folder, with no network" \
+  'grep -F "/C-1.run/home/probe-allowed" "$T/rc-sandbox.log" | grep -q "sandbox -P desk-checks -C $T/wt/C-1 -- /bin/sh -c .* desk-sandbox-probe " && [ ! -e "$T/state-rc/codex-checks/C-1.run/home/probe-allowed" ] && grep -qF "extends = \":workspace\"" "$T/state-rc/codex-checks/codex-home/config.toml" && grep -q "^\"[^\"]*/codex-checks/[^\"]*\.run\" = \"write\"$" "$T/state-rc/codex-checks/codex-home/config.toml" && grep -qx "enabled = false" "$T/state-rc/codex-checks/codex-home/config.toml"'
 check "DS-1304 an untouched env file worktree setup copied in, unignored, is left out of the patch, which is published" \
   '[ "$(field C-12 state)" = "\"done\"" ] && [ "$(git -C "$T/wt/C-12" show --name-only --format= HEAD)" = src/c.txt ] && [ "$(git -C "$T/wt/C-12" status --porcelain)" = "?? .env.local" ]'
 check "DS-1304 a nested git repository in the patch commits and pushes nothing, parks naming it, and its fsmonitor never runs" \
@@ -972,7 +1043,41 @@ check "DS-1304 a draft opened at this commit by a pass killed before recording i
 git -C "$T/repo" config --local --unset desk.sneak
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1304 a second pass publishes nothing again" '[ "$(grep -c "^pr create.*fix/C-" "$T/rc-gh.log")" = 4 ] && [ "$(field C-2 state)" = "\"parked\"" ] && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-7 >/dev/null'
-for k in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do q set "C-$k" state=done; done; mv "$T/stub/gh.rc" "$T/stub/gh"; rm -f "$T/stub/codex"
+# DS-1718 AC4: a codex whose sandbox command cannot apply the profile runs nothing unsandboxed: it parks
+# naming its version and what it could not apply, and pushes nothing. C-17's codex rejects -P; C-18's
+# sandbox lets the probe's write outside the run's folders through.
+for k in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do q set "C-$k" state=done; done
+codex_park C-17 src/c.txt
+cat > "$T/stub/codex" <<EOF
+#!/bin/sh
+[ "\$1" = --version ] && { echo "codex-cli 0.99.0"; exit 0; }
+echo "\$*" >> "$T/rc-sandbox-old.log"
+echo "error: unexpected argument '-P' found" >&2; exit 2
+EOF
+: > "$T/rc-prepush-env"
+node "$B/pass.mjs" >/dev/null 2>&1
+check "DS-1718 AC4 a codex that will not run the profile parks naming its version and the error, running no check and pushing nothing" \
+  '[ "$(field C-17 state)" = "\"parked\"" ] && field C-17 park.question | grep -qF "but codex-cli 0.99.0 cannot run the repo" && field C-17 park.question | grep -qF "pre-push checks in its sandbox: its sandbox command would not run with the desk-checks profile (error: unexpected argument" &&! grep -q "pre-push.sh" "$T/rc-sandbox-old.log" && [ ! -s "$T/rc-prepush-env" ] && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-17 >/dev/null'
+q set C-17 state=done
+codex_park C-18 src/c.txt
+cat > "$T/stub/codex" <<EOF
+#!/bin/sh
+[ "\$1" = --version ] && { echo "codex-cli 0.177.4"; exit 0; }
+while [ \$# -gt 0 ] && [ "\$1" != -- ]; do shift; done; shift
+[ "\$4" = desk-sandbox-probe ] || { echo "\$*" >> "$T/rc-sandbox-open.log"; exit 0; }
+exec "\$@"
+EOF
+node "$B/pass.mjs" >/dev/null 2>&1
+check "DS-1718 AC4 a sandbox that lets a write outside the run folders through parks, running no check and pushing nothing" \
+  '[ "$(field C-18 state)" = "\"parked\"" ] && field C-18 park.question | grep -qF "but codex-cli 0.177.4 cannot run the repo" && field C-18 park.question | grep -qF "pre-push checks in its sandbox: its sandbox let a write outside the worktree" &&[ ! -e "$T/rc-sandbox-open.log" ] && [ ! -s "$T/rc-prepush-env" ] && [ ! -e "$T/state-rc/codex-checks/C-18.probe-escaped" ] && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-18 >/dev/null'
+q set C-18 state=done
+# A pass with under eleven minutes left gives its checks a fractional time left, which Node refuses as a
+# timeout: they run for whole milliseconds, and the patch is pushed.
+codex_park C-19 src/c.txt; cp "$T/stub/codex.ok" "$T/stub/codex"
+DESK_PASS_LIMIT_MS=540000 node "$B/pass.mjs" >/dev/null 2>&1
+check "DS-1718 a pass with under eleven minutes left runs the checks and pushes" \
+  'grep -F "/C-19.pre-push.sh" "$T/rc-sandbox.log" | grep -q "sandbox -P desk-checks" && git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-19 >/dev/null && [ "$(field C-19 state)" != "\"parked\"" ]'
+q set C-19 state=done; mv "$T/stub/gh.rc" "$T/stub/gh"; rm -f "$T/stub/codex" "$T/stub/codex.ok"
 # #1532 AC4: the live red spell's repair, its worker failed with the fix committed and not pushed while main
 # is still red, has its branch pushed and its draft opened by the pass (pushRepairFix), not asked about.
 RK="base-red-main-20261126175511"; MS=$(git -C "$T/repo" rev-parse main)
@@ -1452,7 +1557,7 @@ q add MX-3; q set MX-3 state=triaged branch=fix/MX-3
 out=$(DESK_MEM_AVAIL_GB=12 AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
 ml=$(tail -n 1 "$T/state-mx/passes.jsonl" 2>/dev/null)
 check "DS-758 AC1 a pass appends one metrics line with its time, repo, batch, counts, spawns, duration and queue-write failures" \
-  '[ "$(wc -l < "$T/state-mx/passes.jsonl")" -eq 1 ] && echo "$ml" | jq -e ".at and (.repo | type == \"string\") and has(\"batch\") and .running == 1 and .workers == [\"MX-1\"] and .eligible == 1 and .spawned == 0 and (.duration_ms | type == \"number\") and .queue_write_failures == 0 and (.held | keys) == [\"collision\",\"lock\",\"memory\",\"priority\",\"usage\"]" >/dev/null'
+  '[ "$(wc -l < "$T/state-mx/passes.jsonl")" -eq 1 ] && echo "$ml" | jq -e ".at and (.repo | type == \"string\") and has(\"batch\") and .running == 1 and .workers == [\"MX-1\"] and .eligible == 1 and .spawned == 0 and (.duration_ms | type == \"number\") and .queue_write_failures == 0 and (.held | keys) == [\"collision\",\"lock\",\"memory\",\"preview-build\",\"priority\",\"usage\",\"worktree\"]" >/dev/null'
 check "DS-758 AC2 a ticket held for memory counts under memory, not collision" \
   'echo "$ml" | jq -e ".held.memory == 1 and .held.collision == 1" >/dev/null'
 check "DS-758 the line names the held ticket, the running one holding it and the file" \

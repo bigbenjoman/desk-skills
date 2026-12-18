@@ -10,11 +10,11 @@
 // Vercel parsers take what the AWS config and the Vercel API return, propose() matches it to names
 // and merges a saved file, and renderCosts()/parseCosts() are the file. Only `costs write` writes,
 // and /desk-setup costs runs it only after the user confirms the proposal.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir, platform as osPlatform } from 'node:os';
 import { join } from 'node:path';
-import { splitRow } from './machine.mjs';
+import { columns, splitRow, unquote } from './machine.mjs';
 
 export const SUPPLIERS = Object.freeze(['github', 'vercel', 'aws', 'neon']);
 const HOME = process.env.HOME || homedir();
@@ -51,6 +51,21 @@ export async function vercelText(path, token) {
   if (r.status === 401 || r.status === 403) throw new Error(`HTTP ${r.status}: the Vercel login has expired or has no access: run vercel login`);
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   try { return await r.text(); } catch (e) { throw new Error(e?.name === 'TimeoutError' ? `timed out after ${VERCEL_TIMEOUT_MS / 1000}s` : `could not read Vercel's answer: ${e?.message ?? e}`); }
+}
+
+// One GET with the token, for a caller that cannot wait on a promise. curl reads the token from stdin,
+// so it is never on a command line.  -> the parsed body; throws with the reason, `status` set on an HTTP error
+export function vercelJsonSync(path, token) {
+  const r = spawnSync('curl', ['-sS', '--max-time', String(VERCEL_TIMEOUT_MS / 1000), '-K', '-', '-w', '\n%{http_code}', `${vercelApi()}${path}`],
+    { input: `header = "Authorization: Bearer ${token}"\n`, encoding: 'utf8', timeout: VERCEL_TIMEOUT_MS + 5000 });
+  if (r.error) throw new Error(`could not run curl: ${r.error.code ?? r.error.message}`);
+  if (r.status !== 0) throw new Error(`could not reach Vercel: ${String(r.stderr).trim().split('\n')[0] || `curl exit ${r.status}`}`);
+  // curl's -w puts the HTTP status on a line after the body.
+  const lines = String(r.stdout).split('\n');
+  const status = Number(lines.pop());
+  if (status === 401 || status === 403) throw Object.assign(new Error(`HTTP ${status}: the Vercel login has expired or has no access: run vercel login`), { status });
+  if (status < 200 || status > 299) throw Object.assign(new Error(`HTTP ${status}`), { status });
+  try { return JSON.parse(lines.join('\n')); } catch { throw new Error('Vercel\'s answer was not JSON'); }
 }
 
 // ---- parsing ---------------------------------------------------------------------------------
@@ -258,7 +273,6 @@ export function propose({ found, saved, edits = parseEdits([]), today }) {
 
 // ---- the file --------------------------------------------------------------------------------
 const cell = (v) => `\`${String(v ?? 'none').replace(/\|/g, '\\|')}\``;
-const unquote = (s) => String(s ?? '').trim().replace(/^`(.*)`$/, '$1').trim();
 const none = (s) => (s === 'none' || s === '' ? null : s);
 const byName = (a, b) => a.name.localeCompare(b.name) || a.key.localeCompare(b.key);
 
@@ -438,11 +452,9 @@ export function proposalLines({ entries, budget }) {
   const rows = [...entries].sort((a, b) => a.name.localeCompare(b.name) || SUPPLIERS.indexOf(a.supplier) - SUPPLIERS.indexOf(b.supplier) || a.key.localeCompare(b.key));
   const head = ['NAME', 'REPO', 'SOURCE', 'DETAIL', 'STATUS'];
   const body = rows.map((e) => [e.name, e.repo ?? 'none (no repo in desk)', entryId(e), detail(e), e.status ?? '']);
-  const w = head.map((h, i) => Math.max(h.length, ...body.map((r) => r[i].length)));
-  const fmt = (r) => r.map((c, i) => (i < r.length - 1 ? c.padEnd(w[i]) : c)).join('  ').trimEnd();
   const shared = vercelRows(entries).filter((r) => r.shared).map((r) => r.team);
   return [
-    fmt(head), ...body.map(fmt), '',
+    ...columns(head, body), '',
     ...[...new Set(shared)].map((t) => `vercel team ${t} bills more than one name: its plan is saved as shared`),
     `github actions budget: ${budget.actionsUsd == null ? 'none set' : `$${budget.actionsUsd} a month`}`,
   ];

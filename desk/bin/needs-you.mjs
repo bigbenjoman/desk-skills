@@ -12,9 +12,13 @@
 //       person's merge hold reads its files and checks there, to say once the hold's step is done.
 //       --no-settle skips that settling, so it writes nothing; --json prints the list as data
 //       (listItems): each item's question, actions, `cause` and how many held tickets wait behind it,
-//       and its `contract` (needs-you-contract.mjs contractOf). Items of one batch sharing a cause are
-//       listed as one line naming each (`dependants`, in the JSON on the first; the rest name it as `root`)
+//       its PR, the exact text its park waits for approval of, and its `contract` (needs-you-contract.mjs
+//       contractOf). Items of one batch sharing a cause are listed as one line naming each (`dependants`,
+//       in the JSON on the first; the rest name it as `root`)
 //   needs-you.mjs record <repo> <TICKET> <action> ["<text>"] [--by decider]
+//       Each record run from the command line that succeeds appends {at, batch, key, action, line} to
+//       ~/.desk-autopilot/needs-you-records.jsonl (chmod 600, one older copy kept past 512 KB), so the
+//       desk app can say an item it shows was answered elsewhere (needs-you-records.mjs).
 //       --by decider: the supervisor's decider recording, on a PR's review gaps, the review's own
 //       recommendation it took for the person under config §3 autopilot-judgement (decider.mjs
 //       takeGaps): the PR comment, the ask ledger and the fix name it as desk's take, and it is kept
@@ -128,6 +132,8 @@
 // (done records nothing; the next pass checks again). `upload-page` is the machine's too: the upload queue
 // paused because the uploader found no comment composer on GitHub's PR page, a desk fault every repo's
 // screenshot uploads wait on (done records nothing; an upload after desk is installed again clears it).
+// `upload-fault` is the repo's: its last pass could not run the upload queue, add a job to it or read its
+// results, naming why and the PRs waiting (done records nothing; the first pass with no such fault clears it).
 // `lease-trial` is the machine's too: the lease trial has run its days with a kind still in shadow, and
 // on-clean, on-all or keep sets the profile's lease-kinds row and restarts the trial for what stays in shadow. `step:<KEY>` is the repo's too: a step only the person takes, which every ticket
 // it names, in any of the repo's batches, waits on to merge (done records nothing; the pass reads the step from Jira).
@@ -195,11 +201,7 @@ import {
   removeAsk,
 } from './asks.mjs';
 import { START_TRIES_MAX } from './base-fix.mjs';
-import {
-  driverHolds,
-  makeBaseReads,
-  openBaseDisk,
-} from './base-reads.mjs';
+import { driverHolds } from './base-reads.mjs';
 import {
   MERGES_SHOWN,
   liveBaseRed,
@@ -208,6 +210,7 @@ import {
 } from './base-red.mjs';
 import {
   EXIT,
+  approveOf,
   browserRead,
   capacityText,
   designParkUrls,
@@ -237,9 +240,9 @@ import {
   promotionState,
   readQueue,
   routedOpen,
-  sessionClaim,
   sessionPark,
   settlesByScript,
+  shippedElsewhere,
   shippedSet,
   spinePark,
   targetsText,
@@ -260,13 +263,8 @@ import {
 import { dueTick } from './borrow.mjs';
 import { saveAnswer } from './briefing.mjs';
 import {
-  outOrNull,
-  runOnce,
-} from './build-memo.mjs';
-import {
   SESSION_ID,
   claimHoursOf,
-  claimLive,
   transcriptOf,
 } from './claims.mjs';
 import { describeCond } from './clears-when.mjs';
@@ -303,11 +301,6 @@ import {
 } from './dependabot.mjs';
 import { workflowCallers } from './desk-ci.mjs';
 import {
-  canonicalUrl,
-  savedAt,
-  snapshotOf,
-} from './desk-design.mjs';
-import {
   PERMISSION_KEYS,
   SAFE_ID,
   createLabelled,
@@ -333,7 +326,6 @@ import {
   repoPortClaims,
   repoStateOf,
   repoVerdictLogins,
-  slugOf,
   subscriptionsPath,
   ticketlessTitle,
   ticketlessWaiver,
@@ -354,6 +346,7 @@ import {
   checkoutOf,
   conflictRecord,
   gateHeldAt,
+  ghRepoOf,
   heldAsks,
   heldDraft,
   holdOf,
@@ -384,13 +377,12 @@ import {
   worktreeBusyText,
 } from './desk-q-model.mjs';
 import {
-  DEFAULT_TIMES,
   PRODUCTION_BROKEN,
   answer,
-  checkinTimes,
   openQuestions,
   override,
   readDecisions,
+  repoCheckinTimes,
 } from './digest.mjs';
 import {
   batchSkip,
@@ -445,6 +437,7 @@ import {
   FAILED,
   approvalFiles,
   evaluateGate,
+  ghTime,
   globToRegExp,
   holdConfigGap,
   holdNeedsPerson,
@@ -499,13 +492,44 @@ import {
   missingText,
 } from './needs-you-contract.mjs';
 import {
+  rootOf,
+  savedOnBase,
+  uncopied,
+} from './needs-you-copies.mjs';
+import {
+  claimAfter,
+  dropHold,
+  heldPast,
+  holdingOf,
+  liveClaim,
+  parkClaim,
+  parkHolder,
+  pushClaim,
+} from './needs-you-holds.mjs';
+import * as NM from './needs-you-mirror.mjs';
+import {
+  READS,
+  defaultOf,
+} from './needs-you-reads.mjs';
+import { logRecordRun } from './needs-you-records.mjs';
+import {
+  finite,
+  one,
+  standingDir,
+} from './needs-you-shared.mjs';
+import {
+  FAULT,
+  PAGE,
+  faultItems,
+  pageItems,
+} from './needs-you-uploads.mjs';
+import {
   DEFAULT_DAYS,
   NOT_NOW,
   addClaim,
   addPutOff,
   changedLine,
   changes,
-  claimOf,
   clearClaim,
   inputsHash,
   lookup,
@@ -552,19 +576,13 @@ import {
   repairWaitLine,
 } from './queue-states.mjs';
 import { readArchive } from './queue-store.mjs';
-import { raiseLine } from './raise-holds.mjs';
 import { earlierAnswerLine } from './recorded-answers.mjs';
-import { prsNaming } from './recoveries.mjs';
 import { stallOf } from './repo-stall.mjs';
 import {
   check as templatesCheck,
   readRecord as templatesRecord,
 } from './repo-templates.mjs';
-import {
-  THREADS_QUERY,
-  dropThreads,
-  readThreads,
-} from './review-threads.mjs';
+import { dropThreads } from './review-threads.mjs';
 import {
   isPerson as rowIsPerson,
   nameOf,
@@ -584,10 +602,8 @@ import {
   reviewStep,
 } from './undraft.mjs';
 import {
-  PAGE_RESUMES,
   SIGNIN_CMD,
   readUploadQueue,
-  uploadPause,
   waitingPrs,
 } from './upload-queue.mjs';
 import {
@@ -620,7 +636,6 @@ import { fileURLToPath } from 'node:url';
 // The decisions a parked item offers to override, newest first.
 const DECISIONS_SHOWN = 3;
 
-const one = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 const since = (ms) => { const m = Math.floor(ms / 60000); return m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`; };
 // A park triage made (size, a dependency cycle): queue.mjs requeue refuses it, so it needs a person.
 const triagePark = (t) => /^(size |dependency cycle:)/.test(String(t.park?.question ?? ''));
@@ -744,100 +759,10 @@ const prShows = (v) => (v.state === 'CLOSED' ? 'closed without merging' : `unmer
 // ---- Work finished outside desk. The pass looks for it only on tickets it could spawn, so a parked
 // ticket whose PR merged, or a worktree pushed since the pass held it, stays listed until list reads
 // it again here. A read that fails is null, and the item stays as it was.
-const ghRepoOf = (r) => repoConfigValue(r.slug, 'gh-repo') ?? r.slug.replace('__', '/');
-// Batch `r`'s repo's default branch (§0), never a named batch's base.
-const defaultOf = (r) => repoConfigValue(r.slug, 'default-branch') ?? 'main';
-const quiet = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] };
-export const READS = {
-  // The line saying what raising `key` to `to` holds in batch `r`'s repo, or null where it is no raise.
-  raiseHolds: (r, key, to) => raiseLine(r.slug, key, to),
-  // The PR as GitHub has it now, which the queue's record may be a pass behind: { v, err }.
-  pr: (r, pr, more = '') => {
-    try { return { v: JSON.parse(execFileSync('gh', ['pr', 'view', String(pr), '--repo', ghRepoOf(r), '--json', `state,mergedAt,isDraft,headRefOid${more}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })), err: '' }; }
-    catch (e) { return { v: null, err: one(e.stderr || e.message) }; }
-  },
-  // The PR's open review threads as GitHub has them now, each { id, text } as the pass names a thread
-  // (review-threads.mjs readThreads): { threads, err }, threads null where it could not be read.
-  threads: (r, pr) => {
-    const [owner, name] = ghRepoOf(r).split('/');
-    const g = READS.gh(['api', 'graphql', '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `n=${pr}`, '-f', `query=${THREADS_QUERY}`]);
-    if (!g.ok) return { threads: null, err: g.out };
-    let read = null;
-    try { read = readThreads(JSON.parse(g.out), { handle: null, clean: null }); } catch { /* unreadable: said below */ }
-    return read ? { threads: [...read.resolve, ...read.left], err: '' } : { threads: null, err: 'GitHub answered with no pull request' };
-  },
-  // A gh command the person's choice carries out (a reply, a resolve, a PR comment, a review request): { ok, out }.
-  gh: (args) => {
-    try { return { ok: true, out: execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000 }).trim() }; }
-    catch (e) { return { ok: false, out: one(e.stderr || e.message) }; }
-  },
-  // The ticket's status category (`new`, `indeterminate`, `done`), read in the repo's own checkout so
-  // its own Jira is the one asked.
-  ticket: (r, key) => {
-    try {
-      const at = checkoutOf(r, 'read its ticket');
-      return JSON.parse(execFileSync('desk-jira', ['get', key, '--json'], { ...quiet, cwd: at.cwd, env: at.env }))?.fields?.status?.statusCategory?.key ?? null;
-    } catch { return null; }
-  },
-  // desk-jira run in the repo's own checkout, so its own Jira is the one written: its stdout, or a throw.
-  jira: (r, args) => {
-    const at = checkoutOf(r, 'write to its ticket');
-    return execFileSync('desk-jira', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], cwd: at.cwd, env: at.env, maxBuffer: 64 << 20 });
-  },
-  git: (dir, args) => outOrNull(runOnce('git', ['-C', dir, ...args])),
-  // A job's latest state on `branch` as the pass reads it for a PR held there (base-reads.mjs), one reader
-  // a listing: (head, name) -> 'pass' | 'fail' | null (unread, or no completed run). It reads through the
-  // repo's disk of base reads (base-reads.mjs openBaseDisk), which the pass shares, saved after each answer
-  // (a listing can be one of many in a long-lived process), so what a pass or the merge driver already
-  // read (a commit's completed check runs) costs no request here, and what this reads costs none there.
-  baseState: (r, branch) => {
-    const gh = (args) => {
-      try { return { ok: true, out: execFileSync('gh', args, { ...quiet, encoding: 'utf8', timeout: 60000, maxBuffer: 64 << 20 }).trim() }; }
-      catch (e) { return { ok: false, code: e.status ?? null, out: `${e.stdout ?? ''}${e.stderr ?? ''}`.trim() }; }
-    };
-    const disk = openBaseDisk(r.stateDir ? repoStateOf(r.stateDir) : null);
-    const { latestOnBaseOf } = makeBaseReads({ gh, repo: ghRepoOf(r), branch, disk, workflows: () => repoWorkflows(r) });
-    return (head, name) => { try { return latestOnBaseOf(head, name, true); } finally { disk.save(); } };
-  },
-  // origin fetched in `dir`, so its remote refs are as GitHub has them: true, or false when it failed.
-  fetch: (dir) => { try { execFileSync('git', ['-C', dir, 'fetch', '-q', 'origin'], { ...quiet, timeout: 120000 }); return true; } catch { return false; } },
-  // The newest PR merged in repo `slug` whose branch names `key` (a title is not enough: another
-  // ticket's PR often names it), read once per process: { pr, mergedAt }, or null, also when unread.
-  merged: (slug, key) => {
-    const id = `${slug}\t${key}`;
-    if (!mergedRead.has(id)) {
-      let hit = null;
-      try {
-        const p = prsNaming(ghRepoOf({ slug }), 'merged', key, { fields: 'mergedAt' }).sort((a, b) => Date.parse(b.mergedAt) - Date.parse(a.mergedAt))[0];
-        if (p) hit = { pr: Number(p.number), mergedAt: p.mergedAt ?? null };
-      } catch { /* unread: no PR found */ }
-      mergedRead.set(id, hit);
-    }
-    return mergedRead.get(id);
-  },
-  // The newest open PR whose title or branch names `key`: { pr, err }, pr null when none is open. Every
-  // open PR is read, as GitHub's text search never reads a branch name.
-  open: (r, key) => {
-    try {
-      const p = prsNaming(ghRepoOf(r), 'open', key, { fields: 'title', inTitle: true }).sort((a, b) => Number(b.number) - Number(a.number))[0];
-      return { pr: p ? Number(p.number) : null, err: '' };
-    } catch (e) { return { pr: null, err: one(e.stderr || e.message) }; }
-  },
-  // The repo's open ci-main-red issues assigned to the person gh is signed in as: [{ number, title,
-  // url, createdAt }], none when unread.
-  ciRed: (r) => {
-    try { return JSON.parse(execFileSync('gh', ['issue', 'list', '--repo', ghRepoOf(r), '--label', 'ci-main-red', '--state', 'open', '--assignee', '@me', '--limit', '5', '--json', 'number,title,url,createdAt'], quiet)); }
-    catch { return []; }
-  },
-  // The repo's open PRs, on every base, with what GitHub says of each one's review and merge state:
-  // at most OTHERS_PRS_MAX, none when unread.
-  othersPrs: (r) => {
-    try { return JSON.parse(execFileSync('gh', ['pr', 'list', '--repo', ghRepoOf(r), '--state', 'open', '--limit', String(OTHERS_PRS_MAX), '--json', 'number,title,author,baseRefName,createdAt,reviewDecision,mergeStateStatus'], { ...quiet, timeout: 60000, maxBuffer: 64 << 20 })); }
-    catch { return []; }
-  },
-};
-const OTHERS_PRS_MAX = 200;
-const mergedRead = new Map();
+// What it reads, from GitHub and the checkout: needs-you-reads.mjs READS, re-exported for the suites.
+export { READS };
+export const OTHERS_PRS_MAX = 200;
+export const mergedRead = new Map();
 // The ticket's own PR merged in a configured repo other than r's, where it was built: that repo's
 // queue record of it first (a PR it records merged), then GitHub (READS.merged) where `reads` is given.
 // Only a tracker key both repos share is the same ticket there: an issue-<n> or ticket-file slug names
@@ -1022,7 +947,7 @@ const shotsItem = (r, t) => {
 // cell call (undraft.mjs cellPlan), read with what the pass reads.
 function cellWords(r, t, pr, v, repo) {
   const row = repoConfigValue(r.slug, 'evidence-workflow');
-  const view = (id) => { try { return JSON.parse(execFileSync('gh', ['run', 'view', String(id), '--repo', repo, '--json', 'status,conclusion'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })); } catch { return null; } };
+  const view = (id) => NM.runView(repo, pr, id, () => { try { return JSON.parse(execFileSync('gh', ['run', 'view', String(id), '--repo', repo, '--json', 'status,conclusion'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })); } catch { return null; } });
   const plan = cellPlan(t, { number: pr, head: v.headRefOid ?? null, body: v.body }, {
     // A PR with a preview database never takes an evidence run (pass/undraft.mjs, preview-db.mjs evidenceHold).
     evidence: row && !evidenceHold(r.stateDir, pr) ? parseEvidenceRow([row]) : null,
@@ -1312,7 +1237,7 @@ function doneNote(t) {
 }
 
 // The batches `word` names: a repo's name is all of its batches, `<repo>:<name>` one named batch.
-function batchesNamed(repos, word) {
+export function batchesNamed(repos, word) {
   const r = resolveRepo(repos, word);
   return { named: r, scope: r.batch ? [r] : repos.filter((x) => x.slug === r.slug) };
 }
@@ -1430,8 +1355,6 @@ const countedBatchRows = (r) => (r.batches ?? [r]).flatMap((b) => [baseSyncRow(b
 // on it. The row is answered once (/desk-update asks each row the config lacks), so the tickets parked
 // naming it are one item, `unset:<key>`, and its done requeues them all.
 const UNSET = 'unset:';
-const rootOf = (r) => repoConfigValue(r.slug, 'repo-root') ?? r.repo;
-const finite = (n) => (Number.isFinite(n) ? n : null);
 function unsetRowOf(r, t, unsetIn) {
   const q = String(t.park?.question ?? '');
   return ROW_KEYS.find((k) => namesRow(q, k) && unsetIn(r.slug, k)) ?? null;
@@ -1487,23 +1410,27 @@ function gapAnswer(i, verb, now, say) {
 // item, `artifacts`, naming each artifact and its tickets; its done requeues each ticket whose
 // artifacts all have a copy now.
 const ARTIFACTS = 'artifacts';
+// Its put-off is keyed on this wording, copies included, so a copy landing brings it back: every
+// collect that keys or shows it reads the copies (list, record's not-now, the session-end queued list).
 function artifactsItem(g) {
-  const keys = g.parked.map((p) => p.t.key);
+  // A ticket whose artifacts all have a copy now (saved, published or snapshotted since it parked) is
+  // not listed as unread: done sends it back to a worker.
+  const unread = g.parked.filter((p) => (p.unread ?? p.urls).length);
+  const copied = g.parked.filter((p) => !(p.unread ?? p.urls).length).map((p) => p.t.key);
+  const keys = unread.map((p) => p.t.key);
   const n = keys.length;
-  const urls = [...new Set(g.parked.flatMap((p) => p.urls))];
-  const each = urls.map((u) => `${u} (${andList(g.parked.filter((p) => p.urls.includes(u)).map((p) => p.t.key))})`);
+  if (!n) {
+    const m = copied.length;
+    return { kind: ARTIFACTS, repoLevel: true, parked: g.parked, queued: QUEUED_READ,
+      need: `${m === 1 ? 'A ticket' : `${m} tickets`} (${andList(copied)}) parked on a claude.ai artifact that now has a copy (saved, published or snapshotted): say done and ${m === 1 ? 'it goes' : 'each goes'} back to a worker`,
+      actions: [['done', 'done checks each ticket\'s artifacts again and sends each one whose artifacts all have a copy back to a worker; one still lacking a copy stays parked'], ['not-now']] };
+  }
+  const urls = [...new Set(unread.flatMap((p) => p.unread ?? p.urls))];
+  const each = urls.map((u) => `${u} (${andList(unread.filter((p) => (p.unread ?? p.urls).includes(u)).map((p) => p.t.key))})`);
+  const also = copied.length ? `. ${andList(copied)} ${copied.length === 1 ? 'has' : 'have'} a copy of each artifact now, and done sends ${copied.length === 1 ? 'it' : 'them'} back too` : '';
   return { kind: ARTIFACTS, repoLevel: true, parked: g.parked, queued: QUEUED_READ,
-    need: `${n === 1 ? 'A ticket' : `${n} tickets`} (${andList(keys)}) ${n === 1 ? 'links' : 'link'} ${urls.length === 1 ? 'a claude.ai artifact' : `${urls.length} claude.ai artifacts`} no session has read, so no worker can: ${each.join('; ')}. Read ${urls.length === 1 ? 'it' : 'them all'} in one interactive session in ${rootOf(g.r)} with /desk-admit ${keys.join(' ')}, which saves each (you answer once whether Claude may read one made outside your organisation), then say done and ${n === 1 ? 'it goes' : 'each goes'} back to a worker`,
+    need: `${n === 1 ? 'A ticket' : `${n} tickets`} (${andList(keys)}) ${n === 1 ? 'links' : 'link'} ${urls.length === 1 ? 'a claude.ai artifact' : `${urls.length} claude.ai artifacts`} no session has read, so no worker can: ${each.join('; ')}. Read ${urls.length === 1 ? 'it' : 'them all'} in one interactive session in ${rootOf(g.r)} with /desk-admit ${keys.join(' ')}, which saves each (you answer once whether Claude may read one made outside your organisation), then say done and ${n === 1 ? 'it goes' : 'each goes'} back to a worker${also}`,
     actions: [['done', `once ${urls.length === 1 ? 'it is' : 'they are'} saved, done sends each ticket whose artifacts all have a copy back to a worker`], ['not-now']] };
-}
-// The copies saved under the repo's Design canvases directory on its batch's base, as desk-design's
-// savedAt reads them (origin/<base> where fetched), or none.
-function savedOnBase(r) {
-  const dir = String(repoConfigValue(r.slug, 'design-dir') ?? 'docs/design/').trim().replace(/\/+$/, '');
-  if (!dir || /^none$/i.test(dir)) return [];
-  const base = r.q?.base ?? defaultOf(r);
-  for (const ref of [`origin/${base}`, base]) { try { return savedAt(rootOf(r), dir, ref); } catch { /* no such ref */ } }
-  return [];
 }
 // Done on the artifacts item: each ticket whose every artifact has a copy, a snapshot or one saved on
 // its base, is requeued in its own batch (or named for the live session that runs it); the rest stay,
@@ -1511,8 +1438,7 @@ function savedOnBase(r) {
 function artifactsDone(i, say) {
   const ready = [], unread = [];
   for (const p of i.parked) {
-    const saved = savedOnBase(p.r);
-    const missing = p.urls.filter((u) => !snapshotOf(p.r.stateDir, u) && !saved.some((c) => canonicalUrl(c.url) === canonicalUrl(u)));
+    const missing = uncopied(p.r, p.urls, savedOnBase(p.r));
     if (missing.length) unread.push(`${p.t.key} (${missing.join(', ')})`); else ready.push(p);
   }
   const { refused, parts, first } = requeueParked(ready);
@@ -1561,7 +1487,6 @@ const standingOf = (repos, r) => repos.find((x) => x.slug === r.slug && x.batch 
 // them, else the first by name with a ticket waiting, and is put off in `dir`, always the standing
 // batch's state folder, so desk-q's count over any of the repo's batches and this list read one register.
 const STEP = 'step:';
-const standingDir = (b) => (b.batch == null ? b.stateDir : resolve(b.stateDir, '..', '..'));
 // The steps in no batch of `q` that hold held ticket `t`'s build, or a triage park's, by `stepOf`
 // (personStepOf). Only those still in its held_by: a person's release leaves held_outside behind (queue.mjs).
 const startSteps = (q, t, stepOf) => (holdsKept(t) ? keysOf(t.held_outside).filter((k) => blockersOf(t).includes(k) && !q?.tickets?.[k] && stepOf?.(t.key, k)) : []);
@@ -1739,7 +1664,7 @@ export function outAt(q, t) {
 // the step saying it was not checked.
 const gitRootOf = (r) => repoDirs(r.slug).root;
 // The workflow files in the repo's checkout (workflow-yaml.mjs localWorkflows); [] where it has none.
-const repoWorkflows = (r) => { try { return localWorkflows(gitRootOf(r)); } catch { return []; } };
+export const repoWorkflows = (r) => { try { return localWorkflows(gitRootOf(r)); } catch { return []; } };
 const SHA40 = /^[0-9a-f]{40}$/;
 // `reads` is collect's (READS); its git reads the refs, READS.git where it has none.
 function gateHeld(r, t, s, reads = null) {
@@ -1852,53 +1777,10 @@ function followItems(r, reads = null) {
   });
 }
 const GATE_WORDS = { main: 'the default branch has', production: 'production runs' };
-// A session's claim on follow item `key` (needs-you.mjs claim), { item, session, at }, while it is live:
-// the session's transcript has changed within the repo's §3b "Release idle claims after (hours)", counted
-// from the claim at the latest (claimLive, as pass.mjs releases a ticket's claim). 0 never lapses while a
-// transcript is there; with none the claim has lapsed, and the item needs the person again. Null where
-// none is live. A claim for a person (claim --for) has no transcript, so it lapses that many hours after
-// it was made, and with 0 never. A claim on a check something waits on (holdingOf) lapses once it has
-// held that wait past those hours, however active its session is (heldPast).
-export function liveClaim(r, key, register = readRegister(r.stateDir), now = Date.now()) {
-  const c = claimOf(register, key);
-  if (!c) return null;
-  const { hours } = claimHoursOf(r.slug);
-  if (heldPast(c, holdingOf(r.q, key), hours, now)) return null;
-  if (c.person) return !(hours > 0) || now - (Date.parse(c.at) || 0) <= hours * 3600e3 ? c : null;
-  return claimLive(transcriptOf(c.session), c.at, hours, now) ? c : null;
-}
-// What waits on follow item `key` of queue `q`, { flow, since } (ms), or null: the batch's archive, once
-// the archive check has stamped the item's ticket promoted_at as it logs that the batch waits on its
-// follow-on steps (batch.mjs archiveCheck). The archive can run from that time, so it has waited since.
-export function holdingOf(q, key) {
-  if (!String(key ?? '').startsWith(FOLLOW)) return null;
-  const t = q?.tickets?.[String(key).slice(FOLLOW.length).split(':')[0]];
-  const at = Date.parse(t?.promoted_at ?? '');
-  return followOnPending(t) && Number.isFinite(at) ? { flow: `batch ${q.batch ?? 'standing'}'s archive`, since: at } : null;
-}
-// Whether claim `c` has held what waits on its item (`holding`, holdingOf) past `hours`, counted from the
-// claim or the start of the wait, whichever is later. 0 never releases it.
-export const heldPast = (c, holding, hours, now = Date.now()) => !!c && !!holding && hours > 0
-  && now - Math.max(Date.parse(c.at) || 0, holding.since) > hours * 3600e3;
+// The session-claim helpers live in needs-you-holds.mjs, and are still exported from here for their callers.
+export { heldPast, holdingOf, liveClaim, parkClaim, pushClaim };
 // The words for claim `c` holding `holding` at `now`: "holding batch X's archive for 2d".
 export const holdingText = (holding, now = Date.now()) => `holding ${holding.flow} for ${since(now - holding.since)}`;
-// A session's live claim on parked ticket `t` (claim <KEY> --by <session>), made since it last parked:
-// desk-q's Waiting row "being handled by <session>". A park after the claim needs the person again.
-export function parkClaim(r, t, register = readRegister(r.stateDir), now = Date.now()) {
-  if (t?.state !== 'parked' || !t.key) return null;
-  const c = liveClaim(r, t.key, register, now);
-  return c && !(Date.parse(c.at) < Date.parse(t.park?.since ?? '')) ? c : null;
-}
-// The interactive session holding ticket `key` of the batch `r` (its slug and stateDir) whose queue is
-// `q`, or null: its claim on the parked ticket (queue.mjs park --claimed-by), or its live claim made
-// since the ticket last parked (parkClaim). A push for a ticket so held is left out (needs-you-contract.mjs
-// pushList), the session being already on it. `register` is the not-now register to read claims from: a
-// caller that must not write (a dry-run pass) hands its own read-only read, since parkClaim's default reads
-// with writes on and so would append a pending migration.
-export const pushClaim = (r, q, register = undefined) => (key) => {
-  const t = q?.tickets?.[key];
-  return sessionClaim(t)?.session ?? parkClaim(r, t, register)?.session ?? null;
-};
 // A follow item's need from its first "Check: " on (followItem's wording), whitespace folded: what
 // desk-q's and the digest's Checks after merge show. Any other item's need is kept whole.
 export function followCheckText(item) {
@@ -2366,7 +2248,7 @@ function promoteBase(i, say) {
   const u = i.unpromoted, def = defaultOf(i.r), repo = ghRepoOf(i.r);
   const gh = (args) => execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   let open;
-  try { open = JSON.parse(gh(['pr', 'list', '--repo', repo, '--state', 'open', '--head', u.branch, '--base', def, '--json', 'number,isDraft,mergeable,mergeStateStatus,statusCheckRollup']) || '[]'); }
+  try { open = NM.openPrs(repo, 'number,isDraft,mergeable,mergeStateStatus,statusCheckRollup', ['--head', u.branch, '--base', def], { head: u.branch, base: def, fresh: true }); }
   catch (e) { return say(false, `could not read ${u.branch}'s promotion PR from GitHub (${one(e.stderr || e.message)}), so nothing was opened.`); }
   let n = Array.isArray(open) ? open[0]?.number : null, { state, failing } = promotionStatus(open?.[0]), how, labelNote = '';
   if (n == null) {
@@ -2483,30 +2365,6 @@ export const trustItem = (r, login, repos) => ({ r, dir: r.stateDir, t: { key: `
   need: `claude ${login.name} has not trusted ${andList(repos.map((x) => x.slug))}, so a cloud start there would wait on a first-run prompt; until then their cloud-eligible tickets run on this computer. Run this once in a terminal for each: ${repos.map((x) => `${x.slug}: ${x.fix}`).join('; ')}`,
   actions: [['done', 'once each is answered, the next read finds the checkouts trusted and drops this item; while any is not, it stays'], ['not-now']],
   since: null } });
-
-// ---- the machine's upload queue paused on GitHub's PR page (upload-queue.mjs page): one item --------
-// While the uploader finds no comment composer, no repo's screenshot upload runs, so it is one desk
-// fault for the machine, not a drag-it-in item per PR. It is listed in a batch of the repo whose upload
-// found it, else of a repo with an upload waiting; desk-q counts it only in the first (`home`). It is
-// put off for the machine, in desk's home, whichever repo lists it. done records nothing: the first
-// upload after desk is installed again that finds the composer drops it.
-const PAGE = 'upload-page';
-function pageItems(batches, { home = false } = {}) {
-  const pause = uploadPause();
-  if (!pause) return [];
-  const { page: p, jobs, prs } = pause;
-  const live = batches.filter((x) => !x.error && x.q);
-  const first = (bs) => bs.find((b) => b.batch == null) ?? bs[0];
-  // The queue holds the pass's GitHub repo as its origin spells it; GitHub's names are case-insensitive.
-  const isRepo = (b, repo) => repo != null && [b.slug, slugOf(ghRepoOf(b))].includes(slugOf(String(repo)));
-  const r = first(live.filter((b) => isRepo(b, p.repo))) ?? (home ? null : first(live.filter((b) => jobs.some((j) => isRepo(b, j.repo)))));
-  if (!r) return [];
-  return [{ r, dir: deskHome(), t: { key: PAGE }, item: { kind: PAGE, repoLevel: true,
-    need: `desk's screenshot uploader is broken by a GitHub page change (${one(p.why)}), so no repo's screenshot upload runs and ${prs.length} PR(s) wait for their screenshots. ${PAGE_RESUMES}`,
-    note: prs.length ? `Waiting in the upload queue: ${andList(prs)}.` : 'No upload waits on it yet.',
-    actions: [['done', 'once desk is installed again with a fix, the next pass uploads what waits and drops this item'], ['not-now']],
-    since: timeOf(p.at) } }];
-}
 
 // ---- desk waiting on macOS behind main (maintenance.mjs macosWait): one item for the machine -------
 // While the auto-release has installed nothing for MACOS_WAIT_NOTICE_MS because the macOS lane passed no
@@ -2712,7 +2570,8 @@ function proposalAnswer(i, verb, text, reads, now, say) {
 
 // ---- a red main assigned to the person (tests/ci_main_red.mjs): one item an issue -------------------
 // CI's alarm keeps one issue labelled ci-main-red open, assigned to the repo's owner, while a lane on
-// main is red, cancelled or stale. It is read through gh only when items are listed (`read`, READS.ciRed),
+// main is red, cancelled or stale. It is read (from the GitHub mirror with its reads on, else through gh)
+// only when items are listed (`read`, READS.ciRed),
 // never for desk-q's count, and listed on the repo's standing batch. done records nothing: the alarm
 // closes the issue once every lane is green and fresh, and the item goes with it.
 const CI_RED = 'ci-red:';
@@ -2959,8 +2818,9 @@ const stalledItems = (batches, now = Date.now()) => batches
 // ---- a batch stopped with nobody told (repo-stall.mjs): one item a cause -----------------------------
 // A health check holding every spawn for 10 minutes, a supervisor-run batch not ticked for 15 though its
 // timer is loaded, one its supervisor ticks and is kept from running a pass for 15 (a refused config row,
-// a held lock, a pass that fails), or passes that started nothing for an hour with tickets ready and a
-// worker slot free: one item, `repo-stalled`
+// a held lock, a pass that fails), passes that started nothing for an hour with tickets ready and a
+// worker slot free, or the repo's tick lock held past three intervals while its standing batch goes
+// unticked: one item, `repo-stalled`
 // (`repo-stalled:<batch>` for a named batch), naming the cause, what desk tried and the one step that
 // fixes it. The supervisor of any repo pushes the same item (supervisor.mjs stalledRepos). Listed from
 // every repo the listing reads, so one repo's listing names another's; a health hold is the repo's, so
@@ -3242,7 +3102,7 @@ function itemOf(r, x, reads = null, finds = reads) {
     // What its worktree holds that origin does not, as the last pass read it.
     // A gated write's exact text (park.approve) is printed whole under the question by listText; the
     // note points the session there, since it asks from this one line.
-    const approval = t.park?.approve?.body ? 'Its exact text awaiting approval follows this line: show it verbatim before you ask.' : '';
+    const approval = approveOf(t) ?'Its exact text awaiting approval follows this line: show it verbatim before you ask.' : '';
     // park.stale explains a condition the pass recorded none; once a new one is recorded it no longer applies.
     const stale = t.park?.stale && t.park.clears_when?.kind === 'none' ? `${capital(t.park.stale)}.` : '';
     // The person's answer to the same ticket, cause and subject that the pass did not apply, and why.
@@ -3470,8 +3330,8 @@ export function needsCount(r) {
     offItems.push(...off);
   }
   for (const f of (r.batches ?? [r]).filter((x) => x.q).flatMap((b) => [...linkItems(b), ...unpromotedItems(b), ...promotionItems(b), ...ownerItems(b), ...prodGateItems(b), ...standingPromotionItems(b), ...baseRedItems(b), ...repairWaitItems(b), ...baseNoCiItems(b), ...offlineRunnerItems(b), ...duplicateItems(b)])) place(f, f.r.stateDir);
-  for (const s of reviewerItems((r.batches ?? [r]).filter((x) => x.q))) place(s, s.dir);
   const own = (r.batches ?? [r]).filter((x) => x.q);
+  for (const s of [...reviewerItems(own), ...faultItems(own)]) place(s, s.dir);
   for (const s of [...signinItems(own, own), ...trustItems(own, own), ...pageItems(own, { home: true })]) place(s, s.dir);
   // A PR no ticket owns waiting on its requested reviewer is theirs, not the person's: not counted.
   // An item for information only (forInfo) is listed in `fyi`, in no count; put off or dropped, it stays so.
@@ -3518,7 +3378,8 @@ const scopeOf = (repos, word) => (word ? batchesNamed(repos, word) : { named: nu
 // `ciRed` (READS.ciRed) reads the red-main issues assigned to the person; null reads none.
 // `baseState` (READS.baseState) reads a base red item's checks on the base; null goes by the record.
 // `othersPrs` (READS.othersPrs) reads the open PRs for the other-authors item; null reads none.
-export function collect({ word = null, now = Date.now(), repos = loadRepos(now, word), reads = READS, ciRed = reads?.ciRed ?? null, baseState = reads?.baseState ?? null, othersPrs = reads?.othersPrs ?? null } = {}) {
+// `copies` (READS.copies) reads the design copies on a batch's base; null takes every artifact as unread.
+export function collect({ word = null, now = Date.now(), repos = loadRepos(now, word), reads = READS, ciRed = reads?.ciRed ?? null, baseState = reads?.baseState ?? null, othersPrs = reads?.othersPrs ?? null, copies = reads?.copies ?? null } = {}) {
   const { named, scope } = scopeOf(repos, word);
   // A batch held on a usage limit lifts by itself: shown as a note, never an item (USAGE_ITEM).
   const items = [], off = [], usage = [];
@@ -3536,6 +3397,8 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   };
   // Tickets parked on a claude.ai artifact no session has read, by repo: one item each (artifactsItem).
   const unread = new Map();
+  // Each batch's readable copies (savedOnBase), by repo slug and base.
+  const copiesIn = new Map();
   // The repo-level and step items, put off under their own key as any other item is.
   // `dir` is where it is put off, its batch's state folder unless the item names another.
   // `behind` held tickets wait behind it: it says so and ranks by that, as a ticket's item does (judged).
@@ -3576,7 +3439,13 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
       const urls = item.kind === 'parked' && !item.personOnly ? designParkUrls(x.t.park?.question) : null;
       if (urls?.length) {
         if (!unread.has(r.slug)) unread.set(r.slug, { r: standingOf(repos, r), parked: [] });
-        unread.get(r.slug).parked.push({ r, t: x.t, since, urls });
+        // Read once per repo in a listing: a design published since the park is a copy.
+        // Keyed by base too: each batch reads what is saved on its own base. Through the read it is
+        // given (`copies`), so a collect without it starts no git and takes every URL as unread.
+        const at = `${r.slug}\0${r.q?.base ?? defaultOf(r)}`;
+        if (!copiesIn.has(at)) copiesIn.set(at, copies ? copies(r) : null);
+        const saved = copiesIn.get(at);
+        unread.get(r.slug).parked.push({ r, t: x.t, since, urls, unread: saved ? uncopied(r, urls, saved) : urls });
         continue;
       }
       const gap = item.kind === 'parked' ? gapOf(x.t.park?.question, (k) => settingIn(r.slug, k)) : null;
@@ -3618,7 +3487,8 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   for (const f of inScope.flatMap(prodGateItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, false);
   for (const f of inScope.flatMap(standingPromotionItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir);
   for (const slug of new Set(inScope.map((x) => x.slug))) {
-    for (const s of reviewerItems(repos.filter((x) => x.slug === slug && !x.error && x.q))) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
+    const all = repos.filter((x) => x.slug === slug && !x.error && x.q);
+    for (const s of [...reviewerItems(all), ...faultItems(all)]) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   }
   for (const s of stalledItems(inScope, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of repoStalledItems(inScope, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
@@ -3670,7 +3540,16 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   const moving = [...scope.filter((x) => !x.error && x.q).flatMap((r) => batchMerging(r).map((m) => ({ r, ...m }))), ...adoptedTicketless(inScope)];
   // Tickets the orchestrator holds back for capacity (queue.mjs hold --for): shown, never the person's items.
   const held = inScope.flatMap((r) => r.rows.filter((x) => x.k === 'held').map((x) => ({ r, key: x.t.key, text: capacityText(x.t) })));
-  return { repos, scope, items, named, putOff, off, moving, checking, waiting, held, usage };
+  // Parked tickets a session has claimed: never the person's items, but listed with the resume their
+  // item would offer, so the session that finishes one hands it back rather than leaving it parked.
+  const claimed = inScope.flatMap((r) => r.rows.filter((x) => x.k === 'waiting').flatMap((x) => {
+    const h = parkHolder(r, x.t, now);
+    if (!h) return [];
+    let resume = null;
+    try { resume = itemOf(r, x).actions.find(([a]) => a === 'resume') ?? null; } catch { /* no item: no resume offered */ }
+    return [{ r, t: x.t, session: h.session, need: one(String(x.t.park?.question ?? '')), resume }];
+  }));
+  return { repos, scope, items, named, putOff, off, moving, checking, waiting, held, usage, claimed };
 }
 
 // An item's actions with not-now last and never recommended: a reason an item gives it is kept as its
@@ -3693,6 +3572,8 @@ const putOffLine = (c) => (c.putOff ? ` ${c.putOff} put off with not-now, left o
 const movingLine = (c, now = Date.now()) => (c.moving ?? []).map((m) => ` Moves without you: PR #${m.pr} (${m.key}${c.named ? '' : `, ${m.r.name}`}), ${m.text}.`).join('')
   + (c.checking ?? []).map((i) => ` Checking (${i.claim.session ?? i.claim.person}): ${i.t.key}${c.named ? '' : `, ${i.r.name}`}, a check after merge ${i.claim.person ? 'claimed for them' : 'that session took on'}${i.holding ? `, ${holdingText(i.holding, now)}` : ''}.`).join('')
   + (c.waiting ?? []).map((i) => ` Waiting on ${andList(i.waitingOn)}: PR #${i.pr}${c.named ? '' : ` (${i.r.name})`}, a review requested from ${i.waitingOn.length === 1 ? 'them' : 'each'}; yours again once it is answered.`).join('')
+  + (c.claimed ?? []).map((i) => ` Claimed by session ${i.session}: ${i.t.key}${c.named ? '' : ` (${i.r.name})`}, parked on "${i.need}"${i.resume
+    ? `; once its step is done, record ${i.r.word} ${i.t.key} resume "<what was done>" hands it back to a worker and drops the claim` : ''}.`).join('')
   + (c.held ?? []).map((h) => ` Held by the orchestrator: ${h.key}${c.named ? '' : ` (${h.r.name})`}, ${h.text}.`).join('')
   + (c.usage ?? []).map((u) => ` Lifts by itself${c.named ? '' : ` (${u.r.name})`}: ${u.text}.`).join('');
 
@@ -3745,8 +3626,8 @@ function listBody(c, now) {
     if (i.dependants) lines.push(`  ${dependantsText(i.dependants)}`, ...i.members.slice(1).map((m) => `  ${m.t.key}: ${m.need}${noteOf(m)}`));
     // A write its park waits for the person to approve: the exact text, verbatim, under the question.
     for (const m of i.members ?? [i]) {
-      const a = m.t.state === 'parked' ? m.t.park?.approve : null;
-      if (a?.body) lines.push(...approvalLines(m.t.key, a));
+      const a = approveOf(m.t);
+      if (a) lines.push(...approvalLines(m.t.key, a));
     }
   };
   shown.forEach(itemLines);
@@ -3782,24 +3663,51 @@ export function causeOf(i) {
 }
 
 // One item as data: what listText prints for it, with its key, its cause and how many held tickets wait
-// behind it. `id` is stable while the item is the same item: its batch, key and kind.
+// behind it. `id` is stable while the item is the same item: its batch, key and kind. `pr` is the
+// ticket's PR, and `approve` the write its park waits for the person to approve, its body verbatim.
+// A key record answers through recordRepoItem: an item of the repo's own, not a queue ticket's.
+function repoItem(ticket) {
+  return ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(PROMOTION_OWNER) || ticket.startsWith(PROMOTION_APPROVE) || ticket.startsWith(PROMOTE) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === REPO_STALLED || ticket.startsWith(`${REPO_STALLED}:`) || ticket === PERSON_HOLD || ticket.startsWith(DEAD_ROOT) || ticket === PAGE || ticket === FAULT || ticket === LEASE_TRIAL || ticket === MACOS_WAIT || ticket.startsWith(`${SIGNIN}:`) || ticket.startsWith(`${TRUST}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket === OTHERS_PRS || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(ROUTED) || ticket.startsWith(PROPOSAL) || ticket.startsWith('stuck-pr:');
+}
+// Whether record refuses `action` on item `i` without text: a queue ticket's by TEXT_ACTIONS; a repo
+// item's only for an ask's answer (never a choice, whose options are named by the session that asked)
+// and a proposal's promote where the proposal names no value.
+const needsText = (i, action) => {
+  const verb = action.split(' ')[0];
+  if (!repoItem(i.t.key)) return TEXT_ACTIONS[verb] === 'needs';
+  if (i.kind === 'ask') return verb === 'answer' && !i.choice;
+  return !!i.proposal && verb === 'promote' && !i.to;
+};
 // The ticket item `i` names: its own `ticket`, else its key, unless it is repo-level or a made-up key.
 export const itemTicket = (i) => i.ticket ?? (i.repoLevel || i.t.key.includes(':') ? null : i.t.key);
+// A usage hold's reset, as an ISO time (the queue keeps it in seconds), or null where the pass did not learn it.
+const usageResetIso = (r) => {
+  const s = r.q?.usage_hold?.resets_at;
+  return s != null && Number.isFinite(Number(s)) ? new Date(Number(s) * 1000).toISOString() : null;
+};
 function itemJson(i, now) {
   const ticket = itemTicket(i);
+  // A ticketless PR's item carries its PR as `pr`, and a promotion PR's as `promotion`: their tickets
+  // are a key alone, with no result for ownPr to read.
+  const pr = Number(i.pr ?? i.promotion ?? ownPr(i.t));
   return { id: `${i.r.word}:${i.t.key}:${i.kind}`, cause: i.cause ?? null, kind: i.kind, repo: i.r.repo, batch: i.r.word, key: i.t.key, ticket,
     ...(({ as_of, age_s }) => ({ since: as_of, waited_s: age_s }))(inputAge(i.since, now)),
     question: i.need, note: i.note || null, behind: i.behind ?? 0, production_broken: !!i.broken, repo_level: !!i.repoLevel,
+    pr: Number.isInteger(pr) && pr > 0 ? pr : null,
+    approve: approveOf(i.t),
     ...(i.kind === 'follow' ? { who: i.who } : {}), ...(forInfo(i) ? { fyi: true } : {}),
-    actions: i.actions.map(([action, why, note]) => ({ action, recommended: why != null, why: why ?? null, note: note ?? null })),
+    actions: i.actions.map((a) => actionJson(i, a)),
     contract: i.contract ?? null };
 }
+// One action `[action, why, note]` of item `i`, as `list --json` gives it.
+const actionJson = (i, [action, why, note]) => ({ action, recommended: why != null, why: why ?? null, note: note ?? null, needs_text: needsText(i, action) });
 
 // The list as data, what `list --json` prints. With `settle` it first settles what has shipped, as list
 // does (refresh), and `settled` holds the lines that says; without it, it writes nothing. `count` is
 // the items that need the person; `for_session` the follow items a session can do (forSession), which
 // `items` lists too, each with its `who`; `fyi` those listed for information only (forInfo), each `fyi`.
 export function listItems({ word = null, settle = false, now = Date.now(), repos = null, reads = READS } = {}) {
+  NM.forgetFacts();
   const settled = settle ? refresh({ word, now, ...(repos ? { repos } : {}), reads }) : [];
   const c = collect({ word, now, repos: settle || !repos ? loadRepos(now, word) : repos, reads });
   const batches = [...new Set(c.scope.filter((x) => !x.error && x.q))];
@@ -3817,7 +3725,9 @@ export function listItems({ word = null, settle = false, now = Date.now(), repos
     moving: c.moving.map(({ r, key, pr, text }) => ({ batch: r.word, key, pr, text })),
     waiting: c.waiting.map((i) => ({ batch: i.r.word, key: i.t.key, pr: i.pr, waiting_on: i.waitingOn, question: i.need })),
     held: c.held.map(({ r, key, text }) => ({ batch: r.word, key, text })),
-    usage: (c.usage ?? []).map(({ r, text }) => ({ batch: r.word, key: USAGE_ITEM, text })) };
+    claimed: (c.claimed ?? []).map((i) => ({ batch: i.r.word, key: i.t.key, session: i.session, question: i.need,
+      actions: i.resume ? [actionJson(i, [i.resume[0], null, i.resume[2]])] : [] })),
+    usage: (c.usage ?? []).map(({ r, text }) => ({ batch: r.word, key: USAGE_ITEM, text, resets_at: usageResetIso(r) })), github_facts: NM.facts() };
 }
 
 // A queue.mjs command run from the named repo's checkout, so the permissions and GitHub repo it reads
@@ -3923,7 +3833,7 @@ export const TEXT_ACTIONS = { answer: 'needs', resume: 'needs', reject: 'needs',
 // `by` 'decider' marks an answer the decider took for the person (record answer --by decider): its PR
 // comment, ask-ledger entry and fix say so, and answer.mjs keeps it out of the ticket's Decisions.
 export function record({ word, ticket, action, text = '', by = null, now = Date.now(), repos = loadRepos(now, word), reads = READS }) {
-  if (ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(PROMOTION_OWNER) || ticket.startsWith(PROMOTION_APPROVE) || ticket.startsWith(PROMOTE) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === REPO_STALLED || ticket.startsWith(`${REPO_STALLED}:`) || ticket === PERSON_HOLD || ticket.startsWith(DEAD_ROOT) || ticket === PAGE || ticket === LEASE_TRIAL || ticket === MACOS_WAIT || ticket.startsWith(`${SIGNIN}:`) || ticket.startsWith(`${TRUST}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket === OTHERS_PRS || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(ROUTED) || ticket.startsWith(PROPOSAL) || ticket.startsWith('stuck-pr:')) return recordRepoItem({ word, ticket, action, text, now, repos, reads });
+  if (repoItem(ticket)) return recordRepoItem({ word, ticket, action, text, now, repos, reads });
   // A ticket is in one batch at most, so the batch named that holds it is the one its answer goes to.
   const { named, scope } = batchesNamed(repos, word);
   const r = scope.find((b) => b.q?.tickets?.[ticket]) ?? named;
@@ -3933,10 +3843,14 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
   const shut = verb === 'resume' && status ? prShut(status.pr, queued.merged_at ? 'MERGED' : status.state) : null;
   if (shut) return { ok: false, line: `${r.name} ${ticket}: ${shut}` };
   const row = !r.q ? null : [...batchRows(r), ...needsRows(r)].find((y) => y.t.key === ticket);
+  // A park a session claimed has no row here (desk-q shows it waiting on that session), but a resume on
+  // it is the same as on one unclaimed: its own row is taken, and its claim dropped before the resume acts.
+  const holder = verb === 'resume' && r.q ? parkHolder(r, queued, now) : null;
+  const own = row ?? (holder ? r.rows.find((y) => y.t.key === ticket) ?? null : null);
   // A copy queued in another repo too is its duplicate item, which a drop answers whatever its own row
   // offers, and a not-now puts off beside its own row's item.
   const dup = r.q ? duplicateRow(r, ticket) : null;
-  const x = !row || verb === 'drop' ? dup ?? row : row;
+  const x = !own || verb === 'drop' ? dup ?? own : own;
   // A drop or done the ticket's own row does not take may name a put-off item by the ticket key desk-q shows.
   const offDrop = () => (verb === 'drop' ? dropPutOff(collect({ word, now, repos, reads: null }), ticket, now)
     : verb === 'done' ? donePutOff(collect({ word, now, repos, reads: null }), ticket, { word, now, repos, reads }) : null);
@@ -3964,12 +3878,15 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
   const w = runner(r);
   const tail = w.by === 'stopped' ? ` Passes are stopped in ${r.name}: nothing acts on it until they resume.` : '';
   let copiedNote = '';
+  // A claim dropped for this resume: kept dropped, and said, once it is taken; put back once refused.
+  let dropped = null;
+  const claimEnd = (ok) => (dropped ? claimAfter(r, ticket, dropped, ok, now, queueCmd) : '');
   // An action recorded on a park answers its ask (ask-ledger.mjs), by the person, in this session where
   // one is named: answer.mjs records it too where the action goes through it, and the ledger keeps the first.
   const asked = (ok) => (ok && ASK_ANSWERS.includes(verb) && x.t.state === 'parked' && x.t.park?.since && !isHeld(x.t)
     ? askAnswered(r.queuePath, { key: ticket, since: x.t.park.since, by: by === 'decider' ? 'decider' : 'person', session: process.env.CLAUDE_CODE_SESSION_ID ?? null, at: now }, { on: ledgerOnIn(r.slug), by: 'needs-you' }).map((l) => ` ${l}`).join('')
     : '');
-  const say = (ok, line, message = null) => ({ ok, line: `${r.name} ${ticket}: ${line}${ok ? tail : ''}${copiedNote}${asked(ok)}`, message });
+  const say = (ok, line, message = null) => ({ ok, line: `${r.name} ${ticket}: ${line}${ok ? tail : ''}${copiedNote}${claimEnd(ok)}${asked(ok)}`, message });
   if (TEXT_ACTIONS[verb] === 'needs' && !text.trim()) return say(false, verb === 'move' ? 'move needs the batch to move it to.' : `${verb} needs the text to record.`);
   const ans =(decision = false) => answer({ slug: r.slug, ticket, text, decision, by, list: digestList(r), via: 'needs-you', now: new Date(now) });
   // A not-now or waiting on an item tickets wait behind names who owns it, as its text. An answer or
@@ -4017,7 +3934,7 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     if (no) return say(false, `posted on PR #${pr} and in its briefing, but ${no}`);
     return say(true, `posted on PR #${pr}, kept for its next worker and requeued; the next pass sends it to a worker on the PR.`);
   };
-  const readPr = (pr, more = '') => ({ ...reads.pr(r, pr, more), repo: ghRepoOf(r) });
+  const readPr = (pr, more = '') => ({ ...reads.pr(r, pr, more, { fresh: true }), repo: ghRepoOf(r) });
   // The person's instruction on an open PR: kept in the briefing and as the fix its next worker starts
   // on, then requeued whoever runs the batch, as a gaps answer is. Read from GitHub first: a worker
   // sent to a PR merged or closed since the last pass has nothing to push to.
@@ -4040,7 +3957,7 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     const { v, err, repo } = readPr(pr, ',body,mergeable,mergeStateStatus');
     if (!v?.state) return say(false, `could not read PR #${pr}'s state from GitHub${err ? ` (${err})` : ''}, so it is not marked done and stays on your list.`);
     if (v.state === 'MERGED') {
-      const at = v.mergedAt && !String(v.mergedAt).startsWith('0001-') ? v.mergedAt : new Date(now).toISOString();
+      const at = ghTime(v.mergedAt) ?? new Date(now).toISOString();
       const m = queueCmd(r, ['set', ticket, 'pr_status.state=MERGED', `pr_status.merged_at=${at}`]);
       if (!m.ok) return say(false, `GitHub shows PR #${pr} merged, but recording it was refused: ${m.out}`);
       return say(true, `GitHub shows PR #${pr} merged, so it is off your list.`);
@@ -4117,13 +4034,14 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
   const elsewhereDone = ({ repo, pr, mergedAt }) => {
     const open = openPrOf(x.t, { how: 'done', read: (n) => readPr(n).v?.state, here: `https://github.com/${ghRepoOf(r)}`.toLowerCase() });
     if (open) return say(false, `${openPrRefusal(ticket, open)}, and it stays on your list.`);
-    const at = mergedAt && !String(mergedAt).startsWith('0001-') ? new Date(mergedAt).toISOString() : new Date(now).toISOString();
-    const how = `you said done; PR #${pr} merged in ${repo}${mergedAt ? ` at ${utc(at)}` : ''}`;
+    const at = new Date(ghTime(mergedAt) ?? now).toISOString();
+    const how = `you said done; ${shippedElsewhere(pr, repo)}${mergedAt ? ` at ${utc(at)}` : ''}`;
     const status = { pr, state: 'MERGED', merged_at: at, url: `https://github.com/${repo}/pull/${pr}` };
     const m = queueCmd(r, [...shippedSet(x.t, how, pr, at), `pr_status=${JSON.stringify(status)}`]);
     if (!m.ok) return say(false, `recording it done was refused: ${m.out}`);
-    // Recorded as needs-you's, on that PR: its head and base are the other repo's, so they are left out.
-    const g = queueCmd(r, ['merged', ticket, at, '--pr', String(pr), '--by', 'needs-you']);
+    // Recorded as needs-you's, on that PR: its head and base are the other repo's, so they are left out, and
+    // --elsewhere keeps a ticket here done by this repo's PR of the same number from reading it as merged.
+    const g = queueCmd(r, ['merged', ticket, at, '--pr', String(pr), '--elsewhere', repo || 'unknown', '--by', 'needs-you']);
     if (!g.ok) return say(true, `recorded done (${how}), so it is off your list; its merge time was not recorded (${g.out}), which the next pass records.`);
     return say(true, `recorded done (${how}), so it is off your list and the tickets held behind it can start.`);
   };
@@ -4134,6 +4052,11 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     queued: () => { try { return JSON.parse(readFileSync(r.queuePath, 'utf8'))?.tickets?.[ticket]; } catch { return null; } },
     waitOn: (login) => { addPutOff(putOffEntry({ ticket, ...putOffKey(r, x.t, item), by: `@${login}`, at: new Date(now).toISOString(), actions: verbsOf(item) }), r.stateDir); return notNowPath(r.stateDir); },
     dropCache: () => dropThreads(join(repoStateOf(r.stateDir), 'cache'), ghRepoOf(r), x.t.result.pr) });
+  // answer.mjs and the handback leave a park claimed in the queue to its session, so that claim goes first:
+  // only the claim read above, checked under the queue lock, so one taken since is never cleared (dropHold).
+  const refused = holder ? dropHold(r, ticket, holder, queueCmd) : null;
+  if (refused) return say(false, `claimed by session ${holder.session}, and dropping its claim was refused (${refused}), so nothing was recorded.`);
+  dropped = holder;
   switch (verb) {
     case 'answer': {
       if (item.kind === 'pr') return gapsAnswer();
@@ -4357,6 +4280,8 @@ function recordRepoItem({ word, ticket, action, text = '', now, repos, reads = R
   // base itself (baseRedDone), so it is found by the record.
   const c = collect({ word, now, repos, reads: null, ciRed: ticket.startsWith(CI_RED) ? (reads ?? READS).ciRed : null,
     othersPrs: ticket === OTHERS_PRS ? (reads ?? READS).othersPrs ?? null : null,
+    // The artifacts item is found as list words it, so a not-now is keyed on the same need.
+    copies: ticket === ARTIFACTS ? (reads ?? READS).copies ?? null : null,
     baseState: ticket.startsWith(BASE_RED) && !action.startsWith('done') ? (reads ?? READS).baseState ?? null : null });
   let i = c.items.find((y) => (y.repoLevel || y.proposal || y.kind === 'step' || y.kind === 'follow' || y.blocker || y.unpromoted || y.finished || y.planFirst || y.promotion != null || y.promotionOwner != null || y.promotionApprove != null) && y.t.key === ticket)
     ?? c.checking.find((y) => y.t.key === ticket);
@@ -4499,6 +4424,7 @@ function answerRepoItem(i, { ticket, verb, text, now, reads }) {
   if (i.kind === TRUST) return say(true, 'noted: the next read checks the login\'s answers again; once every checkout is trusted this item goes and cloud starts resume; done records nothing.');
   if (i.kind === LEASE_TRIAL) return leaseTrialAnswer(verb, now, say);
   if (i.kind === PAGE) return say(true, 'noted: once desk is installed again, the next upload checks the page; once it finds the composer this item goes and the upload queue resumes.');
+  if (i.kind === FAULT) return say(true, 'noted: the next pass tries the uploads again, and this item goes once the upload queue works; done records nothing.');
   if (i.kind === MACOS_WAIT) return say(true, 'noted: this item goes once the macOS lane passes a newer commit and the next release installs it; done records nothing.');
   if (i.kind === 'step' && verb === 'admit') return say(true, `nothing recorded. Run /desk-admit ${i.step} in ${rootOf(i.r)}; what waits on it stays held until it is Done.`);
   if (i.kind === 'step') return say(true, `noted: the next pass that reads ${i.step} from Jira lifts the hold on what waits for it once it is Done${i.r.ctx?.merges ? ', and desk then merges them' : ''}.`);
@@ -4546,7 +4472,8 @@ export function leftText({ word = null, now = Date.now(), repos = loadRepos(now,
 // '' with none. A park a session claimed is that session's, so collect lists it nowhere, and one put off
 // with not-now waits for its inputs to change.
 export function queuedText({ word = null, now = Date.now(), repos = loadRepos(now, word) } = {}) {
-  const left = collect({ word, now, repos, reads: null, ciRed: null }).items.filter((i) => i.queued);
+  // The copies are read, so a design published or saved since its park is worded as copied, as list words it.
+  const left = collect({ word, now, repos, reads: null, ciRed: null, copies: READS.copies }).items.filter((i) => i.queued);
   if (!left.length) return '';
   const n = left.length;
   return [`desk: ${n === 1 ? '1 item' : `${n} items`} queued for an interactive session ${n === 1 ? 'was' : 'were'} not taken in this one, so ${n === 1 ? 'it waits' : 'they wait'} for the next; /desk-needs-you lists ${n === 1 ? 'it' : 'them'}:`,
@@ -4574,10 +4501,7 @@ export function ask({ word, text, until = [], options = [], recommend = null, ap
     const by = applyBy == null ? null : applyByOf(applyBy, new Date(now));
     if (applyBy != null && !by) return { ok: false, line: `--apply-by wants a local HH:MM or an ISO time, not "${applyBy}"` };
     const nd = recommend ? neverDefault(what, recommend, never) : null;
-    let times = null;
-    try { times = [].concat(repoConfigValues(r.slug, 'checkin-times') ?? []).join(' ') || null; } catch { /* unread: the default times */ }
-    const c = checkinTimes(times);
-    const at = !recommend || nd ? null : by ?? nextCheckin(c.ok ? c.times : DEFAULT_TIMES, new Date(now));
+    const at = !recommend || nd ? null : by ?? nextCheckin(repoCheckinTimes(r.slug), new Date(now));
     choice = { options, recommended: recommend, apply_by: at ? at.toISOString() : null, never_default: nd };
   }
   const { id, added, until: kept, ask: a } = addAsk(r.stateDir, what, now, { until, choice, contract: { ...checked.contract, ...(reversible ? { reversible: true } : {}) } });
@@ -4671,11 +4595,12 @@ export function run(argv, { reads } = {}) {
   const end = (code, err = '') => ({ code, out: lines.map((l) => `${l}\n`).join(''), err });
   const at = reads === undefined ? {} : { reads };
   try {
-    const words = rest.filter((a) => !['--json', '--no-settle'].includes(a));
+    NM.setLive(rest.includes('--live')); // the person asking for live facts: every read goes to GitHub
+    const words = rest.filter((a) => !['--json', '--no-settle', '--live'].includes(a));
     if (cmd === 'list' && words.length <= 1 && !words.some((a) => a.startsWith('--'))) {
       const word = words[0] ?? null, settle = !rest.includes('--no-settle');
       if (rest.includes('--json')) lines.push(JSON.stringify(listItems({ word, settle, ...at }), null, 2));
-      else lines.push([...(settle ? refresh({ word, ...at }) : []), listText(collect({ word, ...at }))].join('\n'));
+      else lines.push([...(settle ? refresh({ word, ...at }) : []), listText(collect({ word, ...at })), NM.factsLine()].filter(Boolean).join('\n'));
     }
     else if (cmd === 'left' && rest.length <= 1) lines.push(leftText({ word: rest[0] ?? null }));
     else if (cmd === 'queued' && rest.length <= 1) { const q = queuedText({ word: rest[0] ?? null }); if (q) lines.push(q); }
@@ -4709,17 +4634,22 @@ export function run(argv, { reads } = {}) {
       const res = claim({ word, item, ...(rest.at(-2) === '--for' ? { person: who } : { session: who }) });
       lines.push(res.line);
       if (!res.ok) return end(EXIT.SHOW_PERSON);
-    } else return end(EXIT.SHOW_PERSON, `usage: needs-you.mjs list [--json] [--no-settle] [<repo>] | record <repo> <TICKET> <action> ["<text>"] [--by decider] | move <repo> <TICKET> <batch> | left [<repo>] | queued [<repo>] | ${ASK_USAGE.replace('needs-you.mjs ', '')} | ask-status <repo> <id> | claim [<repo>] <item> --by <session> | --for <person>\n`);
+    } else return end(EXIT.SHOW_PERSON, `usage: needs-you.mjs list [--json] [--no-settle] [--live] [<repo>] | record <repo> <TICKET> <action> ["<text>"] [--by decider] | move <repo> <TICKET> <batch> | left [<repo>] | queued [<repo>] | ${ASK_USAGE.replace('needs-you.mjs ', '')} | ask-status <repo> <id> | claim [<repo>] <item> --by <session> | --for <person>\n`);
   } catch (e) { return end(EXIT.SHOW_PERSON, `${e.message}\n`); }
   return end(0);
 }
+
+// The records log's reader, which desk-ui reads through this module.
+export { readRecords } from './needs-you-records.mjs';
 
 const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
   catch { return false; }
 })();
 if (isMain) {
-  const { code, out, err } = run(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  const { code, out, err } = run(argv);
+  logRecordRun(argv, code, out);
   // Through console, which drops a write to a closed pipe rather than throwing EPIPE and exiting 1.
   if (out) console.log(out.replace(/\n$/, ''));
   if (err) console.error(err.replace(/\n$/, ''));

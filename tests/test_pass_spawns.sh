@@ -42,8 +42,8 @@ check "pass soft deadline: past it, the triaged ticket is not started and stays 
   '[ "$(field SD-1 state)" = "\"triaged\"" ] && [ "$(field SD-1 session_id)" = null ]'
 check "pass soft deadline: the pass still prints its JSON verdict, naming the deferred start" \
   'echo "$jout" | jq -e "(.status | type == \"string\") and .status != \"error\" and (.message | test(\"deferred: past soft deadline — starting workers\"))" >/dev/null'
-check "pass soft deadline: the pass still writes its metrics line, recording what it deferred: the starts, then the merged-PR reads and the daily levers evaluation" \
-  '[ "$(wc -l < "$T/state-sd/passes.jsonl")" -eq 1 ] && tail -n 1 "$T/state-sd/passes.jsonl" | jq -e ".spawned == 0 and .deferred == [\"starting workers: the tickets not yet started stay queued\", \"merge stages and review misses: the merged PRs not yet read stay due\", \"the daily levers evaluation: it stays due\"]" >/dev/null'
+check "pass soft deadline: the pass still writes its metrics line, recording what it deferred: the starts, then the merged-PR reads, the design ref sweep (DS-1294) and the daily levers evaluation" \
+  '[ "$(wc -l < "$T/state-sd/passes.jsonl")" -eq 1 ] && tail -n 1 "$T/state-sd/passes.jsonl" | jq -e ".spawned == 0 and .deferred == [\"starting workers: the tickets not yet started stay queued\", \"merge stages and review misses: the merged PRs not yet read stay due\", \"the design ref sweep: it stays due\", \"the daily levers evaluation: it stays due\"]" >/dev/null'
 check "pass soft deadline: the why-idle line gives the deadline as the reason, so no desk finding says the ticket has none" \
   'echo "$jout" | grep -q "the pass was past its soft deadline, so it started none" && ! echo "$jout" | grep -q "no reason recorded"'
 # The control: under a limit not yet near, the same ticket starts, and nothing is deferred.
@@ -160,7 +160,7 @@ for k in TM-1:sonnet TM-2:config TM-3:sonnet; do
   hfile "$n" 7 "typecheck: pass"
 done
 cat > "$T/desk/bin/spawn-worker.sh" <<SPAWN
-if [ "\$3" != preflight ]; then echo "\$1 model=\${AUTOPILOT_MODEL:-} effort=\${AUTOPILOT_EFFORT:-} fallback=\${AUTOPILOT_MODEL_FALLBACK:-}" >> "$T/tm-starts"; echo "[spawn] ticket=\$1"; exit 0; fi
+if [ "\$3" != preflight ]; then echo "\$1 stage=\${AUTOPILOT_START_STAGE:-} textstep=\${AUTOPILOT_TEXT_STEP:-} model=\${AUTOPILOT_MODEL:-} effort=\${AUTOPILOT_EFFORT:-} fallback=\${AUTOPILOT_MODEL_FALLBACK:-}" >> "$T/tm-starts"; echo "[spawn] ticket=\$1"; exit 0; fi
 echo "[preflight] \$1"
 if [ "\$1" = TM-3 ] && [ "\${AUTOPILOT_MODEL:-}" = sonnet ]; then echo "  MODEL  FAIL    sonnet: no such model"; echo "[preflight] FAILED — refusing to spawn \$1" >&2; exit 1; fi
 echo "  MODEL  \${AUTOPILOT_MODEL:-default}     ok"
@@ -175,12 +175,17 @@ q add TM-4; q set TM-4 state=triaged branch=fix/TM-4 "levers=$(tm_pin sonnet)"
 git -C "$T/repo" worktree add -q -b fix/TM-5 "$T/wt/TM-5" 2>/dev/null
 q add TM-5; q set TM-5 state=triaged lane=A branch=fix/TM-5 "worktree=$T/wt/TM-5" handoff=pending handoff_stage=7 'levers={"set":["worker-model"],"arms":{"worker-model":"sonnet"},"trial_ids":{},"values":{"text-model":"config","worker-model":"sonnet"},"at":"2026-01-01T00:00:00.000Z"}'
 hfile TM-5 7 "typecheck: pass"
+# A round that parked at Stage 7 with no handoff behind it, on a ticket that drew both levers.
+git -C "$T/repo" worktree add -q -b fix/TM-6 "$T/wt/TM-6" 2>/dev/null
+q add TM-6; q set TM-6 state=triaged lane=A branch=fix/TM-6 "worktree=$T/wt/TM-6" 'last_round={"stage":"7/9","question":"which title?"}' 'levers={"set":["worker-model","text-model"],"arms":{"worker-model":"sonnet","text-model":"sonnet"},"trial_ids":{},"values":{"text-model":"sonnet","worker-model":"sonnet"},"at":"2026-01-01T00:00:00.000Z"}'
 out=$(node "$B/pass.mjs" 2>&1)
 cp "$T/spawn-worker.saved" "$T/desk/bin/spawn-worker.sh"
 check "DS-1551 AC1 a ticket on the sonnet arm starts Stage 7 on sonnet at high effort" 'grep -qE "^TM-1 .*model=sonnet effort=high fallback=$" "$T/tm-starts"'
 check "DS-1551 AC1 one on the config arm starts Stage 7 as before" 'grep -q "^TM-2 " "$T/tm-starts" && ! grep -qE "^TM-2 .*model=sonnet" "$T/tm-starts" && ! grep -qE "^TM-2 .*effort=high" "$T/tm-starts"'
 check "DS-1551 AC1 a ticket on the sonnet arm starts from Stage 0 as before" 'grep -q "^TM-4 " "$T/tm-starts" && ! grep -qE "^TM-4 .*(model=sonnet|effort=high)" "$T/tm-starts"'
 check "DS-1551 AC4 a ticket that drew no text-model arm starts Stage 7 on the model worker-model drew, its effort the row's" 'grep -qE "^TM-5 .*model=sonnet effort= fallback=$" "$T/tm-starts"'
+check "DS-1634 a round resumed at Stage 7 on the text model says so, as a handoff's start does, and a Stage 0 start does not" \
+  'grep -qE "^TM-6 stage=7 textstep=1 model=sonnet effort=high " "$T/tm-starts" && grep -qE "^TM-1 stage=7 textstep=1 " "$T/tm-starts" && grep -qE "^TM-4 stage= textstep= " "$T/tm-starts"'
 check "DS-1551 AC2 where the CLI cannot start on sonnet, Stage 7 runs on the row's model and records the fallback" \
   'grep -qE "^TM-3 .*fallback=sonnet$" "$T/tm-starts" && ! grep -qE "^TM-3 .*(model=sonnet|effort=high)" "$T/tm-starts" && [ "$tm3" = "\"sonnet\"" ]'
 

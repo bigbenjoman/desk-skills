@@ -12,9 +12,10 @@
 //            `running` counts the tickets holding a slot, one whose worker has just finished included
 //   held_by  { KEY: reason } for each ticket the pass held: `collision` for one behind a running
 //            ticket's files, `priority` for one held behind a higher priority, else the hold that kept
-//            an eligible ticket unspawned (memory, lock, usage), `other` for any other spawn hold,
-//            `slots` where the worker slots were full, `archive` for a fix try waiting for the person
-//            to archive its cloud PR's session
+//            an eligible ticket unspawned (memory, lock, usage), `worktree` for one whose worktree is in
+//            use and `preview-build` for one whose push waits on the preview-build slots (pass.mjs
+//            busyWorktree), `other` for any other spawn hold, `slots` where the worker slots were full,
+//            `archive` for a fix try waiting for the person to archive its cloud PR's session
 //   priority { KEY: the higher key } for each ticket held behind a higher priority, which desk-q names
 //   cap      { config, effective, why }: the repo's worker cap from config §3b, and the cap this pass ran
 //            under, lowered only by the machine's worker cap or its memory reservations (`why`, null
@@ -29,43 +30,59 @@
 // seconds each step took. `node pass-metrics.mjs setup-medians [<state dir> ...]` reports each repo's
 // median per step over its new worktrees: every repo under ~/.desk-autopilot when none is named, each
 // one's standing batch and named batches together, else each named state dir on its own.
+//
+// A line also carries where the pass's time went: `phases` { name: ms } for each phase it ran, which add
+// up to duration_ms (phaseClock), and `slow_calls` [{ cmd, ms, phase }] for each subprocess that ran past
+// SLOW_CALL_MS (watchSlowCalls), with `slow_calls_total` where there were more than it keeps.
+import cp from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import * as E from './desk-env.mjs';
-import { namedBatches } from './batches.mjs';
+import { archivedStates, namedBatches } from './batches.mjs';
+import { clipText } from './cut-text.mjs';
 import { tailText } from './harvest.mjs';
 import { quantile } from './quantile.mjs';
 
 export const STREAK_PASSES = 10;
 export const IDLE_SHARE = 0.25;
-export const HOLD_REASONS = ['collision', 'memory', 'lock', 'usage', 'priority'];
+export const HOLD_REASONS = ['collision', 'memory', 'lock', 'usage', 'priority', 'worktree', 'preview-build'];
+// The holds the pass places on every eligible ticket it left unspawned (`why`).
+const PASS_WIDE = ['memory', 'lock', 'usage'];
+// The hold reason of a ticket its worktree held (pass.mjs busyWorktree's cause): `slot` is the push of
+// its last worker's commits waiting on the preview-build slots, any other cause the worktree itself.
+export const busyReason = (cause) => (cause === 'slot' ? 'preview-build' : 'worktree');
 
 export const metricsPath = (state) => join(state, 'passes.jsonl');
 
 // Tickets held this pass, by reason: `collision` the triaged tickets a running one collides with,
-// `priority` those the spawn loop held behind a higher priority (spawn-order.mjs priorityHold), and the
-// other eligible tickets left unspawned counted under the one hold that kept them (`why`, one of memory,
-// lock or usage, or null when slots or another hold did).
-export function heldCounts({ collision = 0, unspawned = 0, why = null, priority = 0 }) {
+// `priority` those the spawn loop held behind a higher priority (spawn-order.mjs priorityHold), `busy`
+// the causes of those their worktree held, each counted under its busyReason, and the other eligible
+// tickets left unspawned counted under the one hold that kept them (`why`, one of memory, lock or usage,
+// or null when slots or another hold did).
+export function heldCounts({ collision = 0, unspawned = 0, why = null, priority = 0, busy = [] }) {
   const held = Object.fromEntries(HOLD_REASONS.map((r) => [r, 0]));
   held.collision = collision;
   held.priority = priority;
-  if (why && !['collision', 'priority'].includes(why) && HOLD_REASONS.includes(why)) held[why] += unspawned;
+  for (const c of busy) held[busyReason(c)] += 1;
+  if (PASS_WIDE.includes(why)) held[why] += unspawned;
   return held;
 }
 
 // Each held ticket's reason, { KEY: reason }: `collisions` the keys held on a file's budget, `unspawned`
 // the eligible keys left unspawned, `priority` among them under that reason (the keys the spawn loop
-// held behind a higher priority), the rest under `why` (memory, lock or usage), else `other` where
-// another spawn hold (`held`) kept them, else `slots`. A key held on a collision keeps that reason, and
+// held behind a higher priority), those in `busy` ({ KEY: cause }) under their worktree's hold (busyReason),
+// the rest under `why` (memory, lock or usage), else `other` where another spawn hold (`held`) kept
+// them, else `slots`. A key held on a collision keeps that reason, and
 // one in `archive`, a fix try waiting for the person to archive its cloud PR's session (pass/shared.mjs
 // cloudArchiveWait), is `archive` whatever else held it, as desk-q names that wait first. The keys come
 // in `order`, the queue's (a key it lacks last), so the first held is the highest ranked.
-export function heldBy({ collisions = [], unspawned = [], why = null, held = false, archive = [], priority = [], order = [] }) {
-  const rest = why && !['collision', 'priority'].includes(why) && HOLD_REASONS.includes(why) ? why : held ? 'other' : 'slots';
+export function heldBy({ collisions = [], unspawned = [], why = null, held = false, archive = [], priority = [], busy = {}, order = [] }) {
+  const rest = PASS_WIDE.includes(why) ? why : held ? 'other' : 'slots';
   const byPriority = new Set(priority);
-  const by = { ...Object.fromEntries(unspawned.map((k) => [k, byPriority.has(k) ? 'priority' : rest])), ...Object.fromEntries(collisions.map((k) => [k, 'collision'])),
+  const by = { ...Object.fromEntries(unspawned.map((k) => [k, byPriority.has(k) ? 'priority' : busy[k] ? busyReason(busy[k]) : rest])), ...Object.fromEntries(collisions.map((k) => [k, 'collision'])),
     ...Object.fromEntries(archive.map((k) => [k, 'archive'])) };
   const rank = new Map(order.map((k, i) => [k, i]));
   const at = (k) => rank.get(k) ?? order.length;
@@ -187,13 +204,11 @@ const median = (xs) => quantile(xs, 0.5);
 export function repoStates(root = join(E.HOME, '.desk-autopilot')) {
   let slugs = [];
   try { slugs = readdirSync(root).sort(); } catch { /* no autopilot state yet */ }
-  const subdirs = (d) => { try { return readdirSync(d).sort().map((n) => join(d, n)); } catch { return []; } };
   return slugs
     .map((slug) => {
       const dir = join(root, slug);
       const named = namedBatches(dir).map((b) => join(dir, E.BATCHES_DIR, b));
-      const archived = subdirs(join(dir, E.BATCHES_DIR, '.done'));
-      const states = [dir, ...named, ...archived].filter((d) => existsSync(metricsPath(d)));
+      const states = [dir, ...named, ...archivedStates(dir)].filter((d) => existsSync(metricsPath(d)));
       return { slug, states };
     })
     .filter((r) => r.states.length);
@@ -231,6 +246,114 @@ export function setupMediansText(slug, m) {
   if (!m.new) return `${slug}: no new worktree setups recorded${m.kept ? ` (${m.kept} kept)` : ''}`;
   const rows = Object.entries(m.steps).map(([k, s]) => `  ${k.padEnd(10)} median ${String(s.median).padStart(5)}s  max ${String(s.max).padStart(5)}s  n=${s.n}`);
   return [`${slug}: ${m.new} new worktree setups, ${m.from.slice(0, 10)} to ${m.to.slice(0, 10)}, median total ${m.total}s${m.kept ? ` (${m.kept} kept, not counted)` : ''}`, ...rows].join('\n'); // cut-ok: a date
+}
+
+// The pass's phases, timed back to back from `start` (epoch ms): `mark(name)` ends the phase running and
+// starts `name`, and `end(at)` ends the last at `at` and gives { name: ms } in the order run, a phase
+// run twice summed. With no gap between phases they add up to `at - start`. The first is `setup`.
+export function phaseClock(start, { now = Date.now } = {}) {
+  const ms = {};
+  let current = 'setup', from = start;
+  const close = (at) => { ms[current] = (ms[current] ?? 0) + Math.max(0, at - from); from = Math.max(from, at); };
+  return {
+    get current() { return current; },
+    mark(name) { close(now()); current = name; },
+    end(at = now()) { close(at); return { ...ms }; },
+  };
+}
+
+// The `n` slowest phases of metrics line `line`: [[name, ms]], slowest first; none for a line from
+// before phases were recorded.
+export function slowestPhases(line, n = 3) {
+  const p = line?.phases;
+  if (!p || typeof p !== 'object') return [];
+  return Object.entries(p).filter(([, ms]) => Number.isFinite(ms)).sort((a, b) => b[1] - a[1]).slice(0, n); // cut-ok: a list
+}
+
+// desk-q's line for metrics line `line`: how long the pass took and its three slowest phases, as
+// ["last pass took 3m 49s; slowest: spawn 2m 1s · reconcile 40s · live reads 20s"], each time
+// formatted by `took` (desk-q-model's, so desk-q has one duration format); none for a line from
+// before phases were recorded.
+export function phasesLines(line, took) {
+  const top = slowestPhases(line);
+  if (!top.length) return [];
+  const lead = Number.isFinite(line.duration_ms) ? `last pass took ${took(line.duration_ms)}; slowest: ` : 'last pass slowest: ';
+  return [lead + top.map(([name, ms]) => `${name} ${took(ms)}`).join(' · ')];
+}
+
+// A subprocess run past this is named on the pass's line, its slowest SLOW_CALLS_KEPT kept.
+export const SLOW_CALL_MS = 5000;
+export const SLOW_CALLS_KEPT = 20;
+// A subprocess as a slow call names it: the command and its first two words that are not flags (a
+// flag's value after -C, -R or --repo skipped), or for node the script's file name and its first word.
+const VALUED = new Set(['-C', '-R', '--repo', '-c']);
+export function callName(cmd, args = []) {
+  if (!Array.isArray(args)) return clipText(String(cmd), 80);
+  const words = [];
+  for (let i = 0; i < args.length && words.length < 2; i++) {
+    const a = String(args[i]);
+    if (VALUED.has(a)) { i++; continue; }
+    if (!a.startsWith('-')) words.push(a);
+  }
+  const base = basename(String(cmd));
+  const node = base === 'node' || String(cmd) === process.execPath;
+  const named = node && words[0] ? [basename(words[0]), ...words.slice(1)] : [base, ...words];
+  return named.map((w) => clipText(w, 41)).join(' ');
+}
+
+// Times every subprocess this process runs from now on, whichever module calls it: spawnSync,
+// execFileSync and execSync as they return, spawn, execFile and exec once the child closes. Each that took
+// `over` ms or more is kept with the phase running as it started (`phase()`).
+// -> { calls(): [{ cmd, ms, phase }] slowest first, at most SLOW_CALLS_KEPT; total(): how many in all }. Installed once a process.
+export function watchSlowCalls({ phase = () => null, over = SLOW_CALL_MS, now = Date.now } = {}) {
+  const slow = [];
+  let depth = 0;
+  const done = (name, cmd, args, t0, at) => {
+    const ms = now() - t0;
+    // exec and execSync take one shell command line, the rest a file and its arguments.
+    if (ms >= over) slow.push({ cmd: name === 'exec' || name === 'execSync' ? clipText(String(cmd), 80) : callName(cmd, args), ms, phase: at });
+  };
+  const sync = (fn, name) => function timed(cmd, args, ...rest) {
+    if (depth > 0) return fn.call(this, cmd, args, ...rest);
+    depth++;
+    const t0 = now(), at = phase();
+    try { return fn.call(this, cmd, args, ...rest); }
+    finally { depth--; done(name, cmd, args, t0, at); }
+  };
+  const async = (fn, name) => {
+    const timed = function timed(cmd, args, ...rest) {
+      const t0 = now(), at = phase();
+      const child = fn.call(this, cmd, args, ...rest);
+      child?.once?.('close', () => done(name, cmd, args, t0, at));
+      return child;
+    };
+    // exec and execFile promisify to { stdout, stderr } through this symbol, which the wrapper would lose.
+    if (fn[promisify.custom]) Object.defineProperty(timed, promisify.custom, { value: fn[promisify.custom] });
+    return timed;
+  };
+  for (const name of ['spawnSync', 'execFileSync', 'execSync']) cp[name] = sync(cp[name], name);
+  for (const name of ['spawn', 'execFile', 'exec']) cp[name] = async(cp[name], name);
+  // Modules that imported these by name read the wrapped ones from here on.
+  syncBuiltinESMExports();
+  return { calls: () => [...slow].sort((a, b) => b.ms - a.ms).slice(0, SLOW_CALLS_KEPT), total: () => slow.length }; // cut-ok: a list
+}
+
+// A pass's clock. Made, it watches every subprocess (watchSlowCalls), one run before `start()` under the
+// phase `load`; `start()` starts the phases (phaseClock, its first `setup`) and gives that moment as an
+// ISO string; `mark(name)` starts phase `name`. `fields(at)` ends the last phase at `at` and gives the
+// metrics line's duration_ms, its phases, which add up to it, and its slow_calls, with slow_calls_total
+// where more were slow than were kept.
+export function passClock({ now = Date.now, over = SLOW_CALL_MS } = {}) {
+  let clock = null, from = null;
+  const calls = watchSlowCalls({ phase: () => clock?.current ?? 'load', over, now });
+  return {
+    start() { from = now(); clock = phaseClock(from, { now }); return new Date(from).toISOString(); },
+    mark(name) { clock.mark(name); },
+    fields(at = now()) {
+      const c = calls.calls(), n = calls.total();
+      return { duration_ms: at - from, phases: clock.end(at), ...(c.length ? { slow_calls: c, ...(n > c.length ? { slow_calls_total: n } : {}) } : {}) };
+    },
+  };
 }
 
 const isMain = (() => {

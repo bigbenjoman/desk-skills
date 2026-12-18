@@ -8,15 +8,30 @@
 // `utilization` (0–1) and `resetsAt` (epoch seconds). The window resets at `resetsAt`, read rather
 // than assumed. A session writes one at its start and seldom another, so a reading is about as old
 // as the newest worker start; the probe call (usage-probe.mjs) fills the gaps.
-import { readdirSync, readFileSync, statSync, existsSync, openSync, readSync, closeSync } from 'node:fs';
-import { writeJsonAtomic } from './dir-lock.mjs';
-import { dirname, join, resolve } from 'node:path';
+import {
+  archivedStates,
+  namedBatches,
+} from './batches.mjs';
+import { logLoginDir } from './claude-logins.mjs';
 import * as E from './desk-env.mjs';
+import { writeJsonAtomic } from './dir-lock.mjs';
+import { readLogFile } from './harvest.mjs';
 import { usageDir } from './usage-files.mjs';
 import { resetText } from './usage-limit.mjs';
-import { readLogFile } from './harvest.mjs';
-import { namedBatches } from './batches.mjs';
-import { logLoginDir } from './claude-logins.mjs';
+import {
+  closeSync,
+  existsSync,
+  openSync,
+  readFileSync,
+  readSync,
+  readdirSync,
+  statSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+  resolve,
+} from 'node:path';
 
 export const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 // Only a log written to in this long counts: an older event says little about usage now.
@@ -77,11 +92,12 @@ export function windowEvents(text) {
 }
 
 // Every batch's autopilot state directory: this batch's own (an override can move it) and each repo's
-// under ~/.desk-autopilot with its named batches beside it, since one allowance runs them all.
-export function stateDirs({ self = E.stateDir(), root = join(E.HOME, '.desk-autopilot') } = {}) {
+// under ~/.desk-autopilot with its named batches beside it, since one allowance runs them all. With
+// `archived`, the folders of batches since archived too.
+export function stateDirs({ self = E.stateDir(), root = join(E.HOME, '.desk-autopilot'), archived = false } = {}) {
   const dirs = [self];
   for (const d of existsSync(root) ? readdirSync(root) : []) {
-    dirs.push(join(root, d), ...namedBatches(join(root, d)).map((b) => join(root, d, E.BATCHES_DIR, b)));
+    dirs.push(join(root, d), ...namedBatches(join(root, d)).map((b) => join(root, d, E.BATCHES_DIR, b)), ...(archived ? archivedStates(join(root, d)) : []));
   }
   return [...new Set(dirs.map((d) => resolve(d)))];
 }
@@ -138,6 +154,8 @@ export function newestReading({ dirs = stateDirs(), files = [], login = null, no
       }
     }
   }
+  keptFor = Math.max(keptFor, recent);
+  for (const [p, r] of parsed) if (now - r.mtimeMs > keptFor) parsed.delete(p);
   saveDiskCache(now);
   const none = newest ? WINDOWS.filter((k) => !newest.named.includes(k)) : [];
   for (const k of none) { best[k] = null; delete from[k]; }
@@ -150,7 +168,9 @@ export function newestReading({ dirs = stateDirs(), files = [], login = null, no
 // seconds, and every pass is a new process that reads every repo's recent logs, gzipped rounds whole.
 // So a gzipped round's are kept on disk too (eventsCachePath), and a pass gunzips only a round no
 // earlier read has: gunzipping the rounds again is most of a pass's own CPU.
+// A log not written within the longest `recent` any read asked for is dropped (newestReading).
 const parsed = new Map();
+let keptFor = 0;
 export const eventsCachePath = (dir = usageDir()) => join(dir, 'log-events.json');
 let disk = null, diskPath = null, diskDirty = false;
 function diskCache() {
@@ -186,6 +206,7 @@ function saveDiskCache(now) {
   if (!diskDirty) return;
   diskDirty = false;
   const keep = Object.fromEntries(Object.entries(disk).filter(([p, r]) => now - r?.mtimeMs <= WEEK_MS && existsSync(p)));
+  disk = keep;
   if (!existsSync(dirname(diskPath))) return;
   try { writeJsonAtomic(diskPath, keep); } catch { /* read again next time */ }
 }

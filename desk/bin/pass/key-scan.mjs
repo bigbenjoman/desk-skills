@@ -29,14 +29,20 @@ export const keyScanPath = (stateDir) => join(stateDir, 'key-scan.json');
 // adds to settle a log no pass has scanned (unscanned) holds `log`, the { bytes, sha256 } of what it settles.
 export const exposureLog = (stateDir) => join(stateDir, 'key-exposures.jsonl');
 
-// Every string in stream-json text: each line parsed, so an escape (`\n`) never joins a key to the word
-// before it; a line that does not parse is read as it is.
+// A thinking block's opaque field, which the model's API wrote and nobody printed: a `thinking` block's
+// signature, a `redacted_thinking` block's encrypted data. Its base64 can hold a key's prefix by chance.
+const OPAQUE = { thinking: 'signature', redacted_thinking: 'data' };
+// Every string in stream-json text but those opaque fields: each line parsed, so an escape (`\n`) never
+// joins a key to the word before it; a line that does not parse is read as it is.
 export function transcriptStrings(text) {
   const out = [];
   const walk = (v) => {
     if (typeof v === 'string') out.push(v);
     else if (Array.isArray(v)) v.forEach(walk);
-    else if (v && typeof v === 'object') Object.values(v).forEach(walk);
+    else if (v && typeof v === 'object') {
+      const opaque = Object.hasOwn(OPAQUE, v.type) ? OPAQUE[v.type] : null;
+      for (const [k, x] of Object.entries(v)) if (k !== opaque) walk(x);
+    }
   };
   for (const line of String(text ?? '').split('\n')) {
     if (!line.trim()) continue;
@@ -104,7 +110,7 @@ function sessionStart(text) {
 }
 
 // Where each key in stream-json text was printed: the tool call whose result (or own input) held it,
-// the worker's own text, or a log line of no message. -> [{ prefixes, source }], one per source in the
+// the worker's own text or a sub-agent's (a line with a parent_tool_use_id), or a log line of no message. -> [{ prefixes, source }], one per source in the
 // order first seen. A result whose call was in an earlier read (a resumed session) is named by its id.
 // `held` is each text of that source that held a key, [{ root, strings, file, at }]: the session's working
 // directory, the strings, the one file printed where the call was a plain read of one (fileRead), and the
@@ -144,7 +150,7 @@ export function transcriptSources(text, cwd = null) {
     for (const c of content) {
       if (c?.type === 'tool_use') note(`${callLabel(c.name, c.input)}, in its own input`, strings(c.input));
       else if (c?.type === 'tool_result') note(`the output of ${callOf(c.tool_use_id)}`, strings(c.content), c.tool_use_id);
-      else if (o.type === 'assistant') note('the worker\'s own text', strings(c));
+      else if (o.type === 'assistant') note(o.parent_tool_use_id ? 'a sub-agent\'s own text' : 'the worker\'s own text', strings(c));
       else note(`a ${o.type || 'log'} message`, strings(c));
     }
     const rest = { ...o, message: o.message ? { ...o.message, content: undefined } : undefined };
@@ -213,10 +219,14 @@ const linesAt = (dir, commit, material) => gitText(dir, ['grep', '-a', '-h', '-F
 // null where checkout `dir`'s history could not be read in time. Searched by the key's kind, never the key.
 // A private key's body can change under a BEGIN line that does not, so for one every change to such a file
 // is read. What a merge added by itself is in no such change: linesAt finds it in a commit that has it.
+// Never `--text`: it matches images and audio line by line, which took git to 36 GB on a repo of 11,000
+// commits. So a key only a binary file holds is found by linesAt alone: one it does not reach (gone before the
+// session, on another branch, or with the worktree gone) reads as leaked or unchecked, an ask too many, never
+// one too few.
 const HISTORY_MS = 60_000;
 function changesIn(dir, head, prefixes) {
   const mark = `commit-${randomUUID()}`;
-  const log = (...args) => gitText(dir, ['log', '--remotes', ...(head ? [head] : []), `--format=${mark} %ct`, '-p', '-U0', '--text', '--no-renames',
+  const log = (...args) => gitText(dir, ['log', '--remotes', ...(head ? [head] : []), `--format=${mark} %ct`, '-p', '-U0', '--no-renames',
     '--no-color', '--no-textconv', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', ...args], { timeout: HISTORY_MS });
   let out = log('-E', '-G', keyLineRegex(prefixes));
   if (out && prefixes.includes('private key')) {

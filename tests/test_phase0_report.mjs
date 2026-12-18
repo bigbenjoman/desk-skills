@@ -1,6 +1,6 @@
 // suite: phase 0 baseline report and levers row (phase0-report.mjs, desk-env levers)
 // layer: L2
-// covers: desk/bin/phase0-report.mjs desk/bin/desk-env.mjs desk/bin/spawn-worker.sh desk/bin/lever-registry.mjs desk/bin/rework.mjs
+// covers: desk/bin/phase0-report.mjs desk/bin/desk-env.mjs desk/bin/spawn-worker.sh desk/bin/lever-registry.mjs desk/bin/rework.mjs desk/bin/launched-model.mjs
 // The report on fixture worker logs (stream-json), fix tries, digest answers, usage readings, spawn
 // records and a stub gh; a main checkout behind origin with uncommitted files that the report leaves
 // exactly as it found it; and the §3b Phase 0 levers row read through desk-env, with no row, known
@@ -32,7 +32,7 @@ const levers = (cfg, ...a) => execFileSync('node', [ENV_BIN, 'levers', ...a], { 
 const noRow = config('');
 t('AC5: no levers row: every lever is off', LEVERS.map((l) => levers(noRow, l)).every((v) => v === 'off'), true);
 const valued = LEVERS.filter((l) => isValued(REGISTRY[l]));
-t('AC5: no levers row: a lever with more than two arms reads off, not its baseline', `${valued.length} ${valued.map((l) => levers(noRow, l)).join(' ')}`, `8 ${valued.map(() => 'off').join(' ')}`);
+t('AC5: no levers row: a lever with more than two arms reads off, not its baseline', `${valued.length} ${valued.map((l) => levers(noRow, l)).join(' ')}`, `9 ${valued.map(() => 'off').join(' ')}`);
 t('AC5: no levers row: nothing on', levers(noRow).split('\n')[0], 'on: none');
 t('AC5: the template TODO is off', levers(config('| Phase 0 levers | `none` | `TODO` (names) |'), 'codex'), 'off');
 t('AC5: none is off', levers(config('| Phase 0 levers | `none` | `none` |')).split('\n')[0], 'on: none');
@@ -46,6 +46,19 @@ t('AC6: an unknown value is named and read as off', all.some((l) => /^unknown: t
 t('AC6: asking for an unknown lever is off', levers(mixed, 'turbo'), 'off');
 t('AC6: parseLevers keeps unknowns apart', JSON.stringify(parseLevers(['Codex', 'nope'])), '{"on":["codex"],"unknown":["nope"]}');
 t('AC6: the template names every lever desk knows', LEVERS.every((l) => readFileSync(join(ROOT, 'desk-config.md'), 'utf8').includes(`\`${l}\``)), true);
+
+// ---- DS-1633: desk-env effort launches a worker start at its ticket's effort arm ------------------------------
+// As spawn-worker.sh asks it: DESK_LEVERS is the pin's set (`none` empty), DESK_LEVER_VALUES its values.
+{
+  const efCfg = config('| Phase 0 levers | `none` | `effort` |\n| Worker effort | `none` | `0=high` |');
+  const effortAt = (pinSet, values, starts, cfg = efCfg) => starts.map((s) => execFileSync('node', [ENV_BIN, 'effort', s], { encoding: 'utf8', env: { ...env(cfg), DESK_LEVERS: pinSet, DESK_LEVER_VALUES: values }, stdio: ['ignore', 'pipe', 'pipe'] }).trim()).join(' ');
+  const STARTS = ['0', '3', 'resume', 'task', '4b', '7'];
+  t('DS-1633 AC3 the medium arm launches each worker start at medium, a review round and Stage 7 as with the lever off', effortAt('none', 'effort=medium', STARTS), 'medium medium medium medium default default');
+  t('DS-1633 AC4 the low arm launches each worker start at low, a review round and Stage 7 as with the lever off', effortAt('effort', 'effort=low', STARTS), 'low low low low default default');
+  t('DS-1633 the arm wins over §3b Worker effort', effortAt('effort', 'effort=low', ['0']), 'low');
+  t('DS-1633 a ticket with no arm and the lever not in its pin launches with no effort', effortAt('none', '', ['0', '4b']), 'default default');
+  t('DS-1633 a pin carrying the lever with no arm (from when it was on/off) still reads §3b Worker effort', effortAt('effort', '', ['0', '3']), 'high medium');
+}
 
 // ---- denials, parks, 4b rounds and readings in one log -------------------------------------
 const say = (text) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
@@ -633,6 +646,58 @@ t('AC1: spawn-worker\'s line carries the claude version and a hash per declared 
   const rowHours = ticketRows({ queue: q3, state: S3, slug: 'o__r', since }).rows.map((r) => (Date.parse(r.merged_at) - Date.parse(r.start_records[0].at)) / HOUR);
   t('time per ticket: the baseline reads the session-matched starts the rows read, as the rows do',
     `${batchFigures({ queue: q3, state: S3, slug: 'o__r', since }).accHours.map((h) => h.toFixed(2))} ${rowHours.map((h) => h.toFixed(2))}`, '8.00 8.00');
+}
+
+// ---- DS-1634: the model each start's session named, beside the one its worker-model arm assigned ----
+{
+  const { about, ...cases } = JSON.parse(readFileSync(join(ROOT, 'tests', 'fixtures', 'worker-model-starts.json'), 'utf8'));
+  const WM = join(T, 'worker-model-state');
+  for (const d of ['logs', 'workers']) mkdirSync(join(WM, d), { recursive: true });
+  // Each start as the log holds it: its desk_spawn line, then the init events its session printed.
+  const put = (key, arm, starts) => {
+    writeFileSync(join(WM, 'logs', `${key}.log`), starts.map((s) => [{ type: 'desk_spawn', session: s.record.session, stage: s.record.stage, model: s.record.model, effort: s.record.effort, at: s.record.at }, ...(s.inits ?? [s.init])]
+      .map((d) => `${JSON.stringify(d)}\n`).join('') + `${result(1, 10, 1)}\n`).join(''));
+    writeFileSync(join(WM, 'workers', `${key}.runs.jsonl`), starts.map((s) => `${JSON.stringify({ ticket: key, ...s.record })}\n`).join(''));
+    const set = arm === 'config' ? [] : ['worker-model'];
+    return [key, { key, state: 'done', added_at: iso(2 * DAY_MS), merged_at: iso(DAY_MS), levers: { set, arms: { 'worker-model': arm }, trial_ids: { 'worker-model': 'o__r/worker-model/initial' }, values: { 'worker-model': arm }, fp: {} } }];
+  };
+  const { starts: [fellBack] } = cases.fallback;
+  const queued = [...Object.entries(cases).map(([k, c]) => put(`WM-${k}`, c.arm, c.starts)),
+    // Off its pin for more than the worker model: its finder fell back too, or it ran on the repo's subscription.
+    put('WM-finder', 'sonnet', [{ ...fellBack, record: { ...fellBack.record, finder_fallback: 'haiku' } }]),
+    // A Codex build prints no init event.
+    put('WM-codex', 'config', [{ record: { ...cases.baseline.starts[0].record, runner: 'codex', model_fallback: 'default' }, inits: [] }]),
+    // One start whose session printed its init event again and again, on each arm's outcome.
+    ...['proven', 'fallback'].map((k) => put(`WM-${k}-again`, 'sonnet', cases[k].starts.map((s) => ({ ...s, inits: [s.init, s.init, s.init] })))),
+    // A Fable try resumed, the resume dead before its init event.
+    put('WM-dead-resume', 'sonnet', [cases.escalated.starts[1], { record: { ...cases.escalated.starts[1].record, stage: 'resume', escalate: undefined }, inits: [] }]),
+    // Stage 7 on the text model where it is the arm's own model too, and where the arm chose the model.
+    ...[['text', true], ['own', false]].map(([k, text_step]) => put(`WM-stage7-${k}`, 'sonnet', [{ ...cases.proven.starts[0], record: { ...cases.proven.starts[0].record, stage: '7', text_step } }])),
+    put('WM-stage7-baseline', 'config', [{ ...cases.baseline.starts[0], record: { ...cases.baseline.starts[0].record, stage: '7', model: 'haiku', text_step: true } }]),
+    // One session started twice: each start keeps the model its own init event named.
+    put('WM-resumed', 'sonnet', [...cases.proven.starts, { record: { ...cases.proven.starts[0].record, stage: 'resume' }, init: { ...cases.proven.starts[0].init, model: 'claude-opus-5-5' } }])];
+  const q = join(WM, 'queue.json');
+  writeFileSync(q, JSON.stringify({ tickets: Object.fromEntries(queued) }));
+  const rows = ticketRows({ queue: q, state: WM, slug: 'o__r', since: NOW - 7 * DAY_MS }).rows;
+  const row = (k) => rows.find((r) => r.key === `WM-${k}`);
+  const models = (k) => row(k).start_records.map((s) => [s.launched_model ?? null, s.assigned_model ?? null].join(' on ')).join('; ');
+  t('DS-1634 AC1 a start record holds the model its session named beside the one its arm assigned', models('proven'), 'claude-sonnet-5-5 on sonnet');
+  t('DS-1634 AC1 and an endpoint arm\'s, named by its session without the provider', models('endpoint'), 'kimi-k3.1-pro on opencode-go/kimi-k3.1-pro');
+  t('DS-1634 AC1 a start that fell back holds the model it ran on, not the one it was asked for', models('fallback'), 'claude-opus-5-5 on sonnet');
+  t('DS-1634 AC1 a start whose session named no model holds none', `${'launched_model' in row('unproven').start_records[0]} ${row('unproven').start_records[0].assigned_model}`, 'false sonnet');
+  t('DS-1633 AC3 AC4 a start record names the effort and model its spawn line launched it with, beside the model its session named',
+    ['proven', 'fallback'].map((k) => row(k).start_records.map((s) => `${s.effort} ${s.model} ${s.launched_model}`)).join('; '), 'high sonnet claude-sonnet-5-5; high default claude-opus-5-5');
+  t('DS-1634 AC1 a session started twice gives each start its own model', models('resumed'),'claude-sonnet-5-5 on sonnet; claude-opus-5-5 on sonnet');
+  t('DS-1634 an escalated try names the step that chose its model, and no assigned one', `${row('escalated').start_records[1].other_model_step} ${'assigned_model' in row('escalated').start_records[1]}`, 'escalation false');
+  t('DS-1634 AC4 a ticket off its pin for a worker model that could not start alone says so', `${row('fallback').pin_mismatch} ${row('fallback').worker_fallback_only}`, 'true true');
+  t('DS-1634 AC4 nor does a clean rebuild that fell back again take it out of its arm', `${row('clean').worker_fallback_only} ${row('clean').start_records.map((s) => !!s.worker_fallback)}`, 'true true,true');
+  t('DS-1634 a session that printed its init event three times is one start', ['proven-again', 'fallback-again'].map((k) => `${row(k).starts} ${models(k)}`).join('; '), '1 claude-sonnet-5-5 on sonnet; 1 claude-opus-5-5 on sonnet');
+  t('DS-1634 a resume with no init event is a start of its own, naming no model, on the step its session started on',
+    row('dead-resume').start_records.map((s) => `${s.launched_model ?? null} ${s.other_model_step}`).join('; '), 'claude-fable-5-2 escalation; null escalation');
+  t('DS-1634 a Stage 7 start is the text model\'s where its record says so, whichever model that is', ['stage7-text', 'stage7-own', 'stage7-baseline'].map((k) => row(k).start_records[0].other_model_step ?? 'arm').join(' '), 'stage7-text-model arm stage7-text-model');
+  t('DS-1634 AC4 one off its pin for anything else does not',['finder', 'codex', 'proven'].map((k) => `${row(k).pin_mismatch} ${!!row(k).worker_fallback_only}`).join(', '), 'true false, true false, false false');
+  t('DS-1633 a ticket off its pin only for a model fallback says so, for the effort lever to keep, and one off it for a finder fallback does not',
+    ['fallback', 'finder', 'proven'].map((k) => `${row(k).pin_mismatch} ${!!row(k).model_fallback_only}`).join(', '), 'true true, true false, false false');
 }
 
 if (fails) { console.log(`\n${fails} failure(s)`); process.exit(1); }
