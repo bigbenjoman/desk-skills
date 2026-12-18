@@ -27,7 +27,7 @@ import { fileURLToPath } from 'node:url';
 import { readQueue } from './batch-state.mjs';
 import { treeOf as descendants } from './desk-wait.mjs';
 import { runningHere } from './pass/shared.mjs';
-import { psRows } from './ps-rows.mjs';
+import { psRows, runPs } from './ps-rows.mjs';
 import { startsSession } from './worker-stop.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -155,7 +155,7 @@ export function treeTick(batches, { get, standing, bin = HERE, ps = () => psRows
     if (r.status !== 0) throw new Error(String(r.stderr || r.error?.message || `exit ${r.status ?? r.signal}`).trim().replace(/^queue: /, ''));
     return out;
   };
-  const isWorker = (pid, session) => startsSession(spawnSync('ps', ['-ww', '-o', 'args=', '-p', String(pid)], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).stdout ?? '', session);
+  const isWorker = (pid, session) => startsSession(runPs('args=', {}, { pids: [pid] }).stdout ?? '', session);
   const uid = process.getuid?.() ?? '';
   const rows = ps();
   // Linux counts the user's threads against the cap: their sum, from the same read.
