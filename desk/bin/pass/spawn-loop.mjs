@@ -199,7 +199,7 @@ export function* decideSpawn(s) {
   // and whose it is (pass.mjs busyWorktree).
   const busy = yield { type: 'busy', key };
   if (busy) {
-    yield { type: 'busy-held', key, cause: busy.cause, why: busy.why };
+    yield { type: 'busy-held', key, cause: busy.cause };
     if (!s.dry && t.worktree_busy?.why !== busy.why) yield set(key, `worktree_busy=${JSON.stringify({ why: busy.why, at: s.at })}`);
     yield wait(busy.cause, `WORKTREE IN USE — ${busy.why}, so no worker was spawned. The next pass looks again`);
     return yield { ...skip, why: `its worktree is in use (${busy.why})` };

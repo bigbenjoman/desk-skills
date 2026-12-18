@@ -1,6 +1,10 @@
 // What a batch's queue says about itself, shared by pass.mjs and queue.mjs. Pure: takes the parsed
 // queue, reads nothing. Also the exit-code contract every orchestration script shares, and the one
 // place they read the queue and triage records, so a corrupt file refuses the same way in all four.
+import {
+  cleanMerge,
+  isBaseMerge,
+} from './base-merge.mjs';
 import { heldFile } from './build-memo.mjs';
 import {
   LOCK_KIND,
@@ -218,24 +222,19 @@ export function gitHold(wt, git) {
   if (ahead == null) return undefined;
   return Number(ahead) > 0 ? `its branch ${branch} is ${ahead} commit(s) ahead of origin/${branch}, not pushed` : null;
 }
-// The commits a branch has not pushed, where each of its own (not on origin/<base>) is a merge with
-// nothing of its own: every parent past the first is on origin/<base> or another such merge, and its
-// remerge-diff is empty (no hand resolution or edit). A worktree holding only these holds nothing origin
-// lacks but what the base has, so dropping them (git reset --keep origin/<branch>) loses no work: the
-// next sync try merges the current base again. Read with `git` as gitHold reads, origin's refs fetched
-// first. -> the merges' shas ([] where every unpushed commit is already on the base), or null where any
-// commit is the branch's own, or git cannot say.
+// The commits a branch has not pushed, where each of its own (not on origin/<base>) is a clean merge of
+// the base (base-merge.mjs isBaseMerge and cleanMerge: no hand resolution or edit). A worktree holding only
+// these holds nothing origin lacks but what the base has, so dropping them (git reset --keep
+// origin/<branch>) loses no work: the next sync try merges the current base again. Read with `git` as
+// gitHold reads, origin's refs fetched first. -> the merges' shas ([] where every unpushed commit is
+// already on the base), or null where any commit is the branch's own, or git cannot say.
 export function baseMergesOnly(git, branch, base) {
   const out = git(['rev-list', '--parents', 'HEAD', `^origin/${branch}`, `^origin/${base}`]);
   if (out == null) return null;
+  const run = (args) => { const o = git(args); return { ok: o != null, out: (o ?? '').trim() }; };
   const rows = out.split('\n').map((l) => l.trim().split(/\s+/)).filter((r) => r[0]);
-  const own = new Set(rows.map((r) => r[0]));
-  const onBase = (sha) => own.has(sha) || git(['merge-base', '--is-ancestor', sha, `origin/${base}`]) != null;
-  for (const [sha, , ...merged] of rows) {
-    if (!merged.length || !merged.every(onBase)) return null;
-    if (git(['show', '--remerge-diff', '--format=', sha]) !== '') return null;
-  }
-  return [...own];
+  if (!rows.every((r) => isBaseMerge(r, `origin/${base}`, run) && cleanMerge(r, run))) return null;
+  return rows.map((r) => r[0]);
 }
 // Origin's branch merged into the head (git merge --no-edit), where every commit origin has that the head
 // lacks is either a merge whose remerge-diff is empty (git merged it with no hand resolution or edit) or
