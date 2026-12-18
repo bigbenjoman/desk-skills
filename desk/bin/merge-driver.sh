@@ -128,7 +128,11 @@
 #                                            never land untried together. Under §4
 #                                            Re-check on a newer base: unset or `any` by default, `none` to
 #                                            merge as it stands, or a scope command whose empty suite list
-#                                            for that base change merges it without. Each update of a
+#                                            for that base change merges it without. Where the base's
+#                                            protection does not require an up-to-date branch, a base
+#                                            change touching none of the PR's own files merges it behind,
+#                                            and only one it overlaps updates it (recheck_current);
+#                                            unreadable counts as required. Each update of a
 #                                            branch from the base is recorded on its ticket as `recheck`,
 #                                            merge-stages.mjs's re-check stage
 #   - UNKNOWN past the limit                 no mergeability answer (a wedged merge ref): updated once with
@@ -2096,21 +2100,39 @@ NODE
   return 1
 }
 
+# BASE_UPTODATE: yes where $BASE_BRANCH's protection (a ruleset's strict_required_status_checks_policy, or
+# classic protection's strict) requires an up-to-date branch, no where it does not, unknown where it
+# cannot be read (drift-asks.mjs liveUpToDate); empty until recheck_current first needs it in a loop.
+BASE_UPTODATE=""
+
 # recheck_current <n> <sha> <key> -> 0 when the base gained nothing since #n's checks ran on their merge
 # commit, or §4 Re-check on a newer base exempts what it gained (base-sync.mjs prRecheck), or the row is
 # `none`. Otherwise it is updated as a stale PR is, so two PRs green alone are never merged untried
 # together: the first to merge makes the next one's checks stale, and it merges once green at the head
 # the update gives it. A base that could not be read holds the merge.
+# Where the base's protection does not require an up-to-date branch (BASE_UPTODATE no), a base change
+# touching none of #n's own files merges it behind, as GitHub allows, rather than sending it round sync
+# tries a base moving faster than its CI never lets it finish; one its files overlap gets one
+# more, whatever the scope command says. Required, or unreadable, it is updated as before. The protection is read only once the base is
+# found to have moved, and once per loop.
 recheck_current(){
-  local r res files since
-  r=$(node --input-type=module - "$DESK_RUN_BIN/base-sync.mjs" "$DESK_REPO_ROOT" "$BASE_BRANCH" "$1" "$2" "$SD" <<'NODE'
+  local r res files since up
+  r=$(node --input-type=module - "$DESK_RUN_BIN/base-sync.mjs" "$DESK_RUN_BIN/drift-asks.mjs" "$DESK_REPO_ROOT" "$BASE_BRANCH" "$1" "$2" "$SD" "$REPO" "$BASE_UPTODATE" <<'NODE'
 import { pathToFileURL } from 'node:url';
-const [mod, repo, base, pr, head, cache] = process.argv.slice(2);
+const [mod, drift, repo, base, pr, head, cache, ghRepo, known] = process.argv.slice(2);
 const { prRecheck, RECHECK_SLACK_SECS } = await import(pathToFileURL(mod).href);
 const slack = Number(process.env.MERGE_DRIVER_RECHECK_SLACK_SECS || RECHECK_SLACK_SECS);
-console.log(JSON.stringify(prRecheck({ repo, cache, dir: `${cache}/recheck-${pr}-checkout`, base, pr, head, slack })));
+let up = known || null;
+const { liveUpToDate } = up ? {} : await import(pathToFileURL(drift).href);
+const behind = () => {
+  if (!up) { const v = liveUpToDate(ghRepo, undefined, base); up = v === true ? 'yes' : v === false ? 'no' : 'unknown'; }
+  return up === 'no';
+};
+const r = prRecheck({ repo, cache, dir: `${cache}/recheck-${pr}-checkout`, base, pr, head, slack, behind });
+console.log(JSON.stringify({ ...r, ...(up ? { up_to_date: up } : {}) }));
 NODE
 ) || r='{"result":"error","why":"the read could not be started"}'
+  up=$(printf '%s' "$r" | jq -r '.up_to_date // empty' 2>/dev/null); [ -n "$up" ] && BASE_UPTODATE="$up"
   res=$(printf '%s' "$r" | jq -r '.result // "error"' 2>/dev/null)
   files=$(printf '%s' "$r" | jq -r '(.files // []) | if length > 3 then (.[:3] | join(", ")) + " and \(length - 3) more" else join(", ") end' 2>/dev/null)
   since=$(printf '%s' "$r" | jq -r '(.since // "")[:9]' 2>/dev/null)
@@ -2119,10 +2141,13 @@ NODE
     exempt)
       log "#$1 $BASE_BRANCH changed $files since its checks ran at $since, which no suite of its reads (§4 Re-check on a newer base) — no re-check"
       blocked_clear "$3" "stale checks:"; return 0 ;;
+    behind)
+      log "#$1 green at ${2:0:9}; $BASE_BRANCH changed $files since its checks ran at $since, none of them a file it changes, and $BASE_BRANCH need not be up to date to merge — merging it behind, no sync try"
+      blocked_clear "$3" "stale checks:"; return 0 ;;
     stale) ;;
     *) log "#$1 could not tell whether $BASE_BRANCH moved since its checks ran: $(printf '%s' "$r" | jq -r '.why // "no result"' 2>/dev/null) — not merging it this loop"; return 1 ;;
   esac
-  local why; why=$(printf '%s' "$r" | jq -r 'if .scope_why then "; the scope command could not exempt it: \(.scope_why)" else "" end' 2>/dev/null)
+  local why; why=$(printf '%s' "$r" | jq -r '(if (.overlap // []) | length > 0 then "; it changes \(.overlap | if length > 3 then (.[:3] | join(", ")) + " and \(length - 3) more" else join(", ") end) too, so it is not merged behind" else "" end) + (if .scope_why then "; the scope command could not exempt it: \(.scope_why)" else "" end)' 2>/dev/null)
   # Only the next in order is updated, as a BEHIND PR is: each merge would make every other one stale again.
   if [ "$UPDATE_PERM" = yes ] && [ "$NEXT_PR" != "$1" ]; then
     log "#$1 green at ${2:0:9}, but $BASE_BRANCH changed $files since its checks ran at $since, and it is not next in order (${NOT_NEXT:-#$NEXT_PR is first}) — HELD, not updated this loop"
@@ -2955,7 +2980,7 @@ while true; do
   fi
 
   REPAIRS=$(repaired_prs "$(printf '%s\n' "$list" | cut -f1 | paste -sd ' ' -)" </dev/null)
-  merged=""; CONFIRM_DUE=""; CONFIRM_PR=""; NEXT_PR=""
+  merged=""; CONFIRM_DUE=""; CONFIRM_PR=""; NEXT_PR=""; BASE_UPTODATE=""
   while IFS="$(printf '\t')" read -r n key kind; do
     [ -n "$n" ] || continue
     # stdin from /dev/null: nothing inside may eat the list this loop is reading.

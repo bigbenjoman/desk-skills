@@ -39,6 +39,9 @@ not list it, the pass's why-idle line names the cap and its override note, and a
 that needs a spawn reads `n/a` where the pass it held refused each ticket the flow was called for a
 local slot. A call for any other ticket is still listed: one sent to its live cloud session, one
 waiting for a cloud session, or one another batch owes. A cap worker-cap-adjust lowered, or the memory ceiling, is still listed.
+The same flow reads `n/a` while its ticket is held in its batch, or while a usage limit or the
+maintenance window holds every spawn; a timed spawn hold, which holds no cloud session, does not
+excuse it.
 
 **Lease your port range at Stage 0b, before any worker spawns**, by the port lease kind's mode
 (`desk-env lease mode port`):

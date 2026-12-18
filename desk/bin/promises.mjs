@@ -47,14 +47,17 @@
 // which the pass has settled, and any whose ticket no open PR names.
 //
 // A flow with `spawns` needs a worker started for it, and its trigger's named group `key` captures the
-// ticket each call is for. Its broken row reads n/a naming the cap, not stopped, only where a machine
-// worker cap set by hand refused every call still owed a local slot: the last pass of the batch whose log
-// holds the call was held at that cap, and its hold names the call's ticket among those it refused one
-// (hand-cap.mjs handCapRefused, `ctx.capHeld`). A call for a ticket that hold does not name (one sent to
-// its live cloud session, one waiting for a cloud session, one another batch owes) leaves the row broken.
+// ticket each call is for. Its broken row reads n/a naming the hold, not stopped, only where a hold set
+// on purpose kept every call still owed from starting, each in the batch whose log holds it (spawnHeld,
+// `ctx.spawnHeld`): the call's ticket is held in that batch's queue, or that batch's last pass was held
+// by a usage limit or the maintenance window, or by a machine worker cap set by hand
+// that names the call's ticket among those it refused a local slot (hand-cap.mjs handCapRefused). A
+// call that cap does not name (one sent to its live cloud session, one waiting for a cloud session, one
+// another batch owes) leaves the row broken.
 //
 // A broken row records why the flow was due (`due`: the trigger's call, else the `when` conditions it
 // is owed under, else that it is owed on every machine); the hourly watch raises nothing without one.
+import { isHeld } from './batch-state.mjs';
 import {
   BATCHES_DIR,
   SCREENSHOT_FILE,
@@ -138,8 +141,9 @@ export const FLOWS = Object.freeze([
   { id: 'merge-driver', what: 'the supervisor keeps the batch\'s merge driver running', source: 'docs/guide/autopilot.md "It keeps the batch\'s merge driver running"',
     window: '2d', evidence: { kind: 'file', path: '<state>/merge-driver.log' },
     when: { ...SUPERVISED, perm: 'autopilot-merge', last: [['<state>/supervisor.json', 'driver.pid', '!null']] } },
+  // One push names a key machine-wide (supervisor.mjs sentElsewhere), so its sent line is in whichever repo's log sent it first.
   { id: 'notification', what: 'a desktop notification goes out for each new set of items that need you', source: 'docs/guide/autopilot.md "sends one desktop notification for each new set of items"',
-    window: '1d', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^notification: sent' }, when: SUPERVISED, ticket: 'DS-1462' },
+    window: '1d', evidence: { kind: 'log', path: MACHINE_LOGS, pattern: '^notification: sent' }, when: SUPERVISED, ticket: 'DS-1462' },
   { id: 'health-check', what: 'each pass runs the health check and says what holds spawns', source: 'skills/desk-autopilot/SKILL.md "a pass\'s `health:`, `usage:` or `maintenance:` line that holds spawns"',
     window: '1h', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^health: ' }, when: PASSING },
   { id: 'free-slot', what: 'each pass fills a free slot from the candidates', source: 'docs/guide/shipping-changes.md "filling free slots"',
@@ -522,7 +526,7 @@ function prCalls(t, ctx, since) {
 const perPr = (t) => t.kind === 'log' && t.pattern.includes('(?<pr>');
 
 // The newest call after `since` whose PR is still open, whose try the pass did not end unrun, and which
-// `held` does not excuse (capRefused: the hand-set cap's words for a call it kept from starting), as
+// `held` does not excuse (spawnRefused: a hold's words for a call it kept from starting), as
 // { at }. Where `held` excuses every open one, the newest of them with those words, { at, held }. With
 // none open, { at: null, ended } (`ended` the count the pass ended), or { error } when GitHub did not say.
 function openCall(t, ctx, since, held = () => null) {
@@ -543,21 +547,39 @@ function openCall(t, ctx, since, held = () => null) {
 // A named batch's own log: its name is the first group.
 const BATCH_LOG = new RegExp(`[/\\\\]${BATCHES_DIR}[/\\\\]([^/\\\\]+)[/\\\\][^/\\\\]+$`);
 
-// The words for the machine worker cap set by hand that refused call `c` ({ p, key }) a local slot, else
-// null: the last pass of the batch whose log `p` holds the call (its name under `batches/`, null for the
-// standing batch's own log) was held at that cap, and its hold names the call's ticket (`ctx.capHeld`).
-function capRefused(ctx, c) {
-  if (!c?.p || !c.key) return null;
-  try { return ctx.capHeld?.(BATCH_LOG.exec(c.p)?.[1] ?? null, c.key) ?? null; } catch { return null; }
+// A pass hold (pass/report.mjs holdOf) that keeps every spawn from starting, a cloud session's and a fix
+// try's included: the maintenance window, or a usage limit (pass/shared.mjs usageHeldText), never the
+// usage pace, which lets fix tries start, nor a timed spawn hold, which holds no cloud session.
+const EVERY_SPAWN = { maintenance: /^the maintenance window holds every spawn/, usage: /holds every spawn and resume, until it lifts/ };
+
+// The words for a hold set on purpose that keeps ticket `key`'s owed spawn from starting in batch queue
+// `q`, else null: the ticket is held there (batch-state.mjs isHeld), or the batch's last pass was held by
+// an EVERY_SPAWN hold, or by a machine worker cap set by hand that refused the ticket a local slot
+// (hand-cap.mjs handCapRefused; `cap` as it takes). The pass's report names each, and a later pass
+// starts the spawn once it lifts.
+export function spawnHeld(q, key, cap) {
+  if (key == null) return null;
+  const t = q?.tickets?.[key], hold = q?.pass?.hold;
+  if (isHeld(t)) return `${key} is ${t.park?.question || 'held'}`;
+  if (EVERY_SPAWN[hold?.cause]?.test(String(hold.detail ?? ''))) return String(hold.detail);
+  return handCapRefused(hold, key, cap);
 }
 
-// Those words where the cap refused every call trigger `t` logged after `since` (ms, null for any), each
-// still unanswered, else null: one call it did not refuse is a flow that stopped.
+// The words for the hold that kept call `c` ({ p, key }) from starting, else null: spawnHeld for the
+// queue of the batch whose log `p` holds the call (its name under `batches/`, null for the standing
+// batch's own log), read by `ctx.spawnHeld`.
+function spawnRefused(ctx, c) {
+  if (!c?.p || !c.key) return null;
+  try { return ctx.spawnHeld?.(BATCH_LOG.exec(c.p)?.[1] ?? null, c.key) ?? null; } catch { return null; }
+}
+
+// Those words where a hold refused every call trigger `t` logged after `since` (ms, null for any), each
+// still unanswered, else null: one call no hold refused is a flow that stopped.
 function everyCallRefused(t, ctx, since) {
   let words = null;
   for (const { p, m, at } of logMatches(t, ctx)) {
     if (at == null || (since != null && at <= since)) continue;
-    words = capRefused(ctx, { p, key: m.groups?.key });
+    words = spawnRefused(ctx, { p, key: m.groups?.key });
     if (!words) return null;
   }
   return words;
@@ -670,16 +692,16 @@ function rowsOf(flows, ctx, now) {
       }
       const within = Math.max(0, now - called);
       if (within <= parseSpan(f.window)) return { ...base, ...seen, state: 'ok', why: `called for ${spanWords(within)} ago, due within ${f.window}` };
-      // A flow that needs a spawn, while a machine worker cap set by hand refused every call still owed a
-      // local slot, is held on purpose (`cap`, the words for it): n/a naming the cap, never a stopped flow.
-      let cap = null;
+      // A flow that needs a spawn, while a hold set on purpose kept every call still owed from starting,
+      // is held (`hold`, the words for it): n/a naming the hold, never a stopped flow.
+      let hold = null;
       if (perPr(f.trigger)) {
-        const open = openCall(f.trigger, ctx, e.at, f.spawns ? (c) => capRefused(ctx, c) : undefined);
+        const open = openCall(f.trigger, ctx, e.at, f.spawns ? (c) => spawnRefused(ctx, c) : undefined);
         if (open.error) return { ...base, ...seen, state: 'unread', why: open.error };
         if (open.at == null) return { ...base, ...seen, state: 'n/a', why: open.ended ? 'each try it was called for ended before it started: the pass ended it with no worker, or its PR merged or closed' : 'the PR of each try it was called for merged or closed before the try started' };
         called = open.at;
-        cap = open.held ?? null;
-      } else if (f.spawns) cap = everyCallRefused(f.trigger, ctx, e.at);
+        hold = open.held ?? null;
+      } else if (f.spawns) hold = everyCallRefused(f.trigger, ctx, e.at);
       if (f.trigger.uploaded) {
         const live = liveShot(f.trigger, ctx);
         if (live.error) return { ...base, ...seen, state: 'unread', why: live.error };
@@ -689,7 +711,7 @@ function rowsOf(flows, ctx, now) {
         called = live.at;
       }
       const why = `called for ${spanWords(Math.max(0, now - called))} ago (${evidenceWords({ evidence: f.trigger })}), and no ${evidenceWords(f)} since`;
-      if (cap) return { ...base, ...seen, state: 'n/a', why: `${cap}, and it leaves no slot to start one: ${why}` };
+      if (hold) return { ...base, ...seen, state: 'n/a', why: `${hold}, so nothing has started for it: ${why}` };
       return { ...base, ...seen, state: e.at == null ? 'never' : 'late', why, due: `${evidenceWords({ evidence: f.trigger })} called for it at ${new Date(called).toISOString()}` };
     }
     if (e.at == null) return { ...base, state: 'never', why: `no ${f.evidence.kind} evidence: ${e.searched ?? evidenceWords(f)}`, due: owedWords(f) };
@@ -1058,8 +1080,8 @@ export function liveContext(E) {
     machine: (k) => quiet(() => E.machineValue(k), null),
     perm: (k) => quiet(() => E.permission(k), 'no'),
     lever: (k) => quiet(() => E.leverOn(k), false),
-    // The hand-set cap's words where the last pass of batch `b` (null: the standing batch) was held at it
-    // and refused ticket `key` a local slot, else null.
-    capHeld: (b, key) => quiet(() => handCapRefused(readQueueAt(E.batchPaths(E.repoSlug(), b).queue)?.pass?.hold, key), null),
+    // The words for the hold set on purpose that keeps ticket `key`'s spawn from starting in batch `b`
+    // (null: the standing batch), else null.
+    spawnHeld: (b, key) => quiet(() => spawnHeld(readQueueAt(E.batchPaths(E.repoSlug(), b).queue), key), null),
   };
 }

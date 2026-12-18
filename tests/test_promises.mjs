@@ -24,6 +24,7 @@ import {
   rowErrors,
   sourceParts,
   spanWords,
+  spawnHeld,
   watchAskText,
   watchTick,
 } from '../desk/bin/promises.mjs';
@@ -813,10 +814,10 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
 // DS-1614: the notification flow read over a supervisor.log of a busy repo's shape (report headers
 // `== <ISO>`, its lines untimed), and a flow whose covering ticket is done.
 {
-  const N = join(S, 'ds1614');
+  const AP = join(S, 'ds1614'), N = join(AP, 'acme__widgets');
   mkdirSync(N, { recursive: true });
   const nflow = [flow('notification')];
-  const nctx = { ...ctx, dirs: { ...dirs, state: N }, row: (id) => (id === 'batches-run-by' ? 'supervisor' : null) };
+  const nctx = { ...ctx, dirs: { ...dirs, state: N, autopilot: AP }, row: (id) => (id === 'batches-run-by' ? 'supervisor' : null) };
   const T = Date.parse('2026-12-12T15:13:00Z');
   const pass = (ms, body) => `== ${new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z')} pass: exit 0 (ok); approvals passed on: none\n${body}\n`;
   const sent = pass(Date.parse('2026-12-12T09:00:04Z'), 'desk-q audit: studia-web clean\nnotification: sent for digest:2026-12-12T09:00');
@@ -833,6 +834,19 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t('DS-1614 AC1 a notification line in the copy rotation moved aside is read too', [rotated.state, rotated.last], ['ok', '2026-12-12T09:00:04.000Z']);
   rmSync(`${LOG}.1`);
   t('DS-1614 a log with no notification line is still never', check(nflow, nctx, T)[0].state, 'never');
+
+  // The digest is machine-wide, so another repo's tick can send it while this repo's log says it was not sent.
+  const O = join(AP, 'acme__other');
+  mkdirSync(join(O, 'batches', 'b1'), { recursive: true });
+  writeFileSync(LOG, pass(Date.parse('2026-12-12T09:00:05Z'), 'notification: not sent, the last one already named digest:2026-12-12T09:00'));
+  t('DS-1688 a not-sent line alone is no sign the notification went out', check(nflow, nctx, T)[0].state, 'never');
+  writeFileSync(join(O, 'supervisor.log'), sent);
+  const shared = check(nflow, nctx, T)[0];
+  t('DS-1688 AC2/AC4 two repos sharing one digest: the other repo\'s sent line keeps the flow working', [shared.state, shared.last], ['ok', '2026-12-12T09:00:04.000Z']);
+  rmSync(join(O, 'supervisor.log'));
+  writeFileSync(join(O, 'batches', 'b1', 'supervisor.log'), sent);
+  t('DS-1688 a sent line in another repo\'s named batch log counts too', check(nflow, nctx, T)[0].state, 'ok');
+  rmSync(O, { recursive: true });
 
   // AC2: a covering ticket read done covers nothing.
   const cov = row('cov', { kind: 'file', path: '<state>/nope.json' }, '1h', { ticket: 'DS-1462' });
@@ -1014,10 +1028,10 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   writeFileSync(join(st, 'supervisor.log'), '== 2026-12-12T20:50:00Z pass: exit 0\nadvanced: DS-1 handed off at Stage 4: queued for a fresh session from Stage 4b\n');
   const words = 'the machine\'s worker cap (autopilot-concurrency) is 1 / 1, set by hand: "override: set by hand with desk-env machine set"';
   const prStates = {};
-  const cctx = (capHeld) => ({ dirs: { state: st }, platform: 'linux', wsl: false, ghRepo: 'o/r', gh: (args) => (args[0] === 'pr' && args[1] === 'view' ? (prStates[args[2]] ? { state: prStates[args[2]] } : null) : []),
-    row: (id) => (id === 'batches-run-by' ? 'supervisor' : null), machine: () => null, perm: () => 'yes', lever: () => false, capHeld });
+  const cctx = (spawnHeld) => ({ dirs: { state: st }, platform: 'linux', wsl: false, ghRepo: 'o/r', gh: (args) => (args[0] === 'pr' && args[1] === 'view' ? (prStates[args[2]] ? { state: prStates[args[2]] } : null) : []),
+    row: (id) => (id === 'batches-run-by' ? 'supervisor' : null), machine: () => null, perm: () => 'yes', lever: () => false, spawnHeld });
   const at = Date.parse('2026-12-12T23:54:00Z');
-  const row = (capHeld, id = 'handoff-spawn') => check([flow(id)], cctx(capHeld), at)[0];
+  const row = (spawnHeld, id = 'handoff-spawn') => check([flow(id)], cctx(spawnHeld), at)[0];
   // The cap's hold as the pass records it for each batch ('' the standing one), read as liveContext reads it.
   const atCap = (...tickets) => ({ cause: 'machine', scope: 'machine', detail: 'machine budget: 1 of the machine\'s 1 worker(s) running across every repo: the machine is at its cap, so nothing starts this pass', tickets });
   const asked = [];
@@ -1026,7 +1040,7 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   const quiet = '== 2026-12-11T20:50:00Z pass: exit 0\n';
   t('DS-1647 a handed-off worker not spawned for 3h with no cap held is a stopped flow', row(() => null).state, 'never');
   const held = row(holds({ '': atCap('DS-1') }));
-  t('DS-1647 while a cap set by hand refuses its ticket a slot it is n/a, naming the cap, and owes nothing', [held.state, held.why.startsWith(`${words}, and it leaves no slot to start one: called for 3h ago`), held.due], ['n/a', true, undefined]);
+  t('DS-1647 while a cap set by hand refuses its ticket a slot it is n/a, naming the cap, and owes nothing', [held.state, held.why.startsWith(`${words}, so nothing has started for it: called for 3h ago`), held.due], ['n/a', true, undefined]);
   t('DS-1647 the hold read is the standing batch\'s, whose log holds the call, for the call\'s ticket', asked, [[null, 'DS-1']]);
   t('DS-1647 every flow that needs a spawn names the ticket each call is for', FLOWS.filter((f) => f.spawns).map((f) => [f.id, f.spawns, f.trigger.pattern.includes('(?<key>')]),
     [['handoff-spawn', true, true], ['worker-resume', true, true], ['capture-try', true, true], ['fix-try', true, true]]);
@@ -1072,7 +1086,7 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   const two = row(holds({ a: atCap('DS-10') }), 'fix-try');
   t('DS-1647 an open call the cap refused does not hide an older open one it did not, which the row is timed by', [two.state, /^called for 4h ago/.test(two.why)], ['never', true]);
   const both = row(holds({ a: atCap('DS-10'), b: atCap('DS-20') }), 'fix-try');
-  t('DS-1647 both refused, each in its own batch, reads n/a from the newest', [both.state, both.why.startsWith(`${words}, and it leaves no slot to start one: called for 3h ago`), both.due], ['n/a', true, undefined]);
+  t('DS-1647 both refused, each in its own batch, reads n/a from the newest', [both.state, both.why.startsWith(`${words}, so nothing has started for it: called for 3h ago`), both.due], ['n/a', true, undefined]);
   // A fix try sent to its ticket's live cloud session takes no local slot, so the pass's hold never
   // names it, whatever the repo's location rows read: it stays broken beside tickets the cap did refuse.
   log('b', quiet);
@@ -1083,6 +1097,35 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   log(null, '== 2026-12-12T20:50:00Z pass: exit 0\nadvanced: DS-1 handed off at Stage 4: queued for a fresh session from Stage 4b\n');
   const noSpawn = { ...flow('handoff-spawn'), spawns: false };
   t('DS-1647 a flow that needs no spawn is broken as before, whatever the cap', [check([noSpawn], cctx(() => words), at)[0].state, row(() => words).state], ['never', 'n/a']);
+  log(null, quiet);
+
+  // DS-1754: a fix try requeued while a hold set on purpose keeps it from starting reads as working:
+  // the pass's report names the hold and a later pass spawns it once the hold lifts.
+  const reason = 'held by orchestrator: held: release-gate re-run (desk-orchestrator); released on its live ping';
+  const heldTicket = { state: 'parked', park: { kind: 'until', question: reason } };
+  const usage = { cause: 'usage', scope: 'machine', detail: 'the weekly usage limit until 2026-12-17 06:00 UTC holds every spawn and resume, until it lifts' };
+  const maint = { cause: 'maintenance', scope: 'machine', detail: 'the maintenance window holds every spawn' };
+  t('DS-1754 a held ticket names its hold', spawnHeld({ tickets: { 'DS-1': heldTicket } }, 'DS-1', null), `DS-1 is ${reason}`);
+  t('DS-1754 a usage limit or the maintenance window names itself for every ticket', [spawnHeld({ pass: { hold: usage } }, 'DS-1', null), spawnHeld({ pass: { hold: maint } }, 'DS-9', null)], [usage.detail, maint.detail]);
+  t('DS-1754 the usage pace, a timed spawn hold, the memory gate and the test lock excuse nothing', [
+    spawnHeld({ pass: { hold: { cause: 'usage', detail: '7-day usage ahead of pace holds every spawn' } } }, 'DS-1', null),
+    spawnHeld({ pass: { hold: { cause: 'spawn-hold', detail: 'a timed spawn hold holds every spawn on this computer until 10:00' } } }, 'DS-1', null),
+    spawnHeld({ pass: { hold: { cause: 'memory', numbers: { availGB: 2, minAvailGB: 4 } } } }, 'DS-1', null),
+    spawnHeld({ pass: { hold: { cause: 'test-lock', tickets: ['DS-1'] } } }, 'DS-1', null)], [null, null, null, null]);
+  t('DS-1754 a ticket parked on its own question is not held, and no key reads nothing', [spawnHeld({ tickets: { 'DS-1': { state: 'parked', park: { kind: 'question', question: 'which copy?' } } } }, 'DS-1', null), spawnHeld({ pass: { hold: usage } }, null, null)], [null, null]);
+  t('DS-1754 the cap set by hand still names the tickets it refused, and only those', [spawnHeld({ pass: { hold: atCap('DS-1') } }, 'DS-1', { value: '1 / 1', why: 'override: set by hand with desk-env machine set' }), spawnHeld({ pass: { hold: atCap('DS-1') } }, 'DS-2', { value: '1 / 1', why: 'override: set by hand with desk-env machine set' })], [words, null]);
+  // The fix-try row, read from each batch's queue as liveContext reads it.
+  const queues = (byBatch) => (b, key) => spawnHeld(byBatch[b ?? ''], key, null);
+  log(null, `== 2026-12-12T20:50:00Z pass: exit 0\n${fixCall('DS-30', 30)}`);
+  prStates[30] = 'OPEN';
+  t('DS-1754 a fix try requeued 3h ago with nothing holding it is a stopped flow', row(queues({}), 'fix-try').state, 'never');
+  const tHeld = row(queues({ '': { tickets: { 'DS-30': heldTicket } } }), 'fix-try');
+  t('DS-1754 while its ticket is held the fix-try promise reads as working, naming the hold, and owes nothing', [tHeld.state, tHeld.why.startsWith(`DS-30 is ${reason}, so nothing has started for it: called for 3h ago`), tHeld.due], ['n/a', true, undefined]);
+  t('DS-1754 so it does while a usage limit holds every spawn', row(queues({ '': { pass: { hold: usage } } }), 'fix-try').state, 'n/a');
+  t('DS-1754 a hold in another batch excuses nothing', row(queues({ b9: { tickets: { 'DS-30': heldTicket }, pass: { hold: usage } } }), 'fix-try').state, 'never');
+  t('DS-1754 another ticket held leaves it broken', row(queues({ '': { tickets: { 'DS-31': heldTicket } } }), 'fix-try').state, 'never');
+  log(null, `== 2026-12-12T20:50:00Z pass: exit 0\n${fixCall('DS-30', 30)}== 2026-12-12T21:00:00Z pass: exit 0\nspawned: DS-30 port=3101 db=none model=default (fix try 1 of 6 on PR #30); preflight $0.05, 11 turn(s)\n`);
+  t('DS-1754 once the hold lifts and the try spawns, the row is ok', row(queues({}), 'fix-try').state, 'ok');
   log(null, quiet);
 }
 
