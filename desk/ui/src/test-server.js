@@ -5,6 +5,19 @@ import { vi } from 'vitest';
 
 export const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
+// resources.js idbStore's methods over two Maps, as the tests' IndexedDB; `s` holds each saved answer.
+export function memoryStore() {
+  const s = new Map(), m = new Map();
+  return {
+    s,
+    all: async () => [...s].map(([hash, json]) => ({ hash, json })),
+    meta: async () => [...m].map(([hash, x]) => ({ hash, ...x })),
+    put: async (rows) => { for (const r of rows) { s.set(r.hash, r.json); m.set(r.hash, { at: r.at, size: r.size }); } },
+    del: async (hashes) => { for (const h of hashes) { s.delete(h); m.delete(h); } },
+    clear: async () => { s.clear(); m.clear(); },
+  };
+}
+
 // A server that answers setup and `snapshot`, and whose `send(event, data)` is the server emitting a change.
 export function stubServer(snapshot) {
   const s = { streams: [] };

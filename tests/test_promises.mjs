@@ -5,6 +5,7 @@
 // GitHub reader, and reports ok, late, never, n/a and unread; findingsFor() adds one finding per broken
 // flow no open ticket covers, with an id stable across runs. watchTick() (DS-1465) checks them hourly:
 // one needs-you item and one serious finding per flow that stopped, cleared and commented once it is back.
+import { handCapRefused } from '../desk/bin/hand-cap.mjs';
 import {
   FLOWS,
   check,
@@ -922,6 +923,86 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t('DS-1616 AC1 an issue ticket\'s merged PR titled #<n> settles its leftovers', one().state, 'n/a');
   prs = [merged, issuePr('fix(evidence): #120 another issue')];
   t('DS-1616 AC1 a merged PR naming #<n0> does not', one().state, 'never');
+}
+
+// DS-1647: a flow that needs a spawn, while a machine worker cap set by hand leaves no slot, reads that
+// cap as its cause, not a stopped flow.
+{
+  const st = join(S, '1647', 'state');
+  mkdirSync(st, { recursive: true });
+  writeFileSync(join(st, 'supervisor.log'), '== 2026-12-12T20:50:00Z pass: exit 0\nadvanced: DS-1 handed off at Stage 4: queued for a fresh session from Stage 4b\n');
+  const words = 'the machine\'s worker cap (autopilot-concurrency) is 1 / 1, set by hand: "override: set by hand with desk-env machine set"';
+  const prStates = {};
+  const cctx = (capHeld) => ({ dirs: { state: st }, platform: 'linux', wsl: false, ghRepo: 'o/r', gh: (args) => (args[0] === 'pr' && args[1] === 'view' ? (prStates[args[2]] ? { state: prStates[args[2]] } : null) : []),
+    row: (id) => (id === 'batches-run-by' ? 'supervisor' : null), machine: () => null, perm: () => 'yes', lever: () => false, capHeld });
+  const at = Date.parse('2026-12-12T23:54:00Z');
+  const row = (capHeld, id = 'handoff-spawn') => check([flow(id)], cctx(capHeld), at)[0];
+  // The cap's hold as the pass records it for each batch ('' the standing one), read as liveContext reads it.
+  const atCap = (...tickets) => ({ cause: 'machine', scope: 'machine', detail: 'machine budget: 1 of the machine\'s 1 worker(s) running across every repo: the machine is at its cap, so nothing starts this pass', tickets });
+  const asked = [];
+  const holds = (byBatch) => (b, key) => { asked.push([b, key]); return handCapRefused(byBatch[b ?? ''], key, { value: '1 / 1', why: 'override: set by hand with desk-env machine set' }); };
+  const log = (batch, text) => { const dir = batch ? join(st, 'batches', batch) : st; mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'supervisor.log'), text); };
+  const quiet = '== 2026-12-11T20:50:00Z pass: exit 0\n';
+  t('DS-1647 a handed-off worker not spawned for 3h with no cap held is a stopped flow', row(() => null).state, 'never');
+  const held = row(holds({ '': atCap('DS-1') }));
+  t('DS-1647 while a cap set by hand refuses its ticket a slot it is n/a, naming the cap, and owes nothing', [held.state, held.why.startsWith(`${words}, and it leaves no slot to start one: called for 3h ago`), held.due], ['n/a', true, undefined]);
+  t('DS-1647 the hold read is the standing batch\'s, whose log holds the call, for the call\'s ticket', asked, [[null, 'DS-1']]);
+  t('DS-1647 every flow that needs a spawn names the ticket each call is for', FLOWS.filter((f) => f.spawns).map((f) => [f.id, f.spawns, f.trigger.pattern.includes('(?<key>')]),
+    [['handoff-spawn', true, true], ['worker-resume', true, true], ['capture-try', true, true], ['fix-try', true, true]]);
+  t('DS-1647 one that does not is malformed', rowErrors({ ...flow('handoff-spawn'), trigger: { kind: 'log', path: 'p', pattern: 'handed off' } }), ['handoff-spawn: a flow that spawns needs a log trigger naming each call\'s ticket, (?<key>...)']);
+  const keysOf = (id, line) => [...line.matchAll(new RegExp(flow(id).trigger.pattern, 'g'))].map((m) => m.groups.key);
+  t('DS-1647 each call on a joined line names its own ticket', [
+    keysOf('handoff-spawn', 'advanced: DS-1 → 7/9 | DS-1 handed off at the end of Stage 6: queued for a fresh session from Stage 7 | DS-2 handed off partway through Stage 3 on context (81% used; handoff-threshold 80): queued for a fresh session from Stage 3'),
+    keysOf('worker-resume', 'advanced: DS-1 killed before it finished (exit 137): queued to resume | DS-2 stopped for a planned reboot (asked at 10:00): queued to resume in its own session after the restart'),
+    keysOf('capture-try', 'capture try: DS-3 requeued for PR #12 — 1 screenshot(s) not taken: after.png'),
+    keysOf('fix-try', 'advanced: fix try 2 of 6 (escalated: rebuild on the base): DS-4 sent for PR #12 — the red check "tests"')], [['DS-1', 'DS-2'], ['DS-1', 'DS-2'], ['DS-3'], ['DS-4']]);
+  // The machine cap never gates a cloud start or a send to a live cloud session, so a
+  // hold that refused other tickets a slot, and not this call's, leaves the flow broken.
+  t('DS-1647 a hold at the cap that does not name the call\'s ticket leaves it broken', [row(holds({ '': atCap('DS-9') })).state, row(holds({ '': atCap() })).state, row(holds({ '': { cause: 'machine', scope: 'machine', detail: 'the machine is at its cap' } })).state], ['never', 'never', 'never']);
+  t('DS-1647 nor does a hold that is not the cap, though it names the ticket', row(holds({ '': { cause: 'test-lock', tickets: ['DS-1'] } })).state, 'never');
+  // Two calls on one line: the cap accounts for the flow only where it refused both.
+  log(null, '== 2026-12-12T20:50:00Z pass: exit 0\nadvanced: DS-1 handed off at Stage 4: queued for a fresh session from Stage 4b | DS-2 handed off at Stage 6: queued for a fresh session from Stage 7\n');
+  t('DS-1647 a call the cap did not refuse beside one it did is a flow that stopped', [row(holds({ '': atCap('DS-1') })).state, row(holds({ '': atCap('DS-1', 'DS-2') })).state], ['never', 'n/a']);
+  // ... and a cap hold in one batch does not excuse a flow another batch owes.
+  log(null, quiet);
+  log('b2', '== 2026-12-12T20:50:00Z pass: exit 0\nadvanced: DS-1 handed off at Stage 4: queued for a fresh session from Stage 4b\n');
+  t('DS-1647 a cap that held only another batch leaves the owing batch\'s flow broken', row(holds({ b1: atCap('DS-1'), '': atCap('DS-1') })).state, 'never');
+  t('DS-1647 a cap that held the owing batch reads n/a', row(holds({ b2: atCap('DS-1') })).state, 'n/a');
+  log(null, '== 2026-12-12T19:50:00Z pass: exit 0\nadvanced: DS-7 handed off at Stage 4: queued for a fresh session from Stage 4b\n');
+  t('DS-1647 an older call another batch still owes keeps it broken, whatever the cap held in the newest call\'s', row(holds({ b2: atCap('DS-1') })).state, 'never');
+  t('DS-1647 until the cap refused that one too, in its own batch', row(holds({ b2: atCap('DS-1'), '': atCap('DS-7') })).state, 'n/a');
+  log(null, quiet); log('b2', quiet);
+
+  // A per-PR flow is excused by the batch of the call that keeps it broken, never by
+  // the batch of a newer call that settled.
+  const fixCall = (key, pr) => `fix try 1 of 6: ${key} requeued for PR #${pr} — review not clean: 1 P0\n`;
+  log('a', `== 2026-12-12T21:00:00Z pass: exit 0\n${fixCall('DS-10', 10)}`);
+  log('b', `== 2026-12-12T20:00:00Z pass: exit 0\n${fixCall('DS-20', 20)}`);
+  Object.assign(prStates, { 10: 'MERGED', 20: 'OPEN' });
+  asked.length = 0;
+  const f1 = row(holds({ a: atCap('DS-10', 'DS-20') }), 'fix-try');
+  t('DS-1647 a newer call whose PR merged, in a batch the cap held, does not excuse the open call another batch owes', [f1.state, /^called for 4h ago/.test(f1.why), asked], ['never', true, [['b', 'DS-20']]]);
+  t('DS-1647 thecap that refused the open call\'s own ticket, in its own batch, does', row(holds({ b: atCap('DS-20') }), 'fix-try').state, 'n/a');
+  log('a', `== 2026-12-12T21:00:00Z pass: exit 0\n${fixCall('DS-10', 10)}== 2026-12-12T21:03:00Z pass: exit 0\ndone: DS-10: its fix try 1 of 6 on PR #10 was not spawned, head moved: the try is finished and the ticket done on its PR again\n`);
+  prStates[10] = 'OPEN';
+  t('DS-1647 nor does a newer call the pass ended with no worker', row(holds({ a: atCap('DS-10', 'DS-20') }), 'fix-try').state, 'never');
+  // Two open calls: the cap accounts for the flow only where it refused each in its own batch.
+  log('a', `== 2026-12-12T21:00:00Z pass: exit 0\n${fixCall('DS-10', 10)}`);
+  const two = row(holds({ a: atCap('DS-10') }), 'fix-try');
+  t('DS-1647 an open call the cap refused does not hide an older open one it did not, which the row is timed by', [two.state, /^called for 4h ago/.test(two.why)], ['never', true]);
+  const both = row(holds({ a: atCap('DS-10'), b: atCap('DS-20') }), 'fix-try');
+  t('DS-1647 both refused, each in its own batch, reads n/a from the newest', [both.state, both.why.startsWith(`${words}, and it leaves no slot to start one: called for 3h ago`), both.due], ['n/a', true, undefined]);
+  // A fix try sent to its ticket's live cloud session takes no local slot, so the pass's hold never
+  // names it, whatever the repo's location rows read: it stays broken beside tickets the cap did refuse.
+  log('b', quiet);
+  t('DS-1647 a try the pass refused no local slot (one sent to its live cloud session) is a stopped flow, though the cap held its batch', row(holds({ a: atCap('DS-11', 'DS-12') }), 'fix-try').state, 'never');
+  t('DS-1647 thesame for a capture try', (() => { log('a', '== 2026-12-12T21:00:00Z pass: exit 0\ncapture try: DS-10 requeued for PR #10 — 1 screenshot(s) not taken: after.png\n'); return [row(holds({ a: atCap('DS-11') }), 'capture-try').state, row(holds({ a: atCap('DS-10') }), 'capture-try').state]; })(), ['never', 'n/a']);
+  log('a', quiet);
+  // The same owed call, with and without the flow's `spawns` mark: only the mark lets the cap excuse it.
+  log(null, '== 2026-12-12T20:50:00Z pass: exit 0\nadvanced: DS-1 handed off at Stage 4: queued for a fresh session from Stage 4b\n');
+  const noSpawn = { ...flow('handoff-spawn'), spawns: false };
+  t('DS-1647 a flow that needs no spawn is broken as before, whatever the cap', [check([noSpawn], cctx(() => words), at)[0].state, row(() => words).state], ['never', 'n/a']);
+  log(null, quiet);
 }
 
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }
