@@ -9,7 +9,7 @@ import { heldFile } from './build-memo.mjs';
 import { cutText } from './cut-text.mjs';
 import { fileHolder } from './dir-lock.mjs';
 import * as E from './desk-env.mjs';
-import { IDLE_RECHECK_MS, epicBatch, personStep, personStepPark, prStatusOf, readQueue, ticketFinished, triageGate } from './batch-state.mjs';
+import { IDLE_RECHECK_MS, epicBatch, personStep, personStepPark, prStatusOf, readQueue, readQueueSeen, ticketFinished, triageGate } from './batch-state.mjs';
 import { archivedOf, everyTicket, owesReopen } from './queue-store.mjs';
 import { batchIdentity } from './stuck-time.mjs';
 
@@ -56,7 +56,7 @@ export const liveBase = (b, q, home) => (Object.keys(q?.tickets ?? {}).length &&
 export function lightLooped(base, batches, home) {
   if (base === home || E.PRODUCTION_BRANCH.test(base)) return false;
   try {
-    return batches.filter((b) => existsSync(b.queue)).every((b) => liveBase(b, readQueue(b.queue), home) !== base);
+    return batches.filter((b) => existsSync(b.queue)).every((b) => liveBase(b, readQueueSeen(b.queue), home) !== base);
   } catch { return false; }
 }
 
@@ -93,7 +93,7 @@ export const allBatches = (slug) => {
 // whose PR merged, queue-store.mjs archiveDone), each with its key.
 export function repoTickets(slug, batches = allBatches(slug)) {
   return batches.flatMap((b) => {
-    try { return Object.entries(everyTicket(readQueue(b.queue))).map(([key, t]) => ({ ...t, key: t?.key ?? key })); } catch { return []; }
+    try { return Object.entries(everyTicket(readQueueSeen(b.queue))).map(([key, t]) => ({ ...t, key: t?.key ?? key })); } catch { return []; }
   });
 }
 
@@ -150,7 +150,7 @@ export const repoBatchKeys = (slug, queues = []) => batchKeys(slug, queues);
 // batches is a broken invariant, and refused naming both rather than picking one.
 // A batch holding it live wins over one holding it archived (queue-store.mjs), done there before.
 export function batchHolding(key, slug = E.repoSlug()) {
-  const holding = holdersOf(listBatches(slug).filter((b) => existsSync(b.queue)).map((b) => ({ b, q: readQueue(b.queue) })), key);
+  const holding = holdersOf(listBatches(slug).filter((b) => existsSync(b.queue)).map((b) => ({ b, q: readQueueSeen(b.queue) })), key);
   if (holding.length > 1) {
     throw new E.DeskConfigError(`desk: ${key} is in more than one batch (${holding.map(label).join(', ')}). A ticket belongs to one batch; remove it from the others.`);
   }
@@ -330,10 +330,10 @@ export const finishedOnRecord = (q) => finishedBy(q, (t) => !ticketFinished(t));
 // finished, as `isFinished` judges. `defaultBase()` names the base of a batch that sets none.
 export function otherRunningBatches(slug, own, defaultBase, isFinished = finished) {
   return listBatches(slug).filter((b) => resolve(b.queue) !== resolve(own) && existsSync(b.queue)).flatMap((b) => {
-    try { const q = readQueue(b.queue); return isFinished(q) ? [] : [{ ...b, base: q.base ?? defaultBase() }]; } catch { return []; }
+    try { const q = readQueueSeen(b.queue); return isFinished(q) ? [] : [{ ...b, base: q.base ?? defaultBase() }]; } catch { return []; }
   });
 }
-const peek = (b) => { try { return { q: readQueue(b.queue) }; } catch (e) { return { unreadable: e.message }; } };
+const peek = (b) => { try { return { q: readQueueSeen(b.queue) }; } catch (e) { return { unreadable: e.message }; } };
 const where = (b) => (b.name ? `batch ${b.name}` : 'the standing batch');
 
 // The tracker a repo's keys name tickets in: its §4 Jira site, where §4 Tracker is jira, else null. A

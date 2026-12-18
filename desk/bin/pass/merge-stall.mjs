@@ -15,7 +15,9 @@
 // loop that logged one, kept whether the line reached the log or was left out as a repeat (merge-driver.sh
 // said): `at` is when it last wrote one. A record older than STALL_MS is a PR the driver no longer looks
 // at, so nothing in it accounts for the PR. With no record kept at all (`said` null: no driver running
-// here), the driver's log, oldest first, stands in for it: its latest line naming the PR.
+// here), the driver's log, oldest first, stands in for it: its latest line naming the PR, past any
+// saying only that its verdict was reused. A ready PR a loop does not try (a red base, merges paused, a
+// merge first) gets a line saying so (merge-driver.sh untried), so its record stays fresh.
 import { prStatusOf, namedFirst, recordedPrs } from '../batch-state.mjs';
 import { prNames } from '../recoveries.mjs';
 import { finishingTry, syncTryNext } from '../spawn-order.mjs';
@@ -29,6 +31,10 @@ const ACCOUNTED = /\bMERGED\b|\bHELD\b|\bNOT merged\b|\bnot merging\b|\bcould no
 // A loop's line that holds every PR, naming none.
 const LOOP_HOLD = /\bHOLDING on red\b|\bmerges paused: |\bbase unreadable on\b|\bcould not list (the open )?PRs\b|\bthe open PRs are unread this (loop|sweep)\b|\bgh is signed out\b|Z held: |\bGitHub reads are held for the budget\b/;
 const LOOP_TAIL = 40;
+// A loop's line that its kept verdict still stands (merge-driver.sh try_pr): it says nothing of the
+// outcome, which the driver logged when it first read that verdict and leaves out as a repeat after, so
+// the PR's last line in the log is the one before it.
+const REUSED = /\bverdict reused at [0-9a-f]{9}\b.*\bno gate reads$/;
 // The head a driver line is about ("#5 red at 1a2b3c4d5 …"): a line about another head accounts for none.
 const ofHead = (line, head) => { const m = /\bat ([0-9a-f]{9})\b/.exec(line); return !m || head.startsWith(m[1]); };
 const accounts = (lines, head) => lines.some((l) => ACCOUNTED.test(l) && ofHead(l, head));
@@ -79,7 +85,8 @@ export function mergeStalls({ tickets, prs = [], base = null, said = null, seen 
     const since = was?.head === s.head && Number.isFinite(was.since) ? was.since : now;
     next[pr] = { head: s.head, since };
     if (now - since < STALL_MS || holdingAll || syncing(t, s.head, now)) continue;
-    const logged = lines.findLast((l) => new RegExp(`#${pr}(?![0-9])`).test(l)) ?? null;
+    const named = new RegExp(`#${pr}(?![0-9])`);
+    const logged = lines.findLast((l) => named.test(l) && !REUSED.test(l)) ?? lines.findLast((l) => named.test(l)) ?? null;
     const rec = said?.[pr];
     const fresh = rec && Number.isFinite(rec.at) && now - rec.at < STALL_MS ? rec.lines ?? [] : null;
     if (said == null ? logged && accounts([logged], s.head) : fresh && accounts(fresh, s.head)) continue;
@@ -91,16 +98,20 @@ export function mergeStalls({ tickets, prs = [], base = null, said = null, seen 
 // The sync tries of the PR next to merge (spawn-order.mjs syncTryNext) that could start and have waited
 // STALL_MS since the driver asked for them (`base_sync.at`): -> [{ key, pr, since, line }]. `holders` names
 // what fills the slots (none where one is free); a ticket of `tickets` is said with its stage. `heldBy(t)`
-// is what else holds `t`, or null. Such a wait accounts for its PR: it is no stall of the driver's.
-export function syncWaits({ tickets, holders = [], heldBy = () => null, now = Date.now() }) {
+// is what else holds `t`, or null. `busyBy(t)` is why this pass passed `t` over for its worktree (pass.mjs
+// busyWorktree), or null: that is then the cause, and the slots, which it would not have taken, are not
+// named. Such a wait accounts for its PR: it is no stall of the driver's.
+export function syncWaits({ tickets, holders = [], heldBy = () => null, busyBy = () => null, now = Date.now() }) {
   const byKey = new Map(tickets.map((t) => [t.key, t]));
   const named = (h) => { const st = byKey.get(h)?.stage; return st == null ? h : `${h} (Stage ${String(st).split('/')[0]})`; };
-  const fills = holders.length ? `${holders.map(named).join(', ')} ${holders.length === 1 ? 'holds' : 'hold'} the slots` : null;
+  const slotsBy = holders.length ? `${holders.map(named).join(', ')} ${holders.length === 1 ? 'holds' : 'hold'} the slots` : null;
   return tickets.filter((t) => readyToStart(t) && syncTryNext(t)).flatMap((t) => {
     const since = Date.parse(t.base_sync.at);
     if (!(now - since >= STALL_MS)) return [];
     const held = heldBy(t);
-    const why = [fills, held].filter(Boolean).join('; ') || 'this pass did not start it';
+    const busy = busyBy(t);
+    const fills = busy ? null : slotsBy;
+    const why = [busy && `its worktree is in use (${busy})`, fills, held].filter(Boolean).join('; ') || 'this pass did not start it';
     return [{ key: t.key, pr: t.fix.pr, since, line: `merge stall: PR #${t.fix.pr} (${t.key}) is next to merge, and its sync try has waited ${Math.floor((now - since) / 60_000)} minutes to start: ${why}${fills && !held ? '; it takes the next one free' : ''}` }];
   });
 }

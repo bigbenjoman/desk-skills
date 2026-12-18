@@ -66,7 +66,7 @@ check "DS-1213 AC2: the loop keeps the runner once, by its labels, with the run 
 jq --arg s 1304130413041304130413041304130413041304 '."1304" = {head: "fix/base-red-main-20261121090000", base: "main", sha: $s, state: "open", draft: false, checks: [["test", "FAILURE", 9340, 9340]]}' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
 red_main; dloop
 check "DS-1213 AC2: a loop on a red base, reading only its repair, keeps the runner's record" \
-  'echo "$out" | grep -q "#1304 red" && ! echo "$out" | grep -q "#1302 " && jq -e ".runners[0].runs[0].pr == 1302" "$T/state/offline-runners.json" >/dev/null'
+  'echo "$out" | grep -q "#1304 red" && ! echo "$out" | grep "#1302 " | grep -qv "#1302 not merging it this loop: main is red" && jq -e ".runners[0].runs[0].pr == 1302" "$T/state/offline-runners.json" >/dev/null'
 jq 'del(."1304")' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
 # Red with no repair ready, the loop reads no PR: the record is kept, its time refreshed, so the
 # needs-you item stays live (an older `at` would let base-red's 30-minute expiry drop it).
@@ -74,7 +74,7 @@ jq --arg a "$(ago 25)" '.at = $a' "$T/state/offline-runners.json" > "$T/rec.tmp"
 was_at=$(jq -r .at "$T/state/offline-runners.json")
 dloop
 check "DS-1213 AC2: a red base with no repair ready keeps the record live, its runs and a fresh time" \
-  '! echo "$out" | grep -q "#1302 " && jq -e --arg w "$was_at" ".at > \$w and .runners[0].runs[0].pr == 1302" "$T/state/offline-runners.json" >/dev/null'
+  '! echo "$out" | grep "#1302 " | grep -qv "#1302 not merging it this loop: main is red" && jq -e --arg w "$was_at" ".at > \$w and .runners[0].runs[0].pr == 1302" "$T/state/offline-runners.json" >/dev/null'
 touch "$T/base.broken"; jq --arg a "$(ago 25)" '.at = $a' "$T/state/offline-runners.json" > "$T/rec.tmp" && mv "$T/rec.tmp" "$T/state/offline-runners.json"
 was_at=$(jq -r .at "$T/state/offline-runners.json")
 dloop; rm -f "$T/base.broken"

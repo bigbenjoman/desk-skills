@@ -128,7 +128,11 @@
 #                                            never land untried together. Under §4
 #                                            Re-check on a newer base: unset or `any` by default, `none` to
 #                                            merge as it stands, or a scope command whose empty suite list
-#                                            for that base change merges it without. Each update of a
+#                                            for that base change merges it without. Where the base's
+#                                            protection does not require an up-to-date branch, a base
+#                                            change touching none of the PR's own files merges it behind,
+#                                            and only one it overlaps updates it (recheck_current);
+#                                            unreadable counts as required. Each update of a
 #                                            branch from the base is recorded on its ticket as `recheck`,
 #                                            merge-stages.mjs's re-check stage
 #   - UNKNOWN past the limit                 no mergeability answer (a wedged merge ref): updated once with
@@ -2096,21 +2100,39 @@ NODE
   return 1
 }
 
+# BASE_UPTODATE: yes where $BASE_BRANCH's protection (a ruleset's strict_required_status_checks_policy, or
+# classic protection's strict) requires an up-to-date branch, no where it does not, unknown where it
+# cannot be read (drift-asks.mjs liveUpToDate); empty until recheck_current first needs it in a loop.
+BASE_UPTODATE=""
+
 # recheck_current <n> <sha> <key> -> 0 when the base gained nothing since #n's checks ran on their merge
 # commit, or §4 Re-check on a newer base exempts what it gained (base-sync.mjs prRecheck), or the row is
 # `none`. Otherwise it is updated as a stale PR is, so two PRs green alone are never merged untried
 # together: the first to merge makes the next one's checks stale, and it merges once green at the head
 # the update gives it. A base that could not be read holds the merge.
+# Where the base's protection does not require an up-to-date branch (BASE_UPTODATE no), a base change
+# touching none of #n's own files merges it behind, as GitHub allows, rather than sending it round sync
+# tries a base moving faster than its CI never lets it finish; one its files overlap gets one
+# more, whatever the scope command says. Required, or unreadable, it is updated as before. The protection is read only once the base is
+# found to have moved, and once per loop.
 recheck_current(){
-  local r res files since
-  r=$(node --input-type=module - "$DESK_RUN_BIN/base-sync.mjs" "$DESK_REPO_ROOT" "$BASE_BRANCH" "$1" "$2" "$SD" <<'NODE'
+  local r res files since up
+  r=$(node --input-type=module - "$DESK_RUN_BIN/base-sync.mjs" "$DESK_RUN_BIN/drift-asks.mjs" "$DESK_REPO_ROOT" "$BASE_BRANCH" "$1" "$2" "$SD" "$REPO" "$BASE_UPTODATE" <<'NODE'
 import { pathToFileURL } from 'node:url';
-const [mod, repo, base, pr, head, cache] = process.argv.slice(2);
+const [mod, drift, repo, base, pr, head, cache, ghRepo, known] = process.argv.slice(2);
 const { prRecheck, RECHECK_SLACK_SECS } = await import(pathToFileURL(mod).href);
 const slack = Number(process.env.MERGE_DRIVER_RECHECK_SLACK_SECS || RECHECK_SLACK_SECS);
-console.log(JSON.stringify(prRecheck({ repo, cache, dir: `${cache}/recheck-${pr}-checkout`, base, pr, head, slack })));
+let up = known || null;
+const { liveUpToDate } = up ? {} : await import(pathToFileURL(drift).href);
+const behind = () => {
+  if (!up) { const v = liveUpToDate(ghRepo, undefined, base); up = v === true ? 'yes' : v === false ? 'no' : 'unknown'; }
+  return up === 'no';
+};
+const r = prRecheck({ repo, cache, dir: `${cache}/recheck-${pr}-checkout`, base, pr, head, slack, behind });
+console.log(JSON.stringify({ ...r, ...(up ? { up_to_date: up } : {}) }));
 NODE
 ) || r='{"result":"error","why":"the read could not be started"}'
+  up=$(printf '%s' "$r" | jq -r '.up_to_date // empty' 2>/dev/null); [ -n "$up" ] && BASE_UPTODATE="$up"
   res=$(printf '%s' "$r" | jq -r '.result // "error"' 2>/dev/null)
   files=$(printf '%s' "$r" | jq -r '(.files // []) | if length > 3 then (.[:3] | join(", ")) + " and \(length - 3) more" else join(", ") end' 2>/dev/null)
   since=$(printf '%s' "$r" | jq -r '(.since // "")[:9]' 2>/dev/null)
@@ -2119,10 +2141,13 @@ NODE
     exempt)
       log "#$1 $BASE_BRANCH changed $files since its checks ran at $since, which no suite of its reads (§4 Re-check on a newer base) — no re-check"
       blocked_clear "$3" "stale checks:"; return 0 ;;
+    behind)
+      log "#$1 green at ${2:0:9}; $BASE_BRANCH changed $files since its checks ran at $since, none of them a file it changes, and $BASE_BRANCH need not be up to date to merge — merging it behind, no sync try"
+      blocked_clear "$3" "stale checks:"; return 0 ;;
     stale) ;;
     *) log "#$1 could not tell whether $BASE_BRANCH moved since its checks ran: $(printf '%s' "$r" | jq -r '.why // "no result"' 2>/dev/null) — not merging it this loop"; return 1 ;;
   esac
-  local why; why=$(printf '%s' "$r" | jq -r 'if .scope_why then "; the scope command could not exempt it: \(.scope_why)" else "" end' 2>/dev/null)
+  local why; why=$(printf '%s' "$r" | jq -r '(if (.overlap // []) | length > 0 then "; it changes \(.overlap | if length > 3 then (.[:3] | join(", ")) + " and \(length - 3) more" else join(", ") end) too, so it is not merged behind" else "" end) + (if .scope_why then "; the scope command could not exempt it: \(.scope_why)" else "" end)' 2>/dev/null)
   # Only the next in order is updated, as a BEHIND PR is: each merge would make every other one stale again.
   if [ "$UPDATE_PERM" = yes ] && [ "$NEXT_PR" != "$1" ]; then
     log "#$1 green at ${2:0:9}, but $BASE_BRANCH changed $files since its checks ran at $since, and it is not next in order (${NOT_NEXT:-#$NEXT_PR is first}) — HELD, not updated this loop"
@@ -2816,6 +2841,19 @@ held_pause(){
   if [ -n "${MERGE_DRIVER_ONE_LOOP:-}" ]; then pause 120
   else busy_pause "$SEEN" "$LOOP_MARK" "${DESK_EXITS_DIR:-$SD/no-exits}" "$SD/wake"; fi
 }
+# untried <why> <ready lines>: each ready PR this loop does not try (a red, unreadable or paused base, or
+# a merge that ended the loop first) is held for <why>, in a line of its own. Said like any PR's line, it
+# reaches the log once and the PR's record every loop, so the pass reads a held PR, not one left out
+# (pass/merge-stall.mjs).
+untried(){
+  local n _rest
+  while IFS="$TAB" read -r n _rest; do
+    [ -n "$n" ] && log "#$n not merging it this loop: $1"
+  done <<EOF_UNTRIED
+$2
+EOF_UNTRIED
+  return 0
+}
 # After a loop with no ready PR the wait backs off (merge-driver-lib.sh idle_pause), and ends early once
 # a worker exits or the pass takes a PR out of draft ($SD/wake), so a long pause never holds back a new PR.
 # With mirror reads on it has no timer while the base is not red: it waits for the GitHub mirror to record a
@@ -2929,18 +2967,20 @@ while true; do
   # It comes before a held base's pause, which backs off: every batch reads the same runner.json, so
   # while a runner is missing no batch's held base stretches the sweep's pause past 120s.
   runner_out=$(jq -r 'select(.ok == false and (now - ((.checked // "") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // 0)) < 1800) | .why // "a self-hosted runner is missing"' "$(dirname "$DESK_EXITS_DIR")/runner.json" 2>/dev/null)
-  if [ -n "$runner_out" ]; then log "merges paused: $runner_out (health check; they resume once a runner is online)"; offline_record --keep; pause 120; continue; fi
+  if [ -n "$runner_out" ]; then log "merges paused: $runner_out (health check; they resume once a runner is online)"; untried "merges are paused: $runner_out" "$ready"; offline_record --keep; pause 120; continue; fi
   # A loop that reads no PR (the base unreadable, or red with no repair ready) keeps the offline-runner
   # record live as it stands too, so its needs-you item does not lapse while those PRs go unread. It
   # waits as a busy loop does, backing off while the base's state and the tickets it holds are unchanged.
-  if [ -n "$unread" ]; then offline_record --keep; held_pause; continue; fi
+  if [ -n "$unread" ]; then untried "$BASE_BRANCH is unreadable, so every merge waits until it can be read" "$ready"; offline_record --keep; held_pause; continue; fi
   if [ -n "$fixkey" ]; then
+    untried "$BASE_BRANCH is red, and only its repair merges until it is green" \
+      "$(printf '%s\n' "$ready" | awk -F'\t' -v ks="$fixkey" 'BEGIN { n = split(ks, a, " "); for (i = 1; i <= n; i++) ok[a[i]] = 1 } !($2 in ok)')"
     ready=$(printf '%s\n' "$ready" | awk -F'\t' -v ks="$fixkey" 'BEGIN { n = split(ks, a, " "); for (i = 1; i <= n; i++) ok[a[i]] = 1 } $2 in ok')
     if [ -z "$ready" ]; then offline_record --keep; held_pause; continue; fi
   fi
 
   REPAIRS=$(repaired_prs "$(printf '%s\n' "$list" | cut -f1 | paste -sd ' ' -)" </dev/null)
-  merged=""; CONFIRM_DUE=""; CONFIRM_PR=""; NEXT_PR=""
+  merged=""; CONFIRM_DUE=""; CONFIRM_PR=""; NEXT_PR=""; BASE_UPTODATE=""
   while IFS="$(printf '\t')" read -r n key kind; do
     [ -n "$n" ] || continue
     # stdin from /dev/null: nothing inside may eat the list this loop is reading.
@@ -2949,6 +2989,8 @@ while true; do
   done <<EOF_READY
 $ready
 EOF_READY
+  # The PRs after a merge wait for the next loop, which reads them at the new base.
+  [ -z "$merged" ] || untried "#$n merged first; it is read again on the next loop" "$(printf '%s\n' "$ready" | awk -F'\t' -v m="$n" 'after; $1 == m { after = 1 }')"
   sync_turns
   # A merge ends the loop before the PRs after it are read, and a red base reads its repair alone, so
   # either adds what it read to the record rather than replacing it.

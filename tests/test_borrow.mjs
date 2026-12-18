@@ -4,11 +4,24 @@
 // DESK_CONFIG_ROOT, with a fixture machine profile and the available memory injected; then the real
 // pass.mjs, with stub claude, gh, setup-worktree and spawn-worker, for the report, the spawn and two
 // passes racing for one slot. Nothing touches your real ~/.claude, ~/.config/desk or state.
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
+import {
+  spawn,
+  spawnSync,
+} from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -139,7 +152,10 @@ t('issue-1938 AC3 borrowing off with nothing to start, a high claim filling the 
   const path = process.env.PATH;
   mkdirSync(join(T, 'registry'), { recursive: true });
   process.env.PATH = `${join(T, 'registry')}:${path}`;
-  const registry = (list) => writeFileSync(join(T, 'registry', 'claude'), `#!/bin/sh\necho '${JSON.stringify(list)}'\n`, { mode: 0o755 });
+  // A new registry drops the answer kept from the last read (codex-worker.mjs REGISTRY_KEEP_MS), as
+  // that time passing would.
+  const { forgetWorkers } = await import(join(BIN, 'codex-worker.mjs'));
+  const registry = (list) => { writeFileSync(join(T, 'registry', 'claude'), `#!/bin/sh\necho '${JSON.stringify(list)}'\n`, { mode: 0o755 }); forgetWorkers(); };
   repo('acme__hi', { conc: '1 / 4', share: 1, ready: 1, priority: 'high' });
   repo('acme__c', { conc: '8 / 8', share: 8, running: 8 });
   registry([{ sessionId: 'live-1' }]);
@@ -763,6 +779,38 @@ t('DS-308 pass AC6: and prints no repo workers line', /repo workers/.test(out), 
   t('DS-1496 AC2 urgentOf reads the batch\'s own state directory', (() => { let seen = null; room(0, (dir) => { seen = dir; return false; }); return seen; })(),
     join(env.HOME, '.desk-autopilot', 'acme__a'));
   t('DS-1496 AC2 an urgent ticket in this batch keeps the slot against an ordinary one', room(1, () => false), 1);
+}
+
+// DS-1747: at a cap of 1, a feature batch whose supervisor went idle with every ticket done kept the only
+// slot for a base fix recorded due before it idled, while its promotion PR waited on a review gate only a
+// person's approval clears, so the standing batch's ready ticket never started.
+{
+  fresh();
+  repo('acme__a', { conc: '1 / 1', share: 1, ready: 1 });
+  const passAt = minsAgo(30);
+  const feature = (pass) => {
+    const f = batchOf('acme__a', 'F', { share: 1, baseFix: { start: { try: 1, passes: 3, since: minsAgo(200) }, running: null } });
+    writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, 'utf8')), tickets: { 'F-1': { key: 'F-1', state: 'done' } }, promotion: { pr: 4492 }, pass }));
+  };
+  const room = () => repoRoom(queuePath('acme__a'), { running: 0, wanted: 1, cap: 1 });
+  const ready = () => B.otherBatches({ self: queuePath('acme__a'), now: NOW }).find((o) => o.batch === 'F').ready;
+  feature({ at: passAt, idle_at: null });
+  t('DS-1747 a feature batch whose last pass was not idle still keeps its slot for its base fix', `${ready()} ${room().room}`, '1 0');
+  feature({ at: passAt, idle_at: passAt });
+  t('DS-1747 AC1 an idle feature batch counts 0 ready', ready(), 0);
+  r = room();
+  t('DS-1747 AC3 so at a cap of 1 the standing batch\'s ready ticket starts this pass', r.room, 1);
+  t('DS-1747 AC1 and no slot is kept for it', /kept for batch F/.test(r.line), false);
+  feature({ at: passAt, idle_at: minsAgo(90) });
+  t('DS-1747 AC1 an idle record from an earlier pass is not this pass\'s', ready(), 1);
+  const { checkTryRed } = await import(join(BIN, 'pass', 'base-gate.mjs'));
+  const { parseStateChecks } = await import(join(BIN, 'config-schema.mjs'));
+  const red = (names, stateChecks = parseStateChecks(null).checks) =>
+    checkTryRed(names.map((name) => ({ name, status: 'completed', conclusion: 'failure' })), { lists: { required: ['tests', ...names] }, stateChecks }).join();
+  t('DS-1747 AC2 a promotion PR red only on its approval gate has no check try due', red(['protected-path approval']), '');
+  t('DS-1747 AC2 nor on the desk-review verdict job, where §4 State checks is none', red(['desk-review verdict'], []), '');
+  t('DS-1747 AC2 nor on a review gate the repo names in §4 State checks', red(['🔐 Review gate'], parseStateChecks(['🔐 Review gate: approval']).checks), '');
+  t('DS-1747 AC2 a red check a worker can fix still gets one', red(['tests', 'protected-path approval']), 'tests');
 }
 
 console.log(fails ? `${fails} FAILED` : 'all borrow checks passed');
