@@ -825,7 +825,7 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   rmSync(`${LOG}.1`);
   t('DS-1614 a log with no notification line is still never', check(nflow, nctx, T)[0].state, 'never');
 
-  // DS-1688: the digest is machine-wide, so another repo's tick can send it while this repo's log says it was not sent.
+  // The digest is machine-wide, so another repo's tick can send it while this repo's log says it was not sent.
   const O = join(AP, 'acme__other');
   mkdirSync(join(O, 'batches', 'b1'), { recursive: true });
   writeFileSync(LOG, pass(Date.parse('2026-12-12T09:00:05Z'), 'notification: not sent, the last one already named digest:2026-12-12T09:00'));
