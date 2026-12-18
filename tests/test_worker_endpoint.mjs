@@ -8,6 +8,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSy
 import { spawn } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { scratch } from './scratch.mjs';
+import { TP_KIND, testRowEnv } from './endpoint-test-row.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -20,9 +21,6 @@ writeFileSync(configFile, goConfig('`kimi-k3.1-pro eu zero-retention` `other us 
 // DESK_OPENCODE_USAGE_URL: each start reads Go's usage meter, and nothing listens there, so none reaches OpenCode.
 Object.assign(process.env, { HOME: join(dir, 'home'), DESK_HOME: join(dir, 'deskhome'), DESK_USAGE_DIR: join(dir, 'usage'), DESK_CONFIG: configFile, DESK_OPENCODE_USAGE_URL: 'http://127.0.0.1:9/' });
 mkdirSync(process.env.HOME, { recursive: true });
-const { addDenies, endpointStartWhy, keyDenies, ledgerLine, runWorker, workerEndpoint } = await import('../desk/bin/worker-endpoint.mjs');
-const { liveEndpointDirs, runsDir } = await import('../desk/bin/endpoint-runs.mjs');
-const { goUse, readLedger, record } = await import('../desk/bin/bench-quota.mjs');
 const fx = JSON.parse(readFileSync(new URL('./fixtures/opencode-go-responses.json', import.meta.url), 'utf8'));
 const EP = 'opencode-go/kimi-k3.1-pro';
 
@@ -47,6 +45,12 @@ const upstreamLog = join(dir, 'upstream.jsonl');
 const upstream = spawn(process.execPath, [upstreamScript, portFile, upstreamLog, goodFile], { stdio: 'ignore' });
 for (let i = 0; i < 200 && !existsSync(portFile); i++) await new Promise((r) => setTimeout(r, 25));
 const port = readFileSync(portFile, 'utf8').trim();
+// A test-only endpoint subscription kind whose table row's endpoint is the stub's, with no
+// providers file entry, set before the first desk module reads the table.
+testRowEnv(`http://127.0.0.1:${port}/test/anthropic`);
+const { addDenies, endpointStartWhy, keyDenies, ledgerLine, runWorker, workerEndpoint } = await import('../desk/bin/worker-endpoint.mjs');
+const { liveEndpointDirs, runsDir } = await import('../desk/bin/endpoint-runs.mjs');
+const { goUse, readLedger, record } = await import('../desk/bin/bench-quota.mjs');
 
 // The stub claude: one Messages call through the proxy, then what it saw into its log, and its session
 // into its config folder, as claude keeps one there.
@@ -203,8 +207,11 @@ writeFileSync(ledger2, `${JSON.stringify({ id: 'w', account: `opencode-go:${EP}`
 t('DS-1277 AC8 a subscription whose monthly allowance is used up refuses the start, naming its reset', /^#6 Go Plus is at its monthly limit until /.test(endpointStartWhy(EP, { ...onSub, keyFile: keyFile2 }) ?? ''), true);
 t('DS-1277 AC8 and the worker does not start, a resume included', await start({ ...onSub, keyFile: keyFile2, session: 's6', configDir: join(dir, 'endpoint', 'DS-9', 's6'), resume: true }), 1);
 t('DS-1277 AC6 the other subscription\'s windows are its own', endpointStartWhy(EP, { ...onSub, keyFile }), null);
-t('DS-1277 a Go subscription\'s key is never paired with another provider\'s model', workerEndpoint('zai/glm-5', { providers, keyFile: keyFile2 }).why ?? null,
-  'zai/glm-5 is not an OpenCode Go model, so no OpenCode Go subscription\'s key is sent to zai');
+t('DS-1764 AC4 a key file for a provider with no table row is refused, naming the kinds that take one', workerEndpoint('zai/glm-5', { providers, keyFile: keyFile2 }).why ?? null,
+  `zai/glm-5 is on zai, which is no endpoint subscription's provider, so no subscription's key is sent to it: only opencode-go, ${TP_KIND} models take one`);
+const badProviders = join(dir, 'bad-providers.json');
+writeFileSync(badProviders, '{ not json');
+t('DS-1764 AC1 a providers file that is there but unreadable still refuses a Go start, never falling back to the table row', /^cannot read the providers file /.test(workerEndpoint(EP, { providers: badProviders, keyFile: keyFile2 }).why ?? ''), true);
 
 // DS-1452: the repo's config §3 opencode-go row decides which OpenCode Go models a start may send its
 // content to, a worker's, a review's (codex-exec.mjs runs it as `run`) and spawn-worker.sh's `deny`.
@@ -233,6 +240,38 @@ const denyRun = (cfg) => spawnSync(process.execPath, [new URL('../desk/bin/worke
 const denied = denyRun('other-only');
 t('DS-1452 AC3 spawn-worker.sh\'s deny refuses before launch, naming the model and the row', [denied.status, denied.stderr.trim()],
   [1, `worker-endpoint: ${EP}: config §3 opencode-go does not name kimi-k3.1-pro (it names other), so no repo content may be sent to it`]);
+
+// A worker on a subscription of any kind in the endpoint subscription table runs on that kind's
+// endpoint (the table row's, as the providers file has no entry for it) with that subscription's key,
+// under the §3 row named by the kind.
+const TP = `${TP_KIND}/glm-5.3`;
+const KEY3 = ['sk', 'test', 'tp', Math.random().toString(36).slice(2)].join('-');
+const keyFile3 = join(dir, 'keys', 'tp.key');
+writeFileSync(keyFile3, `${KEY3}\n`);
+chmodSync(keyFile3, 0o600);
+const GO_ROW = '| `opencode-go` | models | `no` | `kimi-k3.1-pro eu zero-retention` |\n';
+const rowsConfig = (name, rows) => { const f = join(dir, `${name}.md`); writeFileSync(f, `## 3. Permissions\n\n| Key | What | Recommended | Your setting |\n|---|---|---|---|\n${rows}`); return parseConfigFile(f); };
+const tpAllowed = rowsConfig('tp-allowed', `${GO_ROW}| \`${TP_KIND}\` | models | \`no\` | \`glm-5.3 eu zero-retention\` |\n`);
+const tpMissing = rowsConfig('tp-missing', GO_ROW);
+const ledger3 = join(dir, 'ledger-ds1764.jsonl');
+const onTp = { providers, ledger: ledger3, subs: [...subs, { tool: TP_KIND, name: 'tp', dir: keyFile3, folder: keyFile3, n: 8, plan: null, model: TP }], keyFile: keyFile3 };
+t('DS-1764 AC2 a start on the fixture provider\'s subscription, its row naming the model, may go ahead', endpointStartWhy(TP, { ...onTp, config: tpAllowed }), null);
+const upAt = readFileSync(upstreamLog, 'utf8').trim().split('\n').length;
+const code10 = await start({ ...onTp, model: TP, session: 's10', configDir: join(dir, 'endpoint', 'DS-9', 's10'), config: tpAllowed });
+const sentTp = readFileSync(upstreamLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+t('DS-1764 AC2 claude runs through the proxy against the table row\'s base URL with that subscription\'s key', [code10, sentTp.length - upAt, sentTp.at(-1)],
+  [0, 1, { url: '/test/anthropic/v1/messages', auth: `Bearer ${KEY3}` }]);
+t('DS-1764 AC2 on the model after the kind, with no Claude credential and never the key', [seen().model, seen().apiKey, seen().oauth, seen().env.includes(KEY3)], ['glm-5.3', null, null, false]);
+const tpLine = readLedger(ledger3);
+t('DS-1764 AC2 its spend is recorded under the kind\'s account and key file, with no limit desk reads', tpLine.map((e) => [e.account, e.keyFile, e.limit, !!e.ended]), [[`${TP_KIND}:${TP}`, keyFile3, null, true]]);
+t('DS-1764 AC2 and its key never goes to OpenCode\'s usage meter', tpLine[0]?.meter_before, { why: 'Test Provider has no usage meter desk reads' });
+t('DS-1764 AC3 a repo whose config has no row for the provider refuses the start, naming the row to add',
+  /^config §3 has no test-provider row, so no repo content may be sent to Test Provider: add one, `\| `test-provider` \| .* \| `<model> <eu\|us> zero-retention` \|`, naming glm-5\.3$/.test(endpointStartWhy(TP, { ...onTp, config: tpMissing }) ?? ''), true);
+const ranTp = readFileSync(claudeLog, 'utf8');
+t('DS-1764 AC3 and the worker does not start, before claude runs',
+  [await start({ ...onTp, model: TP, session: 's11', configDir: join(dir, 'endpoint', 'DS-9', 's11'), config: tpMissing }), readFileSync(claudeLog, 'utf8') === ranTp], [1, true]);
+t('DS-1764 a Go subscription\'s key is never sent with the fixture provider\'s model', endpointStartWhy(TP, { ...onTp, keyFile: keyFile2, config: tpAllowed }),
+  `${TP} is not an OpenCode Go model, so #6 Go Plus's key is not sent to ${TP_KIND}`);
 
 upstream.kill();
 rmSync(dir, { recursive: true, force: true });

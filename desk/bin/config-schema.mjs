@@ -426,19 +426,22 @@ export function parseCodexReview(items) {
 // Config §3 "opencode-go": the OpenCode Go models that may be sent repo content, one span each as
 // `<model> <eu|us> zero-retention`, the model as OpenCode names it (an `opencode-go/` prefix is taken).
 // Unset or `no` names none, so every OpenCode Go start is refused. A span in another region, or without
-// the zero-retention mark, is refused, naming it.
+// the zero-retention mark, is refused, naming it. Every other endpoint subscription kind
+// (endpoint-subscriptions.mjs) has a §3 row of its own, named by its kind, read the same way with that
+// `kind`: its spans name its models, an optional `<kind>/` taken.
 //   -> [{ model, region }], or throws DeskConfigError
 const GO_REGIONS = Object.freeze(['eu', 'us']);
 const ZERO_RETENTION = 'zero-retention';
-export function parseOpencodeGo(items) {
+export const MODEL_SPAN_FORM = `<model> <${GO_REGIONS.join('|')}> ${ZERO_RETENTION}`;
+export function parseOpencodeGo(items, kind = OPENCODE_GO.kind) {
   const spans = [].concat(items ?? []).map((s) => String(s).trim()).filter(Boolean);
   if (!spans.length || (spans.length === 1 && /^no$/i.test(spans[0]))) return [];
-  const bad = (span, why) => new DeskConfigError(`desk: config §3 opencode-go span \`${span}\` ${why} — want \`no\`, or one span per model as \`<model> <${GO_REGIONS.join('|')}> ${ZERO_RETENTION}\`, e.g. \`kimi-k3.1-pro eu ${ZERO_RETENTION}\`. Refusing to guess.`);
+  const bad = (span, why) => new DeskConfigError(`desk: config §3 ${kind} span \`${span}\` ${why} — want \`no\`, or one span per model as \`${MODEL_SPAN_FORM}\`, e.g. \`kimi-k3.1-pro eu ${ZERO_RETENTION}\`. Refusing to guess.`);
   return spans.map((span) => {
     const words = span.split(/\s+/);
     if (!words.some((w) => w.toLowerCase() === ZERO_RETENTION)) throw bad(span, `has no \`${ZERO_RETENTION}\` mark, so the model may keep what it is sent;`);
     const [named, region, mark] = words;
-    const model = withoutProvider(OPENCODE_GO.kind, named);
+    const model = withoutProvider(kind, named);
     if (words.length !== 3 || mark.toLowerCase() !== ZERO_RETENTION || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(model)) throw bad(span, 'is not one model, its region and the mark;');
     if (!GO_REGIONS.includes(region.toLowerCase())) throw bad(span, `has region \`${region}\`, and only ${GO_REGIONS.join(' or ')} is allowed;`);
     return { model, region: region.toLowerCase() };

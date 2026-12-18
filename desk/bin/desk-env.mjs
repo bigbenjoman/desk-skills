@@ -72,6 +72,7 @@ import {
   parseLevers,
   parseLocalShare,
   parseOpencodeGo,
+  MODEL_SPAN_FORM,
   parseServicePort,
   parseTzItem,
   parseWorkerEffort,
@@ -94,7 +95,7 @@ import {
   clipText,
   cutText,
 } from './cut-text.mjs';
-import { OPENCODE_GO, withoutProvider } from './endpoint-subscriptions.mjs';
+import { OPENCODE_GO, endpointRow, withoutProvider } from './endpoint-subscriptions.mjs';
 import {
   dollars,
   readSources,
@@ -1497,24 +1498,35 @@ export function codexRiskyPaths() {
   try { return parseCodexRiskyPaths(configValues('codex-risky-paths')); } catch (e) { if (e instanceof NoRepoConfigError) return []; throw e; }
 }
 
-// §3 opencode-go in a parsed config (this repo's by default), read by parseOpencodeGo (config-schema.mjs):
-// the OpenCode Go models that may be sent repo content. No config at all reads as the row unset.
-//   -> [{ model, region }], [] unset or `no`; throws DeskConfigError on a span it refuses
-function opencodeGoModels(parsed) {
-  const items = parsed.sections?.['3']?.byKey[norm(PERMISSION_KEYS['opencode-go'])]?.items;
-  return parseOpencodeGo(!items || unset(items[0]) ? [] : items);
+// The §3 data-permission row of endpoint subscription kind `kind` in a parsed config (this repo's by
+// default), read by parseOpencodeGo (config-schema.mjs): the models of that kind that may be sent repo
+// content. Each kind's row is named by the kind, opencode-go's among them. No config at all reads as
+// the row unset; `absent` says the config has no such row at all.
+//   -> { models: [{ model, region }], [] unset or `no`; absent }; throws DeskConfigError on a span it refuses
+function endpointModels(kind, parsed) {
+  const row = parsed.sections?.['3']?.byKey[norm(PERMISSION_KEYS[kind] ?? kind)];
+  const items = row?.items;
+  return { models: parseOpencodeGo(!items || unset(items[0]) ? [] : items, kind), absent: !row };
+}
+// Why a start on `model` of endpoint subscription kind `kind` (with or without its `<kind>/`) may not
+// run under that kind's §3 row of `parsed`, or null where the row names it. A kind the config schema
+// declares no row for (any but opencode-go) and the config leaves out is refused naming the row to add.
+export function endpointModelWhy(kind, model, parsed = parseConfig()) {
+  const name = withoutProvider(kind, model);
+  const label = endpointRow(kind)?.label ?? kind;
+  let allowed;
+  try { allowed = endpointModels(kind, parsed); } catch (e) { if (e instanceof DeskConfigError) return e.message.replace(/^desk: /, ''); throw e; }
+  const where = parsed.exists ? `config §3 ${kind}` : `config §3 ${kind} (no config at ${parsed.path ?? configPathHint()})`;
+  if (allowed.absent && parsed.exists && !PERMISSION_KEYS[kind]) {
+    return `config §3 has no ${kind} row, so no repo content may be sent to ${label}: add one, \`| \`${kind}\` | ${label} models that may be sent repo content | \`no\` | \`${MODEL_SPAN_FORM}\` |\`, naming ${name}`;
+  }
+  if (!allowed.models.length) return `${where} names no ${label} model, so no repo content may be sent to ${label}`;
+  if (allowed.models.some((a) => a.model === name)) return null;
+  return `${where} does not name ${name} (it names ${allowed.models.map((a) => a.model).join(', ')}), so no repo content may be sent to it`;
 }
 // Why an OpenCode Go start on `model` (with or without its `opencode-go/`) may not run under the §3
 // opencode-go row of `parsed`, or null where the row names it.
-export function goModelWhy(model, parsed = parseConfig()) {
-  const name = withoutProvider(OPENCODE_GO.kind, model);
-  let allowed;
-  try { allowed = opencodeGoModels(parsed); } catch (e) { if (e instanceof DeskConfigError) return e.message.replace(/^desk: /, ''); throw e; }
-  const where = parsed.exists ? 'config §3 opencode-go' : `config §3 opencode-go (no config at ${parsed.path ?? configPathHint()})`;
-  if (!allowed.length) return `${where} names no OpenCode Go model, so no repo content may be sent to OpenCode Go`;
-  if (allowed.some((a) => a.model === name)) return null;
-  return `${where} does not name ${name} (it names ${allowed.map((a) => a.model).join(', ')}), so no repo content may be sent to it`;
-}
+export const goModelWhy = (model, parsed = parseConfig()) => endpointModelWhy(OPENCODE_GO.kind, model, parsed);
 
 // Which tier a ticket's worker runs on, from its triage: a lane A or E ticket sized XS or S is
 // `standard`; lane B, size M and an unsized ticket are `high`.

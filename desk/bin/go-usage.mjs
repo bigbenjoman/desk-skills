@@ -20,6 +20,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { benchGoKeyFile, readSubs, subscriptionsPath } from './desk-env.mjs';
 import { GO, accountOf, numbered, planOf, readKey } from './logins.mjs';
+import { isEndpointKind } from './endpoint-subscriptions.mjs';
 import * as Logins from './logins.mjs';
 import { GO_WINDOWS, endedAt, goPlanLimit, goUse, ledgerPath, readLedger, unknownWhy } from './bench-quota.mjs';
 import { benchStanding, readResults, standingLimit } from './bench-gate.mjs';
@@ -35,9 +36,12 @@ export const GO_KEYS = Object.freeze(Object.values(GO_READING_KEYS));
 const LONG = { five_hour: '5-hour', seven_day: '7-day', monthly: 'monthly' };
 const lower = (s) => String(s ?? '').toLowerCase();
 
-// The Go subscriptions, numbered as `desk-env subscription list` numbers them, the bench's key included.
+// The endpoint subscriptions of every kind in the table (endpoint-subscriptions.mjs), and the Go ones
+// alone, numbered as `desk-env subscription list` numbers them, the bench's key included.
+export const endpointSubscriptions = (path = subscriptionsPath()) =>
+  numbered(readSubs(Logins, path)).filter((s) => isEndpointKind(s.tool));
 export const goSubscriptions = (path = subscriptionsPath()) =>
-  numbered(readSubs(Logins, path)).filter((s) => s.tool === GO);
+  endpointSubscriptions(path).filter((s) => s.tool === GO);
 
 // The ledger lines spent on subscription `sub`'s model with its key; `benchKey` is the bench's key file.
 export function subscriptionLines(entries, sub, benchKey = benchGoKeyFile()) {
@@ -177,10 +181,16 @@ export function goFullWindow(reading, now = Date.now()) {
 // that subscription numbered, and why no worker may start on it now, its key checked with OpenCode
 // (`kind` 'key') or a window of its own at its limit ('limit'), with when that window resets
 // (`resetsAt`, epoch seconds, or null). A key that could not be checked stops nothing.
+// A subscription of another endpoint kind has no windows desk reads yet, and its key never goes to
+// OpenCode: only its key file is checked, as readKey reads it.
 //   -> { sub, why, kind, resetsAt }
-export async function goStartGate(row, { subs = goSubscriptions(), check = checkGoKey, ledger = ledgerPath(), rows = null, plansOf = loadPlans, now = Date.now() } = {}) {
+export async function goStartGate(row, { subs = endpointSubscriptions(), check = checkGoKey, ledger = ledgerPath(), rows = null, plansOf = loadPlans, now = Date.now() } = {}) {
   const sub = subs.find((s) => s.dir === row.dir) ?? { ...row, n: '?' };
   if (!sub.model) return { sub, why: null, kind: null };
+  if (isEndpointKind(sub.tool) && sub.tool !== GO) {
+    const k = readKey(sub.dir);
+    return k.why ? { sub, why: `no key (${k.why})`, kind: 'key', resetsAt: null } : { sub, why: null, kind: null, resetsAt: null };
+  }
   const c = await check(sub);
   const reading = goReading({ sub, entries: readLedger(ledger), limit: subscriptionLimit(sub, { rows: rows ?? readResults(), plansOf }), check: c, now });
   const why = goStartWhy(reading, now);
