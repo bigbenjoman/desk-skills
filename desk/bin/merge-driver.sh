@@ -1250,17 +1250,16 @@ sync_dead(){
   jq -e --arg k "$2" --arg h "$3" '.tickets[$k] | (.stuck.head == $h) or .state == "parked" or .state == "failed"' "$DESK_QUEUE" >/dev/null 2>&1
 }
 # sync_unstarted <n> <sha> <key> -> 0 when the sync try the driver asked at <sha> is queued on <key>
-# (triaged, its `fix` that try) and has not started SYNC_START_MIN minutes after the ask (`base_sync.at`),
-# with SYNC_WAIT saying how long and anything of the ticket's that keeps it from starting. The pass, not
-# the driver, starts it, so the PR is held for it: logged as a hold, which pass/merge-stall.mjs reads
-# (its STALL_MS is this bound), rather than as a wait.
-SYNC_START_MIN="${MERGE_DRIVER_SYNC_START_MIN:-15}"
+# (triaged, its `fix` that try) and has not started, with SYNC_WAIT saying how long since the ask
+# (`base_sync.at`) and anything of the ticket's that keeps it from starting. The pass, not the driver,
+# starts it, so the PR is held for it from the first loop: logged as a hold, which pass/merge-stall.mjs
+# reads, rather than as a wait it stops excusing once the ask is STALL_MS old.
 sync_unstarted(){
   SYNC_WAIT=""
   [ -n "$3" ] && [ -f "$SD/format-sync-$1-$2" ] && [ -f "$DESK_QUEUE" ] || return 1
-  SYNC_WAIT=$(jq -r --arg k "$3" --arg h "$2" --argjson now "$(date +%s)" --argjson min "$SYNC_START_MIN" '.tickets[$k]
+  SYNC_WAIT=$(jq -r --arg k "$3" --arg h "$2" --argjson now "$(date +%s)" '.tickets[$k]
     | select(.state == "triaged" and .fix.kind == "sync" and .fix.head == $h and (.fix.finished | not) and .base_sync.head == $h)
-    | ((($now - (.base_sync.at | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601)) / 60) | floor) as $m | select($m >= $min)
+    | ((($now - (.base_sync.at | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601)) / 60) | floor) as $m
     | "\($m) minutes"
       + (if (.open_questions // 0) > 0 then ", and it waits on \(.open_questions) open question(s) for the person" else "" end)
       + ((.cycle_link // "" | tostring | split("|") | map(select(. != "")) | join(", ")) as $c

@@ -632,13 +632,16 @@ check "DS-1593 AC2: an old ask whose sync try is running is logged stale and ask
 # DS-1685: a sync try its ticket queued (triaged) and the pass has not started is held for, and said so: asking
 # again changes nothing, and a wait is no hold to pass/merge-stall.mjs.
 marks944 old; q set T-944 state=triaged "base_sync={\"head\":\"$SHA944\",\"at\":\"2020-01-01T00:00:00Z\",\"why\":\"BEHIND\"}"; stloop config-format.md
-check "DS-1685: a sync try queued and not started 15 minutes after the ask holds the PR: logged HELD, its ask neither dropped nor made again" \
+check "DS-1685: a sync try queued and not started holds the PR: logged HELD, its old ask neither dropped nor made again" \
   '[ "$(ups 1944)" = 0 ] && [ -f "$SD/format-sync-1944-$SHA944" ] && [ -n "$(find "$SD/updated-1944-$SHA944" -mmin +45)" ] && ! echo "$out" | grep -qF "is stale" && echo "$out" | grep -qF "#1944 BEHIND; its sync try asked at f94400000 is queued on T-944 and has not started in " && echo "$out" | grep -qE "has not started in [0-9]+ minutes — HELD for the pass to start it$"'
 marks944 old; q set T-944 open_questions=1; stloop config-format.md
 check "DS-1685: the hold names what of the ticket keeps the try from starting" \
   '[ "$(ups 1944)" = 0 ] && echo "$out" | grep -qE "has not started in [0-9]+ minutes, and it waits on 1 open question\(s\) for the person — HELD for the pass to start it"'
 marks944; q set T-944 open_questions=0 "base_sync={\"head\":\"$SHA944\",\"at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"why\":\"BEHIND\"}"; stloop config-format.md
-check "DS-1685: one asked under 15 minutes ago is still waited for" \
+check "DS-1685: one asked this minute is held from the first loop, before pass/merge-stall.mjs stops excusing the wait" \
+  '[ "$(ups 1944)" = 0 ] && echo "$out" | grep -qE "#1944 BEHIND; its sync try asked at f94400000 is queued on T-944 and has not started in [01] minutes — HELD for the pass to start it$"'
+marks944; q set T-944 state=running; stloop config-format.md
+check "DS-1685: one already running is still waited for" \
   '[ "$(ups 1944)" = 0 ] && echo "$out" | grep -qF "#1944 BEHIND; update already requested at f94400000 — waiting for it"'
 q set T-944 state=done fix=null base_sync=null; rm -f "$SD"/format-sync-1944-* "$SD/update-count-1944"; touch -t 202001010000 "$SD/updated-1944-$SHA944"; : > "$T/gh.log"; stloop config-up.md
 check "DS-1593 AC2: a gh update older than the bound whose head has not moved is logged stale, dropped and asked again" \
