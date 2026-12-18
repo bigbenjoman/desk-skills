@@ -33,6 +33,7 @@ import {
   latestLine,
 } from '../desk/bin/pass-metrics.mjs';
 import { decideSlots } from '../desk/bin/pass/eligibility.mjs';
+import { addClaim } from '../desk/bin/not-now.mjs';
 import { FLOWS } from '../desk/bin/promises.mjs';
 import { scratch } from './scratch.mjs';
 import {
@@ -54,6 +55,7 @@ import { fileURLToPath } from 'node:url';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'desk-q.mjs');
+const CLOCK = join(dirname(fileURLToPath(import.meta.url)), 'lib', 'clock_moves.mjs');
 const minsAgo = (m) => new Date(Date.now() - m * 60000).toISOString();
 
 // ---- the fixture world: one repo, `acme__shop`, its queue, its last pass's line and the registry ----
@@ -569,6 +571,24 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
   mkdirSync(ms, { recursive: true });
   writeFileSync(join(ms, 'passes.jsonl'), `${JSON.stringify({ at: minsAgo(0), batch: 'feat', held_by: {}, cap: CAP })}\n`);
   t('DS-1580 AC1 the later of two batches\' passes gives the cap', caps(M), 'cap 3 | cap 3');
+}
+
+// ---- DS-1684: a check after merge only a person can run, claimed for a person, is under For a session
+// while the claim holds and under Needs you once it lapses. Claimed 30 s short of §3b Release idle
+// claims after (12 hours unset), with the clock moving a minute on as desk-q draws the repo JSON after
+// the Queue, it lapses between the two: each header count still equals the rows of its section.
+{
+  const merged = { state: 'done', lane: 'A', result: { pr: 91 }, merged_at: minsAgo(5), pr_status: { pr: 91, state: 'MERGED', merged_at: minsAgo(5) },
+    follow_on: [{ step: 'confirm the refund totals on the live dashboard', row: 'staging-write' }] };
+  const W = world({ tickets: { 'SH-1': RUNNING, 'SH-9': merged }, line: { held_by: {}, cap: CAP }, agents: LIVE });
+  addClaim({ item: 'follow:SH-9', person: 'avi', ticket: 'SH-9', at: new Date(Date.now() - 12 * 3600e3 + 30e3).toISOString() }, W.state);
+  const sections = (out) => ['Needs you', 'For a session'].map((s) => `${s} ${new RegExp(`^ {2}${s} · (\\d+)$`, 'm').exec(out)?.[1] ?? 0}`).join(', ');
+  t('DS-1684 the claimed check is under For a session while its claim holds', sections(W.run('shop', '--plain').out), 'Needs you 0, For a session 1');
+  const late = (...args) => { const r = spawnSync('node', ['--import', CLOCK, BIN, ...args], { encoding: 'utf8', env: { ...W.env, DESK_TEST_CLOCK_AT: 'repoJson', DESK_TEST_CLOCK_STEP_MS: '60000' }, cwd: W.T }); return { code: r.status, out: r.stdout }; };
+  const lapsed = JSON.parse(late('--json', 'repo', 'shop').out).repo ?? {};
+  t('DS-1684 and needs you once it has lapsed', `${lapsed.needs_you} ${lapsed.for_session}`, '1 0');
+  const r = late('audit', 'shop');
+  t('DS-1684 AC2 AC3 a claim lapsing between the Queue and the repo JSON leaves no counts break', `${r.code} ${parseBreaks(r.out).filter((b) => b.invariant === 'counts').map((b) => b.text).join(' | ')}`, '0 ');
 }
 
 // ---- AC3: one fixture per invariant, fed to the pure checks

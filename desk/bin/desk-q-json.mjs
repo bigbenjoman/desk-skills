@@ -390,10 +390,13 @@ export function chain(repos, subs = subsOrNull(), now = Date.now()) {
 }
 
 // One repo's or batch's Queue: its home figures, and each ticket row under the group the screen shows it in.
+// The figures and the rows come from one needsCount (`needs` where the caller has read it, as desk-q audit
+// has for the Queue it holds them against), so each count is the rows of its group.
 /** @returns {RepoView} */
-export function repoJson(repos, r, { now = Date.now(), checkin = false } = {}) {
+export function repoJson(repos, r, { now = Date.now(), checkin = false, needs = null } = {}) {
   const usage = usageOf(repos, now, [r]);
-  const parts = repoParts(r, { now, usage, title: true });
+  const nc = r.error ? null : needs ?? needsCount(r);
+  const parts = repoParts(r, { now, usage, title: true, needs: nc });
   const groupKey = new Map(GROUPS.map(([name, k]) => [name, k]));
   const all = [...(r.rows ?? []), ...(r.prs ?? [])];
   const tickets = [];
@@ -404,7 +407,7 @@ export function repoJson(repos, r, { now = Date.now(), checkin = false } = {}) {
     const pr = x ? prLinkOf(r, x.t) : null;
     tickets.push({ key: row.id, group, state: x?.k ?? null, pos: x?.pos ?? null, placed: !!x?.t.placed, lane: x ? rowLane(x.b ?? r, x.t) : null, pr: pr?.number ?? null, pr_url: pr?.url ?? null, line: row.line });
   }
-  const repo = r.error || !r.q ? { id: r.id, slug: r.slug, name: r.name, error: r.error ?? null } : repoFigures(r, needsCount(r), now, checkin);
+  const repo = r.error || !r.q ? { id: r.id, slug: r.slug, name: r.name, error: r.error ?? null } : repoFigures(r, nc, now, checkin);
   return envelope('repo', now, { queues: queueAges([r], now), usage: inputAge(usage.reading?.at, now) }, { repo, tickets, usage: usageJson(usage, now) }, parts);
 }
 
