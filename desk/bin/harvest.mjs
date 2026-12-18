@@ -8,6 +8,7 @@ import { gunzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { clipText, cutText } from './cut-text.mjs';
 import { resultsIn, toolResults } from './log-tool-calls.mjs';
+import { parsedFile } from './parse-cache.mjs';
 
 // A desk-review round's results file, as a worker leaves it at its worktree root (desk-review's core,
 // *The verdict*): kept past the worker's session under <state>/reviews/<KEY>/, by the pass once the
@@ -154,11 +155,14 @@ export function saidDone(logText) {
   return false;
 }
 // Whether ticket `key`'s worker said it finished (saidDone), from its log in batch state folder `state`:
-// false where it has no log, null where the log could not be read.
+// false where it has no log, null where the log could not be read. Scanned once while the log is
+// unchanged (parse-cache.mjs).
 export function workerSaidDone(state, key) {
   const log = join(state, 'logs', `${key}.log`);
-  if (!existsSync(log)) return false;
-  try { return saidDone(readFileSync(log, 'utf8')); } catch { return null; }
+  return parsedFile('said done', log, () => {
+    if (!existsSync(log)) return false;
+    try { return saidDone(readFileSync(log, 'utf8')); } catch { return null; }
+  });
 }
 // A last stage that is the final one and says it is done: "9/9 done".
 const finalStageDone = (s) => /^(\d+)\/\1\s+done\b/i.test(s?.label ?? '');

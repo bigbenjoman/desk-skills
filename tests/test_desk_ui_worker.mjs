@@ -135,10 +135,17 @@ t('a ticket running in a cloud session is not a worker here', list.workers.some(
 const fixW = list.workers.find((w) => w.key === 'base-main');
 t('a batch\'s running base conflict fix is a worker, on its try, with its log', [fixW?.spawned_at, fixW?.fix_try, fixW?.log?.endsWith('/logs/base-main.log')], [FIX_AT, 1, true]);
 t('AC3 a base conflict fix carries the idle passes the pass counted for it', fixW?.idle_passes, 3);
+// The registry's answer is kept about 10 s (codex-worker.mjs REGISTRY_KEEP_MS), in the worker thread the
+// server reads its state in (desk-ui-events.mjs loadOffThread), so this thread's forgetWorkers cannot drop
+// it: each change to it here waits that time out.
+const { REGISTRY_KEEP_MS } = await import('../desk/bin/codex-worker.mjs');
+const waitOutKept = () => sleep(REGISTRY_KEEP_MS + 200);
 writeFileSync(AGENTS, '[]');
+await waitOutKept();
 t('a base conflict fix whose session has gone is not a running worker, as the header does not count it',
   (await get('/api/workers')).body.workers.some((w) => w.key === 'base-main'), false);
 writeFileSync(AGENTS, JSON.stringify([{ sessionId: 's-9' }]));
+await waitOutKept();
 writeFileSync(join(LOGS, 'base-main.log'), line(L.spawn()));
 const fx = stream([`${SLUG}/base-main`]);
 await until(() => fx.events.length);

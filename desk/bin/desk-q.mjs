@@ -258,6 +258,7 @@ import {
   rebuildLevers,
   restartInstalled,
 } from './desk-q-run.mjs';
+import { changedHere } from './desk-q-seen.mjs';
 import { serverModel } from './desk-q-server.mjs';
 import {
   ENTER_SCREEN,
@@ -1566,7 +1567,7 @@ export function interactive({
       resolving = null;
       if (done) return;
       msg = recordSaid(res);
-      staleReads();
+      changedHere();
       try { repos = newBuild(reload); } catch (e) { msg = `${msg}\nCould not reread the queues: ${describeCrash(e)}`; }
       draw();
     });
@@ -1658,7 +1659,7 @@ export function interactive({
       acting = null;
       if (done) return;
       const said = [res.out, res.err].map((x) => String(x ?? '').trim().replace(/^queue: /, '')).filter(Boolean).join('\n');
-      staleReads();
+      changedHere();
       try { repos = newBuild(reload); } catch (e) { msg = `${said}\nCould not reread the queues: ${describeCrash(e)}`; return draw(); }
       msg = res.code === 0 ? after(said) : said || `queue.mjs ${args[0]} exited ${res.code} and said nothing.`;
       draw();
@@ -1699,8 +1700,7 @@ export function interactive({
       const lines = admitting?.lines ?? [];
       admitting = null;
       if (done) return;
-      staleReads();
-      try { repos = newBuild(reload); } catch { /* the next tick rereads */ }
+      changedHere(); try { repos = newBuild(reload); } catch { /* the next tick rereads */ }
       const err = String(res.err ?? '').trim();
       msg = [`${res.code === 0 ? 'Admitted' : `intake.mjs admit exited ${res.code}`}: ${r.name}`, ...lines.slice(-ADMIT_LINES), ...(err ? [printable(err)] : [])].join('\n');
       draw();
@@ -1870,7 +1870,7 @@ export function interactive({
   // A change, then the queues reread so the screen shows it; the message stays until the next view.
   function act(v) {
     try { widen(v.kind === 'workers'); msg = unheld(() => apply(repos, v)); } catch (e) { msg = e instanceof Usage ? e.message : describeCrash(e); }
-    staleReads();
+    changedHere();
     try { repos = newBuild(reload); } catch (e) { msg = `${msg} Could not reread the queues: ${describeCrash(e)}`; }
   }
 
