@@ -360,10 +360,10 @@ check "a --session it still runs stops it"                              '[ $rc -
 # the watchdog's tick reads it as a stop, not a refusal.
 running W-7; worker W-7; echo "$WPID s-W-7" > "$T/state/workers/W-7.pid"
 : > "$T/wt/W-7/MERGE_HEAD_BLOCK"; git -C "$T/wt/W-7" rev-parse HEAD > "$(git -C "$T/wt/W-7" rev-parse --git-dir)/MERGE_HEAD"
-out=$(node --input-type=module -e '
-  const { treeTick } = await import(process.argv[1]);
+out=$(PT="$B/proc-tree.mjs" node --input-type=module -e '
+  const { treeTick } = await import(process.env.PT);
   const rows = { "worker-tree-max-procs": "1" };
-  console.log(JSON.stringify(treeTick([{ name: null, state: process.argv[2], queue: process.argv[3] }], { get: (k) => rows[k] ?? null, standing: process.argv[2] })));' "$B/proc-tree.mjs" "$T/state" "$DESK_QUEUE" 2>&1); rc=$?; wait "$WPID" 2>/dev/null
+  console.log(JSON.stringify(treeTick([{ name: null, state: process.argv[2], queue: process.argv[3] }], { get: (k) => rows[k] ?? null, standing: process.argv[2] })));' - "$T/state" "$DESK_QUEUE" 2>&1); rc=$?; wait "$WPID" 2>/dev/null
 check "a stop that holds the ticket but cannot commit its work is still counted ended"  '[ $rc -eq 0 ] && gone "$WPID" && [[ "$out" == *"\"ended\":[\"W-7\"]"* ]] && [ "$(f W-7 state)" = "\"parked\"" ]'
 rm -f "$(git -C "$T/wt/W-7" rev-parse --git-dir)/MERGE_HEAD"
 running W-4; q set W-4 location=cloud session_id=null 'cloud={"session":"session_04"}'
@@ -373,11 +373,11 @@ check "a --session against a ticket now in a cloud session is refused before the
 # whose tree is over worker-tree-max-procs is ended through queue.mjs stop and held, the counts in its
 # park and a desk_tree_kill line in its log.
 running W-2; worker W-2; mkdir -p "$T/state/workers"; echo "$WPID s-W-2" > "$T/state/workers/W-2.pid"
-out=$(node --input-type=module -e '
-  const { treeTick } = await import(process.argv[1]);
+out=$(PT="$B/proc-tree.mjs" node --input-type=module -e '
+  const { treeTick } = await import(process.env.PT);
   const rows = { "worker-tree-max-procs": "1" };
   const w = treeTick([{ name: null, state: process.argv[2], queue: process.argv[3] }], { get: (k) => rows[k] ?? null, standing: process.argv[2] });
-  console.log(JSON.stringify(w));' "$B/proc-tree.mjs" "$T/state" "$DESK_QUEUE" 2>&1); rc=$?; wait "$WPID" 2>/dev/null
+  console.log(JSON.stringify(w));' - "$T/state" "$DESK_QUEUE" 2>&1); rc=$?; wait "$WPID" 2>/dev/null
 check "the watchdog ends an over-limit tree and holds its ticket, naming the counts"  '[ $rc -eq 0 ] && gone "$WPID" && gone "$WCHILD" && [[ "$out" == *"\"ended\":[\"W-2\"]"* ]] && [[ "$(f W-2 park.question)" == *"ended by the process-tree watchdog: 2 processes, over worker-tree-max-procs 1"*"top commands: "* ]] && grep -q "\"type\":\"desk_tree_kill\"" "$T/state/logs/W-2.log"'
 
 rm -rf "${T:?}"
