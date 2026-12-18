@@ -2337,6 +2337,13 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   const mSaid = labelled(many.lines, many.lineSuites);
   t('DS-1669 P1 past the line cap, a diagnosis naming one suite and quoting only the other\'s line is dropped', Boolean(mSaid('Failing suite: test_tz.sh\nFAIL cart 0: got 0').why), true);
   t('DS-1669 P1 and one quoting the named suite\'s own line is kept', Boolean(mSaid('Failing suite: test_tz.sh\nFAIL tz 0: got 23').text), true);
+  // Earlier suites fill the cap: the later suite still keeps its first line, so its label pairs with its file.
+  const whole = failingSuites(['== timezone', ...Array.from({ length: 25 }, (_, i) => `FAIL tz ${i}: got 23`), '== cart',
+    ...Array.from({ length: 3 }, (_, i) => `FAIL cart ${i}: got 0`), 'failed suites: test_tz.sh test_cart.sh'].join('\n'));
+  const cSaid = labelled(whole.lines, whole.lineSuites);
+  t('DS-1669 P1 a suite past the cap: naming the other suite and quoting only its line is dropped', Boolean(cSaid('Failing suite: test_tz.sh\nFAIL cart 0: got 0').why), true);
+  t('DS-1669 P1 and naming it by file and quoting the earlier suite\'s line is dropped', Boolean(cSaid('Failing suite: test_cart.sh\nFAIL tz 0: got 23').why), true);
+  t('DS-1669 P1 and naming it by file and quoting its own line is kept', Boolean(cSaid('Failing suite: test_cart.sh\nFAIL cart 0: got 0').text), true);
   // AC3: the Fable try with no progress is followed by a clean rebuild from the ticket; then none.
   const fabled = [chk(B, ['tests', 'lint']), chk(C, ['tests', 'lint'], { escalate: 'fable' })];
   const clean = fixCall(tk({ ...ON, fix_tries: fabled }), stillRed, cx());

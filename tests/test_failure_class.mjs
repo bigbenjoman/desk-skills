@@ -646,6 +646,12 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
     ...Array.from({ length: 10 }, (_, i) => ghLine(`FAIL cart ${i}: got 0`)), ghLine('failed suites: test_tz.sh test_cart.sh')].join('\n'));
   t('DS-1669 P1 past the line cap the failed suites line is still kept, last, after the first 20 test lines',
     `${overCap.lines.length} ${overCap.lines.at(-1)} ${overCap.lineSuites.at(-1)} ${overCap.lineSuites.filter((s) => s === 'test_cart.sh').length}`, '21 failed suites: test_tz.sh test_cart.sh null 5');
+  const cutWhole = failingSuites([ghLine('== test_tz.sh'), ...Array.from({ length: 25 }, (_, i) => ghLine(`FAIL tz ${i}: got 23`)), ghLine('== test_cart.sh'),
+    ...Array.from({ length: 3 }, (_, i) => ghLine(`FAIL cart ${i}: got 0`)), ghLine('failed suites: test_tz.sh test_cart.sh')].join('\n'));
+  t('DS-1669 P1 a suite past the line cap keeps its first line, so its heading still pairs with its file',
+    `${cutWhole.lines.length} ${JSON.stringify([...new Set(cutWhole.lineSuites)])} ${cutWhole.lines.at(-2) === 'FAIL cart 0: got 0'}`, '22 ["test_tz.sh","test_cart.sh",null] true');
+  const sameText = failingSuites([ghLine('== test_tz.sh'), ghLine('FAIL broke: got 0'), ghLine('== test_cart.sh'), ghLine('FAIL broke: got 0'), ghLine('failed suites: test_tz.sh test_cart.sh')].join('\n'));
+  t('DS-1669 P1 the same line under two suites is kept for each', JSON.stringify(sameText.lineSuites), '["test_tz.sh","test_cart.sh",null]');
   t('DS-1537 AC1 Jest, pytest and go lines give their file, file and test', JSON.stringify(failingSuites(runners).suites), '["tests/test_x.py","TestParse","github.com/acme/parse","src/b.test.ts"]');
   const lastFlaked = [ghLine('== tests/test_c.mjs'), ghLine('FAIL c broke: got y'), ghLine('== tests/test_d.mjs'), ghLine('-- first run'), ghLine('FAIL d flaked: got z'),
     ghLine(''), ghLine('flaked: test_d.mjs'), ghLine('failed suites: test_c.mjs')].join('\n');
