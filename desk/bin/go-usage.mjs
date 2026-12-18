@@ -163,15 +163,17 @@ export function goFullWindow(reading, now = Date.now()) {
 
 // The start gate for a repo that codes on Go subscription `row` (logins.mjs repoSubscription's `go`):
 // that subscription numbered, and why no worker may start on it now, its key checked with OpenCode
-// (`kind` 'key') or a window of its own at its limit ('limit'). A key that could not be checked stops
-// nothing.   -> { sub, why, kind }
+// (`kind` 'key') or a window of its own at its limit ('limit'), with when that window resets
+// (`resetsAt`, epoch seconds, or null). A key that could not be checked stops nothing.
+//   -> { sub, why, kind, resetsAt }
 export async function goStartGate(row, { subs = goSubscriptions(), check = checkGoKey, ledger = ledgerPath(), rows = null, plansOf = loadPlans, now = Date.now() } = {}) {
   const sub = subs.find((s) => s.dir === row.dir) ?? { ...row, n: '?' };
   if (!sub.model) return { sub, why: null, kind: null };
   const c = await check(sub);
   const reading = goReading({ sub, entries: readLedger(ledger), limit: subscriptionLimit(sub, { rows: rows ?? readResults(), plansOf }), check: c, now });
   const why = goStartWhy(reading, now);
-  return { sub, why, kind: !why ? null : reading.key === 'refused' || reading.key === 'missing' ? 'key' : 'limit' };
+  const full = goFullWindow(reading, now);
+  return { sub, why, kind: !why ? null : reading.key === 'refused' || reading.key === 'missing' ? 'key' : 'limit', resetsAt: full ? reading[full].resetsAt : null };
 }
 
 // A subscription's printed line: its number, name, account and plan, each window's use and reset, then

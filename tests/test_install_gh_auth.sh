@@ -56,7 +56,7 @@ run(){ out="$(GH_MODE="$1" "$SH" "$S/../install.sh" --check </dev/null 2>&1)"; r
 run ok
 # shellcheck disable=SC2034  # base and at are read inside check's eval strings
 base="$missing"
-check "signed in: the scopes are read, and the check finishes" '[ $rc -eq 0 ] && [ -n "$base" ] && [[ "$out" == *"ok    gh token has the workflow scope"* ]]'
+check "signed in: the scopes are read, and the check finishes" '[ $rc -eq 0 ] && [ "$base" = 0 ] && [[ "$out" == *"ok    gh token has the workflow scope"* ]]'
 
 # shellcheck disable=SC2034
 at="$(date -r "$RESET" '+%H:%M' 2>/dev/null || date -d "@$RESET" '+%H:%M')"
@@ -79,9 +79,19 @@ check "DS-1394 a sign-in check desk's gh wrapper held (exit 75): a warning, not 
 # limited401: a rate-limit line beside bad credentials is still signed out
 for m in out revoked bad401 limited401; do
   run "$m"
-  check "AC2 $m: gh is not signed in, and counted as missing" \
-    '[ "$missing" = "$((base + 1))" ] && [[ "$out" == *"MISS  gh is not signed in. Run: gh auth login"* ]] && [[ "$out" != *"rate-limited"* ]]'
+  check "AC2 $m: gh is not signed in, counted as missing, and --check exits 1" \
+    '[ "$missing" = "$((base + 1))" ] && [ $rc -eq 1 ] && [[ "$out" == *"MISS  gh is not signed in. Run: gh auth login"* ]] && [[ "$out" != *"rate-limited"* ]]'
 done
+
+# A required tool hidden from PATH (claude: every folder holding one is left out) exits 1 too.
+mkdir -p "$T/gh-only"; cp "$T/bin/gh" "$T/gh-only/gh"
+NOCLAUDE="$T/gh-only"
+IFS=: read -ra dirs <<< "$PATH"
+for d in "${dirs[@]}"; do [ -x "$d/claude" ] || NOCLAUDE="$NOCLAUDE:$d"; done
+# shellcheck disable=SC2034  # rc is read inside check's eval string
+{ out="$(GH_MODE=ok PATH="$NOCLAUDE" "$SH" "$S/../install.sh" --check </dev/null 2>&1)"; rc=$?; }
+check "DS-1746 AC2 with claude hidden from PATH, --check names it and exits 1" \
+  '[ $rc -eq 1 ] && [[ "$out" == *"MISS  claude not found"* ]]'
 
 # DS-995: with two accounts, only the active one's state counts
 run twolimited

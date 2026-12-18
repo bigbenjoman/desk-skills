@@ -2570,7 +2570,8 @@ function proposalAnswer(i, verb, text, reads, now, say) {
 
 // ---- a red main assigned to the person (tests/ci_main_red.mjs): one item an issue -------------------
 // CI's alarm keeps one issue labelled ci-main-red open, assigned to the repo's owner, while a lane on
-// main is red, cancelled or stale. It is read through gh only when items are listed (`read`, READS.ciRed),
+// main is red, cancelled or stale. It is read (from the GitHub mirror with its reads on, else through gh)
+// only when items are listed (`read`, READS.ciRed),
 // never for desk-q's count, and listed on the repo's standing batch. done records nothing: the alarm
 // closes the issue once every lane is green and fresh, and the item goes with it.
 const CI_RED = 'ci-red:';

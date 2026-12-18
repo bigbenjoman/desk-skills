@@ -139,7 +139,6 @@
     "test_epic_batch_commands.mjs": 1,
     "test_exit_codes.sh": 74,
     "test_failure_class.mjs": 1,
-    "test_fallback_login.mjs": 1,
     "test_fix_target.mjs": 1,
     "test_fix_tries.mjs": 1,
     "test_follow_steps.mjs": 1,
