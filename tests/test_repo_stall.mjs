@@ -13,10 +13,18 @@
 // out once for the machine, again only once its stall has cleared and come back. The repo's tick lock still
 // held by its holder past three intervals while the standing batch goes unticked is one item naming it; a
 // lock whose pid is dead, or reused by a later process, is none.
-import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
+import {
+  mkdirSync,
+  readFileSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -100,7 +108,25 @@ t('AC5 the hour runs from the first pass with a slot free', `${s?.cause} ${s?.si
 t('AC5 a cap lowered to the workers running is every slot taken', stallOf({ ...base, lines: [line(61, { running: 1, cap: { effective: 1 } }), line(1, { running: 1, cap: { effective: 1 } })] }), null);
 t('AC5 no worker running under a cap of 0 is still a stall', stallOf({ ...base, lines: [line(61, { cap: { effective: 0 } }), line(1, { cap: { effective: 0 } })] })?.cause, 'no-start');
 t('AC5 a line with no cap recorded counts as a slot free', stallOf({ ...base, lines: [line(61, { running: 3, cap: undefined }), line(1, { running: 3, cap: undefined })] })?.cause, 'no-start');
-t('AC2 a health hold is named before the rest', stallOf({ ...base, health: held(12), q, loaded: true, beat: { at: NOW - 60 * 60000 }, lines: [line(61), line(1)] })?.cause, 'health');
+// DS-1647: a machine worker cap set by hand that is all that holds the last pass is a stop on purpose.
+const bin = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
+const { machineBudget } = await import(join(bin, 'borrow.mjs'));
+const { overrideWhy } = await import(join(bin, 'machine.mjs'));
+const { handCap, handCapHold } = await import(join(bin, 'hand-cap.mjs'));
+const atCap = { cause: 'machine', scope: 'machine', detail: machineBudget({ running: 1, wanted: 1, machine: 1, queues: [] }).line };
+const byMemory = { cause: 'machine', scope: 'machine', detail: 'machine budget: 1 of the machine\'s 3 worker(s) running across every repo, 12G of the 14G memory ceiling by worker weight (this repo\'s 4G each): the memory ceiling has no room for another 4G worker, so nothing starts this pass' };
+const byHand = handCap({ value: '1 / 1', why: overrideWhy('') });
+const byAdjust = handCap({ value: '1 / 2', why: overrideWhy('worker-cap-adjust lowered it 2 → 1 at 2026-12-12T22:00Z: swap in use') });
+const quiet = [line(61), line(30), line(1)];
+t('DS-1647 AC1 a cap set with desk-env machine set reads as set by hand', JSON.stringify(byHand), '{"value":"1 / 1","why":"override: set by hand with desk-env machine set"}');
+t('DS-1647 AC1 the last pass held only by that cap raises no item', stallOf({ ...base, lines: quiet, q: { pass: { hold: atCap } }, cap: byHand }), null);
+t('DS-1647 AC1 its words name the cap and its override note', handCapHold(atCap, byHand), 'the machine\'s worker cap (autopilot-concurrency) is 1 / 1, set by hand: "override: set by hand with desk-env machine set"');
+t('DS-1647 AC2 a cap worker-cap-adjust lowered is not one set by hand', byAdjust, null);
+t('DS-1647 AC2 so the same stop held by it is still one item', stallOf({ ...base, lines: quiet, q: { pass: { hold: atCap } }, cap: byAdjust })?.cause, 'no-start');
+t('DS-1647 AC2 a machine held by its memory ceiling is still one item, whatever the cap', stallOf({ ...base, lines: quiet, q: { pass: { hold: byMemory } }, cap: byHand })?.cause, 'no-start');
+t('DS-1647 AC2 another hold on the last pass is still one item', stallOf({ ...base, lines: quiet, q: { pass: { hold: { cause: 'memory', scope: 'machine' } } }, cap: byHand })?.cause, 'no-start');
+t('DS-1647 a cap row with no override note is the proposal\'s, not set by hand', handCap({ value: '2 / 3', why: 'cap floor(14 GB / 4 GB per worker in its heavy stage), default half the cap' }), null);
+t('AC2 a health hold is named before the rest',stallOf({ ...base, health: held(12), q, loaded: true, beat: { at: NOW - 60 * 60000 }, lines: [line(61), line(1)] })?.cause, 'health');
 
 // The repo's tick lock, held by its holder past three intervals (3 minutes each, from the tick record) while
 // the standing batch's tick record has not moved: one item naming the lock, its holder and the step.

@@ -30,6 +30,7 @@ import {
 import { DEFAULT_CLEARS_WHEN_MAX_HOURS } from '../claims.mjs';
 import { restating } from '../clears-when.mjs';
 import { urgentParks } from '../digest.mjs';
+import { handCapHold } from '../hand-cap.mjs';
 import {
   inputsHash,
   lookup,
@@ -530,7 +531,8 @@ function eligibilityAction(text, bins) {
 //   scope    machine, repo or batch: what the cause holds
 //   numbers  the figures it was read from, or null
 //   holders  the test lock's holders (test-lock only, else [])
-//   tickets  the tickets it kept waiting, where the pass names them, else []
+//   tickets  the tickets it kept waiting, where the pass names them, else []: a machine hold names those
+//            the spawn loop refused a local slot (`s.slotted`), never one that waited on anything else
 //   action   { text, cmd } where the person can clear it, else null
 //   detail   the line of another module's it quotes (the machine or repo budget's, the base lag, an
 //            eligibility hold's words), where heldText says it as it is
@@ -555,7 +557,7 @@ export function holdOf(s) {
   if (s.harmWhy) return h('harm', 'machine', { detail: s.harmWhy });
   if (s.lowMemory) return h('memory', 'machine', { numbers: { availGB: s.availGB, minAvailGB: s.minAvailGB } });
   if (s.lockHold) return s.lockHold;
-  if (s.machine.room <= 0) return h('machine', 'machine', { numbers: { room: s.machine.room }, detail: s.machine.line });
+  if (s.machine.room <= 0) return h('machine', 'machine', { numbers: { room: s.machine.room }, detail: s.machine.line, tickets: [...new Set(s.slotted ?? [])] });
   if (s.repoUnlocked) return h('repo-cap', 'repo', { numbers: { unlocked: true }, detail: s.repoLine });
   if (s.repo.room <= 0) return h('repo-cap', 'repo', { numbers: { room: s.repo.room }, detail: s.repo.line });
   // Only where the person-use cap is what binds: it left the batch no room (`room`), and the slots the
@@ -614,6 +616,9 @@ export function heldText(hold) {
 //   slotsStarted  false where some of those slots went to starts that never came up
 //   said          the pass's report lines (report.waiting, report.waits, report.stalled)
 //   running, concurrency   the batch's workers running, and its cap
+//   handCap       hand-cap.mjs handCap()'s { value, why }, or null; read from the machine profile when
+//                 left out, and only for a hold at the machine's worker cap: a cap set by hand is named
+//                 with its override note after the hold (handCapHold)
 // -> { line, unexplained }: `unexplained` the keys no hold, wait or line of the pass accounts for, which
 // the line says have no reason recorded.
 const keyed = (said, key) => said.some((l) => String(l).startsWith(`${key}: `));
@@ -624,7 +629,10 @@ export function whyIdle(s) {
   const whole = (s.hold?.cause === 'test-lock' ? null : heldText(s.hold))
     ?? (s.usage ? 'the usage limit was met this pass' : s.mem ? 'a local start was refused its memory share, so no other local ticket started'
       : s.soft ? 'the pass was past its soft deadline, so it started none; the next pass does' : null);
-  if (whole) return { line: `${lead} — ${whole}`, unexplained: [] };
+  if (whole) {
+    const cap = s.hold ? handCapHold(s.hold, s.handCap) : null;
+    return { line: `${lead} — ${whole}${cap ? `; ${cap}` : ''}`, unexplained: [] };
+  }
   const groups = new Map();
   const add = (why, key) => groups.set(why, [...(groups.get(why) ?? []), key]);
   const unexplained = [];
