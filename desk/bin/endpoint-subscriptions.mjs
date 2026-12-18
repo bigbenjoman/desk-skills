@@ -49,3 +49,12 @@ export function splitModel(id) {
 export const servesModel = (kind, id) => splitModel(id).provider === kind;
 // Model id `id` as kind `kind`'s endpoint is sent it: without its `<kind>/` where it names that kind, else as given.
 export const withoutProvider = (kind, id) => (servesModel(kind, String(id ?? '')) ? splitModel(String(id)).model : String(id ?? ''));
+// A subscription's PLAN cell: its plan led by kind `kind`'s short name ("Go", "Go Plus"), unless the plan
+// already leads with that name as a whole word, in any case; the short name alone with no plan recorded.
+export function planLabel(kind, plan) {
+  const short = endpointRow(kind)?.short ?? kind;
+  if (!plan) return short;
+  const p = String(plan);
+  const led = p.slice(0, short.length).toLowerCase() === short.toLowerCase() && !/\w/.test(p.charAt(short.length)); // cut-ok: the short name's length
+  return led ? p : `${short} ${p}`;
+}

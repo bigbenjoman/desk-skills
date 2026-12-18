@@ -263,7 +263,7 @@ import {
   readyWaits,
 } from './desk-q-waits.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
-import { withoutProvider } from './endpoint-subscriptions.mjs';
+import { planLabel, withoutProvider } from './endpoint-subscriptions.mjs';
 import { statusLines as findingsStatus } from './findings-log.mjs';
 import {
   FIX_TRIES_MAX,
@@ -3856,13 +3856,11 @@ function roleCell(all, pins) {
 }
 // PLAN: the plan alone, "Claude Ultra", "Codex", "Go Plus" or "Go"; a Codex login's never names its tier.
 function planText(x) {
-  const label = Logins.SHORT_KIND[GO];
-  if (x.tool === GO) return !x.plan ? label : new RegExp(`^${label}\\b`, 'i').test(x.plan) ? x.plan : `${label} ${x.plan}`;
+  if (x.tool === GO) return planLabel(GO, x.plan);
   if (x.tool === 'codex') return KIND_LABEL.codex;
   return !x.plan ? KIND_LABEL.claude : /^claude\b/i.test(x.plan) ? x.plan : `${KIND_LABEL.claude} ${x.plan}`;
 }
-// A model as the MODEL column names it, without OpenCode Go's prefix.
-export const goShort = (model) => withoutProvider(GO, model);
+export const goShort = (model) => withoutProvider(GO, model); // a model as the MODEL column names it
 // MODEL: the model an OpenCode Go subscription codes with, by OpenCode's own id; n/a for any other.
 const modelRun = (x) => (x.tool !== GO ? ['n/a', GREY] : x.model ? [goShort(x.model), null] : ['not set', GREY]);
 // What messages and the headline call a subscription: its number, plan and account, as
