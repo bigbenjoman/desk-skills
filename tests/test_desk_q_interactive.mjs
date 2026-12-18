@@ -2674,17 +2674,56 @@ const snap1049 = lines(ov1049(['sva', 'svb', 'svc']));
 t('DS-1049 snapshot: the 2026-11-26 scenario is one grey test-lock note of three lines, and no repo note',
   `${throttleBlock(snap1049).join(' / ')} | ${['sva', 'svb', 'svc'].map((n) => notesIn(snap1049, n).length + greyIn(snap1049, n).length).join('')}`,
   '8 runs waiting for 3 test slots, shared by all repos. / SV-4139 and SV-3643 start when a slot frees. / Nothing to do: workers start as tests finish. | 000');
+// A holder counts only while a slot's holder file still names its run, so each past its usual time below is
+// a live process (this suite's own) with a file in a lock dir of this suite's, written when it took the slot.
+process.env.DESK_LOCK_DIR = join(I.T, 'locks');
+const slot1049 = (pid, heldS) => { const d = join(I.T, 'locks', 'desk-test.lock.d'); mkdirSync(d, { recursive: true });
+  writeFileSync(join(d, 'pid'), `${pid}\n`); utimesSync(join(d, 'pid'), NOW / 1000 - heldS, NOW / 1000 - heldS); };
+slot1049(process.pid, 2500);
 // One holder past twice its usual time (2500s against 600s), one not (700s against 600s).
-put1048('svb', 5910, lockQ1049(['SV-3643'], [run1049('~/studia/desk-skills-worktrees/DS-777', 2500, 600, 4242), run1049('~/studia/desk-skills', 700, 600, 4243)]));
+put1048('svb', 5910, lockQ1049(['SV-3643'], [run1049('~/studia/desk-skills-worktrees/DS-777', 2500, 600, process.pid), run1049('~/studia/desk-skills', 700, 600, 4243)]));
 const over1049 = throttleBlock(lines(ov1049(['sva', 'svb'])));
 t('DS-1049 AC4 a holder well past its usual time adds one amber line naming its run, its time against its usual one and how to stop it',
   `${over1049.length} ${over1049.at(-1)}`, "4 DS-777's test run has had a slot for 41m; it usually takes 10m. If it is stuck, stop its worker: node ~/.claude/desk/bin/queue.mjs stop DS-777, in x.");
 // A run past its usual time in a folder that is no ticket's is named by that folder, and stopped where it started.
-put1048('svb', 5910, lockQ1049(['SV-3643'], [run1049('~/studia/desk-skills', 2500, 600, 4244)]));
+put1048('svb', 5910, lockQ1049(['SV-3643'], [run1049('~/studia/desk-skills', 2500, 600, process.pid)]));
 t('DS-1049 AC4 a run past its usual time outside a ticket\'s worktree names its folder and how to stop it, with no pid',
   throttleBlock(lines(ov1049(['sva', 'svb']))).at(-1), 'The test run in desk-skills has had a slot for 41m; it usually takes 10m. If it is stuck, stop it in the terminal that started it.');
 t('DS-1049 AC4 a note with a run past its usual time is a new warning, so one hidden before it shows again',
   /⧗ tests queued/.test(ov1049(['sva', 'svb'], { hidden: new Map([['⧗ tests queued hold test-lock machine', NOW]]) })), true);
+// The run the pass saw holds its slot still, has let it go since, or has ended.
+const overs1049 = () => throttleBlock(lines(ov1049(['sva', 'svb']))).filter((l) => /has had a slot/.test(l));
+slot1049(process.pid, 3000);
+t('a holder still in its slot shows the time it has held it now, not when the pass read it', /for 50m; it usually/.test(overs1049()[0] ?? ''), true);
+slot1049(process.ppid, 2500);
+t('a holder whose slot another run has since taken adds no amber line', overs1049().length, 0);
+// A run.sh's suites each run in a subshell that takes its own slot, and the pass records the run.sh.
+// Imported here, not at the top: desk-env reads HOME as it loads, and the setup has to set it first.
+const { heldNow } = await import('../desk/bin/suite-wait.mjs');
+const par1049 = spawn('bash', ['-c', '(sleep 120; :) & wait; :'], { stdio: 'ignore', detached: true });
+let sub1049 = 0;
+for (let i = 0; i < 100 && !sub1049; i++) { sub1049 = Number(spawnSync('pgrep', ['-P', String(par1049.pid)], { encoding: 'utf8' }).stdout.trim()); if (!sub1049) spawnSync('sleep', ['0.1']); }
+const now1049 = Date.now();
+utimesSync((slot1049(sub1049, 0), join(I.T, 'locks', 'desk-test.lock.d', 'pid')), now1049 / 1000, now1049 / 1000);
+const held1049 = () => heldNow({ pid: par1049.pid, heldS: 9999, cmd: 'bash' }, join(I.T, 'locks')) ?? null;
+t('a live run whose subshell holds the slot still holds it', held1049() !== null && held1049() < 600, true);
+slot1049(process.ppid, 2500);
+t('and no longer once the subshell lets it go', held1049(), null);
+process.kill(-par1049.pid);
+slot1049(999999, 2500);
+put1048('svb', 5910, lockQ1049(['SV-3643'], [run1049('~/studia/desk-skills', 2500, 600, 999999)]));
+t('a holder that has exited adds no amber line, its holder file left behind or not', overs1049().length, 0);
+slot1049(process.pid, 2500);
+t('a reading ten minutes old says when it was taken', throttleBlock(lines(Q.overview(Q.loadRepos(NOW).filter((r) => r.repo === 'sva'), { now: NOW + 10 * 60000, avail: 30 })))[0],
+  `8 runs waiting for 3 test slots, shared by all repos (as of ${new Date(NOW - 60000).toTimeString().slice(0, 5)}).`);
+put1048('svb', 5910, lockQ1049(['SV-3643'], [run1049('~/studia/desk-skills', 2500, 0, process.pid)]));
+t('a holder whose usual time is recorded as 0 s, seen only in its first second before, adds no amber line', overs1049().length, 0);
+const lightQ1049 = { lock: 'light', waiting: 4, slots: 1, factor: 2, holders: [] };
+put(I.T, I.env, 'svb', { port: 5910, conc: '2 / 3', beat: 1, queue: { batch: 'svb', concurrency: 2, tickets: { 'SVB-1': { state: 'triaged', open_questions: 0 } },
+  pass: { at: minsAgo(30), by: 'session', held: 'held: test-lock', errors: 0, progress_at: minsAgo(185),
+    hold: { ...lockQ1049(['SV-3643'], []), numbers: { ...lockQ1049([], []).numbers, queues: [lightQ1049] } } } } });
+t('two queues read at different times say when the older one was', throttleBlock(lines(ov1049(['sva', 'svb'])))[0]?.includes(`(as of ${new Date(NOW - 30 * 60000).toTimeString().slice(0, 5)})`), true);
+put1048('svb', 5910, lockQ1049(['SV-3643'], [run1049('~/studia/desk-skills', 2500, 600, process.pid)]));
 // A note Ben can act on: a batch's worker count at 0, a usage hold; one that clears itself: the machine full.
 putActa();
 put1048('actb', 5940, hold1049('machine', 'machine', { detail: 'machine: 9 of 9 workers running — room 0' }));
@@ -2730,8 +2769,8 @@ t('DS-1064 AC1 a batch held by person-use: a grey note naming it, since when, an
 // AC5: no note on any of these screens has a formula, a worktree path, a test command, a PID word, an
 // exit code or an internal word.
 const bands = (ls) => ls.filter((l) => /^ [✕·] /.test(l));
-// The screen with a ticket's run past its usual time, whose holder's pid is 4242.
-put1048('svb', 5910, lockQ1049(['SV-3643'], [run1049('~/studia/desk-skills-worktrees/DS-777', 2500, 600, 4242)]));
+// The screen with a ticket's run past its usual time.
+put1048('svb', 5910, lockQ1049(['SV-3643'], [run1049('~/studia/desk-skills-worktrees/DS-777', 2500, 600, process.pid)]));
 const screens1049 = [snap1049, lines(ov1049(['sva', 'svb'])), act1049, lines(ov1048), lines(ov219), lines(ov991), lines(ov454)];
 t('DS-1049 AC5 no note or band names a formula, a worktree path, a full test command, a PID, an exit code or an internal word',
   screens1049.flatMap((ls) => [...noteBlock(ls), ...bands(ls)]).filter((l) => banned1049.test(l)).join(' // '), '');
