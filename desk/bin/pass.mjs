@@ -104,6 +104,7 @@ import {
   badLabelText,
   bareHold,
   bareHoldText,
+  baseMergesOnly,
   batchConcurrency,
   batchSettled,
   blockerThrough,
@@ -129,6 +130,7 @@ import {
   leaseRefusedBrief,
   leftPark,
   localDay,
+  mergeAutoMerges,
   mergedTailPr,
   mergedTailSteps,
   needsSession,
@@ -709,10 +711,10 @@ import {
 } from './pass/advance.mjs';
 import {
   capAsksOf,
+  checkTryRed,
   decideBaseGate,
   decideBaseRed,
   keepsBaseRed,
-  redChecks,
   spellGreenAfter,
   writeSpell,
 } from './pass/base-gate.mjs';
@@ -6575,13 +6577,12 @@ function readBasePr(qx, extra, { fresh = false } = {}) {
 }
 // The checks an open promotion PR fails, by name, or null when it fails none. A draft with children
 // still to merge into the base is not red yet: the base gate takes it out of draft once they have. A
-// §4 State check reads the PR's review or approval, which no change on the base clears, so it is not
-// counted.
+// review gate (fix-tries.mjs reviewGates: every §4 State check and the verdict job) reads the PR's
+// review or approval, which no change on the base clears, so it is not counted (checkTryRed).
 function promotionRed(qx, v) {
   if (!v || v.state !== 'OPEN' || v.head == null) return null;
   if (v.isDraft && Object.values(qx.tickets ?? {}).some((t) => !childDone(t))) return null;
-  const aside = new Set(parseStateChecks(E.configValues('state-checks')).checks.map((x) => x.name));
-  const failing = redChecks(v.checks, { lists: gateLists(), aside });
+  const failing = checkTryRed(v.checks, { lists: gateLists(), stateChecks: parseStateChecks(E.configValues('state-checks')).checks });
   return failing.length ? failing : null;
 }
 
@@ -7153,6 +7154,22 @@ function busyWorktree(t, { push = false } = {}) {
     }
     return null;
   }
+  // On a sync try, an ahead hold of base merges alone (a merge an earlier sync worker never pushed) holds
+  // nothing of the branch's own (batch-state baseMergesOnly): with `push` they are dropped, so the sync try
+  // starts from the pushed head and merges the current base afresh; the worktree is free either way. Any
+  // other try merges no base, so its worktree stays held for the person as before.
+  if (why && t.fix.kind === 'sync' && gitHeld(why)?.wt === null) {
+    const base = BASE ?? DEFAULT_BRANCH;
+    git(['fetch', '-q', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`]);
+    const merges = baseMergesOnly(git, branch, base);
+    if (merges) {
+      if (!push || DRY) return null;
+      if (git(['reset', '-q', '--keep', `origin/${branch}`]) == null) return worktreeHold(`${why}: only merges of ${base} with nothing of their own, which the pass drops so its sync try merges ${base} afresh, but its git reset --keep origin/${branch} in ${wt} failed`);
+      const what = merges.length ? `merge(s) of ${base} (${merges.slice(0, 3).map((s) => s.slice(0, 9)).join(', ')}${merges.length > 3 ? ', …' : ''}), with nothing of their own` : `commits, all already on ${base}`; // cut-ok: a list of shas
+      report.recovered.push(`${t.key}: dropped ${branch}'s unpushed ${what}: reset to origin/${branch}, so its sync try merges ${base} afresh rather than wait on the worktree`);
+      return null;
+    }
+  }
   // Only an ahead hold (gitHeld names no worktree) can be the last worker's own commits.
   if (!why || gitHeld(why)?.wt !== null || !own) return why ? worktreeHold(why) : null;
   if (E.permission('git-push') !== 'yes') return worktreeHold(`${why}: they are its last worker's, but config §3 git-push is "${E.permission('git-push')}", so the pass does not push them`, 'grant');
@@ -7250,28 +7267,6 @@ function rewriteUndone(git, tip, rw) {
     return { oid, messageHeadline: body ?? '', messageBody: '', authors: [{ name, email }] };
   });
   return [...(rw.strip ? attributionFound({ commits }) : []), ...authorMismatches({ commits }, rw.author)];
-}
-// Origin's branch merged into the head (git merge --no-edit), where every commit origin has that the head
-// lacks is either a merge whose remerge-diff is empty (git merged it with no hand resolution or edit) or
-// in the head by its patch (git cherry), and the merge leaves the head's tree as it was, so it brings
-// nothing back that the head dropped (a change its worker reverted, say). -> { head, shas }: the new head
-// and the merges, or null with the head untouched: a merge with a resolution, a commit the head lacks, a
-// git without --remerge-diff, a merge that stopped, or one that changed the tree.
-function mergeAutoMerges(git, branch, shas) {
-  const cherry = git(['cherry', 'HEAD', `origin/${branch}`]);
-  if (cherry == null || cherry.split('\n').some((l) => l.startsWith('+'))) return null;
-  if (!shas.every((sha) => git(['show', '--remerge-diff', '--format=', sha]) === '')) return null;
-  const was = git(['rev-parse', 'HEAD']);
-  const tree = was && git(['rev-parse', 'HEAD^{tree}']);
-  if (!tree) return null;
-  if (git(['merge', '-q', '--no-edit', `origin/${branch}`]) == null) {
-    git(['merge', '--abort']);
-    return null;
-  }
-  const head = git(['rev-parse', 'HEAD']);
-  if (head && git(['rev-parse', 'HEAD^{tree}']) === tree) return { head, shas };
-  git(['reset', '-q', '--keep', was]);
-  return null;
 }
 // Origin's commits on `branch` (up to `tip`, none a merge) that git cherry finds no patch for (`lost`,
 // its '+ <sha>' lines) are still the head's when either holds, and the reason, else null:
@@ -10516,7 +10511,10 @@ if (!DRY) {
   try { mkdirSync(DRIVER_DIR, { recursive: true }); writeFileSync(seenFile, `${JSON.stringify(r.seen)}\n`); } catch { /* read afresh next pass */ }
   // A sync try of the PR next to merge that waits to start is what holds that PR, not the driver.
   const waits = syncWaits({ tickets: Object.values(qEnd.tickets), holders: slotsFull || slotFull.length ? slotHolders : [],
-    heldBy: (t) => handoffHoldOf(t.key) });
+    // The hold kept on the ticket, re-checked this pass even where the full slots kept the loop from it.
+    // Its worktree's hold as kept on the ticket, else read now (no push, so nothing moves): full slots or
+    // the repo's cap can keep the spawn loop from reaching the sync try, which then has no hold kept.
+    heldBy: (t) => handoffHoldOf(t.key), busyBy: (t) => t.worktree_busy?.why ?? busyWorktree(t)?.why ?? null });
   for (const w of waits) lines.push(w.line);
   for (const x of r.stalls.filter((s) => !waits.some((w) => w.pr === s.pr))) {
     const mins = Math.floor((Date.now() - x.since) / 60000);
