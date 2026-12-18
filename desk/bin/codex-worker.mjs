@@ -208,6 +208,27 @@ export async function readWorkersAsync() {
   const [registry, ps] = await Promise.all([readRegistryAsync(), spawnAsync('ps', psArgs(columns))]);
   return withCodexSessions(registry, () => psRows(columns, {}, () => ps));
 }
+// The last answer either read below took, kept for REGISTRY_KEEP_MS, so the builds of a busy view start
+// no process between reads: readWorkersFresh reads it without blocking, and readWorkersKept answers
+// from it, reading synchronously (readWorkers) only once it has aged out.
+export const REGISTRY_KEEP_MS = 10_000;
+let keptWorkers = null;
+// Bumped by forgetWorkers: a read started before it keeps nothing, as its answer may predate the change.
+// keep's `gen` is the one its read started under.
+let keptGen = 0;
+const keptNow = () => (keptWorkers && Date.now() - keptWorkers.at < REGISTRY_KEEP_MS ? keptWorkers.value : null);
+const keep = (value, at, gen = keptGen) => { if (gen === keptGen) keptWorkers = { at, value }; return value; };
+export const readWorkersKept = () => keptNow() ?? keep(readWorkers(), Date.now());
+// Drops the kept answer, and any read still running, so the next read asks the registry: after a
+// session is known to have started or ended.
+export const forgetWorkers = () => { keptWorkers = null; keptGen += 1; };
+export async function readWorkersFresh() {
+  const kept = keptNow();
+  if (kept) return kept;
+  const at = Date.now(), gen = keptGen;
+  // Forgotten while it ran, its answer is not kept: the next read asks the registry.
+  return keep(await readWorkersAsync(), at, gen);
+}
 
 export function workerPrompt({ key, wt, branch, base, ticket, brief, fixPr = null }) {
   const task = fixPr

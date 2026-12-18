@@ -81,6 +81,10 @@ export async function readModel(now, { memory = null } = {}) {
 export async function buildModel(now, memory = null) {
   const Q = await import('./desk-q-model.mjs');
   const H = await import('./desk-ui-health.mjs');
+  // The session registry is read first, every login at once and without blocking, so the build answers
+  // it from that read (codex-worker.mjs readWorkersFresh). One that fails leaves the build to read it,
+  // and to say why it could not where it reads it.
+  try { await (await import('./codex-worker.mjs')).readWorkersFresh(); } catch { /* read in the build */ }
   return newBuild(() => readAll(Q, H, now, memory));
 }
 function readAll(Q, H, now, memory) {

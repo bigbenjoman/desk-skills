@@ -241,6 +241,7 @@ import {
   promotionPr,
   promotionState,
   readQueue,
+  readQueueSeen,
   routedOpen,
   sessionPark,
   settlesByScript,
@@ -422,6 +423,10 @@ import {
   treeConflicting,
   verdictReviewAt,
 } from './fix-tries.mjs';
+import {
+  followGit,
+  saveFollowGit,
+} from './follow-git.mjs';
 import {
   FOLLOW_BROKEN_RETRY_MS,
   FOLLOW_TIMEOUT_MS,
@@ -783,7 +788,7 @@ function mergedElsewhere(r, t, reads) {
     try { batches = listBatches(slug); } catch { continue; }
     for (const b of batches) {
       let o;
-      try { o = existsSync(b.queue) ? readQueue(b.queue).tickets?.[key] : null; } catch { continue; }
+      try { o = existsSync(b.queue) ? readQueueSeen(b.queue).tickets?.[key] : null; } catch { continue; }
       const s = prStatusOf(o);
       const hit = o?.result?.pr != null && (o.merged_at || s?.state === 'MERGED') && later({ slug, repo: ghRepoOf({ slug }), pr: Number(o.result.pr), mergedAt: o.merged_at ?? s?.merged_at ?? null });
       if (hit) return hit;
@@ -1501,7 +1506,7 @@ const stepHeld = (b, x) => !heldAsks(x.t) && holdShown(b.q, x.t, b.ctx)?.step !=
 const waitingOn = (slug, key, at) => listBatches(slug)
   .flatMap((b) => {
     let q;
-    try { q = readQueue(b.queue); } catch { return []; /* no queue there */ }
+    try { q = readQueueSeen(b.queue); } catch { return []; /* no queue there */ }
     const stepOf = personStepOf(at(b.state), slug);
     return Object.values(q.tickets ?? {}).filter((t) => keysOf(t.merge_after).includes(key) || startSteps(q, t, stepOf).includes(key));
   })
@@ -1675,9 +1680,9 @@ function gateHeld(r, t, s, reads = null) {
   if (after === 'merge') return { held: true, note: null };
   const root = gitRootOf(r);
   if (!root) return { held: true, note: 'its gate could not be checked: config §2 "Primary repo root" is unset' };
-  const git = (args) => (reads?.git ?? READS.git)(root, args);
-  const commit = (x) => git(['rev-parse', '--verify', '--quiet', `${x}^{commit}`]);
-  const within = (a, b) => git(['merge-base', a, b]) === a;
+  const read = reads?.git ?? READS.git, git = (args) => read(root, args);
+  // What git answers that cannot change is kept (follow-git.mjs), from desk's own reader only.
+  const { commit, within } = followGit(r.stateDir, git, { keep: read === READS.git });
   const pr = `PR #${t.result?.pr ?? '?'}`;
   const unread = (ref) => ({ held: true, note: `${ref} could not be read in ${root}, so whether it has ${pr}'s merge was not checked` });
   const wait = { held: false, note: null };
@@ -1767,7 +1772,7 @@ const gatedFollow = (t) => t.follow_on.some((s) => gateOf(s) !== 'merge');
 const stepId = (s) => createHash('sha1').update(String(s.step)).digest('hex').slice(0, 6);
 const ownItem = (x) => (x.checked ? 'checked' : followDelayMs(x.s) > 0 ? 'later' : null);
 function followItems(r, reads = null) {
-  return followsOf(r).flatMap((t) => {
+  const items = followsOf(r).flatMap((t) => {
     const { ready, waiting } = followSplit(r, t, Date.now(), reads);
     const groups = GATES.flatMap((g) => {
       const here = ready.filter((x) => gateOf(x.s) === g);
@@ -1778,6 +1783,8 @@ function followItems(r, reads = null) {
       item: followItem(r, t, { gate: g, ready: shown, waiting: i === 0 ? waiting : [] }),
     }));
   });
+  saveFollowGit();
+  return items;
 }
 const GATE_WORDS = { main: 'the default branch has', production: 'production runs' };
 // The session-claim helpers live in needs-you-holds.mjs, and are still exported from here for their callers.
@@ -2861,7 +2868,7 @@ const liftedSince = (q) => (q?.person_use?.on && q.person_use.lifted && q.person
 function episodeOf(slug, live) {
   const onDisk = (() => {
     try {
-      return listBatches(slug).map((b) => { try { return liftedSince(readQueue(b.queue)); } catch { return null; /* no queue there */ } });
+      return listBatches(slug).map((b) => { try { return liftedSince(readQueueSeen(b.queue)); } catch { return null; /* no queue there */ } });
     } catch { return []; /* no batches to list */ }
   })();
   return [...onDisk, ...live.map((b) => liftedSince(b.q))].filter(Boolean)

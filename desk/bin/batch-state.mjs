@@ -23,11 +23,13 @@ import {
   listTail,
   parkClauses,
 } from './park-words.mjs';
+import { parsedFile } from './parse-cache.mjs';
 import {
   PARK_KINDS,
   blockersOf,
 } from './queue-states.mjs';
 import {
+  archivePath,
   attachArchive,
   mergedPrs,
 } from './queue-store.mjs';
@@ -97,7 +99,14 @@ export function statePath(stateDir, name, key) {
 // are found by key behind its live ones (queue-store.mjs attachArchive).
 export const readQueue = (path) => attachArchive(readJsonOrRefuse(path,
   `restore it, or re-create ${path} (queue.mjs init <batch-name>, then re-seed it with plan-batch.mjs) — refusing to read it as an empty batch`), path);
+// readQueue's answer, parsed again only once the queue or its archive changes (parse-cache.mjs), for a
+// caller that only reads it: every caller shares the one object, so it must never be changed or written.
+// `read` is a reader giving the same answer with its own refusal (desk-q's).
+export const readQueueSeen = (path, read = readQueue) => parsedFile('queue', [path, archivePath(path)], () => read(path));
 export const readTriage = (stateDir, t) => readJsonOrRefuse(statePath(stateDir, 'triage', t), `re-run triage.sh ${t}`);
+// readTriage's answer, parsed again only once the record changes (parse-cache.mjs): desk-q's and the wait
+// graph's one reader, so both share the one answer. Throws as readTriage does; never change what it returns.
+export const readTriageSeen = (stateDir, t) => parsedFile('triage record', statePath(stateDir, 'triage', t), () => readTriage(stateDir, t));
 // A triage record's unknowns as text, each once, in its order.
 export const unknownsOf = (unknowns) => [...new Set((Array.isArray(unknowns) ? unknowns : []).map((u) => String(u?.question ?? u ?? '').trim()).filter(Boolean))];
 // Those of queue ticket `t` still open: less each one answer.mjs recorded answered (answered_questions).
@@ -234,10 +243,11 @@ export const targetsText = (ts) => (ts.length ? ts.map((b) => `${b.word} (on ${b
 export const moveOffer = (ts) => `move <batch> takes it out of this batch and queues it in another, its next worker on that base: ${targetsText(ts)}`;
 
 // Ticket `key`'s park record, parsed, or null where it has none or it is half-written.
-// Held while desk-q holds its reads (build-memo.mjs heldFile): read it, never change it.
+// Held while desk-q holds its reads (build-memo.mjs heldFile), and otherwise parsed once while the file
+// is unchanged (parse-cache.mjs): read it, never change it.
 function readPark(stateDir, key) {
   const p = statePath(stateDir, 'parks', key);
-  return heldFile(['json', p], () => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } });
+  return heldFile(['json', p], () => parsedFile('park', p, () => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } }));
 }
 // Ticket `key`'s park file as `file`, and as `rec` only where it is on `question`: a file on another
 // question than the one parked on is an earlier round's, read as no file.

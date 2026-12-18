@@ -38,7 +38,7 @@ import {
   planFirstDue,
   prStatusOf,
   promotionWords,
-  readJsonOrRefuse,
+  readTriageSeen,
   routedOpen,
   sessionClaim,
   slotHeldBy,
@@ -58,11 +58,11 @@ import {
 import {
   CAP_HOLDS,
   LIVE_MS,
+  beatSeen,
   borrowPlan,
   borrowSetting,
   flatShare,
   idlePass,
-  lastBeat,
   liveBeat,
   loopFrom,
   machineCap,
@@ -134,8 +134,8 @@ import {
 import { codexReading } from './codex-login.mjs';
 import { codexLogins } from './codex-usage.mjs';
 import {
-  readWorkers,
-  readWorkersAsync,
+  readWorkersFresh,
+  readWorkersKept,
 } from './codex-worker.mjs';
 import {
   actionsCharged,
@@ -246,6 +246,12 @@ import {
   systemOpener,
 } from './desk-q-open.mjs';
 import {
+  passLineSeen,
+  readBatchQueue,
+  readJsonSeen,
+  triageEnd,
+} from './desk-q-seen.mjs';
+import {
   readsKey,
   saveReads,
   savedReads,
@@ -293,7 +299,6 @@ import {
 import { requeueStage } from './handoff.mjs';
 import {
   STAGE_TAIL,
-  endedNormally,
   logStage,
   tailText,
   workerSaidDone,
@@ -464,7 +469,6 @@ import { benchedModels } from './usage-files.mjs';
 import {
   limitName,
   limitWord,
-  usageLimit,
 } from './usage-limit.mjs';
 import {
   WINDOW_LABELS,
@@ -1298,10 +1302,7 @@ export const throughOnRecord = (q, p) => blockerThrough(q.tickets?.[p], () => pr
 // writes <state>/triage/<KEY>.log as it runs, and a ticket in no live queue row is not admitted yet. A log
 // untouched for TRIAGE_LIVE_MS, or whose last session ended (endedNormally), is a triage that ended. Sorted keys, [] with none.
 export const TRIAGE_LIVE_MS = 5 * 60 * 1000;
-// Its last 64 KB holds the result line and the usage-limit event before it.
-const TRIAGE_TAIL = 64 * 1024;
-// Every triage log in `dir`: [{ key, at, end }], `at` its mtime, `end` null while it runs, else
-// { limit, resetsAt } (usage-limit.mjs), limit true where Claude refused it at a limit it never resumed from.
+// Every triage log in `dir`: [{ key, at, end }], `at` its mtime, `end` how it ended (desk-q-seen.mjs triageEnd).
 function readTriageLogs(dir) {
   let names;
   try { names = readdirSync(dir); } catch { return []; }
@@ -1309,11 +1310,7 @@ function readTriageLogs(dir) {
     const file = join(dir, `${k}.log`);
     let st;
     try { st = statSync(file); } catch { return []; }
-    let text = '';
-    try { text = tailText(file, TRIAGE_TAIL, st.size); } catch { /* unread: taken as running */ }
-    const l = /** @type {{ kind: string, resumed?: boolean, resetsAt?: number | null } | null} */ (usageLimit(text).last);
-    const end = l?.kind === 'limit' && !l.resumed ? { limit: true, resetsAt: l.resetsAt } : endedNormally(text) ? { limit: false } : null;
-    return [{ key: k, at: st.mtimeMs, end }];
+    return [{ key: k, at: st.mtimeMs, end: triageEnd(file) }];
   });
 }
 // Each triage log of a ticket not in the queue: { key, fresh, end }. The folder is read once a refresh
@@ -1346,9 +1343,8 @@ const triagingText = (r) => {
 };
 
 function readTriageRecord(stateDir, key) {
-  const p = join(stateDir, 'triage', `${key}.json`);
-  if (!existsSync(p)) return null;
-  try { return readJsonOrRefuse(p, `re-run triage.sh ${key}`); } catch { return { summary: '(triage record unreadable)' }; }
+  if (!existsSync(join(stateDir, 'triage', `${key}.json`))) return null;
+  try { return readTriageSeen(stateDir, key); } catch { return { summary: '(triage record unreadable)' }; }
 }
 // Ticket `key`'s triage record in the state folder of `at`, a listing's repo object (`stateDir`), which
 // reads each record once and drops them with the listing.
@@ -1373,10 +1369,10 @@ export function rowStage(stateDir, t, last) {
   return s ? { ...s, log: true } : { stage: t.stage ?? null, label: t.stage ?? null, at: last, log: false };
 }
 
-// The live worker sessions as the pass reads them (codex-worker.mjs readWorkers), read once a build, as
-// desk-q audit reads it, and their ids, null when the registry cannot be read. While reads are held, the
-// last one landed, unread until the first lands (build-memo.mjs heldRead).
-export const registryRead = namedRead('desk-q registry', readWorkers, () => readWorkersAsync(), Object.freeze({ ok: false, live: null, why: 'not read yet' }));
+// The live worker sessions as the pass reads them (codex-worker.mjs readWorkers), read once a build and
+// kept about 10s across builds (readWorkersKept), as desk-q audit reads it, and their ids, null when the
+// registry cannot be read. While reads are held, the last one landed, unread until the first lands.
+export const registryRead = namedRead('desk-q registry', readWorkersKept, () => readWorkersFresh(), Object.freeze({ ok: false, live: null, why: 'not read yet' }));
 const sidSets = new WeakMap();
 export const liveSessions = () => {
   const g = registryRead();
@@ -1540,7 +1536,7 @@ function batchNames(c, repoName, batch, q) {
 function lightBatch(c, repoName, batch, limits) {
   const { state: stateDir, queue: queuePath } = batchPaths(c.slug, batch);
   let q = null, error = null;
-  if (existsSync(queuePath)) { try { q = readJsonOrRefuse(queuePath, 'restore it, or start a new batch there'); } catch (e) { error = describeCrash(e); } }
+  if (existsSync(queuePath)) { try { q = readBatchQueue(queuePath); } catch (e) { error = describeCrash(e); } }
   // A worker that said it finished, or has gone, holds no slot (`finishing`), as a loaded batch counts it.
   const sids = sessionsOnce();
   const rows = Object.values(q?.tickets ?? {}).filter((t) => t?.state === 'running' && rowStage(stateDir, t, null).done !== true && !workerGone(t, sids, stateDir)).map((t) => ({ t, k: 'running' }));
@@ -1568,10 +1564,10 @@ function loadBatch(c, repoName, batch, limits, now) {
   const r = { name: repoName, repo: repoName, word: repoName, id: c.slug, slug: c.slug, batch, claim: c, stateDir, queuePath, cap: limits.cap, q: null, error: null, asks: batch == null ? readAsks(stateDir) : [] };
   if (existsSync(queuePath)) {
     // Archived tickets are found by key behind the live ones (queue-store.mjs attachArchive).
-    try { r.q = attachArchive(readJsonOrRefuse(queuePath, 'restore it, or start a new batch there'), queuePath); } catch (e) { r.error = describeCrash(e); }
+    try { r.q = readBatchQueue(queuePath); } catch (e) { r.error = describeCrash(e); }
   }
   Object.assign(r, batchNames(c, repoName, batch, r.q));
-  const beat = lastBeat(stateDir, queuePath);
+  const beat = beatSeen(stateDir, queuePath);
   // The last pass, not the last beat: a supervisor's idle tick refreshes the beat and runs no pass.
   r.last = beat?.pass ?? null;
   r.next = beat?.next ?? null;
@@ -1586,7 +1582,7 @@ function loadBatch(c, repoName, batch, limits, now) {
   r.sids = sessionsOnce();
   // The last pass's line (pass-metrics.mjs): its collisions, per-ticket holds, priority holds and the
   // cap it ran under. Read before the rows' states, which its priority holds move to waiting.
-  r.passLine = PM.latestLine(stateDir);
+  r.passLine = passLineSeen(stateDir);
   r.passHolds = passHolds(r.passLine);
   r.ctx = r.q ? holdContext(r) : NOBODY;
   r.baseFixLive = baseFixRunning(r.q, r.sids);
@@ -1671,7 +1667,7 @@ const tailLines = (p) => { try { return tailText(p, 4096).split('\n').map((l) =>
 export const timeOf = (s) => { const t = Date.parse(s ?? ''); return Number.isFinite(t) ? t : null; };
 function stallOf(r, now) {
   const rec = r.q.pass && typeof r.q.pass === 'object' ? r.q.pass : {};
-  const sup = r.run?.by === 'supervisor' ? readJson(join(r.stateDir, 'supervisor.json')) : null;
+  const sup = r.run?.by === 'supervisor' ? readJsonSeen(join(r.stateDir, 'supervisor.json')) : null;
   const loaded = r.run?.agent === 'loaded';
   // The clock runs only while a ticket is ready, running or waiting: from the later of the last progress
   // and the earliest such ticket's admission or requeue, so time the queue sat empty, or a ticket sat
@@ -5329,15 +5325,15 @@ export function archiveSession(r, t, now = Date.now()) {
 // The worker slots a batch's ready tickets start in: its own number, or with §3b "Borrow idle workers"
 // on, as many more as the pass's own plan would borrow (borrow.mjs borrowPlan, after the other live
 // batches' first claims on the machine's free slots), and never above the cap the last pass ran under
-// (capNow). The other batches are read once a build, as the pass reads them (otherBatches), and while
-// reads are held once until the next reread.
+// (capNow). Every batch is read once a build, not once for each batch, as the pass reads them (otherBatches),
+// and while reads are held once until the next reread; a batch's others are every one but its own queue.
 const borrows = (r) => { try { return borrowSetting(repoConfigValue(r.slug, 'borrow-idle')).on; } catch { return false; } };
+const everyBatch = () => heldFile(['desk-q borrow batches'], () => remember(['desk-q borrow batches'], () => {
+  try { const qs = withUnstarted(otherQueues({ seen: true }), liveSessions); return otherBatches({ queues: qs }).map((b, i) => ({ b, path: resolve(qs[i].path) })); } catch (e) { return { error: e.message }; }
+}));
 const othersOf = (r) => {
-  const key = ['desk-q borrow others', r.slug, r.batch ?? null];
-  return heldFile(key, () => remember(key, () => {
-    const self = r.queuePath ?? batchPaths(r.slug, r.batch ?? null).queue;
-    try { return otherBatches({ self, queues: withUnstarted(otherQueues({ self }), liveSessions) }); } catch (e) { return [{ slug: r.slug, error: e.message }]; }
-  }));
+  const all = everyBatch(), self = resolve(r.queuePath ?? batchPaths(r.slug, r.batch ?? null).queue);
+  return all.error ? [{ slug: r.slug, error: all.error }] : all.filter((o) => o.path !== self).map((o) => o.b);
 };
 // With borrowing off too, a live batch of higher Batch priority below its own number with ready tickets
 // takes the free machine slots first, as the pass's plan yields them (`yielded`).
@@ -5789,7 +5785,7 @@ const findingsHead = (dir, now) => (dir ? findingsStatus(dir, now) : []);
 // The pass's last admission for a free slot (candidates.mjs admitRun), one line once it has run.
 export function admitHead(r, now) {
   if (!r.stateDir) return [];
-  const run = readJson(join(repoStateOf(r.stateDir), ADMIT_FILE));
+  const run = readJsonSeen(join(repoStateOf(r.stateDir), ADMIT_FILE));
   const at = Date.parse(run?.at);
   return Number.isFinite(at) ? [`free-slot admit ${ago(now - at)}: ${admitText(run).join(' · ')}`] : [];
 }

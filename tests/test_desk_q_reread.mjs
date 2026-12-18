@@ -67,6 +67,7 @@ syncBuiltinESMExports();
 const rereads = () => seen.spawns.filter((s) => s.startsWith('launchctl')).length;
 
 const Q = await import(join(BIN, 'desk-q.mjs'));
+const { forgetParsed } = await import(join(BIN, 'parse-cache.mjs'));
 
 let now = NOW;
 const input = new PassThrough();
@@ -79,8 +80,10 @@ const ui = Q.interactive({ input, output, start: { kind: 'repo', slug: SLUG }, e
   clock: () => now, probeWith: async () => ({ ran: false }), costWith: () => ({ started: false }) });
 await sleep(60);
 
-// ---- The counters count: a reread runs launchctl and reads the queue.
+// ---- The counters count: a reread runs launchctl and reads the queue. An unchanged queue is parsed
+// once a process (parse-cache.mjs), so its cache is dropped first, as a change desk-q made drops it.
 reset();
+forgetParsed();
 Q.loadRepos(now);
 t('a reread runs launchctl once and reads the queue', `${rereads()} ${seen.reads > 0}`, '1 true');
 

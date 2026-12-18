@@ -12,6 +12,7 @@ import {
   archivedStates,
   namedBatches,
 } from './batches.mjs';
+import { remember } from './build-memo.mjs';
 import { logLoginDir } from './claude-logins.mjs';
 import * as E from './desk-env.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
@@ -129,14 +130,9 @@ export function newestReading({ dirs = stateDirs(), files = [], login = null, no
   // with either, as before; `latest` the newest of any, for the others.
   let newest = null, newestAt = -Infinity, latest = null, latestAt = -Infinity;
   const mine = login?.configDir ?? null;
-  const paths = files.map((path) => ({ path }));
-  for (const dir of dirs) {
-    const logs = join(dir, 'logs');
-    try { paths.push(...readdirSync(logs).map((name) => ({ path: join(logs, name), dir, name }))); } catch { /* no logs */ }
-  }
-  for (const { path, dir, name } of paths) {
-    let st;
-    try { st = statSync(path); } catch { continue; }
+  const paths = files.flatMap((path) => { try { return [{ path, st: statSync(path) }]; } catch { return []; } });
+  for (const dir of dirs) paths.push(...logsIn(dir));
+  for (const { path, dir, name, st } of paths) {
     if (!st.isFile() || now - st.mtimeMs > recent) continue;
     if (dir && logLoginDir(dir, name) !== mine) continue;
     for (const e of eventsOf(path, st)) {
@@ -163,6 +159,15 @@ export function newestReading({ dirs = stateDirs(), files = [], login = null, no
   const at = [...Object.values(from), ...Object.values(othersFrom)];
   return { ...best, at: at.length ? Math.max(...at) : null, none, ...(Object.keys(others).length ? { others } : {}) };
 }
+// Each log in state folder `dir` with its stat ({ path, dir, name, st }), listed once a build however many
+// logins' readings ask (build-memo.mjs remember): a folder holds thousands of logs, and desk-q reads a
+// reading for every login. Outside a build it is listed every time.
+const logsIn = (dir) => remember(['usage logs', dir], () => {
+  const logs = join(dir, 'logs');
+  let names;
+  try { names = readdirSync(logs); } catch { return []; }
+  return names.flatMap((name) => { const path = join(logs, name); try { return [{ path, dir, name, st: statSync(path) }]; } catch { return []; } });
+});
 
 // A log's events, kept while its size, modified time and inode hold: an open desk-q rereads every two
 // seconds, and every pass is a new process that reads every repo's recent logs, gzipped rounds whole.
