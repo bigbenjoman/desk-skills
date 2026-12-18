@@ -229,6 +229,9 @@ export function repoBlock(ghRepo, steps) {
     `  local dir; dir="$(desk_find_checkout ${q(ghRepo)})"`,
     `  [ -n "$dir" ] || { echo "desk setup: no checkout of ${ghRepo} in this container, skipped"; return 0; }`,
     `  cd "$dir" || return 0`,
+    `  # Its "desk setup:" lines also go to ${SETUP_LOG} in the checkout: they print before Claude starts, so a session reads them there.`,
+    `  local log="$dir/${SETUP_LOG}"`,
+    `  [ -d "$dir/.git" ] && : > "$log" && exec > >(tee >(grep --line-buffered '^desk setup:' >> "$log")) 2> >(tee >(grep --line-buffered '^desk setup:' >> "$log") >&2)`,
     `  echo "desk setup: ${ghRepo} in $dir"`,
     ...steps.map((s) => `  desk_step ${q(s.what)} ${q(s.cmd)}`),
     '}',
@@ -239,6 +242,11 @@ export function repoBlock(ghRepo, steps) {
 
 // An environment's variables reach every session started in it, so each repo's environment is its own.
 // Said wherever the person sets the environment up (the script's header, `hosts`).
+// Where the repo block copies its "desk setup:" lines, relative to the checkout: the setup script runs
+// before Claude starts, so its output never reaches the session, and the checkout's .git is the one
+// place both see that git never shows as a change.
+export const SETUP_LOG = '.git/desk-setup.log';
+
 export const OWN_VARS_NOTE = "Set only this repo's variables in this environment, and use it for no other desk repo: every variable set here reaches every session started in it.";
 
 // The block that builds CLOUD_REVIEW_PLUGIN's marketplace at CLOUD_MARKETPLACE_DIR, the `directory`
@@ -445,7 +453,7 @@ export function cloudEnvVars({ names = [], env = null, dbVars = [] }) {
 export function smokeChecks(rows, toolchain = []) {
   const list = (v) => [].concat(v ?? []).filter((x) => x && String(x).trim() && String(x).trim() !== 'none');
   const code = (xs) => xs.map((x) => `\`${x}\``).join(', then ');
-  const out = [{ name: 'environment', how: 'Say which directory the checkout is in, and confirm the setup script ran: copy every "desk setup:" line it printed into this check\'s `setup` list, which stays empty if it printed none. Name any variable the dev server needs that is unset.' }];
+  const out = [{ name: 'environment', how: `Say which directory the checkout is in, and confirm the setup script ran: it printed before this session started, so copy every line of \`${SETUP_LOG}\` in the checkout into this check's \`setup\` list, which stays empty if that file is absent or empty. Fail this check if the list is empty or a line says FAILED, or if a dev server below cannot start for want of an unset variable; a variable that only an .env.example lists, and nothing here stops for, is no failure: leave it out.` }];
   out.push({ name: 'toolchain', how: toolchain.length ? `Check these versions answer: ${toolchain.map((t) => `${t.tool} ${t.version}`).join(', ')}.` : 'Report node, python and bun versions present; nothing is pinned.' });
   const r = Object.fromEntries(Object.entries(rows ?? {}).map(([k, v]) => [k, list(v)]));
   if (r.services?.length) out.push({ name: 'services', how: `${DOCKER_START} Then start these compose services and check each answers on its port: ${code(r.services)}.` });
@@ -590,7 +598,8 @@ export function probeLines({ flags = [], probe = null, ref = null }) {
 // The `environment` check with no "desk setup:" line in its `setup` list or its detail: the setup script
 // did not run in the session, which happens when it started in the Default environment.
 export const NO_SETUP_LINE = 'FAIL environment: no "desk setup:" line appeared in the session, so the setup script did not run there: the session most likely started in the Default environment (run cloud-env.mjs default-env)';
-const setupLines = (r) => [...(Array.isArray(r?.setup) ? r.setup : []), r?.detail].filter((l) => /desk setup:/.test(String(l ?? '')));
+// A line counts only where it starts with the prefix: a detail saying it saw "no 'desk setup:' line" is not one.
+const setupLines = (r) => [...(Array.isArray(r?.setup) ? r.setup : []), r?.detail].filter((l) => /^\s*["'`]?desk setup:/.test(String(l ?? '')));
 
 // What the smoke session wrote, against the checks asked. Only `pass` passes: `fail`, any other status
 // and a check the file lacks all fail it, and so does an `environment` check with no "desk setup:"
