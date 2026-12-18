@@ -191,6 +191,7 @@ import { supervisorLabel, launchdDomain, supervisorLoaded, backend, systemctl, u
 import { notify as show } from './notify.mjs';
 import { flushUnread, held as heldBy, holdKeys, kindOf, readNotifyPrefs, routeOf, send, shownOnly } from './notify-sender.mjs';
 import { reclaimTick } from './vmmem-reclaim.mjs';
+import { treeTick } from './proc-tree.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
 import { lastBeat, writeBeat, dueTick, loopFrom, liveRunning, runningIn, PASS_LIMIT_ENV } from './borrow.mjs';
 import { untilMet } from './hold-until.mjs';
@@ -970,6 +971,7 @@ function intervalRound(named, keys = null, exited = null, offered = []) {
   });
   timed('spend', () => spendCheck(batches[0].state));
   timed('reclaim', () => reclaimCheck(batches[0].state));
+  timed('proc_tree', () => treeCheck(batches));
   timed('graduation', () => graduationDaily(batches[0].state));
   timed('pr_status', () => prStatusTick(batches));
   const own = keys ? timed('exit_batches', () => exitBatches(batches, keys)) : null;
@@ -1240,6 +1242,15 @@ function reclaimCheck(standing) {
   } catch (e) { line = `VMMEM-RECLAIM: failed (supervisor): ${describeCrash(e)}`; }
   if (!line) return;
   try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} ${line}`]); } catch { /* nowhere to say it */ }
+}
+
+// The process-tree watchdog over the round's live workers (proc-tree.mjs): its lines go to the standing
+// batch's log, and each tree it ended, or the user at the process cap, is notified.
+function treeCheck(batches) {
+  let w;
+  try { w = treeTick(batches, { get: E.machineValue, standing: batches[0].state }); } catch (e) { w = { lines: [`PROC-TREE: the check failed, and the next tick tries again: ${describeCrash(e)}`], notices: [] }; }
+  try { if (w.lines.length) { mkdirSync(batches[0].state, { recursive: true }); logTo(batches[0].state)(w.lines.map((l) => `== ${stamp()} ${l}`)); } } catch { /* nowhere to say it */ }
+  for (const n of w.notices) { try { notify('Desk: a worker\'s processes', n, { key: n.startsWith('PROC-CAP') ? 'proc-cap' : `proc-tree:${n.split(' ')[1]}` }); } catch { /* the log says it */ } }
 }
 
 // A named batch's archive check (batch.mjs): what it says goes in the batch's own log, and an archive in

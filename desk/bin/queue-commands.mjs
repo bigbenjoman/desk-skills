@@ -19,7 +19,7 @@ export const QUEUE_COMMANDS = Object.freeze({
   'clears-when': ['--check'],
   'gate-yes': [],
   requeue: ['--fresh', '--end-paused'],
-  stop: [],
+  stop: ['--why', '--session'],
   handback: [],
   finish: ['--pr'],
   withdraw: [],
