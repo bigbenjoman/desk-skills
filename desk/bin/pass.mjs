@@ -130,6 +130,7 @@ import {
   leaseRefusedBrief,
   leftPark,
   localDay,
+  mergeAutoMerges,
   mergedTailPr,
   mergedTailSteps,
   needsSession,
@@ -7267,28 +7268,6 @@ function rewriteUndone(git, tip, rw) {
     return { oid, messageHeadline: body ?? '', messageBody: '', authors: [{ name, email }] };
   });
   return [...(rw.strip ? attributionFound({ commits }) : []), ...authorMismatches({ commits }, rw.author)];
-}
-// Origin's branch merged into the head (git merge --no-edit), where every commit origin has that the head
-// lacks is either a merge whose remerge-diff is empty (git merged it with no hand resolution or edit) or
-// in the head by its patch (git cherry), and the merge leaves the head's tree as it was, so it brings
-// nothing back that the head dropped (a change its worker reverted, say). -> { head, shas }: the new head
-// and the merges, or null with the head untouched: a merge with a resolution, a commit the head lacks, a
-// git without --remerge-diff, a merge that stopped, or one that changed the tree.
-function mergeAutoMerges(git, branch, shas) {
-  const cherry = git(['cherry', 'HEAD', `origin/${branch}`]);
-  if (cherry == null || cherry.split('\n').some((l) => l.startsWith('+'))) return null;
-  if (!shas.every((sha) => git(['show', '--remerge-diff', '--format=', sha]) === '')) return null;
-  const was = git(['rev-parse', 'HEAD']);
-  const tree = was && git(['rev-parse', 'HEAD^{tree}']);
-  if (!tree) return null;
-  if (git(['merge', '-q', '--no-edit', `origin/${branch}`]) == null) {
-    git(['merge', '--abort']);
-    return null;
-  }
-  const head = git(['rev-parse', 'HEAD']);
-  if (head && git(['rev-parse', 'HEAD^{tree}']) === tree) return { head, shas };
-  git(['reset', '-q', '--keep', was]);
-  return null;
 }
 // Origin's commits on `branch` (up to `tip`, none a merge) that git cherry finds no patch for (`lost`,
 // its '+ <sha>' lines) are still the head's when either holds, and the reason, else null:
