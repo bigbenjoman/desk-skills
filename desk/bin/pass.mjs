@@ -513,6 +513,7 @@ import {
   identityOf,
   workerPostsMarkedSince,
 } from './gh-calls.mjs';
+import { gitText } from './git-answers.mjs';
 import { goStartGate } from './go-usage.mjs';
 import {
   HANDOFF_STAGES,
@@ -1678,11 +1679,10 @@ function previewSlot(t, branch) { return takePreviewSlot(branch, slotOpts()); }
 function freeSlot(slot) { freePreviewSlot(slot); }
 function keepSlot(slot, pr = null) { keepPreviewSlot(slot, { repo: GH_REPO, pr }); }
 // Like sh, but keeps what the command printed when it fails — a refusal's reason is the report.
-// `unreached`: a remote call that got no answer in time, or was not tried after one did not.
+// `unreached`: a remote call that got no answer in time, or was not tried after one did not. Fixed-commit git answers are kept (gitText).
 const shOut = (cmd, args, { fresh, ...opts } = {}) => {
-  const kept = beforeRun(cmd, args, fresh, opts);
-  if (kept !== undefined) return { ok: true, out: kept };
-  try { const out = execGit(cmd, args, confirming(cmd, fresh, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts })).trim(); PR_READS.after(cmd, args, out); return { ok: true, out }; }
+  const kept = beforeRun(cmd, args, fresh, opts); if (kept !== undefined) return { ok: true, out: kept };
+  try { const out = gitText(cmd, args, opts.env, () => execGit(cmd, args, confirming(cmd, fresh, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts }))).trim(); PR_READS.after(cmd, args, out); return { ok: true, out }; }
   catch (e) { return { ok: false, code: e.status ?? null, out: `${e.stdout ?? ''}${e.stderr ?? ''}`.trim() || e.message, ...(e.unreached ? { unreached: true } : {}), ...(e.code === 'ETIMEDOUT' ? { timedOut: true } : {}) }; }
 };
 // Each PR's head and updatedAt as this pass's status read gave them (readPrStatus), which key its kept

@@ -37,6 +37,7 @@ import { alive } from './dir-lock.mjs';
 import { ghMerged } from './merge-log.mjs';
 import { takeBorrowLock, tryBorrowLock, otherQueues } from './borrow.mjs';
 import { gitIn, mainCommitsBetween, readInstalled } from './installed.mjs';
+import { gitAnswer } from './git-answers.mjs';
 import { addAsk } from './asks.mjs';
 import { addFindings, findingEntry } from './findings-log.mjs';
 import { bootTime, runsInCloud, runningHere } from './pass/shared.mjs';
@@ -163,8 +164,10 @@ export function stopForWindow(t, { live, kill, setQueue, setBaseFix }) {
 }
 
 // ---- the steps' commands -----------------------------------------------------------------------
+// A git question about fixed commits git has answered before is answered from git-answers.mjs.
 const run = (cmd, args, opts = {}) => {
-  const r = spawnSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts });
+  const ask = () => spawnSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts });
+  const r = cmd === 'git' && !opts.env ? gitAnswer(args, ask) : ask();
   return { ok: r.status === 0, status: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}`.trim(), stdout: String(r.stdout ?? '').trim(), error: r.error?.message };
 };
 const shell = (cmd, opts) => run('sh', ['-c', cmd], opts);
