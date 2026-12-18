@@ -15,6 +15,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { heldFile } from './build-memo.mjs';
 import { parsedFile } from './parse-cache.mjs';
@@ -22,7 +23,7 @@ import { cutText } from './cut-text.mjs';
 import { lock, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { repoStateOf, configValues, deskConfigRoot, isNone, rowValue, shellQuote as shq } from './desk-env.mjs';
 import { briefMark, installerOf, newKey, open, parseUsageRef, PAYLOAD_FILE, USAGE_REF_ROOT } from './cloud-usage-hook.mjs';
-import { mergeFixRows, parseCommandItem, parseServicePort, LOCAL_SHARE, LOCAL_SHARE_WHY } from './config-schema.mjs';
+import { mergeFixRows, parseCommandItem, parseServicePort, CLOUD_ENV_ID, LOCAL_SHARE, LOCAL_SHARE_WHY } from './config-schema.mjs';
 import { FAILED } from './gate.mjs';
 import { FIRST_RUN } from './logins.mjs';
 import { disputeLine, fixItems, formatScope, upheldLines } from './fix-tries.mjs';
@@ -532,6 +533,29 @@ function modeRefusal(out) {
     .find((l) => /\berror\b/i.test(l) && /--permission-mode|permission[ -]mode|\bauto mode\b/i.test(l)) ?? null;
 }
 
+// The cloud environment login `env` saved with /remote-env (`remote.defaultEnvironmentId` in the
+// user settings.json of its CLAUDE_CONFIG_DIR, else ~/.claude), which `claude --cloud` with no
+// --environment starts in; null where it saved none or the file does not read.
+export function savedEnvironment(env = process.env) {
+  const dir = env?.CLAUDE_CONFIG_DIR || join(env?.HOME || homedir(), '.claude');
+  try {
+    const id = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'))?.remote?.defaultEnvironmentId;
+    return typeof id === 'string' && id.trim() ? id.trim() : null;
+  } catch { return null; }
+}
+// The arguments that keep a cloud start to `environment`, the repo's own environment id (config §3b
+// "Cloud environment"), under login `env`. Claude Code 2.1.352 takes only a self-hosted `ccpool_…` id
+// on --environment and refuses an Anthropic-hosted `env_…` one, which a session reaches only as the
+// login's saved default: so an `env_…` id that is that default starts with no flag, as the default
+// already is that environment. Any other id is passed as `--environment <id>`, so one that is not the
+// default is refused rather than started in whatever environment the login saved.
+//   -> [] | ['--environment', id]
+export function environmentArgs(environment, env = process.env) {
+  if (environment == null || String(environment).trim() === '') return [];
+  const id = String(environment).trim();
+  return CLOUD_ENV_ID.test(id) && savedEnvironment(env) === id ? [] : ['--environment', id];
+}
+
 // Starts one cloud session. `claude --cloud` will not run in print mode, so `script` gives it a
 // terminal: BSD script takes the command as arguments, util-linux script a shell string, which
 // reads the prompt from the environment rather than quoting it in. `name` is the session's display
@@ -550,10 +574,13 @@ function modeRefusal(out) {
 // environment id (config §3b "Cloud environment"), passed as `--environment` before them and never
 // dropped: a session without it would run in whatever environment the login saved, which may hold
 // another repo's secrets. A refusal naming `--environment` or the id returns at once, marked `environmentRefused:
-// true`, and is never made again without it.
+// true`, and is never made again without it. The one start without the flag is an Anthropic-hosted
+// `env_…` id that is the login's saved default (environmentArgs): Claude Code 2.1.352 takes only a
+// self-hosted `ccpool_…` id on --environment, and the saved default is that same environment.
 //   -> parseCloudStart's result
 export function startCloud(prompt, { claude = 'claude', name = null, mode = null, flags = [], environment = null, platform = process.platform, timeout = 120_000, env = process.env, cwd } = {}) {
-  const pinned = environment ? [{ flag: '--environment', value: String(environment) }] : [];
+  const [flag, value] = environmentArgs(environment, env);
+  const pinned = flag ? [{ flag, value }] : [];
   const modeArg = mode ? [{ flag: '--permission-mode', value: mode }] : [];
   let extra = flags.filter(([f, v]) => f && v != null && String(v) !== '').map(([flag, value]) => ({ flag, value: String(value) }));
   const refused = [];

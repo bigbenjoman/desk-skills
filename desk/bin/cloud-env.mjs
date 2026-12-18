@@ -701,7 +701,7 @@ async function main(cmd, args) {
     const prompt = `desk-setup's first cloud start for ${ghRepo}: reply "ok" and stop. Change nothing.`;
     const name = `${ghRepo.split('/').pop()}-desk-first-start`;
     const id = ownEnvId(E);
-    const envArgs = id ? ['--environment', id] : [];
+    const envArgs = W.environmentArgs(id, env);
     console.log(`starting claude --cloud as ${who}${id ? ` in environment ${id}` : ''}`);
     // In Auto unless config §3b "Cloud sessions start in Auto" is off, as a ticket's session starts.
     const mode = W.cloudStartMode((() => { try { return E.configValue('cloud-auto-mode'); } catch { return null; } })());
@@ -717,7 +717,8 @@ async function main(cmd, args) {
     if (got.error) {
       console.log(`the start did not finish: ${got.error}`);
       if (got.modeRefused) { console.log(refusedHint); return 1; }
-      console.log(`run it in your own terminal and answer what it asks:\n  ${configDir ? `CLAUDE_CONFIG_DIR=${q(configDir)} ` : ''}claude --cloud ${q(prompt)}${id ? ` --environment ${q(id)}` : ''}${modeArgs.map((a) => ` ${a}`).join('')}`);
+      if (got.environmentRefused && /^env_/.test(id ?? '')) console.log(`this Claude Code takes only a self-hosted (ccpool_…) id on --environment: save ${id} as the login's default instead (run ${configDir ? `CLAUDE_CONFIG_DIR=${q(configDir)} ` : ''}claude, then /remote-env, and pick it), and desk starts it with no flag`);
+      console.log(`run it in your own terminal and answer what it asks:\n  ${configDir ? `CLAUDE_CONFIG_DIR=${q(configDir)} ` : ''}claude --cloud ${q(prompt)}${envArgs.map((a) => ` ${q(a)}`).join('')}${modeArgs.map((a) => ` ${a}`).join('')}`);
       return 1;
     }
     console.log(`started: ${got.url}`);
