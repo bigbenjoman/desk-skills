@@ -125,6 +125,9 @@ console's figure or the model's whole monthly limit. A run whose bench is still 
 and a run that never finished still counts from its start. Never delete the run's line by hand. An arm on any other `<provider>/<model>` has no
 meter and no ledger, so it is refused unless the machine profile gives that provider a run limit,
 the most runs a week the bench may start on it: `desk-env machine set bench-run-limit-<provider>=<runs>`.
+That includes a Vercel Token Pass model (`vercel-token-pass/<model>`): Vercel reports a Token Pass
+subscription's credit (`desk-env subscription list`, the quota snapshot), but the bench guard does not
+read it yet.
 Either kind of arm also needs a runner that sends its runs to that provider, and a Go one that records
 each response's allowance. An `--arm` from the command line has one only as an endpoint arm (below);
 otherwise it would run on claude, so the bench refuses it.
