@@ -235,8 +235,8 @@ export function openStream(res, headers = {}) {
 // alone has changed it (livenessMoved), `now` is the clock both read, `onBuild(at)` hears when each
 // rebuild starts (the tests count them), and `onModel(model)` each model once it is held. Timers never
 // hold the process open.
-export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.now, roots = stateRoots, debounceMs = DEBOUNCE_MS,
-  memory = () => null, tickMs = TICK_MS, pingMs = PING_MS, ring = RING, onBuild = () => {}, onModel = () => {}, onError = (e) => console.error(`desk-ui: events: ${e.message}`) } = {}) {
+export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.now, roots = stateRoots, watchState = watch, debounceMs = DEBOUNCE_MS,
+  memory = () => null, tickMs = TICK_MS, pingMs = PING_MS, ring = RING, onBuild = () => {}, onModel = () => {}, onChange = () => {}, onError = (e) => console.error(`desk-ui: events: ${e.message}`) } = {}) {
   // `lastBuild` is on the monotonic clock, so a wall-clock jump never stretches the debounce.
   let model = null, rev = 0, dirty = false, timer = null, building = null, lastBuild = -Infinity, lastEnd = -Infinity, rebuilds = 0, ticker = null, started = false, stopped = false;
   const held = []; // the last `ring` events: { id, event, data }
@@ -312,8 +312,8 @@ export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.
     for (const root of roots()) {
       if (watchers.has(root)) continue;
       try {
-        const w = watch(root, { recursive: true }, (_type, file) => { if (counts(file)) schedule(); });
-        w.on('error', () => { w.close(); watchers.delete(root); schedule(); });
+        const w = watchState(root, { recursive: true }, (_type, file) => { if (counts(file)) { onChange(file == null ? null : String(file).split(/[\\/]/)[0]); schedule(); } });
+        w.on('error', () => { w.close(); watchers.delete(root); onChange(null); schedule(); });
         watchers.set(root, w);
       } catch { /* not there yet: the next tick tries again */ }
     }
@@ -416,5 +416,5 @@ export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.
   const announce = (event, data) => { if (!stopped) publish(event, data); };
 
   // `held` is the model as it stands, never waiting on a rebuild: null before the first read.
-  return { current, snapshot, subscribe, stop, tick, changed, announce, get held() { return model; }, get rev() { return rev; }, get clients() { return clients.size; } };
+  return { start, current, snapshot, subscribe, stop, tick, changed, announce, get held() { return model; }, get rev() { return rev; }, get clients() { return clients.size; } };
 }
