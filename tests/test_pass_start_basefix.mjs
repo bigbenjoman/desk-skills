@@ -1,5 +1,7 @@
 // suite: pass start basefix: a base fix try's start and resume, the PR that fixed a red base, and a conflict's record
 // layer: L1
+// First, so the fixture endpoint subscription kind is in the table before any desk module reads it.
+import { TP_KIND } from './endpoint-test-row.mjs';
 import {
   FIX_TRIES_MAX,
   baseFixTask,
@@ -14,6 +16,7 @@ import {
 } from '../desk/bin/pass/start-basefix.mjs';
 import { scratch } from './scratch.mjs';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -303,6 +306,33 @@ for (const [ended, clear] of [['stopped for the maintenance window', { resume: n
   ctx.shOut = (cmd, args, opts) => { rec.calls.push({ cmd, args, env: opts?.env ?? {} }); return args.includes('preflight') ? { ok: true, out: '[preflight] pass\n[preflight] cost=0.01 turns=1' } : { ok: true, out: '[spawn] ticket=ok' }; };
   await resumeBaseFix(ctx, { wt, why: null, ended: 'exited at the 5-hour usage limit, which lifted', clear: {} });
   t('own login: its session resumes there, ending no try', j([rec.ended.length, ctx.report.spawned.length, rec.calls.at(-1)?.args.includes('sid-old')]), j([0, 1, true]));
+}
+// DS-1764: a base try that started on a subscription of another kind in the endpoint subscription table
+// resumes on that subscription's key file and model, on the table row's endpoint and the §3 row named
+// by its kind, as an OpenCode Go one does.
+{
+  const { state, wt } = dirs();
+  const U = join(T, 'usage-ds1764');
+  mkdirSync(join(U, 'keys'), { recursive: true });
+  const TP = `${TP_KIND}/glm-5.3`;
+  const keyFile = join(U, 'keys', 'tp.key');
+  writeFileSync(keyFile, 'k-tp\n');
+  chmodSync(keyFile, 0o600);
+  writeFileSync(join(U, 'bench-providers.json'), j({ providers: {} }));
+  const subsFile = join(U, 'subscriptions.md');
+  writeFileSync(subsFile, ['| Tool | Name | Folder | Rule |', '|---|---|---|---|', `| \`${TP_KIND}\` | \`tp\` | \`${keyFile}\` | \`unused\` |`, '',
+    '| Name | Account | Plan | Model |', '|---|---|---|---|', `| \`tp\` | \`-\` | \`-\` | \`${TP}\` |`, ''].join('\n'));
+  const configFile = join(U, 'config.md');
+  writeFileSync(configFile, `## 3. Permissions\n\n| Key | What | Recommended | Your setting |\n|---|---|---|---|\n| \`${TP_KIND}\` | models | \`no\` | \`glm-5.3 eu zero-retention\` |\n`);
+  const was = { usage: process.env.DESK_USAGE_DIR, subs: process.env.DESK_SUBSCRIPTIONS, config: process.env.DESK_CONFIG };
+  Object.assign(process.env, { DESK_USAGE_DIR: U, DESK_SUBSCRIPTIONS: subsFile, DESK_CONFIG: configFile });
+  const go = { n: 1, name: 'tp', key_file: keyFile, model: TP, label: '#1 Test' };
+  const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null, go, model: TP };
+  const { ctx, rec } = baseCtx(state, { bf });
+  await resumeBaseFix(ctx, { wt, why: null, ended: 'stopped at the usage limit', clear: {} });
+  t('DS-1764 AC2 a fixture provider base try resumes on its subscription\'s key file and model, ending none',
+    j([rec.ended.length, rec.waits, rec.calls.map((c) => [c.args.at(-1), c.env.AUTOPILOT_GO_KEY, c.env.AUTOPILOT_MODEL])]), j([0, [], [['preflight', keyFile, TP], ['sid-old', keyFile, TP]]]));
+  for (const [k, v] of [['DESK_USAGE_DIR', was.usage], ['DESK_SUBSCRIPTIONS', was.subs], ['DESK_CONFIG', was.config]]) if (v == null) delete process.env[k]; else process.env[k] = v;
 }
 // A merge try whose push landed on origin's base before it paused ends with `landed`, as the base sync's
 // end of a try records it, so the next conflict starts its tries afresh.

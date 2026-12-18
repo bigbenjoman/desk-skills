@@ -1,5 +1,7 @@
 // suite: pass start login: the login a new session starts on, and its preflight at the usage limit
 // layer: L1
+// First, so the fixture endpoint subscription kind is in the table before any desk module reads it.
+import { TP_KIND } from './endpoint-test-row.mjs';
 import {
   noLogin,
   preflight,
@@ -165,6 +167,18 @@ const reviewCtx = (limited) => {
   t('DS-1274 a Fable escalation try waits for no Go limit', startPick(goCtx({ why: 'at its monthly limit until Dec 31 00:00', kind: 'limit' }).ctx, { task: true, fable: true })?.login === own, true);
   t('DS-1274 any other fix try on a Go repo starts on the subscription', j(startPick(goCtx({}).ctx, { task: true })?.vars), j({ AUTOPILOT_MODEL: 'opencode-go/kimi-k3.1-pro', AUTOPILOT_GO_KEY: '/keys/plus.key' }));
 
+  // DS-1764: a repo coding on a subscription of another kind in the table starts there the same way, on
+  // its model and key file; one coding with a model its kind does not serve starts nothing.
+  const tp = { tool: TP_KIND, name: 'tp', folder: '~/.config/desk/test-logins/tp.key', dir: '/keys/tp.key', n: 8, plan: null, account: null, model: `${TP_KIND}/glm-5.3` };
+  const tpCtx = (sub) => fakeCtx({}, { repoSub: { login: null, go: sub, email: null, source: 'row' }, repoGo: { sub, why: null, kind: null } });
+  const tpMade = tpCtx(tp);
+  const tpPick = repoLogin(tpMade.ctx);
+  t('DS-1764 AC2 a worker starts on the fixture provider subscription\'s model and key file, on the pass\'s own login',
+    j([tpPick?.vars, tpPick?.login === own, tpPick?.line, tpMade.stalls]), j([{ AUTOPILOT_MODEL: `${TP_KIND}/glm-5.3`, AUTOPILOT_GO_KEY: '/keys/tp.key' }, true, ' on #8 Test', []]));
+  const tpOther = tpCtx({ ...tp, model: 'opencode-go/kimi-k3.1-pro' });
+  t('DS-1764 a fixture provider subscription coding with a Go model starts nothing, naming its kind',
+    repoLogin(tpOther.ctx) === null && /opencode-go\/kimi-k3\.1-pro, not a Test Provider model/.test(tpOther.stalls[0] ?? ''), true);
+
   const full = goCtx({ why: 'at its monthly limit until Dec 31 00:00', kind: 'limit' });
   t('DS-1277 AC8 at its monthly limit no worker starts', repoLogin(full.ctx), null);
   t('DS-1277 AC8 the repo shows it waiting for that subscription\'s reset, once, as a wait not a stall', `${full.waits.length} ${full.waits[0]?.[0]} ${full.stalls.length}`, '1 usage-reset 0');
@@ -265,6 +279,9 @@ const reviewCtx = (limited) => {
   t('DS-1274 a numbered one is named by number and plan', /^this repo codes on #1 Codex.*, and no cloud session runs on Codex$/.test(subscriptionCloudGap({ codex: { ...pro, n: 1 } }, null)?.why ?? ''), true);
   t('DS-1274 a Go-coding repo has its own', /no cloud session runs on OpenCode Go$/.test(subscriptionCloudGap({ go: {} }, { sub: { tool: 'opencode-go', name: 'plus', folder: '/k', dir: '/k', n: 6, plan: 'Go Plus', account: null, model: 'opencode-go/kimi-k3.1-pro' } })?.why ?? ''), true);
   t('DS-1274 a Claude repo has none', subscriptionCloudGap({ login: own }, null), null);
+  t('DS-1764 AC5 a repo coding on any endpoint subscription is refused a cloud session, naming its kind',
+    subscriptionCloudGap({ go: {} }, { sub: { tool: TP_KIND, name: 'tp', folder: '/k', dir: '/k', n: 8, plan: null, account: null, model: `${TP_KIND}/glm-5.3` } })?.why,
+    'this repo codes on #8 Test, and no cloud session runs on Test Provider');
   const preOut = preflight({ shOut: () => ({ out: '[preflight] DS-1\n[preflight] usage-limit: #1 Codex is at its usage limit\n  LIMIT  FAIL (x)' }), bin: '/b', main: '/m', models: {} }, 'DS-1', '/wt', {});
   t('DS-1303 a preflight reads the usage-limit line\'s reason', `${preOut.limit} ${preOut.limitWhy}`, 'true #1 Codex is at its usage limit');
   // A sign-out only the preflight saw waits for a sign-in, as one codexPick saw does: never a failure.

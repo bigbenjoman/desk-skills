@@ -5,9 +5,9 @@
 //   label     its name in full, as lists and messages give it
 //   short     its name where a worker's start is reported (`#6 Go Plus`)
 //   keys      the folder under the desk config root holding one key file per subscription, <name>.key
-//   endpoint  the base URL of its Anthropic-compatible endpoint, which DS-1763 asks the table to hold.
-//             Nothing reads it yet: a run takes its base_url from the providers file's entry
-//             (bench-endpoint.mjs endpointOf), and launching from the table is DS-1764's
+//   endpoint  the base URL of its Anthropic-compatible endpoint: a worker on one of its subscriptions
+//             runs there (worker-endpoint.mjs workerEndpoint), unless the providers file has an entry
+//             for the kind, whose base_url a bench run and such a worker take instead
 //
 // DESK_TEST_ENDPOINT_SUBSCRIPTIONS, a JSON array of rows, adds rows after these, read only under a test
 // HOME. This module imports only node:os, so any module may read the table.

@@ -44,8 +44,9 @@ export const KINDS = Object.freeze([...TOOLS, ...ENDPOINTS.map((r) => r.kind)]);
 export const KIND_LABEL = Object.freeze({ claude: 'Claude', codex: 'Codex', ...Object.fromEntries(ENDPOINTS.map((r) => [r.kind, r.label])) });
 // A kind's label after its article, as a sentence gives it: `an OpenCode Go`.
 export const aKind = (kind) => `${/^[aeiou]/i.test(KIND_LABEL[kind]) ? 'an' : 'a'} ${KIND_LABEL[kind]}`;
-// The kinds desk can code and review on today; a kind joins its list once its runner has merged.
-export const CODES_ON = Object.freeze(['claude', 'codex', GO]);
+// The kinds desk can code and review on today; a kind joins its list once its runner has merged. Every
+// endpoint subscription kind codes, on worker-endpoint.mjs; only OpenCode Go reviews.
+export const CODES_ON = Object.freeze(['claude', 'codex', ...ENDPOINTS.map((r) => r.kind)]);
 export const REVIEWS_ON = Object.freeze(['codex', 'claude', GO]);
 export const ROLES = Object.freeze(['coding', 'reviews']);
 export const RULES = Object.freeze(['in rotation', 'standby', 'off']);
@@ -946,7 +947,7 @@ export function repoSubscription(subs, { value = undefined, source, pin = undefi
   if (pin && !pin.email) {
     const s = pinTarget(subs, pin);
     const named = { pin: pinWord(pin), go: null, codex: null };
-    if (s?.tool === GO) return { ...named, email: s.account ?? null, login: null, go: s, source, off: null };
+    if (isEndpointKind(s?.tool)) return { ...named, email: s.account ?? null, login: null, go: s, source, off: null };
     if (s?.tool === 'codex') return { ...named, email: accountOf(s), login: null, codex: s, source, off: s.rule === 'off' ? s : null };
     if (!s || s.tool !== 'claude') return { ...named, email: null, login: null, source: 'unknown email', off: null };
     // A folder bound to an account takes the repo's work only while it is signed in to it, as an email pin.
@@ -1276,9 +1277,9 @@ export const goModelCommand = (n) => `desk-env subscription model ${n ?? '<n>'} 
 export function takeRefusal(s, role, { check = checkLogin } = {}) {
   const can = role === 'coding' ? CODES_ON : REVIEWS_ON;
   if (!can.includes(s.tool)) return `${subLabel(s)} is ${s.tool === GO ? 'an' : 'a'} ${KIND_LABEL[s.tool]} subscription, and desk cannot ${role === 'coding' ? 'code' : 'review'} on ${KIND_LABEL[s.tool]} yet`;
-  if (s.tool === GO) {
+  if (isEndpointKind(s.tool)) {
     if (!s.model) return `${subLabel(s)} codes with no model yet: choose a benched one first (${goModelCommand(s.n)})`;
-    if (!isGoModel(s.model)) return `${subLabel(s)} codes with ${s.model}, which is not an OpenCode Go model: choose one (${goModelCommand(s.n)})`;
+    if (!servesModel(s.tool, s.model)) return `${subLabel(s)} codes with ${s.model}, which is not ${aKind(s.tool)} model: choose one (${goModelCommand(s.n)})`;
     const k = readKey(s.dir);
     return k.why ? `${subLabel(s)} has no key desk can use: ${k.why}` : null;
   }

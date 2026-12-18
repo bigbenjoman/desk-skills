@@ -1,5 +1,7 @@
 // suite: pass start local: a worker's briefing, a killed worker's resume and a session after a handoff
 // layer: L1
+// First, so the fixture endpoint subscription kind is in the table before any desk module reads it.
+import { TP_KIND } from './endpoint-test-row.mjs';
 import {
   resumeKilled,
   setUpWorktree,
@@ -222,6 +224,37 @@ const spawnCtx = (state, extra = {}) => {
   t('DS-1277 AC4 the resume runs on the subscription it started on: its key file and model', j(rec.spawns.map((s) => [s.args.at(-1), s.env.AUTOPILOT_GO_KEY, s.env.AUTOPILOT_MODEL])),
     j([['preflight', keyFile, EP], ['sid-go', keyFile, EP]]));
   t('DS-1277 AC4 its report line names the subscription', ctx.report.spawned[0]?.includes('session sid-go port=3238 on #1 Go Plus;'), true);
+  for (const [k, v] of [['DESK_USAGE_DIR', was.usage], ['DESK_SUBSCRIPTIONS', was.subs], ['DESK_CONFIG', was.config]]) if (v == null) delete process.env[k]; else process.env[k] = v;
+}
+
+// DS-1764: a worker that started on a subscription of another kind in the endpoint subscription table
+// resumes on it the same way, with no providers file entry for its kind and no bench result: the
+// table row's endpoint, the repo's §3 row named by the kind.
+{
+  const { state, wt } = dirs();
+  const U = join(T, 'usage-ds1764');
+  mkdirSync(join(U, 'keys'), { recursive: true });
+  const TP = `${TP_KIND}/glm-5.3`;
+  const keyFile = join(U, 'keys', 'tp.key');
+  writeFileSync(keyFile, 'k-tp\n');
+  chmodSync(keyFile, 0o600);
+  writeFileSync(join(U, 'bench-providers.json'), j({ providers: {} }));
+  const subsFile = join(U, 'subscriptions.md');
+  writeFileSync(subsFile, ['| Tool | Name | Folder | Rule |', '|---|---|---|---|', `| \`${TP_KIND}\` | \`tp\` | \`${keyFile}\` | \`unused\` |`, '',
+    '| Name | Account | Plan | Model |', '|---|---|---|---|', `| \`tp\` | \`-\` | \`-\` | \`${TP}\` |`, ''].join('\n'));
+  const configFile = join(U, 'config.md');
+  writeFileSync(configFile, `## 3. Permissions\n\n| Key | What | Recommended | Your setting |\n|---|---|---|---|\n| \`${TP_KIND}\` | models | \`no\` | \`glm-5.3 eu zero-retention\` |\n`);
+  const was = { usage: process.env.DESK_USAGE_DIR, subs: process.env.DESK_SUBSCRIPTIONS, config: process.env.DESK_CONFIG };
+  Object.assign(process.env, { DESK_USAGE_DIR: U, DESK_SUBSCRIPTIONS: subsFile, DESK_CONFIG: configFile });
+  const loginDir = join(T, 'login-ds1764');
+  mkdirSync(loginDir, { recursive: true });
+  const { ctx, rec } = spawnCtx(state, { loginDirOf: () => loginDir, ownLogin: { dir: resolve(loginDir), configDir: loginDir } });
+  const go = { n: 1, name: 'tp', key_file: keyFile, model: TP, label: '#1 Test' };
+  await resumeKilled(ctx, { key: 'DS-9', worktree: wt, branch: 'feat/DS-9-x', session_id: 'sid-tp', model: TP, resume: 'killed', resume_why: 'reboot or crash', resumes: 0,
+    login: { name: 'own', config_dir: loginDir, email: null, go } });
+  t('DS-1764 AC2 a fixture provider resume neither waits nor fails', j([rec.waits, rec.failed]), '[[],[]]');
+  t('DS-1764 AC2 it runs on its subscription\'s key file and model', j(rec.spawns.map((s) => [s.args.at(-1), s.env.AUTOPILOT_GO_KEY, s.env.AUTOPILOT_MODEL])),
+    j([['preflight', keyFile, TP], ['sid-tp', keyFile, TP]]));
   for (const [k, v] of [['DESK_USAGE_DIR', was.usage], ['DESK_SUBSCRIPTIONS', was.subs], ['DESK_CONFIG', was.config]]) if (v == null) delete process.env[k]; else process.env[k] = v;
 }
 
