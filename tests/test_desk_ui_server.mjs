@@ -86,7 +86,19 @@ const metaRead = await call('GET', '/api/meta', { headers: { Cookie: cookie, 'X-
 t('DS-1733 AC1 so does every other read route', [metaRead.status, TIMING.test(metaRead.headers['server-timing'])], [200, true]);
 const modelRead = await call('GET', '/api/model', { headers: { Authorization: `Bearer ${TOKEN}` } });
 t('DS-1733 AC1 a read the model already built answers is a hit', [modelRead.status, TIMING.exec(modelRead.headers['server-timing'])?.[1]], [200, 'hit']);
-t('DS-1733 AC1 and a refused read', [wrongLoad.status, TIMING.test(wrongLoad.headers['server-timing'])], [401, true]);
+{
+  // The change stream opens on the model the feed holds, so its headers say a cache answered it.
+  const { get } = await import('node:http');
+  const timing = await new Promise((resolve, reject) => {
+    const req = get({ host: '127.0.0.1', port: PORT, path: '/api/events', headers: { Cookie: cookie, 'X-Desk-Load': load, Origin: ORIGIN } }, (res) => {
+      resolve([res.statusCode, TIMING.exec(res.headers['server-timing'])?.[1]]);
+      req.destroy();
+    });
+    req.on('error', reject);
+  });
+  t('DS-1733 AC1 a stream opened on the held model is a hit', timing, [200, 'hit']);
+}
+t('DS-1733 AC1 and a refused read',[wrongLoad.status, TIMING.test(wrongLoad.headers['server-timing'])], [401, true]);
 t('DS-1733 AC1 a write carries none', ok.headers['server-timing'], undefined);
 {
   const { cached, timeReads } = await import('../desk/bin/desk-ui-timing.mjs');
