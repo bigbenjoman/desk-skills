@@ -2,7 +2,7 @@
 // and kept; only when the server cannot be reached (the fetch itself fails) does it answer from what
 // it kept, so the window still loads with the server stopped. Any answer the server does give, a
 // refusal included, is passed through. /api is never touched: the window adds its per-load token
-// only to the page's own requests, and the page keeps the last snapshot itself (src/snapshot.js).
+// only to the page's own requests, and the page keeps the last snapshot itself (src/resources.js).
 const CACHE = 'desk-app';
 
 self.addEventListener('install', (event) => { event.waitUntil(self.skipWaiting()); });
