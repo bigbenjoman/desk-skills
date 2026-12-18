@@ -49,6 +49,8 @@ import {
 import {
   endedNormally,
   logStage,
+  STAGE_TAIL,
+  tailText,
 } from './harvest.mjs';
 import { capExceeded } from './pass-metrics.mjs';
 import {
@@ -178,11 +180,11 @@ export const logWrittenAt = (stateDir, key) => { try { return statSync(join(stat
 // Whether it was written in the last FRESH_LOG_MS and has not ended: workerLive's `fresh`. The pass
 // leaves such a worker running whatever the registry lists, and harvests one whose log ended
 // (pass/advance.mjs, its `killed` test). Read against the clock, as the registry is read live; the
-// text only when fresh.
+// text only when fresh, and only its last STAGE_TAIL bytes, which hold its last turn.
 export const logFresh = (stateDir, key, now = Date.now()) => {
   const at = logWrittenAt(stateDir, key);
   if (at == null || now - at >= FRESH_LOG_MS) return false;
-  try { return !endedNormally(readFileSync(join(stateDir, 'logs', `${key}.log`), 'utf8')); } catch { return false; }
+  try { return !endedNormally(tailText(join(stateDir, 'logs', `${key}.log`), STAGE_TAIL)); } catch { return false; }
 };
 // Whether queue `q`'s base conflict fix holds a worker: it is running and the registry lists its
 // session; null where one runs and the registry is unread.
