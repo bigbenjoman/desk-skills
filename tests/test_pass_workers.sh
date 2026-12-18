@@ -28,7 +28,7 @@ q add T-2; q set T-2 state=running branch=fix/T-2 session_id=gone result.pr=5 "w
 # Its worktree is there and holds no results file, only another JSON file.
 mkdir -p "$T/wt/T-2"; echo '{}' > "$T/wt/T-2/other.json"
 say "AUTOPILOT_IMAGES: $T/state/images/T-2/" > "$T/state/logs/T-2.log"
-for k in T-1 T-2 T-3; do mkdir -p "$T/state/images/$k"; : > "$T/state/images/$k/after-desktop.png"; done
+for k in T-1 T-2; do mkdir -p "$T/state/images/$k"; : > "$T/state/images/$k/after-desktop.png"; done
 # I-1 and I-2: finished workers that captured nothing, naming a directory that is missing or empty.
 q add I-1; q set I-1 state=running branch=fix/I-1 session_id=gone
 say "AUTOPILOT_IMAGES: $T/state/images/I-1/" "AUTOPILOT_DONE: pr=11 jira=none" > "$T/state/logs/I-1.log"
@@ -78,7 +78,10 @@ check "spawn moves the log to the next free round, compressed" '! grep -q "pr=1"
 check "DS-158 AC3 a preflight that reports no cost leaves it unknown in the spawn line and the new log" 'echo "$out" | grep -q "T-3 port=.*; preflight cost unknown, turns unknown" && grep -q "\"type\":\"desk_preflight\",\"total_cost_usd\":null,\"num_turns\":null" "$T/state/logs/T-3.log"'
 
 # The respawned worker (live, as far as the stub registry says) opens PR 2: its screenshots go there.
+# DS-1760: they are captured now, while T-3 is queued; a folder made before any queue held it would be
+# removed by the pass's screenshot sweep (pass/image-sweep.mjs).
 q set T-3 session_id=live-1
+mkdir -p "$T/state/images/T-3"; : > "$T/state/images/T-3/after-desktop.png"
 say "AUTOPILOT_IMAGES: $T/state/images/T-3/" > "$T/state/logs/T-3.log"
 out=$(node "$B/pass.mjs" 2>&1)
 check "no upload before the new round names its PR"     '[ ! -s "$T/uploads" ]'
