@@ -6407,12 +6407,12 @@ const PERSON_LINE = PERSON.on ? personModeLine(PERSON.cap.cap, { cloud: spawnabl
 if (PERSON.on) {
   sayWait('slot', `${PERSON_LINE} — ${PERSON.next.why}; ${PERSON.cap.why ? `${PERSON.cap.why}; ${PERSON_BUSY} local worker(s) on it, ` : ''}this batch's ${PERSON_USED} local worker(s) hold it`);
 }
-const baseFixRoom = baseWorkerMay && MACHINE.room > 0 && BASE_REPO.room > 0 && PRIORITY_ROOM > 0 && !repoUnlocked;
+const baseFixRoom = baseWorkerMay && MACHINE.room > 0 && BASE_REPO.room > 0 && PRIORITY_ROOM > 0 && CAP_ROOM > 0 && !repoUnlocked;
 // A base worker that is not the sync's fix try (an epic review or promotion check try) is held to the
-// floor too, and to a higher Batch priority claim, against the starts this pass has made by the time it
-// asks; null from the reason: it may.
-const baseTryRoom = () => baseFixRoom && attempts < PERSON_ROOM && attempts < PRIORITY_ROOM;
-const noBaseTryRoom = () => (!baseFixRoom ? noBaseFixRoom() : attempts >= PRIORITY_ROOM ? PRIORITY_LINE : attempts < PERSON_ROOM ? null : PERSON_LINE);
+// floor too, a higher Batch priority claim and the room the §3b cap leaves, against the starts this pass
+// has made by the time it asks; null from the reason: it may.
+const baseTryRoom = () => baseFixRoom && attempts < PERSON_ROOM && attempts < PRIORITY_ROOM && attempts < CAP_ROOM;
+const noBaseTryRoom = () => (!baseFixRoom ? noBaseFixRoom() : attempts >= PRIORITY_ROOM ? PRIORITY_LINE : attempts >= PERSON_ROOM ? PERSON_LINE : attempts >= CAP_ROOM ? `no room left under the §3b cap of ${LIMITS.cap}` : null);
 // Why no base worker may start this pass, the first of the holds baseFixRoom tests.
 const noBaseFixRoom = () => baseWorkerHeld ?? (harmWhy ? harmWhy
   : lowMemory ? `memory: ${availGB.toFixed(1)}G available, under the ${MIN_AVAIL_GB}G spawn gate`
@@ -6420,7 +6420,7 @@ const noBaseFixRoom = () => baseWorkerHeld ?? (harmWhy ? harmWhy
   : running.length >= concurrency ? `the batch's ${running.length} running worker(s) fill its number of ${concurrency}`
   : MACHINE.room <= 0 ? MACHINE.line
   : repoUnlocked ? repoLine
-  : PRIORITY_ROOM <= 0 ? PRIORITY_LINE
+  : PRIORITY_ROOM <= 0 ? PRIORITY_LINE : CAP_ROOM <= 0 ? `no room left under the §3b cap of ${LIMITS.cap}`
   : BASE_REPO.line);
 // Worker cap: adjust from data (worker-cap.mjs). With the machine profile's worker-cap-adjust row on,
 // this pass takes a reading of the computer and may raise or lower the cap in the profile's
@@ -6747,8 +6747,8 @@ const { workers: ticketWorkers, plan: ticketPlan, slots: ticketSlots, plain: pla
 // The slots a blind audit or a shadow review may take this pass, counted with `attempts` (reviewRoom): the
 // batch's own number less its running tickets and a base conflict fix already running. One the pass starts
 // counts in `attempts` (spawnBaseFix), so it is not taken off here as well. reviewLimit adds the higher
-// Batch priority's claim.
-const reviewSlots = () => Math.min(concurrency - running.length - (baseFixLive ? 1 : 0), MACHINE.room, REPO.room, PERSON_ROOM);
+// Batch priority's claim. Both are held to the room the §3b cap leaves (CAP_ROOM), as a base try is.
+const reviewSlots = () => Math.min(concurrency - running.length - (baseFixLive ? 1 : 0), MACHINE.room, REPO.room, PERSON_ROOM, CAP_ROOM);
 const reviewLimit = () => Math.min(reviewSlots(), PRIORITY_ROOM);
 // A shadow review holding a merge (shadow-review.mjs shadowAhead) starts before a new ticket takes a free
 // local slot (DS-1240): new tickets take one fewer than reviewLimit, and the review takes it after the
@@ -10595,7 +10595,7 @@ if (!DRY) {
     // The work this pass left to the next one, past its soft deadline (pass/soft-deadline.mjs).
     ...(SOFT.deferred.length ? { deferred: [...SOFT.deferred] } : {}),
     priority: Object.fromEntries(priorityKeys.map((k) => [k, priorityHeld[k]])),
-    // `started`: the starts this pass counted against its slots; `repair`, a red base's repair among them in its slot above a full cap (DS-1512).
+    // `started`: the starts this pass counted against its slots; `repair`, a red base's repair among them in its slot above a full cap (eligibility.mjs repairSlotDue).
     cap: effectiveCap({ config: LIMITS.cap, machineCap: MACHINE_CAP, memRoom: memBudget(MEM_POOL).room, running: running.length, started: attempts, repair: EXPEDITE_SLOT?.repair && EXPEDITE_TOOK ? 1 : 0 }),
     spawned: report.spawned.length,
     // The merges this pass first found, read as the pass record's progress is below.

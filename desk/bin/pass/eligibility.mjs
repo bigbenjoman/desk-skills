@@ -313,7 +313,7 @@ export function decideSlots(s) {
 // budgets, a higher Batch priority's claim), it takes one slot above them all, its own alone. What holds
 // every spawn still holds it: the maintenance window, the memory gate, the usage pace, any spawn hold
 // but the GitHub budget's (`repairThrough`, decideEligibility), and a repo count made without its lock.
-// A worker count of 0 is a pause, which this does not undo, and so is a cap of 0 (DS-1691): the §3b cap
+// A worker count of 0 is a pause, which this does not undo, and so is a cap of 0: the §3b cap
 // or the machine's worker cap at 0, or memory reservations with room for no worker's share (`memRoom`,
 // mem-lease.mjs memBudget), which would refuse the repair's share after its slot was counted.
 function repairSlotDue(s, slots, unlocked, memRoom = Infinity) {

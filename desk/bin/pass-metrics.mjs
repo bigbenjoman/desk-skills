@@ -96,8 +96,8 @@ export function heldBy({ collisions = [], unspawned = [], why = null, held = fal
 // person-use floor and a hold on every spawn are not in it: some starts go past the floor by design, and
 // desk-q says those on lines of their own, never in the cap it shows (passCap). `started` is the starts the pass counted
 // against its slots, so desk-q audit can tell a pass that went past its cap (capExceeded). `repair` is 1
-// where one of them was a red base's repair started in its own slot above a full cap (DS-1512,
-// eligibility.mjs repairSlotDue), and is recorded only then.
+// where one of them was a red base's repair started in its own slot above a full cap
+// (eligibility.mjs repairSlotDue), and is recorded only then.
 //   -> { config, effective, why, running, started[, repair] }, `why` 'machine cap' or 'memory reservations', null when not lowered
 export function effectiveCap({ config, machineCap = null, memRoom = Infinity, running = 0, started = 0, repair = 0 }) {
   let effective = config, why = null;
@@ -109,8 +109,8 @@ export function effectiveCap({ config, machineCap = null, memRoom = Infinity, ru
 
 // Did the pass whose recorded cap is `cap` (effectiveCap) start workers past it? Only a pass that
 // started some can: workers already running over a cap lowered since are left running, never stopped.
-// A red base's repair (`repair`) takes its one slot above a full cap by design (DS-1512), so it is no
-// break; a start past it is, as is the repair's own slot above a cap of 0, which is a pause (DS-1691).
+// A red base's repair (`repair`) takes its one slot above a full cap by design, so it is no break; a
+// start past it is, as is the repair's own slot above a cap of 0, which is a pause.
 // A line from before `running` and `started` were recorded says nothing.
 export function capExceeded(cap) {
   if (!Number.isInteger(cap?.effective) || !Number.isInteger(cap?.running) || !Number.isInteger(cap?.started)) return false;
