@@ -28,6 +28,8 @@
 //
 //   not run locally: test lock busy (<holder>); CI's required tests cover it
 //
+// The stop is a SIGTERM, on which with-lock.sh leaves the queue (left_wait); what is still there
+// STOP_FOLLOW_MS later is killed, as lock-caller-watch.mjs ends a run, so a stopped run never lingers.
 // A run queued on the browser lock is never stopped: CI does not cover a screenshot. Nor is a base
 // sync's or red-main repair's, with the lock-priority-repair lever on (lock-priority.mjs): it waits.
 // It never detaches or re-parents anything: the run stays a child of the worker's session, so the
@@ -66,6 +68,11 @@ const NODE_HELPER = /^(?:\S*\/)?node\s+(?:\S*\/)?(?:slot-lease|desk-env(?:-cli)?
 // admission watcher, and the Jest and turbo bound it reads before taking the lock (locked-run.mjs bound,
 // whose command line names the command; locked-run.mjs run is the command, measured).
 const WAIT_CLIENT = /^(?:\S*\/)?node\s+(?:\S*\/)?(?:slot-lease\.mjs|admission\.mjs|desk-env(?:-cli)?\.mjs\s+(?:get|machine)|locked-run\.mjs\s+bound)(?:\s|$)/;
+// What a waiting with-lock.sh blocks on: the lock, the pause between rounds, the lease broker's take.
+const BLOCKING = /^(?:\S*\/)?(?:flock|sleep)(?:\s|$)|^(?:\S*\/)?node\s+(?:\S*\/)?slot-lease\.mjs\s+take(?:\s|$)/;
+// How long a stopped queued run is followed until its wrappers have exited, and how often it is read.
+export const STOP_FOLLOW_MS = 10_000;
+const STOP_POLL_MS = 250;
 // A Bash tool background task's output file.
 const TASK_OUTPUT = /\/tasks\/[^/]+\.output$/;
 
@@ -137,6 +144,9 @@ function sessionTree(procs, chain) {
 }
 
 const startOf = (p, now) => now - (etimeSeconds(p.etime) ?? 0) * 1000;
+// Whether ps row p is still the process that started at `start` (ms), not a reused pid: etime is whole
+// seconds, so starts within 2 s are the same.
+const sameStart = (p, start, now) => Math.abs(startOf(p, now) - start) <= 2000;
 
 // Who holds the lock the run waits on, as with-lock.sh names them.
 function holderNow(w) {
@@ -152,6 +162,53 @@ function tail(file, n = TAIL_LINES) {
 }
 
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+// The live processes, a zombie (state Z) left out: it has exited and only waits to be reaped.
+const liveRows = () => psRows('pid=,ppid=,stat=,etime=,args=').filter((p) => !/^Z/.test(p.stat));
+
+// Follows the queued run just stopped until its wrappers ([{pid, start}]) have exited, for up to
+// STOP_FOLLOW_MS. with-lock.sh waits on its lock as a child it `wait`s on, and a TERM that reaches it as
+// that child starts, before bash's `wait` does, is held until the wait ends: when the lock frees, which
+// may be long after. So while a wrapper is still there, what it blocks on (a flock started after the
+// stop's read, or spared by it) is stopped too, which ends the wait and lets the wrapper's trap leave
+// the queue. The wrappers themselves are signalled once only: a second TERM inside that trap would end
+// it before it had left the queue. -> the wrappers still there after `ms`.
+function follow(wrappers, ms = STOP_FOLLOW_MS) {
+  let left = wrappers;
+  for (const until = Date.now() + ms; Date.now() < until;) {
+    sleep(STOP_POLL_MS);
+    let procs;
+    try { procs = liveRows(); } catch { return left; }
+    const now = Date.now();
+    const same = (w) => procs.find((p) => p.pid === w.pid && sameStart(p, w.start, now));
+    // A pid exec'd into the command after all is no longer a wrapper: what runs under it is the command.
+    left = wrappers.filter((w) => { const p = same(w); return p && WRAPPER.test(p.args); });
+    if (!left.length) return left;
+    const pids = left.map((w) => w.pid);
+    const tree = treeOf(pids, procs);
+    for (const p of procs) if (tree.has(p.pid) && !pids.includes(p.pid) && BLOCKING.test(p.args)) { try { process.kill(p.pid, 'SIGTERM'); } catch { /* gone */ } }
+  }
+  return left;
+}
+
+// Stops a queued run: SIGTERM to `wrappers` and every descendant in `procs`, followed for up to `ms`;
+// a wrapper still there then is killed with all below it, as lock-caller-watch.mjs ends a run.
+// -> { stopped: the pids signalled first, killed: the pids killed }
+export function stopRun(wrappers, procs, ms = STOP_FOLLOW_MS) {
+  const stopped = treeOf(wrappers, procs);
+  for (const pid of stopped) { try { process.kill(pid, 'SIGTERM'); } catch { /* gone */ } }
+  const at = Date.now();
+  const left = follow(procs.filter((p) => wrappers.includes(p.pid)).map((p) => ({ pid: p.pid, start: startOf(p, at) })), ms);
+  let killed = [];
+  if (left.length) {
+    try {
+      const rows = liveRows(), now = Date.now();
+      killed = [...treeOf(left.filter((w) => rows.some((p) => p.pid === w.pid && sameStart(p, w.start, now) && WRAPPER.test(p.args))).map((w) => w.pid), rows)];
+    } catch { /* unreadable: nothing is killed blind */ }
+  }
+  for (const pid of killed) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
+  return { stopped: [...stopped], killed };
+}
 
 export function parseArgs(argv) {
   let target = null, max = MAX_DEFAULT;
@@ -187,7 +244,7 @@ export function main(argv = process.argv.slice(2), { out = console.log, err = co
   // The holders now: those still running as the same processes, followed through `procs`; or a fresh
   // read when none is (none found yet, or all gone) or the last is RECHECK_MS old. Null when unreadable.
   const holders = (procs, now) => {
-    const live = held.filter((h) => procs.some((p) => p.pid === h.pid && Math.abs(startOf(p, now) - h.start) <= 2000)).map((h) => h.pid);
+    const live = held.filter((h) => procs.some((p) => p.pid === h.pid && sameStart(p, h.start, now))).map((h) => h.pid);
     if (live.length && now - heldAt < recheck) return live;
     const pids = fileHolders(a.file);
     if (pids == null) return null;
@@ -199,13 +256,13 @@ export function main(argv = process.argv.slice(2), { out = console.log, err = co
   const read = () => {
     let procs;
     // A zombie (state Z) has exited and only waits for its parent to reap it: it is not the run.
-    try { procs = psRows('pid=,ppid=,stat=,etime=,args=').filter((p) => !/^Z/.test(p.stat)); } catch (e) { err(`desk-wait: ${e.message}`); return null; }
+    try { procs = liveRows(); } catch (e) { err(`desk-wait: ${e.message}`); return null; }
     const now = Date.now();
     let roots;
     if (a.pid != null) {
       const me = procs.find((p) => p.pid === a.pid);
       if (me && started == null) started = startOf(me, now);
-      roots = me && Math.abs(startOf(me, now) - started) <= 2000 ? [a.pid] : [];
+      roots = me && sameStart(me, started, now) ? [a.pid] : [];
     } else {
       roots = holders(procs, now);
       if (roots == null) { err('desk-wait: neither lsof nor /proc can say which processes hold the output file'); return null; }
@@ -238,11 +295,11 @@ export function main(argv = process.argv.slice(2), { out = console.log, err = co
       if (!again) return 2;
       const s = again.state;
       if (s.state === 'waiting' && s.wrappers.join() === last.wrappers.join()) {
-        const stop = treeOf(s.wrappers, again.procs);
-        for (const pid of stop) { try { process.kill(pid, 'SIGTERM'); } catch { /* gone */ } }
+        const { stopped, killed } = stopRun(s.wrappers, again.procs, Number(process.env.DESK_WAIT_STOP_FOLLOW_MS) || STOP_FOLLOW_MS);
         out(`waiting (${holder}) ${Math.floor(s.seconds / 60)}`);
         out(recordLine(holder));
-        out(`stopped the queued run (pid ${[...stop].join(', ')}): it never started, so nothing it ran is lost`);
+        out(`stopped the queued run (pid ${stopped.join(', ')}): it never started, so nothing it ran is lost`);
+        if (killed.length) err(`desk-wait: the queued run had not left the queue on SIGTERM, so it was killed (pid ${killed.join(', ')})`);
         return 0;
       }
       continue;

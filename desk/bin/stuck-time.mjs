@@ -123,14 +123,13 @@ export function spawnHoldCause({ why = null, held = null, harm = null } = {}) {
   return /maintenance/.test(held) ? 'maintenance' : /^a timed spawn hold/.test(held) ? 'spawn hold' : /budget/.test(held) ? 'budget' : /health check/.test(held) ? 'health check' : 'config';
 }
 
-// The cause a usage spawn hold records for one held ticket: an escalation try waiting to start, new work
-// already on the fallback (the default past its switch share) and held there too, a limit scoped to one
-// model (a type other than the 5-hour or weekly window), pacing, else the login's own limit.
+// The cause a usage spawn hold records for one held ticket: an escalation try waiting to start, a limit
+// scoped to one model (a type other than the 5-hour or weekly window), pacing, else the login's own limit.
+// `both` (new work on a Claude fallback, held there too) is kept for older ledger lines: nothing writes it now.
 export const USAGE_CAUSES = Object.freeze({ login: 'usage: login', model: 'usage: model', pacing: 'usage: pacing', both: 'usage: both logins', escalation: 'usage: escalation' });
 const WINDOW_TYPES = new Set(['five_hour', 'seven_day', 'unknown']);
-export function usageHoldCause({ type = null, paced = false, bothLogins = false, escalation = false } = {}) {
+export function usageHoldCause({ type = null, paced = false, escalation = false } = {}) {
   if (escalation) return USAGE_CAUSES.escalation;
-  if (bothLogins) return USAGE_CAUSES.both;
   if (type && !WINDOW_TYPES.has(type)) return USAGE_CAUSES.model;
   return paced && !type ? USAGE_CAUSES.pacing : USAGE_CAUSES.login;
 }

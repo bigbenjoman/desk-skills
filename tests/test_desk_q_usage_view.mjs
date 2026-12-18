@@ -210,7 +210,7 @@ t('DS-1280 AC2 AC3 the reviews default reads Codex and ◉ all under REVIEWS', r
 t('DS-1280 AC3 the other Codex login reads ○ in both', rowOf(f, 'alt'), row(0, '4', 'alt', 'Codex', 'n/a', '○', '○', '0% 12:00', '9% Fri 18:00'));
 t('DS-1280 AC4 no cell draws a bar', f.some((l) => /[█·]{3}/.test(l)), false);
 t('DS-1280 the headline names what codes and what reviews', f[3], 'Coding uses #1 Claude Ultra (me@example.test). Reviews use #3 Codex (codexmain). Press c or r on a row to change either.');
-t('DS-1280 a subscription row selected: the keys offer c, r, a, x, : and q', f.at(-1), '↑↓ select · ←→ or 1–7 view · c use for coding · r use for reviews · a add · x remove · : command · ? help · q quit');
+t('DS-1280 a subscription row selected: the keys offer c, r, a, x, : and q', f.at(-1), '↑↓ select · ←→ or 1–7 view · c use for coding · r use for reviews · o order · a add · x remove · : command · ? help · q quit');
 const rotation = /in rotation|standby|○ standby|◌ off|new workers start on the one with most room|d make default/;
 t('AC14 no rotation rule, legend, standby or d key appears', f.some((l) => rotation.test(l)), false);
 S.done();
@@ -223,8 +223,8 @@ const first = f.find((l) => /^. 1  /.test(l)) ?? '';
 t('DS-1280 AC10 SUBSCRIPTION and MODEL narrow first, each cut with …', `${first.slice(5, 19)}|${first.slice(33, 42)}`, 'me@example.t… |n/a      ');
 t('DS-1280 AC10 and a row still too wide is cut with …', `${first.length} ${first.endsWith('…')}`, '80 true');
 t('DS-1280 AC10 the keys go on lines of their own, breaking between keys: the move line', f.at(-3), 'move  ↑↓ select · ←→ or 1–7 view');
-t('DS-1280 AC10 the act line', f.at(-2), 'act   c use for coding · r use for reviews · a add · x remove · : command');
-t('DS-1280 AC10 and the act line\'s last keys under it', f.at(-1), '      ? help · q quit');
+t('DS-1280 AC10 the act line', f.at(-2), 'act   c use for coding · r use for reviews · o order · a add · x remove');
+t('DS-1280 AC10 and the act line\'s last keys under it', f.at(-1), '      : command · ? help · q quit');
 S.done();
 
 // ---- DS-624 AC1-AC6: the repo table, on four more repos
@@ -270,7 +270,7 @@ f = S.frame();
 t('DS-625 AC15 a grey line under the repo table says how to change a repo\'s subscription', f[f.indexOf(rowOf(f, 'web')) + 1], HINT);
 await S.pick('pr-ninja');
 t('DS-1282 AC13 a repo row selected with nothing to undo: the keys offer enter or c, r, a, :, ? and q', S.frame().at(-1),
-  '↑↓ select · ←→ or 1–7 view · enter or c change coding · r change reviewer · a add · : command · ? help · q quit');
+  '↑↓ select · ←→ or 1–7 view · enter or c change coding · r change reviewer · o order · a add · : command · ? help · q quit');
 await S.press('\r');
 // A menu offers no login the account check has not answered for yet.
 f = await S.until((x) => !x.some((l) => l.includes('Checking which subscriptions are signed in')));
@@ -369,7 +369,7 @@ t('DS-1280 AC6 the line names it, the workers started on it and those finishing 
   '✓ Coding now uses #2 Claude Max 5x (work@example.test). 0 workers started on it; 2 are finishing on #1 Claude Ultra (me@example.test). u undoes.'), true);
 t('DS-1280 AC6 no confirmation was asked: the view shows work coding for all', `${useOf(f, 'work@example.test')} | ${useOf(f, 'me@example.test')}`, '◉ all | ○');
 t('DS-1280 AC6 the headline names the new coding default', f[3], 'Coding uses #2 Claude Max 5x (work@example.test). Reviews use #4 Codex (codexmain). Press c or r on a row to change either.');
-t('DS-1280 AC6 the keys offer u', f.at(-1), '↑↓ select · ←→ or 1–7 view · c use for coding · r use for reviews · a add · x remove · u undo · : command · ? help · q quit');
+t('DS-1280 AC6 the keys offer u', f.at(-1), 'act   c use for coding · r use for reviews · o order · a add · x remove · u undo · : command · ? help · q quit');
 await S.press('u');
 f = await S.until((x) => checked(x) && x.some((l) => l.includes('again.')));
 t('DS-1280 AC6 u: the old default codes again in the file', `${ruleIn('claude', 'personal')} ${ruleIn('claude', 'work')}`, 'default unused');
@@ -503,9 +503,9 @@ function limitReading(key, type, five, seven) {
   utimesSync(path, (FIXED - MIN) / 1000, (FIXED - MIN) / 1000);
 }
 const WAIT_LAST = '  Repos pinned elsewhere keep running. Nothing moves to another subscription on its own.';
-const KEYS_SUB = '↑↓ select · ←→ or 1–7 view · c use for coding · r use for reviews · a add · x remove · : command · ? help · q quit';
+const KEYS_SUB = '↑↓ select · ←→ or 1–7 view · c use for coding · r use for reviews · o order · a add · x remove · : command · ? help · q quit';
 const USUAL = 'Coding uses #1 Claude Ultra (me@example.test). Reviews use #4 Codex (codexmain). Press c or r on a row to change either.';
-const KEYS_REPO = '↑↓ select · ←→ or 1–7 view · enter or c change coding · r change reviewer · a add · : command · ? help · q quit';
+const KEYS_REPO = '↑↓ select · ←→ or 1–7 view · enter or c change coding · r change reviewer · o order · a add · : command · ? help · q quit';
 // pr-ninja (8 ready) and forewatt (3 ready) follow the default; solo, api and web are pinned to work.
 repo(null, 'work@example.test');
 config('acme__api', 'work@example.test');
@@ -578,8 +578,9 @@ L.done();
 for (const slug of ['acme__pr-ninja', 'acme__forewatt', 'acme__desk-skills']) { config(slug, false); rmSync(join(env.DESK_HOME, 'repos', slug), { recursive: true, force: true }); }
 config('acme__web', 'work@example.test');
 
-// ---- issue-1818 AC4: the default past a switch share below 100, short of its limit, with work the fallback.
-// solo and api follow the default and switch at 95%; the headline says which login new work starts on.
+// ---- DS-1724: a row an older desk stored as `fallback`, and an old switch share row, with the default
+// at 96% of its week: desk never moves work to a second Claude login, so the headline is the usual one
+// and no fallback is named anywhere.
 const subsBefore = subsText();
 subscriptions([ROWS[0], ['claude', 'work', '~/.claude-logins/work', 'fallback'], ...ROWS.slice(2)]);
 const switchAt95 = (slug) => { const p = join(env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md'); writeFileSync(p, `${readFileSync(p, 'utf8')}| Switch to the fallback login at % | \`95\` | \`95\` |\n`); };
@@ -591,15 +592,12 @@ claudeReading('work', [0.20, at(24, 13, 20)], [0.30, at(26, 9, 0)], 2 * MIN);
 // The headline, from the line under the tabs to the blank line after it, its wrapped lines joined.
 const headline = (fr) => fr.slice(3, fr.indexOf('', 3)).join(' ');
 L = await usage();
-t('issue-1818 AC4 the default past the switch: the headline says new work starts on the fallback', headline(L.frame()),
-  '#1 Claude Ultra (me@example.test), the coding default, is at 96% of its weekly limit, past the switch to the fallback at 95%. New work of the repos following it starts on #2 Claude Max 5x (work@example.test), the fallback, until it resets.');
-// web is pinned to work, so its CODING reads as any pinned row's: no ◎ fallback.
-t('DS-1280 the fallback reads as any other row, with no ◎ fallback', `${useOf(L.frame(), 'work@example.test')} | ${reviewsOf(L.frame(), 'work@example.test')} | ${L.frame().some((l) => l.includes('◎'))}`, '● 1 repo | ○ | false');
-L.done();
-claudeReading('work', [0.20, at(24, 13, 20)], [0.97, at(26, 9, 0)], 3 * MIN);
-L = await usage();
-t('issue-1818 AC4 the fallback past the switch too: the headline says new work stays on the default', headline(L.frame()),
-  '#1 Claude Ultra (me@example.test), the coding default, is at 96% of its weekly limit, past the switch to the fallback at 95%. New work stays on it, as the fallback has no room to take it.');
+t('DS-1724 the default past an old switch share: the usual headline, no fallback', headline(L.frame()),
+  'Coding uses #1 Claude Ultra (me@example.test). Reviews use #3 Codex (codexmain). Press c or r on a row to change either.');
+// The one line that may say the word is view 6's own migration of the row: `fallback -> unused`.
+t('DS-1724 no line names a fallback, beyond migrating the row to unused', L.frame().filter((l) => /fallback/i.test(l) && !/fallback -> unused/.test(l)).join(' / '), '');
+// web is pinned to work, so its CODING reads as any pinned row's.
+t('DS-1280 the retired fallback reads as any other row, with no ◎ fallback', `${useOf(L.frame(), 'work@example.test')} | ${reviewsOf(L.frame(), 'work@example.test')} | ${L.frame().some((l) => l.includes('◎'))}`, '● 1 repo | ○ | false');
 L.done();
 writeFileSync(env.DESK_SUBSCRIPTIONS, subsBefore);
 repo();

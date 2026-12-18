@@ -256,6 +256,7 @@ export function createShell(electron, {
   let win = null, view = null, load = null, timer = null, attempt = 0;
   let pop = null;          // the menu-bar popover's window, once opened
   let popWaiting = false;  // the popover is on a card, not the server's page: it reads again once the server answers
+  let popPage = false;     // the popover holds the server's tray page, which reads again itself each time it is shown
   let count = null;        // the needs-you count the page last sent, for the Dock badge
   let quitting = false;    // closing the window hides it, until the app quits
   let refusedToken = null; // the token the server refused at sign-in: not tried again until it changes
@@ -425,8 +426,9 @@ export function createShell(electron, {
   // Opened before the window has signed in (its sign-in still running), it waits too: the sign-in's end
   // reads it again, onto the tray page or the not-signed-in card, rather than leaving it on that 401.
   function popLoad(p) {
-    if (view === 'signed-out') { popWaiting = true; quiet(p.loadFile(page, { query: { state: 'tray-signed-out' } })); return; }
+    if (view === 'signed-out') { popWaiting = true; popPage = false; quiet(p.loadFile(page, { query: { state: 'tray-signed-out' } })); return; }
     if (view !== 'app') popWaiting = true;
+    popPage = true;
     quiet(p.loadURL(`${origin}${TRAY_PAGE}`));
   }
   async function watchServer() {
@@ -531,10 +533,10 @@ export function createShell(electron, {
     harden(pop);
     // Nothing kept to show with the server down: the shell's own card says so, with Start it.
     pop.webContents.on('did-fail-load', (_e, code, _desc, url, isMain) => {
-      if (isMain && code !== -3 && fromServer(url)) { popWaiting = true; quiet(pop?.loadFile(page, { query: { state: 'tray-down' } })); }
+      if (isMain && code !== -3 && fromServer(url)) { popWaiting = true; popPage = false; quiet(pop?.loadFile(page, { query: { state: 'tray-down' } })); }
     });
     pop.on('blur', () => { hiddenAt = Date.now(); pop?.hide(); });
-    pop.on('closed', () => { pop = null; });
+    pop.on('closed', () => { pop = null; popPage = false; });
     return pop;
   }
   // Under the menu-bar icon, or where the screen puts it when the icon has no place (the hotkey alone).
@@ -542,10 +544,12 @@ export function createShell(electron, {
     if (!bounds?.width) { p.center?.(); return; }
     p.setPosition(Math.round(bounds.x + bounds.width / 2 - POPOVER.width / 2), Math.round(bounds.y + bounds.height + 4));
   }
-  // Each time it opens it reads afresh: the page asks the server for the snapshot and the list.
+  // The tray page is loaded once and kept: shown again, it draws what it holds at once and reads the
+  // snapshot and the list again itself. A card in its place, or a page loaded before the sign-in ended,
+  // is loaded again.
   function showPopover() {
     const p = popover();
-    popLoad(p);
+    if (!popPage || popWaiting) popLoad(p);
     place(p, tray?.getBounds?.());
     p.show();
     p.focus();

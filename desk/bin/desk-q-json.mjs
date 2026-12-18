@@ -8,8 +8,6 @@ import {
   routedOpen,
 } from './batch-state.mjs';
 import { machineCap } from './borrow.mjs';
-import { holdOn } from './call-login.mjs';
-import { loginOf } from './claude-logins.mjs';
 import {
   chargesByName,
   forCosts,
@@ -23,9 +21,11 @@ import {
 } from './costs.mjs';
 import {
   availableGiB,
+  codingPinOf,
   costsPath,
   ghRepoOfSlug,
   isNone,
+  readSubs,
   repoConfigValue,
   subscriptionsPath,
 } from './desk-env.mjs';
@@ -50,7 +50,6 @@ import {
   costsParts,
   count,
   doneTodayEntries,
-  fallbackOut,
   fixOn,
   forecastOf,
   gateGiB,
@@ -75,7 +74,6 @@ import {
   needSegs,
   needsGroups,
   oldestNeed,
-  onFallback,
   overviewParts,
   parseHoldNote,
   personHeld,
@@ -124,17 +122,18 @@ import {
   workersRunning,
 } from './desk-q-model.mjs';
 import { badgeOf } from './desk-ui-settings.mjs';
-import * as Full from './full-use.mjs';
 import {
   evaluateGate,
   requiredPasses,
 } from './gate.mjs';
+import { fallbackChain, newestFallbackState } from './fallback-chain.mjs';
 import { failingChecks } from './health.mjs';
 import { pageState } from './levers-refresh.mjs';
 import {
   readSubscriptions,
   repoSubscription,
 } from './logins.mjs';
+import * as L from './logins.mjs';
 import { andList } from './needs-you-contract.mjs';
 import {
   itemKey,
@@ -144,12 +143,7 @@ import { keysOf } from './pass/shared.mjs';
 import { PRODUCTION_BROKEN } from './promotion.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { mergedPrs } from './queue-store.mjs';
-import {
-  fullWindow,
-  pacingSetting,
-  usagePace,
-  windowUse,
-} from './usage-pace.mjs';
+import { windowUse } from './usage-pace.mjs';
 import { PROBE_EVERY_MS } from './usage-probe.mjs';
 import { spawnStarts } from './worker-cost.mjs';
 import {
@@ -188,14 +182,15 @@ import {
  * @typedef {{ slug: string, name: string, [k: string]: any }} RowRef
  */
 /**
- * @typedef {RepoIdentity & { error: null, live: boolean, last_pass_at: string | null, last_pass: string,
+ * @typedef {RepoIdentity & { codes_on: CodesOn, error: null, live: boolean, last_pass_at: string | null, last_pass: string,
  *   running: number, ready: number, merging: number, waiting: number, needs_you: number, put_off: number, for_session: number, done: number,
  *   workers: { running: number, allowed: number | null, cap: number, cap_now: number | null, cap_why: string | null, ready_no_slot: number, ready_no_place: number, ready_test_lock: number },
  *   all_done_by: string, wait_cause: string | null,
  *   batches: { id: string, name: string, running: number, needs_you: number }[], production_broken: string[],
  *   jira_browse: string | null, supervisor_off: boolean, run_by: string | null, no_slot_holders: { key: string, ready: number, state: string | null }[] }} RepoFigures
  */
-/** @typedef {RepoIdentity & { error: string }} RepoFault */
+/** @typedef {'claude' | 'go' | 'codex'} CodesOn */
+/** @typedef {RepoIdentity & { codes_on: CodesOn, error: string }} RepoFault */
 /**
  * @typedef {{ state: string, text: string, fault: string | null, page: string | null, built: InputAge,
  *   figures: Record<string, unknown> | null }} LeversFigures
@@ -205,7 +200,8 @@ import {
  *   needs_you: { count: number, put_off: number, for_session: number, oldest_at: string | null },
  *   machine: { running: number, cap: number | null, room: number, ready_held_test_lock: number, avail_gib: number },
  *   health: { failing: string[] },
- *   levers: LeversFigures, usage: UsageFigures, repos: (RepoFigures | RepoFault)[], no_batch: string[] }} HomeView
+ *   levers: LeversFigures, usage: UsageFigures, repos: (RepoFigures | RepoFault)[], no_batch: string[],
+ *   fallback_chain: ReturnType<typeof fallbackChain> | null }} HomeView
  */
 /**
  * @typedef {{ key: string, group: string | null, state: string | null, pos: number | null, placed: boolean,
@@ -220,7 +216,7 @@ import {
  *   group: string | null, pos: number | null, lane: string | null, stage: number | string | null, pr: number | null } }} TicketView
  */
 /**
- * @typedef {{ tool: string, label: string | null, name: string | null, off: boolean, plan: string | null, default: boolean, fallback: boolean,
+ * @typedef {{ tool: string, label: string | null, name: string | null, off: boolean, plan: string | null, default: boolean,
  *   pinned: string[], workers: number | null, reading: UsageReading | null, read: InputAge, limit: { type: string, at: number | null } | null }} UsageLogin
  */
 /**
@@ -278,8 +274,8 @@ const queueAges = (list, now) => list.flatMap((r) => r.batches ?? [r]).filter((b
 
 // A repo row's figures, each the home table's column of the same name.
 /** @param {Batch} r @param {ReturnType<typeof needsCount>} needs @param {number} now @param {boolean} checkin @returns {RepoFigures | RepoFault} */
-function repoFigures(r, needs, now, checkin) {
-  const id = { id: r.id, slug: r.slug, name: r.name };
+function repoFigures(r, needs, now, checkin, subs = subsOrNull()) {
+  const id = { id: r.id, slug: r.slug, name: r.name, codes_on: codesOn(subs, r.slug) };
   if (r.error) return { ...id, error: r.error };
   return { ...id, error: null, live: !!r.live, last_pass_at: isoOf(r.last), last_pass: lastPass(r, now)[0],
     running: count(r, 'running'), ready: count(r, 'ready'), merging: count(r, 'merging'), waiting: waitingCount(r, needs),
@@ -354,6 +350,7 @@ export function homeJson(repos, { all = false, now = Date.now(), avail = availab
   const usage = usageOf(repos, now, list);
   const none = repos.filter((r) => !repos.some((x) => x.slug === r.slug && hasBatch(x)));
   const parts = overviewParts(repos, { all, now, avail, cap, gate, perWorker, checkin, count });
+  const subs = subsOrNull();
   return envelope('home', now, { queues: queueAges(list, now), usage: inputAge(usage.reading?.at, now), levers: inputAge(levers.builtAt, now), memory: inputAge(now, now) }, {
     needs_you: { count: ok.reduce((a, r) => a + needs.get(r).shown, 0), put_off: ok.reduce((a, r) => a + needs.get(r).putOff, 0), for_session: ok.reduce((a, r) => a + checksOf(needs.get(r)), 0), oldest_at: isoOf(oldestNeed(ok, needs)) },
     machine: (() => {
@@ -364,9 +361,32 @@ export function homeJson(repos, { all = false, now = Date.now(), avail = availab
     health: healthJson(ok),
     levers: leversJson(levers, now, { personHeld: shown.some(personHeld) }),
     usage: usageJson(usage, now),
-    repos: list.map((r) => repoFigures(r, needs.get(r), now, checkin)),
+    repos: list.map((r) => repoFigures(r, needs.get(r), now, checkin, subs)),
     no_batch: none.map((r) => r.name),
+    fallback_chain: chain(repos, subs, now),
   }, parts);
+}
+
+// What a repo's new coding work starts on, as a vendor word: its subscription as the pass resolves it
+// (its coding pin, else its config's Subscription row, else the coding default). Unread subscriptions
+// read as claude.
+const subsOrNull = () => { try { return readSubs(L); } catch { return null; } };
+/** @returns {CodesOn} */
+function codesOn(subs, slug) {
+  if (!subs) return 'claude';
+  try {
+    const r = repoSubscription(subs, codingPinOf(L, subs, slug));
+    return r.go ? 'go' : r.codex ? 'codex' : 'claude';
+  } catch { return 'claude'; }
+}
+// The vendor fallback chain (fallback-chain.mjs) the Desk app's snapshot and PUT /api/fallback send, with the pass's newest fallback state over every
+// batch's state folder; null where it cannot be read.
+export function chain(repos, subs = subsOrNull(), now = Date.now()) {
+  if (!subs) return null;
+  try {
+    const dirs = withOthers(repos).flatMap((x) => (x.batches ?? [x]).map((b) => b.stateDir));
+    return fallbackChain({ subs, state: newestFallbackState(dirs), now });
+  } catch { return null; }
 }
 
 // One repo's or batch's Queue: its home figures, and each ticket row under the group the screen shows it in.
@@ -560,7 +580,7 @@ export function ticketPageJson(r, key, { now = Date.now(), checkin = false } = {
 export function usageViewJson(repos, { now = Date.now() } = {}) {
   const u = usageTable(repos, now);
   const login = (x) => ({ tool: x.tool, label: loginLabel(x.login), name: x.login?.name ?? null, off: x.login?.rule === 'off',
-    plan: x.plan ?? null, default: !!x.use?.isDefault, fallback: !!x.use?.isFallback, pinned: x.use?.pinned ?? [],
+    plan: x.plan ?? null, default: !!x.use?.isDefault, pinned: x.use?.pinned ?? [],
     workers: x.workers == null ? null : x.workers.local + x.workers.cloud, reading: x.reading ?? null, read: inputAge(x.reading?.at, now), limit: x.limit ?? null });
   return envelope('usage', now, { usage: [...u.claude, ...u.codex].map((x) => ({ login: loginLabel(x.login), ...inputAge(x.reading?.at, now) })) },
     { logins: [...u.claude, ...u.codex].map(login), following: u.following }, usageParts(repos, { now }));
@@ -571,8 +591,8 @@ export function usageViewJson(repos, { now = Date.now() } = {}) {
 // account it runs on and whether a subscription here is signed in to it (`off`: the login set off that
 // is, where only one set off is); each subscription at its limit with the repos waiting for it. Every
 // time is epoch ms. A window is { pct, resets_at } (pct 0 once it has reset), null with no reading of it.
-// Nothing here names a standby, a rotation or the most room: the only switch desk makes is new work of
-// the repos following the default starting on Claude's fallback while the default is at its limit.
+// Nothing here names a standby, a rotation or the most room: desk never moves work to a second Claude
+// login.
 const secMs = (s) => (s == null ? null : s * 1000);
 export const limitJson = (l) => (l ? { type: l.type ?? null, at: secMs(l.at) } : null);
 const windowJson = (w, now) => (w ? ((u) => ({ pct: u.pct, resets_at: w.resetsAt * 1000 }))(windowUse(w, now)) : null);
@@ -586,75 +606,19 @@ export const repoSubJson = (r) => ({ slug: r.slug, name: r.name, email: subLabel
 export function subscriptionsJson(repos, { now = Date.now() } = {}) {
   const u = usageTable(repos, now);
   const email = (x) => accountOf(x.login).email ?? x.login.account ?? null;
-  const use = (x) => ({ default: !!x.use?.isDefault, off: x.login.rule === 'off', fallback: !!x.use?.isFallback, pinned: x.use?.pinned ?? [] });
+  const use = (x) => ({ default: !!x.use?.isDefault, off: x.login.rule === 'off', pinned: x.use?.pinned ?? [] });
   const sub = (x) => ({ name: x.login.name, email: email(x), label: loginLabel(x.login), plan: x.plan ?? null, folder: x.login.folder ?? null, badge: badgeOf(use(x)),
-    is_default: use(x).default, is_fallback: use(x).fallback, off: use(x).off, pinned: use(x).pinned, workers: x.workers ?? null, reading: readingJson(x.reading, now),
+    is_default: use(x).default, off: use(x).off, pinned: use(x).pinned, workers: x.workers ?? null, reading: readingJson(x.reading, now),
     limit: limitJson(x.limit ?? (x.tool === 'codex' ? x.out : null)) });
   const def = u.claude.find((x) => x.use?.isDefault && x.login.rule !== 'off') ?? null;
-  const fb = u.claude.find((x) => x.use?.isFallback) ?? null;
-  // The repos following the default whose last pass started new local work on the fallback (onFallback):
-  // what the pass did, never what it might do, so a fallback it could not use is never shown as taking work.
-  const switches = new Map(fb ? u.repos.filter((r) => r.sub?.source === 'default').map((r) => /** @type {[string, ReturnType<typeof onFallback>]} */ ([r.slug, onFallback(repos, r.slug, now, fb.login.name)])).filter(([, f]) => f) : []);
-  const moved = new Set(switches.keys());
-  // While work is on the fallback, a limit the pass keeps in login_fallback alone (usage_hold cleared by
-  // the switch) is the default's limit here too (loginLimit), so the screen reads the limit the pass
-  // honours. A record left for a login that is no longer the fallback is none.
-  if (def && moved.size) def.limit ??= fallbackOut(repos, def.login, now);
-  // Why the pass moved: the default at a limit (a limitSwitch record); else a window past the switch share
-  // but short of its limit ('share': a `share` record, or one written before records said which, which the
-  // pass judges afresh); else only past its usage pacing headroom (a 'pace' record, fallback-login.mjs
-  // defaultFull). With 'share' or 'pace' the default has room left and no limit holds.
-  const sw = [...switches.values()];
-  const why = !moved.size ? null : def?.limit || sw.some((f) => f.type !== 'pace' && Full.limitSwitch(f)) ? 'limit' : sw.some((f) => f.type !== 'pace') ? 'share' : 'pace';
-  // A repo whose new work moved waits on the fallback, should that reach its own limit, never the default.
-  const runsOn = u.repos.map((r) => (moved.has(r.slug) ? { ...r, sub: { ...r.sub, login: fb.login } } : r));
-  const entry = (w, back = null) => ({ email: email(w.x) ?? loginLabel(w.x.login), name: w.x.login.name, type: w.limit.type, at: secMs(w.limit.at),
-    repos: w.repos.map((r) => ({ name: r.name, ready: r.ready })), back: back != null, via: back });
-  // A moved repo waiting on the fallback's limit starts again at whichever limit lifts first: the
-  // fallback's, or the default's, when the pass sends new work back to the default (pass.mjs FALLBACK).
-  // Where the default's lifts first those repos wait on it, `back`, `via` the fallback that is full too.
-  // A repo whose pass would find the default past its usage pacing headroom when that limit lifts
-  // (fallback-login.mjs defaultFull, on the repo's own pacing row, judged at the lift as the pass judges
-  // it, so a 7-day reading that resets then holds nothing) keeps new work on the fallback, so it waits on
-  // the fallback.
-  // The default's limit lifts for a moved repo only once its own pass finds it with room (pass.mjs
-  // FALLBACK): every limit that pass holds the default on has lifted (its batches' own usage hold on the
-  // default and its own switch record, never another repo's, with the default's limit here as a floor),
-  // and then the default's reading has no window still full (fallback-login.mjs defaultFull). So a repo's
-  // lift is the latest of those limits, or the reset of a window the reading has full past it.
-  const lifts = (l) => l.at ?? Infinity;
-  const ownHold = (slug) => holdOn(withOthers(repos).filter((x) => x.slug === slug).flatMap((x) => (x.batches ?? [x]).map((b) => b.q)),
-    def.login, loginOf(process.env.CLAUDE_CONFIG_DIR), now);
-  const liftOf = (r) => {
-    const f = switches.get(r.slug);
-    const h = ownHold(r.slug);
-    const held = [def.limit, ...(f?.type && f.type !== 'pace' && Full.limitSwitch(f) ? [{ type: f.type, at: f.resets_at ?? null }] : []),
-      ...(h ? [{ type: h.type ?? def.limit.type, at: h.resets_at ?? null }] : [])];
-    const last = held.reduce((a, b) => (lifts(b) > lifts(a) ? b : a));
-    const w = last.at == null ? null : fullWindow(def.reading, last.at * 1000);
-    return w ? { type: w.type, at: w.resetsAt } : last;
-  };
-  // Pacing is lifted while the default is used to full at the lift (full-use.mjs pacedFor), as the pass lifts it.
-  const paced = (r, l) => ((p) => p.hold && !p.bad)(Full.pacedFor(usagePace({ setting: pacingSetting(repoConfigValue(r.slug, 'usage-pacing')), usage: def.reading?.seven_day ?? null, now: l.at * 1000 }),
-    { fullUntil: Full.untilOf(def.login, l.at * 1000) }));
-  const waiting = waitingFor(u, runsOn, null).flatMap((w) => {
-    const back = w.x === fb && def?.limit ? w.repos.filter((r) => moved.has(r.slug)).map((r) => ({ r, l: liftOf(r) }))
-      .filter(({ r, l }) => lifts(l) < lifts(w.limit) && !paced(r, l)) : [];
-    if (!back.length) return [entry(w)];
-    const stay = w.repos.filter((r) => !back.some((b) => b.r === r));
-    // Repos going back at the same limit's lift wait together.
-    const groups = [...back.reduce((m, b) => m.set(`${b.l.type} ${b.l.at}`, [...(m.get(`${b.l.type} ${b.l.at}`) ?? []), b]), new Map()).values()];
-    return [...(stay.length ? [entry({ ...w, repos: stay })] : []),
-      ...groups.map((g) => entry({ x: def, limit: g[0].l, repos: g.map(({ r }) => r) }, email(fb) ?? loginLabel(fb.login)))];
-  }).sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity));
+  const entry = (w) => ({ email: email(w.x) ?? loginLabel(w.x.login), name: w.x.login.name, type: w.limit.type, at: secMs(w.limit.at),
+    repos: w.repos.map((r) => ({ name: r.name, ready: r.ready })), back: false, via: null });
   return {
     claude: u.claude.map(sub),
     codex: u.codex.map(sub),
     default_email: def ? email(def) ?? loginLabel(def.login) : null,
-    // Claude's fallback, `active` while any repo's new local work starts on it, and `why` it moved there.
-    fallback: fb ? { name: fb.login.name, email: email(fb) ?? loginLabel(fb.login), active: moved.size > 0, why } : null,
-    repos: u.repos.map((r) => ({ ...repoSubJson(r), on_fallback: moved.has(r.slug) })),
-    waiting,
+    repos: u.repos.map(repoSubJson),
+    waiting: waitingFor(u, u.repos).map(entry),
     probe_every_ms: PROBE_EVERY_MS,
   };
 }

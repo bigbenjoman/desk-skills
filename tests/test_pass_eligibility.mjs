@@ -169,6 +169,17 @@ function slots(s) {
   t('with no probe run, it says so', eligibility(snap(byKey(triaged('A')), { usageHold })).lines[0].endsWith('(probe: not run)'), true);
 }
 {
+  // DS-1724: with the fallback order taking new coding work, Claude's hold still holds everything else
+  // (base workers, resumes, reviews read `held`) and every cloud start, but not the order's local slots.
+  const usageHold = { type: 'five_hour', resetsAt: null };
+  const e = eligibility(snap(byKey(triaged('A')), { usageHold, chain: true }));
+  t('DS-1724 under the fallback order the usage hold still holds the rest', e.held.endsWith('holds every spawn and resume, until it lifts or a probe call succeeds'), true);
+  t('DS-1724 and every cloud start', !!e.cloudHeld, true);
+  t('DS-1724 but not the slots its starts take', e.spawnHeld, null);
+  const m = eligibility(snap(byKey(triaged('A')), { usageHold, chain: true, maintHold: true }));
+  t('DS-1724 another hold still holds them', m.spawnHeld, 'the maintenance window holds every spawn');
+}
+{
   const all = snap(byKey(triaged('A')), {
     maintHold: true, usageHold: { type: 'five_hour', resetsAt: null }, budget: { raw: 'x', label: 'b' }, modelsBad: 'm', checkin: { ok: false, why: 'c' },
     health: { stalls: ['h'], holding: ['disk'] }, spawnGrant: { may: false, key: 'autopilot-workers', perm: 'no', queueBin: '/q' }, pace: { bad: 'p', hold: false, line: '' },
