@@ -9,7 +9,7 @@ import { handCapRefused } from '../desk/bin/hand-cap.mjs';
 import {
   decideImageSweep,
   imageEntries,
-  sweepImages,
+  imageSweepStep,
 } from '../desk/bin/pass/image-sweep.mjs';
 import {
   FLOWS,
@@ -29,7 +29,6 @@ import {
 } from '../desk/bin/promises.mjs';
 import { scratch } from './scratch.mjs';
 import {
-  existsSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -978,13 +977,25 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t('DS-1760 AC1 the five finished tickets are cleared, the live three kept', stale.map((s) => s.key).sort(), gone);
   t('DS-1760 AC1 each names why', [stale.find((s) => s.key === 'DS-1453').why, stale.find((s) => s.key === 'DS-1562').why],
     ['no queue holds it and no open PR names it', 'it is done and no open PR names it (#2535 merged or closed)']);
-  t('DS-1760 AC1 a dry run removes nothing', [sweepImages(stale, { dry: true })[0], existsSync(join(imgs, 'DS-1453'))], ['DS-1453 screenshots: would remove them (dry run), as no queue holds it and no open PR names it', true]);
-  const lines = sweepImages(stale);
+  // The pass's step: its own queue holds DS-1801 and DS-1562; another batch's queue holds DS-1802.
+  const qOther = join(D, 'other-queue.json');
+  writeFileSync(qOther, JSON.stringify({ tickets: { 'DS-1802': tickets[1] } }));
+  const own = [tickets[0], tickets[2]];
+  const live = open;
+  let liveReads = 0;
+  const lists = (kept) => ({ open: () => ({ prs: kept }), openConfirmed: (pick) => { const got = pick({ prs: kept }); if (got.length) return got; liveReads += 1; return pick({ prs: live }); } });
+  writeFileSync(join(D, 'unreadable.json'), '{');
+  t('DS-1760 an unreadable other queue removes nothing', [imageSweepStep({ dir: imgs, tickets: own, queueFiles: [qOther, join(D, 'unreadable.json')], lists: lists(open) }), readdirSync(imgs).length], [[], 13]);
+  t('DS-1760 GitHub not answering removes nothing', imageSweepStep({ dir: imgs, tickets: own, queueFiles: [qOther], lists: { open: () => { throw new Error('gh down'); } } }), []);
+  t('DS-1760 nothing is removed until here', readdirSync(imgs).length, 13);
+  // The kept open list predates DS-1800's PR: the live read finds it, so only the five go.
+  const lines = imageSweepStep({ dir: imgs, tickets: own, queueFiles: [qOther], lists: lists(open.slice(1)) });
+  t('DS-1760 a PR the kept list misses is read live, once, and keeps its shots', [lines.some((l) => l.startsWith('DS-1800')), liveReads], [false, 1]);
   t('DS-1760 AC1 one line a ticket', lines.length, 5);
   t('DS-1760 AC1 the line names the ticket and why', lines.includes('DS-1562 screenshots removed, as it is done and no open PR names it (#2535 merged or closed)'), true);
   t('DS-1760 AC1 their folders and side files are gone', readdirSync(imgs).sort(), ['DS-1800', 'DS-1801', 'DS-1802']);
   t('DS-1760 AC3 after the pass the check stays quiet', one().state, 'n/a');
-  t('DS-1760 AC3 a second pass finds nothing to clear', decideImageSweep({ entries: imageEntries(imgs), openPrs: open, tickets, unread: false }), []);
+  t('DS-1760 AC3 a second pass finds nothing to clear', imageSweepStep({ dir: imgs, tickets: own, queueFiles: [qOther], lists: lists(open) }), []);
 }
 
 // DS-1647: a flow that needs a spawn, while a machine worker cap set by hand leaves no slot, reads that

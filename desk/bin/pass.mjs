@@ -810,11 +810,6 @@ import {
   auditMergeCommit,
   spawnAudit,
 } from './pass/holds-run.mjs';
-import {
-  decideImageSweep,
-  imageEntries,
-  sweepImages,
-} from './pass/image-sweep.mjs';
 import { scanWorker } from './pass/key-scan.mjs';
 import * as LC from './pass/limit-chain-run.mjs';
 import {
@@ -9457,26 +9452,8 @@ if (!DRY && readHistory(STATE) === null) {
   const built = buildHistory({ state: STATE, queue: queue(), mergedPrs: () => ghMergedPrs(GH_REPO) });
   out.push(`eta history built: ${describeHistory(built).split('\n').join('; ')}`);
 }
-// The post-merge watch and the design ref sweep, each once a day (pass/repo-watches.mjs).
-if (!DRY) out.push(...repoWatches({ state: STATE, repoState: E.repoStateOf(STATE), queue, repo: GH_REPO, branch: REPO_DEFAULT, cwd: MAIN, soft: SOFT }));
-// Screenshots no open PR or unfinished ticket is left to take (pass/image-sweep.mjs).
-{
-  const entries = imageEntries(join(STATE, 'images'));
-  if (entries.length) {
-    let slug = null;
-    try { slug = E.repoSlug(); } catch { /* outside a repo there are no other batches */ }
-    const others = slug == null ? [] : listBatches(slug).filter((b) => resolve(b.queue) !== resolve(QUEUE_FILE) && existsSync(b.queue));
-    const owners = repoOwners(others, readQueue, { tickets: Object.values(queue().tickets ?? {}), heads: [] });
-    const decide = (openPrs) => decideImageSweep({ entries, openPrs, tickets: owners.tickets, unread: owners.unread.length > 0 });
-    // A ticket the kept list would clear is read again live, for a PR opened since.
-    let openPrs = null;
-    try {
-      const kept = openPrList().prs, keys = decide(kept).map((s) => s.key);
-      openPrs = [...kept, ...(keys.length ? prListsNow().openConfirmed((l) => l.prs.filter((p) => keys.some((k) => prNames(k)(p)))) : [])];
-    } catch { /* unread: nothing is removed */ }
-    out.push(...sweepImages(decide(openPrs), { dry: DRY }));
-  }
-}
+// The post-merge watch and the design ref sweep, each once a day, and the screenshot sweep (pass/repo-watches.mjs).
+if (!DRY) out.push(...repoWatches({ state: STATE, repoState: E.repoStateOf(STATE), queue, queueFile: QUEUE_FILE, lists: prListsNow(), repo: GH_REPO, branch: REPO_DEFAULT, cwd: MAIN, soft: SOFT }));
 // The Done move the merge driver held, once the merge reached the default branch or production
 // (pass/done-when.mjs decideDoneWhen).
 runSteps({
