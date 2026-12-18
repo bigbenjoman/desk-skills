@@ -344,6 +344,24 @@ kill -9 -- "-$WPID" 2>/dev/null; wait "$WPID" 2>/dev/null
 q requeue U-3
 check "a plain running ticket with no worker is still the pass's"        '[ $rc -ne 0 ] && [[ "$out" == *"U-3 is running: stop its worker first"* ]] && [ "$(sum)" = "$before" ]'
 
+# --why: the process-tree watchdog's stop says why in the park needs-you shows; a bare --why is refused.
+running W-1; worker W-1
+before=$(sum); q stop W-1 --why
+check "a --why with no text is refused, changing nothing"                '[ $rc -ne 0 ] && [[ "$out" == *"usage: queue.mjs stop <TICKET> [--why"* ]] && [ "$(sum)" = "$before" ] && kill -0 "$WPID"'
+q stop W-1 --why "ended by the process-tree watchdog: 400 processes, over worker-tree-max-procs 300"; wait "$WPID" 2>/dev/null
+check "the stop's park names why, still read as stopped"                 '[ $rc -eq 0 ] && gone "$WPID" && [[ "$(f W-1 park.question)" == "\"held by orchestrator: stopped by queue.mjs stop at "*", ended by the process-tree watchdog: 400 processes, over worker-tree-max-procs 300; its work so far is "* ]] && [ "$(f W-1 park.kind)" = "\"stopped\"" ]'
+
+# The process-tree watchdog's tick (proc-tree.mjs treeTick), as the supervisor runs it: a running worker
+# whose tree is over worker-tree-max-procs is ended through queue.mjs stop and held, the counts in its
+# park and a desk_tree_kill line in its log.
+running W-2; worker W-2; mkdir -p "$T/state/workers"; echo "$WPID" > "$T/state/workers/W-2.pid"
+out=$(node --input-type=module -e '
+  const { treeTick } = await import(process.argv[1]);
+  const rows = { "worker-tree-max-procs": "1" };
+  const w = treeTick([{ name: null, state: process.argv[2], queue: process.argv[3] }], { get: (k) => rows[k] ?? null, standing: process.argv[2] });
+  console.log(JSON.stringify(w));' "$B/proc-tree.mjs" "$T/state" "$DESK_QUEUE" 2>&1); rc=$?; wait "$WPID" 2>/dev/null
+check "the watchdog ends an over-limit tree and holds its ticket, naming the counts"  '[ $rc -eq 0 ] && gone "$WPID" && gone "$WCHILD" && [[ "$out" == *"\"ended\":[\"W-2\"]"* ]] && [[ "$(f W-2 park.question)" == *"ended by the process-tree watchdog: 2 processes, over worker-tree-max-procs 1"*"top commands: "* ]] && grep -q "\"type\":\"desk_tree_kill\"" "$T/state/logs/W-2.log"'
+
 rm -rf "${T:?}"
 echo "queue stop: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

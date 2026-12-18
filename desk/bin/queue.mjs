@@ -1140,7 +1140,7 @@ function commitsPastBase(worktree, branch, base) {
 // the stage this one reached. It holds the pass's own lock from its first read to its save, waiting for
 // a pass running now: a pass that read the ticket as running would record the ended worker as killed and
 // resume it over the hold. The wait has no limit unless DESK_STOP_PASS_WAIT_MS sets one; a dead holder
-// frees it.
+// frees it. --why "<text>" puts why it was stopped in the park needs-you shows.
 const STOP_PASS_WAIT_MS = msEnv('DESK_STOP_PASS_WAIT_MS', Infinity);
 const STOP_GRACE_MS = msEnv('DESK_STOP_GRACE_MS', 10_000);
 
@@ -1238,7 +1238,7 @@ function stopRow(t, sid, text, actions, after, verb) {
   }
 }
 
-function stop(key) {
+function stop(key, why = null) {
   claimPassLock(key);
   // Read without the queue lock, as every reader does; it is taken only for the write, so ending the
   // worker never keeps another writer waiting past its own wait.
@@ -1273,7 +1273,7 @@ function stop(key) {
     unlock();
     throw new Error(`${key}'s worker (pid ${ended.ended.join(', ')}) ended and its work so far is ${kept}, but the queue changed meanwhile (${key} is now ${now?.state ?? 'not in the queue'}), so its record was left as it is`);
   }
-  Object.assign(now, { state: 'parked', park: newPark(`${STOPPED_PREFIX} at ${at}; its work so far is ${kept}. Starts again only once you let it`, at, 'stopped'),
+  Object.assign(now, { state: 'parked', park: newPark(`${STOPPED_PREFIX} at ${at}${why ? `, ${why}` : ''}; its work so far is ${kept}. Starts again only once you let it`, at, 'stopped'),
     // held_outside a release left behind would let pass.mjs's outside-hold lift release the stop.
     held_by: null, held_outside: null, last_round: stage ? { stage, question: `stopped by queue.mjs stop; its work so far is ${kept}`, at } : now.last_round ?? null,
     session_id: null, pid: null, resume: null, resume_why: null, usage_paused: null, idle_passes: 0, updated_at: at });
@@ -2311,9 +2311,9 @@ switch (cmd) {
   }
 
   case 'stop': {
-    const [key] = args;
-    if (!key) throw new Error('usage: queue.mjs stop <TICKET>');
-    console.log(stop(key));
+    const [key, flag, why] = args;
+    if (!key || (flag != null && (flag !== '--why' || !why))) throw new Error('usage: queue.mjs stop <TICKET> [--why "<why it was stopped>"]');
+    console.log(stop(key, why));
     break;
   }
 

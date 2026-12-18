@@ -324,6 +324,13 @@ const BENCH_RULES = Object.freeze({
   'worker-cap-swap-gb': { ok: (n) => n >= 0, want: 'a number of GB', why: 'GB of swap in use over which the cap is lowered' },
   'worker-cap-lock-share': { ok: (n) => n > 0 && n <= 1, want: 'a share over 0, at most 1', why: 'lock waits as a share of the hold point that a raise must stay under' },
   'worker-cap-open-prs': { ok: (n) => Number.isInteger(n) && n >= 0, want: 'a whole number of PRs', why: 'open PRs a raise must stay at or under; 2 x the cap when unset' },
+  // The per-worker process cap and the process-tree watchdog (proc-tree.mjs): each unset reads as its default.
+  'worker-proc-cap': { ok: (n) => Number.isInteger(n) && n >= 0, want: 'a whole number of processes, 0 for no cap',
+    why: 'ulimit -u each autopilot worker and its descendants start under (macOS counts every process you run against it, Linux every thread); 2500 when unset, 10000 on Linux, 0 for none' },
+  'worker-tree-max-procs': { ok: (n) => Number.isInteger(n) && n >= 0, want: 'a whole number of processes, 0 for no limit',
+    why: 'processes in one worker\'s tree over which the supervisor ends it and holds its ticket; 300 when unset, 0 for none' },
+  'worker-tree-max-gb': { ok: (n) => n >= 0, want: 'a number of GB, 0 for no limit',
+    why: 'GB of RSS in one worker\'s tree over which the supervisor ends it and holds its ticket; 16 when unset, 0 for none' },
   // Cloud cap: adjust from data (cloud-cap.mjs).
   [CLOUD_ADJUST_KEY]: { text: true, problem: (v) => cloudAdjustProblem(v),
     why: 'Cloud cap: adjust from data: on <floor>-<ceiling> raises or lowers the cloud cap by one from measured cloud signals; off when unset' },

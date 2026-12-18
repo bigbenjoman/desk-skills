@@ -1,0 +1,139 @@
+// suite: the per-worker process cap and the process-tree watchdog (tree measurement, the threshold decision, the kill path, the wrapper's ulimit)
+// layer: L2
+// covers: desk/bin/proc-tree.mjs desk/bin/machine.mjs desk/bin/spawn-worker.sh
+// A fixture ps listing for the measurement; stubbed stops for the decision; real throwaway process trees
+// for the kill path and the wrapper. Nothing reads or ends a process this suite did not start.
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { CAP_DEFAULT, PS_COLUMNS, overBy, treeOf, treeSettings, treeText, treeWatch } from '../desk/bin/proc-tree.mjs';
+import { benchSettingError } from '../desk/bin/machine.mjs';
+import { parsePs } from '../desk/bin/ps-rows.mjs';
+import { endTarget } from '../desk/bin/lock-orphans.mjs';
+import { endProcs, processRows } from '../desk/bin/worker-stop.mjs';
+import { scratch } from './scratch.mjs';
+let fails = 0;
+const t = (name, got, want) => {
+  const g = JSON.stringify(got), w = JSON.stringify(want), ok = g === w;
+  if (!ok) fails++;
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${g}${ok ? '' : ` (want ${w})`}`);
+};
+const HERE = dirname(fileURLToPath(import.meta.url));
+const T = scratch('test-proc-tree');
+
+// ---- the settings: 2500, 300 and 16 when unset, 0 turning each off, an unreadable row its default
+const rows = (o) => (k) => o[k] ?? null;
+t('unset: the cap 2500 (10000 on Linux), 300 processes, 16 GB', treeSettings(rows({})), { cap: CAP_DEFAULT, maxProcs: 300, maxGb: 16, problems: [] });
+t('each row as set, 0 for off', treeSettings(rows({ 'worker-proc-cap': '0', 'worker-tree-max-procs': '500', 'worker-tree-max-gb': '8.5' })), { cap: 0, maxProcs: 500, maxGb: 8.5, problems: [] });
+t('a row that does not read keeps its default, named', treeSettings(rows({ 'worker-tree-max-procs': 'lots', 'worker-proc-cap': '2.5' })).problems,
+  [`\`worker-proc-cap\` is "2.5": read as ${CAP_DEFAULT}`, '`worker-tree-max-procs` is "lots": read as 300']);
+t('the profile takes a whole cap, 0 included', [benchSettingError('worker-proc-cap', '2500'), benchSettingError('worker-proc-cap', '0')], [null, null]);
+t('and refuses a part process', benchSettingError('worker-proc-cap', '2.5'), '`worker-proc-cap` is "2.5": want a whole number of processes, 0 for no cap');
+t('the GB row takes a fraction', benchSettingError('worker-tree-max-gb', '12.5'), null);
+
+// ---- the measurement, against a fixture ps listing (PS_COLUMNS): wrapper 100 leads its group, claude
+// under it, a jest fan-out under that, one orphan re-parented to init still in the group, and a
+// detached child leading a group of its own under claude. 900 is someone else's shell.
+const line = (pid, ppid, pgid, rss, comm, uid = 501) => `${pid} ${ppid} ${pgid} ${uid} ${rss} ${comm}`;
+const fixture = [
+  line(1, 0, 1, 10, '/sbin/launchd', 0),
+  line(100, 1, 100, 2000, '/bin/bash'),
+  line(101, 100, 100, 400000, '/Users/me/.local/bin/claude'),
+  line(102, 101, 100, 3000, '/bin/zsh'),
+  line(103, 102, 100, 90000, 'node'),
+  ...Array.from({ length: 9 }, (_, i) => line(110 + i, 103, 100, 80000, 'node')),
+  line(130, 1, 100, 5000, 'node'),
+  line(140, 101, 140, 7000, '/Applications/Some App.app/Contents/MacOS/Some App'),
+  line(141, 140, 140, 1000, 'sleep'),
+  line(900, 1, 900, 2000, '/bin/bash'),
+].join('\n');
+const ps = parsePs(fixture, PS_COLUMNS);
+const m = treeOf(100, ps);
+t('the tree: every descendant and every process left in its group', m.procs, 16);
+t('its RSS in KB, summed', m.rssKb, 2000 + 400000 + 3000 + 90000 + 9 * 80000 + 5000 + 7000 + 1000);
+t('its top commands, most first, a path with spaces kept whole', m.top, [['node', 11], ['bash', 1], ['claude', 1], ['sleep', 1], ['Some App', 1]]);
+t('a pid that leads no group (reused) is not a wrapper', treeOf(101, ps), null);
+t('nor one that is gone', treeOf(555, ps), null);
+t('nor a group leader that is not a shell', treeOf(140, ps), null);
+
+// ---- the decision
+const s = treeSettings(rows({}));
+t('under both thresholds: nothing', overBy(m, s), []);
+t('over the process count', overBy(m, { ...s, maxProcs: 10 }), ['16 processes, over worker-tree-max-procs 10']);
+t('over the memory', overBy(m, { ...s, maxGb: 1 }), ['1.2 GB RSS, over worker-tree-max-gb 1']);
+t('a threshold at 0 is off', overBy(m, { ...s, maxProcs: 0, maxGb: 0 }), []);
+t('the text names the counts and the top commands', treeText(m, overBy(m, { ...s, maxProcs: 10 })),
+  'ended by the process-tree watchdog: 16 processes, over worker-tree-max-procs 10 (16 processes, 1.2 GB RSS); top commands: node x11, bash x1, claude x1, sleep x1, Some App x1');
+
+// ---- the watch over a batch: the running ticket over a threshold is stopped and logged; one under, one
+// parked and one in the cloud are left; a refused stop ends the tree directly
+const B = join(T, 'batch');
+mkdirSync(join(B, 'workers'), { recursive: true }); mkdirSync(join(B, 'logs'), { recursive: true });
+const queue = { tickets: { 'A-1': { state: 'running' }, 'A-2': { state: 'running' }, 'A-3': { state: 'parked' }, 'A-4': { state: 'running', location: 'cloud' } } };
+writeFileSync(join(B, 'workers', 'A-1.pid'), '100\n');
+writeFileSync(join(B, 'workers', 'A-2.pid'), '900\n');
+writeFileSync(join(B, 'workers', 'A-3.pid'), '100\n');
+writeFileSync(join(B, 'workers', 'A-4.pid'), '100\n');
+const stops = [];
+const watch = (over = {}) => treeWatch({ batches: [{ name: null, state: B, queue: 'q' }], rows: ps, settings: { ...s, maxProcs: 10, ...over }, uid: 501,
+  readQueue: () => queue, stop: (b, key, text) => { stops.push([key, text]); return `${key} stopped`; }, endTree: () => [], now: () => '2026-12-18T00:00:00Z', ...over.with });
+const w = watch();
+t('only the running local ticket over a threshold is stopped, with its text', stops, [['A-1', treeText(m, ['16 processes, over worker-tree-max-procs 10'])]]);
+t('its line for the supervisor log', [w.ended, w.lines.length, w.lines[0].startsWith('PROC-TREE: A-1 ended by the process-tree watchdog: 16 processes')], [['A-1'], 1, true]);
+const logged = JSON.parse(readFileSync(join(B, 'logs', 'A-1.log'), 'utf8').trim());
+t('and a desk_tree_kill line in the worker log', [logged.type, logged.procs, logged.rss_gb, logged.top[0]], ['desk_tree_kill', 16, 1.2, ['node', 11]]);
+let ended = null;
+const w2 = watch({ with: { stop: () => { throw new Error('A-1 has already printed AUTOPILOT_DONE'); }, endTree: (root) => { ended = root; return []; } } });
+t('a refused stop ends the tree directly, and says why', [ended, w2.lines[0].endsWith('queue.mjs stop refused (A-1 has already printed AUTOPILOT_DONE), so its tree was ended directly')], [100, true]);
+t('the user under the cap: no cap line', watch({ maxProcs: 0 }).atCap, null);
+const capped = watch({ maxProcs: 0, cap: 15 });
+t('at or over the cap, every process of the user counted: the count and a line saying forks are refused', [capped.atCap, capped.lines.at(-1)],
+  [17, 'PROC-CAP: you run 17 processes, at or over worker-proc-cap 15: every worker\'s forks are refused until that falls']);
+
+// ---- the kill path, on a real tree: a session leader (as desk_detach starts the wrapper) with a
+// child and a grandchild in its group, measured from the live table and ended SIGTERM then SIGKILL
+const leader = spawn('perl', ['-MPOSIX', '-e', 'POSIX::setsid(); exec @ARGV or exit 127', 'bash', '-c', 'trap "" TERM; sleep 300 & (sleep 300 & wait) & wait'], { stdio: 'ignore', detached: false });
+await new Promise((r) => setTimeout(r, 700));
+const live = parsePs(spawnSync('ps', ['-axo', PS_COLUMNS], { encoding: 'utf8' }).stdout, PS_COLUMNS);
+const lm = treeOf(leader.pid, live);
+t('a live wrapper tree is measured from the table', lm && lm.procs >= 4, true);
+const gone = await new Promise((done) => {
+  leader.on('exit', () => done(true));
+  const left = endProcs(endTarget(leader.pid, processRows()), { graceMs: 500, killMs: 2000 }).left;
+  if (left.length) done(false);
+});
+t('and ended whole, a shell that ignores SIGTERM included', gone, true);
+
+// ---- the wrapper, as spawn-worker.sh writes it: it records its pid and starts the worker under the cap
+const sw = readFileSync(join(HERE, '..', 'desk', 'bin', 'spawn-worker.sh'), 'utf8');
+const from = sw.indexOf("EXIT_WRAP='") + "EXIT_WRAP='".length;
+const script = sw.slice(from, sw.indexOf("exit \"$rc\"'\n", from) + 'exit "$rc"'.length);
+const W = join(T, 'wrap');
+mkdirSync(join(W, 'exits'), { recursive: true });
+const wrap = (key, nproc) => {
+  const env = { ...process.env, DESK_WORKER_PID_FILE: join(W, `${key}.pid`), DESK_WORKER_NPROC: String(nproc), DESK_TOKEN_LOG_MJS: '/nonexistent', DESK_STOP_MJS: '/nonexistent',
+    DESK_EXIT_KEY: key, DESK_EXIT_SID: `s-${key}`, DESK_WORKER_LOG: join(W, `${key}.log`), DESK_EXIT_FILE: join(W, `${key}.exit.json`), DESK_EXITS_DIR: join(W, 'exits') };
+  const r = spawnSync('bash', ['-c', script, 'desk-worker', 'sh', '-c', 'echo "limit=$(ulimit -u) pid=$PPID"'], { encoding: 'utf8', env });
+  return { out: r.stdout.split('\n').filter(Boolean), pid: existsSync(env.DESK_WORKER_PID_FILE) ? readFileSync(env.DESK_WORKER_PID_FILE, 'utf8').trim() : null };
+};
+// The cap counts every process the user runs (every thread on Linux), so it sits well above this
+// user's count, and at the hard limit where that is lower.
+const hard = spawnSync('bash', ['-c', 'ulimit -Hu'], { encoding: 'utf8' }).stdout.trim();
+const cap = live.filter((r) => String(r.uid) === String(process.getuid())).length + 3000;
+const want = hard === 'unlimited' || Number(hard) >= cap ? cap : Number(hard);
+const c = wrap('W-1', cap);
+t('the worker and its children run under the cap, logged as a desk_proc_cap line', [c.out[0], c.out[1].split(' ')[0]], [`{"type":"desk_proc_cap","cap":${want},"set":true}`, `limit=${want}`]);
+t('and the wrapper\'s pid is recorded, the one the worker runs under', c.pid, c.out[1].split('pid=')[1]);
+const soft = spawnSync('bash', ['-c', 'ulimit -u'], { encoding: 'utf8' }).stdout.trim();
+const off = wrap('W-2', 0);
+t('a cap of 0 sets no limit and logs no line', off.out, [`limit=${soft} pid=${off.pid}`]);
+// Root is never held to RLIMIT_NPROC on Linux, so the refusal is checked only for another user.
+if (process.getuid() !== 0) {
+  const r = spawnSync('bash', ['-c', script, 'desk-worker', 'sh', '-c', 'true'], { encoding: 'utf8', env: { ...process.env, DESK_WORKER_PID_FILE: join(W, 'W-3.pid'), DESK_WORKER_NPROC: '1',
+    DESK_TOKEN_LOG_MJS: '/nonexistent', DESK_STOP_MJS: '/nonexistent', DESK_EXIT_KEY: 'W-3', DESK_EXIT_SID: 's-W-3', DESK_EXIT_FILE: join(W, 'W-3.exit.json'), DESK_EXITS_DIR: join(W, 'exits') } });
+  t('at the cap the worker\'s fork is refused, and says so in its log', [r.stdout.trim(), /fork: (Resource temporarily unavailable|retry)/.test(r.stderr)], ['{"type":"desk_proc_cap","cap":1,"set":true}', true]);
+}
+
+console.log(fails ? `${fails} FAILED` : 'all passed');
+process.exit(fails ? 1 : 0);
