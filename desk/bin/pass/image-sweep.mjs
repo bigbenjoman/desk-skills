@@ -4,7 +4,9 @@
 // PR yet; past that no PR is left to upload them to, so the pass removes them (decideImageSweep) and logs
 // one line a ticket naming why.
 import { readQueue } from '../batch-state.mjs';
+import { prOpen } from '../batches.mjs';
 import { prNames } from '../recoveries.mjs';
+import { readUploadQueue } from '../upload-queue.mjs';
 import { repoOwners } from './ticketless-prs.mjs';
 import {
   existsSync,
@@ -45,7 +47,7 @@ export function decideImageSweep({ entries, openPrs, tickets, unread }) {
     if (held && pr == null) continue;
     const why = !recs.length ? 'no queue holds it and no open PR names it'
       : `it is ${held ?? 'done'} and no open PR names it${pr != null ? ` (#${pr} merged or closed)` : ''}`;
-    out.push({ key, paths, why });
+    out.push({ key, paths, why, pr });
   }
   return out;
 }
@@ -62,16 +64,20 @@ export function sweepImages(stale) {
 
 // The pass's step over `dir`: `tickets` its own queue's records, `others` the repo's other batches
 // (batches.mjs listBatches, read with `read`), `lists` its PR lists (pr-lists.mjs prLists). A ticket the
-// kept open list would clear is read again live, for a PR opened since. -> the report's lines.
-export function imageSweepStep({ dir, tickets, others, lists, read = readQueue }) {
+// kept open list would clear is read again live, for a PR opened since; one whose recorded PR still reads
+// open (`isOpen`, batches.mjs prOpen) or that the machine's upload queue still holds a job for (`uploads`)
+// is kept, since the pass's open list can predate a PR its worker opened during the pass. -> the report's lines.
+export function imageSweepStep({ dir, tickets, others, lists, read = readQueue, isOpen = prOpen, uploads = () => readUploadQueue().jobs }) {
   const entries = imageEntries(dir);
   if (!entries.length) return [];
   const owners = repoOwners(others, read, { tickets, heads: [] });
   const decide = (openPrs) => decideImageSweep({ entries, openPrs, tickets: owners.tickets, unread: owners.unread.length > 0 });
-  let openPrs = null;
+  let stale = [];
   try {
     const kept = lists.open().prs, keys = decide(kept).map((s) => s.key);
-    openPrs = [...kept, ...(keys.length ? lists.openConfirmed((l) => l.prs.filter((p) => keys.some((k) => prNames(k)(p)))) : [])];
+    const queued = uploads();
+    stale = decide([...kept, ...(keys.length ? lists.openConfirmed((l) => l.prs.filter((p) => keys.some((k) => prNames(k)(p)))) : [])])
+      .filter((s) => !queued.some((j) => j.key === s.key) && !(s.pr != null && isOpen(s.pr)));
   } catch { /* unread: nothing is removed */ }
-  return sweepImages(decide(openPrs));
+  return sweepImages(stale);
 }
