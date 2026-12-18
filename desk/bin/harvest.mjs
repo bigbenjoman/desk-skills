@@ -162,7 +162,7 @@ export function workerSaidDone(state, key) {
   const log = join(state, 'logs', `${key}.log`);
   return parsedFile('said done', log, () => {
     if (!existsSync(log)) return false;
-    try { return saidDone(markedLines(log, 'AUTOPILOT_DONE', { last: true }).lines.join('\n')); } catch { return null; }
+    try { return saidDone(markedLines(log, 'AUTOPILOT_DONE').join('\n')); } catch { return null; }
   });
 }
 // A last stage that is the final one and says it is done: "9/9 done".

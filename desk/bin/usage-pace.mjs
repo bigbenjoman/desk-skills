@@ -235,7 +235,7 @@ function tail(path, size) {
       const cut = text.slice(text.indexOf('\n') + 1);
       if (cut.includes(EVENT)) return cut;
     }
-    return markedLines(path, EVENT, { last: true }).lines.join('\n');
+    return markedLines(path, EVENT).join('\n');
   } catch { return undefined; } finally { if (fd !== undefined) closeSync(fd); }
 }
 

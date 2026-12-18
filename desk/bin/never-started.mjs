@@ -1,10 +1,11 @@
 // The running tickets whose start never came up (DS-1553), read from disk and the process table: the
 // rule is pass/shared.mjs neverStarted. queue.mjs requeue asks it of one ticket, and the pass and
 // desk-q of every other queue, so the slot counts (borrow.mjs runningIn) leave such a record out.
-import { closeSync, existsSync, openSync, readSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { batchPaths } from './desk-env.mjs';
 import { fileHolder, filePid } from './dir-lock.mjs';
+import { lineChunks } from './marked-lines.mjs';
 import { processRows, workerProcs } from './worker-stop.mjs';
 import { workerWrote } from './worker-cost.mjs';
 import { neverStarted } from './pass/shared.mjs';
@@ -18,18 +19,8 @@ export function sessionProcs(sid, rows = processRows) {
 // chunk at a time: the first line that is not one settles it, so a log of many MB is read no further.
 const HEAD_CHUNK = 64 * 1024;
 function logWrote(path) {
-  const fd = openSync(path, 'r');
-  try {
-    const buf = Buffer.alloc(HEAD_CHUNK);
-    let rest = Buffer.alloc(0);
-    for (let at = 0, n; (n = readSync(fd, buf, 0, buf.length, at)) > 0; at += n) {
-      const got = Buffer.concat([rest, buf.subarray(0, n)]);
-      const whole = got.lastIndexOf(10) + 1;
-      if (workerWrote(got.toString('utf8', 0, whole))) return true;
-      rest = got.subarray(whole);
-    }
-    return workerWrote(rest.toString('utf8'));
-  } finally { closeSync(fd); }
+  for (const text of lineChunks(path, HEAD_CHUNK)) if (workerWrote(text.toString('utf8'))) return true;
+  return false;
 }
 
 // Whether ticket `t` of the batch at `stateDir` is one. `liveSids()` gives the registry's live session

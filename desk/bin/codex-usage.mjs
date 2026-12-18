@@ -115,7 +115,7 @@ function readingIn(path, st) {
   if (had && had.size === st.size && had.mtimeMs === st.mtimeMs) return had.reading;
   let reading = lastReading(logText(path, st.size), st.mtimeMs);
   if (!reading && !path.endsWith('.zst') && st.size > TAIL_BYTES) {
-    try { reading = lastReading(markedLines(path, '"rate_limits"', { last: true }).lines.join('\n'), st.mtimeMs); } catch { /* unreadable: no reading */ }
+    try { reading = lastReading(markedLines(path, '"rate_limits"').join('\n'), st.mtimeMs); } catch { /* unreadable: no reading */ }
   }
   parsed.delete(path);
   if (parsed.size >= PARSED_MAX) parsed.delete(parsed.keys().next().value);
