@@ -310,8 +310,6 @@ import {
   SUPERVISOR_MARK,
   addSpecs,
   checkPatch,
-  checksEnv,
-  checksSandbox,
   codedBy,
   commitMessage,
   configQuestion,
@@ -325,6 +323,7 @@ import {
   prBody as codexPrBody,
   prePushFailure,
   prePushQuestion,
+  sandboxQuestion,
   secretQuestion,
   secretsIn,
   ticketShown,
@@ -747,6 +746,7 @@ import {
   advanceCloud,
   cloudEtaOf,
 } from './pass/cloud-advance.mjs';
+import { checksBox } from './pass/codex-checks.mjs';
 import {
   decideCrashedUploads,
   withCrashedBodies,
@@ -1446,7 +1446,6 @@ import {
   openSync,
   readFileSync,
   readdirSync,
-  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -4073,27 +4072,22 @@ function publishCodexPatch(t) {
   if (base.ok) {
     mkdirSync(dirname(script), { recursive: true });
     writeFileSync(script, `${base.out}\n`);
-    // The checks run code the patch can change, so they run back inside Codex's sandbox (checksSandbox:
-    // no network, writes only to the worktree, this run's own empty HOME and TMPDIR, and the test lock's
-    // folder) and in checksEnv, never with the pass's environment, HOME or git and gh sign-ins.
-    const run = join(STATE, 'codex-checks', `${t.key}.run`);
-    rmSync(run, { recursive: true, force: true });
-    const home = join(run, 'home');
-    const tmp = join(run, 'tmp');
-    const codexHome = join(STATE, 'codex-checks', 'codex-home');
-    for (const d of [home, tmp, codexHome]) mkdirSync(d, { recursive: true });
-    const lockDir = process.env.DESK_LOCK_DIR || '/tmp';
-    const realOr = (p) => { try { return realpathSync(p); } catch { return p; } };
-    const box = checksSandbox({ script, writable: [realOr(run), realOr(lockDir)] });
-    if (!box) return parkAgain(prePushQuestion(t.key, `scripts/desk/pre-push.sh --head (Codex has no sandbox command on ${process.platform} to run it in)`, committed), `its Codex patch is committed, but its pre-push checks have no sandbox to run in on ${process.platform}: parked, nothing pushed`);
-    const env = checksEnv(process.env, { home, tmp, ghDir: join(home, '.config', 'gh'),
-      paths: { DESK_HOME: E.deskHome(), DESK_CONFIG_ROOT: E.deskConfigRoot(), DESK_SKILLS_DIR: E.skillsDir(), DESK_LOCK_DIR: lockDir, CODEX_HOME: codexHome } });
-    const pre = shOut(box.bin, box.args, { cwd: wt, timeout: room, env, maxBuffer: 256 * 1024 * 1024 });
+    // The checks run code the patch can change: in Codex's sandbox, proved by a probe first (pass/codex-checks.mjs).
+    const sb = checksBox({ key: t.key, wt, state: STATE, run: shOut, paths: { DESK_HOME: E.deskHome(), DESK_CONFIG_ROOT: E.deskConfigRoot(), DESK_SKILLS_DIR: E.skillsDir() } });
+    if (sb.none) return parkAgain(prePushQuestion(t.key, `scripts/desk/pre-push.sh --head (Codex has no sandbox command on ${process.platform} to run it in)`, committed), `its Codex patch is committed, but its pre-push checks have no sandbox to run in on ${process.platform}: parked, nothing pushed`);
+    if (sb.fault) return parkAgain(sandboxQuestion(t.key, sb.version, sb.fault, committed), `its Codex patch is committed, but its codex cannot sandbox its pre-push checks (${sb.fault}): parked, nothing pushed`);
+    const { box, env } = sb;
+    // The probe's time comes off the checks', so the minute kept for the pass's end stays kept.
+    // Whole milliseconds: Node refuses a fractional timeout before it starts the command.
+    const checkRoom = Math.floor(Math.min(room, limit ? limit - performance.now() - 60 * 1000 : Infinity));
+    if (checkRoom < 60 * 1000) { report.recovered.push(later); return true; }
+    const checks = box(['bash', script, '--head']);
+    const pre = shOut(checks.bin, checks.args, { cwd: wt, timeout: checkRoom, env, maxBuffer: 256 * 1024 * 1024 });
     if (!pre.ok && pre.timedOut) {
       // A run cut off for time waits for the next pass, CHECK_CUTOFFS times at most: a check that always
       // runs past its time parks rather than deferring every pass.
       const cutoffs = (Number(t.park?.codex_check_cutoffs) || 0) + 1;
-      if (cutoffs >= CHECK_CUTOFFS) return parkAgain(prePushQuestion(t.key, `scripts/desk/pre-push.sh --head (cut off for time on ${cutoffs} passes, the last after ${Math.round(room / 1000)}s)`, committed), `its Codex patch is committed, but its pre-push checks ran past their time on ${cutoffs} passes: parked, nothing pushed`);
+      if (cutoffs >= CHECK_CUTOFFS) return parkAgain(prePushQuestion(t.key, `scripts/desk/pre-push.sh --head (cut off for time on ${cutoffs} passes, the last after ${Math.round(checkRoom / 1000)}s)`, committed), `its Codex patch is committed, but its pre-push checks ran past their time on ${cutoffs} passes: parked, nothing pushed`);
       q('set', t.key, `park.codex_check_cutoffs=${cutoffs}`);
       report.recovered.push(`${later} (cut off for time, ${cutoffs} of ${CHECK_CUTOFFS})`);
       return true;
