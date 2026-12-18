@@ -17,6 +17,7 @@ import { logLoginDir } from './claude-logins.mjs';
 import * as E from './desk-env.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { readLogFile } from './harvest.mjs';
+import { markedLines } from './marked-lines.mjs';
 import { usageDir } from './usage-files.mjs';
 import { resetText } from './usage-limit.mjs';
 import {
@@ -218,7 +219,8 @@ function saveDiskCache(now) {
 
 // A log's last TAIL_BYTES, from its first whole line, or the whole log when that holds no event: a
 // session writes one at its start and seldom after, so the tail holds the newest only when a session
-// started late in the log; otherwise the whole log is read. A pass reads every repo's recent logs. A round moved aside is gzipped, so it is read whole. Undefined when it
+// started late in the log; otherwise the whole log is scanned for its events a chunk at a time, never
+// held whole (marked-lines.mjs). A pass reads every repo's recent logs. A round moved aside is gzipped, so it is read whole. Undefined when it
 // cannot be read.
 const TAIL_BYTES = 1024 * 1024;
 function tail(path, size) {
@@ -233,8 +235,7 @@ function tail(path, size) {
       const cut = text.slice(text.indexOf('\n') + 1);
       if (cut.includes(EVENT)) return cut;
     }
-    const all = readFileSync(path, 'utf8');
-    return all.includes(EVENT) ? all : '';
+    return markedLines(path, EVENT, { last: true }).lines.join('\n');
   } catch { return undefined; } finally { if (fd !== undefined) closeSync(fd); }
 }
 

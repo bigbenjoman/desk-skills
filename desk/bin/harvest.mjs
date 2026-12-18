@@ -8,6 +8,7 @@ import { gunzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { clipText, cutText } from './cut-text.mjs';
 import { resultsIn, toolResults } from './log-tool-calls.mjs';
+import { markedLines } from './marked-lines.mjs';
 import { parsedFile } from './parse-cache.mjs';
 
 // A desk-review round's results file, as a worker leaves it at its worktree root (desk-review's core,
@@ -161,7 +162,7 @@ export function workerSaidDone(state, key) {
   const log = join(state, 'logs', `${key}.log`);
   return parsedFile('said done', log, () => {
     if (!existsSync(log)) return false;
-    try { return saidDone(readFileSync(log, 'utf8')); } catch { return null; }
+    try { return saidDone(markedLines(log, 'AUTOPILOT_DONE', { last: true }).lines.join('\n')); } catch { return null; }
   });
 }
 // A last stage that is the final one and says it is done: "9/9 done".

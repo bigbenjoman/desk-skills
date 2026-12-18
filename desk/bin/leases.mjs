@@ -1173,6 +1173,13 @@ function foldLine(log, line) {
 // place), or the parse cache has started a new round (parse-cache.mjs cacheRound).
 const logTails = new Map();
 const EDGE_BYTES = 256;
+const LOG_CHUNK = 1 << 20;
+// Folds `lines` (whole lines, a Buffer read at tail.offset) into `tail`, and moves it past them.
+function foldChunk(tail, lines) {
+  foldLog(tail.log, lines.toString('utf8'));
+  tail.edge = Buffer.concat([tail.edge, lines.subarray(Math.max(0, lines.length - EDGE_BYTES))]).subarray(-EDGE_BYTES);
+  tail.offset += lines.length;
+}
 const sameEdge = (fd, tail) => {
   if (!tail.offset) return true;
   const buf = Buffer.alloc(tail.edge.length);
@@ -1189,15 +1196,17 @@ function readLogLines(file) {
     let tail = logTails.get(file);
     if (!tail || tail.round !== round || tail.ino !== st.ino || st.size < tail.offset || !sameEdge(fd, tail)) tail = { round, ino: st.ino, offset: 0, edge: Buffer.alloc(0), log: emptyLog() };
     let rest = '';
-    if (st.size > tail.offset) {
-      const buf = Buffer.alloc(st.size - tail.offset);
+    // A chunk at a time, so a log of tens of MB is never held whole; a chunk holding no line end is
+    // read again twice as long.
+    for (let size = LOG_CHUNK; st.size > tail.offset;) {
+      const buf = Buffer.alloc(Math.min(size, st.size - tail.offset));
       const got = readSync(fd, buf, 0, buf.length, tail.offset);
+      if (got <= 0) break;
       // Only whole lines are kept: a line still being written is read, but read again once it ends.
       const whole = buf.subarray(0, got).lastIndexOf(0x0a) + 1;
-      foldLog(tail.log, buf.subarray(0, whole).toString('utf8'));
-      if (whole) tail.edge = Buffer.concat([tail.edge, buf.subarray(Math.max(0, whole - EDGE_BYTES), whole)]).subarray(-EDGE_BYTES);
-      tail.offset += whole;
-      rest = buf.subarray(whole, got).toString('utf8');
+      if (whole) { foldChunk(tail, buf.subarray(0, whole)); continue; }
+      if (tail.offset + got >= st.size) { rest = buf.subarray(0, got).toString('utf8'); break; }
+      size *= 2;
     }
     logTails.set(file, tail);
     const { first, restarted, clashes, peaks } = tail.log;
