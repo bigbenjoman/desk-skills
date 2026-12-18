@@ -344,6 +344,42 @@ kill -9 -- "-$WPID" 2>/dev/null; wait "$WPID" 2>/dev/null
 q requeue U-3
 check "a plain running ticket with no worker is still the pass's"        '[ $rc -ne 0 ] && [[ "$out" == *"U-3 is running: stop its worker first"* ]] && [ "$(sum)" = "$before" ]'
 
+# --why: the process-tree watchdog's stop says why in the park needs-you shows; a bare --why is refused.
+running W-1; worker W-1
+before=$(sum); q stop W-1 --why
+check "a --why with no text is refused, changing nothing"                '[ $rc -ne 0 ] && [[ "$out" == *"usage: queue.mjs stop <TICKET> [--why"* ]] && [ "$(sum)" = "$before" ] && kill -0 "$WPID"'
+q stop W-1 --why "ended by the process-tree watchdog: 400 processes, over worker-tree-max-procs 300"; wait "$WPID" 2>/dev/null
+check "the stop's park names why, still read as stopped"                 '[ $rc -eq 0 ] && gone "$WPID" && [[ "$(f W-1 park.question)" == "\"held by orchestrator: stopped by queue.mjs stop at "*", ended by the process-tree watchdog: 400 processes, over worker-tree-max-procs 300; its work so far is "* ]] && [ "$(f W-1 park.kind)" = "\"stopped\"" ]'
+
+running W-3; worker W-3
+before=$(sum); q stop W-3 --session s-other
+check "a --session the ticket no longer runs is refused, changing nothing"  '[ $rc -ne 0 ] && [[ "$out" == *"W-3 runs session s-W-3 now, not s-other"* ]] && [ "$(sum)" = "$before" ] && kill -0 "$WPID"'
+q stop W-3 --why "ended" --session s-W-3; wait "$WPID" 2>/dev/null
+check "a --session it still runs stops it"                              '[ $rc -eq 0 ] && gone "$WPID" && [ "$(f W-3 state)" = "\"parked\"" ]'
+# A stop whose worktree cannot be committed (mid-merge) still ends and holds the worker: exit 11, and
+# the watchdog's tick reads it as a stop, not a refusal.
+running W-7; worker W-7; echo "$WPID s-W-7" > "$T/state/workers/W-7.pid"
+: > "$T/wt/W-7/MERGE_HEAD_BLOCK"; git -C "$T/wt/W-7" rev-parse HEAD > "$(git -C "$T/wt/W-7" rev-parse --git-dir)/MERGE_HEAD"
+out=$(PT="$B/proc-tree.mjs" node --input-type=module -e '
+  const { treeTick } = await import(process.env.PT);
+  const rows = { "worker-tree-max-procs": "1" };
+  console.log(JSON.stringify(treeTick([{ name: null, state: process.argv[2], queue: process.argv[3] }], { get: (k) => rows[k] ?? null, standing: process.argv[2] })));' - "$T/state" "$DESK_QUEUE" 2>&1); rc=$?; wait "$WPID" 2>/dev/null
+check "a stop that holds the ticket but cannot commit its work is still counted ended"  '[ $rc -eq 0 ] && gone "$WPID" && [[ "$out" == *"\"ended\":[\"W-7\"]"* ]] && [ "$(f W-7 state)" = "\"parked\"" ]'
+rm -f "$(git -C "$T/wt/W-7" rev-parse --git-dir)/MERGE_HEAD"
+running W-4; q set W-4 location=cloud session_id=null 'cloud={"session":"session_04"}'
+before=$(sum); q stop W-4 --session s-W-4
+check "a --session against a ticket now in a cloud session is refused before the cloud stop" '[ $rc -ne 0 ] && [[ "$out" == *"W-4 runs no local session now, not s-W-4"* ]] && [ "$(sum)" = "$before" ]'
+# The process-tree watchdog's tick (proc-tree.mjs treeTick), as the supervisor runs it: a running worker
+# whose tree is over worker-tree-max-procs is ended through queue.mjs stop and held, the counts in its
+# park and a desk_tree_kill line in its log.
+running W-2; worker W-2; mkdir -p "$T/state/workers"; echo "$WPID s-W-2" > "$T/state/workers/W-2.pid"
+out=$(PT="$B/proc-tree.mjs" node --input-type=module -e '
+  const { treeTick } = await import(process.env.PT);
+  const rows = { "worker-tree-max-procs": "1" };
+  const w = treeTick([{ name: null, state: process.argv[2], queue: process.argv[3] }], { get: (k) => rows[k] ?? null, standing: process.argv[2] });
+  console.log(JSON.stringify(w));' - "$T/state" "$DESK_QUEUE" 2>&1); rc=$?; wait "$WPID" 2>/dev/null
+check "the watchdog ends an over-limit tree and holds its ticket, naming the counts"  '[ $rc -eq 0 ] && gone "$WPID" && gone "$WCHILD" && [[ "$out" == *"\"ended\":[\"W-2\"]"* ]] && [[ "$(f W-2 park.question)" == *"ended by the process-tree watchdog: 2 processes, over worker-tree-max-procs 1"*"top commands: "* ]] && grep -q "\"type\":\"desk_tree_kill\"" "$T/state/logs/W-2.log"'
+
 rm -rf "${T:?}"
 echo "queue stop: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
