@@ -805,10 +805,10 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
 // DS-1614: the notification flow read over a supervisor.log of a busy repo's shape (report headers
 // `== <ISO>`, its lines untimed), and a flow whose covering ticket is done.
 {
-  const N = join(S, 'ds1614');
+  const AP = join(S, 'ds1614'), N = join(AP, 'acme__widgets');
   mkdirSync(N, { recursive: true });
   const nflow = [flow('notification')];
-  const nctx = { ...ctx, dirs: { ...dirs, state: N }, row: (id) => (id === 'batches-run-by' ? 'supervisor' : null) };
+  const nctx = { ...ctx, dirs: { ...dirs, state: N, autopilot: AP }, row: (id) => (id === 'batches-run-by' ? 'supervisor' : null) };
   const T = Date.parse('2026-12-12T15:13:00Z');
   const pass = (ms, body) => `== ${new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z')} pass: exit 0 (ok); approvals passed on: none\n${body}\n`;
   const sent = pass(Date.parse('2026-12-12T09:00:04Z'), 'desk-q audit: studia-web clean\nnotification: sent for digest:2026-12-12T09:00');
@@ -825,6 +825,19 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t('DS-1614 AC1 a notification line in the copy rotation moved aside is read too', [rotated.state, rotated.last], ['ok', '2026-12-12T09:00:04.000Z']);
   rmSync(`${LOG}.1`);
   t('DS-1614 a log with no notification line is still never', check(nflow, nctx, T)[0].state, 'never');
+
+  // The digest is machine-wide, so another repo's tick can send it while this repo's log says it was not sent.
+  const O = join(AP, 'acme__other');
+  mkdirSync(join(O, 'batches', 'b1'), { recursive: true });
+  writeFileSync(LOG, pass(Date.parse('2026-12-12T09:00:05Z'), 'notification: not sent, the last one already named digest:2026-12-12T09:00'));
+  t('DS-1688 a not-sent line alone is no sign the notification went out', check(nflow, nctx, T)[0].state, 'never');
+  writeFileSync(join(O, 'supervisor.log'), sent);
+  const shared = check(nflow, nctx, T)[0];
+  t('DS-1688 AC2/AC4 two repos sharing one digest: the other repo\'s sent line keeps the flow working', [shared.state, shared.last], ['ok', '2026-12-12T09:00:04.000Z']);
+  rmSync(join(O, 'supervisor.log'));
+  writeFileSync(join(O, 'batches', 'b1', 'supervisor.log'), sent);
+  t('DS-1688 a sent line in another repo\'s named batch log counts too', check(nflow, nctx, T)[0].state, 'ok');
+  rmSync(O, { recursive: true });
 
   // AC2: a covering ticket read done covers nothing.
   const cov = row('cov', { kind: 'file', path: '<state>/nope.json' }, '1h', { ticket: 'DS-1462' });
