@@ -12,6 +12,8 @@
 //   <mirror root>/budget-missing.json   { <identity>: <when a missing figure was last logged> }
 //   <mirror root>/budget-probe.json     { <identity>: <when a refusal was last probed> }
 //   <mirror root>/budget-refresh.json   { at }: when the gh wrapper last started a background refresh
+//   <mirror root>/budget-conflicts.json { <id>: { at, until } }: the spawn hold's disagreeing readings
+//                                       already logged (logConflict), each until both resets pass
 //
 // A bucket keeps one reading per reset time (two within SAME_RESET_S are one, the one seen later kept):
 // GitHub has been seen to answer one login on one token from two records with different resets, one
@@ -238,18 +240,59 @@ export function belowReserve(f, share = RESERVE_SHARE) {
   return f.remaining < kept ? { remaining: f.remaining, limit: f.limit, reset: f.reset, kept } : null;
 }
 
+// A reading as a hold records it: { remaining, limit, reset (s), at, source }.
+const readingOfHold = (r) => ({ remaining: r.remaining, limit: r.limit ?? null, reset: r.reset, at: new Date(seen(r)).toISOString(), source: r.source ?? null });
+// Of a figure's readings, the one that set its remaining (the lowest, the latest seen of equals), and a
+// reading of another record (another reset) seen after it with at least `kept` left (at least one, with
+// no reserve), the latest of those: the two disagree on what is left. -> { reading, conflict } or {}
+// where the figure carries no readings.
+export function holdReadings(f, kept = 0) {
+  const rs = (f?.readings ?? []).filter((r) => Number.isFinite(r?.remaining));
+  if (!rs.length) return {};
+  const low = rs.reduce((a, b) => (b.remaining < a.remaining || (b.remaining === a.remaining && seen(b) > seen(a)) ? b : a));
+  const later = rs.filter((r) => seen(r) > seen(low) && Math.abs(r.reset - low.reset) > SAME_RESET_S && r.remaining >= Math.max(1, kept));
+  const conflict = later.length ? later.reduce((a, b) => (seen(b) > seen(a) ? b : a)) : null;
+  return { reading: readingOfHold(low), ...(conflict ? { conflict: readingOfHold(conflict) } : {}) };
+}
+// A recorded reading in words: "731 of 5000 left for the reset at <ISO>, seen at <ISO> (mirror)".
+export const readingText = (r) => `${r.remaining} of ${r.limit ?? '?'} left for the reset at ${new Date(r.reset * 1000).toISOString()}, seen at ${r.at}${r.source ? ` (${r.source})` : ''}`;
+
 // Whether the budget holds new worker spawns: `figs` each bucket's figure ({ core, graphql }, a null
 // one not read), low while below the reserve (`share`, the machine's reserve share: belowReserve) or,
 // with no reserve, empty, and its reset more than SPAWN_HOLD_NEAR_MS away. Of several low buckets, the
-// one resetting last holds. -> { resource, remaining, limit, kept, reset (s) }, or null: nothing low,
-// or no figure read, holds nothing.
+// one resetting last holds. -> { resource, remaining, limit, kept, reset (s)[, reading, conflict] }
+// (holdReadings: where the figure carries its readings, the one that set it and a later one that
+// disagrees), or null: nothing low, or no figure read, holds nothing.
 export function spawnHold(figs, { share = 0, now = Date.now() } = {}) {
   const low = Object.entries(figs ?? {}).flatMap(([resource, f]) => {
     if (!f || !(f.reset * 1000 - now > SPAWN_HOLD_NEAR_MS)) return [];
     const below = share > 0 ? belowReserve(f, share) : f.remaining === 0 ? { remaining: 0, limit: f.limit, reset: f.reset, kept: 0 } : null;
-    return below ? [{ resource, ...below }] : [];
+    return below ? [{ resource, ...below, ...holdReadings(f, below.kept) }] : [];
   });
   return low.length ? low.reduce((a, b) => (b.reset > a.reset ? b : a)) : null;
+}
+
+// A hold's two disagreeing readings (spawnHold's `reading` and `conflict`) for `identity`, logged to
+// budget.log once machine-wide: budget-conflicts.json keeps each pair of records (by their resets, so a
+// record read again is the same pair) logged until both resets pass.
+// -> the line logged, or null (no conflict, already logged, or not written).
+const conflictsFile = (root) => join(root, 'budget-conflicts.json');
+export function logConflict(identity, hold, { root = mirrorRoot(), now = Date.now() } = {}) {
+  const a = hold?.reading, b = hold?.conflict;
+  if (!a || !b) return null;
+  const id = `${identity} ${hold.resource} ${a.reset} ${b.reset}`;
+  const line = `conflict ${identity} ${hold.resource}: the spawn hold's reading says ${readingText(a)}; a later reading says ${readingText(b)}`;
+  try {
+    let fresh = false;
+    withDirLock(lockDir(root, 'conflict'), () => {
+      const all = Object.fromEntries(Object.entries(readJson(conflictsFile(root)) ?? {}).filter(([, v]) => Number(v?.until) * 1000 > now));
+      if (all[id] || !logLine(line, { root, now })) return; // marked only once logged, so a failed append is tried again
+      all[id] = { at: new Date(now).toISOString(), until: Math.max(a.reset, b.reset) };
+      writeJsonAtomic(conflictsFile(root), all);
+      fresh = true;
+    }, { waitMs: 2000, maxAgeMs: 30 * 1000 });
+    return fresh ? line : null;
+  } catch { return null; }
 }
 
 // A background process's share of HOLD_JITTER_MS for a reset, the same for every read one process
