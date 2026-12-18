@@ -16,18 +16,15 @@ import {
   postMergeDue,
   postMergeWatch,
 } from '../post-merge.mjs';
-import {
-  imageSweepStep,
-  otherQueueFiles,
-} from './image-sweep.mjs';
+import { imageSweepStep } from './image-sweep.mjs';
 import { join } from 'node:path';
 
 // state the batch's state folder, repoState the repo's (desk-env repoStateOf), queue() the queue as read
-// now, queueFile its file, lists the pass's PR lists (pr-lists.mjs prLists), repo its GitHub repo, branch
-// its default branch, cwd its main checkout, soft the pass's soft gate (pass/soft-deadline.mjs softGate).
-// -> the lines for the pass's output.
-export function repoWatches({ state, repoState, queue, queueFile, lists, repo, branch, cwd, soft }) {
-  const out = imageSweepStep({ dir: join(state, 'images'), tickets: Object.values(queue().tickets ?? {}), queueFiles: otherQueueFiles(queueFile), lists });
+// now, others the repo's other batches (batches.mjs listBatches), lists the pass's PR lists (pr-lists.mjs
+// prLists), repo its GitHub repo, branch its default branch, cwd its main checkout, soft the pass's soft
+// gate (pass/soft-deadline.mjs softGate). -> the lines for the pass's output.
+export function repoWatches({ state, repoState, queue, others, lists, repo, branch, cwd, soft }) {
+  const out = imageSweepStep({ dir: join(state, 'images'), tickets: Object.values(queue().tickets ?? {}), others, lists });
   if (!(postMergeDue({ state, queue: queue() }) && soft.defer('the post-merge watch: its scan stays due'))) {
     const pm = postMergeWatch({ state, queue: queue(), repo, branch, cwd, deadline: soft.deadline });
     if (pm) out.push(pm);
