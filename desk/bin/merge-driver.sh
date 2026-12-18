@@ -2816,6 +2816,19 @@ held_pause(){
   if [ -n "${MERGE_DRIVER_ONE_LOOP:-}" ]; then pause 120
   else busy_pause "$SEEN" "$LOOP_MARK" "${DESK_EXITS_DIR:-$SD/no-exits}" "$SD/wake"; fi
 }
+# untried <why> <ready lines>: each ready PR this loop does not try (a red, unreadable or paused base, or
+# a merge that ended the loop first) is held for <why>, in a line of its own. Said like any PR's line, it
+# reaches the log once and the PR's record every loop, so the pass reads a held PR, not one left out
+# (pass/merge-stall.mjs).
+untried(){
+  local n _rest
+  while IFS="$TAB" read -r n _rest; do
+    [ -n "$n" ] && log "#$n not merging it this loop: $1"
+  done <<EOF_UNTRIED
+$2
+EOF_UNTRIED
+  return 0
+}
 # After a loop with no ready PR the wait backs off (merge-driver-lib.sh idle_pause), and ends early once
 # a worker exits or the pass takes a PR out of draft ($SD/wake), so a long pause never holds back a new PR.
 # With mirror reads on it has no timer while the base is not red: it waits for the GitHub mirror to record a
@@ -2929,12 +2942,14 @@ while true; do
   # It comes before a held base's pause, which backs off: every batch reads the same runner.json, so
   # while a runner is missing no batch's held base stretches the sweep's pause past 120s.
   runner_out=$(jq -r 'select(.ok == false and (now - ((.checked // "") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // 0)) < 1800) | .why // "a self-hosted runner is missing"' "$(dirname "$DESK_EXITS_DIR")/runner.json" 2>/dev/null)
-  if [ -n "$runner_out" ]; then log "merges paused: $runner_out (health check; they resume once a runner is online)"; offline_record --keep; pause 120; continue; fi
+  if [ -n "$runner_out" ]; then log "merges paused: $runner_out (health check; they resume once a runner is online)"; untried "merges are paused: $runner_out" "$ready"; offline_record --keep; pause 120; continue; fi
   # A loop that reads no PR (the base unreadable, or red with no repair ready) keeps the offline-runner
   # record live as it stands too, so its needs-you item does not lapse while those PRs go unread. It
   # waits as a busy loop does, backing off while the base's state and the tickets it holds are unchanged.
-  if [ -n "$unread" ]; then offline_record --keep; held_pause; continue; fi
+  if [ -n "$unread" ]; then untried "$BASE_BRANCH is unreadable, so every merge waits until it can be read" "$ready"; offline_record --keep; held_pause; continue; fi
   if [ -n "$fixkey" ]; then
+    untried "$BASE_BRANCH is red, and only its repair merges until it is green" \
+      "$(printf '%s\n' "$ready" | awk -F'\t' -v ks="$fixkey" 'BEGIN { n = split(ks, a, " "); for (i = 1; i <= n; i++) ok[a[i]] = 1 } !($2 in ok)')"
     ready=$(printf '%s\n' "$ready" | awk -F'\t' -v ks="$fixkey" 'BEGIN { n = split(ks, a, " "); for (i = 1; i <= n; i++) ok[a[i]] = 1 } $2 in ok')
     if [ -z "$ready" ]; then offline_record --keep; held_pause; continue; fi
   fi
@@ -2949,6 +2964,8 @@ while true; do
   done <<EOF_READY
 $ready
 EOF_READY
+  # The PRs after a merge wait for the next loop, which reads them at the new base.
+  [ -z "$merged" ] || untried "#$n merged first; it is read again on the next loop" "$(printf '%s\n' "$ready" | awk -F'\t' -v m="$n" 'after; $1 == m { after = 1 }')"
   sync_turns
   # A merge ends the loop before the PRs after it are read, and a red base reads its repair alone, so
   # either adds what it read to the record rather than replacing it.
