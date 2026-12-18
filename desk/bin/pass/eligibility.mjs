@@ -297,12 +297,14 @@ export function decideSlots(s) {
   const repoLine = repoUnlocked ? `repo workers: nothing starts this pass: the repo's batches share its §3b cap, and ${s.lockWhy}` : repo.line;
   // The slots without an expedited ticket's extra one (shareOf): what every other ticket is held to.
   const plainSlots = s.maintHold || repoUnlocked ? 0 : Math.min(planOf({ ...s, expedite: null }, s.running).slots, machine.room, repo.room);
-  if (repairSlotDue(s, slots, repoUnlocked)) {
-    return [{ type: 'slots', plan, machine, repo, baseRepo, repoUnlocked, slots: 1, plainSlots: 0, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line,
+  // `capRoom` goes out too: the pass holds the starts no ticket slot counts (a shadow review past its
+  // hold limit) to it, as no machine profile or sibling batch may bound them.
+  if (repairSlotDue(s, slots, repoUnlocked, mem.room)) {
+    return [{ type: 'slots', plan, machine, repo, baseRepo, repoUnlocked, slots: 1, plainSlots: 0, capRoom, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line,
       priorityRoom, priorityLine: plan.priorityLine ?? null, expedite: { key: s.expedite.key, extra: true, why: null, repair: true } }];
   }
   const expedite = expediteOf(s, slots, machine, repo, repoUnlocked ? repoLine : null);
-  return [{ type: 'slots', plan, machine, repo, baseRepo, repoUnlocked, slots, plainSlots, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line,
+  return [{ type: 'slots', plan, machine, repo, baseRepo, repoUnlocked, slots, plainSlots, capRoom, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line,
     priorityRoom, priorityLine: plan.priorityLine ?? null, expedite }];
 }
 
@@ -311,10 +313,13 @@ export function decideSlots(s) {
 // budgets, a higher Batch priority's claim), it takes one slot above them all, its own alone. What holds
 // every spawn still holds it: the maintenance window, the memory gate, the usage pace, any spawn hold
 // but the GitHub budget's (`repairThrough`, decideEligibility), and a repo count made without its lock.
-// A worker count of 0 is a pause, which this does not undo.
-function repairSlotDue(s, slots, unlocked) {
+// A worker count of 0 is a pause, which this does not undo, and so is a cap of 0 (DS-1691): the §3b cap
+// or the machine's worker cap at 0, or memory reservations with room for no worker's share (`memRoom`,
+// mem-lease.mjs memBudget), which would refuse the repair's share after its slot was counted.
+function repairSlotDue(s, slots, unlocked, memRoom = Infinity) {
   const lowMemory = !!s.memory && s.memory.start > 0 && s.memory.avail < s.memory.start;
-  return !!s.expedite?.repair && slots <= 0 && !s.expedite.paced && s.concurrency > 0
+  const capZero = (Number.isFinite(s.cap) && s.cap <= 0) || s.machineCap === 0 || memRoom <= 0;
+  return !!s.expedite?.repair && slots <= 0 && !s.expedite.paced && s.concurrency > 0 && !capZero
     && !s.maintHold && (!s.spawnHeld || !!s.repairThrough) && !lowMemory && !unlocked;
 }
 

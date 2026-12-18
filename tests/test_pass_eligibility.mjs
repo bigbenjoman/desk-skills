@@ -574,6 +574,17 @@ function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, cloudSl
   t('DS-1512 AC2 a worker count of 0 is still a pause', full({ concurrency: 0, running: 0 }).slots, 0);
   // With a slot free it takes that one, and gets no second.
   t('DS-1512 AC2 with an own slot free it takes that one', j([full({ running: 1 }).slots, full({ running: 1 }).expedite]), j([1, null]));
+  // DS-1691: a cap of 0 is a pause too, so the repair takes no slot above it: the §3b cap at 0, the
+  // machine's worker cap at 0, or memory reservations with no worker's share free (which would refuse its
+  // share once its slot was counted).
+  const zero = (more) => { const r = full({ running: 0, ...more }); return j([r.slots, r.expedite?.repair ?? null]); };
+  t('DS-1691 AC1 a §3b cap of 0 starts no repair', zero({ cap: 0 }), j([0, null]));
+  t('DS-1691 AC1 a machine worker cap of 0 starts no repair', zero({ machineCap: 0, machineProfiled: true }), j([0, null]));
+  const pool = (reserved) => ({ mode: 'on', ceiling: 48, share: 8, reserved, holders: [] });
+  t('DS-1691 AC1 memory reservations with no share free start no repair', zero({ memPool: pool(44) }), j([0, null]));
+  t('DS-1691 AC2 a full cap the repair goes above still has room for its share: DS-1512\'s slot stands', full({ cap: 2, memPool: pool(16) }).slots, 1);
+  // The §3b cap less the batch's workers goes out with the slots, for the starts the pass holds to it.
+  t('DS-1691 AC2 decideSlots gives the room the §3b cap leaves', j([full({ cap: 3, running: 1 }).capRoom, full({ cap: 2 }).capRoom, full({ cap: 0, running: 0 }).capRoom]), j([2, 0, 0]));
 }
 
 // ---- DS-1496: desk's own fixes, then PRs that only need finishing, go first ----
