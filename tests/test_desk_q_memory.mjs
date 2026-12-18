@@ -1,11 +1,13 @@
 // suite: desk-q's memory: a fresh screen's RSS at its first frame, and its growth over a compressed day of refreshes
 // layer: L2
-// covers: bin/desk-q desk/bin/desk-q.mjs desk/bin/desk-q-launch.mjs desk/bin/build-memo.mjs desk/bin/usage-pace.mjs desk/bin/codex-usage.mjs tests/lib/desk_q_memory_child.mjs
-// budget: 600 DS-1638 (a desk-q start in a pseudo-terminal, and 1,350 refreshes of one open screen, its probe and login check starting real children)
+// covers: bin/desk-q desk/bin/desk-q.mjs desk/bin/desk-q-launch.mjs desk/bin/build-memo.mjs desk/bin/usage-pace.mjs desk/bin/codex-usage.mjs desk/bin/marked-lines.mjs desk/bin/leases.mjs tests/lib/desk_q_memory_child.mjs
+// budget: 600 DS-1638 (a desk-q start in a pseudo-terminal over real-sized logs, open a minute, and 1,350 refreshes of one open screen, its probe and login check starting real children)
 // desk-q is started with the node flags bin/desk-q starts it with, against fixture worlds of
 // tests/desk_q_setup.mjs under a throwaway HOME. AC2: started as bin/desk-q starts it, in a pseudo-terminal
-// (tests/lib/pty_run.py) over three repos of 120 tickets each, every one with a worker log, its RSS once
-// its first frame holding the queues is drawn is at most FIRST_MB. AC3: an open screen
+// (tests/lib/pty_run.py) over three repos of 120 tickets each, every one with a worker log and the logs
+// desk-q meets on a real queue at their real sizes (atRealSizes), its RSS once its first frame holding the
+// queues is drawn is at most FIRST_MB, and SETTLED_S later, with no input and its live logs growing, at
+// most SETTLED_MB. AC3: an open screen
 // (tests/lib/desk_q_memory_child.mjs) whose queue changes on every refresh, its clock run through a day
 // (the first five minutes at two seconds a refresh, the rest compressed into DAY_RUN refreshes), grows its
 // RSS and heap at most GROWTH over their values after the first five minutes, at every mark and with its
@@ -25,6 +27,7 @@ import {
   spawnSync,
 } from 'node:child_process';
 import {
+  appendFileSync,
   mkdirSync,
   readFileSync,
   utimesSync,
@@ -35,6 +38,7 @@ import {
   join,
 } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); return ok; };
@@ -42,7 +46,7 @@ const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringi
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
 const LAUNCH = join(ROOT, 'desk', 'bin', 'desk-q-launch.mjs');
-const FIRST_MB = 150, GROWTH = 0.2;
+const FIRST_MB = 150, GROWTH = 0.2, SETTLED_S = 60, SETTLED_MB = 200;
 // A real day at desk-q's two-second refresh is 43,200 refreshes; the run compresses it into DAY_RUN
 // after the first five minutes, and carries the heap's rise per refresh across the rest of the day.
 const REAL_DAY = 24 * 3600 / 2, DAY_RUN = 1200;
@@ -73,12 +77,41 @@ function withLogs(W, rs) {
   }
   return W;
 }
+
+// The real queue's state at the sizes desk-q meets on it: each repo's worker logs written in the last
+// hours at the sizes the largest real ones run to (6 to 13 MB, a rate_limit_event only at the session's
+// start, so none in the last MB), a gzipped earlier round, three rotated supervisor logs of 11 MB, and the
+// machine's rotated lease log of 20 MB. The rest of the logs are days old, as most of a real logs/ is.
+const MB_LOGS = [13, 9, 6];
+const logLine = (i) => `${JSON.stringify({ type: 'assistant', message: { id: `msg_${i}`, content: [{ type: 'text', text: `AUTOPILOT_STAGE: 4/9 verify ${'x'.repeat(900)}` }] } })}\n`;
+const limitLine = `${JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: { five_hour: { utilization: 0.1, resetsAt: 4102444800 }, seven_day: { utilization: 0.2, resetsAt: 4102444800 } } } })}\n`;
+const sized = (mb) => { const one = logLine(0); return limitLine + one.repeat(Math.ceil(mb * MB / one.length)); };
+function atRealSizes(W, rs) {
+  const daysAgo = Date.now() / 1000 - 3 * 24 * 3600;
+  for (const [name, r] of Object.entries(rs)) {
+    const state = join(W.env.HOME, '.desk-autopilot', `acme__${name}`);
+    const keys = Object.keys(r.queue.tickets);
+    for (const k of keys) utimesSync(join(state, 'logs', `${k}.log`), daysAgo, daysAgo);
+    const live = keys.filter((k) => r.queue.tickets[k].state === 'running').slice(0, MB_LOGS.length);
+    live.forEach((k, i) => writeFileSync(join(state, 'logs', `${k}.log`), sized(MB_LOGS[i])));
+    writeFileSync(join(state, 'logs', `${keys[1]}.log.round1.gz`), gzipSync(sized(6)));
+    for (const n of [1, 2, 3]) writeFileSync(join(state, `supervisor.log.${n}`), `${'supervisor: pass ran, nothing to spawn\n'.repeat(Math.ceil(11 * MB / 38))}`);
+    writeFileSync(join(state, 'supervisor.log'), 'supervisor: pass ran, nothing to spawn\n'.repeat(2000));
+    r.live = live.map((k) => join(state, 'logs', `${k}.log`));
+  }
+  const machine = join(W.env.HOME, '.desk-autopilot', 'machine');
+  mkdirSync(machine, { recursive: true });
+  const lease = `${JSON.stringify({ at: new Date().toISOString(), event: 'acquire', kind: 'test', key: 'k', units: 1, pid: 1 })}\n`;
+  writeFileSync(join(machine, 'leases.log.jsonl.1'), lease.repeat(Math.ceil(20 * MB / lease.length)));
+  writeFileSync(join(machine, 'leases.log.jsonl'), lease.repeat(1000));
+  return W;
+}
 // A process's resident memory in bytes, as ps reports it (Linux and macOS alike).
 const rssOf = (pid) => Number(spawnSync('ps', ['-o', 'rss=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim()) * 1024;
 
 // ---- AC2: a fresh desk-q's first frame --------------------------------------------------------------
 const bigRepos = repos(['mem-a', 'mem-b', 'mem-c'], 120);
-const W2 = withLogs(world(bigRepos), bigRepos);
+const W2 = atRealSizes(withLogs(world(bigRepos), bigRepos), bigRepos);
 const env2 = { ...process.env, ...W2.env, TERM: 'xterm-256color' };
 delete env2.NO_COLOR;
 const p = spawn('python3', ['-B', join(HERE, 'lib', 'pty_run.py'), '160', '45', process.execPath, ...(FLAGS ?? []), LAUNCH, '--all'], { env: env2, cwd: W2.T, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -92,6 +125,16 @@ const first = kid ? rssOf(kid) : NaN;
 console.log(`first frame: ${(first / MB).toFixed(0)} MB RSS`);
 t('AC2 the first frame drew the queues', drawn, true);
 t(`AC2 its RSS once drawn is at most ${FIRST_MB} MB`, first <= FIRST_MB * MB, true);
+// Left open with no input for SETTLED_S, while the live workers' logs grow as running workers write them.
+let tick = 0;
+for (const until = Date.now() + SETTLED_S * 1000; Date.now() < until; tick++) {
+  for (const r of Object.values(bigRepos)) for (const f of r.live) appendFileSync(f, logLine(tick).repeat(20));
+  text = text.slice(-4096);
+  await sleep(2000);
+}
+const settled = kid ? rssOf(kid) : NaN;
+console.log(`${SETTLED_S} s after the first frame: ${(settled / MB).toFixed(0)} MB RSS`);
+t(`its RSS ${SETTLED_S} s after the first frame, its live logs growing, is at most ${SETTLED_MB} MB`, settled <= SETTLED_MB * MB, true);
 p.stdin.write('q');
 const code = await Promise.race([new Promise((res) => p.on('close', res)), sleep(5000).then(() => 'still running')]);
 if (code === 'still running') p.kill('SIGKILL');
