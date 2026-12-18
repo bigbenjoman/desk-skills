@@ -44,7 +44,7 @@
 // last, and never from a call older than the evidence log's first line read. A `file` trigger with `uploaded` is a screenshot: one whose sha256 the tags file beside its
 // folder (upload-batches.mjs) records with an uploaded URL, or as skipped by a finished upload, is
 // delivered, and calls for nothing; so is any shot of a ticket a queue records images_uploaded for,
-// which the pass has settled, and any taken before its ticket's PRs all merged or closed.
+// which the pass has settled, and any whose ticket no open PR names.
 //
 // A flow with `spawns` needs a worker started for it, and its trigger's named group `key` captures the
 // ticket each call is for. Its broken row reads n/a naming the hold, not stopped, only where a hold set
@@ -466,30 +466,23 @@ function owedShots(ev, ctx) {
   return filesOf(expand(ev.path, ctx.dirs)).filter((p) => SCREENSHOT_FILE.test(p) && isFile(p) && !settled.has(basename(dirname(p))) && !uploaded(p));
 }
 
-// The PRs most recently opened in the repo, the ones a ticket's screenshots can be left over from.
-const RECENT_PRS = 200;
+// The most open PRs read: every one a repo holds open at once.
+const OPEN_PRS = 1000;
 
-// When ticket `key`'s PRs among `prs` had all merged or closed (ms), null while one is open or none is
-// found. A PR is the ticket's when its branch or title names it (prNames).
-function prsEnded(key, prs) {
-  const own = prs.filter(prNames(key));
-  if (!own.length || own.some((p) => p.state === 'OPEN')) return null;
-  return Math.max(...own.map((p) => Date.parse(p.mergedAt ?? p.closedAt ?? '') || 0));
-}
-
-// The newest owed screenshot a PR can still take, as { at } (null when each was taken before its
-// ticket's PRs all merged or closed, so there is nothing left to upload it to), or { error }.
+// The newest owed screenshot an open PR can still take, as { at } (null when no open PR names the
+// ticket of any, so there is nothing left to upload it to), or { error }. A PR is the ticket's when its
+// branch or title names it (prNames).
 function liveShot(ev, ctx) {
   const byKey = new Map();
   for (const p of owedShots(ev, ctx)) byKey.set(basename(dirname(p)), [...(byKey.get(basename(dirname(p))) ?? []), p]);
   if (!byKey.size) return { at: null };
   if (!ctx.ghRepo) return { error: 'no <gh-repo> to read its PRs in' };
-  const prs = (ctx.gh ?? ghJson)(['pr', 'list', '--repo', ctx.ghRepo, '--state', 'all', '--limit', String(RECENT_PRS), '--json', 'number,state,title,headRefName,closedAt,mergedAt']);
+  const prs = (ctx.gh ?? ghJson)(['pr', 'list', '--repo', ctx.ghRepo, '--state', 'open', '--limit', String(OPEN_PRS), '--json', 'number,title,headRefName']);
   if (!Array.isArray(prs)) return { error: `GitHub did not answer for the PRs in ${ctx.ghRepo}` };
   let at = null;
   for (const [key, shots] of byKey) {
-    const ended = prsEnded(key, prs);
-    for (const t of shots.map(mtime)) if (t != null && (ended == null || t > ended)) at = Math.max(at ?? t, t);
+    if (!prs.some(prNames(key))) continue;
+    for (const t of shots.map(mtime)) if (t != null) at = Math.max(at ?? t, t);
   }
   return { at };
 }
@@ -712,7 +705,7 @@ function rowsOf(flows, ctx, now) {
       if (f.trigger.uploaded) {
         const live = liveShot(f.trigger, ctx);
         if (live.error) return { ...base, ...seen, state: 'unread', why: live.error };
-        if (live.at == null) return { ...base, ...seen, state: 'n/a', why: 'each screenshot not yet uploaded was taken before its ticket\'s PRs all merged or closed, so no PR is left to take it' };
+        if (live.at == null) return { ...base, ...seen, state: 'n/a', why: 'no open PR names the ticket of any screenshot not yet uploaded (its PRs merged or closed, or it has none yet), so no PR is there to take it' };
         if (e.at != null && e.at >= live.at) return { ...base, ...seen, state: 'ok', why: null };
         if (now - live.at <= parseSpan(f.window)) return { ...base, ...seen, state: 'ok', why: `called for ${spanWords(Math.max(0, now - live.at))} ago, due within ${f.window}` };
         called = live.at;

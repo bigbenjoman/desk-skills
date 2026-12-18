@@ -1,11 +1,16 @@
 // suite: promises: the registry of flows desk promises happen on their own, and the checker that reads their evidence
 // layer: L1
-// covers: desk/bin/promises.mjs docs/guide/*.md skills/*/SKILL.md skills/*/references/*.md
+// covers: desk/bin/promises.mjs desk/bin/pass/image-sweep.mjs docs/guide/*.md skills/*/SKILL.md skills/*/references/*.md
 // The registry's rows are well formed; check() reads each evidence kind from scratch files and a fake
 // GitHub reader, and reports ok, late, never, n/a and unread; findingsFor() adds one finding per broken
 // flow no open ticket covers, with an id stable across runs. watchTick() (DS-1465) checks them hourly:
 // one needs-you item and one serious finding per flow that stopped, cleared and commented once it is back.
 import { handCapRefused } from '../desk/bin/hand-cap.mjs';
+import {
+  decideImageSweep,
+  imageEntries,
+  imageSweepStep,
+} from '../desk/bin/pass/image-sweep.mjs';
 import {
   FLOWS,
   check,
@@ -27,11 +32,13 @@ import { scratch } from './scratch.mjs';
 import {
   mkdirSync,
   readFileSync,
+  readdirSync,
   rmSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
 import {
+  basename,
   dirname,
   join,
 } from 'node:path';
@@ -722,7 +729,9 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   mkdirSync(join(st, 'images', 'SV-1682'), { recursive: true });
   const T0 = Date.parse('2026-12-11T17:00:00Z'), H = 3600_000;
   const cfg = { 'batches-run-by': 'supervisor', 'slot-candidates': 'on' };
-  const dctx = { dirs: { state: st }, platform: 'linux', wsl: false, ghRepo: 'o/r', gh: () => [], row: (id) => cfg[id] ?? null, machine: () => null, perm: () => 'yes', lever: () => false };
+  // SV-1682's PR is open, so its shots are owed until uploaded.
+  const svPr = { number: 1700, title: 'fix(errors): SV-1682 error pages', headRefName: 'fix/SV-1682-error-pages' };
+  const dctx = { dirs: { state: st }, platform: 'linux', wsl: false, ghRepo: 'o/r', gh: (a) => (a[0] === 'pr' && a[1] === 'list' ? [svPr] : []), row: (id) => cfg[id] ?? null, machine: () => null, perm: () => 'yes', lever: () => false };
   const one = (id, x = T0) => check([flow(id)], dctx, x)[0];
   const raisedBy = async (id, x = T0) => {
     const W = join(D, `watch-${id}-${x}`), asks = [];
@@ -888,7 +897,7 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   const T = Date.parse('2026-12-12T16:13:00Z');
   const cfg = { 'batches-run-by': 'supervisor' };
   let prs = [], calls = 0, watches = 0;
-  const gh = (args) => { calls += 1; return args[0] === 'pr' && args[1] === 'list' && args.includes('all') ? prs : null; };
+  const gh = (args) => { calls += 1; return args[0] === 'pr' && args[1] === 'list' && args.includes('open') && prs ? prs.filter((p) => p.state === 'OPEN') : null; };
   const dctx = { dirs: { state: st }, platform: 'linux', wsl: false, ghRepo: 'o/r', gh: (a) => gh(a), row: (id) => cfg[id] ?? null, machine: () => null, perm: () => 'yes', lever: () => false };
   const one = () => check([flow('pr-images')], dctx, T)[0];
   const raised = async () => {
@@ -912,9 +921,9 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   prs = [merged, pr({ number: 4400, state: 'OPEN', closedAt: null, mergedAt: null })];
   t('DS-1616 AC1 a merged PR beside an open one of the same ticket leaves them owed', one().state, 'never');
   prs = [pr({ state: 'MERGED', mergedAt: '2026-12-09T12:00:00Z', closedAt: '2026-12-09T12:00:00Z' })];
-  t('DS-1616 AC1 shots taken after the PR merged (a new round) are owed', one().state, 'never');
-  prs = [{ ...merged, title: 'fix: SV-53760 another ticket', headRefName: 'fix/SV-53760-other' }];
-  t('DS-1616 AC1 a merged PR of another ticket settles nothing', one().state, 'never');
+  t('DS-1760 AC2 shots taken after the PR merged, with no PR open, are not due', one().state, 'n/a');
+  prs = [{ ...merged, state: 'OPEN', mergedAt: null, closedAt: null, title: 'fix: SV-53760 another ticket', headRefName: 'fix/SV-53760-other' }];
+  t('DS-1760 AC2 an open PR of another ticket makes nothing due', one().state, 'n/a');
   prs = null;
   t('DS-1616 AC1 GitHub not answering is unread, not due', [one().state, one().why], ['unread', 'GitHub did not answer for the PRs in o/r']);
 
@@ -925,6 +934,7 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t('DS-1616 AC2 shots the upload recorded as skipped are not due', [one().state, calls], ['n/a', 0]);
   t('DS-1616 AC2 and raise no ask', await raised(), []);
   tags({ '375-after-1.png': { sha256: 'another file', reason: 'no cell in the PR body names it' } });
+  prs = [pr({ state: 'OPEN', closedAt: null, mergedAt: null })];
   t('DS-1616 AC2 a skipped record of other bytes leaves the shot owed', one().state, 'never');
 
   // AC1: an issue-<n> ticket's PR names it as #<n>.
@@ -935,8 +945,88 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   const issuePr = (title) => ({ number: 4360, title, headRefName: 'fix/flaky-header', state: 'MERGED', mergedAt: '2026-12-09T20:00:00Z', closedAt: '2026-12-09T20:00:00Z' });
   prs = [merged, issuePr('fix(evidence): #12 the flaky header')];
   t('DS-1616 AC1 an issue ticket\'s merged PR titled #<n> settles its leftovers', one().state, 'n/a');
-  prs = [merged, issuePr('fix(evidence): #120 another issue')];
-  t('DS-1616 AC1 a merged PR naming #<n0> does not', one().state, 'never');
+  const openIssuePr = (title) => ({ ...issuePr(title), state: 'OPEN', mergedAt: null, closedAt: null });
+  prs = [merged, openIssuePr('fix(evidence): #12 the flaky header')];
+  t('DS-1760 AC2 an open PR titled #<n> keeps an issue ticket\'s shots owed', one().state, 'never');
+  prs = [merged, openIssuePr('fix(evidence): #120 another issue')];
+  t('DS-1760 AC2 an open PR naming #<n0> does not', one().state, 'n/a');
+}
+
+// DS-1760: five merged tickets' screenshots, whose PRs are older than any recent-PR window and whose
+// tickets no queue holds, are cleared by the pass and never make the check fire.
+{
+  const D = join(S, '1760'), st = join(D, 'state'), imgs = join(st, 'images');
+  const gone = ['DS-1453', 'DS-1456', 'DS-1493', 'DS-1498', 'DS-1562'];
+  for (const k of gone) {
+    mkdirSync(join(imgs, k), { recursive: true });
+    writeFileSync(join(imgs, k, 'after.png'), `png ${k}`);
+    utimesSync(join(imgs, k, 'after.png'), ...at('2026-12-11T02:44:00Z'));
+  }
+  for (const k of ['DS-1453', 'DS-1456', 'DS-1493', 'DS-1562']) writeFileSync(join(imgs, `${k}.tags.json`), JSON.stringify({ files: {}, shas: {}, throttle: null, skipped: {} }));
+  writeFileSync(join(imgs, 'DS-1453.upload.log'), 'done\n');
+  // Live tickets beside them: one with an open PR, one running with none yet, one done whose PR is open.
+  for (const k of ['DS-1800', 'DS-1801', 'DS-1802']) {
+    mkdirSync(join(imgs, k), { recursive: true });
+    writeFileSync(join(imgs, k, 'after.png'), `png ${k}`);
+    utimesSync(join(imgs, k, 'after.png'), ...at('2026-12-11T02:44:00Z'));
+  }
+  const open = [{ number: 2790, title: 'fix(x): DS-1800 one', headRefName: 'fix/DS-1800-one', state: 'OPEN' }, { number: 2791, title: 'fix(x): DS-1802 two', headRefName: 'fix/DS-1802-two', state: 'OPEN' }];
+  const tickets = [{ key: 'DS-1801', state: 'running' }, { key: 'DS-1802', state: 'done', result: { pr: 2791 } }, { key: 'DS-1562', state: 'done', result: { pr: 2535 } }];
+  const T = Date.parse('2026-12-18T10:51:00Z');
+  const cfg = { 'batches-run-by': 'supervisor' };
+  let prs = [];
+  const dctx = { dirs: { state: st }, platform: 'linux', wsl: false, ghRepo: 'o/r', gh: (a) => (a.includes('open') ? prs : null), row: (id) => cfg[id] ?? null, machine: () => null, perm: () => 'yes', lever: () => false };
+  const one = () => check([flow('pr-images')], dctx, T)[0];
+
+  t('DS-1760 AC2 shots of tickets no open PR names are not due', one().state, 'n/a');
+  prs = [{ number: 2799, title: 'fix(x): DS-1900 other', headRefName: 'fix/DS-1900-other', state: 'OPEN' }];
+  t('DS-1760 AC2 open PRs of other tickets leave them not due', one().state, 'n/a');
+  prs = open;
+  t('DS-1760 AC2 an open PR naming a ticket makes its shots due', one().state, 'never');
+  prs = [];
+
+  const entries = imageEntries(imgs);
+  t('DS-1760 a ticket\'s folder, tags file and upload log are one entry', entries.find((e) => e.key === 'DS-1453')?.paths.map((p) => basename(p)).sort(), ['DS-1453', 'DS-1453.tags.json', 'DS-1453.upload.log']);
+  t('DS-1760 an unread queue removes nothing', decideImageSweep({ entries, openPrs: open, tickets, unread: true }), []);
+  t('DS-1760 an unread PR list removes nothing', decideImageSweep({ entries, openPrs: null, tickets, unread: false }), []);
+  const stale = decideImageSweep({ entries, openPrs: open, tickets, unread: false });
+  t('DS-1760 AC1 the five finished tickets are cleared, the live three kept', stale.map((s) => s.key).sort(), gone);
+  t('DS-1760 AC1 each names why', [stale.find((s) => s.key === 'DS-1453').why, stale.find((s) => s.key === 'DS-1562').why],
+    ['no queue holds it and no open PR names it', 'it is done and no open PR names it (#2535 merged or closed)']);
+  // A parked or failed ticket goes once its PR merged or closed, and stays while it has none yet.
+  const held = ['DS-1803', 'DS-1804', 'DS-1805', 'DS-1806'].map((key) => ({ key, paths: [join(imgs, key)] }));
+  const heldRecs = [{ key: 'DS-1803', state: 'parked', result: { pr: 2600 } }, { key: 'DS-1804', state: 'failed', draft_pr: 2601 }, { key: 'DS-1805', state: 'failed' }, { key: 'DS-1806', state: 'triaged', result: { pr: 2602 } }];
+  t('DS-1760 AC1 a parked or failed ticket whose PR merged or closed is cleared, one with no PR or under way kept',
+    decideImageSweep({ entries: held, openPrs: open, tickets: heldRecs, unread: false }).map((s) => [s.key, s.why]),
+    [['DS-1803', 'it is parked and no open PR names it (#2600 merged or closed)'], ['DS-1804', 'it is failed and no open PR names it (#2601 merged or closed)']]);
+  // The pass's step: its own queue holds DS-1801 and DS-1562; another batch's queue holds DS-1802.
+  const qOther = join(D, 'other-queue.json');
+  writeFileSync(qOther, JSON.stringify({ tickets: { 'DS-1802': tickets[1] } }));
+  const own = [tickets[0], tickets[2]];
+  const live = open;
+  let liveReads = 0;
+  const lists = (kept) => ({ open: () => ({ prs: kept }), openConfirmed: (pick) => { const got = pick({ prs: kept }); if (got.length) return got; liveReads += 1; return pick({ prs: live }); } });
+  // Every recorded PR reads merged or closed, and the machine's upload queue is empty, unless a case says otherwise.
+  const step = (o) => imageSweepStep({ dir: imgs, tickets: own, others: [{ queue: qOther }], isOpen: () => false, uploads: () => [], ...o });
+  writeFileSync(join(D, 'unreadable.json'), '{');
+  t('DS-1760 an unreadable other queue removes nothing', [step({ others: [{ queue: qOther }, { queue: join(D, 'unreadable.json') }], lists: lists(open) }), readdirSync(imgs).length], [[], 13]);
+  t('DS-1760 GitHub not answering removes nothing', step({ lists: { open: () => { throw new Error('gh down'); } } }), []);
+  // The pass's open list can predate a PR a worker opened during the pass, so a recorded PR that still
+  // reads open, or an upload the machine's queue still holds, keeps the shots.
+  t('DS-1760 an upload still queued keeps its shots', step({ lists: lists(open), uploads: () => gone.map((key) => ({ key })) }), []);
+  t('DS-1760 a recorded PR the open list misses but that reads open keeps its shots',
+    step({ lists: lists(open), isOpen: (n) => n === 2535, uploads: () => gone.filter((k) => k !== 'DS-1562').map((key) => ({ key })) }), []);
+  t('DS-1760 an unreadable upload queue removes nothing', step({ lists: lists(open), uploads: () => { throw new Error('unreadable'); } }), []);
+  t('DS-1760 nothing is removed until here', readdirSync(imgs).length, 13);
+  // The kept open list predates DS-1800's PR: the live read finds it, so only the five go.
+  liveReads = 0;
+  const lines = step({ lists: lists(open.slice(1)) });
+  t('DS-1760 a PR the kept list misses is read live, once, and keeps its shots', [lines.some((l) => l.startsWith('DS-1800')), liveReads], [false, 1]);
+  t('DS-1760 AC1 one line a ticket', lines.length, 5);
+  t('DS-1760 AC1 the line names the ticket and why', lines.includes('DS-1562 screenshots removed, as it is done and no open PR names it (#2535 merged or closed)'), true);
+  t('DS-1760 AC1 their folders and side files are gone', readdirSync(imgs).sort(), ['DS-1800', 'DS-1801', 'DS-1802']);
+  t('DS-1760 AC3 after the pass the check stays quiet', one().state, 'n/a');
+  t('DS-1760 AC3 a second pass finds nothing to clear', step({ lists: lists(open) }), []);
 }
 
 // DS-1647: a flow that needs a spawn, while a machine worker cap set by hand leaves no slot, reads that
