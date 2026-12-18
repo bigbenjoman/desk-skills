@@ -15,9 +15,10 @@
 //   {kind: 'shipped', target: 'prod'|'staging', ticket, pr, merged_at, prod_at|staging_at, url,
 //       deployment: {id, environment, sha}, at}
 //   {kind: 'rolled_back', target, ticket, pr, merged_at, why, at}
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { gh as ghRead } from './gate.mjs';
 import { vercelJsonSync, vercelToken } from './costs.mjs';
+import { gitAnswer } from './git-answers.mjs';
 
 export const TARGETS = Object.freeze({ prod: 'production', staging: 'staging' });
 const NAMED = { prod: (n) => /^prod(uction)?(?![a-z0-9])/i.test(n) && !NAMED.staging(n), staging: (n) => /(^|[^a-z])staging(?![a-z])/i.test(n) };
@@ -235,7 +236,12 @@ function pages(gh, path, rowsOf, enough = () => false, over = () => false) {
 // Whether any of `shas` is an ancestor of `head` in the repo at `cwd`, fetching `head` where it is
 // not here. -> true, false, or null where `head` cannot be read.
 function gitContains(cwd, shas, head) {
-  const git = (...a) => { try { execFileSync('git', ['-C', cwd, ...a], { stdio: 'ignore' }); return 0; } catch (e) { return e.status ?? -1; } };
+  // Through the shared git answers, so `merge-base --is-ancestor` of two full SHAs is asked of git once.
+  const git = (...a) => {
+    const args = ['-C', cwd, ...a];
+    const r = gitAnswer(args, () => spawnSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
+    return r.error ? -1 : (r.status ?? -1);
+  };
   const here = () => git('cat-file', '-e', `${head}^{commit}`) === 0;
   if (!/^[0-9a-f]{40}$/.test(String(head))) return null;
   if (!here()) { git('fetch', '-q', 'origin', head); if (!here()) return null; }

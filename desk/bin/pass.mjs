@@ -513,6 +513,7 @@ import {
   identityOf,
   workerPostsMarkedSince,
 } from './gh-calls.mjs';
+import { gitText } from './git-answers.mjs';
 import { goStartGate } from './go-usage.mjs';
 import {
   HANDOFF_STAGES,
@@ -711,10 +712,10 @@ import {
 } from './pass/advance.mjs';
 import {
   capAsksOf,
+  checkTryRed,
   decideBaseGate,
   decideBaseRed,
   keepsBaseRed,
-  redChecks,
   spellGreenAfter,
   writeSpell,
 } from './pass/base-gate.mjs';
@@ -1678,11 +1679,10 @@ function previewSlot(t, branch) { return takePreviewSlot(branch, slotOpts()); }
 function freeSlot(slot) { freePreviewSlot(slot); }
 function keepSlot(slot, pr = null) { keepPreviewSlot(slot, { repo: GH_REPO, pr }); }
 // Like sh, but keeps what the command printed when it fails — a refusal's reason is the report.
-// `unreached`: a remote call that got no answer in time, or was not tried after one did not.
+// `unreached`: a remote call that got no answer in time, or was not tried after one did not. Fixed-commit git answers are kept (gitText).
 const shOut = (cmd, args, { fresh, ...opts } = {}) => {
-  const kept = beforeRun(cmd, args, fresh, opts);
-  if (kept !== undefined) return { ok: true, out: kept };
-  try { const out = execGit(cmd, args, confirming(cmd, fresh, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts })).trim(); PR_READS.after(cmd, args, out); return { ok: true, out }; }
+  const kept = beforeRun(cmd, args, fresh, opts); if (kept !== undefined) return { ok: true, out: kept };
+  try { const out = gitText(cmd, args, opts.env, () => execGit(cmd, args, confirming(cmd, fresh, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts }))).trim(); PR_READS.after(cmd, args, out); return { ok: true, out }; }
   catch (e) { return { ok: false, code: e.status ?? null, out: `${e.stdout ?? ''}${e.stderr ?? ''}`.trim() || e.message, ...(e.unreached ? { unreached: true } : {}), ...(e.code === 'ETIMEDOUT' ? { timedOut: true } : {}) }; }
 };
 // Each PR's head and updatedAt as this pass's status read gave them (readPrStatus), which key its kept
@@ -6577,13 +6577,12 @@ function readBasePr(qx, extra, { fresh = false } = {}) {
 }
 // The checks an open promotion PR fails, by name, or null when it fails none. A draft with children
 // still to merge into the base is not red yet: the base gate takes it out of draft once they have. A
-// §4 State check reads the PR's review or approval, which no change on the base clears, so it is not
-// counted.
+// review gate (fix-tries.mjs reviewGates: every §4 State check and the verdict job) reads the PR's
+// review or approval, which no change on the base clears, so it is not counted (checkTryRed).
 function promotionRed(qx, v) {
   if (!v || v.state !== 'OPEN' || v.head == null) return null;
   if (v.isDraft && Object.values(qx.tickets ?? {}).some((t) => !childDone(t))) return null;
-  const aside = new Set(parseStateChecks(E.configValues('state-checks')).checks.map((x) => x.name));
-  const failing = redChecks(v.checks, { lists: gateLists(), aside });
+  const failing = checkTryRed(v.checks, { lists: gateLists(), stateChecks: parseStateChecks(E.configValues('state-checks')).checks });
   return failing.length ? failing : null;
 }
 
