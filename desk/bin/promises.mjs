@@ -50,7 +50,7 @@
 // ticket each call is for. Its broken row reads n/a naming the hold, not stopped, only where a hold set
 // on purpose kept every call still owed from starting, each in the batch whose log holds it (spawnHeld,
 // `ctx.spawnHeld`): the call's ticket is held in that batch's queue, or that batch's last pass was held
-// by a usage limit, a timed spawn hold or the maintenance window, or by a machine worker cap set by hand
+// by a usage limit or the maintenance window, or by a machine worker cap set by hand
 // that names the call's ticket among those it refused a local slot (hand-cap.mjs handCapRefused). A
 // call that cap does not name (one sent to its live cloud session, one waiting for a cloud session, one
 // another batch owes) leaves the row broken.
