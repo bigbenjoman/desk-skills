@@ -262,7 +262,7 @@ import { SIZE, repoOfDir, socketPath as ptydSocket } from './desk-ptyd.mjs';
 import { AGENTS, oldCode, readInstalled, runningVersion } from './installed.mjs';
 import { GO, claudeAccount, goKeysFolder, loginEnv, readSubscriptions, repoSubscription, tilde, toolLogins } from './logins.mjs';
 import { loginOf } from './claude-logins.mjs';
-import { testHome } from './endpoint-subscriptions.mjs';
+import { isEndpointKind, testHome } from './endpoint-subscriptions.mjs';
 import { claimWorktree } from './claims.mjs';
 import { SUPPLIERS } from './costs.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
@@ -1117,9 +1117,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const checks = await Q.checkGoKeys(goSubs, G.checkGoKey);
     const checked = logins && new Map(logins.map((l) => [Q.checkKey(l.tool, l.configDir), l]));
     const use = new Map(Q.subscriptionUsageJson(all, { now: clock(), checked }).map(({ n, ...u }) => [n, u]));
-    // A Claude or Codex login whose folder is gone has no usage row, and desk cannot use it.
+    // A Claude or Codex login whose folder is gone has no usage row, and desk cannot use it. An endpoint
+    // subscription with no usage row (a kind desk-q does not read yet) is not signed out.
     const gone = (s) => ({ reading: null, workers: null, limit: null, model_label: 'n/a',
-      ...(s.kind === GO ? { plan_label: null, unusable: null } : { plan_label: s.kind === 'codex' ? 'Codex' : 'Claude', unusable: { label: 'Signed out', why: 'is signed out' } }) });
+      ...(isEndpointKind(s.kind) ? { plan_label: null, unusable: null } : { plan_label: s.kind === 'codex' ? 'Codex' : 'Claude', unusable: { label: 'Signed out', why: 'is signed out' } }) });
     const rows = json.subscriptions.map((s) => ({ ...s, ...(use.get(s.n) ?? gone(s)) }));
     return { body: { file: tilde(json.file), exists: json.exists, errors: json.errors, subscriptions: rows, repos: json.repos, bench: Q.benchCommand() }, goSubs, checks };
   }

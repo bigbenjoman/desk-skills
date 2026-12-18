@@ -208,7 +208,7 @@ t('DS-1277 AC8 a subscription whose monthly allowance is used up refuses the sta
 t('DS-1277 AC8 and the worker does not start, a resume included', await start({ ...onSub, keyFile: keyFile2, session: 's6', configDir: join(dir, 'endpoint', 'DS-9', 's6'), resume: true }), 1);
 t('DS-1277 AC6 the other subscription\'s windows are its own', endpointStartWhy(EP, { ...onSub, keyFile }), null);
 t('DS-1764 AC4 a key file for a provider with no table row is refused, naming the kinds that take one', workerEndpoint('zai/glm-5', { providers, keyFile: keyFile2 }).why ?? null,
-  `zai/glm-5 is on zai, which is no endpoint subscription's provider, so no subscription's key is sent to it: only opencode-go, ${TP_KIND} models take one`);
+  `zai/glm-5 is on zai, which is no endpoint subscription's provider, so no subscription's key is sent to it: only opencode-go, vercel-token-pass, ${TP_KIND} models take one`);
 const badProviders = join(dir, 'bad-providers.json');
 writeFileSync(badProviders, '{ not json');
 t('DS-1764 AC1 a providers file that is there but unreadable still refuses a Go start, never falling back to the table row', /^cannot read the providers file /.test(workerEndpoint(EP, { providers: badProviders, keyFile: keyFile2 }).why ?? ''), true);
