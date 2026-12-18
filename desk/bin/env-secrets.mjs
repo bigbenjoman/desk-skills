@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 // Which environment variables hold a key: provider, cloud, chat or payment credentials a worker must
-// never be given. Only fixed privileged handlers hold keys; a worker's worktree and test runs hold none.
+// never be given. Only fixed privileged handlers hold keys; a worker's worktree and test runs hold none,
+// with one exception (WORKER_DEV_KEY): a development Clerk secret key (`sk_test_`) stays in a worktree's
+// env file, since desk's signed-in screenshots (desk-pr screenshot-surfaces.md) read it there. It reaches
+// a development Clerk instance only; a live Clerk key and every other `sk_test_` (Stripe's) still go.
 //
 //   env-secrets.mjs strip <src> <dest>     copy a dotenv file without its key lines; prints each name left out
 //   env-secrets.mjs names [--keep-runtime|--keep-worker]
@@ -60,9 +63,12 @@ const WEBHOOK = prefixes(WEBHOOKS);
 // that provider generates (webhooks: WEBHOOK_BODY). A prefix not listed needs a key's shape after it (keyShaped).
 const GITHUB_BODY = /^[A-Za-z0-9]{36}/;
 const STRIPE_BODY = /^[A-Za-z0-9]{24}/;
+// A Google API key is exactly 35 URL-safe characters after its prefix, and is no key where more of a base64
+// run follows them (a thinking block's signature, which holds `+` and `/`).
+const GOOGLE_BODY = /^[0-9A-Za-z_-]{35}(?![0-9A-Za-z_+/=-])/;
 const KEY_BODY = new Map([
   ['ghp_', GITHUB_BODY], ['gho_', GITHUB_BODY], ['ghu_', GITHUB_BODY], ['ghs_', GITHUB_BODY], ['ghr_', GITHUB_BODY],
-  ['sk_live_', STRIPE_BODY], ['sk_test_', STRIPE_BODY], ['rk_live_', STRIPE_BODY], ['rk_test_', STRIPE_BODY],
+  ['sk_live_', STRIPE_BODY], ['sk_test_', STRIPE_BODY], ['rk_live_', STRIPE_BODY], ['rk_test_', STRIPE_BODY], ['AIza', GOOGLE_BODY],
   ...WEBHOOK_BODY,
 ]);
 // Never a key by name: desk's own (DESK_EXIT_KEY is a ticket id). Its value is still checked.
@@ -154,7 +160,17 @@ const placeholder = (b) => WORDS.test(b) || new Set(cutFiller(b).match(/[A-Za-z0
 // token's config.
 const secretPart = (b) => b.split(/[./]/).reduce((a, p) => (p.length > a.length ? p : a), '');
 // `|` separates words too, so a regex alternation of prefixes (`sk-x|xoxb-`) is not one long word.
-function words(text) { return text.split(/[\s,;"'`()<>[\]{}|]+/).flatMap(tails); }
+const WORD_SEP = /[\s,;"'`()<>[\]{}|]+/;
+function words(text) { return text.split(WORD_SEP).flatMap(tails); }
+// Free text's words as a transcript is read (strict keyWord): as words, less an `AIza` cut from inside a run
+// of base64 at its `+` or `/` (`…+AIza…` in an opaque blob), whose body base64 matches by chance. A `+` or `/`
+// that starts the run (a diff's added line, a path's root) is no blob, nor is a body holding `-` or `_`, which
+// base64 never does; every other prefix is cut as before.
+const inBlob = (w, t) => {
+  const k = w.length - t.length - 1;
+  return t.startsWith('AIza') && k > 0 && /[+/]/.test(w[k]) && /[A-Za-z0-9+/]/.test(w[k - 1]) && !/[-_]/.test(t.slice(4, 39));
+};
+function strictWords(text) { return text.split(WORD_SEP).flatMap((w) => tails(w).filter((t) => !inBlob(w, t))); }
 // A word that starts with a key prefix and is shaped like a generated key up to the first `.`, `:`, `/`
 // or `@` past its prefix, where a host or URL goes on (`sk-learn-inference.default.svc`, `SG.…@smtp…`):
 // no listed key holds one past its prefix but SendGrid's, whose first part alone is a key's length.
@@ -401,7 +417,7 @@ export function keyPrefixesIn(text) {
   const keys = privateKeysIn(raw);
   if (keys.length) out.add('private key');
   if (accountKey(raw, keys)) out.add('service account');
-  for (const w of words(raw)) {
+  for (const w of strictWords(raw)) {
     const p = keyWord(w, true);
     if (p) out.add(p);
   }
@@ -410,7 +426,7 @@ export function keyPrefixesIn(text) {
 // The words of free text that keyPrefixesIn names a key by, whole: key material.
 // Never shown, logged or kept.
 function keyWordsIn(text) {
-  return [...new Set(words(String(text ?? '')).filter((w) => keyWord(w, true)))];
+  return [...new Set(strictWords(String(text ?? '')).filter((w) => keyWord(w, true)))];
 }
 // The key material alone in free text of any shape (a grep's, a diff's, a pipeline's output), for looking
 // for it in a repo: { material, vague }. Each key word less what the text joined to its end (an escaped
@@ -512,6 +528,13 @@ const closes = (line, q) => {
   return false;
 };
 
+// The one key a worktree's env file keeps (see the header): CLERK_SECRET_KEY set to a development key
+// alone, quoted or not, on its own line. The same test as desk-env.mjs isClerkDevKey. Anything more on
+// the line (a comment, a second value) and it goes as any key does.
+const WORKER_DEV_KEY = /^CLERK_SECRET_KEY$/;
+const CLERK_DEV_VALUE = /^(["']?)sk_test_[A-Za-z0-9_-]+\1$/;
+const keptDevKey = (name, value, block) => block.length === 1 && WORKER_DEV_KEY.test(name) && CLERK_DEV_VALUE.test(value.trim());
+
 // The file's text with every key variable left out, a multi-line quoted value whole, and the names
 // left out. A comment stands where each was, so a reader sees the variable exists and why it is empty.
 export function stripEnvText(text) {
@@ -581,7 +604,8 @@ export function stripEnvText(text) {
       return !!a && isSecret(a[1], a[2]);
     });
     // The whole value is checked, so a private key, service account or key prefix on a later line is seen.
-    const key = inner || isSecret(name, [value, ...block.slice(1)].join('\n'));
+    const key = !inner && keptDevKey(name, value, block) ? false
+      : inner || isSecret(name, [value, ...block.slice(1)].join('\n'));
     body = !key ? false : pemOpen(block.join('\n')) ? 'pem' : 'var';
     // A key with no value on its own line (`SIGNING_KEY=`) runs on to the next: its value is there.
     continued = key && block.length === 1 && !value.trim();

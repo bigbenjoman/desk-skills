@@ -112,6 +112,16 @@ const run = (...a) => execFileSync('node', [BIN, ...a], { encoding: 'utf8', env 
 t('design-dir reads the value column', run('get', 'design-dir'), 'docs/design/');
 t('breakpoints lists every width', run('list', 'breakpoints'), '375 | 768 | 1024 | 1280 | 1920');
 t('design-system lists every file', run('list', 'design-system'), 'src/styles/tokens.css | DESIGN.md');
+t('DS-1290 AC10 a config with no cloud-design-fetch row reads unknown', run('get', 'cloud-design-fetch'), 'unknown');
+{
+  const fetchRow = (v) => {
+    const c = join(T, 'cloud-fetch.md');
+    writeFileSync(c, `## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Cloud sessions fetch design refs | \`unknown\` | \`${v}\` |\n`);
+    return execFileSync('node', [BIN, 'get', 'cloud-design-fetch'], { encoding: 'utf8', env: { ...env, DESK_CONFIG: c } }).trim();
+  };
+  t('DS-1290 a set cloud-design-fetch row reads as set', [fetchRow('yes'), fetchRow('no'), fetchRow('unknown')].join(' '), 'yes no unknown');
+  t('DS-1290 a cloud-design-fetch value other than yes or no reads unknown', [fetchRow('TODO'), fetchRow('maybe')].join(' '), 'unknown unknown');
+}
 
 // `none` stands alone: beside another item it is a note in backticks, refused rather than run.
 const tool = join(T, 'tool.md');
@@ -468,6 +478,9 @@ d = drift(`${conf({ perms: { 'worker-local-services': 'no' } })}| Local services
 t('DS-871 AC1 a Local services item that is no `<service> [:<port>]` is INVALID, naming the row, the item and the form', d.out, badService);
 t('DS-871 AC1 and exits 1', d.code, 1);
 t('DS-871 AC2 `search: 8108` fits, so says nothing about Local services', drift(`${conf()}| Local services | \`search: 8108\` |\n`).out, 'no drift');
+// DS-1724: §3b "Switch to the fallback login at %" is no longer a row desk reads; a config an older desk
+// wrote with it set, even to a value it once refused, still checks clean.
+t('DS-1724 a config still holding the retired fallback row has no drift from it', drift(conf({ b3rows: '| Switch to the fallback login at % | `100` | `abc` |\n' })).out, 'no drift');
 d = drift(conf({ b3rows: '| Worker effort | `none` | `0=medium bogus=high` |\n' }));
 t('DS-871 AC3 a Worker effort start desk does not know is INVALID, naming the row and that item',
   `${d.code} ${d.out.split('\n').length} ${d.out.startsWith('INVALID  §3b Worker effort is "0=medium bogus=high" — unknown start `bogus`;')}`, '1 1 true');
@@ -1246,7 +1259,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'subagents-without-asking|3b|Subagents that may run without asking', 'test-cap|3b|Test worker cap under the test lock',
     'spawn-gate|3b|Spawn gate (available memory)', 'park-after|3b|Park an unanswered question after (minutes)',
     'resume-killed|3b|Resume a killed worker (times)', 'disk-floor|3b|Free disk floor (GB)', 'promotion-slice|3b|Promotion slice size (children)',
-    'claim-release|3b|Release idle claims after (hours)', 'usage-pacing|3b|Usage pacing headroom (points)', 'subscription|3b|Subscription', 'fallback-at|3b|Switch to the fallback login at %',
+    'claim-release|3b|Release idle claims after (hours)', 'usage-pacing|3b|Usage pacing headroom (points)', 'subscription|3b|Subscription',
     'checkin-times|3b|Check-in times', 'intake-query|3b|Intake query', 'file-budget|3b|Per-file collision budget',
     'triage-concurrency|3b|Triage concurrency', 'maintenance-window|3b|Maintenance window', 'maintenance-drain|3b|Maintenance drain limit (minutes)',
     'env-files|4|Env files', 'local-db|4|Local database', 'local-services|4|Local services', 'staging|4|Staging', 'promotion-ref|4|Promotion ref',
@@ -1271,11 +1284,13 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
   const ADDED_ROWS = [
     'test-signin|4|Test sign-in', // DS-804
     'tz-test-cmd|4|Timezone tests', // DS-1605
+    'roadmap-page|4|Roadmap page', // DS-1698
     'other-names|0|Other names', // DS-805
     'harm-swap-growth|3b|Swap growth that holds spawns (GB)', // DS-848
     'harm-tmpfs|3b|tmpfs /tmp size that holds spawns (GB)', // DS-848
     'harm-vmmem|3b|WSL VM share of its grant that holds spawns (%)', // DS-848
     'jira-field-defaults|4|Field defaults',
+    'jira-domain-field|4|Domain field', // DS-1613
     'proposal-labels|4|Priority proposal labels',
     'preview-db|4|Preview database', // DS-550
     'plan-first-wait|3b|Plan-first wait before needs-you (hours)', // issue-1384
@@ -1341,6 +1356,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'promotion-cmd|4|Promotion command', // DS-1164
     'promotion-standing-item|4|Promotion: standing item', // DS-1164
     'cloud-idle-nudge|3b|Nudge an idle cloud session after (minutes)', // issue-1974
+    'cloud-design-fetch|3b|Cloud sessions fetch design refs', // DS-1290
     'stall-restart|3b|Restart a hung worker', // DS-1105
     'progress-run-aware|3b|Progress clock pauses for test runs', // DS-1653
     'smoke-tier|4|Smoke tier', // DS-1176
@@ -1410,7 +1426,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     ['whole', '4', 'four', false], ['whole-or-none', 'none', '-1', false], ['sentry-rule', 'is:unresolved; events >= 1; users >= 1', 'is:unresolved', false], ['promotion-slice', '5', '11', false],
     ['number', '1.5', 'soon', false], ['number-or-off', 'off', 'on', false], ['gb', '16', '0', false], ['port', '3228', '70000', false],
     ['subagent-cap', 'no cap', 'lots', false], ['concurrency', '2 / 3', 'two', false], ['times', '08:00, 17:00', 'morning', false],
-    ['yes-no', 'no', 'maybe', false], ['on-off', 'on', 'yes', false], ['tracker', 'none', 'linear', false],
+    ['yes-no', 'no', 'maybe', false], ['yes-no-unknown', 'unknown', 'maybe', false],['on-off', 'on', 'yes', false], ['tracker', 'none', 'linear', false],
     ['merge-method', 'rebase', 'squash-merge', false], ['suite-weight', 'heavy', 'medium', false], ['related-large-runs', 'ci', 'remote', false], ['full-lint', 'ci', 'remote', false],['status-table', 'quiet', 'loud', false], ['queue-priority', 'strict', 'high', false],
     ['placed-order', 'move-and-say', 'move', false], ['overlap-holds', 'start', 'starts', false], ['done-when', 'production', 'deploy', false], ['off-shadow-on', 'shadow', 'dry-run', false], ['off-dry-on', 'dry', 'shadow', false], // DS-1189
     ['batches-run-by', 'session', 'cron', false], ['batch-priority', 'high', 'urgent', false], ['ai-attribution', 'allowed', 'sometimes', false], ['dependabot-merge', 'minor', 'major', false], ['regex', 'KAN-[0-9]+', 'KAN-[0-9', false],
@@ -1482,7 +1498,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
   t('DS-868 a default is only where the reader has one fixed value', ['memory-ceiling', 'handoff-pct-1m'].filter((id) => 'default' in row(id)).join(' '), '');
 
   // The machine profile fallback desk-env reads.
-  t('DS-868 MACHINE_FALLBACK is the five machine rows', JSON.stringify(MACHINE_FALLBACK), '{"concurrency":"autopilot-concurrency","memory-ceiling":"memory-ceiling-gb","test-cap":"test-cap","light-lock-slots":"light-lock-slots","fallback-at":"fallback-login-pct"}');
+  t('DS-868 MACHINE_FALLBACK is the four machine rows', JSON.stringify(MACHINE_FALLBACK), '{"concurrency":"autopilot-concurrency","memory-ceiling":"memory-ceiling-gb","test-cap":"test-cap","light-lock-slots":"light-lock-slots"}');
 }
 
 // `desk-env get --json`: typed rows with where each value came from, its default and its type errors.

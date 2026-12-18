@@ -125,10 +125,12 @@ available memory (Linux `MemAvailable`; on WSL never the Windows host's free mem
 raises the `autopilot-concurrency` cap by one once every repo's local workers have filled it for
 `worker-cap-raise-min` minutes (120) while a ready local ticket waits, available memory stayed at or
 over `worker-cap-raise-gb` (3), lock waits stayed under `worker-cap-lock-share` (0.5) of the hold
-point, 7-day usage stayed at or under the even pace, and open PRs stayed at or under
+point, 7-day usage stayed at or under the even pace (desk-q's `f` lifts pacing, not this), and open PRs stayed at or under
 `worker-cap-open-prs` (2 x the cap). It lowers the cap by one after `worker-cap-lower-readings` (2)
-readings in a row under `worker-cap-lower-gb` (2), or at once as swap use passes `worker-cap-swap-gb`
-(10% of memory) or keeps growing over it; swap left in use and not growing lowers it no further. It never goes under `worker-cap-floor` (the profile's default) or over
+readings in a row under `worker-cap-lower-gb` (2), or at once as swap use grows over
+`worker-cap-swap-gb` (10% of memory); swap left in use and not growing lowers it no further and holds
+no raise, as on WSL it stays swapped after the pressure has gone. While the cap's workers are busy and
+a ready ticket waits, the pass's footer and desk-q name what holds a raise (`worker cap: raise held: …`). It never goes under `worker-cap-floor` (the profile's default) or over
 `worker-cap-ceiling` (memory less `person-baseline-gb`, over 3 GB a worker), and never raises while the
 person uses the computer. Running workers are never stopped. Each change is rewritten into the
 profile's row as an override, appended to `worker-cap.log` beside the profile, said in the report and
@@ -195,7 +197,7 @@ runaway process is a call to make from the monitor, not a park.
 until it clears. The thresholds are §3b rows (`desk-env get harm-swap-growth`, `desk-env get
 harm-tmpfs`, `desk-env get harm-vmmem`); unset, they are the figures below:
 
-- `SWAP-GROWING` (Linux): swap used up 2 GiB or more within 10 minutes. Hold new spawns until it
+- `SWAP-GROWING` (Linux and macOS): swap used up 2 GiB or more within 10 minutes. Hold new spawns until it
   settles.
 - `OOM-KILL` (Linux): the kernel killed a process for memory since the watch started; the line names
   it. Drop to the ladder's lowest count (§3b "Spawn gate (available memory)" `drop to`) before
@@ -227,7 +229,7 @@ with the mem lease kind `shadow` or `on` (`desk-env lease mode mem`) every pass 
 while a signal there was said, or still stood, within the last 10 minutes, naming it in its report;
 running workers carry on. So the hold does not wait on you, but it needs the watch running. With the
 kind `off` the pass reads no harm signal and judges memory by the ladder alone. Say which line moved
-the count when you lower it. On macOS only `WORKER-OOM` is read.
+the count when you lower it. On macOS only `SWAP-GROWING` and `WORKER-OOM` are read.
 
 **Memory is reserved from the machine's ceiling as leases**, where the machine profile sets
 `memory-ceiling-gb`. Each worker a pass starts reserves its repo's weight, §3b "Worker memory weight

@@ -9,7 +9,9 @@ import { spawn, spawnSync } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CONTEXT, DESCRIPTION_MAX, attest, attestedSuites, decide, describe, gateItems, itemKey, ledgerPath, matchRun, passedOn, readLedger, record } from '../desk/bin/local-gate.mjs';
+import { createVerify, generateKeyPairSync } from 'node:crypto';
+import { CONTEXT, DESCRIPTION_MAX, STATUS_PERMISSIONS, attest, attestedSuites, decide, describe, gateItems, itemKey, ledgerPath, matchRun, passedOn, postStatus, readLedger, record, revoke, statusToken } from '../desk/bin/local-gate.mjs';
+import { API, ID_ITEM, KEY_ITEM } from '../desk/bin/mirror/app-token.mjs';
 import { checkRow, ROWS } from '../desk/bin/config-schema.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -172,31 +174,110 @@ writeFileSync(join(R, 'f.txt'), 'f\n'); git(R, 'add', 'f.txt'); git(R, 'commit',
 const head = git(R, 'rev-parse', 'HEAD').stdout.trim();
 record(ledgerPath(R), { tree: tree(), key: '.: sh web.sh', at: 'now' });
 record(ledgerPath(R), { tree: tree(), key: 'sub: sh tc.sh', at: 'now' });
+// ---- DS-1693: the status is posted as desk's GitHub App ---------------------------------------------
+// A stub GitHub API in the shapes of GitHub's REST reference (GET /repos/{owner}/{repo}/installation 200
+// with an Installation, POST /app/installations/{id}/access_tokens 201 with token, expires_at,
+// permissions and repositories, POST /repos/{owner}/{repo}/statuses/{sha} 201 with the status and its
+// creator), which checks each JWT against the public half of a key made here, and a stub Keychain.
+const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const KEYS = { [ID_ITEM]: '6024934', [KEY_ITEM]: Buffer.from(privateKey.export({ type: 'pkcs8', format: 'pem' })).toString('base64') };
+const keyring = (items) => (item) => (items[item] ? { value: items[item] } : { value: null, why: `no ${item} item in the Keychain` });
+const TOKEN = 'ghs_statusTokenNeverLogged0123456789';
+function appApi({ installed = true, mint = null } = {}) {
+  const g = { calls: [], statuses: [] };
+  const jwtOk = (bearer) => { const [h, p, s] = String(bearer).split('.'); return !!s && createVerify('RSA-SHA256').update(`${h}.${p}`).verify(publicKey, Buffer.from(s, 'base64url')); };
+  g.http = ({ method, url, bearer, body = null }) => {
+    const path = url.slice(API.length);
+    g.calls.push({ method, path, jwt: jwtOk(bearer), bearer, body });
+    if (method === 'GET' && path === '/repos/acme/widgets/installation') return installed && jwtOk(bearer) ? { status: 200, json: { id: 11, app_id: 6024934, account: { login: 'acme' } } } : { status: 404, json: { message: 'Not Found' } };
+    if (method === 'POST' && path === '/app/installations/11/access_tokens' && jwtOk(bearer)) {
+      return mint ?? { status: 201, json: { token: TOKEN, expires_at: new Date(Date.now() + 3600e3).toISOString(), permissions: { ...body.permissions, metadata: 'read' }, repository_selection: 'selected', repositories: body.repositories.map((name) => ({ name, full_name: `acme/${name}` })) } };
+    }
+    const st = /^\/repos\/acme\/widgets\/statuses\/([0-9a-f]{40})$/.exec(path);
+    if (method === 'POST' && st && bearer === TOKEN) {
+      g.statuses.push({ sha: st[1], ...body, creator: { login: 'desk-app[bot]', type: 'Bot' } });
+      return { status: 201, json: { ...body, creator: { login: 'desk-app[bot]', type: 'Bot' } } };
+    }
+    if (method === 'DELETE' && path === '/installation/token') return { status: 204, json: null };
+    return { status: 401, json: { message: 'Bad credentials' } };
+  };
+  return g;
+}
+{
+  const g = appApi();
+  const m = statusToken('acme/widgets', { read: keyring(KEYS), http: g.http });
+  const [inst, mint] = g.calls;
+  t('DS-1693 AC3 the token is minted with a JWT the App\'s key signed, for the repo\'s installation', [m.token, inst.method, inst.path, inst.jwt, mint.method, mint.path, mint.jwt], [TOKEN, 'GET', '/repos/acme/widgets/installation', true, 'POST', '/app/installations/11/access_tokens', true]);
+  t('DS-1693 AC3 it asks for the one repo with statuses write only', mint.body, { repositories: ['widgets'], permissions: { statuses: 'write' } });
+  t('DS-1693 AC3 STATUS_PERMISSIONS is statuses write alone', STATUS_PERMISSIONS, { statuses: 'write' });
+  t('DS-1693 the post goes to the commit with the App token as its bearer', [postStatus('acme/widgets', 'a'.repeat(40), { context: CONTEXT, state: 'success', description: 'd' }, TOKEN, { http: g.http }), g.statuses[0]?.creator.type], [{ ok: true }, 'Bot']);
+}
+{
+  const no = statusToken('acme/widgets', { read: keyring({}), http: () => { throw new Error('no call expected'); } });
+  t('DS-1693 AC2 no App key on the machine: no token, and why', no, { why: `desk's GitHub App is unavailable: no ${ID_ITEM} item in the Keychain` });
+  t('DS-1693 AC2 the App not installed on the repo: no token, and why', statusToken('acme/widgets', { read: keyring(KEYS), http: appApi({ installed: false }).http }).why, `desk's GitHub App is not installed on acme/widgets`);
+  const lacks = statusToken('acme/widgets', { read: keyring(KEYS), http: appApi({ mint: { status: 422, json: { message: 'The permissions requested are not granted to this installation.' } } }).http });
+  t('DS-1693 AC2 an App without statuses write: no token, and why', /could not mint a statuses token for acme\/widgets \(HTTP 422 .*"Commit statuses: write"/.test(lacks.why ?? ''), true);
+  const g = appApi({ mint: { status: 201, json: { token: TOKEN, expires_at: new Date(Date.now() + 3600e3).toISOString(), permissions: { statuses: 'write', contents: 'write' }, repositories: [{ name: 'widgets' }] } } });
+  const wide = statusToken('acme/widgets', { read: keyring(KEYS), http: g.http });
+  t('DS-1693 AC3 a token GitHub minted wider than asked is revoked unused', [wide.token ?? null, /not scoped to acme\/widgets/.test(wide.why), g.calls.at(-1).method, g.calls.at(-1).path, g.calls.at(-1).bearer === TOKEN], [null, true, 'DELETE', '/installation/token', true]);
+  t('DS-1693 a repo that is not owner/name mints nothing', !!statusToken('/tmp/origin.git', { read: keyring(KEYS), http: () => { throw new Error('no call expected'); } }).why, true);
+}
+
 const ghCalls = [];
 const gh = (a) => { ghCalls.push(a); return a[0] === 'pr' ? { status: 0, stdout: 'main\n', stderr: '' } : { status: 0, stdout: '', stderr: '' }; };
 const said = [];
 const gitR = (a) => git(R, ...a);
-const run = async (config) => { process.env.DESK_CONFIG = config; ghCalls.length = 0; said.length = 0; return attest({ branch: 'feat', repo: 'acme/widgets', cwd: R, say: (l) => said.push(l), git: gitR, gh }); };
+let api = appApi();
+const asApp = (read = keyring(KEYS)) => ({ token: (repo) => statusToken(repo, { read, http: api.http }), post: (repo, sha, s, tok) => postStatus(repo, sha, s, tok, { http: api.http }) });
+let app = asApp();
+const run = async (config) => { process.env.DESK_CONFIG = config; ghCalls.length = 0; said.length = 0; return attest({ branch: 'feat', repo: 'acme/widgets', cwd: R, say: (l) => said.push(l), git: gitR, gh, app }); };
 
 let res = await run(GATED);
-const post = ghCalls.find((a) => a[0] === 'api');
+const post = api.statuses[0];
 t('attest pushes the head to the gate ref first', [res.ref, git(O, 'rev-parse', `refs/desk/gate/${head}`).stdout.trim()], [`refs/desk/gate/${head}`, head]);
-t('attest posts the status with gh api', post?.slice(0, 3), ['api', '-X', 'POST']);
-t('attest posts to the head commit, context desk/local-gate, state success', [post?.[3], post?.includes(`context=${CONTEXT}`), post?.includes('state=success')], [`repos/acme/widgets/statuses/${head}`, true, true]);
-t('attest describes the head tree and its suites', post?.find((x) => x.startsWith('description=')), `description=tree=${tree()} suites=typecheck,web`);
+t('DS-1693 AC1 attest posts the status as desk\'s App, never with gh', [api.statuses.length, post?.creator.login, ghCalls.some((a) => a[0] === 'api')], [1, 'desk-app[bot]', false]);
+t('attest posts to the head commit, context desk/local-gate, state success', [post?.sha, post?.context, post?.state], [head, CONTEXT, 'success']);
+t('attest describes the head tree and its suites', post?.description, `tree=${tree()} suites=typecheck,web`);
+t('DS-1693 AC3 the token is in no line attest says', said.some((l) => l.includes(TOKEN)), false);
+const grepToken = (dir) => spawnSync('grep', ['-rl', TOKEN, dir], { encoding: 'utf8' }).stdout.trim();
+t('DS-1693 AC3 the token is in no file in the repo, its git directory or the origin', [grepToken(R), grepToken(O)], ['', '']);
 const { after } = await import('../desk/bin/local-gate.mjs');
 after(res, { cwd: R, git: gitR, say: (l) => said.push(l) });
 t('after the push the gate ref is deleted', git(O, 'rev-parse', '-q', '--verify', `refs/desk/gate/${head}`).status !== 0, true);
 
+// AC2: no App key, so no token: nothing posted, no gate ref, and why. push-retry carries on (below).
+api = appApi(); app = asApp(keyring({}));
+res = await run(GATED);
+t('DS-1693 AC2 attest with no App token posts nothing and pushes no gate ref', [res, api.calls.length, ghCalls.some((a) => a[0] === 'api'), git(O, 'rev-parse', '-q', '--verify', `refs/desk/gate/${head}`).status !== 0], [{}, 0, false, true]);
+t('DS-1693 AC2 and says why', said.some((l) => l.startsWith(`local-gate: not attesting ${head.slice(0, 9)}: desk's GitHub App is unavailable: no ${ID_ITEM} item`) && l.endsWith('CI runs every suite')), true);
+// A post GitHub refuses keeps the gate ref for after() and says why.
+api = appApi(); app = { ...asApp(), post: () => ({ why: 'HTTP 403 Resource not accessible by integration' }) };
+res = await run(GATED);
+t('a refused post is said, and after() still has the ref to delete', [res.ref, said.some((l) => /could not post desk\/local-gate .* as desk's GitHub App \(HTTP 403/.test(l))], [`refs/desk/gate/${head}`, true]);
+after(res, { cwd: R, git: gitR, say: (l) => said.push(l) });
+app = asApp();
+
+// revoke posts as the App too, and posts nothing without its token.
+{
+  api = appApi(); const lines = [];
+  const code = revoke({ repo: 'acme/widgets', sha: head, state: 'failure', say: (l) => lines.push(l), app: asApp() });
+  t('DS-1693 AC1 revoke posts a newer failure as desk\'s App', [code, api.statuses.map((s) => [s.sha, s.context, s.state, s.creator.login])], [0, [[head, CONTEXT, 'failure', 'desk-app[bot]']]]);
+  api = appApi(); lines.length = 0;
+  const none = revoke({ repo: 'acme/widgets', sha: head, state: 'failure', say: (l) => lines.push(l), app: asApp(keyring({})) });
+  t('DS-1693 AC2 revoke with no App token posts nothing, says why, and exits 1', [none, api.statuses.length, /^local-gate: not revoking .*no desk-github-app-id item/.test(lines[0] ?? '')], [1, 0, true]);
+}
+
 // The base moved on: the head does not contain its tip.
 git(R, 'checkout', '-q', 'main'); writeFileSync(join(R, 'm.txt'), 'm\n'); git(R, 'add', 'm.txt'); git(R, 'commit', '-q', '-m', 'm'); git(R, 'push', '-q', 'origin', 'main'); git(R, 'checkout', '-q', 'feat');
+api = appApi(); app = asApp();
 res = await run(GATED);
-t('the base-tip check: a base that moved on attests nothing', [res.ref ?? null, ghCalls.some((a) => a[0] === 'api'), said.some((l) => /does not contain main's tip/.test(l))], [null, false, true]);
+t('the base-tip check: a base that moved on attests nothing', [res.ref ?? null, api.calls.length, said.some((l) => /does not contain main's tip/.test(l))], [null, 0, true]);
 t('the base-tip check: no gate ref is pushed', git(O, 'rev-parse', '-q', '--verify', `refs/desk/gate/${head}`).status !== 0, true);
 
 for (const [label, config] of [['no row', cfg(null)], ['none', cfg('`none`')]]) {
   res = await run(config);
-  t(`a repo with ${label}: attest does nothing and says nothing`, [res, ghCalls.length, said.length], [{}, 0, 0]);
+  t(`a repo with ${label}: attest does nothing and says nothing`, [res, ghCalls.length, said.length, api.calls.length], [{}, 0, 0, 0]);
 }
 
 // The push-retry CLI path takes the same gate: a repo with no row pushes exactly as before. gh is a

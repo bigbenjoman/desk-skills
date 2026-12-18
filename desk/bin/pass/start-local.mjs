@@ -26,6 +26,12 @@ import {
   lastReviewAt,
   newDecisions,
 } from '../decisions-change.mjs';
+import { CONVERSATION_HOLD } from '../desk-q-model.mjs';
+import { claimLock } from '../desk-ui-sessions.mjs';
+import {
+  lock as takeLock,
+  unlock as dropLock,
+} from '../dir-lock.mjs';
 import {
   EMPTY_STAGES,
   fixBrief,
@@ -46,6 +52,7 @@ import {
   copyFixtures,
   worktreeHead,
 } from '../live-read.mjs';
+import { offRetiredFallback, retiredFallbacks } from '../logins.mjs';
 import { parseSetupSteps } from '../pass-metrics.mjs';
 import { remoteHung } from '../remote-git.mjs';
 import {
@@ -58,6 +65,7 @@ import { endpointStartWhy } from '../worker-endpoint.mjs';
 import {
   BUDGET_RESUME_USD,
   fromCloudPr,
+  keysOf,
   reviewOnlyTry,
 } from './shared.mjs';
 import { whyOf } from './spawn-loop.mjs';
@@ -89,7 +97,7 @@ import { join } from 'node:path';
 // instruction to commit, push and finish its stage, not counted either; the advance step parks a
 // second stop in that session.
 export async function resumeKilled(ctx, t) {
-  const { state: STATE, dry: DRY, bin: BIN, main: MAIN, inherits: INHERITS, E, RESUME, freePort, leaseToWorker, logPreflight, loginDirOf, markFailed, memHeld, q, rebootReady, recordRunning, report, resumeRefusal, reviewKeys, runningKeys, sayWait, shOut, spawnRefusal, textModel, fixStarted } = ctx;
+  const { state: STATE, dry: DRY, bin: BIN, main: MAIN, inherits: INHERITS, E, RESUME, freePort, leaseToWorker, logPreflight, loginDirOf, markFailed, memHeld, q, rebootReady, recordRunning, recordUnlessTalk, report, resumeRefusal, reviewKeys, runningKeys, sayWait, shOut, spawnRefusal, textModel, fixStarted } = ctx;
   const usage = t.resume === 'usage';
   const maint = t.resume === 'maintenance';
   const budget = t.resume === 'budget';
@@ -114,6 +122,15 @@ export async function resumeKilled(ctx, t) {
   if (!t.worktree || !existsSync(t.worktree)) return fail(`its worktree ${t.worktree ?? '(none recorded)'} is gone. Requeue it for a fresh worker with queue.mjs requeue ${t.key}`);
   const loginDir = loginDirOf(t);
   const login = loginOf(loginDir);
+  // A session an older desk started on a Claude fallback login is never resumed there, unless that login
+  // is this repo's subscription. The usage-limit step requeues one paused at a limit as a fresh session; any other parks.
+  if (offRetiredFallback(retiredFallbacks(ctx.subs ?? {}), t, login, ctx.REPO_LOGIN)) {
+    const line = `${ended}: its session lives on login ${login.name}, which desk used as a Claude fallback and no longer uses, so it was not resumed. Requeue it with queue.mjs requeue ${t.key}, which starts a fresh session on this repo's subscription`;
+    q('set', t.key, 'resume=null');
+    q('park', t.key, line);
+    report.parked.push(`${t.key}: ${line}`);
+    return undefined;
+  }
   // A session started on an OpenCode Go subscription (start-login.mjs goPick) resumes on that
   // subscription's key file and model, whatever the repo codes on now, and needs no Claude sign-in.
   const go = t.login?.go ?? null;
@@ -139,7 +156,7 @@ export async function resumeKilled(ctx, t) {
     ...(t.finder_fallback ? { AUTOPILOT_FINDER_FALLBACK: t.finder_fallback } : {}), ...loginVars(ctx, loginDir), ...handoffPctEnv(t) };
   const pre = preflight(ctx,t.key, t.worktree, workerEnv);
   if (pre.limit) {
-    if (preflightHitLimit(ctx,t, pre.cost, login)) report.paused.push(`${t.key}: its preflight was refused at the usage limit on its own login ${login.name}, so it waits for that login`);
+    preflightHitLimit(ctx, t, pre.cost, login);
     return undefined;
   }
   if (pre.failure) {
@@ -174,9 +191,9 @@ export async function resumeKilled(ctx, t) {
   // How it was resumed, keyed by its round's start in the log, so a resume claude refuses to start (an
   // environment outage, pass/advance.mjs) goes back to wait to resume as it was.
   const logBytes = existsSync(log) ? statSync(log).size : 0;
-  if (!recordRunning(t.key, ['resume=null', `resumes=${n}`, `port=${port}`, 'idle_passes=0', `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`, ...(boot ? ['reboot_stop_at=null'] : []), ...fixStarted(t),
+  if (recordUnlessTalk(t.key, t.worktree, () => recordRunning(t.key, ['resume=null', `resumes=${n}`, `port=${port}`, 'idle_passes=0', `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`, ...(boot ? ['reboot_stop_at=null'] : []), ...fixStarted(t),
     `log_bytes=${logBytes}`, `resumed_as=${JSON.stringify({ resume: t.resume ?? null, resumes: t.resumes ?? null, log_bytes: logBytes })}`],
-  'no worker was resumed; it waits to resume on the next pass')) return undefined;
+  'no worker was resumed; it waits to resume on the next pass')) !== true) return undefined;
   const spawned = shOut('bash', [join(BIN, 'spawn-worker.sh'), t.key, t.worktree, t.session_id, ...(existsSync(briefPath) ? [briefPath] : [])], {
     cwd: MAIN,
     // A fix try resumed is still a task worker, which never hands off (spawn-worker.sh's DESK_HANDOFF_FILE).
@@ -224,6 +241,16 @@ function clearedBrief(t, wt) {
       'so that result is stale and is not given to you. Park asking for it again if you still need it at your new head.\n';
   }
   return `## What cleared your last park\n\n${parked}A pass found it settled: ${t.cleared.what}. Carry on from that result, and do not ask for it again.\n`;
+}
+
+// A ticket whose blockers hold only its merge (merge_after) is built now: the merge driver holds its PR.
+export function mergeGateBrief(t) {
+  const keys = keysOf(t.merge_after);
+  if (!keys.length || t.cleared?.tail) return '';
+  const k = keys.join(', ');
+  const one = keys.length === 1;
+  return `## Your merge is held, not your build\n\n${k} ${one ? 'holds' : 'hold'} only this ticket's merge: the merge driver holds your PR until ${one ? 'it is' : 'they are'} Done. ` +
+    `Build, verify and open your PR now, as for any ticket. Never park because ${k} ${one ? 'is' : 'are'} not done yet: that leaves the change unbuilt until ${one ? 'it closes' : 'they close'}.\n`;
 }
 
 // The worktree's own per-ticket database (setup-worktree.sh's `database=` line, every app's joined by
@@ -279,6 +306,7 @@ export function writeBrief(ctx, t, wt, handoff = '', { notes = !handoff, setup =
     fixBrief(t, reviewRun()),
     baselineBrief(),
     triageBrief(t),
+    mergeGateBrief(t),
     migrateFailed && `## Your database did not migrate\n\nSetup could not apply migrations to ${migrateFailed} (with an app per database, a failed seed counts too), so it is empty or partial. The output is in ${join(wt, '.desk-migrate.log')}. ` +
       'Read it and run §4 Database migrate (and §4 Seed, where a seed failed) yourself, for the database that failed only, before trusting anything that needs data; if it still fails, say so rather than reporting a data-dependent check as passed.\n',
     !migrateFailed && databaseBrief(E, database),
@@ -373,6 +401,20 @@ export function refreshTicketFile(ctx, t) {
   return told(what, `; ticket file ${r.text === old ? 'checked against' : 'refreshed from'} issue #${n}, updated ${issue.updatedAt ?? stamp.out.trim()}${what ? `: ${what}` : ''}`);
 }
 
+// A design park read the ticket file, which is refreshed from its GitHub issue only when a worker
+// starts: it is refreshed now (refreshTicketFile, which leaves an unfinished fix try's alone). -> the
+// refresh where the issue changed the file, so setup reads the new text on the next pass rather than
+// park on the old; null where it did not, or where the refresh threw (an unwritable ticket file), so
+// the ticket parks as before rather than stop the pass.
+export function refreshDesignPark(ctx, t) {
+  const file = join(ctx.state, 'tickets', `${t.key}.md`);
+  const read = () => { try { return existsSync(file) ? readFileSync(file, 'utf8') : null; } catch { return null; } };
+  const before = read();
+  let refreshed = null;
+  try { refreshed = refreshTicketFile(ctx, t); } catch { refreshed = null; }
+  return refreshed && read() !== before ? refreshed : null;
+}
+
 // A spawn that started has told its session what the refresh changed: clear what was kept for it.
 export function refreshDelivered(ctx, t, refreshed) {
   const { dry: DRY, q } = ctx;
@@ -412,7 +454,7 @@ export function decisionsRestart(ctx, t, { resumable = true } = {}) {
 // on the same branch, starting at the stage it named with the handoff briefing in its first message.
 // Its log starts as a round of its own, so the batch report adds every session's tokens and cost.
 export async function spawnHandoff(ctx, t, pick) {
-  const { state: STATE, dry: DRY, bin: BIN, main: MAIN, DEFAULT_BRANCH, E, actedOn, fixStarted, freePort, handoffMemHeld, handoffPr, handoffStart, leaseToWorker, logPreflight, markFailed, memHeld, models, preflightStart, q, recordRunning, report, reviewKeys, runningKeys, sayWait, shOut, spawnRefusal, startModel, textModel, tierFor } = ctx;
+  const { state: STATE, dry: DRY, bin: BIN, main: MAIN, DEFAULT_BRANCH, E, actedOn, fixStarted, freePort, handoffMemHeld, handoffPr, handoffStart, leaseToWorker, logPreflight, markFailed, memHeld, models, preflightStart, q, recordRunning, recordUnlessTalk, report, reviewKeys, runningKeys, sayWait, shOut, spawnRefusal, startModel, textModel, tierFor } = ctx;
   const parkIt = (why) => { q('set', t.key, 'handoff=null'); q('park', t.key, why); report.parked.push(`${t.key}: ${why}`); };
   const { stage: handedTo, refused } = handoffStart(t);
   if (refused) return parkIt(refused);
@@ -447,8 +489,7 @@ export async function spawnHandoff(ctx, t, pick) {
   const fail = (why) => {
     markFailed(t.key, `handed off to Stage ${stage}, and the new session could not be spawned: ${why}`, { sets: ['handoff=null', 'session_id=null', 'port=null', 'spawn_failed=true'] });
   };
-  // Refused on the default, with new work moved to the fallback: the handoff starts there instead
-  // (limitPreflight); refused on every login it tried, it waits.
+  // Refused at the usage limit, it waits (limitPreflight).
   const started = limitPreflight(ctx, t.key, pick, (vars) => preflightStart(t, t.worktree, workerEnv = { ...baseEnv, ...vars, ...handoffPctEnv(t) }, base, drawn?.text));
   if (started.wait) return undefined;
   ({ pick } = started);
@@ -464,11 +505,15 @@ export async function spawnHandoff(ctx, t, pick) {
   if (memWhy) { logPreflight(t.key, pre.cost); handoffMemHeld.set(t.key, memWhy); sayWait('slot', `${t.key}: ${memWhy}; the handoff waits for the next pass`); return undefined; }
   const sid = E.uuid();
   const port = await freePort(t);
-  E.rotateRound(t.key);
-  const logBytes = logPreflight(t.key, pre.cost);
-  if (!recordRunning(t.key, [`session_id=${sid}`, `stage=${stage}`, `port=${port}`, `log_bytes=${logBytes}`, 'idle_passes=0',
-    'handoff=null', 'last_round=null', 'cleared=null', ...(t.lock_resume ? ['lock_resume=null'] : []), 'spawn_failed=null', `model_tier=${models.off ? 'null' : tier}`, `model=${model || 'default'}`, `model_fallback=${pre.fellBack ?? 'null'}`, `finder_fallback=${pre.finderFellBack ?? 'null'}`, `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`, pick.row, 'resume=null', 'resume_why=null', 'resumes=null', 'resume_limits=null', 'budget_resumed=null', 'usage_paused=null', 'reboot_stops=null', 'reboot_stop_at=null', ...fixStarted(t)],
-  `no Stage ${stage} session was started; the handoff waits for the next pass`)) return undefined;
+  const recorded = recordUnlessTalk(t.key, t.worktree, () => {
+    E.rotateRound(t.key);
+    const logBytes = logPreflight(t.key, pre.cost);
+    return recordRunning(t.key, [`session_id=${sid}`, `stage=${stage}`, `port=${port}`, `log_bytes=${logBytes}`, 'idle_passes=0',
+      'handoff=null', 'last_round=null', 'cleared=null', ...(t.lock_resume ? ['lock_resume=null'] : []), 'spawn_failed=null', `model_tier=${models.off ? 'null' : tier}`, `model=${model || 'default'}`, `model_fallback=${pre.fellBack ?? 'null'}`, `finder_fallback=${pre.finderFellBack ?? 'null'}`, `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`, pick.row, 'resume=null', 'resume_why=null', 'resumes=null', 'resume_limits=null', 'budget_resumed=null', 'usage_paused=null', 'reboot_stops=null', 'reboot_stop_at=null', ...fixStarted(t)],
+    `no Stage ${stage} session was started; the handoff waits for the next pass`);
+  });
+  if (recorded === 'held') logPreflight(t.key, pre.cost);
+  if (recorded !== true) return undefined;
   const spawned = shOut('bash', [join(BIN, 'spawn-worker.sh'), t.key, t.worktree, sid, briefPath], {
     cwd: MAIN,
     env: { ...process.env, ...workerEnv, AUTOPILOT_PORT: String(port), AUTOPILOT_START_STAGE: stage, ...(DRY ? { AUTOPILOT_DRY_RUN: '1' } : {}) },
@@ -486,11 +531,12 @@ export async function spawnHandoff(ctx, t, pick) {
 }
 
 // A local spawn's worktree, set up by setup-worktree.sh for decideSpawn's `setup` action: { wt, kept,
-// renamed, hung } where origin was found hung before it ran, else { wt, kept, renamed, ok, exitOk, out,
+// renamed, hung } where origin was found hung before it ran, { wt, kept, renamed, held } where a Desk
+// conversation holds, or may hold, the worktree (held the why), else { wt, kept, renamed, ok, exitOk, out,
 // retried }. `ok` is the verdict, never the directory's existence: setup-worktree.sh removes a
 // worktree it could not finish, and a half-built one must not get a worker.
 export function setUpWorktree(ctx, t) {
-  const { state: STATE, bin: BIN, main: MAIN, E, SETUP_FETCH_S, WORKTREES, lastLine, lateTips, q, report, setupTimes, shOut } = ctx;
+  const { state: STATE, bin: BIN, main: MAIN, E, SETUP_FETCH_S, WORKTREES, claimCause, conversationHold, userHold, holdForTalk, lastLine, lateTips, q, report, setupTimes, shOut } = ctx;
   const wt = join(WORKTREES, t.key);
   // Read before setup-worktree.sh, which makes a worktree that is not there: a round left in one the
   // requeue removed for a fresh branch is not resumed.
@@ -517,17 +563,34 @@ export function setUpWorktree(ctx, t) {
   const runSetup = () => shOut('bash', [join(BIN, 'setup-worktree.sh'), '--for-worker', t.key, t.branch], { cwd: MAIN, env: { ...process.env, DESK_GIT_FETCH_TIMEOUT_S: SETUP_FETCH_S, ...fromOrigin } });
   if (remoteHung()) return { wt, kept, renamed, hung: remoteHung() };
   const setUp = (r) => r.ok && [...r.out.matchAll(/\[setup-worktree\] worktree=(.+)/g)].pop()?.[1]?.trim() === wt && existsSync(wt);
-  let setupRun = runSetup();
-  // A remote-tracking ref that moved under setup's fetch is stale, not broken: re-fetch it and retry once.
-  const staleRef = !setUp(setupRun) && setupRun.out.match(/cannot lock ref '(refs\/remotes\/([^/']+)\/[^']+)'/);
-  let retried = '';
-  if (staleRef) {
-    const first = whyOf(setupRun.out);
-    const refetch = shOut('git', ['-C', MAIN, 'fetch', '--prune', staleRef[2]]);
-    setupRun = runSetup();
-    retried = `first try: ${first}; re-fetched ${staleRef[2]}${refetch.ok ? '' : ` (that fetch failed: ${lastLine(refetch.out)})`} and retried once: `;
-    if (setUp(setupRun)) report.recovered.push(`${t.key}: worktree setup could not lock the stale ref ${staleRef[1]}; re-fetched ${staleRef[2]} and the retry set it up`);
+  // Setup writes in the worktree: it makes one, or finishes one after a killed run (its incomplete
+  // marker) and removes it again when it fails, and re-syncs a kept one's settings, agents and
+  // migrations. So the worktree's claim lock is held while it runs: a Desk conversation started
+  // meanwhile works in a copy (desk-ui worktreeClaim). A conversation already in a kept one holds it,
+  // and so does a skill desk-ui started there since the spawn loop's check (a process working in it, or
+  // one opened in Terminal whose shell has not got there yet): nothing is set up until it ends.
+  const claim = claimLock(E.HOME, wt);
+  let talk = null, talkCause = 'step';
+  try { takeLock(claim); } catch (e) { talk = `${CONVERSATION_HOLD} ${wt}, or may: its claim lock is held (${e.message})`; talkCause = claimCause(e); }
+  if (!talk && kept) talk = conversationHold(wt) ?? userHold(wt, { fresh: true });
+  if (talk) {
+    dropLock(claim);
+    holdForTalk(t.key, talk, talkCause);
+    return { wt, kept, renamed, held: talk };
   }
+  let setupRun, retried = '';
+  try {
+    setupRun = runSetup();
+    // A remote-tracking ref that moved under setup's fetch is stale, not broken: re-fetch it and retry once.
+    const staleRef = !setUp(setupRun) && setupRun.out.match(/cannot lock ref '(refs\/remotes\/([^/']+)\/[^']+)'/);
+    if (staleRef) {
+      const first = whyOf(setupRun.out);
+      const refetch = shOut('git', ['-C', MAIN, 'fetch', '--prune', staleRef[2]]);
+      setupRun = runSetup();
+      retried = `first try: ${first}; re-fetched ${staleRef[2]}${refetch.ok ? '' : ` (that fetch failed: ${lastLine(refetch.out)})`} and retried once: `;
+      if (setUp(setupRun)) report.recovered.push(`${t.key}: worktree setup could not lock the stale ref ${staleRef[1]}; re-fetched ${staleRef[2]} and the retry set it up`);
+    }
+  } finally { dropLock(claim); }
   const ok = setUp(setupRun);
   // A fix try's local worker replacing a cloud session given up on starts from origin's tip of the PR's
   // branch, read against the head that session was given up at (lateCloudPush), once spawn-worker.sh has

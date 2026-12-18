@@ -1,0 +1,376 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::LanguageExtensions
+Description: GitHub relay. Verifies GitHub App webhooks and publishes trimmed hints, fanned out to one SQS queue per machine.
+
+# Deployed by hand, in the account and region of the CI runners:
+#   1. Store the GitHub App's webhook secret in Secrets Manager as a plain string; its ARN is WebhookSecretArn.
+#   2. Set up IAM Roles Anywhere: a trust anchor (TrustAnchorArn), and one certificate per machine whose
+#      subject CN is that machine's name in Machines.
+#   3. aws cloudformation deploy --template-file infra/github-relay/relay.yaml --stack-name github-relay
+#        --capabilities CAPABILITY_IAM CAPABILITY_AUTO_EXPAND --parameter-overrides ...
+#   4. Point the App's webhook at the WebhookUrl output, with the same secret, subscribed to the events
+#      below (issues, and the mirror's list of ci-main-red issues, need the App's Issues read
+#      permission), and subscribe to AlarmTopicArn.
+#   5. On each machine, aws_signing_helper with its Profile and Role outputs, and its QueueUrl output as the
+#      machine profile's github-relay-queue row.
+#
+# A hint is one JSON message, with no body or comment text:
+#   { delivery, event, action, repo, installation, prs, head_sha, check, conclusion, ref, after,
+#     default_branch, merged, merge_commit, at }
+# published for check_run and check_suite completed, status, pull_request, pull_request_review,
+# pull_request_review_comment, pull_request_review_thread, issue_comment on a pull request (its number
+# in prs), issues (the repo alone), and a push to the default branch; and
+# { event: heartbeat, at } every 5 minutes. Each carries the message attributes event and, but for the
+# heartbeat, repo, which each machine queue's filter matches.
+
+Parameters:
+  WebhookSecretArn:
+    Type: String
+    Description: ARN of the Secrets Manager secret holding the GitHub App webhook secret.
+  Machines:
+    Type: CommaDelimitedList
+    Description: One queue per machine. Letters and digits only, each the CN of that machine's Roles Anywhere certificate.
+  Repos:
+    Type: CommaDelimitedList
+    Description: The repos (owner/name) whose hints the machine queues accept.
+  TrustAnchorArn:
+    Type: String
+    Description: ARN of the IAM Roles Anywhere trust anchor the machine certificates chain to.
+
+Resources:
+  HintTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub '${AWS::StackName}-hints'
+
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub '${AWS::StackName}-alarms'
+
+  RelayLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-relay'
+      RetentionInDays: 14
+
+  RelayRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: relay
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: sns:Publish
+                Resource: !Ref HintTopic
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref WebhookSecretArn
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !GetAtt RelayLogGroup.Arn
+
+  RelayFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-relay'
+      Runtime: nodejs22.x
+      Architectures:
+        - arm64
+      Handler: index.handler
+      MemorySize: 128
+      Timeout: 10
+      ReservedConcurrentExecutions: 5
+      Role: !GetAtt RelayRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref RelayLogGroup
+      Environment:
+        Variables:
+          TOPIC_ARN: !Ref HintTopic
+          SECRET_ARN: !Ref WebhookSecretArn
+      Code:
+        ZipFile: |
+          const crypto = require('node:crypto');
+          const { SNSClient, PublishCommand } = require('@aws-sdk/client-sns');
+          const { SecretsManagerClient, GetSecretValueCommand } = require('@aws-sdk/client-secrets-manager');
+          const sns = new SNSClient({});
+          const sm = new SecretsManagerClient({});
+          const load = () => {
+            const p = sm.send(new GetSecretValueCommand({ SecretId: process.env.SECRET_ARN })).then((r) => {
+              if (!r.SecretString) throw new Error('empty webhook secret');
+              return r.SecretString;
+            });
+            p.catch(() => {});
+            return p;
+          };
+          let secret = load();
+          const key = () => secret.catch((e) => { secret = load(); throw e; });
+          const str = (v) => (typeof v === 'string' && v ? v : null);
+          const nums = (a) => (Array.isArray(a) ? a.map((x) => x && x.number).filter(Number.isInteger) : []);
+          const reply = (statusCode, body = '') => ({ statusCode, body });
+          function signed(k, raw, header) {
+            if (typeof header !== 'string' || !header.startsWith('sha256=')) return false;
+            const got = Buffer.from(header.slice(7), 'hex');
+            const want = crypto.createHmac('sha256', k).update(raw).digest();
+            return got.length === want.length && crypto.timingSafeEqual(got, want);
+          }
+          function hintOf(event, delivery, p, at) {
+            const repo = str(p && p.repository && p.repository.full_name);
+            if (!repo) return null;
+            const inst = p.installation && p.installation.id;
+            const h = { delivery, event, action: str(p.action), repo, installation: Number.isInteger(inst) ? inst : null,
+              prs: [], head_sha: null, check: null, conclusion: null, ref: null, after: null, default_branch: null,
+              merged: null, merge_commit: null, at };
+            const pr = p.pull_request;
+            switch (event) {
+              case 'check_run':
+              case 'check_suite': {
+                const c = p[event];
+                if (p.action !== 'completed' || !c) return null;
+                return { ...h, prs: nums(c.pull_requests), head_sha: str(c.head_sha),
+                  check: str(event === 'check_run' ? c.name : c.app && c.app.name), conclusion: str(c.conclusion) };
+              }
+              case 'status':
+                return { ...h, head_sha: str(p.sha), check: str(p.context), conclusion: str(p.state) };
+              case 'pull_request':
+              case 'pull_request_review':
+              case 'pull_request_review_comment':
+              case 'pull_request_review_thread': {
+                if (!pr) return null;
+                const out = { ...h, prs: nums([pr]), head_sha: str(pr.head && pr.head.sha) };
+                if (event === 'pull_request' && p.action === 'closed') {
+                  out.merged = pr.merged === true;
+                  out.merge_commit = out.merged ? str(pr.merge_commit_sha) : null;
+                }
+                return out;
+              }
+              case 'issue_comment':
+                if (!p.issue || !p.issue.pull_request) return null;
+                return { ...h, prs: nums([p.issue]) };
+              case 'issues':
+                return p.issue ? h : null;
+              case 'push': {
+                const def = str(p.repository.default_branch);
+                if (!def || p.ref !== 'refs/heads/' + def) return null;
+                return { ...h, ref: p.ref, after: str(p.after), default_branch: def };
+              }
+            }
+            return null;
+          }
+          const attr = (v) => ({ DataType: 'String', StringValue: v });
+          const publish = (hint) => sns.send(new PublishCommand({
+            TopicArn: process.env.TOPIC_ARN,
+            Message: JSON.stringify(hint),
+            MessageAttributes: hint.repo ? { event: attr(hint.event), repo: attr(hint.repo) } : { event: attr(hint.event) },
+          }));
+          exports.handler = async (ev) => {
+            if (ev && ev.source === 'aws.events' && ev['detail-type'] === 'Scheduled Event') {
+              await publish({ event: 'heartbeat', at: new Date().toISOString() });
+              return { heartbeat: true };
+            }
+            const http = ev && ev.requestContext && ev.requestContext.http;
+            if (!http || http.method !== 'POST') return reply(405, 'POST only');
+            const hd = ev.headers || {};
+            const raw = Buffer.from(ev.body || '', ev.isBase64Encoded ? 'base64' : 'utf8');
+            if (!signed(await key(), raw, hd['x-hub-signature-256'])) return reply(401, 'bad signature');
+            let p;
+            try { p = JSON.parse(raw.toString('utf8')); } catch { return reply(400, 'body is not JSON'); }
+            const hint = hintOf(String(hd['x-github-event'] || ''), str(hd['x-github-delivery']), p, new Date().toISOString());
+            if (!hint) return reply(204);
+            await publish(hint);
+            return reply(202, 'published');
+          };
+
+  RelayUrl:
+    Type: AWS::Lambda::Url
+    Properties:
+      TargetFunctionArn: !GetAtt RelayFunction.Arn
+      AuthType: NONE
+
+  RelayUrlPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref RelayFunction
+      Action: lambda:InvokeFunctionUrl
+      Principal: '*'
+      FunctionUrlAuthType: NONE
+
+  RelayUrlInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref RelayFunction
+      Action: lambda:InvokeFunction
+      Principal: '*'
+      InvokedViaFunctionUrl: true
+
+  HeartbeatRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: Invokes the relay every 5 minutes to publish a heartbeat hint.
+      ScheduleExpression: rate(5 minutes)
+      State: ENABLED
+      Targets:
+        - Id: relay
+          Arn: !GetAtt RelayFunction.Arn
+
+  HeartbeatPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref RelayFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt HeartbeatRule.Arn
+
+  RelayErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The GitHub relay Lambda failed.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref RelayFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlarmTopic
+
+  Fn::ForEach::Machines:
+    - Machine
+    - !Ref Machines
+    - DeadLetter${Machine}:
+        Type: AWS::SQS::Queue
+        Properties:
+          QueueName: !Sub '${AWS::StackName}-${Machine}-dlq'
+          MessageRetentionPeriod: 1209600
+          SqsManagedSseEnabled: true
+
+      Queue${Machine}:
+        Type: AWS::SQS::Queue
+        Properties:
+          QueueName: !Sub '${AWS::StackName}-${Machine}'
+          MessageRetentionPeriod: 86400
+          ReceiveMessageWaitTimeSeconds: 20
+          SqsManagedSseEnabled: true
+          RedrivePolicy:
+            deadLetterTargetArn: !GetAtt [!Sub 'DeadLetter${Machine}', Arn]
+            maxReceiveCount: 5
+
+      QueuePolicy${Machine}:
+        Type: AWS::SQS::QueuePolicy
+        Properties:
+          Queues:
+            - !GetAtt [!Sub 'Queue${Machine}', QueueUrl]
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Principal:
+                  Service: sns.amazonaws.com
+                Action: sqs:SendMessage
+                Resource: !GetAtt [!Sub 'Queue${Machine}', Arn]
+                Condition:
+                  ArnEquals:
+                    aws:SourceArn: !Ref HintTopic
+
+      Subscription${Machine}:
+        Type: AWS::SNS::Subscription
+        Properties:
+          TopicArn: !Ref HintTopic
+          Protocol: sqs
+          Endpoint: !GetAtt [!Sub 'Queue${Machine}', Arn]
+          RawMessageDelivery: true
+          FilterPolicyScope: MessageAttributes
+          FilterPolicy:
+            $or:
+              - repo: !Ref Repos
+              - event:
+                  - heartbeat
+
+      QueueRole${Machine}:
+        Type: AWS::IAM::Role
+        Properties:
+          AssumeRolePolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Principal:
+                  Service: rolesanywhere.amazonaws.com
+                Action:
+                  - sts:AssumeRole
+                  - sts:TagSession
+                  - sts:SetSourceIdentity
+                Condition:
+                  ArnEquals:
+                    aws:SourceArn: !Ref TrustAnchorArn
+                  StringEquals:
+                    aws:PrincipalTag/x509Subject/CN: !Ref Machine
+          Policies:
+            - PolicyName: read-own-queue
+              PolicyDocument:
+                Version: '2012-10-17'
+                Statement:
+                  - Effect: Allow
+                    Action:
+                      - sqs:ReceiveMessage
+                      - sqs:DeleteMessage
+                      - sqs:GetQueueAttributes
+                    Resource: !GetAtt [!Sub 'Queue${Machine}', Arn]
+
+      Profile${Machine}:
+        Type: AWS::RolesAnywhere::Profile
+        Properties:
+          Name: !Sub '${AWS::StackName}-${Machine}'
+          Enabled: true
+          RoleArns:
+            - !GetAtt [!Sub 'QueueRole${Machine}', Arn]
+
+      DeadLetterAlarm${Machine}:
+        Type: AWS::CloudWatch::Alarm
+        Properties:
+          AlarmDescription: !Sub 'Hints for ${Machine} reached its dead-letter queue.'
+          Namespace: AWS/SQS
+          MetricName: ApproximateNumberOfMessagesVisible
+          Dimensions:
+            - Name: QueueName
+              Value: !GetAtt [!Sub 'DeadLetter${Machine}', QueueName]
+          Statistic: Maximum
+          Period: 300
+          EvaluationPeriods: 1
+          Threshold: 1
+          ComparisonOperator: GreaterThanOrEqualToThreshold
+          TreatMissingData: notBreaching
+          AlarmActions:
+            - !Ref AlarmTopic
+
+Outputs:
+  WebhookUrl:
+    Description: The GitHub App's webhook URL.
+    Value: !GetAtt RelayUrl.FunctionUrl
+  AlarmTopicArn:
+    Description: Subscribe to this topic for the relay's alarms.
+    Value: !Ref AlarmTopic
+  Fn::ForEach::MachineOutputs:
+    - Machine
+    - !Ref Machines
+    - QueueUrl${Machine}:
+        Value: !GetAtt [!Sub 'Queue${Machine}', QueueUrl]
+      Role${Machine}:
+        Value: !GetAtt [!Sub 'QueueRole${Machine}', Arn]
+      Profile${Machine}:
+        Value: !GetAtt [!Sub 'Profile${Machine}', ProfileArn]

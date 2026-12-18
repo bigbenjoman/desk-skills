@@ -3,7 +3,7 @@
 // table, each process's working directory, the slot leases with-lock.sh takes from the lease broker,
 // and the holder files it leaves in the lock dir.
 import { readFileSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { clipText } from './cut-text.mjs';
 import { psRows } from './desk-env.mjs';
@@ -11,23 +11,37 @@ import { since } from './gate.mjs';
 import { leaseDir, readStore, storeFile } from './leases.mjs';
 import { tilde } from './logins.mjs';
 
-// Every process's working directory, as [{pid, cmd, cwd}], read once: lsof, else Linux's /proc.
-// Null when neither can be read.
+// Every process's working directory, as [{pid, cmd, cwd}], read once (again with `fresh`, for a
+// long-running process): lsof, else Linux's /proc. Null when neither can be read.
 let CWDS;
-export function processCwds() {
-  if (CWDS !== undefined) return CWDS;
-  CWDS = null;
-  const r = spawnSync('lsof', ['-n', '-w', '-d', 'cwd', '-Fpcn'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-  if (!r.error) {
-    // lsof exits 1 when it could not read some process, which still leaves the rest.
-    CWDS = [];
-    let cur = null;
-    for (const l of (r.stdout ?? '').split('\n')) {
-      if (l[0] === 'p') { cur = { pid: Number(l.slice(1)), cmd: '' }; } else if (l[0] === 'c' && cur) cur.cmd = l.slice(1);
-      else if (l[0] === 'n' && cur) CWDS.push({ ...cur, cwd: l.slice(1) });
-    }
-    return CWDS;
+const LSOF = ['-n', '-w', '-d', 'cwd', '-Fpcn'];
+// lsof -Fpcn's answer as [{pid, cmd, cwd}]. lsof exits 1 when it could not read some process, which
+// still leaves the rest, so its exit is not read.
+function lsofCwds(stdout) {
+  const out = [];
+  let cur = null;
+  for (const l of String(stdout ?? '').split('\n')) {
+    if (l[0] === 'p') { cur = { pid: Number(l.slice(1)), cmd: '' }; } else if (l[0] === 'c' && cur) cur.cmd = l.slice(1);
+    else if (l[0] === 'n' && cur) out.push({ ...cur, cwd: l.slice(1) });
   }
+  return out;
+}
+// processCwds({ fresh: true }) without blocking the caller's thread while lsof reads the whole machine
+// (desk-ui's server, which polls it): lsof run as a child it waits on, else /proc as processCwds reads it.
+export function processCwdsAsync() {
+  return new Promise((resolve) => {
+    execFile('lsof', LSOF, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }, (err, stdout) => {
+      if (err && typeof err.code !== 'number') return resolve(processCwds({ fresh: true }));
+      CWDS = lsofCwds(stdout);
+      return resolve(CWDS);
+    });
+  });
+}
+export function processCwds({ fresh = false } = {}) {
+  if (CWDS !== undefined && !fresh) return CWDS;
+  CWDS = null;
+  const r = spawnSync('lsof', LSOF, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  if (!r.error) return (CWDS = lsofCwds(r.stdout));
   try {
     CWDS = readdirSync('/proc').filter((d) => /^\d+$/.test(d)).flatMap((d) => {
       try {
@@ -228,8 +242,11 @@ export function inSlot(pid, { procs, holders, ages, stamps, now = Date.now() }) 
 // else null. A holder file's pid counts only for a process still working in the worktree, so a stale
 // file whose pid has been reused elsewhere names nothing here. 'unknown' when ps cannot be read: no
 // list is not an empty one, so the pass holds the worker as it would a suite, up to the same ceiling.
+// 'cwds-unread' when the process-cwd list cannot be read: the pass holds nothing for it, as for null,
+// but can say the read failed rather than that no wait was found.
 export function suiteWait(worktree, { procs, cwds, holders }) {
-  if (!worktree || !cwds) return null;
+  if (!worktree) return null;
+  if (!cwds) return 'cwds-unread';
   if (!procs) return 'unknown';
   const here = new Set(dirUsers(worktree, [], cwds).map((c) => c.pid));
   let waiting = false;

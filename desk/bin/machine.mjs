@@ -21,6 +21,7 @@ import {
   platform as osPlatform,
 } from 'node:os';
 import { join } from 'node:path';
+import { withDirLock } from './dir-lock.mjs';
 
 export const HARDWARE_KEYS = Object.freeze([
   'model', 'chip', 'cpu-cores', 'performance-cores', 'efficiency-cores', 'gpu-cores',
@@ -131,6 +132,30 @@ export const pausedLoginMoveOn = (v) => String(v ?? '').trim() === 'on';
 // default's. Off unless the row is exactly `on`: the default's line counts those repos.
 export const HOME_PINNED_LINES_KEY = 'home-pinned-login-lines';
 export const homePinnedLinesOn = (v) => String(v ?? '').trim() === 'on';
+// While the Claude coding default is at its usage limit, new coding work of the repos following it moves
+// to the vendors of vendor-fallback-order in turn: one subscription per vendor, never another Claude
+// login. Off unless the row is exactly `on`: those repos wait for Claude's reset.
+export const VENDOR_FALLBACK_KEY = 'vendor-fallback';
+export const vendorFallbackOn = (v) => String(v ?? '').trim() === 'on';
+// The vendors vendor-fallback moves to, in order, each at most once, or `none`. Unset is go,codex.
+export const VENDOR_ORDER_KEY = 'vendor-fallback-order';
+export const FALLBACK_VENDORS = Object.freeze(['go', 'codex']);
+export const DEFAULT_VENDOR_ORDER = Object.freeze(['go', 'codex']);
+// `codex, go` -> { order: ['codex', 'go'], problem: null }; unset -> the default order; a value naming
+// claude, a vendor twice or another word -> { order: the default order, problem }.
+export function vendorOrderOf(raw) {
+  const v = String(raw ?? '').trim().toLowerCase();
+  if (!v) return { order: [...DEFAULT_VENDOR_ORDER], problem: null };
+  if (v === 'none') return { order: [], problem: null };
+  const words = v.split(/[\s,]+/).filter(Boolean);
+  const bad = (why) => ({ order: [...DEFAULT_VENDOR_ORDER], problem: `\`${VENDOR_ORDER_KEY}\` is "${raw}": ${why}` });
+  if (words.includes('claude')) return bad('Claude is always first; list only go and codex');
+  const other = words.find((w) => !FALLBACK_VENDORS.includes(w));
+  if (other) return bad(`"${other}" is not a vendor desk falls back to: list go and codex, or none`);
+  const twice = words.find((w, i) => words.indexOf(w) !== i);
+  if (twice) return bad(`${twice} is named twice: one subscription per vendor`);
+  return { order: words, problem: null };
+}
 // The lock-priority lever: with it `on`, a base sync's or red-main repair's run (lock-priority.mjs) is
 // never skipped after a long wait. Anything else, and an unset row, reads as off. Where a repair goes
 // in the queue is lock-order's.
@@ -191,12 +216,16 @@ export function cloudAdjustProblem(raw) {
 }
 // The bench's quota settings: Sizing rows no proposal makes, set by `desk-env machine set` from the
 // user's answers and read by bench-quota.mjs.
+// The GitHub mirror's relay queue and the AWS profile it reads it as (mirror/events.mjs).
+export const RELAY_QUEUE_KEY = 'github-relay-queue';
+export const RELAY_PROFILE_KEY = 'github-relay-profile';
+const RELAY_QUEUE_FORM = /^https:\/\/sqs\.[a-z0-9-]+\.amazonaws\.com\/\d+\/[A-Za-z0-9_-]+$/;
 export const BENCH_CAP_KEY = 'bench-cap-points';
 export const BENCH_RESERVE_KEY = 'bench-reserve-percent';
 // This computer's monthly ceiling on paid test calls (desk-spend.mjs), in dollars, set by its user:
 // $10 on one Mac and $34 on the other, the $44 D6 sets across both. Unset refuses every reservation.
 export const SPEND_CEILING_KEY = 'spend-ceiling-usd';
-// A Claude login used to full until its window resets (fallback-login.mjs fullUntil): `<login key> <ISO
+// A Claude login used to full until its window resets (full-use.mjs fullUntil): `<login key> <ISO
 // time>`, or off.
 export const FULL_UNTIL_KEY = 'fallback-login-full-until';
 export function fullUntilOf(raw) {
@@ -215,11 +244,8 @@ const BENCH_RULES = Object.freeze({
   // (leases.mjs) reads, 1 when unset.
   'preview-build-slots': { ok: (n) => Number.isInteger(n) && n >= 1, want: 'a whole number of preview builds at once per Vercel team, 1 or more',
     why: 'preview builds one Vercel team may run at once, read by desk-env lease; set by its user' },
-  // Config §3b "Switch to the fallback login at %"'s machine-wide figure, for a repo whose row is unset.
-  'fallback-login-pct': { ok: (n) => Number.isInteger(n) && n >= 1 && n <= 100, want: 'a whole percentage from 1 to 100',
-    why: 'share of the default login\'s 5-hour or 7-day window at which new work moves to the fallback login; 100 when unset' },
   [FULL_UNTIL_KEY]: { text: true, problem: (v) => (v === 'off' || fullUntilOf(v) ? null : `\`${FULL_UNTIL_KEY}\` is "${v}": want <login> <ISO time>, or off`),
-    why: 'the Claude login new work keeps starting on up to 100% of its window, over every switch share and usage pacing, until that time; desk-q\'s f on Usage sets it to the login\'s weekly reset and ends it; off when unset' },
+    why: 'the Claude login new work keeps starting on up to 100% of its window, past its usage pacing, until that time; desk-q\'s f on Usage sets it to the login\'s weekly reset and ends it; off when unset' },
   // The lease broker's per-kind lever, read as text rather than a number.
   'lease-kinds': { text: true, problem: (v) => leaseKindsProblem(v),
     why: 'off, shadow or on for each lease kind desk-env lease decides; a kind not named is on' },
@@ -229,6 +255,10 @@ const BENCH_RULES = Object.freeze({
     'on makes each suite tests/run.sh starts hold one of test-lock-slots x test-cap job tokens across the machine; off when unset'),
   [PAUSED_LOGIN_MOVE_KEY]: onOffRule(PAUSED_LOGIN_MOVE_KEY,
     'on ends a worker paused at a usage limit on a login other than its repo\'s and starts it again on the repo\'s login; off when unset, so it waits for its own login\'s reset'),
+  [VENDOR_FALLBACK_KEY]: onOffRule(VENDOR_FALLBACK_KEY,
+    'on moves new coding work to the vendors of vendor-fallback-order in turn while the Claude coding default is at its usage limit; off when unset, so its repos wait for the reset'),
+  [VENDOR_ORDER_KEY]: { text: true, problem: (v) => vendorOrderOf(v).problem,
+    why: 'the vendors vendor-fallback moves new coding work to, in order: go and codex, each at most once, or none; go,codex when unset' },
   [HOME_PINNED_LINES_KEY]: onOffRule(HOME_PINNED_LINES_KEY,
     'on gives each Claude login a repo is pinned to a usage line on desk-q\'s home; off when unset, so the default\'s line counts those repos'),
   'gh-call-log': onOffRule('gh-call-log',
@@ -241,6 +271,10 @@ const BENCH_RULES = Object.freeze({
     'on has the gate, the pass and the merge driver read PRs from the GitHub mirror (mirror/reads.mjs), and live only while the mirror is down; off when unset, so every PR read is live'),
   'github-mirror-repo-points': { ok: (n) => Number.isInteger(n) && n >= 1, want: 'a whole number of GraphQL points an hour, 1 or more',
     why: 'GraphQL points an hour the GitHub mirror may spend on one repo before it snapshots that repo at most every 10 minutes; a quarter of the hourly limit of the bucket the repo reads from (1,350 of an App installation\'s 5,400) when unset' },
+  [RELAY_QUEUE_KEY]: { text: true, problem: (v) => (v === 'off' || RELAY_QUEUE_FORM.test(v) ? null : `\`${RELAY_QUEUE_KEY}\` is "${v}": want this computer's SQS queue URL (https://sqs.<region>.amazonaws.com/<account>/<name>), or off`),
+    why: 'this computer\'s GitHub relay queue: the mirror reads its hints and fetches only what changed, polling only while the relay is quiet (mirror/events.mjs); off when unset, so the mirror polls' },
+  [RELAY_PROFILE_KEY]: { text: true, problem: (v) => (/^[A-Za-z0-9_.+-]+$/.test(v) ? null : `\`${RELAY_PROFILE_KEY}\` is "${v}": want an AWS profile name`),
+    why: 'the AWS profile the mirror reads the relay queue as, whose credential_process is aws_signing_helper; the aws CLI\'s default chain when unset' },
   'github-budget-hold': onOffRule('github-budget-hold',
     'on holds new worker spawns while the GitHub core or GraphQL budget is below github-reserve\'s reserve (used up, with that row off) and resets over 10 minutes from now; off when unset, so spawns go as usual'),
   [DIRECT_READS_KEY]: { text: true, problem: (v) => (DIRECT_READS_MODES.includes(v) ? null : `\`${DIRECT_READS_KEY}\` is "${v}": want log or deny`),
@@ -300,7 +334,7 @@ const BENCH_RULES = Object.freeze({
 // fails on one that is not).
 export const ON_OFF_KEYS = Object.freeze(Object.keys(BENCH_RULES).filter((k) => BENCH_RULES[k].onOff));
 // The lever rows profileProblems checks, each with what reads as off when its row is wrong.
-const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off'], [LOCK_PRIORITY_KEY, 'lock priority stays off'], [LOCK_ORDER_KEY, 'the lock queue stays first in, first out'], [LOCK_REPAIR_LANE_KEY, 'repairs get no lane of their own'],[LOCK_DURABLE_KEY, 'lock requests stay dropped when their owner exits'], [LOCK_EXIT_KEY, 'a worker waits for a busy lock'], ['vmmem-reclaim', 'the WSL reclaim stays off'], [PAUSED_LOGIN_MOVE_KEY, 'a paused worker waits on its own login'], [HOME_PINNED_LINES_KEY, 'home shows no line per pinned login'], ['gh-call-log', 'gh calls go unlogged'], ['github-mirror', 'the GitHub mirror stays idle'], ['github-reserve', 'the mirror keeps no reserve'], ['github-budget-hold', 'a low GitHub budget holds no spawn'], ['github-mirror-reads', 'every PR read stays live'], [DIRECT_READS_KEY, 'background reads outside the mirror are sent and logged']]);
+const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off'], [LOCK_PRIORITY_KEY, 'lock priority stays off'], [LOCK_ORDER_KEY, 'the lock queue stays first in, first out'], [LOCK_REPAIR_LANE_KEY, 'repairs get no lane of their own'],[LOCK_DURABLE_KEY, 'lock requests stay dropped when their owner exits'], [LOCK_EXIT_KEY, 'a worker waits for a busy lock'], ['vmmem-reclaim', 'the WSL reclaim stays off'], [PAUSED_LOGIN_MOVE_KEY, 'a paused worker waits on its own login'], [VENDOR_FALLBACK_KEY, 'Claude\'s repos wait for its reset'], [VENDOR_ORDER_KEY, 'the order reads as go,codex'], [HOME_PINNED_LINES_KEY, 'home shows no line per pinned login'], ['gh-call-log', 'gh calls go unlogged'], ['github-mirror', 'the GitHub mirror stays idle'], ['github-reserve', 'the mirror keeps no reserve'], ['github-budget-hold', 'a low GitHub budget holds no spawn'], ['github-mirror-reads', 'every PR read stays live'], [DIRECT_READS_KEY, 'background reads outside the mirror are sent and logged']]);
 
 // ---- lease kinds ------------------------------------------------------------------------------
 // The lease broker's kinds (leases.mjs takes its list from here, as this file cannot import it) and
@@ -707,6 +741,11 @@ export function parseProfile(text) {
 }
 
 export const readProfile = (path) => (path && existsSync(path) ? parseProfile(readFileSync(path, 'utf8')) : null);
+
+// fn()'s result, with the profile at `path` locked around it. Every writer of the profile reads,
+// changes and writes it inside this, so of two writes at once each keeps the other's rows.
+export const profileLockPath = (path) => `${path}.lock`;
+export const withProfileLock = (path, fn) => withDirLock(profileLockPath(path), fn, { waitMs: 30_000 });
 
 export function renderProfile(hw, sizing, date) {
   const lines = [

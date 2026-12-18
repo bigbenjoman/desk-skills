@@ -110,8 +110,8 @@ batch and the log's tail. Each tick, for a batch handed over at Stage 4:
   rerun in its cooldown) is never followed by a skip. Its log says `skipped as unchanged`. What ends
   an idle batch's rest ends this one's too.
 
-On macOS, while any of the repo's batches has a running worker, a handed-over batch is not yet idle,
-or the merge driver runs, each tick holds idle system sleep off with a timed `caffeinate -i` (the
+On macOS, while any of the repo's batches has a running worker, a handed-over batch is not yet at
+rest (idle, or skipped as unchanged), a pass is about to run, or the merge driver runs, each tick holds idle system sleep off with a timed `caffeinate -i` (the
 display may still sleep), renewed before it lapses and recorded in `<repo state>/keep-awake.json`. A
 tick that finds none of those stops it; a supervisor that stops lets it lapse by itself. Linux is
 unchanged.

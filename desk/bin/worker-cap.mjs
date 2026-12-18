@@ -11,12 +11,16 @@
 //   - available memory, Linux MemAvailable in this guest (on WSL never the Windows host's free memory,
 //     which its page cache keeps low by design), at or over `worker-cap-raise-gb`;
 //   - the lock queues' waiting runs under `worker-cap-lock-share` of their hold points;
-//   - the login's 7-day usage at or under the even pace for the time left before its reset;
+//   - the login's 7-day usage at or under the even pace for the time left before its reset (desk-q's f,
+//     using a login fully, lifts pacing, not the cap);
 //   - the open PRs of every queue on this computer at or under `worker-cap-open-prs`;
 //   - the person not using this computer (person-use.mjs), which caps it regardless.
-// A reading that cannot be taken counts against a raise. A lower comes after
-// `worker-cap-lower-readings` readings in a row under `worker-cap-lower-gb`, or at once with swap use
-// over `worker-cap-swap-gb`. The cap never goes under `worker-cap-floor` or over `worker-cap-ceiling`.
+// A reading that cannot be taken counts against a raise. Swap use is not one of them: on WSL swapped-out
+// pages stay swapped after the pressure has gone, so swap left over `worker-cap-swap-gb` holds no raise.
+// A lower comes after `worker-cap-lower-readings` readings in a row under `worker-cap-lower-gb`, or at
+// once with swap use over `worker-cap-swap-gb` and grown since the last reading (or with no last reading
+// of it). The cap never goes under `worker-cap-floor` or over `worker-cap-ceiling`. While the cap's
+// workers are busy and a ready ticket waits, the state's `held` names what holds the raise.
 //
 // The rows (machine profile Sizing, set with `desk-env machine set`; machine.mjs checks each):
 //   worker-cap-adjust          on | off                          off when unset: a machine opts in
@@ -29,12 +33,21 @@
 //   worker-cap-swap-gb         swap used over which it lowers     10% of memory-gb, at least 1
 //   worker-cap-lock-share      lock waits / hold point under      0.5
 //   worker-cap-open-prs        open PRs at or under               2 x the cap
-import { appendFileSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
 import { writeTextAtomic } from './dir-lock.mjs';
-import { parseMeminfo, RULES } from './machine.mjs';
+import {
+  RULES,
+  parseMeminfo,
+} from './machine.mjs';
 import { personUseRows } from './person-use.mjs';
 import { paceAt } from './usage-pace.mjs';
+import {
+  appendFileSync,
+  readFileSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
 
 const GiB = 1024 ** 3;
 const num = (v) => (v == null || String(v).trim() === '' ? NaN : Number(String(v).trim()));
@@ -121,7 +134,7 @@ export function raiseBlockers(r, rows, cap) {
   if (r.lockShare == null) out.push('no reading of the lock queues');
   else if (r.lockShare >= rows.lockShare) out.push(`lock waits at ${round1(r.lockShare * 100)}% of the hold point, ${round1(rows.lockShare * 100)}% or over`);
   if (r.usage == null) out.push('no 7-day usage reading');
-  else if (r.usage.used > r.usage.pace) out.push(`7-day usage ${r.usage.used}%, over the ${r.usage.pace}% pace`);
+  else if (r.usage.used > r.usage.pace) out.push(`7-day usage ${r.usage.used}% over even pace ${r.usage.pace}%`);
   if (r.openPrs == null) out.push('no count of open PRs');
   else if (r.openPrs > rows.openPrs) out.push(`${r.openPrs} open PRs, over ${rows.openPrs}`);
   return out;
@@ -138,7 +151,7 @@ export function figures(r, cap) {
 }
 
 // The state after this reading, and the change it makes. `prev` is the stored state
-// ({ at_cap_since, seen_at, low, swap_gb, def, last } or null), `r` the reading (raiseBlockers, plus
+// ({ at_cap_since, seen_at, low, held, swap_gb, def, last } or null), `r` the reading (raiseBlockers, plus
 // swapGb), `cap` the cap now, `def` the autopilot-concurrency default now, `now` an ISO string.
 // The state keeps the default from before its first change (`def`) while the row is still the one it
 // last wrote, so a lower under the default and the raises after it give the default back (capValue).
@@ -149,13 +162,13 @@ export function nextCap(prev, r, rows, cap, now, def = cap) {
   const gap = prev?.seen_at && t - Date.parse(prev.seen_at) > GAP_MS;
   const last = prev?.last ?? null;
   const keptDef = prev?.def != null && last?.to === cap && def === Math.min(prev.def, cap) ? prev.def : def;
-  const state = (o) => ({ at_cap_since: null, low: 0, ...o, swap_gb: r.swapGb ?? null, def: keptDef, seen_at: now, last: o.last ?? last });
+  // A reading with no swap figure keeps the last one, so swap that has not grown never reads as new.
+  const state = (o) => ({ at_cap_since: null, low: 0, held: null, ...o, swap_gb: r.swapGb ?? prev?.swap_gb ?? null, def: keptDef, seen_at: now, last: o.last ?? last });
   const change = (to, why) => ({ at: now, from: cap, to, why, figures: figures(r, cap) });
-  // Lowering first: memory running short outranks every reason to raise. Swap lowers as it passes the
-  // limit or keeps growing over it: swap left in use after the pressure has gone, which lowering stops
-  // no worker to free, lowers it once, not on every pass down to the floor.
-  const swapOver = r.swapGb != null && r.swapGb > rows.swapGb
-    && !(prev?.swap_gb != null && prev.swap_gb > rows.swapGb && r.swapGb <= prev.swap_gb);
+  // Lowering first: memory running short outranks every reason to raise. Swap lowers only as it grows
+  // over the limit: swap left in use after the pressure has gone, which lowering stops no worker to
+  // free, lowers it once, not on every pass down to the floor.
+  const swapOver = r.swapGb != null && r.swapGb > rows.swapGb && !(prev?.swap_gb != null && r.swapGb <= prev.swap_gb);
   const low = r.availGb == null ? (prev?.low ?? 0) : r.availGb < rows.lowerGb ? (prev?.low ?? 0) + 1 : 0;
   if (swapOver || low >= rows.lowerReadings) {
     const why = swapOver ? `${r.swapGb} GB of swap in use, over ${rows.swapGb} GB` : `${low} readings in a row under ${rows.lowerGb} GB available`;
@@ -164,7 +177,9 @@ export function nextCap(prev, r, rows, cap, now, def = cap) {
     return { state: state({ low: 0, last: c }), change: c, why };
   }
   const blockers = raiseBlockers(r, rows, cap);
-  if (blockers.length) return { state: state({ low }), change: null, why: blockers.join('; ') };
+  // Held, rather than simply not due: the cap's workers are busy and a ready ticket waits for a slot.
+  const held = r.busy >= cap && r.ready > 0 && blockers.length ? `raise held: ${blockers.join('; ')}` : null;
+  if (blockers.length) return { state: state({ low, held }), change: null, why: blockers.join('; ') };
   if (cap >= rows.ceiling) return { state: state({ low }), change: null, why: `held at the ceiling of ${rows.ceiling}` };
   const since = !gap && prev?.at_cap_since ? prev.at_cap_since : now;
   const mins = (t - Date.parse(since)) / 60_000;
@@ -177,6 +192,14 @@ export function nextCap(prev, r, rows, cap, now, def = cap) {
 export const capValue = (def, to) => `${Math.min(def, to)} / ${to}`;
 // The line the pass and desk-q show for a change.
 export const changeLine = (c) => `worker cap: ${c.to > c.from ? 'raised' : 'lowered'} ${c.from} → ${c.to}, ${c.why} (${c.figures})`;
+// The line desk-q shows for a raise held at the last reading (nextCap's state.held), or null. The pass's
+// own footer shows `worker cap: <held>` for the reading it has just taken.
+export const heldLine = (s) => (s?.held ? `worker cap: ${s.held} · ${String(s.seen_at).slice(0, 16).replace('T', ' ')}` : null);
+// desk-q's head lines from the state `s`: the last change with when it was made, then heldLine's.
+export const headLines = (s) => [
+  ...(s?.last ? [`${changeLine(s.last)} · ${String(s.last.at).slice(0, 16).replace('T', ' ')}`] : []),
+  ...(heldLine(s) ? [heldLine(s)] : []),
+];
 
 // The state file and the change log, beside the machine profile.
 export const statePath = (profilePath) => join(dirname(profilePath), 'worker-cap.json');

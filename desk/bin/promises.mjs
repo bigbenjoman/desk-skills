@@ -15,7 +15,7 @@
 //             starts with (`== <time>`, `[<time>]`), else that of the nearest such line above it (a
 //             supervisor report's header), else the file's mtime
 //   workflow  the newest run of the workflow file `workflow` in `repo`, with `conclusion`, on `branch`
-//             and from `event` where each is given
+//             and from `event` where each is given, however many newer runs ended otherwise
 // `<state>` in a path is this repo's autopilot state folder, `<desk>` desk's home (~/.claude/desk),
 // `<autopilot>` the machine's autopilot folder (~/.desk-autopilot), `<checkout>` this repo's main
 // checkout, `<home>` the user's home folder, `<queue>` the folder holding this repo's standing queue.json
@@ -583,11 +583,12 @@ function evidenceTime(f, ctx) {
     }
     case 'log': return { at: lastMatch(ev, ctx) };
     case 'workflow': {
-      const only = [...(ev.branch ? ['--branch', ev.branch] : []), ...(ev.event ? ['--event', ev.event] : [])];
-      const runs = gh(['run', 'list', '--repo', repo(ev.repo), '--workflow', ev.workflow, ...only, '--limit', ev.conclusion ? '30' : '1', '--json', 'createdAt,conclusion']);
+      // GitHub filters by conclusion, so a stretch of failed, cancelled or queued runs cannot hide an older one that passed.
+      const only = [...(ev.branch ? ['--branch', ev.branch] : []), ...(ev.event ? ['--event', ev.event] : []), ...(ev.conclusion ? ['--status', ev.conclusion] : [])];
+      const runs = gh(['run', 'list', '--repo', repo(ev.repo), '--workflow', ev.workflow, ...only, '--limit', '1', '--json', 'createdAt,conclusion']);
       if (!Array.isArray(runs)) return { error: `GitHub did not answer for ${ev.workflow} in ${repo(ev.repo)}` };
       const run = runs.find((r) => !ev.conclusion || r.conclusion === ev.conclusion);
-      return { at: run ? Date.parse(run.createdAt) : null };
+      return run ? { at: Date.parse(run.createdAt) } : { at: null, searched: evidenceWords({ evidence: { ...ev, repo: repo(ev.repo) } }) };
     }
     default: return { error: `unknown evidence kind ${ev.kind}` };
   }
@@ -692,7 +693,7 @@ function rowsOf(flows, ctx, now) {
       if (cap) return { ...base, ...seen, state: 'n/a', why: `${cap}, and it leaves no slot to start one: ${why}` };
       return { ...base, ...seen, state: e.at == null ? 'never' : 'late', why, due: `${evidenceWords({ evidence: f.trigger })} called for it at ${new Date(called).toISOString()}` };
     }
-    if (e.at == null) return { ...base, state: 'never', why: `no ${f.evidence.kind} evidence: ${evidenceWords(f)}`, due: owedWords(f) };
+    if (e.at == null) return { ...base, state: 'never', why: `no ${f.evidence.kind} evidence: ${e.searched ?? evidenceWords(f)}`, due: owedWords(f) };
     const late = seen.age > parseSpan(f.window);
     return { ...base, ...seen, state: late ? 'late' : 'ok', why: late ? `last ${spanWords(seen.age)} ago, window ${f.window}` : null, ...(late ? { due: owedWords(f) } : {}) };
   });

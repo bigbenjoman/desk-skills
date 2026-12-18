@@ -33,6 +33,11 @@
 // arm its ticket drew, its cost with it, and one whose log names no model is unproven. With under 90% of an
 // arm's starts proven, the lever holds, naming the arm and its share.
 //
+// The effort lever on trial is judged only where its arms launched as drawn: each worker start is checked
+// on the effort and model its spawn line names (launched-model.mjs effortProof). A mismatched start stays in
+// the arm its ticket drew, its cost with it, and the decision line counts it; with over 10% of an arm's
+// starts mismatched, the lever holds, naming the arm and its share.
+//
 // A lever with more than two arms (lever-registry.mjs `values`) on trial is weighed value by value, each
 // against its baseline arm, by the same rule, but with the mechanism's probability corrected for the k
 // values weighed at once (Bonferroni): each must clear 1 - (1 - p) / k, p the rule's probability, so a
@@ -87,7 +92,7 @@ import { perTicket, allBatches, failedRuns, spawnRecords, ticketHours, timeMissi
 import { holdsStart, matchesLogs, pointsByStage, readCallLog, readUsageLog, ticketRunCost } from './usage-ledger.mjs';
 import { admissionsOf, archivedOf, everyTicket } from './queue-store.mjs';
 import { handRewritten } from './hand-edits.mjs';
-import { armProof, proofWords, shortArms } from './launched-model.mjs';
+import { armProof, proofWords, shortArms, effortProof, mismatchedArms, mismatchWords, EFFORT_LEVER } from './launched-model.mjs';
 import { jiraTarget } from './digest.mjs';
 import { readQueue } from './batch-state.mjs';
 import { readAsks } from './ask-ledger.mjs';
@@ -149,6 +154,9 @@ const overStages = (by, key, stages) => (r) => {
 const WORKER_STARTS = REGISTRY['worker-model'].mechanism.starts;
 export const workerUsd = overStages('cost_by_stage', 'usd', WORKER_STARTS);
 export const workerPoints = overStages('points_by_stage', 'points', WORKER_STARTS);
+// The effort lever sets the same worker starts: its mechanism is workerUsd over how many of them a ticket
+// made (a Fable escalation's run is booked as `escalation`, so neither counts it).
+export const effortStarts = (r) => (r.start_records ?? []).filter((s) => WORKER_STARTS.includes(String(s.stage)) && s.escalate !== 'fable').length;
 // What review cost a ticket: its `cost_by_stage` (withLedgerCost) under every run that can hold a desk-review
 // round, and the seats run in shadow beside them. `cost_by_stage` books a run under the stage it started at,
 // so these are the runs started at Stage 4b or later (a worker hands off before 4b), the fix tries (`task`)
@@ -170,7 +178,8 @@ export const MECHANISMS = Object.freeze({
   'failure-class': { num: (r) => r.fix_tries, den: () => 1 },
   codex: { num: (r) => r.codex_dead, den: (r) => r.review_rounds },
   'review-reuse': { num: (r) => r.review_rounds, den: () => 1 },
-  effort: { num: (r) => r.cost, den: (r) => r.starts },
+  // Worker-stage dollars per worker start.
+  effort: { num: workerUsd, den: effortStarts },
   'finder-model': { num: (r) => r.cost, den: (r) => r.starts },
   // Dollars at list prices over every measured step of the ticket's asks (withAsks), per asking ticket.
   'question-handling': { num: (r) => r.ask_usd, den: () => 1 },
@@ -676,9 +685,10 @@ export const costCompleteByArm = (rows) => byArm(rows, (rs) => ({ tickets: rs.le
 
 // Why a row is left out of a lever's evidence, or null. `map` is the recount's fingerprint map. A row off
 // its pin for nothing but starts its drawn worker model could not run (phase0-report.mjs
-// worker_fallback_only) stays in a worker lever's evidence, under the arm it drew.
+// worker_fallback_only) stays in a worker lever's evidence, under the arm it drew; one off it for nothing
+// but a model fallback (model_fallback_only) stays in a same_model lever's, whose launch check counts it.
 export function excludedWhy(r, lever, fp, map = null, registry = REGISTRY) {
-  if (r.pin_mismatch && !(r.worker_fallback_only && registry[lever]?.model === 'worker')) return 'pin_mismatch';
+  if (r.pin_mismatch && !(r.worker_fallback_only && registry[lever]?.model === 'worker') && !(r.model_fallback_only && registry[lever]?.same_model)) return 'pin_mismatch';
   if (cloudUsageMissing(r)) return CLOUD_USAGE_MISSING;
   if (lever && r.location === 'cloud' && needsLocal(registry[lever])) return RAN_IN_CLOUD;
   if (registry[lever]?.model === 'text' && otherStage7Model(r, registry[lever])) return OTHER_STAGE7_MODEL;
@@ -1301,6 +1311,16 @@ export function evaluate({
         d = { decision: 'hold', to: null, reason_code: 'arm_model_unproven', reason: `${short}, so its arms cannot be judged (${d.reason})`,
           next: { earliest_change: d.next.earliest_change, needs: 'more starts whose session names the model their arm assigned' }, ...(d.value ? { value: d.value } : {}) };
       }
+      // The effort lever's worker starts on trial, each checked on the effort and model it launched with
+      // (launched-model.mjs effortProof): a mismatch stays in its arm and is named on the decision line, and
+      // an arm with more than 10% of its starts mismatched holds the lever, as a hold that waits on Ben stays.
+      const launch = lever === EFFORT_LEVER && isValued(reg) && s.state === 'trial' ? effortProof((pooled ?? p).rows.filter((x) => x.rated), drawnValues(p), registry) : null;
+      const over = launch && mismatchedArms(launch);
+      if (over && !['held_for_harm', 'recount_review', 'freeze'].includes(d.reason_code)) {
+        d = { decision: 'hold', to: null, reason_code: 'arm_launch_mismatch', reason: `${over}, so its arms cannot be judged (${d.reason})`,
+          next: { earliest_change: d.next?.earliest_change ?? null, needs: 'more worker starts launched at their arm\'s effort, on the model the other arm\'s starts used' }, ...(d.value ? { value: d.value } : {}) };
+      }
+      if (launch && Object.values(launch).some((x) => x.mismatched)) d = { ...d, reason: `${d.reason}; starts launched off their arm: ${mismatchWords(launch)}` };
 
       // The evidence this evaluation used: the pooled rows for a lever on trial, else the repo's.
       const evidence = writeEvidence(r.state, evalId, pooled ? pooled.rows : p.rows);
@@ -1388,7 +1408,7 @@ export function evaluate({
         (events) => !events.some((x, i) => x.kind === 'needs_you' && x.lever === lever && x.reason_code === 'arms_all_stopped' && (x.state_id ?? null) === (s.id ?? null) && !events.slice(i + 1).some((y) => spendsNeedsYou(x, y))));
       }
       lines.push({
-        ...base, state: to ?? s.state, ...(to ? { from: s.state } : {}), arm_share_7d: share, n, cost_complete: costCompleteByArm(p.rows), ...(proof ? { arm_proof: proof, arm_quota: quota } : {}), mechanism, cost, time, guardrails,
+        ...base, state: to ?? s.state, ...(to ? { from: s.state } : {}), arm_share_7d: share, n, cost_complete: costCompleteByArm(p.rows), ...(proof ? { arm_proof: proof, arm_quota: quota } : {}), ...(launch ? { launch_proof: launch } : {}), mechanism, cost, time, guardrails,
         decision: to ? d.decision : 'hold', reason_code: heldLate ? 'trip_held' : d.reason_code,
         reason: d.to && !to ? `${said}; not written, as ${heldLate ? 'a trip was held for your call' : 'the lever changed state'} while it was evaluated` : said, next: heldLate ? { earliest_change: null, needs: 'your call on the held trip (levers decide or levers undo)' } : d.next,
         ...(stopping ? { stopped_arms: stopped } : {}),
@@ -1682,7 +1702,8 @@ export function leverLine(x, name) {
   if (!arms.length) return null;
   const shares = arms.map(([arm, c]) => `${arm} ${Math.round((100 * c.complete) / c.tickets)}% (${c.complete} of ${c.tickets})`);
   return `  ${x.lever} in ${name}: ${x.state}, ${x.decision} (${x.reason_code})${mechanismWords(x.mechanism)}; tickets with a complete cost: ${shares.join(', ')}`
-    + `${x.arm_quota ? `; 7-day window points its worker starts saw used: ${quotaWords(x.arm_quota)}` : ''}${x.arm_proof ? `; starts on their arm's model: ${proofWords(x.arm_proof)}` : ''}`;
+    + `${x.arm_quota ? `; 7-day window points its worker starts saw used: ${quotaWords(x.arm_quota)}` : ''}${x.arm_proof ? `; starts on their arm's model: ${proofWords(x.arm_proof)}` : ''}`
+    + `${x.launch_proof ? `; worker starts launched off their arm: ${mismatchWords(x.launch_proof)}` : ''}`;
 }
 
 // The printed line of what the control-plane calls about no one ticket cost in the 24 hours to `now`, from
