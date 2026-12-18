@@ -253,6 +253,11 @@ S732=$(old_branch_edit fix/T-732 README.md); st_prs 732 T-732 "$S732"; main_chan
 stloop any T-732; stloop any T-732
 check "DS-1709 AC3 a PR whose files overlap what main changed since its checks ran gets one more sync try, not a merge behind" \
   '[ -z "$(merged)" ] && [ "$(updates 732)" = 1 ] && echo "$out" | grep -q "#732 green at ${S732:0:9}, but main changed README.md since its checks ran at .*; it changes README.md too, so it is not merged behind -> gh pr update-branch"'
+# AC3 under a scope command that says the base change reaches no suite: the overlap still gets its sync try.
+S735=$(old_branch_edit fix/T-735 docs/guide.md); st_prs 735 T-735 "$S735"; main_change docs/guide.md
+stloop scoped T-735; stloop scoped T-735
+check "DS-1709 AC3 an overlap gets its sync try even where the scope command exempts the base change" \
+  '[ -z "$(merged)" ] && [ "$(updates 735)" = 1 ] && echo "$out" | grep -q "#735 green at ${S735:0:9}, but main changed docs/guide.md since its checks ran at .*; it changes docs/guide.md too"'
 # AC2: main must be up to date: the same PR as AC1's is synced as before.
 base_strict true
 S733=$(old_branch fix/T-733); st_prs 733 T-733 "$S733"; main_change README.md

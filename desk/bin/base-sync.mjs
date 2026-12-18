@@ -352,8 +352,8 @@ const SCOPE_TIMEOUT_MS = 120_000;
 // row. A command that fails or prints no list exempts nothing.
 // With `behind` (the base's protection does not require an up-to-date branch, so GitHub merges it as it
 // stands), a base change touching none of the files the PR changes (its merge base to its head) needs no
-// re-check: a base moving faster than CI would otherwise send a green PR round sync tries for good
-// (DS-1709). One its files overlap is re-checked as before, the shared files as `overlap`. `behind` may
+// re-check: a base moving faster than CI would otherwise send a green PR round sync tries for good.
+// One its files overlap is re-checked whatever `scope` says, the shared files as `overlap`. `behind` may
 // be a function, called only once the base is found to have moved, as its read costs API calls.
 //   -> { result: 'none' } | { result: 'current', since } | { result: 'stale' | 'exempt' | 'behind', since,
 //      base_sha, files, overlap?, suites?, scope_why? } | { result: 'error', why }
@@ -382,7 +382,7 @@ export function prRecheck({ repo, cache, dir, base, pr, head, scope = recheckRow
     if (!own.ok) return { result: 'error', why: `could not list the files its head ${String(head).slice(0, 9)} changes: ${firstLine(own.out)}` };
     const mine = new Set(own.out.split('\0').filter(Boolean));
     r.overlap = files.filter((f) => mine.has(f));
-    if (!r.overlap.length) return { result: 'behind', ...r };
+    return { result: r.overlap.length ? 'stale' : 'behind', ...r };
   }
   if (scope === 'any') return { result: 'stale', ...r };
   const s = scopeSuites({ repo, cache, dir, since, baseSha, head, scope });

@@ -131,7 +131,7 @@
 #                                            for that base change merges it without. Where the base's
 #                                            protection does not require an up-to-date branch, a base
 #                                            change touching none of the PR's own files merges it behind,
-#                                            and only one it overlaps updates it (recheck_current, DS-1709);
+#                                            and only one it overlaps updates it (recheck_current);
 #                                            unreadable counts as required. Each update of a
 #                                            branch from the base is recorded on its ticket as `recheck`,
 #                                            merge-stages.mjs's re-check stage
@@ -2112,8 +2112,8 @@ BASE_UPTODATE=""
 # the update gives it. A base that could not be read holds the merge.
 # Where the base's protection does not require an up-to-date branch (BASE_UPTODATE no), a base change
 # touching none of #n's own files merges it behind, as GitHub allows, rather than sending it round sync
-# tries a base moving faster than its CI never lets it finish (DS-1709); one its files overlap gets one
-# more. Required, or unreadable, it is updated as before. The protection is read only once the base is
+# tries a base moving faster than its CI never lets it finish; one its files overlap gets one
+# more, whatever the scope command says. Required, or unreadable, it is updated as before. The protection is read only once the base is
 # found to have moved, and once per loop.
 recheck_current(){
   local r res files since up
