@@ -3856,7 +3856,8 @@ function roleCell(all, pins) {
 }
 // PLAN: the plan alone, "Claude Ultra", "Codex", "Go Plus" or "Go"; a Codex login's never names its tier.
 function planText(x) {
-  if (x.tool === GO) return !x.plan ? 'Go' : /^go\b/i.test(x.plan) ? x.plan : `Go ${x.plan}`;
+  const label = Logins.SHORT_KIND[GO];
+  if (x.tool === GO) return !x.plan ? label : new RegExp(`^${label}\\b`, 'i').test(x.plan) ? x.plan : `${label} ${x.plan}`;
   if (x.tool === 'codex') return KIND_LABEL.codex;
   return !x.plan ? KIND_LABEL.claude : /^claude\b/i.test(x.plan) ? x.plan : `${KIND_LABEL.claude} ${x.plan}`;
 }

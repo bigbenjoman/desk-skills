@@ -292,7 +292,7 @@ t('a Claude arm needs no providers file', endpointArms([{ name: 'o', model: 'opu
 t('an endpoint arm with no providers file is refused, naming it', /there is no providers file at .*none\.json/.test(throws(() => endpointArms([{ name: 'g', model: 'opencode-go/m' }], join(dir, 'none.json')))), true);
 t('a relative key file is read beside the providers file', endpointArms([{ name: 'g', model: 'opencode-go/kimi-k3.1-pro' }], providersFile)[0].endpoint.keyFile, keyFile);
 t('the key file keeps its mode', (statSync(keyFile).mode & 0o777).toString(8), '600');
-// DS-1763 AC2: a model id with more than one slash spends the provider before the first and sends the rest.
+// A model id with more than one slash spends the provider before the first and sends the rest.
 const nested = join(dir, 'providers-nested.json');
 writeFileSync(nested, JSON.stringify({ providers: { 'test-provider': { base_url: 'https://example.test/anthropic', key_file: keyFile } } }));
 const nestedArm = endpointArms([{ name: 'n', model: 'test-provider/zai/glm-5.3' }], nested)[0];
@@ -300,7 +300,7 @@ t('DS-1763 AC2 the provider spent is the text before the first slash', armVendor
 t('DS-1763 AC2 the model sent is the rest, its own slash kept', `${nestedArm.endpoint.provider} ${nestedArm.endpoint.model}`, 'test-provider zai/glm-5.3');
 t('DS-1763 AC2 its session naming the model sent is proven on it', isModel('test-provider/zai/glm-5.3', 'zai/glm-5.3'), true);
 t('DS-1763 AC2 and not on a model of the same name from another provider', isModel('test-provider/zai/glm-5.3', 'glm-5.3'), false);
-// DS-1763: an OpenCode Go entry with no base_url takes the endpoint from the table of endpoint subscriptions;
+// An OpenCode Go entry with no base_url takes the endpoint from the table of endpoint subscriptions;
 // one that sets it keeps its own, and a provider with no row there is still refused without one.
 const tableUrl = join(dir, 'providers-table-url.json');
 writeFileSync(tableUrl, JSON.stringify({ providers: { 'opencode-go': { key_file: keyFile }, other: { key_file: keyFile } } }));

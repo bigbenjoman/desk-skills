@@ -8,8 +8,10 @@
 //
 // Never "on subscription": that is the line each desk-codex call prints for the subscription it ran on.
 
+import { ENDPOINTS } from './endpoint-subscriptions.mjs';
+
 const LEAD = 'review waits for subscription ';
-const LABEL = String.raw`#\d+ (?:Claude|Codex|OpenCode Go) [^:\n]+?`;
+const LABEL = String.raw`#\d+ (?:Claude|Codex|${ENDPOINTS.map((r) => r.label).join('|')}) [^:\n]+?`;
 const QUESTION = new RegExp(String.raw`^\s*${LEAD}(${LABEL}): ([^\n]+?)\s*(?:\bNot reached:[\s\S]*)?$`);
 const UNTIL = /\buntil (\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?Z)/;
 

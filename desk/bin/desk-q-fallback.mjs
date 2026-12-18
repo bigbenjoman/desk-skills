@@ -28,13 +28,14 @@ import {
 import {
   GO,
   KIND_LABEL,
+  SHORT_KIND,
 } from './logins.mjs';
 import { limitWord } from './usage-limit.mjs';
 
 // The vendor fallback as fallback-chain.mjs fallbackChain reads it (`chain`): the order desk moves new
 // coding work along while the Claude coding default is at its limit, which vendor has it now, and, with
 // every vendor full, which comes back first. Board 4 of DS-1724's design.
-export const FB_SHORT = Object.freeze({ claude: 'Claude', go: 'Go', codex: 'Codex' });
+export const FB_SHORT = Object.freeze({ claude: 'Claude', go: SHORT_KIND[GO], codex: 'Codex' });
 const FB_LONG = Object.freeze({ claude: 'Claude', go: KIND_LABEL[GO], codex: KIND_LABEL.codex });
 // A vendor as the chain names it: its label there, else its kind.
 const fbLabel = (chain, v) => chain?.vendors?.find((x) => x.vendor === v)?.label || FB_LONG[v] || v;

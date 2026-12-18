@@ -1347,15 +1347,15 @@ export function addGo(subs, name, kind = GO) {
   const row = goRow({ kind, name, dir, source: 'file' });
   return { text: write(subs, { go: [...(subs.go ?? []), row], removed: subs.removed.filter((r) => !(r.tool === kind && r.dir === dir)) }), row };
 }
-// The file's text with OpenCode Go subscription `s` removed: its row goes, and its key file, left where
-// it is, goes in the Removed table so it is not read again. Refused while it holds a role.
+// The file's text with endpoint subscription `s` removed: only its own kind and key path go, and its
+// key file, left where it is, goes in the Removed table so it is not read again. Refused while it holds a role.
 export function removeGo(subs, s, roles) {
   noErrors(subs);
   const held = roles.rows.find((x) => x.n === s.n);
   const on = roles.repos.filter((r) => [r.coding, r.reviews].some((x) => x.pinned && x.sub?.n === s.n)).map((r) => r.slug);
   if (held?.coding === 'default' || held?.reviews === 'default') throw new Error(`${subLabel(s)} is the ${held.coding === 'default' ? 'coding' : 'reviews'} default: make another subscription the default first`);
   if (on.length) throw new Error(`${on.join(', ')} ${on.length > 1 ? 'are' : 'is'} pinned to ${subLabel(s)}: pin ${on.length > 1 ? 'them' : 'it'} elsewhere first (desk-env subscription set <repo> <coding|reviews> <n|default>)`);
-  return write(subs, { go: subs.go.filter((g) => g.dir !== s.dir), removed: [...subs.removed, ...asRemoved([s])] });
+  return write(subs, { go: subs.go.filter((g) => g.tool !== s.tool || g.dir !== s.dir), removed: [...subs.removed, ...asRemoved([s])] });
 }
 // The file's text with OpenCode Go subscription `s` coding with `model`.
 export function setGoModel(subs, s, model) {

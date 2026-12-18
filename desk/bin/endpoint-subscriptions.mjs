@@ -22,8 +22,13 @@ const testRows = () => {
   const raw = testHome() ? process.env.DESK_TEST_ENDPOINT_SUBSCRIPTIONS : null;
   if (!raw) return [];
   const rows = JSON.parse(raw);
-  return rows.filter((r) => KIND.test(r?.kind ?? '') && r.label && r.short && r.keys && !ENDPOINT_SUBSCRIPTIONS.some((b) => b.kind === r.kind))
-    .map((r) => Object.freeze({ kind: r.kind, label: r.label, short: r.short, keys: r.keys, endpoint: r.endpoint ?? null }));
+  if (!Array.isArray(rows)) return [];
+  const seen = new Set(['claude', 'codex', ...ENDPOINT_SUBSCRIPTIONS.map((r) => r.kind)]);
+  return rows.filter((r) => {
+    if (!KIND.test(r?.kind ?? '') || !r.label || !r.short || !r.keys || seen.has(r.kind)) return false;
+    seen.add(r.kind);
+    return true;
+  }).map((r) => Object.freeze({ kind: r.kind, label: r.label, short: r.short, keys: r.keys, endpoint: r.endpoint ?? null }));
 };
 // Every row, the test rows included, read once.
 export const ENDPOINTS = Object.freeze([...ENDPOINT_SUBSCRIPTIONS, ...testRows()]);
