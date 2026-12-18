@@ -207,6 +207,7 @@ export function idbStore(name = `desk-resources-v${FORMAT}`, idb = globalThis.in
 // once a `writeMs`, then drops the oldest past `cap`. A restored answer's `at` is 0 and it is `saved`.
 export function savedCopy(store, { cap = CAP_BYTES, writeMs = WRITE_MS } = {}) {
   const written = new Map(); // hash -> the dataUpdatedAt last written
+  const latest = new Map(); // hash -> the newest query seen, even if a history visit draws an older one
   let next = null, timer = null, busy = Promise.resolve();
   const flush = async () => {
     timer = null;
@@ -215,7 +216,7 @@ export function savedCopy(store, { cap = CAP_BYTES, writeMs = WRITE_MS } = {}) {
     if (!held) return;
     const rows = [];
     for (const q of held.clientState.queries) {
-      if (written.get(q.queryHash) === q.state.dataUpdatedAt) continue;
+      if ((written.get(q.queryHash) ?? -1) >= q.state.dataUpdatedAt) continue;
       const json = JSON.stringify({ ...q, state: { ...q.state, data: { ...q.state.data, at: 0 } } });
       rows.push({ hash: q.queryHash, at: q.state.dataUpdatedAt, size: bytes(json), json });
     }
@@ -229,7 +230,11 @@ export function savedCopy(store, { cap = CAP_BYTES, writeMs = WRITE_MS } = {}) {
   };
   return {
     persistClient(c) {
-      next = { ...c };
+      for (const q of c.clientState.queries) {
+        const held = latest.get(q.queryHash);
+        if (!held || q.state.dataUpdatedAt >= held.state.dataUpdatedAt) latest.set(q.queryHash, q);
+      }
+      next = { ...c, clientState: { ...c.clientState, queries: [...latest.values()] } };
       if (!timer) timer = setTimeout(() => { busy = busy.then(flush); }, writeMs);
     },
     async restoreClient() {
@@ -246,7 +251,7 @@ export function savedCopy(store, { cap = CAP_BYTES, writeMs = WRITE_MS } = {}) {
       if (!queries.length) return undefined;
       return { timestamp: Date.now(), buster: FORMAT, clientState: { mutations: [], queries } };
     },
-    async removeClient() { written.clear(); try { await store.clear(); } catch { /* nothing to clear */ } },
+    async removeClient() { written.clear(); latest.clear(); try { await store.clear(); } catch { /* nothing to clear */ } },
     flush: () => { if (timer) { clearTimeout(timer); timer = null; busy = busy.then(flush); } return busy; },
   };
 }
@@ -266,4 +271,21 @@ export async function restoreSaved({ c = client, store = idbStore(), waitMs = RE
   clearTimeout(timer);
   persister.stop = persistQueryClientSubscribe(options);
   return persister;
+}
+
+// An evicted history visit reads only its own answers back from disk. A newer answer already in memory
+// stays authoritative; the visit's refresh replaces the restored copy in place.
+export async function restoreSavedKeys(keys, { c = client, store = idbStore() } = {}) {
+  if (!store || !keys.length) return [];
+  const restored = await savedCopy(store).restoreClient();
+  const wanted = new Set(keys.map((key) => JSON.stringify(key)));
+  const reads = [];
+  for (const q of restored?.clientState.queries ?? []) {
+    if (!wanted.has(q.queryHash)) continue;
+    const current = c.getQueryCache().find({ queryKey: q.queryKey, exact: true });
+    if (current?.state.data && current.state.dataUpdatedAt >= q.state.dataUpdatedAt) continue;
+    c.setQueryData(q.queryKey, q.state.data, { updatedAt: q.state.dataUpdatedAt });
+    reads.push({ key: q.queryKey, data: q.state.data, at: q.state.dataUpdatedAt });
+  }
+  return reads;
 }

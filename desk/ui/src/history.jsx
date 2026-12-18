@@ -1,14 +1,15 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { saveKept, useKept, VisitState } from './kept.js';
-import { client, restorePlaces, savedPlaces, SNAPSHOT_KEY } from './resources.js';
+import { client, restorePlaces, restoreSavedKeys, savedPlaces, SNAPSHOT_KEY } from './resources.js';
 
 const visit = (path) => ({ path, values: {}, places: {} });
 const captures = new WeakMap();
 export const startHistory = (path = '/') => ({ entries: [visit(path)], index: 0 });
-export function navigate(history, to) {
+export function navigate(history, to, { replace = false } = {}) {
   const index = typeof to === 'number' ? history.index + to : history.index + 1;
   if (typeof to === 'number') return index < 0 || index >= history.entries.length ? history : { ...history, index };
   if (to === history.entries[history.index].path) return history;
+  if (replace) return { ...history, entries: history.entries.map((entry, i) => i === history.index ? { ...entry, path: to } : entry) };
   return { entries: [...history.entries.slice(0, index), visit(to)], index };
 }
 
@@ -21,10 +22,16 @@ export class WarmVisits {
     this.held.set(entry, reads);
     if (this.held.size > 5) this.held.delete(this.held.keys().next().value);
   }
-  restore(entry, c = client) {
+  restore(entry, c = client, store) {
     const reads = this.held.get(entry);
-    this.keep(entry, reads ?? []);
-    for (const { key, data, at } of reads ?? []) c.setQueryData(key, data, { updatedAt: at });
+    if (reads) {
+      this.keep(entry, reads);
+      for (const { key, data, at } of reads) c.setQueryData(key, data, { updatedAt: at });
+      return undefined;
+    }
+    return restoreSavedKeys(entry.resources ?? [], { c, store })
+      .then((recovered) => { if (recovered.length) this.keep(entry, recovered); })
+      .catch(() => {});
   }
 }
 
@@ -38,16 +45,18 @@ export function useHistory(initial) {
   // Ordinary navigation can keep a pane visible while the next path reads; traversing history mounts
   // that visit's state afresh instead.
   const restoreKey = useRef(0);
-  const move = (to) => {
+  const move = (to, options) => {
     const before = current.current;
-    const after = navigate(before, to);
+    const after = navigate(before, to, options);
     if (before === after) return;
     const entry = before.entries[before.index];
     captures.get(entry)?.();
     entry.places = savedPlaces();
-    warm.current.keep(entry, client.getQueryCache().getAll()
+    const reads = client.getQueryCache().getAll()
       .filter((q) => q.getObserversCount() && q.state.data && q.queryKey[0] !== SNAPSHOT_KEY)
-      .map((q) => ({ key: q.queryKey, data: q.state.data, at: q.state.dataUpdatedAt })));
+      .map((q) => ({ key: q.queryKey, data: q.state.data, at: q.state.dataUpdatedAt }));
+    entry.resources = reads.map(({ key }) => key);
+    warm.current.keep(entry, reads);
     const next = after.entries[after.index];
     warm.current.restore(next);
     restorePlaces(next.places);
@@ -84,11 +93,12 @@ export function HistoryScreen({ entry, children }) {
     let captured = false;
     const nodes = () => [box.parentElement, ...box.querySelectorAll('*')];
     const save = () => {
-      entry.scroll = nodes().map((el, i) => [i, el.scrollTop, el.scrollLeft]).filter(([, top, left]) => top || left);
+      entry.scroll = nodes().map((el, i) => [i, el.scrollTop, el.scrollLeft]).filter(([i, top, left]) => i === 0 || top || left);
       const el = document.activeElement?.closest?.('[data-row], [data-item], [id]');
       if (el && box.contains(el)) entry.focus = ['data-row', 'data-item', 'id'].map((attr) => [attr, el.getAttribute(attr)]).find(([, value]) => value != null);
     };
     const all = nodes();
+    if (all[0]) { all[0].scrollTop = 0; all[0].scrollLeft = 0; }
     for (const [i, top, left] of entry.scroll ?? []) if (all[i]) { all[i].scrollTop = top; all[i].scrollLeft = left; }
     if (entry.focus) {
       const [attr, value] = entry.focus;

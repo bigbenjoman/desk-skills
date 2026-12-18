@@ -1,14 +1,10 @@
 // The frame every Desk screen sits in (screen-spec §2.1-2.5): the 40 px title bar, the sidebar (232 px,
 // or the 56 px rail in Compact), the banner slot and the 28 px status bar, all read from the live snapshot.
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { activeVendor, chainOf, fallbackBanner, holdOf } from './fallback-order.jsx';
 import { Icon } from './icons.jsx';
 import { inboxItemPath, SCREENS, shownScreens, ticketPath } from './routes.js';
 import { clock, dayTime } from './system.jsx';
-import { place } from './resources.js';
-
-// Where each screen was scrolled to in this window, by path.
-const SCROLLED = place('scroll');
 import { defaultSub, paceOf, step, useNow, usageBadge, windowWord } from './usage-figures.js';
 import { listed, plural } from './words.js';
 
@@ -428,11 +424,9 @@ function StatusBar({ snapshot, live }) {
 // the app's own banners, and `search` opens the command palette (none: the title bar has no search).
 // While the server is down, `reach(path)` says whether the window loaded the page at `path` before it stopped
 // (null while it answers), and `server` is the server-down banner a page shows then. `asOf` is when the
-// oldest saved copy on screen was read, once past its freshness window (null for none). Each screen's
-// scroll position is kept by path, so one opened again is where it was left.
+// oldest saved copy on screen was read, once past its freshness window (null for none). HistoryScreen
+// owns each visit's scroll position.
 export function Frame({ snapshot, live, path, go, routes, title, banners = [], search = null, reach = null, server = null, asOf = null, children }) {
-  const scroller = useRef(null);
-  useLayoutEffect(() => { if (scroller.current) scroller.current.scrollTop = SCROLLED.get(path) ?? 0; }, [path]);
   const width = useWidth();
   const online = useOnline();
   const [hidden, setHidden] = useState(false);
@@ -460,7 +454,7 @@ export function Frame({ snapshot, live, path, go, routes, title, banners = [], s
         {!hidden && (compact ? <Rail {...side} /> : <Sidebar {...side} />)}
         <div className="relative flex min-w-0 flex-1 flex-col">
           <Banners list={bannersFor({ snapshot, online, routes, go, now, dismissed, dismiss, system: banners, server })} />
-          <div ref={scroller} onScroll={(e) => SCROLLED.set(path, e.currentTarget.scrollTop)} className="min-h-0 flex-1 overflow-auto">{children}</div>
+          <div className="min-h-0 flex-1 overflow-auto">{children}</div>
         </div>
       </div>
       {!compact && <StatusBar snapshot={snapshot} live={live} />}

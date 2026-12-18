@@ -3,8 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.jsx';
 import { HistoryScreen, navigate, startHistory, useHistory, WarmVisits } from './history.jsx';
 import { useKept } from './kept.js';
-import { client, newClient, useResource } from './resources.js';
-import { json, stubServer } from './test-server.js';
+import { client, newClient, restoreSaved, useResource } from './resources.js';
+import { json, memoryStore, stubServer } from './test-server.js';
 import { Queue as RealQueue } from './queue.jsx';
 
 const key = (value) => fireEvent.keyDown(window, { key: value, metaKey: true });
@@ -23,6 +23,46 @@ describe('screen history', () => {
     expect(back.entries[back.index].path).toBe('/t/a/DS-1');
     expect(navigate(back, 1)).toEqual(c);
     expect(navigate(navigate(back, -1), '/settings').entries.map((e) => e.path)).toEqual(['/repos/a', '/settings']);
+  });
+
+  it('replaces a redirect entry without dropping the forward visit or its state', () => {
+    const first = startHistory('/repos/a');
+    const second = navigate(first, '/inbox/repo/a');
+    const third = navigate(second, '/t/a/DS-1');
+    const back = navigate(third, -1);
+    back.entries[back.index].values.selection = 'DS-2';
+    const replaced = navigate(back, '/inbox', { replace: true });
+    expect(replaced.entries.map((e) => e.path)).toEqual(['/repos/a', '/inbox', '/t/a/DS-1']);
+    expect(replaced.entries[replaced.index].values.selection).toBe('DS-2');
+    expect(navigate(replaced, 1).entries[2].path).toBe('/t/a/DS-1');
+  });
+
+  it('recovers an evicted visit’s resource answer from disk', async () => {
+    const store = memoryStore(), writer = newClient();
+    const persister = await restoreSaved({ c: writer, store, writeMs: 0 });
+    const data = { ok: true, body: { rows: ['from disk'] } };
+    writer.setQueryData(['/api/repos/0'], data, { updatedAt: Date.now() });
+    await persister.flush();
+    persister.stop();
+    const warm = new WarmVisits(), c = newClient();
+    const entry = { path: '/repos/0', resources: [['/api/repos/0']] };
+    await warm.restore(entry, c, store);
+    expect(c.getQueryData(['/api/repos/0'])).toMatchObject({ ok: true, body: { rows: ['from disk'] }, saved: true });
+    expect(warm.held.get(entry)?.[0]?.data).toMatchObject(data);
+    c.clear();
+    writer.clear();
+  });
+
+  it('replaces a transient route without dropping forward history or visit state', () => {
+    const h = navigate(navigate(startHistory('/inbox'), '/inbox/repo/a'), '/settings');
+    const back = navigate(h, -1);
+    back.entries[back.index].values.repo = 'a';
+    const replaced = navigate(back, '/inbox', { replace: true });
+    expect(replaced.index).toBe(1);
+    expect(replaced.entries.map((e) => e.path)).toEqual(['/inbox', '/inbox', '/settings']);
+    expect(replaced.entries[1].values).toEqual({ repo: 'a' });
+    expect(replaced.entries[2]).toBe(h.entries[2]);
+    expect(navigate(replaced, 1).index).toBe(2);
   });
 
   it('keeps data for only five visits out of more than twenty, then falls back to the resource cache', () => {

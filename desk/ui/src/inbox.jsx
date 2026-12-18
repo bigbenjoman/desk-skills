@@ -1093,7 +1093,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     if (!m) return;
     let id = null;
     try { id = decodeURIComponent(m[1]); } catch { id = null; }
-    go?.('/inbox');
+    go?.('/inbox', { replace: true });
     if (!id) return;
     select(id, true);
     // The popover read the list afresh; this window's copy may predate the item (a red main moves no
@@ -1106,7 +1106,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     if (!m) return;
     let repo = null;
     try { repo = decodeURIComponent(m[1]); } catch { repo = null; }
-    go?.('/inbox');
+    go?.('/inbox', { replace: true });
     if (repo) { setRepoF(repo); setKindF(''); }
   }, [path]);
   // /inbox/<repo>/<KEY>/<kind>, a desk:// link or a clicked notification's route, opens that ticket's
@@ -1117,12 +1117,12 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     const m = /^\/inbox\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(path ?? '');
     if (!m || !data) return;
     let repo, key;
-    try { repo = decodeURIComponent(m[1]); key = decodeURIComponent(m[2]); } catch { go?.('/inbox'); return; }
+    try { repo = decodeURIComponent(m[1]); key = decodeURIComponent(m[2]); } catch { go?.('/inbox', { replace: true }); return; }
     const hits = items.filter((i) => (i.ticket ?? i.key) === key && (i.repo === repo || repo.endsWith(`__${i.repo}`)));
     const hit = hits.find((i) => i.production_broken) ?? hits.find((i) => i.kind === m[3]) ?? hits[0];
     if (!hit && !readHere) return;
     if (hit) { setRepoF(''); setKindF(''); select(hit.id, true); }
-    go?.('/inbox');
+    go?.('/inbox', { replace: true });
   }, [path, data, readHere]);
   const step = (by) => {
     if (!visible.length) return;

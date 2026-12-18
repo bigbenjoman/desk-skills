@@ -161,11 +161,11 @@ function useServerDown(c, down, routes, path, go) {
   const shown = screenAt(path, routes);
   if (!down && c.view === 'app' && shown) { loaded.current.add(path); last.current.set(shown.path, path); }
   const reach = down ? (to) => loaded.current.has(to) || last.current.has(to) : null;
-  const open = (to) => {
-    if (!down) return go(to);
+  const open = (to, options) => {
+    if (!down) return go(to, options);
     if (screenAt(to, routes) && !reach(to)) return undefined;
     setBrowsing(true);
-    return go(loaded.current.has(to) ? to : last.current.get(to) ?? to);
+    return go(loaded.current.has(to) ? to : last.current.get(to) ?? to, options);
   };
   const copy = copyFrom(c.snapshot);
   const server = down && browsing ? {

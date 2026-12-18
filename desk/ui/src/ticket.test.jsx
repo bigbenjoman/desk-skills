@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { json } from './test-server.js';
+import { VisitState } from './kept.js';
 import { NO_FILES, NO_PR, PrTab, TicketPage, stateLine } from './ticket.jsx';
 
 const at = (h, m) => new Date(2026, 10, 26, h, m).toISOString();
@@ -110,6 +111,20 @@ describe('the Overview tab', () => {
     expect(screen.getByText('SV-4017')).toBeTruthy();
     expect(screen.getByText('DS-679')).toBeTruthy();
     for (const v of [DS676.worker.branch, DS676.worker.worktree, '4831', 'ben@studia.example', 'opus · effort high', DS676.worker.session_id]) expect(screen.getByText(v)).toBeTruthy();
+  });
+
+  it('keeps the expanded file list when its history visit mounts again', async () => {
+    const files = Array.from({ length: 25 }, (_, i) => `src/file-${i}.js`);
+    const t = { ...DS676, files };
+    const get = vi.fn(async (url) => url === `/api/repos/${SNAP.repos[0].slug}/tickets/${t.key}` ? json(t) : json({}));
+    const entry = { values: {} };
+    const draw = () => <VisitState.Provider value={entry.values}><TicketPage path={`/t/desk-skills/${t.key}`} go={vi.fn()} snapshot={SNAP} get={get} routes={{}} /></VisitState.Provider>;
+    const first = render(draw());
+    fireEvent.click(await screen.findByRole('button', { name: 'Show 5 more' }));
+    expect(screen.getByText('src/file-24.js')).toBeTruthy();
+    first.unmount();
+    render(draw());
+    expect(await screen.findByText('src/file-24.js')).toBeTruthy();
   });
 
   it('AC4: a ticket with no listed files says the worker decides scope', async () => {
