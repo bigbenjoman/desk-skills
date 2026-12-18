@@ -9,6 +9,7 @@
 // read less than 30 s old is answered from the cache without running desk-jira.
 import { JIRA_KEY } from './desk-env.mjs';
 import { execOut } from './desk-ui-ticket.mjs';
+import { cached } from './desk-ui-timing.mjs';
 
 const JIRA_TTL_MS = 30 * 1000;
 const JIRA_TIMEOUT_MS = 30 * 1000;
@@ -167,7 +168,9 @@ export function makeJiraReader({ jira = runJira, now = Date.now } = {}) {
     if (!JIRA_KEY.test(t.key)) return { status: 200, body: { state: 'error', text: `${t.key} is not a Jira key, so it has no Jira ticket.` } };
     const id = `${repo.name}#${t.key}`;
     const hit = cache.get(id);
-    if (hit && now() - hit.at < JIRA_TTL_MS) return { status: 200, body: shaped(hit) };
+    const held = !!hit && now() - hit.at < JIRA_TTL_MS;
+    cached(held);
+    if (held) return { status: 200, body: shaped(hit) };
     let at;
     try { at = repo.at(); } catch (e) { return { status: 200, body: { state: 'error', text: e.message } }; }
     const key = encodeURIComponent(t.key);

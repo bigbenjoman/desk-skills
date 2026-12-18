@@ -1,9 +1,10 @@
-// suite: the desk app's offline copy (desk/ui/public/sw.js keeps the app, desk/ui/src/snapshot.js the last snapshot)
+// suite: the desk app's offline copy (desk/ui/public/sw.js keeps the app; desk/ui/src/snapshot.js reads the snapshot, which resources.js saves)
 // layer: L1
 // covers: desk/ui/public/sw.js desk/ui/src/snapshot.js
 // The service worker runs in a vm with a stand-in Cache Storage and network, so a reload is a fetch
 // event and a stopped server is a fetch that fails. snapshot.js is the page's own module, run here
-// as it is. Nothing is fetched from anywhere.
+// as it is. The last snapshot is kept in the page's saved copy, not the worker's cache: that it loads
+// with the server stopped is desk/ui/src/resources.test.jsx's. Nothing is fetched from anywhere.
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,7 +13,7 @@ import { runInNewContext } from 'node:vm';
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const UI = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'ui');
-const { loadSnapshot, CACHE, SNAPSHOT } = await import(join(UI, 'src', 'snapshot.js'));
+const { loadSnapshot, SNAPSHOT } = await import(join(UI, 'src', 'snapshot.js'));
 const ORIGIN = 'http://127.0.0.1:4823';
 
 // Cache Storage as a page and its service worker share it: named caches of responses by path.
@@ -53,7 +54,7 @@ function worker(store) {
   }
   // The page's message, settled as the worker's waitUntil would hold it.
   async function message(data) { let held = null; on.message({ data, waitUntil: (p) => { held = p; } }); await held; }
-  return { on, load, message, page: () => load('/', { mode: 'navigate' }), kept: () => [...(store.named.get(CACHE)?.kept.keys() ?? [])].sort() };
+  return { on, load, message, page: () => load('/', { mode: 'navigate' }), kept: () => [...store.named.values()].flatMap((c) => [...c.kept.keys()]).sort() };
 }
 
 // ---- AC4 from the very first load: its files were fetched before the worker existed
@@ -97,21 +98,17 @@ t('a new build is shown on the next reload', await page(), [200, 'build two']);
 server.up = false;
 t('and is the copy kept from then on', await page(), [200, 'build two']);
 
-// ---- AC4: the last snapshot, kept by the page
+// ---- AC4: the last snapshot, read by the page (its saved copy, resources.js, keeps it for a stopped server)
 const get = (path) => network(path);
 server.up = true;
-t('AC4 the page reads the snapshot from the server', await loadSnapshot({ get, store: caches }), { at: '2026-11-22T10:07:00.000Z', rev: 7 });
-t('AC4 and keeps it beside the app', kept().includes(SNAPSHOT), true);
-server.up = false;
-t('AC4 with the server stopped, the last snapshot still loads', await loadSnapshot({ get, store: caches }), { at: '2026-11-22T10:07:00.000Z', rev: 7 });
-t('AC4 and loads again on the next reload', (await loadSnapshot({ get, store: caches }))?.rev, 7);
-server.up = true;
+t('AC4 the page reads the snapshot from the server', await loadSnapshot({ get }), { at: '2026-11-22T10:07:00.000Z', rev: 7 });
+t('and the worker keeps no /api answer: the snapshot is the page\'s to keep', kept().includes(SNAPSHOT), false);
 server.pages[SNAPSHOT] = ['{"error":{"code":"unauthorized"}}', 401];
-t('a refused snapshot is none, and is not kept', await loadSnapshot({ get, store: caches }), null);
+t('a refused snapshot is none', await loadSnapshot({ get }), null);
 server.up = false;
-t('the last good snapshot is still the one kept', (await loadSnapshot({ get, store: caches }))?.rev, 7);
-t('with nothing kept, there is no snapshot', await loadSnapshot({ get, store: cacheStorage() }), null);
-t('with no Cache Storage, there is no snapshot', await loadSnapshot({ get, store: undefined }), null);
+let unanswered;
+try { await loadSnapshot({ get }); unanswered = 'answered'; } catch (e) { unanswered = e.message; }
+t('with the server stopped the read throws, so the page draws the snapshot it saved', unanswered, 'fetch failed');
 
 console.log(fails ? `\n${fails} failed` : '\nall passed');
 process.exit(fails ? 1 : 0);

@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import { DENSITIES, PLACES, SWITCH, THEMES, usePrefsContext } from './color-scheme.js';
 import { useRead as useServerRead } from './connection.jsx';
 import { fullName } from './frame.jsx';
-import { Button, clock, dayClock as day } from './system.jsx';
+import { Button, clock, dayClock as day, Switch } from './system.jsx';
 import { plural, short } from './words.js';
 
 const SAVED_MS = 2000;
@@ -102,16 +102,6 @@ function AppSection() {
 }
 
 // ---- Notifications --------------------------------------------------------------------------------
-
-function Switch({ on, locked = false, label, onFlip }) {
-  return (
-    <button type="button" role="switch" aria-checked={on} aria-label={label} aria-disabled={locked || undefined}
-      onClick={locked ? undefined : onFlip}
-      className={`relative mt-px inline-flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors motion-reduce:transition-none ${on ? 'bg-foreground' : 'bg-muted ring-1 ring-inset ring-border'} ${locked ? 'cursor-not-allowed opacity-60' : ''}`}>
-      <span aria-hidden="true" className={`size-4 rounded-full bg-background shadow-sm transition-transform motion-reduce:transition-none ${on ? 'translate-x-4' : ''}`} />
-    </button>
-  );
-}
 
 // The Tell me when list (screen-spec §9.2), in its order: `kind` as the supervisor names it.
 export const TELL_ME = [
