@@ -127,7 +127,9 @@ and a draft whose cells all have files there, with no upload tried (`images_uplo
 `none`), is uploaded by the undraft step (`undraft.mjs` `cellCall` `upload`). After a `true` or
 `partial` upload it is not: those assets already exist on GitHub, and the uploader sends the whole
 directory, so the cells left are the person's. To put them in by hand:
-`node ~/.claude/desk/bin/upload-images.mjs <pr> <state>/images/<TICKET>`.
+`node ~/.claude/desk/bin/upload-images.mjs <pr> <state>/images/<TICKET>`. Once no open PR names the
+ticket and no queue holds it unfinished (its PRs merged or closed, or it left every queue), the pass
+removes that directory with its tags file and upload log, and logs one line naming the ticket and why.
 
 Remove the old worktree first (`git worktree remove --force`, under §3 `worktree-remove`) if the
 follow-up needs a fresh branch off current `<default>` (§0 Default branch); otherwise
