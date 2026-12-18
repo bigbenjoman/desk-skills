@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { remember } from './resources.js';
 import { OFFLINE_SINCE, Tray, readGlance, topItems } from './tray.jsx';
 
 const json = (body, status = 200) => Promise.resolve(new Response(JSON.stringify(body), { status }));
@@ -28,15 +29,13 @@ const INBOX = { items: ITEMS, next_pass_at: at(10, 11) };
 
 const serve = (table) => vi.fn((url) => (url in table ? (table[url] instanceof Error ? Promise.reject(table[url]) : json(table[url])) : new Promise(() => {})));
 const bridge = () => ({ trayOpen: vi.fn(async () => true), trayStart: vi.fn(async () => true), trayClose: vi.fn(async () => true) });
-// Cache Storage holding the copy the window kept last.
-const storeWith = (snapshot) => ({ open: async () => ({ match: async () => (snapshot ? new Response(JSON.stringify(snapshot)) : undefined) }) });
 const text = () => screen.getByRole('main').textContent;
 
 afterEach(() => { cleanup(); localStorage.clear(); vi.unstubAllGlobals(); });
 
 describe('the menu-bar popover', () => {
   it('AC1 reads the count and the oldest, health, workers and usage, and the top 3 items, production broken first', async () => {
-    render(<Tray desk={bridge()} get={serve({ '/api/snapshot': SNAPSHOT, '/api/inbox': INBOX })} store={null} online={() => true} />);
+    render(<Tray desk={bridge()} get={serve({ '/api/snapshot': SNAPSHOT, '/api/inbox': INBOX })} online={() => true} />);
     const head = await screen.findByText(/need you/);
     expect(head.closest('[data-head]').textContent).toBe('◆25 need you· oldest 12d 14hHealthy');
     expect(document.querySelector('[data-workers]').textContent).toBe('7 workers · cap 30 · 27.5 GiB free');
@@ -51,18 +50,18 @@ describe('the menu-bar popover', () => {
   });
 
   it('AC1 says how many health checks fail, where any do', async () => {
-    render(<Tray desk={bridge()} get={serve({ '/api/snapshot': { ...SNAPSHOT, health: { failing: ['gh'] } }, '/api/inbox': INBOX })} store={null} online={() => true} />);
+    render(<Tray desk={bridge()} get={serve({ '/api/snapshot': { ...SNAPSHOT, health: { failing: ['gh'] } }, '/api/inbox': INBOX })} online={() => true} />);
     expect((await screen.findByText(/check failing/)).textContent).toBe('✕1 check failing');
   });
 
   it('AC1 reads the Health badge count the desk app server sends in place of the list', async () => {
-    render(<Tray desk={bridge()} get={serve({ '/api/snapshot': { ...SNAPSHOT, health: { failing: 2, total: 9, rev: 'r' } }, '/api/inbox': INBOX })} store={null} online={() => true} />);
+    render(<Tray desk={bridge()} get={serve({ '/api/snapshot': { ...SNAPSHOT, health: { failing: 2, total: 9, rev: 'r' } }, '/api/inbox': INBOX })} online={() => true} />);
     expect((await screen.findByText(/checks failing/)).textContent).toBe('✕2 checks failing');
   });
 
   it('AC3 with nothing needing Ben, reads Nothing needs you and the next pass', async () => {
     const zero = { ...SNAPSHOT, needs_you: { count: 0, put_off: 0, for_session: 0, oldest_at: null } };
-    render(<Tray desk={bridge()} get={serve({ '/api/snapshot': zero, '/api/inbox': { items: [], next_pass_at: at(10, 11) } })} store={null} online={() => true} />);
+    render(<Tray desk={bridge()} get={serve({ '/api/snapshot': zero, '/api/inbox': { items: [], next_pass_at: at(10, 11) } })} online={() => true} />);
     expect((await screen.findByText(/Nothing needs you/)).closest('[data-head]').textContent).toBe('✓Nothing needs youHealthy');
     expect(document.querySelector('[data-quiet]').textContent).toBe('Next pass 10:11. 7 workers are running.');
     expect(screen.queryByRole('button', { name: 'Answer next' })).toBeNull();
@@ -72,7 +71,7 @@ describe('the menu-bar popover', () => {
   it('an Inbox item desk-q\'s count leaves out (a red main) is counted and listed, never Nothing needs you', async () => {
     const zero = { ...SNAPSHOT, needs_you: { count: 0, put_off: 0, for_session: 0, oldest_at: null } };
     const red = item('studia-web main', 'main', 'main is red: tests', 45);
-    render(<Tray desk={bridge()} get={serve({ '/api/snapshot': zero, '/api/inbox': { count: 1, items: [red], next_pass_at: at(10, 11) } })} store={null} online={() => true} />);
+    render(<Tray desk={bridge()} get={serve({ '/api/snapshot': zero, '/api/inbox': { count: 1, items: [red], next_pass_at: at(10, 11) } })} online={() => true} />);
     expect((await screen.findByText(/needs you/)).closest('[data-head]').textContent).toBe('◆1 needs youHealthy');
     expect(within(screen.getByRole('list', { name: 'Needs you' })).getAllByRole('button').map((r) => r.dataset.item)).toEqual(['studia-web main']);
     expect(screen.queryByText(/Nothing needs you/)).toBeNull();
@@ -81,14 +80,16 @@ describe('the menu-bar popover', () => {
   it('with the Inbox unread and the snapshot\'s 0, it says Desk can\'t read its state, never Nothing needs you', async () => {
     const zero = { ...SNAPSHOT, needs_you: { count: 0, put_off: 0, for_session: 0, oldest_at: null } };
     const get = vi.fn((url) => (url === '/api/snapshot' ? json(zero) : json({ error: 'boom' }, 500)));
-    render(<Tray desk={bridge()} get={get} store={null} online={() => true} />);
+    render(<Tray desk={bridge()} get={get} online={() => true} />);
     expect((await screen.findByText(/can't read its state/)).closest('[data-head]').textContent).toBe("Desk can't read its state");
     expect(screen.queryByText(/Nothing needs you/)).toBeNull();
     expect(screen.getByRole('button', { name: 'Open Desk' })).toBeTruthy();
   });
 
   it('AC4 with the server not answering, reads Desk\'s server isn\'t running. with Start it', async () => {
-    render(<Tray desk={bridge()} get={serve({ '/api/snapshot': new TypeError('Failed to fetch') })} store={storeWith(SNAPSHOT)} online={() => true} />);
+    // The window read the snapshot last, before the server stopped.
+    remember('/api/snapshot', SNAPSHOT);
+    render(<Tray desk={bridge()} get={serve({ '/api/snapshot': new TypeError('Failed to fetch') })} online={() => true} />);
     expect((await screen.findByText(/server isn't running/)).textContent).toBe("Desk's server isn't running.");
     expect(text()).toContain('Workers and the supervisor keep running. The window shows the copy from 10:06.');
     expect(screen.getByRole('button', { name: 'Start it' })).toBeTruthy();
@@ -103,7 +104,7 @@ describe('the menu-bar popover', () => {
       return url === '/api/snapshot' ? json(SNAPSHOT) : json(INBOX);
     });
     desk.trayStart = vi.fn(async () => { up = true; return true; });
-    render(<Tray desk={desk} get={get} store={null} online={() => true} />);
+    render(<Tray desk={desk} get={get} online={() => true} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Start it' }));
     expect(await screen.findByText(/25 need you/)).toBeTruthy();
     expect(desk.trayStart).toHaveBeenCalledTimes(1);
@@ -111,7 +112,7 @@ describe('the menu-bar popover', () => {
 
   it('AC6 with the Mac offline since 10:02, reads As of 10:02', async () => {
     localStorage.setItem(OFFLINE_SINCE, String(Date.parse(at(10, 2))));
-    render(<Tray desk={bridge()} get={serve({ '/api/snapshot': SNAPSHOT, '/api/inbox': INBOX })} store={null} online={() => false} />);
+    render(<Tray desk={bridge()} get={serve({ '/api/snapshot': SNAPSHOT, '/api/inbox': INBOX })} online={() => false} />);
     expect((await screen.findByText(/As of/)).textContent).toBe('◌ As of 10:02');
     expect(screen.getByText(/25 need you/).closest('[data-head]').textContent).not.toContain('oldest');
   });
@@ -119,15 +120,15 @@ describe('the menu-bar popover', () => {
   it('AC6 with nothing needing Ben and the Mac offline since 10:02, still reads As of 10:02', async () => {
     localStorage.setItem(OFFLINE_SINCE, String(Date.parse(at(10, 2))));
     const zero = { ...SNAPSHOT, needs_you: { count: 0, put_off: 0, for_session: 0, oldest_at: null } };
-    render(<Tray desk={bridge()} get={serve({ '/api/snapshot': zero, '/api/inbox': { items: [], next_pass_at: at(10, 11) } })} store={null} online={() => false} />);
+    render(<Tray desk={bridge()} get={serve({ '/api/snapshot': zero, '/api/inbox': { items: [], next_pass_at: at(10, 11) } })} online={() => false} />);
     expect((await screen.findByText(/Nothing needs you/)).closest('[data-head]').textContent).toBe('✓Nothing needs you◌ As of 10:02');
   });
 
   it('a server that answers without its snapshot says Desk can\'t read its state, with Open Desk and no Start it', async () => {
     const get = vi.fn(() => json({ error: 'boom' }, 500));
-    expect((await readGlance({ get, store: null })).state).toBe('error');
+    expect((await readGlance({ get })).state).toBe('error');
     const desk = bridge();
-    render(<Tray desk={desk} get={get} store={null} online={() => true} />);
+    render(<Tray desk={desk} get={get} online={() => true} />);
     expect(await screen.findByText("Desk can't read its state")).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Start it' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Open Desk' }));
@@ -136,7 +137,7 @@ describe('the menu-bar popover', () => {
 
   it('AC7 a row brings Desk\'s window to the front on that item', async () => {
     const desk = bridge();
-    render(<Tray desk={desk} get={serve({ '/api/snapshot': SNAPSHOT, '/api/inbox': INBOX })} store={null} online={() => true} />);
+    render(<Tray desk={desk} get={serve({ '/api/snapshot': SNAPSHOT, '/api/inbox': INBOX })} online={() => true} />);
     const row = (await screen.findAllByRole('button')).find((b) => b.dataset.item === 'studia-web SV-3844');
     fireEvent.click(row);
     expect(desk.trayOpen).toHaveBeenCalledWith('/inbox/studia-web%20SV-3844');
@@ -144,7 +145,7 @@ describe('the menu-bar popover', () => {
 
   it('AC8 Answer next opens the first item; AC9 Open Desk opens the window where it was', async () => {
     const desk = bridge();
-    render(<Tray desk={desk} get={serve({ '/api/snapshot': SNAPSHOT, '/api/inbox': INBOX })} store={null} online={() => true} />);
+    render(<Tray desk={desk} get={serve({ '/api/snapshot': SNAPSHOT, '/api/inbox': INBOX })} online={() => true} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Answer next' }));
     expect(desk.trayOpen).toHaveBeenLastCalledWith('/inbox/studia-web%20SV-4001');
     fireEvent.click(screen.getByRole('button', { name: 'Open Desk' }));
@@ -153,7 +154,7 @@ describe('the menu-bar popover', () => {
 
   it('Esc closes the popover', async () => {
     const desk = bridge();
-    render(<Tray desk={desk} get={serve({ '/api/snapshot': SNAPSHOT, '/api/inbox': INBOX })} store={null} online={() => true} />);
+    render(<Tray desk={desk} get={serve({ '/api/snapshot': SNAPSHOT, '/api/inbox': INBOX })} online={() => true} />);
     await screen.findByText(/need you/);
     act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); });
     expect(desk.trayClose).toHaveBeenCalledTimes(1);
@@ -161,8 +162,8 @@ describe('the menu-bar popover', () => {
 
   it('a server that refuses the window\'s sign-in says so, rather than calling it down', async () => {
     const get = vi.fn(() => json({}, 401));
-    expect((await readGlance({ get, store: null })).state).toBe('signed-out');
-    render(<Tray desk={bridge()} get={get} store={null} online={() => true} />);
+    expect((await readGlance({ get })).state).toBe('signed-out');
+    render(<Tray desk={bridge()} get={get} online={() => true} />);
     expect(await screen.findByText("Desk isn't signed in")).toBeTruthy();
   });
 

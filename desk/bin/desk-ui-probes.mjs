@@ -10,6 +10,7 @@ import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import * as E from './desk-env.mjs';
 import { alive as pidAlive, writeJsonAtomic } from './dir-lock.mjs';
+import { offThread } from './desk-ui-offthread.mjs';
 
 export const TICK_MS = 30_000;
 // A heartbeat is fresh while it is younger than two ticks and this much more.
@@ -73,12 +74,30 @@ export function makeScheduler({ now = Date.now, tickMs = TICK_MS, path = beatPat
   return { start, stop, tick, get running() { return !!round; } };
 }
 
-// The loop desk-ui serve runs: the probes desk-q's screen would make, over every repo read now.
+// The probes desk-q's screen would make, over every repo read now: run in a worker thread
+// (desk-ui-offthread.mjs), as loadRepos would hold the server's requests while it reads.
+export async function probesDueNow(now) {
+  const Q = await import('./desk-q-model.mjs');
+  E.forgetReads();
+  return Q.probesDue(Q.loadRepos(now), { now });
+}
+
+// Whether a probe is held now (usage-probe.mjs probeHeld), read in a worker thread too: for a login
+// marked signed out it runs `claude auth status` synchronously, which would hold the server's requests
+// for as long as the Claude CLI takes to start. `p` is a due probe ({ login, now }).
+export async function probeHeldNow(p) {
+  const P = await import('./usage-probe.mjs');
+  return P.probeHeld({ login: p?.login ?? null, now: p?.now ?? Date.now() });
+}
+
+// The loop desk-ui serve runs: the probes due (probesDueNow) and whether each is held (probeHeldNow),
+// both read off the main thread; each probe is then started from here, as an async child.
 export async function serverScheduler({ changed }) {
-  const [Q, P] = await Promise.all([import('./desk-q-model.mjs'), import('./usage-probe.mjs')]);
+  const P = await import('./usage-probe.mjs');
+  const heldOff = offThread(import.meta.url, 'probeHeldNow');
   return makeScheduler({
-    due: (now) => Q.probesDue(Q.loadRepos(now), { now }),
-    probe: (p) => P.probe(p),
+    due: offThread(import.meta.url, 'probesDueNow'),
+    probe: async ({ done, ...p }) => P.probe({ ...p, done, held: await heldOff({ login: p.login ?? null, now: p.now }) }),
     changed,
   });
 }

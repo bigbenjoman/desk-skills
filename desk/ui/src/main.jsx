@@ -1,12 +1,17 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.jsx';
+import { restoreSaved } from './resources.js';
 import { TrayApp } from './tray.jsx';
 import './theme.css';
 
-// Desk.app's menu-bar popover loads the same page as /?view=tray (tray.jsx).
+// Desk.app's menu-bar popover loads the same page as /?view=tray (tray.jsx). Both draw their first frame
+// from what an earlier window saved (resources.js), so that copy is restored before they render.
 const tray = new URLSearchParams(window.location.search).get('view') === 'tray';
-createRoot(document.getElementById('root')).render(<StrictMode>{tray ? <TrayApp /> : <App />}</StrictMode>);
+restoreSaved().finally(() => {
+  createRoot(document.getElementById('root')).render(<StrictMode>{tray ? <TrayApp /> : <App />}</StrictMode>);
+  requestAnimationFrame(() => performance.mark('desk:first-frame'));
+});
 
 // The service worker keeps the app and the last snapshot, so a reload still shows them while the
 // server is down. On the load that registers it, the page and its files were fetched before it
