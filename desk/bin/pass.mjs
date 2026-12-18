@@ -709,10 +709,10 @@ import {
 } from './pass/advance.mjs';
 import {
   capAsksOf,
+  checkTryRed,
   decideBaseGate,
   decideBaseRed,
   keepsBaseRed,
-  redChecks,
   spellGreenAfter,
   writeSpell,
 } from './pass/base-gate.mjs';
@@ -6575,13 +6575,12 @@ function readBasePr(qx, extra, { fresh = false } = {}) {
 }
 // The checks an open promotion PR fails, by name, or null when it fails none. A draft with children
 // still to merge into the base is not red yet: the base gate takes it out of draft once they have. A
-// §4 State check reads the PR's review or approval, which no change on the base clears, so it is not
-// counted.
+// review gate (fix-tries.mjs reviewGates: every §4 State check and the verdict job) reads the PR's
+// review or approval, which no change on the base clears, so it is not counted (checkTryRed).
 function promotionRed(qx, v) {
   if (!v || v.state !== 'OPEN' || v.head == null) return null;
   if (v.isDraft && Object.values(qx.tickets ?? {}).some((t) => !childDone(t))) return null;
-  const aside = new Set(parseStateChecks(E.configValues('state-checks')).checks.map((x) => x.name));
-  const failing = redChecks(v.checks, { lists: gateLists(), aside });
+  const failing = checkTryRed(v.checks, { lists: gateLists(), stateChecks: parseStateChecks(E.configValues('state-checks')).checks });
   return failing.length ? failing : null;
 }
 
