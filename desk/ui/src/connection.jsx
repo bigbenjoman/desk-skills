@@ -1,9 +1,11 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { readsStarted, remember, savedAt, savedBody, SNAPSHOT_KEY, useResource } from './resources.js';
 import { loadSnapshot } from './snapshot.js';
 import { keep, kept, saveKept } from './kept.js';
 import { plural, short } from './words.js';
 
 const RETRY_S = 5;
+const SAVE_MS = 1000;
 const BLOCKED = {
   unreachable: "Can't change anything until the server is back.",
   restarting: "Can't change anything until the server is back.",
@@ -30,25 +32,39 @@ export const releasedText = (sha, commits) =>
 //   app       { updated, failed }: a newer app build than this page's is served (updated), and the
 //             source hash of a build that failed at install (failed), from /api/meta and the `server` event
 //   snapshot  the last one read (or kept from an earlier load), null for none
+//   saved     when the snapshot showing was read, while it is the copy an earlier window saved; else null
 //   setup     /api/setup's answer, null until one is read
 //   checkout  the checkout install.sh ran from, null when never read
 //   attempt   how many tries in a row the server did not answer
 //   left      seconds until the next try while unreachable
 //   toast     the one toast showing, or null
-// `get` is fetch, `Events` EventSource and `store` Cache Storage; `tickMs` is one second of the countdown.
-export function useConnection({ get = (u, o) => fetch(u, o), Events = globalThis.EventSource, store = globalThis.caches, tickMs = 1000 } = {}) {
-  const cur = useRef({ view: 'loading', snapshot: null, setup: null, checkout: kept('localStorage', CHECKOUT), attempt: 0, left: 0, toast: null,
-    app: { updated: false, failed: null } });
+// `get` is fetch and `Events` EventSource; `tickMs` is one second of the countdown.
+export function useConnection({ get = (u, o) => fetch(u, o), Events = globalThis.EventSource, tickMs = 1000 } = {}) {
+  // The first frame draws the snapshot the window saved last (resources.js), before /api/setup answers.
+  const cur = useRef(null);
+  cur.current ??= { view: 'loading', snapshot: savedBody(SNAPSHOT_KEY), saved: savedAt(SNAPSHOT_KEY), setup: null, checkout: kept('localStorage', CHECKOUT),
+    attempt: 0, left: 0, toast: null, app: { updated: false, failed: null } };
   const [state, setState] = useState(cur.current);
   const live = useRef(false);
-  const t = useRef({ tick: null, due: false, again: null, toast: null, stream: null, checking: null });
+  const t = useRef({ tick: null, due: false, again: null, toast: null, stream: null, checking: null, save: null });
   // The app build and installed commit this page loaded with, from the first /api/meta it read.
   const base = useRef(null);
   const set = (patch) => {
     if (!live.current) return;
+    const was = cur.current.snapshot;
     cur.current = { ...cur.current, ...(typeof patch === 'function' ? patch(cur.current) : patch) };
     setState(cur.current);
+    if (cur.current.snapshot !== was && !cur.current.saved) keepSnapshot();
   };
+  // A snapshot the server gave is saved for the next window, at most once a second.
+  const saveSnapshot = () => {
+    clearTimeout(t.current.save);
+    t.current.save = null;
+    if (cur.current.snapshot && !cur.current.saved) remember(SNAPSHOT_KEY, cur.current.snapshot);
+  };
+  function keepSnapshot() {
+    t.current.save ??= setTimeout(saveSnapshot, SAVE_MS);
+  }
 
   const closeStream = () => { t.current.stream?.close(); t.current.stream = null; };
   const stopTicking = () => { clearInterval(t.current.tick); clearTimeout(t.current.again); t.current.tick = null; t.current.again = null; t.current.due = false; };
@@ -58,14 +74,11 @@ export function useConnection({ get = (u, o) => fetch(u, o), Events = globalThis
     t.current.toast = setTimeout(() => set({ toast: null }), 5 * tickMs);
   };
 
-  // The server did not answer: show the copy kept last, and try again every RETRY_S seconds.
-  async function down() {
+  // The server did not answer: show the snapshot held (the copy saved last, until the server gave one),
+  // and try again every RETRY_S seconds.
+  function down() {
     closeStream();
     keep('sessionStorage', DOWN, '1');
-    let copy = null;
-    if (!cur.current.snapshot) {
-      try { copy = await loadSnapshot({ get: () => Promise.reject(new Error('unreachable')), store }); } catch { copy = null; }
-    }
     const view = kept('sessionStorage', RESTARTING) != null ? 'restarting' : 'unreachable';
     // The unreachable card unmounts the screens: what they keep is written first, so the page Desk.app
     // reloads once the server is back, or the screen mounted again, takes it.
@@ -74,7 +87,7 @@ export function useConnection({ get = (u, o) => fetch(u, o), Events = globalThis
     // The countdown starts once this attempt is drawn (the effect below), so its first second is never
     // spent rendering the card that shows it.
     t.current.due = true;
-    set((s) => ({ view, attempt: s.attempt + 1, left: RETRY_S, snapshot: s.snapshot ?? copy, toast: null }));
+    set((s) => ({ view, attempt: s.attempt + 1, left: RETRY_S, toast: null }));
   }
   useEffect(() => {
     if (!t.current.due || !live.current) return;
@@ -101,12 +114,12 @@ export function useConnection({ get = (u, o) => fetch(u, o), Events = globalThis
     if (setup?.installed === false) view = 'not-installed';
     else if (setup?.repos === 0) view = 'first-run';
     else {
-      try { snapshot = await loadSnapshot({ get, store }); } catch { return down(); }
+      try { snapshot = await loadSnapshot({ get }); } catch { return down(); }
     }
     // Desk with no snapshot read is the server answering without its data: not yet reconnected.
     const reconnected = view !== 'app' || snapshot != null;
     if (reconnected) { keep('sessionStorage', DOWN, null); keep('sessionStorage', RESTARTING, null); }
-    set((s) => ({ view, setup, attempt: 0, left: 0, checkout: setup?.checkout ?? s.checkout, snapshot: snapshot ?? s.snapshot }));
+    set((s) => ({ view, setup, attempt: 0, left: 0, checkout: setup?.checkout ?? s.checkout, snapshot: snapshot ?? s.snapshot, saved: snapshot ? null : s.saved }));
     if (back && reconnected) toast(RECONNECTED);
     if (view === 'app') readMeta();
     openStream();
@@ -147,7 +160,7 @@ export function useConnection({ get = (u, o) => fetch(u, o), Events = globalThis
     es.onopen = () => { opened = true; };
     // The Inbox's held list figures (`inbox`) come with /api/snapshot and their own event, not the
     // stream's snapshot, so a snapshot keeps the ones held.
-    es.addEventListener('snapshot', (e) => { opened = true; try { const s = JSON.parse(e.data); set((c) => ({ snapshot: c.snapshot?.inbox && !s.inbox ? { ...s, inbox: c.snapshot.inbox } : s })); } catch { /* not JSON */ } });
+    es.addEventListener('snapshot', (e) => { opened = true; try { const s = JSON.parse(e.data); set((c) => ({ snapshot: c.snapshot?.inbox && !s.inbox ? { ...s, inbox: c.snapshot.inbox } : s, saved: null })); } catch { /* not JSON */ } });
     // A repo set up from the first-run list ends the list: with no batch yet it shows in `home`'s
     // no_batch, and once it has one, as a `repo`.
     const firstRunEnds = () => { if (cur.current.view === 'first-run') check(); };
@@ -186,7 +199,8 @@ export function useConnection({ get = (u, o) => fetch(u, o), Events = globalThis
   useEffect(() => {
     live.current = true;
     check();
-    return () => { live.current = false; stopTicking(); closeStream(); clearTimeout(t.current.toast); };
+    // A snapshot still waiting to be saved is saved now, so the window's next page draws it.
+    return () => { live.current = false; stopTicking(); closeStream(); clearTimeout(t.current.toast); if (t.current.save) saveSnapshot(); };
   }, []);
 
   const retry = useCallback(() => { check(); }, []);
@@ -194,10 +208,7 @@ export function useConnection({ get = (u, o) => fetch(u, o), Events = globalThis
   return { ...state, retry, dismiss };
 }
 
-// How many reads have gone out. A read's `at` above this number went out after it was taken, so a write's
-// caller can tell a read that may predate the write from one that cannot.
-let started = 0;
-export const readsStarted = () => started;
+export { readsStarted };
 
 // A count that moves only when one of `parts` is no longer the same value it was, for useRead's
 // `again`: the events replace only the slices they change, so a pane keyed on its own slices is not
@@ -213,24 +224,16 @@ export function useMoved(...parts) {
 // What the server says at `url`, read again whenever `again` moves (the snapshot, or its time): { url,
 // body, at } once it answers, { url, error, code } when it refuses (its message, else `refused`, and its
 // error code) or { url, error } when it does not answer, null before the first answer and while `url`
-// is null. A read that fails after one answered keeps the answer.
-export function useRead(get, url, again, refused = "desk can't read this.") {
-  const [read, setRead] = useState(null);
-  useEffect(() => {
-    if (!url) return undefined;
-    let live = true;
-    // Which request this is, in the order they went out (readsStarted).
-    const at = ++started;
-    (async () => {
-      try {
-        const r = await get(url);
-        const body = await r.json();
-        if (live) setRead(r.ok ? { url, body, at } : { url, error: body?.error?.message ?? refused, code: body?.error?.code ?? null });
-      } catch { if (live) setRead((was) => (was?.url === url ? was : { url, error: "The server didn't answer." })); }
-    })();
-    return () => { live = false; };
-  }, [get, url, again, refused]);
-  return url && read?.url === url ? read : null;
+// is null. A read that fails after one answered keeps the answer. The answer the window already holds
+// (resources.js), the copy saved from an earlier window included, is drawn until the server's replaces
+// it. An answer younger than `fresh` ms is not read again as the screen opens.
+export function useRead(get, url, again, refused = "desk can't read this.", { fresh = 0 } = {}) {
+  const { data, isError } = useResource(get, url, again, { fresh });
+  return useMemo(() => {
+    if (!url) return null;
+    if (!data) return isError ? { url, error: "The server didn't answer." } : null;
+    return data.ok ? { url, body: data.body, at: data.at } : { url, error: data.error ?? refused, code: data.code ?? null };
+  }, [url, data, isError, refused]);
 }
 
 // Why writes are off right now, or null when they are allowed (blockedIn's text).

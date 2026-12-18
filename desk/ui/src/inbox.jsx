@@ -12,6 +12,7 @@ import { COMPACT_BELOW, ExternalLink, fullName, Kbd, TicketLink, typing, useWidt
 import { Button, clock, Command, resultOf, TypedConfirm, useCopy, WriteButton } from './system.jsx';
 import { GateBlock, writeWords } from './gate.jsx';
 import { useKept } from './kept.js';
+import { INBOX_KEY, rememberAnswer, useSaved } from './resources.js';
 import { AnswerHelp, MAX_ANSWER, messageOf, SessionMessage, StartPanel, startsOn } from './conversations.jsx';
 import { decideCommand, LeverDetail, runLever, undoCommand } from './lever-decision.jsx';
 
@@ -926,10 +927,6 @@ function PutOff({ toast, undo }) {
   );
 }
 
-// The last list each window's `get` read, so the Inbox opened again draws it at once and reads it again
-// behind it.
-const lastRead = new WeakMap();
-
 // `list` in the order `ids` held, rows `ids` did not hold after them in their own order: what the list
 // keeps while the pointer is over it, so a refresh never moves a row under it.
 export function keepOrder(list, ids) {
@@ -956,12 +953,16 @@ function LateFailures({ ids, review }) {
 // (Desk.app's popover) opens that item, /inbox/repo/<name> (a Repos needs-you cell) the list filtered
 // to that repo. `routes` holds the screens that exist: a link to one is drawn only once it does.
 export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
-  const [data, setData] = useState(() => lastRead.get(get) ?? null);
+  // The list is held with the window's other reads (resources.js): the screen opened again, a new window
+  // or the popover draws the last one until the server's next.
+  const data = useSaved(INBOX_KEY);
   const [results, setResults] = useState({});
   const [toast, setToast] = useState(null);
   const [gone, setGone] = useState(null);
   const [failed, setFailed] = useState(false);
   const [checking, setChecking] = useState(false);
+  // Whether this screen's own read has answered or failed: a saved list may predate an item a link names.
+  const [readHere, setReadHere] = useState(false);
   // Kept across a reload for a new app (§2.5): the item open, the filters and the sort.
   const [sel, setSel] = useKept('inbox:sel', null);
   const [repoF, setRepoF] = useKept('inbox:repo', '');
@@ -990,11 +991,10 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
       if (r.status !== 200) throw new Error(String(r.status));
       const body = await r.json();
       if (settling && body.github?.ok) lastSettle.current = started;
-      lastRead.set(get, body);
-      setData(body);
+      rememberAnswer(INBOX_KEY, r, body);
       setFailed(false);
     } catch { setFailed(true); }
-    finally { if (settling) { busy.current = false; setChecking(false); } }
+    finally { setReadHere(true); if (settling) { busy.current = false; setChecking(false); } }
   }, [get]);
 
   // A new Levers build can add or answer a lever item, so it reads the list again too.
@@ -1111,7 +1111,8 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   }, [path]);
   // /inbox/<repo>/<KEY>/<kind>, a desk:// link or a clicked notification's route, opens that ticket's
   // item once the list is read: a production break first, then one of that kind, then any of the
-  // ticket's. <repo> is the repo's slug or its name.
+  // ticket's. <repo> is the repo's slug or its name. A saved list without the item may predate it, so
+  // the route waits for this screen's own read before it gives up.
   useEffect(() => {
     const m = /^\/inbox\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(path ?? '');
     if (!m || !data) return;
@@ -1119,9 +1120,10 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     try { repo = decodeURIComponent(m[1]); key = decodeURIComponent(m[2]); } catch { go?.('/inbox'); return; }
     const hits = items.filter((i) => (i.ticket ?? i.key) === key && (i.repo === repo || repo.endsWith(`__${i.repo}`)));
     const hit = hits.find((i) => i.production_broken) ?? hits.find((i) => i.kind === m[3]) ?? hits[0];
+    if (!hit && !readHere) return;
     if (hit) { setRepoF(''); setKindF(''); select(hit.id, true); }
     go?.('/inbox');
-  }, [path, data]);
+  }, [path, data, readHere]);
   const step = (by) => {
     if (!visible.length) return;
     // From an item that just left the list, j goes to the one that was after it.

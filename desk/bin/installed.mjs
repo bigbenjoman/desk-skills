@@ -147,11 +147,12 @@ function movedFrom(git, from, v) {
 // A git runner on checkout `dir`, as forwardOnMain takes it; a timeout of 0 waits for git.
 export const gitIn = (dir, timeout = 10_000) => (...a) => spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8', timeout });
 // main's own commits after `from` up to `to`, first parent only, as the auto-release counts them, in the
-// checkout `git` runs on (gitIn), or null when git could not count them.
+// checkout `git` runs on (gitIn), or null when git could not count them. A `git` that answers with a
+// promise of that result (build-memo.mjs spawnAsync) gets a promise of the count.
 export function mainCommitsBetween(git, from, to) {
   const n = git('rev-list', '--first-parent', '--count', `${from}..${to}`);
-  const count = Number(String(n.stdout ?? '').trim());
-  return n.status === 0 && Number.isInteger(count) ? count : null;
+  const count = (r) => { const c = Number(String(r.stdout ?? '').trim()); return r.status === 0 && Number.isInteger(c) ? c : null; };
+  return n instanceof Promise ? n.then(count) : count(n);
 }
 // Whether `to` is a move forward from `from` along origin/main in the checkout `git` runs on (gitIn):
 // {merges}, main's own commits between them, first parent only, as the auto-release counts them; else
@@ -162,6 +163,9 @@ export function forwardOnMain(git, from, to) {
   const merges = mainCommitsBetween(git, from, to);
   return merges != null ? { merges } : { why: 'the merges between them could not be counted' };
 }
+// forwardOnMain's merges in checkout `dir`, or undefined for no release: what desk-ui's toast counts,
+// run in a worker thread there (desk-ui-offthread.mjs), as git would hold the server's requests.
+export const releasedMerges = (dir, from, to) => forwardOnMain(gitIn(dir), from, to).merges;
 // Records the move in the release watch's releases.jsonl, the one row a release gets whoever installed it.
 async function recordMove(move) {
   const [{ recordRelease }, { maintDir }] = await Promise.all([import('./release-watch.mjs'), import('./maintenance.mjs')]);

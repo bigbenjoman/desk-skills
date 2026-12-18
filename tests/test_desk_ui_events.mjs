@@ -1,6 +1,6 @@
 // suite: desk-ui change stream (the watcher, the diff by repo and ticket, resume and the clock tick)
 // layer: L2
-// covers: desk/bin/desk-ui-events.mjs desk/bin/desk-ui.mjs
+// covers: desk/bin/desk-ui-events.mjs desk/bin/desk-ui.mjs desk/bin/desk-ui-offthread.mjs
 // The desk-ui server in this process on a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT and a
 // test-only port, with fixture queue files it rewrites while a window's stream is open. Its clock,
 // ping interval and event ring are the test's, so nothing waits fifteen minutes or fifteen seconds.
@@ -9,8 +9,9 @@ import { EventEmitter } from 'node:events';
 import { request } from 'node:http';
 import { connect } from 'node:net';
 import { dirname, join, sep } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { scratch } from './scratch.mjs';
 import { call as callPort, freePort } from './local-http.mjs';
 
@@ -27,7 +28,7 @@ const T = scratch('desk-ui-events-');
 const PORT = await freePort();
 const TOKEN = `tok${'c3'.repeat(30)}`;
 Object.assign(process.env, { HOME: join(T, 'home'), DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md') });
-delete process.env.DESK_AUTOPILOT_STATE; delete process.env.DESK_QUEUE;
+delete process.env.DESK_AUTOPILOT_STATE; delete process.env.DESK_QUEUE; delete process.env.DESK_SOURCE_CHECKOUT;
 const env = { ...process.env };
 writeFileSync(env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 10` | x |\n');
 mkdirSync(env.DESK_CONFIG_ROOT, { recursive: true });
@@ -361,8 +362,8 @@ clockAt = 3000 + REREAD_MS;
 const agedWire = await rereads.current({ fresh: true });
 t('an unchanged listing keeps its at only while it is under REREAD_MS old, so a reader is sent it whole again', [youngWire.wire.at, agedWire.wire.at], [3000, 3000 + REREAD_MS]);
 rereads.stop();
-// A rebuild that blocks longer than the debounce leaves the server as long idle after it as it took, so a
-// change written while it ran waits for that, and requests are answered between rebuilds, not behind them.
+// A rebuild that takes longer than the debounce leaves the feed as long at rest after it as it took, so a
+// change written while it ran waits for that, and the rebuilds a stream of writes schedules never run back to back.
 const spans = [];
 const block = (ms) => { const end = performance.now() + ms; while (performance.now() < end); };
 const busy = makeFeed({ build: async () => { const a = performance.now(); block(200); spans.push([a, performance.now()]); return empty; }, roots: () => [], tickMs: 60_000, debounceMs: 20 });
@@ -372,5 +373,204 @@ await busy.current();
 const rested = spans.length === 2 ? Math.round(spans[1][0] - spans[0][1]) : null;
 t('a rebuild that took 200ms is followed by at least 200ms idle before the next', [spans.length, rested >= 195], [2, true]);
 busy.stop();
+// A fresh read (/api/snapshot) is somebody waiting, and the build runs off the event loop: it waits out
+// only the debounce, not the rest after a slow rebuild, so it costs one build, not two (DS-1723 AC2).
+const restless = makeFeed({ build: () => sleep(300).then(() => empty), roots: () => [], tickMs: 60_000, debounceMs: 20 });
+await restless.current();
+const askedAt = performance.now();
+await restless.current({ fresh: true });
+const freshTook = Math.round(performance.now() - askedAt);
+t('a fresh read after a 300ms rebuild is answered in one build, without the rest', [freshTook >= 290, freshTook < 500], [true, true]);
+restless.stop();
+// /api/snapshot's read caps its wait (DS-1723 AC2): a rebuild slower than `within` is not waited out,
+// the model already read is answered with its revision, and the rebuild's change follows as an event.
+{
+  let n = 0;
+  const one = (slug) => ({ at: n, body: { repos: [{ slug, n }] }, tickets: {}, batches: [] });
+  const capped = makeFeed({ build: () => (n += 1) === 1 ? Promise.resolve(one('a')) : sleep(800).then(() => one('a')), roots: () => [], tickMs: 60_000, debounceMs: 20 });
+  await capped.current();
+  const before = capped.rev;
+  const at = performance.now();
+  const m = await capped.current({ fresh: true, within: 200 });
+  const took = Math.round(performance.now() - at);
+  t('a capped fresh read is answered from the model it holds once the cap passes, not after the slow rebuild', [took >= 190, took < 600, m.body.repos[0].n, capped.snapshot().rev], [true, true, 1, before]);
+  await capped.current();
+  t('the rebuild it started carries on and its change moves the revision', [capped.snapshot().repos[0].n, capped.rev > before], [2, true]);
+  const none = makeFeed({ build: () => sleep(300).then(() => empty), roots: () => [], tickMs: 60_000 });
+  const coldAt = performance.now();
+  await none.current({ fresh: true, within: 50 });
+  t('with no model yet the cap does not apply: the first build is waited out', Math.round(performance.now() - coldAt) >= 290, true);
+  capped.stop();
+  none.stop();
+}
+// The change stream opens at once on the model it holds, never behind a rebuild in flight (DS-1723 AC2:
+// /api/events is the request a window makes right after /api/snapshot, whose fresh read starts one). The
+// rebuild's change follows on the open stream as an event.
+{
+  let n = 0;
+  const one = () => ({ at: n, body: { repos: [{ slug: 'a', n }] }, tickets: {}, batches: [] });
+  const streamed = makeFeed({ build: () => (n += 1) === 1 ? Promise.resolve(one()) : sleep(800).then(one), roots: () => [], tickMs: 60_000, debounceMs: 20 });
+  await streamed.current();
+  const rebuilding = streamed.current({ fresh: true });
+  await sleep(50);
+  const frames = [];
+  const sink = Object.assign(new EventEmitter(), { writableLength: 0, writeHead(s) { this.status = s; }, flushHeaders() {}, write(x) { frames.push(x); }, end() {} });
+  const at = performance.now();
+  await streamed.subscribe({ headers: {} }, sink);
+  const took = Math.round(performance.now() - at);
+  t('a stream opened while a rebuild runs opens at once on the held model', [sink.status, took < 200, /event: snapshot/.test(frames[0] ?? ''), /"n":1/.test(frames[0] ?? '')], [200, true, true, true]);
+  await rebuilding;
+  t('and the rebuild\'s change reaches it as an event', frames.some((f) => /event: repo/.test(f) && /"n":2/.test(f)), true);
+  streamed.stop();
+}
+{
+  const cold = makeFeed({ build: () => sleep(200).then(() => empty), roots: () => [], tickMs: 60_000 });
+  const sink = Object.assign(new EventEmitter(), { writableLength: 0, writeHead(s) { this.status = s; }, flushHeaders() {}, write() {}, end() {} });
+  const at = performance.now();
+  await cold.subscribe({ headers: {} }, sink);
+  t('with no model yet the first stream waits for the first build', [sink.status, Math.round(performance.now() - at) >= 190], [200, true]);
+  cold.stop();
+}
+// desk-q's GET /api/model is answered from the listing the server holds while it is under REREAD_MS old,
+// never behind a rebuild in flight (DS-1723 AC2: desk-q gives up after 200 ms and reads every repo
+// itself); an older one waits on its reread for the snapshot's cap at most.
+{
+  const { REREAD_MS } = await import(join(BINDIR, 'desk-q-model.mjs'));
+  let n = 0, clockAt = 10_000;
+  const one = () => { const at = clockAt; return { ...empty, at, body: { repos: [{ slug: 'a', n }] }, wire: { v: 1, at, repos: [n] } }; };
+  const MODEL_PORT = await freePort();
+  const modelServer = makeServer({ p: MODEL_PORT, log: () => {}, events: { build: () => (n += 1) === 1 ? Promise.resolve(one()) : sleep(3000).then(one), now: () => clockAt, roots: () => [], tickMs: 60_000, debounceMs: 0 } });
+  await new Promise((r) => modelServer.listen(MODEL_PORT, '127.0.0.1', r));
+  const ask = async () => { const a = performance.now(); const r = await callPort(MODEL_PORT, 'GET', '/api/model', { headers: { Authorization: `Bearer ${TOKEN}` } }); return { status: r.status, ms: performance.now() - a, body: r.text }; };
+  await modelServer.feed.current();
+  const rebuilding = modelServer.feed.current({ fresh: true });
+  await sleep(50);
+  const young = await ask();
+  t('a held listing under REREAD_MS old is answered at once while a rebuild runs', [young.status, young.ms < 200, JSON.parse(young.body).repos], [200, true, [1]]);
+  await rebuilding;
+  clockAt += REREAD_MS + 1;
+  const aged = await ask();
+  t('an older one waits on its reread for the snapshot\'s cap at most, then is refused so desk-q reads the files', [aged.status, aged.ms >= 1400, aged.ms < 2500], [500, true, true]);
+  modelServer.feed.stop();
+  modelServer.close();
+}
+
+// ---- a slow build runs off the event loop: a page asked for while /api/snapshot is being built is answered at once
+{
+  // The server's own read model, its build held 1.5 s by a synchronous read: one repo's queue.json is a
+  // FIFO that a child process fills only after that wait, so readFileSync blocks whichever thread reads it.
+  const gadgets = queueOf('acme__gadgets');
+  const body = JSON.stringify({ version: 1, batch: 'w', concurrency: 2, tickets: { 'GAD-1': { key: 'GAD-1', state: 'queued' } } });
+  spawnSync('mkfifo', [`${gadgets}.fifo`]);
+  renameSync(`${gadgets}.fifo`, gadgets);
+  const held = performance.now();
+  const writer = spawn(process.execPath, ['-e', `const fs = require('node:fs'); const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+pause(1500); for (;;) { fs.writeFileSync(process.argv[1], process.argv[2]); pause(50); }`, gadgets, body], { stdio: 'ignore' });
+  const { readModel } = await import(join(BINDIR, 'desk-ui-events.mjs'));
+  const SLOW_PORT = await freePort();
+  const slowServer = makeServer({ p: SLOW_PORT, log: () => {}, events: { tickMs: 60_000 } });
+  await new Promise((r) => slowServer.listen(SLOW_PORT, '127.0.0.1', r));
+  const slowOrigin = `http://127.0.0.1:${SLOW_PORT}`;
+  const signed = await callPort(SLOW_PORT, 'POST', '/api/auth/exchange', { headers: { Origin: slowOrigin, 'Content-Type': 'application/json' }, body: JSON.stringify({ token: TOKEN }) });
+  const heads = { Cookie: String(signed.headers['set-cookie'] ?? '').split(';')[0], 'X-Desk-Load': JSON.parse(signed.text).loadToken };
+  let snapAt = null, screensAt = null;
+  const snapping = callPort(SLOW_PORT, 'GET', '/api/snapshot', { headers: heads }).then((r) => { snapAt = performance.now() - held; return r; });
+  // A screen's own load (desk-ui.mjs loadAll) and /api/health's git and ps are read off the thread too (AC3).
+  const screens = Promise.all(['/api/repos', '/api/health'].map((p) => callPort(SLOW_PORT, 'GET', p, { headers: heads })))
+    .then((r) => { screensAt = performance.now() - held; return r; });
+  await sleep(200);
+  const asked = performance.now();
+  const page = await callPort(SLOW_PORT, 'GET', '/', { headers: heads });
+  const pageMs = performance.now() - asked;
+  t('AC1 a page asked for while a slow snapshot and slow screens are read is answered within 200 ms, before them', [page.status, pageMs < 200, snapAt === null, screensAt === null], [200, true, true, true]);
+  const snapped = await snapping;
+  t('AC2 the snapshot is answered once its off-thread build has read the held queue, with every repo', [snapped.status, JSON.parse(snapped.text).repos?.map((r) => r.slug).sort(), snapAt >= 1500],
+    [200, ['acme__gadgets', 'acme__widgets'], true]);
+  const [reposAnswer, healthAnswer] = await screens;
+  t('AC3 the Repos screen and /api/health, loaded off the thread, are answered once the held queue is read, with every repo',
+    [reposAnswer.status, JSON.parse(reposAnswer.text).repos?.map((r) => r.slug).sort(), healthAnswer.status, Array.isArray(JSON.parse(healthAnswer.text).rows), screensAt >= 1500],
+    [200, ['acme__gadgets', 'acme__widgets'], 200, true, true]);
+  writer.kill();
+  slowServer.feed.stop();
+  slowServer.close();
+  writeQueue('acme__gadgets', [{ key: 'GAD-1', state: 'queued' }]);
+  const m = await readModel(Date.now());
+  t('the read model built off the thread carries its check-in reader, made back on this one', [typeof m.checkin?.of, 'slugs' in m, 'checkinId' in m], ['function', false, false]);
+}
+
+// ---- the Repos screen's home and a Queue's page are built off the thread: this thread spawns nothing for them
+{
+  // Every synchronous spawn this thread makes is counted (a worker thread has child_process of its own).
+  // Home's needs count asks git (needs-you's follow gates) and its slots ask ps (never-started.mjs), which
+  // held the event loop for seconds a load on the main thread (DS-1723 AC3).
+  const cp = createRequire(import.meta.url)('node:child_process');
+  const real = { spawnSync: cp.spawnSync, execFileSync: cp.execFileSync, execSync: cp.execSync };
+  const spawned = [];
+  for (const [name, fn] of Object.entries(real)) cp[name] = function (bin, ...rest) { spawned.push(String(bin).split(sep).pop()); return fn.call(this, bin, ...rest); };
+  // And every folder this thread lists: the usage view's readings walk each Codex login's sessions folder
+  // (codex-usage.mjs rolloutLogs), which held the event loop for half a second a Subscriptions read.
+  const fs = createRequire(import.meta.url)('node:fs');
+  const realReaddir = fs.readdirSync;
+  const listed = [];
+  fs.readdirSync = function (dir, ...rest) { listed.push(String(dir)); return realReaddir.call(this, dir, ...rest); };
+  syncBuiltinESMExports();
+  const Q = await import(join(BINDIR, 'desk-q-model.mjs'));
+  const { newBuild } = await import(join(BINDIR, 'build-memo.mjs'));
+  newBuild(() => Q.homeJson(Q.loadRepos(Date.now()), { all: true, now: Date.now() }));
+  const control = spawned.length;
+  // A Codex login's sessions folder (codex-usage.mjs rolloutLogs) or a batch's logs (usage-pace.mjs newestReading).
+  const sessionsOf = (dirs) => dirs.filter((d) => ['sessions', 'logs'].includes(d.split(sep).pop()));
+  listed.length = 0;
+  Q.usageViewJson(Q.loadRepos(Date.now()), { now: Date.now() });
+  const usageControl = sessionsOf(listed).length;  // The install view's checkout: the clean clone (<DESK_HOME>/src), its origin/main one commit past the
+  // installed one, so the view asks git for both origin/main's head and the commits between them. The
+  // release check is the test's own command, so no gh runs.
+  const clone = join(env.DESK_HOME, 'src');
+  mkdirSync(clone, { recursive: true });
+  const g = (...a) => real.spawnSync('git', ['-C', clone, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' }).stdout.trim();
+  g('init', '-q');
+  g('commit', '-q', '--allow-empty', '-m', 'one');
+  const installedSha = g('rev-parse', 'HEAD');
+  g('commit', '-q', '--allow-empty', '-m', 'two');
+  const mainSha = g('rev-parse', 'HEAD');
+  g('update-ref', 'refs/remotes/origin/main', mainSha);
+  writeFileSync(join(env.DESK_HOME, 'installed.json'), JSON.stringify({ commit: installedSha, dirty: false, at: new Date().toISOString() }));
+  process.env.DESK_RELEASE_CHECK_CMD = 'echo success #';
+  spawned.length = 0;
+  const VIEW_PORT = await freePort();
+  const viewServer = makeServer({ p: VIEW_PORT, log: () => {}, events: { tickMs: 60_000 } });
+  await new Promise((r) => viewServer.listen(VIEW_PORT, '127.0.0.1', r));
+  const viewOrigin = `http://127.0.0.1:${VIEW_PORT}`;
+  const signed = await callPort(VIEW_PORT, 'POST', '/api/auth/exchange', { headers: { Origin: viewOrigin, 'Content-Type': 'application/json' }, body: JSON.stringify({ token: TOKEN }) });
+  const heads = { Cookie: String(signed.headers['set-cookie'] ?? '').split(';')[0], 'X-Desk-Load': JSON.parse(signed.text).loadToken };
+  spawned.length = 0;
+  const [repos, queue, none, ticket, queued, noTicket, install] = await Promise.all(['/api/repos', '/api/repos/acme__widgets', '/api/repos/acme__nobody',
+    '/api/repos/acme__widgets/tickets/WID-1', '/api/repos/acme__widgets/tickets/WID-3', '/api/repos/acme__widgets/tickets/WID-99', '/api/settings/install']
+    .map((p) => callPort(VIEW_PORT, 'GET', p, { headers: heads })));
+  listed.length = 0;
+  const subscriptions = await callPort(VIEW_PORT, 'GET', '/api/settings/subscriptions', { headers: heads });
+  const walked = sessionsOf(listed);
+  const mine = [...spawned];
+  for (const [name, fn] of Object.entries(real)) cp[name] = fn;
+  fs.readdirSync = realReaddir;
+  syncBuiltinESMExports();
+  viewServer.feed.stop();
+  viewServer.close();
+  delete process.env.DESK_RELEASE_CHECK_CMD;
+  t('control: home built on this thread spawns synchronously here', control > 0, true);
+  const inst = JSON.parse(install.text);
+  t('the install view read origin/main\'s head and the commits since the installed one from git', [inst.main?.commit === mainSha, inst.main?.ahead], [true, 1]);
+  t('AC3 the Repos screen, a Queue, an unknown Queue, ticket pages and the install view are served with no synchronous spawn on the server\'s thread', mine, []);
+  t('AC3 a ticket\'s page comes back from the worker thread whole, and a ticket no batch holds is a 404',
+    [ticket.status, JSON.parse(ticket.text).key, queued.status, JSON.parse(queued.text).key, noTicket.status, install.status], [200, 'WID-1', 200, 'WID-3', 404, 200]);
+  const page = JSON.parse(queue.text);
+  t('AC3 the Repos screen\'s home and the Queue\'s page and controls come back from the worker thread whole',
+    [repos.status, JSON.parse(repos.text).repos?.map((r) => r.slug).sort(), queue.status, Array.isArray(page.rows), page.controls && Object.keys(page.controls).sort(), none.status],
+    [200, ['acme__gadgets', 'acme__widgets'], 200, true, ['cap', 'running', 'workers'], 404]);
+  t('control: the usage view built on this thread lists a Codex login\'s sessions or a batch\'s logs here', usageControl > 0, true);
+  const subs = JSON.parse(subscriptions.text);
+  t('AC3 Settings\' subscriptions are read from the worker thread whole, listing no sessions or logs folder on the server\'s thread',
+    [subscriptions.status, subs.error, Array.isArray(subs.rows) && subs.rows.length > 0, walked], [200, undefined, true, []]);
+}
 console.log(fails ? `\n${fails} failed` : '\nall passed');
 process.exit(fails ? 1 : 0);

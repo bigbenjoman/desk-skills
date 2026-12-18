@@ -412,15 +412,16 @@ const withLines = (mine, checks) => {
 // A Fable try on red checks carries their error lines too, as the extra try does, so its diagnose-only
 // run is asked about them and must quote one (diagnose.mjs grounded): each check's failed-log lines
 // (`log_errors`, gh run view --log-failed), else, with none read, its annotated ones. It carries each
-// check's failing suites and their FAIL lines as `fails` too (`log_suites`, `log_fail_lines`), so the
-// diagnosis names one of those suites before a cause (diagnose.mjs namedSuite).
+// check's failing suites and their FAIL lines as `fails` too (`log_suites`, `log_fail_lines`, and each
+// line's suite, `log_fail_suites`), so the diagnosis names one of those suites before a cause
+// (diagnose.mjs namedSuite) and quotes that suite's line.
 const failLogLines = (c) => (c?.log_errors?.length ? c.log_errors : checkLines(c)).filter((l) => !approvalFiles(l));
 const withFailLines = (c, mine, checks) => {
   if (c?.call !== 'requeue' || c.fix.escalate !== 'fable' || c.fix.kind !== 'checks') return c;
   const latest = latestPerCheck(checks ?? []);
   const of = (f) => latest.find((x) => x.name === f.name);
   const lines = c.fix.lines?.length ? c.fix.lines : mine.flatMap((f) => failLogLines(of(f)).slice(0, LINES_PER_CHECK).map((l) => ({ name: f.name, line: cutText(l, LINE_CHARS) })));
-  const fails = c.fix.fails?.length ? c.fix.fails : mine.map((f) => ({ name: f.name, suites: of(f)?.log_suites ?? [], lines: of(f)?.log_fail_lines ?? [] })).filter((x) => x.suites.length);
+  const fails = c.fix.fails?.length ? c.fix.fails : mine.map((f) => ({ name: f.name, suites: of(f)?.log_suites ?? [], lines: of(f)?.log_fail_lines ?? [], lineSuites: of(f)?.log_fail_suites ?? [] })).filter((x) => x.suites.length);
   return lines.length || fails.length ? { ...c, fix: { ...c.fix, ...(lines.length ? { lines } : {}), ...(fails.length ? { fails } : {}) } } : c;
 };
 const isLinesTry = (x) => x.extra && !x.refunded && x.kind === 'checks';
