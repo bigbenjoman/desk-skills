@@ -133,12 +133,15 @@ function atRealSizes(W, rs) {
 // A process's resident memory in bytes, as ps reports it (Linux and macOS alike).
 const rssOf = (pid) => Number(spawnSync('ps', ['-o', 'rss=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim()) * 1024;
 // Where Linux has /proc, the process's peak RSS and its RSS split into anonymous and file-backed pages,
-// printed beside each figure so a failure shows whether the heap or the mapped binary holds it.
+// and of the anonymous pages malloc's own heap and those in transparent huge pages, printed beside each
+// figure so a failure shows whether V8's heap, malloc or the mapped binary holds it.
 const rssParts = (pid) => {
-  let s;
-  try { s = readFileSync(`/proc/${pid}/status`, 'utf8'); } catch { return ''; }
-  const kb = (k) => Number(new RegExp(`^${k}:\\s+(\\d+)`, 'm').exec(s)?.[1] ?? NaN);
-  return ` (peak ${(kb('VmHWM') / 1024).toFixed(0)} MB, anonymous ${(kb('RssAnon') / 1024).toFixed(0)} MB, file ${(kb('RssFile') / 1024).toFixed(0)} MB)`;
+  let s, maps;
+  try { s = readFileSync(`/proc/${pid}/status`, 'utf8'); maps = readFileSync(`/proc/${pid}/smaps`, 'utf8'); } catch { return ''; }
+  const mb = (text, re) => (Number(re.exec(text)?.[1] ?? 0) / 1024).toFixed(0);
+  const of = (k) => mb(s, new RegExp(`^${k}:\\s+(\\d+)`, 'm'));
+  const huge = [...maps.matchAll(/^AnonHugePages:\s+(\d+)/gm)].reduce((a, m) => a + Number(m[1]), 0) / 1024;
+  return ` (peak ${of('VmHWM')} MB, anonymous ${of('RssAnon')} MB, of it malloc's heap ${mb(maps, /\[heap\]\n(?:.+\n)*?Rss:\s+(\d+)/)} MB and huge pages ${huge.toFixed(0)} MB, file ${of('RssFile')} MB)`;
 };
 
 // ---- AC2: a fresh desk-q's first frame --------------------------------------------------------------
