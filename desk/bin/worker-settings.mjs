@@ -776,10 +776,12 @@ if (mode === 'triage') {
 
   // Cross-vendor refutation, read-only only. Without an allow rule `dontAsk` refuses the binary and
   // every review silently becomes same-vendor, so it exists only where the user agreed to send diffs
-  // to Codex. A sandbox other than read-only, or a config override, is denied.
+  // to Codex. A worker reaches codex only through desk-codex or codex-exec.mjs review, which own its
+  // process group and end it at the timeout: never `codex exec` itself, which nothing ends. A sandbox
+  // other than read-only, or a config override, is denied.
   const codexPerm = E.permission('codex-review');
   if (codexPerm === 'yes') {
-    allow.push(...bash('codex', ' exec --sandbox read-only'), ...exact('codex', ' --version'));
+    allow.push(...exact('codex', ' --version'));
     deny.push(...bash('codex', ' *danger*', ' *--full-auto*', ' *--yolo*', ' *--config*', ' * -c *', ' *--sandbox=*', ' * -s *', ' *workspace-write*'));
     // desk-codex picks the Codex login: a worker never points codex at one of its own choosing.
     deny.push('Bash(*CODEX_HOME=*)');

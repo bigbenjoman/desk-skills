@@ -107,9 +107,12 @@ const CODEX_DOCS = [
   join(root, 'skills/desk-autopilot/references/worker-contract-stage-3.md'),
   join(root, 'skills/desk-ticket/references/stage-4b-self-review.md'),
 ];
+// DS-1759: the probe goes through codex-exec.mjs review too (which passes --skip-git-repo-check), as a
+// worker may not run `codex exec` itself, which nothing ends.
 const codexCalls = CODEX_DOCS.flatMap((p) => readFileSync(p, 'utf8').split('\n').filter((l) => /^\s*codex exec /.test(l)).map((l) => [label(p), l.trim()]));
-t(`DS-427 AC2 the documented codex commands are read (${codexCalls.length})`, codexCalls.length, 3);
-for (const [f, l] of codexCalls) t(`DS-427 AC2 ${f}: "${l.slice(0, 50)}…" carries --skip-git-repo-check`, l.startsWith('codex exec --sandbox read-only --skip-git-repo-check '), true);
+t('DS-1759 AC2 no documented codex command is a bare codex exec', JSON.stringify(codexCalls), '[]');
+const probes = CODEX_DOCS.filter((p) => readFileSync(p, 'utf8').split('\n').some((l) => /^\s*node .+\/codex-exec\.mjs review "Reply with exactly: CODEX_OK"$/.test(l)));
+t('DS-1759 AC2 each probe runs through codex-exec.mjs review', probes.length, 3);
 // DS-857 AC5: the finder and refuter calls run through codex-exec.mjs review, which sets those flags
 // itself and ends the call at a timeout.
 const reviewCalls = ['phase-3-find.md', 'phase-4-refute.md'].filter((f) => read(f).split('\n').some((l) => l.startsWith('node <desk bin>/codex-exec.mjs review \'')));

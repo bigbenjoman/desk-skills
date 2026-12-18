@@ -31,18 +31,18 @@ workers deny it, and it is the pattern that posts to the wrong PR when a placeho
 - `yes`: probe it. `ask`: ask before this run sends anything to codex (the whole run is one use:
   one diff, its cold read and its refutations), then probe on a yes. `no`: skip the probe; the run
   is same-vendor (below).
-- The probe, as **one `codex`-prefixed command**, bounded by your tool timeout (~120s), never by
+- The probe, as **one command**, through codex-exec.mjs's review form, which closes stdin and ends
+  the call with its process group at the timeout, bounded by your tool timeout (~120s), never by
   `timeout` (absent on stock macOS) and never grown a pipe, `if` or `$(…)` (a worker's `dontAsk`
-  refuses a compound command before the shell runs, printing nothing):
+  refuses a compound command, and a bare `codex exec`, before the shell runs, printing nothing):
 
   ```bash
-  codex exec --sandbox read-only --skip-git-repo-check "Reply with exactly: CODEX_OK"
+  node <desk bin>/codex-exec.mjs review "Reply with exactly: CODEX_OK"
   ```
 
   Exit 0 with `CODEX_OK` is usable. `codex login status` proves nothing: it reports logged in on a
   seat that is out of usage. Non-zero names the cause (a usage reset date, `at capacity`). **No
-  output at all** in a worker means the harness denied a mis-shaped call; if it printed `Reading
-  additional input from stdin`, add `< /dev/null`.
+  output at all** in a worker means the harness denied a mis-shaped call.
 
 - **With the `codex` lever on** (`desk-env levers codex` prints `on`), every codex call in this
   review goes through `desk-codex`, never `codex exec`, and the probe is `desk-codex probe`. It

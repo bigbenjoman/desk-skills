@@ -114,10 +114,10 @@ Your settings are an **allow-list**: anything not named here is refused.
   the pass requeues you with its conclusion. Otherwise park naming the row.
   Which entry, and the line on why in that park, follow the Stage 4 file's "A CI or
   end-to-end run you ask for is the narrowest one that covers your change": read it first.
-- **`codex`**: only `codex exec --sandbox read-only …` and `codex --version`, where §3 `codex-review`
-  is `yes`. With the `codex` lever on, `desk-codex …` too, and a direct call passing a model,
-  profile or output file is refused; with it off, the finder and refuter run as
+- **`codex`**: only `codex --version` and desk's wrappers, where §3 `codex-review` is `yes`: with the
+  `codex` lever on, `desk-codex …`; with it off, the probe, finder and refuter run as
   `node ~/.claude/desk/bin/codex-exec.mjs review …`, which ends a hung call at its timeout, exit 124.
+  `codex exec` itself is refused: nothing ends it, and its children are not held to its process group.
 - **Reading tools**: `rg`, `grep`, `find` (without `-exec`/`-delete`), `ls`, `cat`, `head`, `tail`,
   `wc`, `diff`, `jq`, `tr`, `cut`, `stat`, `du`, `file`, `mkdir`, `ps`, `pgrep`, and `echo`,
   `printf` and `true` to stdout. **Not** `sed`,

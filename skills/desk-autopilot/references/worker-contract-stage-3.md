@@ -81,8 +81,9 @@ and say in the review that a round was discarded. Subagents may also be denied c
 so run the suite yourself and hand them the result.
 
 **`codex` follows config §3 `codex-review`.** Where the review refutes its findings with codex and
-the key is `yes`, `codex exec --sandbox read-only …` and `codex --version` (and the resolved absolute
-path's same forms) are in the worker allow-list and the
+the key is `yes`, `node ~/.claude/desk/bin/codex-exec.mjs review …` (or `desk-codex …` with the `codex`
+lever on) and `codex --version` (and the resolved absolute path's same forms) are in the worker
+allow-list, never `codex exec` itself, which nothing ends, and the
 spawn preflight asserted `CODEX=OK` before you were launched, so the refutation is a **real
 cross-vendor refutation** and findings are **not** tagged `(same-vendor)`. Where a required check
 reads the verdict's vendor, it may require the cross-vendor one. Where your prompt lists
@@ -90,21 +91,22 @@ reads the verdict's vendor, it may require the cross-vendor one. Where your prom
 the codex probe, refute with the review's same-vendor refuter, tag every finding `(same-vendor)`, and
 say in `AUTOPILOT_DONE` that a gate requiring cross-vendor refutation cannot pass for that reason.
 
-**Keep every codex call a single `codex`-prefixed command.** `dontAsk` allows a command only when
-every part of it matches an allow rule, so the moment a call grows a `$(mktemp)`, an `if`, a pipe or a
-`timeout` wrapper, `Bash(codex:*)` stops covering it and the harness refuses the whole thing before
-the shell runs, silently. That is the call being shaped wrong, not codex failing. The probe:
+**Keep every codex call a single command.** `dontAsk` allows a command only when every part of it
+matches an allow rule, so the moment a call grows a `$(mktemp)`, an `if`, a pipe or a `timeout`
+wrapper, the rule stops covering it and the harness refuses the whole thing before the shell runs,
+silently. That is the call being shaped wrong, not codex failing. The probe (`desk-codex probe` with
+the `codex` lever on):
 
 ```bash
-codex exec --sandbox read-only --skip-git-repo-check "Reply with exactly: CODEX_OK"
+node ~/.claude/desk/bin/codex-exec.mjs review "Reply with exactly: CODEX_OK"
 ```
 
 - Exit 0: proceed, cross-vendor, untagged. `codex login status` proves nothing: it reports logged in
   on a seat that is out of usage.
 - Non-zero with an error: the seat is out of usage (the error names a reset date; "start a free
   trial of Plus" means a personal seat, not the team one) or the model is at capacity.
-- **No output at all**: the harness denied it (the call was compound), or codex is reading stdin.
-  Fix the call shape, and add `< /dev/null` if it printed `Reading additional input from stdin`.
+- **No output at all**: the harness denied it (the call was compound, or a bare `codex exec`).
+  Fix the call shape.
 
 **Refutation prompts: one finding per call, under ~800 characters, mechanism stated flat.** Name the
 `file:line` and let codex read the file; never paste a diff or ask it to run `git show`: a large
