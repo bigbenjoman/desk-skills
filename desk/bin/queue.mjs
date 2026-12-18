@@ -1246,9 +1246,9 @@ function stop(key, why = null, session = null) {
   const t = load().tickets[key];
   if (!t) throw new NoTicket(`no such ticket in the queue: ${key}. Nothing was changed`);
   if (t.state !== 'running') throw new Error(`${key} has no running worker (it is ${t.state}): nothing was changed`);
+  if (session && t.session_id !== session) throw new Error(`${key} runs ${t.session_id ? `session ${t.session_id}` : 'no local session'} now, not ${session}, the one --session names: nothing was changed`);
   if (t.location === 'cloud' && t.cloud && !t.session_id) return stopCloud(key, t);
   if (!t.session_id) throw new Error(`${key} has no running worker that can be found: it records no session id. Nothing was changed`);
-  if (session && t.session_id !== session) throw new Error(`${key} runs session ${t.session_id} now, not ${session}, the one --session names: nothing was changed`);
   const target = workerProcs(t.session_id, processRows());
   if (!target.groups.length && !target.pids.length) throw new Error(`${key} has no running worker: no process runs its session ${t.session_id}, so the next pass records how it ended. Nothing was changed`);
   const log = join(stateDir(), 'logs', `${key}.log`);
@@ -2236,7 +2236,15 @@ switch (cmd) {
     const session = at < 0 ? null : args[at + 1];
     const [key, ...more] = at < 0 ? args : args.filter((_, i) => i !== at && i !== at + 1);
     if (at >= 0 && !SESSION_ID.test(session ?? '')) throw new Error('usage: queue.mjs park <TICKET> --claimed-by <session id> [<question>]');
-    const { question, kind, lacks } = parkArgs(more);
+    // --session <id>: park only while the ticket still runs that session (the process-tree watchdog's
+    // hold after ending its tree itself), so a worker started since is never parked over.
+    const sat = more.indexOf('--session');
+    const only = sat < 0 ? null : more[sat + 1] ?? '';
+    if (only === '') throw new Error('usage: queue.mjs park <TICKET> --session <the session id it must still run> <question>');
+    const { question, kind, lacks } = parkArgs(sat < 0 ? more : more.filter((_, i) => i !== sat && i !== sat + 1));
+    if (only != null && (ticket(q, key).state !== 'running' || ticket(q, key).session_id !== only)) {
+      throw new Error(`${key} no longer runs session ${only} (it is ${ticket(q, key).state}${ticket(q, key).session_id ? `, session ${ticket(q, key).session_id}` : ''}): nothing was changed`);
+    }
     const rest = question ? [question] : [];
     // A session name, or a session from another computer, has no transcript to read idleness from.
     if (session && !transcriptOf(session)) throw new Error(`no transcript for session ${session} under ${projectsDirs().join(' or ')}: --claimed-by wants the session id of a session on this computer`);
