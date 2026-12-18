@@ -89,7 +89,7 @@ import {
 import {
   baseSplit,
   heldReleased,
-  ownSteps,
+  ownRed,
   runnerOrResource,
 } from './failure-class.mjs';
 import {
@@ -202,6 +202,9 @@ function splitFailing(failing, ctx) {
   }
   return { mine, notMine };
 }
+// Of a gate's failing checks, those a worker fixes (splitFailing's `mine`): what the pass hands staleBase,
+// and stale-base.mjs hands staleCall, so the merge driver decides on the same checks.
+export const workerChecks = (failing, ctx) => splitFailing(failing, ctx).mine;
 
 // A try for an adopted PR (queue.mjs adopt) with no ticket (`ticketless`, desk-env.mjs
 // adoptedTicketless): no worker takes one, so the call is the person's instead, naming what the try was
@@ -325,9 +328,10 @@ const releasedIn = (t, head, split) => {
 // at this head goes by the hold: while held it is not one, and once the hold releases it (it has passed on
 // the base since, failure-class.mjs heldReleased) it is, so a PR held behind the base's repair is updated
 // from the repaired base rather than re-run on the red one or given a fix try.
-// A check red at the merge base whose job fails at a step the merge base's run did not (failure-class.mjs
-// ownSteps) is the PR's own, not one of these.
-// names: each a check's name or the failing check itself ({ name, runId }), whose steps can then be read.
+// A check red at the merge base that is the PR's own there, as baseSplit reads it (failure-class.mjs
+// ownRed: failing tests the merge base's run does not fail, else, where no tests compare, a step it did
+// not fail at), is not one of these; the same failing tests as the merge base's are, at any step.
+// names: each a check's name or the failing check itself ({ name, runId }), whose tests and steps can then be read.
 // read: failure-class.mjs baseSplit's reads, with repairedOnBase(name) -> sha | null beside them.
 const asCheck = (x) => (typeof x === 'string' ? { name: x } : x);
 export function staleChecks(t, head, names, read) {
@@ -335,7 +339,7 @@ export function staleChecks(t, head, names, read) {
   const at = holdAt(t, head);
   const released = (n) => heldReleased(at, n, read);
   const updated = t?.base_refresh?.ok === true;
-  const repaired = (f) => read.atMergeBase(f.name) === 'fail' && read.latestOnBase(f.name) === 'pass' && !ownSteps(f, ['merge-base'], read);
+  const repaired = (f) => read.atMergeBase(f.name) === 'fail' && read.latestOnBase(f.name) === 'pass' && !ownRed(f, ['merge-base'], read);
   return names.map(asCheck).filter((f) => released(f.name) || (!held.has(f.name) && (repaired(f) || (!updated && !!read.repairedOnBase?.(f.name))))).map((f) => f.name);
 }
 // A PR red on a check that was red on the base where it branched (staleChecks) and has passed on the base

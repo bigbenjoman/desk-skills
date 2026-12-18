@@ -18,8 +18,8 @@ import {
   makeBaseReads,
   openBaseDisk,
 } from './base-reads.mjs';
-import { cacheDir, repoStateOf, stateDir } from './desk-env.mjs';
-import { staleCall } from './fix-tries.mjs';
+import { cacheDir, configValues, repoStateOf, stateDir } from './desk-env.mjs';
+import { parseOperatorChecks, staleCall, workerChecks } from './fix-tries.mjs';
 import { readWorkflows, workflowsCache } from './gate.mjs';
 
 const [repo, branch, key, head] = process.argv.slice(2);
@@ -46,7 +46,13 @@ const disk = openBaseDisk(repoState);
 process.on('exit', () => disk.save());
 // The base's workflow files, for which `<caller> / <job>` checks run the base's own jobs (calledJob).
 const workflows = () => readWorkflows({ repo, ref: branch, run: (args) => { const r = gh(args); if (!r.ok) throw new Error(r.out); return r.out; }, cache: workflowsCache(cacheDir) });
-const c = staleCall(t, head, names, makeBaseReads({ gh, repo, branch, disk, workflows }).forHead(head), { base: branch });
+const reads = makeBaseReads({ gh, repo, branch, disk, workflows }).forHead(head);
+// Only the checks a worker fixes, as the pass hands staleBase (fix-tries.mjs workerChecks): a red §4 Check
+// builds, Checks workers can't fix or Pre-merge steps check is a person's or the pass's, so it neither is
+// stale nor holds the update off. Its steps come from the jobs list the base reads already make.
+const row = (id) => { try { return parseOperatorChecks(configValues(id)).checks; } catch { return []; } };
+names = workerChecks(names, { builds: row('check-builds'), operator: row('operator-checks'), premerge: row('pre-merge-steps'), steps: (f) => reads.failingSteps(f) });
+const c = staleCall(t, head, names, reads, { base: branch });
 if (c?.call === 'wait') { console.log(c.why); process.exit(3); }
 if (c?.call !== 'refresh') process.exit(1);
 for (const n of c.checks) console.log(n);

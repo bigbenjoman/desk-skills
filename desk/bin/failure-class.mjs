@@ -100,7 +100,7 @@ export function runsState(runs) {
 // (read.baseTests: at the merge base and, while it fails, its latest run, mergeBaseSides; or its latest
 // run alone where only that is red) do not fail is not base red. It is the PR's own, goes to its fix try, and carries those tests as `own`. Where either side's
 // tests are unread or the log names none (no failing test line or junit case: a crash, a timeout, a
-// budget), the steps the job fails at are compared the same way (ownSteps), and a step of its own is
+// budget), the steps the job fails at are compared the same way (ownRed), and a step of its own is
 // carried as `own_steps`; with those unread too, the check is read by its name, as before. Junit artifacts are not downloaded: an artifact
 // belongs to a run, not to the job a check is, so it cannot be tied to one shard's check; junit cases
 // a job prints in its log are read (failingTestNames).
@@ -111,7 +111,7 @@ export function runsState(runs) {
 //         baseTests?(name, 'merge-base' | 'latest') -> [test] | null (the base's failing tests there, in that
 //         job's failing run: base-reads.mjs testsAt),
 //         failingSteps?(check) -> [step] | null, baseSteps?(name, where) -> [step] | null (the steps the job
-//         fails at, at this head and on the base there: compared where no tests can be, ownSteps) }
+//         fails at, at this head and on the base there: compared where no tests can be, ownRed) }
 // -> { red, latest (those of red that are not red at the merge base), unknown, mine (the checks a fix
 //      try takes), record (the hold to keep, or null) }
 // Whether a check a base red hold (`at`, the hold for this head) names is released: cleared at this head
@@ -128,9 +128,9 @@ export function baseSplit(failing, head, held, read) {
       continue;
     }
     const state = read.atMergeBase(f.name);
-    if (state === 'fail') { const o = ownOf(f, mergeBaseSides(f.name, read), read); if (o) mine.push({ ...f, ...o }); else red.push(f); continue; }
+    if (state === 'fail') { const o = ownRed(f, mergeBaseSides(f.name, read), read); if (o) mine.push({ ...f, ...o }); else red.push(f); continue; }
     const now = read.latestOnBase(f.name);
-    if (now === 'fail') { const o = ownOf(f, ['latest'], read); if (o) mine.push({ ...f, ...o }); else { red.push(f); latest.push(f); } continue; }
+    if (now === 'fail') { const o = ownRed(f, ['latest'], read); if (o) mine.push({ ...f, ...o }); else { red.push(f); latest.push(f); } continue; }
     if (now == null) unknown.push(f);
     mine.push(f);
   }
@@ -161,46 +161,30 @@ function mergeBaseSides(name, read) {
   return now === 'pass' ? ['merge-base'] : [];
 }
 
-// A check's failing tests at the PR's head that none of its job's failing runs on the base (`where`, each
-// 'merge-base' or 'latest') fails ([] for none such), or null: no run to compare, or any side unread or
-// naming no test.
-function ownTests(f, where, read) {
+// What a check fails on at the PR's head (`ours`, its tests or the steps its job failed at) that none of
+// its job's failing runs on the base (`where`, each 'merge-base' or 'latest') fails on (`theirs(where)`):
+// [] for none such, or null where there is no run to compare, or any side is unread or names none.
+function notOnBase(where, ours, theirs) {
   if (!where.length) return null;
-  const ours = read.failingTests?.(f) ?? null;
-  if (!ours?.length) return null;
-  const theirs = [];
+  const at = ours() ?? null;
+  if (!at?.length) return null;
+  const base = [];
   for (const w of where) {
-    const t = read.baseTests?.(f.name, w) ?? null;
-    if (!t?.length) return null;
-    theirs.push(...t);
+    const x = theirs(w) ?? null;
+    if (!x?.length) return null;
+    base.push(...x);
   }
-  return ours.filter((x) => !theirs.includes(x));
+  return at.filter((x) => !base.includes(x));
 }
-
-// The steps a check's job fails at, at the PR's head (read.failingSteps), that none of its job's failing
-// runs on the base (`where`) fails at, or null: none such, or any side unread or naming no step. A check
-// red on the base at one step and on the PR at another (the PR's own line budget beside the base's lint)
-// is the PR's own.
-export function ownSteps(f, where, read) {
-  if (!where.length) return null;
-  const ours = read.failingSteps?.(f) ?? null;
-  if (!ours?.length) return null;
-  const theirs = [];
-  for (const w of where) {
-    const s = read.baseSteps?.(f.name, w) ?? null;
-    if (!s?.length) return null;
-    theirs.push(...s);
-  }
-  const own = ours.filter((x) => !theirs.includes(x));
-  return own.length ? own : null;
-}
-// What makes a check red on the base too the PR's own: its own failing tests (`own`), else, where no
-// tests can be compared, its own failing steps (`own_steps`). Null where it is the base's.
-function ownOf(f, where, read) {
-  const own = ownTests(f, where, read);
+// What makes a check red on the base too the PR's own: its failing tests the base's runs do not fail
+// (`own`), else, where no tests can be compared, the steps its job fails at that theirs do not (`own_steps`:
+// the PR's own line budget beside the base's lint). Null where it is the base's, which includes the same
+// failing tests as the base's at a step of its own. baseSplit and fix-tries.mjs staleChecks both decide by it.
+export function ownRed(f, where, read) {
+  const own = notOnBase(where, () => read.failingTests?.(f), (w) => read.baseTests?.(f.name, w));
   if (own) return own.length ? { own } : null;
-  const steps = ownSteps(f, where, read);
-  return steps ? { own_steps: steps } : null;
+  const steps = notOnBase(where, () => read.failingSteps?.(f), (w) => read.baseSteps?.(f.name, w));
+  return steps?.length ? { own_steps: steps } : null;
 }
 
 // The tests a job's log names failing in its final run, once each, with GitHub's timestamp, colour codes,

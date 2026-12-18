@@ -27,6 +27,7 @@ import {
   parseOperatorChecks,
   staleCall,
   staleChecks,
+  workerChecks,
 } from '../desk/bin/fix-tries.mjs';
 import { failureLines } from '../desk/bin/gate.mjs';
 import { openCache } from '../desk/bin/read-cache.mjs';
@@ -770,6 +771,23 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
   const sameTests = { failingTests: () => ['tests/a.mjs'], baseTests: () => ['tests/a.mjs'], failingSteps: () => ['Run tests', 'Upload results'], baseSteps: () => ['Run tests'] };
   const tied = baseSplit([red('tests', PR_RUN)], HEAD, null, { ...read({ tests: 'fail' }), ...sameTests });
   t('DS-1676 AC1 the same failing tests as main\'s: main\'s red, its other failing step not read as its own', `${tied.red.length} ${tied.mine.length}`, '1 0');
+  // The stale reading decides as baseSplit does: red where it branched on the same tests as main, at a
+  // step of its own too, and green on main since, it is stale (updated from main), not the PR's own.
+  const tiedStale = { ...read({ tests: 'fail' }, { tests: 'pass' }), repairedOnBase: () => null, ...sameTests };
+  const tiedSplit = baseSplit([red('tests', PR_RUN)], HEAD, null, tiedStale);
+  t('DS-1676 AC1 the same failing tests as main where it branched: stale, and main\'s red to baseSplit alike',
+    `${JSON.stringify(staleChecks({ key: 'T-1' }, HEAD, [{ name: 'tests', runId: PR_RUN }], tiedStale))} ${staleCall({ key: 'T-1' }, HEAD, [{ name: 'tests', runId: PR_RUN }], tiedStale)?.call} ${tiedSplit.red.length} ${tiedSplit.mine.length}`, '["tests"] refresh 1 0');
+
+  // The merge driver hands stale-base.mjs every red check but the state checks; it keeps the ones a worker
+  // fixes (workerChecks), as the pass hands staleBase, so a red check build, operator check or pre-merge
+  // step beside the stale gate does not hold the update off.
+  const opCtx = { builds: [{ name: 'preview', command: 'build it' }], operator: [{ name: 'deploy', command: 'ask ops' }], premerge: [{ name: 'migrate', command: 'run it' }], steps: () => null };
+  const driverRed = [{ name: 'tests', runId: PR_RUN }, { name: 'preview', runId: PR_RUN }, { name: 'deploy', runId: PR_RUN }, { name: 'migrate', runId: PR_RUN }];
+  const kept = workerChecks(driverRed, opCtx);
+  const opPass = { ...read({ tests: 'fail', preview: 'pass', deploy: 'pass', migrate: 'pass' }, { tests: 'pass' }), repairedOnBase: () => null };
+  t('DS-1676 AC2 the driver keeps only the checks a worker fixes', kept.map((f) => f.name).join(','), 'tests');
+  t('DS-1676 AC2 so a red build, operator or pre-merge check (green on main) beside the stale gate leaves the update to the driver as to the pass',
+    `${staleCall({ key: 'T-1' }, HEAD, kept, opPass)?.call} ${staleCall({ key: 'T-1' }, HEAD, driverRed, opPass)}`, 'refresh null');
 }
 
 // Each base commit's check runs are read once and every job answered from that read, so a walk for a
