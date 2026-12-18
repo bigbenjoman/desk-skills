@@ -132,6 +132,14 @@ function atRealSizes(W, rs) {
 }
 // A process's resident memory in bytes, as ps reports it (Linux and macOS alike).
 const rssOf = (pid) => Number(spawnSync('ps', ['-o', 'rss=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim()) * 1024;
+// Where Linux has /proc, the process's peak RSS and its RSS split into anonymous and file-backed pages,
+// printed beside each figure so a failure shows whether the heap or the mapped binary holds it.
+const rssParts = (pid) => {
+  let s;
+  try { s = readFileSync(`/proc/${pid}/status`, 'utf8'); } catch { return ''; }
+  const kb = (k) => Number(new RegExp(`^${k}:\\s+(\\d+)`, 'm').exec(s)?.[1] ?? NaN);
+  return ` (peak ${(kb('VmHWM') / 1024).toFixed(0)} MB, anonymous ${(kb('RssAnon') / 1024).toFixed(0)} MB, file ${(kb('RssFile') / 1024).toFixed(0)} MB)`;
+};
 
 // ---- AC2: a fresh desk-q's first frame --------------------------------------------------------------
 const bigRepos = repos(['mem-a', 'mem-b', 'mem-c'], 120);
@@ -146,7 +154,7 @@ const drawn = /mem-c/.test(text);
 await sleep(300);
 const kid = spawnSync('pgrep', ['-P', String(p.pid)], { encoding: 'utf8' }).stdout.trim().split('\n')[0];
 const first = kid ? rssOf(kid) : NaN;
-console.log(`first frame: ${(first / MB).toFixed(0)} MB RSS`);
+console.log(`first frame: ${(first / MB).toFixed(0)} MB RSS${kid ? rssParts(kid) : ''}`);
 t('AC2 the first frame drew the queues', drawn, true);
 t(`AC2 its RSS once drawn is at most ${FIRST_MB} MB`, first <= FIRST_MB * MB, true);
 // Left open with no input for SETTLED_S, while the live workers' logs grow as running workers write them.
@@ -157,7 +165,7 @@ for (const until = Date.now() + SETTLED_S * 1000; Date.now() < until; tick++) {
   await sleep(2000);
 }
 const settled = kid ? rssOf(kid) : NaN;
-console.log(`${SETTLED_S} s after the first frame: ${(settled / MB).toFixed(0)} MB RSS`);
+console.log(`${SETTLED_S} s after the first frame: ${(settled / MB).toFixed(0)} MB RSS${kid ? rssParts(kid) : ''}`);
 t(`its RSS ${SETTLED_S} s after the first frame, its live logs growing, is at most ${SETTLED_MB} MB`, settled <= SETTLED_MB * MB, true);
 p.stdin.write('q');
 const code = await Promise.race([new Promise((res) => p.on('close', res)), sleep(5000).then(() => 'still running')]);
@@ -257,6 +265,30 @@ for (let i = 1; i <= 512; i++) writeAt(rollout(i), tokenCount(50, 1), t0 - i * 1
 const codexFirst = C.readCodexUsage({ login: { dir: codexDir }, now: t0 }).seven_day?.used;
 writeAt(rollout(0), tokenCount(20, 2), t0);
 t('AC3 codex-usage keeps 512 logs\' readings, so the 513th read drops the first', [codexFirst, C.readCodexUsage({ login: { dir: codexDir }, now: t0 }).seven_day?.used], [10, 20]);
+
+// ---- the chunked line reader: whole lines across chunk ends, from one buffer kept between scans ----------
+const L = await import(join(ROOT, 'desk', 'bin', 'marked-lines.mjs'));
+const linesFile = join(W3.T, 'lines.log');
+// Lines of every length about a chunk of 16 bytes, one longer than the 1 MB buffer, and no final line end.
+const body = `${['a', 'bb mark', 'c'.repeat(15), 'd'.repeat(16), 'e mark'.repeat(5), 'f'.repeat(MB + 7), 'g mark'].join('\n')}\nlast mark`;
+writeFileSync(linesFile, body);
+const runs = (chunk) => { const got = []; for (const b of L.lineChunks(linesFile, chunk)) got.push(b.toString('utf8')); return got; };
+const small = runs(16), whole = runs(undefined);
+t('lineChunks gives the file back whole, in runs of whole lines, at a 16-byte chunk and at its default',
+  [small.join('') === body, whole.join('') === body, small.slice(0, -1).every((s) => s.endsWith('\n')), small.at(-1)], [true, true, true, 'last mark']);
+t('markedLines finds each marked line, the unended last one too',
+  L.markedLines(linesFile, 'mark'), ['bb mark', 'e mark'.repeat(5), 'g mark', 'last mark']);
+const firstOnly = []; for (const b of L.lineChunks(linesFile, 4)) { firstOnly.push(b.toString('utf8')); break; }
+t('leaving the loop stops the read at its first run', firstOnly, ['a\n']);
+const shortFile = join(W3.T, 'short.log');
+writeFileSync(shortFile, 'one mark\ntwo\n'.repeat(1000));
+const lentA = L.borrow(1); L.giveBack(lentA);
+L.markedLines(shortFile, 'mark');
+const lentB = L.borrow(1); L.giveBack(lentB);
+t('a scan reads into the buffer lent before it, and gives it back', lentA === lentB, true);
+const inner = L.borrow(1), outer = L.borrow(1);
+t('a buffer lent is not lent again until given back', inner === outer, false);
+L.giveBack(inner); L.giveBack(outer);
 
 console.log(fails ? `${fails} FAILED` : 'all desk-q memory checks passed');
 process.exit(fails ? 1 : 0);

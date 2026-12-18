@@ -17,7 +17,7 @@ import {
   readSubscriptions,
   toolLogins,
 } from './logins.mjs';
-import { markedLines } from './marked-lines.mjs';
+import { markedLines, tailBytes } from './marked-lines.mjs';
 import { spawnSync } from 'node:child_process';
 import {
   appendFileSync,
@@ -25,7 +25,6 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  readSync,
   readdirSync,
   realpathSync,
   statSync,
@@ -97,10 +96,8 @@ export function logText(path, size, whole = false) {
     if (path.endsWith('.zst')) return zlib.zstdDecompressSync ? zlib.zstdDecompressSync(readFileSync(path)).toString('utf8') : '';
     if (!whole && size > TAIL_BYTES) {
       fd = openSync(path, 'r');
-      const buf = Buffer.alloc(TAIL_BYTES);
-      const n = readSync(fd, buf, 0, TAIL_BYTES, size - TAIL_BYTES);
-      const text = buf.toString('utf8', 0, n);
-      return text.slice(text.indexOf('\n') + 1);
+      const t = tailBytes(fd, size, TAIL_BYTES);
+      try { return t.bytes.toString('utf8', t.bytes.indexOf(10) + 1); } finally { t.done(); }
     }
     return readFileSync(path, 'utf8');
   } catch { return ''; } finally { if (fd !== undefined) closeSync(fd); }

@@ -2,13 +2,13 @@
 // Read a worker's stream-json log and print what the orchestrator needs: the
 // AUTOPILOT_* markers and the final result. Never print the whole log — that is
 // how the orchestrator's context stops being O(1).
-import { existsSync, readFileSync, realpathSync, readdirSync, mkdirSync, openSync, closeSync, readSync, statSync, writeFileSync, constants } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, readdirSync, mkdirSync, openSync, closeSync, statSync, writeFileSync, constants } from 'node:fs';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { clipText, cutText } from './cut-text.mjs';
 import { resultsIn, toolResults } from './log-tool-calls.mjs';
-import { markedLines } from './marked-lines.mjs';
+import { markedLines, tailBytes } from './marked-lines.mjs';
 import { parsedFile } from './parse-cache.mjs';
 
 // A desk-review round's results file, as a worker leaves it at its worktree root (desk-review's core,
@@ -138,10 +138,11 @@ const logStages = new Map();
 
 // A file's last `bytes` as text, read at `size` (its length now unless given). Throws with no file.
 export function tailText(path, bytes, size = statSync(path).size) {
-  const n = Math.min(bytes, size), buf = Buffer.alloc(n);
-  let fd;
-  try { fd = openSync(path, 'r'); readSync(fd, buf, 0, n, size - n); } finally { if (fd != null) closeSync(fd); }
-  return buf.toString('utf8');
+  const fd = openSync(path, 'r');
+  try {
+    const t = tailBytes(fd, size, bytes);
+    try { return t.bytes.toString('utf8'); } finally { t.done(); }
+  } finally { closeSync(fd); }
 }
 
 // Whether the worker said it finished, read as lastStage reads stages: an AUTOPILOT_DONE marker.

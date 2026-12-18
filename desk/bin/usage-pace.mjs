@@ -17,7 +17,7 @@ import { logLoginDir } from './claude-logins.mjs';
 import * as E from './desk-env.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { readLogFile } from './harvest.mjs';
-import { markedLines } from './marked-lines.mjs';
+import { markedLines, tailBytes } from './marked-lines.mjs';
 import { usageDir } from './usage-files.mjs';
 import { resetText } from './usage-limit.mjs';
 import {
@@ -25,7 +25,6 @@ import {
   existsSync,
   openSync,
   readFileSync,
-  readSync,
   readdirSync,
   statSync,
 } from 'node:fs';
@@ -229,11 +228,12 @@ function tail(path, size) {
     if (path.endsWith('.gz')) return readLogFile(path);
     if (size > TAIL_BYTES) {
       fd = openSync(path, 'r');
-      const buf = Buffer.alloc(TAIL_BYTES);
-      const n = readSync(fd, buf, 0, TAIL_BYTES, size - TAIL_BYTES);
-      const text = buf.toString('utf8', 0, n);
-      const cut = text.slice(text.indexOf('\n') + 1);
-      if (cut.includes(EVENT)) return cut;
+      const t = tailBytes(fd, size, TAIL_BYTES);
+      try {
+        // Decoded only where it holds an event: a live log's tail seldom does, and is read every refresh.
+        const from = t.bytes.indexOf(10) + 1;
+        if (t.bytes.indexOf(EVENT, from) !== -1) return t.bytes.toString('utf8', from);
+      } finally { t.done(); }
     }
     return markedLines(path, EVENT).join('\n');
   } catch { return undefined; } finally { if (fd !== undefined) closeSync(fd); }

@@ -53,6 +53,7 @@ import { DEFAULT_LEASE_MODE, LEASE_KINDS, LOCK_DURABLE_KEY, LOCK_EXIT_KEY, LOCK_
 import { LOCK_OF, liveAdmits, liveWaiters, lockWaitingDir, poolRows, readLedger, startStamp } from './admit-ledger.mjs';
 import { cacheRound, parsedFile } from './parse-cache.mjs';
 import { freshRead } from './build-memo.mjs';
+import { borrow, giveBack } from './marked-lines.mjs';
 
 const HOME = process.env.HOME || homedir();
 const expandHome = (p) => p.replace(/^~(?=\/|$)/, HOME);
@@ -1196,18 +1197,23 @@ function readLogLines(file) {
     let tail = logTails.get(file);
     if (!tail || tail.round !== round || tail.ino !== st.ino || st.size < tail.offset || !sameEdge(fd, tail)) tail = { round, ino: st.ino, offset: 0, edge: Buffer.alloc(0), log: emptyLog() };
     let rest = '';
-    // A chunk at a time, so a log of tens of MB is never held whole; a chunk holding no line end is
-    // read again twice as long.
-    for (let size = LOG_CHUNK; st.size > tail.offset;) {
-      const buf = Buffer.alloc(Math.min(size, st.size - tail.offset));
-      const got = readSync(fd, buf, 0, buf.length, tail.offset);
-      if (got <= 0) break;
-      // Only whole lines are kept: a line still being written is read, but read again once it ends.
-      const whole = buf.subarray(0, got).lastIndexOf(0x0a) + 1;
-      if (whole) { foldChunk(tail, buf.subarray(0, whole)); continue; }
-      if (tail.offset + got >= st.size) { rest = buf.subarray(0, got).toString('utf8'); break; }
-      size *= 2;
-    }
+    // A chunk at a time into one lent buffer (marked-lines.mjs borrow), so a log of tens of MB is never
+    // held whole and its chunks are not left for the sweeper; a chunk holding no line end is read again
+    // twice as long.
+    let buf = null;
+    try {
+      for (let size = LOG_CHUNK; st.size > tail.offset;) {
+        const want = Math.min(size, st.size - tail.offset);
+        if (!buf || buf.length < want) { giveBack(buf); buf = borrow(want); }
+        const got = readSync(fd, buf, 0, want, tail.offset);
+        if (got <= 0) break;
+        // Only whole lines are kept: a line still being written is read, but read again once it ends.
+        const whole = buf.subarray(0, got).lastIndexOf(0x0a) + 1;
+        if (whole) { foldChunk(tail, buf.subarray(0, whole)); continue; }
+        if (tail.offset + got >= st.size) { rest = buf.subarray(0, got).toString('utf8'); break; }
+        size *= 2;
+      }
+    } finally { giveBack(buf); }
     logTails.set(file, tail);
     const { first, restarted, clashes, peaks } = tail.log;
     return foldLog({ first, restarted, clashes: clashes.slice(), peaks: peaks.slice() }, rest);
