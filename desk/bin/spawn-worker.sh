@@ -953,9 +953,10 @@ DESK_WORKER_NPROC="$(node "$BIN/proc-tree.mjs" cap 2>/dev/null </dev/null)" || D
 case "$DESK_WORKER_NPROC" in ''|*[!0-9]*) [ "$(uname -s)" = Linux ] && DESK_WORKER_NPROC=10000 || DESK_WORKER_NPROC=2500 ;; esac
 export DESK_WORKER_NPROC
 # Runs the worker, records its round in the token log, then writes its exit record and the wake-up file.
+# The cap line logs the limit that took (macOS holds it to kern.maxprocperuid), read in a subshell before the cap can refuse its fork.
 EXIT_WRAP='{ printf "%s %s\n" "$$" "$DESK_EXIT_SID" > "$DESK_WORKER_PID_FILE"; } 2>/dev/null
 n="${DESK_WORKER_NPROC:-0}"; h="$(ulimit -Hu)"; case "$h" in unlimited) ;; *) [ "$n" -gt "$h" ] && n="$h" ;; esac
-if [ "$n" -gt 0 ] 2>/dev/null; then if ulimit -u "$n" 2>/dev/null; then capped=true; else capped=false; fi
+if [ "$n" -gt 0 ] 2>/dev/null; then if e="$(ulimit -u "$n" 2>/dev/null && ulimit -u)" && ulimit -u "$n" 2>/dev/null; then capped=true; n="$e"; else capped=false; fi
 printf "{\"type\":\"desk_proc_cap\",\"cap\":%d,\"set\":%s}\n" "$n" "$capped"; fi
 round() { node "$DESK_TOKEN_LOG_MJS" record --state "$DESK_TOKEN_STATE" --ticket "$DESK_EXIT_KEY" --session "$DESK_EXIT_SID" --log "$DESK_WORKER_LOG" </dev/null >/dev/null 2>&1 || true; }
 trap "round; exit 143" TERM HUP INT

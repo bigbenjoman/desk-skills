@@ -120,14 +120,21 @@ const wrap = (key, nproc) => {
   return { out: r.stdout.split('\n').filter(Boolean), pid: existsSync(env.DESK_WORKER_PID_FILE) ? readFileSync(env.DESK_WORKER_PID_FILE, 'utf8').trim() : null };
 };
 // The cap counts every process the user runs (every thread on Linux), so it sits well above this
-// user's count, and at the hard limit where that is lower.
+// user's count, and at the hard limit where that is lower. macOS also holds the limit to
+// kern.maxprocperuid without refusing a higher one, and the line logs the limit that took.
 const hard = spawnSync('bash', ['-c', 'ulimit -Hu'], { encoding: 'utf8' }).stdout.trim();
+const perUid = process.platform === 'darwin' ? Number(spawnSync('sysctl', ['-n', 'kern.maxprocperuid'], { encoding: 'utf8' }).stdout.trim()) || Infinity : Infinity;
 const cap = live.filter((r) => String(r.uid) === String(process.getuid())).length + 3000;
-const want = hard === 'unlimited' || Number(hard) >= cap ? cap : Number(hard);
+const want = Math.min(cap, hard === 'unlimited' ? Infinity : Number(hard), perUid);
 const c = wrap('W-1', cap);
 t('the worker and its children run under the cap, logged as a desk_proc_cap line', [c.out[0], c.out[1].split(' ')[0]], [`{"type":"desk_proc_cap","cap":${want},"set":true}`, `limit=${want}`]);
 t('and the wrapper\'s pid and session are recorded, the pid the one the worker runs under', c.pid, `${c.out[1].split('pid=')[1]} s-W-1`);
 const soft = spawnSync('bash', ['-c', 'ulimit -u'], { encoding: 'utf8' }).stdout.trim();
+// A cap over what the host lets this user have logs the limit the worker really runs under.
+if (perUid < Infinity && (hard === 'unlimited' || Number(hard) > perUid)) {
+  const over = wrap('W-4', perUid + 1);
+  t('a cap the host lowers logs the limit that took', [over.out[0], over.out[1].split(' ')[0]], [`{"type":"desk_proc_cap","cap":${perUid},"set":true}`, `limit=${perUid}`]);
+}
 const off = wrap('W-2', 0);
 t('a cap of 0 sets no limit and logs no line', off.out, [`limit=${soft} pid=${off.pid.split(' ')[0]}`]);
 // Root is never held to RLIMIT_NPROC on Linux, so the refusal is checked only for another user.
