@@ -34,6 +34,7 @@ import { removeRun, writeRun } from './endpoint-runs.mjs';
 import { goModelWhy, parseConfig } from './desk-env.mjs';
 import { goReading, goStartWhy, goSubscriptions, subscriptionLimit } from './go-usage.mjs';
 import { subTitle } from './logins.mjs';
+import { splitModel } from './endpoint-subscriptions.mjs';
 
 // How often a running worker's ledger line is brought up to date with the responses the proxy recorded.
 const LEDGER_EVERY_MS = 10_000;
@@ -47,7 +48,7 @@ export function workerEndpoint(model, { providers = providersPath(), keyFile = n
   try { all = loadProviders(providers); } catch (e) { return { why: e.message }; }
   if (!Object.hasOwn(all, provider)) return { why: `the providers file ${providers} has no entry for ${provider}` };
   const entry = keyFile ? { ...all[provider], key_file: resolve(keyFile) } : all[provider];
-  return endpointOf(entry, provider, model.slice(model.indexOf('/') + 1), providers);
+  return endpointOf(entry, provider, splitModel(model).model, providers);
 }
 
 // A worker on OpenCode Go subscription `keyFile` (the repo's coding subscription, which a person chose for

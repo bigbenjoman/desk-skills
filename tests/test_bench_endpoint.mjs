@@ -1,6 +1,6 @@
 // suite: bench endpoint arm (Claude Code on another provider's Anthropic-compatible endpoint)
 // layer: L2
-// covers: desk/bin/bench-endpoint.mjs desk/bin/endpoint-proxy.mjs desk/bin/bench.mjs
+// covers: desk/bin/bench-endpoint.mjs desk/bin/endpoint-proxy.mjs desk/bin/bench.mjs desk/bin/endpoint-subscriptions.mjs desk/bin/launched-model.mjs
 // A stub claude records the environment it was started with and, behind the Go proxy, sends Messages
 // requests to its base URL; a stub upstream records what reached it and answers with the hand-written
 // Go responses in fixtures/opencode-go-responses.json. No test calls a live endpoint.
@@ -9,6 +9,8 @@ import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { baseUrlProblem, endpointArms, endpointEnv, loginReach, readKey } from '../desk/bin/bench-endpoint.mjs';
+import { armVendor } from '../desk/bin/bench-quota.mjs';
+import { isModel } from '../desk/bin/launched-model.mjs';
 import { bodyAllowance, responseValue, withKey } from '../desk/bin/endpoint-proxy.mjs';
 import { armSettings } from '../desk/bin/bench.mjs';
 import { HOME } from '../desk/bin/desk-env.mjs';
@@ -289,6 +291,14 @@ t('a Claude arm needs no providers file', endpointArms([{ name: 'o', model: 'opu
 t('an endpoint arm with no providers file is refused, naming it', /there is no providers file at .*none\.json/.test(throws(() => endpointArms([{ name: 'g', model: 'opencode-go/m' }], join(dir, 'none.json')))), true);
 t('a relative key file is read beside the providers file', endpointArms([{ name: 'g', model: 'opencode-go/kimi-k3.1-pro' }], providersFile)[0].endpoint.keyFile, keyFile);
 t('the key file keeps its mode', (statSync(keyFile).mode & 0o777).toString(8), '600');
+// DS-1763 AC2: a model id with more than one slash spends the provider before the first and sends the rest.
+const nested = join(dir, 'providers-nested.json');
+writeFileSync(nested, JSON.stringify({ providers: { 'test-provider': { base_url: 'https://example.test/anthropic', key_file: keyFile } } }));
+const nestedArm = endpointArms([{ name: 'n', model: 'test-provider/zai/glm-5.3' }], nested)[0];
+t('DS-1763 AC2 the provider spent is the text before the first slash', armVendor(nestedArm), 'test-provider');
+t('DS-1763 AC2 the model sent is the rest, its own slash kept', `${nestedArm.endpoint.provider} ${nestedArm.endpoint.model}`, 'test-provider zai/glm-5.3');
+t('DS-1763 AC2 its session naming the model sent is proven on it', isModel('test-provider/zai/glm-5.3', 'zai/glm-5.3'), true);
+t('DS-1763 AC2 and not on a model of the same name from another provider', isModel('test-provider/zai/glm-5.3', 'glm-5.3'), false);
 
 // A path under $HOME is denied in every spelling a command can name it by.
 const underHome = `${HOME}/.config/desk/go.key`;

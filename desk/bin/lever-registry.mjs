@@ -14,6 +14,7 @@ import { workerLocation, workerLocalShare, workerModels, parseWorkerModels, pars
 import { ALIAS, ROWS, WORKER_STARTS, legacyModelValue } from './config-schema.mjs';
 import { SIZES } from './desk-q-eta.mjs';
 import { ARMS as REREVIEW_ARMS } from './rereview-seats.mjs';
+import { OPENCODE_GO } from './endpoint-subscriptions.mjs';
 
 export const LAYERS = Object.freeze(['low-risk', 'quality-risk', 'factorial']);
 // The evaluation states in which a lever has been kept.
@@ -98,7 +99,7 @@ const ownStepError = (step) => Object.freeze({ id: 'own-step-error', step, when:
 const FINDER_MODELS = Object.freeze(['sonnet', 'haiku']);
 // An endpoint model (`<provider>/<model>`) among them is drawn only once its bench row passes and while
 // its allowance has room (bench-gate.mjs), and its workers run through the endpoint (worker-endpoint.mjs).
-const WORKER_MODELS = Object.freeze(['sonnet', 'opencode-go/kimi-k3.1-pro']);
+const WORKER_MODELS = Object.freeze(['sonnet', `${OPENCODE_GO.kind}/kimi-k3.1-pro`]);
 const TEXT_MODELS = Object.freeze(['sonnet']);
 const MODEL_KINDS = Object.freeze(['finder', 'worker', 'text']);
 

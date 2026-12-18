@@ -27,7 +27,8 @@ import { BENCH_CAP_KEY, BENCH_RESERVE_KEY, benchRunLimitKey, benchSettingError a
 import { loginProbeLog, probeNow, readLoginUsage, usageDir } from './usage-probe.mjs';
 import { loginOf } from './claude-logins.mjs';
 import { cutText } from './cut-text.mjs';
-import { defaultLogin, isGoModel, loginAccount, login as makeLogin } from './logins.mjs';
+import { GO, defaultLogin, isGoModel, loginAccount, login as makeLogin } from './logins.mjs';
+import { splitModel } from './endpoint-subscriptions.mjs';
 import { readCodexUsage } from './codex-usage.mjs';
 import { planFor } from './bench-report.mjs';
 import { alive } from './dir-lock.mjs';
@@ -62,14 +63,12 @@ export function settingsLine(s) {
   return `quota: cap ${s.cap} points of each weekly allowance, reserve ${s.reserve}%${note}`;
 }
 
-// Which vendor's allowance an arm spends: the provider a `<provider>/<model>` id names (GO for OpenCode
-// Go), Codex for a GPT or Codex model, Claude otherwise.
-export const GO = 'opencode-go';
+// Which vendor's allowance an arm spends: the provider a `<provider>/<model>` id names before its first
+// slash (GO for OpenCode Go), Codex for a GPT or Codex model, Claude otherwise.
+export { GO };
 export function armVendor(arm) {
-  const model = arm?.model ?? '';
-  const slash = model.indexOf('/');
-  if (slash > 0) return model.slice(0, slash).toLowerCase(); // cut-ok: to a slash's position
-  return /^(gpt-|codex)/i.test(model) ? 'codex' : 'claude';
+  const { provider, model } = splitModel(arm?.model ?? '');
+  return provider ?? (/^(gpt-|codex)/i.test(model) ? 'codex' : 'claude');
 }
 // Claude and Codex publish a meter the guard reads; GO has the bench's own allowance ledger instead.
 export const metered = (vendor) => vendor === 'claude' || vendor === 'codex';

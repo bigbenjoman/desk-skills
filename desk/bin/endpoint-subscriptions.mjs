@@ -1,0 +1,41 @@
+// The endpoint subscriptions: kinds of subscription that are an API key desk sends to a provider's
+// endpoint, rather than a Claude or Codex login. One row per kind:
+//   kind      the Tool cell of its subscriptions.md rows, and the provider a model id names before its
+//             first slash (`opencode-go/kimi-k3.1-pro`)
+//   label     its name in full, as lists and messages give it
+//   short     its name where a worker's start is reported (`#6 Go Plus`)
+//   keys      the folder under the desk config root holding one key file per subscription, <name>.key
+//   endpoint  the base URL of its Anthropic-compatible endpoint
+//
+// DESK_TEST_ENDPOINT_SUBSCRIPTIONS, a JSON array of rows, adds rows after these, read only under a test
+// HOME. This module imports nothing, so any module may read the table.
+import { userInfo } from 'node:os';
+
+export const OPENCODE_GO = Object.freeze({ kind: 'opencode-go', label: 'OpenCode Go', short: 'Go', keys: 'opencode-logins', endpoint: 'https://opencode.ai/inference/go/anthropic' });
+export const ENDPOINT_SUBSCRIPTIONS = Object.freeze([OPENCODE_GO]);
+
+const KIND = /^[a-z0-9][a-z0-9-]*$/;
+const testHome = () => !!process.env.HOME && process.env.HOME !== userInfo().homedir;
+const testRows = () => {
+  const raw = testHome() ? process.env.DESK_TEST_ENDPOINT_SUBSCRIPTIONS : null;
+  if (!raw) return [];
+  const rows = JSON.parse(raw);
+  return rows.filter((r) => KIND.test(r?.kind ?? '') && r.label && r.short && r.keys && !ENDPOINT_SUBSCRIPTIONS.some((b) => b.kind === r.kind))
+    .map((r) => Object.freeze({ kind: r.kind, label: r.label, short: r.short, keys: r.keys, endpoint: r.endpoint ?? null }));
+};
+// Every row, the test rows included, read once.
+export const ENDPOINTS = Object.freeze([...ENDPOINT_SUBSCRIPTIONS, ...testRows()]);
+export const ENDPOINT_KINDS = Object.freeze(ENDPOINTS.map((r) => r.kind));
+export const endpointRow = (kind) => ENDPOINTS.find((r) => r.kind === kind) ?? null;
+export const isEndpointKind = (kind) => ENDPOINT_KINDS.includes(kind);
+
+// A model id split at its first slash: the provider it spends (lower case) and the model sent to that
+// provider, the rest of the id, slashes and all. One with no slash names no provider.
+//   test-provider/zai/glm-5.3 -> { provider: 'test-provider', model: 'zai/glm-5.3' }
+export function splitModel(id) {
+  const s = typeof id === 'string' ? id : '';
+  const slash = s.indexOf('/');
+  return slash > 0 ? { provider: s.slice(0, slash).toLowerCase(), model: s.slice(slash + 1) } : { provider: null, model: s }; // cut-ok: to a slash's position
+}
+// Whether model id `id` is one endpoint subscription kind `kind` serves: its key goes to no other provider.
+export const servesModel = (kind, id) => splitModel(id).provider === kind;

@@ -1552,18 +1552,19 @@ try {
         break;
       }
       if (sub === 'add' && rest.length === 2) {
-        if (rest[0] !== L.GO) throw new DeskConfigError(`desk-env subscription add: a Claude or Codex subscription is added by signing a folder in (desk-q view 6, a); this adds ${L.GO} <name>`);
+        const kinds = L.KINDS.filter((k) => !L.TOOLS.includes(k));
+        if (!kinds.includes(rest[0])) throw new DeskConfigError(`desk-env subscription add: a Claude or Codex subscription is added by signing a folder in (desk-q view 6, a); this adds ${kinds.join(' or ')} <name>`);
         const read = readSubs(L, path);
-        const r = said(() => L.addGo(read, rest[1]));
+        const r = said(() => L.addGo(read, rest[1], rest[0]));
         console.log(writeWithBackup(path, r.text));
-        const s = L.numbered(L.readSubscriptions(path)).find((x) => x.tool === L.GO && x.name === rest[1]);
+        const s = L.numbered(L.readSubscriptions(path)).find((x) => x.tool === rest[0] && x.name === rest[1]);
         console.log(`${L.subLabel(s)}: added. Put its API key in ${L.tilde(s.dir)}, open to you only (chmod 600); desk never shows it.`);
         break;
       }
       if (sub === 'remove' && rest.length === 1) {
         const read = readSubs(L, path);
         const target = said(() => L.subscriptionAt(read, rest[0]));
-        if (target.tool === L.GO) {
+        if (!L.TOOLS.includes(target.tool)) {
           const text = said(() => L.removeGo(read, target, L.subscriptionRoles(read, configuredRepos().map((r) => r.slug))));
           console.log(writeWithBackup(path, text));
           console.log(`${L.subLabel(target)}: removed; ${existsSync(target.dir) ? `its key file ${target.folder} is kept, and is not read again` : `it had no key file at ${target.folder}`}`);

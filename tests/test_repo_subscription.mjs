@@ -1,11 +1,12 @@
 // suite: repo subscription (config §3b Subscription; desk-env subscription, list and set; logins remove)
 // layer: L2
-// covers: desk/bin/desk-env.mjs desk/bin/logins.mjs desk-config.md
+// covers: desk/bin/desk-env.mjs desk/bin/logins.mjs desk-config.md desk/bin/endpoint-subscriptions.mjs
 // A scratch HOME with three Claude logins, each folder's .claude.json naming its account, a
 // subscriptions file and three repo configs: resolution from DESK_SUBSCRIPTION, the row and the
 // default; an unknown email; one login and no file; set and its refusals; remove refused for a repo's
 // login; the list; the template row; the numbered list of Claude, Codex and OpenCode Go subscriptions
-// with its roles, repo pins, Go rows and models. Nothing reads this computer's logins or configs.
+// with its roles, repo pins, Go rows and models; a fixture provider row in the table of endpoint
+// subscriptions. Nothing reads this computer's logins or configs.
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -413,6 +414,24 @@ t('DS-1277 a Claude subscription made the coding default takes it back from the 
 t('DS-1277 and the Go row is unused again', readFileSync(S2, 'utf8').includes('| `opencode-go` | `gmail` | `~/.config/desk/opencode-logins/gmail.key` | `-` | `unused` |'), true);
 const pinGo = sub(['set', 'ai-agents', 'coding', '6']);
 t('DS-1277 a Go subscription is accepted as a repo\'s coding pin', `${pinGo.code} ${JSON.parse(run(['subscription', '--json'], { ...ENV, DESK_CONFIG: aiCfg }).out).name}`, '0 gmail');
+
+// ---- DS-1763: a fixture provider row in the table of endpoint subscriptions; its subscriptions list
+// with that row's label and are added under its key folder.
+const S4 = join(T, 'subscriptions-ds1763.md');
+writeFileSync(S4, `${['| Tool | Name | Folder | Rule |', '|---|---|---|---|', '| `claude` | `default` | `~/.claude` | `default` |',
+  '| `test-provider` | `tp1` | `~/.config/desk/test-logins/tp1.key` | `unused` |'].join('\n')}\n`);
+const TP = { DESK_SUBSCRIPTIONS: S4, DESK_TEST_ENDPOINT_SUBSCRIPTIONS: JSON.stringify([{ kind: 'test-provider', label: 'Test Provider', short: 'Test', keys: 'test-logins' }]) };
+t('DS-1763 without the row, its subscription is left out', JSON.parse(run(['subscription', 'list', '--json'], { DESK_SUBSCRIPTIONS: S4 }).out).errors.some((e) => e.includes('tool "test-provider" is not one of')), true);
+const tpAdd = run(['subscription', 'add', 'test-provider', 'tp2'], TP);
+t('DS-1763 AC3 a subscription is added under the row\'s key folder', `${tpAdd.code} ${tpAdd.out.split('\n').at(-1)}`,
+  '0 #4 test-provider tp2: added. Put its API key in ~/.config/desk/test-logins/tp2.key, open to you only (chmod 600); desk never shows it.');
+const tpRows = JSON.parse(run(['subscription', 'list', '--json'], TP).out).subscriptions.filter((r) => r.kind === 'test-provider');
+t('DS-1763 AC3 both list, each with its key file in the row\'s key folder', tpRows.map((r) => `${r.n}:${r.name}:${r.folder}:${r.model}`).join(' '),
+  '2:tp1:~/.config/desk/test-logins/tp1.key:null 4:tp2:~/.config/desk/test-logins/tp2.key:null');
+const tpText = run(['subscription', 'list'], TP).out;
+t('DS-1763 AC3 the text list gives the row\'s label', /^2 +Test Provider +tp1 /m.test(tpText) && /^4 +Test Provider +tp2 /m.test(tpText), true);
+t('DS-1763 AC3 and where each reads its key', tpText.includes('Each Test Provider subscription reads its key from its Folder; desk never shows it.\n  #2 tp1: ~/.config/desk/test-logins/tp1.key\n  #4 tp2: ~/.config/desk/test-logins/tp2.key'), true);
+t('DS-1763 the file gains no OpenCode Go table for it', readFileSync(S4, 'utf8').includes('## OpenCode Go'), false);
 
 // ---- the template
 const TEMPLATE = readFileSync(join(ROOT, 'desk-config.md'), 'utf8');

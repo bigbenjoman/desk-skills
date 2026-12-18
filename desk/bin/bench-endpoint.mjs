@@ -29,6 +29,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { armEnv, runClaude } from './bench.mjs';
 import { GO, armVendor, metered } from './bench-quota.mjs';
+import { splitModel } from './endpoint-subscriptions.mjs';
 import { expandHome } from './desk-env.mjs';
 import { readKey } from './logins.mjs';
 import { providersPath } from './usage-files.mjs';
@@ -125,7 +126,7 @@ export function endpointArms(arms, path = providersPath()) {
     const refuse = (why) => new Error(`refusing to start: arm ${arm.name} is on ${provider}, and ${why}`);
     try { providers ??= loadProviders(path); } catch (e) { throw refuse(e.message); }
     if (!Object.hasOwn(providers, provider)) throw refuse(`the providers file ${path} has no entry for it`);
-    const e = endpointOf(providers[provider], provider, arm.model.slice(arm.model.indexOf('/') + 1), path);
+    const e = endpointOf(providers[provider], provider, splitModel(arm.model).model, path);
     if (e.why) throw refuse(e.why);
     return { ...arm, runner: runEndpoint, endpoint: e.endpoint };
   });
