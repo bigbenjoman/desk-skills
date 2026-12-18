@@ -62,16 +62,17 @@ const rowName = (m) => m.label.replace(/^"(.*)"$/, '$1');
 export const STALE_CANDIDATES = ['pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'uv.lock', 'prisma/schema.prisma'];
 const staleCandidates = (root) => (root && existsSync(root) ? STALE_CANDIDATES.filter((f) => existsSync(join(root, f))) : []);
 
-// Whether GitHub repo `ghRepo`'s default branch must be up to date to merge: true where its classic
+// Whether GitHub repo `ghRepo`'s `branch` (its default branch where none is given) must be up to date
+// to merge: true where its classic
 // protection's required status checks are `strict` or a ruleset's required_status_checks rule has
 // `strict_required_status_checks_policy`, false where neither does, null where it cannot be read
 // (no gh, no access). Classic protection needs admin rights, and GitHub answers 404 both for an
 // unprotected branch and for a token that cannot see it, so only its "Branch not protected" (or
 // "Required status checks not enabled") message reads as false, as desk-ci.mjs readClassic does.
-export function liveUpToDate(ghRepo, api = ghCall) {
+export function liveUpToDate(ghRepo, api = ghCall, branch = null) {
   if (!ghRepo) return null;
   try {
-    const def = api(`repos/${ghRepo}`)?.default_branch;
+    const def = branch || api(`repos/${ghRepo}`)?.default_branch;
     if (!def) return null;
     const b = encodeURIComponent(def);
     const rules = api(`repos/${ghRepo}/rules/branches/${b}?per_page=100`) ?? [];
