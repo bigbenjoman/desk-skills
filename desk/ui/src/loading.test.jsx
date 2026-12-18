@@ -135,4 +135,22 @@ describe('shared loading states', () => {
     expect(document.querySelector('[data-as-of]').textContent).toContain(new Date(at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }));
     expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
   });
+
+  it.each(['network', 'http', 'source'])('names the source and offers retry after a cold %s failure', async (kind) => {
+    const url = '/api/health';
+    const get = vi.fn(async () => {
+      if (kind === 'http') return json({ error: { message: 'Unavailable' } }, 503);
+      if (kind === 'source') return json({ state: 'error', text: 'Jira did not answer' });
+      throw new Error('down');
+    });
+    function Value() {
+      useResource(get, url);
+      return <ResourceStamp url={url} source="Jira" />;
+    }
+    render(<Value />);
+    expect((await screen.findByRole('alert')).textContent).toContain('Jira did not answer.');
+    expect(document.querySelector('[data-as-of]')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(get).toHaveBeenCalledTimes(2);
+  });
 });

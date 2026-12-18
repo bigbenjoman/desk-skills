@@ -61,7 +61,8 @@ export function ReadStamp({ pending = false, has = false, at, error, source = 'T
 export function ResourceStamp({ url, source = 'Desk', className = '' }) {
   const q = usePresented(useQuery({ queryKey: [url], queryFn: skipToken }, client), url);
   const data = q.data;
-  return <span className={`desk-resource-stamp ${className}`}><ReadStamp has={data?.ok} pending={q.isFetching} at={data?.body?.as_of ?? data?.body?.generated_at ?? q.dataUpdatedAt}
-    error={data?.ok && (q.isError || data.kept || (source === 'GitHub' && data.body?.source === 'pass')) ? `${source} did not answer.` : null}
+  const refused = data?.ok === false || data?.body?.error || ['error', 'auth'].includes(data?.body?.state);
+  return <span className={`desk-resource-stamp ${className}`}><ReadStamp has={data?.ok && !refused} pending={q.isFetching} at={data?.body?.as_of ?? data?.body?.generated_at ?? q.dataUpdatedAt}
+    error={q.isError || refused || data?.kept || (source === 'GitHub' && data?.body?.source === 'pass') ? `${source} did not answer.` : null}
     source={source} retry={() => readAgain(url)} /></span>;
 }
