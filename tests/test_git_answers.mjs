@@ -131,5 +131,20 @@ t('a merge not in the head is asked of git each time', [contains([C], A), contai
 writeFileSync(FILE, '{not json');
 t('an unreadable file asks git', ask(REPO, 'merge-base', A, B), { out: A, gits: 1 });
 
+// The pass's shOut (gitText): its runner is called only where no answer is kept, a failure is thrown and
+// never kept, and a run with its own env, or another command, always runs.
+const GA = await import('../desk/bin/git-answers.mjs');
+writeFileSync(FILE, '{}');
+let runs = 0;
+const text = (cmd, args, envOf = null) => GA.gitText(cmd, args, envOf, () => { runs += 1; return cp.execFileSync(cmd, args, { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] }); });
+const mb = ['-C', REPO, 'merge-base', A, C];
+t('gitText runs git the first time, then answers from the kept answer', [text('git', mb).trim(), text('git', mb).trim(), runs], [A, A, 1]);
+runs = 0;
+const nope = ['-C', REPO, 'merge-base', A, O];
+const thrown = () => { try { text('git', nope); return false; } catch { return true; } };
+t('gitText throws a failure and asks again next time', [thrown(), thrown(), runs], [true, true, 2]);
+runs = 0;
+t('gitText with an env set always runs', [text('git', mb, { X: '1' }).trim(), runs], [A, 1]);
+
 console.log(fails ? `${fails} FAILED` : 'all passed');
 process.exit(fails ? 1 : 0);

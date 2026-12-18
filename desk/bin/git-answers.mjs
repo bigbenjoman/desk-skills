@@ -102,6 +102,10 @@ export function gitAnswer(args, ask) {
   return r;
 }
 
+// What `cmd args` prints, as run() (a throwing execFileSync of it) gives it: for a git question about fixed
+// commits, the kept answer, else run()'s, kept where it may be. With `env` set, or another command, run().
+export const gitText = (cmd, args, env, run) => (cmd !== 'git' || env ? run() : gitAnswer(args, () => ({ status: 0, stdout: run() })).stdout);
+
 let exitHooked = false;
 function queueSave() {
   setImmediate(saveAnswers);
