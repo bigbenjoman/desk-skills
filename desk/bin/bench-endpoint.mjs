@@ -9,7 +9,7 @@
 //                                  "key_file": "~/.config/desk/opencode-go.key",
 //                                  "headers": {"<name>": "<value>"}, "session_header": "x-opencode-session"}}}
 // A relative key_file is relative to the providers file. `session_header`, when set, is sent with one
-// new id per run. Claude runs on that endpoint with the model after the slash, and never with a Claude
+// new id per run. Claude runs on that endpoint with the model after the first slash, and never with a Claude
 // login: every credential and setting that could reach one is dropped from its environment and
 // CLAUDE_CONFIG_DIR is a fresh empty folder, which is checked again just before claude starts.
 //
@@ -29,6 +29,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { armEnv, runClaude } from './bench.mjs';
 import { GO, armVendor, metered } from './bench-quota.mjs';
+import { splitModel } from './endpoint-subscriptions.mjs';
 import { expandHome } from './desk-env.mjs';
 import { readKey } from './logins.mjs';
 import { providersPath } from './usage-files.mjs';
@@ -99,7 +100,8 @@ export function loadProviders(path) {
 // One provider entry, checked, its key file included.  -> { endpoint } | { why }
 export function endpointOf(entry, provider, model, path) {
   const where = `the providers file's ${provider} entry`;
-  const base = baseUrlProblem(entry?.base_url);
+  const baseUrl = entry?.base_url;
+  const base = baseUrlProblem(baseUrl);
   if (base) return { why: `${where}: ${base}` };
   if (typeof entry.key_file !== 'string' || !entry.key_file.trim()) return { why: `${where} names no key_file` };
   const headers = entry.headers ?? {};
@@ -112,7 +114,7 @@ export function endpointOf(entry, provider, model, path) {
   const keyFile = resolve(dirname(path), expandHome(entry.key_file));
   const key = readKey(keyFile);
   if (key.why) return { why: key.why };
-  return { endpoint: { provider, model, baseUrl: entry.base_url, keyFile, headers, sessionHeader } };
+  return { endpoint: { provider, model, baseUrl, keyFile, headers, sessionHeader } };
 }
 
 // The arms, each one on an unmetered `<provider>/<model>` with no runner of its own made an endpoint
@@ -125,7 +127,7 @@ export function endpointArms(arms, path = providersPath()) {
     const refuse = (why) => new Error(`refusing to start: arm ${arm.name} is on ${provider}, and ${why}`);
     try { providers ??= loadProviders(path); } catch (e) { throw refuse(e.message); }
     if (!Object.hasOwn(providers, provider)) throw refuse(`the providers file ${path} has no entry for it`);
-    const e = endpointOf(providers[provider], provider, arm.model.slice(arm.model.indexOf('/') + 1), path);
+    const e = endpointOf(providers[provider], provider, splitModel(arm.model).model, path);
     if (e.why) throw refuse(e.why);
     return { ...arm, runner: runEndpoint, endpoint: e.endpoint };
   });

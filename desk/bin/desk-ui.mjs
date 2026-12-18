@@ -238,7 +238,6 @@ import { createServer } from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { userInfo } from 'node:os';
 import { dirname, extname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cutText } from './cut-text.mjs';
@@ -261,8 +260,9 @@ import { priorityOf } from './candidates.mjs';
 import { makeTerminals } from './desk-ui-terminals.mjs';
 import { SIZE, repoOfDir, socketPath as ptydSocket } from './desk-ptyd.mjs';
 import { AGENTS, oldCode, readInstalled, runningVersion } from './installed.mjs';
-import { claudeAccount, goKeysFolder, loginEnv, readSubscriptions, repoSubscription, tilde, toolLogins } from './logins.mjs';
+import { GO, claudeAccount, goKeysFolder, loginEnv, readSubscriptions, repoSubscription, tilde, toolLogins } from './logins.mjs';
 import { loginOf } from './claude-logins.mjs';
+import { testHome } from './endpoint-subscriptions.mjs';
 import { claimWorktree } from './claims.mjs';
 import { SUPPLIERS } from './costs.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
@@ -281,7 +281,6 @@ const MAX_BODY = 4096;
 const SNAPSHOT_WAIT_MS = 1500;
 const MEMORY_SAMPLE_MS = 30 * 1000;
 
-const testHome = () => !!process.env.HOME && process.env.HOME !== userInfo().homedir;
 export function port() {
   const p = Number(process.env.DESK_UI_TEST_PORT);
   return testHome() && Number.isInteger(p) && p > 0 && p < 65536 ? p : PORT;
@@ -1120,7 +1119,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const use = new Map(Q.subscriptionUsageJson(all, { now: clock(), checked }).map(({ n, ...u }) => [n, u]));
     // A Claude or Codex login whose folder is gone has no usage row, and desk cannot use it.
     const gone = (s) => ({ reading: null, workers: null, limit: null, model_label: 'n/a',
-      ...(s.kind === 'opencode-go' ? { plan_label: null, unusable: null } : { plan_label: s.kind === 'codex' ? 'Codex' : 'Claude', unusable: { label: 'Signed out', why: 'is signed out' } }) });
+      ...(s.kind === GO ? { plan_label: null, unusable: null } : { plan_label: s.kind === 'codex' ? 'Codex' : 'Claude', unusable: { label: 'Signed out', why: 'is signed out' } }) });
     const rows = json.subscriptions.map((s) => ({ ...s, ...(use.get(s.n) ?? gone(s)) }));
     return { body: { file: tilde(json.file), exists: json.exists, errors: json.errors, subscriptions: rows, repos: json.repos, bench: Q.benchCommand() }, goSubs, checks };
   }
@@ -1161,7 +1160,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     if (!n) return send(res, 200, r.body);
     const row = r.body.subscriptions.find((s) => s.n === Number(n));
     if (!row) return refuse(res, 404, 'subscription', `There is no subscription #${n}: the subscriptions are #1 to #${r.body.subscriptions.length}.`);
-    if (row.kind !== 'opencode-go') return send(res, 200, row);
+    if (row.kind !== GO) return send(res, 200, row);
     const sub = r.goSubs.find((s) => s.n === row.n && s.name === row.name);
     if (!sub) return refuse(res, 409, 'subscription', `#${n} changed while it was read. Read it again.`);
     const c = r.checks.get(sub.dir);
@@ -1186,7 +1185,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const body = await jsonOnly(req, res, query, ADD_FIELDS);
     if (!body) return;
     const { kind, name } = body;
-    if (kind !== 'opencode-go') return refuse(res, 400, 'kind', 'kind is opencode-go: a Claude subscription is added by signing it in (POST /api/logins), and so is a Codex one.');
+    if (kind !== GO) return refuse(res, 400, 'kind', `kind is ${GO}: a Claude subscription is added by signing it in (POST /api/logins), and so is a Codex one.`);
     if (typeof name !== 'string' || !GO_NAME.test(name)) return refuse(res, 400, 'name', 'name is letters, digits, dots, dashes and underscores, starting with a letter or digit.');
     let ran;
     try { ran = await deskEnvWrite(path, ['subscription', 'add', kind, name]); } catch (e) { console.error(`desk-ui: add: ${e.message}`); return refuse(res, 500, 'read', "Could not run desk's command; see the server log."); }

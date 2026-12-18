@@ -1,0 +1,60 @@
+// The endpoint subscriptions: kinds of subscription that are an API key desk sends to a provider's
+// endpoint, rather than a Claude or Codex login. One row per kind:
+//   kind      the Tool cell of its subscriptions.md rows, and the provider a model id names before its
+//             first slash (`opencode-go/kimi-k3.1-pro`)
+//   label     its name in full, as lists and messages give it
+//   short     its name where a worker's start is reported (`#6 Go Plus`)
+//   keys      the folder under the desk config root holding one key file per subscription, <name>.key
+//   endpoint  the base URL of its Anthropic-compatible endpoint, which DS-1763 asks the table to hold.
+//             Nothing reads it yet: a run takes its base_url from the providers file's entry
+//             (bench-endpoint.mjs endpointOf), and launching from the table is DS-1764's
+//
+// DESK_TEST_ENDPOINT_SUBSCRIPTIONS, a JSON array of rows, adds rows after these, read only under a test
+// HOME. This module imports only node:os, so any module may read the table.
+import { userInfo } from 'node:os';
+
+export const OPENCODE_GO = Object.freeze({ kind: 'opencode-go', label: 'OpenCode Go', short: 'Go', keys: 'opencode-logins', endpoint: 'https://opencode.ai/inference/go/anthropic' });
+export const ENDPOINT_SUBSCRIPTIONS = Object.freeze([OPENCODE_GO]);
+
+const KIND = /^[a-z0-9][a-z0-9-]*$/;
+// Whether this process runs under a test's scratch HOME, where test-only overrides are read.
+export const testHome = () => !!process.env.HOME && process.env.HOME !== userInfo().homedir;
+const testRows = () => {
+  const raw = testHome() ? process.env.DESK_TEST_ENDPOINT_SUBSCRIPTIONS : null;
+  if (!raw) return [];
+  const rows = JSON.parse(raw);
+  if (!Array.isArray(rows)) return [];
+  const seen = new Set(['claude', 'codex', ...ENDPOINT_SUBSCRIPTIONS.map((r) => r.kind)]);
+  return rows.filter((r) => {
+    if (!KIND.test(r?.kind ?? '') || !r.label || !r.short || !r.keys || seen.has(r.kind)) return false;
+    seen.add(r.kind);
+    return true;
+  }).map((r) => Object.freeze({ kind: r.kind, label: r.label, short: r.short, keys: r.keys, endpoint: r.endpoint ?? null }));
+};
+// Every row, the test rows included, read once.
+export const ENDPOINTS = Object.freeze([...ENDPOINT_SUBSCRIPTIONS, ...testRows()]);
+export const ENDPOINT_KINDS = Object.freeze(ENDPOINTS.map((r) => r.kind));
+export const endpointRow = (kind) => ENDPOINTS.find((r) => r.kind === kind) ?? null;
+export const isEndpointKind = (kind) => ENDPOINT_KINDS.includes(kind);
+
+// A model id split at its first slash: the provider it spends (lower case) and the model sent to that
+// provider, the rest of the id, slashes and all. One with no slash names no provider.
+//   test-provider/zai/glm-5.3 -> { provider: 'test-provider', model: 'zai/glm-5.3' }
+export function splitModel(id) {
+  const s = typeof id === 'string' ? id : '';
+  const slash = s.indexOf('/');
+  return slash > 0 ? { provider: s.slice(0, slash).toLowerCase(), model: s.slice(slash + 1) } : { provider: null, model: s }; // cut-ok: to a slash's position
+}
+// Whether model id `id` is one endpoint subscription kind `kind` serves: its key goes to no other provider.
+export const servesModel = (kind, id) => splitModel(id).provider === kind;
+// Model id `id` as kind `kind`'s endpoint is sent it: without its `<kind>/` where it names that kind, else as given.
+export const withoutProvider = (kind, id) => (servesModel(kind, String(id ?? '')) ? splitModel(String(id)).model : String(id ?? ''));
+// A subscription's PLAN cell: its plan led by kind `kind`'s short name ("Go", "Go Plus"), unless the plan
+// already leads with that name as a whole word, in any case; the short name alone with no plan recorded.
+export function planLabel(kind, plan) {
+  const short = endpointRow(kind)?.short ?? kind;
+  if (!plan) return short;
+  const p = String(plan);
+  const led = p.slice(0, short.length).toLowerCase() === short.toLowerCase() && !/\w/.test(p.charAt(short.length)); // cut-ok: the short name's length
+  return led ? p : `${short} ${p}`;
+}

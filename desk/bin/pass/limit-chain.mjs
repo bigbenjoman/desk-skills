@@ -4,7 +4,7 @@
 // that codes on the Claude default takes part: one pinned to a subscription, or whose coding default is
 // OpenCode Go or Codex, is unchanged. Usage pacing is not a limit, so it never starts the chain.
 // pass.mjs walks the order, decides, records the decision (fallback-state.mjs) and says each switch.
-import { fallbackSubscription, isGoModel, subTitle } from '../logins.mjs';
+import { GO, KIND_LABEL, aKind, fallbackSubscription, isGoModel, subTitle } from '../logins.mjs';
 import { resetText } from '../usage-limit.mjs';
 
 // The repo takes part in the chain: it codes on the Claude default (desk-env thisRepoSubscription,
@@ -40,10 +40,10 @@ export async function walkChain({ fallback, subs, goGate, codexState, now = Date
 // read too. With neither `gate` (goStartGate's { why, kind, resetsAt }) nor `codex` (codexState's
 // { unusable, until }) it judges only what needs no reading.   -> { why, at } | null
 export function vendorSkip(vendor, sub, { gate = null, codex = null, now = Date.now() } = {}) {
-  if (!sub) return { why: `no ${vendor === 'go' ? 'OpenCode Go' : 'Codex'} subscription on this computer`, at: null };
+  if (!sub) return { why: `no ${KIND_LABEL[vendor === 'go' ? GO : 'codex']} subscription on this computer`, at: null };
   const label = subTitle(sub);
   if (vendor === 'go') {
-    if (!isGoModel(sub.model)) return { why: `${label} has ${sub.model ? `${sub.model}, not an OpenCode Go model` : 'no model chosen'}`, at: null };
+    if (!isGoModel(sub.model)) return { why: `${label} has ${sub.model ? `${sub.model}, not ${aKind(GO)} model` : 'no model chosen'}`, at: null };
     if (gate?.why) return { why: `${label} ${gate.kind === 'limit' ? 'is ' : 'has '}${gate.why}`, at: gate.kind === 'limit' ? iso(gate.resetsAt ?? null) : null };
     return null;
   }
@@ -84,7 +84,7 @@ export function decideChain({ applies, fallback, claude, walk, prev, now = Date.
   let line = null;
   if (active && active !== was) line = `fallback: ${claudeText}: new coding work goes to ${pick.label}${skippedText}`;
   else if (hold && (was || !prev?.hold)) line = `fallback: ${claudeText} and every vendor in the order is full${skippedText}: new work waits, first back ${hold.first_back.vendor}${hold.first_back.at ? ` at ${resetText(Date.parse(hold.first_back.at) / 1000)}` : ''}`;
-  else if (!active && !hold && (was || prev?.hold)) line = `fallback: ${claude ? 'the fallback is off' : 'Claude\'s limit lifted'}: new coding work goes back to Claude${was ? `; workers already running on ${was === 'go' ? 'OpenCode Go' : 'Codex'} finish their stage there` : ''}`;
+  else if (!active && !hold && (was || prev?.hold)) line = `fallback: ${claude ? 'the fallback is off' : 'Claude\'s limit lifted'}: new coding work goes back to Claude${was ? `; workers already running on ${KIND_LABEL[was === 'go' ? GO : 'codex']} finish their stage there` : ''}`;
   return { state, chain: pick, line };
 }
 

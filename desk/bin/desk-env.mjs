@@ -94,6 +94,7 @@ import {
   clipText,
   cutText,
 } from './cut-text.mjs';
+import { OPENCODE_GO, withoutProvider } from './endpoint-subscriptions.mjs';
 import {
   dollars,
   readSources,
@@ -1506,7 +1507,7 @@ function opencodeGoModels(parsed) {
 // Why an OpenCode Go start on `model` (with or without its `opencode-go/`) may not run under the §3
 // opencode-go row of `parsed`, or null where the row names it.
 export function goModelWhy(model, parsed = parseConfig()) {
-  const name = String(model).replace(/^opencode-go\//, '');
+  const name = withoutProvider(OPENCODE_GO.kind, model);
   let allowed;
   try { allowed = opencodeGoModels(parsed); } catch (e) { if (e instanceof DeskConfigError) return e.message.replace(/^desk: /, ''); throw e; }
   const where = parsed.exists ? 'config §3 opencode-go' : `config §3 opencode-go (no config at ${parsed.path ?? configPathHint()})`;

@@ -27,7 +27,8 @@ import { BENCH_CAP_KEY, BENCH_RESERVE_KEY, benchRunLimitKey, benchSettingError a
 import { loginProbeLog, probeNow, readLoginUsage, usageDir } from './usage-probe.mjs';
 import { loginOf } from './claude-logins.mjs';
 import { cutText } from './cut-text.mjs';
-import { defaultLogin, isGoModel, loginAccount, login as makeLogin } from './logins.mjs';
+import { GO, KIND_LABEL, defaultLogin, isGoModel, loginAccount, login as makeLogin } from './logins.mjs';
+import { splitModel } from './endpoint-subscriptions.mjs';
 import { readCodexUsage } from './codex-usage.mjs';
 import { planFor } from './bench-report.mjs';
 import { alive } from './dir-lock.mjs';
@@ -62,14 +63,12 @@ export function settingsLine(s) {
   return `quota: cap ${s.cap} points of each weekly allowance, reserve ${s.reserve}%${note}`;
 }
 
-// Which vendor's allowance an arm spends: the provider a `<provider>/<model>` id names (GO for OpenCode
-// Go), Codex for a GPT or Codex model, Claude otherwise.
-export const GO = 'opencode-go';
+// Which vendor's allowance an arm spends: the provider a `<provider>/<model>` id names before its first
+// slash (GO for OpenCode Go), Codex for a GPT or Codex model, Claude otherwise.
+export { GO };
 export function armVendor(arm) {
-  const model = arm?.model ?? '';
-  const slash = model.indexOf('/');
-  if (slash > 0) return model.slice(0, slash).toLowerCase(); // cut-ok: to a slash's position
-  return /^(gpt-|codex)/i.test(model) ? 'codex' : 'claude';
+  const { provider, model } = splitModel(arm?.model ?? '');
+  return provider ?? (/^(gpt-|codex)/i.test(model) ? 'codex' : 'claude');
 }
 // Claude and Codex publish a meter the guard reads; GO has the bench's own allowance ledger instead.
 export const metered = (vendor) => vendor === 'claude' || vendor === 'codex';
@@ -81,7 +80,7 @@ export const metered = (vendor) => vendor === 'claude' || vendor === 'codex';
 // it, and a run's quota record carries it as `onAccount`. `key` stays the login, as the ledger records it.
 //   -> { vendor, label, login, key, account, name } (an OpenCode Go account: { vendor, label, model, key, name })
 export function accountFor(vendor, env = process.env, arm = null) {
-  if (vendor === GO) return { vendor, label: 'OpenCode Go', model: arm?.model ?? null, key: `${GO}:${arm?.model}`, name: `OpenCode Go model ${arm?.model}` };
+  if (vendor === GO) return { vendor, label: KIND_LABEL[GO], model: arm?.model ?? null, key: `${GO}:${arm?.model}`, name: `${KIND_LABEL[GO]} model ${arm?.model}` };
   if (!metered(vendor)) return { vendor, label: vendor, key: vendor, name: `provider ${vendor}` };
   const l = vendor === 'codex'
     ? (env.CODEX_HOME ? makeLogin({ tool: 'codex', name: basename(resolve(env.CODEX_HOME)), folder: env.CODEX_HOME, rule: null, source: 'env' }) : defaultLogin('codex'))
@@ -508,7 +507,7 @@ export function settleGo({ ledger = ledgerPath(), run, usd: dollars, why = '', n
   const exact = open.filter((e) => e.id === run);
   const hits = exact.length ? exact : open.filter((e) => run && e.id.includes(run));
   if (hits.length !== 1) {
-    const which = hits.length ? `${hits.length} unsettled OpenCode Go runs match` : 'no unsettled OpenCode Go run matches';
+    const which = hits.length ? `${hits.length} unsettled ${KIND_LABEL[GO]} runs match` : `no unsettled ${KIND_LABEL[GO]} run matches`;
     return { why: `${which} ${JSON.stringify(run ?? '')}${open.length ? `; unsettled: ${open.map((e) => e.id).join(', ')}` : ''}` };
   }
   const { why: was, ...e } = hits[0];
