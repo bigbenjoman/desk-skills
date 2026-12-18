@@ -22,6 +22,10 @@ import {
   dirname,
   resolve,
 } from 'node:path';
+import {
+  keepAnswer,
+  keptAnswer,
+} from './git-answers.mjs';
 
 let memo = null;
 // While reads are held: `answers` by key ({ value, gen }), `out` the reads running by key, `gen`
@@ -50,6 +54,16 @@ export function remember(key, run) {
   const k = JSON.stringify(key);
   if (!memo.has(k)) memo.set(k, run());
   return memo.get(k);
+}
+
+// A WeakMap that lasts as long as the open build, for a value worked out from an object a build asks
+// of more than once (desk-q-model.mjs forecastOf's, by batch); null outside a build, so nothing is kept.
+// A build after held reads land, over the same objects, starts with an empty one.
+const builtFor = new WeakMap();
+export function buildObjects() {
+  if (!memo) return null;
+  if (!builtFor.has(memo)) builtFor.set(memo, new WeakMap());
+  return builtFor.get(memo);
 }
 
 // What a held read answers before its first answer lands: a run that did not start, so outOrNull
@@ -218,10 +232,17 @@ export function spawnAsync(bin, args = [], { env = process.env, timeout = 0 } = 
 }
 
 // spawnSync's result for `bin args`, its output as text. `env` adds to this process's environment.
-// While reads are held it is the held answer, read again in the background (heldRead).
-export const runOnce = (bin, args = [], { env = null } = {}) => heldRead([bin, args, env],
-  () => spawnSync(bin, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...(env ? { env: { ...process.env, ...env } } : {}) }),
-  () => spawnAsync(bin, args, { env: env ? { ...process.env, ...env } : process.env }));
+// While reads are held it is the held answer, read again in the background (heldRead). A git question
+// about fixed commits that git has answered before, in any desk process, is answered from git-answers.mjs.
+export const runOnce = (bin, args = [], { env = null } = {}) => {
+  const fixed = bin === 'git' && !env;
+  const known = fixed ? keptAnswer(args) : null;
+  if (known) return known;
+  const keep = (r) => { if (fixed) keepAnswer(args, r); return r; };
+  return heldRead([bin, args, env],
+    () => keep(spawnSync(bin, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...(env ? { env: { ...process.env, ...env } } : {}) })),
+    () => spawnAsync(bin, args, { env: env ? { ...process.env, ...env } : process.env }).then(keep));
+};
 
 // A held read under a name of its own, `[name]`, which prefetch can start by that name alone.
 const named = new Map();
