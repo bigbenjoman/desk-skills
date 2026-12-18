@@ -9,6 +9,7 @@ import { StartPanel, startsOn } from './conversations.jsx';
 import { Icon } from './icons.jsx';
 import { Button, WriteButton, clock } from './system.jsx';
 import { listed, plural, stageName } from './words.js';
+import { rememberAnswer, savedBody, useSaved } from './resources.js';
 
 export const NO_LOG_YET = 'Preflight: getting the worktree and subscription ready. The log starts when the worker does.';
 const STAGE_NOTE = "desk-ticket's stages. The PR opens at 7/9. Merging comes after, from the merge driver, not the worker.";
@@ -104,9 +105,12 @@ function useWorkerStream(ids, Events) {
 }
 
 // GET /api/workers, read again every REFRESH_MS, when the running count moves and on `reload()`:
-// { read, reload }. With `given`, the caller's read is used and nothing is fetched.
+// { read, reload }. With `given`, the caller's read is used and nothing is fetched. The answer is held
+// with the window's other reads (resources.js), so the screen opened again, or a new window, draws the
+// last one until the server's next.
 function useWorkers(get, running, given = null) {
-  const [read, setRead] = useState(null);
+  const held = useSaved(WORKERS);
+  const [own, setRead] = useState(null);
   const [again, setAgain] = useState(0);
   const reload = useCallback(() => setAgain((n) => n + 1), []);
   useEffect(() => {
@@ -114,17 +118,19 @@ function useWorkers(get, running, given = null) {
     let live = true;
     const load = async () => {
       try {
-        const r = await get('/api/workers');
+        const r = await get(WORKERS);
         const body = await r.json();
-        if (live) setRead(r.ok ? body : { error: body?.error?.message ?? "desk can't read its workers." });
-      } catch { if (live) setRead((was) => was ?? { error: "The server didn't answer, so the workers can't be read." }); }
+        if (!live) return;
+        if (r.ok) { rememberAnswer(WORKERS, r, body); setRead(null); } else setRead({ error: body?.error?.message ?? "desk can't read its workers." });
+      } catch { if (live) setRead((was) => was ?? (savedBody(WORKERS) ? null : { error: "The server didn't answer, so the workers can't be read." })); }
     };
     load();
     const t = setInterval(load, REFRESH_MS);
     return () => { live = false; clearInterval(t); };
   }, [get, running, !!given, again]);
-  return { read: given ?? read, reload };
+  return { read: given ?? own ?? held, reload };
 }
+const WORKERS = '/api/workers';
 
 // ---- stopping a worker (§7.2 Actions) ----
 

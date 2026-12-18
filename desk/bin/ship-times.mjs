@@ -4,6 +4,12 @@
 // deployment's commit holds the merge; it shipped at the first deployment of the unbroken run of
 // successful ones that hold it. A failed deployment is passed over, and a newer success without the
 // merge, or the newest one made inactive, is a rollback.
+// Vercel's instant rollback and promote leave no GitHub record, so on a Vercel environment
+// (`Production – <project>`, deployed by vercel[bot]) a merge is live only while the project's
+// production target, read from Vercel, holds it too; where that cannot be read, the GitHub answer
+// stands and the read is listed as not done. Where any environment of a target is Vercel's, only
+// Vercel's production environments are evidence for it: not its previews, nor a like-named
+// environment a workflow deploys to.
 // post-merge.mjs records the answers in <state>/post-merge.jsonl, a later one for a ticket and target
 // replacing an earlier:
 //   {kind: 'shipped', target: 'prod'|'staging', ticket, pr, merged_at, prod_at|staging_at, url,
@@ -11,10 +17,15 @@
 //   {kind: 'rolled_back', target, ticket, pr, merged_at, why, at}
 import { spawnSync } from 'node:child_process';
 import { gh as ghRead } from './gate.mjs';
+import { vercelJsonSync, vercelToken } from './costs.mjs';
 import { gitAnswer } from './git-answers.mjs';
 
 export const TARGETS = Object.freeze({ prod: 'production', staging: 'staging' });
 const NAMED = { prod: (n) => /^prod(uction)?(?![a-z0-9])/i.test(n) && !NAMED.staging(n), staging: (n) => /(^|[^a-z])staging(?![a-z])/i.test(n) };
+const VERCEL_BOT = 'vercel[bot]';
+// How Vercel's GitHub integration names a project's environments: [, kind, project].
+const VERCEL_ENV = /^(Production|Preview)\s+[–—-]\s+(.+)$/;
+const SHA = /^[0-9a-f]{40}$/;
 const PAGE = 100;
 const MAX_PAGES = 10;
 const HOUR_MS = 3_600_000;
@@ -36,8 +47,9 @@ function outcome(statuses) {
 
 // One environment's answer for a merge. `list` is its deployments, newest first. `kept` (a merge already
 // recorded as shipped) asks only whether the newest successful deployment is still active and holds it:
-// no deployment older than that is read for it again.
-function onEnvironment({ merge, list, statuses, contains, kept = false }) {
+// no deployment older than that is read for it again. `current()` gives Vercel's production target
+// ({id, sha}) on a Vercel environment, or null where there is none or it could not be read.
+function onEnvironment({ merge, list, statuses, contains, kept = false, current = () => null }) {
   const done = (d) => outcome(statuses(d.id));
   const holds = (d) => {
     const h = contains(merge.shas, d.sha);
@@ -50,6 +62,8 @@ function onEnvironment({ merge, list, statuses, contains, kept = false }) {
   if (!head) return { state: 'none' };
   if (!done(head).active) return { state: 'off', why: 'newest successful deployment was made inactive' };
   if (!holds(head)) return { state: 'off', why: 'newest successful deployment does not contain the merge' };
+  const target = current();
+  if (target && !holds(target)) return { state: 'off', why: `Vercel's production target was rolled back to ${target.id}, which does not contain the merge` };
   if (kept) return { state: 'live', kept: true };
   let first = head;
   for (const d of list.slice(i + 1)) {
@@ -67,13 +81,22 @@ function onEnvironment({ merge, list, statuses, contains, kept = false }) {
 
 // A target's answer for a merge over its environments [{name, list}] (a monorepo has one per app):
 // live on any is live, from the earliest. -> {state: 'live', at, url, deployment} | {state: 'off'|'none', why?}
-function judge({ merge, environments, statuses, contains, kept }) {
-  const each = environments.map((e) => onEnvironment({ merge, list: e.list, statuses, contains, kept }));
+function judge({ merge, environments, statuses, contains, kept, current }) {
+  const each = environments.map((e) => onEnvironment({ merge, list: e.list, statuses, contains, kept, current: () => current(e) }));
   const live = each.filter((x) => x.state === 'live').sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   return live[0] ?? each.find((x) => x.state === 'off') ?? { state: 'none' };
 }
 
-const stateKey = (r) => `${r.ticket}|${r.pr}|${r.target}`;
+const byVercel = (d) => d.creator?.login === VERCEL_BOT;
+// Vercel's own environment: one vercel[bot] deployed to, or with no deployment read, one it named.
+const vercelMade = (e) => (e.list.length ? e.list.some(byVercel) : VERCEL_ENV.test(e.name));
+// A target's environments, reduced to Vercel's production ones where Vercel deploys it at all.
+function vercelOnly(environments) {
+  if (!environments.some(vercelMade)) return environments;
+  return environments.filter((e) => vercelMade(e) && VERCEL_ENV.exec(e.name)?.[1] !== 'Preview');
+}
+
+const stateKey = (r) =>`${r.ticket}|${r.pr}|${r.target}`;
 // The earliest a deployment can hold merge m's code: its `from` (post-merge.mjs watchFrom, its watch's
 // start), else its first merge. A reworked ticket's first merge, or a late-promoted child's own, can be
 // months back: listing deployments from it can pass the page cap and cost every merge its time, so no
@@ -115,10 +138,21 @@ export function shipReader({ merges, have, targets, deploys, at, over = () => fa
     if (!listed.has(target)) {
       try {
         names ??= read(deploys.environments)();
-        listed.set(target, names.filter(NAMED[target]).map((name) => ({ name, list: read(deploys.list)(name, since, over) })));
+        listed.set(target, vercelOnly(names.filter(NAMED[target]).map((name) => ({ name, list: read(deploys.list)(name, since, over) }))));
       } catch (e) { if (e instanceof PastBudget) throw e; out.unread.push(`${TARGETS[target]} deployments: ${firstLine(e)}`); listed.set(target, null); }
     }
     return listed.get(target);
+  };
+  // Vercel's production target for a Vercel production environment, read once a scan; null where the
+  // environment is not one or the read failed (listed in unread, and the GitHub answer stands).
+  const targetOf = new Map();
+  const current = (e) => {
+    if (!deploys.production || VERCEL_ENV.exec(e.name)?.[1] !== 'Production' || !e.list.some(byVercel)) return null;
+    if (!targetOf.has(e.name)) {
+      try { targetOf.set(e.name, read(deploys.production)(e.name)); }
+      catch (err) { if (err instanceof PastBudget) throw err; out.unread.push(`${e.name}: Vercel's production target not read: ${firstLine(err)}`); targetOf.set(e.name, null); }
+    }
+    return targetOf.get(e.name);
   };
   const judgeOne = (m) => {
     try { judgeTargets(m); return true; } catch (e) { if (e instanceof PastBudget) return false; throw e; }
@@ -132,7 +166,7 @@ export function shipReader({ merges, have, targets, deploys, at, over = () => fa
       const shipped = last?.kind === 'shipped';
       if (!m.shas.length) { if (!shipped) not(target, 'no merge commit is known for it', m.ticket); continue; }
       let v;
-      try { v = judge({ merge: m, environments, statuses, contains, kept: shipped }); }
+      try { v = judge({ merge: m, environments, statuses, contains, kept: shipped, current }); }
       catch (e) { if (e instanceof PastBudget) throw e; out.unread.push(`#${m.pr} on ${TARGETS[target]}: ${firstLine(e)}`); continue; }
       if (v.state === 'live') {
         if (!shipped) out.written.push({ kind: 'shipped', ...rec, [`${target}_at`]: v.at, url: v.url, deployment: v.deployment, at });
@@ -214,9 +248,11 @@ function gitContains(cwd, shas, head) {
   return shas.some((s) => git('merge-base', '--is-ancestor', s, head) === 0);
 }
 
-// The reader shipReader takes, over GitHub's API for `repo` and the checkout at `cwd`.
-export function ghDeploys(repo, cwd, gh = ghRead) {
+// The reader shipReader takes, over GitHub's API for `repo` and the checkout at `cwd`, with Vercel's
+// production target read by `production` (vercelProduction) where given.
+export function ghDeploys(repo, cwd, gh = ghRead, { production = null } = {}) {
   return {
+    ...(production ? { production } : {}),
     environments: () => pages(gh, `repos/${repo}/environments`, (r) => r.environments ?? []).map((e) => e.name),
     list: (name, since, over) => pages(gh, `repos/${repo}/deployments?environment=${encodeURIComponent(name)}`, (r) => r,
       (rows) => Date.parse(rows.at(-1).created_at) < Date.parse(since), over)
@@ -226,6 +262,30 @@ export function ghDeploys(repo, cwd, gh = ghRead) {
     contains: (shas, head) => gitContains(cwd, shas, head),
   };
 }
+
+// Reads the production target of the Vercel project a `Production – <project>` environment names,
+// under §4 Vercel's `team`, with the Vercel CLI's login. (environment) -> {id, sha}; throws where
+// there is no team or login, no such project, no production target, or no git commit on it.
+export function vercelProduction(team, { token = vercelToken, get = vercelJsonSync } = {}) {
+  let login;
+  return (environment) => {
+    const project = VERCEL_ENV.exec(environment)?.[2];
+    if (!project) throw new Error(`${environment} is not a Vercel environment`);
+    if (!team) throw new Error(`§4 Vercel names no team to find project ${project} under`);
+    if ((login ??= token() ?? '') === '') throw new Error('not signed in to Vercel: run vercel login');
+    const q = `slug=${encodeURIComponent(team)}`;
+    let p;
+    try { p = get(`/v9/projects/${encodeURIComponent(project)}?${q}`, login); }
+    catch (e) { throw e?.status === 404 ? new Error(`no Vercel project ${project} under team ${team}`) : e; }
+    const target = p?.targets?.production;
+    if (typeof target?.id !== 'string' || !target.id) throw new Error(`Vercel project ${project} has no production target`);
+    const sha = commitOf(target) ?? commitOf(get(`/v13/deployments/${encodeURIComponent(target.id)}?${q}&withGitRepoInfo=true`, login));
+    if (!sha) throw new Error(`Vercel deployment ${target.id} of ${project} names no git commit`);
+    return { id: target.id, sha };
+  };
+}
+// A Vercel deployment's git commit: its GitHub meta, else its git source.
+const commitOf = (d) => [d?.meta?.githubCommitSha, d?.gitSource?.sha].find((s) => SHA.test(String(s ?? ''))) ?? null;
 
 export function firstLine(e) { return String(e?.stderr || e?.message || e).trim().split('\n')[0]; }
 

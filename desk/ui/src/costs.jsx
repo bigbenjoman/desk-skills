@@ -86,13 +86,14 @@ export function CostTab({ ticket, get, base }) {
 // What a card says when the costs answer came back without its part (and with no error to show).
 const UNREADABLE = "Costs can't be read.";
 
-// The costs read Usage & costs draws from: [read, refresh] for `days` and one repo's slug or all.
+// The costs read Usage & costs draws from: [read, refresh, kept] for `days` and one repo's slug or all;
+// another range or repo keeps the last figures (kept) until its own answer.
 export const useCosts = (get, days, repo) => useRead(get, `/api/costs?days=${days}${repo ? `&repo=${encodeURIComponent(repo)}` : ''}`,
-  (m, was) => ({ ...(was ?? {}), error: m === null ? "The server didn't answer, so costs can't be read." : m || UNREADABLE }), []);
+  (m, was) => ({ ...(was ?? {}), error: m === null ? "The server didn't answer, so costs can't be read." : m || UNREADABLE }), [], { keep: true });
 
 // Every caller's tokens for `days` (desk-ui.mjs GET /api/costs/callers), none while `on` is false.
 export const useCallers = (get, days, on) => useRead(get, on ? `/api/costs/callers?days=${days}` : null,
-  (m) => ({ error: m === null ? "The server didn't answer, so the callers can't be read." : m || "The callers can't be read." }), []);
+  (m) => ({ error: m === null ? "The server didn't answer, so the callers can't be read." : m || "The callers can't be read." }), [], { keep: true });
 
 // The tokens chart's stacks for each split: [key, label, fill], and a day's tokens for one key.
 const CALLER_SERIES = [['worker', 'worker', 'var(--c4)'], ['triage', 'triage', 'var(--c1)'], ['decider', 'decider', 'var(--muted-fg)'],
@@ -173,11 +174,14 @@ function Legend({ series }) {
 
 // Usage's tokens by day for a window, split by `view`: the token kinds for a repo (or all), every
 // caller from the session transcripts (`callers`, all repos), or the model each worker round ran on.
-export function TokensCard({ read, callers, days, setDays, repo, setRepo, repos, view = 'repo', setView = () => {} }) {
+// `days` and `repo` are the choice the controls show; `drawn` ({ days, repo }) and `callersDays` the range
+// and repo the figures on screen were read for, which differ while a new choice's read is out.
+export function TokensCard({ read, callers, days, setDays, repo, setRepo, repos, view = 'repo', setView = () => {}, drawn = { days, repo }, callersDays = days }) {
   const tk = read?.tokens;
   const t = tk?.total;
   const byCaller = view === 'caller';
-  const shown = repo && !byCaller ? (repos.find((r) => r.slug === repo)?.name ?? repo) : 'all repos';
+  const shown = drawn.repo && !byCaller ? (repos.find((r) => r.slug === drawn.repo)?.name ?? drawn.repo) : 'all repos';
+  const shownDays = byCaller ? callersDays : drawn.days;
   let body;
   if (byCaller) {
     const series = CALLER_SERIES.filter(([k]) => k !== 'other' || callers?.callers?.some((c) => c.caller === 'other'));
@@ -186,7 +190,7 @@ export function TokensCard({ read, callers, days, setDays, repo, setRepo, repos,
         : (
           <>
             <p className="m-0" data-tokens-total="">{`Tokens ${mtok(callers.total)} · every caller, from the session transcripts`}</p>
-            {callers.total ? <Chart days={callers.by_day} series={series} part={CALLER_PART} /> : <p className="m-0 py-6 text-center text-muted-fg">{`No session in the last ${days} days.`}</p>}
+            {callers.total ? <Chart days={callers.by_day} series={series} part={CALLER_PART} /> : <p className="m-0 py-6 text-center text-muted-fg">{`No session in the last ${callersDays} days.`}</p>}
             <Legend series={series} />
           </>
         );
@@ -202,7 +206,7 @@ export function TokensCard({ read, callers, days, setDays, repo, setRepo, repos,
                 {t.unknown > 0 && <span className="text-muted-fg">{` · ${t.unknown} unknown, not counted`}</span>}
               </p>
               {t.rounds ? <Chart days={tk.by_day} series={series} part={view === 'model' ? MODEL_PART : KIND_PART} />
-                : <p className="m-0 py-6 text-center text-muted-fg">{`No worker finished in ${shown} in the last ${days} days.`}</p>}
+                : <p className="m-0 py-6 text-center text-muted-fg">{`No worker finished in ${shown} in the last ${drawn.days} days.`}</p>}
               <Legend series={series} />
             </>
           );
@@ -211,7 +215,7 @@ export function TokensCard({ read, callers, days, setDays, repo, setRepo, repos,
     <section aria-labelledby="tokens-by-day" className="rounded-lg border border-border">
       <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2.5">
         <h2 id="tokens-by-day" className="text-[13px] font-semibold">Tokens by day</h2>
-        <span className="text-[12.5px] text-muted-fg">{`· last ${days} days · ${shown}`}</span>
+        <span className="text-[12.5px] text-muted-fg">{`· last ${shownDays} days · ${shown}`}</span>
         <span className="ml-auto flex items-center gap-2">
           {!byCaller && (
             <>

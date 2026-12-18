@@ -40,15 +40,25 @@ flowchart LR
 
 ## Quick start
 
-Install [Claude Code](https://claude.com/claude-code), `git`, `gh`, `node`, `python3`, `jq` and
-`curl` first. [Codex](https://github.com/openai/codex) is optional, for cross-vendor review.
+You need [Claude Code](https://claude.com/claude-code) (its installer:
+`curl -fsSL https://claude.ai/install.sh | bash`), `git`, `gh`, Node 24 or newer, `python3`, `jq` and
+`curl`. On macOS: run `xcode-select --install` (for `git` and `python3`), install
+[Homebrew](https://brew.sh), then `brew install gh node jq`. [Codex](https://github.com/openai/codex)
+is optional, for cross-vendor review.
 
 ```bash
+gh auth login -h github.com -s repo,workflow   # desk needs these scopes
 gh repo clone bigbenjoman/desk-skills ~/desk-skills
 cd ~/desk-skills && ./install.sh     # once per computer; asks before it touches your settings
 ```
 
-1. **Restart Claude Code** so it loads the skills, agents and hooks.
+The install takes a few minutes. Without asking, it writes desk's skills and scripts (commands go in
+`~/.local/bin`), downloads Playwright and Chromium (a few hundred MB), and on macOS loads two launchd
+jobs (the desk app's server on `127.0.0.1:4823`, and its terminal daemon) and builds and opens
+`~/Applications/Desk.app`. It asks before changing `~/.claude/settings.json`, registering hooks or
+installing plugins.
+
+1. **Restart Claude Code** so it loads the skills, plugins and the hooks you accepted.
 2. **`cd` into a repo and run `/desk-setup`.** It works out what it can from the repo and GitHub, you
    confirm it, then it asks each permission for that repo, one question at a time.
 3. **Do step 2 in each repo you want desk in.** From the second repo on, setup can start from an
@@ -68,7 +78,8 @@ Then:
 No Jira? A "ticket" can also be a GitHub issue (`#42` or its URL), a work id you list in setup, or a
 plain sentence: `/desk-ticket "the export button is greyed out for admins"`.
 
-`./install.sh --check` names any missing tool and changes nothing. To update, run `/desk-update`, or
+`./install.sh --check` names any missing tool and changes nothing; it exits 1 when a required one is
+missing. To update, run `/desk-update`, or
 `cd ~/desk-skills && git switch main && git pull --ff-only && ./install.sh` and restart Claude Code.
 Repo configs are kept. More in [Install and update](docs/guide/install.md).
 

@@ -22,6 +22,8 @@ import { join, sep } from 'node:path';
 import * as E from './desk-env.mjs';
 import { lastBeat, liveBeat } from './borrow.mjs';
 import { newBuild } from './build-memo.mjs';
+import { offThread } from './desk-ui-offthread.mjs';
+import { cached } from './desk-ui-timing.mjs';
 
 const DEBOUNCE_MS = 250;
 const TICK_MS = 5000;
@@ -61,16 +63,25 @@ const scratch = (n) => (/\.lock(\.d)?$/.test(n) && !DRIVER_LOCKS.has(n)) || /\.p
 // The read model: desk-q's home view for every repo with a batch, each repo's ticket rows as its
 // repo view lists them (their figures and stage, not the screen's line, which carries ages that move
 // with the clock), and each batch's heartbeat liveness, which the clock tick checks.
-// It is read as one build (build-memo.mjs newBuild), as desk-q reads a view: each git, ps or claude
-// question is asked once however many repos, tickets and steps ask it, where unmemoised every follow
-// step's gate asked git for the same refs again (hundreds of blocking spawns a rebuild, the server's
-// event loop held for seconds each time a worker wrote).
-export async function readModel(now) {
+// It is built in a worker thread (buildModel), since loadRepos reads synchronously throughout and would
+// otherwise hold every request behind it; `checkin.of` is made here, as no function crosses back.
+// `memory` is the server's memory warning (desk-ui-timing.mjs memoryWatch over()), which the Health badge counts.
+let modelThread = null;
+export async function readModel(now, { memory = null } = {}) {
+  const { slugs, checkinId, ...m } = await (modelThread ??= offThread(import.meta.url, 'buildModel'))(now, memory);
+  const H = await import('./desk-ui-health.mjs');
+  return { ...m, checkin: { id: checkinId, of: (at) => H.latestCheckin(slugs, at)?.id ?? null } };
+}
+// readModel's build, run in its worker: the model with the repos' slugs and the check-in id in place of
+// `checkin`. It is read as one build (build-memo.mjs newBuild), as desk-q reads a view: each git, ps or
+// claude question is asked once however many repos, tickets and steps ask it, where unmemoised every
+// follow step's gate asked git for the same refs again (hundreds of blocking spawns a rebuild).
+export async function buildModel(now, memory = null) {
   const Q = await import('./desk-q-model.mjs');
   const H = await import('./desk-ui-health.mjs');
-  return newBuild(() => buildModel(Q, H, now));
+  return newBuild(() => readAll(Q, H, now, memory));
 }
-function buildModel(Q, H, now) {
+function readAll(Q, H, now, memory) {
   E.forgetReads(); // the server outlives edits to the machine profile and configs
   const repos = Q.loadRepos(now);
   const { lines, generated_at, ...body } = Q.homeJson(repos, { all: true, now });
@@ -86,11 +97,76 @@ function buildModel(Q, H, now) {
   const batches = repos.filter((r) => r.queuePath).map((r) => ({ stateDir: r.stateDir, queuePath: r.queuePath, live: !!r.live }));
   // The sidebar's Health and Decisions badges (desk-ui-health.mjs). A read that fails leaves them out,
   // never the model.
-  try { Object.assign(body, H.badges(repos, { now })); } catch (e) { console.error(`desk-ui: events: badges: ${e.message}`); }
+  try { Object.assign(body, H.badges(repos, { now, memory })); } catch (e) { console.error(`desk-ui: events: badges: ${e.message}`); }
   const slugs = repos.map((r) => r.slug).filter(Boolean);
-  const checkin = (at) => H.latestCheckin(slugs, at)?.id ?? null;
   // `wire` is the listing itself, which desk-q reads (GET /api/model); no event or snapshot carries it.
-  return { at: now, body, tickets, batches, checkin: { id: checkin(now), of: checkin }, wire: Q.modelWire(repos, now) };
+  return { at: now, body, tickets, batches, slugs, checkinId: H.latestCheckin(slugs, now)?.id ?? null, wire: Q.modelWire(repos, now) };
+}
+
+// loadRepos's listing for desk-ui's screens and writes (desk-ui.mjs loadAll): { Q, all }, `all` read in a
+// worker thread (loadWire) and brought back as desk-q reads desk-ui's (modelWire, then modelRepos), so
+// no screen's load holds the server's other requests. A view built from the listing is built there too,
+// as its needs count asks git (needs-you's follow gates) and its slots ask ps (never-started.mjs, the
+// pass lock's holder): with `health` (healthJson's options: { now, memory, restart }), `health`,
+// /api/health's answer; with `home`
+// (a time), `home`, the Repos screen's rows and the machine's room (homeView); with `queue`
+// ({ id, at }), `queue`, that Queue's page and controls (queueView); with `ticket` ({ slug, key, at }),
+// `ticket`, that ticket's page (ticketView), whose wait and forecast ask ps as a Queue's slots do; with
+// `usage` (a time), `usage`, every Claude and Codex login as the Usage view lists them (usageLogins),
+// whose readings walk every Codex rollout log and each batch's logs.
+let loadThread = null;
+export async function loadOffThread(now = Date.now(), { health = null, home = null, queue = null, ticket = null, usage = null } = {}) {
+  const got = await (loadThread ??= offThread(import.meta.url, 'loadWire'))(now, health, { home, queue, ticket, usage });
+  const Q = await import('./desk-q-model.mjs');
+  E.forgetReads(); // what the caller reads next itself (a config, the machine profile) is read again too
+  return { Q, all: Q.modelRepos(got.wire) ?? [], health: got.health, home: got.home ?? null, queue: got.queue ?? null, ticket: got.ticket ?? null,
+    usage: got.usage ?? null };
+}
+// loadOffThread's read, run in its worker: { wire, health, home, queue, ticket, usage }, each view null unless asked for.
+export async function loadWire(now, health, { home = null, queue = null, ticket = null, usage = null } = {}) {
+  const Q = await import('./desk-q-model.mjs');
+  const H = health == null ? null : await import('./desk-ui-health.mjs');
+  const B = ticket == null ? null : await import('./batches.mjs');
+  return newBuild(() => {
+    E.forgetReads();
+    const repos = Q.loadRepos(now);
+    return { wire: Q.modelWire(repos, now), health: H ? H.healthJson(repos, health) : null,
+      home: home == null ? null : homeView(Q, repos, home), queue: queue == null ? null : queueView(Q, repos, queue.id, queue.at),
+      ticket: B ? ticketView(Q, B, repos, ticket) : null, usage: usage == null ? null : usageLogins(Q, repos, usage) };
+  });
+}
+// Every Claude and Codex login at `now` as desk-q's Usage view lists them (desk-q-json.mjs usageViewJson's
+// `logins`), as plain data: { logins }.
+export function usageLogins(Q, repos, now) {
+  return JSON.parse(JSON.stringify({ logins: Q.usageViewJson(repos, { now }).logins }));
+}
+// Ticket `key`'s page (desk-q-json.mjs ticketPageJson) in the one batch of repo `slug` holding it, as
+// plain data: { page }, page null where no batch or more than one holds it (desk-ui.mjs holding says
+// which, from the listing).
+export function ticketView(Q, B, repos, { slug, key, at }) {
+  const held = B.holdersOf(repos.filter((r) => r.slug === slug).map((b) => ({ b, q: b.q ?? {} })), key);
+  const page = held.length === 1 ? Q.ticketPageJson(held[0], key, { now: at }) : null;
+  return { page: page == null ? null : JSON.parse(JSON.stringify(page)) };
+}
+// The Repos screen's part of home with --all at `now`: { repos, no_batch, room }, as plain data.
+export function homeView(Q, repos, now) {
+  const h = Q.homeJson(repos, { all: true, now });
+  return JSON.parse(JSON.stringify({ repos: h.repos, no_batch: h.no_batch, room: h.machine?.room ?? null }));
+}
+// A batch's worker controls on its Queue: { workers, cap, running }, or null for a repo with no batch.
+// `page` is `place`'s Queue page where already built, so `own`'s is not built twice.
+export function queueControls(Q, own, place, page, now) {
+  if (!own?.q) return null;
+  const w = (own === place ? page : Q.queuePageJson(own, { now })).figures?.workers;
+  return w ? { workers: own.workers ?? 0, cap: own.cap, running: w.running } : null;
+}
+// The Queue of repo or batch `id` (the snapshot's repos[].id or a batches[].id) at `now`: { page,
+// controls }, the controls the batch's own whose id it is, or { page: null } for an id no repo has.
+export function queueView(Q, repos, id, now) {
+  const r = Q.repoPlace(repos, id);
+  if (!r) return { page: null, controls: null };
+  const page = Q.queuePageJson(r, { now });
+  return JSON.parse(JSON.stringify({ page, controls: queueControls(Q, repos.find((b) => b.id === id), r, page, now) }));
 }
 // Whether the clock alone has moved the model since it was read, with nothing written: a batch's
 // liveness, or a check-in passing, which starts the Decisions badge's count again.
@@ -153,7 +229,7 @@ export function openStream(res, headers = {}) {
 // alone has changed it (livenessMoved), `now` is the clock both read, and `onBuild(at)` hears when each
 // rebuild starts (the tests count them). Timers never hold the process open.
 export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.now, roots = stateRoots, debounceMs = DEBOUNCE_MS,
-  tickMs = TICK_MS, pingMs = PING_MS, ring = RING, onBuild = () => {}, onError = (e) => console.error(`desk-ui: events: ${e.message}`) } = {}) {
+  memory = () => null, tickMs = TICK_MS, pingMs = PING_MS, ring = RING, onBuild = () => {}, onError = (e) => console.error(`desk-ui: events: ${e.message}`) } = {}) {
   // `lastBuild` is on the monotonic clock, so a wall-clock jump never stretches the debounce.
   let model = null, rev = 0, dirty = false, timer = null, building = null, lastBuild = -Infinity, lastEnd = -Infinity, rebuilds = 0, ticker = null, started = false, stopped = false;
   const held = []; // the last `ring` events: { id, event, data }
@@ -188,7 +264,7 @@ export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.
     rebuilds += 1;
     onBuild(Date.now());
     try {
-      const next = await build(now());
+      const next = await build(now(), { memory: memory() });
       keepWire(model, next, (await import('./desk-q-model.mjs')).REREAD_MS);
       if (!model) rev += 1; // the first model is a revision of its own, which only a snapshot carries
       else for (const c of diff(model, next)) publish(c.event, c.data);
@@ -204,17 +280,18 @@ export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.
     });
     return building;
   }
-  // How long until DEBOUNCE_MS has passed since the last rebuild started, and the server has been as long
-  // idle since it ended as it took, rounded up. A rebuild blocks the event loop while it reads; without the
-  // idle stretch, one that takes longer than DEBOUNCE_MS while workers keep writing starts the next as it
-  // ends, and every request waits behind rebuild after rebuild.
-  const untilDebounced = () => {
-    const took = lastEnd > lastBuild ? lastEnd - lastBuild : 0;
+  // How long until DEBOUNCE_MS has passed since the last rebuild started, rounded up, and with `rest`, until
+  // the feed has also rested as long since it ended as it took. The rest is for the rebuilds writes
+  // schedule: the build runs in a worker thread (readModel), so it holds no request, but without the rest
+  // one that takes longer than DEBOUNCE_MS while workers keep writing starts the next as it ends, and
+  // keeps a core busy rebuilding back to back. A fresh read is somebody waiting, so it does not rest.
+  const untilDebounced = (rest = true) => {
+    const took = rest && lastEnd > lastBuild ? lastEnd - lastBuild : 0;
     return Math.max(0, Math.ceil(Math.max(lastBuild + debounceMs, lastEnd + took) - mono()));
   };
-  // Resolves once DEBOUNCE_MS has passed since the last rebuild started. A timer may fire a
-  // millisecond early, so the wait is checked again on waking.
-  const debounced = async () => { for (let ms = untilDebounced(); ms > 0; ms = untilDebounced()) await new Promise((r) => setTimeout(r, ms)); };
+  // Resolves once DEBOUNCE_MS has passed since the last rebuild started (untilDebounced, without the
+  // rest). A timer may fire a millisecond early, so the wait is checked again on waking.
+  const debounced = async () => { for (let ms = untilDebounced(false); ms > 0; ms = untilDebounced(false)) await new Promise((r) => setTimeout(r, ms)); };
   // A rebuild once DEBOUNCE_MS has passed since the last one started, so a burst of writes costs one.
   function schedule() {
     dirty = true;
@@ -251,14 +328,29 @@ export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.
   // The model as it stands, built first when there is none or a change is waiting. `fresh` also
   // rebuilds an unchanged one, for a read of what the watcher does not see (the machine profile): once
   // DEBOUNCE_MS has passed since the last rebuild started, unless one started since it was asked for.
-  async function current({ fresh = false } = {}) {
+  // With `within` (ms) and a model already read, the wait is capped: past it the model as it stands is
+  // answered, and the rebuild carries on, its changes reaching open windows as events. Read the answer
+  // through snapshot() with no model, so the model and revision it carries are read together.
+  async function current({ fresh = false, within = null } = {}) {
     start();
     const asked = rebuilds; // a rebuild started after this read was asked for is fresh enough
-    if (fresh && model) await debounced();
-    if (building) await building;
-    if (!model || (fresh && rebuilds === asked)) await run();
-    else if (dirty && !stopped) await new Promise((r) => waiting.push(r));
-    return model;
+    // Whether the answer is the model already built, waiting on no rebuild (desk-ui-timing.mjs cached):
+    // one the cap answers while a rebuild carries on is.
+    let built = true;
+    const read = (async () => {
+      if (fresh && model) await debounced();
+      if (building) { built = false; await building; }
+      if (!model || (fresh && rebuilds === asked)) { built = false; await run(); }
+      else if (dirty && !stopped) { built = false; await new Promise((r) => waiting.push(r)); }
+      return { m: model, late: false };
+    })();
+    let cap = null;
+    const late = within == null || !model ? null : new Promise((r) => { cap = setTimeout(() => r({ m: model, late: true }), within); cap.unref?.(); });
+    try {
+      const got = await (late ? Promise.race([read, late]) : read);
+      cached(got.late || built);
+      return got.m;
+    } finally { clearTimeout(cap); }
   }
   // /api/snapshot's whole read. The stream's leaves out `inputs`, the ages of what it was read from,
   // which no event keeps current.
@@ -274,7 +366,13 @@ export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.
   async function subscribe(req, res, { headers = {}, query = new URLSearchParams() } = {}) {
     let gone = false;
     res.once('close', () => { gone = true; });
-    const m = await current();
+    // With a model held, the stream opens on it at once, never behind a rebuild in flight: that
+    // rebuild's changes reach this window as events after the revision its snapshot carries. Only the
+    // first window, before any model, waits for one to be read.
+    start();
+    let m = model;
+    if (m) cached(true); // the held model answers, with no read (desk-ui-timing.mjs)
+    else m = await current();
     if (gone) return true; // the window left while the model was read: nothing to open
     // The server stopped while the model was read: no stream opens after the stop, or it would hold the exit.
     if (stopped) { res.writeHead(503, { ...headers, 'Content-Type': 'text/plain; charset=utf-8', Connection: 'close' }); res.end('desk-ui is stopping.\n'); return true; }
@@ -309,5 +407,6 @@ export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.
   // held in the ring like any other.
   const announce = (event, data) => { if (!stopped) publish(event, data); };
 
-  return { current, snapshot, subscribe, stop, tick, changed, announce, get rev() { return rev; }, get clients() { return clients.size; } };
+  // `held` is the model as it stands, never waiting on a rebuild: null before the first read.
+  return { current, snapshot, subscribe, stop, tick, changed, announce, get held() { return model; }, get rev() { return rev; }, get clients() { return clients.size; } };
 }

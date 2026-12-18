@@ -32,15 +32,15 @@ export const activeVendor = (chain) => (chain?.on && VENDORS.includes(stateOf(ch
 export const holdOf = (chain) => (chain?.on && stateOf(chain).hold ? stateOf(chain).hold.first_back ?? { vendor: null, at: null } : null);
 const ms = (at) => (at == null ? null : typeof at === 'number' ? at : Date.parse(at) || null);
 
-// The subscription row (GET /api/subscriptions) a vendor's work runs on: the one the chain names
-// (fallback-chain.mjs, from logins.mjs fallbackSubscription), else as that picks it: Claude's coding default, Go's first row not set off, Codex's default
-// login, else its first row not set off.
+// The subscription row (GET /api/subscriptions) a vendor's work runs on: the one the chain names, for a
+// vendor in the order (`vendors`) or not (`unused`), both from logins.mjs fallbackSubscription; Claude's is
+// its coding default. A chain that names none (an older server) falls back to the vendor's first row not set off.
 function rowOf(rows, vendor, chain) {
-  const said = (chain?.vendors ?? []).find((x) => x.vendor === vendor)?.subscription?.n;
-  if (said != null && rows.some((r) => r.n === said)) return rows.find((r) => r.n === said);
   if (vendor === 'claude') return rows.find((r) => r.kind === 'claude' && r.coding === 'default') ?? rows.find((r) => r.kind === 'claude') ?? null;
-  const of = rows.filter((r) => r.kind === KIND[vendor] && r.rule !== 'off');
-  return (vendor === 'codex' ? of.find((r) => r.rule === 'default') : null) ?? of[0] ?? null;
+  const named = [...(chain?.vendors ?? []), ...(chain?.unused ?? [])].find((x) => x.vendor === vendor);
+  const said = named?.subscription?.n;
+  if (said != null && rows.some((r) => r.n === said)) return rows.find((r) => r.n === said);
+  return rows.find((r) => r.kind === KIND[vendor] && r.rule !== 'off') ?? null;
 }
 // "#6 OpenCode Go · kimi-k3.1-pro", "#4 Codex Plus", "#1 Claude Max": what this section calls a vendor's subscription.
 function nameOf(rows, vendor, chain) {
@@ -93,6 +93,9 @@ export function FallbackOrder({ chain, rows, now, get, say, onChain }) {
   const writesBlocked = useWritesBlocked();
   // One write at a time: each next order is made from the one the last write answered.
   const [busy, setBusy] = useState(false);
+  // A write, Undo's included, starts only while none is in flight. Every hook sits above the early return
+  // below: the chain comes and goes with the snapshot, and a hook after it would break React's hook order.
+  const flying = useRef(false);
   const blocked = writesBlocked ?? (busy ? 'Saving the last change…' : null);
   if (!chain) return null;
   const order = orderOf(chain);
@@ -102,9 +105,7 @@ export function FallbackOrder({ chain, rows, now, get, say, onChain }) {
   const claudeWeek = claude?.reading?.seven_day;
   const claudeBack = backAt(chain, rows, 'claude') ?? claudeWeek?.resets_at ?? null;
 
-  // Write `body`; the toast says `text`, and Undo writes `undo` back. A write, Undo's included, starts
-  // only while none is in flight, and clears the toast whose Undo it would race.
-  const flying = useRef(false);
+  // Write `body`; the toast says `text`, and Undo writes `undo` back. A write clears the toast whose Undo it would race.
   const put = async (body) => {
     if (flying.current) return null;
     flying.current = true;
@@ -312,7 +313,7 @@ export function fallbackBanner({ chain, waiting = [], now, action }) {
     return {
       id: `fallback ${active}`, tone: 'run', glyph: <Icon name="arrow-right-left" />,
       body: <><b className="font-semibold">{`Claude is full${back != null ? ` until ${at(back, now)}` : ''}.`}</b>
-        {` New coding work runs on ${VENDOR_NAME[active]} meanwhile. Commits, reviews and resumes wait for Claude.`}</>,
+        {` Repos that code on Claude start new work on ${VENDOR_NAME[active]} meanwhile. Pinned repos stay put. Commits, reviews and resumes wait for Claude.`}</>,
       action,
     };
   }

@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Inbox, KIND_TIPS, recordCommand, Tabs } from './inbox.jsx';
+import { INBOX_KEY, remember } from './resources.js';
 import { json } from './test-server.js';
 
 // Half a minute more, so a waited time read a moment later still rounds down to the same minute.
@@ -145,6 +146,24 @@ describe('the Inbox list', () => {
     await waitFor(() => expect(go).toHaveBeenCalledWith('/inbox'));
     expect(screen.getByText(/Choose an item to read its question/)).toBeTruthy();
     expect(screen.queryByRole('article')).toBeNull();
+  });
+
+  it('DS-1729 a route to an item newer than the saved list waits for the read, then opens it', async () => {
+    const red = item('SV-4100', 'studia-web', 0.5);
+    remember(INBOX_KEY, listOf(ITEMS));
+    const s = server(listOf([red, ...ITEMS]));
+    let answer;
+    s.hold = new Promise((ok) => { answer = ok; });
+    const go = vi.fn();
+    window.innerWidth = 1440;
+    render(<Inbox get={s.get} snapshot={snapshot()} go={go} path="/inbox/studia__studia-web/SV-4100/parked" />);
+    // The saved list draws, and lacks the item: the route stays until the server's list answers.
+    expect(row('SV-4000')).toBeTruthy();
+    await act(async () => {});
+    expect(go).not.toHaveBeenCalled();
+    await act(async () => { answer(json(s.list)); });
+    expect(await screen.findByRole('article', { name: 'SV-4100 detail' })).toBeTruthy();
+    expect(go).toHaveBeenCalledWith('/inbox');
   });
 
   it('AC9 with nothing to answer it says so, with the running workers, the next pass and the next check-in', async () => {
