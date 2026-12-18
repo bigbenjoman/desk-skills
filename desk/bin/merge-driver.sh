@@ -1127,16 +1127,18 @@ format_route(){ [ -n "$FORMAT_SET" ] && [ -z "$TICKETLESS$EPIC_KEY$NO_SYNC" ]; }
 # or once it is UPDATE_STALE minutes old, so the PR is updated again rather than holding the turn for good.
 # An ask of the format route (`format-sync-`) is dropped with it, and the update goes through gh
 # (NO_SYNC), once §4 Format is none or no sync try at that head is queued or running: none on the ticket
-# (`fix`), and its `base_sync` ask is gone or that old. A sync try still running keeps its ask.
+# (`fix`), and its `base_sync` ask is gone or that old. A sync try still running keeps its ask. One queued
+# and not yet started (`queued`) is never stale: asking again changes nothing, so behind logs the hold
+# (sync_unstarted) instead.
 UPDATE_STALE="${MERGE_DRIVER_UPDATE_STALE_MIN:-45}"; NO_SYNC=""
 stale_update(){
   local f="$SD/updated-$1-$2" old="" why held=none
   [ -f "$f" ] || return 0
   [ -n "$(find "$f" -mmin "+$UPDATE_STALE" 2>/dev/null)" ] && old=1
   if [ -f "$SD/format-sync-$1-$2" ]; then
-    [ -n "$3" ] && [ -f "$DESK_QUEUE" ] && held=$(jq -r --arg k "$3" --arg h "$2" '.tickets[$k] | if .fix.kind == "sync" and .fix.head == $h and (.fix.finished | not) and (.state == "triaged" or .state == "running") then "try" elif .base_sync.head == $h then "ask" else "none" end' "$DESK_QUEUE" 2>/dev/null || echo none)
+    [ -n "$3" ] && [ -f "$DESK_QUEUE" ] && held=$(jq -r --arg k "$3" --arg h "$2" '.tickets[$k] | if .fix.kind == "sync" and .fix.head == $h and (.fix.finished | not) and (.state == "triaged" or .state == "running") then (if .state == "triaged" then "queued" else "try" end) elif .base_sync.head == $h then "ask" else "none" end' "$DESK_QUEUE" 2>/dev/null || echo none)
     if [ -z "$FORMAT_SET" ]; then why="§4 Format is now none"
-    elif [ -z "$old" ] && [ "$held" != none ]; then return 0
+    elif [ "$held" = queued ] || { [ -z "$old" ] && [ "$held" != none ]; }; then return 0
     elif [ "$held" = try ]; then why="its sync try has not moved the head ${UPDATE_STALE} minutes after the ask"
     elif [ -n "$old" ]; then why="no sync try at its head is queued or running, ${UPDATE_STALE} minutes after the ask"
     else why="no sync try at its head is queued or running (its ticket's ask is gone)"; fi
@@ -1247,6 +1249,23 @@ sync_dead(){
   [ -n "$2" ] && [ -n "$3" ] && [ -f "$SD/format-sync-$1-$3" ] && [ -f "$DESK_QUEUE" ] || return 1
   jq -e --arg k "$2" --arg h "$3" '.tickets[$k] | (.stuck.head == $h) or .state == "parked" or .state == "failed"' "$DESK_QUEUE" >/dev/null 2>&1
 }
+# sync_unstarted <n> <sha> <key> -> 0 when the sync try the driver asked at <sha> is queued on <key>
+# (triaged, its `fix` that try) and has not started, with SYNC_WAIT saying how long since the ask
+# (`base_sync.at`) and anything of the ticket's that keeps it from starting. The pass, not the driver,
+# starts it, so the PR is held for it from the first loop: logged as a hold, which pass/merge-stall.mjs
+# reads, rather than as a wait it stops excusing once the ask is STALL_MS old.
+sync_unstarted(){
+  SYNC_WAIT=""
+  [ -n "$3" ] && [ -f "$SD/format-sync-$1-$2" ] && [ -f "$DESK_QUEUE" ] || return 1
+  SYNC_WAIT=$(jq -r --arg k "$3" --arg h "$2" --argjson now "$(date +%s)" '.tickets[$k]
+    | select(.state == "triaged" and .fix.kind == "sync" and .fix.head == $h and (.fix.finished | not) and .base_sync.head == $h)
+    | ((($now - (.base_sync.at | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601)) / 60) | floor) as $m
+    | "\($m) minutes"
+      + (if (.open_questions // 0) > 0 then ", and it waits on \(.open_questions) open question(s) for the person" else "" end)
+      + ((.cycle_link // "" | tostring | split("|") | map(select(. != "")) | join(", ")) as $c
+         | if $c != "" then ", and it is in a blocker cycle with \($c)" else "" end)' "$DESK_QUEUE" 2>/dev/null)
+  [ -n "$SYNC_WAIT" ]
+}
 next_release(){ [ "$NEXT_PR" = "$1" ] && NEXT_PR=""; return 0; }
 
 # recheck_mark <key> <sha>: its ticket records the update of its branch from the base as `recheck`
@@ -1284,7 +1303,10 @@ behind(){
   local rc=0 why="${4:-BEHIND}" what="${5:-BEHIND}" note="${6:-behind $BASE_BRANCH; §3 pr-update-branch is $UPDATE_PERM}"
   if [ "$UPDATE_PERM" = yes ]; then
     stale_update "$1" "$2" "$3" "$what"
-    if [ -f "$SD/updated-$1-$2" ]; then log "#$1 $what; update already requested at ${2:0:9} — waiting for it"; return 1; fi
+    if [ -f "$SD/updated-$1-$2" ]; then
+      if sync_unstarted "$1" "$2" "$3"; then log "#$1 $what; its sync try asked at ${2:0:9} is queued on $3 and has not started in $SYNC_WAIT — HELD for the pass to start it"; return 1; fi
+      log "#$1 $what; update already requested at ${2:0:9} — waiting for it"; return 1
+    fi
     # 4: on the format route the pass's sync try merges it, and update_branch has logged the ask or
     # the wait for it; 2 and 3 (the preview build, the day's cap) are logged there too. An ask made at
     # this head is an update in flight, as gh's is: it keeps its next-in-order turn (try_pr reads
