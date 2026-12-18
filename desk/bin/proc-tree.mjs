@@ -21,7 +21,7 @@
 //
 //   node proc-tree.mjs cap   prints the cap the profile gives (0 for off)
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readQueue } from './batch-state.mjs';
@@ -182,7 +182,8 @@ export function treeTick(batches, { get, standing, bin = HERE, ps = () => psRows
   return { ...w, notices };
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
+if (isMain()) {
   const cmd = process.argv[2];
   if (cmd !== 'cap') { console.error('usage: proc-tree.mjs cap'); process.exit(2); }
   // A profile that cannot be read leaves the cap at its default, never off.
