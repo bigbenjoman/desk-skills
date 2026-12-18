@@ -78,6 +78,7 @@ import {
 } from './borrow.mjs';
 import {
   askedKeys,
+  buildObjects,
   freshRead,
   heldFile,
   holdReads,
@@ -1934,18 +1935,18 @@ export function repoPlace(repos, id) {
 const MINUTE = 60_000;
 // The last forecast worked out for each batch and each repo's merged row, with what it was worked from.
 const forecasts = new Map();
-
 // The repo's forecast, or null with no batch. Worked out to the minute and kept per batch, so the
 // screen's 2-second reread runs the simulation again only when the queue, the history or the minute
-// changes, however many batches are set up.
-// A batch that is not live (liveBeat: no pass for LIVE_MS, and no next pass recorded that is still to
-// come) is `paused` while it still has a ticket autopilot could move: its dates assume passes that are
-// not happening, so they are not shown and not saved. With none left it is `idle`: nothing is late,
-// the rest is the user's. A live forecast saves each ticket's first estimate (eta.jsonl);
-// one dated at the next check-in (c) is a what-if, and saves nothing.
+// changes, however many batches are set up; asked again of a batch in one build and minute (home asks
+// queueDone of each repo three times), it is answered as first, inputs unread (build-memo.mjs
+// buildObjects). A batch that is not live (liveBeat: no pass for LIVE_MS, and no next pass recorded that
+// is still to come) is `paused` while it still has a ticket autopilot could move: its dates assume
+// passes that are not happening, so they are not shown and not saved. With none left it is `idle`:
+// nothing is late, the rest is the user's. A live forecast saves each ticket's first estimate
+// (eta.jsonl); one dated at the next check-in (c) is a what-if, and saves nothing.
 export function forecastOf(r, { now = Date.now(), checkin = false } = {}) {
-  if (!r.q) return null;
-  const at = Math.floor(now / MINUTE) * MINUTE;
+  const at = Math.floor(now / MINUTE) * MINUTE, built = r.q ? buildObjects() : null, had = built?.get(r);
+  if (!r.q || (had?.at === at && had.checkin === checkin)) return had?.F ?? null;
   // A named batch's own merges and the repo's: a feature batch is dated from the repo's history too.
   const home = repoStateOf(r.stateDir), own = readHistory(r.stateDir) ?? [];
   const keys = new Set(own.map((l) => l.key));
@@ -1996,9 +1997,8 @@ export function forecastOf(r, { now = Date.now(), checkin = false } = {}) {
     // A state directory desk-q cannot write to costs the saved estimate, never the screen.
     if (!F.none && r.live && !checkin) try { saveEstimates(r.stateDir, F.T, at, steps); } catch { /* shown, not saved */ }
     forecasts.set(slot, { id, F });
-    return F;
   }
-  return kept.F;
+  return built ? built.set(r, { at, checkin, F: forecasts.get(slot).F }).get(r).F : forecasts.get(slot).F;
 }
 
 const SOON = MINUTE;
