@@ -96,8 +96,8 @@ export function heldBy({ collisions = [], unspawned = [], why = null, held = fal
 // person-use floor and a hold on every spawn are not in it: some starts go past the floor by design, and
 // desk-q says those on lines of their own, never in the cap it shows (passCap). `started` is the starts the pass counted
 // against its slots, so desk-q audit can tell a pass that went past its cap (capExceeded). `repair` is 1
-// where one of them was a red base's repair started in its own slot above a full cap
-// (eligibility.mjs repairSlotDue), and is recorded only then.
+// where one of them was a red base's repair started above a full cap, in its own slot (eligibility.mjs
+// repairSlotDue) or in one a base worker took and pass.mjs gave back to it (ticketsFor), and only then.
 //   -> { config, effective, why, running, started[, repair] }, `why` 'machine cap' or 'memory reservations', null when not lowered
 export function effectiveCap({ config, machineCap = null, memRoom = Infinity, running = 0, started = 0, repair = 0 }) {
   let effective = config, why = null;

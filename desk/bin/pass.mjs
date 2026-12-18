@@ -6776,8 +6776,8 @@ const FRONT_SLOTS = frontSlotLedger({ slotless: (x) => cloudFixOf(x) === 'send' 
 const EXTRA_SLOT = Math.max(0, ticketSlots - plainTicketSlots);
 let EXPEDITE_TOOK = false;
 let EXPEDITE_WHY = null;
-// The slots the base sync's fix try took before the spawn loop (set where it starts).
-let BASE_TOOK = 0;
+// The slots the base sync's fix try took before the spawn loop (set where it starts), and whether a red base's repair started on one given back (the cap line's `repair`).
+let BASE_TOOK = 0, REPAIR_GIVEN = false;
 // The ticket slots `t` may take (ticketsFor), and the new-ticket slots under the person-use floor and a
 // shadow review's kept slot (localFor: localSlots, less the extra slot where it is not t's).
 // A red base's repair also gets back any slot a base worker started before the loop took from it.
@@ -7649,7 +7649,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     if (attempts > attemptsBefore) EXPEDITE_TOOK = true;
     else EXPEDITE_WHY = frontHeldWhy(verdict);
   }
-  if (isBaseRedRepair(t) && verdict?.type !== 'start') REPAIR_HELD.set(t.key, frontHeldWhy(verdict, REPAIR_THROUGH ? null : spawnHeld));
+  if (isBaseRedRepair(t)) { if (verdict?.type !== 'start') REPAIR_HELD.set(t.key, frontHeldWhy(verdict, REPAIR_THROUGH ? null : spawnHeld)); else if (BASE_TOOK) REPAIR_GIVEN = true; }
   if (verdict?.type === 'skip' && verdict.stop) break;
   FRONT_SLOTS.verdict(t, verdict);
   // Its slots full: a later ticket that starts in a cloud session may still start, on its own limit.
@@ -10595,8 +10595,8 @@ if (!DRY) {
     // The work this pass left to the next one, past its soft deadline (pass/soft-deadline.mjs).
     ...(SOFT.deferred.length ? { deferred: [...SOFT.deferred] } : {}),
     priority: Object.fromEntries(priorityKeys.map((k) => [k, priorityHeld[k]])),
-    // `started`: the starts this pass counted against its slots; `repair`, a red base's repair among them in its slot above a full cap (eligibility.mjs repairSlotDue).
-    cap: effectiveCap({ config: LIMITS.cap, machineCap: MACHINE_CAP, memRoom: memBudget(MEM_POOL).room, running: running.length, started: attempts, repair: EXPEDITE_SLOT?.repair && EXPEDITE_TOOK ? 1 : 0 }),
+    // `started`: the starts this pass counted against its slots; `repair`, a red base's repair among them above a full cap, in its own slot (eligibility.mjs repairSlotDue) or one a base worker gave back (ticketsFor).
+    cap: effectiveCap({ config: LIMITS.cap, machineCap: MACHINE_CAP, memRoom: memBudget(MEM_POOL).room, running: running.length, started: attempts, repair: (EXPEDITE_SLOT?.repair && EXPEDITE_TOOK) || REPAIR_GIVEN ? 1 : 0 }),
     spawned: report.spawned.length,
     // The merges this pass first found, read as the pass record's progress is below.
     merged: Math.max(merges.length, Array.isArray(prevPass.merged_tickets) ? mergedEnd.filter((k) => !prevPass.merged_tickets.includes(k)).length : 0),
