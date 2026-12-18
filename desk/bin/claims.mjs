@@ -7,6 +7,7 @@ import { readdirSync, statSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import * as E from './desk-env.mjs';
+import { heldFile } from './build-memo.mjs';
 import { projectsDirs } from './claude-logins.mjs';
 import { dirtyOf } from './pass/settle.mjs';
 
@@ -76,20 +77,23 @@ function hoursRowMs(id, dflt, slug) {
 
 // The session's transcript, `<projects>/<any project>/<session>.jsonl` under any Claude login's folder,
 // and when it last changed: the newest where a session id appears under more than one project. Null
-// when there is none.
+// when there is none. While desk-q holds reads it is looked for once a refresh (heldFile): each build
+// asks it for every claim in every needs count, and the look is a stat in every project folder.
 export function transcriptOf(session, roots = projectsDirs()) {
-  let best = null;
-  for (const root of roots) {
-    let dirs = [];
-    try { dirs = readdirSync(root); } catch { continue; }
-    for (const d of dirs) {
-      const path = join(root, d, `${session}.jsonl`);
-      let st;
-      try { st = statSync(path); } catch { continue; }
-      if (!best || st.mtimeMs > best.mtimeMs) best = { path, mtimeMs: st.mtimeMs };
+  return heldFile(['transcript', session, roots], () => {
+    let best = null;
+    for (const root of roots) {
+      let dirs = [];
+      try { dirs = readdirSync(root); } catch { continue; }
+      for (const d of dirs) {
+        const path = join(root, d, `${session}.jsonl`);
+        let st;
+        try { st = statSync(path, { throwIfNoEntry: false }); } catch { continue; }
+        if (st && (!best || st.mtimeMs > best.mtimeMs)) best = { path, mtimeMs: st.mtimeMs };
+      }
     }
-  }
-  return best;
+    return best;
+  });
 }
 
 // Where the claimed work sits: the worktree the queue recorded, else the batch's worktree for the key.
