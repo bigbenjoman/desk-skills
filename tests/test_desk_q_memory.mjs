@@ -144,6 +144,82 @@ const rssParts = (pid) => {
   return ` (peak ${of('VmHWM')} MB, anonymous ${of('RssAnon')} MB, of it malloc's heap ${mb(maps, /\[heap\]\n(?:.+\n)*?Rss:\s+(\d+)/)} MB and huge pages ${huge.toFixed(0)} MB, file ${of('RssFile')} MB)`;
 };
 
+// ---- TEMPORARY (DS-1752 diagnosis, removed before merge): where a desk-q's RSS sits on this runner ------
+{
+  const os = await import('node:os');
+  const { existsSync } = await import('node:fs');
+  const hdr = process.report?.getReport?.().header ?? {};
+  console.log(`DIAG node ${process.version}, glibc ${hdr.glibcVersionRuntime}, ${os.cpus().length} cpus (${os.cpus()[0]?.model}), load ${os.loadavg().map((l) => l.toFixed(1)).join(' ')}, kernel ${os.release()}`);
+  console.log(`DIAG env: ${Object.keys(process.env).filter((k) => /^(NODE_|MALLOC_|GLIBC_|LD_|UV_|TZ$|LANG$|LC_)/.test(k)).map((k) => `${k}=${process.env[k]}`).join(' ') || 'none of NODE_/MALLOC_/GLIBC_/LD_/UV_/TZ/LANG/LC_'}`);
+  const m0 = (b) => (b / MB).toFixed(0);
+  // The process's anonymous mappings by kind: malloc's main heap, its other arenas (64 MB-aligned), the rest by size.
+  const mapsOf = (pid) => {
+    let maps;
+    try { maps = readFileSync(`/proc/${pid}/smaps`, 'utf8'); } catch { return 'no smaps'; }
+    const all = [];
+    for (const m of maps.matchAll(/^([0-9a-f]+)-([0-9a-f]+) (\S+) \S+ \S+ \S+ *(.*)\n((?:[A-Z].*\n)+)/gm)) {
+      const start = parseInt(m[1], 16), size = parseInt(m[2], 16) - start;
+      const rss = Number(/^Rss:\s+(\d+)/m.exec(m[5])?.[1] ?? 0) * 1024, anon = Number(/^Anonymous:\s+(\d+)/m.exec(m[5])?.[1] ?? 0) * 1024;
+      all.push({ start, size, perms: m[3], name: m[4], rss, anon });
+    }
+    const anon = all.filter((a) => !a.name || a.name.startsWith('['));
+    const sum = (xs) => xs.reduce((a, x) => a + x.rss, 0);
+    const arenas = anon.filter((a) => !a.name && a.start % (64 * MB) === 0 && a.perms.startsWith('rw'));
+    const rest = anon.filter((a) => !a.name && !arenas.includes(a));
+    const bucket = (lo, hi) => rest.filter((a) => a.size > lo && a.size <= hi);
+    const top = [...rest].sort((a, b) => b.rss - a.rss).slice(0, 8).map((a) => `${m0(a.rss)}/${m0(a.size)}${a.perms[2] === 'x' ? 'x' : ''}`).join(' ');
+    return `heap ${m0(sum(anon.filter((a) => a.name === '[heap]')))}, arenas ${arenas.length}:${m0(sum(arenas))}, other anon ≤1MB ${bucket(0, MB).length}:${m0(sum(bucket(0, MB)))}, ≤8MB ${bucket(MB, 8 * MB).length}:${m0(sum(bucket(MB, 8 * MB)))}, ≤64MB ${bucket(8 * MB, 64 * MB).length}:${m0(sum(bucket(8 * MB, 64 * MB)))}, larger ${bucket(64 * MB, Infinity).length}:${m0(sum(bucket(64 * MB, Infinity)))}, file anon ${m0(all.filter((a) => a.name && !a.name.startsWith('[')).reduce((s, a) => s + a.anon, 0))}; top rss/size ${top}`;
+  };
+  const probeOf = async (kid, file, i) => {
+    try { process.kill(Number(kid), 'SIGUSR2'); } catch { return 'no signal'; }
+    for (let w = 0; w < 60 && !existsSync(`${file}.${i}`); w++) await sleep(50);
+    await sleep(50);
+    try {
+      const j = JSON.parse(readFileSync(`${file}.${i}`, 'utf8'));
+      return `v8 used ${m0(j.hs.used_heap_size)} total ${m0(j.hs.total_heap_size)} physical ${m0(j.hs.total_physical_size)}, external ${m0(j.mu.external)}, arrayBuffers ${m0(j.mu.arrayBuffers)}, v8 malloced ${m0(j.hs.malloced_memory)} peak ${m0(j.hs.peak_malloced_memory)}; spaces physical ${j.sp.filter((s) => s[3] > MB / 2).map((s) => `${s[0].replace(/_space$/, '')} ${m0(s[3])}`).join(' ')}`;
+    } catch { return 'no probe answer'; }
+  };
+  const base = FLAGS ?? [];
+  const VARIANTS = [
+    ['cold compile cache', base, {}],
+    ['warm compile cache', base, {}],
+    ['warm again', base, {}],
+    ['malloc tunables', base, { MALLOC_ARENA_MAX: '2', MALLOC_TRIM_THRESHOLD_: '131072', MALLOC_MMAP_THRESHOLD_: '131072', MALLOC_TOP_PAD_: '65536' }],
+    ['malloc arena max 1 only', base, { MALLOC_ARENA_MAX: '1' }],
+    ['single-threaded gc', [...base, '--single-threaded-gc'], {}],
+    ['no concurrent marking', [...base, '--no-concurrent-marking'], {}],
+    ['no optimize-for-size', base.filter((f) => f !== '--optimize-for-size'), {}],
+    ['no compile cache', base, { NODE_COMPILE_CACHE: '' }],
+  ];
+  for (const [label, flags, extraEnv] of VARIANTS) {
+    const rs = repos(['mem-a', 'mem-b', 'mem-c'], 120);
+    const W = atRealSizes(withLogs(world(rs), rs), rs);
+    const file = join(W.T, 'probe');
+    const env = { ...process.env, ...W.env, TERM: 'xterm-256color', SCRATCH_PROBE: file, ...extraEnv };
+    delete env.NO_COLOR;
+    if (extraEnv.NODE_COMPILE_CACHE === '') delete env.NODE_COMPILE_CACHE;
+    const dp = spawn('python3', ['-B', join(HERE, 'lib', 'pty_run.py'), '160', '45', process.execPath, ...flags, '--import', join(HERE, 'lib', 'scratch_probe.mjs'), LAUNCH, '--all'], { env, cwd: W.T, stdio: ['pipe', 'pipe', 'pipe'] });
+    let seen = '';
+    dp.stdout.setEncoding('utf8').on('data', (d) => { seen = (seen + d).slice(-65536); });
+    const t0 = Date.now();
+    for (let i = 0; i < 600 && !/mem-c/.test(seen); i++) await sleep(50);
+    const ms = Date.now() - t0;
+    await sleep(300);
+    const dk = spawnSync('pgrep', ['-P', String(dp.pid)], { encoding: 'utf8' }).stdout.trim().split('\n')[0];
+    console.log(`DIAG [${label}] first frame after ${ms} ms: ${m0(rssOf(dk))} MB${rssParts(dk)}`);
+    console.log(`DIAG [${label}]   maps: ${mapsOf(dk)}`);
+    console.log(`DIAG [${label}]   ${await probeOf(dk, file, 0)}`);
+    await sleep(12000);
+    console.log(`DIAG [${label}] 12 s later: ${m0(rssOf(dk))} MB${rssParts(dk)}`);
+    console.log(`DIAG [${label}]   maps: ${mapsOf(dk)}`);
+    console.log(`DIAG [${label}]   ${await probeOf(dk, file, 1)}`);
+    dp.stdin.write('q');
+    if (await Promise.race([new Promise((res) => dp.on('close', () => res('closed'))), sleep(5000).then(() => 'still running')]) === 'still running') dp.kill('SIGKILL');
+  }
+  t('DIAGNOSTIC RUN (DS-1752): fails on purpose so its lines print, removed before merge', 'printed', 'removed');
+  process.exit(1); // the rest of the suite's figures on this runner are known: this run is only the lines above
+}
+
 // ---- AC2: a fresh desk-q's first frame --------------------------------------------------------------
 const bigRepos = repos(['mem-a', 'mem-b', 'mem-c'], 120);
 const W2 = atRealSizes(withLogs(world(bigRepos), bigRepos), bigRepos);
