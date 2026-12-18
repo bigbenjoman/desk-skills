@@ -1,7 +1,18 @@
 // suite: pass phase: eligibility, the batch budget and slots (the candidates, what holds every spawn, the slot count)
 // layer: L1
-import { runPhase, runSteps } from '../desk/bin/pass/run-phase.mjs';
-import { PACE_HELD, decideEligibility, decideSlots, expediteLine, ticketSlotsOf, toResume, toHandoff } from '../desk/bin/pass/eligibility.mjs';
+import {
+  PACE_HELD,
+  decideEligibility,
+  decideSlots,
+  expediteLine,
+  ticketSlotsOf,
+  toHandoff,
+  toResume,
+} from '../desk/bin/pass/eligibility.mjs';
+import {
+  runPhase,
+  runSteps,
+} from '../desk/bin/pass/run-phase.mjs';
 import {
   frontHeldWhy,
   frontSlotLedger,

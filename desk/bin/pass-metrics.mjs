@@ -34,17 +34,30 @@
 // A line also carries where the pass's time went: `phases` { name: ms } for each phase it ran, which add
 // up to duration_ms (phaseClock), and `slow_calls` [{ cmd, ms, phase }] for each subprocess that ran past
 // SLOW_CALL_MS (watchSlowCalls), with `slow_calls_total` where there were more than it keeps.
-import cp from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
-import { syncBuiltinESMExports } from 'node:module';
-import { basename, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
-import * as E from './desk-env.mjs';
-import { archivedStates, namedBatches } from './batches.mjs';
+import {
+  archivedStates,
+  namedBatches,
+} from './batches.mjs';
 import { clipText } from './cut-text.mjs';
+import * as E from './desk-env.mjs';
 import { tailText } from './harvest.mjs';
 import { quantile } from './quantile.mjs';
+import cp from 'node:child_process';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+} from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import {
+  basename,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 export const STREAK_PASSES = 10;
 export const IDLE_SHARE = 0.25;
