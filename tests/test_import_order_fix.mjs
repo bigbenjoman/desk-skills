@@ -3,6 +3,9 @@
 // The merge driver and a worker run §4 Format on a merged base with no files named, so `--fix` alone has
 // to reach every module the static stage's imports check holds to the shape, and nothing else: main
 // keeps hundreds of others out of it, and rewriting them would put a repo-wide reformat in a ticket's PR.
+import { formatImports } from './import_shape.mjs';
+import { scratch } from './scratch.mjs';
+import { IMPORT_FILES } from './static_checks.mjs';
 import { spawnSync } from 'node:child_process';
 import {
   mkdirSync,
@@ -16,9 +19,6 @@ import {
   join,
 } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { formatImports } from './import_shape.mjs';
-import { scratch } from './scratch.mjs';
-import { IMPORT_FILES } from './static_checks.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };

@@ -15,6 +15,11 @@
 //
 // It finds the checkout with git, so it starts a process: the static stage loads import_shape.mjs,
 // never this file, and an in-process (L1) suite stays one.
+import {
+  fileProblems,
+  formatImports,
+} from './import_shape.mjs';
+import { IMPORT_FILES } from './static_checks.mjs';
 import { spawnSync } from 'node:child_process';
 import {
   existsSync,
@@ -24,11 +29,6 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import {
-  fileProblems,
-  formatImports,
-} from './import_shape.mjs';
-import { IMPORT_FILES } from './static_checks.mjs';
 
 // The modules `--fix` with no files reaches: IMPORT_FILES in the git checkout holding the working
 // directory, as absolute paths, only those on disk. Throws outside a checkout.
