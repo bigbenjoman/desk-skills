@@ -12,20 +12,48 @@
 // claiming happen under one lock shared by every repo (takeSlotLocks), and a claim counts until its
 // workers run, so two passes cannot take the same slot. Where the slots cannot be counted (another queue unreadable, no machine total, the lock
 // not taken), a pass starts up to its own number, as it would with borrowing off, and nothing above.
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { uptime } from 'node:os';
-import { join, resolve } from 'node:path';
-import * as E from './desk-env.mjs';
 import { startDue } from './base-fix.mjs';
-import { holds, pidFileMs } from './dir-lock.mjs';
-import { batchConcurrency, describeCrash, readJsonOrRefuse, readQueueSeen } from './batch-state.mjs';
+import {
+  batchConcurrency,
+  describeCrash,
+  readJsonOrRefuse,
+  readQueueSeen,
+} from './batch-state.mjs';
 import { namedBatches } from './batches.mjs';
+import * as E from './desk-env.mjs';
+import {
+  holds,
+  pidFileMs,
+} from './dir-lock.mjs';
 import { whole } from './leases.mjs';
-import { drainLimit, DRAIN_ROW } from './maintenance.mjs';
-import { latestLine } from './pass-metrics.mjs';
+import {
+  DRAIN_ROW,
+  drainLimit,
+} from './maintenance.mjs';
 import { parsedFile } from './parse-cache.mjs';
-import { bootTime, readyToStart, rebootReady, runningHere, startsInCloud } from './pass/shared.mjs';
+import { latestLine } from './pass-metrics.mjs';
+import {
+  bootTime,
+  readyToStart,
+  rebootReady,
+  runningHere,
+  startsInCloud,
+} from './pass/shared.mjs';
 import { attachArchive } from './queue-store.mjs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { uptime } from 'node:os';
+import {
+  join,
+  resolve,
+} from 'node:path';
 // The variable the supervisor names a pass's hard limit in, which the heartbeat's `until` comes from. From
 // here, not pass/soft-deadline.mjs, for supervisor.mjs: suites run a copy of it beside linked modules.
 export { PASS_LIMIT_ENV } from './pass/soft-deadline.mjs';
