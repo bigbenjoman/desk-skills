@@ -1,6 +1,10 @@
 // What a batch's queue says about itself, shared by pass.mjs and queue.mjs. Pure: takes the parsed
 // queue, reads nothing. Also the exit-code contract every orchestration script shares, and the one
 // place they read the queue and triage records, so a corrupt file refuses the same way in all four.
+import {
+  cleanMerge,
+  isBaseMerge,
+} from './base-merge.mjs';
 import { heldFile } from './build-memo.mjs';
 import {
   LOCK_KIND,
@@ -226,6 +230,43 @@ export function gitHold(wt, git) {
   const ahead = git(['rev-list', '--count', `origin/${branch}..HEAD`]);
   if (ahead == null) return undefined;
   return Number(ahead) > 0 ? `its branch ${branch} is ${ahead} commit(s) ahead of origin/${branch}, not pushed` : null;
+}
+// The commits a branch has not pushed, where each of its own (not on origin/<base>) is a clean merge of
+// the base (base-merge.mjs isBaseMerge and cleanMerge: no hand resolution or edit). A worktree holding only
+// these holds nothing origin lacks but what the base has, so dropping them (git reset --keep
+// origin/<branch>) loses no work: the next sync try merges the current base again. Read with `git` as
+// gitHold reads, origin's refs fetched first. -> the merges' shas ([] where every unpushed commit is
+// already on the base), or null where any commit is the branch's own, or git cannot say.
+export function baseMergesOnly(git, branch, base) {
+  const out = git(['rev-list', '--parents', 'HEAD', `^origin/${branch}`, `^origin/${base}`]);
+  if (out == null) return null;
+  const run = (args) => { const o = git(args); return { ok: o != null, out: (o ?? '').trim() }; };
+  const rows = out.split('\n').map((l) => l.trim().split(/\s+/)).filter((r) => r[0]);
+  if (!rows.every((r) => isBaseMerge(r, `origin/${base}`, run) && cleanMerge(r, run))) return null;
+  return rows.map((r) => r[0]);
+}
+// Origin's branch merged into the head (git merge --no-edit), where every commit origin has that the head
+// lacks is either a merge whose remerge-diff is empty (git merged it with no hand resolution or edit) or
+// in the head by its patch (git cherry), and the merge leaves the head's tree as it was, so it brings
+// nothing back that the head dropped (a change its worker reverted, say). -> { head, shas }: the new head
+// and the merges, or null with the head untouched: a merge with a resolution, a commit the head lacks, a
+// git without --remerge-diff, a merge that stopped, or one that changed the tree. pass.mjs busyWorktree
+// runs it on a worktree its last worker rebased.
+export function mergeAutoMerges(git, branch, shas) {
+  const cherry = git(['cherry', 'HEAD', `origin/${branch}`]);
+  if (cherry == null || cherry.split('\n').some((l) => l.startsWith('+'))) return null;
+  if (!shas.every((sha) => git(['show', '--remerge-diff', '--format=', sha]) === '')) return null;
+  const was = git(['rev-parse', 'HEAD']);
+  const tree = was && git(['rev-parse', 'HEAD^{tree}']);
+  if (!tree) return null;
+  if (git(['merge', '-q', '--no-edit', `origin/${branch}`]) == null) {
+    git(['merge', '--abort']);
+    return null;
+  }
+  const head = git(['rev-parse', 'HEAD']);
+  if (head && git(['rev-parse', 'HEAD^{tree}']) === tree) return { head, shas };
+  git(['reset', '-q', '--keep', was]);
+  return null;
 }
 // A hold gitHold wrote: { wt } with the worktree its reason names (null where it names none), else null
 // for a hold of another kind, such as another process working in the worktree.
