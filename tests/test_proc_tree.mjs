@@ -123,7 +123,9 @@ const wrap = (key, nproc) => {
 // user's count, and at the hard limit where that is lower.
 const hard = spawnSync('bash', ['-c', 'ulimit -Hu'], { encoding: 'utf8' }).stdout.trim();
 const cap = live.filter((r) => String(r.uid) === String(process.getuid())).length + 3000;
-const want = hard === 'unlimited' || Number(hard) >= cap ? cap : Number(hard);
+const asked = hard === 'unlimited' || Number(hard) >= cap ? cap : Number(hard);
+// What the platform applies for that ask: macOS clamps it to its per-user maximum.
+const want = Number(spawnSync('bash', ['-c', `ulimit -u ${asked} && ulimit -u`], { encoding: 'utf8' }).stdout.trim());
 const c = wrap('W-1', cap);
 t('the worker and its children run under the cap, logged as a desk_proc_cap line', [c.out[0], c.out[1].split(' ')[0]], [`{"type":"desk_proc_cap","cap":${want},"set":true}`, `limit=${want}`]);
 t('and the wrapper\'s pid and session are recorded, the pid the one the worker runs under', c.pid, `${c.out[1].split('pid=')[1]} s-W-1`);
