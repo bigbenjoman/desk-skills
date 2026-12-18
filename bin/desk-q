@@ -5,4 +5,7 @@
 #   desk-q <repo> up|down|top|bottom <KEY>  ·  desk-q <repo> move <KEY> <n>  ·  desk-q <repo> workers <n>
 #   desk-q rollback <commit>  ·  desk-q rollback --unpin  ·  desk-q --profile <view>
 # A 1 MB young generation: V8's default commits tens of MB that an open screen never hands back.
-exec node --max-semi-space-size=1 "$HOME/.claude/desk/bin/desk-q-launch.mjs" "$@"
+# --optimize-for-size: V8 otherwise lets the old generation grow to as much as four times what is live
+# before it collects it, then keeps the pages it frees: an open screen sat near 170 MB with 35 MB live,
+# and near 125 MB with it.
+exec node --max-semi-space-size=1 --optimize-for-size "$HOME/.claude/desk/bin/desk-q-launch.mjs" "$@"
