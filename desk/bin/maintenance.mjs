@@ -24,6 +24,7 @@
 // (each run with sh -c).
 import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
+import { parsedFile } from './parse-cache.mjs';
 import { execFile, spawnSync } from 'node:child_process';
 import { uptime } from 'node:os';
 import { join } from 'node:path';
@@ -280,6 +281,9 @@ export const FETCH_EVERY_MS = 5 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 60 * 1000;
 export const releaseFile = (dir) => join(dir, 'release.json');
 export const readRelease = (dir) => { try { return JSON.parse(readFileSync(releaseFile(dir), 'utf8')) ?? {}; } catch { return {}; } };
+// readRelease's answer for a reader that changes nothing, parsed again only once the file changes
+// (parse-cache.mjs). Shared by every caller: read it, never change it.
+const seenRelease = (dir) => parsedFile('release', releaseFile(dir), () => readRelease(dir));
 const writeRelease = (dir, s) => { mkdirSync(dir, { recursive: true }); writeFileSync(releaseFile(dir), `${JSON.stringify(s, null, 2)}\n`); };
 
 // main's `tests` check on `sha`: {state: 'success' | 'pending' | 'failure', word} | {error}. A check
@@ -695,7 +699,7 @@ const waitedText = (w, at) =>
 // whoever sends the pass's pushes keeps its key, sends it once, and tries again when sending failed. The
 // key names the spell's first failed head (`spell`): a later head that fails with no pass between keeps it.
 export function releasePush({ dir = maintDir(), src = releaseSource() } = {}) {
-  const n = readRelease(dir).notified;
+  const n = seenRelease(dir).notified;
   if (!n?.text || n.by !== selfSlug()) return [];
   const { failed } = releaseState({ dir, src });
   return failed ? [{ key: `release-failed-${failed.spell ?? failed.sha}`, text: failed.text }] : [];
@@ -707,8 +711,8 @@ export function releasePush({ dir = maintDir(), src = releaseSource() } = {}) {
 export function releaseState({ dir = maintDir(), src = releaseSource() } = {}) {
   const r = src && existsSync(src) ? run('git', ['-C', src, 'rev-parse', '--verify', '-q', 'refs/remotes/origin/main']) : null;
   const head = r?.ok && r.out ? r.out : null;
-  const n = readRelease(dir).notified;
-  return { head, failed: n?.sha && head === n.sha ? n : null };
+  const n = seenRelease(dir).notified;
+  return { head, failed: n?.sha && head === n.sha ? { ...n } : null };
 }
 
 // One step of the auto-release. -> {lines}

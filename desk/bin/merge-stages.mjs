@@ -19,6 +19,7 @@
 import { readFileSync, appendFileSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { quantile } from './quantile.mjs';
+import { parsedFile } from './parse-cache.mjs';
 import { loginIn, normaliseRollup, requiredPasses } from './gate.mjs';
 import { parseVerdict, verdictAt } from './undraft.mjs';
 
@@ -113,15 +114,18 @@ export function localReview(state, key) {
 }
 
 // Every line of the per-PR JSONL log at `file`, the latest per PR. A line that does not read is skipped.
+// Parsed once while the file is unchanged (parse-cache.mjs); each read takes its own shallow copies.
 export function readLatest(file) {
-  let text = '';
-  try { text = readFileSync(file, 'utf8'); } catch { return []; }
-  const byPr = new Map();
-  for (const line of text.split('\n')) {
-    if (!line.trim()) continue;
-    try { const e = JSON.parse(line); if (e?.pr != null) byPr.set(Number(e.pr), e); } catch { /* skipped */ }
-  }
-  return [...byPr.values()];
+  return parsedFile('latest per PR', file, () => {
+    let text = '';
+    try { text = readFileSync(file, 'utf8'); } catch { return []; }
+    const byPr = new Map();
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue;
+      try { const e = JSON.parse(line); if (e?.pr != null) byPr.set(Number(e.pr), e); } catch { /* skipped */ }
+    }
+    return [...byPr.values()];
+  }).map((e) => ({ ...e }));
 }
 export function appendLine(file, entry) {
   mkdirSync(dirname(file), { recursive: true });
