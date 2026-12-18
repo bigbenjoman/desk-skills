@@ -1,8 +1,8 @@
-// suite: the per-worker process cap and the process-tree watchdog (tree measurement, the threshold decision, the kill path, the wrapper's ulimit)
+// suite: the per-worker process cap and the process-tree watchdog (tree measurement, the threshold decision, the stop, the wrapper's ulimit)
 // layer: L2
 // covers: desk/bin/proc-tree.mjs desk/bin/machine.mjs desk/bin/spawn-worker.sh
 // A fixture ps listing for the measurement; stubbed stops for the decision; real throwaway process trees
-// for the kill path and the wrapper. Nothing reads or ends a process this suite did not start.
+// for the live measurement and the wrapper (tests/test_queue_stop.sh runs the real stop). Nothing reads or ends a process this suite did not start.
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -10,8 +10,6 @@ import { fileURLToPath } from 'node:url';
 import { CAP_DEFAULT, PS_COLUMNS, overBy, treeOf, treeSettings, treeText, treeWatch } from '../desk/bin/proc-tree.mjs';
 import { benchSettingError } from '../desk/bin/machine.mjs';
 import { parsePs } from '../desk/bin/ps-rows.mjs';
-import { endTarget } from '../desk/bin/lock-orphans.mjs';
-import { endProcs, processRows } from '../desk/bin/worker-stop.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => {
@@ -78,7 +76,7 @@ for (const [k, line] of [['A-1', '100 s-1'], ['A-2', '900 s-2'], ['A-3', '100 s-
 const stops = [];
 const watch = (over = {}) => treeWatch({ batches: [{ name: null, state: B, queue: 'q' }], rows: ps, settings: { ...s, maxProcs: 10, ...over }, uid: 501,
   readQueue: () => queue, isWorker: (pid, sid) => pid === 100 && sid !== 's-6', stop: (b, key, text, sid) => { stops.push([key, sid, text]); return `${key} stopped`; },
-  endTree: () => [], now: () => '2026-12-18T00:00:00Z', ...over.with });
+  now: () => '2026-12-18T00:00:00Z', ...over.with });
 const w = watch();
 t('only the running local ticket over a threshold, whose wrapper runs its session, is stopped, with its session and text', stops, [['A-1', 's-1', treeText(m, ['16 processes, over worker-tree-max-procs 10'])]]);
 t('its line for the supervisor log', [w.ended, w.lines.length, w.lines[0].startsWith('PROC-TREE: A-1 ended by the process-tree watchdog: 16 processes')], [['A-1'], 1, true]);
@@ -86,6 +84,13 @@ const logged = JSON.parse(readFileSync(join(B, 'logs', 'A-1.log'), 'utf8').trim(
 t('and a desk_tree_kill line in the worker log', [logged.type, logged.procs, logged.rss_gb, logged.top[0]], ['desk_tree_kill', 16, 1.2, ['node', 11]]);
 const w2 = watch({ with: { stop: () => { throw new Error('a pass is running (pid 77) and did not finish within 60s, so nothing was stopped'); } } });
 t('a refused stop is said and left for the next tick, nothing else ended', [w2.ended, w2.lines[0].endsWith('queue.mjs stop refused (a pass is running (pid 77) and did not finish within 60s, so nothing was stopped); the next tick measures it again')], [[], true]);
+{
+  const { holdOf } = await import('../desk/bin/desk-q-model.mjs');
+  const held = (question) => holdOf({ tickets: {} }, { key: 'A-9', state: 'parked', park: { question, kind: 'stopped', since: '2026-12-18T00:00:00Z' } }).text;
+  t('needs-you names a watchdog stop\'s counts and top commands', held(`held by orchestrator: stopped by queue.mjs stop at 2026-12-18T00:00:00Z, ${treeText(m, ['16 processes, over worker-tree-max-procs 10'])}; its work so far is nothing to commit. Starts again only once you let it`),
+    `its worker was stopped, ${treeText(m, ['16 processes, over worker-tree-max-procs 10'])}: let it start`);
+  t('and any other stop as before', held('held by orchestrator: stopped by queue.mjs stop at 2026-12-18T00:00:00Z; its work so far is nothing to commit. Starts again only once you let it'), 'its worker was stopped: let it start');
+}
 t('a limit written 0.0 is off, as the profile stores it', treeSettings(rows({ 'worker-tree-max-procs': '0.0', 'worker-proc-cap': '0.0' })), { cap: 0, maxProcs: 0, maxGb: 16, problems: [] });
 t('the user under the cap: no cap line', watch({ maxProcs: 0 }).atCap, null);
 const capped = watch({ maxProcs: 0, cap: 15 });
@@ -93,19 +98,14 @@ t('a count given (threads, on Linux) is what is checked', watch({ maxProcs: 0, c
 t('at or over the cap, every process of the user counted: the count and a line saying forks are refused', [capped.atCap, capped.lines.at(-1)],
   [17, 'PROC-CAP: you run 17 processes, at or over worker-proc-cap 15: every worker\'s forks are refused until that falls']);
 
-// ---- the kill path, on a real tree: a session leader (as desk_detach starts the wrapper) with a
-// child and a grandchild in its group, measured from the live table and ended SIGTERM then SIGKILL
+// ---- a real tree: a session leader (as desk_detach starts the wrapper) with a child and a grandchild
+// in its group, measured from the live table
 const leader = spawn('perl', ['-MPOSIX', '-e', 'POSIX::setsid(); exec @ARGV or exit 127', 'bash', '-c', 'trap "" TERM; sleep 300 & (sleep 300 & wait) & wait'], { stdio: 'ignore', detached: false });
 const table = () => parsePs(spawnSync('ps', ['-axo', PS_COLUMNS], { encoding: 'utf8' }).stdout, PS_COLUMNS);
 let live = table(), lm = treeOf(leader.pid, live);
 for (let i = 0; i < 50 && !(lm?.procs >= 4); i++) { await new Promise((r) => setTimeout(r, 100)); live = table(); lm = treeOf(leader.pid, live); }
 t('a live wrapper tree is measured from the table', lm && lm.procs >= 4, true);
-const gone = await new Promise((done) => {
-  leader.on('exit', () => done(true));
-  const left = endProcs(endTarget(leader.pid, processRows()), { graceMs: 500, killMs: 2000 }).left;
-  if (left.length) done(false);
-});
-t('and ended whole, a shell that ignores SIGTERM included', gone, true);
+await new Promise((done) => { leader.on('exit', done); try { process.kill(-leader.pid, 'SIGKILL'); } catch { done(); } });
 
 // ---- the wrapper, as spawn-worker.sh writes it: it records its pid and starts the worker under the cap
 const sw = readFileSync(join(HERE, '..', 'desk', 'bin', 'spawn-worker.sh'), 'utf8');

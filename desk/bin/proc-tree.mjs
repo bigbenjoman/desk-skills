@@ -149,8 +149,11 @@ export function treeTick(batches, { get, standing, bin = HERE, ps = () => psRows
     const env = { DESK_STOP_PASS_WAIT_MS: '60000', ...process.env };
     if (b.name) env.DESK_BATCH = b.name; else delete env.DESK_BATCH;
     const r = spawnSync(process.execPath, [join(bin, 'queue.mjs'), 'stop', key, '--why', text, '--session', session], { encoding: 'utf8', env, timeout: 3 * 60_000 });
+    const out = String(r.stdout ?? '').trim();
+    // Its worker ended and its ticket held, but its work not committed: still a stop, its line says why.
+    if (r.status === 11 && out.startsWith(`${key} stopped:`)) return out;
     if (r.status !== 0) throw new Error(String(r.stderr || r.error?.message || `exit ${r.status ?? r.signal}`).trim().replace(/^queue: /, ''));
-    return String(r.stdout).trim();
+    return out;
   };
   const isWorker = (pid, session) => startsSession(spawnSync('ps', ['-ww', '-o', 'args=', '-p', String(pid)], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).stdout ?? '', session);
   const uid = process.getuid?.() ?? '';

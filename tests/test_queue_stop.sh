@@ -356,6 +356,16 @@ before=$(sum); q stop W-3 --session s-other
 check "a --session the ticket no longer runs is refused, changing nothing"  '[ $rc -ne 0 ] && [[ "$out" == *"W-3 runs session s-W-3 now, not s-other"* ]] && [ "$(sum)" = "$before" ] && kill -0 "$WPID"'
 q stop W-3 --why "ended" --session s-W-3; wait "$WPID" 2>/dev/null
 check "a --session it still runs stops it"                              '[ $rc -eq 0 ] && gone "$WPID" && [ "$(f W-3 state)" = "\"parked\"" ]'
+# A stop whose worktree cannot be committed (mid-merge) still ends and holds the worker: exit 11, and
+# the watchdog's tick reads it as a stop, not a refusal.
+running W-7; worker W-7; echo "$WPID s-W-7" > "$T/state/workers/W-7.pid"
+: > "$T/wt/W-7/MERGE_HEAD_BLOCK"; git -C "$T/wt/W-7" rev-parse HEAD > "$(git -C "$T/wt/W-7" rev-parse --git-dir)/MERGE_HEAD"
+out=$(node --input-type=module -e '
+  const { treeTick } = await import(process.argv[1]);
+  const rows = { "worker-tree-max-procs": "1" };
+  console.log(JSON.stringify(treeTick([{ name: null, state: process.argv[2], queue: process.argv[3] }], { get: (k) => rows[k] ?? null, standing: process.argv[2] })));' "$B/proc-tree.mjs" "$T/state" "$DESK_QUEUE" 2>&1); rc=$?; wait "$WPID" 2>/dev/null
+check "a stop that holds the ticket but cannot commit its work is still counted ended"  '[ $rc -eq 0 ] && gone "$WPID" && [[ "$out" == *"\"ended\":[\"W-7\"]"* ]] && [ "$(f W-7 state)" = "\"parked\"" ]'
+rm -f "$(git -C "$T/wt/W-7" rev-parse --git-dir)/MERGE_HEAD"
 running W-4; q set W-4 location=cloud session_id=null 'cloud={"session":"session_04"}'
 before=$(sum); q stop W-4 --session s-W-4
 check "a --session against a ticket now in a cloud session is refused before the cloud stop" '[ $rc -ne 0 ] && [[ "$out" == *"W-4 runs no local session now, not s-W-4"* ]] && [ "$(sum)" = "$before" ]'

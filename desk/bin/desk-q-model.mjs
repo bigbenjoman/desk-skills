@@ -781,7 +781,11 @@ export function holdOf(q, t, ctx = NOBODY, seen = new Set()) {
   const until = untilHeld(t);
   if (until) return until.bad ? { k: 'needs', text: untilWords(until), act: releaseCmd(t.key) } : { k: 'waiting', text: untilWords(until) };
   // Neither the pass nor the merge driver lets a ticket start whose hold names no blocker.
-  if (stoppedHold(t)) return { k: 'needs', text: 'its worker was stopped: let it start', act: releaseCmd(t.key) };
+  if (stoppedHold(t)) {
+    // The process-tree watchdog's stop names why: the counts and the top commands.
+    const why = /, (ended by the process-tree watchdog: .*?); its work so far/.exec(t.park?.question ?? '')?.[1];
+    return { k: 'needs', text: why ? `its worker was stopped, ${why}: let it start` : 'its worker was stopped: let it start', act: releaseCmd(t.key) };
+  }
   // A bare hold the next pass releases (pass.mjs) waits on it while passes run.
   if (bareHold(t)) return ctx.live ? { k: 'waiting', text: `${bareHoldText(t.key)}, or the next pass releases it` } : { k: 'needs', text: bareHoldText(t.key), act: releaseCmd(t.key) };
   if (!blockersOf(t).length) return { k: 'needs', text: 'held behind no recorded blocker: let it start', act: releaseCmd(t.key) };
