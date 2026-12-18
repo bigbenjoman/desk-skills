@@ -227,7 +227,7 @@ const spawnCtx = (state, extra = {}) => {
   for (const [k, v] of [['DESK_USAGE_DIR', was.usage], ['DESK_SUBSCRIPTIONS', was.subs], ['DESK_CONFIG', was.config]]) if (v == null) delete process.env[k]; else process.env[k] = v;
 }
 
-// DS-1764: a worker that started on a subscription of another kind in the endpoint subscription table
+// A worker that started on a subscription of another kind in the endpoint subscription table
 // resumes on it the same way, with no providers file entry for its kind and no bench result: the
 // table row's endpoint, the repo's §3 row named by the kind.
 {

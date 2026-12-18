@@ -16,7 +16,7 @@ import {
   subscriptionCloudGap,
   taskPick,
 } from '../desk/bin/pass/start-login.mjs';
-import { signInCommand } from '../desk/bin/logins.mjs';
+import { setCodingDefault, signInCommand } from '../desk/bin/logins.mjs';
 import { codexFixUp } from '../desk/bin/codex-attempt.mjs';
 import { limitModel, limitName, usageLimit } from '../desk/bin/usage-limit.mjs';
 let fails = 0;
@@ -167,7 +167,7 @@ const reviewCtx = (limited) => {
   t('DS-1274 a Fable escalation try waits for no Go limit', startPick(goCtx({ why: 'at its monthly limit until Dec 31 00:00', kind: 'limit' }).ctx, { task: true, fable: true })?.login === own, true);
   t('DS-1274 any other fix try on a Go repo starts on the subscription', j(startPick(goCtx({}).ctx, { task: true })?.vars), j({ AUTOPILOT_MODEL: 'opencode-go/kimi-k3.1-pro', AUTOPILOT_GO_KEY: '/keys/plus.key' }));
 
-  // DS-1764: a repo coding on a subscription of another kind in the table starts there the same way, on
+  // A repo coding on a subscription of another kind in the table starts there the same way, on
   // its model and key file; one coding with a model its kind does not serve starts nothing.
   const tp = { tool: TP_KIND, name: 'tp', folder: '~/.config/desk/test-logins/tp.key', dir: '/keys/tp.key', n: 8, plan: null, account: null, model: `${TP_KIND}/glm-5.3` };
   const tpCtx = (sub) => fakeCtx({}, { repoSub: { login: null, go: sub, email: null, source: 'row' }, repoGo: { sub, why: null, kind: null } });
@@ -178,6 +178,10 @@ const reviewCtx = (limited) => {
   const tpOther = tpCtx({ ...tp, model: 'opencode-go/kimi-k3.1-pro' });
   t('DS-1764 a fixture provider subscription coding with a Go model starts nothing, naming its kind',
     repoLogin(tpOther.ctx) === null && /opencode-go\/kimi-k3\.1-pro, not a Test Provider model/.test(tpOther.stalls[0] ?? ''), true);
+  let tpDefault = null;
+  try { setCodingDefault({ errors: [], logins: [], go: [tp] }, tp); } catch (e) { tpDefault = e.message; }
+  t('DS-1764 a fixture provider subscription is refused as the coding default, naming the repo pin instead',
+    tpDefault, `#8 ${TP_KIND} tp is a Test Provider subscription, which codes only for a repo pinned to it, never as the coding default: desk-env subscription set <repo> coding <n>`);
 
   const full = goCtx({ why: 'at its monthly limit until Dec 31 00:00', kind: 'limit' });
   t('DS-1277 AC8 at its monthly limit no worker starts', repoLogin(full.ctx), null);

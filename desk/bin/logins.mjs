@@ -1184,6 +1184,7 @@ export const claudeDefaultSubscription = (subs) => repoSubscription({ ...subs, g
 //   -> { text, was: the coding default before, or null }
 export function setCodingDefault(subs, s) {
   noErrors(subs);
+  if (isEndpointKind(s.tool) && s.tool !== GO) throw new Error(`${subLabel(s)} is ${aKind(s.tool)} subscription, which codes only for a repo pinned to it, never as the coding default: desk-env subscription set <repo> coding <n>`);
   const was = roleDefault(subs, 'coding');
   const go = (subs.go ?? []).map((g) => ({ ...g, ...(s.tool === GO && g.dir === s.dir ? asGoDefault : asGoUnused) }));
   const text = s.tool === GO ? write(subs, { go, coder: null }) : s.tool === 'codex' ? write(subs, { go, coder: pinOf(s) })

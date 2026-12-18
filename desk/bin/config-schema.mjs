@@ -430,8 +430,8 @@ export function parseCodexReview(items) {
 // (endpoint-subscriptions.mjs) has a §3 row of its own, named by its kind, read the same way with that
 // `kind`: its spans name its models, an optional `<kind>/` taken.
 //   -> [{ model, region }], or throws DeskConfigError
-export const GO_REGIONS = Object.freeze(['eu', 'us']);
-export const ZERO_RETENTION = 'zero-retention';
+const GO_REGIONS = Object.freeze(['eu', 'us']);
+const ZERO_RETENTION = 'zero-retention';
 export const MODEL_SPAN_FORM = `<model> <${GO_REGIONS.join('|')}> ${ZERO_RETENTION}`;
 export function parseOpencodeGo(items, kind = OPENCODE_GO.kind) {
   const spans = [].concat(items ?? []).map((s) => String(s).trim()).filter(Boolean);

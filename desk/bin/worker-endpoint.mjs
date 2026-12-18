@@ -53,7 +53,8 @@ export function workerEndpoint(model, { providers = providersPath(), keyFile = n
   const row = keyFile ? endpointRow(provider) : null;
   if (keyFile && !row) return { why: `${model} is on ${provider}, which is no endpoint subscription's provider, so no subscription's key is sent to it: only ${ENDPOINT_KINDS.join(', ')} models take one` };
   let all;
-  try { all = loadProviders(providers); } catch (e) { if (!row?.endpoint) return { why: e.message }; all = {}; }
+  // Only a missing providers file falls back to the table row: one that is there but unreadable is refused.
+  try { all = row?.endpoint && !existsSync(providers) ? {} : loadProviders(providers); } catch (e) { return { why: e.message }; }
   if (!Object.hasOwn(all, provider) && !row?.endpoint) return { why: `the providers file ${providers} has no entry for ${provider}` };
   const entry = Object.hasOwn(all, provider) ? all[provider] : { base_url: row.endpoint };
   return endpointOf(keyFile ? { ...entry, key_file: resolve(keyFile) } : entry, provider, splitModel(model).model, providers);

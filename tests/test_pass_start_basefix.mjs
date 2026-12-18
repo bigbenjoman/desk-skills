@@ -307,7 +307,7 @@ for (const [ended, clear] of [['stopped for the maintenance window', { resume: n
   await resumeBaseFix(ctx, { wt, why: null, ended: 'exited at the 5-hour usage limit, which lifted', clear: {} });
   t('own login: its session resumes there, ending no try', j([rec.ended.length, ctx.report.spawned.length, rec.calls.at(-1)?.args.includes('sid-old')]), j([0, 1, true]));
 }
-// DS-1764: a base try that started on a subscription of another kind in the endpoint subscription table
+// A base try that started on a subscription of another kind in the endpoint subscription table
 // resumes on that subscription's key file and model, on the table row's endpoint and the §3 row named
 // by its kind, as an OpenCode Go one does.
 {

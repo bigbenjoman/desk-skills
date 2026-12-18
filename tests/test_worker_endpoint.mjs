@@ -45,7 +45,7 @@ const upstreamLog = join(dir, 'upstream.jsonl');
 const upstream = spawn(process.execPath, [upstreamScript, portFile, upstreamLog, goodFile], { stdio: 'ignore' });
 for (let i = 0; i < 200 && !existsSync(portFile); i++) await new Promise((r) => setTimeout(r, 25));
 const port = readFileSync(portFile, 'utf8').trim();
-// DS-1764: a test-only endpoint subscription kind whose table row's endpoint is the stub's, with no
+// A test-only endpoint subscription kind whose table row's endpoint is the stub's, with no
 // providers file entry, set before the first desk module reads the table.
 testRowEnv(`http://127.0.0.1:${port}/test/anthropic`);
 const { addDenies, endpointStartWhy, keyDenies, ledgerLine, runWorker, workerEndpoint } = await import('../desk/bin/worker-endpoint.mjs');
@@ -209,6 +209,9 @@ t('DS-1277 AC8 and the worker does not start, a resume included', await start({ 
 t('DS-1277 AC6 the other subscription\'s windows are its own', endpointStartWhy(EP, { ...onSub, keyFile }), null);
 t('DS-1764 AC4 a key file for a provider with no table row is refused, naming the kinds that take one', workerEndpoint('zai/glm-5', { providers, keyFile: keyFile2 }).why ?? null,
   `zai/glm-5 is on zai, which is no endpoint subscription's provider, so no subscription's key is sent to it: only opencode-go, ${TP_KIND} models take one`);
+const badProviders = join(dir, 'bad-providers.json');
+writeFileSync(badProviders, '{ not json');
+t('DS-1764 AC1 a providers file that is there but unreadable still refuses a Go start, never falling back to the table row', /^cannot read the providers file /.test(workerEndpoint(EP, { providers: badProviders, keyFile: keyFile2 }).why ?? ''), true);
 
 // DS-1452: the repo's config §3 opencode-go row decides which OpenCode Go models a start may send its
 // content to, a worker's, a review's (codex-exec.mjs runs it as `run`) and spawn-worker.sh's `deny`.
@@ -238,7 +241,7 @@ const denied = denyRun('other-only');
 t('DS-1452 AC3 spawn-worker.sh\'s deny refuses before launch, naming the model and the row', [denied.status, denied.stderr.trim()],
   [1, `worker-endpoint: ${EP}: config §3 opencode-go does not name kimi-k3.1-pro (it names other), so no repo content may be sent to it`]);
 
-// DS-1764: a worker on a subscription of any kind in the endpoint subscription table runs on that kind's
+// A worker on a subscription of any kind in the endpoint subscription table runs on that kind's
 // endpoint (the table row's, as the providers file has no entry for it) with that subscription's key,
 // under the §3 row named by the kind.
 const TP = `${TP_KIND}/glm-5.3`;
