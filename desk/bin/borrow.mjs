@@ -434,8 +434,7 @@ export function otherBatches({ self, now = Date.now(), home = E.deskHome(), stat
     let reboot = null;
     const ready = (t) => isReady(t, held, t.resume === 'reboot' ? (reboot ??= { bootMs, drainMins: drainMins(), now }) : null);
     const limits = E.concurrencyLimits(E.repoConfigValue(slug, 'concurrency'));
-    // A batch whose last pass found it idle runs no pass until something changes, so nothing it holds
-    // ready (a ticket, or a base fix recorded due before it idled) starts: it keeps no slot (DS-1747).
+    // An idle batch runs no pass until something changes, so nothing it holds ready starts: it keeps no slot.
     const idle = idlePass(q);
     return {
       slug,
