@@ -13,6 +13,10 @@
 //              §1 GitHub handle (reads.mjs issuesRead); a list it does not hold, or holds too old, is
 //              read live
 //
+// With `mirror` set (`needs-you.mjs list --mirror`, the desk app's Inbox), every read is the mirror's
+// whatever the row says, and none is live: a read the mirror cannot answer (the mirror down, a field
+// or run it does not hold, a PR it has no copy of yet, which it is asked for) is a failed read.
+//
 // Every read is live, as before, with the row off; with `live` set (the person asking for live facts,
 // `needs-you.mjs list --live`); and for a field the mirror's copy does not hold. With the mirror down
 // (degraded) it is live under DESK_GH_MIRROR=degraded, so the call log marks it. Each read with the row
@@ -32,6 +36,14 @@ let live = false;
 // Set by `--live`: every read goes to GitHub through the gh wrapper. Each needs-you run sets it, so it
 // also forgets the facts an earlier run in this process noted.
 export const setLive = (on) => { live = !!on; noted.clear(); };
+let mirrorOnly = false;
+// Set by `--mirror`: every read is the mirror's, and none goes to GitHub.
+export const setMirror = (on) => { mirrorOnly = !!on; };
+// What a --mirror list reads: GitHub only through this module, which then reads only the mirror
+// (red-main issues included, as it last listed them), and none of what only gh answers (review threads,
+// a base's checks, PRs found by name).
+export const mirrorReads = (reads) => (reads ? { ...reads, threads: () => ({ threads: null, err: 'not read: the GitHub mirror holds no review threads' }),
+  baseState: null, merged: null, open: null } : reads);
 
 // The facts read this run: [{ fact, source: 'mirror' | 'live' | 'degraded', as_of }], one per fact.
 const noted = new Map();
@@ -44,8 +56,15 @@ const quiet = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] };
 const ghRun = (args, env = null) => execFileSync('gh', args, { ...quiet, timeout: 60000, maxBuffer: 64 << 20, ...(env ? { env: { ...process.env, ...env } } : {}) });
 
 // How this read goes: { how: 'mirror' } with the row on and the mirror up, else { how: 'live', env,
-// source }, `source` null with the row off (no fact noted: the read is as it always was).
+// source }, `source` null with the row off (no fact noted: the read is as it always was), or, with
+// `mirror` set, { how: 'none', why } where the mirror cannot answer it.
 function route({ root, now, fields = [] }) {
+  if (mirrorOnly) {
+    const md = readMode({ root, now, on: () => true });
+    if (md.mode !== 'on') return { how: 'none', why: md.why };
+    const missing = fields.filter((f) => !VIEW_FIELDS.includes(f));
+    return missing.length ? { how: 'none', why: `the mirror's copy of a PR has no ${missing.join(', ')}` } : { how: 'mirror' };
+  }
   if (live) return { how: 'live', env: null, source: 'live' };
   const md = readMode({ root, now });
   if (md.mode === 'off') return { how: 'live', env: null, source: null };
@@ -65,6 +84,17 @@ function spawnRead(repo, n, root) {
   try { return JSON.parse(out); } catch { return { value: null, why: 'the mirror answered with no PR' }; }
 }
 
+// With `mirror` set, a PR read takes whatever copy the mirror holds, of any age, and never waits on the
+// mirror to fetch one: a PR it holds no settled copy of is asked for, for the next read.
+function heldCopy(repo, n, root, now) {
+  const slug = S.slugOf(repo);
+  const settled = settledCopy(slug, n, { root, now });
+  if (settled) return settled;
+  try { S.writeRequest(slug, n, { at: new Date(now).toISOString(), why: 'a display read found no settled copy' }, root); } catch { /* asked again next read */ }
+  const got = S.storedPr(slug, n, root);
+  return got ? S.prAnswer(slug, n, got.p, { root, now }) : { value: null, why: 'the mirror holds no copy of it yet, and was asked for one' };
+}
+
 const pick = (v, fields) => Object.fromEntries(fields.map((f) => [f, v[f]]));
 
 // PR n's `gh pr view --json <fields>`: { v, err }, v null for a failed read with `err` saying why.
@@ -73,8 +103,9 @@ const pick = (v, fields) => Object.fromEntries(fields.map((f) => [f, v[f]]));
 export function prView(repo, n, fields, { root = S.mirrorRoot(), now = Date.now(), spawn, fresh = false } = {}) {
   const list = String(fields).split(',').filter(Boolean);
   const r = route({ root, now, fields: list });
-  const m = r.how === 'mirror' ? mirrorPr(repo, n, { root, now, ...(spawn ? { spawn } : {}) }) : null;
-  const old = fresh && m?.value && m.value.state !== 'MERGED' && !(now - Date.parse(m.fetched_at) <= FRESH_MS);
+  if (r.how === 'none') return { v: null, err: `not read from the mirror: ${r.why}` };
+  const m = r.how !== 'mirror' ? null : mirrorOnly ? heldCopy(repo, n, root, now) : mirrorPr(repo, n, { root, now, ...(spawn ? { spawn } : {}) });
+  const old = !mirrorOnly && fresh && m?.value && m.value.state !== 'MERGED' && !(now - Date.parse(m.fetched_at) <= FRESH_MS);
   if (r.how === 'live' || old) {
     try {
       const v = JSON.parse(ghRun(['pr', 'view', String(n), '--repo', repo, '--json', list.join(',')], r.env));
@@ -101,8 +132,10 @@ export function openPrs(repo, fields, readLive, { head = null, base = null, limi
     readLive = () => JSON.parse(ghRun(['pr', 'list', '--repo', repo, '--state', 'open', ...more, '--json', list.join(',')]) || '[]');
   }
   const r = route({ root, now, fields: [...list, 'headRefName', 'baseRefName'] });
-  const got = r.how === 'mirror' ? listRead(repo, { base, head, fields: list, root, now, mode: { mode: 'on' }, ...(fresh ? {} : { maxAgeMs: Infinity }) }) : null;
   const what = `open PRs in ${repo}${head ? ` from ${head}` : ''}`;
+  if (r.how === 'none') throw new Error(`${what} not read from the mirror: ${r.why}`);
+  const got = r.how === 'mirror' ? listRead(repo, { base, head, fields: list, root, now, mode: { mode: 'on' }, ...(fresh && !mirrorOnly ? {} : { maxAgeMs: Infinity }) }) : null;
+  if (mirrorOnly && got?.source !== 'mirror') throw new Error(`${what} not read from the mirror: ${got?.why ?? 'it has no copy'}`);
   if (got?.source !== 'mirror') return liveRead(what, r, readLive, now);
   note(what, 'mirror', got.synced);
   return got.list.slice(0, limit).map((p) => pick(p, list));
@@ -113,11 +146,13 @@ export function openPrs(repo, fields, readLive, { head = null, base = null, limi
 export function ciRedIssues(repo, login, readLive, { limit = 5, root = S.mirrorRoot(), now = Date.now() } = {}) {
   const r = route({ root, now });
   const what = `ci-main-red issues in ${repo}`;
+  if (r.how === 'none') throw new Error(`${what} not read from the mirror: ${r.why}`);
   const got = r.how === 'mirror' ? issuesRead(repo, login, { root, now, mode: { mode: 'on' } }) : null;
   if (got?.source === 'mirror') {
     note(what, 'mirror', got.at);
     return got.list.slice(0, limit); // cut-ok: a list of issues, as gh issue list --limit gives it
   }
+  if (mirrorOnly) throw new Error(`${what} not read from the mirror: ${got?.why ?? 'it has no list'}`);
   return liveRead(what, r, readLive, now);
 }
 // `readLive()` for a read the mirror did not answer, under the route's env (DESK_GH_MIRROR=degraded with
@@ -146,10 +181,11 @@ const FAILING = ['FAILURE', 'TIMED_OUT', 'CANCELLED', 'STARTUP_FAILURE', 'ACTION
 export function runView(repo, pr, id, readLive, { root = S.mirrorRoot(), now = Date.now(), spawn } = {}) {
   const r = route({ root, now });
   const fact = `run ${id}`;
+  if (r.how === 'none') return null;
   if (r.how === 'live') return liveRead(fact, r, readLive, now);
-  const m = pr == null ? null : mirrorPr(repo, Number(pr), { root, now, ...(spawn ? { spawn } : {}) });
+  const m = pr == null ? null : mirrorOnly ? heldCopy(repo, Number(pr), root, now) : mirrorPr(repo, Number(pr), { root, now, ...(spawn ? { spawn } : {}) });
   const ctx = (m?.value?.checks?.contexts ?? []).filter((c) => runIdOf(c.url) === String(id));
-  if (!ctx.length) return liveRead(fact, r, readLive, now);
+  if (!ctx.length) return mirrorOnly ? null : liveRead(fact, r, readLive, now);
   note(fact, 'mirror', m.fetched_at);
   if (ctx.some((c) => String(c.status).toUpperCase() !== 'COMPLETED')) return { status: 'in_progress', conclusion: '' };
   const bad = FAILING.find((f) => ctx.some((c) => String(c.conclusion).toUpperCase() === f));

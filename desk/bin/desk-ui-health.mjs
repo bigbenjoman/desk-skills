@@ -18,7 +18,7 @@ import { existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as E from './desk-env.mjs';
-import { CHECKS, HOLDS_NO_SPAWN, fixOf, readRecord } from './health.mjs';
+import { CHECKS, HOLDS_NO_SPAWN, fixOf, seenRecord } from './health.mjs';
 import { lockVersion, oldCode, readInstalled, runningDrivers } from './installed.mjs';
 import { releaseSource, releaseState } from './maintenance.mjs';
 import { latestSlot, readDecisions, repoCheckinTimes } from './digest.mjs';
@@ -46,7 +46,7 @@ function reposOf(loaded) {
 function newestRecord(states) {
   let best = null;
   for (const s of states) {
-    const rec = readRecord(s);
+    const rec = seenRecord(s);
     const at = Date.parse(rec?.at ?? '');
     if (Number.isFinite(at) && (!best || at > Date.parse(best.at))) best = rec;
   }
