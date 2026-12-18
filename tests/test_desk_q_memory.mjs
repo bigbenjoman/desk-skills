@@ -153,7 +153,7 @@ const bigRepos = repos(['mem-a', 'mem-b', 'mem-c'], 120);
 const W2 = atRealSizes(withLogs(world(bigRepos), bigRepos), bigRepos);
 // On the default login whatever login runs the suite, as a screen opened from a terminal is: under a
 // worker's own CLAUDE_CONFIG_DIR desk-q reads none of the fixture's logs for its usage, the gzipped
-// rounds among them, and its first frame came out 30 MB under what CI's runner measured.
+// rounds among them, and the frame measured is lighter than the one a terminal's desk-q draws.
 const env2 = { ...process.env, ...W2.env, TERM: 'xterm-256color' };
 delete env2.NO_COLOR;
 delete env2.CLAUDE_CONFIG_DIR;
@@ -330,12 +330,13 @@ writeFileSync(notGz, hexBody);
 t('a gzipped file cut short, and a file that is not gzip, throw rather than give part of a log', [threw(cutFile), threw(notGz)], [true, true]);
 // A zlib stream with no handle to drive (another node's): the file is inflated whole instead.
 const realGunzip = Object.getOwnPropertyDescriptor(zlib, 'createGunzip');
-Object.defineProperty(zlib, 'createGunzip', { ...realGunzip, value: () => ({ close() {} }) });
+let handleless = 0;
+Object.defineProperty(zlib, 'createGunzip', { ...realGunzip, value: () => { handleless++; return { close() {} }; } });
 syncBuiltinESMExports();
 const wholeMarked = L.markedLines(hexFile, 'mark').length, wholeLines = gzLines(gzFile).join('') === body;
 Object.defineProperty(zlib, 'createGunzip', realGunzip);
 syncBuiltinESMExports();
-t('with no zlib handle to inflate through, a gzipped file is still read', [wholeMarked, wholeLines, L.markedLines(hexFile, 'mark').length], [12, true, 12]);
+t('with no zlib handle to inflate through, a gzipped file is still read', [handleless, wholeMarked, wholeLines, L.markedLines(hexFile, 'mark').length], [2, 12, true, 12]);
 // The stream's own error for the two files above comes a turn later: it must not end the process.
 await sleep(50);
 

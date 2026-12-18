@@ -222,8 +222,8 @@ function saveDiskCache(now) {
 // session writes one at its start and seldom after, so the tail holds the newest only when a session
 // started late in the log; otherwise the whole log is scanned for its events a chunk at a time, never
 // held whole (marked-lines.mjs). A pass reads every repo's recent logs. A round moved aside is gzipped, so
-// it has no tail to read and is scanned the same way as it inflates: read whole, three 6 MB rounds left
-// an opening desk-q tens of MB of freed memory it kept (DS-1752). Undefined when it cannot be read.
+// it has no tail to read and is scanned the same way as it inflates: inflated whole, each round costs
+// three times its size in memory an opening desk-q frees and still holds. Undefined when it cannot be read.
 const TAIL_BYTES = 1024 * 1024;
 function tail(path, size) {
   let fd;
