@@ -41,7 +41,12 @@
 // closed since is settled, not owed, and so is one its `settled` pattern (naming the same PR) logs after
 // it, a try the pass ended with no worker. A `log` trigger with `repeats` is logged on every pass the flow is
 // due (a pass with a free slot), so it is owed from its first call after the last evidence, not its
-// last, and never from a call older than the evidence log's first line read. A `file` trigger with `uploaded` is a screenshot: one whose sha256 the tags file beside its
+// last, and never from a call older than the evidence log's first line read. A `log` trigger naming
+// its PR with `green` calls for a merge: an open PR GitHub reads as a draft, blocked (a required check
+// or review not passed, a review gate waiting on its approval among them), in conflict, or behind its base
+// where §3 pr-update-branch is not yes (the driver then leaves it for a person) is not green,
+// so its call waits on that and reads n/a naming it, never a flow that stopped (notGreen).
+// A `file` trigger with `uploaded` is a screenshot: one whose sha256 the tags file beside its
 // folder (upload-batches.mjs) records with an uploaded URL, or as skipped by a finished upload, is
 // delivered, and calls for nothing; so is any shot of a ticket a queue records images_uploaded for,
 // which the pass has settled, and any whose ticket no open PR names.
@@ -199,7 +204,7 @@ export const FLOWS = Object.freeze([
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^undraft: PR #\\d+ .*stays draft for now: checks still running' }, when: { ...SUPERVISED, perm: 'pr-ready' } },
   { id: 'merge-on-green', what: 'the merge driver merges an undrafted PR once it is green', source: 'skills/desk-autopilot/SKILL.md "the merge driver merges on green, pinned to the head"',
     window: '2d', evidence: { kind: 'log', path: '<state>/merge-driver.log', pattern: '#\\d+ \\S+ merged at (?<at>\\S+Z)' },
-    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^undrafted: PR #' }, when: { ...SUPERVISED, perm: 'autopilot-merge' } },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^undrafted: PR #(?<pr>\\d+)', green: true }, when: { ...SUPERVISED, perm: 'autopilot-merge' } },
   { id: 'handoff-file', what: 'the handoff hook writes .handoffs/<date>.md once a session\'s context passes its threshold', source: 'docs/guide/install.md "write `.handoffs/<date>.md` once its context passes"',
     window: '14d', evidence: { kind: 'file', path: '<checkout>/.handoffs/*.md' } },
   // supervisor.mjs install --reload rewrites the agent's unit or plist, after the record step wrote installed.json.
@@ -331,6 +336,7 @@ export function rowErrors(f) {
     else pathErrors(f.trigger, 'trigger');
     if (f.trigger.repeats && f.trigger.kind !== 'log') out.push(`${f?.id}: only a log trigger repeats`);
     if (f.trigger.uploaded && f.trigger.kind !== 'file') out.push(`${f?.id}: only a file trigger is uploaded`);
+    if (f.trigger.green && !perPr(f.trigger)) out.push(`${f?.id}: only a log trigger naming its PR waits for it to be green`);
     if (f.trigger.settled != null) {
       if (!perPr(f.trigger) || !String(f.trigger.settled).includes('(?<pr>')) out.push(`${f?.id}: only a log trigger naming its PR is settled, by a pattern naming one`);
       else try { new RegExp(f.trigger.settled); } catch { out.push(`${f?.id}: trigger settled pattern does not compile`); }
@@ -526,22 +532,42 @@ function prCalls(t, ctx, since) {
 const perPr = (t) => t.kind === 'log' && t.pattern.includes('(?<pr>');
 
 // The newest call after `since` whose PR is still open, whose try the pass did not end unrun, and which
-// `held` does not excuse (spawnRefused: a hold's words for a call it kept from starting), as
-// { at }. Where `held` excuses every open one, the newest of them with those words, { at, held }. With
-// none open, { at: null, ended } (`ended` the count the pass ended), or { error } when GitHub did not say.
+// `held` does not excuse (spawnRefused: a hold's words for a call it kept from starting; notGreen: a
+// PR not green yet), as { at }. Where `held` excuses every open one, the newest of them with those
+// words, { at, held }. With none open, { at: null, ended } (`ended` the count the pass ended), or
+// { error } when GitHub did not say. `held` gets the call and GitHub's read of its PR.
 function openCall(t, ctx, since, held = () => null) {
   const { calls, ended } = prCalls(t, ctx, since);
   if (calls.length && !ctx.ghRepo) return { error: 'no <gh-repo> to read its PRs in' };
   let excused = null;
   for (const c of calls) {
-    const state = (ctx.gh ?? ghJson)(['pr', 'view', c.pr, '--repo', ctx.ghRepo, '--json', 'state'])?.state;
+    const pr = (ctx.gh ?? ghJson)(['pr', 'view', c.pr, '--repo', ctx.ghRepo, '--json', t.green ? 'state,isDraft,mergeStateStatus' : 'state']);
+    const state = pr?.state;
     if (!state) return { error: `GitHub did not answer for PR #${c.pr} in ${ctx.ghRepo}` };
     if (state !== 'OPEN') continue;
-    const why = held(c);
+    const why = held(c, pr);
     if (!why) return { at: c.at };
     excused ??= { at: c.at, held: why };
   }
   return excused ?? { at: null, ended };
+}
+
+// GitHub's merge states that keep an open PR from being green, so a merge is not owed while it reads one.
+// BEHIND counts only where §3 pr-update-branch is not yes: with it the driver brings the base in (or
+// merges where the base need not be up to date), so a PR left behind is its to move.
+const NOT_GREEN = {
+  BLOCKED: 'GitHub reads it blocked: a required check or review has not passed, such as a review gate waiting on its approval',
+  DIRTY: 'it is in conflict with its base',
+  BEHIND: 'it is behind its base and §3 pr-update-branch is not yes, so the merge driver leaves it for a person to update',
+};
+
+// The words for why call `c`'s open PR `pr` ({ isDraft, mergeStateStatus }) is not green, else null.
+// `perm` reads a §3 key, as ctx.perm does.
+export function notGreen(c, pr, perm) {
+  if (pr?.isDraft) return `PR #${c.pr} is a draft again`;
+  if (pr?.mergeStateStatus === 'BEHIND' && perm('pr-update-branch') === 'yes') return null;
+  const why = NOT_GREEN[pr?.mergeStateStatus];
+  return why ? `PR #${c.pr} is not green: ${why}` : null;
 }
 
 // A named batch's own log: its name is the first group.
@@ -693,12 +719,17 @@ function rowsOf(flows, ctx, now) {
       const within = Math.max(0, now - called);
       if (within <= parseSpan(f.window)) return { ...base, ...seen, state: 'ok', why: `called for ${spanWords(within)} ago, due within ${f.window}` };
       // A flow that needs a spawn, while a hold set on purpose kept every call still owed from starting,
-      // is held (`hold`, the words for it): n/a naming the hold, never a stopped flow.
+      // is held (`hold`, the words for it): n/a naming the hold, never a stopped flow. So is a merge whose
+      // every open PR is not green yet (notGreen).
       let hold = null;
       if (perPr(f.trigger)) {
-        const open = openCall(f.trigger, ctx, e.at, f.spawns ? (c) => spawnRefused(ctx, c) : undefined);
+        const open = openCall(f.trigger, ctx, e.at, f.spawns ? (c) => spawnRefused(ctx, c) : f.trigger.green ? (c, pr) => notGreen(c, pr, ctx.perm) : undefined);
         if (open.error) return { ...base, ...seen, state: 'unread', why: open.error };
-        if (open.at == null) return { ...base, ...seen, state: 'n/a', why: open.ended ? 'each try it was called for ended before it started: the pass ended it with no worker, or its PR merged or closed' : 'the PR of each try it was called for merged or closed before the try started' };
+        if (open.at == null) {
+          const why = open.ended ? 'each try it was called for ended before it started: the pass ended it with no worker, or its PR merged or closed'
+            : f.trigger.green ? 'each PR it was called for merged or closed since' : 'the PR of each try it was called for merged or closed before the try started';
+          return { ...base, ...seen, state: 'n/a', why };
+        }
         called = open.at;
         hold = open.held ?? null;
       } else if (f.spawns) hold = everyCallRefused(f.trigger, ctx, e.at);
@@ -711,7 +742,7 @@ function rowsOf(flows, ctx, now) {
         called = live.at;
       }
       const why = `called for ${spanWords(Math.max(0, now - called))} ago (${evidenceWords({ evidence: f.trigger })}), and no ${evidenceWords(f)} since`;
-      if (hold) return { ...base, ...seen, state: 'n/a', why: `${hold}, so nothing has started for it: ${why}` };
+      if (hold) return { ...base, ...seen, state: 'n/a', why: `${hold}, so ${f.trigger.green ? 'no merge is owed yet' : 'nothing has started for it'}: ${why}` };
       return { ...base, ...seen, state: e.at == null ? 'never' : 'late', why, due: `${evidenceWords({ evidence: f.trigger })} called for it at ${new Date(called).toISOString()}` };
     }
     if (e.at == null) return { ...base, state: 'never', why: `no ${f.evidence.kind} evidence: ${e.searched ?? evidenceWords(f)}`, due: owedWords(f) };
