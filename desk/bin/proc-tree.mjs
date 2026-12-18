@@ -167,15 +167,21 @@ export function treeTick(batches, { get, standing, bin = HERE, ps = () => psRows
     return endProcs(endTarget(root, processRows())).left;
   };
   const uid = process.getuid?.() ?? '';
-  let count = null;
-  if (process.platform === 'linux') {
-    const t = spawnSync('ps', ['-L', '-u', String(uid), '-o', 'lwp='], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
-    if (t.status === 0) count = t.stdout.split('\n').filter((l) => l.trim()).length;
+  const rows = ps();
+  // The cap a worker gets is the profile's, or the hard limit where that is lower (spawn-worker.sh), and
+  // Linux counts the user's threads against it. Both are read only once the user's processes come near
+  // it (each Linux process a few threads), so a tick well under it costs the one ps read.
+  let cap = settings.cap, count = null;
+  const linux = process.platform === 'linux';
+  if (cap > 0 && rows.filter((r) => String(r.uid) === String(uid)).length * (linux ? 20 : 1) >= cap / 2) {
+    const hard = Number(spawnSync('sh', ['-c', 'ulimit -Hu'], { encoding: 'utf8' }).stdout?.trim());
+    if (Number.isInteger(hard) && hard > 0 && cap > hard) cap = hard;
+    if (linux) {
+      const t = spawnSync('ps', ['-L', '-u', String(uid), '-o', 'lwp='], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+      if (t.status === 0) count = t.stdout.split('\n').filter((l) => l.trim()).length;
+    }
   }
-  // The cap a worker gets is the profile's, or the hard limit where that is lower (spawn-worker.sh).
-  const hard = Number(spawnSync('sh', ['-c', 'ulimit -Hu'], { encoding: 'utf8' }).stdout?.trim());
-  const cap = Number.isInteger(hard) && hard > 0 && settings.cap > hard ? hard : settings.cap;
-  const w = treeWatch({ batches, rows: ps(), settings: { ...settings, cap }, uid, count, readQueue, isWorker, stop, endTree, park });
+  const w = treeWatch({ batches, rows, settings: { ...settings, cap }, uid, count, readQueue, isWorker, stop, endTree, park });
   const notices = w.lines.filter((l) => l.startsWith('PROC-TREE: ') && w.ended.some((k) => l.startsWith(`PROC-TREE: ${k} `)));
   if (w.atCap != null && standing) {
     const stamp = join(standing, 'proc-cap.notified');
