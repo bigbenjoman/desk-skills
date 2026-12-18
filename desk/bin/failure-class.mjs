@@ -221,8 +221,9 @@ export function failingTestNames(log) {
 // failingTestNames reads, plus tests/run.sh's closing `failed suites: <file> …`. A suite is that line's
 // files, the `== <suite>` heading a tests/run.sh FAIL line sits under, Jest's and Vitest's FAIL file,
 // pytest's file before `::`, or go's failing test. A retried suite's first run is skipped as there,
-// though not the closing line after it. At most FAIL_LINES_MAX lines, each at most FAIL_LINE_CHARS.
-// `lineSuites` gives each line's suite, null for the closing list. Empty for none or unread.
+// though not the closing line after it. At most FAIL_LINES_MAX test lines, each at most FAIL_LINE_CHARS,
+// and the closing list always, outside that cap: without it diagnose.mjs cannot pair a heading with its
+// file. `lineSuites` gives each line's suite, null for the closing list. Empty for none or unread.
 const FAIL_LINES_MAX = 20;
 const FAIL_LINE_CHARS = 300;
 export const SUITE_LIST = /^failed suites:\s*(.+)$/;
@@ -230,8 +231,12 @@ const LOG_PREFIX = /^[^\t]*\t[^\t]*\t(?=\d{4}-\d\d-\d\dT)/;
 export function failingSuites(log) {
   const lines = [], lineSuites = [], suites = new Set();
   if (typeof log !== 'string') return { lines, lineSuites, suites: [] };
+  let tests = 0;
   const keep = (l, suite) => {
-    if (lines.length < FAIL_LINES_MAX && !lines.includes(l)) { lines.push(cutText(l, FAIL_LINE_CHARS)); lineSuites.push(suite); }
+    const cut = cutText(l, FAIL_LINE_CHARS);
+    if (lines.includes(cut) || (suite !== null && tests >= FAIL_LINES_MAX)) return;
+    lines.push(cut); lineSuites.push(suite);
+    if (suite !== null) tests++;
   };
   let heading = null, firstRun = false;
   for (const raw of log.replace(ANSI, '').split('\n')) {

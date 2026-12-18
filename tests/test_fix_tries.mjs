@@ -21,6 +21,7 @@ import {
   pathsIn,
   readError,
 } from '../desk/bin/evidence.mjs';
+import { failingSuites } from '../desk/bin/failure-class.mjs';
 import {
   ESCALATE_EFFORT,
   ESCALATE_MODEL,
@@ -2330,6 +2331,12 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('DS-1669 AC2 one naming a file and quoting the other labelled suite\'s line is dropped', Boolean(lSaid(`Failing suite: test_tz.sh\n${CART}`).why), true);
   const uneven = labelled([TZ, 'failed suites: test_tz.sh test_cart.sh'], ['timezone', null]);
   t('DS-1669 AC2 where labels and files do not pair up, a named check\'s test lines may all be quoted', Boolean(uneven(`Failing suite: test_tz.sh\n${TZ}`).text), true);
+  // More failing lines than the log keeps, across two labelled suites: the failed suites list still pairs them.
+  const many = failingSuites(['== timezone', ...Array.from({ length: 15 }, (_, i) => `FAIL tz ${i}: got 23`), '== cart',
+    ...Array.from({ length: 10 }, (_, i) => `FAIL cart ${i}: got 0`), 'failed suites: test_tz.sh test_cart.sh'].join('\n'));
+  const mSaid = labelled(many.lines, many.lineSuites);
+  t('DS-1669 P1 past the line cap, a diagnosis naming one suite and quoting only the other\'s line is dropped', Boolean(mSaid('Failing suite: test_tz.sh\nFAIL cart 0: got 0').why), true);
+  t('DS-1669 P1 and one quoting the named suite\'s own line is kept', Boolean(mSaid('Failing suite: test_tz.sh\nFAIL tz 0: got 23').text), true);
   // AC3: the Fable try with no progress is followed by a clean rebuild from the ticket; then none.
   const fabled = [chk(B, ['tests', 'lint']), chk(C, ['tests', 'lint'], { escalate: 'fable' })];
   const clean = fixCall(tk({ ...ON, fix_tries: fabled }), stillRed, cx());

@@ -642,6 +642,10 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
     JSON.stringify(failingSuites(shardLog)) === JSON.stringify({ lines: ['FAIL DS-9 AC1 midnight rolls over: got 23 (want 0)', 'failed suites: test_tz.sh'], lineSuites: ['timezone', null], suites: ['timezone', 'test_tz.sh'] }), true);
   const twoSuites = [ghLine('== test_tz.sh'), ghLine('FAIL tz broke: got 23'), ghLine('== test_cart.sh'), ghLine('FAIL cart broke: got 0'), ghLine('failed suites: test_tz.sh test_cart.sh')].join('\n');
   t('DS-1669 each failing line keeps the suite it sits under, and the failed suites line none', JSON.stringify(failingSuites(twoSuites).lineSuites), '["test_tz.sh","test_cart.sh",null]');
+  const overCap = failingSuites([ghLine('== test_tz.sh'), ...Array.from({ length: 15 }, (_, i) => ghLine(`FAIL tz ${i}: got 23`)), ghLine('== test_cart.sh'),
+    ...Array.from({ length: 10 }, (_, i) => ghLine(`FAIL cart ${i}: got 0`)), ghLine('failed suites: test_tz.sh test_cart.sh')].join('\n'));
+  t('DS-1669 P1 past the line cap the failed suites line is still kept, last, after the first 20 test lines',
+    `${overCap.lines.length} ${overCap.lines.at(-1)} ${overCap.lineSuites.at(-1)} ${overCap.lineSuites.filter((s) => s === 'test_cart.sh').length}`, '21 failed suites: test_tz.sh test_cart.sh null 5');
   t('DS-1537 AC1 Jest, pytest and go lines give their file, file and test', JSON.stringify(failingSuites(runners).suites), '["tests/test_x.py","TestParse","github.com/acme/parse","src/b.test.ts"]');
   const lastFlaked = [ghLine('== tests/test_c.mjs'), ghLine('FAIL c broke: got y'), ghLine('== tests/test_d.mjs'), ghLine('-- first run'), ghLine('FAIL d flaked: got z'),
     ghLine(''), ghLine('flaked: test_d.mjs'), ghLine('failed suites: test_c.mjs')].join('\n');
