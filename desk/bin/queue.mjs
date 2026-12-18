@@ -1140,7 +1140,8 @@ function commitsPastBase(worktree, branch, base) {
 // the stage this one reached. It holds the pass's own lock from its first read to its save, waiting for
 // a pass running now: a pass that read the ticket as running would record the ended worker as killed and
 // resume it over the hold. The wait has no limit unless DESK_STOP_PASS_WAIT_MS sets one; a dead holder
-// frees it.
+// frees it. --why "<text>" puts why it was stopped in the park needs-you shows; --session <id> refuses,
+// changing nothing, once the ticket runs another session than that one.
 const STOP_PASS_WAIT_MS = msEnv('DESK_STOP_PASS_WAIT_MS', Infinity);
 const STOP_GRACE_MS = msEnv('DESK_STOP_GRACE_MS', 10_000);
 
@@ -1238,13 +1239,14 @@ function stopRow(t, sid, text, actions, after, verb) {
   }
 }
 
-function stop(key) {
+function stop(key, why = null, session = null) {
   claimPassLock(key);
   // Read without the queue lock, as every reader does; it is taken only for the write, so ending the
   // worker never keeps another writer waiting past its own wait.
   const t = load().tickets[key];
   if (!t) throw new NoTicket(`no such ticket in the queue: ${key}. Nothing was changed`);
   if (t.state !== 'running') throw new Error(`${key} has no running worker (it is ${t.state}): nothing was changed`);
+  if (session && t.session_id !== session) throw new Error(`${key} runs ${t.session_id ? `session ${t.session_id}` : 'no local session'} now, not ${session}, the one --session names: nothing was changed`);
   if (t.location === 'cloud' && t.cloud && !t.session_id) return stopCloud(key, t);
   if (!t.session_id) throw new Error(`${key} has no running worker that can be found: it records no session id. Nothing was changed`);
   const target = workerProcs(t.session_id, processRows());
@@ -1273,7 +1275,7 @@ function stop(key) {
     unlock();
     throw new Error(`${key}'s worker (pid ${ended.ended.join(', ')}) ended and its work so far is ${kept}, but the queue changed meanwhile (${key} is now ${now?.state ?? 'not in the queue'}), so its record was left as it is`);
   }
-  Object.assign(now, { state: 'parked', park: newPark(`${STOPPED_PREFIX} at ${at}; its work so far is ${kept}. Starts again only once you let it`, at, 'stopped'),
+  Object.assign(now, { state: 'parked', park: newPark(`${STOPPED_PREFIX} at ${at}${why ? `, ${why}` : ''}; its work so far is ${kept}. Starts again only once you let it`, at, 'stopped'),
     // held_outside a release left behind would let pass.mjs's outside-hold lift release the stop.
     held_by: null, held_outside: null, last_round: stage ? { stage, question: `stopped by queue.mjs stop; its work so far is ${kept}`, at } : now.last_round ?? null,
     session_id: null, pid: null, resume: null, resume_why: null, usage_paused: null, idle_passes: 0, updated_at: at });
@@ -2311,9 +2313,12 @@ switch (cmd) {
   }
 
   case 'stop': {
-    const [key] = args;
-    if (!key) throw new Error('usage: queue.mjs stop <TICKET>');
-    console.log(stop(key));
+    const [key, ...rest] = args;
+    const opt = (f) => { const i = rest.indexOf(f); return i < 0 ? null : rest[i + 1] ?? ''; };
+    const why = opt('--why'), session = opt('--session');
+    const known = rest.every((a, i) => i % 2 === 1 || a === '--why' || a === '--session');
+    if (!key || !known || rest.length % 2 || why === '' || session === '') throw new Error('usage: queue.mjs stop <TICKET> [--why "<why it was stopped>"] [--session <the session id it must still run>]');
+    console.log(stop(key, why, session));
     break;
   }
 
