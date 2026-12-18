@@ -450,8 +450,9 @@ export function renderSubscriptions(logins, removed = [], { go = [], repos = [],
     ...(go.length ? [
       '## OpenCode Go',
       '',
-      'Each OpenCode Go subscription\'s account, plan and the one model it codes with (`desk-env subscription',
-      'model`, a benched model only).',
+      'Each OpenCode Go subscription\'s account and plan, set by hand as OpenCode gives neither (`desk-env',
+      'subscription account` and `plan`, a plan the newest bench report\'s plan table names), and the one model',
+      'it codes with (`desk-env subscription model`, a benched model only).',
       '',
       '| Name | Account | Plan | Model |',
       '|---|---|---|---|',
@@ -1349,6 +1350,21 @@ export function removeGo(subs, s, roles) {
 export function setGoModel(subs, s, model) {
   noErrors(subs);
   return write(subs, { go: subs.go.map((g) => (g.dir === s.dir ? { ...g, model } : g)) });
+}
+// The file's text with OpenCode Go subscription `s`'s account, an email, recorded by hand.
+export function setGoAccount(subs, s, email) {
+  noErrors(subs);
+  const account = String(email ?? '').trim().toLowerCase();
+  if (!EMAIL.test(account) || /[`|]/.test(account)) throw new Error(`"${email}" is not an email address`);
+  return write(subs, { go: subs.go.map((g) => (g.dir === s.dir ? { ...g, account } : g)) });
+}
+// The file's text with OpenCode Go subscription `s` on `plan`, one of `known` (the plan table's Go plans),
+// recorded in the table's own spelling.
+export function setGoPlan(subs, s, plan, known) {
+  noErrors(subs);
+  const named = known.find((p) => p.toLowerCase() === String(plan ?? '').trim().toLowerCase());
+  if (!named) throw new Error(`"${plan}" is not a plan the newest bench report's plan table names: ${known.length ? `choose one of ${known.join(', ')}` : 'it names no OpenCode Go plan'}`);
+  return write(subs, { go: subs.go.map((g) => (g.dir === s.dir ? { ...g, plan: named } : g)) });
 }
 
 // OpenCode's model list (GET <GO_MODELS_URL>, public: {"object": "list", "data": [{"id", "type", …}]}):
