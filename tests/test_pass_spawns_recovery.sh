@@ -526,6 +526,20 @@ out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1686 AC1 a sync try whose only unpushed commit is a base merge is not held: the merge is dropped and it spawns" \
   '[ "$(field W-5 state)" = "\"running\"" ] && grep -qx W-5 "$T/wb-spawns" && [ "$(w5 rev-parse HEAD)" = "$pushed5" ] && [ "$(field W-5 worktree_busy)" = null ] && echo "$out" | grep -qF "W-5: dropped fix/W-5'"'"'s unpushed merge(s) of main (" && ! echo "$out" | grep -q "W-5: WORKTREE IN USE"'
 q set W-5 state=done session_id=null
+# DS-1686 AC2, a whole pass: the slots are full (W-7's live worker in the one slot) and the sync try of the
+# PR next to merge, asked an hour ago, is held by its worktree's uncommitted change, which no pass drops.
+# The stall line the pass prints names the worktree as the cause, not W-7 in the slot.
+git clone -q "$T/wb-origin.git" "$T/wt/W-6" 2>/dev/null
+git -C "$T/wt/W-6" checkout -q -b fix/W-6; echo a > "$T/wt/W-6/a.txt"; git -C "$T/wt/W-6" add a.txt; git -C "$T/wt/W-6" commit -q -m a
+git -C "$T/wt/W-6" push -q origin fix/W-6 2>/dev/null; echo b >> "$T/wt/W-6/a.txt"
+asked6=$(node -e 'console.log(new Date(Date.now() - 3600e3).toISOString())')
+q set-batch concurrency=1
+q add W-7; q set W-7 state=running lane=A branch=fix/W-7 session_id=live-1 stage=3/9
+q add W-6; q set W-6 state=triaged lane=A branch=fix/W-6 'fix={"kind":"sync","format":true,"try":1,"of":2,"pr":56,"head":"y","what":"behind main"}' "base_sync={\"head\":\"y\",\"next\":true,\"at\":\"$asked6\"}"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1686 AC2 a whole pass with the slots full names a sync try's busy worktree as the cause of its wait, and not the tickets in the slots" \
+  '[ "$(field W-6 state)" = "\"triaged\"" ] && ! grep -qx W-6 "$T/wb-spawns" && echo "$out" | grep -qF "merge stall: PR #56 (W-6) is next to merge, and its sync try has waited 60 minutes to start: its worktree is in use (its worktree $T/wt/W-6 has uncommitted changes (a.txt))" && ! echo "$out" | grep -E "merge stall: PR #56 " | grep -qE "W-7|hold the slots|takes the next one free"'
+q set W-6 state=done worktree_busy=null; q set W-7 state=done session_id=null; q set-batch concurrency=4
 
 # ---- DS-744: a Desk conversation whose child runs in a ticket's worktree (desk-ui's registry) holds that
 # ticket's spawn until it ends. CV-1's child is this shell, alive; CV-2's has exited.
