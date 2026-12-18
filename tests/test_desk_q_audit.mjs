@@ -779,6 +779,12 @@ t('effectiveCap: memory reservations lower it', JSON.stringify(effectiveCap({ co
     'the last pass started 1 worker(s) beside 1 running, past the cap of 1 it ran under');
   t('DS-1324 AC5 workers left running over a cap lowered since, nothing started, is no break', capExceeded({ config: 1, effective: 1, running: 3, started: 0 }), false);
   t('DS-1324 a line from before running and started were recorded says nothing', capExceeded({ config: 1, effective: 1 }), false);
+  // DS-1691 AC2: a red base's repair takes one slot above a full cap by design (DS-1512): that one is no
+  // break, a start past it is, and so is the repair's slot above a cap of 0, which is a pause.
+  t('DS-1691 AC2 a repair in its own slot above a full cap is no break', capExceeded({ config: 2, effective: 2, running: 2, started: 1, repair: 1 }), false);
+  t('DS-1691 AC2 a start past the repair\'s slot still breaks cap', capExceeded({ config: 2, effective: 2, running: 2, started: 2, repair: 1 }), true);
+  t('DS-1691 AC3 a repair started under a cap of 0 still breaks cap', capExceeded({ config: 0, effective: 0, running: 0, started: 1, repair: 1 }), true);
+  t('DS-1691 effectiveCap records the repair only where one started', JSON.stringify([effectiveCap({ config: 2, running: 2, started: 1, repair: 1 }).repair, 'repair' in effectiveCap({ config: 2, running: 1, started: 1 })]), '[1,false]');
   // AC4: a pass that ran under 7, then the cap changed to 1: the screens are held to that
   // pass's 7, with config's 1 beside it.
   const since = (line) => auditViews({ capLines: [{ view: 'queue', line }], passCap: { config: 7, effective: 7, why: null, running: 3, started: 3 }, configCap: 1 }).map((b) => b.text).join(' | ');
