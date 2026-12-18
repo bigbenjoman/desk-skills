@@ -152,6 +152,18 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
   t('DS-1686 AC2 a hold on every spawn besides is still named', why({ busyBy: () => busy, heldBy: () => 'available memory holds new workers' }),
     `its worktree is in use (${busy}); available memory holds new workers`);
 }
+// ---- DS-1685: a sync try queued and never started, as the driver logged #4563 ----------------------
+// tests/fixtures/merge-driver-4563.log: the driver's recorded lines for #4563, its branch, paths and
+// reviewer account renamed. Held next in order for a sync try its ticket queued and never started, the
+// driver logged only waits and no-op re-asks for hours.
+{
+  const head = `7ef9d4cd1${'0'.repeat(31)}`;
+  const log = readFileSync(new URL('./fixtures/merge-driver-4563.log', import.meta.url), 'utf8').split('\n').filter(Boolean);
+  const run = (lines) => mergeStalls({ tickets: [ready('SV-1', 4563, { head })], seen: { 4563: { head, since: NOW - 6 * STALL_MS } }, log: lines, now: NOW, green }).stalls.length;
+  t('DS-1685 the recorded wait on a sync try that never started reads as no hold', run(log), 1);
+  const held = '05:50:27Z #4563 green at 7ef9d4cd1, but feat/BASE-1-feature changed docs/a.md, docs/b.md, docs/c.md and 92 more since its checks ran at fe14dfe4b; its sync try asked at 7ef9d4cd1 is queued on SV-1 and has not started in 111 minutes — HELD for the pass to start it';
+  t('DS-1685 the driver\'s line for it now is a hold', run([...log, held]), 0);
+}
 // ---- AC2: result.pr on a done ticket --------------------------------------------------------------
 {
   const cloud = { key: 'DS-2', state: 'running', cloud: { pr: 2376 }, result: null };
