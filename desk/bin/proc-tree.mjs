@@ -25,9 +25,11 @@ import { appendFileSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readQueue } from './batch-state.mjs';
+import { treeOf as descendants } from './desk-wait.mjs';
 import { endTarget } from './lock-orphans.mjs';
+import { runningHere } from './pass/shared.mjs';
 import { psRows } from './ps-rows.mjs';
-import { endProcs, processRows } from './worker-stop.mjs';
+import { endProcs, processRows, startsSession } from './worker-stop.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -43,7 +45,8 @@ export function treeSettings(get) {
     const raw = get(k);
     const s = raw == null ? '' : String(raw).trim();
     if (s === '') { v[k] = d; continue; }
-    if (k === 'worker-tree-max-gb' ? /^\d+(\.\d+)?$/.test(s) : /^\d+$/.test(s)) v[k] = Number(s);
+    const n = /^\d+(\.\d+)?$/.test(s) ? Number(s) : NaN;
+    if (k === 'worker-tree-max-gb' ? n >= 0 : Number.isInteger(n)) v[k] = n;
     else { v[k] = d; problems.push(`\`${k}\` is "${raw}": read as ${d}`); }
   }
   return { cap: v['worker-proc-cap'], maxProcs: v['worker-tree-max-procs'], maxGb: v['worker-tree-max-gb'], problems };
@@ -63,16 +66,7 @@ export function treeOf(root, rows) {
   const byPid = new Map(rows.map((r) => [r.pid, r]));
   const r = byPid.get(root);
   if (!r || r.pgid !== r.pid || !isShell(r.comm)) return null;
-  const kids = new Map();
-  for (const x of rows) { if (!kids.has(x.ppid)) kids.set(x.ppid, []); kids.get(x.ppid).push(x.pid); }
-  const seen = new Set();
-  const stack = [root, ...rows.filter((x) => x.pgid === root).map((x) => x.pid)];
-  while (stack.length) {
-    const p = stack.pop();
-    if (seen.has(p)) continue;
-    seen.add(p);
-    for (const c of kids.get(p) ?? []) stack.push(c);
-  }
+  const seen = descendants([root, ...rows.filter((x) => x.pgid === root).map((x) => x.pid)], rows);
   let rssKb = 0;
   const counts = new Map();
   for (const p of seen) {
@@ -96,37 +90,56 @@ export function overBy(m, s) {
 // The park and log text for a tree ended for `over` (overBy).
 export const treeText = (m, over) => `ended by the process-tree watchdog: ${over.join('; ')} (${m.procs} processes, ${gb(m.rssKb)} GB RSS); top commands: ${m.top.map(([c, n]) => `${c} x${n}`).join(', ')}`;
 
-const readPid = (file) => { try { const n = Number(readFileSync(file, 'utf8').trim()); return Number.isInteger(n) && n > 1 ? n : null; } catch { return null; } };
+// A wrapper's pid file, `<pid> <session id>`: -> { pid, session } or null.
+const readPid = (file) => {
+  try {
+    const [p, session = null] = readFileSync(file, 'utf8').trim().split(/\s+/);
+    const pid = Number(p);
+    return Number.isInteger(pid) && pid > 1 ? { pid, session } : null;
+  } catch { return null; }
+};
 
 // One tick's watch over `batches` ([{ name, state, queue }]): -> { lines, ended: [key], atCap }.
 // `rows` is the tick's one ps read, `settings` treeSettings', `uid` the user's (as ps prints it),
-// `readQueue` reads a batch's queue, `stop(batch, key, text)` ends a ticket's worker and holds it
-// (queue.mjs stop), returning its line or throwing, and `endTree(root)` ends a tree directly, for a
-// stop that was refused. `atCap` is the user's process count where it is at or over the cap, else null.
-export function treeWatch({ batches, rows, settings: s, uid, readQueue, stop, endTree, now = () => new Date().toISOString() }) {
+// `readQueue` reads a batch's queue, `isWorker(pid, session)` whether that pid's command line starts
+// the session (asked only of a tree over a threshold), `stop(batch, key, text, session)` ends that
+// session's worker and holds its ticket (queue.mjs stop --session), returning its line or throwing,
+// `endTree(root, session)` ends a tree directly, for a stop that was refused, while its root still
+// runs that session, and `park(batch, key, text)` then holds its ticket (queue.mjs park --kind stopped),
+// so no pass resumes it into the same runaway. `atCap` is the user's process count where it is at or
+// over the cap (`settings.cap`, already lowered to the hard limit), else null: `count` where given (the
+// user's threads on Linux, which counts those against the limit), else the user's rows in `rows`.
+export function treeWatch({ batches, rows, settings: s, uid, readQueue, isWorker, stop, endTree, park, count = null, now = () => new Date().toISOString() }) {
   const lines = [...s.problems.map((p) => `PROC-TREE: ${p}`)];
   const ended = [];
   for (const b of batches) {
     let q;
     try { q = readQueue(b.queue); } catch { continue; }
     for (const [key, t] of Object.entries(q.tickets ?? {})) {
-      if (t?.state !== 'running' || t.location === 'cloud') continue;
-      const root = readPid(join(b.state, 'workers', `${key}.pid`));
-      const m = root && treeOf(root, rows);
+      if (!runningHere(t)) continue;
+      // Only the wrapper of the session the queue records, and still running it: a pid file an earlier
+      // session left, or its pid reused since, is not this worker.
+      const rec = readPid(join(b.state, 'workers', `${key}.pid`));
+      if (!rec || !t.session_id || rec.session !== t.session_id) continue;
+      const root = rec.pid;
+      const m = treeOf(root, rows);
       const over = m ? overBy(m, s) : [];
-      if (!over.length) continue;
+      if (!over.length || !isWorker(root, rec.session)) continue;
       const text = treeText(m, over);
       try { appendFileSync(join(b.state, 'logs', `${key}.log`), `${JSON.stringify({ type: 'desk_tree_kill', at: now(), procs: m.procs, rss_gb: gb(m.rssKb), top: m.top, text })}\n`); } catch { /* the supervisor log still says it */ }
       let said;
-      try { said = stop(b, key, text); } catch (e) {
-        const left = endTree(root);
-        said = `queue.mjs stop refused (${String(e.message).split('\n')[0]}), so its tree was ended directly${left.length ? `, pid ${left.join(', ')} still alive` : ''}`;
+      try { said = stop(b, key, text, rec.session); } catch (e) {
+        const left = endTree(root, rec.session);
+        if (left == null) { lines.push(`PROC-TREE: ${key}${b.name ? ` (batch ${b.name})` : ''} was over its limit, but queue.mjs stop refused (${String(e.message).split('\n')[0]}) and pid ${root} no longer runs its session, so nothing was ended`); continue; }
+        let held;
+        try { park(b, key, `stopped by the process-tree watchdog at ${now()}, ${text}. Starts again only once you let it`); held = 'held'; } catch (p) { held = `not held (${String(p.message).split('\n')[0]})`; }
+        said = `queue.mjs stop refused (${String(e.message).split('\n')[0]}), so its tree was ended directly${left.length ? `, pid ${left.join(', ')} still alive` : ''}, and its ticket ${held}`;
       }
       ended.push(key);
       lines.push(`PROC-TREE: ${key}${b.name ? ` (batch ${b.name})` : ''} ${text}: ${said}`);
     }
   }
-  const mine = rows.filter((r) => String(r.uid) === String(uid)).length;
+  const mine = count ?? rows.filter((r) => String(r.uid) === String(uid)).length;
   const atCap = s.cap > 0 && mine >= s.cap ? mine : null;
   if (atCap != null) lines.push(`PROC-CAP: you run ${mine} processes, at or over worker-proc-cap ${s.cap}: every worker's forks are refused until that falls`);
   return { lines, ended, atCap };
@@ -139,15 +152,30 @@ export function treeWatch({ batches, rows, settings: s, uid, readQueue, stop, en
 export function treeTick(batches, { get, standing, bin = HERE, ps = () => psRows(PS_COLUMNS), now = Date.now() }) {
   const settings = treeSettings(get);
   if (!settings.cap && !settings.maxProcs && !settings.maxGb) return { lines: [], ended: [], atCap: null, notices: [] };
-  const stop = (b, key, text) => {
+  const queue = (b, ...args) => {
     const env = { ...process.env, DESK_STOP_PASS_WAIT_MS: '60000' };
     if (b.name) env.DESK_BATCH = b.name; else delete env.DESK_BATCH;
-    const r = spawnSync(process.execPath, [join(bin, 'queue.mjs'), 'stop', key, '--why', text], { encoding: 'utf8', env, timeout: 3 * 60_000 });
+    const r = spawnSync(process.execPath, [join(bin, 'queue.mjs'), ...args], { encoding: 'utf8', env, timeout: 3 * 60_000 });
     if (r.status !== 0) throw new Error(String(r.stderr || r.error?.message || `exit ${r.status ?? r.signal}`).trim());
     return String(r.stdout).trim();
   };
-  const endTree = (root) => endProcs(endTarget(root, processRows())).left;
-  const w = treeWatch({ batches, rows: ps(), settings, uid: process.getuid?.() ?? '', readQueue, stop, endTree });
+  const stop = (b, key, text, session) => queue(b, 'stop', key, '--why', text, '--session', session);
+  const park = (b, key, text) => queue(b, 'park', key, '--kind', 'stopped', text);
+  const isWorker = (pid, session) => startsSession(spawnSync('ps', ['-ww', '-o', 'args=', '-p', String(pid)], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).stdout ?? '', session);
+  const endTree = (root, session) => {
+    if (!isWorker(root, session)) return null;
+    return endProcs(endTarget(root, processRows())).left;
+  };
+  const uid = process.getuid?.() ?? '';
+  let count = null;
+  if (process.platform === 'linux') {
+    const t = spawnSync('ps', ['-L', '-u', String(uid), '-o', 'lwp='], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+    if (t.status === 0) count = t.stdout.split('\n').filter((l) => l.trim()).length;
+  }
+  // The cap a worker gets is the profile's, or the hard limit where that is lower (spawn-worker.sh).
+  const hard = Number(spawnSync('sh', ['-c', 'ulimit -Hu'], { encoding: 'utf8' }).stdout?.trim());
+  const cap = Number.isInteger(hard) && hard > 0 && settings.cap > hard ? hard : settings.cap;
+  const w = treeWatch({ batches, rows: ps(), settings: { ...settings, cap }, uid, count, readQueue, isWorker, stop, endTree, park });
   const notices = w.lines.filter((l) => l.startsWith('PROC-TREE: ') && w.ended.some((k) => l.startsWith(`PROC-TREE: ${k} `)));
   if (w.atCap != null && standing) {
     const stamp = join(standing, 'proc-cap.notified');

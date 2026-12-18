@@ -67,36 +67,46 @@ t('the text names the counts and the top commands', treeText(m, overBy(m, { ...s
   'ended by the process-tree watchdog: 16 processes, over worker-tree-max-procs 10 (16 processes, 1.2 GB RSS); top commands: node x11, bash x1, claude x1, sleep x1, Some App x1');
 
 // ---- the watch over a batch: the running ticket over a threshold is stopped and logged; one under, one
-// parked and one in the cloud are left; a refused stop ends the tree directly
+// parked, one in the cloud, one whose pid file names an earlier session and one whose pid no longer runs
+// its session are left; a refused stop ends the tree directly
 const B = join(T, 'batch');
 mkdirSync(join(B, 'workers'), { recursive: true }); mkdirSync(join(B, 'logs'), { recursive: true });
-const queue = { tickets: { 'A-1': { state: 'running' }, 'A-2': { state: 'running' }, 'A-3': { state: 'parked' }, 'A-4': { state: 'running', location: 'cloud' } } };
-writeFileSync(join(B, 'workers', 'A-1.pid'), '100\n');
-writeFileSync(join(B, 'workers', 'A-2.pid'), '900\n');
-writeFileSync(join(B, 'workers', 'A-3.pid'), '100\n');
-writeFileSync(join(B, 'workers', 'A-4.pid'), '100\n');
+const run = (sid, more = {}) => ({ state: 'running', session_id: sid, ...more });
+const queue = { tickets: { 'A-1': run('s-1'), 'A-2': run('s-2'), 'A-3': { state: 'parked', session_id: 's-3' }, 'A-4': run('s-4', { location: 'cloud' }),
+  'A-5': run('s-5b'), 'A-6': run('s-6') } };
+for (const [k, line] of [['A-1', '100 s-1'], ['A-2', '900 s-2'], ['A-3', '100 s-3'], ['A-4', '100 s-4'], ['A-5', '100 s-5'], ['A-6', '100 s-6']]) writeFileSync(join(B, 'workers', `${k}.pid`), `${line}\n`);
 const stops = [];
 const watch = (over = {}) => treeWatch({ batches: [{ name: null, state: B, queue: 'q' }], rows: ps, settings: { ...s, maxProcs: 10, ...over }, uid: 501,
-  readQueue: () => queue, stop: (b, key, text) => { stops.push([key, text]); return `${key} stopped`; }, endTree: () => [], now: () => '2026-12-18T00:00:00Z', ...over.with });
+  readQueue: () => queue, isWorker: (pid, sid) => pid === 100 && sid !== 's-6', stop: (b, key, text, sid) => { stops.push([key, sid, text]); return `${key} stopped`; },
+  endTree: () => [], now: () => '2026-12-18T00:00:00Z', ...over.with });
 const w = watch();
-t('only the running local ticket over a threshold is stopped, with its text', stops, [['A-1', treeText(m, ['16 processes, over worker-tree-max-procs 10'])]]);
+t('only the running local ticket over a threshold, whose wrapper runs its session, is stopped, with its session and text', stops, [['A-1', 's-1', treeText(m, ['16 processes, over worker-tree-max-procs 10'])]]);
 t('its line for the supervisor log', [w.ended, w.lines.length, w.lines[0].startsWith('PROC-TREE: A-1 ended by the process-tree watchdog: 16 processes')], [['A-1'], 1, true]);
 const logged = JSON.parse(readFileSync(join(B, 'logs', 'A-1.log'), 'utf8').trim());
 t('and a desk_tree_kill line in the worker log', [logged.type, logged.procs, logged.rss_gb, logged.top[0]], ['desk_tree_kill', 16, 1.2, ['node', 11]]);
-let ended = null;
-const w2 = watch({ with: { stop: () => { throw new Error('A-1 has already printed AUTOPILOT_DONE'); }, endTree: (root) => { ended = root; return []; } } });
-t('a refused stop ends the tree directly, and says why', [ended, w2.lines[0].endsWith('queue.mjs stop refused (A-1 has already printed AUTOPILOT_DONE), so its tree was ended directly')], [100, true]);
+let ended = null, parked = null;
+const refused = { stop: () => { throw new Error('a pass is running'); }, endTree: (root) => { ended = root; return []; }, park: (b, key, text) => { parked = [key, text]; } };
+const w2 = watch({ with: refused });
+t('a refused stop ends the tree directly and holds the ticket, saying why', [ended, parked?.[0], parked?.[1].startsWith('stopped by the process-tree watchdog at 2026-12-18T00:00:00Z, ended by the process-tree watchdog: 16 processes'),
+  w2.lines[0].endsWith('queue.mjs stop refused (a pass is running), so its tree was ended directly, and its ticket held')], [100, 'A-1', true, true]);
+const w3 = watch({ with: { ...refused, park: () => { throw new Error('no such ticket'); } } });
+t('a hold that fails is said', w3.lines[0].endsWith('and its ticket not held (no such ticket)'), true);
+parked = null;
+const w4 = watch({ with: { ...refused, endTree: () => null } });
+t('a refused stop whose root no longer runs the session ends and holds nothing', [parked, w4.ended, w4.lines[0].endsWith('pid 100 no longer runs its session, so nothing was ended')], [null, [], true]);
+t('a limit written 0.0 is off, as the profile stores it', treeSettings(rows({ 'worker-tree-max-procs': '0.0', 'worker-proc-cap': '0.0' })), { cap: 0, maxProcs: 0, maxGb: 16, problems: [] });
 t('the user under the cap: no cap line', watch({ maxProcs: 0 }).atCap, null);
 const capped = watch({ maxProcs: 0, cap: 15 });
+t('a count given (threads, on Linux) is what is checked', watch({ maxProcs: 0, cap: 15, with: { count: 14 } }).atCap, null);
 t('at or over the cap, every process of the user counted: the count and a line saying forks are refused', [capped.atCap, capped.lines.at(-1)],
   [17, 'PROC-CAP: you run 17 processes, at or over worker-proc-cap 15: every worker\'s forks are refused until that falls']);
 
 // ---- the kill path, on a real tree: a session leader (as desk_detach starts the wrapper) with a
 // child and a grandchild in its group, measured from the live table and ended SIGTERM then SIGKILL
 const leader = spawn('perl', ['-MPOSIX', '-e', 'POSIX::setsid(); exec @ARGV or exit 127', 'bash', '-c', 'trap "" TERM; sleep 300 & (sleep 300 & wait) & wait'], { stdio: 'ignore', detached: false });
-await new Promise((r) => setTimeout(r, 700));
-const live = parsePs(spawnSync('ps', ['-axo', PS_COLUMNS], { encoding: 'utf8' }).stdout, PS_COLUMNS);
-const lm = treeOf(leader.pid, live);
+const table = () => parsePs(spawnSync('ps', ['-axo', PS_COLUMNS], { encoding: 'utf8' }).stdout, PS_COLUMNS);
+let live = table(), lm = treeOf(leader.pid, live);
+for (let i = 0; i < 50 && !(lm?.procs >= 4); i++) { await new Promise((r) => setTimeout(r, 100)); live = table(); lm = treeOf(leader.pid, live); }
 t('a live wrapper tree is measured from the table', lm && lm.procs >= 4, true);
 const gone = await new Promise((done) => {
   leader.on('exit', () => done(true));
@@ -124,10 +134,10 @@ const cap = live.filter((r) => String(r.uid) === String(process.getuid())).lengt
 const want = hard === 'unlimited' || Number(hard) >= cap ? cap : Number(hard);
 const c = wrap('W-1', cap);
 t('the worker and its children run under the cap, logged as a desk_proc_cap line', [c.out[0], c.out[1].split(' ')[0]], [`{"type":"desk_proc_cap","cap":${want},"set":true}`, `limit=${want}`]);
-t('and the wrapper\'s pid is recorded, the one the worker runs under', c.pid, c.out[1].split('pid=')[1]);
+t('and the wrapper\'s pid and session are recorded, the pid the one the worker runs under', c.pid, `${c.out[1].split('pid=')[1]} s-W-1`);
 const soft = spawnSync('bash', ['-c', 'ulimit -u'], { encoding: 'utf8' }).stdout.trim();
 const off = wrap('W-2', 0);
-t('a cap of 0 sets no limit and logs no line', off.out, [`limit=${soft} pid=${off.pid}`]);
+t('a cap of 0 sets no limit and logs no line', off.out, [`limit=${soft} pid=${off.pid.split(' ')[0]}`]);
 // Root is never held to RLIMIT_NPROC on Linux, so the refusal is checked only for another user.
 if (process.getuid() !== 0) {
   const r = spawnSync('bash', ['-c', script, 'desk-worker', 'sh', '-c', 'true'], { encoding: 'utf8', env: { ...process.env, DESK_WORKER_PID_FILE: join(W, 'W-3.pid'), DESK_WORKER_NPROC: '1',

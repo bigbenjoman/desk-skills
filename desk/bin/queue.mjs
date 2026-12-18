@@ -1140,7 +1140,8 @@ function commitsPastBase(worktree, branch, base) {
 // the stage this one reached. It holds the pass's own lock from its first read to its save, waiting for
 // a pass running now: a pass that read the ticket as running would record the ended worker as killed and
 // resume it over the hold. The wait has no limit unless DESK_STOP_PASS_WAIT_MS sets one; a dead holder
-// frees it. --why "<text>" puts why it was stopped in the park needs-you shows.
+// frees it. --why "<text>" puts why it was stopped in the park needs-you shows; --session <id> refuses,
+// changing nothing, once the ticket runs another session than that one.
 const STOP_PASS_WAIT_MS = msEnv('DESK_STOP_PASS_WAIT_MS', Infinity);
 const STOP_GRACE_MS = msEnv('DESK_STOP_GRACE_MS', 10_000);
 
@@ -1238,7 +1239,7 @@ function stopRow(t, sid, text, actions, after, verb) {
   }
 }
 
-function stop(key, why = null) {
+function stop(key, why = null, session = null) {
   claimPassLock(key);
   // Read without the queue lock, as every reader does; it is taken only for the write, so ending the
   // worker never keeps another writer waiting past its own wait.
@@ -1247,6 +1248,7 @@ function stop(key, why = null) {
   if (t.state !== 'running') throw new Error(`${key} has no running worker (it is ${t.state}): nothing was changed`);
   if (t.location === 'cloud' && t.cloud && !t.session_id) return stopCloud(key, t);
   if (!t.session_id) throw new Error(`${key} has no running worker that can be found: it records no session id. Nothing was changed`);
+  if (session && t.session_id !== session) throw new Error(`${key} runs session ${t.session_id} now, not ${session}, the one --session names: nothing was changed`);
   const target = workerProcs(t.session_id, processRows());
   if (!target.groups.length && !target.pids.length) throw new Error(`${key} has no running worker: no process runs its session ${t.session_id}, so the next pass records how it ended. Nothing was changed`);
   const log = join(stateDir(), 'logs', `${key}.log`);
@@ -2311,9 +2313,12 @@ switch (cmd) {
   }
 
   case 'stop': {
-    const [key, flag, why] = args;
-    if (!key || (flag != null && (flag !== '--why' || !why))) throw new Error('usage: queue.mjs stop <TICKET> [--why "<why it was stopped>"]');
-    console.log(stop(key, why));
+    const [key, ...rest] = args;
+    const opt = (f) => { const i = rest.indexOf(f); return i < 0 ? null : rest[i + 1] ?? ''; };
+    const why = opt('--why'), session = opt('--session');
+    const known = rest.every((a, i) => i % 2 === 1 || a === '--why' || a === '--session');
+    if (!key || !known || rest.length % 2 || why === '' || session === '') throw new Error('usage: queue.mjs stop <TICKET> [--why "<why it was stopped>"] [--session <the session id it must still run>]');
+    console.log(stop(key, why, session));
     break;
   }
 

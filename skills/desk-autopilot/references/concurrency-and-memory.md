@@ -249,9 +249,10 @@ machine profile's `worker-proc-cap` (2500 when unset, 10000 on Linux, where the 
 the hard limit where that is lower; `0` for none), which every process it starts inherits. macOS
 counts all your processes against it, about 630 to 1,200 normally, but refuses a fork only to a process
 that carries it, so a runaway worker stops forking while your own apps do not. The worker's log opens
-with a `desk_proc_cap` line, and while you are at the cap the supervisor log says `PROC-CAP` and a
+with a `desk_proc_cap` line, and while you are at the cap (counted in threads on Linux) the supervisor log says `PROC-CAP` and a
 notification says so once an hour. Each supervisor tick also reads the process table once and
-measures each running worker's tree, from the pid its wrapper records in `workers/<key>.pid`: a tree
+measures each running worker's tree, from the pid and session its wrapper records in
+`workers/<key>.pid` (a pid no longer running that session is left alone): a tree
 over `worker-tree-max-procs` processes (300) or `worker-tree-max-gb` GB of RSS (16), each `0` for none,
 is ended (SIGTERM, then SIGKILL after the stop's grace) through `queue.mjs stop --why`, so its ticket
 is held as stopped with the counts and top commands in its park, which needs-you lists. The same line

@@ -351,10 +351,15 @@ check "a --why with no text is refused, changing nothing"                '[ $rc 
 q stop W-1 --why "ended by the process-tree watchdog: 400 processes, over worker-tree-max-procs 300"; wait "$WPID" 2>/dev/null
 check "the stop's park names why, still read as stopped"                 '[ $rc -eq 0 ] && gone "$WPID" && [[ "$(f W-1 park.question)" == "\"held by orchestrator: stopped by queue.mjs stop at "*", ended by the process-tree watchdog: 400 processes, over worker-tree-max-procs 300; its work so far is "* ]] && [ "$(f W-1 park.kind)" = "\"stopped\"" ]'
 
+running W-3; worker W-3
+before=$(sum); q stop W-3 --session s-other
+check "a --session the ticket no longer runs is refused, changing nothing"  '[ $rc -ne 0 ] && [[ "$out" == *"W-3 runs session s-W-3 now, not s-other"* ]] && [ "$(sum)" = "$before" ] && kill -0 "$WPID"'
+q stop W-3 --why "ended" --session s-W-3; wait "$WPID" 2>/dev/null
+check "a --session it still runs stops it"                              '[ $rc -eq 0 ] && gone "$WPID" && [ "$(f W-3 state)" = "\"parked\"" ]'
 # The process-tree watchdog's tick (proc-tree.mjs treeTick), as the supervisor runs it: a running worker
 # whose tree is over worker-tree-max-procs is ended through queue.mjs stop and held, the counts in its
 # park and a desk_tree_kill line in its log.
-running W-2; worker W-2; mkdir -p "$T/state/workers"; echo "$WPID" > "$T/state/workers/W-2.pid"
+running W-2; worker W-2; mkdir -p "$T/state/workers"; echo "$WPID s-W-2" > "$T/state/workers/W-2.pid"
 out=$(node --input-type=module -e '
   const { treeTick } = await import(process.argv[1]);
   const rows = { "worker-tree-max-procs": "1" };

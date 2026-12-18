@@ -945,12 +945,15 @@ export DESK_TOKEN_LOG_MJS="$BIN/token-log.mjs" DESK_TOKEN_STATE="$STATE"
 endpoint_launch "$SID" ${AUTOPILOT_RESUME:+--resume}
 # A supervisor's tick deletes the files it has seen; with none installed, nothing older than a day is kept.
 find "$DESK_EXITS_DIR" -type f -mtime +0 -delete 2>/dev/null || true
-# The wrapper's pid, which the supervisor's process-tree watchdog measures the worker's tree from, and
+# The wrapper's pid and session, which the supervisor's process-tree watchdog measures the worker's tree from, and
 # the process cap (proc-tree.mjs) it and every descendant start under, logged as a desk_proc_cap line.
 export DESK_WORKER_PID_FILE="$STATE/workers/$TICKET.pid"
-DESK_WORKER_NPROC="$(node "$BIN/proc-tree.mjs" cap 2>/dev/null </dev/null || echo 0)"; export DESK_WORKER_NPROC
+# A cap that cannot be read keeps its default rather than going off.
+DESK_WORKER_NPROC="$(node "$BIN/proc-tree.mjs" cap 2>/dev/null </dev/null)" || DESK_WORKER_NPROC=""
+case "$DESK_WORKER_NPROC" in ''|*[!0-9]*) [ "$(uname -s)" = Linux ] && DESK_WORKER_NPROC=10000 || DESK_WORKER_NPROC=2500 ;; esac
+export DESK_WORKER_NPROC
 # Runs the worker, records its round in the token log, then writes its exit record and the wake-up file.
-EXIT_WRAP='{ printf "%s\n" "$$" > "$DESK_WORKER_PID_FILE"; } 2>/dev/null
+EXIT_WRAP='{ printf "%s %s\n" "$$" "$DESK_EXIT_SID" > "$DESK_WORKER_PID_FILE"; } 2>/dev/null
 n="${DESK_WORKER_NPROC:-0}"; h="$(ulimit -Hu)"; case "$h" in unlimited) ;; *) [ "$n" -gt "$h" ] && n="$h" ;; esac
 if [ "$n" -gt 0 ] 2>/dev/null; then if ulimit -u "$n" 2>/dev/null; then capped=true; else capped=false; fi
 printf "{\"type\":\"desk_proc_cap\",\"cap\":%d,\"set\":%s}\n" "$n" "$capped"; fi
