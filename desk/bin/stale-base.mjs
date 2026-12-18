@@ -5,7 +5,8 @@
 // replays the PR's old merge commit on the red base and fails the same way, so the driver updates the
 // branch from the base instead.
 //
-//   node stale-base.mjs <owner/repo> <base branch> <ticket key> <head sha>   with the red check names on stdin, one a line
+//   node stale-base.mjs <owner/repo> <base branch> <ticket key> <head sha>   with the red checks on stdin, one a line:
+//                                                                             its name, or its name, a tab and its run id
 //
 // Decides as the pass does (fix-tries.mjs staleCall), from the ticket's base red hold and base_refresh
 // (DESK_QUEUE's): exit 0 printing the stale names, one a line, to update the branch from; exit 3 while
@@ -26,8 +27,12 @@ if (!repo || !branch || !key || !/^[0-9a-f]{40}$/.test(head ?? '')) {
   console.error('usage: stale-base.mjs <owner/repo> <base branch> <ticket key> <head sha>  (red check names on stdin)');
   process.exit(2);
 }
+// Each line a check's name, or `<name>\t<run id>`, whose failing steps can then be read (fix-tries.mjs staleChecks).
 let names = [];
-try { names = [...new Set(readFileSync(0, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean))]; } catch { /* none */ }
+try {
+  const rows = readFileSync(0, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean).map((l) => { const [name, runId] = l.split('\t'); return runId ? { name, runId } : { name }; });
+  names = [...new Map(rows.map((f) => [f.name, f])).values()];
+} catch { /* none */ }
 let t = { key };
 try { t = JSON.parse(readFileSync(process.env.DESK_QUEUE ?? '', 'utf8')).tickets?.[key] ?? t; } catch { /* no hold to read */ }
 const gh = (args) => {

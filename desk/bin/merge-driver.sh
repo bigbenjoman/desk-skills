@@ -2228,7 +2228,7 @@ stale_base(){ # stale_base <n> <sha> <gate json> <key>
   [ "$UPDATE_PERM" = yes ] && [ -n "$4" ] && [ -z "$EPIC_KEY" ] || return 1
   [ "$(printf '%s' "$3" | jq -r '.gate.pending | length')" = 0 ] || return 1
   local said rc=0 list at
-  said=$(printf '%s' "$3" | jq -r '[.gate.stateFailing[]?.name] as $s | .gate.failing[] | select(.name as $n | $s | index($n) | not) | .name' \
+  said=$(printf '%s' "$3" | jq -r '[.gate.stateFailing[]?.name] as $s | .gate.failing[] | select(.name as $n | $s | index($n) | not) | [.name, (.runId // "" | tostring)] | join("\t")' \
     | node "$DESK_RUN_BIN/stale-base.mjs" "$REPO" "$BASE_BRANCH" "$4" "$2" 2>/dev/null) || rc=$?
   if [ "$rc" = 3 ]; then log "#$1 at ${2:0:9}: $said"; return 0; fi
   [ "$rc" = 0 ] && [ -n "$said" ] || return 1

@@ -89,6 +89,7 @@ import {
 import {
   baseSplit,
   heldReleased,
+  ownSteps,
   runnerOrResource,
 } from './failure-class.mjs';
 import {
@@ -232,9 +233,9 @@ const operatorStuck = (notMine, ctx) => checksStuck(null, [], notMine, ctx);
 // A red-checks fix: each check a worker fixes with its run, and those it leaves to a person. Read
 // against the base (againstBase), it also names the checks red on the base too, and those whose base
 // state is unknown.
-const checksFix = (mine, notMine, repo, base = null) => ({
-  kind: 'checks', what: `red: ${mine.map((f) => f.name).join(', ')}${ownOf(mine, base)}${base?.unknown.length ? `; base state unknown for ${base.unknown.map((f) => f.name).join(', ')} (no run of it read on ${base.branch} at the merge base or since)` : ''}`,
-  checks: mine.map((f) => ({ name: f.name, url: runUrl(repo, f.runId), ...(f.own?.length ? { own_tests: f.own } : {}) })),
+const checksFix = (mine, notMine, repo, base = null, checks = null) => ({
+  kind: 'checks', what: `red: ${mine.map((f) => f.name).join(', ')}${ownOf(mine, base)}${ownRedOf(mine, base, checks)}${base?.unknown.length ? `; base state unknown for ${base.unknown.map((f) => f.name).join(', ')} (no run of it read on ${base.branch} at the merge base or since)` : ''}`,
+  checks: mine.map((f) => ({ name: f.name, url: runUrl(repo, f.runId), ...(f.own?.length ? { own_tests: f.own } : {}), ...(f.own_steps?.length ? { own_steps: f.own_steps } : {}) })),
   not_mine: notMine.map(({ name, command, state }) => ({ name, command, ...(state ? { state: true } : {}) })),
   ...(base ? { base: base.branch, base_red: base.red.map((f) => f.name), ...(base.latest?.length ? { base_latest: base.latest.map((f) => f.name) } : {}) } : {}),
   ...repairedOf(mine, base),
@@ -252,6 +253,22 @@ const repairedOf = (mine, base) => {
 const ownOf = (mine, base) => {
   const own = mine.filter((f) => f.own?.length);
   return own.length ? `; red on ${base?.branch ?? 'the base'} too, but failing its own tests there: ${own.map((f) => `${f.name} (${f.own.join(', ')})`).join('; ')}` : '';
+};
+// The checks the base read finds red on the PR's own change, not the base's: passing on the base, or red
+// there too but at a step of its own (baseSplit's `own_steps`). Each with the step and the first error line
+// its job gave (pr_status's `checks`), so the reason says what the PR broke: a line budget names the
+// file and its counts. A check with its own tests (ownOf), its base state unknown, or a hold cleared at
+// this head is left to what says those.
+const ownRedOf = (mine, base, checks) => {
+  if (!base) return '';
+  const cleared = base.record?.cleared ?? [];
+  const latest = latestPerCheck(checks ?? []);
+  const said = mine.filter((f) => !f.own?.length && !base.unknown.includes(f) && !cleared.includes(f.name)).map((f) => {
+    const line = errorLines(latest.find((c) => c.name === f.name))[0];
+    const where = f.own_steps?.length ? `at ${f.own_steps.map((s) => `"${s}"`).join(', ')}, a step ${base.branch} does not fail at` : `${base.branch} passes it`;
+    return f.own_steps?.length || line ? `${f.name} (${where})${line ? `: ${cutText(line, LINE_CHARS)}` : ''}` : null;
+  }).filter(Boolean);
+  return said.length ? `; failing on its own change: ${said.join('; ')}` : '';
 };
 // The red checks a worker would fix, read against the base (ctx.baseRead, failure-class.mjs
 // baseSplit): -> null with no read, a `held` call when every one is red on the base too, at the PR's
@@ -308,13 +325,18 @@ const releasedIn = (t, head, split) => {
 // at this head goes by the hold: while held it is not one, and once the hold releases it (it has passed on
 // the base since, failure-class.mjs heldReleased) it is, so a PR held behind the base's repair is updated
 // from the repaired base rather than re-run on the red one or given a fix try.
+// A check red at the merge base whose job fails at a step the merge base's run did not (failure-class.mjs
+// ownSteps) is the PR's own, not one of these.
+// names: each a check's name or the failing check itself ({ name, runId }), whose steps can then be read.
 // read: failure-class.mjs baseSplit's reads, with repairedOnBase(name) -> sha | null beside them.
+const asCheck = (x) => (typeof x === 'string' ? { name: x } : x);
 export function staleChecks(t, head, names, read) {
   const held = baseHeldAt(t, head);
   const at = holdAt(t, head);
   const released = (n) => heldReleased(at, n, read);
   const updated = t?.base_refresh?.ok === true;
-  return names.filter((n) => released(n) || (!held.has(n) && ((read.atMergeBase(n) === 'fail' && read.latestOnBase(n) === 'pass') || (!updated && !!read.repairedOnBase?.(n)))));
+  const repaired = (f) => read.atMergeBase(f.name) === 'fail' && read.latestOnBase(f.name) === 'pass' && !ownSteps(f, ['merge-base'], read);
+  return names.map(asCheck).filter((f) => released(f.name) || (!held.has(f.name) && (repaired(f) || (!updated && !!read.repairedOnBase?.(f.name))))).map((f) => f.name);
 }
 // A PR red on a check that was red on the base where it branched (staleChecks) and has passed on the base
 // since is red on the base it was built on, not on its own change: a re-run replays the same merge commit
@@ -336,6 +358,12 @@ export function staleCall(t, head, names, read, { base = 'the base', now = Date.
   if (r || !names.length) return null;
   const stale = staleChecks(t, head, names, read);
   if (!stale.length) return null;
+  // A red check of the PR's own beside them (it passes on the base, or fails there at a test or step of
+  // its own: baseSplit's `mine`, its base state read) stays red on the updated branch, so the PR goes to
+  // its fix try instead: an update, or a sync try on a branch not behind, moves nothing.
+  const rest = names.map(asCheck).filter((f) => !stale.includes(f.name));
+  const split = rest.length ? baseSplit(rest, head, t?.base_red, read) : null;
+  if (split?.mine.some((f) => !split.unknown.includes(f))) return null;
   const one = stale.length === 1;
   return { call: 'refresh', checks: stale,
     why: `${stale.join(', ')} ${one ? 'was' : 'were'} red on ${base} too and ${one ? 'has' : 'have'} passed on ${base} since, so its branch is updated from ${base} for a run on the green base, with no re-run and no fix try` };
@@ -344,7 +372,7 @@ export function staleCall(t, head, names, read, { base = 'the base', now = Date.
 // worker would fix.
 function staleBase(t, head, mine, ctx) {
   if (!ctx.baseRead || !ctx.refreshBase || !mine.length) return null;
-  return staleCall(t, head, [...new Set(mine.map((f) => f.name))], ctx.baseRead, { base: ctx.base ?? 'the base', now: ctx.now ?? Date.now() });
+  return staleCall(t, head, [...new Map(mine.map((f) => [f.name, f])).values()], ctx.baseRead, { base: ctx.base ?? 'the base', now: ctx.now ?? Date.now() });
 }
 const stillRed = (done, mine, notMine, ctx) => checksStuck(`still red after ${tries(done.filter((x) => !x.withdrawn).length)}`, mine, notMine, ctx);
 // A red check's error lines, as pr_status keeps them: its job's annotations, else what its failed log
@@ -435,7 +463,7 @@ function spentOnRed(done, { pr, head, draft }, mine, notMine, ctx, checks, base 
   const lines = quoting.flatMap((f) => f.lines.map((line) => ({ name: f.name, line })));
   if (!lines.length || done.some(isLinesTry)) return withRecord(diagnoseRed(done, stillRed(done, quoting, notMine, ctx), { pr, head, draft }, mine), base?.record);
   const others = base ? notMine.filter((n) => !base.red.some((r) => r.name === n.name)) : notMine;
-  return withRecord({ call: 'requeue', fix: { try: triesMade(done), of: FIX_TRIES_MAX, extra: true, pr, head, ...checksFix(mine, others, ctx.repo, base), lines, ...(draft ? { draft: true } : {}) } }, base?.record);
+  return withRecord({ call: 'requeue', fix: { try: triesMade(done), of: FIX_TRIES_MAX, extra: true, pr, head, ...checksFix(mine, others, ctx.repo, base, checks), lines, ...(draft ? { draft: true } : {}) } }, base?.record);
 }
 // The tries that count against FIX_TRIES_MAX: all but the extra tries, the review tries (reviewTry),
 // which have REVIEW_TRIES_PER_HEAD at each head, the capture try (captureTry), which is the PR's own one,
@@ -1088,7 +1116,7 @@ export function fixCall(t, s, ctx) {
     if (base?.held) return waiting ? settling(s.head) : base.held;
     const own = waiting ? null : setupRerun(base?.mine ?? mine);
     if (own) return withRecord({ ...own, ready: true }, base?.record);
-    fix = checksFix(base?.mine ?? mine, notMine, ctx.repo, base);
+    fix = checksFix(base?.mine ?? mine, notMine, ctx.repo, base, s.checks);
     if (base) split = { mine: base.mine, notMine: base.notMine, record: base.record };
   }
   if (conflict) {
@@ -2821,7 +2849,7 @@ export function draftChecksFix(t, { pr, head, failing, checks }, ctx) {
   const classed = releasedIn(t, head, base) ? null : classedRerun(base?.mine ?? mine, checks, ctx);
   if (classed?.call) return withRecord(classed, base?.record);
   const done = t.fix_tries ?? [];
-  const fix = { ...checksFix(base?.mine ?? mine, notMine, ctx.repo, base), draft: true };
+  const fix = { ...checksFix(base?.mine ?? mine, notMine, ctx.repo, base, checks), draft: true };
   if (budgetOn(t)) {
     const failingNow = failingNames(failing);
     const why = budgetSpent(done, head, { findings: null, failing: failingNow });
@@ -3140,7 +3168,7 @@ export function fixBrief(t, review = null) {
     lines.push(f.draft
       ? `Your PR #${f.pr} is a draft on this branch, and these required checks are red at ${String(f.head).slice(0, 12)}, so it cannot leave draft:`
       : `Your PR #${f.pr} is open and out of draft on this branch, and these checks are still red at ${String(f.head).slice(0, 12)} after the merge driver's two reruns:`, '');
-    for (const c of f.checks) lines.push(`- ${c.name}: ${c.url ?? 'no run URL reported'}${c.own_tests?.length ? `. It is red on ${f.base ?? 'the base'} too, but these of its failing tests are not failing there, so they are yours: ${c.own_tests.join(', ')}` : ''}`);
+    for (const c of f.checks) lines.push(`- ${c.name}: ${c.url ?? 'no run URL reported'}${c.own_tests?.length ? `. It is red on ${f.base ?? 'the base'} too, but these of its failing tests are not failing there, so they are yours: ${c.own_tests.join(', ')}` : ''}${c.own_steps?.length ? `. It is red on ${f.base ?? 'the base'} too, but at another step: it fails at ${c.own_steps.map((s) => `"${s}"`).join(', ')}, which ${f.base ?? 'the base'} does not, so that failure is yours` : ''}`);
     for (const c of f.not_mine ?? []) lines.push(`- ${c.name} is red too, and it is not yours to fix: ${c.command}.${c.state ? ' Leave it red.' : ' A person runs that; leave it red.'}`);
     for (const name of f.builds ?? []) lines.push(`- ${name} is red too, and it is not yours to fix: §4 Check builds names it, so the pass builds your head once the rest are green. Do not run that build yourself; leave it red.`);
     for (const name of f.base_red ?? []) lines.push(`- ${name} is red too, and on ${f.base} ${f.base_latest?.includes(name) ? 'in its latest run of that job' : 'at your merge base'} as well, so it is not yours to fix: leave it red.`);
