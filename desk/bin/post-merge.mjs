@@ -31,8 +31,8 @@ import { writeJsonAtomic } from './dir-lock.mjs';
 import { jsonEvents } from './jsonl-rows.mjs';
 import { promotionPr } from './batch-state.mjs';
 import { repoOfPr } from './pass/pr-status.mjs';
-import { configValue, ownerRepoFromUrl } from './desk-env.mjs';
-import { shipReader, shipTargets, ghDeploys, firstLine, TARGETS } from './ship-times.mjs';
+import { configValue, ownerRepoFromUrl, previewTeam } from './desk-env.mjs';
+import { shipReader, shipTargets, ghDeploys, vercelProduction, firstLine, TARGETS } from './ship-times.mjs';
 // gh with a buffer a page of runs fits in: one can pass spawnSync's 1 MiB default.
 import { gh as ghRead } from './gate.mjs';
 
@@ -382,7 +382,7 @@ export function postMergeWatch({ state, queue, repo, branch, cwd, deadline = nul
     let targets = [], unset = null;
     try { targets = shipTargets(configValue); } catch (e) { unset = `post-merge watch: ship times not read (${firstLine(e)})`; }
     const { line } = postMergeScan({
-      state, queue, branch, repo, targets, deploys: ghDeploys(repo, cwd), deadline,
+      state, queue, branch, repo, targets, deploys: ghDeploys(repo, cwd, undefined, { production: vercelProduction(previewTeam()) }), deadline,
       // GitHub follows a rename, so this names a repo as its PR urls do now.
       resolveRepo: (name) => execFileSync('gh', ['repo', 'view', name, '--json', 'url', '--jq', '.url'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }),
       log: (since) => {
