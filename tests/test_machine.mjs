@@ -2,6 +2,7 @@
 // layer: L2
 // The machine profile: hardware parsing from fixture output, the sizing rules, the profile file, and
 // the §3b fallback through desk-env. Scratch directories only; nothing reads this computer.
+import { TP_KIND } from './endpoint-test-row.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -386,6 +387,10 @@ t('vendor order none is empty', vendorOrderOf('none').order.length, 0);
 t('vendor order refuses claude', /Claude is always first/.test(vendorOrderOf('claude,go').problem), true);
 t('vendor order refuses a vendor twice', /go is named twice: one subscription per vendor/.test(vendorOrderOf('go,go').problem), true);
 t('vendor order refuses another word, reading as go,codex', `${/"kimi" is not a vendor/.test(vendorOrderOf('kimi').problem)} ${vendorOrderOf('kimi').order.join()}`, 'true go,codex');
+t('DS-1765 vendor order takes an endpoint provider by its row\'s kind', JSON.stringify(vendorOrderOf(`${TP_KIND}, go,codex`)), JSON.stringify({ order: [TP_KIND, 'go', 'codex'], problem: null }));
+t('DS-1765 AC4 a word that is neither a provider nor codex is refused, naming the words it takes', vendorOrderOf('kimi,go').problem, `\`vendor-fallback-order\` is "kimi,go": "kimi" is not a vendor desk falls back to: list go, codex and ${TP_KIND}, or none`);
+t('DS-1765 AC4 OpenCode Go keeps its word: its kind is not one', /"opencode-go" is not a vendor/.test(vendorOrderOf('opencode-go').problem), true);
+t('DS-1765 AC4 the machine config check refuses it too', /list go, codex and test-provider, or none/.test(benchSettingError('vendor-fallback-order', 'kimi') ?? ''), true);
 t('vendor-fallback is an on/off lever', benchSettingError('vendor-fallback', 'yes') != null && benchSettingError('vendor-fallback', 'on') == null, true);
 t('vendor-fallback-order is checked as the order', benchSettingError('vendor-fallback-order', 'go,go') != null && benchSettingError('vendor-fallback-order', 'codex') == null, true);
 t('a hand-edited order row is a profile problem', profileProblems({ sizing: { 'vendor-fallback-order': { value: 'claude' } } }).some((p) => /the order reads as go,codex/.test(p)), true);

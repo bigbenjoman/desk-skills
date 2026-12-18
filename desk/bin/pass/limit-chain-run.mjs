@@ -9,6 +9,7 @@ import {
 } from '../fallback-state.mjs';
 import { goStartGate } from '../go-usage.mjs';
 import { resumedStage } from '../handoff.mjs';
+import { isEndpointVendor } from '../machine.mjs';
 import {
   chainApplies,
   chainTakes,
@@ -40,7 +41,7 @@ export async function chainBefore({ subs, repoSub, repoLogin, lifted, checkLogin
   const still = applies && fallback.on && (prev.active || prev.hold) && repoLogin && !lifted({ resetsAt }, repoLogin)
     ? { type: 'unknown', resetsAt, preflight: null, login: repoLogin } : null;
   const walk = fallback.on && fallback.order.length && applies && (stored || pausedHere || still)
-    ? await walkChain({ fallback, subs, goGate: (sub) => goStartGate(sub), codexState: (sub) => codexState(sub, checkLogin) })
+    ? await walkChain({ fallback, subs, endpointGate: (sub) => goStartGate(sub), codexState: (sub) => codexState(sub, checkLogin) })
     : null;
   return { fallback, applies, prev, still, walk };
 }
@@ -70,8 +71,16 @@ export function chainAfter(before, { usageHold, dry, report }) {
 export const chainFacts = (t, worktrees) => ({ resume: toResume(t), handoff: toHandoff(t), fixing: !!(t.fix && !t.fix.finished),
   pr: t.result?.pr != null || t.draft_pr != null, later: existsSync(join(worktrees, t.key)) && resumedStage(t) != null });
 
-// The order's move marker (login_moved.to) is spent once the Go start it was for is running: a later
-// handoff of that ticket waits for Claude. A start deferred or refused keeps it for the next pass.
-export function spendGoMarks(keys, tickets, set) {
-  for (const k of keys) if (tickets[k]?.state === 'running' && tickets[k].login_moved?.to === 'go') set(k, 'login_moved.to=null');
+// The order's move marker (login_moved.to) is spent once the endpoint provider's start it was for is
+// running: a later handoff of that ticket waits for Claude. A start deferred or refused keeps it for the
+// next pass.
+export function spendMoveMarks(keys, tickets, set) {
+  for (const k of keys) if (tickets[k]?.state === 'running' && tickets[k].login_moved?.to) set(k, 'login_moved.to=null');
+}
+// The endpoint provider the order sends new coding work to now, for the usage-limit step's moves of
+// paused workers (pass/advance.mjs decideUsageLimit `chainTo`): { vendor, label }, or null where it sends
+// none there (Codex, which takes no paused worker, or nothing).
+export function chainTo(before) {
+  const p = before.walk?.pick;
+  return p && isEndpointVendor(p.vendor) ? { vendor: p.vendor, label: p.label } : null;
 }

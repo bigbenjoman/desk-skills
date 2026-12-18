@@ -1,14 +1,17 @@
 // suite: pass limit chain: where new coding work goes while Claude is at its usage limit (DS-1724)
 // layer: L1
 // covers: desk/bin/pass/limit-chain.mjs desk/bin/pass/limit-chain-run.mjs desk/bin/fallback-state.mjs
+import { TP_KIND } from './endpoint-test-row.mjs';
 import {
   readFallbackState,
   writeFallbackState,
 } from '../desk/bin/fallback-state.mjs';
 import { GO } from '../desk/bin/logins.mjs';
+import { vendorOrderOf } from '../desk/bin/machine.mjs';
 import {
   chainAfter,
-  spendGoMarks,
+  chainTo,
+  spendMoveMarks,
 } from '../desk/bin/pass/limit-chain-run.mjs';
 import {
   chainApplies,
@@ -36,12 +39,15 @@ const claudeRow = { tool: 'claude', name: 'work', dir: '/work', configDir: '/wor
 const goRow = { tool: GO, name: 'go1', dir: '/keys/go1', folder: '~/keys/go1', model: `${GO}/kimi-k2`, seq: 2, account: 'me@example.com' };
 const goOff = { ...goRow, name: 'go0', dir: '/keys/go0', rule: 'off', seq: 0 };
 const codexRow = { tool: 'codex', name: 'cx', dir: '/cx', configDir: '/cx', folder: '~/.codex', rule: 'default', seq: 3 };
-const subs = { logins: [claudeRow, codexRow], go: [goOff, goRow], repos: [], coder: null };
+const tpRow = { tool: TP_KIND, name: 'tp1', dir: '/keys/tp1', folder: '~/test-logins/tp1', model: `${TP_KIND}/glm-5`, seq: 4 };
+const subs = { logins: [claudeRow, codexRow], go: [goOff, goRow, tpRow], repos: [], coder: null };
 const on = (order) => ({ on: true, order, problem: null });
 const gate = (g) => async () => g;
 const free = { why: null, kind: null, resetsAt: null };
 const codexOk = () => ({ unusable: null, until: null });
-const walk = (order, { go = free, codex = codexOk, s = subs } = {}) => walkChain({ fallback: on(order), subs: s, goGate: gate(go), codexState: codex, now: NOW });
+// `go` is OpenCode Go's gate, `tp` the test provider's: each endpoint provider brings its own.
+const walk = (order, { go = free, tp = free, codex = codexOk, s = subs, endpointGate = null } = {}) => walkChain({ fallback: on(order), subs: s,
+  endpointGate: endpointGate ?? ((sub) => gate(sub.tool === TP_KIND ? tp : go)()), codexState: codex, now: NOW });
 const claude = { type: 'five_hour', resetsAt: secs(2) };
 const EMPTY_PREV = { active: null, since: null, claude_back_at: null, hold: null, skipped: [] };
 
@@ -74,6 +80,34 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   t('a Go row without a Go model is skipped', /not an OpenCode Go model/.test(f.skipped[0].why), true);
   const g = await walk(['go'], { go: { why: 'key refused (401)', kind: 'key', resetsAt: null } });
   t('a refused Go key is skipped with no time back', j([g.pick, g.skipped[0].at, /has key refused/.test(g.skipped[0].why)]), j([null, null, true]));
+}
+
+// DS-1765 any endpoint provider in the order, by its row's kind, each through its own start gate.
+{
+  const unset = await walk(vendorOrderOf(undefined).order, { tp: { why: 'should not be read', kind: 'key', resetsAt: null } });
+  t('DS-1765 AC1 no order set walks OpenCode Go then Codex, as before', j([vendorOrderOf(undefined).order, unset.pick?.vendor, unset.skipped]), j([['go', 'codex'], 'go', []]));
+  const unsetGoFull = await walk(vendorOrderOf(undefined).order, { go: { why: 'at its 5-hour limit until x', kind: 'limit', resetsAt: secs(1) } });
+  t('DS-1765 AC1 and Codex next when Go is full, the provider row never tried', j([unsetGoFull.pick?.vendor, unsetGoFull.skipped.map((s) => s.vendor)]), j(['codex', ['go']]));
+  const first = await walk([TP_KIND, 'go', 'codex']);
+  t('DS-1765 AC2 a provider named first is taken, on its own row', j([first.pick?.vendor, first.pick?.sub.name, first.pick?.gate.sub.name]), j([TP_KIND, 'tp1', 'tp1']));
+  const moved = decideChain({ applies: true, fallback: on([TP_KIND, 'go', 'codex']), claude, walk: first, prev: EMPTY_PREV, now: NOW });
+  t('DS-1765 AC2 the fallback state records the work as moved to that provider', j([moved.chain?.vendor, moved.state.active]), j([TP_KIND, TP_KIND]));
+  t('DS-1765 AC2 the switch names its subscription', /new coding work goes to #\d+ Test$/.test(moved.line), true);
+  const back = decideChain({ applies: true, fallback: on([TP_KIND]), claude: null, walk: null, prev: moved.state, now: NOW });
+  t('DS-1765 the return names the provider by its label', /workers already running on Test Provider finish their stage there$/.test(back.line), true);
+  const refused = await walk([TP_KIND, 'go', 'codex'], { tp: { why: 'no key (the key file /keys/tp1 does not exist)', kind: 'key', resetsAt: null } });
+  t('DS-1765 AC3 its gate refusing moves the work to the next vendor in the order', refused.pick?.vendor, 'go');
+  const next = decideChain({ applies: true, fallback: on([TP_KIND, 'go', 'codex']), claude, walk: refused, prev: EMPTY_PREV, now: NOW });
+  t('DS-1765 AC3 the fallback state names why the provider was skipped', j([next.state.active, next.state.skipped]), j(['go', [{ vendor: TP_KIND, why: '#5 Test has no key (the key file /keys/tp1 does not exist)' }]]));
+  const toCodex = await walk([TP_KIND, 'codex'], { tp: { why: 'at its limit', kind: 'limit', resetsAt: secs(2) } });
+  t('DS-1765 AC3 a provider at its limit is skipped to Codex, with when it is back', j([toCodex.pick?.vendor, toCodex.skipped[0].at]), j(['codex', new Date(secs(2) * 1000).toISOString()]));
+  const noGate = await walk([TP_KIND, 'codex'], { endpointGate: (sub) => (sub.tool === TP_KIND ? null : free) });
+  t('DS-1765 a provider with no start gate is skipped, never taken as Codex', j([noGate.pick?.vendor, noGate.skipped[0].vendor, /has no start gate/.test(noGate.skipped[0].why)]), j(['codex', TP_KIND, true]));
+  const noRow = await walk([TP_KIND, 'go'], { s: { ...subs, go: [goRow] } });
+  t('DS-1765 a provider with no row here is skipped as none on this computer', j([noRow.pick?.vendor, noRow.skipped[0].why]), j(['go', 'no Test Provider subscription on this computer']));
+  const wrongModel = await walk([TP_KIND, 'go'], { s: { ...subs, go: [goRow, { ...tpRow, model: `${GO}/kimi-k2` }] } });
+  t('DS-1765 a provider row with another provider\'s model is skipped', /not a Test Provider model/.test(wrongModel.skipped[0].why), true);
+  t('DS-1765 the moves the order makes go to a provider, never Codex', j([chainTo({ walk: first }), chainTo({ walk: toCodex }), chainTo({ walk: null })]), j([{ vendor: TP_KIND, label: first.pick.label }, null, null]));
 }
 
 // The decision.
@@ -124,6 +158,8 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   t('AC5 a paused worker the order moved off Claude goes to Go, whatever stage', chainTakes(goChain, { login_moved: { stage: '4', to: 'go' } }, { ...fresh, handoff: true, later: true, pr: true }), true);
   t('AC5 Codex never for a paused move, even one with nothing handed on', chainTakes(cxChain, { login_moved: { stage: '4', to: 'go' } }, fresh), false);
   t('an older move between Claude logins gives Go no handoff', chainTakes(goChain, { login_moved: { stage: '4' } }, { ...fresh, handoff: true }), false);
+  const tpMove = { login_moved: { stage: '4', to: TP_KIND } };
+  t('DS-1765 a paused move to a provider is taken by an endpoint provider, never Codex', j([chainTakes({ vendor: TP_KIND }, tpMove, { ...fresh, handoff: true }), chainTakes(goChain, tpMove, { ...fresh, handoff: true }), chainTakes(cxChain, tpMove, fresh)]), j([true, true, false]));
   t('nothing is taken with no chain', chainTakes(null, {}, fresh), false);
 }
 
@@ -144,6 +180,8 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   t('AC4 a task (commit, push) stays on its Claude login', taskPick(ctx)?.login.name, 'work');
   t('AC4 a Fable start stays on Claude', startPick(ctx, { fixing: true, fable: true })?.login.name, 'work');
   t('a chain pick is marked as the order\'s', j([p?.chain, c?.chain]), j([true, true]));
+  const tp = chainPick(ctx, (await walk([TP_KIND])).pick);
+  t('DS-1765 a provider pick runs on its own row\'s model and key', j([tp?.vars.AUTOPILOT_MODEL, tp?.vars.AUTOPILOT_GO_KEY, tp?.go?.name, tp?.chain]), j([tpRow.model, tpRow.dir, 'tp1', true]));
 }
 
 // pass.mjs's side: the decision after the usage-limit step, and the marker spent on a real start.
@@ -160,8 +198,8 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   const c = chainAfter({ ...before, still: null }, { usageHold: null, dry: true, report: { advanced: [], stalled: [] } });
   t('AC6 no Claude limit at all: back on Claude, nothing held', j([c.chain, c.hold]), j([null, null]));
   const sets = [];
-  spendGoMarks(['A', 'B', 'C'], { A: { state: 'running', login_moved: { to: 'go' } }, B: { state: 'triaged', login_moved: { to: 'go' } }, C: { state: 'running' } }, (k, f) => sets.push(`${k} ${f}`));
-  t('the Go move marker is spent only on a start that is running', j(sets), j(['A login_moved.to=null']));
+  spendMoveMarks(['A', 'B', 'C', 'D'], { A: { state: 'running', login_moved: { to: 'go' } }, B: { state: 'triaged', login_moved: { to: 'go' } }, C: { state: 'running' }, D: { state: 'running', login_moved: { to: TP_KIND } } }, (k, f) => sets.push(`${k} ${f}`));
+  t('the move marker is spent only on a start that is running, a provider\'s too', j(sets), j(['A login_moved.to=null', 'D login_moved.to=null']));
 }
 
 // The state file: written each pass, read back with its defaults.

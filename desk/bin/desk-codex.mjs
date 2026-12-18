@@ -45,7 +45,7 @@
 // read-only tools alone (codex-exec.mjs claudeArgs), on that login's folder at CLAUDE_REVIEW_MODEL and
 // the role's §3b effort, or on OpenCode's endpoint with that subscription's model and key
 // (worker-endpoint.mjs), its credential denied to those tools. Having no shell, a finder there is given
-// the diff from --base as a file to Read. Each call also says `desk-codex: vendor <claude|opencode-go>`, the vendor the
+// the diff from --base as a file to Read. Each call also says `desk-codex: vendor <claude|an endpoint kind>`, the vendor the
 // review records for its codex seat, and settings adds ` vendor=<that vendor>`. A call that cannot
 // start there (claude not found, the endpoint refusing the subscription, the account answering 429)
 // is a wait, exit 76, as a subscription at its limit is: the review never moves to Codex.

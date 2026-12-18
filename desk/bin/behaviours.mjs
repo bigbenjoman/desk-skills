@@ -66,7 +66,7 @@ export const BEHAVIOURS = Object.freeze([
     what: 'a worker paused at a usage limit on a login other than its repo\'s is ended and started again on the repo\'s login, so it need not wait for that login\'s reset' },
   // opt-in: 2026-12-16 Ben (DS-1724): it spends other vendors' subscriptions, so it goes on only where its user sets it, on no channel by itself
   { name: 'vendor-fallback', where: 'machine', shipped: '2026-12-16', default: 'off', isNew: false,
-    what: 'while the Claude coding default is at its usage limit, new coding work moves to OpenCode Go or Codex in the order vendor-fallback-order sets, one subscription per vendor, and back to Claude at its reset' },
+    what: 'while the Claude coding default is at its usage limit, new coding work moves to OpenCode Go, another endpoint provider or Codex in the order vendor-fallback-order sets, one subscription per vendor, and back to Claude at its reset' },
   { name: 'home-pinned-login-lines', where: 'machine', shipped: '2026-11-30', default: 'off', isNew: true,
     what: 'desk-q\'s home gives each Claude login a repo is pinned to a usage line of its own, rather than counting those repos on the default\'s line' },
   { name: 'gh-call-log', where: 'machine', shipped: '2026-12-02', default: 'off', isNew: true,

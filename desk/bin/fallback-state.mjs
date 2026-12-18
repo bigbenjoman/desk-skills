@@ -6,11 +6,12 @@ import { writeJsonAtomic } from './dir-lock.mjs';
 import * as E from './desk-env.mjs';
 
 // {
-//   active: null | 'go' | 'codex',   // vendor new coding work goes to now; null = Claude
+// A vendor is its word (machine.mjs vendorKind): 'go', 'codex' or another endpoint provider's kind.
+//   active: null | vendor,           // vendor new coding work goes to now; null = Claude
 //   since: ISO | null,               // when active was set
 //   claude_back_at: ISO | null,      // when Claude's limit resets, if known
-//   hold: null | { first_back: { vendor: 'claude'|'go'|'codex', at: ISO | null } },  // every vendor in the order is full
-//   skipped: [{ vendor: 'go'|'codex', why: string }],  // vendors in the order passed over, and why
+//   hold: null | { first_back: { vendor: 'claude' | vendor, at: ISO | null } },  // every vendor in the order is full
+//   skipped: [{ vendor, why: string }],  // vendors in the order passed over, and why
 //   updated_at: ISO
 // }
 export const EMPTY = Object.freeze({ active: null, since: null, claude_back_at: null, hold: null, skipped: [], updated_at: null });

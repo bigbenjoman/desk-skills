@@ -107,7 +107,8 @@ past a usage limit is against each vendor's terms. A `fallback` row an older des
 used: desk reads it as `unused`, and the next write of the file stores it so. `desk-env subscription
 fallback <go,codex|codex,go|go|codex|none|on|off>` sets the other vendors new coding work moves to
 while the Claude default is at a real usage limit (pacing never moves it), one subscription each, off
-unless set. The pass walks the order and takes the first vendor signed in and not at its own limit,
+unless set. A vendor is `codex`, `go` (OpenCode Go) or another endpoint provider by its kind, each
+through its own start gate. The pass walks the order and takes the first vendor signed in and not at its own limit,
 skipping one it cannot use and saying why. Only new coding work moves: reviews, Fable tries, resumes and
 the pass's own calls wait for Claude, a worker paused on Claude moves only to OpenCode Go, and a repo
 pinned to a subscription, or coding on Go or Codex by default, is unchanged. With every vendor full,

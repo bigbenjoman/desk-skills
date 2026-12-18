@@ -32,7 +32,7 @@ import { homedir } from 'node:os';
 import { heldFile } from './build-memo.mjs';
 import { parsedFile } from './parse-cache.mjs';
 import { basename, dirname, join, resolve } from 'node:path';
-import { columns, isRealDay, localDay, splitRow, unquote } from './machine.mjs';
+import { columns, isRealDay, localDay, splitRow, unquote, vendorKind } from './machine.mjs';
 import { ENDPOINTS, OPENCODE_GO, endpointRow, isEndpointKind, servesModel } from './endpoint-subscriptions.mjs';
 
 export const TOOLS = Object.freeze(['claude', 'codex']);
@@ -1139,13 +1139,14 @@ export function migrationLines(was, text) {
 // never stored: roles and pins name a subscription by kind and name.
 export const numbered = (subs) => bySeq([...subs.logins, ...(subs.go ?? [])]).map((s, i) => ({ ...s, n: i + 1 }));
 export const subLabel = (s) => `#${s.n} ${s.tool} ${s.name}`;
-// The one subscription of a vendor (go or codex) desk-env subscription fallback moves new work to,
-// numbered, or null with none: Codex's default login, else its first one not off; the first OpenCode Go
-// row not off.
+// The one subscription of a vendor (machine.mjs vendorKind: codex, go or another endpoint provider's
+// kind) desk-env subscription fallback moves new work to, numbered, or null with none: Codex's default
+// login, else its first one not off; an endpoint provider's first row not off.
 export function fallbackSubscription(subs, vendor) {
   const all = numbered(subs).filter((s) => s.rule !== 'off');
-  if (vendor === 'go') return all.find((s) => s.tool === GO) ?? null;
-  if (vendor !== 'codex') return null;
+  const kind = vendorKind(vendor);
+  if (kind && kind !== 'codex') return all.find((s) => s.tool === kind) ?? null;
+  if (kind !== 'codex') return null;
   const def = toolDefault(subs, 'codex');
   return all.find((s) => s.tool === 'codex' && def && s.dir === def.dir) ?? all.find((s) => s.tool === 'codex') ?? null;
 }

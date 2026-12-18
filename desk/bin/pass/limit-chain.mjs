@@ -4,8 +4,14 @@
 // that codes on the Claude default takes part: one pinned to a subscription, or whose coding default is
 // OpenCode Go or Codex, is unchanged. Usage pacing is not a limit, so it never starts the chain.
 // pass.mjs walks the order, decides, records the decision (fallback-state.mjs) and says each switch.
-import { GO, KIND_LABEL, aKind, fallbackSubscription, isGoModel, subTitle } from '../logins.mjs';
+// A vendor is codex or an endpoint provider (machine.mjs vendorKind), each provider through its own
+// start gate.
+import { servesModel } from '../endpoint-subscriptions.mjs';
+import { KIND_LABEL, aKind, fallbackSubscription, subTitle } from '../logins.mjs';
+import { isEndpointVendor, vendorKind } from '../machine.mjs';
 import { resetText } from '../usage-limit.mjs';
+
+const vendorLabel = (vendor) => KIND_LABEL[vendorKind(vendor)] ?? vendor;
 
 // The repo takes part in the chain: it codes on the Claude default (desk-env thisRepoSubscription,
 // source 'default'), with a Claude login to code on.
@@ -16,34 +22,40 @@ const iso = (secs) => (secs == null ? null : new Date(secs * 1000).toISOString()
 // The order walked: the first vendor usable now, with what made each before it unusable.
 //   fallback   desk-env vendorFallback(): { on, order, problem }
 //   subs       the subscriptions file as read
-//   goGate(sub)     -> go-usage.mjs goStartGate's { why, kind, resetsAt } for that Go row
+//   endpointGate(sub) -> the start gate of that endpoint provider's row (go-usage.mjs goStartGate, which
+//                    reads each kind its own way): { why, kind, resetsAt }, or null where it has none
 //   codexState(sub) -> { unusable: why it cannot start | null, until: epoch seconds | null } for that Codex login
 // -> { pick: { vendor, sub, label, gate? } | null, skipped: [{ vendor, why, at }] } where `at` (ISO or
-// null) is when a vendor at its own limit is back.
-export async function walkChain({ fallback, subs, goGate, codexState, now = Date.now() }) {
+// null) is when a vendor at its own limit is back. An endpoint provider with no start gate is skipped,
+// never treated as Codex.
+export async function walkChain({ fallback, subs, endpointGate, codexState, now = Date.now() }) {
   const skipped = [];
   for (const vendor of fallback?.order ?? []) {
     const sub = fallbackSubscription(subs, vendor);
     const before = vendorSkip(vendor, sub, { now });
     if (before) { skipped.push({ vendor, ...before }); continue; }
+    const endpoint = isEndpointVendor(vendor);
     // eslint-disable-next-line no-await-in-loop
-    const gate = vendor === 'go' ? await goGate(sub) : null;
-    const s = vendorSkip(vendor, sub, { gate, codex: vendor === 'codex' ? codexState(sub) ?? {} : null, now });
+    const gate = endpoint ? (await endpointGate?.(sub)) ?? null : null;
+    if (endpoint && !gate) { skipped.push({ vendor, why: `${subTitle(sub)} has no start gate desk can read`, at: null }); continue; }
+    const s = vendorSkip(vendor, sub, { gate, codex: endpoint ? null : codexState(sub) ?? {}, now });
     if (s) { skipped.push({ vendor, ...s }); continue; }
     const label = subTitle(sub);
-    return { pick: vendor === 'go' ? { vendor, sub, label, gate: { ...gate, sub, why: null, kind: null } } : { vendor, sub, label }, skipped };
+    return { pick: endpoint ? { vendor, sub, label, gate: { ...gate, sub, why: null, kind: null } } : { vendor, sub, label }, skipped };
   }
   return { pick: null, skipped };
 }
 // Why `vendor`'s subscription `sub` (fallbackSubscription's) cannot take new coding work, from what was
 // read of it, or null: the walk's one rule, which desk-q and the Desk app's chain (fallback-chain.mjs)
-// read too. With neither `gate` (goStartGate's { why, kind, resetsAt }) nor `codex` (codexState's
-// { unusable, until }) it judges only what needs no reading.   -> { why, at } | null
+// read too. With neither `gate` (an endpoint provider's { why, kind, resetsAt }) nor `codex`
+// (codexState's { unusable, until }) it judges only what needs no reading.   -> { why, at } | null
 export function vendorSkip(vendor, sub, { gate = null, codex = null, now = Date.now() } = {}) {
-  if (!sub) return { why: `no ${KIND_LABEL[vendor === 'go' ? GO : 'codex']} subscription on this computer`, at: null };
+  const kind = vendorKind(vendor);
+  if (!kind) return { why: `${vendor} is not a vendor desk falls back to`, at: null };
+  if (!sub) return { why: `no ${KIND_LABEL[kind]} subscription on this computer`, at: null };
   const label = subTitle(sub);
-  if (vendor === 'go') {
-    if (!isGoModel(sub.model)) return { why: `${label} has ${sub.model ? `${sub.model}, not ${aKind(GO)} model` : 'no model chosen'}`, at: null };
+  if (kind !== 'codex') {
+    if (!servesModel(kind, sub.model)) return { why: `${label} has ${sub.model ? `${sub.model}, not ${aKind(kind)} model` : 'no model chosen'}`, at: null };
     if (gate?.why) return { why: `${label} ${gate.kind === 'limit' ? 'is ' : 'has '}${gate.why}`, at: gate.kind === 'limit' ? iso(gate.resetsAt ?? null) : null };
     return null;
   }
@@ -84,18 +96,18 @@ export function decideChain({ applies, fallback, claude, walk, prev, now = Date.
   let line = null;
   if (active && active !== was) line = `fallback: ${claudeText}: new coding work goes to ${pick.label}${skippedText}`;
   else if (hold && (was || !prev?.hold)) line = `fallback: ${claudeText} and every vendor in the order is full${skippedText}: new work waits, first back ${hold.first_back.vendor}${hold.first_back.at ? ` at ${resetText(Date.parse(hold.first_back.at) / 1000)}` : ''}`;
-  else if (!active && !hold && (was || prev?.hold)) line = `fallback: ${claude ? 'the fallback is off' : 'Claude\'s limit lifted'}: new coding work goes back to Claude${was ? `; workers already running on ${KIND_LABEL[was === 'go' ? GO : 'codex']} finish their stage there` : ''}`;
+  else if (!active && !hold && (was || prev?.hold)) line = `fallback: ${claude ? 'the fallback is off' : 'Claude\'s limit lifted'}: new coding work goes back to Claude${was ? `; workers already running on ${vendorLabel(was)} finish their stage there` : ''}`;
   return { state, chain: pick, line };
 }
 
 // A ticket whose next start the chain takes, while it is active: new coding work only. A resume, a fix
 // try (a Fable escalation's and a cloud one included), a handoff and a round that resumes at a
 // later stage, or work on a PR already open, wait for Claude, except a worker the chain moved off
-// Claude while paused (`login_moved.to` 'go'), which only OpenCode Go takes: a Codex worker only builds
-// from scratch.
+// Claude while paused (`login_moved.to`, the endpoint provider it moved to), which any endpoint provider
+// takes, as each runs it in Claude Code on its endpoint: a Codex worker only builds from scratch.
 //   is   { resume, handoff, fixing, pr, later }: what pass.mjs read of the ticket
 export function chainTakes(chain, t, is) {
   if (!chain || is.resume || is.fixing) return false;
-  if (t?.login_moved?.to === 'go') return chain.vendor === 'go';
+  if (t?.login_moved?.to) return isEndpointVendor(chain.vendor);
   return !is.handoff && !is.later && !is.pr;
 }
