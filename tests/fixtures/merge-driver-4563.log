@@ -1,0 +1,17 @@
+03:56:59Z #4563 its review at 7ef9d4cd1 is the outside reviewer's: 🔐 Review gate (outside-reviewer) passed there, so no desk verdict is needed at that head
+03:56:59Z #4563 green at 7ef9d4cd1 — confirming on the next loop before merging
+03:56:59Z looking again in 60s, as #4563's confirmation hold ends
+03:58:59Z #4563 re-check -> sync try asked of the pass at 7ef9d4cd1: a base merge has fixes to run (§4 Format, or §4 Codegen for a check mapped to codegen), so a worker merges feat/BASE-1-feature in and runs them (the pass's sync try) rather than gh pr update-branch
+03:59:59Z #4563 verdict reused at 7ef9d4cd1, read at 03:58Z: its head, checks and merge state are unchanged — no gate reads
+04:00:02Z #4563 green at 7ef9d4cd1, but feat/BASE-1-feature changed docs/a.md, docs/b.md, docs/c.md and 73 more since its checks ran at fe14dfe4b, and it is not next in order (the sync try asked at its head will not move it (its ticket is stuck there, parked or failed), so it is the person's) — HELD, not updated this loop
+04:01:22Z #4563 green at 7ef9d4cd1, but feat/BASE-1-feature changed docs/a.md, docs/b.md, docs/c.md and 73 more since its checks ran at fe14dfe4b; update already requested at 7ef9d4cd1 — waiting for it
+04:30:19Z #4563 verdict reused at 7ef9d4cd1, read at 04:29Z: its head, checks and merge state are unchanged — no gate reads
+04:47:25Z #4563 green at 7ef9d4cd1, but feat/BASE-1-feature changed docs/a.md, docs/b.md, docs/c.md and 73 more since its checks ran at fe14dfe4b; the update requested at 7ef9d4cd1 is stale (its sync try has not moved the head 45 minutes after the ask) — dropped, and updating again
+04:47:25Z #4563 re-check; its sync try was already asked of the pass at 7ef9d4cd1 — waiting for it
+04:51:27Z #4563 green at 7ef9d4cd1, but feat/BASE-1-feature changed docs/a.md, docs/b.md, docs/c.md and 73 more since its checks ran at fe14dfe4b; update already requested at 7ef9d4cd1 — waiting for it
+05:00:28Z #4563 verdict reused at 7ef9d4cd1, read at 04:59Z: its head, checks and merge state are unchanged — no gate reads
+05:24:21Z #4563 green at 7ef9d4cd1, but feat/BASE-1-feature changed docs/a.md, docs/b.md, docs/c.md and 92 more since its checks ran at fe14dfe4b; update already requested at 7ef9d4cd1 — waiting for it
+05:31:20Z #4563 verdict reused at 7ef9d4cd1, read at 05:30Z: its head, checks and merge state are unchanged — no gate reads
+05:34:22Z #4563 green at 7ef9d4cd1, but feat/BASE-1-feature changed docs/a.md, docs/b.md, docs/c.md and 92 more since its checks ran at fe14dfe4b; the update requested at 7ef9d4cd1 is stale (its sync try has not moved the head 45 minutes after the ask) — dropped, and updating again
+05:34:22Z #4563 re-check; its sync try was already asked of the pass at 7ef9d4cd1 — waiting for it
+05:35:27Z #4563 green at 7ef9d4cd1, but feat/BASE-1-feature changed docs/a.md, docs/b.md, docs/c.md and 92 more since its checks ran at fe14dfe4b; update already requested at 7ef9d4cd1 — waiting for it
