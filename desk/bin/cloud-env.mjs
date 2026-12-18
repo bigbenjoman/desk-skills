@@ -655,9 +655,9 @@ export function cloudLoginsOf(r, L) {
 }
 
 const rowValues = (E, id) => { try { return E.configValues(id) ?? []; } catch { return []; } };
-// The environment id config §3b "Cloud environment" names, which the setup starts pass as --environment,
-// or null where it names none or does not parse.
-const ownEnvId = (E) => { try { return E.cloudEnvironment()?.id ?? null; } catch { return null; } };
+// The environment ids config §3b "Cloud environment" names, one per login, which the setup starts keep
+// to (cloud-worker.mjs environmentArgs), or null where it names none or does not parse.
+const ownEnvId = (E) => { try { const e = E.cloudEnvironment(); return e?.ids?.length ? e.ids : (e?.id ?? null); } catch { return null; } };
 
 async function main(cmd, args) {
   if (cmd === 'script') {
@@ -702,7 +702,7 @@ async function main(cmd, args) {
     const name = `${ghRepo.split('/').pop()}-desk-first-start`;
     const id = ownEnvId(E);
     const envArgs = W.environmentArgs(id, env);
-    console.log(`starting claude --cloud as ${who}${id ? ` in environment ${id}` : ''}`);
+    console.log(`starting claude --cloud as ${who}${id ? ` in environment ${[id].flat().join(' or ')}` : ''}`);
     // In Auto unless config §3b "Cloud sessions start in Auto" is off, as a ticket's session starts.
     const mode = W.cloudStartMode((() => { try { return E.configValue('cloud-auto-mode'); } catch { return null; } })());
     const modeArgs = mode ? ['--permission-mode', mode] : [];
@@ -717,7 +717,7 @@ async function main(cmd, args) {
     if (got.error) {
       console.log(`the start did not finish: ${got.error}`);
       if (got.modeRefused) { console.log(refusedHint); return 1; }
-      if (got.environmentRefused && /^env_/.test(id ?? '')) console.log(`this Claude Code takes only a self-hosted (ccpool_…) id on --environment: save ${id} as the login's default instead (run ${configDir ? `CLAUDE_CONFIG_DIR=${q(configDir)} ` : ''}claude, then /remote-env, and pick it), and desk starts it with no flag`);
+      if (got.environmentRefused && [id].flat().some((x) => /^env_/.test(x ?? ''))) console.log(`this Claude Code takes only a self-hosted (ccpool_…) id on --environment: save ${[id].flat().join(' or ')} (this login's copy) as the login's default instead (run ${configDir ? `CLAUDE_CONFIG_DIR=${q(configDir)} ` : ''}claude, then /remote-env, and pick it), and desk starts it with no flag`);
       console.log(`run it in your own terminal and answer what it asks:\n  ${configDir ? `CLAUDE_CONFIG_DIR=${q(configDir)} ` : ''}claude --cloud ${q(prompt)}${envArgs.map((a) => ` ${q(a)}`).join('')}${modeArgs.map((a) => ` ${a}`).join('')}`);
       return 1;
     }
@@ -795,7 +795,7 @@ export async function cloudRoundTrip({ ctx, label, branch, file, minutes, prompt
   const W = await import('./cloud-worker.mjs');
   const base = (() => { try { return E.configValue('default-branch'); } catch { return null; } })() ?? 'main';
   const got = W.startCloud(prompt(base, ghRepo), { env, name: `${ghRepo.split('/').pop()}-desk-cloud-${label}`, mode: W.CLOUD_AUTO_MODE, flags, environment: ownEnvId(E) });
-  if (got.error) return { error: `the ${label} session did not start${got.environmentRefused ? `: claude --cloud refused --environment ${ownEnvId(E)}, so the pass will keep every ticket on this computer` : ''}: ${got.error}`, url: null, started: null };
+  if (got.error) return { error: `the ${label} session did not start${got.environmentRefused ? `: claude --cloud refused --environment ${[ownEnvId(E)].flat()[0]}, so the pass will keep every ticket on this computer` : ''}: ${got.error}`, url: null, started: null };
   log(`${label} session ${got.url}, as ${who}; waiting up to ${minutes} min for ${branch}`);
   const git = (...a) => spawnSync('git', a, { cwd: root, encoding: 'utf8' });
   const until = Date.now() + minutes * 60_000;

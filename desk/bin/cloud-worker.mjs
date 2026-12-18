@@ -544,16 +544,18 @@ export function savedEnvironment(env = process.env) {
   } catch { return null; }
 }
 // The arguments that keep a cloud start to `environment`, the repo's own environment id (config §3b
-// "Cloud environment"), under login `env`. Claude Code 2.1.352 takes only a self-hosted `ccpool_…` id
+// "Cloud environment"), or its ids, one per login, under login `env`. Claude Code 2.1.352 takes only a self-hosted `ccpool_…` id
 // on --environment and refuses an Anthropic-hosted `env_…` one, which a session reaches only as the
 // login's saved default: so an `env_…` id that is that default starts with no flag, as the default
 // already is that environment. Any other id is passed as `--environment <id>`, so one that is not the
-// default is refused rather than started in whatever environment the login saved.
+// default is refused rather than started in whatever environment the login saved. Of several ids, the
+// one the login saved starts with no flag; with none of them saved, the first is passed.
 //   -> [] | ['--environment', id]
 export function environmentArgs(environment, env = process.env) {
-  if (environment == null || String(environment).trim() === '') return [];
-  const id = String(environment).trim();
-  return CLOUD_ENV_ID.test(id) && savedEnvironment(env) === id ? [] : ['--environment', id];
+  const ids = [environment].flat().map((x) => String(x ?? '').trim()).filter(Boolean);
+  if (!ids.length) return [];
+  const saved = ids.some((id) => CLOUD_ENV_ID.test(id)) ? savedEnvironment(env) : null;
+  return saved && ids.includes(saved) && CLOUD_ENV_ID.test(saved) ? [] : ['--environment', ids[0]];
 }
 
 // Starts one cloud session. `claude --cloud` will not run in print mode, so `script` gives it a
