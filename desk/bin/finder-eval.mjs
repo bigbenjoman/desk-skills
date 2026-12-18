@@ -55,6 +55,7 @@ import { endpointEnv, endpointOf, loadProviders, loginReach, proxyCommand, provi
 import { EFFORTS, readSubs, skillsDir } from './desk-env.mjs';
 import * as logins from './logins.mjs';
 import { keyDenies } from './worker-endpoint.mjs';
+import { splitModel } from './endpoint-subscriptions.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DESK_CODEX = join(HERE, 'desk-codex.mjs');
@@ -400,11 +401,11 @@ export function runFinderEval(o, log = () => {}) {
   // Every endpoint seat's provider entry and key, before any run.
   const seats = o.seats.map((s) => {
     if (s.kind !== 'endpoint') return s;
-    const provider = s.model.slice(0, s.model.indexOf('/'));
+    const { provider, model } = splitModel(s.model);
     const path = o.providers ? resolve(o.providers) : providersPath();
     const providers = loadProviders(path);
     if (!Object.hasOwn(providers, provider)) throw new Error(`refusing to start: seat ${s.label} is on ${provider}, and the providers file ${path} has no entry for it`);
-    const e = endpointOf(providers[provider], provider, s.model.slice(s.model.indexOf('/') + 1), path);
+    const e = endpointOf(providers[provider], provider, model, path);
     if (e.why) throw new Error(`refusing to start: seat ${s.label}: ${e.why}`);
     return { ...s, endpoint: e.endpoint };
   });

@@ -25,6 +25,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { globToRegExp } from './gate.mjs';
+import { splitModel } from './endpoint-subscriptions.mjs';
 
 export const KILL_GRACE_MS = 5000;
 // The model desk codes on with Codex: the bench's implementation runs and a Codex coding worker. Each
@@ -172,7 +173,7 @@ const ENDPOINT = fileURLToPath(new URL('./worker-endpoint.mjs', import.meta.url)
 const REFUSED = /(?:worker-endpoint: )?(refusing to start [^\n]*|could not start the endpoint proxy[^\n]*|could not run [^\n]*)/;
 export async function claudeReviewCall({ prompt, cd = null, model = null, effort = null, deny = [], env = process.env, timeout, go = null, bin = 'claude', node = process.execPath }) {
   const dir = go ? mkdtempSync(join(tmpdir(), 'review-go-')) : null;
-  const args = claudeArgs({ prompt, model: go ? go.model.slice(go.model.indexOf('/') + 1) : model, effort: go ? null : effort, deny });
+  const args = claudeArgs({ prompt, model: go ? splitModel(go.model).model : model, effort: go ? null : effort, deny });
   const call = go
     ? { bin: node, args: [ENDPOINT, 'run', '--ticket', 'review', '--session', randomUUID(), '--model', go.model, '--config-dir', join(dir, 'config'), '--key-file', go.keyFile, '--', bin, ...args] }
     : { bin, args };

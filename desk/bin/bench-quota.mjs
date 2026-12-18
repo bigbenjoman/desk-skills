@@ -27,7 +27,7 @@ import { BENCH_CAP_KEY, BENCH_RESERVE_KEY, benchRunLimitKey, benchSettingError a
 import { loginProbeLog, probeNow, readLoginUsage, usageDir } from './usage-probe.mjs';
 import { loginOf } from './claude-logins.mjs';
 import { cutText } from './cut-text.mjs';
-import { GO, defaultLogin, isGoModel, loginAccount, login as makeLogin } from './logins.mjs';
+import { GO, KIND_LABEL, defaultLogin, isGoModel, loginAccount, login as makeLogin } from './logins.mjs';
 import { splitModel } from './endpoint-subscriptions.mjs';
 import { readCodexUsage } from './codex-usage.mjs';
 import { planFor } from './bench-report.mjs';
@@ -80,7 +80,7 @@ export const metered = (vendor) => vendor === 'claude' || vendor === 'codex';
 // it, and a run's quota record carries it as `onAccount`. `key` stays the login, as the ledger records it.
 //   -> { vendor, label, login, key, account, name } (an OpenCode Go account: { vendor, label, model, key, name })
 export function accountFor(vendor, env = process.env, arm = null) {
-  if (vendor === GO) return { vendor, label: 'OpenCode Go', model: arm?.model ?? null, key: `${GO}:${arm?.model}`, name: `OpenCode Go model ${arm?.model}` };
+  if (vendor === GO) return { vendor, label: KIND_LABEL[GO], model: arm?.model ?? null, key: `${GO}:${arm?.model}`, name: `${KIND_LABEL[GO]} model ${arm?.model}` };
   if (!metered(vendor)) return { vendor, label: vendor, key: vendor, name: `provider ${vendor}` };
   const l = vendor === 'codex'
     ? (env.CODEX_HOME ? makeLogin({ tool: 'codex', name: basename(resolve(env.CODEX_HOME)), folder: env.CODEX_HOME, rule: null, source: 'env' }) : defaultLogin('codex'))

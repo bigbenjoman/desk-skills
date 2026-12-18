@@ -5,17 +5,19 @@
 //   label     its name in full, as lists and messages give it
 //   short     its name where a worker's start is reported (`#6 Go Plus`)
 //   keys      the folder under the desk config root holding one key file per subscription, <name>.key
-//   endpoint  the base URL of its Anthropic-compatible endpoint
+//   endpoint  the base URL of its Anthropic-compatible endpoint, used where the providers file's entry
+//             for the kind gives no base_url (bench-endpoint.mjs endpointOf)
 //
 // DESK_TEST_ENDPOINT_SUBSCRIPTIONS, a JSON array of rows, adds rows after these, read only under a test
-// HOME. This module imports nothing, so any module may read the table.
+// HOME. This module imports only node:os, so any module may read the table.
 import { userInfo } from 'node:os';
 
 export const OPENCODE_GO = Object.freeze({ kind: 'opencode-go', label: 'OpenCode Go', short: 'Go', keys: 'opencode-logins', endpoint: 'https://opencode.ai/inference/go/anthropic' });
 export const ENDPOINT_SUBSCRIPTIONS = Object.freeze([OPENCODE_GO]);
 
 const KIND = /^[a-z0-9][a-z0-9-]*$/;
-const testHome = () => !!process.env.HOME && process.env.HOME !== userInfo().homedir;
+// Whether this process runs under a test's scratch HOME, where test-only overrides are read.
+export const testHome = () => !!process.env.HOME && process.env.HOME !== userInfo().homedir;
 const testRows = () => {
   const raw = testHome() ? process.env.DESK_TEST_ENDPOINT_SUBSCRIPTIONS : null;
   if (!raw) return [];
@@ -39,3 +41,5 @@ export function splitModel(id) {
 }
 // Whether model id `id` is one endpoint subscription kind `kind` serves: its key goes to no other provider.
 export const servesModel = (kind, id) => splitModel(id).provider === kind;
+// Model id `id` as kind `kind`'s endpoint is sent it: without its `<kind>/` where it names that kind, else as given.
+export const withoutProvider = (kind, id) => (servesModel(kind, String(id ?? '')) ? splitModel(String(id)).model : String(id ?? ''));

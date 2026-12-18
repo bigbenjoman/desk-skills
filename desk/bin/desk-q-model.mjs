@@ -263,6 +263,7 @@ import {
   readyWaits,
 } from './desk-q-waits.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
+import { withoutProvider } from './endpoint-subscriptions.mjs';
 import { statusLines as findingsStatus } from './findings-log.mjs';
 import {
   FIX_TRIES_MAX,
@@ -3860,7 +3861,7 @@ function planText(x) {
   return !x.plan ? KIND_LABEL.claude : /^claude\b/i.test(x.plan) ? x.plan : `${KIND_LABEL.claude} ${x.plan}`;
 }
 // A model as the MODEL column names it, without OpenCode Go's prefix.
-export const goShort = (model) => model.replace(`${GO}/`, '');
+export const goShort = (model) => withoutProvider(GO, model);
 // MODEL: the model an OpenCode Go subscription codes with, by OpenCode's own id; n/a for any other.
 const modelRun = (x) => (x.tool !== GO ? ['n/a', GREY] : x.model ? [goShort(x.model), null] : ['not set', GREY]);
 // What messages and the headline call a subscription: its number, plan and account, as

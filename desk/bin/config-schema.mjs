@@ -23,6 +23,7 @@
 
 import { posix } from 'node:path';
 import { behaviourOf } from './behaviours.mjs';
+import { OPENCODE_GO, withoutProvider } from './endpoint-subscriptions.mjs';
 import {
   REGISTRY,
   holdCheckIds,
@@ -437,7 +438,7 @@ export function parseOpencodeGo(items) {
     const words = span.split(/\s+/);
     if (!words.some((w) => w.toLowerCase() === ZERO_RETENTION)) throw bad(span, `has no \`${ZERO_RETENTION}\` mark, so the model may keep what it is sent;`);
     const [named, region, mark] = words;
-    const model = named.replace(/^opencode-go\//, '');
+    const model = withoutProvider(OPENCODE_GO.kind, named);
     if (words.length !== 3 || mark.toLowerCase() !== ZERO_RETENTION || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(model)) throw bad(span, 'is not one model, its region and the mark;');
     if (!GO_REGIONS.includes(region.toLowerCase())) throw bad(span, `has region \`${region}\`, and only ${GO_REGIONS.join(' or ')} is allowed;`);
     return { model, region: region.toLowerCase() };
