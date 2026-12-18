@@ -123,10 +123,13 @@ import {
 } from './desk-q-model.mjs';
 import { badgeOf } from './desk-ui-settings.mjs';
 import {
+  fallbackChain,
+  newestFallbackState,
+} from './fallback-chain.mjs';
+import {
   evaluateGate,
   requiredPasses,
 } from './gate.mjs';
-import { fallbackChain, newestFallbackState } from './fallback-chain.mjs';
 import { failingChecks } from './health.mjs';
 import { pageState } from './levers-refresh.mjs';
 import {

@@ -26,6 +26,7 @@ import {
   sectionsOf,
   shownHold,
 } from '../desk/bin/desk-q-audit.mjs';
+import { addClaim } from '../desk/bin/not-now.mjs';
 import {
   capExceeded,
   effectiveCap,
@@ -33,7 +34,6 @@ import {
   latestLine,
 } from '../desk/bin/pass-metrics.mjs';
 import { decideSlots } from '../desk/bin/pass/eligibility.mjs';
-import { addClaim } from '../desk/bin/not-now.mjs';
 import { FLOWS } from '../desk/bin/promises.mjs';
 import { scratch } from './scratch.mjs';
 import {
