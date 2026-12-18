@@ -55,7 +55,10 @@
 //
 // A broken row records why the flow was due (`due`: the trigger's call, else the `when` conditions it
 // is owed under, else that it is owed on every machine); the hourly watch raises nothing without one.
-import { SCREENSHOT_FILE } from './desk-env.mjs';
+import {
+  BATCHES_DIR,
+  SCREENSHOT_FILE,
+} from './desk-env.mjs';
 import { jiraFor } from './desk-findings.mjs';
 import {
   lock,
@@ -544,12 +547,15 @@ function openCall(t, ctx, since, held = () => null) {
   return excused ?? { at: null, ended };
 }
 
+// A named batch's own log: its name is the first group.
+const BATCH_LOG = new RegExp(`[/\\\\]${BATCHES_DIR}[/\\\\]([^/\\\\]+)[/\\\\][^/\\\\]+$`);
+
 // The words for the machine worker cap set by hand that refused call `c` ({ p, key }) a local slot, else
 // null: the last pass of the batch whose log `p` holds the call (its name under `batches/`, null for the
 // standing batch's own log) was held at that cap, and its hold names the call's ticket (`ctx.capHeld`).
 function capRefused(ctx, c) {
   if (!c?.p || !c.key) return null;
-  try { return ctx.capHeld?.(/\/batches\/([^/]+)\/[^/]+$/.exec(c.p)?.[1] ?? null, c.key) ?? null; } catch { return null; }
+  try { return ctx.capHeld?.(BATCH_LOG.exec(c.p)?.[1] ?? null, c.key) ?? null; } catch { return null; }
 }
 
 // Those words where the cap refused every call trigger `t` logged after `since` (ms, null for any), each
@@ -1061,6 +1067,6 @@ export function liveContext(E) {
     lever: (k) => quiet(() => E.leverOn(k), false),
     // The hand-set cap's words where the last pass of batch `b` (null: the standing batch) was held at it
     // and refused ticket `key` a local slot, else null.
-    capHeld: (b, key) => quiet(() => (queueDir ? handCapRefused(readQueueAt(b == null ? join(queueDir, 'queue.json') : join(queueDir, 'batches', b, 'queue.json'))?.pass?.hold, key) : null), null),
+    capHeld: (b, key) => quiet(() => handCapRefused(readQueueAt(E.batchPaths(E.repoSlug(), b).queue)?.pass?.hold, key), null),
   };
 }

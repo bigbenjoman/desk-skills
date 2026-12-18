@@ -956,7 +956,7 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
     keysOf('worker-resume', 'advanced: DS-1 killed before it finished (exit 137): queued to resume | DS-2 stopped for a planned reboot (asked at 10:00): queued to resume in its own session after the restart'),
     keysOf('capture-try', 'capture try: DS-3 requeued for PR #12 — 1 screenshot(s) not taken: after.png'),
     keysOf('fix-try', 'advanced: fix try 2 of 6 (escalated: rebuild on the base): DS-4 sent for PR #12 — the red check "tests"')], [['DS-1', 'DS-2'], ['DS-1', 'DS-2'], ['DS-3'], ['DS-4']]);
-  // review of PR 2672: the machine cap never gates a cloud start or a send to a live cloud session, so a
+  // The machine cap never gates a cloud start or a send to a live cloud session, so a
   // hold that refused other tickets a slot, and not this call's, leaves the flow broken.
   t('DS-1647 a hold at the cap that does not name the call\'s ticket leaves it broken', [row(holds({ '': atCap('DS-9') })).state, row(holds({ '': atCap() })).state, row(holds({ '': { cause: 'machine', scope: 'machine', detail: 'the machine is at its cap' } })).state], ['never', 'never', 'never']);
   t('DS-1647 nor does a hold that is not the cap, though it names the ticket', row(holds({ '': { cause: 'test-lock', tickets: ['DS-1'] } })).state, 'never');
@@ -973,7 +973,7 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t('DS-1647 until the cap refused that one too, in its own batch', row(holds({ b2: atCap('DS-1'), '': atCap('DS-7') })).state, 'n/a');
   log(null, quiet); log('b2', quiet);
 
-  // review round 2, F1: a per-PR flow is excused by the batch of the call that keeps it broken, never by
+  // A per-PR flow is excused by the batch of the call that keeps it broken, never by
   // the batch of a newer call that settled.
   const fixCall = (key, pr) => `fix try 1 of 6: ${key} requeued for PR #${pr} — review not clean: 1 P0\n`;
   log('a', `== 2026-12-12T21:00:00Z pass: exit 0\n${fixCall('DS-10', 10)}`);
@@ -981,24 +981,28 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   Object.assign(prStates, { 10: 'MERGED', 20: 'OPEN' });
   asked.length = 0;
   const f1 = row(holds({ a: atCap('DS-10', 'DS-20') }), 'fix-try');
-  t('DS-1647 F1 a newer call whose PR merged, in a batch the cap held, does not excuse the open call another batch owes', [f1.state, /^called for 4h ago/.test(f1.why), asked], ['never', true, [['b', 'DS-20']]]);
-  t('DS-1647 F1 the cap that refused the open call\'s own ticket, in its own batch, does', row(holds({ b: atCap('DS-20') }), 'fix-try').state, 'n/a');
+  t('DS-1647a newer call whose PR merged, in a batch the cap held, does not excuse the open call another batch owes', [f1.state, /^called for 4h ago/.test(f1.why), asked], ['never', true, [['b', 'DS-20']]]);
+  t('DS-1647the cap that refused the open call\'s own ticket, in its own batch, does', row(holds({ b: atCap('DS-20') }), 'fix-try').state, 'n/a');
   log('a', `== 2026-12-12T21:00:00Z pass: exit 0\n${fixCall('DS-10', 10)}== 2026-12-12T21:03:00Z pass: exit 0\ndone: DS-10: its fix try 1 of 6 on PR #10 was not spawned, head moved: the try is finished and the ticket done on its PR again\n`);
   prStates[10] = 'OPEN';
-  t('DS-1647 F1 nor does a newer call the pass ended with no worker', row(holds({ a: atCap('DS-10', 'DS-20') }), 'fix-try').state, 'never');
+  t('DS-1647nor does a newer call the pass ended with no worker', row(holds({ a: atCap('DS-10', 'DS-20') }), 'fix-try').state, 'never');
   // Two open calls: the cap accounts for the flow only where it refused each in its own batch.
   log('a', `== 2026-12-12T21:00:00Z pass: exit 0\n${fixCall('DS-10', 10)}`);
   const two = row(holds({ a: atCap('DS-10') }), 'fix-try');
-  t('DS-1647 F1 an open call the cap refused does not hide an older open one it did not, which the row is timed by', [two.state, /^called for 4h ago/.test(two.why)], ['never', true]);
+  t('DS-1647an open call the cap refused does not hide an older open one it did not, which the row is timed by', [two.state, /^called for 4h ago/.test(two.why)], ['never', true]);
   const both = row(holds({ a: atCap('DS-10'), b: atCap('DS-20') }), 'fix-try');
-  t('DS-1647 F1 both refused, each in its own batch, reads n/a from the newest', [both.state, both.why.startsWith(`${words}, and it leaves no slot to start one: called for 3h ago`), both.due], ['n/a', true, undefined]);
-  // F2: a fix try sent to its ticket's live cloud session takes no local slot, so the pass's hold never
+  t('DS-1647both refused, each in its own batch, reads n/a from the newest', [both.state, both.why.startsWith(`${words}, and it leaves no slot to start one: called for 3h ago`), both.due], ['n/a', true, undefined]);
+  // A fix try sent to its ticket's live cloud session takes no local slot, so the pass's hold never
   // names it, whatever the repo's location rows read: it stays broken beside tickets the cap did refuse.
   log('b', quiet);
-  t('DS-1647 F2 a try the pass refused no local slot (one sent to its live cloud session) is a stopped flow, though the cap held its batch', row(holds({ a: atCap('DS-11', 'DS-12') }), 'fix-try').state, 'never');
-  t('DS-1647 F2 the same for a capture try', (() => { log('a', '== 2026-12-12T21:00:00Z pass: exit 0\ncapture try: DS-10 requeued for PR #10 — 1 screenshot(s) not taken: after.png\n'); return [row(holds({ a: atCap('DS-11') }), 'capture-try').state, row(holds({ a: atCap('DS-10') }), 'capture-try').state]; })(), ['never', 'n/a']);
+  t('DS-1647a try the pass refused no local slot (one sent to its live cloud session) is a stopped flow, though the cap held its batch', row(holds({ a: atCap('DS-11', 'DS-12') }), 'fix-try').state, 'never');
+  t('DS-1647the same for a capture try', (() => { log('a', '== 2026-12-12T21:00:00Z pass: exit 0\ncapture try: DS-10 requeued for PR #10 — 1 screenshot(s) not taken: after.png\n'); return [row(holds({ a: atCap('DS-11') }), 'capture-try').state, row(holds({ a: atCap('DS-10') }), 'capture-try').state]; })(), ['never', 'n/a']);
   log('a', quiet);
-  t('DS-1647 a flow that needs no spawn is broken as before, whatever the cap', row(() => words, 'desk-q-audit').state, 'never');
+  // The same owed call, with and without the flow's `spawns` mark: only the mark lets the cap excuse it.
+  log(null, '== 2026-12-12T20:50:00Z pass: exit 0\nadvanced: DS-1 handed off at Stage 4: queued for a fresh session from Stage 4b\n');
+  const noSpawn = { ...flow('handoff-spawn'), spawns: false };
+  t('DS-1647 a flow that needs no spawn is broken as before, whatever the cap', [check([noSpawn], cctx(() => words), at)[0].state, row(() => words).state], ['never', 'n/a']);
+  log(null, quiet);
 }
 
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }
