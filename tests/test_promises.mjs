@@ -441,7 +441,9 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t('DS-1753 merge-on-green: open PRs a review gate or a conflict blocks are n/a naming the newest', [held.state, held.why.startsWith(blocked), held.due], ['n/a', true, undefined]);
   t('DS-1753 merge-on-green: a draft again waits too', on({ 4490: { state: 'MERGED' }, 4492: open('CLEAN', true) }).why.startsWith('PR #4492 is a draft again, so no merge is owed yet: '), true);
   t('DS-1753 merge-on-green: one green PR among blocked ones is still owed, timed by its call', [on({ 4490: open('CLEAN'), 4492: open('BLOCKED') })].map((r) => [r.state, r.due])[0], ['late', '<state>/supervisor.log or <state>/batches/*/supervisor.log /^undrafted: PR #(?<pr>\\d+)/ called for it at 2026-12-06T07:00:00.000Z']);
-  t('DS-1753 merge-on-green: a PR behind its base is still the driver\'s to move', on({ 4490: { state: 'MERGED' }, 4492: open('BEHIND') }).state, 'late');
+  t('DS-1753 merge-on-green: a PR behind its base is still the driver\'s to move under pr-update-branch yes', on({ 4490: { state: 'MERGED' }, 4492: open('BEHIND') }).state, 'late');
+  const parked = check(mflows, { ...ctx, perm: (k) => (k === 'pr-update-branch' ? 'no' : 'yes'), dirs: { ...dirs, state: O }, gh: (args) => ({ 4490: { state: 'MERGED' }, 4492: open('BEHIND') })[args[2]] ?? null })[0];
+  t('DS-1753 merge-on-green: a PR behind its base waits for a person without pr-update-branch', [parked.state, parked.why.startsWith('PR #4492 is not green: it is behind its base and §3 pr-update-branch is not yes')], ['n/a', true]);
   t('DS-1753 a green trigger must name its PR', rowErrors({ ...flow('merge-on-green'), trigger: { kind: 'log', path: '<state>/x.log', pattern: '^undrafted: ', green: true } }), ['merge-on-green: only a log trigger naming its PR waits for it to be green']);
 }
 

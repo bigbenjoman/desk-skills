@@ -43,7 +43,8 @@
 // due (a pass with a free slot), so it is owed from its first call after the last evidence, not its
 // last, and never from a call older than the evidence log's first line read. A `log` trigger naming
 // its PR with `green` calls for a merge: an open PR GitHub reads as a draft, blocked (a required check
-// or review not passed, a review gate waiting on its approval among them) or in conflict is not green,
+// or review not passed, a review gate waiting on its approval among them), in conflict, or behind its base
+// where §3 pr-update-branch is not yes (the driver then leaves it for a person) is not green,
 // so its call waits on that and reads n/a naming it, never a flow that stopped (notGreen).
 // A `file` trigger with `uploaded` is a screenshot: one whose sha256 the tags file beside its
 // folder (upload-batches.mjs) records with an uploaded URL, or as skipped by a finished upload, is
@@ -552,16 +553,19 @@ function openCall(t, ctx, since, held = () => null) {
 }
 
 // GitHub's merge states that keep an open PR from being green, so a merge is not owed while it reads one.
-// BEHIND is not among them: the driver brings the base in (or merges where the base need not be up to
-// date), so a PR left behind is its to move.
+// BEHIND counts only where §3 pr-update-branch is not yes: with it the driver brings the base in (or
+// merges where the base need not be up to date), so a PR left behind is its to move.
 const NOT_GREEN = {
   BLOCKED: 'GitHub reads it blocked: a required check or review has not passed, such as a review gate waiting on its approval',
   DIRTY: 'it is in conflict with its base',
+  BEHIND: 'it is behind its base and §3 pr-update-branch is not yes, so the merge driver leaves it for a person to update',
 };
 
 // The words for why call `c`'s open PR `pr` ({ isDraft, mergeStateStatus }) is not green, else null.
-export function notGreen(c, pr) {
+// `perm` reads a §3 key, as ctx.perm does.
+export function notGreen(c, pr, perm) {
   if (pr?.isDraft) return `PR #${c.pr} is a draft again`;
+  if (pr?.mergeStateStatus === 'BEHIND' && perm('pr-update-branch') === 'yes') return null;
   const why = NOT_GREEN[pr?.mergeStateStatus];
   return why ? `PR #${c.pr} is not green: ${why}` : null;
 }
@@ -719,7 +723,7 @@ function rowsOf(flows, ctx, now) {
       // every open PR is not green yet (notGreen).
       let hold = null;
       if (perPr(f.trigger)) {
-        const open = openCall(f.trigger, ctx, e.at, f.spawns ? (c) => spawnRefused(ctx, c) : f.trigger.green ? notGreen : undefined);
+        const open = openCall(f.trigger, ctx, e.at, f.spawns ? (c) => spawnRefused(ctx, c) : f.trigger.green ? (c, pr) => notGreen(c, pr, ctx.perm) : undefined);
         if (open.error) return { ...base, ...seen, state: 'unread', why: open.error };
         if (open.at == null) {
           const why = open.ended ? 'each try it was called for ended before it started: the pass ended it with no worker, or its PR merged or closed'
