@@ -7,7 +7,7 @@
 // and making them itself with the heartbeat stale or gone.
 import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, statSync, utimesSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -204,6 +204,41 @@ release(); await first; slow.stop();
 // are pinned to and whose reading is 30 minutes old.
 const due = Q.probesDue(Q.loadRepos(FIXED), { now: FIXED }).map((p) => p.login.name);
 t('AC13 the probes due are the ones desk-q would make', due, ['work']);
+// probesDueNow, which the server's loop runs through offThread, gives the same probes when run in a
+// worker thread with this thread's environment.
+const { offThread } = await import(join(BIN, 'desk-ui-offthread.mjs'));
+const dueOff = offThread(pathToFileURL(join(BIN, 'desk-ui-probes.mjs')).href, 'probesDueNow');
+t('probesDueNow, run in a worker thread by offThread, lists the same probes', (await dueOff(FIXED)).map((p) => p.login.name), ['work']);
+// A due login marked signed out gets a sign-in check, a synchronous `claude auth status`, before its probe
+// (usage-probe.mjs probeHeld). The server reads it in a worker thread (probeHeldNow) and hands the answer
+// to the probe, so a Claude CLI slow to start never holds the server's requests (DS-1723 AC3).
+{
+  const U = await import(join(BIN, 'usage-probe.mjs'));
+  const [{ login: work }] = await dueOff(FIXED);
+  const fakeBin = join(T, 'fake-claude-bin');
+  mkdirSync(fakeBin, { recursive: true });
+  writeFileSync(join(fakeBin, 'claude'), '#!/bin/sh\nsleep 0.5\necho \'{"loggedIn":false}\'\n', { mode: 0o755 });
+  mkdirSync(work.dir, { recursive: true });
+  const path = process.env.PATH;
+  process.env.PATH = `${fakeBin}:${path}`;
+  U.noteSignIn(work, { state: 'signed out', why: 'the test' });
+  const onThread = performance.now();
+  const here = U.probeHeld({ login: work, now: FIXED });
+  const tookHere = performance.now() - onThread;
+  let last = performance.now(), gap = 0;
+  const pulse = setInterval(() => { const now = performance.now(); gap = Math.max(gap, now - last); last = now; }, 10);
+  const heldOff = offThread(pathToFileURL(join(BIN, 'desk-ui-probes.mjs')).href, 'probeHeldNow');
+  const off = await heldOff({ login: work, now: FIXED });
+  clearInterval(pulse);
+  t('control: the sign-in check on this thread holds it for the CLI\'s start', [tookHere >= 450, /marked signed out/.test(here?.why ?? '')], [true, true]);
+  // Each check that finds the login signed out writes its mark again, with its own time.
+  t('probeHeldNow holds the login from a worker thread too, and this thread keeps turning meanwhile', [/marked signed out/.test(off?.why ?? ''), gap < 200], [true, true]);
+  const given = performance.now();
+  const r = await U.probe({ login: work, now: FIXED, held: off });
+  t('a probe handed a held answer runs no sign-in check of its own and makes no call', [r, performance.now() - given < 200], [{ ran: false, why: off.why }, true]);
+  process.env.PATH = path;
+  U.noteSignIn(work, { state: 'signed in' });
+}
 
 // ---- AC11, AC12: desk-q's screen with the server's heartbeat fresh, then stale
 const { PassThrough } = await import('node:stream');

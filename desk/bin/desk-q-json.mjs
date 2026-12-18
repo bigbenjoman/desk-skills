@@ -583,7 +583,7 @@ export function usageViewJson(repos, { now = Date.now() } = {}) {
     plan: x.plan ?? null, default: !!x.use?.isDefault, pinned: x.use?.pinned ?? [],
     workers: x.workers == null ? null : x.workers.local + x.workers.cloud, reading: x.reading ?? null, read: inputAge(x.reading?.at, now), limit: x.limit ?? null });
   return envelope('usage', now, { usage: [...u.claude, ...u.codex].map((x) => ({ login: loginLabel(x.login), ...inputAge(x.reading?.at, now) })) },
-    { logins: [...u.claude, ...u.codex].map(login), following: u.following }, usageParts(repos, { now }));
+    { logins: [...u.claude, ...u.codex].map(login), following: u.following }, usageParts(repos, { now, table: u }));
 }
 
 // The subscriptions desk-ui's Usage & costs screen draws, as figures and no clock text: each

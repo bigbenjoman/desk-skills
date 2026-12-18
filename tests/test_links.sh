@@ -10,6 +10,11 @@ export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1
 : > "$GIT_CONFIG_GLOBAL"; git config --global user.email t@example.com; git config --global user.name t
 PASS=0; FAIL=0
 check(){ if eval "$2"; then PASS=$((PASS+1)); echo "ok   $1"; else FAIL=$((FAIL+1)); echo "FAIL $1"; echo "     rc=$rc out: $out"; fi; }
+# --check exits 1 on a missing required tool, so its runs below get claude and a signed-in gh.
+DEPS="$T/deps-bin"; mkdir -p "$DEPS"
+printf '#!/bin/sh\nexit 0\n' > "$DEPS/claude"
+printf '#!/bin/sh\necho "  - Token scopes: '"'"'repo'"'"', '"'"'workflow'"'"'"\n' > "$DEPS/gh"
+chmod +x "$DEPS/claude" "$DEPS/gh"
 
 # A scratch desk-skills tree: one desk skill, one vendored skill, a single-skill checkout and a
 # checkout with two sub-skills. skills-upstream finds its tree from its own path, so it is copied in.
@@ -48,7 +53,7 @@ U links
 check "missing vendored link: exit 1, named, fix given" '[ $rc -eq 1 ] && [[ "$out" == *"UNLINKED ~/.claude/skills/vend does not exist (vendor)"* ]] && [[ "$out" == *"fix: ln -sfn ~/.agents/skills/vend ~/.claude/skills/vend"* ]] && [[ "$out" == *"4 reachable"*"1 not"* ]]'
 U verify
 check "verify fails on the missing link too" '[ $rc -ne 0 ] && [[ "$out" == *"UNLINKED ~/.claude/skills/vend"* ]]'
-out=$(cd "$R" && ./install.sh --check 2>&1); rc=$?
+out=$(cd "$R" && PATH="$DEPS:$PATH" ./install.sh --check 2>&1); rc=$?
 check "install.sh --check WARNs with the fix, still exit 0" '[ $rc -eq 0 ] && [[ "$out" == *"WARN  5 skills: 4 reachable"* ]] && [[ "$out" == *"fix: ln -sfn ~/.agents/skills/vend"* ]]'
 eval "$(printf '%s\n' "$out" | grep -o 'ln -sfn ~/.agents/skills/vend ~/.claude/skills/vend' | sed "s|~|$HOME|g")"
 U links
@@ -222,7 +227,7 @@ rm "$C"; ln -s "$T/nowhere" "$C"
 U links
 check "broken ~/.claude/skills link: every skill unreachable, exit 1" '[ $rc -eq 1 ] && [[ "$out" == *"is a broken link"* ]] && [[ "$out" == *"0 reachable"*"5 not"* ]]'
 rm "$C"
-out=$(cd "$R" && ./install.sh --check 2>&1); rc=$?
+out=$(cd "$R" && PATH="$DEPS:$PATH" ./install.sh --check 2>&1); rc=$?
 check "fresh machine --check: not created yet, not a broken link" '[ $rc -eq 0 ] && [[ "$out" == *"not created yet"* ]] && [[ "$out" == *"./install.sh (it creates it)"* ]] && [[ "$out" != *"broken link"* ]]'
 
 rm -rf "$T"

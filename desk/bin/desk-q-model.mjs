@@ -4165,10 +4165,10 @@ function addPanel(a, w) {
 // line (`fallback`, fallbackChain's; desk-q-fallback.mjs) and the repos; then with one login per tool an offer to add one,
 // with accounts pinned the account lines, a note per login desk won't use and for logins with no reading, and when they were
 // read. While a login is being added (`adding`), its row waits, unused, and the foot says how to sign it in; while the order
-// editor is open (`order`) it is the head. `following` names the repos on the Claude default; `defaults` is each role's
-// default row's `sub` (loginRow), null with none. `selected` is the selected row's id. `refused` ({ id, text }) is why c or r could not use a row.
-function usageParts(repos, { now = Date.now(), width = null, checked = null, adding = null, picking = null, drop = null, menu = null, refused = null, selected = null, fallback = null, order = null } = {}) {
-  const u = usageTable(repos, now, checked, adding ? [adding.login.dir, adding.first?.next.dir].filter(Boolean) : []);
+// editor is open (`order`) it is the head. `following` names the repos on the Claude default; `defaults` is each role's default
+// row's `sub` (loginRow), null with none. `selected` is the selected row's id. `refused` ({ id, text }) is why c or r could not use a row. `table`: usageTable(repos, now) already built (usageViewJson).
+function usageParts(repos, { now = Date.now(), width = null, checked = null, adding = null, picking = null, drop = null, menu = null, refused = null, selected = null, fallback = null, order = null, table = null } = {}) {
+  const u = table && !checked && !adding ? table : usageTable(repos, now, checked, adding ? [adding.login.dir, adding.first?.next.dir].filter(Boolean) : []);
   const t = { ...u, claude: u.claude.filter((x) => !isAdding(adding, x)), codex: u.codex.filter((x) => !isAdding(adding, x)), all: u.all.filter((x) => !isAdding(adding, x)) };
   const w = width ?? 104;
   const cols = usageCols(width);
