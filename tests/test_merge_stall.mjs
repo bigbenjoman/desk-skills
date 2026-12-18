@@ -127,6 +127,11 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
     why({ heldBy: () => 'available memory holds new workers' }), 'N-1 (Stage 0), N-2 (Stage 3), N-3 (Stage 4b) hold the slots; available memory holds new workers');
   t('DS-1555 AC2 with a slot free, what else holds it is named', why({ holders: [], heldBy: () => 'available memory holds new workers' }), 'available memory holds new workers');
   t('DS-1555 AC2 and with nothing known to hold it, the line says only that it did not start', why({ holders: [] }), 'this pass did not start it');
+  const busy = 'its branch fix/DS-1 is 72 commit(s) ahead of origin/fix/DS-1, not pushed';
+  t('DS-1686 AC2 passed over for its worktree, the line names the worktree and not the tickets in the slots',
+    why({ busyBy: (x) => (x.key === 'DS-1' ? busy : null) }), `its worktree is in use (${busy})`);
+  t('DS-1686 AC2 a hold on every spawn besides is still named', why({ busyBy: () => busy, heldBy: () => 'available memory holds new workers' }),
+    `its worktree is in use (${busy}); available memory holds new workers`);
 }
 // ---- AC2: result.pr on a done ticket --------------------------------------------------------------
 {
