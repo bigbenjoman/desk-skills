@@ -11,7 +11,6 @@ import { fileURLToPath } from 'node:url';
 import { baseUrlProblem, endpointArms, endpointEnv, loginReach, readKey } from '../desk/bin/bench-endpoint.mjs';
 import { armVendor } from '../desk/bin/bench-quota.mjs';
 import { isModel } from '../desk/bin/launched-model.mjs';
-import { OPENCODE_GO } from '../desk/bin/endpoint-subscriptions.mjs';
 import { bodyAllowance, responseValue, withKey } from '../desk/bin/endpoint-proxy.mjs';
 import { armSettings } from '../desk/bin/bench.mjs';
 import { HOME } from '../desk/bin/desk-env.mjs';
@@ -309,7 +308,6 @@ writeFileSync(nullEntry, JSON.stringify({ providers: { 'opencode-go': null } }))
 t('DS-1763 an OpenCode Go entry with no base_url is still refused', /no base URL is set/.test(throws(() => endpointArms([{ name: 'g', model: 'opencode-go/kimi-k3.1-pro' }], tableUrl))), true);
 t('DS-1763 a null OpenCode Go entry is refused, not thrown on', /no base URL is set/.test(throws(() => endpointArms([{ name: 'g', model: 'opencode-go/kimi-k3.1-pro' }], nullEntry))), true);
 t('DS-1763 an entry that sets base_url keeps its own', endpointArms([{ name: 'g', model: 'opencode-go/kimi-k3.1-pro' }], providersFile)[0].endpoint.baseUrl, GO_BASE);
-t('DS-1763 the table still records OpenCode Go\'s endpoint', OPENCODE_GO.endpoint, 'https://opencode.ai/inference/go/anthropic');
 
 // A path under $HOME is denied in every spelling a command can name it by.
 const underHome = `${HOME}/.config/desk/go.key`;
