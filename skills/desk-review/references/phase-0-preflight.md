@@ -40,6 +40,10 @@ workers deny it, and it is the pattern that posts to the wrong PR when a placeho
   node <desk bin>/codex-exec.mjs review "Reply with exactly: CODEX_OK"
   ```
 
+  `<desk bin>` is the desk scripts folder, resolved before you run it: `desk/bin` under the plugin
+  root (SKILL.md's *Plugin root* line) when it reads as a path, else `desk/bin` under `~/.claude`,
+  written out.
+
   Exit 0 with `CODEX_OK` is usable. `codex login status` proves nothing: it reports logged in on a
   seat that is out of usage. Non-zero names the cause (a usage reset date, `at capacity`). **No
   output at all** in a worker means the harness denied a mis-shaped call.
