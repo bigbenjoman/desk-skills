@@ -17,6 +17,7 @@ import {
   readSubscriptions,
   toolLogins,
 } from './logins.mjs';
+import { logListing } from './log-listings.mjs';
 import { spawnSync } from 'node:child_process';
 import {
   appendFileSync,
@@ -25,9 +26,7 @@ import {
   openSync,
   readFileSync,
   readSync,
-  readdirSync,
   realpathSync,
-  statSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import {
@@ -105,32 +104,24 @@ export function logText(path, size, whole = false) {
   } catch { return ''; } finally { if (fd !== undefined) closeSync(fd); }
 }
 
-// A log's reading, kept while its size and modified time hold, for the PARSED_MAX logs read last.
+// A log's reading, kept while its size, modified time and inode hold, for the PARSED_MAX logs read last.
 const parsed = new Map();
 const PARSED_MAX = 512;
 function readingIn(path, st) {
   const had = parsed.get(path);
-  if (had && had.size === st.size && had.mtimeMs === st.mtimeMs) return had.reading;
+  if (had && had.size === st.size && had.mtimeMs === st.mtimeMs && had.ino === st.ino) return had.reading;
   let reading = lastReading(logText(path, st.size), st.mtimeMs);
   if (!reading && !path.endsWith('.zst') && st.size > TAIL_BYTES) reading = lastReading(logText(path, st.size, true), st.mtimeMs);
   parsed.delete(path);
   if (parsed.size >= PARSED_MAX) parsed.delete(parsed.keys().next().value);
-  parsed.set(path, { size: st.size, mtimeMs: st.mtimeMs, reading });
+  parsed.set(path, { size: st.size, mtimeMs: st.mtimeMs, ino: st.ino, reading });
   return reading;
 }
 
 // Every session log under a Codex login's folder, plain or compressed, with its stat.
 //   -> [{ path, st }], or null when the login has no sessions folder
 export function rolloutLogs(codexDir) {
-  const root = join(codexDir, 'sessions');
-  let names;
-  try { names = readdirSync(root, { recursive: true }).map(String).filter((n) => ROLLOUT.test(n)); } catch { return null; }
-  const logs = [];
-  for (const name of names) {
-    const path = join(root, name);
-    try { const st = statSync(path); if (st.isFile()) logs.push({ path, st }); } catch { /* gone */ }
-  }
-  return logs;
+  return logListing(join(codexDir, 'sessions'), { recursive: true })?.filter(({ path }) => ROLLOUT.test(path)) ?? null;
 }
 
 const same = (a, b) => { if (a === b) return true; try { return realpathSync(a) === realpathSync(b); } catch { return false; } };
