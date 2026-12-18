@@ -116,7 +116,7 @@ mkdirSync(join(W, 'exits'), { recursive: true });
 const wrap = (key, nproc) => {
   const env = { ...process.env, DESK_WORKER_PID_FILE: join(W, `${key}.pid`), DESK_WORKER_NPROC: String(nproc), DESK_TOKEN_LOG_MJS: '/nonexistent', DESK_STOP_MJS: '/nonexistent',
     DESK_EXIT_KEY: key, DESK_EXIT_SID: `s-${key}`, DESK_WORKER_LOG: join(W, `${key}.log`), DESK_EXIT_FILE: join(W, `${key}.exit.json`), DESK_EXITS_DIR: join(W, 'exits') };
-  const r = spawnSync('bash', ['-c', script, 'desk-worker', 'sh', '-c', 'echo "limit=$(ulimit -u) pid=$PPID"'], { encoding: 'utf8', env });
+  const r = spawnSync('bash', ['-c', script, 'desk-worker', 'bash', '-c', 'echo "limit=$(ulimit -u) pid=$PPID"'], { encoding: 'utf8', env });
   return { out: r.stdout.split('\n').filter(Boolean), pid: existsSync(env.DESK_WORKER_PID_FILE) ? readFileSync(env.DESK_WORKER_PID_FILE, 'utf8').trim() : null };
 };
 // The cap counts every process the user runs (every thread on Linux), so it sits well above this
