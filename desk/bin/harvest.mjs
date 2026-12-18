@@ -2,14 +2,34 @@
 // Read a worker's stream-json log and print what the orchestrator needs: the
 // AUTOPILOT_* markers and the final result. Never print the whole log — that is
 // how the orchestrator's context stops being O(1).
-import { existsSync, readFileSync, realpathSync, readdirSync, mkdirSync, openSync, closeSync, statSync, writeFileSync, constants } from 'node:fs';
-import { join } from 'node:path';
-import { gunzipSync } from 'node:zlib';
-import { fileURLToPath } from 'node:url';
-import { clipText, cutText } from './cut-text.mjs';
-import { resultsIn, toolResults } from './log-tool-calls.mjs';
-import { markedLines, tailBytes } from './marked-lines.mjs';
+import {
+  clipText,
+  cutText,
+} from './cut-text.mjs';
+import {
+  resultsIn,
+  toolResults,
+} from './log-tool-calls.mjs';
+import {
+  markedLines,
+  tailBytes,
+} from './marked-lines.mjs';
 import { parsedFile } from './parse-cache.mjs';
+import {
+  closeSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { gunzipSync } from 'node:zlib';
 
 // A desk-review round's results file, as a worker leaves it at its worktree root (desk-review's core,
 // *The verdict*): kept past the worker's session under <state>/reviews/<KEY>/, by the pass once the

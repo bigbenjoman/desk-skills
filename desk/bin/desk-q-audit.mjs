@@ -47,9 +47,9 @@ import {
   parseFinding,
 } from './findings-log.mjs';
 import {
+  STAGE_TAIL,
   endedNormally,
   logStage,
-  STAGE_TAIL,
   tailText,
 } from './harvest.mjs';
 import { capExceeded } from './pass-metrics.mjs';

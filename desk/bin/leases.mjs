@@ -42,18 +42,81 @@
 // through desk-env's top-level await never settles (node exits 13). What it needs from desk-env
 // (machineValue, testLockSlots, lightLockSlots, psRows) is passed in as `env`: desk-env passes its own, and this
 // file's CLI imports desk-env itself.
-import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, statSync, unlinkSync } from 'node:fs';
+import {
+  LOCK_OF,
+  liveAdmits,
+  liveWaiters,
+  lockWaitingDir,
+  poolRows,
+  readLedger,
+  startStamp,
+} from './admit-ledger.mjs';
+import { freshRead } from './build-memo.mjs';
+import {
+  alive,
+  lock,
+  sleepSync,
+  unlock,
+  writeJsonAtomic,
+} from './dir-lock.mjs';
+import {
+  DEFAULT_LEASE_MODE,
+  LEASE_KINDS,
+  LOCK_DURABLE_KEY,
+  LOCK_EXIT_KEY,
+  LOCK_HANDOFF_KEY,
+  LOCK_HANDOFF_MIN,
+  LOCK_ORDER_KEY,
+  LOCK_PASS_LIMIT,
+  LOCK_PASS_LIMIT_KEY,
+  LOCK_REPAIR_LANE_KEY,
+  LOCK_STANDING_CAP_KEY,
+  LOCK_STANDING_CAP_MIN,
+  admissionRows,
+  leaseKindsLine,
+  leaseKindsProblem,
+  lockDurableOn,
+  lockExitMode,
+  lockOrderMode,
+  lockRepairLaneMode,
+  olderWaitersProblem,
+  parseLeaseKinds,
+  parseMeminfo,
+  profileValue,
+  slotNamed,
+} from './machine.mjs';
+import {
+  borrow,
+  giveBack,
+} from './marked-lines.mjs';
+import {
+  cacheRound,
+  parsedFile,
+} from './parse-cache.mjs';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  readdirSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, join } from 'node:path';
+import {
+  basename,
+  join,
+} from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { alive, lock, sleepSync, unlock, writeJsonAtomic } from './dir-lock.mjs';
-import { DEFAULT_LEASE_MODE, LEASE_KINDS, LOCK_DURABLE_KEY, LOCK_EXIT_KEY, LOCK_HANDOFF_KEY, LOCK_HANDOFF_MIN, LOCK_ORDER_KEY, LOCK_PASS_LIMIT, LOCK_PASS_LIMIT_KEY, LOCK_REPAIR_LANE_KEY, LOCK_STANDING_CAP_KEY, LOCK_STANDING_CAP_MIN, admissionRows, leaseKindsLine, leaseKindsProblem, lockDurableOn, lockExitMode, lockOrderMode, lockRepairLaneMode, olderWaitersProblem, parseLeaseKinds, parseMeminfo, profileValue, slotNamed } from './machine.mjs';
-import { LOCK_OF, liveAdmits, liveWaiters, lockWaitingDir, poolRows, readLedger, startStamp } from './admit-ledger.mjs';
-import { cacheRound, parsedFile } from './parse-cache.mjs';
-import { freshRead } from './build-memo.mjs';
-import { borrow, giveBack } from './marked-lines.mjs';
 
 const HOME = process.env.HOME || homedir();
 const expandHome = (p) => p.replace(/^~(?=\/|$)/, HOME);

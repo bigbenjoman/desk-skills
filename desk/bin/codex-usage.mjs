@@ -17,7 +17,10 @@ import {
   readSubscriptions,
   toolLogins,
 } from './logins.mjs';
-import { markedLines, tailBytes } from './marked-lines.mjs';
+import {
+  markedLines,
+  tailBytes,
+} from './marked-lines.mjs';
 import { spawnSync } from 'node:child_process';
 import {
   appendFileSync,

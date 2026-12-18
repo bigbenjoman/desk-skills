@@ -17,7 +17,10 @@ import { logLoginDir } from './claude-logins.mjs';
 import * as E from './desk-env.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { readLogFile } from './harvest.mjs';
-import { markedLines, tailBytes } from './marked-lines.mjs';
+import {
+  markedLines,
+  tailBytes,
+} from './marked-lines.mjs';
 import { usageDir } from './usage-files.mjs';
 import { resetText } from './usage-limit.mjs';
 import {

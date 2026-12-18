@@ -1,14 +1,20 @@
 // The running tickets whose start never came up (DS-1553), read from disk and the process table: the
 // rule is pass/shared.mjs neverStarted. queue.mjs requeue asks it of one ticket, and the pass and
 // desk-q of every other queue, so the slot counts (borrow.mjs runningIn) leave such a record out.
+import { batchPaths } from './desk-env.mjs';
+import {
+  fileHolder,
+  filePid,
+} from './dir-lock.mjs';
+import { lineChunks } from './marked-lines.mjs';
+import { neverStarted } from './pass/shared.mjs';
+import { workerWrote } from './worker-cost.mjs';
+import {
+  processRows,
+  workerProcs,
+} from './worker-stop.mjs';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { batchPaths } from './desk-env.mjs';
-import { fileHolder, filePid } from './dir-lock.mjs';
-import { lineChunks } from './marked-lines.mjs';
-import { processRows, workerProcs } from './worker-stop.mjs';
-import { workerWrote } from './worker-cost.mjs';
-import { neverStarted } from './pass/shared.mjs';
 
 // How many processes run session `sid`, or null where the process table cannot be read.
 export function sessionProcs(sid, rows = processRows) {
