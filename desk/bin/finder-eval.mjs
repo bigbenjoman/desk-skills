@@ -84,7 +84,8 @@ export function parseSeat(spec) {
   const [, seat, model, named] = m;
   if (!FINDER_SEATS.includes(seat)) throw new Error(`seat ${spec}: ${seat} is not a finder seat (${FINDER_SEATS.join(', ')}, or codex)`);
   if (named && !EFFORTS.includes(named)) throw new Error(`seat ${spec}: unknown effort ${named} (${EFFORTS.join(', ')})`);
-  const kind = model.includes('/') ? 'endpoint' : 'claude';
+  if (model.startsWith('/')) throw new Error(`seat ${spec}: ${model} names no provider before its slash (<provider>/<model>)`);
+  const kind = splitModel(model).provider ? 'endpoint' : 'claude';
   const effort = named ?? (kind === 'claude' ? DEFAULT_EFFORT : null);
   return { label: `${seat}@${model}:${effort ?? 'none'}`, kind, seat, model, effort };
 }

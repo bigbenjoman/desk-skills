@@ -8,9 +8,7 @@
 //   {"providers": {"opencode-go": {"base_url": "https://opencode.ai/inference/go/anthropic",
 //                                  "key_file": "~/.config/desk/opencode-go.key",
 //                                  "headers": {"<name>": "<value>"}, "session_header": "x-opencode-session"}}}
-// A relative key_file is relative to the providers file. An endpoint subscription kind's entry
-// (endpoint-subscriptions.mjs, opencode-go among them) may leave out base_url to take its row's endpoint.
-// `session_header`, when set, is sent with one
+// A relative key_file is relative to the providers file. `session_header`, when set, is sent with one
 // new id per run. Claude runs on that endpoint with the model after the first slash, and never with a Claude
 // login: every credential and setting that could reach one is dropped from its environment and
 // CLAUDE_CONFIG_DIR is a fresh empty folder, which is checked again just before claude starts.
@@ -31,7 +29,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { armEnv, runClaude } from './bench.mjs';
 import { GO, armVendor, metered } from './bench-quota.mjs';
-import { endpointRow, splitModel } from './endpoint-subscriptions.mjs';
+import { splitModel } from './endpoint-subscriptions.mjs';
 import { expandHome } from './desk-env.mjs';
 import { readKey } from './logins.mjs';
 import { providersPath } from './usage-files.mjs';
@@ -99,11 +97,10 @@ export function loadProviders(path) {
   return t.providers;
 }
 
-// One provider entry, checked, its key file included. An entry for an endpoint subscription kind that
-// gives no base_url takes its row's endpoint (endpoint-subscriptions.mjs).  -> { endpoint } | { why }
+// One provider entry, checked, its key file included.  -> { endpoint } | { why }
 export function endpointOf(entry, provider, model, path) {
   const where = `the providers file's ${provider} entry`;
-  const baseUrl = entry?.base_url ?? endpointRow(provider)?.endpoint;
+  const baseUrl = entry?.base_url;
   const base = baseUrlProblem(baseUrl);
   if (base) return { why: `${where}: ${base}` };
   if (typeof entry.key_file !== 'string' || !entry.key_file.trim()) return { why: `${where} names no key_file` };

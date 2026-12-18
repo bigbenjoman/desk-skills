@@ -300,13 +300,16 @@ t('DS-1763 AC2 the provider spent is the text before the first slash', armVendor
 t('DS-1763 AC2 the model sent is the rest, its own slash kept', `${nestedArm.endpoint.provider} ${nestedArm.endpoint.model}`, 'test-provider zai/glm-5.3');
 t('DS-1763 AC2 its session naming the model sent is proven on it', isModel('test-provider/zai/glm-5.3', 'zai/glm-5.3'), true);
 t('DS-1763 AC2 and not on a model of the same name from another provider', isModel('test-provider/zai/glm-5.3', 'glm-5.3'), false);
-// An OpenCode Go entry with no base_url takes the endpoint from the table of endpoint subscriptions;
-// one that sets it keeps its own, and a provider with no row there is still refused without one.
+// The table's endpoint is not a fallback: an OpenCode Go entry with no base_url, or a null one, is
+// still refused as before, and one that sets it keeps its own.
 const tableUrl = join(dir, 'providers-table-url.json');
-writeFileSync(tableUrl, JSON.stringify({ providers: { 'opencode-go': { key_file: keyFile }, other: { key_file: keyFile } } }));
-t('DS-1763 an OpenCode Go entry with no base_url takes the table\'s endpoint', endpointArms([{ name: 'g', model: 'opencode-go/kimi-k3.1-pro' }], tableUrl)[0].endpoint.baseUrl, OPENCODE_GO.endpoint);
+writeFileSync(tableUrl, JSON.stringify({ providers: { 'opencode-go': { key_file: keyFile } } }));
+const nullEntry = join(dir, 'providers-null-entry.json');
+writeFileSync(nullEntry, JSON.stringify({ providers: { 'opencode-go': null } }));
+t('DS-1763 an OpenCode Go entry with no base_url is still refused', /no base URL is set/.test(throws(() => endpointArms([{ name: 'g', model: 'opencode-go/kimi-k3.1-pro' }], tableUrl))), true);
+t('DS-1763 a null OpenCode Go entry is refused, not thrown on', /no base URL is set/.test(throws(() => endpointArms([{ name: 'g', model: 'opencode-go/kimi-k3.1-pro' }], nullEntry))), true);
 t('DS-1763 an entry that sets base_url keeps its own', endpointArms([{ name: 'g', model: 'opencode-go/kimi-k3.1-pro' }], providersFile)[0].endpoint.baseUrl, GO_BASE);
-t('DS-1763 a provider with no table row and no base_url is refused', /no base URL is set/.test(throws(() => endpointArms([{ name: 'o', model: 'other/m' }], tableUrl))), true);
+t('DS-1763 the table still records OpenCode Go\'s endpoint', OPENCODE_GO.endpoint, 'https://opencode.ai/inference/go/anthropic');
 
 // A path under $HOME is denied in every spelling a command can name it by.
 const underHome = `${HOME}/.config/desk/go.key`;

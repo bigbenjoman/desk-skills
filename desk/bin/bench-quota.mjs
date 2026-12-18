@@ -507,7 +507,7 @@ export function settleGo({ ledger = ledgerPath(), run, usd: dollars, why = '', n
   const exact = open.filter((e) => e.id === run);
   const hits = exact.length ? exact : open.filter((e) => run && e.id.includes(run));
   if (hits.length !== 1) {
-    const which = hits.length ? `${hits.length} unsettled OpenCode Go runs match` : 'no unsettled OpenCode Go run matches';
+    const which = hits.length ? `${hits.length} unsettled ${KIND_LABEL[GO]} runs match` : `no unsettled ${KIND_LABEL[GO]} run matches`;
     return { why: `${which} ${JSON.stringify(run ?? '')}${open.length ? `; unsettled: ${open.map((e) => e.id).join(', ')}` : ''}` };
   }
   const { why: was, ...e } = hits[0];

@@ -42,6 +42,8 @@ export const TOOLS = Object.freeze(['claude', 'codex']);
 export const GO = OPENCODE_GO.kind;
 export const KINDS = Object.freeze([...TOOLS, ...ENDPOINTS.map((r) => r.kind)]);
 export const KIND_LABEL = Object.freeze({ claude: 'Claude', codex: 'Codex', ...Object.fromEntries(ENDPOINTS.map((r) => [r.kind, r.label])) });
+// A kind's label after its article, as a sentence gives it: `an OpenCode Go`.
+export const aKind = (kind) => `${/^[aeiou]/i.test(KIND_LABEL[kind]) ? 'an' : 'a'} ${KIND_LABEL[kind]}`;
 // The kinds desk can code and review on today; a kind joins its list once its runner has merged.
 export const CODES_ON = Object.freeze(['claude', 'codex', GO]);
 export const REVIEWS_ON = Object.freeze(['codex', 'claude', GO]);
@@ -451,7 +453,7 @@ export function renderSubscriptions(logins, removed = [], { go = [], repos = [],
     'each keeping the previous copy as subscriptions.md.bak, and a migration keeps a dated copy;',
     '`desk-env logins check` confirms each is signed in. No token or credential is kept here.',
     ...(pinned ? ['Account is the Claude account a folder belongs to: desk uses the folder only while it is signed in to that account.'] : []),
-    ...ENDPOINTS.filter((r) => go.some((g) => g.tool === r.kind)).map((r) => `An \`${r.kind}\` row is ${/^[aeiou]/i.test(r.label) ? 'an' : 'a'} ${r.label} subscription: its Folder is the file holding its API key, which desk never shows.`),
+    ...ENDPOINTS.filter((r) => go.some((g) => g.tool === r.kind)).map((r) => `An \`${r.kind}\` row is ${aKind(r.kind)} subscription: its Folder is the file holding its API key, which desk never shows.`),
     ...(go.length ? ['One marked `default` is the coding default in place of the Claude default (`desk-env subscription default coding <n>`).'] : []),
     '',
     ...(pinned ? ['| Tool | Name | Folder | Account | Rule |', '|---|---|---|---|---|'] : ['| Tool | Name | Folder | Rule |', '|---|---|---|---|']),
@@ -1333,7 +1335,7 @@ export function goNameWhy(subs, name, kind = GO) {
   const own = (subs.go ?? []).filter((g) => g.tool === kind);
   const low = String(name).toLowerCase(), dir = keyPath(kind, name).toLowerCase();
   const same = own.find((g) => g.name.toLowerCase() === low);
-  if (same) return `there is already ${/^[aeiou]/i.test(KIND_LABEL[kind]) ? 'an' : 'a'} ${KIND_LABEL[kind]} subscription named ${same.name}`;
+  if (same) return `there is already ${aKind(kind)} subscription named ${same.name}`;
   if ((subs.go ?? []).some((g) => g.dir.toLowerCase() === dir)) return `another ${KIND_LABEL[kind]} subscription already reads ${tilde(keyPath(kind, name))}`;
   return null;
 }
