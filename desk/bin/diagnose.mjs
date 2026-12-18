@@ -53,37 +53,50 @@ const failsOf = (f) => (f.kind === 'review' ? [] : (f.fails ?? []).filter((x) =>
 }));
 const suitesOf = (f) => [...new Set(failsOf(f).flatMap((x) => x.suites))];
 const squash = (s) => String(s).replace(/\s+/g, ' ').trim();
+// The files a check's closing `failed suites:` list names.
+const listed = (x) => x.lines.flatMap((l, i) => (x.lineSuites[i] === null ? SUITE_LIST.exec(l)?.[1].split(/\s+/).filter(Boolean) ?? [] : []));
 // The file each heading a check's lines sit under stands for: tests/run.sh heads a suite with its `suite:`
 // label but lists its file in `failed suites:`, both in the order it reports the failed suites. Paired
-// only where the counts agree. -> Map label -> file
+// only where the counts agree: a suite it fails with no FAIL line (a non-zero exit, no checks run) is
+// listed with no heading here, and then nothing says which file a heading stands for. -> Map label -> file
 const filesOf = (x) => {
   const heads = [...new Set(x.lineSuites.filter(Boolean))];
-  const files = x.lines.filter((_, i) => x.lineSuites[i] === null).flatMap((l) => SUITE_LIST.exec(l)?.[1].split(/\s+/).filter(Boolean) ?? []);
+  const files = listed(x);
   return new Map(heads.length === files.length ? heads.map((h, i) => [h, files[i]]) : []);
 };
-// The FAIL lines diagnosis `text` may quote: those of the suite it names in the checks failing it, by
-// heading or the file it stands for (filesOf); all their test lines where no line is that suite's; else
-// their closing `failed suites:` list. Where it names no failing suite, any check's test lines, else its
-// list. [] where the try has none.
+// The test lines of check `x` known to be suite `named`'s: those under it, by heading or by the file its
+// heading stands for (filesOf). A line whose suite the record does not say is the named suite's only
+// where the check failed one suite (one name in all, or one file in its closing list), as it can then
+// be no other's. A line nothing ties to the named suite is never its: one of another suite's must not
+// ground the diagnosis.
+const linesOf = (x, named) => {
+  const file = filesOf(x);
+  const fits = (s) => sameSuite(named, s) || (file.has(s) && sameSuite(named, file.get(s)));
+  const one = x.suites.length === 1 || new Set(listed(x)).size === 1;
+  return x.lines.filter((_, i) => (x.lineSuites[i] === undefined ? one : x.lineSuites[i] !== null && fits(x.lineSuites[i])));
+};
+// The FAIL lines diagnosis `text` may quote: in each check failing the suite it names, the test lines
+// known to be that suite's (linesOf), else, where none is, the check's closing `failed suites:` list,
+// the one line left that names it. Where it names no failing suite, any check's test lines, else its
+// list. null where the try carries no FAIL line for it; [] where it carries some and none may be quoted.
 const failLinesFor = (f, text) => {
   const { named } = namedSuite(f, text);
-  const of = failsOf(f).filter((x) => x.lines.length);
-  const own = of.filter((x) => named && x.suites.some((s) => sameSuite(named, s)));
-  return (own.length ? own : of).flatMap((x) => {
-    const file = filesOf(x);
-    const fits = (s) => sameSuite(named, s) || (file.has(s) && sameSuite(named, file.get(s)));
-    const held = own.length && x.lineSuites.some((s) => s && fits(s));
-    const tests = x.lines.filter((_, i) => x.lineSuites[i] !== null && (!held || x.lineSuites[i] === undefined || fits(x.lineSuites[i])));
+  const own = failsOf(f).filter((x) => named && x.suites.some((s) => sameSuite(named, s)));
+  const of = (own.length ? own : failsOf(f)).filter((x) => x.lines.length);
+  if (!of.length) return null;
+  return of.flatMap((x) => {
+    const tests = own.length ? linesOf(x, named) : x.lines.filter((_, i) => x.lineSuites[i] !== null);
     return tests.length ? tests : x.lines.filter((_, i) => x.lineSuites[i] === null);
   });
 };
 // Whether diagnosis `text` quotes verbatim (whitespace runs read as one space) one of try `f`'s FAIL lines
 // for the suite it names (failLinesFor), or, where the try carries none, one of its error lines; true
-// where it carries neither, as nothing then grounds it.
+// where it carries neither, as nothing then grounds it. False where it carries FAIL lines for that
+// suite's checks and none may be quoted: an error line does not stand in for them.
 export function grounded(f, text) {
   const fails = failLinesFor(f, text);
-  const lines = fails.length ? fails : errorLines(f).map((x) => x.line);
-  if (!lines.length) return true;
+  const lines = fails ?? errorLines(f).map((x) => x.line);
+  if (!lines.length) return fails === null;
   const said = squash(text);
   return lines.some((l) => said.includes(squash(l)));
 }
@@ -112,7 +125,7 @@ export function diagnose(f, cwd, { run = spawnSync } = {}) {
         : `its diagnosis did not open by naming one of the failing suites (${suitesOf(f).join(', ')}), so it was set aside` };
     }
     if (grounded(f, text)) return { text };
-    return { why: failLinesFor(f, text).length
+    return { why: failLinesFor(f, text)
       ? `its diagnosis quoted none of the FAIL lines the failed log gives for ${suite.named}, so it was set aside`
       : 'its diagnosis quoted none of the failing steps\' error lines, so it was set aside' };
   }

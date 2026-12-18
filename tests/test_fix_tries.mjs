@@ -2323,14 +2323,19 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('DS-1669 AC2 a diagnosis quoting another suite\'s line in the same check is dropped', Boolean(wSaid(`Failing suite: test_tz.sh\n${CART}`).why), true);
   t('DS-1669 AC2 and one quoting the named suite\'s own line is kept', Boolean(wSaid(`Failing suite: test_cart.sh\n${CART}`).text), true);
   // tests/run.sh heads a suite with its `suite:` label and lists its file: either name holds the quote to its line.
-  const labelled = (lines, suites) => ((c) => (out) => diagnose(c.fix, '/wt', { run: () => ({ status: 0, stdout: out }) }))(fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests'])] }),
-    pr([{ ...red('tests', '901'), jobId: '91', errors: [], log_errors: [], log_suites: [...new Set(suites.filter(Boolean)), 'test_tz.sh', 'test_cart.sh'], log_fail_lines: lines, log_fail_suites: suites }]), cx()));
+  const labelled = (lines, suites, files = ['test_tz.sh', 'test_cart.sh']) => ((c) => (out) => diagnose(c.fix, '/wt', { run: () => ({ status: 0, stdout: out }) }))(fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests'])] }),
+    pr([{ ...red('tests', '901'), jobId: '91', errors: [], log_errors: [], log_suites: [...new Set(suites.filter(Boolean)), ...files], log_fail_lines: lines, log_fail_suites: suites }]), cx()));
   const lSaid = labelled([TZ, CART, 'failed suites: test_tz.sh test_cart.sh'], ['timezone', 'cart', null]);
   t('DS-1669 AC2 a diagnosis naming a labelled suite by its file and quoting its line is kept', Boolean(lSaid(`Failing suite: test_cart.sh\n${CART}`).text), true);
   t('DS-1669 AC2 and by its label', Boolean(lSaid(`Failing suite: cart\n${CART}`).text), true);
   t('DS-1669 AC2 one naming a file and quoting the other labelled suite\'s line is dropped', Boolean(lSaid(`Failing suite: test_tz.sh\n${CART}`).why), true);
+  // Labels and files that do not pair up: nothing says which file a label stands for, so a file's own line is not known.
   const uneven = labelled([TZ, 'failed suites: test_tz.sh test_cart.sh'], ['timezone', null]);
-  t('DS-1669 AC2 where labels and files do not pair up, a named check\'s test lines may all be quoted', Boolean(uneven(`Failing suite: test_tz.sh\n${TZ}`).text), true);
+  // Dropped for the quote, the suite named being one that failed.
+  const noQuote = (r, suite) => r.text === undefined && r.why === `its diagnosis quoted none of the FAIL lines the failed log gives for ${suite}, so it was set aside`;
+  t('DS-1669 P1 where labels and files do not pair up, naming a file and quoting a labelled line is dropped', noQuote(uneven(`Failing suite: test_cart.sh\n${TZ}`), 'test_cart.sh'), true);
+  t('DS-1669 P1 the label the line sits under still holds its quote', Boolean(uneven(`Failing suite: timezone\n${TZ}`).text), true);
+  t('DS-1669 P1 and a file no line is known for is held to the failed suites list', Boolean(uneven('Failing suite: test_cart.sh\nfailed suites: test_tz.sh test_cart.sh').text), true);
   // More failing lines than the log keeps, across two labelled suites: the failed suites list still pairs them.
   const many = failingSuites(['== timezone', ...Array.from({ length: 15 }, (_, i) => `FAIL tz ${i}: got 23`), '== cart',
     ...Array.from({ length: 10 }, (_, i) => `FAIL cart ${i}: got 0`), 'failed suites: test_tz.sh test_cart.sh'].join('\n'));
@@ -2344,6 +2349,26 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('DS-1669 P1 a suite past the cap: naming the other suite and quoting only its line is dropped', Boolean(cSaid('Failing suite: test_tz.sh\nFAIL cart 0: got 0').why), true);
   t('DS-1669 P1 and naming it by file and quoting the earlier suite\'s line is dropped', Boolean(cSaid('Failing suite: test_cart.sh\nFAIL tz 0: got 23').why), true);
   t('DS-1669 P1 and naming it by file and quoting its own line is kept', Boolean(cSaid('Failing suite: test_cart.sh\nFAIL cart 0: got 0').text), true);
+  // Three listed suites, the middle one failed by its exit alone: two headings for three files, so none pairs.
+  const CRASH_LIST = 'failed suites: test_tz.sh test_crash.sh test_cart.sh';
+  const crash = failingSuites(['== timezone', 'FAIL tz 0: got 23', '== crash', 'exit 2', '== cart', 'FAIL cart 0: got 0', '', 'FAILURES above (9 checks passed)', CRASH_LIST].join('\n'));
+  const xSaid = labelled(crash.lines, crash.lineSuites, ['test_tz.sh', 'test_crash.sh', 'test_cart.sh']);
+  t('DS-1669 P1 a listed suite with no failing line leaves two headings for three files', `${crash.lineSuites.join(' ')} | ${crash.suites.join(' ')}`, 'timezone cart  | timezone cart test_tz.sh test_crash.sh test_cart.sh');
+  t('DS-1669 P1 then naming the third suite\'s file and quoting the first suite\'s line is dropped', noQuote(xSaid('Failing suite: test_cart.sh\nFAIL tz 0: got 23'), 'test_cart.sh'), true);
+  t('DS-1669 P1 and so is naming the suite with no failing line and quoting another\'s', noQuote(xSaid('Failing suite: test_crash.sh\nFAIL cart 0: got 0'), 'test_crash.sh'), true);
+  t('DS-1669 P1 its closing list is the line that names it, and quoting that is kept', Boolean(xSaid(`Failing suite: test_crash.sh\n${CRASH_LIST}: it exits 2 before a check runs`).text), true);
+  t('DS-1669 P1 a heading still holds the quote to its own line', `${Boolean(xSaid('Failing suite: cart\nFAIL cart 0: got 0').text)} ${noQuote(xSaid('Failing suite: cart\nFAIL tz 0: got 23'), 'cart')}`, 'true true');
+  // A record kept from before lines had suites does not say whose a line is: only one failing a single suite gives its lines.
+  const unsaid = (suites, lines, errs = []) => ((c) => (out) => diagnose(c.fix, '/wt', { run: () => ({ status: 0, stdout: out }) }))(fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests'])] }),
+    pr([{ ...red('tests', '901'), jobId: '91', errors: [], log_errors: errs, log_suites: suites, log_fail_lines: lines }]), cx()));
+  const oSaid = unsaid(['timezone', 'cart', 'test_tz.sh', 'test_cart.sh'], [TZ, CART, 'failed suites: test_tz.sh test_cart.sh']);
+  t('DS-1669 P1 a record that does not say its lines\' suites, failing two: another suite\'s line is dropped', noQuote(oSaid(`Failing suite: test_tz.sh\n${CART}`), 'test_tz.sh'), true);
+  t('DS-1669 P1 and so is the named suite\'s own, which nothing ties to it', noQuote(oSaid(`Failing suite: test_tz.sh\n${TZ}`), 'test_tz.sh'), true);
+  t('DS-1669 P1 its failed suites list may still be quoted', Boolean(oSaid('Failing suite: test_tz.sh\nfailed suites: test_tz.sh test_cart.sh').text), true);
+  const JA = 'FAIL src/a.test.ts', JB = 'FAIL src/b.test.ts';
+  const jSaid = unsaid(['src/a.test.ts', 'src/b.test.ts'], [JA, JB], [IMP]);
+  t('DS-1669 P1 with no list either, no line may be quoted, and an error line does not stand in', `${noQuote(jSaid(`Failing suite: src/a.test.ts\n${JB}`), 'src/a.test.ts')} ${noQuote(jSaid(`Failing suite: src/a.test.ts\n${IMP}`), 'src/a.test.ts')}`, 'true true');
+  t('DS-1669 P1 a record failing one suite gives its lines, whichever name it is called by', Boolean(unsaid(['src/a.test.ts'], [JA], [IMP])(`Failing suite: src/a.test.ts\n${JA}`).text), true);
   // AC3: the Fable try with no progress is followed by a clean rebuild from the ticket; then none.
   const fabled = [chk(B, ['tests', 'lint']), chk(C, ['tests', 'lint'], { escalate: 'fable' })];
   const clean = fixCall(tk({ ...ON, fix_tries: fabled }), stillRed, cx());
