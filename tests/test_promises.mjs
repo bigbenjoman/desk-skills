@@ -417,6 +417,34 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t(`AC3 ${id}: an ask raised while its PR was open clears once it merges`, [raised.length, cleared, Object.keys(readWatch(W).open)], [1, [1], []]);
 }
 
+// DS-1753: merge-on-green is owed only for an undrafted PR that is still open and green. One merged or
+// closed since is settled, and one GitHub reads blocked (a review gate waiting on its approval), in
+// conflict or a draft again waits on that, not on the driver.
+{
+  const O = join(S, 'merge-on-green');
+  mkdirSync(O, { recursive: true });
+  const mflows = [{ ...flow('merge-on-green'), when: undefined }];
+  const header = (time) => `== 2026-12-0${time}Z pass: exit 0\n`;
+  const call = (pr) => `undrafted: PR #${pr} (DS-1) at abcdef123456; the merge driver merges it once it is green\n`;
+  writeFileSync(join(O, 'supervisor.log'), `${header('6T07:00:00')}${call(4490)}${header('6T09:00:00')}${call(4492)}`);
+  writeFileSync(join(O, 'merge-driver.log'), `#4400 DS-9 merged at 2026-12-05T10:00:00Z\n`);
+  const asked = [];
+  const on = (prs) => check(mflows, { ...ctx, dirs: { ...dirs, state: O }, gh: (args) => { asked.push(args.join(' ')); return prs[args[2]] ?? null; } })[0];
+  const open = (mergeStateStatus, isDraft = false) => ({ state: 'OPEN', isDraft, mergeStateStatus });
+  const blocked = 'PR #4492 is not green: GitHub reads it blocked: a required check or review has not passed, such as a review gate waiting on its approval, so no merge is owed yet: ';
+
+  t('DS-1753 merge-on-green: the trigger names its PR and waits for it to be green', [flow('merge-on-green').trigger.green, rowErrors(flow('merge-on-green'))], [true, []]);
+  t('DS-1753 merge-on-green: a green open PR left unmerged past the window is broken', on({ 4490: open('CLEAN'), 4492: open('CLEAN') }).state, 'late');
+  t('DS-1753 merge-on-green: the PRs are read with their merge state', asked.slice(0, 1), ['pr view 4492 --repo o/r --json state,isDraft,mergeStateStatus']);
+  t('DS-1753 merge-on-green: calls whose PRs merged or closed are settled', [on({ 4490: { state: 'MERGED' }, 4492: { state: 'CLOSED' } })].map((r) => [r.state, r.why])[0], ['n/a', 'each PR it was called for merged or closed since']);
+  const held = on({ 4490: open('DIRTY'), 4492: open('BLOCKED') });
+  t('DS-1753 merge-on-green: open PRs a review gate or a conflict blocks are n/a naming the newest', [held.state, held.why.startsWith(blocked), held.due], ['n/a', true, undefined]);
+  t('DS-1753 merge-on-green: a draft again waits too', on({ 4490: { state: 'MERGED' }, 4492: open('CLEAN', true) }).why.startsWith('PR #4492 is a draft again, so no merge is owed yet: '), true);
+  t('DS-1753 merge-on-green: one green PR among blocked ones is still owed, timed by its call', [on({ 4490: open('CLEAN'), 4492: open('BLOCKED') })].map((r) => [r.state, r.due])[0], ['late', '<state>/supervisor.log or <state>/batches/*/supervisor.log /^undrafted: PR #(?<pr>\\d+)/ called for it at 2026-12-06T07:00:00.000Z']);
+  t('DS-1753 merge-on-green: a PR behind its base is still the driver\'s to move', on({ 4490: { state: 'MERGED' }, 4492: open('BEHIND') }).state, 'late');
+  t('DS-1753 a green trigger must name its PR', rowErrors({ ...flow('merge-on-green'), trigger: { kind: 'log', path: '<state>/x.log', pattern: '^undrafted: ', green: true } }), ['merge-on-green: only a log trigger naming its PR waits for it to be green']);
+}
+
 // A fix try the pass ended with no worker (pass.mjs fixTryStale) while its PR stays open is settled too.
 {
   const O = join(S, 'ended-fix-try');
