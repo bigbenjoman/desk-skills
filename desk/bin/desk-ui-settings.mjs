@@ -8,9 +8,10 @@
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { spawnAsync } from './build-memo.mjs';
 import { uiFailedFile, uiStampFile } from './desk-app.mjs';
 import * as E from './desk-env.mjs';
-import { gitIn, mainCommitsBetween, readInstalled } from './installed.mjs';
+import { mainCommitsBetween, readInstalled } from './installed.mjs';
 import { readSubscriptions, tilde } from './logins.mjs';
 import { answerOf as standingAnswerOf } from './standing.mjs';
 
@@ -129,12 +130,14 @@ export function subscriptionsView(logins, file = tilde(E.subscriptionsPath())) {
 export async function readSubscriptionsView(now = Date.now()) {
   const file = tilde(E.subscriptionsPath());
   try {
-    const Q = await import('./desk-q-model.mjs');
     E.forgetReads();
     // desk's own reasons for rows it can't read: the page says the first, verbatim.
     const bad = readSubscriptions(E.subscriptionsPath()).errors ?? [];
     if (bad.length) return { file, error: `desk can't read ${file}: ${bad[0]}${bad.length > 1 ? ` (and ${bad.length - 1} more)` : ''}. Fix those rows first.` };
-    return subscriptionsView(Q.usageViewJson(Q.loadRepos(now), { now }).logins, file);
+    // The logins are read in a worker thread (desk-ui-events.mjs loadOffThread): their readings walk every
+    // Codex rollout log and each batch's logs, which on the server's thread held its other requests.
+    const { usage } = await (await import('./desk-ui-events.mjs')).loadOffThread(now, { usage: now });
+    return subscriptionsView(usage.logins, file);
   } catch (e) {
     return { file, error: `desk can't read ${file}: ${String(e.message ?? e).split('\n')[0]}. Fix those rows first.` };
   }
@@ -142,9 +145,13 @@ export async function readSubscriptionsView(now = Date.now()) {
 
 // ---- the install (§9.6) -------------------------------------------------------------------------
 
-const git = (dir, ...a) => {
-  const r = gitIn(dir)(...a);
-  return r.status === 0 ? String(r.stdout ?? '').trim() : null;
+// git in checkout `dir` as installed.mjs gitIn runs it, { status, stdout }, but as a child the server
+// does not wait on (build-memo.mjs spawnAsync): the install view is read on desk-ui's main thread,
+// where a spawnSync holds every other request for as long as git takes.
+const gitAsync = (dir) => (...a) => spawnAsync('git', ['-C', dir, ...a], { timeout: 10_000 });
+const git = async (dir, ...a) => {
+  const r = await gitAsync(dir)(...a);
+  return r.status === 0 ? r.stdout.trim() : null;
 };
 
 // The state line (§9.6): { glyph, text } from what the last pass recorded and main's check on its head.
@@ -177,9 +184,9 @@ export async function installView({ check = null, release = null, updates = null
   const clone = M.installClone();
   const src = existsSync(join(clone, '.git')) ? clone : (typeof inst?.from === 'string' && inst.from) || E.sourceCheckout();
   const rel = release ?? M.readRelease(M.maintDir());
-  const head = src && existsSync(src) ? git(src, 'rev-parse', '--verify', '-q', 'refs/remotes/origin/main') : null;
+  const head = src && existsSync(src) ? await git(src, 'rev-parse', '--verify', '-q', 'refs/remotes/origin/main') : null;
   const installed = inst?.commit ?? null;
-  const ahead = head && installed && head !== installed ? mainCommitsBetween(gitIn(src), installed, head) : 0;
+  const ahead = head && installed && head !== installed ? await mainCommitsBetween(gitAsync(src), installed, head) : 0;
   const c = head && installed && head !== installed ? await (check ?? M.releaseCheckAsync)(src, head, M.releaseCheckAsync) : null;
   return {
     checkout: src ? tilde(src) : null,
