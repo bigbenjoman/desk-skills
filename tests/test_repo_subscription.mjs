@@ -356,6 +356,38 @@ const refused = ['set ai-agents reviews 4', 'default coding 1', 'add opencode-go
 });
 t('DS-1275 AC20 every write command exits 4 in a worker, saying so', `${refused.join(',')} ${readFileSync(S2, 'utf8') === snap}`, 'true,true,true,true,true true');
 
+// ---- A Go subscription's account and plan, set by hand, its plan one the newest bench
+// report's plan table names. Its own usage dir, so the bench rows the rest of this file reads stay as they are.
+const U2 = join(T, 'usage-plans');
+mkdirSync(U2, { recursive: true });
+const PLANS = join(U2, 'plans.json');
+const goPlan = (plan, size) => ({ provider: 'OpenCode', plan, price: 10, currency: 'USD', read: '2026-12-01', url: 'https://opencode.ai/docs/go',
+  windows: [{ name: 'monthly', hours: 720, size, unit: 'usd' }], serves: [{ model: 'opencode-go/kimi-k3.1-pro' }] });
+writeFileSync(PLANS, JSON.stringify({ plans: [goPlan('Go', 12), goPlan('Go Plus', 60), { provider: 'Anthropic', plan: 'Max', price: 100, currency: 'USD', read: '2026-12-01', serves: [{ model: 'claude-opus-5-5' }] }] }));
+writeFileSync(join(U2, 'bench-results.jsonl'), [{ at: '2026-11-01T09:00:00Z', report: 'r0', plans: join(U2, 'old-plans.json'), arms: [] },
+  { at: '2026-12-01T09:00:00Z', report: 'r1', plans: PLANS, arms: [{ arm: 'go-kimi', model: 'opencode-go/kimi-k3.1-pro' }] }].map((l) => JSON.stringify(l)).join('\n') + '\n');
+const subP = (args) => sub(args, { DESK_USAGE_DIR: U2 });
+const goSix = () => listed().subscriptions[5];
+const pl = subP(['plan', '6', 'go']);
+t('DS-1696 AC1 a plan the table names is recorded in its spelling, and the list shows it', `${pl.code} ${pl.out.split('\n').at(-1)} ${goSix().plan}`, '0 #6 opencode-go gmail: plan Go Go');
+t('DS-1696 AC1 under PLAN in the text list', /^6 +OpenCode Go +gmail +ben@x\.io +Go +opencode-go\/kimi-k3\.1-pro /m.test(sub(['list']).out), true);
+t('DS-1696 AC1 the file\'s OpenCode Go table holds it', readFileSync(S2, 'utf8').includes('| `gmail` | `ben@x.io` | `Go` | `opencode-go/kimi-k3.1-pro` |'), true);
+const ac = subP(['account', '6', 'Ben.Go@X.io']);
+t('DS-1696 AC2 an account is recorded, lower case, and the list shows it under ACCOUNT', `${ac.code} ${ac.out.split('\n').at(-1)} ${goSix().account}`, '0 #6 opencode-go gmail: account ben.go@x.io ben.go@x.io');
+t('DS-1696 AC2 in the text list too', /^6 +OpenCode Go +gmail +ben\.go@x\.io +Go /m.test(sub(['list']).out), true);
+snap = readFileSync(S2, 'utf8');
+t('DS-1696 AC4 a plan the table does not name is refused, naming the Go plans it knows', unchanged(subP(['plan', '6', 'Ultra']), '"Ultra" is not a plan the newest bench report\'s plan table names: choose one of Go, Go Plus') && readFileSync(S2, 'utf8') === snap, true);
+t('DS-1696 AC4 with no plan table, a plan is refused saying why', unchanged(sub(['plan', '6', 'Go']), 'desk knows no OpenCode Go plan yet: no bench report names a plan table') && readFileSync(S2, 'utf8') === snap, true);
+t('DS-1696 an account that is not an email is refused', unchanged(subP(['account', '6', 'ben']), '"ben" is not an email address') && readFileSync(S2, 'utf8') === snap, true);
+t('DS-1696 a Claude or Codex subscription takes neither by hand', unchanged(subP(['plan', '1', 'Go']), 'only an OpenCode Go subscription takes its plan by hand') && unchanged(subP(['account', '4', 'a@x.io']), 'only an OpenCode Go subscription takes its account by hand'), true);
+t('DS-1696 both exit 4 in a worker, saying so', ['plan 6 Go', 'account 6 a@x.io'].every((c) => {
+  const r = sub(c.split(' '), { DESK_USAGE_DIR: U2, DESK_AUTOPILOT_WORKER: '1' });
+  return r.code === 4 && r.err === `desk-env subscription ${c.split(' ')[0]}: refused in an autopilot worker; this change is the user's to confirm.`;
+}) && readFileSync(S2, 'utf8') === snap, true);
+subP(['account', '6', 'ben@x.io']);
+subP(['plan', '6', 'Go Plus']);
+snap = readFileSync(S2, 'utf8');
+
 // ---- DS-1277: a Go subscription codes, as the coding default or a repo's pin
 const gmailKey = join(CFG, 'opencode-logins', 'gmail.key');
 t('DS-1277 a Go subscription with no key is refused as the coding default', unchanged(sub(['default', 'coding', '6']), `#6 opencode-go gmail has no key desk can use: the key file ${gmailKey} does not exist`) && readFileSync(S2, 'utf8') === snap, true);
