@@ -218,6 +218,25 @@ export function gitHold(wt, git) {
   if (ahead == null) return undefined;
   return Number(ahead) > 0 ? `its branch ${branch} is ${ahead} commit(s) ahead of origin/${branch}, not pushed` : null;
 }
+// The commits a branch has not pushed, where each of its own (not on origin/<base>) is a merge with
+// nothing of its own: every parent past the first is on origin/<base> or another such merge, and its
+// remerge-diff is empty (no hand resolution or edit). A worktree holding only these holds nothing origin
+// lacks but what the base has, so dropping them (git reset --keep origin/<branch>) loses no work: the
+// next sync try merges the current base again. Read with `git` as gitHold reads, origin's refs fetched
+// first. -> the merges' shas ([] where every unpushed commit is already on the base), or null where any
+// commit is the branch's own, or git cannot say.
+export function baseMergesOnly(git, branch, base) {
+  const out = git(['rev-list', '--parents', 'HEAD', `^origin/${branch}`, `^origin/${base}`]);
+  if (out == null) return null;
+  const rows = out.split('\n').map((l) => l.trim().split(/\s+/)).filter((r) => r[0]);
+  const own = new Set(rows.map((r) => r[0]));
+  const onBase = (sha) => own.has(sha) || git(['merge-base', '--is-ancestor', sha, `origin/${base}`]) != null;
+  for (const [sha, , ...merged] of rows) {
+    if (!merged.length || !merged.every(onBase)) return null;
+    if (git(['show', '--remerge-diff', '--format=', sha]) !== '') return null;
+  }
+  return [...own];
+}
 // A hold gitHold wrote: { wt } with the worktree its reason names (null where it names none), else null
 // for a hold of another kind, such as another process working in the worktree.
 const DIRTY_HOLD = /^its worktree (\S+) has uncommitted changes/;

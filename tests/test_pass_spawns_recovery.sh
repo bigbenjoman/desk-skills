@@ -504,6 +504,23 @@ check "DS-348 AC3 once each cause clears, the next pass spawns the worker" \
 check "and the record is dropped from each ticket once its worktree is clean" \
   '[ "$(field W-1 worktree_busy)$(field W-2 worktree_busy)$(field W-3 worktree_busy)" = nullnullnull ]'
 
+# ---- DS-1686: a fix try whose only unpushed commit is a merge of the base holds nothing of its own: the
+# pass drops the merge (its branch back to origin's) and spawns it, where W-3's own commit held it.
+for w in W-1 W-2 W-3 W-4; do q set "$w" state=done session_id=null; done
+: > "$T/wb-spawns"
+git clone -q "$T/wb-origin.git" "$T/wt/W-5" 2>/dev/null
+w5(){ git -C "$T/wt/W-5" "$@"; }
+w5 checkout -q -b main; echo a > "$T/wt/W-5/a.txt"; w5 add a.txt; w5 commit -q -m a; w5 push -q origin main 2>/dev/null
+w5 checkout -q -b fix/W-5; w5 commit -q --allow-empty -m fix; w5 push -q origin fix/W-5 2>/dev/null
+w5 checkout -q main; w5 commit -q --allow-empty -m "main moves on"; w5 push -q origin main 2>/dev/null
+w5 checkout -q fix/W-5; w5 merge -q --no-edit main; w5 fetch -q origin
+pushed5=$(w5 rev-parse origin/fix/W-5)
+q add W-5; q set W-5 state=triaged lane=A branch=fix/W-5 'fix={"try":1,"of":2,"pr":55,"kind":"review","what":"a P1 review finding"}'
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1686 AC1 a fix try whose only unpushed commit is a base merge is not held: the merge is dropped and it spawns" \
+  '[ "$(field W-5 state)" = "\"running\"" ] && grep -qx W-5 "$T/wb-spawns" && [ "$(w5 rev-parse HEAD)" = "$pushed5" ] && [ "$(field W-5 worktree_busy)" = null ] && echo "$out" | grep -qF "W-5: dropped fix/W-5'"'"'s unpushed merge(s) of main (" && ! echo "$out" | grep -q "W-5: WORKTREE IN USE"'
+q set W-5 state=done session_id=null
+
 # ---- DS-744: a Desk conversation whose child runs in a ticket's worktree (desk-ui's registry) holds that
 # ticket's spawn until it ends. CV-1's child is this shell, alive; CV-2's has exited.
 for w in W-1 W-2 W-3 W-4; do q set "$w" state=done session_id=null; done

@@ -104,6 +104,7 @@ import {
   badLabelText,
   bareHold,
   bareHoldText,
+  baseMergesOnly,
   batchConcurrency,
   batchSettled,
   blockerThrough,
@@ -7120,6 +7121,7 @@ BASE_TOOK = attempts - attemptsBeforeBase;
 // clears by itself, so it waits on the next pass (rerun).
 function holdForTalk(key, talk, cause = 'step') {
   busyNow.set(key, cause);
+  busyWhyNow.set(key, talk);
   if (!DRY) q('set', key, `worktree_busy=${JSON.stringify({ why: talk, at: PASS_AT })}`);
   sayWait(cause, `${key}: WORKTREE IN USE — ${talk}, so no worker was spawned. The next pass looks again`);
 }
@@ -7152,6 +7154,21 @@ function busyWorktree(t, { push = false } = {}) {
       report.recovered.push(`${t.key}: its worktree holds its interrupted worker's uncommitted changes (${files.slice(0, 5).join(', ')}${files.length > 5 ? ', …' : ''}): its fix try spawns over them, to test and commit them`);
     }
     return null;
+  }
+  // An ahead hold of base merges alone (a sync try's merge its worker never pushed) holds nothing of the
+  // branch's own (batch-state baseMergesOnly): with `push` they are dropped, so the fix try starts from the
+  // pushed head and merges the current base afresh; the worktree is free either way.
+  if (why && gitHeld(why)?.wt === null) {
+    const base = BASE ?? DEFAULT_BRANCH;
+    git(['fetch', '-q', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`]);
+    const merges = baseMergesOnly(git, branch, base);
+    if (merges) {
+      if (!push || DRY) return null;
+      if (git(['reset', '-q', '--keep', `origin/${branch}`]) == null) return worktreeHold(`${why}: only merges of ${base} with nothing of their own, which the pass drops so its fix try merges ${base} afresh, but its git reset --keep origin/${branch} in ${wt} failed`);
+      const what = merges.length ? `merge(s) of ${base} (${merges.slice(0, 3).map((s) => s.slice(0, 9)).join(', ')}${merges.length > 3 ? ', …' : ''}), with nothing of their own` : `commits, all already on ${base}`; // cut-ok: a list of shas
+      report.recovered.push(`${t.key}: dropped ${branch}'s unpushed ${what}: reset to origin/${branch}, so its fix try merges ${base} afresh rather than wait on the worktree`);
+      return null;
+    }
   }
   // Only an ahead hold (gitHeld names no worktree) can be the last worker's own commits.
   if (!why || gitHeld(why)?.wt !== null || !own) return why ? worktreeHold(why) : null;
@@ -7432,6 +7449,8 @@ function rowsNeeded(key, rec) {
 // A worktree held is kept on the ticket (`worktree_busy`), so desk-q and desk-needs-you show it as
 // needing the person (desk-q worktreeBusy) and not as ready; it is dropped once a pass finds it clean.
 const busyNow = new Map();
+// Why each held this pass, by key: a sync try's merge-stall line names it as what holds the try (syncWaits).
+const busyWhyNow = new Map();
 for (const { name, why } of pruneReadRepos()) report.failed.push(`read-only clone ${name}: no longer listed in §4 Worker read-only repos, and could not be deleted — ${why}`);
 // Refreshed once a pass, and only by a pass about to start a local worker: a cloud session cannot read a clone.
 let readRepoFailures = null;
@@ -7465,7 +7484,7 @@ const SPAWN_HANDLERS = {
   placement: (a) => E.triagePlacement(triageRec(a.key)),
   'rows-needed': (a) => rowsNeeded(a.key, triageRec(a.key)),
   busy: (a, s) => busyWorktree(s.t, { push: true }),
-  'busy-held': (a) => { busyNow.set(a.key, a.cause); },
+  'busy-held': (a) => { busyNow.set(a.key, a.cause); if (a.why) busyWhyNow.set(a.key, a.why); },
   'lock-queue': (a, s) => lockQueueHolds(s.t),
   'lock-queue-held': (a) => { lockQueueHeld.push(a.key); },
   'claim-upload': (a) => {
@@ -10516,7 +10535,7 @@ if (!DRY) {
   try { mkdirSync(DRIVER_DIR, { recursive: true }); writeFileSync(seenFile, `${JSON.stringify(r.seen)}\n`); } catch { /* read afresh next pass */ }
   // A sync try of the PR next to merge that waits to start is what holds that PR, not the driver.
   const waits = syncWaits({ tickets: Object.values(qEnd.tickets), holders: slotsFull || slotFull.length ? slotHolders : [],
-    heldBy: (t) => handoffHoldOf(t.key) });
+    heldBy: (t) => handoffHoldOf(t.key), busyBy: (t) => busyWhyNow.get(t.key) ?? null });
   for (const w of waits) lines.push(w.line);
   for (const x of r.stalls.filter((s) => !waits.some((w) => w.pr === s.pr))) {
     const mins = Math.floor((Date.now() - x.since) / 60000);
