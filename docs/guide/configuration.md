@@ -152,6 +152,8 @@ desk-env subscription set studia-web coding 1   # pin one repo; `default` remove
 desk-env subscription add opencode-go work-kimi # prints the key file it reads
 desk-env subscription models 6                  # the models OpenCode offers, benched or not
 desk-env subscription model 6 opencode-go/kimi-k3.1-pro   # a benched model only
+desk-env subscription plan 6 "Go Plus"          # a plan the newest bench report's plan table names; sets its allowance
+desk-env subscription account 6 you@example.com # OpenCode gives a Go key no email or plan, so you record them
 desk-env subscription remove 8                  # its folder or key file is kept, and not read again
 ```
 

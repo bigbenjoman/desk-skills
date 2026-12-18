@@ -194,7 +194,7 @@ import {
   repoWeightRaw,
   repoWeights,
   runningIn,
-  takeBorrowLock,
+  takeSlotLocks,
   workerWeight,
   writeBeat,
 } from './borrow.mjs';
@@ -6125,13 +6125,13 @@ const lockWanted = ((spawnableLocal.length || cloudOverflowGuess) && (!spawnHeld
 // passes could each read the count unlocked and together start past the limit.
 const cloudLockWanted = SIBLINGS && !ELIG_CLOUD_HELD && spawnableCloud.length > 0;
 if (((BORROW.on || MACHINE_CAP != null || SIBLINGS) && concurrency > 0 && lockWanted && !lowMemory) || cloudLockWanted) {
-  const l = await takeBorrowLock();
+  const l = await takeSlotLocks({ slug: REPO_SLUG });
   if (l.ok) {
     borrowLock = l;
-    process.on('exit', l.release);
+    process.on('exit', l.drop);
   } else lockWhy = l.why;
 }
-// Read under the lock when it was taken; without it the count may race another pass, and says so.
+// Read under the lock when it was taken; without it the count may race another pass, and says so. Once counted, the slots it may take are claimed on the queue and the machine-wide lock let go, the repo's kept (borrow.mjs takeSlotLocks; claimSlots below SLOTS).
 const otherRepos = MACHINE_CAP != null || borrowLock || SIBLINGS ? withUnstarted(otherQueues({ self: QUEUE_FILE })) : [];
 // A repo's blind audits and shadow reviews running: workers that belong to no batch's queue, which its
 // passes count against its §3b cap (borrow.mjs otherBatches' `sideOf`).
@@ -6269,8 +6269,8 @@ const SLOTS_SNAP = {
 let SLOTS = null;
 runPhase({ name: 'slots', snapshot: () => SLOTS_SNAP, decide: decideSlots, handlers: { slots: (a) => { SLOTS = a; } }, report });
 const { machine: MACHINE, repo: REPO, baseRepo: BASE_REPO, repoUnlocked, slots, plainSlots, machineLine, machineAll, repoLine, memLine, expedite: EXPEDITE_SLOT } = SLOTS;
-// What a higher Batch priority claim leaves of the free machine slots for any worker this batch starts
-// (Infinity with none), and why none is left: a base worker or an audit is held by it as a ticket is.
+borrowLock?.claimSlots({ n: slots + (auditDue ? 1 : 0) + (gateFixDue || epicReviewDue || promotionChecksDue ? 1 : 0) + (EXPEDITE_SLOT ? 1 : 0), running: runningIn(queue(), null, { claim: false }), write: qRun, dry: DRY });
+// What a higher Batch priority claim leaves of the free machine slots for any worker this batch starts (Infinity with none), and why none is left: a base worker or an audit is held by it as a ticket is.
 const { priorityRoom: PRIORITY_ROOM, priorityLine: PRIORITY_LINE } = SLOTS;
 const CEILING = E.memoryCeiling();
 // The cloud sessions this pass started (CTX.cloudSpawned): in report.spawned, but holding none of the
@@ -8538,13 +8538,13 @@ function withHistory(s, was) {
 // grounded in them (fix-tries.mjs withFailLines). Every failed job also keeps each path its failed log
 // names (`log_paths`) and those on its error lines (`log_fail_paths`), for the rerun a failure naming none
 // of the PR's files gets: the error lines are only the first few, and a runner's headings can fill them.
-// And the suites its log names failing with their FAIL lines (`log_suites`, `log_fail_lines`,
-// failure-class.mjs failingSuites), which a Fable try's diagnosis must name one of.
+// And its failing suites, their FAIL lines and each line's suite (`log_suites`, `log_fail_lines`,
+// `log_fail_suites`, failure-class.mjs failingSuites), which a Fable try's diagnosis must name one of.
 function withErrors(s, was) {
   if (s.state !== 'OPEN') return s;
   const logReads = (c, old, needErrors) => {
     const kept = Array.isArray(old?.log_paths) && Array.isArray(old?.log_fail_paths) && Array.isArray(old?.log_suites);
-    if (kept && (!needErrors || old.log_errors)) return { log_paths: old.log_paths, log_fail_paths: old.log_fail_paths, log_suites: old.log_suites, log_fail_lines: old.log_fail_lines ?? [], ...(needErrors ? { log_errors: old.log_errors } : {}) };
+    if (kept && (!needErrors || old.log_errors)) return { log_paths: old.log_paths, log_fail_paths: old.log_fail_paths, log_suites: old.log_suites, log_fail_lines: old.log_fail_lines ?? [], log_fail_suites: old.log_fail_suites ?? [], ...(needErrors ? { log_errors: old.log_errors } : {}) };
     if (!c.runId) return {};
     // A job's failed-steps log gh failed is not asked for again (BASE_DISK); kept apart from the job's
     // whole log (base-reads.mjs jobTests), a different read.
@@ -8554,7 +8554,7 @@ function withErrors(s, was) {
     });
     if (log == null) return {};
     const fails = failingSuites(log);
-    return { log_paths: pathsIn(log), log_fail_paths: pathsIn(log, { failing: true }), log_suites: fails.suites, log_fail_lines: fails.lines, ...(needErrors ? { log_errors: errorLinesIn(log) } : {}) };
+    return { log_paths: pathsIn(log), log_fail_paths: pathsIn(log, { failing: true }), log_suites: fails.suites, log_fail_lines: fails.lines, log_fail_suites: fails.lineSuites, ...(needErrors ? { log_errors: errorLinesIn(log) } : {}) };
   };
   const checks = s.checks.map((c) => {
     if (!c.jobId || !FAILED.has(c.conclusion)) return c;
