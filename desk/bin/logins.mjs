@@ -1236,6 +1236,15 @@ export function readKey(file) {
   if (!key) return { why: `the key file ${file} is empty: write the provider's key into it, then ${fix}` };
   return { key };
 }
+// readKey for a key sent as a Bearer header, whose check's reasons are printed, so none may carry the key:
+// a key with a space or a line break is refused by name (`label`, the file as shown), and a failed fetch,
+// whose error can quote the header, is named by fetchCode alone.  -> { key } | { why }
+export function readBearerKey(file, label = file) {
+  const k = readKey(file);
+  if (k.why || /^[\x21-\x7e]+$/.test(k.key)) return k;
+  return { why: `its key file ${label} does not hold one key on one line` };
+}
+export const fetchCode = (e) => e?.cause?.code ?? e?.name ?? 'error';
 // An OpenCode Go subscription codes only with a model OpenCode Go serves: its key goes to no other provider.
 export const isGoModel = (model) => servesModel(GO, model);
 export const repoPin = (subs, slug, role) => (subs.repos ?? []).find((r) => r.slug === slug)?.[role] ?? null;

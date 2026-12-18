@@ -12,7 +12,7 @@
 //
 // DESK_TEST_VERCEL_GATEWAY_URL names another gateway (a test's), read only under a test HOME, so a
 // key is never sent anywhere else.
-import { readKey } from './logins.mjs';
+import { fetchCode, readBearerKey } from './logins.mjs';
 import { testHome } from './endpoint-subscriptions.mjs';
 
 export const GATEWAY_URL = 'https://ai-gateway.vercel.sh';
@@ -50,18 +50,15 @@ export function parseCredits(body) {
 }
 
 const bodyOf = async (r) => { try { return typeof r.json === 'function' ? await r.json() : null; } catch { return null; } };
-const reach = (e) => `Vercel could not be reached: ${e?.cause?.code ?? e?.name ?? 'error'}`;
+const reach = (e) => `Vercel could not be reached: ${fetchCode(e)}`;
 
 // Whether Vercel takes subscription `sub`'s key, and its Token Pass credit; with `scope`, also whether
 // the key is scoped to Token Pass (the scope check above), as adding one asks.
 //   -> { state: 'accepted', credit, at } | { state: 'refused' | 'missing' | 'error', why }
 export async function checkTokenPassKey(sub, { fetch = globalThis.fetch, url = gateway(), scope = false, timeoutMs = 15000 } = {}) {
-  const k = readKey(sub.dir);
+  const k = readBearerKey(sub.dir, sub.folder ?? sub.dir);
   if (k.why) return { state: 'missing', why: k.why };
   const { key } = k;
-  // The reason is printed, so none may carry the key: a key with a space or a line break is refused by
-  // name, and a failed fetch, whose error can quote the header, by its code alone.
-  if (!/^[\x21-\x7e]+$/.test(key)) return { state: 'missing', why: `its key file ${sub.folder ?? sub.dir} does not hold one key on one line` };
   const auth = { Authorization: `Bearer ${key}` };
   let r;
   try { r = await fetch(`${url}/v1/credits`, { headers: auth, signal: AbortSignal.timeout(timeoutMs) }); } catch (e) { return { state: 'error', why: reach(e) }; }

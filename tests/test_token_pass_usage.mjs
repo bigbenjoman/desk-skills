@@ -30,18 +30,20 @@ const sub = (name) => ({ dir: keyFile(name, KEYS[name]), folder: `~/.config/desk
 
 // The stand-in gateway: each key answers as the fixture records for its case.
 const CREDITS = { scoped: FX.active, nopass: FX.no_token_pass, standard: FX.active, unread: FX.remaining_null, docs: FX.documented };
-function answer(method, path, auth) {
+// A scoped key is served Token Pass's featured models only; a standard key is served any model.
+const SERVED = (await import(join(BIN, 'endpoint-subscriptions.mjs'))).VERCEL_TOKEN_PASS.models;
+function answer(method, path, auth, model) {
   const name = Object.keys(KEYS).find((k) => auth === `Bearer ${KEYS[k]}`);
   if (!name || name === 'invalid') return [401, { error: { message: 'Invalid API key', type: 'authentication_error' } }];
   if (method === 'GET' && path === '/v1/credits') return [200, CREDITS[name]];
-  if (method === 'POST' && path === '/v1/messages') return name === 'standard' ? [200, { type: 'message', content: [] }] : [FX.scoped_probe.status, FX.scoped_probe.body];
+  if (method === 'POST' && path === '/v1/messages') return name === 'standard' || SERVED.includes(model) ? [200, { type: 'message', content: [] }] : [FX.scoped_probe.status, FX.scoped_probe.body];
   return [404, {}];
 }
 const asked = [];
 const fakeFetch = async (url, o = {}) => {
   const u = new URL(url);
   asked.push(`${o.method ?? 'GET'} ${u.pathname}${o.body ? ` ${JSON.parse(o.body).model} ${JSON.parse(o.body).max_tokens}` : ''}`);
-  const [status, body] = answer(o.method ?? 'GET', u.pathname, o.headers?.Authorization);
+  const [status, body] = answer(o.method ?? 'GET', u.pathname, o.headers?.Authorization, o.body ? JSON.parse(o.body).model : null);
   return { status, ok: status >= 200 && status < 300, json: async () => body };
 };
 const check = (name, opts = {}) => TP.checkTokenPassKey(sub(name), { fetch: fakeFetch, url: 'https://gateway.test', ...opts });
@@ -58,7 +60,8 @@ t('a remaining that is not dollars is unreadable', TP.parseCredits({ token_pass:
 asked.length = 0;
 const scoped = await check('scoped', { scope: true });
 t('AC1 a Token Pass-scoped key is accepted with its credit', [scoped.state, TP.checkText(scoped)], ['accepted', '$145.20 left of $150.00, resets 2027-01-17']);
-t('AC1 the scope check is one Messages request, one token, for a model Token Pass does not serve', asked, ['GET /v1/credits', `POST /v1/messages ${TP.SCOPE_PROBE_MODEL} 1`]);
+t('AC1 the scope check is one Messages request, one token', asked, ['GET /v1/credits', `POST /v1/messages ${TP.SCOPE_PROBE_MODEL} 1`]);
+t('AC1 the scope check asks for a model Token Pass does not serve', SERVED.includes(TP.SCOPE_PROBE_MODEL), false);
 t('AC2 a key Vercel answers 401 is refused as not valid', await check('invalid', { scope: true }), { state: 'refused', why: 'Vercel answered 401: the key is not valid' });
 t('AC3 a team with no active Token Pass is refused', await check('nopass', { scope: true }), { state: 'refused', why: 'the team has no active Token Pass' });
 const standard = await check('standard', { scope: true });
@@ -88,9 +91,13 @@ t('the report names only the Token Pass rows with no reading as failed', [report
 
 // ---- desk-env subscription, against a stand-in gateway
 const server = createServer((req, res) => {
-  const [status, body] = answer(req.method, req.url, req.headers.authorization);
-  req.resume();
-  req.on('end', () => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); });
+  let raw = '';
+  req.on('data', (c) => { raw += c; });
+  req.on('end', () => {
+    let model = null;
+    try { model = raw ? JSON.parse(raw).model : null; } catch { /* not JSON */ }
+    const [status, body] = answer(req.method, req.url, req.headers.authorization, model);
+    res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); });
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const SUBS = join(T, 'subscriptions.md');

@@ -1604,40 +1604,35 @@ try {
         const read = readSubs(L, path);
         const target = said(() => L.subscriptionAt(read, rest[0]));
         const fixed = endpointRow(target.tool)?.models;
-        // A kind with a fixed list (Token Pass's featured models) codes with one of those, benched or not.
-        if (fixed) {
-          const ids = fixed.map((m) => `${target.tool}/${m}`);
-          const benched = benchedModels();
-          if (sub === 'model') {
-            const model = rest[1].toLowerCase().startsWith(`${target.tool}/`) ? rest[1] : `${target.tool}/${rest[1]}`;
-            const named = ids.find((m) => m.toLowerCase() === model.toLowerCase());
-            if (!named) throw nothing(`${model} is not one of ${L.subLabel(target)}'s models: choose one of ${ids.join(', ')}`);
-            console.log(writeWithBackup(path, said(() => L.setGoModel(read, target, named))));
-            console.log(`${L.subLabel(target)}: codes with ${named}`);
-            break;
-          }
-          const rows = ids.map((model) => ({ model, benched: benched.has(model.toLowerCase()), current: model === target.model }));
-          if (json) console.log(JSON.stringify({ subscription: target.n, models: rows }, null, 2));
-          else for (const r of rows) console.log(`${r.model}  ${r.benched ? 'benched' : 'not benched'}${r.current ? `  (${L.subLabel(target)} codes with it)` : ''}`);
-          break;
-        }
-        if (target.tool !== L.GO) throw nothing(`only an OpenCode Go subscription takes a model (or a ${VERCEL_TOKEN_PASS.label} one), and ${L.subLabel(target)} is a ${L.KIND_LABEL[target.tool]} subscription`);
+        if (!fixed && target.tool !== L.GO) throw nothing(`only an OpenCode Go subscription takes a model (or a ${VERCEL_TOKEN_PASS.label} one), and ${L.subLabel(target)} is a ${L.KIND_LABEL[target.tool]} subscription`);
         const benched = benchedModels();
         if (sub === 'model') {
-          const model = rest[1].includes('/') ? rest[1] : `${L.GO}/${rest[1]}`;
-          if (!L.isGoModel(model)) throw nothing(`${model} is not an OpenCode Go model, and ${L.subLabel(target)} sends its key to OpenCode Go alone: choose one of desk-env subscription models ${rest[0]}`);
-          if (!benched.has(model.toLowerCase())) throw nothing(`${model} has not been benched, and desk codes only on a benched model: bench it first (/desk-bench)`);
+          let model;
+          if (fixed) {
+            // A kind with a fixed list (Token Pass's featured models) codes with one of those, benched or not.
+            const ids = fixed.map((m) => `${target.tool}/${m}`);
+            const asked = rest[1].toLowerCase().startsWith(`${target.tool}/`) ? rest[1] : `${target.tool}/${rest[1]}`;
+            model = ids.find((m) => m.toLowerCase() === asked.toLowerCase());
+            if (!model) throw nothing(`${asked} is not one of ${L.subLabel(target)}'s models: choose one of ${ids.join(', ')}`);
+          } else {
+            model = rest[1].includes('/') ? rest[1] : `${L.GO}/${rest[1]}`;
+            if (!L.isGoModel(model)) throw nothing(`${model} is not an OpenCode Go model, and ${L.subLabel(target)} sends its key to OpenCode Go alone: choose one of desk-env subscription models ${rest[0]}`);
+            if (!benched.has(model.toLowerCase())) throw nothing(`${model} has not been benched, and desk codes only on a benched model: bench it first (/desk-bench)`);
+          }
           console.log(writeWithBackup(path, said(() => L.setGoModel(read, target, model))));
           console.log(`${L.subLabel(target)}: codes with ${model}`);
           break;
         }
-        const url = process.env.DESK_OPENCODE_MODELS_URL || L.GO_MODELS_URL;
         let ids;
-        try {
-          const body = url.startsWith('file:') ? JSON.parse(readFileSync(fileURLToPath(url), 'utf8'))
-            : await (async () => { const res = await fetch(url, { signal: AbortSignal.timeout(20000) }); if (!res.ok) throw new Error(`it answered HTTP ${res.status}`); return res.json(); })();
-          ids = L.goModelIds(body);
-        } catch (e) { throw new DeskConfigError(`desk-env subscription models: OpenCode's model list at ${url} could not be read: ${e.message}`); }
+        if (fixed) ids = fixed.map((m) => `${target.tool}/${m}`);
+        else {
+          const url = process.env.DESK_OPENCODE_MODELS_URL || L.GO_MODELS_URL;
+          try {
+            const body = url.startsWith('file:') ? JSON.parse(readFileSync(fileURLToPath(url), 'utf8'))
+              : await (async () => { const res = await fetch(url, { signal: AbortSignal.timeout(20000) }); if (!res.ok) throw new Error(`it answered HTTP ${res.status}`); return res.json(); })();
+            ids = L.goModelIds(body);
+          } catch (e) { throw new DeskConfigError(`desk-env subscription models: OpenCode's model list at ${url} could not be read: ${e.message}`); }
+        }
         const rows = ids.map((model) => ({ model, benched: benched.has(model.toLowerCase()), current: model === target.model }));
         if (json) console.log(JSON.stringify({ subscription: target.n, models: rows }, null, 2));
         else for (const r of rows) console.log(`${r.model}  ${r.benched ? 'benched' : 'not benched'}${r.current ? `  (${L.subLabel(target)} codes with it)` : ''}`);
