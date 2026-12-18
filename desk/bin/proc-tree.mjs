@@ -27,7 +27,7 @@ import { fileURLToPath } from 'node:url';
 import { readQueue } from './batch-state.mjs';
 import { treeOf as descendants } from './desk-wait.mjs';
 import { runningHere } from './pass/shared.mjs';
-import { psRows, runPs } from './ps-rows.mjs';
+import { psRows } from './ps-rows.mjs';
 import { startsSession } from './worker-stop.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -155,7 +155,8 @@ export function treeTick(batches, { get, standing, bin = HERE, ps = () => psRows
     if (r.status !== 0) throw new Error(String(r.stderr || r.error?.message || `exit ${r.status ?? r.signal}`).trim().replace(/^queue: /, ''));
     return out;
   };
-  const isWorker = (pid, session) => startsSession(runPs('args=', {}, { pids: [pid] }).stdout ?? '', session);
+  // The whole list, read -ww: a pid-narrowed read obeys COLUMNS on procps and can cut the session flag off.
+  const isWorker = (pid, session) => { try { return startsSession(psRows('pid=,args=').find((r) => r.pid === pid)?.args ?? '', session); } catch { return false; } };
   const uid = process.getuid?.() ?? '';
   const rows = ps();
   // Linux counts the user's threads against the cap: their sum, from the same read.
