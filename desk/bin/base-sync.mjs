@@ -350,9 +350,14 @@ const SCOPE_TIMEOUT_MS = 120_000;
 // `suites` lists the suites that change reaches (bar any in `always`, those every change runs, as
 // tests/scope_sections.mjs --json prints), and an empty list exempts it, kept in <cache> per range and
 // row. A command that fails or prints no list exempts nothing.
-//   -> { result: 'none' } | { result: 'current', since } | { result: 'stale' | 'exempt', since, base_sha,
-//      files, suites?, scope_why? } | { result: 'error', why }
-export function prRecheck({ repo, cache, dir, base, pr, head, scope = recheckRow(), slack = RECHECK_SLACK_SECS }) {
+// With `behind` (the base's protection does not require an up-to-date branch, so GitHub merges it as it
+// stands), a base change touching none of the files the PR changes (its merge base to its head) needs no
+// re-check: a base moving faster than CI would otherwise send a green PR round sync tries for good
+// (DS-1709). One its files overlap is re-checked as before, the shared files as `overlap`. `behind` may
+// be a function, called only once the base is found to have moved, as its read costs API calls.
+//   -> { result: 'none' } | { result: 'current', since } | { result: 'stale' | 'exempt' | 'behind', since,
+//      base_sha, files, overlap?, suites?, scope_why? } | { result: 'error', why }
+export function prRecheck({ repo, cache, dir, base, pr, head, scope = recheckRow(), slack = RECHECK_SLACK_SECS, behind = false }) {
   if (scope === null) return { result: 'none' };
   const fetched = fetchBaseAndHead({ repo, base, pr, head });
   if (fetched) return fetched;
@@ -372,6 +377,13 @@ export function prRecheck({ repo, cache, dir, base, pr, head, scope = recheckRow
   const files = d.out.split('\0').filter(Boolean);
   if (!files.length) return { result: 'current', since };
   const r = { since, base_sha: baseSha, files };
+  if (typeof behind === 'function' ? behind() : behind) {
+    const own = git(repo, ['diff', '--name-only', '--no-renames', '-z', mb.out, head]);
+    if (!own.ok) return { result: 'error', why: `could not list the files its head ${String(head).slice(0, 9)} changes: ${firstLine(own.out)}` };
+    const mine = new Set(own.out.split('\0').filter(Boolean));
+    r.overlap = files.filter((f) => mine.has(f));
+    if (!r.overlap.length) return { result: 'behind', ...r };
+  }
   if (scope === 'any') return { result: 'stale', ...r };
   const s = scopeSuites({ repo, cache, dir, since, baseSha, head, scope });
   if (s.suites && !s.suites.length) return { result: 'exempt', ...r, suites: [] };
