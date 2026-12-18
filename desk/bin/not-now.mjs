@@ -25,6 +25,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stateDir, configValue, SAFE_ID } from './desk-env.mjs';
 import { withDirLock } from './dir-lock.mjs';
+import { parsedFile } from './parse-cache.mjs';
 
 export const notNowPath = (state = stateDir()) => join(state, 'not-now.jsonl');
 // Held around every append and the migration's swap, so a line appended while a migration rewrites the
@@ -189,7 +190,13 @@ function writeMigration(dir, at) {
 export function readRegister(dir = stateDir(), { write = true, now = Date.now() } = {}) {
   const path = notNowPath(dir);
   if (!existsSync(path)) return { ok: true, entries: new Map(), migrated: 0, written: false, unreported: [] };
-  const read = () => { try { return parseRegister(readFileSync(path, 'utf8'), path); } catch (e) { return { ok: false, why: `${path} could not be read (${e.code ?? e.message})` }; } };
+  // The file's lines are parsed once while it is unchanged (parse-cache.mjs), shared with every reader in
+  // the process: each read takes its own shallow copies, so no caller can change another's lines.
+  const read = () => {
+    let p;
+    try { p = parsedFile('not-now register', path, () => parseRegister(readFileSync(path, 'utf8'), path)); } catch (e) { return { ok: false, why: `${path} could not be read (${e.code ?? e.message})` }; }
+    return p.ok ? { ok: true, parsed: p.parsed.map((l) => ({ ...l })) } : p;
+  };
   const first = read();
   if (!first.ok) return first;
   let parsed = first.parsed;

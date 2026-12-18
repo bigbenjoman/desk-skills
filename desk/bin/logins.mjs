@@ -30,6 +30,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { heldFile } from './build-memo.mjs';
+import { parsedFile } from './parse-cache.mjs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { columns, isRealDay, localDay, splitRow, unquote } from './machine.mjs';
 
@@ -384,8 +385,12 @@ const removedLogin = (tool, name, folder, at = null) => { const dir = resolve(ex
 // `rows` as Removed table entries, removed today (this computer's date).
 const asRemoved = (rows) => rows.map((l) => ({ tool: l.tool, name: l.name, folder: l.folder, dir: l.dir, at: localDay() }));
 
-export const readSubscriptions = (path) => (path && existsSync(path)
-  ? parseSubscriptions(readFileSync(path, 'utf8'))
+// Parsed once while the file is unchanged (parse-cache.mjs, keyed on the home folder too, which a row's
+// folder reads against); each read takes its own deep copy, as callers change what they read.
+export const readSubscriptions = (path) => (path
+  ? structuredClone(parsedFile(`subscriptions ${home()}`, path, () => (existsSync(path)
+    ? parseSubscriptions(readFileSync(path, 'utf8'))
+    : parseSubscriptions('', { exists: false }))))
   : parseSubscriptions('', { exists: false }));
 
 // ---- default and unused ----------------------------------------------------------------------

@@ -25,6 +25,7 @@ import { dirname, join, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { namedBatches } from './batches.mjs';
+import { parsedFile } from './parse-cache.mjs';
 import { ghCallPath } from './gh-calls.mjs';
 import { supervisorLabel, backend, systemctl, launchdDomain } from './run-by.mjs';
 
@@ -89,8 +90,10 @@ const WAIT_MS = Number(process.env.DESK_RESTART_WAIT_MS) || 10_000;
 
 export const installedFile = (home = E.deskHome()) => join(home, 'installed.json');
 // {commit, dirty, at, from}, or null when no install has recorded one.
+// Parsed once while the file is unchanged (parse-cache.mjs); each read takes its own copy.
 export function readInstalled(home = E.deskHome()) {
-  try { const v = JSON.parse(readFileSync(installedFile(home), 'utf8')); return v?.commit ? v : null; } catch { return null; }
+  const v = parsedFile('installed', installedFile(home), () => { try { const j = JSON.parse(readFileSync(installedFile(home), 'utf8')); return j?.commit ? j : null; } catch { return null; } });
+  return v && { ...v };
 }
 // The commit recorded for the desk a script in `bin` runs: its release folder's release.json, else
 // outside a release folder the installed one (installed.json); null where that record does not read.
@@ -254,8 +257,10 @@ function waitFor(ok, ms = WAIT_MS) {
 // `lock` is a batch's own lock, or E.REPO_DRIVER_LOCK, the one the repo's one driver holds.
 const BATCH_LOCK = 'merge-driver.lock.d';
 const lockPid = (dir, lock = BATCH_LOCK) => { try { return Number(readFileSync(join(dir, lock, 'pid'), 'utf8').trim()) || null; } catch { return null; } };
-// The desk version the driver holding the lock in `dir` started at, or null with none written.
-export const lockVersion = (dir, lock = BATCH_LOCK) => { try { return readFileSync(join(dir, lock, 'version'), 'utf8').trim() || null; } catch { return null; } };
+// The desk version the driver holding the lock in `dir` started at, or null with none written. Read
+// once while the file is unchanged (parse-cache.mjs).
+export const lockVersion = (dir, lock = BATCH_LOCK) => parsedFile('lock version', join(dir, lock, 'version'),
+  () => { try { return readFileSync(join(dir, lock, 'version'), 'utf8').trim() || null; } catch { return null; } });
 
 // Every process as {pid, ppid, comm, args}, from one ps. Throws when ps cannot be read.
 function processes() {
