@@ -782,6 +782,7 @@ if (mode === 'triage') {
   const codexPerm = E.permission('codex-review');
   if (codexPerm === 'yes') {
     allow.push(...exact('codex', ' --version'));
+    deny.push(...bash('codex', ' exec'));
     deny.push(...bash('codex', ' *danger*', ' *--full-auto*', ' *--yolo*', ' *--config*', ' * -c *', ' *--sandbox=*', ' * -s *', ' *workspace-write*'));
     // desk-codex picks the Codex login: a worker never points codex at one of its own choosing.
     deny.push('Bash(*CODEX_HOME=*)');
