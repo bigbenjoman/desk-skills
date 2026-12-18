@@ -16,7 +16,6 @@ import { remember } from './build-memo.mjs';
 import { logLoginDir } from './claude-logins.mjs';
 import * as E from './desk-env.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
-import { readLogFile } from './harvest.mjs';
 import {
   markedLines,
   tailBytes,
@@ -222,14 +221,14 @@ function saveDiskCache(now) {
 // A log's last TAIL_BYTES, from its first whole line, or the whole log when that holds no event: a
 // session writes one at its start and seldom after, so the tail holds the newest only when a session
 // started late in the log; otherwise the whole log is scanned for its events a chunk at a time, never
-// held whole (marked-lines.mjs). A pass reads every repo's recent logs. A round moved aside is gzipped, so it is read whole. Undefined when it
-// cannot be read.
+// held whole (marked-lines.mjs). A pass reads every repo's recent logs. A round moved aside is gzipped, so
+// it has no tail to read and is scanned the same way as it inflates: read whole, three 6 MB rounds left
+// an opening desk-q tens of MB of freed memory it kept (DS-1752). Undefined when it cannot be read.
 const TAIL_BYTES = 1024 * 1024;
 function tail(path, size) {
   let fd;
   try {
-    if (path.endsWith('.gz')) return readLogFile(path);
-    if (size > TAIL_BYTES) {
+    if (size > TAIL_BYTES && !path.endsWith('.gz')) {
       fd = openSync(path, 'r');
       const t = tailBytes(fd, size, TAIL_BYTES);
       try {

@@ -26,6 +26,7 @@ import {
   spawn,
   spawnSync,
 } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   appendFileSync,
   mkdirSync,
@@ -33,12 +34,15 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import {
   dirname,
   join,
 } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { gzipSync } from 'node:zlib';
+import zlib from 'node:zlib';
+
+const { gzipSync } = zlib;
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); return ok; };
@@ -147,8 +151,12 @@ const rssParts = (pid) => {
 // ---- AC2: a fresh desk-q's first frame --------------------------------------------------------------
 const bigRepos = repos(['mem-a', 'mem-b', 'mem-c'], 120);
 const W2 = atRealSizes(withLogs(world(bigRepos), bigRepos), bigRepos);
+// On the default login whatever login runs the suite, as a screen opened from a terminal is: under a
+// worker's own CLAUDE_CONFIG_DIR desk-q reads none of the fixture's logs for its usage, the gzipped
+// rounds among them, and its first frame came out 30 MB under what CI's runner measured.
 const env2 = { ...process.env, ...W2.env, TERM: 'xterm-256color' };
 delete env2.NO_COLOR;
+delete env2.CLAUDE_CONFIG_DIR;
 const p = spawn('python3', ['-B', join(HERE, 'lib', 'pty_run.py'), '160', '45', process.execPath, ...(FLAGS ?? []), LAUNCH, '--all'], { env: env2, cwd: W2.T, stdio: ['pipe', 'pipe', 'pipe'] });
 let text = '';
 p.stdout.setEncoding('utf8').on('data', (d) => { text += d; });
@@ -292,6 +300,44 @@ t('a scan reads into the buffer lent before it, and gives it back', lentA === le
 const inner = L.borrow(1), outer = L.borrow(1);
 t('a buffer lent is not lent again until given back', inner === outer, false);
 L.giveBack(inner); L.giveBack(outer);
+
+// ---- a gzipped round: the lines it inflates to, read into the same lent buffer, never inflated whole ----
+const gzLines = (file, chunk) => { const got = []; for (const b of L.lineChunks(file, chunk)) got.push(b.toString('utf8')); return got; };
+const gzFile = join(W3.T, 'lines.log.round1.gz');
+writeFileSync(gzFile, gzipSync(body));
+const gzSmall = gzLines(gzFile, 16);
+t('lineChunks gives a gzipped file back as it inflates, in runs of whole lines, at a 16-byte chunk and at its default',
+  [gzSmall.join('') === body, gzLines(gzFile).join('') === body, gzSmall.slice(0, -1).every((s) => s.endsWith('\n')), gzSmall.at(-1)], [true, true, true, 'last mark']);
+t('markedLines finds a gzipped file\'s marked lines', L.markedLines(gzFile, 'mark'), ['bb mark', 'e mark'.repeat(5), 'g mark', 'last mark']);
+// 390 KB of lines that halve when gzipped, so the file is read in several 64 KB pieces and inflates to
+// more than a buffer of 64 KB holds.
+const hexBody = Array.from({ length: 6000 }, (_, i) => `${createHash('sha256').update(String(i)).digest('hex')}${i % 500 ? '' : ' mark'}\n`).join('');
+const hexGz = gzipSync(hexBody);
+const hexFile = join(W3.T, 'hex.log.round1.gz');
+writeFileSync(hexFile, hexGz);
+const lentC = L.borrow(1); L.giveBack(lentC);
+const hexMarked = L.markedLines(hexFile, 'mark').length;
+const lentD = L.borrow(1); L.giveBack(lentD);
+t('a gzipped file longer than one 64 KB piece inflates whole, into the buffer lent before it',
+  [hexGz.length > 3 * 64 * 1024, gzLines(hexFile, 64 * 1024).join('') === hexBody, hexMarked, lentC === lentD], [true, true, 12, true]);
+const twoFile = join(W3.T, 'two.log.round1.gz');
+writeFileSync(twoFile, Buffer.concat([gzipSync('a mark\n'), gzipSync('b mark\n')]));
+t('two gzip members in one file are both read, as gunzipSync reads them', L.markedLines(twoFile, 'mark'), ['a mark', 'b mark']);
+const threw = (file) => { try { L.markedLines(file, 'mark'); return false; } catch { return true; } };
+const cutFile = join(W3.T, 'cut.log.round1.gz'), notGz = join(W3.T, 'plain.log.round1.gz');
+writeFileSync(cutFile, hexGz.subarray(0, 100000));
+writeFileSync(notGz, hexBody);
+t('a gzipped file cut short, and a file that is not gzip, throw rather than give part of a log', [threw(cutFile), threw(notGz)], [true, true]);
+// A zlib stream with no handle to drive (another node's): the file is inflated whole instead.
+const realGunzip = Object.getOwnPropertyDescriptor(zlib, 'createGunzip');
+Object.defineProperty(zlib, 'createGunzip', { ...realGunzip, value: () => ({ close() {} }) });
+syncBuiltinESMExports();
+const wholeMarked = L.markedLines(hexFile, 'mark').length, wholeLines = gzLines(gzFile).join('') === body;
+Object.defineProperty(zlib, 'createGunzip', realGunzip);
+syncBuiltinESMExports();
+t('with no zlib handle to inflate through, a gzipped file is still read', [wholeMarked, wholeLines, L.markedLines(hexFile, 'mark').length], [12, true, 12]);
+// The stream's own error for the two files above comes a turn later: it must not end the process.
+await sleep(50);
 
 console.log(fails ? `${fails} FAILED` : 'all desk-q memory checks passed');
 process.exit(fails ? 1 : 0);
