@@ -17,6 +17,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { heldFile } from './build-memo.mjs';
+import { parsedFile } from './parse-cache.mjs';
 import { cutText } from './cut-text.mjs';
 import { lock, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { repoStateOf, configValues, deskConfigRoot, isNone, rowValue, shellQuote as shq } from './desk-env.mjs';
@@ -1052,10 +1053,11 @@ export const cloudWall = (cloud) => {
 // the same file (`pending`), under the same lock, since an archived batch is no longer listed: the
 // standing batch's pass and item take them. `stateDir` is any batch's state folder.
 const archivedPath = (stateDir) => join(repoStateOf(stateDir), 'cloud-archived.json');
-// Held while desk-q holds its reads (build-memo.mjs heldFile): read it, never change it.
-const readFile = (stateDir) => heldFile(['cloud archived', archivedPath(stateDir)], () => {
+// Held while desk-q holds its reads (build-memo.mjs heldFile), and otherwise parsed once while the file is
+// unchanged (parse-cache.mjs): read it, never change it.
+const readFile = (stateDir) => heldFile(['cloud archived', archivedPath(stateDir)], () => parsedFile('cloud archived', archivedPath(stateDir), () => {
   try { const f = JSON.parse(readFileSync(archivedPath(stateDir), 'utf8')); return f && typeof f === 'object' ? f : {}; } catch { return {}; }
-});
+}));
 
 // The session ids the person has said are archived, as a Set; none when the file is missing or unreadable.
 export const readArchived = (stateDir) => { const f = readFile(stateDir); return new Set(Array.isArray(f.sessions) ? f.sessions : []); };

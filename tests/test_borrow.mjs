@@ -139,7 +139,10 @@ t('issue-1938 AC3 borrowing off with nothing to start, a high claim filling the 
   const path = process.env.PATH;
   mkdirSync(join(T, 'registry'), { recursive: true });
   process.env.PATH = `${join(T, 'registry')}:${path}`;
-  const registry = (list) => writeFileSync(join(T, 'registry', 'claude'), `#!/bin/sh\necho '${JSON.stringify(list)}'\n`, { mode: 0o755 });
+  // A new registry drops the answer kept from the last read (codex-worker.mjs REGISTRY_KEEP_MS), as
+  // that time passing would.
+  const { forgetWorkers } = await import(join(BIN, 'codex-worker.mjs'));
+  const registry = (list) => { writeFileSync(join(T, 'registry', 'claude'), `#!/bin/sh\necho '${JSON.stringify(list)}'\n`, { mode: 0o755 }); forgetWorkers(); };
   repo('acme__hi', { conc: '1 / 4', share: 1, ready: 1, priority: 'high' });
   repo('acme__c', { conc: '8 / 8', share: 8, running: 8 });
   registry([{ sessionId: 'live-1' }]);
@@ -475,6 +478,51 @@ const second = await B.takeBorrowLock({ waitMs: 300, pollMs: 20, pid: process.pi
 t('a live holder is given up on after the wait, naming it', second.ok === false && second.why.includes(`pid ${process.pid}`), true);
 taken.release();
 t('the lock is released', existsSync(join(env.DESK_LOCK_DIR, 'desk-borrow.lock.d')), false);
+
+// A slow pass in one repo holds the machine-wide lock only while it counts and claims (takeSlotLocks):
+// its repo's lock stays held while it starts workers, and its claim counts as running elsewhere.
+{
+  const L = env.DESK_LOCK_DIR;
+  const machineDir = join(L, 'desk-borrow.lock.d');
+  const repoDir = (slug) => join(L, B.repoLockName(slug));
+  const writes = [];
+  const write = (args) => { writes.push(args); return { ok: true, out: '' }; };
+  const a = await B.takeSlotLocks({ slug: 'acme__a', waitMs: 2000, pollMs: 20 });
+  t('slot locks: the repo lock and the machine-wide lock are both taken', a.ok && existsSync(repoDir('acme__a')) && existsSync(machineDir) && a.machineHeld(), true);
+  const blocked = await B.takeSlotLocks({ slug: 'acme__b', waitMs: 300, pollMs: 20, pid: process.pid + 1 });
+  t('slot locks: before the claim, another repo still waits for the machine-wide lock', blocked.ok === false && blocked.why.includes('the borrow lock is held') && !existsSync(repoDir('acme__b')), true);
+  const before = Date.now();
+  t('slot locks: claiming lets the machine-wide lock go', a.claimSlots({ n: 3, running: 2, write }) && !a.machineHeld() && !existsSync(machineDir), true);
+  const claim = JSON.parse(writes[0][1].slice('slot_claim='.length));
+  t('slot locks: the claim is written to the queue with this pid and the floor', writes[0][0] === 'set-batch' && claim.pid === process.pid && claim.floor === 5 && Date.parse(claim.at) >= before - 1000, true);
+  t('slot locks: the repo lock stays held while the pass starts workers', existsSync(repoDir('acme__a')), true);
+  const b = await B.takeSlotLocks({ slug: 'acme__b', waitMs: 300, pollMs: 20, pid: process.pid + 1 });
+  t('slot locks: another repo takes the machine-wide lock while the first pass is still starting workers', b.ok, true);
+  b.release();
+  const sibling = await B.takeSlotLocks({ slug: 'acme__a', waitMs: 300, pollMs: 20, pid: process.pid + 1 });
+  t("slot locks: a sibling batch of the same repo still waits, naming the repo's lock", sibling.ok === false && sibling.why.includes("the repo's borrow lock is held by pid"), true);
+  t('slot locks: a second claim writes nothing', a.claimSlots({ n: 1, running: 0, write }) === false && writes.length === 1, true);
+  a.release();
+  t('slot locks: release clears the claim and lets the repo lock go', writes.length === 2 && writes[1][1] === 'slot_claim=null' && !existsSync(repoDir('acme__a')), true);
+  a.release();
+  t('slot locks: release is once', writes.length, 2);
+  // A refused write keeps the machine-wide lock held, as before this change; drop() lets both go and writes nothing.
+  const c = await B.takeSlotLocks({ slug: 'acme__c', waitMs: 2000, pollMs: 20 });
+  t('slot locks: a refused claim keeps the machine-wide lock', c.claimSlots({ n: 1, running: 0, write: () => ({ ok: false, out: 'locked' }) }) === false && c.machineHeld() && existsSync(machineDir), true);
+  t('slot locks: no slots to claim writes nothing and lets the machine-wide lock go', c.claimSlots({ n: 0, running: 0, write: () => { throw new Error('no write wanted'); } }) && !existsSync(machineDir), true);
+  c.drop();
+  t('slot locks: drop lets the repo lock go', existsSync(repoDir('acme__c')), false);
+
+  // The claim counts as running while its pass runs, and not once its pid has exited or it is too old.
+  const q = (slot_claim) => ({ tickets: { 'X-1': { key: 'X-1', state: 'running' } }, slot_claim });
+  t('claim: a live claim raises the running count to its floor', B.runningIn(q({ pid: process.pid, at: new Date().toISOString(), floor: 4 })), 4);
+  t('claim: a batch counting itself leaves its claim out', B.runningIn(q({ pid: process.pid, at: new Date().toISOString(), floor: 4 }), null, { claim: false }), 1);
+  t('claim: a dead pass\'s claim counts nothing', B.runningIn(q({ pid: Number(dead), at: new Date().toISOString(), floor: 4 })), 1);
+  t('claim: one older than the limit counts nothing', B.runningIn(q({ pid: process.pid, at: new Date(Date.now() - B.SLOT_CLAIM_MAX_MS - 1000).toISOString(), floor: 4 })), 1);
+  t('claim: workers started past the floor count as they are', B.runningIn({ tickets: Object.fromEntries([1, 2, 3, 4, 5].map((i) => [`X-${i}`, { key: `X-${i}`, state: 'running' }])), slot_claim: { pid: process.pid, at: new Date().toISOString(), floor: 4 } }), 5);
+  const mb = B.machineBudget({ running: 0, wanted: 5, machine: 10, queues: [{ slug: 'acme__x', q: q({ pid: process.pid, at: new Date().toISOString(), floor: 8 }) }], profiled: true });
+  t("claim: the machine budget counts another batch's claimed slots as taken", mb.room, 2);
+}
 
 // ---- the real pass.mjs ----------------------------------------------------------------------
 // A world for passes: a fresh DESK_HOME whose bin holds the real queue scripts beside stubs, and a

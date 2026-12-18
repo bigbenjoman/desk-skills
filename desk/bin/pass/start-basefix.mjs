@@ -30,7 +30,8 @@ import {
   otherBatches,
   otherQueues,
   repoCap,
-  takeBorrowLock,
+  runningIn,
+  takeSlotLocks,
 } from '../borrow.mjs';
 import { loginOf } from '../claude-logins.mjs';
 import { recordConflicts } from '../conflict-record.mjs';
@@ -104,13 +105,14 @@ export function noteConflict(ctx, what, { files, ...entry }, branch = null) {
 // and the next pass tries again until START_TRIES_MAX spawns have failed or been refused.
 //
 // sharedRoom takes the lock the slots were counted without and counts them again under it, with the
-// other queues read afresh, for one base worker: why none may start, or null where one may.
+// other queues read afresh, for one base worker: why none may start, or null where one may. With room,
+// the one slot is claimed on the queue and the machine-wide lock let go, the repo's kept (takeSlotLocks).
 export async function sharedRoom(ctx) {
-  const { QUEUE_FILE, SLOTS_SNAP, MACHINE_CAP, REPO_SLUG, repoSideOf, repoSidesOf } = ctx;
-  const l = await takeBorrowLock();
+  const { QUEUE_FILE, SLOTS_SNAP, MACHINE_CAP, REPO_SLUG, repoSideOf, repoSidesOf, queue, qRun, dry } = ctx;
+  const l = await takeSlotLocks({ slug: REPO_SLUG });
   if (!l.ok) return `the repo's batches share its §3b cap, and ${l.why}`;
   ctx.borrowLock = l;
-  process.on('exit', l.release);
+  process.on('exit', l.drop);
   const queues = ctx.withUnstarted(otherQueues({ self: QUEUE_FILE }));
   // The other batches' claims are read afresh too: SLOTS_SNAP's `others` is empty when the slots were
   // counted without the lock, and a higher Batch priority's claim must still hold this worker back.
@@ -120,8 +122,10 @@ export async function sharedRoom(ctx) {
     repoSides: repoSidesOf(queues),
     repoBatches: otherBatches({ self: QUEUE_FILE, queues: queues.filter((o) => o.slug === REPO_SLUG) }),
   });
-  return again.machine.room <= 0 ? again.machine.line : again.baseRepo.room <= 0 ? again.baseRepo.line
+  const none = again.machine.room <= 0 ? again.machine.line : again.baseRepo.room <= 0 ? again.baseRepo.line
     : again.priorityRoom <= 0 ? again.priorityLine : null;
+  l.claimSlots({ n: none ? 0 : 1, running: runningIn(queue(), null, { claim: false }), write: qRun, dry });
+  return none;
 }
 export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   const { state: STATE, dry: DRY, main: MAIN, bin: BIN, E, PASS_AT, report, q, flushQueue, fresh, baseLines, BASE, SOURCE, BASE_FIX_KEY,

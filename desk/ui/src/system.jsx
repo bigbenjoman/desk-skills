@@ -22,7 +22,8 @@ export async function resultOf(r) {
   const exit = body?.exit;
   const phase = exit === 0 ? 'done' : exit === 10 ? 'nothing' : exit === 11 ? 'refused' : 'failed';
   const message = body?.error?.message ?? ([body?.stdout, body?.stderr].filter(Boolean).join('\n').trim() || `Desk's server answered ${r.status}. See the server log.`);
-  return { phase, out: typeof body?.stdout === 'string' ? body.stdout.replace(/\n$/, '') : '', message, code: body?.error?.code ?? null, recorded: body?.recorded ?? null };
+  return { phase, out: typeof body?.stdout === 'string' ? body.stdout.replace(/\n$/, '') : '', message, code: body?.error?.code ?? null, recorded: body?.recorded ?? null,
+    already: typeof body?.already === 'string' ? body.already : null };
 }
 
 // A snapshot's time as the window shows it, 10:06.

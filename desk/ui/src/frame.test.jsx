@@ -115,6 +115,24 @@ describe('the title bar, sidebar and status bar', () => {
     expect(s.get.mock.calls.length).toBe(reads);
   });
 
+  it('DS-1727 AC8 once the Inbox list is held, the pill and the Inbox badge count it, marked ◌ while the snapshot\'s count has moved from it', async () => {
+    const s = await open();
+    s.send('inbox', { at: AT, count: 27, needs_you: 25 });
+    expect(document.querySelector('[data-count="needs"]').textContent).toBe('27');
+    expect(document.querySelector('[data-badge="inbox"]').textContent).toBe('27');
+    expect(document.querySelector('[data-not-current]')).toBeNull();
+    s.send('home', { ...fixture(), needs_you: { count: 26, put_off: 0, oldest_at: null } });
+    expect(document.querySelector('[data-count="needs"]').textContent).toBe('27');
+    expect(document.querySelector('[data-not-current]').textContent).toBe('◌');
+    expect(screen.getByRole('button', { name: '27 need you · being read again' })).toBeTruthy();
+    // A new snapshot on the stream keeps the held list's figures.
+    s.send('snapshot', { ...fixture(), needs_you: { count: 26, put_off: 0, oldest_at: null } });
+    expect(document.querySelector('[data-count="needs"]').textContent).toBe('27');
+    s.send('inbox', { at: AT, count: 26, needs_you: 26 });
+    expect(document.querySelector('[data-count="needs"]').textContent).toBe('26');
+    expect(document.querySelector('[data-not-current]')).toBeNull();
+  });
+
   it("AC2 the Repos section lists each repo with its running and needs-you counts, a named batch under its repo", async () => {
     const s = await open();
     const rows = [...document.querySelectorAll('[data-repos] li')].map((li) => li.textContent);
