@@ -766,6 +766,10 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
     const r = baseSplit([red('plan', PR_RUN)], HEAD, null, { ...read({ plan: 'fail' }), ...o });
     t(`DS-1676 AC1 ${label}: main's red by check name, as before`, `${r.red.length} ${r.mine.length}`, '1 0');
   }
+  // Its failing tests read on both sides and all failing on main too: main's, whatever step it also fails at.
+  const sameTests = { failingTests: () => ['tests/a.mjs'], baseTests: () => ['tests/a.mjs'], failingSteps: () => ['Run tests', 'Upload results'], baseSteps: () => ['Run tests'] };
+  const tied = baseSplit([red('tests', PR_RUN)], HEAD, null, { ...read({ tests: 'fail' }), ...sameTests });
+  t('DS-1676 AC1 the same failing tests as main\'s: main\'s red, its other failing step not read as its own', `${tied.red.length} ${tied.mine.length}`, '1 0');
 }
 
 // Each base commit's check runs are read once and every job answered from that read, so a walk for a

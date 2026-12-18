@@ -162,8 +162,8 @@ function mergeBaseSides(name, read) {
 }
 
 // A check's failing tests at the PR's head that none of its job's failing runs on the base (`where`, each
-// 'merge-base' or 'latest') fails, or null: none such, no run to compare, or any side unread or naming no
-// test.
+// 'merge-base' or 'latest') fails ([] for none such), or null: no run to compare, or any side unread or
+// naming no test.
 function ownTests(f, where, read) {
   if (!where.length) return null;
   const ours = read.failingTests?.(f) ?? null;
@@ -174,8 +174,7 @@ function ownTests(f, where, read) {
     if (!t?.length) return null;
     theirs.push(...t);
   }
-  const own = ours.filter((x) => !theirs.includes(x));
-  return own.length ? own : null;
+  return ours.filter((x) => !theirs.includes(x));
 }
 
 // The steps a check's job fails at, at the PR's head (read.failingSteps), that none of its job's failing
@@ -199,7 +198,7 @@ export function ownSteps(f, where, read) {
 // tests can be compared, its own failing steps (`own_steps`). Null where it is the base's.
 function ownOf(f, where, read) {
   const own = ownTests(f, where, read);
-  if (own) return { own };
+  if (own) return own.length ? { own } : null;
   const steps = ownSteps(f, where, read);
   return steps ? { own_steps: steps } : null;
 }
