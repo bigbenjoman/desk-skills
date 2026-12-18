@@ -5173,7 +5173,6 @@ export function shortLine(line, width) {
 
 // A repo screen's first header line: what needs the user, each state's count in its colour, then
 // the merged tickets left off the list, then each merge driver running: its age and the last line it logged.
-// `nc` is the needsCount the Queue under it draws its sections from (repoParts), so each count is its rows.
 const DRIVER_LAST_W = 100;
 function countsLine(r, now = Date.now(), nc = needsCount(r)) {
   const segs = needsYou(nc.shown, checksOf(nc));
@@ -5715,8 +5714,7 @@ export const GROUPS = [['Running', 'running'], ['Ready', 'ready'], ['Merging', '
 const queueGroup = (k) => (k === 'held' ? k : groupOf(k));
 // needsCount's rows are those not put off: the rest of Needs you is Put off, but for its stepRows, each
 // held only behind an item Needs you lists, drawn under Waiting behind it (waitingCount). `gk` is the
-// state key a row draws as: 'waiting' for a stepRow, PUT_OFF for a put-off Needs you row. `nc` is a
-// needsCount already read for `r`.
+// state key a row draws as: 'waiting' for a stepRow, PUT_OFF for a put-off Needs you row; `nc` r's needsCount.
 export function needsGroups(r, nc = needsCount(r)) {
   const asked = new Set(nc.rows), behind = new Set(nc.stepRows);
   return { nc, gk: (x) => (groupOf(x.k) !== 'needs' || asked.has(x) ? x.k : behind.has(x) ? 'waiting' : PUT_OFF) };
@@ -5801,10 +5799,7 @@ export function tookHead(r, now) {
   return [`Desk took for you (last 24 h) · ${calls.length}`,
     ...calls.map((d) => `  ${d.ticket}${d.pr ? ` · ${String(d.pr).replace(/^.*\/pull\//, 'PR #')}` : ''} · took "${one(d.chose)}" · ${one(d.question)}`)];
 }
-// `needs` is r's needsCount where the caller has read it, so the figures it shows beside this Queue (desk-q
-// --json repo's) count the rows drawn here. The header and every section are drawn from that one read:
-// needsCount reads the clock, and a claim lapsing between two reads moves a check from For a session to
-// Needs you.
+// The header and every section draw from one needsCount, `needs` where the caller has read it (repoJson).
 function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = null, title = false, usage = null, pinUsage = false, needs = null } = {}) {
   const none = { rows: [], foot: [] };
   if (r.error) return { head: [`${r.name} · queue unreadable: ${r.error}`], ...none };
