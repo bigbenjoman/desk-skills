@@ -76,7 +76,7 @@ export function treeOf(root, rows) {
     const name = basename(String(x.comm));
     counts.set(name, (counts.get(name) ?? 0) + 1);
   }
-  const top = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 5);
+  const top = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 5); // cut-ok: a list of the five commands
   return { procs: seen.size, rssKb, top };
 }
 
