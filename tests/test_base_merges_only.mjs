@@ -1,5 +1,5 @@
 // suite: DS-1686: a worktree whose only unpushed commits are merges of the base holds nothing of its own
-// layer: L1
+// layer: L2
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
