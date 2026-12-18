@@ -359,11 +359,6 @@ check "a --session it still runs stops it"                              '[ $rc -
 running W-4; q set W-4 location=cloud session_id=null 'cloud={"session":"session_04"}'
 before=$(sum); q stop W-4 --session s-W-4
 check "a --session against a ticket now in a cloud session is refused before the cloud stop" '[ $rc -ne 0 ] && [[ "$out" == *"W-4 runs no local session now, not s-W-4"* ]] && [ "$(sum)" = "$before" ]'
-running W-5
-before=$(sum); q park W-5 --kind stopped --session s-other "stopped by the process-tree watchdog"
-check "park --session refuses once the ticket runs another session"      '[ $rc -ne 0 ] && [[ "$out" == *"W-5 no longer runs session s-other"* ]] && [ "$(sum)" = "$before" ]'
-q park W-5 --kind stopped --session s-W-5 "stopped by the process-tree watchdog"
-check "and parks it, stopped, while it runs that one"                    '[ $rc -eq 0 ] && [ "$(f W-5 state)" = "\"parked\"" ] && [ "$(f W-5 park.kind)" = "\"stopped\"" ] && [ "$(f W-5 park.question)" = "\"stopped by the process-tree watchdog\"" ]'
 # The process-tree watchdog's tick (proc-tree.mjs treeTick), as the supervisor runs it: a running worker
 # whose tree is over worker-tree-max-procs is ended through queue.mjs stop and held, the counts in its
 # park and a desk_tree_kill line in its log.

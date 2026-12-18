@@ -68,7 +68,7 @@ t('the text names the counts and the top commands', treeText(m, overBy(m, { ...s
 
 // ---- the watch over a batch: the running ticket over a threshold is stopped and logged; one under, one
 // parked, one in the cloud, one whose pid file names an earlier session and one whose pid no longer runs
-// its session are left; a refused stop ends the tree directly
+// its session are left; a refused stop is left for the next tick
 const B = join(T, 'batch');
 mkdirSync(join(B, 'workers'), { recursive: true }); mkdirSync(join(B, 'logs'), { recursive: true });
 const run = (sid, more = {}) => ({ state: 'running', session_id: sid, ...more });
@@ -84,21 +84,8 @@ t('only the running local ticket over a threshold, whose wrapper runs its sessio
 t('its line for the supervisor log', [w.ended, w.lines.length, w.lines[0].startsWith('PROC-TREE: A-1 ended by the process-tree watchdog: 16 processes')], [['A-1'], 1, true]);
 const logged = JSON.parse(readFileSync(join(B, 'logs', 'A-1.log'), 'utf8').trim());
 t('and a desk_tree_kill line in the worker log', [logged.type, logged.procs, logged.rss_gb, logged.top[0]], ['desk_tree_kill', 16, 1.2, ['node', 11]]);
-let ended = null, parked = null;
-const busy = 'a pass is running (pid 77) and did not finish within 60s, so nothing was stopped: run queue.mjs stop A-1 again once it has';
-const refused = { stop: () => { throw new Error(busy); }, endTree: (root) => { ended = root; return []; }, park: (b, key, text, sid) => { parked = [key, sid, text]; } };
-const w2 = watch({ with: refused });
-t('a stop that waited out a pass ends the tree directly and holds the ticket while it runs that session', [ended, parked?.[0], parked?.[1], parked?.[2].startsWith('stopped by the process-tree watchdog at 2026-12-18T00:00:00Z, ended by the process-tree watchdog: 16 processes'),
-  w2.lines[0].endsWith(`queue.mjs stop refused (${busy}), so its tree was ended directly, and its ticket held`)], [100, 'A-1', 's-1', true, true]);
-const w3 = watch({ with: { ...refused, park: () => { throw new Error('A-1 no longer runs session s-1'); } } });
-t('a hold that is refused is said', w3.lines[0].endsWith('and its ticket not held (A-1 no longer runs session s-1)'), true);
-ended = null; parked = null;
-const w4 = watch({ with: { ...refused, endTree: () => null } });
-t('one whose root no longer runs the session ends and holds nothing', [parked, w4.ended, w4.lines[0].endsWith('pid 100 no longer runs its session, so nothing was ended')], [null, [], true]);
-const w5 = watch({ with: { ...refused, endTree: () => [111] } });
-t('a tree that outlived SIGKILL is not held, so the next tick measures it again', [parked, w5.ended, w5.lines[0].endsWith('left pid 111 alive; it stays running for the next tick')], [null, [], true]);
-const w6 = watch({ with: { ...refused, stop: () => { throw new Error('A-1 runs session s-9 now, not s-1'); } } });
-t('any other refusal ends and holds nothing', [ended, parked, w6.ended, w6.lines[0].endsWith('queue.mjs stop refused (A-1 runs session s-9 now, not s-1), so nothing more was done')], [null, null, [], true]);
+const w2 = watch({ with: { stop: () => { throw new Error('a pass is running (pid 77) and did not finish within 60s, so nothing was stopped'); } } });
+t('a refused stop is said and left for the next tick, nothing else ended', [w2.ended, w2.lines[0].endsWith('queue.mjs stop refused (a pass is running (pid 77) and did not finish within 60s, so nothing was stopped); the next tick measures it again')], [[], true]);
 t('a limit written 0.0 is off, as the profile stores it', treeSettings(rows({ 'worker-tree-max-procs': '0.0', 'worker-proc-cap': '0.0' })), { cap: 0, maxProcs: 0, maxGb: 16, problems: [] });
 t('the user under the cap: no cap line', watch({ maxProcs: 0 }).atCap, null);
 const capped = watch({ maxProcs: 0, cap: 15 });
