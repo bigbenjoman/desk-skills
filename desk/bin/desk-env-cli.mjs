@@ -292,6 +292,11 @@
 //                                             the models OpenCode offers Go subscription n, each benched or not
 //   node desk-env.mjs subscription model <n> <model>
 //                                             set the model Go subscription n codes with: a benched one only
+//   node desk-env.mjs subscription plan <n> <plan>
+//                                             record Go subscription n's plan, which sets its monthly limit:
+//                                             one the newest bench report's plan table names
+//   node desk-env.mjs subscription account <n> <email>
+//                                             record Go subscription n's account, which OpenCode does not give
 import * as B from './behaviours.mjs';
 import {
   CONFIG_ROWS,
@@ -349,7 +354,6 @@ import {
   deskConfigRoot,
   driftLines,
   driftValues,
-  fallbackAt,
   finderModel,
   forcedIn,
   forcedLine,
@@ -377,6 +381,7 @@ import {
   machineProfilePath,
   machineValue,
   rereadChangedMachineProfile,
+  setVendorFallback,
   vendorFallback,
   machineWhy,
   memStatusLine,
@@ -1424,10 +1429,7 @@ try {
             untrusted: Object.fromEntries(trust.map((x) => [x.login.name, x.repos.map((u) => u.slug)])), skipped: skipped(folder) }, null, 2));
           break;
         }
-        // Outside a configured repo the row cannot be read, and the machine profile's figure stands.
-        let at;
-        try { at = fallbackAt(); } catch { at = fallbackAt(machineValue('fallback-login-pct')); }
-        for (const l of L.checkLines(r, path, { fallbackAt: at.pct })) console.log(l);
+        for (const l of L.checkLines(r, path)) console.log(l);
         sayNotLogins(folder);
         if (checkouts.length) {
           console.log('');
@@ -1476,6 +1478,14 @@ try {
         break;
       }
       if (sub === 'migrate' && rest.length === 0) {
+        // A file still storing a Claude `fallback` row is written as one default per tool and the rest
+        // unused, as list does.
+        if (!L.needsPinMigration(subs) && L.retiredFallbacks(subs).length && !subs.errors.length) {
+          const text = L.renderSubscriptions(L.migrateSubscriptions(subs).logins.filter((l) => l.source === 'file'), subs.removed, L.restOf(subs));
+          console.log(writeWithBackup(path, text, { dated: true }));
+          for (const l of L.migrationLines(subs, text)) console.log(l);
+          break;
+        }
         if (!L.needsPinMigration(subs)) { console.log('nothing to migrate'); break; }
         const r = L.migratePins(subs, () => L.checkLogins(subs));
         if (r.text === null) { console.log('nothing to migrate'); break; }
@@ -1589,6 +1599,27 @@ try {
         else for (const r of rows) console.log(`${r.model}  ${r.benched ? 'benched' : 'not benched'}${r.current ? `  (${L.subLabel(target)} codes with it)` : ''}`);
         break;
       }
+      // OpenCode gives a Go subscription's key no email or plan, so the person records them on its row.
+      if ((sub === 'plan' || sub === 'account') && rest.length === 2) {
+        const read = readSubs(L, path);
+        const target = said(() => L.subscriptionAt(read, rest[0]));
+        if (target.tool !== L.GO) throw nothing(`only an OpenCode Go subscription takes its ${sub} by hand, and ${L.subLabel(target)} is a ${L.KIND_LABEL[target.tool]} subscription, whose ${sub} desk reads from its sign-in`);
+        if (sub === 'account') {
+          const text = (() => { try { return L.setGoAccount(read, target, rest[1]); } catch (e) { throw nothing(e.message); } })();
+          console.log(writeWithBackup(path, text));
+          console.log(`${L.subLabel(target)}: account ${rest[1].trim().toLowerCase()}`);
+          break;
+        }
+        const { newestPlans } = await import('./go-usage.mjs');
+        const { goPlans } = await import('./bench-quota.mjs');
+        const plans = newestPlans();
+        if (!plans.ok) throw nothing(`desk knows no OpenCode Go plan yet: ${plans.why}`);
+        const known = goPlans(plans).map((p) => p.plan);
+        const text = (() => { try { return L.setGoPlan(read, target, rest[1], known); } catch (e) { throw nothing(e.message); } })();
+        console.log(writeWithBackup(path, text));
+        console.log(`${L.subLabel(target)}: plan ${L.numbered(L.readSubscriptions(path)).find((s) => s.tool === L.GO && s.dir === target.dir)?.plan ?? rest[1]}`);
+        break;
+      }
       if (sub === 'fallback' && rest.length <= 1) {
         // Where new coding work goes while the Claude coding default is at its usage limit: the vendors
         // of the order in turn, one subscription each, or nowhere (off). Two machine rows, so turning it
@@ -1601,8 +1632,8 @@ try {
           if (!where.length) return 'fallback: on, but no vendor is listed, so when Claude is full its repos wait for the reset';
           return `fallback: when Claude is full, new coding work goes to ${where.join(', then ')}, then waits`;
         };
-        // The pass does not act on the setting yet; a Claude login an older desk marked fallback still is.
-        const pending = 'saved; the pass starts acting on it in a later desk release, and until then a Claude login marked fallback in subscriptions.md is still used';
+        // When the pass acts on it: at a real Claude usage limit, for repos that code on the Claude default.
+        const pending = 'the pass acts on it at a real Claude usage limit, for repos that code on the Claude default: new coding work only, and paused workers to OpenCode Go only';
         if (!rest.length) {
           const f = vendorFallback();
           if (f.problem) console.log(`${f.problem}; it reads as ${f.order.join(',')}`);
@@ -1611,17 +1642,8 @@ try {
           break;
         }
         const v = rest[0].trim().toLowerCase();
-        const rows = [];
-        if (v === 'on' || v === 'off') rows.push({ key: M.VENDOR_FALLBACK_KEY, value: v });
-        else {
-          const o = M.vendorOrderOf(v);
-          if (o.problem) throw new DeskConfigError(`desk-env subscription fallback: refused: ${o.problem.replace(/^`[^`]+` is "[^"]*": /, '')}; nothing changed`);
-          rows.push({ key: M.VENDOR_ORDER_KEY, value: o.order.length ? o.order.join(',') : 'none' }, { key: M.VENDOR_FALLBACK_KEY, value: 'on' });
-        }
-        const profile = machineProfilePath();
-        M.withProfileLock(profile, () => writeWithBackup(profile, M.setSizingRows(existsSync(profile) ? readFileSync(profile, 'utf8') : M.BENCH_ONLY_PROFILE,
-          rows.map((r) => ({ ...r, why: M.benchWhy(r.key) })))));
-        rereadChangedMachineProfile();
+        const { refused } = setVendorFallback(v === 'on' || v === 'off' ? { on: v === 'on' } : { order: v, on: true });
+        if (refused) throw new DeskConfigError(refused);
         console.log(said(vendorFallback()));
         console.log(pending);
         break;
@@ -1652,13 +1674,13 @@ try {
       }
       if (sub === 'cloud-trust' && !rest.length) {
         // The first-run prompts a cloud start of this repo would wait on, under each login
-        // that may start its cloud sessions (its Subscription's, and a default's fallback), from each
+        // that may start its cloud sessions (its Subscription's), from each
         // login's .claude.json, read only. Each is printed with the command that answers it from the
         // checkout. Exit 1 while any is unanswered.
         const r = thisRepoSubscription(L, subs);
         const checkout = repoRoot();
         let open = 0;
-        for (const login of [r.login, r.fallback].filter(Boolean)) {
+        for (const login of [r.login].filter(Boolean)) {
           const g = L.firstRunGaps(login, checkout);
           if (g.unread) console.log(`${login.name}: ${g.file} could not be read (${g.unread}), so its answers are unknown`);
           else if (!g.gaps.length) console.log(`${login.name}: ${L.tilde(checkout)} is trusted, nothing to answer`);

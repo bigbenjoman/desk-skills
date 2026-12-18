@@ -38,7 +38,7 @@ import {
   planFirstDue,
   prStatusOf,
   promotionWords,
-  readJsonOrRefuse,
+  readTriageSeen,
   routedOpen,
   sessionClaim,
   slotHeldBy,
@@ -58,11 +58,11 @@ import {
 import {
   CAP_HOLDS,
   LIVE_MS,
+  beatSeen,
   borrowPlan,
   borrowSetting,
   flatShare,
   idlePass,
-  lastBeat,
   liveBeat,
   loopFrom,
   machineCap,
@@ -92,10 +92,7 @@ import {
   runOnce,
   settle,
 } from './build-memo.mjs';
-import {
-  holdOn,
-  switchOn,
-} from './call-login.mjs';
+import { holdOn } from './call-login.mjs';
 import {
   ADMIT_FILE,
   admitText,
@@ -137,8 +134,8 @@ import {
 import { codexReading } from './codex-login.mjs';
 import { codexLogins } from './codex-usage.mjs';
 import {
-  readWorkers,
-  readWorkersAsync,
+  readWorkersFresh,
+  readWorkersKept,
 } from './codex-worker.mjs';
 import {
   actionsCharged,
@@ -164,7 +161,6 @@ import {
 import * as CT from './cut-text.mjs';
 import { tookForPerson } from './decisions.mjs';
 import {
-  FALLBACK_AT_DEFAULT,
   availableGiB,
   baseFixKey,
   batchPaths,
@@ -173,6 +169,7 @@ import {
   costsPath,
   deskConfigRoot,
   isNone,
+  lockDir,
   machineProfilePath,
   machineValue,
   machineWhy,
@@ -187,7 +184,6 @@ import {
   quietStateName,
   readSubs,
   releaseCommand,
-  repoCheckouts,
   repoClassPerm,
   repoConfigValue,
   repoConfigValues,
@@ -239,6 +235,7 @@ import {
   when,
   wquantile,
 } from './desk-q-eta.mjs';
+import * as FB from './desk-q-fallback.mjs';
 import {
   jsonCommand,
   limitJson,
@@ -248,6 +245,12 @@ import {
   couldNotOpen,
   systemOpener,
 } from './desk-q-open.mjs';
+import {
+  passLineSeen,
+  readBatchQueue,
+  readJsonSeen,
+  triageEnd,
+} from './desk-q-seen.mjs';
 import {
   readsKey,
   saveReads,
@@ -296,7 +299,6 @@ import {
 import { requeueStage } from './handoff.mjs';
 import {
   STAGE_TAIL,
-  endedNormally,
   logStage,
   tailText,
   workerSaidDone,
@@ -341,7 +343,6 @@ import {
   codexAuthPath,
   defaultLogin,
   defaultOf,
-  fallbackOf,
   goModelCommand,
   groupByAccount,
   loginAccount,
@@ -354,7 +355,6 @@ import {
   signInParts,
   subscriptionRoles,
   toolDefault,
-  untrustedRepos,
 } from './logins.mjs';
 import * as Logins from './logins.mjs';
 import {
@@ -459,10 +459,7 @@ import {
   unstarted,
 } from './spawn-order.mjs';
 import * as ST from './stuck-time.mjs';
-import {
-  holderText,
-  queueLine,
-} from './suite-wait.mjs';
+import * as SW from './suite-wait.mjs';
 import {
   PAGE_RESUMES,
   uploadPause,
@@ -472,7 +469,6 @@ import { benchedModels } from './usage-files.mjs';
 import {
   limitName,
   limitWord,
-  usageLimit,
 } from './usage-limit.mjs';
 import {
   WINDOW_LABELS,
@@ -787,7 +783,7 @@ export function holdOf(q, t, ctx = NOBODY, seen = new Set()) {
   const until = untilHeld(t);
   if (until) return until.bad ? { k: 'needs', text: untilWords(until), act: releaseCmd(t.key) } : { k: 'waiting', text: untilWords(until) };
   // Neither the pass nor the merge driver lets a ticket start whose hold names no blocker.
-  if (stoppedHold(t)) return { k: 'needs', text: 'its worker was stopped: let it start', act: releaseCmd(t.key) };
+  if (stoppedHold(t)) return { k: 'needs', text: `its worker was stopped${/(, ended by the process-tree watchdog: .*?); its work so far/.exec(t.park?.question ?? '')?.[1] ?? ''}: let it start`, act: releaseCmd(t.key) }; // the watchdog's stop names why
   // A bare hold the next pass releases (pass.mjs) waits on it while passes run.
   if (bareHold(t)) return ctx.live ? { k: 'waiting', text: `${bareHoldText(t.key)}, or the next pass releases it` } : { k: 'needs', text: bareHoldText(t.key), act: releaseCmd(t.key) };
   if (!blockersOf(t).length) return { k: 'needs', text: 'held behind no recorded blocker: let it start', act: releaseCmd(t.key) };
@@ -1306,10 +1302,7 @@ export const throughOnRecord = (q, p) => blockerThrough(q.tickets?.[p], () => pr
 // writes <state>/triage/<KEY>.log as it runs, and a ticket in no live queue row is not admitted yet. A log
 // untouched for TRIAGE_LIVE_MS, or whose last session ended (endedNormally), is a triage that ended. Sorted keys, [] with none.
 export const TRIAGE_LIVE_MS = 5 * 60 * 1000;
-// Its last 64 KB holds the result line and the usage-limit event before it.
-const TRIAGE_TAIL = 64 * 1024;
-// Every triage log in `dir`: [{ key, at, end }], `at` its mtime, `end` null while it runs, else
-// { limit, resetsAt } (usage-limit.mjs), limit true where Claude refused it at a limit it never resumed from.
+// Every triage log in `dir`: [{ key, at, end }], `at` its mtime, `end` how it ended (desk-q-seen.mjs triageEnd).
 function readTriageLogs(dir) {
   let names;
   try { names = readdirSync(dir); } catch { return []; }
@@ -1317,11 +1310,7 @@ function readTriageLogs(dir) {
     const file = join(dir, `${k}.log`);
     let st;
     try { st = statSync(file); } catch { return []; }
-    let text = '';
-    try { text = tailText(file, TRIAGE_TAIL, st.size); } catch { /* unread: taken as running */ }
-    const l = /** @type {{ kind: string, resumed?: boolean, resetsAt?: number | null } | null} */ (usageLimit(text).last);
-    const end = l?.kind === 'limit' && !l.resumed ? { limit: true, resetsAt: l.resetsAt } : endedNormally(text) ? { limit: false } : null;
-    return [{ key: k, at: st.mtimeMs, end }];
+    return [{ key: k, at: st.mtimeMs, end: triageEnd(file) }];
   });
 }
 // Each triage log of a ticket not in the queue: { key, fresh, end }. The folder is read once a refresh
@@ -1354,9 +1343,8 @@ const triagingText = (r) => {
 };
 
 function readTriageRecord(stateDir, key) {
-  const p = join(stateDir, 'triage', `${key}.json`);
-  if (!existsSync(p)) return null;
-  try { return readJsonOrRefuse(p, `re-run triage.sh ${key}`); } catch { return { summary: '(triage record unreadable)' }; }
+  if (!existsSync(join(stateDir, 'triage', `${key}.json`))) return null;
+  try { return readTriageSeen(stateDir, key); } catch { return { summary: '(triage record unreadable)' }; }
 }
 // Ticket `key`'s triage record in the state folder of `at`, a listing's repo object (`stateDir`), which
 // reads each record once and drops them with the listing.
@@ -1381,10 +1369,10 @@ export function rowStage(stateDir, t, last) {
   return s ? { ...s, log: true } : { stage: t.stage ?? null, label: t.stage ?? null, at: last, log: false };
 }
 
-// The live worker sessions as the pass reads them (codex-worker.mjs readWorkers), read once a build, as
-// desk-q audit reads it, and their ids, null when the registry cannot be read. While reads are held, the
-// last one landed, unread until the first lands (build-memo.mjs heldRead).
-export const registryRead = namedRead('desk-q registry', readWorkers, () => readWorkersAsync(), Object.freeze({ ok: false, live: null, why: 'not read yet' }));
+// The live worker sessions as the pass reads them (codex-worker.mjs readWorkers), read once a build and
+// kept about 10s across builds (readWorkersKept), as desk-q audit reads it, and their ids, null when the
+// registry cannot be read. While reads are held, the last one landed, unread until the first lands.
+export const registryRead = namedRead('desk-q registry', readWorkersKept, () => readWorkersFresh(), Object.freeze({ ok: false, live: null, why: 'not read yet' }));
 const sidSets = new WeakMap();
 export const liveSessions = () => {
   const g = registryRead();
@@ -1548,7 +1536,7 @@ function batchNames(c, repoName, batch, q) {
 function lightBatch(c, repoName, batch, limits) {
   const { state: stateDir, queue: queuePath } = batchPaths(c.slug, batch);
   let q = null, error = null;
-  if (existsSync(queuePath)) { try { q = readJsonOrRefuse(queuePath, 'restore it, or start a new batch there'); } catch (e) { error = describeCrash(e); } }
+  if (existsSync(queuePath)) { try { q = readBatchQueue(queuePath); } catch (e) { error = describeCrash(e); } }
   // A worker that said it finished, or has gone, holds no slot (`finishing`), as a loaded batch counts it.
   const sids = sessionsOnce();
   const rows = Object.values(q?.tickets ?? {}).filter((t) => t?.state === 'running' && rowStage(stateDir, t, null).done !== true && !workerGone(t, sids, stateDir)).map((t) => ({ t, k: 'running' }));
@@ -1576,10 +1564,10 @@ function loadBatch(c, repoName, batch, limits, now) {
   const r = { name: repoName, repo: repoName, word: repoName, id: c.slug, slug: c.slug, batch, claim: c, stateDir, queuePath, cap: limits.cap, q: null, error: null, asks: batch == null ? readAsks(stateDir) : [] };
   if (existsSync(queuePath)) {
     // Archived tickets are found by key behind the live ones (queue-store.mjs attachArchive).
-    try { r.q = attachArchive(readJsonOrRefuse(queuePath, 'restore it, or start a new batch there'), queuePath); } catch (e) { r.error = describeCrash(e); }
+    try { r.q = readBatchQueue(queuePath); } catch (e) { r.error = describeCrash(e); }
   }
   Object.assign(r, batchNames(c, repoName, batch, r.q));
-  const beat = lastBeat(stateDir, queuePath);
+  const beat = beatSeen(stateDir, queuePath);
   // The last pass, not the last beat: a supervisor's idle tick refreshes the beat and runs no pass.
   r.last = beat?.pass ?? null;
   r.next = beat?.next ?? null;
@@ -1594,7 +1582,7 @@ function loadBatch(c, repoName, batch, limits, now) {
   r.sids = sessionsOnce();
   // The last pass's line (pass-metrics.mjs): its collisions, per-ticket holds, priority holds and the
   // cap it ran under. Read before the rows' states, which its priority holds move to waiting.
-  r.passLine = PM.latestLine(stateDir);
+  r.passLine = passLineSeen(stateDir);
   r.passHolds = passHolds(r.passLine);
   r.ctx = r.q ? holdContext(r) : NOBODY;
   r.baseFixLive = baseFixRunning(r.q, r.sids);
@@ -1679,7 +1667,7 @@ const tailLines = (p) => { try { return tailText(p, 4096).split('\n').map((l) =>
 export const timeOf = (s) => { const t = Date.parse(s ?? ''); return Number.isFinite(t) ? t : null; };
 function stallOf(r, now) {
   const rec = r.q.pass && typeof r.q.pass === 'object' ? r.q.pass : {};
-  const sup = r.run?.by === 'supervisor' ? readJson(join(r.stateDir, 'supervisor.json')) : null;
+  const sup = r.run?.by === 'supervisor' ? readJsonSeen(join(r.stateDir, 'supervisor.json')) : null;
   const loaded = r.run?.agent === 'loaded';
   // The clock runs only while a ticket is ready, running or waiting: from the later of the last progress
   // and the earliest such ticket's admission or requeue, so time the queue sat empty, or a ticket sat
@@ -3385,34 +3373,29 @@ export function loginsNow(repos, now) {
   return v;
 }
 // A row naming the default's own email runs on the default, so it is not pinned elsewhere.
-// `fallbackAt` is switchShares' figures while Claude has a fallback login, carried on the default's line,
-// and `fullUntil` when it stops being used to full (full-use.mjs untilOf); `others` is othersOn's.
+// `fullUntil` is when it stops being used to full (full-use.mjs untilOf); `others` is othersOn's.
 function claudeSide(repos, now, subs) {
   const uses = loginUses(subs);
-  const { defaults: { claude: login }, fallback, bySlug } = uses;
+  const { defaults: { claude: login }, bySlug } = uses;
   if (!login) return null;
   const reading = readUsage({ dirs: stateDirs({ self: usageDir() }), login, now });
   const on = (s) => onDefault(s, login);
   const follows = followsDefault(uses);
   return { login, name: loginLabel(login), reading, n: claudeLogins().length, pinned: [...bySlug.values()].filter((s) => !on(s)).length, bySlug,
-    follows, fallbackAt: fallback ? Full.switchShares(repos, follows) : [], fullUntil: Full.untilOf(login, now),
+    follows, fullUntil: Full.untilOf(login, now),
     limit: limitOf({ out: accountHoldOut(repos, login, now), reading }, now), others: othersOn(repos, now, login, uses) };
 }
 // The repo rows of loginUses' `uses` pinned to Claude login `l`.
 const pinnedTo = (uses, l) => uses.pinned.filter((s) => s.login.dir === l.dir);
-// The Claude logins other than the default `def` that home shows a line for: the configured fallback,
-// only while a pass here has switched new work to it (its queue's login_fallback names it, the call
-// fallback-login.mjs made, and the switch still stands: call-login.mjs switchOn), and, with the machine
-// profile's home-pinned-login-lines on, each login a repo is pinned to. Off, a pinned login gets no
-// line: the default's line counts those repos, and the Usage tab lists every login. Each is a side
-// { login, name, reading, pinned, fallback }, `pinned` how many repos are pinned to it; the most first.
+// The Claude logins other than the default `def` that home shows a line for: with the machine profile's
+// home-pinned-login-lines on, each login a repo is pinned to. Off, a pinned login gets no line: the
+// default's line counts those repos, and the Usage tab lists every login. Each is a side
+// { login, name, reading, pinned }, `pinned` how many repos are pinned to it; the most first.
 function othersOn(repos, now, def, uses) {
-  const fb = uses.fallback;
-  const switched = !!fb && fb.dir !== def.dir && withOthers(repos).some((r) => switchOn((r.batches ?? [r]).map((b) => b.q), fb, now));
   const pinned = homePinnedLinesOn(machineValue(HOME_PINNED_LINES_KEY)) ? uses.pinned.map((s) => s.login) : [];
-  const logins = new Map([...pinned, ...(switched ? [fb] : [])].filter((l) => l.dir !== def.dir).map((l) => [l.dir, l]));
+  const logins = new Map(pinned.filter((l) => l.dir !== def.dir).map((l) => [l.dir, l]));
   const dirs = stateDirs({ self: usageDir() });
-  return [...logins.values()].map((l) => ({ login: l, name: loginLabel(l), reading: readUsage({ dirs, login: l, now }), pinned: pinnedTo(uses, l).length, fallback: switched && l.dir === fb.dir }))
+  return [...logins.values()].map((l) => ({ login: l, name: loginLabel(l), reading: readUsage({ dirs, login: l, now }), pinned: pinnedTo(uses, l).length }))
     .sort((a, b) => b.pinned - a.pinned || a.name.localeCompare(b.name));
 }
 function codexSide(now, subs) {
@@ -3470,9 +3453,9 @@ export function usageLine({ reading, running, held, heldBy }, { now, solid = fal
 // many repos are pinned elsewhere. The Codex line has no "as of" or pace note: its reading changes only
 // when Codex is used, which logs anew. The names take the longest one's width, so the two lines' bars
 // line up. Weekly pace is judged on desk-q's own login (usageOf), which need not be the one named, so a
-// hold is the note alone. Of the other Claude logins, only the fallback while it takes the default's new
-// work, and with home-pinned-login-lines on a login a repo is pinned to (claudeSide's `others`), has a
-// line, under the default's, saying why it is shown; the Usage tab (view 6) lists every login.
+// hold is the note alone. Of the other Claude logins, only with home-pinned-login-lines on does a login a
+// repo is pinned to (claudeSide's `others`) have a line, under the default's, saying why it is shown; the
+// Usage tab (view 6) lists every login.
 const repoCount = (n) => `${n} repo${n === 1 ? '' : 's'} pinned`;
 function loginLine(tool, s, { now, solid = false, nameW = 0 }, { held = false, heldBy = [], running = null } = {}, why = null) {
   const r = s.reading;
@@ -3483,8 +3466,8 @@ function loginLine(tool, s, { now, solid = false, nameW = 0 }, { held = false, h
   segs.push(...tailSegs(r, { running, held, heldBy }, now));
   return segLine(segs.filter(([x]) => x));
 }
-// Why another Claude login has a line: the fallback, that new work runs on it, and how many repos are pinned to it.
-const otherWhy = (s) => [...(s.fallback ? ['fallback'] : []), 'new work runs here', ...(s.pinned ? [repoCount(s.pinned)] : [])].join(' · ');
+// Why another Claude login has a line: that new work runs on it, and how many repos are pinned to it.
+const otherWhy = (s) => ['new work runs here', ...(s.pinned ? [repoCount(s.pinned)] : [])].join(' · ');
 export function usageLines(u, opts) {
   const l = u.logins;
   const others = l?.claude?.others ?? [];
@@ -3552,14 +3535,14 @@ const checkKey =(tool, configDir) => `${tool} ${configDir ?? defaultLogin(tool).
 
 // What each login is used for: each tool's default, as `logins list` shows it, and every configured
 // repo's subscription (desk-env repoSubscriptions), a repo whose row names an email being pinned to the
-// login signed in to it. -> { defaults: { claude, codex }: login, fallback: Claude's fallback login or null, pinned: [{ slug, login }],
+// login signed in to it. -> { defaults: { claude, codex }: login, pinned: [{ slug, login }],
 // following: [slug], bySlug: Map(slug -> its repoSubscription) }, `following` the repos on the Claude
 // default; no pins and an empty `bySlug` when the rows cannot be read.
 function loginUses(subs = readSubscriptions(subscriptionsPath())) {
   const moved = migrateLogins(subs.logins);
   let subsOf = [];
   try { subsOf = repoSubscriptions({ repoSubscription }, subs); } catch { /* no repo rows: nothing pinned */ }
-  return { defaults: { claude: defaultOf(moved, 'claude'), codex: defaultOf(moved, 'codex') }, fallback: fallbackOf(moved),
+  return { defaults: { claude: defaultOf(moved, 'claude'), codex: defaultOf(moved, 'codex') },
     pinned: subsOf.filter((s) => s.source === 'row' && s.login), following: subsOf.filter((s) => s.source === 'default').map((s) => s.slug),
     bySlug: new Map(subsOf.map((s) => [s.slug, s])) };
 }
@@ -3613,9 +3596,9 @@ export function usageTable(repos, now, checked = null, keep = []) {
   const multi = pinnedFile();
   const missing = (l) => (l.source !== 'found' ? null : multi && l.tool === 'claude' ? { state: 'not set up', why: 'signed out' } : { state: 'signed out' });
   const checkOf = (l) => (!checked ? null : checked.get(checkKey(l.tool, l.configDir)) ?? missing(l));
-  let uses = { defaults: { claude: null, codex: null }, fallback: null, pinned: [], following: [], bySlug: new Map() };
+  let uses = { defaults: { claude: null, codex: null }, pinned: [], following: [], bySlug: new Map() };
   try { uses = loginUses(); } catch { /* an unreadable file: every login unused */ }
-  const useOf = (l) => ({ def: uses.defaults[l.tool] ?? null, isDefault: uses.defaults[l.tool]?.dir === l.dir, isFallback: l.tool === 'claude' && uses.fallback?.dir === l.dir,
+  const useOf = (l) => ({ def: uses.defaults[l.tool] ?? null, isDefault: uses.defaults[l.tool]?.dir === l.dir,
     pinned: l.tool === 'claude' ? pinnedTo(uses, l).map((s) => repoName(repos, s.slug)) : [] });
   // With accounts pinned every account has a row, its folder there or not: a pinned account whose folder
   // is gone shows as not signed in, whatever the account check says or before it answers, with the command
@@ -3630,17 +3613,11 @@ export function usageTable(repos, now, checked = null, keep = []) {
   // One login of a tool is its default, whatever the file says.
   for (const list of [claude, codex]) if (list.length === 1) list[0].use = { ...list[0].use, def: list[0].login, isDefault: true };
   holdsByAccount(claude, unlistedDefault(repos, claude.map((x) => x.login), now));
-  for (const x of claude) Object.assign(x, { limit: limitOf(x, now), ...Full.rowFull(x, uses.fallback, now) });
-  const follows = followsDefault(uses);
-  const fallbackAt = Full.tableShares(repos, follows, uses.fallback, claude);
-  // A switch at the share skips a fallback with a first-run prompt still to answer in a following repo's
-  // checkout, as the pass does (pass.mjs fallbackUsable).
-  let fallbackUntrusted = false;
-  if (fallbackAt[0] < 100) try { fallbackUntrusted = untrustedRepos(uses.fallback, repoCheckouts().filter((r) => follows(r.slug))).length > 0; } catch { /* unreadable: as trusted */ }
+  for (const x of claude) Object.assign(x, { limit: limitOf(x, now), fullUntil: Full.untilOf(x.login, now) });
   const all = numberRows(repos, claude, codex, now);
   let roles = [];
   try { const s = listedSubs(); if (s) roles = subscriptionRoles(s, [...new Set(repos.map((r) => r.slug).filter(Boolean))]).repos; } catch { /* unreadable pins: none */ }
-  return { claude, codex, all, fallbackAt, fallbackUntrusted, following: uses.following.map((slug) => repoName(repos, slug)), repos: repoUses(repos, uses.bySlug, roles, all) };
+  return { claude, codex, all, following: uses.following.map((slug) => repoName(repos, slug)), repos: repoUses(repos, uses.bySlug, roles, all) };
 }
 
 // The subscriptions as `desk-env subscription list` reads them, the bench's OpenCode Go key included, or
@@ -3703,7 +3680,7 @@ function numberRows(repos, claude, codex, now) {
   const readingOf = (s) => readings.find((g) => g.login.dir === s.dir)?.reading ?? null;
   // Its plan is its row's, else the plan table's that its reading names (go-usage.mjs goReading).
   const go = goSubs.map((s) => ({ tool: GO, login: s, plan: s.plan ?? readingOf(s)?.plan ?? null, model: s.model ?? null, reading: readingOf(s),
-    out: null, workers: runningOn(repos, s, { split: true, sub: { tool: GO, dir: s.dir } }), check: null, use: { def: null, isDefault: false, isFallback: false, pinned: [] } }));
+    out: null, workers: runningOn(repos, s, { split: true, sub: { tool: GO, dir: s.dir } }), check: null, use: { def: null, isDefault: false, pinned: [] } }));
   for (const x of go) x.limit = goLimit(x, now);
   const nOf = (x) => list.find((s) => s.tool === x.tool && s.dir === x.login.dir)?.n ?? null;
   const toolOf = { coding: 'claude', reviews: 'codex' };
@@ -3726,47 +3703,9 @@ function limitOf(x, now) {
   const f = fullWindow(x.reading, now);
   return f ? { type: f.type, at: f.resetsAt } : null;
 }
-// While a repo's new work runs on the fallback (fallback-login.mjs), the pass keeps the default's limit in
-// the queue's login_fallback rather than usage_hold. One still holding, a limit and not pacing, its reset
-// not passed, is the default login's limit as { at, type }, as the pass reads it until a probe finds it
-// lifted; null for any other login, or with none. Only a switch made at a limit counts (fallback-login.mjs
-// limitSwitch, as the pass reads it): one at the share, its window past the switch but short of its
-// limit, or one written before records said which, is no limit. Only a record naming the current fallback counts: one
-// left for a login that is no longer the fallback (an idle batch's, which no pass has rewritten) holds
-// nothing.
-export function fallbackOut(repos, l, now) {
-  let uses = null;
-  try { uses = loginUses(); } catch { return null; }
-  const def = uses.defaults.claude;
-  const fb = uses.fallback;
-  if (!def || !fb || def.dir !== l.dir) return null;
-  for (const q of withOthers(repos).flatMap((r) => (r.batches ?? [r]).map((b) => b.q))) {
-    const f = liveSwitch(q?.login_fallback, fb.name, now);
-    if (f?.type && f.type !== 'pace' && Full.limitSwitch(f)) return { at: f.resets_at ?? null, type: f.type };
-  }
-  return null;
-}
-// A queue's login_fallback while it is a switch to fallback login `name` whose limit has not lifted, or null.
-const liveSwitch = (f, name, now) => (f?.login && f.login === name && (f.resets_at == null || now < f.resets_at * 1000) ? f : null);
-// The switch to fallback login `name` that new local work of a repo's batches starts on, as a batch's
-// last pass recorded it (pass.mjs FALLBACK, the queue's login_fallback: set only once it moved there,
-// cleared once the default has room or the fallback cannot take the work), while the limit it was for has
-// not lifted: that record ({ login, type, resets_at, … }), or null. Each batch's record is matched to
-// `name` before one is taken, so a sibling batch's record for a retired fallback hides no current switch.
-// Cloud sessions never move (pass.mjs repoLogin).
-export function onFallback(repos, slug, now, name) {
-  for (const r of withOthers(repos).filter((x) => x.slug === slug)) {
-    for (const b of r.batches ?? [r]) {
-      const f = liveSwitch(b.q?.login_fallback, name, now);
-      if (f) return f;
-    }
-  }
-  return null;
-}
-// One Claude login's limit as the Usage screen reads it (limitOf), with the default's limit a fallback
-// switch keeps (fallbackOut): -> { type, at } | null.
+// One Claude login's limit as the Usage screen reads it (limitOf): -> { type, at } | null.
 export const loginLimit = (repos, login, now = Date.now()) =>
-  limitOf({ out: holdOut(repos, login, now) ?? fallbackOut(repos, login, now), reading: readUsage({ dirs: stateDirs({ self: usageDir() }), login, now }) }, now);
+  limitOf({ out: holdOut(repos, login, now), reading: readUsage({ dirs: stateDirs({ self: usageDir() }), login, now }) }, now);
 // An OpenCode Go subscription's limit, the window the start gate holds it on (go-usage.mjs goFullWindow).
 //   -> { type, at } (`at` epoch seconds) | null
 function goLimit(x, now) {
@@ -3777,11 +3716,8 @@ function goLimit(x, now) {
 // Each subscription at its limit that repos run on, earliest reset first (the default first on a tie):
 //   -> [{ x, limit, repos }], `repos` the repo-table rows whose subscription is that login, the most
 //   tickets ready first.
-// `fb`: the fallback repos following the default start on instead; null when `repos` leaves them out.
-export function waitingFor(t, repos, fb = fallbackFree(t)) {
-  // A repo following the Claude default runs on the fallback while the default is full, unless that is
-  // full too. A repo on an OpenCode Go subscription has no fallback.
-  const on = (x) => repos.filter((r) => (r.sub?.login ?? r.sub?.go)?.dir === x.login.dir && !(fb && x.tool === 'claude' && r.sub.source === 'default'))
+export function waitingFor(t, repos) {
+  const on = (x) => repos.filter((r) => (r.sub?.login ?? r.sub?.go)?.dir === x.login.dir)
     .sort((a, b) => b.ready - a.ready || a.name.localeCompare(b.name));
   return [...t.claude, ...t.all.filter((x) => x.tool === GO)].filter((x) => x.limit).map((x) => ({ x, limit: x.limit, repos: on(x) }))
     .filter((w) => w.repos.length)
@@ -3883,8 +3819,7 @@ function otherLines(x, now) {
 // subscription list` gives it: each window it has as { pct, resets_at (epoch ms or null), status }, null
 // with no reading of it, and the windows it lacks in `none`; `why` where its reading cannot be read; the
 // workers running on it ({ local, cloud }, null where desk does not count them, as for a Codex login); and
-// its limit while one holds ({ type, at }, epoch ms), the default's that a fallback switch keeps too
-// (fallbackOut). `plan_label` and `model_label` are the PLAN and MODEL cells' words. `checked` is the
+// its limit while one holds ({ type, at }, epoch ms). `plan_label` and `model_label` are the PLAN and MODEL cells' words. `checked` is the
 // account check's Map by checkKey: `unusable` is then { label, why } for a login desk won't use, else null.
 //   -> [{ n, plan_label, model_label, unusable, reading, workers, limit }]
 export function subscriptionUsageJson(repos, { now = Date.now(), checked = null } = {}) {
@@ -3895,7 +3830,7 @@ export function subscriptionUsageJson(repos, { now = Date.now(), checked = null 
       const u = windowRead(x, k, now);
       reading[k] = u ? { pct: u.pct, resets_at: u.at, status: u.status ?? null } : null;
     }
-    const kept = x.tool === 'codex' ? x.out : x.tool === 'claude' ? fallbackOut(repos, x.login, now) : null;
+    const kept = x.tool === 'codex' ? x.out : null;
     // With accounts pinned, a row desk won't use names no tier: its folder's may be another account's.
     const plan = planText(unusable(x) && x.multi ? { ...x, plan: null } : x);
     return { n: x.n, plan_label: plan, model_label: modelRun(x)[0], unusable: unusableJson(x), reading, workers: x.workers ?? null, limit: limitJson(x.limit ?? kept) };
@@ -3910,7 +3845,7 @@ function unusableJson(x) {
 }
 // The line under a Claude login used to full (full-use.mjs note): until when, and that f ends it.
 const fullLines = (x, now) => ((n) => (n ? [segLine([[' '.repeat(2 + U_NO), null], [n[0], WARN], [n[1], GREY]])] : []))(Full.note(x, now));
-// Whether a row is a role's default, as numberRows set it. Claude's fallback is neither.
+// Whether a row is a role's default, as numberRows set it.
 const codesAll = (x) => !!x.codes;
 const reviewsAll = (x) => !!x.reviews;
 // A CODING or REVIEWS cell: ◉ all on the role's default, ● n repos where repos pin the role to it, else ○.
@@ -3969,7 +3904,7 @@ export function loginRow(x, now, cols = usageCols(null)) {
     ...fitCell([[cut(plan ?? '—', U_PLAN - 1), plan ? null : GREY]], U_PLAN), ...fitCell([[cut(m, cols.model - 1), mk]], cols.model),
     ...fitCell([roleCell(codesAll(x), x.pins?.coding ?? x.use?.pinned ?? [])], U_ROLE), ...fitCell([roleCell(reviewsAll(x), x.pins?.reviews ?? [])], U_ROLE), ...windows];
   const sub = { n: x.n ?? null, tool: x.tool, login: x.login, name: subName(x), codes: codesAll(x), reviews: reviewsAll(x),
-    running: x.workers ? x.workers.local + (x.workers.cloud ?? 0) : null, no, model: x.model ?? null, fullUntil: x.fullUntil ?? null, weekEnds: Full.weekEnds(x, now), switches: !!x.switches };
+    running: x.workers ? x.workers.local + (x.workers.cloud ?? 0) : null, no, model: x.model ?? null, fullUntil: x.fullUntil ?? null, weekEnds: Full.weekEnds(x, now) };
   return { id: rowId(x), segs: segs.filter(([s]) => s), line: segText(segs), login: x.login, check: x.check, use: x.use, fix: x.tool === GO ? null : fixCommand(x), sub };
 }
 const usageHead = (cols) => bold(`  ${pad('#', U_NO)}${pad('SUBSCRIPTION', cols.name)}${pad('PLAN', U_PLAN)}${pad('MODEL', cols.model)}${pad('CODING', U_ROLE)}${pad('REVIEWS', U_ROLE)}`
@@ -4097,22 +4032,13 @@ const repoHint = () => segLine([['  Select a repo and press ', GREY], ['c', BOLD
 
 // The line under the tabs: the coding default at its limit, the repos that wait for it, their ready
 // tickets and when they start (board 6); else an account whose sign-in was switched to another, which
-// desk can't use; else which subscription codes and which reviews. Short of its limit, a default past the
-// switch to the fallback (t.fallbackAt, the lowest figure) says which login new work starts on.
-// Claude's fallback login's row while it has room and desk can use it, else null: past the switch share
-// itself, it takes no new work, as the pass decides (fallback-login.mjs fallbackPast).
-const switchAt = (t) => t.fallbackAt?.[0] ?? FALLBACK_AT_DEFAULT;
-const pastSwitch = (t, x, now) => (switchAt(t) < 100 ? fullWindow(x.reading, now, switchAt(t)) : null);
-const fallbackFree = (t, now = Date.now()) => t.claude.find((x) => x.use?.isFallback && !x.limit && !unusable(x) && !pastSwitch(t, x, now)) ?? null;
+// desk can't use; else which subscription codes and which reviews.
 // A subscription named as the headline names it: its number and plan bold, then its account.
 const subRuns = (x) => { const [a, b] = subParts(x); return [[a, BOLD], [` (${b})`, null]]; };
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 function usageHeadline(t, now) {
   const def = t.all.find(codesAll);
   const l = def?.limit;
-  // Only the Claude default falls back.
-  const fb = def?.tool === 'claude' ? fallbackFree(t, now) : null;
-  if (l && fb) return segLine([...subRuns(def), [` has used its ${limitWord(l.type)} allowance. New work of the repos following it starts on `, null], ...subRuns(fb), [', the fallback, until it has room.', null]]);
   if (l) {
     const w = waitingFor(t, t.repos).find((x) => x.x === def);
     const ready = w ? w.repos.reduce((a, r) => a + r.ready, 0) : 0;
@@ -4120,12 +4046,6 @@ function usageHeadline(t, now) {
     const tail = w ? `${plural(w.repos.length, 'repo')} wait${w.repos.length === 1 ? 's' : ''} ${at ? `until ${at}` : 'until its limit lifts'}, with ${plural(ready, 'ticket')} ready.`
       : `No repo waits for it. It resets ${at ? `at ${at}` : 'once its limit lifts'}.`;
     return segLine([['▲ ', WARN], ...subRuns(def), [` has used its ${limitWord(l.type)} allowance. ${tail}`, null]]);
-  }
-  const past = def?.tool === 'claude' && t.claude.some((x) => x.use?.isFallback) ? pastSwitch(t, def, now) : null;
-  if (past) {
-    const at = [...subRuns(def), [`, the coding default, is at ${past.pct}% of its ${limitWord(past.type)} limit, past the switch to the fallback at ${switchAt(t)}%. `, null]];
-    return segLine(fb && !t.fallbackUntrusted ? [...at, ['New work of the repos following it starts on ', null], ...subRuns(fb), [', the fallback, until it resets.', null]]
-      : [...at, ['New work stays on it, as the fallback has no room to take it.', null]]);
   }
   const wrong = t.claude.find((x) => x.check?.state === 'wrong account');
   if (wrong) return segLine([[loginLabel(wrong.login), BOLD], ["'s sign-in was switched to another account, so desk has stopped using it.", GREY]]);
@@ -4235,15 +4155,14 @@ function addPanel(a, w) {
   ];
 }
 
-// -> { head, rows, foot, following, defaults }: the line under the tabs; the subscriptions' table, a
-// heading row and a row per subscription; then with one login per tool an offer to add one, with accounts
-// pinned the account lines, a note per login desk won't use and for logins with no reading, and when they
-// were read. While a login is being added (`adding`), its row waits, unused, and the foot says how to sign
-// it in. `following` names the repos on the Claude default; `defaults` is each role's default row's `sub`
-// (loginRow), null with none. `selected` is the selected row's id. `refused` ({ id, text }) is why c or
-// r could not use a row, which that row shows.
-function usageParts(repos, { now = Date.now(), width = null, checked = null, adding = null, picking = null, drop = null, menu = null, refused = null, selected = null } = {}) {
-  const u = usageTable(repos, now, checked, adding ? [adding.login.dir, adding.first?.next.dir].filter(Boolean) : []);
+// -> { head, rows, foot, following, defaults }: the line under the tabs; the subscriptions' table, the vendor fallback's
+// line (`fallback`, fallbackChain's; desk-q-fallback.mjs) and the repos; then with one login per tool an offer to add one,
+// with accounts pinned the account lines, a note per login desk won't use and for logins with no reading, and when they were
+// read. While a login is being added (`adding`), its row waits, unused, and the foot says how to sign it in; while the order
+// editor is open (`order`) it is the head. `following` names the repos on the Claude default; `defaults` is each role's default
+// row's `sub` (loginRow), null with none. `selected` is the selected row's id. `refused` ({ id, text }) is why c or r could not use a row. `table`: usageTable(repos, now) already built (usageViewJson).
+function usageParts(repos, { now = Date.now(), width = null, checked = null, adding = null, picking = null, drop = null, menu = null, refused = null, selected = null, fallback = null, order = null, table = null } = {}) {
+  const u = table && !checked && !adding ? table : usageTable(repos, now, checked, adding ? [adding.login.dir, adding.first?.next.dir].filter(Boolean) : []);
   const t = { ...u, claude: u.claude.filter((x) => !isAdding(adding, x)), codex: u.codex.filter((x) => !isAdding(adding, x)), all: u.all.filter((x) => !isAdding(adding, x)) };
   const w = width ?? 104;
   const cols = usageCols(width);
@@ -4267,11 +4186,11 @@ function usageParts(repos, { now = Date.now(), width = null, checked = null, add
   const under = waiting.length ? [{ line: '' }, ...waitingLines(waiting, now, w)] : d || busy ? [] : [repoHint()];
   const repoRows = u.repos.length
     ? [repoUseHead(), ...u.repos.flatMap((r) => (r === x ? [row(r), ...dropdownRows(d)] : [row(r)])), ...under] : [];
-  const rows = [subTable, repoRows].filter((b) => b.length).flatMap((b, i) => [...(i ? [{ line: '' }] : []), ...b]);
+  const rows = [subTable, FB.fallbackRows(fallback, now, w), repoRows].filter((b) => b.length).flatMap((b, i) => [...(i ? [{ line: '' }] : []), ...b]);
   const following = u.following;
   const choosing = picking || adding?.tool === GO;
-  const head = choosing ? ['Adding a subscription. It starts unused for both coding and reviews.', '']
-    : [...leadLines('', usageHeadline(t, now).segs, w), ''];
+  const head = order ? [...FB.orderLines(order, fallback, t.all.find(codesAll), w), ''] : choosing ? ['Adding a subscription. It starts unused for both coding and reviews.', '']
+    : [...(FB.fallbackHeadline(fallback, t.all.find(codesAll), now, w) ?? leadLines('', usageHeadline(t, now).segs, w)), ''];
   const panel = picking ? pickPanel(picking, w) : adding?.tool === GO ? goAddPanel(adding, w) : adding?.tool === 'claude' ? addAccountPanel(adding, w) : adding ? addPanel(adding, w) : null;
   if (panel) return { head, rows, foot: ['', ...panel], following, defaults };
   const all = t.all;
@@ -4473,9 +4392,9 @@ function holdCopy(h, g, now = Date.now()) {
     }
     case 'harm': return { what: 'the computer is under strain.', grey: true, then: 'Nothing to do: workers start once it eases.' };
     case 'maintenance': return { what: 'the maintenance window is on.', grey: true, then: 'Nothing to do: workers start when it ends.' };
-    case 'spawn-hold': {
-      const end = holdEnd(h.detail);
-      return { what: `new workers on this computer are on hold${end ? ` until ${todayOrDay(+end, now)}` : ''}.`, grey: true, then: `Workers start when it ends. To start them now, run: ${HOLD_OFF}` };
+    case 'spawn-hold': case 'github-budget': {
+      const end = holdEnd(h.detail), until = end && Number.isFinite(+end) ? ` until ${todayOrDay(+end, now)}` : '';
+      return h.cause === 'github-budget' ? { what: `the GitHub budget holds new workers on this computer${until}; a red base's repair still starts.`, grey: true, then: 'Nothing to do: workers start once it resets.' } : { what: `new workers on this computer are on hold${until}.`, grey: true, then: `Workers start when it ends. To start them now, run: ${HOLD_OFF}` };
     }
     case 'collision': return { what: 'the ready tickets change the same files as running ones.', grey: true, then: 'Nothing to do: they start as those merge.' };
     // Named by batch, since the base is one batch's: which one stalled, and why.
@@ -4506,14 +4425,14 @@ const clauses = (said) => String(said ?? '').split(/; (?:and )?/).map((x) => x.t
 function holdDetail(s, { holders = true } = {}) {
   const h = structured(s?.hold) ? s.hold : null, n = h?.numbers;
   const out = h?.cause === 'test-lock' && n?.stall && Array.isArray(n.queues)
-    ? [...n.queues.flatMap((q) => clauses(queueLine({ ...q, holders: [] }))), ...(h.tickets?.length ? [`held into Stage 4: ${h.tickets.join(', ')}`] : []),
+    ? [...n.queues.flatMap((q) => clauses(SW.queueLine({ ...q, holders: [] }))), ...(h.tickets?.length ? [`held into Stage 4: ${h.tickets.join(', ')}`] : []),
       ...(Number.isFinite(n.room) ? [`this pass had room for ${n.room}`] : [])]
     : clauses(s?.held);
   if (holders) out.push(...holderItems(h));
   if (h?.action?.cmd) out.push(`${h.action.text}: ${h.action.cmd}`);
   return [...new Set(out.map(tildeOf))];
 }
-const holderItems = (h) => (h?.holders ?? []).map((x) => `${x.repo ? `${String(x.repo).split('/').pop()}: ` : ''}${holderText(x, { cut: null, age: span })}${Number.isFinite(x.expectedS) ? `, usually ${span(x.expectedS * 1000)}` : ''}`).map(tildeOf);
+const holderItems = (h) => (h?.holders ?? []).map((x) => `${x.repo ? `${String(x.repo).split('/').pop()}: ` : ''}${SW.holderText(x, { cut: null, age: span })}${Number.isFinite(x.expectedS) ? `, usually ${span(x.expectedS * 1000)}` : ''}`).map(tildeOf);
 
 // The test lock is the one hold every repo's passes share: a batch's pass held by it, as its record's
 // structured hold says, or null.
@@ -4555,23 +4474,24 @@ function quietNotes(shown, now = Date.now()) {
     const text = `${quiet}${c.what ? `: ${c.what}` : '.'} ${c.grey ? c.then : ''}`.trimEnd();
     return [g[0], { text: c.grey ? text : `${text} `, grey: c.grey, fix: c.grey ? null : c.then, hide, detail: [...new Set(g.flatMap((r) => holdDetail(r.stall)))] }];
   }));
-  return { notes, shared: throttled.length ? throttleNote(throttled) : null, marked: new Set(throttled.map((r) => r.slug)) };
+  return { notes, shared: throttled.length ? throttleNote(throttled, now) : null, marked: new Set(throttled.map((r) => r.slug)) };
 }
 
 // A run holding a test slot past OVERRUN times its usual time is called out in the test-lock note.
-const OVERRUN = 2;
-// One amber line for each holder (suite-wait.mjs holderOf) in `queues` that has held its slot more than
-// OVERRUN times its usual time: who, how long against that time, and how to stop it, which for a
-// ticket's run is stopping its worker, and never names a pid.
-function overrunLines(queues) {
+const OVERRUN = 2, READING_OLD_MS = 10 * 60_000;
+// One amber line for each holder (suite-wait.mjs holderOf) in `queues` that still holds its slot (heldNow)
+// and has for more than OVERRUN times its usual time: who, how long against that time, and how to stop
+// it, which for a ticket's run is stopping its worker, and never names a pid.
+function overrunLines(queues, now) {
   const seen = new Set(), out = [];
   for (const q of queues) {
     for (const h of q.holders ?? []) {
-      if (!(Number.isFinite(h?.heldS) && Number.isFinite(h.expectedS) && h.expectedS > 0 && h.heldS > OVERRUN * h.expectedS)) continue;
-      if (seen.has(h.pid)) continue;
+      if (!(Number.isFinite(h?.heldS) && h.expectedS > 0 && h.heldS > OVERRUN * h.expectedS) || seen.has(h.pid)) continue;
+      const heldS = SW.heldNow(h, lockDir(), q.lock ?? 'test', now);
+      if (!(heldS > OVERRUN * h.expectedS)) continue;
       seen.add(h.pid);
       const run = slotRun(q.lock ?? 'test', h.where), repo = h.repo ? String(h.repo).split('/').pop() : null;
-      out.push([[`${capital(run.name)} has had a slot for ${span(h.heldS * 1000)}; it usually takes ${span(h.expectedS * 1000)}. `, WARN],
+      out.push([[`${capital(run.name)} has had a slot for ${span(heldS * 1000)}; it usually takes ${span(h.expectedS * 1000)}. `, WARN],
         ...(run.ticket ? [["If it is stuck, stop its worker: ", WARN], [`node ~/.claude/desk/bin/queue.mjs stop ${run.ticket}`, BOLD], [repo ? `, in ${repo}.` : '.', WARN]]
           : [['If it is stuck, stop it in the terminal that started it.', WARN]])]);
     }
@@ -4581,9 +4501,9 @@ function overrunLines(queues) {
 
 // The one note for every batch the test lock holds: each lock queue the passes were held on (the test
 // lock or the light one, as each pass named them; a repo's suite weight picks which), at its latest
-// reading, then the tickets it keeps waiting, that nothing needs doing, and an amber line for each run
-// holding a slot far past its usual time.
-function throttleNote(rs) {
+// reading, with the oldest one's time once that is READING_OLD_MS old, then the tickets it keeps waiting,
+// that nothing needs doing, and an amber line for each run holding a slot far past its usual time.
+function throttleNote(rs, now) {
   const latest = rs.reduce((a, r) => ((r.last ?? -Infinity) > (a.last ?? -Infinity) ? r : a));
   const s = (x) => (x === 1 ? '' : 's');
   const byLock = new Map();
@@ -4591,15 +4511,16 @@ function throttleNote(rs) {
     const n = r.stall.hold.numbers ?? {};
     if (!n.stall) continue;
     for (const q of Array.isArray(n.queues) && n.queues.length ? n.queues : [{ lock: 'test', waiting: n.waiting, slots: n.slots }]) {
-      if (Number.isFinite(q?.waiting) && Number.isFinite(q.slots)) byLock.set(q.lock ?? 'test', q);
+      if (Number.isFinite(q?.waiting) && Number.isFinite(q.slots)) byLock.set(q.lock ?? 'test', { q, read: timeOf(r.q?.pass?.at) });
     }
   }
-  const qs = [...byLock.values()];
+  const qs = [...byLock.values()].map((x) => x.q);
+  const read = Math.min(...[...byLock.values()].map((x) => x.read ?? Infinity));
   const queue = qs.length
-    ? `${andList(qs.map((q) => `${q.waiting} ${q.runs == null ? 'run' : 'worker'}${s(q.waiting)} waiting for ${q.slots} ${q.lock ?? 'test'} slot${s(q.slots)}`))}, shared by all repos.`
+    ? `${andList(qs.map((q) => `${q.waiting} ${q.runs == null ? 'run' : 'worker'}${s(q.waiting)} waiting for ${q.slots} ${q.lock ?? 'test'} slot${s(q.slots)}`))}, shared by all repos${now - read >= READING_OLD_MS ? ` (as of ${hhmm(read)})` : ''}.`
     : 'Each pass starts only so many test runs, shared by all repos.';
   const tickets = [...new Set(rs.flatMap((r) => r.stall.hold.tickets ?? []))];
-  const over = overrunLines(qs);
+  const over = overrunLines(qs, now);
   // Its detail: each repo's pass's figures, named by repo, then the runs holding the lock at the latest reading.
   const detail = [...new Set([...rs.flatMap((r) => holdDetail(r.stall, { holders: false }).map((x) => `${r.repo}: ${x}`)), ...holderItems(latest.stall.hold)])];
   return { tag: `${THROTTLE_MARK} tests queued`, sgr: GREY, hide: `${holdHide(latest.stall.hold)}${over.length ? ' overrun' : ''}`, detail,
@@ -4670,7 +4591,7 @@ function oldCodeNotes(shown) {
 // grey for DRIVER_WAIT_MS, while the supervisor's next round can start it again, then amber with its log.
 const BASE_FIX_WAIT_PASSES = 3;
 // The structured holds that stop every start in a batch, a base fix's included, as holdCopy words them.
-const SPAWN_HOLDS = new Set(['memory', 'harm', 'maintenance', 'spawn-hold', 'concurrency', 'usage', 'budget', 'health', 'config']);
+const SPAWN_HOLDS = new Set(['memory', 'harm', 'maintenance', 'spawn-hold', 'github-budget', 'concurrency', 'usage', 'budget', 'health', 'config']);
 const DRIVER_WAIT_MS = 5 * 60e3;
 const RESTARTS = 'Nothing to do: the supervisor starts it again once a PR is ready to merge.';
 const logCmd = (r, file) => `tail -n 40 ${tildeOf(join(r.stateDir, file))}`;
@@ -5404,15 +5325,15 @@ export function archiveSession(r, t, now = Date.now()) {
 // The worker slots a batch's ready tickets start in: its own number, or with §3b "Borrow idle workers"
 // on, as many more as the pass's own plan would borrow (borrow.mjs borrowPlan, after the other live
 // batches' first claims on the machine's free slots), and never above the cap the last pass ran under
-// (capNow). The other batches are read once a build, as the pass reads them (otherBatches), and while
-// reads are held once until the next reread.
+// (capNow). Every batch is read once a build, not once for each batch, as the pass reads them (otherBatches),
+// and while reads are held once until the next reread; a batch's others are every one but its own queue.
 const borrows = (r) => { try { return borrowSetting(repoConfigValue(r.slug, 'borrow-idle')).on; } catch { return false; } };
+const everyBatch = () => heldFile(['desk-q borrow batches'], () => remember(['desk-q borrow batches'], () => {
+  try { const qs = withUnstarted(otherQueues({ seen: true }), liveSessions); return otherBatches({ queues: qs }).map((b, i) => ({ b, path: resolve(qs[i].path) })); } catch (e) { return { error: e.message }; }
+}));
 const othersOf = (r) => {
-  const key = ['desk-q borrow others', r.slug, r.batch ?? null];
-  return heldFile(key, () => remember(key, () => {
-    const self = r.queuePath ?? batchPaths(r.slug, r.batch ?? null).queue;
-    try { return otherBatches({ self, queues: withUnstarted(otherQueues({ self }), liveSessions) }); } catch (e) { return [{ slug: r.slug, error: e.message }]; }
-  }));
+  const all = everyBatch(), self = resolve(r.queuePath ?? batchPaths(r.slug, r.batch ?? null).queue);
+  return all.error ? [{ slug: r.slug, error: all.error }] : all.filter((o) => o.path !== self).map((o) => o.b);
 };
 // With borrowing off too, a live batch of higher Batch priority below its own number with ready tickets
 // takes the free machine slots first, as the pass's plan yields them (`yielded`).
@@ -5864,7 +5785,7 @@ const findingsHead = (dir, now) => (dir ? findingsStatus(dir, now) : []);
 // The pass's last admission for a free slot (candidates.mjs admitRun), one line once it has run.
 export function admitHead(r, now) {
   if (!r.stateDir) return [];
-  const run = readJson(join(repoStateOf(r.stateDir), ADMIT_FILE));
+  const run = readJsonSeen(join(repoStateOf(r.stateDir), ADMIT_FILE));
   const at = Date.parse(run?.at);
   return Number.isFinite(at) ? [`free-slot admit ${ago(now - at)}: ${admitText(run).join(' · ')}`] : [];
 }
@@ -6916,7 +6837,7 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
 // ---- --json, desk-q audit and opening a page: desk-q-json.mjs, desk-q-audit-input.mjs, desk-q-open.mjs
 /** @typedef {import('./desk-q-json.mjs').HomeView} HomeView @typedef {import('./desk-q-json.mjs').RepoView} RepoView @typedef {import('./desk-q-json.mjs').TicketView} TicketView */
 /** @typedef {import('./desk-q-json.mjs').UsageView} UsageView @typedef {import('./desk-q-json.mjs').CostsView} CostsView @typedef {import('./desk-q-json.mjs').RowRef} RowRef */
-export { JSON_VERSION, costsJson, ghRepoOf, homeJson, inputAge, isoOrNull, jiraBrowseOf, leversJson, mtimeOf, prVerdictJson, queuePageJson, repoJson, repoSubJson,
+export { JSON_VERSION, chain as fallbackChainJson, costsJson, ghRepoOf, homeJson, inputAge, isoOrNull, jiraBrowseOf, leversJson, mtimeOf, prVerdictJson, queuePageJson, repoJson, repoSubJson,
   subscriptionEmail, subscriptionsJson, ticketJson, ticketPageJson, usageViewJson } from './desk-q-json.mjs';
 export { AUDIT_WIDTH, auditCommand, auditInput } from './desk-q-audit-input.mjs';
 export { OpenFailed, copierBroken, copyPlan, keysBroken, openPlan, openerBroken, systemCopier } from './desk-q-open.mjs';
@@ -6946,4 +6867,4 @@ export { LABEL, cut, cutSegs, wrap, stateStamp, stateStampAsync, countOf, epicSh
   timelineParts, daysParts, epicsParts, SUPPLIER_LABEL, SUPPLIER_BILL, costsParts, costNameOf, supplierParts, parkedBadge,
   openLeversPage, leversDue, U_NAME, accountOf, holdsByAccount, loginLabel, checkKey, sameAccountAs, unusable, pickKeys, DROP_IN, DROP_W, R_ROLE, addingName,
   usageParts, otherLines, overviewParts, hhmm, repoParts, logPath, ticketParts, isWrite, isCommand, LOCAL_KINDS, target, apply, supervisorState,
-  checkFlags, loadOrRefuse, scopeWord };
+  checkFlags, loadOrRefuse, scopeWord, leadLines, pad, planText, resetText, subRuns };

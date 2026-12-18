@@ -1,9 +1,14 @@
 // The frame every Desk screen sits in (screen-spec §2.1-2.5): the 40 px title bar, the sidebar (232 px,
 // or the 56 px rail in Compact), the banner slot and the 28 px status bar, all read from the live snapshot.
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { activeVendor, chainOf, fallbackBanner, holdOf } from './fallback-order.jsx';
 import { Icon } from './icons.jsx';
 import { inboxItemPath, SCREENS, shownScreens, ticketPath } from './routes.js';
-import { dayTime } from './system.jsx';
+import { clock, dayTime } from './system.jsx';
+import { place } from './resources.js';
+
+// Where each screen was scrolled to in this window, by path.
+const SCROLLED = place('scroll');
 import { defaultSub, paceOf, step, useNow, usageBadge, windowWord } from './usage-figures.js';
 import { listed, plural } from './words.js';
 
@@ -89,25 +94,32 @@ const PACE_KEY = 'desk.usage-pace-dismissed';
 const readDismissed = () => { try { return JSON.parse(window.localStorage.getItem(PACE_KEY) ?? 'null'); } catch { return null; } };
 const writeDismissed = (v) => { try { window.localStorage.setItem(PACE_KEY, JSON.stringify(v)); } catch { /* private mode: for this load only */ } };
 
-// The usage banners (screen-spec §2.5): one per subscription at its limit with repos waiting
-// for it, which cannot be dismissed, then the Claude default's 7-day window from 85%, until dismissed.
-function usageBanners({ subs, routes, go, now, dismissed, dismiss }) {
+// The usage banners (screen-spec §2.5): while Claude is full with the fallback order on, the blue
+// banner of where new coding work went, or the amber one while every subscription in the order is full
+// too (fallback-order.jsx); one per other subscription at its limit with repos waiting for it,
+// which cannot be dismissed; then the Claude default's 7-day window from 85%, until dismissed.
+function usageBanners({ subs, chain, routes, go, now, dismissed, dismiss }) {
   const out = [];
   const usage = (to) => (routes.usage ? () => go(to) : null);
-  for (const w of subs?.waiting ?? []) {
+  const run = usage('/usage/subscriptions');
+  const action = run ? { label: 'See subscriptions', run } : null;
+  // While the order moved work or holds it, the repos following the Claude default wait in the fallback
+  // banner; a repo pinned to a subscription keeps its own limit banner.
+  const claudeDef = defaultSub(subs);
+  const follows = new Set((subs?.repos ?? []).filter((r) => r.source === 'default').map((r) => r.name));
+  const chained = !!(activeVendor(chain) || holdOf(chain));
+  const chainWaits = (w) => chained && claudeDef && w.name === claudeDef.name;
+  const waiting = (subs?.waiting ?? []).map((w) => (chainWaits(w) ? { ...w, repos: w.repos.filter((r) => !follows.has(r.name)) } : w)).filter((w) => w.repos.length);
+  const fb = fallbackBanner({ chain, waiting: (subs?.waiting ?? []).filter(chainWaits).map((w) => ({ ...w, repos: w.repos.filter((r) => follows.has(r.name)) })), now, action });
+  if (fb) out.push(fb);
+  for (const w of waiting) {
     const names = w.repos.map((r) => r.name);
     const one = names.length === 1;
     const until = w.at != null ? `until ${dayTime(w.at)}` : 'until its limit lifts';
-    const run = usage('/usage/subscriptions');
-    // `back`: repos whose new work moved to the fallback, which is full too, start back on the default
-    // when its limit lifts first. Repos going back at different lifts are one entry each, so the lift
-    // keeps each banner's id its own.
     out.push({
-      id: `limit ${w.name}${w.back ? ` back ${w.type} ${w.at ?? 'open'}` : ''}`, tone: 'warn', glyph: <Icon name="gauge" />,
-      body: w.back
-        ? `${w.email} has reached its ${windowWord(w.type) ? `${windowWord(w.type)} ` : 'usage '}limit, and ${w.via}, the fallback, is full too. ${listed(names)} wait${one ? 's' : ''} ${until}, then new work starts back on ${w.email}.`
-        : `${w.email} has reached its ${windowWord(w.type) ? `${windowWord(w.type)} ` : 'usage '}limit. ${listed(names)} wait${one ? 's' : ''} ${until}. desk doesn't move ${one ? 'it' : 'them'} to another subscription.`,
-      action: run ? { label: 'See subscriptions', run } : null,
+      id: `limit ${w.name}`, tone: 'warn', glyph: <Icon name="gauge" />,
+      body: `${w.email} has reached its ${windowWord(w.type) ? `${windowWord(w.type)} ` : 'usage '}limit. ${listed(names)} wait${one ? 's' : ''} ${until}.${chain?.on ? '' : ` desk doesn't move ${one ? 'it' : 'them'} to another subscription.`}`,
+      action,
     });
   }
   const def = defaultSub(subs);
@@ -146,14 +158,14 @@ export function bannersFor({ snapshot, online, routes, go, now = Date.now(), dis
     }
   }
   if (server) out.push(server);
-  out.push(...usageBanners({ subs: snapshot?.subscriptions, routes, go, now, dismissed, dismiss }));
+  out.push(...usageBanners({ subs: snapshot?.subscriptions, chain: chainOf(snapshot), routes, go, now, dismissed, dismiss }));
   out.push(...system);
   if (!online) out.push({ id: 'offline', tone: 'info', glyph: null, body: OFFLINE, action: null });
   return out;
 }
 
-const TONE = { crit: 'bg-fail-bg border-b-fail-bd', warn: 'bg-needs-bg border-b-needs-bd', info: 'bg-subtle border-b-border' };
-const GLYPH = { crit: 'text-fail', warn: 'text-needs', info: 'text-muted-fg' };
+const TONE = { crit: 'bg-fail-bg border-b-fail-bd', warn: 'bg-needs-bg border-b-needs-bd', run: 'bg-run-bg border-b-run-bd', info: 'bg-subtle border-b-border' };
+const GLYPH = { crit: 'text-fail', warn: 'text-needs', run: 'text-run', info: 'text-muted-fg' };
 
 function Banner({ b, more = null }) {
   const actions = b.actions ?? (b.action ? [b.action] : []);
@@ -196,12 +208,21 @@ export function Banners({ list }) {
 
 const countText = (n) => (n > 99 ? '99+' : String(n));
 
-function Pill({ needs, broken, onClick }) {
-  const n = needs?.count ?? 0;
-  const tip = n ? `${n} need${n === 1 ? 's' : ''} you${needs?.oldest_at ? ` · oldest ${waited(needs.oldest_at)}` : ''}` : 'Nothing needs you';
+// The Inbox's count: the list the server holds (`inbox`: what the Inbox shows) once it holds one, else
+// the snapshot's needs-you count. `current` is false while the snapshot's count has moved from the one
+// the list was read at, until the list is read again.
+export function inboxCount(snapshot) {
+  const held = snapshot?.inbox, n = snapshot?.needs_you?.count;
+  if (!held || !Number.isSafeInteger(held.count)) return { n: n ?? 0, current: true };
+  return { n: held.count, current: held.needs_you == null || n == null || n === held.needs_you };
+}
+
+function Pill({ needs, count, broken, onClick }) {
+  const { n, current } = count;
+  const tip = `${n ? `${n} need${n === 1 ? 's' : ''} you${needs?.oldest_at ? ` · oldest ${waited(needs.oldest_at)}` : ''}` : 'Nothing needs you'}${current ? '' : ' · being read again'}`;
   const cls = `inline-flex h-6 items-center gap-1.5 rounded-full px-2 text-xs font-semibold tabular-nums ${broken ? 'bg-fail-bg text-fail ring-1 ring-inset ring-fail-bd'
     : n ? 'bg-needs-bg text-needs ring-1 ring-inset ring-needs-bd' : 'font-medium text-muted-fg'}`;
-  const body = <><span aria-hidden="true">◆</span><span data-count="needs">{n}</span></>;
+  const body = <><span aria-hidden="true">◆</span><span data-count="needs">{n}</span>{!current && <span aria-hidden="true" data-not-current="">◌</span>}</>;
   return onClick
     ? <button type="button" onClick={onClick} title={tip} aria-label={tip} style={noDrag} className={cls}>{body}</button>
     : <span title={tip} aria-label={tip} className={cls}>{body}</span>;
@@ -231,7 +252,7 @@ function Search({ compact, open }) {
   );
 }
 
-function TitleBar({ title, snapshot, compact, routes, go, search }) {
+function TitleBar({ title, snapshot, compact, routes, go, search, asOf }) {
   const broken = (snapshot?.repos ?? []).some((r) => r.production_broken?.length);
   const m = snapshot?.machine;
   return (
@@ -245,8 +266,9 @@ function TitleBar({ title, snapshot, compact, routes, go, search }) {
       </div>
       {search ? <Search compact={compact} open={search} /> : <div />}
       <div className="flex min-w-0 items-center justify-end gap-2.5">
+        {asOf != null && <span data-as-of="" title="Desk is showing what it last read. It replaces this as the server answers." className="shrink-0 font-mono text-xs text-muted-fg">◌ As of {clock(asOf)}</span>}
         {compact && m && <span title={machineLine(m)} className="inline-flex h-6 items-center gap-1.5 px-2 text-xs font-medium text-muted-fg tabular-nums"><span className="size-[7px] rounded-full bg-run" />{m.running}</span>}
-        <Pill needs={snapshot?.needs_you} broken={broken} onClick={routes.inbox ? () => go('/inbox') : null} />
+        <Pill needs={snapshot?.needs_you} count={inboxCount(snapshot)} broken={broken} onClick={routes.inbox ? () => go('/inbox') : null} />
       </div>
     </header>
   );
@@ -285,7 +307,7 @@ export const failingCount = (health) => (Array.isArray(health?.failing) ? health
 const navOf = (snapshot, routes) => ({
   screens: shownScreens(routes),
   settings: routes.settings ? SCREENS.find((s) => s.id === 'settings') : null,
-  badge: { inbox: snapshot?.needs_you?.count, workers: snapshot?.machine?.running, levers: snapshot?.levers?.figures?.needs_you,
+  badge: { inbox: snapshot?.inbox ? inboxCount(snapshot).n : snapshot?.needs_you?.count, workers: snapshot?.machine?.running, levers: snapshot?.levers?.figures?.needs_you,
     health: snapshot?.health && failingCount(snapshot.health), decisions: snapshot?.decisions?.count },
   usage: usageBadge(snapshot?.subscriptions),
 });
@@ -405,8 +427,12 @@ function StatusBar({ snapshot, live }) {
 // `path` is the screen showing, `go` opens another, `routes` holds the screens that exist, `banners`
 // the app's own banners, and `search` opens the command palette (none: the title bar has no search).
 // While the server is down, `reach(path)` says whether the window loaded the page at `path` before it stopped
-// (null while it answers), and `server` is the server-down banner a page shows then.
-export function Frame({ snapshot, live, path, go, routes, title, banners = [], search = null, reach = null, server = null, children }) {
+// (null while it answers), and `server` is the server-down banner a page shows then. `asOf` is when the
+// oldest saved copy on screen was read, once past its freshness window (null for none). Each screen's
+// scroll position is kept by path, so one opened again is where it was left.
+export function Frame({ snapshot, live, path, go, routes, title, banners = [], search = null, reach = null, server = null, asOf = null, children }) {
+  const scroller = useRef(null);
+  useLayoutEffect(() => { if (scroller.current) scroller.current.scrollTop = SCROLLED.get(path) ?? 0; }, [path]);
   const width = useWidth();
   const online = useOnline();
   const [hidden, setHidden] = useState(false);
@@ -429,12 +455,12 @@ export function Frame({ snapshot, live, path, go, routes, title, banners = [], s
   const side = { snapshot, path, routes, go, reach, nav: navOf(snapshot, routes) };
   return (
     <div className="flex h-full flex-col bg-background text-foreground">
-      <TitleBar title={title} snapshot={snapshot} compact={compact} routes={routes} go={go} search={search} />
+      <TitleBar title={title} snapshot={snapshot} compact={compact} routes={routes} go={go} search={search} asOf={asOf} />
       <div className="flex min-h-0 flex-1">
         {!hidden && (compact ? <Rail {...side} /> : <Sidebar {...side} />)}
         <div className="relative flex min-w-0 flex-1 flex-col">
           <Banners list={bannersFor({ snapshot, online, routes, go, now, dismissed, dismiss, system: banners, server })} />
-          <div className="min-h-0 flex-1 overflow-auto">{children}</div>
+          <div ref={scroller} onScroll={(e) => SCROLLED.set(path, e.currentTarget.scrollTop)} className="min-h-0 flex-1 overflow-auto">{children}</div>
         </div>
       </div>
       {!compact && <StatusBar snapshot={snapshot} live={live} />}

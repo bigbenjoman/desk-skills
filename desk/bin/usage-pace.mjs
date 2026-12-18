@@ -8,15 +8,31 @@
 // `utilization` (0–1) and `resetsAt` (epoch seconds). The window resets at `resetsAt`, read rather
 // than assumed. A session writes one at its start and seldom another, so a reading is about as old
 // as the newest worker start; the probe call (usage-probe.mjs) fills the gaps.
-import { readdirSync, readFileSync, statSync, existsSync, openSync, readSync, closeSync } from 'node:fs';
-import { writeJsonAtomic } from './dir-lock.mjs';
-import { dirname, join, resolve } from 'node:path';
+import {
+  archivedStates,
+  namedBatches,
+} from './batches.mjs';
+import { remember } from './build-memo.mjs';
+import { logLoginDir } from './claude-logins.mjs';
 import * as E from './desk-env.mjs';
+import { writeJsonAtomic } from './dir-lock.mjs';
+import { readLogFile } from './harvest.mjs';
 import { usageDir } from './usage-files.mjs';
 import { resetText } from './usage-limit.mjs';
-import { readLogFile } from './harvest.mjs';
-import { archivedStates, namedBatches } from './batches.mjs';
-import { logLoginDir } from './claude-logins.mjs';
+import {
+  closeSync,
+  existsSync,
+  openSync,
+  readFileSync,
+  readSync,
+  readdirSync,
+  statSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+  resolve,
+} from 'node:path';
 
 export const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 // Only a log written to in this long counts: an older event says little about usage now.
@@ -114,14 +130,9 @@ export function newestReading({ dirs = stateDirs(), files = [], login = null, no
   // with either, as before; `latest` the newest of any, for the others.
   let newest = null, newestAt = -Infinity, latest = null, latestAt = -Infinity;
   const mine = login?.configDir ?? null;
-  const paths = files.map((path) => ({ path }));
-  for (const dir of dirs) {
-    const logs = join(dir, 'logs');
-    try { paths.push(...readdirSync(logs).map((name) => ({ path: join(logs, name), dir, name }))); } catch { /* no logs */ }
-  }
-  for (const { path, dir, name } of paths) {
-    let st;
-    try { st = statSync(path); } catch { continue; }
+  const paths = files.flatMap((path) => { try { return [{ path, st: statSync(path) }]; } catch { return []; } });
+  for (const dir of dirs) paths.push(...logsIn(dir));
+  for (const { path, dir, name, st } of paths) {
     if (!st.isFile() || now - st.mtimeMs > recent) continue;
     if (dir && logLoginDir(dir, name) !== mine) continue;
     for (const e of eventsOf(path, st)) {
@@ -139,6 +150,8 @@ export function newestReading({ dirs = stateDirs(), files = [], login = null, no
       }
     }
   }
+  keptFor = Math.max(keptFor, recent);
+  for (const [p, r] of parsed) if (now - r.mtimeMs > keptFor) parsed.delete(p);
   saveDiskCache(now);
   const none = newest ? WINDOWS.filter((k) => !newest.named.includes(k)) : [];
   for (const k of none) { best[k] = null; delete from[k]; }
@@ -146,12 +159,23 @@ export function newestReading({ dirs = stateDirs(), files = [], login = null, no
   const at = [...Object.values(from), ...Object.values(othersFrom)];
   return { ...best, at: at.length ? Math.max(...at) : null, none, ...(Object.keys(others).length ? { others } : {}) };
 }
+// Each log in state folder `dir` with its stat ({ path, dir, name, st }), listed once a build however many
+// logins' readings ask (build-memo.mjs remember): a folder holds thousands of logs, and desk-q reads a
+// reading for every login. Outside a build it is listed every time.
+const logsIn = (dir) => remember(['usage logs', dir], () => {
+  const logs = join(dir, 'logs');
+  let names;
+  try { names = readdirSync(logs); } catch { return []; }
+  return names.flatMap((name) => { const path = join(logs, name); try { return [{ path, dir, name, st: statSync(path) }]; } catch { return []; } });
+});
 
 // A log's events, kept while its size, modified time and inode hold: an open desk-q rereads every two
 // seconds, and every pass is a new process that reads every repo's recent logs, gzipped rounds whole.
 // So a gzipped round's are kept on disk too (eventsCachePath), and a pass gunzips only a round no
 // earlier read has: gunzipping the rounds again is most of a pass's own CPU.
+// A log not written within the longest `recent` any read asked for is dropped (newestReading).
 const parsed = new Map();
+let keptFor = 0;
 export const eventsCachePath = (dir = usageDir()) => join(dir, 'log-events.json');
 let disk = null, diskPath = null, diskDirty = false;
 function diskCache() {
@@ -187,6 +211,7 @@ function saveDiskCache(now) {
   if (!diskDirty) return;
   diskDirty = false;
   const keep = Object.fromEntries(Object.entries(disk).filter(([p, r]) => now - r?.mtimeMs <= WEEK_MS && existsSync(p)));
+  disk = keep;
   if (!existsSync(dirname(diskPath))) return;
   try { writeJsonAtomic(diskPath, keep); } catch { /* read again next time */ }
 }

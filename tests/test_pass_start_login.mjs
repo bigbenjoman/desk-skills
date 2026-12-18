@@ -23,7 +23,6 @@ const j = (x) => JSON.stringify(x);
 
 const own = { tool: 'claude', name: 'own', folder: '~/.claude', dir: '/own', configDir: '/own' };
 const repo = { tool: 'claude', name: 'work', folder: '~/.claude-work', dir: '/work', configDir: '/work', account: 'work@example.com' };
-const fb = { tool: 'claude', name: 'spare', folder: '~/.claude-spare', dir: '/spare', configDir: '/spare' };
 // A context as pass.mjs builds it, with the logins' checks given: `states` maps a login's name to its
 // checkLogin answer.
 const fakeCtx = (states, extra = {}) => {
@@ -31,7 +30,7 @@ const fakeCtx = (states, extra = {}) => {
   const stalls = [];
   const ctx = {
     inherits: false, ownLogin: own, repoSub: { login: repo, email: repo.account, from: 'config §3b Subscription', fix: 'the row' },
-    fallbackLogin: fb, onFallback: false, fallbackCheck: states[fb.name], health: {},
+    health: {},
     checkLogin: (login) => { checked.push(login.name); return states[login.name]; },
     personStall: (line) => stalls.push(line),
     report: { paused: [], stalled: [] },
@@ -41,26 +40,11 @@ const fakeCtx = (states, extra = {}) => {
   return { ctx, checked, stalls };
 };
 const signedOutState = { state: 'signed out' };
-const fbIn = { state: 'signed in', email: 'Spare@Example.com' };
 
-// AC2: the repo login signed out and the fallback signed in, with this pass on the fallback.
+// AC2: the repo login signed out: nothing falls back to another login, and the stall is said once.
 {
-  const { ctx, checked, stalls } = fakeCtx({ work: signedOutState, spare: fbIn }, { onFallback: true });
-  const pick = repoLogin(ctx);
-  t('AC2 on the fallback, a new session starts on the fallback login', pick?.login, fb);
-  t('AC2 its email is the fallback\'s, lower-cased', pick?.email, 'spare@example.com');
-  t('AC2 its spawn names the fallback\'s folder', j(pick?.vars), j({ AUTOPILOT_LOGIN_DIR: '/spare' }));
-  t('AC2 its queue field records it as the fallback', pick?.row, `login=${j({ name: 'spare', config_dir: '/spare', email: 'spare@example.com', fallback: true })}`);
-  t('AC2 and its report text says so', pick?.line, ' login=spare (fallback)');
-  t('AC2 the signed-out repo login is not checked for it', checked.length, 0);
-  t('AC2 and nothing stalls', stalls.length, 0);
-  t('AC2 its answer carries fallback: true, which a cloud start reads', pick?.fallback, true);
-}
-
-// AC2: the same logins with this pass still on the default: nothing falls back, and the stall is said once.
-{
-  const { ctx, checked, stalls } = fakeCtx({ work: signedOutState, spare: fbIn });
-  t('AC2 off the fallback, a signed-out repo login starts nothing', repoLogin(ctx), null);
+  const { ctx, checked, stalls } = fakeCtx({ work: signedOutState });
+  t('AC2 a signed-out repo login starts nothing', repoLogin(ctx), null);
   t('AC2 and the stall names the repo login signed out', ctx.noLoginWhy, `this repo's subscription work@example.com (login work, ~/.claude-work) is signed out, so nothing new starts for this repo; it never falls back to another. Sign it in, in another terminal: ${signInCommand(repo)}`);
   t('AC2 the stall goes to the person once, as at the merge-base', j(stalls), j([`${ctx.noLoginWhy}. Resumes carry on on their own logins`]));
   repoLogin(ctx);
@@ -80,7 +64,6 @@ const fbIn = { state: 'signed in', email: 'Spare@Example.com' };
     logPreflight: (key, cost) => logged.push([key, cost]),
     onRepoLogin: (login) => login === repo,
     probeOnce: () => ({ limit: { type: 'seven_day', resetsAt: 1900000000 } }),
-    fallBackMidPass: () => false,
     usageHold: null, usageStop: false,
   });
   const pre = preflight(ctx, 'ABC-1', '/wt', { AUTOPILOT_MODEL: 'opus' });
@@ -89,8 +72,7 @@ const fbIn = { state: 'signed in', email: 'Spare@Example.com' };
   t('AC3 with its cost read', j(pre.cost), j({ usd: 0.02, turns: 1, skipped: false }));
   t('AC3 it ran spawn-worker.sh in preflight mode only', j(calls.map((c) => [c.cmd, ...c.args])), j([['bash', '/bin-dir/spawn-worker.sh', 'ABC-1', '/wt', 'preflight']]));
   t('AC3 from the main checkout, with the preflight flag and the finder model set', `${calls[0].opts.cwd} ${calls[0].opts.env.AUTOPILOT_PREFLIGHT} ${calls[0].opts.env.AUTOPILOT_FINDER_MODEL}`, '/main 1 opus');
-  const moved = preflightHitLimit(ctx, { key: 'ABC-1' }, pre.cost, repo);
-  t('AC3 nothing moves to the fallback', moved, false);
+  preflightHitLimit(ctx, { key: 'ABC-1' }, pre.cost, repo);
   t('AC3 the batch holds for the limit', j(ctx.usageHold), j({ type: 'seven_day', resetsAt: 1900000000, preflight: 'ABC-1', login: repo }));
   t('AC3 and nothing else spawns this pass', ctx.usageStop, true);
   t('AC3 the report says it was not a failure', ctx.report.stalled[0], `ABC-1: its preflight was refused at ${limitName('seven_day')} — not failed, and nothing else spawns until the limit lifts`);
@@ -100,19 +82,15 @@ const fbIn = { state: 'signed in', email: 'Spare@Example.com' };
   t('AC3 a second refusal keeps the first hold', ctx.usageHold.preflight, 'ABC-1');
 }
 
-// AC3: one refused on another login waits for that login alone; one a fallback can take moves there.
+// AC3: one refused on another login waits for that login alone.
 {
+  const other = { tool: 'claude', name: 'spare', folder: '~/.claude-spare', dir: '/spare', configDir: '/spare' };
   const { ctx } = fakeCtx({}, {
     logPreflight: () => {}, onRepoLogin: () => false, probeOnce: () => { throw new Error('no probe'); },
-    fallBackMidPass: () => false, usageHold: null, usageStop: false,
+    usageHold: null, usageStop: false,
   });
-  t('AC3 on its own login it holds nothing', preflightHitLimit(ctx, { key: 'ABC-3' }, {}, fb), false);
+  preflightHitLimit(ctx, { key: 'ABC-3' }, {}, other);
   t('AC3 and the batch goes on', `${ctx.usageHold} ${ctx.usageStop} ${ctx.report.paused.length}`, 'null false 1');
-  const moving = fakeCtx({}, {
-    logPreflight: () => {}, onRepoLogin: () => true, probeOnce: () => ({}), fallBackMidPass: () => true, usageHold: null, usageStop: false,
-  }).ctx;
-  t('AC3 with a fallback to move to, new work moves there', preflightHitLimit(moving, { key: 'ABC-4' }, {}, repo), true);
-  t('AC3 and nothing holds', `${moving.usageHold} ${moving.usageStop}`, 'null false');
 }
 
 // DS-1448 AC5: a limit naming a model-scoped type keeps that type on the hold, and limitModel names its
@@ -122,7 +100,7 @@ const fbIn = { state: 'signed in', email: 'Spare@Example.com' };
 {
   const rejected = (type) => JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 1900000000, rateLimitType: type } });
   const holdOn = (type) => {
-    const { ctx } = fakeCtx({}, { logPreflight: () => {}, onRepoLogin: () => true, fallBackMidPass: () => false, usageHold: null, usageStop: false,
+    const { ctx } = fakeCtx({}, { logPreflight: () => {}, onRepoLogin: () => true, usageHold: null, usageStop: false,
       probeOnce: () => ({ limit: usageLimit(rejected(type)).last }) });
     preflightHitLimit(ctx, { key: 'ABC-5' }, {}, repo);
     return [ctx.usageHold.type, limitModel(ctx.usageHold.type)];
@@ -134,56 +112,26 @@ const fbIn = { state: 'signed in', email: 'Spare@Example.com' };
 }
 
 // DS-1302: a review worker's preflight (a shadow review, a blind audit) runs on the login new work
-// starts on, as a ticket's start does. `limited` names the logins the usage limit refuses; the context
-// moves new work to the fallback once a pass, as pass.mjs fallBackMidPass does.
-const reviewCtx = (limited, { onFallback = false, movable = true, fbState = fbIn } = {}) => {
+// starts on, as a ticket's start does. `limited` names the logins the usage limit refuses.
+const reviewCtx = (limited) => {
   const runs = [];
-  const { ctx } = fakeCtx({ work: { state: 'signed in', email: repo.account }, spare: fbState }, {
-    onFallback, logPreflight: () => {}, usageHold: null, usageStop: false,
-    onRepoLogin: (login) => login === (ctx.onFallback ? fb : repo),
+  const { ctx } = fakeCtx({ work: { state: 'signed in', email: repo.account } }, {
+    logPreflight: () => {}, usageHold: null, usageStop: false,
+    onRepoLogin: (login) => login === repo,
     probeOnce: () => ({ limit: { type: 'seven_day', resetsAt: 1900000000 } }),
-    fallBackMidPass: () => { if (!movable || ctx.onFallback || ctx.moved) return false; ctx.moved = true; ctx.onFallback = true; return true; },
   });
   const dirOf = (vars) => vars.AUTOPILOT_LOGIN_DIR ?? '/own';
   const run = (vars) => { runs.push(dirOf(vars)); const at = limited.includes(dirOf(vars)); return { limit: at, failure: at ? 'usage limit' : null, cost: { usd: 0.01, turns: 1, skipped: false } }; };
   return { ctx, runs, run };
 };
-// AC1: the default at its limit, the fallback under its switch: the review runs on the fallback.
+// DS-1724: a Claude limit on the default holds as a usage hold, with no fallback: tried once, it waits.
 {
   const { ctx, runs, run } = reviewCtx(['/work']);
   const r = limitPreflight(ctx, 'shadow.DS-1', repoLogin(ctx), run);
-  t('DS-1302 AC1 refused on the default, the preflight runs again on the fallback', j(runs), j(['/work', '/spare']));
-  t('DS-1302 AC1 the review starts on the fallback login', r.pick.login, fb);
-  t('DS-1302 AC1 with the fallback\'s spawn variables', j(r.pick.vars), j({ AUTOPILOT_LOGIN_DIR: '/spare' }));
-  t('DS-1302 AC1 and it does not wait', r.wait, null);
-  t('DS-1302 AC1 nothing holds the batch', `${ctx.usageHold} ${ctx.usageStop}`, 'null false');
-}
-// AC1: a pass already on the fallback runs the review there first, and never on the default.
-{
-  const { ctx, runs, run } = reviewCtx(['/work'], { onFallback: true });
-  const r = limitPreflight(ctx, 'shadow.DS-1', repoLogin(ctx), run);
-  t('DS-1302 AC1 on the fallback, only the fallback is tried', j(runs), j(['/spare']));
-  t('DS-1302 AC1 and the review runs there', `${r.pick.login.name} ${r.wait}`, 'spare null');
-}
-// AC2: both logins held: it waits, and says which logins hold it.
-{
-  const { ctx, runs, run } = reviewCtx(['/work', '/spare']);
-  const r = limitPreflight(ctx, 'shadow.DS-1', repoLogin(ctx), run);
-  t('DS-1302 AC2 both refused: each tried once', j(runs), j(['/work', '/spare']));
-  t('DS-1302 AC2 it waits, naming both logins', r.wait, 'its preflight was refused at the usage limit on login work and then on fallback login spare');
-  t('DS-1302 AC2 and the batch holds on the fallback', `${ctx.usageHold?.login?.name} ${ctx.usageStop}`, 'spare true');
-}
-{
-  const { ctx, runs, run } = reviewCtx(['/work', '/spare'], { onFallback: true });
-  const r = limitPreflight(ctx, 'shadow.DS-1', repoLogin(ctx), run);
-  t('DS-1302 AC2 a pass on the fallback, held: it waits after one try', j(runs), j(['/spare']));
-  t('DS-1302 AC2 naming the fallback and the full default', r.wait, 'its preflight was refused at the usage limit on fallback login spare, where new work runs while default login work is full');
-}
-{
-  const { ctx, runs, run } = reviewCtx(['/work'], { movable: false });
-  const r = limitPreflight(ctx, 'shadow.DS-1', repoLogin(ctx), run);
-  t('DS-1302 AC2 a fallback new work cannot move to: it waits on the default', j(runs), j(['/work']));
-  t('DS-1302 AC2 naming the default and the fallback it could not move to', r.wait, 'its preflight was refused at the usage limit on login work, and new work could not move to fallback login spare');
+  t('DS-1724 refused on the default, the preflight is not run again on any other login', j(runs), j(['/work']));
+  t('DS-1724 it waits, naming the default', r.wait, 'its preflight was refused at the usage limit on login work');
+  t('DS-1724 the batch holds as a usage hold on the default', `${ctx.usageHold?.type} ${ctx.usageHold?.login?.name} ${ctx.usageHold?.preflight} ${ctx.usageStop}`, 'seven_day work shadow.DS-1 true');
+  t('DS-1724 and the pick stays on the default', r.pick.login, repo);
 }
 {
   const { ctx, runs, run } = reviewCtx([]);
@@ -197,7 +145,7 @@ const reviewCtx = (limited, { onFallback = false, movable = true, fbState = fbIn
   const go = { tool: 'opencode-go', name: 'plus', folder: '~/.config/desk/opencode-logins/plus.key', dir: '/keys/plus.key', n: 6, plan: 'Go Plus', account: 'ben@x.io', model: 'opencode-go/kimi-k3.1-pro' };
   const goCtx = (gate) => {
     const waits = [];
-    const made = fakeCtx({}, { repoSub: { login: null, go, email: go.account, source: 'default' }, fallbackLogin: null, repoGo: { sub: go, why: null, kind: null, ...gate },
+    const made = fakeCtx({}, { repoSub: { login: null, go, email: go.account, source: 'default' }, repoGo: { sub: go, why: null, kind: null, ...gate },
       sayWait: (cause, line) => waits.push([cause, line]) });
     return { ...made, waits };
   };
@@ -271,7 +219,7 @@ const reviewCtx = (limited, { onFallback = false, movable = true, fbState = fbIn
   const pro = { tool: 'codex', name: 'pro', folder: '~/.codex-logins/pro', dir: '/codex/pro', configDir: '/codex/pro', rule: 'in rotation', seq: 0 };
   const codexCtx = (states, extra = {}) => {
     const waits = [];
-    const made = fakeCtx(states, { repoSub: { login: null, codex: pro, email: null, source: 'row' }, fallbackLogin: null, subs: { logins: [pro], go: [] },
+    const made = fakeCtx(states, { repoSub: { login: null, codex: pro, email: null, source: 'row' }, subs: { logins: [pro], go: [] },
       codexUntil: () => null, sayWait: (cause, line) => waits.push([cause, line]), ...extra });
     return { ...made, waits };
   };
@@ -344,7 +292,8 @@ const reviewCtx = (limited, { onFallback = false, movable = true, fbState = fbIn
 
 // DS-1277 AC10: a start on a Claude subscription names it by number and plan too.
 {
-  const subs = { logins: [{ ...repo, seq: 0, fee: { plan: 'Ultra' } }, { ...fb, seq: 1 }], go: [] };
+  const spare = { tool: 'claude', name: 'spare', folder: '~/.claude-spare', dir: '/spare', configDir: '/spare' };
+  const subs = { logins: [{ ...repo, seq: 0, fee: { plan: 'Ultra' } }, { ...spare, seq: 1 }], go: [] };
   const { ctx } = fakeCtx({ work: { state: 'signed in', email: repo.account } }, { subs });
   t('DS-1277 AC10 a Claude start line names its subscription by number and plan', repoLogin(ctx)?.line, ' login=work on #1 Claude Ultra');
 }

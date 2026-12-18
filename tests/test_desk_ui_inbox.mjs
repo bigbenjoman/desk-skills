@@ -1,9 +1,10 @@
 // suite: desk-ui Inbox read (GET /api/inbox: needs-you's list as data, settled at most once a minute)
-// layer: L1
-// covers: desk/bin/desk-ui.mjs desk/bin/needs-you.mjs
+// layer: L2
+// covers: desk/bin/desk-ui.mjs desk/bin/needs-you.mjs desk/bin/needs-you-only.mjs desk/bin/needs-you-mirror.mjs
 // The server on a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT and a free port, over fixture parks in
 // two repos, with a stub in place of the GitHub check, so nothing reads your real queues or GitHub.
-import { mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+// L2: the server reads the list again in a needs-you child, and a gh stub on PATH shows that child ran no gh.
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { scratch } from './scratch.mjs';
 import { call as callPort, freePort } from './local-http.mjs';
@@ -48,7 +49,14 @@ const STATE = [process.env.DESK_HOME, join(HOME, '.desk-autopilot')];
 const files = () => STATE.flatMap(function walk(d) {
   let es; try { es = readdirSync(d, { withFileTypes: true }); } catch { return []; }
   return es.flatMap((e) => (e.isDirectory() ? walk(join(d, e.name)) : [[join(d, e.name), statSync(join(d, e.name)).mtimeMs]]));
-}).filter(([f]) => !/[\\/]github[\\/]budget[^\\/]*$/.test(f)).sort();
+}).filter(([f]) => !/[\\/]github[\\/]budget[^\\/]*$/.test(f) && !/[\\/]ui[\\/]inbox\.json$/.test(f)).sort();
+// A gh on PATH that only notes it was run, so a read that reached GitHub live shows in GH_LOG.
+const STUBS = join(T, 'stubs');
+const GH_LOG = join(T, 'gh.log');
+mkdirSync(STUBS, { recursive: true });
+writeFileSync(join(STUBS, 'gh'), `#!/bin/sh\necho "$*" >> '${GH_LOG}'\nexit 1\n`, { mode: 0o755 });
+process.env.PATH = `${STUBS}:${process.env.PATH}`;
+const ghRuns = () => { try { return readFileSync(GH_LOG, 'utf8').split('\n').filter(Boolean); } catch { return []; } };
 
 let probes = 0;
 let gh = { ok: true };
@@ -77,6 +85,63 @@ t('AC1 each item carries its key, kind, repo and waited time', first.items?.map(
   want.items.map((i) => [i.key, i.kind, i.repo, true]));
 t('AC2 opening the Inbox writes no queue, park or answer file', after, before);
 t('AC2 opening the Inbox does not settle, and checks no GitHub', [first.settled, first.settled_at, probes], [false, null, 0]);
+
+// ---- DS-1727: the list is held, saved, read again one child at a time, and GitHub only from the mirror
+t('DS-1727 AC5 serving the Inbox runs no gh: SV-3844\'s PR is the mirror\'s to read, and it has none', ghRuns(), []);
+t('DS-1727 AC5 every GitHub fact the list read came from the mirror', (first.github_facts ?? []).filter((f) => f.source !== 'mirror'), []);
+const saved = join(HOME, '.desk-autopilot', 'ui', 'inbox.json');
+t('DS-1727 AC2 the list read is saved to disk', existsSync(saved) && JSON.parse(readFileSync(saved, 'utf8')).list.generated_at, first.generated_at);
+const again = await inbox();
+t('DS-1727 AC1 a second read is the held list, with the time it was made', again.generated_at, first.generated_at);
+// A second server on the same state is the restart.
+const PORT2 = await freePort();
+const fresh = makeServer({ p: PORT2, log: () => {}, events: { now: () => now }, github: async () => { probes++; return gh; } });
+await new Promise((r) => fresh.listen(PORT2, '127.0.0.1', r));
+const ex2 = await callPort(PORT2, 'POST', '/api/auth/exchange', { headers: { Origin: `http://127.0.0.1:${PORT2}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ token: TOKEN }) });
+const signed2 = { Cookie: String(ex2.headers['set-cookie']).split(';')[0], 'X-Desk-Load': JSON.parse(ex2.text).loadToken };
+const inbox2 = async () => { const r = await callPort(PORT2, 'GET', '/api/inbox', { headers: signed2 }); return r.status === 200 ? JSON.parse(r.text) : r.status; };
+const started = Date.now();
+const restarted = await inbox2();
+const took = Date.now() - started;
+t('DS-1727 AC2 after a restart, the first read is the list saved before it', [restarted.generated_at, restarted.items?.map((i) => i.id)], [first.generated_at, first.items.map((i) => i.id)]);
+console.log(`     (the restarted server answered its first Inbox read in ${took} ms)`);
+// The snapshot reads the feed's model, whose needs-you count is not the one the saved list was read at
+// (none: no model had been read): one refresh starts behind it.
+const snap = JSON.parse((await callPort(PORT2, 'GET', '/api/snapshot', { headers: signed2 })).text);
+t('DS-1727 AC8 the snapshot carries the held list\'s figures for the badge', [snap.inbox?.at, snap.inbox?.count, snap.inbox?.needs_you], [first.generated_at, first.count, null]);
+const three = await Promise.all([inbox2(), inbox2(), inbox2()]);
+t('DS-1727 AC4 reads while the refresh runs are answered from the held list', three.map((x) => x.generated_at), [first.generated_at, first.generated_at, first.generated_at]);
+let landed = null;
+for (let i = 0; i < 300 && !landed; i++) {
+  await new Promise((r) => setTimeout(r, 50));
+  const x = JSON.parse(readFileSync(saved, 'utf8')).list.generated_at;
+  if (x !== first.generated_at) landed = x;
+}
+t('DS-1727 AC3 a moved needs-you count reads the list again behind the reads', landed !== null, true);
+await new Promise((r) => setTimeout(r, 500));
+t('DS-1727 AC4 one refresh ran for the count and the three reads: the held list moved once',
+  [JSON.parse(readFileSync(saved, 'utf8')).list.generated_at, (await inbox2()).generated_at], [landed, landed]);
+t('DS-1727 AC8 the refreshed list is held at the snapshot\'s count', JSON.parse(readFileSync(saved, 'utf8')).count, snap.needs_you?.count ?? null);
+t('DS-1727 AC5 the refresh ran no gh either', ghRuns(), []);
+fresh.close();
+
+// ---- DS-1727 AC6: a record re-reads only its own item; one settled since is a confirmation
+const { listItems: listAll } = await import('../desk/bin/needs-you.mjs');
+t('DS-1727 AC6 --item lists that item as the whole list does', listAll({ settle: false, reads: null, only: 'SV-3846' }).items.map((i) => [i.id, i.question]),
+  listAll({ settle: false, reads: null }).items.filter((i) => i.key === 'SV-3846').map((i) => [i.id, i.question]));
+// The server's own folder (ui/: its conversations' registry, the held list) is not a queue, park or answer.
+const stateFiles = () => files().filter(([f]) => !/[\\/]\.desk-autopilot[\\/]ui[\\/]/.test(f));
+const recordOf = (slug, key) => call('POST', `/api/repos/${slug}/tickets/${key}/record`, { headers: { ...signed, Origin: ORIGIN, 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'resume', text: 'go on' }) });
+// DS-1, on the held list, is answered in another window: it leaves its queue.
+repo('acme__desk-skills', 3800, {});
+const beforeRecord = stateFiles();
+const rec = await recordOf('acme__desk-skills', 'DS-1');
+t('DS-1727 AC6 an answer to an item the list showed that no batch lists any more is a 200 saying it was already settled',
+  [rec.status, JSON.parse(rec.text).already, JSON.parse(rec.text).exit, /already settled elsewhere/.test(JSON.parse(rec.text).stdout)], [200, 'settled', 0, true]);
+t('DS-1727 AC6 and records nothing', stateFiles(), beforeRecord);
+const never = await recordOf('acme__studia-web', 'SV-9999');
+t('DS-1727 AC6 a key the list never showed is still refused, offering nothing', [never.status, JSON.parse(never.text).error?.code], [400, 'action']);
+repo('acme__desk-skills', 3800, { 'DS-1': parked('DS-1', 'Use the cached embeddings or rebuild them?', 7) });
 
 // ---- AC3, AC4, AC8: what the detail shows
 const item = (key) => first.items.find((i) => i.key === key);

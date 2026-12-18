@@ -123,6 +123,8 @@
 // spawns too (`budgetHold`, read afresh on every run): while the machine's core or GraphQL figure is
 // below the reserve github-reserve keeps (with that row off, used up) and resets over 10 minutes from
 // now, until that reset. No figure read (the mirror off, or no answer since the reset) holds nothing.
+// The hold names the reading that set its figure, and is kept in <repo state>/github-budget-hold.json
+// (budgetHoldFile) after that reading has gone. A red base's repair still starts (pass/eligibility.mjs).
 //
 // AUTOPILOT_HEALTH_CHECKS=off skips them (the report says so); DESK_FREE_DISK_GB stands in for the
 // free-disk figure, DESK_HEALTH_TIMEOUT_MS for the 20 seconds and DESK_HEALTH_RETRY_MS for the 5,
@@ -136,6 +138,7 @@ import { localDay, parseDfAvailableGB } from './machine.mjs';
 import { isDir, loginEnv, readSubscriptions, repoSubscription, signInCommand } from './logins.mjs';
 import { inUse, loginKey, loginOf, workLoginDirs } from './claude-logins.mjs';
 import { cutText } from './cut-text.mjs';
+import { parsedFile } from './parse-cache.mjs';
 import { probeNow } from './usage-probe.mjs';
 import { accountEnv } from './review-post.mjs';
 import { signedIn, SIGNIN_CMD } from './upload-queue.mjs';
@@ -146,7 +149,7 @@ import { FAILED } from './post-merge.mjs';
 import { highestFilable, priorityOf } from './candidates.mjs';
 import { tryLock, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { daemonRunning, HELD_MS, mirrorOn, mirrorRoot, readApp, readMirror, readRepo, snapshotFailing } from './mirror/store.mjs';
-import { figure, readBudget, reserveShare, SHOWN, SPAWN_HOLD_BEHAVIOUR, spawnHold } from './gh-budget.mjs';
+import { figure, logConflict, readBudget, readingText, reserveShare, SHOWN, SPAWN_HOLD_BEHAVIOUR, spawnHold } from './gh-budget.mjs';
 import { identityOf } from './gh-calls.mjs';
 import { SERVER_ERROR } from './clears-when.mjs';
 import { BUDGET_EXIT } from './gh-budget.mjs';
@@ -242,8 +245,12 @@ export const budgetHoldOn = () => { try { return E.machineBehaviour(SPAWN_HOLD_B
 // figures for `cmdEnv`'s token, against the reserve the github-reserve row keeps (none while it is off,
 // when only an empty bucket holds): { resource, remaining, limit, kept, reset (s), until (ISO), text },
 // `text` the line saying so, or null where the row is off, nothing is low, or no figure reads
-// (budgetFigure: the mirror off, or no answer read), when spawns go as without the row.
-export function budgetHold(cmdEnv = process.env, { root = mirrorRoot(), now = Date.now() } = {}) {
+// (budgetFigure: the mirror off, or no answer read), when spawns go as without the row. `text` names
+// the reading that set the figure, and a later reading of another record that disagrees (gh-budget.mjs
+// holdReadings). With `state` (a batch's), the hold is kept in its repo's state (budgetHoldFile), where
+// it stays after its readings leave budget.json, and a disagreement is logged to budget.log once.
+export const budgetHoldFile = (state) => join(E.repoStateOf(state), 'github-budget-hold.json');
+export function budgetHold(cmdEnv = process.env, { root = mirrorRoot(), now = Date.now(), state = null } = {}) {
   if (!budgetHoldOn()) return null;
   const figs = Object.fromEntries(SHOWN.map((resource) => [resource, budgetFigure(cmdEnv, { resource, root, now })]));
   const share = (() => { try { return reserveShare(E.machineBehaviour); } catch { return 0; } })();
@@ -251,7 +258,15 @@ export function budgetHold(cmdEnv = process.env, { root = mirrorRoot(), now = Da
   if (!h) return null;
   const until = new Date(h.reset * 1000).toISOString();
   const name = h.resource === 'graphql' ? 'GraphQL' : h.resource;
-  return { ...h, until, text: `the GitHub budget holds new spawns until its reset at ${until}: ${name} has ${h.remaining} of ${h.limit} left, ${h.kept ? `under the ${h.kept} kept in reserve` : 'used up'} (machine profile row ${SPAWN_HOLD_BEHAVIOUR})` };
+  const from = h.reading ? `, from the reading of ${readingText(h.reading)}` : '';
+  const against = h.conflict ? `; a later reading of another record has ${readingText(h.conflict)}` : '';
+  const held = { ...h, until, text: `the GitHub budget holds new spawns until its reset at ${until}: ${name} has ${h.remaining} of ${h.limit} left, ${h.kept ? `under the ${h.kept} kept in reserve` : 'used up'}${from}${against} (machine profile row ${SPAWN_HOLD_BEHAVIOUR})` };
+  if (state) {
+    const identity = (() => { try { return identityOf(cmdEnv); } catch { return null; } })();
+    try { mkdirSync(dirname(budgetHoldFile(state)), { recursive: true }); writeJsonAtomic(budgetHoldFile(state),{ at: new Date(now).toISOString(), identity, ...held }); } catch { /* kept at the next pass */ }
+    if (identity) logConflict(identity, h, { root, now });
+  }
+  return held;
 }
 async function ghLimitReset(timeoutMs, cmdEnv, now = Date.now()) {
   const f = budgetFigure(cmdEnv ?? process.env, { now });
@@ -400,14 +415,16 @@ const signinDir = () => join(E.HOME, '.desk-autopilot', 'health-browser-signin')
 export const signinId = (file) => createHash('sha1').update(String(file ?? '')).digest('hex').slice(0, 12);
 const signinFile = (file) => join(signinDir(), `${signinId(file)}.json`);
 const parse = (text) => { try { return JSON.parse(text); } catch { return null; } };
+// Parsed once while no record changes, comes or goes (parse-cache.mjs); each read takes its own copies.
 export function browserSignins() {
+  const dir = signinDir();
   let names = [];
-  try { names = readdirSync(signinDir()).filter((n) => n.endsWith('.json')).sort(); } catch { return []; }
-  return names.flatMap((n) => {
+  try { names = readdirSync(dir).filter((n) => n.endsWith('.json')).sort(); } catch { return []; }
+  return parsedFile('browser signins', [dir, ...names.map((n) => join(dir, n))], () => names.flatMap((n) => {
     let rec = null;
-    try { rec = parse(readFileSync(join(signinDir(), n), 'utf8')); } catch { /* another slot took it */ }
+    try { rec = parse(readFileSync(join(dir, n), 'utf8')); } catch { /* another slot took it */ }
     return rec ? [{ ...rec, id: n.slice(0, -'.json'.length) }] : [];
-  });
+  })).map((r) => ({ ...r }));
 }
 // Whether the slot at `state` tells the sign-in item of the login in `file` (claimsMarker).
 const tellsSignin = (state, slug, why, now, file) => claimsMarker(signinFile(file), state, {
@@ -785,8 +802,11 @@ function deployDraft(branch, d) {
 export function readRecord(state) {
   try { return JSON.parse(readFileSync(healthFile(state), 'utf8')); } catch { return null; }
 }
+// readRecord's answer for a reader that changes nothing, parsed again only once health.json changes
+// (parse-cache.mjs). Shared by every caller: read it, never change it.
+export const seenRecord = (state) => parsedFile('health record', healthFile(state), () => readRecord(state));
 // The checks a batch's last health run recorded as failing, by id: none recorded is none failing.
-export const failingChecks = (state) => (readRecord(state)?.failing ?? []).filter((id) => typeof id === 'string');
+export const failingChecks = (state) => (seenRecord(state)?.failing ?? []).filter((id) => typeof id === 'string');
 
 // The real call of a login whose sign-in passed: the one made under HEALTH_TTL_MS ago, kept in
 // health.json's `calls` under `key`, or a new one. -> { refused: { status, why } | null, kept: { at } | null }
@@ -1048,7 +1068,7 @@ export function mirrorHeartbeatItem(slug, { root = mirrorRoot(), now = Date.now(
 export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = Date.now(), env = process.env } = {}) {
   if (/^off$/i.test(env.AUTOPILOT_HEALTH_CHECKS ?? '')) {
     // The budget hold is the machine row's, not a check, so the switch leaves it standing.
-    return { off: true, failing: [], holding: [], budgetHold: budgetHold(env, { now }), recovered: [], unconfirmed: [], stalls: [], push: [], reviewer: null, line: 'health: checks off (AUTOPILOT_HEALTH_CHECKS=off)' };
+    return { off: true, failing: [], holding: [], budgetHold: budgetHold(env, { now, state }), recovered: [], unconfirmed: [], stalls: [], push: [], reviewer: null, line: 'health: checks off (AUTOPILOT_HEALTH_CHECKS=off)' };
   }
   const reviewerWanted = (() => { try { return E.gateReviewers() != null; } catch { return true; } })();
   const skip = Object.fromEntries(CHECKS.map((c) => [c.id, notRequired(c.id)]).filter(([, why]) => why));
@@ -1242,7 +1262,7 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
   const budget = budgetFigure(env, { now });
   if (budget) notes.push(`GitHub budget: core ${budget.remaining} of ${budget.limit} left, resets at ${new Date(budget.reset * 1000).toISOString()} (from the mirror, ${budget.age_s}s old)`);
   // Read on every run, never reused: it is a disk read, and a hold lifts at its reset.
-  const budgetHeld = budgetHold(env, { now });
+  const budgetHeld = budgetHold(env, { now, state });
   if (budgetHeld) notes.push(budgetHeld.text);
   const heartbeat = mirrorHeartbeatItem(slug, { now });
   if (heartbeat) notes.push(heartbeat.note);
@@ -1356,7 +1376,7 @@ export function refusedIn(rec, login, own) {
   return r && !r.ok && r.refused ? r.why : null;
 }
 // The same, read from the last health run at `state`.
-export const refusedLogin = (state, login, own) => refusedIn(readRecord(state), login, own);
+export const refusedLogin = (state, login, own) => refusedIn(seenRecord(state), login, own);
 
 const HELD_WORDS = 'no PR red only on a §4 State check of kind verdict gets a review or fix try until it passes, except a fix for a review at its head with findings, and build workers still start';
 // A mismatch still lets through the review the merge driver needs (pass/fix-tries.mjs heldReview): it
@@ -1372,7 +1392,7 @@ export function reviewerItem(slug, r) {
 // the slug's §4 Gate reviewers no longer names logins. { at, item }: `item` is the told failure's
 // repo item, else null.
 export function reviewerRecord(state, slug) {
-  const rec = readRecord(state);
+  const rec = seenRecord(state);
   const r = rec?.reviewer;
   if (!r) return null;
   try { if (E.repoGateReviewers(slug) == null) return null; } catch { /* a row that does not read is still told */ }

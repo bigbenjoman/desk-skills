@@ -461,7 +461,8 @@ await sleep(350);
 const loads0 = pop.loads.length;
 const viaKey = Date.now();
 g.shortcuts['Control+Alt+D']();
-t('AC2 ⌃⌥D from any app opens the same popover, reading afresh, at once', [pop.visible, pop.loads.length - loads0, pop.loads.at(-1), g.windows.length, Date.now() - viaKey < 2000], [true, 1, `${ORIGIN}/?view=tray`, 2, true]);
+t('AC2 ⌃⌥D from any app opens the same popover, at once, on the tray page it already holds rather than loading it again',
+  [pop.visible, pop.loads.length - loads0, pop.loads.at(-1), g.windows.length, Date.now() - viaKey < 2000], [true, 0, `${ORIGIN}/?view=tray`, 2, true]);
 
 // AC7-AC9: the popover brings Desk's window to the front, hidden or not.
 let prevented = false;

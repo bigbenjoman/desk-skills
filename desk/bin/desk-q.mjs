@@ -124,6 +124,7 @@ import {
   KEY_W,
   helpLines,
 } from './desk-q-actions.mjs';
+import { fallbackControl } from './desk-q-fallback.mjs';
 import {
   ADD_KINDS,
   BAND,
@@ -257,6 +258,7 @@ import {
   rebuildLevers,
   restartInstalled,
 } from './desk-q-run.mjs';
+import { changedHere } from './desk-q-seen.mjs';
 import { serverModel } from './desk-q-server.mjs';
 import {
   ENTER_SCREEN,
@@ -310,6 +312,7 @@ import {
   needsPinMigration,
   nextLoginFolder,
   readSubscriptions,
+  retiredFallbacks,
   signInParts,
   tilde,
 } from './logins.mjs';
@@ -520,16 +523,14 @@ export function interactive({
   // `entered`: desk-q-launch.mjs entered the screen already. `frameKey`: the view the screen opened on,
   // whose last frame is kept for the next start (desk-q-start.mjs), with the commands it asked.
   if (holdsReads) holdReads({ landed: () => landedSoon() });
-  // What a process this screen starts writes (subscriptions.md, a config row, the machine profile, a
-  // usage reading, the Levers page) reaches nothing a build holds: build-memo.mjs drops a file from its
-  // index only on a write this process makes, and a reread made while the process ran read the file from
-  // before its write. So the callback of every such process is wrapped, here and nowhere else, to read
-  // everything again as the process ends (`ended`, rereadAll), before it says what the process did and
-  // draws: that draw, and every key after it, builds from the disk as the process left it. desk-env's
-  // logins and subscription commands, its machine and repo settings (deskEnvWith), the Levers refresh
-  // and the usage probe go through it. needs-you's list writes nothing, and its record rereads for
-  // itself (recordAnswer).
-  const ended = (cb) => (...a) => { rereadAll(); return cb(...a); };
+  // What a process this screen starts writes (subscriptions.md, a config row, the machine profile, a usage reading, the
+  // Levers page) reaches nothing a build holds: build-memo.mjs drops a file from its index only on a write this process
+  // makes, and a reread made while the process ran read the file from before its write. So the callback of every such
+  // process is wrapped, here and nowhere else, to read everything again as the process ends (`ended`, rereadAll, and the
+  // fallback chain, fb.stale), before it says what the process did and draws: that draw, and every key after it, builds
+  // from the disk as the process left it. desk-env's logins and subscription commands, its machine and repo settings
+  // (deskEnvWith), the Levers refresh and the usage probe go through it. needs-you's list writes nothing, and its record rereads for itself (recordAnswer).
+  const ended = (cb) => (...a) => { fb.stale(); rereadAll(); return cb(...a); };
   const endsReread = (run) => (args, cb) => run(args, ended(cb));
   loginsWith = endsReread(loginsWith);
   subscriptionWith = endsReread(subscriptionWith);
@@ -643,9 +644,10 @@ export function interactive({
   let drop = null;
   // What a role menu says until the account check has answered: it offers no login it has not seen signed in.
   const CHECKING = 'Checking which subscriptions are signed in…';
-  // A Go subscription's model menu, open: { id, n, name, model, sub, at, models, error }, `models` null
-  // while OpenCode's list is read (desk-q-model.mjs modelMenu).
+  // A Go subscription's model menu, open: { id, n, name, model, sub, at, models, error }, `models` null while OpenCode's list is read (desk-q-model.mjs modelMenu).
   let menu = null, menuId = 0;
+  // The vendor fallback's chain and the order editor o opens on Usage (desk-q-fallback.mjs; fb.order while it is open).
+  const fb = fallbackControl({ repos: () => repos, clock, say: (m) => { msg = m; }, busy: () => saving, save: saveLogin, ends: endsReread, newer: () => !!newer });
   // A needs-you item being resolved: { word, key, phase, item, action, text, question }. `phase` is
   // loading (its options being read), pick (the options strip), text (a line to type `action`'s text
   // in) or recording; `question` an open question, whose answer line opens first.
@@ -712,19 +714,19 @@ export function interactive({
     keepTab();
     if (tab === 'usage' && hasTabs()) {
       if (!checking && (checkedAt == null || now - checkedAt >= CHECK_EVERY_MS)) checkSoon();
-      const s = usageParts(repos, { now, width: w, checked, adding, picking, drop, menu, refused, selected: selId });
+      const s = usageParts(repos, { now, width: w, checked, adding, picking, drop, menu, refused, selected: selId, fallback: fb.chain(now), order: adding || picking ? null : fb.order });
       // While a name is typed every printable key is the name's.
       if (picking) return { badge: '', ...s, keys: picking.kind ? 'type a name · enter add · esc cancel' : '1 2 3 choose a kind · enter add · esc cancel' };
       if (adding?.tool === GO) return { badge: '', ...s, keys: '1 2 3 choose a kind · y copy the path · esc stop adding' };
       if (adding) return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · y copy command · esc stop adding · : command · q quit` };
-      if (s.menu) return { badge: '', ...s, keys: '↑↓ choose · enter code with this model · esc close · q quit' };
+      if (s.menu || fb.order) return { badge: '', ...s, keys: s.menu ? '↑↓ choose · enter code with this model · esc close · q quit' : fb.keys };
       // The digits pick while it is open, so only ←→ change view.
       if (s.drop) return { badge: '', ...s, keys: `↑↓ choose · ←→ view · ${pickKeys(s.drop)} pick · enter save · esc close · q quit` };
       const x = s.rows.find((row) => row.id != null && row.id === selId) ?? s.rows.find((row) => row.id != null);
-      if (x?.repo) return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · enter or c change coding · r change reviewer · a add${undo ? ' · u undo' : ''} · ${cmdKeys}` };
+      if (x?.repo) return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · enter or c change coding · r change reviewer · o order · a add${undo ? ' · u undo' : ''} · ${cmdKeys}` };
       const copy = x?.fix ? ' · y copy command' : '';
       const model = x?.sub?.tool === GO ? 'm model · ' : Full.keyHint(x?.sub);
-      return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · ${s.rows.length ? `c use for coding · r use for reviews · ${model}` : ''}a add${s.rows.length ? ` · x remove${copy}` : ''}${undo ? ' · u undo' : ''} · ${cmdKeys}` };
+      return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · ${s.rows.length ? `c use for coding · r use for reviews · ${model}` : ''}o order · a add${s.rows.length ? ` · x remove${copy}` : ''}${undo ? ' · u undo' : ''} · ${cmdKeys}` };
     }
     if (tab === 'whatsnew' && hasTabs()) {
       if (!news) {
@@ -941,7 +943,7 @@ export function interactive({
       if (rows.length) {
         // Centred on the selection; `scroll` is how far ↓ on the last row has read on past it.
         const base = clamp(first + sel - Math.floor(room / 2));
-        top = clamp(base + (scroll ?? 0));
+        top = fb.order && usageTab() ? 0 : clamp(base + (scroll ?? 0));
         scroll = top - base;
       } else top = scroll = clamp(scroll ?? (screen.bottom ? max : 0));
     } else if (rows.length) scroll = 0;
@@ -997,7 +999,7 @@ export function interactive({
     stack.push({ view, sel, selId, tab });
     view = p.place; if (p.tab) tab = p.tab;
     keepTab();
-    sel = 0; selId = null; scroll = null; msg = ''; zoom = 'auto'; unfold = new Set(); drop = null; menu = null;
+    sel = 0; selId = null; scroll = null; msg = ''; zoom = 'auto'; unfold = new Set(); drop = null; menu = null; fb.close();
   }
   // The selection comes back only to the view it was made on: another view's rows are other rows.
   // Up from a repo's Costs, home's Costs select that repo's row.
@@ -1006,7 +1008,7 @@ export function interactive({
     const name = bySupplier() ? costName() : null;
     if (p) { view = p.view; keepTab(); if (p.tab === tab) ({ sel, selId } = p); else { sel = 0; selId = null; } }
     if (name && view.kind === 'overview' && tab === 'costs') { sel = 0; selId = `cost ${name}`; }
-    scroll = null; msg = ''; zoom = 'auto'; unfold = new Set(); drop = null; menu = null;
+    scroll = null; msg = ''; zoom = 'auto'; unfold = new Set(); drop = null; menu = null; fb.close();
   }
   // A place reached directly (the command line, :, the breadcrumb) gets the places above it to Esc to.
   function goPlace(v) {
@@ -1019,7 +1021,7 @@ export function interactive({
     if (['epic', 'ticket', 'log'].includes(kind)) up({ kind: 'repo', slug });
     if (epic && kind !== 'epic') up({ kind: 'epic', slug, epic });
     if (kind === 'log') up({ kind: 'ticket', slug, key, ...(epic ? { epic } : {}) });
-    view = p.place; sel = 0; selId = null; scroll = null; msg = ''; zoom = 'auto'; unfold = new Set(); drop = null; menu = null;
+    view = p.place; sel = 0; selId = null; scroll = null; msg = ''; zoom = 'auto'; unfold = new Set(); drop = null; menu = null; fb.close();
     keepTab();
   }
   // A view this place lacks leaves the view as it is and says why. A supplier's screen is Costs: another
@@ -1027,7 +1029,7 @@ export function interactive({
   function setTab(id) {
     if (!tabOk(id)) { msg = ['cost', 'supplier'].includes(view.kind) ? onlyCosts(view.name) : id === 'costs' ? NO_COSTS_HERE : id === 'usage' ? NO_USAGE_HERE : id === 'whatsnew' ? NO_WHATS_NEW_HERE : NO_EPICS_HERE; return; }
     if (view.kind === 'supplier') { if (id !== 'costs') { back(); setTab(id); } return; }
-    tab = id; sel = 0; selId = null; scroll = null; msg = ''; undo = null; refused = null; drop = null; menu = null;
+    tab = id; sel = 0; selId = null; scroll = null; msg = ''; undo = null; refused = null; drop = null; menu = null; fb.close();
   }
 
   // ---- Usage's keys ----
@@ -1059,10 +1061,9 @@ export function interactive({
       if (!done && usageTab()) draw();
     });
   }
-  // After a check, an old file is migrated to account pins, and then each signed-in folder no account is
-  // pinned to yet is pinned, unused, as desk-env logins migrate and pin do. Each is tried once a
-  // session, so one that fails is not retried on every check; the check after it shows the result. A
-  // session that has added a login migrates nothing: the folder it added is the add flow's.
+  // After a check, an old file migrates to account pins (a stored Claude `fallback` row to unused), then each
+  // signed-in folder with no account pinned is pinned, unused, as desk-env logins migrate and pin do. Each is tried
+  // once a session; the next check shows the result. A session that added a login migrates nothing: that folder is the add flow's.
   const tried = new Set();
   function settleAccounts() {
     if (saving || !checked) return;
@@ -1070,7 +1071,7 @@ export function interactive({
     try { subs = readSubscriptions(subscriptionsPath()); } catch { return; }
     if (subs.errors.length) return;
     const pin = [...checked.values()].find((l) => l.tool === 'claude' && l.pinnable && !tried.has(`pin ${l.name}`));
-    const args = needsPinMigration(subs) ? (tried.has('migrate') ? null : ['migrate']) : pin ? ['pin', 'claude', pin.name] : null;
+    const args = needsPinMigration(subs) || retiredFallbacks(subs).length ? (tried.has('migrate') ? null : ['migrate']) : pin ? ['pin', 'claude', pin.name] : null;
     if (!args) return;
     tried.add(args[0] === 'migrate' ? 'migrate' : `pin ${pin.name}`);
     saveStarted();
@@ -1566,7 +1567,7 @@ export function interactive({
       resolving = null;
       if (done) return;
       msg = recordSaid(res);
-      staleReads();
+      changedHere();
       try { repos = newBuild(reload); } catch (e) { msg = `${msg}\nCould not reread the queues: ${describeCrash(e)}`; }
       draw();
     });
@@ -1658,7 +1659,7 @@ export function interactive({
       acting = null;
       if (done) return;
       const said = [res.out, res.err].map((x) => String(x ?? '').trim().replace(/^queue: /, '')).filter(Boolean).join('\n');
-      staleReads();
+      changedHere();
       try { repos = newBuild(reload); } catch (e) { msg = `${said}\nCould not reread the queues: ${describeCrash(e)}`; return draw(); }
       msg = res.code === 0 ? after(said) : said || `queue.mjs ${args[0]} exited ${res.code} and said nothing.`;
       draw();
@@ -1699,8 +1700,7 @@ export function interactive({
       const lines = admitting?.lines ?? [];
       admitting = null;
       if (done) return;
-      staleReads();
-      try { repos = newBuild(reload); } catch { /* the next tick rereads */ }
+      changedHere(); try { repos = newBuild(reload); } catch { /* the next tick rereads */ }
       const err = String(res.err ?? '').trim();
       msg = [`${res.code === 0 ? 'Admitted' : `intake.mjs admit exited ${res.code}`}: ${r.name}`, ...lines.slice(-ADMIT_LINES), ...(err ? [printable(err)] : [])].join('\n');
       draw();
@@ -1758,7 +1758,7 @@ export function interactive({
   function onMouse(b, x, y) {
     if (done || !layout || cmd != null || picking || ask || resolveOpen() || actOpen()) return;
     if (b === 64 || b === 65) return onKey(undefined, { name: b === 64 ? 'up' : 'down' });
-    if (help) return;
+    if (help || fb.order) return;
     if ((b & ~(4 | 8 | 16)) !== 0) return;
     const col = x - 1, line = y - 1;
     const hit = (parts) => parts.find((p) => col >= p.from && col < p.end);
@@ -1771,7 +1771,7 @@ export function interactive({
       if (!p) return;
       setTab(p.id);
     } else if (line === layout.levers) {
-      drop = null; menu = null;
+      drop = null; menu = null; fb.close();
       openLevers();
     } else {
       const i = line - layout.pinned + layout.top - layout.first;
@@ -1870,7 +1870,7 @@ export function interactive({
   // A change, then the queues reread so the screen shows it; the message stays until the next view.
   function act(v) {
     try { widen(v.kind === 'workers'); msg = unheld(() => apply(repos, v)); } catch (e) { msg = e instanceof Usage ? e.message : describeCrash(e); }
-    staleReads();
+    changedHere();
     try { repos = newBuild(reload); } catch (e) { msg = `${msg} Could not reread the queues: ${describeCrash(e)}`; }
   }
 
@@ -1927,7 +1927,7 @@ export function interactive({
       return draw();
     }
     if (drop && usageTab() && dropKey(str, key)) return draw();
-    if (menu && usageTab() && menuKey(str, key)) return draw();
+    if (usageTab() && ((menu && menuKey(str, key)) || (fb.order && fb.input(str, key)))) return draw();
     // On a repo's Queue the selected ticket moves within its own batch; on a ticket's screen, that
     // ticket. On a Timeline or By day nothing moves: the order is set on the Queue, and the dates follow.
     const queueView = (view.kind === 'repo' && tab === 'queue') || view.kind === 'ticket';
@@ -1970,7 +1970,7 @@ export function interactive({
       return (view.kind === 'ticket' || usageTab()) && selId !== was ? draw(false, view.kind === 'ticket') : frame();
     } else if (usageTab() && (['x', 'u', 'y'].includes(str) || ((['c', 'r'].includes(str) || (str === 'f' && !adding)) && rows[sel]?.sub))) usageKey(str, rows[sel]);
     else if (usageTab() && str === 'm' && rows[sel]?.sub && !adding) openModels(rows[sel]);
-    else if (usageTab() && str === 'a') addKey(rows[sel]);
+    else if (usageTab() && (str === 'a' || (str === 'o' && !adding && !picking))) { if (str === 'a') addKey(rows[sel]); else fb.open(); }
     else if (usageTab() && (key.name === 'return' || key.name === 'enter' || str === 'c' || str === 'r') && rows[sel]?.repo && !adding) openDrop(rows[sel], str === 'r' ? 'reviews' : 'coding');
     else if (newsTab() && str === 'o') switchKey(rows[sel]);
     else if (newsTab() && str === 'e') { const c = editLine(rows[sel]); if (c) return startCmd(c); }

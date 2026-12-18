@@ -569,25 +569,37 @@ export function vendorFallback() {
   const o = M.vendorOrderOf(machineValue(M.VENDOR_ORDER_KEY));
   return { on: M.vendorFallbackOn(machineValue(M.VENDOR_FALLBACK_KEY)), order: o.order, problem: o.problem };
 }
+// The vendor fallback's write, shared by desk-env subscription fallback and the Desk app's PUT
+// /api/fallback: `on` (a boolean) sets its on/off row, `order` its order row, each only when given.
+// `order` is the command's text as typed, or a list with one vendor word per entry ([] for none). An
+// order vendorOrderOf refuses, or a list entry that is not one word, writes nothing.
+//   -> { refused: string | null }
+export const FALLBACK_REFUSED_PREFIX = 'desk-env subscription fallback: refused: ';
+/** @param {{ on?: boolean, order?: string | string[] }} [opts] */
+export function setVendorFallback({ on, order } = {}) {
+  const rows = [];
+  if (order !== undefined) {
+    const refused = (why) => ({ refused: `${FALLBACK_REFUSED_PREFIX}${why}; nothing changed` });
+    const odd = Array.isArray(order) ? order.find((w) => !/^[a-z]+$/.test(w) || w === 'none') : undefined;
+    if (odd !== undefined) return refused(`"${odd}" is not a vendor desk falls back to: list go and codex, or none`);
+    const o = M.vendorOrderOf(Array.isArray(order) ? (order.length ? order.join(',') : 'none') : order);
+    if (o.problem) return refused(o.problem.replace(/^`[^`]+` is "[^"]*": /, ''));
+    rows.push({ key: M.VENDOR_ORDER_KEY, value: o.order.length ? o.order.join(',') : 'none' });
+  }
+  if (on !== undefined) rows.push({ key: M.VENDOR_FALLBACK_KEY, value: on ? 'on' : 'off' });
+  if (!rows.length) return { refused: null };
+  const profile = machineProfilePath();
+  M.withProfileLock(profile, () => writeWithBackup(profile, M.setSizingRows(existsSync(profile) ? readFileSync(profile, 'utf8') : M.BENCH_ONLY_PROFILE,
+    rows.map((r) => ({ ...r, why: M.benchWhy(r.key) })))));
+  rereadChangedMachineProfile();
+  return { refused: null };
+}
 // The profile's own value, with no release channel. Unset is null.
 function profileSet(key) {
   const v = M.profileValue(machineProfile(), key);
   return unset(v) ? null : v;
 }
 export const machineWhy = (key) => machineProfile()?.sizing[key]?.why || null;
-// Config §3b "Switch to the fallback login at %", falling back to the machine profile's
-// fallback-login-pct: the share of the default's 5-hour or 7-day window at which new work of a repo
-// following the default starts on the fallback login. Unset is 100, the window full; anything but a
-// whole number from 1 to 100 reads as 100 and is named.
-//   -> { pct, bad: <why> | null }
-export const FALLBACK_AT_DEFAULT = 100;
-export function fallbackAt(raw = configValue('fallback-at')) {
-  const v = String(raw ?? '').trim().replace(/%$/, '');
-  if (v === '') return { pct: FALLBACK_AT_DEFAULT, bad: null };
-  const n = Number(v);
-  if (/^\d+$/.test(v) && n >= 1 && n <= 100) return { pct: n, bad: null };
-  return { pct: FALLBACK_AT_DEFAULT, bad: `config §3b "${CONFIG_ROWS['fallback-at'].row}" is "${raw}": want a whole percentage from 1 to 100, so it reads as 100` };
-}
 // How many runs may hold the test lock at once: DESK_TEST_LOCK_SLOTS when set, else the profile's
 // test-lock-slots; anything but a whole number from 1 is 1. with-lock.sh is this rule's shell twin.
 export function testLockSlots() {
@@ -3462,7 +3474,7 @@ export function setRepoBehaviour(repo, name, value, root = deskConfigRoot()) {
 // A repo the Repos table does not list yet (one set up since the table was made) is still read from its
 // row, until the next subscription list or set moves that row's pin into the table.
 const tableRow = (subs, slug) => (subs.pinsMigrated ? (subs.repos ?? []).find((r) => r.slug === slug) ?? null : null);
-const codingPinOf = (L, subs, slug, root) => {
+export const codingPinOf = (L, subs, slug, root = deskConfigRoot()) => {
   const r = tableRow(subs, slug);
   return r ? { pin: r.coding, source: 'row' } : { value: repoConfigValue(slug, 'subscription', root), source: 'row' };
 };
@@ -3550,8 +3562,7 @@ export async function setRepoSubscription(slug, value, root = deskConfigRoot()) 
 export const repoCheckouts = (root = deskConfigRoot()) => configuredRepos(root)
   .flatMap(({ slug }) => { const checkout = repoDirs(slug, root).root; return checkout ? [{ slug, checkout }] : []; });
 // The checkouts each Claude login has a first-run prompt still to answer for, among the repos whose
-// cloud sessions start on it (by its Subscription row or the default; not the fallback, where an
-// untrusted checkout only runs the cloud-eligible tickets on this computer, pass.mjs cloudGap). Only a repo whose §3b Worker location is `cloud`, with a checkout, starts any;
+// cloud sessions start on it (by its Subscription row or the default). Only a repo whose §3b Worker location is `cloud`, with a checkout, starts any;
 // one whose row does not parse is left out. Read from each login's .claude.json, never by starting a
 // session. `only` keeps one repo.
 //   -> [{ login, repos: [{ slug, checkout, gaps, names, fix, why }] }], one entry a login with any
@@ -3586,7 +3597,7 @@ export const PATH_VARS = Object.keys(PATHS);
 // the lever freeze or a repo config row: the user's to
 // confirm, so a worker is refused them here as well as by its deny rules. The deny rules match on the
 // command's start, and `--batch <name>` may come before the subcommand, so they cannot hold alone.
-export const WORKER_DENIED_WRITES = ['machine write', 'machine set', 'machine calibrate', 'machine wslconfig', 'costs write', 'logins set', 'logins default', 'logins remove', 'subscription set', 'subscription default', 'subscription add', 'subscription remove', 'subscription model', 'subscription fallback', 'levers freeze', 'levers thaw', 'repo set', 'row set'];
+export const WORKER_DENIED_WRITES = ['machine write', 'machine set', 'machine calibrate', 'machine wslconfig', 'costs write', 'logins set', 'logins default', 'logins remove', 'subscription set', 'subscription default', 'subscription add', 'subscription remove', 'subscription model', 'subscription plan', 'subscription account', 'subscription fallback', 'levers freeze', 'levers thaw', 'repo set', 'row set'];
 export const PER_REPO_ENV = ['DESK_BATCH', ...Object.keys(PATHS).filter((k) => !MACHINE_PATHS.includes(k)), ...Object.keys(IDENTITY)];
 // The environment for a child run for another repo: otherRepoEnv without PER_REPO_ENV or the `drop`
 // keys, and pointed at that repo's checkout `root` where one is given.

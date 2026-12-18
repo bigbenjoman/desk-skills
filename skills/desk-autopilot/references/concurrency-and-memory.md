@@ -125,8 +125,7 @@ available memory (Linux `MemAvailable`; on WSL never the Windows host's free mem
 raises the `autopilot-concurrency` cap by one once every repo's local workers have filled it for
 `worker-cap-raise-min` minutes (120) while a ready local ticket waits, available memory stayed at or
 over `worker-cap-raise-gb` (3), lock waits stayed under `worker-cap-lock-share` (0.5) of the hold
-point, 7-day usage stayed at or under the even pace (for a default login whose fallback takes over
-only once it is full, a switch share of 100, under its limit, even while pacing holds spawns on it), and open PRs stayed at or under
+point, 7-day usage stayed at or under the even pace (desk-q's `f` lifts pacing, not this), and open PRs stayed at or under
 `worker-cap-open-prs` (2 x the cap). It lowers the cap by one after `worker-cap-lower-readings` (2)
 readings in a row under `worker-cap-lower-gb` (2), or at once as swap use grows over
 `worker-cap-swap-gb` (10% of memory); swap left in use and not growing lowers it no further and holds
@@ -244,6 +243,21 @@ lease list shows>` once the run ends. With the kind `on`, a pass starts no worke
 fit beside what is reserved, naming the ceiling, the reserved total and the largest holders; in
 `shadow` it starts by the rules above and the lease log records each would-refuse; `off` reserves
 nothing. The avail ladder still applies beside it, and the stricter decides.
+
+**No worker's process tree can grow without bound.** Every local worker starts under `ulimit -u`, the
+machine profile's `worker-proc-cap` (2500 when unset, 10000 on Linux, where the limit counts threads;
+the hard limit where that is lower; `0` for none), which every process it starts inherits. macOS
+counts all your processes against it, about 630 to 1,200 normally, but refuses a fork only to a process
+that carries it, so a runaway worker stops forking while your own apps do not. The worker's log opens
+with a `desk_proc_cap` line, and while you are at the cap (counted in threads on Linux) the supervisor log says `PROC-CAP` and a
+notification says so once an hour. Each supervisor tick also reads the process table once and
+measures each running worker's tree, from the pid and session its wrapper records in
+`workers/<key>.pid` (a pid no longer running that session is left alone): a tree
+over `worker-tree-max-procs` processes (300) or `worker-tree-max-gb` GB of RSS (16), each `0` for none,
+is ended (SIGTERM, then SIGKILL after the stop's grace) through `queue.mjs stop --why`, so its ticket
+is held as stopped with the counts and top commands in its park, which needs-you lists. The same line
+goes to the worker's log (`desk_tree_kill`), to the supervisor log (`PROC-TREE`) and to a notification.
+Set each with `desk-env machine set <row>=<n>`.
 
 **Waiting on one PR is a watch command too.** Under `Monitor`, run
 `node ~/.claude/desk/bin/pr-watch.mjs checks <n>` (one line once every check on the head has

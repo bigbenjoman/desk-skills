@@ -646,7 +646,10 @@ export function frontSlotLedger({ slotless = () => false } = {}) {
 export const passedOverLine = (t, taker, why) =>
   `${t.key}: passed over for a free local slot ${heldAtFront(t)} (${why ?? 'the spawn loop did not say why'}); ${taker} took it`;
 // What held a ticket the spawn loop gave a verdict other than `start` (pass/spawn-loop.mjs decideSpawn).
-export const frontHeldWhy = (v) => (v?.type === 'skip' ? v.why
+// Given `spawnHeld`, a hold on every spawn that stood (pass/eligibility.mjs's words), a slot the ticket
+// found full was that hold's doing, so the hold is named, with its own end where it gives one, not
+// "waits for a local slot" (pass.mjs REPAIR_HELD, a red base's repair).
+export const frontHeldWhy = (v, spawnHeld = null) => (v?.type === 'skip' ? (v.full && spawnHeld ? spawnHeld : v.why)
   : v?.type === 'park' ? 'it was parked' : v?.type === 'park-ask' ? 'it was parked with a question for you'
   : v?.type === 'hand-away' ? 'it was handed to the repo its code is in'
   : v?.type === 'record-done' ? 'it was recorded done, shipped outside its worker' : null);

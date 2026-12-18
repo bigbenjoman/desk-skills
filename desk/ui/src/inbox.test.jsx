@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Inbox, KIND_TIPS, recordCommand, Tabs } from './inbox.jsx';
+import { INBOX_KEY, remember } from './resources.js';
 import { json } from './test-server.js';
 
 // Half a minute more, so a waited time read a moment later still rounds down to the same minute.
@@ -145,6 +146,24 @@ describe('the Inbox list', () => {
     await waitFor(() => expect(go).toHaveBeenCalledWith('/inbox'));
     expect(screen.getByText(/Choose an item to read its question/)).toBeTruthy();
     expect(screen.queryByRole('article')).toBeNull();
+  });
+
+  it('DS-1729 a route to an item newer than the saved list waits for the read, then opens it', async () => {
+    const red = item('SV-4100', 'studia-web', 0.5);
+    remember(INBOX_KEY, listOf(ITEMS));
+    const s = server(listOf([red, ...ITEMS]));
+    let answer;
+    s.hold = new Promise((ok) => { answer = ok; });
+    const go = vi.fn();
+    window.innerWidth = 1440;
+    render(<Inbox get={s.get} snapshot={snapshot()} go={go} path="/inbox/studia__studia-web/SV-4100/parked" />);
+    // The saved list draws, and lacks the item: the route stays until the server's list answers.
+    expect(row('SV-4000')).toBeTruthy();
+    await act(async () => {});
+    expect(go).not.toHaveBeenCalled();
+    await act(async () => { answer(json(s.list)); });
+    expect(await screen.findByRole('article', { name: 'SV-4100 detail' })).toBeTruthy();
+    expect(go).toHaveBeenCalledWith('/inbox');
   });
 
   it('AC9 with nothing to answer it says so, with the running workers, the next pass and the next check-in', async () => {
@@ -1270,5 +1289,82 @@ describe('the Inbox\'s ways to other screens (DS-1044)', () => {
     key('o');
     expect(document.querySelector('[data-start-panel]')).toBeNull();
     expect(within(detail()).queryByRole('button', { name: /^Open conversation/ })).toBeNull();
+  });
+});
+
+describe('the Inbox served from a held list (DS-1727)', () => {
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(at(10, 14)); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('AC1 opened again, it draws the list it last read at once, with the time it was made, and reads it again behind it', async () => {
+    const s = await open();
+    cleanup();
+    s.hold = new Promise(() => {}); // the read again has not answered
+    render(<Inbox get={s.get} snapshot={snapshot()} />);
+    expect(document.querySelector('[data-skeleton]')).toBeNull();
+    expect(rows().length).toBe(25);
+    expect(screen.getByText(/^As of 10:07/)).toBeTruthy();
+    expect(s.calls.length).toBe(2);
+  });
+
+  it('AC3 a refresh never moves a row under the pointer, and the new order shows once the pointer leaves', async () => {
+    const s = server();
+    const { rerender } = render(<Inbox get={s.get} snapshot={snapshot()} />);
+    await waitFor(() => expect(rows().length).toBe(25));
+    const drawn = rows().map((r) => r.dataset.item);
+    fireEvent.mouseEnter(screen.getByRole('listbox'));
+    s.list = listOf([...ITEMS].reverse(), { generated_at: at(10, 9).toISOString() });
+    rerender(<Inbox get={s.get} snapshot={snapshot({ inbox: { at: at(10, 9).toISOString(), count: 25, needs_you: 25 } })} />);
+    await waitFor(() => expect(screen.getByText(/^As of 10:09/)).toBeTruthy());
+    expect(rows().map((r) => r.dataset.item)).toEqual(drawn);
+    fireEvent.mouseLeave(screen.getByRole('listbox'));
+    expect(rows().map((r) => r.dataset.item)).toEqual([...drawn].reverse());
+  });
+
+  it('AC6 an answer to an item settled elsewhere reads as a confirmation, not an error, and the row leaves', async () => {
+    const s = await open();
+    s.answer = { exit: 0, stdout: 'studia-web SV-3844 was already settled elsewhere, so nothing was recorded.\n', stderr: '', already: 'settled' };
+    await sendResume(s);
+    const done = await waitFor(() => { const d = detail().querySelector('[data-settled]'); expect(d).toBeTruthy(); return d; });
+    expect(within(done).getByRole('status').textContent).toBe('✓SV-3844 was already settled elsewhere, so there was nothing to record.');
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    expect(row('SV-3844')).toBeUndefined();
+  });
+
+  it('AC6 e on an item settled elsewhere says so, with nothing to take back', async () => {
+    const s = await open();
+    s.answer = { exit: 0, stdout: 'studia-web SV-3844 was already settled elsewhere, so nothing was recorded.\n', stderr: '', already: 'settled' };
+    fireEvent.click(row('SV-3844'));
+    key('e');
+    const toast = await waitFor(() => { const x = document.querySelector('[data-toast]'); expect(x).toBeTruthy(); return x; });
+    expect(toast.textContent).toContain('SV-3844 was already settled elsewhere, so there was nothing to put off.');
+    expect(within(toast).queryByRole('button', { name: 'Undo (⌘Z)' })).toBeNull();
+  });
+
+  it('AC7 an answer that fails once Ben has moved on is a notice with Review, and the item is not put back under the cursor', async () => {
+    const s = await open();
+    let exit;
+    s.write = new Promise((r) => { exit = r; });
+    await sendResume(s);
+    fireEvent.click(row('DS-651'));
+    await act(async () => { exit(json({ exit: 1, stdout: '', stderr: 'needs-you: the queue is locked' }, 500)); });
+    expect(row('DS-651').getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('article', { name: 'DS-651 detail' })).toBeTruthy();
+    const notice = document.querySelector('[data-late-failure]');
+    expect([notice.getAttribute('role'), notice.textContent]).toEqual(['status', "×1 answer didn't go through ·Review"]);
+    fireEvent.click(within(notice).getByRole('button', { name: 'Review' }));
+    expect(row('SV-3844').getAttribute('aria-selected')).toBe('true');
+    expect(detail().querySelector('[data-outcome="failed"]')).toBeTruthy();
+    expect(document.querySelector('[data-late-failure]')).toBeNull();
+  });
+
+  it('AC7 a failure that comes back while its item is still open shows only in the detail', async () => {
+    const s = await open();
+    s.answer = { exit: 1, stdout: '', stderr: 'boom' };
+    s.status = 500;
+    await sendResume(s);
+    await waitFor(() => expect(detail().querySelector('[data-outcome="failed"]')).toBeTruthy());
+    fireEvent.click(row('DS-651'));
+    expect(document.querySelector('[data-late-failure]')).toBeNull();
   });
 });

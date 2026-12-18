@@ -504,6 +504,43 @@ check "DS-348 AC3 once each cause clears, the next pass spawns the worker" \
 check "and the record is dropped from each ticket once its worktree is clean" \
   '[ "$(field W-1 worktree_busy)$(field W-2 worktree_busy)$(field W-3 worktree_busy)" = nullnullnull ]'
 
+# ---- DS-1686: a fix try whose only unpushed commit is a merge of the base holds nothing of its own: the
+# pass drops the merge (its branch back to origin's) and spawns it, where W-3's own commit held it.
+for w in W-1 W-2 W-3 W-4; do q set "$w" state=done session_id=null; done
+: > "$T/wb-spawns"
+git clone -q "$T/wb-origin.git" "$T/wt/W-5" 2>/dev/null
+w5(){ git -C "$T/wt/W-5" "$@"; }
+w5 checkout -q -b main; echo a > "$T/wt/W-5/a.txt"; w5 add a.txt; w5 commit -q -m a; w5 push -q origin main 2>/dev/null
+w5 checkout -q -b fix/W-5; w5 commit -q --allow-empty -m fix; w5 push -q origin fix/W-5 2>/dev/null
+w5 checkout -q main; w5 commit -q --allow-empty -m "main moves on"; w5 push -q origin main 2>/dev/null
+w5 checkout -q fix/W-5; w5 merge -q --no-edit main; w5 fetch -q origin
+pushed5=$(w5 rev-parse origin/fix/W-5)
+merged5=$(w5 rev-parse HEAD)
+# A review try merges no base: its worktree's unpushed merge is kept and held for the person.
+q add W-5; q set W-5 state=triaged lane=A branch=fix/W-5 'fix={"try":1,"of":2,"pr":55,"kind":"review","what":"a P1 review finding"}'
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1686 a review try whose only unpushed commit is a base merge is still held: only a sync try drops it" \
+  '[ "$(field W-5 state)" != "\"running\"" ] && ! grep -qx W-5 "$T/wb-spawns" && [ "$(w5 rev-parse HEAD)" = "$merged5" ] && echo "$out" | grep -q "W-5: WORKTREE IN USE" && ! echo "$out" | grep -qF "W-5: dropped"'
+q set W-5 worktree_busy=null 'fix={"kind":"sync","try":1,"of":2,"pr":55,"head":"x","what":"behind main"}' 'base_sync={"head":"x","next":true}'
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1686 AC1 a sync try whose only unpushed commit is a base merge is not held: the merge is dropped and it spawns" \
+  '[ "$(field W-5 state)" = "\"running\"" ] && grep -qx W-5 "$T/wb-spawns" && [ "$(w5 rev-parse HEAD)" = "$pushed5" ] && [ "$(field W-5 worktree_busy)" = null ] && echo "$out" | grep -qF "W-5: dropped fix/W-5'"'"'s unpushed merge(s) of main (" && ! echo "$out" | grep -q "W-5: WORKTREE IN USE"'
+q set W-5 state=done session_id=null
+# DS-1686 AC2, a whole pass: the slots are full (W-7's live worker in the one slot) and the sync try of the
+# PR next to merge, asked an hour ago, is held by its worktree's uncommitted change, which no pass drops.
+# The stall line the pass prints names the worktree as the cause, not W-7 in the slot.
+git clone -q "$T/wb-origin.git" "$T/wt/W-6" 2>/dev/null
+git -C "$T/wt/W-6" checkout -q -b fix/W-6; echo a > "$T/wt/W-6/a.txt"; git -C "$T/wt/W-6" add a.txt; git -C "$T/wt/W-6" commit -q -m a
+git -C "$T/wt/W-6" push -q origin fix/W-6 2>/dev/null; echo b >> "$T/wt/W-6/a.txt"
+asked6=$(node -e 'console.log(new Date(Date.now() - 3600e3).toISOString())')
+q set-batch concurrency=1
+q add W-7; q set W-7 state=running lane=A branch=fix/W-7 session_id=live-1 stage=3/9
+q add W-6; q set W-6 state=triaged lane=A branch=fix/W-6 'fix={"kind":"sync","format":true,"try":1,"of":2,"pr":56,"head":"y","what":"behind main"}' "base_sync={\"head\":\"y\",\"next\":true,\"at\":\"$asked6\"}"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1686 AC2 a whole pass with the slots full names a sync try's busy worktree as the cause of its wait, and not the tickets in the slots" \
+  '[ "$(field W-6 state)" = "\"triaged\"" ] && ! grep -qx W-6 "$T/wb-spawns" && echo "$out" | grep -qF "merge stall: PR #56 (W-6) is next to merge, and its sync try has waited 60 minutes to start: its worktree is in use (its worktree $T/wt/W-6 has uncommitted changes (a.txt))" && ! echo "$out" | grep -E "merge stall: PR #56 " | grep -qE "W-7|hold the slots|takes the next one free"'
+q set W-6 state=done worktree_busy=null; q set W-7 state=done session_id=null; q set-batch concurrency=4
+
 # ---- DS-744: a Desk conversation whose child runs in a ticket's worktree (desk-ui's registry) holds that
 # ticket's spawn until it ends. CV-1's child is this shell, alive; CV-2's has exited.
 for w in W-1 W-2 W-3 W-4; do q set "$w" state=done session_id=null; done
@@ -928,15 +965,18 @@ codex_park() { # <key> [<change>...]: a worktree on fix/<key> with the changes u
   q add "$k"; q set "$k" lane=A "branch=fix/$k" "worktree=$T/wt/$k"; q park "$k" "$cq"
   jq -n --arg q "$cq" --arg wt "$T/wt/$k" --arg f "$T/state-rc/logs/$k.codex-final.md" --arg title "feat: $k make c" --arg start "$(git -C "$T/wt/$k" rev-parse HEAD)" \
     '{question: $q, codex_patch: {worktree: $wt, final_message: $f, subscription: "#4 Codex pro", n: 4, plan: "pro", title: $title, start: $start, criteria: ["AC1: makes c"]}}' > "$T/state-rc/parks/$k.json"; }
-# Codex's sandbox command, stubbed: it notes how it was called and runs the command after `--`.
+# Codex's sandbox command, stubbed: it notes how it was called and runs the command after `--`. Its
+# probe (desk-sandbox-probe <allowed> <denied>) it answers as a sandbox applying the limits would.
 cat > "$T/stub/codex" <<EOF
 #!/bin/sh
+[ "\$1" = --version ] && { echo "codex-cli 0.177.4"; exit 0; }
 [ "\$1" = sandbox ] || exit 64
-echo "HOME=\$HOME TMPDIR=\$TMPDIR \$*" >> "$T/rc-sandbox.log"
+echo "HOME=\$HOME TMPDIR=\$TMPDIR CODEX_HOME=\$CODEX_HOME \$*" >> "$T/rc-sandbox.log"
 while [ \$# -gt 0 ] && [ "\$1" != -- ]; do shift; done; shift
+[ "\$4" = desk-sandbox-probe ] && { : > "\$5"; echo wrote; exit 0; }
 exec "\$@"
 EOF
-chmod +x "$T/stub/codex"
+chmod +x "$T/stub/codex"; cp "$T/stub/codex" "$T/stub/codex.ok"
 codex_park C-1 src/c.txt
 codex_park C-2 src/c.txt .env
 codex_park C-3
@@ -1028,7 +1068,9 @@ check "DS-1304 a lost record of the commit, with the checks' commit and a file o
 check "DS-1304 a requeued attempt over an earlier attempt's commit has its own patch committed on top and pushed" \
   '[ "$(git -C "$T/rc-origin.git" rev-parse refs/heads/fix/C-11)" = "$(git -C "$T/wt/C-11" rev-parse HEAD)" ] && [ "$(git -C "$T/wt/C-11" log -1 --format=%s HEAD^)" = "C-11 first attempt" ] && [ "$(git -C "$T/wt/C-11" show HEAD:src/c.txt)" = corrected ] && [ "$(field C-11 state)" = "\"done\"" ]'
 check "DS-1304 the pre-push checks run inside Codex's sandbox, with no network and a throwaway HOME" \
-  'grep -F "/C-1.pre-push.sh" "$T/rc-sandbox.log" | grep -q "^HOME=[^ ]*/codex-checks/C-1.run/home TMPDIR=[^ ]*/codex-checks/C-1.run/tmp sandbox \(macos\|linux\) --full-auto .*-c sandbox_workspace_write.network_access=false .*writable_roots=\[[^]]*C-1.run" && ! grep -q "HOME=$HOME " "$T/rc-sandbox.log"'
+  'grep -F "/C-1.pre-push.sh" "$T/rc-sandbox.log" | grep -q "^HOME=[^ ]*/codex-checks/C-1.run/home TMPDIR=[^ ]*/codex-checks/C-1.run/tmp CODEX_HOME=[^ ]*/codex-checks/codex-home sandbox -P desk-checks -C $T/wt/C-1 -- bash " && ! grep -q "HOME=$HOME " "$T/rc-sandbox.log"'
+check "DS-1718 AC1 a probe runs in the same sandbox before the checks, and its profile writes the run folder, with no network" \
+  'grep -F "/C-1.run/home/probe-allowed" "$T/rc-sandbox.log" | grep -q "sandbox -P desk-checks -C $T/wt/C-1 -- /bin/sh -c .* desk-sandbox-probe " && [ ! -e "$T/state-rc/codex-checks/C-1.run/home/probe-allowed" ] && grep -qF "extends = \":workspace\"" "$T/state-rc/codex-checks/codex-home/config.toml" && grep -q "^\"[^\"]*/codex-checks/[^\"]*\.run\" = \"write\"$" "$T/state-rc/codex-checks/codex-home/config.toml" && grep -qx "enabled = false" "$T/state-rc/codex-checks/codex-home/config.toml"'
 check "DS-1304 an untouched env file worktree setup copied in, unignored, is left out of the patch, which is published" \
   '[ "$(field C-12 state)" = "\"done\"" ] && [ "$(git -C "$T/wt/C-12" show --name-only --format= HEAD)" = src/c.txt ] && [ "$(git -C "$T/wt/C-12" status --porcelain)" = "?? .env.local" ]'
 check "DS-1304 a nested git repository in the patch commits and pushes nothing, parks naming it, and its fsmonitor never runs" \
@@ -1038,7 +1080,41 @@ check "DS-1304 a draft opened at this commit by a pass killed before recording i
 git -C "$T/repo" config --local --unset desk.sneak
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1304 a second pass publishes nothing again" '[ "$(grep -c "^pr create.*fix/C-" "$T/rc-gh.log")" = 4 ] && [ "$(field C-2 state)" = "\"parked\"" ] && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-7 >/dev/null'
-for k in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do q set "C-$k" state=done; done; mv "$T/stub/gh.rc" "$T/stub/gh"; rm -f "$T/stub/codex"
+# DS-1718 AC4: a codex whose sandbox command cannot apply the profile runs nothing unsandboxed: it parks
+# naming its version and what it could not apply, and pushes nothing. C-17's codex rejects -P; C-18's
+# sandbox lets the probe's write outside the run's folders through.
+for k in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do q set "C-$k" state=done; done
+codex_park C-17 src/c.txt
+cat > "$T/stub/codex" <<EOF
+#!/bin/sh
+[ "\$1" = --version ] && { echo "codex-cli 0.99.0"; exit 0; }
+echo "\$*" >> "$T/rc-sandbox-old.log"
+echo "error: unexpected argument '-P' found" >&2; exit 2
+EOF
+: > "$T/rc-prepush-env"
+node "$B/pass.mjs" >/dev/null 2>&1
+check "DS-1718 AC4 a codex that will not run the profile parks naming its version and the error, running no check and pushing nothing" \
+  '[ "$(field C-17 state)" = "\"parked\"" ] && field C-17 park.question | grep -qF "but codex-cli 0.99.0 cannot run the repo" && field C-17 park.question | grep -qF "pre-push checks in its sandbox: its sandbox command would not run with the desk-checks profile (error: unexpected argument" &&! grep -q "pre-push.sh" "$T/rc-sandbox-old.log" && [ ! -s "$T/rc-prepush-env" ] && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-17 >/dev/null'
+q set C-17 state=done
+codex_park C-18 src/c.txt
+cat > "$T/stub/codex" <<EOF
+#!/bin/sh
+[ "\$1" = --version ] && { echo "codex-cli 0.177.4"; exit 0; }
+while [ \$# -gt 0 ] && [ "\$1" != -- ]; do shift; done; shift
+[ "\$4" = desk-sandbox-probe ] || { echo "\$*" >> "$T/rc-sandbox-open.log"; exit 0; }
+exec "\$@"
+EOF
+node "$B/pass.mjs" >/dev/null 2>&1
+check "DS-1718 AC4 a sandbox that lets a write outside the run folders through parks, running no check and pushing nothing" \
+  '[ "$(field C-18 state)" = "\"parked\"" ] && field C-18 park.question | grep -qF "but codex-cli 0.177.4 cannot run the repo" && field C-18 park.question | grep -qF "pre-push checks in its sandbox: its sandbox let a write outside the worktree" &&[ ! -e "$T/rc-sandbox-open.log" ] && [ ! -s "$T/rc-prepush-env" ] && [ ! -e "$T/state-rc/codex-checks/C-18.probe-escaped" ] && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-18 >/dev/null'
+q set C-18 state=done
+# A pass with under eleven minutes left gives its checks a fractional time left, which Node refuses as a
+# timeout: they run for whole milliseconds, and the patch is pushed.
+codex_park C-19 src/c.txt; cp "$T/stub/codex.ok" "$T/stub/codex"
+DESK_PASS_LIMIT_MS=540000 node "$B/pass.mjs" >/dev/null 2>&1
+check "DS-1718 a pass with under eleven minutes left runs the checks and pushes" \
+  'grep -F "/C-19.pre-push.sh" "$T/rc-sandbox.log" | grep -q "sandbox -P desk-checks" && git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-19 >/dev/null && [ "$(field C-19 state)" != "\"parked\"" ]'
+q set C-19 state=done; mv "$T/stub/gh.rc" "$T/stub/gh"; rm -f "$T/stub/codex" "$T/stub/codex.ok"
 # #1532 AC4: the live red spell's repair, its worker failed with the fix committed and not pushed while main
 # is still red, has its branch pushed and its draft opened by the pass (pushRepairFix), not asked about.
 RK="base-red-main-20261126175511"; MS=$(git -C "$T/repo" rev-parse main)
