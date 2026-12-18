@@ -5925,7 +5925,7 @@ runSteps({
 });
 // ELIG_CLOUD_HELD: what holds every cloud start, or null; memory harm, this computer's, is not among them.
 // PACED: the usage pace holds new tickets this pass (a fix try still starts, within the worker count).
-const { eligible, held, spawnHeld, cloudHeld: ELIG_CLOUD_HELD, paced: PACED } = ELIGIBILITY;
+const { eligible, held, spawnHeld, cloudHeld: ELIG_CLOUD_HELD, paced: PACED, repairThrough: REPAIR_THROUGH } = ELIGIBILITY;
 const chainTakesTicket = (t) => LC.chainTakes(CHAIN, t, LC.chainFacts(t, WORKTREES));
 const spawnable = CHAIN ? ELIGIBILITY.spawnable.filter(chainTakesTicket) : ELIGIBILITY.spawnable;
 // A front ticket that takes a file ahead of a pending handoff is said by name, with why (#1667).
@@ -6119,7 +6119,7 @@ const CLOUD_CAP_PREV = readCloudCap(E.repoStateOf(STATE));
 const CLOUD_CAP_ON = !!CLOUD_CAP_ROWS?.on && !CLOUD.bad;
 const cloudCapGuess = CLOUD_CAP_ON ? lowestNext(CLOUD_CAP_PREV, CLOUD.n, CLOUD_CAP_ROWS) : CLOUD.n;
 const cloudOverflowGuess = LOCAL_SPARE || PERSON.on ? 0 : Math.max(0, spawnableCloud.length - Math.max(0, cloudCapGuess - runningCloud.length));
-const lockWanted = ((spawnableLocal.length || cloudOverflowGuess) && !spawnHeld) ||(gateFixDue && !baseWorkerHeld) || epicReviewDue || promotionChecksDue || auditDue;
+const lockWanted = ((spawnableLocal.length || cloudOverflowGuess) && (!spawnHeld || REPAIR_THROUGH)) ||(gateFixDue && !baseWorkerHeld) || epicReviewDue || promotionChecksDue || auditDue;
 // A cloud start counts its sibling batches' cloud sessions against §3b "Cloud sessions at once", so it
 // takes the lock too, whatever the local slots, memory or the batch's number say: else two batches'
 // passes could each read the count unlocked and together start past the limit.
@@ -6244,7 +6244,7 @@ const EXPEDITE = (() => {
 const SLOTS_SNAP = {
   expedite: EXPEDITE,
   borrowOn: BORROW.on, priority: BATCH_PRIORITY.value, slug: REPO_SLUG, concurrency, cap: LIMITS.cap, running: running.length, spawnable: spawnableLocal.length + cloudOverflow,
-  others, machineCap: MACHINE_CAP, memory: { avail: availGB, start: MIN_AVAIL_GB }, spawnHeld, lockWhy,
+  others, machineCap: MACHINE_CAP, memory: { avail: availGB, start: MIN_AVAIL_GB }, spawnHeld, repairThrough: REPAIR_THROUGH, lockWhy,
   // This batch's own base conflict fix is a running worker too, as other batches count it (borrow.mjs).
   ownBaseFix: fresh.base_fix?.running ? 1 : 0,
   // So are the repo's blind audits (levers-audit.mjs), which belong to no batch's queue.
@@ -7654,7 +7654,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     if (attempts > attemptsBefore) EXPEDITE_TOOK = true;
     else EXPEDITE_WHY = frontHeldWhy(verdict);
   }
-  if (isBaseRedRepair(t) && verdict?.type !== 'start') REPAIR_HELD.set(t.key, frontHeldWhy(verdict));
+  if (isBaseRedRepair(t) && verdict?.type !== 'start') REPAIR_HELD.set(t.key, frontHeldWhy(verdict, REPAIR_THROUGH ? null : spawnHeld));
   if (verdict?.type === 'skip' && verdict.stop) break;
   FRONT_SLOTS.verdict(t, verdict);
   // Its slots full: a later ticket that starts in a cloud session may still start, on its own limit.
@@ -10440,13 +10440,13 @@ runPhase({
   handlers: { ...LINE_HANDLERS, table: () => { tableAt = lines.push('') - 1; } },
   report,
 });
-const HOLD = holdOf({
+const HOLD_OF = {
   spawned: report.spawned.length, eligible: eligible.length, held, baseHold, baseLag, baseWhy: baseNotSynced, lowMemory, harmWhy, availGB, minAvailGB: MIN_AVAIL_GB,
-  lockHold: LOCK_HELD?.hold ?? null, machine: MACHINE, repoUnlocked, repoLine, repo: REPO, concurrency,
+  lockHold: LOCK_HELD?.hold ?? null, machine: MACHINE, slotted: slotFull, repoUnlocked, repoLine, repo: REPO, concurrency,
   person: PERSON.on ? { cap: PERSON.cap.cap, room: PERSON_ROOM, used: PERSON_USED, busy: PERSON_BUSY, since: PERSON.next.since, slots: ticketSlots } : null,
   heldBack: heldBack.map((r) => r.key),
   bins: { queue: join(SHOWN_BIN, 'queue.mjs'), pass: join(SHOWN_BIN, 'pass.mjs') },
-});
+}, HOLD = holdOf(HOLD_OF);
 const heldWhy = heldText(HOLD);
 // The eligible tickets still unspawned as the pass ends, and the local workers running, beside the
 // batch's number (a cloud session holds no slot): the why-idle line and the pass metrics read both.
@@ -10670,7 +10670,7 @@ const late = [...ledgerLate, ...recordPass((prev) => {
   // time later than the previous pass's start would count again a merge that pass already recorded.
   const merged = merges.length > 0 || (Array.isArray(prev.merged_tickets) && mergedEnd.some((k) => !prev.merged_tickets.includes(k)));
   const moved = report.spawned.length > 0 || merged || released;
-  return { held: heldWhy, hold: HOLD, errors: 0, error: null, idle_at: idle ? PASS_AT : null, progress_at: moved ? PASS_AT : prev.progress_at ?? null, held_tickets: heldEnd, merged_tickets: mergedEnd, merge_gaps: mergeGapsEnd, undraft_errors: undraftErrors, pace_blind: PACE_BLIND, ...collisionRec };
+  return { held: heldWhy, hold: HOLD ?? (REPAIR_THROUGH ? holdOf({ ...HOLD_OF, spawned: 0 }) : null), errors: 0, error: null, idle_at: idle ? PASS_AT : null, progress_at: moved ? PASS_AT : prev.progress_at ?? null, held_tickets: heldEnd, merged_tickets: mergedEnd, merge_gaps: mergeGapsEnd, undraft_errors: undraftErrors, pace_blind: PACE_BLIND, ...collisionRec };
 })];
 // desk-q audit: what desk-q shows for this batch, held against the queue, this pass's metrics line and
 // the registry. Each invariant it finds broken is a desk finding (desk-findings.mjs), once a day; an
