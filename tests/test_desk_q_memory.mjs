@@ -81,7 +81,8 @@ function withLogs(W, rs) {
 // The real queue's state at the sizes desk-q meets on it: each repo's worker logs written in the last
 // hours at the sizes the largest real ones run to (6 to 13 MB, a rate_limit_event only at the session's
 // start, so none in the last MB), a gzipped earlier round, three rotated supervisor logs of 11 MB, and the
-// machine's rotated lease log of 20 MB. The rest of the logs are days old, as most of a real logs/ is.
+// machine's rotated lease log of 20 MB, with the usage ledgers and the GitHub mirror's store beside them.
+// The rest of the logs are days old, as most of a real logs/ is.
 const MB_LOGS = [13, 9, 6];
 const logLine = (i) => `${JSON.stringify({ type: 'assistant', message: { id: `msg_${i}`, content: [{ type: 'text', text: `AUTOPILOT_STAGE: 4/9 verify ${'x'.repeat(900)}` }] } })}\n`;
 const limitLine = `${JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: { five_hour: { utilization: 0.1, resetsAt: 4102444800 }, seven_day: { utilization: 0.2, resetsAt: 4102444800 } } } })}\n`;
@@ -104,6 +105,29 @@ function atRealSizes(W, rs) {
   const lease = `${JSON.stringify({ at: new Date().toISOString(), event: 'acquire', kind: 'test', key: 'k', units: 1, pid: 1 })}\n`;
   writeFileSync(join(machine, 'leases.log.jsonl.1'), lease.repeat(Math.ceil(20 * MB / lease.length)));
   writeFileSync(join(machine, 'leases.log.jsonl'), lease.repeat(1000));
+  // The usage ledgers at their real sizes: the use reading for this month (3 MB), the session ledger
+  // (1.5 MB), usage-pace's kept log events (160 KB) and quota-per-ticket's kept requests (13 MB).
+  const filled = (mb, one) => Array.from({ length: Math.ceil(mb * MB / JSON.stringify(one(0)).length) }, (_, i) => one(i));
+  const costs = join(W.env.HOME, '.desk-autopilot', 'costs'), usage = join(W.env.HOME, '.desk-autopilot', 'usage');
+  mkdirSync(costs, { recursive: true });
+  mkdirSync(usage, { recursive: true });
+  const d = new Date();
+  const use = { at: Date.now(), period: { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1 },
+    repos: Object.fromEntries(Object.keys(rs).map((name) => [`acme__${name}`, { claude: 120, codex: 30 }])),
+    unpriced: { claude: 0, codex: 0 }, other: { claude: 5, codex: 1 },
+    sessions: filled(3, (i) => ({ session: `S-${i}`, repo: 'acme__mem-a', model: 'claude-opus', tokens: { input: 1000, output: 2000, cache_read: 300000, cache_write: 4000 }, usd: 1.5 })) };
+  writeFileSync(join(costs, 'use.json'), JSON.stringify(use));
+  writeFileSync(join(costs, 'usage.jsonl'), filled(1.5, (i) => JSON.stringify({ v: 1, id: `M0-${i}:r`, at: d.toISOString(), repo: 'acme__mem-a', batch: null, ticket: `M0-${i % 120}`, session: `S-${i}`, run: `S-${i}@0`, round: 0, caller: 'worker', model: 'claude-opus', tokens: { input: 1000, output: 2000, cache_read: 300000, cache_write: 4000 }, usd: 1.5, ms: 600000 })).join('\n') + '\n');
+  writeFileSync(join(usage, 'log-events.json'), JSON.stringify(Object.fromEntries(filled(0.16, (i) => [`/logs/old-${i}.log.round1.gz`, { size: 1000, mtimeMs: 0, ino: i, events: [] }]))));
+  writeFileSync(join(usage, 'quota-requests.json'), JSON.stringify(Object.fromEntries(filled(13, (i) => [`R-${i}`, { at: d.toISOString(), ticket: `M0-${i % 120}`, model: 'claude-opus', tokens: 300000 }]))));
+  // The GitHub mirror's store for each repo (mirror/store.mjs): 6 MB of open PRs and 0.5 MB of closed ones.
+  for (const name of Object.keys(rs)) {
+    const mirror = join(W.env.DESK_HOME, 'state', 'github', `acme__${name}`);
+    mkdirSync(mirror, { recursive: true });
+    const pr = (i) => [i, { value: { number: i, title: `PR ${i}`, body: 'x'.repeat(2000) }, fetched_at: d.toISOString(), source: 'snapshot', fingerprint: `f${i}`, full_at: d.toISOString() }];
+    writeFileSync(join(mirror, 'prs.json'), JSON.stringify({ at: d.toISOString(), prs: Object.fromEntries(filled(6, pr)) }));
+    writeFileSync(join(mirror, 'closed.json'), JSON.stringify({ prs: Object.fromEntries(filled(0.5, pr)) }));
+  }
   return W;
 }
 // A process's resident memory in bytes, as ps reports it (Linux and macOS alike).
