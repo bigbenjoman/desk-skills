@@ -737,7 +737,7 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t('DS-1569 AC5 a config change that no longer owes it clears it', [raised, items()], [[2], []]);
 
   // AC6: a machine-wide flow is raised once, by the first repo to see it.
-  t('DS-1569 AC6 the machine\'s and the home repo\'s flows are the shared ones', ['checkin-digest', 'update-check', 'ci-main-red', 'ci-overflow', 'ci-record', 'release-check', 'release-trip', 'install-reload'].filter((id) => !machineWide(FLOWS.find((f) => f.id === id))), []);
+  t('DS-1569 AC6 the machine\'s and the home repo\'s flows are the shared ones', ['checkin-digest', 'update-check', 'ci-main-red', 'ci-overflow', 'aws-fallback-watch', 'ci-record', 'release-check', 'release-trip', 'install-reload'].filter((id) => !machineWide(FLOWS.find((f) => f.id === id))), []);
   t('DS-1569 AC6 a repo\'s own flows are not', ['supervisor-tick', 'supervisor-pass', 'handoff-file', 'driver-old-code', 'ledger-restore', 'base-sync'].filter((id) => machineWide(FLOWS.find((f) => f.id === id))), []);
   const mflow = [row('m-flow', { kind: 'file', path: '<autopilot>/m.json' }), fl('own-flow')];
   const trio = async (n) => { const [A, B, M] = ['a', 'b', 'm'].map((x) => folder(`${n}-${x}`)); return { A, B, M, on: (d, rows, o = {}) => live(d, mflow, rows, { machineDir: M, ...o }) }; };
