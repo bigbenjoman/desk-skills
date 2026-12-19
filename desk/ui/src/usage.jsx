@@ -6,6 +6,7 @@
 // server's probe loop keeps fresh, drawn again every 30 s so the stamp and the pace move with the clock;
 // tokens and charges from GET /api/costs (costs.jsx).
 import { useRef, useState } from 'react';
+import { ResourceStamp } from './loading.jsx';
 import { AddSubscription } from './add-subscription.jsx';
 import { SubscriptionsTab } from './subscriptions-tab.jsx';
 import { BillsTab, Budgets, ByCaller, TokensCard, TopTickets, useCallers, useCosts } from './costs.jsx';
@@ -289,7 +290,7 @@ export function Usage({ snapshot, path = '/usage', go = () => {}, get = plainFet
   const [view, setView] = useState('repo');
   const [costs, refreshCosts, costsKept] = useCosts(get, days, repo);
   // The transcripts are read only while the Usage tab shows: Usage stays mounted on Bills.
-  const [callers, , callersKept] = useCallers(get, days, tab === 'usage');
+  const [callers, refreshCallers, callersKept] = useCallers(get, days, tab === 'usage');
   // While another range or repo is read, the figures kept on screen are labelled with the range and repo
   // they were read for, not the ones just chosen.
   const costsFor = useRef({ days, repo });
@@ -306,18 +307,18 @@ export function Usage({ snapshot, path = '/usage', go = () => {}, get = plainFet
   const spend = (
     <div className="grid items-start gap-4 min-[1100px]:grid-cols-[1fr_360px]">
       <TokensCard read={costs} callers={callers} days={days} setDays={setDays} repo={repo} setRepo={setRepo} repos={repos} view={view} setView={setView}
-        drawn={costsFor.current} callersDays={callersFor.current} />
+        drawn={costsFor.current} callersDays={callersFor.current} retry={refreshCosts} retryCallers={refreshCallers} />
       <div className="flex min-w-0 flex-col gap-4">
         <TopTickets read={costs} repos={repos} open={(name, key) => go(ticketPath(name, key))} />
-        <ByCaller read={callers} days={callersFor.current} />
-        <Budgets read={costs} />
+        <ByCaller read={callers} days={callersFor.current} retry={refreshCallers} />
+        <Budgets read={costs} retry={refreshCosts} />
       </div>
     </div>
   );
   return (
     <main className="flex flex-col">
       <div className="flex h-14 shrink-0 items-center gap-3 border-b border-border px-5">
-        <h1 className="text-lg font-semibold tracking-tight">Usage &amp; costs</h1>
+        <h1 className="text-lg font-semibold tracking-tight">Usage &amp; costs</h1><ResourceStamp url={`/api/costs?days=${days}${repo ? `&repo=${encodeURIComponent(repo)}` : ''}`} />
         {stamp && tab === 'usage' && <span className={`text-[13px] tabular-nums ${stamp.stale ? 'text-needs' : 'text-muted-fg'}`} data-stamp="">{stamp.text}</span>}
         <nav aria-label="Usage & costs" className="ml-auto flex gap-1 rounded-md bg-muted p-0.5 text-[13px]">
           {TABS.map(([id, label, to]) => (

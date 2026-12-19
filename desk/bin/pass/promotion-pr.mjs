@@ -13,7 +13,8 @@
 //   out {line}                          a line of the pass's report
 //   open-draft-promotion {carry, title} open the promotion or epic PR as a draft, recording `carry` with it
 //   promotion-merge {pr}                -> { state, mergedAt, mergeCommit } as gh has the PR, or null unread
-//   feedback {pr}                       -> the epic PR's review payload { head, payload }, or null unread
+//   feedback {pr, fresh?}               -> the epic PR's review payload { head, payload }, or null unread;
+//                                          `fresh` reads GitHub, never the kept copy
 //   verdict {fb}                        -> the review verdict at its head (review-threads.mjs readVerdict)
 //   ready {pr}                          -> { ok, out } from taking the PR out of draft
 //   unready {pr}                        -> { ok, out } from putting the PR back in draft (gh pr ready --undo)
@@ -200,7 +201,14 @@ export function* decideEpicPr(s) {
     else if (c.call === 'stuck') yield waiting('step', `EPIC PR: #${n} stays draft: ${c.why}. Review it yourself, fix it on ${base}, or post a clean review at its head; it leaves draft once one stands there. ${link}`);
     else if (!s.baseWt) yield out(`epic PR #${n}: review try ${c.fix.try} of ${c.fix.of} waits on the base worktree`);
     else if (s.baseFix || !s.baseFixRoom) yield out(`epic PR #${n}: review try ${c.fix.try} of ${c.fix.of} starts once a worker may (none may this pass: ${s.baseFix ? `the conflict fix on ${base} starts first` : s.noRoom})`);
-    else yield { type: 'start-try', fix: c.fix };
+    else {
+      // The read above may be a kept copy from before a verdict was posted at the head, so the reviews are
+      // read live before the try: a verdict there it did not hold waits for the next pass to read it.
+      const live = yield { type: 'feedback', pr: n, fresh: true };
+      const posted = live && live.head === fb.head && (live.verdict || (live.review && live.review.id !== fb.review?.id));
+      if (!live || live.head !== fb.head || posted) yield out(`epic PR #${n}: no review try this pass: ${!live ? 'its reviews could not be read live' : posted ? `a review verdict is posted at its head ${String(fb.head).slice(0, 12)}, read live` : 'its head moved since it was read'}; the next pass reads it`);
+      else yield { type: 'start-try', fix: c.fix };
+    }
     return;
   }
   // Out of draft: the merge driver's, where config §3 lets one merge and nothing holds it for the person.

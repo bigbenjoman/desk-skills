@@ -92,7 +92,31 @@ export function useResource(get, url, again, { keep = false, fresh = 0 } = {}) {
     // A read already out may predate what moved, so a new one replaces it.
     if (url) readAgain(url);
   }, [get, again]);
-  return q;
+  return usePresented(q, url);
+}
+
+// An answer that is the server's refusal: an HTTP refusal, a body carrying `error`, or a source's state
+// `error` or `auth` (a sign-in to fix). It says why in the server's own words.
+export const refusal = (d) => !!d && (d.ok === false || !!d.body?.error || ['error', 'auth'].includes(d.body?.state));
+
+// An answer that is the pass's stand-in for GitHub's (a `source` of pass with its note): no answer from GitHub.
+export const fallbackOf = (d) => d?.body?.source === 'pass' && !!d.body.note;
+
+// Keep the last value where no answer came: a lost connection (isError), the window's kept copy (`kept`),
+// or GitHub's pass fallback over a value read from GitHub. A refusal is an answer, so it is passed through,
+// and the pane shows the server's words (a sign-in to fix, a ticket Jira has not got) rather than the
+// value it replaces; the value held before it is dropped.
+export function usePresented(q, url) {
+  const held = useRef(null);
+  const was = useRef(url);
+  if (was.current !== url) { held.current = null; was.current = url; }
+  const refused = refusal(q.data);
+  const fallback = fallbackOf(q.data);
+  if (refused && !q.isError) held.current = null;
+  if (q.data?.ok && !refused && !q.data.kept && !q.isPlaceholderData && (!fallback || !held.current)) held.current = { data: q.data, at: q.dataUpdatedAt };
+  const failed = q.isError || q.data?.kept || fallback;
+  return failed && held.current ? { ...q, data: held.current.data, dataUpdatedAt: held.current.at, isError: true }
+    : q;
 }
 
 // Reads `url` again now, dropping a read of it already out, whose answer may predate the reason for this

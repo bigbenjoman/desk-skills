@@ -261,14 +261,16 @@ const ticketOf = () => {
   try { return JSON.parse(readFileSync(queueFile(), 'utf8')).tickets?.[at('--ticket')] ?? null; } catch { return null; }
 };
 // The logins whose verdict counts on --pr: --handle, and a cloud ticket's PR opener on its own PR
-// (pass/shared.mjs verdictHandle), as the pass reads the same PR.
-const handleFor = (ticket) => verdictHandle(ticket, at('--pr'), at('--handle'));
+// (pass/shared.mjs verdictHandle), as the pass reads the same PR. Given the payload, its reviews go in
+// too, so the login that posted the verdict at a cloud ticket's head counts (cloudPoster), as on the pass's
+// own reads.
+const handleFor = (ticket, payload = null) => verdictHandle(ticket, at('--pr'), at('--handle'), payload?.data?.repository?.pullRequest?.reviews?.nodes ?? null);
 if (!isMain) { /* imported */ } else if (a[0] === 'query') {
   console.log(THREADS_QUERY);
 } else if (a[0] === 'read') {
   let r = null;
   const shadow = at('--repo') && /^\d+$/.test(at('--pr') ?? '') ? { repo: at('--repo'), n: Number(at('--pr')) } : null;
-  try { r = readThreads(JSON.parse(readFileSync(0, 'utf8')), { handle: handleFor(ticketOf()), clean: at('--clean'), shadow }); } catch { /* unreadable: null */ }
+  try { const payload = JSON.parse(readFileSync(0, 'utf8')); r = readThreads(payload, { handle: handleFor(ticketOf(), payload), clean: at('--clean'), shadow }); } catch { /* unreadable: null */ }
   if (!r) { console.error('review-threads: no pull request in the payload'); process.exit(1); }
   console.log(JSON.stringify(r));
 } else if (a[0] === 'verdict') {
@@ -287,7 +289,7 @@ if (!isMain) { /* imported */ } else if (a[0] === 'query') {
     const reuse = leverOnFor('review-reuse', ticket);
     const carry = (sha, body) => git(['fetch', '-q', 'origin', base, `pull/${at('--pr')}/head`]).ok && reviewCarries({ reuse, from: sha, head, base: `origin/${base}`, body, git });
     // lever-part: review reuse end
-    r = readVerdict(payload, { handle: handleFor(ticket), clean: at('--clean'), carry });
+    r = readVerdict(payload, { handle: handleFor(ticket, payload), clean: at('--clean'), carry });
   } catch { /* unreadable: null */ }
   if (!r) { console.error('review-threads: no pull request in the payload'); process.exit(1); }
   console.log(JSON.stringify(r));
