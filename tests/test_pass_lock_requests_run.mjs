@@ -42,6 +42,16 @@ const off = run({ rows: OFF, dry: false });
 t('DS-1149 with the lever off, this repo\'s away requests are dropped before any resume starts, another repo\'s kept, and the park clears',
   [left(), off.parkFree('DS-3', 'test').holds], [['DS-5'], true]);
 
+{
+  store(want('DS-3', OFFER));
+  const r = run({ dry: false, tickets: { 'DS-3': { key: 'DS-3', state: 'parked', park: { clears_when: { kind: 'lock' } } } } });
+  const s = r.snapshot();
+  t('DS-1700 the step\'s snapshot names this batch\'s own tickets and when the pass began', [[...s.own], typeof s.began, s.began <= Date.now()], [['DS-3'], 'number', true]);
+  r.handlers['decline-offers']({ declines: [{ repo: 'acme__web', ticket: 'DS-3', offered: OFFER.offered, why: 'DS-3 is parked and this pass did not resume it' }] });
+  const w = JSON.parse(readFileSync(STORE, 'utf8')).wants[0];
+  t('DS-1700 AC2 the decline handler hands the offered slot on', [w.offered ?? null, w.misses, w.passed != null], [null, 1, true]);
+}
+
 // The snapshot reads whether each triaged ticket's worker printed AUTOPILOT_DONE from its log.
 {
   const logs = join(T, 'state', 'logs');
@@ -72,6 +82,8 @@ t('DS-1178 nor does it offer a resume a slot or give the step any requests', [ru
 const report = { failed: [] };
 run({ report }).handlers['drop-requests']({ drops: [{ repo: 'acme__web', ticket: 'DS-3', why: 'x' }] });
 t('DS-1178 a drop that fails is said on the report, naming the ticket', [report.failed.length, report.failed[0]?.startsWith('lock requests: could not drop DS-3: ')], [1, true]);
+run({ report }).handlers['decline-offers']({ declines: [{ repo: 'acme__web', ticket: 'DS-3', offered: OFFER.offered, why: 'x' }] });
+t('DS-1700 a decline that fails is said on the report, naming the ticket', report.failed[1]?.startsWith('lock requests: could not hand on the slots offered to DS-3: '), true);
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }
 console.log('all passed');

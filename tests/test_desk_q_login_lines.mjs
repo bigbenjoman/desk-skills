@@ -47,7 +47,7 @@ function config(slug, sub = null) {
 }
 // The repo with a queue, solo, following the default; voicepa and studia, with no batch, pinned to
 // the subscriptions named (null: following the default).
-// solo's queue keeps `fallback` as its login_fallback, the switch a pass recorded, when given.
+// solo's queue keeps `fallback` as its login_fallback, a switch an older pass recorded, when given.
 function repos(voicepa = null, studia = null, fallback = null) {
   config('acme__solo');
   config('acme__voicepa', voicepa);
@@ -233,36 +233,16 @@ t('issue-1842 AC3 with it on, the same two lines on the tab of a repo following 
 subscriptions([CLAUDE[0], CLAUDE[1], ['claude', 'spare', '~/.claude-logins/spare', 'fallback']]);
 repos();
 t('#1929 AC3 a fallback configured but not taking new work: one line', lines().length, 1);
-// AC2: the fallback taking new work: the default is at its 5-hour limit until 14:05 and a pass here
-// switched new work to the fallback (its queue's login_fallback, until that limit resets).
-subscriptions([CLAUDE[0], CLAUDE[1], ['claude', 'spare', '~/.claude-logins/spare', 'fallback']]);
+// DS-1724: a row an older desk stored as `fallback` never gets a line, nor "fallback at N%" on the
+// default's, even with the default at its limit and a switch an older pass recorded on the queue.
 claudeReading(null, [1, at(24, 14, 5)], [0.61, at(27, 6, 0)]);
+const FULL = `Claude  ben.lavender@me.com  5h ██████████ 100% 14:05 · 7d ██████···· 61% Tue 06:00  │ default`;
 repos(null, null, { login: 'spare', type: 'five_hour', resets_at: at(24, 14, 5) });
-// With a fallback login the default's line also carries main's "fallback at <§3b %>" (switchShares).
-const FULL = `Claude  ben.lavender@me.com  5h ██████████ 100% 14:05 · 7d ██████···· 61% Tue 06:00  │ default · fallback at 100%`;
-const AC3_FB = `${AC3} · fallback at 100%`;
-const FALLBACK = [FULL, `        ${'ben@studia.io'.padEnd(W)}  ${SPARE_BARS}  │ fallback · new work runs here`].join('\n');
-t('issue-1842 AC2/AC4 the fallback in use: two lines, at 175 columns', await at175(), FALLBACK);
-t('issue-1842 AC3 the fallback in use: the same two lines in plain output, on home and on the repo tab',
-  [lines(), tabLines()].map((x) => x.join('\n')).join('\n'), [FALLBACK, FALLBACK].join('\n'));
-// The default at its limit alone is not the fallback in use: with no switch recorded (the pass found the
-// fallback not signed in, say) new work waits, so there is no fallback line.
-repos();
-t('issue-1842 AC1 the default at its limit with no switch recorded: one line', lines().join('\n'), FULL);
-// The default with room again: the fallback's line goes, unless a pass here recorded the switch and
-// that limit has not reset.
+t('DS-1724 the default at its limit with an older switch recorded: one line, no fallback wording', lines().join('\n'), FULL);
+t('DS-1724 and the same on the repo tab', tabLines().join('\n'), FULL);
 claudeReading(null, [0.31, at(24, 14, 5)], [0.61, at(27, 6, 0)]);
-t('issue-1842 AC1 the default with room and no switch recorded: one line', lines().join('\n'), AC3_FB);
-repos(null, null, { login: 'spare', type: 'seven_day', resets_at: at(27, 6, 0) });
-t('issue-1842 AC2 a switch the pass recorded keeps the fallback\'s line', lines()[1], `        ${'ben@studia.io'.padEnd(W)}  ${SPARE_BARS}  │ fallback · new work runs here`);
-repos(null, null, { login: 'spare', type: 'five_hour', resets_at: at(24, 8, 0) });
-t('issue-1842 AC1 a recorded switch whose limit has reset: one line', lines().join('\n'), AC3_FB);
-// DS-1209 AC2: othersOn reads the switch as call-login.mjs switchOn does: a pacing switch, with no reset
-// time, keeps no fallback line.
-repos(null, null, { login: 'spare', type: 'pace', resets_at: null });
-t('DS-1209 AC2 a recorded pacing switch with no reset time: one line', lines().join('\n'), AC3_FB);
 repos(null, null, { login: 'spare', type: 'unknown', resets_at: null });
-t('DS-1209 AC2 a recorded switch for a limit with no reset time keeps the fallback\'s line', lines()[1], `        ${'ben@studia.io'.padEnd(W)}  ${SPARE_BARS}  │ fallback · new work runs here`);
+t('DS-1724 the default with room: one line, no fallback share', lines().join('\n'), AC3);
 subscriptions(CLAUDE);
 repos();
 

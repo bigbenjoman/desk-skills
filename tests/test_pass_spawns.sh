@@ -42,8 +42,8 @@ check "pass soft deadline: past it, the triaged ticket is not started and stays 
   '[ "$(field SD-1 state)" = "\"triaged\"" ] && [ "$(field SD-1 session_id)" = null ]'
 check "pass soft deadline: the pass still prints its JSON verdict, naming the deferred start" \
   'echo "$jout" | jq -e "(.status | type == \"string\") and .status != \"error\" and (.message | test(\"deferred: past soft deadline — starting workers\"))" >/dev/null'
-check "pass soft deadline: the pass still writes its metrics line, recording what it deferred: the starts, then the merged-PR reads and the daily levers evaluation" \
-  '[ "$(wc -l < "$T/state-sd/passes.jsonl")" -eq 1 ] && tail -n 1 "$T/state-sd/passes.jsonl" | jq -e ".spawned == 0 and .deferred == [\"starting workers: the tickets not yet started stay queued\", \"merge stages and review misses: the merged PRs not yet read stay due\", \"the daily levers evaluation: it stays due\"]" >/dev/null'
+check "pass soft deadline: the pass still writes its metrics line, recording what it deferred: the starts, then the merged-PR reads, the design ref sweep (DS-1294) and the daily levers evaluation" \
+  '[ "$(wc -l < "$T/state-sd/passes.jsonl")" -eq 1 ] && tail -n 1 "$T/state-sd/passes.jsonl" | jq -e ".spawned == 0 and .deferred == [\"starting workers: the tickets not yet started stay queued\", \"merge stages and review misses: the merged PRs not yet read stay due\", \"the design ref sweep: it stays due\", \"the daily levers evaluation: it stays due\"]" >/dev/null'
 check "pass soft deadline: the why-idle line gives the deadline as the reason, so no desk finding says the ticket has none" \
   'echo "$jout" | grep -q "the pass was past its soft deadline, so it started none" && ! echo "$jout" | grep -q "no reason recorded"'
 # The control: under a limit not yet near, the same ticket starts, and nothing is deferred.
@@ -201,6 +201,10 @@ q add RR-9; q set RR-9 state=triaged branch=fix/RR-9 admitted_by=base-red
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1512 AC4 a full batch at its cap: the newly queued repair starts in its own slot, and no other ticket takes it" \
   '[ "$(field RR-9 state)" = "\"running\"" ] && [ "$(field RR-4 state)" = "\"triaged\"" ] && echo "$out" | grep -q "RR-9: a red base.s repair, started in its own slot above every count"'
+# DS-1691 AC2/AC3: the pass records that start as the repair's, and desk-q audit's cap check reads one
+# slot above a full cap of 3 as the repair's own, not a break.
+check "DS-1691 the repair's slot above a full cap is recorded on the cap line, and desk-q audit finds no cap break" \
+  'tail -n 1 "$T/state-rr/passes.jsonl" | jq -ce .cap | node --input-type=module -e "import { readFileSync } from \"node:fs\"; import { capExceeded } from \"$B/pass-metrics.mjs\"; const c = JSON.parse(readFileSync(0, \"utf8\")); process.exit(c.effective === 3 && c.running === 3 && c.started === 1 && c.repair === 1 && !capExceeded(c) ? 0 : 1)"'
 export DESK_QUEUE="$T/queue-rf.json" DESK_AUTOPILOT_STATE="$T/state-rf"
 mkdir -p "$T/state-rf/logs"
 q init rf; q set-batch concurrency=2

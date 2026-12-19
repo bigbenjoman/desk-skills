@@ -98,9 +98,10 @@ const wf = parseWorkflow(readFileSync(join(R, '.github/workflows/tests.yml'), 'u
 const steps = (id) => jobSteps(wf.jobs.find((j) => j.id === id) ?? { keys: {} });
 const named = (n) => (s) => s.name && unquote(s.name.value) === n;
 const text = (k) => [k?.value ?? '', ...(k?.block ?? []).map((l) => l.text)].join('\n');
-const install = wf.jobs.flatMap((j) => jobSteps(j)).find(named("Install desk's Playwright"));
-const playwright = [...(install?.if?.value ?? '').matchAll(/'(test_[^']+)'/g)].map((m) => m[1]);
-t('DS-1365 AC4 NEVER_LOCAL is the lint suite and every suite the shards install Playwright for', [playwright.length > 0, [...NEVER_LOCAL].sort()], [true, ['test_lint.sh', ...playwright].sort()]);
+const installsFor = (n) => [...(wf.jobs.flatMap((j) => jobSteps(j)).find(named(n))?.if?.value ?? '').matchAll(/'(test_[^']+)'/g)].map((m) => m[1]);
+const playwright = installsFor("Install desk's Playwright");
+const cfnLint = installsFor('Install cfn-lint');
+t('DS-1365 AC4 NEVER_LOCAL is the lint suite and every suite the shards install Playwright or cfn-lint for', [playwright.length > 0, cfnLint.length > 0, [...NEVER_LOCAL].sort()], [true, true, ['test_lint.sh', ...playwright, ...cfnLint].sort()]);
 // AC5: of the plan job's steps, only the shard plan reads the status.
 const planSteps = steps('plan');
 t('DS-1365 AC5 only "Plan the shards" reads the status; the static checks, prose baseline, line counts and bash 3.2 steps do not',

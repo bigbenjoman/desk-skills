@@ -82,7 +82,7 @@ out=$(node "$B/pass.mjs" 2>&1)
 check "DS-316 AC2 the review worker's task is to review the head and post it, changing no code" \
   'grep -q "^C-2 .*Your task is review try 1 of 2 on PR #752.*Review its head with desk-review and post that review on the PR (desk-review Phase 7), and change no code" "$T/spawns"'
 check "DS-316 AC4 the fix worker's briefing names the failing check, its run and how to read its log" \
-  'grep -q "^- tests: https://github.com/acme/widgets/actions/runs/953$" "$T/state-c/briefings/C-3.md" && grep -q "gh run view <run id> --log-failed" "$T/state-c/briefings/C-3.md"'
+  'grep -qFx -e "- tests (in §4 Required checks): https://github.com/acme/widgets/actions/runs/953" "$T/state-c/briefings/C-3.md" && grep -q "gh run view <run id> --log-failed" "$T/state-c/briefings/C-3.md"'
 
 # ---- DS-579: a draft red on a test and on §4 State checks' approval check sends only the test to its fix
 # worker, and one whose approval check names a protected file goes to a protected-files try, in draft.
@@ -383,6 +383,14 @@ check "DS-327 AC1 a draft red only on a named check gets its command, once, from
 check "DS-327 AC1 while it runs, the PR is not put to the person" '[ "$(field V-1 undraft.call)" = "\"build\"" ] && ! echo "$out" | grep -q "V-1: DRAFT"'
 check "DS-327 AC4 a red check the row does not name is handled as before: nothing is built, and a fix worker gets it (DS-316)" \
   '[ ! -e "$T/state-b/check-builds/762-$HB2.json" ] && [ "$(field V-2 state)" = "\"triaged\"" ] && echo "$out" | grep -q "fix try 1 of 2: V-2 requeued for PR #762"'
+# Spawned, V-2 would run with a session the registry does not list, left running only while its log is
+# under two minutes old (advance.mjs FRESH_LOG_MS), so whichever run the machine's speed takes it past
+# that age differs in the same-tree replay (DS-763 AC4). Its check is done: it leaves the queue.
+# Its "worktree" is a clone (vwt), not a worktree of $T/brepo, so drop's `git worktree remove` would
+# refuse it and drop nothing: the clone goes first, and the check below proves the drop took.
+rm -rf "$T/wt/V-2"
+q drop V-2
+check "DS-327 setup: V-2 has left the queue, so no later pass spawns it" '[ "$(field V-2 state)" = "null" ] && [ ! -e "$T/wt/V-2" ]'
 : > "$T/gh-calls"; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-327 AC1 once it succeeds, the check is re-run with --failed" '[ "$(grep -c "^run rerun 9001 --repo acme/widgets --failed$" "$T/gh-calls")" = 1 ]'
 check "DS-327 AC1 and the PR is not put to the person" '[ "$(field V-1 undraft.call)" = "\"rebuilt\"" ] && ! echo "$out" | grep -q "V-1: DRAFT"'
