@@ -71,6 +71,11 @@ export function creditCells(x) {
   const reset = c.credit.resetsAt == null ? [] : [[` · resets ${creditDay(c.credit.resetsAt)}`, null]];
   return { cells: [[creditLeft(c.credit), left == null ? GREY : left > 0 ? GOOD : WARN], ...reset], refused: false };
 }
+// A row's usage as desk-ui serves it (desk-q-model.mjs subscriptionUsageJson's `json`), and a credit row's
+// as the desk app draws it: its credit (desk-env's `credit`) takes the Month cell, so `none` leaves the
+// monthly window out, and its MODEL words keep the model's vendor ("zai/glm-5.3"), which the app has room for.
+export const creditJson = (x, json) => (!creditRow(x) ? json : { ...json, model_label: x.model ? Endpoints.withoutProvider(x.tool, x.model) : 'not set',
+  reading: { ...json.reading, none: json.reading.none.filter((k) => k !== 'monthly') } });
 // A credit as a menu says it: "$145.16 left", or no data before an accepted check.
 export const menuCredit = (x) => (x.credit?.state !== 'accepted' ? 'no data' : creditLeft(x.credit.credit));
 // Whether endpoint kind `kind` codes only with a fixed list of models (Token Pass's featured ones).

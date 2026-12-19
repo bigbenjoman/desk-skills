@@ -3836,7 +3836,7 @@ export function subscriptionUsageJson(repos, { now = Date.now(), checked = null 
     const kept = x.tool === 'codex' ? x.out : null;
     // With accounts pinned, a row desk won't use names no tier: its folder's may be another account's.
     const plan = planText(unusable(x) && x.multi ? { ...x, plan: null } : x);
-    return { n: x.n, plan_label: plan, model_label: modelRun(x)[0], unusable: unusableJson(x), reading, workers: x.workers ?? null, limit: limitJson(x.limit ?? kept) };
+    return EP.creditJson(x, { n: x.n, plan_label: plan, model_label: modelRun(x)[0], unusable: unusableJson(x), reading, workers: x.workers ?? null, limit: limitJson(x.limit ?? kept) });
   });
 }
 // `unusable` as the app reads it: the badge's words and what is wrong with the login, or null.
