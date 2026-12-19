@@ -163,7 +163,7 @@ export function bumpSeq(slug, root = mirrorRoot()) {
 // review-threads.mjs THREADS_QUERY and the mirror's queries are both built from them, so the live read
 // and the mirror's copy ask for the same fields.
 export const REVIEWS_LAST = 100;
-export const REVIEW_NODE = 'id author { login } body state submittedAt commit { oid }';
+export const REVIEW_NODE = 'id author { login } authorAssociation body state submittedAt commit { oid }';
 export const THREAD_NODE = `id isResolved isOutdated path line originalLine
   comments(first: 1) { nodes { author { login } body pullRequestReview { id commit { oid } } } }
   latest: comments(last: 1) { nodes { author { login } body createdAt } }`;
@@ -179,9 +179,9 @@ export function threadOf(t) {
     latest: l ? { author: l.author?.login ?? null, body: l.body ?? null, at: l.createdAt ?? null } : null,
   };
 }
-// A review as the store keeps it, from a REVIEW_NODE or gh pr view's: { id, author, state, body,
-// submitted_at, commit }.
-export const reviewOf = (r) => ({ id: r?.id ?? null, author: r?.author?.login ?? null, state: r?.state ?? null, body: r?.body ?? null,
+// A review as the store keeps it, from a REVIEW_NODE or gh pr view's: { id, author, association, state,
+// body, submitted_at, commit }.
+export const reviewOf = (r) => ({ id: r?.id ?? null, author: r?.author?.login ?? null, association: r?.authorAssociation ?? null, state: r?.state ?? null, body: r?.body ?? null,
   submitted_at: r?.submittedAt ?? null, commit: r?.commit?.oid ?? null });
 // A PR's conversation comment, as the mirror asks for it and keeps it (commentOf): the fields `gh pr view
 // --json comments` gives, bar the viewer's own and reactions.

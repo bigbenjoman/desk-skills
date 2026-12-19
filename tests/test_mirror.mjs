@@ -270,12 +270,17 @@ const cycleAt = (root, w, min, started = T0) => M.cycle({ repos: [REPO], root, n
   n.commits.nodes[0].commit.statusCheckRollup.contexts.nodes = [run('build', 'ci'), run('build', 'nightly'),
     { __typename: 'StatusContext', context: 'deploy', state: 'FAILURE', description: 'Deployment has failed', targetUrl: 'https://deploy.example/1', createdAt: '2026-12-03T00:00:00Z' }];
   const p = M.prOf(n);
+  {
+    const R = await import('../desk/bin/mirror/reads.mjs');
+    const kept = M.prOf({ ...n, reviews: { nodes: [{ ...review('A', 'h1', '2026-12-02T01:00:00Z'), authorAssociation: 'COLLABORATOR' }] } });
+    t('DS-1668 a review\'s author association is stored, and read back as gh pr view gives it', [kept.reviews[0].association, R.viewOf(kept).reviews[0].authorAssociation, R.viewOf(p).reviews[0].authorAssociation], ['COLLABORATOR', 'COLLABORATOR', '']);
+  }
   t('DS-1391 AC1 two checks of one name: each stored with the workflow that reported it', p.checks.contexts.filter((c) => c.kind === 'check').map((c) => [c.name, c.workflow]), [['build', 'ci'], ['build', 'nightly']]);
   t('DS-1391 AC2 a status context keeps its description', p.checks.contexts.find((c) => c.kind === 'status').description, 'Deployment has failed');
-  t('DS-1391 AC3 every review, in GitHub\'s order, with its id, author, state, body, time and commit', p.reviews, [
-    { id: 'A', author: 'rev', state: 'COMMENTED', body: 'review A', submitted_at: '2026-12-02T01:00:00Z', commit: 'h1' },
-    { id: 'B', author: 'rev', state: 'COMMENTED', body: 'review B', submitted_at: '2026-12-02T02:00:00Z', commit: 'h1' },
-    { id: 'C', author: 'rev', state: 'COMMENTED', body: 'review C', submitted_at: '2026-12-02T03:00:00Z', commit: 'sha5' }]);
+  t('DS-1391 AC3 every review, in GitHub\'s order, with its id, author, association, state, body, time and commit', p.reviews, [
+    { id: 'A', author: 'rev', association: null, state: 'COMMENTED', body: 'review A', submitted_at: '2026-12-02T01:00:00Z', commit: 'h1' },
+    { id: 'B', author: 'rev', association: null, state: 'COMMENTED', body: 'review B', submitted_at: '2026-12-02T02:00:00Z', commit: 'h1' },
+    { id: 'C', author: 'rev', association: null, state: 'COMMENTED', body: 'review C', submitted_at: '2026-12-02T03:00:00Z', commit: 'sha5' }]);
   t('DS-1391 AC4 an unresolved thread opened by a review carries its id, place, opener and latest comment', p.threads.list, [{ id: 'T5-0', resolved: false, path: 'f0.js', line: 1, original_line: 2,
     first: { author: 'rev', body: 'finding 0', review: { id: 'R5', commit: 'c5' } }, latest: { author: 'octo', body: 'fixed 0', at: '2026-12-03T00:00:00Z' } }]);
   t('DS-1391 AC6 an open PR: its URL, body, creation time, base commit, no merge commit and its head\'s commit time',
@@ -288,7 +293,7 @@ const cycleAt = (root, w, min, started = T0) => M.cycle({ repos: [REPO], root, n
   // The queries ask GitHub for each of these.
   const q = M.snapshotQuery('acme', 'widgets');
   t('DS-1391 the snapshot query asks for every widened field',
-    ['url body createdAt', 'baseRefOid', 'mergeCommit { oid }', 'committedDate', 'checkSuite { workflowRun { workflow { name } } }', 'description', 'reviews(last: 100) { nodes { id author { login } body state submittedAt commit { oid } } }',
+    ['url body createdAt', 'baseRefOid', 'mergeCommit { oid }', 'committedDate', 'checkSuite { workflowRun { workflow { name } } }', 'description', 'reviews(last: 100) { nodes { id author { login } authorAssociation body state submittedAt commit { oid } } }',
       'pullRequestReview { id commit { oid } }', 'latest: comments(last: 1) { nodes { author { login } body createdAt } }', 'id isResolved isOutdated path line originalLine'].filter((s) => !q.includes(s)), []);
   // The live threads read asks for the same review and thread fields, so both sides of the shadow compare carry them.
   const { THREADS_QUERY } = await import('../desk/bin/review-threads.mjs');

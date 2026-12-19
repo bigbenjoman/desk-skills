@@ -331,7 +331,7 @@ export const cloudHead = (t) => {
   return tries.some((f) => f?.head === head) ? null : head;
 };
 // Review authors GitHub ties to the repo. Anyone can post a review on a public repo, so a verdict
-// from any other author, or from a payload without authorAssociation (the GraphQL and mirror nodes), never counts.
+// from any other author, or from a review read without authorAssociation, never counts.
 const REPO_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 // On a cloud ticket's own PR `pr`, the login that posted the latest desk-format verdict at the head its
 // session left (cloudHead) among `reviews` (gh pr view's), counting only authors tied to the repo: its
