@@ -320,10 +320,10 @@ import {
   LeaseStoreError,
   RESET_COMMAND,
   forceReleaseCommand,
+  heldLog,
   kindMode,
   overdue,
   peek,
-  readLog,
   trialOf,
 } from './leases.mjs';
 import { leverOnFor } from './lever-pin.mjs';
@@ -5003,7 +5003,7 @@ function leaseNotes(repos, now) {
     for (const l of heldFile(['lease store'], () => peek({ env: LEASE_ENV, now: () => now })).filter((x) => overdue(x, now))) warn.push(stuckNote(l, repos, now));
   } catch (e) { broken(e, true); }
   let log;
-  try { log = heldFile(['lease log'], () => readLog()); } catch (e) { broken(e, false); return { warn, trial }; }
+  try { log = heldLog(); } catch (e) { broken(e, false); return { warn, trial }; }
   const t = trialOf(log);
   for (const k of LEASE_KINDS) {
     let mode;
