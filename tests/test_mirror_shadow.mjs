@@ -153,8 +153,8 @@ const pick = (r) => r && { result: r.result, skip: r.skip, age_s: r.age_s, misma
   t('AC3 a day of lines is read, an older day left out', got.length, 6);
   const out = SH.reportLines(got, { from, to }).join('\n');
   t('AC3 the report prints each field with its rate and the age-explained count',
-    out.split('\n').slice(3), ['field   compared  mismatched    rate  explained by age  no change time  live unknown',
-      'checks         4           2  50.00%                 1               0             0', 'draft          4           1  25.00%                 0               1             0',
+    out.split('\n').slice(3), ['field   compared  mismatched    rate  explained by age  no change time  unknown',
+      'checks         4           2  50.00%                 1               0        0', 'draft          4           1  25.00%                 0               1        0',
       '', 'Check-run lag: the mirror\'s age on the 2 reads with a checks mismatch, median 30s, p90 30s']);
   t('AC3 and the reads compared and skipped', out.split('\n')[1], '4 reads compared, 2 skipped (1 old, 1 missing)');
   t('AC3 a window with no comparisons says so', SH.reportLines([], { from, to }).slice(-1), ['No comparisons in this window.']);
@@ -196,6 +196,11 @@ const pick = (r) => r && { result: r.result, skip: r.skip, age_s: r.age_s, misma
   t('DS-1694 AC2 a live UNKNOWN mergeable and merge state: not compared, listed as unjudged, no mismatch',
     [unknown.fields.includes('mergeable'), unknown.fields.includes('merge_state'), unknown.unjudged, pick(unknown).mismatches], [false, false, ['merge_state', 'mergeable'], []]);
   t('DS-1694 AC2 a known mergeable is still compared', pick(rec(root, 1, passView(1, { mergeable: 'CONFLICTING' }), 'pass')).mismatches, [['mergeable', 'CONFLICTING', 'MERGEABLE', false]]);
+  // The mirror stored GitHub's UNKNOWN; the live read has the value GitHub has since worked out.
+  const held = mirror('unjudged-stored', { 1: { node: { ...node(1, { merge: 'UNKNOWN' }), mergeable: 'UNKNOWN' }, fetchedAgo: 30000 } });
+  const stored = rec(held, 1, { ...passView(1, { mergeable: 'CONFLICTING' }), mergeStateStatus: 'DIRTY' }, 'pass');
+  t('DS-1788 AC2 a stored UNKNOWN mergeable and merge state: not compared, listed as unjudged, no mismatch',
+    [stored.fields.includes('mergeable'), stored.fields.includes('merge_state'), stored.unjudged, pick(stored).mismatches], [false, false, ['merge_state', 'mergeable'], []]);
   // The threads read's GraphQL payload carries its head commit's time.
   const { THREADS_QUERY } = await import('../desk/bin/review-threads.mjs');
   t('DS-1694 AC3 THREADS_QUERY asks for the head commit and its time', THREADS_QUERY.includes('commits(last:1){nodes{commit{oid committedDate}}}'), true);
