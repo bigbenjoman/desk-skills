@@ -66,8 +66,9 @@ export function rebuildLevers(done) {
 const RESUME_VAR = 'DESK_Q_RESUME';
 const OWN_DESK_Q = join(dirname(fileURLToPath(import.meta.url)), 'desk-q.mjs');
 export const START_MS = 60_000;
-// A desk-q's exit that is not a crash: q (0), and SIGHUP or SIGTERM, which it ends on with 129 or 143.
-const NOT_A_CRASH = new Set([0, 129, 143]);
+// A desk-q's exit that is not a crash: q (0), Ctrl-C (130, the person's interrupt), and SIGHUP or SIGTERM,
+// which it ends on with 129 or 143.
+const NOT_A_CRASH = new Set([0, 129, 130, 143]);
 export function restartInstalled(args, state = null, on = null, { installed = join(binDir(), 'desk-q.mjs'), own = OWN_DESK_Q, exit = process.exit, clock = Date.now } = {}) {
   const start = (script, s) => {
     const env = s ? { ...process.env, [RESUME_VAR]: JSON.stringify(s) } : process.env;
@@ -82,12 +83,13 @@ export function restartInstalled(args, state = null, on = null, { installed = jo
     const p = start(own, { ...(state ?? {}), failed: { on, why } });
     p.stderr.pipe(process.stderr);
     p.on('error', (e) => { console.error(`desk-q could not start again: ${why}; nor on the release it started on: ${e.message}`); exit(1); });
-    p.on('exit', (code) => exit(code ?? 1));
+    p.on('close', (code) => exit(code ?? 1));
   };
   const p = start(installed, state);
   p.stderr.on('data', (d) => { process.stderr.write(d); err = (err + d).slice(-4096); });
   p.on('error', (e) => reopen(e.message));
-  p.on('exit', (code, signal) => {
+  // On 'close', not 'exit': 'exit' can come before the last of its stderr is read, and so before the reason.
+  p.on('close', (code, signal) => {
     if (reopened) return;
     if (signal || NOT_A_CRASH.has(code) || clock() - at >= START_MS) return exit(code ?? 1);
     reopen(errorLine(err) ?? `it exited with code ${code}`);

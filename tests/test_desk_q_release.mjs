@@ -322,6 +322,15 @@ t('DS-1640 AC2 with the same arguments and state', `${got.args.join(' ')} ${got.
 t('DS-1640 AC2 and the release that crashed, with why', JSON.stringify(got.resume.failed), JSON.stringify({ on: C, why: 'Error: cannot read the queue' }));
 rmSync(GOT);
 t('DS-1640 AC2 q on the new desk-q ends the old one too, starting nothing', `${await handOver(QUIT)} ${readdirSync(T).includes('own.json')}`, '0 false');
+const INT = join(T, 'interrupt.mjs');
+writeFileSync(INT, 'process.exit(130);\n');
+t('DS-1640 AC2 Ctrl-C on the new desk-q as it starts is not a crash: it ends the old one too, starting nothing', `${await handOver(INT)} ${readdirSync(T).includes('own.json')}`, '130 false');
+// The reason is read once its stderr has closed, not on its exit: half a megabyte of output before it still ends with it.
+const LOUD = join(T, 'loud.mjs');
+writeFileSync(LOUD, "process.stderr.write(' '.repeat(512 * 1024) + '\\nError: the last line of a long report\\n', () => process.exit(1));\n");
+await handOver(LOUD);
+t('DS-1640 AC2 a crash with a long report: the reason is its last error line', JSON.parse(readFileSync(GOT, 'utf8')).resume.failed.why, 'Error: the last line of a long report');
+rmSync(GOT);
 let ticks = 0;
 const late = await handOver(CRASH, () => (ticks++ ? START_MS : 0));
 t('DS-1640 AC2 a crash once it has run past START_MS ends the old one with its code', `${late} ${readdirSync(T).includes('own.json')}`, '1 false');
