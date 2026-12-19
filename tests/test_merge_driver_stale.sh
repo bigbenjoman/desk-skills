@@ -227,4 +227,48 @@ st_pr 714 T-714 "$S714"
 stloop none T-714; stloop none T-714
 check "DS-1527 with the row none, a PR behind a newer base merges as it stands" '[ "$(merged)" = 714 ] && [ "$(updates 714)" = 0 ]'
 
+# DS-1709: whether main's protection requires an up-to-date branch, as GitHub answers it (a ruleset's
+# strict_required_status_checks_policy, then classic protection). Every case above reads no answer, so
+# counts it required and re-checks as before.
+# base_strict <true|false>: main's ruleset and classic protection both say so
+base_strict(){
+  jq -n --argjson s "$1" '{ "repos/acme/widgets/rules/branches/main?per_page=100": [{ type: "required_status_checks", parameters: { strict_required_status_checks_policy: $s } }],
+    "repos/acme/widgets/branches/main/protection/required_status_checks": { strict: $s } }' > "$T/api-out.json"
+}
+# old_branch_edit <branch> <file>: old_branch, its commit changing <file> (one main has) rather than a file of its own
+old_branch_edit(){
+  git -C "$T/repo" switch -q -c "$1" main; echo "$1" >> "$T/repo/$2"; git -C "$T/repo" add "$2"
+  GIT_COMMITTER_DATE="$OLD" GIT_AUTHOR_DATE="$OLD" git -C "$T/repo" commit -q -m "$1"; git -C "$T/repo" push -q origin "$1"
+  git -C "$T/repo" rev-parse HEAD; git -C "$T/repo" switch -q main
+}
+# AC1: main need not be up to date, and moved since the PR's checks ran, on none of its files: it merges
+# behind at the head its checks passed on, with no sync try.
+base_strict false
+S731=$(old_branch fix/T-731); st_prs 731 T-731 "$S731"; main_change README.md
+stloop any T-731; stloop any T-731
+check "DS-1709 AC1 where main need not be up to date, a green PR main moved past on none of its files merges behind with no sync try" \
+  '[ "$(merged)" = 731 ] && grep -q "^731 main $S731$" "$T/merges.log" && [ "$(updates 731)" = 0 ] && [ "$(qf T-731 .recheck)" = null ] && echo "$out" | grep -q "#731 green at ${S731:0:9}; main changed README.md since its checks ran at .*, none of them a file it changes, and main need not be up to date to merge — merging it behind, no sync try"'
+# AC3: the same, but main changed a file the PR changes too: one more sync try first.
+S732=$(old_branch_edit fix/T-732 README.md); st_prs 732 T-732 "$S732"; main_change README.md
+stloop any T-732; stloop any T-732
+check "DS-1709 AC3 a PR whose files overlap what main changed since its checks ran gets one more sync try, not a merge behind" \
+  '[ -z "$(merged)" ] && [ "$(updates 732)" = 1 ] && echo "$out" | grep -q "#732 green at ${S732:0:9}, but main changed README.md since its checks ran at .*; it changes README.md too, so it is not merged behind -> gh pr update-branch"'
+# AC3 under a scope command that says the base change reaches no suite: the overlap still gets its sync try.
+S735=$(old_branch_edit fix/T-735 docs/guide.md); st_prs 735 T-735 "$S735"; main_change docs/guide.md
+stloop scoped T-735; stloop scoped T-735
+check "DS-1709 AC3 an overlap gets its sync try even where the scope command exempts the base change" \
+  '[ -z "$(merged)" ] && [ "$(updates 735)" = 1 ] && echo "$out" | grep -q "#735 green at ${S735:0:9}, but main changed docs/guide.md since its checks ran at .*; it changes docs/guide.md too"'
+# AC2: main must be up to date: the same PR as AC1's is synced as before.
+base_strict true
+S733=$(old_branch fix/T-733); st_prs 733 T-733 "$S733"; main_change README.md
+stloop any T-733; stloop any T-733
+check "DS-1709 AC2 where main must be up to date, a green PR main moved past is synced as before" \
+  '[ -z "$(merged)" ] && [ "$(updates 733)" = 1 ] && echo "$out" | grep -q "#733 green at ${S733:0:9}, but main changed README.md since its checks ran at .* -> gh pr update-branch"'
+# §4 Re-check on a newer base `none` still merges as it stands, overlap or not.
+base_strict false
+S734=$(old_branch_edit fix/T-734 README.md); st_prs 734 T-734 "$S734"; main_change README.md
+stloop none T-734; stloop none T-734
+check "DS-1709 with the re-check row none, an overlapping PR still merges as it stands" '[ "$(merged)" = 734 ] && [ "$(updates 734)" = 0 ]'
+rm -f "$T/api-out.json"
+
 finish stale

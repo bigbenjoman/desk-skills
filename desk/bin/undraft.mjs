@@ -72,6 +72,11 @@ import {
   HAND_END,
   VIA_NEEDS_YOU,
 } from './accept-gaps.mjs';
+import {
+  cleanMerge,
+  isBaseMerge,
+  treeOf,
+} from './base-merge.mjs';
 import { pairs } from './desk-env.mjs';
 import {
   dragCells,
@@ -95,6 +100,7 @@ import {
   PENDING_LIMIT_MS,
   SKIPPED_ON_DRAFT,
   evaluateGate,
+  ghTime,
   isHuman,
   latestPerCheck,
   loginIn,
@@ -245,15 +251,8 @@ export function verdictCarries({ from, head, base, git }) {
     ? isEmptyCommit(c, git)
     : isBaseMerge(c, base, git) && cleanMerge(c, git)));
 }
-const treeOf = (c, git) => { const r = git(['rev-parse', `${c}^{tree}`]); return r.ok ? r.out : null; };
 // A one-parent commit with its parent's tree: it changes nothing.
 const isEmptyCommit = ([c, parent], git) => { const t = treeOf(c, git); return !!t && t === treeOf(parent, git); };
-// A merge whose tree is the one git merges its two parents to.
-const cleanMerge = ([c, ours, theirs], git) => {
-  const merged = git(['merge-tree', '--write-tree', '--no-messages', ours, theirs]);
-  const tree = treeOf(c, git);
-  return merged.ok && !!tree && merged.out.split('\n')[0] === tree;
-};
 
 // The first-parent chain from `from` down to `head`, newest first, as [commit, ours, theirs, …] each;
 // null when `head` does not descend from `from` that way, or whenever git cannot say.
@@ -266,8 +265,6 @@ function firstParentChain({ from, head, base, git }) {
   // The first-parent chain must come down to `from` itself, not pass it on a side branch.
   return chain.length && chain[chain.length - 1][1] === at.out ? chain : null;
 }
-// A two-parent merge whose second parent is on `base`.
-const isBaseMerge = ([, , theirs, ...more], base, git) => !!theirs && !more.length && git(['merge-base', '--is-ancestor', theirs, base]).ok;
 
 // Whether a merge from the base, conflicts resolved or not, last moved `head` since `from`: the newest
 // commit on the chain is one. Commits of the PR's own before it (a fix try's worker's) do not matter:
@@ -519,7 +516,7 @@ function rerunCall(gate, cfg, n) {
 // head or §3 ci-rerun is not yes. Null while every pending check may yet finish. With cfg.mirrored (the
 // PR was read from the GitHub mirror, which holds no runs) no run is read for a check whose own start is
 // inside PENDING_LIMIT_MS, so an orphaned one is found once that passes.
-const isoMs = (s) => (s && !String(s).startsWith('0001-') ? Date.parse(s) || null : null);
+const isoMs = (s) => (ghTime(s) ? Date.parse(s) || null : null);
 function stuckCall(gate, checks, cfg, n) {
   if (!cfg.runOf || !gate.pending.length) return null;
   const now = cfg.now ?? Date.now();

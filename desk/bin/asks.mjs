@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { lock, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { CONTRACT_KEYS } from './needs-you-contract.mjs';
+import { parsedFile } from './parse-cache.mjs';
 
 const asksPath = (stateDir) => join(stateDir, 'asks.json');
 // An `until` entry naming a PR of the repo, `#<n>`, rather than a ticket: the reconcile step
@@ -12,8 +13,11 @@ const asksPath = (stateDir) => join(stateDir, 'asks.json');
 export const PR_UNTIL = /^#\d+$/;
 
 // The file's asks, [] when there is none. An unreadable file reads as none here; changing it refuses.
+// Parsed once while the file is unchanged (parse-cache.mjs); each read takes its own shallow copies.
 export function readAsks(stateDir) {
-  try { return JSON.parse(readFileSync(asksPath(stateDir), 'utf8')).asks ?? []; } catch { return []; }
+  const path = asksPath(stateDir);
+  const asks = parsedFile('asks', path, () => { try { return JSON.parse(readFileSync(path, 'utf8')).asks ?? []; } catch { return []; } });
+  return Array.isArray(asks) ? asks.map((a) => (a && typeof a === 'object' ? { ...a } : a)) : [];
 }
 
 // Reads, changes and writes the file under its lock. `change(file)` mutates { next, asks } and returns

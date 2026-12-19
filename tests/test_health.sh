@@ -288,8 +288,12 @@ check "DS-1094 AC2 a server error holds no spawn and is no sign-in" \
 check "DS-1094 AC2 its first try is retried after 5 minutes" 'grep -qF "GitHub CLI: a server error, not a sign-in (try 1); tried again at" <<< "$out" && [ "$(gap)" = 5 ] && [ "$(calls gh)" = 1 ]'
 pj
 check "DS-1094 AC2 a pass before the retry is due does not run it again" '[ "$(calls gh)" = 1 ] && grep -qF "(try 1, not due again yet)" <<< "$out" && [ -z "$(pushes)" ]'
+# runs: gh's failing_runs count, which the Health screen shows as "failing N passes".
+runs(){ node -e 'const h = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); console.log(h.failing_runs?.gh?.n)' "$T/state/health.json"; }
+check "DS-732 a pass that skips the retry keeps its failing-runs count" '[ "$(runs)" = 1 ]'
 due; pj
 check "DS-1094 AC2 the second try is retried after 15 minutes, still untold" '[ "$(calls gh)" = 2 ] && [ "$(gap)" = 15 ] && [ -z "$(pushes)" ]'
+check "DS-732 a pass that runs the retry counts it" '[ "$(runs)" = 2 ]'
 due; pj
 check "DS-1094 AC2 the third after 45 minutes, still untold" '[ "$(calls gh)" = 3 ] && [ "$(gap)" = 45 ] && [ -z "$(pushes)" ]'
 due; pj
@@ -842,10 +846,13 @@ check "DS-577 AC1 it names both logins"                                  'grep -
 check "DS-577 AC1 read from the default gh login with no Review account" '[ "$(lastdir)" = default ]'
 check "DS-577 AC3 it holds no spawn"                                     'grep -q "^health: all checks pass" <<< "$out" && grep -q "reviewer failing, holding review and fix tries on PRs red only on a verdict state check, not spawns" <<< "$out"'
 check "#881 a mismatch says the review the merge driver needs still goes" 'grep -qF "except the review a head with no clean verdict needs, which the merge driver counts though the gate does not" <<< "$out"'
+rvruns(){ node -e 'const h = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); const r = h.failing_runs?.reviewer; console.log(r ? `${r.n} ${!!r.since}` : "none")' "$T/state/health.json"; }
+check "DS-732 the failing reviewer's runs are kept in failing_runs, with since, for the Health screen" '[ "$(rvruns)" = "1 true" ]'
 
 echo agent-pullbot > "$T/ghuser"
 hl
 check "DS-577 AC4 the posting login listed: passes, nothing held or said" '[ "$rv" = null ] && [ -z "$(pushes)" ] && ! grep -qi reviewer <<< "$out"'
+check "DS-732 a passing reviewer leaves failing_runs" '[ "$(rvruns)" = none ]'
 
 EXTRA="$GATE_ROWS
 | Review account | \`agent-pullbot: $T/gh-pullbot\` |" config yes yes
@@ -1061,6 +1068,23 @@ unset DESK_RUNNER_READ_TTL_MS
 hb(){ DESK_AUTOPILOT_STATE="$T/state/batches/$1" node --input-type=module -e 'const { health } = await import(process.argv[1]); await health({ now: Date.now() + Number(process.argv[2]) * 60000 })' "$B/health.mjs" "${2:-0}" > /dev/null; }
 hb_ok(){ jq -r '.runner.ok' "$T/state/batches/$1/health.json"; }
 reads(){ grep -c "$1" "$T/calls.actions"; }
+# DS-1714: ghost runs older than 7 days cannot consume the five job reads or leave the check unread.
+queued 20 '["self-hosted","linux","arm64"]'; runners offline
+jq --arg at "$(ago 11520)" '.workflow_runs += [range(1; 7) | {id: ., name: "Ghost", created_at: $at}]' "$T/actions.queued.json" > "$T/actions.ghosts"
+mv "$T/actions.ghosts" "$T/actions.queued.json"
+rm -f "$T/state/runner.json" "$T/state/batches/b1/health.json"; : > "$T/calls.actions"; hb b1
+check "DS-1714 AC1 eight-day runs spend no job reads while a 20-minute runner wait is found" '[ "$(reads "/jobs")" = 1 ] && grep -q "/runs/77/jobs" "$T/calls.actions" && [ "$(hb_ok b1)" = false ] && [ "$(jq -r .runner.why "$T/state/batches/b1/health.json")" = "job \"test\" of CI has waited 20 min for a self-hosted runner labelled self-hosted, linux, arm64, and none is online: ci-1 (offline)" ]'
+jq '.workflow_runs |= map(select(.id != 77))' "$T/actions.queued.json" > "$T/actions.ghosts"
+mv "$T/actions.ghosts" "$T/actions.queued.json"
+rm -f "$T/state/runner.json" "$T/state/batches/b1/health.json"; : > "$T/calls.actions"; hb b1
+check "DS-1714 AC2 only eight-day runs is fine, naming every skipped id without reading jobs" '[ "$(hb_ok b1)" = true ] && [ "$(reads "/jobs")" = 0 ] && [ "$(jq -r .runner.why "$T/state/batches/b1/health.json")" = "skipped runs queued over 7 days: 1, 2, 3, 4, 5, 6" ]'
+rm -f "$T/state/batches/b2/health.json"; hb b2 2
+check "DS-1714 a stored read also skips ghost runs without topping up their jobs" '[ "$(hb_ok b2)" = true ] && [ "$(reads "/jobs")" = 0 ] && [ "$(reads "runs?status=queued")" = 1 ] && [ "$(jq -r .runner.why "$T/state/batches/b2/health.json")" = "skipped runs queued over 7 days: 1, 2, 3, 4, 5, 6" ]'
+node -e 'console.log(JSON.stringify({ workflow_runs: [15, 20, 30, 60, 8640, 10079].map((minutes, i) => ({ id: i + 1, name: "CI", created_at: new Date(Date.now() - minutes * 60000).toISOString() })) }))' > "$T/actions.queued.json"
+echo '{"jobs":[]}' > "$T/actions.jobs.other.json"
+rm -f "$T/state/runner.json" "$T/state/batches/b1/health.json"; : > "$T/calls.actions"; hb b1
+check "DS-1714 AC3 runs from 15 minutes to just under 7 days still take the oldest five reads" '[ "$(reads "/jobs")" = 5 ] && [ "$(jq -c .read.jobsOf "$T/state/runner.json")" = "[6,5,4,3,2]" ] && [ "$(hb_ok b1)" = null ]'
+rm -f "$T/actions.jobs.other.json" "$T/state/batches/b1/health.json" "$T/state/batches/b2/health.json"
 rm -f "$T/state/runner.json"; queued 40 '["self-hosted","linux","arm64"]'; runners offline; : > "$T/calls.actions"
 hb b1; hb b2 2; hb b3 5; hb b4 9
 check "DS-1349 AC1 four batches within 10 minutes read the repo's runs once" '[ "$(reads "runs?status=queued")" = 1 ] && [ "$(reads "runs?status=in_progress")" = 1 ] && [ "$(reads "/jobs")" = 1 ] && [ "$(reads "/runners")" = 1 ]'

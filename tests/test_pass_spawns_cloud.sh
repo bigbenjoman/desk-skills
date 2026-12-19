@@ -563,16 +563,20 @@ out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-cl.md" node "$B/pass.
 check "issue-1553 a cloud session's retry follow-up is sent on the login it started on" '[ "$(field CW-12 cloud.retried_at)" != null ] && [ "$(cat "$T/cloud-send-login" 2>/dev/null)" = "$HOME/.claude-logins/b" ]'
 rm -f "$T/cloud-sent" "$T/cloud-send-login" "$T/state-cl/eta.jsonl"
 q set CW-12 state=done
-# issue-1890 AC3: b, the default, is at its limit and c is the fallback, so the pass starts new work on c.
-# A cloud session starts on c too (issue-1894 AC1), so its spawn line names c and no line names b.
+# DS-1724: b, the default, is at its limit and c is a row an older desk stored as `fallback`. Desk never
+# moves work to a second Claude login, so no cloud session starts on c, and the pass says once that c is
+# no longer a fallback.
 mkdir -p "$HOME/.claude-logins/c" "$T/usage-fb"; cp "$HOME/.claude.json" "$HOME/.claude-logins/c/.claude.json"
 printf '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `claude` | `default` | `~/.claude` | `unused` |\n| `claude` | `b` | `~/.claude-logins/b` | `default` |\n| `claude` | `c` | `~/.claude-logins/c` | `fallback` |\n' > "$T/subs-fb.md"
 node -e 'const r = Math.round(Date.now() / 1000); console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "allowed", unifiedWindows: {
   five_hour: { utilization: 1, resetsAt: r + 3600 }, seven_day: { utilization: 0.1, resetsAt: r + 86400 } } } }))' > "$T/usage-fb/probe.b.log"
 cloud_ticket CW-40; rm -f "$T/cloud-login"
 out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-fb.md" DESK_USAGE_DIR="$T/usage-fb" node "$B/pass.mjs" 2>&1)
-check "issue-1890 AC3 with new work on the fallback, a cloud session starts on the fallback login too" 'echo "$out" | grep -qF "login: new workers start on fallback login c" && [ "$(cat "$T/cloud-login" 2>/dev/null)" = "$HOME/.claude-logins/c" ] && [ "$(field CW-40 state)" = "\"running\"" ]'
-check "issue-1890 AC3 and its spawn line names the fallback login, and no spawn line names the default" 'echo "$out" | grep -qE "CW-40 in a cloud session on c@example\.com \(fallback login c\) on #[0-9]+ Claude[^:]*: https://claude\.ai/code/" && ! echo "$out" | grep -qE "in a cloud session on b@example.com|\(login b\)"'
+check "DS-1724 no cloud session starts on a retired fallback login" '[ "$(cat "$T/cloud-login" 2>/dev/null)" != "$HOME/.claude-logins/c" ] && ! echo "$out" | grep -qE "fallback login c|login=c \(fallback\)"'
+check "DS-1724 the pass says c is no longer a fallback" 'echo "$out" | grep -qF "login: c is no longer a fallback: desk never moves work to a second Claude login"'
+q set CW-40 state=done
+# The subscription moved from b to c: b, at its limit, is no longer the login new work starts on.
+printf '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `claude` | `default` | `~/.claude` | `unused` |\n| `claude` | `b` | `~/.claude-logins/b` | `unused` |\n| `claude` | `c` | `~/.claude-logins/c` | `default` |\n' > "$T/subs-fb.md"
 # issue-1965 AC2: CW-41's session started on b, now at its limit while new work runs on c. Its fix try is
 # not sent there: the session is recorded abandoned, and the try waits for its archive, not for b.
 # AC3: CW-42's session is on c, where new work runs: its try is sent, and the line names that login. Its
@@ -587,7 +591,7 @@ check "issue-1965 AC2 AC4 a fix try for a session whose login is over its limit 
 check "issue-1965 AC2 the pass line says why, naming both logins, and that the try waits for the archive" 'echo "$out" | grep -F "CW-41: its fix try 1 of 2 on PR #81 was not sent to its cloud session https://claude.ai/code/session_cw41, since its login b is " | grep -F "new work starts on login c" | grep -qF "needs-you asks you to archive it" && jq -e ".pending | map(.session) | index(\"session_cw41\") != null" "$T/state-cl/cloud-archived.json" >/dev/null'
 check "issue-1965 AC3 a fix try sent to a session names the login it went on" 'grep -q "^session_01Vy49H7Z4T3CSgAhSxsuhqj|" "$T/cloud-sent" && [ "$(cat "$T/cloud-send-login")" = "$HOME/.claude-logins/c" ] && echo "$out" | grep -qF "CW-42: fix try 1 of 2 on PR #82 sent to its cloud session https://claude.ai/code/session_cw42 on login c (c@example.com)"'
 q set CW-41 state=done; q set CW-42 state=done; rm -f "$T/cloud-sent" "$T/cloud-sent-msg" "$T/cloud-send-login"
-q set CW-40 state=done; q set-batch login_fallback=null; rm -rf "$HOME/.claude-logins/b" "$HOME/.claude-logins/c" "$T/usage-fb"
+rm -rf "$HOME/.claude-logins/b" "$HOME/.claude-logins/c" "$T/usage-fb"
 # #1564: a cloud session takes none of the batch's local slots, only one of §3b "Cloud sessions at once".
 # The whole pass, so its loop goes on past a local ticket with no slot to the cloud one behind it.
 export DESK_QUEUE="$T/queue-cs.json"

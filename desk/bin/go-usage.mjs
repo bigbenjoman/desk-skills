@@ -12,7 +12,8 @@
 // The key is judged by OpenCode's usage endpoint, which answers 401 to a key that is not valid and 403
 // to one with no Go subscription. A 200's body gives each window's status, percent used and reset
 // (parseGoUsage), and where a check carries them they stand over the ledger's figures; it gives no
-// email, plan or allowance, so the plan is still the row's or the plan table's. DESK_OPENCODE_USAGE_URL
+// email, plan or allowance, so the plan is still the row's (set by hand) or the plan table's, and a
+// row's plan the newest report's plan table names sets the monthly limit. DESK_OPENCODE_USAGE_URL
 // names another endpoint (a test's), as DESK_OPENCODE_MODELS_URL does for the model list.
 import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -20,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { benchGoKeyFile, readSubs, subscriptionsPath } from './desk-env.mjs';
 import { GO, accountOf, numbered, planOf, readKey } from './logins.mjs';
 import * as Logins from './logins.mjs';
-import { GO_WINDOWS, endedAt, goUse, ledgerPath, readLedger, unknownWhy } from './bench-quota.mjs';
+import { GO_WINDOWS, endedAt, goPlanLimit, goUse, ledgerPath, readLedger, unknownWhy } from './bench-quota.mjs';
 import { benchStanding, readResults, standingLimit } from './bench-gate.mjs';
 import { loadPlans } from './bench-report.mjs';
 import { resetText } from './usage-limit.mjs';
@@ -46,11 +47,22 @@ export function subscriptionLines(entries, sub, benchKey = benchGoKeyFile()) {
     && (e.keyFile ? resolve(e.keyFile) === sub.dir : bench === sub.dir));
 }
 
-// The monthly limit of subscription `sub`'s model, read as the bench gate reads it: from the plan table
-// of the newest bench report that ran the model.  -> { limit } | { why }
+// The plan table of the newest bench report that names one (loadPlans's shape).
+export function newestPlans(rows = readResults(), plansOf = loadPlans) {
+  const line = [...rows].reverse().find((r) => typeof r?.plans === 'string' && r.plans);
+  return line ? plansOf(line.plans) : { ok: false, why: 'no bench report names a plan table' };
+}
+
+// The monthly limit of subscription `sub`'s model: its row's plan's, where the newest bench report's
+// plan table names that plan, else as the bench gate reads it, from the plan table of the newest bench
+// report that ran the model. A row with a plan and no model yet still takes its plan's limit (the plan
+// row's own windows, as no entry serves a model it has not named).  -> { limit, plan } | { why }
 export function subscriptionLimit(sub, { rows = null, plansOf = loadPlans } = {}) {
+  const read = rows ?? readResults();
+  const own = sub.plan ? goPlanLimit(newestPlans(read, plansOf), sub.plan, sub.model) : null;
+  if (own) return own;
   if (!sub.model) return { why: 'it codes with no model yet' };
-  const st = benchStanding(sub.model, rows ?? readResults());
+  const st = benchStanding(sub.model, read);
   if (!st.report) return { why: st.why };
   const { arm, ...limit } = standingLimit(sub.model, st, plansOf);
   return limit;
@@ -163,15 +175,17 @@ export function goFullWindow(reading, now = Date.now()) {
 
 // The start gate for a repo that codes on Go subscription `row` (logins.mjs repoSubscription's `go`):
 // that subscription numbered, and why no worker may start on it now, its key checked with OpenCode
-// (`kind` 'key') or a window of its own at its limit ('limit'). A key that could not be checked stops
-// nothing.   -> { sub, why, kind }
+// (`kind` 'key') or a window of its own at its limit ('limit'), with when that window resets
+// (`resetsAt`, epoch seconds, or null). A key that could not be checked stops nothing.
+//   -> { sub, why, kind, resetsAt }
 export async function goStartGate(row, { subs = goSubscriptions(), check = checkGoKey, ledger = ledgerPath(), rows = null, plansOf = loadPlans, now = Date.now() } = {}) {
   const sub = subs.find((s) => s.dir === row.dir) ?? { ...row, n: '?' };
   if (!sub.model) return { sub, why: null, kind: null };
   const c = await check(sub);
   const reading = goReading({ sub, entries: readLedger(ledger), limit: subscriptionLimit(sub, { rows: rows ?? readResults(), plansOf }), check: c, now });
   const why = goStartWhy(reading, now);
-  return { sub, why, kind: !why ? null : reading.key === 'refused' || reading.key === 'missing' ? 'key' : 'limit' };
+  const full = goFullWindow(reading, now);
+  return { sub, why, kind: !why ? null : reading.key === 'refused' || reading.key === 'missing' ? 'key' : 'limit', resetsAt: full ? reading[full].resetsAt : null };
 }
 
 // A subscription's printed line: its number, name, account and plan, each window's use and reset, then
