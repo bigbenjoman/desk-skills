@@ -286,14 +286,15 @@ function Counts({ running, needs }) {
   );
 }
 
-// A repo's row, or with `under` (its repo's id) one of its named batches, indented beneath it.
+// A repo's row, or with `under` (its repo's id) one of its named batches, indented beneath it. The open
+// row is the current page, as the other sidebar items mark it, so accessibility clients read which is open.
 function RepoRow({ name, title, running, needs, under = null, open, on }) {
   const sub = under != null;
   const cls = `${ITEM} ${sub ? 'h-[26px] pl-8 text-[12.5px] text-muted-fg' : 'h-7 pl-4 text-[13px]'} pr-2 ${on ? ON : ''} ${open ? 'hover:bg-sidebar-accent' : ''}`;
   const body = <><span className="min-w-0 truncate">{shortName(name)}</span><Counts running={running} needs={needs} /></>;
   return (
     <li title={title} data-under={under ?? undefined}>
-      {open ? <button type="button" onClick={open} className={cls}>{body}</button> : <div className={cls}>{body}</div>}
+      {open ? <button type="button" onClick={open} aria-current={on ? 'page' : undefined} className={cls}>{body}</button> : <div className={cls}>{body}</div>}
     </li>
   );
 }

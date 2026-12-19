@@ -14,7 +14,8 @@
 // page at /?view=tray, as sandboxed, which may ask only for trayOpen (Desk's window to the front, on
 // an Inbox route), trayStart (start the server's job) and trayClose, and read the preferences. The
 // Dock badge shows the count the page sends while Show dock badge is on; Open at login is a login item
-// that starts Desk with its window hidden.
+// that starts Desk with its window hidden. Accessibility support is on from the start, so macOS
+// accessibility clients read both windows' controls without VoiceOver running.
 import { request } from 'node:http';
 import { execFile } from 'node:child_process';
 import { mkdirSync, readFileSync, renameSync, statSync, watchFile, writeFileSync } from 'node:fs';
@@ -608,6 +609,10 @@ export function run(electron, opts, argv = process.argv) {
   // A desk:// link that started Desk opens the window whatever the login item says.
   const atLogin = () => { try { const s = app.getLoginItemSettings?.(); return !!(s?.wasOpenedAtLogin || s?.wasOpenedAsHidden); } catch { return false; } };
   app.whenReady().then(() => {
+    // DS-1787: Chromium builds a window's accessibility tree only once an assistive client such as
+    // VoiceOver asks for it, so without this macOS accessibility clients (computer use among them) see
+    // no elements in Desk's window or the popover. It is app-wide: every window gets its tree.
+    app.setAccessibilitySupportEnabled(true);
     if (app.isPackaged) app.setAsDefaultProtocolClient(SCHEME);
     shell = createShell(electron, opts);
     if (pending) shell.navigate(pending); else shell.open({ hidden: atLogin() });

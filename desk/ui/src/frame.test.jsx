@@ -309,6 +309,9 @@ describe('only the screens that exist', () => {
     fireEvent.click(within(document.querySelector('[data-repos]')).getByRole('button', { name: /^studia-web/ }));
     expect(screen.getByText('Repos page /repos/owner__studia-web')).toBeTruthy();
     expect(document.querySelector('[data-page-title]').textContent).toBe('studia-web · Queue');
+    // DS-1787: the open repo's row is marked as the current page, and the Repos label no longer is.
+    expect(within(document.querySelector('[data-repos]')).getByRole('button', { name: /^studia-web/ }).getAttribute('aria-current')).toBe('page');
+    expect(label.getAttribute('aria-current')).toBe(null);
     fireEvent.click(label);
     expect(screen.getByText('Repos page /repos')).toBeTruthy();
   });
