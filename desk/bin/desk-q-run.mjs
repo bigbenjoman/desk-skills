@@ -57,10 +57,36 @@ export function rebuildLevers(done) {
   p.on('close', end);
 }
 
-// r on an old desk-q: the installed one started in this terminal with this one's arguments (`args`),
-// this one ending with its code once it ends, under the node flags this one was started with (bin/desk-q).
-export function restartInstalled(args) {
-  const p = spawn(process.execPath, [...process.execArgv, join(binDir(), 'desk-q.mjs'), ...args], { stdio: 'inherit' });
+// R, or an idle moment, on an old desk-q: the installed one started in this terminal with this one's
+// arguments (`args`) and the screen's place, view, selection and filters (`state`, which takeResume
+// reads), this one ending with its code once it ends, under the node flags this one was started with (bin/desk-q).
+const RESUME_VAR = 'DESK_Q_RESUME';
+export function restartInstalled(args, state = null) {
+  const env = state ? { ...process.env, [RESUME_VAR]: JSON.stringify(state) } : process.env;
+  const p = spawn(process.execPath, [...process.execArgv, join(binDir(), 'desk-q.mjs'), ...args], { stdio: 'inherit', env });
   p.on('error', (e) => { console.error(`desk-q could not start again: ${e.message}`); process.exit(1); });
   p.on('exit', (code) => process.exit(code ?? 1));
+}
+// The state a restart handed over, taken out of the environment so nothing this desk-q starts inherits it; null with none.
+export function takeResume(env = process.env) {
+  const s = env[RESUME_VAR];
+  delete env[RESUME_VAR];
+  try { const v = s ? JSON.parse(s) : null; return v && typeof v === 'object' ? v : null; } catch { return null; }
+}
+// Whether the installed desk-q starts, before this one leaves the screen for it: its --help run in the
+// background, which loads every module and reads no queue. done({ ok, why }), `why` its last error line.
+const CHECK_TIMEOUT_MS = 30_000;
+export function checkInstalled(done) {
+  const p = spawn(process.execPath, [...process.execArgv, join(binDir(), 'desk-q.mjs'), '--help'], { stdio: ['ignore', 'ignore', 'pipe'], timeout: CHECK_TIMEOUT_MS });
+  let err = '', ended = false;
+  const end = (r) => { if (!ended) { ended = true; done(r); } };
+  p.stderr.on('data', (d) => { err += d; });
+  p.on('error', (e) => end({ ok: false, why: e.message }));
+  p.on('close', (code, signal) => {
+    if (code === 0) return end({ ok: true, why: null });
+    // Node's own report of an uncaught error: its `Error: …` line, not the stack under it or the version after.
+    const lines = err.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').split('\n').map((l) => l.trim()).filter(Boolean);
+    const why = lines.find((l) => /^[A-Z]\w*(Error|Exception)\b/.test(l)) ?? lines.filter((l) => !/^at |^Node\.js v/.test(l)).at(-1);
+    end({ ok: false, why: signal ? `it did not start within ${CHECK_TIMEOUT_MS / 1000}s` : why ?? `it exited with code ${code}` });
+  });
 }

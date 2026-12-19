@@ -1,0 +1,50 @@
+// desk-q's restart on a newer installed release (desk-q.mjs interactive): on R, or by itself at the next
+// idle moment, once the installed desk-q is seen to start (checkInstalled). One that does not leaves this
+// desk-q running, saying why, and an idle moment does not try that release again; R does.
+import {
+  checkInstalled,
+  restartInstalled,
+} from './desk-q-run.mjs';
+import {
+  currentRelease,
+  readInstalled,
+} from './installed.mjs';
+
+// The installed commit (else the installed folder's name) while ~/.claude/desk resolves to another
+// release folder than `started`, else null.
+export function newerRelease(started) {
+  const now = started ? currentRelease() : null;
+  return now && now !== started ? (readInstalled()?.commit ?? now) : null;
+}
+
+// With desk installed at a newer release, the screen restarts on it once no key has been pressed for this long.
+export const IDLE_RESTART_MS = 30_000;
+
+// `busy()` while anything is open over the screen or still running from it; `state()` what the new desk-q
+// opens on (takeResume); `leave(then)` leaves the screen, then runs `then`; `say(text)` puts it on the
+// status line and draws; `done()` once the screen has closed. input() on every key or click, tick(newer)
+// on every refresh, now(newer) on R, `newer` the installed release while it is not this one's.
+export function restartControl({ clock, idleMs = IDLE_RESTART_MS, check = checkInstalled, restart = (s) => restartInstalled(process.argv.slice(2), s), busy, state, leave, say, done }) {
+  let lastInput = clock(), checking = false, failedOn = null;
+  const idle = () => clock() - lastInput >= idleMs && !busy();
+  // An idle moment's restart (`auto`) waits for the next one when a key came or something opened while the check ran.
+  function attempt(on, auto) {
+    if (checking || done()) return;
+    const short = /^[0-9a-f]{40}$/.test(String(on)) ? String(on).slice(0, 7) : String(on); // cut-ok: a sha
+    checking = true;
+    if (!auto) say(`Checking that desk ${short} starts…`);
+    check(({ ok, why }) => {
+      checking = false;
+      if (done()) return;
+      if (ok && (!auto || idle())) return leave(() => restart(state()));
+      if (ok) return;
+      failedOn = on;
+      say(`Could not restart on desk ${short}: ${why}. This desk-q keeps running on the release it started on; R tries again.`);
+    });
+  }
+  return {
+    input: () => { lastInput = clock(); },
+    tick: (newer) => { if (newer && newer !== failedOn && idle()) attempt(newer, true); },
+    now: (newer) => attempt(newer, false),
+  };
+}
