@@ -1,8 +1,11 @@
 // Log listings kept for the life of the process. A directory's stamp detects new and removed names; it
 // cannot detect an append, so recent logs are stat'd once each build too. Logs already outside the
-// recent window are not stat'd again: the memo does not follow the parse cache's periodic reset, so an
-// unchanged folder is never listed again and its old files never checked again. A write to a log that
-// had aged out of the window is not seen until the folder's stamp moves or a new process starts.
+// recent window are not stat'd again while the folder's stamp holds: the memo does not follow the parse
+// cache's periodic reset, so an unchanged folder is never listed again and its old files never checked
+// again. When the stamp moves, every name is stat'd again, as a name can be reused by a new file (a
+// round log rotated aside and its worker's fresh log written under the old name). A write to a log
+// that had aged out of the window is therefore seen once the folder's stamp moves or a new process
+// starts.
 import { remember } from './build-memo.mjs';
 import { fileStamp } from './parse-cache.mjs';
 import { readdirSync, statSync } from 'node:fs';
@@ -20,7 +23,8 @@ export function logListing(root, { now = Date.now(), recent = LOG_RECENT_MS, rec
     if (stamp === '-') { folders.delete(root); return null; }
     const had = folders.get(root);
     let entries = had?.entries;
-    if (!had || had.stamp !== stamp) {
+    const moved = !had || had.stamp !== stamp;
+    if (moved) {
       try { entries = readdirSync(root, { withFileTypes: true }); } catch { folders.delete(root); return null; }
     }
     const files = new Map(), logs = [];
@@ -31,7 +35,7 @@ export function logListing(root, { now = Date.now(), recent = LOG_RECENT_MS, rec
         continue;
       }
       let st = had?.files.get(entry.name);
-      if (!st || had.now - st.mtimeMs <= recent || recent > had.recent) {
+      if (moved || !st || had.now - st.mtimeMs <= recent || recent > had.recent) {
         st = remember(['log stat', path], () => { try { return statSync(path); } catch { return null; } });
       }
       if (st) { files.set(entry.name, st); if (st.isFile()) logs.push({ path, st }); }
