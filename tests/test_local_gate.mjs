@@ -70,6 +70,9 @@ t('DS-1789 AC3 a suite not in the row makes nothing a full run', rs('bash tests/
 t('DS-1789 AC3 a path filter, --no-hook-test or -j after a suite is not a full run',
   ['bash tests/run.sh tests/test_x.mjs', 'bash tests/run.sh --no-hook-test test_x.mjs', 'bash tests/run.sh test_x.mjs -j 2', 'bash tests/run.sh -j x test_x.mjs', 'bash tests/run.sh -j 2'].map(rs), [null, null, null, null, null]);
 t('DS-1789 AC3 a command followed by words that are not files lists nothing', m('pnpm --filter web test build'), null);
+const NR = gateItems(['a = node a.mjs', 'b = node b.mjs', 'c = bash scripts/one.sh c.txt', 'd = bash scripts/one.sh d.txt']);
+t('DS-1789 only tests/run.sh lists: a command that may read only its first file is not each item',
+  ['node a.mjs b.mjs', 'bash scripts/one.sh c.txt d.txt'].map((l) => matchRun({ items: NR, dir: '.', words: l.split(' ') })), [null, null]);
 
 // ---- the base-tip check, and the description ----------------------------------------------------
 const TREE = 'a'.repeat(40), TIP = 'b'.repeat(40);
@@ -99,7 +102,8 @@ mkdirSync(join(R, 'sub'));
 writeFileSync(join(R, 'web.sh'), 'echo web; exit "${WEB_RC:-0}"\n');
 writeFileSync(join(R, 'sub', 'tc.sh'), 'echo tc\n');
 writeFileSync(join(R, 'touch.sh'), 'echo x >> touched.txt\n');
-writeFileSync(join(R, 'suites.sh'), 'echo "$@"; exit "${WEB_RC:-0}"\n');
+mkdirSync(join(R, 'tests'));
+writeFileSync(join(R, 'tests', 'run.sh'), 'echo "$@"; exit "${WEB_RC:-0}"\n');
 writeFileSync(join(R, '.gitignore'), 'ignored/\n');
 git(R, 'add', '-A'); git(R, 'commit', '-q', '-m', 'init');
 git(R, 'remote', 'add', 'origin', O);
@@ -133,13 +137,13 @@ t('a run that changes the worktree is not recorded', [r.status, ledger().length,
 git(R, 'checkout', '-q', '--', '.'); spawnSync('rm', ['-f', join(R, 'touched.txt')]);
 // A run of several suite files under with-lock.sh records each of them, or, failing, neither.
 {
-  const LISTED = cfg('`s-a = sh suites.sh a.t` `s-b = sh suites.sh b.t`');
+  const LISTED = cfg('`s-a = sh tests/run.sh a.t` `s-b = sh tests/run.sh b.t`');
   const n = ledger().length;
-  r = lock(LISTED, ['test', '--', 'sh', 'suites.sh', 'a.t', 'b.t'], { WEB_RC: '1' });
+  r = lock(LISTED, ['test', '--', 'sh', 'tests/run.sh', 'a.t', 'b.t'], { WEB_RC: '1' });
   t('DS-1789 AC2 a failing run of several suites records neither', [r.status, ledger().length], [1, n]);
-  r = lock(LISTED, ['test', '--', 'sh', 'suites.sh', '-j', '1', 'a.t', 'b.t']);
-  t('DS-1789 AC1 a passing run of several suites records each on the tree', [r.status, ledger().slice(n).map((e) => [e.tree === tree(), e.key])], [0, [[true, '.: sh suites.sh a.t'], [true, '.: sh suites.sh b.t']]]);
-  t('DS-1789 AC1 and both suites are attested for the tree', attestedSuites(gateItems(['s-a = sh suites.sh a.t', 's-b = sh suites.sh b.t']), passedOn(ledger(), tree())), ['s-a', 's-b']);
+  r = lock(LISTED, ['test', '--', 'sh', 'tests/run.sh', '-j', '1', 'a.t', 'b.t']);
+  t('DS-1789 AC1 a passing run of several suites records each on the tree', [r.status, ledger().slice(n).map((e) => [e.tree === tree(), e.key])], [0, [[true, '.: sh tests/run.sh a.t'], [true, '.: sh tests/run.sh b.t']]]);
+  t('DS-1789 AC1 and both suites are attested for the tree', attestedSuites(gateItems(['s-a = sh tests/run.sh a.t', 's-b = sh tests/run.sh b.t']), passedOn(ledger(), tree())), ['s-a', 's-b']);
 }
 // Uncommitted work counts as the tree it would commit as: the commit that follows has that tree.
 writeFileSync(join(R, 'new.txt'), 'new\n');

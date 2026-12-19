@@ -9,7 +9,7 @@
 //
 // 1. Recording. with-lock.sh asks `match` whether the command it is about to run is one of the row's
 //    commands exactly: the same directory, the same words, with nothing added but §4 Command prefix in
-//    front, `bash -c` around it, or `--maxWorkers=<n>` after it. Items that are one command and a suite
+//    front, `bash -c` around it, or `--maxWorkers=<n>` after it. Items that are tests/run.sh and a suite
 //    file (`bash tests/run.sh test_x.mjs`) also match a run of that command with several of their files
 //    and `-j <n>` before them, which is each of those items. Path arguments, `vitest related` and any
 //    other extra word make it a partial run, which is never recorded. A match runs under `run`,
@@ -85,15 +85,17 @@ function unwrap(words, prefix) {
 }
 // A suite file an item's command ends on: a bare file name with an extension (`test_x.mjs`).
 const SUITE_FILE = /^[A-Za-z0-9_][A-Za-z0-9_.-]*\.[A-Za-z0-9]+$/;
-// A list run: several items that are one command followed by a suite file (`bash tests/run.sh
+// The one runner known to run every suite file it is given, in full, and to refuse a name it does not
+// know: desk's tests/run.sh. Any other command may read only its first argument (`node a.mjs b.mjs`).
+const LIST_RUNNER = /(^|\/)tests\/run\.sh$/;
+// A list run: several items that are tests/run.sh followed by a suite file (`bash tests/run.sh
 // test_x.mjs`), run as that command once with their files after it, and `-j <n>` before the first file
-// at most. Only a file argument lists: `pnpm --filter web test build` is not the items `… test` and
-// `… build`. -> the keys of every item it runs, or null where any word is not one of those files.
+// at most. -> the keys of every item it runs, or null where any word is not one of those files.
 function listRun(items, dir, ws) {
   const groups = new Map();   // the command before the file -> Map(file -> key)
   for (const it of items) {
     const w = it.cmd.split(' ');
-    if (it.dir !== dir || w.length < 2 || !SUITE_FILE.test(w.at(-1))) continue;
+    if (it.dir !== dir || w.length < 2 || !SUITE_FILE.test(w.at(-1)) || !LIST_RUNNER.test(w.at(-2))) continue;
     const head = w.slice(0, -1).join(' ');
     if (!groups.has(head)) groups.set(head, new Map());
     groups.get(head).set(w.at(-1), itemKey(it));
