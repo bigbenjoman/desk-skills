@@ -3,7 +3,7 @@
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideConflictReads, decideFixTries, decideOutage, decideRefunds, decideResumeConflicts, tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import { reviewerGated, fixTryQuote } from '../desk/bin/pass/shared.mjs';
-import { adoptedCall, parseOperatorChecks, confirmMergeable, outageRerunsMax, hostFull, frozenLine, hostSpells, baseSpells, withFinish, heldSpell, captureTry, reviewTry, renamesFix, feedbackFix, diffHunks, addressedThreads, answerable, answeredOpen, ANSWER_LEAD } from '../desk/bin/fix-tries.mjs';
+import { adoptedCall, parseOperatorChecks, confirmMergeable, outageRerunsMax, hostFull, frozenLine, hostSpells, baseSpells, withFinish, heldSpell, captureTry, reviewTry, withVerdictHead, renamesFix, feedbackFix, diffHunks, addressedThreads, answerable, answeredOpen, ANSWER_LEAD } from '../desk/bin/fix-tries.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -26,7 +26,7 @@ const snap = (undrafted, fields = {}) => ({
 // The ctx fixCall reads, as the pass's `reads` handler builds it: every check rerun twice, the last
 // rerun's gap over.
 const ctx = (o = {}) => ({ repo: 'acme/widgets', base: 'main', ...GATE, operator, builds: [], premerge: [], stateChecks: [], reruns: () => 2, cooledDown: true, waived: () => false, conflictFiles: () => ['src/a.ts'], ...o });
-const reads = (o = {}) => ({ ctx: ctx(o.ctx), baseMerge: () => false, moves: () => ({ carry: () => false, scope: () => null, baseMerge: () => false }), comments: () => [], atHead: () => null, ...o.reads });
+const reads = (o = {}) => ({ ctx: ctx(o.ctx), baseMerge: () => false, moves: () => ({ carry: () => false, scope: () => null, baseMerge: () => false }), comments: () => [], atHead: () => null, posted: () => true, ...o.reads });
 
 // The runner with stub handlers: each read answers from `answers` (a value, or a function of the
 // action), else from what a quiet pass reads.
@@ -46,6 +46,8 @@ function drive(s, answers = {}) {
 const types = (as) => as.map((a) => a.type);
 const applied = (as) => as.filter((a) => a.type === 'apply');
 const lines = (as, type = 'out') => as.filter((a) => a.type === type).map((a) => a.line);
+// What a review try the live read found a verdict for says (liveReviewHold), after the PR's lead.
+const RECORDED = `a review verdict is posted at its head ${HEAD.slice(0, 12)}, read live, so no review try goes out: that head is recorded as reviewed, and a check still red on it at the next pass is put to the person`;
 
 // AC1: a ready PR in conflict with its base and no fix try yet gets one fix-worker action.
 {
@@ -147,6 +149,62 @@ const lines = (as, type = 'out') => as.filter((a) => a.type === type).map((a) =>
   const c = applied(run(none))[0]?.call;
   t('DS-1318 AC1 the pass sends it to a review worker at its head, out of draft', `${c?.call} ${c?.fix?.kind} ${c?.fix?.ready} ${c?.fix?.pr} ${c?.fix?.head === HEAD}`, 'requeue rereview true 697 true');
   t('DS-1318 a clean verdict at the head sends nothing', applied(run({ ...none, clean: true, why: null })).length, 0);
+  // DS-1668 AC1: the route picked the try off a kept read; it goes out only after a fresh one finds no
+  // verdict at the head.
+  const live = (got) => drive(snap([[tk(), pr([ok('tests')])]], { gate, stateChecks: STATE }), { feedback: (a) => (a.fresh ? got : fb), reads: () => reads({ ctx: { ...gate, stateChecks: STATE }, reads: { verdict: () => none } }) });
+  const asked = live(fb);
+  t('DS-1668 AC1 a ready PR\'s review try reads its reviews fresh before it goes out', j([asked.filter((a) => a.type === 'feedback').map((a) => a.fresh ?? false), applied(asked)[0]?.call?.fix?.kind]), j([[false, true], 'rereview']));
+  const posted = live({ ...fb, verdict: HEAD });
+  t('DS-1668 AC1 a clean verdict the live read finds at the head sends no review try', j([applied(posted).length, lines(posted)]), j([0, [`fix tries: PR #697 (T-1) is out of draft: ${RECORDED}`]]));
+  t('DS-1668 AC1 so does an unclean one', applied(live({ ...fb, review: { id: 'R2', verdict: { p1: '1' }, body: 'x' } })).length, 0);
+  t('DS-1668 AC1 a live read that fails sends none', applied(live(null)).length, 0);
+  t('DS-1668 AC1 nor does a head that moved', applied(live({ ...fb, head: 'd'.repeat(40) })).length, 0);
+}
+
+// DS-1668 (review round 4, F1): a review try picked from the PR's checks alone (gateTry's stale-verdict
+// line, verdictTry's red verdict check) is picked again on every pass while the check is red. So a verdict
+// the live read finds at the head is recorded there, and the next pass puts the PR to the person rather
+// than wait again; a review that is not clean goes to its findings fix in the same pass.
+{
+  const STALE = 'No desk-review verdict on this PR. Run /desk-review and post it.';
+  const kept = { decision: null, head: HEAD, verdict: null, review: null, resolve: [], left: [], late: [], payload: { read: 'kept' } };
+  const clean = { ...kept, verdict: HEAD, payload: { read: 'live' } };
+  const P1 = { id: 'R2', verdict: { p0: '0', p1: '1' }, body: '### P1 (1)\n- a.ts:1 x' };
+  const routes = {
+    'gateTry\'s stale line': { cfg: { gate: { required: ['tests', 'Review gate'], advisory: [] } }, checks: [ok('tests'), { ...red('Review gate', '9'), errors: [STALE] }], yet: `its "Review gate" check says: ${STALE}` },
+    'verdictTry\'s red check': { cfg: { gate: { required: ['tests', 'desk-review'], advisory: [] }, stateChecks: [{ name: 'desk-review', kind: 'verdict' }] }, checks: [ok('tests'), red('desk-review', '9')], yet: 'its "desk-review" check is red, and a rerun reads the same verdict' },
+  };
+  for (const [route, { cfg, checks, yet }] of Object.entries(routes)) {
+    // One pass: `was` is the kept read, `now` the live one; the heads recorded are returned with its actions.
+    const pass = (ticket, was, now) => {
+      const recorded = [];
+      const as = drive(snap([[ticket, pr(checks)]], cfg), { feedback: (a) => (a.fresh ? now : was),
+        reads: () => reads({ ctx: { ...cfg.gate, stateChecks: cfg.stateChecks ?? [] }, reads: { posted: (payload) => { recorded.push(payload.read); return true; } } }) });
+      return { as, recorded };
+    };
+    const none = pass(tk(), kept, kept);
+    t(`DS-1668 F1 ${route}: with no verdict at the head the review try goes out, and nothing is recorded`, j([applied(none.as)[0]?.call?.fix?.kind, none.recorded]), j(['rereview', []]));
+    const first = pass(tk(), kept, clean);
+    t(`DS-1668 F1 ${route}: a clean verdict the live read finds is recorded at the head, off that read, with no try`, j([applied(first.as).length, first.recorded, lines(first.as)]), j([0, ['live'], [`fix tries: PR #697 (T-1) is out of draft: ${RECORDED}`]]));
+    // The second pass: the ticket as recordVerdict left it, the check still red, the kept read caught up.
+    const reviewed = tk({ verdict_heads: withVerdictHead(tk(), 697, HEAD) });
+    const second = pass(reviewed, clean, clean);
+    const c = applied(second.as)[0]?.call;
+    t(`DS-1668 F1 ${route}: on the second pass it is the person's, not another wait`, j([c, lines(second.as), second.as.some((a) => a.type === 'feedback' && a.fresh)]),
+      j([{ call: 'stuck', why: `a review verdict is posted at PR #697's head ${HEAD.slice(0, 12)}, and a head is reviewed once, so no review runs there again, yet ${yet}` }, [], false]));
+    const lag = applied(pass(reviewed, kept, clean).as)[0]?.call;
+    t(`DS-1668 F1 ${route}: so it is where the kept read still lags`, lag?.call, 'stuck');
+    const found = pass(tk(), kept, { ...clean, verdict: null, review: P1 });
+    const fx = applied(found.as)[0]?.call;
+    t(`DS-1668 F1 ${route}: a review that is not clean, found live, goes to its findings fix in the same pass`, j([fx?.call, fx?.fix?.kind, fx?.fix?.ready, found.recorded, applied(found.as).length]), j(['requeue', 'review', true, ['live'], 1]));
+    t(`DS-1668 F1 ${route}: off the live read, with no kept read after it`, found.as.filter((a) => a.type === 'feedback').at(-1)?.fresh, true);
+    const unlisted = pass(tk(), kept, { ...clean, verdict: null, review: { ...P1, body: 'x' } });
+    t(`DS-1668 F1 ${route}: one no fix worker takes is recorded and waits for the next pass's answer`, j([applied(unlisted.as).length, unlisted.recorded, lines(unlisted.as).length]), j([0, ['live'], 1]));
+  }
+  const { cfg, checks } = routes['gateTry\'s stale line'];
+  const unread = [];
+  const failed = drive(snap([[tk(), pr(checks)]], cfg), { feedback: (a) => (a.fresh ? null : kept), reads: () => reads({ ctx: cfg.gate, reads: { posted: () => { unread.push(1); return true; } } }) });
+  t('DS-1668 F1 a live read that failed records nothing and waits', j([applied(failed).length, unread, lines(failed)]), j([0, [], ['fix tries: PR #697 (T-1) is out of draft: its reviews could not be read live before a review try; the next pass tries again']]));
 }
 
 // #737: with merge-feedback-first on, a red check reading an outside reviewer's review goes ahead of the
@@ -223,6 +281,10 @@ const lines = (as, type = 'out') => as.filter((a) => a.type === type).map((a) =>
   const c = applied(as)[0]?.call;
   t('#881 a mismatch-held PR with a stale verdict marks its hold and gets a review try', j([as.find((a) => a.type === 'gate-hold'), c?.call, c?.fix?.kind, c?.fix?.ready, c?.fix?.held]), j([{ type: 'gate-hold', key: 'T-1', on: true }, 'requeue', 'rereview', true, true]));
   t('#881 its try says why', c?.fix?.what, 'review its head: its review verdict is for bbbbbbbbb, not the head');
+  const heldLive = drive(s, { feedback: (a) => (a.fresh ? { ...fb, verdict: HEAD } : fb), reads: () => reads({ reads: { atHead: () => stale } }) });
+  t('DS-1668 AC1 a held PR\'s review try waits on a verdict a fresh read finds at its head', j([applied(heldLive).length, heldLive.some((a) => a.type === 'feedback' && a.fresh)]), '[0,true]');
+  const heldFound = drive(s, { feedback: (a) => (a.fresh ? { ...fb, review: { id: 'R1', verdict: { p0: '0', p1: '1' }, body: '### P1 (1)\n- a.ts:1 x' } } : fb), reads: () => reads({ reads: { atHead: () => stale } }) });
+  t('DS-1668 F1 a review that is not clean, found live on a held PR, gets its review fix and lifts the hold', j([applied(heldFound)[0]?.call?.fix?.kind, heldFound.filter((a) => a.type === 'gate-hold').map((a) => a.on)]), j(['review', [true, false]]));
   const clean = drive(s, { feedback: fb, reads: () => reads({ reads: { atHead: () => ({ clean: true }) } }) });
   t('#881 one whose head has a clean verdict gets nothing', applied(clean).length, 0);
   const findings = drive(s, { feedback: { ...fb, review: { id: 'R1', verdict: { p0: '0', p1: '1' }, body: '### P1 (1)\n- a.ts:1 x' } }, reads: () => reads({ reads: { atHead: () => stale } }) });
