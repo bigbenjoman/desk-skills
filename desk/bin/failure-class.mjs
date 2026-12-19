@@ -4,11 +4,16 @@
 // a hold, a check build, a usage limit, a triage size, a worker's own question), or a fix try's kind
 // and what it quotes. The first rule that matches wins; a park no rule matches is unclassified, with
 // the text it was read from kept as its evidence.
-import { HELD_PREFIX, SPINE_APPROVAL_PREFIX, SPINE_SPECS_PREFIX, FEATURE_PLAN_PREFIX } from './batch-state.mjs';
+import {
+  FEATURE_PLAN_PREFIX,
+  HELD_PREFIX,
+  SPINE_APPROVAL_PREFIX,
+  SPINE_SPECS_PREFIX,
+} from './batch-state.mjs';
 import { cutText } from './cut-text.mjs';
-import { CHILD_SPECS_PREFIX } from './spine-check.mjs';
-import { blockersOf } from './queue-states.mjs';
 import { normaliseLine } from './evidence.mjs';
+import { blockersOf } from './queue-states.mjs';
+import { CHILD_SPECS_PREFIX } from './spine-check.mjs';
 
 export const CLASSES = Object.freeze(['base red', 'runner or resource', 'application defect', 'missing decision', 'agent mistake', 'dependency wait', 'quota', 'unclassified']);
 // A fix try of one of these classes waits rather than spawns: no worker can supply what it waits for.
@@ -95,7 +100,8 @@ export function runsState(runs) {
 // (read.baseTests: at the merge base and, while it fails, its latest run, mergeBaseSides; or its latest
 // run alone where only that is red) do not fail is not base red. It is the PR's own, goes to its fix try, and carries those tests as `own`. Where either side's
 // tests are unread or the log names none (no failing test line or junit case: a crash, a timeout, a
-// budget), the check is read by its name, as before. Junit artifacts are not downloaded: an artifact
+// budget), the steps the job fails at are compared the same way (ownRed), and a step of its own is
+// carried as `own_steps`; with those unread too, the check is read by its name, as before. Junit artifacts are not downloaded: an artifact
 // belongs to a run, not to the job a check is, so it cannot be tied to one shard's check; junit cases
 // a job prints in its log are read (failingTestNames).
 // read: { atMergeBase(name) -> 'fail' | 'pass' | null, mergeBase() -> sha | null, latestOnBase(name, { held }) -> 'fail' | 'pass' | null
@@ -103,7 +109,9 @@ export function runsState(runs) {
 //         a check already held, which may read further back),
 //         failingTests?(check) -> [test] | null (the check's failing tests at this head),
 //         baseTests?(name, 'merge-base' | 'latest') -> [test] | null (the base's failing tests there, in that
-//         job's failing run: base-reads.mjs testsAt) }
+//         job's failing run: base-reads.mjs testsAt),
+//         failingSteps?(check) -> [step] | null, baseSteps?(name, where) -> [step] | null (the steps the job
+//         fails at, at this head and on the base there: compared where no tests can be, ownRed) }
 // -> { red, latest (those of red that are not red at the merge base), unknown, mine (the checks a fix
 //      try takes), record (the hold to keep, or null) }
 // Whether a check a base red hold (`at`, the hold for this head) names is released: cleared at this head
@@ -120,9 +128,9 @@ export function baseSplit(failing, head, held, read) {
       continue;
     }
     const state = read.atMergeBase(f.name);
-    if (state === 'fail') { const own = ownTests(f, mergeBaseSides(f.name, read), read); if (own) mine.push({ ...f, own }); else red.push(f); continue; }
+    if (state === 'fail') { const o = ownRed(f, mergeBaseSides(f.name, read), read); if (o) mine.push({ ...f, ...o }); else red.push(f); continue; }
     const now = read.latestOnBase(f.name);
-    if (now === 'fail') { const own = ownTests(f, ['latest'], read); if (own) mine.push({ ...f, own }); else { red.push(f); latest.push(f); } continue; }
+    if (now === 'fail') { const o = ownRed(f, ['latest'], read); if (o) mine.push({ ...f, ...o }); else { red.push(f); latest.push(f); } continue; }
     if (now == null) unknown.push(f);
     mine.push(f);
   }
@@ -153,21 +161,30 @@ function mergeBaseSides(name, read) {
   return now === 'pass' ? ['merge-base'] : [];
 }
 
-// A check's failing tests at the PR's head that none of its job's failing runs on the base (`where`, each
-// 'merge-base' or 'latest') fails, or null: none such, no run to compare, or any side unread or naming no
-// test.
-function ownTests(f, where, read) {
+// What a check fails on at the PR's head (`ours`, its tests or the steps its job failed at) that none of
+// its job's failing runs on the base (`where`, each 'merge-base' or 'latest') fails on (`theirs(where)`):
+// [] for none such, or null where there is no run to compare, or any side is unread or names none.
+function notOnBase(where, ours, theirs) {
   if (!where.length) return null;
-  const ours = read.failingTests?.(f) ?? null;
-  if (!ours?.length) return null;
-  const theirs = [];
+  const at = ours() ?? null;
+  if (!at?.length) return null;
+  const base = [];
   for (const w of where) {
-    const t = read.baseTests?.(f.name, w) ?? null;
-    if (!t?.length) return null;
-    theirs.push(...t);
+    const x = theirs(w) ?? null;
+    if (!x?.length) return null;
+    base.push(...x);
   }
-  const own = ours.filter((x) => !theirs.includes(x));
-  return own.length ? own : null;
+  return at.filter((x) => !base.includes(x));
+}
+// What makes a check red on the base too the PR's own: its failing tests the base's runs do not fail
+// (`own`), else, where no tests can be compared, the steps its job fails at that theirs do not (`own_steps`:
+// the PR's own line budget beside the base's lint). Null where it is the base's, which includes the same
+// failing tests as the base's at a step of its own. baseSplit and fix-tries.mjs staleChecks both decide by it.
+export function ownRed(f, where, read) {
+  const own = notOnBase(where, () => read.failingTests?.(f), (w) => read.baseTests?.(f.name, w));
+  if (own) return own.length ? { own } : null;
+  const steps = notOnBase(where, () => read.failingSteps?.(f), (w) => read.baseSteps?.(f.name, w));
+  return steps?.length ? { own_steps: steps } : null;
 }
 
 // The tests a job's log names failing in its final run, once each, with GitHub's timestamp, colour codes,
@@ -216,16 +233,25 @@ export function failingTestNames(log) {
 // failingTestNames reads, plus tests/run.sh's closing `failed suites: <file> …`. A suite is that line's
 // files, the `== <suite>` heading a tests/run.sh FAIL line sits under, Jest's and Vitest's FAIL file,
 // pytest's file before `::`, or go's failing test. A retried suite's first run is skipped as there,
-// though not the closing line after it. At most FAIL_LINES_MAX lines, each at most FAIL_LINE_CHARS.
-// Empty for none or unread.
+// though not the closing line after it. At most FAIL_LINES_MAX test lines, each at most FAIL_LINE_CHARS,
+// but each suite's first line and the closing list always, outside that cap: diagnose.mjs pairs each
+// heading with its file in the list, so a suite the cap cut whole would leave none paired. `lineSuites`
+// gives each line's suite, null for the closing list. Empty for none or unread.
 const FAIL_LINES_MAX = 20;
 const FAIL_LINE_CHARS = 300;
-const SUITE_LIST = /^failed suites:\s*(.+)$/;
+export const SUITE_LIST = /^failed suites:\s*(.+)$/;
 const LOG_PREFIX = /^[^\t]*\t[^\t]*\t(?=\d{4}-\d\d-\d\dT)/;
 export function failingSuites(log) {
-  const lines = [], suites = new Set();
-  if (typeof log !== 'string') return { lines, suites: [] };
-  const keep = (l) => { if (lines.length < FAIL_LINES_MAX && !lines.includes(l)) lines.push(cutText(l, FAIL_LINE_CHARS)); };
+  const lines = [], lineSuites = [], suites = new Set();
+  if (typeof log !== 'string') return { lines, lineSuites, suites: [] };
+  let tests = 0;
+  const keep = (l, suite) => {
+    const cut = cutText(l, FAIL_LINE_CHARS);
+    if (lines.some((x, i) => x === cut && lineSuites[i] === suite)) return;
+    if (suite !== null && tests >= FAIL_LINES_MAX && lineSuites.includes(suite)) return;
+    lines.push(cut); lineSuites.push(suite);
+    if (suite !== null) tests++;
+  };
   let heading = null, firstRun = false;
   for (const raw of log.replace(ANSI, '').split('\n')) {
     const line = raw.replace(LOG_PREFIX, '').replace(STAMP, '').trimEnd();
@@ -234,16 +260,17 @@ export function failingSuites(log) {
     if (/^-- first run\s*$/.test(line)) { firstRun = true; continue; }
     if (/^-- retry\s*$/.test(line)) firstRun = false;
     const list = SUITE_LIST.exec(line.trim());
-    if (list) { for (const s of list[1].split(/\s+/)) if (s) suites.add(s); keep(line.trim()); firstRun = false; continue; }
+    if (list) { for (const s of list[1].split(/\s+/)) if (s) suites.add(s); keep(line.trim(), null); firstRun = false; continue; }
     if (firstRun) continue;
     const at = FAIL_LINE.findIndex((re) => re.test(line));
     if (at < 0) continue;
     const name = FAIL_LINE[at].exec(line)[1].split(/: /)[0].replace(DURATION, '').trim();
     if (!name || COUNT_LINE.test(name)) continue;
-    keep(line.trim());
-    suites.add(at === 1 ? name.split('::')[0] : at === 2 && heading ? heading : at === 2 ? name.split(' > ')[0] : name);
+    const suite = at === 1 ? name.split('::')[0] : at === 2 && heading ? heading : at === 2 ? name.split(' > ')[0] : name;
+    keep(line.trim(), suite);
+    suites.add(suite);
   }
-  return { lines, suites: [...suites] };
+  return { lines, lineSuites, suites: [...suites] };
 }
 
 // The base red record a fix call leaves on its ticket (`c.base_red`, null to clear): it keeps the pass its

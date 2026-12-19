@@ -5,7 +5,8 @@
 // replays the PR's old merge commit on the red base and fails the same way, so the driver updates the
 // branch from the base instead.
 //
-//   node stale-base.mjs <owner/repo> <base branch> <ticket key> <head sha>   with the red check names on stdin, one a line
+//   node stale-base.mjs <owner/repo> <base branch> <ticket key> <head sha>   with the red checks on stdin, one a line:
+//                                                                             its name, or its name, a tab and its run id
 //
 // Decides as the pass does (fix-tries.mjs staleCall), from the ticket's base red hold and base_refresh
 // (DESK_QUEUE's): exit 0 printing the stale names, one a line, to update the branch from; exit 3 while
@@ -17,8 +18,8 @@ import {
   makeBaseReads,
   openBaseDisk,
 } from './base-reads.mjs';
-import { cacheDir, repoStateOf, stateDir } from './desk-env.mjs';
-import { staleCall } from './fix-tries.mjs';
+import { cacheDir, configValues, repoStateOf, stateDir } from './desk-env.mjs';
+import { parseOperatorChecks, staleCall, workerChecks } from './fix-tries.mjs';
 import { readWorkflows, workflowsCache } from './gate.mjs';
 
 const [repo, branch, key, head] = process.argv.slice(2);
@@ -26,8 +27,12 @@ if (!repo || !branch || !key || !/^[0-9a-f]{40}$/.test(head ?? '')) {
   console.error('usage: stale-base.mjs <owner/repo> <base branch> <ticket key> <head sha>  (red check names on stdin)');
   process.exit(2);
 }
+// Each line a check's name, or `<name>\t<run id>`, whose failing steps can then be read (fix-tries.mjs staleChecks).
 let names = [];
-try { names = [...new Set(readFileSync(0, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean))]; } catch { /* none */ }
+try {
+  const rows = readFileSync(0, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean).map((l) => { const [name, runId] = l.split('\t'); return runId ? { name, runId } : { name }; });
+  names = [...new Map(rows.map((f) => [f.name, f])).values()];
+} catch { /* none */ }
 let t = { key };
 try { t = JSON.parse(readFileSync(process.env.DESK_QUEUE ?? '', 'utf8')).tickets?.[key] ?? t; } catch { /* no hold to read */ }
 const gh = (args) => {
@@ -41,7 +46,13 @@ const disk = openBaseDisk(repoState);
 process.on('exit', () => disk.save());
 // The base's workflow files, for which `<caller> / <job>` checks run the base's own jobs (calledJob).
 const workflows = () => readWorkflows({ repo, ref: branch, run: (args) => { const r = gh(args); if (!r.ok) throw new Error(r.out); return r.out; }, cache: workflowsCache(cacheDir) });
-const c = staleCall(t, head, names, makeBaseReads({ gh, repo, branch, disk, workflows }).forHead(head), { base: branch });
+const reads = makeBaseReads({ gh, repo, branch, disk, workflows }).forHead(head);
+// Only the checks a worker fixes, as the pass hands staleBase (fix-tries.mjs workerChecks): a red §4 Check
+// builds, Checks workers can't fix or Pre-merge steps check is a person's or the pass's, so it neither is
+// stale nor holds the update off. Its steps come from the jobs list the base reads already make.
+const row = (id) => { try { return parseOperatorChecks(configValues(id)).checks; } catch { return []; } };
+names = workerChecks(names, { builds: row('check-builds'), operator: row('operator-checks'), premerge: row('pre-merge-steps'), steps: (f) => reads.failingSteps(f) });
+const c = staleCall(t, head, names, reads, { base: branch });
 if (c?.call === 'wait') { console.log(c.why); process.exit(3); }
 if (c?.call !== 'refresh') process.exit(1);
 for (const n of c.checks) console.log(n);

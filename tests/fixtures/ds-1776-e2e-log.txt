@@ -1,0 +1,45 @@
+e2e	Run end-to-end tests	﻿2026-12-18T10:02:11.1012345Z ##[group]Run pnpm exec playwright test --reporter=list
+e2e	Run end-to-end tests	2026-12-18T10:02:11.1013345Z ^[[36;1mpnpm exec playwright test --reporter=list || { echo "e2e failed"; exit 1; }^[[0m
+e2e	Run end-to-end tests	2026-12-18T10:02:11.1014345Z shell: /usr/bin/bash -e {0}
+e2e	Run end-to-end tests	2026-12-18T10:02:11.1015345Z ##[endgroup]
+e2e	Run end-to-end tests	2026-12-18T10:02:14.2011111Z
+e2e	Run end-to-end tests	2026-12-18T10:02:14.2012222Z Running 8 tests using 2 workers
+e2e	Run end-to-end tests	2026-12-18T10:02:14.2013333Z
+e2e	Run end-to-end tests	2026-12-18T10:02:16.3011111Z   ✓  1 [chromium] › tests/e2e/checkout.spec.ts:14:7 › checkout › shows an error when the card is declined (1.8s)
+e2e	Run end-to-end tests	2026-12-18T10:02:16.4011111Z   -  2 [chromium] › tests/e2e/uploads.spec.ts:31:7 › uploads › retries a failed upload
+e2e	Run end-to-end tests	2026-12-18T10:02:17.9011111Z   ✓  3 [chromium] › tests/e2e/forms.spec.ts:9:7 › forms › reports a validation error inline (1.4s)
+e2e	Run end-to-end tests	2026-12-18T10:02:29.1011111Z   ✘  4 [chromium] › tests/e2e/signup.spec.ts:22:7 › signup › emails a sign-in code (11.2s)
+e2e	Run end-to-end tests	2026-12-18T10:02:29.2011111Z   -  5 [chromium] › tests/e2e/export.spec.ts:40:7 › export › emails the error report
+e2e	Run end-to-end tests	2026-12-18T10:02:30.6011111Z   ✓  6 [chromium] › tests/e2e/search.spec.ts:12:7 › search › shows the empty state (1.3s)
+e2e	Run end-to-end tests	2026-12-18T10:02:41.8011111Z   ✘  7 [chromium] › tests/e2e/invite.spec.ts:18:7 › invite › emails an invitation (11.1s)
+e2e	Run end-to-end tests	2026-12-18T10:02:42.0011111Z   ✓  8 [chromium] › tests/e2e/errors.spec.ts:5:7 › error page › renders the 404 page (0.9s)
+e2e	Run end-to-end tests	2026-12-18T10:02:42.1011111Z
+e2e	Run end-to-end tests	2026-12-18T10:02:42.1021111Z
+e2e	Run end-to-end tests	2026-12-18T10:02:42.1031111Z   1) [chromium] › tests/e2e/signup.spec.ts:22:7 › signup › emails a sign-in code ──────────────────────
+e2e	Run end-to-end tests	2026-12-18T10:02:42.1041111Z
+e2e	Run end-to-end tests	2026-12-18T10:02:42.1051111Z     Error: expect(received).toBe(expected) // Object.is equality
+e2e	Run end-to-end tests	2026-12-18T10:02:42.1061111Z
+e2e	Run end-to-end tests	2026-12-18T10:02:42.1071111Z     Expected: 200
+e2e	Run end-to-end tests	2026-12-18T10:02:42.1081111Z     Received: 429
+e2e	Run end-to-end tests	2026-12-18T10:02:42.1091111Z
+e2e	Run end-to-end tests	2026-12-18T10:02:42.1101111Z       24 |     const res = await page.request.post('/api/auth/code', { data: { email } });
+e2e	Run end-to-end tests	2026-12-18T10:02:42.1111111Z     > 25 |     expect(res.status()).toBe(200);
+e2e	Run end-to-end tests	2026-12-18T10:02:42.1121111Z          |                          ^
+e2e	Run end-to-end tests	2026-12-18T10:02:42.1131111Z       26 |   });
+e2e	Run end-to-end tests	2026-12-18T10:02:42.1141111Z
+e2e	Run end-to-end tests	2026-12-18T10:02:42.1151111Z         at /home/runner/work/app/app/tests/e2e/signup.spec.ts:25:26
+e2e	Run end-to-end tests	2026-12-18T10:02:42.1161111Z
+e2e	Run end-to-end tests	2026-12-18T10:02:42.1171111Z   2) [chromium] › tests/e2e/invite.spec.ts:18:7 › invite › emails an invitation ──────────────────────
+e2e	Run end-to-end tests	2026-12-18T10:02:42.1181111Z
+e2e	Run end-to-end tests	2026-12-18T10:02:42.1191111Z     Error: Email provider rejected the send: 429 Too Many Requests (rate limit exceeded)
+e2e	Run end-to-end tests	2026-12-18T10:02:42.1201111Z
+e2e	Run end-to-end tests	2026-12-18T10:02:42.1211111Z         at sendInvite (/home/runner/work/app/app/tests/e2e/helpers/mail.ts:41:11)
+e2e	Run end-to-end tests	2026-12-18T10:02:42.1221111Z         at /home/runner/work/app/app/tests/e2e/invite.spec.ts:20:5
+e2e	Run end-to-end tests	2026-12-18T10:02:42.1231111Z
+e2e	Run end-to-end tests	2026-12-18T10:02:42.1241111Z   2 failed
+e2e	Run end-to-end tests	2026-12-18T10:02:42.1251111Z     [chromium] › tests/e2e/signup.spec.ts:22:7 › signup › emails a sign-in code ───────────────────────
+e2e	Run end-to-end tests	2026-12-18T10:02:42.1261111Z     [chromium] › tests/e2e/invite.spec.ts:18:7 › invite › emails an invitation ───────────────────────
+e2e	Run end-to-end tests	2026-12-18T10:02:42.1271111Z   2 skipped
+e2e	Run end-to-end tests	2026-12-18T10:02:42.1281111Z   4 passed (28.0s)
+e2e	Run end-to-end tests	2026-12-18T10:02:42.2011111Z e2e failed
+e2e	Run end-to-end tests	2026-12-18T10:02:42.2111111Z ##[error]Process completed with exit code 1.

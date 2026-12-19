@@ -11,9 +11,8 @@
 //   - available memory, Linux MemAvailable in this guest (on WSL never the Windows host's free memory,
 //     which its page cache keeps low by design), at or over `worker-cap-raise-gb`;
 //   - the lock queues' waiting runs under `worker-cap-lock-share` of their hold points;
-//   - the login's 7-day usage at or under the even pace for the time left before its reset, or, for a
-//     login the person has chosen to use fully before its reset (a fallback switch share of 100), under its
-//     limit, even while the pass's pacing holds spawns on it;
+//   - the login's 7-day usage at or under the even pace for the time left before its reset (desk-q's f,
+//     using a login fully, lifts pacing, not the cap);
 //   - the open PRs of every queue on this computer at or under `worker-cap-open-prs`;
 //   - the person not using this computer (person-use.mjs), which caps it regardless.
 // A reading that cannot be taken counts against a raise. Swap use is not one of them: on WSL swapped-out
@@ -116,19 +115,12 @@ export function lockShareOf(gate) {
   const read = (gate?.queues ?? []).filter((q) => !q.unread && q.waiting != null && q.at > 0);
   return read.length ? Math.max(...read.map((q) => q.waiting / q.at)) : null;
 }
-// 7-day usage against the even pace for the time left before its reset: -> { used, pace, fullUse } in
-// percent, or null with no reading for the current window. `seven` is a reading's seven_day; `fullUse`
-// says the person has chosen to use this login fully before its reset, so only its limit holds a raise.
-export function usageOf(seven, now, { fullUse = false } = {}) {
+// 7-day usage against the even pace for the time left before its reset: -> { used, pace } in percent,
+// or null with no reading for the current window. `seven` is a reading's seven_day.
+export function usageOf(seven, now) {
   if (!seven || !(seven.resetsAt * 1000 > now)) return null;
-  return { used: round1(seven.utilization * 100), pace: round1(paceAt(seven.resetsAt, now)), fullUse };
+  return { used: round1(seven.utilization * 100), pace: round1(paceAt(seven.resetsAt, now)) };
 }
-// Whether the login the pace is read on is one the person has chosen to use fully before its reset: the
-// default login, with a fallback that takes over only once it is full (a valid switch share of 100).
-// Its pace never holds a raise, only its limit, even while the pass's own pacing holds spawns on it:
-// that pacing narrows what spawns, and so the ready count the raise reads, on its own.
-export const fullUseOf = ({ fallback, switchAt, paceOnDefault }) =>
-  !!fallback && !switchAt?.bad && switchAt?.pct >= 100 && !!paceOnDefault;
 
 // What keeps this reading from counting toward a raise, one line each ([] when nothing does).
 // `r` is the reading: { busy, ready, availGb, lockShare, usage, openPrs, personUse }, `cap` the cap.
@@ -142,7 +134,6 @@ export function raiseBlockers(r, rows, cap) {
   if (r.lockShare == null) out.push('no reading of the lock queues');
   else if (r.lockShare >= rows.lockShare) out.push(`lock waits at ${round1(r.lockShare * 100)}% of the hold point, ${round1(rows.lockShare * 100)}% or over`);
   if (r.usage == null) out.push('no 7-day usage reading');
-  else if (r.usage.fullUse) { if (r.usage.used >= 100) out.push(`7-day usage ${r.usage.used}%, at its limit`); }
   else if (r.usage.used > r.usage.pace) out.push(`7-day usage ${r.usage.used}% over even pace ${r.usage.pace}%`);
   if (r.openPrs == null) out.push('no count of open PRs');
   else if (r.openPrs > rows.openPrs) out.push(`${r.openPrs} open PRs, over ${rows.openPrs}`);

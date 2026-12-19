@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { cutText } from './cut-text.mjs';
 import { jsonEvents } from './jsonl-rows.mjs';
+import { parsedFile } from './parse-cache.mjs';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 // A finding's fields, clamped as it is read, so one finding cannot fill a run's prompt.
@@ -18,7 +19,8 @@ const MAX_TEXT = 600, MAX_EVIDENCE = 8, MAX_EVIDENCE_TEXT = 200;
 export const findingsPath = (dir) => join(dir, 'findings.jsonl');
 export const runsPath = (dir) => join(dir, 'findings-runs.jsonl');
 
-const readLines = (path) => (existsSync(path) ? jsonEvents(readFileSync(path, 'utf8')) : []);
+// Parsed once while the file is unchanged (parse-cache.mjs); each read takes its own shallow copies.
+const readLines = (path) => (existsSync(path) ? parsedFile('findings log', path, () => jsonEvents(readFileSync(path, 'utf8'))).map((e) => ({ ...e })) : []);
 export const append = (path, entries) => {
   if (!entries.length) return;
   mkdirSync(dirname(path), { recursive: true });

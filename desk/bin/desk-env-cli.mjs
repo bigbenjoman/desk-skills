@@ -228,14 +228,14 @@
 //                                             folders under ~/.claude-logins and ~/.codex-logins it does not list,
 //                                             and the usable ones (logins.mjs); then, per Claude login not off,
 //                                             the configured repos' checkouts it has not trusted, each with
-//                                             its one-time command (`untrusted` in --json). list and check
+//                                             its one-time command (`untrusted` in --json); --folder <name>
+//                                             lists that unlisted folder whatever its check found. list and check
 //                                             each end with a line per folder there left out as no login
 //                                             (`skipped` in --json): no sign-in, or a .lock, .tmp or .bak name
-//   node desk-env.mjs logins set <claude|codex> <name> <unused|fallback|off>
-//                                             set one login unused or off, or Claude's one fallback (new work
-//                                             of the repos following the default starts there while the
-//                                             default is full), keeping the previous file as .bak; the older
-//                                             rules (in rotation, standby) are refused
+//   node desk-env.mjs logins set <claude|codex> <name> <unused|off>
+//                                             set one login unused or off, keeping the previous file as .bak;
+//                                             the older rules (in rotation, standby) and fallback (a second
+//                                             Claude login) are refused
 //   node desk-env.mjs logins remove <claude|codex> <name>
 //                                             remove one login from the rules, leaving its folder and sign-in;
 //                                             a folder under the logins folder is not found again; refused
@@ -276,6 +276,12 @@
 //   node desk-env.mjs subscription default <coding|reviews> <n>
 //                                             make subscription n the coding (a Claude one) or reviews (a Codex
 //                                             one) default; the previous default loses the role
+//   node desk-env.mjs subscription fallback [<go,codex|codex,go|go|codex|none|on|off>]
+//                                             while the Claude coding default is at its usage limit, move new
+//                                             coding work to these vendors in turn, one subscription each
+//                                             (OpenCode Go's first, Codex's default), then wait; on and off
+//                                             keep the order; with no value, print it. A repeated vendor,
+//                                             claude or another word is refused
 //   node desk-env.mjs subscription add opencode-go <name>
 //                                             add an OpenCode Go subscription last, printing the key file it
 //                                             reads, ~/.config/desk/opencode-logins/<name>.key
@@ -286,6 +292,11 @@
 //                                             the models OpenCode offers Go subscription n, each benched or not
 //   node desk-env.mjs subscription model <n> <model>
 //                                             set the model Go subscription n codes with: a benched one only
+//   node desk-env.mjs subscription plan <n> <plan>
+//                                             record Go subscription n's plan, which sets its monthly limit:
+//                                             one the newest bench report's plan table names
+//   node desk-env.mjs subscription account <n> <email>
+//                                             record Go subscription n's account, which OpenCode does not give
 import * as B from './behaviours.mjs';
 import {
   CONFIG_ROWS,
@@ -343,7 +354,6 @@ import {
   deskConfigRoot,
   driftLines,
   driftValues,
-  fallbackAt,
   finderModel,
   forcedIn,
   forcedLine,
@@ -370,6 +380,9 @@ import {
   machineProfile,
   machineProfilePath,
   machineValue,
+  rereadChangedMachineProfile,
+  setVendorFallback,
+  vendorFallback,
   machineWhy,
   memStatusLine,
   mergeGrant,
@@ -611,13 +624,14 @@ try {
         // A lever with more than two arms prints the value this ticket's pin gave it, else off, as
         // desk's own reads take it (lever-pin.mjs leverValueFor): the row names no value. One with a
         // row_value that is on with no value (the row names it, or a pin from when it had two arms
-        // has it on) prints that. The registry imports desk-env.mjs, so it is loaded without await.
+        // has it on) prints that, and one with row_set on with no value prints on. The registry imports
+        // desk-env.mjs, so it is loaded without await.
         const value = leverValue(args[0]);
         if (value) { console.log(value); break; }
         import('./lever-registry.mjs').then(({ REGISTRY, isValued }) => {
           const reg = REGISTRY[args[0]];
           const on = leverOn(args[0], l);
-          console.log(!isValued(reg) ? (on ? 'on' : 'off') : on && reg.row_value ? reg.row_value : 'off');
+          console.log(!isValued(reg) || (on && reg.row_set) ? (on ? 'on' : 'off') : on && reg.row_value ? reg.row_value : 'off');
           if (!LEVERS.includes(args[0])) console.error(`desk-env: "${args[0]}" is not a lever desk knows (${known}); read as off`);
         }, (e) => { console.error(`desk-env levers: the lever registry: ${e.message}`); process.exitCode = 1; });
         break;
@@ -885,6 +899,8 @@ try {
         // A restarted watch keeps what the last one recorded, so its recent signals still hold.
         let record = stateFolder ? readHarmRecord(stateFolder) : null;
         let recordUnwritten = null;
+        // macOS swap is read through leases.mjs's sampler, imported here since it imports desk-env.
+        const { sampleLoad } = await import('./leases.mjs');
         for (;;) {
           // A sample whose processes cannot be read is skipped, said once until ps reads again.
           let heavy = null;
@@ -904,7 +920,7 @@ try {
           const stops = stateFolder ? readStops(stateFolder) : null;
           const reclaimed = RC.reclaimTick({ now, settings: reclaim, read: vmmemNow, file: reclaimLogFile(), by: 'watch', everyMs: intervalMs });
           if (reclaimed) console.log(reclaimed);
-          const h = harmStep(harm, { now, ...harmSample(), workers: tail.chunks, availGiB: avail, stops }, { ...thresholds, lowAvailGiB: cfg.band });
+          const h = harmStep(harm, { now, ...harmSample({ load: sampleLoad }), workers: tail.chunks, availGiB: avail, stops }, { ...thresholds, lowAvailGiB: cfg.band });
           harm = h.state;
           for (const l of h.lines) console.log(l);
           if (stateFolder && (h.lines.length || h.standing.length)) {
@@ -1209,8 +1225,7 @@ try {
           const bad = M.benchSettingError(row.key, row.value);
           if (bad) { console.error(`nothing written: ${bad}`); process.exit(1); }
         }
-        const text = existsSync(path) ? readFileSync(path, 'utf8') : M.BENCH_ONLY_PROFILE;
-        console.log(writeWithBackup(path, M.setSizingRows(text, rows)));
+        console.log(M.withProfileLock(path, () => writeWithBackup(path, M.setSizingRows(existsSync(path) ? readFileSync(path, 'utf8') : M.BENCH_ONLY_PROFILE, rows))));
         const stored = M.readProfile(path)?.sizing ?? {};
         for (const row of rows) console.log(`  ${row.key}: ${stored[row.key]?.value} (${stored[row.key]?.why})`);
         if (!P.personUseRows((k) => machineValue(k)).on) console.log('person-use is off, so nothing reads these rows until it is on: desk-env machine set person-use=on');
@@ -1266,8 +1281,7 @@ try {
         if (!rows.length) { console.error('usage: desk-env.mjs machine set <key>=<value>...'); process.exit(2); }
         // Without a profile, one is started holding only these rows: no hardware, so the next detect
         // still offers the whole proposal.
-        const text = existsSync(path) ? readFileSync(path, 'utf8') : M.BENCH_ONLY_PROFILE;
-        console.log(writeWithBackup(path, M.setSizingRows(text, rows)));
+        console.log(M.withProfileLock(path, () => writeWithBackup(path, M.setSizingRows(existsSync(path) ? readFileSync(path, 'utf8') : M.BENCH_ONLY_PROFILE, rows))));
         // Read back from the written file, so what prints is what the readers will get.
         const stored = M.readProfile(path)?.sizing ?? {};
         for (const r of rows) console.log(stored[r.key] ? `  ${r.key}: ${stored[r.key].value} (${stored[r.key].why})` : `  ${r.key}: removed`);
@@ -1318,7 +1332,8 @@ try {
         if (!M.isOverride(profile?.sizing?.[k]) || !M.isSizingKey(k)) { console.error(`nothing written: \`${k}\` is not an override in ${path}`); process.exit(1); }
         drop.push(k);
       }
-      console.log(writeWithBackup(path, M.renderProfile(hw, M.rewrittenSizing(profile, proposal, drop), new Date().toISOString().slice(0, 10))));
+      // Re-read under the lock, so a row another writer set since this run read the profile is kept.
+      console.log(M.withProfileLock(path, () => writeWithBackup(path, M.renderProfile(hw, M.rewrittenSizing(M.readProfile(path), proposal, drop), new Date().toISOString().slice(0, 10)))));
       for (const k of drop) console.log(`dropped override ${k}: now ${proposal.find((s) => s.key === k).value}, as proposed`);
       for (const o of M.sizingOverrides(profile, proposal).filter((x) => !drop.includes(x.key))) {
         console.log(`kept override ${o.key}: ${o.value} (the rules propose ${o.proposed}); desk-env machine write --drop-override ${o.key} drops it`);
@@ -1375,9 +1390,10 @@ try {
       const path = subscriptionsPath();
       let subs = L.readSubscriptions(path);
       const json = rest.includes('--json');
-      // The folders under ~/.claude-logins and ~/.codex-logins left out as not logins, each named with why.
-      const skipped = () => L.TOOLS.flatMap((t) => L.skippedFolders(t, subs.logins, subs.removed));
-      const sayNotLogins = () => { const s = skipped(); if (s.length) console.log(['', ...s.map(L.skippedLine)].join('\n')); };
+      // The folders under ~/.claude-logins and ~/.codex-logins left out as not logins, each named with why;
+      // never `folder`, the one check --folder lists.
+      const skipped = (folder = null) => L.TOOLS.flatMap((t) => L.skippedFolders(t, subs.logins, subs.removed)).filter((s) => s.name !== folder);
+      const sayNotLogins = (folder = null) => { const s = skipped(folder); if (s.length) console.log(['', ...s.map(L.skippedLine)].join('\n')); };
       if (sub === 'list') {
         // A file still in the older rules is written once as one default per tool and the rest unused.
         const was = subs;
@@ -1396,7 +1412,13 @@ try {
         break;
       }
       if (sub === 'check') {
-        const r = L.checkLogins(subs);
+        const flag = rest.indexOf('--folder');
+        const folder = flag >= 0 ? rest[flag + 1] : null;
+        if (flag >= 0 && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(folder ?? '')) {
+          console.error('desk-env logins check: --folder takes the name of a folder under a logins folder, e.g. login-3');
+          process.exit(2);
+        }
+        const r = L.checkLogins(subs, { keep: folder ? L.TOOLS.map((t) => join(L.loginsFolder(t), folder)) : [] });
         // Each Claude login desk may start work on, and the configured repos' checkouts it has a
         // first-run prompt still to answer for.
         const checkouts = repoCheckouts();
@@ -1404,14 +1426,11 @@ try {
         if (json) {
           console.log(JSON.stringify({ file: path, exists: r.exists, errors: r.errors, logins: r.logins.map(L.loginJson), usable: r.usable.map((l) => `${l.tool}:${l.name}`),
             interactive: { account: r.interactive.email, unknown: r.interactive.unknown }, shared: r.shared,
-            untrusted: Object.fromEntries(trust.map((x) => [x.login.name, x.repos.map((u) => u.slug)])), skipped: skipped() }, null, 2));
+            untrusted: Object.fromEntries(trust.map((x) => [x.login.name, x.repos.map((u) => u.slug)])), skipped: skipped(folder) }, null, 2));
           break;
         }
-        // Outside a configured repo the row cannot be read, and the machine profile's figure stands.
-        let at;
-        try { at = fallbackAt(); } catch { at = fallbackAt(machineValue('fallback-login-pct')); }
-        for (const l of L.checkLines(r, path, { fallbackAt: at.pct })) console.log(l);
-        sayNotLogins();
+        for (const l of L.checkLines(r, path)) console.log(l);
+        sayNotLogins(folder);
         if (checkouts.length) {
           console.log('');
           for (const { login, repos: u } of trust) {
@@ -1427,7 +1446,7 @@ try {
         const [tool, name, ...rule] = rest;
         const r = L.setRule(subs, { tool, name, rule: rule.join(' '), check: () => L.checkLogins(subs), repos });
         console.log(writeWithBackup(path, r.text));
-        console.log(`${tool} ${name}: ${r.login.rule === 'off' ? 'off' : r.login.stored === 'fallback' ? 'fallback: new work of the repos following the default starts here while the default is full' : 'unused'}`);
+        console.log(`${tool} ${name}: ${r.login.rule === 'off' ? 'off' : 'unused'}`);
         break;
       }
       if (sub === 'default' && rest.length === 2) {
@@ -1459,6 +1478,14 @@ try {
         break;
       }
       if (sub === 'migrate' && rest.length === 0) {
+        // A file still storing a Claude `fallback` row is written as one default per tool and the rest
+        // unused, as list does.
+        if (!L.needsPinMigration(subs) && L.retiredFallbacks(subs).length && !subs.errors.length) {
+          const text = L.renderSubscriptions(L.migrateSubscriptions(subs).logins.filter((l) => l.source === 'file'), subs.removed, L.restOf(subs));
+          console.log(writeWithBackup(path, text, { dated: true }));
+          for (const l of L.migrationLines(subs, text)) console.log(l);
+          break;
+        }
         if (!L.needsPinMigration(subs)) { console.log('nothing to migrate'); break; }
         const r = L.migratePins(subs, () => L.checkLogins(subs));
         if (r.text === null) { console.log('nothing to migrate'); break; }
@@ -1572,6 +1599,55 @@ try {
         else for (const r of rows) console.log(`${r.model}  ${r.benched ? 'benched' : 'not benched'}${r.current ? `  (${L.subLabel(target)} codes with it)` : ''}`);
         break;
       }
+      // OpenCode gives a Go subscription's key no email or plan, so the person records them on its row.
+      if ((sub === 'plan' || sub === 'account') && rest.length === 2) {
+        const read = readSubs(L, path);
+        const target = said(() => L.subscriptionAt(read, rest[0]));
+        if (target.tool !== L.GO) throw nothing(`only an OpenCode Go subscription takes its ${sub} by hand, and ${L.subLabel(target)} is a ${L.KIND_LABEL[target.tool]} subscription, whose ${sub} desk reads from its sign-in`);
+        if (sub === 'account') {
+          const text = (() => { try { return L.setGoAccount(read, target, rest[1]); } catch (e) { throw nothing(e.message); } })();
+          console.log(writeWithBackup(path, text));
+          console.log(`${L.subLabel(target)}: account ${rest[1].trim().toLowerCase()}`);
+          break;
+        }
+        const { newestPlans } = await import('./go-usage.mjs');
+        const { goPlans } = await import('./bench-quota.mjs');
+        const plans = newestPlans();
+        if (!plans.ok) throw nothing(`desk knows no OpenCode Go plan yet: ${plans.why}`);
+        const known = goPlans(plans).map((p) => p.plan);
+        const text = (() => { try { return L.setGoPlan(read, target, rest[1], known); } catch (e) { throw nothing(e.message); } })();
+        console.log(writeWithBackup(path, text));
+        console.log(`${L.subLabel(target)}: plan ${L.numbered(L.readSubscriptions(path)).find((s) => s.tool === L.GO && s.dir === target.dir)?.plan ?? rest[1]}`);
+        break;
+      }
+      if (sub === 'fallback' && rest.length <= 1) {
+        // Where new coding work goes while the Claude coding default is at its usage limit: the vendors
+        // of the order in turn, one subscription each, or nowhere (off). Two machine rows, so turning it
+        // off keeps the order.
+        const name = (v) => L.KIND_LABEL[v === 'go' ? L.GO : v];
+        const read = readSubs(L, path);
+        const said = (f) => {
+          const where = f.order.map((v) => { const s = L.fallbackSubscription(read, v); return s ? `#${s.n} ${name(v)}` : `${name(v)} (none on this computer, so skipped)`; });
+          if (!f.on) return `fallback: off; when Claude is full, its repos wait for the reset${f.order.length ? ` (order kept: ${f.order.join(',')})` : ''}`;
+          if (!where.length) return 'fallback: on, but no vendor is listed, so when Claude is full its repos wait for the reset';
+          return `fallback: when Claude is full, new coding work goes to ${where.join(', then ')}, then waits`;
+        };
+        // When the pass acts on it: at a real Claude usage limit, for repos that code on the Claude default.
+        const pending = 'the pass acts on it at a real Claude usage limit, for repos that code on the Claude default: new coding work only, and paused workers to OpenCode Go only';
+        if (!rest.length) {
+          const f = vendorFallback();
+          if (f.problem) console.log(`${f.problem}; it reads as ${f.order.join(',')}`);
+          console.log(said(f));
+          console.log(pending);
+          break;
+        }
+        const v = rest[0].trim().toLowerCase();
+        const { refused } = setVendorFallback(v === 'on' || v === 'off' ? { on: v === 'on' } : { order: v, on: true });
+        if (refused) throw new DeskConfigError(refused);
+        console.log(said(vendorFallback()));
+        console.log(pending);
+        break;
+      }
       if (sub === undefined || (sub === '--json' && !rest.length)) {
         const r = thisRepoSubscription(L, subs);
         if (r.go) {
@@ -1598,13 +1674,13 @@ try {
       }
       if (sub === 'cloud-trust' && !rest.length) {
         // The first-run prompts a cloud start of this repo would wait on, under each login
-        // that may start its cloud sessions (its Subscription's, and a default's fallback), from each
+        // that may start its cloud sessions (its Subscription's), from each
         // login's .claude.json, read only. Each is printed with the command that answers it from the
         // checkout. Exit 1 while any is unanswered.
         const r = thisRepoSubscription(L, subs);
         const checkout = repoRoot();
         let open = 0;
-        for (const login of [r.login, r.fallback].filter(Boolean)) {
+        for (const login of [r.login].filter(Boolean)) {
           const g = L.firstRunGaps(login, checkout);
           if (g.unread) console.log(`${login.name}: ${g.file} could not be read (${g.unread}), so its answers are unknown`);
           else if (!g.gaps.length) console.log(`${login.name}: ${L.tilde(checkout)} is trusted, nothing to answer`);
@@ -1614,7 +1690,7 @@ try {
         process.exitCode = open || !r.login ? 1 : 0;
         break;
       }
-      console.error('usage: desk-env.mjs subscription [--json] | list [--json] | set <repo> <coding|reviews> <n|default> | set <slug> <default|email> | default <coding|reviews> <n> | add opencode-go <name> | remove <n> | models <n> [--json] | model <n> <model> | cloud-trust');
+      console.error('usage: desk-env.mjs subscription [--json] | list [--json] | set <repo> <coding|reviews> <n|default> | set <slug> <default|email> | default <coding|reviews> <n> | add opencode-go <name> | remove <n> | models <n> [--json] | model <n> <model> | fallback [<go,codex|none|on|off>] | cloud-trust');
       process.exit(2);
       break;
     }

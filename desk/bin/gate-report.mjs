@@ -41,7 +41,7 @@
 // few to judge, or that its undecided flags could still turn, makes the line too few to judge, never
 // a pass. A gate row's criteria can change those checks (gate-conditions.mjs criteriaRules), and its
 // `requires` can hold the gate not yet measurable (phase-gate.mjs).
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
@@ -51,7 +51,7 @@ import { rangeWindow } from './cache-report.mjs';
 import { roundStage } from './handoff.mjs';
 import * as C from './gate-conditions.mjs';
 import { DEFAULT_PASS_INTERVAL_S, installedInterval } from './installed.mjs';
-import { leaseDir, logFile } from './leases.mjs';
+import { leaseDir, logText } from './leases.mjs';
 import { read as readLeverLog } from './lever-log.mjs';
 import { REPAIR_KEY } from './lock-priority.mjs';
 import { quantile } from './quantile.mjs';
@@ -352,8 +352,8 @@ export function repoActivity(slug) {
 // time in ms, `pauses` and `spawns` its usage pauses and worker starts and `levers` its lever log's
 // events, by repo. `readLevers(slug)` reads a lever log.
 export function gather({ repos = configuredRepoRecords(), dir = leaseDir(), readLevers = (slug) => readLeverLog(slug).events } = {}) {
-  let text = '';
-  try { text = readFileSync(logFile(dir), 'utf8'); } catch { /* no log: no waits */ }
+  // The rotated log (leases.mjs rotateLog) holds the lines before the live one's; no log, no waits.
+  const text = logText(dir);
   const waits = waitsIn(text, repos);
   const { holds, seen } = leaseRecords(text, repos);
   const flags = [], spells = [], unread = [], ledgerFrom = {}, pauses = {}, spawns = {}, levers = {};

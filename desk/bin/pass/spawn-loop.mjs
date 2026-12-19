@@ -25,7 +25,7 @@
 //   dbUp       the database health check answered on this pass
 //   fetchLimit the seconds a worktree setup's git fetch is given
 //   cloudUntrusted  why the login cloud sessions start on would wait on a first-run prompt for this
-//              checkout, or why the fallback cannot start one, or null: while set, a cloud-able ticket
+//              checkout, or null: while set, a cloud-able ticket
 //              is placed as a local-only one
 //   cloudFix   where its unfinished fix try on a cloud PR goes (pass/shared.mjs cloudFixRoute): 'send'
 //              to its live session, 'new' for a new cloud session on the PR's branch, or null
@@ -51,7 +51,7 @@
 //   claim-upload {key}   -> { ok: true, up }: up its last round's upload still running, else null and the
 //                           job dropped; { ok: false, why } where the upload queue could not be read
 //   read-repos {}        -> the read-only repos that could not be refreshed, once a pass: [{ repo, why }]
-//   login {key}          -> the login a new session starts on (pass.mjs repoLogin), or null; a cloud one too, the fallback included
+//   login {key}          -> the login a new session starts on (pass.mjs repoLogin), or null; a cloud one too
 //   take-slot {key}      one of the pass's local slots is taken
 //   take-cloud-slot {key} one of the pass's cloud sessions is taken
 //   setup {key}          -> the worktree setup: { wt, kept, renamed, hung } where origin was found hung
@@ -199,7 +199,7 @@ export function* decideSpawn(s) {
   // and whose it is (pass.mjs busyWorktree).
   const busy = yield { type: 'busy', key };
   if (busy) {
-    yield { type: 'busy-held', key };
+    yield { type: 'busy-held', key, cause: busy.cause };
     if (!s.dry && t.worktree_busy?.why !== busy.why) yield set(key, `worktree_busy=${JSON.stringify({ why: busy.why, at: s.at })}`);
     yield wait(busy.cause, `WORKTREE IN USE — ${busy.why}, so no worker was spawned. The next pass looks again`);
     return yield { ...skip, why: `its worktree is in use (${busy.why})` };
@@ -240,8 +240,7 @@ export function* decideSpawn(s) {
       return yield { type: 'park', key, line: `${failure}. Once it is reachable: queue.mjs requeue ${key}` };
     }
   }
-  // A new session starts on the repo's subscription, or its fallback while new work runs there, a cloud
-  // one too; a resumed one has its own, so it still goes ahead.
+  // A new session starts on the repo's subscription, a cloud one too; a resumed one has its own, so it still goes ahead.
   // A handoff or a fix try commits and pushes, so on a repo that codes on Codex it starts on Claude. A
   // Fable escalation try runs on its own fixed Claude model, so on a Go or Codex repo it starts on Claude.
   // A review fix-up on a Codex-built PR (codexFixUp) is a Codex worker's, published by the supervisor.
@@ -282,6 +281,8 @@ function* afterSetup(s, pick, setup, placed) {
     yield remoteDown(setup.hung);
     return yield { ...skip, why: ORIGIN_WHY };
   }
+  // A Desk conversation holds the worktree setup would build: the hold is recorded, and it waits.
+  if (setup.held) return yield skip;
   const fetchHung = !setup.ok && /FAIL: git fetch origin did not answer within \d+s/.exec(setup.out)?.[0];
   if (fetchHung) {
     yield { type: 'remote-hung', why: `git fetch ran past its ${s.fetchLimit} seconds earlier in this run` };
@@ -305,6 +306,9 @@ function* afterSetup(s, pick, setup, placed) {
     return yield { type: 'park', key, line: `worktree setup failed, not spawned — ${why}${answered}` };
   }
   if (t.db_wait && !s.dry) yield set(key, 'db_wait=null');
+  // Its design found nowhere, or no browser to render it: no worker starts to build from a guess.
+  const designPark = [...setup.out.matchAll(/\[setup-worktree\] design-park=(.+)/g)].pop()?.[1]?.trim();
+  if (designPark) return yield { type: 'park-ask', key, line: designPark, design: true };
   return yield { type: 'start', key, how: 'local', pick, setup, place: placed };
 }
 
