@@ -90,6 +90,8 @@ export function scopeOutside(ctx, n, head, key) {
 export function triageTitle(ctx, key) {
   try { return readTriage(ctx.state, key)?.summary ?? null; } catch { return null; }
 }
+// A PR's reviews in a THREADS_QUERY payload, or undefined.
+const reviewNodes = (payload) => payload?.data?.repository?.pullRequest?.reviews?.nodes;
 // The reads fix-tries.mjs's calls make for ready PR s of ticket t, each run only when a call makes it:
 // fixCall's ctx, the head against the base (baseMerge, and moves() read afresh for the verdict try), a
 // review's inline comments, and the verdict at the head.
@@ -100,6 +102,7 @@ export function fixReads(ctx, t, s, dirty, dirtyFiles) {
   // A clean verdict read at the head this pass is noted (cleanNow), so the manual-merge report puts that head
   // to the person even where a fix try left it owing a review (reviewOwedHold).
   const seenClean = (r) => { if (r?.clean && r.head) ctx.cleanNow.add(`${t.key}@${r.head}`); return r; };
+  const handleIn = (payload) => verdictHandle(t, n, ctx.conflictHandle, reviewNodes(payload));
   const calls = {
     // Out of draft, a §4 Check builds check is built as a draft's is, where §3 ci-rerun lets the pass.
     repo: ctx.GH_REPO, base: ctx.DEFAULT_BRANCH, ...ctx.gateLists(), mergeExtra: mergeExtra(), ...ctx.clearsRows, stateChecks: ctx.stateRow.checks,
@@ -135,16 +138,16 @@ export function fixReads(ctx, t, s, dirty, dirtyFiles) {
     },
     // The verdict at the head, read whatever waits on it, and recorded nowhere: what tells a head that merges
     // from the base alone moved since its last clean verdict, with no §4 Local review or merge grant too.
-    verdict: (payload, carry, scope) => seenClean(readVerdict(payload, { handle: verdictHandle(t, n, ctx.conflictHandle), clean: E.configValue('clean-verdict'), carry, scope, cloudHead: cloudHead(t) })),
+    verdict: (payload, carry, scope) => seenClean(readVerdict(payload, { handle: handleIn(payload), clean: E.configValue('clean-verdict'), carry, scope, cloudHead: cloudHead(t) })),
     // Read where the merge driver waits on a verdict, or where a fix try pushed the head CI-first and so owes
     // it a review (ciReviewOwed), merge grant or none: `owed` marks the latter.
     atHead: (payload, carry, scope) => {
       if (!localReviewSet(E.configValue('local-review'))) return null;
       const owed = !E.mergeGrant(ctx.queue()).by && ciReviewOwed(t, s.head);
       if (!owed && !E.mergeGrant(ctx.queue()).by) return null;
-      const r = seenClean(readVerdict(payload, { handle: verdictHandle(t, n, ctx.conflictHandle), clean: E.configValue('clean-verdict'), carry, scope, cloudHead: cloudHead(t) }));
+      const r = seenClean(readVerdict(payload, { handle: handleIn(payload), clean: E.configValue('clean-verdict'), carry, scope, cloudHead: cloudHead(t) }));
       if (r?.location) ctx.recordVerdict(t.key, n, r.head, r.location, !!r.carried);
-      if (r?.location === 'cloud') ctx.enrollShadow(t.key, n, r.head, payload?.data?.repository?.pullRequest?.reviews?.nodes, verdictHandle(t, n, ctx.conflictHandle));
+      if (r?.location === 'cloud') ctx.enrollShadow(t.key, n, r.head, reviewNodes(payload), handleIn(payload));
       return r && owed ? { ...r, owed: true } : r;
     },
   };
@@ -168,7 +171,7 @@ export function readFeedback(ctx, n, gate = false, t = null, fresh = false) {
     const payload = JSON.parse(r.out);
     const clean = ctx.E.configValue('clean-verdict');
     // Only a live read is compared with the mirror's copy: a kept one may predate it.
-    const read = readThreads(payload, { handle: verdictHandle(t, n, ctx.conflictHandle), clean, shadow: r.cached ? null : { repo: ctx.GH_REPO, n } });
+    const read = readThreads(payload, { handle: verdictHandle(t, n, ctx.conflictHandle, reviewNodes(payload)), clean, shadow: r.cached ? null : { repo: ctx.GH_REPO, n } });
     const g = gate && ctx.gateHandle();
     return read && { ...read, payload, ...(gate ? { gateReview: (g && readThreads(payload, { handle: g, clean })?.review) || null } : {}) };
   } catch { return null; }
