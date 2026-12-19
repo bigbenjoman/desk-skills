@@ -6,6 +6,7 @@ import { readQueue } from '../batch-state.mjs';
 import { workerSaidDone } from '../harvest.mjs';
 import {
   advanceRequests,
+  declineOffers,
   dropRequests,
   lockExitActs,
   resumableRequests,
@@ -29,6 +30,7 @@ const firstLine = (e) => String(e?.message ?? e).split('\n')[0];
 // its request back then, and would queue behind the slot held for it. A parked ticket's and one already
 // requeued's are dropped alike, and a lock park clears. A dry run drops none.
 export function lockRequestsRun({ env, dry, queueFile, tickets, rerun = () => false, report }) {
+  const began = Date.now();
   const advance = () => advanceRequests({ env, outside: lockFileRuns(env.lockDir()) });
   const acts = (() => { try { return lockExitActs(env); } catch { return false; } })();
   // Why the requests could not be dropped, which leaves the lock parks as they are.
@@ -88,10 +90,13 @@ export function lockRequestsRun({ env, dry, queueFile, tickets, rerun = () => fa
           }
         } catch { all = null; finished = null; /* a batch that does not read may hold the ticket */ }
       }
-      return { requests, tickets: all, finished, repo, dry };
+      let mine = null;
+      try { mine = new Set(Object.keys(tickets() ?? {})); } catch { /* an unread queue declines nothing */ }
+      return { requests, tickets: all, finished, repo, own: mine, began, dry };
     },
     handlers: {
       'drop-requests': (a) => { try { dropRequests(a.drops); } catch (e) { report.failed.push(`lock requests: could not drop ${a.drops.map((d) => d.ticket).join(', ')}: ${firstLine(e)}`); } },
+      'decline-offers': (a) => { try { declineOffers(a.declines); } catch (e) { report.failed.push(`lock requests: could not hand on the slots offered to ${a.declines.map((d) => d.ticket).join(', ')}: ${firstLine(e)}`); } },
       'advance-requests': () => { try { advance(); } catch (e) { report.failed.push(`lock requests: could not move the queue's handoffs on: ${firstLine(e)}`); } },
     },
   };

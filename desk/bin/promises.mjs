@@ -41,14 +41,38 @@
 // closed since is settled, not owed, and so is one its `settled` pattern (naming the same PR) logs after
 // it, a try the pass ended with no worker. A `log` trigger with `repeats` is logged on every pass the flow is
 // due (a pass with a free slot), so it is owed from its first call after the last evidence, not its
-// last, and never from a call older than the evidence log's first line read. A `file` trigger with `uploaded` is a screenshot: one whose sha256 the tags file beside its
+// last, and never from a call older than the evidence log's first line read. A `log` trigger naming
+// its PR with `green` calls for a merge: an open PR GitHub reads as a draft, blocked (a required check
+// or review not passed, a review gate waiting on its approval among them), in conflict, or behind its base
+// where §3 pr-update-branch is not yes (the driver then leaves it for a person) is not green,
+// so its call waits on that and reads n/a naming it, never a flow that stopped (notGreen).
+// A `file` trigger with `uploaded` is a screenshot: one whose sha256 the tags file beside its
 // folder (upload-batches.mjs) records with an uploaded URL, or as skipped by a finished upload, is
 // delivered, and calls for nothing; so is any shot of a ticket a queue records images_uploaded for,
-// which the pass has settled, and any taken before its ticket's PRs all merged or closed.
+// which the pass has settled, and any whose ticket no open PR names.
+//
+// A flow with `spawns` needs a worker started for it, and its trigger's named group `key` captures the
+// ticket each call is for. Its broken row reads n/a naming the hold, not stopped, only where a hold set
+// on purpose kept every call still owed from starting, each in the batch whose log holds it (spawnHeld,
+// `ctx.spawnHeld`): the call's ticket is held in that batch's queue, or that batch's last pass was held
+// by a usage limit or the maintenance window, or by a machine worker cap set by hand
+// that names the call's ticket among those it refused a local slot (hand-cap.mjs handCapRefused). A
+// call that cap does not name (one sent to its live cloud session, one waiting for a cloud session, one
+// another batch owes) leaves the row broken. A call is held too where the passes its log holds from the
+// call on held its ticket (a timed spawn hold, a worker cap, the memory budget, a usage limit, no login)
+// and were free to start it for no longer than the window (promise-holds.mjs passesHeld): broken only
+// once the passes were free to start it longer than that and did not.
+//
+// An evidence's or trigger's `words` say it plainly in a broken row's why, and so in its finding; the
+// finding's evidence list keeps the paths and pattern.
 //
 // A broken row records why the flow was due (`due`: the trigger's call, else the `when` conditions it
 // is owed under, else that it is owed on every machine); the hourly watch raises nothing without one.
-import { SCREENSHOT_FILE } from './desk-env.mjs';
+import { isHeld } from './batch-state.mjs';
+import {
+  BATCHES_DIR,
+  SCREENSHOT_FILE,
+} from './desk-env.mjs';
 import { jiraFor } from './desk-findings.mjs';
 import {
   lock,
@@ -62,7 +86,9 @@ import {
   readRuns,
   refLabel,
 } from './findings-log.mjs';
+import { handCapRefused } from './hand-cap.mjs';
 import { tailText } from './harvest.mjs';
+import { EVERY_SPAWN, passesHeld } from './promise-holds.mjs';
 import {
   attachArchive,
   everyTicket,
@@ -127,8 +153,9 @@ export const FLOWS = Object.freeze([
   { id: 'merge-driver', what: 'the supervisor keeps the batch\'s merge driver running', source: 'docs/guide/autopilot.md "It keeps the batch\'s merge driver running"',
     window: '2d', evidence: { kind: 'file', path: '<state>/merge-driver.log' },
     when: { ...SUPERVISED, perm: 'autopilot-merge', last: [['<state>/supervisor.json', 'driver.pid', '!null']] } },
+  // One push names a key machine-wide (supervisor.mjs sentElsewhere), so its sent line is in whichever repo's log sent it first.
   { id: 'notification', what: 'a desktop notification goes out for each new set of items that need you', source: 'docs/guide/autopilot.md "sends one desktop notification for each new set of items"',
-    window: '1d', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^notification: sent' }, when: SUPERVISED, ticket: 'DS-1462' },
+    window: '1d', evidence: { kind: 'log', path: MACHINE_LOGS, pattern: '^notification: sent' }, when: SUPERVISED, ticket: 'DS-1462' },
   { id: 'health-check', what: 'each pass runs the health check and says what holds spawns', source: 'skills/desk-autopilot/SKILL.md "a pass\'s `health:`, `usage:` or `maintenance:` line that holds spawns"',
     window: '1h', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^health: ' }, when: PASSING },
   { id: 'free-slot', what: 'each pass fills a free slot from the candidates', source: 'docs/guide/shipping-changes.md "filling free slots"',
@@ -184,7 +211,7 @@ export const FLOWS = Object.freeze([
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^undraft: PR #\\d+ .*stays draft for now: checks still running' }, when: { ...SUPERVISED, perm: 'pr-ready' } },
   { id: 'merge-on-green', what: 'the merge driver merges an undrafted PR once it is green', source: 'skills/desk-autopilot/SKILL.md "the merge driver merges on green, pinned to the head"',
     window: '2d', evidence: { kind: 'log', path: '<state>/merge-driver.log', pattern: '#\\d+ \\S+ merged at (?<at>\\S+Z)' },
-    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^undrafted: PR #' }, when: { ...SUPERVISED, perm: 'autopilot-merge' } },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^undrafted: PR #(?<pr>\\d+)', green: true }, when: { ...SUPERVISED, perm: 'autopilot-merge' } },
   { id: 'handoff-file', what: 'the handoff hook writes .handoffs/<date>.md once a session\'s context passes its threshold', source: 'docs/guide/install.md "write `.handoffs/<date>.md` once its context passes"',
     window: '14d', evidence: { kind: 'file', path: '<checkout>/.handoffs/*.md' } },
   // supervisor.mjs install --reload rewrites the agent's unit or plist, after the record step wrote installed.json.
@@ -207,7 +234,7 @@ export const FLOWS = Object.freeze([
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^BASE GATE: passed on .*, the last\\)' }, when: SUPERVISED },
   { id: 'handoff-spawn', what: 'after a worker hands off, the next pass starts a fresh worker at the same stage', source: 'docs/guide/install.md "starts a fresh worker at the same stage"',
     window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^spawned: (.* )?\\S+ (fresh session from Stage \\S+ \\(handed off|in a cloud session on )' },
-    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^advanced: .*handed off .*: queued for a fresh session from Stage' }, when: SUPERVISED },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '(?:^advanced: | \\| )(?<key>\\S+) handed off [^|]*: queued for a fresh session from Stage' }, when: SUPERVISED, spawns: true },
   // Told: the hook asked the session to re-arm its lost loop. Then the re-arm, or the session's why it could not.
   { id: 'loop-rearm', what: 'a session told its /loop is lost re-arms it, and the re-arm is logged for needs-you', source: 'docs/guide/install.md "it tells the session\'s next turn to re-arm the loop"',
     window: '2h', evidence: { kind: 'log', path: LOOP_TICKS, pattern: '"rearmed_at":"(?<at>[^"]+)"|"why":"' },
@@ -240,11 +267,11 @@ export const FLOWS = Object.freeze([
     when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['baseline-checks', 'on']], perm: 'batch-base-push' } },
   { id: 'worker-resume', what: 'a worker a reboot or crash killed is resumed in its own session', source: 'skills/desk-autopilot/SKILL.md "how often a worker a reboot or crash killed is resumed in its own session"',
     window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^spawned: .*\\S+ resumed (after it was killed|after its stop for a planned reboot)' },
-    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '(killed before it finished \\(.*\\): queued to resume|stopped for a planned reboot .*: queued to resume)' },
-    when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['resume-killed', '!0']] } },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '(?<key>\\S+) (killed before it finished \\(.*?\\): queued to resume|stopped for a planned reboot .*?: queued to resume)' },
+    when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['resume-killed', '!0']] }, spawns: true },
   { id: 'capture-try', what: 'a _drag_ cell left in a PR body goes to a capture worker, once per PR', source: 'skills/desk-autopilot/SKILL.md "to a capture worker on the PR\'s branch (`captureTry`, once per PR"',
     window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^spawned: .*\\(capture try on PR #\\d+[),]|(^spawned: | \\| )\\S+: capture try on PR #\\d+ sent to its cloud session ' },
-    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'capture try: \\S+ (requeued|sent) for PR #(?<pr>\\d+) — ' }, when: SUPERVISED },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'capture try: (?<key>\\S+) (requeued|sent) for PR #(?<pr>\\d+) — ' }, when: SUPERVISED, spawns: true },
   // The crash line that promises a retry is not itself the retry: a later upload line for a PR is.
   { id: 'upload-retry', what: 'a crashed image upload is retried once by a later pass', source: 'skills/desk-autopilot/SKILL.md "a later pass retries it once from the same directory"',
     window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: `${IMAGES_PLACED}|image upload to PR #\\d+ (placed no image|crashed (?![^|]*the next pass tries it again))` },
@@ -270,11 +297,12 @@ export const FLOWS = Object.freeze([
   // Sent: the pass's line naming the try, its label carrying any escalation (fix-tries.mjs tryLabel). Then
   // its spawn, locally or in a new cloud session, or its send to the ticket's live session (sendCloudFix).
   { id: 'fix-try', what: 'the pass sends a red PR back to a fix worker', source: 'skills/desk-autopilot/SKILL.md "checks the pass never sends back to a fix worker"',
-    window: '2h', evidence: { kind: 'log', path: BATCH_LOGS,
+    window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, words: 'fix worker spawned for it, or sent to its cloud session, in the pass log',
       pattern: `^spawned: .*\\(${FIX_TRY_LABEL} on PR #\\d+[),]|(^spawned: | \\| )\\S+: ${FIX_TRY_LABEL} on PR #\\d+ sent to its cloud session ` },
-    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'fix try \\d+ of \\d+( \\([^)]*\\))?: \\S+ (requeued|sent) for PR #(?<pr>\\d+) — ',
+    trigger: { kind: 'log', path: BATCH_LOGS, words: 'the pass requeued or sent a fix try for a red PR',
+      pattern: 'fix try \\d+ of \\d+( \\([^)]*\\))?: (?<key>\\S+) (requeued|sent) for PR #(?<pr>\\d+) — ',
       // pass.mjs fixTryStale: a queued try whose PR merged, closed or moved past its head ends with no worker.
-      settled: `its ${FIX_TRY_LABEL} on PR #(?<pr>\\d+) was not (spawned|spawned again|resumed), [^|]*: the try is finished(?![^|]*\\(dry run)` }, when: SUPERVISED },
+      settled: `its ${FIX_TRY_LABEL} on PR #(?<pr>\\d+) was not (spawned|spawned again|resumed), [^|]*: the try is finished(?![^|]*\\(dry run)` }, when: SUPERVISED, spawns: true },
 ]);
 
 // '15m', '6h', '2d' as milliseconds; null for anything else.
@@ -316,11 +344,13 @@ export function rowErrors(f) {
     else pathErrors(f.trigger, 'trigger');
     if (f.trigger.repeats && f.trigger.kind !== 'log') out.push(`${f?.id}: only a log trigger repeats`);
     if (f.trigger.uploaded && f.trigger.kind !== 'file') out.push(`${f?.id}: only a file trigger is uploaded`);
+    if (f.trigger.green && !perPr(f.trigger)) out.push(`${f?.id}: only a log trigger naming its PR waits for it to be green`);
     if (f.trigger.settled != null) {
       if (!perPr(f.trigger) || !String(f.trigger.settled).includes('(?<pr>')) out.push(`${f?.id}: only a log trigger naming its PR is settled, by a pattern naming one`);
       else try { new RegExp(f.trigger.settled); } catch { out.push(`${f?.id}: trigger settled pattern does not compile`); }
     }
   }
+  if (f?.spawns && !(f.trigger?.kind === 'log' && String(f.trigger.pattern).includes('(?<key>'))) out.push(`${f?.id}: a flow that spawns needs a log trigger naming each call's ticket, (?<key>...)`);
   if (f?.when?.lever != null && !/^[a-z0-9-]+$/.test(f.when.lever)) out.push(`${f?.id}: when lever "${f.when.lever}" is not a lever name`);
   if (ev.kind === 'workflow' && !ev.workflow) out.push(`${f?.id}: workflow evidence has no workflow file`);
   if (f?.ticket != null && !/^[A-Z][A-Z0-9]*-\d+$/.test(f.ticket)) out.push(`${f?.id}: ticket "${f.ticket}" is not a key`);
@@ -450,30 +480,23 @@ function owedShots(ev, ctx) {
   return filesOf(expand(ev.path, ctx.dirs)).filter((p) => SCREENSHOT_FILE.test(p) && isFile(p) && !settled.has(basename(dirname(p))) && !uploaded(p));
 }
 
-// The PRs most recently opened in the repo, the ones a ticket's screenshots can be left over from.
-const RECENT_PRS = 200;
+// The most open PRs read: every one a repo holds open at once.
+const OPEN_PRS = 1000;
 
-// When ticket `key`'s PRs among `prs` had all merged or closed (ms), null while one is open or none is
-// found. A PR is the ticket's when its branch or title names it (prNames).
-function prsEnded(key, prs) {
-  const own = prs.filter(prNames(key));
-  if (!own.length || own.some((p) => p.state === 'OPEN')) return null;
-  return Math.max(...own.map((p) => Date.parse(p.mergedAt ?? p.closedAt ?? '') || 0));
-}
-
-// The newest owed screenshot a PR can still take, as { at } (null when each was taken before its
-// ticket's PRs all merged or closed, so there is nothing left to upload it to), or { error }.
+// The newest owed screenshot an open PR can still take, as { at } (null when no open PR names the
+// ticket of any, so there is nothing left to upload it to), or { error }. A PR is the ticket's when its
+// branch or title names it (prNames).
 function liveShot(ev, ctx) {
   const byKey = new Map();
   for (const p of owedShots(ev, ctx)) byKey.set(basename(dirname(p)), [...(byKey.get(basename(dirname(p))) ?? []), p]);
   if (!byKey.size) return { at: null };
   if (!ctx.ghRepo) return { error: 'no <gh-repo> to read its PRs in' };
-  const prs = (ctx.gh ?? ghJson)(['pr', 'list', '--repo', ctx.ghRepo, '--state', 'all', '--limit', String(RECENT_PRS), '--json', 'number,state,title,headRefName,closedAt,mergedAt']);
+  const prs = (ctx.gh ?? ghJson)(['pr', 'list', '--repo', ctx.ghRepo, '--state', 'open', '--limit', String(OPEN_PRS), '--json', 'number,title,headRefName']);
   if (!Array.isArray(prs)) return { error: `GitHub did not answer for the PRs in ${ctx.ghRepo}` };
   let at = null;
   for (const [key, shots] of byKey) {
-    const ended = prsEnded(key, prs);
-    for (const t of shots.map(mtime)) if (t != null && (ended == null || t > ended)) at = Math.max(at ?? t, t);
+    if (!prs.some(prNames(key))) continue;
+    for (const t of shots.map(mtime)) if (t != null) at = Math.max(at ?? t, t);
   }
   return { at };
 }
@@ -498,8 +521,9 @@ function settledShots(queueDir) {
 }
 
 // The newest call per PR that trigger `t` logged after `since` (ms, null for any), newest first, as
-// { calls: [{ pr, at }], ended }: a call its `settled` line follows for the same PR (in the same log,
-// else at a later time) is left out, and `ended` counts those.
+// { calls: [{ pr, at, p, key }], ended }: `p` the log holding the call and `key` the ticket it names. A
+// call its `settled` line follows for the same PR (in the same log, else at a later time) is left out,
+// and `ended` counts those.
 function prCalls(t, ctx, since) {
   const calls = new Map();
   let ended = 0;
@@ -507,26 +531,92 @@ function prCalls(t, ctx, since) {
     const pr = m.groups.pr, c = calls.get(pr);
     if (k === 1) {
       if (c && (c.p === p || at > c.at)) { calls.delete(pr); ended += 1; }
-    } else if (at != null && (since == null || at > since)) calls.set(pr, { p, at: Math.max(at, c?.at ?? at) });
+    } else if (at != null && (since == null || at > since)) calls.set(pr, { p, key: m.groups.key, at: Math.max(at, c?.at ?? at) });
   }
-  return { calls: [...calls].map(([pr, c]) => ({ pr, at: c.at })).sort((a, b) => b.at - a.at), ended };
+  return { calls: [...calls].map(([pr, c]) => ({ pr, ...c })).sort((a, b) => b.at - a.at), ended };
 }
 
 // Whether a trigger's calls name the PR each is for, so a merge or close can settle one.
 const perPr = (t) => t.kind === 'log' && t.pattern.includes('(?<pr>');
 
-// The newest call after `since` whose PR is still open and whose try the pass did not end unrun, as
-// { at } (null when every one is settled, with `ended` the count the pass ended), or { error } when
-// GitHub did not say.
-function openCall(t, ctx, since) {
+// The newest call after `since` whose PR is still open, whose try the pass did not end unrun, and which
+// `held` does not excuse (spawnRefused: a hold's words for a call it kept from starting; notGreen: a
+// PR not green yet), as { at, open }: `open` each such call, newest first, as { pr, at }, and an older
+// call GitHub did not answer for as { pr, at, unread: true }. Where `held` excuses every open one, the
+// newest of them with those words, { at, held }. With none open, { at: null, ended } (`ended` the count
+// the pass ended), or { error } when GitHub did not say before an open one was found. `held` gets the
+// call and GitHub's read of its PR.
+function openCall(t, ctx, since, held = () => null) {
   const { calls, ended } = prCalls(t, ctx, since);
   if (calls.length && !ctx.ghRepo) return { error: 'no <gh-repo> to read its PRs in' };
+  let excused = null;
+  const open = [];
   for (const c of calls) {
-    const state = (ctx.gh ?? ghJson)(['pr', 'view', c.pr, '--repo', ctx.ghRepo, '--json', 'state'])?.state;
+    const pr = (ctx.gh ?? ghJson)(['pr', 'view', c.pr, '--repo', ctx.ghRepo, '--json', t.green ? 'state,isDraft,mergeStateStatus' : 'state']);
+    const state = pr?.state;
+    if (!state && open.length) { open.push({ pr: c.pr, at: c.at, unread: true }); continue; }
     if (!state) return { error: `GitHub did not answer for PR #${c.pr} in ${ctx.ghRepo}` };
-    if (state === 'OPEN') return { at: c.at };
+    if (state !== 'OPEN') continue;
+    const why = held(c, pr);
+    if (!why) open.push({ pr: c.pr, at: c.at });
+    else excused ??= { at: c.at, held: why };
   }
-  return { at: null, ended };
+  if (open.length) return { at: open[0].at, open };
+  return excused ?? { at: null, ended };
+}
+
+// GitHub's merge states that keep an open PR from being green, so a merge is not owed while it reads one.
+// BEHIND counts only where §3 pr-update-branch is not yes: with it the driver brings the base in (or
+// merges where the base need not be up to date), so a PR left behind is its to move.
+const NOT_GREEN = {
+  BLOCKED: 'GitHub reads it blocked: a required check or review has not passed, such as a review gate waiting on its approval',
+  DIRTY: 'it is in conflict with its base',
+  BEHIND: 'it is behind its base and §3 pr-update-branch is not yes, so the merge driver leaves it for a person to update',
+};
+
+// The words for why call `c`'s open PR `pr` ({ isDraft, mergeStateStatus }) is not green, else null.
+// `perm` reads a §3 key, as ctx.perm does.
+export function notGreen(c, pr, perm) {
+  if (pr?.isDraft) return `PR #${c.pr} is a draft again`;
+  if (pr?.mergeStateStatus === 'BEHIND' && perm('pr-update-branch') === 'yes') return null;
+  const why = NOT_GREEN[pr?.mergeStateStatus];
+  return why ? `PR #${c.pr} is not green: ${why}` : null;
+}
+
+// A named batch's own log: its name is the first group.
+const BATCH_LOG = new RegExp(`[/\\\\]${BATCHES_DIR}[/\\\\]([^/\\\\]+)[/\\\\][^/\\\\]+$`);
+
+// The words for a hold set on purpose that keeps ticket `key`'s owed spawn from starting in batch queue
+// `q`, else null: the ticket is held there (batch-state.mjs isHeld), or the batch's last pass was held by
+// an EVERY_SPAWN hold, or by a machine worker cap set by hand that refused the ticket a local slot
+// (hand-cap.mjs handCapRefused; `cap` as it takes). The pass's report names each, and a later pass
+// starts the spawn once it lifts.
+export function spawnHeld(q, key, cap) {
+  if (key == null) return null;
+  const t = q?.tickets?.[key], hold = q?.pass?.hold;
+  if (isHeld(t)) return `${key} is ${t.park?.question || 'held'}`;
+  if (EVERY_SPAWN[hold?.cause]?.test(String(hold.detail ?? ''))) return String(hold.detail);
+  return handCapRefused(hold, key, cap);
+}
+
+// The words for the hold that kept call `c` ({ p, key }) from starting, else null: spawnHeld for the
+// queue of the batch whose log `p` holds the call (its name under `batches/`, null for the standing
+// batch's own log), read by `ctx.spawnHeld`.
+function spawnRefused(ctx, c) {
+  if (!c?.p || !c.key) return null;
+  try { return ctx.spawnHeld?.(BATCH_LOG.exec(c.p)?.[1] ?? null, c.key) ?? null; } catch { return null; }
+}
+
+// Those words where a hold refused every call trigger `t` logged after `since` (ms, null for any), each
+// still unanswered, else null: one call no hold refused is a flow that stopped.
+function everyCallRefused(t, ctx, since) {
+  let words = null;
+  for (const { p, m, at } of logMatches(t, ctx)) {
+    if (at == null || (since != null && at <= since)) continue;
+    words = spawnRefused(ctx, { p, key: m.groups?.key });
+    if (!words) return null;
+  }
+  return words;
 }
 
 // The default GitHub reader: `gh` with its JSON output, null when it fails or times out.
@@ -607,9 +697,16 @@ function lastField(path, field) {
 // a bad pattern or window is named rather than thrown or read as a flow that stopped).
 // A broken row's ticket is looked up (`ctx.ticketDone(key)`: true when done, null when unread); one done
 // is moved to `ticket_done`, so the row is uncovered and owes a finding. An unread one stays covering.
+// A broken row names the repo whose check read it (`raised_in`: its state folder, its GitHub repo and
+// whether that is desk's home repo, null when either repo is unknown), since its `<state>` paths are that repo's.
 export function check(flows, ctx, now = ctx.now ?? Date.now()) {
   const c = { ...ctx, logs: ctx.logs ?? new Map() };
-  return rowsOf(flows, c, now).map((r) => (broken(r) && r.ticket && c.ticketDone?.(r.ticket) === true ? { ...r, ticket: null, ticket_done: r.ticket } : r));
+  const raisedIn = { state: c.dirs?.state ?? null, repo: c.ghRepo ?? null, home: c.ghRepo && c.homeRepo ? c.ghRepo === c.homeRepo : null };
+  return rowsOf(flows, c, now).map((r) => {
+    if (!broken(r)) return r;
+    const row = { ...r, raised_in: raisedIn };
+    return r.ticket && c.ticketDone?.(r.ticket) === true ? { ...row, ticket: null, ticket_done: r.ticket } : row;
+  });
 }
 
 function rowsOf(flows, ctx, now) {
@@ -636,23 +733,35 @@ function rowsOf(flows, ctx, now) {
       }
       const within = Math.max(0, now - called);
       if (within <= parseSpan(f.window)) return { ...base, ...seen, state: 'ok', why: `called for ${spanWords(within)} ago, due within ${f.window}` };
+      // A flow that needs a spawn, while a hold set on purpose kept every call still owed from starting,
+      // is held (`hold`, the words for it): n/a naming the hold, never a stopped flow. So is a merge whose
+      // every open PR is not green yet (notGreen).
+      let hold = null, unanswered = null;
       if (perPr(f.trigger)) {
-        const open = openCall(f.trigger, ctx, e.at);
+        const spawnWait = (c) => spawnRefused(ctx, c) ?? passesHeld(logLines(c.p, ctx), c, now, parseSpan(f.window), spanWords);
+        const open = openCall(f.trigger, ctx, e.at, f.spawns ? spawnWait : f.trigger.green ? (c, pr) => notGreen(c, pr, ctx.perm) : undefined);
         if (open.error) return { ...base, ...seen, state: 'unread', why: open.error };
-        if (open.at == null) return { ...base, ...seen, state: 'n/a', why: open.ended ? 'each try it was called for ended before it started: the pass ended it with no worker, or its PR merged or closed' : 'the PR of each try it was called for merged or closed before the try started' };
+        if (open.at == null) {
+          const why = open.ended ? 'each try it was called for ended before it started: the pass ended it with no worker, or its PR merged or closed'
+            : f.trigger.green ? 'each PR it was called for merged or closed since' : 'the PR of each try it was called for merged or closed before the try started';
+          return { ...base, ...seen, state: 'n/a', why };
+        }
         called = open.at;
-      }
+        hold = open.held ?? null;
+        unanswered = open.open ?? null;
+      } else if (f.spawns) hold = everyCallRefused(f.trigger, ctx, e.at);
       if (f.trigger.uploaded) {
         const live = liveShot(f.trigger, ctx);
         if (live.error) return { ...base, ...seen, state: 'unread', why: live.error };
-        if (live.at == null) return { ...base, ...seen, state: 'n/a', why: 'each screenshot not yet uploaded was taken before its ticket\'s PRs all merged or closed, so no PR is left to take it' };
+        if (live.at == null) return { ...base, ...seen, state: 'n/a', why: 'no open PR names the ticket of any screenshot not yet uploaded (its PRs merged or closed, or it has none yet), so no PR is there to take it' };
         if (e.at != null && e.at >= live.at) return { ...base, ...seen, state: 'ok', why: null };
         if (now - live.at <= parseSpan(f.window)) return { ...base, ...seen, state: 'ok', why: `called for ${spanWords(Math.max(0, now - live.at))} ago, due within ${f.window}` };
         called = live.at;
       }
-      const since = Math.max(0, now - called);
-      return { ...base, ...seen, state: e.at == null ? 'never' : 'late', why: `called for ${spanWords(since)} ago (${evidenceWords({ evidence: f.trigger })}), and no ${evidenceWords(f)} since`,
-        due: `${evidenceWords({ evidence: f.trigger })} called for it at ${new Date(called).toISOString()}` };
+      const why = `called for ${spanWords(Math.max(0, now - called))} ago (${plainWords({ evidence: f.trigger })}), and no ${plainWords(f)} since`;
+      if (hold) return { ...base, ...seen, state: 'n/a', why: `${hold}, so ${f.trigger.green ? 'no merge is owed yet' : 'nothing has started for it'}: ${why}` };
+      const calls = (unanswered ?? [{ at: called }]).map((c) => ({ ...(c.pr != null ? { pr: Number(c.pr) } : {}), at: new Date(c.at).toISOString(), ...(c.unread ? { unread: true } : {}) }));
+      return { ...base, ...seen, state: e.at == null ? 'never' : 'late', why, due: `${evidenceWords({ evidence: f.trigger })} called for it at ${new Date(called).toISOString()}`, calls };
     }
     if (e.at == null) return { ...base, state: 'never', why: `no ${f.evidence.kind} evidence: ${e.searched ?? evidenceWords(f)}`, due: owedWords(f) };
     const late = seen.age > parseSpan(f.window);
@@ -676,6 +785,11 @@ function evidenceWords(f) {
   return `${paths} /${ev.pattern}/`;
 }
 
+// The same in plain words, for a sentence a person reads (a finding's What happens): the evidence's own
+// `words` where it has them, else its paths and pattern (evidenceWords), which the finding's evidence
+// list always carries.
+const plainWords = (f) => f.evidence.words ?? evidenceWords(f);
+
 const STATE_WORDS = { ok: 'working', late: 'BROKEN', never: 'BROKEN', 'n/a': 'n/a', unread: 'unread' };
 
 // The report: one line per flow, its last evidence and whether it is inside its window, then a count.
@@ -692,6 +806,17 @@ export function reportLines(rows) {
   return out;
 }
 
+// The evidence lines saying where broken row `r` was read and which calls it left unanswered: a worker
+// in another repo cannot read the raising repo's `<state>` logs, so the finding carries what they hold.
+function raisedWords(r) {
+  const out = [];
+  const x = r.raised_in;
+  const where = x?.home === true ? 'desk\'s home repo' : x?.home === false ? 'another repo than desk\'s home repo' : 'a repo not known to be desk\'s home repo or another';
+  if (x) out.push(`raised in ${where}${x.repo ? `, ${x.repo}` : ''}${x.state ? `, whose <state> is ${x.state}` : ''}`);
+  if (r.calls?.length) out.push(`calls left unanswered: ${r.calls.map((c) => (c.pr != null ? `PR #${c.pr} at ${c.at}${c.unread ? ' (GitHub did not answer for it)' : ''}` : c.at)).join(', ')}`);
+  return out;
+}
+
 // A finding for each broken flow no open ticket covers. Its id is stable while the flow stays broken
 // at the same last evidence, so a report run again adds nothing new. `raised` (the hourly watch's) keys
 // it by the check that raised it instead, so a flow that breaks again at the same last evidence, after
@@ -704,7 +829,7 @@ export function findingsFor(rows, flows, at = new Date().toISOString(), { raised
       source: 'promises', at,
       finding: {
         what: `desk promises "${f.what}" (${f.source}), but ${f.trigger ? `it was ${r.why}` : `its evidence ${r.state === 'never' ? 'was never found' : `last appeared ${spanWords(r.age)} ago, outside its ${f.window} window`}`}`,
-        evidence: [`desk/bin/promises.mjs flow ${r.id}`, evidenceWords(f), f.source],
+        evidence: [`desk/bin/promises.mjs flow ${r.id}`, evidenceWords(f), f.source, ...raisedWords(r)],
         fix: `find why ${r.id} stopped running on this machine and restore it, or correct the promise in ${f.source}`,
         label: 'serious',
       },
@@ -1002,9 +1127,10 @@ export function liveContext(E) {
   // A flow's ticket is desk's own, read in its home repo's Jira from desk's source checkout, as findings are filed.
   let jira;
   const done = new Map();
+  const queueDir = quiet(() => dirname(E.batchPaths(E.repoSlug()).queue), null);
   return {
     dirs: { state: E.stateDir(), desk: E.deskHome(), autopilot: join(home, '.desk-autopilot'), checkout: common.status === 0 ? dirname(common.stdout.trim()) : null, home,
-      queue: quiet(() => dirname(E.batchPaths(E.repoSlug()).queue), null) },
+      queue: queueDir },
     platform: process.platform, wsl: E.isWSL(), ghRepo: E.ghRepo(),
     homeRepo,
     ticketDone: (key) => {
@@ -1019,5 +1145,8 @@ export function liveContext(E) {
     machine: (k) => quiet(() => E.machineValue(k), null),
     perm: (k) => quiet(() => E.permission(k), 'no'),
     lever: (k) => quiet(() => E.leverOn(k), false),
+    // The words for the hold set on purpose that keeps ticket `key`'s spawn from starting in batch `b`
+    // (null: the standing batch), else null.
+    spawnHeld: (b, key) => quiet(() => spawnHeld(readQueueAt(E.batchPaths(E.repoSlug(), b).queue), key), null),
   };
 }

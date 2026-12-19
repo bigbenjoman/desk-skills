@@ -388,19 +388,16 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
   t('DS-1057 AC3 and the base waits on it, said to be merging', j([state(live).baseFixLive, types(live).includes('end-try'), lines(live).some((l) => l.includes('is merging main into feat/x'))]), '[true,false,true]');
   const woken = sync(snap({ base_fix: running }, { woken: true, registry: registryView({ live: [{ sessionId: 'sid-fix', pid: 4321 }] }) }));
   t('DS-695 a pass a worker\'s exit woke counts no quiet pass for it', state(woken).bf.idle_passes, 0);
-  // issue-1490: one paused at the limit on the repo's login holds the batch, unless new work moves to
-  // the fallback login (usage-hold answers true), where it alone waits for its own login.
+  // issue-1490: one paused at the limit on the repo's login holds the batch: no other login takes new work.
   const limited = `${JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt: Math.floor(NOW / 1000) + 3600 } })}\n`;
   const pausedLog = { 'fix-log': { raw: Buffer.from(limited), text: limited, recent: true, bytes: limited.length } };
   const liveReg = { registry: registryView({ live: [{ sessionId: 'sid-fix', pid: 4321 }] }) };
   const pausedHeld = sync(snap({ base_fix: running }, liveReg), pausedLog);
   t('issue-1490 a fix worker paused on the repo\'s login holds the batch', j(['usage-hold', 'usage-stop'].map((x) => types(pausedHeld).includes(x))), '[true,true]');
   t('issue-1490 and says it stalled', pausedHeld.some((a) => a.type === 'report' && a.list === 'stalled'), true);
-  const pausedMoved = sync(snap({ base_fix: running }, liveReg), { ...pausedLog, 'usage-hold': true });
-  t('issue-1490 with new work moved to the fallback, nothing stops and nothing stalls', j([types(pausedMoved).includes('usage-stop'), pausedMoved.some((a) => a.type === 'report' && a.list === 'stalled')]), '[false,false]');
-  t('issue-1490 and the worker is still reported paused', pausedMoved.some((a) => a.type === 'report' && a.list === 'paused'), true);
-  // A fix worker that exited at a weekly limit on a login new work has moved off (the fallback took
-  // over) no longer holds the base for days: its try ends, spending none, and a new try starts at once.
+  t('issue-1490 and the worker is reported paused', pausedHeld.some((a) => a.type === 'report' && a.list === 'paused'), true);
+  // A fix worker that exited at a weekly limit on a login new work has moved off (the repo's
+  // subscription changed) no longer holds the base for days: its try ends, spending none, and a new try starts at once.
   const weekly = `${JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'seven_day', resetsAt: Math.floor(NOW / 1000) + 4 * 86400 } })}\n`;
   const exitedLog = { 'fix-log': { raw: Buffer.from(weekly), text: weekly, recent: false, bytes: weekly.length } };
   const onL4 = { 'fix-login': { dir: '/login-4', name: 'login-4' } };
@@ -429,7 +426,7 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
     const rvEnd = rv.find((a) => a.type === 'end-try');
     t(`DS-1127 AC3 a ${kind} try gone at a limit on a login new work moved off has its try ended, spending none`, j([rvEnd?.extra, state(rv).baseFixLive, lines(rv).some((l) => l.endsWith('; it spends no try'))]), j([{ usage_moved: true }, false, true]));
     t(`DS-1127 AC1 the ended ${kind} try carries its known reset for the login it left, for the pass to note`, j([rvEnd?.left?.login?.name, rvEnd?.left?.limit?.resetsAt]), j(['login-4', Math.floor(NOW / 1000) + 4 * 86400]));
-    // On the repo's own login it waits, and with no fallback taking new work no other login does.
+    // On the repo's own login it waits: no other login takes new work.
     const rvOwn = sync(snap({ base_fix: prTry }, { repoLogin: { dir: '/login-4', name: 'login-4' } }), { ...exitedLog, ...onL4 });
     t(`DS-1127 AC6 a ${kind} try on the repo's own login waits for its limit`, j([types(rvOwn).includes('end-try'), state(rvOwn).baseFixLive, lines(rvOwn).some((l) => l.includes(', and no other login takes new work'))]), '[false,true,true]');
   }

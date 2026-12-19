@@ -383,12 +383,13 @@ out=$(restart)
 check "DS-1353 AC3: where two repos share its name, the line names it as desk-q does, owner/name" \
   '[[ "$out" == *"Turn it back on: desk-q acme/widgets supervisor on"* ]]'
 rm -rf "$T/cfg/repos/other__widgets"
-# Another repo's config that cannot be read leaves the line naming it by its full slug.
+# Another repo's config that cannot be read still gives the line: configuredRepos reads that repo by
+# its slug (ghRepoOfSlug), so the name desk-q shows for this one is unchanged.
 mkdir -p "$T/cfg/repos/broken__repo/config.md"
 touch "$T/loaded"; echo 9 > "$T/bsfail"
 out=$(restart); rc=$?
-check "DS-1353 AC3: an unreadable config elsewhere still gives the line, naming the repo owner/name" \
-  '[ $rc -eq 0 ] && [[ "$out" == *"Turn it back on: desk-q acme/widgets supervisor on"* ]]'
+check "DS-1353 AC3: an unreadable config elsewhere still gives the line, naming the repo as desk-q does" \
+  '[ $rc -eq 0 ] && [[ "$out" == *"Turn it back on: desk-q widgets supervisor on"* ]]'
 rm -rf "$T/bsfail" "$T/cfg/repos/broken__repo"
 
 # ---- #735: a loaded systemd supervisor is rewritten with this node and restarted, as on Linux -----
@@ -546,9 +547,22 @@ E2="$T/e2e-src"; git clone -q "$O" "$E2"
 mkdir -p "$E2/desk/bin"; echo v1 > "$E2/desk/bin/x.txt"; cp "$D/install.sh" "$E2/install.sh"
 gc "$E2" add -A; gc "$E2" commit -q -m stub; gc "$E2" push -q origin main
 cp "$SRCSH" "$E2/install.sh"; echo v2 > "$E2/desk/bin/x.txt"
-out=$(HOME="$T/e2e-home" "${BASH:-bash}" "$E2/install.sh" </dev/null 2>&1); rc=$?
+# The Dependencies section runs before the clone, so its required tools are here: claude, and gh signed in.
+mkdir -p "$T/deps-bin" "$T/gh-out"
+printf '#!/bin/sh\nexit 0\n' > "$T/deps-bin/claude"
+printf '#!/bin/sh\nexit 0\n' > "$T/deps-bin/codex"
+printf '#!/bin/sh\necho "  - Token scopes: '"'"'repo'"'"', '"'"'workflow'"'"'"\n' > "$T/deps-bin/gh"
+printf '#!/bin/sh\necho "You are not logged into any GitHub hosts." >&2\nexit 1\n' > "$T/gh-out/gh"
+chmod +x "$T/deps-bin/claude" "$T/deps-bin/codex" "$T/deps-bin/gh" "$T/gh-out/gh"
+out=$(HOME="$T/e2e-home" PATH="$T/deps-bin:$PATH" "${BASH:-bash}" "$E2/install.sh" </dev/null 2>&1); rc=$?
 check "DS-1167 AC2: install.sh itself, with uncommitted changes, installs the clean clone's commit before any install section runs" \
-  '[ $rc -eq 0 ] && [ "$(tail -n 1 <<< "$out")" = "RAN $T/e2e-home/.claude/desk/src checkout=$E2 args= x=v1" ] && grep -q "$E2 has uncommitted changes; they are not installed" <<< "$out" && ! grep -q "^== " <<< "$out"'
+  '[ $rc -eq 0 ] && [ "$(tail -n 1 <<< "$out")" = "RAN $T/e2e-home/.claude/desk/src checkout=$E2 args= x=v1" ] && grep -q "$E2 has uncommitted changes; they are not installed" <<< "$out" && [ "$(grep "^== " <<< "$out")" = "== Dependencies" ]'
+# A prompt skipped before the clone would be lost from the clone run's "Skipped (no terminal)" summary.
+check "DS-1746 the codex-call prompt is left to the clone's run, not asked before the clone" \
+  '! grep -q "Make one real codex call" <<< "$out"'
+out=$(HOME="$T/deps-home" PATH="$T/gh-out:$T/deps-bin:$PATH" "${BASH:-bash}" "$E2/install.sh" </dev/null 2>&1); rc=$?
+check "DS-1746 AC3: a failed dependency check exits 1 before the clean clone, so nothing is copied" \
+  '[ $rc -eq 1 ] && grep -q "MISS  gh is not signed in" <<< "$out" && grep -q "required tool(s) missing.*nothing was changed\.$" <<< "$out" && [ ! -e "$T/deps-home/.claude/desk/src" ] && ! grep -q "^RAN" <<< "$out"'
 
 echo "$PASS checks passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
