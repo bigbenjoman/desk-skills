@@ -226,6 +226,7 @@ const sel = (s) => (s.last().find((l) => l.startsWith('›')) ?? '').slice(2).tr
 
 // relB installed: on rho's Timeline with parked dates on (c), then a command being typed for longer than
 // the idle time, which holds the restart until esc.
+const PARKED_ON = 'Tickets that need your answer dated at the next check-in · c to undo';
 const a = screenOf();
 await sleep(REFRESH * 3);
 a.input.write(':rho\r');
@@ -253,12 +254,33 @@ const b = screenOf({ resume: JSON.parse(JSON.stringify(state)), idleMs: 1e9 });
 await sleep(REFRESH * 3);
 const crumb = (f) => f[0].replace(/ · \d\d:\d\d$/, '');
 t('DS-1640 AC1 the restarted screen keeps the place', crumb(b.last()), crumb(before1640));
-t('DS-1640 AC1 and the view and filters (its keys)', b.last().at(-1), before1640.at(-1));
-t('DS-1640 AC1 and the selection', sel(b), sel({ last: () => before1640 }));
+t('DS-1640 AC1 and the view (its keys)', b.last().at(-1), before1640.at(-1));
+t('DS-1640 AC1 and its filters: parked dates still on, as the old screen showed', `${before1640.some((l) => l.includes(PARKED_ON))} ${b.last().some((l) => l.includes(PARKED_ON))}`, 'true true');
 b.input.write('\x1b');
 await sleep(REFRESH);
 t('DS-1640 AC1 and esc goes back home from it', crumb(b.last()), 'desk-q');
 b.ui.finish(0);
+
+// The selection: rho given a second ticket, its Queue (the Timeline lists no rows before a ship estimate)
+// with the selection moved off the first row; idle, it restarts, and the new screen selects the same row.
+writeFileSync(QUEUE, JSON.stringify({ version: 1, batch: SLUG, concurrency: 2,
+  tickets: { 'R-1': { key: 'R-1', state: 'triaged', open_questions: 0, lane: 'A', added_at: new Date(NOW - 3600000).toISOString() },
+    'R-2': { key: 'R-2', state: 'triaged', open_questions: 0, lane: 'A', added_at: new Date(NOW - 1800000).toISOString() } } }));
+const a2 = screenOf();
+await sleep(REFRESH * 3);
+a2.input.write(':rho\r');
+await sleep(REFRESH * 2);
+const firstRow = sel(a2);
+a2.input.write('\x1b[B');
+await sleep(REFRESH * 2);
+const moved = sel(a2);
+t('DS-1640 AC1 the selection has moved off the Queue\'s first row', `${firstRow !== '' && moved !== '' && moved !== firstRow}`, 'true');
+await waitFor(() => a2.restarts.length > 0);
+t('DS-1640 AC1 idle, that screen restarts too', `${a2.restarts.length} ${a2.exits.length}`, '1 0');
+const b2 = screenOf({ resume: JSON.parse(JSON.stringify(a2.restarts[0] ?? {})), idleMs: 1e9 });
+await sleep(REFRESH * 3);
+t('DS-1640 AC1 and the restarted screen keeps the selection', sel(b2), moved);
+b2.ui.finish(0);
 
 // relC installed, a release whose desk-q cannot start: idle, the check fails, the screen stays open on
 // relA and says why on its status line, and does not try relC again until R.
