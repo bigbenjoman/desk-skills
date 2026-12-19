@@ -1,8 +1,13 @@
 // suite: DS-1468: a ready PR the merge driver never merges or holds, and result.pr on a done ticket
 // layer: L1
-import { readFileSync } from 'node:fs';
-import { mergeStalls, stallFinding, syncWaits, STALL_MS } from '../desk/bin/pass/merge-stall.mjs';
+import {
+  STALL_MS,
+  mergeStalls,
+  stallFinding,
+  syncWaits,
+} from '../desk/bin/pass/merge-stall.mjs';
 import { applySet } from '../desk/bin/queue-writer.mjs';
+import { readFileSync } from 'node:fs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
