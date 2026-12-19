@@ -24,8 +24,8 @@
 // Each cycle (a minute), for each repo: one conditional read of its open-PR list, which GitHub answers
 // 304 when nothing changed and does not count; then, when due, one snapshot, the batched GraphQL query
 // for every open PR, 100 to a page. A snapshot is due on the daemon's first cycle (it reconciles the
-// repo: no read is fresh until then), every cycle while any PR has a check running or a merge state or
-// mergeability GitHub answered UNKNOWN, when the list read
+// repo: no read is fresh until then), every cycle while any PR has a check running or failed, or a merge
+// state or mergeability GitHub answered UNKNOWN, when the list read
 // says it changed (until a snapshot has read that change), and otherwise every SNAPSHOT_IDLE_MS, or
 // SNAPSHOT_EMPTY_MS for a repo with no open PR. Past the daemon's first snapshot of a repo, a snapshot
 // is light: it reads each PR's own fields and check rollup state, and only the PRs whose head,
@@ -628,15 +628,15 @@ function cycleRepo({ slug, ghRepo }, ctx) {
     delete repo.over_budget;
   }
   const empty = !!had && !Object.keys(had.prs ?? {}).length && !repo.list_pending;
-  repo.cadence = over ? 'over budget' : repo.running ? 'checks running' : repo.unknown ? 'merge state unknown' : empty ? 'no open PRs' : 'idle';
-  repo.cadence_ms = over ? OVER_BUDGET_EVERY_MS : repo.running || repo.unknown ? S.CYCLE_MS : empty ? S.SNAPSHOT_EMPTY_MS : S.SNAPSHOT_IDLE_MS;
+  repo.cadence = over ? 'over budget' : repo.running ? 'checks running' : repo.failed ? 'checks failed' : repo.unknown ? 'merge state unknown' : empty ? 'no open PRs' : 'idle';
+  repo.cadence_ms = over ? OVER_BUDGET_EVERY_MS : repo.running || repo.failed || repo.unknown ? S.CYCLE_MS : empty ? S.SNAPSHOT_EMPTY_MS : S.SNAPSHOT_IDLE_MS;
   // A reconcile (every repo's, or this one's) reads every PR whole, so a change the events missed that
   // does not move a PR's updatedAt (a thread resolved) is still read and counted.
   const forced = ctx.reconcile === true || (ctx.reconcile instanceof Set && ctx.reconcile.has(slug));
   // A stored PR whose hinted read did not happen makes the snapshot due, so it is read whole soon.
   const owes = !!had && Object.entries(had.prs ?? {}).some(([n, p]) => ctx.unread(slug, n, p));
   const due = reconciling || forced || owes || (over ? now - last >= OVER_BUDGET_EVERY_MS
-    : repo.running || repo.unknown || !!repo.list_pending || now - last >= (empty ? S.SNAPSHOT_EMPTY_MS : S.SNAPSHOT_IDLE_MS));
+    : repo.running || repo.failed || repo.unknown || !!repo.list_pending || now - last >= (empty ? S.SNAPSHOT_EMPTY_MS : S.SNAPSHOT_IDLE_MS));
   // A repo whose snapshot failed waits out its back-off whatever makes the snapshot due.
   const backingOff = !!repo.backoff_until && now < Date.parse(repo.backoff_until);
   let snapped = false;
@@ -700,6 +700,7 @@ function cycleRepo({ slug, ghRepo }, ctx) {
       repo.snapshot_cost = snap.cost;
       repo.snapshot_calls = snap.calls;
       repo.running = snap.prs.some(running);
+      repo.failed = snap.prs.some(failedCheck);
       repo.unknown = snap.prs.some(unknownMerge);
       for (const k of ['list_pending', 'snapshot_failures', 'snapshot_failed_since', 'snapshot_error', 'backoff_ms', 'backoff_until']) delete repo[k];
     }

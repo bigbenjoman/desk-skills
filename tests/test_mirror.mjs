@@ -1220,28 +1220,42 @@ const fullReads = (w) => w.calls.filter((c) => c.kind === 'prs').flatMap((c) => 
   t('DS-1487 AC2 with every PR\'s check running, nothing can be kept: one full snapshot, no light read', [snapCalls(w).map((c) => !!c.light), fullReads(w)], [[false], []]);
 }
 
-// ---- DS-1788 AC1: a failed check re-run, its rollup state held FAILURE by another failed check ---------------
+// ---- a failed check re-run, its rollup state held FAILURE by another failed check -----------------------------
 {
   const root = join(T, 'ds1788-rerun');
   const w = github([node(1, { contexts: 2, check: 'FAILURE' }), node(2)]);
   cycleAt(root, w, 0);
+  t('DS-1788 AC1 the repo records a PR with a failed check', S.readRepo(SLUG, root).failed, true);
+  w.calls.length = 0;
+  cycleAt(root, w, 1);
+  const kept = S.readPrs(SLUG, root).prs;
+  t('DS-1788 AC1 a failed check makes the snapshot due every cycle, a light read that reads that PR in full',
+    [w.calls.map((c) => c.kind), snapCalls(w).map((c) => !!c.light), fullReads(w)], [['list', 'snapshot', 'prs'], [true], [1]]);
+  t('DS-1788 AC1 repo.json names the cadence', [S.readRepo(SLUG, root).cadence, S.readRepo(SLUG, root).cadence_ms], ['checks failed', S.CYCLE_MS]);
+  t('DS-1788 AC1 so the PR with a failed check is never left unread between idle snapshots', [kept['1'].fetched_at, kept['2'].fetched_at], [iso(at(1)), iso(at(1))]);
   const roll = w.prs[0].commits.nodes[0].commit.statusCheckRollup;
   roll.contexts.nodes[0] = { __typename: 'CheckRun', name: 'c0', status: 'IN_PROGRESS', conclusion: null };
   w.calls.length = 0;
-  for (let m = 1; m <= 4; m++) cycleAt(root, w, m);
-  const held = S.readPrs(SLUG, root).prs;
-  t('DS-1788 AC1 the list answers 304 and the rollup state is unchanged, so nothing shows the re-run', [w.calls.map((c) => c.kind), roll.state === 'FAILURE'], [['list', 'list', 'list', 'list'], true]);
-  t('DS-1788 AC1 a 304 does not count the PR with a failed check as fetched; the others it does',
-    [held['1'].fetched_at, held['1'].source, held['2'].fetched_at, held['2'].source], [iso(at(0)), 'snapshot', iso(at(4)), 'list 304']);
-  w.calls.length = 0;
-  cycleAt(root, w, 5);
+  cycleAt(root, w, 2);
   const p = S.readPrs(SLUG, root).prs['1'];
-  t('DS-1788 AC1 the next snapshot reads the PR with a failed check in full, though its head, updatedAt and rollup state are unchanged', [snapCalls(w).map((c) => !!c.light), fullReads(w)], [[true], [1]]);
-  t('DS-1788 AC1 its stored checks are the re-run attempt', [p.value.checks.contexts.map((c) => [c.name, c.status, c.conclusion === 'FAILURE']), p.full_at], [[['c0', 'IN_PROGRESS', false], ['c1', 'COMPLETED', true]], iso(at(5))]);
+  t('DS-1788 AC1 the list answers 304 and the rollup state is unchanged, so nothing but the failed check shows the re-run', roll.state === 'FAILURE', true);
+  t('DS-1788 AC1 the next snapshot reads the PR in full, though its head, updatedAt and rollup state are unchanged', [snapCalls(w).map((c) => !!c.light), fullReads(w)], [[true], [1]]);
+  t('DS-1788 AC1 its stored checks are the re-run attempt', [p.value.checks.contexts.map((c) => [c.name, c.status, c.conclusion === 'FAILURE']), p.full_at], [[['c0', 'IN_PROGRESS', false], ['c1', 'COMPLETED', true]], iso(at(2))]);
   t('DS-1788 AC1 and the re-run running makes the snapshot due every cycle', S.readRepo(SLUG, root).running, true);
 }
+{
+  // A snapshot that cannot be read (backing off) leaves the 304 to count PRs current: one with a failed check is not.
+  const root = join(T, 'ds1788-failed-304');
+  const w = github([node(1, { contexts: 2, check: 'FAILURE' }), node(2)]);
+  cycleAt(root, w, 0);
+  S.writeRepo(SLUG, { ...S.readRepo(SLUG, root), backoff_until: iso(at(10)) }, root);
+  cycleAt(root, w, 1);
+  const prs = S.readPrs(SLUG, root).prs;
+  t('DS-1788 AC1 a 304 does not count the PR with a failed check as fetched; the others it does',
+    [prs['1'].fetched_at, prs['2'].fetched_at, prs['2'].source], [iso(at(0)), iso(at(1)), 'list 304']);
+}
 
-// ---- DS-1788 AC2: a merge state GitHub answered UNKNOWN is read again at the next cycle -----------------------
+// ---- a merge state GitHub answered UNKNOWN is read again at the next cycle --------------------------------
 {
   const root = join(T, 'ds1788-unknown');
   const w = github([{ ...node(1), mergeStateStatus: 'UNKNOWN', mergeable: 'UNKNOWN' }, node(2)]);

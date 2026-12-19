@@ -16,14 +16,14 @@
 //                                    | { via: 'login', why } } }: who the last cycle read each repo as
 //   <root>/app-tokens.json         the App's installation tokens, mode 0600 (app-token.mjs)
 //   <root>/<slug>/repo.json        { repo, etag, list_at, list_status, list_pending, snapshot_at,
-//                                    snapshot_cost, snapshot_calls, running, unknown, synced_at, page,
+//                                    snapshot_cost, snapshot_calls, running, failed, unknown, synced_at, page,
 //                                    page_successes, snapshot_failures, snapshot_failed_since,
 //                                    snapshot_error, backoff_ms, backoff_until, cadence, cadence_ms,
 //                                    spent, over_budget, base_tip }: base_tip { ref, sha, at, source }
 //                                  the default branch's tip from the last relay push hint; list_pending while a
 //                                  changed list has not been snapshotted; `cadence` why the snapshot is
-//                                  due as often as it is, every cadence_ms ('checks running', 'merge state
-//                                  unknown', 'idle', 'no open PRs' or 'over budget'); `spent` [[at, points]] the GraphQL points
+//                                  due as often as it is, every cadence_ms ('checks running', 'checks failed',
+//                                  'merge state unknown', 'idle', 'no open PRs' or 'over budget'); `spent` [[at, points]] the GraphQL points
 //                                  spent on the repo in the last hour, and over_budget { since, spent,
 //                                  budget } while that is over its budget (mirror.mjs repoBudget); `page` the snapshot's page size
 //                                  where a 5xx or a timeout cut it (mirror.mjs MIN_PAGE), and

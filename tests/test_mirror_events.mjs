@@ -263,7 +263,7 @@ const ok = (...hints) => ({ ok: true, hints, unread: 0 });
   t('AC5 health has no relay note on events', H.mirrorEventsNotes({ root, now: at(14.6) }), []);
 }
 
-// ---- DS-1788 AC2: on events, a stored UNKNOWN merge state is read again at the next cycle --------------------
+// ---- on events, a stored UNKNOWN merge state is read again at the next cycle --------------------
 {
   const { root, w, turn } = setup('unknown', [{ ...node(1), mergeStateStatus: 'UNKNOWN', mergeable: 'UNKNOWN' }, node(2, { head: 'shaB' })]);
   turn(at(0.5), ok(beat(at(0.5))));
