@@ -82,7 +82,7 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   t('a refused Go key is skipped with no time back', j([g.pick, g.skipped[0].at, /has key refused/.test(g.skipped[0].why)]), j([null, null, true]));
 }
 
-// DS-1765 any endpoint provider in the order, by its row's kind, each through its own start gate.
+// Any endpoint provider in the order, by its row's kind, each through its own start gate.
 {
   const unset = await walk(vendorOrderOf(undefined).order, { tp: { why: 'should not be read', kind: 'key', resetsAt: null } });
   t('DS-1765 AC1 no order set walks OpenCode Go then Codex, as before', j([vendorOrderOf(undefined).order, unset.pick?.vendor, unset.skipped]), j([['go', 'codex'], 'go', []]));
@@ -212,7 +212,7 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   t('a written state reads back', j([r.active, r.since, r.skipped.length, r.updated_at]), j(['go', 'a', 1, new Date(NOW).toISOString()]));
 }
 
-// DS-1767 AC7: the machine profile's vendor order takes Token Pass by its kind.
+// The machine profile's vendor order takes Token Pass by its kind.
 t('DS-1767 AC7 a vendor order naming vercel-token-pass is accepted', j(vendorOrderOf('vercel-token-pass, go, codex')), j({ order: ['vercel-token-pass', 'go', 'codex'], problem: null }));
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

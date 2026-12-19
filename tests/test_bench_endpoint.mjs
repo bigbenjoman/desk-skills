@@ -262,6 +262,9 @@ refusedRun('DS-1452 AC1 the row no', () => widgetsConfig('`no`'), /that repo's c
 refusedRun('DS-1452 AC3 a row naming another model', () => widgetsConfig('`glm-5.3 us zero-retention`'),
   /that repo's config §3 opencode-go does not name kimi-k3\.1-pro \(it names glm-5\.3\), so no repo content may be sent to it/);
 refusedRun('DS-1452 AC5 a row span without the mark', () => widgetsConfig('`kimi-k3.1-pro eu`'), /config §3 opencode-go span `kimi-k3\.1-pro eu` has no `zero-retention` mark/);
+const tpRun = run(['--arm', 'tp=vercel-token-pass/zai/glm-5.3', '--out', join(dir, 'out-token-pass-row')]);
+t('a Token Pass arm is refused by the task repo\'s own vercel-token-pass row, before anything runs', `${tpRun.status} ${lines(stubLog).length} ${
+  /arm tp would send task fix from acme\/widgets to Vercel Token Pass, and that repo's config §3 vercel-token-pass/.test(tpRun.stderr)}`, '2 0 true');
 widgetsConfig('`no`');
 r = run(['--arm', 'kimi=kimi/kimi-k3.1-pro', '--out', join(dir, 'out-direct-2')]);
 t('DS-1452 the row `no` does not hold back an arm on another provider', r.status, 0);

@@ -1,0 +1,44 @@
+// A local stand-in for Vercel's AI Gateway, answering each key as tests/fixtures/vercel-token-pass-credits.json
+// records, so no suite's key check reaches Vercel. `keys` maps a case name to the key a file holds,
+// `credits` a case to its credits answer (a case with none is a key Vercel refuses, 401), `standard` the
+// cases that are standard AI Gateway keys (served any model, so their scope check succeeds and is billed),
+// and `served` the models a scoped key is served (any other is the recorded 403).
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+
+export const TPFX = JSON.parse(readFileSync(new URL('./fixtures/vercel-token-pass-credits.json', import.meta.url), 'utf8'));
+const REFUSED = { error: { message: 'Invalid API key', type: 'authentication_error' } };
+const REPLY = { type: 'message', role: 'assistant', content: [{ type: 'text', text: '.' }] };
+
+// The answer to one request.  -> [case name or undefined, status, body]
+export function gatewayAnswer({ keys, credits, standard = [], served = [] }) {
+  return (method, path, auth, model) => {
+    const name = Object.keys(keys).find((k) => auth === `Bearer ${keys[k]}`);
+    if (!name || !credits[name]) return [name, 401, REFUSED];
+    if (method === 'GET' && path === '/v1/credits') return [name, 200, credits[name]];
+    if (method === 'POST' && path === '/v1/messages') {
+      return standard.includes(name) || served.includes(model) ? [name, 200, REPLY] : [name, TPFX.scoped_probe.status, TPFX.scoped_probe.body];
+    }
+    return [name, 404, {}];
+  };
+}
+
+// The stand-in listening on a free local port; `seen` is told each request's case, method and path.
+//   -> { server, url }
+export async function startGateway(opts, seen = () => {}) {
+  const answer = gatewayAnswer(opts);
+  const server = createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      let model = null;
+      try { model = raw ? JSON.parse(raw).model ?? null : null; } catch { /* not JSON */ }
+      const [name, status, body] = answer(req.method, req.url, req.headers.authorization, model);
+      seen({ name, method: req.method, path: req.url });
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(body));
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return { server, url: `http://127.0.0.1:${server.address().port}` };
+}

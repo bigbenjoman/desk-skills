@@ -5,7 +5,7 @@
 // a throwaway HOME, DESK_HOME, DESK_CONFIG_ROOT, DESK_LOCK_DIR and DESK_USAGE_DIR, with fake claude and
 // codex binaries the account check calls. The c and r keys run desk-env subscription default, undo and
 // remove desk-env's logins commands. Drawn at 126 columns under NO_COLOR. One check or more per
-// acceptance criterion of DS-472, DS-623, DS-624, DS-1280, DS-1283 and DS-1770, and for DS-625's drawn
+// acceptance criterion of DS-472, DS-623, DS-624, DS-1280 and DS-1283, and for DS-625's drawn
 // states. A Vercel Token Pass row's credit comes from a local stand-in gateway; nothing reaches Vercel.
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -768,24 +768,13 @@ t('DS-1283 AC6 an unreadable list: the current model alone, benched and ✓, the
 t('DS-1283 AC6 and the menu says the list could not be read', menuOf(f).some((l) => l.includes("Could not read OpenCode's model list, so only this one is listed.")), true);
 M2.done();
 
-// ---- DS-1770: a Vercel Token Pass subscription is a row of its own, its credit read from Vercel as Usage
+// ---- a Vercel Token Pass subscription is a row of its own, its credit read from Vercel as Usage
 // opens. Vercel is a local stand-in gateway (DESK_TEST_VERCEL_GATEWAY_URL, read under this test HOME)
 // answering the credits read as fixtures/vercel-token-pass-credits.json records, by the key the file holds.
-const TPFX = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'vercel-token-pass-credits.json'), 'utf8'));
+const { TPFX, startGateway } = await import('./vercel-gateway.mjs');
 const TPKEYS = { active: ['tp', 'active', 'key'].join('-'), unread: ['tp', 'unread', 'key'].join('-'), nopass: ['tp', 'nopass', 'key'].join('-'), invalid: ['tp', 'invalid', 'key'].join('-') };
-const CREDITS = { active: TPFX.active, unread: TPFX.remaining_null, nopass: TPFX.no_token_pass };
-const { createServer } = await import('node:http');
-const gateway = createServer((req, res) => {
-  req.resume();
-  req.on('end', () => {
-    const name = Object.keys(CREDITS).find((k) => req.headers.authorization === `Bearer ${TPKEYS[k]}`);
-    const [status, body] = !name ? [401, { error: { message: 'Invalid API key', type: 'authentication_error' } }] : req.url === '/v1/credits' ? [200, CREDITS[name]] : [404, {}];
-    res.writeHead(status, { 'content-type': 'application/json' });
-    res.end(JSON.stringify(body));
-  });
-});
-await new Promise((r) => gateway.listen(0, '127.0.0.1', r));
-process.env.DESK_TEST_VERCEL_GATEWAY_URL = `http://127.0.0.1:${gateway.address().port}`;
+const { server: gateway, url: gatewayUrl } = await startGateway({ keys: TPKEYS, credits: { active: TPFX.active, unread: TPFX.remaining_null, nopass: TPFX.no_token_pass } });
+process.env.DESK_TEST_VERCEL_GATEWAY_URL = gatewayUrl;
 const TP_KEY = join(H, '.config', 'desk', 'vercel-token-pass-logins', 'studia.key');
 mkdirSync(dirname(TP_KEY), { recursive: true });
 const tpKey = (k) => writeFileSync(TP_KEY, `${TPKEYS[k]}\n`, { mode: 0o600 });

@@ -323,7 +323,7 @@ t('DS-1281 AC3 each window names its reset', (rowOf(f, 'work-kimi')?.slice(79).m
 t('DS-1281 AC3 with the number the panel gave it', rowOf(f, 'work-kimi')?.slice(2, 5).trim(), goN);
 t('DS-1281 AC3 selected, and the footer says it is added', `${rowOf(f, 'work-kimi')?.[0]} ${has(f, 'work-kimi is added, unused for coding and reviews.')}`, '› true');
 t('DS-1281 AC3 the wait is over', has(f, 'Add #'), false);
-t('DS-1281 AC3 the line says how to code with it', hasWrapped(f, `To code with it, give it a benched model (desk-env subscription model ${goN} <model>), then press c on it.`), true);
+t('DS-1281 AC3 the line says how to code with it', hasWrapped(f, `To code with it, give it a benched model desk-env subscription model ${goN} <model>, then press c on it.`), true);
 // A name differing only in case is refused: on a case-insensitive disk it is the same key file.
 await G.press('a', '3', ...'Work-Kimi', '\r');
 t('DS-1281 a name differing only in case is refused', `${has(G.frame(), 'There is already an OpenCode Go subscription named work-kimi. Choose another name.')} ${has(G.frame(), 'Add #')}`, 'true false');
@@ -364,34 +364,21 @@ t('DS-1281 and the keys say a name is typed', f.at(-1), 'type a name · enter ad
 await G.press(ESC);
 G.done();
 
-// ---- DS-1770: kind 4 adds a Vercel Token Pass subscription once Vercel takes its key as a Token
+// ---- kind 4 adds a Vercel Token Pass subscription once Vercel takes its key as a Token
 // Pass-scoped one with a pass active. Vercel is a local stand-in gateway (DESK_TEST_VERCEL_GATEWAY_URL,
 // read under this test HOME by desk-q and by desk-env alike), answering each key as
 // fixtures/vercel-token-pass-credits.json records: 401 for a key it refuses, token_pass null for a team
 // with no Token Pass, and the active pass's credit for a scoped key, whose scope check is the 403 recorded.
-const TPFX = JSON.parse(readFileSync(new URL('./fixtures/vercel-token-pass-credits.json', import.meta.url), 'utf8'));
+const { TPFX, startGateway } = await import('./vercel-gateway.mjs');
 const TPKEYS = { scoped: ['tp', 'scoped', 'key'].join('-'), nopass: ['tp', 'nopass', 'key'].join('-'), invalid: ['tp', 'invalid', 'key'].join('-'),
   standard: ['tp', 'standard', 'key'].join('-'), standard2: ['tp', 'standard', 'key', '2'].join('-') };
 // The scope checks the gateway served, per key: a standard key's is an inference Vercel bills, answered
 // 200 with a one-token reply (checkTokenPassKey reads only that it succeeded).
 const probes = {};
-const { createServer } = await import('node:http');
-const gateway = createServer((req, res) => {
-  req.resume();
-  req.on('end', () => {
-    const name = Object.keys(TPKEYS).find((k) => req.headers.authorization === `Bearer ${TPKEYS[k]}`);
-    if (name && req.method === 'POST' && req.url === '/v1/messages') probes[name] = (probes[name] ?? 0) + 1;
-    const standard = name === 'standard' || name === 'standard2';
-    const [status, body] = !name || name === 'invalid' ? [401, { error: { message: 'Invalid API key', type: 'authentication_error' } }]
-      : req.method === 'GET' && req.url === '/v1/credits' ? [200, name === 'nopass' ? TPFX.no_token_pass : TPFX.active]
-        : req.method === 'POST' && req.url === '/v1/messages' && standard ? [200, { type: 'message', role: 'assistant', content: [{ type: 'text', text: '.' }] }]
-          : req.method === 'POST' && req.url === '/v1/messages' ? [TPFX.scoped_probe.status, TPFX.scoped_probe.body] : [404, {}];
-    res.writeHead(status, { 'content-type': 'application/json' });
-    res.end(JSON.stringify(body));
-  });
-});
-await new Promise((r) => gateway.listen(0, '127.0.0.1', r));
-process.env.DESK_TEST_VERCEL_GATEWAY_URL = `http://127.0.0.1:${gateway.address().port}`;
+const { server: gateway, url: gatewayUrl } = await startGateway({ keys: TPKEYS, standard: ['standard', 'standard2'],
+  credits: { scoped: TPFX.active, nopass: TPFX.no_token_pass, standard: TPFX.active, standard2: TPFX.active } },
+({ name, method, path }) => { if (name && method === 'POST' && path === '/v1/messages') probes[name] = (probes[name] ?? 0) + 1; });
+process.env.DESK_TEST_VERCEL_GATEWAY_URL = gatewayUrl;
 const TP_KEY = join(H, '.config', 'desk', 'vercel-token-pass-logins', 'studia.key');
 {
 const P = open();
@@ -416,21 +403,21 @@ t('DS-1770 the keys while its key is awaited', f.at(-1), '1 2 3 4 choose a kind 
 await P.press('y');
 t('DS-1770 y copies the path', P.copied.at(-1), '~/.config/desk/vercel-token-pass-logins/studia.key');
 
-// ---- DS-1770 AC3: a key Vercel refuses: the panel says it is not valid, and nothing is added
+// ---- a key Vercel refuses: the panel says it is not valid, and nothing is added
 writeFileSync(TP_KEY, `${TPKEYS.invalid}\n`, { mode: 0o600 });
 f = await P.until((x) => has(x, '◆ key refused'));
 t('DS-1770 AC3 the row reads key refused', f.find((l) => l.includes('◆ key refused'))?.includes("◆ key refused: desk won't use it"), true);
 t('DS-1770 AC3 the panel says the key is not valid, and stays open', `${hasWrapped(f, 'Vercel refused the key (401: the key is not valid). Save a new one in the file.')} ${has(f, `Add #${tpN} Vercel Token Pass (studia)`)}`, 'true true');
 t('DS-1770 AC3 nothing is added', subsText().includes('studia'), false);
 
-// ---- DS-1770 AC4: a key for a team with no active Token Pass: the panel says so, and nothing is added
+// ---- a key for a team with no active Token Pass: the panel says so, and nothing is added
 writeFileSync(TP_KEY, `${TPKEYS.nopass}\n`, { mode: 0o600 });
 f = await P.until((x) => has(x, '◆ no Token Pass'));
 t('DS-1770 AC4 the row reads no Token Pass', f.find((l) => l.includes('◆ no Token Pass'))?.includes("◆ no Token Pass: desk won't use it"), true);
 t('DS-1770 AC4 the panel says the team has no Token Pass', hasWrapped(f, 'Vercel refused the key (the team has no active Token Pass). Save a new one in the file.'), true);
 t('DS-1770 AC4 nothing is added', subsText().includes('studia'), false);
 
-// ---- DS-1770: a standard AI Gateway key is refused once, and its billed scope check is not sent again
+// ---- a standard AI Gateway key is refused once, and its billed scope check is not sent again
 // every tick (50 ms here) while the file holds it; a new key in the file is checked.
 writeFileSync(TP_KEY, `${TPKEYS.standard}\n`, { mode: 0o600 });
 f = await P.until((x) => hasWrapped(x, 'this is a standard AI Gateway key'));
@@ -443,7 +430,7 @@ await sleep(600);
 t('DS-1770 a new key in the file is checked, once', `${probes.standard} ${probes.standard2}`, '1 1');
 t('DS-1770 nothing is added for a standard key', subsText().includes('studia'), false);
 
-// ---- DS-1770 AC2: a Token Pass-scoped key: the subscription is added and its row shows its credit
+// ---- a Token Pass-scoped key: the subscription is added and its row shows its credit
 writeFileSync(TP_KEY, `${TPKEYS.scoped}\n`, { mode: 0o600 });
 f = await P.until((x) => has(x, 'studia is added'));
 t('DS-1770 AC2 the file lists it', /^\| `vercel-token-pass` \| `studia` \|/m.test(subsText()), true);

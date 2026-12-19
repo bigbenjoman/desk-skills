@@ -6,7 +6,6 @@
 // gateway named by DESK_TEST_VERCEL_GATEWAY_URL under a scratch HOME. Nothing reaches Vercel.
 import { execFile } from 'node:child_process';
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
@@ -28,17 +27,13 @@ const keyFile = (name, key) => { const f = join(CFG, `${name}.key`); writeFileSy
 const KEYS = Object.fromEntries(['scoped', 'invalid', 'nopass', 'standard', 'unread', 'docs'].map((k) => [k, ['tp', k, 'key'].join('-')]));
 const sub = (name) => ({ dir: keyFile(name, KEYS[name]), folder: `~/.config/desk/${name}.key` });
 
-// The stand-in gateway: each key answers as the fixture records for its case.
-const CREDITS = { scoped: FX.active, nopass: FX.no_token_pass, standard: FX.active, unread: FX.remaining_null, docs: FX.documented };
-// A scoped key is served Token Pass's featured models only; a standard key is served any model.
+// The stand-in gateway (vercel-gateway.mjs): each key answers as the fixture records for its case. A scoped
+// key is served Token Pass's featured models only; a standard key is served any model.
 const SERVED = (await import(join(BIN, 'endpoint-subscriptions.mjs'))).VERCEL_TOKEN_PASS.models;
-function answer(method, path, auth, model) {
-  const name = Object.keys(KEYS).find((k) => auth === `Bearer ${KEYS[k]}`);
-  if (!name || name === 'invalid') return [401, { error: { message: 'Invalid API key', type: 'authentication_error' } }];
-  if (method === 'GET' && path === '/v1/credits') return [200, CREDITS[name]];
-  if (method === 'POST' && path === '/v1/messages') return name === 'standard' || SERVED.includes(model) ? [200, { type: 'message', content: [] }] : [FX.scoped_probe.status, FX.scoped_probe.body];
-  return [404, {}];
-}
+const GW = { keys: KEYS, standard: ['standard'], served: SERVED,
+  credits: { scoped: FX.active, nopass: FX.no_token_pass, standard: FX.active, unread: FX.remaining_null, docs: FX.documented } };
+const { gatewayAnswer, startGateway } = await import('./vercel-gateway.mjs');
+const answer = (...a) => gatewayAnswer(GW)(...a).slice(1);
 const asked = [];
 const fakeFetch = async (url, o = {}) => {
   const u = new URL(url);
@@ -90,20 +85,11 @@ const report = Q.reportLines({ subs: [], snapshots: Q.readSnapshots(SNAP), billi
 t('the report names only the Token Pass rows with no reading as failed', [report.includes('vercel-token-pass scoped:'), report.includes('vercel-token-pass invalid: Vercel answered 401')], [false, true]);
 
 // ---- desk-env subscription, against a stand-in gateway
-const server = createServer((req, res) => {
-  let raw = '';
-  req.on('data', (c) => { raw += c; });
-  req.on('end', () => {
-    let model = null;
-    try { model = raw ? JSON.parse(raw).model : null; } catch { /* not JSON */ }
-    const [status, body] = answer(req.method, req.url, req.headers.authorization, model);
-    res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); });
-});
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const { server, url: gatewayUrl } = await startGateway(GW);
 const SUBS = join(T, 'subscriptions.md');
 writeFileSync(SUBS, '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `claude` | `default` | `~/.claude` | `default` |\n');
 const ENV = { ...process.env, HOME: H, DESK_CONFIG_ROOT: CFG, DESK_SUBSCRIPTIONS: SUBS, DESK_MACHINE: join(T, 'no-machine.md'), DESK_USAGE_DIR: join(T, 'usage'),
-  DESK_TEST_VERCEL_GATEWAY_URL: `http://127.0.0.1:${server.address().port}` };
+  DESK_TEST_VERCEL_GATEWAY_URL: gatewayUrl };
 for (const k of ['DESK_SUBSCRIPTION', 'DESK_CONFIG', 'DESK_TEST_ENDPOINT_SUBSCRIPTIONS', 'CLAUDE_CONFIG_DIR']) delete ENV[k];
 const run = (...args) => new Promise((done) => execFile('node', [join(BIN, 'desk-env-cli.mjs'), 'subscription', ...args], { cwd: T, env: ENV, encoding: 'utf8' },
   (e, out, err) => done({ code: e ? e.code : 0, out: out.trim(), err: err.trim() })));
@@ -138,7 +124,7 @@ t('a model that is not one of them is refused', [other.code !== 0, other.err.inc
 t('AC7 the current one is marked', (await run('models', '3')).out.includes('vercel-token-pass/moonshotai/kimi-k3.1-pro  not benched  (#3 vercel-token-pass studia codes with it)'), true);
 server.close();
 
-// DS-1767: the start gate reads the credit, and only a credit-used-up 403 is a limit.
+// The start gate reads the credit, and only a credit-used-up 403 is a limit.
 const GU = await import(join(BIN, 'go-usage.mjs'));
 const P = await import(join(BIN, 'endpoint-proxy.mjs'));
 const read = (answer) => async () => ({ state: 'accepted', credit: TP.parseCredits(FX[answer]).credit, at: NOW });
@@ -153,6 +139,10 @@ t('DS-1767 a balance Vercel cannot read is held as at its limit', (await TP.toke
   'unreadable, so held as at its limit (the Vercel Token Pass credit is unknown: Vercel cannot read the balance now)');
 t('DS-1767 a refused key is a key failure, not a limit', await TP.tokenPassGate({}, { check: async () => ({ state: 'refused', why: 'Vercel answered 401: the key is not valid' }) }),
   { why: 'key refused (Vercel answered 401: the key is not valid)', kind: 'key', resetsAt: null });
+const viaGateway = (s, o) => TP.checkTokenPassKey(s, { fetch: fakeFetch, url: 'https://gateway.test', ...o });
+const swapped = await TP.tokenPassGate(sub('standard'), { check: viaGateway });
+t('a standard key put in a Token Pass key file after the add is refused at the start gate', [swapped.kind, swapped.why.includes('standard AI Gateway key')], ['key', true]);
+t('a scoped key passes the start gate\'s scope check', (await TP.tokenPassGate(sub('scoped'), { check: viaGateway })).kind === 'key', false);
 const tpRow = { tool: 'vercel-token-pass', name: 'studia', dir: join(CFG, 'scoped.key'), model: 'vercel-token-pass/zai/glm-5.3', n: 3 };
 const gate = await GU.goStartGate(tpRow, { subs: [tpRow], checkTokenPass: read('exhausted'), check: () => { throw new Error('a Token Pass key went to OpenCode'); } });
 t('DS-1767 AC2 the pass\'s start gate holds a Token Pass subscription on its credit', [gate.kind, gate.resetsAt, gate.sub.n], ['limit', RESET, 3]);

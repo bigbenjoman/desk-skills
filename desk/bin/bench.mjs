@@ -63,10 +63,11 @@ import { FILE_SAFE, USD, claudeArgs, readRun, readTasks } from './skill-eval.mjs
 import { logTokens } from './worker-cost.mjs';
 import { runItem } from './baseline.mjs';
 import { nearestDir, takesFiles } from './test-scope.mjs';
-import { HOME, goModelWhy, lockDir, otherRepoEnv, parseConfigFile, repoConfigDir, slugOf } from './desk-env.mjs';
+import { HOME, endpointModelWhy, lockDir, otherRepoEnv, parseConfigFile, repoConfigDir, slugOf } from './desk-env.mjs';
 import * as Q from './bench-quota.mjs';
 import { loadPlans, notComparable, SCORED } from './bench-report.mjs';
 import { endpointArms, providersPath } from './bench-endpoint.mjs';
+import { endpointRow, isEndpointKind } from './endpoint-subscriptions.mjs';
 import { seededRandom } from './seeded-random.mjs';
 import { tallyChecks, UNFINISHED } from './bench-checks.mjs';
 
@@ -478,9 +479,10 @@ export function runBench(opts, log = () => {}) {
     if (!repos.has(t.repo)) repos.set(t.repo, readRepo(t.repo));
     const { orphans } = testRuns(repos.get(t.repo).items, runFiles(t));
     if (orphans.length) throw new Error(`task ${t.id}: no §4 Unit tests item covers ${orphans.join(', ')}`);
-    for (const arm of opts.arms.filter((a) => Q.armVendor(a) === Q.GO)) {
-      const why = goModelWhy(arm.model, parseConfigFile(repos.get(t.repo).config));
-      if (why) throw new Error(`refusing to start: arm ${arm.name} would send task ${t.id} from ${t.repo} to OpenCode Go, and that repo's ${why}`);
+    for (const arm of opts.arms.filter((a) => isEndpointKind(Q.armVendor(a)))) {
+      const kind = Q.armVendor(arm);
+      const why = endpointModelWhy(kind, arm.model, parseConfigFile(repos.get(t.repo).config));
+      if (why) throw new Error(`refusing to start: arm ${arm.name} would send task ${t.id} from ${t.repo} to ${endpointRow(kind).label}, and that repo's ${why}`);
     }
   }
   const arms = endpointArms(opts.arms, resolve(opts.providers ?? providersPath()));

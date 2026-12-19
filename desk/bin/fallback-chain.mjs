@@ -46,7 +46,8 @@ const recent = (st, now) => { const at = Date.parse(st?.updated_at ?? ''); retur
 function goGate(sub, now, read) {
   const k = L.readKey(sub.dir);
   if (k.why) return { why: `no key desk can use: ${k.why}`, kind: 'key', resetsAt: null };
-  // Another endpoint provider has no windows desk reads yet: its key file is its gate, as goStartGate reads it.
+  // Another endpoint provider has no windows desk reads: this snapshot reads files only, so its key file
+  // is all it judges here. The pass's own walk (goStartGate) also holds a Token Pass row on its credit.
   if (sub.tool !== L.GO) return { why: null, kind: null, resetsAt: null };
   let limit;
   try { limit = read.goLimit(sub); } catch (e) { limit = { why: e.message }; }

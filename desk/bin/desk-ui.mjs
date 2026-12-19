@@ -1125,11 +1125,15 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const checked = logins && new Map(logins.map((l) => [Q.checkKey(l.tool, l.configDir), l]));
     const use = new Map(Q.subscriptionUsageJson(all, { now: clock(), checked }).map(({ n, ...u }) => [n, u]));
     // A Claude or Codex login whose folder is gone has no usage row, and desk cannot use it. An endpoint
-    // subscription with no usage row (a kind desk-q does not read yet) is not signed out: it has its PLAN
-    // and MODEL words, and a Token Pass one its credit (desk-env's `credit`) in place of the Month window,
-    // with no 5 hour or 7 day window.
-    const endpoint = (s) => ({ unusable: null, plan_label: planLabel(s.kind, s.plan), model_label: s.model ? withoutProvider(s.kind, s.model) : 'not set',
-      reading: s.credit ? { none: ['five_hour', 'seven_day'], why: s.credit.why ?? null, five_hour: null, seven_day: null, monthly: null } : null });
+    // subscription missing from this read's usage rows is not signed out: it has its PLAN and MODEL words,
+    // and a Token Pass one its credit (desk-env's `credit`) in place of the Month window, with no 5 hour or
+    // 7 day window, shaped as desk-q's own credit rows are (desk-q-endpoints.mjs creditJson).
+    const EP = await import('./desk-q-endpoints.mjs');
+    const endpoint = (s) => {
+      const json = { unusable: null, plan_label: planLabel(s.kind, s.plan), model_label: s.model ? withoutProvider(s.kind, s.model) : 'not set', reading: null };
+      return !s.credit ? json : EP.creditJson({ tool: s.kind, model: s.model },
+        { ...json, reading: { none: ['five_hour', 'seven_day', 'monthly'], why: s.credit.why ?? null, five_hour: null, seven_day: null, monthly: null } });
+    };
     const gone = (s) => ({ reading: null, workers: null, limit: null, model_label: 'n/a',
       ...(isEndpointKind(s.kind) ? endpoint(s) : { plan_label: s.kind === 'codex' ? 'Codex' : 'Claude', unusable: { label: 'Signed out', why: 'is signed out' } }) });
     const rows = json.subscriptions.map((s) => ({ ...s, ...(use.get(s.n) ?? gone(s)) }));

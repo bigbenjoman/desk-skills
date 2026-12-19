@@ -13,8 +13,8 @@
 // DESK_TEST_VERCEL_GATEWAY_URL names another gateway (a test's), read only under a test HOME, so a
 // key is never sent anywhere else.
 //
-// `node token-pass-usage.mjs credit <key file>` prints one key check (no scope check) as one JSON
-// line, so a synchronous caller (the bench guard) can wait on it in a child process.
+// `node token-pass-usage.mjs credit <key file>` prints one key check, the scope check included, as one
+// JSON line, so a synchronous caller (the bench guard) can wait on it in a child process.
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { fetchCode, readBearerKey } from './logins.mjs';
@@ -122,10 +122,13 @@ export function creditWhy(c, reserve = CREDIT_RESERVE_USD) {
 
 // The start gate's reading of Token Pass subscription `sub`, as go-usage.mjs goStartGate returns it:
 // its key refused or missing (`kind` 'key'), or its credit under the reserve or not readable ('limit'),
-// held until the credit resets (`resetsAt`, epoch seconds, or null where not known).
+// held until the credit resets (`resetsAt`, epoch seconds, or null where not known). The key's scope is
+// checked at every start, not only when it was added: the credits read cannot tell a standard key from
+// a scoped one, and a key file rewritten since with a standard key would bill the team's AI Gateway
+// balance. A scoped key's scope check spends nothing.
 //   -> { why, kind, resetsAt }
 export async function tokenPassGate(sub, { check = checkTokenPassKey } = {}) {
-  const c = await check(sub);
+  const c = await check(sub, { scope: true });
   if (c.state === 'refused') return { why: `key refused (${c.why})`, kind: 'key', resetsAt: null };
   if (c.state === 'missing') return { why: `no key (${c.why})`, kind: 'key', resetsAt: null };
   const why = creditWhy(c);
@@ -150,5 +153,5 @@ const isMain = (() => {
 if (isMain) {
   const [cmd, file] = process.argv.slice(2);
   if (cmd !== 'credit' || !file) { console.error('usage: node token-pass-usage.mjs credit <key file>'); process.exit(2); }
-  console.log(JSON.stringify(await checkTokenPassKey({ dir: file })));
+  console.log(JSON.stringify(await checkTokenPassKey({ dir: file }, { scope: true })));
 }

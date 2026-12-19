@@ -111,7 +111,7 @@ const unreported = ranOn({ finder: null, refuter: 'gpt-6.1-sol' })
 t('DS-1451 AC2 null where codex reported no model is accepted and named in no heading', [refused(unreported), heading(unreported).includes('· ran gpt-6.1-sol'), heading(unreported).includes('null')].join(), 'accepted,true,false')
 t('DS-1278 AC6 with the codex lever off (no codex settings recorded) none is required', refused(base()), 'accepted')
 // DS-1279 AC1: a Claude or Go reviewer's cold-read seat is same-vendor, read the diff, and names its subscription.
-// DS-1765 AC5: as does a review on any endpoint provider's subscription, by the provider's label.
+// As does a review on any endpoint provider's subscription, by the provider's label.
 for (const [vendor, sub] of [['claude', '#2 Claude Ultra'], ['opencode-go', '#7 OpenCode Go Plus'], [TP_KIND, `#8 ${TP_LABEL} Pro`]]) {
   const byOther = base({ seats: [seat('correctness'), seat('codex', vendor)], codex: { finder: 'opus:medium', refuter: 'opus:low', subscription: sub } })
   t(`DS-1279 AC1 a ${vendor} reviewer's verdict is same-vendor and says it read the diff, naming its subscription`,

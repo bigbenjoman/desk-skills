@@ -515,7 +515,7 @@ t('DS-1452 AC4 drift names the refused span of a set row, whichever span it is',
 t('DS-1452 AC5 drift names a span without the mark', drift(conf({ perms: { 'opencode-go': 'kimi-k3.1-pro eu' } })).out.includes('span `kimi-k3.1-pro eu` has no `zero-retention` mark'), true);
 t('DS-1452 AC2 a row of good spans is no drift', drift(conf({ perms: { 'opencode-go': 'kimi-k3.1-pro eu zero-retention` `glm-5.3 us zero-retention' } })).out, 'no drift');
 t('DS-1452 AC1 the row at no is no drift', drift(conf({ perms: { 'opencode-go': 'no' } })).out, 'no drift');
-// DS-1767: §3 vercel-token-pass takes the gateway's model ids, slashes and all; opencode-go still takes one word.
+// §3 vercel-token-pass takes the gateway's model ids, slashes and all; opencode-go still takes one word.
 const tpParse = (...items) => { const r = parseRow(ROWS.find((e) => e.id === 'vercel-token-pass'), items); return r.error ?? JSON.stringify(r.value); };
 t('DS-1767 a Token Pass span names a gateway model id, with or without its vercel-token-pass/', tpParse('zai/glm-5.3 us zero-retention', 'vercel-token-pass/moonshotai/kimi-k3.1-pro EU zero-retention'),
   '[{"model":"zai/glm-5.3","region":"us"},{"model":"moonshotai/kimi-k3.1-pro","region":"eu"}]');

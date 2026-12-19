@@ -65,14 +65,16 @@ export function workerEndpoint(model, { providers = providersPath(), keyFile = n
 // A worker on endpoint subscription `keyFile` (the repo's coding subscription, which a person chose for
 // the model), whose kind must serve the model. On OpenCode Go it needs the model's bench result for its
 // monthly limit, not a passing bench row, and its room is that subscription's own reading (go-usage.mjs),
-// not the model's across every key. Another kind has no allowance desk reads yet: its spend goes to the
-// ledger under `<kind>:<model>`, with no limit.
+// not the model's across every key. Another kind has no allowance desk reads: its spend goes to the
+// ledger with no limit, Token Pass's under the one account the bench records it on too
+// (bench-quota.mjs accountFor), any other kind's under `<kind>:<model>`.
 //   -> { account, limit, sub } | { why }
 export function subscriptionAccount(model, keyFile, { rows = null, results, plansOf = loadPlans, subs = null } = {}) {
   const kind = armVendor({ model });
   const sub = (subs ?? endpointSubscriptions()).find((s) => s.dir === resolve(keyFile));
   if (!sub) return { why: `no ${KIND_LABEL[kind] ?? kind} subscription reads the key file ${keyFile}` };
   if (!servesModel(sub.tool, model)) return { why: `${model} is not ${aKind(sub.tool)} model, so ${subTitle(sub)}'s key is not sent to ${kind}` };
+  if (sub.tool === VERCEL_TOKEN_PASS.kind) return { account: { ...accountFor(sub.tool), model }, limit: null, sub: { ...sub, model } };
   if (sub.tool !== GO) return { account: { vendor: sub.tool, label: KIND_LABEL[sub.tool], model, key: `${sub.tool}:${model}`, name: `${KIND_LABEL[sub.tool]} model ${model}` }, limit: null, sub: { ...sub, model } };
   const l = subscriptionLimit({ ...sub, model }, { rows: rows ?? readResults(results), plansOf });
   if (l.why) return { why: `the allowance of ${subTitle(sub)} cannot be read: ${l.why}` };

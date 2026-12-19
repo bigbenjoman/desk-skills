@@ -1510,7 +1510,8 @@ function endpointModels(kind, parsed) {
 }
 // Why a start on `model` of endpoint subscription kind `kind` (with or without its `<kind>/`) may not
 // run under that kind's §3 row of `parsed`, or null where the row names it. A kind the config schema
-// declares no row for (any but opencode-go) and the config leaves out is refused naming the row to add.
+// declares no row for (a row added to the provider table before its §3 row) and the config leaves out
+// is refused naming the row to add.
 export function endpointModelWhy(kind, model, parsed = parseConfig()) {
   const name = withoutProvider(kind, model);
   const label = endpointRow(kind)?.label ?? kind;

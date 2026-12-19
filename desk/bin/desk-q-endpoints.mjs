@@ -58,14 +58,14 @@ const creditLeft = (credit) => (credit.remaining == null ? 'credit unknown' : `$
 // A credit row's newest key check (`x.credit`, token-pass-usage.mjs checkTokenPassKey) as its windows'
 // one cell: the dollars left and the day it resets, "$145.16 left · resets 17 Jan"; unknown, never $0,
 // where Vercel cannot read the balance; no data before its first check. `refused` is why desk won't use
-// it, taking the WORKERS cell too, as a login desk won't use does: a missing key file, which the start
-// gate refuses. A key Vercel refuses says so and keeps its WORKERS cell, as the start gate reads only the
-// key file for this kind (go-usage.mjs goStartGate).
+// it, taking the WORKERS cell too, as a login desk won't use does: a missing key file, or a key Vercel
+// refuses, both of which the start gate refuses (go-usage.mjs goStartGate, token-pass-usage.mjs
+// tokenPassGate).
 //   -> { cells, refused }
 export function creditCells(x) {
   const c = x.credit;
   if (!c) return { cells: [['no data', GREY]], refused: false };
-  if (c.state === 'refused') return { cells: [[savedRefused(c), YOU]], refused: false };
+  if (c.state === 'refused') return { cells: [[savedRefused(c), YOU]], refused: true };
   if (c.state === 'missing') return { cells: [['◆ no key file: desk won\'t use it', YOU]], refused: true };
   if (c.state !== 'accepted') return { cells: [[`credit not read: ${c.why}`, GREY]], refused: false };
   const left = c.credit.remaining;
@@ -106,8 +106,7 @@ function keyFrom(kind) {
 export const codesText = (kind, n) => segText(keyFrom(kind).codes(n));
 // What the line says about coding with subscription #n of endpoint kind `kind` once it is added: nothing
 // for a kind that does not code.
-export const addedCodes = (kind, n) => (!CODES_ON.includes(kind) ? ''
-  : kind === GO ? ` To code with it, give it a benched model (${goModelCommand(n)}), then press c on it.` : codesText(kind, n));
+export const addedCodes = (kind, n) => (!CODES_ON.includes(kind) ? '' : codesText(kind, n));
 // A wall-clock time with its seconds, as "Last checked" says it.
 const clockSecs = (t) => new Date(t).toTimeString().slice(0, 8);
 // How to give the endpoint subscription being added its key, and what the last key check found.

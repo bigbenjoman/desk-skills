@@ -1094,7 +1094,7 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   us({ tickets: { O: { key: 'O', state: 'running' } }, holds: [{ key: 'O', limit, was: null, login: other }], claudeStill: true }, { 'move-login': (a) => { ontoStill.push(a.key); return 'x'; } });
   t('DS-1724 nothing moves onto the repo login while the record says Claude\'s limit stands', j(ontoStill), '[]');
 
-  // DS-1767: a Token Pass worker paused on its credit limit is that subscription's limit, not Claude's.
+  // A Token Pass worker paused on its credit limit is that subscription's limit, not Claude's.
   const credit = { kind: 'limit', type: 'credit:vercel-token-pass', resetsAt: Math.floor(NOW / 1000) + 86400, resumed: false };
   const onTp = { key: 'P', state: 'running', login: { name: 'own', config_dir: repo.dir, go: { name: 'studia', model: 'vercel-token-pass/zai/glm-5.3' } } };
   const tpHold = [{ key: 'P', limit: credit, was: null, login: repo }];
