@@ -140,7 +140,7 @@ function failed(ran, t, repo, signin = '') {
   if (/^no (?:token|email) for /m.test(err)) return { state: 'auth', text: `desk-jira has no Jira sign-in for ${repo.name}. Run /desk-setup to add one.` };
   if (/^no Jira site for |^Tracker is none for /m.test(err)) return asNone(t, repo);
   if (REFUSED.test(err)) return { state: 'error', text: `Jira has no ${t.key}, or ${repo.name}'s Jira sign-in can't see it.` };
-  return { state: 'error', text: `Jira isn't answering, so ${t.key} can't be read. Try Refresh in a minute.` };
+  return { state: 'error', text: `Jira isn't answering, so ${t.key} can't be read. Try again in a minute.` };
 }
 
 // A user's, status's or option's name; a custom priority field's option is a `value`.
