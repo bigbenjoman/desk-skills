@@ -12,11 +12,17 @@
 const PASS_HEAD = /^== (\S+Z) pass:/;
 const WHY_IDLE = /^why idle: \d+ eligible ticket\(s\) spawned nothing — (.*)$/;
 
+// A pass hold (pass/report.mjs holdOf) that keeps every spawn from starting, a cloud session's and a fix
+// try's included: the maintenance window, or a usage limit (pass/shared.mjs usageHeldText), never the
+// usage pace, which lets fix tries start, nor a timed spawn hold, which holds no cloud session.
+export const EVERY_SPAWN = { maintenance: /^the maintenance window holds every spawn/, usage: /holds every spawn and resume, until it lifts/ };
+
 // The holds a pass's words name, each as [its words, at their start, and the hold's name].
 export const PASS_HOLDS = [
   [/^a timed spawn hold holds every spawn/, 'a timed spawn hold'],
-  [/^the maintenance window holds every spawn/, 'the maintenance window'],
-  [/^the usage limit was met this pass|holds every spawn and resume, until it lifts/, 'a usage limit'],
+  [EVERY_SPAWN.maintenance, 'the maintenance window'],
+  [EVERY_SPAWN.usage, 'a usage limit'],
+  [/^the usage limit was met this pass/, 'a usage limit'],
   [/^no login could start a new session/, 'no login to start a session on'],
   [/^the machine budget: /, 'the machine\'s worker cap'],
   [/^the repo's shared cap: /, 'the repo\'s worker cap'],

@@ -88,7 +88,7 @@ import {
 } from './findings-log.mjs';
 import { handCapRefused } from './hand-cap.mjs';
 import { tailText } from './harvest.mjs';
-import { passesHeld } from './promise-holds.mjs';
+import { EVERY_SPAWN, passesHeld } from './promise-holds.mjs';
 import {
   attachArchive,
   everyTicket,
@@ -585,11 +585,6 @@ export function notGreen(c, pr, perm) {
 
 // A named batch's own log: its name is the first group.
 const BATCH_LOG = new RegExp(`[/\\\\]${BATCHES_DIR}[/\\\\]([^/\\\\]+)[/\\\\][^/\\\\]+$`);
-
-// A pass hold (pass/report.mjs holdOf) that keeps every spawn from starting, a cloud session's and a fix
-// try's included: the maintenance window, or a usage limit (pass/shared.mjs usageHeldText), never the
-// usage pace, which lets fix tries start, nor a timed spawn hold, which holds no cloud session.
-const EVERY_SPAWN = { maintenance: /^the maintenance window holds every spawn/, usage: /holds every spawn and resume, until it lifts/ };
 
 // The words for a hold set on purpose that keeps ticket `key`'s owed spawn from starting in batch queue
 // `q`, else null: the ticket is held there (batch-state.mjs isHeld), or the batch's last pass was held by
