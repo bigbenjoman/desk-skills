@@ -24,11 +24,12 @@
 // Each cycle (a minute), for each repo: one conditional read of its open-PR list, which GitHub answers
 // 304 when nothing changed and does not count; then, when due, one snapshot, the batched GraphQL query
 // for every open PR, 100 to a page. A snapshot is due on the daemon's first cycle (it reconciles the
-// repo: no read is fresh until then), every cycle while any PR has a check running, when the list read
+// repo: no read is fresh until then), every cycle while any PR has a check running or a merge state or
+// mergeability GitHub answered UNKNOWN, when the list read
 // says it changed (until a snapshot has read that change), and otherwise every SNAPSHOT_IDLE_MS, or
 // SNAPSHOT_EMPTY_MS for a repo with no open PR. Past the daemon's first snapshot of a repo, a snapshot
 // is light: it reads each PR's own fields and check rollup state, and only the PRs whose head,
-// updatedAt or rollup state moved, or with a check running, have their checks, reviews and review
+// updatedAt or rollup state moved, or with a check running or failed, have their checks, reviews and review
 // threads read again, each at least every FULL_EVERY_MS; a PR's review threads and head check contexts
 // past the snapshot's first page are paged through in the same cycle. Each repo has an hourly budget of GraphQL
 // points (REPO_POINTS_KEY, repoBudget): a repo that spent it in the last hour is snapshotted at most
@@ -39,7 +40,7 @@
 // again for 2, 4, 8, 16, then every 30 minutes (store.mjs snapshotBackoffMs), whatever makes it due. A
 // snapshot that got no HTTP answer at all is tried again the next cycle, with no back-off. A 304 with
 // nothing running and no change waiting for a snapshot counts every
-// stored PR as fetched then. A snapshot that changes any stored PR, or the open set, bumps the repo's
+// stored PR as fetched then, bar one with a failed check or an UNKNOWN merge state. A snapshot that changes any stored PR, or the open set, bumps the repo's
 // sequence number, which wakes waiters. A rate-limit bucket that answered 0 remaining, or refused a read
 // whatever its headers say is left, is not read again until its reset plus a random 0 to 120 seconds. The daemon stays idle, reading nothing, while the machine
 // profile's `github-mirror` row is off, and exits after desk is updated so the service starts the new
@@ -199,18 +200,28 @@ export function prOf(n, more = null, moreChecks = null, moreComments = null) {
 }
 // Whether any of a PR's checks is still queued or running.
 export const running = (pr) => PENDING.has(pr?.checks?.state) || (pr?.checks?.contexts ?? []).some((c) => c.status !== 'COMPLETED');
+// Whether any of a PR's checks failed. A failed check can be re-run, which moves neither the PR's head,
+// its updatedAt nor its open-PR list entry, nor its rollup state while another check stays failed.
+const FAILED = new Set(['FAILURE', 'ERROR', 'CANCELLED', 'TIMED_OUT', 'STARTUP_FAILURE', 'ACTION_REQUIRED']);
+export const failedCheck = (pr) => (pr?.checks?.contexts ?? []).some((c) => FAILED.has(c.conclusion));
+// Whether GitHub answered a PR's merge state or mergeability UNKNOWN, which it does while it computes
+// them: the copy does not hold the value yet.
+export const unknownMerge = (pr) => pr?.merge_state === 'UNKNOWN' || pr?.mergeable === 'UNKNOWN';
+// Whether a stored copy may count as fetched again without being read: neither of the above.
+const settled = (pr) => !failedCheck(pr) && !unknownMerge(pr);
 
 // A stored PR's checks, reviews and review threads are read in full again at least this often, however
 // unchanged the light snapshot finds it: a thread resolved need not move the PR's updatedAt.
 export const FULL_EVERY_MS = 30 * 60 * 1000;
 // Whether `n`, a PR node of the light snapshot, is unchanged from `p`, its stored entry: the same head
-// and updatedAt, the same check rollup state, no check running and every check and thread read.
+// and updatedAt, the same check rollup state, no check running or failed (one may have been re-run), and
+// every check and thread read.
 export function unchanged(p, n) {
   const v = p?.value;
   if (!v || !n) return false;
   const state = n.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? null;
   return v.head_sha === n.headRefOid && v.updated_at === n.updatedAt && (v.checks?.state ?? null) === state
-    && !running(v) && v.checks?.complete !== false && v.threads?.complete !== false;
+    && !running(v) && !failedCheck(v) && v.checks?.complete !== false && v.threads?.complete !== false;
 }
 // An unchanged PR as the light snapshot read it: its own fields from `n`, its checks, reviews, threads
 // and comments as stored in `p`.
@@ -617,15 +628,15 @@ function cycleRepo({ slug, ghRepo }, ctx) {
     delete repo.over_budget;
   }
   const empty = !!had && !Object.keys(had.prs ?? {}).length && !repo.list_pending;
-  repo.cadence = over ? 'over budget' : repo.running ? 'checks running' : empty ? 'no open PRs' : 'idle';
-  repo.cadence_ms = over ? OVER_BUDGET_EVERY_MS : repo.running ? S.CYCLE_MS : empty ? S.SNAPSHOT_EMPTY_MS : S.SNAPSHOT_IDLE_MS;
+  repo.cadence = over ? 'over budget' : repo.running ? 'checks running' : repo.unknown ? 'merge state unknown' : empty ? 'no open PRs' : 'idle';
+  repo.cadence_ms = over ? OVER_BUDGET_EVERY_MS : repo.running || repo.unknown ? S.CYCLE_MS : empty ? S.SNAPSHOT_EMPTY_MS : S.SNAPSHOT_IDLE_MS;
   // A reconcile (every repo's, or this one's) reads every PR whole, so a change the events missed that
   // does not move a PR's updatedAt (a thread resolved) is still read and counted.
   const forced = ctx.reconcile === true || (ctx.reconcile instanceof Set && ctx.reconcile.has(slug));
   // A stored PR whose hinted read did not happen makes the snapshot due, so it is read whole soon.
   const owes = !!had && Object.entries(had.prs ?? {}).some(([n, p]) => ctx.unread(slug, n, p));
   const due = reconciling || forced || owes || (over ? now - last >= OVER_BUDGET_EVERY_MS
-    : repo.running || !!repo.list_pending || now - last >= (empty ? S.SNAPSHOT_EMPTY_MS : S.SNAPSHOT_IDLE_MS));
+    : repo.running || repo.unknown || !!repo.list_pending || now - last >= (empty ? S.SNAPSHOT_EMPTY_MS : S.SNAPSHOT_IDLE_MS));
   // A repo whose snapshot failed waits out its back-off whatever makes the snapshot due.
   const backingOff = !!repo.backoff_until && now < Date.parse(repo.backoff_until);
   let snapped = false;
@@ -689,15 +700,17 @@ function cycleRepo({ slug, ghRepo }, ctx) {
       repo.snapshot_cost = snap.cost;
       repo.snapshot_calls = snap.calls;
       repo.running = snap.prs.some(running);
+      repo.unknown = snap.prs.some(unknownMerge);
       for (const k of ['list_pending', 'snapshot_failures', 'snapshot_failed_since', 'snapshot_error', 'backoff_ms', 'backoff_until']) delete repo[k];
     }
   }
   // An unchanged list with no check running, and none changed since the last snapshot: every stored PR
   // is as it was, so it counts as fetched now, except one a process has asked to fetch again (a write
-  // the list does not show, such as a review), or one whose hinted read did not happen (ctx.unread).
+  // the list does not show, such as a review), one whose hinted read did not happen (ctx.unread), and
+  // one not `settled`: a failed check the list does not show re-run, or a merge state not yet known.
   if (!snapped && list?.status === 304 && !repo.running && !repo.list_pending && had) {
     for (const [n, p] of Object.entries(had.prs ?? {})) {
-      if (S.asksPast(asked.find((q) => String(q.number) === n), p) || ctx.unread(slug, n, p)) continue;
+      if (S.asksPast(asked.find((q) => String(q.number) === n), p) || ctx.unread(slug, n, p) || !settled(p.value)) continue;
       p.fetched_at = at; p.source = 'list 304';
     }
     if (!store(ctx, () => S.writePrs(slug, { ...had, at }, root))) return;
@@ -915,6 +928,8 @@ export function relayTurn({ ev, read = null, tick = false, defaultBranch = () =>
     cycled = !only;
   }
   if (tick && !cycled && mode === 'events') {
+    // A stored PR whose merge state GitHub had not computed is read whole this cycle, not counted current.
+    for (const { slug } of repos) for (const [n, p] of Object.entries(S.readPrs(slug, args.root)?.prs ?? {})) if (unknownMerge(p.value)) V.owe(ev, slug, n, now);
     markCurrent({ repos, root: args.root, now, at: V.currentAt(ev, now), startedAt: args.startedAt,
       pending: (slug, n, p) => ev.reconcile_due.has(slug) || V.pendingFor(ev, slug, n) || unread(slug, n, p) });
     serve({ ...args, cycleAt: now });
