@@ -13,7 +13,7 @@
 // DESK_TEST_VERCEL_GATEWAY_URL names another gateway (a test's), read only under a test HOME, so a
 // key is never sent anywhere else.
 import { fetchCode, readBearerKey } from './logins.mjs';
-import { testHome } from './endpoint-subscriptions.mjs';
+import { VERCEL_TOKEN_PASS, testHome } from './endpoint-subscriptions.mjs';
 
 export const GATEWAY_URL = 'https://ai-gateway.vercel.sh';
 export const SCOPE_PROBE_MODEL = 'anthropic/claude-haiku-4.5';
@@ -95,3 +95,42 @@ export const checkText = (c) => (c.state === 'accepted' ? creditText(c.credit) :
 export const creditJson = (c) => (c.state === 'accepted'
   ? { remaining_usd: c.credit.remaining, granted_usd: c.credit.granted, resets_at: c.credit.resetsAt == null ? null : new Date(c.credit.resetsAt * 1000).toISOString(), why: null }
   : { remaining_usd: null, granted_usd: null, resets_at: null, why: c.why });
+
+// The least credit, in dollars, a run on Token Pass may start with: about one worker pass at GLM 5.3
+// list prices.
+export const CREDIT_RESERVE_USD = 5;
+// Why a run may not start on a key check's credit, or null: the credit could not be read, Vercel cannot
+// read the balance, or less than `reserve` is left.
+export function creditWhy(c, reserve = CREDIT_RESERVE_USD) {
+  const L = VERCEL_TOKEN_PASS.label;
+  if (c.state !== 'accepted') return `the ${L} credit cannot be read: ${c.why}`;
+  const { remaining, resetsAt } = c.credit;
+  if (remaining == null) return `the ${L} credit is unknown: Vercel cannot read the balance now`;
+  if (remaining >= reserve) return null;
+  const reset = resetsAt == null ? '' : `, until it resets ${new Date(resetsAt * 1000).toISOString().slice(0, 10)}`;
+  return `${L} has ${usd(remaining)} of credit left, under the ${usd(reserve)} reserve${reset}`;
+}
+
+// The start gate's reading of Token Pass subscription `sub`, as go-usage.mjs goStartGate returns it:
+// its key refused or missing (`kind` 'key'), or its credit under the reserve or not readable ('limit'),
+// held until the credit resets (`resetsAt`, epoch seconds, or null where not known).
+//   -> { why, kind, resetsAt }
+export async function tokenPassGate(sub, { check = checkTokenPassKey, reserve = CREDIT_RESERVE_USD } = {}) {
+  const c = await check(sub);
+  if (c.state === 'refused') return { why: `key refused (${c.why})`, kind: 'key', resetsAt: null };
+  if (c.state === 'missing') return { why: `no key (${c.why})`, kind: 'key', resetsAt: null };
+  const why = creditWhy(c, reserve);
+  if (!why) return { why: null, kind: null, resetsAt: null };
+  const read = c.state === 'accepted' && c.credit.remaining != null;
+  return { why: read ? `at its credit limit (${why})` : `unreadable, so held as at its limit (${why})`, kind: 'limit', resetsAt: c.state === 'accepted' ? c.credit.resetsAt : null };
+}
+
+// Whether an AI Gateway answer is Token Pass's credit used up: a 403 `no_providers_available` whose
+// message says so ("Your Vercel Token Pass credits are used up until your next billing cycle.",
+// vercel.com/docs/ai-gateway/token-pass/models-and-routing, Errors). A scoped key's 403 for a model
+// Token Pass does not serve has the same type and another message, and is not.
+export const CREDIT_USED_UP = /Token Pass credits are used up/i;
+export function creditUsedUp(status, body) {
+  const e = body && typeof body === 'object' ? body.error : null;
+  return status === 403 && e?.type === 'no_providers_available' && typeof e.message === 'string' && CREDIT_USED_UP.test(e.message);
+}

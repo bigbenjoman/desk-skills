@@ -8,8 +8,18 @@
 // A rate_limit_event that matches neither the traffic under the limit nor a rejection is reported as
 // unrecognised and never parsed by guesswork, so the pass falls back to the stall check.
 import { cutText } from './cut-text.mjs';
+import { endpointRow, isEndpointKind } from './endpoint-subscriptions.mjs';
 
 const TYPE = 'rate_limit_event';
+// The line worker-endpoint.mjs writes when an endpoint subscription's own limit ended its run.
+const ENDPOINT_TYPE = 'endpoint_limit';
+// A limit's type for endpoint subscription kind `kind`'s credit used up, and the kind such a type names
+// (null for any other type). It is that subscription's limit, not the Claude login's.
+const CREDIT = 'credit:';
+export const creditType = (kind) => `${CREDIT}${kind}`;
+export const creditKind = (type) => (typeof type === 'string' && type.startsWith(CREDIT) ? type.slice(CREDIT.length) : null); // cut-ok: a fixed prefix
+// The line written for kind `kind`'s credit used up, resetting at `resetsAt` (epoch seconds, or null).
+export const endpointLimitLine = (kind, resetsAt) => JSON.stringify({ type: ENDPOINT_TYPE, kind, limit: 'credit', resetsAt: resetsAt ?? null });
 // Traffic under the limit: one of these follows most API calls and says nothing about a pause.
 const UNDER = new Set(['allowed', 'allowed_warning']);
 // An assistant line that is the model answering the worker itself. At the limit a real worker also
@@ -52,6 +62,18 @@ export function usageLimit(text) {
       if (ev?.type === 'result' && ev.api_error_status === 429 && !(last?.kind === 'limit' && !last.resumed)) reached('unknown', null);
       continue;
     }
+    // An endpoint subscription's own limit, which worker-endpoint.mjs writes after the run it ended
+    // (endpointLimitLine): Token Pass's credit used up, with when it resets.
+    if (line.startsWith(`{"type":"${ENDPOINT_TYPE}"`)) {
+      let ev = null;
+      try { ev = JSON.parse(line); } catch { /* unrecognised, below */ }
+      if (isEndpointKind(ev?.kind) && ev.limit === 'credit') reached(creditType(ev.kind), ev.resetsAt);
+      else {
+        last = { kind: 'unrecognised' };
+        unrecognised.push(line.length > 200 ? `${cutText(line, 200)}…` : line);
+      }
+      continue;
+    }
     // Only a top-level event counts, for the same reason.
     if (!line.startsWith(`{"type":"${TYPE}"`)) continue;
     let ev = null;
@@ -87,12 +109,15 @@ export function apiRefusal(text) {
 
 // The limit's window by name ("weekly"), null when the type names none.
 const NAMES = { five_hour: '5-hour', seven_day: 'weekly' };
-export const limitWord = (type) => NAMES[type] ?? (type && type !== 'unknown' ? type.replace(/_/g, ' ') : null);
+export const limitWord = (type) => (creditKind(type) ? `${endpointRow(creditKind(type))?.short ?? creditKind(type)} credit`
+  : NAMES[type] ?? (type && type !== 'unknown' ? type.replace(/_/g, ' ') : null));
 // The model family a model-scoped limit names, read from its type alone, as the event carries no other
 // field for it: `seven_day_opus` is opus. Null for any other type, `seven_day_overage_included` included.
 export const limitModel = (type) => /^(?:five_hour|seven_day)_([a-z]+)$/.exec(type ?? '')?.[1] ?? null;
 // The limit by name, as the report and desk-q print it: "the weekly usage limit".
 export function limitName(type) {
+  const kind = creditKind(type);
+  if (kind) return `the ${endpointRow(kind)?.short ?? kind} credit limit`;
   const n = limitWord(type);
   return n ? `the ${n} usage limit` : 'the usage limit';
 }

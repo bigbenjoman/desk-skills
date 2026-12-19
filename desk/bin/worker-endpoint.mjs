@@ -23,7 +23,7 @@
 //       unless --resume, and exits with its code; refused, exit 1, where the model's allowance (or the
 //       subscription's) has no room, a resume included. The ledger line is written when it starts, again
 //       after each response the proxy records, and when it ends; endpoint-runs.mjs lists the folder
-//       while it runs.
+//       while it runs. A Token Pass run its credit ended writes its limit to its log once it ends (runEnding).
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:os';
@@ -38,7 +38,9 @@ import { removeRun, writeRun } from './endpoint-runs.mjs';
 import { endpointModelWhy, parseConfig } from './desk-env.mjs';
 import { endpointSubscriptions, goReading, goStartWhy, subscriptionLimit } from './go-usage.mjs';
 import { KIND_LABEL, aKind, subTitle } from './logins.mjs';
-import { ENDPOINT_KINDS, endpointRow, isEndpointKind, servesModel, splitModel } from './endpoint-subscriptions.mjs';
+import { ENDPOINT_KINDS, VERCEL_TOKEN_PASS, endpointRow, isEndpointKind, servesModel, splitModel } from './endpoint-subscriptions.mjs';
+import { checkTokenPassKey } from './token-pass-usage.mjs';
+import { endpointLimitLine } from './usage-limit.mjs';
 
 // How often a running worker's ledger line is brought up to date with the responses the proxy recorded.
 const LEDGER_EVERY_MS = 10_000;
@@ -154,9 +156,28 @@ export function ledgerLine(entry, values, { ended = null, seen = null, meter = (
   return { ...entry, ...done, ...s.fields, allowance: s.allowance };
 }
 
+// What a Token Pass run's last response says once it has ended, for its log: its credit used up
+// (endpoint-proxy.mjs responseValue's `credit`) is the subscription's limit, the line usage-limit.mjs
+// reads as one (endpointLimitLine), resetting when Vercel's credit read says. With that read failing,
+// it is read again after CREDIT_RECHECK_S rather than resumed at once. Any other 403 is its key or the
+// model refused, never a limit. Null for any other run or ending.
+//   -> Promise of { out: line } | { err: line } | null
+export const CREDIT_RECHECK_S = 3600;
+export async function runEnding(values, { kind, keyFile, ticket, check = checkTokenPassKey, now = Date.now() }) {
+  if (kind !== VERCEL_TOKEN_PASS.kind || !keyFile || !Array.isArray(values)) return null;
+  const last = values.at(-1);
+  if (!last || typeof last !== 'object' || last.error !== 403) return null;
+  if (!last.credit) return { err: `worker-endpoint: ${VERCEL_TOKEN_PASS.label} refused ${ticket}'s request with HTTP 403, not for its credit: its key or the model was refused, which is not a limit` };
+  let c;
+  try { c = await check({ dir: keyFile }); } catch (e) { c = { state: 'error', why: String(e?.message ?? e) }; }
+  const resetsAt = c.state === 'accepted' && c.credit.resetsAt != null ? c.credit.resetsAt : Math.floor(now / 1000) + CREDIT_RECHECK_S;
+  return { out: endpointLimitLine(kind, resetsAt) };
+}
+
 // One start of a worker on the model.  -> Promise of its exit code
 export function runWorker({ ticket, session, model, configDir, resume = false, command, args = [], providers, results, plansOf,
-  ledger = ledgerPath(), settings = null, env = process.env, runs, spawnFn = spawn, now = () => Date.now(), every = LEDGER_EVERY_MS, keyFile = null, subs = null, config = null, meter = readGoMeter }) {
+  ledger = ledgerPath(), settings = null, env = process.env, runs, spawnFn = spawn, now = () => Date.now(), every = LEDGER_EVERY_MS, keyFile = null, subs = null, config = null, meter = readGoMeter,
+  checkCredit = checkTokenPassKey, out = process.stdout, err = process.stderr }) {
   const refuse = (why) => { console.error(`worker-endpoint: refusing to start ${ticket} on ${model}: ${why}`); return Promise.resolve(1); };
   const row = endpointRowWhy(model, config);
   if (row) return refuse(row);
@@ -201,10 +222,14 @@ export function runWorker({ ticket, session, model, configDir, resume = false, c
   const handlers = ['SIGTERM', 'SIGINT', 'SIGHUP'].map((sig) => [sig, forward(sig)]);
   for (const [sig, h] of handlers) process.on(sig, h);
   return new Promise((done) => {
-    const finish = (code) => {
+    const finish = async (code) => {
       clearInterval(timer);
       for (const [sig, h] of handlers) process.off(sig, h);
       update(now());
+      // On a line of its own after the command's output, which may not end in a newline.
+      const end = await runEnding(readAllowance(allowanceFile), { kind: vendor, keyFile: ep.endpoint.keyFile && keyFile ? ep.endpoint.keyFile : null, ticket, check: checkCredit, now: now() }).catch(() => null);
+      if (end?.out) out.write(`\n${end.out}\n`);
+      if (end?.err) err.write(`\n${end.err}\n`);
       removeRun(runFile);
       done(code);
     };

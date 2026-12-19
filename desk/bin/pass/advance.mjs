@@ -111,10 +111,12 @@ import {
 import { SUITE_WAIT_TEXT } from '../suite-wait.mjs';
 import { crashOf } from '../undraft.mjs';
 import {
+  creditKind,
   limitName,
   resetText,
   usageLimit,
 } from '../usage-limit.mjs';
+import { vendorWord } from '../machine.mjs';
 import {
   heartbeatOnly,
   waitOnly,
@@ -951,7 +953,9 @@ export function* decideUsageLimit(s) {
   const stored = s.stored;
   const pre = stored?.preflight ? { key: stored.preflight, limit: { type: stored.type ?? 'unknown', resetsAt: stored.resets_at ?? null }, login: s.preLogin } : null;
   let holding = null;
+  // An endpoint subscription's credit limit is that subscription's, not the login's: it holds only its worker.
   for (const h of [...(pre ? [pre] : []), ...running]) {
+    if (creditKind(h.limit.type)) continue;
     if (sameLogin(repoLogin, h.login) && !(yield { type: 'lifted', limit: h.limit, login: h.login })) { holding = h; break; }
   }
   const holds = [];
@@ -960,12 +964,15 @@ export function* decideUsageLimit(s) {
   const fixing = (key) => !!(s.tickets[key]?.fix && !s.tickets[key].fix.finished);
   // A worker on Go or Codex keeps the pass's Claude folder on its row: paused there, it is at its own
   // vendor's limit, not Claude's, and keeps its session.
+  // Paused on its endpoint subscription's credit limit, it moves where the order sends work now, unless
+  // that is the same provider.
   const onVendor = (key) => !!(s.tickets[key]?.login?.go || s.tickets[key]?.login?.codex);
-  const toChain = (key, login) => (blocked && s.chainTo && sameLogin(repoLogin, login) && !fixing(key) && !onVendor(key) ? s.chainTo : null);
+  const creditMoves = (limit) => !!creditKind(limit?.type) && !!s.chainTo && s.chainTo.vendor !== vendorWord(creditKind(limit.type));
+  const toChain = (key, login, limit) => (blocked && s.chainTo && sameLogin(repoLogin, login) && !fixing(key) && (!onVendor(key) || creditMoves(limit)) ? s.chainTo : null);
   for (const h of running) {
     const mark = h.was?.type !== h.limit.type || h.was?.resets_at !== h.limit.resetsAt
       ? set(h.key, `usage_paused=${JSON.stringify({ type: h.limit.type, resets_at: h.limit.resetsAt })}`) : null;
-    const go = toChain(h.key, h.login);
+    const go = toChain(h.key, h.login, h.limit);
     const moving = go || (!blocked && off(h.key, h.login));
     if (moving && (yield* move(h.key, h.login, `paused on ${limitName(h.limit.type)}${untilText(h.limit)}`, mark, h.limit, go))) continue;
     // Marked already when the move was tried; desk-q reads the mark to show the ticket paused.
@@ -973,7 +980,7 @@ export function* decideUsageLimit(s) {
   }
   for (const w of s.waiting ?? []) {
     const t = s.tickets[w.key];
-    const go = toChain(w.key, w.login);
+    const go = toChain(w.key, w.login, t?.usage_paused ? { type: t.usage_paused.type } : null);
     if (blocked && !go) continue;
     // The limit it exited at, where its pause was marked: noted for its login once it moves.
     const limit = t?.usage_paused?.resets_at != null ? { type: t.usage_paused.type, resetsAt: t.usage_paused.resets_at } : null;
