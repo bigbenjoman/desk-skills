@@ -201,6 +201,10 @@ q add RR-9; q set RR-9 state=triaged branch=fix/RR-9 admitted_by=base-red
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1512 AC4 a full batch at its cap: the newly queued repair starts in its own slot, and no other ticket takes it" \
   '[ "$(field RR-9 state)" = "\"running\"" ] && [ "$(field RR-4 state)" = "\"triaged\"" ] && echo "$out" | grep -q "RR-9: a red base.s repair, started in its own slot above every count"'
+# DS-1691 AC2/AC3: the pass records that start as the repair's, and desk-q audit's cap check reads one
+# slot above a full cap of 3 as the repair's own, not a break.
+check "DS-1691 the repair's slot above a full cap is recorded on the cap line, and desk-q audit finds no cap break" \
+  'tail -n 1 "$T/state-rr/passes.jsonl" | jq -ce .cap | node --input-type=module -e "import { readFileSync } from \"node:fs\"; import { capExceeded } from \"$B/pass-metrics.mjs\"; const c = JSON.parse(readFileSync(0, \"utf8\")); process.exit(c.effective === 3 && c.running === 3 && c.started === 1 && c.repair === 1 && !capExceeded(c) ? 0 : 1)"'
 export DESK_QUEUE="$T/queue-rf.json" DESK_AUTOPILOT_STATE="$T/state-rf"
 mkdir -p "$T/state-rf/logs"
 q init rf; q set-batch concurrency=2
