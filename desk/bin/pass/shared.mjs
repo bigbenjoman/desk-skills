@@ -2,7 +2,7 @@
 // takes what it reads as arguments: none starts a process, calls git, gh or Jira, or writes the queue.
 // A helper that does any of those stays in pass.mjs as an action handler.
 import { cutText } from '../cut-text.mjs';
-import { isNone, CONFIG_ROWS } from '../desk-env.mjs';
+import { isNone, CONFIG_ROWS, configValues } from '../desk-env.mjs';
 import { resetText, limitName } from '../usage-limit.mjs';
 import { HANDOFF_STAGES, requeueStage } from '../handoff.mjs';
 import { FOLLOW_ON_MAX, UPLOAD_STEP, uploadPr, staleUpload } from '../harvest.mjs';
@@ -200,6 +200,11 @@ export const parkFollowOn = (park, had) => `follow_on=${JSON.stringify([...deskS
 export function gateListsOf({ required, advisory }) {
   const list = (v) => (v && !isNone(v) ? v : []);
   return { required: list(required), advisory: list(advisory) };
+}
+// Config §4 Merge extra checks: unset or `none` is none. Not in gateListsOf, which undrafting reads as green.
+export function mergeExtra() {
+  const row = configValues('merge-extra-checks');
+  return row && !isNone(row) ? row : [];
 }
 // Whether PR status s is held by a failing reviewer check (`reviewer`, health.mjs: the account desk posts
 // verdicts from is not one §4 Gate reviewers counts, or cannot be read): red only on a §4 State check of

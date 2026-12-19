@@ -2866,6 +2866,18 @@ t('#1640 AC4 a draft whose rerun is pending reads as waiting on checks', screen1
 t('#1640 AC4 not as cancelled checks re-run', screen1640.includes('cancelled checks re-run'), false);
 t('#1640 AC4 so does one waiting for its run to finish before the rerun', railText(Q.ticketScreen(r1640, 'V-1641', { now: NOW })).includes('draft · waiting on checks: re-run once after their run finishes as'), true);
 t('#1640 AC4 and one whose rerun is running', railText(Q.ticketScreen(r1640, 'V-1643', { now: NOW })).includes('draft · waiting on checks: re-run once (running now) as'), true);
+
+// ---- DS-1777: a draft whose check failed on a rate limit waits out the delay, then is re-run once.
+put(I.T, I.env, 'limit1777', { port: 5793, conc: '3 / 5', beat: 1, perms: { 'autopilot-merge': 'yes', 'pr-merge-green': 'yes' }, queue: { batch: 'limit1777', concurrency: 3, supervised: true, tickets: {
+  'V-1777': red1640({ call: 'wait', why: 'rate limit: "CI (shard 6/6)" names a rate limit ("API rate limit exceeded"), which no code change clears, so it is re-run once at 2026-12-19 12:25 UTC, 30 minutes after failing, rather than sent to a fix worker' }),
+  'V-1778': red1640({ call: 'rerun', why: 'rate limit: "CI (shard 6/6)" names a rate limit ("API rate limit exceeded"), which no code change clears, so its run is re-run once at this head, 30 minutes after failing, rather than sent to a fix worker' }),
+} } });
+const r1777 = Q.loadRepos(NOW).find((r) => r.name === 'limit1777');
+r1777.machine = { running: 0, cap: 10 };
+const screen1777 = railText(Q.ticketScreen(r1777, 'V-1777', { now: NOW }));
+t('DS-1777 AC3 a draft waiting out a rate limit says when its check is re-run', screen1777.includes('draft · rate-limited check re-run at 2026-12-19 12:25 UTC, out of draft once green'), true);
+t('DS-1777 AC3 not as GitHub checking for conflicts', screen1777.includes('checking for conflicts'), false);
+t('DS-1777 AC3 nor its re-run as cancelled checks re-run', railText(Q.ticketScreen(r1777, 'V-1778', { now: NOW })).includes('draft · rate-limited check re-run, out of draft once green'), true);
 const state1640 = (k) => Q.shownState(r1640.q, r1640.q.tickets[k], r1640.ctx);
 t('#1640 AC4 its state is on checks, not done or merging, before, at and during the rerun; another rerun stays merging', ['V-1640', 'V-1641', 'V-1643', 'V-1642'].map(state1640).join(), 'checks,checks,checks,merging');
 t('#1640 AC4 the Queue row\'s state reads ▸ on checks, under Merging', lines(Q.repoScreen(r1640, { width: 160, now: NOW }).replace(ANSI, '')).find((l) => / V-1640 /.test(l))?.includes('▸ on checks'), true);

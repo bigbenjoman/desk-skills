@@ -31,7 +31,10 @@ chmod +x "$T/stub/gh"
 config_f
 # The rerun records below are the merge driver's, so a driver runs here: the grant covers it, §3 ci-rerun
 # lets it rerun, and it holds its lock (this shell's pid). Without one, a try goes at once (issue-1747).
-sed -e 's/^| `autopilot-workers` .*$/&\n| `ci-rerun` | Re-run CI | `yes` | `yes` |\n| `autopilot-merge` | Merge driver | `yes` | `yes` |\n| `pr-merge-green` | Merge green PRs | `yes` | `yes` |/' "$T/config-f.md" > "$T/config-fd.md"
+# §4 Required checks names the checks F-1 goes red on, so a second try on Lint is a fix try, not the
+# config question an unlisted check a try did not clear goes to (DS-1777).
+sed -e 's/^| `autopilot-workers` .*$/&\n| `ci-rerun` | Re-run CI | `yes` | `yes` |\n| `autopilot-merge` | Merge driver | `yes` | `yes` |\n| `pr-merge-green` | Merge green PRs | `yes` | `yes` |/' \
+  -e 's/^| Required checks | .*$/| Required checks | `tests`, `Backend tests`, `Lint` |/' "$T/config-f.md" > "$T/config-fd.md"
 export DESK_CONFIG="$T/config-fd.md" DESK_QUEUE="$T/queue-f.json" DESK_AUTOPILOT_STATE="$T/state-f"
 mkdir -p "$T/state-f/logs" "$T/state-f/merge-driver" "$T/state-f/merge-driver.lock.d" "$T/fx"; echo $$ > "$T/state-f/merge-driver.lock.d/pid"
 reran(){ printf '%s\n' "${@:3}" "${@:3}" > "$T/state-f/merge-driver/reruns-$1-$2"; }   # reran <n> <head> <check>...: two reruns each
@@ -77,7 +80,7 @@ q set F-7 state=done fix=null fix_tries=null; fx 706 "$H1" MERGEABLE tests:SUCCE
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-278 AC2 the fix worker's task is the fix try on the same PR" 'grep -q "^F-1 .*Your task is fix try 1 of 2 on PR #697" "$T/spawns"'
 check "DS-278 AC2 its briefing names each failing check and its run URL" \
-  'grep -q "^- Backend tests: https://github.com/acme/widgets/actions/runs/901$" "$T/state-f/briefings/F-1.md" && grep -q "^- Lint: https://github.com/acme/widgets/actions/runs/902$" "$T/state-f/briefings/F-1.md"'
+  'grep -qFx -e "- Backend tests (in §4 Required checks): https://github.com/acme/widgets/actions/runs/901" "$T/state-f/briefings/F-1.md" && grep -qFx -e "- Lint (in §4 Required checks): https://github.com/acme/widgets/actions/runs/902" "$T/state-f/briefings/F-1.md"'
 check "DS-278 AC3 the conflict worker's briefing says it conflicts with the base" 'grep -q "it conflicts with main" "$T/state-f/briefings/F-2.md"'
 check "DS-278 AC7 the briefing says the other check is not the worker's to fix" 'grep -q "^- Flows image missing is red too, and it is not yours to fix: build it: ensure-flows-image.sh" "$T/state-f/briefings/F-4.md"'
 check "DS-278 AC4 a running fix worker's PR is not requeued again" '[ "$(field F-1 fix_tries | jq length)" = 1 ] && [ "$(grep -c "^F-1 " "$T/spawns")" = 1 ]'
