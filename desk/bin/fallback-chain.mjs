@@ -19,9 +19,11 @@ import { EMPTY, fallbackStatePath, readFallbackState } from './fallback-state.mj
 import { goFullWindow, goStartWhy, goUsageBySubscription, subscriptionLimit } from './go-usage.mjs';
 import { codexReading } from './codex-usage.mjs';
 import { vendorSkip } from './pass/limit-chain.mjs';
+import { FALLBACK_VENDORS, isEndpointVendor, vendorKind } from './machine.mjs';
 import { DEFAULT_PASS_INTERVAL_S } from './installed.mjs';
 
-export const VENDOR_LABEL = Object.freeze({ go: L.KIND_LABEL[L.GO], codex: L.KIND_LABEL.codex });
+// Each vendor desk falls back to (machine.mjs FALLBACK_VENDORS) by its kind's label.
+export const VENDOR_LABEL = Object.freeze(Object.fromEntries(FALLBACK_VENDORS.map((v) => [v, L.KIND_LABEL[vendorKind(v)]])));
 
 // What the snapshot reads of each vendor's subscription, from files alone: it starts no process. A Go
 // row's gate as the pass's start gate (go-usage.mjs goStartGate) gives it, its key read from its file
@@ -44,6 +46,8 @@ const recent = (st, now) => { const at = Date.parse(st?.updated_at ?? ''); retur
 function goGate(sub, now, read) {
   const k = L.readKey(sub.dir);
   if (k.why) return { why: `no key desk can use: ${k.why}`, kind: 'key', resetsAt: null };
+  // Another endpoint provider has no windows desk reads yet: its key file is its gate, as goStartGate reads it.
+  if (sub.tool !== L.GO) return { why: null, kind: null, resetsAt: null };
   let limit;
   try { limit = read.goLimit(sub); } catch (e) { limit = { why: e.message }; }
   if (limit?.why) return { why: `no readable allowance (${limit.why})`, kind: 'key', resetsAt: null };
@@ -82,7 +86,7 @@ export function fallbackChain({ profile = E.vendorFallback(), subs = undefined, 
       if (walked) return { vendor, label: VENDOR_LABEL[vendor], usable: !own, why: own?.why ?? null, checked: true, subscription };
       return { vendor, label: VENDOR_LABEL[vendor], usable: !own, why: own?.why ?? NOT_CHECKED, checked: false, subscription };
     }
-    const own = before ?? (vendor === 'go' ? vendorSkip(vendor, sub, { gate: goGate(sub, now, r), now }) : null);
+    const own = before ?? (isEndpointVendor(vendor) ? vendorSkip(vendor, sub, { gate: goGate(sub, now, r), now }) : null);
     const why = own?.why ?? (skipped?.why ? String(skipped.why) : null);
     return { vendor, label: VENDOR_LABEL[vendor], usable: !why, why, checked: true, subscription };
   });

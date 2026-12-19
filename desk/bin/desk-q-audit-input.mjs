@@ -100,7 +100,12 @@ export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH
   const homeShown = shownRepos(repos, false);
   const home = text('home', () => overviewParts(repos, { now, width, interactive: true, pinUsage: true }));
   chrome('home', 'desk-q', homeShown, () => usageLines(usageOf(repos, now, homeShown), { now }));
-  const queue = text('queue', () => repoParts(place, { now, width, pinUsage: true }));
+  // The Queue and the repo JSON whose figures are held against its rows (the counts check) classify the
+  // place's needs once between them, as each view's header and sections do: needsCount reads the clock,
+  // so two reads either side of a claim lapsing would set a check under one section and count it in another.
+  let needs = null;
+  try { needs = place.error ? null : needsCount(place); } catch { /* each view reads its own, and fails as it renders */ }
+  const queue = text('queue', () => repoParts(place, { now, width, pinUsage: true, needs }));
   const own = place.q && !place.error ? [place] : [];
   chrome('queue', `desk-q › ${place.name}`, [place], () => (own.length ? usageLines(usageOf(repos, now, own), { now }) : []));
   /** @type {Array<[string, (repos: any, id: any, opts: any) => any]>} */
@@ -110,7 +115,7 @@ export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH
   text('usage', () => usageParts(repos, { now, width }));
   text('whatsnew', () => { const s = readSeen(); return whatsNewParts(withValues(newRows(s)), { width, since: s.opened, all: withValues(BEHAVIOURS) }); });
   json('home', () => homeJson(repos, { now }));
-  const repoJ = json('repo', () => repoJson(repos, place, { now }));
+  const repoJ = json('repo', () => repoJson(repos, place, { now, needs }));
   json('usage', () => usageViewJson(repos, { now }));
   json('costs', () => costsJson(repos, {}, { now }));
   const batches = place.batches ?? [place];

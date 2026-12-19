@@ -40,6 +40,9 @@ const E = await import('../desk/bin/desk-env.mjs');
 const L = await import('../desk/bin/logins.mjs');
 const { NOT_CHECKED, fallbackChain, newestFallbackState } = await import('../desk/bin/fallback-chain.mjs');
 const { writeFallbackState, fallbackStatePath, EMPTY } = await import('../desk/bin/fallback-state.mjs');
+const M = await import('../desk/bin/machine.mjs');
+// The words the order takes, as a refusal lists them.
+const WORDS = ((w) => (w.length > 2 ? `${w.slice(0, -1).join(', ')} and ${w.at(-1)}` : w.join(' and ')))(M.FALLBACK_VENDORS);
 
 const subs = () => E.readSubs(L);
 const NOW = Date.parse('2026-12-17T12:00:00Z');
@@ -56,9 +59,12 @@ t('both vendors usable, in the order (Codex not checked yet)', brief(c), [['go',
 t('each names the subscription it would use', c.vendors.map((v) => v.subscription?.name), ['go7', 'cx']);
 c = fallbackChain({ profile: { on: false, order: ['codex'], problem: null }, subs: subs(), state: fresh, now: NOW, read: quiet });
 t('off keeps the order, only its vendors listed', [c.on, c.vendors.map((v) => v.vendor)], [false, ['codex']]);
-t('a vendor not in the order still names the subscription it would use', c.unused, [{ vendor: 'go', label: 'OpenCode Go', subscription: { n: c.unused[0]?.subscription?.n ?? null, name: 'go7' } }]);
+t('a vendor not in the order still names the subscription it would use', c.unused[0], { vendor: 'go', label: 'OpenCode Go', subscription: { n: c.unused[0]?.subscription?.n ?? null, name: 'go7' } });
 t('its subscription is the one fallbackSubscription picks', c.unused[0]?.subscription?.n, L.fallbackSubscription(subs(), 'go')?.n);
-t('with both in the order, none is unused', fallbackChain({ profile: on, subs: subs(), state: fresh, now: NOW, read: quiet }).unused, []);
+// Every other provider row is unused too, each with no subscription on this computer.
+const OTHERS = M.FALLBACK_VENDORS.filter((v) => v !== 'go' && v !== 'codex');
+t('every other provider row is unused, with no subscription here', c.unused.slice(1).map((u) => [u.vendor, u.label, u.subscription]), OTHERS.map((v) => [v, L.KIND_LABEL[v], null]));
+t('with go and codex in the order, only the other providers are unused', fallbackChain({ profile: on, subs: subs(), state: fresh, now: NOW, read: quiet }).unused.map((u) => u.vendor), OTHERS);
 
 const until = Math.floor(NOW / 1000) + 3600;
 c = fallbackChain({ profile: on, subs: subs(), state: fresh, now: NOW,
@@ -166,9 +172,9 @@ t('both at once: off, with no vendor', [r.status, rowOf('vendor-fallback'), rowO
 await put({ on: true, order: ['go', 'codex'] });
 const held = profile();
 for (const [name, body, why] of [
-  ['claude in the order', { order: ['claude', 'go'] }, 'Claude is always first; list only go and codex; nothing changed'],
+  ['claude in the order', { order: ['claude', 'go'] }, `Claude is always first; list only ${WORDS}; nothing changed`],
   ['a vendor twice', { order: ['go', 'go'] }, 'go is named twice: one subscription per vendor; nothing changed'],
-  ['an unknown vendor', { order: ['kimi'] }, '"kimi" is not a vendor desk falls back to: list go and codex, or none; nothing changed'],
+  ['an unknown vendor', { order: ['kimi'] }, `"kimi" is not a vendor desk falls back to: list ${WORDS}, or none; nothing changed`],
 ]) {
   r = await put(body);
   t(`${name}: 400 in the command's words, nothing written`, [r.status, r.json?.error, profile() === held], [400, { code: 'refused', message: why }, true]);

@@ -127,7 +127,8 @@ function codexPick(ctx, raw = ctx.repoSub.codex) {
 // that codes on it picks it (goPick, codexPick), so its row records it and a resume stays on it. Null,
 // with its stall or wait said, where that subscription refuses the start after all.
 export function chainPick(ctx, chain) {
-  const pick = chain.vendor === 'go' ? goPick(ctx, chain.gate) : codexPick(ctx, chain.sub);
+  // Every vendor but Codex is an endpoint provider, whose pick carries its own start gate (walkChain).
+  const pick = chain.vendor === 'codex' ? codexPick(ctx, chain.sub) : goPick(ctx, chain.gate);
   return pick ? { ...pick, chain: true } : null;
 }
 // New work that waits for its subscription's reset (an OpenCode Go or Codex one), said once a pass as a

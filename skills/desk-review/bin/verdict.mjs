@@ -146,6 +146,16 @@ import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { posix, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+// The endpoint providers (desk/bin/endpoint-subscriptions.mjs): this source tree's, else desk's installed
+// copy, else OpenCode Go alone where neither is here.
+const ENDPOINTS = await (async () => {
+  const home = process.env.DESK_HOME || `${process.env.HOME}/.claude/desk`
+  const here = fileURLToPath(new URL('../../../desk/bin/endpoint-subscriptions.mjs', import.meta.url))
+  const file = [here, `${home}/bin/endpoint-subscriptions.mjs`].find((p) => existsSync(p))
+  try { if (file) return (await import(pathToFileURL(file).href)).ENDPOINTS } catch { /* the fallback below */ }
+  return [{ kind: 'opencode-go', label: 'OpenCode Go' }]
+})()
+
 export const CLEAN = 'p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0'
 // The round from which the finders read only the fix range and a P2 may be carried.
 const FIX_RANGE_ROUND = 2
@@ -165,8 +175,10 @@ const CODEX_MODEL = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 // A found login is named after its folder, so a name is any text on one line with no edge spaces.
 const codexLogins = (s) => typeof s === 'string' && s.split(', ').every((n) => n && n === n.trim() && !/[\u0000-\u001f]/.test(n))
 // The subscription the review's codex calls ran on, as `desk-codex: on subscription <label>` names it:
-// its number, kind and plan (`#4 Codex Pro`, or `#4 Codex (plan unknown)`).
-const SUBSCRIPTION = /^#\d+ (Claude|Codex|OpenCode Go) [^\s\u0000-\u001f](?:[^\u0000-\u001f]*[^\s\u0000-\u001f])?$/
+// its number, kind and plan (`#4 Codex Pro`, or `#4 Codex (plan unknown)`), an endpoint provider's kind
+// by its label (`#7 OpenCode Go Plus`).
+const escaped = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const SUBSCRIPTION = new RegExp(`^#\\d+ (${['Claude', 'Codex', ...ENDPOINTS.map((r) => escaped(r.label))].join('|')}) [^\\s\\u0000-\\u001f](?:[^\\u0000-\\u001f]*[^\\s\\u0000-\\u001f])?$`)
 const ACCEPTED = ['gap', 'by', 'at', 'url']
 // The record of an acceptance: a comment or a review on a pull request, linked by its anchor.
 const ACCEPT_URL = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+#(?:issuecomment-\d+|pullrequestreview-\d+|discussion_r\d+)$/
@@ -227,8 +239,9 @@ const FOLLOW_UP = /^[A-Z][A-Z0-9_]*-\d+$/
 const SEVERITIES = ['P0', 'P1', 'P2', 'PREMISE']
 const RESULTS = ['CONFIRMED', 'REJECTED', 'DUPLICATE', 'UNREFUTED']
 // The vendors a seat or a refuter can be: the codex seat is the reviews subscription's kind, so a
-// review on a Claude login or an OpenCode Go subscription records claude or opencode-go there.
-export const VENDORS = ['claude', 'codex', 'opencode-go']
+// review on a Claude login or an endpoint provider's subscription records claude or that provider's
+// kind (opencode-go) there.
+export const VENDORS = ['claude', 'codex', ...ENDPOINTS.map((r) => r.kind)]
 
 // The seats that have a named agent. One that ran as general-purpose is a fallback even without the
 // flag, and the heading names it, so a fleet that became one model checking itself never reads as a full run.
