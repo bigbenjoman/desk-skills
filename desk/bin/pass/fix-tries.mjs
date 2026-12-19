@@ -425,6 +425,7 @@ function* fixTry(t, p, s) {
   // driver reruns nothing beside.
   if (!c || c.setup) c = (yield* feedbackCall(t, p, s, ctx.waived, reads, settled)) ?? c;
   if (!c) { if (t.stuck && !s.dry) yield set(t.key, 'stuck=null'); return; }
+  c = yield* liveReviewHold(t, p, c);
   // Waiting on an outside reviewer or a rerun leaves the person nothing to do, so an earlier stuck record goes.
   if (c.call === 'wait') {
     if ((c.external || c.answered || c.setup) && t.stuck && !s.dry) yield set(t.key, 'stuck=null');
@@ -554,7 +555,22 @@ function* heldTry(t, p, s) {
     const r = driverReviewTry(t, p, { atHead: () => reads.atHead(fb.payload, carry, scope), stateChecks: s.stateChecks, base: s.base, baseMerge, mergeOnly: mergeOnlyOf({ ...fb, review }, reads, moves) });
     c = r?.call === 'requeue' ? r : null;
   }
-  if (c) yield { type: 'apply', key: t.key, pr: p.pr, head: p.head, call: c };
+  if (c) c = yield* liveReviewHold(t, p, c);
+  if (c?.call === 'wait') yield out(`fix tries: PR #${p.pr} (${t.key}) is out of draft: ${c.why}`);
+  else if (c) yield { type: 'apply', key: t.key, pr: p.pr, head: p.head, call: c };
+}
+// A review try (kind rereview) for a ready PR, read off a kept copy of its reviews by every route that
+// picks one (gateTry, verdictTry, driverReviewTry, heldTry), goes out only once the PR's reviews are read
+// live: a verdict posted at the head since the copy was kept (a cloud session's, or another pass's worker's)
+// settles the head, so the try waits and the next pass reads that verdict. Any verdict at the head counts,
+// clean (readThreads' `verdict`) or not (its `review`, which a findings fix takes). -> c, or a wait.
+function* liveReviewHold(t, p, c) {
+  if (c?.call !== 'requeue' || c.fix?.kind !== 'rereview') return c;
+  const fb = yield { type: 'feedback', key: t.key, pr: p.pr, fresh: true };
+  if (!fb) return { call: 'wait', why: 'its reviews could not be read live before a review try; the next pass tries again' };
+  if (fb.head !== p.head) return { call: 'wait', why: `its head moved to ${String(fb.head ?? '').slice(0, 12) || '(unread)'} since it was read; the next pass reads that head` };
+  if (fb.verdict || fb.review) return { call: 'wait', why: `a review verdict is posted at its head ${String(p.head).slice(0, 12)}, read live, so no review try goes out; the next pass reads it` };
+  return c;
 }
 // Whether merges from the base alone moved a ready PR's head since its last clean verdict,
 // read once and only when asked: no unclean review at the head (fb.review), a clean verdict for an older

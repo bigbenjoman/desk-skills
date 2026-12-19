@@ -147,6 +147,16 @@ const lines = (as, type = 'out') => as.filter((a) => a.type === type).map((a) =>
   const c = applied(run(none))[0]?.call;
   t('DS-1318 AC1 the pass sends it to a review worker at its head, out of draft', `${c?.call} ${c?.fix?.kind} ${c?.fix?.ready} ${c?.fix?.pr} ${c?.fix?.head === HEAD}`, 'requeue rereview true 697 true');
   t('DS-1318 a clean verdict at the head sends nothing', applied(run({ ...none, clean: true, why: null })).length, 0);
+  // DS-1668 AC1: the route picked the try off a kept read; it goes out only after a fresh one finds no
+  // verdict at the head.
+  const live = (got) => drive(snap([[tk(), pr([ok('tests')])]], { gate, stateChecks: STATE }), { feedback: (a) => (a.fresh ? got : fb), reads: () => reads({ ctx: { ...gate, stateChecks: STATE }, reads: { verdict: () => none } }) });
+  const asked = live(fb);
+  t('DS-1668 AC1 a ready PR\'s review try reads its reviews fresh before it goes out', j([asked.filter((a) => a.type === 'feedback').map((a) => a.fresh ?? false), applied(asked)[0]?.call?.fix?.kind]), j([[false, true], 'rereview']));
+  const posted = live({ ...fb, verdict: HEAD });
+  t('DS-1668 AC1 a clean verdict the live read finds at the head sends no review try', j([applied(posted).length, lines(posted)]), j([0, [`fix tries: PR #697 (T-1) is out of draft: a review verdict is posted at its head ${HEAD.slice(0, 12)}, read live, so no review try goes out; the next pass reads it`]]));
+  t('DS-1668 AC1 so does an unclean one', applied(live({ ...fb, review: { id: 'R2', verdict: { p1: '1' }, body: 'x' } })).length, 0);
+  t('DS-1668 AC1 a live read that fails sends none', applied(live(null)).length, 0);
+  t('DS-1668 AC1 nor does a head that moved', applied(live({ ...fb, head: 'd'.repeat(40) })).length, 0);
 }
 
 // #737: with merge-feedback-first on, a red check reading an outside reviewer's review goes ahead of the
@@ -223,6 +233,8 @@ const lines = (as, type = 'out') => as.filter((a) => a.type === type).map((a) =>
   const c = applied(as)[0]?.call;
   t('#881 a mismatch-held PR with a stale verdict marks its hold and gets a review try', j([as.find((a) => a.type === 'gate-hold'), c?.call, c?.fix?.kind, c?.fix?.ready, c?.fix?.held]), j([{ type: 'gate-hold', key: 'T-1', on: true }, 'requeue', 'rereview', true, true]));
   t('#881 its try says why', c?.fix?.what, 'review its head: its review verdict is for bbbbbbbbb, not the head');
+  const heldLive = drive(s, { feedback: (a) => (a.fresh ? { ...fb, verdict: HEAD } : fb), reads: () => reads({ reads: { atHead: () => stale } }) });
+  t('DS-1668 AC1 a held PR\'s review try waits on a verdict a fresh read finds at its head', j([applied(heldLive).length, heldLive.some((a) => a.type === 'feedback' && a.fresh)]), '[0,true]');
   const clean = drive(s, { feedback: fb, reads: () => reads({ reads: { atHead: () => ({ clean: true }) } }) });
   t('#881 one whose head has a clean verdict gets nothing', applied(clean).length, 0);
   const findings = drive(s, { feedback: { ...fb, review: { id: 'R1', verdict: { p0: '0', p1: '1' }, body: '### P1 (1)\n- a.ts:1 x' } }, reads: () => reads({ reads: { atHead: () => stale } }) });
