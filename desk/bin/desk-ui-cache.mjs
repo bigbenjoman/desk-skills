@@ -8,6 +8,10 @@ import { cached } from './desk-ui-timing.mjs';
 // batch's liveness and a check-in passing on the feed's tick (desk-ui-events.mjs livenessMoved), the
 // memory warning, logins and probes on the feed's changed(), and Done today at local midnight.
 export const PANE_TTL_MS = 30 * 1000;
+// A pane that asks git about refs or worktrees, ps, or a file outside the watched state roots is a
+// short-lived key on the feed's 5 s tick instead (desk-ui-events.mjs TICK_MS); fixed-SHA answers come
+// from the git-answer cache (git-answers.mjs), which outlives it.
+export const TICK_TTL_MS = 5 * 1000;
 // How many times a read whose compute an invalidation overtook computes again. Past it the last answer
 // is served without being kept, so writes landing faster than one compute never hold a GET open.
 export const PANE_RETRIES = 2;
@@ -35,7 +39,9 @@ export function makePaneCache({ cap = 50 * 1024 * 1024, ttl = PANE_TTL_MS, now =
   // truthfully while held, so verify reads each answer's own instant as the same in both.
   const unstamped = (answer, at) => answer.body.toString().replaceAll(new Date(at).toISOString(), '<read>');
   const same = (a, aAt, b, bAt) => a.status === b.status && (a.body.equals(b.body) || unstamped(a, aAt) === unstamped(b, bAt));
-  async function read(key, repo, compute, tries = 0) {
+  // `keep` is how long this key is held with nothing written, never past the cache's `ttl` (so a `ttl` of
+  // 0 holds nothing, for a suite testing a view rather than the cache).
+  async function read(key, repo, compute, { keep = ttl } = {}, tries = 0) {
     let e = entries.get(key);
     if (e && e.expires <= now()) { drop(key); e = null; }
     if (e) {
@@ -53,7 +59,7 @@ export function makePaneCache({ cap = 50 * 1024 * 1024, ttl = PANE_TTL_MS, now =
     token.promise = Promise.resolve().then(compute).then((answer) => {
       // Invalidated while it computed: this answer may predate the write, so it is never kept, and is
       // computed again only PANE_RETRIES times; the window hears the inv and reads again regardless.
-      if (pending.get(key) !== token) return tries < PANE_RETRIES ? read(key, repo, compute, tries + 1) : answer;
+      if (pending.get(key) !== token) return tries < PANE_RETRIES ? read(key, repo, compute, { keep }, tries + 1) : answer;
       if (answer.status === 200) {
         answer.etag = `"${createHash('sha256').update(answer.body).digest('hex')}"`;
         const size = answer.body.length + Buffer.byteLength(key) + Buffer.byteLength(JSON.stringify(answer.headers)) + 128;
@@ -61,7 +67,7 @@ export function makePaneCache({ cap = 50 * 1024 * 1024, ttl = PANE_TTL_MS, now =
           while (bytes + size > cap && entries.size) drop(entries.keys().next().value, true);
           const midnight = new Date(at);
           midnight.setHours(24, 0, 0, 0);
-          entries.set(key, { repo, answer, size, at, expires: Math.min(at + ttl, +midnight) });
+          entries.set(key, { repo, answer, size, at, expires: Math.min(at + Math.min(keep, ttl), +midnight) });
           bytes += size;
         }
       }

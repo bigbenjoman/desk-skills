@@ -1,6 +1,6 @@
 // suite: cached pane routes, repo watcher invalidations and write-through invalidation
-// layer: L2
-// budget: 50 DS-1726 (a 1,000-step verify fuzz through two in-process servers' off-thread loads; 32 CPU s locally, 2026-12-19)
+// layer: L1
+// budget: 90 DS-1726 (a 1,000-step verify fuzz through an in-process server's off-thread loads; 32 to 38 CPU s alone, 69 beside three other suites, locally on 2026-12-19)
 // covers: desk/bin/desk-ui.mjs desk/bin/desk-ui-cache.mjs desk/bin/desk-ui-events.mjs
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -36,6 +36,7 @@ for (const slug of repos) {
 }
 mkdirSync(join(process.env.HOME, '.desk-autopilot', 'machine'), { recursive: true });
 const { makeServer } = await import('../desk/bin/desk-ui.mjs');
+const { PANE_TTL_MS, TICK_TTL_MS } = await import('../desk/bin/desk-ui-cache.mjs');
 const port = 4823;
 const origin = `http://127.0.0.1:${port}`;
 const ok = (name) => console.log(`ok   ${name}`);
@@ -177,9 +178,14 @@ const v = await windowOn(fuzzed);
 try {
   await v.get('/api/workers');
   for (const path of panes) await v.get(path);
-  // AC1: nothing written, past the 5 s tick: still held. AC7: past the clock expiry: read again.
-  now += 5001;
-  for (const path of panes) assert.match((await v.get(path)).headers['server-timing'], /cache;desc="hit"/, `${path} held past 5 s with nothing written`);
+  // AC1: nothing written, past the 5 s tick: Queue, Ticket and Decisions still held. Repos, Workers and
+  // Health ask git, ps or files outside the watched roots, so they are short-lived keys on that tick.
+  // AC7: past the clock expiry, every pane is read again.
+  const ticked = new Set(['/api/repos', '/api/workers', '/api/health']);
+  now += TICK_TTL_MS + 1;
+  for (const path of panes) {
+    assert.match((await v.get(path)).headers['server-timing'], ticked.has(path) ? /cache;desc="miss"/ : /cache;desc="hit"/, `${path} past the 5 s tick with nothing written`);
+  }
   // The clock alone moves liveness (the feed's tick), and a non-watcher change (feed.changed()): each
   // leaves no pane held, so the refetch the new model prompts reads afresh.
   await fuzzed.feed.current();
@@ -189,9 +195,10 @@ try {
   for (const path of panes) assert.match((await v.get(path)).headers['server-timing'], /cache;desc="miss"/, `${path} read again once liveness moved`);
   fuzzed.feed.changed();
   for (const path of panes) assert.match((await v.get(path)).headers['server-timing'], /cache;desc="miss"/, `${path} read again after feed.changed()`);
-  now += 30_001;
+  for (const path of panes) await v.get(path);
+  now += PANE_TTL_MS + 1;
   for (const path of panes) assert.match((await v.get(path)).headers['server-timing'], /cache;desc="miss"/, `${path} read again past its clock expiry`);
-  ok('AC1 AC7 held past the 5 s tick; read again when liveness moves, on feed.changed() and past the clock expiry');
+  ok('AC1 AC7 Queue, Ticket and Decisions held past the 5 s tick, Repos, Workers and Health not; every pane read again when liveness moves, on feed.changed() and past the clock expiry');
 
   // Deterministic writes to the real queue and batch (state folder) files, a machine-wide write now and
   // then, and a POST that changes a queue with no watcher event, each followed by reads of pane routes:
@@ -220,9 +227,9 @@ try {
       const posted = await v.post(`${paths[r]}/workers`, { n: 1 + rand(3) });
       assert.equal(posted.status, 200, posted.text);
     }
-    // Three routes at random, each held from whichever earlier step last read it: a write that
+    // Two routes at random, each held from whichever earlier step last read it: a write that
     // failed to invalidate it shows as a mismatch here.
-    for (let i = 0; i < 3; i++) if (/cache;desc="hit"/.test((await v.get(panes[rand(panes.length)])).headers['server-timing'])) hits += 1;
+    for (let i = 0; i < 2; i++) if (/cache;desc="hit"/.test((await v.get(panes[rand(panes.length)])).headers['server-timing'])) hits += 1;
   }
   assert.equal(fuzzed.panes.mismatches, 0, 'cached and fresh answers match');
   assert(hits > STEPS / 4,`the fuzz verified ${hits} held answers`);

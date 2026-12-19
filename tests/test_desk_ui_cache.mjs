@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { scratch } from './scratch.mjs';
-import { PANE_RETRIES, PANE_TTL_MS, makePaneCache, paneAnswer, sendPane } from '../desk/bin/desk-ui-cache.mjs';
+import { PANE_RETRIES, PANE_TTL_MS, TICK_TTL_MS, makePaneCache, paneAnswer, sendPane } from '../desk/bin/desk-ui-cache.mjs';
 import { REREAD_MS } from '../desk/bin/desk-q-model.mjs';
 
 let now = 0, builds = 0;
@@ -29,6 +29,15 @@ assert.equal(builds, 3, 'a re-read past the 5 s tick with nothing written is a h
 now = PANE_TTL_MS;
 await cache.read(b, 'ai-agents', compute);
 assert.equal(builds, 4, 'clock expiry recomputes');
+await cache.read('/api/workers', null, compute, { keep: TICK_TTL_MS });
+now += TICK_TTL_MS;
+await cache.read('/api/workers', null, compute, { keep: TICK_TTL_MS });
+assert.equal(builds, 6, 'a key on the 5 s tick is read again at the tick');
+const none = makePaneCache({ ttl: 0 });
+let uncached = 0;
+await none.read(a, 'desk-skills', () => answer(++uncached));
+await none.read(a, 'desk-skills', () => answer(++uncached));
+assert.equal(uncached, 2, 'a ttl of 0 holds nothing');
 now = +new Date(2026, 11, 18, 23, 59, 59);
 await cache.read('/midnight', null, compute);
 const beforeMidnight = builds;

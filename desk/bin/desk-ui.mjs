@@ -247,7 +247,7 @@ import * as E from './desk-env.mjs';
 import { frame, loadOffThread, makeFeed, openStream } from './desk-ui-events.mjs';
 import { offThread } from './desk-ui-offthread.mjs';
 import { serverScheduler } from './desk-ui-probes.mjs';
-import { makePaneCache, paneAnswer, sendPane } from './desk-ui-cache.mjs';
+import { PANE_TTL_MS, TICK_TTL_MS, makePaneCache, paneAnswer, sendPane } from './desk-ui-cache.mjs';
 import { cached, memoryWatch, timeReads } from './desk-ui-timing.mjs';
 import { ID as SESSION_ID, arrivalPath, arrivedPid, claimLock, dropHold, heldBy, makeBroker, recordOfOutput, registryPath, seedOf, shellWord, shownArgs, writeHold } from './desk-ui-sessions.mjs';
 import { alive, isHeld, tryLock, unlock, writeTextAtomic } from './dir-lock.mjs';
@@ -2499,7 +2499,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         const conversation = path.match(/^\/api\/sessions\/([^/]+)/)?.[1];
         mutations.set(res, repo ? queueId(repo)?.slug ?? null : broker.find(conversation)?.slug ?? null);
       }
-      const pane = (read, repo = null) => paneCache.read(path + (query ? `?${query}` : ''), repo, () => paneAnswer(read)).then((answer) => sendPane(req, res, answer));
+      // `keep`: a pane asking git about refs, ps, or files outside the watched roots is held only to the
+      // next tick (desk-ui-cache.mjs TICK_TTL_MS); the rest until their clock expiry (PANE_TTL_MS).
+      const pane = (read, repo = null, keep = PANE_TTL_MS) => paneCache.read(path + (query ? `?${query}` : ''), repo, () => paneAnswer(read), { keep }).then((answer) => sendPane(req, res, answer));
       const w = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/(record|answer|undo-not-now)$/);
       if (w) return method === 'POST' ? write(req, res, path, w[3], w[1], w[2]) : refuse(res, 405, 'method', 'POST only.');
       const st = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/stop$/);
@@ -2562,15 +2564,17 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       const tk = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)(?:\/(pr)(?:\/jobs\/(\d{1,20})\/log)?|\/(jira))?$/);
       if (tk?.[5]) return ticketRead(res, tk[1], tk[2], 'jira');
       if (tk) return !tk[3] ? pane((out) => ticketRead(out, tk[1], tk[2]), decodeURIComponent(tk[1])) : ticketRead(res, tk[1], tk[2], tk[3], tk[4]);
-      if (path === '/api/repos') return pane((out) => reposRead(out));
+      if (path === '/api/repos') return pane((out) => reposRead(out), null, TICK_TTL_MS); // home's needs count asks git, its slots ps
       const qu = path.match(/^\/api\/repos\/([^/]+)$/);
       if (qu) return pane((out) => queueRead(out, qu[1]), queueId(qu[1])?.slug ?? null);
-      if (path === '/api/workers') return pane((out) => workersList(out));
+      if (path === '/api/workers') return pane((out) => workersList(out), null, TICK_TTL_MS); // the codex registry and ps
       if (path === '/api/setup') {
         try { return send(res, 200, setup()); } catch (e) { console.error(`desk-ui: setup: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
       }
       if (path === '/api/inbox') return inbox(res, new URLSearchParams(query));
-      if (path === '/api/health' || path === '/api/decisions') return pane((out) => healthRead(out, path, new URLSearchParams(query)));
+      // Health's desk row asks git for the source checkout's main and reads installed.json, outside the
+      // watched roots; Decisions reads only the state roots.
+      if (path === '/api/health' || path === '/api/decisions') return pane((out) => healthRead(out, path, new URLSearchParams(query)), null, path === '/api/health' ? TICK_TTL_MS : PANE_TTL_MS);
       const lv = path.match(/^\/api\/levers\/([^/]+)$/);
       if (lv) {
         try {
