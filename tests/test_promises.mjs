@@ -1,6 +1,6 @@
 // suite: promises: the registry of flows desk promises happen on their own, and the checker that reads their evidence
 // layer: L1
-// covers: desk/bin/promises.mjs desk/bin/pass/image-sweep.mjs docs/guide/*.md skills/*/SKILL.md skills/*/references/*.md
+// covers: desk/bin/promises.mjs desk/bin/promise-holds.mjs desk/bin/pass/image-sweep.mjs docs/guide/*.md skills/*/SKILL.md skills/*/references/*.md
 // The registry's rows are well formed; check() reads each evidence kind from scratch files and a fake
 // GitHub reader, and reports ok, late, never, n/a and unread; findingsFor() adds one finding per broken
 // flow no open ticket covers, with an id stable across runs. watchTick() (DS-1465) checks them hourly:
@@ -1191,6 +1191,37 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t('DS-1754 another ticket held leaves it broken', row(queues({ '': { tickets: { 'DS-31': heldTicket } } }), 'fix-try').state, 'never');
   log(null, `== 2026-12-12T20:50:00Z pass: exit 0\n${fixCall('DS-30', 30)}== 2026-12-12T21:00:00Z pass: exit 0\nspawned: DS-30 port=3101 db=none model=default (fix try 1 of 6 on PR #30); preflight $0.05, 11 turn(s)\n`);
   t('DS-1754 once the hold lifts and the try spawns, the row is ok', row(queues({}), 'fix-try').state, 'ok');
+  log(null, quiet);
+
+  // DS-1779: a fix try requeued while the passes after it held every spawn (a timed spawn hold, the
+  // machine's worker cap) is held, naming the hold and since when; it is broken only once the passes
+  // were free to start it for longer than its 2h window and did not.
+  const spawnHold = 'why idle: 3 eligible ticket(s) spawned nothing — a timed spawn hold holds every spawn on this computer until 2026-12-13T01:00:00Z (2026-12-13 01:00 local); lift it sooner with: desk-env hold off\n';
+  const machineBudget = 'why idle: 21 eligible ticket(s) spawned nothing — the machine budget: machine budget: 2 of the machine\'s 2 worker(s) running across every repo, 14G of the 15G memory ceiling by worker weight (this repo\'s 7G each, the flat share)\n';
+  const slotWait = '  DS-30: at the front of the spawn order, held for a free local slot 4 passes in a row (the machine\'s worker cap hold the slots); it takes the next free local slot ahead of any pending resume or handoff\n';
+  // Passes every 30 minutes from the call at 20:50 to 23:50, each with `body(i)` (i from 0, the call's own).
+  const passes = (body) => Array.from({ length: 7 }, (_, i) => `== ${new Date(Date.parse('2026-12-12T20:50:00Z') + i * 30 * 60 * 1000).toISOString().replace('.000', '')} pass: exit 10\n${i ? '' : fixCall('DS-30', 30)}${body(i)}`).join('');
+  const fixRow = (body) => { log(null, passes(body)); return row(queues({}), 'fix-try'); };
+  const timed = fixRow(() => spawnHold);
+  t('DS-1779 AC a requeue followed by 3h of timed spawn hold passes is held, not broken, and owes nothing', [timed.state, timed.due], ['n/a', undefined]);
+  t('DS-1779 it names the hold and since when', timed.why.startsWith('the pass held it (a timed spawn hold) from 2026-12-12T20:50:00.000Z on every pass since, so nothing has started for it: called for 3h ago'), true);
+  t('DS-1779 AC so is one whose ticket waited for a free local slot, or the machine budget held the pass', [fixRow(() => slotWait).state, fixRow(() => machineBudget).state], ['n/a', 'n/a']);
+  t('DS-1779 the held passes name each hold they saw, in order', fixRow((i) => (i < 3 ? spawnHold : slotWait)).why.startsWith('the pass held it (a timed spawn hold, no free local slot) from'), true);
+  const free = fixRow(() => '');
+  t('DS-1779 AC a requeue followed by 3h of free passes with no spawn is still broken', [free.state, free.due.endsWith(' called for it at 2026-12-12T20:50:00.000Z')], ['never', true]);
+  const late = fixRow((i) => (i < 5 ? spawnHold : ''));
+  t('DS-1779 held, then free for less than the window, is held, saying how long it was free', [late.state, /^the pass held it \(a timed spawn hold\) from 2026-12-12T20:50:00\.000Z, and was free to start it for only 34m in all, so/.test(late.why)], ['n/a', true]);
+  t('DS-1779 held once, then free for longer than the window, is broken', fixRow((i) => (i < 1 ? spawnHold : '')).state, 'never');
+  t('DS-1779 a usage pace hold lets fix tries start, so it holds nothing', fixRow(() => 'why idle: 3 eligible ticket(s) spawned nothing — 7-day usage ahead of pace holds every spawn\n').state, 'never');
+  t('DS-1779 a per-ticket reason holds only the tickets it names', [
+    fixRow(() => 'why idle: 2 eligible ticket(s) spawned nothing — DS-31: no login could start a new session: signed out; DS-30: behind DS-1 by priority\n').state,
+    fixRow(() => 'why idle: 2 eligible ticket(s) spawned nothing — DS-31, DS-30: no login could start a new session: signed out\n').state,
+    fixRow(() => '  DS-31: at the front of the spawn order, held for a free local slot 1 pass in a row (DS-1 and DS-2 hold the slots)\n').state], ['never', 'n/a', 'never']);
+  t('DS-1779 a hold in a pass before the call excuses nothing', (() => { log(null, `== 2026-12-12T20:20:00Z pass: exit 10\n${spawnHold}${passes(() => '')}`); return row(queues({}), 'fix-try').state; })(), 'never');
+  // The finding a person reads says what was owed in words, its evidence list keeping the patterns.
+  const [finding] = findingsFor([free], FLOWS, '2026-12-12T23:54:00Z');
+  t('DS-1779 the finding\'s What happens reads in words, with no path or pattern', [finding.what.includes('(the pass requeued or sent a fix try for a red PR), and no fix worker spawned for it, or sent to its cloud session, in the pass log since'), /<state>|\\d/.test(finding.what)], [true, false]);
+  t('DS-1779 its evidence list keeps the paths and pattern', finding.evidence[1].startsWith('<state>/supervisor.log or <state>/batches/*/supervisor.log /^spawned: '), true);
   log(null, quiet);
 }
 

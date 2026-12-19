@@ -58,7 +58,13 @@
 // by a usage limit or the maintenance window, or by a machine worker cap set by hand
 // that names the call's ticket among those it refused a local slot (hand-cap.mjs handCapRefused). A
 // call that cap does not name (one sent to its live cloud session, one waiting for a cloud session, one
-// another batch owes) leaves the row broken.
+// another batch owes) leaves the row broken. A call is held too where the passes its log holds from the
+// call on held its ticket (a timed spawn hold, a worker cap, the memory budget, a usage limit, no login)
+// and were free to start it for no longer than the window (promise-holds.mjs passesHeld): broken only
+// once the passes were free to start it longer than that and did not.
+//
+// An evidence's or trigger's `words` say it plainly in a broken row's why, and so in its finding; the
+// finding's evidence list keeps the paths and pattern.
 //
 // A broken row records why the flow was due (`due`: the trigger's call, else the `when` conditions it
 // is owed under, else that it is owed on every machine); the hourly watch raises nothing without one.
@@ -82,6 +88,7 @@ import {
 } from './findings-log.mjs';
 import { handCapRefused } from './hand-cap.mjs';
 import { tailText } from './harvest.mjs';
+import { passesHeld } from './promise-holds.mjs';
 import {
   attachArchive,
   everyTicket,
@@ -290,9 +297,10 @@ export const FLOWS = Object.freeze([
   // Sent: the pass's line naming the try, its label carrying any escalation (fix-tries.mjs tryLabel). Then
   // its spawn, locally or in a new cloud session, or its send to the ticket's live session (sendCloudFix).
   { id: 'fix-try', what: 'the pass sends a red PR back to a fix worker', source: 'skills/desk-autopilot/SKILL.md "checks the pass never sends back to a fix worker"',
-    window: '2h', evidence: { kind: 'log', path: BATCH_LOGS,
+    window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, words: 'fix worker spawned for it, or sent to its cloud session, in the pass log',
       pattern: `^spawned: .*\\(${FIX_TRY_LABEL} on PR #\\d+[),]|(^spawned: | \\| )\\S+: ${FIX_TRY_LABEL} on PR #\\d+ sent to its cloud session ` },
-    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'fix try \\d+ of \\d+( \\([^)]*\\))?: (?<key>\\S+) (requeued|sent) for PR #(?<pr>\\d+) — ',
+    trigger: { kind: 'log', path: BATCH_LOGS, words: 'the pass requeued or sent a fix try for a red PR',
+      pattern: 'fix try \\d+ of \\d+( \\([^)]*\\))?: (?<key>\\S+) (requeued|sent) for PR #(?<pr>\\d+) — ',
       // pass.mjs fixTryStale: a queued try whose PR merged, closed or moved past its head ends with no worker.
       settled: `its ${FIX_TRY_LABEL} on PR #(?<pr>\\d+) was not (spawned|spawned again|resumed), [^|]*: the try is finished(?![^|]*\\(dry run)` }, when: SUPERVISED, spawns: true },
 ]);
@@ -735,7 +743,8 @@ function rowsOf(flows, ctx, now) {
       // every open PR is not green yet (notGreen).
       let hold = null, unanswered = null;
       if (perPr(f.trigger)) {
-        const open = openCall(f.trigger, ctx, e.at, f.spawns ? (c) => spawnRefused(ctx, c) : f.trigger.green ? (c, pr) => notGreen(c, pr, ctx.perm) : undefined);
+        const spawnWait = (c) => spawnRefused(ctx, c) ?? passesHeld(logLines(c.p, ctx), c, now, parseSpan(f.window), spanWords);
+        const open = openCall(f.trigger, ctx, e.at, f.spawns ? spawnWait : f.trigger.green ? (c, pr) => notGreen(c, pr, ctx.perm) : undefined);
         if (open.error) return { ...base, ...seen, state: 'unread', why: open.error };
         if (open.at == null) {
           const why = open.ended ? 'each try it was called for ended before it started: the pass ended it with no worker, or its PR merged or closed'
@@ -754,7 +763,7 @@ function rowsOf(flows, ctx, now) {
         if (now - live.at <= parseSpan(f.window)) return { ...base, ...seen, state: 'ok', why: `called for ${spanWords(Math.max(0, now - live.at))} ago, due within ${f.window}` };
         called = live.at;
       }
-      const why = `called for ${spanWords(Math.max(0, now - called))} ago (${evidenceWords({ evidence: f.trigger })}), and no ${evidenceWords(f)} since`;
+      const why = `called for ${spanWords(Math.max(0, now - called))} ago (${plainWords({ evidence: f.trigger })}), and no ${plainWords(f)} since`;
       if (hold) return { ...base, ...seen, state: 'n/a', why: `${hold}, so ${f.trigger.green ? 'no merge is owed yet' : 'nothing has started for it'}: ${why}` };
       const calls = (unanswered ?? [{ at: called }]).map((c) => ({ ...(c.pr != null ? { pr: Number(c.pr) } : {}), at: new Date(c.at).toISOString(), ...(c.unread ? { unread: true } : {}) }));
       return { ...base, ...seen, state: e.at == null ? 'never' : 'late', why, due: `${evidenceWords({ evidence: f.trigger })} called for it at ${new Date(called).toISOString()}`, calls };
@@ -780,6 +789,11 @@ function evidenceWords(f) {
   if (ev.kind === 'file') return ev.uploaded ? `${paths} not yet uploaded` : paths;
   return `${paths} /${ev.pattern}/`;
 }
+
+// The same in plain words, for a sentence a person reads (a finding's What happens): the evidence's own
+// `words` where it has them, else its paths and pattern (evidenceWords), which the finding's evidence
+// list always carries.
+const plainWords = (f) => f.evidence.words ?? evidenceWords(f);
 
 const STATE_WORDS = { ok: 'working', late: 'BROKEN', never: 'BROKEN', 'n/a': 'n/a', unread: 'unread' };
 
