@@ -372,7 +372,8 @@ function JiraTab({ t, get, base, answer }) {
         <p className="m-0 text-[13px] text-muted-fg">{read.text}{read.issue && <>{' '}<button type="button" className={`${LINK} inline-flex items-center gap-0.5`} onClick={external(read.issue.url)}>Open issue #{read.issue.number} <Icon name="arrow-up-right" size={12} /></button></>}</p>
       )}
       {(read?.state === 'auth' || read?.state === 'error') && (
-        <Unanswered error={read.text} retry={refresh} />
+        // A refused token reads no differently again until /desk-setup adds one, so only Jira's silence offers Try again.
+        <Unanswered error={read.text} retry={read.state === 'error' ? refresh : undefined} />
       )}
       {read?.state === 'ok' && <JiraIssue issue={read.issue} refresh={refresh} />}
       <PendingWrite approve={t.approve} />

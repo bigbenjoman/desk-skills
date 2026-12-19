@@ -890,6 +890,8 @@ function GroupRow({ cause, members, open, toggle, apply, showRepo, children }) {
 // The Inbox's one stamp, in its header: what the list was read as of ("◌" once it is past its freshness
 // window), whether GitHub answered, and Check now; "Asking GitHub…" after 3 s with no list held. The list
 // is read here, not by a query of the window's, so its Try again is this screen's own read (`retry`).
+// GitHub's silence takes no Try again here: the alert under the header already offers it (Try again, or
+// Check again once signed in), and two links for one read would be one too many.
 function Stamp({ data, checking, check, pending, kept, retry }) {
   const slow = useDelay(pending && !data, 3000);
   const now = useNow(1000);
@@ -898,7 +900,7 @@ function Stamp({ data, checking, check, pending, kept, retry }) {
   const gh = data.github;
   const at = gh && !gh.ok ? (data.settled_at ?? data.generated_at) : data.generated_at;
   if (kept) return <span role="status"><AsOf at={at} source="Desk" failed retry={retry} /></span>;
-  if (gh && !gh.ok) return <span role="status"><AsOf at={at} source="GitHub" failed why={gh.reason === 'signin' ? 'GitHub sign-in expired' : undefined} retry={check} /></span>;
+  if (gh && !gh.ok) return <span role="status"><AsOf at={at} source="GitHub" failed why={gh.reason === 'signin' ? 'GitHub sign-in expired' : undefined} /></span>;
   return (
     <span role="status"><AsOf at={at} stale={isStale(at, now)}>
       <span aria-hidden="true">·</span><button type="button" onClick={check} className="text-foreground underline decoration-ring underline-offset-2">Check now</button>
