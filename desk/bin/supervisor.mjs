@@ -80,8 +80,10 @@
 //     while the batch is unchanged (unchangedSig), saying so in the log, for at most
 //     DESK_IDLE_RECHECK_MS; whatever ends an idle batch's rest ends this one's too.
 // Each tick also keeps `code` in supervisor.json: the installed version (installed.mjs), and whether
-// this agent and the running merge driver started at an older one (`old_code`). It records what that
-// tick saw; desk-q judges old code for itself, from the loaded agent's plist and the driver's lock.
+// this agent and the running merge driver started at an older one (`old_code`), and when (`at`). It
+// records what that tick saw, and is written every tick, a resting batch's included: the
+// supervisor-code promise (promises.mjs) reads the write as the tick. desk-q judges old code for
+// itself, from the loaded agent's plist and the driver's lock.
 // A driver on old code that waits between loops is restarted on the installed code (installed.mjs
 // restartDriver); one mid-loop is left, logged once, and none is moved while a pass runs (it holds
 // supervisor.lock for the restart).
@@ -467,13 +469,12 @@ function codeRecord(state) {
     const version = lockVersion(state);
     driver = { pid, version, old_code: oldCode(version, installed) };
   }
-  return { installed: installed?.commit ?? null, supervisor: { version: agent, old_code: oldCode(agent, installed) }, driver };
+  return { installed: installed?.commit ?? null, supervisor: { version: agent, old_code: oldCode(agent, installed) }, driver, at: new Date().toISOString() };
 }
-// supervisor.json's `code`, written only when it moved.
+// supervisor.json's `code`, rewritten every tick even when nothing in it moved: a tick that rests an
+// unchanged batch writes nothing else, and the promise would read a ticking supervisor as stopped.
 function noteCode(state) {
-  const s = readState(state);
-  const code = codeRecord(state);
-  if (JSON.stringify(s.code ?? null) !== JSON.stringify(code)) writeState(state, { ...s, code });
+  writeState(state, { ...readState(state), code: codeRecord(state) });
 }
 
 // A running merge driver on old code is restarted on the installed one once it waits between loops,

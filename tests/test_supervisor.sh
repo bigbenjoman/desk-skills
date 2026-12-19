@@ -1588,6 +1588,11 @@ i=0; while kill -0 "$HELDCAF" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i
 check "DS-1680 AC2: a tick that skips an unchanged batch stops the held caffeinate, removes its record and says so" 'tail -5 "$LOG" | grep -q "skipped as unchanged" && ! kill -0 "$HELDCAF" 2>/dev/null && [ ! -e "$KA" ] && grep -q "keep-awake: released (caffeinate pid $HELDCAF)" "$LOG"'
 out=$(tick)
 check "DS-1680 AC1: and the next tick that skips it starts no caffeinate" '[ ! -s "$T/pass.awake" ] && [ ! -e "$KA" ] && [ "$(count "$T/caffeinate.calls")" = "$n" ]'
+# DS-1710: supervisor.json as an hour-old tick left it, its `code` unmoved since; the resting tick rewrites it.
+node -e 'const fs = require("fs"), f = process.argv[1], s = JSON.parse(fs.readFileSync(f, "utf8")), old = new Date(Date.now() - 3600e3); s.code.at = old.toISOString(); fs.writeFileSync(f, JSON.stringify(s, null, 2)); fs.utimesSync(f, old, old)' "$T/state/supervisor.json"
+codeage(){ node -e 'const fs = require("fs"), f = process.argv[1]; console.log(Math.round((Date.now() - Math.min(Date.parse(JSON.parse(fs.readFileSync(f, "utf8")).code.at), fs.statSync(f).mtimeMs)) / 1000))' "$T/state/supervisor.json"; }
+out=$(tick)
+check "DS-1710 AC1: a tick that rests an unchanged batch, no worker running, still rewrites supervisor.json, its code timed at that tick" 'tail -5 "$LOG" | grep -q "skipped as unchanged" && [ ! -s "$T/pass.awake" ] && [ "$(codeage)" -lt 60 ]'
 kill "$HELDCAF" 2>/dev/null; wait "$HELDCAF" 2>/dev/null
 rm -f "$KA" "$T/pass.awake"
 # A skipping tick still starts the merge driver for the held ticket, and the driver takes the repo's
