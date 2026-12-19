@@ -209,7 +209,7 @@ t(`AC3 its live heap after 24 hours is within ${GROWTH * 100}% of its heap after
 // fitted line: the heap rises for some hundreds of refreshes after the 5-minute mark, then levels off into
 // a sawtooth as capped caches trim, and a line through either reads as a climb.
 // Two thirds' peaks of a level heap still differ by where each third catches the sawtooth: up to 0.15 MB
-// in CI (37.2 -> 37.3 MB at main's 2142dbfcc, 37.0 -> 36.9 MB on DS-1752's branch), and carried ~100-fold
+// in CI (37.2 -> 37.3 MB on one run, 37.0 -> 36.9 MB on another), and carried ~100-fold
 // across the day that alone spends the whole 20%. So a rise of at most PEAK_NOISE is read as level, and one
 // above it is carried whole; a smaller retention is the loaded collections' count's to catch, below.
 const PEAK_NOISE = 0.25 * MB;
