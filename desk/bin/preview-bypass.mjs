@@ -15,8 +15,12 @@
 // -> { origin, cookie }: `cookie` is whether the context now holds Vercel's `_vercel_jwt` cookie for
 // that origin. false means the deployment is not protected, or refused the token: the page then loads
 // Vercel's login, which the script should treat as a failed capture, not a screenshot.
+import {
+  configValue,
+  expandHome,
+  isNone,
+} from './desk-env.mjs';
 import { readFileSync } from 'node:fs';
-import { configValue, expandHome, isNone } from './desk-env.mjs';
 
 export const BYPASS_COOKIE = '_vercel_jwt';
 

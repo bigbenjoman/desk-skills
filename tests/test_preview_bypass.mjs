@@ -3,10 +3,21 @@
 // covers: desk/bin/preview-bypass.mjs
 // A fake browser context stands in for Playwright's: the helper's whole contract with it is newPage,
 // goto, close and cookies. Scratch HOME and config only.
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  dirname,
+  join,
+} from 'node:path';
+import {
+  fileURLToPath,
+  pathToFileURL,
+} from 'node:url';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
