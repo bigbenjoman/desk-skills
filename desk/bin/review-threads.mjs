@@ -49,7 +49,7 @@ import { REVIEWS_LAST, REVIEW_NODE, THREAD_NODE } from './mirror/store.mjs';
 // The PR's latest conversation comments the read carries, for the posts after a clean verdict (latePosts).
 export const COMMENTS_LAST = 100;
 export const THREADS_QUERY = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){
-  headRefOid reviewDecision author{login}
+  headRefOid reviewDecision author{login} lastEditedAt editor{login}
   commits(last:1){nodes{commit{oid committedDate}}}
   reviews(last:${REVIEWS_LAST}){nodes{${REVIEW_NODE}}}
   comments(last:${COMMENTS_LAST}){nodes{id author{login} body createdAt}}
@@ -156,7 +156,11 @@ export function latePosts(pr, since, own = () => false) {
 // An outside reviewer's read of the PR, for a §4 State check of kind external: whether `login` has
 // reviewed the head, that review's state and body, and the threads still open that its reviews began
 // (each { id, text }), and `last`, when its latest review of this PR was submitted (ISO, null with none).
-// payload: THREADS_QUERY's response. -> { head, reviewed, state, body, threads, last } | null.
+// `prior` is its review just before the one at the head, where that one is at another commit (so the
+// head's is its only review there): { head, body, at }, else null. `replies` are what anyone else posted
+// after `prior` and before the head's commit was made: each conversation comment and an edit of the PR's
+// body ({ by, at, what: 'comment' | 'body edit' }), [] with no prior or no time for the head's commit.
+// payload: THREADS_QUERY's response. -> { head, reviewed, state, body, threads, last, prior, replies } | null.
 export function externalReview(payload, login) {
   const pr = payload?.data?.repository?.pullRequest;
   if (!pr) return null;
@@ -166,7 +170,20 @@ export function externalReview(payload, login) {
   const ids = new Set(mine.map((r) => r.id));
   const threads = (pr.reviewThreads?.nodes ?? []).filter((t) => !t.isResolved && ids.has(t.comments?.nodes?.[0]?.pullRequestReview?.id)).map(threadOf);
   const last = mine.map((r) => r.submittedAt).filter(Boolean).sort().at(-1) ?? null;
-  return { head, reviewed: !!at, state: at?.state ?? null, body: String(at?.body ?? '').trim(), threads, last };
+  const before = at ? mine[mine.indexOf(at) - 1] : null;
+  const prior = before?.commit?.oid && before.commit.oid !== head ? { head: before.commit.oid, body: String(before.body ?? '').trim(), at: before.submittedAt ?? null } : null;
+  return { head, reviewed: !!at, state: at?.state ?? null, body: String(at?.body ?? '').trim(), threads, last, prior, replies: repliesBetween(pr, prior?.at, login) };
+}
+// What anyone but `login` posted on the PR after `since` and before its head commit was made (the push):
+// its conversation comments and the last edit of its body, as externalReview's `replies`.
+function repliesBetween(pr, since, login) {
+  const from = Date.parse(since ?? '');
+  const commit = pr.commits?.nodes?.[0]?.commit;
+  const to = commit?.oid === pr.headRefOid ? Date.parse(commit?.committedDate ?? '') : NaN;
+  if (!Number.isFinite(from) || !Number.isFinite(to)) return [];
+  const within = (x) => { const w = Date.parse(x.at ?? ''); return !!x.by && !loginIn(x.by, login) && w > from && w < to; };
+  return [...(pr.comments?.nodes ?? []).map((c) => ({ by: c.author?.login ?? null, at: c.createdAt ?? null, what: 'comment' })),
+    ...(pr.lastEditedAt ? [{ by: pr.editor?.login ?? null, at: pr.lastEditedAt, what: 'body edit' }] : [])].filter(within);
 }
 
 // Whether §4 Local review command names a review, so that a merge waits on its clean verdict.

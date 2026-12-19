@@ -1476,6 +1476,34 @@ t('#1249 counts that leave a severity unnamed are feedback', bodyFeedback('p1=0 
 t('#1249 counts all 0 decide, whatever the body lists', bodyFeedback('p0=0 p1=0 p2=0\n- P1 src/a.ts:10 race\n  — refuted. The lock at src/a.ts:20 serialises it.'), false);
 t('#737 externalTry is undefined with no external check red', externalTry(tk(), stateRed, { required: ['tests'], stateChecks: STATE }), undefined);
 t('#737 and waits while a check is pending', externalTry(tk(), pr([{ name: 'tests', status: 'in_progress' }, red('🔐 Review gate', '88')]), extCtx(extPl([bot(HEAD, 'P0')]))), null);
+// DS-1780: PullBot's review at a head merges from the base alone moved there, listing the findings its
+// review of the earlier head did, which a reply posted after that review already answered: no fix try,
+// the person asks for a fresh review.
+{
+  const pbBody = (sha) => [pullbotRound(sha, 'p0=0 p1=0 p2=1 deferred=0 gaps=0'), '', '- [ ] **P2** `src/a.ts:3` the PR description omits `retryCap`'].join('\n');
+  const at = (r, when, oid) => ({ ...r, submittedAt: when, commit: { oid } });
+  const pl = ({ reviews, comments = [], edited = null, pushed = '2026-12-01T12:00:00Z' }) => {
+    const p = extPl(reviews);
+    Object.assign(p.data.repository.pullRequest, { comments: { nodes: comments }, commits: { nodes: [{ commit: { oid: HEAD, committedDate: pushed } }] }, ...(edited ? { lastEditedAt: edited.at, editor: { login: edited.by } } : {}) });
+    return p;
+  };
+  const carriedRvs = [at(bot(OLD_737, pbBody(OLD_737), 'COMMENTED', 'R1'), '2026-12-01T10:00:00Z', OLD_737), at(bot(HEAD, pbBody(HEAD), 'COMMENTED', 'R2'), '2026-12-01T12:05:00Z', HEAD)];
+  const reply = { id: 'C1', author: { login: 'avr' }, body: 'Fixed: the description now names retryCap', createdAt: '2026-12-01T11:00:00Z' };
+  const ext = (payload, o = {}) => externalTry(tk(), extRed, { ...extCtx(payload), mergedOnly: () => true, ...o });
+  const c = ext(pl({ reviews: carriedRvs, comments: [reply] }));
+  t('DS-1780 AC1 a carried-forward review a reply already answered spends no fix try: the person asks for a fresh review', `${c?.call} | ${/carries its review of c{12} forward through a merge from the base alone, with the same findings, and avr's comment at 2026-12-01T11:00:00Z posted after that review already answers them: ask agent-pullbot for a fresh review of the head/.test(c?.why ?? '')}`, 'stuck | true');
+  t('DS-1780 AC1 an edit of the PR body after the review answers it too', ext(pl({ reviews: carriedRvs, edited: { by: 'avr', at: '2026-12-01T11:30:00Z' } }))?.call, 'stuck');
+  t('DS-1780 the review read names the prior review and the reply', JSON.stringify([externalReview(pl({ reviews: carriedRvs, comments: [reply] }), 'agent-pullbot').prior?.head === OLD_737, externalReview(pl({ reviews: carriedRvs, comments: [reply] }), 'agent-pullbot').replies]), JSON.stringify([true, [{ by: 'avr', at: '2026-12-01T11:00:00Z', what: 'comment' }]]));
+  t('DS-1780 with no reply after the earlier review, the try goes as before', ext(pl({ reviews: carriedRvs }))?.call, 'requeue');
+  t('DS-1780 nor does the bot\'s own comment count as a reply', ext(pl({ reviews: carriedRvs, comments: [{ ...reply, author: { login: 'agent-pullbot' } }] }))?.call, 'requeue');
+  t('DS-1780 nor a reply before the earlier review, or after the push', [ext(pl({ reviews: carriedRvs, comments: [{ ...reply, createdAt: '2026-12-01T09:00:00Z' }] }))?.call, ext(pl({ reviews: carriedRvs, comments: [{ ...reply, createdAt: '2026-12-01T12:01:00Z' }] }))?.call].join(), 'requeue,requeue');
+  t('DS-1780 a head with a commit of the PR\'s own since gets its try', ext(pl({ reviews: carriedRvs, comments: [reply] }), { mergedOnly: () => false })?.call, 'requeue');
+  const otherBody = [pullbotRound(HEAD, 'p0=0 p1=0 p2=1 deferred=0 gaps=0'), '', '- [ ] **P2** `src/b.ts:9` the export job logs `apiToken` in plain text'].join('\n');
+  t('DS-1780 findings that differ from the earlier review get their try', ext(pl({ reviews: [carriedRvs[0], at(bot(HEAD, otherBody, 'COMMENTED', 'R2'), '2026-12-01T12:05:00Z', HEAD)], comments: [reply] }))?.call, 'requeue');
+  const fresh = [...carriedRvs, at(bot(HEAD, pbBody(HEAD), 'COMMENTED', 'R3'), '2026-12-01T13:00:00Z', HEAD)];
+  t('DS-1780 a fresh review at the head, the bot\'s second there, gets its try', ext(pl({ reviews: fresh, comments: [reply] }))?.call, 'requeue');
+  t('DS-1780 git is not read where no reply answers the review', ext(pl({ reviews: carriedRvs }), { mergedOnly: () => { throw new Error('asked'); } })?.call, 'requeue');
+}
 t('DS-422 a red verdict check beside an unclean review at the head is reviewFix\'s, as before', verdictTry(tk(), stateRed, { required: ['tests'], stateChecks: STATE, settled: true }), null);
 
 // DS-433 AC2: a green PR the merge driver holds for want of a clean review at its head goes back for review.
