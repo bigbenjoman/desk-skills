@@ -773,6 +773,8 @@ const checksFix = { try: 1, of: 2, pr: 40, kind: 'checks', head: 'aaaa1111bbbb22
 const fm = cloudFixMsg({ pr: 40, branch: 'claude/cw-3', fix: checksFix, rules: {} });
 t('issue-1552 AC1 the follow-up names the PR, its branch and the try', fm.includes('fix try for PR #40') && fm.includes('`claude/cw-3`') && fm.includes('try 1 of 2'), true);
 t('issue-1552 AC1 a checks try lists the red checks to fix and those to leave', fm.includes('- Lint: https://ci/run/7') && fm.includes('Leave these red') && fm.includes('- E2E'), true);
+const stepFm = cloudFixMsg({ pr: 40, branch: 'claude/cw-3', fix: { ...checksFix, checks: [{ name: 'plan', url: 'https://ci/run/8', own_steps: ['The script line counts do not rise'] }] }, rules: {} });
+t('DS-1676 AC2 a cloud checks try names the step that is its own', stepFm.includes('- plan: https://ci/run/8; it is red on the base too, but at another step: the failure at "The script line counts do not rise" is yours'), true);
 t('issue-1552 AC1 it says to push to the same branch and open no new PR', fm.includes('push to that same branch: open no new PR'), true);
 const rm = cloudFixMsg({ pr: 40, branch: 'b', fix: { try: 2, of: 2, pr: 40, kind: 'review', head: 'cccc', verdict: 'P1=1', findings: [{ sev: 'P1', text: 'x leaks' }], gaps: ['AC2 unmet'] } });
 t('issue-1552 AC1 a review try lists its findings and gaps', rm.includes('- P1: x leaks') && rm.includes('- AC2 unmet') && rm.includes('`P1=1`'), true);
