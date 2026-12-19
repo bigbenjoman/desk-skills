@@ -8,6 +8,7 @@ import {
 import { GO } from '../desk/bin/logins.mjs';
 import {
   chainAfter,
+  freeSince,
   spendGoMarks,
 } from '../desk/bin/pass/limit-chain-run.mjs';
 import {
@@ -162,6 +163,18 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   const sets = [];
   spendGoMarks(['A', 'B', 'C'], { A: { state: 'running', login_moved: { to: 'go' } }, B: { state: 'triaged', login_moved: { to: 'go' } }, C: { state: 'running' } }, (k, f) => sets.push(`${k} ${f}`));
   t('the Go move marker is spent only on a start that is running', j(sets), j(['A login_moved.to=null']));
+}
+
+// A recorded Claude reset is dropped once a newer reading finds the login free (the latched hold:
+// a 7-day rejection recorded for Tue held every PR's work after the account read 48% used).
+{
+  const since = new Date(NOW - 24 * HOUR * 1000).toISOString();
+  const free = { five_hour: { utilization: 0, resetsAt: secs(4) }, seven_day: { utilization: 0.48, resetsAt: secs(29) }, at: NOW - 60_000, none: [] };
+  t('a reading after the record with no window full frees the login', freeSince(free, since, NOW), true);
+  t('a reading from before the record does not', freeSince({ ...free, at: NOW - 48 * HOUR * 1000 }, since, NOW), false);
+  t('a reading with a full window does not', freeSince({ ...free, seven_day: { utilization: 1, resetsAt: secs(90) } }, since, NOW), false);
+  t('a reading naming neither window does not', freeSince({ five_hour: null, seven_day: null, at: NOW, none: [] }, since, NOW), false);
+  t('no reading or no record time does not', j([freeSince(null, since, NOW), freeSince(free, null, NOW)]), j([false, false]));
 }
 
 // The state file: written each pass, read back with its defaults.
