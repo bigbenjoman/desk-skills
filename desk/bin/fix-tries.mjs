@@ -2548,12 +2548,20 @@ function findingless(body) {
   if (m && COUNTS.some((k) => k in m && m[k] !== 0)) return false;
   return !Object.values(textCounts(text)).some((n) => n !== 0) && !openFindings(text, BODY_SEVS).length;
 }
-// The clauses a clean approval is made of: "Approved" or "Approved by <name>" alone; one saying it found no
-// findings or issues ("found no P0, P1, or P2 findings and nothing deferred") that asks for nothing; and a
-// signature ("— PullBot"). Each clause is read after any emoji or bullet it opens with.
+// The clauses a clean approval is made of: "Approved" or "Approved by <name>" alone; a no-findings
+// statement and nothing else; and a signature ("— PullBot"). Each clause is read after any emoji or bullet
+// it opens with. A no-findings clause is matched whole: an optional short lead-in ("my local review at
+// <sha>", "<name> reviewed <sha> and", "I", "this"), an optional "found", "has" or "there are", the
+// "no (P0, P1 or P2) findings/issues" core, an optional "found" and "and nothing deferred (or carried)",
+// then the clause's end. Any other wording ("no issues apart from …", "no issues in the parser, …") is feedback.
 const APPROVAL_CLAUSE = /^approved(?:\s+by\s+@?[\w-]+)?[.!:]?$/i;
-const NO_FINDINGS = /\bno\s+(?:P[0-3],?\s+(?:(?:or|and)\s+)?)*(?:findings|issues)\b/i;
-const ASKS = /\b(?:but|however|please|except|though|although|should|must|need|needs|fix|change|rename|add|remove|before)\b/i;
+const NO_FINDINGS = new RegExp([
+  '^(?:(?:(?:my|the|this|our)\\s+(?:local\\s+)?review(?:\\s+at\\s+[0-9a-f]{7,40})?|@?[\\w-]+\\s+reviewed\\s+[0-9a-f]{7,40}\\s+and|i|we|this|it)\\s+)?',
+  '(?:(?:found|finds|has|have|there\\s+(?:are|were))\\s+)?',
+  'no\\s+(?:P[0-3],?\\s+(?:(?:or|and)\\s+)?)*(?:findings|issues)',
+  '(?:\\s+found)?(?:,?\\s+and\\s+nothing\\s+(?:deferred|carried)(?:\\s+or\\s+(?:deferred|carried))?)?',
+  '[.!]?$',
+].join(''), 'i');
 const SIGNATURE = /^[—–-]+\s*@?[\w-]+\.?$/;
 // Whether a review body, read without its review's state (a stuck reason or a try quotes only the text),
 // is a clean approval: it lists nothing to fix and leaves nothing deferred or carried, and says it is clean
@@ -2567,7 +2575,7 @@ export function cleanApprovalText(text) {
   if (markerOf(s) != null || ['p0', 'p1', 'p2'].every((k) => k in c)) return true;
   const clauses = plainLines(s).join('\n').split(/(?<=[.!?;:])\s+|\n+/).map((x) => x.trim()).filter(Boolean);
   const kind = (x) => (SIGNATURE.test(x) ? 'sign' : APPROVAL_CLAUSE.test(x.replace(/^[^\p{L}\p{N}]+/u, '')) ? 'approves'
-    : NO_FINDINGS.test(x) && !ASKS.test(x) ? 'none' : 'other');
+    : NO_FINDINGS.test(x.replace(/^[^\p{L}\p{N}]+/u, '').replace(/\s+/g, ' ')) ? 'none' : 'other');
   const kinds = clauses.map(kind);
   return kinds.includes('approves') && !kinds.includes('other');
 }
