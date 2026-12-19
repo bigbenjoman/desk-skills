@@ -283,5 +283,17 @@ c.input.write('R');
 await waitFor(() => c.checks === 2 && shows(c));
 t('DS-1640 AC2 R tries again, and says why again', `${c.checks} ${shows(c)} ${c.restarts.length} ${c.exits.length}`, '2 true 0 0');
 c.ui.finish(0);
+
+// relB installed again: R pressed while an idle moment's check is still running restarts once that check passes.
+install('relB', B);
+let held = null;
+const d = screenOf({ restartCheck: (done) => { held = done; } });
+await waitFor(() => held);
+d.input.write('R');
+await sleep(REFRESH * 2);
+t('DS-1640 AC1 R during an idle check says it is checking, and waits for it', `${d.last().join(' ').includes('Checking that desk bbbbbbb starts')} ${d.restarts.length}`, 'true 0');
+held({ ok: true, why: null });
+await waitFor(() => d.restarts.length > 0, 2000);
+t('DS-1640 AC1 and restarts once it passes, though a key just came', `${d.restarts.length} ${d.exits.length}`, '1 0');
 console.log(fails ? `${fails} checks did not pass` : 'all desk-q release checks passed');
 process.exit(fails ? 1 : 0);

@@ -1,6 +1,7 @@
 // desk-q's restart on a newer installed release (desk-q.mjs interactive): on R, or by itself at the next
 // idle moment, once the installed desk-q is seen to start (checkInstalled). One that does not leaves this
 // desk-q running, saying why, and an idle moment does not try that release again; R does.
+import { shortRelease } from './desk-q-model.mjs';
 import {
   checkInstalled,
   restartInstalled,
@@ -25,21 +26,23 @@ export const IDLE_RESTART_MS = 30_000;
 // status line and draws; `done()` once the screen has closed. input() on every key or click, tick(newer)
 // on every refresh, now(newer) on R, `newer` the installed release while it is not this one's.
 export function restartControl({ clock, idleMs = IDLE_RESTART_MS, check = checkInstalled, restart = (s) => restartInstalled(process.argv.slice(2), s), busy, state, leave, say, done }) {
-  let lastInput = clock(), checking = false, failedOn = null;
+  let lastInput = clock(), checking = false, wanted = false, failedOn = null;
   const idle = () => clock() - lastInput >= idleMs && !busy();
-  // An idle moment's restart (`auto`) waits for the next one when a key came or something opened while the check ran.
+  // An idle moment's restart waits for the next one when a key came or something opened while the check
+  // ran, unless R was pressed (`wanted`), which also takes over a check already running.
   function attempt(on, auto) {
-    if (checking || done()) return;
-    const short = /^[0-9a-f]{40}$/.test(String(on)) ? String(on).slice(0, 7) : String(on); // cut-ok: a sha
+    if (done()) return;
+    if (!auto) { wanted = true; say(`Checking that desk ${shortRelease(on)} starts…`); }
+    if (checking) return;
     checking = true;
-    if (!auto) say(`Checking that desk ${short} starts…`);
     check(({ ok, why }) => {
-      checking = false;
+      const asked = wanted;
+      checking = wanted = false;
       if (done()) return;
-      if (ok && (!auto || idle())) return leave(() => restart(state()));
+      if (ok && (asked || idle())) return leave(() => restart(state()));
       if (ok) return;
       failedOn = on;
-      say(`Could not restart on desk ${short}: ${why}. This desk-q keeps running on the release it started on; R tries again.`);
+      say(`Could not restart on desk ${shortRelease(on)}: ${why}. This desk-q keeps running on the release it started on; R tries again.`);
     });
   }
   return {
