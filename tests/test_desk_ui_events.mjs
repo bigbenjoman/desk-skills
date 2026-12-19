@@ -367,19 +367,43 @@ rereads.stop();
 // invalidates every pane when it carries liveness or a check-in the held model did not, before its events.
 let liveNow = true, checkinNow = 'c1';
 const heard = [];
-const clocked = makeFeed({ build: async (at) => ({ ...empty, at, batches: [{ stateDir: '/y', queuePath: '/y/q.json', live: liveNow }], checkin: { id: checkinNow, of: () => checkinNow } }),
+const clocked = makeFeed({ build: async (at) => ({ ...empty, at, batches: [{ slug: 'y', stateDir: '/y', queuePath: '/y/q.json', live: liveNow }, { slug: 'z', stateDir: '/z', queuePath: '/z/q.json', live: true }], checkin: { id: checkinNow, of: () => checkinNow } }),
   stale: () => false, roots: () => [], tickMs: 60_000, debounceMs: 0, onChange: (repo) => heard.push(repo) });
 await clocked.current();
 await clocked.current({ fresh: true });
 const unmoved = heard.length;
 liveNow = false;
 await clocked.current({ fresh: true });
-const afterLive = heard.length;
+const afterLive = [...heard];
 checkinNow = 'c2';
 await clocked.current({ fresh: true });
-t('DS-1726 a rebuild carrying moved liveness or a passed check-in invalidates every repo, an unchanged one nothing', [unmoved, heard], [0, [null, null]]);
-t('DS-1726 the liveness invalidation was heard on the rebuild itself', afterLive, 1);
+t('DS-1726 a rebuild carrying moved liveness invalidates only that batch\'s repo, a passed check-in every repo, an unchanged one nothing', [unmoved, heard], [0, ['y', null]]);
+t('DS-1726 the liveness invalidation was heard on the rebuild itself, for its own repo alone', afterLive, ['y']);
 clocked.stop();
+// The same on the tick: a stale answer naming repos invalidates those, any other truthy one every repo.
+const { clockMoved, livenessMoved } = await import(join(BINDIR, 'desk-ui-events.mjs'));
+const was = { batches: [{ slug: 'x', stateDir: '/x', queuePath: '/x/q.json', live: false }, { slug: 'y', stateDir: '/y', queuePath: '/y/q.json', live: true }], checkin: { id: 'c1' } };
+t('DS-1726 clockMoved names the repo of each batch whose liveness moved, every repo for a check-in or a batch with no slug',
+  [clockMoved(null, was), clockMoved(was, was), clockMoved(was, { ...was, batches: [{ ...was.batches[0], live: true }, was.batches[1]] }),
+    clockMoved(was, { ...was, checkin: { id: 'c2' } }), clockMoved({ batches: [{ stateDir: '/x', queuePath: '/x/q.json', live: false }] }, { batches: [{ stateDir: '/x', queuePath: '/x/q.json', live: true }] })],
+  [[], [], ['x'], [null], [null]]);
+t('DS-1726 livenessMoved answers false while no batch nor check-in moved', livenessMoved({ batches: [], checkin: { id: 'c', of: () => 'c' } }, Date.now()), false);
+const tickHeard = [];
+let staleAnswer = false;
+const ticked = makeFeed({ build: async (at) => ({ ...empty, at }), stale: () => staleAnswer, roots: () => [], tickMs: 60_000, debounceMs: 0, onChange: (repo) => tickHeard.push(repo) });
+await ticked.current();
+ticked.tick();
+const unstale = tickHeard.length;
+staleAnswer = ['x'];
+ticked.tick();
+staleAnswer = false;
+const tickRepo = [...tickHeard];
+await ticked.current();
+staleAnswer = true;
+ticked.tick();
+staleAnswer = false;
+t('DS-1726 the tick invalidates the repos a stale answer names, every repo for a bare true, nothing for false', [unstale, tickRepo, tickHeard], [0, ['x'], ['x', null]]);
+ticked.stop();
 // A rebuild that takes longer than the debounce leaves the feed as long at rest after it as it took, so a
 // change written while it ran waits for that, and the rebuilds a stream of writes schedules never run back to back.
 const spans = [];

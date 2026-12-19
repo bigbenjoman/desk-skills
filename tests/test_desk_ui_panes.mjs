@@ -139,6 +139,24 @@ try {
   assert.match(other.headers['server-timing'], /cache;desc="hit"/);
   ok('AC3 writes to one repo leave the other repo\'s Queue a cache hit');
 
+  // AC3: a pass's first heartbeat under one repo's state flips its batch live in the rebuild it
+  // schedules (desk-ui-events.mjs clockMoved), which leaves the other repo's panes held.
+  const mine = server.feed.held.batches.find((b) => b.slug === repos[0]);
+  assert(mine && !mine.live, 'the first repo\'s batch starts not live');
+  const held = await Promise.all([paths[1], `${paths[1]}/tickets/DS-1`].map((p) => w.get(p)));
+  mkdirSync(join(stateDir(repos[0]), 'orchestrators'), { recursive: true });
+  writeFileSync(join(stateDir(repos[0]), 'orchestrators', 'pass.json'), JSON.stringify({ queue: mine.queuePath, at: new Date().toISOString() }));
+  const beatAt = performance.now();
+  while (!server.feed.held.batches.find((b) => b.slug === repos[0])?.live && performance.now() - beatAt < 5000) await sleep(10);
+  assert(server.feed.held.batches.find((b) => b.slug === repos[0])?.live, 'the heartbeat flipped the first repo\'s batch live');
+  for (const [i, p] of [paths[1], `${paths[1]}/tickets/DS-1`].entries()) {
+    const again = await w.get(p);
+    assert.equal(again.headers.etag, held[i].headers.etag, p);
+    assert.match(again.headers['server-timing'], /cache;desc="hit"/, `${p} held when another repo's batch went live`);
+  }
+  assert.match((await w.get(paths[0])).headers['server-timing'], /cache;desc="miss"/, 'the repo whose batch went live is read again');
+  ok('AC3 a heartbeat flipping one repo\'s batch live leaves the other repo\'s Queue and Ticket cache hits');
+
   // AC5: with the watcher off, only the POST's own invalidation can show its write.
   server.feed.stop();
   const posted = await w.post(`${paths[0]}/workers`, { n: 1 });
