@@ -130,6 +130,7 @@ import {
 } from '../desk/bin/undraft.mjs';
 import { parseVerdict as readVerdictOf } from '../desk/templates/scripts/desk/review-gate.mjs';
 import {
+  PULLBOT_APPROVAL,
   PULLBOT_CLEAN_COUNTS,
   PULLBOT_SHA,
   pullbotRound,
@@ -1483,8 +1484,9 @@ t('DS-1711 AC2 red on a protected-path approval, it is stuck on that approval, a
 t('DS-1711 with no approval asked, a clean approval is a red check with nothing to work, as before', /re-run the check if its run started before that review/.test(externalTry(tk(), extRed, extCtx(extPl([bot(HEAD, approved1711, 'APPROVED')])))?.why ?? ''), true);
 t('DS-1711 an approval listing an open finding is still feedback', externalTry(tk(), extRed, extCtx(extPl([bot(HEAD, 'Approved, with one fix first:\n- P1 `src/a.ts:3` drops the row', 'APPROVED')])))?.call, 'requeue');
 t('DS-1711 an approval asking for a change in prose is still feedback', externalTry(tk(), extRed, extCtx(extPl([bot(HEAD, 'Approved, but please rename the helper before it merges.', 'APPROVED')])))?.call, 'requeue');
-t('DS-1711 cleanApprovalText reads a quoted or labelled clean approval, and nothing else', [approved1711, `"${approved1711}"`, `agent-pullbot's review body: ${approved1711}`, 'p0=0 p1=0 p2=0', 'Approved by PullBot', 'Please rename the helper.', 'Approved.\n- P1 `src/a.ts:3` drops the row', 'Approved: p0=0 p1=1'].map(cleanApprovalText).join(), 'true,true,true,true,true,false,false,false');
-t('DS-1711 cleanApprovalText reads no refusal or request in prose as a clean approval', ['This cannot be approved yet: the migration drops users.email with no backfill.', 'Not approved.', 'Approved, but please rename the helper.', 'Approved. Please rename the helper.', 'Approved. Found no findings; 1 P2 deferred.'].map(cleanApprovalText).join(), 'false,false,false,false,false');
+t('DS-1711 AC1 PullBot\'s own approval body at the head starts no feedback try', externalTry(tk(), extRed, extCtx(extPl([bot(HEAD, PULLBOT_APPROVAL, 'APPROVED')])))?.call, 'stuck');
+t('DS-1711 cleanApprovalText reads a quoted or labelled clean approval, and nothing else', [PULLBOT_APPROVAL, approved1711, `"${approved1711}"`, `agent-pullbot's review body: ${approved1711}`, 'p0=0 p1=0 p2=0', 'Approved by PullBot', 'Found no P0, P1, or P2 findings. Approved.', 'Please rename the helper.', 'Approved.\n- P1 `src/a.ts:3` drops the row', 'Approved: p0=0 p1=1'].map(cleanApprovalText).join(), 'true,true,true,true,true,true,true,false,false,false');
+t('DS-1711 cleanApprovalText reads no refusal or request in prose as a clean approval', ['This cannot be approved yet: the migration drops users.email with no backfill.', 'Not approved.', 'Approved, but please rename the helper.', 'Approved. Please rename the helper.', 'Approved. Found no findings; 1 P2 deferred.', 'Approved. No issues found, but please rename the helper before it merges.', 'No issues. Approved. Please add a test for the null case.'].map(cleanApprovalText).join(), 'false,false,false,false,false,false,false');
 t('DS-422 a red verdict check beside an unclean review at the head is reviewFix\'s, as before', verdictTry(tk(), stateRed, { required: ['tests'], stateChecks: STATE, settled: true }), null);
 
 // DS-433 AC2: a green PR the merge driver holds for want of a clean review at its head goes back for review.

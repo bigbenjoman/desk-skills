@@ -10,6 +10,7 @@ import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
+import { PULLBOT_APPROVAL } from './fixtures/pullbot-review.mjs';
 import { scratch } from './scratch.mjs';
 const require = createRequire(import.meta.url);
 // This file runs as two CI suites, each with its own CPU budget. Both run its top-level setup and
@@ -1375,10 +1376,12 @@ put('ds1711', { port: 4671, beat: 1, supervised: true, merge: 'yes', people: { '
   'K-7': stuckPr(147, [gateRed(protectedLine), ...passed], { why: `review feedback still open after 2 fix tries: agent-pullbot's review body — "Approved. ${'Found no findings. '.repeat(14)}…"` }),
   'K-8': { ...stuckPr(148, [gateRed(protectedLine), ...passed], { why: fbWhy1711 }), fix_tries: spentTries,
     fix: { ...fbTry1711(148), decision: 'COMMENTED', threads: [{ id: null, body: true, whole: true, text: `agent-pullbot's review body: ${noSha1711}` }] } },
+  'K-9': stuckPr(149, [gateRed(protectedLine), ...passed], { why: `review feedback still open after 2 fix tries: agent-pullbot's review body — "${PULLBOT_APPROVAL}"` }),
 } });
 const k1711 = Object.fromEntries(N.collect({ word: 'ds1711' }).items.map((i) => [i.t.key, i]));
 t('DS-1711 AC1 AC2 a clean approval is not listed as feedback: the item asks the protected-path approval', k1711['K-1']?.need, `PR #141 needs Chris Anthony's approval: it changes a database migration and the database schema. ${TAIL}`);
-t('DS-1711 AC1 the same where the last feedback try quoted the approval', k1711['K-2']?.need, `PR #142 needs Chris Anthony's approval: it changes a database migration and the database schema. ${TAIL}`);
+t('DS-1711 AC1 AC2 the same for PullBot\'s own approval body', k1711['K-9']?.need, `PR #149 needs Chris Anthony's approval: it changes a database migration and the database schema. ${TAIL}`);
+t('DS-1711 AC1 the same where the last feedback try quoted the approval',k1711['K-2']?.need, `PR #142 needs Chris Anthony's approval: it changes a database migration and the database schema. ${TAIL}`);
 t('DS-1711 AC2 it offers waiting, then handing it to the code reviewer for that approval, and no fix, reply or accept', `${names(k1711['K-1'])} | ${k1711['K-1']?.actions.find(([a]) => a.startsWith('hand'))?.[2]}`,
   'waiting*,hand mousedown,done,resume,not-now | @mousedown is the code reviewer: hand posts a PR comment asking @mousedown for that approval and requests their review on GitHub, and the PR stays here until their approval clears it');
 t('DS-1711 AC1 with no approval asked, the clean approval is still no feedback, and nothing is offered to fix', `${k1711['K-3']?.need} | ${names(k1711['K-3'])}`,

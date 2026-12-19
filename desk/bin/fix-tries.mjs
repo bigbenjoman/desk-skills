@@ -2548,24 +2548,28 @@ function findingless(body) {
   if (m && COUNTS.some((k) => k in m && m[k] !== 0)) return false;
   return !Object.values(textCounts(text)).some((n) => n !== 0) && !openFindings(text, BODY_SEVS).length;
 }
-// "Approved" or "Approved by <name>" as a sentence or line of its own, so "cannot be approved yet" or
-// "Approved, but …" is none; and a statement that it found no findings or issues ("no P0, P1 or P2 findings").
-const APPROVES = /(?:^|[.!]\s+)approved(?:\s+by\s+@?[\w-]+)?\s*(?:[.!]|$)/gim;
-const NO_FINDINGS = /\bno\s+(?:P[0-3](?:,|\s+or|\s+and)?\s+)*(?:findings|issues)\b/i;
+// The clauses a clean approval is made of: "Approved" or "Approved by <name>" alone; one saying it found no
+// findings or issues ("found no P0, P1, or P2 findings and nothing deferred") that asks for nothing; and a
+// signature ("— PullBot"). Each clause is read after any emoji or bullet it opens with.
+const APPROVAL_CLAUSE = /^approved(?:\s+by\s+@?[\w-]+)?[.!:]?$/i;
+const NO_FINDINGS = /\bno\s+(?:P[0-3],?\s+(?:(?:or|and)\s+)?)*(?:findings|issues)\b/i;
+const ASKS = /\b(?:but|however|please|except|though|although|should|must|need|needs|fix|change|rename|add|remove|before)\b/i;
+const SIGNATURE = /^[—–-]+\s*@?[\w-]+\.?$/;
 // Whether a review body, read without its review's state (a stuck reason or a try quotes only the text),
 // is a clean approval: it lists nothing to fix and leaves nothing deferred or carried, and says it is clean
-// outright: a verdict marker or p0 to p2 counts all 0, or an approval stating it found no findings, or an
-// approval with nothing beside it but a signature. Any other words, a request in prose included, are
-// feedback. The label a body item opens with (BODY_LABEL) and a quote's marks are not its text.
+// outright: a verdict marker or p0 to p2 counts all 0, or an approval whose every clause is the approval,
+// a no-findings statement or a signature. Any other words, a request in prose included, are feedback. The
+// label a body item opens with (BODY_LABEL) and a quote's marks are not its text.
 export function cleanApprovalText(text) {
   const s = String(text ?? '').replace(BODY_LABEL, '').trim().replace(/^"([^]*)"$/, '$1');
   if (!s || !findingless(s) || leftOver(s).length) return false;
   const c = textCounts(s);
   if (markerOf(s) != null || ['p0', 'p1', 'p2'].every((k) => k in c)) return true;
-  const plain = plainLines(s).join('\n');
-  const rest = plain.replace(APPROVES, '\n');
-  if (rest === plain) return false;
-  return NO_FINDINGS.test(plain) || !rest.replace(/[—–-]+\s*@?[\w-]+\s*$/, '').replace(/[\s.!]/g, '');
+  const clauses = plainLines(s).join('\n').split(/(?<=[.!?;:])\s+|\n+/).map((x) => x.trim()).filter(Boolean);
+  const kind = (x) => (SIGNATURE.test(x) ? 'sign' : APPROVAL_CLAUSE.test(x.replace(/^[^\p{L}\p{N}]+/u, '')) ? 'approves'
+    : NO_FINDINGS.test(x) && !ASKS.test(x) ? 'none' : 'other');
+  const kinds = clauses.map(kind);
+  return kinds.includes('approves') && !kinds.includes('other');
 }
 
 // An outside reviewer's review body as feedback items ({ id: null, body: true, text }): one per P0 to P2
