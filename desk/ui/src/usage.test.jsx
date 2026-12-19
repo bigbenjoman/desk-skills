@@ -572,7 +572,12 @@ describe('the Subscriptions tab', () => {
 
   it('AC7 with the server down it says so rather than showing an empty table', async () => {
     await subsTab(serveSubs({ down: true }));
-    expect((await screen.findByRole('alert')).textContent).toContain("Desk can't reach its local server");
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain("Desk's server didn't answer, so the subscriptions can't be read.");
+    // AC6 (DS-1732): with nothing kept, a dash and the inline error line, not a box.
+    expect(alert.closest('[data-server-down]').textContent.startsWith('—')).toBe(true);
+    expect(within(alert).getByRole('button', { name: 'Try again' })).toBeTruthy();
+    expect(screen.queryByText("Desk can't reach its local server")).toBeNull();
     expect(document.querySelector('[data-sub-row]')).toBe(null);
   });
 });

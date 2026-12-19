@@ -99,6 +99,9 @@ export function useResource(get, url, again, { keep = false, fresh = 0 } = {}) {
 // `error` or `auth` (a sign-in to fix). It says why in the server's own words.
 export const refusal = (d) => !!d && (d.ok === false || !!d.body?.error || ['error', 'auth'].includes(d.body?.state));
 
+// An answer that is the pass's stand-in for GitHub's (a `source` of pass with its note): no answer from GitHub.
+export const fallbackOf = (d) => d?.body?.source === 'pass' && !!d.body.note;
+
 // Keep the last value where no answer came: a lost connection (isError), the window's kept copy (`kept`),
 // or GitHub's pass fallback over a value read from GitHub. A refusal is an answer, so it is passed through,
 // and the pane shows the server's words (a sign-in to fix, a ticket Jira has not got) rather than the
@@ -108,7 +111,7 @@ export function usePresented(q, url) {
   const was = useRef(url);
   if (was.current !== url) { held.current = null; was.current = url; }
   const refused = refusal(q.data);
-  const fallback = q.data?.body?.source === 'pass' && q.data.body.note;
+  const fallback = fallbackOf(q.data);
   if (refused && !q.isError) held.current = null;
   if (q.data?.ok && !refused && !q.data.kept && !q.isPlaceholderData && (!fallback || !held.current)) held.current = { data: q.data, at: q.dataUpdatedAt };
   const failed = q.isError || q.data?.kept || fallback;

@@ -288,7 +288,24 @@ describe('Levers', () => {
     const own = /^(:root|@media \(prefers-color-scheme|\*|body|a\{|h1,|\[hidden\]|\[id\]|\.page\{|#age-banner|body\[)/;
     const missing = css.split('\n').filter((l) => l && !own.test(l) && l !== '}' && !l.startsWith('@media (max-width')).filter((l) => !mine.includes(l));
     expect(missing).toEqual([]);
-    expect(mine).not.toMatch(/data-age=old[^\n]*opacity/);
+  });
+
+  it('old data is drawn at full contrast with the stylesheet loaded', async () => {
+    const sheet = document.createElement('style');
+    sheet.textContent = readFileSync(`${process.cwd()}/src/levers.css`, 'utf8');
+    document.head.append(sheet);
+    try {
+      await open('/levers', server({}, '@old'));
+      const body = document.querySelector('main.lv[data-age="old"] [data-body]');
+      expect(body).toBeTruthy();
+      for (const el of [document.querySelector('main.lv'), body]) expect(['', '1']).toContain(getComputedStyle(el).opacity);
+      // The static page's greying rule, loaded too, is seen, so the check above can fail.
+      const greyed = document.createElement('style');
+      greyed.textContent = '[data-age="old"] .pb{opacity:.45}';
+      document.head.append(greyed);
+      expect(getComputedStyle(body).opacity).toBe('0.45');
+      greyed.remove();
+    } finally { sheet.remove(); }
   });
 });
 

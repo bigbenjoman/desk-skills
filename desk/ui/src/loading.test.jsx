@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AsOf, Field, FieldError, Hold, PaneHead, ReadStamp, ResourceStamp } from './loading.jsx';
 import { Frame } from './frame.jsx';
@@ -118,6 +118,15 @@ describe('shared loading states', () => {
     render(<CostTab ticket="DS-1" base="/api/ticket" get={get} />);
     expect(screen.getByRole('heading', { name: 'Cost' })).toBeTruthy();
     expect(screen.getByText('Tokens')).toBeTruthy();
+  });
+
+  it('a cold Cost failure draws a dash in each total and says why once', async () => {
+    render(<CostTab ticket="DS-9" base="/api/ticket-cold-cost" get={async () => { throw new Error('down'); }} />);
+    const alert = await screen.findByRole('alert');
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(alert.textContent).toBe("The server didn't answer, so DS-9's cost can't be read. Try again");
+    expect(within(alert).getByRole('button', { name: 'Try again' })).toBeTruthy();
+    for (const label of ['Tokens', 'Notional', 'Wall']) expect(screen.getByText(label).nextSibling.textContent).toBe('—');
   });
 
   it.each(['network', 'kept', 'pass'])('keeps a value and its timestamp after a %s failure', async (kind) => {

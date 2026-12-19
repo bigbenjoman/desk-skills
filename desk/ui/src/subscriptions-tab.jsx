@@ -324,11 +324,7 @@ export function SubscriptionsTab({ get, snapshot, now }) {
   if (answer?.down) {
     return (
       <div className="max-w-[1180px] p-5">
-        <div role="alert" data-server-down="" className="flex items-center gap-3 rounded-lg border border-border p-4 text-[13px]">
-          <div className="flex-1"><b className="font-semibold">Desk can't reach its local server</b>
-            <p className="text-muted-fg">The subscriptions can't be read until it answers. Your queues are safe: workers keep running without it.</p></div>
-          <Button variant="primary" onClick={reload}>Try now</Button>
-        </div>
+        <span data-server-down=""><Unanswered error="Desk's server didn't answer, so the subscriptions can't be read. Your queues are safe: workers keep running without it." retry={reload} /></span>
       </div>
     );
   }

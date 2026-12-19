@@ -1,7 +1,7 @@
 // One presentation for pending, fresh, old and unanswered reads. Space stays before ink appears.
 import { useEffect, useState } from 'react';
 import { useQuery, skipToken } from '@tanstack/react-query';
-import { client, FRESH_MS, readAgain, refusal, usePresented } from './resources.js';
+import { client, fallbackOf, FRESH_MS, readAgain, refusal, usePresented } from './resources.js';
 import { clock } from './system.jsx';
 import { useNow } from './usage-figures.js';
 
@@ -81,6 +81,6 @@ export function ResourceStamp({ url, source = 'Desk', retry, aged, className = '
   const data = q.data;
   if (refusal(data)) return <span className={`desk-resource-stamp ${className}`}>{children}</span>;
   return <span className={`desk-resource-stamp ${className}`}><ReadStamp has={!!data?.ok} pending={q.isFetching} at={data?.body?.as_of ?? data?.body?.generated_at ?? q.dataUpdatedAt}
-    error={q.isError || data?.kept || (source === 'GitHub' && data?.body?.source === 'pass') ? `${source} did not answer.` : null}
+    error={q.isError || data?.kept || (source === 'GitHub' && fallbackOf(data)) ? `${source} did not answer.` : null}
     source={source} retry={retry ?? (() => readAgain(url))} aged={aged}>{children}</ReadStamp></span>;
 }

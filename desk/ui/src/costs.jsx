@@ -37,8 +37,9 @@ const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const Unknown = ({ muted = false }) => (
   <span title={UNKNOWN_TIP} data-unknown="" className={`cursor-help underline decoration-dotted underline-offset-3 ${muted ? 'text-muted-fg' : ''}`}>unknown</span>
 );
-const Stat = ({ label, children, pending = false, error, retry }) => (
-  <div className="flex w-32 shrink-0 flex-col"><span className="text-xs text-muted-fg">{label}</span><span className="text-2xl font-semibold tracking-tight tabular-nums"><Field value={pending || error ? null : children} pending={pending} error={error} retry={retry} width="100%" /></span></div>
+// A total, or with no value a dash (held while pending): an unanswered read's error goes once under the row.
+const Stat = ({ label, children, pending = false, missing = false }) => (
+  <div className="flex w-32 shrink-0 flex-col"><span className="text-xs text-muted-fg">{label}</span><span className="text-2xl font-semibold tracking-tight tabular-nums"><Field value={pending || missing ? null : children} pending={pending} width="100%" /></span></div>
 );
 
 // The ticket's Cost tab: its rounds' totals, then one row per round, an unrecorded one unknown.
@@ -52,7 +53,8 @@ export function CostTab(props) {
 function CostBody({ ticket, get, base }) {
   const [read, refresh] = useRead(get, `${base}/cost`, (m) => ({ error: m === null ? `The server didn't answer, so ${ticket}'s cost can't be read.` : m || `${ticket}'s cost can't be read.` }), [ticket]);
   if (!read || read.error) return <div className="flex max-w-[860px] flex-col gap-3.5 p-5">
-    <div className="flex gap-7">{['Tokens', 'Notional', 'Wall'].map((label) => <Stat key={label} label={label} pending={!read} error={read?.error} retry={refresh} />)}</div>
+    <div className="flex gap-7">{['Tokens', 'Notional', 'Wall'].map((label) => <Stat key={label} label={label} pending={!read} missing={!!read} />)}</div>
+    {read && <Unanswered error={read.error} retry={refresh} />}
   </div>;
   if (!read.rounds.length) {
     return <div className="p-5"><p data-cost-state="none" className="m-0 text-sm text-muted-fg">No rounds recorded yet. A round's cost is recorded when its worker finishes.</p></div>;
@@ -98,7 +100,7 @@ const UNREADABLE = "Costs can't be read.";
 // The costs read Usage & costs draws from: [read, refresh, kept] for `days` and one repo's slug or all;
 // another range or repo keeps the last figures (kept) until its own answer.
 export const useCosts = (get, days, repo) => useRead(get, `/api/costs?days=${days}${repo ? `&repo=${encodeURIComponent(repo)}` : ''}`,
-  (m, was) => ({ ...(was ?? {}), error: m === null ? "The server didn't answer, so costs can't be read." : m || UNREADABLE }), [], { keep: true });
+  (m) => ({ error: m === null ? "The server didn't answer, so costs can't be read." : m || UNREADABLE }), [], { keep: true });
 
 // Every caller's tokens for `days` (desk-ui.mjs GET /api/costs/callers), none while `on` is false.
 export const useCallers = (get, days, on) => useRead(get, on ? `/api/costs/callers?days=${days}` : null,
