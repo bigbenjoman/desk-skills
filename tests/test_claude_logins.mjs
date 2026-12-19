@@ -196,6 +196,20 @@ const tr = join(B, 'projects', '-repo', 'S-CLAIM.jsonl');
 mkdirSync(dirname(tr), { recursive: true });
 writeFileSync(tr, '{}\n');
 t('AC9 the claimed session\'s transcript is found under login B', C.transcriptOf('S-CLAIM')?.path, tr);
+t('AC9 a session with no transcript has none', C.transcriptOf('S-NONE'), null);
+
+// ---- DS-1639: while desk-q holds reads, a transcript is looked for once a refresh, not on every build
+const BM = await import(join(BIN, 'build-memo.mjs'));
+const late = join(B, 'projects', '-repo', 'S-LATE.jsonl');
+BM.holdReads();
+try {
+  BM.oneBuild(() => C.transcriptOf('S-LATE'));
+  writeFileSync(late, '{}\n');
+  t('DS-1639 a later build in the same refresh reuses the first look', BM.oneBuild(() => C.transcriptOf('S-LATE')), null);
+  t('DS-1639 a change made unheld looks on disk', BM.unheld(() => C.transcriptOf('S-LATE'))?.path, late);
+  BM.staleReads();
+  t('DS-1639 the next refresh looks again and finds it', BM.oneBuild(() => C.transcriptOf('S-LATE'))?.path, late);
+} finally { BM.releaseReads(); rmSync(late, { force: true }); }
 
 // ---- AC10: /desk-checkout lists sessions from both logins
 const def = join(H, '.claude', 'projects', '-repo', 'S-DEF.jsonl');
