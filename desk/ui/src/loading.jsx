@@ -22,8 +22,8 @@ export function Hold({ pending = true, className = '', style, children }) {
   </span>;
 }
 
-export function FieldError({ source = 'The source', error, retry }) {
-  return <span role="alert" className="text-[12.5px] text-fail">{error || `${source} did not answer.`}{retry && <> <button type="button" className="underline" onClick={retry}>Try again</button></>}</span>;
+export function FieldError({ source = 'The source', error, retry, role = 'alert' }) {
+  return <span role={role} className="text-[12.5px] text-fail">{error || `${source} did not answer.`}{retry && <> <button type="button" className="underline" onClick={retry}>Try again</button></>}</span>;
 }
 
 export function AsOf({ at, source = 'The source', failed = false, retry }) {
@@ -46,23 +46,24 @@ export function PaneHead({ title, children, ...status }) {
   </header>;
 }
 
-export function ReadStamp({ pending = false, has = false, at, error, source = 'The source', retry, fresh = FRESH_MS }) {
+export function ReadStamp({ pending = false, has = false, at, error, source = 'The source', retry, fresh = FRESH_MS, errorRole = 'alert' }) {
   const slow = useDelay(pending && !has, 3000);
   const [now, setNow] = useState(Date.now);
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, []);
   return <span className="desk-read-stamp">
     {has && at && (error || now - new Date(at).getTime() > fresh) ? <AsOf at={at} source={source} failed={!!error} retry={retry} />
-      : error && !has ? <FieldError source={source} error={error} retry={retry} />
+      : error && !has ? <FieldError source={source} error={error} retry={retry} role={errorRole} />
         : slow ? <span role="status" className="text-xs text-muted-fg">Asking {source}…</span> : null}
   </span>;
 }
 
-// Observe the pane's read without starting another one.
+// Observe the pane's read without starting another one. A cold failure here takes no live-region
+// role: the pane's own inline error line (AC6) announces it, so it is announced once.
 export function ResourceStamp({ url, source = 'Desk', className = '' }) {
   const q = usePresented(useQuery({ queryKey: [url], queryFn: skipToken }, client), url);
   const data = q.data;
   const refused = data?.ok === false || data?.body?.error || ['error', 'auth'].includes(data?.body?.state);
   return <span className={`desk-resource-stamp ${className}`}><ReadStamp has={data?.ok && !refused} pending={q.isFetching} at={data?.body?.as_of ?? data?.body?.generated_at ?? q.dataUpdatedAt}
     error={q.isError || refused || data?.kept || (source === 'GitHub' && data?.body?.source === 'pass') ? `${source} did not answer.` : null}
-    source={source} retry={() => readAgain(url)} /></span>;
+    source={source} retry={() => readAgain(url)} errorRole={null} /></span>;
 }

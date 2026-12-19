@@ -148,7 +148,10 @@ describe('shared loading states', () => {
       return <ResourceStamp url={url} source="Jira" />;
     }
     render(<Value />);
-    expect((await screen.findByRole('alert')).textContent).toContain('Jira did not answer.');
+    // No live-region role: the pane's own inline error line announces the failure, once.
+    expect((await screen.findByText('Jira did not answer.', { exact: false })).closest('.desk-read-stamp')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByRole('status')).toBeNull();
     expect(document.querySelector('[data-as-of]')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(get).toHaveBeenCalledTimes(2);
