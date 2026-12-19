@@ -122,13 +122,21 @@ OpenCode console, or an upper bound: the monthly `percent` from Go's usage meter
 paid period the run ran in resets (the meter's `monthly.resetsAt`), so it counts all use of the plan
 that period, the run's included; after that reset the meter no longer holds the run, so use the
 console's figure or the model's whole monthly limit. A run whose bench is still running is refused,
-and a run that never finished still counts from its start. Never delete the run's line by hand. An arm on any other `<provider>/<model>` has no
+and a run that never finished still counts from its start. Never delete the run's line by hand.
+
+An arm on a Vercel Token Pass model (`vercel-token-pass/<model>`) is guarded by the credit Vercel
+reports, read with the arm's key (its providers file entry's `key_file`) before each run: the run
+starts only with at least $5 of credit left (`CREDIT_RESERVE_USD` in `token-pass-usage.mjs`), and the start
+line says the dollars left (`quota: Vercel Token Pass: $40.00 left of $150.00, resets 2027-01-17`).
+Under the reserve, the bench stops naming the amount left and the reset date; where the credit cannot
+be read, or Vercel answers that it cannot read the balance now, it stops saying so. The credit is
+read again after each run, and the ledger line keeps both readings and the dollars it fell by
+(`usd`). The credit is the team's, so it counts all use of the Token Pass, not the bench's alone.
+
+An arm on any other `<provider>/<model>` has no
 meter and no ledger, so it is refused unless the machine profile gives that provider a run limit,
 the most runs a week the bench may start on it: `desk-env machine set bench-run-limit-<provider>=<runs>`.
-That includes a Vercel Token Pass model (`vercel-token-pass/<model>`): Vercel reports a Token Pass
-subscription's credit (`desk-env subscription list`, the quota snapshot), but the bench guard does not
-read it yet.
-Either kind of arm also needs a runner that sends its runs to that provider, and a Go one that records
+Every arm on a `<provider>/<model>`, Go and Token Pass included, also needs a runner that sends its runs to that provider, and a Go one that records
 each response's allowance. An `--arm` from the command line has one only as an endpoint arm (below);
 otherwise it would run on claude, so the bench refuses it.
 
