@@ -1362,13 +1362,19 @@ t('DS-1711 AC2 no hand is offered where no code reviewer other than you is named
 // ---- DS-1711: a clean PullBot approval quoted in a review feedback stuck reason is no feedback. Beside a
 // review gate asking a person's approval for protected files, that approval is the item, offered to the code reviewer.
 const clean1711 = 'PullBot reviewed 90de3f6 and found no P0, P1 or P2 findings and nothing deferred. Approved. — PullBot';
-const fbWhy1711 = `review feedback still open after 2 fix tries: agent-pullbot's review body — "${clean1711}"`;
+const noSha1711 = clean1711.replace(' 90de3f6', ''); // an item still listed names no commit
+const fbWhy1711 =`review feedback still open after 2 fix tries: agent-pullbot's review body — "${clean1711}"`;
 const fbTry1711 = (pr) => ({ try: 2, kind: 'feedback', pr, head: `h${pr}`, external: { login: 'agent-pullbot', check: GATE }, threads: [{ id: null, body: true, whole: true, open_only: true, text: `agent-pullbot's review body: ${clean1711}` }] });
 put('ds1711', { port: 4671, beat: 1, supervised: true, merge: 'yes', people: { 'Code reviewer': 'Chris Anthony (@mousedown)' }, tickets: {
   'K-1': stuckPr(141, [gateRed(protectedLine), ...passed], { why: fbWhy1711 }),
   'K-2': { ...stuckPr(142, [gateRed(protectedLine), ...passed], { why: fbWhy1711 }), fix_tries: spentTries, fix: fbTry1711(142) },
   'K-3': stuckPr(143, [gateRed('Review gate failed: no approval yet'), ...passed], { why: fbWhy1711 }),
   'K-4': stuckPr(144, [gateRed(protectedLine), ...passed], { why: `review feedback still open after 2 fix tries: agent-pullbot's review body — "Approved, but please rename the helper first: P1=1"` }),
+  'K-5': stuckPr(145, [gateRed(protectedLine), ...passed], { why: `review feedback still open after 2 fix tries: agent-pullbot's review body — "This cannot be approved yet: the migration drops users.email with no backfill."` }),
+  'K-6': stuckPr(146, [gateRed(protectedLine), ...passed], { why: `review feedback still open after 2 fix tries: agent-pullbot's review body, changes requested — "${noSha1711}"` }),
+  'K-7': stuckPr(147, [gateRed(protectedLine), ...passed], { why: `review feedback still open after 2 fix tries: agent-pullbot's review body — "Approved. ${'Found no findings. '.repeat(14)}…"` }),
+  'K-8': { ...stuckPr(148, [gateRed(protectedLine), ...passed], { why: fbWhy1711 }), fix_tries: spentTries,
+    fix: { ...fbTry1711(148), decision: 'COMMENTED', threads: [{ id: null, body: true, whole: true, text: `agent-pullbot's review body: ${noSha1711}` }] } },
 } });
 const k1711 = Object.fromEntries(N.collect({ word: 'ds1711' }).items.map((i) => [i.t.key, i]));
 t('DS-1711 AC1 AC2 a clean approval is not listed as feedback: the item asks the protected-path approval', k1711['K-1']?.need, `PR #141 needs Chris Anthony's approval: it changes a database migration and the database schema. ${TAIL}`);
@@ -1378,6 +1384,7 @@ t('DS-1711 AC2 it offers waiting, then handing it to the code reviewer for that 
 t('DS-1711 AC1 with no approval asked, the clean approval is still no feedback, and nothing is offered to fix', `${k1711['K-3']?.need} | ${names(k1711['K-3'])}`,
   `PR #143's review approved its latest commit with nothing left to fix, yet a check still holds it. Re-run a check that ran before that approval; desk then merges it once its checks are green. | done*,resume,not-now`);
 t('DS-1711 a body counting a finding is feedback, as before', k1711['K-4']?.need.startsWith('PR #144 still has review feedback open'), true);
+t('DS-1711 a refusal naming approval, changes requested, a cut quote or a try that read no approval is feedback', ['K-5', 'K-6', 'K-7', 'K-8'].map((k) => /^PR #14\d still has review feedback open/.test(k1711[k]?.need ?? '')).join(), 'true,true,true,true');
 onGitHub(141, { state: 'OPEN', mergedAt: null, isDraft: false, headRefOid: 'h141', reviewRequests: [{ login: 'mousedown' }] });
 ghCalls.length = 0;
 const hand1711 = N.record({ word: 'ds1711', ticket: 'K-1', action: 'hand', reads: fbReads() });

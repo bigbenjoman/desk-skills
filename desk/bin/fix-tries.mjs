@@ -108,6 +108,7 @@ import { leverOnFor } from './lever-pin.mjs';
 import { sameHead } from './merge-log.mjs';
 import {
   leftOver,
+  plainLines,
   statesPhrase,
 } from './review-plain.mjs';
 import { stepFits } from './workflow-yaml.mjs';
@@ -2541,18 +2542,30 @@ export function bodyFeedback(body, clean = null) {
 }
 // Whether a review body lists nothing to fix: no count above 0 in its verdict marker or its counts written
 // out, and no P0 to P2 finding it lists (a PullBot body's open checklist items, else reviewFindings).
-export function findingless(body) {
+function findingless(body) {
   const text = String(body ?? '').trim();
   const m = markerOf(text);
   if (m && COUNTS.some((k) => k in m && m[k] !== 0)) return false;
   return !Object.values(textCounts(text)).some((n) => n !== 0) && !openFindings(text, BODY_SEVS).length;
 }
+// "Approved" or "Approved by <name>" as a sentence or line of its own, so "cannot be approved yet" or
+// "Approved, but …" is none; and a statement that it found no findings or issues ("no P0, P1 or P2 findings").
+const APPROVES = /(?:^|[.!]\s+)approved(?:\s+by\s+@?[\w-]+)?\s*(?:[.!]|$)/gim;
+const NO_FINDINGS = /\bno\s+(?:P[0-3](?:,|\s+or|\s+and)?\s+)*(?:findings|issues)\b/i;
 // Whether a review body, read without its review's state (a stuck reason or a try quotes only the text),
-// is a clean approval: it lists nothing to fix, and says so, by a verdict marker or counts all 0, or by
-// saying it approves. The label a body item opens with (BODY_LABEL) and a quote's marks are not its text.
+// is a clean approval: it lists nothing to fix and leaves nothing deferred or carried, and says it is clean
+// outright: a verdict marker or p0 to p2 counts all 0, or an approval stating it found no findings, or an
+// approval with nothing beside it but a signature. Any other words, a request in prose included, are
+// feedback. The label a body item opens with (BODY_LABEL) and a quote's marks are not its text.
 export function cleanApprovalText(text) {
   const s = String(text ?? '').replace(BODY_LABEL, '').trim().replace(/^"([^]*)"$/, '$1');
-  return findingless(s) && (/\bapproved\b/i.test(s) || markerOf(s) != null || Object.keys(textCounts(s)).length > 0);
+  if (!s || !findingless(s) || leftOver(s).length) return false;
+  const c = textCounts(s);
+  if (markerOf(s) != null || ['p0', 'p1', 'p2'].every((k) => k in c)) return true;
+  const plain = plainLines(s).join('\n');
+  const rest = plain.replace(APPROVES, '\n');
+  if (rest === plain) return false;
+  return NO_FINDINGS.test(plain) || !rest.replace(/[—–-]+\s*@?[\w-]+\s*$/, '').replace(/[\s.!]/g, '');
 }
 
 // An outside reviewer's review body as feedback items ({ id: null, body: true, text }): one per P0 to P2
@@ -2597,9 +2610,9 @@ export function externalTry(t, s, ctx, gate = evaluateGate(s.checks ?? [], { req
   // Any other body goes to the worker as review feedback: each P0 to P2 finding it lists, with its
   // file:line, as an item of its own marked as the body's (`body`: no thread to answer it on), since one on
   // a line outside the diff has no thread; a body listing none the parser reads goes as its text.
-  // An approval whose body lists nothing to fix (findingless) is no feedback either, whatever words it
-  // uses to say so (DS-1711).
-  const approved = r.state === 'APPROVED' && findingless(r.body);
+  // An approval whose body says outright it is clean (cleanApprovalText) is no feedback either; one that
+  // also asks for anything in prose still goes to the worker.
+  const approved = r.state === 'APPROVED' && cleanApprovalText(r.body);
   const body = r.body && !approved && bodyFeedback(r.body, ctx.clean) ? bodyItems(r.body, f.login) : [];
   // A thread the pass resolved this pass (ctx.resolvedNow) is read open still in the payload it read first.
   const threads = r.threads.filter((x) => !(ctx.resolvedNow ?? []).includes(x.id));

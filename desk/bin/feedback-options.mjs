@@ -78,14 +78,19 @@ export function feedbackFindings(t, { pr, why = '', note = '' } = {}) {
 }
 
 // Whether review feedback stuck reason `why` names nothing but clean approvals: review bodies quoted whole
-// that list nothing to fix and say they approve (fix-tries.mjs cleanApprovalText). No feedback is open
+// that list nothing to fix and say so outright (fix-tries.mjs cleanApprovalText). No feedback is open
 // then, so none is listed: what holds the PR is a person's approval its review gate asks (needs-you
-// approvalAsk), or a check that ran before the approval (DS-1711). A body named by its label alone was
-// never read, so it is not one.
+// approvalAsk), or a check that ran before the approval. Never where the review requested changes or its
+// try recorded any decision but an approval, nor for a body named by its label alone or quoted cut,
+// whose text was not read whole.
 export function approvalOnly(t, why) {
-  if (!STUCK_FEEDBACK.test(one(why))) return false;
+  const m = STUCK_FEEDBACK.exec(one(why));
+  if (!m || /\bchanges requested\b/.test(m[1].split(' — ')[0])) return false;
+  const f = t?.fix?.kind === 'feedback' && Number(t.fix.pr) === Number(t?.result?.pr) ? t.fix : null;
+  if (f?.decision && f.decision !== 'APPROVED') return false;
   const read = feedbackFindings(t, { pr: t?.result?.pr, why: one(why) });
-  return !read.changes && read.findings.length > 0 && read.findings.every((x) => x.whole && !x.label && cleanApprovalText(x.text));
+  return !read.changes && read.findings.length > 0
+    && read.findings.every((x) => x.whole && !x.label && !(read.source === 'reason' && x.text.endsWith('…"')) && cleanApprovalText(x.text));
 }
 
 // The hand option on a PR held only by a person's approval (needs-you approvalAsk): the §4 People code
