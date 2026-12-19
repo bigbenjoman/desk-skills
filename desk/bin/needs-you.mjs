@@ -467,8 +467,8 @@ import {
 } from './health.mjs';
 import {
   TRIAL_DAYS,
+  heldLog,
   kindMode,
-  readLog,
   restartTrial,
   trialOf,
 } from './leases.mjs';
@@ -2404,10 +2404,10 @@ export const macosWaitCount = (repos, now = Date.now()) => machineCount(macosWai
 const LEASE_TRIAL = 'lease-trial';
 const LEASE_ENV = { machineValue, psRows };
 // The trial's facts once it has ended with a kind still in shadow, else null (no log, a log or
-// profile that cannot be read, the trial still running, or no kind in shadow).
+// profile that cannot be read, the trial still running, or no kind in shadow), from the log as heldLog reads it.
 export function leaseTrialAsk(now = Date.now()) {
   let log, modes;
-  try { log = readLog(); modes = Object.fromEntries(LEASE_KINDS.map((k) => [k, kindMode(k, LEASE_ENV).mode])); } catch { return null; }
+  try { log = heldLog(); modes = Object.fromEntries(LEASE_KINDS.map((k) => [k, kindMode(k, LEASE_ENV).mode])); } catch { return null; }
   const trial = trialOf(log);
   const shadow = LEASE_KINDS.filter((k) => modes[k] === 'shadow');
   if (!trial || now < trial.ends || !shadow.length) return null;

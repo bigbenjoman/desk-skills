@@ -300,6 +300,54 @@ t('the screen holds nothing once it closes', holding(), false);
   t('DS-1526 AC3 with nothing held every read goes to the disk', unheld, 6);
 }
 
+// DS-1639 AC2: a stale held read that lands with the answer it already held lands unchanged and keeps
+// that answer, so an idle reread draws again only for a read whose answer moved.
+{
+  const { holdReads, releaseReads, newBuild, staleReads, heldRead, readsLanded } = await import('../desk/bin/build-memo.mjs');
+  const landings = [];
+  let answer = { stdout: 'one', status: 0 };
+  holdReads({ landed: (k, changed) => landings.push(changed) });
+  const ask = () => newBuild(() => heldRead(['ds1639 read'], () => answer, async () => ({ ...answer })));
+  ask();
+  await readsLanded();
+  const first = ask();
+  staleReads();
+  ask();
+  await readsLanded();
+  const kept = ask();
+  answer = { stdout: 'two', status: 0 };
+  staleReads();
+  ask();
+  await readsLanded();
+  const moved = ask();
+  releaseReads();
+  t('DS-1639 AC2 a first answer lands changed, the same answer again unchanged, a new one changed', landings, [true, false, true]);
+  t('DS-1639 AC2 an unchanged landing keeps the answer already held', [kept === first, moved.stdout], [true, 'two']);
+
+  // A read still out at a reread lands stale, so it lands changed even with the same answer: the build
+  // it brings asks for it again.
+  const { readsOut } = await import('../desk/bin/build-memo.mjs');
+  const late = [];
+  let go = null;
+  holdReads({ landed: (k, changed) => late.push(changed) });
+  const slow = () => newBuild(() => heldRead(['ds1639 slow'], () => answer, () => new Promise((res) => { go = () => res({ ...answer }); })));
+  slow();
+  await new Promise((res) => setImmediate(res));
+  go();
+  await readsLanded();
+  staleReads();
+  slow();
+  await new Promise((res) => setImmediate(res));
+  staleReads();
+  go();
+  await readsLanded();
+  slow();
+  const askedAgain = readsOut();
+  releaseReads();
+  t('DS-1639 AC2 the same answer landing after a reread since it began lands changed', late, [true, true]);
+  t('DS-1639 AC2 and the next build reads it again', askedAgain, true);
+}
+
 // DS-1500: quitting from the ? screen keeps the view's own frame for the next start, never the help.
 {
   const helpIn = new PassThrough();
