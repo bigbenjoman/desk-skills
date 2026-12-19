@@ -185,7 +185,7 @@ export const FLOWS = Object.freeze([
   { id: 'ci-main-red', what: 'a red or stale main keeps a ci-main-red issue open, checked daily', source: 'docs/guide/development.md "an issue labelled `ci-main-red` stays open"',
     window: '2d', evidence: { kind: 'workflow', workflow: 'ci-main-red.yml', repo: '<home-repo>' } },
   { id: 'aws-fallback-watch', what: 'the AWS fallback watchdog runs every 10 minutes', source: 'docs/guide/skills.md "the other half of the AWS fallback watchdog"',
-    window: '1h', evidence: { kind: 'workflow', workflow: 'aws-fallback-watch.yml', repo: '<home-repo>' } },
+    window: '1h', evidence: { kind: 'workflow', workflow: 'aws-fallback-watch.yml', repo: 'Sophos-Education/studia-ops' } },
   { id: 'ci-overflow', what: 'CI overflow sends queued jobs to AWS, checked every 10 minutes', source: 'docs/guide/skills.md "`.github/workflows/ci-overflow.yml` sends its"',
     window: '1h', evidence: { kind: 'workflow', workflow: 'ci-overflow.yml', repo: '<home-repo>' } },
   { id: 'desk-q-audit', what: 'each pass audits what desk-q shows against the queue', source: 'docs/guide/shipping-changes.md "auditing desk-q every"',
@@ -864,10 +864,11 @@ export const RECOVERY_KEPT_MS = 14 * DAY;
 export const COMMENT_START_MS = 3 * MIN;
 export const watchPath = (dir) => join(dir, 'promises-watch.json');
 
-// Whether a flow's evidence, and what calls for it, is the machine's or desk's home repo's rather than
-// this repo's, so every repo's check reads the same.
+// Whether a flow's evidence, and what calls for it, is the machine's, desk's home repo's or a named
+// repo's rather than this repo's, so every repo's check reads the same.
 const MACHINE_PATH = /^<(desk|autopilot|home)>/;
-export const machineWide = (f) => [f.evidence, f.trigger].filter(Boolean).every((e) => (e.kind === 'workflow' ? e.repo === '<home-repo>'
+const NAMED_REPO = /^[\w.-]+\/[\w.-]+$/;
+export const machineWide = (f) => [f.evidence, f.trigger].filter(Boolean).every((e) => (e.kind === 'workflow' ? e.repo === '<home-repo>' || NAMED_REPO.test(e.repo ?? '')
   : [e.path].flat().every((p) => MACHINE_PATH.test(p))));
 
 export function readWatch(dir) {
