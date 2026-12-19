@@ -137,7 +137,7 @@ reloads each loaded supervisor agent with the current node, and restarts each me
 between loops on the new code with the same tickets (one mid-loop is left, and named). Each tick
 keeps `code` in `<state>/supervisor.json`, saying whether the agent or the running merge driver
 started at an older version and when that tick ran (`at`, rewritten even while a batch rests
-unchanged), and restarts a handed-over batch's driver on old code the same way once
+unchanged; while a pass or a batch move holds the batch's lock, only the file's time moves), and restarts a handed-over batch's driver on old code the same way once
 it waits between loops.
 
 ```
