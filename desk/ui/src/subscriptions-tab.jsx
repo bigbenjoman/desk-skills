@@ -12,6 +12,7 @@ import { AddSubscription } from './add-subscription.jsx';
 import { activeVendor, codesOnLine, codesOnNote, FallbackOrder, FallbackVerdict, holdOf, useChain, vendorOfKind } from './fallback-order.jsx';
 import { useRead } from './fetch-json.js';
 import { Icon } from './icons.jsx';
+import { Hold, ResourceStamp, Unanswered } from './loading.jsx';
 import { postJson } from './subscription-writes.jsx';
 import { Badge, Button, Toast, WriteButton } from './system.jsx';
 import { creditDay, resetOf, running, tagOf, windowWord } from './usage-figures.js';
@@ -167,8 +168,9 @@ function ModelMenu({ s, get, choose, bench }) {
         </span>
       )}>
       <div className="px-3 py-1.5 text-xs text-muted-fg">{`${tagOf(s)} codes with`}</div>
-      {!read && <div className="px-3 py-1.5 text-muted-fg" role="status">{`Reading ${k.from}'s models…`}</div>}
-      {read?.why && <div className="px-3 py-1.5 text-fail" role="alert">{`desk couldn't read ${k.from}'s models: ${read.why}`}</div>}
+      {!read && <div className="px-3 py-1.5"><Hold className="h-4 w-40" /></div>}
+      {/* Try again reads the list again with the menu kept open (a click in the menu otherwise shuts it). */}
+      {read?.why && <Unanswered className="px-3 py-1.5" error={`desk couldn't read ${k.from}'s models: ${read.why}`} retry={(e) => { e?.stopPropagation(); open(); }} />}
       {read?.models?.map((o) => {
         const open = !k.benched || o.benched;
         return (
@@ -351,19 +353,15 @@ export function SubscriptionsTab({ get, snapshot, now }) {
   if (answer?.down) {
     return (
       <div className="max-w-[1180px] p-5">
-        <div role="alert" data-server-down="" className="flex items-center gap-3 rounded-lg border border-border p-4 text-[13px]">
-          <div className="flex-1"><b className="font-semibold">Desk can't reach its local server</b>
-            <p className="text-muted-fg">The subscriptions can't be read until it answers. Your queues are safe: workers keep running without it.</p></div>
-          <Button variant="primary" onClick={reload}>Try now</Button>
-        </div>
+        <span data-server-down=""><Unanswered error="Desk's server didn't answer, so the subscriptions can't be read. Your queues are safe: workers keep running without it." retry={reload} /></span>
       </div>
     );
   }
   if (!read) {
     return (
       <div className="max-w-[1180px] p-5">
-        {answer ? <p role="alert" data-subs-error="" className="rounded-md border border-fail-bd bg-fail-bg px-3 py-2.5 text-[13px]">{`desk couldn't read this computer's subscriptions: ${answer.why ?? 'See the server log.'}`}</p>
-          : <p className="text-[13px] text-muted-fg">Reading the subscriptions…</p>}
+        {answer ? <span data-subs-error=""><Unanswered error={`desk couldn't read this computer's subscriptions: ${answer.why ?? 'See the server log.'}`} retry={reload} /></span>
+          : <Hold className="h-9 w-full" />}
       </div>
     );
   }
@@ -386,6 +384,7 @@ export function SubscriptionsTab({ get, snapshot, now }) {
               {`Coding uses ${coding ? tagOf(coding) : 'none'} · Reviews use ${reviews ? tagOf(reviews) : 'none'}`}
               {workers ? ` · ${plural(workers, 'worker')} running` : ''}
             </span>
+            <ResourceStamp url="/api/subscriptions" />
             <Button variant="outline" className="ml-auto" onClick={() => setAdding(true)}>+ Add subscription</Button>
           </div>
           <div className="overflow-x-auto rounded-lg border border-border">

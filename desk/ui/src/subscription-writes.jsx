@@ -4,6 +4,7 @@
 // POST /api/repos/<slug>/subscription), and a refusal shows desk's text as written. The cards and the
 // repo table redraw from the change stream, which the server tells at once after a write that took.
 import { useEffect, useRef, useState } from 'react';
+import { Hold } from './loading.jsx';
 import { Icon } from './icons.jsx';
 import { Button, clock, Command, WriteButton } from './system.jsx';
 import { defaultSub } from './usage-figures.js';
@@ -321,7 +322,7 @@ function AddState({ state, add, waited, waitMin }) {
     return (
       <div className="flex flex-col gap-1.5">
         <div role="status" className="flex items-center gap-2.5 rounded-lg border border-border px-3.5 py-3">
-          <span aria-hidden="true" className="inline-block size-3.5 animate-spin rounded-full border-2 border-border border-t-muted-fg" />
+          <Hold className="size-3.5" />
           <div className="flex flex-col">
             <span className="text-[13.5px] font-medium">Waiting for you to sign in…</span>
             <span className="text-[12.5px] text-muted-fg tabular-nums">{`Checking every 5 s · ${elapsed(waited)} so far · stops after ${waitMin} min`}</span>

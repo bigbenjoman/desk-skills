@@ -579,7 +579,12 @@ describe('the Subscriptions tab', () => {
 
   it('AC7 with the server down it says so rather than showing an empty table', async () => {
     await subsTab(serveSubs({ down: true }));
-    expect((await screen.findByRole('alert')).textContent).toContain("Desk can't reach its local server");
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain("Desk's server didn't answer, so the subscriptions can't be read.");
+    // AC6 (DS-1732): with nothing kept, a dash and the inline error line, not a box.
+    expect(alert.closest('[data-server-down]').textContent.startsWith('—')).toBe(true);
+    expect(within(alert).getByRole('button', { name: 'Try again' })).toBeTruthy();
+    expect(screen.queryByText("Desk can't reach its local server")).toBeNull();
     expect(document.querySelector('[data-sub-row]')).toBe(null);
   });
 });
@@ -632,7 +637,7 @@ describe("a Go subscription's model", () => {
     await subsTab(serveSubs({ models: () => jsonOf({ error: { code: 'subscription', message: "OpenCode's model list could not be read" } }, 409) }));
     await screen.findByRole('heading', { name: 'Subscriptions' });
     const menu = await openModels();
-    expect((await within(menu).findByRole('alert')).textContent).toBe("desk couldn't read OpenCode's models: OpenCode's model list could not be read");
+    expect((await within(menu).findByRole('alert')).textContent).toBe("desk couldn't read OpenCode's models: OpenCode's model list could not be read Try again");
     expect(within(menu).getByRole('menuitem', { name: 'Bench a model…' })).toBeTruthy();
   });
 });
