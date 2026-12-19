@@ -245,7 +245,8 @@ run_cmd() {
 # keeps, so a later run removes it once that pid is gone. In it, Jest's default cache (jest_<uid in base
 # 36>) links to the cache folder's jest, so it outlives the run; CDK synth output and every other
 # temporary folder is the run's own. TMPDIR is the short link /tmp/desk-<pid> to that folder, so a Unix
-# socket made in it stays inside sun_path's 104 to 108 bytes; a later run removes the link with the folder.
+# socket made in it stays inside sun_path's 104 to 108 bytes. locked-run.mjs removes the link when the
+# run ends, and a later run removes one left behind with the folder.
 if [ "${DESK_AUTOPILOT_WORKER:-}" = 1 ] && { [ "$name" = test ] || [ "$name" = light ]; } && [ -d "${DESK_CACHE_DIR:-}/runs" ]; then
   runs="$DESK_CACHE_DIR/runs"
   for d in "$runs"/*; do

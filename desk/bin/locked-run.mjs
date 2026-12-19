@@ -21,7 +21,7 @@
 // run also logs the most Jest workers its process tree held at one sample, with the test cap.
 import { spawn } from 'node:child_process';
 import { cutText } from './cut-text.mjs';
-import { readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { readdirSync, readFileSync, readlinkSync, realpathSync, unlinkSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { bound } from './run-bounds.mjs';
 import { CONFIG_READ, capReach, reachText } from './jest-cap-reach.mjs';
@@ -107,6 +107,14 @@ async function runRecord(lock, ws) {
   } catch { return null; }
 }
 
+// with-lock.sh's /tmp/desk-<pid> TMPDIR link goes when the run ends; a later run sweeps the folder it names.
+function dropShortTmp() {
+  const link = `/tmp/desk-${process.pid}`;
+  const cache = process.env.DESK_CACHE_DIR;
+  if (process.env.TMPDIR !== link || !cache) return;
+  try { if (readlinkSync(link) === `${cache}/runs/${process.pid}`) unlinkSync(link); } catch { /* gone already */ }
+}
+
 // Runs `ws` as a child with this process's stdio and the lock's descriptor (fd 9, where flock holds
 // it), so the child keeps the lock if this process is killed, passing signals on, and records it as
 // running and then closed (runRecord). With `peak` it also samples the guest's used memory until it
@@ -141,6 +149,7 @@ async function runMeasured(lock, ws, peak) {
   });
   if (timer) clearInterval(timer);
   child = null;
+  dropShortTmp();
   close?.(code, Math.round((Date.now() - t0) / 1000));
   if (!peak) return code;
   if (timer) sample();
