@@ -155,8 +155,8 @@ you wait on the preview build). Its `desk-env preview-slot` and `desk-env lease 
   (`gh pr view <n> --json comments`) or the branch's deployment (`desk-gh read
   repos/<repo>/deployments -X GET -f ref=<branch>`, then its statuses' `environment_url`). Use it
   when it loads the screen signed out, or when §4 Staging bypass token (`desk-env get
-  staging-bypass`, reached only through `preview-bypass.mjs`, the Stage 3 commands file) or the
-  sign-in token path in `desk-pr`'s `screenshot-surfaces.md` works against it; take the "before" from §4 Staging (`desk-env list staging`) on the same terms, or say in the table why there is none. A preview still building is not a park: leave
+  staging-bypass`) or the sign-in token path in `desk-pr`'s `screenshot-surfaces.md` works against
+  it; take the "before" from §4 Staging (`desk-env list staging`) on the same terms, or say in the table why there is none. A preview still building is not a park: leave
   the cells `_drag`, finish, and say so in `AUTOPILOT_DONE`; the pass's capture try takes them. With
   no preview you can sign in to, park once naming every row `drift --app` printed, and only those,
   each with its value, with the rest of the tail (core section 1): `AUTOPILOT_PARK: screenshots for

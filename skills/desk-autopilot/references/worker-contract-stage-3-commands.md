@@ -52,8 +52,8 @@ Your settings are an **allow-list**: anything not named here is refused.
   `node ./<script>` or `node <worktree>/<script>` (a script at the root, or Playwright under
   `node_modules/`), `./node_modules/.bin/<playwright|storybook|test-storybook|storycap> …`, or
   `<python|python3|uv run python|.venv/bin/python> ./<script>.py`. So
-  `~/.claude/desk/bin/with-lock.sh browser node ./shot.mjs` and
-  `~/.claude/desk/bin/with-lock.sh browser --cwd . -- node ./shot.mjs` both run. Any worktree script
+  `~/.claude/desk/bin/with-lock.sh browser node ./<script>.mjs` and
+  `~/.claude/desk/bin/with-lock.sh browser --cwd . -- node ./<script>.mjs` both run. Any worktree script
   that captures a screenshot or generates an image runs this way. Never a `..`, and never an argument
   naming the credentials folder, the bypass token's file or an env file. Otherwise parks naming the row.
 - **A preview or staging behind Vercel's protection** (§4 Staging bypass token location, `desk-env get

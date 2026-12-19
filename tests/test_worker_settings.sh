@@ -417,7 +417,7 @@ check "AC3 never outside the worktree or without the lock"  'no "$L browser node
 # read from its bullet with the installed bin spelled as this test's.
 STAGE3C="$SRC/skills/desk-autopilot/references/worker-contract-stage-3-commands.md"
 shot_cmds(){ awk '/^- \*\*Screenshot and image scripts\*\*/,/^- \*\*A preview/' "$STAGE3C" | tr '\n' ' ' | tr -s ' ' \
-  | grep -oE '`~/\.claude/desk/bin/with-lock\.sh browser [^`]*`' | tr -d '`' | sed -e "s#^~/\.claude/desk/bin#$B#" -e 's#<worktree>#'"$W"'#g'; }
+  | grep -oE '`~/\.claude/desk/bin/with-lock\.sh browser [^`]*`' | tr -d '`' | sed -e "s#^~/\.claude/desk/bin#$B#" -e 's#<worktree>#'"$W"'#g' -e 's#<script>#shot#g'; }
 all_ok(){ local n=0 c; while IFS= read -r c; do [ -n "$c" ] || continue; ok "$c" || return 1; n=$((n+1)); done; [ "$n" -ge 2 ] || { out="only $n contract commands read"; return 1; }; }
 check "DS-1755 AC1 AC4 each screenshot command the Stage 3 contract shows is allowed, with and without --cwd" \
   '[ "$(shot_cmds | grep -c -- "--cwd")" -ge 1 ] && [ "$(shot_cmds | grep -vc -- "--cwd")" -ge 1 ] && all_ok < <(shot_cmds)'
