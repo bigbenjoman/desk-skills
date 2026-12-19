@@ -1220,7 +1220,7 @@ export function interactive({
     checkGoAdd();
   }
   function checkGoAdd() {
-    const a = adding, stamp = EP.keyStamp(a.login.dir); // the file as checked: a billed refusal holds until it changes
+    const a = adding, stamp = EP.fileStamp(a.login.dir); // the file as checked: a billed refusal holds until it changes
     goChecking = true;
     Promise.resolve().then(() => keyWith(a.login, { scope: true })).catch((e) => ({ state: 'error', why: describeCrash(e) })).then((c) => {
       goChecking = false;

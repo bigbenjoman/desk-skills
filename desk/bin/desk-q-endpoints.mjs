@@ -18,7 +18,6 @@ import {
   segText,
   stepLines,
 } from './desk-q-model.mjs';
-import { statSync } from 'node:fs';
 import * as Endpoints from './endpoint-subscriptions.mjs';
 import {
   checkGoKey,
@@ -32,13 +31,14 @@ import {
   SHORT_KIND,
   goModelCommand,
 } from './logins.mjs';
+import { fileStamp } from './parse-cache.mjs';
 import {
   NO_TOKEN_PASS,
   SCOPED_KEY_COMMAND,
   checkTokenPassKey,
 } from './token-pass-usage.mjs';
 
-export { checkGoKey, checkTokenPassKey };
+export { checkGoKey, checkTokenPassKey, fileStamp };
 export const { isEndpointKind } = Endpoints;
 const TOKEN_PASS = Endpoints.VERCEL_TOKEN_PASS.kind;
 
@@ -140,14 +140,10 @@ export function keyAddPanel(a, w) {
 // Token Pass-scoped, as adding one does. A kind desk reads nothing for is not checked.
 export const keyCheck = (s, { scope = false } = {}, go = checkGoKey, tokenPass = checkTokenPassKey) => (s.tool === GO ? go(s)
   : s.tool === TOKEN_PASS ? tokenPass(s, { scope }) : { state: 'error', why: 'desk reads no usage for this kind' });
-// Key file `file` as it stands, so a check can tell whether it was replaced since: its inode, size and
-// modified time, or null with no file.
-export function keyStamp(file) {
-  try { const s = statSync(file); return `${s.ino}:${s.size}:${s.mtimeMs}`; } catch { return null; }
-}
 // Whether the add timer holds off checking the key being added (`a`, desk-q's `adding`) again: its last
-// check was refused at a cost (checkTokenPassKey's `billed` scope check), and the file still holds that
-// key, so asking again would only pay for the same refusal. A new key in the file is checked.
-export const heldCheck = (a) => !!a?.billed && a.stamp != null && keyStamp(a.login.dir) === a.stamp;
+// check was refused at a cost (checkTokenPassKey's `billed` scope check, set only once a key was read),
+// and the key file's stamp (parse-cache.mjs fileStamp, taken as it was checked) is unchanged, so asking
+// again would only pay for the same refusal. A new key in the file is checked.
+export const heldCheck = (a) => !!a?.billed && fileStamp(a.login.dir) === a.stamp;
 // The saved endpoint subscriptions whose keys desk-q checks (keyCheck): each OpenCode Go and Token Pass one.
 export const checkedSubs = () => endpointSubscriptions().filter((s) => s.tool === GO || s.tool === TOKEN_PASS);
