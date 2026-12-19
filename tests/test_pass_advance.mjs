@@ -1056,8 +1056,9 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
 }
 
 // DS-1724 the fallback order at a real Claude limit: a worker paused on the repo's Claude login moves to
-// OpenCode Go (`chainGo`), never to Codex (chainGo null), and only while the limit holds the batch.
+// OpenCode Go (`chainTo`), never to Codex (chainTo null), and only while the limit holds the batch.
 {
+  const GO_TO = { vendor: 'go', label: '#3 OpenCode Go' };
   const repo = { dir: '/home/.claude', name: 'own' };
   const limit = { kind: 'limit', type: 'five_hour', resetsAt: null, resumed: false };
   const us = (s, answers) => drive(decideUsageLimit, { tickets: {}, holds: [], stored: null, preLogin: null, repoLogin: repo, now: NOW, ...s }, answers).actions;
@@ -1065,28 +1066,58 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   const holds = [{ key: 'A', limit, was: null, login: repo }];
   const waiting = [{ key: 'W', login: repo }];
   const moved = [];
-  const go = us({ tickets, holds, waiting, chainGo: '#3 OpenCode Go' }, { 'move-login': (a) => { moved.push([a.key, a.to ?? null]); return 'at Stage 4'; } });
+  const go = us({ tickets, holds, waiting, chainTo: GO_TO }, { 'move-login': (a) => { moved.push([a.key, a.to ?? null]); return 'at Stage 4'; } });
   t('DS-1724 AC5 a worker paused on Claude moves to OpenCode Go, as does one waiting to resume there', j(moved), j([['A', 'go'], ['W', 'go']]));
   t('DS-1724 AC5 its line names Go as the fallback', lines(go, 'advanced').some((l) => /A: paused on .* moved to a fresh session on #3 OpenCode Go, the fallback while Claude is at its limit \(at Stage 4\)/.test(l)), true);
   t('DS-1724 AC5 the batch still holds on Claude for everything else', go.some((a) => a.type === 'usage-hold'), true);
   t('DS-1724 AC5 each move is marked as the order\'s, for Go alone', sets(go).filter((f) => f === 'login_moved.to=go').length, 2);
   const codexMoved = [];
-  const codex = us({ tickets, holds, waiting, chainGo: null }, { 'move-login': (a) => { codexMoved.push(a.key); return 'x'; } });
-  t('DS-1724 AC5 with the order on Codex (chainGo null) no paused worker moves', j(codexMoved), '[]');
+  const codex = us({ tickets, holds, waiting, chainTo: null }, { 'move-login': (a) => { codexMoved.push(a.key); return 'x'; } });
+  t('DS-1724 AC5 with the order on Codex (chainTo null) no paused worker moves', j(codexMoved), '[]');
+  const tpMoved = [];
+  const tp = us({ tickets, holds, waiting, chainTo: { vendor: 'test-provider', label: '#8 Test' } }, { 'move-login': (a) => { tpMoved.push([a.key, a.to ?? null]); return 'at Stage 4'; } });
+  t('DS-1765 AC2 with the order on an endpoint provider, a paused worker moves to it', j(tpMoved), j([['A', 'test-provider'], ['W', 'test-provider']]));
+  t('DS-1765 AC2 each move is marked with that provider, login_moved.to', sets(tp).filter((f) => f === 'login_moved.to=test-provider').length, 2);
+  t('DS-1765 AC2 its line names the provider\'s subscription', lines(tp, 'advanced').some((l) => /A: paused on .* moved to a fresh session on #8 Test, the fallback while Claude is at its limit/.test(l)), true);
   t('DS-1724 AC5 and it waits on Claude, paused', lines(codex, 'paused').some((l) => /^A on /.test(l)), true);
   const lifted = [];
-  us({ tickets, holds, waiting, chainGo: '#3 OpenCode Go' }, { lifted: true, 'move-login': (a) => { lifted.push(a.key); return 'x'; } });
+  us({ tickets, holds, waiting, chainTo: GO_TO }, { lifted: true, 'move-login': (a) => { lifted.push(a.key); return 'x'; } });
   t('DS-1724 AC6 once Claude has lifted nothing moves to Go', j(lifted), '[]');
   const fixMoved = [];
-  us({ tickets: { F: { key: 'F', state: 'running', fix: { pr: 9 } } }, holds: [{ key: 'F', limit, was: null, login: repo }], chainGo: '#3 OpenCode Go' }, { 'move-login': (a) => { fixMoved.push(a.key); return 'x'; } });
+  us({ tickets: { F: { key: 'F', state: 'running', fix: { pr: 9 } } }, holds: [{ key: 'F', limit, was: null, login: repo }], chainTo: GO_TO }, { 'move-login': (a) => { fixMoved.push(a.key); return 'x'; } });
   t('DS-1724 an unfinished fix try is not moved to Go: it waits to resume its own session', j(fixMoved), '[]');
   const goMoved = [];
-  us({ tickets: { G: { key: 'G', state: 'running', login: { name: 'own', config_dir: repo.dir, go: { name: 'go1' } } } }, holds: [{ key: 'G', limit, was: null, login: repo }], chainGo: '#3 OpenCode Go' }, { 'move-login': (a) => { goMoved.push(a.key); return 'x'; } });
+  us({ tickets: { G: { key: 'G', state: 'running', login: { name: 'own', config_dir: repo.dir, go: { name: 'go1' } } } }, holds: [{ key: 'G', limit, was: null, login: repo }], chainTo: GO_TO }, { 'move-login': (a) => { goMoved.push(a.key); return 'x'; } });
   t('DS-1724 a Go worker paused at its own limit keeps its session', j(goMoved), '[]');
   const other = { dir: '/home/.claude-work', name: 'work' };
   const ontoStill = [];
   us({ tickets: { O: { key: 'O', state: 'running' } }, holds: [{ key: 'O', limit, was: null, login: other }], claudeStill: true }, { 'move-login': (a) => { ontoStill.push(a.key); return 'x'; } });
   t('DS-1724 nothing moves onto the repo login while the record says Claude\'s limit stands', j(ontoStill), '[]');
+
+  // A Token Pass worker paused on its credit limit is that subscription's limit, not Claude's.
+  const credit = { kind: 'limit', type: 'credit:vercel-token-pass', resetsAt: Math.floor(NOW / 1000) + 86400, resumed: false };
+  const onTp = { key: 'P', state: 'running', login: { name: 'own', config_dir: repo.dir, go: { name: 'studia', model: 'vercel-token-pass/zai/glm-5.3' } } };
+  const tpHold = [{ key: 'P', limit: credit, was: null, login: repo }];
+  const offMoved = [];
+  const off = us({ tickets: { P: onTp }, holds: tpHold, chainTo: null }, { lifted: false, 'move-login': (a) => { offMoved.push(a.key); return 'x'; } });
+  t('DS-1767 AC4 with the fallback off it stays paused on its credit limit until the reset, holding nothing else', j([offMoved, off.some((a) => a.type === 'usage-hold'), lines(off, 'paused').some((l) => /^P on the Token Pass credit limit/.test(l))]), j([[], false, true]));
+  t('DS-1767 AC4 its pause is marked with the reset', sets(off).includes(`usage_paused=${JSON.stringify({ type: credit.type, resets_at: credit.resetsAt })}`), true);
+  const next = [];
+  us({ tickets: { P: onTp, ...tickets }, holds: [...holds, ...tpHold], chainTo: GO_TO }, { lifted: false, 'move-login': (a) => { next.push([a.key, a.to ?? null, a.limit]); return 'at Stage 4'; } });
+  t('DS-1767 AC5 with the order on a vendor that has room, it moves there', j(next.filter(([k]) => k === 'P').map(([k, to]) => [k, to])), j([['P', 'go']]));
+  t('DS-1767 its credit limit is not noted for the Claude login it leaves', j(next.filter(([k]) => k === 'P').map(([, , l]) => l)), '[null]');
+  // Claude's own limit lifted while the credit ran out: with the order on, it goes back to Claude rather than waiting out the month.
+  const free = [];
+  const waitP = { key: 'Q', state: 'triaged', session_id: 's-q', usage_paused: { type: credit.type, resets_at: credit.resetsAt } };
+  const back = us({ tickets: { P: onTp, Q: waitP }, holds: tpHold, waiting: [{ key: 'Q', login: repo }], chainTo: GO_TO, fallbackOn: true }, { lifted: false, 'move-login': (a) => { free.push([a.key, a.to ?? null, a.limit]); return 'at Stage 4'; } });
+  t('DS-1767 AC5 with Claude not at its limit, a credit-paused worker and one waiting move to a fresh session on Claude', j(free), j([['P', null, null], ['Q', null, null]]));
+  t('DS-1767 AC5 and the batch is not held', back.some((a) => a.type === 'usage-hold'), false);
+  const pinned = [];
+  us({ tickets: { P: onTp, Q: waitP }, holds: tpHold, waiting: [{ key: 'Q', login: repo }], chainTo: null, fallbackOn: false }, { lifted: false, 'move-login': (a) => { pinned.push(a.key); return 'x'; } });
+  t('DS-1767 AC4 with the order off (a repo pinned to Token Pass) neither moves', j(pinned), '[]');
+  const same = [];
+  us({ tickets: { P: onTp, ...tickets }, holds: [...holds, ...tpHold], chainTo: { vendor: 'vercel-token-pass', label: '#4 Token Pass' } }, { lifted: false, 'move-login': (a) => { same.push(a.key); return 'x'; } });
+  t('DS-1767 never back onto the provider whose credit it is waiting for', same.includes('P'), false);
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

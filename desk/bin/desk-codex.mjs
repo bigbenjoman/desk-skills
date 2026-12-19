@@ -70,6 +70,7 @@ import { createHash } from 'node:crypto';
 import * as E from './desk-env.mjs';
 import { codexCallLogin } from './codex-login.mjs';
 import { GO } from './logins.mjs';
+import { splitModel } from './endpoint-subscriptions.mjs';
 import { secretDenies } from './bench.mjs';
 import { keyDenies } from './worker-endpoint.mjs';
 import { reviewWaitQuestion } from './review-wait.mjs';
@@ -152,7 +153,7 @@ const onLogin = () => (!pick.login ? null : pick.runner === 'claude' ? `${pick.s
 const vendor = () => (pick.runner === 'claude' ? pick.sub.tool : 'codex');
 // What a role runs at on a Claude or Go reviewer: Claude at CLAUDE_REVIEW_MODEL and the role's effort;
 // Go at its subscription's model, named without its `opencode-go/`, with no effort of its own.
-const goModel = (s) => s.model.slice(s.model.indexOf('/') + 1);
+const goModel = (s) => splitModel(s.model).model;
 // Codex's `minimal` effort is not one of Claude's, whose lowest is `low`.
 const runAt = (at) => (pick.runner !== 'claude' ? (catalogGone ? { ...at, model: null } : at)
   : pick.sub.tool === GO ? { ...at, model: goModel(pick.sub), effort: 'default' }

@@ -155,7 +155,21 @@ desk-env subscription model 6 opencode-go/kimi-k3.1-pro   # a benched model only
 desk-env subscription plan 6 "Go Plus"          # a plan the newest bench report's plan table names; sets its allowance
 desk-env subscription account 6 you@example.com # OpenCode gives a Go key no email or plan, so you record them
 desk-env subscription remove 8                  # its folder or key file is kept, and not read again
+desk-env subscription add vercel-token-pass studia ~/.config/desk/vercel-token-pass.key   # checked with Vercel first
+desk-env subscription models 9                  # Token Pass's featured models
+desk-env subscription model 9 zai/glm-5.3       # one of them
 ```
+
+A Vercel AI Gateway Token Pass subscription is a Token Pass-scoped AI Gateway key (make one with
+`vercel ai-gateway api-keys create --token-pass`). `add` takes it only once Vercel does: a key Vercel
+answers 401 is refused as not valid, a team with no active Token Pass is refused, and so is a standard
+AI Gateway key, found by one one-token request for a model Token Pass does not serve, which a scoped
+key is refused at no cost. `subscription list` shows each one's credit as Vercel's credits read gives
+it now, dollars left of the grant and the reset day, or `credit unknown` while Vercel cannot read the
+balance (never `$0`), and the daily quota snapshot records the same. Its models are Token Pass's
+featured ones, benched or not. A worker starts on it only for a model the repo's config §3
+`vercel-token-pass` row names (`<model> <region> zero-retention`); with the row `no` or unset, no repo
+content is sent to it.
 
 Until desk can code on Codex, that choice is refused, as is a subscription that is off or signed out,
 and an OpenCode Go subscription with no model or no key.

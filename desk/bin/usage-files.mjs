@@ -6,6 +6,7 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { OPENCODE_GO } from './endpoint-subscriptions.mjs';
 
 export const HOME = process.env.HOME || homedir();
 export const expandHome = (p) => (typeof p === 'string' ? p.replace(/^~(?=\/|$)/, HOME) : p);
@@ -25,7 +26,7 @@ export const weightsPath = (dir = usageDir()) => join(dir, 'quota-weights.json')
 // or null.
 export function benchGoKeyFile(path = providersPath()) {
   try {
-    const f = JSON.parse(readFileSync(path, 'utf8'))?.providers?.['opencode-go']?.key_file;
+    const f = JSON.parse(readFileSync(path, 'utf8'))?.providers?.[OPENCODE_GO.kind]?.key_file;
     return typeof f === 'string' && f.trim() ? resolve(dirname(path), expandHome(f.trim())) : null;
   } catch { return null; }
 }

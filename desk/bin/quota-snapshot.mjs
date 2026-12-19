@@ -11,7 +11,9 @@
 // `used` is the percent of that window's limit used, `read_at` the reading's own time, which can be older
 // than `at`, the time the row was written. A window with no number has `used` null and its own `why`; the
 // row's `why`, the 7-day window's, is set when none of its windows has one. A failed reading is never a
-// zero, and its row stands for the day.
+// zero, and its row stands for the day. A Vercel Token Pass row also has
+// `credit: { remaining_usd, granted_usd, resets_at, why }`, each null where Vercel did not give it, and
+// one `monthly` window, the share of the grant spent.
 //
 // The billing file, ~/.config/desk/billing.md, is filled in by hand, one row per subscription and month:
 //   | Tool | Name | Month | Fee (USD) | Overage (USD) |
@@ -29,12 +31,14 @@ import { addDays, monthOf } from './day-keys.mjs';
 import { deskConfigRoot, expandHome, readSubs, subscriptionsPath } from './desk-env.mjs';
 import { utcDay } from './desk-spend.mjs';
 import { tryLock, unlock } from './dir-lock.mjs';
+import { VERCEL_TOKEN_PASS } from './endpoint-subscriptions.mjs';
 import { GO_KEYS, checkGoKey } from './go-usage.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
 import * as Logins from './logins.mjs';
 import { columns, splitRow, unquote } from './machine.mjs';
 import { usageDir } from './usage-files.mjs';
 import { WINDOWS } from './usage-pace.mjs';
+import { checkTokenPassKey, creditJson } from './token-pass-usage.mjs';
 import { probeShared, readUsage } from './usage-probe.mjs';
 
 const { GO, KINDS, TOOLS, feeUsd, isDir, ruleWord, tilde, toolLogins } = Logins;
@@ -94,15 +98,28 @@ async function readGo(sub, { checkGo }) {
   return { at: c.usage ? c.at : null, windows: Object.fromEntries(GO_KEYS.map((k) => [k, c.usage?.[k] ? windowAt(c.usage[k].used, c.usage[k].resetsAt) : unread(why)])) };
 }
 
-const READERS = { claude: readClaude, codex: readCodex, [GO]: readGo };
+// A Token Pass subscription's credit as Vercel's credits read gives it, and its monthly window as the
+// share of the grant spent, where Vercel gives both the grant and what remains.
+async function readTokenPass(sub, { checkTokenPass }) {
+  const c = await checkTokenPass(sub);
+  if (c.state !== 'accepted') return { at: null, windows: { monthly: unread(c.why) }, credit: creditJson(c) };
+  const { remaining, granted, resetsAt } = c.credit;
+  const monthly = remaining != null && granted > 0 ? windowAt(Math.max(0, (granted - remaining) / granted) * 100, resetsAt)
+    : unread(remaining == null ? 'Vercel could not read the Token Pass balance' : 'Vercel gave no Token Pass grant');
+  return { at: c.at, windows: { monthly }, credit: creditJson(c) };
+}
+
+const READERS = { claude: readClaude, codex: readCodex, [GO]: readGo, [VERCEL_TOKEN_PASS.kind]: readTokenPass };
 const firstLine = (e) => String(e?.message ?? e).split('\n')[0];
 
 // One subscription's row for `day`.
 async function rowOf(sub, day, deps) {
   let r;
   try { r = await READERS[sub.tool](sub, deps); } catch (e) { r = { at: null, windows: { seven_day: unread(`its reading failed: ${firstLine(e)}`) } }; }
-  const why = Object.values(r.windows).some((w) => w.used != null) ? null : r.windows.seven_day.why;
-  return { v: 1, day, at: new Date(deps.now()).toISOString(), kind: sub.tool, name: sub.name, read_at: r.at == null ? null : new Date(r.at).toISOString(), windows: r.windows, why };
+  const read = Object.values(r.windows).some((w) => w.used != null) || r.credit?.remaining_usd != null;
+  const why = read ? null : (r.windows.seven_day ?? Object.values(r.windows)[0])?.why ?? null;
+  return { v: 1, day, at: new Date(deps.now()).toISOString(), kind: sub.tool, name: sub.name, read_at: r.at == null ? null : new Date(r.at).toISOString(), windows: r.windows,
+    ...(r.credit ? { credit: r.credit } : {}), why };
 }
 
 export const readSnapshots = (path = snapshotsPath()) => jsonlRows(path).filter((r) => r.v === 1 && typeof r.day === 'string' && r.windows);
@@ -110,7 +127,7 @@ export const readSnapshots = (path = snapshotsPath()) => jsonlRows(path).filter(
 // Records today's row for each subscription that has none, each written as it is read, so a run cut
 // short leaves only the rest to the next one. One run at a time on this computer.
 //   -> { day, rows, busy? }
-export async function takeSnapshot({ path = snapshotsPath(), subs = quotaSubscriptions(), now = Date.now, probe = probeShared, checkGo = checkGoKey } = {}) {
+export async function takeSnapshot({ path = snapshotsPath(), subs = quotaSubscriptions(), now = Date.now, probe = probeShared, checkGo = checkGoKey, checkTokenPass = checkTokenPassKey } = {}) {
   const day = utcDay(now());
   const lock = `${path}.lock`;
   if (tryLock(lock) !== true) return { day, rows: [], busy: true };
@@ -118,7 +135,7 @@ export async function takeSnapshot({ path = snapshotsPath(), subs = quotaSubscri
     const held = new Set(readSnapshots(path).filter((r) => r.day === day).map(keyOf));
     const rows = [];
     for (const sub of subs.filter((s) => !held.has(keyOf(s)))) {
-      const row = await rowOf(sub, day, { now, probe, checkGo });
+      const row = await rowOf(sub, day, { now, probe, checkGo, checkTokenPass });
       mkdirSync(dirname(path), { recursive: true });
       appendFileSync(path, `${JSON.stringify(row)}\n`);
       rows.push(row);
@@ -201,7 +218,8 @@ export function reportLines({ subs, snapshots, billing, now = Date.now(), file =
   const names = [...new Set([...subs, ...shown, ...billing.rows].map(keyOf))];
   if (!names.length) return ['no subscription on this computer, and none in the billing file'];
   const use = (n, d) => { const p = used(n, d); return p == null ? UNKNOWN : `${p}%`; };
-  const failed = shown.filter((r) => !Number.isFinite(r.windows.seven_day?.used)).map((r) => `  ${r.day} ${keyOf(r)}: ${r.windows.seven_day?.why ?? r.why}`);
+  // A row with no 7-day window by its kind (Token Pass) failed only where it has no reading at all.
+  const failed = shown.filter((r) => !Number.isFinite(r.windows.seven_day?.used) && (r.windows.seven_day || r.why)).map((r) => `  ${r.day} ${keyOf(r)}: ${r.windows.seven_day?.why ?? r.why}`);
   const months = [...new Set([...billing.rows.map((r) => r.month), ...snapshots.map((r) => monthOf(r.day)), monthOf(today)])].sort();
   return [
     `Quota used per day: the share of the 7-day limit used since the day before's snapshot (UTC days), ${UNKNOWN} where either day has no reading`,

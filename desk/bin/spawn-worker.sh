@@ -176,8 +176,9 @@ fi
 # config folder is its session's own, $STATE/endpoint/<ticket>/<session>: fresh and empty at the
 # session's first start, and the same folder, holding only that session, when it resumes. The key file
 # and its folder are denied to every tool in its settings. ENDPOINT is `<provider> <base url>`.
-# AUTOPILOT_GO_KEY, set by pass.mjs for a repo that codes on an OpenCode Go subscription, is that
-# subscription's key file, read in place of the providers file's.
+# AUTOPILOT_GO_KEY, set by pass.mjs for a repo that codes on an endpoint subscription (OpenCode Go or
+# any other kind in endpoint-subscriptions.mjs's table), is that subscription's key file, read in place
+# of the providers file's; its endpoint is the providers file's entry for the kind, else the table's.
 ENDPOINT=""
 ENDPOINT_LAUNCH=()
 GO_KEY="${AUTOPILOT_GO_KEY:-}"

@@ -55,6 +55,7 @@ import { endpointEnv, endpointOf, loadProviders, loginReach, proxyCommand, provi
 import { EFFORTS, readSubs, skillsDir } from './desk-env.mjs';
 import * as logins from './logins.mjs';
 import { keyDenies } from './worker-endpoint.mjs';
+import { splitModel } from './endpoint-subscriptions.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DESK_CODEX = join(HERE, 'desk-codex.mjs');
@@ -83,7 +84,8 @@ export function parseSeat(spec) {
   const [, seat, model, named] = m;
   if (!FINDER_SEATS.includes(seat)) throw new Error(`seat ${spec}: ${seat} is not a finder seat (${FINDER_SEATS.join(', ')}, or codex)`);
   if (named && !EFFORTS.includes(named)) throw new Error(`seat ${spec}: unknown effort ${named} (${EFFORTS.join(', ')})`);
-  const kind = model.includes('/') ? 'endpoint' : 'claude';
+  if (model.startsWith('/')) throw new Error(`seat ${spec}: ${model} names no provider before its slash (<provider>/<model>)`);
+  const kind = splitModel(model).provider ? 'endpoint' : 'claude';
   const effort = named ?? (kind === 'claude' ? DEFAULT_EFFORT : null);
   return { label: `${seat}@${model}:${effort ?? 'none'}`, kind, seat, model, effort };
 }
@@ -400,11 +402,11 @@ export function runFinderEval(o, log = () => {}) {
   // Every endpoint seat's provider entry and key, before any run.
   const seats = o.seats.map((s) => {
     if (s.kind !== 'endpoint') return s;
-    const provider = s.model.slice(0, s.model.indexOf('/'));
+    const { provider, model } = splitModel(s.model);
     const path = o.providers ? resolve(o.providers) : providersPath();
     const providers = loadProviders(path);
     if (!Object.hasOwn(providers, provider)) throw new Error(`refusing to start: seat ${s.label} is on ${provider}, and the providers file ${path} has no entry for it`);
-    const e = endpointOf(providers[provider], provider, s.model.slice(s.model.indexOf('/') + 1), path);
+    const e = endpointOf(providers[provider], provider, model, path);
     if (e.why) throw new Error(`refusing to start: seat ${s.label}: ${e.why}`);
     return { ...s, endpoint: e.endpoint };
   });

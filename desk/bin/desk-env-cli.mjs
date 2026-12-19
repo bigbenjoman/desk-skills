@@ -259,9 +259,10 @@
 //                                             Subscription), then this computer's default; exit 4 naming an
 //                                             email no login here is signed in to
 //   node desk-env.mjs subscription list [--json]
-//                                             every Claude, Codex and OpenCode Go subscription numbered from 1
+//                                             every Claude, Codex and endpoint subscription numbered from 1
 //                                             in the file's order, with its kind, account, plan, model and
-//                                             coding and reviews role, then each repo's coding and reviews
+//                                             coding and reviews role (a Token Pass one with its credit as
+//                                             Vercel reports it now), then each repo's coding and reviews
 //                                             subscription (same_reviewer when one), ignoring DESK_SUBSCRIPTION.
 //                                             Each read moves a repo's §3b Subscription pin into the Repos
 //                                             table while it lists no row for that repo; its row then decides
@@ -282,16 +283,21 @@
 //                                             (OpenCode Go's first, Codex's default), then wait; on and off
 //                                             keep the order; with no value, print it. A repeated vendor,
 //                                             claude or another word is refused
-//   node desk-env.mjs subscription add opencode-go <name>
-//                                             add an OpenCode Go subscription last, printing the key file it
-//                                             reads, ~/.config/desk/opencode-logins/<name>.key
+//   node desk-env.mjs subscription add <opencode-go|vercel-token-pass> <name> [<key file>]
+//                                             add an endpoint subscription last, printing the key file it
+//                                             reads: the one given, else <keys folder>/<name>.key
+//                                             (~/.config/desk/opencode-logins/<name>.key for Go). A Token
+//                                             Pass key is added only once Vercel takes it as Token
+//                                             Pass-scoped with a pass active, printing its credit
 //   node desk-env.mjs subscription remove <n>
 //                                             remove subscription n, leaving its folder or key file, which is
 //                                             not read again; refused while it holds a role
 //   node desk-env.mjs subscription models <n> [--json]
-//                                             the models OpenCode offers Go subscription n, each benched or not
+//                                             the models OpenCode offers Go subscription n, or Token Pass's
+//                                             featured models for a Token Pass one, each benched or not
 //   node desk-env.mjs subscription model <n> <model>
-//                                             set the model Go subscription n codes with: a benched one only
+//                                             set the model subscription n codes with: on Go a benched one
+//                                             only; on Token Pass one of its featured models
 //   node desk-env.mjs subscription plan <n> <plan>
 //                                             record Go subscription n's plan, which sets its monthly limit:
 //                                             one the newest bench report's plan table names
@@ -456,6 +462,7 @@ import {
   wslOrNot,
   wslconfigPath,
 } from './desk-env.mjs';
+import { VERCEL_TOKEN_PASS, endpointRow } from './endpoint-subscriptions.mjs';
 import * as LS from './lint-scope.mjs';
 import * as M from './machine.mjs';
 import * as TS from './test-scope.mjs';
@@ -468,7 +475,7 @@ import {
   existsSync,
   readFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // What `get`, `list`, `perm`, `perm-or-unset` and `budget` print for one id, or null where they exit
@@ -1512,10 +1519,14 @@ try {
       if (sub === 'list' && rest.every((a) => a === '--json')) {
         const now = migratedSubs(L, readSubs(L, path), path);
         const roles = L.subscriptionRoles(now, configuredRepos().map((r) => r.slug));
+        // Each Token Pass subscription's credit, as Vercel reports it now.
+        const TP = await import('./token-pass-usage.mjs');
+        const credits = Object.fromEntries(await Promise.all(roles.rows.filter((s) => s.tool === VERCEL_TOKEN_PASS.kind).map(async (s) => [s.n, await TP.checkTokenPassKey(s)])));
         if (json) {
-          console.log(JSON.stringify({ file: path, exists: now.exists, errors: now.errors, subscriptions: roles.rows.map(L.subscriptionJson),
+          const withCredit = (s) => ({ ...L.subscriptionJson(s), ...(credits[s.n] ? { credit: TP.creditJson(credits[s.n]) } : {}) });
+          console.log(JSON.stringify({ file: path, exists: now.exists, errors: now.errors, subscriptions: roles.rows.map(withCredit),
             repos: roles.repos.map((r) => ({ slug: r.slug, coding: r.coding.sub?.n ?? null, coding_pinned: r.coding.pinned, reviews: r.reviews.sub?.n ?? null, reviews_pinned: r.reviews.pinned, same_reviewer: r.same })) }, null, 2));
-        } else for (const l of L.subscriptionLines(now, roles, path)) console.log(l);
+        } else for (const l of L.subscriptionLines(now, roles, path, Object.fromEntries(Object.entries(credits).map(([n, c]) => [n, TP.checkText(c)])))) console.log(l);
         break;
       }
       if (sub === 'set' && rest.length === 2) {
@@ -1551,19 +1562,34 @@ try {
         console.log(`${role}: ${L.subLabel(target)} is the default${was ? `; ${L.subLabel(was)} no longer is` : ''}`);
         break;
       }
-      if (sub === 'add' && rest.length === 2) {
-        if (rest[0] !== L.GO) throw new DeskConfigError(`desk-env subscription add: a Claude or Codex subscription is added by signing a folder in (desk-q view 6, a); this adds ${L.GO} <name>`);
+      if (sub === 'add' && (rest.length === 2 || rest.length === 3)) {
+        const kinds = L.KINDS.filter((k) => !L.TOOLS.includes(k));
+        if (!kinds.includes(rest[0])) throw new DeskConfigError(`desk-env subscription add: a Claude or Codex subscription is added by signing a folder in (desk-q view 6, a); this adds ${kinds.join(' or ')} <name> [<key file>]`);
+        const file = rest[2] ? resolve(rest[2]) : null;
         const read = readSubs(L, path);
-        const r = said(() => L.addGo(read, rest[1]));
+        // A Token Pass key is added only once Vercel takes it as a Token Pass-scoped key with a pass active.
+        let check = null;
+        if (rest[0] === VERCEL_TOKEN_PASS.kind) {
+          const why = L.goNameWhy(read, rest[1], rest[0], file);
+          if (why) throw nothing(why);
+          const dir = file ?? L.keyPath(rest[0], rest[1]);
+          const TP = await import('./token-pass-usage.mjs');
+          check = await TP.checkTokenPassKey({ dir, folder: L.tilde(dir) }, { scope: true });
+          if (check.state !== 'accepted') throw nothing(check.why);
+          check = TP.checkText(check);
+        }
+        const r = said(() => L.addGo(read, rest[1], rest[0], file));
         console.log(writeWithBackup(path, r.text));
-        const s = L.numbered(L.readSubscriptions(path)).find((x) => x.tool === L.GO && x.name === rest[1]);
-        console.log(`${L.subLabel(s)}: added. Put its API key in ${L.tilde(s.dir)}, open to you only (chmod 600); desk never shows it.`);
+        const s = L.numbered(L.readSubscriptions(path)).find((x) => x.tool === rest[0] && x.name === rest[1]);
+        if (check) console.log(`${L.subLabel(s)}: added, reading its key from ${L.tilde(s.dir)}; ${check}`);
+        else if (file) console.log(`${L.subLabel(s)}: added, reading its key from ${L.tilde(s.dir)}, which should be open to you only (chmod 600); desk never shows it.`);
+        else console.log(`${L.subLabel(s)}: added. Put its API key in ${L.tilde(s.dir)}, open to you only (chmod 600); desk never shows it.`);
         break;
       }
       if (sub === 'remove' && rest.length === 1) {
         const read = readSubs(L, path);
         const target = said(() => L.subscriptionAt(read, rest[0]));
-        if (target.tool === L.GO) {
+        if (!L.TOOLS.includes(target.tool)) {
           const text = said(() => L.removeGo(read, target, L.subscriptionRoles(read, configuredRepos().map((r) => r.slug))));
           console.log(writeWithBackup(path, text));
           console.log(`${L.subLabel(target)}: removed; ${existsSync(target.dir) ? `its key file ${target.folder} is kept, and is not read again` : `it had no key file at ${target.folder}`}`);
@@ -1577,23 +1603,36 @@ try {
       if ((sub === 'models' && rest.filter((a) => a !== '--json').length === 1) || (sub === 'model' && rest.length === 2)) {
         const read = readSubs(L, path);
         const target = said(() => L.subscriptionAt(read, rest[0]));
-        if (target.tool !== L.GO) throw nothing(`only an OpenCode Go subscription takes a model, and ${L.subLabel(target)} is a ${L.KIND_LABEL[target.tool]} subscription`);
+        const fixed = endpointRow(target.tool)?.models;
+        if (!fixed && target.tool !== L.GO) throw nothing(`only an OpenCode Go subscription takes a model (or a ${VERCEL_TOKEN_PASS.label} one), and ${L.subLabel(target)} is a ${L.KIND_LABEL[target.tool]} subscription`);
         const benched = benchedModels();
         if (sub === 'model') {
-          const model = rest[1].includes('/') ? rest[1] : `${L.GO}/${rest[1]}`;
-          if (!L.isGoModel(model)) throw nothing(`${model} is not an OpenCode Go model, and ${L.subLabel(target)} sends its key to OpenCode Go alone: choose one of desk-env subscription models ${rest[0]}`);
-          if (!benched.has(model.toLowerCase())) throw nothing(`${model} has not been benched, and desk codes only on a benched model: bench it first (/desk-bench)`);
+          let model;
+          if (fixed) {
+            // A kind with a fixed list (Token Pass's featured models) codes with one of those, benched or not.
+            const ids = fixed.map((m) => `${target.tool}/${m}`);
+            const asked = rest[1].toLowerCase().startsWith(`${target.tool}/`) ? rest[1] : `${target.tool}/${rest[1]}`;
+            model = ids.find((m) => m.toLowerCase() === asked.toLowerCase());
+            if (!model) throw nothing(`${asked} is not one of ${L.subLabel(target)}'s models: choose one of ${ids.join(', ')}`);
+          } else {
+            model = rest[1].includes('/') ? rest[1] : `${L.GO}/${rest[1]}`;
+            if (!L.isGoModel(model)) throw nothing(`${model} is not an OpenCode Go model, and ${L.subLabel(target)} sends its key to OpenCode Go alone: choose one of desk-env subscription models ${rest[0]}`);
+            if (!benched.has(model.toLowerCase())) throw nothing(`${model} has not been benched, and desk codes only on a benched model: bench it first (/desk-bench)`);
+          }
           console.log(writeWithBackup(path, said(() => L.setGoModel(read, target, model))));
           console.log(`${L.subLabel(target)}: codes with ${model}`);
           break;
         }
-        const url = process.env.DESK_OPENCODE_MODELS_URL || L.GO_MODELS_URL;
         let ids;
-        try {
-          const body = url.startsWith('file:') ? JSON.parse(readFileSync(fileURLToPath(url), 'utf8'))
-            : await (async () => { const res = await fetch(url, { signal: AbortSignal.timeout(20000) }); if (!res.ok) throw new Error(`it answered HTTP ${res.status}`); return res.json(); })();
-          ids = L.goModelIds(body);
-        } catch (e) { throw new DeskConfigError(`desk-env subscription models: OpenCode's model list at ${url} could not be read: ${e.message}`); }
+        if (fixed) ids = fixed.map((m) => `${target.tool}/${m}`);
+        else {
+          const url = process.env.DESK_OPENCODE_MODELS_URL || L.GO_MODELS_URL;
+          try {
+            const body = url.startsWith('file:') ? JSON.parse(readFileSync(fileURLToPath(url), 'utf8'))
+              : await (async () => { const res = await fetch(url, { signal: AbortSignal.timeout(20000) }); if (!res.ok) throw new Error(`it answered HTTP ${res.status}`); return res.json(); })();
+            ids = L.goModelIds(body);
+          } catch (e) { throw new DeskConfigError(`desk-env subscription models: OpenCode's model list at ${url} could not be read: ${e.message}`); }
+        }
         const rows = ids.map((model) => ({ model, benched: benched.has(model.toLowerCase()), current: model === target.model }));
         if (json) console.log(JSON.stringify({ subscription: target.n, models: rows }, null, 2));
         else for (const r of rows) console.log(`${r.model}  ${r.benched ? 'benched' : 'not benched'}${r.current ? `  (${L.subLabel(target)} codes with it)` : ''}`);
@@ -1624,7 +1663,7 @@ try {
         // Where new coding work goes while the Claude coding default is at its usage limit: the vendors
         // of the order in turn, one subscription each, or nowhere (off). Two machine rows, so turning it
         // off keeps the order.
-        const name = (v) => L.KIND_LABEL[v === 'go' ? L.GO : v];
+        const name = (v) => L.KIND_LABEL[M.vendorKind(v)] ?? v;
         const read = readSubs(L, path);
         const said = (f) => {
           const where = f.order.map((v) => { const s = L.fallbackSubscription(read, v); return s ? `#${s.n} ${name(v)}` : `${name(v)} (none on this computer, so skipped)`; });
@@ -1633,7 +1672,7 @@ try {
           return `fallback: when Claude is full, new coding work goes to ${where.join(', then ')}, then waits`;
         };
         // When the pass acts on it: at a real Claude usage limit, for repos that code on the Claude default.
-        const pending = 'the pass acts on it at a real Claude usage limit, for repos that code on the Claude default: new coding work only, and paused workers to OpenCode Go only';
+        const pending = 'the pass acts on it at a real Claude usage limit, for repos that code on the Claude default: new coding work only, and paused workers to an endpoint provider only, never Codex';
         if (!rest.length) {
           const f = vendorFallback();
           if (f.problem) console.log(`${f.problem}; it reads as ${f.order.join(',')}`);
@@ -1690,7 +1729,7 @@ try {
         process.exitCode = open || !r.login ? 1 : 0;
         break;
       }
-      console.error('usage: desk-env.mjs subscription [--json] | list [--json] | set <repo> <coding|reviews> <n|default> | set <slug> <default|email> | default <coding|reviews> <n> | add opencode-go <name> | remove <n> | models <n> [--json] | model <n> <model> | fallback [<go,codex|none|on|off>] | cloud-trust');
+      console.error('usage: desk-env.mjs subscription [--json] | list [--json] | set <repo> <coding|reviews> <n|default> | set <slug> <default|email> | default <coding|reviews> <n> | add <opencode-go|vercel-token-pass> <name> [<key file>] | remove <n> | models <n> [--json] | model <n> <model> | fallback [<go,codex|none|on|off>] | cloud-trust');
       process.exit(2);
       break;
     }

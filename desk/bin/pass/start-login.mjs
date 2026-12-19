@@ -13,7 +13,8 @@
 import { repoSlug } from '../desk-env.mjs';
 import { refusedIn } from '../health.mjs';
 import { codexReading } from '../codex-usage.mjs';
-import { accountOf, goModelCommand, isGoModel, loginUnusable, numbered, signInCommand, subTitle } from '../logins.mjs';
+import { GO, KIND_LABEL, aKind, accountOf, goModelCommand, loginUnusable, numbered, signInCommand, subTitle } from '../logins.mjs';
+import { servesModel } from '../endpoint-subscriptions.mjs';
 import { limitName } from '../usage-limit.mjs';
 import { everyCheckFailed } from './env-outage.mjs';
 import { join } from 'node:path';
@@ -65,17 +66,19 @@ export function repoLogin(ctx) {
   }
   return { login, email, vars: loginVars(ctx, login.configDir), row: `login=${JSON.stringify({ name: login.name, config_dir: login.configDir, email })}`, line: ` login=${login.name}${onSubscription(ctx, login)}` };
 }
-// A repo that codes on an OpenCode Go subscription (`ctx.repoGo`, go-usage.mjs goStartGate): its new
-// sessions run claude on OpenCode's endpoint with that subscription's model and key file
-// (spawn-worker.sh AUTOPILOT_GO_KEY), keeping the pass's own login for everything else. Its row records
-// the subscription, so a resume stays on it whatever the coding default becomes. At a limit of its own,
-// new work waits for it; with its key refused or missing, the person is told. Neither moves the work.
+// A repo that codes on an endpoint subscription (`ctx.repoGo`, go-usage.mjs goStartGate), OpenCode Go
+// or any other kind in endpoint-subscriptions.mjs's table: its new sessions run claude on that kind's
+// endpoint with that subscription's model and key file (spawn-worker.sh AUTOPILOT_GO_KEY, which carries
+// any kind's key), keeping the pass's own login for everything else. Its row records the subscription,
+// so a resume stays on it whatever the coding default becomes. At a limit of its own, new work waits
+// for it; with its key refused or missing, the person is told. Neither moves the work.
 function goPick(ctx, gate = ctx.repoGo) {
   const { sub, why, kind } = gate;
   const label = subTitle(sub);
   const slug = repoSlug();
-  if (!isGoModel(sub.model)) {
-    noLogin(ctx, `${slug} codes on ${label}, which codes with ${sub.model ? `${sub.model}, not an OpenCode Go model` : 'no model yet'}, so nothing new starts for ${slug}; it never moves to another subscription. Choose one: ${goModelCommand(sub.n)}`);
+  const tool = sub.tool ?? GO;
+  if (!servesModel(tool, sub.model)) {
+    noLogin(ctx, `${slug} codes on ${label}, which codes with ${sub.model ? `${sub.model}, not ${aKind(tool)} model` : 'no model yet'}, so nothing new starts for ${slug}; it never moves to another subscription. Choose one: ${goModelCommand(sub.n)}`);
     return null;
   }
   if (kind === 'limit') {
@@ -83,7 +86,7 @@ function goPick(ctx, gate = ctx.repoGo) {
     return null;
   }
   if (why) {
-    noLogin(ctx, `${slug} codes on ${label}, which has ${why}, so nothing new starts for ${slug}; it never moves to another subscription. Put a working OpenCode Go API key in ${sub.folder}, open to you only (chmod 600)`);
+    noLogin(ctx, `${slug} codes on ${label}, which has ${why}, so nothing new starts for ${slug}; it never moves to another subscription. Put a working ${KIND_LABEL[tool] ?? tool} API key in ${sub.folder}, open to you only (chmod 600)`);
     return null;
   }
   const email = sub.account ?? null;
@@ -124,7 +127,8 @@ function codexPick(ctx, raw = ctx.repoSub.codex) {
 // that codes on it picks it (goPick, codexPick), so its row records it and a resume stays on it. Null,
 // with its stall or wait said, where that subscription refuses the start after all.
 export function chainPick(ctx, chain) {
-  const pick = chain.vendor === 'go' ? goPick(ctx, chain.gate) : codexPick(ctx, chain.sub);
+  // Every vendor but Codex is an endpoint provider, whose pick carries its own start gate (walkChain).
+  const pick = chain.vendor === 'codex' ? codexPick(ctx, chain.sub) : goPick(ctx, chain.gate);
   return pick ? { ...pick, chain: true } : null;
 }
 // New work that waits for its subscription's reset (an OpenCode Go or Codex one), said once a pass as a
@@ -171,12 +175,12 @@ export function freshPick(ctx, pick, { stage, fixing = false }) {
   if (!ctx.repoSub?.codex || pick?.codex || stage || fixing) return pick;
   return repoLogin(ctx);
 }
-// Why no cloud session may start for this repo, or null: one that codes on an OpenCode Go subscription
-// (`repoGo`, go-usage.mjs goStartGate) or a Codex one (`repoSub.codex`), since a cloud session is claude
-// on the pass's login, which would take the work off that subscription. Its cloud-eligible tickets run
-// here instead, where they start there.   -> { why } | null
+// Why no cloud session may start for this repo, or null: one that codes on an endpoint subscription of
+// any kind (`repoGo`, go-usage.mjs goStartGate) or a Codex one (`repoSub.codex`), since a cloud session
+// is claude on the pass's login, which would take the work off that subscription. Its cloud-eligible
+// tickets run here instead, where they start there.   -> { why } | null
 export function subscriptionCloudGap(repoSub, repoGo) {
-  if (repoGo) return { why: `this repo codes on ${subTitle(repoGo.sub)}, and no cloud session runs on OpenCode Go` };
+  if (repoGo) return { why: `this repo codes on ${subTitle(repoGo.sub)}, and no cloud session runs on ${KIND_LABEL[repoGo.sub?.tool] ?? KIND_LABEL[GO]}` };
   const c = repoSub?.codex;
   return c ? { why: `this repo codes on ${c.n ? subTitle(c) : `Codex ${c.name}`}, and no cloud session runs on Codex` } : null;
 }

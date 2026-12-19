@@ -430,6 +430,52 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
     const r = await api(method, path, body);
     t(`DS-1284 ${name} is refused by the server and changes nothing`, [r.status, r.json?.error?.code, snapOf() === snap], [status, code, true]);
   }
+
+  // A Vercel Token Pass subscription. Vercel's gateway is a local server: GET /v1/credits answers
+  // the team's pass by key (tests/fixtures/vercel-token-pass-credits.json's shapes), and the scope check's
+  // Messages request is the 403 a Token Pass-scoped key gets.
+  const TP = { kind: 'vercel-token-pass', name: 'team-pass' };
+  const pass = (token_pass) => ({ balance: '0', total_used: '0', token_pass });
+  const { server: vercel, url: vercelUrl } = await (await import('./vercel-gateway.mjs')).startGateway({ keys: { good: 'tp-good', none: 'tp-none', unknown: 'tp-unknown' },
+    credits: { good: pass({ remaining: '145.16', granted: '200.00', resets_at: '2027-01-17T00:00:00Z' }), none: pass(null),
+      unknown: pass({ remaining: null, granted: '200.00', resets_at: '2027-01-17T00:00:00Z' }) } });
+  process.env.DESK_TEST_VERCEL_GATEWAY_URL = vercelUrl;
+  const tpKeys = join(env.DESK_CONFIG_ROOT, 'vercel-token-pass-logins');
+  const tpKey = (text) => { writeFileSync(join(tpKeys, 'team-pass.key'), text); chmodSync(join(tpKeys, 'team-pass.key'), 0o600); };
+  const kf = await api('POST', '/api/subscriptions/key-file', TP);
+  t('DS-1769 AC2 Token Pass is told where its key goes before it is added, in a folder open to you only',
+    [kf.status, kf.json?.key_file, existsSync(tpKeys) && (statSync(tpKeys).mode & 0o777).toString(8), snapOf() === snap], [200, join(tpKeys, 'team-pass.key'), '700', true]);
+  t('DS-1769 AC2 and the command that makes a Token Pass-scoped key, as desk-env names it', kf.json?.key_command, 'vercel ai-gateway api-keys create --token-pass');
+  const noFile = await api('POST', '/api/subscriptions', TP);
+  t('DS-1769 AC3 adding it with no key saved is 409 saying so, and adds nothing', [noFile.status, /does not exist/.test(noFile.json?.stderr ?? ''), snapOf() === snap], [409, true, true]);
+  tpKey('tp-none\n');
+  const none = await api('POST', '/api/subscriptions', TP);
+  t('DS-1769 AC3 a team with no Token Pass is 409 saying so, and adds nothing', [none.status, /the team has no active Token Pass/.test(none.json?.stderr ?? ''), snapOf() === snap], [409, true, true]);
+  tpKey('tp-bad\n');
+  const bad = await api('POST', '/api/subscriptions', TP);
+  t('DS-1769 AC3 a key Vercel refuses is 409 saying so, and adds nothing', [bad.status, /Vercel answered 401: the key is not valid/.test(bad.json?.stderr ?? ''), snapOf() === snap], [409, true, true]);
+  tpKey('tp-good\n');
+  const added = await api('POST', '/api/subscriptions', TP);
+  t('DS-1769 AC2 a key Vercel takes is added, with its number and key file', [added.status, added.json?.n, added.json?.key_file], [200, 9, join(tpKeys, 'team-pass.key')]);
+  const tpRow = async () => (await list()).subscriptions.find((r) => r.n === 9);
+  const r9 = await tpRow();
+  t('DS-1769 AC1 its row has its PLAN and MODEL words, and no 5 hour or 7 day window', [r9?.kind, r9?.plan_label, r9?.model_label, r9?.unusable, r9?.reading?.none], [TP.kind, 'Token Pass', 'not set', null, ['five_hour', 'seven_day']]);
+  t('DS-1769 AC1 and its credit: $145.16 left of $200, resetting 17 Jan', r9?.credit, { remaining_usd: 145.16, granted_usd: 200, resets_at: '2027-01-17T00:00:00.000Z', why: null });
+  const again = await api('POST', '/api/subscriptions/key-file', TP);
+  t('DS-1769 a Token Pass name already added is refused before its key is asked for', [again.status, /already a Vercel Token Pass subscription named team-pass/.test(again.json?.error?.message ?? '')], [409, true]);
+  tpKey('tp-unknown\n');
+  t('DS-1769 AC5 a balance Vercel cannot read is null, not 0', (await tpRow())?.credit?.remaining_usd, null);
+  const m9 = await api('GET', '/api/subscriptions/9/models');
+  t('DS-1769 AC4 its models are Token Pass\'s featured ones', [m9.status, m9.json?.models?.map((m) => m.model)],
+    [200, ['vercel-token-pass/zai/glm-5.3', 'vercel-token-pass/zai/glm-5.3-flash', 'vercel-token-pass/moonshotai/kimi-k3', 'vercel-token-pass/moonshotai/kimi-k3.1-pro']]);
+  const set9 = await api('PUT', '/api/subscriptions/9/model', { model: 'vercel-token-pass/zai/glm-5.3', ...TP });
+  t('DS-1769 AC4 choosing one sets it, benched or not', [set9.status, (await tpRow())?.model, (await tpRow())?.model_label], [200, 'vercel-token-pass/zai/glm-5.3', 'zai/glm-5.3']);
+  for (const [name, body, code] of [['a key file for an OpenCode Go subscription', { kind: 'opencode-go', name: 'x' }, 'kind'], ['a key file under a name that reads as a flag', { kind: TP.kind, name: '--json' }, 'name']]) {
+    const r = await api('POST', '/api/subscriptions/key-file', body);
+    t(`DS-1769 ${name} is refused by the server`, [r.status, r.json?.error?.code], [400, code]);
+  }
+  vercel.close();
+  delete process.env.DESK_TEST_VERCEL_GATEWAY_URL;
   srv.close(); opencode.close();
   for (const k of ['DESK_OPENCODE_USAGE_URL', 'DESK_OPENCODE_MODELS_URL']) delete process.env[k];
 }

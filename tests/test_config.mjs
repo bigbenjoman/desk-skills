@@ -31,6 +31,7 @@ import {
   clerkSecretKeyIn,
   configRows,
   declaredRows,
+  endpointModelWhy,
   isClerkDevKey,
   parseConfigFile,
 } from '../desk/bin/desk-env.mjs';
@@ -514,6 +515,18 @@ t('DS-1452 AC4 drift names the refused span of a set row, whichever span it is',
 t('DS-1452 AC5 drift names a span without the mark', drift(conf({ perms: { 'opencode-go': 'kimi-k3.1-pro eu' } })).out.includes('span `kimi-k3.1-pro eu` has no `zero-retention` mark'), true);
 t('DS-1452 AC2 a row of good spans is no drift', drift(conf({ perms: { 'opencode-go': 'kimi-k3.1-pro eu zero-retention` `glm-5.3 us zero-retention' } })).out, 'no drift');
 t('DS-1452 AC1 the row at no is no drift', drift(conf({ perms: { 'opencode-go': 'no' } })).out, 'no drift');
+// §3 vercel-token-pass takes the gateway's model ids, slashes and all; opencode-go still takes one word.
+const tpParse = (...items) => { const r = parseRow(ROWS.find((e) => e.id === 'vercel-token-pass'), items); return r.error ?? JSON.stringify(r.value); };
+t('DS-1767 a Token Pass span names a gateway model id, with or without its vercel-token-pass/', tpParse('zai/glm-5.3 us zero-retention', 'vercel-token-pass/moonshotai/kimi-k3.1-pro EU zero-retention'),
+  '[{"model":"zai/glm-5.3","region":"us"},{"model":"moonshotai/kimi-k3.1-pro","region":"eu"}]');
+t('DS-1767 a Token Pass span without the mark is refused, naming the row', /^desk: config §3 vercel-token-pass span `zai\/glm-5\.3 us` has no `zero-retention` mark/.test(tpParse('zai/glm-5.3 us')), true);
+t('DS-1767 an empty path segment is refused', /is not one model, its region and the mark/.test(tpParse('zai//glm-5.3 us zero-retention')), true);
+t('DS-1767 an OpenCode Go span still takes no slash', /is not one model, its region and the mark/.test(goParse('zai/glm-5.3 us zero-retention')), true);
+{
+  const tpConf = (perms) => { const c = join(T, `tp-${Object.keys(perms).length}.md`); writeFileSync(c, conf({ perms })); return parseConfigFile(c); };
+  t('DS-1767 AC1 the row allows a Token Pass start on the model it names', endpointModelWhy('vercel-token-pass', 'vercel-token-pass/zai/glm-5.3', tpConf({ 'vercel-token-pass': 'zai/glm-5.3 us zero-retention' })), null);
+  t('DS-1767 and with the row unset none starts', /names no Vercel Token Pass model/.test(endpointModelWhy('vercel-token-pass', 'vercel-token-pass/zai/glm-5.3', tpConf({})) ?? ''), true);
+}
 t('DS-871 AC5 every row unset or fitting its type is no drift',drift(`${conf({ b3rows: '| Worker effort | `none` | `0=medium 4b=high` |\n| Phase 0 levers | `none` | `codex` `effort` |\n| Promotion slice size (children) | `8` | `TODO` |\n' })}| Local services | \`search: 8108\` \`mailpit :8025\` |\n| Evidence workflow | \`pr-evidence.yml\` |\n| Merge method | \`squash\` |\n`).out, 'no drift');
 
 // An app directory other command rows name, with a dev script and no Dev server item, is named NODEV.
@@ -910,6 +923,7 @@ t('DS-389 and drift no longer names it', drift(a.file).out, 'no drift');
 {
   const SAMPLES = {
     'opencode-go': { valid: ['kimi-k3.1-pro eu zero-retention', 'minimax-m4 eu zero-retention', 'glm-5.4 us zero-retention'], bad: 'kimi-k3.1-pro eu' },
+    'vercel-token-pass': { valid: ['zai/glm-5.3 us zero-retention', 'moonshotai/kimi-k3.1-pro eu zero-retention'], bad: 'zai/glm-5.3 us' }, // DS-1767
   };
   const own = ROWS.filter(ownCellPerm);
   t('DS-1532 AC3 opencode-go is a §3 row with its own cell parser', own.some((e) => e.id === 'opencode-go'), true);
@@ -1385,6 +1399,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
   const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings', 'sentry-read', 'investigator-run', // DS-550, #1383, #1434, #1709, #1592, DS-210, DS-210
     'standing-merge', 'standing-undraft', 'standing-base-push', 'standing-ci-rerun', 'standing-upload', 'standing-prod-deploy', 'standing-prod-migration', // DS-1158
     'pr-close-superseded', 'opencode-go', // DS-1452
+    'vercel-token-pass', // DS-1767
     'ask-peer-sessions']; // DS-1510
   const sorted = (a) => [...a].sort().join('\n');
   const rowsNow = Object.entries(CONFIG_ROWS).map(([id, r]) => [id, r.section, r.row, ...(r.table ? ['table'] : [])].join('|'));
@@ -1435,6 +1450,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     ['budget', '25', '25 USD', true], ['worker-models', 'default', 'fast', true], ['worker-effort', 'task=low', '4b=extreme', true],
     ['worker-location', 'cloud', 'remote', true], ['cloud-env', 'widgets: db browser services:redis', 'widgets: gpu', true], ['codex-review', 'timeout=60', 'timeout=soon', true], ['codex-risky-paths', 'src/billing/**', '/etc/x', true],
     ['opencode-go', 'kimi-k3.1-pro us zero-retention', 'kimi-k3.1-pro us', true], // DS-1452
+    ['vercel-token-pass', 'zai/glm-5.3 us zero-retention', 'zai/glm-5.3 us', true], // DS-1767
     ['spawn-gate', 'start work > 8 GiB', null], ['file-budget', '2', 'two', false],
     ['git-author', 'Pat <pat@example.com>', 'Pat', true], ['review-account', 'none', 'agent pullbot', true],
     ['gate-reviewers', 'agent-pullbot', 'agent pullbot', true],

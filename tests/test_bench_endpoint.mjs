@@ -1,6 +1,6 @@
 // suite: bench endpoint arm (Claude Code on another provider's Anthropic-compatible endpoint)
 // layer: L2
-// covers: desk/bin/bench-endpoint.mjs desk/bin/endpoint-proxy.mjs desk/bin/bench.mjs
+// covers: desk/bin/bench-endpoint.mjs desk/bin/endpoint-proxy.mjs desk/bin/bench.mjs desk/bin/endpoint-subscriptions.mjs desk/bin/launched-model.mjs
 // A stub claude records the environment it was started with and, behind the Go proxy, sends Messages
 // requests to its base URL; a stub upstream records what reached it and answers with the hand-written
 // Go responses in fixtures/opencode-go-responses.json. No test calls a live endpoint.
@@ -9,6 +9,8 @@ import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { baseUrlProblem, endpointArms, endpointEnv, loginReach, readKey } from '../desk/bin/bench-endpoint.mjs';
+import { armVendor } from '../desk/bin/bench-quota.mjs';
+import { isModel } from '../desk/bin/launched-model.mjs';
 import { bodyAllowance, responseValue, withKey } from '../desk/bin/endpoint-proxy.mjs';
 import { armSettings } from '../desk/bin/bench.mjs';
 import { HOME } from '../desk/bin/desk-env.mjs';
@@ -260,6 +262,9 @@ refusedRun('DS-1452 AC1 the row no', () => widgetsConfig('`no`'), /that repo's c
 refusedRun('DS-1452 AC3 a row naming another model', () => widgetsConfig('`glm-5.3 us zero-retention`'),
   /that repo's config §3 opencode-go does not name kimi-k3\.1-pro \(it names glm-5\.3\), so no repo content may be sent to it/);
 refusedRun('DS-1452 AC5 a row span without the mark', () => widgetsConfig('`kimi-k3.1-pro eu`'), /config §3 opencode-go span `kimi-k3\.1-pro eu` has no `zero-retention` mark/);
+const tpRun = run(['--arm', 'tp=vercel-token-pass/zai/glm-5.3', '--out', join(dir, 'out-token-pass-row')]);
+t('a Token Pass arm is refused by the task repo\'s own vercel-token-pass row, before anything runs', `${tpRun.status} ${lines(stubLog).length} ${
+  /arm tp would send task fix from acme\/widgets to Vercel Token Pass, and that repo's config §3 vercel-token-pass/.test(tpRun.stderr)}`, '2 0 true');
 widgetsConfig('`no`');
 r = run(['--arm', 'kimi=kimi/kimi-k3.1-pro', '--out', join(dir, 'out-direct-2')]);
 t('DS-1452 the row `no` does not hold back an arm on another provider', r.status, 0);
@@ -289,6 +294,23 @@ t('a Claude arm needs no providers file', endpointArms([{ name: 'o', model: 'opu
 t('an endpoint arm with no providers file is refused, naming it', /there is no providers file at .*none\.json/.test(throws(() => endpointArms([{ name: 'g', model: 'opencode-go/m' }], join(dir, 'none.json')))), true);
 t('a relative key file is read beside the providers file', endpointArms([{ name: 'g', model: 'opencode-go/kimi-k3.1-pro' }], providersFile)[0].endpoint.keyFile, keyFile);
 t('the key file keeps its mode', (statSync(keyFile).mode & 0o777).toString(8), '600');
+// A model id with more than one slash spends the provider before the first and sends the rest.
+const nested = join(dir, 'providers-nested.json');
+writeFileSync(nested, JSON.stringify({ providers: { 'test-provider': { base_url: 'https://example.test/anthropic', key_file: keyFile } } }));
+const nestedArm = endpointArms([{ name: 'n', model: 'test-provider/zai/glm-5.3' }], nested)[0];
+t('DS-1763 AC2 the provider spent is the text before the first slash', armVendor(nestedArm), 'test-provider');
+t('DS-1763 AC2 the model sent is the rest, its own slash kept', `${nestedArm.endpoint.provider} ${nestedArm.endpoint.model}`, 'test-provider zai/glm-5.3');
+t('DS-1763 AC2 its session naming the model sent is proven on it', isModel('test-provider/zai/glm-5.3', 'zai/glm-5.3'), true);
+t('DS-1763 AC2 and not on a model of the same name from another provider', isModel('test-provider/zai/glm-5.3', 'glm-5.3'), false);
+// The table's endpoint is not a fallback: an OpenCode Go entry with no base_url, or a null one, is
+// still refused as before, and one that sets it keeps its own.
+const tableUrl = join(dir, 'providers-table-url.json');
+writeFileSync(tableUrl, JSON.stringify({ providers: { 'opencode-go': { key_file: keyFile } } }));
+const nullEntry = join(dir, 'providers-null-entry.json');
+writeFileSync(nullEntry, JSON.stringify({ providers: { 'opencode-go': null } }));
+t('DS-1763 an OpenCode Go entry with no base_url is still refused', /no base URL is set/.test(throws(() => endpointArms([{ name: 'g', model: 'opencode-go/kimi-k3.1-pro' }], tableUrl))), true);
+t('DS-1763 a null OpenCode Go entry is refused, not thrown on', /no base URL is set/.test(throws(() => endpointArms([{ name: 'g', model: 'opencode-go/kimi-k3.1-pro' }], nullEntry))), true);
+t('DS-1763 an entry that sets base_url keeps its own', endpointArms([{ name: 'g', model: 'opencode-go/kimi-k3.1-pro' }], providersFile)[0].endpoint.baseUrl, GO_BASE);
 
 // A path under $HOME is denied in every spelling a command can name it by.
 const underHome = `${HOME}/.config/desk/go.key`;
