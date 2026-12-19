@@ -47,7 +47,7 @@ export const BEHAVIOURS = Object.freeze([
   // opt-in: 2026-12-09 desk (DS-1463): its go runs the repo's production promotion, which each repo opts into itself, so no channel turns it on
   { name: 'promotion-standing-item', where: 'repo', shipped: '2026-12-01', default: 'off', isNew: false,
     what: 'one standing production promotion item per repo while main is ahead and green, whose go runs §4 Promotion command for exactly the SHA it showed' },
-  { name: 'light-express-lane', where: 'machine', shipped: '2026-11-23', default: 'off', isNew: true,
+  { name: 'light-express-lane', where: 'machine', shipped: '2026-11-23', default: 'on', isNew: false,
     what: 'a small light run takes one light lock slot of its own, so a quick related-suite run never queues behind a long one' },
   { name: 'job-tokens', where: 'machine', shipped: '2026-11-24', default: 'off', isNew: true,
     what: 'each suite tests/run.sh starts holds one machine-wide job token, so parallel runs cannot oversubscribe the cores' },
