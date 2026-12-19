@@ -242,6 +242,7 @@ export const COMMANDS = Object.freeze({
   'ticket-ledger.mjs': { '': R },
   'ticket-lint.mjs': { '': R },
   'token-log.mjs': { record: W },
+  'token-pass-usage.mjs': { credit: R },
   'triage-checker-claude.mjs': { '': R },
   'triage-checker.mjs': { run: W, prompt: R },
   'triage-inputs.mjs': { hash: R, both: R },
