@@ -28,7 +28,7 @@ q add T-2; q set T-2 state=running branch=fix/T-2 session_id=gone result.pr=5 "w
 # Its worktree is there and holds no results file, only another JSON file.
 mkdir -p "$T/wt/T-2"; echo '{}' > "$T/wt/T-2/other.json"
 say "AUTOPILOT_IMAGES: $T/state/images/T-2/" > "$T/state/logs/T-2.log"
-for k in T-1 T-2 T-3; do mkdir -p "$T/state/images/$k"; : > "$T/state/images/$k/after-desktop.png"; done
+for k in T-1 T-2; do mkdir -p "$T/state/images/$k"; : > "$T/state/images/$k/after-desktop.png"; done
 # I-1 and I-2: finished workers that captured nothing, naming a directory that is missing or empty.
 q add I-1; q set I-1 state=running branch=fix/I-1 session_id=gone
 say "AUTOPILOT_IMAGES: $T/state/images/I-1/" "AUTOPILOT_DONE: pr=11 jira=none" > "$T/state/logs/I-1.log"
@@ -49,6 +49,10 @@ check "DS-193 AC2 a directory with no image runs no upload and reports nothing" 
 check "DS-193 AC3 a directory with screenshots still uploads and is reported" 'echo "$out" | grep -q "T-1 images → #2" && [ "$(field T-1 images_uploaded)" = true ]'
 check "DS-673 AC5 the pass uploads through the machine's upload queue, capped at the minute's pace" 'grep -qx "2 $T/state/images/T-1/ --max 6 --state $T/state" "$T/upload-args"'
 check "DS-673 AC5 each upload done, the queue holds no job and no result" 'node -e "const q = JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")); process.exit(q.jobs.length + q.results.length)" "$T/desk/upload-queue.json"'
+# A stand-in worker left running on a session the stub registry does not list is read as killed once
+# its log is two minutes old (pass/advance.mjs FRESH_LOG_MS), which this suite's speed decides: each is
+# set done once its checks are over, so compare_pass's replay (DS-763 AC4) reads the same on both trees.
+q set T-2 state=done
 
 # R-1 and R-2: finished tickets whose uploads ended in another repo's pump. R-1's was its last round's,
 # ending after its next round started; R-2's is its own round's.
@@ -74,7 +78,10 @@ check "spawn moves the log to the next free round, compressed" '! grep -q "pr=1"
 check "DS-158 AC3 a preflight that reports no cost leaves it unknown in the spawn line and the new log" 'echo "$out" | grep -q "T-3 port=.*; preflight cost unknown, turns unknown" && grep -q "\"type\":\"desk_preflight\",\"total_cost_usd\":null,\"num_turns\":null" "$T/state/logs/T-3.log"'
 
 # The respawned worker (live, as far as the stub registry says) opens PR 2: its screenshots go there.
+# DS-1760: they are captured now, while T-3 is queued; a folder made before any queue held it would be
+# removed by the pass's screenshot sweep (pass/image-sweep.mjs).
 q set T-3 session_id=live-1
+mkdir -p "$T/state/images/T-3"; : > "$T/state/images/T-3/after-desktop.png"
 say "AUTOPILOT_IMAGES: $T/state/images/T-3/" > "$T/state/logs/T-3.log"
 out=$(node "$B/pass.mjs" 2>&1)
 check "no upload before the new round names its PR"     '[ ! -s "$T/uploads" ]'
@@ -113,10 +120,7 @@ check "spawned_at keeps the earliest round'\''s start, not this spawn" '[ "$(fie
 # Requeue refuses what must not get another headless worker.
 out=$(node "$B/queue.mjs" requeue T-5 2>&1)
 check "requeue refuses a running ticket"                '[ "$(field T-5 state)" = "\"running\"" ] && echo "$out" | grep -q "is running"'
-# T-5 holds a slot until the T-13 section. Its spawned session is not in the stub registry, so only
-# a log written in the last 2 minutes kept it running, and the pass that then read it as killed
-# differed with the machine's speed (tests/compare_pass.sh). From here its session is the live one.
-q set T-5 session_id=live-1
+q set T-5 state=done
 q add T-6; q set T-6 state=parked lane=C 'park={"question":"lane C"}'
 out=$(node "$B/queue.mjs" requeue T-6 2>&1)
 check "requeue refuses a lane C ticket"                 '[ "$(field T-6 state)" = "\"parked\"" ] && echo "$out" | grep -q "lane C"'
@@ -137,6 +141,7 @@ node "$B/answer.mjs" T-9 "use the existing helper" >/dev/null 2>&1
 check "an answer clears a parked ticket's questions and leaves it parked" '[ "$(field T-9 open_questions)" = 0 ] && [ "$(field T-9 state)" = "\"parked\"" ]'
 out=$(node "$B/queue.mjs" requeue T-9 2>&1)
 check "a re-laned, answered ticket requeues"            '[ "$(field T-9 state)" = "\"triaged\"" ]'
+q set T-9 state=done
 
 # T-10: a worker that printed AUTOPILOT_DONE but whose session hangs on. The stand-in session is a
 # detached sleep, so its pid is reaped once killed and kill -0 can see it gone.
@@ -193,7 +198,7 @@ q set W-1 state=done
 
 # T-13: an earlier round grepped for the marker, so AUTOPILOT_DONE: sits in a tool call and its
 # result but the worker never printed it: it respawns. T-14's worker printed it: it does not.
-q set T-5 state=done; q set T-11 state=done; q set T-12 state=done
+q set T-11 state=done; q set T-12 state=done
 q add T-13; q set T-13 state=triaged lane=A branch=fix/T-13
 { say "AUTOPILOT_STAGE: 4/9 verify"
   node -e 'console.log(JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command: "grep -n \"AUTOPILOT_DONE:\" desk/bin/pass.mjs" } }] } }))'
@@ -206,6 +211,7 @@ say "AUTOPILOT_DONE: pr=14 jira=none" > "$T/state/logs/T-14.log"
 out=$(node "$B/pass.mjs" 2>&1)
 check "a marker only in a tool call or result does not block a respawn" '[ "$(field T-13 state)" = "\"running\"" ] && ! echo "$out" | grep -q "not respawning.*T-13"'
 check "a marker the worker printed still blocks a respawn, and says why" '[ "$(field T-14 state)" = "\"triaged\"" ] && echo "$out" | grep -q "not respawning (its worker already printed AUTOPILOT_DONE): T-14"'
+q set T-13 state=done
 
 # A stage echoed at the start of a Bash command is read (S-1); DONE echoed the same way is not
 # (S-2); a stage in a tool result is not (S-3); a stage in the worker's text still is (S-4).
@@ -386,6 +392,14 @@ check "DS-916 with the kind on, a share refused since the pass counted starts no
 new_worker
 spawn_one M-1
 check "DS-916 AC1 with 44 of 48 GB reserved and an 8 GB share, nothing spawns, naming the ceiling, the total and the largest holders" '[ "$(field M-1 state)" = "\"triaged\"" ] && [ -z "$(memlist | jq -r "select(.key == \"worker M-1\") | .id")" ] && echo "$out" | grep -qF "memory reservations: 44G of the 48G ceiling reserved, a worker'"'"'s share 8G; largest holders: acme/shop build 34G (pid $PEER), acme/shop full suite 10G (pid $PEER): no worker'"'"'s share fits under the ceiling, so nothing starts this pass"'
+# DS-1691: the same full pool leaves this batch, with nothing running, a cap of 0. A red base's repair,
+# which takes a slot of its own above a full cap (DS-1512), takes none above a cap of 0: no start is
+# counted, so desk-q audit's cap check finds no break in the pass's metrics line.
+export DESK_QUEUE="$T/queue-M-6.json" DESK_AUTOPILOT_STATE="$T/state-M-6"; mkdir -p "$T/state-M-6/logs"
+q init M-6; q add M-6; q set M-6 state=triaged lane=A branch=fix/M-6 admitted_by=base-red; out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1691 AC1 under a cap of 0 a red base's repair is not started" '[ "$(field M-6 state)" = "\"triaged\"" ] && [ -z "$(memlist | jq -r "select(.key == \"worker M-6\") | .id")" ] && ! echo "$out" | grep -q "started in its own slot above every count"'
+check "DS-1691 AC3 the pass records a cap of 0 and no start, which desk-q audit's cap check reads as no break" \
+  'tail -n 1 "$T/state-M-6/passes.jsonl" | jq -ce .cap | node --input-type=module -e "import { readFileSync } from \"node:fs\"; import { capExceeded } from \"$B/pass-metrics.mjs\"; const c = JSON.parse(readFileSync(0, \"utf8\")); process.exit(c.effective === 0 && c.started === 0 && !capExceeded(c) ? 0 : 1)"'
 mem_kind shadow
 spawn_one M-8
 check "DS-916 AC8 in shadow a full pool still spawns by the legacy rules, and the lease log records a would-refuse with the reserved total" '[ "$(field M-8 state)" = "\"running\"" ] && memlist | jq -e --argjson p "$WPID" "select(.key == \"worker M-8\" and .owner.pid == \$p)" >/dev/null && grep "\"would-refuse\"" "$DESK_LEASE_DIR/leases.log.jsonl" | grep "\"kind\":\"mem\"" | grep -qF "44 of 48 GiB of memory are held, and this asks for 8"'
@@ -727,7 +741,8 @@ check "DS-140 AC1 a pass past a slot builds the digest and pushes it" 'pushes | 
 first=$(pushes); pages=$(ls "$T/digest"/*.md | wc -l)
 out=$(node "$B/pass.mjs" --json 2>&1)
 check "DS-140 AC4 the next pass builds no second page, and carries the same key for a failed notification to retry" '[ "$(ls "$T/digest"/*.md | wc -l)" = "$pages" ] && [ "$(pushes | grep -o "digest:[^ ]*")" = "$(echo "$first" | grep -o "digest:[^ ]*")" ]'
-# Out of the way again, so a later pass that crosses a check-in time builds no page.
+# The digest checks are done: out of the way again, so a later pass that crosses a check-in time builds
+# no page (tests/compare_pass.sh's two trees would cross it at different runs).
 digest_sent "$T/digest"
 { cat "$T/config.md"; printf '\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Check-in times | `08:00, 17:00` | `8am and 5pm` |\n'; } > "$T/config-c.md"
 q add C-4; q set C-4 state=triaged lane=A branch=fix/C-4

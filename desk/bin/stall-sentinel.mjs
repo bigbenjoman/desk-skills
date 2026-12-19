@@ -8,8 +8,9 @@
 // "Per-file collision budget") and `slots` while fewer workers run than the effective cap (the batch's
 // local slot reservation, or a slot count that disagrees with the workers running). Every other hold is
 // hard and is never relaxed: full worker slots, memory, the machine's shared cap, the usage limit, the
-// test-lock queue (the line's `test_lock`, which held_by counts under slots), a person's archive, and
-// `other` (a red base, maintenance, a harm signal). An unmerged blocker and a park keep a ticket out of
+// test-lock queue (the line's `test_lock`, which held_by counts under slots), a person's archive, its
+// worktree in use or its push waiting on the preview-build slots, and `other` (a red base, maintenance,
+// a harm signal). An unmerged blocker and a park keep a ticket out of
 // the pass's held tickets altogether. A new sweep's wait for its files is recorded as `collision` but has
 // its own limit (§3b "Sweep: wait limit (hours)"), so a release picked for it does not start it.
 //
@@ -26,6 +27,7 @@
 import { existsSync, readFileSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CONFIG_ROWS } from './config-schema.mjs';
+import { parsedFile } from './parse-cache.mjs';
 import { metricsPath } from './pass-metrics.mjs';
 import { tailText } from './harvest.mjs';
 import { writeTextAtomic } from './dir-lock.mjs';
@@ -58,6 +60,8 @@ const REASONS = {
   usage: { id: 'usage-pacing', soft: false },
   'test-lock': { id: null, soft: false, what: 'the test-lock queue (a suite-bound ticket waits while the box-wide test lock is full)' },
   archive: { id: null, soft: false, what: "the person archiving a cloud PR's session" },
+  worktree: { id: null, soft: false, what: 'its worktree in use (uncommitted changes, unpushed commits or another process in it)' },
+  'preview-build': { id: null, soft: false, what: "the preview-build slots (the machine's preview-build-slots)" },
   other: { id: null, soft: false, what: 'a hold on every spawn (a red base, maintenance, a harm signal)' },
 };
 export const rowOf = (reason) => {
@@ -172,9 +176,10 @@ export function releaseOf(prev, mode) {
   return mode === 'on' && r && r.mode === 'on' && !r.taken ? { key: r.key, rule: r.rule, reason: r.reason } : null;
 }
 
-// The metrics lines that can hold the current stall: the file's tail, a torn line skipped.
+// The metrics lines that can hold the current stall: the file's tail, a torn line skipped. Parsed again
+// only once the file changes (parse-cache.mjs): read the list, never change it.
 const TAIL_BYTES = 2 * 1024 * 1024;
-export function recentLines(state) {
+export const recentLines = (state) => parsedFile('metrics tail', metricsPath(state), () => {
   let raw;
   try { raw = tailText(metricsPath(state), TAIL_BYTES); } catch { return []; }
   const out = [];
@@ -183,7 +188,7 @@ export function recentLines(state) {
     try { const e = JSON.parse(l); if (e && typeof e === 'object' && e.at) out.push(e); } catch { /* a torn line */ }
   }
   return out;
-}
+});
 
 export function readState(state) {
   try { return existsSync(statePath(state)) ? JSON.parse(readFileSync(statePath(state), 'utf8')) ?? {} : {}; } catch { return {}; }

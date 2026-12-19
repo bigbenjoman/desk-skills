@@ -272,6 +272,15 @@ node "$B/queue.mjs" add R-9 >/dev/null; node "$B/queue.mjs" set R-9 state=triage
 pass
 check "DS-1512 AC2 the conflict fix takes the free slot, and the repair still starts that pass" \
   'grep -q "^base-feat-x .*conflict fix try 1 of 2 on feat/x" "$T/spawns" && grep -q "^R-9 " "$T/spawns" && ! grep -q "^T-1 " "$T/spawns"'
+# DS-1691: the same at a §3b cap of 1, which the conflict fix fills: the repair's start on the slot it
+# took is the repair's one above a full cap, recorded on the cap line, and desk-q audit finds no break.
+: > "$T/spawns"; fresh brepcap; fixrow yes; conflict
+printf '\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Autopilot worker concurrency | `2 / 3` | `1 / 1` |\n' >> "$C/config.md"
+node "$B/queue.mjs" set-batch concurrency=1 >/dev/null
+node "$B/queue.mjs" add R-9 >/dev/null; node "$B/queue.mjs" set R-9 state=triaged branch=fix/R-9 admitted_by=base-red >/dev/null
+pass
+check "DS-1691 a repair started on the slot a conflict fix took at a full cap is recorded on the cap line, and desk-q audit finds no cap break" \
+  'grep -q "^base-feat-x " "$T/spawns" && grep -q "^R-9 " "$T/spawns" && tail -n 1 "$C/state/passes.jsonl" | jq -ce .cap | node --input-type=module -e "import { readFileSync } from \"node:fs\"; import { capExceeded } from \"$B/pass-metrics.mjs\"; const c = JSON.parse(readFileSync(0, \"utf8\")); process.exit(c.effective === 1 && c.running === 0 && c.started === 2 && c.repair === 1 && !capExceeded(c) ? 0 : 1)"'
 
 # DS-1034 AC2: a spawn of the fix worker that is refused spends no try, and the next pass tries again;
 # after 3 refused starts the conflict is the person's, naming the file and why.

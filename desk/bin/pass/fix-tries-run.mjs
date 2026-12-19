@@ -47,6 +47,7 @@ import {
   cloudHead,
   conflictFilesIn,
   fixTryQuote,
+  mergeExtra,
   verdictHandle,
 } from './shared.mjs';
 import {
@@ -71,10 +72,10 @@ export function conflictFiles(ctx, branch) {
 }
 // Whether anyone but the user's own handle, and not a bot, has reviewed or commented on PR n: the line
 // between §3 pr-conflict-unreviewed and pr-conflict-reviewed, read as a draft's is (undraft.mjs). Unread,
-// it counts as reviewed.
+// it counts as reviewed. Read live (`fresh`), never from the mirror: it decides which row lets a push go.
 export function humanSeen(ctx, n) {
   let v = null;
-  try { v = JSON.parse(ctx.sh('gh', ['pr', 'view', String(n), '--repo', ctx.GH_REPO, '--json', 'reviews,comments'], { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] })); } catch { return true; }
+  try { v = JSON.parse(ctx.sh('gh', ['pr', 'view', String(n), '--repo', ctx.GH_REPO, '--json', 'reviews,comments'], { fresh: true, tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] })); } catch { return true; }
   if (!v || typeof v !== 'object') return true;
   return humanReviewed(v, ctx.conflictHandle);
 }
@@ -101,7 +102,7 @@ export function fixReads(ctx, t, s, dirty, dirtyFiles) {
   const seenClean = (r) => { if (r?.clean && r.head) ctx.cleanNow.add(`${t.key}@${r.head}`); return r; };
   const calls = {
     // Out of draft, a §4 Check builds check is built as a draft's is, where §3 ci-rerun lets the pass.
-    repo: ctx.GH_REPO, base: ctx.DEFAULT_BRANCH, ...ctx.gateLists(), ...ctx.clearsRows, stateChecks: ctx.stateRow.checks,
+    repo: ctx.GH_REPO, base: ctx.DEFAULT_BRANCH, ...ctx.gateLists(), mergeExtra: mergeExtra(), ...ctx.clearsRows, stateChecks: ctx.stateRow.checks,
     build: (failing, gate) => buildCall({ pending: gate?.pending ?? [], running: gate?.running, failing }, { builds: ctx.buildRow.checks, rerun: E.classPerm('ci-rerun'), built: (head) => buildRecord(ctx.BUILD_DIR, n, head), behind }, n, s.head, t),
     ...ctx.driverReruns(n, s.head),
     // Only a merge driver the grant covers reruns a red check, running or started by the supervisor,

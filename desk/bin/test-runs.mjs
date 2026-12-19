@@ -24,7 +24,7 @@ import { mkdirSync, readFileSync, readdirSync, statSync, unlinkSync } from 'node
 import { dirname, join } from 'node:path';
 import { cutText } from './cut-text.mjs';
 import { alive, writeJsonAtomic } from './dir-lock.mjs';
-import { SLOTS, leaseDir, logFile } from './leases.mjs';
+import { SLOTS, leaseDir, logText } from './leases.mjs';
 
 const MIN = 60_000;
 export const QUEUE_DEFAULT_MS = 120 * MIN;
@@ -59,12 +59,11 @@ export function queueMs({ now = Date.now(), text = null, report = null } = {}) {
 }
 // gate-report.mjs's exports where this release has it, else null.
 export const gateReport = () => import('./gate-report.mjs').catch(() => null);
-// queueMs at `now`, reading the lease log, with `report` gate-report.mjs's exports (gateReport) or null.
+// queueMs at `now`, reading the lease log and its rotated file, with `report` gate-report.mjs's exports
+// (gateReport) or null.
 export function queueMsNow(report, now = Date.now(), dir = leaseDir()) {
   if (!report) return QUEUE_DEFAULT_MS;
-  let text = null;
-  try { text = readFileSync(logFile(dir), 'utf8'); } catch { return QUEUE_DEFAULT_MS; }
-  return queueMs({ now, text, report });
+  return queueMs({ now, text: logText(dir), report });
 }
 // A running run's deadline in ms: config §4 "Test run deadline (minutes)" of the repo `configValue`
 // reads (desk-env's, run in the command's directory), else RUN_DEFAULT_MS.

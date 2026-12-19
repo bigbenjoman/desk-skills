@@ -138,7 +138,7 @@ export function noteSignIn(login, check, dir = usageDir()) {
 
 // The limit the pass holds a login at, kept beside its probe stamp (probe.until, or probe.<login>.until):
 // the reset it names is otherwise only in the logs of the workers paused there, which no probe reads, so
-// once the pass moves the last of them to the fallback login nothing else would keep a probe of the login
+// once the pass moves the last of them to another login nothing else would keep a probe of the login
 // from running before that reset. A limit with no reset time, or one already past, is not kept, nor one
 // resetting before a note already kept for the login: several workers paused there at different resets
 // leave the latest.
@@ -157,7 +157,9 @@ export function noteLimit(login, limit, dir = usageDir(), now = Date.now()) {
 // login marked signed out is not probed until it is signed in again: a sign-in check, which makes no
 // model call, is run on it here, and clears the mark once it finds it signed in.
 //   -> { why, limit: { type, resetsAt } | null, refused: { status, why } | null } | null
-function probeHeld({ dir = usageDir(), login = null, claude = 'claude', env = process.env, now = Date.now() } = {}) {
+// Its sign-in check is a synchronous `claude auth status`: desk-ui runs it in a worker thread
+// (desk-ui-probes.mjs probeHeldNow) and hands the answer to probe as `held`.
+export function probeHeld({ dir = usageDir(), login = null, claude = 'claude', env = process.env, now = Date.now() } = {}) {
   const mark = signedOutMark(dir, login);
   if (mark) {
     const l = asLogin(login) ?? defaultLogin('claude');
@@ -201,9 +203,11 @@ function claimProbeStart({ dir, lockDir, login, now }) {
 
 // Start one probe, unless another desk-q started one on the same login in the last PROBE_GAP_MS. The
 // start time is read and written under a lock, so two windows reaching a probe together start one
-// between them. `done` is called when it exits.  -> { ran: true } | { ran: false, why }
-export async function probe({ dir = usageDir(), lockDir = E.lockDir(), claude = 'claude', env = process.env, login = null, now = Date.now(), done = () => {} } = {}) {
-  const held = probeHeld({ dir, login, claude, env, now });
+// between them. `done` is called when it exits. `held`, where given, is probeHeld's answer for this
+// probe, already read by the caller (null: not held), so it is not read again here.
+//   -> { ran: true } | { ran: false, why }
+export async function probe({ dir = usageDir(), lockDir = E.lockDir(), claude = 'claude', env = process.env, login = null, now = Date.now(), done = () => {}, held: given } = {}) {
+  const held = given === undefined ? probeHeld({ dir, login, claude, env, now }) : given;
   if (held) return { ran: false, why: held.why };
   const claim = claimProbeStart({ dir, lockDir, login, now });
   if (!claim.mine) return { ran: false, why: claim.started != null ? 'one started under a minute ago' : 'another desk-q is starting one' };

@@ -7,8 +7,10 @@ opt-in: Worker location is `local` until you set it to `cloud` in `/desk-setup`.
 
 ## Set it up
 
-Once per repo, on every Claude login desk may start cloud sessions on. That is the repo's
-Subscription login and, if you set one, the machine's fallback login. `/desk-setup` walks through
+Once per repo, on the Claude login desk starts cloud sessions on: the repo's Subscription login. Desk
+never starts one on a second Claude login, nor while that login is at its usage limit: the fallback
+order (`desk-env subscription fallback`) moves new coding work to local OpenCode Go or Codex workers
+only. `/desk-setup` walks through
 each step; this is the order:
 
 1. **Write the setup script.** In the repo, run `node ~/.claude/desk/bin/cloud-env.mjs script --write`.

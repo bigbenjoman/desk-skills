@@ -99,9 +99,10 @@
 # not wait: its request stays in the queue for the ticket's resume, and it exits 76, telling the worker to end parked on `lock <class>
 # free`. In shadow it waits as before and logs a would-queue line where it would have exited.
 #
-# A granted run never outlives its caller: lock-caller-watch.mjs, started as the slot is granted, ends
-# the run's process group (or, where the group holds anything else, the run and its descendants) once
-# the caller that started it exits, so the lock is freed with it. A holder that escapes that (an older
+# A run never outlives its caller: lock-caller-watch.mjs, started as the run starts to wait, ends the
+# run's process group (or, where the group holds anything else, the run and its descendants) once the
+# caller that started it exits, so the lock is freed with it. A run still queued then leaves the queue
+# without running and exits 143, saying its caller has gone; a grant that finds the caller gone exits 75. A holder that escapes that (an older
 # copy of this script) is named, and reclaimed under config §3 autopilot-reclaim, by the pass
 # (lock-orphans.mjs).
 set -uo pipefail
@@ -243,13 +244,20 @@ run_cmd() {
 # a folder of its own in the repo's cache folder (spawn-worker.sh), named by this pid, which the command
 # keeps, so a later run removes it once that pid is gone. In it, Jest's default cache (jest_<uid in base
 # 36>) links to the cache folder's jest, so it outlives the run; CDK synth output and every other
-# temporary folder is the run's own.
+# temporary folder is the run's own. TMPDIR is the short link /tmp/desk-<pid> to that folder, so a Unix
+# socket made in it stays inside sun_path's 104 to 108 bytes. locked-run.mjs removes the link when the
+# run ends, and a later run removes one left behind with the folder.
 if [ "${DESK_AUTOPILOT_WORKER:-}" = 1 ] && { [ "$name" = test ] || [ "$name" = light ]; } && [ -d "${DESK_CACHE_DIR:-}/runs" ]; then
   runs="$DESK_CACHE_DIR/runs"
   for d in "$runs"/*; do
     p="${d##*/}"
     case "$p" in ''|*[!0-9]*) continue ;; esac
     [ -d "$d" ] && ! kill -0 "$p" 2>/dev/null && rm -rf "$d" 2>/dev/null
+  done
+  for l in /tmp/desk-*; do
+    p="${l#/tmp/desk-}"
+    case "$p" in ''|*[!0-9]*) continue ;; esac
+    [ -L "$l" ] && [ "$(readlink "$l")" = "$runs/$p" ] && ! kill -0 "$p" 2>/dev/null && rm -f "$l" 2>/dev/null
   done
   uid=$(id -u 2>/dev/null); b36=""; digits=0123456789abcdefghijklmnopqrstuvwxyz
   case "$uid" in ''|*[!0-9]*) ;; *)
@@ -258,20 +266,24 @@ if [ "${DESK_AUTOPILOT_WORKER:-}" = 1 ] && { [ "$name" = test ] || [ "$name" = l
   if mkdir -p "$runs/$$" 2>/dev/null; then
     [ -z "$b36" ] || ln -sfn "$DESK_CACHE_DIR/jest" "$runs/$$/jest_$b36" 2>/dev/null
     export TMPDIR="$runs/$$"
+    short="/tmp/desk-$$"
+    [ -L "$short" ] && rm -f "$short" 2>/dev/null
+    [ ! -e "$short" ] && ln -s "$runs/$$" "$short" 2>/dev/null && export TMPDIR="$short"
   fi
 fi
-# Once granted, the run ends when its caller does (lock-caller-watch.mjs, in the background with the
-# lock's descriptor and its output closed), so a run whose worker died cannot keep the lock. A run
-# inside another locked run (DESK_LOCK_HELD already set) ends with that one, and starts no watch.
-outer="${DESK_LOCK_HELD:-}"; watching=""
+# From the moment it starts to wait, the run ends when its caller does (lock-caller-watch.mjs, in the
+# background with the lock's descriptor and its output closed), so a run whose worker died neither
+# waits on in the queue nor keeps the lock. A run inside another locked run (DESK_LOCK_HELD already
+# set) ends with that one, and starts no watch.
+outer="${DESK_LOCK_HELD:-}"; watching=""; gone="$dir/desk-caller-gone.$$"
 watch_caller() {
   [ -z "$outer" ] && [ -z "$watching" ] || return 0
   watching=1
   # Started from /, never from the run's directory: the watch outlives the run by up to a poll, and a
   # process working in a worktree holds it from a spawn (pass.mjs busyWorktree). $PPID is the parent
   # this script started under, fixed before the command runs, so a caller that dies before the watch
-  # has looked is still seen as gone.
-  (cd / && exec node "$here/lock-caller-watch.mjs" "$$" "$PPID") 9>&- </dev/null >/dev/null 2>&1 &
+  # has looked is still seen as gone. The watch names the caller that went in $gone while it ends the run.
+  (cd / && exec node "$here/lock-caller-watch.mjs" "$$" "$PPID" "$gone") 9>&- </dev/null >/dev/null 2>&1 &
 }
 # The command knows it already runs inside a slot of this lock, so a script that takes a slot itself
 # (tests/related.sh) does not wait for a second one behind its own.
@@ -386,6 +398,29 @@ lane_check() {
 }
 unqueue() { [ -z "$queued" ] || rm -f "$wdir/$$" "$wdir/$$.lease" "$wdir/$$.repair" 2>/dev/null; }
 gave_up() { unwatch; unqueue; note gave-up; echo "with-lock.sh: gave up waiting for the $name lock after ${timeout}s" >&2; exit 75; }
+# Whether the caller this wrapper started under has gone: its parent ($PPID) exited, or it was
+# re-parented away from it. Never for a run inside another locked run, which ends with that one.
+caller_gone() {
+  local pp
+  [ -z "$outer" ] && [ "$PPID" -gt 1 ] || return 1
+  pp="$(ps -o ppid= -p "$$" 2>/dev/null)"; pp="${pp//[!0-9]/}"
+  { [ -n "$pp" ] && [ "$pp" != "$PPID" ]; } || ! kill -0 "$PPID" 2>/dev/null
+}
+# Leaves the wait without running the command, exiting $1: out of the queue (its marker, which the
+# lease client writes too, and the lease's want, dropped once this pid exits), a slot directory just
+# taken given back, the run's record closed. The caller watch ending the run's tree sends TERM here.
+left_wait() {
+  trap - TERM INT
+  [ -z "$waiter" ] || { kill "$waiter" 2>/dev/null; wait "$waiter" 2>/dev/null; }
+  unwatch; rm -f "$wdir/$$" "$wdir/$$.lease" "$wdir/$$.repair" 2>/dev/null; [ -z "${ldir:-}" ] || rm -rf "$ldir" 2>/dev/null
+  note gave-up
+  local by=""
+  by="$(cat "$gone" 2>/dev/null)"; by="${by//[!0-9]/}"
+  [ -n "$by" ] || ! caller_gone || by="$PPID"
+  if [ -n "$by" ]; then echo "with-lock.sh: the caller of this $name run (pid $by) has gone, so it leaves the queue without running" >&2
+  else echo "with-lock.sh: stopped while waiting for the $name lock, so it leaves the queue without running" >&2; fi
+  exit "$1"
+}
 # Headroom admission's look at this run while it waits (admission.mjs watch): in the background, so the
 # wait itself is unchanged. It judges the run once its marker is in the waiting directory, which it is
 # from the moment it waits on the lock files or on a lease, and again while it waits, logging a line
@@ -402,7 +437,8 @@ watch_admission() {
 # granted its lease goes on to take a lock file), it says "Terminated" on the command's stderr.
 unwatch() { [ -z "$admit_pid" ] || { kill "$admit_pid" 2>/dev/null; wait "$admit_pid" 2>/dev/null; }; admit_pid=""; }
 # The run holds its lock: it waits no longer, and its command is told which lock and how long it waited.
-held() { unwatch; unqueue; w="$(waited_s)"; export DESK_LOCK_CLASS="$name" DESK_LOCK_WAITED="$w"; }
+# A caller that has gone by the grant gets no command run in the slot.
+held() { unwatch; unqueue; ! caller_gone || left_wait 75; trap - TERM INT; w="$(waited_s)"; export DESK_LOCK_CLASS="$name" DESK_LOCK_WAITED="$w"; }
 # Says once that this run waits, with the lock's state ($1) and, for the test and light locks, who holds
 # it as suite-wait.mjs names them (slot-lease.mjs holders): where each holder runs, what, and for how long.
 waiting() {
@@ -526,19 +562,26 @@ read_pool() {
   esac
 }
 read_pool
+# The caller watch starts as the run starts to wait, not at its grant, and a TERM or INT while it waits
+# leaves the queue (left_wait). A wait that can block runs as a child the trap ends (waits_on), so the
+# trap runs at once, never after a wait that may not end.
+ldir=""; waiter=""
+waits_on() { "$@" & waiter=$!; wait "$waiter"; local rc=$?; waiter=""; return "$rc"; }
+[ -n "$outer" ] || { trap 'left_wait 143' TERM; trap 'left_wait 130' INT; }
+watch_caller
 t0=$SECONDS
 if [ "$lease_mode" = on ]; then
   # The lease's own queued, grant and gave-up lines carry this run's wait. A wait for the lease holds
   # the same marker as one on the lock files, so admission looks at it the same way.
   watch_admission
-  if [ "$exit_mode" = on ]; then node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on --timeout 1 --resumable "$exit_for" ${express:+--express "$elock.d"} ${would_lane:+--would-lane} -- "$@" </dev/null
-  elif [ -n "$timeout" ]; then node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on --timeout "$timeout" ${express:+--express "$elock.d"} ${would_lane:+--would-lane} -- "$@" </dev/null
-  else node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on ${express:+--express "$elock.d"} ${would_lane:+--would-lane} ${exit_for:+--would-queue "$exit_for"} -- "$@" </dev/null; fi
+  if [ "$exit_mode" = on ]; then waits_on node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on --timeout 1 --resumable "$exit_for" ${express:+--express "$elock.d"} ${would_lane:+--would-lane} -- "$@" </dev/null
+  elif [ -n "$timeout" ]; then waits_on node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on --timeout "$timeout" ${express:+--express "$elock.d"} ${would_lane:+--would-lane} -- "$@" </dev/null
+  else waits_on node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on ${express:+--express "$elock.d"} ${would_lane:+--would-lane} ${exit_for:+--would-queue "$exit_for"} -- "$@" </dev/null; fi
   rc=$?
   unwatch
   case $rc in
-    0) on_granted=$((SECONDS - t0)) ;;   # runs below, once it also holds a free lock file
-    10) w=$((SECONDS - t0)); took_express; granted "$$" "$@"; export DESK_LOCK_CLASS="$name" DESK_LOCK_WAITED="$w"; watch_caller; run_cmd "$@" ;;
+    0) ! caller_gone || left_wait 75; on_granted=$((SECONDS - t0)) ;;   # runs below, once it also holds a free lock file
+    10) ! caller_gone || left_wait 75; w=$((SECONDS - t0)); took_express; granted "$$" "$@"; export DESK_LOCK_CLASS="$name" DESK_LOCK_WAITED="$w"; run_cmd "$@" ;;
     75) [ "$exit_mode" = on ] && exit_parked; exit 75 ;;
     # It said why: the lock files below, as with the kind off, sized afresh (the pool read before the
     # wait may have shrunk since), where a run waits (shadow, for lock-exit-resume).
@@ -625,7 +668,7 @@ if [ -n "${on_granted:-}" ]; then
     was="$ceiling"; read_pool
     [ "$ceiling" -le "$was" ] || take_free "$((was + 1))" "$ceiling" || true
   fi
-  export DESK_LOCK_CLASS="$name" DESK_LOCK_WAITED="$on_granted"; watch_caller; run_cmd "$@"
+  export DESK_LOCK_CLASS="$name" DESK_LOCK_WAITED="$on_granted"; run_cmd "$@"
 fi
 
 if command -v flock >/dev/null 2>&1; then
@@ -640,11 +683,11 @@ if command -v flock >/dev/null 2>&1; then
       # A timeout of 0 is that one try: some flock builds (Homebrew's) refuse `-w 0`.
       [ "${timeout:-}" = 0 ] && gave_up
       waiting "held by pid $(cat "$lock.pid" 2>/dev/null || echo '?')"
-      if [ -z "$timeout" ]; then flock 9 || exit 2; else flock -w "$timeout" 9 || gave_up; fi
+      # flock's lock is on the descriptor this shell shares with it, so it stays held once flock exits.
+      if [ -z "$timeout" ]; then waits_on flock 9 || exit 2; else waits_on flock -w "$timeout" 9 || gave_up; fi
     fi
     holder 1
     held; granted "$$" "$@"
-    watch_caller
     run_cmd "$@"
   fi
   # Several slots, or admission on: try each without blocking, and wait 2 s between rounds. A run let
@@ -653,13 +696,13 @@ if command -v flock >/dev/null 2>&1; then
   while :; do
     for i in $(slot_order); do
       exec 9>>"$(slot_path "$i")" || exit 2
-      flock -n 9 && { holder "$i"; held; granted "$$" "$@"; watch_caller; run_cmd "$@"; }
+      flock -n 9 && { holder "$i"; held; granted "$$" "$@"; run_cmd "$@"; }
       exec 9>&-
     done
     admit_round && continue
     if [ -n "$express" ]; then
       exec 9>>"$elock" || exit 2
-      flock -n 9 && { echo "$$" > "$elock.pid" 2>/dev/null; took_express; held; granted "$$" "$@"; watch_caller; run_cmd "$@"; }
+      flock -n 9 && { echo "$$" > "$elock.pid" 2>/dev/null; took_express; held; granted "$$" "$@"; run_cmd "$@"; }
       exec 9>&-
     fi
     [ -n "$timeout" ] && [ "$waited" -ge "$timeout" ] && gave_up
@@ -734,7 +777,6 @@ held
 ${measure[@]+"${measure[@]}"} "$@" <&0 &
 child=$!
 echo "$$ $child" > "$ldir/pid"
-watch_caller
 # On INT/TERM, pass it on and keep holding the lock until the command has actually exited. Set before
 # the shadow lease below, so a signal while it is taken still reaches the command.
 on_signal() { kill -TERM "$child" 2>/dev/null; wait "$child" 2>/dev/null; release; exit "$1"; }

@@ -1,5 +1,6 @@
 // suite: DS-1468: a ready PR the merge driver never merges or holds, and result.pr on a done ticket
 // layer: L1
+import { readFileSync } from 'node:fs';
 import { mergeStalls, stallFinding, syncWaits, STALL_MS } from '../desk/bin/pass/merge-stall.mjs';
 import { applySet } from '../desk/bin/queue-writer.mjs';
 let fails = 0;
@@ -56,6 +57,24 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
   t('AC3 with a driver keeping its record and none of the PR, the PR is a stall', never.stalls.length, 1);
   const confirming = mergeStalls({ tickets: [ready('DS-1', 2363)], said: { 2363: { at: NOW - 60_000, lines: ['#2363 green at aaaaaaaaa — confirming'] } }, seen, now: NOW, green });
   t('AC3 a PR the driver looks at and neither merges nor holds is a stall', confirming.stalls.length, 1);
+}
+// ---- DS-1692: #4489, held at its head, read as a stall ---------------------------------------------------
+// The fixture is the driver's log of #4489 (a private repo's merge-driver.log, every line naming it, its
+// step key replaced), from its last head going ready to the hold said again after the driver left it 108
+// minutes untried.
+{
+  const HEAD4489 = `ce3303dcf${'0'.repeat(31)}`;
+  const log = readFileSync(new URL('./fixtures/merge-driver-4489.log', import.meta.url), 'utf8').split('\n').filter(Boolean);
+  const gap = log.findIndex((l) => l.startsWith('11:59:51Z'));
+  const ticket = { ...ready('X-1', 4489, { head: HEAD4489 }) };
+  const seen = { 4489: { head: HEAD4489, since: NOW - 705 * 60_000 } };
+  const r = mergeStalls({ tickets: [ticket], seen, log: log.slice(0, gap), now: NOW, green });
+  t('DS-1692 with no driver record, a hold the log says once, then only reuses its verdict, accounts for the PR', r.stalls.length, 0);
+  const other = mergeStalls({ tickets: [{ ...ticket, pr_status: { ...ticket.pr_status, head: 'b'.repeat(40) } }], seen: { 4489: { head: 'b'.repeat(40), since: NOW - STALL_MS } }, log: log.slice(0, gap), now: NOW, green });
+  t('DS-1692 but not at another head, and the stall names the hold, not the reuse', j([other.stalls.length, /HELD until/.test(other.stalls[0]?.last ?? '')]), j([1, true]));
+  const untried = '#4489 not merging it this loop: main is red, and only its repair merges until it is green';
+  const held = mergeStalls({ tickets: [ticket], said: { 4489: { at: NOW - 60_000, lines: [untried] } }, seen, now: NOW, green });
+  t('DS-1692 a PR the driver leaves untried and says so (merge-driver.sh untried) is no stall', held.stalls.length, 0);
 }
 // ---- DS-1575: a green PR waiting its turn, or on its own sync try, is held, not left out --------------
 {
@@ -127,6 +146,23 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
     why({ heldBy: () => 'available memory holds new workers' }), 'N-1 (Stage 0), N-2 (Stage 3), N-3 (Stage 4b) hold the slots; available memory holds new workers');
   t('DS-1555 AC2 with a slot free, what else holds it is named', why({ holders: [], heldBy: () => 'available memory holds new workers' }), 'available memory holds new workers');
   t('DS-1555 AC2 and with nothing known to hold it, the line says only that it did not start', why({ holders: [] }), 'this pass did not start it');
+  const busy = 'its branch fix/DS-1 is 72 commit(s) ahead of origin/fix/DS-1, not pushed';
+  t('DS-1686 AC2 passed over for its worktree, the line names the worktree and not the tickets in the slots',
+    why({ busyBy: (x) => (x.key === 'DS-1' ? busy : null) }), `its worktree is in use (${busy})`);
+  t('DS-1686 AC2 a hold on every spawn besides is still named', why({ busyBy: () => busy, heldBy: () => 'available memory holds new workers' }),
+    `its worktree is in use (${busy}); available memory holds new workers`);
+}
+// ---- DS-1685: a sync try queued and never started, as the driver logged #4563 ----------------------
+// tests/fixtures/merge-driver-4563.log: the driver's recorded lines for #4563, its branch, paths and
+// reviewer account renamed. Held next in order for a sync try its ticket queued and never started, the
+// driver logged only waits and no-op re-asks for hours.
+{
+  const head = `7ef9d4cd1${'0'.repeat(31)}`;
+  const log = readFileSync(new URL('./fixtures/merge-driver-4563.log', import.meta.url), 'utf8').split('\n').filter(Boolean);
+  const run = (lines) => mergeStalls({ tickets: [ready('SV-1', 4563, { head })], seen: { 4563: { head, since: NOW - 6 * STALL_MS } }, log: lines, now: NOW, green }).stalls.length;
+  t('DS-1685 the recorded wait on a sync try that never started reads as no hold', run(log), 1);
+  const held = '05:50:27Z #4563 green at 7ef9d4cd1, but feat/BASE-1-feature changed docs/a.md, docs/b.md, docs/c.md and 92 more since its checks ran at fe14dfe4b; its sync try asked at 7ef9d4cd1 is queued on SV-1 and has not started in 111 minutes — HELD for the pass to start it';
+  t('DS-1685 the driver\'s line for it now is a hold', run([...log, held]), 0);
 }
 // ---- AC2: result.pr on a done ticket --------------------------------------------------------------
 {

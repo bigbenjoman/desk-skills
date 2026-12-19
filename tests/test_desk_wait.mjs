@@ -103,8 +103,11 @@ writeFileSync(profile, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `le
 const locks = fresh('k');
 const env = { ...process.env, HOME: S, DESK_LOCK_DIR: locks, DESK_LEASE_DIR: fresh('l'), DESK_MACHINE: profile, DESK_CONFIG: join(S, 'no-config.md'), DESK_WAIT_POLL_MS: '200' };
 delete env.DESK_TEST_LOCK_SLOTS;
+delete env.DESK_LOCK_HELD;
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// How long a queued run desk-wait stopped may take to exit: a ceiling, not a delay.
+const STOP_MS = 30_000;
 // A background run whose output goes to its own file, as the Bash tool's does: the file is held open
 // by the run alone.
 const tasks = join(S, 'tasks');
@@ -179,8 +182,12 @@ try {
     const holder = /^waiting \((.+)\) \d+$/.exec(first ?? '')?.[1];
     t('AC2 at the threshold it prints the holder, then the record line naming it', [!!holder, second === recordLine(holder)], [true, true]);
     t('AC2 and says it stopped the queued run', /^stopped the queued run \(pid \d+/.test(third ?? ''), true);
-    const code = await Promise.race([q.done, sleep(5000).then(() => 'still running')]);
-    t('AC2 the queued run has ended, and its command never ran', [code !== 'still running', existsSync(join(S, 'queued-ran'))], [true, false]);
+    // The stopped wrapper runs its leave-the-queue steps (left_wait: node calls) before it exits, which
+    // under a loaded CI shard can take several seconds: allow it STOP_MS, returned as soon as it exits.
+    const code = await Promise.race([q.done, sleep(STOP_MS).then(() => 'still running')]);
+    // What the stopped run said and what of it is left, so a failure shows where it stuck.
+    if (!t('AC2 the queued run has ended, and its command never ran', [code !== 'still running', existsSync(join(S, 'queued-ran'))], [true, false]))
+      console.log(JSON.stringify({ waitSaid: { out: w3.out, err: w3.err, seconds: w3.seconds }, runSaid: readFileSync(q.out, 'utf8'), left: runRows(q) }, null, 1));
     t('AC2 the run holding the lock is left alone', alive(r.c.pid), true);
     // A base sync's or red-main repair's run (its ticket key, which the worker's
     // commands inherit) keeps waiting past the threshold with the lever on; a standing run is stopped, as above.
@@ -192,9 +199,28 @@ try {
       t(`DS-1090 ${key}: past the threshold the queued run is ${stopped ? 'stopped' : 'left waiting, with no skipped-tests line'}`,
         [/^waiting \(/.test(w4.out), w4.out.includes('not run locally'), w4.out.includes('stopped the queued run')], [true, stopped, stopped]);
       // The stop is a signal: give the run time to exit, as the check above does, before reading it.
-      const code2 = await Promise.race([q2.done, sleep(stopped ? 5000 : 300).then(() => 'still running')]);
+      const code2 = await Promise.race([q2.done, sleep(stopped ? STOP_MS : 300).then(() => 'still running')]);
       t(`DS-1090 ${key}: and the queued run is ${stopped ? 'ended' : 'still queued'}`, code2 === 'still running', !stopped);
       q2.c.kill('SIGTERM'); await q2.done;
+    }
+    // A stopped run that does not leave on SIGTERM (here a wrapper and its pause that ignore it) is
+    // killed once the follow has passed, so it never lingers in the queue.
+    {
+      const fake = join(fresh('fake'), 'with-lock.sh');
+      writeFileSync(fake, "trap '' TERM\nsleep 60\n");
+      const q3 = background(['bash', fake, 'test', '--', 'true']); held.push(q3);
+      // Its pause's pid is taken now: once the wrapper is gone, a pause it left is no longer in its tree.
+      let pause = [];
+      for (let i = 0; i < 150 && !pause.length; i++) { await sleep(100); pause = runProcs(q3).filter((p) => /^sleep 60/.test(p.args)).map((p) => p.pid); }
+      const w5 = wait(q3.out, ['--max', '10'], { DESK_WAIT_SKIP_AFTER: '1', DESK_WAIT_STOP_FOLLOW_MS: '1000' });
+      const code3 = await Promise.race([q3.done, sleep(STOP_MS).then(() => 'still running')]);
+      // A killed pause is reaped by whoever adopted it, so give that a moment before reading it.
+      for (let i = 0; i < 50 && pause.some(alive); i++) await sleep(100);
+      const left = pause.filter(alive);
+      t('a stopped run still there after the follow is killed, its pause too, and desk-wait says so',
+        [/^stopped the queued run \(pid \d+/m.test(w5.out), /it was killed \(pid \d+/.test(w5.err), code3 !== 'still running', pause.length, left], [true, true, true, 1, []])
+        || console.log(JSON.stringify({ waitSaid: { out: w5.out, err: w5.err, seconds: w5.seconds }, left: runRows(q3), pauseLeft: left }, null, 1));
+      for (const pid of left) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
     }
     r.c.kill('SIGTERM'); await r.done;
   }

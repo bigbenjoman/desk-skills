@@ -48,9 +48,9 @@ t('not reads: writes, other commands, comments, desk-jira and desk-gh', [
   `gh api graphql -f query='mutation { x }'`, 'desk-gh read repos/a/b/pulls', '# gh pr list, once', 'gh-pr-view.mjs', 'ugh pr view',
 ].map((l) => isReadLine(l, 'sh')), Array(13).fill(false));
 t('not reads in a .mjs file: writes, comments, desk-jira, and a gh command in prose', [
-  `gh(['api', '-X', 'POST', path])`, `run('desk-jira', ['api', path])`, '// gh pr view is read through the mirror', ' * gh pr list, once',
+  `gh(['api', '-X', 'POST', path])`, `run('desk-jira', ['api', path])`, `jira(['api', \`api/2/issue/\${key}\`], at),`, '// gh pr view is read through the mirror', ' * gh pr list, once',
   `lines.push('Read the failing log (gh run view <id> --log-failed) and fix it.')`, `'Bash(gh pr view:*)',`, 'lines.push(`Run \\`gh pr checks ${n}\\` first.`)',
-].map((l) => isReadLine(l, 'mjs')), Array(7).fill(false));
+].map((l) => isReadLine(l, 'mjs')), Array(8).fill(false));
 t('a line in a skill counts though it reads like a comment', [isReadLine('# gh pr view 12', 'skill'), isReadLine('# gh pr view 12', 'sh')], [true, false]);
 t('scanned kinds; the allowed homes are not scanned', ['desk/bin/pass.mjs', 'desk/bin/pass/pr-read.mjs', 'desk/bin/merge-driver.sh', 'skills/desk-ticket/SKILL.md',
   'desk/bin/mirror/reads.mjs', 'desk/bin/gh-confirm.mjs', 'desk/bin/desk-gh.mjs', 'desk/bin/gh-shim/gh', 'tests/test_x.mjs', 'docs/a.md'].map(kindOf),

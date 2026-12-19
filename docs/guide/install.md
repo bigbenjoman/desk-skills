@@ -8,7 +8,7 @@ What `install.sh` writes, what it asks before touching, the hooks it registers, 
 
 ```bash
 ./install.sh            # install or update
-./install.sh --check    # report missing tools and unreachable skills, change nothing
+./install.sh --check    # report missing tools and unreachable skills, change nothing; exits 1 if a required tool is missing
 ./install.sh --yes      # accept the prompts (not large downloads)
 ./install.sh --accept=hook-attribution,plugins --decline=statusline   # answer the prompts named, with no terminal
 ./install.sh --any-branch   # install a checkout off main or behind origin/main, which it otherwise refuses
@@ -17,7 +17,8 @@ What `install.sh` writes, what it asks before touching, the hooks it registers, 
 
 It fetches `origin/main` first and installs nothing from another branch, a detached HEAD or a `main`
 behind `origin/main`, saying the branch and how many commits behind; nor when the fetch fails,
-saying the check could not run.
+saying the check could not run. It then checks the required tools, and when one is missing it stops
+before copying anything.
 
 What it does:
 

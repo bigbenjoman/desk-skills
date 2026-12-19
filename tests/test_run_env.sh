@@ -2,8 +2,8 @@
 # suite: run.sh starts every suite without the caller's DESK_* environment, and with a symlinked TMPDIR
 # layer: L2
 # A desk worker runs tests/run.sh with its own DESK_* variables exported, which some suites read.
-# run.sh clears every DESK_* variable but DESK_REQUIRE_SHELLCHECK and DESK_REQUIRE_PLAYWRIGHT (CI's)
-# (which an autopilot worker's run, DESK_AUTOPILOT_WORKER=1, gets on) and DESK_COMPOSER_SMOKE
+# run.sh clears every DESK_* variable but CI's DESK_REQUIRE_SHELLCHECK, DESK_REQUIRE_PLAYWRIGHT (both of
+# which an autopilot worker's run, DESK_AUTOPILOT_WORKER=1, gets on) and DESK_REQUIRE_CFN_LINT, and DESK_COMPOSER_SMOKE
 # (an opt-in), and DATABASE_URL and DIRECT_DATABASE_URL, and every AUTOPILOT_* variable
 # (AUTOPILOT_TASK, ...) but the three it turns off, before any suite runs; tests/related.sh runs through run.sh, so its suites get
 # the same. Each suite's TMPDIR is a symlink to the real temporary directory, as on a Mac, even where
@@ -43,19 +43,19 @@ export PROBE_OUT="$T/probe.env" PROBE_TMP="$T/probe.tmp" PROBE_AP="$T/probe.ap" 
 LIN="$(cd "$T" && pwd -P)/lintmp"; mkdir -p "$LIN"
 
 export DESK_GH_REPO=bigbenjoman/desk-skills DESK_BATCH=DS-528 DESK_SLUG=x__y DESK_REQUIRE_SHELLCHECK=1 \
-  DESK_REQUIRE_PLAYWRIGHT=1 DATABASE_URL=postgresql://u@localhost/db DIRECT_DATABASE_URL=postgresql://u@localhost/db
+  DESK_REQUIRE_PLAYWRIGHT=1 DESK_REQUIRE_CFN_LINT=1 DATABASE_URL=postgresql://u@localhost/db DIRECT_DATABASE_URL=postgresql://u@localhost/db
 # An autopilot worker's own variables, as a worker running the suites has them.
 export AUTOPILOT_TASK="Follow the autopilot worker contract" AUTOPILOT_LOCK_QUEUE=on AUTOPILOT_WORKER_CAP=on
 
-# AC2: a suite sees no DESK_* it did not set, but CI's DESK_REQUIRE_SHELLCHECK and
-# DESK_REQUIRE_PLAYWRIGHT, and no database URL.
-CI_ENV="DESK_REQUIRE_PLAYWRIGHT=1
+# AC2: a suite sees no DESK_* it did not set, but CI's DESK_REQUIRE_* switches, and no database URL.
+CI_ENV="DESK_REQUIRE_CFN_LINT=1
+DESK_REQUIRE_PLAYWRIGHT=1
 DESK_REQUIRE_SHELLCHECK=1"
 : > "$PROBE_OUT"
 out=$(bash "$R/tests/run.sh" test_probe.sh 2>&1); rc=$?
 check "run.sh with the probe suite passes" '[ $rc -eq 0 ]'
 out=$(cat "$PROBE_OUT")
-check "the suite sees CI's two DESK_REQUIRE_* switches and nothing else" '[ "$out" = "$CI_ENV" ]'
+check "the suite sees CI's three DESK_REQUIRE_* switches and nothing else" '[ "$out" = "$CI_ENV" ]'
 
 # A suite sees none of the caller's AUTOPILOT_*, only suite_env.sh's three switches, off, and its
 # every-pass base sync.
@@ -69,23 +69,26 @@ check "the suite sees no AUTOPILOT_TASK, only suite_env.sh's AUTOPILOT_* switche
 # An autopilot worker's run (DESK_AUTOPILOT_WORKER=1) gets CI's two DESK_REQUIRE_* switches
 # though it set neither, so test_lint.sh, test_stitch.mjs and test_design.mjs fail without shellcheck or
 # desk's Playwright; a hand run sets neither, so they skip as before. Neither sees DESK_AUTOPILOT_WORKER.
+# Neither gets DESK_REQUIRE_CFN_LINT: test_github_relay.mjs is never attested locally, so CI runs its cfn-lint.
+WORKER_ENV="DESK_REQUIRE_PLAYWRIGHT=1
+DESK_REQUIRE_SHELLCHECK=1"
 : > "$PROBE_OUT"
-out=$(env -u DESK_REQUIRE_SHELLCHECK -u DESK_REQUIRE_PLAYWRIGHT DESK_AUTOPILOT_WORKER=1 bash "$R/tests/run.sh" test_probe.sh 2>&1); rc=$?
+out=$(env -u DESK_REQUIRE_SHELLCHECK -u DESK_REQUIRE_PLAYWRIGHT -u DESK_REQUIRE_CFN_LINT DESK_AUTOPILOT_WORKER=1 bash "$R/tests/run.sh" test_probe.sh 2>&1); rc=$?
 check "DS-1363 a worker's run with the probe suite passes" '[ $rc -eq 0 ]'
 out=$(cat "$PROBE_OUT")
-check "DS-1363 a worker's suite sees both DESK_REQUIRE_* switches on, and no DESK_AUTOPILOT_WORKER" '[ "$out" = "$CI_ENV" ]'
+check "DS-1363 a worker's suite sees both DESK_REQUIRE_* switches on, and no DESK_AUTOPILOT_WORKER" '[ "$out" = "$WORKER_ENV" ]'
 : > "$PROBE_OUT"
-out=$(cd "$R" && env -u DESK_REQUIRE_SHELLCHECK -u DESK_REQUIRE_PLAYWRIGHT DESK_AUTOPILOT_WORKER=1 bash tests/related.sh 2>&1); rc=$?
+out=$(cd "$R" && env -u DESK_REQUIRE_SHELLCHECK -u DESK_REQUIRE_PLAYWRIGHT -u DESK_REQUIRE_CFN_LINT DESK_AUTOPILOT_WORKER=1 bash tests/related.sh 2>&1); rc=$?
 check "DS-1363 a worker's related run passes" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "== test_probe.sh"'
 out=$(cat "$PROBE_OUT")
-check "DS-1363 a suite a worker's related run reaches sees both DESK_REQUIRE_* switches on" '[ "$out" = "$CI_ENV" ]'
+check "DS-1363 a suite a worker's related run reaches sees both DESK_REQUIRE_* switches on" '[ "$out" = "$WORKER_ENV" ]'
 echo stale > "$PROBE_OUT"
-out=$(env -u DESK_REQUIRE_SHELLCHECK -u DESK_REQUIRE_PLAYWRIGHT -u DESK_AUTOPILOT_WORKER bash "$R/tests/run.sh" test_probe.sh 2>&1); rc=$?
+out=$(env -u DESK_REQUIRE_SHELLCHECK -u DESK_REQUIRE_PLAYWRIGHT -u DESK_REQUIRE_CFN_LINT -u DESK_AUTOPILOT_WORKER bash "$R/tests/run.sh" test_probe.sh 2>&1); rc=$?
 check "DS-1363 a hand run with the probe suite passes" '[ $rc -eq 0 ]'
 out=$(cat "$PROBE_OUT")
 check "DS-1363 a hand run's suite sees no DESK_REQUIRE_* switch" '[ -z "$out" ]'
 echo stale > "$PROBE_OUT"
-out=$(env -u DESK_REQUIRE_SHELLCHECK -u DESK_REQUIRE_PLAYWRIGHT DESK_AUTOPILOT_WORKER=0 bash "$R/tests/run.sh" test_probe.sh 2>&1); rc=$?
+out=$(env -u DESK_REQUIRE_SHELLCHECK -u DESK_REQUIRE_PLAYWRIGHT -u DESK_REQUIRE_CFN_LINT DESK_AUTOPILOT_WORKER=0 bash "$R/tests/run.sh" test_probe.sh 2>&1); rc=$?
 out=$(cat "$PROBE_OUT")
 check "DS-1363 DESK_AUTOPILOT_WORKER other than 1 is a hand run" '[ $rc -eq 0 ] && [ -z "$out" ]'
 
