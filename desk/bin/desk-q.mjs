@@ -249,6 +249,10 @@ import {
   profileOf,
 } from './desk-q-profile.mjs';
 import {
+  newerRelease,
+  restartControl,
+} from './desk-q-restart.mjs';
+import {
   admitRun,
   deskEnvLogins,
   deskEnvRun,
@@ -257,7 +261,7 @@ import {
   needsYouRun,
   queueRunBg,
   rebuildLevers,
-  restartInstalled,
+  takeResume,
 } from './desk-q-run.mjs';
 import { changedHere } from './desk-q-seen.mjs';
 import { serverModel } from './desk-q-server.mjs';
@@ -285,10 +289,6 @@ import {
 } from './desk-q-ticket-acts.mjs';
 import { schedulerFresh } from './desk-ui-probes.mjs';
 import * as Full from './full-use.mjs';
-import {
-  currentRelease,
-  readInstalled,
-} from './installed.mjs';
 import {
   pageState,
   serveLevers,
@@ -399,12 +399,7 @@ function jiraUrlFor(slug, key) {
 // release folder, has none and never reads as old.
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const startedRelease = (bin = HERE) => { const dir = releaseDirOf(bin); return dir ? basename(dir) : null; };
-// The installed commit (else the installed folder's name) while ~/.claude/desk resolves to another
-// release folder than `started`, else null.
-export function newerRelease(started) {
-  const now = started ? currentRelease() : null;
-  return now && now !== started ? (readInstalled()?.commit ?? now) : null;
-}
+export { newerRelease };
 // The account check is rerun this often while Usage is shown, and while a login is being added, this
 // often whatever is shown, so a sign-in shows well within a minute.
 const CHECK_EVERY_MS = 60_000;
@@ -499,9 +494,9 @@ export { addWrite };
 // The full-screen view is a place (every repo, a repo, an epic, a ticket) and, for every place but a
 // ticket, a view of it: Queue, Timeline, By day or Epics. Tab, 1–4, w and a click on the tab line change the view
 // and keep the place; Enter, Esc and a click on the breadcrumb change the place and keep the view.
-// ↑↓ select, : takes a command, q quits, and R, while desk is installed at another release than the one
-// it started on, starts it again on that one. Redraws every REFRESH_MS, rereading the queues when their
-// files changed (stateStamp) or REREAD_MS has passed, keeping the selection on the same repo or ticket.
+// ↑↓ select, : takes a command, q quits, and R or an idle moment, while desk is installed at another release than
+// the one it started on, starts it again on that one where it can (desk-q-restart.mjs), opening on `resume`. Redraws every REFRESH_MS, rereading
+// the queues when their files changed (stateStamp) or REREAD_MS has passed, keeping the selection on the same repo or ticket.
 export function interactive({
   input = process.stdin, output = process.stdout, start = { kind: 'overview', all: false },
   opener = systemOpener, exit = (c) => process.exit(c), refreshMs = REFRESH_MS, clock = Date.now,
@@ -509,7 +504,7 @@ export function interactive({
   addCheckMs = ADD_CHECK_MS, subscriptionWith = deskEnvSubscription, leversWith = rebuildLevers, needsYouWith = needsYouRun, word = null,
   served = null, serverWith = serverModel, serverProbes = schedulerFresh,
   queueWith = queueRunBg, admitWith = admitRun,
-  restart = () => restartInstalled(process.argv.slice(2)), goKeyWith = EP.checkGoKey, tokenPassKeyWith = EP.checkTokenPassKey, keysCheck = keysBroken,
+  restart, restartCheck, idleMs, startArgs = [], resume = null, goKeyWith = EP.checkGoKey, tokenPassKeyWith = EP.checkTokenPassKey, keysCheck = keysBroken,
   leversServe = opener === systemOpener && process.env.TERM_PROGRAM === 'vscode' ? serveLevers : null,
   holdsReads = false, entered = false, frameKey = null,
 } = {}) {
@@ -1808,7 +1803,7 @@ export function interactive({
     }
   }
   function onData(chunk) {
-    clearTimeout(flush);
+    clearTimeout(flush); restarts.input();
     let s = partial + String(chunk);
     const cutAt = s.search(/\x1b(\[(<[\d;]*)?)?$/);
     partial = cutAt >= 0 ? s.slice(cutAt) : '';
@@ -1986,7 +1981,7 @@ export function interactive({
     else if (key.name === 'escape') back();
     else if (str === 'q') return finish(0);
     // R, not r, restarts: r is Usage's reviews key, and a restart is rare and announced by its banner.
-    else if (str === 'R' && newer) return finish(0, () => restart());
+    else if (str === 'R' && newer) restarts.now(newer);
     else if (str === ':') { cmd = ''; msg = ''; return frame(); }
     else if (str === '?') { helpWas = { sel, selId, scroll }; help = true; scroll = 0; msg = ''; }
     else if (str === 'a' && view.kind === 'overview' && tab === 'queue') view = { ...view, all: !view.all };
@@ -2051,6 +2046,10 @@ export function interactive({
 
   goPlace(start);
   home0 = view; tab0 = tab;
+  if (resume?.view) { ({ view, sel = 0, selId = null, scroll = null, checkin = false, zoom = 'auto', details = false } = resume); tab = VIEWS.some(([id]) => id === resume.tab) ? resume.tab : tab; stack.splice(0, stack.length, ...(resume.stack ?? [])); unfold = new Set(resume.unfold ?? []); keepTab(); }
+  const restarts = restartControl({ clock, idleMs, check: restartCheck, restart, args: startArgs, failed: resume?.failed, leave: (then) => finish(0, then), say: (m) => { msg = m; draw(false); }, done: () => done,
+    busy: () => !!(help || cmd != null || ask || picking || adding || drop || menu || fb.order || resolving || acting || admitting || saving || leversBusy || goChecking),
+    state: () => ({ view, stack: [...stack], tab, sel, selId, scroll, checkin, zoom, details, unfold: [...unfold] }) }); msg = restarts.note ?? msg;
   // A sequence cut short reaches readline only once onData has waited PARTIAL_MS for the rest of it,
   // so readline waits no longer than that again before taking what it has.
   emitKeypressEvents(keys, { escapeCodeTimeout: PARTIAL_MS });
@@ -2094,6 +2093,7 @@ export function interactive({
     }));
   };
   timer = setInterval(() => {
+    restarts.tick(newer);
     if (servedAt != null && scope == null) servedTick();
     else fileTick();
   }, refreshMs);
@@ -2239,7 +2239,7 @@ export async function main(argv = process.argv.slice(2), { early = null, saved =
       // The screen's first load, its own reload and its first draw are one build (build-memo.mjs).
       ui = oneBuild(() => {
         const start = target(served?.repos ?? loadOrRefuse(Date.now(), word), argv);
-        return start && !isCommand(start) ? interactive({ start, word, served, holdsReads: true, entered, frameKey: key }) : null;
+        return start && !isCommand(start) ? interactive({ start, word, served, holdsReads: true, entered, frameKey: key, startArgs: argv, resume: takeResume() }) : null;
       });
       if (!ui) releaseReads();
     }
