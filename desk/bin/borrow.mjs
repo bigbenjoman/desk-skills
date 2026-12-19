@@ -640,7 +640,10 @@ export async function takeSlotLocks({ slug = null, dir = E.lockDir(), waitMs = 1
   const until = Date.now() + waitMs;
   const repo = slug ? await takeBorrowLock({ dir, name: repoLockName(slug), waitMs, pollMs, pid }) : { ok: true, release: () => {} };
   if (!repo.ok) return { ok: false, why: String(repo.why).replace('the borrow lock is held', "the repo's borrow lock is held") };
-  const machine = await takeBorrowLock({ dir, waitMs: Math.max(0, until - Date.now()), pollMs, pid });
+  const machine = await takeBorrowLock({ dir, waitMs: Math.max(0, until - Date.now()), pollMs, pid, what: slug ? () => {
+    const batch = E.batchName();
+    return `${repoName(String(slug))}'s pass (${batch ? `batch ${batch}` : 'the standing batch'}), holding it since ${new Date().toISOString()}`;
+  } : null });
   if (!machine.ok) { repo.release(); return { ok: false, why: machine.why }; }
   let machineHeld = true, clear = null, done = false;
   const letGo = () => { if (machineHeld) { machineHeld = false; machine.release(); } };
@@ -669,16 +672,18 @@ export async function takeSlotLocks({ slug = null, dir = E.lockDir(), waitMs = 1
 }
 
 // One lock shared by every repo, around counting the free slots and starting workers into them: a
-// directory under DESK_LOCK_DIR, because creating one is atomic, with the holder's pid inside. A
-// holder that has exited never lets go, so its lock is cleared; one with no pid yet is between its
-// mkdir and its write, unless it has sat that way for a minute. It waits at most `waitMs`; a pass
-// that cannot take it counts nothing that pass. -> { ok: true, release } | { ok: false, why }
-export async function takeBorrowLock({ dir = E.lockDir(), name = 'desk-borrow.lock.d', waitMs = 120000, pollMs = 250, pid = process.pid } = {}) {
+// directory under DESK_LOCK_DIR, because creating one is atomic, with the holder's pid inside, and
+// `what` it is doing where given, which a taker that gives up names. A holder that has exited never
+// lets go, so its lock is cleared; one with no pid yet is between its mkdir and its write, unless it
+// has sat that way for a minute. It waits at most `waitMs`; a pass that cannot take it counts
+// nothing that pass. -> { ok: true, release } | { ok: false, why }
+export async function takeBorrowLock({ dir = E.lockDir(), name = 'desk-borrow.lock.d', waitMs = 120000, pollMs = 250, pid = process.pid, what = null } = {}) {
   const until = Date.now() + waitMs;
   for (;;) {
-    const r = tryBorrowLock({ dir, name, pid });
+    const r = tryBorrowLock({ dir, name, pid, what });
     if (r.ok || !r.held) return r.ok ? r : { ok: false, why: r.why };
-    if (Date.now() >= until) return { ok: false, why: `the borrow lock is held by pid ${r.holder ?? '?'} (waited ${Math.round(waitMs / 1000)}s)` };
+    const waited = `waited ${Math.round(waitMs / 1000)}s`;
+    if (Date.now() >= until) return { ok: false, why: `the borrow lock is held by ${r.what ? `${r.what} (pid ${r.holder ?? '?'}; ${waited})` : `pid ${r.holder ?? '?'} (${waited})`}` };
     // eslint-disable-next-line no-await-in-loop
     await new Promise((res) => { setTimeout(res, pollMs); });
   }
@@ -686,10 +691,11 @@ export async function takeBorrowLock({ dir = E.lockDir(), name = 'desk-borrow.lo
 
 // One try at that lock, with no wait, for a caller that cannot await (usage-probe.mjs probeShared).
 // A stale holder is cleared as takeBorrowLock clears it.
-//   -> { ok: true, release } | { ok: false, held: true, holder } | { ok: false, why }
-export function tryBorrowLock({ dir = E.lockDir(), name = 'desk-borrow.lock.d', pid = process.pid } = {}) {
+//   -> { ok: true, release } | { ok: false, held: true, holder, what } | { ok: false, why }
+export function tryBorrowLock({ dir = E.lockDir(), name = 'desk-borrow.lock.d', pid = process.pid, what = null } = {}) {
   const path = join(dir, name);
   const holder = () => { try { return Number(readFileSync(join(path, 'pid'), 'utf8').trim()) || null; } catch { return null; } };
+  const doing = () => { try { return readFileSync(join(path, 'what'), 'utf8').trim() || null; } catch { return null; } };
   const stale = () => { const p = holder(); try { return p ? !holds(p, pidFileMs(path)) : Date.now() - statSync(path).mtimeMs > 60000; } catch { return false; } };
   // Takers that all saw the same stale lock must not each remove "the lock", or a slower one removes
   // the lock a faster one has just taken. So clearing takes its own lock and looks again under it
@@ -708,12 +714,13 @@ export function tryBorrowLock({ dir = E.lockDir(), name = 'desk-borrow.lock.d', 
     try {
       mkdirSync(path);
       writeFileSync(join(path, 'pid'), String(pid));
+      if (what) { try { writeFileSync(join(path, 'what'), typeof what === 'function' ? what() : what); } catch { /* the holder goes unnamed */ } }
       const release = () => { if (holder() === pid) rmSync(path, { recursive: true, force: true }); };
       return { ok: true, release };
     } catch (e) {
       if (e.code !== 'EEXIST') return { ok: false, why: `the borrow lock ${path} cannot be made (${e.code ?? e.message})` };
     }
     if (stale() && clearStale()) continue;
-    return { ok: false, held: true, holder: holder() };
+    return { ok: false, held: true, holder: holder(), what: doing() };
   }
 }
