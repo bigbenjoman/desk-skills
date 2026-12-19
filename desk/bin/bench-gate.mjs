@@ -11,12 +11,14 @@
 //
 // A model that has passed is still drawn only while its allowance has room: on OpenCode Go, the
 // bench's own ledger of the model's allowance against its monthly limit in the report's plan table,
-// under the machine's cap and reserve (bench-quota.mjs goGate). A provider with no guard desk can read
-// is never drawn.
-import { GO, accountFor, armVendor, benchLines, goGate, goLimit, goUse, ledgerPath, metered, quotaSettings, readLedger } from './bench-quota.mjs';
+// under the machine's cap and reserve (bench-quota.mjs goGate); on Vercel Token Pass, the credit Vercel
+// reports, read with the bench's key, over the reserve (token-pass-usage.mjs creditWhy). A provider with
+// no guard desk can read is never drawn.
+import { GO, TOKEN_PASS, accountFor, armVendor, benchLines, goGate, goLimit, goUse, ledgerPath, metered, quotaSettings, readLedger, readTokenPassCredit } from './bench-quota.mjs';
 import { chooseBaseline, loadPlans, money as gbp, resultsPath } from './bench-report.mjs';
-import { readResults } from './usage-files.mjs';
+import { benchKeyFile, readResults } from './usage-files.mjs';
 import { splitModel } from './endpoint-subscriptions.mjs';
+import { creditWhy } from './token-pass-usage.mjs';
 
 const lower = (s) => String(s ?? '').toLowerCase();
 const pct = (x) => `${Math.round(x * 100)}%`;
@@ -77,10 +79,18 @@ export function allowanceWhy(model, standing, opts) {
   return allowanceCheck(model, standing, opts)?.why ?? null;
 }
 
-// The same check, saying whether the allowance is full or could not be read.  -> null | { why, unreadable }
-export function allowanceCheck(model, standing, { ledger = ledgerPath(), settings = null, plansOf = loadPlans, env = process.env, now = Date.now() } = {}) {
+// The same check, saying whether the allowance is full or could not be read. A Token Pass model's
+// credit is read by `credit` (bench-quota.mjs readTokenPassCredit) with the key in `tokenPassKey`.
+//   -> null | { why, unreadable }
+export function allowanceCheck(model, standing, { ledger = ledgerPath(), settings = null, plansOf = loadPlans, env = process.env, now = Date.now(),
+  credit = readTokenPassCredit, tokenPassKey = benchKeyFile(TOKEN_PASS) } = {}) {
   const cannot = (why) => ({ why, unreadable: true });
   const vendor = armVendor({ model });
+  if (vendor === TOKEN_PASS) {
+    const c = credit(tokenPassKey);
+    const why = creditWhy(c);
+    return why ? { why, ...(c.state !== 'accepted' || c.credit.remaining == null ? { unreadable: true } : {}) } : null;
+  }
   if (vendor !== GO) return cannot(`${vendor} has no allowance guard desk can read`);
   let s = settings;
   try { s ??= quotaSettings(); } catch (e) { return cannot(e.message); }

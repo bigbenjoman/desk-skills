@@ -122,13 +122,21 @@ OpenCode console, or an upper bound: the monthly `percent` from Go's usage meter
 paid period the run ran in resets (the meter's `monthly.resetsAt`), so it counts all use of the plan
 that period, the run's included; after that reset the meter no longer holds the run, so use the
 console's figure or the model's whole monthly limit. A run whose bench is still running is refused,
-and a run that never finished still counts from its start. Never delete the run's line by hand. An arm on any other `<provider>/<model>` has no
+and a run that never finished still counts from its start. Never delete the run's line by hand.
+
+An arm on a Vercel Token Pass model (`vercel-token-pass/<model>`) is guarded by the credit Vercel
+reports, read with the arm's key (its providers file entry's `key_file`) before each run: the run
+starts only with at least $5 of credit left, the same reserve a worker's start needs, and the start
+line says the dollars left (`quota: Vercel Token Pass: $40.00 left of $150.00, resets 2027-01-17`).
+Under the reserve, the bench stops naming the amount left and the reset date; where the credit cannot
+be read, or Vercel answers that it cannot read the balance now, it stops saying so. The credit is
+read again after each run, and the ledger line keeps both readings and the dollars it fell by
+(`usd`). The credit is the team's, so it counts all use of the Token Pass, not the bench's alone.
+
+An arm on any other `<provider>/<model>` has no
 meter and no ledger, so it is refused unless the machine profile gives that provider a run limit,
 the most runs a week the bench may start on it: `desk-env machine set bench-run-limit-<provider>=<runs>`.
-That includes a Vercel Token Pass model (`vercel-token-pass/<model>`): Vercel reports a Token Pass
-subscription's credit (`desk-env subscription list`, the quota snapshot), but the bench guard does not
-read it yet.
-Either kind of arm also needs a runner that sends its runs to that provider, and a Go one that records
+Every arm on a `<provider>/<model>`, Go and Token Pass included, also needs a runner that sends its runs to that provider, and a Go one that records
 each response's allowance. An `--arm` from the command line has one only as an endpoint arm (below);
 otherwise it would run on claude, so the bench refuses it.
 
@@ -289,7 +297,8 @@ when the model ran the same tasks as the baseline arm, its £ per accepted task 
 baseline arm's and its pass rate is no lower. A figure missing on either side is not a pass. Until then no ticket draws the value, and the levers page lists it as waiting on the bench.
 Once it has passed, it is drawn only while its allowance guard has room: on OpenCode Go, the guard
 is the bench's own allowance ledger against the plan table's monthly limit, under the same cap and
-reserve. A ticket that would draw it while that window is spent runs on the baseline instead, and
+reserve; on Vercel Token Pass, it is the credit Vercel reports, read with the providers file's
+`vercel-token-pass` key, over the $5 reserve. A ticket that would draw it while that window is spent runs on the baseline instead, and
 its assign record says why. The levers page's bench panel shows the newest reports, each model with
 its £ per accepted task, pass rate and blind score.
 

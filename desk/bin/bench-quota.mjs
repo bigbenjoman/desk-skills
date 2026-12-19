@@ -16,6 +16,8 @@
 // `after` and `points` null) and again once it ends; the last line for a run's id stands.
 //
 // OpenCode Go has no meter: the guard keeps the bench's own allowance ledger per model instead (below).
+// Vercel Token Pass reports its credit, which the guard reads with the arm's key before each run and
+// refuses under the reserve (token-pass-usage.mjs creditWhy).
 // Any other provider with neither is refused unless the machine profile gives it a run limit.
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -28,7 +30,8 @@ import { loginProbeLog, probeNow, readLoginUsage, usageDir } from './usage-probe
 import { loginOf } from './claude-logins.mjs';
 import { cutText } from './cut-text.mjs';
 import { GO, KIND_LABEL, defaultLogin, isGoModel, loginAccount, login as makeLogin } from './logins.mjs';
-import { splitModel } from './endpoint-subscriptions.mjs';
+import { VERCEL_TOKEN_PASS, splitModel } from './endpoint-subscriptions.mjs';
+import { checkText, creditJson, creditWhy } from './token-pass-usage.mjs';
 import { readCodexUsage } from './codex-usage.mjs';
 import { planFor } from './bench-report.mjs';
 import { alive } from './dir-lock.mjs';
@@ -66,6 +69,7 @@ export function settingsLine(s) {
 // Which vendor's allowance an arm spends: the provider a `<provider>/<model>` id names before its first
 // slash (GO for OpenCode Go), Codex for a GPT or Codex model, Claude otherwise.
 export { GO };
+export const TOKEN_PASS = VERCEL_TOKEN_PASS.kind;
 export function armVendor(arm) {
   const { provider, model } = splitModel(arm?.model ?? '');
   return provider ?? (/^(gpt-|codex)/i.test(model) ? 'codex' : 'claude');
@@ -74,13 +78,15 @@ export function armVendor(arm) {
 export const metered = (vendor) => vendor === 'claude' || vendor === 'codex';
 
 // The account a run spends: the Claude login its environment points at, the signed-in Codex login, one
-// OpenCode Go model's allowance (Go limits each model on its own), or another provider as a whole.
+// OpenCode Go model's allowance (Go limits each model on its own), Vercel Token Pass's credit (one for
+// every model it serves), or another provider as a whole.
 // `account` is the account a Claude or Codex reading belongs to (logins.mjs loginAccount): the lower-cased
 // email the login is signed in to, or the login marked account unknown; two logins on one account share
 // it, and a run's quota record carries it as `onAccount`. `key` stays the login, as the ledger records it.
 //   -> { vendor, label, login, key, account, name } (an OpenCode Go account: { vendor, label, model, key, name })
 export function accountFor(vendor, env = process.env, arm = null) {
   if (vendor === GO) return { vendor, label: KIND_LABEL[GO], model: arm?.model ?? null, key: `${GO}:${arm?.model}`, name: `${KIND_LABEL[GO]} model ${arm?.model}` };
+  if (vendor === TOKEN_PASS) return { vendor, label: VERCEL_TOKEN_PASS.label, key: TOKEN_PASS, name: VERCEL_TOKEN_PASS.label };
   if (!metered(vendor)) return { vendor, label: vendor, key: vendor, name: `provider ${vendor}` };
   const l = vendor === 'codex'
     ? (env.CODEX_HOME ? makeLogin({ tool: 'codex', name: basename(resolve(env.CODEX_HOME)), folder: env.CODEX_HOME, rule: null, source: 'env' }) : defaultLogin('codex'))
@@ -266,10 +272,12 @@ export const pointsLine = (account, used, settings, reading) =>
 // line. `fields` sit in that line after the account's name. An OpenCode Go run needs the plan table
 // (`plans`, as bench-report.mjs's loadPlans returns it) and its `arm`. `next` is the points a metered
 // run is expected to take (gateGuard); a stop on a metered account names its `guard`.
+// A Token Pass run's credit is read with its arm's key by `credit` (readTokenPassCredit).
 //   -> { line, why, guard? } | { line, before, entry }
-export function startRun({ account, settings, ledger = ledgerPath(), env = process.env, id, fields = {}, plans, arm, now = Date.now(), next = 0, meter = readGoMeter }) {
+export function startRun({ account, settings, ledger = ledgerPath(), env = process.env, id, fields = {}, plans, arm, now = Date.now(), next = 0, meter = readGoMeter, credit = readTokenPassCredit }) {
   if (!metered(account.vendor) && typeof arm?.runner !== 'function') return { line: `quota: ${account.name}: no runner`, why: noRunner(account) };
   if (account.vendor === GO) return goStart({ account, settings, ledger, id, fields, plans, arm, now, meter });
+  if (account.vendor === TOKEN_PASS) return tokenPassStart({ account, ledger, id, fields, arm, now, credit });
   if (!metered(account.vendor)) return limitStart({ account, ledger, id, fields, now });
   const closes = goneOpen(readLedger(ledger), account, now);
   const before = readWeekly(account, { env });
@@ -286,8 +294,9 @@ export function startRun({ account, settings, ledger = ledgerPath(), env = proce
 // After one run: reads the account again and records the run's points. `label` names the run in the
 // stop an unreadable reading makes. An OpenCode Go run's points come from its `result`'s
 // opencode_allowance instead, or from Go's usage meter (`meter`) where those cannot say.  -> { quota, line } | { quota, stop }
-export function endRun({ account, settings, ledger = ledgerPath(), env = process.env, before, entry, label, result, now = Date.now(), meter = readGoMeter }) {
+export function endRun({ account, settings, ledger = ledgerPath(), env = process.env, before, entry, label, result, now = Date.now(), meter = readGoMeter, credit = readTokenPassCredit }) {
   if (account.vendor === GO) return goEnd({ account, settings, ledger, before, entry, label, result, now, meter });
+  if (account.vendor === TOKEN_PASS) return tokenPassEnd({ account, ledger, before, entry, now, credit });
   if (!metered(account.vendor)) {
     record({ ...entry, ended: new Date(now).toISOString() }, ledger);
     return { quota: { account: account.name, points: null, unmetered: true }, line: limitLine(account, entry.limit, runsThisWeek(readLedger(ledger), account, now)) };
@@ -517,6 +526,43 @@ export function settleGo({ ledger = ledgerPath(), run, usd: dollars, why = '', n
   const entry = { ...e, ended: e.ended ?? e.at, allowance: n, points: goShare(n, e.limit), settled };
   record(entry, ledger);
   return { entry };
+}
+
+// ---- Vercel Token Pass: the credit Vercel reports ------------------------------------------------
+// Read with the arm's key before each run, which may start only on a credit Vercel can read with at least
+// the reserve left (token-pass-usage.mjs creditWhy), and again after it, for what the run spent. The
+// credit is the team's, so it counts all use of the Token Pass, not the bench's alone.
+
+// One key check of the key in `keyFile` by token-pass-usage.mjs's `credit` command in a child process,
+// so the bench's synchronous run loop can wait on it.  -> checkTokenPassKey's result
+export function readTokenPassCredit(keyFile, { timeoutS = 30 } = {}) {
+  if (!keyFile) return { state: 'missing', why: 'no key file to read it with' };
+  const r = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), 'token-pass-usage.mjs'), 'credit', keyFile], { encoding: 'utf8', timeout: timeoutS * 1000 });
+  try { const c = JSON.parse(String(r.stdout).trim().split('\n').pop()); if (c?.state) return c; } catch { /* below */ }
+  return { state: 'error', why: `the credit read printed no result${r.error ? ` (${r.error.code ?? r.error.message})` : r.status ? ` (exit ${r.status})` : ''}` };
+}
+const tokenPassLine = (account, c) => `quota: ${account.name}: ${checkText(c)}`;
+
+function tokenPassStart({ account, ledger, id, fields, arm, now, credit }) {
+  const keyFile = arm?.endpoint?.keyFile ?? null;
+  const c = credit(keyFile);
+  const line = tokenPassLine(account, c);
+  const why = creditWhy(c);
+  if (why) return { line, why };
+  const entry = { id, account: account.key, name: account.name, model: arm?.model ?? null, ...fields, at: new Date(now).toISOString(), pid: process.pid, credit_before: creditJson(c) };
+  record(entry, ledger);
+  return { line, before: { keyFile, credit: c.credit }, entry };
+}
+
+// The dollars the credit fell by during the run, where both readings say and its month did not reset.
+// An after-reading that cannot say does not stop the bench: the next run's start reads the credit again.
+function tokenPassEnd({ account, ledger, before, entry, now, credit }) {
+  const c = credit(before.keyFile);
+  const after = c.state === 'accepted' ? c.credit : null;
+  const known = after && Number.isFinite(before.credit.remaining) && Number.isFinite(after.remaining) && after.resetsAt === before.credit.resetsAt;
+  const usd = known ? Math.round(Math.max(0, before.credit.remaining - after.remaining) * 100) / 100 : null;
+  record({ ...entry, ended: new Date(now).toISOString(), credit_after: creditJson(c), usd }, ledger);
+  return { quota: { account: account.name, points: null, usd, remaining_usd: after?.remaining ?? null }, line: tokenPassLine(account, c) };
 }
 
 // ---- a provider with no meter and no ledger: a run limit, or no run --------------------------------
