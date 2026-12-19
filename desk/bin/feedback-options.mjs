@@ -11,8 +11,16 @@
 //
 // The findings come from the last feedback try on the PR, which quotes each thread and the review body
 // whole; else from the stuck reason or the merge note. A review body is quoted, never named by its label.
-import { BODY_LABEL as LABEL, bodyQuote, cleanApprovalText, personFeedbackFix } from './fix-tries.mjs';
-import { ACCEPT_TEXT, HAND_END } from './accept-gaps.mjs';
+import {
+  ACCEPT_TEXT,
+  HAND_END,
+} from './accept-gaps.mjs';
+import {
+  BODY_LABEL as LABEL,
+  bodyQuote,
+  cleanApprovalText,
+  personFeedbackFix,
+} from './fix-tries.mjs';
 
 const one = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 // A GitHub login: letters, digits and single hyphens, at most 39 characters.
