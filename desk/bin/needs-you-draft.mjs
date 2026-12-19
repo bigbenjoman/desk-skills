@@ -1,12 +1,13 @@
-// A draft's review as GitHub has it now, for needs-you's item on it (DS-1782). The pass records why a
-// draft is held when it reads the PR (undraft.mjs verdictAt), and that record can outlive the review it
-// read: a verdict it found off the head may since have been posted at the head. So before wording a
-// draft held on an off-head verdict, needs-you reads the newest verdict again: at the head and not clean,
-// the item names its findings and offers a worker to fix them, never another review; still off the head,
-// it names both commits.
-import { repoVerdictLogins } from './desk-env.mjs';
+// A draft's review as GitHub has it now, for needs-you's item on it. The pass records why a draft is held
+// when it reads the PR (undraft.mjs verdictAt), and that record can outlive the review it read: a verdict
+// it found off the head may since have been posted at the head. So before wording a draft held on an
+// off-head verdict, needs-you reads the review again, as the pass does: at the head and not clean, the item
+// names what it found and offers a worker to fix it, never another review; still off the head, it names
+// both commits.
+import { repoConfigValue, repoVerdictLogins } from './desk-env.mjs';
 import { verdictReviewAt } from './fix-tries.mjs';
-import { latestReview } from './undraft.mjs';
+import { andList } from './needs-you-contract.mjs';
+import { DESK_REVIEW_CLEAN, verdictAtHead } from './undraft.mjs';
 
 // A draft's review, read from GitHub: the latest of desk's own reviews whose verdict is the one its
 // undraft record names (`verdict at <sha>`). null when there are no reads, or the PR or that review
@@ -19,25 +20,31 @@ export function draftReviewOf(r, t, reads) {
   return verdictReviewAt(v?.reviews, logins, at);
 }
 
-// The undraft reasons for a verdict read off the head (undraft.mjs verdictAt and plainVerdictAt): the
-// verdict's commit, then the head's.
+// The undraft reasons for a review read off the head (undraft.mjs verdictAt and plainVerdictAt): the
+// review's commit, then the head's.
 const OFF_HEAD = /\b(?:review verdict|latest review) is for ([0-9a-f]{7,40}|an unknown commit), not the head ([0-9a-f]{7,40}|\?)/;
-// The verdict counts that leave a draft not clean, in the order they are named.
-const LEFT = ['p0', 'p1', 'p2', 'gaps', 'deferred'];
-const short = (sha) => (/^[0-9a-f]{7,40}$/.test(sha) ? sha.slice(0, 7) : sha);
+const HEX = /^[0-9a-f]{7,40}$/;
 
-// The newest of desk's own verdicts on ticket t's PR and the PR's head, read from GitHub: { sha, head,
-// at (the verdict is for the head), left ([count, n] for each count above 0) }. null with no reads, PR or
-// verdict logins, or where the head or a verdict cannot be read.
+// Ticket t's PR as the pass reads its review (undraft.mjs verdictAtHead, against the repo's Clean review
+// verdict row): { at, head, sha, clean, left, why }. `at`: the review is for the head; `left`: [count, n]
+// for each count that keeps it from clean; `why`: the pass's reason where it names no counts. null with
+// no reads, PR or verdict logins, where the PR cannot be read, or where no review is posted.
 function readNow(r, t, reads) {
   const logins = repoVerdictLogins(r.slug);
   if (!reads || t?.result?.pr == null || !logins) return null;
-  let v = null;
-  try { v = reads.pr(r, t.result.pr, ',reviews')?.v; } catch { return null; }
-  const head = String(v?.headRefOid ?? '');
-  const verdict = latestReview(v?.reviews, logins)?.verdict;
-  if (!head || !verdict?.sha) return null;
-  return { sha: verdict.sha, head, at: head.startsWith(verdict.sha), left: LEFT.map((k) => [k, Number(verdict[k] ?? 0)]).filter(([, n]) => n > 0) };
+  let pr = null;
+  try { pr = reads.pr(r, t.result.pr, ',reviews')?.v; } catch { return null; }
+  const head = String(pr?.headRefOid ?? '');
+  if (!head) return null;
+  const row = String(repoConfigValue(r.slug, 'clean-verdict') ?? '').trim();
+  const { v } = verdictAtHead(pr.reviews, logins, head, /^(todo|none)?$/i.test(row) ? DESK_REVIEW_CLEAN : row);
+  if (v.clean) return { at: true, head, clean: true, left: [] };
+  if (v.settle) {
+    const left = (/not clean \(([^)]*)\)/.exec(v.why)?.[1] ?? '').split(/\s+/).map((p) => p.split('=')).map(([k, n]) => [k, Number(n)]).filter(([, n]) => n > 0);
+    return { at: true, head, clean: false, left, why: v.why };
+  }
+  const m = OFF_HEAD.exec(String(v.why ?? ''));
+  return m ? { at: false, sha: m[1], head, clean: false, left: [] } : null;
 }
 // One read per ticket record and reads: the item's need and its actions both ask, and an item built
 // without reads (listed before the reads are given) must not stand in for one built with them.
@@ -51,45 +58,55 @@ const readOnce = (r, t, reads) => {
   return now;
 };
 
-// Ticket t's draft held, by its undraft record `u`, on a verdict read off its head, as GitHub has it
-// now ({ sha, head, at, left }, readNow), or as the record has it (`at` false) where GitHub cannot be
-// read. null for a draft held on anything else.
+// Ticket t's draft held, by its undraft record `u`, on a review read off its head, as GitHub has it now
+// (readNow), or as the record has it where GitHub cannot be read. null for a draft held on anything else.
 export function offHeadNow(r, t, u, reads) {
   const m = OFF_HEAD.exec(String(u?.why ?? ''));
   if (!m) return null;
-  return readOnce(r, t, reads) ?? { sha: m[1], head: m[2], at: false, left: [] };
+  return readOnce(r, t, reads) ?? { at: false, sha: m[1], head: m[2], clean: false, left: [] };
 }
 
-// What the dirty verdict found, as `1 P0 and 2 P1 findings and 1 requirement gap`, and whether it
-// names findings a worker fixes (P0 to P2) rather than gaps or deferrals only the person settles.
+// The words for each count a verdict leaves, one and many.
+const WORDS = { gaps: ['requirement gap', 'requirement gaps'], deferred: ['deferred item', 'deferred items'],
+  unrefuted: ['finding no second reviewer has checked', 'findings no second reviewer has checked'],
+  partial: ['part of the review that did not run', 'parts of the review that did not run'] };
+// What a review at the head left, as `1 P0 and 2 P1 findings and 1 requirement gap`, and its kind: `fix`
+// for P0 to P2 findings a worker fixes, `settle` for gaps or deferrals the person says how to settle, and
+// `review` for a review that did not finish (unrefuted or partial alone), which only another review clears.
+// Unrefuted findings are counted among the P findings already, so they are named only without them.
 function foundWords(left) {
-  const found = left.filter(([k]) => /^p\d$/.test(k)).map(([k, n]) => `${n} ${k.toUpperCase()}`);
-  const total = left.filter(([k]) => /^p\d$/.test(k)).reduce((s, [, n]) => s + n, 0);
-  const and = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`);
-  const count = (k, one, many) => left.filter(([x]) => x === k).map(([, n]) => `${n} ${n === 1 ? one : many}`);
-  const what = and([...(found.length ? [`${and(found)} finding${total === 1 ? '' : 's'}`] : []),
-    ...count('gaps', 'requirement gap', 'requirement gaps'), ...count('deferred', 'deferred item', 'deferred items')]);
-  return { what, fixes: total > 0, it: total + left.filter(([k]) => !/^p\d$/.test(k)).reduce((s, [, n]) => s + n, 0) === 1 ? 'it' : 'them' };
+  const ps = left.filter(([k]) => /^p\d$/.test(k)), total = ps.reduce((s, [, n]) => s + n, 0);
+  const rest = left.filter(([k]) => WORDS[k] && !(k === 'unrefuted' && total));
+  const what = andList([...(ps.length ? [`${andList(ps.map(([k, n]) => `${n} ${k.toUpperCase()}`))} finding${total === 1 ? '' : 's'}`] : []),
+    ...rest.map(([k, n]) => `${n} ${WORDS[k][n === 1 ? 0 : 1]}`)]);
+  const count = total + rest.reduce((s, [, n]) => s + n, 0);
+  const kind = total ? 'fix' : rest.some(([k]) => k === 'gaps' || k === 'deferred') ? 'settle' : what ? 'review' : 'settle';
+  return { what: what || 'items its review does not read as clean', kind, it: count === 1 ? 'it' : 'them' };
 }
+const gone = (it) => `the review of its new head then says whether ${it === 'it' ? 'it is' : 'they are'} gone`;
 
 // The need for a draft offHeadNow read (`now`; null gives null), n being `PR #<n>`. `step()` is what to
-// do while its verdict is still off the head, the pass's recorded action in the person's words. Only
-// that off-head need names commits, both of them (DS-1782 AC2); every other PR item names none (DS-378).
+// do while its review is still off the head, the pass's recorded action in the person's words. Only that
+// off-head need names commits, both of them; every other PR item names none.
 export function offHeadNeed(n, now, step) {
   if (!now) return null;
-  if (!now.at) return `${n} is a draft, and its newest review is for commit ${short(now.sha)}, not its head ${short(now.head)}. ${step()}; the next pass then picks it up.`;
-  if (!now.left.length) return `${n} is a draft, and its review at its head is clean. Nothing is needed from you for it; the next pass takes it out of draft once nothing else holds it.`;
-  const { what, fixes, it } = foundWords(now.left);
-  const then = `the review of its new head then says whether ${it === 'it' ? 'it is' : 'they are'} gone, and the next pass takes it out of draft once that review is clean`;
-  return fixes
-    ? `${n} is a draft, and its code review at its head found ${what}. A worker on the PR can fix ${it}: send it back to one with resume, saying what to fix; ${then}.`
-    : `${n} is a draft, and its code review at its head left ${what}. Say how to settle ${it} with resume; a worker on the PR carries out your call, and ${then}.`;
+  if (!now.at) {
+    const of = HEX.test(now.sha) ? `commit ${now.sha.slice(0, 7)}` : 'a commit desk cannot read';
+    return `${n} is a draft, and its newest review is for ${of}, not its head${HEX.test(now.head) ? ` ${now.head.slice(0, 7)}` : ''}. ${step()}; the next pass then picks it up.`;
+  }
+  if (now.clean) return `${n} is a draft, and its review at its head is clean. Nothing is needed from you for it; the next pass takes it out of draft once nothing else holds it.`;
+  const { what, kind, it } = foundWords(now.left);
+  const then = `${gone(it)}, and the next pass takes it out of draft once that review is clean`;
+  if (kind === 'fix') return `${n} is a draft, and its code review at its head found ${what}. A worker on the PR can fix ${it}: send it back to one with resume, saying what to fix; ${then}.`;
+  if (kind === 'settle') return `${n} is a draft, and its code review at its head left ${what}. Say how to settle ${it} with resume; a worker on the PR carries out your call, and ${then}.`;
+  return `${n} is a draft, and its code review at its head did not finish: it left ${what}. ${step()}; the next pass then picks it up.`;
 }
 
-// The recommended action for such a draft whose verdict at its head is not clean: a worker on the PR,
-// sent with resume. null for any other draft, whose item keeps its own actions.
+// The recommended action for such a draft whose review at its head left findings or gaps: a worker on the
+// PR, sent with resume. null for any other draft, whose item keeps its own actions.
 export function offHeadResume(now) {
-  if (!now?.at || !now.left.length) return null;
-  const { what, fixes, it } = foundWords(now.left);
-  return ['resume', `its review at its head found ${what}, which ${fixes ? `a worker can fix: resume "<instruction>" sends ${it} to a worker on the PR` : `a worker carries out once you say how: resume "<instruction>" sends your call to a worker on the PR`}, and the review of its new head says whether ${it === 'it' ? 'it is' : 'they are'} gone`];
+  if (!now?.at || now.clean) return null;
+  const { what, kind, it } = foundWords(now.left);
+  if (kind === 'review') return null;
+  return ['resume', `its review at its head ${kind === 'fix' ? 'found' : 'left'} ${what}, which ${kind === 'fix' ? `a worker can fix: resume "<instruction>" sends ${it} to a worker on the PR` : `a worker carries out once you say how: resume "<instruction>" sends your call to a worker on the PR`}, and ${gone(it).replace(' then ', ' ')}`];
 }
