@@ -17,8 +17,8 @@ import {
   namedSuite,
 } from '../desk/bin/diagnose.mjs';
 import {
-  errorLinesIn,
   NO_FAILURE_MARKERS,
+  errorLinesIn,
   pathsIn,
   readError,
 } from '../desk/bin/evidence.mjs';
