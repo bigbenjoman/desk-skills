@@ -108,6 +108,7 @@ import { leverOnFor } from './lever-pin.mjs';
 import { sameHead } from './merge-log.mjs';
 import {
   leftOver,
+  plainLines,
   statesPhrase,
 } from './review-plain.mjs';
 import { stepFits } from './workflow-yaml.mjs';
@@ -2598,6 +2599,45 @@ export function bodyFeedback(body, clean = null) {
   return !(phrase && !Object.keys(pairs(phrase)).length && !/^(?:none|todo)\b/i.test(phrase)
     && statesPhrase(text, phrase) != null && !leftOver(text).length);
 }
+// Whether a review body lists nothing to fix: no count above 0 in its verdict marker or its counts written
+// out, and no P0 to P2 finding it lists (a PullBot body's open checklist items, else reviewFindings).
+function findingless(body) {
+  const text = String(body ?? '').trim();
+  const m = markerOf(text);
+  if (m && COUNTS.some((k) => k in m && m[k] !== 0)) return false;
+  return !Object.values(textCounts(text)).some((n) => n !== 0) && !openFindings(text, BODY_SEVS).length;
+}
+// The clauses a clean approval is made of: "Approved" or "Approved by <name>" alone; a no-findings
+// statement and nothing else; and a signature ("— PullBot"). Each clause is read after any emoji or bullet
+// it opens with. A no-findings clause is matched whole: an optional short lead-in ("my local review at
+// <sha>", "<name> reviewed <sha> and", "I", "this"), an optional "found", "has" or "there are", the
+// "no (P0, P1 or P2) findings/issues" core, an optional "found" and "and nothing deferred (or carried)",
+// then the clause's end. Any other wording ("no issues apart from …", "no issues in the parser, …") is feedback.
+const APPROVAL_CLAUSE = /^approved(?:\s+by\s+@?[\w-]+)?[.!:]?$/i;
+const NO_FINDINGS = new RegExp([
+  '^(?:(?:(?:my|the|this|our)\\s+(?:local\\s+)?review(?:\\s+at\\s+[0-9a-f]{7,40})?|@?[\\w-]+\\s+reviewed\\s+[0-9a-f]{7,40}\\s+and|i|we|this|it)\\s+)?',
+  '(?:(?:found|finds|has|have|there\\s+(?:are|were))\\s+)?',
+  'no\\s+(?:P[0-3],?\\s+(?:(?:or|and)\\s+)?)*(?:findings|issues)',
+  '(?:\\s+found)?(?:,?\\s+and\\s+nothing\\s+(?:deferred|carried)(?:\\s+or\\s+(?:deferred|carried))?)?',
+  '[.!]?$',
+].join(''), 'i');
+const SIGNATURE = /^[—–-]+\s*@?[\w-]+\.?$/;
+// Whether a review body, read without its review's state (a stuck reason or a try quotes only the text),
+// is a clean approval: it lists nothing to fix and leaves nothing deferred or carried, and says it is clean
+// outright: a verdict marker or p0 to p2 counts all 0, or an approval whose every clause is the approval,
+// a no-findings statement or a signature. Any other words, a request in prose included, are feedback. The
+// label a body item opens with (BODY_LABEL) and a quote's marks are not its text.
+export function cleanApprovalText(text) {
+  const s = String(text ?? '').replace(BODY_LABEL, '').trim().replace(/^"([^]*)"$/, '$1');
+  if (!s || !findingless(s) || leftOver(s).length) return false;
+  const c = textCounts(s);
+  if (markerOf(s) != null || ['p0', 'p1', 'p2'].every((k) => k in c)) return true;
+  const clauses = plainLines(s).join('\n').split(/(?<=[.!?;:])\s+|\n+/).map((x) => x.trim()).filter(Boolean);
+  const kind = (x) => (SIGNATURE.test(x) ? 'sign' : APPROVAL_CLAUSE.test(x.replace(/^[^\p{L}\p{N}]+/u, '')) ? 'approves'
+    : NO_FINDINGS.test(x.replace(/^[^\p{L}\p{N}]+/u, '').replace(/\s+/g, ' ')) ? 'none' : 'other');
+  const kinds = clauses.map(kind);
+  return kinds.includes('approves') && !kinds.includes('other');
+}
 
 // An outside reviewer's review body as feedback items ({ id: null, body: true, text }): one per P0 to P2
 // finding it lists with a file:line, then the body's own text in full (`whole`), so a finding it states
@@ -2641,11 +2681,19 @@ export function externalTry(t, s, ctx, gate = evaluateGate(s.checks ?? [], { req
   // Any other body goes to the worker as review feedback: each P0 to P2 finding it lists, with its
   // file:line, as an item of its own marked as the body's (`body`: no thread to answer it on), since one on
   // a line outside the diff has no thread; a body listing none the parser reads goes as its text.
-  const body = r.body && bodyFeedback(r.body, ctx.clean) ? bodyItems(r.body, f.login) : [];
+  // An approval whose body says outright it is clean (cleanApprovalText) is no feedback either; one that
+  // also asks for anything in prose still goes to the worker.
+  const approved = r.state === 'APPROVED' && cleanApprovalText(r.body);
+  const body = r.body && !approved && bodyFeedback(r.body, ctx.clean) ? bodyItems(r.body, f.login) : [];
   // A thread the pass resolved this pass (ctx.resolvedNow) is read open still in the payload it read first.
   const threads = r.threads.filter((x) => !(ctx.resolvedNow ?? []).includes(x.id));
   const c = feedbackFix(t, { pr: s.pr, head: s.head, decision: r.state, threads: [...threads, ...body], external: { login: f.login, check: f.name } });
-  return c ?? { call: 'stuck', why: `its "${f.name}" check, which reads ${f.login}'s review, is red though ${f.login} reviewed the head with nothing to work: re-run the check if its run started before that review` };
+  if (c) return c;
+  // Red with nothing of theirs to work, on an error line asking a person's approval for protected files:
+  // that approval is what it waits on, which needs-you asks for (approvalAsk reads the check's line).
+  const asks = (s.checks ?? []).find((x) => x.name === f.name && checkLines(x).some((l) => approvalFiles(l)));
+  if (asks) return { call: 'stuck', why: `still red: its "${f.name}" check asks a person's approval for protected files, and ${f.login} reviewed the head with nothing to work` };
+  return { call: 'stuck', why: `its "${f.name}" check, which reads ${f.login}'s review, is red though ${f.login} reviewed the head with nothing to work: re-run the check if its run started before that review` };
 }
 
 // The try a ready PR's head needs where the merge driver would hold it for want of a clean verdict,
