@@ -61,6 +61,16 @@ t('one argument holding a space is not the two words it reads as', matchRun({ it
 t('a bash -c of two lines is not a full run', matchRun({ items, dir: '.', words: ['bash', '-c', 'pnpm --filter\nweb test'] }), null);
 t('a bash -c with a quote or a substitution is not a full run', [matchRun({ items, dir: '.', words: ['bash', '-c', "pnpm --filter 'web' test"] }), matchRun({ items, dir: '.', words: ['bash', '-c', 'pnpm --filter $W test'] })], [null, null]);
 
+// ---- a run of several suite files at once (desk-skills' row: one span per tests/run.sh suite) ------------
+const RS = gateItems(['test-x-mjs = bash tests/run.sh test_x.mjs', 'test-y-mjs = bash tests/run.sh test_y.mjs', 'test-z-sh = bash tests/run.sh test_z.sh']);
+const rs = (line) => matchRun({ items: RS, dir: '.', words: line.split(' ') });
+t('DS-1789 AC1 several suites with -j <n> are each of their items', rs('bash tests/run.sh -j 1 test_x.mjs test_y.mjs'), '.: bash tests/run.sh test_x.mjs\n.: bash tests/run.sh test_y.mjs');
+t('DS-1789 AC1 several suites without -j, and one suite with it', [rs('bash tests/run.sh test_y.mjs test_z.sh'), rs('bash tests/run.sh -j 3 test_x.mjs')], ['.: bash tests/run.sh test_y.mjs\n.: bash tests/run.sh test_z.sh', '.: bash tests/run.sh test_x.mjs']);
+t('DS-1789 AC3 a suite not in the row makes nothing a full run', rs('bash tests/run.sh -j 1 test_x.mjs test_other.mjs'), null);
+t('DS-1789 AC3 a path filter, --no-hook-test or -j after a suite is not a full run',
+  ['bash tests/run.sh tests/test_x.mjs', 'bash tests/run.sh --no-hook-test test_x.mjs', 'bash tests/run.sh test_x.mjs -j 2', 'bash tests/run.sh -j x test_x.mjs', 'bash tests/run.sh -j 2'].map(rs), [null, null, null, null, null]);
+t('DS-1789 AC3 a command followed by words that are not files lists nothing', m('pnpm --filter web test build'), null);
+
 // ---- the base-tip check, and the description ----------------------------------------------------
 const TREE = 'a'.repeat(40), TIP = 'b'.repeat(40);
 const all = keys(...PRN.map((x) => x.split(' = ')[1]));
@@ -89,6 +99,7 @@ mkdirSync(join(R, 'sub'));
 writeFileSync(join(R, 'web.sh'), 'echo web; exit "${WEB_RC:-0}"\n');
 writeFileSync(join(R, 'sub', 'tc.sh'), 'echo tc\n');
 writeFileSync(join(R, 'touch.sh'), 'echo x >> touched.txt\n');
+writeFileSync(join(R, 'suites.sh'), 'echo "$@"; exit "${WEB_RC:-0}"\n');
 writeFileSync(join(R, '.gitignore'), 'ignored/\n');
 git(R, 'add', '-A'); git(R, 'commit', '-q', '-m', 'init');
 git(R, 'remote', 'add', 'origin', O);
@@ -120,6 +131,16 @@ t('a failing run keeps its exit and is not recorded', [r.status, ledger().length
 r = lock(GATED, ['nolock', '--', 'sh', 'touch.sh']);
 t('a run that changes the worktree is not recorded', [r.status, ledger().length, /changed during the run/.test(r.stderr)], [0, n0, true]);
 git(R, 'checkout', '-q', '--', '.'); spawnSync('rm', ['-f', join(R, 'touched.txt')]);
+// A run of several suite files under with-lock.sh records each of them, or, failing, neither.
+{
+  const LISTED = cfg('`s-a = sh suites.sh a.t` `s-b = sh suites.sh b.t`');
+  const n = ledger().length;
+  r = lock(LISTED, ['test', '--', 'sh', 'suites.sh', 'a.t', 'b.t'], { WEB_RC: '1' });
+  t('DS-1789 AC2 a failing run of several suites records neither', [r.status, ledger().length], [1, n]);
+  r = lock(LISTED, ['test', '--', 'sh', 'suites.sh', '-j', '1', 'a.t', 'b.t']);
+  t('DS-1789 AC1 a passing run of several suites records each on the tree', [r.status, ledger().slice(n).map((e) => [e.tree === tree(), e.key])], [0, [[true, '.: sh suites.sh a.t'], [true, '.: sh suites.sh b.t']]]);
+  t('DS-1789 AC1 and both suites are attested for the tree', attestedSuites(gateItems(['s-a = sh suites.sh a.t', 's-b = sh suites.sh b.t']), passedOn(ledger(), tree())), ['s-a', 's-b']);
+}
 // Uncommitted work counts as the tree it would commit as: the commit that follows has that tree.
 writeFileSync(join(R, 'new.txt'), 'new\n');
 r = lock(GATED, ['test', '--', 'sh', 'web.sh']);

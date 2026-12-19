@@ -9,8 +9,10 @@
 //
 // 1. Recording. with-lock.sh asks `match` whether the command it is about to run is one of the row's
 //    commands exactly: the same directory, the same words, with nothing added but §4 Command prefix in
-//    front, `bash -c` around it, or `--maxWorkers=<n>` after it. Path arguments, `vitest related` and
-//    any other extra word make it a partial run, which is never recorded. A match runs under `run`,
+//    front, `bash -c` around it, or `--maxWorkers=<n>` after it. Items that are one command and a suite
+//    file (`bash tests/run.sh test_x.mjs`) also match a run of that command with several of their files
+//    and `-j <n>` before them, which is each of those items. Path arguments, `vitest related` and any
+//    other extra word make it a partial run, which is never recorded. A match runs under `run`,
 //    which takes the worktree's tree (tracked and untracked files, as `git add -A` would commit them)
 //    before and after the command, and records the command against that tree only when it exited 0
 //    and the tree did not change. A run the test lock skipped (with-lock.sh exits 75 having started
@@ -34,8 +36,8 @@
 //    checks the base itself. `revoke <sha> [failure|pending]` posts a newer one, as the App too, where a
 //    person wants CI to run everything on that commit after all.
 //
-//   node local-gate.mjs match -- <command...>          prints the matched item's key, or nothing
-//   node local-gate.mjs run --key <key> -- <command...> runs it and records a pass (with-lock.sh)
+//   node local-gate.mjs match -- <command...>          prints the matched items' keys, one per line, or nothing
+//   node local-gate.mjs run --key <keys> -- <command...> runs it and records a pass of each key, one per line (with-lock.sh)
 //   node local-gate.mjs suites [<ref>]                  the suites recorded for <ref>'s tree (HEAD)
 //   node local-gate.mjs attest <branch>                 what push-retry does before a push; exit 0
 //   node local-gate.mjs revoke <sha> [failure|pending]  posts a newer non-success status
@@ -81,8 +83,33 @@ function unwrap(words, prefix) {
   if (pre.length && pre.every((w, i) => ws[i] === w)) ws = ws.slice(pre.length);
   return ws;
 }
-// The key of the item this run is, in full, or null. `dir` is the run's directory relative to the
-// worktree root (`.` there), `words` the command as with-lock.sh was given it.
+// A suite file an item's command ends on: a bare file name with an extension (`test_x.mjs`).
+const SUITE_FILE = /^[A-Za-z0-9_][A-Za-z0-9_.-]*\.[A-Za-z0-9]+$/;
+// A list run: several items that are one command followed by a suite file (`bash tests/run.sh
+// test_x.mjs`), run as that command once with their files after it, and `-j <n>` before the first file
+// at most. Only a file argument lists: `pnpm --filter web test build` is not the items `… test` and
+// `… build`. -> the keys of every item it runs, or null where any word is not one of those files.
+function listRun(items, dir, ws) {
+  const groups = new Map();   // the command before the file -> Map(file -> key)
+  for (const it of items) {
+    const w = it.cmd.split(' ');
+    if (it.dir !== dir || w.length < 2 || !SUITE_FILE.test(w.at(-1))) continue;
+    const head = w.slice(0, -1).join(' ');
+    if (!groups.has(head)) groups.set(head, new Map());
+    groups.get(head).set(w.at(-1), itemKey(it));
+  }
+  for (const [head, files] of groups) {
+    const hw = head.split(' ');
+    if (!hw.every((w, i) => ws[i] === w)) continue;
+    let rest = ws.slice(hw.length);
+    if (rest[0] === '-j' && /^\d+$/.test(rest[1] ?? '')) rest = rest.slice(2);
+    if (!rest.length || !rest.every((f) => files.has(f))) continue;
+    return [...new Set(rest.map((f) => files.get(f)))];
+  }
+  return null;
+}
+// The keys of the items this run is, in full, one per line, or null. `dir` is the run's directory
+// relative to the worktree root (`.` there), `words` the command as with-lock.sh was given it.
 export function matchRun({ items, dir, words, prefix = '' }) {
   let ws = unwrap(words.map(String), prefix);
   // A word holding whitespace is one argument that reads as two once joined: never a match.
@@ -94,7 +121,8 @@ export function matchRun({ items, dir, words, prefix = '' }) {
   }
   const line = ws.join(' ');
   const hit = items.find((it) => it.dir === dir && it.cmd.trim().split(/\s+/).join(' ') === line);
-  return hit ? itemKey(hit) : null;
+  if (hit) return itemKey(hit);
+  return listRun(items, dir, ws)?.join('\n') ?? null;
 }
 
 // ---- which suites a tree passed ---------------------------------------------------------------
@@ -304,7 +332,8 @@ async function main(argv) {
       const now = worktreeTree(top);
       const path = ledgerPath(top);
       if (now === before && path) {
-        try { record(path, { tree: before, key, at: new Date().toISOString() }); } catch (e) { console.error(`local-gate: could not record the pass (${e.message})`); }
+        const at = new Date().toISOString();
+        try { for (const k of key.split('\n').filter(Boolean)) record(path, { tree: before, key: k, at }); } catch (e) { console.error(`local-gate: could not record the pass (${e.message})`); }
       } else console.error(`local-gate: the worktree's files changed during the run, so it is not recorded for the local gate attestation`);
     }
     if (signal) { for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.removeAllListeners(sig); process.kill(process.pid, signal); }
