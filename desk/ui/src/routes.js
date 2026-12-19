@@ -1,0 +1,77 @@
+// The screens the frame can open, in the sidebar's order, each with its ⌘ shortcut (screen-spec §2.3, §13).
+// A screen's sidebar item, shortcut and any button that opens it are drawn only once ROUTES holds it:
+// each screen's story adds its `id: Component` there. A screen is given { path, go, snapshot, get, routes }.
+import { Conversations } from './conversations.jsx';
+import { Inbox } from './inbox.jsx';
+import { Settings } from './settings.jsx';
+import { Health } from './health.jsx';
+import { Levers, leversPage } from './levers.jsx';
+import { Decisions } from './decisions.jsx';
+import { TicketPage } from './ticket.jsx';
+import { ReposRoute } from './repos.jsx';
+import { Usage } from './usage.jsx';
+import { Workers } from './workers.jsx';
+
+// The name a Queue id reads as: `owner__desk-skills` is desk-skills, `owner__desk-skills:DS-631` desk-skills:DS-631.
+export const queueName = (id) => {
+  let s = id;
+  try { s = decodeURIComponent(id); } catch { /* keep it as it came */ }
+  return s.includes('__') ? s.slice(s.indexOf('__') + 2) : s;
+};
+
+export const SCREENS = [
+  { id: 'inbox', path: '/inbox', label: 'Inbox', key: '1', icon: 'inbox' },
+  // /repos is the Repos table; /repos/<id> one repo's or batch's Queue, titled by its name.
+  { id: 'repos', path: '/repos', label: 'Repos', key: '2', icon: 'folder-git-2',
+    title: (path) => (path === '/repos' ? 'Repos' : `${queueName(path.slice('/repos/'.length))} · Queue`) },
+  { id: 'workers', path: '/workers', label: 'Workers', key: '3', icon: 'cpu', title: (path) => (path.split('/')[3] ? `${decodeURIComponent(path.split('/')[3])} · Live` : 'Workers') },
+  { id: 'conversations', path: '/conversations', label: 'Conversations', key: '4' },
+  { id: 'usage', path: '/usage', label: 'Usage & costs', key: '5' },
+  // /levers is the Overview; /levers/levers, /levers/trends and /levers/changes[/<n>] its other tabs, and
+  // /levers/<lever> one lever's page, titled by its name.
+  { id: 'levers', path: '/levers', label: 'Levers', key: '6',
+    title: (path) => (leversPage(path).startsWith('lever-') ? leversPage(path).slice(6) : 'Levers') },
+  { id: 'health', path: '/health', label: 'Health', key: '7' },
+  { id: 'decisions', path: '/decisions', label: 'Decisions', key: '8' },
+  { id: 'settings', path: '/settings', label: 'Settings', key: ',' },
+];
+
+// The pages a link opens rather than the sidebar: a ticket's is /t/<repo>/<KEY>[/<tab>], titled by its key.
+export const PAGES = [
+  { id: 'ticket', path: '/t', label: 'Ticket', title: (path) => ticketAt(path)?.key ?? 'Ticket' },
+];
+
+// The ticket page, Repos and Conversations are read when a screen draws, not as this module loads:
+// each imports this, directly or through the frame.
+export const ROUTES = { inbox: Inbox, get repos() { return ReposRoute; }, workers: Workers, usage: Usage, levers: Levers, health: Health, decisions: Decisions, settings: Settings, get conversations() { return Conversations; }, get ticket() { return TicketPage; } };
+
+// The screen `path` opens, among those `routes` holds, or null.
+export const screenAt = (path, routes) =>
+  [...SCREENS, ...PAGES].find((s) => routes[s.id] && (path === s.path || path.startsWith(`${s.path}/`))) ?? null;
+
+// Where a desk:// link's route opens (the main process has checked it against the route table): the
+// route, or the Inbox where Desk has no such screen yet.
+export const linkTarget = (route, routes) => (typeof route === 'string' && screenAt(route, routes) ? route : '/inbox');
+
+// The sidebar screens `routes` holds, in order, Settings apart: what the sidebar, the rail and the
+// palette's Go to commands list.
+export const shownScreens = (routes) => SCREENS.filter((s) => routes[s.id] && s.id !== 'settings');
+
+// Where one conversation is.
+export const conversationPath = (id) => `/conversations/${encodeURIComponent(id)}`;
+
+// Where a ticket's page is, for a repo named `repo` (the snapshot's repos[].name).
+export const ticketPath = (repo, key) => `/t/${encodeURIComponent(repo)}/${encodeURIComponent(key)}`;
+
+// Where a ticket's Inbox item opens, for a repo whose slug is `slug`: the Inbox selects its production
+// break first, then its parked item, then any of its items (inbox.jsx).
+export const inboxItemPath = (slug, key) => `/inbox/${encodeURIComponent(slug)}/${encodeURIComponent(key)}/parked`;
+
+// Where the Inbox opens filtered to one repo, named `repo` (the snapshot's repos[].name).
+export const inboxRepoPath = (repo) => `/inbox/repo/${encodeURIComponent(repo)}`;
+
+// The ticket page `path` is, as { repo, key, tab }, or null where it is not one: ticketPath read back.
+export function ticketAt(path) {
+  const [, t, repo, key, tab = 'overview'] = path.split('/').map((s) => { try { return decodeURIComponent(s); } catch { return s; } });
+  return t === 't' && repo && key ? { repo, key, tab } : null;
+}

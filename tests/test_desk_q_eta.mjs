@@ -233,6 +233,17 @@ const alphaRows = Q.repoScreen(alpha, { now: FIXED }).split('\n');
 const rowFor = (rows, key) => rows.find((l) => new RegExp(`^\\s+\\*?\\d+\\s+${key}\\s`).test(l)) ?? '';
 t('DS-161 AC4: a running ticket starts "running"', /A-1\s+● running\s+stage 6\/9 as of \d\d:\d\d\s+running\s+\S/.test(rowFor(alphaRows, 'A-1')), true);
 t('DS-161 AC4: a ready ticket a free worker takes starts "now"', /A-2\s+○ ready\s+starts at the next pass\s+now\s+\S/.test(rowFor(alphaRows, 'A-2')), true);
+// DS-1703 AC3: a last pass that recorded its phases puts its time and three slowest phases under the pass line.
+const alphaPass = alpha.passLine;
+alpha.passLine = { ...alphaPass, duration_ms: 229000, phases: { setup: 1000, spawn: 121000, reconcile: 40000, 'live reads': 20400, verdict: 300 } };
+const phasedRows = Q.repoScreen(alpha, { now: FIXED, width: 200 }).split('\n');
+alpha.passLine = { ...alphaPass, duration_ms: 90_000_000, phases: { spawn: 3_725_000 } };
+const longRows = Q.repoScreen(alpha, { now: FIXED, width: 200 }).split('\n');
+alpha.passLine = alphaPass;
+t('DS-1703 AC3: a pass past an hour reads in desk-q\'s one duration format', longRows.find((l) => l.includes('last pass took'))?.trim(), 'last pass took 1d 1h; slowest: spawn 1h 2m');
+const phasedAt = phasedRows.findIndex((l) => l.includes('last pass took'));
+t('DS-1703 AC3: the repo screen shows the last pass\'s time and its three slowest phases', phasedRows[phasedAt]?.trim(), 'last pass took 3m 49s; slowest: spawn 2m 1s · reconcile 40s · live reads 20s');
+t('DS-1703 AC3: and none for a last pass that recorded no phases', alphaRows.some((l) => l.includes('slowest:')), false);
 
 // ---- forecast AC5 and AC6: no date while it waits on the user, or is stuck
 t('DS-161 AC5: a ticket waiting on the user has no date', F.T['A-6'], null);
@@ -330,6 +341,24 @@ const gLater = Q.forecastOf(repoAt('gamma', FIXED + 10 * MIN), { now: FIXED + 10
 Q.forecastOf(repoAt('gamma', FIXED + 10 * MIN), { now: FIXED + 10 * MIN, checkin: true });
 t('DS-162 AC1: a later forecast with other dates does not overwrite it', [gLater.T['G-1'].likely !== gF.T['G-1'].likely, gFile() === gBefore], [true, true]);
 t('DS-162 AC1: a ticket dated only at the next check-in (c) saves no estimate', readEstimates(stateOf('gamma')).has('G-3'), false);
+// ---- A batch asked again in one build and minute (home asks each repo's queueDone three times a
+// build) is answered as first, its inputs not read again: a history emptied since is not seen until the
+// next minute, the next build (one after held reads land, over the same listing) or outside a build.
+const { newBuild } = await import(pathToFileURL(join(BIN, 'build-memo.mjs')).href);
+const gNow = FIXED + 20 * MIN, gOnce = repoAt('gamma', gNow), gHist = join(stateOf('gamma'), 'eta-history.jsonl'), gHistText = readFileSync(gHist, 'utf8');
+// The first build's last answer for the listing is the full history's, so a memo that outlived the build
+// would answer the next build with it.
+const gAsked = newBuild(() => {
+  const first = Q.forecastOf(gOnce, { now: gNow });
+  writeFileSync(gHist, '');
+  return [first.none, Q.forecastOf(gOnce, { now: gNow }) === first];
+});
+t('one build answers a batch again in its minute as first, its history unread', gAsked, [undefined, true]);
+t('a new build over the same listing, or a call outside a build, works it out again', [newBuild(() => Q.forecastOf(gOnce, { now: gNow }).none), Q.forecastOf(gOnce, { now: gNow }).none], [true, true]);
+// Each in a build of its own, so neither call is checked against an entry the other replaced.
+const againIn = (opts) => newBuild(() => { const first = Q.forecastOf(gOnce, { now: gNow }); return Q.forecastOf(gOnce, opts) === first; });
+t('in one build another check-in, or another minute, works it out again', [againIn({ now: gNow, checkin: true }), againIn({ now: gNow + MIN })], [false, false]);
+writeFileSync(gHist, gHistText);
 
 // ---- AC2: the merge time goes beside the saved estimate
 const gQueue = join(zenv.DESK_HOME, 'repos', 'acme__gamma', 'queue.json');

@@ -1,0 +1,209 @@
+#!/usr/bin/env node
+// The token log: costs/tokens.jsonl beside the cost cache, one line appended each time a worker's
+// session ends, with what that round cost by worker-cost.mjs's own readers, so the ticket's Cost tab,
+// Usage & costs, worker-cost.mjs and phase0-report.mjs all read the same figures. Append-only: a
+// session resumed into the same log writes its line again with the log's figures so far, and readers
+// keep the last line per session. A round whose log has no result event is written as unknown (null
+// tokens and cost), never zero. Runs that finished before the log began are not in it.
+//
+//   node token-log.mjs record --state <dir> --ticket <KEY> --session <id> --log <worker log> [--repo <slug>] [--caller worker]
+//       appends the line for that session, from its log as it stands; prints nothing, exits 0 even
+//       when it cannot write, as a record never stops a worker's exit
+//
+// A line: { v, at, repo, batch, ticket, session, round, caller, model, tokens: { cache_read, cache_write,
+// input, output } | null, usd | null, preflight_usd, ms | null }. `input` is fresh input only;
+// worker-cost's input column is input plus both cache kinds. `usd` is the session's total_cost_usd
+// (notional on a subscription), `preflight_usd` the permissions preflights logged before it, which
+// worker-cost adds to its cost column.
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as E from './desk-env.mjs';
+import { costDir } from './cost-cache.mjs';
+import { readLogFile } from './harvest.mjs';
+import { logUsage, logTokens, logTokenUse, modelFamily, preflightOnly, preflightUsage, WORKER_LOG } from './worker-cost.mjs';
+
+export const DAY_MS = 24 * 60 * 60 * 1000;
+export const tokenLogPath = (dir = costDir()) => join(dir, 'tokens.jsonl');
+
+// The batch a state directory is (`…/batches/<name>`), or null for a repo's standing state.
+export const batchOf = (state) => (state && basename(dirname(state)) === 'batches' ? basename(state) : null);
+
+// The model a log's session ran on: its last init event's, else the model that did the most output.
+function modelOf(text) {
+  let init = null;
+  let result = null;
+  for (const line of text.split('\n')) {
+    if (!line.includes('"init"') && !line.includes('"result"')) continue;
+    let d;
+    try { d = JSON.parse(line); } catch { continue; }
+    if (d?.type === 'system' && d.subtype === 'init' && d.model) init = d.model;
+    if (d?.type === 'result') result = d;
+  }
+  if (init) return init;
+  const top = Object.entries(result?.modelUsage ?? {}).sort((a, b) => (Number(b[1]?.outputTokens) || 0) - (Number(a[1]?.outputTokens) || 0))[0];
+  return top?.[0] ?? null;
+}
+
+// The round a ticket's current log is: one more than the rounds moved aside beside it
+// (`<KEY>.log.round<n>`, gzipped or not), as worker-cost.mjs orders a ticket's logs; null for a log
+// not named as a current one.
+export function logRoundOf(log) {
+  const m = basename(log).match(WORKER_LOG);
+  if (!m || m[2]) return null;
+  let names = [];
+  try { names = readdirSync(dirname(log)); } catch { return 1; }
+  return names.filter((n) => { const k = n.match(WORKER_LOG); return k && k[1] === m[1] && k[2]; }).length + 1;
+}
+
+// One round's line from its log's text, or null for a log holding only preflights (no worker ran),
+// as worker-cost.mjs skips one; an empty or unreadable log is an unknown round, as it counts one.
+// `models` is its tokens by model id, subagents' included, where the log says.
+export function roundLine({ text, repo, batch = null, ticket, session, round = null, caller = 'worker', at = new Date() }) {
+  if (preflightUsage(text).n && preflightOnly(text)) return null;
+  const u = logUsage(text);
+  const t = u && logTokens(text);
+  const byModel = t && logTokenUse(text)?.models;
+  return {
+    v: 1, at: at.toISOString(), repo, batch, ticket, session, round, caller, model: modelOf(text),
+    tokens: t ? { cache_read: t.cacheRead, cache_write: t.cacheWrite, input: t.uncached, output: t.output } : null,
+    ...(byModel && Object.keys(byModel).length ? { models: byModel } : {}),
+    usd: u ? u.cost : null, preflight_usd: preflightUsage(text).cost, ms: u ? u.ms : null,
+  };
+}
+
+// Appends the line for one session's log to the token log: the line written, or null for none.
+export function record({ log, repo, batch = null, ticket, session, caller = 'worker', path = tokenLogPath(), now = new Date() }) {
+  let text = '';
+  try { text = readLogFile(log); } catch { /* unreadable: an unknown round */ }
+  const line = roundLine({ text, repo, batch, ticket, session, round: logRoundOf(log), caller, at: now });
+  if (!line) return null;
+  mkdirSync(dirname(path), { recursive: true });
+  appendFileSync(path, `${JSON.stringify(line)}\n`);
+  return line;
+}
+
+// Every round in the token log, oldest first: the last line written for each session, in the place
+// of its first. A line that cannot be read is skipped.
+export function readTokenLog(path = tokenLogPath()) {
+  let text = '';
+  try { text = readFileSync(path, 'utf8'); } catch { return []; }
+  const rounds = new Map();
+  for (const l of text.split('\n')) {
+    let d;
+    try { d = JSON.parse(l); } catch { continue; }
+    if (!d?.repo || !d.ticket || !d.session || !Number.isFinite(Date.parse(d.at))) continue;
+    rounds.set(`${d.repo}\u0000${d.batch ?? ''}\u0000${d.ticket}\u0000${d.session}`, d);
+  }
+  return [...rounds.values()];
+}
+
+const KINDS = ['cache_read', 'cache_write', 'input', 'output'];
+const noTokens = () => ({ cache_read: 0, cache_write: 0, input: 0, output: 0 });
+export const tokenSum = (t) => KINDS.reduce((n, k) => n + (Number(t?.[k]) || 0), 0);
+// Cache reads over every input token, or null with no input.
+export const cacheHit = (t) => { const i = t.cache_read + t.cache_write + t.input; return i ? t.cache_read / i : null; };
+// A round's notional: its session's cost plus its preflights, as worker-cost's cost column has it.
+export const notional = (r) => (r.usd == null ? null : r.usd + (Number(r.preflight_usd) || 0));
+
+// The known rounds added up, and how many were unknown: { tokens, total, usd, ms, rounds, unknown }.
+export function totalOf(rounds) {
+  const out = { tokens: noTokens(), total: 0, usd: 0, ms: 0, rounds: rounds.length, unknown: 0 };
+  for (const r of rounds) {
+    if (!r.tokens) { out.unknown += 1; continue; }
+    for (const k of KINDS) out.tokens[k] += Number(r.tokens[k]) || 0;
+    out.usd += notional(r) ?? 0;
+    out.ms += Number(r.ms) || 0;
+  }
+  out.total = tokenSum(out.tokens);
+  return out;
+}
+
+// The rounds of one repo (every repo with none) recorded in [since, until) (epoch ms).
+export const inWindow = (rounds, { repo = null, since = -Infinity, until = Infinity } = {}) =>
+  rounds.filter((r) => (!repo || r.repo === repo) && Date.parse(r.at) >= since && Date.parse(r.at) < until);
+
+// One ticket's rounds, each with the round its line recorded (else its place in the order they ran),
+// and their total.
+export function ticketRounds(rounds, { repo, ticket }) {
+  const mine = rounds.filter((r) => r.repo === repo && r.ticket === ticket);
+  return {
+    rounds: mine.map((r, i) => ({ round: Number.isInteger(r.round) ? r.round : i + 1, batch: r.batch, session: r.session, caller: r.caller, model: r.model, at: r.at,
+      tokens: r.tokens, total: r.tokens ? tokenSum(r.tokens) : null, hit: r.tokens ? cacheHit(r.tokens) : null, usd: notional(r), ms: r.ms })),
+    total: totalOf(mine),
+  };
+}
+
+// A round's model as Usage & costs groups them (opus, sonnet, haiku), or `other` for one with none.
+export const modelGroup = (model) => modelFamily(model) ?? 'other';
+
+// Each local day from the one `since` falls in to the one `now` does, with its tokens by kind and by
+// model group (each model's own where the round's line has `models`, else all under its one model),
+// cache hit and rounds. A window of whole 24-hour days from a time of day spans one day more than it
+// has days, its first and last only in part.
+export function byDay(rounds, { since, now = Date.now() }) {
+  const out = [];
+  const d = new Date(since);
+  d.setHours(12, 0, 0, 0);
+  for (const last = E.localDay(now); out.length < 400; d.setDate(d.getDate() + 1)) {
+    out.push({ day: E.localDay(d.getTime()), tokens: noTokens(), models: {}, rounds: 0, unknown: 0 });
+    if (out.at(-1).day === last) break;
+  }
+  const at = new Map(out.map((d) => [d.day, d]));
+  for (const r of rounds) {
+    const d = at.get(E.localDay(Date.parse(r.at)));
+    if (!d) continue;
+    d.rounds += 1;
+    if (!r.tokens) { d.unknown += 1; continue; }
+    for (const k of KINDS) d.tokens[k] += Number(r.tokens[k]) || 0;
+    const split = r.models && typeof r.models === 'object' ? Object.entries(r.models) : [];
+    for (const [model, n] of split.length ? split : [[r.model, tokenSum(r.tokens)]]) {
+      const m = modelGroup(model);
+      d.models[m] = (d.models[m] ?? 0) + (Number(n) || 0);
+    }
+  }
+  return out.map((d) => ({ ...d, total: tokenSum(d.tokens), hit: cacheHit(d.tokens) }));
+}
+
+// Tickets by tokens, highest first, each with its notional and rounds; a ticket with an unknown round
+// has no tokens or notional (unknown, never a part sum) and comes after those that do.
+export function topTickets(rounds, { limit = 10 } = {}) {
+  const by = new Map();
+  for (const r of rounds) {
+    const k = `${r.repo}\u0000${r.ticket}`;
+    by.set(k, [...(by.get(k) ?? []), r]);
+  }
+  return [...by.values()].map((rs) => {
+    const t = totalOf(rs);
+    return { repo: rs[0].repo, ticket: rs[0].ticket, rounds: rs.length, unknown: t.unknown, total: t.unknown ? null : t.total, usd: t.unknown ? null : t.usd };
+  }).sort((a, b) => (b.total ?? -1) - (a.total ?? -1) || a.ticket.localeCompare(b.ticket)).slice(0, limit); // cut-ok: a list
+}
+
+// What Usage & costs draws for the `days` 24-hour days to `now`, the window phase0-report --days
+// reads, for one repo or every one: the window's total, its tokens by local day (which add up to the
+// total), its top tickets, and `empty` while the log holds no round at all.
+export function tokensView({ rounds = readTokenLog(), repo = null, days = 14, now = Date.now() } = {}) {
+  const since = now - days * DAY_MS;
+  const shown = inWindow(rounds, { repo, since, until: now + 1 });
+  return {
+    empty: rounds.length === 0, repo, days, since: new Date(since).toISOString(), until: new Date(now).toISOString(),
+    total: totalOf(shown), by_day: byDay(shown, { since, now }), top: topTickets(shown),
+  };
+}
+
+// ---- CLI -----------------------------------------------------------------------------------------
+const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
+if (isMain()) {
+  const args = process.argv.slice(2);
+  const opt = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : null; };
+  if (args[0] !== 'record' || !opt('--state') || !opt('--ticket') || !opt('--session') || !opt('--log')) {
+    console.error('usage: token-log.mjs record --state <dir> --ticket <KEY> --session <id> --log <worker log> [--repo <slug>] [--caller worker]');
+    process.exit(2);
+  }
+  try {
+    const repo = opt('--repo') ?? E.repoSlug();
+    record({ log: opt('--log'), repo, batch: batchOf(opt('--state')), ticket: opt('--ticket'), session: opt('--session'), caller: opt('--caller') ?? 'worker' });
+  } catch (e) {
+    console.error(`token-log: ${e.message}`);
+  }
+}

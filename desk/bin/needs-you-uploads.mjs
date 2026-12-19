@@ -2,8 +2,8 @@
 // queue paused on GitHub's PR page, and one repo's passes failing at the queue itself. needs-you.mjs
 // lists, counts and answers both.
 import { deskHome, slugOf } from './desk-env.mjs';
-import { andList, timeOf } from './desk-q-model.mjs';
-import { finite, ghRepoOf, one, standingDir } from './needs-you-shared.mjs';
+import { andList, ghRepoOf, timeOf } from './desk-q-model.mjs';
+import { finite, one, standingDir } from './needs-you-shared.mjs';
 import { PAGE_RESUMES, readUploadFault, uploadPause, uploadQueueFile } from './upload-queue.mjs';
 
 // ---- the machine's upload queue paused on GitHub's PR page (upload-queue.mjs page): one item --------

@@ -18,9 +18,11 @@ import {
 } from '../desk/bin/diagnose.mjs';
 import {
   errorLinesIn,
+  NO_FAILURE_MARKERS,
   pathsIn,
   readError,
 } from '../desk/bin/evidence.mjs';
+import { failingSuites } from '../desk/bin/failure-class.mjs';
 import {
   ESCALATE_EFFORT,
   ESCALATE_MODEL,
@@ -30,8 +32,11 @@ import {
   PROGRESS_CEILING,
   PUSH_NOTHING,
   PUSH_NOTHING_ACCEPTED,
+  RATE_LIMIT_LEAD,
+  RATE_LIMIT_WAIT_S,
   REVIEW_TRIES_CEILING,
   STAGE7_CONFLICT,
+  UNLISTED_ASK,
   VERDICT_HEADS_KEPT,
   absentReviewGates,
   acceptedFix,
@@ -165,7 +170,7 @@ t('AC2 red after the two reruns is requeued', c2?.call, 'requeue');
 t('AC2 try 1 of 2, for this head', `${c2?.fix.try}/${c2?.fix.of} ${c2?.fix.head === HEAD}`, `1/${FIX_TRIES_MAX} true`);
 t('AC2 it names what it fixes', c2?.fix.what, 'red: Backend tests, Lint');
 const brief2 = fixBrief(tk({ fix: c2.fix }));
-t('AC2 the brief names each failing check and its run URL', brief2.includes('- Backend tests: https://github.com/acme/widgets/actions/runs/901') && brief2.includes('- Lint: https://github.com/acme/widgets/actions/runs/902'), true);
+t('AC2 the brief names each failing check and its run URL', brief2.includes('- Backend tests (not in §4 Required checks') && brief2.includes(': https://github.com/acme/widgets/actions/runs/901') && brief2.includes(': https://github.com/acme/widgets/actions/runs/902'), true);
 t('AC2 a brief is only for an open try', fixBrief(tk({ fix: { ...c2.fix, finished: 'x' } })), '');
 t('AC2 the task names the PR and the try', fixTask(tk({ fix: c2.fix })).includes('fix try 1 of 2 on PR #697'), true);
 t('AC2 not before the second rerun', fixCall(tk(), both, ctx({ reruns: () => 1 })), null);
@@ -860,7 +865,7 @@ t('DS-316 AC4 a red required check is a checks call with the failing check', `${
 const dc = draftChecksFix(tk(), { pr: 702, head: HEAD, failing: ucheck.failing }, { repo: 'acme/widgets', operator });
 t('DS-316 AC4 a fix worker is requeued with the check\'s name and run', `${dc?.call} ${dc?.fix.kind} ${dc?.fix.draft} ${dc?.fix.what} ${dc?.fix.checks[0].url}`, 'requeue checks true red: tests-i18n https://github.com/acme/widgets/actions/runs/931');
 const briefDc = fixBrief(tk({ fix: dc.fix }));
-t('DS-316 AC4 its brief names the draft\'s red check, its run and how to read its log', briefDc.includes('is a draft on this branch, and these required checks are red') && briefDc.includes('- tests-i18n: https://github.com/acme/widgets/actions/runs/931') && briefDc.includes('gh run view <run id> --log-failed') && !briefDc.includes('two reruns'), true);
+t('DS-316 AC4 its brief names the draft\'s red check, its run and how to read its log', briefDc.includes('is a draft on this branch, and these checks are red') &&briefDc.includes('- tests-i18n: https://github.com/acme/widgets/actions/runs/931') && briefDc.includes('gh run view <run id> --log-failed') && !briefDc.includes('two reruns'), true);
 const taskDc = fixTask(tk({ fix: dc.fix }));
 t('DS-316 AC4 its task fixes the cause, keeps the draft and reviews the new head', taskDc.includes('fix the cause, never the check') && taskDc.includes('leave the PR in draft') && taskDc.includes('review the new head with desk-review'), true);
 t('DS-579 AC5 a worker that pushes nothing is told to post no review at the unchanged head', taskDc.includes('If you pushed nothing, post no review: the head is unchanged'), true);
@@ -1727,6 +1732,24 @@ t('DS-433 §4 Local review command: set, none, TODO, empty', [localReviewSet('/d
   t('DS-494 negative: an exit line, a clean summary and plain output name none', errorLinesIn('##[error]Process completed with exit code 1.\nTests: 0 failed, 3 passed\nbuilding…').length, 0);
   t('DS-494 a build tool\'s capitalised error lines name a cause', errorLinesIn('ERROR: Could not find a version\n[ERROR] Failed to execute goal\nFailed to compile.\nBUILD FAILURE').length, 4);
   t('DS-494 each line once, at most five', errorLinesIn(['a error', 'a error', 'b error', 'c error', 'd error', 'e error', 'f error'].join('\n')).length, 5);
+
+  // DS-1776: a Playwright job's failed log, passed and skipped titles naming errors beside two failures.
+  const E2E = readFileSync(new URL('./fixtures/ds-1776-e2e-log.txt', import.meta.url), 'utf8');
+  const e2eLines = errorLinesIn(E2E);
+  t('DS-1776 AC1 an end-to-end log\'s error lines are its failure headings, their Error lines, then a failed mark', e2eLines.join('|'), [
+    '1) [chromium] › tests/e2e/signup.spec.ts:22:7 › signup › emails a sign-in code', 'Error: expect(received).toBe(expected) // Object.is equality',
+    '2) [chromium] › tests/e2e/invite.spec.ts:18:7 › invite › emails an invitation', 'Error: Email provider rejected the send: 429 Too Many Requests (rate limit exceeded)',
+    '✘  4 [chromium] › tests/e2e/signup.spec.ts:22:7 › signup › emails a sign-in code (11.2s)'].join('|'));
+  t('DS-1776 AC2 no passed or skipped test is quoted', e2eLines.some((l) => /^[✓-]\s|declined|failed upload|validation error|error report|404 page/.test(l)), false);
+  const e2eCall = (lines) => fixCall(tk({ fix_tries: spentTries }), pr([named({ error: null, errors: [], log_errors: lines })]), ctx());
+  t('DS-1776 AC4 the failed test\'s rate limit now reaches the fix call', e2eCall(e2eLines)?.why.includes('names a rate limit ("Error: Email provider rejected the send: 429 Too Many Requests (rate limit exceeded)")'), true);
+  const e2eBrief = fixBrief(tk({ fix: e2eCall(errorLinesIn(E2E.replace('429 Too Many Requests (rate limit exceeded)', 'the inbox stayed empty'))).fix }));
+  t('DS-1776 AC4 the extra try\'s brief quotes the failures', e2eBrief.includes('- tests: Error: Email provider rejected the send: the inbox stayed empty'), true);
+  t('DS-1776 AC4 and no passed or skipped test', /retries a failed upload|emails the error report|card is declined|validation error/.test(e2eBrief), false);
+  const unmarked = errorLinesIn(['Running 2 tests using 1 worker', '  -  1 [chromium] › a.spec.ts:3:7 › a › reports an error', 'Error: worker process exited unexpectedly', '  1 skipped', '  1 interrupted', '##[error]Process completed with exit code 1.']
+    .map((l) => `e2e\tRun\t2026-12-18T10:00:00.0Z ${l}`).join('\n'));
+  t('DS-1776 AC3 with no failure marker, the log\'s last lines and a line saying so', unmarked.join('|'), ['Running 2 tests using 1 worker', 'Error: worker process exited unexpectedly', '1 skipped', '1 interrupted', NO_FAILURE_MARKERS].join('|'));
+  t('DS-1776 out of scope: another runner\'s log is read as before', errorLinesIn('job\tRun\t2026-11-04T10:00:00.000Z ✓ passes\njob\tRun\t2026-11-04T10:00:01.000Z ReferenceError: x').join('|'), 'ReferenceError: x');
 }
 
 // Every path a failed log names, past the five error lines, less GitHub's echo of the step script; and the
@@ -2281,7 +2304,7 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   const suiteRed = pr([{ ...red('tests', '901'), jobId: '91', errors: [], log_errors: [TZ], log_suites: ['timezone', 'test_tz.sh'], log_fail_lines: [TZ, 'failed suites: test_tz.sh'] }, red('lint', '902')]);
   const sCheck = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint'])] }), suiteRed, cx());
   // Values holding a FAIL line are compared as booleans: tests/run.sh fails a suite printing one.
-  t('DS-1537 AC1 a Fable red-check try carries its failed log\'s failing suites and the lines naming them', JSON.stringify(sCheck?.fix.fails) === JSON.stringify([{ name: 'tests', suites: ['timezone', 'test_tz.sh'], lines: [TZ, 'failed suites: test_tz.sh'] }]), true);
+  t('DS-1537 AC1 a Fable red-check try carries its failed log\'s failing suites and the lines naming them', JSON.stringify(sCheck?.fix.fails) === JSON.stringify([{ name: 'tests', suites: ['timezone', 'test_tz.sh'], lines: [TZ, 'failed suites: test_tz.sh'], lineSuites: [] }]), true);
   const sPrompt = diagnosisPrompt(sCheck.fix);
   t('DS-1537 AC1 the diagnose prompt lists the failing lines and the failing suites', [`  tests: ${TZ}`, '  tests: failed suites: test_tz.sh', 'Only these suites failed: timezone, test_tz.sh'].every((x) => sPrompt.includes(x)), true);
   t('DS-1537 AC1 and asks for the failing suite before a cause', sPrompt.includes('Start your answer with one line `Failing suite: <suite>`'), true);
@@ -2298,6 +2321,76 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('DS-1537 blank lines before the suite line are not a cause', Boolean(sSaid(`\n\nFailing suite: test_tz.sh\n${TZ}`).text), true);
   t('DS-1537 the next try\'s brief does not pass a dropped one on', ((b) => !b.includes('pulled into the timezone job') && b.includes('gave none (its diagnosis named tests/test_new_spec.mjs'))(fixBrief(tk({ fix: { ...sCheck.fix, diagnosis: ownSpec } }))), true);
   t('DS-1537 a review try carries no suites, so its diagnosis is not held to one', namedSuite(fReview.fix, 'anything').ok, true);
+  // DS-1669: a try carrying failing lines holds the diagnosis's quote to those of the suite it names.
+  // Its names and values say no FAIL either, as above.
+  const IMP = 'error: import order in desk/bin/pass.mjs';
+  const impRed = pr([{ ...red('tests', '901'), jobId: '91', errors: [], log_errors: [IMP, TZ], log_suites: ['test_tz.sh'], log_fail_lines: [TZ, 'failed suites: test_tz.sh'] },
+    { ...red('e2e', '902'), jobId: '92', errors: [], log_errors: [], log_suites: ['test_cart.sh'], log_fail_lines: ['failed suites: test_cart.sh'] }]);
+  const iCheck = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'e2e'])] }), impRed, ctx({ required: ['tests', 'lint', 'e2e'] }));
+  const iSaid = (out) => diagnose(iCheck.fix, '/wt', { run: () => ({ status: 0, stdout: out }) });
+  t('DS-1669 AC2 the diagnose prompt asks for the failing line of the suite named, quoted', diagnosisPrompt(iCheck.fix).includes('quote that FAIL line verbatim'), true);
+  const imp = iSaid(`Failing suite: test_tz.sh\nImports are out of order: ${IMP}`);
+  t('DS-1669 AC1 AC2 a diagnosis quoting an error line no failing line shows is dropped', `${imp.text} ${imp.why === 'its diagnosis quoted none of the FAIL lines the failed log gives for test_tz.sh, so it was set aside'}`, 'undefined true');
+  t('DS-1669 AC2 and so is one quoting only the failed suites list where a test line is given', Boolean(iSaid('Failing suite: test_tz.sh\nfailed suites: test_tz.sh').why), true);
+  t('DS-1669 AC2 and one quoting the failing line of another check than the suite it names', Boolean(iSaid(`Failing suite: test_cart.sh\n${TZ}`).why), true);
+  t('DS-1669 AC2 one quoting the failing line it explains is kept', Boolean(iSaid(`Failing suite: test_tz.sh\nThe log says \`${TZ}\`: src/clock.ts:8 reads local time.`).text), true);
+  t('DS-1669 AC1 where the log gives only the failed suites list, quoting it is kept', Boolean(iSaid('Failing suite: test_cart.sh\nfailed suites: test_cart.sh, from src/cart.ts:4').text), true);
+  // One check failing two suites: the quote is held to the named suite's own line, by the suite each line sits under.
+  const CART = 'FAIL cart broke: got 0 (want 2)';
+  const twoRed = pr([{ ...red('tests', '901'), jobId: '91', errors: [], log_errors: [], log_suites: ['test_tz.sh', 'test_cart.sh'],
+    log_fail_lines: [TZ, CART, 'failed suites: test_tz.sh test_cart.sh'], log_fail_suites: ['test_tz.sh', 'test_cart.sh', null] }]);
+  const wCheck = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests'])] }), twoRed, cx());
+  const wSaid = (out) => diagnose(wCheck.fix, '/wt', { run: () => ({ status: 0, stdout: out }) });
+  t('DS-1669 AC2 the prompt says which suite each failing line is under', diagnosisPrompt(wCheck.fix).includes(`  tests (test_cart.sh): ${CART}`), true);
+  t('DS-1669 AC2 a diagnosis quoting another suite\'s line in the same check is dropped', Boolean(wSaid(`Failing suite: test_tz.sh\n${CART}`).why), true);
+  t('DS-1669 AC2 and one quoting the named suite\'s own line is kept', Boolean(wSaid(`Failing suite: test_cart.sh\n${CART}`).text), true);
+  // tests/run.sh heads a suite with its `suite:` label and lists its file: either name holds the quote to its line.
+  const labelled = (lines, suites, files = ['test_tz.sh', 'test_cart.sh']) => ((c) => (out) => diagnose(c.fix, '/wt', { run: () => ({ status: 0, stdout: out }) }))(fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests'])] }),
+    pr([{ ...red('tests', '901'), jobId: '91', errors: [], log_errors: [], log_suites: [...new Set(suites.filter(Boolean)), ...files], log_fail_lines: lines, log_fail_suites: suites }]), cx()));
+  const lSaid = labelled([TZ, CART, 'failed suites: test_tz.sh test_cart.sh'], ['timezone', 'cart', null]);
+  t('DS-1669 AC2 a diagnosis naming a labelled suite by its file and quoting its line is kept', Boolean(lSaid(`Failing suite: test_cart.sh\n${CART}`).text), true);
+  t('DS-1669 AC2 and by its label', Boolean(lSaid(`Failing suite: cart\n${CART}`).text), true);
+  t('DS-1669 AC2 one naming a file and quoting the other labelled suite\'s line is dropped', Boolean(lSaid(`Failing suite: test_tz.sh\n${CART}`).why), true);
+  // Labels and files that do not pair up: nothing says which file a label stands for, so a file's own line is not known.
+  const uneven = labelled([TZ, 'failed suites: test_tz.sh test_cart.sh'], ['timezone', null]);
+  // Dropped for the quote, the suite named being one that failed.
+  const noQuote = (r, suite) => r.text === undefined && r.why === `its diagnosis quoted none of the FAIL lines the failed log gives for ${suite}, so it was set aside`;
+  t('DS-1669 P1 where labels and files do not pair up, naming a file and quoting a labelled line is dropped', noQuote(uneven(`Failing suite: test_cart.sh\n${TZ}`), 'test_cart.sh'), true);
+  t('DS-1669 P1 the label the line sits under still holds its quote', Boolean(uneven(`Failing suite: timezone\n${TZ}`).text), true);
+  t('DS-1669 P1 and a file no line is known for is held to the failed suites list', Boolean(uneven('Failing suite: test_cart.sh\nfailed suites: test_tz.sh test_cart.sh').text), true);
+  // More failing lines than the log keeps, across two labelled suites: the failed suites list still pairs them.
+  const many = failingSuites(['== timezone', ...Array.from({ length: 15 }, (_, i) => `FAIL tz ${i}: got 23`), '== cart',
+    ...Array.from({ length: 10 }, (_, i) => `FAIL cart ${i}: got 0`), 'failed suites: test_tz.sh test_cart.sh'].join('\n'));
+  const mSaid = labelled(many.lines, many.lineSuites);
+  t('DS-1669 P1 past the line cap, a diagnosis naming one suite and quoting only the other\'s line is dropped', Boolean(mSaid('Failing suite: test_tz.sh\nFAIL cart 0: got 0').why), true);
+  t('DS-1669 P1 and one quoting the named suite\'s own line is kept', Boolean(mSaid('Failing suite: test_tz.sh\nFAIL tz 0: got 23').text), true);
+  // Earlier suites fill the cap: the later suite still keeps its first line, so its label pairs with its file.
+  const whole = failingSuites(['== timezone', ...Array.from({ length: 25 }, (_, i) => `FAIL tz ${i}: got 23`), '== cart',
+    ...Array.from({ length: 3 }, (_, i) => `FAIL cart ${i}: got 0`), 'failed suites: test_tz.sh test_cart.sh'].join('\n'));
+  const cSaid = labelled(whole.lines, whole.lineSuites);
+  t('DS-1669 P1 a suite past the cap: naming the other suite and quoting only its line is dropped', Boolean(cSaid('Failing suite: test_tz.sh\nFAIL cart 0: got 0').why), true);
+  t('DS-1669 P1 and naming it by file and quoting the earlier suite\'s line is dropped', Boolean(cSaid('Failing suite: test_cart.sh\nFAIL tz 0: got 23').why), true);
+  t('DS-1669 P1 and naming it by file and quoting its own line is kept', Boolean(cSaid('Failing suite: test_cart.sh\nFAIL cart 0: got 0').text), true);
+  // Three listed suites, the middle one failed by its exit alone: two headings for three files, so none pairs.
+  const CRASH_LIST = 'failed suites: test_tz.sh test_crash.sh test_cart.sh';
+  const crash = failingSuites(['== timezone', 'FAIL tz 0: got 23', '== crash', 'exit 2', '== cart', 'FAIL cart 0: got 0', '', 'FAILURES above (9 checks passed)', CRASH_LIST].join('\n'));
+  const xSaid = labelled(crash.lines, crash.lineSuites, ['test_tz.sh', 'test_crash.sh', 'test_cart.sh']);
+  t('DS-1669 P1 a listed suite with no failing line leaves two headings for three files', `${crash.lineSuites.join(' ')} | ${crash.suites.join(' ')}`, 'timezone cart  | timezone cart test_tz.sh test_crash.sh test_cart.sh');
+  t('DS-1669 P1 then naming the third suite\'s file and quoting the first suite\'s line is dropped', noQuote(xSaid('Failing suite: test_cart.sh\nFAIL tz 0: got 23'), 'test_cart.sh'), true);
+  t('DS-1669 P1 and so is naming the suite with no failing line and quoting another\'s', noQuote(xSaid('Failing suite: test_crash.sh\nFAIL cart 0: got 0'), 'test_crash.sh'), true);
+  t('DS-1669 P1 its closing list is the line that names it, and quoting that is kept', Boolean(xSaid(`Failing suite: test_crash.sh\n${CRASH_LIST}: it exits 2 before a check runs`).text), true);
+  t('DS-1669 P1 a heading still holds the quote to its own line', `${Boolean(xSaid('Failing suite: cart\nFAIL cart 0: got 0').text)} ${noQuote(xSaid('Failing suite: cart\nFAIL tz 0: got 23'), 'cart')}`, 'true true');
+  // A record kept from before lines had suites does not say whose a line is: only one failing a single suite gives its lines.
+  const unsaid = (suites, lines, errs = []) => ((c) => (out) => diagnose(c.fix, '/wt', { run: () => ({ status: 0, stdout: out }) }))(fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests'])] }),
+    pr([{ ...red('tests', '901'), jobId: '91', errors: [], log_errors: errs, log_suites: suites, log_fail_lines: lines }]), cx()));
+  const oSaid = unsaid(['timezone', 'cart', 'test_tz.sh', 'test_cart.sh'], [TZ, CART, 'failed suites: test_tz.sh test_cart.sh']);
+  t('DS-1669 P1 a record that does not say its lines\' suites, failing two: another suite\'s line is dropped', noQuote(oSaid(`Failing suite: test_tz.sh\n${CART}`), 'test_tz.sh'), true);
+  t('DS-1669 P1 and so is the named suite\'s own, which nothing ties to it', noQuote(oSaid(`Failing suite: test_tz.sh\n${TZ}`), 'test_tz.sh'), true);
+  t('DS-1669 P1 its failed suites list may still be quoted', Boolean(oSaid('Failing suite: test_tz.sh\nfailed suites: test_tz.sh test_cart.sh').text), true);
+  const JA = 'FAIL src/a.test.ts', JB = 'FAIL src/b.test.ts';
+  const jSaid = unsaid(['src/a.test.ts', 'src/b.test.ts'], [JA, JB], [IMP]);
+  t('DS-1669 P1 with no list either, no line may be quoted, and an error line does not stand in', `${noQuote(jSaid(`Failing suite: src/a.test.ts\n${JB}`), 'src/a.test.ts')} ${noQuote(jSaid(`Failing suite: src/a.test.ts\n${IMP}`), 'src/a.test.ts')}`, 'true true');
+  t('DS-1669 P1 a record failing one suite gives its lines, whichever name it is called by', Boolean(unsaid(['src/a.test.ts'], [JA], [IMP])(`Failing suite: src/a.test.ts\n${JA}`).text), true);
   // AC3: the Fable try with no progress is followed by a clean rebuild from the ticket; then none.
   const fabled = [chk(B, ['tests', 'lint']), chk(C, ['tests', 'lint'], { escalate: 'fable' })];
   const clean = fixCall(tk({ ...ON, fix_tries: fabled }), stillRed, cx());
@@ -2357,6 +2450,62 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('issue-1923 AC2 under the budget, a try whose findings were all disputed and upheld is not no progress', `${budgeted?.call} ${budgeted?.fix?.try}/${budgeted?.fix?.of}`, 'requeue 2/6');
   t('issue-1923 under the budget, the try an uphold sends takes no escalation step', 'escalate' in (budgeted?.fix ?? {}), false);
   t('issue-1923 under the budget, the try the uphold sent pushing nothing is no progress, so its escalation step follows', reviewFix(tk({ ...ON, fix_tries: [tryAt(1, HEAD), tryAt(2, HEAD)], rulings: [ruling('uphold')] }), review)?.fix?.escalate, 'fable');
+}
+
+// ---- DS-1777: the brief says which red checks §4 Required checks names; an unlisted one a try did not
+// clear is a config question; a rate-limited one is re-run after a wait, never sent to a fix worker.
+{
+  const rq = { repo: 'acme/widgets', operator, required: ['tests'], advisory: [] };
+  const lead = draftChecksFix(tk(), { pr: 702, head: HEAD, failing: [red('tests', '930'), red('Docs links', '931')] }, rq);
+  const b = fixBrief(tk({ fix: lead.fix }));
+  t('DS-1777 AC1 a draft\'s brief calls its red checks red, not required', b.includes('is a draft on this branch, and these checks are red at') && !b.includes('these required checks'), true);
+  t('DS-1777 AC1 a check §4 Required checks names says so', b.includes('- tests (in §4 Required checks): https://github.com/acme/widgets/actions/runs/930'), true);
+  t('DS-1777 AC1 one it does not name says so, and that an uncleared one goes to the person', b.includes('- Docs links (not in §4 Required checks: it holds the PR only because §4 Advisory checks does not name it either. If your fix try does not clear it, it goes to the person as a config question rather than to another try): https://github.com/acme/widgets/actions/runs/931'), true);
+  t('DS-1777 AC1 the try records which is which', lead.fix.checks.map((c) => `${c.name}=${c.required}`).join(), 'tests=true,Docs links=false');
+  t('DS-1777 AC1 with no §4 Required checks given, no check is labelled', 'required' in draftChecksFix(tk(), { pr: 702, head: HEAD, failing: [red('tests', '930')] }, { repo: 'acme/widgets', operator }).fix.checks[0], false);
+
+  const triedOn = (names) => [{ try: 1, head: OLD, kind: 'checks', what: `red: ${names.join(', ')}`, checks: names }];
+  const asked = draftChecksFix(tk({ fix_tries: triedOn(['Docs links']) }), { pr: 702, head: HEAD, failing: [red('Docs links', '931')] }, rq);
+  t('DS-1777 AC2 an unlisted check one try did not clear goes to the person as a config question', `${asked?.call} | ${asked?.why}`, `stuck | Docs links · ${UNLISTED_ASK}`);
+  t('DS-1777 AC2 one never tried gets its try', draftChecksFix(tk(), { pr: 702, head: HEAD, failing: [red('Docs links', '931')] }, rq)?.call, 'requeue');
+  t('DS-1777 AC2 a required check with the same history gets its second try', draftChecksFix(tk({ fix_tries: triedOn(['tests']) }), { pr: 702, head: HEAD, failing: [red('tests', '930')] }, rq)?.fix?.try, 2);
+  t('DS-1777 AC2 a withdrawn try did not fail on it', draftChecksFix(tk({ fix_tries: [{ ...triedOn(['Docs links'])[0], withdrawn: 'x' }] }), { pr: 702, head: HEAD, failing: [red('Docs links', '931')] }, rq)?.call, 'requeue');
+  const noneNamed = draftChecksFix(tk({ fix_tries: triedOn(['Docs links']) }), { pr: 702, head: HEAD, failing: [red('Docs links', '931')] }, { ...rq, required: [] });
+  t('DS-1777 AC2 with §4 Required checks naming none, every check holds the merge and gets its tries', noneNamed?.call, 'requeue');
+  t('DS-1777 AC1 so its brief labels no check, and promises no config question', `${'required' in noneNamed.fix.checks[0]} ${fixBrief(tk({ fix: noneNamed.fix })).includes('config question')}`, 'false false');
+  const extra = { ...rq, mergeExtra: ['Playwright e2e'] };
+  const extraTried = draftChecksFix(tk({ fix_tries: triedOn(['Playwright e2e']) }), { pr: 702, head: HEAD, failing: [red('Playwright e2e', '932')] }, extra);
+  t('DS-1777 AC2 a check §4 Merge extra checks names is listed, and keeps its tries', `${extraTried?.call} ${extraTried?.fix?.try}`, 'requeue 2');
+  t('DS-1777 AC1 its brief says which row names it', fixBrief(tk({ fix: extraTried.fix })).includes('- Playwright e2e (in §4 Merge extra checks): https://github.com/acme/widgets/actions/runs/932'), true);
+  const readyExtra = fixCall(tk({ fix_tries: triedOn(['Backend tests', 'Lint']) }), both, ctx({ mergeExtra: ['Backend tests', 'Lint'] }));
+  t('DS-1777 AC2 a ready PR\'s Merge extra checks are not asked about either', readyExtra?.call === 'stuck' && readyExtra?.why?.includes(UNLISTED_ASK), false);
+  const besideReq = draftChecksFix(tk({ fix_tries: triedOn(['Docs links']) }), { pr: 702, head: HEAD, failing: [red('tests', '930'), red('Docs links', '931')] }, rq);
+  t('DS-1777 AC2 beside a required check, the try fixes that one and leaves the unlisted one red', `${besideReq?.fix.checks.map((c) => c.name)} | ${besideReq?.fix.not_mine.map((c) => `${c.name} ${c.ask}`)}`, 'tests | Docs links true');
+  t('DS-1777 AC2 its brief says to leave it red, as the person\'s', fixBrief(tk({ fix: besideReq.fix })).includes(`- Docs links is red too, and it is not yours to fix: ${UNLISTED_ASK}. Leave it red.`), true);
+  const readyAsked = fixCall(tk({ fix_tries: triedOn(['Backend tests', 'Lint']) }), both, ctx());
+  t('DS-1777 AC2 a ready PR the same', `${readyAsked?.call} | ${readyAsked?.why}`, `stuck | Backend tests · ${UNLISTED_ASK}; Lint · ${UNLISTED_ASK}`);
+
+  const NOW = Date.parse('2026-12-19T12:00:00Z');
+  const RL = 'API rate limit exceeded for installation ID 4711.';
+  const limited = (name, runId, minsAgo, line = RL) => ({ ...red(name, runId), errors: [line], completedAt: new Date(NOW - minsAgo * 60e3).toISOString() });
+  const run = (o = {}) => ({ perm: 'yes', reruns: () => 0, rerunsOk: () => 0, ...o });
+  const dr = (checks, classRerun, now = NOW, t0 = tk()) => draftChecksFix(t0, { pr: 702, head: HEAD, failing: checks.map((c) => red(c.name, c.runId)), checks }, { ...rq, classRerun, now });
+  const soon = dr([limited('Docs links', '931', 5)], run());
+  t('DS-1777 AC3 a check naming a rate limit waits out the delay, with no fix try', `${soon?.call} ${soon?.fix} | ${soon?.why}`, `wait undefined | ${RATE_LIMIT_LEAD}"Docs links" names a rate limit ("${RL}"), which no code change clears, so it is re-run once at 2026-12-19 12:25 UTC, ${RATE_LIMIT_WAIT_S / 60} minutes after failing, rather than sent to a fix worker`);
+  const due = dr([limited('Docs links', '931', 31)], run());
+  t('DS-1777 AC3 once the delay is over, it is re-run', `${due?.call} ${due?.gate?.failedRuns}`, 'rerun 931');
+  const again = dr([limited('Docs links', '931', 31)], run({ reruns: () => 1, rerunsOk: () => 1 }));
+  t('DS-1777 AC3 red on the limit again after its rerun: the person\'s, with no fix try', `${again?.call} | ${again?.why}`, `stuck | "Docs links" names a rate limit ("${RL}"), which no code change clears, so no fix try is spent on it: re-run at this head, it hit the limit again; re-run it once the limit has reset: Docs links`);
+  t('DS-1777 AC3 with ci-rerun not granted: the person\'s, with no fix try', dr([limited('Docs links', '931', 31)], run({ perm: 'ask' }))?.call, 'stuck');
+  t('DS-1777 AC3 so too after earlier tries pushed new heads', dr([limited('Docs links', '931', 5)], run(), NOW, tk({ fix_tries: triedOn(['tests']) }))?.call, 'wait');
+  t('DS-1777 AC3 secondary limits and 429s read the same', ['You have exceeded a secondary rate limit.', 'HTTP 429: Too Many Requests', 'anthropic: rate_limit_error'].map((l) => dr([limited('Docs links', '931', 31, l)], run())?.call).join(), 'rerun,rerun,rerun');
+  t('DS-1777 AC3 a test about a rate limiter is the code\'s, and gets its try', dr([limited('Docs links', '931', 31, '✕ rate limiter blocks the sixth call (expected status 429)')], run())?.call, 'requeue');
+  t('DS-1777 AC3 so is a test that got the app\'s own 429, or names a client rate limited', ['expected 200 "OK", got 429 "Too Many Requests"', '✕ returns 429 when the client is rate limited'].map((l) => dr([limited('Docs links', '931', 31, l)], run())?.call).join(), 'requeue,requeue');
+  t('DS-1777 AC3 beside a check failing on the code, the try goes ahead', dr([limited('Docs links', '931', 31), { ...red('tests', '930'), errors: ['src/a.ts:3 expected 2'] }], run())?.call, 'requeue');
+  const readyRl = (o) => fixCall(tk(), pr([ok('tests'), { ...red('Lint', '902'), errors: [RL], completedAt: new Date(NOW - 40 * 60e3).toISOString() }]), ctx({ rerunPerm: 'yes', now: NOW, ...o }));
+  t('DS-1777 AC3 a ready PR past the driver\'s reruns: the person\'s, with no fix try', readyRl({ rerunsOk: () => 1 })?.call, 'stuck');
+  const readyOwn = readyRl({ rerunsRun: false, reruns: () => 0, rerunsOk: () => 0 });
+  t('DS-1777 AC3 a ready PR with no driver to re-run it: the pass re-runs it after the delay', `${readyOwn?.call} ${readyOwn?.ready}`, 'rerun true');
 }
 
 process.exit(fails ? 1 : 0);

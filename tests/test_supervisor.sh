@@ -451,6 +451,51 @@ handed_reg 2026-12-04T10:00:00.000Z; out=$(tick)
 check "DS-209 AC2: the same ticket handed on again by a later run sends no second notification" '[ "$(count "$T/notify.calls")" = 6 ]'
 rm -f "$T/state/intake.json"; verdict "$NOTHING"; out=$(tick)
 
+# ---- DS-736: Desk.app shows them while it runs, and Settings · Notifications -------------------
+# The heartbeat names this shell ($$), which is alive; Desk's preferences sit where Electron keeps them.
+NDIR="$HOME/.desk-autopilot/ui"; OUTBOX="$NDIR/notify-outbox.jsonl"; PREFS="$HOME/Library/Application Support/Desk/preferences.json"
+mkdir -p "$NDIR" "$(dirname "$PREFS")"
+# Desk has read the whole outbox (read: its size), unless $2 says how far.
+size(){ if [ -f "$OUTBOX" ]; then wc -c < "$OUTBOX" | tr -d ' '; else echo 0; fi; }
+beat(){ printf '{"pid":%s,"at":"%s","read":%s%s}\n' "$$" "${1:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" "${2:-$(size)}" "${3:-}" > "$NDIR/notifier.json"; }
+urgent(){ verdict "{\"status\":\"show_person\",\"code\":11,\"message\":\"x\",\"waiting\":[],\"parked\":[],\"notify\":true,\"push\":[{\"key\":\"urgent:acme__widgets:$1\",\"text\":\"$1: PRODUCTION BROKEN: checkout 500s\"}]}"; }
+notified=$(count "$T/notify.calls")
+beat; urgent SV-4021; out=$(tick)
+check "DS-736 AC1: with Desk running, a production break goes to Desk's outbox and no osascript banner shows" '[ "$(count "$T/notify.calls")" = "$notified" ] && [ "$(count "$OUTBOX")" = 1 ] && jq -e ".key == \"urgent:acme__widgets:SV-4021\" and .route == \"/inbox/acme__widgets/SV-4021/parked\" and .title == \"desk: acme__widgets\" and (.body | contains(\"PRODUCTION BROKEN\"))" "$OUTBOX" >/dev/null && grep -q "^notification: sent to Desk for urgent:acme__widgets:SV-4021$" "$LOG"'
+beat; out=$(tick)
+check "DS-736 AC4: the next tick sends it by neither sender" '[ "$(count "$T/notify.calls")" = "$notified" ] && [ "$(count "$OUTBOX")" = 1 ]'
+beat 2026-01-01T10:00:00Z; urgent SV-4022; out=$(tick)
+check "DS-736 AC3: with Desk's heartbeat stale (quit at 10:00), the supervisor sends an osascript banner" '[ "$(count "$T/notify.calls")" = $((notified + 1)) ] && tail -1 "$T/notify.calls" | grep -q "SV-4022: PRODUCTION BROKEN" && [ "$(count "$OUTBOX")" = 1 ]'
+out=$(tick)
+check "DS-736 AC4: an item the supervisor sent is not sent again by either" '[ "$(count "$T/notify.calls")" = $((notified + 1)) ] && [ "$(count "$OUTBOX")" = 1 ]'
+beat; printf '{"notifications":{"off":[],"quiet":null,"muted":[],"sender":"supervisor"}}\n' > "$PREFS"; urgent SV-4023; out=$(tick)
+check "DS-736 AC5: set to Always the supervisor, it sends an osascript banner and Desk gets none" '[ "$(count "$T/notify.calls")" = $((notified + 2)) ] && tail -1 "$T/notify.calls" | grep -q "SV-4023" && [ "$(count "$OUTBOX")" = 1 ]'
+printf '{"notifications":{"off":["refused"],"quiet":null,"muted":[],"sender":"desk"}}\n' > "$PREFS"
+verdict '{"status":"error","code":2,"message":"REFUSED: DS-736 turned off"}'; out=$(tick)
+check "DS-736 AC6: with A pass is refused unchecked, a refused pass sends nothing and the log says so" '[ "$(count "$T/notify.calls")" = $((notified + 2)) ] && [ "$(count "$OUTBOX")" = 1 ] && grep -q "^notification: not shown for the pass refused or failed: REFUSED: DS-736 turned off (turned off)$" "$LOG"'
+printf '{"notifications":{"off":[],"quiet":null,"muted":["acme__widgets"],"sender":"desk"}}\n' > "$PREFS"
+verdict "{\"status\":\"show_person\",\"code\":11,\"message\":\"x\",\"waiting\":[],\"parked\":[],\"notify\":true,\"push\":[{\"key\":\"health:gh\",\"text\":\"gh check failed\"}]}"; out=$(tick)
+check "DS-736 AC10: a muted repo's item sends nothing" '[ "$(count "$T/notify.calls")" = $((notified + 2)) ] && [ "$(count "$OUTBOX")" = 1 ] && grep -q "^notification: not shown for health:gh (muted)$" "$LOG"'
+urgent SV-4024; out=$(tick)
+check "DS-736 AC9 (mutes): a production break in a muted repo is still sent" '[ "$(count "$OUTBOX")" = 2 ] && tail -1 "$OUTBOX" | grep -q SV-4024'
+# Desk quits before it reads a line the supervisor already counts as told: the next tick shows it.
+before=$(size); beat; urgent SV-4025; out=$(tick)
+beat "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$before" ',"quit":true'; sent=$(count "$T/notify.calls"); out=$(tick)
+check "DS-736 a line Desk quit before showing goes out by osascript on the next tick" '[ "$(count "$T/notify.calls")" = $((sent + 1)) ] && tail -1 "$T/notify.calls" | grep -q SV-4025 && grep -q "notification: sent for 1 Desk had not shown before it went$" "$LOG" && jq -e ".end == $(size)" "$NDIR/outbox-taken.json" >/dev/null'
+out=$(tick)
+check "DS-736 and only once" '[ "$(count "$T/notify.calls")" = $((sent + 1)) ]'
+# Something new needs me: off by default, so a park alone sends nothing; turned on, each new one is told once.
+printf '{"notifications":{"off":["needs"],"quiet":null,"muted":[],"sender":"desk"}}\n' > "$PREFS"
+park='{"status":"show_person","code":11,"message":"x","waiting":[],"parked":[{"key":"DS-9","question":"which copy?"}],"notify":true,"push":[]}'
+beat; n0=$(count "$OUTBOX"); verdict "$park"; out=$(tick)
+check "DS-736 with Something new needs me off, a new park sends nothing" '[ "$(count "$OUTBOX")" = "$n0" ]'
+printf '{"notifications":{"off":[],"quiet":null,"muted":[],"sender":"desk"}}\n' > "$PREFS"
+beat; out=$(tick)
+check "DS-736 with it on, the park is told once, opening its item" '[ "$(count "$OUTBOX")" = $((n0 + 1)) ] && tail -1 "$OUTBOX" | jq -e ".key == \"needs:DS-9: which copy?\" and .route == \"/inbox/acme__widgets/DS-9/parked\"" >/dev/null'
+beat; out=$(tick)
+check "DS-736 and not again while it stands" '[ "$(count "$OUTBOX")" = $((n0 + 1)) ]'
+rm -rf "$NDIR" "$HOME/Library/Application Support/Desk"
+
 # ---- AC8: only the approvals recorded with the batch are passed on -----------------------------
 config ask yes; verdict "$NOTHING"; : > "$T/pass.calls"
 out=$(AUTOPILOT_USER_APPROVED=1 tick)
@@ -539,6 +584,14 @@ notified=$(count "$T/notify.calls")
 echo '{"status":"sent","push":{"key":"digest:2026-10-23T17:00","text":"Check-in 17:00: 1 question(s)"}}' > "$T/checkin.json"
 out=$(tick); out=$(tick)
 check "DS-140: an idle batch still pushes the check-in, once, and runs no pass" '[ "$(count "$T/notify.calls")" = $((notified + 1)) ] && tail -1 "$T/notify.calls" | grep -q "|Check-in 17:00: 1 question(s)|$" && [ "$(count "$T/pass.calls")" = 2 ]'
+# A check-in Settings · Notifications holds back still counts as told for the repo.
+PREFS="$HOME/Library/Application Support/Desk/preferences.json"; mkdir -p "$(dirname "$PREFS")"
+printf '{"notifications":{"off":["digest"],"quiet":null,"muted":[],"sender":"desk"}}\n' > "$PREFS"
+notified=$(count "$T/notify.calls")
+echo '{"status":"sent","push":{"key":"digest:2026-10-23T20:00","text":"Check-in 20:00"}}' > "$T/checkin.json"
+out=$(tick)
+check "DS-1356 AC3: a check-in held back by Settings · Notifications is recorded in once-pushed.json" '[ "$(count "$T/notify.calls")" = "$notified" ] && grep -q "idle check-in: notification not shown for digest:2026-10-23T20:00 (turned off)$" "$LOG" && grep -rqF "digest:2026-10-23T20:00" --include=once-pushed.json "$T"'
+rm -rf "$HOME/Library/Application Support/Desk"
 rm -f "$T/checkin.json"
 touch "$T/checkin.hangs"; s0=$SECONDS
 out=$(DESK_CHECKIN_TIMEOUT_MS=1000 tick); rc=$?
@@ -782,6 +835,37 @@ check "DS-1216 once the interval has passed, it runs a pass, which makes the ste
 SETTLED='{"A":{"key":"A","state":"done","result":{"pr":7}}}'
 queue true '{}' "$DONE" b1216b
 
+# ---- DS-1469: an idle batch owning a design ref wakes for the repo's daily design ref sweep ---------
+# Only a pass sweeps, and its sweep deletes the ref on origin (design-refs.mjs). The repo's refs are read
+# as last fetched; design-refs.jsonl's scan line says when the sweep last ran.
+G="git -C $T/repo -c user.name=t -c user.email=t@example.com"
+$G init -q
+# design_ref <name> <ticket>: a design ref whose source.json lists that ticket.
+design_ref(){
+  local blob tree c
+  blob=$(printf '{"url":"https://claude.ai/design/p/%s","tickets":["%s"]}\n' "$1" "$2" | $G hash-object -w --stdin)
+  tree=$(printf '100644 blob %s\tsource.json\n' "$blob" | $G mktree)
+  c=$($G commit-tree -m "design $1" "$tree"); $G update-ref "refs/desk/designs/$1" "$c"
+}
+scanned(){ printf '{"kind":"scan","at":"%s"}\n' "$1" > "$T/state/design-refs.jsonl"; }
+design_ref d1469 A; scanned 2020-01-01T00:00:00.000Z
+tl_queue b1469 ''
+: > "$T/pass.calls"
+out=$(tick); out=$(tick)
+check "DS-1469 AC1 an idle batch owning a design ref, with the sweep due, runs a pass for it" '[ "$(count "$T/pass.calls")" = 2 ]'
+scanned "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+out=$(tick); out=$(tick)
+check "DS-1469 AC2 once the sweep ran less than a day ago, the idle batch runs no pass for it" '[ "$(count "$T/pass.calls")" = 2 ]'
+scanned 2020-01-01T00:00:00.000Z
+SETTLED='{"Z":{"key":"Z","state":"done","result":{"pr":7}}}'
+tl_queue b1469b ''
+: > "$T/pass.calls"
+out=$(tick); out=$(tick)
+check "DS-1469 AC3 an idle batch owning no design ref runs no pass for a due sweep" '[ "$(count "$T/pass.calls")" = 1 ]'
+rm -rf "$T/repo/.git" "$T/state/design-refs.jsonl"
+SETTLED='{"A":{"key":"A","state":"done","result":{"pr":7}}}'
+queue true '{}' "$DONE" b1469c
+
 # ---- DS-783 AC2: an idle batch whose blind audit has exited runs a pass, which records it -----------
 verdict '{"status":"idle","code":11,"message":"IDLE","waiting":[],"parked":[],"notify":true,"push":[]}'
 AQ=$(node -e 'import(process.argv[1]).then((m) => console.log(m.auditQueueFile("acme__widgets")))' "$B/levers-audit.mjs")
@@ -990,6 +1074,8 @@ export const coveredAnswers = () => [];
 export const coveredDrops = () => [];
 if (process.argv[2] === 'run') {
   appendFileSync('$T/intake.calls', 'run\n');
+  // intake.slow: this run takes 1.5s.
+  if (existsSync('$T/intake.slow')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
   if (existsSync('$T/intake.admits') && process.env.DESK_QUEUE) renameSync('$T/intake.admits', process.env.DESK_QUEUE);
   console.log(JSON.stringify({ lines: ['intake: nothing new'] }));
 }
@@ -1151,6 +1237,20 @@ printf '%s\n' "$NOTHING" > "$T/verdict.X-1.json"; verdict "$(pv "$RF")"; notifie
 out=$(mtick)
 pv "$RF" > "$T/verdict.X-1.json"; out=$(mtick)
 check "DS-309: a failed release another batch sent on an earlier tick goes out once" '[ "$(count "$T/notify.calls")" = $((notified + 1)) ] && tail -1 "$T/notify.calls" | grep -q "|desk: acme__widgets|main tests check failed on def|$"'
+# A failed release Settings · Notifications held back counts as told for the repo. The standing
+# batch's pass pushes it while the repo is muted; on the next tick, unmuted, the standing batch has
+# dropped it and X-1 pushes it: only once-pushed.json still knows it went.
+RH='{"key":"release-failed-ghi","text":"main tests check failed on ghi"}'
+PREFS="$HOME/Library/Application Support/Desk/preferences.json"; mkdir -p "$(dirname "$PREFS")"
+printf '{"notifications":{"off":[],"quiet":null,"muted":["acme__widgets"],"sender":"desk"}}\n' > "$PREFS"
+printf '%s\n' "$NOTHING" > "$T/verdict.X-1.json"; verdict "$(pv "$RH")"; notified=$(count "$T/notify.calls")
+out=$(mtick)
+check "DS-1356 AC1: a failed release held back by Settings · Notifications is recorded in once-pushed.json" '[ "$(count "$T/notify.calls")" = "$notified" ] && grep -q "^notification: not shown for release-failed-ghi (muted)$" "$SS/supervisor.log" && grep -rqF "release-failed-ghi" --include=once-pushed.json "$T"'
+printf '{"notifications":{"off":[],"quiet":null,"muted":[],"sender":"desk"}}\n' > "$PREFS"
+verdict "$NOTHING"; pv "$RH" > "$T/verdict.X-1.json"
+out=$(mtick)
+check "DS-1356 AC2: once unmuted, another batch pushing that held-back failed release sends nothing" '[ "$(count "$T/notify.calls")" = "$notified" ] && ! jq -e ".notified | index(\"release-failed-ghi\")" "$SS/supervisor.json" >/dev/null &&grep -q "notification: not sent, the last one already named release-failed-ghi" "$XS/supervisor.log"'
+rm -rf "$HOME/Library/Application Support/Desk"
 rm -f "$T/verdict.X-1.json"
 verdict "$NOTHING"; printf 'not json\n' > "$T/verdict.standing.json"; : > "$T/pass.batches"
 out=$(mtick); rc=$?
@@ -1217,6 +1317,18 @@ check "DS-1678 AC2: a woken round passes a feature batch whose last tick began a
 printf '{"full":"2020-01-01T00:00:00.000Z"}\n' > "$SS/supervisor.wake"
 : > "$T/pass.batches"; exit_at X1.5; out=$(DESK_WAKE_GAP_MS=0 mtick)
 check "DS-1678 AC2: the first woken round an interval after the last full one passes every batch, and records it" '[ "$(order)" = "- X-1 Y-1 " ] && ! grep -q "2020-01-01" "$SS/supervisor.wake"'
+# ---- Each round records how long its steps before the passes took ----------------------------------
+ROUNDS="$SS/supervisor.rounds.jsonl"
+# lastround <js expression of r>: evaluated on the newest round record.
+lastround(){ node -e 'const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8").trim().split("\n").at(-1)); process.exit(eval(process.argv[2]) ? 0 : 1)' "$ROUNDS" "$1"; }
+rm -f "$ROUNDS" "$SS/supervisor.wake"; touch "$T/intake.slow"; : > "$T/pass.batches"
+out=$(DESK_ROUND_SLOW_MS=1000 mtick); rm -f "$T/intake.slow"
+check "DS-1708 AC1: a round's record gives its start, each step's milliseconds before the passes, the first pass and its total" '[ "$(count "$ROUNDS")" = 1 ] && lastround "!isNaN(Date.parse(r.at)) && r.steps.intake >= 1500 && [\"gates\",\"readmit\",\"sentry\",\"template\",\"spend\",\"reclaim\",\"graduation\",\"pr_status\"].every((k) => Number.isInteger(r.steps[k])) && r.first_pass_ms >= r.steps.intake && r.total_ms >= r.first_pass_ms && !r.woken && r.exits.length === 0"'
+check "DS-1708 AC2: a step over the slow limit gets one line naming it and its seconds" '[ "$(grep -c "round: intake took [0-9]*\.[0-9]s before the batch passes$" "$SS/supervisor.log")" = 1 ]'
+: > "$T/pass.batches"; exit_at X1.6; out=$(DESK_WAKE_GAP_MS=0 mtick)
+check "DS-1708 AC3: a round woken by an exit says so and names the exiting ticket" '[ "$(count "$ROUNDS")" = 2 ] && lastround "r.woken && r.exits.join() === \"X1\" && r.offers.length === 0"'
+: > "$T/pass.batches"; exit_at X1.7w; out=$(DESK_WAKE_GAP_MS=0 mtick)
+check "DS-1708 AC3: a round a lock offer woke names no worker exit, and names the offer" '[ "$(count "$ROUNDS")" = 3 ] && lastround "!r.woken && r.exits.length === 0 && r.offers.join() === \"X1\""'
 : > "$T/pass.batches"; exit_at X1.8; touch "$T/exit.renamed"; out=$(DESK_WAKE_GAP_MS=0 mtick)
 check "DS-1678 AC1: an exit renamed in during a round, with an older mtime, is not consumed unread: the next round passes its batch" '[ "$(order)" = "- X-1 - Y-1 " ] && [ -z "$(ls -A "$SS/exits")" ]'
 printf '{"full":"2020-01-01T00:00:00.000Z","consumed":"%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$SS/supervisor.wake"
@@ -1239,6 +1351,16 @@ check "and the batch it passed reads as ticked, its lock and the waiting tick's 
 late "$XS"; sleep 30 & SIDE=$!; printf '{"pid":%s,"since":"x"}\n' "$SIDE" > "$SS/supervisor.tick.wait"; waiting
 check "one waiting tick at a time passes overdue batches" '[ ! -s "$T/pass.batches" ]'
 kill "$SIDE" 2>/dev/null; wait "$SIDE" 2>/dev/null; rm -f "$SS/supervisor.tick.wait" "$SS/supervisor.tick.lock"
+# A tick lock a live process has held for hours while the standing batch went unticked: a tick says so in
+# the standing batch's log, naming the lock file, its holder and how long. Held seconds, it says nothing.
+# The lock carries no `since`, so its age is its mtime: a `since` that old would read as a pid the holder
+# reused, since it started after it (dir-lock fileHolder).
+check "DS-1713 AC3: a tick lock held for seconds puts no such line in the log" '! grep -q "tick lock stuck" "$SS/supervisor.log"'
+sleep 30 & HOLDER=$!
+printf '{"pid":%s}\n' "$HOLDER" > "$SS/supervisor.tick.lock"; touch -t 202001010000 "$SS/supervisor.tick.lock"; late "$SS"
+out=$(mtick)
+check "DS-1713 AC1: a tick lock held for hours names the lock file, its holder pid and how long in the standing batch's log" 'grep "tick lock stuck: " "$SS/supervisor.log" | grep -qF "tick lock $SS/supervisor.tick.lock has been held by pid $HOLDER for "'
+kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null; rm -f "$SS/supervisor.tick.lock"
 # A batch a waiting tick began passing after the round started is not passed again in it. One whose pass
 # began before is, though it ended after: a worker may have exited behind that pass's read of it.
 printf '{"at":"2099-01-01T00:00:00.000Z","began":"2099-01-01T00:00:00.000Z","held":null}\n' > "$XS/supervisor.ticked"; : > "$T/pass.batches"
@@ -1466,6 +1588,23 @@ i=0; while kill -0 "$HELDCAF" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i
 check "DS-1680 AC2: a tick that skips an unchanged batch stops the held caffeinate, removes its record and says so" 'tail -5 "$LOG" | grep -q "skipped as unchanged" && ! kill -0 "$HELDCAF" 2>/dev/null && [ ! -e "$KA" ] && grep -q "keep-awake: released (caffeinate pid $HELDCAF)" "$LOG"'
 out=$(tick)
 check "DS-1680 AC1: and the next tick that skips it starts no caffeinate" '[ ! -s "$T/pass.awake" ] && [ ! -e "$KA" ] && [ "$(count "$T/caffeinate.calls")" = "$n" ]'
+# DS-1710: supervisor.json as an hour-old tick left it, its `code` unmoved since; the resting tick rewrites it.
+node -e 'const fs = require("fs"), f = process.argv[1], s = JSON.parse(fs.readFileSync(f, "utf8")), old = new Date(Date.now() - 3600e3); s.code.at = old.toISOString(); fs.writeFileSync(f, JSON.stringify(s, null, 2)); fs.utimesSync(f, old, old)' "$T/state/supervisor.json"
+codeage(){ node -e 'const fs = require("fs"), f = process.argv[1]; console.log(Math.round((Date.now() - Math.min(Date.parse(JSON.parse(fs.readFileSync(f, "utf8")).code.at), fs.statSync(f).mtimeMs)) / 1000))' "$T/state/supervisor.json"; }
+out=$(tick)
+check "DS-1710 AC1: a tick that rests an unchanged batch, no worker running, still rewrites supervisor.json, its code timed at that tick" 'tail -5 "$LOG" | grep -q "skipped as unchanged" && [ ! -s "$T/pass.awake" ] && [ "$(codeage)" -lt 60 ]'
+# DS-1710: with supervisor.lock or orchestrator.lock held by a live run (a pass, move-batch.mjs), the tick
+# does not read-modify-write supervisor.json under it: the holder's content stays, and only its time moves.
+codeat(){ node -e 'const fs = require("fs"); console.log(JSON.parse(fs.readFileSync(process.argv[1], "utf8")).code.at)' "$T/state/supervisor.json"; }
+for lock in supervisor.lock orchestrator.lock; do
+  sleep 30 & LOCKER=$!; printf '{"pid":%s}\n' "$LOCKER" > "$T/state/$lock"
+  node -e 'const fs = require("fs"), f = process.argv[1], s = JSON.parse(fs.readFileSync(f, "utf8")), old = new Date(Date.now() - 3600e3); s.code.at = old.toISOString(); s.held_marker = "holder"; fs.writeFileSync(f, JSON.stringify(s, null, 2)); fs.utimesSync(f, old, old)' "$T/state/supervisor.json"
+  was=$(codeat); out=$(tick)
+  check "DS-1710: a tick that finds $lock held leaves the holder's supervisor.json content, and only moves its time" '[ "$(codeat)" = "$was" ] && grep -q "\"held_marker\": \"holder\"" "$T/state/supervisor.json" && [ $(( $(date +%s) - $(stat -c %Y "$T/state/supervisor.json" 2>/dev/null || stat -f %m "$T/state/supervisor.json") )) -lt 60 ]'
+  kill "$LOCKER" 2>/dev/null; wait "$LOCKER" 2>/dev/null; rm -f "$T/state/$lock"
+done
+out=$(tick)
+check "DS-1710: and once the lock is free the tick writes code again" '[ "$(codeage)" -lt 60 ]'
 kill "$HELDCAF" 2>/dev/null; wait "$HELDCAF" 2>/dev/null
 rm -f "$KA" "$T/pass.awake"
 # A skipping tick still starts the merge driver for the held ticket, and the driver takes the repo's

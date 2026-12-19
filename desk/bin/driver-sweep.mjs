@@ -1,6 +1,6 @@
 // What the merge driver's sweep reaches in a repo, as needs-you reads it: which batches it runs a loop
 // for, which PRs those record, and which bases its light loop merges.
-import { readQueue } from './batch-state.mjs';
+import { readQueueSeen } from './batch-state.mjs';
 import {
   lightLooped,
   listBatches,
@@ -24,7 +24,7 @@ export function sweptRecords(slug, pr) {
   try { batches = listBatches(slug); } catch { return false; }
   return batches.some((b) => {
     let q;
-    try { q = readQueue(b.queue); } catch { return false; }
+    try { q = readQueueSeen(b.queue); } catch { return false; }
     return (q.ticketless_prs ?? []).some((x) => x?.pr != null && String(x.pr) === String(pr))
       && batchSkip(slug, b.name, q, b.state) == null;
   });

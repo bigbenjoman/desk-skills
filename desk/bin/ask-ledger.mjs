@@ -28,6 +28,7 @@ import { parseLevers, repoConfigValues } from './desk-env.mjs';
 import { markersIn, marksStage, readLogFile, saidIn } from './harvest.mjs';
 import { logRound, resultTokens, workerLogs } from './worker-cost.mjs';
 import { requestUsd, round6, sumRequests, transcripts } from './cache-report.mjs';
+import { fingerprintPath, logMemo, logsPrint } from './log-fingerprints.mjs';
 import { projectsDirs } from './claude-logins.mjs';
 import { DECIDER_TIMEOUT_MS } from './decider.mjs';
 
@@ -149,24 +150,28 @@ export const readAsks = (state) => Object.values(state?.tickets ?? {})
 const SLACK_MS = 10 * 60 * 1000;
 const parsed = (text) => text.split('\n').flatMap((l) => { if (!l.trim()) return []; try { return [JSON.parse(l)]; } catch { return []; } });
 const noFigures = { input: null, output: null, cache_read: null, cache_write: null, usd: null };
+// measure's section of the batch's log fingerprints (log-fingerprints.mjs): by `<ask>:raise` and
+// `<ask>:act:<acted at>`, under the ticket's logs' print (logsPrint), { read (what the step read from them) }.
+const PRINTS = 'asks';
 
 const main = (d) => d?.type === 'assistant' && !d.parent_tool_use_id;
 const writesPark = (d, key) => main(d) && (d.message?.content ?? []).some((c) => (c?.type === 'tool_use' && JSON.stringify(c.input ?? {}).includes(`parks/${key}.json`))
   || markersIn([saidIn(c) ?? '']).some(([k]) => k === 'AUTOPILOT_PARK'));
-// A ticket's logs, oldest round first, each with its events and when it was last written.
-const roundsOf = (stateDir, key) => workerLogs(stateDir, key).sort((a, b) => logRound(a) - logRound(b)).map((f) => {
-  let events = [], mtime = NaN;
-  try { events = parsed(readLogFile(f)); mtime = statSync(f).mtimeMs; } catch { /* unread: no events */ }
-  return { f, events, mtime, current: logRound(f) === Infinity };
+// A ticket's logs, oldest round first, each with its events and when it was last written (`unread` where
+// it could not be read).
+const roundsOf = (files, readLog) => [...files].sort((a, b) => logRound(a) - logRound(b)).map((f) => {
+  let events = [], mtime = NaN, unread = false;
+  try { events = parsed(readLog(f)); mtime = statSync(f).mtimeMs; } catch { unread = true; }
+  return { f, events, mtime, unread, current: logRound(f) === Infinity };
 });
 
-function raiseTokens(stateDir, key, since) {
+function raiseTokens(rounds, key, since) {
   const by = Date.parse(since);
   // The round by its time, then whether it wrote the park: a park the pass made (a stall, a budget stop,
   // a claim) wrote none, and an earlier round's park is another ask's. A round started after the park
   // (the respawn a requeue made, in the same pass) is not the one that parked.
   const firstSpawnAt = (r) => Date.parse(r.events.find((d) => d?.type === 'desk_spawn')?.at);
-  const round = roundsOf(stateDir, key).filter((r) => !(r.mtime > by + SLACK_MS) && !(firstSpawnAt(r) > by)).at(-1);
+  const round = rounds().filter((r) => !(r.mtime > by + SLACK_MS) && !(firstSpawnAt(r) > by)).at(-1);
   if (!round?.events.some((d) => writesPark(d, key))) return { ...noFigures, complete: false };
   const after = round.events.slice(round.events.findIndex((d) => writesPark(d, key)));
   return { ...sumRequests(after.filter(main)), complete: after.some((d) => d.type === 'result') };
@@ -174,16 +179,18 @@ function raiseTokens(stateDir, key, since) {
 
 // null while the round has not reached its first marker and may still. A cloud session writes no log
 // here, and an act no start lies near is past finding once SLACK_MS old: either is unread, once.
-function actTokens(stateDir, key, actedAt, { cloud = false, now = new Date() } = {}) {
+// What the logs alone give (actRead) is kept apart from `now`, so a later pass can stand on it unread.
+const actTokens = (read, actedAt, now) => (read?.noStart ? (now.getTime() - Date.parse(actedAt) > SLACK_MS ? { ...noFigures, complete: false } : null) : read);
+// -> figures, null while it may still reach its marker, or { noStart: true } with no start near the act.
+function actRead(allRounds, actedAt) {
   const at = Date.parse(actedAt);
-  if (cloud) return { ...noFigures, complete: false };
-  const rounds = roundsOf(stateDir, key);
+  const rounds = allRounds();
   let best = null;
   rounds.forEach((r, ri) => r.events.forEach((d, i) => {
     const t = d?.type === 'desk_spawn' ? Date.parse(d.at) : NaN;
     if (Math.abs(t - at) <= SLACK_MS && (!best || Math.abs(t - at) < best.gap)) best = { ri, i, gap: Math.abs(t - at) };
   }));
-  if (!best) return now.getTime() - at > SLACK_MS ? { ...noFigures, complete: false } : null;
+  if (!best) return { noStart: true };
   const r = rounds[best.ri];
   const rest = r.events.slice(best.i + 1);
   const next = rest.findIndex((d) => d?.type === 'desk_spawn');
@@ -234,9 +241,32 @@ function sessionTokens(dirs, session, from, to) {
 // Measures what each ask of queue `queue`'s batch has not had measured yet, from batch state folder
 // `stateDir`, and writes it. `dirs` are the login projects folders (claude-logins.mjs projectsDirs).
 // -> the report lines: what could not be measured or written. Never throws.
-export function measure(stateDir, { queue, on = ledgerOn(), dirs = null, now = new Date(), by = 'pass' } = {}) {
+// A ticket's logs are read once a call, and not at all where every log of the ticket has the size and
+// mtime the last call read (the batch's log fingerprints, log-fingerprints.mjs): what each step read from
+// them then stands. `readLog` reads a log (a test counts them).
+export function measure(stateDir, { queue, on = ledgerOn(), dirs = null, now = new Date(), by = 'pass', readLog = readLogFile } = {}) {
   if (!on) return [];
   const lines = [];
+  const memo = logMemo(fingerprintPath(stateDir), PRINTS);
+  const tickets = new Map();
+  const logsOf = (key) => {
+    if (!tickets.has(key)) {
+      const files = workerLogs(stateDir, key);
+      let rounds;
+      tickets.set(key, { print: logsPrint(files), rounds: () => (rounds ??= roundsOf(files, readLog)) });
+    }
+    return tickets.get(key);
+  };
+  // What step `id` reads from ticket `key`'s logs (`read` of their rounds): as the last call read it where
+  // they are unchanged. A read with a log it could not read is not kept, so the next call reads it again.
+  const fromLogs = (key, id, read) => {
+    const l = logsOf(key);
+    const was = memo.get(id, l.print, (m) => 'read' in m);
+    if (was) return was.read;
+    const got = read(l.rounds);
+    if (!l.rounds().some((r) => r.unread)) memo.put(id, l.print, { read: got });
+    return got;
+  };
   try {
     const { repoDir, batch } = ledgerTarget(queue);
     // An ask's since is in its id, whether or not its raise was recorded.
@@ -250,7 +280,7 @@ export function measure(stateDir, { queue, on = ledgerOn(), dirs = null, now = n
     const put = (a, of, source, fig) => { if (fig && !a.tokens?.[`${of}:${source}`]) steps.push({ step: 'tokens', key: a.key, since: a.since, of, source, ...fig }); };
     for (const a of asks) {
       try {
-        if (a.raised_at && !a.tokens?.['raise:log']) put(a, 'raise', 'log', raiseTokens(stateDir, a.key, a.since));
+        if (a.raised_at && !a.tokens?.['raise:log']) put(a, 'raise', 'log', fromLogs(a.key, `${a.ask}:raise`, (r) => raiseTokens(r, a.key, a.since)));
         for (const p of a.presented.filter((x) => x.via === 'decider' && x.ref)) if (!a.tokens?.['present:decider']) put(a, 'present', 'decider', deciderShare(stateDir, p.ref, now));
         const ans = a.answered;
         if (ans?.by === 'person') {
@@ -260,10 +290,15 @@ export function measure(stateDir, { queue, on = ledgerOn(), dirs = null, now = n
             put(a, 'present', 'session', sessionTokens(loginDirs(), ans.session, prev.length ? Math.max(...prev) : -Infinity, Date.parse(ans.at)));
           }
         }
-        if (a.acted && !a.tokens?.['act:log']) put(a, 'act', 'log', actTokens(stateDir, a.key, a.acted.at, { cloud: state.tickets[a.key]?.fields?.location === 'cloud', now }));
+        if (a.acted && !a.tokens?.['act:log']) {
+          const cloud = state.tickets[a.key]?.fields?.location === 'cloud';
+          put(a, 'act', 'log', cloud ? { ...noFigures, complete: false } : actTokens(fromLogs(a.key, `${a.ask}:act:${a.acted.at}`, (r) => actRead(r, a.acted.at)), a.acted.at, now));
+        }
       } catch (e) { lines.push(`ask ledger: ${a.ask}'s tokens not measured (${String(e?.message ?? e).split('\n')[0]})`); }
     }
     lines.push(...recordAsks({ repoDir, batch }, steps, { on, by, now }));
+    // Kept whether or not the steps were written: what the logs give stands either way.
+    memo.save();
   } catch (e) { lines.push(`ask ledger: tokens not measured (${String(e?.message ?? e).split('\n')[0]})`); }
   return lines;
 }

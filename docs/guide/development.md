@@ -53,7 +53,8 @@ needs no edit there: give it a `# suite: <label>` line (`// suite: <label>` in `
 A suite that reads a directory rather than naming files says so with a `# covers: <glob>` line.
 `run.sh` starts every suite without the caller's `DESK_*` variables (bar CI's `DESK_REQUIRE_SHELLCHECK` and `DESK_REQUIRE_PLAYWRIGHT`,
 which it also turns on in an autopilot worker, `DESK_AUTOPILOT_WORKER=1`, so a worker's run fails
-rather than skips where shellcheck or desk's Playwright is missing),
+rather than skips where shellcheck or desk's Playwright is missing, and CI's `DESK_REQUIRE_CFN_LINT`,
+which it does not: CI never takes `test_github_relay.mjs` as passed locally),
 `AUTOPILOT_*` variables (it sets its own three switches off) or `DATABASE_URL` and `DIRECT_DATABASE_URL`,
 so a desk worker's environment cannot reach a suite.
 
@@ -155,6 +156,9 @@ its file with `_` and `.` as `-` (`test-ci-mjs` for `test_ci.mjs`), since §4 Lo
 names take only lowercase letters, digits and `-`. Only the newest such status
 counts, only a success, and only one posted by desk's GitHub App: its bot user's id and the App's id
 are the `DESK_APP_BOT_ID` and `DESK_APP_ID` repo variables, and with either unset nothing counts.
+`local-gate.mjs` posts it as that App: the mirror's, from the Keychain items `desk-github-app-id` and
+`desk-github-app-key`, which needs Commit statuses write, with a token minted for the one repo and
+statuses write alone. With no token it posts nothing and the push goes ahead.
 `test_lint.sh` and the browser suites always run. A push reads no status.
 The one check named `tests` passes only when every shard and the bash 3.2 check did, and names each
 failed shard's suites. To refresh the committed durations from a green run on main:
