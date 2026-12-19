@@ -1,6 +1,6 @@
 name: aws fallback watch
 
-# The AWS runner watchdog: every 10 minutes, each repo in the DESK_AWS_WATCHED_REPOS variable
+# The AWS runner watchdog: each repo in the DESK_AWS_WATCHED_REPOS variable
 # (comma-separated owner/name) with a job queued on one of its declared AWS runner labels for over
 # 15 minutes gets its DESK_AWS_FALLBACK variable turned on, so its CI runs on GitHub-hosted runners,
 # an issue here naming it, and its queued runs cancelled and re-run (desk/bin/aws-fallback.mjs). It
@@ -10,12 +10,11 @@ name: aws fallback watch
 # step here, or whose token could not be minted, is logged unchecked and fails the run. The
 # DESK_AWS_FALLBACK_TOKEN secret, a fine-grained token with Variables and Actions write on the watched
 # repos, is used only for the writes: the fallback variable, and cancelling and re-running runs.
-# A repo in the watched org can run it instead, from its own aws-fallback-watch.yml calling this one
-# with its own three secrets and its DESK_AWS_WATCHED_REPOS as the watched-repos input; the issue then
-# opens in that repo (skills/desk-ci/references/aws-fallback.md).
+# It runs on a schedule, every 10 minutes, only from Sophos-Education/studia-ops, whose own
+# aws-fallback-watch.yml calls this one with its three secrets and its DESK_AWS_WATCHED_REPOS as the
+# watched-repos input; the issue then opens there (skills/desk-ci/references/aws-fallback.md). Here
+# it runs only when dispatched by hand.
 on:
-  schedule:
-    - cron: '*/10 * * * *'
   workflow_dispatch:
   workflow_call:
     inputs:

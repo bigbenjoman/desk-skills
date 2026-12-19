@@ -2,8 +2,8 @@
 // A repo's AWS fallback: the repo variable DESK_AWS_FALLBACK, which every AWS job's runs-on reads, so
 // at `on` the repo's CI runs on GitHub-hosted runners. Everything goes through `gh api`.
 //   node aws-fallback.mjs watch
-// The watchdog (.github/workflows/aws-fallback-watch.yml, every 10 minutes here, or called from a
-// workflow in another repo, which is then GITHUB_REPOSITORY and holds the issues). For each repo in
+// The watchdog (.github/workflows/aws-fallback-watch.yml, dispatched by hand here, or called every
+// 10 minutes from a workflow in another repo, which is then GITHUB_REPOSITORY and holds the issues). For each repo in
 // DESK_AWS_WATCHED_REPOS (comma-separated owner/name) it reads the AWS runner labels the repo's
 // .github/desk-ci.yml declares at its default branch. A repo with a job queued on one of them for over
 // 15 minutes gets its fallback turned on, an issue in this repo naming it, the time and the oldest
