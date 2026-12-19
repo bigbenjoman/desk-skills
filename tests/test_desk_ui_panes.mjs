@@ -1,5 +1,6 @@
 // suite: cached pane routes, repo watcher invalidations and write-through invalidation
 // layer: L2
+// budget: 50 DS-1726 (a 1,000-step verify fuzz through two in-process servers' off-thread loads; 32 CPU s locally, 2026-12-19)
 // covers: desk/bin/desk-ui.mjs desk/bin/desk-ui-cache.mjs desk/bin/desk-ui-events.mjs
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -24,30 +25,23 @@ writeFileSync(file, JSON.stringify(q));
 `);
 const repos = ['acme__desk-skills', 'acme__ai-agents'];
 const queue = (slug) => join(process.env.DESK_HOME, 'repos', slug, 'queue.json');
+const stateDir = (slug) => join(process.env.HOME, '.desk-autopilot', slug);
 for (const slug of repos) {
   const config = join(process.env.DESK_CONFIG_ROOT, 'repos', slug);
   mkdirSync(config, { recursive: true });
   mkdirSync(join(process.env.DESK_HOME, 'repos', slug), { recursive: true });
-  mkdirSync(join(process.env.HOME, '.desk-autopilot', slug), { recursive: true });
+  mkdirSync(join(stateDir(slug), 'parks'), { recursive: true });
   writeFileSync(join(config, 'config.md'), `## 2. Paths\n\n| Field | Value |\n|---|---|\n| Primary repo root | \`${dir}\` |\n\n## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Autopilot worker concurrency | \`2 / 3\` | \`2 / 3\` |\n`);
   writeFileSync(queue(slug), JSON.stringify({ version: 1, batch: 'w', concurrency: 2, tickets: { 'DS-1': { key: 'DS-1', state: 'queued' } } }));
 }
+mkdirSync(join(process.env.HOME, '.desk-autopilot', 'machine'), { recursive: true });
 const { makeServer } = await import('../desk/bin/desk-ui.mjs');
 const port = 4823;
-let now = Date.now();
-// Deliver watcher callbacks explicitly so the test does not depend on OS watcher scheduling.
-const watchers = new Map();
-const watchState = (root, _options, callback) => {
-  watchers.set(root, callback);
-  return { on() {}, close() { watchers.delete(root); } };
-};
-const changed = (file) => {
-  for (const [root, callback] of watchers) if (file.startsWith(`${root}/`)) callback('change', file.slice(root.length + 1));
-};
-const server = makeServer({ p: port, log: () => {}, events: { now: () => now, watchState } });
-const watchdog = setTimeout(() => { throw new Error('pane request timed out'); }, 30_000);
-// Exercise the server's request handler without binding a port (also works in an offline sandbox).
-function dispatch(method, path, { headers = {}, body } = {}) {
+const origin = `http://127.0.0.1:${port}`;
+const ok = (name) => console.log(`ok   ${name}`);
+
+// Exercise a server's request handler without binding a port (also works in an offline sandbox).
+function dispatch(server, method, path, { headers = {}, body } = {}) {
   const req = Readable.from(body == null ? [] : [Buffer.from(body)]);
   Object.assign(req, { method, url: path, headers: Object.fromEntries(Object.entries({ Host: `127.0.0.1:${port}`, ...headers }).map(([k, v]) => [k.toLowerCase(), v])) });
   const chunks = [], out = {};
@@ -64,62 +58,177 @@ function dispatch(method, path, { headers = {}, body } = {}) {
   server.emit('request', req, res);
   return { res, chunks, opened, done };
 }
-const call = (_port, method, path, options) => dispatch(method, path, options).done;
-function eventStream(_port, path, headers) {
-  const stream = dispatch('GET', path, { headers });
-  return { opened: Promise.race([stream.opened, stream.done.then((r) => { throw new Error(JSON.stringify(r)); })]), close: () => stream.res.destroy(), get events() {
-    return stream.chunks.join('').split('\n\n').flatMap((block) => {
-      const event = /^event: (.*)$/m.exec(block)?.[1], data = /^data: (.*)$/m.exec(block)?.[1];
-      return event && data ? [{ event, data: JSON.parse(data) }] : [];
-    });
-  } };
+// A signed-in window on `server`: its GET, its POST and its event streams.
+async function windowOn(server) {
+  const call = (method, path, options) => dispatch(server, method, path, options).done;
+  const signed = await call('POST', '/api/auth/exchange', { headers: { Origin: origin, 'Content-Type': 'application/json' }, body: '{"token":"test-token"}' });
+  const headers = { Cookie: signed.headers['set-cookie'].split(';')[0], 'X-Desk-Load': JSON.parse(signed.text).loadToken };
+  return {
+    get: (path, extra = {}) => call('GET', path, { headers: { ...headers, ...extra } }),
+    post: (path, body) => call('POST', path, { headers: { ...headers, Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+    stream() {
+      const s = dispatch(server, 'GET', '/api/events', { headers: { ...headers, Origin: origin } });
+      // Each event as it arrives, with the monotonic time it was read.
+      const events = [];
+      let tail = '';
+      const write = s.res._write.bind(s.res);
+      s.res._write = (chunk, encoding, done) => {
+        const at = performance.now();
+        tail += chunk.toString();
+        const blocks = tail.split('\n\n');
+        tail = blocks.pop();
+        for (const block of blocks) {
+          const event = /^event: (.*)$/m.exec(block)?.[1], data = /^data: (.*)$/m.exec(block)?.[1];
+          if (event && data) events.push({ event, data: JSON.parse(data), at });
+        }
+        write(chunk, encoding, done);
+      };
+      return { opened: Promise.race([s.opened, s.done.then((r) => { throw new Error(JSON.stringify(r)); })]), close: () => s.res.destroy(), events };
+    },
+  };
 }
-const origin = `http://127.0.0.1:${port}`;
-const signed = await call(port, 'POST', '/api/auth/exchange', { headers: { Origin: origin, 'Content-Type': 'application/json' }, body: '{"token":"test-token"}' });
-const headers = { Cookie: signed.headers['set-cookie'].split(';')[0], 'X-Desk-Load': JSON.parse(signed.text).loadToken };
-const get = (path, extra = {}) => call(port, 'GET', path, { headers: { ...headers, ...extra } });
 const paths = repos.map((r) => `/api/repos/${r}`);
-const streams = [eventStream(port, '/api/events', { ...headers, Origin: origin }), eventStream(port, '/api/events', { ...headers, Origin: origin })];
+const panes = [...paths, ...paths.map((p) => `${p}/tickets/DS-1`), '/api/repos', '/api/health', '/api/decisions', '/api/workers'];
+const watchdog = setTimeout(() => { console.log('FAIL pane suite timed out'); process.exit(1); }, 240_000);
+const p95 = (xs) => [...xs].sort((a, b) => a - b)[Math.ceil(xs.length * 0.95) - 1];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// 1. The real watcher (fs.watch on the state roots), as a running Desk has it.
+const server = makeServer({ p: port, log: () => {} });
+const w = await windowOn(server);
+const streams = [w.stream(), w.stream()];
 try {
   await Promise.all(streams.map((s) => s.opened));
-  for (const path of [...paths, `${paths[0]}/tickets/DS-1`, '/api/repos', '/api/health', '/api/decisions', '/api/workers']) {
-    const first = await get(path);
+  for (const path of panes) {
+    const first = await w.get(path);
     assert.equal(first.status, 200, path);
     assert(first.headers.etag, path);
-    const next = await get(path, { 'If-None-Match': first.headers.etag });
+    const next = await w.get(path, { 'If-None-Match': first.headers.etag });
     assert.equal(next.status, 304, path);
     assert.equal(next.text, '');
     assert.match(next.headers['server-timing'], /cache;desc="hit"/);
     const times = [];
-    for (let i = 0; i < 30; i++) times.push(Number(/compute;dur=([\d.]+)/.exec((await get(path)).headers['server-timing'])[1]));
-    assert(times.sort((a, b) => a - b)[28] <= 10, `${path} warm p95 <= 10ms`);
+    for (let i = 0; i < 30; i++) times.push(Number(/compute;dur=([\d.]+)/.exec((await w.get(path)).headers['server-timing'])[1]));
+    assert(p95(times) <= 10, `${path} warm p95 <= 10ms`);
   }
-  const before = await get(paths[1]);
-  const q = JSON.parse(readFileSync(queue(repos[0])));
-  q.tickets['DS-2'] = { key: 'DS-2', state: 'queued' };
-  const start = performance.now();
-  writeFileSync(queue(repos[0]), JSON.stringify(q));
-  changed(queue(repos[0]));
-  const seen = () => streams.every((s) => s.events.some((e) => e.event === 'inv' && e.data.key === paths[0]));
-  while (!seen() && performance.now() - start < 3000) await new Promise((r) => setTimeout(r, 5));
-  assert(seen(), 'both windows receive the repo invalidation');
-  assert(performance.now() - start <= 350, 'invalidation reaches both windows within 350ms');
-  const other = await get(paths[1]);
+  ok('AC1 AC2 six pane routes answer a repeat GET from cache in 10 ms at p95, and 304 to their ETag');
+
+  // AC4: N writes to one repo's queue, each timed from the write to the inv for that repo's Queue key
+  // on each of two open windows, through fs.watch.
+  const N = 20, lags = [];
+  const before = await w.get(paths[1]);
+  for (let i = 0; i < N; i++) {
+    await w.get(paths[0]); // held again, so the write has an answer to invalidate
+    const from = streams.map((s) => s.events.length);
+    const q = JSON.parse(readFileSync(queue(repos[0])));
+    q.tickets[`DS-${100 + i}`] = { key: `DS-${100 + i}`, state: 'queued' };
+    const start = performance.now();
+    writeFileSync(queue(repos[0]), JSON.stringify(q));
+    const inv = (s, k) => s.events.slice(from[k]).find((e) => e.event === 'inv' && e.data.key === paths[0]);
+    while (!streams.every(inv) && performance.now() - start < 3000) await sleep(2);
+    assert(streams.every(inv), `write ${i}: both windows receive the repo invalidation`);
+    for (const [k, s] of streams.entries()) lags.push(inv(s, k).at - start);
+    assert(JSON.parse((await w.get(paths[0])).text).rows.some((r) => r.key === `DS-${100 + i}`), `write ${i} shows on the next read`);
+    await sleep(50); // so a late duplicate event from this write is not timed as the next one's
+  }
+  assert(p95(lags) <= 350, `invalidation p95 ${p95(lags).toFixed(1)} ms <= 350 ms over ${lags.length} deliveries`);
+  ok(`AC4 ${N} writes through fs.watch reach both windows as inv at p95 ${p95(lags).toFixed(1)} ms, and the next read shows each`);
+  const other = await w.get(paths[1]);
   assert.equal(other.headers.etag, before.headers.etag);
   assert.match(other.headers['server-timing'], /cache;desc="hit"/);
-  assert(JSON.parse((await get(paths[0])).text).rows.some((r) => r.key === 'DS-2'));
+  ok('AC3 writes to one repo leave the other repo\'s Queue a cache hit');
 
-  // Turn off the watcher: this checks the POST's own invalidation, independently of fs.watch.
+  // AC5: with the watcher off, only the POST's own invalidation can show its write.
   server.feed.stop();
-  const posted = await call(port, 'POST', `${paths[0]}/workers`, { headers: { ...headers, Origin: origin, 'Content-Type': 'application/json' }, body: '{"n":1}' });
+  const posted = await w.post(`${paths[0]}/workers`, { n: 1 });
   assert.equal(posted.status, 200, posted.text);
-  assert.equal(JSON.parse((await get(paths[0])).text).controls.workers, 1);
-  now += 5001;
-  assert.match((await get(paths[1])).headers['server-timing'], /cache;desc="miss"/);
-  console.log('all passed: six pane routes, ETag/304, two-window invalidation, repo isolation, POST invalidation and expiry');
+  assert.equal(JSON.parse((await w.get(paths[0])).text).controls.workers, 1);
+  ok('AC5 a POST has invalidated its repo before it returns');
 } finally {
   for (const s of streams) s.close();
   server.feed.stop();
   server.emit('close');
+}
+
+// 2. Clock-moved answers and a 1,000-step verify fuzz, on a server whose watcher callbacks the test
+// delivers itself, with the paths fs.watch would give relative to each state root, so every write is
+// invalidated before the reads after it.
+let now = Date.now();
+const watchers = new Map();
+const watchState = (root, _options, callback) => {
+  watchers.set(root, callback);
+  return { on() {}, close() { watchers.delete(root); } };
+};
+const changed = (file) => {
+  for (const [root, callback] of watchers) if (file.startsWith(`${root}/`)) callback('change', file.slice(root.length + 1));
+};
+let live = false;
+// A mismatch names the first JSON path where the held and fresh answers part.
+const parted = (a, b, at = '') => {
+  if (JSON.stringify(a) === JSON.stringify(b)) return null;
+  if (a && b && typeof a === 'object' && typeof b === 'object') {
+    for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) { const p = parted(a[k], b[k], `${at}.${k}`); if (p) return p; }
+  }
+  return `${at}: ${JSON.stringify(a)?.slice(0, 120)} -> ${JSON.stringify(b)?.slice(0, 120)}`;
+};
+const said = (key, held, fresh) => console.log(`FAIL pane cache mismatch ${key} ${held.status}/${fresh.status} ${parted(JSON.parse(held.body), JSON.parse(fresh.body))}`);
+const fuzzed = makeServer({ p: port, log: () => {}, events: { now: () => now, watchState, stale: () => live }, panes: { verify: true, onMismatch: said } });
+const v = await windowOn(fuzzed);
+try {
+  await v.get('/api/workers');
+  for (const path of panes) await v.get(path);
+  // AC1: nothing written, past the 5 s tick: still held. AC7: past the clock expiry: read again.
+  now += 5001;
+  for (const path of panes) assert.match((await v.get(path)).headers['server-timing'], /cache;desc="hit"/, `${path} held past 5 s with nothing written`);
+  // The clock alone moves liveness (the feed's tick), and a non-watcher change (feed.changed()): each
+  // leaves no pane held, so the refetch the new model prompts reads afresh.
+  await fuzzed.feed.current();
+  live = true;
+  fuzzed.feed.tick();
+  live = false;
+  for (const path of panes) assert.match((await v.get(path)).headers['server-timing'], /cache;desc="miss"/, `${path} read again once liveness moved`);
+  fuzzed.feed.changed();
+  for (const path of panes) assert.match((await v.get(path)).headers['server-timing'], /cache;desc="miss"/, `${path} read again after feed.changed()`);
+  now += 30_001;
+  for (const path of panes) assert.match((await v.get(path)).headers['server-timing'], /cache;desc="miss"/, `${path} read again past its clock expiry`);
+  ok('AC1 AC7 held past the 5 s tick; read again when liveness moves, on feed.changed() and past the clock expiry');
+
+  // Deterministic writes to the real queue and batch (state folder) files, a machine-wide write now and
+  // then, and a POST that changes a queue with no watcher event, each followed by reads of pane routes:
+  // verify mode computes every hit afresh beside it and counts each that differs.
+  let seed = 1726, n = 2, hits = 0;
+  const rand = (k) => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return (seed >>> 8) % k; };
+  const STEPS = 1000, started = performance.now();
+  for (let step = 0; step < STEPS; step++) {
+    const r = rand(2), slug = repos[r], kind = rand(10);
+    if (kind < 5) {
+      const q = JSON.parse(readFileSync(queue(slug)));
+      const keys = Object.keys(q.tickets);
+      if (kind === 0 || keys.length < 2) { const key = `DS-${n++}`; q.tickets[key] = { key, state: 'queued' }; }
+      else q.tickets[keys[rand(keys.length)]].state = ['queued', 'parked', 'failed'][rand(3)];
+      writeFileSync(queue(slug), JSON.stringify(q));
+      changed(queue(slug));
+    } else if (kind < 8) {
+      const park = join(stateDir(slug), 'parks', 'DS-1.json');
+      writeFileSync(park, JSON.stringify({ question: `step ${step}: which?` }));
+      changed(park);
+    } else if (kind === 8) {
+      const file = join(process.env.HOME, '.desk-autopilot', 'machine', 'notes.json');
+      writeFileSync(file, JSON.stringify({ step }));
+      changed(file);
+    } else if (step % 10 === 9) {
+      const posted = await v.post(`${paths[r]}/workers`, { n: 1 + rand(3) });
+      assert.equal(posted.status, 200, posted.text);
+    }
+    // Three routes at random, each held from whichever earlier step last read it: a write that
+    // failed to invalidate it shows as a mismatch here.
+    for (let i = 0; i < 3; i++) if (/cache;desc="hit"/.test((await v.get(panes[rand(panes.length)])).headers['server-timing'])) hits += 1;
+  }
+  assert.equal(fuzzed.panes.mismatches, 0, 'cached and fresh answers match');
+  assert(hits > STEPS / 4,`the fuzz verified ${hits} held answers`);
+  ok(`verify: ${STEPS}-step fuzz of queue, batch, machine and POST writes over ${panes.length} pane routes, ${hits} held answers verified, 0 mismatches (${((performance.now() - started) / 1000).toFixed(1)} s)`);
+} finally {
+  fuzzed.feed.stop();
+  fuzzed.emit('close');
   clearTimeout(watchdog);
 }

@@ -2,11 +2,23 @@
 import { createHash } from 'node:crypto';
 import { cached } from './desk-ui-timing.mjs';
 
-// `verify` compares a held answer with a fresh one; tests use a fixed clock while fuzzing state writes.
-export function makePaneCache({ cap = 50 * 1024 * 1024, ttl = 5000, now = Date.now, inv = () => {}, verify = false } = {}) {
+// How long an answer is held with nothing written: the ages and stalls a pane shows move with the clock,
+// which no watcher sees, so each is read again at most this old, as desk-q's open screen rereads its
+// listing (desk-q-model.mjs REREAD_MS). What else the clock moves is invalidated where it moves: a
+// batch's liveness and a check-in passing on the feed's tick (desk-ui-events.mjs livenessMoved), the
+// memory warning, logins and probes on the feed's changed(), and Done today at local midnight.
+export const PANE_TTL_MS = 30 * 1000;
+// How many times a read whose compute an invalidation overtook computes again. Past it the last answer
+// is served without being kept, so writes landing faster than one compute never hold a GET open.
+export const PANE_RETRIES = 2;
+
+// `verify` computes a fresh answer beside each held one, counts each that differs (`mismatches`) and
+// serves the fresh one; tests use a fixed clock while fuzzing state writes.
+export function makePaneCache({ cap = 50 * 1024 * 1024, ttl = PANE_TTL_MS, now = Date.now, inv = () => {}, verify = false,
+  onMismatch = (key) => console.error(`desk-ui: pane cache mismatch: ${key}`) } = {}) {
   const entries = new Map();
   const pending = new Map();
-  let bytes = 0, ver = 0;
+  let bytes = 0, ver = 0, mismatches = 0;
   function drop(key, announce = false) {
     const e = entries.get(key);
     if (e) { bytes -= e.size; entries.delete(key); }
@@ -19,29 +31,37 @@ export function makePaneCache({ cap = 50 * 1024 * 1024, ttl = 5000, now = Date.n
       inv({ key, ver: ++ver });
     }
   }
-  const same = (a, b) => a.status === b.status && a.body.equals(b.body);
-  async function read(key, repo, compute) {
+  // An answer stamped with the instant it was read (a `generated_at`, a checked-at) keeps that stamp
+  // truthfully while held, so verify reads each answer's own instant as the same in both.
+  const unstamped = (answer, at) => answer.body.toString().replaceAll(new Date(at).toISOString(), '<read>');
+  const same = (a, aAt, b, bAt) => a.status === b.status && (a.body.equals(b.body) || unstamped(a, aAt) === unstamped(b, bAt));
+  async function read(key, repo, compute, tries = 0) {
     let e = entries.get(key);
     if (e && e.expires <= now()) { drop(key); e = null; }
     if (e) {
       entries.delete(key); entries.set(key, e);
-      if (verify && !same(e.answer, await compute())) throw new Error(`Pane cache mismatch: ${key}`);
+      if (verify) {
+        const at = now(), fresh = await compute();
+        if (!same(e.answer, e.at, fresh, at)) { mismatches += 1; onMismatch(key, e.answer, fresh); cached(false); return fresh; }
+      }
       cached(true);
       return e.answer;
     }
     cached(false);
     if (pending.has(key)) return pending.get(key).promise;
-    const token = { repo };
+    const token = { repo }, at = now(); // the clock the compute reads, which its expiry runs from
     token.promise = Promise.resolve().then(compute).then((answer) => {
-      if (pending.get(key) !== token) return read(key, repo, compute);
+      // Invalidated while it computed: this answer may predate the write, so it is never kept, and is
+      // computed again only PANE_RETRIES times; the window hears the inv and reads again regardless.
+      if (pending.get(key) !== token) return tries < PANE_RETRIES ? read(key, repo, compute, tries + 1) : answer;
       if (answer.status === 200) {
         answer.etag = `"${createHash('sha256').update(answer.body).digest('hex')}"`;
         const size = answer.body.length + Buffer.byteLength(key) + Buffer.byteLength(JSON.stringify(answer.headers)) + 128;
         if (size <= cap) {
           while (bytes + size > cap && entries.size) drop(entries.keys().next().value, true);
-          const at = now(), midnight = new Date(at);
+          const midnight = new Date(at);
           midnight.setHours(24, 0, 0, 0);
-          entries.set(key, { repo, answer, size, expires: Math.min(at + ttl, +midnight) });
+          entries.set(key, { repo, answer, size, at, expires: Math.min(at + ttl, +midnight) });
           bytes += size;
         }
       }
@@ -50,7 +70,7 @@ export function makePaneCache({ cap = 50 * 1024 * 1024, ttl = 5000, now = Date.n
     pending.set(key, token);
     return token.promise;
   }
-  return { read, invalidate, get bytes() { return bytes; }, get size() { return entries.size; } };
+  return { read, invalidate, get bytes() { return bytes; }, get size() { return entries.size; }, get mismatches() { return mismatches; } };
 }
 
 // Capture the existing route's serialized response so a hit avoids both the route and JSON work.

@@ -233,8 +233,10 @@ export function openStream(res, headers = {}) {
 
 // The feed one server holds. `build(now)` reads the model (readModel), `stale(model, now)` says the clock
 // alone has changed it (livenessMoved), `now` is the clock both read, `onBuild(at)` hears when each
-// rebuild starts (the tests count them), and `onModel(model)` each model once it is held. Timers never
-// hold the process open.
+// rebuild starts (the tests count them), and `onModel(model)` each model once it is held.
+// `onChange(repo)` hears, before the rebuild it schedules, each change: the repo slug a watched path
+// starts with, or null for one no path names (changed(), the clock moving liveness on the tick, a
+// watcher error). `watchState` is fs.watch. Timers never hold the process open.
 export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.now, roots = stateRoots, watchState = watch, debounceMs = DEBOUNCE_MS,
   memory = () => null, tickMs = TICK_MS, pingMs = PING_MS, ring = RING, onBuild = () => {}, onModel = () => {}, onChange = () => {}, onError = (e) => console.error(`desk-ui: events: ${e.message}`) } = {}) {
   // `lastBuild` is on the monotonic clock, so a wall-clock jump never stretches the debounce.
@@ -322,7 +324,9 @@ export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.
   function tick() {
     try {
       watchRoots();
-      if (model && !timer && !building && stale(model, now())) schedule();
+      // The clock alone moved it, with no write for the watcher to report: onChange(null) says no
+      // repo's answers can be trusted, so the reads the new model prompts compute afresh.
+      if (model && !timer && !building && stale(model, now())) { onChange(null); schedule(); }
     } catch (e) { onError(e); }
   }
   function start() {
@@ -409,8 +413,9 @@ export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.
     started = false;
   }
 
-  // A change the watcher cannot see (a usage probe's .log): a rebuild, debounced as a write's is.
-  const changed = () => schedule();
+  // A change the watcher cannot see (a usage probe's .log, the memory warning, a logins check): a
+  // rebuild, debounced as a write's is, and onChange(null), since no path says which repo it moved.
+  const changed = () => { onChange(null); schedule(); };
   // An event that is not the model's (the server's own `server` event), sent to every open stream and
   // held in the ring like any other.
   const announce = (event, data) => { if (!stopped) publish(event, data); };

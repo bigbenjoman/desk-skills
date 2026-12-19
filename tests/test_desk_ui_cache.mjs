@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { scratch } from './scratch.mjs';
-import { makePaneCache, paneAnswer, sendPane } from '../desk/bin/desk-ui-cache.mjs';
+import { PANE_RETRIES, PANE_TTL_MS, makePaneCache, paneAnswer, sendPane } from '../desk/bin/desk-ui-cache.mjs';
+import { REREAD_MS } from '../desk/bin/desk-q-model.mjs';
 
 let now = 0, builds = 0;
 const invalidations = [];
@@ -21,7 +22,11 @@ assert.equal(builds, 2);
 assert.deepEqual(invalidations, [{ key: a, ver: 1 }]);
 await cache.read(a, 'desk-skills', compute);
 assert.equal(builds, 3);
-now = 5000;
+assert.equal(PANE_TTL_MS, REREAD_MS, 'held as long as desk-q holds its listing');
+now = 5001;
+await cache.read(b, 'ai-agents', compute);
+assert.equal(builds, 3, 'a re-read past the 5 s tick with nothing written is a hit');
+now = PANE_TTL_MS;
 await cache.read(b, 'ai-agents', compute);
 assert.equal(builds, 4, 'clock expiry recomputes');
 now = +new Date(2026, 11, 18, 23, 59, 59);
@@ -71,6 +76,21 @@ release();
 assert.equal((await first).body.toString(), '2', 'an invalidated in-flight read cannot repopulate stale state');
 assert.equal(calls, 2);
 
+// Writes landing faster than one compute: every compute is overtaken by an invalidation, as an aggregate
+// pane's is while workers write. The GET still resolves, after PANE_RETRIES more computes, and its
+// answer is not kept.
+let overtaken = 0;
+const busy = makePaneCache();
+const storm = await busy.read('/api/health', null, async () => {
+  overtaken += 1;
+  await Promise.resolve();
+  busy.invalidate('desk-skills');
+  return answer(overtaken);
+});
+assert.equal(overtaken, PANE_RETRIES + 1, 'retries are bounded');
+assert.equal(storm.body.toString(), String(PANE_RETRIES + 1), 'the last compute answers');
+assert.equal(busy.size, 0, 'an overtaken answer is never kept');
+
 // Real state files, deterministic random writes, aggregate and repo keys checked against fresh reads.
 const dir = scratch('desk-ui-cache-');
 const repos = ['desk-skills', 'ai-agents'];
@@ -91,5 +111,11 @@ for (let step = 0; step < 1000; step++) {
     await verified.read(key, r, () => fresh(r));
   }
 }
-await assert.rejects(() => verified.read(a, 'desk-skills', () => answer('wrong')), /mismatch/);
-console.log('all passed: repo isolation, ETags, expiry, LRU, racing writes, 1,000-step verification (0 mismatches)');
+assert.equal(verified.mismatches, 0);
+const said = [];
+const checked = makePaneCache({ verify: true, now: () => 0, onMismatch: (key) => said.push(key) });
+await checked.read(a, 'desk-skills', () => answer('held'));
+assert.equal((await checked.read(a, 'desk-skills', () => answer('wrong'))).body.toString(), '"wrong"', 'verify serves the fresh answer');
+assert.equal(checked.mismatches, 1);
+assert.deepEqual(said, [a]);
+console.log('ok   repo isolation, ETags, expiry, LRU, racing writes, bounded retries, 1,000-step verification (0 mismatches)');
