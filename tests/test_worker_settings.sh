@@ -434,7 +434,8 @@ check "DS-1755 AC2 a capture naming the credentials folder or an env file is ref
 PMROW='`pnpm`' settings '`bash tests/run.sh`' "$SVC
 | Staging bypass token location | \`~/tokens/vercel-bypass\` |" "$(rows3 worker-screenshots=yes)"
 check "DS-1755 AC2 AC3 the §4 Staging bypass token's own file is refused on a capture's command line" \
-  '[ $rc -eq 0 ] && no "$L browser node ./shot.mjs ~/tokens/vercel-bypass" "$L browser --cwd . -- node ./shot.mjs $HOME/tokens/vercel-bypass" && ok "$L browser --cwd . -- node ./shot.mjs"'
+  '[ $rc -eq 0 ] && no "$L browser node ./shot.mjs ~/tokens/vercel-bypass" "$L browser --cwd . -- node ./shot.mjs $HOME/tokens/vercel-bypass" \
+     "$L browser node ./shot.mjs \$HOME/tokens/vercel-bypass" "$L browser -- node ./shot.mjs \${HOME}/tokens/vercel-bypass" "$L browser node ./shot.mjs \"\$HOME\"/tokens/vercel-bypass" && ok "$L browser --cwd . -- node ./shot.mjs"'
 PMROW='`pnpm`' settings '`bash tests/run.sh`' "$SVC" "$(rows3 worker-dependency-install=yes worker-screenshots=yes worker-local-services=yes)"
 check "AC5 local-services yes: compose up for a §4 entry, in the main checkout's project" 'ok "$UP typesense" "$UP mailpit"'
 check "DS-873 AC1 an item written name: port is that service, with no warning" '[[ "$out" != *"§4 Local services item"* ]] && ok "$UP search"'
