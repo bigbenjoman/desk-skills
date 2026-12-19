@@ -5,7 +5,8 @@
 // a throwaway HOME, DESK_HOME, DESK_CONFIG_ROOT, DESK_LOCK_DIR and DESK_USAGE_DIR, with fake claude and
 // codex binaries the account check calls. The c and r keys run desk-env subscription default, undo and
 // remove desk-env's logins commands. Drawn at 126 columns under NO_COLOR. One check or more per
-// acceptance criterion of DS-472, DS-623, DS-624, DS-1280 and DS-1283, and for DS-625's drawn states.
+// acceptance criterion of DS-472, DS-623, DS-624, DS-1280, DS-1283 and DS-1770, and for DS-625's drawn
+// states. A Vercel Token Pass row's credit comes from a local stand-in gateway; nothing reaches Vercel.
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
@@ -705,7 +706,7 @@ const M1 = await usage();
 await M1.pick('me@example.test', '\x1b[A');
 await M1.press('m');
 t('DS-1283 AC5 m on a Claude row says only OpenCode Go subscriptions take a model, and opens nothing',
-  `${said(M1.frame()).includes('Only OpenCode Go subscriptions take a model. #1 Claude Ultra (me@example.test) is a Claude subscription.')} ${menuOf(M1.frame()).length}`, 'true 0');
+  `${said(M1.frame()).includes('Only OpenCode Go and Vercel Token Pass subscriptions take a model. #1 Claude Ultra (me@example.test) is a Claude subscription.')} ${menuOf(M1.frame()).length}`, 'true 0');
 await M1.pick('codexmain');
 await M1.press('m');
 t('DS-1283 AC5 and on a Codex row', said(M1.frame()).includes('is a Codex subscription.'), true);
@@ -766,6 +767,80 @@ t('DS-1283 AC6 an unreadable list: the current model alone, benched and ✓, the
   `${/benched +✓ │$/.test(optionOf(f, 'kimi-k3.1-pro') ?? '')} ${optionOf(f, 'glm-5')} ${menuOf(f).length}`, 'true null 6');
 t('DS-1283 AC6 and the menu says the list could not be read', menuOf(f).some((l) => l.includes("Could not read OpenCode's model list, so only this one is listed.")), true);
 M2.done();
+
+// ---- DS-1770: a Vercel Token Pass subscription is a row of its own, its credit read from Vercel as Usage
+// opens. Vercel is a local stand-in gateway (DESK_TEST_VERCEL_GATEWAY_URL, read under this test HOME)
+// answering the credits read as fixtures/vercel-token-pass-credits.json records, by the key the file holds.
+const TPFX = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'vercel-token-pass-credits.json'), 'utf8'));
+const TPKEYS = { active: ['tp', 'active', 'key'].join('-'), unread: ['tp', 'unread', 'key'].join('-'), nopass: ['tp', 'nopass', 'key'].join('-'), invalid: ['tp', 'invalid', 'key'].join('-') };
+const CREDITS = { active: TPFX.active, unread: TPFX.remaining_null, nopass: TPFX.no_token_pass };
+const { createServer } = await import('node:http');
+const gateway = createServer((req, res) => {
+  req.resume();
+  req.on('end', () => {
+    const name = Object.keys(CREDITS).find((k) => req.headers.authorization === `Bearer ${TPKEYS[k]}`);
+    const [status, body] = !name ? [401, { error: { message: 'Invalid API key', type: 'authentication_error' } }] : req.url === '/v1/credits' ? [200, CREDITS[name]] : [404, {}];
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(body));
+  });
+});
+await new Promise((r) => gateway.listen(0, '127.0.0.1', r));
+process.env.DESK_TEST_VERCEL_GATEWAY_URL = `http://127.0.0.1:${gateway.address().port}`;
+const TP_KEY = join(H, '.config', 'desk', 'vercel-token-pass-logins', 'studia.key');
+mkdirSync(dirname(TP_KEY), { recursive: true });
+const tpKey = (k) => writeFileSync(TP_KEY, `${TPKEYS[k]}\n`, { mode: 0o600 });
+tpKey('active');
+subscriptions(PINNED);
+writeFileSync(env.DESK_SUBSCRIPTIONS, `${subsText().trimEnd()}\n| \`vercel-token-pass\` | \`studia\` | \`~/.config/desk/vercel-token-pass-logins/studia.key\` | \`-\` | \`unused\` |\n\n`
+  + '## Vercel Token Pass\n\n| Name | Account | Plan | Model |\n|---|---|---|---|\n| `studia` | `-` | `-` | `vercel-token-pass/zai/glm-5.3` |\n');
+const tpModel = () => /^\| `studia` \| `-` \| `-` \| `([^`]+)` \|$/m.exec(subsText())?.[1] ?? null;
+// SUBSCRIPTION to REVIEWS, then the windows' one cell: 5 HOUR, 7 DAY and MONTH are 39 columns, WORKERS after.
+const tpWindows = (fr) => rowOf(fr, 'studia')?.slice(79).trimEnd() ?? null;
+// A menu option's model, selected (› before it) or not.
+const optModel = (l) => /│ [› ]\s*(\S+)/.exec(l)?.[1] ?? null;
+const tpOpt = (fr, model) => menuOf(fr).find((l) => optModel(l) === model) ?? null;
+const P1 = await usage();
+f = await P1.until((x) => tpWindows(x) !== 'no data');
+t('DS-1770 AC1 the Token Pass row: its number, name, plan and model, ○ in both roles', rowOf(f, 'studia')?.slice(0, 79),
+  row(0, '6', 'studia', 'Token Pass', 'glm-5.3', '○', '○', '').slice(0, 79));
+t('DS-1770 AC1 its windows read the dollars left and the day the credit resets', tpWindows(f), '$145.20 left · resets 17 Jan');
+// AC6: m lists Token Pass's featured models, ✓ on the one it codes with, and no bench.
+await P1.pick('studia');
+t('DS-1770 the keys on a Token Pass row offer m', P1.frame().slice(-2).join(' ').includes('m model · '), true);
+await P1.press('m');
+f = await P1.until((x) => !!tpOpt(x, 'zai/glm-5.3-flash'));
+const tpMenu = menuOf(f);
+t('DS-1770 AC6 the menu is headed "#6 Token Pass codes with"', tpMenu[1]?.includes('│ #6 Token Pass codes with '), true);
+t('DS-1770 AC6 it lists the featured models, by their Vercel ids', tpMenu.slice(2, -1).map(optModel).join(' '),
+  'zai/glm-5.3 zai/glm-5.3-flash moonshotai/kimi-k3 moonshotai/kimi-k3.1-pro');
+t('DS-1770 AC6 ✓ on the one it codes with, which ↑↓ starts on', /│ › zai\/glm-5\.3 +✓ │$/.test(tpOpt(f, 'zai/glm-5.3') ?? ''), true);
+t('DS-1770 AC6 no model is marked unbenched, and there is no bench', `${tpMenu.some((l) => l.includes('not benched'))} ${tpMenu.some((l) => l.includes('Bench a model…'))}`, 'false false');
+await P1.press(DOWN);
+await P1.press('\r');
+f = await P1.until((x) => !x.includes('Saving…') && said(x).includes('✓ #6'));
+t('DS-1770 AC6 choosing one sets it, unbenched as it is', tpModel(), 'vercel-token-pass/zai/glm-5.3-flash');
+t('DS-1770 AC6 the line says so', said(f).includes('✓ #6 Token Pass (studia) now codes with zai/glm-5.3-flash. Running workers finish on zai/glm-5.3; new workers use zai/glm-5.3-flash. u undoes.'), true);
+t('DS-1770 AC6 the menu closes and the MODEL cell reads it, without its vendor', `${menuOf(f).length} ${rowOf(f, 'studia')?.slice(44, 59).trimEnd()}`, '0 glm-5.3-flash');
+P1.done();
+// AC5: remaining credit Vercel cannot read says unknown, never $0.
+tpKey('unread');
+const P2 = await usage();
+f = await P2.until((x) => tpWindows(x)?.startsWith('credit'));
+t('DS-1770 AC5 a remaining Vercel cannot read reads credit unknown, never $0', tpWindows(f), 'credit unknown · resets 17 Jan');
+P2.done();
+// A key Vercel refuses, or a team with no Token Pass: the row says why desk won't use it.
+tpKey('nopass');
+const P3 = await usage();
+f = await P3.until((x) => tpWindows(x)?.startsWith('◆'));
+t('DS-1770 a team with no active Token Pass: the row says so', tpWindows(f), "◆ no Token Pass: desk won't use it");
+P3.done();
+tpKey('invalid');
+const P4 = await usage();
+f = await P4.until((x) => tpWindows(x)?.startsWith('◆ key'));
+t('DS-1770 a key Vercel refuses: the row says so', tpWindows(f), "◆ key refused: desk won't use it");
+P4.done();
+delete process.env.DESK_TEST_VERCEL_GATEWAY_URL;
+gateway.close();
 delete process.env.DESK_OPENCODE_MODELS_URL;
 rmSync(join(env.DESK_USAGE_DIR, 'bench-results.jsonl'));
 writeFileSync(env.DESK_SUBSCRIPTIONS, goBefore);

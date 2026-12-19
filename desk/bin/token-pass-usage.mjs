@@ -18,6 +18,8 @@ import { testHome } from './endpoint-subscriptions.mjs';
 export const GATEWAY_URL = 'https://ai-gateway.vercel.sh';
 export const SCOPE_PROBE_MODEL = 'anthropic/claude-haiku-4.5';
 export const SCOPED_KEY_COMMAND = 'vercel ai-gateway api-keys create --token-pass';
+// Why a key whose team has no active Token Pass is refused.
+export const NO_TOKEN_PASS = 'the team has no active Token Pass';
 const gateway = () => (testHome() && process.env.DESK_TEST_VERCEL_GATEWAY_URL) || GATEWAY_URL;
 
 // A dollar amount from the answer: a non-negative number or numeric string; null where null or absent;
@@ -66,7 +68,7 @@ export async function checkTokenPassKey(sub, { fetch = globalThis.fetch, url = g
   if (!r.ok) return { state: 'error', why: `Vercel answered HTTP ${r.status} to the credits read` };
   const p = parseCredits(await bodyOf(r));
   if (p.why) return { state: 'error', why: p.why };
-  if (p.none) return { state: 'refused', why: 'the team has no active Token Pass' };
+  if (p.none) return { state: 'refused', why: NO_TOKEN_PASS };
   const at = Date.now();
   if (!scope) return { state: 'accepted', credit: p.credit, at };
   let s;

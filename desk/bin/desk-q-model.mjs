@@ -463,6 +463,10 @@ import {
 import * as ST from './stuck-time.mjs';
 import * as SW from './suite-wait.mjs';
 import {
+  NO_TOKEN_PASS,
+  SCOPED_KEY_COMMAND,
+} from './token-pass-usage.mjs';
+import {
   PAGE_RESUMES,
   uploadPause,
   uploadQueueFile,
@@ -3516,7 +3520,7 @@ const workersCell = (w) => (w == null ? ['—', GREY] : !w.cloud ? [String(w.loc
 // login's auth.json id_token payload, each read again only when the file changes.
 const accounts = new Map();
 function accountOf(l) {
-  if (l.tool === GO) return { email: l.account ?? null, plan: l.plan ?? null };
+  if (Endpoints.isEndpointKind(l.tool)) return { email: l.account ?? null, plan: l.plan ?? null };
   const codex = l.tool === 'codex';
   const path = codex ? codexAuthPath(l) : claudeJsonPath(l);
   let m = null;
@@ -3529,7 +3533,7 @@ function accountOf(l) {
 }
 // What the view calls a login: a Claude login's pinned account, else the email its folder records, else
 // a Codex login's label where it was given one, else its name.
-const loginLabel = (l) => (l.tool === GO ? l.account ?? l.name : (l.tool === 'claude' ? l.account : null) ?? accountOf(l).email ?? (l.tool === 'codex' ? loginLabelOf(l) : null) ?? l.name);
+const loginLabel = (l) => (Endpoints.isEndpointKind(l.tool) ? l.account ?? l.name : (l.tool === 'claude' ? l.account : null) ?? accountOf(l).email ?? (l.tool === 'codex' ? loginLabelOf(l) : null) ?? l.name);
 // What a repo's subscription row is called: the login it names, else the email it names; null with no row.
 export const subLabel = (s) => (s ? (s.login ? loginLabel(s.login) : s.email) : null);
 const checkKey =(tool, configDir) => `${tool} ${configDir ?? defaultLogin(tool).dir}`;
@@ -3641,16 +3645,17 @@ export function nextNumber() {
   const subs = listedSubs();
   return subs ? numbered(subs).length + 1 : null;
 }
-// Why `name` can't name a new OpenCode Go subscription, or null: logins.mjs goNameWhy, as a sentence.
-export function goNameRefusal(name) {
-  const why = Logins.goNameWhy(listedSubs() ?? {}, name);
+// Why `name` can't name a new subscription of endpoint kind `kind`, or null: logins.mjs goNameWhy, as a sentence.
+export function goNameRefusal(name, kind = GO) {
+  const why = Logins.goNameWhy(listedSubs() ?? {}, name, kind);
   return why ? `${why[0].toUpperCase()}${why.slice(1)}. Choose another name.` : null;
 }
-// The newest key check of each OpenCode Go subscription, by its key file (go-usage.mjs checkGoKey), which
-// desk-q fills as it checks: an accepted key's check carries OpenCode's own windows, which its row shows.
+// The newest key check of each endpoint subscription, by its key file, which desk-q fills as it checks:
+// an accepted OpenCode Go key's check (go-usage.mjs checkGoKey) carries OpenCode's own windows, and a
+// Vercel Token Pass key's (token-pass-usage.mjs checkTokenPassKey) its credit, which its row shows.
 export const goChecks = new Map();
-// Each OpenCode Go subscription's key checked again with `check` (go-usage.mjs checkGoKey), one at a time,
-// into goChecks: a check that failed keeps the last answer OpenCode gave, rather than blanking the row.
+// Each endpoint subscription's key checked again with `check`, one at a time, into goChecks: a check
+// that failed keeps the last answer the provider gave, rather than blanking the row.
 //   -> Map(key file -> this round's check)
 export async function checkGoKeys(subs, check) {
   const now = new Map();
@@ -3683,6 +3688,12 @@ function numberRows(repos, claude, codex, now) {
   const go = goSubs.map((s) => ({ tool: GO, login: s, plan: s.plan ?? readingOf(s)?.plan ?? null, model: s.model ?? null, reading: readingOf(s),
     out: null, workers: runningOn(repos, s, { split: true, sub: { tool: GO, dir: s.dir } }), check: null, use: { def: null, isDefault: false, pinned: [] } }));
   for (const x of go) x.limit = goLimit(x, now);
+  // Every other endpoint kind's row: its credit is the newest key check's (a Vercel Token Pass key's). A
+  // worker's record names any endpoint subscription's key file as `go` (subOfRun), so its workers are found by that.
+  const credit = list.filter((s) => Endpoints.isEndpointKind(s.tool) && s.tool !== GO).map((s) => ({ tool: s.tool, login: s, plan: s.plan ?? null, model: s.model ?? null,
+    reading: null, credit: goChecks.get(s.dir) ?? null, out: null, workers: runningOn(repos, s, { split: true, sub: { tool: GO, dir: s.dir } }), check: null,
+    use: { def: null, isDefault: false, pinned: [] }, limit: null }));
+  go.push(...credit);
   const nOf = (x) => list.find((s) => s.tool === x.tool && s.dir === x.login.dir)?.n ?? null;
   const toolOf = { coding: 'claude', reviews: 'codex' };
   const isDef = (x, role) => (roles.rows && x.n != null ? roles.rows.find((r) => r.n === x.n)?.[role] === 'default'
@@ -3773,8 +3784,10 @@ function fitCell(segs, w, right = false) {
 }
 // The windows a row has: every OpenCode Go window; a Claude or Codex reading's 5-hour and 7-day ones (a
 // monthly one in place of the 7-day where the reading carries that), less any its plan lacks.
+// A row that reads a credit (creditRow) has none.
 function hasWindow(x, k) {
   const r = x.reading;
+  if (creditRow(x)) return false;
   if (x.tool === GO) return true;
   if (r?.none?.includes(k)) return false;
   if (k === 'monthly') return r?.monthly != null;
@@ -3804,6 +3817,27 @@ const claudeRead = (w, now) => {
 function useCells(u, off, now) {
   return [...(u.status ? [[`${u.status} `, off ? GREY : WARN]] : []), [`${u.pct}%`, off ? GREY : u.pct >= 100 || u.limited ? WARN : GOOD], ...(u.at == null ? [] : [[` ${resetText(u.at, now)}`, off ? GREY : null]])];
 }
+// A row whose provider reports a credit in dollars rather than windows: an endpoint kind other than OpenCode Go.
+const creditRow = (x) => Endpoints.isEndpointKind(x.tool) && x.tool !== GO;
+// A credit row's newest key check (`x.credit`, token-pass-usage.mjs checkTokenPassKey) as its windows'
+// one cell: the dollars left and the day it resets (UTC, as Vercel gives it), "$145.16 left · resets
+// 17 Jan"; unknown, never $0, where Vercel cannot read the balance; no data before its first check.
+// `refused` is why desk won't use it, taking the WORKERS cell too, as a login desk won't use does.
+//   -> { cells, refused }
+const creditDay = (at) => new Date(at * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+const keyRefused = (c) => (c.why === NO_TOKEN_PASS ? '◆ no Token Pass: desk won\'t use it' : '◆ key refused: desk won\'t use it');
+function creditCells(x) {
+  const c = x.credit;
+  if (!c) return { cells: [['no data', GREY]], refused: false };
+  if (c.state === 'refused') return { cells: [[keyRefused(c), YOU]], refused: true };
+  if (c.state === 'missing') return { cells: [['◆ no key file: desk won\'t use it', YOU]], refused: true };
+  if (c.state !== 'accepted') return { cells: [[`credit not read: ${c.why}`, GREY]], refused: false };
+  const left = c.credit.remaining;
+  const reset = c.credit.resetsAt == null ? [] : [[` · resets ${creditDay(c.credit.resetsAt)}`, null]];
+  return { cells: [left == null ? ['credit unknown', GREY] : [`$${left.toFixed(2)} left`, left > 0 ? GOOD : WARN], ...reset], refused: false };
+}
+// A credit as a menu says it: "$145.16 left", or why there is none.
+const creditText = (x) => (x.credit?.state !== 'accepted' ? 'no data' : x.credit.credit.remaining == null ? 'credit unknown' : `$${x.credit.credit.remaining.toFixed(2)} left`);
 // A window's cell: n/a for a window the subscription lacks, no data with no reading of it.
 function windowCell(x, k, now) {
   if (!hasWindow(x, k)) return [['n/a', GREY]];
@@ -3854,18 +3888,19 @@ function roleCell(all, pins) {
   if (all) return ['◉ all', GOOD];
   return pins.length ? [`● ${pins.length} repo${pins.length === 1 ? '' : 's'}`, null] : ['○', GREY];
 }
-// PLAN: the plan alone, "Claude Ultra", "Codex", "Go Plus" or "Go"; a Codex login's never names its tier.
+// PLAN: the plan alone, "Claude Ultra", "Codex", "Go Plus", "Go" or "Token Pass"; a Codex login's never names its tier.
 function planText(x) {
-  if (x.tool === GO) return Endpoints.planLabel(GO, x.plan);
+  if (Endpoints.isEndpointKind(x.tool)) return Endpoints.planLabel(x.tool, x.plan);
   if (x.tool === 'codex') return KIND_LABEL.codex;
   return !x.plan ? KIND_LABEL.claude : /^claude\b/i.test(x.plan) ? x.plan : `${KIND_LABEL.claude} ${x.plan}`;
 }
-export const goShort = (model) => Endpoints.withoutProvider(GO, model); // a model as the MODEL column names it
-// MODEL: the model an OpenCode Go subscription codes with, by OpenCode's own id; n/a for any other.
-const modelRun = (x) => (x.tool !== GO ? ['n/a', GREY] : x.model ? [goShort(x.model), null] : ['not set', GREY]);
+export const goShort = (model, kind = GO) => Endpoints.withoutProvider(kind, model); // a model as the MODEL column names it
+// MODEL: the model an endpoint subscription codes with, by its provider's own id less any vendor before
+// it ("glm-5.3-flash" for Vercel's zai/glm-5.3-flash), so it fits the column; n/a for any other.
+const modelRun = (x) => (!Endpoints.isEndpointKind(x.tool) ? ['n/a', GREY] : x.model ? [goShort(x.model, x.tool).split('/').at(-1), null] : ['not set', GREY]);
 // What messages and the headline call a subscription: its number, plan and account, as
 // "#6 Go Plus (ben@example.com)"; `parts` gives the first two and the account apart.
-const subAccount = (x) => (x.tool === GO ? x.login.account ?? x.login.name : loginLabel(x.login));
+const subAccount = (x) => (Endpoints.isEndpointKind(x.tool) ? x.login.account ?? x.login.name : loginLabel(x.login));
 const subParts = (x) => [`${x.n != null ? `#${x.n} ` : ''}${planText(x)}`, subAccount(x)];
 const subName = (x) => { const [a, b] = subParts(x); return `${a} (${b})`; };
 // A WORKERS cell: blank with none running.
@@ -3885,8 +3920,8 @@ function unusable(x) {
 const fixCommand = (x) => (x?.login && unusable(x) ? signInParts(x.login).shell : null);
 // A row's name: with accounts pinned a not set up folder has no account, so its folder's name.
 const rowLabel = (x) => (x.multi && x.check?.state === 'not set up' ? x.login.name : loginLabel(x.login));
-// A row's id: a Claude or Codex login's by its account check key, an OpenCode Go subscription's by its key file.
-const rowId = (x) => (x.tool === GO ? `sub ${GO} ${x.login.dir}` : `login ${checkKey(x.tool, x.login.configDir)}`);
+// A row's id: a Claude or Codex login's by its account check key, an endpoint subscription's by its key file.
+const rowId = (x) => (Endpoints.isEndpointKind(x.tool) ? `sub ${x.tool} ${x.login.dir}` : `login ${checkKey(x.tool, x.login.configDir)}`);
 // A subscription's row. `cols` is usageCols' widths. `sub` is what c and r need: its number, name, whether
 // it is each role's default, the workers on it (null where desk does not count them), and why desk won't
 // use it, if it won't.
@@ -3896,7 +3931,9 @@ export function loginRow(x, now, cols = usageCols(null)) {
   const plan = no && x.multi ? null : planText(x);
   // Why c or r just could not use it (`refused`, desk-q's) takes the place of its windows, as `no` does.
   const why = x.refused ? `◆ ${x.refused}` : no;
-  const windows = why ? fitCell([[why, YOU]], U_WINDOWS)
+  const credit = creditRow(x) ? creditCells(x) : null;
+  const windows = why ? fitCell([[why, YOU]], U_WINDOWS) : credit?.refused ? fitCell(credit.cells, U_WINDOWS)
+    : credit ? [...fitCell(credit.cells, U_5H + U_7D + U_MONTH), ...fitCell([subWorkers(x.workers)], U_WORKERS)]
     : [...fitCell(windowCell(x, 'five_hour', now), U_5H), ...fitCell(windowCell(x, 'seven_day', now), U_7D), ...fitCell(windowCell(x, 'monthly', now), U_MONTH),
       ...fitCell([subWorkers(x.workers)], U_WORKERS)];
   const [m, mk] = modelRun(x);
@@ -3905,7 +3942,7 @@ export function loginRow(x, now, cols = usageCols(null)) {
     ...fitCell([roleCell(codesAll(x), x.pins?.coding ?? x.use?.pinned ?? [])], U_ROLE), ...fitCell([roleCell(reviewsAll(x), x.pins?.reviews ?? [])], U_ROLE), ...windows];
   const sub = { n: x.n ?? null, tool: x.tool, login: x.login, name: subName(x), codes: codesAll(x), reviews: reviewsAll(x),
     running: x.workers ? x.workers.local + (x.workers.cloud ?? 0) : null, no, model: x.model ?? null, fullUntil: x.fullUntil ?? null, weekEnds: Full.weekEnds(x, now) };
-  return { id: rowId(x), segs: segs.filter(([s]) => s), line: segText(segs), login: x.login, check: x.check, use: x.use, fix: x.tool === GO ? null : fixCommand(x), sub };
+  return { id: rowId(x), segs: segs.filter(([s]) => s), line: segText(segs), login: x.login, check: x.check, use: x.use, fix: Endpoints.isEndpointKind(x.tool) ? null : fixCommand(x), sub };
 }
 const usageHead = (cols) => bold(`  ${pad('#', U_NO)}${pad('SUBSCRIPTION', cols.name)}${pad('PLAN', U_PLAN)}${pad('MODEL', cols.model)}${pad('CODING', U_ROLE)}${pad('REVIEWS', U_ROLE)}`
   + `${pad('5 HOUR', U_5H)}${pad('7 DAY', U_7D)}${pad('MONTH', U_MONTH)}WORKERS`);
@@ -3945,7 +3982,7 @@ function repoMenu(x, role, all, at, now, pick = null) {
   // desk-env's own rule for who may take the role (logins.mjs takeRefusal), with the account check this screen
   // already holds: a login it has not answered for yet is not offered, nor one it found signed out.
   const takes = (s) => s.n != null && !Logins.takeRefusal({ ...s.login, tool: s.tool, n: s.n, model: s.model }, role,
-    { check: () => (s.tool === GO ? { state: 'signed in' } : s.check ? { state: unusable(s) ? 'signed out' : 'signed in' } : { state: 'error', why: 'not checked yet' }) });
+    { check: () => (Endpoints.isEndpointKind(s.tool) ? { state: 'signed in' } : s.check ? { state: unusable(s) ? 'signed out' : 'signed in' } : { state: 'error', why: 'not checked yet' }) });
   const ok = all.filter(takes);
   const options = [{ value: 'default', label: `This computer's default: ${def ? `#${def.n} ${planText(def)}` : 'none'}`, current: !!cur && !cur.pinned },
     ...ok.map((s) => ({ value: String(s.n), n: s.n, sub: s, label: `Pin to #${s.n} ${planText(s)}`, current: !!cur?.pinned && cur.n === s.n, usage: usageText(s, now) })),
@@ -3961,8 +3998,10 @@ function repoMenu(x, role, all, at, now, pick = null) {
     was: was ? `#${was.n} ${planText(was)}` : cur?.label ?? null, wasSub: pin && pin !== 'default' && was ? was : null, def: def ? `#${def.n} ${planText(def)}` : null,
     why: cur?.n == null ? 'has no number here' : 'cannot be chosen now' };
 }
-// A subscription's usage as a menu says it, "5h 12% · 7d 40%": the windows it has a reading of, two at most.
+// A subscription's usage as a menu says it, "5h 12% · 7d 40%": the windows it has a reading of, two at
+// most; a credit row's credit, "$145.16 left".
 export function usageText(x, now) {
+  if (creditRow(x)) return creditText(x);
   const parts = ['five_hour', 'seven_day', 'monthly'].filter((k) => hasWindow(x, k)).map((k) => [WINDOW_LABELS[k], windowRead(x, k, now)]).filter(([, u]) => u).slice(0, 2); // cut-ok: a list
   return parts.length ? parts.map(([l, u]) => `${l} ${u.pct}%`).join(' · ') : 'no data';
 }
@@ -3994,22 +4033,26 @@ export function dropdownRows(d) {
 // beside an endpoint arm on the model, then the report whose results line marks it benched.
 export const benchCommand = (model = `${GO}/<model>`) => 'node ~/.claude/desk/bin/bench.mjs --tasks ~/.config/desk/bench/ds-535/tasks.json'
   + ` --arm opus --arm go=${model} --max-budget-usd <usd>, then node ~/.claude/desk/bin/bench-report.mjs --tasks ~/.config/desk/bench/ds-535/tasks.json`;
-// A Go subscription's model menu (m), from desk-q's `menu`: { n, name, model, at, models, error },
-// `models` null while OpenCode's list is read. Its options are each model OpenCode offers the account,
-// benched or not, ✓ on the one it codes with, then Bench a model…. A list that could not be read lists
-// the current model alone. `at` is the option ↑↓ is on, the ✓ one until moved.
-//   -> { n, name, model, sub, options: [{ model, label, benched, current } | { bench, label }], at, loading, error }
+// An endpoint subscription's model menu (m), from desk-q's `menu`: { n, name, model, sub, at, models, error },
+// `models` null while its list is read (desk-env subscription models). An OpenCode Go row's options are
+// each model OpenCode offers the account, benched or not, ✓ on the one it codes with, then Bench a
+// model…; a kind with a fixed list (`fixed`, Token Pass's featured models) lists those, any of which it
+// may code with, and no bench. A list that could not be read lists the current model alone. `at` is the
+// option ↑↓ is on, the ✓ one until moved.
+//   -> { n, name, model, sub, fixed, options: [{ model, label, benched, current } | { bench, label }], at, loading, error }
 export function modelMenu(menu) {
+  const kind = menu.sub?.tool ?? GO;
+  const fixed = !!Endpoints.endpointRow(kind)?.models;
   const listed = menu.error ? (menu.model ? [{ model: menu.model, benched: benchedModels(usageDir()).has(menu.model.toLowerCase()), current: true }] : []) : menu.models ?? [];
   const options = menu.models == null && !menu.error ? []
-    : [...listed.map((o) => ({ model: o.model, label: goShort(o.model), benched: !!o.benched, current: o.model === menu.model })), { bench: true, label: 'Bench a model…' }];
+    : [...listed.map((o) => ({ model: o.model, label: goShort(o.model, kind), benched: !!o.benched, current: o.model === menu.model })), ...(fixed ? [] : [{ bench: true, label: 'Bench a model…' }])];
   const mark = Math.max(0, options.findIndex((o) => o.current));
-  return { n: menu.n, name: menu.name, model: menu.model, sub: menu.sub, options, loading: menu.models == null && !menu.error, error: !!menu.error,
+  return { n: menu.n, name: menu.name, model: menu.model, sub: menu.sub, fixed, options, loading: menu.models == null && !menu.error, error: !!menu.error,
     at: options.length ? Math.max(0, Math.min(options.length - 1, menu.at ?? mark)) : 0 };
 }
-// The model menu's lines, boxed in blue under the Go row's MODEL column: its heading, a line per option
-// (benched green, not benched grey, ✓ on the current), and a line saying the list is being read or could
-// not be.
+// The model menu's lines, boxed in blue under the row's MODEL column: its heading, a line per option
+// (benched green, not benched grey, ✓ on the current; a fixed list's all chosen alike), and a line saying
+// the list is being read or could not be.
 const MENU_W = 74;
 export function modelMenuRows(m, cols = usageCols(null)) {
   const lead = [' '.repeat(2 + U_NO + cols.name + U_PLAN), null];
@@ -4019,12 +4062,15 @@ export function modelMenuRows(m, cols = usageCols(null)) {
   const option = (o, i) => {
     const on = i === m.at;
     const k = optHue(on);
-    const status = o.bench ? [['', null]] : o.benched ? [['benched', k(GOOD)]] : [["not benched: desk won't run it on tickets", k(GREY)]];
-    const inner = [[' ', k(null)], [on ? '› ' : '  ', k(on ? BOLD : null)], ...fitCell([[cut(o.label, 26), k(o.bench || !o.benched ? GREY : on ? BOLD : null)]], 27), ...fitCell(status, 42),
+    const status = o.bench || m.fixed ? [['', null]] : o.benched ? [['benched', k(GOOD)]] : [["not benched: desk won't run it on tickets", k(GREY)]];
+    const faint = o.bench || (!m.fixed && !o.benched);
+    const inner = [[' ', k(null)], [on ? '› ' : '  ', k(on ? BOLD : null)], ...fitCell([[cut(o.label, 26), k(faint ? GREY : on ? BOLD : null)]], 27), ...fitCell(status, 42),
       [o.current ? '✓' : ' ', k(GOOD)], [' ', k(null)]].map(optFill(on));
     return { ...boxed(inner), mopt: i };
   };
-  const note = m.loading ? [head('Reading the models OpenCode offers…')] : m.error ? [head('Could not read OpenCode\'s model list, so only this one is listed.')] : [];
+  const short = Logins.SHORT_KIND[m.sub?.tool] ?? 'OpenCode Go';
+  const note = m.loading ? [head(m.fixed ? `Reading ${short}'s featured models…` : 'Reading the models OpenCode offers…')]
+    : m.error ? [head(m.fixed ? `Could not read ${short}'s featured models, so only this one is listed.` : 'Could not read OpenCode\'s model list, so only this one is listed.')] : [];
   return [edge('┌', '┐'), head(`${m.name.replace(/ \([^()]*\)$/, '')} codes with`), ...m.options.map(option), ...note, edge('└', '┘')];
 }
 // The grey line under the repo table, saying how to change a repo's subscription.
@@ -4065,12 +4111,12 @@ const isAdding = (adding, x) => adding && x.login.tool === adding.tool && [addin
 // account, never by its folder's name, which reads as an account in the column of emails.
 const addingName = (a) => a.label ?? 'the new account';
 // The row of a subscription being added, or of one whose kind and name are still being chosen
-// (`picking`, { kind, name }): unused, its windows saying what it waits for. An OpenCode Go key
-// OpenCode refused says so there.
+// (`picking`, { kind, name }): unused, its windows saying what it waits for. An endpoint subscription's
+// key its provider refused says so there.
 function addingRow(a, cols, picking = null) {
-  const claude = a?.tool === 'claude', go = a?.tool === GO;
+  const claude = a?.tool === 'claude', go = Endpoints.isEndpointKind(a?.tool);
   const name = !a ? picking.name || 'new subscription' : claude ? a.first?.email ?? 'new account' : a.label ?? a.login.name;
-  const wait = !a ? null : go ? (a.key === 'refused' ? ['◆ key refused: desk won\'t use it', YOU] : ['waiting for its key: steps below', GREY])
+  const wait = !a ? null : go ? (a.key === 'refused' ? [keyRefused({ why: a.keyWhy }), YOU] : ['waiting for its key: steps below', GREY])
     : [claude ? 'waiting for you to sign in…' : 'waiting for you to sign in: steps below', GREY];
   const segs = [['  ', null], ...fitCell([['', null]], U_NO), ...fitCell([[cut(name, cols.name - 1), null]], cols.name), ...fitCell([['—', GREY]], U_PLAN),
     ...fitCell([[a && !go ? 'n/a' : '—', GREY]], cols.model), ...fitCell([['○', GREY]], U_ROLE), ...fitCell([['○', GREY]], U_ROLE),
@@ -4078,7 +4124,7 @@ function addingRow(a, cols, picking = null) {
   return { id: 'adding', segs: segs.filter(([s]) => s), line: segText(segs) };
 }
 // The kinds a adds, by the digit that picks each.
-export const ADD_KINDS = Object.freeze(['claude', 'codex', GO]);
+export const ADD_KINDS = Object.freeze(['claude', 'codex', GO, Endpoints.VERCEL_TOKEN_PASS.kind]);
 // "Which kind?" with the chosen kind bracketed, then the name as it is typed (`editing`, a cursor after it).
 function kindLines(kind, name, editing) {
   const opts = ADD_KINDS.flatMap((k, i) => {
@@ -4090,31 +4136,41 @@ function kindLines(kind, name, editing) {
 }
 // While the kind and name are chosen: the fields, then what each kind does next.
 function pickPanel(p, w) {
-  const next = !p.kind ? 'Press 1, 2 or 3 to choose its kind. Claude signs in from a terminal and names itself by its email; Codex and OpenCode Go take a name first.'
-    : `Type a name for it, then press enter. ${p.kind === GO ? 'desk then says where to save its key.' : 'desk then shows the command that signs it in.'}`;
+  const next = !p.kind ? 'Press 1, 2, 3 or 4 to choose its kind. Claude signs in from a terminal and names itself by its email; Codex, OpenCode Go and Vercel Token Pass take a name first.'
+    : `Type a name for it, then press enter. ${Endpoints.isEndpointKind(p.kind) ? 'desk then says where to save its key.' : 'desk then shows the command that signs it in.'}`;
   return [...kindLines(p.kind, p.name, true), '', ...leadLines('  ', [[next, GREY]], w)];
 }
 // A wall-clock time with its seconds, as "Last checked" says it.
 const clockSecs = (t) => new Date(t).toTimeString().slice(0, 8);
-// How to give the OpenCode Go subscription being added its key, and what the last key check found.
+// Each endpoint kind's add panel words: who checks its key (`by`), where its key comes from (step 1), and
+// how to code with it once added. A Token Pass subscription codes only for a repo pinned to it.
+const KEY_FROM = {
+  [GO]: { by: 'OpenCode', from: [['Copy an API key from ', null], ['opencode.ai/console/go', HUE.cyan], [', signed in to the account you want to add.', null]],
+    codes: (n) => [[' To code with it, give it a benched model ', null], [goModelCommand(n), BOLD], [', then press ', null], ['c', BOLD], [' on it.', null]] },
+  [Endpoints.VERCEL_TOKEN_PASS.kind]: { by: 'Vercel', from: [['Create a Token Pass-scoped key for the team whose Token Pass you want to add: run ', null], [SCOPED_KEY_COMMAND, HUE.cyan], ['.', null]],
+    codes: () => [[' To code with it, choose its model with ', null], ['m', BOLD], [', then pin a repo to it: select the repo and press ', null], ['c', BOLD], ['.', null]] },
+};
+// How to give the endpoint subscription being added its key, and what the last key check found.
 function goAddPanel(a, w) {
   const path = a.login.folder;
-  const roles = [...(CODES_ON.includes(GO) ? [[' To code with it, give it a benched model ', null], [goModelCommand(a.n), BOLD], [', then press ', null], ['c', BOLD], [' on it.', null]] : []),
-    ...(REVIEWS_ON.includes(GO) ? [[' Press ', null], ['r', BOLD], [' on it to review with it.', null]] : [])];
+  const kind = a.tool;
+  const words = KEY_FROM[kind] ?? KEY_FROM[GO];
+  const roles = [...(CODES_ON.includes(kind) ? words.codes(a.n) : []),
+    ...(REVIEWS_ON.includes(kind) ? [[' Press ', null], ['r', BOLD], [' on it to review with it.', null]] : [])];
   const found = a.checkedAt == null ? null
-    : a.key === 'refused' ? `OpenCode refused the key (${a.keyWhy?.replace(/^OpenCode answered /, '') ?? 'not valid'}). Save a new one in the file.`
+    : a.key === 'refused' ? `${words.by} refused the key (${a.keyWhy?.replace(new RegExp(`^${words.by} answered `), '') ?? 'not valid'}). Save a new one in the file.`
       : a.key === 'missing' ? (a.exists ? a.keyWhy : 'no file yet.')
-        : a.key === 'error' ? `${a.keyWhy}. desk tries again.` : 'OpenCode accepted the key.';
+        : a.key === 'error' ? `${a.keyWhy}. desk tries again.` : `${words.by} accepted the key.`;
   return [
-    ...kindLines(GO, a.label, false),
+    ...kindLines(kind, a.label, false),
     '',
-    bold(`  Add ${a.n != null ? `#${a.n} ` : ''}${KIND_LABEL[GO]} (${a.label})`),
+    bold(`  Add ${a.n != null ? `#${a.n} ` : ''}${KIND_LABEL[kind]} (${a.label})`),
     '',
-    ...stepLines('1', [['Copy an API key from ', null], ['opencode.ai/console/go', HUE.cyan], [', signed in to the account you want to add.', null]], w),
+    ...stepLines('1', words.from, w),
     ...stepLines('2', [['Save it on its own in this file (press ', null], ['y', BOLD], [' to copy the path):', null]], w),
     { ...segLine([['        ', null], [path, HUE.cyan]]), whole: true },
     ...leadLines('     ', [["Only desk's proxy reads it. desk never shows the key, and workers can't open the file.", GREY]], w),
-    ...stepLines('3', [[`Come back here. Within 10 seconds desk checks the key with OpenCode and adds ${a.label}, unused.`, null], ...roles], w),
+    ...stepLines('3', [[`Come back here. Within 10 seconds desk checks the key with ${words.by} and adds ${a.label}, unused.`, null], ...roles], w),
     '',
     ...leadLines('  ', [['Claude and Codex sign in from a terminal instead: press 1 or 2 and desk shows the command to paste.', GREY]], w),
     ...leadLines('  ', [[`Checking for the key every 10 seconds.${found ? ` Last checked ${clockSecs(a.checkedAt)}: ${found}` : ''}`, GREY]], w),
@@ -4168,8 +4224,8 @@ function usageParts(repos, { now = Date.now(), width = null, checked = null, add
   const cols = usageCols(width);
   const subs = t.all.map((x) => (refused && rowId(x) === refused.id ? { ...x, refused: refused.text } : x));
   const subRows = subs.map((x) => loginRow(x, now, cols));
-  // A Go row whose model menu is open has it under its row.
-  const goAt = !adding && !picking && menu ? subRows.findIndex((r) => r.sub.tool === GO && r.sub.n === menu.n) : -1;
+  // An endpoint row whose model menu is open has it under its row.
+  const goAt = !adding && !picking && menu ? subRows.findIndex((r) => Endpoints.isEndpointKind(r.sub.tool) && r.sub.n === menu.n) : -1;
   const m = goAt >= 0 ? modelMenu(menu) : null;
   const waitingRow = adding || picking ? [addingRow(adding, cols, picking)] : [];
   const subTable = subRows.length || waitingRow.length ? [usageHead(cols), ...subRows.flatMap((r, i) => [r, ...fullLines(subs[i], now), ...otherLines(subs[i], now), ...(i === goAt ? modelMenuRows(m, cols) : [])]), ...waitingRow] : [];
@@ -4188,10 +4244,10 @@ function usageParts(repos, { now = Date.now(), width = null, checked = null, add
     ? [repoUseHead(), ...u.repos.flatMap((r) => (r === x ? [row(r), ...dropdownRows(d)] : [row(r)])), ...under] : [];
   const rows = [subTable, FB.fallbackRows(fallback, now, w), repoRows].filter((b) => b.length).flatMap((b, i) => [...(i ? [{ line: '' }] : []), ...b]);
   const following = u.following;
-  const choosing = picking || adding?.tool === GO;
+  const choosing = picking || Endpoints.isEndpointKind(adding?.tool);
   const head = order ? [...FB.orderLines(order, fallback, t.all.find(codesAll), w), ''] : choosing ? ['Adding a subscription. It starts unused for both coding and reviews.', '']
     : [...(FB.fallbackHeadline(fallback, t.all.find(codesAll), now, w) ?? leadLines('', usageHeadline(t, now).segs, w)), ''];
-  const panel = picking ? pickPanel(picking, w) : adding?.tool === GO ? goAddPanel(adding, w) : adding?.tool === 'claude' ? addAccountPanel(adding, w) : adding ? addPanel(adding, w) : null;
+  const panel = picking ? pickPanel(picking, w) : Endpoints.isEndpointKind(adding?.tool) ? goAddPanel(adding, w) : adding?.tool === 'claude' ? addAccountPanel(adding, w) : adding ? addPanel(adding, w) : null;
   if (panel) return { head, rows, foot: ['', ...panel], following, defaults };
   const all = t.all;
   const key = t.claude.length <= 1 && t.codex.length <= 1
