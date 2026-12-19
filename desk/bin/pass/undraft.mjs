@@ -280,7 +280,7 @@ export function* decideUndraft(snap) {
     else if (c.call === 'checks' && snap.outageRerun?.includes(n)) rf = null;
     else if (c.call === 'checks' && !snap.fixRowErrors.length) {
       // A check the outage step holds (pass/fix-tries.mjs decideOutage) is held here too, with no fix try.
-      const ctx = { repo: snap.repo, base: snap.base, ...snap.gates, ...snap.clearsRows, stateChecks: cfg.stateChecks, builds: [], ...reads.baseReads(head), ...(snap.outage?.size ? { outage: snap.outage } : {}) };
+      const ctx = { repo: snap.repo, base: snap.base, ...snap.gates, mergeExtra: snap.mergeExtra ?? [], ...snap.clearsRows, stateChecks: cfg.stateChecks, builds: [], ...reads.baseReads(head), ...(snap.outage?.size ? { outage: snap.outage } : {}) };
       const driver = reads.driver(n, head);
       const changed = yield { type: 'pr-files', key: t.key, pr: n, head };
       rf = draftChecksFix(t, { pr: n, head, failing: [...c.failing, ...(c.state ?? [])], checks: s.checks }, { ...ctx, classRerun: { perm: cfg.rerun, ...driver, classes: typeof snap.failureClass === 'function' ? snap.failureClass(t) : snap.failureClass, changed } });

@@ -235,10 +235,11 @@ function checksStuck(lead, mine, notMine, ctx) {
 const operatorStuck = (notMine, ctx) => checksStuck(null, [], notMine, ctx);
 // A red-checks fix: each check a worker fixes with its run, and those it leaves to a person. Read
 // against the base (againstBase), it also names the checks red on the base too, and those whose base
-// state is unknown. Given §4 Required checks (`required`), each check says whether that row names it.
-const checksFix = (mine, notMine, repo, base = null, checks = null, required = null) => ({
+// state is unknown. Given ctx naming §4 Required checks, each check says whether that row names it, or
+// §4 Merge extra checks does (listedIn).
+const checksFix = (mine, notMine, repo, base = null, checks = null, ctx = null) => ({
   kind: 'checks', what: `red: ${mine.map((f) => f.name).join(', ')}${ownOf(mine, base)}${ownRedOf(mine, base, checks)}${base?.unknown.length ? `; base state unknown for ${base.unknown.map((f) => f.name).join(', ')} (no run of it read on ${base.branch} at the merge base or since)` : ''}`,
-  checks: mine.map((f) => ({ name: f.name, url: runUrl(repo, f.runId), ...(Array.isArray(required) ? { required: required.includes(f.name) } : {}), ...(f.own?.length ? { own_tests: f.own } : {}), ...(f.own_steps?.length ? { own_steps: f.own_steps } : {}) })),
+  checks: mine.map((f) => ({ name: f.name, url: runUrl(repo, f.runId), ...listedOf(f.name, listedIn(ctx)), ...(f.own?.length ? { own_tests: f.own } : {}), ...(f.own_steps?.length ? { own_steps: f.own_steps } : {}) })),
   not_mine: notMine.map(({ name, command, state, ask }) => ({ name, command, ...(state ? { state: true } : {}), ...(ask ? { ask: true } : {}) })),
   ...(base ? { base: base.branch, base_red: base.red.map((f) => f.name), ...(base.latest?.length ? { base_latest: base.latest.map((f) => f.name) } : {}) } : {}),
   ...repairedOf(mine, base),
@@ -383,13 +384,18 @@ const stillRed = (done, mine, notMine, ctx) => checksStuck(`still red after ${tr
 // names it. Once a fix try sent for it has not cleared it, whether it should hold the merge at all is a
 // config question for the person, not another try: it leaves the worker's checks for the person's, with
 // that question as what clears it. Only where §4 Required checks names some check (ctx.required): with
-// none named, every check holds the merge by design. -> the person's checks, as splitFailing's `notMine`.
+// none named, every check holds the merge by design. One §4 Merge extra checks names (ctx.mergeExtra) is
+// listed. -> the person's checks, as splitFailing's `notMine`.
 export const UNLISTED_ASK = 'neither §4 Required checks nor §4 Advisory checks names it, and a fix try did not clear it, so whether it holds the merge is a config question: name it in §4 Advisory checks if it should not, or in §4 Required checks if it should (/desk-setup)';
+// Whether ctx's rows name a red check: { required, extra } (§4 Required checks, §4 Merge extra checks), or
+// null where §4 Required checks names none, so no check is unlisted.
+const listedIn = (ctx) => (ctx?.required?.length ? { required: ctx.required, extra: ctx.mergeExtra ?? [] } : null);
+const listedOf = (name, rows) => (!rows ? {} : { required: rows.required.includes(name), ...(rows.extra.includes(name) ? { extra: true } : {}) });
 export function unlistedTried(mine, done, ctx) {
-  const required = ctx.required ?? [];
-  if (!required.length) return [];
+  const rows = listedIn(ctx);
+  if (!rows) return [];
   const tried = new Set((done ?? []).filter((x) => x.kind === 'checks' && !x.withdrawn && !x.refunded).flatMap((x) => x.checks ?? []));
-  return [...new Map(mine.filter((f) => !required.includes(f.name) && tried.has(f.name)).map((f) => [f.name, f])).values()]
+  return [...new Map(mine.filter((f) => !rows.required.includes(f.name) && !rows.extra.includes(f.name) && tried.has(f.name)).map((f) => [f.name, f])).values()]
     .map((f) => ({ name: f.name, runId: f.runId, ask: true, command: UNLISTED_ASK }));
 }
 // Moves unlistedTried's checks from a split's `mine` to its `notMine`.
@@ -404,7 +410,9 @@ const withUnlisted = (split, done, ctx) => {
 // not granted, it is the person's. r: { perm (§3 ci-rerun), reruns(name), rerunsOk(name) }.
 // -> { call: 'wait' | 'rerun', why, gate? } | a stuck call | null.
 export const RATE_LIMIT_WAIT_S = 1800;
-const RATE_LIMIT = /\brate[- ]?limit(?:ed)?\b[^\n]{0,40}?\b(?:exceeded|reached|hit)\b|\b(?:secondary|API) rate limit\b|\brate[- ]limited\b|\brate_limit_(?:error|exceeded)\b|\btoo many requests\b|\bHTTP:? 429\b/i;
+// How a rate-limit wait or re-run's `why` starts, which desk-q reads (desk-q-model.mjs draftNeed).
+export const RATE_LIMIT_LEAD = 'rate limit: ';
+const RATE_LIMIT = /\brate[- ]?limit(?:ed)?\b[^\n]{0,40}?\b(?:exceeded|reached|hit)\b|\b(?:secondary|API) rate limit\b|\brate_limit_(?:error|exceeded)\b|\bHTTP:? 429\b/i;
 export const rateLimitLine = (lines) => (lines ?? []).find((l) => RATE_LIMIT.test(String(l))) ?? null;
 function rateLimitCall(mine, notMine, checks, r, ctx) {
   if (!mine.length) return null;
@@ -424,8 +432,8 @@ function rateLimitCall(mine, notMine, checks, r, ctx) {
   if (used === 'refused') return stuck(`GitHub refused desk's ${RERUNS_MAX} re-runs at this head`);
   const failed = mine.map((f) => completedOf(of(f))).filter(Number.isFinite);
   const due = failed.length ? Math.max(...failed) + RATE_LIMIT_WAIT_S * 1000 : NaN;
-  if ((ctx.now ?? Date.now()) < due) return { call: 'wait', why: `${said}, so ${one ? 'it is' : 'they are'} re-run once at ${new Date(due).toISOString().slice(0, 16).replace('T', ' ')} UTC, ${mins} minutes after failing, rather than sent to a fix worker` };
-  return { call: 'rerun', why: `${said}, so ${one ? 'its run is' : 'their runs are'} re-run once at this head, ${mins} minutes after failing, rather than sent to a fix worker`, gate: rerun.gate };
+  if ((ctx.now ?? Date.now()) < due) return { call: 'wait', why: `${RATE_LIMIT_LEAD}${said}, so ${one ? 'it is' : 'they are'} re-run once at ${new Date(due).toISOString().slice(0, 16).replace('T', ' ')} UTC, ${mins} minutes after failing, rather than sent to a fix worker` };
+  return { call: 'rerun', why: `${RATE_LIMIT_LEAD}${said}, so ${one ? 'its run is' : 'their runs are'} re-run once at this head, ${mins} minutes after failing, rather than sent to a fix worker`, gate: rerun.gate };
 }
 // A red check's error lines, as pr_status keeps them: its job's annotations, else what its failed log
 // names. One asking a person's approval is no cause a worker can clear.
@@ -515,7 +523,7 @@ function spentOnRed(done, { pr, head, draft }, mine, notMine, ctx, checks, base 
   const lines = quoting.flatMap((f) => f.lines.map((line) => ({ name: f.name, line })));
   if (!lines.length || done.some(isLinesTry)) return withRecord(diagnoseRed(done, stillRed(done, quoting, notMine, ctx), { pr, head, draft }, mine), base?.record);
   const others = base ? notMine.filter((n) => !base.red.some((r) => r.name === n.name)) : notMine;
-  return withRecord({ call: 'requeue', fix: { try: triesMade(done), of: FIX_TRIES_MAX, extra: true, pr, head, ...checksFix(mine, others, ctx.repo, base, checks, ctx.required), lines, ...(draft ? { draft: true } : {}) } }, base?.record);
+  return withRecord({ call: 'requeue', fix: { try: triesMade(done), of: FIX_TRIES_MAX, extra: true, pr, head, ...checksFix(mine, others, ctx.repo, base, checks, ctx), lines, ...(draft ? { draft: true } : {}) } }, base?.record);
 }
 // The tries that count against FIX_TRIES_MAX: all but the extra tries, the review tries (reviewTry),
 // which have REVIEW_TRIES_PER_HEAD at each head, the capture try (captureTry), which is the PR's own one,
@@ -1168,10 +1176,10 @@ export function fixCall(t, s, ctx) {
     if (base?.held) return waiting ? settling(s.head) : base.held;
     const own = waiting ? null : setupRerun(base?.mine ?? mine);
     if (own) return withRecord({ ...own, ready: true }, base?.record);
-    // Past the driver's reruns, or with none to come, a rate-limited check gets the pass's delayed one instead of a try.
+    // A rate-limited check gets no try: past the driver's reruns it is the person's; with none to come, the pass re-runs it after a delay.
     const limited = rateLimitCall(base?.mine ?? mine, base?.notMine ?? notMine, s.checks, { perm: ctx.rerunPerm, reruns: ctx.reruns, rerunsOk: ctx.rerunsOk }, ctx);
     if (limited) return waiting ? settling(s.head) : withRecord(limited.call === 'rerun' ? { ...limited, ready: true } : limited, base?.record);
-    fix = checksFix(base?.mine ?? mine, notMine, ctx.repo, base, s.checks, ctx.required);
+    fix = checksFix(base?.mine ?? mine, notMine, ctx.repo, base, s.checks, ctx);
     if (base) split = { mine: base.mine, notMine: base.notMine, record: base.record };
   }
   if (conflict) {
@@ -2907,7 +2915,7 @@ export function draftChecksFix(t, { pr, head, failing, checks }, ctx) {
   if (limited) return withRecord(unstated(limited), base?.record);
   const classed = releasedIn(t, head, base) ? null : classedRerun(base?.mine ?? mine, checks, ctx);
   if (classed?.call) return withRecord(classed, base?.record);
-  const fix = { ...checksFix(base?.mine ?? mine, notMine, ctx.repo, base, checks, ctx.required), draft: true };
+  const fix = { ...checksFix(base?.mine ?? mine, notMine, ctx.repo, base, checks, ctx), draft: true };
   if (budgetOn(t)) {
     const failingNow = failingNames(failing);
     const why = budgetSpent(done, head, { findings: null, failing: failingNow });
@@ -3227,6 +3235,7 @@ export function fixBrief(t, review = null) {
       ? `Your PR #${f.pr} is a draft on this branch, and these checks are red at ${String(f.head).slice(0, 12)}, so it cannot leave draft:`
       : `Your PR #${f.pr} is open and out of draft on this branch, and these checks are still red at ${String(f.head).slice(0, 12)} after the merge driver's two reruns:`, '');
     const listed = (c) => (c.required === true ? ' (in §4 Required checks)'
+      : c.extra ? ' (in §4 Merge extra checks)'
       : c.required === false ? ' (not in §4 Required checks: it holds the PR only because §4 Advisory checks does not name it either. If your fix try does not clear it, it goes to the person as a config question rather than to another try)' : '');
     for (const c of f.checks) lines.push(`- ${c.name}${listed(c)}: ${c.url ?? 'no run URL reported'}${c.own_tests?.length ? `. It is red on ${f.base ?? 'the base'} too, but these of its failing tests are not failing there, so they are yours: ${c.own_tests.join(', ')}` : ''}${c.own_steps?.length ? `. It is red on ${f.base ?? 'the base'} too, but at another step: it fails at ${c.own_steps.map((s) => `"${s}"`).join(', ')}, which ${f.base ?? 'the base'} does not, so that failure is yours` : ''}`);
     for (const c of f.not_mine ?? []) lines.push(`- ${c.name} is red too, and it is not yours to fix: ${c.command}.${c.state || c.ask ? ' Leave it red.' : ' A person runs that; leave it red.'}`);

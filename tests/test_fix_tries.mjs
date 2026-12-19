@@ -31,6 +31,7 @@ import {
   PROGRESS_CEILING,
   PUSH_NOTHING,
   PUSH_NOTHING_ACCEPTED,
+  RATE_LIMIT_LEAD,
   RATE_LIMIT_WAIT_S,
   REVIEW_TRIES_CEILING,
   STAGE7_CONFLICT,
@@ -2450,7 +2451,15 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('DS-1777 AC2 one never tried gets its try', draftChecksFix(tk(), { pr: 702, head: HEAD, failing: [red('Docs links', '931')] }, rq)?.call, 'requeue');
   t('DS-1777 AC2 a required check with the same history gets its second try', draftChecksFix(tk({ fix_tries: triedOn(['tests']) }), { pr: 702, head: HEAD, failing: [red('tests', '930')] }, rq)?.fix?.try, 2);
   t('DS-1777 AC2 a withdrawn try did not fail on it', draftChecksFix(tk({ fix_tries: [{ ...triedOn(['Docs links'])[0], withdrawn: 'x' }] }), { pr: 702, head: HEAD, failing: [red('Docs links', '931')] }, rq)?.call, 'requeue');
-  t('DS-1777 AC2 with §4 Required checks naming none, every check holds the merge and gets its tries', draftChecksFix(tk({ fix_tries: triedOn(['Docs links']) }), { pr: 702, head: HEAD, failing: [red('Docs links', '931')] }, { ...rq, required: [] })?.call, 'requeue');
+  const noneNamed = draftChecksFix(tk({ fix_tries: triedOn(['Docs links']) }), { pr: 702, head: HEAD, failing: [red('Docs links', '931')] }, { ...rq, required: [] });
+  t('DS-1777 AC2 with §4 Required checks naming none, every check holds the merge and gets its tries', noneNamed?.call, 'requeue');
+  t('DS-1777 AC1 so its brief labels no check, and promises no config question', `${'required' in noneNamed.fix.checks[0]} ${fixBrief(tk({ fix: noneNamed.fix })).includes('config question')}`, 'false false');
+  const extra = { ...rq, mergeExtra: ['Playwright e2e'] };
+  const extraTried = draftChecksFix(tk({ fix_tries: triedOn(['Playwright e2e']) }), { pr: 702, head: HEAD, failing: [red('Playwright e2e', '932')] }, extra);
+  t('DS-1777 AC2 a check §4 Merge extra checks names is listed, and keeps its tries', `${extraTried?.call} ${extraTried?.fix?.try}`, 'requeue 2');
+  t('DS-1777 AC1 its brief says which row names it', fixBrief(tk({ fix: extraTried.fix })).includes('- Playwright e2e (in §4 Merge extra checks): https://github.com/acme/widgets/actions/runs/932'), true);
+  const readyExtra = fixCall(tk({ fix_tries: triedOn(['Backend tests', 'Lint']) }), both, ctx({ mergeExtra: ['Backend tests', 'Lint'] }));
+  t('DS-1777 AC2 a ready PR\'s Merge extra checks are not asked about either', readyExtra?.call === 'stuck' && readyExtra?.why?.includes(UNLISTED_ASK), false);
   const besideReq = draftChecksFix(tk({ fix_tries: triedOn(['Docs links']) }), { pr: 702, head: HEAD, failing: [red('tests', '930'), red('Docs links', '931')] }, rq);
   t('DS-1777 AC2 beside a required check, the try fixes that one and leaves the unlisted one red', `${besideReq?.fix.checks.map((c) => c.name)} | ${besideReq?.fix.not_mine.map((c) => `${c.name} ${c.ask}`)}`, 'tests | Docs links true');
   t('DS-1777 AC2 its brief says to leave it red, as the person\'s', fixBrief(tk({ fix: besideReq.fix })).includes(`- Docs links is red too, and it is not yours to fix: ${UNLISTED_ASK}. Leave it red.`), true);
@@ -2463,7 +2472,7 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   const run = (o = {}) => ({ perm: 'yes', reruns: () => 0, rerunsOk: () => 0, ...o });
   const dr = (checks, classRerun, now = NOW, t0 = tk()) => draftChecksFix(t0, { pr: 702, head: HEAD, failing: checks.map((c) => red(c.name, c.runId)), checks }, { ...rq, classRerun, now });
   const soon = dr([limited('Docs links', '931', 5)], run());
-  t('DS-1777 AC3 a check naming a rate limit waits out the delay, with no fix try', `${soon?.call} ${soon?.fix} | ${soon?.why}`, `wait undefined | "Docs links" names a rate limit ("${RL}"), which no code change clears, so it is re-run once at 2026-12-19 12:25 UTC, ${RATE_LIMIT_WAIT_S / 60} minutes after failing, rather than sent to a fix worker`);
+  t('DS-1777 AC3 a check naming a rate limit waits out the delay, with no fix try', `${soon?.call} ${soon?.fix} | ${soon?.why}`, `wait undefined | ${RATE_LIMIT_LEAD}"Docs links" names a rate limit ("${RL}"), which no code change clears, so it is re-run once at 2026-12-19 12:25 UTC, ${RATE_LIMIT_WAIT_S / 60} minutes after failing, rather than sent to a fix worker`);
   const due = dr([limited('Docs links', '931', 31)], run());
   t('DS-1777 AC3 once the delay is over, it is re-run', `${due?.call} ${due?.gate?.failedRuns}`, 'rerun 931');
   const again = dr([limited('Docs links', '931', 31)], run({ reruns: () => 1, rerunsOk: () => 1 }));
@@ -2472,6 +2481,7 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('DS-1777 AC3 so too after earlier tries pushed new heads', dr([limited('Docs links', '931', 5)], run(), NOW, tk({ fix_tries: triedOn(['tests']) }))?.call, 'wait');
   t('DS-1777 AC3 secondary limits and 429s read the same', ['You have exceeded a secondary rate limit.', 'HTTP 429: Too Many Requests', 'anthropic: rate_limit_error'].map((l) => dr([limited('Docs links', '931', 31, l)], run())?.call).join(), 'rerun,rerun,rerun');
   t('DS-1777 AC3 a test about a rate limiter is the code\'s, and gets its try', dr([limited('Docs links', '931', 31, '✕ rate limiter blocks the sixth call (expected status 429)')], run())?.call, 'requeue');
+  t('DS-1777 AC3 so is a test that got the app\'s own 429, or names a client rate limited', ['expected 200 "OK", got 429 "Too Many Requests"', '✕ returns 429 when the client is rate limited'].map((l) => dr([limited('Docs links', '931', 31, l)], run())?.call).join(), 'requeue,requeue');
   t('DS-1777 AC3 beside a check failing on the code, the try goes ahead', dr([limited('Docs links', '931', 31), { ...red('tests', '930'), errors: ['src/a.ts:3 expected 2'] }], run())?.call, 'requeue');
   const readyRl = (o) => fixCall(tk(), pr([ok('tests'), { ...red('Lint', '902'), errors: [RL], completedAt: new Date(NOW - 40 * 60e3).toISOString() }]), ctx({ rerunPerm: 'yes', now: NOW, ...o }));
   t('DS-1777 AC3 a ready PR past the driver\'s reruns: the person\'s, with no fix try', readyRl({ rerunsOk: () => 1 })?.call, 'stuck');
