@@ -24,6 +24,7 @@ import { join, sep } from 'node:path';
 import * as E from './desk-env.mjs';
 import { lastBeat, liveBeat } from './borrow.mjs';
 import { newBuild } from './build-memo.mjs';
+import { scratch } from './desk-q-stamp.mjs';
 import { offThread } from './desk-ui-offthread.mjs';
 import { cached } from './desk-ui-timing.mjs';
 
@@ -54,13 +55,8 @@ export function counts(file) {
   if (last >= at && segs.slice(at).some(scratch)) return false;
   return !(last >= at && E.quietStateName(segs[last]));
 }
-// Files desk writes many times a second that no view reads: a lock (file or folder, and anything in
-// it), a write's temporary copy, a command's captured stderr, and the merge driver's said.<pid> notes.
-// Counted, they kept the model dirty with every worker running, so the feed rebuilt back to back.
-// The merge driver's own locks are the exception: whether a driver holds one decides a held ticket's
-// state and the Health row (desk-env.mjs mergeDriverHolder, installed.mjs lockVersion).
-const DRIVER_LOCKS = new Set(['merge-driver.lock.d', 'repo.lock.d']);
-const scratch = (n) => (/\.lock(\.d)?$/.test(n) && !DRIVER_LOCKS.has(n)) || /\.part$/.test(n) || /\.tmp(\.|$)/.test(n) || /\.err$/.test(n) || /^said\.\d+$/.test(n);
+// desk-q-stamp.mjs `scratch`, files desk writes many times a second that no view reads: counted, they
+// kept the model dirty with every worker running, so the feed rebuilt back to back.
 
 // The read model: desk-q's home view for every repo with a batch, each repo's ticket rows as its
 // repo view lists them (their figures and stage, not the screen's line, which carries ages that move

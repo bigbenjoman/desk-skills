@@ -177,6 +177,8 @@ export async function readsLanded() {
 }
 // The keys of every held read asked since reads were held, for prefetch to start again.
 export const askedKeys = () => (held ? [...held.asked].map((k) => JSON.parse(k)) : []);
+// Each path a build has read through the index since it was last emptied, or null with nothing held.
+export const heldPaths = () => (held ? held.paths.keys() : null);
 
 // Slow read `key`: outside held reads, run() as remember runs it; inside, the held answer (`pending`
 // before the first), with start() (a promise of the answer) begun on the next turn when none is out and

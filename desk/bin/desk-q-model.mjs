@@ -252,6 +252,7 @@ import {
   readJsonSeen,
   triageEnd,
 } from './desk-q-seen.mjs';
+import { stateFolderStamp } from './desk-q-stamp.mjs';
 import {
   readsKey,
   saveReads,
@@ -1469,12 +1470,11 @@ export function modelRepos(wire) {
   });
 }
 
-// What loadRepos reads, as one string of modification times and sizes, so an open screen rereads only
-// once it changes: the repos' configs, the upload queue, the machine profile, and each batch's queue folder and state
-// folder with every entry in it. A folder's own time moves as an entry in it is added, removed or replaced. Logs (logs/, any
-// *.log) and the read-only clones (ref/) are left out (quietStateName): workers write them all the time.
-// The stamp's walk, written once: it yields each ['stat' | 'readdir', path] it needs and is sent the
-// answer, or an Error, so stateStamp answers it synchronously and stateStampAsync without blocking.
+// What loadRepos reads, as one string of modification times and sizes, so an open screen rereads only once it
+// changes: the repos' configs, the upload queue, the machine profile, each batch's queue folder with every entry in it,
+// and its state folder as desk-q-stamp.mjs stamps it. Logs and ref/ are left out (quietStateName): workers write them all the
+// time. The walk, written once, yields each ['stat' | 'readdir', path] and is sent the answer, or an Error, so stateStamp
+// answers it synchronously and stateStampAsync without blocking.
 function* stampOf(path, depth, out) {
   const st = yield ['stat', path];
   if (st instanceof Error) { out.push(`${path} -`); return; }
@@ -1489,7 +1489,7 @@ function* stampWalk() {
   yield* stampOf(repos, 2, out);
   const slugs = yield ['readdir', repos];
   for (const slug of slugs instanceof Error ? [] : slugs.sort()) {
-    for (const b of listBatches(slug)) { yield* stampOf(dirname(b.queue), 1, out); yield* stampOf(b.state, 1, out); }
+    for (const b of listBatches(slug)) { yield* stampOf(dirname(b.queue), 1, out); yield* stateFolderStamp(b.state, out, stampOf); }
   }
   yield* stampOf(uploadQueueFile(), 0, out);
   yield* stampOf(machineProfilePath(), 0, out);
