@@ -370,15 +370,22 @@ G.done();
 // fixtures/vercel-token-pass-credits.json records: 401 for a key it refuses, token_pass null for a team
 // with no Token Pass, and the active pass's credit for a scoped key, whose scope check is the 403 recorded.
 const TPFX = JSON.parse(readFileSync(new URL('./fixtures/vercel-token-pass-credits.json', import.meta.url), 'utf8'));
-const TPKEYS = { scoped: ['tp', 'scoped', 'key'].join('-'), nopass: ['tp', 'nopass', 'key'].join('-'), invalid: ['tp', 'invalid', 'key'].join('-') };
+const TPKEYS = { scoped: ['tp', 'scoped', 'key'].join('-'), nopass: ['tp', 'nopass', 'key'].join('-'), invalid: ['tp', 'invalid', 'key'].join('-'),
+  standard: ['tp', 'standard', 'key'].join('-'), standard2: ['tp', 'standard', 'key', '2'].join('-') };
+// The scope checks the gateway served, per key: a standard key's is an inference Vercel bills, answered
+// 200 with a one-token reply (checkTokenPassKey reads only that it succeeded).
+const probes = {};
 const { createServer } = await import('node:http');
 const gateway = createServer((req, res) => {
   req.resume();
   req.on('end', () => {
     const name = Object.keys(TPKEYS).find((k) => req.headers.authorization === `Bearer ${TPKEYS[k]}`);
+    if (name && req.method === 'POST' && req.url === '/v1/messages') probes[name] = (probes[name] ?? 0) + 1;
+    const standard = name === 'standard' || name === 'standard2';
     const [status, body] = !name || name === 'invalid' ? [401, { error: { message: 'Invalid API key', type: 'authentication_error' } }]
       : req.method === 'GET' && req.url === '/v1/credits' ? [200, name === 'nopass' ? TPFX.no_token_pass : TPFX.active]
-        : req.method === 'POST' && req.url === '/v1/messages' ? [TPFX.scoped_probe.status, TPFX.scoped_probe.body] : [404, {}];
+        : req.method === 'POST' && req.url === '/v1/messages' && standard ? [200, { type: 'message', role: 'assistant', content: [{ type: 'text', text: '.' }] }]
+          : req.method === 'POST' && req.url === '/v1/messages' ? [TPFX.scoped_probe.status, TPFX.scoped_probe.body] : [404, {}];
     res.writeHead(status, { 'content-type': 'application/json' });
     res.end(JSON.stringify(body));
   });
@@ -422,6 +429,19 @@ f = await P.until((x) => has(x, '◆ no Token Pass'));
 t('DS-1770 AC4 the row reads no Token Pass', f.find((l) => l.includes('◆ no Token Pass'))?.includes("◆ no Token Pass: desk won't use it"), true);
 t('DS-1770 AC4 the panel says the team has no Token Pass', hasWrapped(f, 'Vercel refused the key (the team has no active Token Pass). Save a new one in the file.'), true);
 t('DS-1770 AC4 nothing is added', subsText().includes('studia'), false);
+
+// ---- DS-1770: a standard AI Gateway key is refused once, and its billed scope check is not sent again
+// every tick (50 ms here) while the file holds it; a new key in the file is checked.
+writeFileSync(TP_KEY, `${TPKEYS.standard}\n`, { mode: 0o600 });
+f = await P.until((x) => hasWrapped(x, 'this is a standard AI Gateway key'));
+t('DS-1770 a standard key: the panel says Vercel refused it, and waits for a new key', `${hasWrapped(f, 'Vercel refused the key (only a Token Pass-scoped key is accepted')} ${hasWrapped(f, 'Waiting for a new key in the file: Vercel charges for each check of this one.')}`, 'true true');
+await sleep(600);
+t('DS-1770 its billed scope check is sent once, not on every tick after', probes.standard, 1);
+writeFileSync(TP_KEY, `${TPKEYS.standard2}\n`, { mode: 0o600 });
+await P.until(() => probes.standard2 === 1);
+await sleep(600);
+t('DS-1770 a new key in the file is checked, once', `${probes.standard} ${probes.standard2}`, '1 1');
+t('DS-1770 nothing is added for a standard key', subsText().includes('studia'), false);
 
 // ---- DS-1770 AC2: a Token Pass-scoped key: the subscription is added and its row shows its credit
 writeFileSync(TP_KEY, `${TPKEYS.scoped}\n`, { mode: 0o600 });

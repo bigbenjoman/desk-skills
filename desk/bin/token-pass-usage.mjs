@@ -56,7 +56,7 @@ const reach = (e) => `Vercel could not be reached: ${fetchCode(e)}`;
 
 // Whether Vercel takes subscription `sub`'s key, and its Token Pass credit; with `scope`, also whether
 // the key is scoped to Token Pass (the scope check above), as adding one asks.
-//   -> { state: 'accepted', credit, at } | { state: 'refused' | 'missing' | 'error', why }
+//   -> { state: 'accepted', credit, at } | { state: 'refused' | 'missing' | 'error', why, billed? }
 export async function checkTokenPassKey(sub, { fetch = globalThis.fetch, url = gateway(), scope = false, timeoutMs = 15000 } = {}) {
   const k = readBearerKey(sub.dir, sub.folder ?? sub.dir);
   if (k.why) return { state: 'missing', why: k.why };
@@ -77,7 +77,9 @@ export async function checkTokenPassKey(sub, { fetch = globalThis.fetch, url = g
       body: JSON.stringify({ model: SCOPE_PROBE_MODEL, max_tokens: 1, messages: [{ role: 'user', content: '.' }] }), signal: AbortSignal.timeout(timeoutMs) });
   } catch (e) { return { state: 'error', why: reach(e) }; }
   if (s.status === 403 && (await bodyOf(s))?.error?.type === 'no_providers_available') return { state: 'accepted', credit: p.credit, at };
-  if (s.ok) return { state: 'refused', why: `only a Token Pass-scoped key is accepted, and this is a standard AI Gateway key: create a scoped one with ${SCOPED_KEY_COMMAND}` };
+  // `billed`: Vercel served the scope check as an inference and charges for it, so asking again with the
+  // same key costs money for the answer already given (desk-q's add panel waits for a new key instead).
+  if (s.ok) return { state: 'refused', billed: true, why: `only a Token Pass-scoped key is accepted, and this is a standard AI Gateway key: create a scoped one with ${SCOPED_KEY_COMMAND}` };
   if (s.status === 401) return { state: 'refused', why: 'Vercel answered 401: the key is not valid' };
   return { state: 'error', why: `Vercel answered HTTP ${s.status} to the scope check, so whether the key is scoped to Token Pass is not known` };
 }

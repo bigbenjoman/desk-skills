@@ -1216,18 +1216,18 @@ export function interactive({
     selId = 'adding';
     msg = '';
     clearInterval(addTimer);
-    addTimer = setInterval(() => { if (!done && adding?.tool === kind && !goChecking && !saving) checkGoAdd(); }, addCheckMs);
+    addTimer = setInterval(() => { if (!done && adding?.tool === kind && !goChecking && !saving && !EP.heldCheck(adding)) checkGoAdd(); }, addCheckMs);
     checkGoAdd();
   }
   function checkGoAdd() {
-    const a = adding;
+    const a = adding, stamp = EP.keyStamp(a.login.dir); // the file as checked: a billed refusal holds until it changes
     goChecking = true;
     Promise.resolve().then(() => keyWith(a.login, { scope: true })).catch((e) => ({ state: 'error', why: describeCrash(e) })).then((c) => {
       goChecking = false;
       if (done || adding?.tool !== a.tool || adding.login.dir !== a.login.dir) return;
       // Kept, so the row it is saved as shows what the provider's answer gave at once.
       goChecks.set(a.login.dir, c);
-      adding = { ...adding, key: c.state, keyWhy: c.why ?? null, checkedAt: clock(), exists: existsSync(a.login.dir) };
+      adding = { ...adding, key: c.state, keyWhy: c.why ?? null, billed: !!c.billed, stamp, checkedAt: clock(), exists: existsSync(a.login.dir) };
       if (c.state === 'accepted' && !saving) saveGo(adding);
       if (usageTab()) draw();
     });
