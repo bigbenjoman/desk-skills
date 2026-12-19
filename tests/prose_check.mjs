@@ -33,8 +33,15 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 // The validator for each contract a JSON example may be tagged with (`<!-- contract: <name> -->`), read
 // once from this checkout: the code's own, so an example it would refuse fails here.
 const CONTRACTS = await contracts(ROOT);
-// Findings no baseline holds: a generated region, and a tagged example its validator refuses.
-const UNHELD = new Set(['region', 'contract']);
+// Findings no baseline holds: a generated region, a tagged example its validator refuses, and retired
+// wording.
+const UNHELD = new Set(['region', 'contract', 'retired']);
+// Wording for a step desk no longer has, on any line, fenced or not: [pattern, why]. A saved design is
+// published to its design ref, never proposed in a docs PR or committed to a branch.
+export const RETIRED = [
+  [/\bdesk-design(?:\.mjs)?\s+propose\b/, 'desk-design propose is retired: a design is published to its design ref (desk-design publish)'],
+  [/\bdocs PR\b|\bdocs\(design\)/i, 'a design has no docs PR: it is published to its design ref (desk-design publish), never committed'],
+];
 export const BASELINE = join(ROOT, 'tests', 'fixtures', 'prose_baseline.json');
 export const OPT_OUT = 'prose-ok:';
 export const PROSE_OPT_OUT = /<!--\s*prose-ok:(.*?)-->/;
@@ -194,6 +201,13 @@ export function check(files, { root = ROOT, f = facts(root), values } = {}) {
       const message = problem(r, f);
       if (message) out.push({ file, line: r.line, kind: r.kind, value: r.value, context: r.context, message });
     }
+    text.split('\n').forEach((raw, i) => {
+      if (optedOut.has(i + 1)) return;
+      for (const [re, message] of RETIRED) {
+        const m = re.exec(raw);
+        if (m) out.push({ file, line: i + 1, kind: 'retired', value: m[0], context: raw.trim(), message });
+      }
+    });
   }
   return out.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
 }

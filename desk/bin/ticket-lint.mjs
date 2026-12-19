@@ -18,7 +18,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { cutText } from './cut-text.mjs';
-import { FIGMA_URL, baseRef, checkTicket, designDir, sections } from './desk-design.mjs';
+import { FIGMA_URL, baseRef, checkTicket, designDir, refsFor, sections } from './desk-design.mjs';
 import { configValue, isNone, stateDir } from './desk-env.mjs';
 import { isEpic } from './desk-q-eta.mjs';
 import { NO_UI, designPasses, prose } from './design-line.mjs';
@@ -327,7 +327,7 @@ export function lintTicket(t, { root, dir, ref, keyPattern = keyRegex() } = {}) 
 
   if (root && dir) {
     const issue = { key: t.key, text: t.text, fields: { parent: t.parent ?? undefined } };
-    for (const f of checkTicket(issue, { root, dir, ref, state: stateDir() })) add(f.severity, 'design', f.message);
+    for (const f of checkTicket(issue, { root, dir, ref, state: stateDir(), refs: refsFor(t.text, root, dir) })) add(f.severity, 'design', f.message);
   }
   return findings;
 }

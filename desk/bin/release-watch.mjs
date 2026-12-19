@@ -39,6 +39,7 @@ import { DECISION_RULE, GUARDRAILS, POST_MERGE_REVERT } from './lever-registry.m
 import { releases, makeLive, currentRelease, releaseCommit, holdReleases, restart as restartRunning } from './installed.mjs';
 import { CLASSES, WAITING_CLASSES } from './failure-class.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
+import { gitAnswer } from './git-answers.mjs';
 import { tryBorrowLock } from './borrow.mjs';
 import { addAsk } from './asks.mjs';
 import { allBatches } from './batches.mjs';
@@ -78,8 +79,10 @@ export const watchFile = (dir) => join(dir, 'release-watch.json');
 const RELEASE_LOCK = 'release.lock.d';
 const takeReleaseLock = (dir) => { mkdirSync(dir, { recursive: true }); return tryBorrowLock({ dir, name: RELEASE_LOCK }); };
 const short = (sha) => String(sha ?? '?').slice(0, 12);
+// A git question about fixed commits git has answered before is answered from git-answers.mjs.
 const run = (cmd, args, opts = {}) => {
-  const r = spawnSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts });
+  const ask = () => spawnSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts });
+  const r = cmd === 'git' && !opts.env ? gitAnswer(args, ask) : ask();
   return { ok: r.status === 0, out: (r.stdout ?? '').trim(), err: `${r.stderr ?? ''}`.trim() || r.error?.message || `exit ${r.status}` };
 };
 const lastLine = (s) => String(s ?? '').split('\n').filter(Boolean).pop() ?? '';

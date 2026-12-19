@@ -60,8 +60,7 @@
 //                               to resume after (resume-<resume>), its try not ended
 //   fix-login {login}           -> the login the fix try's session lives in
 //   lifted {limit, login}       -> whether the limit on that login has lifted
-//   usage-hold {hold}           -> the batch's usage hold: { type, resetsAt, preflight, login }; true
-//                               when new work moved to the fallback login instead, and nothing holds
+//   usage-hold {hold}           the batch's usage hold: { type, resetsAt, preflight, login }
 //   usage-stop                  no more workers start this pass
 //   origin-sha {branch}         -> origin's head of branch, or null
 //   sync {path, front}          -> base-sync.mjs syncBase's result for the base worktree; `front`: it has
@@ -218,7 +217,7 @@ export function* decideBaseSync(s) {
     // leaves the same count of limits in the log, and then ends the try as any other exit.
     const awaitsLift = exited && !!atLimit && bf.resume_limits !== usage.limits.length;
     // A try's session gone at a limit that has not lifted, on a login new work no longer starts on (the
-    // fallback took over): waiting there holds the base worktree, and with it the sync and every spawn
+    // repo's subscription changed): waiting there holds the base worktree, and with it the sync and every spawn
     // it holds, until that login's reset, days off for a weekly limit. The try ends instead, spending
     // none (base-fix.mjs countedTry), and a new one starts on the login new work starts on: for a merge
     // try at the next conflict this pass meets, and for an epic PR review or promotion check try at the
@@ -263,21 +262,17 @@ export function* decideBaseSync(s) {
       if (up && !resumeHeld) baseFixResume = { wt: wt.ok ? wt.path : null, why: wt.ok ? null : wt.why, ended, clear: { resume_limits: usage.limits.length } };
       else if (up) yield say('paused', `${KEY}: ${ended}; it resumes once nothing holds spawns (${resumeHeld})`);
       else if (paused || awaitsLift) {
-        // Alone on the repo's login only while no fallback takes new work: a try on another login has
-        // ended above.
+        // Alone on the repo's login: a try on another login has ended above.
         if (awaitsLift) fixAtLimit = { limit: atLimit, login: from, alone: sameLogin(s.repoLogin, from) };
         yield say('paused', `${KEY} on ${limitName(atLimit.type)}${untilText(atLimit)}, ${resumeText(atLimit)}`);
-        // On the repo's login its limit holds the batch, as a paused ticket's worker does, unless new
-        // work moves to the fallback login, where this worker alone waits for its own login.
+        // On the repo's login its limit holds the batch, as a paused ticket's worker does.
         if (sameLogin(s.repoLogin, from) && !(yield { type: 'lifted', limit: atLimit, login: from })) {
-          let moved = false;
           if (!s.usageHold) {
             const hold = { type: atLimit.type, resetsAt: atLimit.resetsAt, preflight: null, login: from };
-            moved = (yield { type: 'usage-hold', hold }) === true;
-            if (!moved) yield say('stalled', `${KEY}: ${usageHeldText(hold)}`);
+            yield { type: 'usage-hold', hold };
+            yield say('stalled', `${KEY}: ${usageHeldText(hold)}`);
           }
-          if (moved && fixAtLimit) fixAtLimit.alone = false;
-          if (!moved) yield { type: 'usage-stop' };
+          yield { type: 'usage-stop' };
         }
       }
       else if (idle >= QUIET_PASSES) yield say('quiet', `${KEY}: quiet for ${idle} passes`);

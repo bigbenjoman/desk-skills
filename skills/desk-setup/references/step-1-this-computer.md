@@ -79,8 +79,8 @@ the file exists. A folder under either of those that the check leaves out is not
 both, and list each such folder as signed out.
 
 - **A subscriptions file** (the file exists): open with "Subscriptions on this computer: already
-  set, so nothing to ask". Show each login as `desk-env logins list` names it (`default`, `fallback`,
-  `unused` or `off`), as an email for a Claude login and as its name for a Codex login. Then say "To change the
+  set, so nothing to ask". Show each login as `desk-env logins list` names it (`default`, `unused`
+  or `off`), as an email for a Claude login and as its name for a Codex login. Then say "To change the
   default, open desk-q and press 6." Ask nothing.
 - **No file, two or more signed-in logins of a tool**: say "I found <n> Claude logins and <m> Codex
   logins signed in here". Name each such tool's default first: the login named `default`, the
@@ -102,12 +102,16 @@ To add a login, say how, and run none of it: `CLAUDE_CONFIG_DIR=~/.claude-logins
 `/login` with the other account; `desk-env logins check` then lists it with its account and plan; and
 `desk-env logins default claude <name>` makes it the default here, or *This repo's subscription*,
 below, pins this repo to it. desk-q view 6 does the same: `a` adds a login, and the default is chosen
-there. `desk-env logins set claude <name> fallback` makes one Claude login the fallback: new workers of
-the repos following the default start there while the default's 5-hour or 7-day window is at §3b
-"Switch to the fallback login at %" (asked in the §3b rounds) or past the usage pacing headroom, and
-on the default again once it has room. Workers already running stay on
-the login they started on, and a repo pinned to an email never falls back. Without a fallback, a full
-default holds new workers until it has room.
+there. `desk-env logins set claude <name> fallback` is refused: using a second Claude account to get
+past a usage limit is against each vendor's terms. A `fallback` row an older desk wrote is no longer
+used: desk reads it as `unused`, and the next write of the file stores it so. `desk-env subscription
+fallback <go,codex|codex,go|go|codex|none|on|off>` sets the other vendors new coding work moves to
+while the Claude default is at a real usage limit (pacing never moves it), one subscription each, off
+unless set. The pass walks the order and takes the first vendor signed in and not at its own limit,
+skipping one it cannot use and saying why. Only new coding work moves: reviews, Fable tries, resumes and
+the pass's own calls wait for Claude, a worker paused on Claude moves only to OpenCode Go, and a repo
+pinned to a subscription, or coding on Go or Codex by default, is unchanged. With every vendor full,
+new workers wait for the first reset; once Claude's resets, new work goes back to it.
 
 ### This repo's subscription
 
@@ -156,7 +160,7 @@ rounds. A subscription is a Claude login the check above found signed in, and no
 Once §3b Worker location is `cloud` (and in the Cloud environment step, where there is one), run
 `node ~/.claude/desk/bin/desk-env-cli.mjs subscription cloud-trust` in the repo. It reads, and never
 writes, the `.claude.json` of each login that may start this repo's cloud sessions (its
-Subscription's login, and the default's fallback), and prints one line per login. Say each line that
+Subscription's login), and prints one line per login. Say each line that
 names a prompt word for word: the person runs its command once in a terminal, from the checkout. A
 background start waits on the folder-trust dialog, or on the external CLAUDE.md imports prompt, until
 it times out, so while the login has not answered them the pass runs the repo's cloud-eligible
