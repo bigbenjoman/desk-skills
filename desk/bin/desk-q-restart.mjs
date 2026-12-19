@@ -18,6 +18,8 @@ export function newerRelease(started) {
   return now && now !== started ? (readInstalled()?.commit ?? now) : null;
 }
 
+const couldNotRestart = (on, why) => `Could not restart on desk ${on ? shortRelease(on) : 'as installed'}: ${why ?? 'it did not start'}. This desk-q keeps running on the release it started on; R tries again.`;
+
 // With desk installed at a newer release, the screen restarts on it once no key has been pressed for this long.
 export const IDLE_RESTART_MS = 30_000;
 
@@ -25,8 +27,10 @@ export const IDLE_RESTART_MS = 30_000;
 // opens on (takeResume), started with `args`, the command line this one started with; `leave(then)` leaves the screen, then runs `then`; `say(text)` puts it on the
 // status line and draws; `done()` once the screen has closed. input() on every key or click, tick(newer)
 // on every refresh, now(newer) on R, `newer` the installed release while it is not this one's.
-export function restartControl({ clock, idleMs = IDLE_RESTART_MS, check = checkInstalled, args = [], restart = (s) => restartInstalled(args, s), busy, state, leave, say, done }) {
-  let lastInput = clock(), checking = false, wanted = false, failedOn = null;
+// `failed` ({ on, why }) is a restart on `on` that passed its check and then crashed as its screen opened,
+// handed back to this release's desk-q (restartInstalled): `note` says so, and an idle moment does not try `on` again.
+export function restartControl({ clock, idleMs = IDLE_RESTART_MS, check = checkInstalled, args = [], restart = (s, on) => restartInstalled(args, s, on), failed = null, busy, state, leave, say, done }) {
+  let lastInput = clock(), checking = false, wanted = false, failedOn = failed?.on ?? null;
   const idle = () => clock() - lastInput >= idleMs && !busy();
   // An idle moment's restart waits for the next one when a key came or something opened while the check
   // ran, unless R was pressed (`wanted`), which also takes over a check already running.
@@ -39,13 +43,14 @@ export function restartControl({ clock, idleMs = IDLE_RESTART_MS, check = checkI
       const asked = wanted;
       checking = wanted = false;
       if (done()) return;
-      if (ok && (asked || idle())) return leave(() => restart(state()));
+      if (ok && (asked || idle())) return leave(() => restart(state(), on));
       if (ok) return;
       failedOn = on;
-      say(`Could not restart on desk ${shortRelease(on)}: ${why}. This desk-q keeps running on the release it started on; R tries again.`);
+      say(couldNotRestart(on, why));
     });
   }
   return {
+    note: failed ? couldNotRestart(failed.on, failed.why) : null,
     input: () => { lastInput = clock(); },
     tick: (newer) => { if (newer && newer !== failedOn && idle()) attempt(newer, true); },
     now: (newer) => attempt(newer, false),

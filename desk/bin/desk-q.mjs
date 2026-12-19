@@ -2047,9 +2047,9 @@ export function interactive({
   goPlace(start);
   home0 = view; tab0 = tab;
   if (resume?.view) { ({ view, sel = 0, selId = null, scroll = null, checkin = false, zoom = 'auto', details = false } = resume); tab = VIEWS.some(([id]) => id === resume.tab) ? resume.tab : tab; stack.splice(0, stack.length, ...(resume.stack ?? [])); unfold = new Set(resume.unfold ?? []); keepTab(); }
-  const restarts = restartControl({ clock, idleMs, check: restartCheck, restart, args: startArgs, leave: (then) => finish(0, then), say: (m) => { msg = m; draw(false); }, done: () => done,
+  const restarts = restartControl({ clock, idleMs, check: restartCheck, restart, args: startArgs, failed: resume?.failed, leave: (then) => finish(0, then), say: (m) => { msg = m; draw(false); }, done: () => done,
     busy: () => !!(help || cmd != null || ask || picking || adding || drop || menu || fb.order || resolving || acting || admitting || saving || leversBusy || goChecking),
-    state: () => ({ view, stack: [...stack], tab, sel, selId, scroll, checkin, zoom, details, unfold: [...unfold] }) });
+    state: () => ({ view, stack: [...stack], tab, sel, selId, scroll, checkin, zoom, details, unfold: [...unfold] }) }); msg = restarts.note ?? msg;
   // A sequence cut short reaches readline only once onData has waited PARTIAL_MS for the rest of it,
   // so readline waits no longer than that again before taking what it has.
   emitKeypressEvents(keys, { escapeCodeTimeout: PARTIAL_MS });

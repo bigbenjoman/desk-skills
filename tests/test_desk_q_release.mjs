@@ -306,6 +306,36 @@ await waitFor(() => c.checks === 2 && shows(c));
 t('DS-1640 AC2 R tries again, and says why again', `${c.checks} ${shows(c)} ${c.restarts.length} ${c.exits.length}`, '2 true 0 0');
 c.ui.finish(0);
 
+// A release whose check passes but whose desk-q crashes as its screen opens: the old desk-q starts its own
+// release again (restartInstalled), handing it the state and the crash, and that screen opens where it was,
+// says why on its status line, and an idle moment does not try that release again.
+const { restartInstalled, START_MS } = await import(join(BIN, 'desk-q-run.mjs'));
+const CRASH = join(T, 'crash.mjs'), OWN = join(T, 'own.mjs'), QUIT = join(T, 'quit.mjs'), GOT = join(T, 'own.json');
+writeFileSync(CRASH, "process.stderr.write('Error: cannot read the queue\\n    at load (x.mjs:1:1)\\n'); process.exit(1);\n");
+writeFileSync(QUIT, 'process.exit(0);\n');
+writeFileSync(OWN, `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(GOT)}, JSON.stringify({ resume: JSON.parse(process.env.DESK_Q_RESUME), args: process.argv.slice(2) }));\nprocess.exit(7);\n`);
+const handOver = (installed, clock = Date.now) => new Promise((res) => { restartInstalled(['rho'], state, C, { installed, own: OWN, exit: res, clock }); });
+const code = await handOver(CRASH);
+const got = JSON.parse(readFileSync(GOT, 'utf8'));
+t('DS-1640 AC2 a desk-q that crashes as it starts: the old one starts its own release again, ending with its code', code, 7);
+t('DS-1640 AC2 with the same arguments and state', `${got.args.join(' ')} ${got.resume.view?.slug} ${got.resume.tab}`, `rho ${SLUG} timeline`);
+t('DS-1640 AC2 and the release that crashed, with why', JSON.stringify(got.resume.failed), JSON.stringify({ on: C, why: 'Error: cannot read the queue' }));
+rmSync(GOT);
+t('DS-1640 AC2 q on the new desk-q ends the old one too, starting nothing', `${await handOver(QUIT)} ${readdirSync(T).includes('own.json')}`, '0 false');
+let ticks = 0;
+const late = await handOver(CRASH, () => (ticks++ ? START_MS : 0));
+t('DS-1640 AC2 a crash once it has run past START_MS ends the old one with its code', `${late} ${readdirSync(T).includes('own.json')}`, '1 false');
+
+const failedState = JSON.parse(JSON.stringify({ ...state, failed: got.resume.failed }));
+const CRASHED = 'Could not restart on desk ccccccc: Error: cannot read the queue. This desk-q keeps running on the release it started on; R tries again.';
+const e = screenOf({ resume: failedState });
+await waitFor(() => e.frames() > 2);
+t('DS-1640 AC2 the screen opened again keeps the place', crumb(e.last()), crumb(before1640));
+t('DS-1640 AC2 and says why on its status line', e.last().join(' ').replace(/\s+/g, ' ').includes(CRASHED), true);
+await sleep(IDLE * 3);
+t('DS-1640 AC2 and an idle moment does not try that release again', `${e.checks} ${e.restarts.length} ${e.exits.length}`, '0 0 0');
+e.ui.finish(0);
+
 // relB installed again: R pressed while an idle moment's check is still running restarts once that check passes.
 install('relB', B);
 let held = null;
