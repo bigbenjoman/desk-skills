@@ -208,14 +208,20 @@ t(`AC3 its live heap after 24 hours is within ${GROWTH * 100}% of its heap after
 // day's refreshes the run did not make, added to that last peak, stays within GROWTH too. Peaks, not a
 // fitted line: the heap rises for some hundreds of refreshes after the 5-minute mark, then levels off into
 // a sawtooth as capped caches trim, and a line through either reads as a climb.
+// Two thirds' peaks of a level heap still differ by where each third catches the sawtooth: up to 0.15 MB
+// in CI (37.2 -> 37.3 MB at main's 2142dbfcc, 37.0 -> 36.9 MB on DS-1752's branch), and carried ~100-fold
+// across the day that alone spends the whole 20%. So a rise of at most PEAK_NOISE is read as level, and one
+// above it is carried whole; a smaller retention is the loaded collections' count's to catch, below.
+const PEAK_NOISE = 0.25 * MB;
 const dayMarks = out.filter((o) => o.mark === 'day' || o.mark === '24h');
 const third = Math.floor(dayMarks.length / 3);
 const peak = (ms) => ms.reduce((a, o) => (o.heap > a.heap ? o : a));
 const mid = dayMarks.length >= 9 ? peak(dayMarks.slice(third, 2 * third)) : null, last = dayMarks.length >= 9 ? peak(dayMarks.slice(2 * third)) : null;
 // The thirds' centres are a third of the marks apart, so the rise is over that many refreshes.
-const perRefresh = mid && last ? Math.max(0, last.heap - mid.heap) / (third * args.MARK_EVERY) : NaN;
+const rise = mid && last ? last.heap - mid.heap : NaN;
+const perRefresh = mid && last ? (rise > PEAK_NOISE ? rise : 0) / (third * args.MARK_EVERY) : NaN;
 const projected = last ? last.heap + perRefresh * (REAL_DAY - (at24?.tick ?? 0)) : NaN;
-if (at5 && last) console.log(`heap peaks over the day run: ${mb(mid.heap)} in its middle third, ${mb(last.heap)} in its last; ${perRefresh.toFixed(0)} bytes a refresh, ${mb(projected)} at the end of a real day's ${REAL_DAY} refreshes`);
+if (at5 && last) console.log(`heap peaks over the day run: ${mb(mid.heap)} in its middle third, ${mb(last.heap)} in its last (a rise of ${mb(rise)}, level at or under ${PEAK_NOISE / MB} MB); ${perRefresh.toFixed(0)} bytes a refresh, ${mb(projected)} at the end of a real day's ${REAL_DAY} refreshes`);
 t(`AC3 every mark of the day run keeps its heap within ${GROWTH * 100}% of its heap after the first 5 minutes`,
   [dayMarks.length >= 9, !!at5 && dayMarks.every((o) => o.heap <= at5.heap * (1 + GROWTH))], [true, true]);
 t(`AC3 its heap's peak, its rise carried across a real day's ${REAL_DAY} refreshes, stays within ${GROWTH * 100}% of its heap after 5 minutes`,
