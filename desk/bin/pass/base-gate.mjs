@@ -53,7 +53,8 @@ import { waitOn } from './shared.mjs';
 //   PR is a draft, sets aside its review gates (fix-tries.mjs reviewGates: the verdict job and every §4
 //   State check). They read a review the PR gets only once out of draft, which is that gate's to give
 //   it; out of draft they count as any other.
-// - pass.mjs's check tries set aside the §4 State checks, which no change on the base clears.
+// - pass.mjs's check tries (checkTryRed) set aside its review gates, draft or not, which no change on
+//   the base clears.
 export function redChecks(checks, { lists = {}, only = null, aside = new Set() } = {}) {
   const keep = only == null ? null : new Set(only);
   return [...new Set(evaluateGate(checks ?? [], lists).failing.map((f) => f.name))].filter((n) => !aside.has(n) && (keep == null || keep.has(n)));
@@ -61,6 +62,9 @@ export function redChecks(checks, { lists = {}, only = null, aside = new Set() }
 // The red checks base-gate.mjs finish() counts as failures on the promotion PR (redChecks, above).
 export const baseGateRed = (checks, { required = [], stateChecks = [], draft = false } = {}) =>
   redChecks(checks, { lists: { required }, only: required, aside: draft ? reviewGates(stateChecks) : new Set() });
+// The red checks pass.mjs's check tries would fix on the promotion PR (redChecks, above). A review gate
+// waits on a review or a person's approval, so a try due for it would keep a slot no worker can use.
+export const checkTryRed = (checks, { lists = {}, stateChecks = [] } = {}) => redChecks(checks, { lists, aside: reviewGates(stateChecks) });
 
 // What else a draft promotion PR leaves draft on, beside the gate's own run, where a §4 Required check reads
 // skipped (CI that does not run on a draft): each §4 Base checks check passed on its head, the full suite

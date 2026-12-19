@@ -2,12 +2,34 @@
 // Read a worker's stream-json log and print what the orchestrator needs: the
 // AUTOPILOT_* markers and the final result. Never print the whole log — that is
 // how the orchestrator's context stops being O(1).
-import { existsSync, readFileSync, realpathSync, readdirSync, mkdirSync, openSync, closeSync, readSync, statSync, writeFileSync, constants } from 'node:fs';
+import {
+  clipText,
+  cutText,
+} from './cut-text.mjs';
+import {
+  resultsIn,
+  toolResults,
+} from './log-tool-calls.mjs';
+import {
+  markedLines,
+  tailBytes,
+} from './marked-lines.mjs';
+import { parsedFile } from './parse-cache.mjs';
+import {
+  closeSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
-import { gunzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
-import { clipText, cutText } from './cut-text.mjs';
-import { resultsIn, toolResults } from './log-tool-calls.mjs';
+import { gunzipSync } from 'node:zlib';
 
 // A desk-review round's results file, as a worker leaves it at its worktree root (desk-review's core,
 // *The verdict*): kept past the worker's session under <state>/reviews/<KEY>/, by the pass once the
@@ -136,10 +158,11 @@ const logStages = new Map();
 
 // A file's last `bytes` as text, read at `size` (its length now unless given). Throws with no file.
 export function tailText(path, bytes, size = statSync(path).size) {
-  const n = Math.min(bytes, size), buf = Buffer.alloc(n);
-  let fd;
-  try { fd = openSync(path, 'r'); readSync(fd, buf, 0, n, size - n); } finally { if (fd != null) closeSync(fd); }
-  return buf.toString('utf8');
+  const fd = openSync(path, 'r');
+  try {
+    const t = tailBytes(fd, size, bytes);
+    try { return t.bytes.toString('utf8'); } finally { t.done(); }
+  } finally { closeSync(fd); }
 }
 
 // Whether the worker said it finished, read as lastStage reads stages: an AUTOPILOT_DONE marker.
@@ -154,11 +177,14 @@ export function saidDone(logText) {
   return false;
 }
 // Whether ticket `key`'s worker said it finished (saidDone), from its log in batch state folder `state`:
-// false where it has no log, null where the log could not be read.
+// false where it has no log, null where the log could not be read. Scanned once while the log is
+// unchanged (parse-cache.mjs).
 export function workerSaidDone(state, key) {
   const log = join(state, 'logs', `${key}.log`);
-  if (!existsSync(log)) return false;
-  try { return saidDone(readFileSync(log, 'utf8')); } catch { return null; }
+  return parsedFile('said done', log, () => {
+    if (!existsSync(log)) return false;
+    try { return saidDone(markedLines(log, 'AUTOPILOT_DONE').join('\n')); } catch { return null; }
+  });
 }
 // A last stage that is the final one and says it is done: "9/9 done".
 const finalStageDone = (s) => /^(\d+)\/\1\s+done\b/i.test(s?.label ?? '');

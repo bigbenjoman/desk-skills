@@ -16,7 +16,15 @@ import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import * as E from './desk-env.mjs';
-import { blockerThrough, holdsKept, ownPr, parkKind, readQueue, settlesByScript } from './batch-state.mjs';
+import {
+  blockerThrough,
+  holdsKept,
+  ownPr,
+  parkKind,
+  readQueueSeen,
+  readTriageSeen,
+  settlesByScript,
+} from './batch-state.mjs';
 import { listBatches } from './batches.mjs';
 import { describeCond, restating } from './clears-when.mjs';
 import { blockersOf } from './queue-states.mjs';
@@ -386,7 +394,7 @@ export function loadBatches({ slugs = E.configuredRepos().map((r) => r.slug), ow
       if (ownDir && resolve(b.state) === ownDir) continue;
       if (!existsSync(b.queue)) continue;
       let q;
-      try { q = readQueue(b.queue); } catch (e) { unread.push(`${b.queue}: ${String(e?.message ?? e).split('\n')[0]}`); continue; }
+      try { q = readQueueSeen(b.queue); } catch (e) { unread.push(`${b.queue}: ${String(e?.message ?? e).split('\n')[0]}`); continue; }
       out.push(onDisk(slug, b.name, b.state, q));
     }
   }
@@ -400,8 +408,9 @@ export function onDisk(repo, batch, stateDir, q) {
   const recs = new Map();
   const triage = (key) => {
     if (!recs.has(key)) {
+      // Parsed once while the file is unchanged (batch-state.mjs readTriageSeen, desk-q's reader too).
       let rec = null;
-      try { rec = JSON.parse(readFileSync(join(stateDir, 'triage', `${key}.json`), 'utf8')); } catch { /* none triaged here */ }
+      try { if (existsSync(join(stateDir, 'triage', `${key}.json`))) rec = readTriageSeen(stateDir, key); } catch { /* unreadable: none triaged here */ }
       recs.set(key, rec);
     }
     return recs.get(key);

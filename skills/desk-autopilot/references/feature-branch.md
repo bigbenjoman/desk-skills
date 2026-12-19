@@ -82,7 +82,7 @@ One that reaches a usage limit is never stopped or failed for it: it is paused, 
 own session as the same try once the limit lifts (its reset passes, or, for a limit naming no reset,
 a probe call succeeds; a known reset is never probed before it), as a
 ticket's worker is. It is never switched to another login mid-session. Once its session has ended at
-the limit on a login new work has moved off (the fallback took over), the try ends spending none, and
+the limit on a login new work has moved off (the repo's subscription changed), the try ends spending none, and
 a new try starts on the login new work starts on: an epic PR review or promotion check try at the same
 head, which the ended try does not count as tried. A preflight the limit refuses spends no try and holds the batch. It
 wants its slot under the repo's shared §3b cap even with no ticket to spawn. A try that is due and does

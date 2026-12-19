@@ -143,10 +143,8 @@ t('AC2 a candidate the snapshot did not read is excluded', eligibility(P.policy,
   // The Claude login read is the one this repo's new workers start on (call-login.mjs callLogin), read
   // from its own probe log: a login with a config folder of its own is never read as ~/.claude.
   const work = { tool: 'claude', name: 'work', dir: '/logins/work', configDir: '/logins/work' };
-  const fb = { tool: 'claude', name: 'spare', dir: '/logins/spare', configDir: '/logins/spare' };
-  const picks = (pick, refuse = null) => () => ({ login: null, env: {}, wait: refuse, refuse, pick });
-  t('the Claude route\'s login is the one new work starts on', claudeRouteLogin({ call: picks({ login: work, fallback: false }) }).login.name, 'work');
-  t('while new work runs on the fallback login, that login is read', claudeRouteLogin({ call: picks({ login: fb, fallback: true }) }).login.name, 'spare');
+  const picks = (login, refuse = null) => () => ({ login, env: {}, wait: refuse, refuse });
+  t('the Claude route\'s login is the one new work starts on', claudeRouteLogin({ call: picks(work) }).login.name, 'work');
   t('with no subscriptions file, the caller\'s own login (CLAUDE_CONFIG_DIR) is read', claudeRouteLogin({ env: { CLAUDE_CONFIG_DIR: '/logins/own' }, call: picks(null) }).login.dir, '/logins/own');
   t('a subscription no login here is signed in to has no login', claudeRouteLogin({ call: picks(null, 'not signed in') }).missing, 'not signed in');
   const now = Date.now(), SOON = Math.round(now / 1000) + 3600;

@@ -3,6 +3,7 @@
 // cloud PR steps. Each takes the pass context (pass/ctx.mjs) first and reads from it, at the call, the
 // pass's state and helpers by their pass.mjs names (STATE, DRY and MAIN as its state, dry and main).
 import { readTriage } from '../batch-state.mjs';
+import { loginOf } from '../claude-logins.mjs';
 import {
   CLOUD_NO_EFFORT,
   CLOUD_NO_ENV_FLAG,
@@ -37,7 +38,10 @@ import {
 import {
   cloudStartPark,
   loginEnv,
+  offRetiredFallback,
+  retiredFallbacks,
 } from '../logins.mjs';
+import { canonicalUrl, claudeDesignLinks, copiesOf, designDir as deskDesignDir, designSection, plainText, refsFor, trackedIn, tracksOn, usesNoBoard } from '../desk-design.mjs';
 import { lfsInUse } from '../lfs.mjs';
 import { ticketNeeds } from '../ticket-needs.mjs';
 import { ticketText } from '../ticket-text.mjs';
@@ -50,6 +54,7 @@ import {
 import { tryLabel } from './fix-tries.mjs';
 import {
   cloudPrHere,
+  effortDrawn,
   reviewOnlyTry,
 } from './shared.mjs';
 import {
@@ -64,18 +69,55 @@ import {
   existsSync,
   readFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 
 // A ticket plan-batch placed in the cloud starts as one `claude --cloud` session, with no worktree,
 // preflight or local worker. The session reads nothing from this computer, the tracker included, so
-// its prompt carries the ticket's text. It starts on the login a local worker would (repoLogin, the
-// fallback too while new work runs there), named in the spawn line and kept in `cloud.login`. A start
-// that fails parks with the CLI's error, and one that does not answer with the one-time command to run
-// on that login: it is never run locally instead without asking, but for a first session the fallback
-// failed to start, which runs here on the fallback (fallbackCloudLocal) rather than on the default.
+// its prompt carries the ticket's text. It starts on the login a local worker would (repoLogin), named
+// in the spawn line and kept in `cloud.login`. A start that fails parks with the CLI's error, and one
+// that does not answer with the one-time command to run on that login: it is never run locally instead
+// without asking.
 export function cloudTicketText(ctx, key) {
   const { state: STATE, shOut } = ctx;
   return ticketText(STATE, key, (args) => shOut('desk-jira', args));
+}
+// The designs ticket <text> links that are published on design refs, as cloudPrompt's designStep takes
+// them: {designs: [{folder, ref, keep?}], dir}, none where the repo saves none or origin cannot be read.
+// A folder holding a design saved on the base <ref> (its source.json tracked) is left out: the session's
+// clone reads it from there, and unpacking over it would change tracked files. A folder tracking only
+// other files (a hand-written README.md) names them as `keep`, which the session's unpack leaves out.
+// <dir> is §2 Design canvases directory. `missing` lists each artifact the ticket links (bar a Design
+// section link it uses no board from) that neither a design ref nor a copy tracked on <ref> covers: a
+// snapshot or an untracked folder on this computer is no copy a cloud session can read. `error` is why
+// the links could not be read at all. Either keeps the ticket off the cloud (spawnCloud).
+export function publishedLinks(root, text, ref, { dir: given, key = null } = {}) {
+  let dir = given ?? null;
+  // A repo that saves no designs (§2 Design canvases directory `none`) has no copy to fetch, so nothing
+  // here keeps its tickets off the cloud.
+  if (!dir) { try { dir = deskDesignDir(); } catch { return { designs: [], dir: null, missing: [], error: null }; } }
+  try {
+    const refs = refsFor(text, root, dir);
+    const section = designSection(plainText(text));
+    const inSection = new Set(claudeDesignLinks(section).map(canonicalUrl));
+    const copies = copiesOf(text, { root, dir, ref, refs }).filter((c) => !(inSection.has(canonicalUrl(c.url)) && usesNoBoard(section, c.url, key)));
+    const onBase = (c) => !!c.copy && tracksOn(root, ref, posix.join(c.copy, 'source.json'));
+    const designs = copies.filter((c) => c.ref && !onBase(c))
+      .map((c) => {
+        const keep = trackedIn(root, ref, c.copy);
+        return { folder: c.ref.split('/').pop(), ref: c.ref, ...(keep.length ? { keep } : {}) };
+      });
+    const missing = [...new Set(copies.filter((c) => !c.ref && !onBase(c)).map((c) => c.url))];
+    return { designs: [...new Map(designs.map((d) => [d.ref, d])).values()], dir, missing, error: null };
+  } catch (e) { return { designs: [], dir, missing: [], error: e.message || String(e) }; }
+}
+// A ticket whose design a cloud session could not read goes back to waiting, placed on this computer,
+// where the local spawn unpacks its design or parks for it (spawn-loop.mjs).
+function designLocal(ctx, t, why) {
+  const { q, report } = ctx;
+  const at = new Date().toISOString();
+  q('set', t.key, 'state=triaged', 'stage=null', 'location=auto', `requeued_at=${at}`,
+    `start_place=${JSON.stringify({ where: 'local', why, at })}`);
+  report.advanced.push(`${t.key}: not started in the cloud, since ${why}. It runs on this computer instead`);
 }
 // The commit author a cloud session is told and its PR is checked against: §1 Git author, else the
 // repo's git user.name and user.email (what a local commit here is authored as), else null. A malformed
@@ -142,17 +184,6 @@ function cloudReview(ctx) {
   try { post = E.permission('pr-self-review-comment') === 'yes'; } catch { /* unread: no */ }
   return { config: cloudReviewRows(ctx), post };
 }
-// A first cloud session the fallback login failed to start: the ticket is not parked, and
-// not started in the cloud on the default, which is past its switch share. It goes back to waiting,
-// placed on this computer (start_place local, so placement never sends it to the cloud again), where a
-// local worker on the fallback takes it, and every cloud-eligible ticket after it this pass runs here
-// too (cloudGap).
-function fallbackCloudLocal(ctx, t, login, why) {
-  const { report } = ctx;
-  ctx.fallbackCloudFailed = { why: `a cloud start on claude ${login.name} failed (${why})`, fix: null };
-  placedLocal(ctx, t, `the fallback login ${login.name} could not start a cloud session`);
-  report.advanced.push(`${t.key}: cloud worker did not start on fallback login ${login.name}, where new work runs: ${why}. It runs on this computer on ${login.name} instead, not in the cloud on the default`);
-}
 // Ticket `t` back to waiting, placed on this computer for `why` (start_place local, so placement never
 // sends it to the cloud again), where a local worker takes it.
 function placedLocal(ctx, t, why) {
@@ -200,8 +231,8 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
     report.parked.push(`${t.key}: ${line}`);
   };
   // Placed before the effort lever went on for it, or with a malformed row: the plan keeps these local
-  // now. The lever is the ticket's pin's (leverFor).
-  if (leverFor('effort', t)) {
+  // now. The lever is the ticket's pin's (leverFor), or an arm of its trial the pin carries (effortDrawn).
+  if (leverFor('effort', t) || effortDrawn(t)) {
     try { E.parseWorkerEffort(E.configValues('worker-effort')); } catch (e) { park(e.message); return; }
     park(CLOUD_NO_EFFORT); return;
   }
@@ -249,7 +280,7 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   try { needs = cloudEnvRow ? ticketNeeds(readTriage(STATE, t.key)) : null; } catch { needs = ticketNeeds(null); }
   if (DRY) { report.spawned.push(`${t.key} (dry run: no cloud session started)`); ctx.cloudSpawned += 1; return; }
   const { login, email } = pick;
-  const as = `${pick.fallback ? 'fallback ' : ''}login ${login.name}`;
+  const as = `login ${login.name}`;
   const who = `${email ? `${email} (${as})` : as}${onSubscription(ctx, login)}`;
   const tests = E.configValues('test-cmd') ?? [];
   const started = new Date().toISOString();
@@ -276,6 +307,11 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   // A first session's screenshots arrive on shotsRef and go to the default screenshot directory
   // (fetchCloudShots), so what an earlier round recorded of its upload is cleared, as a local spawn
   // clears it. A fix try keeps its PR's: it is done on its push, with no screenshots fetched.
+  // A first session reads each design it links from a design ref or the base; one it could not read
+  // (only a snapshot here, or links unreadable) starts locally instead of building with no design.
+  const links = f ? { designs: [], dir: null, missing: [], error: null } : publishedLinks(MAIN, text, `origin/${DEFAULT_BRANCH}`, { key: t.key });
+  if (links.error) { designLocal(ctx, t, `the designs it links could not be read for a cloud session (${links.error})`); return; }
+  if (links.missing.length) { designLocal(ctx, t, `no design ref or copy on ${DEFAULT_BRANCH} holds ${links.missing.join(', ')}, which it links, so a cloud session could not read it`); return; }
   const running = ['stage=cloud', 'location=cloud', `cloud=${JSON.stringify({ started, desk: desk.commit, ...onPr })}`, 'session_id=null', 'port=null', 'result=null', ...keepMergedPr(t), 'draft_pr=null', 'spawn_failed=null',
     ...(handoff ? ['handoff=null'] : []),
     ...(f ? [] : ['images_uploaded=null', 'images_reported=null', 'images_dir=null'])];
@@ -286,9 +322,10 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   const shots = shotsRef(t.branch, started);
   const setup = cloudEnvRow ? cloudSetupRows() : null;
   const lfs = lfsInUse(MAIN, `origin/${DEFAULT_BRANCH}`);
+  const { designs, dir: designDir } = links;
   const prompt = f ? cloudFixPrompt({ key: t.key, repo: GH_REPO, pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(ctx), text, desk: desk.commit, env: cloudEnvRow, needs, setup, relay, head: claim ? head.head : null, claim, lfs, usage: readUsageKey()?.installer ?? null })
     : cloudPrompt({ key: t.key, repo: GH_REPO, base: DEFAULT_BRANCH, branch: t.branch, text, tests: E.isNone(tests) ? [] : tests, rules: cloudRules(ctx), review: cloudReview(ctx),
-      desk: desk.commit, env: cloudEnvRow, needs, setup, shots, handoff: handedOn, lfs, usage: readUsageKey()?.installer ?? null });
+      desk: desk.commit, env: cloudEnvRow, needs, setup, shots, handoff: handedOn, lfs, designs, designDir, usage: readUsageKey()?.installer ?? null });
   const mode = cloudStartMode((() => { try { return E.configValue('cloud-auto-mode'); } catch { return null; } })());
   const s = startCloud(prompt, { name, env, cwd: MAIN, mode, environment: cloudEnvRow.id });
   if (s.error) {
@@ -315,9 +352,6 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
     // An environment outage (pass/env-outage.mjs): not parked as a question, but put back as it was, so
     // it starts again, a handoff from its stage, once a probe start succeeds.
     if (ctx.envOutage(t.key, { said: s.error, stage: handoff ? String(t.handoff_stage ?? '') || null : null })) { q('set', t.key, ...runningBack(t, running)); return; }
-    // A handoff parks too: its handoff_stage is kept, so a requeue starts the handoff again, where the
-    // fallback's local start would begin the ticket afresh from Stage 0.
-    if (pick.fallback && !f && !handoff) { fallbackCloudLocal(ctx, t, login, why); return; }
     park(why);
     return;
   }
@@ -330,7 +364,7 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   // desk-commit line are compared with. `shots` is the ref a first session's prompt told it to push its
   // screenshots to, which advanceCloud fetches (a fix try's prompt names none), and `env` the environment
   // it was told to check it runs in, which a stall report names.
-  q('set', t.key, `cloud=${JSON.stringify({ session: s.session, url: s.url, name, started, desk: desk.commit, ...onPr, login: { name: login.name, email, config_dir: login.configDir ?? null, ...(pick.fallback ? { fallback: true } : {}) },
+  q('set', t.key, `cloud=${JSON.stringify({ session: s.session, url: s.url, name, started, desk: desk.commit, ...onPr, login: { name: login.name, email, config_dir: login.configDir ?? null },
     ...(cloudEnvRow ? { env: cloudEnvRow.name } : {}), ...(!f && cloudEnvRow && needs?.browser ? { shots } : {}) })}`, ...fixStarted(t));
   if (!t.spawned_at) q('set', t.key, `spawned_at=${started}`);
   refreshDelivered(ctx, t, refreshed);
@@ -435,10 +469,11 @@ export function sendCloudFix(ctx, t) {
   const f = t.fix;
   const where = c.url ?? c.session;
   if (DRY) { report.spawned.push(`${t.key} (dry run: its ${tryLabel(f)} on PR #${f.pr} not sent to cloud session ${where})`); return; }
-  // A session on a login past its switch share, while new work runs on another, is sent nothing
-  // (issue-1965): it is recorded abandoned, so the try goes to a new writer on the login new work starts
-  // on, once the person archives it, as with any session given up on before a send.
-  const past = cloudLoginPast(c);
+  // A session on a login at its limit, or on a retired Claude fallback, while new work runs on another, is
+  // sent nothing (issue-1965): it is recorded abandoned, so the try goes to a new writer on the login new
+  // work starts on, once the person archives it, as with any session given up on before a send.
+  const retired = !!REPO_LOGIN && !!c.login && offRetiredFallback(retiredFallbacks(ctx.subs ?? {}), { login: c.login }, loginOf(c.login.config_dir ?? null), REPO_LOGIN);
+  const past = retired ? `login ${c.login.name} was a Claude fallback desk no longer uses` : cloudLoginPast(c);
   if (past) {
     const done = abandonCloud(ctx, t, null);
     sayWait('step', `${t.key}: its ${tryLabel(f)} on PR #${f.pr} was not sent to its cloud session ${where}, since its ${past} and new work starts on login ${REPO_LOGIN.name}: ${done}. ` +

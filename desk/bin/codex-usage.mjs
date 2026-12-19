@@ -7,13 +7,37 @@
 // name no account, so a reading is the login's whose folder it was read from. Nothing here reads
 // auth.json; logins.mjs codexAccount reads only the id_token's payload (email and plan), never the
 // access or refresh token.
-import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, realpathSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { basename, join } from 'node:path';
-import * as zlib from 'node:zlib';
+import {
+  repoSlug,
+  stateDir,
+  subscriptionsPath,
+} from './desk-env.mjs';
+import {
+  isDir,
+  readSubscriptions,
+  toolLogins,
+} from './logins.mjs';
+import {
+  markedLines,
+  tailBytes,
+} from './marked-lines.mjs';
 import { spawnSync } from 'node:child_process';
-import { repoSlug, stateDir, subscriptionsPath } from './desk-env.mjs';
-import { isDir, readSubscriptions, toolLogins } from './logins.mjs';
+import {
+  appendFileSync,
+  closeSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import {
+  basename,
+  join,
+} from 'node:path';
+import * as zlib from 'node:zlib';
 
 const CODEX_WINDOWS = { five_hour: 300, seven_day: 10080 };
 const KEYS = Object.keys(CODEX_WINDOWS);
@@ -75,22 +99,26 @@ export function logText(path, size, whole = false) {
     if (path.endsWith('.zst')) return zlib.zstdDecompressSync ? zlib.zstdDecompressSync(readFileSync(path)).toString('utf8') : '';
     if (!whole && size > TAIL_BYTES) {
       fd = openSync(path, 'r');
-      const buf = Buffer.alloc(TAIL_BYTES);
-      const n = readSync(fd, buf, 0, TAIL_BYTES, size - TAIL_BYTES);
-      const text = buf.toString('utf8', 0, n);
-      return text.slice(text.indexOf('\n') + 1);
+      const t = tailBytes(fd, size, TAIL_BYTES);
+      try { return t.bytes.toString('utf8', t.bytes.indexOf(10) + 1); } finally { t.done(); }
     }
     return readFileSync(path, 'utf8');
   } catch { return ''; } finally { if (fd !== undefined) closeSync(fd); }
 }
 
-// A log's reading, kept while its size and modified time hold.
+// A log's reading, kept while its size and modified time hold, for the PARSED_MAX logs read last. A
+// plain log whose tail holds none is scanned for it a chunk at a time, never read whole.
 const parsed = new Map();
+const PARSED_MAX = 512;
 function readingIn(path, st) {
   const had = parsed.get(path);
   if (had && had.size === st.size && had.mtimeMs === st.mtimeMs) return had.reading;
   let reading = lastReading(logText(path, st.size), st.mtimeMs);
-  if (!reading && !path.endsWith('.zst') && st.size > TAIL_BYTES) reading = lastReading(logText(path, st.size, true), st.mtimeMs);
+  if (!reading && !path.endsWith('.zst') && st.size > TAIL_BYTES) {
+    try { reading = lastReading(markedLines(path, '"rate_limits"').join('\n'), st.mtimeMs); } catch { /* unreadable: no reading */ }
+  }
+  parsed.delete(path);
+  if (parsed.size >= PARSED_MAX) parsed.delete(parsed.keys().next().value);
   parsed.set(path, { size: st.size, mtimeMs: st.mtimeMs, reading });
   return reading;
 }

@@ -5,6 +5,7 @@ import { writeTextAtomic } from '../dir-lock.mjs';
 import {
   overrideWhy,
   setSizingRows,
+  withProfileLock,
 } from '../machine.mjs';
 import {
   capValue,
@@ -22,15 +23,19 @@ import { readFileSync } from 'node:fs';
 // fails is reported and returns null.
 export function applyCap({ profilePath, prev, state, change, passAt, repo, report }) {
   try {
-    if (change && JSON.stringify(readState(profilePath)?.last ?? null) !== JSON.stringify(prev?.last ?? null)) return null;
-    if (change) {
-      const why = overrideWhy(`worker-cap-adjust ${change.to > change.from ? 'raised' : 'lowered'} it ${change.from} → ${change.to} at ${passAt.slice(0, 16)}Z: ${change.why}`);
-      writeTextAtomic(profilePath, setSizingRows(readFileSync(profilePath, 'utf8'), [{ key: 'autopilot-concurrency', value: capValue(state.def, change.to), why }]));
-      logChange(profilePath, change, { repo: repo ?? null });
-      report.recovered.push(changeLine(change));
-    }
-    writeState(profilePath, state);
-    return state.held ? `worker cap: ${state.held}` : null;
+    // The profile's lock covers the check against `prev` as well as the write, so of two passes
+    // only one changes the cap, and a desk-env write in between keeps its rows.
+    return withProfileLock(profilePath, () => {
+      if (change && JSON.stringify(readState(profilePath)?.last ?? null) !== JSON.stringify(prev?.last ?? null)) return null;
+      if (change) {
+        const why = overrideWhy(`worker-cap-adjust ${change.to > change.from ? 'raised' : 'lowered'} it ${change.from} → ${change.to} at ${passAt.slice(0, 16)}Z: ${change.why}`);
+        writeTextAtomic(profilePath, setSizingRows(readFileSync(profilePath, 'utf8'), [{ key: 'autopilot-concurrency', value: capValue(state.def, change.to), why }]));
+        logChange(profilePath, change, { repo: repo ?? null });
+        report.recovered.push(changeLine(change));
+      }
+      writeState(profilePath, state);
+      return state.held ? `worker cap: ${state.held}` : null;
+    });
   } catch (e) {
     report.recovered.push(`worker cap: not adjusted this pass (${String(e?.message ?? e).split('\n')[0]})`);
     return null;

@@ -8,8 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { answerEntry, criteriaNamed, withDecisions } from './decisions-change.mjs';
-
-const lastLine = (r) => `${r.stderr ?? ''}${r.stdout ?? ''}${r.error?.message ?? ''}`.trim().split('\n').pop() || `exited ${r.status}`;
+import { lastLine } from './ticket-fill.mjs';
 const spawn = (cmd, args) => spawnSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 16 << 20 });
 // The entry's words without its bullet, which is what a read-back looks for.
 const words = (entry) => entry.replace(/^[-*]\s+/, '');

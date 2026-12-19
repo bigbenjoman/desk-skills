@@ -5,6 +5,7 @@
 // `desk-env hold off` lifts it sooner. The record is spawn-hold.json in maintDir, beside the
 // maintenance window's state: { until, set_at }, both ISO.
 import { maintDir } from './maintenance.mjs';
+import { parsedFile } from './parse-cache.mjs';
 import {
   mkdirSync,
   readFileSync,
@@ -43,12 +44,16 @@ export function parseUntil(raw, now = new Date()) {
 }
 
 // The hold as recorded, { until: Date, set_at }, whether or not it has ended; null with none, or with a
-// record that names no end time, which holds nothing.
+// record that names no end time, which holds nothing. Parsed once while the file is unchanged
+// (parse-cache.mjs); each read takes its own copy.
 export function readHold(dir = maintDir()) {
-  let h;
-  try { h = JSON.parse(readFileSync(holdFile(dir), 'utf8')); } catch { return null; }
-  const until = Date.parse(h?.until ?? '');
-  return Number.isFinite(until) ? { until: new Date(until), set_at: h.set_at ?? null } : null;
+  const h = parsedFile('spawn hold', holdFile(dir), () => {
+    let j;
+    try { j = JSON.parse(readFileSync(holdFile(dir), 'utf8')); } catch { return null; }
+    const until = Date.parse(j?.until ?? '');
+    return Number.isFinite(until) ? { until, set_at: j.set_at ?? null } : null;
+  });
+  return h && { until: new Date(h.until), set_at: h.set_at };
 }
 
 // The hold in place at `now`, or null: what desk-q and the repo-stalled check read, changing nothing.
@@ -69,8 +74,9 @@ export function liftHold(dir = maintDir()) {
 }
 
 // The eligibility hold's words (pass/eligibility.mjs), which name its end as an ISO time desk-q reads back.
+// holdEnd reads the GitHub budget hold's end too, which its words give as `until its reset at <ISO>`.
 export const holdWhy = (h) => `a timed spawn hold holds every spawn on this computer until ${stamp(h.until)} (${localText(h.until)} local); lift it sooner with: desk-env hold off`;
-export const holdEnd = (text) => ((m) => (m ? new Date(m[1]) : null))(/ until (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)/.exec(String(text ?? '')));
+export const holdEnd = (text) => ((m) => (m ? new Date(m[1]) : null))(/ until (?:its reset at )?(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z)/.exec(String(text ?? '')));
 
 // One pass's step: { hold: its words while it holds, else null; line: what the pass says, else null }.
 // A hold past its end is removed, and only the pass that removed it says so; a dry run removes nothing.
