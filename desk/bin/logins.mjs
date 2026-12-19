@@ -68,7 +68,6 @@ export const loginsFolder = (tool) => TOOL[tool].logins();
 export const keysFolder = (kind) => join(expand(process.env.DESK_CONFIG_ROOT ?? join(home(), '.config', 'desk')), endpointRow(kind).keys);
 export const keyPath = (kind, name) => join(keysFolder(kind), `${name}.key`);
 export const goKeysFolder = () => keysFolder(GO);
-export const goKeyPath = (name) => keyPath(GO, name);
 // How a person signs a login in: the shell command to paste into a terminal, then what to type in the
 // tool it opens, or null.   -> { shell, then }
 export const signInParts = (login) => TOOL[login.tool].signIn(login);

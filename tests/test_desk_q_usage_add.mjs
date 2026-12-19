@@ -1,10 +1,10 @@
 // suite: desk-q Usage view adds a subscription of any kind (a, its kind and name, y, esc and the wait for
 // its sign-in or key), and x removes one once confirmed
 // layer: L2
-// desk-q's view 6 adding a Claude account, a Codex login and an OpenCode Go key, under a throwaway HOME,
-// DESK_HOME, DESK_CONFIG_ROOT, DESK_LOCK_DIR, DESK_USAGE_DIR and subscriptions file, with fake claude and
-// codex binaries the account check (desk-env logins check) calls and a fake OpenCode answer for the Go key
-// check. A test signs a new folder in partway through the wait by writing what the fake binary reads.
+// desk-q's view 6 adding a Claude account, a Codex login, an OpenCode Go key and a Vercel Token Pass key,
+// under a throwaway HOME, DESK_HOME, DESK_CONFIG_ROOT, DESK_LOCK_DIR, DESK_USAGE_DIR and subscriptions file,
+// with fake claude and codex binaries the account check (desk-env logins check) calls, a fake OpenCode
+// answer for the Go key check and a local stand-in Vercel gateway for the Token Pass one. A test signs a new folder in partway through the wait by writing what the fake binary reads.
 // Drawn at 126 columns (the subscriptions' table in full) under NO_COLOR.
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -129,9 +129,9 @@ await A.press('a');
 f = A.frame();
 // DS-1281 AC1: a adds a new row, selected, and asks which kind it is and its name.
 t('DS-1281 AC1 a new row appears, selected', f.find((l) => l.startsWith('›'))?.slice(5, 21), 'new subscription');
-t('DS-1281 AC1 it asks which kind', squash([f.find((l) => l.startsWith('  Which kind?')) ?? '']), 'Which kind? 1 Claude 2 Codex 3 OpenCode Go');
+t('DS-1281 AC1 it asks which kind', squash([f.find((l) => l.startsWith('  Which kind?')) ?? '']), 'Which kind? 1 Claude 2 Codex 3 OpenCode Go 4 Vercel Token Pass');
 t('DS-1281 AC1 with a name field', squash([f.find((l) => l.startsWith('  Name it')) ?? '']), "Name it _ shown until desk reads its account's email");
-t('DS-1281 AC1 the keys', f.at(-1), '1 2 3 choose a kind · enter add · esc cancel');
+t('DS-1281 AC1 the keys', f.at(-1), '1 2 3 4 choose a kind · enter add · esc cancel');
 t('DS-1281 AC1 nothing is written yet', subsText().includes('login-1'), false);
 // DS-1281 AC5: kind 1 shows the terminal sign-in command, as before.
 await A.press('1');
@@ -225,10 +225,10 @@ await sleep(20);
 await E.press('6');
 await E.until((x) => has(x, 'a add ·'));
 await E.press('a', '\r');
-t('enter before a kind is chosen asks for one', has(E.frame(), 'Press 1, 2 or 3 to choose its kind first, or esc to cancel.'), true);
+t('enter before a kind is chosen asks for one', has(E.frame(), 'Press 1, 2, 3 or 4 to choose its kind first, or esc to cancel.'), true);
 await E.press('2');
 f = E.frame();
-t('kind 2 asks for its name before any command', `${squash([f.find((l) => l.startsWith('  Which kind?')) ?? ''])} ${has(f, 'CODEX_HOME=')}`, 'Which kind? 1 Claude [2 Codex] 3 OpenCode Go false');
+t('kind 2 asks for its name before any command', `${squash([f.find((l) => l.startsWith('  Which kind?')) ?? ''])} ${has(f, 'CODEX_HOME=')}`, 'Which kind? 1 Claude [2 Codex] 3 OpenCode Go 4 Vercel Token Pass false');
 await E.press('\r');
 t('an empty name is refused', has(E.frame(), 'Type a name first, or esc to cancel.'), true);
 await E.press(...'work codex');
@@ -278,7 +278,7 @@ await G.press('6');
 await G.until((x) => has(x, 'a add ·'));
 await G.press('a', '3', ...'work-kimi');
 t('DS-1281 kind 3 is chosen and the name typed', `${squash([G.frame().find((l) => l.startsWith('  Which kind?')) ?? ''])} | ${squash([G.frame().find((l) => l.startsWith('  Name it')) ?? ''])}`,
-  "Which kind? 1 Claude 2 Codex [3 OpenCode Go] | Name it work-kimi_ shown until desk reads its account's email");
+  "Which kind? 1 Claude 2 Codex [3 OpenCode Go] 4 Vercel Token Pass | Name it work-kimi_ shown until desk reads its account's email");
 await G.press('\r');
 f = await G.until((x) => has(x, 'Last checked'));
 const goN = /Add #(\d+) OpenCode Go \(work-kimi\)/.exec(f.join('\n'))?.[1] ?? null;
@@ -290,7 +290,7 @@ t('DS-1281 AC2 step 3 is to come back', stepText(f, 3),
   `3 Come back here. Within 10 seconds desk checks the key with OpenCode and adds work-kimi, unused. To code with it, give it a benched model desk-env subscription model ${goN} <model>, then press c on it. Press r on it to review with it.`);
 t('DS-1281 AC2 the check found no file yet', has(f, 'Checking for the key every 10 seconds. Last checked 09:00:00: no file yet.'), true);
 t('DS-1281 AC2 its row waits for the key, selected', f.find((l) => l.startsWith('›'))?.includes('waiting for its key: steps below'), true);
-t('DS-1281 AC2 the keys', f.at(-1), '1 2 3 choose a kind · y copy the path · esc stop adding');
+t('DS-1281 AC2 the keys', f.at(-1), '1 2 3 4 choose a kind · y copy the path · esc stop adding');
 await G.press('y');
 t('DS-1281 AC2 y copies the path', G.copied.at(-1), '~/.config/desk/opencode-logins/work-kimi.key');
 G.noCopy(true);
@@ -359,10 +359,107 @@ await G.until((x) => !has(x, 'Which kind?'));
 await G.press('a', '3', ...'1-go');
 f = G.frame();
 t('DS-1281 a name may start with 1, 2 or 3 once the kind is chosen', `${squash([f.find((l) => l.startsWith('  Which kind?')) ?? ''])} | ${squash([f.find((l) => l.startsWith('  Name it')) ?? '']).startsWith('Name it 1-go_')}`,
-  'Which kind? 1 Claude 2 Codex [3 OpenCode Go] | true');
+  'Which kind? 1 Claude 2 Codex [3 OpenCode Go] 4 Vercel Token Pass | true');
 t('DS-1281 and the keys say a name is typed', f.at(-1), 'type a name · enter add · esc cancel');
 await G.press(ESC);
 G.done();
+
+// ---- DS-1770: kind 4 adds a Vercel Token Pass subscription once Vercel takes its key as a Token
+// Pass-scoped one with a pass active. Vercel is a local stand-in gateway (DESK_TEST_VERCEL_GATEWAY_URL,
+// read under this test HOME by desk-q and by desk-env alike), answering each key as
+// fixtures/vercel-token-pass-credits.json records: 401 for a key it refuses, token_pass null for a team
+// with no Token Pass, and the active pass's credit for a scoped key, whose scope check is the 403 recorded.
+const TPFX = JSON.parse(readFileSync(new URL('./fixtures/vercel-token-pass-credits.json', import.meta.url), 'utf8'));
+const TPKEYS = { scoped: ['tp', 'scoped', 'key'].join('-'), nopass: ['tp', 'nopass', 'key'].join('-'), invalid: ['tp', 'invalid', 'key'].join('-'),
+  standard: ['tp', 'standard', 'key'].join('-'), standard2: ['tp', 'standard', 'key', '2'].join('-') };
+// The scope checks the gateway served, per key: a standard key's is an inference Vercel bills, answered
+// 200 with a one-token reply (checkTokenPassKey reads only that it succeeded).
+const probes = {};
+const { createServer } = await import('node:http');
+const gateway = createServer((req, res) => {
+  req.resume();
+  req.on('end', () => {
+    const name = Object.keys(TPKEYS).find((k) => req.headers.authorization === `Bearer ${TPKEYS[k]}`);
+    if (name && req.method === 'POST' && req.url === '/v1/messages') probes[name] = (probes[name] ?? 0) + 1;
+    const standard = name === 'standard' || name === 'standard2';
+    const [status, body] = !name || name === 'invalid' ? [401, { error: { message: 'Invalid API key', type: 'authentication_error' } }]
+      : req.method === 'GET' && req.url === '/v1/credits' ? [200, name === 'nopass' ? TPFX.no_token_pass : TPFX.active]
+        : req.method === 'POST' && req.url === '/v1/messages' && standard ? [200, { type: 'message', role: 'assistant', content: [{ type: 'text', text: '.' }] }]
+          : req.method === 'POST' && req.url === '/v1/messages' ? [TPFX.scoped_probe.status, TPFX.scoped_probe.body] : [404, {}];
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(body));
+  });
+});
+await new Promise((r) => gateway.listen(0, '127.0.0.1', r));
+process.env.DESK_TEST_VERCEL_GATEWAY_URL = `http://127.0.0.1:${gateway.address().port}`;
+const TP_KEY = join(H, '.config', 'desk', 'vercel-token-pass-logins', 'studia.key');
+{
+const P = open();
+await sleep(20);
+await P.press('6');
+await P.until((x) => has(x, 'a add ·'));
+await P.press('a');
+t('DS-1770 the kinds offered are four, Vercel Token Pass the fourth', squash([P.frame().find((l) => l.startsWith('  Which kind?')) ?? '']), 'Which kind? 1 Claude 2 Codex 3 OpenCode Go 4 Vercel Token Pass');
+t('DS-1770 and the keys say so', P.frame().at(-1), '1 2 3 4 choose a kind · enter add · esc cancel');
+await P.press('4', ...'studia', '\r');
+f = await P.until((x) => has(x, 'Last checked'));
+const tpN = /Add #(\d+) Vercel Token Pass \(studia\)/.exec(f.join('\n'))?.[1] ?? null;
+t('DS-1770 AC2 the panel is titled with the kind and the number it will get', tpN != null, true);
+t('DS-1770 AC2 step 1 is the command that makes a Token Pass-scoped key', stepText(f, 1),
+  '1 Create a Token Pass-scoped key for the team whose Token Pass you want to add: run vercel ai-gateway api-keys create --token-pass.');
+t('DS-1770 AC2 step 2 is the file to save it in, alone', stepText(f, 2),
+  "2 Save it on its own in this file (press y to copy the path): ~/.config/desk/vercel-token-pass-logins/studia.key Only desk's proxy reads it. desk never shows the key, and workers can't open the file.");
+t('DS-1770 AC2 step 3 is to come back, and how it codes', stepText(f, 3),
+  '3 Come back here. Within 10 seconds desk checks the key with Vercel and adds studia, unused. To code with it, choose its model with m, then pin a repo to it: select the repo and press c.');
+t('DS-1770 AC2 the check found no file yet', has(f, 'Checking for the key every 10 seconds. Last checked 09:00:00: no file yet.'), true);
+t('DS-1770 the keys while its key is awaited', f.at(-1), '1 2 3 4 choose a kind · y copy the path · esc stop adding');
+await P.press('y');
+t('DS-1770 y copies the path', P.copied.at(-1), '~/.config/desk/vercel-token-pass-logins/studia.key');
+
+// ---- DS-1770 AC3: a key Vercel refuses: the panel says it is not valid, and nothing is added
+writeFileSync(TP_KEY, `${TPKEYS.invalid}\n`, { mode: 0o600 });
+f = await P.until((x) => has(x, '◆ key refused'));
+t('DS-1770 AC3 the row reads key refused', f.find((l) => l.includes('◆ key refused'))?.includes("◆ key refused: desk won't use it"), true);
+t('DS-1770 AC3 the panel says the key is not valid, and stays open', `${hasWrapped(f, 'Vercel refused the key (401: the key is not valid). Save a new one in the file.')} ${has(f, `Add #${tpN} Vercel Token Pass (studia)`)}`, 'true true');
+t('DS-1770 AC3 nothing is added', subsText().includes('studia'), false);
+
+// ---- DS-1770 AC4: a key for a team with no active Token Pass: the panel says so, and nothing is added
+writeFileSync(TP_KEY, `${TPKEYS.nopass}\n`, { mode: 0o600 });
+f = await P.until((x) => has(x, '◆ no Token Pass'));
+t('DS-1770 AC4 the row reads no Token Pass', f.find((l) => l.includes('◆ no Token Pass'))?.includes("◆ no Token Pass: desk won't use it"), true);
+t('DS-1770 AC4 the panel says the team has no Token Pass', hasWrapped(f, 'Vercel refused the key (the team has no active Token Pass). Save a new one in the file.'), true);
+t('DS-1770 AC4 nothing is added', subsText().includes('studia'), false);
+
+// ---- DS-1770: a standard AI Gateway key is refused once, and its billed scope check is not sent again
+// every tick (50 ms here) while the file holds it; a new key in the file is checked.
+writeFileSync(TP_KEY, `${TPKEYS.standard}\n`, { mode: 0o600 });
+f = await P.until((x) => hasWrapped(x, 'this is a standard AI Gateway key'));
+t('DS-1770 a standard key: the panel says Vercel refused it, and waits for a new key', `${hasWrapped(f, 'Vercel refused the key (only a Token Pass-scoped key is accepted')} ${hasWrapped(f, 'Waiting for a new key in the file: Vercel charges for each check of this one.')}`, 'true true');
+await sleep(600);
+t('DS-1770 its billed scope check is sent once, not on every tick after', probes.standard, 1);
+writeFileSync(TP_KEY, `${TPKEYS.standard2}\n`, { mode: 0o600 });
+await P.until(() => probes.standard2 === 1);
+await sleep(600);
+t('DS-1770 a new key in the file is checked, once', `${probes.standard} ${probes.standard2}`, '1 1');
+t('DS-1770 nothing is added for a standard key', subsText().includes('studia'), false);
+
+// ---- DS-1770 AC2: a Token Pass-scoped key: the subscription is added and its row shows its credit
+writeFileSync(TP_KEY, `${TPKEYS.scoped}\n`, { mode: 0o600 });
+f = await P.until((x) => has(x, 'studia is added'));
+t('DS-1770 AC2 the file lists it', /^\| `vercel-token-pass` \| `studia` \|/m.test(subsText()), true);
+t('DS-1770 AC2 its row: name, Token Pass, no model yet, unused for coding and reviews', head(rowOf(f, 'studia')),
+  `${cellPad('studia', 25)}${cellPad('Token Pass', 14)}${cellPad('not set', 15)}${cellPad('○', 10)}${cellPad('○', 10)}`);
+t('DS-1770 AC1 AC2 its row shows the dollars left and the day the credit resets', rowOf(f, 'studia')?.slice(79).trimEnd(), '$145.20 left · resets 17 Jan');
+t('DS-1770 AC2 with the number the panel gave it, selected', `${rowOf(f, 'studia')?.slice(2, 5).trim()} ${rowOf(f, 'studia')?.[0]}`, `${tpN} ›`);
+t('DS-1770 AC2 the line says how to code with it', hasWrapped(f, 'studia is added, unused for coding and reviews. To code with it, choose its model with m, then pin a repo to it: select the repo and press c.'), true);
+t('DS-1770 AC2 the wait is over', has(f, 'Add #'), false);
+await P.press('x', 'y');
+f = await P.until((x) => has(x, 'is removed'));
+t('DS-1770 x removes it, keeping its key file', `${rowOf(f, 'studia')} ${existsSync(TP_KEY)}`, 'null true');
+P.done();
+}
+delete process.env.DESK_TEST_VERCEL_GATEWAY_URL;
+gateway.close();
 
 // ---- a save still running holds back the next write: desk-env rewrites the whole subscriptions file
 let checkOut = '{"logins":[]}';
