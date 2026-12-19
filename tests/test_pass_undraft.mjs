@@ -181,7 +181,7 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   // DS-1668: the verdict a cloud session posted at its head counts whichever login posted it, and a
   // review try goes out only once a live read of the PR's reviews finds no verdict at the head.
   const back = (fields = {}) => cloudT(HEAD, { cloud: { started: AT, pr_at: AT, head: HEAD, pr: 701 }, ...fields });
-  const bySession = (sha) => ({ ...at(sha), author: { login: 'cloudsession' } });
+  const bySession = (sha) => ({ ...at(sha), author: { login: 'cloudsession' }, authorAssociation: 'COLLABORATOR' });
   const fixOf = (as) => as.find((a) => a.type === 'apply-fix')?.fix;
   const posted = drive(decideUndraft, undraftSnap([{ t: back(), s: status() }]), { 'pr-view': view([bySession(HEAD)]) }).actions;
   t('DS-1668 AC2 a verdict at the cloud head by a login other than the handle, with no opener recorded, undrafts it with no review try', j(acts(posted)), '["ready","comment"]');
@@ -197,15 +197,18 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   t('DS-1668 AC1 a live read that fails sends no review try this pass', `${fixOf(unread)?.call}:${fixOf(unread)?.why}`, 'wait:its reviews could not be read live before a review try; the next pass tries again');
   const moved = drive(decideUndraft, undraftSnap([{ t: back(), s: status() }]), liveAnswer({ headRefOid: OLD, reviews: [] })).actions;
   t('DS-1668 AC1 a head that moved since the view sends no review try for the old head', fixOf(moved)?.call, 'wait');
+  const forged = drive(decideUndraft, undraftSnap([{ t: back(), s: status() }]), liveAnswer({ headRefOid: HEAD, reviews: [{ ...at(HEAD), author: { login: 'stranger' }, authorAssociation: 'NONE' }] })).actions;
+  t('DS-1668 a verdict at the cloud head by an author not tied to the repo is not counted: the review try still goes out', `${fixOf(forged)?.call}:${fixOf(forged)?.fix?.kind}:${forged.some((a) => a.type === 'verdict-read')}`, 'requeue:rereview:false');
 }
 
 // DS-1668: cloudPoster and verdictHandle count the login that posted the verdict at a cloud ticket's head.
 {
   const OLD = 'b'.repeat(40);
-  const verdictBy = (login, sha) => ({ author: { login }, body: marker(ALL_ZERO).replace(`sha=${HEAD}`, `sha=${sha}`) });
+  const verdictBy = (login, sha, authorAssociation = 'COLLABORATOR') => ({ author: { login }, authorAssociation, body: marker(ALL_ZERO).replace(`sha=${HEAD}`, `sha=${sha}`) });
   const cloudTk = (cloud = {}, fields = {}) => ticket('A', { location: 'cloud', cloud: { head: HEAD, pr: 701, ...cloud }, ...fields });
   t('DS-1668 cloudPoster: the login of the verdict at the cloud head on its own PR', cloudPoster(cloudTk(), 701, [verdictBy('x', OLD), verdictBy('cloudsession', HEAD)]), 'cloudsession');
   t('DS-1668 cloudPoster: none on another PR, at another head, or for a local ticket', j([cloudPoster(cloudTk(), 702, [verdictBy('s', HEAD)]), cloudPoster(cloudTk(), 701, [verdictBy('s', OLD)]), cloudPoster(ticket('A', { cloud: { head: HEAD, pr: 701 } }), 701, [verdictBy('s', HEAD)])]), '[null,null,null]');
+  t('DS-1668 cloudPoster: an author not tied to the repo, or with no association read, never counts, even posting last', j([cloudPoster(cloudTk(), 701, [verdictBy('cloudsession', HEAD), verdictBy('stranger', HEAD, 'NONE')]), cloudPoster(cloudTk(), 701, [verdictBy('stranger', HEAD, 'CONTRIBUTOR')]), cloudPoster(cloudTk(), 701, [{ author: { login: 's' }, body: marker(ALL_ZERO) }])]), '["cloudsession",null,null]');
   t('DS-1668 cloudPoster: none once a local try started at that head', cloudPoster(cloudTk({}, { fix: { try: 1, head: HEAD, kind: 'rereview' } }), 701, [verdictBy('s', HEAD)]), null);
   t('DS-1668 verdictHandle: the poster with the opener and the handle', j(verdictHandle(cloudTk({ opener: 'bot' }), 701, 'ben', [verdictBy('cloudsession', HEAD)])), '["ben","bot","cloudsession"]');
   t('DS-1668 verdictHandle: a poster who is the handle or the opener adds nobody', j([verdictHandle(cloudTk(), 701, 'ben', [verdictBy('ben', HEAD)]), verdictHandle(cloudTk({ opener: 'bot' }), 701, 'ben', [verdictBy('bot', HEAD)])]), '["ben",["ben","bot"]]');

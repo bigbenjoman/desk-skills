@@ -330,13 +330,17 @@ export const cloudHead = (t) => {
   const tries = [...(t.fix_tries ?? []), ...(t.fix ? [t.fix] : [])];
   return tries.some((f) => f?.head === head) ? null : head;
 };
+// Review authors GitHub ties to the repo. Anyone can post a review on a public repo, so a verdict
+// from any other author, or from a payload without authorAssociation (the GraphQL and mirror nodes), never counts.
+const REPO_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 // On a cloud ticket's own PR `pr`, the login that posted the latest desk-format verdict at the head its
-// session left (cloudHead) among `reviews` (gh pr view's, or GraphQL nodes): its session's review,
-// whichever login it wrote as. null for any other PR, a local ticket, or no verdict at that head.
+// session left (cloudHead) among `reviews` (gh pr view's), counting only authors tied to the repo: its
+// session's review, whichever login it wrote as. null for any other PR, a local ticket, or no such verdict.
 export const cloudPoster = (t, pr, reviews) => {
   const head = cloudHead(t);
   if (!head || pr == null || t.cloud.pr == null || Number(t.cloud.pr) !== Number(pr)) return null;
   const login = (reviews ?? []).filter((r) => {
+    if (!REPO_ASSOCIATIONS.has(String(r?.authorAssociation ?? '').toUpperCase())) return false;
     const sha = parseVerdict(String(r?.body ?? ''))?.sha;
     return sha && head.startsWith(String(sha));
   }).at(-1)?.author?.login;
