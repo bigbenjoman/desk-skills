@@ -149,6 +149,13 @@ t('a closed epic PR is the person\'s', j(lines(drive(decideEpicPr, epicSnap({ ep
   t('spent review tries are the person\'s', j(lines(unclean({ bf: { running: null, tries: spent } }))),
     j(['EPIC PR: #7 stays draft: no clean review at abc after 2 review tries. Review it yourself, fix it on feat/x, or post a clean review at its head; it leaves draft once one stands there. https://x/7']));
   t('a running review try is waited on', j(lines(unclean({ baseFixLive: true, bf: { running: 's1', tries: [{ kind: 'review', pr: 7, head: 'h1', try: 1 }] } }))), j(['epic PR #7: review try 1 of 2 is at it (session s1)']));
+  // DS-1668 AC1: the kept read may predate a verdict posted at the head, so the try waits on a live read.
+  const live = (got) => drive(decideEpicPr, epicSnap(), { feedback: (a) => (a.fresh ? got : fb), verdict: { clean: false } }).actions;
+  t('DS-1668 AC1 the epic PR\'s review try goes out only after a fresh read of its reviews', j(live(fb).filter((a) => a.type === 'feedback').map((a) => a.fresh ?? false)), '[false,true]');
+  t('DS-1668 AC1 a verdict the live read finds at the head sends no review try', j(lines(live({ head: 'abc', verdict: 'abc', payload: {} }))), j(['epic PR #7: no review try this pass: a review verdict is posted at its head abc, read live; the next pass reads it']));
+  t('DS-1668 AC1 so does an unclean verdict the kept read did not hold', types(live({ head: 'abc', review: { id: 'R9' }, payload: {} })).includes('start-try'), false);
+  t('DS-1668 AC1 a live read that fails sends no review try', j(lines(live(null))), j(['epic PR #7: no review try this pass: its reviews could not be read live; the next pass reads it']));
+  t('DS-1668 AC1 a head that moved since the kept read sends no review try', types(live({ head: 'def', payload: {} })).includes('start-try'), false);
 }
 {
   const out = (fields, answers) => lines(drive(decideEpicPr, epicSnap({ epicPr: { pr: 7, state: 'OPEN', isDraft: false, head: 'abc' }, ...fields }), answers).actions);
