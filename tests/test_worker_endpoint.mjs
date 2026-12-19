@@ -273,6 +273,34 @@ t('DS-1764 AC3 and the worker does not start, before claude runs',
 t('DS-1764 a Go subscription\'s key is never sent with the fixture provider\'s model', endpointStartWhy(TP, { ...onTp, keyFile: keyFile2, config: tpAllowed }),
   `${TP} is not an OpenCode Go model, so #6 Go Plus's key is not sent to ${TP_KIND}`);
 
+// DS-1767: a Token Pass run its credit ended writes its limit to its log, which usage-limit.mjs reads as one.
+{
+  const { runEnding, CREDIT_RECHECK_S } = await import('../desk/bin/worker-endpoint.mjs');
+  const { usageLimit, apiRefusal, limitName, creditKind } = await import('../desk/bin/usage-limit.mjs');
+  const fx = JSON.parse(readFileSync(new URL('./fixtures/vercel-token-pass-credits.json', import.meta.url), 'utf8'));
+  const RESET = Date.parse(fx.exhausted.token_pass.resets_at) / 1000;
+  const credit = async () => ({ state: 'accepted', credit: { remaining: 0, granted: 150, resetsAt: RESET } });
+  const tp = { kind: 'vercel-token-pass', keyFile: '/k/tp.key', ticket: 'DS-9', check: credit, now: 1_000_000_000_000 };
+  const ended = await runEnding([0.01, null, { error: 403, credit: true }], tp);
+  t('DS-1767 AC4 a run that ended on the credit-used-up 403 writes its limit with the reset Vercel reads', ended,
+    { out: JSON.stringify({ type: 'endpoint_limit', kind: 'vercel-token-pass', limit: 'credit', resetsAt: RESET }) });
+  const unread = await runEnding([{ error: 403, credit: true }], { ...tp, check: async () => ({ state: 'error', why: 'Vercel could not be reached: ETIMEDOUT' }) });
+  t('DS-1767 with the credit unread it is read again in an hour, not resumed at once', JSON.parse(unread.out).resetsAt, 1_000_000_000 + CREDIT_RECHECK_S);
+  const other = await runEnding([{ error: 403 }], tp);
+  t('DS-1767 AC6 any other 403 is said as its key or model refused, not a limit', [!!other.err, /not for its credit: its key or the model was refused, which is not a limit$/.test(other.err ?? '')], [true, true]);
+  t('DS-1767 a run that did not end on a 403, or on Go, writes nothing',
+    [await runEnding([0.01], tp), await runEnding([{ error: 429 }], tp), await runEnding([{ error: 403, credit: true }], { ...tp, kind: 'opencode-go' })], [null, null, null]);
+  // The log as a Token Pass worker leaves it: Claude Code's 403 result, then the wrapper's line.
+  const result = JSON.stringify({ type: 'result', subtype: 'success', is_error: true, api_error_status: 403, result: `API Error: 403 ${JSON.stringify(fx.credit_used_up.body)}` });
+  const log = `${result}\n\n${ended.out}\n`;
+  const u = usageLimit(log);
+  t('DS-1767 AC4 usage-limit reads the line as the Token Pass credit limit, with its reset', [u.last, u.unrecognised.length], [{ kind: 'limit', type: 'credit:vercel-token-pass', resetsAt: RESET, resumed: false }, 0]);
+  t('DS-1767 AC4 named as such', [limitName(u.last.type), creditKind(u.last.type), creditKind('five_hour')], ['the Token Pass credit limit', 'vercel-token-pass', null]);
+  t('DS-1767 AC6 a 403 with no such line is no limit', usageLimit(`${result}\n`).last, null);
+  t('DS-1767 AC6 but the API\'s refusal of the call', apiRefusal(`${result}\n`)?.status, 403);
+  t('DS-1767 a line naming no endpoint kind is unrecognised, never guessed', usageLimit('{"type":"endpoint_limit","kind":"nope","limit":"credit","resetsAt":1}\n').last, { kind: 'unrecognised' });
+}
+
 upstream.kill();
 rmSync(dir, { recursive: true, force: true });
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

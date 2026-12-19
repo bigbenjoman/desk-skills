@@ -20,7 +20,8 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { benchGoKeyFile, readSubs, subscriptionsPath } from './desk-env.mjs';
 import { GO, accountOf, fetchCode, numbered, planOf, readBearerKey, readKey } from './logins.mjs';
-import { isEndpointKind } from './endpoint-subscriptions.mjs';
+import { VERCEL_TOKEN_PASS, isEndpointKind } from './endpoint-subscriptions.mjs';
+import { checkTokenPassKey, tokenPassGate } from './token-pass-usage.mjs';
 import * as Logins from './logins.mjs';
 import { GO_WINDOWS, endedAt, goPlanLimit, goUse, ledgerPath, readLedger, unknownWhy } from './bench-quota.mjs';
 import { benchStanding, readResults, standingLimit } from './bench-gate.mjs';
@@ -178,12 +179,14 @@ export function goFullWindow(reading, now = Date.now()) {
 // that subscription numbered, and why no worker may start on it now, its key checked with OpenCode
 // (`kind` 'key') or a window of its own at its limit ('limit'), with when that window resets
 // (`resetsAt`, epoch seconds, or null). A key that could not be checked stops nothing.
-// A subscription of another endpoint kind has no windows desk reads yet, and its key never goes to
-// OpenCode: only its key file is checked, as readKey reads it.
+// A Token Pass subscription's key never goes to OpenCode: its gate is its credit as Vercel reads it
+// (token-pass-usage.mjs tokenPassGate), held under the reserve. A subscription of another endpoint kind
+// has no windows desk reads yet: only its key file is checked, as readKey reads it.
 //   -> { sub, why, kind, resetsAt }
-export async function goStartGate(row, { subs = endpointSubscriptions(), check = checkGoKey, ledger = ledgerPath(), rows = null, plansOf = loadPlans, now = Date.now() } = {}) {
+export async function goStartGate(row, { subs = endpointSubscriptions(), check = checkGoKey, checkTokenPass = checkTokenPassKey, ledger = ledgerPath(), rows = null, plansOf = loadPlans, now = Date.now() } = {}) {
   const sub = subs.find((s) => s.dir === row.dir) ?? { ...row, n: '?' };
   if (!sub.model) return { sub, why: null, kind: null };
+  if (sub.tool === VERCEL_TOKEN_PASS.kind) return { sub, ...(await tokenPassGate(sub, { check: checkTokenPass })) };
   if (isEndpointKind(sub.tool) && sub.tool !== GO) {
     const k = readKey(sub.dir);
     return k.why ? { sub, why: `no key (${k.why})`, kind: 'key', resetsAt: null } : { sub, why: null, kind: null, resetsAt: null };

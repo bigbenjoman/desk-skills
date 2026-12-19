@@ -116,6 +116,30 @@ export function creditWhy(c, reserve = CREDIT_RESERVE_USD) {
   return `${L} has ${usd(remaining)} of credit left, under the ${usd(reserve)} reserve${reset}`;
 }
 
+// The start gate's reading of Token Pass subscription `sub`, as go-usage.mjs goStartGate returns it:
+// its key refused or missing (`kind` 'key'), or its credit under the reserve or not readable ('limit'),
+// held until the credit resets (`resetsAt`, epoch seconds, or null where not known).
+//   -> { why, kind, resetsAt }
+export async function tokenPassGate(sub, { check = checkTokenPassKey } = {}) {
+  const c = await check(sub);
+  if (c.state === 'refused') return { why: `key refused (${c.why})`, kind: 'key', resetsAt: null };
+  if (c.state === 'missing') return { why: `no key (${c.why})`, kind: 'key', resetsAt: null };
+  const why = creditWhy(c);
+  if (!why) return { why: null, kind: null, resetsAt: null };
+  const read = c.state === 'accepted' && c.credit.remaining != null;
+  return { why: read ? `at its credit limit (${why})` : `unreadable, so held as at its limit (${why})`, kind: 'limit', resetsAt: c.state === 'accepted' ? c.credit.resetsAt : null };
+}
+
+// Whether an AI Gateway answer is Token Pass's credit used up: a 403 `no_providers_available` whose
+// message says so ("Your Vercel Token Pass credits are used up until your next billing cycle.",
+// vercel.com/docs/ai-gateway/token-pass/models-and-routing, Errors). A scoped key's 403 for a model
+// Token Pass does not serve has the same type and another message, and is not.
+export const CREDIT_USED_UP = /Token Pass credits are used up/i;
+export function creditUsedUp(status, body) {
+  const e = body && typeof body === 'object' ? body.error : null;
+  return status === 403 && e?.type === 'no_providers_available' && typeof e.message === 'string' && CREDIT_USED_UP.test(e.message);
+}
+
 const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 })();
