@@ -22,21 +22,19 @@ import {
   withOthers,
 } from './desk-q-model.mjs';
 import {
+  VENDOR_LABEL,
   fallbackChain,
   newestFallbackState,
 } from './fallback-chain.mjs';
-import {
-  GO,
-  KIND_LABEL,
-  SHORT_KIND,
-} from './logins.mjs';
+import { SHORT_KIND } from './logins.mjs';
+import { FALLBACK_VENDORS, vendorKind } from './machine.mjs';
 import { limitWord } from './usage-limit.mjs';
 
 // The vendor fallback as fallback-chain.mjs fallbackChain reads it (`chain`): the order desk moves new
 // coding work along while the Claude coding default is at its limit, which vendor has it now, and, with
 // every vendor full, which comes back first. Board 4 of DS-1724's design.
-export const FB_SHORT = Object.freeze({ claude: 'Claude', go: SHORT_KIND[GO], codex: 'Codex' });
-const FB_LONG = Object.freeze({ claude: 'Claude', go: KIND_LABEL[GO], codex: KIND_LABEL.codex });
+export const FB_SHORT = Object.freeze({ claude: 'Claude', ...Object.fromEntries(FALLBACK_VENDORS.map((v) => [v, SHORT_KIND[vendorKind(v)] ?? v])) });
+const FB_LONG = Object.freeze({ claude: 'Claude', ...VENDOR_LABEL });
 // A vendor as the chain names it: its label there, else its kind.
 const fbLabel = (chain, v) => chain?.vendors?.find((x) => x.vendor === v)?.label || FB_LONG[v] || v;
 const fbWhen = (iso, now) => { const t = iso ? Date.parse(iso) : NaN; return Number.isFinite(t) ? resetText(t, now) : null; };
@@ -57,7 +55,7 @@ export function fallbackHeadline(chain, def, now, w = 104) {
   if (!chain?.on || !st) return null;
   const claude = def?.tool === 'claude' ? subRuns(def) : [['Claude', BOLD]];
   const used = def?.tool === 'claude' && def.limit ? ` has used its ${limitWord(def.limit.type) ?? 'usage'} allowance.` : ' is at its usage limit.';
-  if ((st.active === 'go' || st.active === 'codex') && chain.order.includes(st.active)) {
+  if (FALLBACK_VENDORS.includes(st.active) && chain.order.includes(st.active)) {
     const back = fbWhen(st.claude_back_at, now);
     return [...leadLines('', [['▲ ', WARN], ...claude, [used, null]], w),
       ...leadLines('  ', [['New coding work is on ', null], [fbLabel(chain, st.active), BOLD], [back ? ` until ${back}.` : ' until Claude has room again.', null]], w),
@@ -150,7 +148,7 @@ export function orderLines(ed, chain, def, w = 104) {
 // What enter on the editor says it did.
 const fallbackSaid = ({ on, order: o }) => (!on ? 'Fallback is off. When Claude is full, its repos wait for the reset.'
   : !o.length ? 'Fallback is on, but no vendor is in use. When Claude is full, its repos wait for the reset.'
-    : `When Claude is full, new coding work now goes to ${o.map((v) => FB_LONG[v]).join(', then ')}, then waits.`);
+    : `When Claude is full, new coding work now goes to ${o.map((v) => FB_LONG[v] ?? v).join(', then ')}, then waits.`);
 const CHAIN_EVERY_MS = 5000;
 const SAY_UNREAD = 'the fallback setting could not be read. desk-env subscription fallback says why.';
 // The editor's keys line.

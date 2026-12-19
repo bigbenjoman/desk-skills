@@ -1663,7 +1663,7 @@ try {
         // Where new coding work goes while the Claude coding default is at its usage limit: the vendors
         // of the order in turn, one subscription each, or nowhere (off). Two machine rows, so turning it
         // off keeps the order.
-        const name = (v) => L.KIND_LABEL[v === 'go' ? L.GO : v];
+        const name = (v) => L.KIND_LABEL[M.vendorKind(v)] ?? v;
         const read = readSubs(L, path);
         const said = (f) => {
           const where = f.order.map((v) => { const s = L.fallbackSubscription(read, v); return s ? `#${s.n} ${name(v)}` : `${name(v)} (none on this computer, so skipped)`; });
@@ -1672,7 +1672,7 @@ try {
           return `fallback: when Claude is full, new coding work goes to ${where.join(', then ')}, then waits`;
         };
         // When the pass acts on it: at a real Claude usage limit, for repos that code on the Claude default.
-        const pending = 'the pass acts on it at a real Claude usage limit, for repos that code on the Claude default: new coding work only, and paused workers to OpenCode Go only';
+        const pending = 'the pass acts on it at a real Claude usage limit, for repos that code on the Claude default: new coding work only, and paused workers to an endpoint provider only, never Codex';
         if (!rest.length) {
           const f = vendorFallback();
           if (f.problem) console.log(`${f.problem}; it reads as ${f.order.join(',')}`);

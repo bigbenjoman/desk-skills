@@ -5159,8 +5159,7 @@ export function shortLine(line, width) {
 // A repo screen's first header line: what needs the user, each state's count in its colour, then
 // the merged tickets left off the list, then each merge driver running: its age and the last line it logged.
 const DRIVER_LAST_W = 100;
-function countsLine(r, now = Date.now()) {
-  const nc = needsCount(r);
+function countsLine(r, now = Date.now(), nc = needsCount(r)) {
   const segs = needsYou(nc.shown, checksOf(nc));
   // Running tickets in a cloud session are told apart from the local ones: they take no local slot.
   const cloud = cloudRunning(r);
@@ -5700,9 +5699,9 @@ export const GROUPS = [['Running', 'running'], ['Ready', 'ready'], ['Merging', '
 const queueGroup = (k) => (k === 'held' ? k : groupOf(k));
 // needsCount's rows are those not put off: the rest of Needs you is Put off, but for its stepRows, each
 // held only behind an item Needs you lists, drawn under Waiting behind it (waitingCount). `gk` is the
-// state key a row draws as: 'waiting' for a stepRow, PUT_OFF for a put-off Needs you row.
-export function needsGroups(r) {
-  const nc = needsCount(r), asked = new Set(nc.rows), behind = new Set(nc.stepRows);
+// state key a row draws as: 'waiting' for a stepRow, PUT_OFF for a put-off Needs you row; `nc` r's needsCount.
+export function needsGroups(r, nc = needsCount(r)) {
+  const asked = new Set(nc.rows), behind = new Set(nc.stepRows);
   return { nc, gk: (x) => (groupOf(x.k) !== 'needs' || asked.has(x) ? x.k : behind.has(x) ? 'waiting' : PUT_OFF) };
 }
 
@@ -5785,13 +5784,14 @@ export function tookHead(r, now) {
   return [`Desk took for you (last 24 h) · ${calls.length}`,
     ...calls.map((d) => `  ${d.ticket}${d.pr ? ` · ${String(d.pr).replace(/^.*\/pull\//, 'PR #')}` : ''} · took "${one(d.chose)}" · ${one(d.question)}`)];
 }
-function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = null, title = false, usage = null, pinUsage = false } = {}) {
+// The header and every section draw from one needsCount, `needs` where the caller has read it (repoJson).
+function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = null, title = false, usage = null, pinUsage = false, needs = null } = {}) {
   const none = { rows: [], foot: [] };
   if (r.error) return { head: [`${r.name} · queue unreadable: ${r.error}`], ...none };
+  const nc = needs ?? needsCount(r);
   if (!r.q) {
     const setUp = `${r.name} · set up, no autopilot batch yet · ${capText(r)} · ports ${r.claim.port}–${r.claim.last}`;
     // A session's asks need the person with no batch yet: each is a row, as in a batch's Queue.
-    const nc = needsCount(r);
     /** @type {[name: string, k: string, xs: any[]][]} */
     const both = [['Needs you', 'needs', nc.items], ['Put off', PUT_OFF, nc.offItems]];
     const groups = both.filter(([, , xs]) => xs.length);
@@ -5810,7 +5810,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
   const head = [
     ...(title ? [`desk-q › ${r.name} · ${clock(now)}`] : []),
     ...(ep ? [`${ep.key} · ${ep.summary} · ${ep.done} of ${ep.total} children done`] : []),
-    countsLine(r, now),
+    countsLine(r, now, nc),
     ...personHead(r),
     ...capHead(),
     ...cloudCapHead(r),
@@ -5835,7 +5835,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
   const list = epic ? rows0.filter((x) => F.of[x.t.key] === epic) : rows0;
   const summary = (x) => summaryOf({ r: of(x), x });
   const tt = titler(list.map(summary));
-  const { nc, gk } = needsGroups(r);
+  const { gk } = needsGroups(r, nc);
   // Every counted item that is not a ticket row (a step, a follow-on check, an ask, a sign-in, …) is a
   // Needs you row too, so the count above never names more than the table shows.
   // A put-off item goes under Put off, grey, as a put-off ticket row does.
