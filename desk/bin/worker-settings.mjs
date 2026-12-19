@@ -819,15 +819,27 @@ if (mode === 'triage') {
   // Screenshot and image scripts, only under the browser lock and only from this worktree: a script at
   // its root or under node_modules (Playwright), a Storybook or Playwright binary, or a Python script.
   // Any script there that captures a screenshot or generates an image file runs by these same rules.
+  // Each in every spelling with-lock.sh takes at the worktree root: bare, after `--`, or after
+  // `--cwd .` or `--cwd <this worktree>` with or without the `--` (DS-1755). No other --cwd, so `./`
+  // is always this worktree's root.
   const SHOT_TOOLS = ['playwright', 'storybook', 'test-storybook', 'storycap'];
   const PYTHONS = ['python', 'python3', 'uv run python', 'uv run python3', '.venv/bin/python', `${WT}/.venv/bin/python`];
-  const shots = BIN_FORMS.flatMap((b) => [
-    ...withPrefix(`node ${WT}/`).map((c) => `Bash(${b}/with-lock.sh browser ${c}*)`),
-    ...withPrefix('node ./').map((c) => `Bash(${b}/with-lock.sh browser ${c}*)`),
-    ...NODE_BIN.flatMap((n) => SHOT_TOOLS.map((t) => rule(`${b}/with-lock.sh browser ${n}${t}`, ''))),
-    ...PYTHONS.flatMap(withPrefix).flatMap((py) => [`Bash(${b}/with-lock.sh browser ${py} ${WT}/*)`, `Bash(${b}/with-lock.sh browser ${py} ./*)`]),
+  const shotHeads = BIN_FORMS.flatMap((b) => ['', ' --', ...WTS.concat('.').flatMap((d) => [` --cwd ${d}`, ` --cwd ${d} --`])]
+    .map((s) => `${b}/with-lock.sh browser${s}`));
+  const shots = shotHeads.flatMap((h) => [
+    ...withPrefix(`node ${WT}/`).map((c) => `Bash(${h} ${c}*)`),
+    ...withPrefix('node ./').map((c) => `Bash(${h} ${c}*)`),
+    ...NODE_BIN.flatMap((n) => SHOT_TOOLS.map((t) => rule(`${h} ${n}${t}`, ''))),
+    ...PYTHONS.flatMap(withPrefix).flatMap((py) => [`Bash(${h} ${py} ${WT}/*)`, `Bash(${h} ${py} ./*)`]),
   ]);
   grant('worker-screenshots', shots, []);
+  // Nothing under the browser lock names a secret, whatever the row says: the credentials folder, the
+  // §4 Staging bypass token's file or an env file, as the read commands are refused them. A capture
+  // reaches a protected preview through preview-bypass.mjs, which reads the token inside the script.
+  const bypass = (() => { const v = cfg('staging-bypass'); return v && !E.isNone(v) ? E.expandHome(v) : null; })();
+  const secretArgs = [...credForms, ...(bypass ? [bypass, ...(tilde(bypass) ? [tilde(bypass)] : [])] : []), '.env',
+    ...new Set(ENV_FILES.map((p) => p.split('/').pop()))];
+  deny.push(...BIN_FORMS.flatMap((b) => secretArgs.map((s) => `Bash(${b}/with-lock.sh browser *${s}*)`)));
 
   // Reading the public web: searching, and fetching any URL on any host by GET (no domain limit).
   grant('worker-web-read', ['WebSearch', 'WebFetch']);
