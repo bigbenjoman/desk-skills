@@ -28,7 +28,7 @@ q add T-2; q set T-2 state=running branch=fix/T-2 session_id=gone result.pr=5 "w
 # Its worktree is there and holds no results file, only another JSON file.
 mkdir -p "$T/wt/T-2"; echo '{}' > "$T/wt/T-2/other.json"
 say "AUTOPILOT_IMAGES: $T/state/images/T-2/" > "$T/state/logs/T-2.log"
-for k in T-1 T-2 T-3; do mkdir -p "$T/state/images/$k"; : > "$T/state/images/$k/after-desktop.png"; done
+for k in T-1 T-2; do mkdir -p "$T/state/images/$k"; : > "$T/state/images/$k/after-desktop.png"; done
 # I-1 and I-2: finished workers that captured nothing, naming a directory that is missing or empty.
 q add I-1; q set I-1 state=running branch=fix/I-1 session_id=gone
 say "AUTOPILOT_IMAGES: $T/state/images/I-1/" "AUTOPILOT_DONE: pr=11 jira=none" > "$T/state/logs/I-1.log"
@@ -78,7 +78,10 @@ check "spawn moves the log to the next free round, compressed" '! grep -q "pr=1"
 check "DS-158 AC3 a preflight that reports no cost leaves it unknown in the spawn line and the new log" 'echo "$out" | grep -q "T-3 port=.*; preflight cost unknown, turns unknown" && grep -q "\"type\":\"desk_preflight\",\"total_cost_usd\":null,\"num_turns\":null" "$T/state/logs/T-3.log"'
 
 # The respawned worker (live, as far as the stub registry says) opens PR 2: its screenshots go there.
+# DS-1760: they are captured now, while T-3 is queued; a folder made before any queue held it would be
+# removed by the pass's screenshot sweep (pass/image-sweep.mjs).
 q set T-3 session_id=live-1
+mkdir -p "$T/state/images/T-3"; : > "$T/state/images/T-3/after-desktop.png"
 say "AUTOPILOT_IMAGES: $T/state/images/T-3/" > "$T/state/logs/T-3.log"
 out=$(node "$B/pass.mjs" 2>&1)
 check "no upload before the new round names its PR"     '[ ! -s "$T/uploads" ]'
@@ -389,6 +392,14 @@ check "DS-916 with the kind on, a share refused since the pass counted starts no
 new_worker
 spawn_one M-1
 check "DS-916 AC1 with 44 of 48 GB reserved and an 8 GB share, nothing spawns, naming the ceiling, the total and the largest holders" '[ "$(field M-1 state)" = "\"triaged\"" ] && [ -z "$(memlist | jq -r "select(.key == \"worker M-1\") | .id")" ] && echo "$out" | grep -qF "memory reservations: 44G of the 48G ceiling reserved, a worker'"'"'s share 8G; largest holders: acme/shop build 34G (pid $PEER), acme/shop full suite 10G (pid $PEER): no worker'"'"'s share fits under the ceiling, so nothing starts this pass"'
+# DS-1691: the same full pool leaves this batch, with nothing running, a cap of 0. A red base's repair,
+# which takes a slot of its own above a full cap (DS-1512), takes none above a cap of 0: no start is
+# counted, so desk-q audit's cap check finds no break in the pass's metrics line.
+export DESK_QUEUE="$T/queue-M-6.json" DESK_AUTOPILOT_STATE="$T/state-M-6"; mkdir -p "$T/state-M-6/logs"
+q init M-6; q add M-6; q set M-6 state=triaged lane=A branch=fix/M-6 admitted_by=base-red; out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1691 AC1 under a cap of 0 a red base's repair is not started" '[ "$(field M-6 state)" = "\"triaged\"" ] && [ -z "$(memlist | jq -r "select(.key == \"worker M-6\") | .id")" ] && ! echo "$out" | grep -q "started in its own slot above every count"'
+check "DS-1691 AC3 the pass records a cap of 0 and no start, which desk-q audit's cap check reads as no break" \
+  'tail -n 1 "$T/state-M-6/passes.jsonl" | jq -ce .cap | node --input-type=module -e "import { readFileSync } from \"node:fs\"; import { capExceeded } from \"$B/pass-metrics.mjs\"; const c = JSON.parse(readFileSync(0, \"utf8\")); process.exit(c.effective === 0 && c.started === 0 && !capExceeded(c) ? 0 : 1)"'
 mem_kind shadow
 spawn_one M-8
 check "DS-916 AC8 in shadow a full pool still spawns by the legacy rules, and the lease log records a would-refuse with the reserved total" '[ "$(field M-8 state)" = "\"running\"" ] && memlist | jq -e --argjson p "$WPID" "select(.key == \"worker M-8\" and .owner.pid == \$p)" >/dev/null && grep "\"would-refuse\"" "$DESK_LEASE_DIR/leases.log.jsonl" | grep "\"kind\":\"mem\"" | grep -qF "44 of 48 GiB of memory are held, and this asks for 8"'

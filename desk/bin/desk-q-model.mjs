@@ -259,6 +259,7 @@ import {
   viewKey,
 } from './desk-q-start.mjs';
 import {
+  draftRerunTail,
   onTestLock,
   readyWaits,
 } from './desk-q-waits.mjs';
@@ -1157,11 +1158,8 @@ export function draftConflictGone(t) {
 function draftNeed(q, t, needs, merging, now = Date.now(), ctx = NOBODY) {
   const u = t.undraft;
   if (heldDraft(t)) return needs({ code: 'held' }, ['held by you in draft', null], [' · undraft it to release it', null]);
-  // A check stuck pending: its job re-run, or its run cancelled so the next pass re-runs it.
-  if (u?.call === 'cancel') return merging(['draft', null], [' · stuck check\'s run cancelled to re-run it, out of draft once green', null]);
-  if (u?.call === 'rerun' && /so that job is re-run$/.test(u.why ?? '')) return merging(['draft', null], [' · stuck job re-run, out of draft once green', null]);
-  if (u?.call === 'rerun' && /failed on a GitHub read error/.test(u.why ?? '')) return merging(['draft', null], [' · state check re-run once after a GitHub read error, out of draft once green', null]);
-  if ((u?.call === 'rerun' || (u?.call === 'wait' && /^checks re-run/.test(u.why ?? ''))) && /ended by the runner/.test(u.why ?? '')) return merging(['draft', null], [' · checks the runner ended re-run once, out of draft once green', null]);
+  // A check stuck pending, rate-limited, or ended by the runner or a GitHub read error, re-run once (desk-q-waits.mjs).
+  if (draftRerunTail(u)) return merging(['draft', null], [draftRerunTail(u), null]);
   // Checks whose failed logs name no file the PR changes are re-run once before any fix worker
   // (fix-tries.mjs classedRerun), after the rest of their run finishes: the ticket waits on them, not on a
   // worker, so it reads as on checks rather than merging.
@@ -4544,9 +4542,9 @@ const greyNote = (tag, text) => ({ tag: `· ${tag}`, sgr: GREY, text: [[text, nu
 // its code, and so its figures and rules, stay that release's until it starts again. `installed` is the
 // installed commit, shortened when it is a sha; `plain`, for text that has no r key.  -> note lines
 const STALE_TAG = '▲ desk';
+export const shortRelease = (r) => { const c = String(r); return /^[0-9a-f]{40}$/.test(c) ? c.slice(0, 7) : c; }; // cut-ok: a sha
 export function staleReleaseLines(installed, { width = null, plain = false } = {}) {
-  const c = String(installed);
-  const text = `desk updated to ${/^[0-9a-f]{40}$/.test(c) ? c.slice(0, 7) : c} since this desk-q started: `; // cut-ok: a sha
+  const text = `desk updated to ${shortRelease(installed)} since this desk-q started: `;
   return noteLines([warnNote(STALE_TAG, text, plain ? 'run desk-q again' : 'press R to restart')], STALE_TAG.length, width);
 }
 // The note every screen shows while desk has waited on macOS behind main past MACOS_WAIT_NOTICE_MS
@@ -5174,8 +5172,7 @@ export function shortLine(line, width) {
 // A repo screen's first header line: what needs the user, each state's count in its colour, then
 // the merged tickets left off the list, then each merge driver running: its age and the last line it logged.
 const DRIVER_LAST_W = 100;
-function countsLine(r, now = Date.now()) {
-  const nc = needsCount(r);
+function countsLine(r, now = Date.now(), nc = needsCount(r)) {
   const segs = needsYou(nc.shown, checksOf(nc));
   // Running tickets in a cloud session are told apart from the local ones: they take no local slot.
   const cloud = cloudRunning(r);
@@ -5715,9 +5712,9 @@ export const GROUPS = [['Running', 'running'], ['Ready', 'ready'], ['Merging', '
 const queueGroup = (k) => (k === 'held' ? k : groupOf(k));
 // needsCount's rows are those not put off: the rest of Needs you is Put off, but for its stepRows, each
 // held only behind an item Needs you lists, drawn under Waiting behind it (waitingCount). `gk` is the
-// state key a row draws as: 'waiting' for a stepRow, PUT_OFF for a put-off Needs you row.
-export function needsGroups(r) {
-  const nc = needsCount(r), asked = new Set(nc.rows), behind = new Set(nc.stepRows);
+// state key a row draws as: 'waiting' for a stepRow, PUT_OFF for a put-off Needs you row; `nc` r's needsCount.
+export function needsGroups(r, nc = needsCount(r)) {
+  const asked = new Set(nc.rows), behind = new Set(nc.stepRows);
   return { nc, gk: (x) => (groupOf(x.k) !== 'needs' || asked.has(x) ? x.k : behind.has(x) ? 'waiting' : PUT_OFF) };
 }
 
@@ -5800,13 +5797,14 @@ export function tookHead(r, now) {
   return [`Desk took for you (last 24 h) · ${calls.length}`,
     ...calls.map((d) => `  ${d.ticket}${d.pr ? ` · ${String(d.pr).replace(/^.*\/pull\//, 'PR #')}` : ''} · took "${one(d.chose)}" · ${one(d.question)}`)];
 }
-function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = null, title = false, usage = null, pinUsage = false } = {}) {
+// The header and every section draw from one needsCount, `needs` where the caller has read it (repoJson).
+function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = null, title = false, usage = null, pinUsage = false, needs = null } = {}) {
   const none = { rows: [], foot: [] };
   if (r.error) return { head: [`${r.name} · queue unreadable: ${r.error}`], ...none };
+  const nc = needs ?? needsCount(r);
   if (!r.q) {
     const setUp = `${r.name} · set up, no autopilot batch yet · ${capText(r)} · ports ${r.claim.port}–${r.claim.last}`;
     // A session's asks need the person with no batch yet: each is a row, as in a batch's Queue.
-    const nc = needsCount(r);
     /** @type {[name: string, k: string, xs: any[]][]} */
     const both = [['Needs you', 'needs', nc.items], ['Put off', PUT_OFF, nc.offItems]];
     const groups = both.filter(([, , xs]) => xs.length);
@@ -5825,7 +5823,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
   const head = [
     ...(title ? [`desk-q › ${r.name} · ${clock(now)}`] : []),
     ...(ep ? [`${ep.key} · ${ep.summary} · ${ep.done} of ${ep.total} children done`] : []),
-    countsLine(r, now),
+    countsLine(r, now, nc),
     ...personHead(r),
     ...capHead(),
     ...cloudCapHead(r),
@@ -5850,7 +5848,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
   const list = epic ? rows0.filter((x) => F.of[x.t.key] === epic) : rows0;
   const summary = (x) => summaryOf({ r: of(x), x });
   const tt = titler(list.map(summary));
-  const { nc, gk } = needsGroups(r);
+  const { gk } = needsGroups(r, nc);
   // Every counted item that is not a ticket row (a step, a follow-on check, an ask, a sign-in, …) is a
   // Needs you row too, so the count above never names more than the table shows.
   // A put-off item goes under Put off, grey, as a put-off ticket row does.

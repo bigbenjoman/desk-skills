@@ -264,15 +264,17 @@ export function makeBaseReads({ gh, repo, branch, cached = memo(), disk = null, 
       return tests;
     });
   }) : null);
-  // A PR's red check's failing tests: its job of that name in the run it failed in; null unread.
-  const prTests = (f) => {
-    if (!f?.runId || !f?.name) return null;
-    const id = cached(`run-job:${f.runId}:${f.name}`, () => {
-      const r = gh(['api', `repos/${repo}/actions/runs/${f.runId}/jobs?per_page=100`, '--jq', `[.jobs[] | select(.name == ${JSON.stringify(f.name)}) | .id][0] // empty`]);
-      return r.ok && /^\d+$/.test(r.out.trim()) ? r.out.trim() : null;
-    });
-    return jobTests(id);
-  };
+  // A job's id and the steps it failed at, from a jobs list line (`<id>\t<step>\t…`, STEPS_JQ); null for no id.
+  const STEPS_JQ = `[.id, ((.steps // [])[] | select(.conclusion == "failure" or .conclusion == "timed_out") | .name)] | @tsv`;
+  const jobLine = (l) => { const [id, ...steps] = String(l ?? '').trim().split('\t'); return /^\d+$/.test(id ?? '') ? { id, steps: steps.filter(Boolean) } : null; };
+  // A PR's red check's job of that name in the run it failed in, { id, steps }; null unread.
+  const prJob = (f) => (f?.runId && f?.name ? cached(`run-job:${f.runId}:${f.name}`, () => {
+    const r = gh(['api', `repos/${repo}/actions/runs/${f.runId}/jobs?per_page=100`, '--jq', `[.jobs[] | select(.name == ${JSON.stringify(f.name)}) | ${STEPS_JQ}][0] // empty`]);
+    return r.ok ? jobLine(r.out) : null;
+  }) : null);
+  // Its failing tests, and the steps it failed at (null for none read).
+  const prTests = (f) => jobTests(prJob(f)?.id ?? null);
+  const prSteps = (f) => { const s = prJob(f)?.steps; return s?.length ? s : null; };
   // The base's failing tests for a job at one commit: those of every failed job in the workflow run its
   // failed check run belongs to, not only the job of that name. A sharded suite need not put a test in
   // the same shard on the base as on the PR (the PR runs a scoped set, and shards balance by duration),
@@ -281,16 +283,26 @@ export function makeBaseReads({ gh, repo, branch, cached = memo(), disk = null, 
   // timeout), so the check is read by its name. Another failed job naming none (a job gathering the
   // shards' results) adds nothing.
   const FAILED_JQ = [...FAILED].map((c) => `.conclusion == "${c}"`).join(' or ');
+  // The job a check failed as at a base commit, [run id, job id] from its check run's URL; null for none.
+  const failedJobAt = (sha, name) => (checkRunsAt(sha, name) ?? []).filter((r) => FAILED.has(String(r?.conclusion ?? '').toLowerCase()))
+    .map((r) => /\/actions\/runs\/(\d+)\/job\/(\d+)/.exec(String(r.details_url ?? ''))).find(Boolean)?.slice(1) ?? null;
+  // A run's failed jobs, [{ id, steps }] (the steps each failed at); null unread.
+  const runFailedJobs = (run) => cached(`run-failed-jobs:${run}`, () => {
+    const r = gh(['api', `repos/${repo}/actions/runs/${run}/jobs?per_page=100`, '--paginate', '--jq', `.jobs[] | select(${FAILED_JQ}) | ${STEPS_JQ}`]);
+    return r.ok ? r.out.split('\n').map(jobLine).filter(Boolean) : null;
+  });
+  // The steps a check's job failed at on a base commit; null unread or naming none.
+  const stepsAt = (sha, name) => {
+    const m = failedJobAt(sha, name);
+    const s = m ? (runFailedJobs(m[0]) ?? []).find((j) => j.id === m[1])?.steps : null;
+    return s?.length ? s : null;
+  };
   const testsAt = (sha, name) => {
-    const failed = (checkRunsAt(sha, name) ?? []).filter((r) => FAILED.has(String(r?.conclusion ?? '').toLowerCase()));
-    const m = failed.map((r) => /\/actions\/runs\/(\d+)\/job\/(\d+)/.exec(String(r.details_url ?? ''))).find(Boolean);
+    const m = failedJobAt(sha, name);
     if (!m) return null;
-    const ids = cached(`run-failed-jobs:${m[1]}`, () => {
-      const r = gh(['api', `repos/${repo}/actions/runs/${m[1]}/jobs?per_page=100`, '--paginate', '--jq', `.jobs[] | select(${FAILED_JQ}) | .id`]);
-      return r.ok ? r.out.split('\n').map((l) => l.trim()).filter((l) => /^\d+$/.test(l)) : null;
-    });
+    const ids = runFailedJobs(m[0])?.map((j) => j.id);
     if (!ids) return null;
-    const own = jobTests(m[2]);
+    const own = jobTests(m[1]);
     if (!own?.length) return own;
     const out = new Set(own);
     for (const id of new Set(ids)) {
@@ -305,6 +317,8 @@ export function makeBaseReads({ gh, repo, branch, cached = memo(), disk = null, 
   // `base tests / tests` is tests.yml's `tests`, which the base runs under that name, so a PR red on it
   // while the base is red is read against the base's own run of `tests`. A ` / ` check from any other
   // job reads nothing on the base, so it is the PR's own.
+  // The base commit a side names: the job's latest run since the merge base, or the merge base itself.
+  const baseSideOf = (head, name, where) => (where === 'latest' ? latestRunOf(head, name)?.sha : mergeBaseOf(head));
   const forHead = (head) => ({
     mergeBase: () => mergeBaseOf(head),
     atMergeBase: called((name) => { const sha = mergeBaseOf(head); return sha ? runsState(checkRunsAt(sha, name)) : null; }),
@@ -312,8 +326,13 @@ export function makeBaseReads({ gh, repo, branch, cached = memo(), disk = null, 
     repairedOnBase: called((name) => repairOf(head, name)),
     failingTests: (f) => prTests(f),
     baseTests: called((name, where) => {
-      const sha = where === 'latest' ? latestRunOf(head, name)?.sha : mergeBaseOf(head);
+      const sha = baseSideOf(head, name, where);
       return sha ? testsAt(sha, name) : null;
+    }),
+    failingSteps: (f) => prSteps(f),
+    baseSteps: called((name, where) => {
+      const sha = baseSideOf(head, name, where);
+      return sha ? stepsAt(sha, name) : null;
     }),
   });
   // checkRunsAt by a job's name, else the job it calls, as forHead reads it.

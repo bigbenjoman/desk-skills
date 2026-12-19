@@ -1,0 +1,56 @@
+{
+  "source": "PR #2626 (DS-1617) at a629ac517, tests.yml run 49317962987, and main's tests.yml run 49152599070 (13 Dec), as gh run view --json jobs and the plan job's check-run annotations gave them",
+  "pr": {
+    "run": "49317962987",
+    "jobs": [
+      {"name": "plan", "databaseId": 151768298734, "conclusion": "failure", "steps": [
+        {"name": "Set up job", "conclusion": "success"},
+        {"name": "Run actions/checkout@v4", "conclusion": "success"},
+        {"name": "Run actions/setup-node@v4", "conclusion": "success"},
+        {"name": "Static checks", "conclusion": "success"},
+        {"name": "The prose baseline does not grow", "conclusion": "success"},
+        {"name": "The script line counts do not rise", "conclusion": "failure"},
+        {"name": "The dead-code baseline does not grow", "conclusion": "skipped"},
+        {"name": "Choose the suites", "conclusion": "skipped"},
+        {"name": "Plan the shards", "conclusion": "skipped"},
+        {"name": "Post Run actions/checkout@v4", "conclusion": "success"},
+        {"name": "Complete job", "conclusion": "success"}
+      ]},
+      {"name": "tests", "databaseId": 151768562368, "conclusion": "failure", "steps": [
+        {"name": "Set up job", "conclusion": "success"},
+        {"name": "Run actions/setup-node@v4", "conclusion": "success"},
+        {"name": "Fetch the shard results", "conclusion": "success"},
+        {"name": "Every shard passed", "conclusion": "failure"},
+        {"name": "Complete job", "conclusion": "success"}
+      ]}
+    ],
+    "annotations": {
+      "plan": [
+        {"annotation_level": "warning", "message": "Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, actions/setup-node@v4."},
+        {"annotation_level": "failure", "message": "Process completed with exit code 1."},
+        {"annotation_level": "failure", "message": "desk/bin/pass.mjs grows from 10851 lines at the base to 10880, and the base is already over its recorded 10520: new code goes in a module under desk/bin/pass/ or beside the script"},
+        {"annotation_level": "warning", "message": "desk/bin/needs-you.mjs is 4713 lines, over its recorded 4665, but the base is already over at 4713 and this adds none"}
+      ],
+      "tests": [
+        {"annotation_level": "failure", "message": "Process completed with exit code 1."}
+      ]
+    }
+  },
+  "main": {
+    "run": "49152599070",
+    "jobs": [
+      {"name": "shard 4/8", "databaseId": 151207313082, "conclusion": "failure", "steps": [
+        {"name": "Set up job", "conclusion": "success"},
+        {"name": "Run tests", "conclusion": "failure"},
+        {"name": "Complete job", "conclusion": "success"}
+      ]},
+      {"name": "tests", "databaseId": 151214356322, "conclusion": "failure", "steps": [
+        {"name": "Set up job", "conclusion": "success"},
+        {"name": "Run actions/setup-node@v4", "conclusion": "success"},
+        {"name": "Fetch the shard results", "conclusion": "success"},
+        {"name": "Every shard passed", "conclusion": "failure"},
+        {"name": "Complete job", "conclusion": "success"}
+      ]}
+    ]
+  }
+}

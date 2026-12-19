@@ -57,10 +57,67 @@ export function rebuildLevers(done) {
   p.on('close', end);
 }
 
-// r on an old desk-q: the installed one started in this terminal with this one's arguments (`args`),
-// this one ending with its code once it ends, under the node flags this one was started with (bin/desk-q).
-export function restartInstalled(args) {
-  const p = spawn(process.execPath, [...process.execArgv, join(binDir(), 'desk-q.mjs'), ...args], { stdio: 'inherit' });
-  p.on('error', (e) => { console.error(`desk-q could not start again: ${e.message}`); process.exit(1); });
-  p.on('exit', (code) => process.exit(code ?? 1));
+// R, or an idle moment, on an old desk-q: the installed one started in this terminal with this one's
+// arguments (`args`) and the screen's place, view, selection and filters (`state`, which takeResume
+// reads), this one ending with its code once it ends, under the node flags this one was started with (bin/desk-q).
+// One that cannot be started, or crashes within START_MS (its check passed, but its screen did not open:
+// a queue it cannot read), is not where this one ends: this release's own desk-q opens again on `state`,
+// with `failed` { on: release `on`, why: its error } on its status line, and the idle restart not trying `on` again.
+const RESUME_VAR = 'DESK_Q_RESUME';
+const OWN_DESK_Q = join(dirname(fileURLToPath(import.meta.url)), 'desk-q.mjs');
+export const START_MS = 60_000;
+// A desk-q's exit that is not a crash: q (0), Ctrl-C (130, the person's interrupt), and SIGHUP or SIGTERM,
+// which it ends on with 129 or 143.
+const NOT_A_CRASH = new Set([0, 129, 130, 143]);
+export function restartInstalled(args, state = null, on = null, { installed = join(binDir(), 'desk-q.mjs'), own = OWN_DESK_Q, exit = process.exit, clock = Date.now } = {}) {
+  const start = (script, s) => {
+    const env = s ? { ...process.env, [RESUME_VAR]: JSON.stringify(s) } : process.env;
+    return spawn(process.execPath, [...process.execArgv, script, ...args], { stdio: ['inherit', 'inherit', 'pipe'], env });
+  };
+  // The new desk-q's errors still reach the terminal; the last few KB are kept for the reason.
+  const at = clock();
+  let err = '', reopened = false;
+  const reopen = (why) => {
+    if (reopened) return;
+    reopened = true;
+    const p = start(own, { ...(state ?? {}), failed: { on, why } });
+    p.stderr.pipe(process.stderr);
+    p.on('error', (e) => { console.error(`desk-q could not start again: ${why}; nor on the release it started on: ${e.message}`); exit(1); });
+    p.on('close', (code) => exit(code ?? 1));
+  };
+  const p = start(installed, state);
+  p.stderr.on('data', (d) => { process.stderr.write(d); err = (err + d).slice(-4096); });
+  p.on('error', (e) => reopen(e.message));
+  // On 'close', not 'exit': 'exit' can come before the last of its stderr is read, and so before the reason.
+  p.on('close', (code, signal) => {
+    if (reopened) return;
+    if (signal || NOT_A_CRASH.has(code) || clock() - at >= START_MS) return exit(code ?? 1);
+    reopen(errorLine(err) ?? `it exited with code ${code}`);
+  });
+}
+// Node's own report of an uncaught error in a process's stderr: its `Error: …` line, not the stack under
+// it or the version after, else its last line; null with none.
+function errorLine(err) {
+  const lines = err.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').split('\n').map((l) => l.trim()).filter(Boolean);
+  return lines.find((l) => /^[A-Z]\w*(Error|Exception)\b/.test(l)) ?? lines.filter((l) => !/^at |^Node\.js v/.test(l)).at(-1) ?? null;
+}
+// The state a restart handed over, taken out of the environment so nothing this desk-q starts inherits it; null with none.
+export function takeResume(env = process.env) {
+  const s = env[RESUME_VAR];
+  delete env[RESUME_VAR];
+  try { const v = s ? JSON.parse(s) : null; return v && typeof v === 'object' ? v : null; } catch { return null; }
+}
+// Whether the installed desk-q starts, before this one leaves the screen for it: its --help run in the
+// background, which loads every module and reads no queue. done({ ok, why }), `why` its last error line.
+const CHECK_TIMEOUT_MS = 30_000;
+export function checkInstalled(done) {
+  const p = spawn(process.execPath, [...process.execArgv, join(binDir(), 'desk-q.mjs'), '--help'], { stdio: ['ignore', 'ignore', 'pipe'], timeout: CHECK_TIMEOUT_MS });
+  let err = '', ended = false;
+  const end = (r) => { if (!ended) { ended = true; done(r); } };
+  p.stderr.on('data', (d) => { err += d; });
+  p.on('error', (e) => end({ ok: false, why: e.message }));
+  p.on('close', (code, signal) => {
+    if (code === 0) return end({ ok: true, why: null });
+    end({ ok: false, why: signal ? `it did not start within ${CHECK_TIMEOUT_MS / 1000}s` : errorLine(err) ?? `it exited with code ${code}` });
+  });
 }
